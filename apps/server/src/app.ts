@@ -978,7 +978,22 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
   app.patch<{ Params: { id: string; taskId: string }; Body: { prompt: string } }>('/api/sessions/:id/queue/:taskId', async request => {
     const prompt = request.body?.prompt?.trim();
     if (!prompt) throw new RuntimeError('INVALID_PROMPT', 'Prompt must not be empty', 400);
-    const task = await runtime.updateQueued(request.params.id, request.params.taskId, prompt);
+    const claim = (request as { webClaim?: { kind: 'master' | 'session' } }).webClaim;
+    const role: 'master' | 'session' = claim?.kind === 'session' ? 'session' : 'master';
+    let targetSshHost: string | undefined;
+    if (hasPaperReadingTag(prompt) && typeof runtime.getSession === 'function') {
+      targetSshHost = (await runtime.getSession(request.params.id))?.sshHost;
+    }
+    const expandedAgentPrompt = await expandPaperReadingAgentPrompt(
+      paperReadingStore,
+      request.params.id,
+      role,
+      prompt,
+      targetSshHost ? { sshHost: targetSshHost } : undefined
+    );
+    const task = expandedAgentPrompt
+      ? await runtime.updateQueued(request.params.id, request.params.taskId, prompt, expandedAgentPrompt)
+      : await runtime.updateQueued(request.params.id, request.params.taskId, prompt);
     return isSessionShareRequest(request as { webClaim?: { kind?: string } | null })
       ? redactTaskForShare(task)
       : task;

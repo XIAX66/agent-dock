@@ -68,6 +68,31 @@ export function normalizePathKey(filePath: string): string {
   return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
 }
 
+/**
+ * 归一化路径用于目录包含判定：即使目标文件已被删除（如 macOS `/var/folders/.../a.pdf`），
+ * 也沿祖先目录向上找到首个存在节点执行 `realpathSync` 再拼接余下段，避免与 `realpathSync(cwd)` 失配。
+ */
+function canonicalizePathForContainment(filePath: string): string {
+  const resolved = resolve(filePath);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    const trailing: string[] = [];
+    let current = resolved;
+    while (true) {
+      const parent = dirname(current);
+      if (parent === current) return resolved;
+      trailing.unshift(basename(current));
+      current = parent;
+      try {
+        return join(realpathSync(current), ...trailing);
+      } catch {
+        /* 继续向上找存在祖先 */
+      }
+    }
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
@@ -303,21 +328,57 @@ export class PaperReadingStore {
   }
 
   private parsePaperRecord(raw: string, expectedPaperId: string): PaperDocumentRecord {
-    const parsed = JSON.parse(raw) as PaperDocumentRecord;
+    const parsed = JSON.parse(raw) as unknown;
     if (!isPlainRecord(parsed) || parsed.paperId !== expectedPaperId) {
       throw new Error('invalid paper record');
     }
+    if (
+      typeof parsed.title !== 'string'
+      || typeof parsed.fileName !== 'string'
+      || typeof parsed.size !== 'number'
+      || !Number.isFinite(parsed.size)
+      || parsed.size < 0
+      || typeof parsed.lastPath !== 'string'
+      || typeof parsed.createdAt !== 'string'
+      || !parsed.createdAt.trim()
+      || typeof parsed.updatedAt !== 'string'
+      || !parsed.updatedAt.trim()
+      || !Array.isArray(parsed.annotations)
+    ) {
+      throw new Error('invalid paper record fields');
+    }
+    if (
+      parsed.pageCount !== undefined
+      && (typeof parsed.pageCount !== 'number' || !Number.isFinite(parsed.pageCount) || parsed.pageCount < 1)
+    ) {
+      throw new Error('invalid paper record pageCount');
+    }
+    if (parsed.pinnedPath !== undefined && typeof parsed.pinnedPath !== 'string') {
+      throw new Error('invalid paper record pinnedPath');
+    }
+    if (parsed.lastSessionId !== undefined && typeof parsed.lastSessionId !== 'string') {
+      throw new Error('invalid paper record lastSessionId');
+    }
+    if (
+      parsed.sessionIds !== undefined
+      && (!Array.isArray(parsed.sessionIds) || !parsed.sessionIds.every(item => typeof item === 'string'))
+    ) {
+      throw new Error('invalid paper record sessionIds');
+    }
+    const record = parsed as unknown as PaperDocumentRecord;
     return {
-      ...parsed,
-      annotations: Array.isArray(parsed.annotations) ? parsed.annotations : [],
-      readingState: parsed.readingState && typeof parsed.readingState === 'object'
+      ...record,
+      annotations: record.annotations,
+      readingState: record.readingState && typeof record.readingState === 'object'
         ? {
-            lastPage: normalizePageNumber(parsed.readingState.lastPage, 1),
-            ...(typeof parsed.readingState.zoom === 'number' && Number.isFinite(parsed.readingState.zoom) ? { zoom: parsed.readingState.zoom } : {}),
-            ...(typeof parsed.readingState.darkMode === 'boolean' ? { darkMode: parsed.readingState.darkMode } : {}),
-            updatedAt: typeof parsed.readingState.updatedAt === 'string' ? parsed.readingState.updatedAt : parsed.updatedAt
+            lastPage: normalizePageNumber(record.readingState.lastPage, 1),
+            ...(typeof record.readingState.zoom === 'number' && Number.isFinite(record.readingState.zoom) ? { zoom: record.readingState.zoom } : {}),
+            ...(typeof record.readingState.darkMode === 'boolean' ? { darkMode: record.readingState.darkMode } : {}),
+            updatedAt: typeof record.readingState.updatedAt === 'string' && record.readingState.updatedAt.trim()
+              ? record.readingState.updatedAt
+              : record.updatedAt
           }
-        : { lastPage: 1, updatedAt: parsed.updatedAt }
+        : { lastPage: 1, updatedAt: record.updatedAt }
     };
   }
 
@@ -485,16 +546,44 @@ export class PaperReadingStore {
       const existing = await this.getPaper(paperId);
       const now = new Date().toISOString();
       let pinnedPath: string | undefined;
+      let createdNewPin = false;
       const targetPinned = this.pinnedPdfPath(paperId);
       if (input.pinCopy || existsSync(targetPinned)) {
         await this.withLock('__pins__', async () => {
-          if (existsSync(targetPinned)) return;
-          await this.ensurePinnedQuotaForNewFile(bytes.length);
+          let existingPinValid = false;
+          const hadExistingPin = existsSync(targetPinned);
+          if (hadExistingPin) {
+            try {
+              const existingPinBytes = await readFile(targetPinned);
+              existingPinValid = paperIdFromPdfBytes(existingPinBytes) === paperId;
+            } catch {
+              existingPinValid = false;
+            }
+            if (existingPinValid) return;
+          }
+          if (!hadExistingPin) {
+            await this.ensurePinnedQuotaForNewFile(bytes.length);
+          } else {
+            // 修复损坏的旧固定副本时按净增量校验配额
+            const existingEntries = await this.measurePinnedFiles();
+            const otherTotal = existingEntries
+              .filter(entry => entry.paperId !== paperId)
+              .reduce((sum, entry) => sum + entry.size, 0);
+            if (otherTotal + bytes.length > this.maxPinnedFilesBytes) {
+              throw new RuntimeError('PAPER_STORAGE_FULL', '文献固定副本目录已满，请清理后再打开', 507);
+            }
+          }
           await mkdir(this.filesDir, { recursive: true });
           const tmpPdf = `${targetPinned}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
           // 写入已哈希的同一份 bytes，避免等锁期间源路径被替换后 pin 到错误内容。
-          await writeFile(tmpPdf, bytes);
-          await rename(tmpPdf, targetPinned);
+          try {
+            await writeFile(tmpPdf, bytes);
+            await rename(tmpPdf, targetPinned);
+          } catch (error) {
+            await rm(tmpPdf, { force: true }).catch(() => undefined);
+            throw error;
+          }
+          if (!hadExistingPin) createdNewPin = true;
         });
         pinnedPath = targetPinned;
       }
@@ -539,7 +628,16 @@ export class PaperReadingStore {
         };
       }
 
-      await writeJsonAtomic(this.paperFilePath(paperId), next);
+      try {
+        await writeJsonAtomic(this.paperFilePath(paperId), next);
+      } catch (error) {
+        if (createdNewPin) {
+          await this.withLock('__pins__', async () => {
+            await rm(targetPinned, { force: true }).catch(() => undefined);
+          });
+        }
+        throw error;
+      }
       await this.syncIndexBestEffort(next);
       return next;
     });
@@ -632,14 +730,22 @@ export class PaperReadingStore {
     let skippedCount = 0;
 
     for (const entry of entries) {
-      const record = await this.getPaper(entry.paperId);
+      let record: PaperDocumentRecord | undefined;
+      try {
+        record = await this.getPaper(entry.paperId);
+      } catch {
+        // 单篇元数据损坏时不中断其他健康文献缓存的清理，并保守保留该固定副本
+        skippedCount += 1;
+        continue;
+      }
       if (!record?.lastPath) continue;
       let realOriginal: string;
       try {
         realOriginal = realpathSync(record.lastPath);
       } catch {
-        // 原文件已不存在（如已清理的上传副本）或不可读，不属于可安全释放的工作区副本
-        if (isInside(resolve(record.lastPath), resolvedCwd)) {
+        // 原文件已不存在（如已清理的上传副本）或不可读，不属于可安全释放的工作区副本；
+        // 对父目录做 realpath 归一化以兼容 macOS `/var` -> `/private/var` 软链别名。
+        if (isInside(canonicalizePathForContainment(record.lastPath), resolvedCwd)) {
           skippedCount += 1;
         }
         continue;

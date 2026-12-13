@@ -1518,3 +1518,69 @@ describe('PWA static assets', () => {
     }
   });
 });
+
+describe('Queued message edit with paper-reading references', () => {
+  it('expands [paper:<id>] into agentPrompt on PATCH /api/sessions/:id/queue/:taskId and rejects SSH sessions', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'agent-dock-queue-paper-'));
+    const home = join(dir, 'home');
+    const ws = join(dir, 'ws');
+    await mkdir(home, { recursive: true });
+    await mkdir(ws, { recursive: true });
+    const pdfPath = join(ws, 'ref.pdf');
+    await writeFile(pdfPath, Buffer.from('%PDF-1.4\nqueue-edit-ref-pdf\n%%EOF\n', 'latin1'));
+    const osActual = await vi.importActual<typeof import('node:os')>('node:os');
+    vi.mocked(homedir).mockReturnValue(home);
+    try {
+      const updateQueued = vi.fn(async (_id: string, taskId: string, prompt: string) => ({
+        id: taskId,
+        sessionId: _id,
+        prompt,
+        status: 'queued',
+        createdAt: '',
+        updatedAt: ''
+      }));
+      const runtime = {
+        getSession: vi.fn(async (id: string) => (
+          id === 'ses-ssh'
+            ? { id, cwd: ws, sshHost: 'gpu-box', state: 'idle' }
+            : { id, cwd: ws, state: 'idle' }
+        )),
+        updateQueued
+      } as any;
+      const app = await buildApp(runtime);
+      const opened = await app.inject({
+        method: 'POST',
+        url: '/api/sessions/ses-local/papers/open',
+        payload: { path: 'ref.pdf' }
+      });
+      expect(opened.statusCode).toBe(200);
+      const paperId = opened.json().paper.paperId as string;
+
+      const edited = await app.inject({
+        method: 'PATCH',
+        url: '/api/sessions/ses-local/queue/t-1',
+        payload: { prompt: `补充问题 [paper:${paperId}]` }
+      });
+      expect(edited.statusCode).toBe(200);
+      expect(updateQueued).toHaveBeenCalledTimes(1);
+      const [calledSessionId, calledTaskId, calledPrompt, calledAgentPrompt] = updateQueued.mock.calls[0]!;
+      expect(calledSessionId).toBe('ses-local');
+      expect(calledTaskId).toBe('t-1');
+      expect(calledPrompt).toBe(`补充问题 [paper:${paperId}]`);
+      expect(calledAgentPrompt).toContain('[文件] ');
+      expect(calledAgentPrompt).toContain(`${paperId}.pdf`);
+
+      const sshEdited = await app.inject({
+        method: 'PATCH',
+        url: '/api/sessions/ses-ssh/queue/t-2',
+        payload: { prompt: `远端引用 [paper:${paperId}]` }
+      });
+      expect(sshEdited.statusCode).toBe(400);
+      expect(sshEdited.json().error.code).toBe('REMOTE_SESSION_UNSUPPORTED');
+      await app.close();
+    } finally {
+      vi.mocked(homedir).mockImplementation(() => osActual.homedir());
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

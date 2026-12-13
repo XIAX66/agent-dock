@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { RuntimeError } from '@agent-dock/agent-dock-shared';
 import { expandPaperReadingAgentPrompt, registerPaperReadingRoutes } from './routes.js';
-import { PaperReadingStore } from './store.js';
+import { normalizePathKey, PaperReadingStore } from './store.js';
 
 const MINIMAL_PDF = Buffer.from(
   '%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\nxref\n0 3\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \ntrailer << /Size 3 /Root 1 0 R >>\nstartxref\n109\n%%EOF\n',
@@ -559,8 +559,8 @@ describe('PaperReadingStore & routes', () => {
 
     const resolved = await store.resolveReadablePdfPath(paper.paperId);
     expect(resolved).toBeDefined();
-    // Windows 索引键可能是小写路径；比较时归一化
-    expect(resolved!.path.replace(/\\/g, '/').toLowerCase()).toBe(pdfA.replace(/\\/g, '/').toLowerCase());
+    // 经 normalizePathKey 对齐软链（如 macOS `/var` -> `/private/var`）与 Windows 大小写
+    expect(normalizePathKey(resolved!.path)).toBe(normalizePathKey(pdfA));
 
     // 唯一路径也被覆盖且无其它候选、无 pin：必须 fail-closed
     writeFileSync(pdfA, otherPdf);
@@ -809,5 +809,140 @@ describe('PaperReadingStore & routes', () => {
     expect(existsSync(store.pinnedPdfPath(pOther.paperId))).toBe(true);
 
     await app.close();
+  });
+
+  it('validates required paper record fields strictly so a corrupt record cannot crash index rebuild', async () => {
+    const dir = makeTempDir('paper-corrupt-record-');
+    const storeDir = join(dir, 'store');
+    const store = new PaperReadingStore(storeDir);
+    const healthyPdf = join(dir, 'healthy.pdf');
+    const badPdf = join(dir, 'bad.pdf');
+    writeFileSync(healthyPdf, Buffer.from('%PDF-1.4\nhealthy-doc\n%%EOF\n', 'latin1'));
+    writeFileSync(badPdf, Buffer.from('%PDF-1.4\nbad-doc\n%%EOF\n', 'latin1'));
+
+    const healthy = await store.openPaper({ filePath: healthyPdf, sessionId: 'ses-1', pinCopy: true });
+    const bad = await store.openPaper({ filePath: badPdf, sessionId: 'ses-1', pinCopy: true });
+
+    // 破坏 bad 记录：缺 updatedAt 且 annotations 变成非数组对象，并删除 index.json 强制触发 rebuildIndexLocked
+    writeFileSync(
+      join(storeDir, 'papers', `${bad.paperId}.json`),
+      JSON.stringify({
+        paperId: bad.paperId,
+        title: 'Broken',
+        fileName: 'bad.pdf',
+        size: 32,
+        lastPath: badPdf,
+        annotations: { corrupted: true },
+        createdAt: '2026-01-01T00:00:00.000Z'
+      })
+    );
+    rmSync(join(storeDir, 'index.json'), { force: true });
+
+    // 单篇读取必须报 503 PAPER_RECORD_CORRUPT，而不能把损坏的 annotations 静默置空
+    await expect(store.getPaper(bad.paperId)).rejects.toMatchObject({
+      code: 'PAPER_RECORD_CORRUPT',
+      statusCode: 503
+    });
+
+    // 全库索引重建安全跳过损坏记录，正常文献完整保留
+    const snapshot = await store.readIndexSnapshot();
+    expect(snapshot.papers[healthy.paperId]).toBeDefined();
+    expect(snapshot.papers[bad.paperId]).toBeUndefined();
+
+    // 缓存清理也对单篇损坏记录容错，继续释放健康文献的固定副本并保守保留损坏记录的固定副本
+    const pruned = await store.pruneWorkspacePinnedCopies({ cwd: dir });
+    expect(pruned.removedCount).toBe(1);
+    expect(pruned.skippedCount).toBe(1);
+    expect(existsSync(store.pinnedPdfPath(healthy.paperId))).toBe(false);
+    expect(existsSync(store.pinnedPdfPath(bad.paperId))).toBe(true);
+  });
+
+  it('normalizes symlinked directories for fallback resolution and deleted-original prune counting', async () => {
+    const dir = makeTempDir('paper-symlink-dir-');
+    const realWs = join(dir, 'real-ws');
+    const aliasWs = join(dir, 'alias-ws');
+    mkdirSync(realWs, { recursive: true });
+    symlinkSync(realWs, aliasWs);
+
+    const store = new PaperReadingStore(join(dir, 'store'));
+    const pdfA = join(aliasWs, 'A.pdf');
+    const pdfB = join(aliasWs, 'B.pdf');
+    writeFileSync(pdfA, MINIMAL_PDF);
+    writeFileSync(pdfB, MINIMAL_PDF);
+
+    const paper = await store.openPaper({ filePath: pdfA, sessionId: 'ses-1', pinCopy: false });
+    await store.openPaper({ filePath: pdfB, sessionId: 'ses-1', pinCopy: false });
+    writeFileSync(pdfB, Buffer.from('%PDF-1.4\nreplaced-b\n%%EOF\n', 'latin1'));
+
+    const resolved = await store.resolveReadablePdfPath(paper.paperId);
+    expect(resolved).toBeDefined();
+    expect(normalizePathKey(resolved!.path)).toBe(normalizePathKey(pdfA));
+
+    // 删除通过软链路径打开的原文件后，pruneWorkspacePinnedCopies 仍能判定该记录属于当前工作区并计入 skippedCount
+    const deletedPdf = join(aliasWs, 'gone.pdf');
+    writeFileSync(deletedPdf, Buffer.from('%PDF-1.4\ngone-via-alias\n%%EOF\n', 'latin1'));
+    const pinned = await store.openPaper({ filePath: deletedPdf, sessionId: 'ses-1', pinCopy: true });
+    rmSync(deletedPdf);
+
+    const pruned = await store.pruneWorkspacePinnedCopies({ cwd: realWs });
+    expect(pruned.removedCount).toBe(0);
+    expect(pruned.skippedCount).toBe(1);
+    expect(existsSync(store.pinnedPdfPath(pinned.paperId))).toBe(true);
+  });
+
+  it('fails closed on cache prune when active/queued tasks cannot be enumerated', async () => {
+    const homeDir = makeTempDir('paper-prune-failclosed-home-');
+    const ws = makeTempDir('paper-prune-failclosed-ws-');
+    const pdf = join(ws, 'doc.pdf');
+    writeFileSync(pdf, Buffer.from('%PDF-1.4\nfail-closed-doc\n%%EOF\n', 'latin1'));
+
+    const { app, runtime, store } = createFakeApp(ws, homeDir);
+    const p = await store.openPaper({ filePath: pdf, sessionId: 'ses-1', pinCopy: true });
+    const fakeRt = runtime as unknown as {
+      listSessions: () => Promise<Array<{ id: string }>>;
+      getTasks: (id: string) => Promise<Array<{ status: string; prompt: string }>>;
+    };
+    fakeRt.listSessions = async () => { throw new Error('sqlite busy'); };
+    fakeRt.getTasks = async () => [];
+
+    await registerPaperReadingRoutes(app, runtime, { store, homeDir });
+    const res = await app.inject({ method: 'POST', url: '/api/sessions/ses-1/papers/cache/prune' });
+    expect(res.statusCode).toBe(503);
+    expect(res.json().error.code).toBe('PAPER_CACHE_PRUNE_UNAVAILABLE');
+    expect(existsSync(store.pinnedPdfPath(p.paperId))).toBe(true);
+    await app.close();
+  });
+
+  it('repairs corrupted existing pin copies on openPaper and expands multiple [paper:...] tags in order', async () => {
+    const dir = makeTempDir('paper-multi-and-pin-');
+    const store = new PaperReadingStore(join(dir, 'store'));
+    const pdf1 = join(dir, 'one.pdf');
+    const pdf2 = join(dir, 'two.pdf');
+    const bytes1 = Buffer.from('%PDF-1.4\npaper-one-content\n%%EOF\n', 'latin1');
+    const bytes2 = Buffer.from('%PDF-1.4\npaper-two-content\n%%EOF\n', 'latin1');
+    writeFileSync(pdf1, bytes1);
+    writeFileSync(pdf2, bytes2);
+
+    const p1 = await store.openPaper({ filePath: pdf1, sessionId: 'ses-1', pinCopy: true });
+    const p2 = await store.openPaper({ filePath: pdf2, sessionId: 'ses-1', pinCopy: true });
+
+    // 破坏 p1 的固定副本后重新 openPaper，应检测哈希不匹配并用校验过的字节修复
+    writeFileSync(store.pinnedPdfPath(p1.paperId), Buffer.from('corrupted-pin-bytes'));
+    await store.openPaper({ filePath: pdf1, sessionId: 'ses-1', pinCopy: true });
+    const verified = await store.readVerifiedPdfBytes(p1.paperId);
+    expect(verified?.path).toBe(store.pinnedPdfPath(p1.paperId));
+    expect(verified?.bytes.equals(bytes1)).toBe(true);
+
+    // 多篇 [paper:...] 引用应全部展开并去重
+    const expanded = await expandPaperReadingAgentPrompt(
+      store,
+      'ses-1',
+      'master',
+      `对比 [paper:${p1.paperId}] 与 [paper:${p2.paperId}]（再提一次 [paper:${p1.paperId}]）`
+    );
+    expect(expanded).toBeDefined();
+    expect(expanded).toContain(`[文件] ${store.pinnedPdfPath(p1.paperId)}`);
+    expect(expanded).toContain(`[文件] ${store.pinnedPdfPath(p2.paperId)}`);
+    expect(expanded!.split(`[文件] ${store.pinnedPdfPath(p1.paperId)}`).length - 1).toBe(1);
   });
 });

@@ -41,13 +41,23 @@ export interface PaperReadingRoutesOptions {
 }
 
 const PAPER_ID_TAG_RE = /\[paper:([a-f0-9]{12,64})\]/i;
+const PAPER_ID_TAG_GLOBAL_RE = /\[paper:([a-f0-9]{12,64})\]/gi;
+const MAX_PDF_HASH_CACHE_ENTRIES = 512;
+
+interface CachedPdfHashEntry {
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  ino: number;
+  paperId: string;
+}
 
 export function hasPaperReadingTag(prompt: string): boolean {
   return PAPER_ID_TAG_RE.test(prompt);
 }
 
 /**
- * 当用户消息包含阅读模式的 `[paper:<paperId>]` 引用时，在服务端内部解析出真实可读的 PDF 路径并
+ * 当用户消息包含阅读模式的 `[paper:<paperId>]` 引用时，在服务端内部解析出全部唯一文献的真实可读 PDF 路径并
  * 拼成与「先在左侧上传文件」完全一致的 `[文件] <path>` 前缀交给 Agent（作为 agentPrompt），
  * 而展示在聊天气泡里的 prompt 本身保持零绝对路径。
  */
@@ -58,34 +68,47 @@ export async function expandPaperReadingAgentPrompt(
   prompt: string,
   options?: { sshHost?: string }
 ): Promise<string | undefined> {
-  const match = PAPER_ID_TAG_RE.exec(prompt);
-  if (!match) return undefined;
+  const uniquePaperIds: string[] = [];
+  const seenIds = new Set<string>();
+  for (const match of prompt.matchAll(PAPER_ID_TAG_GLOBAL_RE)) {
+    const id = match[1]?.toLowerCase();
+    if (!id || seenIds.has(id)) continue;
+    seenIds.add(id);
+    uniquePaperIds.push(id);
+  }
+  if (uniquePaperIds.length === 0) return undefined;
   if (options?.sshHost) {
     throw new RuntimeError('REMOTE_SESSION_UNSUPPORTED', `SSH 远端会话（${options.sshHost}）暂不支持本机文献引用`, 400);
   }
-  const paperId = match[1]!;
-  const resolved = await store.resolveReadablePdfPath(paperId).catch(() => undefined);
-  // 有 [paper:…] 却解析失败时必须 fail-closed：否则 /send 仍 202，气泡带标记、Agent 却没挂上文献。
-  if (!resolved) {
-    throw new RuntimeError('PAPER_REFERENCE_UNRESOLVED', '无法解析文献引用，请确认文件仍可读', 422);
+  const fileLines: string[] = [];
+  const titles: string[] = [];
+  for (const paperId of uniquePaperIds) {
+    const resolved = await store.resolveReadablePdfPath(paperId).catch(() => undefined);
+    // 有 [paper:…] 却解析失败时必须 fail-closed：否则 /send 仍 202，气泡带标记、Agent 却没挂上文献。
+    if (!resolved) {
+      throw new RuntimeError('PAPER_REFERENCE_UNRESOLVED', '无法解析文献引用，请确认文件仍可读', 422);
+    }
+    if (role === 'session' && !paperAllowsSession(resolved.record, sessionId)) {
+      throw new RuntimeError('PAPER_FORBIDDEN', '无权访问该文献', 403);
+    }
+    let realPath: string;
+    try {
+      realPath = realpathSync(resolved.path);
+    } catch {
+      throw new RuntimeError('PAPER_PATH_UNAVAILABLE', '文献文件路径不可用', 422);
+    }
+    if (isSensitivePath(resolved.path) || isSensitivePath(realPath)) {
+      throw new RuntimeError('PAPER_PATH_UNAVAILABLE', '文献路径不可用于 Agent 附件', 422);
+    }
+    if (/[\r\n]/.test(resolved.path) || /[\r\n]/.test(realPath)) {
+      throw new RuntimeError('PAPER_PATH_UNAVAILABLE', '文献路径包含非法换行字符', 422);
+    }
+    fileLines.push(`[文件] ${resolved.path}`);
+    titles.push(resolved.record.title);
   }
-  if (role === 'session' && !paperAllowsSession(resolved.record, sessionId)) {
-    throw new RuntimeError('PAPER_FORBIDDEN', '无权访问该文献', 403);
-  }
-  let realPath: string;
-  try {
-    realPath = realpathSync(resolved.path);
-  } catch {
-    throw new RuntimeError('PAPER_PATH_UNAVAILABLE', '文献文件路径不可用', 422);
-  }
-  if (isSensitivePath(resolved.path) || isSensitivePath(realPath)) {
-    throw new RuntimeError('PAPER_PATH_UNAVAILABLE', '文献路径不可用于 Agent 附件', 422);
-  }
-  if (/[\r\n]/.test(resolved.path) || /[\r\n]/.test(realPath)) {
-    throw new RuntimeError('PAPER_PATH_UNAVAILABLE', '文献路径包含非法换行字符', 422);
-  }
-  const citationRule = `[AgentDock 阅读模式引用规范] 禁止在句子中间或括号内穿插页码引用；请先把每一段完整说完，仅在关键段落末尾附最多 1 个定位标记（格式：第 N 页「引用该处的完整原文句子」；若同时引用多篇文档，请在页码前加书名号如《${resolved.record.title}》第 N 页「完整原文句子」），非关键段不引用，整条回答不超过 3–5 处。`;
-  return `[文件] ${resolved.path}\n${citationRule}\n\n${prompt}`;
+  const exampleTitle = titles[0]!;
+  const citationRule = `[AgentDock 阅读模式引用规范] 禁止在句子中间或括号内穿插页码引用；请先把每一段完整说完，仅在关键段落末尾附最多 1 个定位标记（格式：第 N 页「引用该处的完整原文句子」；若同时引用多篇文档，请在页码前加书名号如《${exampleTitle}》第 N 页「完整原文句子」），非关键段不引用，整条回答不超过 3–5 处。`;
+  return `${fileLines.join('\n')}\n${citationRule}\n\n${prompt}`;
 }
 
 const IGNORED_DIRS = new Set([
@@ -342,6 +365,46 @@ export async function registerPaperReadingRoutes(
   const fileUrlFor = (sessionId: string, paperId: string) =>
     `/api/sessions/${encodeURIComponent(sessionId)}/papers/${encodeURIComponent(paperId)}/file`;
 
+  // 按 (realPath, size, mtimeMs, ctimeMs, ino) 缓存内容哈希，避免大目录高频刷新 GET /papers 反复重读重算 SHA-256。
+  const pdfHashCache = new Map<string, CachedPdfHashEntry>();
+  const getCachedOrComputePaperId = async (absPath: string, realPathKey: string): Promise<string | undefined> => {
+    try {
+      const info = await stat(absPath);
+      if (!info.isFile() || info.size > MAX_PDF_BYTES) return undefined;
+      const cached = pdfHashCache.get(realPathKey);
+      if (
+        cached
+        && cached.size === info.size
+        && cached.mtimeMs === info.mtimeMs
+        && cached.ctimeMs === info.ctimeMs
+        && cached.ino === info.ino
+      ) {
+        // LRU 触碰保鲜
+        pdfHashCache.delete(realPathKey);
+        pdfHashCache.set(realPathKey, cached);
+        return cached.paperId;
+      }
+      const bytes = await readFile(absPath);
+      const paperId = paperIdFromPdfBytes(bytes);
+      pdfHashCache.delete(realPathKey);
+      pdfHashCache.set(realPathKey, {
+        size: info.size,
+        mtimeMs: info.mtimeMs,
+        ctimeMs: info.ctimeMs,
+        ino: info.ino,
+        paperId
+      });
+      if (pdfHashCache.size > MAX_PDF_HASH_CACHE_ENTRIES) {
+        const oldest = pdfHashCache.keys().next().value;
+        if (oldest !== undefined) pdfHashCache.delete(oldest);
+      }
+      return paperId;
+    } catch {
+      pdfHashCache.delete(realPathKey);
+      return undefined;
+    }
+  };
+
   /** 列出当前会话可用的 PDF：会话上传、工作区发现、近期标注文献库。 */
   app.get<{ Params: { id: string } }>('/api/sessions/:id/papers', async request => {
     const session = await runtime.getSession(request.params.id);
@@ -357,18 +420,15 @@ export async function registerPaperReadingRoutes(
 
     const enrichSummary = async (absPath: string, fileSize: number) => {
       const rawKey = process.platform === 'win32' ? absPath.toLowerCase() : absPath;
+      const realPathKey = normalizePathKey(absPath);
       // 先按与 store 一致的真实路径键查索引，再兼容旧索引里未规范化的原始路径键。
-      const paperId = index.byPath[normalizePathKey(absPath)] ?? index.byPath[rawKey];
+      const paperId = index.byPath[realPathKey] ?? index.byPath[rawKey];
       const summary = paperId ? index.papers[paperId] : undefined;
       if (!summary) return undefined;
-      // 先 O(1) 比对字节数，再校验内容哈希：避免原地替换 PDF 后把旧标题与批注错贴到新文件上。
+      // 先 O(1) 比对字节数，再经 stat 哈希缓存校验内容哈希：避免原地替换 PDF 后把旧标题与批注错贴到新文件上。
       if (summary.size !== fileSize || fileSize > MAX_PDF_BYTES) return undefined;
-      try {
-        const bytes = await readFile(absPath);
-        return paperIdFromPdfBytes(bytes) === summary.paperId ? summary : undefined;
-      } catch {
-        return undefined;
-      }
+      const actualPaperId = await getCachedOrComputePaperId(absPath, realPathKey);
+      return actualPaperId === summary.paperId ? summary : undefined;
     };
 
     const uploadDir = join(uploadsRoot, session.id);
@@ -579,7 +639,12 @@ export async function registerPaperReadingRoutes(
           }
         }
       } catch {
-        // 无法枚举任务时继续执行当前工作区原件存在性校验
+        // fail-closed：无法枚举活跃/排队任务时拒绝清理，防止误删排队任务引用的固定副本。
+        throw new RuntimeError(
+          'PAPER_CACHE_PRUNE_UNAVAILABLE',
+          '无法核查活跃或排队任务引用，已中止固定副本缓存清理以防误删',
+          503
+        );
       }
     }
 
