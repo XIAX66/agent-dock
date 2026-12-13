@@ -58,6 +58,7 @@ describe('AgentDockRuntime mid-turn config deferral and diagnostics (#26)', () =
     const runtime = new AgentDockRuntime(repos, {
       workspaceRoot: process.cwd(),
       builtinAgents: [],
+      probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }),
       driverFactory: (_agent, _session, onEvent) => {
         emitEvent = onEvent;
         return driver;
