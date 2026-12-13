@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1035,5 +1035,124 @@ describe('Lark avatar routes', () => {
       expect(fetched.json().config.replyForwardMode).toBe(mode);
       expect(fetched.json().config.agentId).toBe('trae');
     }
+  });
+
+  it('downloads an image on demand via POST /api/lark-avatar/download-image and maps protocol/validation errors cleanly', async () => {
+    const mediaDir = await mkdtemp(join(tmpdir(), 'lark-avatar-route-dl-'));
+    tempDirs.push(mediaDir);
+    const pngBytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x11, 0x22]);
+    const client: LarkProtocolClientLike = {
+      start(handlers) { handlers.onStatus({ state: 'connected' }); },
+      stop() {},
+      reconnect() {},
+      async sendText() { return { messageId: 'om_sent' }; },
+      async downloadImage(input) {
+        if (input.imageKey.includes('..')) {
+          throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_INVALID_INPUT', 'imageKey 格式无效');
+        }
+        if (input.imageKey === 'img_v3_auth_fail') {
+          throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_AUTH', '登录态已失效（HTTP 401）');
+        }
+        if (input.imageKey === 'img_v3_missing') {
+          throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_NOT_FOUND', '图片已过期（HTTP 404）');
+        }
+        if (input.imageKey === 'img_v3_big') {
+          throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_TOO_LARGE', '图片过大');
+        }
+        if (input.imageKey === 'img_v3_html') {
+          throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_UNSUPPORTED', '不是受支持的图片格式');
+        }
+        return {
+          bytes: pngBytes,
+          contentType: 'image/png',
+          extension: 'png',
+          size: pngBytes.byteLength
+        };
+      }
+    };
+    const store = new LarkAvatarStore(':memory:');
+    stores.push(store);
+    const service = new LarkAvatarService({
+      databaseUrl: ':memory:',
+      runtime: { async getSession() { return undefined; }, async start() { return { id: 'ses_1' }; }, async getTasks() { return []; } },
+      store,
+      fetcher: fetcher as unknown as typeof fetch,
+      clientFactory: () => client,
+      mediaDir
+    });
+    const app = Fastify();
+    registerLarkAvatarRoutes(app, service);
+    await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+
+    // 缺少必填参数 -> 400
+    const badReq = await app.inject({
+      method: 'POST',
+      url: '/api/lark-avatar/download-image',
+      payload: { chat: '7246718914305097756', messageId: '7300010' }
+    });
+    expect(badReq.statusCode).toBe(400);
+    expect(badReq.json().error.code).toBe('INVALID_INPUT');
+
+    // 路径穿越 imageKey -> 400
+    const traversal = await app.inject({
+      method: 'POST',
+      url: '/api/lark-avatar/download-image',
+      payload: { chat: '7246718914305097756', messageId: '7300010', imageKey: '../secret' }
+    });
+    expect(traversal.statusCode).toBe(400);
+    expect(traversal.json().error.code).toBe('LARK_MEDIA_DOWNLOAD_INVALID_INPUT');
+
+    // 鉴权/过期/过大/格式错误分别映射 401/404/413/422
+    const authFail = await app.inject({
+      method: 'POST',
+      url: '/api/lark-avatar/download-image',
+      payload: { chat: '7246718914305097756', messageId: '7300010', imageKey: 'img_v3_auth_fail' }
+    });
+    expect(authFail.statusCode).toBe(401);
+    expect(authFail.json().error.code).toBe('LARK_MEDIA_DOWNLOAD_AUTH');
+
+    const notFound = await app.inject({
+      method: 'POST',
+      url: '/api/lark-avatar/download-image',
+      payload: { chat: '7246718914305097756', messageId: '7300010', imageKey: 'img_v3_missing' }
+    });
+    expect(notFound.statusCode).toBe(404);
+    expect(notFound.json().error.code).toBe('LARK_MEDIA_DOWNLOAD_NOT_FOUND');
+
+    const tooLarge = await app.inject({
+      method: 'POST',
+      url: '/api/lark-avatar/download-image',
+      payload: { chat: '7246718914305097756', messageId: '7300010', imageKey: 'img_v3_big' }
+    });
+    expect(tooLarge.statusCode).toBe(413);
+
+    const unsupported = await app.inject({
+      method: 'POST',
+      url: '/api/lark-avatar/download-image',
+      payload: { chat: '7246718914305097756', messageId: '7300010', imageKey: 'img_v3_html' }
+    });
+    expect(unsupported.statusCode).toBe(422);
+
+    // 正常按需下载 -> 200 返回本地绝对路径且文件落地，绝不泄露 cookie
+    const ok = await app.inject({
+      method: 'POST',
+      url: '/api/lark-avatar/download-image',
+      payload: { chat: '7246718914305097756', messageId: '7300010', imageKey: 'img_v3_ok' }
+    });
+    expect(ok.statusCode).toBe(200);
+    const body = ok.json();
+    expect(body).toMatchObject({
+      ok: true,
+      chatId: '7246718914305097756',
+      messageId: '7300010',
+      imageKey: 'img_v3_ok',
+      contentType: 'image/png',
+      extension: 'png',
+      size: pngBytes.byteLength
+    });
+    expect(JSON.stringify(body)).not.toContain('session-1');
+    expect(await readFile(body.path)).toEqual(Buffer.from(pngBytes));
+
+    await service.close();
   });
 });

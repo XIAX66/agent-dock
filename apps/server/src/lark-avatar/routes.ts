@@ -50,11 +50,23 @@ export function registerLarkAvatarRoutes(app: FastifyInstance, service: LarkAvat
       });
     }
     if (error instanceof LarkProtocolError) {
-      const status = error.code === 'LARK_MEDIA_UPLOAD_AUTH' || error.code === 'LARK_TICKET_FAILED'
+      const status = error.code === 'LARK_MEDIA_UPLOAD_AUTH'
+        || error.code === 'LARK_MEDIA_DOWNLOAD_AUTH'
+        || error.code === 'LARK_TICKET_FAILED'
         ? 401
-        : error.code === 'LARK_MEDIA_UPLOAD_INVALID_INPUT' || error.code === 'LARK_FORWARD_INVALID_INPUT'
+        : error.code === 'LARK_MEDIA_UPLOAD_INVALID_INPUT'
+          || error.code === 'LARK_MEDIA_DOWNLOAD_INVALID_INPUT'
+          || error.code === 'LARK_FORWARD_INVALID_INPUT'
           ? 400
-          : 502;
+          : error.code === 'LARK_MEDIA_DOWNLOAD_NOT_FOUND'
+            ? 404
+            : error.code === 'LARK_MEDIA_DOWNLOAD_TOO_LARGE'
+              ? 413
+              : error.code === 'LARK_MEDIA_DOWNLOAD_UNSUPPORTED' || error.code === 'LARK_MEDIA_DOWNLOAD_EMPTY'
+                ? 422
+                : error.code === 'LARK_MEDIA_DOWNLOAD_TIMEOUT'
+                  ? 504
+                  : 502;
       return reply.code(status).send({ error: { code: error.code, message: error.message } });
     }
     const message = error instanceof Error ? error.message : String(error);
@@ -171,6 +183,42 @@ export function registerLarkAvatarRoutes(app: FastifyInstance, service: LarkAvat
         ...(body.match ? { match: body.match } : {})
       });
       return { ok: true, ...sent };
+    } catch (error) { return handleError(reply, error); }
+  });
+  app.post<{
+    Body: {
+      chat?: string;
+      messageId?: string;
+      imageKey?: string;
+      out?: string;
+      cwd?: string;
+    };
+  }>('/api/lark-avatar/download-image', async (request, reply) => {
+    try {
+      const body = request.body ?? {};
+      if (typeof body.chat !== 'string' || !body.chat.trim()) {
+        throw new RuntimeError('INVALID_INPUT', 'chat 必填：群名、oc_* chat_id 或数字 chat_id', 400);
+      }
+      if (typeof body.messageId !== 'string' || !body.messageId.trim()) {
+        throw new RuntimeError('INVALID_INPUT', 'messageId 必填：图片所在消息 ID', 400);
+      }
+      if (typeof body.imageKey !== 'string' || !body.imageKey.trim()) {
+        throw new RuntimeError('INVALID_INPUT', 'imageKey 必填：飞书图片资源 key', 400);
+      }
+      if (body.out !== undefined && typeof body.out !== 'string') {
+        throw new RuntimeError('INVALID_INPUT', 'out 必须是字符串', 400);
+      }
+      if (body.cwd !== undefined && typeof body.cwd !== 'string') {
+        throw new RuntimeError('INVALID_INPUT', 'cwd 必须是字符串', 400);
+      }
+      const downloaded = await service.downloadMessageImage({
+        chat: body.chat.trim(),
+        messageId: body.messageId.trim(),
+        imageKey: body.imageKey.trim(),
+        ...(body.out !== undefined ? { out: body.out } : {}),
+        ...(body.cwd?.trim() ? { cwd: body.cwd.trim() } : {})
+      });
+      return { ok: true, ...downloaded };
     } catch (error) { return handleError(reply, error); }
   });
   app.put<{ Body: { enabled?: unknown } }>('/api/lark-avatar/listening', async (request, reply) => {

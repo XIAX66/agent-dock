@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import { DaemonCallError } from '../session-cli.js';
 import {
+  buildLarkAvatarDownloadImageInput,
   buildLarkAvatarReactionInput,
   buildLarkAvatarSendInput,
   formatLarkAvatarDiagnostics,
+  formatLarkAvatarDownloadImageResult,
   formatLarkAvatarSendResult,
-  reactionDiagnosticsLimit
+  LarkAvatarCliError,
+  reactionDiagnosticsLimit,
+  runLarkAvatarDownloadImage
 } from './cli.js';
 
 describe('lark avatar send CLI', () => {
@@ -249,5 +254,86 @@ describe('lark avatar send CLI', () => {
     expect(reactionDiagnosticsLimit('0')).toBe(1);
     expect(reactionDiagnosticsLimit('500')).toBe(100);
     expect(reactionDiagnosticsLimit(undefined)).toBe(10);
+  });
+
+  it('builds and validates on-demand download-image input and blocks path traversal keys', () => {
+    expect(buildLarkAvatarDownloadImageInput({
+      chat: ' 7246718914305097756 ',
+      message: ' 7300010 ',
+      imageKey: ' img_v3_chart_1 ',
+      out: './saved/chart.png'
+    }, '/tmp/work')).toEqual({
+      chat: '7246718914305097756',
+      messageId: '7300010',
+      imageKey: 'img_v3_chart_1',
+      out: '/tmp/work/saved/chart.png',
+      cwd: '/tmp/work'
+    });
+
+    expect(() => buildLarkAvatarDownloadImageInput({ chat: '', message: 'om_1', imageKey: 'img_v3_1' }))
+      .toThrow(/--chat 必填/);
+    expect(() => buildLarkAvatarDownloadImageInput({ chat: 'oc_1', message: '', imageKey: 'img_v3_1' }))
+      .toThrow(/--message 必填/);
+    expect(() => buildLarkAvatarDownloadImageInput({ chat: 'oc_1', message: 'om_1', imageKey: '' }))
+      .toThrow(/--image-key 必填/);
+    expect(() => buildLarkAvatarDownloadImageInput({ chat: 'oc_1', message: 'om_1', imageKey: '../etc/passwd' }))
+      .toThrow(/--image-key 格式无效/);
+    expect(() => buildLarkAvatarDownloadImageInput({ chat: 'oc_1', message: 'om_1', imageKey: 'img_v3_1', out: '  ' }))
+      .toThrow(/--out 不能为空/);
+  });
+
+  it('calls daemon /api/lark-avatar/download-image, formats text/json output, and throws structured LarkAvatarCliError on failure', async () => {
+    const fakeDaemon = { url: 'http://127.0.0.1:4310', token: 'tok', pid: 1 };
+    const requireDaemon = vi.fn(() => fakeDaemon);
+    const callDaemon = vi.fn(async () => ({
+      ok: true,
+      path: '/tmp/agent-dock/lark-avatar-resources/om_1/img-1-abc.png',
+      chatId: '7246718914305097756',
+      messageId: 'om_1',
+      imageKey: 'img_v3_1',
+      contentType: 'image/png',
+      extension: 'png',
+      size: 1024
+    }));
+
+    const textOut = await runLarkAvatarDownloadImage(
+      { chat: '7246718914305097756', message: 'om_1', imageKey: 'img_v3_1', cwd: '/tmp/work' },
+      { requireDaemon, callDaemon: callDaemon as unknown as typeof import('../session-cli.js').callDaemon }
+    );
+    expect(callDaemon).toHaveBeenCalledWith(
+      fakeDaemon,
+      '/api/lark-avatar/download-image',
+      'POST',
+      { chat: '7246718914305097756', messageId: 'om_1', imageKey: 'img_v3_1', cwd: '/tmp/work' },
+      { timeoutMs: 60_000 }
+    );
+    expect(textOut).toContain('已下载图片到本地：/tmp/agent-dock/lark-avatar-resources/om_1/img-1-abc.png');
+    expect(formatLarkAvatarDownloadImageResult({ path: '/tmp/a.png', chatId: '1', messageId: '2', imageKey: 'k' }))
+      .toContain('/tmp/a.png');
+
+    const jsonOut = await runLarkAvatarDownloadImage(
+      { chat: '7246718914305097756', message: 'om_1', imageKey: 'img_v3_1', json: true, cwd: '/tmp/work' },
+      { requireDaemon, callDaemon: callDaemon as unknown as typeof import('../session-cli.js').callDaemon }
+    );
+    expect(JSON.parse(jsonOut)).toMatchObject({
+      ok: true,
+      path: '/tmp/agent-dock/lark-avatar-resources/om_1/img-1-abc.png'
+    });
+
+    const failingCall = vi.fn(async () => {
+      throw new DaemonCallError('图片下载鉴权失败', 401, {
+        code: 'LARK_MEDIA_DOWNLOAD_AUTH',
+        message: '图片下载鉴权失败'
+      });
+    });
+    await expect(runLarkAvatarDownloadImage(
+      { chat: '7246718914305097756', message: 'om_1', imageKey: 'img_v3_1', json: true },
+      { requireDaemon, callDaemon: failingCall as unknown as typeof import('../session-cli.js').callDaemon }
+    )).rejects.toSatisfy((error: unknown) =>
+      error instanceof LarkAvatarCliError
+      && error.json === true
+      && error.error.code === 'LARK_MEDIA_DOWNLOAD_AUTH'
+      && error.error.message.includes('鉴权失败')
+    );
   });
 });

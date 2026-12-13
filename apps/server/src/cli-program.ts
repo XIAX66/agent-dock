@@ -15,6 +15,7 @@ import type {
   LarkAvatarCommonCliOptions,
   LarkAvatarConfigSetCliOptions,
   LarkAvatarDiagnosticsCliOptions,
+  LarkAvatarDownloadImageCliOptions,
   LarkAvatarDraftListCliOptions,
   LarkAvatarDraftWriteCliOptions,
   LarkAvatarInboxCleanupCliOptions,
@@ -140,6 +141,7 @@ export interface CliHandlers {
   larkMessageRead?(options: LarkMessageReadCliOptions): void | Promise<void>;
   larkMessageListen?(options: LarkMessageListenCliOptions): void | Promise<void>;
   larkAvatarSend?(options: LarkAvatarSendCliOptions): void | Promise<void>;
+  larkAvatarDownloadImage?(options: LarkAvatarDownloadImageCliOptions): void | Promise<void>;
   larkAvatarDiagnostics?(options: LarkAvatarDiagnosticsCliOptions): void | Promise<void>;
   larkAvatarReaction?(options: LarkAvatarReactionCliOptions): void | Promise<void>;
   larkAvatarReactionRoute?(options: LarkAvatarReactionRouteCliOptions): void | Promise<void>;
@@ -396,6 +398,15 @@ Examples:
 Card callback boundary:
   URL / open_url buttons work out of the box after forwarding; interactive callback / form buttons
   still rely on the originating bot app's server-side callback handler.`);
+
+  larkAvatar.command('download-image')
+    .description('按需下载飞书消息中的图片附件到本地安全路径（复用已登录个人账号权限）')
+    .requiredOption('--chat <chat>', '群名、oc_* chat_id 或数字 chat_id')
+    .requiredOption('--message <messageId>', '图片所在消息的 messageId')
+    .requiredOption('--image-key <imageKey>', '飞书图片资源 key（如 img_v3_...）')
+    .option('--out <path>', '可选输出文件路径（默认保存到系统临时目录下的安全目录）')
+    .option('--json', '输出 JSON')
+    .action(options => handlers.larkAvatarDownloadImage?.(options));
 
   larkAvatar.command('triggers')
     .description('查看最近一次飞书表情事件和触发账本（排查“加了表情没反应”）')

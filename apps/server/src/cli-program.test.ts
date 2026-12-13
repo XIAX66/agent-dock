@@ -246,6 +246,25 @@ describe('AgentDock CLI', () => {
     }));
   });
 
+  it('parses lark avatar download-image options (--chat, --message, --image-key, --out, --json)', async () => {
+    const larkAvatarDownloadImage = vi.fn();
+    await createCliProgram('0.4.0', { larkAvatarDownloadImage }).parseAsync([
+      'node', 'agent-dock', 'lark', 'avatar', 'download-image',
+      '--chat', '7246718914305097756',
+      '--message', '7300010',
+      '--image-key', 'img_v3_chart_1',
+      '--out', './chart.png',
+      '--json'
+    ]);
+    expect(larkAvatarDownloadImage).toHaveBeenCalledWith(expect.objectContaining({
+      chat: '7246718914305097756',
+      message: '7300010',
+      imageKey: 'img_v3_chart_1',
+      out: './chart.png',
+      json: true
+    }));
+  });
+
   it('parses Agent group discovery, incremental reads, sends, and waits', async () => {
     const groupPeers = vi.fn(); const groupMembers = vi.fn(); const groupMessages = vi.fn(); const groupSend = vi.fn(); const groupWait = vi.fn();
     await createCliProgram('0.0.6', { groupPeers }).parseAsync(['node', 'agent-dock', 'group', 'peers']);

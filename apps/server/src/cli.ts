@@ -13,6 +13,7 @@ import { runLarkMessageListen, runLarkMessageRead, runLarkMessageSend } from './
 import {
   LarkAvatarCliError,
   runLarkAvatarChats, runLarkAvatarConfigSet, runLarkAvatarConfigShow, runLarkAvatarDiagnostics,
+  runLarkAvatarDownloadImage,
   runLarkAvatarDraftCreate, runLarkAvatarDraftDiscard, runLarkAvatarDraftList, runLarkAvatarDraftSend,
   runLarkAvatarDraftUpdate, runLarkAvatarInboxCleanup, runLarkAvatarInboxList, runLarkAvatarListen,
   runLarkAvatarPoll, runLarkAvatarReaction, runLarkAvatarReactionRoute, runLarkAvatarSend, runLarkAvatarStatus
@@ -204,6 +205,7 @@ async function main() {
     larkMessageRead: async options => { process.stdout.write(await runLarkMessageRead(options)); },
     larkMessageListen: async options => { await runLarkMessageListen(options); },
     larkAvatarSend: async options => { process.stdout.write(await runLarkAvatarSend(options)); },
+    larkAvatarDownloadImage: async options => { process.stdout.write(await runLarkAvatarDownloadImage(options)); },
     larkAvatarDiagnostics: async options => { process.stdout.write(await runLarkAvatarDiagnostics(options)); },
     larkAvatarReaction: async options => { process.stdout.write(await runLarkAvatarReaction(options)); },
     larkAvatarReactionRoute: async options => { process.stdout.write(await runLarkAvatarReactionRoute(options)); },

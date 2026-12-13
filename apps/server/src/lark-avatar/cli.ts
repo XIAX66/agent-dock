@@ -60,6 +60,24 @@ export interface LarkAvatarSendRequest {
   match?: 'exact' | 'fuzzy';
 }
 
+export interface LarkAvatarDownloadImageCliOptions {
+  chat?: string;
+  message?: string;
+  imageKey?: string;
+  out?: string;
+  json?: boolean;
+  cwd?: string;
+  daemonDir?: string;
+}
+
+export interface LarkAvatarDownloadImageRequest {
+  chat: string;
+  messageId: string;
+  imageKey: string;
+  out?: string;
+  cwd?: string;
+}
+
 export interface LarkAvatarDiagnosticsCliOptions {
   limit?: string;
   json?: boolean;
@@ -256,6 +274,7 @@ export function formatLarkAvatarSendResult(result: Record<string, unknown>): str
 }
 
 const MEDIA_SEND_DAEMON_TIMEOUT_MS = 180_000;
+const MEDIA_DOWNLOAD_DAEMON_TIMEOUT_MS = 60_000;
 const CARD_SEND_DAEMON_TIMEOUT_MS = 60_000;
 
 const toStructuredSendError = (error: unknown): Record<string, unknown> & { code: string; message: string } => {
@@ -295,6 +314,80 @@ export async function runLarkAvatarSend(options: LarkAvatarSendCliOptions): Prom
           : {}
     );
     return options.json ? `${JSON.stringify(result, null, 2)}\n` : formatLarkAvatarSendResult(result);
+  } catch (error) {
+    const structured = toStructuredSendError(error);
+    if (options.json) {
+      throw new LarkAvatarCliError(structured, true);
+    }
+    throw new LarkAvatarCliError(
+      { ...structured, message: `[${structured.code}] ${structured.message}` },
+      false
+    );
+  }
+}
+
+export function buildLarkAvatarDownloadImageInput(
+  options: LarkAvatarDownloadImageCliOptions,
+  cwd: string = options.cwd ?? process.cwd()
+): LarkAvatarDownloadImageRequest {
+  const chat = options.chat?.trim();
+  if (!chat) throw new Error('--chat 必填：群名、oc_* chat_id 或数字 chat_id');
+  const messageId = options.message?.trim();
+  if (!messageId) throw new Error('--message 必填：图片所在消息的 messageId');
+  const imageKey = options.imageKey?.trim();
+  if (!imageKey) throw new Error('--image-key 必填：飞书图片资源 key（如 img_v3_...）');
+  if (imageKey.includes('..') || imageKey.includes('/') || imageKey.includes('\\')) {
+    throw new Error(`--image-key 格式无效：${imageKey}`);
+  }
+  let out: string | undefined;
+  if (options.out !== undefined) {
+    const trimmedOut = options.out.trim();
+    if (!trimmedOut || trimmedOut.includes('\0')) {
+      throw new Error('--out 不能为空或包含非法字符');
+    }
+    out = isAbsolute(trimmedOut) ? trimmedOut : resolve(cwd, trimmedOut);
+  }
+  return {
+    chat,
+    messageId,
+    imageKey,
+    ...(out ? { out } : {}),
+    cwd
+  };
+}
+
+export function formatLarkAvatarDownloadImageResult(result: Record<string, unknown>): string {
+  const lines = [
+    `已下载图片到本地：${String(result.path ?? '')}`,
+    `chatId=${String(result.chatId ?? '')}  messageId=${String(result.messageId ?? '')}  imageKey=${String(result.imageKey ?? '')}`
+  ];
+  const meta = [
+    result.contentType ? `类型=${String(result.contentType)}` : '',
+    typeof result.size === 'number' ? `大小=${result.size} B` : ''
+  ].filter(Boolean);
+  if (meta.length) lines.push(meta.join('  '));
+  return `${lines.join('\n')}\n`;
+}
+
+export async function runLarkAvatarDownloadImage(
+  options: LarkAvatarDownloadImageCliOptions,
+  deps: {
+    requireDaemon?: typeof requireDaemon;
+    callDaemon?: typeof callDaemon;
+  } = {}
+): Promise<string> {
+  try {
+    const body = buildLarkAvatarDownloadImageInput(options);
+    const getDaemon = deps.requireDaemon ?? requireDaemon;
+    const invokeDaemon = deps.callDaemon ?? callDaemon;
+    const result = await invokeDaemon<Record<string, unknown>>(
+      getDaemon(options.daemonDir),
+      '/api/lark-avatar/download-image',
+      'POST',
+      body,
+      { timeoutMs: MEDIA_DOWNLOAD_DAEMON_TIMEOUT_MS }
+    );
+    return options.json ? `${JSON.stringify(result, null, 2)}\n` : formatLarkAvatarDownloadImageResult(result);
   } catch (error) {
     const structured = toStructuredSendError(error);
     if (options.json) {
