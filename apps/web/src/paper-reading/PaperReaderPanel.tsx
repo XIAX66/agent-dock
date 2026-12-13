@@ -113,6 +113,7 @@ function formatFileSize(bytes: number): string {
 export function PaperReaderPanel({
   tabId,
   sessionId,
+  chatSessionId,
   initialPath,
   initialPaperId,
   initialTitle,
@@ -125,6 +126,8 @@ export function PaperReaderPanel({
 }: {
   tabId?: string;
   sessionId: string;
+  /** 左侧可见主聊天输入框对应的会话 ID：从副屏会话打开 PDF 时，文件权限仍按 sessionId 校验，而 Ask/引用/AI 总结投递到此会话。 */
+  chatSessionId?: string;
   initialPath?: string;
   initialPaperId?: string;
   initialTitle?: string;
@@ -140,12 +143,14 @@ export function PaperReaderPanel({
   const dispatchPaperPrompt = useDockStore(state => state.dispatchPaperPrompt);
   const dispatchPaperQuote = useDockStore(state => state.dispatchPaperQuote);
   const syncPaperTab = useDockStore(state => state.syncPaperTab);
+  const targetChatSessionId = chatSessionId ?? sessionId;
 
   const rootRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pageElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
-  const pageTextsCacheRef = useRef<Map<number, string>>(new Map());
+  /** 按 PDFDocumentProxy 隔离页面文本缓存，切文档后旧文档未完成的 getTextContent 无法污染新文档搜索。 */
+  const pageTextsCacheRef = useRef<WeakMap<PDFDocumentProxy, Map<number, string>>>(new WeakMap());
   const lastOpenedKeyRef = useRef<string | undefined>(undefined);
   const lastJumpKeyRef = useRef<string | undefined>(undefined);
   const stateSaveTimerRef = useRef<number | undefined>(undefined);
@@ -155,6 +160,11 @@ export function PaperReaderPanel({
   const restoreJumpKeyRef = useRef<string | undefined>(undefined);
 
   const [paper, setPaper] = useState<PaperDocumentRecord | undefined>(undefined);
+  const activePaperIdRef = useRef<string | undefined>(undefined);
+  activePaperIdRef.current = paper?.paperId;
+  /** 串行化单面板内的批注增删改请求，确保响应与服务端快照严格保序，防止旧响应覆盖较新修改。 */
+  const annotationQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingAnnotationOpsRef = useRef(0);
   const [fileUrl, setFileUrl] = useState<string | undefined>(undefined);
   const [openingPaper, setOpeningPaper] = useState(false);
   const [openError, setOpenError] = useState<string | undefined>(undefined);
@@ -162,8 +172,9 @@ export function PaperReaderPanel({
   const [pruningCache, setPruningCache] = useState(false);
   const [dragActive, setDragActive] = useState(false);
 
-  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | undefined>(undefined);
-  const [numPages, setNumPages] = useState(0);
+  const [loadedPdf, setLoadedPdf] = useState<{ paperId: string; doc: PDFDocumentProxy; numPages: number } | undefined>(undefined);
+  const pdfDoc = loadedPdf && paper && loadedPdf.paperId === paper.paperId ? loadedPdf.doc : undefined;
+  const numPages = loadedPdf && paper && loadedPdf.paperId === paper.paperId ? loadedPdf.numPages : 0;
   const [basePageSize, setBasePageSize] = useState<{ width: number; height: number }>({ width: 612, height: 792 });
   const [scale, setScale] = useState(1.1);
   const [autoFitPending, setAutoFitPending] = useState(true);
@@ -438,12 +449,13 @@ export function PaperReaderPanel({
   // Load PDF document via pdf.js whenever fileUrl changes
   useEffect(() => {
     if (!fileUrl || !paper) {
-      setPdfDoc(undefined);
-      setNumPages(0);
+      setLoadedPdf(undefined);
       return;
     }
+    const loadingPaperId = paper.paperId;
     let cancelled = false;
-    pageTextsCacheRef.current.clear();
+    // 切换文档时立即卸下旧文档代理，避免新 PDF 加载期间用新文献身份渲染旧页面。
+    setLoadedPdf(prev => (prev?.paperId === loadingPaperId ? prev : undefined));
     const loadingTask = pdfjsLib.getDocument({
       url: fileUrl,
       cMapUrl: '/pdfjs/cmaps/',
@@ -458,15 +470,14 @@ export function PaperReaderPanel({
         void doc.cleanup().catch(() => undefined);
         return;
       }
-      setPdfDoc(doc);
-      setNumPages(doc.numPages);
+      setLoadedPdf({ paperId: loadingPaperId, doc, numPages: doc.numPages });
       const firstPage = await doc.getPage(1);
       if (cancelled) return;
       const vp = firstPage.getViewport({ scale: 1 });
       setBasePageSize({ width: vp.width, height: vp.height });
 
       if (paper.pageCount !== doc.numPages) {
-        void api.paperUpdateState(sessionId, paper.paperId, { pageCount: doc.numPages }).catch(() => undefined);
+        void api.paperUpdateState(sessionId, loadingPaperId, { pageCount: doc.numPages }).catch(() => undefined);
       }
     }).catch(error => {
       if (cancelled) return;
@@ -729,7 +740,7 @@ export function PaperReaderPanel({
     if (!paper) return;
     const cleaned = cleanSelectedPdfText(payload.text);
     if (!cleaned) return;
-    dispatchPaperQuote(sessionId, {
+    dispatchPaperQuote(targetChatSessionId, {
       paperId: paper.paperId,
       title: paper.title,
       page: payload.page,
@@ -740,7 +751,7 @@ export function PaperReaderPanel({
     setEditingAnnotation(null);
     window.getSelection()?.removeAllRanges();
     showNotice(L('已引用到左侧输入框', 'Quoted into chat input'));
-  }, [L, dispatchPaperQuote, paper, sessionId, showNotice]);
+  }, [L, dispatchPaperQuote, paper, showNotice, targetChatSessionId]);
 
   // Quick dispatch action -> Left Chat Session
   const runQuickChatAction = useCallback((
@@ -757,7 +768,7 @@ export function PaperReaderPanel({
       quote: payload.text
     });
     const shouldAutoSend = overrideAutoSend ?? (action === 'ask' ? false : autoSendQuickActions);
-    dispatchPaperPrompt(sessionId, prompt, shouldAutoSend);
+    dispatchPaperPrompt(targetChatSessionId, prompt, shouldAutoSend);
     setSelection(null);
     setContextMenu(null);
     window.getSelection()?.removeAllRanges();
@@ -766,7 +777,25 @@ export function PaperReaderPanel({
         ? L('已发送到左侧对话', 'Sent to chat')
         : L('已填入左侧输入框', 'Inserted into chat composer')
     );
-  }, [L, autoSendQuickActions, dispatchPaperPrompt, paper, sessionId, showNotice]);
+  }, [L, autoSendQuickActions, dispatchPaperPrompt, paper, showNotice, targetChatSessionId]);
+
+  const enqueueAnnotationMutation = useCallback((task: () => Promise<void>): Promise<void> => {
+    pendingAnnotationOpsRef.current += 1;
+    setSavingAnnotation(true);
+    const run = async () => {
+      try {
+        await task();
+      } finally {
+        pendingAnnotationOpsRef.current = Math.max(0, pendingAnnotationOpsRef.current - 1);
+        if (pendingAnnotationOpsRef.current === 0) {
+          setSavingAnnotation(false);
+        }
+      }
+    };
+    const next = annotationQueueRef.current.then(run, run);
+    annotationQueueRef.current = next;
+    return next;
+  }, []);
 
   // Create Zotero-style highlight annotation and auto-save
   const createHighlight = useCallback(async (
@@ -774,68 +803,74 @@ export function PaperReaderPanel({
     options: { color: PaperAnnotationColor }
   ) => {
     if (!paper) return;
-    setSavingAnnotation(true);
-    try {
-      const result = await api.paperCreateAnnotation(sessionId, paper.paperId, {
-        kind: 'highlight',
-        color: options.color,
-        page: snap.page,
-        quote: snap.text,
-        comment: '',
-        tags: [],
-        rects: snap.rects
-      });
-      setPaper(result.paper);
-      setSelection(null);
-      setContextMenu(null);
-      window.getSelection()?.removeAllRanges();
-      void qc.invalidateQueries({ queryKey: ['session-papers', sessionId] });
-      showNotice(L('已自动保存高亮', 'Highlight saved'));
-    } catch (error) {
-      showNotice(error instanceof Error ? error.message : L('保存高亮失败', 'Failed to save highlight'));
-    } finally {
-      setSavingAnnotation(false);
-    }
-  }, [L, paper, qc, sessionId, showNotice]);
+    const targetPaperId = paper.paperId;
+    await enqueueAnnotationMutation(async () => {
+      try {
+        const result = await api.paperCreateAnnotation(sessionId, targetPaperId, {
+          kind: 'highlight',
+          color: options.color,
+          page: snap.page,
+          quote: snap.text,
+          comment: '',
+          tags: [],
+          rects: snap.rects
+        });
+        if (activePaperIdRef.current === targetPaperId) {
+          setPaper(result.paper);
+          setSelection(null);
+          setContextMenu(null);
+          window.getSelection()?.removeAllRanges();
+        }
+        void qc.invalidateQueries({ queryKey: ['session-papers', sessionId] });
+        showNotice(L('已自动保存高亮', 'Highlight saved'));
+      } catch (error) {
+        showNotice(error instanceof Error ? error.message : L('保存高亮失败', 'Failed to save highlight'));
+      }
+    });
+  }, [L, enqueueAnnotationMutation, paper, qc, sessionId, showNotice]);
 
   const updateAnnotationColor = useCallback(async (
     annotationId: string,
     color: PaperAnnotationColor
   ) => {
     if (!paper) return;
-    setSavingAnnotation(true);
-    try {
-      const result = await api.paperUpdateAnnotation(sessionId, paper.paperId, annotationId, { color });
-      setPaper(result.paper);
-      setEditingAnnotation(prev =>
-        prev && prev.annotation.id === annotationId
-          ? { ...prev, annotation: result.annotation }
-          : prev
-      );
-      void qc.invalidateQueries({ queryKey: ['session-papers', sessionId] });
-    } catch (error) {
-      showNotice(error instanceof Error ? error.message : L('更新高亮颜色失败', 'Failed to update highlight color'));
-    } finally {
-      setSavingAnnotation(false);
-    }
-  }, [L, paper, qc, sessionId, showNotice]);
+    const targetPaperId = paper.paperId;
+    await enqueueAnnotationMutation(async () => {
+      try {
+        const result = await api.paperUpdateAnnotation(sessionId, targetPaperId, annotationId, { color });
+        if (activePaperIdRef.current === targetPaperId) {
+          setPaper(result.paper);
+          setEditingAnnotation(prev =>
+            prev && prev.annotation.id === annotationId
+              ? { ...prev, annotation: result.annotation }
+              : prev
+          );
+        }
+        void qc.invalidateQueries({ queryKey: ['session-papers', sessionId] });
+      } catch (error) {
+        showNotice(error instanceof Error ? error.message : L('更新高亮颜色失败', 'Failed to update highlight color'));
+      }
+    });
+  }, [L, enqueueAnnotationMutation, paper, qc, sessionId, showNotice]);
 
   const removeAnnotation = useCallback(async (annotationId: string) => {
     if (!paper) return;
-    setSavingAnnotation(true);
-    try {
-      const result = await api.paperDeleteAnnotation(sessionId, paper.paperId, annotationId);
-      setPaper(result.paper);
-      setEditingAnnotation(prev => (prev?.annotation.id === annotationId ? null : prev));
-      setContextMenu(null);
-      void qc.invalidateQueries({ queryKey: ['session-papers', sessionId] });
-      showNotice(L('已删除标记', 'Annotation deleted'));
-    } catch (error) {
-      showNotice(error instanceof Error ? error.message : L('删除失败', 'Delete failed'));
-    } finally {
-      setSavingAnnotation(false);
-    }
-  }, [L, paper, qc, sessionId, showNotice]);
+    const targetPaperId = paper.paperId;
+    await enqueueAnnotationMutation(async () => {
+      try {
+        const result = await api.paperDeleteAnnotation(sessionId, targetPaperId, annotationId);
+        if (activePaperIdRef.current === targetPaperId) {
+          setPaper(result.paper);
+          setEditingAnnotation(prev => (prev?.annotation.id === annotationId ? null : prev));
+          setContextMenu(null);
+        }
+        void qc.invalidateQueries({ queryKey: ['session-papers', sessionId] });
+        showNotice(L('已删除标记', 'Annotation deleted'));
+      } catch (error) {
+        showNotice(error instanceof Error ? error.message : L('删除失败', 'Delete failed'));
+      }
+    });
+  }, [L, enqueueAnnotationMutation, paper, qc, sessionId, showNotice]);
 
   const copyText = useCallback(async (text: string) => {
     try {
@@ -855,21 +890,30 @@ export function PaperReaderPanel({
       setFindIndex(0);
       return;
     }
+    const targetDoc = pdfDoc;
+    let docTextCache = pageTextsCacheRef.current.get(targetDoc);
+    if (!docTextCache) {
+      docTextCache = new Map<number, string>();
+      pageTextsCacheRef.current.set(targetDoc, docTextCache);
+    }
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       const matches: SearchMatchEntry[] = [];
-      for (let p = 1; p <= pdfDoc.numPages; p++) {
+      for (let p = 1; p <= targetDoc.numPages; p++) {
         if (cancelled) return;
-        let text = pageTextsCacheRef.current.get(p);
+        let text = docTextCache.get(p);
         if (text === undefined) {
           try {
-            const page = await pdfDoc.getPage(p);
+            const page = await targetDoc.getPage(p);
+            if (cancelled) return;
             const content = await page.getTextContent();
+            if (cancelled) return;
             text = joinPdfTextForSearch(
               content.items.map(item => ('str' in item ? String(item.str ?? '') : ''))
             );
-            pageTextsCacheRef.current.set(p, text);
+            docTextCache.set(p, text);
           } catch {
+            if (cancelled) return;
             text = '';
           }
         }
@@ -973,7 +1017,7 @@ export function PaperReaderPanel({
 
   const sendNotesSummaryToChat = () => {
     if (!paper || paper.annotations.length === 0) return;
-    dispatchPaperPrompt(sessionId, buildNotesSummaryPrompt(paper), true);
+    dispatchPaperPrompt(targetChatSessionId, buildNotesSummaryPrompt(paper), true);
     showNotice(L('已发送全部批注给左侧 AI 总结', 'Sent all annotations to AI'));
   };
 

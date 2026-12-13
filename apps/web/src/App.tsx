@@ -9,7 +9,7 @@ import { SettingsCenterDialog } from './settings/SettingsCenterDialog';
 import { QuickThemeToggleButton } from './ThemeToggle';
 import { SidebarPwaInstallButton } from './SidebarPwaInstallButton';
 import { triggerPwaInstall, usePwaInstall } from './pwa-install';
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes } from 'react';
+import { Component, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from 'react';
 import { useMount, useEventListener, useUpdateEffect, useLocalStorageState, useMemoizedFn } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Archive, BarChart3, ChevronRight, Columns3, Folder, FolderPlus, GripVertical, LoaderCircle, Menu, MonitorDown, PanelLeftOpen, Pin, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, X } from 'lucide-react';
@@ -70,8 +70,6 @@ import { SessionPane } from './SessionPane';
 import { TerminalPanel } from './TerminalPanel';
 import { FileExplorerPanel } from './FileExplorerPanel';
 import { RawLogPanel } from './RawLogPanel';
-
-const PaperReaderPanel = lazy(() => import('./paper-reading/PaperReaderPanel'));
 import { busyStates, sessionStateLabel, stateTextTone, stateTone } from './session-states';
 import { ConfirmDialog, IconButton, SlidingSegmented } from './ui-controls';
 import { Disclosure } from './Disclosure';
@@ -94,6 +92,59 @@ import { withViewTransition } from './companion/effects';
 import { BrandLogo } from './BrandLogo';
 import { BoardWorkspace } from './board/BoardWorkspace';
 import { upsertSessionSnapshot } from './new-session-handoff';
+
+const PaperReaderPanel = lazy(() => import('./paper-reading/PaperReaderPanel'));
+
+class PaperReaderErrorBoundary extends Component<
+  {
+    resetKey: string;
+    title: string;
+    retryLabel: string;
+    closeLabel: string;
+    onClose(): void;
+    children: ReactNode;
+  },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-[13px] text-zinc-600">
+        <AlertTriangle size={22} className="text-amber-500"/>
+        <p className="font-medium text-zinc-900">{this.props.title}</p>
+        <p className="max-w-xs break-words text-[12px] text-zinc-500">{this.state.error.message}</p>
+        <div className="mt-1 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => this.setState({ error: null })}
+            className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50"
+          >
+            {this.props.retryLabel}
+          </button>
+          <button
+            type="button"
+            onClick={this.props.onClose}
+            className="rounded-lg bg-zinc-900 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-zinc-800"
+          >
+            {this.props.closeLabel}
+          </button>
+        </div>
+      </div>
+    );
+  }
+}
 
 /** 工作区行「+」弹出的 agent 快速选择菜单；fixed 定位避免被列表的 overflow 裁切。 */
 function AgentPickerMenu({ cwd, top, left, agents, creatingPair, onSelect, onClose }: { cwd: string; top: number; left: number; agents: Agent[]; creatingPair?: { agentId: string; cwd: string }; onSelect(agentId: string): void; onClose(): void }) {
@@ -1116,21 +1167,31 @@ export default function App() {
             })()
             : tab.kind === 'files' ? <FileExplorerPanel key={tab.id} sessionId={tab.anchorSessionId ?? primarySession.id} cwd={sortedSessions.find(item => item.id === tab.anchorSessionId)?.cwd ?? primarySession.cwd} initialPath={tab.filePath} targetLine={tab.fileLine} targetEndLine={tab.fileEndLine} previewNonce={tab.filePreviewNonce} onClose={() => { setPaneMenuAnchor(undefined); togglePane(); }} disabledReason={(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost ? L(`SSH 远端会话（${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}）暂不支持文件浏览；终端面板可以直接连到远端。`, `File explorer is not yet supported for SSH remote sessions (${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}); use the Terminal panel to connect directly.`) : undefined}/>
             : tab.kind === 'paper' ? (
-              <Suspense key={tab.id} fallback={<div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('正在加载阅读模式…', 'Loading Reading Mode…')}</div>}>
-                <PaperReaderPanel
-                  tabId={tab.id}
-                  sessionId={tab.anchorSessionId ?? primarySession.id}
-                  initialPath={tab.paperPath}
-                  initialPaperId={tab.paperId}
-                  initialTitle={tab.paperTitle}
-                  targetPage={tab.paperPage}
-                  targetAnchorText={tab.paperAnchorText}
-                  openNonce={tab.paperNonce}
-                  autoResume={tab.paperAutoResume !== false}
-                  onClose={() => { setPaneMenuAnchor(undefined); togglePane(); }}
-                  disabledReason={(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost ? L(`SSH 远端会话（${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}）暂不支持本机阅读模式。`, `Reading Mode is not yet supported for SSH remote sessions (${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}).`) : undefined}
-                />
-              </Suspense>
+              <PaperReaderErrorBoundary
+                key={tab.id}
+                resetKey={`${tab.id}:${tab.paperNonce ?? 0}:${tab.paperPath ?? ''}:${tab.paperId ?? ''}`}
+                title={L('阅读模式加载失败', 'Failed to load Reading Mode')}
+                retryLabel={L('重试', 'Retry')}
+                closeLabel={L('关闭阅读器', 'Close reader')}
+                onClose={() => { setPaneMenuAnchor(undefined); togglePane(); }}
+              >
+                <Suspense fallback={<div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('正在加载阅读模式…', 'Loading Reading Mode…')}</div>}>
+                  <PaperReaderPanel
+                    tabId={tab.id}
+                    sessionId={tab.anchorSessionId ?? primarySession.id}
+                    chatSessionId={primarySession.id}
+                    initialPath={tab.paperPath}
+                    initialPaperId={tab.paperId}
+                    initialTitle={tab.paperTitle}
+                    targetPage={tab.paperPage}
+                    targetAnchorText={tab.paperAnchorText}
+                    openNonce={tab.paperNonce}
+                    autoResume={tab.paperAutoResume !== false}
+                    onClose={() => { setPaneMenuAnchor(undefined); togglePane(); }}
+                    disabledReason={(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost ? L(`SSH 远端会话（${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}）暂不支持本机阅读模式。`, `Reading Mode is not yet supported for SSH remote sessions (${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}).`) : undefined}
+                  />
+                </Suspense>
+              </PaperReaderErrorBoundary>
             )
             : tab.kind === 'raw' ? <RawLogPanel key={tab.id} sessionId={tab.anchorSessionId ?? primarySession.id} active={paneOpen && tab.id === activeTabId}/>
             : (() => { const session = sortedSessions.find(item => item.id === tab.sessionId); return session ? <SessionPane key={tab.id} session={session} agent={agents.data?.find(agent => agent.id === session.agentId)} pane="secondary" onOpenSidebar={() => setSidebarOpen(true)} onOpenRawLog={openRawLog} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/> : <div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('会话已不存在。', 'Session no longer exists.')}</div>; })()
