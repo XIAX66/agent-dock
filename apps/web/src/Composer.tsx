@@ -15,6 +15,8 @@ import { HoverTooltip } from './HoverTooltip';
 import { Spinner } from './Loaders';
 import { PluginIcon } from './output-plugins/PluginIcon';
 import { composerKeyAction, createCompositionGuard } from './composer-keyboard';
+import { useComposerSendShortcut } from './composer-prefs';
+import { isMac } from './useShortcuts';
 import { composerSubmitValue, filterAgentModels, filterWorkspaceOptions, isExplicitWorkspacePath, referenceFromUpload, replaceSlashQuery, resolveTopLeftPopoverPlacement, resolveWorkspaceEnterTarget, shouldDismissComposerPanel, slashQuery, uploadSessionFile, workspaceLabel as displayWorkspaceLabel, type ComposerPopoverPlacement, type ComposerReference, type ContextStats, type ModelReadiness } from './composer-utils';
 import { isPdfFilePath } from './paper-reading/paper-utils';
 import { useDockStore, type PaperQuotePayload } from './store';
@@ -480,6 +482,9 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
   const [editorHasContent, setEditorHasContent] = useState(() => value.trim().length > 0);
   // 输入法组合态由编辑器上的 composition 事件驱动，键盘处理读同一份状态。
   const [compositionGuard] = useState(createCompositionGuard);
+  const sendShortcut = useComposerSendShortcut();
+  const mac = isMac();
+  const modKeyLabel = mac ? '⌘' : 'Ctrl';
   // 光标前当前文本块的纯文本。Milkdown 的文档位置与 Markdown 字符串偏移不是一回事，
   // 所以 / 查询只看光标前这段纯文本，替换动作也交给编辑器按文档位置做。
   const [beforeCaret, setBeforeCaret] = useState(value);
@@ -704,7 +709,8 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
       commandPanel,
       hasCommand: Boolean(visibleCommands[0]),
       hasSkill: Boolean(visibleSkills[0]),
-      canSend: liveCanSend
+      canSend: liveCanSend,
+      sendShortcut
     });
     switch (action.type) {
       case 'ignore':
@@ -1304,7 +1310,7 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
       })}</div>}
       {uploading.length > 0 && <div className={`flex items-center gap-1.5 px-2.5 pb-1 text-[12px] text-zinc-500 ${showTopBar ? 'pt-1' : ''}`}><RefreshCw size={11} className="shrink-0 animate-spin text-zinc-400"/><span className="truncate">{L("正在上传", "Uploading")} {uploading.length > 1 ? L(`${uploading.length} 个文件`, `${uploading.length} file(s)`) : uploading[0]}…</span></div>}
       <div className={draftSubmitting ? 'pointer-events-none opacity-75 transition-opacity duration-150' : undefined}>
-        <ComposerEditor ref={node => { editor.current = node; if (externalEditorRef) externalEditorRef.current = node; }} hasTopBar={showTopBar && !hasTopBanner} value={value} ariaLabel={L("消息", "Message")} placeholder={paperQuote ? L("输入你的问题，或直接按 Enter 翻译并解释这段内容…", "Ask a question, or press Enter to translate & explain…") : (placeholder ?? <><span className="hidden sm:inline">{L("输入消息，Enter 发送，Shift+Enter 换行；/ 选择 Skill 或命令，可粘贴/拖入文件", "Type a message (Enter to send, Shift+Enter for newline; / for Skills or commands, paste/drop files)")}</span><span className="sm:hidden">{L("输入消息，/ 选择命令", "Type a message, / for commands")}</span></>)} onChange={next => { onChange(next); if (panel !== 'models' && panel !== 'reasoning' && panel !== 'engine' && panel !== 'systemPrompt' && panel !== 'plugins') setPanel(undefined); }} onCaretChange={setBeforeCaret} onContentChange={setEditorHasContent} onKeydown={keyboard} compositionGuard={compositionGuard} onFiles={files => { for (const file of files) void uploadFile(file); }}/>
+        <ComposerEditor ref={node => { editor.current = node; if (externalEditorRef) externalEditorRef.current = node; }} hasTopBar={showTopBar && !hasTopBanner} enterInsertsNewline={sendShortcut !== 'enter'} value={value} ariaLabel={L("消息", "Message")} placeholder={paperQuote ? (sendShortcut === 'mod-enter' ? L(`输入你的问题，或直接按 ${modKeyLabel}+Enter 翻译并解释这段内容…`, `Ask a question, or press ${modKeyLabel}+Enter to translate & explain…`) : sendShortcut === 'button-only' ? L("输入你的问题，或直接点击发送按钮翻译并解释这段内容…", "Ask a question, or click Send to translate & explain…") : L("输入你的问题，或直接按 Enter 翻译并解释这段内容…", "Ask a question, or press Enter to translate & explain…")) : (placeholder ?? <><span className="hidden sm:inline">{sendShortcut === 'mod-enter' ? L(`输入消息，${modKeyLabel}+Enter 发送，Enter 换行；/ 选择 Skill 或命令，可粘贴/拖入文件`, `Type a message (${modKeyLabel}+Enter to send, Enter for newline; / for Skills or commands, paste/drop files)`) : sendShortcut === 'button-only' ? L("输入消息，Enter 换行，点击发送按钮发送；/ 选择 Skill 或命令，可粘贴/拖入文件", "Type a message (Enter for newline, click send button to send; / for Skills or commands, paste/drop files)") : L("输入消息，Enter 发送，Shift+Enter 换行；/ 选择 Skill 或命令，可粘贴/拖入文件", "Type a message (Enter to send, Shift+Enter for newline; / for Skills or commands, paste/drop files)")}</span><span className="sm:hidden">{L("输入消息，/ 选择命令", "Type a message, / for commands")}</span></>)} onChange={next => { onChange(next); if (panel !== 'models' && panel !== 'reasoning' && panel !== 'engine' && panel !== 'systemPrompt' && panel !== 'plugins') setPanel(undefined); }} onCaretChange={setBeforeCaret} onContentChange={setEditorHasContent} onKeydown={keyboard} compositionGuard={compositionGuard} onFiles={files => { for (const file of files) void uploadFile(file); }}/>
       </div>
       {aiUndo?.canUndo && <div className="mx-1.5 mb-1 flex items-center justify-end">
         <AiUndoCapsule undoDepth={aiUndo.undoDepth} lastLabel={aiUndo.lastLabel} undoing={aiUndo.undoing} onUndo={aiUndo.undo} onDismiss={aiUndo.clearUndo}/>
@@ -1336,7 +1342,7 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
             ? <button type="button" disabled aria-busy="true" data-testid="composer-submit-loading" aria-label={sendingLabel ?? L("正在创建会话并发送", "Creating session and sending")} className="inline-flex h-8 shrink-0 cursor-wait items-center gap-1.5 whitespace-nowrap rounded-full bg-accent px-3 text-[12px] font-medium text-accent-fg opacity-90 shadow-[0_1px_2px_rgba(0,0,0,.16)]"><Spinner size={12} label={sendingLabel ?? L("创建中…", "Creating…")} className="opacity-95"/><span>{sendingLabel ?? L("创建中…", "Creating…")}</span></button>
             : !draft && busy && !hasComposerText && !references.length && !paperQuote
               ? <button type="button" onClick={onInterrupt} aria-label={L("中断当前任务", "Stop current task")} className="ui-press grid h-8 w-8 place-items-center rounded-full bg-zinc-900 text-white hover:bg-zinc-700 active:scale-95"><Square size={12} fill="currentColor"/></button>
-              : <span className="shrink-0" title={modelReadiness.kind === 'blocked' ? modelReadiness.reason : undefined}><button type="button" disabled={!canSend} onClick={() => { setSubmitEpoch(epoch => epoch + 1); onSubmit(composerSubmitValue(editor.current?.getValue(), value)); }} aria-label={sendLabel} aria-keyshortcuts="Enter" title={L(`${sendLabel}（Enter 发送，Shift+Enter 换行）`, `${sendLabel} (Enter to send, Shift+Enter for newline)`)} className="ui-press grid h-8 w-8 place-items-center rounded-full bg-accent text-accent-fg shadow-[0_1px_2px_rgba(0,0,0,.16)] hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 disabled:opacity-100 disabled:shadow-none"><ArrowUp size={15} strokeWidth={2.2}/></button></span>}
+              : <span className="shrink-0" title={modelReadiness.kind === 'blocked' ? modelReadiness.reason : undefined}><button type="button" disabled={!canSend} onClick={() => { setSubmitEpoch(epoch => epoch + 1); onSubmit(composerSubmitValue(editor.current?.getValue(), value)); }} aria-label={sendLabel} aria-keyshortcuts={sendShortcut === 'enter' ? 'Enter' : sendShortcut === 'mod-enter' ? (mac ? 'Meta+Enter' : 'Control+Enter') : undefined} title={sendShortcut === 'mod-enter' ? L(`${sendLabel}（${modKeyLabel}+Enter 发送，Enter 换行）`, `${sendLabel} (${modKeyLabel}+Enter to send, Enter for newline)`) : sendShortcut === 'button-only' ? L(`${sendLabel}（仅点击发送，已禁用快捷键发送）`, `${sendLabel} (Click to send, keyboard shortcut disabled)`) : L(`${sendLabel}（Enter 发送，Shift+Enter 换行）`, `${sendLabel} (Enter to send, Shift+Enter for newline)`)} className="ui-press grid h-8 w-8 place-items-center rounded-full bg-accent text-accent-fg shadow-[0_1px_2px_rgba(0,0,0,.16)] hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 disabled:opacity-100 disabled:shadow-none"><ArrowUp size={15} strokeWidth={2.2}/></button></span>}
       </div></div>
     </div></div></div>;
 }

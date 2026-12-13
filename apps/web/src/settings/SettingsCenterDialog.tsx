@@ -9,6 +9,7 @@ import {
   Bell,
   Bot,
   ChevronRight,
+  CornerDownLeft,
   Cpu,
   FolderOpen,
   Globe,
@@ -47,6 +48,9 @@ import { NotificationSettingsDialog } from '../NotificationSettingsDialog';
 import { OutputPluginsCenterPanel } from '../output-plugins/OutputPluginsCenterPanel';
 import { ScheduleDialog } from '../ScheduleDialog';
 import { SelfUpdateNotice } from '../SelfUpdateNotice';
+import { SendShortcutSegmented } from '../SendShortcutSegmented';
+import { useComposerSendShortcut } from '../composer-prefs';
+import { isMac } from '../useShortcuts';
 import { SideChatConfigPanel } from '../SideChatConfigPanel';
 import { TaskRecoverySettingsDialog } from '../TaskRecoverySettingsDialog';
 import { ThemeStudioDialog } from '../ThemeStudioDialog';
@@ -292,6 +296,8 @@ function GeneralFlatPanel({
 }) {
   const locale = useLocale();
   const localePreference = useLocalePreference();
+  const sendShortcut = useComposerSendShortcut();
+  const modKey = isMac() ? '⌘' : 'Ctrl';
   const t = useT();
   const L = useBi();
   const activeTheme = useActiveTheme();
@@ -489,7 +495,38 @@ function GeneralFlatPanel({
         </div>
       </SettingsFlatSection>
 
-      {/* 4. 工作区与数据工具 */}
+      {/* 4. 输入与发送 */}
+      <SettingsFlatSection
+        sectionId="input"
+        testId="settings-input-section"
+        icon={CornerDownLeft}
+        title={t('settings.general.input.title')}
+        description={t('settings.general.input.desc')}
+        highlighted={highlightedSection === 'input'}
+      >
+        <div className="overflow-hidden rounded-2xl border border-zinc-200 bg-white divide-y divide-zinc-100">
+          <div
+            data-testid="settings-send-shortcut-row"
+            className="flex flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-zinc-900">{t('settings.general.input.sendShortcutLabel')}</div>
+              <div className="mt-0.5 text-[12px] text-zinc-500">
+                {sendShortcut === 'mod-enter'
+                  ? t('settings.general.input.sendShortcutDescModEnter', { mod: modKey })
+                  : sendShortcut === 'button-only'
+                    ? t('settings.general.input.sendShortcutDescButtonOnly')
+                    : t('settings.general.input.sendShortcutDescEnter')}
+              </div>
+            </div>
+            <div className="w-full sm:w-[244px] sm:shrink-0">
+              <SendShortcutSegmented/>
+            </div>
+          </div>
+        </div>
+      </SettingsFlatSection>
+
+      {/* 5. 工作区与数据工具 */}
       <SettingsFlatSection
         sectionId="tools"
         testId="settings-workspace-tools"

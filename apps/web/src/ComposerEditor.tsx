@@ -72,6 +72,8 @@ interface ComposerEditorProps {
   compositionGuard: CompositionGuard;
   /** 顶部存在顶栏（左上角交互插件或右上角执行引擎）时收紧上内边距，避免顶部留白过厚。 */
   hasTopBar?: boolean;
+  /** Enter 不用于发送时（如 Cmd/Ctrl+Enter 或仅点击发送），允许普通 Enter 在列表内续项/退出列表。 */
+  enterInsertsNewline?: boolean;
   onFiles(files: File[]): void;
 }
 
@@ -144,7 +146,7 @@ function caretToEnd(ctx: Ctx): void {
  * 列表相关的按键必须在捕获阶段先处理：Enter 已经被「发送」占用，列表续项只能用
  * Shift+Enter；Tab/Shift+Tab 也要在 Milkdown 的 indent 插件之前改成真正的层级移动。
  */
-function handleListKey(ctx: Ctx, event: KeyboardEvent): boolean {
+function handleListKey(ctx: Ctx, event: KeyboardEvent, allowPlainEnter = false): boolean {
   const view = ctx.get(editorViewCtx);
   const listItemType = view.state.schema.nodes.list_item;
   if (!listItemType) return false;
@@ -158,7 +160,10 @@ function handleListKey(ctx: Ctx, event: KeyboardEvent): boolean {
     return true;
   }
 
-  if (event.key !== 'Enter' || !event.shiftKey) return false;
+  const isListEnter = event.key === 'Enter' && (
+    event.shiftKey || (allowPlainEnter && !event.metaKey && !event.ctrlKey && !event.altKey)
+  );
+  if (!isListEnter) return false;
   const transaction = continueList(view.state, listItemType);
   if (!transaction) return false;
   view.dispatch(transaction.scrollIntoView());
@@ -447,15 +452,30 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
       // 普通字符/方向键/退格等直接放行，既不进 Milkdown ctx 也不触发 Composer 键盘分发。
       if (key !== 'Enter' && key !== 'Escape' && key !== 'Tab') return;
       // 列表续项/缩进先于 Composer 的 Enter 发送与其他 keymap。
-      if ((key === 'Tab' || (key === 'Enter' && event.shiftKey)) && editor.current?.action(ctx => handleListKey(ctx, event.nativeEvent))) {
+      if ((key === 'Tab' || (key === 'Enter' && event.shiftKey)) && editor.current?.action(ctx => handleListKey(ctx, event.nativeEvent, false))) {
         event.preventDefault();
         event.stopPropagation();
         return;
       }
       if (key === 'Tab') return;
-      if (!latest.current.onKeydown(event.nativeEvent)) return;
-      event.preventDefault();
-      event.stopPropagation();
+      if (latest.current.onKeydown(event.nativeEvent)) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      // 当 Enter 用于换行且未被上层（如 `/` 命令面板）消费时，支持列表内普通 Enter 续项/空项退出。
+      if (
+        key === 'Enter'
+        && !event.shiftKey
+        && !event.metaKey
+        && !event.ctrlKey
+        && !event.altKey
+        && latest.current.enterInsertsNewline
+        && editor.current?.action(ctx => handleListKey(ctx, event.nativeEvent, true))
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
     }} onPasteCapture={event => {
     const clipboardData = event.clipboardData;
     if (!clipboardData) return;

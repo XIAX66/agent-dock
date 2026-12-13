@@ -86,6 +86,8 @@ export function createCompositionGuard(now: () => number = () => Date.now()): Co
   };
 }
 
+import type { ComposerSendShortcut } from './composer-prefs';
+
 export function composerKeyAction(event: ComposerKeyboardEvent, options: {
   guard: CompositionGuard;
   panelOpen: boolean;
@@ -93,15 +95,21 @@ export function composerKeyAction(event: ComposerKeyboardEvent, options: {
   hasCommand: boolean;
   hasSkill: boolean;
   canSend: boolean;
+  sendShortcut?: ComposerSendShortcut;
 }): ComposerKeyAction {
   if (options.guard.classify(event) !== 'none') return { type: 'ignore' };
   if (event.key === 'Escape' && options.panelOpen) return { type: 'dismiss' };
   if (event.key !== 'Enter') return { type: 'pass' };
-  // Shift+Enter 交给编辑器插入换行；组合态已在上面拦掉。
+  // Shift+Enter 始终换行；组合态已在上面拦掉。
   if (event.shiftKey) return { type: 'newline' };
   if (options.commandPanel && !event.metaKey && !event.ctrlKey) {
     if (options.hasCommand) return { type: 'choose-command' };
     if (options.hasSkill) return { type: 'choose-skill' };
+  }
+  const shortcut = options.sendShortcut ?? 'enter';
+  if (shortcut === 'button-only') return { type: 'newline' };
+  if (shortcut === 'mod-enter') {
+    if (!(event.metaKey || event.ctrlKey)) return { type: 'newline' };
   }
   if (options.canSend) return { type: 'send' };
   return { type: 'handled' };

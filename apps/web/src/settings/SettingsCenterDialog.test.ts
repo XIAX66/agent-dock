@@ -529,4 +529,22 @@ describe('SettingsCenterDialog flat single-level rendering across categories & v
     const withoutNativeZh = enHtml.replaceAll('简体中文', '');
     expect(/[\u4e00-\u9fff]/.test(withoutNativeZh)).toBe(false);
   });
+
+  it('renders Send Message Shortcut switcher in General and indexes it in bilingual search', () => {
+    const html = renderDialog();
+    expect(html).toContain('data-testid="settings-input-section"');
+    expect(html).toContain('data-testid="send-shortcut-segmented"');
+    expect(html).toContain('data-testid="send-shortcut-option-enter"');
+    expect(html).toContain('data-testid="send-shortcut-option-mod-enter"');
+    expect(html).toContain('data-testid="send-shortcut-option-button-only"');
+
+    const zhHits = searchSettingsItems('误触');
+    expect(zhHits[0]?.id).toBe('send-shortcut');
+    expect(zhHits[0]?.category).toBe('general');
+    expect(zhHits[0]?.section).toBe('input');
+
+    const enHits = searchSettingsItems('send shortcut', { locale: 'en-US' });
+    expect(enHits[0]?.id).toBe('send-shortcut');
+    expect(normalizeSettingsTarget('general', 'send-shortcut')).toEqual({ category: 'general', section: 'input' });
+  });
 });

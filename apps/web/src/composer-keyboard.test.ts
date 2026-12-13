@@ -125,3 +125,36 @@ describe('composerKeyAction 面板与普通按键', () => {
     expect(composerKeyAction({ key: 'a' }, options)).toEqual({ type: 'pass' });
   });
 });
+
+describe('composerKeyAction 发送快捷键模式', () => {
+  it('mod-enter 模式：普通 Enter 与 Shift+Enter 换行，Cmd/Ctrl+Enter 发送', () => {
+    const guard = createCompositionGuard();
+    const base = { guard, panelOpen: false, commandPanel: false, hasCommand: false, hasSkill: false, canSend: true, sendShortcut: 'mod-enter' as const };
+    expect(composerKeyAction({ key: 'Enter' }, base)).toEqual({ type: 'newline' });
+    expect(composerKeyAction({ key: 'Enter', shiftKey: true }, base)).toEqual({ type: 'newline' });
+    expect(composerKeyAction({ key: 'Enter', metaKey: true }, base)).toEqual({ type: 'send' });
+    expect(composerKeyAction({ key: 'Enter', ctrlKey: true }, base)).toEqual({ type: 'send' });
+    expect(composerKeyAction({ key: 'Enter', metaKey: true, shiftKey: true }, base)).toEqual({ type: 'newline' });
+    expect(composerKeyAction({ key: 'Enter', metaKey: true }, { ...base, canSend: false })).toEqual({ type: 'handled' });
+  });
+
+  it('mod-enter 模式：命令面板打开时纯 Enter 仍选择命令，Cmd/Ctrl+Enter 直接发送', () => {
+    const guard = createCompositionGuard();
+    const options = { guard, panelOpen: true, commandPanel: true, hasCommand: true, hasSkill: true, canSend: true, sendShortcut: 'mod-enter' as const };
+    expect(composerKeyAction({ key: 'Enter' }, options)).toEqual({ type: 'choose-command' });
+    expect(composerKeyAction({ key: 'Enter', metaKey: true }, options)).toEqual({ type: 'send' });
+  });
+
+  it('button-only 模式：任何 Enter 组合均不发送，仅命令面板打开时纯 Enter 选择命令', () => {
+    const guard = createCompositionGuard();
+    const base = { guard, panelOpen: false, commandPanel: false, hasCommand: false, hasSkill: false, canSend: true, sendShortcut: 'button-only' as const };
+    expect(composerKeyAction({ key: 'Enter' }, base)).toEqual({ type: 'newline' });
+    expect(composerKeyAction({ key: 'Enter', shiftKey: true }, base)).toEqual({ type: 'newline' });
+    expect(composerKeyAction({ key: 'Enter', metaKey: true }, base)).toEqual({ type: 'newline' });
+    expect(composerKeyAction({ key: 'Enter', ctrlKey: true }, base)).toEqual({ type: 'newline' });
+
+    const withPanel = { ...base, panelOpen: true, commandPanel: true, hasSkill: true };
+    expect(composerKeyAction({ key: 'Enter' }, withPanel)).toEqual({ type: 'choose-skill' });
+    expect(composerKeyAction({ key: 'Enter', metaKey: true }, withPanel)).toEqual({ type: 'newline' });
+  });
+});
