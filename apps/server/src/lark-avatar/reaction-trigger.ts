@@ -158,6 +158,8 @@ export function buildReactionPrompt(input: {
   context: LarkReactionMessage[];
   userId?: string;
   accountName?: string;
+  /** 本轮最终回答是否会被静默回复到飞书原消息。 */
+  replyToLark?: boolean;
 }): string {
   const { target } = input;
   const chatLabel = target.chatName?.trim() || target.chatId;
@@ -172,9 +174,14 @@ export function buildReactionPrompt(input: {
     const body = clip((message.content || '').replace(/\s+/g, ' ').trim() || `[消息类型 ${message.messageType ?? 'unknown'}]`, 800);
     return `${index + 1}. [${time || '时间未知'}] ${who}: ${body}${marker}`;
   });
-  const routeLine = input.route === 'main'
-    ? '这一轮发到主会话：直接处理目标消息指向的事，不要向飞书发送消息，也不要新增用户气泡。'
-    : '这一轮在独立会话处理：直接处理目标消息指向的事，不要向飞书发送消息。';
+  const routeLine = input.replyToLark
+    ? [
+        input.route === 'main' ? '这一轮发到主会话：直接处理目标消息指向的事。' : '这一轮在独立会话处理：直接处理目标消息指向的事。',
+        '你的最后一段回复会由系统自动回复到目标消息下（思考和工具过程不会发出），请写成可以直接发到飞书的答复；不要自行调用飞书工具发送消息，也不要写进本地路径、密钥等内部信息。'
+      ].join('\n')
+    : input.route === 'main'
+      ? '这一轮发到主会话：直接处理目标消息指向的事，不要向飞书发送消息，也不要新增用户气泡。'
+      : '这一轮在独立会话处理：直接处理目标消息指向的事，不要向飞书发送消息。';
   return [
     `用户在飞书消息上添加了「${input.emoji}」表情，触发这一轮 Agent。没有新的文字输入，请直接结合上下文处理目标消息指向的事。`,
     '这是表情触发轮次：不要复述这段说明，也不要等待用户重新描述。',

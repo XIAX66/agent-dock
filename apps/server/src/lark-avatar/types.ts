@@ -24,6 +24,8 @@ export type LarkAvatarReplyForwardMode = (typeof replyForwardModes)[number];
 export const messageRoutes = ['avatar', 'main'] as const;
 /** avatar：按聊天/话题复用独立替身会话；main：直接投递到当前主会话。 */
 export type LarkAvatarMessageRoute = (typeof messageRoutes)[number];
+/** 表情触发回复方式：reply 引用回复原消息（原消息在话题里则留在话题），thread 以原消息为根开话题。 */
+export type LarkReactionReplyMode = 'reply' | 'thread';
 
 export const contextScopes = ['anchor', 'chat'] as const;
 export type LarkAvatarContextScope = (typeof contextScopes)[number];
@@ -87,6 +89,9 @@ export interface LarkAvatarConfig {
   reactionTriggerRoute: LarkReactionRoute;
   /** 忽略机器人/应用添加的表情，默认 true。 */
   reactionTriggerIgnoreBots: boolean;
+  /** 表情触发轮次结束后，把最终回答静默回复到原消息；默认关。 */
+  reactionReplyEnabled: boolean;
+  reactionReplyMode: LarkReactionReplyMode;
   /** 加在 Agent 发出的每条消息末尾。 */
   replySignature: string;
   /** Agent 单轮超时秒数；0 表示不限制。 */
@@ -135,6 +140,8 @@ export interface PublicLarkAvatarConfig {
   reactionTriggerEmoji: string;
   reactionTriggerRoute: LarkReactionRoute;
   reactionTriggerIgnoreBots: boolean;
+  reactionReplyEnabled: boolean;
+  reactionReplyMode: LarkReactionReplyMode;
   replySignature: string;
   agentTimeoutSeconds: number;
   listening: boolean;

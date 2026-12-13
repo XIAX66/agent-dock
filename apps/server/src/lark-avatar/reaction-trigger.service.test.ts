@@ -29,6 +29,8 @@ const baseConfig = (overrides: Partial<LarkAvatarConfig> = {}): LarkAvatarConfig
   reactionTriggerEmoji: 'THUMBSUP',
   reactionTriggerRoute: 'main',
   reactionTriggerIgnoreBots: true,
+  reactionReplyEnabled: false,
+  reactionReplyMode: 'reply',
   replySignature: '',
   agentTimeoutSeconds: 0,
   listening: true,
@@ -266,6 +268,54 @@ describe('Lark avatar reaction trigger', () => {
     await bot.service.handleReaction({ ...userReaction, operatorType: 'bot', operatorId: 'cli_bot', actionTime: '1' }, port());
     expect(bot.service.reactionDiagnostics().lastEvent).toMatchObject({ outcome: 'ignored:bot_reaction' });
     expect(bot.store.listReactionTriggers()[0]).toMatchObject({ state: 'ignored', reason: 'bot_reaction', actionTime: '1' });
+  });
+
+  it('quietly replies only the final answer to the original message once the turn completes', async () => {
+    const { service, runtime, mainDispatches } = harness({ mainSessionId: 'ses_main', config: { reactionReplyEnabled: true } });
+    const listeners: Array<(event: any) => void> = [];
+    runtime.subscribe = (_id, listener) => { listeners.push(listener); return () => { listeners.splice(listeners.indexOf(listener), 1); }; };
+    const replyText = vi.fn(async () => ({ messageId: 'om_reply' }));
+    await service.handleReaction(userReaction, port({ replyText, getMessage: vi.fn(async () => ({ ...message, threadId: 'omt_1' })) }));
+    const emit = (task: Record<string, unknown>) => { for (const listener of [...listeners]) listener({ type: 'task', data: { task } }); };
+    emit({ id: 'task_other', status: 'completed', finalText: '别的轮次' });
+    emit({ id: 'task_main_1', status: 'running' });
+    expect(replyText).not.toHaveBeenCalled();
+    emit({ id: 'task_main_1', status: 'completed', finalText: '整理好了' });
+    expect(replyText).toHaveBeenCalledTimes(1);
+    expect(replyText).toHaveBeenCalledWith({ messageId: 'om_target', text: '整理好了', replyInThread: true });
+    expect(listeners).toHaveLength(0);
+    expect(mainDispatches[0]!.agentPrompt).toContain('自动回复到目标消息下');
+  });
+
+  it('opens a thread on the original message in thread mode', async () => {
+    const { service, runtime } = harness({ mainSessionId: 'ses_main', config: { reactionReplyEnabled: true, reactionReplyMode: 'thread' } });
+    let listener: ((event: any) => void) | undefined;
+    runtime.subscribe = (_id, next) => { listener = next; return () => { listener = undefined; }; };
+    const replyText = vi.fn(async () => ({ messageId: 'om_reply' }));
+    await service.handleReaction(userReaction, port({ replyText }));
+    listener?.({ type: 'task', data: { task: { id: 'task_main_1', status: 'completed', finalText: '好了' } } });
+    expect(replyText).toHaveBeenCalledWith({ messageId: 'om_target', text: '好了', replyInThread: true });
+  });
+
+  it('does not reply or promise a reply when the switch is off', async () => {
+    const { service, runtime, mainDispatches } = harness({ mainSessionId: 'ses_main' });
+    const subscribe = vi.fn(() => () => undefined);
+    runtime.subscribe = subscribe;
+    const replyText = vi.fn(async () => ({ messageId: 'om_reply' }));
+    await service.handleReaction(userReaction, port({ replyText }));
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(mainDispatches[0]!.agentPrompt).toContain('不要向飞书发送消息');
+  });
+
+  it('does not reply when the turn is interrupted', async () => {
+    const { service, runtime } = harness({ mainSessionId: 'ses_main', config: { reactionReplyEnabled: true } });
+    let listener: ((event: any) => void) | undefined;
+    runtime.subscribe = (_id, next) => { listener = next; return () => { listener = undefined; }; };
+    const replyText = vi.fn(async () => ({ messageId: 'om_reply' }));
+    await service.handleReaction(userReaction, port({ replyText }));
+    listener?.({ type: 'task', data: { task: { id: 'task_main_1', status: 'interrupted', finalText: '半截' } } });
+    expect(replyText).not.toHaveBeenCalled();
+    expect(listener).toBeUndefined();
   });
 
   it('creates an independent session for the message thread', async () => {

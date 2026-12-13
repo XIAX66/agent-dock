@@ -137,6 +137,8 @@ const stateFromRow = (row: StateRow): LarkAvatarState => {
       // 历史配置可能残留已下线的 private_chat 等路由，读库时平滑降级为安全的 main。
       reactionTriggerRoute: routeFromUnknown(parsed.reactionTriggerRoute) ?? 'main',
       reactionTriggerIgnoreBots: parsed.reactionTriggerIgnoreBots !== false,
+      reactionReplyEnabled: parsed.reactionReplyEnabled === true,
+      reactionReplyMode: parsed.reactionReplyMode === 'thread' ? 'thread' : 'reply',
       replySignature: typeof parsed.replySignature === 'string' ? parsed.replySignature : '',
       agentTimeoutSeconds: Number.isFinite(Number(parsed.agentTimeoutSeconds))
         ? Math.min(86_400, Math.max(0, Math.floor(Number(parsed.agentTimeoutSeconds))))

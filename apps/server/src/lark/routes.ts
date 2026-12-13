@@ -315,6 +315,9 @@ const avatarReactionPort = (
       sourceBadge: buildLarkOriginSourceBadge(undefined, 'emoji'),
       ...(input.mentionOpenId ? { mentionOpenId: input.mentionOpenId } : {})
     });
+  },
+  async replyText(input) {
+    return await service.replyText(input);
   }
   };
 };

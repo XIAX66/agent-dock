@@ -372,6 +372,8 @@ export function LarkAvatarPanel() {
   const [reactionTriggerEmoji, setReactionTriggerEmoji] = useState('');
   const [reactionTriggerRoute, setReactionTriggerRoute] = useState<LarkAvatarReactionRoute>('main');
   const [reactionTriggerIgnoreBots, setReactionTriggerIgnoreBots] = useState(true);
+  const [reactionReplyEnabled, setReactionReplyEnabled] = useState(false);
+  const [reactionReplyMode, setReactionReplyMode] = useState<'reply' | 'thread'>('reply');
   const [replySignature, setReplySignature] = useState('');
   const [agentTimeoutSeconds, setAgentTimeoutSeconds] = useState(7_200);
   const [listenMode, setListenMode] = useState<'all' | 'selected'>('all');
@@ -461,6 +463,8 @@ export function LarkAvatarPanel() {
     setReactionTriggerEmoji(config.data.config.reactionTriggerEmoji ?? '');
     setReactionTriggerRoute(normalizeLarkAvatarReactionRoute(config.data.config.reactionTriggerRoute));
     setReactionTriggerIgnoreBots(config.data.config.reactionTriggerIgnoreBots ?? true);
+    setReactionReplyEnabled(config.data.config.reactionReplyEnabled ?? false);
+    setReactionReplyMode(config.data.config.reactionReplyMode === 'thread' ? 'thread' : 'reply');
     setReplySignature(config.data.config.replySignature);
     setAgentTimeoutSeconds(config.data.config.agentTimeoutSeconds);
     setListenChats(config.data.config.listenChats);
@@ -525,6 +529,8 @@ export function LarkAvatarPanel() {
         ...reactionEmojiPayload(reactionTriggerEmoji),
         reactionTriggerRoute,
         reactionTriggerIgnoreBots,
+        reactionReplyEnabled,
+        reactionReplyMode,
         replySignature,
         agentTimeoutSeconds,
         listenChats: listenMode === 'all' ? [] : splitList(manualChatIds),
@@ -1479,6 +1485,17 @@ export function LarkAvatarPanel() {
                     <div className="min-w-0 flex-1"><p className="text-[13px] font-medium text-zinc-900">{L("忽略机器人添加的表情", "Ignore Bot Reactions")}</p><p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("其他机器人/应用加的表情不触发；替身自己加的反馈表情始终排除。", "Ignores reactions added by bots or apps.")}</p></div>
                     <Switch size="small" className="shrink-0" aria-label={L("忽略机器人添加的表情", "Ignore Bot Reactions")} checked={reactionTriggerIgnoreBots} onChange={setReactionTriggerIgnoreBots}/>
                   </div>
+                </div>
+                <div className="rounded-xl border border-zinc-200 px-3.5 py-3">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="min-w-0 flex-1"><p className="text-[13px] font-medium text-zinc-900">{L("回复发回飞书", "Reply Back to Lark")}</p><p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("本轮完成后，把 Agent 的最终回答静默回复到原消息；思考和工具过程不会发出。关闭时回复只留在 AgentDock。", "When the turn completes, quietly reply the agent's final answer to the original message. Thinking and tool calls are never sent.")}</p></div>
+                    <Switch size="small" className="shrink-0" aria-label={L("回复发回飞书", "Reply Back to Lark")} checked={reactionReplyEnabled} onChange={setReactionReplyEnabled}/>
+                  </div>
+                  {reactionReplyEnabled && <div className="mt-3 border-t border-zinc-100 pt-3">
+                    <p className="text-[13px] font-medium text-zinc-900">{L("回复方式", "Reply Mode")}</p>
+                    <Segmented<'reply' | 'thread'> value={reactionReplyMode} onChange={setReactionReplyMode} options={[{ value: 'reply', label: L("引用回复", "Quote reply") }, { value: 'thread', label: L("开话题", "Thread") }]}/>
+                    <p className="mt-1 text-[10px] leading-4 text-zinc-400">{L("引用回复：在群里引用原消息回复（原消息在话题里则留在话题）；开话题：以原消息为根开话题回复。", "Quote reply stays in the original thread if any; Thread opens a thread rooted at the original message.")}</p>
+                  </div>}
                 </div>
                 {reactionTriggerEnabled && !reactionTriggerEmoji.trim() && <p className="rounded-xl bg-amber-50 px-3.5 py-2.5 text-[11px] leading-5 text-amber-700">{L("还没有填触发 emoji，保存后也不会触发。", "No trigger emoji selected yet; will not fire until set.")}</p>}
                 <div className="rounded-xl bg-zinc-50 px-3.5 py-2.5 text-[11px] leading-5 text-zinc-500">
