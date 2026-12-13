@@ -169,7 +169,7 @@ export interface LarkAvatarRuntime {
     riskPolicy?: unknown,
     origin?: string,
     clientMessageId?: string
-  ): Promise<{ id: string; status: string }>;
+  ): Promise<{ id: string; status: string; finalText?: string | null }>;
   getTasks?(id: string): Promise<Array<{ id: string; prompt: string; status: string }>>;
   setFastMode?(id: string, enabled: boolean): Promise<RuntimeSession>;
   getFastModeStatus?(id: string, options?: { probe?: boolean }): Promise<SessionFastModeStatus>;
@@ -207,7 +207,7 @@ export interface LarkAvatarMainSession {
   id(): string | undefined;
   /** 路由前解析主会话；缺省时退回 id()。已归档的主会话由归档字段标记。 */
   resolve?(): Promise<{ id: string; state?: string; archivedAt?: string } | undefined>;
-  dispatch(input: { prompt: string; agentPrompt: string; origin?: string; clientMessageId?: string }): Promise<{ id: string; status: string }>;
+  dispatch(input: { prompt: string; agentPrompt: string; origin?: string; clientMessageId?: string }): Promise<{ id: string; status: string; finalText?: string | null }>;
 }
 
 /**
@@ -526,6 +526,8 @@ export class LarkAvatarService {
   private reactionPort?: LarkReactionPort;
   /** 多机器人同时订阅时，按 appId 保留各自的内容端口，卡片更新才不会串到别的机器人。 */
   private readonly reactionPorts = new Map<string, LarkReactionPort>();
+  /** 活跃的「表情触发静默回复」运行时订阅，供终态或 close() 时统一退订，避免闭包泄漏与关机后外发。 */
+  private readonly pendingReactionReplyUnsubs = new Set<() => void>();
   private lastReactionEvent?: LarkReactionDiagnosticEvent;
   private lastOutboundReaction?: LarkOutboundReactionDiagnostic;
   private reactionSourceStatus?: LarkReactionSourceStatus;
@@ -3058,7 +3060,8 @@ export class LarkAvatarService {
         emoji: decision.emoji,
         message,
         context,
-        triggerKey: decision.key
+        triggerKey: decision.key,
+        port
       });
       this.store.updateReactionTrigger(decision.key, {
         state: 'dispatched',
@@ -3072,7 +3075,6 @@ export class LarkAvatarService {
         },
         updatedAt: this.clock().toISOString()
       });
-      this.replyWhenDone(port, message, dispatched);
       return finish({ ok: true, action: 'trigger', sessionId: dispatched.sessionId, taskId: dispatched.taskId }, `triggered:${decision.route}`, {
         chatId: message.chatId,
         route: decision.route,
@@ -3096,6 +3098,7 @@ export class LarkAvatarService {
     value: unknown;
     operatorId?: string;
     authorize?(operatorId?: string): boolean | Promise<boolean>;
+    port?: LarkReactionPort;
   }): Promise<{ type: 'success' | 'warning' | 'error'; content: string } | undefined> {
     let parsed = input.value;
     if (typeof parsed === 'string') {
@@ -3128,14 +3131,18 @@ export class LarkAvatarService {
       return { type: 'warning', content: '这次表情触发正在处理或已经处理过了' };
     }
     const appId = typeof trigger.payload.appId === 'string' ? trigger.payload.appId : '';
-    const port = (appId ? this.reactionPorts.get(appId) : undefined) ?? this.reactionPort;
+    if (input.port) {
+      if (appId) this.reactionPorts.set(appId, input.port);
+      else this.reactionPort = input.port;
+    }
+    const port = input.port ?? (appId ? this.reactionPorts.get(appId) : undefined) ?? this.reactionPort;
     const askCardMessageIdEarly = typeof trigger.payload.askCardMessageId === 'string' ? trigger.payload.askCardMessageId : '';
     const storedMentionOpenId = typeof trigger.payload.mentionOpenId === 'string' && trigger.payload.mentionOpenId.trim().startsWith('ou_')
       ? trigger.payload.mentionOpenId.trim()
       : undefined;
     const resolvedMentionOpenId = (input.operatorId?.trim().startsWith('ou_') ? input.operatorId.trim() : undefined) ?? storedMentionOpenId;
     try {
-      const dispatched = await this.dispatchReaction({ route, emoji: trigger.emoji, message, context, triggerKey: triggerId });
+      const dispatched = await this.dispatchReaction({ route, emoji: trigger.emoji, message, context, triggerKey: triggerId, port });
       this.store.updateReactionTrigger(triggerId, {
         state: 'dispatched',
         route,
@@ -3143,7 +3150,6 @@ export class LarkAvatarService {
         ...(dispatched.taskId ? { taskId: dispatched.taskId } : {}),
         updatedAt: this.clock().toISOString()
       });
-      this.replyWhenDone(port, message, dispatched);
       const askCardMessageId = typeof trigger.payload.askCardMessageId === 'string' ? trigger.payload.askCardMessageId : '';
       if (askCardMessageId) {
         void port?.updateAskCard?.({
@@ -3275,10 +3281,20 @@ export class LarkAvatarService {
     context: LarkReactionMessage[];
     /** 稳定幂等键：崩溃后重投也不会重复派发同一轮。 */
     triggerKey?: string;
+    port?: LarkReactionPort;
   }): Promise<{ sessionId?: string; taskId?: string; reply?: LarkReactionReplyMode }> {
     const state = this.store.getState();
-    // 派发时定下是否回复和回复方式：prompt 里的说明要和实际行为一致。
-    const reply = state?.config.reactionReplyEnabled ? state.config.reactionReplyMode : undefined;
+    // 派发时定下是否回复和回复方式：同步确认具备发送端口与订阅能力，保证 prompt 承诺与实际交付一致。
+    let reply: LarkReactionReplyMode | undefined;
+    if (state?.config.reactionReplyEnabled) {
+      if (input.port?.replyText && this.runtime.subscribe) {
+        reply = state.config.reactionReplyMode;
+      } else {
+        this.log.warn(
+          `飞书表情触发已开启「回复发回飞书」，但当前无可用发送端口或运行时订阅，已降级为不自动回复（messageId=${input.message.messageId}）`
+        );
+      }
+    }
     const agentPrompt = buildReactionPrompt({
       emoji: input.emoji,
       route: input.route,
@@ -3293,38 +3309,130 @@ export class LarkAvatarService {
       if (!mainSessionId || !this.mainSession) {
         throw new RuntimeError('NO_MAIN_SESSION', '还没有主会话，无法发送表情触发轮次', 409);
       }
-      const task = await this.mainSession.dispatch({
-        // origin=emoji：时间线不新增用户气泡，也不打扰用户。
-        prompt: `飞书表情触发（${input.emoji}）：${reactionSummary(input.message, 80)}`,
-        agentPrompt,
-        origin: 'emoji',
-        ...(input.triggerKey ? { clientMessageId: input.triggerKey } : {})
-      });
-      return { sessionId: mainSessionId, taskId: task.id, ...(reply ? { reply } : {}) };
+      const watcher = reply && input.port
+        ? this.armReactionReply({ sessionId: mainSessionId, message: input.message, reply, port: input.port })
+        : undefined;
+      try {
+        const task = await this.mainSession.dispatch({
+          // origin=emoji：时间线不新增用户气泡，也不打扰用户。
+          prompt: `飞书表情触发（${input.emoji}）：${reactionSummary(input.message, 80)}`,
+          agentPrompt,
+          origin: 'emoji',
+          ...(input.triggerKey ? { clientMessageId: input.triggerKey } : {})
+        });
+        watcher?.bind(task);
+        return { sessionId: mainSessionId, taskId: task.id, ...(reply ? { reply } : {}) };
+      } catch (error) {
+        watcher?.cancel();
+        throw error;
+      }
     }
     if (input.route === 'independent') {
       const sessionId = await this.reactionSessionFor(input.message);
-      const task = await this.runtime.dispatch(sessionId, agentPrompt, 'queue', agentPrompt, undefined, undefined, input.triggerKey);
-      return { sessionId, taskId: task.id, ...(reply ? { reply } : {}) };
+      const watcher = reply && input.port
+        ? this.armReactionReply({ sessionId, message: input.message, reply, port: input.port })
+        : undefined;
+      try {
+        const task = await this.runtime.dispatch(sessionId, agentPrompt, 'queue', agentPrompt, undefined, undefined, input.triggerKey);
+        watcher?.bind(task);
+        return { sessionId, taskId: task.id, ...(reply ? { reply } : {}) };
+      } catch (error) {
+        watcher?.cancel();
+        throw error;
+      }
     }
     throw new RuntimeError('INVALID_REACTION_ROUTE', '询问路由不能直接执行', 400);
   }
 
-  /** 静默回复：等这一轮完成，只把最终回复回复到原消息（原消息在话题里则留在话题）；失败只记日志。 */
-  private replyWhenDone(port: LarkReactionPort | undefined, message: LarkReactionMessage, dispatched: { sessionId?: string; taskId?: string; reply?: LarkReactionReplyMode }): void {
-    const { sessionId, taskId, reply } = dispatched;
-    if (!reply || !port?.replyText || !this.runtime.subscribe || !sessionId || !taskId) return;
+  /**
+   * 静默回复：派发前先订阅并缓冲事件，拿到 taskId 后回放，避免快速终态漏回复与监听器泄漏；
+   * 仅在任务完成且有非空 finalText 时按 3500 字分段顺序回复到原消息（原消息在话题里则留在话题）；失败只记日志。
+   */
+  private armReactionReply(input: {
+    sessionId: string;
+    message: LarkReactionMessage;
+    reply: LarkReactionReplyMode;
+    port: LarkReactionPort;
+  }): { bind(task: { id: string; status: string; finalText?: string | null }): void; cancel(): void } | undefined {
+    const { sessionId, message, reply, port } = input;
+    if (this.closed || !port.replyText || !this.runtime.subscribe) return undefined;
+    const replyText = port.replyText.bind(port);
     const replyInThread = reply === 'thread' || Boolean(message.threadId);
-    const unsubscribe = this.runtime.subscribe(sessionId, event => {
-      if (event.type !== 'task') return;
-      const task = (event.data as { task?: { id?: string; status?: string; finalText?: string | null } } | undefined)?.task;
-      if (task?.id !== taskId || !task.status || !['completed', 'failed', 'interrupted', 'cancelled'].includes(task.status)) return;
-      unsubscribe();
-      const text = task.status === 'completed' ? cleanReply(task.finalText ?? '') : '';
+    const buffered: AgentEvent[] = [];
+    let targetTaskId: string | undefined;
+    let settled = false;
+    let rawUnsub: (() => void) | undefined;
+
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      buffered.length = 0;
+      this.pendingReactionReplyUnsubs.delete(cleanup);
+      const unsub = rawUnsub;
+      rawUnsub = undefined;
+      unsub?.();
+    };
+
+    const deliver = (finalText?: string | null) => {
+      if (this.closed) return;
+      const text = cleanReply(finalText ?? '');
       if (!text) return;
-      void port.replyText!({ messageId: message.messageId, text, ...(replyInThread ? { replyInThread: true } : {}) })
-        .catch(error => this.log.warn(`飞书表情触发回复失败（${message.messageId}）：${errorText(error)}`));
+      const chunks = splitMessageText(text);
+      void (async () => {
+        for (const chunk of chunks) {
+          if (this.closed) return;
+          await replyText({ messageId: message.messageId, text: chunk, ...(replyInThread ? { replyInThread: true } : {}) });
+        }
+      })().catch(error => this.log.warn(`飞书表情触发回复失败（${message.messageId}）：${errorText(error)}`));
+    };
+
+    const handleTaskRecord = (task: { id?: string; status?: string; finalText?: string | null } | undefined): boolean => {
+      if (settled || !targetTaskId || task?.id !== targetTaskId || !task.status) return false;
+      if (!['completed', 'failed', 'interrupted', 'cancelled'].includes(task.status)) return false;
+      cleanup();
+      if (task.status === 'completed') deliver(task.finalText);
+      return true;
+    };
+
+    const processEvent = (event: AgentEvent) => {
+      if (settled) return;
+      if (event.type === 'task') {
+        const task = (event.data as { task?: { id?: string; status?: string; finalText?: string | null } } | undefined)?.task;
+        handleTaskRecord(task);
+        return;
+      }
+      if (event.type === 'status') {
+        const data = event.data as { state?: string; status?: string } | undefined;
+        const sessionState = data?.state ?? data?.status;
+        if (sessionState === 'stopped' || sessionState === 'failed') cleanup();
+      }
+    };
+
+    rawUnsub = this.runtime.subscribe(sessionId, event => {
+      if (settled) return;
+      if (!targetTaskId) {
+        buffered.push(event);
+        return;
+      }
+      processEvent(event);
     });
+    this.pendingReactionReplyUnsubs.add(cleanup);
+
+    return {
+      bind(task) {
+        if (settled) return;
+        targetTaskId = task.id;
+        const pending = buffered.splice(0);
+        for (const event of pending) {
+          if (settled) break;
+          processEvent(event);
+        }
+        if (!settled) handleTaskRecord(task);
+      },
+      cancel() {
+        cleanup();
+      }
+    };
   }
 
   private async reactionSessionFor(message: LarkReactionMessage): Promise<string> {
@@ -3553,6 +3661,10 @@ export class LarkAvatarService {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    for (const unsub of [...this.pendingReactionReplyUnsubs]) {
+      try { unsub(); } catch {}
+    }
+    this.pendingReactionReplyUnsubs.clear();
     this.login?.cancel();
     this.login = undefined;
     this.stopSyncLoop();

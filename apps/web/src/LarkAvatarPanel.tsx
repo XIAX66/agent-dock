@@ -1493,7 +1493,7 @@ export function LarkAvatarPanel() {
                   </div>
                   {reactionReplyEnabled && <div className="mt-3 border-t border-zinc-100 pt-3">
                     <p className="text-[13px] font-medium text-zinc-900">{L("回复方式", "Reply Mode")}</p>
-                    <Segmented<'reply' | 'thread'> value={reactionReplyMode} onChange={setReactionReplyMode} options={[{ value: 'reply', label: L("引用回复", "Quote reply") }, { value: 'thread', label: L("开话题", "Thread") }]}/>
+                    <Segmented<'reply' | 'thread'> ariaLabel={L("回复方式", "Reply mode")} value={reactionReplyMode} onChange={setReactionReplyMode} options={[{ value: 'reply', label: L("引用回复", "Quote reply") }, { value: 'thread', label: L("开话题", "Thread") }]}/>
                     <p className="mt-1 text-[10px] leading-4 text-zinc-400">{L("引用回复：在群里引用原消息回复（原消息在话题里则留在话题）；开话题：以原消息为根开话题回复。", "Quote reply stays in the original thread if any; Thread opens a thread rooted at the original message.")}</p>
                   </div>}
                 </div>

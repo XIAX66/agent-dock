@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { escapeCardMarkdown, authorizeCardOperator } from './routes.js';
+import { describe, expect, it, vi } from 'vitest';
+import { avatarReactionPort, escapeCardMarkdown, authorizeCardOperator } from './routes.js';
 import { LarkServiceError } from './service.js';
 
 describe('reaction ask-card markdown', () => {
@@ -35,5 +35,27 @@ describe('card action authorization wiring', () => {
 
   it('still refuses a card clicker without an open id when a list is configured', async () => {
     await expect(authorizeCardOperator({ config, service })).resolves.toBe(false);
+  });
+});
+
+describe('avatarReactionPort replyText bot config guard', () => {
+  it('skips replying when the bot config has been deleted before task completion', async () => {
+    const replyText = vi.fn(async () => ({ messageId: 'om_reply_1' }));
+    const warn = vi.fn();
+    let botActive = true;
+    const reactionPort = avatarReactionPort(
+      { replyText } as unknown as Parameters<typeof avatarReactionPort>[0],
+      {} as Parameters<typeof avatarReactionPort>[1],
+      { warn },
+      async () => botActive
+    );
+
+    await expect(reactionPort.replyText!({ messageId: 'om_1', text: '首次回复' })).resolves.toEqual({ messageId: 'om_reply_1' });
+    expect(replyText).toHaveBeenCalledTimes(1);
+
+    botActive = false;
+    await expect(reactionPort.replyText!({ messageId: 'om_2', text: '删配置后的回复' })).resolves.toBeUndefined();
+    expect(replyText).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_2' }), expect.stringContaining('配置已移除'));
   });
 });

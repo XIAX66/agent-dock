@@ -143,18 +143,21 @@ const harness = (input: {
   mainSessionId?: string;
   withCredentials?: boolean;
   sendReply?: string | null;
+  store?: LarkAvatarStore;
 } = {}) => {
-  const store = new LarkAvatarStore(':memory:');
-  stores.push(store);
-  store.saveState({
-    id: 'avatar_1',
-    config: baseConfig(input.config),
-    ...(input.withCredentials ? { account: { userId: '42', name: '测试用户' } } : {}),
-    state: 'connected',
-    createdAt: now().toISOString(),
-    updatedAt: now().toISOString()
-  });
-  if (input.withCredentials) store.saveCredentials(credentials);
+  const store = input.store ?? new LarkAvatarStore(':memory:');
+  if (!input.store) {
+    stores.push(store);
+    store.saveState({
+      id: 'avatar_1',
+      config: baseConfig(input.config),
+      ...(input.withCredentials ? { account: { userId: '42', name: '测试用户' } } : {}),
+      state: 'connected',
+      createdAt: now().toISOString(),
+      updatedAt: now().toISOString()
+    });
+    if (input.withCredentials) store.saveCredentials(credentials);
+  }
 
   const started: Array<{ source?: string; sourceId?: string; systemPrompt?: string }> = [];
   const dispatched: Array<{ sessionId: string; prompt: string; agentPrompt?: string; origin?: string; clientMessageId?: string }> = [];
@@ -190,6 +193,7 @@ const harness = (input: {
     }
   };
   const client = fakeClient();
+  const warnings: unknown[] = [];
   const service = new LarkAvatarService({
     databaseUrl: ':memory:',
     runtime,
@@ -197,10 +201,10 @@ const harness = (input: {
     mainSession,
     clientFactory: () => client.client,
     clock: now,
-    log: { info: () => undefined, warn: () => undefined }
+    log: { info: () => undefined, warn: msg => { warnings.push(msg); } }
   });
   services.push(service);
-  return { service, store, runtime, started, dispatched, mainDispatches, client };
+  return { service, store, runtime, mainSession, started, dispatched, mainDispatches, client, warnings };
 };
 
 const port = (overrides: Partial<LarkReactionPort> = {}): LarkReactionPort => ({
@@ -316,6 +320,168 @@ describe('Lark avatar reaction trigger', () => {
     listener?.({ type: 'task', data: { task: { id: 'task_main_1', status: 'interrupted', finalText: '半截' } } });
     expect(replyText).not.toHaveBeenCalled();
     expect(listener).toBeUndefined();
+  });
+
+  it('replies without replyInThread on top-level messages in reply mode and ignores empty finalText', async () => {
+    const topLevel = harness({ mainSessionId: 'ses_main', config: { reactionReplyEnabled: true, reactionReplyMode: 'reply' } });
+    const listeners: Array<(event: any) => void> = [];
+    topLevel.runtime.subscribe = (_id, listener) => {
+      listeners.push(listener);
+      return () => { const idx = listeners.indexOf(listener); if (idx >= 0) listeners.splice(idx, 1); };
+    };
+    const replyText = vi.fn(async () => ({ messageId: 'om_reply' }));
+    await topLevel.service.handleReaction(userReaction, port({ replyText }));
+    listeners[0]?.({ type: 'task', data: { task: { id: 'task_main_1', status: 'completed', finalText: '直接引用回复' } } });
+    expect(replyText).toHaveBeenCalledTimes(1);
+    expect(replyText).toHaveBeenCalledWith({ messageId: 'om_target', text: '直接引用回复' });
+    expect(listeners).toHaveLength(0);
+
+    await topLevel.service.handleReaction({ ...userReaction, operatorId: 'ou_empty' }, port({ replyText }));
+    listeners[0]?.({ type: 'task', data: { task: { id: 'task_main_2', status: 'completed', finalText: '   \n\t  ' } } });
+    expect(replyText).toHaveBeenCalledTimes(1);
+    expect(listeners).toHaveLength(0);
+  });
+
+  it('subscribes before dispatch so synchronous/fast terminal events are never missed and never leak listeners', async () => {
+    const { service, runtime, mainSession } = harness({ mainSessionId: 'ses_main', config: { reactionReplyEnabled: true } });
+    const listeners: Array<(event: any) => void> = [];
+    runtime.subscribe = (_id, listener) => {
+      listeners.push(listener);
+      return () => { const idx = listeners.indexOf(listener); if (idx >= 0) listeners.splice(idx, 1); };
+    };
+    const origDispatch = mainSession.dispatch;
+    mainSession.dispatch = async request => {
+      // 模拟 enqueueTask 在 dispatch 返回前就同步触发终态 task 事件
+      const task = await origDispatch(request);
+      for (const listener of [...listeners]) {
+        listener({ type: 'task', data: { task: { id: task.id, status: 'completed', finalText: '秒回结果' } } });
+      }
+      return task;
+    };
+    const replyText = vi.fn(async () => ({ messageId: 'om_reply' }));
+    await service.handleReaction(userReaction, port({ replyText }));
+    expect(replyText).toHaveBeenCalledTimes(1);
+    expect(replyText).toHaveBeenCalledWith({ messageId: 'om_target', text: '秒回结果' });
+    expect(listeners).toHaveLength(0);
+  });
+
+  it('handles already-terminal deduplicated dispatch results and cleans up listeners on dispatch error or close()', async () => {
+    const dedup = harness({ mainSessionId: 'ses_main', config: { reactionReplyEnabled: true } });
+    const dedupListeners: Array<(event: any) => void> = [];
+    dedup.runtime.subscribe = (_id, listener) => {
+      dedupListeners.push(listener);
+      return () => { const idx = dedupListeners.indexOf(listener); if (idx >= 0) dedupListeners.splice(idx, 1); };
+    };
+    dedup.mainSession.dispatch = async () => ({ id: 'task_dedup_1', status: 'completed', finalText: '命中去重终态' });
+    const replyText = vi.fn(async () => ({ messageId: 'om_reply' }));
+    await dedup.service.handleReaction(userReaction, port({ replyText }));
+    expect(replyText).toHaveBeenCalledWith({ messageId: 'om_target', text: '命中去重终态' });
+    expect(dedupListeners).toHaveLength(0);
+
+    // dispatch 抛错时立即退订，不泄漏监听
+    const failing = harness({ mainSessionId: 'ses_main', config: { reactionReplyEnabled: true } });
+    const failListeners: Array<(event: any) => void> = [];
+    failing.runtime.subscribe = (_id, listener) => {
+      failListeners.push(listener);
+      return () => { const idx = failListeners.indexOf(listener); if (idx >= 0) failListeners.splice(idx, 1); };
+    };
+    failing.mainSession.dispatch = async () => { throw new Error('dispatch boom'); };
+    await expect(failing.service.handleReaction(userReaction, port({ replyText }))).resolves.toMatchObject({ ok: false, action: 'failed' });
+    expect(failListeners).toHaveLength(0);
+
+    // failed / cancelled 终态不回复且退订；close() 统一清理仍在等待的订阅
+    const lifecycle = harness({ mainSessionId: 'ses_main', config: { reactionReplyEnabled: true } });
+    const lcListeners: Array<(event: any) => void> = [];
+    lifecycle.runtime.subscribe = (_id, listener) => {
+      lcListeners.push(listener);
+      return () => { const idx = lcListeners.indexOf(listener); if (idx >= 0) lcListeners.splice(idx, 1); };
+    };
+    const lcReply = vi.fn(async () => ({ messageId: 'om_reply' }));
+    await lifecycle.service.handleReaction({ ...userReaction, operatorId: 'ou_fail' }, port({ replyText: lcReply }));
+    lcListeners[0]?.({ type: 'task', data: { task: { id: 'task_main_1', status: 'failed', finalText: '失败输出' } } });
+    expect(lcReply).not.toHaveBeenCalled();
+    expect(lcListeners).toHaveLength(0);
+
+    await lifecycle.service.handleReaction({ ...userReaction, operatorId: 'ou_cancel' }, port({ replyText: lcReply }));
+    lcListeners[0]?.({ type: 'task', data: { task: { id: 'task_main_2', status: 'cancelled', finalText: '取消输出' } } });
+    expect(lcReply).not.toHaveBeenCalled();
+    expect(lcListeners).toHaveLength(0);
+
+    await lifecycle.service.handleReaction({ ...userReaction, operatorId: 'ou_stop' }, port({ replyText: lcReply }));
+    lcListeners[0]?.({ type: 'status', data: { state: 'stopped' } });
+    expect(lcListeners).toHaveLength(0);
+
+    await lifecycle.service.handleReaction({ ...userReaction, operatorId: 'ou_close' }, port({ replyText: lcReply }));
+    expect(lcListeners).toHaveLength(1);
+    await lifecycle.service.close();
+    expect(lcListeners).toHaveLength(0);
+  });
+
+  it('splits long replies into chunks and logs a warning when replyText rejects', async () => {
+    const { service, runtime, warnings } = harness({ mainSessionId: 'ses_main', config: { reactionReplyEnabled: true } });
+    let listener: ((event: any) => void) | undefined;
+    runtime.subscribe = (_id, next) => { listener = next; return () => { listener = undefined; }; };
+    const sentChunks: string[] = [];
+    const replyText = vi.fn(async (input: { messageId: string; text: string; replyInThread?: boolean }) => {
+      sentChunks.push(input.text);
+      return { messageId: `om_chunk_${sentChunks.length}` };
+    });
+    await service.handleReaction(userReaction, port({ replyText }));
+    const longAnswer = `${'第一段。'.repeat(700)}\n${'第二段。'.repeat(700)}`;
+    listener?.({ type: 'task', data: { task: { id: 'task_main_1', status: 'completed', finalText: longAnswer } } });
+    await vi.waitFor(() => expect(sentChunks.length).toBeGreaterThan(1));
+    expect(sentChunks.every(chunk => chunk.length <= 3_500)).toBe(true);
+    expect(sentChunks.join('\n').replace(/\s+/g, '')).toBe(longAnswer.replace(/\s+/g, ''));
+
+    // replyText 抛错仅记 warn，不抛出未捕获拒绝
+    const failingReply = vi.fn(async () => { throw new Error('lark rate limited'); });
+    await service.handleReaction({ ...userReaction, operatorId: 'ou_err' }, port({ replyText: failingReply }));
+    listener?.({ type: 'task', data: { task: { id: 'task_main_2', status: 'completed', finalText: '要发送的正文' } } });
+    await vi.waitFor(() => expect(warnings.some(msg => String(msg).includes('lark rate limited'))).toBe(true));
+  });
+
+  it('supports quiet reply on ask-card route resolution after restart and degrades safely when no port is available', async () => {
+    const beforeRestart = harness({
+      config: { reactionTriggerRoute: 'ask', reactionReplyEnabled: true, reactionReplyMode: 'thread' },
+      mainSessionId: 'ses_main'
+    });
+    await expect(beforeRestart.service.handleReaction(userReaction, port({ replyText: vi.fn(async () => ({ messageId: 'om_r' })) }), { appId: 'cli_bot_1' }))
+      .resolves.toMatchObject({ ok: true, action: 'awaiting_route' });
+    const triggerKey = beforeRestart.store.listReactionTriggers()[0]!.key;
+
+    // 模拟进程重启：新建同 store 实例，内存 reactionPorts 为空；传入新 port 后仍可静默回复
+    const afterRestart = harness({ store: beforeRestart.store, mainSessionId: 'ses_main' });
+    let listener: ((event: any) => void) | undefined;
+    afterRestart.runtime.subscribe = (_id, next) => { listener = next; return () => { listener = undefined; }; };
+    const replyText = vi.fn(async () => ({ messageId: 'om_reply_after_restart' }));
+    const restartedPort = port({ replyText });
+    const resolved = await afterRestart.service.resolveReactionRoute({
+      value: { action: 'avatar_reaction_route', trigger_id: triggerKey, route: 'main' },
+      operatorId: 'ou_me',
+      authorize: () => true,
+      port: restartedPort
+    });
+    expect(resolved).toMatchObject({ type: 'success' });
+    expect(afterRestart.mainDispatches[0]!.agentPrompt).toContain('自动回复到目标消息下');
+    listener?.({ type: 'task', data: { task: { id: 'task_main_1', status: 'completed', finalText: '重启后卡片选路回复' } } });
+    expect(replyText).toHaveBeenCalledWith({ messageId: 'om_target', text: '重启后卡片选路回复', replyInThread: true });
+
+    // 若重启后确实拿不到可用 port，必须降级 replyToLark=false 并记录 warn，保证提示词承诺与实际发送一致
+    await expect(beforeRestart.service.handleReaction({ ...userReaction, operatorId: 'ou_no_port' }, port(), { appId: 'cli_bot_2' }))
+      .resolves.toMatchObject({ ok: true, action: 'awaiting_route' });
+    const secondKey = beforeRestart.store.listReactionTriggers()[0]!.key;
+    const noPortRestart = harness({ store: beforeRestart.store, mainSessionId: 'ses_main' });
+    const subscribeSpy = vi.fn(() => () => undefined);
+    noPortRestart.runtime.subscribe = subscribeSpy;
+    const degraded = await noPortRestart.service.resolveReactionRoute({
+      value: { action: 'avatar_reaction_route', trigger_id: secondKey, route: 'main' },
+      operatorId: 'ou_me',
+      authorize: () => true
+    });
+    expect(degraded).toMatchObject({ type: 'success' });
+    expect(noPortRestart.mainDispatches[0]!.agentPrompt).toContain('不要向飞书发送消息');
+    expect(subscribeSpy).not.toHaveBeenCalled();
+    expect(noPortRestart.warnings.some(msg => String(msg).includes('降级为不自动回复'))).toBe(true);
   });
 
   it('creates an independent session for the message thread', async () => {

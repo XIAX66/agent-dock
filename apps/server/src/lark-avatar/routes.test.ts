@@ -286,6 +286,12 @@ describe('Lark avatar routes', () => {
     expect(badRoute.statusCode).toBe(400);
     expect(badRoute.json().error.code).toBe('INVALID_REACTION_ROUTE');
 
+    const badReplyMode = await app.inject({
+      method: 'PUT', url: '/api/lark-avatar/config', payload: { reactionReplyMode: 'dm' }
+    });
+    expect(badReplyMode.statusCode).toBe(400);
+    expect(badReplyMode.json().error.code).toBe('INVALID_REACTION_REPLY_MODE');
+
     const triggers = await app.inject({ method: 'GET', url: '/api/lark-avatar/reaction-triggers' });
     expect(triggers.statusCode).toBe(200);
     expect(triggers.json()).toEqual([]);

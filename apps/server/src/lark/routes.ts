@@ -241,10 +241,11 @@ const toReactionMessage = async (
 };
 
 /** reaction 事件只带 message_id；正文、聊天和上下文统一由机器人 OpenAPI 补齐。 */
-const avatarReactionPort = (
+export const avatarReactionPort = (
   service: LarkCardService,
   avatarService: LarkAvatarService,
-  log: { warn(details: unknown, message?: string): void }
+  log: { warn(details: unknown, message?: string): void },
+  verifyBotActive?: () => Promise<boolean>
 ): LarkReactionPort => {
   /**
    * OpenAPI 的 oc_* chat_id 与网页网关的监听白名单不是同一套 id。
@@ -317,6 +318,10 @@ const avatarReactionPort = (
     });
   },
   async replyText(input) {
+    if (verifyBotActive && !(await verifyBotActive())) {
+      log.warn({ messageId: input.messageId }, '飞书机器人配置已移除，跳过表情触发静默回复');
+      return undefined;
+    }
     return await service.replyText(input);
   }
   };
@@ -674,7 +679,13 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       if (!options.larkAvatar) return;
       try {
         const avatarService = await resolveService(undefined, config.appId);
-        await options.larkAvatar.handleReaction(event, avatarReactionPort(avatarService, options.larkAvatar, app.log), {
+        const port = avatarReactionPort(
+          avatarService,
+          options.larkAvatar,
+          app.log,
+          options.config ? async () => Boolean(await readLarkConfig(options.config, config.appId)) : undefined
+        );
+        await options.larkAvatar.handleReaction(event, port, {
           appId: config.appId,
           // reaction 与消息入口共用同一套机器人白名单；未授权时只落一条 ignored 账本，不派发。
           authorizeOperator: (operatorId, operatorType, operatorIdentity) => isLarkOperatorAllowed({
@@ -716,9 +727,16 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       }
       if (!options.larkAvatar) return undefined;
       const avatarService = await resolveService(undefined, config.appId);
+      const port = avatarReactionPort(
+        avatarService,
+        options.larkAvatar,
+        app.log,
+        options.config ? async () => Boolean(await readLarkConfig(options.config, config.appId)) : undefined
+      );
       const routed = await options.larkAvatar.resolveReactionRoute({
         value,
         ...(operatorOpenId ? { operatorId: operatorOpenId } : {}),
+        port,
         authorize: () => authorizeCardOperator({
           config,
           ...(operatorOpenId ? { operatorOpenId } : {}),
