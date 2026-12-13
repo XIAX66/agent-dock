@@ -1,4 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { pickFinalAssistantText, RuntimeError, type AgentEvent, type SessionFastModeStatus } from '@agent-dock/agent-dock-shared';
 import { executeFastModeCommand, parseFastModeCommand } from '../lark/fast-mode-command.js';
 import {
@@ -17,7 +20,13 @@ import {
   type LarkProtocolLookup,
   type LarkProtocolStatus
 } from './protocol/client.js';
-import { normalizeAvatarUrl, type LarkChatInfo, type LarkChatterInfo, type LarkIncomingMessage } from './protocol/proto.js';
+import {
+  normalizeAvatarUrl,
+  type LarkChatInfo,
+  type LarkChatterInfo,
+  type LarkIncomingMessage,
+  type LarkMessageImage
+} from './protocol/proto.js';
 import { getRegion, isLarkRegionName } from './protocol/region.js';
 import {
   LarkAvatarCardError,
@@ -29,7 +38,9 @@ import {
 } from './card.js';
 import {
   extractInlineImages,
+  formatMediaBytes,
   LarkAvatarMediaError,
+  MAX_AVATAR_IMAGE_BYTES,
   resolveLarkAvatarFile,
   resolveLarkAvatarImage,
   type LarkAvatarMediaLimits
@@ -195,6 +206,10 @@ export interface LarkAvatarOptions {
   mainSession?: LarkAvatarMainSession;
   /** 可选覆盖媒体体积限制（主要用于单测）。 */
   mediaLimits?: LarkAvatarMediaLimits;
+  /** 可选覆盖上下文图片下载落地目录（默认系统临时目录下的 agent-dock/lark-avatar-resources）。 */
+  mediaDir?: string;
+  /** 可选覆盖单轮 /ai 最多自动下载的上下文图片数量（默认 6）。 */
+  maxContextImages?: number;
   /** 交互卡片桥接器：负责机器人与替身身份核验及 1:1 私聊暂存卡片。 */
   cardBridge?: LarkAvatarCardBridge;
   /** 可选覆盖卡片暂存后反查 Web 消息 ID 的轮询参数（主要用于单测）。 */
@@ -462,8 +477,49 @@ const timeMs = (value: number, fallback: number): number => {
   return value < 1_000_000_000_000 ? value * 1000 : value;
 };
 
-const isEffectiveContextMessage = (message: LarkIncomingMessage): boolean =>
-  (message.type === 2 || message.type === 4) && Boolean(message.content.trim());
+const DEFAULT_MAX_CONTEXT_IMAGES = 6;
+const CONTEXT_MEDIA_TTL_MS = 24 * 60 * 60 * 1000;
+const CONTEXT_MEDIA_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+
+interface MaterializedContextImage {
+  /** 在本次 prompt 中展示的 1-based 编号，与上下文消息行里的引用号一一对应。 */
+  index: number;
+  messageId: string;
+  chatId: string;
+  threadId?: string;
+  rootId?: string;
+  source: 'standalone' | 'inline';
+  quoted: boolean;
+  fromTrigger: boolean;
+  imageKey?: string;
+  width?: number;
+  height?: number;
+  alt?: string;
+  status: 'downloaded' | 'failed' | 'missing_key' | 'skipped_limit';
+  localPath?: string;
+  contentType?: string;
+  size?: number;
+  error?: string;
+}
+
+const sanitizePathSegment = (value: string, fallback: string): string => {
+  const cleaned = value.trim().replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80);
+  return cleaned || fallback;
+};
+
+const safeContextImageFileName = (messageId: string, imageKey: string, index: number, extension: string): string => {
+  const hash = createHash('sha256').update(`${messageId}:${imageKey}`).digest('hex').slice(0, 12);
+  const safeExt = extension.replace(/[^a-z0-9]/gi, '').toLowerCase() || 'png';
+  return `img-${index}-${hash}.${safeExt}`;
+};
+
+const isEffectiveContextMessage = (message: LarkIncomingMessage): boolean => {
+  if (message.type === 5) return true;
+  if (message.type === 2 || message.type === 4) {
+    return Boolean(message.content.trim()) || Boolean(message.images?.length);
+  }
+  return false;
+};
 
 /**
  * 普通群里的「引用」也会带 rootId/parentId，但它仍属于主消息流；
@@ -498,6 +554,9 @@ export class LarkAvatarService {
   private readonly idResolver: LarkAvatarIdResolver;
   private readonly mainSession?: LarkAvatarMainSession;
   private readonly mediaLimits?: LarkAvatarMediaLimits;
+  private readonly mediaDir: string;
+  private readonly maxContextImages: number;
+  private lastMediaCleanupAt = 0;
   private cardBridge?: LarkAvatarCardBridge;
   private readonly cardStageLookup?: { maxAttempts?: number; initialDelayMs?: number; maxDelayMs?: number };
   private readonly cardMaxBytes?: number;
@@ -554,6 +613,8 @@ export class LarkAvatarService {
     this.clientFactory = options.clientFactory ?? (credentials => new LarkProtocolClient({ credentials, fetcher: this.fetcher }));
     this.mainSession = options.mainSession;
     this.mediaLimits = options.mediaLimits;
+    this.mediaDir = options.mediaDir ?? join(tmpdir(), 'agent-dock', 'lark-avatar-resources');
+    this.maxContextImages = Math.max(0, Math.floor(options.maxContextImages ?? DEFAULT_MAX_CONTEXT_IMAGES));
     this.cardBridge = options.cardBridge;
     this.cardStageLookup = options.cardStageLookup;
     this.cardMaxBytes = options.cardMaxBytes;
@@ -2368,14 +2429,55 @@ export class LarkAvatarService {
     } catch (error) {
       this.log.warn(`飞书替身读取上下文失败：${error instanceof Error ? error.message : String(error)}`);
     }
-    if (!context.length) context = [input.message];
+    if (!context.length) {
+      context = [input.message];
+    } else if (!context.some(message => message.messageId === input.message.messageId)) {
+      context = [...context, input.message];
+    }
 
-    const contextLookup = await this.lookupContext(input.item.chatId, context);
+    const referencedMessageId = input.message.parentId?.trim() || input.message.rootId?.trim() || '';
+    if (
+      referencedMessageId
+      && referencedMessageId !== input.message.messageId
+      && !context.some(message => message.messageId === referencedMessageId)
+      && this.client.messagesByIds
+    ) {
+      try {
+        const fetched = await this.client.messagesByIds([referencedMessageId]);
+        const matched = fetched.find(message =>
+          message.messageId === referencedMessageId
+          && (!message.chatId || message.chatId === input.item.chatId)
+          && isEffectiveContextMessage(message)
+        );
+        if (matched) {
+          context = [matched, ...context].sort((left, right) => {
+            if (left.position && right.position && left.position !== right.position) {
+              return left.position - right.position;
+            }
+            return left.createTime - right.createTime;
+          });
+        }
+      } catch (error) {
+        this.log.warn(`飞书替身拉取引用消息失败（${referencedMessageId}）：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+
+    const [contextLookup, contextImages] = await Promise.all([
+      this.lookupContext(input.item.chatId, context),
+      this.materializeContextImages({
+        chatId: input.item.chatId,
+        triggerMessage: input.message,
+        context,
+        ...(referencedMessageId ? { referencedMessageId } : {})
+      })
+    ]);
     const agentPrompt = this.buildAgentPrompt({
       item: input.item,
       message: input.message,
       prompt: effectivePrompt,
       context,
+      contextImages,
+      ...(referencedMessageId ? { referencedMessageId } : {}),
       chat: contextLookup.chat,
       chatters: contextLookup.chatters,
       userId: credentials.userId,
@@ -2435,11 +2537,174 @@ export class LarkAvatarService {
     return { ...(chat ? { chat } : {}), chatters };
   }
 
+  private async materializeContextImages(input: {
+    chatId: string;
+    triggerMessage: LarkIncomingMessage;
+    context: LarkIncomingMessage[];
+    referencedMessageId?: string;
+  }): Promise<MaterializedContextImage[]> {
+    interface PendingImageCandidate {
+      entry: MaterializedContextImage;
+      priority: number;
+      order: number;
+    }
+
+    const candidates: PendingImageCandidate[] = [];
+    let nextIndex = 1;
+    let order = 0;
+
+    for (const message of input.context) {
+      // 安全边界：仅处理属于当前会话的消息图片，防止跨会话读取。
+      if (message.chatId && message.chatId !== input.chatId) continue;
+      const fromTrigger = message.messageId === input.triggerMessage.messageId;
+      const quoted = Boolean(input.referencedMessageId && message.messageId === input.referencedMessageId && !fromTrigger);
+      const priority = fromTrigger ? 3 : quoted ? 2 : 1;
+      const images: LarkMessageImage[] = message.images ?? [];
+
+      if (images.length) {
+        for (const image of images) {
+          candidates.push({
+            priority,
+            order: order++,
+            entry: {
+              index: nextIndex++,
+              messageId: message.messageId,
+              chatId: input.chatId,
+              ...(message.threadId ? { threadId: message.threadId } : {}),
+              ...(message.rootId ? { rootId: message.rootId } : {}),
+              source: image.source,
+              quoted,
+              fromTrigger,
+              imageKey: image.imageKey,
+              ...(image.width ? { width: image.width } : {}),
+              ...(image.height ? { height: image.height } : {}),
+              ...(image.alt ? { alt: image.alt } : {}),
+              status: 'skipped_limit'
+            }
+          });
+        }
+      } else if (message.type === 5) {
+        candidates.push({
+          priority,
+          order: order++,
+          entry: {
+            index: nextIndex++,
+            messageId: message.messageId,
+            chatId: input.chatId,
+            ...(message.threadId ? { threadId: message.threadId } : {}),
+            ...(message.rootId ? { rootId: message.rootId } : {}),
+            source: 'standalone',
+            quoted,
+            fromTrigger,
+            status: 'missing_key',
+            error: '消息内容中未解析到有效的 imageKey（可能为已撤回、已加密或协议暂不支持的图片消息）'
+          }
+        });
+      }
+    }
+
+    if (!candidates.length) return [];
+
+    // 优先下载：1) 触发消息自身附带图片；2) 显式引用消息的图片；3) 上下文中最新的图片。
+    const downloadable = candidates
+      .filter(candidate => candidate.entry.status !== 'missing_key' && Boolean(candidate.entry.imageKey))
+      .sort((left, right) => {
+        if (left.priority !== right.priority) return right.priority - left.priority;
+        return right.order - left.order;
+      });
+    const selected = new Set(downloadable.slice(0, this.maxContextImages).map(candidate => candidate.entry.index));
+
+    const maxBytes = this.mediaLimits?.imageBytes ?? MAX_AVATAR_IMAGE_BYTES;
+    const turnDir = join(this.mediaDir, sanitizePathSegment(input.triggerMessage.messageId, 'turn'));
+    const cache = new Map<string, { localPath: string; contentType: string; size: number }>();
+    let wroteAny = false;
+
+    for (const candidate of candidates) {
+      const { entry } = candidate;
+      if (entry.status === 'missing_key') continue;
+      if (!selected.has(entry.index)) {
+        entry.status = 'skipped_limit';
+        entry.error = `已超过单轮最多自动下载 ${this.maxContextImages} 张图片的上限`;
+        continue;
+      }
+      const imageKey = entry.imageKey!;
+      const cacheKey = `${entry.messageId}\u0000${imageKey}`;
+      const cached = cache.get(cacheKey);
+      if (cached) {
+        entry.status = 'downloaded';
+        entry.localPath = cached.localPath;
+        entry.contentType = cached.contentType;
+        entry.size = cached.size;
+        continue;
+      }
+      if (!this.client?.downloadImage) {
+        entry.status = 'failed';
+        entry.error = '当前飞书客户端未启用图片下载能力';
+        continue;
+      }
+      try {
+        const downloaded = await this.client.downloadImage({
+          chatId: input.chatId,
+          messageId: entry.messageId,
+          imageKey,
+          maxBytes
+        });
+        await mkdir(turnDir, { recursive: true, mode: 0o700 });
+        const fileName = safeContextImageFileName(entry.messageId, imageKey, entry.index, downloaded.extension);
+        const localPath = join(turnDir, fileName);
+        await writeFile(localPath, downloaded.bytes, { mode: 0o600 });
+        wroteAny = true;
+        entry.status = 'downloaded';
+        entry.localPath = localPath;
+        entry.contentType = downloaded.contentType;
+        entry.size = downloaded.size;
+        cache.set(cacheKey, { localPath, contentType: downloaded.contentType, size: downloaded.size });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        entry.status = 'failed';
+        entry.error = reason;
+        this.log.warn(`飞书替身上下文图片下载失败（messageId=${entry.messageId}, imageKey=${imageKey}）：${reason}`);
+      }
+    }
+
+    if (wroteAny) {
+      void this.cleanupExpiredMediaDirs().catch(() => undefined);
+    }
+
+    return candidates.map(candidate => candidate.entry);
+  }
+
+  private async cleanupExpiredMediaDirs(): Promise<void> {
+    const now = this.clock().getTime();
+    if (now - this.lastMediaCleanupAt < CONTEXT_MEDIA_CLEANUP_INTERVAL_MS) return;
+    this.lastMediaCleanupAt = now;
+    let entries;
+    try {
+      entries = await readdir(this.mediaDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const dirPath = join(this.mediaDir, entry.name);
+      try {
+        const info = await stat(dirPath);
+        if (now - info.mtimeMs > CONTEXT_MEDIA_TTL_MS) {
+          await rm(dirPath, { recursive: true, force: true });
+        }
+      } catch {
+        // 忽略并发清理或已不存在的目录
+      }
+    }
+  }
+
   private buildAgentPrompt(input: {
     item: LarkAvatarInboxItem;
     message: LarkIncomingMessage;
     prompt: string;
     context: LarkIncomingMessage[];
+    contextImages?: MaterializedContextImage[];
+    referencedMessageId?: string;
     chat?: LarkChatInfo;
     chatters: Map<string, LarkChatterInfo>;
     userId: string;
@@ -2451,13 +2716,71 @@ export class LarkAvatarService {
       || (input.item.chatType === 'p2p' ? '私聊' : input.item.chatId);
     const typeName = chatTypeName(input.item.chatType);
     const localOnly = input.replyForwardMode === 'none';
+    const contextImages = input.contextImages ?? [];
+    const imagesByMessage = new Map<string, MaterializedContextImage[]>();
+    for (const image of contextImages) {
+      const list = imagesByMessage.get(image.messageId) ?? [];
+      list.push(image);
+      imagesByMessage.set(image.messageId, list);
+    }
     const lines = input.context.map((message, index) => {
       const who = message.fromId === input.userId ? '我' : (input.chatters.get(message.fromId)?.name || message.fromId || '未知');
       const time = new Date(timeMs(message.createTime, Date.now())).toLocaleString('zh-CN', { hour12: false });
-      const marker = message.messageId === input.message.messageId ? '  ← 本次请求' : '';
-      const body = message.content.trim() || `[消息类型 ${message.type}]`;
-      return `${index + 1}. [${time}] ${who}: ${body}${marker}`;
+      const msgImages = imagesByMessage.get(message.messageId) ?? [];
+      const isTrigger = message.messageId === input.message.messageId;
+      const isQuoted = Boolean(input.referencedMessageId && message.messageId === input.referencedMessageId && !isTrigger);
+      const marker = isTrigger ? '  ← 本次请求' : isQuoted ? '  ← 本次引用' : '';
+      const metaParts: string[] = [];
+      if (msgImages.length || isQuoted) {
+        if (message.messageId) metaParts.push(`messageId=${message.messageId}`);
+        if (message.threadId) metaParts.push(`threadId=${message.threadId}`);
+      }
+      const metaSuffix = metaParts.length ? ` [${metaParts.join(', ')}]` : '';
+      const imageRefSuffix = msgImages.length
+        ? ` (见下方图片附件 ${msgImages.map(image => `#${image.index}`).join(', ')})`
+        : '';
+      const body = message.content.trim() || (message.type === 5 ? '[图片]' : `[消息类型 ${message.type}]`);
+      return `${index + 1}. [${time}] ${who}${metaSuffix}: ${body}${imageRefSuffix}${marker}`;
     });
+
+    const imageSection = contextImages.length
+      ? [
+          '',
+          '[飞书上下文图片附件]',
+          `以下是当前会话（${input.item.chatId}）上下文中检测到的图片附件（仅限当前会话及当前账号权限范围）。`,
+          '对于已下载到本地的图片，请直接使用本地文件读取工具（如 read_file）查看后再回答，不要要求用户重发；对于下载失败或无法读取的图片，请向用户如实说明具体原因，绝不要猜测图片内容。',
+          ...contextImages.map(image => {
+            const originLabel = image.fromTrigger
+              ? (image.source === 'standalone' ? '本次请求的独立图片消息' : '本次请求的富文本内嵌图片')
+              : image.quoted
+                ? (image.source === 'standalone' ? '显式引用的独立图片消息' : '显式引用的富文本内嵌图片')
+                : (image.source === 'standalone' ? '前文独立图片消息' : '前文富文本内嵌图片');
+            const attrs: string[] = [
+              `来源：${originLabel}`,
+              `messageId=${image.messageId}`
+            ];
+            if (image.threadId) attrs.push(`threadId=${image.threadId}`);
+            else if (image.rootId) attrs.push(`rootId=${image.rootId}`);
+            if (image.imageKey) attrs.push(`imageKey=${image.imageKey}`);
+            if (image.width && image.height) attrs.push(`尺寸：${image.width}x${image.height}`);
+            if (image.size) attrs.push(`大小：${formatMediaBytes(image.size)}`);
+            if (image.contentType) attrs.push(`类型：${image.contentType}`);
+            if (image.alt) attrs.push(`说明：${image.alt}`);
+            const header = `- 图片 #${image.index}（${attrs.join('，')}）`;
+            if (image.status === 'downloaded' && image.localPath) {
+              return `${header}已下载到本地：${image.localPath}。请使用本地文件读取工具查看。`;
+            }
+            if (image.status === 'missing_key') {
+              return `${header}无法定位图片资源：${image.error ?? '缺少有效的 imageKey'}。你无法查看该图片，请如实告知用户，不要猜测内容。`;
+            }
+            if (image.status === 'skipped_limit') {
+              return `${header}未自动下载：${image.error ?? '超出单轮自动下载上限'}。如需查看请告知用户缩小范围或单独引用该图片。`;
+            }
+            return `${header}下载失败：${image.error ?? '未知错误'}。你无法查看该图片，请向用户明确说明失败原因，不要猜测内容。`;
+          })
+        ]
+      : [];
+
     return [
       '[当前飞书会话]',
       `名称：${chatLabel}`,
@@ -2471,8 +2794,11 @@ export class LarkAvatarService {
       '[飞书聊天上下文]',
       `会话：${chatLabel}（${input.item.chatId}）`,
       `类型：${typeName}`,
-      `最近 ${input.context.length} 条文字消息（从旧到新，含本次请求）：`,
+      contextImages.length
+        ? `最近 ${input.context.length} 条消息（含图片，从旧到新，含本次请求）：`
+        : `最近 ${input.context.length} 条文字消息（从旧到新，含本次请求）：`,
       ...lines,
+      ...imageSection,
       '[回复要求]',
       localOnly
         ? '当前模式不会自动向飞书发送消息，请直接在本会话输出完整结果供用户查看。'

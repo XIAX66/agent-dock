@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -219,6 +219,9 @@ const createService = (input: {
   cardBridge?: LarkAvatarCardBridge;
   cardStageLookup?: { maxAttempts?: number; initialDelayMs?: number; maxDelayMs?: number };
   cardMaxBytes?: number;
+  mediaDir?: string;
+  maxContextImages?: number;
+  clock?: () => Date;
 } = {}) => {
   const store = input.existingStore ?? new LarkAvatarStore(':memory:');
   if (!input.existingStore) stores.push(store);
@@ -228,7 +231,9 @@ const createService = (input: {
     store,
     fetcher: input.fetcher ?? authFetcher() as unknown as typeof fetch,
     clientFactory: () => input.client ?? fakeClient().client,
-    clock: () => new Date('2026-01-01T00:00:00.000Z'),
+    ...(input.mediaDir ? { mediaDir: input.mediaDir } : {}),
+    ...(input.maxContextImages !== undefined ? { maxContextImages: input.maxContextImages } : {}),
+    clock: input.clock ?? (() => new Date('2026-01-01T00:00:00.000Z')),
     llm: input.llm,
     ...(input.mainSession ? { mainSession: input.mainSession } : {}),
     ...(input.cardBridge ? { cardBridge: input.cardBridge } : {}),
@@ -772,7 +777,7 @@ describe('Lark avatar service', () => {
     });
   });
 
-  it('uses effective text context from the triggering chat only', async () => {
+  it('uses effective text and image context from the triggering chat only', async () => {
     const fake = fakeClient();
     const runtime = fakeRuntime();
     const service = createService({ client: fake.client, runtime: runtime.runtime });
@@ -795,7 +800,8 @@ describe('Lark avatar service', () => {
     const prompt = runtime.dispatched[0]?.agentPrompt ?? '';
     expect(prompt).toContain('有效上下文一');
     expect(prompt).toContain('有效上下文二');
-    expect(prompt).not.toContain('[图片]');
+    expect(prompt).toContain('[图片]');
+    expect(prompt).toContain('messageId=om_context_image');
     expect(prompt).not.toContain('[卡片]');
     expect(fake.historyCalls.at(-1)).toMatchObject({ chatId: 'oc_group', beforePosition: 10, limit: 30 });
   });
@@ -2183,6 +2189,310 @@ describe('Lark avatar service', () => {
         stagedChatId: 'oc_bot_dm'
       });
       expect(fake.forwarded).toHaveLength(0);
+    });
+  });
+
+  describe('/ai context image attachments (Issue #54)', () => {
+    const samplePng = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03]);
+    const sampleJpg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+
+    it('retains prior standalone image (type 5), downloads it locally with 0600 permissions, and injects local path into /ai prompt', async () => {
+      const mediaDir = mkdtempSync(join(tmpdir(), 'lark-avatar-media-'));
+      tempDirs.push(mediaDir);
+      const fake = fakeClient();
+      const downloads: Array<{ chatId: string; messageId: string; imageKey: string }> = [];
+      fake.client.downloadImage = async input => {
+        downloads.push({ chatId: input.chatId, messageId: input.messageId, imageKey: input.imageKey });
+        return { bytes: samplePng, contentType: 'image/png', extension: 'png', size: samplePng.byteLength };
+      };
+      const runtime = fakeRuntime();
+      const service = createService({ client: fake.client, runtime: runtime.runtime, mediaDir });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+
+      const priorImage = message({
+        messageId: 'om_prev_img_1',
+        type: 5,
+        fromId: '100',
+        chatId: 'oc_group',
+        chatType: 2,
+        position: 9,
+        content: '[图片]',
+        images: [{ imageKey: 'img_v3_chart_1', source: 'standalone', width: 1280, height: 720 }]
+      });
+      const trigger = message({
+        messageId: 'om_ai_summary',
+        type: 4,
+        fromId: '42',
+        chatId: 'oc_group',
+        chatType: 2,
+        position: 10,
+        content: '/ai 帮我总结下上面这张图'
+      });
+      fake.historyMessages.push(priorImage, trigger);
+
+      await fake.emit(trigger);
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+
+      expect(downloads).toEqual([{ chatId: 'oc_group', messageId: 'om_prev_img_1', imageKey: 'img_v3_chart_1' }]);
+      const prompt = runtime.dispatched[0]?.agentPrompt ?? '';
+      expect(prompt).toContain('[飞书上下文图片附件]');
+      expect(prompt).toContain('messageId=om_prev_img_1');
+      expect(prompt).toContain('imageKey=img_v3_chart_1');
+      expect(prompt).toContain('尺寸：1280x720');
+      expect(prompt).toContain('不要要求用户重发');
+      const pathMatch = /已下载到本地：([^\s。]+)\.png/.exec(prompt);
+      expect(pathMatch).not.toBeNull();
+      const localPath = `${pathMatch![1]}.png`;
+      expect(localPath.startsWith(mediaDir)).toBe(true);
+      expect(readFileSync(localPath)).toEqual(Buffer.from(samplePng));
+      expect(statSync(localPath).mode & 0o777).toBe(0o600);
+    });
+
+    it('downloads multiple embedded images from rich-text (POST) messages in order and injects all paths', async () => {
+      const mediaDir = mkdtempSync(join(tmpdir(), 'lark-avatar-media-post-'));
+      tempDirs.push(mediaDir);
+      const fake = fakeClient();
+      const downloads: string[] = [];
+      fake.client.downloadImage = async input => {
+        downloads.push(input.imageKey);
+        const bytes = input.imageKey === 'img_v3_post_a' ? samplePng : sampleJpg;
+        return {
+          bytes,
+          contentType: input.imageKey === 'img_v3_post_a' ? 'image/png' : 'image/jpeg',
+          extension: input.imageKey === 'img_v3_post_a' ? 'png' : 'jpg',
+          size: bytes.byteLength
+        };
+      };
+      const runtime = fakeRuntime();
+      const service = createService({ client: fake.client, runtime: runtime.runtime, mediaDir });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+
+      const postMsg = message({
+        messageId: 'om_post_multi',
+        type: 2,
+        fromId: '100',
+        chatId: 'oc_group',
+        chatType: 2,
+        position: 8,
+        content: '监控面板\n[图片]\n错误日志\n[图片]',
+        images: [
+          { imageKey: 'img_v3_post_a', source: 'inline', width: 800, height: 600, alt: '监控' },
+          { imageKey: 'img_v3_post_b', source: 'inline', width: 1024, height: 768 }
+        ]
+      });
+      const trigger = message({
+        messageId: 'om_ai_post',
+        type: 4,
+        fromId: '42',
+        chatId: 'oc_group',
+        chatType: 2,
+        position: 9,
+        content: '/ai 对比这两张图'
+      });
+      fake.historyMessages.push(postMsg, trigger);
+
+      await fake.emit(trigger);
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+
+      expect(downloads).toEqual(['img_v3_post_a', 'img_v3_post_b']);
+      const prompt = runtime.dispatched[0]?.agentPrompt ?? '';
+      expect(prompt).toContain('(见下方图片附件 #1, #2)');
+      expect(prompt).toContain('图片 #1（来源：前文富文本内嵌图片，messageId=om_post_multi，imageKey=img_v3_post_a');
+      expect(prompt).toContain('图片 #2（来源：前文富文本内嵌图片，messageId=om_post_multi，imageKey=img_v3_post_b');
+      expect(prompt).toContain('.png');
+      expect(prompt).toContain('.jpg');
+    });
+
+    it('fetches an explicitly quoted older image message via messagesByIds and rejects cross-chat references', async () => {
+      const mediaDir = mkdtempSync(join(tmpdir(), 'lark-avatar-media-quote-'));
+      tempDirs.push(mediaDir);
+      const fake = fakeClient();
+      const quotedImg = message({
+        messageId: 'om_old_quoted_img',
+        type: 5,
+        fromId: '100',
+        chatId: 'oc_group',
+        chatType: 2,
+        threadId: 'omt_topic_1',
+        position: 1,
+        content: '[图片]',
+        images: [{ imageKey: 'img_v3_quoted', source: 'standalone' }]
+      });
+      fake.client.messagesByIds = async ids => ids.includes('om_old_quoted_img') ? [quotedImg] : [];
+      fake.client.downloadImage = async () => ({
+        bytes: samplePng,
+        contentType: 'image/png',
+        extension: 'png',
+        size: samplePng.byteLength
+      });
+      const runtime = fakeRuntime();
+      const service = createService({ client: fake.client, runtime: runtime.runtime, mediaDir });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+
+      const trigger = message({
+        messageId: 'om_ai_quote',
+        type: 4,
+        fromId: '42',
+        chatId: 'oc_group',
+        chatType: 2,
+        parentId: 'om_old_quoted_img',
+        position: 10,
+        content: '/ai 解读我引用的这张图'
+      });
+      fake.historyMessages.push(trigger);
+
+      await fake.emit(trigger);
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+
+      const prompt = runtime.dispatched[0]?.agentPrompt ?? '';
+      expect(prompt).toContain('← 本次引用');
+      expect(prompt).toContain('来源：显式引用的独立图片消息');
+      expect(prompt).toContain('threadId=omt_topic_1');
+      expect(prompt).toContain('imageKey=img_v3_quoted');
+      expect(prompt).toContain('已下载到本地：');
+    });
+
+    it('surfaces explicit readable errors when image download fails or imageKey is missing without crashing the turn', async () => {
+      const mediaDir = mkdtempSync(join(tmpdir(), 'lark-avatar-media-fail-'));
+      tempDirs.push(mediaDir);
+      const fake = fakeClient();
+      fake.client.downloadImage = async input => {
+        if (input.imageKey === 'img_v3_denied') {
+          throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_AUTH', '图片下载鉴权或权限不足（HTTP 403）');
+        }
+        throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_NOT_FOUND', '图片资源不存在、已过期或已被撤回（HTTP 404）');
+      };
+      const runtime = fakeRuntime();
+      const service = createService({ client: fake.client, runtime: runtime.runtime, mediaDir });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+
+      fake.historyMessages.push(
+        message({
+          messageId: 'om_img_denied',
+          type: 5,
+          fromId: '100',
+          chatId: 'oc_group',
+          chatType: 2,
+          position: 7,
+          content: '[图片]',
+          images: [{ imageKey: 'img_v3_denied', source: 'standalone' }]
+        }),
+        message({
+          messageId: 'om_img_missing_key',
+          type: 5,
+          fromId: '100',
+          chatId: 'oc_group',
+          chatType: 2,
+          position: 8,
+          content: '[图片]'
+        }),
+        message({
+          messageId: 'om_ai_fail_check',
+          type: 4,
+          fromId: '42',
+          chatId: 'oc_group',
+          chatType: 2,
+          position: 9,
+          content: '/ai 看下上面两张图'
+        })
+      );
+
+      await fake.emit(fake.historyMessages.at(-1)!);
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+
+      const prompt = runtime.dispatched[0]?.agentPrompt ?? '';
+      expect(prompt).toContain('图片 #1（来源：前文独立图片消息，messageId=om_img_denied，imageKey=img_v3_denied）下载失败：图片下载鉴权或权限不足（HTTP 403）');
+      expect(prompt).toContain('不要猜测内容');
+      expect(prompt).toContain('图片 #2（来源：前文独立图片消息，messageId=om_img_missing_key）无法定位图片资源');
+    });
+
+    it('caps per-turn downloads by priority (trigger > quoted > newest), blocks cross-chat images, and cleans up expired media dirs', async () => {
+      const mediaDir = mkdtempSync(join(tmpdir(), 'lark-avatar-media-cap-'));
+      tempDirs.push(mediaDir);
+      const staleDir = join(mediaDir, 'stale_turn_dir');
+      mkdirSync(staleDir, { recursive: true });
+      const oldDate = new Date('2025-12-20T00:00:00.000Z');
+      utimesSync(staleDir, oldDate, oldDate);
+
+      const fake = fakeClient();
+      const downloadedKeys: string[] = [];
+      fake.client.downloadImage = async input => {
+        downloadedKeys.push(input.imageKey);
+        return { bytes: samplePng, contentType: 'image/png', extension: 'png', size: samplePng.byteLength };
+      };
+      const runtime = fakeRuntime();
+      const service = createService({
+        client: fake.client,
+        runtime: runtime.runtime,
+        mediaDir,
+        maxContextImages: 2
+      });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+
+      const trigger = message({
+        messageId: 'om_ai_cap',
+        type: 4,
+        fromId: '42',
+        chatId: 'oc_group',
+        chatType: 2,
+        parentId: 'om_img_old_quoted',
+        position: 10,
+        content: '/ai 看图'
+      });
+      fake.historyMessages.push(
+        message({
+          messageId: 'om_img_old_quoted',
+          type: 5,
+          fromId: '100',
+          chatId: 'oc_group',
+          chatType: 2,
+          position: 5,
+          content: '[图片]',
+          images: [{ imageKey: 'img_v3_quoted_priority', source: 'standalone' }]
+        }),
+        message({
+          messageId: 'om_img_older',
+          type: 5,
+          fromId: '100',
+          chatId: 'oc_group',
+          chatType: 2,
+          position: 6,
+          content: '[图片]',
+          images: [{ imageKey: 'img_v3_older_skipped', source: 'standalone' }]
+        }),
+        message({
+          messageId: 'om_img_cross_chat',
+          type: 5,
+          fromId: '100',
+          chatId: 'oc_other_chat',
+          chatType: 2,
+          position: 7,
+          content: '[图片]',
+          images: [{ imageKey: 'img_v3_other_chat', source: 'standalone' }]
+        }),
+        message({
+          messageId: 'om_img_newest',
+          type: 5,
+          fromId: '100',
+          chatId: 'oc_group',
+          chatType: 2,
+          position: 8,
+          content: '[图片]',
+          images: [{ imageKey: 'img_v3_newest_priority', source: 'standalone' }]
+        }),
+        trigger
+      );
+
+      await fake.emit(trigger);
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+
+      expect(downloadedKeys).toEqual(['img_v3_quoted_priority', 'img_v3_newest_priority']);
+      const prompt = runtime.dispatched[0]?.agentPrompt ?? '';
+      expect(prompt).toContain('img_v3_quoted_priority');
+      expect(prompt).toContain('img_v3_newest_priority');
+      expect(prompt).toContain('未自动下载：已超过单轮最多自动下载 2 张图片的上限');
+      expect(prompt).not.toContain('img_v3_other_chat');
+      await vi.waitFor(() => expect(existsSync(staleDir)).toBe(false));
     });
   });
 });

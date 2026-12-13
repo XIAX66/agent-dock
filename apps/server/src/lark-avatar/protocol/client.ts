@@ -1,5 +1,6 @@
 import { crc32 } from 'node:zlib';
 import WebSocket from 'ws';
+import { detectImageMagic, formatMediaBytes, MAX_AVATAR_IMAGE_BYTES } from '../media.js';
 import type { LarkAvatarCredentials } from '../types.js';
 import { CookieJar } from './auth.js';
 import { generateAccessKey, generateLongRequestId, generateRequestId } from './ids.js';
@@ -76,6 +77,14 @@ export interface LarkUploadedFile {
   fileMime: string;
 }
 
+export interface LarkDownloadedImage {
+  bytes: Uint8Array;
+  contentType: string;
+  extension: string;
+  fileName?: string;
+  size: number;
+}
+
 export interface LarkProtocolClientLike {
   start(handlers: LarkProtocolClientHandlers): void;
   stop(): void | Promise<void>;
@@ -89,6 +98,13 @@ export interface LarkProtocolClientLike {
     threadChat?: boolean;
   }): Promise<{ messageId: string }>;
   uploadImage?(input: { bytes: Uint8Array; fileName: string; mimeType: string }): Promise<LarkUploadedImage>;
+  downloadImage?(input: {
+    chatId: string;
+    messageId: string;
+    imageKey: string;
+    maxBytes?: number;
+    timeoutMs?: number;
+  }): Promise<LarkDownloadedImage>;
   uploadFile?(input: { bytes: Uint8Array; fileName: string; mimeType: string; partSize?: number }): Promise<LarkUploadedFile>;
   sendImage?(input: {
     chatId: string;
@@ -146,7 +162,16 @@ const CMD_PUT_REACTION = 25;
 const HEARTBEAT_MS = 30_000;
 const FILE_UPLOAD_PART_SIZE = 4 * 1024 * 1024;
 const FILE_UPLOAD_TIMEOUT_MS = 120_000;
+const MEDIA_DOWNLOAD_TIMEOUT_MS = 30_000;
 const MEDIA_KEY_PATTERN = /^[\w\-.]{1,200}$/;
+const MEDIA_ENTITY_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const TRUSTED_MEDIA_HOST_SUFFIXES = [
+  '.feishucdn.com',
+  '.larksuitecdn.com',
+  '.feishu.cn',
+  '.larksuite.com',
+  '.larkoffice.com'
+];
 const FILE_UPLOAD_COMPLETE_CODES: Record<number, string> = {
   0: 'SUCCESS',
   1: 'MISSING_PART',
@@ -491,6 +516,250 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       throw new LarkProtocolError('LARK_MEDIA_UPLOAD_INVALID_RESPONSE', '上传图片失败：飞书响应中缺少有效的 imageKey');
     }
     return { imageKey: key };
+  }
+
+  async downloadImage(input: {
+    chatId: string;
+    messageId: string;
+    imageKey: string;
+    maxBytes?: number;
+    timeoutMs?: number;
+  }): Promise<LarkDownloadedImage> {
+    const chatId = input.chatId.trim();
+    const messageId = input.messageId.trim();
+    const imageKey = input.imageKey.trim();
+    if (!MEDIA_ENTITY_ID_PATTERN.test(chatId)) {
+      throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_INVALID_INPUT', '图片下载缺少有效的 chatId');
+    }
+    if (!MEDIA_ENTITY_ID_PATTERN.test(messageId)) {
+      throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_INVALID_INPUT', '图片下载缺少有效的 messageId');
+    }
+    if (!MEDIA_KEY_PATTERN.test(imageKey) || imageKey.includes('..')) {
+      throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_INVALID_INPUT', `图片下载的 imageKey 格式无效：${imageKey}`);
+    }
+    const maxBytes = Math.max(1, Math.floor(input.maxBytes ?? MAX_AVATAR_IMAGE_BYTES));
+    const timeoutMs = Math.max(100, Math.floor(input.timeoutMs ?? MEDIA_DOWNLOAD_TIMEOUT_MS));
+
+    const urls = imageKey.startsWith('v2_') || imageKey.startsWith('v3_')
+      ? [`${this.region.fileHost}/static-resource/image/${encodeURIComponent(imageKey)}`]
+      : [
+          `${this.region.fileHost}/download/messages/${encodeURIComponent(messageId)}/keys/${encodeURIComponent(imageKey)}?chat_id=${encodeURIComponent(chatId)}`,
+          `${this.region.fileHost}/uni_api/download/file?data=${encodeURIComponent(JSON.stringify({
+            file_key: imageKey,
+            src: {
+              scene_type: 1,
+              entity_id: messageId,
+              auth_file_key: '',
+              im_ext: { chat_id: chatId },
+              ext: {}
+            },
+            ext: {}
+          }))}`
+        ];
+
+    let lastNotFoundError: LarkProtocolError | undefined;
+    for (let index = 0; index < urls.length; index += 1) {
+      const targetUrl = urls[index]!;
+      const result = await this.fetchProtectedMedia(targetUrl, {
+        maxBytes,
+        timeoutMs,
+        allowFallbackOnNotFound: index + 1 < urls.length
+      });
+      if ('fallbackError' in result) {
+        lastNotFoundError = result.fallbackError;
+        continue;
+      }
+      const detected = detectImageMagic(result.bytes);
+      if (!detected) {
+        throw new LarkProtocolError(
+          'LARK_MEDIA_DOWNLOAD_UNSUPPORTED',
+          '下载到的内容不是受支持的图片格式（仅支持 PNG、JPEG、GIF、WebP、BMP），可能返回了错误页或加密资源'
+        );
+      }
+      return {
+        bytes: result.bytes,
+        contentType: detected.mimeType,
+        extension: detected.extension,
+        ...(result.fileName ? { fileName: result.fileName } : {}),
+        size: result.bytes.byteLength
+      };
+    }
+
+    throw lastNotFoundError ?? new LarkProtocolError('LARK_MEDIA_DOWNLOAD_NOT_FOUND', '图片资源不存在或已过期');
+  }
+
+  private async fetchProtectedMedia(
+    initialUrl: string,
+    options: { maxBytes: number; timeoutMs: number; allowFallbackOnNotFound: boolean }
+  ): Promise<{ bytes: Uint8Array; fileName?: string } | { fallbackError: LarkProtocolError }> {
+    const initialOrigin = new URL(initialUrl).origin;
+    let currentUrl = initialUrl;
+    let sendCookie = true;
+
+    for (let hop = 0; hop <= 2; hop += 1) {
+      const headers: Record<string, string> = {
+        origin: this.region.webOrigin,
+        referer: `${this.region.webOrigin}/`,
+        'user-agent': USER_AGENT,
+        'x-source': 'web',
+        'x-appid': this.credentials.webAppId || this.region.webAppId
+      };
+      if (sendCookie) headers.cookie = this.jar.header();
+
+      let response: Response;
+      try {
+        response = await this.fetcher(currentUrl, {
+          method: 'GET',
+          headers,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(options.timeoutMs)
+        });
+      } catch (error) {
+        const isTimeout = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+        if (isTimeout) {
+          throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_TIMEOUT', `图片下载超时（>${Math.round(options.timeoutMs / 1000)}s）`);
+        }
+        throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_NETWORK', `图片下载网络请求失败：${errorMessage(error)}`);
+      }
+
+      if (sendCookie) this.jar.absorb(response.headers);
+
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location')?.trim() ?? '';
+        try { await response.body?.cancel(); } catch { /* ignore */ }
+        if (!location || hop >= 2) {
+          throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_REDIRECT', `图片下载重定向异常（HTTP ${response.status}）`);
+        }
+        let nextUrl: URL;
+        try {
+          nextUrl = new URL(location, currentUrl);
+        } catch {
+          throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_REDIRECT', '图片下载返回了无效的重定向地址');
+        }
+        const host = nextUrl.hostname.toLowerCase();
+        const trustedHost = nextUrl.protocol === 'https:' && (
+          nextUrl.origin === initialOrigin
+          || TRUSTED_MEDIA_HOST_SUFFIXES.some(suffix => host.endsWith(suffix))
+        );
+        if (!trustedHost) {
+          throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_REDIRECT', `图片下载被重定向到不受信任的地址（${nextUrl.origin}）`);
+        }
+        sendCookie = nextUrl.origin === initialOrigin;
+        currentUrl = nextUrl.toString();
+        continue;
+      }
+
+      if (!response.ok) {
+        const snippet = await this.readErrorSnippet(response);
+        if (response.status === 401 || response.status === 403) {
+          throw new LarkProtocolError(
+            'LARK_MEDIA_DOWNLOAD_AUTH',
+            `图片下载鉴权或权限不足（HTTP ${response.status}），飞书登录态可能已失效或当前账号无权访问该消息附件`
+          );
+        }
+        if (response.status === 404 || response.status === 405) {
+          const err = new LarkProtocolError(
+            'LARK_MEDIA_DOWNLOAD_NOT_FOUND',
+            `图片资源不可访问或已过期（HTTP ${response.status}${snippet ? `：${snippet}` : ''}）`
+          );
+          if (options.allowFallbackOnNotFound) return { fallbackError: err };
+          throw err;
+        }
+        if (response.status === 410 || (response.status === 400 && /invalid token/i.test(snippet))) {
+          throw new LarkProtocolError(
+            'LARK_MEDIA_DOWNLOAD_NOT_FOUND',
+            `图片资源不存在、已过期或已被撤回（HTTP ${response.status}${snippet ? `：${snippet}` : ''}）`
+          );
+        }
+        throw new LarkProtocolError(
+          'LARK_MEDIA_DOWNLOAD_HTTP',
+          `图片下载失败：HTTP ${response.status}${snippet ? `：${snippet}` : ''}`
+        );
+      }
+
+      const contentLengthHeader = response.headers.get('content-length');
+      if (contentLengthHeader && /^\d+$/.test(contentLengthHeader.trim())) {
+        const declared = Number(contentLengthHeader.trim());
+        if (declared > options.maxBytes) {
+          try { await response.body?.cancel(); } catch { /* ignore */ }
+          throw new LarkProtocolError(
+            'LARK_MEDIA_DOWNLOAD_TOO_LARGE',
+            `图片大小超过限制（${formatMediaBytes(declared)} > ${formatMediaBytes(options.maxBytes)}）`
+          );
+        }
+      }
+
+      const bytes = await this.readBoundedBytes(response, options.maxBytes);
+      if (!bytes.byteLength) {
+        throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_EMPTY', '图片下载返回空内容');
+      }
+      const fileName = this.parseDispositionFileName(response.headers.get('content-disposition'));
+      return { bytes, ...(fileName ? { fileName } : {}) };
+    }
+
+    throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_REDIRECT', '图片下载重定向次数过多');
+  }
+
+  private async readErrorSnippet(response: Response): Promise<string> {
+    try {
+      const raw = Buffer.from(await response.arrayBuffer()).subarray(0, 200);
+      return raw.toString('utf8').replace(/[\x00-\x08\x0b-\x1f]/g, '').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  private async readBoundedBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value?.byteLength) continue;
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new LarkProtocolError(
+              'LARK_MEDIA_DOWNLOAD_TOO_LARGE',
+              `图片大小超过限制（>${formatMediaBytes(maxBytes)}）`
+            );
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      if (chunks.length === 1) return chunks[0]!;
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return merged;
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > maxBytes) {
+      throw new LarkProtocolError(
+        'LARK_MEDIA_DOWNLOAD_TOO_LARGE',
+        `图片大小超过限制（${formatMediaBytes(bytes.byteLength)} > ${formatMediaBytes(maxBytes)}）`
+      );
+    }
+    return bytes;
+  }
+
+  private parseDispositionFileName(disposition: string | null): string | undefined {
+    if (!disposition) return undefined;
+    const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
+    if (!match?.[1]) return undefined;
+    try {
+      return decodeURIComponent(match[1].trim());
+    } catch {
+      return match[1].trim();
+    }
   }
 
   async uploadFile(input: { bytes: Uint8Array; fileName: string; mimeType: string; partSize?: number }): Promise<LarkUploadedFile> {

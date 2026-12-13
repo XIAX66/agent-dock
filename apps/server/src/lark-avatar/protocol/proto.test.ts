@@ -12,6 +12,7 @@ import {
   decodeMessageContent,
   decodePacket,
   decodePushMessages,
+  extractMessageImages,
   decodePutFileResponse,
   decodePutMessageResponse,
   decodePutTransmitMessageRequest,
@@ -339,5 +340,128 @@ describe('Lark protocol protobuf', () => {
       id: '42',
       email: 'zhangsan@corp.com'
     });
+  });
+
+  it('extracts image metadata from standalone IMAGE (type 5) and rich-text POST/TEXT embedded images', () => {
+    const standaloneV1 = encode('messages.ImageContent', {
+      image: {
+        key: 'img_v2_fallback',
+        origin: {
+          key: 'img_v3_origin_1',
+          width: 1280,
+          height: 720,
+          secureUrls: ['https://p1.pstatp.com/origin/v3_img_origin_1']
+        }
+      }
+    });
+    const standaloneV2 = encode('messages.ImageContent', {
+      imageV2: { imageKey: 'img_v3_v2_only' }
+    });
+    const postContent = encode('messages.PostContent', {
+      title: '周报截图',
+      richText: {
+        elementIds: ['p1', 'p2'],
+        imageIds: ['img1', 'img2', 'img_dup'],
+        elements: {
+          dictionary: {
+            p1: { tag: 3, childIds: ['t1', 'img1'] },
+            p2: { tag: 3, childIds: ['img2', 'img_dup'] },
+            t1: { tag: 1, property: encode('entities.RichTextElement.TextProperty', { content: '请看下面两张图' }) },
+            img1: {
+              tag: 2,
+              property: encode('entities.RichTextElement.ImageProperty', {
+                originKey: 'img_v3_post_1',
+                token: 'img_v3_post_1_tok',
+                originWidth: 800,
+                originHeight: 600,
+                alt: '架构图'
+              })
+            },
+            img2: {
+              tag: 2,
+              property: encode('entities.RichTextElement.ImageProperty', {
+                token: 'img_v3_post_2',
+                originWidth: 640,
+                originHeight: 480
+              })
+            },
+            img_dup: {
+              tag: 2,
+              property: encode('entities.RichTextElement.ImageProperty', {
+                originKey: 'img_v3_post_1'
+              })
+            }
+          }
+        }
+      }
+    });
+
+    const push = encode('messages.PushMessagesRequest', {
+      messages: {
+        om_img_1: {
+          id: 'om_img_1',
+          type: 5,
+          fromId: '100',
+          chatId: 'oc_1',
+          chatType: 2,
+          createTime: 1767225600000,
+          position: 1,
+          content: standaloneV1
+        },
+        om_img_2: {
+          id: 'om_img_2',
+          type: 5,
+          fromId: '100',
+          chatId: 'oc_1',
+          chatType: 2,
+          createTime: 1767225601000,
+          position: 2,
+          content: standaloneV2
+        },
+        om_post_1: {
+          id: 'om_post_1',
+          type: 2,
+          fromId: '100',
+          chatId: 'oc_1',
+          chatType: 2,
+          createTime: 1767225602000,
+          position: 3,
+          content: postContent
+        }
+      }
+    });
+
+    const decoded = decodePushMessages(push);
+    const byId = new Map(decoded.map(item => [item.messageId, item]));
+    expect(byId.get('om_img_1')).toMatchObject({
+      type: 5,
+      content: '[图片]',
+      images: [{
+        imageKey: 'img_v3_origin_1',
+        source: 'standalone',
+        width: 1280,
+        height: 720,
+        urls: ['https://s1-imfile.feishucdn.com/static-resource/v1/v3_img_origin_1~?image_size=noop&cut_type=&quality=&format=image&sticker_format=.webp']
+      }]
+    });
+    expect(byId.get('om_img_2')).toMatchObject({
+      type: 5,
+      content: '[图片]',
+      images: [{
+        imageKey: 'img_v3_v2_only',
+        source: 'standalone'
+      }]
+    });
+    expect(byId.get('om_post_1')).toMatchObject({
+      type: 2,
+      images: [
+        { imageKey: 'img_v3_post_1', source: 'inline', width: 800, height: 600, alt: '架构图' },
+        { imageKey: 'img_v3_post_2', source: 'inline', width: 640, height: 480 }
+      ]
+    });
+    expect(byId.get('om_post_1')?.content).toContain('周报截图');
+    expect(byId.get('om_post_1')?.content).toContain('[图片]');
+    expect(extractMessageImages(5, Buffer.alloc(0))).toEqual([]);
+    expect(extractMessageImages(5, Buffer.from([0xff, 0xff, 0xff]))).toEqual([]);
   });
 });

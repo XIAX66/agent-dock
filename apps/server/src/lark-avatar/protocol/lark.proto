@@ -65,6 +65,17 @@ message entities {
     string secureKey = 5;
     repeated string secureUrls = 6;
   }
+  message ImageSet {
+    string key = 1;
+    Image origin = 2;
+    Image thumbnail = 3;
+    string imageKey = 4;
+    Image middle = 5;
+    Image thumbnailWebp = 6;
+  }
+  message ImageSetV2 {
+    string imageKey = 1;
+  }
   message Message {
     enum Type {
       UNKNOWN = 0; POST = 2; FILE = 3; TEXT = 4; IMAGE = 5; SYSTEM = 6; AUDIO = 7;
@@ -127,6 +138,7 @@ message entities {
     repeated string elementIds = 1;
     string innerText = 2;
     RichTextElements elements = 3;
+    repeated string imageIds = 5;
   }
   message RichTextElements {
     map<string, RichTextElement> dictionary = 1;
@@ -143,6 +155,17 @@ message entities {
     map<string, string> style = 2;
     bytes property = 3;
     repeated string childIds = 4;
+    message ImageProperty {
+      repeated string urls = 1;
+      string token = 2;
+      string originKey = 3;
+      string middleKey = 4;
+      string thumbKey = 5;
+      int32 originWidth = 6;
+      int32 originHeight = 7;
+      string fsUnit = 8;
+      string alt = 9;
+    }
     message AnchorProperty {
       string href = 1;
       string content = 2;
@@ -192,6 +215,10 @@ message messages {
   }
   message TextContent { string text = 1; entities.RichText richText = 3; }
   message PostContent { string title = 1; string text = 2; entities.RichText richText = 6; }
+  message ImageContent {
+    entities.ImageSet image = 1;
+    entities.ImageSetV2 imageV2 = 2;
+  }
   message PutMessageRequest {
     entities.Message.Type type = 1;
     Content content = 2;

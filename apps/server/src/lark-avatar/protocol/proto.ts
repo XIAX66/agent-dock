@@ -55,6 +55,17 @@ export interface DecodedFrame {
   json?: unknown;
 }
 
+export interface LarkMessageImage {
+  /** 飞书图片资源 key（如 img_v3_... / img_v2_...），用于通过个人账号文件网关下载。 */
+  imageKey: string;
+  /** standalone：独立图片消息（type=5）；inline：富文本/文本内嵌图片（TAG.IMG）。 */
+  source: 'standalone' | 'inline';
+  width?: number;
+  height?: number;
+  alt?: string;
+  urls?: string[];
+}
+
 export interface LarkIncomingMessage {
   messageId: string;
   type: number;
@@ -63,6 +74,8 @@ export interface LarkIncomingMessage {
   chatType: number;
   createTime: number;
   content: string;
+  /** 消息包含的图片附件元数据（独立图片 type=5 或富文本/文本内嵌图），按出现顺序去重。 */
+  images?: LarkMessageImage[];
   rootId: string;
   parentId: string;
   threadId: string;
@@ -280,6 +293,8 @@ export const decodeBatchCopyMessages = (payload: Buffer): { ids: string[]; messa
 
 export const decodeMessage = (message: Record<string, unknown>, atMe: boolean): LarkIncomingMessage => {
   const messageType = Number(message.type ?? 0);
+  const contentBuffer = asBuffer(message.content);
+  const images = extractMessageImages(messageType, contentBuffer);
   const atUserIds = [
     ...((message.atOutChatterIds as string[] | undefined) ?? []),
     ...((message.atUserIdList as string[] | undefined) ?? [])
@@ -291,7 +306,8 @@ export const decodeMessage = (message: Record<string, unknown>, atMe: boolean): 
     chatId: String(message.chatId ?? message.channelId ?? ''),
     chatType: Number(message.chatType ?? 0),
     createTime: Number(message.createTime ?? 0),
-    content: decodeMessageContent(messageType, asBuffer(message.content)),
+    content: decodeMessageContent(messageType, contentBuffer),
+    ...(images.length ? { images } : {}),
     rootId: String(message.rootId ?? ''),
     parentId: String(message.parentId ?? ''),
     threadId: String(message.threadId ?? ''),
@@ -312,7 +328,8 @@ export const decodeMessage = (message: Record<string, unknown>, atMe: boolean): 
       threadId: message.threadId,
       position: message.position,
       createTime: message.createTime,
-      cid: message.cid
+      cid: message.cid,
+      ...(images.length ? { imageKeys: images.map(image => image.imageKey) } : {})
     }
   };
 };
@@ -861,6 +878,148 @@ const extractRichText = (rich: Record<string, unknown> | undefined): string => {
     .sort((left, right) => Number(left) - Number(right));
   for (const key of [...roots, ...remaining]) walk(key, false, 0);
   return output.trim();
+};
+
+const positiveInt = (value: unknown): number | undefined => {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? Math.floor(num) : undefined;
+};
+
+const collectImageUrls = (value: unknown): string[] => {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(
+    value
+      .map(item => (typeof item === 'string' ? item.trim() : ''))
+      .filter(Boolean)
+      .map(normalizeAvatarUrl)
+  )];
+};
+
+const extractRichTextImages = (rich: Record<string, unknown> | undefined): LarkMessageImage[] => {
+  if (!rich) return [];
+  const elements = rich.elements as { dictionary?: Record<string, Record<string, unknown>> } | undefined;
+  const dictionary = elements?.dictionary ?? {};
+  const visited = new Set<string>();
+  const seenKeys = new Set<string>();
+  const images: LarkMessageImage[] = [];
+
+  const collectImageElement = (element: Record<string, unknown>) => {
+    if (Number(element.tag ?? 0) !== TAG.IMG) return;
+    const propBuf = asBuffer(element.property);
+    if (!propBuf.length) return;
+    try {
+      const prop = decodeObject<{
+        urls?: string[];
+        token?: string;
+        originKey?: string;
+        middleKey?: string;
+        thumbKey?: string;
+        originWidth?: number;
+        originHeight?: number;
+        alt?: string;
+      }>('entities.RichTextElement.ImageProperty', propBuf);
+      const imageKey = String(prop.originKey || prop.token || prop.middleKey || prop.thumbKey || '').trim();
+      if (!imageKey || seenKeys.has(imageKey)) return;
+      seenKeys.add(imageKey);
+      const width = positiveInt(prop.originWidth);
+      const height = positiveInt(prop.originHeight);
+      const alt = typeof prop.alt === 'string' && prop.alt.trim() ? prop.alt.trim() : undefined;
+      const urls = collectImageUrls(prop.urls);
+      images.push({
+        imageKey,
+        source: 'inline',
+        ...(width ? { width } : {}),
+        ...(height ? { height } : {}),
+        ...(alt ? { alt } : {}),
+        ...(urls.length ? { urls } : {})
+      });
+    } catch {
+      // 忽略损坏的单张内嵌图属性，继续解析其余元素。
+    }
+  };
+
+  const walk = (key: string) => {
+    const element = dictionary[key];
+    if (!element || visited.has(key)) return;
+    visited.add(key);
+    const children = (element.childIds as string[] | undefined) ?? [];
+    if (children.length) {
+      for (const child of children) walk(child);
+    } else {
+      collectImageElement(element);
+    }
+  };
+
+  const roots = ((rich.elementIds as string[] | undefined) ?? []).filter(key => key in dictionary);
+  const indexedImages = ((rich.imageIds as string[] | undefined) ?? []).filter(key => key in dictionary);
+  const listed = new Set([...roots, ...indexedImages]);
+  const remaining = Object.keys(dictionary)
+    .filter(key => !listed.has(key))
+    .sort((left, right) => Number(left) - Number(right));
+  for (const key of [...roots, ...indexedImages, ...remaining]) walk(key);
+  return images;
+};
+
+interface DecodedImageVariant {
+  key?: string;
+  urls?: string[];
+  width?: number;
+  height?: number;
+  secureKey?: string;
+  secureUrls?: string[];
+}
+
+export const extractMessageImages = (messageType: number, content: Buffer): LarkMessageImage[] => {
+  if (!content.length) return [];
+  try {
+    if (messageType === 5) {
+      const decoded = decodeObject<{
+        image?: {
+          key?: string;
+          imageKey?: string;
+          origin?: DecodedImageVariant;
+          middle?: DecodedImageVariant;
+          thumbnail?: DecodedImageVariant;
+          thumbnailWebp?: DecodedImageVariant;
+        };
+        imageV2?: {
+          imageKey?: string;
+        };
+      }>('messages.ImageContent', content);
+      const v2Key = String(decoded.imageV2?.imageKey ?? '').trim();
+      const imageSet = decoded.image;
+      const variant = imageSet?.origin ?? imageSet?.middle ?? imageSet?.thumbnail ?? imageSet?.thumbnailWebp;
+      const imageKey = v2Key
+        || String(imageSet?.origin?.key ?? '').trim()
+        || String(imageSet?.imageKey ?? '').trim()
+        || String(imageSet?.key ?? '').trim()
+        || String(imageSet?.middle?.key ?? '').trim()
+        || String(imageSet?.thumbnail?.key ?? '').trim()
+        || String(imageSet?.origin?.secureKey ?? '').trim();
+      if (!imageKey) return [];
+      const width = positiveInt(variant?.width);
+      const height = positiveInt(variant?.height);
+      const urls = collectImageUrls([...(variant?.secureUrls ?? []), ...(variant?.urls ?? [])]);
+      return [{
+        imageKey,
+        source: 'standalone',
+        ...(width ? { width } : {}),
+        ...(height ? { height } : {}),
+        ...(urls.length ? { urls } : {})
+      }];
+    }
+    if (messageType === 2) {
+      const post = decodeObject<{ richText?: Record<string, unknown> }>('messages.PostContent', content);
+      return extractRichTextImages(post.richText);
+    }
+    if (messageType === 4) {
+      const text = decodeObject<{ richText?: Record<string, unknown> }>('messages.TextContent', content);
+      return extractRichTextImages(text.richText);
+    }
+  } catch {
+    return [];
+  }
+  return [];
 };
 
 export const decodeMessageContent = (messageType: number, content: Buffer): string => {

@@ -444,4 +444,150 @@ describe('LarkProtocolClient websocket auth', () => {
       }
     });
   });
+
+  it('downloads message images via fileHost with cookie auth, falls back to uni_api on 404, and strips cookies on trusted CDN redirects', async () => {
+    const pngBytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+    const credentials: LarkAvatarCredentials = {
+      region: 'feishu',
+      cookies: { session: 'session-secret-dl' },
+      savedAt: 0,
+      deviceId: 'local-device',
+      appKey: 'app-key',
+      userId: 'user-1',
+      csrfToken: 'csrf',
+      webAppId: '161471'
+    };
+
+    const calls: Array<{ url: string; cookie: string | null; redirect?: RequestRedirect }> = [];
+    const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers as HeadersInit);
+      calls.push({ url, cookie: headers.get('cookie'), redirect: init?.redirect });
+      if (url.includes('/download/messages/7300010/keys/img_v3_direct')) {
+        return new Response(pngBytes, {
+          status: 200,
+          headers: { 'content-disposition': 'attachment; filename="chart.png"' }
+        });
+      }
+      if (url.includes('/download/messages/7300011/keys/img_v3_fallback')) {
+        return new Response('not found', { status: 404 });
+      }
+      if (url.includes('/uni_api/download/file')) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://s1-imfile.feishucdn.com/signed/img_v3_fallback.png' }
+        });
+      }
+      if (url === 'https://s1-imfile.feishucdn.com/signed/img_v3_fallback.png') {
+        return new Response(pngBytes, { status: 200 });
+      }
+      return new Response('unexpected', { status: 500 });
+    }) as unknown as typeof fetch;
+
+    const client = new LarkProtocolClient({ credentials, fetcher });
+    const direct = await client.downloadImage({
+      chatId: '900001',
+      messageId: '7300010',
+      imageKey: 'img_v3_direct'
+    });
+    expect(direct).toMatchObject({
+      contentType: 'image/png',
+      extension: 'png',
+      fileName: 'chart.png',
+      size: pngBytes.byteLength
+    });
+    expect(Buffer.from(direct.bytes)).toEqual(Buffer.from(pngBytes));
+
+    const fallback = await client.downloadImage({
+      chatId: '900001',
+      messageId: '7300011',
+      imageKey: 'img_v3_fallback'
+    });
+    expect(fallback).toMatchObject({
+      contentType: 'image/png',
+      extension: 'png',
+      size: pngBytes.byteLength
+    });
+
+    expect(calls[0]).toMatchObject({
+      url: 'https://internal-api-lark-file.feishu.cn/download/messages/7300010/keys/img_v3_direct?chat_id=900001',
+      redirect: 'manual'
+    });
+    expect(calls[0]!.cookie).toContain('session=session-secret-dl');
+    expect(calls[2]!.url).toContain('/uni_api/download/file?data=');
+    expect(calls[2]!.cookie).toContain('session=session-secret-dl');
+    // 跨源重定向到飞书 CDN 时绝不能携带用户 Cookie
+    expect(calls[3]).toEqual({
+      url: 'https://s1-imfile.feishucdn.com/signed/img_v3_fallback.png',
+      cookie: null,
+      redirect: 'manual'
+    });
+  });
+
+  it('enforces downloadImage security, size, format and typed error boundaries', async () => {
+    const credentials: LarkAvatarCredentials = {
+      region: 'feishu',
+      cookies: { session: 'session-1' },
+      savedAt: 0,
+      deviceId: 'local-device',
+      appKey: 'app-key',
+      userId: 'user-1',
+      csrfToken: 'csrf',
+      webAppId: '161471'
+    };
+
+    const clientWith = (responseFactory: () => Response | Promise<Response>) =>
+      new LarkProtocolClient({
+        credentials,
+        fetcher: (async () => responseFactory()) as unknown as typeof fetch
+      });
+
+    // 非法 key（路径穿越）直接拒绝
+    await expect(clientWith(() => new Response('ok')).downloadImage({
+      chatId: '900001',
+      messageId: '7300010',
+      imageKey: '../etc/passwd'
+    })).rejects.toMatchObject({ code: 'LARK_MEDIA_DOWNLOAD_INVALID_INPUT' });
+
+    // 403 鉴权失败
+    await expect(clientWith(() => new Response('forbidden', { status: 403 })).downloadImage({
+      chatId: '900001',
+      messageId: '7300010',
+      imageKey: 'img_v3_auth_fail'
+    })).rejects.toMatchObject({ code: 'LARK_MEDIA_DOWNLOAD_AUTH' });
+
+    // 400 invalid token -> 资源过期/不存在
+    await expect(clientWith(() => new Response('invalid token', { status: 400 })).downloadImage({
+      chatId: '900001',
+      messageId: '7300010',
+      imageKey: 'img_v3_expired'
+    })).rejects.toMatchObject({ code: 'LARK_MEDIA_DOWNLOAD_NOT_FOUND' });
+
+    // 非受信任重定向拒绝
+    await expect(clientWith(() => new Response(null, {
+      status: 302,
+      headers: { location: 'https://evil.example.com/steal.png' }
+    })).downloadImage({
+      chatId: '900001',
+      messageId: '7300010',
+      imageKey: 'img_v3_redirect'
+    })).rejects.toMatchObject({ code: 'LARK_MEDIA_DOWNLOAD_REDIRECT' });
+
+    // 超大响应拒绝
+    const bigPng = new Uint8Array(64);
+    bigPng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    await expect(clientWith(() => new Response(bigPng, { status: 200 })).downloadImage({
+      chatId: '900001',
+      messageId: '7300010',
+      imageKey: 'img_v3_big',
+      maxBytes: 16
+    })).rejects.toMatchObject({ code: 'LARK_MEDIA_DOWNLOAD_TOO_LARGE' });
+
+    // HTML 错误页 / 非图片魔数拒绝
+    await expect(clientWith(() => new Response('<html>login required</html>', { status: 200 })).downloadImage({
+      chatId: '900001',
+      messageId: '7300010',
+      imageKey: 'img_v3_html'
+    })).rejects.toMatchObject({ code: 'LARK_MEDIA_DOWNLOAD_UNSUPPORTED' });
+  });
 });
