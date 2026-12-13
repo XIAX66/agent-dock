@@ -22,6 +22,8 @@ import {
 import { PromptTemplates } from './PromptTemplates';
 import { translateUnmodifiedBuiltinPrompt } from './prompt-templates';
 import type { ComposerEditorHandle } from './ComposerEditor';
+import { useComposerSendShortcut } from './composer-prefs';
+import { isMac } from './useShortcuts';
 import { buildPrompt, getModelReadiness, referenceFromUpload, uploadSessionFile, type ComposerReference } from './composer-utils';
 import { agentModelsQueryKey, clearCachedAgentModels, loadAgentModels, readCachedAgentModels, readInitialAgentModels } from './model-cache';
 import {
@@ -194,6 +196,8 @@ export function DraftComposer({ agents, sessions, onCreated, editorRef, hero, co
 }) {
   const L = useBi();
   const locale = useLocale();
+  const sendShortcut = useComposerSendShortcut();
+  const modKey = isMac() ? '⌘' : 'Ctrl';
   const prevLocaleRef = useRef(locale);
   const qc = useQueryClient();
   const [prompt, setPrompt] = useState('');
@@ -758,7 +762,7 @@ export function DraftComposer({ agents, sessions, onCreated, editorRef, hero, co
     <Composer
       draft
       {...(companion ? {
-        placeholder: <><span className="hidden sm:inline">{L("跟", "Ask ")}{companion.name}{L("说说要做什么，Enter 发送；它会派侧边会话去办", " what to do (Enter to send; it will dispatch side sessions)")}</span><span className="sm:hidden">{L("跟", "Ask ")}{companion.name}{L("说说要做什么", " what to do")}</span></>,
+        placeholder: <><span className="hidden sm:inline">{L("跟", "Ask ")}{companion.name}{sendShortcut === 'mod-enter' ? L(`说说要做什么，${modKey}+Enter 发送；它会派侧边会话去办`, ` what to do (${modKey}+Enter to send; it will dispatch side sessions)`) : sendShortcut === 'button-only' ? L("说说要做什么，点击发送按钮发送；它会派侧边会话去办", " what to do (click send button to send; it will dispatch side sessions)") : L("说说要做什么，Enter 发送；它会派侧边会话去办", " what to do (Enter to send; it will dispatch side sessions)")}</span><span className="sm:hidden">{L("跟", "Ask ")}{companion.name}{L("说说要做什么", " what to do")}</span></>,
         sendLabel: L(`交给${companion.name}`, `Send to ${companion.name}`),
         lockedTarget: <span title={L(`消息会发进主会话，由${companion.name}安排`, `Sent to main session for ${companion.name} to coordinate`)} className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-zinc-100 px-2.5 text-[12px] font-medium text-zinc-700"><PawPrint size={12}/>{companion.name}  {L("· 主会话", "· Main")}</span>
       } : {})}

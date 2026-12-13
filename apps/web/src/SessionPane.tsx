@@ -52,7 +52,8 @@ import { ConfirmDialog, IconButton } from './ui-controls';
 import { HoverTooltip, HoverTooltipText } from './HoverTooltip';
 import { SessionAgentUsagePopover } from './SessionAgentUsagePopover';
 import { getActiveAppDialog, openAppDialog } from './dialog-store';
-import { shortcutLabel } from './useShortcuts';
+import { isMac, shortcutLabel } from './useShortcuts';
+import { useComposerSendShortcut } from './composer-prefs';
 import { TimelineSearchBar } from './TimelineSearchBar';
 import { isTimelineFindShortcut, normalizeSearchQuery, searchTimeline, shouldHandleTimelineFindShortcut, stepSearchIndex, SYSTEM_PROMPT_SEARCH_KEY } from './timeline-search';
 import { applyTimelineSearchHighlights, clearTimelineSearchHighlights, findTextRangesInElement, scrollMatchIntoView } from './timeline-search-highlight';
@@ -99,11 +100,23 @@ import {
 
 const TraceImageExportDialog = lazy(() => import('./TraceImageExportDialog'));
 
-/** 主会话输入框的占位：单独成组件，小猫改名时只重渲染这一小块，不拖着整条时间线。 */
+/** 主会话输入框的占位：单独成组件，小猫改名或发送快捷键变更时只重渲染这一小块，不拖着整条时间线。 */
 function CompanionPlaceholder() {
   const L = useBi();
   const { name } = useCompanion();
-  return <><span className="hidden sm:inline">{L("跟", "Ask ")}{name}{L("说说要做什么，Enter 发送；它会拆成便签派出去", " what to do (Enter to send; it will break it into tasks)")}</span><span className="sm:hidden">{L("跟", "Ask ")}{name}{L("说说要做什么", " what to do")}</span></>;
+  const sendShortcut = useComposerSendShortcut();
+  const modKey = isMac() ? '⌘' : 'Ctrl';
+  const sendHintZh = sendShortcut === 'mod-enter'
+    ? `${modKey}+Enter 发送`
+    : sendShortcut === 'button-only'
+      ? '点击发送按钮发送'
+      : 'Enter 发送';
+  const sendHintEn = sendShortcut === 'mod-enter'
+    ? `${modKey}+Enter to send`
+    : sendShortcut === 'button-only'
+      ? 'click send button to send'
+      : 'Enter to send';
+  return <><span className="hidden sm:inline">{L("跟", "Ask ")}{name}{L(`说说要做什么，${sendHintZh}；它会拆成便签派出去`, ` what to do (${sendHintEn}; it will break it into tasks)`)}</span><span className="sm:hidden">{L("跟", "Ask ")}{name}{L("说说要做什么", " what to do")}</span></>;
 }
 
 type SendMode = 'queue' | 'interrupt';

@@ -1,9 +1,10 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
 import type { ComposerEditorHandle, ComposerEditorProps } from './ComposerEditor';
 import {
+  computeClampedTextareaHeight,
+  createPlainComposerLiveState,
   extractPlainSlashCaretContext,
-  insertPlainTextAtCaret,
-  replacePlainSlashAtCaret
+  PLAIN_TEXTAREA_DEFAULT_MAX_HEIGHT_PX
 } from './plain-composer-utils';
 
 /**
@@ -11,15 +12,21 @@ import {
  *
  * 与 Milkdown 富文本模式共享同一套 `ComposerEditorHandle` 契约：
  * - 零 Markdown 实时转换、零反斜杠转义，粘贴代码与特殊符号原样保留；
- * - 完整支持 `/` 命令与 Skill 菜单、文件粘贴/拖放、IME 组合态保护与自适应高度。
+ * - 同步维护实时文本与选区，确保同一事件内命令式写入后立即 `getValue()` 读到最新值；
+ * - 完整支持 `/` 命令与 Skill 菜单、文件粘贴/拖放、IME 组合态保护与防跳动自适应高度。
  */
 export const PlainComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>(function PlainComposerEditor(props, ref) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const latest = useRef(props);
   latest.current = props;
+  const liveRef = useRef<ReturnType<typeof createPlainComposerLiveState> | null>(null);
+  if (!liveRef.current) {
+    liveRef.current = createPlainComposerLiveState(props.value);
+  }
+  liveRef.current.syncExternalProp(props.value);
+
   const lastHasContent = useRef<boolean | undefined>(undefined);
   const lastSlashContext = useRef<string | undefined>(undefined);
-  const pendingSelection = useRef<number | null>(null);
 
   const reportContent = (text: string) => {
     const hasContent = text.trim().length > 0;
@@ -38,68 +45,65 @@ export const PlainComposerEditor = forwardRef<ComposerEditorHandle, ComposerEdit
   const resizeTextarea = () => {
     const el = textareaRef.current;
     if (!el) return;
+    const prevScrollTop = el.scrollTop;
+    const computedMax = typeof getComputedStyle === 'function'
+      ? Number.parseFloat(getComputedStyle(el).maxHeight)
+      : Number.NaN;
+    const maxHeight = Number.isFinite(computedMax) && computedMax > 0
+      ? computedMax
+      : PLAIN_TEXTAREA_DEFAULT_MAX_HEIGHT_PX;
     el.style.height = 'auto';
-    el.style.height = `${el.scrollHeight}px`;
+    const { heightPx, overflows } = computeClampedTextareaHeight(el.scrollHeight, maxHeight);
+    el.style.height = `${heightPx}px`;
+    if (overflows) {
+      el.scrollTop = prevScrollTop;
+    }
   };
 
   useLayoutEffect(() => {
     resizeTextarea();
     const el = textareaRef.current;
-    if (el && pendingSelection.current !== null) {
-      const pos = Math.max(0, Math.min(pendingSelection.current, el.value.length));
-      pendingSelection.current = null;
-      el.setSelectionRange(pos, pos);
+    const live = liveRef.current;
+    if (el && live) {
+      const pending = live.consumePendingSelection();
+      if (pending !== null) {
+        const pos = Math.max(0, Math.min(pending, el.value.length));
+        el.setSelectionRange(pos, pos);
+      }
     }
   }, [props.value, props.hasTopBar]);
 
   useEffect(() => {
-    reportContent(props.value);
-    const el = textareaRef.current;
-    const caret = el ? (el.selectionStart ?? props.value.length) : props.value.length;
-    reportSlashContext(props.value, caret);
+    const live = liveRef.current!;
+    const current = live.getValue();
+    reportContent(current);
+    reportSlashContext(current, live.getSelection().start);
   }, [props.value]);
 
   useImperativeHandle(ref, () => ({
     focus: () => { textareaRef.current?.focus(); },
-    textBeforeCaret: () => {
-      const el = textareaRef.current;
-      const current = el?.value ?? latest.current.value;
-      const caret = el ? (el.selectionStart ?? current.length) : current.length;
-      return current.slice(0, caret);
-    },
+    textBeforeCaret: () => liveRef.current!.textBeforeCaret(),
     replaceSlashWith: text => {
-      const el = textareaRef.current;
-      const current = el?.value ?? latest.current.value;
-      const caret = el ? (el.selectionStart ?? current.length) : current.length;
-      const replaced = replacePlainSlashAtCaret(current, caret, text);
+      const replaced = liveRef.current!.replaceSlashWith(text);
       if (!replaced) return false;
-      pendingSelection.current = replaced.caret;
       reportContent(replaced.value);
       reportSlashContext(replaced.value, replaced.caret);
       latest.current.onChange(replaced.value);
       return true;
     },
     insertAtCaret: text => {
-      const el = textareaRef.current;
-      const current = el?.value ?? latest.current.value;
-      const start = el ? (el.selectionStart ?? current.length) : current.length;
-      const end = el ? (el.selectionEnd ?? start) : start;
-      const inserted = insertPlainTextAtCaret(current, start, end, text);
-      pendingSelection.current = inserted.caret;
+      const inserted = liveRef.current!.insertAtCaret(text);
       reportContent(inserted.value);
       reportSlashContext(inserted.value, inserted.caret);
       latest.current.onChange(inserted.value);
     },
-    hasContent: () => {
-      const current = textareaRef.current?.value ?? latest.current.value;
-      return current.trim().length > 0;
-    },
-    getValue: () => textareaRef.current?.value ?? latest.current.value,
+    hasContent: () => liveRef.current!.hasContent(),
+    getValue: () => liveRef.current!.getValue(),
     setValue: value => {
-      pendingSelection.current = value.length;
-      reportContent(value);
-      reportSlashContext(value, value.length);
-      latest.current.onChange(value);
+      const updated = liveRef.current!.setValue(value);
+      reportContent(updated.value);
+      reportSlashContext(updated.value, updated.caret);
+      latest.current.onChange(updated.value);
     }
   }), []);
 
@@ -131,21 +135,23 @@ export const PlainComposerEditor = forwardRef<ComposerEditorHandle, ComposerEdit
         spellCheck
         className="composer-plain-textarea"
         onChange={event => {
-          const next = event.target.value;
-          const caret = event.target.selectionStart ?? next.length;
-          reportContent(next);
-          reportSlashContext(next, caret);
-          latest.current.onChange(next);
+          const target = event.target;
+          const updated = liveRef.current!.applyDomInput(target.value, target.selectionStart, target.selectionEnd);
+          reportContent(updated.value);
+          reportSlashContext(updated.value, updated.caret);
+          latest.current.onChange(updated.value);
         }}
         onSelect={event => {
           const target = event.currentTarget;
-          reportSlashContext(target.value, target.selectionStart ?? target.value.length);
+          const synced = liveRef.current!.applyDomSelect(target.value, target.selectionStart, target.selectionEnd);
+          if (synced) reportSlashContext(synced.value, synced.caret);
         }}
         onCompositionStart={() => {
           latest.current.compositionGuard.start();
         }}
         onCompositionEnd={() => {
           latest.current.compositionGuard.end();
+          latest.current.onCompositionEnd?.();
         }}
         onKeyDown={event => {
           const ime = latest.current.compositionGuard.classify(event.nativeEvent);

@@ -78,6 +78,8 @@ export interface ComposerEditorProps {
   hasTopBar?: boolean;
   /** Enter 不用于发送时（如 Cmd/Ctrl+Enter 或仅点击发送），允许普通 Enter 在列表内续项/退出列表。 */
   enterInsertsNewline?: boolean;
+  /** 输入法组合结束时通知上层（用于安全释放延迟的模式切换等操作）。 */
+  onCompositionEnd?(): void;
   onFiles(files: File[]): void;
 }
 
@@ -369,13 +371,26 @@ const RichComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>
     window.addEventListener('pagehide', flushBeforeHide);
 
     return () => {
+      const created = editor.current;
+      // 卸载前先将防抖中尚未同步的富文本草稿立即 flush 给父级，避免全局默认模式切换等卸载路径丢字。
+      if (dirtyMarkdown.current && !suppressing.current && ready.current && created) {
+        dirtyMarkdown.current = false;
+        try {
+          const markdown = created.action(getMarkdown());
+          if (markdown !== latest.current.value) {
+            valueSync.current.recordInternalEmit(markdown);
+            latest.current.onChange(markdown);
+          }
+        } catch {
+          /* ignore if view is already torn down */
+        }
+      }
       cancelled = true;
       ready.current = false;
       clearScheduledSync();
       dirtyMarkdown.current = false;
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', flushBeforeHide);
-      const created = editor.current;
       editor.current = null;
       // create() 还没 resolve 时由上面的 then 负责销毁。
       if (created) void created.destroy();
@@ -428,18 +443,21 @@ const RichComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>
     onCompositionEndCapture={() => {
       latest.current.compositionGuard.end();
       const instance = editor.current;
-      if (!instance || !ready.current) return;
-      const deferred = valueSync.current.flushPendingExternal();
-      if (deferred !== undefined) {
-        if (instance.action(getMarkdown()) !== deferred) {
-          applyExternalValue(instance, deferred);
+      if (instance && ready.current) {
+        const deferred = valueSync.current.flushPendingExternal();
+        if (deferred !== undefined) {
+          if (instance.action(getMarkdown()) !== deferred) {
+            applyExternalValue(instance, deferred);
+          }
+          latest.current.onCompositionEnd?.();
+          return;
         }
-        return;
+        if (dirtyMarkdown.current) {
+          const docSize = instance.action(ctx => ctx.get(editorViewCtx).state.doc.content.size);
+          scheduleMarkdownSync(docSize, true);
+        }
       }
-      if (dirtyMarkdown.current) {
-        const docSize = instance.action(ctx => ctx.get(editorViewCtx).state.doc.content.size);
-        scheduleMarkdownSync(docSize, true);
-      }
+      latest.current.onCompositionEnd?.();
     }}
     onKeyDownCapture={event => {
       // 捕获阶段先于 ProseMirror 的 keymap：Enter 发送；Shift+Enter 普通段落换行、列表内续项。

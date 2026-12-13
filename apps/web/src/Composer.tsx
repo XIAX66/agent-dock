@@ -488,12 +488,34 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
   const globalEditorMode = useComposerEditorMode();
   const [editorModeOverride, setEditorModeOverride] = useState<ComposerEditorMode | undefined>(undefined);
   useEffect(() => { setEditorModeOverride(undefined); }, [globalEditorMode]);
-  const editorMode: ComposerEditorMode = editorModeOverride ?? globalEditorMode;
+  const desiredEditorMode: ComposerEditorMode = editorModeOverride ?? globalEditorMode;
+  const [renderedEditorMode, setRenderedEditorMode] = useState<ComposerEditorMode>(desiredEditorMode);
+  const editorMode: ComposerEditorMode = renderedEditorMode;
+  const latestModeSyncRef = useRef({ value, onChange, desiredEditorMode, renderedEditorMode });
+  latestModeSyncRef.current = { value, onChange, desiredEditorMode, renderedEditorMode };
+
+  const applyPendingEditorModeSwitch = useCallback((shouldFocus = false) => {
+    const current = latestModeSyncRef.current;
+    if (current.desiredEditorMode === current.renderedEditorMode) return;
+    if (compositionGuard.composing) return;
+    // 切换挂载编辑器前先同步 flush 富文本防抖中草稿，确保不丢字。
+    const liveValue = composerSubmitValue(editor.current?.getValue(), current.value);
+    if (liveValue !== current.value) current.onChange(liveValue);
+    setRenderedEditorMode(current.desiredEditorMode);
+    if (shouldFocus) requestAnimationFrame(() => editor.current?.focus());
+  }, [compositionGuard]);
+
+  useEffect(() => {
+    applyPendingEditorModeSwitch(false);
+  }, [desiredEditorMode, renderedEditorMode, applyPendingEditorModeSwitch]);
+
   const toggleEditorMode = () => {
+    const next: ComposerEditorMode = desiredEditorMode === 'plain' ? 'rich' : 'plain';
+    setEditorModeOverride(next === globalEditorMode ? undefined : next);
+    if (compositionGuard.composing) return;
     const liveValue = composerSubmitValue(editor.current?.getValue(), value);
     if (liveValue !== value) onChange(liveValue);
-    const next: ComposerEditorMode = editorMode === 'plain' ? 'rich' : 'plain';
-    setEditorModeOverride(next === globalEditorMode ? undefined : next);
+    setRenderedEditorMode(next);
     requestAnimationFrame(() => editor.current?.focus());
   };
   // 光标前当前文本块的纯文本。Milkdown 的文档位置与 Markdown 字符串偏移不是一回事，
@@ -1321,7 +1343,7 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
       })}</div>}
       {uploading.length > 0 && <div className={`flex items-center gap-1.5 px-2.5 pb-1 text-[12px] text-zinc-500 ${showTopBar ? 'pt-1' : ''}`}><RefreshCw size={11} className="shrink-0 animate-spin text-zinc-400"/><span className="truncate">{L("正在上传", "Uploading")} {uploading.length > 1 ? L(`${uploading.length} 个文件`, `${uploading.length} file(s)`) : uploading[0]}…</span></div>}
       <div className={draftSubmitting ? 'pointer-events-none opacity-75 transition-opacity duration-150' : undefined}>
-        <ComposerEditor ref={node => { editor.current = node; if (externalEditorRef) externalEditorRef.current = node; }} mode={editorMode} hasTopBar={showTopBar && !hasTopBanner} enterInsertsNewline={sendShortcut !== 'enter'} value={value} ariaLabel={L("消息", "Message")} placeholder={paperQuote ? (sendShortcut === 'mod-enter' ? L(`输入你的问题，或直接按 ${modKeyLabel}+Enter 翻译并解释这段内容…`, `Ask a question, or press ${modKeyLabel}+Enter to translate & explain…`) : sendShortcut === 'button-only' ? L("输入你的问题，或直接点击发送按钮翻译并解释这段内容…", "Ask a question, or click Send to translate & explain…") : L("输入你的问题，或直接按 Enter 翻译并解释这段内容…", "Ask a question, or press Enter to translate & explain…")) : (placeholder ?? <><span className="hidden sm:inline">{sendShortcut === 'mod-enter' ? L(`输入消息，${modKeyLabel}+Enter 发送，Enter 换行；/ 选择 Skill 或命令，可粘贴/拖入文件`, `Type a message (${modKeyLabel}+Enter to send, Enter for newline; / for Skills or commands, paste/drop files)`) : sendShortcut === 'button-only' ? L("输入消息，Enter 换行，点击发送按钮发送；/ 选择 Skill 或命令，可粘贴/拖入文件", "Type a message (Enter for newline, click send button to send; / for Skills or commands, paste/drop files)") : L("输入消息，Enter 发送，Shift+Enter 换行；/ 选择 Skill 或命令，可粘贴/拖入文件", "Type a message (Enter to send, Shift+Enter for newline; / for Skills or commands, paste/drop files)")}</span><span className="sm:hidden">{L("输入消息，/ 选择命令", "Type a message, / for commands")}</span></>)} onChange={next => { onChange(next); if (panel !== 'models' && panel !== 'reasoning' && panel !== 'engine' && panel !== 'systemPrompt' && panel !== 'plugins') setPanel(undefined); }} onCaretChange={setBeforeCaret} onContentChange={setEditorHasContent} onKeydown={keyboard} compositionGuard={compositionGuard} onFiles={files => { for (const file of files) void uploadFile(file); }}/>
+        <ComposerEditor ref={node => { editor.current = node; if (externalEditorRef) externalEditorRef.current = node; }} mode={editorMode} hasTopBar={showTopBar && !hasTopBanner} enterInsertsNewline={sendShortcut !== 'enter'} value={value} ariaLabel={L("消息", "Message")} placeholder={paperQuote ? (sendShortcut === 'mod-enter' ? L(`输入你的问题，或直接按 ${modKeyLabel}+Enter 翻译并解释这段内容…`, `Ask a question, or press ${modKeyLabel}+Enter to translate & explain…`) : sendShortcut === 'button-only' ? L("输入你的问题，或直接点击发送按钮翻译并解释这段内容…", "Ask a question, or click Send to translate & explain…") : L("输入你的问题，或直接按 Enter 翻译并解释这段内容…", "Ask a question, or press Enter to translate & explain…")) : (placeholder ?? <><span className="hidden sm:inline">{sendShortcut === 'mod-enter' ? L(`输入消息，${modKeyLabel}+Enter 发送，Enter 换行；/ 选择 Skill 或命令，可粘贴/拖入文件`, `Type a message (${modKeyLabel}+Enter to send, Enter for newline; / for Skills or commands, paste/drop files)`) : sendShortcut === 'button-only' ? L("输入消息，Enter 换行，点击发送按钮发送；/ 选择 Skill 或命令，可粘贴/拖入文件", "Type a message (Enter for newline, click send button to send; / for Skills or commands, paste/drop files)") : L("输入消息，Enter 发送，Shift+Enter 换行；/ 选择 Skill 或命令，可粘贴/拖入文件", "Type a message (Enter to send, Shift+Enter for newline; / for Skills or commands, paste/drop files)")}</span><span className="sm:hidden">{L("输入消息，/ 选择命令", "Type a message, / for commands")}</span></>)} onChange={next => { onChange(next); if (panel !== 'models' && panel !== 'reasoning' && panel !== 'engine' && panel !== 'systemPrompt' && panel !== 'plugins') setPanel(undefined); }} onCaretChange={setBeforeCaret} onContentChange={setEditorHasContent} onKeydown={keyboard} compositionGuard={compositionGuard} onCompositionEnd={() => applyPendingEditorModeSwitch(true)} onFiles={files => { for (const file of files) void uploadFile(file); }}/>
       </div>
       {aiUndo?.canUndo && <div className="mx-1.5 mb-1 flex items-center justify-end">
         <AiUndoCapsule undoDepth={aiUndo.undoDepth} lastLabel={aiUndo.lastLabel} undoing={aiUndo.undoing} onUndo={aiUndo.undo} onDismiss={aiUndo.clearUndo}/>

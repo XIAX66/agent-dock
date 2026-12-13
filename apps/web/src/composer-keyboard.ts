@@ -1,3 +1,5 @@
+import type { ComposerSendShortcut } from './composer-prefs';
+
 /**
  * 输入框 Enter / 输入法组合态的处理。
  *
@@ -13,6 +15,7 @@ export interface ComposerKeyboardEvent {
   shiftKey?: boolean;
   metaKey?: boolean;
   ctrlKey?: boolean;
+  altKey?: boolean;
   isComposing?: boolean;
   keyCode?: number;
 }
@@ -86,8 +89,6 @@ export function createCompositionGuard(now: () => number = () => Date.now()): Co
   };
 }
 
-import type { ComposerSendShortcut } from './composer-prefs';
-
 export function composerKeyAction(event: ComposerKeyboardEvent, options: {
   guard: CompositionGuard;
   panelOpen: boolean;
@@ -100,8 +101,9 @@ export function composerKeyAction(event: ComposerKeyboardEvent, options: {
   if (options.guard.classify(event) !== 'none') return { type: 'ignore' };
   if (event.key === 'Escape' && options.panelOpen) return { type: 'dismiss' };
   if (event.key !== 'Enter') return { type: 'pass' };
-  // Shift+Enter 始终换行；组合态已在上面拦掉。
+  // Shift+Enter 始终换行；Alt/Option+Enter 不触发发送或命令选择，交由浏览器默认处理。
   if (event.shiftKey) return { type: 'newline' };
+  if (event.altKey) return { type: 'pass' };
   if (options.commandPanel && !event.metaKey && !event.ctrlKey) {
     if (options.hasCommand) return { type: 'choose-command' };
     if (options.hasSkill) return { type: 'choose-skill' };

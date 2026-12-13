@@ -157,4 +157,14 @@ describe('composerKeyAction 发送快捷键模式', () => {
     expect(composerKeyAction({ key: 'Enter' }, withPanel)).toEqual({ type: 'choose-skill' });
     expect(composerKeyAction({ key: 'Enter', metaKey: true }, withPanel)).toEqual({ type: 'newline' });
   });
+
+  it('Alt+Enter 与带 Alt 修饰的组合键在任何模式下均不触发发送或选择命令', () => {
+    const guard = createCompositionGuard();
+    for (const sendShortcut of ['enter', 'mod-enter', 'button-only'] as const) {
+      const base = { guard, panelOpen: true, commandPanel: true, hasCommand: true, hasSkill: true, canSend: true, sendShortcut };
+      expect(composerKeyAction({ key: 'Enter', altKey: true }, base)).toEqual({ type: 'pass' });
+      expect(composerKeyAction({ key: 'Enter', altKey: true, metaKey: true }, base)).toEqual({ type: 'pass' });
+      expect(composerKeyAction({ key: 'Enter', altKey: true, ctrlKey: true }, base)).toEqual({ type: 'pass' });
+    }
+  });
 });
