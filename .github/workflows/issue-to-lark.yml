@@ -1,0 +1,39 @@
+name: GitHub Issue to Lark
+
+on:
+  issues:
+    types: [opened, reopened]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: 'Manual test Issue number'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  notify-lark:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Send GitHub Issue event to Lark
+        env:
+          LARK_ISSUE_WEBHOOK_URL: ${{ secrets.LARK_ISSUE_WEBHOOK_URL }}
+          LARK_ISSUE_WEBHOOK_SECRET: ${{ secrets.LARK_ISSUE_WEBHOOK_SECRET }}
+          LARK_BOT_OPEN_ID: ${{ vars.LARK_BOT_OPEN_ID }}
+          LARK_BOT_NAME: ${{ vars.LARK_BOT_NAME }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
+        run: node scripts/issue-to-lark.mjs
