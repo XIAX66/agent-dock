@@ -547,4 +547,21 @@ describe('SettingsCenterDialog flat single-level rendering across categories & v
     expect(enHits[0]?.id).toBe('send-shortcut');
     expect(normalizeSettingsTarget('general', 'send-shortcut')).toEqual({ category: 'general', section: 'input' });
   });
+
+  it('renders Default Input Mode switcher in General and indexes it in bilingual search', () => {
+    const html = renderDialog();
+    expect(html).toContain('data-testid="settings-input-section"');
+    expect(html).toContain('data-testid="editor-mode-segmented"');
+    expect(html).toContain('data-testid="editor-mode-option-rich"');
+    expect(html).toContain('data-testid="editor-mode-option-plain"');
+
+    const zhHits = searchSettingsItems('纯文本');
+    expect(zhHits[0]?.id).toBe('editor-mode');
+    expect(zhHits[0]?.category).toBe('general');
+    expect(zhHits[0]?.section).toBe('input');
+
+    const enHits = searchSettingsItems('plain text', { locale: 'en-US' });
+    expect(enHits[0]?.id).toBe('editor-mode');
+    expect(normalizeSettingsTarget('general', 'editor-mode')).toEqual({ category: 'general', section: 'input' });
+  });
 });

@@ -13,6 +13,8 @@ import type { Ctx } from '@milkdown/kit/ctx';
 import { continueList, indentListItem, isInListItem, redundantListMarkerTransaction } from './composer-list';
 import type { CompositionGuard } from './composer-keyboard';
 import { linkedPasteToken, needsPasteSeparator, pastedLink } from './composer-paste';
+import type { ComposerEditorMode } from './composer-prefs';
+import { PlainComposerEditor } from './PlainComposerEditor';
 import {
   createControlledValueSync,
   extractSlashCaretContext,
@@ -56,7 +58,9 @@ export interface ComposerEditorHandle {
   setValue(value: string): void;
 }
 
-interface ComposerEditorProps {
+export interface ComposerEditorProps {
+  /** 编辑器模式：`rich`（Milkdown 所见即所得，默认）或 `plain`（原生纯文本 textarea）。 */
+  mode?: ComposerEditorMode;
   value: string;
   /** 可以传带响应式断点的节点，小屏用更短的提示，避免占位文字压住工具栏。 */
   placeholder: ReactNode;
@@ -170,7 +174,7 @@ function handleListKey(ctx: Ctx, event: KeyboardEvent, allowPlainEnter = false):
   return true;
 }
 
-export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>(function ComposerEditor(props, ref) {
+const RichComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>(function RichComposerEditor(props, ref) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<Editor | null>(null);
   const latest = useRef(props);
@@ -531,4 +535,11 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
   }}>
     {empty && <div className="composer-editor-placeholder" aria-hidden="true">{props.placeholder}</div>}
   </div>;
+});
+
+export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>(function ComposerEditor(props, ref) {
+  if (props.mode === 'plain') {
+    return <PlainComposerEditor {...props} ref={ref}/>;
+  }
+  return <RichComposerEditor {...props} ref={ref}/>;
 });

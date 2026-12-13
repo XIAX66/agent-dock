@@ -300,6 +300,14 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     keywords: ['主题', '工坊', '配色', '皮肤', '颜色', '画廊', '调色板', 'zhuti', 'zhutigongfang', 'gongfang', 'peise', 'pifu', 'yanse', 'tiaoseban', 'hualang', 'zt', 'ztgf', 'ps', 'vscode', 'vsix', 'wcag', 'tokyo', 'dracula', 'matcha', 'theme', 'studio', 'palette', 'color']
   },
   {
+    id: 'editor-mode',
+    titleKey: 'settings.search.editorMode.title',
+    descriptionKey: 'settings.search.editorMode.desc',
+    category: 'general',
+    section: 'input',
+    keywords: ['纯文本', '富文本', '编辑模式', '输入框', '输入模式', '格式', '转义', '代码', 'markdown', 'chunwenben', 'fuwenben', 'bianjimoshi', 'shurukuang', 'shurumoshi', 'zhuanyi', 'daima', 'cwb', 'fwb', 'bjms', 'plain', 'rich', 'text', 'raw', 'editor', 'mode', 'composer', 'input', 'code']
+  },
+  {
     id: 'send-shortcut',
     titleKey: 'settings.search.sendShortcut.title',
     descriptionKey: 'settings.search.sendShortcut.desc',
@@ -498,6 +506,7 @@ const LEGACY_KEY_MAP: Readonly<Record<string, SettingsNavigationTarget>> = {
   language: { category: 'general', section: 'appearance' },
   input: { category: 'general', section: 'input' },
   'send-shortcut': { category: 'general', section: 'input' },
+  'editor-mode': { category: 'general', section: 'input' },
   tools: { category: 'general', section: 'tools' },
   'theme-studio': { category: 'theme-studio' },
 

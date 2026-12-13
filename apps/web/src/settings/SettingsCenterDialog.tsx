@@ -48,8 +48,9 @@ import { NotificationSettingsDialog } from '../NotificationSettingsDialog';
 import { OutputPluginsCenterPanel } from '../output-plugins/OutputPluginsCenterPanel';
 import { ScheduleDialog } from '../ScheduleDialog';
 import { SelfUpdateNotice } from '../SelfUpdateNotice';
+import { EditorModeSegmented } from '../EditorModeSegmented';
 import { SendShortcutSegmented } from '../SendShortcutSegmented';
-import { useComposerSendShortcut } from '../composer-prefs';
+import { useComposerEditorMode, useComposerSendShortcut } from '../composer-prefs';
 import { isMac } from '../useShortcuts';
 import { SideChatConfigPanel } from '../SideChatConfigPanel';
 import { TaskRecoverySettingsDialog } from '../TaskRecoverySettingsDialog';
@@ -296,6 +297,7 @@ function GeneralFlatPanel({
 }) {
   const locale = useLocale();
   const localePreference = useLocalePreference();
+  const editorMode = useComposerEditorMode();
   const sendShortcut = useComposerSendShortcut();
   const modKey = isMac() ? '⌘' : 'Ctrl';
   const t = useT();
@@ -505,6 +507,22 @@ function GeneralFlatPanel({
         highlighted={highlightedSection === 'input'}
       >
         <div className="overflow-hidden rounded-2xl border border-zinc-200 bg-white divide-y divide-zinc-100">
+          <div
+            data-testid="settings-editor-mode-row"
+            className="flex flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-zinc-900">{t('settings.general.input.editorModeLabel')}</div>
+              <div className="mt-0.5 text-[12px] text-zinc-500">
+                {editorMode === 'plain'
+                  ? t('settings.general.input.editorModeDescPlain')
+                  : t('settings.general.input.editorModeDescRich')}
+              </div>
+            </div>
+            <div className="w-full sm:w-[244px] sm:shrink-0">
+              <EditorModeSegmented/>
+            </div>
+          </div>
           <div
             data-testid="settings-send-shortcut-row"
             className="flex flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
