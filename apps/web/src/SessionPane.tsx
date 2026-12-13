@@ -59,7 +59,7 @@ import { isTimelineFindShortcut, normalizeSearchQuery, searchTimeline, shouldHan
 import { applyTimelineSearchHighlights, clearTimelineSearchHighlights, findTextRangesInElement, scrollMatchIntoView } from './timeline-search-highlight';
 import { larkSessionAppLink } from './lark-session-link';
 import { fetchTaskSnapshot, mergeTaskSnapshots, upsertTask } from './task-snapshots';
-import { sessionLabel, workspaceLabel } from './session-groups';
+import { applySessionActivityFromSseEvent, sessionLabel, workspaceLabel } from './session-groups';
 import { useDismissOnOutsidePointer } from './useDismissOnOutsidePointer';
 import { useDockStore, type PaneKind, type PaperQuotePayload } from './store';
 import { buildPaperActionPrompt } from './paper-reading/paper-utils';
@@ -1222,6 +1222,11 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
         if (task.status === 'cancelled' || task.status === 'failed') {
           clearOptimisticInteractionForTask(task);
         }
+      }
+      if ((event.type === 'text' && event.data?.role === 'user') || event.type === 'completed') {
+        qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => (
+          item.id === session.id ? applySessionActivityFromSseEvent(item, event) : item
+        )));
       }
     }
   });

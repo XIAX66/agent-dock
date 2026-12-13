@@ -1966,4 +1966,75 @@ describe('会话名的三级回退', () => {
     await h.runtime.shutdown();
     h.repos.close();
   });
+
+  it('主会话唤醒/续跑侧边会话时立即刷新 lastMessageAt，且 driver 旧快照的 saveState 不会将其回滚', async () => {
+    let toolGate = deferred();
+    const h = harness({
+      onSend: emit => {
+        emit({ type: 'text', data: { text: 'round 1 done' } });
+      }
+    });
+    await h.runtime.initialize([agent]);
+    const session = await h.runtime.start({ agentId: 'mock', source: 'side-chat', sourceId: 'ses_main' });
+
+    // Round 1 完成后把 lastMessageAt 回拨到昨天，模拟历史侧边会话
+    await h.runtime.send(session.id, 'initial task');
+    const oldAt = '2026-09-01T08:00:00.000Z';
+    const existing = (await h.repos.sessions.get(session.id))!;
+    await h.repos.sessions.save({ ...existing, lastMessageAt: oldAt, updatedAt: oldAt });
+
+    // Round 2：driver 在工具执行期间触发 saveState(staleDriverSession, 'running_tool')
+    h.driver.send = vi.fn(async () => {
+      h.emit({ type: 'tool_call', data: { id: 'tc_1', name: 'bash', status: 'running' } });
+      await toolGate.promise;
+      h.emit({ type: 'tool_result', data: { id: 'tc_1', name: 'bash', output: 'ok', status: 'completed' } });
+      h.emit({ type: 'text', data: { text: 'round 2 done' } });
+      h.emit({ type: 'completed', data: { stopReason: 'end_turn' } });
+    });
+
+    // 主会话通过 assistant_reply 续跑（还在工具执行中，尚未收尾）
+    const task2 = await h.runtime.dispatch(session.id, 'follow up', 'queue', 'follow up', undefined, 'assistant_reply');
+    await vi.waitFor(async () => expect((await h.repos.sessions.get(session.id))?.state).toBe('running_tool'));
+
+    // 关键断言：即便 driver 回调拿着旧 session 快照触发了 running_tool saveState，lastMessageAt 也必须保持为新时间
+    const midSession = (await h.repos.sessions.get(session.id))!;
+    expect(midSession.lastMessageAt).toBeTruthy();
+    expect(midSession.lastMessageAt! > oldAt).toBe(true);
+
+    toolGate.resolve();
+    await vi.waitFor(async () => expect((await h.runtime.getTasks(session.id)).find(t => t.id === task2.id)?.status).toBe('completed'));
+    const doneSession = (await h.repos.sessions.get(session.id))!;
+    expect(doneSession.lastMessageAt! >= midSession.lastMessageAt!).toBe(true);
+
+    // 停止后通过 restart + dispatch 唤醒，同样刷新且不回滚
+    toolGate = deferred();
+    await h.runtime.stop(session.id);
+    await h.repos.sessions.save({ ...(await h.repos.sessions.get(session.id))!, lastMessageAt: oldAt, updatedAt: oldAt });
+    await h.runtime.restart(session.id);
+    const task3 = await h.runtime.dispatch(session.id, 'wake after stop', 'queue', 'wake after stop', undefined, 'assistant_reply');
+    await vi.waitFor(async () => expect((await h.repos.sessions.get(session.id))?.state).toBe('running_tool'));
+    expect((await h.repos.sessions.get(session.id))?.lastMessageAt! > oldAt).toBe(true);
+    toolGate.resolve();
+    await vi.waitFor(async () => expect((await h.runtime.getTasks(session.id)).find(t => t.id === task3.id)?.status).toBe('completed'));
+
+    await h.runtime.shutdown();
+    h.repos.close();
+  });
+
+  it('纯内部后台轮次（maintenance / handoff / injected / recovery）不刷新 lastMessageAt', async () => {
+    const h = harness({ onSend: emit => emit({ type: 'text', data: { text: 'ok' } }) });
+    await h.runtime.initialize([agent]);
+    const session = await h.runtime.start({ agentId: 'mock' });
+    const oldAt = '2026-09-01T08:00:00.000Z';
+    await h.repos.sessions.save({ ...(await h.repos.sessions.get(session.id))!, lastMessageAt: oldAt, updatedAt: oldAt });
+
+    for (const origin of ['maintenance', 'handoff', 'injected', 'recovery']) {
+      const t = await h.runtime.dispatch(session.id, `bg-${origin}`, 'queue', `bg-${origin}`, undefined, origin);
+      await vi.waitFor(async () => expect((await h.runtime.getTasks(session.id)).find(item => item.id === t.id)?.status).toBe('completed'));
+      expect((await h.repos.sessions.get(session.id))?.lastMessageAt).toBe(oldAt);
+    }
+
+    await h.runtime.shutdown();
+    h.repos.close();
+  });
 });

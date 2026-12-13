@@ -35,6 +35,13 @@ export { buildSessionContextBridge, isRecoverableTurnSessionError, prependContex
 const DUPLICATE_SEND_WINDOW_MS = 30_000;
 /** 上一轮已被取消/失败/中断时不能复用：用户再发同一条是主动重试。 */
 const RETRIED_SEND_STATUSES = new Set(['cancelled', 'failed', 'interrupted']);
+/** 纯内部后台系统轮次：不视为用户/主会话对话活动，不应把会话在「按时间排序」里顶到最前。 */
+const NON_ACTIVITY_TASK_ORIGINS = new Set(['maintenance', 'handoff', 'injected', TASK_RECOVERY_ORIGIN]);
+
+function shouldTouchLastMessageAt(origin?: string | null): boolean {
+  const normalized = origin?.trim();
+  return !normalized || !NON_ACTIVITY_TASK_ORIGINS.has(normalized);
+}
 
 type RecentSend = {
   at: number;
@@ -1102,6 +1109,11 @@ export class AgentDockRuntime {
     if (latest) {
       session.model = latest.model;
       session.reasoningEffort = latest.reasoningEffort;
+      // 防止 driver 回调持有的旧内存快照把较新的 lastMessageAt 覆盖回 null 或旧时间，
+      // 避免主会话唤醒/续跑侧边会话后在时间排序下掉回旧位置。
+      if (latest.lastMessageAt && (!session.lastMessageAt || latest.lastMessageAt > session.lastMessageAt)) {
+        session.lastMessageAt = latest.lastMessageAt;
+      }
     }
     session.state = state; session.updatedAt = now(); session.error = error;
     session.interruptIntent = state === 'interrupted' ? interruptIntent : undefined;
@@ -1947,8 +1959,10 @@ export class AgentDockRuntime {
         if (!anchor) throw new RuntimeError('EVENT_NOT_PERSISTED', '轮次锚点未能落库', 500);
         this.turnAnchors.set(task.id, anchor.sequence);
         this.emitTurnStart(session, task);
-        // 用户这一轮提问就是一次对话事件，蹭下面的 saveState 一起落盘，不额外多写一次库。
-        session.lastMessageAt = now();
+        // 用户/主会话派发这一轮提问就是一次对话事件，蹭下面的 saveState 一起落盘，不额外多写一次库；纯内部后台轮次不刷新。
+        if (shouldTouchLastMessageAt(task.origin)) {
+          session.lastMessageAt = now();
+        }
         await this.saveState(session, 'thinking');
         // 若启动阶段（用户首条消息前）已产生待处理的 herder_blocked 卡片，将其绑定到本轮 taskId
         // 并在用户消息锚点之后重发一次，保证实时流、刷新重载与飞书轮次切片都严格把用户消息排在上方。
@@ -2050,8 +2064,10 @@ export class AgentDockRuntime {
           outcome = await this.executeTurnAndResolve(id, session, task, driver, ACPX_DEFERRED_WAIT_CORRECTION_PROMPT, retryAfterSequence);
         }
         task.finalText = outcome.finalText;
-        // 收尾也算一次对话事件（长轮次结束时该浮上来），同样蹭终端态的 saveState 落盘。
-        session.lastMessageAt = now();
+        // 收尾也算一次对话事件（长轮次结束时该浮上来），同样蹭终端态的 saveState 落盘；纯内部后台轮次不刷新。
+        if (shouldTouchLastMessageAt(task.origin)) {
+          session.lastMessageAt = now();
+        }
         const durationMs = Date.now() - startedAt;
         if (outcome.status === 'interrupted') {
           const intent: SessionInterruptIntent = this.shuttingDown
@@ -2265,6 +2281,17 @@ export class AgentDockRuntime {
     // 1) 若落库/发事件失败，不会在内存队列留下幽灵任务；
     // 2) drainQueue 不会在 queued 事件尚未写完前抢跑并被反写回 queued。
     await this.saveTask(task, 'queued');
+    if (shouldTouchLastMessageAt(origin)) {
+      const latest = await this.repos.sessions.get(id);
+      if (latest) {
+        const stamp = now();
+        if (!latest.lastMessageAt || stamp > latest.lastMessageAt) {
+          latest.lastMessageAt = stamp;
+          latest.updatedAt = stamp;
+          await this.repos.sessions.save(latest);
+        }
+      }
+    }
     const queue = this.queues.get(id) ?? [];
     const busy = this.activeTurns.has(id) || this.queueRuns.has(id);
     const queuedAhead = queue.length + (busy ? 1 : 0);

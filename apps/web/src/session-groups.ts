@@ -1,4 +1,4 @@
-import type { Locale } from '@agent-dock/agent-dock-shared';
+import { TASK_RECOVERY_ORIGIN, type Locale } from '@agent-dock/agent-dock-shared';
 import type { Agent, Session } from './api';
 import { getCurrentLocale } from './i18n';
 import { groupSideChats } from './side-chat-link';
@@ -25,6 +25,27 @@ export type WorkspaceGroup = {
  */
 export function sessionActivityTime(session: Pick<Session, 'lastMessageAt' | 'updatedAt' | 'createdAt'>): string {
   return session.lastMessageAt ?? session.updatedAt ?? session.createdAt;
+}
+
+const NON_ACTIVITY_SSE_ORIGINS = new Set(['maintenance', 'handoff', 'injected', TASK_RECOVERY_ORIGIN]);
+
+/**
+ * 收到会话流 SSE 事件时即时刷新前端缓存里的 `lastMessageAt`，避免等下一次轮询才重排侧栏。
+ * 纯内部后台轮次（maintenance / handoff / injected / recovery）不刷新活跃时间。
+ */
+export function applySessionActivityFromSseEvent<T extends Pick<Session, 'lastMessageAt'>>(
+  session: T,
+  event: { type: string; timestamp?: string; data?: { role?: unknown; origin?: unknown } }
+): T {
+  const timestamp = typeof event.timestamp === 'string' && event.timestamp.trim() ? event.timestamp : undefined;
+  if (!timestamp) return session;
+  const isUserOrDelegatedTurnStart = event.type === 'text'
+    && event.data?.role === 'user'
+    && (typeof event.data.origin !== 'string' || !NON_ACTIVITY_SSE_ORIGINS.has(event.data.origin.trim()));
+  const isTurnCompleted = event.type === 'completed';
+  if (!isUserOrDelegatedTurnStart && !isTurnCompleted) return session;
+  if (session.lastMessageAt && session.lastMessageAt >= timestamp) return session;
+  return { ...session, lastMessageAt: timestamp };
 }
 
 const sessionTime = sessionActivityTime;

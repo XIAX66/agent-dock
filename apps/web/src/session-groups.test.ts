@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Agent, Session } from './api';
-import { groupSessions, groupSessionsByTime, relativeTimeLabel, searchSessions, sessionLabel, sameSessionTree, sessionActivityTime, workspaceLabel } from './session-groups';
+import { applySessionActivityFromSseEvent, groupSessions, groupSessionsByTime, relativeTimeLabel, searchSessions, sessionLabel, sameSessionTree, sessionActivityTime, workspaceLabel } from './session-groups';
 
 const agent = (id: string, name = id.toUpperCase()): Agent => ({ id, name, command: id, args: [], protocol: 'acp', env: {}, permissionMode: 'full-trust', timeout: 600, capabilities: { pause: false, resume: true }, builtin: false });
 let seq = 0;
@@ -125,6 +125,36 @@ describe('sessionActivityTime', () => {
     expect(sessionActivityTime({ lastMessageAt: '2026-09-17T10:00:00Z', updatedAt: '2026-09-17T09:00:00Z', createdAt: '2026-09-17T08:00:00Z' })).toBe('2026-09-17T10:00:00Z');
     expect(sessionActivityTime({ lastMessageAt: null, updatedAt: '2026-09-17T09:00:00Z', createdAt: '2026-09-17T08:00:00Z' })).toBe('2026-09-17T09:00:00Z');
     expect(sessionActivityTime({ updatedAt: '2026-09-17T09:00:00Z', createdAt: '2026-09-17T08:00:00Z' })).toBe('2026-09-17T09:00:00Z');
+  });
+  it('保留已有 lastMessageAt 且不被旧时间或后台事件覆盖', () => {
+    const base = session({ id: 'side', agentId: 'codex', cwd: '/repo', lastMessageAt: '2026-11-07T10:00:00.000Z' });
+    expect(applySessionActivityFromSseEvent(base, {
+      type: 'text',
+      timestamp: '2026-11-07T11:00:00.000Z',
+      data: { role: 'user', origin: 'assistant_reply' }
+    }).lastMessageAt).toBe('2026-11-07T11:00:00.000Z');
+    expect(applySessionActivityFromSseEvent(base, {
+      type: 'completed',
+      timestamp: '2026-11-07T12:00:00.000Z'
+    }).lastMessageAt).toBe('2026-11-07T12:00:00.000Z');
+    // 更旧时间戳不倒退
+    expect(applySessionActivityFromSseEvent(base, {
+      type: 'completed',
+      timestamp: '2026-11-07T09:00:00.000Z'
+    }).lastMessageAt).toBe('2026-11-07T10:00:00.000Z');
+    // 纯内部后台轮次不误顶
+    for (const origin of ['maintenance', 'handoff', 'injected', 'recovery']) {
+      expect(applySessionActivityFromSseEvent(base, {
+        type: 'text',
+        timestamp: '2026-11-07T15:00:00.000Z',
+        data: { role: 'user', origin }
+      }).lastMessageAt).toBe('2026-11-07T10:00:00.000Z');
+    }
+    // 普通状态事件不刷新 lastMessageAt
+    expect(applySessionActivityFromSseEvent(base, {
+      type: 'status',
+      timestamp: '2026-11-07T15:00:00.000Z'
+    }).lastMessageAt).toBe('2026-11-07T10:00:00.000Z');
   });
 });
 
