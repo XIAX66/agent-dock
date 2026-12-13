@@ -1,4 +1,7 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Copy } from 'lucide-react';
+import { HoverTooltip } from '../HoverTooltip';
+import { useBi } from '../i18n';
 
 type KatexModule = typeof import('katex').default;
 
@@ -37,7 +40,47 @@ export const MathRenderer = memo(function MathRenderer({
   /** 嵌在 <p> 内的 $$...$$ 块公式使用 span 容器（CSS block 展示），防止非法 <p><div> DOM 嵌套。 */
   inlineContainer?: boolean;
 }) {
+  const L = useBi();
   const [katex, setKatex] = useState<KatexModule | null>(() => cachedKatex);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+  }, []);
+
+  const handleCopyLatex = useCallback(async () => {
+    const raw = expr.trim();
+    if (!raw) return;
+    try {
+      await navigator.clipboard.writeText(raw);
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = raw;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const copiedOk = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (!copiedOk) return;
+      } catch {
+        return;
+      }
+    }
+    setCopied(true);
+    if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => setCopied(false), 1600);
+  }, [expr]);
+
+  const handleBlockClick = useCallback(() => {
+    const selection = typeof window !== 'undefined' ? window.getSelection() : null;
+    if (selection && !selection.isCollapsed && selection.toString().trim().length > 0) {
+      return;
+    }
+    void handleCopyLatex();
+  }, [handleCopyLatex]);
 
   useEffect(() => {
     if (katex) return;
@@ -103,18 +146,40 @@ export const MathRenderer = memo(function MathRenderer({
   if (displayMode) {
     const className = inlineContainer ? 'ui-rich-math-block ui-rich-math-block--in-p' : 'ui-rich-math-block';
     const Wrapper = inlineContainer ? 'span' : 'div';
-    if (html) {
-      return (
-        <Wrapper
-          className={className}
-          data-rich-math="block"
-          dangerouslySetInnerHTML={{ __html: html }}
-        />
-      );
-    }
+    const Content = inlineContainer ? 'span' : 'div';
+    const copyLabel = copied ? L('已复制 LaTeX', 'Copied LaTeX') : L('复制 LaTeX', 'Copy LaTeX');
     return (
-      <Wrapper className={className} data-rich-math="block">
-        <code className="ui-rich-math-fallback">{expr}</code>
+      <Wrapper
+        className={className}
+        data-rich-math="block"
+        onClick={handleBlockClick}
+      >
+        {html ? (
+          <Content
+            className="ui-rich-math-scroll"
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        ) : (
+          <Content className="ui-rich-math-scroll">
+            <code className="ui-rich-math-fallback">{expr}</code>
+          </Content>
+        )}
+        <HoverTooltip content={copyLabel} side="top">
+          <button
+            type="button"
+            data-testid="math-copy-latex"
+            aria-label={copyLabel}
+            data-copied={copied ? 'true' : undefined}
+            onClick={e => {
+              e.stopPropagation();
+              void handleCopyLatex();
+            }}
+            className="ui-rich-math-copy"
+          >
+            {copied ? <Check size={12} /> : <Copy size={12} />}
+            <span>{copied ? L('已复制', 'Copied') : 'LaTeX'}</span>
+          </button>
+        </HoverTooltip>
       </Wrapper>
     );
   }

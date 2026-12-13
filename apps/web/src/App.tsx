@@ -1,4 +1,5 @@
 import { DialogHost } from './DialogHost';
+import { isPaperReadingAllowed } from './paper-reading/paper-access';
 import type { ComposerEditorHandle } from './ComposerEditor';
 import { closeAppDialog, openAppDialog } from './dialog-store';
 import { SettingsMenu } from './SettingsMenu';
@@ -8,7 +9,7 @@ import { SettingsCenterDialog } from './settings/SettingsCenterDialog';
 import { QuickThemeToggleButton } from './ThemeToggle';
 import { SidebarPwaInstallButton } from './SidebarPwaInstallButton';
 import { triggerPwaInstall, usePwaInstall } from './pwa-install';
-import { memo, useEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes } from 'react';
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes } from 'react';
 import { useMount, useEventListener, useUpdateEffect, useLocalStorageState, useMemoizedFn } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Archive, BarChart3, ChevronRight, Columns3, Folder, FolderPlus, GripVertical, LoaderCircle, Menu, MonitorDown, PanelLeftOpen, Pin, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, X } from 'lucide-react';
@@ -69,6 +70,8 @@ import { SessionPane } from './SessionPane';
 import { TerminalPanel } from './TerminalPanel';
 import { FileExplorerPanel } from './FileExplorerPanel';
 import { RawLogPanel } from './RawLogPanel';
+
+const PaperReaderPanel = lazy(() => import('./paper-reading/PaperReaderPanel'));
 import { busyStates, sessionStateLabel, stateTextTone, stateTone } from './session-states';
 import { ConfirmDialog, IconButton, SlidingSegmented } from './ui-controls';
 import { Disclosure } from './Disclosure';
@@ -596,6 +599,13 @@ export default function App() {
       openTab({ id: `${kind}:${primarySessionId}`, kind, anchorSessionId: primarySessionId, title: L('文件', 'Files') });
       return;
     }
+    if (kind === 'paper') {
+      if (!isPaperReadingAllowed(systemCapabilities.data)) return;
+      const store = useDockStore.getState();
+      const hasPaperTab = store.tabs.some(item => item.kind === 'paper' && item.ownerSessionId === primarySessionId);
+      store.openPaperReader({ sessionId: primarySessionId, newTab: hasPaperTab });
+      return;
+    }
     // 侧边聊天要在右栏新开一个会话，由 mutation 完成（建会话需要请求）。
     if (primarySession) sideChat.mutate({ source: primarySession });
   });
@@ -665,9 +675,13 @@ export default function App() {
     await sideChat.mutateAsync({ source, ...options });
   });
 
+  const paperReadingAllowed = isPaperReadingAllowed(systemCapabilities.data);
   const shortcuts: Shortcut[] = [
     { key: 't', label: shortcutLabel('t'), description: L('终端', 'Terminal'), run: () => openPaneKind('terminal') },
     { key: 's', shift: true, label: shortcutLabel('s', true), description: L('侧边聊天', 'Side Chat'), run: () => openPaneKind('side-chat') },
+    ...(paperReadingAllowed
+      ? [{ key: 'r', shift: true, label: shortcutLabel('r', true), description: L('阅读模式', 'Reading Mode'), run: () => openPaneKind('paper') } satisfies Shortcut]
+      : []),
     { key: 'p', label: shortcutLabel('p'), description: L('文件', 'Files'), run: () => openPaneKind('files') }
   ];
   useShortcuts(shortcuts);
@@ -1101,6 +1115,23 @@ export default function App() {
               return <TerminalPanel key={tab.id} sessionId={target.id} sshHost={target.sshHost} engine={target.engine} herdrPaneId={target.engineMeta?.paneId} active={paneOpen && tab.id === activeTabId} focusNonce={tab.terminalFocusNonce ?? 0}/>;
             })()
             : tab.kind === 'files' ? <FileExplorerPanel key={tab.id} sessionId={tab.anchorSessionId ?? primarySession.id} cwd={sortedSessions.find(item => item.id === tab.anchorSessionId)?.cwd ?? primarySession.cwd} initialPath={tab.filePath} targetLine={tab.fileLine} targetEndLine={tab.fileEndLine} previewNonce={tab.filePreviewNonce} onClose={() => { setPaneMenuAnchor(undefined); togglePane(); }} disabledReason={(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost ? L(`SSH 远端会话（${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}）暂不支持文件浏览；终端面板可以直接连到远端。`, `File explorer is not yet supported for SSH remote sessions (${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}); use the Terminal panel to connect directly.`) : undefined}/>
+            : tab.kind === 'paper' ? (
+              <Suspense key={tab.id} fallback={<div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('正在加载阅读模式…', 'Loading Reading Mode…')}</div>}>
+                <PaperReaderPanel
+                  tabId={tab.id}
+                  sessionId={tab.anchorSessionId ?? primarySession.id}
+                  initialPath={tab.paperPath}
+                  initialPaperId={tab.paperId}
+                  initialTitle={tab.paperTitle}
+                  targetPage={tab.paperPage}
+                  targetAnchorText={tab.paperAnchorText}
+                  openNonce={tab.paperNonce}
+                  autoResume={tab.paperAutoResume !== false}
+                  onClose={() => { setPaneMenuAnchor(undefined); togglePane(); }}
+                  disabledReason={(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost ? L(`SSH 远端会话（${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}）暂不支持本机阅读模式。`, `Reading Mode is not yet supported for SSH remote sessions (${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}).`) : undefined}
+                />
+              </Suspense>
+            )
             : tab.kind === 'raw' ? <RawLogPanel key={tab.id} sessionId={tab.anchorSessionId ?? primarySession.id} active={paneOpen && tab.id === activeTabId}/>
             : (() => { const session = sortedSessions.find(item => item.id === tab.sessionId); return session ? <SessionPane key={tab.id} session={session} agent={agents.data?.find(agent => agent.id === session.agentId)} pane="secondary" onOpenSidebar={() => setSidebarOpen(true)} onOpenRawLog={openRawLog} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/> : <div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('会话已不存在。', 'Session no longer exists.')}</div>; })()
           ]))}

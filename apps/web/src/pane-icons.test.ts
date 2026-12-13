@@ -10,9 +10,10 @@ describe('paneTabIcon', () => {
     expect(sideChat).not.toContain('lucide-messages-square');
   });
 
-  it('keeps terminal, files, and raw log icons unchanged', () => {
+  it('keeps terminal, files, paper, and raw log icons unchanged', () => {
     expect(renderToStaticMarkup(createElement('span', null, paneTabIcon('terminal')))).toContain('lucide-terminal');
     expect(renderToStaticMarkup(createElement('span', null, paneTabIcon('files')))).toContain('lucide-folder');
+    expect(renderToStaticMarkup(createElement('span', null, paneTabIcon('paper')))).toContain('lucide-book-open');
     expect(renderToStaticMarkup(createElement('span', null, paneTabIcon('raw')))).toContain('lucide-scroll-text');
   });
 });

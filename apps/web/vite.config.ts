@@ -1,9 +1,56 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
-import { resolve } from 'node:path';
+import { cpSync, existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+
 const apiTarget = process.env.AGENTDOCK_API_URL ?? 'http://127.0.0.1:4310';
+const localRequire = createRequire(import.meta.url);
+
+/** 开发态与构建产物都提供 pdfjs 的 cmaps / wasm（JPEG2000、JBIG2 等解码依赖 wasm）。 */
+function pdfjsAssetsPlugin(): Plugin {
+  const pdfjsRoot = dirname(localRequire.resolve('pdfjs-dist/package.json'));
+  const assetDirs = [
+    { urlPrefix: '/pdfjs/cmaps/', srcDir: join(pdfjsRoot, 'cmaps'), outSubdir: join('pdfjs', 'cmaps') },
+    { urlPrefix: '/pdfjs/wasm/', srcDir: join(pdfjsRoot, 'wasm'), outSubdir: join('pdfjs', 'wasm') }
+  ] as const;
+  let outDir = resolve(__dirname, 'dist');
+
+  const serveAsset = (srcDir: string, reqUrl: string | undefined, res: { setHeader(name: string, value: string): void; end(body: Buffer): void }, next: () => void) => {
+    const cleanName = decodeURIComponent((reqUrl ?? '').split('?')[0] ?? '').replace(/^\/+/, '');
+    if (!cleanName || cleanName.includes('..') || cleanName.includes('/') || cleanName.includes('\\')) {
+      return next();
+    }
+    const target = join(srcDir, cleanName);
+    if (!existsSync(target)) return next();
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.end(readFileSync(target));
+  };
+
+  return {
+    name: 'agentdock-pdfjs-assets',
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    configureServer(server) {
+      for (const asset of assetDirs) {
+        server.middlewares.use(asset.urlPrefix, (req, res, next) => {
+          serveAsset(asset.srcDir, req.url, res, next);
+        });
+      }
+    },
+    closeBundle() {
+      for (const asset of assetDirs) {
+        if (existsSync(asset.srcDir)) {
+          cpSync(asset.srcDir, join(outDir, asset.outSubdir), { recursive: true });
+        }
+      }
+    }
+  };
+}
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), pdfjsAssetsPlugin()],
   server: { port: 4311, proxy: { '/api': { target: apiTarget, ws: true, changeOrigin: true } } },
   build: {
     rollupOptions: {
@@ -14,6 +61,7 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (id.includes('/prism-react-renderer/')) return 'syntax-highlighter';
+          if (id.includes('/pdfjs-dist/')) return 'pdfjs';
         }
       }
     }

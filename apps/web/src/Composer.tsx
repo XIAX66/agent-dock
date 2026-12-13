@@ -3,7 +3,8 @@ import { useEventListener } from 'ahooks';
 import { AlertCircle, ArrowUp, BookOpen, Bot, BrainCircuit, Check, ChevronDown, CornerDownLeft, CornerDownRight, Cpu, File, FilePenLine, Folder, FolderOpen, Gauge, ImageIcon, ListEnd, Paperclip, Plus, Puzzle, RefreshCw, RotateCcw, Search, Settings2, ShieldAlert, Sparkles, Square, Terminal as TerminalIcon, Undo2, X, Zap } from 'lucide-react';
 import { Switch } from 'antd';
 import { ASK_USER_QUESTION_XML_TAG, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, defaultOutputPluginRegistry, isValidAgentExtraModelId, localizeOutputPluginDisplay, type OutputPluginRegistry } from '@agent-dock/agent-dock-shared';
-import type { Agent, AgentModel, EngineCapabilities, ExecutionEngineId, LlmAssistContext, SessionUsageDetail, SkillReference, Task } from './api';
+import { api, type Agent, type AgentModel, type EngineCapabilities, type ExecutionEngineId, type LlmAssistContext, type SessionUsageDetail, type SkillReference, type Task } from './api';
+import { usePaperReadingAllowed } from './paper-reading/paper-access';
 import type { QueuedTask } from './timeline';
 import { describeQueuedTask, type QueuedTaskDisplayTone } from './queued-task-display';
 import { AgentIcon } from './AgentIcon';
@@ -15,6 +16,8 @@ import { Spinner } from './Loaders';
 import { PluginIcon } from './output-plugins/PluginIcon';
 import { composerKeyAction, createCompositionGuard } from './composer-keyboard';
 import { composerSubmitValue, filterAgentModels, filterWorkspaceOptions, isExplicitWorkspacePath, referenceFromUpload, replaceSlashQuery, resolveTopLeftPopoverPlacement, resolveWorkspaceEnterTarget, shouldDismissComposerPanel, slashQuery, uploadSessionFile, workspaceLabel as displayWorkspaceLabel, type ComposerPopoverPlacement, type ComposerReference, type ContextStats, type ModelReadiness } from './composer-utils';
+import { isPdfFilePath } from './paper-reading/paper-utils';
+import { useDockStore, type PaperQuotePayload } from './store';
 import type { LiveStreamTpsResult } from './live-tps';
 import { useBi, useLocale } from './i18n';
 
@@ -365,8 +368,8 @@ export function ComposerModelPanel({
   );
 }
 
-export function Composer({ sessionId, state, value, references, quotedText, onClearQuote, sending, sendingMode, sendingLabel, mode, queuedTasks, cancellingTaskId, steeringTaskId, editingTaskId, skills, models, reasoningEfforts, currentModel, currentReasoningEffort, advertisedCommands, builtinCommands = [], modelReadiness, switchingModel, switchingReasoningEffort, pendingModel, pendingReasoningEffort, modelJustSwitched = false, reasoningJustSwitched = false, refreshingModels, editorRef: externalEditorRef, draft, placeholder, sendLabel: sendLabelOverride, lockedTarget, agents, currentAgentId, onAgentChange, engine, onEngineChange, herderAvailable = true, engineCapabilities, engineTranscriptSource, allowCustomModel = false, onSaveExtraModel, savingExtraModel = false, workspace, onWorkspaceChange, workspaceSuggestion, workspaceOptions, homeDirectory, directoryPickerAvailable, pickingDirectory, onPickDirectory, onAttachFile, aiContext, systemPrompt, onSystemPromptChange, outputPlugins, outputPluginRegistry = defaultOutputPluginRegistry, outputPluginsScope, outputPluginsScopeName, switchingOutputPluginId, outputPluginsJustSwitched = false, onSetOutputPlugin, onResetAllOutputPlugins, onOpenOutputPluginsCenter, askUserQuestionEnabled, askUserQuestionOverride, switchingAskUserQuestion = false, askUserQuestionJustSwitched = false, onToggleAskUserQuestion, onChange, onReferencesChange, onModeChange, onSubmit, onInterrupt, onCancelQueued, onSteerQueued, onEditQueued, onModelChange, onReasoningEffortChange, onRefreshModels }: {
-  sessionId: string; state: string; value: string; references: ComposerReference[]; quotedText?: string; onClearQuote?(): void; sending: boolean; sendingMode?: SendMode; /** 草稿态提交中的按钮文案（如「创建中…」「上传附件…」「发送中…」）。 */ sendingLabel?: string; mode: SendMode; queuedTasks: QueuedTask[]; cancellingTaskId?: string; steeringTaskId?: string; editingTaskId?: string;
+export function Composer({ sessionId, state, value, references, quotedText, onClearQuote, paperQuote, onClearPaperQuote, sending, sendingMode, sendingLabel, mode, queuedTasks, cancellingTaskId, steeringTaskId, editingTaskId, skills, models, reasoningEfforts, currentModel, currentReasoningEffort, advertisedCommands, builtinCommands = [], modelReadiness, switchingModel, switchingReasoningEffort, pendingModel, pendingReasoningEffort, modelJustSwitched = false, reasoningJustSwitched = false, refreshingModels, editorRef: externalEditorRef, draft, placeholder, sendLabel: sendLabelOverride, lockedTarget, agents, currentAgentId, onAgentChange, engine, onEngineChange, herderAvailable = true, engineCapabilities, engineTranscriptSource, allowCustomModel = false, onSaveExtraModel, savingExtraModel = false, workspace, onWorkspaceChange, workspaceSuggestion, workspaceOptions, homeDirectory, directoryPickerAvailable, pickingDirectory, onPickDirectory, onAttachFile, aiContext, systemPrompt, onSystemPromptChange, outputPlugins, outputPluginRegistry = defaultOutputPluginRegistry, outputPluginsScope, outputPluginsScopeName, switchingOutputPluginId, outputPluginsJustSwitched = false, onSetOutputPlugin, onResetAllOutputPlugins, onOpenOutputPluginsCenter, askUserQuestionEnabled, askUserQuestionOverride, switchingAskUserQuestion = false, askUserQuestionJustSwitched = false, onToggleAskUserQuestion, onChange, onReferencesChange, onModeChange, onSubmit, onInterrupt, onCancelQueued, onSteerQueued, onEditQueued, onModelChange, onReasoningEffortChange, onRefreshModels }: {
+  sessionId: string; state: string; value: string; references: ComposerReference[]; quotedText?: string; onClearQuote?(): void; paperQuote?: PaperQuotePayload; onClearPaperQuote?(): void; sending: boolean; sendingMode?: SendMode; /** 草稿态提交中的按钮文案（如「创建中…」「上传附件…」「发送中…」）。 */ sendingLabel?: string; mode: SendMode; queuedTasks: QueuedTask[]; cancellingTaskId?: string; steeringTaskId?: string; editingTaskId?: string;
   // 输入框由 CodeMirror 承载（Markdown 实时编辑）；光标位置由编辑器回报，用于 / 命令查询。
   skills: SkillReference[]; models: AgentModel[]; reasoningEfforts: AgentModel[]; currentModel?: string; currentReasoningEffort?: string; context?: ContextStats; sessionUsage?: SessionUsageDetail; liveTps?: LiveStreamTpsResult; advertisedCommands: Array<{ name: string; description: string }>; builtinCommands?: Array<{ name: string; description: string }>; modelReadiness: ModelReadiness; switchingModel: boolean; switchingReasoningEffort: boolean; pendingModel?: string; pendingReasoningEffort?: string; modelJustSwitched?: boolean; reasoningJustSwitched?: boolean; refreshingModels: boolean;
   /** 分屏时父级需要精确聚焦本 pane 的输入框（不能再用 document.querySelector）。 */
@@ -439,6 +442,7 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
 }) {
   const L = useBi();
   const locale = useLocale();
+  const paperReadingAllowed = usePaperReadingAllowed();
   const [panel, setPanel] = useState<ComposerPanel>();
   const [modelQuery, setModelQuery] = useState('');
   const [uploadError, setUploadError] = useState<string>();
@@ -513,7 +517,7 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
   }, [draftSubmitting]);
   // 只有 blocked（正在切换模型）才拦发送；模型列表还在加载或加载失败都不影响
   // 用当前模型发消息，详见 getModelReadiness。
-  const canSubmitWith = (hasText: boolean) => modelReadiness.kind !== 'blocked' && (hasText || references.length > 0) && !sending && (draft ? Boolean(currentAgentId) : !['starting', 'interrupting', 'stopped', 'failed'].includes(state));
+  const canSubmitWith = (hasText: boolean) => modelReadiness.kind !== 'blocked' && (hasText || references.length > 0 || Boolean(paperQuote)) && !sending && (draft ? Boolean(currentAgentId) : !['starting', 'interrupting', 'stopped', 'failed'].includes(state));
   const canSendValue = (candidate: string) => canSubmitWith(candidate.trim().length > 0);
   const hasComposerText = editorHasContent || value.trim().length > 0;
   const canSend = canSubmitWith(hasComposerText);
@@ -774,14 +778,22 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
 
   const resolvedComposerAiContext = useCallback((): LlmAssistContext => {
     const base = typeof aiContext === 'function' ? aiContext() : (aiContext ?? {});
+    const paperExtra = paperQuote
+      ? L(
+          `用户正在阅读 PDF《${paperQuote.title}》（第 ${paperQuote.page} 页），并引用了以下段落准备提问：\n「${paperQuote.quote.slice(0, 600)}」\n请基于这段引用猜测用户最可能想问的简洁问题。`,
+          `User is reading PDF "${paperQuote.title}" (p.${paperQuote.page}) and quoted:\n"${paperQuote.quote.slice(0, 600)}"\nDraft a concise question the user likely wants to ask about this excerpt.`
+        )
+      : undefined;
+    const mergedExtra = [base.extra, paperExtra].filter(Boolean).join('\n\n') || undefined;
     return {
       field: draft ? L("新会话首条消息", "First message for new session") : L("会话消息输入框", "Session message input"),
       ...(currentAgent?.name ? { agentName: currentAgent.name } : {}),
       ...(workspacePath ? { cwd: workspacePath } : {}),
       ...(currentModel ? { model: currentModel } : {}),
-      ...base
+      ...base,
+      ...(mergedExtra ? { extra: mergedExtra } : {})
     };
-  }, [aiContext, draft, currentAgent?.name, workspacePath, currentModel]);
+  }, [aiContext, draft, currentAgent?.name, workspacePath, currentModel, paperQuote, L]);
 
   const applyComposerAiText = useCallback((next: string) => {
     if (editor.current) {
@@ -806,7 +818,7 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
   const showTopRightEngine = showDraftEngineSelector || showSessionEngineBadge;
   const showTopLeftPlugins = effectiveOutputPlugins.length > 0;
   const showTopBar = showTopLeftPlugins || showTopRightEngine;
-  const hasTopBanner = Boolean(uploadError || quotedText || references.length > 0 || uploading.length > 0);
+  const hasTopBanner = Boolean(uploadError || quotedText || paperQuote || references.length > 0 || uploading.length > 0);
   const isHerdrJsonl = effectiveEngine === 'herder' && (
     engineCapabilities?.effectiveReadMode === 'jsonl-hybrid'
     || /jsonl/i.test(engineTranscriptSource ?? '')
@@ -1239,10 +1251,60 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
         </div>
         {onClearQuote && <button type="button" data-testid="composer-quote-clear" onClick={onClearQuote} aria-label={L("取消引用", "Remove quote")} className="grid h-5 w-5 shrink-0 place-items-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-200/80 hover:text-zinc-800"><X size={12}/></button>}
       </div>}
-      {references.length > 0 && <div className="flex flex-wrap gap-1.5 px-2.5 pb-1.5 pt-1">{references.map(reference => <span key={reference.id} className="flex max-w-full items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2 py-1 text-[12px] text-zinc-600">{reference.kind === 'image' ? (reference.url ? <img src={reference.url} alt={reference.label} className="h-5 w-5 rounded object-cover" /> : <ImageIcon size={11}/>) : reference.kind === 'file' ? <File size={11}/> : <Sparkles size={11}/>}<span className="truncate font-mono">{reference.label}</span><button type="button" disabled={draftSubmitting} onClick={() => onReferencesChange(current => current.filter(item => item.id !== reference.id))} aria-label={L(`移除引用 ${reference.label}`, `Remove reference ${reference.label}`)} className="text-zinc-400 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-45"><X size={10}/></button></span>)}</div>}
+      {paperQuote && <div data-testid="composer-paper-quote-bar" className={`ui-status-banner-in mx-1.5 mb-1 flex items-start gap-2 rounded-xl border border-orange-200/80 bg-orange-50/70 px-2.5 py-2 text-[12px] leading-[1.45] text-zinc-700 ${showTopBar ? 'mt-1' : 'mt-0.5'}`}>
+        <span aria-hidden="true" className="mt-0.5 w-[2.5px] shrink-0 self-stretch rounded-full bg-orange-500"/>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-orange-800">
+            <BookOpen size={11} className="shrink-0"/>
+            <span className="truncate">{paperQuote.title}</span>
+            <span className="shrink-0 rounded bg-orange-100/90 px-1.5 py-px text-[10.5px] tabular-nums text-orange-800">
+              {L(`第 ${paperQuote.page} 页`, `p.${paperQuote.page}`)}
+            </span>
+          </div>
+          <p className="mt-0.5 line-clamp-2 whitespace-pre-wrap break-words text-[12px] text-zinc-700" title={paperQuote.quote}>{paperQuote.quote}</p>
+        </div>
+        {onClearPaperQuote && <button type="button" data-testid="composer-paper-quote-clear" onClick={onClearPaperQuote} aria-label={L("取消论文引用", "Remove paper quote")} className="grid h-5 w-5 shrink-0 place-items-center rounded-md text-zinc-400 transition-colors hover:bg-orange-100 hover:text-zinc-800"><X size={12}/></button>}
+      </div>}
+      {references.length > 0 && <div className="flex flex-wrap gap-1.5 px-2.5 pb-1.5 pt-1">{references.map(reference => {
+        const isPdfRef = reference.kind === 'file' && isPdfFilePath(reference.value) && Boolean(sessionId);
+        return <span key={reference.id} className={`flex max-w-full items-center gap-1.5 rounded-lg border px-2 py-1 text-[12px] ${isPdfRef ? 'border-blue-200 bg-blue-50/70 text-blue-700' : 'border-zinc-200 bg-zinc-50 text-zinc-600'}`}>
+          {isPdfRef && paperReadingAllowed ? (
+            <HoverTooltip content={L("在副屏阅读模式中打开此 PDF", "Open this PDF in Reading Mode")} side="top">
+              <button
+                type="button"
+                data-testid="composer-pdf-chip"
+                onClick={() => useDockStore.getState().openPaperReader({
+                  sessionId: sessionId!,
+                  filePath: reference.value,
+                  title: reference.label.replace(/\.pdf$/i, '')
+                })}
+                className="flex min-w-0 items-center gap-1.5 text-left font-medium hover:underline"
+              >
+                <BookOpen size={11} className="shrink-0"/>
+                <span className="truncate font-mono">{reference.label}</span>
+              </button>
+            </HoverTooltip>
+          ) : isPdfRef ? (
+            <span
+              data-testid="composer-pdf-chip-disabled"
+              title={L('分享链接不支持打开 PDF', 'Share links cannot open PDFs')}
+              className="flex min-w-0 items-center gap-1.5 text-left font-medium opacity-80"
+            >
+              <BookOpen size={11} className="shrink-0"/>
+              <span className="truncate font-mono">{reference.label}</span>
+            </span>
+          ) : (
+            <>
+              {reference.kind === 'image' ? (reference.url ? <img src={reference.url} alt={reference.label} className="h-5 w-5 rounded object-cover" /> : <ImageIcon size={11}/>) : reference.kind === 'file' ? <File size={11}/> : <Sparkles size={11}/>}
+              <span className="truncate font-mono">{reference.label}</span>
+            </>
+          )}
+          <button type="button" disabled={draftSubmitting} onClick={() => onReferencesChange(current => current.filter(item => item.id !== reference.id))} aria-label={L(`移除引用 ${reference.label}`, `Remove reference ${reference.label}`)} className="text-zinc-400 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-45"><X size={10}/></button>
+        </span>;
+      })}</div>}
       {uploading.length > 0 && <div className={`flex items-center gap-1.5 px-2.5 pb-1 text-[12px] text-zinc-500 ${showTopBar ? 'pt-1' : ''}`}><RefreshCw size={11} className="shrink-0 animate-spin text-zinc-400"/><span className="truncate">{L("正在上传", "Uploading")} {uploading.length > 1 ? L(`${uploading.length} 个文件`, `${uploading.length} file(s)`) : uploading[0]}…</span></div>}
       <div className={draftSubmitting ? 'pointer-events-none opacity-75 transition-opacity duration-150' : undefined}>
-        <ComposerEditor ref={node => { editor.current = node; if (externalEditorRef) externalEditorRef.current = node; }} hasTopBar={showTopBar && !hasTopBanner} value={value} ariaLabel={L("消息", "Message")} placeholder={placeholder ?? <><span className="hidden sm:inline">{L("输入消息，Enter 发送，Shift+Enter 换行；/ 选择 Skill 或命令，可粘贴/拖入文件", "Type a message (Enter to send, Shift+Enter for newline; / for Skills or commands, paste/drop files)")}</span><span className="sm:hidden">{L("输入消息，/ 选择命令", "Type a message, / for commands")}</span></>} onChange={next => { onChange(next); if (panel !== 'models' && panel !== 'reasoning' && panel !== 'engine' && panel !== 'systemPrompt' && panel !== 'plugins') setPanel(undefined); }} onCaretChange={setBeforeCaret} onContentChange={setEditorHasContent} onKeydown={keyboard} compositionGuard={compositionGuard} onFiles={files => { for (const file of files) void uploadFile(file); }}/>
+        <ComposerEditor ref={node => { editor.current = node; if (externalEditorRef) externalEditorRef.current = node; }} hasTopBar={showTopBar && !hasTopBanner} value={value} ariaLabel={L("消息", "Message")} placeholder={paperQuote ? L("输入你的问题，或直接按 Enter 翻译并解释这段内容…", "Ask a question, or press Enter to translate & explain…") : (placeholder ?? <><span className="hidden sm:inline">{L("输入消息，Enter 发送，Shift+Enter 换行；/ 选择 Skill 或命令，可粘贴/拖入文件", "Type a message (Enter to send, Shift+Enter for newline; / for Skills or commands, paste/drop files)")}</span><span className="sm:hidden">{L("输入消息，/ 选择命令", "Type a message, / for commands")}</span></>)} onChange={next => { onChange(next); if (panel !== 'models' && panel !== 'reasoning' && panel !== 'engine' && panel !== 'systemPrompt' && panel !== 'plugins') setPanel(undefined); }} onCaretChange={setBeforeCaret} onContentChange={setEditorHasContent} onKeydown={keyboard} compositionGuard={compositionGuard} onFiles={files => { for (const file of files) void uploadFile(file); }}/>
       </div>
       {aiUndo?.canUndo && <div className="mx-1.5 mb-1 flex items-center justify-end">
         <AiUndoCapsule undoDepth={aiUndo.undoDepth} lastLabel={aiUndo.lastLabel} undoing={aiUndo.undoing} onUndo={aiUndo.undo} onDismiss={aiUndo.clearUndo}/>
@@ -1272,7 +1334,7 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
           ? <button type="button" disabled aria-busy="true" aria-label={L("正在打断并发送", "Interrupting & sending")} className="inline-flex h-8 shrink-0 cursor-wait items-center gap-1.5 whitespace-nowrap rounded-full bg-orange-100 px-3 text-[12px] font-medium text-orange-700"><Spinner size={12} label={L("正在打断", "Interrupting")}/><span>{L("正在打断…", "Interrupting…")}</span></button>
           : draftSubmitting
             ? <button type="button" disabled aria-busy="true" data-testid="composer-submit-loading" aria-label={sendingLabel ?? L("正在创建会话并发送", "Creating session and sending")} className="inline-flex h-8 shrink-0 cursor-wait items-center gap-1.5 whitespace-nowrap rounded-full bg-accent px-3 text-[12px] font-medium text-accent-fg opacity-90 shadow-[0_1px_2px_rgba(0,0,0,.16)]"><Spinner size={12} label={sendingLabel ?? L("创建中…", "Creating…")} className="opacity-95"/><span>{sendingLabel ?? L("创建中…", "Creating…")}</span></button>
-            : !draft && busy && !hasComposerText && !references.length
+            : !draft && busy && !hasComposerText && !references.length && !paperQuote
               ? <button type="button" onClick={onInterrupt} aria-label={L("中断当前任务", "Stop current task")} className="ui-press grid h-8 w-8 place-items-center rounded-full bg-zinc-900 text-white hover:bg-zinc-700 active:scale-95"><Square size={12} fill="currentColor"/></button>
               : <span className="shrink-0" title={modelReadiness.kind === 'blocked' ? modelReadiness.reason : undefined}><button type="button" disabled={!canSend} onClick={() => { setSubmitEpoch(epoch => epoch + 1); onSubmit(composerSubmitValue(editor.current?.getValue(), value)); }} aria-label={sendLabel} aria-keyshortcuts="Enter" title={L(`${sendLabel}（Enter 发送，Shift+Enter 换行）`, `${sendLabel} (Enter to send, Shift+Enter for newline)`)} className="ui-press grid h-8 w-8 place-items-center rounded-full bg-accent text-accent-fg shadow-[0_1px_2px_rgba(0,0,0,.16)] hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 disabled:opacity-100 disabled:shadow-none"><ArrowUp size={15} strokeWidth={2.2}/></button></span>}
       </div></div>

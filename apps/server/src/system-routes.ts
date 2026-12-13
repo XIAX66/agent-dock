@@ -47,7 +47,20 @@ export async function registerSystemRoutes(
 ) {
   const platform = options.platform ?? process.platform;
   const supported = platform === 'darwin';
-  app.get('/api/system/capabilities', async () => ({ platform, directoryPicker: supported, filePicker: supported, workingDirectory: process.cwd(), homeDirectory: homedir() }));
+  app.get('/api/system/capabilities', async request => {
+    const claim = (request as { webClaim?: { kind?: string } | null }).webClaim;
+    const accessKind = claim?.kind === 'session' ? 'session' as const : 'master' as const;
+    return {
+      platform,
+      directoryPicker: supported,
+      filePicker: supported,
+      workingDirectory: process.cwd(),
+      homeDirectory: homedir(),
+      accessKind,
+      // 会话分享链接不能打开阅读模式；本机 PDF 内容不应经分享访客导出。
+      paperReading: accessKind !== 'session'
+    };
+  });
   app.get('/api/system/locale', async (_request, reply) => {
     reply.header('cache-control', 'no-store');
     if (options.locale) return options.locale.getState();

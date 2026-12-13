@@ -48,6 +48,8 @@ export interface LlmRequest {
   timeoutMs?: number;
   /** 增量文本回调。传了就走流式并把增量实时推出去；不传同样走流式，只是不回调。 */
   onDelta?: (text: string) => void;
+  /** 调用方主动取消（如客户端断开 SSE）。触发后立即中断上游请求，不再继续计费。 */
+  signal?: AbortSignal;
 }
 
 export interface LlmResult {

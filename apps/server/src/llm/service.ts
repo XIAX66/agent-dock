@@ -114,7 +114,7 @@ export class LlmEndpointService {
    * 因为一次 HTTP 往返没有轮次可言。失败一律抛（带码的 RuntimeError），
    * 不像 runOnce 那样把轮次内的失败藏在 result.status 里。
    */
-  async run(input: { prompt: string; systemPrompt?: string; maxTokens?: number; temperature?: number; timeoutMs?: number; onDelta?: (text: string) => void }) {
+  async run(input: { prompt: string; systemPrompt?: string; maxTokens?: number; temperature?: number; timeoutMs?: number; onDelta?: (text: string) => void; signal?: AbortSignal }) {
     const endpoint = await this.resolve();
     const prompt = input.prompt?.trim();
     if (!prompt) throw new RuntimeError('INVALID_PROMPT', 'Prompt 不能为空', 400);
@@ -124,7 +124,8 @@ export class LlmEndpointService {
       ...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens } : {}),
       ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
       timeoutMs: input.timeoutMs,
-      onDelta: input.onDelta
+      onDelta: input.onDelta,
+      ...(input.signal ? { signal: input.signal } : {})
     });
     return {
       format: endpoint.format,

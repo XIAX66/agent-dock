@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocalStorageState } from 'ahooks';
-import { ChevronRight, Folder, PanelRight, ScrollText, Terminal as TerminalIcon, X } from 'lucide-react';
+import { BookOpen, ChevronRight, Folder, PanelRight, ScrollText, Terminal as TerminalIcon, X } from 'lucide-react';
 import { HoverTooltip } from './HoverTooltip';
 import { KittenGlyph } from './KittenGlyph';
 import { paneTypeOptions } from './PaneTypeMenu';
@@ -86,6 +86,7 @@ const paneDescriptions: Record<PaneTab['kind'], string> = {
   get session() { return bi("查看会话内容", "View session content"); },
   get terminal() { return bi("在当前工作目录运行命令", "Run commands in the workspace directory"); },
   get 'side-chat'() { return bi("新建对话，与主会话并排协作", "Open a side chat alongside this session"); },
+  get paper() { return bi("阅读 PDF 文档，划词翻译/解释并自动保存 Zotero 风格批注", "Read PDFs with hover translate/explain and Zotero-style notes"); },
   get files() { return bi("浏览和预览工作目录里的文件", "Browse and preview workspace files"); },
   get raw() { return bi("查看完整输出与运行细节", "Inspect full output and raw execution logs"); },
 };
@@ -93,6 +94,7 @@ const paneDescriptions: Record<PaneTab['kind'], string> = {
 export const paneTabIcon = (kind: PaneTab['kind'], size = 12): ReactNode => {
   if (kind === 'terminal') return <TerminalIcon size={size}/>;
   if (kind === 'files') return <Folder size={size}/>;
+  if (kind === 'paper') return <BookOpen size={size}/>;
   if (kind === 'side-chat') return <KittenGlyph size={size}/>;
   if (kind === 'raw') return <ScrollText size={size}/>;
   return null;
@@ -179,7 +181,7 @@ export function PaneHost({ tabs, mountedTabs, activeTabId, visible, shortcuts, a
           <HoverTooltip content={L(`关闭 ${tab.title ?? '面板'}`, `Close ${tab.title ?? 'Panel'}`)}><button type="button" onClick={() => onClose(tab.id)} aria-label={L(`关闭 ${tab.title ?? '面板'}`, `Close ${tab.title ?? 'Panel'}`)} className={`grid h-5 w-5 shrink-0 place-items-center rounded transition-opacity ${activeTabId === tab.id ? 'text-white/60 hover:bg-white/15 hover:text-white' : 'text-zinc-400 opacity-0 hover:bg-zinc-200 hover:text-zinc-800 group-hover:opacity-100'}`}><X size={11}/></button></HoverTooltip>
         </div>)}
       </div>
-      {tabs.length > 0 && <HoverTooltip content={L("新建面板（终端 / 侧边聊天 / 文件 / 原始日志）", "New panel (Terminal / Side Chat / Files / Raw Logs)")}><button ref={addButtonRef} type="button" onClick={() => onAdd(addButtonRef.current ?? undefined)} aria-label={L("新建面板", "New Panel")} className="ml-auto grid h-7 w-7 shrink-0 place-items-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800"><PlusGlyph/></button></HoverTooltip>}
+      {tabs.length > 0 && <HoverTooltip content={L("新建面板（终端 / 侧边聊天 / 阅读模式 / 文件 / 原始日志）", "New panel (Terminal / Side Chat / Reading Mode / Files / Raw Logs)")}><button ref={addButtonRef} type="button" onClick={() => onAdd(addButtonRef.current ?? undefined)} aria-label={L("新建面板", "New Panel")} className="ml-auto grid h-7 w-7 shrink-0 place-items-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800"><PlusGlyph/></button></HoverTooltip>}
       <HoverTooltip content={L("隐藏副屏", "Hide Side Pane")}><button type="button" onClick={onHide} aria-label={L("隐藏副屏", "Hide Side Pane")} className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800"><X size={14}/></button></HoverTooltip>
     </div>
 
@@ -191,10 +193,13 @@ export function PaneHost({ tabs, mountedTabs, activeTabId, visible, shortcuts, a
             <h2 className="text-[15px] font-semibold text-zinc-900">{L("把需要的工具放在右边", "Keep tools side by side")}</h2>
             <p className="mt-1.5 text-[12px] leading-5 text-zinc-500">{L("选择一个面板，和当前会话并排使用。", "Pick a panel to open alongside the current session.")}</p>
           </div>
-          {([L("继续工作", "Continue"), L("查看上下文", "View Context")] as const).map((group, groupIndex) => <section key={group} className={groupIndex === 0 ? '' : 'mt-6'}>
-            <h3 className="mb-2 px-1 text-[12px] font-semibold tracking-[.12em] text-zinc-400">{group}</h3>
+          {([
+            { id: 'work' as const, title: L("继续工作", "Continue") },
+            { id: 'context' as const, title: L("查看上下文", "View Context") }
+          ]).map((group, groupIndex) => <section key={group.id} className={groupIndex === 0 ? '' : 'mt-6'}>
+            <h3 className="mb-2 px-1 text-[12px] font-semibold tracking-[.12em] text-zinc-400">{group.title}</h3>
             <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-[0_2px_8px_rgba(24,24,27,.03)]">
-              {paneTypeOptions(shortcuts).slice(groupIndex * 2, groupIndex * 2 + 2).map((option, index) => <button key={option.kind} type="button" onClick={() => onPick(option.kind)} className={`group flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-zinc-50 focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 ${index > 0 ? 'border-t border-zinc-100' : ''}`}>
+              {paneTypeOptions(shortcuts).filter(option => option.group === group.id).map((option, index) => <button key={option.kind} type="button" onClick={() => onPick(option.kind)} className={`group flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-zinc-50 focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 ${index > 0 ? 'border-t border-zinc-100' : ''}`}>
                 <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-zinc-100 bg-zinc-50 text-zinc-600">{paneTabIcon(option.kind, 17)}</span>
                 <span className="min-w-0 flex-1"><span className="block text-[12px] font-medium text-zinc-800">{option.label}</span><span className="mt-0.5 block text-[12px] leading-4 text-zinc-400">{paneDescriptions[option.kind]}</span></span>
                 {option.shortcut && <span className="shrink-0 font-mono text-[12px] text-zinc-400">{option.shortcut.label}</span>}

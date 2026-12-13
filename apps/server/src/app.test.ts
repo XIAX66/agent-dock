@@ -3,6 +3,15 @@ import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promise
 import { existsSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+vi.mock('node:os', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  return {
+    ...actual,
+    // 默认仍指向真实家目录，仅个别用例改到临时目录，避免 buildApp 启动时扫真实 ~/.agentdock/uploads。
+    homedir: vi.fn(() => actual.homedir())
+  };
+});
 import { setWebPassword } from './web-password.js';
 import { verifyWebToken, webAccessCookieName, webAccessCookieNameFor } from './web-access.js';
 import { buildApp, RECORD_EVENT_LIMIT, TURN_EVENT_BYTE_LIMIT, TURN_EVENT_ROW_LIMIT } from './app.js';
@@ -434,7 +443,15 @@ describe('HTTP API boundary', () => {
     const selectFile = vi.fn(async () => '/Users/test/project/App.tsx');
     const discoverSkills = vi.fn(async () => [{ name: 'review', description: 'Review code', path: '/Users/test/.codex/skills/review/SKILL.md', source: 'user' as const }]);
     const app = await buildApp({} as any, { system: { platform: 'darwin', selectDirectory, selectFile, discoverSkills } }); apps.push(app);
-    expect((await app.inject({ method: 'GET', url: '/api/system/capabilities' })).json()).toEqual({ platform: 'darwin', directoryPicker: true, filePicker: true, workingDirectory: process.cwd(), homeDirectory: homedir() });
+    expect((await app.inject({ method: 'GET', url: '/api/system/capabilities' })).json()).toEqual({
+      platform: 'darwin',
+      directoryPicker: true,
+      filePicker: true,
+      workingDirectory: process.cwd(),
+      homeDirectory: homedir(),
+      accessKind: 'master',
+      paperReading: true
+    });
     expect((await app.inject({ method: 'POST', url: '/api/system/select-directory' })).json()).toEqual({ path: '/Users/test/project' });
     expect((await app.inject({ method: 'POST', url: '/api/system/select-file' })).json()).toEqual({ path: '/Users/test/project/App.tsx' });
     expect((await app.inject({ method: 'GET', url: '/api/system/skills?cwd=%2Frepo' })).json()).toEqual([{ name: 'review', description: 'Review code', path: '/Users/test/.codex/skills/review/SKILL.md', source: 'user' }]);
@@ -1161,6 +1178,25 @@ describe('web access gate', () => {
     for (const provider of ['codex', 'claude', 'cursor']) {
       const response = await app.inject({ method: 'GET', url: `/api/${provider}/usage?t=${token}`, ...remote });
       expect(response.statusCode).toBe(403);
+    }
+  });
+
+  it('tells session share viewers that paper reading is off and blocks /papers APIs', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'agentdock-share-paper-'));
+    tempDirectories.push(home);
+    const osActual = await vi.importActual<typeof import('node:os')>('node:os');
+    vi.mocked(homedir).mockReturnValue(home);
+    try {
+      const app = await build();
+      const { issueSessionToken } = await import('./web-access.js');
+      const token = issueSessionToken('ses_x', secret);
+      const capabilities = await app.inject({ method: 'GET', url: `/api/system/capabilities?t=${token}`, ...remote });
+      expect(capabilities.statusCode).toBe(200);
+      expect(capabilities.json()).toMatchObject({ accessKind: 'session', paperReading: false });
+      expect((await app.inject({ method: 'GET', url: `/api/sessions/ses_x/papers?t=${token}`, ...remote })).statusCode).toBe(403);
+      expect((await app.inject({ method: 'POST', url: `/api/sessions/ses_x/papers/open?t=${token}`, payload: { path: 'a.pdf' }, ...remote })).statusCode).toBe(403);
+    } finally {
+      vi.mocked(homedir).mockImplementation(() => osActual.homedir());
     }
   });
 

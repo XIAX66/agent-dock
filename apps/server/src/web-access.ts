@@ -200,11 +200,16 @@ export function isLocalOwnerRequest(input: { address?: string; host?: string; fe
  *   链接」直接落到访问被拒面板，逼用户再输一次密码）
  * - /api/schedules 只读且必须带 sessionId 且等于本会话（列表不带 sessionId 会返回全部会话的
  *   定时任务，所以不做路径级放行，见下方逐参数判断）
- * - /api/sessions/:sid 及其全部子路径（含 stream/events/uploads/send）
+ * - /api/sessions/:sid 及其子路径（含 stream/events/uploads/send），但阅读模式 `/papers` 除外：
+ *   分享访客不应打开本机 PDF、标注与翻译
  * 写接口与其他管理面（改配置、选目录、触发升级等）只有 master token 能进。
  */
 export function sessionTokenAllows(method: string, pathname: string, sessionId: string, search?: URLSearchParams): boolean {
-  if (pathname === `/api/sessions/${sessionId}` || pathname.startsWith(`/api/sessions/${sessionId}/`)) return true;
+  const sessionPrefix = `/api/sessions/${sessionId}`;
+  if (pathname === sessionPrefix || pathname.startsWith(`${sessionPrefix}/`)) {
+    if (pathname === `${sessionPrefix}/papers` || pathname.startsWith(`${sessionPrefix}/papers/`)) return false;
+    return true;
+  }
   if (method !== 'GET' && method !== 'HEAD') return false;
   if (pathname === '/api/schedules') return search?.get('sessionId') === sessionId;
   return pathname === '/api/sessions' || pathname.startsWith('/api/agents')

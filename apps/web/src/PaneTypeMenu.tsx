@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { Folder, ScrollText, Terminal as TerminalIcon } from 'lucide-react';
+import { BookOpen, Folder, ScrollText, Terminal as TerminalIcon } from 'lucide-react';
 import { KittenGlyph } from './KittenGlyph';
 import { useDismissOnOutsidePointer } from './useDismissOnOutsidePointer';
 import type { Shortcut } from './useShortcuts';
@@ -7,19 +7,24 @@ import type { PaneTabKind } from './store';
 import { bi } from './i18n';
 
 const MENU_WIDTH = 232;
-const MENU_HEIGHT = 210;
+const MENU_HEIGHT = 248;
 const GAP = 6;
 
-export interface PaneTypeOption { kind: PaneTabKind; label: string; shortcut?: Shortcut }
+export interface PaneTypeOption { kind: PaneTabKind; label: string; group: 'work' | 'context'; shortcut?: Shortcut }
 
-export const paneTypeOptions = (shortcuts: Shortcut[]): PaneTypeOption[] => [
-  { kind: 'terminal', label: bi("终端", "Terminal"), shortcut: shortcuts.find(item => item.key === 't' && !item.shift) },
-  { kind: 'side-chat', label: bi("侧边聊天", "Side Chat"), shortcut: shortcuts.find(item => item.key === 's' && item.shift) },
-  { kind: 'files', label: bi("文件", "Files"), shortcut: shortcuts.find(item => item.key === 'p') },
-  { kind: 'raw', label: bi("原始日志", "Raw Logs"), shortcut: undefined }
-];
+export const paneTypeOptions = (shortcuts: Shortcut[]): PaneTypeOption[] => {
+  const paperShortcut = shortcuts.find(item => item.key === 'r' && item.shift);
+  return [
+    { kind: 'terminal', label: bi("终端", "Terminal"), group: 'work', shortcut: shortcuts.find(item => item.key === 't' && !item.shift) },
+    { kind: 'side-chat', label: bi("侧边聊天", "Side Chat"), group: 'work', shortcut: shortcuts.find(item => item.key === 's' && item.shift) },
+    // 会话分享链接不暴露阅读模式入口（shortcuts 里不会带上 Shift+R）。
+    ...(paperShortcut ? [{ kind: 'paper' as const, label: bi("阅读模式", "Reading Mode"), group: 'work' as const, shortcut: paperShortcut }] : []),
+    { kind: 'files', label: bi("文件", "Files"), group: 'context', shortcut: shortcuts.find(item => item.key === 'p') },
+    { kind: 'raw', label: bi("原始日志", "Raw Logs"), group: 'context', shortcut: undefined }
+  ];
+};
 
-const icon = (kind: PaneTabKind) => kind === 'terminal' ? <TerminalIcon size={14}/> : kind === 'side-chat' ? <KittenGlyph size={14}/> : kind === 'raw' ? <ScrollText size={14}/> : <Folder size={14}/>;
+const icon = (kind: PaneTabKind) => kind === 'terminal' ? <TerminalIcon size={14}/> : kind === 'side-chat' ? <KittenGlyph size={14}/> : kind === 'paper' ? <BookOpen size={14}/> : kind === 'raw' ? <ScrollText size={14}/> : <Folder size={14}/>;
 
 /**
  * 「新建面板」的类型选择菜单。

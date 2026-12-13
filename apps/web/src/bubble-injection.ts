@@ -31,6 +31,7 @@ const INJECTION_TAG_RULES: ReadonlyArray<{ pattern: RegExp; label: string; label
   { pattern: /\[AgentDock 交互插件协议/, label: '交互插件协议', labelEn: 'Output Plugin Protocol' },
   { pattern: /交互插件「[^」]+」已关闭/, label: '交互插件协议', labelEn: 'Output Plugin Protocol' },
   { pattern: /\[AgentDock 定时任务\b/, label: '定时任务', labelEn: 'Scheduled Task' },
+  { pattern: /\[AgentDock 阅读模式引用规范\]/, label: '阅读引用规范', labelEn: 'Reading Citation Rules' },
   { pattern: /\[AgentDock\]/, label: '运行约束', labelEn: 'Runtime Rules' }
 ];
 

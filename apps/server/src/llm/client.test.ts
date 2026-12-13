@@ -200,6 +200,20 @@ describe('超时', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('调用方 signal 取消后立即中断上游请求', async () => {
+    let upstreamSignal: AbortSignal | undefined;
+    const fetcher = vi.fn((_url: string, init?: RequestInit) => {
+      upstreamSignal = init?.signal ?? undefined;
+      return new Promise<Response>(() => { /* 永不 resolve，只能靠取消结束 */ });
+    });
+    const controller = new AbortController();
+    const pending = client(fetcher as unknown as Fetch).complete(endpoint({ timeoutMs: 60_000 }), { prompt: 'x', signal: controller.signal });
+    const assertion = expect(pending).rejects.toMatchObject({ code: 'LLM_ABORTED' });
+    controller.abort();
+    await assertion;
+    expect(upstreamSignal?.aborted).toBe(true);
+  });
+
   it('默认超时是有限值', () => {
     expect(defaultLlmTimeoutMs).toBeGreaterThan(0);
     expect(Number.isFinite(defaultLlmTimeoutMs)).toBe(true);

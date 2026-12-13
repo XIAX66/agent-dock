@@ -179,6 +179,11 @@ export class LlmClient {
     const maxAttempts = 1 + this.maxEmptyStreamRetries;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new RuntimeError(llmErrorCodes.timeout, `模型调用超过 ${timeoutMs}ms 未返回，已中断`, 504)), timeoutMs);
+    const onExternalAbort = () => controller.abort(new RuntimeError('LLM_ABORTED', '模型调用已被调用方取消', 499));
+    if (request.signal) {
+      if (request.signal.aborted) onExternalAbort();
+      else request.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     try {
       return await abortable((async () => {
         for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -214,6 +219,7 @@ export class LlmClient {
       throw new RuntimeError(llmErrorCodes.network, `无法连接模型端点 ${url}：${error instanceof Error ? error.message : String(error)}`, 502);
     } finally {
       clearTimeout(timer);
+      request.signal?.removeEventListener('abort', onExternalAbort);
     }
   }
 

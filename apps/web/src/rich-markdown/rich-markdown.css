@@ -721,15 +721,75 @@ html[data-theme="dark"] .ui-rich-callout[data-callout="important"] {
  * ============================================================================ */
 
 .ui-rich-math-block {
+  position: relative;
   display: block;
   margin: 0.9rem 0;
   padding: 0.35rem 0.25rem;
   max-width: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
+  border-radius: 10px;
   text-align: center;
   color: rgb(var(--zinc-900));
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.ui-rich-math-block:hover {
+  background: rgb(var(--zinc-100) / 0.55);
+}
+
+.ui-rich-math-scroll {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
+}
+
+.ui-rich-math-copy {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid rgb(var(--zinc-200));
+  background: rgb(var(--white) / 0.92);
+  color: rgb(var(--zinc-600));
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  box-shadow: 0 2px 6px rgba(24, 24, 27, 0.08);
+  backdrop-filter: blur(8px);
+  transition: opacity 140ms ease, color 140ms ease, border-color 140ms ease, background-color 140ms ease;
+}
+
+.ui-rich-math-block:hover .ui-rich-math-copy,
+.ui-rich-math-block:focus-within .ui-rich-math-copy,
+.ui-rich-math-copy[data-copied="true"] {
+  opacity: 1;
+}
+
+.ui-rich-math-copy:hover {
+  color: rgb(var(--zinc-900));
+  border-color: rgb(var(--zinc-300));
+  background: rgb(var(--white));
+}
+
+.ui-rich-math-copy[data-copied="true"] {
+  color: #059669;
+  border-color: rgba(16, 185, 129, 0.4);
+}
+
+@media (hover: none) {
+  .ui-rich-math-copy {
+    opacity: 0.78;
+  }
 }
 
 .ui-rich-math-block--in-p {

@@ -32,6 +32,9 @@ import { TaskRecoveryNotice } from './TaskRecoveryTimeline';
 import { UserMessageTime } from './SendTimeHint';
 import { Disclosure } from './Disclosure';
 import { resolveActivityPendingLabel } from './new-session-handoff';
+import { usePaperReadingAllowed } from './paper-reading/paper-access';
+import { extractPdfReferencePaths, extractTurnPaperRef, parsePaperReadingMessageHeader, stripLegacyPaperCitationRule, stripPdfReferenceLines } from './paper-reading/paper-utils';
+import { useDockStore } from './store';
 import { useBi, useLocale, useT } from './i18n';
 
 /**
@@ -867,6 +870,9 @@ export const TimelineItem = memo(function TimelineItem({
   assistantLabel = 'Agent',
   sessionId,
   sentPrompt,
+  turnPaperId: turnPaperIdProp,
+  turnPaperTitle: turnPaperTitleProp,
+  turnPaperPath: turnPaperPathProp,
   recoveryRecord,
   askUserQuestionXmlEnabled = true,
   outputPluginRegistry = defaultOutputPluginRegistry,
@@ -897,6 +903,12 @@ export const TimelineItem = memo(function TimelineItem({
   sessionId?: string;
   /** 该轮实际提交给 Agent 的完整文本，用于拆出隐式注入前缀并展示在气泡内。 */
   sentPrompt?: string | null;
+  /** 本轮绑定的论文 paperId（由父轮次用户消息提取，多文件并排阅读时确保助理回复精准跳回对应文件）。 */
+  turnPaperId?: string;
+  /** 本轮绑定的论文标题（原文件已关闭且丢失时用于清晰提示）。 */
+  turnPaperTitle?: string;
+  /** 本轮绑定的论文路径（通过聊天上传 PDF 时用于按路径命中已打开标签）。 */
+  turnPaperPath?: string;
   /** 若该轮为断点续跑轮次，附带对应的恢复记录（展示触发来源与操作人）。 */
   recoveryRecord?: TaskRecoveryRecord;
   askUserQuestionXmlEnabled?: boolean;
@@ -920,6 +932,7 @@ export const TimelineItem = memo(function TimelineItem({
   liveTerminalActive?: boolean;
 }) {
   const L = useBi();
+  const paperReadingAllowed = usePaperReadingAllowed();
   if (event.type === 'tool_call' || event.type === 'tool_result') return <ToolCard event={event}/>;
   if (event.type === 'raw_terminal') return <RawTerminalStep event={event} live={streaming} onOpenLiveTerminal={onOpenLiveTerminal}/>;
   if (event.type === 'permission_request') return (
@@ -994,8 +1007,31 @@ export const TimelineItem = memo(function TimelineItem({
   }
   const user = event.data.role === 'user';
   if (user) {
-    const text = stripImageReferenceLines(event.data.text ?? '');
-    const injection = extractBubbleInjection(event.data.text ?? '', sentPrompt);
+    const rawUserText = event.data.text ?? '';
+    const pdfAttachments = sessionId ? extractPdfReferencePaths(rawUserText) : [];
+    const cleanedUserText = stripPdfReferenceLines(stripImageReferenceLines(rawUserText));
+    const readingRef = sessionId ? parsePaperReadingMessageHeader(cleanedUserText) : null;
+    const rawBodyText = readingRef ? readingRef.body : cleanedUserText;
+    const strippedRule = stripLegacyPaperCitationRule(rawBodyText);
+    const text = strippedRule.text;
+    const baseInjection = extractBubbleInjection(rawUserText, sentPrompt);
+    const injection: BubbleInjection | null = strippedRule.citationRule
+      ? baseInjection
+        ? {
+            ...baseInjection,
+            text: `${baseInjection.text}\n${strippedRule.citationRule}`,
+            charCount: baseInjection.charCount + strippedRule.citationRule.length + 1,
+            tags: baseInjection.tags.includes(L('阅读引用规范', 'Reading Citation Rules'))
+              ? baseInjection.tags
+              : [...baseInjection.tags, L('阅读引用规范', 'Reading Citation Rules')]
+          }
+        : {
+            kind: 'prefix',
+            text: strippedRule.citationRule,
+            tags: [L('阅读引用规范', 'Reading Citation Rules')],
+            charCount: strippedRule.citationRule.length
+          }
+      : baseInjection;
     // 「发送中」是气泡左侧的绝对定位圆环，对齐最后一行文字：不占位，确认后消失也不会让气泡跳动。
     // 用 bottom 而不是 translate 定位，避免和 animate-spin 的 transform 冲突。
     // 时间放在气泡下方独立行：桌面端绝对定位、悬停整条消息出现，不挤正文也不触发跳动；
@@ -1004,7 +1040,94 @@ export const TimelineItem = memo(function TimelineItem({
     return <div className="ui-user-send-time-row group/msg ui-timeline-item relative my-6 flex flex-col items-end">
       <div className={`relative min-w-0 ui-user-bubble max-w-[80%] rounded-[18px] bg-[rgb(var(--bubble))] px-4 py-2.5 text-[15px] leading-[1.7] text-zinc-900 ${interrupting ? 'ring-1 ring-orange-200/90' : ''}`}>
         {injection && <BubbleInjectionBlock injection={injection}/>}
-        <MarkdownContent sessionId={sessionId} highlightSlashCommands>{text}</MarkdownContent>
+        {pdfAttachments.length > 0 && (
+          <div className={`flex flex-wrap gap-2 ${text.trim() ? 'mb-2' : ''}`}>
+            {pdfAttachments.map(pdf => {
+              const card = (
+                <>
+                  <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-red-200/80 bg-red-50 text-red-600">
+                    <BookOpen size={14}/>
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className={`block truncate font-medium text-zinc-800 ${paperReadingAllowed ? 'group-hover/pdf:text-blue-700' : ''}`}>{pdf.label}</span>
+                    <span className={`block text-[10.5px] text-zinc-400 ${paperReadingAllowed ? 'group-hover/pdf:text-blue-600' : ''}`}>
+                      {paperReadingAllowed
+                        ? L('点击在副屏阅读模式中打开', 'Click to open in Reading Mode')
+                        : L('分享链接不支持打开 PDF', 'Share links cannot open PDFs')}
+                    </span>
+                  </span>
+                </>
+              );
+              return paperReadingAllowed ? (
+                <button
+                  key={pdf.path}
+                  type="button"
+                  data-testid="user-pdf-attachment"
+                  onClick={() => useDockStore.getState().openPaperReader({
+                    sessionId: sessionId!,
+                    filePath: pdf.path,
+                    title: /^\d{10,}-[a-f0-9]{8,}\.pdf$/i.test(pdf.label) ? undefined : pdf.label.replace(/\.pdf$/i, '')
+                  })}
+                  className="group/pdf inline-flex max-w-full items-center gap-2 rounded-xl border border-zinc-200/90 bg-white/90 px-3 py-2 text-left text-[12.5px] shadow-sm transition-all hover:border-blue-300 hover:bg-blue-50/70"
+                >
+                  {card}
+                </button>
+              ) : (
+                <div
+                  key={pdf.path}
+                  data-testid="user-pdf-attachment-disabled"
+                  className="inline-flex max-w-full items-center gap-2 rounded-xl border border-zinc-200/90 bg-white/90 px-3 py-2 text-left text-[12.5px] shadow-sm opacity-80"
+                >
+                  {card}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {readingRef && (
+          <div className={text.trim() ? 'mb-2' : ''}>
+            {paperReadingAllowed ? (
+              <button
+                type="button"
+                data-testid="user-paper-reading-link"
+                onClick={() => useDockStore.getState().openPaperReader({
+                  sessionId: sessionId!,
+                  paperId: readingRef.paperId,
+                  filePath: readingRef.paperId ? undefined : readingRef.legacyPath,
+                  title: readingRef.title,
+                  page: readingRef.page,
+                  anchorText: readingRef.anchorText
+                })}
+                className="group/pr inline-flex max-w-full items-center gap-1.5 text-left text-[13px] font-medium text-blue-600 hover:text-blue-700"
+              >
+                <BookOpen size={13} className="shrink-0" />
+                <span className="truncate underline decoration-blue-400/70 underline-offset-4 group-hover/pr:decoration-blue-600">
+                  {readingRef.title}
+                </span>
+                {readingRef.page !== undefined && (
+                  <span className="shrink-0 rounded bg-blue-50 px-1.5 py-0.5 text-[11px] font-normal tabular-nums text-blue-600">
+                    {L(`第 ${readingRef.page} 页`, `p.${readingRef.page}`)}
+                  </span>
+                )}
+              </button>
+            ) : (
+              <div
+                data-testid="user-paper-reading-link-disabled"
+                className="inline-flex max-w-full items-center gap-1.5 text-left text-[13px] font-medium text-zinc-500"
+                title={L('分享链接不支持打开 PDF', 'Share links cannot open PDFs')}
+              >
+                <BookOpen size={13} className="shrink-0" />
+                <span className="truncate">{readingRef.title}</span>
+                {readingRef.page !== undefined && (
+                  <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] font-normal tabular-nums text-zinc-500">
+                    {L(`第 ${readingRef.page} 页`, `p.${readingRef.page}`)}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        {text.trim() && <MarkdownContent sessionId={sessionId} highlightSlashCommands>{text}</MarkdownContent>}
         {event.data.optimistic && <Spinner size={14} label={interrupting ? L("正在打断并发送", "Interrupting & Sending") : L("发送中", "Sending")} className={`absolute bottom-4 right-full mr-2 ${interrupting ? 'text-orange-700' : 'text-zinc-400'}`}/>}
       </div>
       <div className="ui-user-send-time-slot mt-1 flex max-w-[80%] items-center justify-end gap-2">
@@ -1018,6 +1141,12 @@ export const TimelineItem = memo(function TimelineItem({
   // tasks 刷新的空档也可能让它短暂搬回去再搬出来；否则这些早就返回过的内容会从 0 重新打一遍。
   const settled = replay || !streaming;
   const rawAssistantText = event.data.text ?? '';
+  const fallbackPaperRef = (!turnPaperIdProp && !turnPaperPathProp && !turnPaperTitleProp)
+    ? extractTurnPaperRef(sentPrompt)
+    : undefined;
+  const turnPaperId = turnPaperIdProp ?? fallbackPaperRef?.paperId;
+  const turnPaperTitle = turnPaperTitleProp ?? fallbackPaperRef?.paperTitle;
+  const turnPaperPath = turnPaperPathProp ?? fallbackPaperRef?.paperPath;
   const effectiveEnabledIds = resolveEffectivePluginIds(enabledOutputPluginIds, askUserQuestionXmlEnabled);
   const enableRichBlocks = effectiveEnabledIds.has(BUILTIN_RICH_BLOCKS_PLUGIN_ID);
   if (effectiveEnabledIds.size > 0 && (final || streaming)) {
@@ -1026,7 +1155,7 @@ export const TimelineItem = memo(function TimelineItem({
       const plugin = outputPluginRegistry.get(split.pluginId);
       if (plugin) {
         return <>
-          {split.proseText && <AssistantMarkdown text={split.proseText} active={false} replay={settled} final={final} animateEnter={replay} assistantLabel={assistantLabel} sessionId={sessionId} enableRichBlocks={enableRichBlocks}/>}
+          {split.proseText && <AssistantMarkdown text={split.proseText} active={false} replay={settled} final={final} animateEnter={replay} assistantLabel={assistantLabel} sessionId={sessionId} paperId={turnPaperId} paperTitle={turnPaperTitle} paperPath={turnPaperPath} enableRichBlocks={enableRichBlocks}/>}
           {defaultWebOutputPluginRendererRegistry.renderStreamingPlaceholder(plugin, split.partialTitle)}
         </>;
       }
@@ -1052,7 +1181,7 @@ export const TimelineItem = memo(function TimelineItem({
               }
             : undefined;
         return <>
-          {split.proseText && <AssistantMarkdown text={split.proseText} active={false} replay={settled} final={final} animateEnter={replay} assistantLabel={assistantLabel} sessionId={sessionId} enableRichBlocks={enableRichBlocks}/>}
+          {split.proseText && <AssistantMarkdown text={split.proseText} active={false} replay={settled} final={final} animateEnter={replay} assistantLabel={assistantLabel} sessionId={sessionId} paperId={turnPaperId} paperTitle={turnPaperTitle} paperPath={turnPaperPath} enableRichBlocks={enableRichBlocks}/>}
           {streaming && !final
             ? defaultWebOutputPluginRendererRegistry.renderStreamingPlaceholder(plugin, plugin.getTitle?.(split.spec))
             : defaultWebOutputPluginRendererRegistry.renderCard({
@@ -1072,11 +1201,14 @@ export const TimelineItem = memo(function TimelineItem({
   // 轮次结束时搬出来的 final 行，内容刚才已经在执行面板里显示过：不重播入场动画，否则回答会先消失再淡入。
   // 首屏历史（replay）照常和其它行一起淡入。
   const assistant = final
-    ? <AssistantMarkdown text={rawAssistantText} active={streaming} replay={settled} final animateEnter={replay} assistantLabel={assistantLabel} sessionId={sessionId} enableRichBlocks={enableRichBlocks}/>
-    : <AssistantMarkdown text={rawAssistantText} active={streaming} replay={settled} assistantLabel={assistantLabel} sessionId={sessionId} enableRichBlocks={enableRichBlocks}/>;
+    ? <AssistantMarkdown text={rawAssistantText} active={streaming} replay={settled} final animateEnter={replay} assistantLabel={assistantLabel} sessionId={sessionId} paperId={turnPaperId} paperTitle={turnPaperTitle} paperPath={turnPaperPath} enableRichBlocks={enableRichBlocks}/>
+    : <AssistantMarkdown text={rawAssistantText} active={streaming} replay={settled} assistantLabel={assistantLabel} sessionId={sessionId} paperId={turnPaperId} paperTitle={turnPaperTitle} paperPath={turnPaperPath} enableRichBlocks={enableRichBlocks}/>;
   return assistant;
 }, (prev, next) => prev.final === next.final && prev.streaming === next.streaming && prev.assistantLabel === next.assistantLabel && prev.sessionId === next.sessionId
   && prev.sentPrompt === next.sentPrompt
+  && prev.turnPaperId === next.turnPaperId
+  && prev.turnPaperTitle === next.turnPaperTitle
+  && prev.turnPaperPath === next.turnPaperPath
   && prev.recoveryRecord === next.recoveryRecord
   && prev.askUserQuestionXmlEnabled === next.askUserQuestionXmlEnabled
   && prev.outputPluginRegistry === next.outputPluginRegistry

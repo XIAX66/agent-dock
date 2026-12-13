@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   ArrowLeft,
   ArrowUp,
+  BookOpen,
   ChevronRight,
   Code2,
   Download,
@@ -36,6 +37,8 @@ import {
 } from './file-preview-link';
 import { MarkdownContent } from './MarkdownContent';
 import { useResolvedTheme } from './theme';
+import { useDockStore } from './store';
+import { usePaperReadingAllowed } from './paper-reading/paper-access';
 import { useBi } from './i18n';
 
 const ImageLightbox = lazy(() => import('./ImageLightbox'));
@@ -179,6 +182,7 @@ export function FileExplorerPanel({
   onClose?: () => void;
 }) {
   const L = useBi();
+  const paperReadingAllowed = usePaperReadingAllowed();
   const previewPath = initialPath ? filePreviewPath(initialPath, cwd) : undefined;
   const workspacePath = initialPath ? workspacePreviewPath(initialPath, cwd) : undefined;
   const [path, setPath] = useState(workspacePath ? splitPath(workspacePath).slice(0, -1).join('/') : '');
@@ -343,8 +347,23 @@ export function FileExplorerPanel({
         </div>
       )}
 
-      {/* 右侧操作：Markdown/SVG 渲染与源码切换、下载、刷新 */}
+      {/* 右侧操作：PDF 伴读入口、Markdown/SVG 渲染与源码切换、下载、刷新 */}
       <div className="ml-auto flex shrink-0 items-center gap-1">
+        {selectedIsPdf && selected && !disabledReason && paperReadingAllowed && (
+          <button
+            type="button"
+            data-testid="files-open-paper-reader"
+            onClick={() => useDockStore.getState().openPaperReader({
+              sessionId,
+              filePath: selected,
+              title: selectedName?.replace(/\.pdf$/i, '')
+            })}
+            className="inline-flex h-7 items-center gap-1 rounded-md bg-blue-600 px-2 text-[11.5px] font-medium text-white transition-colors hover:bg-blue-700"
+          >
+            <BookOpen size={12} />
+            <span>{L("阅读模式", "Reading Mode")}</span>
+          </button>
+        )}
         {canToggleMode && (
           <div className="flex rounded-md border border-zinc-200 bg-zinc-50 p-0.5" role="group" aria-label={L("视图模式", "View mode")}>
             <button

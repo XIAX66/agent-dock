@@ -47,6 +47,7 @@
     "drizzle-orm": "0.45.4",
     "fastify": "5.12.8",
     "node-pty": "1.2.0-beta.15",
+    "pdf-lib": "^1.17.1",
     "pino": "10.4.0",
     "protobufjs": "8.8.1",
     "safe-regex2": "5.1.2",

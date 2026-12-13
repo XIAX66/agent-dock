@@ -1,4 +1,22 @@
 import type {
+  PaperAnnotation,
+  PaperAnnotationColor,
+  PaperAnnotationKind,
+  PaperCandidateItem,
+  PaperDocumentRecord,
+  PaperNormalizedRect
+} from './paper-reading/paper-utils';
+
+export type {
+  PaperAnnotation,
+  PaperAnnotationColor,
+  PaperAnnotationKind,
+  PaperCandidateItem,
+  PaperDocumentRecord,
+  PaperNormalizedRect
+};
+
+import type {
   AskUserQuestionAnswerItem,
   AskUserQuestionAnswerPayload,
   AskUserQuestionConfig,
@@ -1509,7 +1527,17 @@ export const api = {
     json<LarkRegexPreviewResponse>('/api/lark/regex-triggers/preview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), ...(options?.signal ? { signal: options.signal } : {}) }),
   backfillLarkRegexTrigger: (body: { ruleId?: string; ruleName?: string; botId: string; chatId: string; chatName?: string; pattern: string; flags?: string; replyMode: LarkRegexReplyMode; promptTemplate?: string; ignoreBotMessages?: boolean; ignoredSenderIds?: string[]; force?: boolean; messages: Array<{ messageId: string; text: string; senderId?: string; senderName?: string; senderType?: string; threadId?: string; rootId?: string; parentId?: string; msgType?: string; createTime?: string; createdAt?: string }> }) =>
     json<LarkRegexBackfillResponse>('/api/lark/regex-triggers/backfill', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
-  systemCapabilities: () => json<{ platform: string; directoryPicker: boolean; filePicker: boolean; workingDirectory: string; homeDirectory: string }>('/api/system/capabilities'),
+  systemCapabilities: () => json<{
+    platform: string;
+    directoryPicker: boolean;
+    filePicker: boolean;
+    workingDirectory: string;
+    homeDirectory: string;
+    /** master：控制台；session：会话分享链接。缺省按 master 处理。 */
+    accessKind?: 'master' | 'session';
+    /** 分享访客为 false：不能打开阅读模式。 */
+    paperReading?: boolean;
+  }>('/api/system/capabilities'),
   skills: (cwd?: string) => json<SkillReference[]>(`/api/system/skills${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`),
   selectDirectory: () => json<{ path: string }>('/api/system/select-directory', { method: 'POST', timeoutMs: LONG_API_TIMEOUT_MS }),
   selectFile: () => json<{ path: string }>('/api/system/select-file', { method: 'POST', timeoutMs: LONG_API_TIMEOUT_MS }),
@@ -1652,5 +1680,108 @@ export const api = {
       autoInstallReason?: string;
     }>('/api/execution-engines/herder/install/status', undefined, true),
   sendHerderKeys: (sessionId: string, keys: string[]) =>
-    json<{ ok: true; keys: string[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/herder/keys`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ keys }) })
+    json<{ ok: true; keys: string[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/herder/keys`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ keys }) }),
+
+  // ---- 论文伴读（PDF 文献库 + Zotero 风格持久化标注） ----
+  papers: (sessionId: string) =>
+    json<{ items: PaperCandidateItem[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/papers`, undefined, true),
+  paperOpen: (sessionId: string, body: { path?: string; paperId?: string; title?: string }) =>
+    json<{ paper: PaperDocumentRecord; fileUrl: string }>(`/api/sessions/${encodeURIComponent(sessionId)}/papers/open`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    }),
+  paperGet: (sessionId: string, paperId: string) =>
+    json<{ paper: PaperDocumentRecord; fileUrl: string }>(`/api/sessions/${encodeURIComponent(sessionId)}/papers/${encodeURIComponent(paperId)}`, undefined, true),
+  paperUpdateState: (sessionId: string, paperId: string, body: { lastPage?: number; zoom?: number; darkMode?: boolean; pageCount?: number; title?: string }) =>
+    json<{ paper: PaperDocumentRecord }>(`/api/sessions/${encodeURIComponent(sessionId)}/papers/${encodeURIComponent(paperId)}/state`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    }),
+  paperCreateAnnotation: (sessionId: string, paperId: string, body: {
+    kind?: PaperAnnotationKind;
+    color?: PaperAnnotationColor;
+    page: number;
+    quote?: string;
+    comment?: string;
+    tags?: string[];
+    rects?: PaperNormalizedRect[];
+    textOffset?: { start: number; end: number };
+  }) =>
+    json<{ annotation: PaperAnnotation; paper: PaperDocumentRecord }>(`/api/sessions/${encodeURIComponent(sessionId)}/papers/${encodeURIComponent(paperId)}/annotations`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    }),
+  paperUpdateAnnotation: (sessionId: string, paperId: string, annotationId: string, body: {
+    kind?: PaperAnnotationKind;
+    color?: PaperAnnotationColor;
+    comment?: string;
+    tags?: string[];
+    rects?: PaperNormalizedRect[];
+  }) =>
+    json<{ annotation: PaperAnnotation; paper: PaperDocumentRecord }>(`/api/sessions/${encodeURIComponent(sessionId)}/papers/${encodeURIComponent(paperId)}/annotations/${encodeURIComponent(annotationId)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    }),
+  paperDeleteAnnotation: (sessionId: string, paperId: string, annotationId: string) =>
+    json<{ deleted: boolean; paper: PaperDocumentRecord }>(`/api/sessions/${encodeURIComponent(sessionId)}/papers/${encodeURIComponent(paperId)}/annotations/${encodeURIComponent(annotationId)}`, {
+      method: 'DELETE'
+    }),
+  paperExportPdfUrl: (sessionId: string, paperId: string) =>
+    `/api/sessions/${encodeURIComponent(sessionId)}/papers/${encodeURIComponent(paperId)}/export-pdf`,
+  paperPruneCache: (sessionId: string) =>
+    json<{
+      removedCount: number;
+      freedBytes: number;
+      skippedCount: number;
+      remainingBytes: number;
+      maxBytes: number;
+    }>(`/api/sessions/${encodeURIComponent(sessionId)}/papers/cache/prune`, {
+      method: 'POST'
+    }),
+  paperTranslateStream: (
+    sessionId: string,
+    body: { text: string; title?: string; page?: number },
+    handlers: {
+      onDelta: (text: string) => void;
+      onDone: (result: { text: string; model?: string }) => void;
+      onFailed: (error: { code: string; message: string }) => void;
+    }
+  ): (() => void) => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/papers/translate/stream`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: controller.signal
+        });
+        if (!response.ok || !response.body) {
+          const data = await response.json().catch(() => ({}));
+          handlers.onFailed({
+            code: data.error?.code ?? 'TRANSLATE_FAILED',
+            message: data.error?.message ?? response.statusText
+          });
+          return;
+        }
+        await readEventStream(response.body, (event, data) => {
+          if (event === 'delta') handlers.onDelta(String((data as { text?: string })?.text ?? ''));
+          else if (event === 'done') handlers.onDone(data as { text: string; model?: string });
+          else if (event === 'failed') handlers.onFailed(data as { code: string; message: string });
+        });
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          handlers.onFailed({
+            code: 'TRANSLATE_FAILED',
+            message: error instanceof Error ? error.message : String(error)
+          });
+        }
+      }
+    })();
+    return () => controller.abort();
+  }
 };

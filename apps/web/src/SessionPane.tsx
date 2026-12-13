@@ -28,6 +28,7 @@ import { AiTextAssistControl, useAiFlash } from './AiTextAssist';
 import { awaitsFirstOutput, bindOptimisticTask, buildTimeline, buildTimelineSections, EMOJI_TRIGGER_ORIGIN, groupTimelineSections, hasLatestTurnOutput, isStreamingSection, isTurnOngoing, optimisticRowKeys, startsImmediately, timelineRowKey, turnTimeBadge, waitingQueuedTasks, type OptimisticMessage } from './timeline';
 import { buildOptimisticInteractionPreview, collectPluginInteractions, type OptimisticPluginInteraction, type PersistedPluginInteraction } from './queued-task-display';
 import { ActivityPanel, SystemPromptBubble, TimelineItem } from './TimelineItems';
+import { extractTurnPaperRef } from './paper-reading/paper-utils';
 import { shouldRenderRecoveryCard, TaskRecoveryConfirmCard } from './TaskRecoveryTimeline';
 import { TimelineTurn } from './SendTimeHint';
 import { Composer, type ComposerOutputPluginItem } from './Composer';
@@ -59,7 +60,8 @@ import { larkSessionAppLink } from './lark-session-link';
 import { fetchTaskSnapshot, mergeTaskSnapshots, upsertTask } from './task-snapshots';
 import { sessionLabel, workspaceLabel } from './session-groups';
 import { useDismissOnOutsidePointer } from './useDismissOnOutsidePointer';
-import { useDockStore, type PaneKind } from './store';
+import { useDockStore, type PaneKind, type PaperQuotePayload } from './store';
+import { buildPaperActionPrompt } from './paper-reading/paper-utils';
 import { createOptimisticMessageId } from './optimistic-message-id';
 import { createClientMessageId } from './client-message-id';
 import { mergePendingOptimisticMessages, shouldHoldTasksForEvents, shouldShowTimelineSkeleton, timelineTasksForRender } from './new-session-handoff';
@@ -267,8 +269,8 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   const qc = useQueryClient();
   const { setSession, closeTab } = useDockStore();
   const secondary = pane === 'secondary';
-  const [prompt, setPrompt] = useState(() => loadSessionDraft(getBrowserDraftStorage(), session.id)); const [composerReferences, setComposerReferences] = useState<ComposerReference[]>([]); const [quotedText, setQuotedText] = useState<string>(); const [sendMode, setSendMode] = useState<SendMode>('queue');
-  useEffect(() => { setQuotedText(undefined); }, [session.id]);
+  const [prompt, setPrompt] = useState(() => loadSessionDraft(getBrowserDraftStorage(), session.id)); const [composerReferences, setComposerReferences] = useState<ComposerReference[]>([]); const [quotedText, setQuotedText] = useState<string>(); const [paperQuote, setPaperQuote] = useState<PaperQuotePayload>(); const [sendMode, setSendMode] = useState<SendMode>('queue');
+  useEffect(() => { setQuotedText(undefined); setPaperQuote(undefined); }, [session.id]);
   const [optimisticMessages, setOptimisticMessages] = useState<OptimisticMessage[]>(() => [
     ...(useDockStore.getState().pendingSessionMessages[session.id] ?? [])
   ]);
@@ -312,6 +314,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   // 便签上的「问问它」：把便签带进主会话输入框，接着聚焦。
   const mainDraft = useCompanionStore(store => (isMain && !secondary ? store.mainDraft : undefined));
   const injectedDraft = useDockStore(store => store.sessionDrafts[session.id]);
+  const paperDispatch = useDockStore(store => (!secondary ? store.paperDispatches[session.id] : undefined));
   useEffect(() => {
     if (!mainDraft) return;
     setPrompt(current => current.trim() ? `${current.trimEnd()}\n\n${mainDraft.text}` : mainDraft.text);
@@ -1387,7 +1390,22 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     }
     // 唯一来源是点击/回车那一刻编辑器的文档快照，而不是可能还停在上一拍的 prompt。
     const quote = quotedText;
-    const message = buildPrompt(submittedValue, composerReferences, advertisedCommands.map(command => command.name), quote);
+    const activePaperQuote = paperQuote;
+    let message: string;
+    if (activePaperQuote) {
+      const userQuestion = submittedValue.trim();
+      const paperPrompt = buildPaperActionPrompt({
+        action: userQuestion ? 'ask' : 'explain',
+        title: activePaperQuote.title,
+        paperId: activePaperQuote.paperId,
+        page: activePaperQuote.page,
+        quote: activePaperQuote.quote,
+        ...(userQuestion ? { customQuestion: userQuestion } : {})
+      });
+      message = buildPrompt(paperPrompt, composerReferences, advertisedCommands.map(command => command.name), quote);
+    } else {
+      message = buildPrompt(submittedValue, composerReferences, advertisedCommands.map(command => command.name), quote);
+    }
     if (!message) return;
     const mode = busyStates.has(session.state) ? sendMode : 'queue';
     // 落点在提交时就定：马上执行的进时间线并回到底部；要排队的只进「等待发送」面板，时间线不动。
@@ -1398,10 +1416,44 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     // 随后迟到的 onChange 还会把已发送文本写回输入框和草稿。
     composerTextarea.current?.setValue('');
     setPrompt('');
+    if (activePaperQuote) setPaperQuote(undefined);
     sendInFlight.current = true;
     // 每次提交一个 id；同一次提交被浏览器重放时请求体不变，服务端据此去重。
     send.mutate({ message, mode, placement, draft: submittedValue, references: composerReferences, quote, optimisticId: createOptimisticMessageId(), clientMessageId: createClientMessageId() });
   };
+
+  // 阅读模式快捷交互：Ask 把选中段落挂到输入框引用条并聚焦；AI 总结等走 prompt 派发。
+  useEffect(() => {
+    if (!paperDispatch) return;
+    useDockStore.getState().clearPaperDispatch(session.id);
+    if (paperDispatch.paperQuote) {
+      setQuotedText(undefined);
+      setPaperQuote(paperDispatch.paperQuote);
+      requestAnimationFrame(() => composerTextarea.current?.focus());
+      return;
+    }
+    const dispatchedPrompt = paperDispatch.prompt;
+    if (!dispatchedPrompt) return;
+    if (paperDispatch.autoSend && modelReadiness.kind !== 'blocked' && !send.isPending && !sendInFlight.current) {
+      const mode = busyStates.has(session.state) ? sendMode : 'queue';
+      const placement = startsImmediately(session.state, mode, tasks.data) ? 'timeline' : 'queue';
+      if (placement === 'timeline') timelineScroll.scrollToBottom();
+      sendInFlight.current = true;
+      send.mutate({
+        message: dispatchedPrompt,
+        mode,
+        placement,
+        draft: dispatchedPrompt,
+        references: [],
+        quote: undefined,
+        optimisticId: createOptimisticMessageId(),
+        clientMessageId: createClientMessageId()
+      });
+      return;
+    }
+    setPrompt(current => current.trim() ? `${current.trimEnd()}\n\n${dispatchedPrompt}` : dispatchedPrompt);
+    requestAnimationFrame(() => composerTextarea.current?.focus());
+  }, [modelReadiness.kind, paperDispatch, send, sendMode, session.id, session.state, tasks.data, timelineScroll]);
   // 飞书来源会话：sourceId 里带 chatId，可以生成 applink 直接跳回该群/私聊。
   // 话题会话没有官方 thread 级直达链接，退化为「进群」，用 exact 标记给个提示。
   const larkLink = session.source === 'lark' ? larkSessionAppLink(session.sourceId) : undefined;
@@ -1972,11 +2024,21 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
             {timelineTurns.map(turn => {
               const time = turnTimeBadge(turn);
               const turnTaskIds = new Set<string>();
+              let turnUserText: string | undefined;
+              let turnFirstTaskId: string | undefined;
               for (const section of turn.sections) {
-                if (section.kind === 'event' && typeof section.event.data?.taskId === 'string') {
-                  turnTaskIds.add(section.event.data.taskId);
+                if (section.kind === 'event') {
+                  if (typeof section.event.data?.taskId === 'string') {
+                    turnTaskIds.add(section.event.data.taskId);
+                    if (!turnFirstTaskId) turnFirstTaskId = section.event.data.taskId;
+                  }
+                  if (section.event.type === 'text' && section.event.data?.role === 'user' && typeof section.event.data.text === 'string' && !turnUserText) {
+                    turnUserText = section.event.data.text;
+                  }
                 }
               }
+              const turnSentPrompt = turnFirstTaskId ? sentPromptByTaskId.get(turnFirstTaskId) : undefined;
+              const turnPaperRef = extractTurnPaperRef(turnUserText) ?? extractTurnPaperRef(turnSentPrompt);
               const turnRecoveries = visibleRecoveryCards.filter(rec => turnTaskIds.has(rec.interruptedTaskId));
               for (const rec of turnRecoveries) matchedRecoveryIds.add(rec.id);
 
@@ -2109,6 +2171,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                           <TimelineItem
                             event={section.event}
                             sentPrompt={taskId ? sentPromptByTaskId.get(taskId) : undefined}
+                            turnPaperId={turnPaperRef?.paperId}
+                            turnPaperTitle={turnPaperRef?.paperTitle}
+                            turnPaperPath={turnPaperRef?.paperPath}
                             recoveryRecord={taskId ? recoveryByRecoveryTaskId.get(taskId) : undefined}
                             final={section.final}
                             streaming={isStreamingSection(section, sessionBusy, section === timelineSections.at(-1))}
@@ -2274,7 +2339,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               </button>
             </div>
             : <div className="border-t border-zinc-200 bg-white/75 px-4 py-3 text-center text-xs text-zinc-500">{L("该会话已归档，仅支持查看。", "This session is archived and read-only.")}</div>
-        : <Composer sessionId={session.id} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} quotedText={quotedText} onClearQuote={() => setQuotedText(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={session.model ?? models.data?.defaultModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
+        : <Composer sessionId={session.id} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} quotedText={quotedText} onClearQuote={() => setQuotedText(undefined)} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={session.model ?? models.data?.defaultModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
         </div>
       </div>
     </section>

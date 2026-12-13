@@ -1,4 +1,6 @@
-import { lazy, memo, Suspense, useCallback, useMemo, useState, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
+import { usePaperReadingAllowed } from './paper-reading/paper-access';
 import { useThrottle, useTimeout } from 'ahooks';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -8,7 +10,10 @@ import { rehypeTextUnits } from './rehype-text-units';
 import { Check, Copy, FileText, ImageOff } from 'lucide-react';
 import { Highlight, Prism, themes } from 'prism-react-renderer';
 import { formatLineRange, isImageFilePath, localFileLink, parseFileLink } from './file-preview-link';
+import { isMissingPaperPlaceholder, isPdfFilePath, paperTitleContainedIn, paperTitleExactMatch, pickByPaperTitle, type PaperCandidateItem } from './paper-reading/paper-utils';
+import './paper-reading/paper-citation.css';
 import { useDockStore } from './store';
+import { HoverTooltip } from './HoverTooltip';
 import { useResolvedTheme } from './theme';
 import { useBi } from './i18n';
 import {
@@ -157,6 +162,71 @@ function remarkLeadingSlashCommand() {
   };
 }
 
+const pageCitationPattern = /(?:(《([^《》\n]{1,120})》\s*(?:的\s*)?))?(?:第\s*(\d{1,5})\s*页|\b(?:Page|P\.)\s*(\d{1,5})\b)(?:\s*(?:「([^「」\n]{2,360})」|“([^“”\n]{2,360})”|"([^"\n]{2,360})"))?/gi;
+
+/**
+ * 轻量 remark 插件：把正文里的「第 N 页」「第 N 页「短语」」「《文档》第 N 页「短语」」「Page N」「P.N」引文转为可点击锚点，
+ * 仅在会话打开了阅读模式标签（或本轮绑定了论文）时渲染成可跳转徽章，普通编码会话退回纯文本无任何视觉打扰。
+ */
+function remarkPaperPageCitations() {
+  return (tree: any) => {
+    const skipTypes = new Set(['code', 'inlineCode', 'link', 'linkReference', 'definition', 'html']);
+    let citationCounter = 0;
+    const seenCitationKey = new Map<string, number>();
+    const visit = (node: any) => {
+      if (!node || !Array.isArray(node.children) || skipTypes.has(node.type)) return;
+      const nextChildren: any[] = [];
+      let changed = false;
+      for (const child of node.children) {
+        if (child?.type === 'text' && typeof child.value === 'string' && /(?:第\s*\d+\s*页|\b(?:Page|P\.)\s*\d+\b)/i.test(child.value)) {
+          const text: string = child.value;
+          pageCitationPattern.lastIndex = 0;
+          let lastIndex = 0;
+          let matchedAny = false;
+          for (const match of text.matchAll(pageCitationPattern)) {
+            const start = match.index ?? 0;
+            const raw = match[0];
+            const prefixTitleRaw = match[1] ?? '';
+            const citedTitle = match[2]?.trim();
+            const pageNum = Number(match[3] ?? match[4]);
+            const anchor = (match[5] ?? match[6] ?? match[7])?.trim();
+            if (!Number.isFinite(pageNum) || pageNum < 1) continue;
+            matchedAny = true;
+            const beforeText = text.slice(lastIndex, start) + prefixTitleRaw;
+            if (beforeText) nextChildren.push({ type: 'text', value: beforeText });
+            const key = `${citedTitle ?? ''}|${pageNum}|${anchor ?? ''}`;
+            let idx = seenCitationKey.get(key);
+            if (!idx) {
+              idx = ++citationCounter;
+              seenCitationKey.set(key, idx);
+            }
+            const fallbackText = raw.slice(prefixTitleRaw.length);
+            const params = new URLSearchParams();
+            params.set('idx', String(idx));
+            if (anchor) params.set('q', anchor);
+            if (citedTitle) params.set('paper', citedTitle);
+            nextChildren.push({
+              type: 'link',
+              url: `#paper-page-${pageNum}?${params.toString()}`,
+              children: [{ type: 'text', value: fallbackText }]
+            });
+            lastIndex = start + raw.length;
+          }
+          if (matchedAny) {
+            changed = true;
+            if (lastIndex < text.length) nextChildren.push({ type: 'text', value: text.slice(lastIndex) });
+            continue;
+          }
+        }
+        visit(child);
+        nextChildren.push(child);
+      }
+      if (changed) node.children = nextChildren;
+    };
+    visit(tree);
+  };
+}
+
 // 顺序关键：remarkCallouts 与 remarkSafeMath 必须在 remarkBreaks 之前运行，确保多行 Callout 首行与 $$ 块公式完整解析。
 const baseRemarkPlugins = [
   remarkGfm,
@@ -165,6 +235,7 @@ const baseRemarkPlugins = [
   remarkBreaks,
   remarkInlineRichSyntax,
   remarkFileAutolink,
+  remarkPaperPageCitations,
   remarkRichBlockMetadata
 ];
 const userCommandRemarkPlugins = [
@@ -401,6 +472,9 @@ function extractRawCodeLanguage(className?: string): string {
 export const MarkdownContent = memo(function MarkdownContent({
   children,
   sessionId,
+  paperId,
+  paperTitle,
+  paperPath,
   throttleMs,
   animateUnits = false,
   isStreaming = false,
@@ -412,6 +486,12 @@ export const MarkdownContent = memo(function MarkdownContent({
 }: {
   children: string;
   sessionId: string | undefined;
+  /** 本条回复关联的论文 paperId（多篇论文并排阅读时用于精准跳回对应论文标签）。 */
+  paperId?: string;
+  /** 本条回复关联的论文标题（原文件丢失时用于清晰提示）。 */
+  paperTitle?: string;
+  /** 本条回复关联的论文路径（聊天直接上传 PDF 时用于精准命中对应阅读标签）。 */
+  paperPath?: string;
   throttleMs?: number;
   /** 流式输出时给文字挂词级模糊入场；历史消息保持 false。 */
   animateUnits?: boolean;
@@ -447,18 +527,129 @@ export const MarkdownContent = memo(function MarkdownContent({
     setDiagramLightbox(req);
   }, []);
 
+  const L = useBi();
+  const qc = useContext(QueryClientContext);
+  const paperReadingAllowed = usePaperReadingAllowed();
+  const hasPaperTab = useDockStore(state =>
+    Boolean(sessionId && state.tabs.some(tab => tab.kind === 'paper' && (tab.ownerSessionId === sessionId || tab.anchorSessionId === sessionId)))
+  );
+
   const components = useMemo<Components>(() => ({
     // 跳链默认新开标签页：Agent 输出的链接若在同页打开会直接踢走当前会话时间线，很迷。
     a({ href, children: linkChildren }) {
       if (staticExport) {
         return <span className="font-medium text-link underline decoration-link/40 underline-offset-2">{linkChildren}</span>;
       }
+      const pageMatch = href ? /^#paper-page-(\d+)(?:\?(.+))?$/.exec(href) : null;
+      if (pageMatch) {
+        const pageNum = Number(pageMatch[1]);
+        let anchorText: string | undefined;
+        let citedTitle: string | undefined;
+        let citationIdx: string | undefined;
+        if (pageMatch[2]) {
+          const params = new URLSearchParams(pageMatch[2]);
+          anchorText = params.get('q')?.trim() || undefined;
+          citedTitle = params.get('paper')?.trim() || undefined;
+          citationIdx = params.get('idx')?.trim() || undefined;
+        }
+        if (paperReadingAllowed && sessionId && (hasPaperTab || paperId || paperPath) && Number.isFinite(pageNum) && pageNum >= 1) {
+          const handleJump = () => {
+            let targetPaperId = paperId;
+            let targetPaperTitle = paperTitle;
+            let targetPaperPath = paperPath;
+            if (citedTitle) {
+              // 引文显式指定了《文档标题》：精确命中本轮标题才复用本轮 paperId/path；
+              // 否则先查已打开标签的精确标题（文库可能尚未返回），再文库「精确/唯一包含」，
+              // 最后才允许短引文被本轮长标题包含的回退，避免《MapReduce》误落到 Revisited。
+              const matchesTurn = paperTitleExactMatch(citedTitle, paperTitle);
+              if (!matchesTurn) {
+                targetPaperId = undefined;
+                targetPaperPath = undefined;
+                targetPaperTitle = citedTitle;
+                const openExact = useDockStore.getState().tabs.find(tab =>
+                  tab.kind === 'paper'
+                  && (tab.ownerSessionId === sessionId || tab.anchorSessionId === sessionId)
+                  && !isMissingPaperPlaceholder(tab.paperId)
+                  && (
+                    paperTitleExactMatch(citedTitle, tab.paperTitle)
+                    || paperTitleExactMatch(citedTitle, tab.title)
+                  )
+                );
+                if (openExact) {
+                  targetPaperId = openExact.paperId;
+                  // 有 paperId 时不要带回可能过期的工作区路径；open 接口会优先走 path。
+                  targetPaperPath = openExact.paperId ? undefined : openExact.paperPath;
+                  targetPaperTitle = openExact.paperTitle || citedTitle;
+                } else {
+                  const cached = qc?.getQueryData<{ items?: PaperCandidateItem[] }>(['session-papers', sessionId]);
+                  const hit = pickByPaperTitle(
+                    citedTitle,
+                    cached?.items ?? [],
+                    item => [item.title, item.name],
+                    item => item.paperId
+                  );
+                  if (hit) {
+                    targetPaperId = hit.paperId;
+                    targetPaperPath = hit.paperId ? undefined : hit.path;
+                    targetPaperTitle = hit.title || citedTitle;
+                  } else if (paperTitleContainedIn(citedTitle, paperTitle)) {
+                    targetPaperId = paperId;
+                    targetPaperPath = paperId ? undefined : paperPath;
+                    targetPaperTitle = paperTitle;
+                  }
+                }
+              }
+            }
+            useDockStore.getState().jumpPaperPage(
+              sessionId,
+              pageNum,
+              anchorText,
+              targetPaperId,
+              targetPaperTitle,
+              targetPaperPath,
+              citedTitle
+            );
+          };
+          const displayTitle = citedTitle || paperTitle;
+          const badgeLabel = citationIdx || String(pageNum);
+          const btn = <button
+            type="button"
+            data-testid={`paper-citation-p${pageNum}`}
+            aria-label={L(`引用 [${badgeLabel}]：第 ${pageNum} 页`, `Citation [${badgeLabel}]: p.${pageNum}`)}
+            onClick={handleJump}
+            className="pr-page-citation"
+          ><FileText size={10.5} strokeWidth={2.2} aria-hidden="true" className="pr-page-citation-icon"/><span>{badgeLabel}</span></button>;
+          const tooltipContent = (
+            <div className="pr-citation-tip">
+              <div className="pr-citation-tip-meta">
+                {displayTitle ? <span className="pr-citation-tip-title">{displayTitle}</span> : null}
+                <span>{L(`第 ${pageNum} 页`, `p.${pageNum}`)}</span>
+              </div>
+              {anchorText ? <div className="pr-citation-tip-quote">“{anchorText}”</div> : null}
+              <div className="pr-citation-tip-hint">{L('点击跳转定位', 'Click to jump')}</div>
+            </div>
+          );
+          return <HoverTooltip content={tooltipContent} side="top" hoverOnly>{btn}</HoverTooltip>;
+        }
+        return <>{linkChildren}</>;
+      }
       const parsed = href ? parseFileLink(href) : undefined;
       if (parsed && sessionId) {
+        const isPdf = isPdfFilePath(parsed.path);
+        if (isPdf && !paperReadingAllowed) {
+          return <span title={L('分享链接不支持打开 PDF', 'Share links cannot open PDFs')} className="inline-flex max-w-full items-baseline gap-1 rounded px-1 py-0.5 text-left align-baseline font-medium text-zinc-500"><FileText size={12} className="relative top-[1px] shrink-0 opacity-70"/><span className="min-w-0 [overflow-wrap:anywhere]">{linkChildren}</span></span>;
+        }
         return <button
           type="button"
           title={parsed.path}
           onClick={() => {
+            if (isPdf) {
+              useDockStore.getState().openPaperReader({
+                sessionId,
+                filePath: parsed.path
+              });
+              return;
+            }
             useDockStore.getState().openFilePreview({
               sessionId,
               filePath: parsed.path,
@@ -569,7 +760,7 @@ export const MarkdownContent = memo(function MarkdownContent({
       }
       return <LightboxImage src={resolved} alt={alt ?? ''} />;
     }
-  }), [sessionId, openDiagramLightbox, isStreaming, enableRichBlocks, themeMode, staticExport]);
+  }), [L, qc, sessionId, paperId, paperTitle, paperPath, hasPaperTab, paperReadingAllowed, openDiagramLightbox, isStreaming, enableRichBlocks, themeMode, staticExport]);
 
   // remark-breaks：单个换行按用户输入保留（输入框已改成 Enter 换行）。否则多行提示词会被
   // CommonMark 折叠成一整段，长命令 / 路径全挤在一起，既难读也难看。
