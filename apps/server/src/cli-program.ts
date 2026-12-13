@@ -41,6 +41,7 @@ import type {
   ThemeApplyCliOptions, ThemeCommonCliOptions, ThemeCreateCliOptions, ThemeExportCliOptions, ThemeImportVsCodeCliOptions
 } from './themes/cli.js';
 import type { HerderInstallCliOptions, HerderStatusCliOptions } from './herder-cli.js';
+import type { ApiCliOptions } from './api-cli.js';
 
 export interface CliOptions {
   host?: string;
@@ -283,6 +284,7 @@ export interface CliHandlers {
   themeExport?(idOrName: string, options: ThemeExportCliOptions): void | Promise<void>;
   herderInstall?(options: HerderInstallCliOptions): void | Promise<void>;
   herderStatus?(options: HerderStatusCliOptions): void | Promise<void>;
+  api?(methodOrPath: string, path: string | undefined, options: ApiCliOptions): void | Promise<void>;
 }
 
 const collect = (value: string, previous: string[] = []) => [...previous, value];
@@ -1533,6 +1535,31 @@ Changes take effect immediately; no restart needed.`);
     .option('--json', '输出结构化 JSON')
     .action(options => handlers.herderStatus?.(options));
 
+  program.command('api')
+    .description('Call a local AgentDock daemon HTTP API using the active daemon login state')
+    .argument('<method-or-path>', 'API path (/api/...) or HTTP method (GET|POST|PUT|PATCH|DELETE)')
+    .argument('[path]', 'API path (/api/...) when the first argument is an HTTP method')
+    .option('-X, --method <method>', 'HTTP method: GET, POST, PUT, PATCH, or DELETE (defaults to GET, or POST when body is given)')
+    .option('-d, --data <json>', 'JSON request body string, @file path, or - for stdin')
+    .option('--data-file <file>', 'Read JSON request body from a file path, or - for stdin')
+    .option('--timeout-ms <ms>', 'Request timeout in milliseconds (default: 15000)')
+    .option('--compact', 'Output single-line compact JSON instead of pretty-printed JSON')
+    .option('--raw', 'Output raw response text without JSON re-formatting')
+    .action((methodOrPath, path, options) => handlers.api?.(methodOrPath, path, options))
+    .addHelpText('after', `
+Examples:
+  $ agent-dock api /api/assistant/routing-policy
+  $ agent-dock api GET /api/assistant/routing-policy --compact
+  $ agent-dock api PUT /api/assistant/routing-policy -d '{"enabled":true,"fallbackMode":"inherit_main","routes":[]}'
+  $ agent-dock api -X PUT /api/assistant/routing-policy --data-file ./policy.json
+  $ cat ./policy.json | agent-dock api PUT /api/assistant/routing-policy --data-file -
+  $ agent-dock api DELETE /api/assistant/routing-policy --raw
+  $ agent-dock api /api/sessions --timeout-ms 5000
+
+Security:
+  Only local relative paths starting with /api/ are allowed (full URLs, //, and .. traversal are rejected).
+  The active daemon login cookie is attached automatically and never printed to stdout or stderr.`);
+
   return program
     .addHelpText('after', `
 Examples:
@@ -1541,6 +1568,7 @@ Examples:
   $ agent-dock --cwd /path/to/project --port 4310
   $ agent-dock start --port 4310
   $ agent-dock status
+  $ agent-dock api /api/assistant/routing-policy
   $ agent-dock restart --port 4410
   $ agent-dock update --dist-tag fix
   $ agent-dock autostart enable

@@ -189,32 +189,82 @@ export class DaemonCallError extends Error {
   }
 }
 
-/** 用 daemon 状态里的本地地址与访问凭证调用 HTTP API，返回 JSON；非 2xx 时把服务端错误信息抛出来。 */
-export async function callDaemon<T = Record<string, unknown>>(
+export interface DaemonRawResponse {
+  statusCode: number;
+  contentType: string;
+  text: string;
+}
+
+/** 用 daemon 状态里的本地地址与访问凭证调用 HTTP API，返回原始响应体；非 2xx 时把服务端错误信息抛出来。 */
+export async function callDaemonRaw(
   state: { webConsoleUrl?: string; address?: string },
   path: string,
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
-  body?: object,
+  body?: unknown,
   options: { timeoutMs?: number } = {}
-): Promise<T> {
+): Promise<DaemonRawResponse> {
   const entry = state.webConsoleUrl ?? state.address;
   if (!entry) throw new Error('daemon 未提供本地 API 地址。请运行 agent-dock status 检查状态。');
   const base = new URL(entry);
   if (base.protocol !== 'http:' && base.protocol !== 'https:') throw new Error('daemon API 地址必须使用 HTTP 或 HTTPS。');
   const token = base.searchParams.get('t');
   const url = new URL(path, base.origin);
+  const hasBody = body !== undefined;
   const response = await fetch(url, {
     method,
-    headers: { ...(token ? { cookie: `agentdock_web=${encodeURIComponent(token)}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
-    ...(body ? { body: JSON.stringify(body) } : {}),
+    headers: {
+      ...(token ? { cookie: `agentdock_web=${encodeURIComponent(token)}` } : {}),
+      ...(hasBody ? { 'content-type': 'application/json' } : {})
+    },
+    ...(hasBody ? { body: JSON.stringify(body) } : {}),
     signal: AbortSignal.timeout(options.timeoutMs ?? 15_000)
   });
-  const result = await response.json().catch(() => ({})) as T & { error?: Record<string, unknown> & { message?: string; code?: string } };
+  const text = await response.text();
   if (!response.ok) {
-    const message = typeof result.error?.message === 'string' ? result.error.message : `daemon 返回 HTTP ${response.status}`;
-    throw new DaemonCallError(message, response.status, result.error);
+    let parsedError: (Record<string, unknown> & { message?: string; code?: string }) | undefined;
+    let fallbackMessage: string | undefined;
+    if (text.trim()) {
+      try {
+        const parsed = JSON.parse(text) as { error?: unknown; message?: unknown; code?: unknown };
+        if (parsed && typeof parsed === 'object') {
+          if (parsed.error && typeof parsed.error === 'object') {
+            parsedError = parsed.error as Record<string, unknown> & { message?: string; code?: string };
+          } else if (typeof parsed.message === 'string' && parsed.message.trim()) {
+            fallbackMessage = parsed.message.trim();
+            if (typeof parsed.code === 'string' && parsed.code.trim()) {
+              parsedError = { code: parsed.code.trim(), message: fallbackMessage };
+            }
+          }
+        }
+      } catch { /* ignore non-JSON error bodies */ }
+    }
+    const message = typeof parsedError?.message === 'string'
+      ? parsedError.message
+      : (fallbackMessage ?? `daemon 返回 HTTP ${response.status}`);
+    throw new DaemonCallError(message, response.status, parsedError);
   }
-  return result;
+  return {
+    statusCode: response.status,
+    contentType: response.headers.get('content-type') ?? '',
+    text
+  };
+}
+
+/** 用 daemon 状态里的本地地址与访问凭证调用 HTTP API，返回 JSON；非 2xx 时把服务端错误信息抛出来。 */
+export async function callDaemon<T = Record<string, unknown>>(
+  state: { webConsoleUrl?: string; address?: string },
+  path: string,
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  body?: unknown,
+  options: { timeoutMs?: number } = {}
+): Promise<T> {
+  const { text } = await callDaemonRaw(state, path, method, body, options);
+  if (!text.trim()) return {} as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return {} as T;
+  }
 }
 
 /** 只允许操作当前会话的主副会话；`allowSelf` 时当前会话自己也算。返回来源会话 ID。 */

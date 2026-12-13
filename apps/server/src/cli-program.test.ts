@@ -454,4 +454,31 @@ describe('AgentDock CLI', () => {
     expect(taskRelease).toHaveBeenCalledWith('atask_1', expect.objectContaining({ from: 'ses_main', json: true }));
     expect(sessionList).toHaveBeenCalledWith(expect.objectContaining({ unadopted: true, active: true, json: true }));
   });
+
+  it('parses generic agent-dock api commands (path-only, positional method, -X, -d, --data-file, --timeout-ms, --compact, --raw)', async () => {
+    const api = vi.fn();
+    const program = createCliProgram('0.3.47', { api });
+
+    await program.parseAsync(['node', 'agent-dock', 'api', '/api/assistant/routing-policy']);
+    await program.parseAsync([
+      'node', 'agent-dock', 'api', 'PUT', '/api/assistant/routing-policy',
+      '-d', '{"enabled":true}', '--timeout-ms', '5000', '--compact'
+    ]);
+    await program.parseAsync([
+      'node', 'agent-dock', 'api', '-X', 'PATCH', '/api/boards/brd_1',
+      '--data-file', '-', '--raw'
+    ]);
+
+    expect(api).toHaveBeenNthCalledWith(1, '/api/assistant/routing-policy', undefined, expect.objectContaining({}));
+    expect(api).toHaveBeenNthCalledWith(2, 'PUT', '/api/assistant/routing-policy', expect.objectContaining({
+      data: '{"enabled":true}',
+      timeoutMs: '5000',
+      compact: true
+    }));
+    expect(api).toHaveBeenNthCalledWith(3, '/api/boards/brd_1', undefined, expect.objectContaining({
+      method: 'PATCH',
+      dataFile: '-',
+      raw: true
+    }));
+  });
 });

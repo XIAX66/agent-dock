@@ -30,6 +30,7 @@ import {
   runThemeApply, runThemeCreate, runThemeDelete, runThemeExport, runThemeImportVsCode, runThemeList, runThemeReset
 } from './themes/cli.js';
 import { runHerderInstall, runHerderStatus } from './herder-cli.js';
+import { runApiCommand } from './api-cli.js';
 import { acpxPassThroughArgs, runAcpx } from './acpx.js';
 import { AgentGroupToolCliError, runGroupBots, runGroupMembers, runGroupMessage, runGroupMessages, runGroupPeers, runGroupReplyMode, runGroupSelf, runGroupSend, runGroupWait } from './lark/agent-tools-cli.js';
 import { agentDockGroupToolsCommand } from './lark/agent-tools.js';
@@ -362,7 +363,8 @@ async function main() {
         onProgressLine: line => process.stderr.write(`${line}\n`)
       }));
     },
-    herderStatus: async options => { process.stdout.write(await runHerderStatus(options)); }
+    herderStatus: async options => { process.stdout.write(await runHerderStatus(options)); },
+    api: async (methodOrPath, path, options) => { process.stdout.write(await runApiCommand(methodOrPath, path, options)); }
   });
   await program.parseAsync();
 }
