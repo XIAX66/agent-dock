@@ -65,6 +65,10 @@ describe('session-context-bridge & error classification', () => {
     expect(isRecoverableTurnSessionError('401 Unauthorized: invalid_api_key', { recentlySwitched: true })).toBe(false);
     expect(isRecoverableTurnSessionError('fetch failed: ECONNREFUSED', { recentlySwitched: true })).toBe(false);
     expect(isRecoverableTurnSessionError('Agent 连续 60 秒无任何活动，已取消本轮任务', { recentlySwitched: true })).toBe(false);
+    expect(isRecoverableTurnSessionError('等待模型首次响应连续 600 秒无任何活动，已取消本轮任务', { recentlySwitched: true })).toBe(false);
+    expect(isRecoverableTurnSessionError('工具执行中（Bash）连续 1800 秒无任何活动，已取消本轮任务', { recentlySwitched: true })).toBe(false);
+    expect(isRecoverableTurnSessionError('工具已完成（Bash），等待模型响应连续 600 秒无任何活动，已取消本轮任务', { recentlySwitched: true })).toBe(false);
+    expect(isRecoverableTurnSessionError('模型输出中断，连续 600 秒无任何活动，已取消本轮任务', { recentlySwitched: true })).toBe(false);
   });
 });
 

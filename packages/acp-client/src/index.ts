@@ -326,27 +326,223 @@ export interface AcpxAdapterOptions {
 }
 type SessionAgentConfig = AgentConfig & { reasoningEffort?: string };
 
-// 存在未完成工具调用时的空闲超时下限。工具执行期间 Agent 只是在等待结果，
-// 不应按普通空闲超时误杀；30 分钟足以覆盖绝大多数长耗时工具。
+// 默认模型等待无活动超时（600s）与工具执行中无活动超时（1800s）。
+// 工具执行期间 Agent 处于等待结果的状态，不应按普通模型等待超时误杀；30 分钟足以覆盖绝大多数长耗时工具。
+const DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS = 600;
 const TOOL_CALL_IDLE_TIMEOUT_MS = 30 * 60 * 1_000;
 
+export const TURN_TIMEOUT_ENV_KEYS = {
+  modelIdleMs: 'AGENTDOCK_MODEL_IDLE_TIMEOUT_MS',
+  toolIdleMs: 'AGENTDOCK_TOOL_IDLE_TIMEOUT_MS',
+  modelTimeoutSeconds: 'AGENTDOCK_MODEL_TIMEOUT_SECONDS',
+  toolTimeoutSeconds: 'AGENTDOCK_TOOL_TIMEOUT_SECONDS'
+} as const;
+
+export type TurnInactivityPhase =
+  | 'awaiting_first_model_response'
+  | 'model_streaming'
+  | 'tool_running'
+  | 'awaiting_model_after_tool';
+
+export interface ResolveTurnTimeoutsOptions {
+  reasoningEffort?: string;
+  modelTimeoutSeconds?: number;
+  toolTimeoutSeconds?: number;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface ResolvedTurnTimeouts {
+  /** 等待模型响应无活动超时（毫秒）；与旧字段 idle 保持兼容。 */
+  idle: number;
+  /** 工具执行中无活动超时（毫秒）；与旧字段 toolCall 保持兼容。 */
+  toolCall: number;
+  modelWaitMs: number;
+  toolExecutionMs: number;
+}
+
+function parsePositiveTimeoutMs(env: NodeJS.ProcessEnv, msKey: string, secondsKey: string): number | undefined {
+  const rawMs = env[msKey]?.trim();
+  if (rawMs) {
+    const parsedMs = Number(rawMs);
+    if (Number.isFinite(parsedMs) && parsedMs > 0) return parsedMs;
+  }
+  const rawSeconds = env[secondsKey]?.trim();
+  if (rawSeconds) {
+    const parsedSeconds = Number(rawSeconds);
+    if (Number.isFinite(parsedSeconds) && parsedSeconds > 0) return parsedSeconds * 1_000;
+  }
+  return undefined;
+}
+
+function resolveEffortRelaxedModelSeconds(baseSeconds: number, reasoningEffort?: string): number {
+  if (baseSeconds !== DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS) return baseSeconds;
+  const normalized = reasoningEffort?.trim().toLowerCase();
+  if (normalized === 'high') return 750;
+  if (normalized === 'xhigh' || normalized === 'max' || normalized === 'ultra') return 900;
+  return baseSeconds;
+}
+
 /**
- * 计算本轮的两档空闲超时（毫秒）。
- * - idle：无未完成工具调用时的“无活动”超时，等于 agent.timeout。
- * - toolCall：存在未完成工具调用时的超时下限，取 max(idle, 30 分钟)。
- *
- * 取 max 而非乘法：乘法会让 timeout 配小的 agent 反而获得更长的卡死窗口
- * （timeout=600 时 600s*30 = 5 小时），与“配小超时以求更快失败”的意图相反。
+ * 计算本轮的两档无活动超时（毫秒）：
+ * - modelWaitMs (idle)：等待模型响应无输出超时。未显式配置统一/模型超时且采用默认 600s 时，按 reasoningEffort 适度放宽（high→750s，xhigh/max/ultra→900s）。
+ * - toolExecutionMs (toolCall)：存在未完成工具调用时的超时，默认取 max(modelWaitMs, 1800s)，支持显式配置/环境变量覆写。
  */
-export function resolveTurnTimeouts(timeoutSeconds: number) {
-  const idle = Math.max(0, timeoutSeconds) * 1_000;
-  return { idle, toolCall: Math.max(idle, TOOL_CALL_IDLE_TIMEOUT_MS) };
+export function resolveTurnTimeouts(timeoutSeconds: number, options: ResolveTurnTimeoutsOptions = {}): ResolvedTurnTimeouts {
+  const env = options.env ?? process.env;
+  const baseSeconds = Math.max(0, timeoutSeconds);
+  const envModelMs = parsePositiveTimeoutMs(env, TURN_TIMEOUT_ENV_KEYS.modelIdleMs, TURN_TIMEOUT_ENV_KEYS.modelTimeoutSeconds);
+  const explicitModelMs = options.modelTimeoutSeconds !== undefined && Number.isFinite(options.modelTimeoutSeconds) && options.modelTimeoutSeconds > 0
+    ? options.modelTimeoutSeconds * 1_000
+    : envModelMs;
+  const modelWaitMs = explicitModelMs ?? resolveEffortRelaxedModelSeconds(baseSeconds, options.reasoningEffort) * 1_000;
+
+  const envToolMs = parsePositiveTimeoutMs(env, TURN_TIMEOUT_ENV_KEYS.toolIdleMs, TURN_TIMEOUT_ENV_KEYS.toolTimeoutSeconds);
+  const explicitToolMs = options.toolTimeoutSeconds !== undefined && Number.isFinite(options.toolTimeoutSeconds) && options.toolTimeoutSeconds > 0
+    ? options.toolTimeoutSeconds * 1_000
+    : envToolMs;
+  const toolExecutionMs = explicitToolMs ?? Math.max(modelWaitMs, TOOL_CALL_IDLE_TIMEOUT_MS);
+  return { idle: modelWaitMs, toolCall: toolExecutionMs, modelWaitMs, toolExecutionMs };
+}
+
+function sanitizeToolLabel(name: string): string {
+  const collapsed = name.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  return collapsed.length > 60 ? `${collapsed.slice(0, 57)}...` : collapsed;
+}
+
+export function formatAgentIdleTimeoutMessage(
+  timeoutMs: number,
+  phase: TurnInactivityPhase = 'awaiting_first_model_response',
+  toolName?: string,
+  activeTools: string[] = []
+): string {
+  const seconds = Math.ceil(timeoutMs / 1_000);
+  if (phase === 'tool_running') {
+    const names = [...new Set(activeTools.map(sanitizeToolLabel).filter(Boolean))];
+    if (names.length === 0 && toolName) {
+      const sanitized = sanitizeToolLabel(toolName);
+      if (sanitized) names.push(sanitized);
+    }
+    const label = names.length === 0
+      ? ''
+      : names.length <= 3
+        ? `（${names.join('、')}）`
+        : `（${names.slice(0, 3).join('、')} 等 ${names.length} 个工具）`;
+    return `工具执行中${label}连续 ${seconds} 秒无任何活动，已取消本轮任务`;
+  }
+  if (phase === 'awaiting_model_after_tool') {
+    const sanitized = toolName ? sanitizeToolLabel(toolName) : '';
+    const label = sanitized ? `（${sanitized}）` : '';
+    return `工具已完成${label}，等待模型响应连续 ${seconds} 秒无任何活动，已取消本轮任务`;
+  }
+  if (phase === 'model_streaming') {
+    return `模型输出中断，连续 ${seconds} 秒无任何活动，已取消本轮任务`;
+  }
+  return `等待模型首次响应连续 ${seconds} 秒无任何活动，已取消本轮任务`;
 }
 
 export class AgentIdleTimeoutError extends Error {
-  constructor(readonly timeoutMs: number) {
-    super(`Agent 连续 ${Math.ceil(timeoutMs / 1_000)} 秒无任何活动，已取消本轮任务`);
+  readonly phase: TurnInactivityPhase;
+  readonly toolName?: string;
+  readonly activeTools: string[];
+
+  constructor(
+    readonly timeoutMs: number,
+    options?: {
+      phase?: TurnInactivityPhase;
+      toolName?: string;
+      activeTools?: string[];
+    }
+  ) {
+    const phase = options?.phase ?? 'awaiting_first_model_response';
+    super(formatAgentIdleTimeoutMessage(timeoutMs, phase, options?.toolName, options?.activeTools));
     this.name = 'AgentIdleTimeoutError';
+    this.phase = phase;
+    this.toolName = options?.toolName;
+    this.activeTools = options?.activeTools ?? [];
+  }
+}
+
+/**
+ * 精确追踪当前轮次的无活动阶段与活跃工具集合（按 toolCallId 跟踪 pending/running -> completed/failed/cancelled），
+ * 在工具执行期间切换至更长超时档，全部工具完成后立即切回模型等待档，并在超时时提供精准卡住阶段信息。
+ */
+export class TurnInactivityTracker {
+  private _phase: TurnInactivityPhase = 'awaiting_first_model_response';
+  private readonly activeTools = new Map<string, string>();
+  private readonly completedToolIds = new Set<string>();
+  private lastActiveToolName?: string;
+  private lastCompletedToolName?: string;
+
+  get phase(): TurnInactivityPhase {
+    return this._phase;
+  }
+
+  get activeToolCount(): number {
+    return this.activeTools.size;
+  }
+
+  get activeToolNames(): string[] {
+    return [...this.activeTools.values()];
+  }
+
+  get currentToolName(): string | undefined {
+    if (this._phase === 'tool_running') {
+      return this.activeToolNames[0] ?? this.lastActiveToolName;
+    }
+    if (this._phase === 'awaiting_model_after_tool') {
+      return this.lastCompletedToolName;
+    }
+    return undefined;
+  }
+
+  onEvent(event: NormalizedDriverEvent): void {
+    const toolCallId = typeof event.data?.id === 'string' && event.data.id.trim() ? event.data.id.trim() : undefined;
+    const rawName = typeof event.data?.name === 'string' && event.data.name.trim() ? event.data.name.trim() : undefined;
+    if (event.type === 'tool_call') {
+      const status = typeof event.data?.status === 'string' ? event.data.status : undefined;
+      if (status === undefined && toolCallId && this.completedToolIds.has(toolCallId)) {
+        return;
+      }
+      const toolName = rawName ?? 'tool';
+      if (toolCallId) {
+        this.activeTools.set(toolCallId, toolName);
+      }
+      this.lastActiveToolName = toolName;
+      this._phase = 'tool_running';
+      return;
+    }
+    if (event.type === 'tool_result') {
+      if (toolCallId) {
+        const knownName = this.activeTools.get(toolCallId) ?? rawName;
+        this.activeTools.delete(toolCallId);
+        this.completedToolIds.add(toolCallId);
+        if (knownName) this.lastCompletedToolName = knownName;
+      } else {
+        if (rawName) this.lastCompletedToolName = rawName;
+        this.activeTools.clear();
+      }
+      this._phase = this.activeTools.size > 0 ? 'tool_running' : 'awaiting_model_after_tool';
+      return;
+    }
+    if (event.type === 'text' || event.type === 'thinking') {
+      if (this.activeTools.size === 0) {
+        this._phase = 'model_streaming';
+      }
+    }
+  }
+
+  resolveTimeoutMs(timeouts: ResolvedTurnTimeouts): number {
+    return this._phase === 'tool_running' ? timeouts.toolExecutionMs : timeouts.modelWaitMs;
+  }
+
+  createTimeoutError(timeouts: ResolvedTurnTimeouts): AgentIdleTimeoutError {
+    const timeoutMs = this.resolveTimeoutMs(timeouts);
+    return new AgentIdleTimeoutError(timeoutMs, {
+      phase: this._phase,
+      toolName: this.currentToolName,
+      activeTools: this.activeToolNames
+    });
   }
 }
 
@@ -1354,18 +1550,23 @@ export class AcpxAdapter {
     this.activeTiming = timing;
     // ACPX 的 timeoutMs 是整轮墙钟超时，流式事件和工具调用都不会续期。
     // 禁用它，在 AgentDock 边界按每个 ACP 事件重置“无活动”计时，避免正常长任务被固定时长误杀。
-    // 工具调用执行期间 Agent 处于等待工具结果的状态，不属于“无活动”，因此用更长的一档。
-    const { idle: idleTimeoutMs, toolCall: toolCallTimeoutMs } = resolveTurnTimeouts(this.agent.timeout);
+    // 按当前阶段切换两档超时：等待模型响应（可按 reasoningEffort 放宽） vs 工具执行中（更长超时）。
+    const timeouts = resolveTurnTimeouts(this.agent.timeout, {
+      reasoningEffort: this.agent.reasoningEffort,
+      modelTimeoutSeconds: this.agent.modelTimeout,
+      toolTimeoutSeconds: this.agent.toolTimeout,
+      env: { ...process.env, ...this.agent.env }
+    });
+    const inactivity = new TurnInactivityTracker();
     const turn = this.runtime.startTurn({ handle: this.handle!, text: prompt, mode: 'prompt', requestId, timeoutMs: 0 });
     this.turn = turn;
     try {
       const iterator = turn.events[Symbol.asyncIterator]();
       while (true) {
         let timer: NodeJS.Timeout | undefined;
-        // 有未完成工具调用时使用更长超时；否则使用正常空闲超时。
-        const effectiveTimeout = timing.activeToolCount > 0 ? toolCallTimeoutMs : idleTimeoutMs;
+        const effectiveTimeout = inactivity.resolveTimeoutMs(timeouts);
         const idle = new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => reject(new AgentIdleTimeoutError(effectiveTimeout)), effectiveTimeout);
+          timer = setTimeout(() => reject(inactivity.createTimeoutError(timeouts)), effectiveTimeout);
         });
         let next: IteratorResult<AcpRuntimeEvent>;
         try { next = await Promise.race([iterator.next(), idle]); }
@@ -1382,6 +1583,7 @@ export class AcpxAdapter {
         const normalized = normalizeAcpxEvent(next.value);
         if (normalized) {
           timing.onEvent(normalized, Date.now());
+          inactivity.onEvent(normalized);
           this.options.onEvent(normalized);
         }
       }
