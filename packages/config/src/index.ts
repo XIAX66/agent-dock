@@ -9,6 +9,7 @@ import {
   type ExecutionEngineSettings
 } from '@agent-dock/agent-dock-shared';
 import { listAcpxBuiltinAgents } from '@agent-dock/agent-dock-acp-client';
+import { discoverHerdrBuiltinAgents } from '@agent-dock/agent-dock-herder-client';
 import { commandExists } from '@agent-dock/agent-dock-transports';
 import { z } from 'zod';
 import { spawnSync } from 'node:child_process';
@@ -81,12 +82,18 @@ export function discoverBuiltinAgents(
 ): Array<Omit<AgentConfig, 'cwd'>> {
   const exists = dependencies.commandExists ?? commandExists;
   const version = dependencies.cliVersion ?? cliVersion;
-  return entries.flatMap(({ id, argv }) => {
+  const coveredIds = new Set<string>();
+  const coveredCommands = new Set<string>();
+
+  const acpAgents = entries.flatMap(({ id, argv }) => {
     const detail = agentDetails[id];
     if (!detail) return [];
     const commands = Array.isArray(detail.cli) ? detail.cli : [detail.cli];
     const installed = commands.some(exists) || Boolean(detail.argvExecutable && argv[0] && exists(argv[0]));
     if (!installed) return [];
+    coveredIds.add(id);
+    if (argv[0]) coveredCommands.add(argv[0]);
+    for (const cmd of commands) coveredCommands.add(cmd);
     return [{
       id,
       name: detail.name,
@@ -103,6 +110,17 @@ export function discoverBuiltinAgents(
       ...(detail.authErrorPattern !== undefined ? { authErrorPattern: detail.authErrorPattern } : {})
     }];
   });
+
+  const herdrAgents = discoverHerdrBuiltinAgents({
+    excludeIds: coveredIds,
+    excludeCommands: coveredCommands,
+    dependencies: {
+      commandExists: exists,
+      cliVersion: command => version(command)
+    }
+  });
+
+  return [...acpAgents, ...herdrAgents];
 }
 
 const scanBuiltinAgents = (options: BuiltinAgentsOptions = {}) => {

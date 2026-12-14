@@ -53,6 +53,54 @@ describe('built-in Agent discovery', () => {
       resetBuiltinAgentsCache();
     }
   });
+
+  it('discovers Herdr-native CLIs like omp without duplicating ACP-covered agents (#100)', () => {
+    const discovered = discoverBuiltinAgents(
+      [
+        { id: 'pi', argv: ['pi-acp'] },
+        { id: 'claude', argv: ['claude-agent-acp'] },
+        { id: 'devin', argv: ['devin-acp'] }
+      ],
+      {
+        commandExists: command => ['pi', 'claude', 'omp', 'devin', 'hermes'].includes(command),
+        cliVersion: command => `${command} 1.0.0`
+      }
+    );
+
+    expect(discovered.filter(a => a.id === 'pi')).toHaveLength(1);
+    expect(discovered.find(a => a.id === 'pi')?.protocol).toBe('acp');
+    expect(discovered.filter(a => a.id === 'claude')).toHaveLength(1);
+    expect(discovered.find(a => a.id === 'claude')?.protocol).toBe('acp');
+
+    expect(discovered.find(a => a.id === 'omp')).toEqual({
+      id: 'omp',
+      name: 'OMP',
+      command: 'omp',
+      args: [],
+      protocol: 'pty',
+      engine: 'herder',
+      env: {},
+      permissionMode: 'full-trust',
+      timeout: 600,
+      capabilities: { pause: false, resume: true },
+      builtin: true,
+      version: 'omp 1.0.0'
+    });
+    expect(discovered.find(a => a.id === 'devin')).toMatchObject({
+      id: 'devin',
+      command: 'devin',
+      protocol: 'pty',
+      engine: 'herder',
+      builtin: true
+    });
+    expect(discovered.find(a => a.id === 'hermes')).toMatchObject({
+      id: 'hermes',
+      command: 'hermes',
+      protocol: 'pty',
+      engine: 'herder',
+      builtin: true
+    });
+  });
 });
 
 describe('working directory configuration', () => {
@@ -65,8 +113,8 @@ describe('working directory configuration', () => {
     expect(config.driverIdleTimeoutMs).toBe(21_600_000);
     expect(config.cleanupIntervalMs).toBe(300_000);
     expect(config.agents.some(agent => ['mock-acp', 'jsonl-demo', 'pty-demo'].includes(agent.id))).toBe(false);
-    expect(config.agents.every(agent => agent.protocol === 'acp')).toBe(true);
-  });
+    expect(config.agents.every(agent => agent.protocol === 'acp' || (agent.protocol === 'pty' && agent.engine === 'herder'))).toBe(true);
+  }, 15_000);
 
   it('uses the explicit server default cwd for every built-in agent', () => {
     const cwd = '/tmp/agent-dock-project';

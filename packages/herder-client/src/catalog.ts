@@ -324,6 +324,61 @@ export function listSupportedHerdrClis(options: {
   });
 }
 
+export interface DiscoverHerdrBuiltinAgentsOptions {
+  excludeIds?: ReadonlySet<string> | readonly string[];
+  excludeCommands?: ReadonlySet<string> | readonly string[];
+  dependencies?: {
+    commandExists?: (command: string) => boolean;
+    cliVersion?: (command: string) => string | undefined;
+  };
+}
+
+function normalizeExcludedCommand(command: string): string {
+  const base = command.trim().split(/[\\/]/).pop() ?? '';
+  return base.replace(/\.(exe|cmd|bat|mjs|js)$/i, '').toLowerCase();
+}
+
+export function discoverHerdrBuiltinAgents(
+  options: DiscoverHerdrBuiltinAgentsOptions = {}
+): Array<Omit<AgentConfig, 'cwd'>> {
+  const exists = options.dependencies?.commandExists ?? defaultCommandExists;
+  const version = options.dependencies?.cliVersion ?? readBinaryVersion;
+  const excludedIds = new Set(
+    Array.from(options.excludeIds ?? [], id => id.trim().toLowerCase()).filter(Boolean)
+  );
+  const excludedCommands = new Set(
+    Array.from(options.excludeCommands ?? [], normalizeExcludedCommand).filter(Boolean)
+  );
+
+  const discovered: Array<Omit<AgentConfig, 'cwd'>> = [];
+  for (const entry of HERDR_NATIVE_CLI_CATALOG) {
+    if (excludedIds.has(entry.agentId.toLowerCase()) || excludedIds.has(entry.herdrKind.toLowerCase())) {
+      continue;
+    }
+    if (entry.cliCommands.some(cmd => excludedCommands.has(normalizeExcludedCommand(cmd)))) {
+      continue;
+    }
+    const matchedCommand = entry.cliCommands.find(exists);
+    if (!matchedCommand) continue;
+    const detectedVersion = version(matchedCommand);
+    discovered.push({
+      id: entry.agentId,
+      name: entry.displayName,
+      command: matchedCommand,
+      args: [],
+      protocol: 'pty',
+      engine: 'herder',
+      env: {},
+      permissionMode: 'full-trust',
+      timeout: 600,
+      capabilities: { pause: false, resume: true },
+      builtin: true,
+      ...(detectedVersion ? { version: detectedVersion } : {})
+    });
+  }
+  return discovered;
+}
+
 export interface ProbeHerdrHealthOptions {
   binaryPath?: string;
   socketPath?: string;
