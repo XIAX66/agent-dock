@@ -104,7 +104,7 @@ export function isRecurringSchedule(schedule: Pick<Schedule, 'cron' | 'intervalM
 
 /**
  * 表单状态。投递目标按方式分开：
- * - new_session：直接选 Agent / 目录 / 模型；
+ * - new_session：直接选 Agent / 目录 / 模型 / 思考深度；
  * - append：选一个已有会话。
  * 会话标题栏入口由调用方把本会话的配置预填进来，并传 `parentSessionId` 把新会话挂在它下面。
  */
@@ -118,10 +118,11 @@ export type ScheduleFormState = {
   agentId: string;
   cwd: string;
   model: string;
+  reasoningEffort: string;
   appendSessionId: string;
 };
 
-export const emptyScheduleForm: ScheduleFormState = { name: '', prompt: '', kind: 'recurring', recurrence: defaultRecurrence, runAt: '', delivery: 'new_session', agentId: '', cwd: '', model: '', appendSessionId: '' };
+export const emptyScheduleForm: ScheduleFormState = { name: '', prompt: '', kind: 'recurring', recurrence: defaultRecurrence, runAt: '', delivery: 'new_session', agentId: '', cwd: '', model: '', reasoningEffort: '', appendSessionId: '' };
 
 /**
  * 表单 → 请求体。返回 error 时不发请求。
@@ -137,7 +138,16 @@ export function scheduleFormToInput(form: ScheduleFormState, options: { parentSe
   } else {
     if (!form.agentId) return { error: bi('请选择 Agent。', 'Please select an Agent.') };
     if (!form.cwd.trim()) return { error: bi('请选择工作目录。', 'Please select a workspace directory.') };
-    target = { template: { agentId: form.agentId, cwd: form.cwd.trim(), ...(form.model ? { model: form.model } : {}) }, ...(options.parentSessionId ? { sessionId: options.parentSessionId } : {}) };
+    const reasoningEffort = form.reasoningEffort.trim();
+    target = {
+      template: {
+        agentId: form.agentId,
+        cwd: form.cwd.trim(),
+        ...(form.model ? { model: form.model } : {}),
+        ...(reasoningEffort ? { reasoningEffort } : {})
+      },
+      ...(options.parentSessionId ? { sessionId: options.parentSessionId } : {})
+    };
   }
   const base = { ...target, prompt, delivery: form.delivery, ...(form.name.trim() ? { name: form.name.trim() } : {}) };
   if (form.kind === 'recurring') {
@@ -219,6 +229,7 @@ export function scheduleToForm(schedule: Schedule, fallback: Pick<ScheduleFormSt
     agentId: template?.agentId ?? fallback.agentId,
     cwd: template?.cwd ?? fallback.cwd,
     model: template?.model ?? '',
+    reasoningEffort: template?.reasoningEffort ?? '',
     appendSessionId: schedule.delivery === 'append' ? schedule.sessionId ?? '' : ''
   };
   if (schedule.intervalMinutes) {

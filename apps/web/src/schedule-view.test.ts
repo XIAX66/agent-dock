@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildScheduleSessionSeed } from '../../server/src/schedules/service';
+import { resolveEffectiveReasoningEffort } from './last-used-prefs';
 import { bindableSessions, canResume, computeScheduleUpcomingPreview, cronToRecurrence, defaultAppendTarget, describeScheduleRule, describeTrigger, emptyScheduleForm, filterAndPartitionSchedules, isMainSessionScheduleTarget, isScheduledSession, resolveScheduleTargetView, SCHEDULE_MAIN_SESSION_ID, scheduleFormToInput, scheduleFormToUpdate, scheduleNeedsAttention, scheduleState, scheduleToForm, describeCountdown, summarizeSchedules, type HydratedScheduleItem } from './schedule-view';
 import type { Agent, Schedule, Session } from './api';
 
@@ -9,10 +10,16 @@ describe('schedule form', () => {
   const base = { ...emptyScheduleForm, prompt: '  汇总群消息 ', agentId: 'codex', cwd: '/repo' };
 
   it('creates a standalone new-session schedule from the picked agent and directory, defaulting to every day 9:00', () => {
-    const result = scheduleFormToInput({ ...base, model: 'gpt-5' }, { now });
-    expect(result.input).toMatchObject({ prompt: '汇总群消息', delivery: 'new_session', cron: '0 9 * * *', template: { agentId: 'codex', cwd: '/repo', model: 'gpt-5' } });
+    const result = scheduleFormToInput({ ...base, model: 'gpt-5', reasoningEffort: 'high' }, { now });
+    expect(result.input).toMatchObject({ prompt: '汇总群消息', delivery: 'new_session', cron: '0 9 * * *', template: { agentId: 'codex', cwd: '/repo', model: 'gpt-5', reasoningEffort: 'high' } });
     expect(result.input).not.toHaveProperty('sessionId');
     expect(result.input?.timezone).toBeTruthy();
+  });
+
+  it('omits reasoningEffort from template when empty or whitespace-only', () => {
+    const blank = scheduleFormToInput({ ...base, model: 'gpt-5', reasoningEffort: '   ' }, { now });
+    expect(blank.input?.template).toEqual({ agentId: 'codex', cwd: '/repo', model: 'gpt-5' });
+    expect(blank.input?.template).not.toHaveProperty('reasoningEffort');
   });
 
   it('hangs new sessions under the session it was created from, and appends only to a picked session', () => {
@@ -111,9 +118,35 @@ describe('editing a schedule', () => {
   });
   it('restores the agent, model and interval, and clears unused timing fields on update', () => {
     const form = scheduleToForm(schedule({ intervalMinutes: 120 }), { agentId: '', cwd: '' });
-    expect(form).toMatchObject({ agentId: 'codex', cwd: '/w', model: 'm', kind: 'recurring', recurrence: { kind: 'interval', every: 2, everyUnit: 'hour' } });
+    expect(form).toMatchObject({ agentId: 'codex', cwd: '/w', model: 'm', reasoningEffort: '', kind: 'recurring', recurrence: { kind: 'interval', every: 2, everyUnit: 'hour' } });
     const update = scheduleFormToUpdate({ ...form, agentId: 'claude' });
     expect(update.input).toMatchObject({ template: { agentId: 'claude', cwd: '/w', model: 'm' }, intervalMinutes: 120, cron: null, runAt: null });
+  });
+
+  it('preserves saved reasoningEffort on edit round-trip and omits it when reset to Agent Default', () => {
+    const withEffort = schedule({
+      cron: '0 9 * * *',
+      sessionTemplate: JSON.stringify({ agentId: 'codex', cwd: '/w', model: 'gpt-5', reasoningEffort: 'high' })
+    });
+    const form = scheduleToForm(withEffort, { agentId: '', cwd: '' });
+    expect(form.reasoningEffort).toBe('high');
+
+    // Editing another field (e.g. prompt) must not silently drop reasoningEffort.
+    const unchangedUpdate = scheduleFormToUpdate({ ...form, prompt: 'updated prompt' }, { now });
+    expect(unchangedUpdate.input?.template).toEqual({ agentId: 'codex', cwd: '/w', model: 'gpt-5', reasoningEffort: 'high' });
+
+    // Resetting to Agent Default ('') omits reasoningEffort from PATCH template.
+    const clearedUpdate = scheduleFormToUpdate({ ...form, reasoningEffort: '' }, { now });
+    expect(clearedUpdate.input?.template).toEqual({ agentId: 'codex', cwd: '/w', model: 'gpt-5' });
+    expect(clearedUpdate.input?.template).not.toHaveProperty('reasoningEffort');
+  });
+
+  it('reconciles reasoningEffort across model switches while preserving saved values during loading or degraded discovery', () => {
+    expect(resolveEffectiveReasoningEffort('high', undefined, { awaitingExactCatalog: true })).toBe('high');
+    expect(resolveEffectiveReasoningEffort('high', { models: [], reasoningEfforts: [], source: 'cli', warning: 'offline' })).toBe('high');
+    expect(resolveEffectiveReasoningEffort('high', { models: [], reasoningEfforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], source: 'acp' })).toBe('high');
+    expect(resolveEffectiveReasoningEffort('high', { models: [], reasoningEfforts: [{ id: 'low', name: 'Low' }, { id: 'medium', name: 'Medium' }], source: 'acp' })).toBe('');
+    expect(resolveEffectiveReasoningEffort('high', { models: [], reasoningEfforts: [], source: 'acp' })).toBe('');
   });
 
   it('defaults append schedules created inside the main session to follow active main, and round-trips main target in edit forms', () => {

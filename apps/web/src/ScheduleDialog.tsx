@@ -31,6 +31,8 @@ import {
 import { AutoComplete, Button, Checkbox, DatePicker, Input, InputNumber, Select, Space, Switch, TimePicker } from 'antd';
 import dayjs from 'dayjs';
 import { api, type Agent, type Schedule, type ScheduleRun, type Session, type UpdateScheduleInput } from './api';
+import { withSavedOption } from './lark-config-form';
+import { resolveEffectiveReasoningEffort } from './last-used-prefs';
 import { agentModelsQueryKey, loadAgentModels, readCachedAgentModels } from './model-cache';
 import {
   describeCronNatural,
@@ -956,6 +958,7 @@ function ScheduleForm({
     agentId: session?.agentId ?? candidates.find(item => enabledAgents.some(agent => agent.id === item.agentId))?.agentId ?? enabledAgents[0]?.id ?? '',
     cwd: session?.cwd ?? candidates[0]?.cwd ?? '',
     model: session?.model ?? '',
+    reasoningEffort: session?.reasoningEffort ?? '',
     appendSessionId: defaultAppendTarget({
       ...(session?.id ? { sessionId: session.id } : {}),
       ...(mainSessionId ? { mainSessionId } : {}),
@@ -996,17 +999,24 @@ function ScheduleForm({
   });
   const saving = create.isPending || edit.isPending;
 
+  const effectiveReasoningEffort = resolveEffectiveReasoningEffort(form.reasoningEffort, models.data, {
+    awaitingExactCatalog: models.isFetching && !models.data
+  });
+
   function update(patch: Partial<ScheduleFormState>) { setForm(current => ({ ...current, ...patch })); setError(undefined); }
   const setRecurrence = (patch: Partial<Recurrence>) => update({ recurrence: { ...form.recurrence, ...patch } });
   const submit = () => {
     if (saving) return;
+    const normalizedForm = effectiveReasoningEffort === form.reasoningEffort
+      ? form
+      : { ...form, reasoningEffort: effectiveReasoningEffort };
     if (editing) {
-      const updated = scheduleFormToUpdate(form);
+      const updated = scheduleFormToUpdate(normalizedForm);
       if (!updated.input) { setError(updated.error); return; }
       edit.mutate(updated.input);
       return;
     }
-    const result = scheduleFormToInput(form, session ? { parentSessionId: session.id } : {});
+    const result = scheduleFormToInput(normalizedForm, session ? { parentSessionId: session.id } : {});
     if (result.error || !result.input) { setError(result.error); return; }
     create.mutate(result.input);
   };
@@ -1057,6 +1067,20 @@ function ScheduleForm({
         : L('Agent 默认', 'Agent Default')
     },
     ...(models.data?.models ?? []).map(item => ({ value: item.id, label: item.name }))
+  ];
+  const availableEfforts = models.data?.reasoningEfforts ?? [];
+  const showReasoningEffort = availableEfforts.length > 0 || Boolean(effectiveReasoningEffort);
+  const defaultEffortLabel = models.data?.defaultReasoningEffort
+    ? (availableEfforts.find(item => item.id === models.data?.defaultReasoningEffort)?.name ?? models.data.defaultReasoningEffort)
+    : undefined;
+  const reasoningEffortOptions = [
+    {
+      value: '',
+      label: defaultEffortLabel
+        ? L(`Agent 默认（${defaultEffortLabel}）`, `Agent Default (${defaultEffortLabel})`)
+        : L('Agent 默认', 'Agent Default')
+    },
+    ...withSavedOption(availableEfforts, effectiveReasoningEffort).map(item => ({ value: item.id, label: item.name }))
   ];
   const workspaceOptions = workspaces.map(path => ({
     value: path,
@@ -1272,7 +1296,7 @@ function ScheduleForm({
                   placeholder={L('选择 Agent', 'Select Agent')}
                   notFoundContent={L('没有可用 Agent', 'No available Agents')}
                   options={agentOptions}
-                  onChange={agentId => update({ agentId, model: '' })}
+                  onChange={agentId => update({ agentId, model: '', reasoningEffort: '' })}
                 />
               </div>
               <div className="flex flex-col gap-1">
@@ -1286,6 +1310,18 @@ function ScheduleForm({
                   onChange={model => update({ model })}
                 />
               </div>
+              {showReasoningEffort && (
+                <div className="flex flex-col gap-1 sm:col-span-2">
+                  <span className={sub}>{L('思考深度', 'Reasoning Effort')}</span>
+                  <Select
+                    aria-label={L('思考深度', 'Reasoning Effort')}
+                    value={effectiveReasoningEffort}
+                    loading={models.isFetching}
+                    options={reasoningEffortOptions}
+                    onChange={reasoningEffort => update({ reasoningEffort })}
+                  />
+                </div>
+              )}
               <div className="flex flex-col gap-1 sm:col-span-2">
                 <span className={sub}>
                   {L('工作目录', 'Workspace')}{' '}
