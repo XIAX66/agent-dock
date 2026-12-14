@@ -336,6 +336,8 @@ export class AssistantService {
   private readonly recentSignals = new Map<string, number>();
   private readonly runningWatches = new Set<string>();
   private readonly adoptingSessions = new Set<string>();
+  /** 正在执行 setMainSession 落库的候选主会话 ID，与 runtime.inFlightArchives 共同构成零缝隙同步互斥。 */
+  private readonly switchingMainSessionIds = new Set<string>();
   private snapshotFull = true;
   private stopped = false;
 
@@ -482,6 +484,9 @@ export class AssistantService {
    * 已退休/已解除的主会话、以及普通会话照常允许。
    */
   async assertSessionArchivable(sessionId: string) {
+    if (this.switchingMainSessionIds.has(sessionId)) {
+      throw new RuntimeError('MAIN_SESSION_SWITCHING', '该会话正在切换为主会话，不能直接归档', 409);
+    }
     if (sessionId !== this.mainSessionIdValue) return;
     const session = await this.repos.sessions.get(sessionId);
     // 已经归档过的再点一次是幂等 no-op，不报错。
@@ -545,17 +550,30 @@ export class AssistantService {
    * 其余入口（`main set`、认领）换主会话时按「新认领」处理，旧猫标 released。
    */
   async setMainSession(sessionId: string, options: { lineage?: boolean } = {}) {
-    const session = await this.repos.sessions.get(sessionId);
-    if (!session) throw new Error(`会话不存在：${sessionId}`);
-    if (session.archivedAt) throw new Error('已归档的会话不能作为主会话');
-    await this.repos.config.set(MAIN_SESSION_KEY, sessionId);
-    this.mainSessionIdValue = sessionId;
+    const isRuntimeArchiving = (id: string) =>
+      typeof this.runtime.isArchiving === 'function' && this.runtime.isArchiving(id);
+    if (isRuntimeArchiving(sessionId)) {
+      throw new RuntimeError('SESSION_ARCHIVING', '正在归档的会话不能作为主会话', 409);
+    }
+    this.switchingMainSessionIds.add(sessionId);
+    try {
+      const session = await this.repos.sessions.get(sessionId);
+      if (!session) throw new Error(`会话不存在：${sessionId}`);
+      if (session.archivedAt) throw new Error('已归档的会话不能作为主会话');
+      if (isRuntimeArchiving(sessionId)) {
+        throw new RuntimeError('SESSION_ARCHIVING', '正在归档的会话不能作为主会话', 409);
+      }
+      await this.repos.config.set(MAIN_SESSION_KEY, sessionId);
+      this.mainSessionIdValue = sessionId;
+    } finally {
+      this.switchingMainSessionIds.delete(sessionId);
+    }
     this.snapshotFull = true;
     this.store.deleteSetting(ROUTING_POLICY_HASH_KEY);
     this.store.deleteSetting(CWD_POLICY_HASH_KEY);
     await this.refreshMainSystemPrompt();
     if (options.lineage !== false) await this.lifecycle.ensureCat();
-    return (await this.repos.sessions.get(sessionId)) ?? session;
+    return (await this.repos.sessions.get(sessionId))!;
   }
 
   /**

@@ -650,12 +650,25 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
   }))));
   // 只登记项目路径，不执行命令；路径校验（绝对路径 / 存在 / 是目录 / 读写权限）在 runtime 内。
   app.post<{ Body: { path?: string } }>('/api/projects', async request => runtime.registerProject(request.body?.path));
-  // 项目 id 含绝对路径，不适合放在 URL 里，统一用 body 传 cwd。
+  // 项目 id 含绝对路径，不适合放在 URL 里，统一用 body 传 cwd。保留原始 cwd（仅判空不做 trim）。
   app.patch<{ Body: { cwd?: string; pinned?: boolean } }>('/api/projects/pin', async request => {
-    const cwd = typeof request.body?.cwd === 'string' ? request.body.cwd.trim() : '';
-    if (!cwd) throw new RuntimeError('PROJECT_PATH_REQUIRED', '缺少项目路径', 400);
+    const rawCwd = typeof request.body?.cwd === 'string' ? request.body.cwd : '';
+    if (!rawCwd.trim()) throw new RuntimeError('PROJECT_PATH_REQUIRED', '缺少项目路径', 400);
     if (typeof request.body?.pinned !== 'boolean') throw new RuntimeError('INVALID_PIN', 'pinned 必须是布尔值', 400);
-    return runtime.setProjectPinned(cwd, request.body.pinned);
+    return runtime.setProjectPinned(rawCwd, request.body.pinned);
+  });
+  // 从列表移除项目（绝不删本地目录）；与 /api/projects/pin 一样用 body 传 cwd。
+  // 保留原始 cwd（不做 trim），避免末尾带空白的合法目录名在精确查找前被静默重定向到另一个项目。
+  app.delete<{ Body: { cwd?: string; archiveSessions?: boolean } }>('/api/projects', async request => {
+    const rawCwd = typeof request.body?.cwd === 'string' ? request.body.cwd : '';
+    if (!rawCwd.trim()) throw new RuntimeError('PROJECT_PATH_REQUIRED', '缺少项目路径', 400);
+    if (request.body?.archiveSessions !== undefined && typeof request.body.archiveSessions !== 'boolean') {
+      throw new RuntimeError('INVALID_ARCHIVE_SESSIONS', 'archiveSessions 必须是布尔值', 400);
+    }
+    return runtime.removeProject(rawCwd, {
+      ...(request.body?.archiveSessions ? { archiveSessions: true } : {}),
+      ...(options.assistant ? { assertSessionArchivable: sessionId => options.assistant!.assertSessionArchivable(sessionId) } : {})
+    });
   });
   // 会话置顶只影响「时间」视图；项目置顶只影响「项目」视图，两套互不干扰。
   app.post<{ Params: { id: string }; Body: { pinned?: boolean } }>('/api/sessions/:id/pin', async request => {
@@ -1022,8 +1035,10 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
   // 当前主会话不允许直接归档：只打 archivedAt 会让主会话指针停在只读会话上，
   // 之后既不能对话也不能交接。判定在 AssistantService，前端另有引导提示。
   app.post<{ Params: { id: string } }>('/api/sessions/:id/archive', async request => {
-    await options.assistant?.assertSessionArchivable(request.params.id);
-    return runtime.archive(request.params.id);
+    const assertArchivable = options.assistant
+      ? (sessionId: string) => options.assistant!.assertSessionArchivable(sessionId)
+      : undefined;
+    return runtime.archive(request.params.id, assertArchivable ? { assertArchivable } : undefined);
   });
   app.post<{ Params: { id: string; permissionId: string }; Body: { approved: boolean } }>('/api/sessions/:id/permissions/:permissionId', async request => runtime.resolvePermission(request.params.id, request.params.permissionId, request.body.approved));
   app.get<{ Params: { id: string }; Querystring: { after?: string; before?: string; compact?: string; limit?: string } }>('/api/sessions/:id/events', async (request, reply) => {

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import type { AgentConfig, AgentEvent, DaemonRestartInterruptedCandidate, EngineCapabilities, EventType, ExecutionEngineId, ExecutionEngineSettings, ImportedTurn, PermissionMode, PermissionRequestData, ProjectRecord, RepositoryBundle, RuntimeActivityEvent, RuntimeTurnEvent, RuntimeTurnStartedEvent, Session, SessionEngineMeta, SessionFastModeStatus, SessionInterruptIntent, SessionUsageDetail, StartSessionInput, SteerQueuedOptions, SteerQueuedOutcome, TaskRecord, ToolCallData, ToolRiskPolicy, TurnEventKind, TurnUsageRecord, UsageBreakdown, UsageBreakdownGroup, UsageQueryFilter, UsageSummary } from '@agent-dock/agent-dock-shared';
+import type { AgentConfig, AgentEvent, DaemonRestartInterruptedCandidate, EngineCapabilities, EventType, ExecutionEngineId, ExecutionEngineSettings, ImportedTurn, PermissionMode, PermissionRequestData, ProjectRecord, RemoveProjectResult, RepositoryBundle, RuntimeActivityEvent, RuntimeTurnEvent, RuntimeTurnStartedEvent, Session, SessionEngineMeta, SessionFastModeStatus, SessionInterruptIntent, SessionUsageDetail, StartSessionInput, SteerQueuedOptions, SteerQueuedOutcome, TaskRecord, ToolCallData, ToolRiskPolicy, TurnEventKind, TurnUsageRecord, UsageBreakdown, UsageBreakdownGroup, UsageQueryFilter, UsageSummary } from '@agent-dock/agent-dock-shared';
 import { basename } from 'node:path';
 import { resolveProjectPath } from './project-path.js';
 import { ACPX_DEFERRED_WAIT_CORRECTION_PROMPT, agentConfigSchema, areEnvRecordsEqual, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, DEFAULT_EXECUTION_ENGINE, DEFAULT_EXECUTION_ENGINE_SETTINGS, diffUserEnvFromEffective, EXECUTION_ENGINE_CONFIG_KEY, isAgentAuthErrorText, isDeferredAsyncWaitText, isExecutionEngineId, isValidAgentExtraModelId, makeId, mergeAgentEnv, mergeSessionOutputPluginsPatch, normalizeAgentExtraModels, normalizeExecutionEngineSettings, normalizeSessionOutputPlugins, now, pickFinalAssistantText, resolveEffectiveEngine, resolveEngineCapabilities, RuntimeError, TASK_RECOVERY_ORIGIN, unresolvedToolCallsAfterAnswer } from '@agent-dock/agent-dock-shared';
@@ -296,6 +296,10 @@ export class AgentDockRuntime {
   private readonly activeRiskPolicies = new Map<string, ToolRiskPolicy | undefined>();
   private readonly turnStartedAt = new Map<string, number>();
   private readonly interruptedTurns = new Set<string>();
+  // 在途归档互斥表：同步登记正在执行 stop + 写 archivedAt 的会话，供 AssistantService.setMainSession 同步拒绝并发升主会话。
+  private readonly inFlightArchives = new Map<string, Promise<Session>>();
+  // 在途会话启动计数（按 cwd）：覆盖 projects.ensure(cwd) 与 sessions.save(session) 之间的微任务窗口，防止 removeProject 误删刚刷新的登记。
+  private readonly inFlightStartsByCwd = new Map<string, number>();
   private readonly hardInterrupts = new Set<string>();
   private readonly turnWaiters = new Map<string, Set<() => void>>();
   private readonly queues = new Map<string, TaskRecord[]>();
@@ -1020,6 +1024,109 @@ export class AgentDockRuntime {
     return { ...project, pinnedAt, updatedAt: now() };
   }
   /**
+   * 从项目列表移除一个工作目录登记（绝不删除本地磁盘文件）。
+   * - 先按原样查，查不到再尝试归一化路径——即使目录已被删除或移走，仍能移除已失效的登记项。
+   * - 若该项目下仍有未归档的活跃会话：
+   *   - 未传 `archiveSessions: true` 时拒绝移除（409），避免误操作或前端侧栏立刻重新冒出该项目；
+   *   - 传入 `archiveSessions: true` 时先全量校验所有活跃会话可归档（如当前主会话保护），
+   *     全部通过后再逐个归档并删除项目登记，避免出现只归档一半的中间态。
+   */
+  async removeProject(
+    cwd: string,
+    options: {
+      archiveSessions?: boolean;
+      assertSessionArchivable?: (sessionId: string) => Promise<void> | void;
+    } = {}
+  ): Promise<RemoveProjectResult> {
+    // 严格优先精确匹配原始 cwd，绝不对末尾带空白的真实路径做 trim 重定向到另一个项目。
+    let project = await this.repos.projects.getByCwd(cwd);
+    let targetCwd = project?.cwd ?? cwd;
+    const allSessions = await this.repos.sessions.list();
+    let activeSessions = allSessions.filter(session => !session.archivedAt && session.cwd === targetCwd);
+
+    if (!project && !activeSessions.length) {
+      const stripSlash = cwd.length > 1 ? cwd.replace(/\/+$/, '') || '/' : cwd;
+      if (stripSlash !== cwd) {
+        project = await this.repos.projects.getByCwd(stripSlash);
+        if (project) {
+          targetCwd = project.cwd;
+          activeSessions = allSessions.filter(session => !session.archivedAt && session.cwd === targetCwd);
+        }
+      }
+    }
+    if (!project && !activeSessions.length) {
+      try {
+        const normalized = await resolveProjectPath(cwd);
+        project = await this.repos.projects.getByCwd(normalized);
+        if (project) {
+          targetCwd = project.cwd;
+          activeSessions = allSessions.filter(session => !session.archivedAt && session.cwd === targetCwd);
+        }
+      } catch {
+        // 目录可能已被删除或移动；允许保持未命中并由下方返回 404。
+      }
+    }
+    if (!project && !activeSessions.length) {
+      throw new RuntimeError('PROJECT_NOT_FOUND', `项目不存在：${cwd}`, 404);
+    }
+    if (activeSessions.length && !options.archiveSessions) {
+      throw new RuntimeError(
+        'PROJECT_HAS_ACTIVE_SESSIONS',
+        `项目下还有 ${activeSessions.length} 个未归档会话，请先归档会话或确认一并归档后再移除`,
+        409
+      );
+    }
+    const archivedSessions: Session[] = [];
+    if (activeSessions.length) {
+      // 先全量预检，尽量在产生任何副作用前快速拒绝（例如已包含当前主会话）。
+      if (options.assertSessionArchivable) {
+        for (const session of activeSessions) {
+          await options.assertSessionArchivable(session.id);
+        }
+      }
+      // 逐个归档时在每次 stop 前与最终落库前再次核验主会话保护，防止等待前序会话停止期间身份变化。
+      for (const session of activeSessions) {
+        try {
+          const archived = await this.archive(session.id, {
+            ...(options.assertSessionArchivable ? { assertArchivable: options.assertSessionArchivable } : {})
+          });
+          archivedSessions.push(await this.titledSession(archived));
+        } catch (error) {
+          if (archivedSessions.length > 0 && error instanceof RuntimeError) {
+            throw new RuntimeError(
+              error.code,
+              `${error.message}（此前已归档 ${archivedSessions.length} 个会话，项目未移除）`,
+              error.statusCode
+            );
+          }
+          throw error;
+        }
+      }
+    }
+    // 临删除项目登记前再核对一次活跃会话与在途启动，防止并发新建会话后仍把刚刷新的项目登记与置顶删掉。
+    const remainingActive = (await this.repos.sessions.list()).filter(
+      session => !session.archivedAt && session.cwd === targetCwd
+    );
+    const inFlightStarts = this.inFlightStartsByCwd.get(targetCwd) ?? 0;
+    if (remainingActive.length > 0 || inFlightStarts > 0) {
+      const addedCount = remainingActive.length + inFlightStarts;
+      const partialNote = archivedSessions.length > 0 ? `（已归档 ${archivedSessions.length} 个会话，项目未移除）` : '';
+      throw new RuntimeError(
+        'PROJECT_HAS_ACTIVE_SESSIONS',
+        `移除期间该项目新增了 ${addedCount} 个活跃会话，已中止移除项目${partialNote}`,
+        409
+      );
+    }
+    if (project) {
+      await this.repos.projects.delete(project.id);
+    }
+    return { removed: true, cwd: targetCwd, archivedSessions };
+  }
+  /** 该会话是否正处于归档流程中（包含等待 stop 完成到写入 archivedAt 的全窗口）。 */
+  isArchiving(sessionId: string): boolean {
+    return this.inFlightArchives.has(sessionId);
+  }
+  /**
    * 把算好的标题贴到会话上。三级全空时**不加字段**，而不是加一个空串——
    * `sessionLabel()` 判的是真值，空串和缺字段在渲染层等价，但空串会污染 JSON 输出。
    */
@@ -1650,8 +1757,15 @@ export class AgentDockRuntime {
       const resolved = await this.options.createSystemPrompt(session, { hasExplicitSystemPrompt: Boolean(input.systemPrompt) });
       if (resolved !== undefined) session.systemPrompt = resolved;
     }
-    await this.repos.projects.ensure(session.cwd);
-    await this.repos.sessions.save(session);
+    this.inFlightStartsByCwd.set(session.cwd, (this.inFlightStartsByCwd.get(session.cwd) ?? 0) + 1);
+    try {
+      await this.repos.projects.ensure(session.cwd);
+      await this.repos.sessions.save(session);
+    } finally {
+      const next = (this.inFlightStartsByCwd.get(session.cwd) ?? 1) - 1;
+      if (next <= 0) this.inFlightStartsByCwd.delete(session.cwd);
+      else this.inFlightStartsByCwd.set(session.cwd, next);
+    }
     // 导入历史必须先于任何状态事件落库：时间线按 sequence 排序，先写历史才能让「过去」
     // 出现在「正在启动」之前。这里不 emit status，交给下面正常的启动流程。
     if (input.importTurns?.length) await this.seedImportedTurns(session, input.importTurns);
@@ -3165,19 +3279,40 @@ export class AgentDockRuntime {
     }
     await this.saveState(session, 'stopped');
   }
-  async archive(id: string) {
-    const session = await this.repos.sessions.get(id);
-    if (!session) throw new RuntimeError('SESSION_NOT_FOUND', `Unknown session: ${id}`, 404);
-    if (session.archivedAt) return session;
-    await this.stop(id);
-    const stopped = (await this.repos.sessions.get(id)) ?? session;
-    stopped.archivedAt = now();
-    stopped.updatedAt = stopped.archivedAt;
-    await this.repos.sessions.save(stopped);
-    // 归档会从列表里消失，置顶就没有意义；顺带避免「归档后重新出现时还钉在顶部」。
-    await this.repos.sessions.savePinned(id, null);
-    stopped.pinnedAt = null;
-    return stopped;
+  async archive(id: string, options?: { assertArchivable?: (sessionId: string) => Promise<void> | void }): Promise<Session> {
+    const existingFlight = this.inFlightArchives.get(id);
+    if (existingFlight) {
+      // 同一会话已在归档中：仍先跑调用方的权限/主会话断言，随后复用同一份在途归档，避免重复 stop。
+      await options?.assertArchivable?.(id);
+      return existingFlight;
+    }
+    // 必须在第一个 await 之前同步写入 inFlightArchives，与 AssistantService.setMainSession 构成零缝隙同步互斥。
+    const task = (async (): Promise<Session> => {
+      const session = await this.repos.sessions.get(id);
+      if (!session) throw new RuntimeError('SESSION_NOT_FOUND', `Unknown session: ${id}`, 404);
+      if (session.archivedAt) return session;
+      await options?.assertArchivable?.(id);
+      await this.stop(id);
+      // stop 完成后、正式写入 archivedAt 前再次校验，防止无守卫路径或异步窗口内主会话状态变化。
+      await options?.assertArchivable?.(id);
+      const stopped = (await this.repos.sessions.get(id)) ?? session;
+      if (stopped.archivedAt) return stopped;
+      stopped.archivedAt = now();
+      stopped.updatedAt = stopped.archivedAt;
+      await this.repos.sessions.save(stopped);
+      // 归档会从列表里消失，置顶就没有意义；顺带避免「归档后重新出现时还钉在顶部」。
+      await this.repos.sessions.savePinned(id, null);
+      stopped.pinnedAt = null;
+      return stopped;
+    })();
+    this.inFlightArchives.set(id, task);
+    try {
+      return await task;
+    } finally {
+      if (this.inFlightArchives.get(id) === task) {
+        this.inFlightArchives.delete(id);
+      }
+    }
   }
   async restart(id: string) {
     const { session, driver: existingDriver } = await this.active(id);

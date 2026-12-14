@@ -72,4 +72,14 @@ describe('项目登记与置顶', () => {
     expect((await second.projects.getByCwd('/tmp/persist'))?.pinnedAt).toBe('2026-11-17T02:00:00.000Z');
     second.close();
   });
+
+  it('delete 删除项目登记并返回是否命中', async () => {
+    const repos = createRepositories(':memory:');
+    const created = await repos.projects.ensure('/tmp/removable');
+    expect(await repos.projects.delete(created.id)).toBe(true);
+    expect(await repos.projects.getByCwd('/tmp/removable')).toBeUndefined();
+    expect(await repos.projects.list()).toHaveLength(0);
+    expect(await repos.projects.delete(created.id)).toBe(false);
+    repos.close();
+  });
 });

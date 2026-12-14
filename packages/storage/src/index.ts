@@ -573,7 +573,8 @@ export function createRepositories(filename: string, options: { nativeFallback?:
         return (await db.select().from(projects).where(eq(projects.id, id)).get()) as ProjectRecord;
       },
       async save(project) { db.insert(projects).values(project).onConflictDoUpdate({ target: projects.id, set: project }).run(); },
-      async setPinned(id, pinnedAt) { db.update(projects).set({ pinnedAt, updatedAt: new Date().toISOString() }).where(eq(projects.id, id)).run(); }
+      async setPinned(id, pinnedAt) { db.update(projects).set({ pinnedAt, updatedAt: new Date().toISOString() }).where(eq(projects.id, id)).run(); },
+      async delete(id) { return db.delete(projects).where(eq(projects.id, id)).run().changes > 0; }
     },
     usage: createUsageRepository(sqlite),
     boards: createBoardRepository(sqlite),

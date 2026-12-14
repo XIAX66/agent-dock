@@ -29,6 +29,16 @@ describe('项目路径归一化', () => {
   it('接受 ~ 开头的绝对路径', async () => {
     await expect(resolveProjectPath('~/code/app', { fs: fakeFs(), home: '/Users/me' })).resolves.toBe('/Users/me/code/app');
   });
+
+  it('保留末尾合法空白字符，不会静默裁成相邻目录；前导空白按非绝对路径拒绝', async () => {
+    const fs = fakeFs({ async realpath(path) { return path; } });
+    await expect(resolveProjectPath('/Users/me/workspace ', { fs })).resolves.toBe('/Users/me/workspace ');
+    await expect(resolveProjectPath('/Users/me/workspace /', { fs })).resolves.toBe('/Users/me/workspace ');
+    await expect(resolveProjectPath(' /Users/me/workspace', { fs })).rejects.toMatchObject({
+      code: 'PROJECT_PATH_NOT_ABSOLUTE',
+      statusCode: 400
+    });
+  });
 });
 
 describe('项目路径四类错误', () => {
