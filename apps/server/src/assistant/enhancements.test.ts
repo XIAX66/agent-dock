@@ -510,6 +510,20 @@ describe('Issue #66: Enhancement 4 — structured supersession & external refere
     expect(() => resolveClosureSupersession('atask_old', { supersededBy: 'https://user:pass@example.com/1' }, lookup)).toThrow('用户名或密码');
     expect(() => resolveClosureSupersession('atask_old', { supersededBy: 'not-a-task-or-url' }, lookup)).toThrow('事项 ID');
     expect(() => resolveClosureSupersession('atask_old', { externalRef: 'javascript:alert(1)' }, lookup)).toThrow('http:// 或 https://');
+    expect(() => resolveClosureSupersession('atask_old', {
+      supersededBy: 'https://github.com/coding-ax/agent-dock/issues/92',
+      supersededByTaskId: 'atask_new'
+    }, lookup)).toThrow(expect.objectContaining({ code: 'INVALID_ASSISTANT_INPUT' }));
+    expect(() => resolveClosureSupersession('atask_old', {
+      supersededBy: { kind: 'external', url: 'https://github.com/coding-ax/agent-dock/issues/92' },
+      supersededByTaskId: 'atask_new'
+    }, lookup)).toThrow(expect.objectContaining({ code: 'INVALID_ASSISTANT_INPUT' }));
+    expect(resolveClosureSupersession('atask_old', {
+      supersededBy: 'atask_new',
+      supersededByTaskId: 'atask_new'
+    }, lookup)).toEqual({
+      supersededBy: { kind: 'task', id: 'atask_new' }
+    });
   });
 
   it('persists supersession across API/CLI readback and daemon restart, rejects invalid verdicts, and clears on reopen', async () => {

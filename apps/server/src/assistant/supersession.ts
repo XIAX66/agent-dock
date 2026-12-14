@@ -188,7 +188,10 @@ export function resolveClosureSupersession(
     }
     const id = validateTaskRef(input!.supersededByTaskId, selfTaskId, lookupTask, 'supersededByTaskId');
     if (supersededBy) {
-      if (supersededBy.kind === 'task' && supersededBy.id !== id) {
+      if (supersededBy.kind !== 'task') {
+        throw invalid(`supersededBy（${supersededBy.kind}）与 supersededByTaskId（${id}）冲突`);
+      }
+      if (supersededBy.id !== id) {
         throw invalid(`supersededBy（${supersededBy.id}）与 supersededByTaskId（${id}）冲突`);
       }
     } else {

@@ -140,7 +140,7 @@ export function entriesToEnvRecord(entries: EnvEntryDraft[] = []): Record<string
     const key = entry.key.trim();
     if (!key && entry.value === '') continue;
     if (!key) continue;
-    result[key] = entry.value.trim();
+    result[key] = entry.value;
   }
   return result;
 }

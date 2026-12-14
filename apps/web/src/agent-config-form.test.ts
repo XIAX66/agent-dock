@@ -153,14 +153,14 @@ describe('validateDraft & validateEnvEntries', () => {
     expect(canSave({ name: 'B', command: 'b', cwd: '' }, { dotenvErrors: [{ line: 1, message: 'err' }] })).toBe(false);
   });
 
-  it('trim 环境变量名与值，并识别敏感 key', () => {
+  it('只 trim 环境变量名并原样保留值首尾空白，同时识别敏感 key', () => {
     expect(entriesToEnvRecord([
       createEnvEntry('  HTTP_PROXY  ', '  http://127.0.0.1:7890  '),
       createEnvEntry('NO_PROXY', '   '),
       createEnvEntry('', '')
     ])).toEqual({
-      HTTP_PROXY: 'http://127.0.0.1:7890',
-      NO_PROXY: ''
+      HTTP_PROXY: '  http://127.0.0.1:7890  ',
+      NO_PROXY: '   '
     });
 
     expect(isSensitiveAgentEnvKey('OPENAI_API_KEY')).toBe(true);
@@ -221,7 +221,7 @@ describe('draftToPayload & updateAgentPayload', () => {
     expect('env' in payload).toBe(false);
   });
 
-  it('工作目录与环境变量有值时下发（去空白）', () => {
+  it('工作目录与环境变量有值时下发（目录与变量名去空白，值原样保留）', () => {
     expect(draftToPayload({
       name: 'B',
       command: 'b',
@@ -231,8 +231,8 @@ describe('draftToPayload & updateAgentPayload', () => {
       name: 'B',
       command: 'b',
       cwd: '/tmp/w',
-      env: { HTTP_PROXY: 'http://127.0.0.1:7890' },
-      userEnv: { HTTP_PROXY: 'http://127.0.0.1:7890' }
+      env: { HTTP_PROXY: ' http://127.0.0.1:7890 ' },
+      userEnv: { HTTP_PROXY: ' http://127.0.0.1:7890 ' }
     });
   });
 
