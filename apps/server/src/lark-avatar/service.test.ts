@@ -2435,4 +2435,153 @@ describe('Lark avatar service', () => {
       })).rejects.toMatchObject({ code: 'LARK_MEDIA_DOWNLOAD_AUTH' });
     });
   });
+
+  describe('inline @mention auto-linking (#95)', () => {
+    const makeControllableRuntime = () => {
+      const sessions = new Map<string, { id: string }>();
+      const listeners = new Map<string, Set<(event: AgentEvent) => void>>();
+      const dispatched: Array<{ sessionId: string; taskId: string; prompt: string }> = [];
+      let sequence = 0;
+      const emit = (sessionId: string, type: AgentEvent['type'], data: unknown) => {
+        const event: AgentEvent = {
+          id: `evt_${++sequence}`,
+          sessionId,
+          sequence,
+          type,
+          timestamp: new Date().toISOString(),
+          data
+        };
+        for (const listener of listeners.get(sessionId) ?? []) listener(event);
+      };
+      const runtime: LarkAvatarRuntime = {
+        async getSession(id) { return sessions.get(id); },
+        async start() {
+          const session = { id: `ses_at_${sessions.size + 1}` };
+          sessions.set(session.id, session);
+          return session;
+        },
+        async dispatch(id, prompt) {
+          const taskId = `task_at_${++sequence}`;
+          dispatched.push({ sessionId: id, taskId, prompt });
+          return { id: taskId, status: 'queued' };
+        },
+        subscribe(id, listener) {
+          const set = listeners.get(id) ?? new Set();
+          set.add(listener);
+          listeners.set(id, set);
+          return () => set.delete(listener);
+        },
+        async getTasks() { return []; }
+      };
+      return { runtime, dispatched, emit };
+    };
+
+    it('auto-links unique @names in autonomous finalText replies and encodes TAG.AT + atUserIdList', async () => {
+      const fake = fakeClient();
+      const ctrl = makeControllableRuntime();
+      const service = createService({ client: fake.client, runtime: ctrl.runtime });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+      await service.saveConfig({ replyForwardMode: 'final_only' });
+
+      await fake.emit({
+        messageId: 'om_seed_100',
+        fromId: '100',
+        chatId: '900001',
+        chatType: 2,
+        content: '我先发一条消息'
+      });
+      await fake.emit({
+        messageId: 'om_inline_at_1',
+        fromId: '42',
+        chatId: '900001',
+        chatType: 2,
+        content: '/ai 请帮我提醒一下'
+      });
+      await vi.waitFor(() => expect(ctrl.dispatched).toHaveLength(1));
+      const { sessionId, taskId } = ctrl.dispatched[0]!;
+
+      ctrl.emit(sessionId, 'task', {
+        task: {
+          id: taskId,
+          status: 'completed',
+          finalText: '收到，请@小肥鱼 确认下，另外 @不存在的人 不用管。'
+        }
+      });
+
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+      expect(fake.sent[0]?.mentions).toEqual([
+        { userId: '100', content: '小肥鱼', offset: 4 }
+      ]);
+
+      const decoded = decodePutMessage(fake.sent[0]!);
+      expect(decoded.atUserIdList).toEqual(['100']);
+      const dictionary = decoded.content?.richText?.elements?.dictionary ?? {};
+      const elements = (decoded.content?.richText?.elementIds ?? []).map(id => dictionary[id]!);
+      const atElements = elements.filter(element => element.tag === 5);
+      expect(atElements).toHaveLength(1);
+      const atType = protoRoot.lookupType('lark.entities.RichTextElement.AtProperty');
+      expect(atType.toObject(atType.decode(atElements[0]!.property!), { defaults: false })).toEqual({
+        userId: '100',
+        content: '小肥鱼'
+      });
+    });
+
+    it('sends autonomous reply as plain text without error when @name cannot be resolved', async () => {
+      const fake = fakeClient();
+      const ctrl = makeControllableRuntime();
+      const service = createService({ client: fake.client, runtime: ctrl.runtime });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+      await service.saveConfig({ replyForwardMode: 'final_only' });
+
+      await fake.emit({
+        messageId: 'om_inline_at_2',
+        fromId: '42',
+        chatId: '900001',
+        chatType: 2,
+        content: '/ai 问一下'
+      });
+      await vi.waitFor(() => expect(ctrl.dispatched).toHaveLength(1));
+      const { sessionId, taskId } = ctrl.dispatched[0]!;
+
+      ctrl.emit(sessionId, 'task', {
+        task: {
+          id: taskId,
+          status: 'completed',
+          finalText: '请 @未知同事 看下这个问题，邮箱 a@b.com。'
+        }
+      });
+
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+      expect(fake.sent[0]?.mentions).toBeUndefined();
+      const decoded = decodePutMessage(fake.sent[0]!);
+      expect(decoded.atUserIdList ?? []).toEqual([]);
+    });
+
+    it('auto-links @names in sendDraft and sendMessage without explicit at', async () => {
+      const fake = fakeClient();
+      const service = createService({ client: fake.client });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+
+      // 先通过 inbox 写入成员目录（100 -> 小肥鱼）
+      await fake.emit({
+        messageId: 'om_seed_member',
+        fromId: '100',
+        chatId: '900001',
+        chatType: 2,
+        content: '大家好'
+      });
+
+      // 1) sendDraft 补发自动解析裸 @
+      const seedItem = service.inbox()[0]!;
+      const draft = await service.createDraft({ itemId: seedItem.id, target: '900001', body: '@小肥鱼 请查收草稿' });
+      const sentDraft = await service.sendDraft(draft.id);
+      expect(sentDraft.state).toBe('sent');
+      expect(fake.sent[0]?.mentions).toEqual([{ userId: '100', content: '小肥鱼', offset: 0 }]);
+
+      // 2) sendMessage 未显式传 at 时兜底解析裸 @
+      const sentMsg = await service.sendMessage({ chat: '900001', text: '请 @小肥鱼 确认发布' });
+      expect(sentMsg.mentions).toEqual([{ userId: '100', name: '小肥鱼' }]);
+      expect(fake.sent[1]?.mentions).toEqual([{ userId: '100', content: '小肥鱼', offset: 2 }]);
+    });
+  });
 });

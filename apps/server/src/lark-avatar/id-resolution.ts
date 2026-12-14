@@ -1,5 +1,5 @@
 import type { LarkAvailableChat, LarkProtocolClientLike } from './protocol/client.js';
-import type { LarkChatInfo, LarkChatterInfo, LarkIncomingMessage } from './protocol/proto.js';
+import type { LarkChatInfo, LarkChatterInfo, LarkIncomingMessage, LarkMention } from './protocol/proto.js';
 import type { LarkAvatarInboxItem } from './types.js';
 
 export const larkAvatarResolutionErrorCodes = [
@@ -87,6 +87,41 @@ export interface ResolvedLarkMention {
   userId: string;
   name: string;
 }
+
+export interface InlineMentionToken {
+  /** 含 `@` 前缀的原文，例如 `@张三`。 */
+  raw: string;
+  /** 不含 `@` 前缀的显示名，例如 `张三`。 */
+  name: string;
+  /** `@` 在原文本中的 UTF-16 字符偏移量。 */
+  offset: number;
+}
+
+const inlineMentionEmailPrefixPattern = /[A-Za-z0-9._%+-]/;
+const inlineMentionNamePattern = /^([\p{L}\p{N}_](?:[\p{L}\p{N}_·•-]|\.(?=[\p{L}\p{N}_]))*)/u;
+const inlineMentionBoundaryTailPattern = /^[\p{L}\p{N}_]/u;
+const excludedInlineMentionNames = new Set(['all', '所有人']);
+
+/** 从正文中抽取裸 `@姓名` token，自动排除邮箱（`a@b.com`）与 `@all` / `@所有人`。 */
+export const extractInlineMentionTokens = (text: string): InlineMentionToken[] => {
+  if (!text || !text.includes('@')) return [];
+  const tokens: InlineMentionToken[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] !== '@') continue;
+    if (index > 0 && inlineMentionEmailPrefixPattern.test(text[index - 1]!)) continue;
+    const match = inlineMentionNamePattern.exec(text.slice(index + 1));
+    if (!match) continue;
+    const name = match[1]!;
+    if (excludedInlineMentionNames.has(name.toLowerCase())) continue;
+    tokens.push({
+      raw: `@${name}`,
+      name,
+      offset: index
+    });
+    index += name.length;
+  }
+  return tokens;
+};
 
 /** 对外统一结构：数字 ID 一律用十进制字符串，避免超过 2^53 时丢精度。 */
 export interface ResolvedLarkTarget {
@@ -534,6 +569,97 @@ export class LarkAvatarIdResolver {
       if (!resolved.has(mention.userId)) resolved.set(mention.userId, mention);
     }
     return [...resolved.values()];
+  }
+
+  /**
+   * 严格按唯一精确匹配解析单个显示名，用于正文裸 `@姓名` 自动链接；
+   * 查无此人、重名或仅模糊/子串命中时返回 `null`，绝不猜测提醒对象。
+   */
+  async resolveInlineMentionName(chat: ResolvedLarkChat, name: string): Promise<ResolvedLarkMention | null> {
+    const raw = name.trim().replace(/^@/, '').trim();
+    if (!raw || excludedInlineMentionNames.has(raw.toLowerCase())) return null;
+    const directory = await this.chatterDirectory(chat);
+    return this.resolveExactFromDirectory(chat, directory, raw);
+  }
+
+  /**
+   * 从正文中抽取裸 `@姓名` 并解析为有序的 `LarkMention[]`（携带精确 `offset` 与 `content`）。
+   * 未命中或重名项会被静默保留为纯文本并记录 warning，不影响其余已解析的 mention。
+   */
+  async resolveInlineMentions(chat: ResolvedLarkChat, text: string): Promise<LarkMention[]> {
+    const tokens = extractInlineMentionTokens(text);
+    if (!tokens.length) return [];
+    const directory = await this.chatterDirectory(chat);
+    if (!directory.length) return [];
+
+    const mentions: LarkMention[] = [];
+    let cursor = 0;
+    for (const token of tokens) {
+      if (token.offset < cursor) continue;
+      const afterAt = text.slice(token.offset + 1);
+      const directoryMatch = this.matchLongestExactDirectoryName(afterAt, directory);
+      const candidateName = directoryMatch ?? token.name;
+      if (excludedInlineMentionNames.has(candidateName.toLowerCase())) continue;
+
+      const resolved = await this.resolveExactFromDirectory(chat, directory, candidateName);
+      if (!resolved) continue;
+
+      const actualContent = text.slice(token.offset + 1, token.offset + 1 + candidateName.length);
+      mentions.push({
+        userId: resolved.userId,
+        content: actualContent,
+        offset: token.offset
+      });
+      cursor = token.offset + 1 + actualContent.length;
+    }
+    return mentions;
+  }
+
+  private matchLongestExactDirectoryName(afterAt: string, directory: ChatterDirectoryEntry[]): string | null {
+    const lowerAfterAt = afterAt.toLowerCase();
+    let best: string | null = null;
+    for (const entry of directory) {
+      const name = entry.name.trim();
+      if (!name || name.length <= (best?.length ?? 0)) continue;
+      if (!lowerAfterAt.startsWith(name.toLowerCase())) continue;
+      const tail = afterAt.slice(name.length);
+      if (tail && inlineMentionBoundaryTailPattern.test(tail)) continue;
+      best = afterAt.slice(0, name.length);
+    }
+    return best;
+  }
+
+  private async resolveExactFromDirectory(
+    chat: ResolvedLarkChat,
+    directory: ChatterDirectoryEntry[],
+    rawName: string
+  ): Promise<ResolvedLarkMention | null> {
+    const wanted = normalized(rawName);
+    const exact = directory.filter(entry => normalized(entry.name) === wanted);
+    if (!exact.length) {
+      this.log.warn(`飞书替身在群「${chat.name || chat.webChatId}」中未找到 @${rawName} 的精确成员匹配，保留纯文本`);
+      return null;
+    }
+    if (exact.length > 1) {
+      this.log.warn(`飞书替身在群「${chat.name || chat.webChatId}」中匹配到 ${exact.length} 个同名成员 @${rawName}，保留纯文本`);
+      return null;
+    }
+    const entry = exact[0]!;
+    try {
+      if (numericIdPattern.test(entry.webId)) {
+        return { userId: this.toDecimalId(entry.webId, 'userId'), name: entry.name || rawName };
+      }
+      const chatter = await this.lookupChatter(entry.webId);
+      return {
+        userId: this.toDecimalId(chatter.id, `用户 ${entry.webId} 的 userId`),
+        name: chatter.name || entry.name || rawName
+      };
+    } catch (error) {
+      this.log.warn(
+        `飞书替身解析成员 @${rawName}（${entry.webId}）userId 失败，保留纯文本：${error instanceof Error ? error.message : String(error)}`
+      );
+      return null;
+    }
   }
 
   async resolveTarget(input: {

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  extractInlineMentionTokens,
   LarkAvatarIdResolver,
   LarkAvatarResolutionError,
   type LarkAvatarIdResolverOptions
@@ -536,5 +537,64 @@ describe('lark avatar service resolution wiring', () => {
   it('reports not logged in before a session is established', async () => {
     const service = makeService(fakeClient().client);
     await expect(service.resolveChat('900001')).rejects.toMatchObject({ code: 'NOT_LOGGED_IN' });
+  });
+});
+
+describe('inline @mention extraction and strict resolution (#95)', () => {
+  it('extracts Chinese, English, middle-dot and markdown mentions while excluding emails and @all', () => {
+    const text = [
+      '请@张三、**@Alice** 和 [@艾力·买买提](https://example.com) 看一下，',
+      '联系 foo.bar@example.com 或 @all / @ALL / @所有人，',
+      '另外 > @alice.bob_1 已确认。'
+    ].join('');
+
+    const tokens = extractInlineMentionTokens(text);
+    expect(tokens.map(token => token.name)).toEqual([
+      '张三',
+      'Alice',
+      '艾力·买买提',
+      'alice.bob_1'
+    ]);
+    for (const token of tokens) {
+      expect(text.slice(token.offset, token.offset + token.raw.length)).toBe(token.raw);
+    }
+  });
+
+  it('resolves unique exact matches and returns null on ambiguous, fuzzy or missing names', async () => {
+    const fake = fakeClient({
+      chats: [chatInfo({ id: '900001', name: '测试群', type: 2, lastMessagePosition: 3 })],
+      chatters: [
+        chatter({ id: '5001', name: '张三' }),
+        chatter({ id: '5002', name: '重名同学' }),
+        chatter({ id: '5003', name: '重名同学' }),
+        chatter({ id: '5004', name: '李四研发' }),
+        chatter({ id: '5005', name: 'John Doe' })
+      ],
+      messages: [
+        incoming({ messageId: '700001', chatId: '900001', fromId: '5001', position: 1 }),
+        incoming({ messageId: '700002', chatId: '900001', fromId: '5002', position: 2, atUserIds: ['5003', '5004', '5005'] })
+      ]
+    });
+    const resolver = makeResolver(fake.client);
+    const chat = await resolver.resolveChat('900001');
+
+    // 唯一精确命中
+    await expect(resolver.resolveInlineMentionName(chat, '张三')).resolves.toEqual({
+      userId: '5001',
+      name: '张三'
+    });
+    // 重名与仅子串/模糊命中必须返回 null
+    await expect(resolver.resolveInlineMentionName(chat, '重名同学')).resolves.toBeNull();
+    await expect(resolver.resolveInlineMentionName(chat, '李四')).resolves.toBeNull();
+    await expect(resolver.resolveInlineMentionName(chat, '查无此人')).resolves.toBeNull();
+
+    // 正文批量解析：保留精确命中的 offset，跳过重名/模糊/未知，且支持带空格的目录名
+    const body = '@张三 请和 @重名同学、@李四、@John Doe 以及 @查无此人 同步，再确认一次 @张三。';
+    const resolved = await resolver.resolveInlineMentions(chat, body);
+    expect(resolved).toEqual([
+      { userId: '5001', content: '张三', offset: body.indexOf('@张三') },
+      { userId: '5005', content: 'John Doe', offset: body.indexOf('@John Doe') },
+      { userId: '5001', content: '张三', offset: body.lastIndexOf('@张三') }
+    ]);
   });
 });
