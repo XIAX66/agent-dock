@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { listenOptions } from './service.js';
+import { createCompanionNameResolver, listenOptions } from './service.js';
 
 describe('server listen options', () => {
   it('turns the default IPv4 wildcard into an exclusive dual-stack socket', () => {
@@ -17,5 +17,14 @@ describe('server listen options', () => {
       port: 4310,
       exclusive: true
     });
+  });
+});
+
+describe('createCompanionNameResolver', () => {
+  it('reads companion name from assistant.getCompanion() and trims whitespace', async () => {
+    expect(await createCompanionNameResolver(undefined)()).toBeUndefined();
+    expect(await createCompanionNameResolver({ getCompanion: async () => undefined })()).toBeUndefined();
+    expect(await createCompanionNameResolver({ getCompanion: async () => ({ name: '   ' }) })()).toBeUndefined();
+    expect(await createCompanionNameResolver({ getCompanion: async () => ({ name: '  年糕  ' }) })()).toBe('年糕');
   });
 });

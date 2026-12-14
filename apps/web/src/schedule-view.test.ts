@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildScheduleSessionSeed } from '../../server/src/schedules/service';
-import { bindableSessions, canResume, cronToRecurrence, defaultAppendTarget, describeScheduleRule, describeTrigger, emptyScheduleForm, filterAndPartitionSchedules, isMainSessionScheduleTarget, isScheduledSession, resolveScheduleTargetView, SCHEDULE_MAIN_SESSION_ID, scheduleFormToInput, scheduleFormToUpdate, scheduleNeedsAttention, scheduleState, scheduleToForm, describeCountdown, summarizeSchedules, type HydratedScheduleItem } from './schedule-view';
+import { bindableSessions, canResume, computeScheduleUpcomingPreview, cronToRecurrence, defaultAppendTarget, describeScheduleRule, describeTrigger, emptyScheduleForm, filterAndPartitionSchedules, isMainSessionScheduleTarget, isScheduledSession, resolveScheduleTargetView, SCHEDULE_MAIN_SESSION_ID, scheduleFormToInput, scheduleFormToUpdate, scheduleNeedsAttention, scheduleState, scheduleToForm, describeCountdown, summarizeSchedules, type HydratedScheduleItem } from './schedule-view';
 import type { Agent, Schedule, Session } from './api';
 
 const now = new Date('2026-10-14T10:00:00Z');
@@ -241,5 +241,42 @@ describe('enriched schedule view helpers', () => {
 
     const attention = filterAndPartitionSchedules(items, 'attention', '');
     expect(attention.inactiveItems.map(i => i.schedule.id)).toEqual(['sch_fail']);
+  });
+
+  it('falls back to authoritative schedule.nextRunAt for non-local timezone or unsupported cron previews', () => {
+    const authoritativeNext = '2026-10-15T14:00:00.000Z';
+    // 非本地时区：不拿浏览器本地时间算 cron，直接回退服务端 nextRunAt
+    expect(computeScheduleUpcomingPreview(
+      { enabled: true, cron: '0 9 * * *', nextRunAt: authoritativeNext, intervalMinutes: null, runAt: null },
+      true,
+      now
+    )).toEqual([new Date(authoritativeNext)]);
+
+    // 本地时区但 nextCronRuns 无法解析（@daily / 6 段表达式）：同样回退 nextRunAt
+    expect(computeScheduleUpcomingPreview(
+      { enabled: true, cron: '@daily', nextRunAt: authoritativeNext, intervalMinutes: null, runAt: null },
+      false,
+      now
+    )).toEqual([new Date(authoritativeNext)]);
+
+    // 本地时区标准 5 段 cron：正常返回 3 次本地预告
+    const localRuns = computeScheduleUpcomingPreview(
+      { enabled: true, cron: '0 9 * * *', nextRunAt: authoritativeNext, intervalMinutes: null, runAt: null },
+      false,
+      now
+    );
+    expect(localRuns).toHaveLength(3);
+
+    // 未启用或无 nextRunAt 的非本地任务返回空
+    expect(computeScheduleUpcomingPreview(
+      { enabled: true, cron: '0 9 * * *', nextRunAt: null, intervalMinutes: null, runAt: null },
+      true,
+      now
+    )).toEqual([]);
+    expect(computeScheduleUpcomingPreview(
+      { enabled: false, cron: '0 9 * * *', nextRunAt: authoritativeNext, intervalMinutes: null, runAt: null },
+      true,
+      now
+    )).toEqual([]);
   });
 });

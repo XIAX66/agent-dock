@@ -83,6 +83,16 @@ function resolveEarlyServerTarget(env: NodeJS.ProcessEnv): { host: string; port:
   return { host, port, databaseUrl };
 }
 
+/** 解析当前陪伴名称：从 assistant_settings（assistant.getCompanion）读取，避免读错 config 表。 */
+export function createCompanionNameResolver(
+  assistant: { getCompanion(): Promise<{ name?: string } | undefined> } | undefined
+): () => Promise<string | undefined> {
+  return async () => {
+    const name = (await assistant?.getCompanion())?.name?.trim();
+    return name ? name : undefined;
+  };
+}
+
 export async function startLocalServer(options: StartLocalServerOptions = {}): Promise<LocalServer> {
   const env = options.env ?? process.env;
   const early = resolveEarlyServerTarget(env);
@@ -185,16 +195,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       resolveSession: id => runtime.getSessionWithTitle(id),
       resolveLarkBinding: (sessionId, hint) => scheduleLarkLookup(sessionId, hint),
       listLarkBots: async () => (await readLarkConfigs(repos.config)).map(bot => ({ appId: bot.appId, name: bot.name })),
-      resolveCompanionName: async () => {
-        const raw = await repos.config.get('assistant.companion');
-        if (!raw) return undefined;
-        try {
-          const parsed = JSON.parse(raw) as { name?: unknown };
-          return typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : undefined;
-        } catch {
-          return undefined;
-        }
-      }
+      resolveCompanionName: createCompanionNameResolver(assistant)
     });
     const legacyLarkNotify = createLarkNotifier(repos, env, () => assistant?.lifecycle.lineage() ?? []);
     notifications = new NotificationService({

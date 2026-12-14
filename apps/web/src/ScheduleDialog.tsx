@@ -61,6 +61,7 @@ import { useToast } from './Toast';
 import {
   bindableSessions,
   canResume,
+  computeScheduleUpcomingPreview,
   defaultAppendTarget,
   deliveryHints,
   deliveryLabels,
@@ -288,20 +289,10 @@ function ScheduleDetailDrawer({
     placeholderData: item.recentRuns.length ? item.recentRuns : undefined
   });
 
-  const upcomingPreview = useMemo(() => {
-    if (!schedule.enabled) return [];
-    if (schedule.intervalMinutes) {
-      const first = schedule.nextRunAt ? new Date(schedule.nextRunAt) : new Date(now.getTime() + schedule.intervalMinutes * 60_000);
-      if (Number.isNaN(first.getTime())) return [];
-      return [first, ...nextIntervalRuns(schedule.intervalMinutes, first, 2)];
-    }
-    if (schedule.cron) return nextCronRuns(schedule.cron, now, 3);
-    if (schedule.runAt) {
-      const at = new Date(schedule.runAt);
-      return Number.isNaN(at.getTime()) ? [] : [at];
-    }
-    return [];
-  }, [schedule.enabled, schedule.intervalMinutes, schedule.nextRunAt, schedule.cron, schedule.runAt, now]);
+  const upcomingPreview = useMemo(
+    () => computeScheduleUpcomingPreview(schedule, rule.isNonLocalTimezone, now),
+    [schedule.enabled, schedule.intervalMinutes, schedule.nextRunAt, schedule.cron, schedule.runAt, rule.isNonLocalTimezone, now]
+  );
 
   const runList = runs.data ?? item.recentRuns;
 

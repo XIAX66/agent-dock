@@ -1,6 +1,6 @@
 import { isMainSessionScheduleTarget, SCHEDULE_MAIN_SESSION_ID } from '@agent-dock/agent-dock-shared';
 import type { Agent, CreateScheduleInput, Schedule, ScheduleDelivery, ScheduleRun, ScheduleTargetKind, ScheduleTargetLarkInfo, Session, UpdateScheduleInput } from './api';
-import { defaultRecurrence, describeCron, describeCronNatural, describeInterval, recurrenceToTrigger, toLocalInput, type Recurrence } from './recurrence';
+import { defaultRecurrence, describeCron, describeCronNatural, describeInterval, nextCronRuns, nextIntervalRuns, recurrenceToTrigger, toLocalInput, type Recurrence } from './recurrence';
 import { modelBadge, modelBadgeText } from './model-label';
 import { describeActivityTime } from './session-details';
 import { bi, localizedRecord } from './i18n';
@@ -304,6 +304,40 @@ export function describePastRunTime(iso: string, now: Date): string {
 /** 下次触发是否在指定分钟窗口内（默认 60 分钟内），用于视觉高亮即将执行的任务。 */
 export function isImminentRun(at: Date, now: Date, windowMinutes = 60): boolean {
   return at.getTime() - now.getTime() <= windowMinutes * 60_000;
+}
+
+/**
+ * 计算任务详情抽屉里的后续触发时间预览。
+ * 非本地时区或客户端无法解析的 cron（如 @daily / 6 段表达式）直接回退服务端权威 `nextRunAt`，
+ * 避免用浏览器本地时区算出一组漂移的时间。
+ */
+export function computeScheduleUpcomingPreview(
+  schedule: Pick<Schedule, 'enabled' | 'intervalMinutes' | 'nextRunAt' | 'cron' | 'runAt'>,
+  isNonLocalTimezone: boolean,
+  now: Date
+): Date[] {
+  if (!schedule.enabled) return [];
+  if (schedule.intervalMinutes) {
+    const first = schedule.nextRunAt ? new Date(schedule.nextRunAt) : new Date(now.getTime() + schedule.intervalMinutes * 60_000);
+    if (Number.isNaN(first.getTime())) return [];
+    return [first, ...nextIntervalRuns(schedule.intervalMinutes, first, 2)];
+  }
+  if (schedule.cron) {
+    if (!isNonLocalTimezone) {
+      const runs = nextCronRuns(schedule.cron, now, 3);
+      if (runs.length > 0) return runs;
+    }
+    if (schedule.nextRunAt) {
+      const next = new Date(schedule.nextRunAt);
+      return Number.isNaN(next.getTime()) ? [] : [next];
+    }
+    return [];
+  }
+  if (schedule.runAt) {
+    const at = new Date(schedule.runAt);
+    return Number.isNaN(at.getTime()) ? [] : [at];
+  }
+  return [];
 }
 
 export interface ScheduleTargetView {
