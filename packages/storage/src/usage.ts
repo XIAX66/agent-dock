@@ -207,6 +207,18 @@ function summarizePrompt(prompt: string | null | undefined): string | undefined 
   return line.length > 60 ? `${line.slice(0, 60)}…` : line;
 }
 
+function loadAgentNames(sqlite: Database.Database): Map<string, string> {
+  const agentNames = new Map<string, string>();
+  for (const a of sqlite.prepare('SELECT id, json FROM agent_configs').all() as Array<{ id: string; json: string }>) {
+    try {
+      const parsed = JSON.parse(a.json) as { name?: string };
+      const name = parsed.name?.trim();
+      if (name) agentNames.set(a.id, name);
+    } catch { /* ignore malformed */ }
+  }
+  return agentNames;
+}
+
 export function createUsageRepository(sqlite: Database.Database): UsageRepository {
   initUsageSchema(sqlite);
 
@@ -400,13 +412,7 @@ export function createUsageRepository(sqlite: Database.Database): UsageRepositor
           LIMIT ?
         `).all(...params, safeLimit) as Array<AggRow & { group_key: string; last_active_at: string }>;
 
-        const agentNames = new Map<string, string>();
-        for (const a of sqlite.prepare('SELECT id, json FROM agent_configs').all() as Array<{ id: string; json: string }>) {
-          try {
-            const parsed = JSON.parse(a.json) as { name?: string };
-            if (parsed.name) agentNames.set(a.id, parsed.name);
-          } catch { /* ignore malformed */ }
-        }
+        const agentNames = loadAgentNames(sqlite);
 
         const items: UsageBreakdownItem[] = rows.map(row => ({
           key: row.group_key,
@@ -421,23 +427,25 @@ export function createUsageRepository(sqlite: Database.Database): UsageRepositor
 
       if (groupBy === 'model') {
         const rows = sqlite.prepare(`
-          SELECT COALESCE(NULLIF(TRIM(u.model), ''), '默认模型') AS group_key,
-                 MAX(u.agent_id) AS sample_agent_id,
+          SELECT u.agent_id AS agent_id,
+                 COALESCE(NULLIF(TRIM(u.model), ''), '默认模型') AS model_name,
                  MAX(u.created_at) AS last_active_at,
                  ${AGG_COLUMNS}
           FROM turn_usage u
           ${where}
-          GROUP BY group_key
-          ORDER BY total_tokens DESC
+          GROUP BY u.agent_id, model_name
+          ORDER BY total_tokens DESC, u.agent_id ASC, model_name ASC
           LIMIT ?
-        `).all(...params, safeLimit) as Array<AggRow & { group_key: string; sample_agent_id: string; last_active_at: string }>;
+        `).all(...params, safeLimit) as Array<AggRow & { agent_id: string; model_name: string; last_active_at: string }>;
+
+        const agentNames = loadAgentNames(sqlite);
 
         const items: UsageBreakdownItem[] = rows.map(row => ({
-          key: row.group_key,
-          label: row.group_key,
-          sublabel: row.sample_agent_id,
-          model: row.group_key,
-          agentId: row.sample_agent_id,
+          key: `${row.agent_id}::${row.model_name}`,
+          label: row.model_name,
+          sublabel: agentNames.get(row.agent_id) || row.agent_id,
+          model: row.model_name,
+          agentId: row.agent_id,
           lastActiveAt: row.last_active_at,
           totals: rowToTotals(row)
         }));

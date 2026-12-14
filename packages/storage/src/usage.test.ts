@@ -109,7 +109,10 @@ describe('turn_usage 统计仓储', () => {
       expect(bySession.items[1]!.label).toBe('架构改造');
 
       const byModel = await repos.usage.breakdown('model');
-      expect(byModel.items.map(i => i.key)).toEqual(['gemini-4-neon', 'claude-opus']);
+      expect(byModel.items.map(i => ({ key: i.key, label: i.label, sublabel: i.sublabel, agentId: i.agentId, model: i.model }))).toEqual([
+        { key: 'antigravity::gemini-4-neon', label: 'gemini-4-neon', sublabel: 'antigravity', agentId: 'antigravity', model: 'gemini-4-neon' },
+        { key: 'claude::claude-opus', label: 'claude-opus', sublabel: 'claude', agentId: 'claude', model: 'claude-opus' }
+      ]);
 
       expect(computeTps(0, 1000)).toBeNull();
       expect(computeTps(100, 0)).toBeNull();
@@ -172,6 +175,104 @@ describe('turn_usage 统计仓储', () => {
       expect(byAgentMap.get('claude')?.cacheHitRate).toBe(85);
       expect(byAgentMap.get('codex')?.cacheHitRate).toBe(33.3);
       expect(byAgentMap.get('cursor')?.cacheHitRate).toBeNull();
+    } finally {
+      repos.close();
+    }
+  });
+
+  it('按模型聚合按 (agent_id, model) 拆分，不合并多 Agent 的空模型或同名模型记录 (#93)', async () => {
+    const repos = createRepositories(':memory:');
+    try {
+      await repos.agents.save({
+        id: 'cc-ark',
+        name: 'Claude Code（Ark）',
+        command: 'claude',
+        args: [],
+        protocol: 'acp',
+        cwd: '/repo/ark',
+        env: {},
+        permissionMode: 'full-trust',
+        timeout: 600,
+        capabilities: { pause: false, resume: true },
+        builtin: false
+      });
+      await repos.agents.save({
+        id: 'trae',
+        name: 'Trae',
+        command: 'traecli',
+        args: [],
+        protocol: 'acp',
+        cwd: '/repo/trae',
+        env: {},
+        permissionMode: 'full-trust',
+        timeout: 600,
+        capabilities: { pause: false, resume: true },
+        builtin: true
+      });
+
+      await repos.sessions.save({
+        id: 'ses_trae', agentId: 'trae', state: 'idle', cwd: '/repo/trae',
+        permissionMode: 'full-trust', runId: 'run_trae', createdAt: '2026-12-10T01:00:00.000Z', updatedAt: '2026-12-10T01:00:00.000Z'
+      });
+      await repos.sessions.save({
+        id: 'ses_ark', agentId: 'cc-ark', state: 'idle', cwd: '/repo/ark',
+        permissionMode: 'full-trust', runId: 'run_ark', createdAt: '2026-12-10T01:00:00.000Z', updatedAt: '2026-12-10T01:00:00.000Z'
+      });
+
+      // Trae：无 model（null），无费用
+      await repos.usage.save({
+        id: 'u_trae_1', sessionId: 'ses_trae', requestId: 'req_t1', agentId: 'trae', cwd: '/repo/trae', model: null,
+        inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, totalTokens: 1200,
+        costUsd: null, source: 'acp', createdAt: '2026-12-10T02:00:00.000Z'
+      });
+      // cc-ark：无 model（含纯空白字符串），带真实费用 $123.24
+      await repos.usage.save({
+        id: 'u_ark_1', sessionId: 'ses_ark', requestId: 'req_a1', agentId: 'cc-ark', cwd: '/repo/ark', model: '   ',
+        inputTokens: 300, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, totalTokens: 400,
+        costUsd: 123.24, source: 'acp', createdAt: '2026-12-10T02:05:00.000Z'
+      });
+      // 两个不同 Agent 使用同名非空模型，也应按 Agent 拆分不串费用
+      await repos.usage.save({
+        id: 'u_trae_shared', sessionId: 'ses_trae', requestId: 'req_t2', agentId: 'trae', cwd: '/repo/trae', model: 'claude-sonnet-4',
+        inputTokens: 500, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, totalTokens: 600,
+        costUsd: 0, source: 'acp', createdAt: '2026-12-10T03:00:00.000Z'
+      });
+      await repos.usage.save({
+        id: 'u_ark_shared', sessionId: 'ses_ark', requestId: 'req_a2', agentId: 'cc-ark', cwd: '/repo/ark', model: 'claude-sonnet-4',
+        inputTokens: 200, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, totalTokens: 250,
+        costUsd: 9.5, source: 'acp', createdAt: '2026-12-10T03:05:00.000Z'
+      });
+
+      const byModel = await repos.usage.breakdown('model');
+      expect(byModel.items.map(i => ({
+        key: i.key,
+        label: i.label,
+        sublabel: i.sublabel,
+        agentId: i.agentId,
+        model: i.model,
+        totalTokens: i.totals.totalTokens,
+        costUsd: i.totals.costUsd
+      }))).toEqual([
+        { key: 'trae::默认模型', label: '默认模型', sublabel: 'Trae', agentId: 'trae', model: '默认模型', totalTokens: 1200, costUsd: 0 },
+        { key: 'trae::claude-sonnet-4', label: 'claude-sonnet-4', sublabel: 'Trae', agentId: 'trae', model: 'claude-sonnet-4', totalTokens: 600, costUsd: 0 },
+        { key: 'cc-ark::默认模型', label: '默认模型', sublabel: 'Claude Code（Ark）', agentId: 'cc-ark', model: '默认模型', totalTokens: 400, costUsd: 123.24 },
+        { key: 'cc-ark::claude-sonnet-4', label: 'claude-sonnet-4', sublabel: 'Claude Code（Ark）', agentId: 'cc-ark', model: 'claude-sonnet-4', totalTokens: 250, costUsd: 9.5 }
+      ]);
+
+      // 未在 agent_configs 注册的 agentId 仍回退为原始 agent_id
+      await repos.usage.save({
+        id: 'u_unknown_1', sessionId: 'ses_unknown', requestId: 'req_u1', agentId: 'custom-unregistered', cwd: '/repo/u', model: null,
+        inputTokens: 50, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, totalTokens: 100,
+        costUsd: 1.25, source: 'acp', createdAt: '2026-12-10T04:00:00.000Z'
+      });
+      const withUnregistered = await repos.usage.breakdown('model');
+      const unregisteredItem = withUnregistered.items.find(i => i.key === 'custom-unregistered::默认模型');
+      expect(unregisteredItem).toMatchObject({
+        label: '默认模型',
+        sublabel: 'custom-unregistered',
+        agentId: 'custom-unregistered',
+        totals: { totalTokens: 100, costUsd: 1.25 }
+      });
     } finally {
       repos.close();
     }
