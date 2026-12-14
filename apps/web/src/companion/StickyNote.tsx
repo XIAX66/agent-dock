@@ -10,6 +10,7 @@ import { formatWaitingAge, isSafeHttpUrl, noteTilt, noteTone, noteToneLabel, res
 import { burst, prefersReducedMotion } from './effects';
 import { useCompanion, useCompanionNav } from './useCompanion';
 import { useCompanionStore } from './companion-store';
+import { HoverTooltip } from '../HoverTooltip';
 import { bi, useBi, useLocale } from '../i18n';
 
 const verdictLabel: Record<AssistantReview['verdict'], string> = { get accepted() { return bi("验收通过", "Approved"); }, get rework() { return bi("打回返工", "Rework"); }, get needs_user() { return bi("需要你拍板", "Needs Input"); }, get cancelled() { return bi("已取消", "Cancelled"); } };
@@ -161,12 +162,34 @@ export const StickyNote = memo(function StickyNote({ task, index, expanded, high
   const actionLabelPrefix = L(`便签「${displayTitle}」`, `Note "${displayTitle}"`);
 
   const actions = <div className="ui-note-actions">
-    {task.sessionId && <button type="button" className="ui-note-action" data-primary={expanded || undefined} onClick={() => openSession('primary')} aria-label={L(`${actionLabelPrefix}：打开会话`, `${actionLabelPrefix}: Open session`)} title={L("打开对应的侧边会话", "Open side session")}><ExternalLink size={12}/><span className="ui-note-action-text">{L("打开", "Open")}</span></button>}
-    {task.sessionId && <button type="button" className="ui-note-action max-lg:hidden" onClick={() => openSession('pane')} aria-label={L(`${actionLabelPrefix}：在副屏打开`, `${actionLabelPrefix}: Open in split pane`)} title={L("在副屏并排打开", "Open in side pane")}><PanelRightOpen size={12}/><span className="ui-note-action-text">{L("副屏", "Split")}</span></button>}
-    {task.plan && !closed && <button type="button" className="ui-note-action" data-primary={!task.sessionId || undefined} disabled={start.isPending} onClick={() => start.mutate()} aria-label={L(`${actionLabelPrefix}：开工`, `${actionLabelPrefix}: Start`)} title={L("按计划开工", "Start plan")}>{start.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Play size={12}/>}<span className="ui-note-action-text">{L("开工", "Start")}</span></button>}
-    <button type="button" className="ui-note-action" onClick={ask} aria-label={L(`${actionLabelPrefix}：问问${kittenName}`, `${actionLabelPrefix}: Ask ${kittenName}`)} title={L(`把这张便签带去问${kittenName}`, `Ask ${kittenName} about this note`)}><MessageCircleHeart size={12}/><span className="ui-note-action-text">{L("问问", "Ask ")}{kittenName}</span></button>
-    {task.adopted && task.sessionId && <button type="button" className="ui-note-action" data-danger={confirmRelease ? '' : undefined} data-confirm={confirmRelease || undefined} disabled={release.isPending} onClick={() => { if (confirmRelease) release.mutate(); else setConfirmRelease(true); }} aria-label={confirmRelease ? L(`${actionLabelPrefix}：再点一次确认解除接管`, `${actionLabelPrefix}: Click again to release`) : L(`${actionLabelPrefix}：解除接管`, `${actionLabelPrefix}: Release`)} title={confirmRelease ? L("再点一次确认解除接管（保留对话历史）", "Click again to release (keeps history)") : L("解除小猫接管，回归普通会话", "Release from companion back to normal session")}>{release.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Unlink size={12}/>}<span className="ui-note-action-text">{confirmRelease ? L("确认解绑？", "Confirm?") : L("解绑", "Release")}</span></button>}
-    {!closed && <button type="button" className="ui-note-action" data-danger="" data-confirm={confirmCancel || undefined} disabled={cancel.isPending} onClick={() => { if (confirmCancel) cancel.mutate(); else setConfirmCancel(true); }} aria-label={confirmCancel ? L(`${actionLabelPrefix}：再点一次确认取消`, `${actionLabelPrefix}: Click again to cancel`) : L(`${actionLabelPrefix}：取消`, `${actionLabelPrefix}: Cancel`)} title={confirmCancel ? L("再点一次确认撕掉", "Click again to cancel note") : L("取消这张便签", "Cancel this note")}>{cancel.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Trash2 size={12}/>}<span className="ui-note-action-text">{confirmCancel ? L("确认撕掉？", "Confirm?") : L("取消", "Cancel")}</span></button>}
+    {task.sessionId && (
+      <HoverTooltip content={L("打开对应的侧边会话", "Open side session")} side="top">
+        <button type="button" className="ui-note-action" data-primary={expanded || undefined} onClick={() => openSession('primary')} aria-label={L(`${actionLabelPrefix}：打开会话`, `${actionLabelPrefix}: Open session`)}><ExternalLink size={12}/><span className="ui-note-action-text">{L("打开", "Open")}</span></button>
+      </HoverTooltip>
+    )}
+    {task.sessionId && (
+      <HoverTooltip content={L("在副屏并排打开", "Open in side pane")} side="top">
+        <button type="button" className="ui-note-action max-lg:hidden" onClick={() => openSession('pane')} aria-label={L(`${actionLabelPrefix}：在副屏打开`, `${actionLabelPrefix}: Open in split pane`)}><PanelRightOpen size={12}/><span className="ui-note-action-text">{L("副屏", "Split")}</span></button>
+      </HoverTooltip>
+    )}
+    {task.plan && !closed && (
+      <HoverTooltip content={L("按计划开工", "Start plan")} side="top">
+        <button type="button" className="ui-note-action" data-primary={!task.sessionId || undefined} disabled={start.isPending} onClick={() => start.mutate()} aria-label={L(`${actionLabelPrefix}：开工`, `${actionLabelPrefix}: Start`)}>{start.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Play size={12}/>}<span className="ui-note-action-text">{L("开工", "Start")}</span></button>
+      </HoverTooltip>
+    )}
+    <HoverTooltip content={L(`把这张便签带去问${kittenName}`, `Ask ${kittenName} about this note`)} side="top">
+      <button type="button" className="ui-note-action" onClick={ask} aria-label={L(`${actionLabelPrefix}：问问${kittenName}`, `${actionLabelPrefix}: Ask ${kittenName}`)}><MessageCircleHeart size={12}/><span className="ui-note-action-text">{L("问问", "Ask ")}{kittenName}</span></button>
+    </HoverTooltip>
+    {task.adopted && task.sessionId && (
+      <HoverTooltip content={confirmRelease ? L("再点一次确认解除接管（保留对话历史）", "Click again to release (keeps history)") : L("解除小猫接管，回归普通会话", "Release from companion back to normal session")} side="top">
+        <button type="button" className="ui-note-action" data-danger={confirmRelease ? '' : undefined} data-confirm={confirmRelease || undefined} disabled={release.isPending} onClick={() => { if (confirmRelease) release.mutate(); else setConfirmRelease(true); }} aria-label={confirmRelease ? L(`${actionLabelPrefix}：再点一次确认解除接管`, `${actionLabelPrefix}: Click again to release`) : L(`${actionLabelPrefix}：解除接管`, `${actionLabelPrefix}: Release`)}>{release.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Unlink size={12}/>}<span className="ui-note-action-text">{confirmRelease ? L("确认解绑？", "Confirm?") : L("解绑", "Release")}</span></button>
+      </HoverTooltip>
+    )}
+    {!closed && (
+      <HoverTooltip content={confirmCancel ? L("再点一次确认撕掉", "Click again to cancel note") : L("取消这张便签", "Cancel this note")} side="top">
+        <button type="button" className="ui-note-action" data-danger="" data-confirm={confirmCancel || undefined} disabled={cancel.isPending} onClick={() => { if (confirmCancel) cancel.mutate(); else setConfirmCancel(true); }} aria-label={confirmCancel ? L(`${actionLabelPrefix}：再点一次确认取消`, `${actionLabelPrefix}: Click again to cancel`) : L(`${actionLabelPrefix}：取消`, `${actionLabelPrefix}: Cancel`)}>{cancel.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Trash2 size={12}/>}<span className="ui-note-action-text">{confirmCancel ? L("确认撕掉？", "Confirm?") : L("取消", "Cancel")}</span></button>
+      </HoverTooltip>
+    )}
   </div>;
 
   return <div className="ui-note-slot" data-flip-id={task.id} data-expanded={expanded || undefined} style={{ '--i': index } as CSSProperties}>
@@ -231,24 +254,30 @@ export const StickyNote = memo(function StickyNote({ task, index, expanded, high
                   aria-label={L("当前阶段标题", "Current stage title")}
                   className="ui-field h-7 min-w-0 flex-1 rounded-md border border-zinc-300 bg-white px-2 text-[12px] text-zinc-900"
                 />
-                <button type="submit" disabled={saveStage.isPending} className="inline-flex h-7 items-center gap-1 rounded-md bg-zinc-900 px-2 text-[11.5px] font-medium text-white hover:bg-zinc-700 disabled:opacity-45">
-                  {saveStage.isPending ? <LoaderCircle size={11} className="animate-spin"/> : <Check size={11}/>}
-                  {L("保存", "Save")}
-                </button>
-                <button type="button" onClick={() => { setEditingStage(false); setStageDraft(task.stageTitle ?? ''); }} className="grid h-7 w-7 place-items-center rounded-md text-zinc-500 hover:bg-zinc-900/5 hover:text-zinc-800" aria-label={L("取消编辑", "Cancel edit")}>
-                  <X size={12}/>
-                </button>
+                <HoverTooltip content={L("保存阶段标题", "Save stage title")} side="top">
+                  <button type="submit" disabled={saveStage.isPending} aria-label={L("保存阶段标题", "Save stage title")} className="inline-flex h-7 items-center gap-1 rounded-md bg-zinc-900 px-2 text-[11.5px] font-medium text-white hover:bg-zinc-700 disabled:opacity-45">
+                    {saveStage.isPending ? <LoaderCircle size={11} className="animate-spin"/> : <Check size={11}/>}
+                    {L("保存", "Save")}
+                  </button>
+                </HoverTooltip>
+                <HoverTooltip content={L("取消编辑", "Cancel edit")} side="top">
+                  <button type="button" onClick={() => { setEditingStage(false); setStageDraft(task.stageTitle ?? ''); }} className="grid h-7 w-7 place-items-center rounded-md text-zinc-500 hover:bg-zinc-900/5 hover:text-zinc-800" aria-label={L("取消编辑", "Cancel edit")}>
+                    <X size={12}/>
+                  </button>
+                </HoverTooltip>
               </form>
             ) : (
               <div className="flex items-center">
-                <button
-                  type="button"
-                  onClick={() => { setStageDraft(task.stageTitle ?? ''); setEditingStage(true); }}
-                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-900/5 hover:text-zinc-800"
-                >
-                  <PencilLine size={10.5}/>
-                  {task.stageTitle ? L("修改阶段标题", "Edit stage title") : L("设置阶段标题", "Set stage title")}
-                </button>
+                <HoverTooltip content={task.stageTitle ? L("修改当前阶段标题", "Edit current stage title") : L("设置当前阶段标题", "Set current stage title")} side="top">
+                  <button
+                    type="button"
+                    onClick={() => { setStageDraft(task.stageTitle ?? ''); setEditingStage(true); }}
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-900/5 hover:text-zinc-800"
+                  >
+                    <PencilLine size={10.5}/>
+                    {task.stageTitle ? L("修改阶段标题", "Edit stage title") : L("设置阶段标题", "Set stage title")}
+                  </button>
+                </HoverTooltip>
               </div>
             )}
             {(supersededBy || externalRef) && (
@@ -320,7 +349,11 @@ export const StickyNote = memo(function StickyNote({ task, index, expanded, high
         </div>
       </div>
       {actions}
-      {expanded && <button type="button" onClick={() => onToggle(task.id)} className="absolute bottom-2 right-3 grid h-6 w-6 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-900/5 hover:text-zinc-800" aria-label={L("收起便签", "Collapse note")}><ChevronUp size={14}/></button>}
+      {expanded && (
+        <HoverTooltip content={L("收起便签", "Collapse note")} side="top" align="end">
+          <button type="button" onClick={() => onToggle(task.id)} className="absolute bottom-2 right-3 grid h-6 w-6 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-900/5 hover:text-zinc-800" aria-label={L("收起便签", "Collapse note")}><ChevronUp size={14}/></button>
+        </HoverTooltip>
+      )}
     </article>
   </div>;
 });

@@ -10,6 +10,7 @@ import { groupNotes, type NoteCounts, type NoteFilter } from './companion-model'
 import { prefersReducedMotion, springEasing } from './effects';
 import { useAssistantState, useCompanion, useCompanionNav } from './useCompanion';
 import { useCompanionStore } from './companion-store';
+import { HoverTooltip } from '../HoverTooltip';
 import { bi, useBi } from '../i18n';
 
 const FILTERS: Array<{ key: NoteFilter; label: string; count(counts: NoteCounts): number; hot?(counts: NoteCounts): boolean }> = [
@@ -86,8 +87,12 @@ function DraftCard({ draft }: { draft: AssistantDraft }) {
         {error && <p className="text-[11.5px] text-red-600">{error.message}</p>}
       </div>
       <div className="ui-note-actions">
-        <button type="button" className="ui-note-action" data-primary="" disabled={busy} onClick={() => send.mutate()}>{send.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Send size={12}/>}<span className="ui-note-action-text">{L("发送", "Send")}</span></button>
-        <button type="button" className="ui-note-action" data-danger="" disabled={busy} onClick={() => discard.mutate()}>{discard.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Trash2 size={12}/>}<span className="ui-note-action-text">{L("丢弃", "Discard")}</span></button>
+        <HoverTooltip content={L("确认并发送这条草稿", "Approve and send this draft")} side="top">
+          <button type="button" className="ui-note-action" data-primary="" disabled={busy} onClick={() => send.mutate()} aria-label={L("发送草稿", "Send draft")}>{send.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Send size={12}/>}<span className="ui-note-action-text">{L("发送", "Send")}</span></button>
+        </HoverTooltip>
+        <HoverTooltip content={L("丢弃这条草稿", "Discard this draft")} side="top">
+          <button type="button" className="ui-note-action" data-danger="" disabled={busy} onClick={() => discard.mutate()} aria-label={L("丢弃草稿", "Discard draft")}>{discard.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Trash2 size={12}/>}<span className="ui-note-action-text">{L("丢弃", "Discard")}</span></button>
+        </HoverTooltip>
       </div>
     </article>
   </div>;
@@ -232,16 +237,21 @@ export function StickyDrawer() {
           <h2 className="truncate text-[15px] font-semibold tracking-[-.01em] text-zinc-900">{info.adopted ? L(`${info.name}的便签`, `${info.name}'s Notes`) : L("便签", "Notes")}</h2>
           <p className="truncate text-[12px] text-zinc-500">{summary}</p>
         </div>
-        <button
-          type="button"
-          onClick={() => { close(); nav.openBoard(); }}
-          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 text-[11.5px] font-medium text-zinc-600 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900"
-        >
-          <Columns3 size={12}/>
-          <span>{L("看板", "Board")}</span>
-          <ArrowUpRight size={11} className="text-zinc-400"/>
-        </button>
-        <button ref={closeRef} type="button" onClick={close} aria-label={L("收起便签", "Close drawer")} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-900"><X size={16}/></button>
+        <HoverTooltip content={L("打开任务看板视图", "Open Kanban board view")} side="bottom" align="end">
+          <button
+            type="button"
+            onClick={() => { close(); nav.openBoard(); }}
+            aria-label={L("打开看板", "Open board")}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 text-[11.5px] font-medium text-zinc-600 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900"
+          >
+            <Columns3 size={12}/>
+            <span>{L("看板", "Board")}</span>
+            <ArrowUpRight size={11} className="text-zinc-400"/>
+          </button>
+        </HoverTooltip>
+        <HoverTooltip content={L("收起便签（Esc）", "Close drawer (Esc)")} side="bottom" align="end" hoverOnly>
+          <button ref={closeRef} type="button" onClick={close} aria-label={L("收起便签", "Close drawer")} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-900"><X size={16}/></button>
+        </HoverTooltip>
       </div>
       {info.adopted && <div key={`filter-${nonce}`} ref={filterRef} className="ui-filter" role="toolbar" aria-label={L("按状态筛选便签", "Filter sticky notes by status")}>
         <span className="ui-filter-pill" aria-hidden="true"/>
@@ -252,8 +262,12 @@ export function StickyDrawer() {
       </div>}
       <DrawerBody key={nonce} filter={filter} expandedId={expandedId} onToggle={toggleNote} highlight={highlight} now={now}/>
       {info.adopted && <div className="ui-drawer-foot">
-        <button type="button" onClick={() => { close(); nav.openSettings(); }} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-900"><Settings2 size={14}/>{L("督办设置", "Companion Settings")}</button>
-        <button type="button" onClick={() => { close(); nav.openMain(); }} className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-full bg-zinc-900 px-3.5 text-[12.5px] font-medium text-white transition-[background-color,transform] hover:bg-zinc-700 active:scale-95"><PawPrint size={13}/>{L("和", "Chat with ")}{info.name}{L("聊聊", "")}</button>
+        <HoverTooltip content={L("配置小猫督办、验收与交接设置", "Configure companion supervision, review & handover settings")} side="top" align="start">
+          <button type="button" onClick={() => { close(); nav.openSettings(); }} aria-label={L("督办设置", "Companion Settings")} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-900"><Settings2 size={14}/>{L("督办设置", "Companion Settings")}</button>
+        </HoverTooltip>
+        <HoverTooltip content={L(`回到主会话和${info.name}对话`, `Return to main session to chat with ${info.name}`)} side="top" align="end">
+          <button type="button" onClick={() => { close(); nav.openMain(); }} className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-full bg-zinc-900 px-3.5 text-[12.5px] font-medium text-white transition-[background-color,transform] hover:bg-zinc-700 active:scale-95"><PawPrint size={13}/>{L("和", "Chat with ")}{info.name}{L("聊聊", "")}</button>
+        </HoverTooltip>
       </div>}
     </aside>
   </div>;

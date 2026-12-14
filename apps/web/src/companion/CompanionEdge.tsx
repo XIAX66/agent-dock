@@ -5,6 +5,7 @@ import { Kitten } from './Kitten';
 import { anchorElement, nudge, prefersReducedMotion, useAnchor } from './effects';
 import { useCompanion, useCompanionNav } from './useCompanion';
 import { useCompanionStore, type BubbleAction, type CompanionBubble } from './companion-store';
+import { HoverTooltip } from '../HoverTooltip';
 import { useBi } from '../i18n';
 
 export type CompanionView = 'home' | 'main' | 'session' | 'board';
@@ -52,7 +53,9 @@ function EdgeBubble({ bubble, onAction, onDone }: { bubble: CompanionBubble; onA
   return <div className="ui-edge-bubble" data-tone={bubble.tone} data-paused={paused || undefined} data-leaving={leaving || undefined} style={{ '--bubble-ms': `${BUBBLE_MS}ms` } as CSSProperties} onPointerEnter={() => setPaused(true)} onPointerLeave={() => setPaused(false)}>
     <div role="status" aria-live="polite" className="ui-edge-bubble-card" data-actionable={bubble.action ? '' : undefined} onClick={() => { if (bubble.action) onAction(bubble.action); setLeaving(true); }}>
       <span className="min-w-0">{bubble.text}</span>
-      <button type="button" aria-label={L("收起这句话", "Dismiss bubble")} onClick={event => { event.stopPropagation(); setLeaving(true); }} className="absolute right-1.5 top-1.5 grid h-5 w-5 place-items-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-900/5 hover:text-zinc-700"><X size={12}/></button>
+      <HoverTooltip content={L("收起提示", "Dismiss")} side="left">
+        <button type="button" aria-label={L("收起这句话", "Dismiss bubble")} onClick={event => { event.stopPropagation(); setLeaving(true); }} className="absolute right-1.5 top-1.5 grid h-5 w-5 place-items-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-900/5 hover:text-zinc-700"><X size={12}/></button>
+      </HoverTooltip>
       <span className="ui-edge-bubble-timer" aria-hidden="true"/>
     </div>
     <span className="ui-edge-bubble-tail" aria-hidden="true"/>
@@ -158,9 +161,11 @@ export function CompanionEdge({ view }: { view: CompanionView }) {
   if (!info.adopted) {
     if (inviteDismissed || view === 'home') return null;
     return <div ref={root} className="ui-edge" style={{ top }}>
-      <button type="button" onClick={nav.goAdopt} aria-label={L("认领一只小猫", "Adopt Companion")} title={L("喵？带我回家吧", "Meow? Adopt me!")} className="ui-edge-peek ui-cat-hover-host">
-        <Kitten variant="face" size={32} mood="curious" interactive={false}/>
-      </button>
+      <HoverTooltip content={L("喵？带我回家吧（点击认领小猫）", "Meow? Adopt me! (Click to adopt)")} side="left">
+        <button type="button" onClick={nav.goAdopt} aria-label={L("认领一只小猫", "Adopt Companion")} className="ui-edge-peek ui-cat-hover-host">
+          <Kitten variant="face" size={32} mood="curious" interactive={false}/>
+        </button>
+      </HoverTooltip>
     </div>;
   }
 
@@ -174,15 +179,23 @@ export function CompanionEdge({ view }: { view: CompanionView }) {
     onClickCapture={event => { if (suppressClick.current) { event.stopPropagation(); event.preventDefault(); } }}>
     {bubble && !drawerOpen && <EdgeBubble key={bubble.id} bubble={bubble} onAction={onAction} onDone={onBubbleDone}/>}
     <div ref={node => { pill.current = node; pillAnchor(node); }} className="ui-edge-pill">
-      <span className="ui-edge-grip" aria-hidden="true" title={L("上下拖动换位置", "Drag up/down to reposition")}/>
-      {showKitten && <button type="button" onClick={() => nav.openMain()} aria-label={L(`和${info.name}聊聊（${info.status}）`, `Chat with ${info.name} (${info.status})`)} title={`${info.name} · ${info.status}`} className="ui-edge-btn ui-edge-kitten ui-cat-hover-host">
-        <span ref={kittenAnchor}><Kitten variant="face" size={30} mood={info.mood} stage={info.stage} collar interactive={false}/></span>
-      </button>}
-      <button type="button" onClick={() => useCompanionStore.getState().toggleDrawer()} aria-label={label} title={L(`${label}（也可以往左拉）`, `${label} (or pull left)`)} aria-expanded={drawerOpen} className="ui-edge-btn ui-edge-notes">
-        <span ref={notesAnchor} className="ui-edge-stack ui-note-paper-running" aria-hidden="true"><i className="ui-note-paper-review"/><i className="ui-note-paper-done"/><i/></span>
-        {open > 0 && <span className="ui-edge-count">{open > 99 ? '99+' : open}</span>}
-        {alertTone && <span className="ui-edge-alert" data-tone={alertTone} aria-hidden="true"/>}
-      </button>
+      <HoverTooltip content={L("上下拖动换位置", "Drag up/down to reposition")} side="left">
+        <span className="ui-edge-grip" aria-hidden="true"/>
+      </HoverTooltip>
+      {showKitten && (
+        <HoverTooltip content={L(`和${info.name}聊聊（${info.status}）`, `Chat with ${info.name} (${info.status})`)} side="left">
+          <button type="button" onClick={() => nav.openMain()} aria-label={L(`和${info.name}聊聊（${info.status}）`, `Chat with ${info.name} (${info.status})`)} className="ui-edge-btn ui-edge-kitten ui-cat-hover-host">
+            <span ref={kittenAnchor}><Kitten variant="face" size={30} mood={info.mood} stage={info.stage} collar interactive={false}/></span>
+          </button>
+        </HoverTooltip>
+      )}
+      <HoverTooltip content={L(`${label}（点击或往左拉打开便签墙）`, `${label} (Click or pull left to open Notes Wall)`)} side="left">
+        <button type="button" onClick={() => useCompanionStore.getState().toggleDrawer()} aria-label={label} aria-expanded={drawerOpen} className="ui-edge-btn ui-edge-notes">
+          <span ref={notesAnchor} className="ui-edge-stack ui-note-paper-running" aria-hidden="true"><i className="ui-note-paper-review"/><i className="ui-note-paper-done"/><i/></span>
+          {open > 0 && <span className="ui-edge-count">{open > 99 ? '99+' : open}</span>}
+          {alertTone && <span className="ui-edge-alert" data-tone={alertTone} aria-hidden="true"/>}
+        </button>
+      </HoverTooltip>
     </div>
   </div>;
 }

@@ -15,6 +15,7 @@ import { isAbsoluteWorkspacePath } from './adopt-model';
 import { anchorRect, burst, KITTEN_TRANSITION_NAME, prefersReducedMotion, useAnchor } from './effects';
 import { DEFAULT_KITTEN_NAME, useCompanion, useCompanionNav, type CompanionInfo } from './useCompanion';
 import { useCompanionStore, type HomeTarget } from './companion-store';
+import { HoverTooltip } from '../HoverTooltip';
 import { bi, useBi } from '../i18n';
 
 type Phase = 'idle' | 'invite' | 'form' | 'adopting' | 'celebrate';
@@ -269,7 +270,9 @@ export function HomeStage({ agents, sessions, editorRef, onCreated, askUserQuest
               <span className="text-[14px] font-semibold text-zinc-900">{L("给它起个名字", "Give it a name")}</span>
               <span className="mt-2 flex min-w-0 items-center gap-2">
                 <input ref={nameInput} value={name} maxLength={16} disabled={phase === 'adopting'} onChange={event => setName(event.target.value)} placeholder={DEFAULT_KITTEN_NAME} aria-label={L("小猫的名字", "Companion name")} className="ui-field h-10 min-w-0 flex-1 rounded-xl border border-zinc-300 bg-white px-3 text-[15px] font-semibold text-zinc-900 outline-none placeholder:font-normal placeholder:text-zinc-400 disabled:opacity-60"/>
-                <button type="button" disabled={phase === 'adopting'} onClick={() => setName(current => pickKittenName(current.trim()))} aria-label={L("随机换一个名字", "Randomize name")} title={L("随机换一个名字", "Randomize name")} className="ui-dice grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-zinc-200 text-zinc-500 hover:border-zinc-300 hover:text-zinc-900 disabled:opacity-50"><Dices size={17}/></button>
+                <HoverTooltip content={L("随机换一个名字", "Randomize name")} side="top">
+                  <button type="button" disabled={phase === 'adopting'} onClick={() => setName(current => pickKittenName(current.trim()))} aria-label={L("随机换一个名字", "Randomize name")} className="ui-dice grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-zinc-200 text-zinc-500 hover:border-zinc-300 hover:text-zinc-900 disabled:opacity-50"><Dices size={17}/></button>
+                </HoverTooltip>
               </span>
             </label>
             <div className="mt-4 text-[12.5px] font-medium text-zinc-600">{L("它用哪个 Agent 思考", "Which Agent powers it")}</div>
@@ -298,7 +301,11 @@ export function HomeStage({ agents, sessions, editorRef, onCreated, askUserQuest
             </div>
             <div className="mt-2 flex min-w-0 max-w-full items-center gap-1.5">
               <input list="adopt-workspaces" value={cwd} disabled={phase === 'adopting'} onChange={event => setCwd(event.target.value)} placeholder={defaultWorkspace ?? L("绝对路径，例如 /Users/you/project 或 D:\\code", "Absolute path, e.g., /Users/you/project or D:\\code")} aria-label={L("常驻目录", "Default Workspace")} title={cwd.trim() || defaultWorkspace || undefined} spellCheck={false} className="ui-field h-9 w-0 min-w-0 max-w-full flex-1 truncate rounded-xl border border-zinc-300 bg-white px-3 font-mono text-[12.5px] text-zinc-800 outline-none placeholder:font-sans placeholder:text-zinc-400 disabled:opacity-60"/>
-              {capabilities.data?.directoryPicker && <button type="button" disabled={phase === 'adopting' || pickDirectory.isPending} onClick={() => pickDirectory.mutate()} title={pickDirectory.isPending ? L("选择中…", "Selecting…") : L("选择目录", "Browse")} aria-label={L("选择目录", "Browse")} className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-zinc-200 text-zinc-500 transition-colors hover:border-zinc-300 hover:text-zinc-900 disabled:opacity-50">{pickDirectory.isPending ? <RefreshCw size={14} className="animate-spin"/> : <FolderOpen size={14}/>}</button>}
+              {capabilities.data?.directoryPicker && (
+                <HoverTooltip content={pickDirectory.isPending ? L("选择中…", "Selecting…") : L("选择目录", "Browse")} side="top">
+                  <button type="button" disabled={phase === 'adopting' || pickDirectory.isPending} onClick={() => pickDirectory.mutate()} aria-label={L("选择目录", "Browse")} className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-zinc-200 text-zinc-500 transition-colors hover:border-zinc-300 hover:text-zinc-900 disabled:opacity-50">{pickDirectory.isPending ? <RefreshCw size={14} className="animate-spin"/> : <FolderOpen size={14}/>}</button>
+                </HoverTooltip>
+              )}
             </div>
             {cwd.trim() && <p className="mt-1.5 break-all font-mono text-[11.5px] leading-4 text-zinc-400" title={cwd.trim()}>{cwd.trim()}</p>}
             <datalist id="adopt-workspaces">{workspaceOptions.map(path => <option key={path} value={path}>{workspaceLabel(path, homeDirectory)}</option>)}</datalist>
