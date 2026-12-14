@@ -571,6 +571,12 @@ export interface ProjectRecord {
   updatedAt: string;
 }
 
+export interface RemoveProjectResult {
+  removed: boolean;
+  cwd: string;
+  archivedSessions: Session[];
+}
+
 export interface ProjectRepository {
   list(): Promise<ProjectRecord[]>;
   get(id: string): Promise<ProjectRecord | undefined>;
@@ -582,6 +588,7 @@ export interface ProjectRepository {
   ensure(cwd: string): Promise<ProjectRecord>;
   save(project: ProjectRecord): Promise<void>;
   setPinned(id: string, pinnedAt: string | null): Promise<void>;
+  delete(id: string): Promise<boolean>;
 }
 
 /** 单轮真实消耗记录，来自 Agent 自身上报的 ACP usage（或历史 acpx 记录回填）。 */

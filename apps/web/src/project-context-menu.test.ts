@@ -1,0 +1,67 @@
+import { describe, expect, it } from 'vitest';
+import { projectContextMenuEntries, projectRemoveConfirmCopy } from './project-context-menu';
+
+describe('项目右键菜单项', () => {
+  it('空项目显示「移除项目」，置顶状态随 pinnedAt 切换', () => {
+    const entries = projectContextMenuEntries(
+      { cwd: '/Users/me/demo', label: 'demo', pinnedAt: null, activeSessionCount: 0 },
+      { locale: 'zh-CN' }
+    );
+    expect(entries.map(entry => entry.kind === 'item' ? entry.label : '---')).toEqual([
+      '新建会话',
+      '置顶项目',
+      '复制项目路径',
+      '---',
+      '移除项目'
+    ]);
+    expect(entries.at(-1)).toMatchObject({ kind: 'item', action: 'remove', danger: true });
+    expect(entries[2]).toMatchObject({ kind: 'item', action: 'copy-path', value: '/Users/me/demo' });
+  });
+
+  it('含活跃会话且已置顶时显示「取消置顶项目」与「归档会话并移除项目」', () => {
+    const entries = projectContextMenuEntries(
+      { cwd: '/Users/me/demo', label: 'demo', pinnedAt: '2026-12-14T10:00:00.000Z', activeSessionCount: 3 },
+      { locale: 'zh-CN' }
+    );
+    expect(entries.map(entry => entry.kind === 'item' ? entry.label : '---')).toEqual([
+      '新建会话',
+      '取消置顶项目',
+      '复制项目路径',
+      '---',
+      '归档会话并移除项目'
+    ]);
+
+    const enEntries = projectContextMenuEntries(
+      { cwd: '/Users/me/demo', label: 'demo', pinnedAt: '2026-12-14T10:00:00.000Z', activeSessionCount: 2 },
+      { locale: 'en-US' }
+    );
+    expect(enEntries.map(entry => entry.kind === 'item' ? entry.label : '---')).toEqual([
+      'New Session',
+      'Unpin Project',
+      'Copy Project Path',
+      '---',
+      'Archive & Remove Project'
+    ]);
+  });
+});
+
+describe('项目移除确认文案', () => {
+  it('空项目明确告知不会删除本地文件', () => {
+    const copy = projectRemoveConfirmCopy({ label: 'demo', cwd: '/Users/me/demo', activeSessionCount: 0 }, 'zh-CN');
+    expect(copy.title).toContain('移除项目');
+    expect(copy.description).toContain('不会删除本地磁盘');
+    expect(copy.confirmLabel).toBe('确认移除');
+  });
+
+  it('含活跃会话时说明归档数量、运行中停止提示与主会话提醒', () => {
+    const copy = projectRemoveConfirmCopy(
+      { label: 'demo', cwd: '/Users/me/demo', activeSessionCount: 4, busyCount: 1, hasMainSession: true },
+      'zh-CN'
+    );
+    expect(copy.title).toContain('归档会话并移除');
+    expect(copy.description).toContain('4 个活跃会话');
+    expect(copy.description).toContain('1 个正在运行');
+    expect(copy.description).toContain('当前主会话');
+    expect(copy.confirmLabel).toBe('归档并移除');
+  });
+});

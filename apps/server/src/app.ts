@@ -657,6 +657,18 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     if (typeof request.body?.pinned !== 'boolean') throw new RuntimeError('INVALID_PIN', 'pinned 必须是布尔值', 400);
     return runtime.setProjectPinned(cwd, request.body.pinned);
   });
+  // 从列表移除项目（绝不删本地目录）；与 /api/projects/pin 一样用 body 传 cwd。
+  app.delete<{ Body: { cwd?: string; archiveSessions?: boolean } }>('/api/projects', async request => {
+    const cwd = typeof request.body?.cwd === 'string' ? request.body.cwd.trim() : '';
+    if (!cwd) throw new RuntimeError('PROJECT_PATH_REQUIRED', '缺少项目路径', 400);
+    if (request.body?.archiveSessions !== undefined && typeof request.body.archiveSessions !== 'boolean') {
+      throw new RuntimeError('INVALID_ARCHIVE_SESSIONS', 'archiveSessions 必须是布尔值', 400);
+    }
+    return runtime.removeProject(cwd, {
+      ...(request.body?.archiveSessions ? { archiveSessions: true } : {}),
+      ...(options.assistant ? { assertSessionArchivable: sessionId => options.assistant!.assertSessionArchivable(sessionId) } : {})
+    });
+  });
   // 会话置顶只影响「时间」视图；项目置顶只影响「项目」视图，两套互不干扰。
   app.post<{ Params: { id: string }; Body: { pinned?: boolean } }>('/api/sessions/:id/pin', async request => {
     if (typeof request.body?.pinned !== 'boolean') throw new RuntimeError('INVALID_PIN', 'pinned 必须是布尔值', 400);

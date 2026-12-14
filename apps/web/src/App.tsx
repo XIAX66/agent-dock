@@ -77,6 +77,8 @@ import { ExitGate } from './ExitGate';
 import { HoverTooltip, HoverTooltipText, TooltipProvider } from './HoverTooltip';
 import { SessionHoverCard } from './SessionHoverCard';
 import { SessionContextMenu } from './SessionContextMenu';
+import { ProjectContextMenu } from './ProjectContextMenu';
+import { projectRemoveConfirmCopy } from './project-context-menu';
 import { createQuickArchiveController, type QuickArchiveSnapshot } from './quick-archive';
 import { isContextMenuKeyboardEvent, shouldOpenSessionFromClick } from './session-context-menu';
 import { useToast } from './Toast';
@@ -595,7 +597,13 @@ export default function App() {
     setPaneMenuAnchor(undefined);
   });
   const handleSessionContextMenu = useMemoizedFn((sessionId: string, point: { x: number; y: number }, anchor: HTMLElement) => {
+    setProjectMenu(undefined);
     setSessionMenu({ sessionId, point, anchor });
+  });
+  const handleProjectContextMenu = useMemoizedFn((cwd: string, point: { x: number; y: number }, anchor: HTMLElement) => {
+    setSessionMenu(undefined);
+    setAgentPicker(null);
+    setProjectMenu({ cwd, point, anchor });
   });
   useNotificationCenter({
     enabled: !webDenied,
@@ -772,6 +780,15 @@ export default function App() {
   const [quickArchive, setQuickArchive] = useState<QuickArchiveSnapshot>({ status: 'closed' });
   // 右键菜单与归档确认共用同一份控制器；菜单只负责把 action 交回 App。
   const [sessionMenu, setSessionMenu] = useState<{ sessionId: string; point: { x: number; y: number }; anchor: HTMLElement }>();
+  const [projectMenu, setProjectMenu] = useState<{ cwd: string; point: { x: number; y: number }; anchor: HTMLElement }>();
+  const [removeProjectTarget, setRemoveProjectTarget] = useState<{
+    cwd: string;
+    label: string;
+    activeSessionCount: number;
+    busyCount: number;
+    hasMainSession: boolean;
+    error?: string;
+  }>();
   // 右键菜单选中「重命名会话」后，用递增请求号让对应行进入就地编辑。
   const [renameRequest, setRenameRequest] = useState<{ sessionId: string; nonce: number }>();
   const copyToast = useToast(1_800);
@@ -811,6 +828,40 @@ export default function App() {
       copyToast.show(vars.pinned ? L('已置顶项目', 'Project pinned') : L('已取消项目置顶', 'Project unpinned'), 'success');
     },
     onError: error => setActionError(error instanceof Error ? error.message : String(error))
+  });
+  const removeProject = useMutation({
+    mutationFn: ({ cwd, archiveSessions }: { cwd: string; archiveSessions: boolean }) => api.removeProject(cwd, archiveSessions),
+    onSuccess: result => {
+      qc.setQueryData<Project[]>(['projects'], current => current?.filter(item => item.cwd !== result.cwd));
+      if (result.archivedSessions.length) {
+        const archivedById = new Map(result.archivedSessions.map(item => [item.id, item]));
+        qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => archivedById.get(item.id) ?? item));
+      }
+      void qc.invalidateQueries({ queryKey: ['projects'] });
+      void qc.invalidateQueries({ queryKey: ['sessions'] });
+      setCollapsedWorkspaces(current => {
+        if (!current.has(result.cwd)) return current;
+        const next = new Set(current);
+        next.delete(result.cwd);
+        return next;
+      });
+      setItemOrder(current => {
+        if (!current?.workspaces.includes(result.cwd)) return current ?? EMPTY_ITEM_ORDER;
+        return { ...current, workspaces: current.workspaces.filter(cwd => cwd !== result.cwd) };
+      });
+      setRemoveProjectTarget(undefined);
+      const count = result.archivedSessions.length;
+      copyToast.show(
+        count > 0
+          ? L(`已归档 ${count} 个会话并移除项目`, `Archived ${count} session(s) and removed project`)
+          : L('已移除项目', 'Project removed'),
+        'success'
+      );
+    },
+    onError: error => {
+      const message = error instanceof Error ? error.message : String(error);
+      setRemoveProjectTarget(current => current ? { ...current, error: message } : current);
+    }
   });
 
   // ---- 小猫（主会话）的导航：侧栏卡片、右缘、首页、便签都通过它跳转 ----
@@ -1058,7 +1109,7 @@ export default function App() {
                   const workspaceDrag = itemDrag('workspaces', workspace.cwd, reorderWorkspaces);
                   const busyCount = workspace.agents.reduce((count, group) => count + group.sessions.filter(session => busyStates.has(session.state)).length, 0);
                   return <div key={workspace.cwd} className="mb-0.5">
-                    <div role="button" tabIndex={0} {...workspaceDrag.props} onClick={() => toggleWorkspace(workspace.cwd)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleWorkspace(workspace.cwd); } }} title={L(`${workspace.cwd}（拖拽可换位）`, `${workspace.cwd} (Drag to reorder)`)} className={`group sticky top-0 z-[1] flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg bg-rail pl-2 pr-1 text-left transition-[background-color,opacity] duration-150 hover:bg-zinc-100/70 ${workspaceDrag.dragging ? 'opacity-40' : ''} ${workspaceDrag.over ? 'ring-1 ring-zinc-300' : ''}`}>
+                    <div role="button" tabIndex={0} {...workspaceDrag.props} onClick={() => toggleWorkspace(workspace.cwd)} onContextMenu={event => { event.preventDefault(); handleProjectContextMenu(workspace.cwd, { x: event.clientX, y: event.clientY }, event.currentTarget); }} onKeyDown={event => { if (isContextMenuKeyboardEvent(event)) { event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); handleProjectContextMenu(workspace.cwd, { x: rect.left + 12, y: rect.bottom + 4 }, event.currentTarget); return; } if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleWorkspace(workspace.cwd); } }} title={L(`${workspace.cwd}（右键更多操作，拖拽可换位）`, `${workspace.cwd} (Right-click for actions, drag to reorder)`)} className={`group sticky top-0 z-[1] flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg bg-rail pl-2 pr-1 text-left transition-[background-color,opacity] duration-150 hover:bg-zinc-100/70 ${workspaceDrag.dragging ? 'opacity-40' : ''} ${workspaceDrag.over ? 'ring-1 ring-zinc-300' : ''}`}>
                       <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${collapsed ? '' : 'rotate-90'}`}/>
                       <Folder size={12} className="shrink-0 text-zinc-400"/>
                       <HoverTooltipText content={workspace.cwd} className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-600">{workspace.label}</HoverTooltipText>
@@ -1254,6 +1305,38 @@ export default function App() {
         onNotice={text => copyToast.show(text, 'success')}
       />;
     })()}
+    {(() => {
+      if (!projectMenu) return null;
+      const project = orderedProjectGroups.find(item => item.cwd === projectMenu.cwd);
+      if (!project) return null;
+      const activeInProject = sortedSessions.filter(session => !session.archivedAt && session.cwd === project.cwd);
+      return <ProjectContextMenu
+        project={{ cwd: project.cwd, label: project.label, pinnedAt: project.pinnedAt ?? null, activeSessionCount: activeInProject.length }}
+        point={projectMenu.point}
+        anchor={projectMenu.anchor}
+        onClose={() => setProjectMenu(undefined)}
+        onNewSession={() => {
+          const rect = projectMenu.anchor.getBoundingClientRect();
+          setProjectMenu(undefined);
+          setAgentPicker({ cwd: project.cwd, top: rect.bottom + 4, left: Math.min(rect.left, window.innerWidth - 224) });
+        }}
+        onTogglePin={() => {
+          setProjectMenu(undefined);
+          toggleProjectPin.mutate({ cwd: project.cwd, pinned: !project.pinnedAt });
+        }}
+        onRemove={() => {
+          setProjectMenu(undefined);
+          setRemoveProjectTarget({
+            cwd: project.cwd,
+            label: project.label,
+            activeSessionCount: activeInProject.length,
+            busyCount: activeInProject.filter(session => busyStates.has(session.state)).length,
+            hasMainSession: Boolean(mainSessionId && activeInProject.some(session => session.id === mainSessionId))
+          });
+        }}
+        onNotice={text => copyToast.show(text, 'success')}
+      />;
+    })()}
     {copyToast.toast}
     {actionError && <div className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-[12px] text-red-700 shadow-[0_12px_32px_rgba(24,24,27,.12)]"><button type="button" onClick={() => setActionError(undefined)} className="mr-2 font-medium underline">{t('common.close')}</button>{actionError}</div>}
     {/* 弹窗开关在 dialog-store 里：打开它们不会重渲染整棵会话树。 */}
@@ -1365,6 +1448,27 @@ export default function App() {
         error={quickArchive.status === 'error' ? quickArchive.message : undefined}
         onCancel={() => quickArchiveController.cancel()}
         onConfirm={() => void quickArchiveController.confirm()}
+      />;
+    })()}
+    {(() => {
+      const copy = removeProjectTarget ? projectRemoveConfirmCopy(removeProjectTarget, locale) : undefined;
+      return <ConfirmDialog
+        open={Boolean(removeProjectTarget)}
+        tone="warning"
+        title={copy?.title ?? ''}
+        description={copy?.description ?? ''}
+        confirmLabel={copy?.confirmLabel ?? L('确认移除', 'Remove')}
+        busy={removeProject.isPending}
+        error={removeProjectTarget?.error}
+        onCancel={() => { if (!removeProject.isPending) setRemoveProjectTarget(undefined); }}
+        onConfirm={() => {
+          if (!removeProjectTarget || removeProject.isPending) return;
+          setRemoveProjectTarget(current => current ? { ...current, error: undefined } : current);
+          removeProject.mutate({
+            cwd: removeProjectTarget.cwd,
+            archiveSessions: removeProjectTarget.activeSessionCount > 0
+          });
+        }}
       />;
     })()}
     {(() => {

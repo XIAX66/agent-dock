@@ -1,0 +1,88 @@
+import type { Locale } from '@agent-dock/agent-dock-shared';
+import { bi, getCurrentLocale } from './i18n';
+
+/**
+ * 项目右键菜单的纯逻辑：菜单项生成与移除确认框文案。
+ * 定位与剪贴板降级直接复用 session-context-menu.ts，组件只负责渲染和焦点。
+ */
+
+export const PROJECT_CONTEXT_MENU_WIDTH = 232;
+export const PROJECT_CONTEXT_MENU_HEIGHT = 176;
+
+export type ProjectContextMenuAction = 'new-session' | 'pin' | 'copy-path' | 'remove';
+
+export type ProjectContextMenuItem = {
+  kind: 'item';
+  action: ProjectContextMenuAction;
+  label: string;
+  value?: string;
+  danger?: boolean;
+};
+
+export type ProjectContextMenuEntry = ProjectContextMenuItem | { kind: 'separator' };
+
+export type ProjectContextMenuTarget = {
+  cwd: string;
+  label: string;
+  pinnedAt?: string | null;
+  activeSessionCount: number;
+};
+
+export function projectContextMenuEntries(
+  project: ProjectContextMenuTarget,
+  options: { locale?: Locale } = {}
+): ProjectContextMenuEntry[] {
+  const locale = options.locale ?? getCurrentLocale();
+  const hasActiveSessions = project.activeSessionCount > 0;
+  return [
+    { kind: 'item', action: 'new-session', label: bi('新建会话', 'New Session', locale) },
+    {
+      kind: 'item',
+      action: 'pin',
+      label: project.pinnedAt ? bi('取消置顶项目', 'Unpin Project', locale) : bi('置顶项目', 'Pin Project', locale)
+    },
+    { kind: 'item', action: 'copy-path', label: bi('复制项目路径', 'Copy Project Path', locale), value: project.cwd },
+    { kind: 'separator' },
+    {
+      kind: 'item',
+      action: 'remove',
+      label: hasActiveSessions
+        ? bi('归档会话并移除项目', 'Archive & Remove Project', locale)
+        : bi('移除项目', 'Remove Project', locale),
+      danger: true
+    }
+  ];
+}
+
+export function projectRemoveConfirmCopy(
+  project: { label: string; cwd: string; activeSessionCount: number; busyCount?: number; hasMainSession?: boolean },
+  locale: Locale = getCurrentLocale()
+): { title: string; description: string; confirmLabel: string } {
+  const { label, activeSessionCount, busyCount = 0, hasMainSession = false } = project;
+  if (activeSessionCount <= 0) {
+    return {
+      title: bi(`移除项目「${label}」？`, `Remove project "${label}"?`, locale),
+      description: bi(
+        '仅从 AgentDock 项目列表中移除该目录登记，不会删除本地磁盘上的任何文件，历史已归档会话也会保留。之后随时可以重新导入。',
+        'Removes this directory from the AgentDock project list only. Local files on disk and previously archived sessions will not be deleted, and you can import it again anytime.',
+        locale
+      ),
+      confirmLabel: bi('确认移除', 'Remove', locale)
+    };
+  }
+  const runningHint = busyCount > 0
+    ? bi(`其中 ${busyCount} 个正在运行的会话会先停止。`, `${busyCount} running session(s) will be stopped first. `, locale)
+    : '';
+  const mainHint = hasMainSession
+    ? bi(' 注意：该项目包含当前主会话，需先交接或解除主会话后才能归档。', ' Note: this project contains the current main session, which must be handed over before archiving.', locale)
+    : '';
+  return {
+    title: bi(`归档会话并移除「${label}」？`, `Archive sessions & remove "${label}"?`, locale),
+    description: bi(
+      `将该项目的 ${activeSessionCount} 个活跃会话移入「归档会话」并从项目列表移除。${runningHint}历史消息与本地磁盘文件都不会被删除，之后可在「归档会话」中查看或重新导入项目。${mainHint}`,
+      `Moves all ${activeSessionCount} active session(s) in this project to Archived Sessions and removes the project from the sidebar. ${runningHint}Chat history and local files on disk will not be deleted.${mainHint}`,
+      locale
+    ),
+    confirmLabel: bi('归档并移除', 'Archive & Remove', locale)
+  };
+}

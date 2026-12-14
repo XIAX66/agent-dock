@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import type { AgentConfig, AgentEvent, DaemonRestartInterruptedCandidate, EngineCapabilities, EventType, ExecutionEngineId, ExecutionEngineSettings, ImportedTurn, PermissionMode, PermissionRequestData, ProjectRecord, RepositoryBundle, RuntimeActivityEvent, RuntimeTurnEvent, RuntimeTurnStartedEvent, Session, SessionEngineMeta, SessionFastModeStatus, SessionInterruptIntent, SessionUsageDetail, StartSessionInput, SteerQueuedOptions, SteerQueuedOutcome, TaskRecord, ToolCallData, ToolRiskPolicy, TurnEventKind, TurnUsageRecord, UsageBreakdown, UsageBreakdownGroup, UsageQueryFilter, UsageSummary } from '@agent-dock/agent-dock-shared';
+import type { AgentConfig, AgentEvent, DaemonRestartInterruptedCandidate, EngineCapabilities, EventType, ExecutionEngineId, ExecutionEngineSettings, ImportedTurn, PermissionMode, PermissionRequestData, ProjectRecord, RemoveProjectResult, RepositoryBundle, RuntimeActivityEvent, RuntimeTurnEvent, RuntimeTurnStartedEvent, Session, SessionEngineMeta, SessionFastModeStatus, SessionInterruptIntent, SessionUsageDetail, StartSessionInput, SteerQueuedOptions, SteerQueuedOutcome, TaskRecord, ToolCallData, ToolRiskPolicy, TurnEventKind, TurnUsageRecord, UsageBreakdown, UsageBreakdownGroup, UsageQueryFilter, UsageSummary } from '@agent-dock/agent-dock-shared';
 import { basename } from 'node:path';
 import { resolveProjectPath } from './project-path.js';
 import { ACPX_DEFERRED_WAIT_CORRECTION_PROMPT, agentConfigSchema, areEnvRecordsEqual, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, DEFAULT_EXECUTION_ENGINE, DEFAULT_EXECUTION_ENGINE_SETTINGS, diffUserEnvFromEffective, EXECUTION_ENGINE_CONFIG_KEY, isAgentAuthErrorText, isDeferredAsyncWaitText, isExecutionEngineId, isValidAgentExtraModelId, makeId, mergeAgentEnv, mergeSessionOutputPluginsPatch, normalizeAgentExtraModels, normalizeExecutionEngineSettings, normalizeSessionOutputPlugins, now, pickFinalAssistantText, resolveEffectiveEngine, resolveEngineCapabilities, RuntimeError, TASK_RECOVERY_ORIGIN, unresolvedToolCallsAfterAnswer } from '@agent-dock/agent-dock-shared';
@@ -1018,6 +1018,62 @@ export class AgentDockRuntime {
     const pinnedAt = pinned ? (project.pinnedAt ?? now()) : null;
     await this.repos.projects.setPinned(project.id, pinnedAt);
     return { ...project, pinnedAt, updatedAt: now() };
+  }
+  /**
+   * 从项目列表移除一个工作目录登记（绝不删除本地磁盘文件）。
+   * - 先按原样查，查不到再尝试归一化路径——即使目录已被删除或移走，仍能移除已失效的登记项。
+   * - 若该项目下仍有未归档的活跃会话：
+   *   - 未传 `archiveSessions: true` 时拒绝移除（409），避免误操作或前端侧栏立刻重新冒出该项目；
+   *   - 传入 `archiveSessions: true` 时先全量校验所有活跃会话可归档（如当前主会话保护），
+   *     全部通过后再逐个归档并删除项目登记，避免出现只归档一半的中间态。
+   */
+  async removeProject(
+    cwd: string,
+    options: {
+      archiveSessions?: boolean;
+      assertSessionArchivable?: (sessionId: string) => Promise<void> | void;
+    } = {}
+  ): Promise<RemoveProjectResult> {
+    let project = await this.repos.projects.getByCwd(cwd);
+    let normalized: string | undefined;
+    if (!project) {
+      try {
+        normalized = await resolveProjectPath(cwd);
+        project = await this.repos.projects.getByCwd(normalized);
+      } catch {
+        // 目录可能已被删除或移动；允许继续按原始 cwd 查找关联会话。
+      }
+    }
+    const targetCwd = project?.cwd ?? normalized ?? cwd;
+    const activeSessions = (await this.repos.sessions.list()).filter(
+      session => !session.archivedAt && session.cwd === targetCwd
+    );
+    if (!project && !activeSessions.length) {
+      throw new RuntimeError('PROJECT_NOT_FOUND', `项目不存在：${cwd}`, 404);
+    }
+    if (activeSessions.length && !options.archiveSessions) {
+      throw new RuntimeError(
+        'PROJECT_HAS_ACTIVE_SESSIONS',
+        `项目下还有 ${activeSessions.length} 个未归档会话，请先归档会话或确认一并归档后再移除`,
+        409
+      );
+    }
+    const archivedSessions: Session[] = [];
+    if (activeSessions.length) {
+      if (options.assertSessionArchivable) {
+        for (const session of activeSessions) {
+          await options.assertSessionArchivable(session.id);
+        }
+      }
+      for (const session of activeSessions) {
+        const archived = await this.archive(session.id);
+        archivedSessions.push(await this.titledSession(archived));
+      }
+    }
+    if (project) {
+      await this.repos.projects.delete(project.id);
+    }
+    return { removed: true, cwd: targetCwd, archivedSessions };
   }
   /**
    * 把算好的标题贴到会话上。三级全空时**不加字段**，而不是加一个空串——
