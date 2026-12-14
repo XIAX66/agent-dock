@@ -9,6 +9,7 @@ import { createHmac } from 'node:crypto';
 import type { ConfigRepository, ChannelMappingRepository } from '@agent-dock/agent-dock-shared';
 import { createHandoverLookup } from '../lark/handover-binding.js';
 import type { HandoverCatLike } from '../lark/kitten-handover.js';
+import { toLarkBotAuthInput } from '../lark/auth.js';
 import { readLarkConfigs } from '../lark/config.js';
 import {
   buildLarkCompactCardBody,
@@ -519,10 +520,7 @@ export async function deliverLarkNotification(
     return { ok: false, durationMs: Date.now() - startedAt, error: '尚未配置飞书机器人，请先在「飞书设置」中绑定。' };
   }
   const bot = (larkConfig.appId ? bots.find(item => item.appId === larkConfig.appId) : undefined) ?? bots[0]!;
-  const larkService = createLarkCardService(deps.env ?? process.env, deps.fetcher ?? globalThis.fetch, {
-    appId: bot.appId,
-    appSecret: bot.appSecret
-  });
+  const larkService = createLarkCardService(deps.env ?? process.env, deps.fetcher ?? globalThis.fetch, toLarkBotAuthInput(bot));
 
   // 1) 识别原飞书会话所在群，防止飞书原群重复推送
   const originLarkChatId = payload.sessionSource === 'lark' && payload.sessionSourceId
@@ -585,10 +583,7 @@ export async function deliverLarkNotification(
   const targetBot = bots.find(item => item.appId === usedAppId) ?? bot;
   const sender = targetBot.appId === bot.appId
     ? larkService
-    : createLarkCardService(deps.env ?? process.env, deps.fetcher ?? globalThis.fetch, {
-        appId: targetBot.appId,
-        appSecret: targetBot.appSecret
-      });
+    : createLarkCardService(deps.env ?? process.env, deps.fetcher ?? globalThis.fetch, toLarkBotAuthInput(targetBot));
 
   const actionUrl = payload.sessionUrl ?? await resolveSessionActionUrl({
     sessionId: payload.sessionId,

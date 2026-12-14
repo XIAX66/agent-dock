@@ -1,7 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { defaultLarkMentionOnProgressCard, defaultLarkTraceLimit, validateHighRiskPattern, type AgentRepository, type ConfigRepository, type SteerQueuedMode } from '@agent-dock/agent-dock-shared';
 import { isAbsolute } from 'node:path';
-import { LarkServiceError } from './service.js';
+import {
+  larkAuthModes,
+  LarkServiceError,
+  normalizeLarkClientAssertionConfig,
+  normalizeLarkEndpointUrl,
+  normalizeStoredClientAssertionConfig,
+  publicLarkClientAssertion,
+  resolveLarkAuthMode,
+  resolveOauthBaseUrl,
+  type LarkAuthMode,
+  type LarkClientAssertionConfig,
+  type LarkClientAssertionConfigInput,
+  type PublicLarkClientAssertionConfig
+} from './auth.js';
 import {
   defaultLarkReactionConfirmationConfig,
   normalizeLarkReactionConfirmationConfig,
@@ -12,6 +25,11 @@ import {
 } from './reaction-confirmation.js';
 
 export {
+  larkAuthModes,
+  type LarkAuthMode,
+  type LarkClientAssertionConfig,
+  type LarkClientAssertionConfigInput,
+  type PublicLarkClientAssertionConfig,
   defaultLarkReactionConfirmationConfig,
   normalizeLarkReactionConfirmationConfig,
   type LarkReactionConfirmationConfig,
@@ -99,7 +117,16 @@ export interface StoredLarkConfig {
   /** 管理员每次保存生成新版本；身份绑定写回不改变此版本。 */
   revision?: string;
   appId: string;
-  appSecret: string;
+  /** 鉴权模式：默认 app_secret（静态密钥），可选 client_assertion（RFC 7523 无密钥）。 */
+  authMode?: LarkAuthMode;
+  /** 静态 App Secret；authMode === 'client_assertion' 时可选，迁移完成后可通过 clearAppSecret 清空。 */
+  appSecret?: string;
+  /** 无密钥 ClientAssertion Provider 配置（仅 authMode === 'client_assertion' 时使用；内联私钥绝不下发前端）。 */
+  clientAssertion?: LarkClientAssertionConfig;
+  /** 可选覆盖飞书 OpenAPI 域名（如 https://open.larksuite.com 或私有化域名）。 */
+  domain?: string;
+  /** 可选覆盖 OAuth 域名（官方 open.feishu.cn / open.larksuite.com 自动映射，自定义域名需显式配置）。 */
+  oauthBaseUrl?: string;
   name?: string;
   /**
    * 飞书应用头像直链。服务端在保存 `stage: 'lark'` 配置（扫码注册 / 设置页保存）时，
@@ -153,7 +180,13 @@ export interface SaveLarkConfigInput {
   stage?: 'lark' | 'agent';
   originalAppId?: string;
   appId?: string;
+  authMode?: LarkAuthMode;
   appSecret?: string;
+  /** 仅在 authMode === 'client_assertion' 下允许：显式清除已持久化的旧 App Secret。 */
+  clearAppSecret?: boolean;
+  clientAssertion?: LarkClientAssertionConfigInput | null;
+  domain?: string | null;
+  oauthBaseUrl?: string | null;
   name?: string;
   avatarUrl?: string;
   workspace?: string;
@@ -194,6 +227,11 @@ export interface SaveLarkConfigInput {
 export interface PublicLarkConfig {
   configured: true;
   appId: string;
+  authMode: LarkAuthMode;
+  hasAppSecret: boolean;
+  clientAssertion?: PublicLarkClientAssertionConfig;
+  domain?: string;
+  oauthBaseUrl?: string;
   name: string;
   tabLabel: string;
   setupComplete: boolean;
@@ -282,16 +320,40 @@ const normalizeAllowedUsers = (value: unknown): LarkAllowedUser[] => {
   return [...users.values()];
 };
 
+function normalizeStoredEndpoint(raw: unknown, fieldName: string): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  try {
+    return normalizeLarkEndpointUrl(raw, fieldName);
+  } catch {
+    return undefined;
+  }
+}
+
 function normalizeStoredConfig(parsed: Partial<StoredLarkConfig>): StoredLarkConfig | undefined {
-  if (!parsed.appId || !parsed.appSecret) return undefined;
+  const appId = typeof parsed.appId === 'string' ? parsed.appId.trim() : '';
+  if (!appId) return undefined;
+  const authMode = resolveLarkAuthMode(parsed.authMode);
+  const appSecret = typeof parsed.appSecret === 'string' && parsed.appSecret.trim() ? parsed.appSecret : undefined;
+  const clientAssertion = normalizeStoredClientAssertionConfig(parsed.clientAssertion);
+  if (authMode === 'client_assertion') {
+    if (!clientAssertion) return undefined;
+  } else if (!appSecret) {
+    return undefined;
+  }
+  const domain = normalizeStoredEndpoint(parsed.domain, 'domain');
+  const oauthBaseUrl = normalizeStoredEndpoint(parsed.oauthBaseUrl, 'oauthBaseUrl');
   const pushIntervalMs = Number(parsed.pushIntervalMs ?? defaultLarkPushIntervalMs);
   const parsedTraceLimit = Number(parsed.traceLimit ?? defaultLarkTraceLimit);
   const traceLimit = Number.isInteger(parsedTraceLimit) && parsedTraceLimit > 0 ? parsedTraceLimit : defaultLarkTraceLimit;
   const gateEnabled = parsed.gateEnabled === undefined ? parsed.softGateEnabled !== false || parsed.hardGateEnabled === true : parsed.gateEnabled === true;
   return {
     ...(parsed.revision ? { revision: parsed.revision } : {}),
-    appId: parsed.appId.trim(),
-    appSecret: parsed.appSecret,
+    appId,
+    ...(authMode !== 'app_secret' ? { authMode } : {}),
+    ...(appSecret ? { appSecret } : {}),
+    ...(clientAssertion ? { clientAssertion } : {}),
+    ...(domain ? { domain } : {}),
+    ...(oauthBaseUrl ? { oauthBaseUrl } : {}),
     ...(parsed.name?.trim() ? { name: parsed.name.trim() } : {}),
     // 必须显式列出：本函数是逐字段重建的字面量，未列出的字段每次读取都会被静默丢弃。
     ...(parsed.avatarUrl?.trim() ? { avatarUrl: parsed.avatarUrl.trim() } : {}),
@@ -366,48 +428,57 @@ export async function readLarkConfig(repository?: ConfigRepository, appId?: stri
   return appId ? configs.find(config => config.appId === appId) : configs[0];
 }
 
-export const publicLarkConfig = (config: StoredLarkConfig, activeAppIds: ReadonlySet<string> = new Set(), duplicateNames: ReadonlySet<string> = new Set()): PublicLarkConfig => ({
-  configured: true,
-  appId: config.appId,
-  name: config.name ?? config.appId,
-  tabLabel: duplicateNames.has((config.name ?? config.appId).toLowerCase()) ? `${config.name ?? config.appId} · ${config.appId}` : config.name ?? config.appId,
-  setupComplete: Boolean(config.defaultAgentId),
-  ...(config.avatarUrl ? { avatarUrl: config.avatarUrl } : {}),
-  ...(config.workspace ? { workspace: config.workspace } : {}),
-  ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}),
-  ...(config.defaultAgentId ? { defaultAgentId: config.defaultAgentId } : {}),
-  ...(config.defaultModel ? { defaultModel: config.defaultModel } : {}),
-  ...(config.defaultReasoningEffort ? { defaultReasoningEffort: config.defaultReasoningEffort } : {}),
-  preInjectPrompt: config.preInjectPrompt,
-  listening: config.listening,
-  activeListening: activeAppIds.has(config.appId),
-  groupToolsEnabled: config.groupToolsEnabled,
-  groupToolsAllowSend: config.groupToolsAllowSend,
-  groupSessionScope: config.groupSessionScope,
-  pushIntervalMs: config.pushIntervalMs,
-  traceLimit: config.traceLimit ?? defaultLarkTraceLimit,
-  hideTraceOnComplete: config.hideTraceOnComplete,
-  quietReply: config.quietReply === true,
-  mentionOnProgressCard: config.mentionOnProgressCard === true,
-  queuedSteerMode: config.queuedSteerMode === 'mid-turn' ? 'mid-turn' : 'interrupt',
-  queuedSteerFallbackToInterrupt: config.queuedSteerMode === 'mid-turn' && config.queuedSteerFallbackToInterrupt === true,
-  turnSync: normalizeLarkTurnSyncConfig(config.turnSync),
-  reactionConfirmation: normalizeLarkReactionConfirmationConfig(config.reactionConfirmation),
-  allowedUsers: config.allowedUsers,
-  allowedUserNames: config.allowedUserNames ?? [],
-  allowedEmails: config.allowedEmails,
-  allowedBots: config.allowedBots,
-  allowedBotNames: config.allowedBotNames ?? [],
-  peerBotsAllowed: config.peerBotsAllowed,
-  highRiskAllowedUsers: config.highRiskAllowedUsers,
-  highRiskAllowedUserNames: config.highRiskAllowedUserNames ?? [],
-  highRiskAllowedEmails: config.highRiskAllowedEmails,
-  highRiskPattern: config.highRiskPattern,
-  gateEnabled: config.gateEnabled,
-  softGateEnabled: config.softGateEnabled,
-  hardGateEnabled: config.hardGateEnabled,
-  hookTrustConfirmed: config.hookTrustConfirmed
-});
+export const publicLarkConfig = (config: StoredLarkConfig, activeAppIds: ReadonlySet<string> = new Set(), duplicateNames: ReadonlySet<string> = new Set()): PublicLarkConfig => {
+  const authMode = resolveLarkAuthMode(config.authMode);
+  const clientAssertion = publicLarkClientAssertion(config.clientAssertion);
+  return {
+    configured: true,
+    appId: config.appId,
+    authMode,
+    hasAppSecret: Boolean(config.appSecret?.trim()),
+    ...(clientAssertion ? { clientAssertion } : {}),
+    ...(config.domain ? { domain: config.domain } : {}),
+    ...(config.oauthBaseUrl ? { oauthBaseUrl: config.oauthBaseUrl } : {}),
+    name: config.name ?? config.appId,
+    tabLabel: duplicateNames.has((config.name ?? config.appId).toLowerCase()) ? `${config.name ?? config.appId} · ${config.appId}` : config.name ?? config.appId,
+    setupComplete: Boolean(config.defaultAgentId),
+    ...(config.avatarUrl ? { avatarUrl: config.avatarUrl } : {}),
+    ...(config.workspace ? { workspace: config.workspace } : {}),
+    ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}),
+    ...(config.defaultAgentId ? { defaultAgentId: config.defaultAgentId } : {}),
+    ...(config.defaultModel ? { defaultModel: config.defaultModel } : {}),
+    ...(config.defaultReasoningEffort ? { defaultReasoningEffort: config.defaultReasoningEffort } : {}),
+    preInjectPrompt: config.preInjectPrompt,
+    listening: config.listening,
+    activeListening: activeAppIds.has(config.appId),
+    groupToolsEnabled: config.groupToolsEnabled,
+    groupToolsAllowSend: config.groupToolsAllowSend,
+    groupSessionScope: config.groupSessionScope,
+    pushIntervalMs: config.pushIntervalMs,
+    traceLimit: config.traceLimit ?? defaultLarkTraceLimit,
+    hideTraceOnComplete: config.hideTraceOnComplete,
+    quietReply: config.quietReply === true,
+    mentionOnProgressCard: config.mentionOnProgressCard === true,
+    queuedSteerMode: config.queuedSteerMode === 'mid-turn' ? 'mid-turn' : 'interrupt',
+    queuedSteerFallbackToInterrupt: config.queuedSteerMode === 'mid-turn' && config.queuedSteerFallbackToInterrupt === true,
+    turnSync: normalizeLarkTurnSyncConfig(config.turnSync),
+    reactionConfirmation: normalizeLarkReactionConfirmationConfig(config.reactionConfirmation),
+    allowedUsers: config.allowedUsers,
+    allowedUserNames: config.allowedUserNames ?? [],
+    allowedEmails: config.allowedEmails,
+    allowedBots: config.allowedBots,
+    allowedBotNames: config.allowedBotNames ?? [],
+    peerBotsAllowed: config.peerBotsAllowed,
+    highRiskAllowedUsers: config.highRiskAllowedUsers,
+    highRiskAllowedUserNames: config.highRiskAllowedUserNames ?? [],
+    highRiskAllowedEmails: config.highRiskAllowedEmails,
+    highRiskPattern: config.highRiskPattern,
+    gateEnabled: config.gateEnabled,
+    softGateEnabled: config.softGateEnabled,
+    hardGateEnabled: config.hardGateEnabled,
+    hookTrustConfirmed: config.hookTrustConfirmed
+  };
+};
 
 export const publicLarkConfigs = (configs: StoredLarkConfig[], runtime: { activeAppIds?: readonly string[]; listeningDisabled?: boolean } = {}): PublicLarkConfigCollection => {
   const active = new Set(runtime.activeAppIds ?? []);
@@ -453,7 +524,20 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
   if (originalAppId && index < 0) throw new LarkServiceError('LARK_BOT_NOT_FOUND', `Unknown Lark bot: ${originalAppId}`, 404);
   const current = index >= 0 ? configs[index] : undefined;
   const appId = input.appId?.trim() || current?.appId;
-  const appSecret = input.appSecret?.trim() || current?.appSecret;
+  if (input.authMode !== undefined && !(larkAuthModes as readonly string[]).includes(input.authMode)) {
+    throw new LarkServiceError('INVALID_LARK_CONFIG', `Unsupported authMode: ${String(input.authMode)}`, 400);
+  }
+  const authMode: LarkAuthMode = input.authMode ?? resolveLarkAuthMode(current?.authMode);
+  const clearAppSecret = input.clearAppSecret === true;
+  if (clearAppSecret && authMode !== 'client_assertion') {
+    throw new LarkServiceError('INVALID_LARK_CONFIG', 'Cannot clear App Secret while authMode is app_secret', 400);
+  }
+  const appSecret = clearAppSecret ? undefined : (input.appSecret?.trim() || current?.appSecret);
+  const clientAssertion = input.clientAssertion !== undefined
+    ? normalizeLarkClientAssertionConfig(input.clientAssertion, current?.clientAssertion)
+    : current?.clientAssertion;
+  const domain = input.domain === undefined ? current?.domain : normalizeLarkEndpointUrl(input.domain, 'domain');
+  const oauthBaseUrl = input.oauthBaseUrl === undefined ? current?.oauthBaseUrl : normalizeLarkEndpointUrl(input.oauthBaseUrl, 'oauthBaseUrl');
   const name = input.name === undefined ? current?.name : input.name.trim() || undefined;
   // 未提供时保留当前值：头像只在 stage: 'lark' 的保存里带上，其余保存不能把它抹掉。
   const avatarUrl = input.avatarUrl === undefined ? current?.avatarUrl : input.avatarUrl.trim() || undefined;
@@ -497,7 +581,12 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
   const hardGateEnabled = gateEnabled && (input.hardGateEnabled ?? current?.hardGateEnabled ?? false);
   const hookTrustConfirmed = input.hookTrustConfirmed ?? current?.hookTrustConfirmed ?? false;
   if (!appId) throw new LarkServiceError('INVALID_LARK_CONFIG', 'App ID is required', 400);
-  if (!appSecret) throw new LarkServiceError('INVALID_LARK_CONFIG', 'App Secret is required', 400);
+  if (authMode === 'app_secret' && !appSecret) throw new LarkServiceError('INVALID_LARK_CONFIG', 'App Secret is required', 400);
+  if (authMode === 'client_assertion') {
+    if (!clientAssertion) throw new LarkServiceError('INVALID_LARK_CONFIG', 'Client assertion configuration is required when authMode is client_assertion', 400);
+    // Validate that OAuth base URL can be resolved for the configured domain.
+    resolveOauthBaseUrl({ domain, oauthBaseUrl });
+  }
   if (input.stage === 'agent' && !defaultAgentId) throw new LarkServiceError('INVALID_LARK_CONFIG', 'Default Agent is required', 400);
   if (current?.hardGateEnabled && defaultAgentId !== current.defaultAgentId) throw new LarkServiceError('HARD_GATE_AGENT_LOCKED', 'Disable and save the hard gate before changing the default Agent', 409);
   if (workspace && !isAbsolute(workspace)) throw new LarkServiceError('INVALID_LARK_CONFIG', 'Workspace must be an absolute path', 400);
@@ -511,7 +600,11 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
   const config: StoredLarkConfig = {
     revision: randomUUID(),
     appId,
-    appSecret,
+    ...(authMode !== 'app_secret' ? { authMode } : {}),
+    ...(appSecret ? { appSecret } : {}),
+    ...(clientAssertion ? { clientAssertion } : {}),
+    ...(domain ? { domain } : {}),
+    ...(oauthBaseUrl ? { oauthBaseUrl } : {}),
     ...(name ? { name } : {}),
     ...(avatarUrl ? { avatarUrl } : {}),
     ...(workspace ? { workspace } : {}),

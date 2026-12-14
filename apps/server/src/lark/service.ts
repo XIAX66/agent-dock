@@ -5,6 +5,19 @@ import { sleep } from '../daemon/time.js';
 import { getActiveServerLocale } from '../locale-service.js';
 import { webAccessSessionToken } from '../web-access.js';
 import {
+  createClientAssertionProvider,
+  exchangeClientAssertionForTenantToken,
+  LarkServiceError,
+  normalizeLarkClientAssertionConfig,
+  normalizeLarkEndpointUrl,
+  resolveLarkAuthMode,
+  resolveOauthBaseUrl,
+  type LarkAuthMode,
+  type LarkClientAssertionConfig,
+  type LarkClientAssertionConfigInput,
+  type LarkClientAssertionProvider
+} from './auth.js';
+import {
   buildLarkCompactCardBody,
   buildLarkCompactCardHeader
 } from './card-layout.js';
@@ -27,6 +40,7 @@ import {
 } from './running-tasks.js';
 
 export {
+  LarkServiceError,
   buildLarkMentionElement,
   cardHasLarkMention,
   LARK_CARD_MENTION_ELEMENT_ID,
@@ -485,7 +499,12 @@ export interface LarkReplyTextInput extends LarkTextMessageInput { messageId: st
 
 export interface LarkBotConfig {
   appId: string;
-  appSecret: string;
+  authMode?: LarkAuthMode;
+  appSecret?: string;
+  clientAssertion?: LarkClientAssertionConfig;
+  clientAssertionProvider?: LarkClientAssertionProvider;
+  domain?: string;
+  oauthBaseUrl?: string;
   defaultReceiveId?: string;
   defaultReceiveIdType: LarkReceiveIdType;
   defaultAgentName: string;
@@ -493,7 +512,12 @@ export interface LarkBotConfig {
 }
 export interface LarkBotConfigInput {
   appId?: string;
+  authMode?: LarkAuthMode;
   appSecret?: string;
+  clientAssertion?: LarkClientAssertionConfigInput | LarkClientAssertionConfig;
+  clientAssertionProvider?: LarkClientAssertionProvider;
+  domain?: string;
+  oauthBaseUrl?: string;
   receiveId?: string;
   chatId?: string;
   receiveIdType?: LarkReceiveIdType;
@@ -750,9 +774,14 @@ function receiveIdType(value: string | undefined): LarkReceiveIdType {
 
 export function larkConfigurationStatus(env: NodeJS.ProcessEnv = process.env, input: LarkBotConfigInput = {}): LarkConfigurationStatus {
   const defaultChatId = input.chatId?.trim() || env.LARK_CHAT_ID?.trim();
+  const authMode: LarkAuthMode = input.clientAssertionProvider
+    ? 'client_assertion'
+    : resolveLarkAuthMode(input.authMode);
   const missing = [
     !input.appId?.trim() && !env.LARK_APP_ID?.trim() ? 'LARK_APP_ID' : undefined,
-    !input.appSecret?.trim() && !env.LARK_APP_SECRET?.trim() ? 'LARK_APP_SECRET' : undefined
+    authMode === 'client_assertion'
+      ? (!input.clientAssertionProvider && !input.clientAssertion ? 'LARK_CLIENT_ASSERTION' : undefined)
+      : (!input.appSecret?.trim() && !env.LARK_APP_SECRET?.trim() ? 'LARK_APP_SECRET' : undefined)
   ].filter((name): name is string => Boolean(name));
   return {
     configured: missing.length === 0,
@@ -761,19 +790,53 @@ export function larkConfigurationStatus(env: NodeJS.ProcessEnv = process.env, in
     defaultReceiveIdConfigured: Boolean(defaultChatId || input.receiveId?.trim() || env.LARK_RECEIVE_ID?.trim()),
     defaultReceiveIdType: defaultChatId ? 'chat_id' : receiveIdType(input.receiveIdType ?? env.LARK_RECEIVE_ID_TYPE),
     defaultAgentName: input.agentName?.trim() || env.LARK_AGENT_NAME?.trim() || 'AgentDock',
-    baseUrl: (input.baseUrl?.trim() || env.LARK_OPEN_API_BASE_URL?.trim() || 'https://open.feishu.cn').replace(/\/$/, '')
+    baseUrl: (input.baseUrl?.trim() || input.domain?.trim() || env.LARK_OPEN_API_BASE_URL?.trim() || 'https://open.feishu.cn').replace(/\/$/, '')
   };
 }
 
 export function loadLarkBotConfig(env: NodeJS.ProcessEnv = process.env, input: LarkBotConfigInput = {}): LarkBotConfig {
   const status = larkConfigurationStatus(env, input);
+  const appId = required(input.appId ?? env.LARK_APP_ID, 'LARK_APP_ID or appId');
+  const authMode: LarkAuthMode = input.clientAssertionProvider
+    ? 'client_assertion'
+    : resolveLarkAuthMode(input.authMode);
+  const domain = input.domain !== undefined ? normalizeLarkEndpointUrl(input.domain, 'domain') : undefined;
+  const oauthBaseUrl = input.oauthBaseUrl !== undefined ? normalizeLarkEndpointUrl(input.oauthBaseUrl, 'oauthBaseUrl') : undefined;
+  const baseUrl = (input.baseUrl?.trim() || domain || env.LARK_OPEN_API_BASE_URL?.trim() || 'https://open.feishu.cn').replace(/\/$/, '');
+
+  if (authMode === 'client_assertion') {
+    const clientAssertion = input.clientAssertion
+      ? normalizeLarkClientAssertionConfig(input.clientAssertion)
+      : undefined;
+    if (!input.clientAssertionProvider && !clientAssertion) {
+      throw new LarkServiceError('MISSING_LARK_CONFIG', 'Missing required Lark client assertion configuration', 400);
+    }
+    resolveOauthBaseUrl({ domain: domain ?? baseUrl, oauthBaseUrl });
+    return {
+      appId,
+      authMode,
+      ...(input.appSecret?.trim() ? { appSecret: input.appSecret.trim() } : {}),
+      ...(clientAssertion ? { clientAssertion } : {}),
+      ...(input.clientAssertionProvider ? { clientAssertionProvider: input.clientAssertionProvider } : {}),
+      ...(domain ? { domain } : {}),
+      ...(oauthBaseUrl ? { oauthBaseUrl } : {}),
+      defaultReceiveId: input.chatId?.trim() || env.LARK_CHAT_ID?.trim() || input.receiveId?.trim() || env.LARK_RECEIVE_ID?.trim() || undefined,
+      defaultReceiveIdType: status.defaultReceiveIdType,
+      defaultAgentName: status.defaultAgentName,
+      baseUrl
+    };
+  }
+
   return {
-    appId: required(input.appId ?? env.LARK_APP_ID, 'LARK_APP_ID or appId'),
+    appId,
+    authMode: 'app_secret',
     appSecret: required(input.appSecret ?? env.LARK_APP_SECRET, 'LARK_APP_SECRET or appSecret'),
+    ...(domain ? { domain } : {}),
+    ...(oauthBaseUrl ? { oauthBaseUrl } : {}),
     defaultReceiveId: input.chatId?.trim() || env.LARK_CHAT_ID?.trim() || input.receiveId?.trim() || env.LARK_RECEIVE_ID?.trim() || undefined,
     defaultReceiveIdType: status.defaultReceiveIdType,
     defaultAgentName: status.defaultAgentName,
-    baseUrl: status.baseUrl
+    baseUrl
   };
 }
 
@@ -1032,12 +1095,6 @@ export function buildLarkCard(input: LarkCardInput = {}) {
   return withinLimits(fallbackCard) ? fallbackCard : assemble(fallbackElements, false);
 }
 
-export class LarkServiceError extends Error {
-  constructor(public readonly code: string, message: string, public readonly statusCode = 400, public readonly details?: Record<string, unknown>) {
-    super(message); this.name = 'LarkServiceError';
-  }
-}
-
 export const larkIdentityPermissionHelp = (error?: unknown, appId?: string) => {
   const detail = error instanceof Error ? `\n\n飞书返回：${error.message}` : '';
   const consoleUrl = error instanceof LarkServiceError && typeof error.details?.consoleUrl === 'string'
@@ -1123,6 +1180,7 @@ type Fetch = typeof globalThis.fetch;
 export class LarkCardService {
   private token?: string;
   private tokenExpiresAt = 0;
+  private assertionProvider?: LarkClientAssertionProvider;
   private loadingImageKey?: string;
   private loadingImagePromise?: Promise<string | undefined>;
   private defaultChatAvatarKey?: string;
@@ -2032,8 +2090,32 @@ export class LarkCardService {
     return { verified: true, sampleOpenId, sampleName: name, sampleEmails: [email] };
   }
 
+  private resolveAssertionProvider(): LarkClientAssertionProvider {
+    if (this.config.clientAssertionProvider) return this.config.clientAssertionProvider;
+    if (!this.assertionProvider) {
+      if (!this.config.clientAssertion) {
+        throw new LarkServiceError('MISSING_LARK_CONFIG', 'Missing required Lark client assertion configuration', 400);
+      }
+      this.assertionProvider = createClientAssertionProvider(this.config.appId, this.config.clientAssertion);
+    }
+    return this.assertionProvider;
+  }
+
   private async tenantToken(signal?: AbortSignal) {
     if (this.token && Date.now() < this.tokenExpiresAt) return this.token;
+    if (this.config.authMode === 'client_assertion' || this.config.clientAssertionProvider) {
+      const exchanged = await exchangeClientAssertionForTenantToken({
+        appId: this.config.appId,
+        domain: this.config.domain || this.config.baseUrl,
+        ...(this.config.oauthBaseUrl ? { oauthBaseUrl: this.config.oauthBaseUrl } : {}),
+        provider: this.resolveAssertionProvider(),
+        fetcher: this.fetcher,
+        signal
+      });
+      this.token = exchanged.accessToken;
+      this.tokenExpiresAt = exchanged.expiresAt;
+      return this.token;
+    }
     const payload = await this.request('/open-apis/auth/v3/tenant_access_token/internal/', {
       token: false, signal, body: { app_id: this.config.appId, app_secret: this.config.appSecret }
     });

@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createRepositories } from '@agent-dock/agent-dock-storage';
 import type { RepositoryBundle } from '@agent-dock/agent-dock-shared';
@@ -272,5 +273,132 @@ describe('Lark bot reactionConfirmation defaults, persistence & validation', () 
         targetScope: 'invalid_scope' as any
       }
     })).rejects.toMatchObject({ code: 'INVALID_REACTION_CONFIRMATION_CONFIG', statusCode: 400 });
+  });
+});
+
+describe('Lark bot ClientAssertion authMode, redaction & zero-downtime migration', () => {
+  const testEcKey = generateKeyPairSync('ec', {
+    namedCurve: 'prime256v1',
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' }
+  }).privateKey;
+
+  it('preserves 100% backward compatibility for legacy app_secret configs', async () => {
+    const repo = repository();
+    await repo.set('lark.bots', JSON.stringify([{ appId: 'cli_legacy_auth', appSecret: 'sec_legacy' }]));
+    const loaded = await readLarkConfig(repo, 'cli_legacy_auth');
+    expect(loaded?.appSecret).toBe('sec_legacy');
+    const pub = publicLarkConfigs([loaded!]).bots[0]!;
+    expect(pub.authMode).toBe('app_secret');
+    expect(pub.hasAppSecret).toBe(true);
+    expect(JSON.stringify(pub)).not.toContain('sec_legacy');
+  });
+
+  it('persists keyless private_key (inline PEM & file path) and exec configs without leaking privateKeyPem', async () => {
+    const repo = repository();
+    const [inlineSaved] = await saveLarkConfig(repo, undefined, {
+      appId: 'cli_keyless_inline',
+      authMode: 'client_assertion',
+      clientAssertion: { type: 'private_key', privateKeyPem: testEcKey, keyId: 'kid_inline', ttlSeconds: 180 },
+      domain: 'https://open.larksuite.com'
+    });
+    expect(inlineSaved?.authMode).toBe('client_assertion');
+    expect(inlineSaved?.appSecret).toBeUndefined();
+    const pubInline = publicLarkConfigs([inlineSaved!]).bots[0]!;
+    expect(pubInline.authMode).toBe('client_assertion');
+    expect(pubInline.hasAppSecret).toBe(false);
+    expect(pubInline.domain).toBe('https://open.larksuite.com');
+    expect(pubInline.clientAssertion).toEqual({
+      type: 'private_key',
+      hasPrivateKeyPem: true,
+      keyId: 'kid_inline',
+      ttlSeconds: 180
+    });
+    expect(JSON.stringify(pubInline)).not.toContain('PRIVATE KEY');
+
+    // Blank inline PEM on subsequent update preserves saved PEM
+    const [preserved] = await saveLarkConfig(repo, undefined, {
+      originalAppId: 'cli_keyless_inline',
+      authMode: 'client_assertion',
+      clientAssertion: { type: 'private_key', privateKeyPath: '', privateKeyPem: '', keyId: 'kid_updated' }
+    });
+    expect(preserved?.clientAssertion).toEqual({
+      type: 'private_key',
+      privateKeyPem: testEcKey.trim(),
+      keyId: 'kid_updated',
+      ttlSeconds: 180
+    });
+
+    // Switching to file path drops inline PEM
+    const [switchedToPath] = await saveLarkConfig(repo, undefined, {
+      originalAppId: 'cli_keyless_inline',
+      authMode: 'client_assertion',
+      clientAssertion: { type: 'private_key', privateKeyPath: '/etc/lark/key.pem', privateKeyPem: '' }
+    });
+    expect(switchedToPath?.clientAssertion).toEqual({
+      type: 'private_key',
+      privateKeyPath: '/etc/lark/key.pem',
+      keyId: 'kid_updated',
+      ttlSeconds: 180
+    });
+
+    // Exec provider bot
+    const savedAll = await saveLarkConfig(repo, undefined, {
+      appId: 'cli_keyless_exec',
+      authMode: 'client_assertion',
+      clientAssertion: { type: 'exec', command: '/usr/local/bin/lark-token', args: ['--json'], timeoutMs: 5000 }
+    });
+    const execBot = savedAll.find(item => item.appId === 'cli_keyless_exec')!;
+    expect(execBot.appSecret).toBeUndefined();
+    expect(publicLarkConfigs([execBot]).bots[0]?.clientAssertion).toEqual({
+      type: 'exec',
+      command: '/usr/local/bin/lark-token',
+      args: ['--json'],
+      timeoutMs: 5000
+    });
+  });
+
+  it('supports zero-downtime migration from app_secret to client_assertion and explicit clearAppSecret', async () => {
+    const repo = repository();
+    await saveLarkConfig(repo, undefined, { appId: 'cli_migrate', appSecret: 'old_static_secret' });
+
+    // Reject clearing appSecret while still in app_secret mode
+    await expect(saveLarkConfig(repo, undefined, {
+      originalAppId: 'cli_migrate',
+      clearAppSecret: true
+    })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG', statusCode: 400 });
+
+    // Step 1: switch to client_assertion during dual-auth window (retains old secret)
+    await saveLarkConfig(repo, undefined, {
+      originalAppId: 'cli_migrate',
+      authMode: 'client_assertion',
+      clientAssertion: { type: 'private_key', privateKeyPath: '/etc/lark/migrated.pem' }
+    });
+    const duringWindow = await readLarkConfig(repo, 'cli_migrate');
+    expect(duringWindow?.authMode).toBe('client_assertion');
+    expect(duringWindow?.appSecret).toBe('old_static_secret');
+    expect(publicLarkConfigs([duringWindow!]).bots[0]?.hasAppSecret).toBe(true);
+
+    // Step 2: purge retired appSecret
+    await saveLarkConfig(repo, undefined, {
+      originalAppId: 'cli_migrate',
+      authMode: 'client_assertion',
+      clearAppSecret: true
+    });
+    const afterCutover = await readLarkConfig(repo, 'cli_migrate');
+    expect(afterCutover?.authMode).toBe('client_assertion');
+    expect(afterCutover?.appSecret).toBeUndefined();
+    expect(publicLarkConfigs([afterCutover!]).bots[0]?.hasAppSecret).toBe(false);
+    expect(await repo.get('lark.bots')).not.toContain('old_static_secret');
+  });
+
+  it('rejects custom domain without oauthBaseUrl in client_assertion mode', async () => {
+    const repo = repository();
+    await expect(saveLarkConfig(repo, undefined, {
+      appId: 'cli_custom_domain',
+      authMode: 'client_assertion',
+      clientAssertion: { type: 'private_key', privateKeyPath: '/etc/lark/key.pem' },
+      domain: 'https://open.private.corp'
+    })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG', statusCode: 400 });
   });
 });

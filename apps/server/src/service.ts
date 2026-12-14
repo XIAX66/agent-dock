@@ -20,6 +20,7 @@ import { buildApp } from './app.js';
 import { createHandoverLookup, createLarkSessionBindingLookup } from './lark/handover-binding.js';
 import { LarkAgentToolCapabilityRegistry, LarkAgentToolsService, loadOrCreateGroupToolsSigningSecret } from './lark/agent-tools.js';
 import { LarkTurnTracker } from './lark/turn-tracker.js';
+import { toLarkBotAuthInput } from './lark/auth.js';
 import { readLarkConfigs } from './lark/config.js';
 import { createLarkCardService, createMainSessionRunningTasksProvider } from './lark/service.js';
 import { LlmEndpointService } from './llm/service.js';
@@ -270,10 +271,14 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       try {
         if (!openChatService) {
           const stored = (await readLarkConfigs(repos.config))[0];
-          const appId = stored?.appId?.trim() || env.LARK_APP_ID?.trim();
-          const appSecret = stored?.appSecret?.trim() || env.LARK_APP_SECRET?.trim();
-          if (!appId || !appSecret) return undefined;
-          openChatService = createLarkCardService(env, globalThis.fetch, { appId, appSecret });
+          if (stored) {
+            openChatService = createLarkCardService(env, globalThis.fetch, toLarkBotAuthInput(stored));
+          } else {
+            const appId = env.LARK_APP_ID?.trim();
+            const appSecret = env.LARK_APP_SECRET?.trim();
+            if (!appId || !appSecret) return undefined;
+            openChatService = createLarkCardService(env, globalThis.fetch, { appId, appSecret });
+          }
         }
         return await openChatService.getChat(openChatId);
       } catch (error) {

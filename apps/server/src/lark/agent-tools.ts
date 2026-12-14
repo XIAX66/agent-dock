@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { AGENTDOCK_RUNTIME_ENV_KEYS, type ConfigRepository, type Session, type SessionRepository } from '@agent-dock/agent-dock-shared';
 import { parseLarkMessageContent } from './message-content.js';
+import { larkCredentialFingerprint, toLarkBotAuthInput } from './auth.js';
 import { readLarkConfig, readLarkConfigs, type StoredLarkConfig } from './config.js';
 import {
   createLarkCardService,
@@ -330,8 +331,8 @@ export function clearSessionReplyMode(sessionId: string) {
 }
 
 export class LarkAgentToolsService {
-  private readonly clients = new Map<string, { secret: string; client: LarkGroupToolClient }>();
-  private readonly identities = new Map<string, { secret: string; info: Promise<LarkBotInfo> }>();
+  private readonly clients = new Map<string, { fingerprint: string; client: LarkGroupToolClient }>();
+  private readonly identities = new Map<string, { fingerprint: string; info: Promise<LarkBotInfo> }>();
   /** 会话级工具说明只在首轮或配置变化时注入；后续轮次只发一行提醒，避免每轮重复整段说明。 */
   private readonly injectedPrompts = new Map<string, string>();
   private readonly pollIntervalMs: number;
@@ -345,19 +346,22 @@ export class LarkAgentToolsService {
   }
 
   private clientFor(config: StoredLarkConfig) {
+    const fingerprint = larkCredentialFingerprint(config);
     const cached = this.clients.get(config.appId);
-    if (cached?.secret === config.appSecret) return cached.client;
-    const client = this.options.clientFactory?.(config) ?? createLarkCardService(this.options.env ?? process.env, this.options.fetcher ?? globalThis.fetch, { appId: config.appId, appSecret: config.appSecret }) as LarkCardService;
-    this.clients.set(config.appId, { secret: config.appSecret, client });
+    if (cached?.fingerprint === fingerprint) return cached.client;
+    const client = this.options.clientFactory?.(config)
+      ?? createLarkCardService(this.options.env ?? process.env, this.options.fetcher ?? globalThis.fetch, toLarkBotAuthInput(config)) as LarkCardService;
+    this.clients.set(config.appId, { fingerprint, client });
     this.identities.delete(config.appId);
     return client;
   }
 
   private identityFor(config: StoredLarkConfig) {
+    const fingerprint = larkCredentialFingerprint(config);
     const cached = this.identities.get(config.appId);
-    if (cached?.secret === config.appSecret) return cached.info;
+    if (cached?.fingerprint === fingerprint) return cached.info;
     const info = this.clientFor(config).getBotInfo();
-    this.identities.set(config.appId, { secret: config.appSecret, info });
+    this.identities.set(config.appId, { fingerprint, info });
     void info.catch(() => { if (this.identities.get(config.appId)?.info === info) this.identities.delete(config.appId); });
     return info;
   }

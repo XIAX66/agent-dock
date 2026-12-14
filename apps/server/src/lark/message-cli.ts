@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { createRepositories } from '@agent-dock/agent-dock-storage';
 import { resolveDatabasePath } from '../session-cli.js';
+import { collectLarkSecrets, redactLarkCredentials, toLarkBotAuthInput } from './auth.js';
 import { readLarkConfigs, type StoredLarkConfig } from './config.js';
 import { parseLarkMessageContent } from './message-content.js';
 import {
@@ -46,7 +47,7 @@ export interface LarkMessageListenCliOptions extends LarkMessageBotOptions {
 
 export interface ResolvedLarkMessageBot {
   appId: string;
-  appSecret: string;
+  appSecret?: string;
   name: string;
   baseUrl: string;
   source: 'config' | 'env';
@@ -182,20 +183,18 @@ export async function resolveLarkMessageBot(
   throw noBotError();
 }
 
-export function redactLarkSecret(message: string, appSecret?: string): string {
-  let redacted = message.replace(/(app_secret["'\s:=]+)[^"',}\s]+/gi, '$1[redacted]');
-  if (appSecret) redacted = redacted.split(appSecret).join('[redacted]');
-  return redacted;
+export function redactLarkSecret(message: string, appSecret?: string, extraSecrets: readonly (string | undefined)[] = []): string {
+  return redactLarkCredentials(message, [appSecret, ...extraSecrets]);
 }
 
-export function larkMessageCliError(error: unknown, action: 'send' | 'read' | 'listen', bot: Pick<ResolvedLarkMessageBot, 'appId' | 'appSecret'>): Error {
+export function larkMessageCliError(error: unknown, action: 'send' | 'read' | 'listen', bot: Pick<ResolvedLarkMessageBot, 'appId' | 'appSecret' | 'config'>): Error {
   const raw = error instanceof Error ? error.message : String(error);
-  let message = redactLarkSecret(raw, bot.appSecret);
+  let message = redactLarkSecret(raw, bot.appSecret, collectLarkSecrets(bot.config));
   const lower = raw.toLowerCase();
   if (error instanceof LarkServiceError && error.code === 'LARK_LISTENER_START_FAILED') {
-    message += `\n无法建立飞书长连接：请检查机器人 ${bot.appId} 的 App ID / App Secret，确认应用已启用机器人能力，并已开通接收消息权限。`;
-  } else if (/app[_ ]?secret|app[_ ]?id|10003|10014|invalid credential|tenant_access_token/.test(lower)) {
-    message += `\n机器人 ${bot.appId} 鉴权失败：请在 AgentDock 设置页重新检查 App ID / App Secret，确认应用已启用机器人能力。`;
+    message += `\n无法建立飞书长连接：请检查机器人 ${bot.appId} 的飞书凭证配置，确认应用已启用机器人能力，并已开通接收消息权限。`;
+  } else if (/app[_ ]?secret|app[_ ]?id|client[_ ]?assertion|10003|10014|invalid credential|tenant_access_token/.test(lower)) {
+    message += `\n机器人 ${bot.appId} 鉴权失败：请在 AgentDock 设置页重新检查飞书凭证配置，确认应用已启用机器人能力。`;
   } else if (/permission|scope|99991672|230002|230013|forbidden/.test(lower)) {
     message += action === 'read'
       ? '\n请确认机器人已加入该群，并具备读取群消息的权限（im:message:readonly 或等价权限）。'
@@ -250,11 +249,13 @@ export async function runLarkMessageSend(
   const text = await readMessageText(positional, options, deps.stdin);
   const format = options.format?.trim() || 'text';
   if (format !== 'text' && format !== 'post') throw new Error('--format 只能是 text 或 post。');
-  const service = createLarkCardService(envOf(deps), deps.fetcher ?? globalThis.fetch, {
-    appId: bot.appId,
-    appSecret: bot.appSecret,
-    baseUrl: bot.baseUrl
-  });
+  const service = createLarkCardService(
+    envOf(deps),
+    deps.fetcher ?? globalThis.fetch,
+    bot.config
+      ? toLarkBotAuthInput(bot.config, options.baseUrl?.trim() || undefined)
+      : { appId: bot.appId, appSecret: bot.appSecret, baseUrl: bot.baseUrl }
+  );
   let result: LarkMessageResult;
   try {
     result = format === 'post'
@@ -344,11 +345,13 @@ export async function runLarkMessageRead(options: LarkMessageReadCliOptions, dep
   const chatId = requiredChatId(options, deps);
   const limit = positiveInteger(options.limit, '--limit', 20, 200);
   const endTime = parseBeforeTime(options.before);
-  const service = createLarkCardService(envOf(deps), deps.fetcher ?? globalThis.fetch, {
-    appId: bot.appId,
-    appSecret: bot.appSecret,
-    baseUrl: bot.baseUrl
-  });
+  const service = createLarkCardService(
+    envOf(deps),
+    deps.fetcher ?? globalThis.fetch,
+    bot.config
+      ? toLarkBotAuthInput(bot.config, options.baseUrl?.trim() || undefined)
+      : { appId: bot.appId, appSecret: bot.appSecret, baseUrl: bot.baseUrl }
+  );
   const items: LarkChatMessage[] = [];
   let pageToken = options.pageToken?.trim() || undefined;
   let hasMore = false;
@@ -434,12 +437,12 @@ const listenerLog = (stderr: { write(chunk: string): unknown }) => ({
   error: (_details: unknown, message?: string) => { stderr.write(`[lark] ${message ?? 'error'}\n`); }
 });
 
-const listenerSdkLogger = (stderr: { write(chunk: string): unknown }, appSecret: string) => {
+const listenerSdkLogger = (stderr: { write(chunk: string): unknown }, secrets: readonly (string | undefined)[]) => {
   const write = (...args: unknown[]) => {
     let text = '';
     try { text = args.map(value => typeof value === 'string' ? value : JSON.stringify(value)).join(' '); }
     catch { text = '[unserializable log]'; }
-    stderr.write(`[lark-sdk] ${redactLarkSecret(text, appSecret)}\n`);
+    stderr.write(`[lark-sdk] ${redactLarkCredentials(text, secrets)}\n`);
   };
   return { error: write, warn: write, info: write, debug: write, trace: write };
 };
@@ -508,8 +511,8 @@ export async function runLarkMessageListen(options: LarkMessageListenCliOptions,
   try {
     listener = await factory({
       onMessage,
-      baseUrl: bot.baseUrl,
-      sdkLogger: listenerSdkLogger(stderr, bot.appSecret),
+      baseUrl: options.baseUrl?.trim() || bot.config?.domain || bot.baseUrl,
+      sdkLogger: listenerSdkLogger(stderr, [bot.appSecret, ...collectLarkSecrets(bot.config)]),
       onTerminalFailure: () => {
         finish(new Error(`飞书长连接重连耗尽后仍不可用。请检查网络和机器人 ${bot.appId} 的配置，然后重新运行。`));
       }

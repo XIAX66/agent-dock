@@ -35,6 +35,14 @@ import { getActiveServerLocale } from '../locale-service.js';
 import { sleep } from '../daemon/time.js';
 import { parseLarkMessageContent } from './message-content.js';
 import { isLarkOperatorAllowed, type OperatorAccessInput } from './access-config.js';
+import {
+  normalizeLarkClientAssertionConfig,
+  normalizeLarkEndpointUrl,
+  resolveLarkAuthMode,
+  toLarkBotAuthInput,
+  type LarkAuthMode,
+  type LarkClientAssertionConfigInput
+} from './auth.js';
 import { defaultHighRiskPattern, deleteLarkConfig, normalizeLarkTurnSyncConfig, publicLarkConfigs, readLarkConfig, readLarkConfigs, saveLarkConfig, type LarkTurnSyncConfigInput, type SaveLarkConfigInput, type StoredLarkConfig } from './config.js';
 import { DEFAULT_POST_CALLBACK_CARD_PATCH_DELAY_MS, LarkLongConnectionListenerPool, LarkMessageCoordinator, larkHandoverChannel, parseLarkReactionEvent, type LarkListenerPool, type LarkMessageEvent, type LarkReactionEvent } from './listener.js';
 import {
@@ -770,7 +778,44 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
   };
   const storedBot = async (appId?: string) => {
     const stored = await readLarkConfig(options.config, appId);
-    return stored ? { appId: stored.appId, appSecret: stored.appSecret } : undefined;
+    return stored ? toLarkBotAuthInput(stored) : undefined;
+  };
+  const resolveCandidateAuthInput = (
+    body: {
+      appId?: string;
+      authMode?: LarkAuthMode;
+      appSecret?: string;
+      clearAppSecret?: boolean;
+      clientAssertion?: LarkClientAssertionConfigInput | null;
+      domain?: string | null;
+      oauthBaseUrl?: string | null;
+    },
+    existing?: StoredLarkConfig
+  ): LarkBotConfigInput => {
+    const appId = body.appId?.trim() || existing?.appId;
+    const authMode = body.authMode ?? resolveLarkAuthMode(existing?.authMode);
+    const domain = body.domain === undefined ? existing?.domain : normalizeLarkEndpointUrl(body.domain, 'domain');
+    const oauthBaseUrl = body.oauthBaseUrl === undefined ? existing?.oauthBaseUrl : normalizeLarkEndpointUrl(body.oauthBaseUrl, 'oauthBaseUrl');
+    if (authMode === 'client_assertion') {
+      const clientAssertion = body.clientAssertion !== undefined
+        ? normalizeLarkClientAssertionConfig(body.clientAssertion, existing?.clientAssertion)
+        : existing?.clientAssertion;
+      return {
+        appId,
+        authMode,
+        ...(clientAssertion ? { clientAssertion } : {}),
+        ...(domain ? { domain, baseUrl: domain } : {}),
+        ...(oauthBaseUrl ? { oauthBaseUrl } : {})
+      };
+    }
+    const appSecret = body.clearAppSecret ? undefined : (body.appSecret?.trim() || existing?.appSecret);
+    return {
+      appId,
+      authMode: 'app_secret',
+      appSecret,
+      ...(domain ? { domain, baseUrl: domain } : {}),
+      ...(oauthBaseUrl ? { oauthBaseUrl } : {})
+    };
   };
   const resolveService = async (bot?: LarkBotConfigInput, appId?: string) => {
     if (bot) return createLarkCardService(env, fetcher, bot);
@@ -1366,9 +1411,23 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
 
   app.get('/api/lark/status', async () => ({ ...larkConfigurationStatus(env, await storedBot()), configuredBots: (await readLarkConfigs(options.config)).length, listening: listener.listening, activeAppIds: listener.activeAppIds, listeningDisabled }));
   app.get('/api/lark/config', async () => publicLarkConfigs(await readLarkConfigs(options.config), { activeAppIds: listener.activeAppIds, listeningDisabled }));
-  app.post<{ Body: { appId?: string; appSecret?: string } }>('/api/lark/bot/inspect', async (request, reply) => {
+  app.post<{
+    Body: {
+      originalAppId?: string;
+      appId?: string;
+      authMode?: LarkAuthMode;
+      appSecret?: string;
+      clientAssertion?: LarkClientAssertionConfigInput | null;
+      domain?: string | null;
+      oauthBaseUrl?: string | null;
+    };
+  }>('/api/lark/bot/inspect', async (request, reply) => {
     try {
-      const bot = createLarkCardService(env, fetcher, { appId: request.body?.appId, appSecret: request.body?.appSecret });
+      const body = request.body ?? {};
+      const existing = body.originalAppId?.trim()
+        ? await readLarkConfig(options.config, body.originalAppId.trim())
+        : undefined;
+      const bot = createLarkCardService(env, fetcher, resolveCandidateAuthInput(body, existing));
       return await bot.getBotInfo();
     } catch (error) {
       if (error instanceof LarkServiceError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } });
@@ -1678,9 +1737,7 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       let input = request.body ?? {};
       if (input.stage === 'lark') {
         const existing = input.originalAppId ? await readLarkConfig(options.config, input.originalAppId) : undefined;
-        const appId = input.appId?.trim() || existing?.appId;
-        const appSecret = input.appSecret?.trim() || existing?.appSecret;
-        const bot = createLarkCardService(env, fetcher, { appId, appSecret });
+        const bot = createLarkCardService(env, fetcher, resolveCandidateAuthInput(input, existing));
         const info = await bot.getBotInfo();
         const allowedUsers = input.allowedUsers ?? existing?.allowedUsers ?? [];
         const allowedEmails = input.allowedEmails ?? existing?.allowedEmails ?? [];
@@ -1700,7 +1757,7 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
         const highRiskAllowedEmails = input.highRiskAllowedEmails ?? existing?.highRiskAllowedEmails ?? [];
         const gateEnabled = input.gateEnabled ?? existing?.gateEnabled ?? false;
         if (input.highRiskAllowedUserNames === undefined && gateEnabled && !highRiskAllowedUsers.length && highRiskAllowedEmails.length && existing) {
-          await createLarkCardService(env, fetcher, { appId: existing.appId, appSecret: existing.appSecret }).checkIdentityResolution();
+          await createLarkCardService(env, fetcher, toLarkBotAuthInput(existing)).checkIdentityResolution();
         }
         if (input.highRiskAllowedUserNames !== undefined) input = { ...input, highRiskAllowedEmails: [] };
       }

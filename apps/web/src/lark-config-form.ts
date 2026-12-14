@@ -1,5 +1,13 @@
 import { defaultLarkMentionOnProgressCard, type Locale } from '@agent-dock/agent-dock-shared';
-import type { LarkTurnSyncConfig, LarkTurnSyncConfigInput } from './api';
+import type {
+  LarkAssertionProviderType,
+  LarkAuthMode,
+  LarkBotConfig,
+  LarkClientAssertionConfigInput,
+  LarkJwtAlgorithm,
+  LarkTurnSyncConfig,
+  LarkTurnSyncConfigInput
+} from './api';
 import { bi, getCurrentLocale } from './i18n';
 
 export const DEFAULT_LARK_TURN_SYNC: LarkTurnSyncConfig = {
@@ -105,4 +113,166 @@ export function withSavedOption(
   return selected && !options.some(option => option.id === selected)
     ? [{ id: selected, name: bi(`${selected}（已保存）`, `${selected} (Saved)`, locale) }, ...options]
     : options;
+}
+
+export type LarkPrivateKeySource = 'path' | 'pem';
+
+export interface LarkAuthFormState {
+  authMode: LarkAuthMode;
+  appSecret: string;
+  clearAppSecret: boolean;
+  assertionProviderType: LarkAssertionProviderType;
+  privateKeySource: LarkPrivateKeySource;
+  privateKeyPath: string;
+  privateKeyPem: string;
+  keyId: string;
+  algorithm: '' | LarkJwtAlgorithm;
+  ttlSeconds: number;
+  execCommand: string;
+  execArgsText: string;
+  execTimeoutMs: number;
+  domain: string;
+  oauthBaseUrl: string;
+}
+
+export const DEFAULT_LARK_AUTH_FORM: LarkAuthFormState = {
+  authMode: 'app_secret',
+  appSecret: '',
+  clearAppSecret: false,
+  assertionProviderType: 'private_key',
+  privateKeySource: 'path',
+  privateKeyPath: '',
+  privateKeyPem: '',
+  keyId: '',
+  algorithm: '',
+  ttlSeconds: 120,
+  execCommand: '',
+  execArgsText: '',
+  execTimeoutMs: 10_000,
+  domain: '',
+  oauthBaseUrl: ''
+};
+
+export function hydrateLarkAuthForm(bot?: LarkBotConfig): LarkAuthFormState {
+  if (!bot) return { ...DEFAULT_LARK_AUTH_FORM };
+  const authMode: LarkAuthMode = bot.authMode === 'client_assertion' ? 'client_assertion' : 'app_secret';
+  const assertion = bot.clientAssertion;
+  const isExec = assertion?.type === 'exec';
+  const isPk = assertion?.type === 'private_key';
+  return {
+    authMode,
+    appSecret: '',
+    clearAppSecret: false,
+    assertionProviderType: isExec ? 'exec' : 'private_key',
+    privateKeySource: isPk && assertion.hasPrivateKeyPem && !assertion.privateKeyPath ? 'pem' : 'path',
+    privateKeyPath: isPk ? (assertion.privateKeyPath ?? '') : '',
+    privateKeyPem: '',
+    keyId: isPk ? (assertion.keyId ?? '') : '',
+    algorithm: isPk ? (assertion.algorithm ?? '') : '',
+    ttlSeconds: isPk ? (assertion.ttlSeconds ?? 120) : 120,
+    execCommand: isExec ? assertion.command : '',
+    execArgsText: isExec && assertion.args?.length ? assertion.args.join('\n') : '',
+    execTimeoutMs: isExec ? (assertion.timeoutMs ?? 10_000) : 10_000,
+    domain: bot.domain ?? '',
+    oauthBaseUrl: bot.oauthBaseUrl ?? ''
+  };
+}
+
+export function parseExecArgsLines(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean);
+}
+
+export function hasSavedAppSecret(bot?: LarkBotConfig): boolean {
+  if (!bot) return false;
+  if (typeof bot.hasAppSecret === 'boolean') return bot.hasAppSecret;
+  return bot.authMode !== 'client_assertion';
+}
+
+export function hasSavedPrivateKeyPem(bot?: LarkBotConfig): boolean {
+  return bot?.clientAssertion?.type === 'private_key' && bot.clientAssertion.hasPrivateKeyPem === true;
+}
+
+export function isLarkAuthFormReady(state: LarkAuthFormState, appId: string, current?: LarkBotConfig): boolean {
+  if (!appId.trim()) return false;
+  if (state.authMode === 'app_secret') {
+    return Boolean(state.appSecret.trim() || hasSavedAppSecret(current));
+  }
+  if (state.assertionProviderType === 'exec') {
+    return Boolean(
+      state.execCommand.trim()
+      && Number.isInteger(state.execTimeoutMs)
+      && state.execTimeoutMs >= 500
+      && state.execTimeoutMs <= 60_000
+    );
+  }
+  const hasKey = state.privateKeySource === 'path'
+    ? Boolean(state.privateKeyPath.trim())
+    : Boolean(state.privateKeyPem.trim() || hasSavedPrivateKeyPem(current));
+  return Boolean(
+    hasKey
+    && Number.isInteger(state.ttlSeconds)
+    && state.ttlSeconds >= 30
+    && state.ttlSeconds <= 300
+  );
+}
+
+export function buildLarkAuthPayload(
+  state: LarkAuthFormState,
+  appId: string,
+  current?: LarkBotConfig
+): {
+  originalAppId?: string;
+  appId: string;
+  authMode: LarkAuthMode;
+  appSecret?: string;
+  clearAppSecret?: boolean;
+  clientAssertion?: LarkClientAssertionConfigInput;
+  domain?: string | null;
+  oauthBaseUrl?: string | null;
+} {
+  const domainTrimmed = state.domain.trim();
+  const oauthTrimmed = state.oauthBaseUrl.trim();
+  const domainField = domainTrimmed ? domainTrimmed : (current?.domain ? null : undefined);
+  const oauthField = oauthTrimmed ? oauthTrimmed : (current?.oauthBaseUrl ? null : undefined);
+
+  if (state.authMode === 'app_secret') {
+    return {
+      ...(current ? { originalAppId: current.appId } : {}),
+      appId: appId.trim(),
+      authMode: 'app_secret',
+      ...(state.appSecret.trim() ? { appSecret: state.appSecret.trim() } : {}),
+      ...(domainField !== undefined ? { domain: domainField } : {}),
+      ...(oauthField !== undefined ? { oauthBaseUrl: oauthField } : {})
+    };
+  }
+
+  const clientAssertion: LarkClientAssertionConfigInput = state.assertionProviderType === 'exec'
+    ? {
+        type: 'exec',
+        command: state.execCommand.trim(),
+        args: parseExecArgsLines(state.execArgsText),
+        timeoutMs: state.execTimeoutMs
+      }
+    : {
+        type: 'private_key',
+        ...(state.privateKeySource === 'path'
+          ? { privateKeyPath: state.privateKeyPath.trim(), privateKeyPem: '' }
+          : { privateKeyPath: '', ...(state.privateKeyPem.trim() ? { privateKeyPem: state.privateKeyPem.trim() } : {}) }),
+        keyId: state.keyId.trim() || null,
+        algorithm: state.algorithm || null,
+        ttlSeconds: state.ttlSeconds
+      };
+
+  return {
+    ...(current ? { originalAppId: current.appId } : {}),
+    appId: appId.trim(),
+    authMode: 'client_assertion',
+    ...(state.clearAppSecret && hasSavedAppSecret(current) ? { clearAppSecret: true } : {}),
+    clientAssertion,
+    ...(domainField !== undefined ? { domain: domainField } : {}),
+    ...(oauthField !== undefined ? { oauthBaseUrl: oauthField } : {})
+  };
 }

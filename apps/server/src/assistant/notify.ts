@@ -1,4 +1,5 @@
 import type { RepositoryBundle } from '@agent-dock/agent-dock-shared';
+import { toLarkBotAuthInput } from '../lark/auth.js';
 import { createLarkCardService } from '../lark/service.js';
 import { readLarkConfig } from '../lark/config.js';
 import { createHandoverLookup } from '../lark/handover-binding.js';
@@ -20,7 +21,7 @@ export function createLarkNotifier(
     if (!handover) return false;
     const config = await readLarkConfig(repos.config, handover.appId);
     if (!config) return false;
-    const service = createLarkCardService(env, globalThis.fetch, { appId: config.appId, appSecret: config.appSecret });
+    const service = createLarkCardService(env, globalThis.fetch, toLarkBotAuthInput(config));
     await service.sendText({
       chatId: handover.chatId,
       text: `${input.ask ? '需要你拍板：' : ''}${input.text}`,

@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -173,6 +174,88 @@ describe('HTTP API boundary', () => {
     expect((await app.inject({ method: 'GET', url: '/api/lark/status' })).json()).toMatchObject({ configured: true });
     expect((await app.inject({ method: 'POST', url: '/api/lark/send', payload: { chatId: 'oc_group', markdown: 'hello', state: 'completed' } })).json()).toEqual({ messageId: 'om_saved', chatId: 'oc_group' });
     expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({ app_id: 'cli_saved', app_secret: 'secret_saved' });
+  });
+
+  it('supports keyless client_assertion inspect, save, redaction, and clearAppSecret via HTTP routes', async () => {
+    const repos = createRepositories(':memory:'); repositories.push(repos);
+    const { privateKey } = generateKeyPairSync('ec', {
+      namedCurve: 'prime256v1',
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' }
+    });
+    const fetcher = vi.fn(async (url: string | URL | Request) => {
+      const target = String(url);
+      if (target.endsWith('/oauth/v3/token')) {
+        return new Response(JSON.stringify({ access_token: 'eyJ_keyless_route_token', expires_in: 7200 }), { status: 200 });
+      }
+      if (target.endsWith('/open-apis/bot/v3/info')) {
+        return new Response(JSON.stringify({ code: 0, bot: { app_name: '无密钥验收机器人', open_id: 'ou_keyless_route' } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ code: 0, data: { message_id: 'om_keyless', chat_id: 'oc_group' } }), { status: 200 });
+    });
+    const app = await buildApp({} as any, { lark: { env: {}, config: repos.config, fetcher: fetcher as typeof fetch, listener: listenerPool() } }); apps.push(app);
+
+    // 1. Inspect keyless config before saving
+    const inspected = await app.inject({
+      method: 'POST',
+      url: '/api/lark/bot/inspect',
+      payload: {
+        appId: 'cli_keyless_http',
+        authMode: 'client_assertion',
+        clientAssertion: { type: 'private_key', privateKeyPem: privateKey, keyId: 'kid_http' }
+      }
+    });
+    expect(inspected.statusCode).toBe(200);
+    expect(inspected.json()).toEqual({ appName: '无密钥验收机器人', openId: 'ou_keyless_route' });
+
+    // 2. Save keyless bot (no appSecret) and verify strict redaction on PUT/GET
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/lark/config',
+      payload: {
+        stage: 'lark',
+        appId: 'cli_keyless_http',
+        authMode: 'client_assertion',
+        clientAssertion: { type: 'private_key', privateKeyPem: privateKey, keyId: 'kid_http' }
+      }
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.body).not.toContain('BEGIN PRIVATE KEY');
+    expect(saved.json().bots[0]).toMatchObject({
+      appId: 'cli_keyless_http',
+      name: '无密钥验收机器人',
+      authMode: 'client_assertion',
+      hasAppSecret: false,
+      clientAssertion: { type: 'private_key', hasPrivateKeyPem: true, keyId: 'kid_http', ttlSeconds: 120 }
+    });
+
+    const loaded = await app.inject({ method: 'GET', url: '/api/lark/config' });
+    expect(loaded.statusCode).toBe(200);
+    expect(loaded.body).not.toContain('BEGIN PRIVATE KEY');
+    expect((await app.inject({ method: 'GET', url: '/api/lark/status' })).json()).toMatchObject({ configured: true, configuredBots: 1 });
+
+    // 3. Inspect existing bot with blank privateKeyPem reuses saved inline PEM
+    const reInspect = await app.inject({
+      method: 'POST',
+      url: '/api/lark/bot/inspect',
+      payload: {
+        originalAppId: 'cli_keyless_http',
+        appId: 'cli_keyless_http',
+        authMode: 'client_assertion',
+        clientAssertion: { type: 'private_key', privateKeyPath: '', privateKeyPem: '' }
+      }
+    });
+    expect(reInspect.statusCode).toBe(200);
+    expect(reInspect.json().appName).toBe('无密钥验收机器人');
+
+    // 4. Send message via keyless bot uses OAuth jwt-bearer token
+    const sent = await app.inject({
+      method: 'POST',
+      url: '/api/lark/send',
+      payload: { botAppId: 'cli_keyless_http', chatId: 'oc_group', markdown: 'hello keyless', state: 'completed' }
+    });
+    expect(sent.statusCode).toBe(200);
+    expect(sent.json()).toEqual({ messageId: 'om_keyless', chatId: 'oc_group' });
   });
 
   it('persists names without querying group membership while saving', async () => {

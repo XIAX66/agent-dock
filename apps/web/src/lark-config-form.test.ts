@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_LARK_TURN_SYNC, canSaveHardGate, canToggleHardGate, normalizeLarkTurnSyncForm, resolveReasoningEffort, withSavedOption, type HardGateFormState } from './lark-config-form';
+import type { LarkBotConfig } from './api';
+import {
+  DEFAULT_LARK_AUTH_FORM,
+  DEFAULT_LARK_TURN_SYNC,
+  buildLarkAuthPayload,
+  canSaveHardGate,
+  canToggleHardGate,
+  hydrateLarkAuthForm,
+  isLarkAuthFormReady,
+  normalizeLarkTurnSyncForm,
+  parseExecArgsLines,
+  resolveReasoningEffort,
+  withSavedOption,
+  type HardGateFormState
+} from './lark-config-form';
 import { summarizeLarkTurnSync } from './LarkTurnSyncControls';
 
 const state = (overrides: Partial<HardGateFormState> = {}): HardGateFormState => ({
@@ -82,5 +96,133 @@ describe('Lark turnSync form defaults and summary', () => {
   it('summarizes active turn sync sources clearly', () => {
     expect(summarizeLarkTurnSync(DEFAULT_LARK_TURN_SYNC)).toBe('已开启（小猫督办 / 网页同步 / 定时任务）');
     expect(summarizeLarkTurnSync({ ...DEFAULT_LARK_TURN_SYNC, enabled: false })).toBe('已关闭');
+  });
+});
+
+describe('Lark authMode & ClientAssertion form contract', () => {
+  const legacyBot = {
+    configured: true,
+    appId: 'cli_legacy',
+    name: 'Legacy Bot',
+    tabLabel: 'Legacy Bot',
+    setupComplete: true,
+    preInjectPrompt: '',
+    listening: true,
+    activeListening: true,
+    groupToolsEnabled: false,
+    groupToolsAllowSend: false,
+    groupSessionScope: 'chat',
+    pushIntervalMs: 1000,
+    hideTraceOnComplete: true,
+    quietReply: false,
+    turnSync: DEFAULT_LARK_TURN_SYNC,
+    allowedUsers: [],
+    allowedEmails: [],
+    allowedBots: [],
+    peerBotsAllowed: true,
+    highRiskAllowedUsers: [],
+    highRiskAllowedEmails: [],
+    highRiskPattern: '',
+    gateEnabled: false,
+    softGateEnabled: false,
+    hardGateEnabled: false,
+    hookTrustConfirmed: false
+  } satisfies LarkBotConfig;
+
+  it('hydrates legacy app_secret bot without authMode field as app_secret and keeps it ready with blank secret', () => {
+    const form = hydrateLarkAuthForm(legacyBot);
+    expect(form.authMode).toBe('app_secret');
+    expect(isLarkAuthFormReady(form, 'cli_legacy', legacyBot)).toBe(true);
+    expect(buildLarkAuthPayload(form, 'cli_legacy', legacyBot)).toEqual({
+      originalAppId: 'cli_legacy',
+      appId: 'cli_legacy',
+      authMode: 'app_secret'
+    });
+  });
+
+  it('supports switching a legacy bot to client_assertion (private_key path) and clearing legacy appSecret', () => {
+    const form = {
+      ...hydrateLarkAuthForm(legacyBot),
+      authMode: 'client_assertion' as const,
+      assertionProviderType: 'private_key' as const,
+      privateKeySource: 'path' as const,
+      privateKeyPath: '/etc/lark/bot.pem',
+      keyId: 'kid_1',
+      algorithm: 'ES256' as const,
+      ttlSeconds: 150,
+      clearAppSecret: true,
+      domain: 'https://open.larksuite.com'
+    };
+    expect(isLarkAuthFormReady(form, 'cli_legacy', legacyBot)).toBe(true);
+    expect(buildLarkAuthPayload(form, 'cli_legacy', legacyBot)).toEqual({
+      originalAppId: 'cli_legacy',
+      appId: 'cli_legacy',
+      authMode: 'client_assertion',
+      clearAppSecret: true,
+      clientAssertion: {
+        type: 'private_key',
+        privateKeyPath: '/etc/lark/bot.pem',
+        privateKeyPem: '',
+        keyId: 'kid_1',
+        algorithm: 'ES256',
+        ttlSeconds: 150
+      },
+      domain: 'https://open.larksuite.com'
+    });
+  });
+
+  it('hydrates saved inline-PEM bot and keeps it ready without re-entering privateKeyPem', () => {
+    const savedInlineBot: LarkBotConfig = {
+      ...legacyBot,
+      appId: 'cli_inline',
+      authMode: 'client_assertion',
+      hasAppSecret: false,
+      clientAssertion: { type: 'private_key', hasPrivateKeyPem: true, keyId: 'kid_saved', ttlSeconds: 90 },
+      domain: 'https://open.feishu.cn'
+    };
+    const form = hydrateLarkAuthForm(savedInlineBot);
+    expect(form.authMode).toBe('client_assertion');
+    expect(form.privateKeySource).toBe('pem');
+    expect(form.privateKeyPem).toBe('');
+    expect(isLarkAuthFormReady(form, 'cli_inline', savedInlineBot)).toBe(true);
+
+    // Clearing domain sends null so backend deletes override
+    const payload = buildLarkAuthPayload({ ...form, domain: '' }, 'cli_inline', savedInlineBot);
+    expect(payload).toEqual({
+      originalAppId: 'cli_inline',
+      appId: 'cli_inline',
+      authMode: 'client_assertion',
+      clientAssertion: {
+        type: 'private_key',
+        privateKeyPath: '',
+        keyId: 'kid_saved',
+        algorithm: null,
+        ttlSeconds: 90
+      },
+      domain: null
+    });
+  });
+
+  it('builds exec provider payload with line-split args array', () => {
+    expect(parseExecArgsLines(' --flag \n\n value \r\n')).toEqual(['--flag', 'value']);
+    const form = {
+      ...DEFAULT_LARK_AUTH_FORM,
+      authMode: 'client_assertion' as const,
+      assertionProviderType: 'exec' as const,
+      execCommand: '/usr/local/bin/lark-assertion',
+      execArgsText: '--env\nprod\n',
+      execTimeoutMs: 8000
+    };
+    expect(isLarkAuthFormReady(form, 'cli_exec', undefined)).toBe(true);
+    expect(buildLarkAuthPayload(form, 'cli_exec', undefined)).toEqual({
+      appId: 'cli_exec',
+      authMode: 'client_assertion',
+      clientAssertion: {
+        type: 'exec',
+        command: '/usr/local/bin/lark-assertion',
+        args: ['--env', 'prod'],
+        timeoutMs: 8000
+      }
+    });
   });
 });

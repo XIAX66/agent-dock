@@ -1,4 +1,10 @@
 import { isLarkOperatorAllowed, resolveLarkAccessConfig } from './access-config.js';
+import {
+  createClientAssertionProvider,
+  larkCredentialFingerprint,
+  resolveLarkAuthMode,
+  toLarkBotAuthInput
+} from './auth.js';
 import { EventDispatcher, LoggerLevel, WSClient } from './sdk.js';
 import type { WSClient as LarkWSClient } from './sdk.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -5942,6 +5948,8 @@ export interface LarkLongConnectionListenerOptions {
    * 抽成可注入项是为了在单测里替换成可控的假 listener 来验证冷却重建编排。
    */
   createListener?: (log: ListenerLog, options: LarkLongConnectionListenerOptions) => LarkListener;
+  /** 可选注入：替换 WSClient 构造器，便于单测验证 clientAssertionProvider / domain 等参数透传。 */
+  createWSClient?: (params: ConstructorParameters<typeof WSClient>[0]) => LarkWSClient;
 }
 
 export class LarkLongConnectionListener implements LarkListener {
@@ -5954,7 +5962,7 @@ export class LarkLongConnectionListener implements LarkListener {
   constructor(private readonly log: ListenerLog, private readonly options: LarkLongConnectionListenerOptions = {}) {}
 
   async start(config: StoredLarkConfig) {
-    const credentials = `${config.appId}\u0000${config.appSecret}`;
+    const credentials = larkCredentialFingerprint(config);
     if (this.listening && this.credentials === credentials) {
       this.config = config;
       try { await this.coordinator?.startReconciliation(config); }
@@ -5963,11 +5971,9 @@ export class LarkLongConnectionListener implements LarkListener {
     }
     this.stop();
 
-    const service = createLarkCardService(this.options.env ?? process.env, this.options.fetcher ?? globalThis.fetch, {
-      appId: config.appId,
-      appSecret: config.appSecret,
-      ...(this.options.baseUrl ? { baseUrl: this.options.baseUrl } : {})
-    });
+    const env = this.options.env ?? process.env;
+    const authInput = toLarkBotAuthInput(config, this.options.baseUrl);
+    const service = createLarkCardService(env, this.options.fetcher ?? globalThis.fetch, authInput);
     let botOpenId: string;
     try { botOpenId = await service.getBotOpenId(); }
     catch (error) { throw new LarkServiceError('LARK_LISTENER_START_FAILED', `Failed to resolve Lark bot identity: ${error instanceof Error ? error.message : String(error)}`, 502); }
@@ -6122,9 +6128,22 @@ export class LarkLongConnectionListener implements LarkListener {
         return finalizeCallback(result);
       }
     });
-    const client = new WSClient({
+    const authMode = resolveLarkAuthMode(config.authMode);
+    const domain = this.options.baseUrl?.trim() || config.domain?.trim() || env.LARK_OPEN_API_BASE_URL?.trim();
+    const clientAssertionProvider = authMode === 'client_assertion'
+      ? (config.clientAssertion
+          ? createClientAssertionProvider(config.appId, config.clientAssertion, {
+              env,
+              onWarning: message => this.log.warn({ appId: config.appId }, message)
+            })
+          : (() => {
+              throw new LarkServiceError('LARK_LISTENER_START_FAILED', 'Missing client assertion configuration for Lark listener', 400);
+            })())
+      : undefined;
+    const wsClientParams: ConstructorParameters<typeof WSClient>[0] = {
       appId: config.appId,
-      appSecret: config.appSecret,
+      ...(clientAssertionProvider ? { clientAssertionProvider } : { appSecret: config.appSecret }),
+      ...(domain ? { domain } : {}),
       loggerLevel: LoggerLevel.warn,
       ...(this.options.sdkLogger ? { logger: this.options.sdkLogger } : {}),
       autoReconnect: true,
@@ -6149,7 +6168,10 @@ export class LarkLongConnectionListener implements LarkListener {
         this.log.error({ error, appId: config.appId, maxAttempts: larkReconnectMaxAttempts }, `飞书消息监听重连 ${larkReconnectMaxAttempts} 次后仍失败（或遇到不可恢复错误）`);
         this.options.onTerminalFailure?.(config.appId, config);
       }
-    });
+    };
+    const client = this.options.createWSClient
+      ? this.options.createWSClient(wsClientParams)
+      : new WSClient(wsClientParams);
     try {
       await client.start({ eventDispatcher: dispatcher });
       // 注意：SDK 的 start() 内部是 fire-and-forget 地触发首次连接（未 await reConnect），

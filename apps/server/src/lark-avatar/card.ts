@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ConfigRepository } from '@agent-dock/agent-dock-shared';
+import { collectLarkSecrets, toLarkBotAuthInput } from '../lark/auth.js';
 import { readLarkConfigs, type StoredLarkConfig } from '../lark/config.js';
 import {
   createLarkCardService,
@@ -455,7 +456,7 @@ export interface CreateLarkAvatarCardBridgeOptions {
   /** 测试用：注入自定义 StoredLarkConfig 列表，跳过数据库读取。 */
   loadConfigs?: () => Promise<StoredLarkConfig[]>;
   /** 测试用：替换 LarkCardService 构造器。 */
-  createCardService?: (input: { appId: string; appSecret: string; baseUrl: string }) => Pick<
+  createCardService?: (input: { appId: string; appSecret?: string; baseUrl: string }) => Pick<
     LarkCardService,
     'sendInteractiveCard' | 'getBotInfo' | 'getAppOwner' | 'getUserIdentity' | 'resolveUserOpenIdByEmail'
   >;
@@ -463,7 +464,7 @@ export interface CreateLarkAvatarCardBridgeOptions {
 
 interface ResolvedBridgeBot {
   appId: string;
-  appSecret: string;
+  appSecret?: string;
   name: string;
   baseUrl: string;
   stored?: StoredLarkConfig;
@@ -591,11 +592,13 @@ export function createLarkAvatarCardBridge(options: CreateLarkAvatarCardBridgeOp
     if (options.createCardService) {
       return options.createCardService({ appId: bot.appId, appSecret: bot.appSecret, baseUrl: bot.baseUrl });
     }
-    return createLarkCardService(env, fetcher, {
-      appId: bot.appId,
-      appSecret: bot.appSecret,
-      baseUrl: bot.baseUrl
-    });
+    return createLarkCardService(
+      env,
+      fetcher,
+      bot.stored
+        ? toLarkBotAuthInput(bot.stored, bot.baseUrl)
+        : { appId: bot.appId, appSecret: bot.appSecret, baseUrl: bot.baseUrl }
+    );
   };
 
   const enrichCandidate = async (
@@ -971,7 +974,7 @@ export function createLarkAvatarCardBridge(options: CreateLarkAvatarCardBridgeOp
     async stageCard({ card, region, bot: botSelector, idempotencyKey, verified }) {
       const resolved = await resolveBot(region, botSelector ?? verified.bot.appId);
       const service = buildService(resolved);
-      const secrets = [resolved.appSecret];
+      const secrets = collectLarkSecrets(resolved.stored ?? { appSecret: resolved.appSecret });
       try {
         const sent = await service.sendInteractiveCard({
           receiveId: verified.targetUser.receiveId,

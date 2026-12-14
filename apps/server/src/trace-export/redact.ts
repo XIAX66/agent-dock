@@ -41,6 +41,8 @@ const FIELD_SENSITIVE_KEY_EXACT = new Set([
   'encryption_key',
   'signing_key',
   'private_key',
+  'private_key_pem',
+  'client_assertion',
   'api_key',
   'apikey',
   'access_key',

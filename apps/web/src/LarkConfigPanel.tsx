@@ -1,15 +1,15 @@
 import { KeyboardEvent, lazy, Suspense, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Bot, Check, CheckCircle2, ExternalLink, Eye, EyeOff, FolderOpen, Info, Plus, RefreshCw, Regex, Trash2, Wrench, X } from 'lucide-react';
+import { AlertTriangle, Bot, Check, CheckCircle2, ChevronDown, ChevronRight, ExternalLink, Eye, EyeOff, FolderOpen, Info, Plus, RefreshCw, Regex, Trash2, Wrench, X } from 'lucide-react';
 import { Input, InputNumber, Switch } from 'antd';
 import { defaultLarkTraceLimit, validateHighRiskPattern } from '@agent-dock/agent-dock-shared';
-import { api, type Agent, type LarkQueuedSteerMode, type LarkTurnSyncConfig } from './api';
+import { api, type Agent, type LarkAssertionProviderType, type LarkAuthMode, type LarkJwtAlgorithm, type LarkQueuedSteerMode, type LarkTurnSyncConfig } from './api';
 import { BotAvatar } from './AgentIcon';
 import { AiFieldHeader, AiTextAssistControl, useAiFlash } from './AiTextAssist';
 import { CompactSelect } from './CompactSelect';
 import { DeferredMount, DeferredSkeleton } from './DeferredMount';
 import { ExitGate } from './ExitGate';
-import { DEFAULT_LARK_TURN_SYNC, DEFAULT_NEW_LARK_BOT_FORM, canSaveHardGate, canToggleHardGate, normalizeLarkTurnSyncForm, resolveReasoningEffort, withSavedOption } from './lark-config-form';
+import { DEFAULT_LARK_AUTH_FORM, DEFAULT_LARK_TURN_SYNC, DEFAULT_NEW_LARK_BOT_FORM, buildLarkAuthPayload, canSaveHardGate, canToggleHardGate, hasSavedAppSecret, hasSavedPrivateKeyPem, hydrateLarkAuthForm, isLarkAuthFormReady, normalizeLarkTurnSyncForm, resolveReasoningEffort, withSavedOption, type LarkAuthFormState } from './lark-config-form';
 import { LarkRegistrationDialog } from './LarkRegistrationDialog';
 import { LarkTurnSyncControls, summarizeLarkTurnSync } from './LarkTurnSyncControls';
 import { agentModelsQueryKey, loadAgentModels, readCachedAgentModels } from './model-cache';
@@ -85,7 +85,9 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const [workspace, setWorkspace] = useState('');
   const [webBaseUrl, setWebBaseUrl] = useState('');
   const [appId, setAppId] = useState('');
-  const [appSecret, setAppSecret] = useState('');
+  const [authForm, setAuthForm] = useState<LarkAuthFormState>(DEFAULT_LARK_AUTH_FORM);
+  const [advancedDomainOpen, setAdvancedDomainOpen] = useState(false);
+  const updateAuthForm = (patch: Partial<LarkAuthFormState>) => setAuthForm(prev => ({ ...prev, ...patch }));
   const [restrictUsers, setRestrictUsers] = useState(false);
   const [allowedUserNames, setAllowedUserNames] = useState<string[]>([]);
   const [allowedBotNames, setAllowedBotNames] = useState<string[]>([]);
@@ -152,16 +154,49 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     hydratedSelection.current = selectedAppId;
     setSavedBanner(undefined);
     const bot = config.data!.bots.find(item => item.appId === selectedAppId);
-    setName(bot?.name ?? ''); setWorkspace(bot?.workspace ?? ''); setWebBaseUrl(bot?.webBaseUrl ?? ''); setAppId(bot?.appId ?? ''); setAppSecret(''); setRestrictUsers(Boolean(bot?.allowedUsers.length || bot?.allowedEmails.length || bot?.allowedUserNames?.length)); setAllowedUserNames(bot?.allowedUserNames?.length ? bot.allowedUserNames : (bot?.allowedUsers ?? []).map(user => user.name)); setAllowedBotNames(bot?.allowedBotNames?.length ? bot.allowedBotNames : (bot?.allowedBots ?? []).map(b => b.name)); setPeerBotsAllowed(bot?.peerBotsAllowed !== false);
+    const nextAuth = hydrateLarkAuthForm(bot);
+    setName(bot?.name ?? ''); setWorkspace(bot?.workspace ?? ''); setWebBaseUrl(bot?.webBaseUrl ?? ''); setAppId(bot?.appId ?? ''); setAuthForm(nextAuth); setAdvancedDomainOpen(Boolean(nextAuth.domain || nextAuth.oauthBaseUrl)); setRestrictUsers(Boolean(bot?.allowedUsers.length || bot?.allowedEmails.length || bot?.allowedUserNames?.length)); setAllowedUserNames(bot?.allowedUserNames?.length ? bot.allowedUserNames : (bot?.allowedUsers ?? []).map(user => user.name)); setAllowedBotNames(bot?.allowedBotNames?.length ? bot.allowedBotNames : (bot?.allowedBots ?? []).map(b => b.name)); setPeerBotsAllowed(bot?.peerBotsAllowed !== false);
     setDefaultAgentId(agents.some(agent => agent.id === bot?.defaultAgentId) ? bot?.defaultAgentId ?? '' : agents[0]?.id ?? '');
     setDefaultModel(bot?.defaultModel ?? ''); setDefaultReasoningEffort(bot?.defaultReasoningEffort ?? ''); setListening(bot ? bot.listening : DEFAULT_NEW_LARK_BOT_FORM.listening); setPushIntervalMs(bot?.pushIntervalMs ?? DEFAULT_NEW_LARK_BOT_FORM.pushIntervalMs); setTraceLimit((bot?.traceLimit ?? defaultLarkTraceLimit).toString()); setQuietReply(bot ? bot.quietReply : DEFAULT_NEW_LARK_BOT_FORM.quietReply); setMentionOnProgressCard(bot ? bot.mentionOnProgressCard === true : DEFAULT_NEW_LARK_BOT_FORM.mentionOnProgressCard); setQueuedSteerMode(bot ? (bot.queuedSteerMode ?? 'interrupt') : DEFAULT_NEW_LARK_BOT_FORM.queuedSteerMode); setQueuedSteerFallbackToInterrupt(bot ? (bot.queuedSteerMode === 'mid-turn' && bot.queuedSteerFallbackToInterrupt === true) : DEFAULT_NEW_LARK_BOT_FORM.queuedSteerFallbackToInterrupt); setTurnSync(bot?.turnSync ? normalizeLarkTurnSyncForm(bot.turnSync) : DEFAULT_LARK_TURN_SYNC);
     setPreInjectPrompt(bot?.preInjectPrompt ?? ''); setGroupToolsEnabled(bot ? bot.groupToolsEnabled : DEFAULT_NEW_LARK_BOT_FORM.groupToolsEnabled); setGroupToolsAllowSend(bot ? bot.groupToolsAllowSend : DEFAULT_NEW_LARK_BOT_FORM.groupToolsAllowSend); setGroupSessionScope(bot ? bot.groupSessionScope : DEFAULT_NEW_LARK_BOT_FORM.groupSessionScope); setHighRiskAllowedUserNames(bot?.highRiskAllowedUserNames?.length ? bot.highRiskAllowedUserNames : (bot?.highRiskAllowedUsers ?? []).map(user => user.name)); setHighRiskPattern(bot?.highRiskPattern ?? ''); setGateEnabled(bot ? bot.gateEnabled : DEFAULT_NEW_LARK_BOT_FORM.gateEnabled); setHardGateEnabled(bot?.hardGateEnabled ?? false); setHookTrustConfirmed(bot?.hookTrustConfirmed ?? false);
   });
 
-  const inspect = useMutation({ mutationFn: () => api.inspectLarkBot({ appId: appId.trim(), appSecret: appSecret.trim() }), onSuccess: result => setName(result.appName) });
+  const inspect = useMutation({
+    mutationFn: () => {
+      const payload = buildLarkAuthPayload(authForm, appId, current);
+      return api.inspectLarkBot({
+        ...(payload.originalAppId ? { originalAppId: payload.originalAppId } : {}),
+        appId: payload.appId,
+        authMode: payload.authMode,
+        ...(payload.appSecret ? { appSecret: payload.appSecret } : {}),
+        ...(payload.clientAssertion ? { clientAssertion: payload.clientAssertion } : {}),
+        ...(payload.domain !== undefined ? { domain: payload.domain } : {}),
+        ...(payload.oauthBaseUrl !== undefined ? { oauthBaseUrl: payload.oauthBaseUrl } : {})
+      });
+    },
+    onSuccess: result => setName(result.appName)
+  });
   const save = useMutation({
     mutationFn: async () => {
-      const larkSaved = await api.saveLarkConfig({ stage: 'lark', ...(current ? { originalAppId: current.appId } : {}), appId: appId.trim(), ...(appSecret.trim() ? { appSecret: appSecret.trim() } : {}), workspace: workspace.trim(), webBaseUrl: webBaseUrl.trim(), allowedUserNames: restrictUsers ? allowedUserNames : [], allowedEmails: [], allowedBotNames: peerBotsAllowed ? [] : allowedBotNames, peerBotsAllowed, listening, pushIntervalMs, traceLimit: Number(traceLimit), quietReply, mentionOnProgressCard, queuedSteerMode, queuedSteerFallbackToInterrupt: queuedSteerMode === 'mid-turn' && queuedSteerFallbackToInterrupt, turnSync });
+      const authPayload = buildLarkAuthPayload(authForm, appId, current);
+      const larkSaved = await api.saveLarkConfig({
+        stage: 'lark',
+        ...authPayload,
+        workspace: workspace.trim(),
+        webBaseUrl: webBaseUrl.trim(),
+        allowedUserNames: restrictUsers ? allowedUserNames : [],
+        allowedEmails: [],
+        allowedBotNames: peerBotsAllowed ? [] : allowedBotNames,
+        peerBotsAllowed,
+        listening,
+        pushIntervalMs,
+        traceLimit: Number(traceLimit),
+        quietReply,
+        mentionOnProgressCard,
+        queuedSteerMode,
+        queuedSteerFallbackToInterrupt: queuedSteerMode === 'mid-turn' && queuedSteerFallbackToInterrupt,
+        turnSync
+      });
       qc.setQueryData(['lark-config'], larkSaved);
       return api.saveLarkConfig({ stage: 'agent', originalAppId: appId.trim(), defaultAgentId, defaultModel, defaultReasoningEffort: effectiveDefaultReasoningEffort, preInjectPrompt, groupToolsEnabled, groupToolsAllowSend, groupSessionScope, highRiskAllowedUserNames, highRiskAllowedEmails: [], highRiskPattern, gateEnabled, softGateEnabled: gateEnabled, hardGateEnabled, hookTrustConfirmed });
     },
@@ -169,7 +204,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       qc.setQueryData(['lark-config'], data);
       const savedId = appId.trim();
       setSelectedAppId(savedId);
-      setAppSecret('');
+      updateAuthForm({ appSecret: '', privateKeyPem: '', clearAppSecret: false });
       void qc.invalidateQueries({ queryKey: ['lark-hook-status', savedId] });
       if (embedded) {
         setSavedBanner(L("飞书机器人配置已保存并生效", "Lark bot configuration saved and active"));
@@ -190,17 +225,25 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const pickWorkspace = useMutation({ mutationFn: api.selectDirectory, onSuccess: result => setWorkspace(result.path) });
   const agentCapabilitiesPending = step === 2 && Boolean(defaultAgentId) && !agentOptions.data && (agentOptions.isLoading || agentOptions.isFetching);
   const agentCapabilitiesReady = step !== 2 || Boolean(agentOptions.data);
-  const larkStageValid = Boolean(appId.trim() && (current || appSecret.trim()) && (!restrictUsers || allowedUserNames.length) && (peerBotsAllowed || allowedBotNames.length) && (quietReply || (Number.isInteger(pushIntervalMs) && pushIntervalMs >= 500 && pushIntervalMs <= 20000)));
+  const authReady = isLarkAuthFormReady(authForm, appId, current);
+  const larkStageValid = Boolean(authReady && (!restrictUsers || allowedUserNames.length) && (peerBotsAllowed || allowedBotNames.length) && (quietReply || (Number.isInteger(pushIntervalMs) && pushIntervalMs >= 500 && pushIntervalMs <= 20000)));
   const agentStageValid = Boolean(defaultAgentId && agentCapabilitiesReady && (!gateEnabled || highRiskPatternValidation.valid) && !legacyHighRiskNeedsMigration && hardGateReadyToSave);
   const advancesToAgentStep = step === 1 && !current?.setupComplete;
   const canSave = advancesToAgentStep ? larkStageValid : larkStageValid && agentStageValid;
-  const larkCredentialsReady = Boolean(current || (appId.trim() && appSecret.trim()));
+  const larkCredentialsReady = authReady;
   const formError = refreshAgentOptions.error ?? save.error ?? remove.error ?? pickWorkspace.error ?? inspect.error ?? installHook.error ?? (agentOptions.data ? undefined : agentOptions.error) ?? config.error;
   const permissionSettingsUrl = /^cli_[\w-]+$/.test(appId.trim()) ? `https://open.larkoffice.com/app/${encodeURIComponent(appId.trim())}/auth` : undefined;
   const permissionRelatedError = Boolean(formError && /权限|permission|通讯录|邮箱|open[_ ]?id|资源点|visible range/i.test(formError.message));
   const requestClose = () => {
     const incompleteDraft = Boolean(current && !current.setupComplete);
-    const unsavedNewBot = !current && selectedAppId === '' && Boolean(appId.trim() || appSecret.trim() || workspace.trim());
+    const unsavedNewBot = !current && selectedAppId === '' && Boolean(
+      appId.trim()
+      || authForm.appSecret.trim()
+      || authForm.privateKeyPath.trim()
+      || authForm.privateKeyPem.trim()
+      || authForm.execCommand.trim()
+      || workspace.trim()
+    );
     if (incompleteDraft || unsavedNewBot) { setConfirmation(incompleteDraft ? 'incomplete' : 'discard'); return; }
     onClose();
   };
@@ -265,10 +308,243 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
           <p className="-mt-1 text-[12px] leading-4 text-zinc-400">{step === 1 ? L("点「下一步」继续配置 Agent，最后点「保存」才会一次性生效；指定成员和机器人的姓名在实际使用时再校验。", "Click Next to configure Agent settings, then Save to apply. Member and bot names are resolved on demand.") : L("Agent 配置不影响长连接；收到消息时才会校验运行配置。", "Agent settings don't interrupt long-connection; runtime checks occur when messages arrive.")}</p>
           {step === 1 ? <>
           <div className="grid gap-3 sm:grid-cols-2"><label className="block"><span className="text-[12px] font-medium text-zinc-700">{L("机器人名称", "Bot Name")}</span><Input size="large" value={name} readOnly variant="filled" placeholder={L("校验凭证后自动识别", "Auto-detected after verifying credentials")} className="mt-1.5 font-mono text-[12px]"/></label><label className="block"><span className="text-[12px] font-medium text-zinc-700">App ID</span><Input size="large" value={appId} onChange={event => { setAppId(event.target.value); setName(''); }} placeholder="cli_xxx" autoComplete="off" className="mt-1.5 font-mono text-[12px]"/></label></div>
-          <label className="block"><span className="flex items-center text-[12px] font-medium text-zinc-700">App Secret{current && <span className="ml-2 font-normal text-zinc-400">{L("留空不修改", "Leave blank to keep unchanged")}</span>}</span><Input.Password size="large" value={appSecret} onChange={event => setAppSecret(event.target.value)} visibilityToggle={{ visible: showSecret, onVisibleChange: setShowSecret }} iconRender={visible => visible ? <EyeOff size={13}/> : <Eye size={13}/>} placeholder={current ? L("已保存", "Saved") : L("输入 App Secret", "Enter App Secret")} autoComplete="new-password" className="mt-1.5 font-mono text-[12px]"/></label>
+          <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white">
+            <SettingRow
+              title={L("鉴权方式", "Authentication Mode")}
+              description={authForm.authMode === 'client_assertion'
+                ? L("无密钥 RFC 7523（private_key_jwt）：通过短期签名断言换取令牌，无需静态 App Secret。", "Keyless RFC 7523 (private_key_jwt): exchanges short-lived signed assertions without a static App Secret.")
+                : L("使用飞书应用静态 App Secret 鉴权（默认，兼容全部自建应用）。", "Authenticate with a static Lark App Secret (default).")}
+            >
+              <RowSegmented
+                ariaLabel={L("鉴权方式", "Authentication Mode")}
+                value={authForm.authMode}
+                onChange={value => {
+                  const nextMode: LarkAuthMode = value === 'client_assertion' ? 'client_assertion' : 'app_secret';
+                  updateAuthForm({
+                    authMode: nextMode,
+                    ...(nextMode === 'app_secret' ? { clearAppSecret: false } : {})
+                  });
+                }}
+                options={[
+                  { value: 'app_secret', label: 'App Secret' },
+                  { value: 'client_assertion', label: 'Client Assertion' }
+                ]}
+              />
+            </SettingRow>
+            <div className="space-y-3 border-t border-zinc-100 px-4 py-3.5">
+              {authForm.authMode === 'app_secret' ? (
+                <label className="block">
+                  <span className="flex items-center text-[12px] font-medium text-zinc-700">
+                    App Secret
+                    {hasSavedAppSecret(current) && <span className="ml-2 font-normal text-zinc-400">{L("留空不修改", "Leave blank to keep unchanged")}</span>}
+                  </span>
+                  <Input.Password
+                    size="large"
+                    value={authForm.appSecret}
+                    onChange={event => updateAuthForm({ appSecret: event.target.value })}
+                    visibilityToggle={{ visible: showSecret, onVisibleChange: setShowSecret }}
+                    iconRender={visible => visible ? <EyeOff size={13}/> : <Eye size={13}/>}
+                    placeholder={hasSavedAppSecret(current) ? L("已保存", "Saved") : L("输入 App Secret", "Enter App Secret")}
+                    autoComplete="new-password"
+                    className="mt-1.5 font-mono text-[12px]"
+                  />
+                </label>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[12px] font-medium text-zinc-700">{L("断言提供方式", "Assertion Provider")}</span>
+                    <RowSegmented
+                      ariaLabel={L("断言提供方式", "Assertion Provider")}
+                      value={authForm.assertionProviderType}
+                      onChange={value => updateAuthForm({ assertionProviderType: (value === 'exec' ? 'exec' : 'private_key') as LarkAssertionProviderType })}
+                      options={[
+                        { value: 'private_key', label: L("本地私钥 (PEM)", "Private Key (PEM)") },
+                        { value: 'exec', label: L("命令插件 (Exec)", "Exec Command") }
+                      ]}
+                    />
+                  </div>
+                  {authForm.assertionProviderType === 'private_key' ? (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[12px] font-medium text-zinc-600">{L("私钥来源", "Private Key Source")}</span>
+                        <RowSegmented
+                          ariaLabel={L("私钥来源", "Private Key Source")}
+                          value={authForm.privateKeySource}
+                          onChange={value => updateAuthForm({ privateKeySource: value === 'pem' ? 'pem' : 'path' })}
+                          options={[
+                            { value: 'path', label: L("PEM 文件路径（推荐）", "PEM File Path (Recommended)") },
+                            { value: 'pem', label: L("内联 PEM 私钥", "Inline PEM") }
+                          ]}
+                        />
+                      </div>
+                      {authForm.privateKeySource === 'path' ? (
+                        <label className="block">
+                          <span className="text-[12px] font-medium text-zinc-700">{L("PEM 私钥文件路径", "PEM Private Key Path")}</span>
+                          <Input
+                            size="large"
+                            value={authForm.privateKeyPath}
+                            onChange={event => updateAuthForm({ privateKeyPath: event.target.value })}
+                            placeholder="/path/to/lark-private-key.pem"
+                            autoComplete="off"
+                            className="mt-1.5 font-mono text-[12px]"
+                          />
+                          <p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("绝对路径（位于 AgentDock 宿主机）；不落库，建议权限设为 chmod 600，轮换文件即自动生效。", "Absolute path on the AgentDock host; never stored in SQLite. Recommend chmod 600.")}</p>
+                        </label>
+                      ) : (
+                        <label className="block">
+                          <span className="flex items-center text-[12px] font-medium text-zinc-700">
+                            {L("内联 PEM 私钥", "Inline PEM Private Key")}
+                            {hasSavedPrivateKeyPem(current) && <span className="ml-2 font-normal text-zinc-400">{L("留空不修改", "Leave blank to keep unchanged")}</span>}
+                          </span>
+                          <Input.TextArea
+                            rows={4}
+                            value={authForm.privateKeyPem}
+                            onChange={event => updateAuthForm({ privateKeyPem: event.target.value })}
+                            placeholder={hasSavedPrivateKeyPem(current) ? L("已保存（绝不下发前端；粘贴新 PEM 可覆盖）", "Saved (never returned to frontend; paste a new PEM to replace)") : "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"}
+                            className="mt-1.5 font-mono text-[12px]"
+                          />
+                        </label>
+                      )}
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <label className="block">
+                          <span className="text-[12px] font-medium text-zinc-700">Key ID (kid) <span className="font-normal text-zinc-400">{L("可选", "Optional")}</span></span>
+                          <Input
+                            size="middle"
+                            value={authForm.keyId}
+                            onChange={event => updateAuthForm({ keyId: event.target.value })}
+                            placeholder="kid_xxx"
+                            className="mt-1.5 font-mono text-[12px]"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="text-[12px] font-medium text-zinc-700">{L("签名算法", "Algorithm")}</span>
+                          <div className="mt-1.5">
+                            <CompactSelect
+                              size="sm"
+                              value={authForm.algorithm}
+                              placeholder={L("自动推断", "Auto-detect")}
+                              disabledText=""
+                              options={[
+                                { value: '', label: L("自动推断 (RS256/ES256)", "Auto (RS256/ES256)") },
+                                { value: 'RS256', label: 'RS256 (RSA)' },
+                                { value: 'ES256', label: 'ES256 (EC P-256)' }
+                              ]}
+                              onChange={value => updateAuthForm({ algorithm: (value === 'RS256' || value === 'ES256' ? value : '') as '' | LarkJwtAlgorithm })}
+                            />
+                          </div>
+                        </label>
+                        <label className="block">
+                          <span className="text-[12px] font-medium text-zinc-700">{L("断言有效期", "Assertion TTL")}</span>
+                          <InputNumber<number>
+                            size="middle"
+                            min={30}
+                            max={300}
+                            step={10}
+                            precision={0}
+                            value={authForm.ttlSeconds}
+                            onChange={value => updateAuthForm({ ttlSeconds: value ?? 120 })}
+                            suffix="s"
+                            className="mt-1.5 !w-full font-mono"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <label className="block">
+                        <span className="text-[12px] font-medium text-zinc-700">{L("可执行命令", "Executable Command")}</span>
+                        <Input
+                          size="large"
+                          value={authForm.execCommand}
+                          onChange={event => updateAuthForm({ execCommand: event.target.value })}
+                          placeholder="/usr/local/bin/lark-assertion-helper"
+                          autoComplete="off"
+                          className="mt-1.5 font-mono text-[12px]"
+                        />
+                        <p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("通过 execFile（无 shell）直接执行，环境变量传入 LARK_ASSERTION_AUD 与 LARK_APP_ID；stdout 返回 JSON {\"value\":\"<jwt>\",\"targetInfo\"?:...} 或裸 JWT。", "Executed via execFile (no shell) with LARK_ASSERTION_AUD and LARK_APP_ID env vars; stdout must return JSON {\"value\":\"<jwt>\",\"targetInfo\"?:...} or a raw JWT.")}</p>
+                      </label>
+                      <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_140px]">
+                        <label className="block">
+                          <span className="text-[12px] font-medium text-zinc-700">{L("固定参数列表（每行一个）", "Fixed Arguments (one per line)")} <span className="font-normal text-zinc-400">{L("可选", "Optional")}</span></span>
+                          <Input.TextArea
+                            rows={2}
+                            value={authForm.execArgsText}
+                            onChange={event => updateAuthForm({ execArgsText: event.target.value })}
+                            placeholder={L("--format\njson", "--format\njson")}
+                            className="mt-1.5 font-mono text-[12px]"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="text-[12px] font-medium text-zinc-700">{L("执行超时", "Timeout")}</span>
+                          <InputNumber<number>
+                            size="middle"
+                            min={500}
+                            max={60000}
+                            step={500}
+                            precision={0}
+                            value={authForm.execTimeoutMs}
+                            onChange={value => updateAuthForm({ execTimeoutMs: value ?? 10_000 })}
+                            suffix="ms"
+                            className="mt-1.5 !w-full font-mono"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                  {hasSavedAppSecret(current) && (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-medium text-amber-900">{L("保存时清除已存储的旧 App Secret", "Purge stored legacy App Secret on save")}</div>
+                          <div className="mt-0.5 text-[11px] leading-4 text-amber-800/90">{L("当前机器人库中仍保留旧静态 App Secret；确认无密钥校验通过后可开启此项彻底清理。", "A legacy static App Secret is still stored. Enable after verifying keyless auth to remove it.")}</div>
+                        </div>
+                        <Switch size="small" checked={authForm.clearAppSecret} onChange={checked => updateAuthForm({ clearAppSecret: checked })}/>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+              <div className="border-t border-zinc-100 pt-2.5">
+                <button
+                  type="button"
+                  onClick={() => setAdvancedDomainOpen(open => !open)}
+                  className="flex items-center gap-1.5 text-[12px] font-medium text-zinc-500 hover:text-zinc-800"
+                >
+                  {advancedDomainOpen ? <ChevronDown size={13}/> : <ChevronRight size={13}/>}
+                  {L("高级域名设置（Lark 国际版 / 私有部署可选）", "Advanced Domain Settings (Lark Global / Custom)")}
+                </button>
+                {advancedDomainOpen && (
+                  <div className="mt-2.5 grid gap-3 sm:grid-cols-2">
+                    <label className="block">
+                      <span className="text-[12px] font-medium text-zinc-700">{L("OpenAPI 域名", "OpenAPI Domain")} <span className="font-normal text-zinc-400">{L("可选", "Optional")}</span></span>
+                      <Input
+                        size="middle"
+                        value={authForm.domain}
+                        onChange={event => updateAuthForm({ domain: event.target.value })}
+                        placeholder="https://open.feishu.cn"
+                        autoComplete="off"
+                        className="mt-1.5 font-mono text-[12px]"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-[12px] font-medium text-zinc-700">{L("OAuth 域名", "OAuth Base URL")} <span className="font-normal text-zinc-400">{L("可选", "Optional")}</span></span>
+                      <Input
+                        size="middle"
+                        value={authForm.oauthBaseUrl}
+                        onChange={event => updateAuthForm({ oauthBaseUrl: event.target.value })}
+                        placeholder="https://accounts.feishu.cn"
+                        autoComplete="off"
+                        className="mt-1.5 font-mono text-[12px]"
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
           <div><span className="text-[12px] font-medium text-zinc-700">{L("工作区", "Workspace")} <span className="font-normal text-zinc-400">{L("可选", "Optional")}</span></span><div className="flex items-start gap-2"><div className="min-w-0 flex-1"><SuggestedValueInput value={workspace} onChange={setWorkspace} label={L("工作区", "Workspace")} placeholder={L("留空使用默认工作目录", "Leave blank for default workspace")} suggestion={defaultWorkspace} suggestionLabel={L("使用默认工作目录", "Use default workspace")}/></div><button type="button" disabled={!capabilities.data?.directoryPicker || pickWorkspace.isPending} onClick={() => pickWorkspace.mutate()} className="mt-1.5 flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40"><FolderOpen size={13}/>{capabilities.data?.directoryPicker ? L("选择", "Browse") : L("仅支持 Mac", "macOS only")}</button></div><p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("留空时使用所选 Agent 的默认工作目录；路径位于 AgentDock 服务所在机器。", "Uses the Agent's default directory if empty (path on the AgentDock host).")}</p></div>
           <div className="block"><span className="text-[12px] font-medium text-zinc-700">{L("Web 访问地址", "Web Base URL")} <span className="font-normal text-zinc-400">{L("可选", "Optional")}</span></span><WebBaseUrlInput value={webBaseUrl} onChange={setWebBaseUrl}/><p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("配置后，飞书卡片底部会显示“查看详情”链接，指向该域名下的会话 Trace 页面。", "Adds a \"View Details\" link at the bottom of Lark cards pointing to this host.")}</p></div>
-          {!current && <button type="button" disabled={!appId.trim() || !appSecret.trim() || inspect.isPending} onClick={() => inspect.mutate()} className="flex h-9 w-full items-center justify-center gap-2 rounded-md border border-zinc-300 bg-white text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40">{inspect.isPending ? <RefreshCw size={12} className="animate-spin"/> : <Bot size={12}/>}{L("校验凭证并识别机器人名称", "Verify credentials and detect bot name")}</button>}
+          <button type="button" disabled={!authReady || inspect.isPending} onClick={() => inspect.mutate()} className="flex h-9 w-full items-center justify-center gap-2 rounded-md border border-zinc-300 bg-white text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40">{inspect.isPending ? <RefreshCw size={12} className="animate-spin"/> : <Bot size={12}/>}{L("校验凭证并识别机器人名称", "Verify credentials and detect bot name")}</button>
           <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white">
             <SettingRow title={L("可使用机器人的成员", "Allowed Users")} description={L("输入飞书真实姓名；收到消息时再解析为稳定的 open_id，不读取邮箱。", "Enter full Lark names; resolved to stable open_id on arrival without reading emails.")}>
               <RowSegmented ariaLabel={L("可使用机器人的成员", "Allowed Users")} value={restrictUsers ? 'restricted' : 'all'} onChange={value => setRestrictUsers(value === 'restricted')} options={[{ value: 'all', label: L("所有人", "Everyone") }, { value: 'restricted', label: L("指定成员", "Specific Members") }]}/>
