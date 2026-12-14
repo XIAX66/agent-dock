@@ -1045,7 +1045,7 @@ export class AgentDockRuntime {
     let activeSessions = allSessions.filter(session => !session.archivedAt && session.cwd === targetCwd);
 
     if (!project && !activeSessions.length) {
-      const stripSlash = cwd.length > 1 ? cwd.replace(/\/+$/, '') || '/' : cwd;
+      const stripSlash = stripTrailingProjectSeparators(cwd);
       if (stripSlash !== cwd) {
         project = await this.repos.projects.getByCwd(stripSlash);
         if (project) {
@@ -1216,6 +1216,10 @@ export class AgentDockRuntime {
     if (latest) {
       session.model = latest.model;
       session.reasoningEffort = latest.reasoningEffort;
+      // 防止迟到的状态写入把已归档会话的 archivedAt 覆盖回 null。
+      if (latest.archivedAt && !session.archivedAt) {
+        session.archivedAt = latest.archivedAt;
+      }
       // 防止 driver 回调持有的旧内存快照把较新的 lastMessageAt 覆盖回 null 或旧时间，
       // 避免主会话唤醒/续跑侧边会话后在时间排序下掉回旧位置。
       if (latest.lastMessageAt && (!session.lastMessageAt || latest.lastMessageAt > session.lastMessageAt)) {
@@ -1750,124 +1754,137 @@ export class AgentDockRuntime {
       updatedAt: now(),
       systemPrompt: configured.systemPrompt
     };
-    // 统一经由 createSystemPrompt 拼装（附带 hasExplicitSystemPrompt 标记）：
-    // 主会话等显式传入 systemPrompt 的交互会话可按需常驻运行时与已启用的输出插件协议，
-    // 非交互专用会话（router / lark-avatar 等）由回调按需返回原值或 undefined 保留调用方提示词。
-    if (this.options.createSystemPrompt) {
-      const resolved = await this.options.createSystemPrompt(session, { hasExplicitSystemPrompt: Boolean(input.systemPrompt) });
-      if (resolved !== undefined) session.systemPrompt = resolved;
-    }
+    // 覆盖整个同步启动过程（含 createSystemPrompt 与非 deferStart 的 driver.start），
+    // 防止 removeProject 在启动半程看到活跃会话为 0 而提前删掉项目登记。
     this.inFlightStartsByCwd.set(session.cwd, (this.inFlightStartsByCwd.get(session.cwd) ?? 0) + 1);
     try {
+      // 统一经由 createSystemPrompt 拼装（附带 hasExplicitSystemPrompt 标记）：
+      // 主会话等显式传入 systemPrompt 的交互会话可按需常驻运行时与已启用的输出插件协议，
+      // 非交互专用会话（router / lark-avatar 等）由回调按需返回原值或 undefined 保留调用方提示词。
+      if (this.options.createSystemPrompt) {
+        const resolved = await this.options.createSystemPrompt(session, { hasExplicitSystemPrompt: Boolean(input.systemPrompt) });
+        if (resolved !== undefined) session.systemPrompt = resolved;
+      }
       await this.repos.projects.ensure(session.cwd);
       await this.repos.sessions.save(session);
+      // 导入历史必须先于任何状态事件落库：时间线按 sequence 排序，先写历史才能让「过去」
+      // 出现在「正在启动」之前。这里不 emit status，交给下面正常的启动流程。
+      if (input.importTurns?.length) await this.seedImportedTurns(session, input.importTurns);
+      await this.saveState(session, 'starting');
+      const configuredForSession = this.configureAgentForSession(configured, session);
+      let driver: AgentDriver | undefined;
+      driver = this.createDriverForSession(
+        configuredForSession,
+        session,
+        capability.protocol,
+        engineSettings,
+        this.createExitHandler(session, () => driver),
+        input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : undefined
+      );
+      if (input.deferStart) {
+        const bootingDriver = driver;
+        const entry = {
+          driver: bootingDriver,
+          aborted: false,
+          promise: undefined as unknown as Promise<AgentDriver>
+        };
+        const promise = (async (): Promise<AgentDriver> => {
+          try {
+            await bootingDriver.start();
+            const latestBeforeReady = await this.repos.sessions.get(session.id);
+            if (entry.aborted || this.hardInterrupts.has(session.id) || this.inFlightArchives.has(session.id) || latestBeforeReady?.archivedAt || this.shuttingDown) {
+              try { await bootingDriver.stop({ discardSession: true }); } catch { /* ignore */ }
+              throw new RuntimeError('START_ABORTED', 'Session startup was cancelled', 409);
+            }
+            await this.flushDriverEvents(session.id);
+            this.drivers.set(session.id, bootingDriver);
+            this.touch(session.id);
+            await this.recordDriverFingerprint(session.id, configuredForSession);
+            const latest = (await this.repos.sessions.get(session.id)) ?? session;
+            if (!latest.archivedAt && !this.activeTurns.has(session.id)) {
+              await this.flushPendingRuntimeConfig(session.id, latest, bootingDriver, true);
+              if (latest.state === 'starting') {
+                await this.saveState(latest, 'idle');
+              }
+            }
+            return bootingDriver;
+          }
+          catch (error) {
+            if (this.drivers.get(session.id) === bootingDriver) {
+              this.drivers.delete(session.id);
+              this.driverFingerprints.delete(session.id);
+            }
+            if (!entry.aborted) {
+              try { await bootingDriver.stop({ discardSession: true }); } catch { /* Preserve the startup error. */ }
+            }
+            // 若当前已有活跃/排队任务，由 runTask 统一落 error 事件与状态，避免重复写两条错误。
+            if (!entry.aborted && !this.shuttingDown && !this.activeTurns.has(session.id) && !this.hasQueuedTasks(session.id)) {
+              const detail = session.engine === 'herder'
+                ? (error instanceof Error ? error.message : String(error))
+                : describeAcpError(error);
+              const message = `连接 Agent 失败：${detail}`;
+              await this.repos.artifacts.saveError(session.id, message).catch(() => undefined);
+              const latest = (await this.repos.sessions.get(session.id)) ?? session;
+              if (!latest.archivedAt && latest.state !== 'stopped' && latest.state !== 'interrupted') {
+                await this.saveState(latest, 'failed', message).catch(() => undefined);
+              }
+              await this.emit(session.id, 'error', { message }).catch(() => undefined);
+            }
+            throw error;
+          }
+          finally {
+            if (this.pendingStarts.get(session.id) === entry) {
+              this.pendingStarts.delete(session.id);
+            }
+          }
+        })();
+        // 防止调用方尚未接入 runTask 就触发未处理 rejection。
+        void promise.catch(() => undefined);
+        entry.promise = promise;
+        this.pendingStarts.set(session.id, entry);
+        return this.enrichSessionCapabilities(session);
+      }
+      this.drivers.set(session.id, driver);
+      try {
+        await driver.start();
+        const latestAfterStart = await this.repos.sessions.get(session.id);
+        if (this.hardInterrupts.has(session.id) || this.inFlightArchives.has(session.id) || latestAfterStart?.archivedAt || this.shuttingDown) {
+          if (this.drivers.get(session.id) === driver) this.drivers.delete(session.id);
+          try { await driver.stop({ discardSession: true }); } catch { /* ignore */ }
+          throw new RuntimeError('START_ABORTED', 'Session startup was cancelled', 409);
+        }
+        await this.flushDriverEvents(session.id);
+        this.touch(session.id);
+        await this.recordDriverFingerprint(session.id, configuredForSession);
+        if (session.state !== 'waiting_for_permission') {
+          await this.saveState(session, 'idle');
+        }
+        return this.enrichSessionCapabilities(session);
+      }
+      catch (error) {
+        if (error instanceof RuntimeError && error.code === 'START_ABORTED') {
+          this.releaseSessionMemory(session.id);
+          throw error;
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        this.hardInterrupts.add(session.id);
+        try { await driver.stop({ discardSession: true }); } catch { /* Preserve the startup error. */ }
+        await this.repos.artifacts.saveError(session.id, message);
+        session.archivedAt = now();
+        await this.saveState(session, 'failed', message);
+        await this.emit(session.id, 'error', { message });
+        this.releaseSessionMemory(session.id);
+        // 保留原始错误为 cause：ACP/JSON-RPC 的真因常在 error.data.details（如 Codex 的
+        // "thread ... already has an active writer"），只有顶层 message 会退化成 "Internal error"。
+        // 调用方（导入接口）沿 cause 链取 details，才能给用户可读的原因。
+        const wrapped = new RuntimeError('START_FAILED', message, 503);
+        (wrapped as { cause?: unknown }).cause = error;
+        throw wrapped;
+      }
     } finally {
       const next = (this.inFlightStartsByCwd.get(session.cwd) ?? 1) - 1;
       if (next <= 0) this.inFlightStartsByCwd.delete(session.cwd);
       else this.inFlightStartsByCwd.set(session.cwd, next);
-    }
-    // 导入历史必须先于任何状态事件落库：时间线按 sequence 排序，先写历史才能让「过去」
-    // 出现在「正在启动」之前。这里不 emit status，交给下面正常的启动流程。
-    if (input.importTurns?.length) await this.seedImportedTurns(session, input.importTurns);
-    await this.saveState(session, 'starting');
-    const configuredForSession = this.configureAgentForSession(configured, session);
-    let driver: AgentDriver | undefined;
-    driver = this.createDriverForSession(
-      configuredForSession,
-      session,
-      capability.protocol,
-      engineSettings,
-      this.createExitHandler(session, () => driver),
-      input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : undefined
-    );
-    if (input.deferStart) {
-      const bootingDriver = driver;
-      const entry = {
-        driver: bootingDriver,
-        aborted: false,
-        promise: undefined as unknown as Promise<AgentDriver>
-      };
-      const promise = (async (): Promise<AgentDriver> => {
-        try {
-          await bootingDriver.start();
-          if (entry.aborted || this.hardInterrupts.has(session.id) || this.shuttingDown) {
-            try { await bootingDriver.stop({ discardSession: true }); } catch { /* ignore */ }
-            throw new RuntimeError('START_ABORTED', 'Session startup was cancelled', 409);
-          }
-          await this.flushDriverEvents(session.id);
-          this.drivers.set(session.id, bootingDriver);
-          this.touch(session.id);
-          await this.recordDriverFingerprint(session.id, configuredForSession);
-          const latest = (await this.repos.sessions.get(session.id)) ?? session;
-          if (!this.activeTurns.has(session.id)) {
-            await this.flushPendingRuntimeConfig(session.id, latest, bootingDriver, true);
-            if (latest.state === 'starting') {
-              await this.saveState(latest, 'idle');
-            }
-          }
-          return bootingDriver;
-        }
-        catch (error) {
-          if (this.drivers.get(session.id) === bootingDriver) {
-            this.drivers.delete(session.id);
-            this.driverFingerprints.delete(session.id);
-          }
-          if (!entry.aborted) {
-            try { await bootingDriver.stop({ discardSession: true }); } catch { /* Preserve the startup error. */ }
-          }
-          // 若当前已有活跃/排队任务，由 runTask 统一落 error 事件与状态，避免重复写两条错误。
-          if (!entry.aborted && !this.shuttingDown && !this.activeTurns.has(session.id) && !this.hasQueuedTasks(session.id)) {
-            const detail = session.engine === 'herder'
-              ? (error instanceof Error ? error.message : String(error))
-              : describeAcpError(error);
-            const message = `连接 Agent 失败：${detail}`;
-            await this.repos.artifacts.saveError(session.id, message).catch(() => undefined);
-            const latest = (await this.repos.sessions.get(session.id)) ?? session;
-            if (!latest.archivedAt && latest.state !== 'stopped' && latest.state !== 'interrupted') {
-              await this.saveState(latest, 'failed', message).catch(() => undefined);
-            }
-            await this.emit(session.id, 'error', { message }).catch(() => undefined);
-          }
-          throw error;
-        }
-        finally {
-          if (this.pendingStarts.get(session.id) === entry) {
-            this.pendingStarts.delete(session.id);
-          }
-        }
-      })();
-      // 防止调用方尚未接入 runTask 就触发未处理 rejection。
-      void promise.catch(() => undefined);
-      entry.promise = promise;
-      this.pendingStarts.set(session.id, entry);
-      return this.enrichSessionCapabilities(session);
-    }
-    this.drivers.set(session.id, driver);
-    try {
-      await driver.start();
-      await this.flushDriverEvents(session.id);
-      this.touch(session.id);
-      await this.recordDriverFingerprint(session.id, configuredForSession);
-      if (session.state !== 'waiting_for_permission') {
-        await this.saveState(session, 'idle');
-      }
-      return this.enrichSessionCapabilities(session);
-    }
-    catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.hardInterrupts.add(session.id);
-      try { await driver.stop({ discardSession: true }); } catch { /* Preserve the startup error. */ }
-      await this.repos.artifacts.saveError(session.id, message);
-      session.archivedAt = now();
-      await this.saveState(session, 'failed', message);
-      await this.emit(session.id, 'error', { message });
-      this.releaseSessionMemory(session.id);
-      // 保留原始错误为 cause：ACP/JSON-RPC 的真因常在 error.data.details（如 Codex 的
-      // "thread ... already has an active writer"），只有顶层 message 会退化成 "Internal error"。
-      // 调用方（导入接口）沿 cause 链取 details，才能给用户可读的原因。
-      const wrapped = new RuntimeError('START_FAILED', message, 503);
-      (wrapped as { cause?: unknown }).cause = error;
-      throw wrapped;
     }
   }
 
@@ -3502,4 +3519,12 @@ export class AgentDockRuntime {
     for (const waiters of this.turnWaiters.values()) for (const resolve of waiters) resolve();
     this.turnWaiters.clear(); this.queues.clear(); this.queuedAgentPrompts.clear(); this.queuedRiskPolicies.clear(); this.queueRuns.clear(); this.emitter.removeAllListeners();
   }
+}
+
+/** 去除路径末尾多余的目录分隔符（保留 `/` 与 Windows 盘符根如 `C:\`），但不裁剪空白字符。 */
+function stripTrailingProjectSeparators(cwd: string): string {
+  if (cwd.length <= 1) return cwd;
+  if (/^[A-Za-z]:[\\/]+$/.test(cwd)) return `${cwd.slice(0, 2)}${cwd[2]}`;
+  const stripped = cwd.replace(/[\\/]+$/, '');
+  return stripped || (cwd.startsWith('/') ? '/' : cwd);
 }

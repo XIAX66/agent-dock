@@ -565,15 +565,15 @@ export class AssistantService {
       }
       await this.repos.config.set(MAIN_SESSION_KEY, sessionId);
       this.mainSessionIdValue = sessionId;
+      this.snapshotFull = true;
+      this.store.deleteSetting(ROUTING_POLICY_HASH_KEY);
+      this.store.deleteSetting(CWD_POLICY_HASH_KEY);
+      await this.refreshMainSystemPrompt();
+      if (options.lineage !== false) await this.lifecycle.ensureCat();
+      return (await this.repos.sessions.get(sessionId))!;
     } finally {
       this.switchingMainSessionIds.delete(sessionId);
     }
-    this.snapshotFull = true;
-    this.store.deleteSetting(ROUTING_POLICY_HASH_KEY);
-    this.store.deleteSetting(CWD_POLICY_HASH_KEY);
-    await this.refreshMainSystemPrompt();
-    if (options.lineage !== false) await this.lifecycle.ensureCat();
-    return (await this.repos.sessions.get(sessionId))!;
   }
 
   /**

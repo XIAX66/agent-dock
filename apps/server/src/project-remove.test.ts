@@ -516,4 +516,215 @@ describe('DELETE /api/projects', () => {
     const runs = await repos.schedules.listRuns(created.id, 5);
     expect(runs[0]?.status).toBe('skipped');
   });
+
+  it('keeps in-flight protection across non-deferStart driver.start() and prevents late start from clearing archivedAt', async () => {
+    const cwd = await makeTempProjectDir();
+    const repos = createRepositories(':memory:');
+    reposList.push(repos);
+    await repos.agents.save({
+      id: 'codex',
+      name: 'Codex',
+      command: 'codex',
+      args: [],
+      enabled: true,
+      capabilities: {
+        streaming: true,
+        permissions: false,
+        pause: false,
+        resume: false,
+        modelSwitch: false,
+        reasoningSwitch: false
+      }
+    });
+
+    let markDriverStarted!: () => void;
+    const driverEntered = new Promise<void>(resolve => { markDriverStarted = resolve; });
+    let releaseDriverStart!: () => void;
+    const driverStartGate = new Promise<void>(resolve => { releaseDriverStart = resolve; });
+    const stopMock = vi.fn(async () => undefined);
+
+    const runtime = new AgentDockRuntime(repos, {
+      driverFactory: () => ({
+        start: async () => {
+          markDriverStarted();
+          await driverStartGate;
+        },
+        stop: stopMock,
+        interrupt: async () => undefined,
+        send: async () => undefined,
+        resolvePermission: async () => undefined,
+        onEvent: () => () => undefined
+      }) as any
+    });
+    await runtime.registerProject(cwd);
+
+    const app = await buildApp(runtime);
+    apps.push(app);
+
+    const startPromise = runtime.start({ agentId: 'codex', cwd });
+    await driverEntered;
+
+    const removeRes = await app.inject({
+      method: 'DELETE',
+      url: '/api/projects',
+      payload: { cwd, archiveSessions: true }
+    });
+    expect(removeRes.statusCode).toBe(409);
+    expect(removeRes.json().error.code).toBe('PROJECT_HAS_ACTIVE_SESSIONS');
+    expect(await runtime.listProjects()).toHaveLength(1);
+
+    releaseDriverStart();
+    await expect(startPromise).rejects.toMatchObject({ code: 'START_ABORTED', statusCode: 409 });
+    expect(stopMock).toHaveBeenCalledWith({ discardSession: true });
+
+    const sessions = await repos.sessions.list();
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.archivedAt).toBeTruthy();
+  });
+
+  it('keeps switchingMainSessionIds locked through refreshMainSystemPrompt and ensureCat when re-selecting a released session', async () => {
+    const cwd = await makeTempProjectDir();
+    const repos = createRepositories(':memory:');
+    reposList.push(repos);
+    const runtime = new AgentDockRuntime(repos);
+    const assistant = new AssistantService({ databaseUrl: ':memory:', runtime, repos });
+    assistants.push(assistant);
+    await assistant.initialize();
+    await runtime.registerProject(cwd);
+    const stamp = '2026-12-14T10:00:00.000Z';
+    await repos.sessions.save({
+      id: 'ses_released',
+      agentId: 'codex',
+      state: 'idle',
+      cwd,
+      runId: 'run_released',
+      createdAt: stamp,
+      updatedAt: stamp
+    });
+    await repos.sessions.save({
+      id: 'ses_other',
+      agentId: 'codex',
+      state: 'idle',
+      cwd: '/tmp/other-project-unused',
+      runId: 'run_other',
+      createdAt: stamp,
+      updatedAt: stamp
+    });
+
+    await assistant.setMainSession('ses_released');
+    await assistant.setMainSession('ses_other');
+
+    let markEnsureEntered!: () => void;
+    const ensureEntered = new Promise<void>(resolve => { markEnsureEntered = resolve; });
+    let releaseEnsure!: () => void;
+    const ensureGate = new Promise<void>(resolve => { releaseEnsure = resolve; });
+    const origEnsureCat = assistant.lifecycle.ensureCat.bind(assistant.lifecycle);
+    vi.spyOn(assistant.lifecycle, 'ensureCat').mockImplementation(async () => {
+      markEnsureEntered();
+      await ensureGate;
+      return origEnsureCat();
+    });
+
+    const app = await buildApp(runtime, { assistant });
+    apps.push(app);
+
+    const reselectPromise = assistant.setMainSession('ses_released');
+    await ensureEntered;
+
+    const blockedRemove = await app.inject({
+      method: 'DELETE',
+      url: '/api/projects',
+      payload: { cwd, archiveSessions: true }
+    });
+    expect(blockedRemove.statusCode).toBe(409);
+    expect(blockedRemove.json().error.code).toBe('MAIN_SESSION_SWITCHING');
+    expect((await repos.sessions.get('ses_released'))?.archivedAt).toBeNull();
+
+    releaseEnsure();
+    await reselectPromise;
+    expect(assistant.mainSessionId).toBe('ses_released');
+  });
+
+  it('does not mark a rebound one-shot schedule as completed when rebind happens right before disable()', async () => {
+    const cwd = await makeTempProjectDir();
+    const repos = createRepositories(':memory:');
+    reposList.push(repos);
+    const runtime = new AgentDockRuntime(repos);
+    const stamp = '2026-12-14T10:00:00.000Z';
+    await repos.sessions.save({
+      id: 'ses_old_source',
+      agentId: 'codex',
+      state: 'idle',
+      cwd,
+      runId: 'run_old',
+      createdAt: stamp,
+      updatedAt: stamp
+    });
+    await repos.sessions.save({
+      id: 'ses_new_source',
+      agentId: 'codex',
+      state: 'idle',
+      cwd,
+      runId: 'run_new',
+      createdAt: stamp,
+      updatedAt: stamp
+    });
+
+    let nowDate = new Date('2026-12-14T10:00:00.000Z');
+    const schedules = new ScheduleService(
+      repos.schedules,
+      repos.sessions,
+      {
+        getSession: id => runtime.getSession(id),
+        getTasks: id => runtime.getTasks(id),
+        start: input => runtime.start(input),
+        dispatch: (id, prompt, mode, agentPrompt, riskPolicy, origin) =>
+          runtime.dispatch(id, prompt, mode, agentPrompt, riskPolicy, origin),
+        archive: id => runtime.archive(id)
+      },
+      { clock: () => nowDate }
+    );
+
+    const created = await schedules.create({
+      name: '一次性任务',
+      sessionId: 'ses_old_source',
+      delivery: 'append',
+      runAt: '2026-12-14T11:00:00.000Z',
+      timezone: 'UTC',
+      prompt: '检查状态'
+    });
+    await runtime.archive('ses_old_source');
+
+    // 模拟 attempt() 第一次 schedules.get() 仍看到旧绑定，随后在进入 disable() 读取前管理员完成换绑与重排。
+    const origGet = repos.schedules.get.bind(repos.schedules);
+    let getCallsDuringTick = 0;
+    let rebound = false;
+    vi.spyOn(repos.schedules, 'get').mockImplementation(async id => {
+      if (id === created.id) {
+        getCallsDuringTick++;
+        if (getCallsDuringTick === 2 && !rebound) {
+          rebound = true;
+          const current = await origGet(id);
+          if (current) {
+            await repos.schedules.save({
+              ...current,
+              sessionId: 'ses_new_source',
+              nextRunAt: '2026-12-14T12:00:00.000Z'
+            });
+          }
+        }
+      }
+      return origGet(id);
+    });
+
+    nowDate = new Date('2026-12-14T11:01:00.000Z');
+    await schedules.tick();
+
+    const updated = await origGet(created.id);
+    expect(updated?.sessionId).toBe('ses_new_source');
+    expect(updated?.enabled).toBe(true);
+    expect(updated?.nextRunAt).toBe('2026-12-14T12:00:00.000Z');
+    const runs = await repos.schedules.listRuns(created.id, 5);
+    expect(runs[0]?.status).toBe('skipped');
+  });
 });

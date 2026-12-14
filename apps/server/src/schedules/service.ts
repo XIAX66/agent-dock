@@ -507,7 +507,10 @@ export class ScheduleService {
         if ((latest.sessionId ?? null) !== (schedule.sessionId ?? null)) {
           return { status: 'skipped', reason: '定时任务在触发期间已换绑目标会话，本次跳过', sessionId: null, taskId: null };
         }
-        await this.disable(schedule.id, '来源会话不存在或已归档', schedule.sessionId);
+        const disabled = await this.disable(schedule.id, '来源会话不存在或已归档', schedule.sessionId);
+        if (!disabled) {
+          return { status: 'skipped', reason: '定时任务在触发期间已暂停、删除或换绑目标会话，本次跳过', sessionId: null, taskId: null };
+        }
         return { status: 'failed', reason: '来源会话不存在或已归档，定时任务已停用', sessionId: schedule.sessionId, taskId: null };
       }
     }
@@ -556,12 +559,13 @@ export class ScheduleService {
     }
   }
 
-  private async disable(id: string, reason: string, expectedSessionId?: string | null) {
+  private async disable(id: string, reason: string, expectedSessionId?: string | null): Promise<boolean> {
     const current = await this.schedules.get(id);
-    if (!current?.enabled) return;
-    if (expectedSessionId !== undefined && (current.sessionId ?? null) !== expectedSessionId) return;
+    if (!current?.enabled) return false;
+    if (expectedSessionId !== undefined && (current.sessionId ?? null) !== expectedSessionId) return false;
     await this.schedules.save({ ...current, enabled: false, nextRunAt: null, lastStatus: 'failed', updatedAt: this.clock().toISOString() });
     this.options.log?.warn(`定时任务 ${id} 已停用：${reason}`);
+    return true;
   }
 
   /** 回写汇总字段。重新读一次再写：投递期间可能已被暂停或删除。 */
