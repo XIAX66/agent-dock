@@ -1,11 +1,39 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { cpSync, existsSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, extname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 
 const apiTarget = process.env.AGENTDOCK_API_URL ?? 'http://127.0.0.1:4310';
 const localRequire = createRequire(import.meta.url);
+
+export function pdfjsAssetContentType(fileName: string): string {
+  const ext = extname(fileName).toLowerCase();
+  if (ext === '.wasm') return 'application/wasm';
+  if (ext === '.js' || ext === '.mjs') return 'text/javascript; charset=utf-8';
+  return 'application/octet-stream';
+}
+
+export function servePdfjsAsset(
+  srcDir: string,
+  reqUrl: string | undefined,
+  res: { setHeader(name: string, value: string): void; end(body: Buffer): void },
+  next: () => void,
+) {
+  let cleanName: string;
+  try {
+    cleanName = decodeURIComponent((reqUrl ?? '').split('?')[0] ?? '').replace(/^\/+/, '');
+  } catch {
+    return next();
+  }
+  if (!cleanName || cleanName.includes('..') || cleanName.includes('/') || cleanName.includes('\\')) {
+    return next();
+  }
+  const target = join(srcDir, cleanName);
+  if (!existsSync(target)) return next();
+  res.setHeader('Content-Type', pdfjsAssetContentType(cleanName));
+  res.end(readFileSync(target));
+}
 
 /** 开发态与构建产物都提供 pdfjs 的 cmaps / wasm（JPEG2000、JBIG2 等解码依赖 wasm）。 */
 function pdfjsAssetsPlugin(): Plugin {
@@ -16,17 +44,6 @@ function pdfjsAssetsPlugin(): Plugin {
   ] as const;
   let outDir = resolve(__dirname, 'dist');
 
-  const serveAsset = (srcDir: string, reqUrl: string | undefined, res: { setHeader(name: string, value: string): void; end(body: Buffer): void }, next: () => void) => {
-    const cleanName = decodeURIComponent((reqUrl ?? '').split('?')[0] ?? '').replace(/^\/+/, '');
-    if (!cleanName || cleanName.includes('..') || cleanName.includes('/') || cleanName.includes('\\')) {
-      return next();
-    }
-    const target = join(srcDir, cleanName);
-    if (!existsSync(target)) return next();
-    res.setHeader('Content-Type', 'application/octet-stream');
-    res.end(readFileSync(target));
-  };
-
   return {
     name: 'agentdock-pdfjs-assets',
     configResolved(config) {
@@ -35,7 +52,7 @@ function pdfjsAssetsPlugin(): Plugin {
     configureServer(server) {
       for (const asset of assetDirs) {
         server.middlewares.use(asset.urlPrefix, (req, res, next) => {
-          serveAsset(asset.srcDir, req.url, res, next);
+          servePdfjsAsset(asset.srcDir, req.url, res, next);
         });
       }
     },

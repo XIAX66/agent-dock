@@ -96,6 +96,7 @@ const contentTypes: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
   '.ttf': 'font/ttf',
   '.vsix': 'application/vsix',
+  '.wasm': 'application/wasm',
   '.wav': 'audio/wav',
   '.webm': 'video/webm',
   '.webmanifest': 'application/manifest+json; charset=utf-8',

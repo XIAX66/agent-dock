@@ -1512,6 +1512,12 @@ describe('PWA static assets', () => {
       expect(swRes.statusCode).toBe(200);
       expect(swRes.headers['content-type']).toContain('text/javascript');
       expect(swRes.headers['cache-control']).toBe('no-cache, must-revalidate');
+
+      await mkdir(join(dir, 'pdfjs', 'wasm'), { recursive: true });
+      await writeFile(join(dir, 'pdfjs', 'wasm', 'openjpeg.wasm'), Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+      const wasmRes = await app.inject({ method: 'GET', url: '/pdfjs/wasm/openjpeg.wasm' });
+      expect(wasmRes.statusCode).toBe(200);
+      expect(wasmRes.headers['content-type']).toBe('application/wasm');
       await app.close();
     } finally {
       await rm(dir, { recursive: true, force: true });
