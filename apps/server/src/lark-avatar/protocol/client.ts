@@ -147,6 +147,13 @@ export class LarkProtocolError extends Error {
   }
 }
 
+class TransientSecurityScanError extends Error {
+  constructor(public readonly protocolError: LarkProtocolError) {
+    super(protocolError.message);
+    this.name = 'TransientSecurityScanError';
+  }
+}
+
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36';
 const CMD_PUT_MESSAGE = 5;
 const CMD_PUSH_MESSAGES = 6;
@@ -166,6 +173,9 @@ const HEARTBEAT_MS = 30_000;
 const FILE_UPLOAD_PART_SIZE = 4 * 1024 * 1024;
 const FILE_UPLOAD_TIMEOUT_MS = 120_000;
 const MEDIA_DOWNLOAD_TIMEOUT_MS = 30_000;
+const MEDIA_SECURITY_SCAN_ERROR_CODE = 311121;
+const DEFAULT_MEDIA_SCAN_RETRY_DELAYS_MS = [5_000, 15_000, 30_000];
+const DEFAULT_MEDIA_SCAN_MAX_WAIT_MS = 60_000;
 const MEDIA_KEY_PATTERN = /^[\w\-.]{1,200}$/;
 const MEDIA_ENTITY_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const TRUSTED_MEDIA_HOST_SUFFIXES = [
@@ -195,11 +205,24 @@ const toMillis = (value: number): number => {
   return value < 1_000_000_000_000 ? value * 1000 : value;
 };
 
+export interface LarkMediaDownloadRetryOptions {
+  delaysMs?: number[];
+  maxWaitMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const defaultSleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+
 export class LarkProtocolClient implements LarkProtocolClientLike {
   private readonly credentials: LarkAvatarCredentials;
   private readonly fetcher: Fetch;
   private readonly jar: CookieJar;
   private readonly region;
+  private readonly mediaScanRetry: {
+    delaysMs: number[];
+    maxWaitMs: number;
+    sleep: (ms: number) => Promise<void>;
+  };
   private handlers?: LarkProtocolClientHandlers;
   private ws?: WebSocket;
   private heartbeat?: NodeJS.Timeout;
@@ -207,11 +230,20 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
   private retryDelay = 2_000;
   private lastStatus?: string;
 
-  constructor(input: { credentials: LarkAvatarCredentials; fetcher?: Fetch }) {
+  constructor(input: {
+    credentials: LarkAvatarCredentials;
+    fetcher?: Fetch;
+    mediaDownloadRetry?: LarkMediaDownloadRetryOptions;
+  }) {
     this.credentials = input.credentials;
     this.fetcher = input.fetcher ?? fetch;
     this.jar = new CookieJar(input.credentials.cookies);
     this.region = getRegion(input.credentials.region);
+    this.mediaScanRetry = {
+      delaysMs: input.mediaDownloadRetry?.delaysMs ?? DEFAULT_MEDIA_SCAN_RETRY_DELAYS_MS,
+      maxWaitMs: Math.max(0, input.mediaDownloadRetry?.maxWaitMs ?? DEFAULT_MEDIA_SCAN_MAX_WAIT_MS),
+      sleep: input.mediaDownloadRetry?.sleep ?? defaultSleep
+    };
   }
 
   start(handlers: LarkProtocolClientHandlers): void {
@@ -564,7 +596,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     let lastNotFoundError: LarkProtocolError | undefined;
     for (let index = 0; index < urls.length; index += 1) {
       const targetUrl = urls[index]!;
-      const result = await this.fetchProtectedMedia(targetUrl, {
+      const result = await this.fetchProtectedMediaWithRetry(targetUrl, {
         maxBytes,
         timeoutMs,
         allowFallbackOnNotFound: index + 1 < urls.length
@@ -590,6 +622,29 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     }
 
     throw lastNotFoundError ?? new LarkProtocolError('LARK_MEDIA_DOWNLOAD_NOT_FOUND', '图片资源不存在或已过期');
+  }
+
+  private async fetchProtectedMediaWithRetry(
+    initialUrl: string,
+    options: { maxBytes: number; timeoutMs: number; allowFallbackOnNotFound: boolean }
+  ): Promise<{ bytes: Uint8Array; fileName?: string } | { fallbackError: LarkProtocolError }> {
+    const { delaysMs, maxWaitMs, sleep } = this.mediaScanRetry;
+    let totalWaitedMs = 0;
+    let attempt = 0;
+    while (true) {
+      try {
+        return await this.fetchProtectedMedia(initialUrl, options);
+      } catch (error) {
+        if (!(error instanceof TransientSecurityScanError)) throw error;
+        const nextDelay = delaysMs[attempt];
+        if (nextDelay === undefined || nextDelay <= 0 || totalWaitedMs + nextDelay > maxWaitMs) {
+          throw error.protocolError;
+        }
+        attempt += 1;
+        totalWaitedMs += nextDelay;
+        await sleep(nextDelay);
+      }
+    }
   }
 
   private async fetchProtectedMedia(
@@ -654,7 +709,8 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       }
 
       if (!response.ok) {
-        const snippet = await this.readErrorSnippet(response);
+        const details = await this.readMediaErrorDetails(response);
+        const { snippet } = details;
         if (response.status === 401 || response.status === 403) {
           throw new LarkProtocolError(
             'LARK_MEDIA_DOWNLOAD_AUTH',
@@ -673,6 +729,16 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
           throw new LarkProtocolError(
             'LARK_MEDIA_DOWNLOAD_NOT_FOUND',
             `图片资源不存在、已过期或已被撤回（HTTP ${response.status}${snippet ? `：${snippet}` : ''}）`
+          );
+        }
+        if (details.isTransientSecurityScan) {
+          const idPart = details.requestId ? `，requestId=${details.requestId}` : '';
+          const msgPart = details.userMessage ? `：${details.userMessage}` : '';
+          throw new TransientSecurityScanError(
+            new LarkProtocolError(
+              'LARK_MEDIA_DOWNLOAD_POLICY_BLOCKED',
+              `图片下载受安全策略限制（HTTP ${response.status}，code=${MEDIA_SECURITY_SCAN_ERROR_CODE}${idPart}），资源可能仍在安全扫描中或被组织策略拦截，请稍后重试${msgPart}`
+            )
           );
         }
         throw new LarkProtocolError(
@@ -704,12 +770,60 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     throw new LarkProtocolError('LARK_MEDIA_DOWNLOAD_REDIRECT', '图片下载重定向次数过多');
   }
 
-  private async readErrorSnippet(response: Response): Promise<string> {
+  private async readMediaErrorDetails(response: Response): Promise<{
+    snippet: string;
+    isTransientSecurityScan: boolean;
+    requestId?: string;
+    userMessage?: string;
+  }> {
+    const headerRequestId = response.headers.get('x-request-id')?.trim()
+      || response.headers.get('x-tt-logid')?.trim()
+      || undefined;
     try {
-      const raw = Buffer.from(await response.arrayBuffer()).subarray(0, 200);
-      return raw.toString('utf8').replace(/[\x00-\x08\x0b-\x1f]/g, '').trim();
+      const fullText = Buffer.from(await response.arrayBuffer())
+        .subarray(0, 4096)
+        .toString('utf8')
+        .replace(/[\x00-\x08\x0b-\x1f]/g, '')
+        .trim();
+      const snippet = fullText.slice(0, 200);
+      if (!fullText) {
+        return { snippet: '', isTransientSecurityScan: false, ...(headerRequestId ? { requestId: headerRequestId } : {}) };
+      }
+      try {
+        const parsed = JSON.parse(fullText) as Record<string, unknown>;
+        const errObj = parsed.err && typeof parsed.err === 'object'
+          ? (parsed.err as Record<string, unknown>)
+          : parsed.error && typeof parsed.error === 'object'
+            ? (parsed.error as Record<string, unknown>)
+            : undefined;
+        const outerCode = typeof parsed.code === 'number' ? parsed.code : undefined;
+        const innerCode = typeof errObj?.code === 'number' ? errObj.code : undefined;
+        const bodyRequestId = [
+          parsed.request_id,
+          parsed.requestId,
+          parsed.log_id,
+          parsed.logId,
+          errObj?.request_id,
+          errObj?.log_id
+        ].find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim();
+        const userMessage = [
+          errObj?.user_err_message,
+          errObj?.message,
+          parsed.msg,
+          parsed.message
+        ].find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim();
+        const requestId = headerRequestId || bodyRequestId;
+        return {
+          snippet,
+          isTransientSecurityScan: innerCode === MEDIA_SECURITY_SCAN_ERROR_CODE || outerCode === MEDIA_SECURITY_SCAN_ERROR_CODE,
+          ...(requestId ? { requestId } : {}),
+          ...(userMessage ? { userMessage } : {})
+        };
+      } catch {
+        return { snippet, isTransientSecurityScan: false, ...(headerRequestId ? { requestId: headerRequestId } : {}) };
+      }
     } catch {
-      return '';
+      return { snippet: '', isTransientSecurityScan: false, ...(headerRequestId ? { requestId: headerRequestId } : {}) };
     }
   }
 

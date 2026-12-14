@@ -590,4 +590,108 @@ describe('LarkProtocolClient websocket auth', () => {
       imageKey: 'img_v3_html'
     })).rejects.toMatchObject({ code: 'LARK_MEDIA_DOWNLOAD_UNSUPPORTED' });
   });
+
+  it('retries transient 311121 security-scan responses and surfaces actionable error when exhausted (#98)', async () => {
+    const credentials: LarkAvatarCredentials = {
+      region: 'feishu',
+      cookies: { session: 'session-1' },
+      savedAt: 0,
+      deviceId: 'local-device',
+      appKey: 'app-key',
+      userId: 'user-1',
+      csrfToken: 'csrf',
+      webAppId: '161471'
+    };
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+    const securityScanResponse = (requestId = 'req-scan-1') => new Response(JSON.stringify({
+      code: 900,
+      request_id: requestId,
+      err: {
+        code: 311121,
+        type: 3,
+        user_err_message: "Download restricted due to sensitive content per your organization's security policy."
+      }
+    }), { status: 400, headers: { 'content-type': 'application/json' } });
+
+    // 1) 首次返回 311121，退避重试后成功下载
+    const delays1: number[] = [];
+    let attempts1 = 0;
+    const seenUrls1: string[] = [];
+    const client1 = new LarkProtocolClient({
+      credentials,
+      mediaDownloadRetry: {
+        sleep: async ms => { delays1.push(ms); }
+      },
+      fetcher: (async (req: RequestInfo | URL) => {
+        seenUrls1.push(String(req));
+        attempts1 += 1;
+        if (attempts1 === 1) return securityScanResponse();
+        return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } });
+      }) as unknown as typeof fetch
+    });
+    const ok = await client1.downloadImage({
+      chatId: '900001',
+      messageId: '7300010',
+      imageKey: 'img_v3_scan_recover'
+    });
+    expect(ok.contentType).toBe('image/png');
+    expect(attempts1).toBe(2);
+    expect(delays1).toEqual([5_000]);
+    expect(seenUrls1[0]).toBe(seenUrls1[1]);
+
+    // 2) 持续 311121 直到重试预算耗尽：保留 311121 与 requestId 并说明可能仍在扫描或受策略拦截
+    const delays2: number[] = [];
+    let attempts2 = 0;
+    const client2 = new LarkProtocolClient({
+      credentials,
+      mediaDownloadRetry: {
+        sleep: async ms => { delays2.push(ms); }
+      },
+      fetcher: (async () => {
+        attempts2 += 1;
+        return securityScanResponse('req-scan-exhausted');
+      }) as unknown as typeof fetch
+    });
+    let thrown: unknown;
+    try {
+      await client2.downloadImage({
+        chatId: '900001',
+        messageId: '7300010',
+        imageKey: 'img_v3_scan_blocked'
+      });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toMatchObject({ code: 'LARK_MEDIA_DOWNLOAD_POLICY_BLOCKED' });
+    expect((thrown as Error).message).toContain('311121');
+    expect((thrown as Error).message).toContain('req-scan-exhausted');
+    expect((thrown as Error).message).toContain('安全扫描');
+    expect(attempts2).toBe(4);
+    expect(delays2).toEqual([5_000, 15_000, 30_000]);
+
+    // 3) 非 311121 的普通策略/HTTP 错误不重试，立即抛出
+    const delays3: number[] = [];
+    let attempts3 = 0;
+    const client3 = new LarkProtocolClient({
+      credentials,
+      mediaDownloadRetry: {
+        sleep: async ms => { delays3.push(ms); }
+      },
+      fetcher: (async () => {
+        attempts3 += 1;
+        return new Response(JSON.stringify({
+          code: 900,
+          err: { code: 311999, user_err_message: 'Permanent organization restriction.' }
+        }), { status: 400, headers: { 'content-type': 'application/json' } });
+      }) as unknown as typeof fetch
+    });
+    await expect(client3.downloadImage({
+      chatId: '900001',
+      messageId: '7300010',
+      imageKey: 'img_v3_non_retryable'
+    })).rejects.toMatchObject({ code: 'LARK_MEDIA_DOWNLOAD_HTTP' });
+    expect(attempts3).toBe(1);
+    expect(delays3).toEqual([]);
+  });
 });
