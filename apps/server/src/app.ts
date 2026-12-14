@@ -1038,6 +1038,8 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     const assertArchivable = options.assistant
       ? (sessionId: string) => options.assistant!.assertSessionArchivable(sessionId)
       : undefined;
+    // 先在路由层快速拦下已确认的受保护主会话（不触碰 runtime.archive），同时把断言透传进 archive() 做 stop 后二次复核。
+    if (assertArchivable) await assertArchivable(request.params.id);
     return runtime.archive(request.params.id, assertArchivable ? { assertArchivable } : undefined);
   });
   app.post<{ Params: { id: string; permissionId: string }; Body: { approved: boolean } }>('/api/sessions/:id/permissions/:permissionId', async request => runtime.resolvePermission(request.params.id, request.params.permissionId, request.body.approved));

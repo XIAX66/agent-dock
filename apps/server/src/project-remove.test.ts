@@ -544,6 +544,7 @@ describe('DELETE /api/projects', () => {
     const stopMock = vi.fn(async () => undefined);
 
     const runtime = new AgentDockRuntime(repos, {
+      probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }),
       driverFactory: () => ({
         start: async () => {
           markDriverStarted();

@@ -632,7 +632,7 @@ describe('HTTP API boundary', () => {
     const allowed = await app.inject({ method: 'POST', url: '/api/sessions/ses_side/archive' });
     expect(allowed.statusCode).toBe(200);
     expect(assistant.assertSessionArchivable).toHaveBeenCalledWith('ses_side');
-    expect(runtime.archive).toHaveBeenCalledWith('ses_side');
+    expect(runtime.archive).toHaveBeenCalledWith('ses_side', expect.objectContaining({ assertArchivable: expect.any(Function) }));
   });
 
   it('passes clientMessageId through so replayed sends can be deduped', async () => {
