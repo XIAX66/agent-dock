@@ -1,0 +1,103 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Agent, LarkConfig } from './api';
+import { DEFAULT_LARK_TURN_SYNC } from './lark-config-form';
+import { BotAvatar } from './AgentIcon';
+
+const mockLarkConfig: LarkConfig = {
+  configured: true,
+  listeningDisabled: false,
+  bots: [
+    {
+      configured: true,
+      appId: 'cli_sync_ui',
+      authMode: 'app_secret',
+      hasAppSecret: true,
+      name: '小助手旧名',
+      tabLabel: '小助手旧名',
+      setupComplete: true,
+      avatarUrl: 'https://example.com/bot-old.png',
+      defaultAgentId: 'codex',
+      preInjectPrompt: '',
+      listening: true,
+      activeListening: true,
+      groupToolsEnabled: false,
+      groupToolsAllowSend: false,
+      groupSessionScope: 'chat',
+      pushIntervalMs: 1000,
+      traceLimit: 50,
+      hideTraceOnComplete: true,
+      quietReply: false,
+      mentionOnProgressCard: false,
+      queuedSteerMode: 'interrupt',
+      queuedSteerFallbackToInterrupt: false,
+      turnSync: DEFAULT_LARK_TURN_SYNC,
+      allowedUsers: [],
+      allowedEmails: [],
+      allowedBots: [],
+      peerBotsAllowed: true,
+      highRiskAllowedUsers: [],
+      highRiskAllowedEmails: [],
+      highRiskPattern: '',
+      gateEnabled: false,
+      softGateEnabled: false,
+      hardGateEnabled: false,
+      hookTrustConfirmed: false
+    }
+  ]
+};
+
+vi.mock('@tanstack/react-query', async importOriginal => {
+  const actual = await importOriginal<typeof import('@tanstack/react-query')>();
+  return {
+    ...actual,
+    useQuery: (options: { queryKey: unknown[] }) => {
+      const key = options.queryKey[0];
+      if (key === 'lark-config') return { data: mockLarkConfig, isLoading: false, isError: false, error: null };
+      if (key === 'system-capabilities') return { data: { workingDirectory: '/tmp', directoryPicker: false }, isLoading: false, isError: false, error: null };
+      return { data: undefined, isLoading: false, isError: false, error: null };
+    }
+  };
+});
+
+vi.mock('./DeferredMount', () => ({
+  DeferredMount: ({ children }: { children: unknown }) => children,
+  DeferredSkeleton: () => null
+}));
+
+import { LarkConfigPanel } from './LarkConfigPanel';
+
+const agents: Agent[] = [
+  { id: 'codex', name: 'Codex', command: 'codex', args: [], protocol: 'acp', cwd: '/tmp', env: {}, permissionMode: 'ask', timeout: 600, capabilities: { pause: false, resume: true }, builtin: true, version: 'test' }
+];
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('LarkConfigPanel profile sync UI', () => {
+  it('renders bot avatar, name, and the sync avatar & name button for a configured bot', () => {
+    vi.stubGlobal('document', { body: {} });
+    const queryClient = new QueryClient();
+    const html = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(LarkConfigPanel, { agents, onClose: () => undefined, embedded: true })
+      )
+    );
+
+    expect(html).toContain('data-testid="lark-bot-sync-profile"');
+    expect(html).toContain('同步头像与昵称');
+    expect(html).toContain('小助手旧名');
+    expect(html).toContain('cli_sync_ui');
+    expect(html).toContain('https://example.com/bot-old.png');
+  });
+
+  it('renders BotAvatar img with the provided avatar url', () => {
+    const html = renderToStaticMarkup(createElement(BotAvatar, { url: 'https://example.com/bot-new.png', size: 20 }));
+    expect(html).toContain('src="https://example.com/bot-new.png"');
+  });
+});

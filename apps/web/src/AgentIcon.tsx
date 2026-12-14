@@ -6,9 +6,9 @@ import { Bot } from 'lucide-react';
  * 所以加载失败必须回退到通用图标，不能留一个破图。
  */
 export function BotAvatar({ url, size, className = 'h-full w-full rounded-md object-cover' }: { url: string; size: number; className?: string }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) return <Bot size={size}/>;
-  return <img src={url} alt="" onError={() => setFailed(true)} className={className}/>;
+  const [failedUrl, setFailedUrl] = useState<string>();
+  if (failedUrl === url) return <Bot size={size}/>;
+  return <img src={url} alt="" onError={() => setFailedUrl(url)} className={className}/>;
 }
 
 const agentBrands = {

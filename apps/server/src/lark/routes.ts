@@ -1434,6 +1434,62 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       throw error;
     }
   });
+  app.post<{
+    Body: {
+      appId?: string;
+    };
+  }>('/api/lark/bot/sync', async (request, reply) => {
+    try {
+      const requestedAppId = request.body?.appId?.trim();
+      if (requestedAppId) {
+        const existing = await readLarkConfig(options.config, requestedAppId);
+        if (!existing) throw new LarkServiceError('LARK_BOT_NOT_FOUND', `Unknown Lark bot: ${requestedAppId}`, 404);
+        const bot = createLarkCardService(env, fetcher, toLarkBotAuthInput(existing));
+        const info = await bot.getBotInfo();
+        const saved = await saveLarkConfig(options.config, options.agents, {
+          originalAppId: existing.appId,
+          name: info.appName,
+          avatarUrl: info.avatarUrl ?? ''
+        });
+        if (!options.service) service = undefined;
+        return {
+          botInfo: info,
+          config: publicLarkConfigs(saved, { activeAppIds: listener.activeAppIds, listeningDisabled })
+        };
+      }
+      const configs = await readLarkConfigs(options.config);
+      const synced: Array<{ appId: string; botInfo: Awaited<ReturnType<LarkCardService['getBotInfo']>> }> = [];
+      const failed: Array<{ appId: string; code?: string; message: string }> = [];
+      for (const existing of configs) {
+        try {
+          const bot = createLarkCardService(env, fetcher, toLarkBotAuthInput(existing));
+          const info = await bot.getBotInfo();
+          await saveLarkConfig(options.config, options.agents, {
+            originalAppId: existing.appId,
+            name: info.appName,
+            avatarUrl: info.avatarUrl ?? ''
+          });
+          synced.push({ appId: existing.appId, botInfo: info });
+        } catch (error) {
+          failed.push({
+            appId: existing.appId,
+            ...(error instanceof LarkServiceError ? { code: error.code } : {}),
+            message: error instanceof Error ? error.message : String(error)
+          });
+        }
+      }
+      if (!options.service && synced.length) service = undefined;
+      const latest = await readLarkConfigs(options.config);
+      return {
+        synced,
+        failed,
+        config: publicLarkConfigs(latest, { activeAppIds: listener.activeAppIds, listeningDisabled })
+      };
+    } catch (error) {
+      if (error instanceof LarkServiceError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } });
+      throw error;
+    }
+  });
 
   // 一个本地服务进程只保留一个扫码流程，避免多标签页重复创建。
   let registration: AbortController | undefined;

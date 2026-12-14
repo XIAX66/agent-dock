@@ -258,6 +258,133 @@ describe('HTTP API boundary', () => {
     expect(sent.json()).toEqual({ messageId: 'om_keyless', chatId: 'oc_group' });
   });
 
+  it('syncs bot profile (name and avatarUrl) for both app_secret and client_assertion bots without resending credentials', async () => {
+    const repos = createRepositories(':memory:'); repositories.push(repos);
+    const { privateKey } = generateKeyPairSync('ec', {
+      namedCurve: 'prime256v1',
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' }
+    });
+    let secretBotName = '旧密钥机器人';
+    let secretBotAvatar = 'https://example.com/old-secret.png';
+    let keylessBotName = '旧无密钥机器人';
+    let keylessBotAvatar = 'https://example.com/old-keyless.png';
+    let failSecretSync = false;
+
+    const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url);
+      if (target.includes('/tenant_access_token/internal')) {
+        return new Response(JSON.stringify({ code: 0, tenant_access_token: 't_secret_sync', expire: 7200 }), { status: 200 });
+      }
+      if (target.endsWith('/oauth/v3/token')) {
+        return new Response(JSON.stringify({ access_token: 't_keyless_sync', expires_in: 7200 }), { status: 200 });
+      }
+      if (target.endsWith('/open-apis/bot/v3/info')) {
+        const auth = new Headers(init?.headers).get('authorization') ?? '';
+        if (auth.includes('t_secret_sync')) {
+          if (failSecretSync) {
+            return new Response(JSON.stringify({ code: 99991663, msg: 'invalid token' }), { status: 400 });
+          }
+          return new Response(JSON.stringify({ code: 0, bot: { app_name: secretBotName, open_id: 'ou_secret_bot', avatar_url: secretBotAvatar } }), { status: 200 });
+        }
+        if (auth.includes('t_keyless_sync')) {
+          return new Response(JSON.stringify({ code: 0, bot: { app_name: keylessBotName, open_id: 'ou_keyless_bot', avatar_url: keylessBotAvatar } }), { status: 200 });
+        }
+      }
+      return new Response(JSON.stringify({ code: 0, data: {} }), { status: 200 });
+    });
+
+    const app = await buildApp({} as any, { lark: { env: {}, config: repos.config, fetcher: fetcher as typeof fetch, listener: listenerPool() } }); apps.push(app);
+
+    const putSecret = await app.inject({
+      method: 'PUT',
+      url: '/api/lark/config',
+      payload: { stage: 'lark', appId: 'cli_secret_sync', appSecret: 'secret_sync_val' }
+    });
+    expect(putSecret.statusCode).toBe(200);
+    const putKeyless = await app.inject({
+      method: 'PUT',
+      url: '/api/lark/config',
+      payload: {
+        stage: 'lark',
+        appId: 'cli_keyless_sync',
+        authMode: 'client_assertion',
+        clientAssertion: { type: 'private_key', privateKeyPem: privateKey, keyId: 'kid_sync' }
+      }
+    });
+    expect(putKeyless.statusCode).toBe(200);
+
+    secretBotName = '新密钥机器人';
+    secretBotAvatar = 'https://example.com/new-secret.png';
+    keylessBotName = '新无密钥机器人';
+    keylessBotAvatar = 'https://example.com/new-keyless.png';
+
+    const syncSecret = await app.inject({
+      method: 'POST',
+      url: '/api/lark/bot/sync',
+      payload: { appId: 'cli_secret_sync' }
+    });
+    expect(syncSecret.statusCode).toBe(200);
+    expect(syncSecret.body).not.toContain('secret_sync_val');
+    expect(syncSecret.json().botInfo).toEqual({
+      appName: '新密钥机器人',
+      openId: 'ou_secret_bot',
+      avatarUrl: 'https://example.com/new-secret.png'
+    });
+    expect(syncSecret.json().config.bots.find((b: { appId: string }) => b.appId === 'cli_secret_sync')).toMatchObject({
+      name: '新密钥机器人',
+      avatarUrl: 'https://example.com/new-secret.png'
+    });
+
+    const syncKeyless = await app.inject({
+      method: 'POST',
+      url: '/api/lark/bot/sync',
+      payload: { appId: 'cli_keyless_sync' }
+    });
+    expect(syncKeyless.statusCode).toBe(200);
+    expect(syncKeyless.body).not.toContain('BEGIN PRIVATE KEY');
+    expect(syncKeyless.json().botInfo).toEqual({
+      appName: '新无密钥机器人',
+      openId: 'ou_keyless_bot',
+      avatarUrl: 'https://example.com/new-keyless.png'
+    });
+    expect(syncKeyless.json().config.bots.find((b: { appId: string }) => b.appId === 'cli_keyless_sync')).toMatchObject({
+      name: '新无密钥机器人',
+      avatarUrl: 'https://example.com/new-keyless.png',
+      authMode: 'client_assertion'
+    });
+
+    // Unknown bot returns 404
+    const missing = await app.inject({
+      method: 'POST',
+      url: '/api/lark/bot/sync',
+      payload: { appId: 'cli_nonexistent' }
+    });
+    expect(missing.statusCode).toBe(404);
+
+    // Lark API error returns readable error
+    failSecretSync = true;
+    const failed = await app.inject({
+      method: 'POST',
+      url: '/api/lark/bot/sync',
+      payload: { appId: 'cli_secret_sync' }
+    });
+    expect(failed.statusCode).toBe(502);
+    expect(failed.json().error?.message).toBeTruthy();
+
+    // Batch sync without appId reports synced and failed bots
+    const batch = await app.inject({
+      method: 'POST',
+      url: '/api/lark/bot/sync',
+      payload: {}
+    });
+    expect(batch.statusCode).toBe(200);
+    expect(batch.json().synced).toHaveLength(1);
+    expect(batch.json().synced[0].appId).toBe('cli_keyless_sync');
+    expect(batch.json().failed).toHaveLength(1);
+    expect(batch.json().failed[0].appId).toBe('cli_secret_sync');
+  });
+
   it('persists names without querying group membership while saving', async () => {
     const repos = createRepositories(':memory:'); repositories.push(repos);
     const fetcher = vi.fn()

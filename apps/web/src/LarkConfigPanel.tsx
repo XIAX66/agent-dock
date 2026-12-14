@@ -114,7 +114,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const [queuedSteerFallbackToInterrupt, setQueuedSteerFallbackToInterrupt] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.queuedSteerFallbackToInterrupt);
   const [turnSync, setTurnSync] = useState<LarkTurnSyncConfig>(DEFAULT_LARK_TURN_SYNC);
 
-  const current = config.data?.bots.find(bot => bot.appId === selectedAppId);
+  const activeAppId = selectedAppId ?? config.data?.bots[0]?.appId ?? null;
+  const current = config.data?.bots.find(bot => bot.appId === activeAppId);
   const defaultWorkspace = agents.find(agent => agent.id === defaultAgentId)?.cwd || capabilities.data?.workingDirectory;
   const agentSelectionSaved = Boolean(current?.setupComplete && current.defaultAgentId === defaultAgentId);
   const defaultAgentLocked = Boolean(hardGateEnabled || current?.hardGateEnabled);
@@ -153,6 +154,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     if (hydratedSelection.current === selectedAppId) return;
     hydratedSelection.current = selectedAppId;
     setSavedBanner(undefined);
+    syncProfile.reset();
+    inspect.reset();
     const bot = config.data!.bots.find(item => item.appId === selectedAppId);
     const nextAuth = hydrateLarkAuthForm(bot);
     setName(bot?.name ?? ''); setWorkspace(bot?.workspace ?? ''); setWebBaseUrl(bot?.webBaseUrl ?? ''); setAppId(bot?.appId ?? ''); setAuthForm(nextAuth); setAdvancedDomainOpen(Boolean(nextAuth.domain || nextAuth.oauthBaseUrl)); setRestrictUsers(Boolean(bot?.allowedUsers.length || bot?.allowedEmails.length || bot?.allowedUserNames?.length)); setAllowedUserNames(bot?.allowedUserNames?.length ? bot.allowedUserNames : (bot?.allowedUsers ?? []).map(user => user.name)); setAllowedBotNames(bot?.allowedBotNames?.length ? bot.allowedBotNames : (bot?.allowedBots ?? []).map(b => b.name)); setPeerBotsAllowed(bot?.peerBotsAllowed !== false);
@@ -175,6 +178,16 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       });
     },
     onSuccess: result => setName(result.appName)
+  });
+  const syncProfile = useMutation({
+    mutationFn: (targetAppId: string) => api.syncLarkBotProfile(targetAppId),
+    onMutate: () => setSavedBanner(undefined),
+    onSuccess: data => {
+      qc.setQueryData(['lark-config'], data.config);
+      void qc.invalidateQueries({ queryKey: ['lark-config'] });
+      setName(data.botInfo.appName);
+      setSavedBanner(L(`已同步最新机器人头像与昵称：${data.botInfo.appName}`, `Synced latest bot avatar & name: ${data.botInfo.appName}`));
+    }
   });
   const save = useMutation({
     mutationFn: async () => {
@@ -231,7 +244,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const advancesToAgentStep = step === 1 && !current?.setupComplete;
   const canSave = advancesToAgentStep ? larkStageValid : larkStageValid && agentStageValid;
   const larkCredentialsReady = authReady;
-  const formError = refreshAgentOptions.error ?? save.error ?? remove.error ?? pickWorkspace.error ?? inspect.error ?? installHook.error ?? (agentOptions.data ? undefined : agentOptions.error) ?? config.error;
+  const formError = refreshAgentOptions.error ?? save.error ?? remove.error ?? pickWorkspace.error ?? inspect.error ?? syncProfile.error ?? installHook.error ?? (agentOptions.data ? undefined : agentOptions.error) ?? config.error;
   const permissionSettingsUrl = /^cli_[\w-]+$/.test(appId.trim()) ? `https://open.larkoffice.com/app/${encodeURIComponent(appId.trim())}/auth` : undefined;
   const permissionRelatedError = Boolean(formError && /权限|permission|通讯录|邮箱|open[_ ]?id|资源点|visible range/i.test(formError.message));
   const requestClose = () => {
@@ -307,6 +320,33 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
           />
           <p className="-mt-1 text-[12px] leading-4 text-zinc-400">{step === 1 ? L("点「下一步」继续配置 Agent，最后点「保存」才会一次性生效；指定成员和机器人的姓名在实际使用时再校验。", "Click Next to configure Agent settings, then Save to apply. Member and bot names are resolved on demand.") : L("Agent 配置不影响长连接；收到消息时才会校验运行配置。", "Agent settings don't interrupt long-connection; runtime checks occur when messages arrive.")}</p>
           {step === 1 ? <>
+          {current && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50/70 px-3.5 py-2.5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                {current.avatarUrl ? (
+                  <BotAvatar url={current.avatarUrl} size={20} className="h-9 w-9 shrink-0 rounded-lg border border-zinc-200 bg-white object-cover"/>
+                ) : (
+                  <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-zinc-200 bg-white text-zinc-500">
+                    <Bot size={18}/>
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="truncate text-[13px] font-medium text-zinc-900">{current.name}</div>
+                  <div className="truncate font-mono text-[11px] text-zinc-500">{current.appId}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="lark-bot-sync-profile"
+                disabled={syncProfile.isPending || save.isPending}
+                onClick={() => syncProfile.mutate(current.appId)}
+                className="ui-press flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <RefreshCw size={12} className={syncProfile.isPending ? 'animate-spin' : ''}/>
+                {syncProfile.isPending ? L("同步中…", "Syncing…") : L("同步头像与昵称", "Sync Avatar & Name")}
+              </button>
+            </div>
+          )}
           <div className="grid gap-3 sm:grid-cols-2"><label className="block"><span className="text-[12px] font-medium text-zinc-700">{L("机器人名称", "Bot Name")}</span><Input size="large" value={name} readOnly variant="filled" placeholder={L("校验凭证后自动识别", "Auto-detected after verifying credentials")} className="mt-1.5 font-mono text-[12px]"/></label><label className="block"><span className="text-[12px] font-medium text-zinc-700">App ID</span><Input size="large" value={appId} onChange={event => { setAppId(event.target.value); setName(''); }} placeholder="cli_xxx" autoComplete="off" className="mt-1.5 font-mono text-[12px]"/></label></div>
           <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white">
             <SettingRow
