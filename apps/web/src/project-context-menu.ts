@@ -26,6 +26,7 @@ export type ProjectContextMenuTarget = {
   label: string;
   pinnedAt?: string | null;
   activeSessionCount: number;
+  missing?: boolean;
 };
 
 export function projectContextMenuEntries(
@@ -35,7 +36,8 @@ export function projectContextMenuEntries(
   const locale = options.locale ?? getCurrentLocale();
   const hasActiveSessions = project.activeSessionCount > 0;
   return [
-    { kind: 'item', action: 'new-session', label: bi('新建会话', 'New Session', locale) },
+    // 目录已从磁盘删除或移走时不再提供「新建会话」，避免点完必然报路径不存在。
+    ...(project.missing ? [] : [{ kind: 'item' as const, action: 'new-session' as const, label: bi('新建会话', 'New Session', locale) }]),
     {
       kind: 'item',
       action: 'pin',

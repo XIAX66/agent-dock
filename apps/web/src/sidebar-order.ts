@@ -63,3 +63,24 @@ export function applyOrder<T>(items: T[], savedIds: string[] | undefined, keyOf:
   ranked.sort((left, right) => rank.get(keyOf(left))! - rank.get(keyOf(right))!);
   return [...unranked, ...ranked];
 }
+
+/** 移除某个工作区时，同步清掉它在工作区 / Agent / 会话三层的手动排序残留。 */
+export function pruneWorkspaceFromOrder(order: SidebarItemOrder | undefined, cwd: string): SidebarItemOrder {
+  if (!order) return EMPTY_ITEM_ORDER;
+  const prefix = `${cwd}\0`;
+  const hasWorkspace = order.workspaces.includes(cwd);
+  const hasAgents = Object.prototype.hasOwnProperty.call(order.agents, cwd);
+  const hasSessions = Object.keys(order.sessions).some(key => key.startsWith(prefix));
+  if (!hasWorkspace && !hasAgents && !hasSessions) return order;
+  const nextAgents = { ...order.agents };
+  delete nextAgents[cwd];
+  const nextSessions: Record<string, string[]> = {};
+  for (const [key, ids] of Object.entries(order.sessions)) {
+    if (!key.startsWith(prefix)) nextSessions[key] = ids;
+  }
+  return {
+    workspaces: order.workspaces.filter(item => item !== cwd),
+    agents: nextAgents,
+    sessions: nextSessions
+  };
+}

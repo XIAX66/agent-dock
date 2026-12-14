@@ -1034,17 +1034,19 @@ export class AgentDockRuntime {
       assertSessionArchivable?: (sessionId: string) => Promise<void> | void;
     } = {}
   ): Promise<RemoveProjectResult> {
-    let project = await this.repos.projects.getByCwd(cwd);
+    const trimmedCwd = cwd.length > 1 ? cwd.replace(/\/+$/, '') || '/' : cwd;
+    let project = await this.repos.projects.getByCwd(cwd)
+      ?? (trimmedCwd !== cwd ? await this.repos.projects.getByCwd(trimmedCwd) : undefined);
     let normalized: string | undefined;
     if (!project) {
       try {
         normalized = await resolveProjectPath(cwd);
         project = await this.repos.projects.getByCwd(normalized);
       } catch {
-        // 目录可能已被删除或移动；允许继续按原始 cwd 查找关联会话。
+        // 目录可能已被删除或移动；允许继续按原始/去尾斜杠 cwd 查找关联会话。
       }
     }
-    const targetCwd = project?.cwd ?? normalized ?? cwd;
+    const targetCwd = project?.cwd ?? normalized ?? trimmedCwd;
     const activeSessions = (await this.repos.sessions.list()).filter(
       session => !session.archivedAt && session.cwd === targetCwd
     );

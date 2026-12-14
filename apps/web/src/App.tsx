@@ -12,7 +12,7 @@ import { triggerPwaInstall, usePwaInstall } from './pwa-install';
 import { Component, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from 'react';
 import { useMount, useEventListener, useUpdateEffect, useLocalStorageState, useMemoizedFn } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Archive, BarChart3, ChevronRight, Columns3, Folder, FolderPlus, GripVertical, LoaderCircle, Menu, MonitorDown, PanelLeftOpen, Pin, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, X } from 'lucide-react';
+import { AlertTriangle, Archive, BarChart3, ChevronRight, Columns3, Folder, FolderPlus, GripVertical, LoaderCircle, Menu, MonitorDown, MoreHorizontal, PanelLeftOpen, Pin, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, X } from 'lucide-react';
 import { api, WebAccessDeniedError, type Agent, type AssistantState, type AssistantTask, type Project, type Session } from './api';
 import { useDockStore, type PaneTab, type PaneTabKind } from './store';
 import { PaneHost } from './PaneHost';
@@ -52,7 +52,7 @@ import { mergeProjectGroups } from './project-groups';
 import { isProjectPinned, isSessionPinned, pinnedFirst, splitPinned } from './sidebar-pins';
 import { sessionPaneTab } from './pane-tab';
 import { useDocumentTitle } from './useDocumentTitle';
-import { EMPTY_ITEM_ORDER, applyOrder, moveInList, normalizeItemOrder, type SidebarItemOrder } from './sidebar-order';
+import { EMPTY_ITEM_ORDER, applyOrder, moveInList, normalizeItemOrder, pruneWorkspaceFromOrder, type SidebarItemOrder } from './sidebar-order';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { WebAccessDeniedPanel, shouldCancelOnAccessDenied } from './WebAccessDeniedPanel';
 import { UsageDashboardDialog } from './UsageDashboardDialog';
@@ -781,14 +781,8 @@ export default function App() {
   // 右键菜单与归档确认共用同一份控制器；菜单只负责把 action 交回 App。
   const [sessionMenu, setSessionMenu] = useState<{ sessionId: string; point: { x: number; y: number }; anchor: HTMLElement }>();
   const [projectMenu, setProjectMenu] = useState<{ cwd: string; point: { x: number; y: number }; anchor: HTMLElement }>();
-  const [removeProjectTarget, setRemoveProjectTarget] = useState<{
-    cwd: string;
-    label: string;
-    activeSessionCount: number;
-    busyCount: number;
-    hasMainSession: boolean;
-    error?: string;
-  }>();
+  // 只存项目定位与错误；活跃会话数 / 运行中数量 / 主会话状态均实时派生，避免弹窗期间后台变化导致状态陈旧。
+  const [removeProjectTarget, setRemoveProjectTarget] = useState<{ cwd: string; label: string; error?: string }>();
   // 右键菜单选中「重命名会话」后，用递增请求号让对应行进入就地编辑。
   const [renameRequest, setRenameRequest] = useState<{ sessionId: string; nonce: number }>();
   const copyToast = useToast(1_800);
@@ -836,6 +830,10 @@ export default function App() {
       if (result.archivedSessions.length) {
         const archivedById = new Map(result.archivedSessions.map(item => [item.id, item]));
         qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => archivedById.get(item.id) ?? item));
+        const unreadStore = useUnreadNotificationsStore.getState();
+        for (const archived of result.archivedSessions) unreadStore.clearSession(archived.id);
+        void qc.invalidateQueries({ queryKey: ['assistant-state'] });
+        void qc.invalidateQueries({ queryKey: ['assistant-lifecycle'] });
       }
       void qc.invalidateQueries({ queryKey: ['projects'] });
       void qc.invalidateQueries({ queryKey: ['sessions'] });
@@ -845,10 +843,17 @@ export default function App() {
         next.delete(result.cwd);
         return next;
       });
-      setItemOrder(current => {
-        if (!current?.workspaces.includes(result.cwd)) return current ?? EMPTY_ITEM_ORDER;
-        return { ...current, workspaces: current.workspaces.filter(cwd => cwd !== result.cwd) };
+      setCollapsedAgentGroups(current => {
+        const prefix = `${result.cwd}\0`;
+        let changed = false;
+        const next = new Set<string>();
+        for (const key of current) {
+          if (key.startsWith(prefix)) changed = true;
+          else next.add(key);
+        }
+        return changed ? next : current;
       });
+      setItemOrder(current => pruneWorkspaceFromOrder(current, result.cwd));
       setRemoveProjectTarget(undefined);
       const count = result.archivedSessions.length;
       copyToast.show(
@@ -860,6 +865,8 @@ export default function App() {
     },
     onError: error => {
       const message = error instanceof Error ? error.message : String(error);
+      void qc.invalidateQueries({ queryKey: ['sessions'] });
+      void qc.invalidateQueries({ queryKey: ['projects'] });
       setRemoveProjectTarget(current => current ? { ...current, error: message } : current);
     }
   });
@@ -1121,6 +1128,7 @@ export default function App() {
                       <HoverTooltip content={L('在此工作区新建会话', 'New session in workspace')} side="top">
                         <span role="button" tabIndex={-1} aria-label={L('在此工作区新建会话', 'New session in workspace')} onClick={event => { event.stopPropagation(); const rect = (event.currentTarget as HTMLElement).getBoundingClientRect(); setAgentPicker({ cwd: workspace.cwd, top: rect.bottom + 4, left: Math.min(rect.left, window.innerWidth - 224) }); }} className="ui-press grid h-5 w-5 shrink-0 place-items-center rounded text-zinc-400 opacity-0 hover:bg-zinc-200 hover:text-zinc-800 focus:opacity-100 group-hover:opacity-100 max-md:opacity-100"><Plus size={12}/></span>
                       </HoverTooltip>
+                      <button type="button" aria-label={L(`${workspace.label} 的项目操作`, `Project actions for ${workspace.label}`)} onClick={event => { event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); handleProjectContextMenu(workspace.cwd, { x: rect.left, y: rect.bottom + 4 }, event.currentTarget); }} className="ui-press hidden h-5 w-5 shrink-0 place-items-center rounded text-zinc-400 hover:bg-zinc-200 hover:text-zinc-800 max-md:grid"><MoreHorizontal size={12}/></button>
                       <GripVertical size={11} className="shrink-0 cursor-grab text-zinc-300 opacity-0 transition-opacity group-hover:opacity-100"/>
                       <span className="shrink-0 text-[12px] tabular-nums text-zinc-400">{workspace.agents.reduce((count, group) => count + group.sessions.length, 0)}</span>
                     </div>
@@ -1311,7 +1319,7 @@ export default function App() {
       if (!project) return null;
       const activeInProject = sortedSessions.filter(session => !session.archivedAt && session.cwd === project.cwd);
       return <ProjectContextMenu
-        project={{ cwd: project.cwd, label: project.label, pinnedAt: project.pinnedAt ?? null, activeSessionCount: activeInProject.length }}
+        project={{ cwd: project.cwd, label: project.label, pinnedAt: project.pinnedAt ?? null, activeSessionCount: activeInProject.length, ...(project.missing ? { missing: true } : {}) }}
         point={projectMenu.point}
         anchor={projectMenu.anchor}
         onClose={() => setProjectMenu(undefined)}
@@ -1326,13 +1334,7 @@ export default function App() {
         }}
         onRemove={() => {
           setProjectMenu(undefined);
-          setRemoveProjectTarget({
-            cwd: project.cwd,
-            label: project.label,
-            activeSessionCount: activeInProject.length,
-            busyCount: activeInProject.filter(session => busyStates.has(session.state)).length,
-            hasMainSession: Boolean(mainSessionId && activeInProject.some(session => session.id === mainSessionId))
-          });
+          setRemoveProjectTarget({ cwd: project.cwd, label: project.label });
         }}
         onNotice={text => copyToast.show(text, 'success')}
       />;
@@ -1451,7 +1453,20 @@ export default function App() {
       />;
     })()}
     {(() => {
-      const copy = removeProjectTarget ? projectRemoveConfirmCopy(removeProjectTarget, locale) : undefined;
+      const liveActive = removeProjectTarget
+        ? sortedSessions.filter(session => !session.archivedAt && session.cwd === removeProjectTarget.cwd)
+        : [];
+      const liveBusyCount = liveActive.filter(session => busyStates.has(session.state)).length;
+      const liveHasMain = Boolean(mainSessionId && liveActive.some(session => session.id === mainSessionId));
+      const copy = removeProjectTarget
+        ? projectRemoveConfirmCopy({
+            cwd: removeProjectTarget.cwd,
+            label: removeProjectTarget.label,
+            activeSessionCount: liveActive.length,
+            busyCount: liveBusyCount,
+            hasMainSession: liveHasMain
+          }, locale)
+        : undefined;
       return <ConfirmDialog
         open={Boolean(removeProjectTarget)}
         tone="warning"
@@ -1466,7 +1481,7 @@ export default function App() {
           setRemoveProjectTarget(current => current ? { ...current, error: undefined } : current);
           removeProject.mutate({
             cwd: removeProjectTarget.cwd,
-            archiveSessions: removeProjectTarget.activeSessionCount > 0
+            archiveSessions: liveActive.length > 0
           });
         }}
       />;

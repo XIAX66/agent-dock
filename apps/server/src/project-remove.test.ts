@@ -42,7 +42,7 @@ describe('DELETE /api/projects', () => {
     expect(existsSync(cwd)).toBe(true);
   });
 
-  it('removes a project even when its directory was already deleted from disk', async () => {
+  it('removes a project even when its directory was already deleted from disk (including trailing slash)', async () => {
     const cwd = await makeTempProjectDir();
     const repos = createRepositories(':memory:');
     reposList.push(repos);
@@ -53,7 +53,7 @@ describe('DELETE /api/projects', () => {
     const app = await buildApp(runtime);
     apps.push(app);
 
-    const res = await app.inject({ method: 'DELETE', url: '/api/projects', payload: { cwd } });
+    const res = await app.inject({ method: 'DELETE', url: '/api/projects', payload: { cwd: `${cwd}/` } });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ removed: true, cwd, archivedSessions: [] });
     expect(await runtime.listProjects()).toEqual([]);

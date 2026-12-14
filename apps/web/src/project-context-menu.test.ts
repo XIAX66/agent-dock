@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { projectContextMenuEntries, projectRemoveConfirmCopy } from './project-context-menu';
+import { pruneWorkspaceFromOrder } from './sidebar-order';
 
 describe('项目右键菜单项', () => {
   it('空项目显示「移除项目」，置顶状态随 pinnedAt 切换', () => {
@@ -42,6 +43,40 @@ describe('项目右键菜单项', () => {
       '---',
       'Archive & Remove Project'
     ]);
+  });
+
+  it('路径失效（missing）时隐藏「新建会话」，保留置顶/复制/移除', () => {
+    const entries = projectContextMenuEntries(
+      { cwd: '/Users/me/deleted', label: 'deleted', pinnedAt: null, activeSessionCount: 0, missing: true },
+      { locale: 'zh-CN' }
+    );
+    expect(entries.map(entry => entry.kind === 'item' ? entry.action : '---')).toEqual([
+      'pin',
+      'copy-path',
+      '---',
+      'remove'
+    ]);
+  });
+});
+
+describe('pruneWorkspaceFromOrder', () => {
+  it('同步清理 workspaces / agents / sessions 三层里目标目录的残留项，不影响其他目录', () => {
+    const original = {
+      workspaces: ['/repo/a', '/repo/b'],
+      agents: { '/repo/a': ['codex'], '/repo/b': ['claude'] },
+      sessions: {
+        '/repo/a\0codex': ['s1', 's2'],
+        '/repo/a\0claude': ['s3'],
+        '/repo/b\0claude': ['s4']
+      }
+    };
+    expect(pruneWorkspaceFromOrder(original, '/repo/a')).toEqual({
+      workspaces: ['/repo/b'],
+      agents: { '/repo/b': ['claude'] },
+      sessions: { '/repo/b\0claude': ['s4'] }
+    });
+    // 未命中时原样返回同一引用，避免触发多余的 localStorage 写入。
+    expect(pruneWorkspaceFromOrder(original, '/repo/not-present')).toBe(original);
   });
 });
 

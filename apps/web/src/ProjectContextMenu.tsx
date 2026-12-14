@@ -39,10 +39,13 @@ export function ProjectContextMenu({ project, point, anchor, onClose, onNewSessi
   ));
   const entries = projectContextMenuEntries(project, { locale });
   const removeIcon = project.activeSessionCount > 0 ? Archive : Trash2;
+  const latestClose = useRef({ onClose, anchor });
+  latestClose.current = { onClose, anchor };
 
   const close = (restoreFocus = false) => {
-    onClose();
-    if (restoreFocus) requestAnimationFrame(() => anchor?.focus());
+    const { onClose: closeNow, anchor: anchorNow } = latestClose.current;
+    closeNow();
+    if (restoreFocus) requestAnimationFrame(() => anchorNow?.focus());
   };
 
   useDismissOnOutsidePointer(root, true, () => close());
