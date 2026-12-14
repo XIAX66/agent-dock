@@ -510,4 +510,65 @@ describe('Lark protocol protobuf', () => {
     expect(decodePut(encodePutMessageRequest({ chatId: '900001', text: '仅 parent', parentId: '700002' })))
       .toMatchObject({ rootId: '700002', parentId: '700002', isReplyInThread: true });
   });
+
+  it('extracts sticker file_key from protobuf StickerContent and JSON bodies (#99)', () => {
+    const stickerProtoContent = encode('messages.StickerContent', {
+      key: 'v3_0037_sticker_pb',
+      stickerSetId: 'set_1',
+      stickerId: 'stk_1',
+      width: 330,
+      height: 330
+    });
+    const stickerJsonContent = Buffer.from(JSON.stringify({ file_key: 'v3_0037_sticker_json' }), 'utf8');
+
+    const push = encode('messages.PushMessagesRequest', {
+      messages: {
+        om_stk_1: {
+          id: 'om_stk_1',
+          type: 10,
+          fromId: '100',
+          chatId: 'oc_1',
+          chatType: 2,
+          createTime: 1767225600000,
+          position: 1,
+          content: stickerProtoContent
+        },
+        om_stk_2: {
+          id: 'om_stk_2',
+          type: 10,
+          fromId: '100',
+          chatId: 'oc_1',
+          chatType: 2,
+          createTime: 1767225601000,
+          position: 2,
+          content: stickerJsonContent
+        },
+        om_stk_empty: {
+          id: 'om_stk_empty',
+          type: 10,
+          fromId: '100',
+          chatId: 'oc_1',
+          chatType: 2,
+          createTime: 1767225602000,
+          position: 3,
+          content: Buffer.alloc(0)
+        }
+      }
+    });
+
+    const decoded = decodePushMessages(push);
+    const byId = new Map(decoded.map(item => [item.messageId, item]));
+    expect(byId.get('om_stk_1')).toMatchObject({
+      type: 10,
+      content: '[表情包]',
+      images: [{ imageKey: 'v3_0037_sticker_pb', source: 'sticker', width: 330, height: 330 }]
+    });
+    expect(byId.get('om_stk_2')).toMatchObject({
+      type: 10,
+      content: '[表情包]',
+      images: [{ imageKey: 'v3_0037_sticker_json', source: 'sticker' }]
+    });
+    expect(byId.get('om_stk_empty')?.images ?? []).toEqual([]);
+    expect(extractMessageImages(10, Buffer.from('{"other":1}'))).toEqual([]);
+  });
 });

@@ -2635,4 +2635,84 @@ describe('Lark avatar service', () => {
       });
     });
   });
+
+  describe('sticker file_key attachment context (#99)', () => {
+    it('preserves sticker file_key in inbox payload and /ai prompt, and reports missing key explicitly', async () => {
+      const fake = fakeClient();
+      const rt = fakeRuntime();
+      const service = createService({ client: fake.client, runtime: rt.runtime });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+      await service.saveConfig({ replyForwardMode: 'none' });
+
+      // 1) 上文包含可下载的表情包（type=10, 带 v3_ key）与无 key 表情包
+      const stkOkMsg = {
+        messageId: 'om_stk_ok',
+        fromId: '100',
+        chatId: '900001',
+        chatType: 2,
+        type: 10,
+        content: '[表情包]',
+        images: [{ imageKey: 'v3_0037_sticker_1', source: 'sticker' as const, width: 330, height: 330 }],
+        rootId: '',
+        parentId: '',
+        threadId: '',
+        raw: {},
+        atUserIds: [],
+        atMe: false,
+        position: 1,
+        createTime: 1767225600000
+      };
+      const stkDeniedMsg = {
+        messageId: 'om_stk_denied',
+        fromId: '100',
+        chatId: '900001',
+        chatType: 2,
+        type: 10,
+        content: '[表情包]',
+        rootId: '',
+        parentId: '',
+        threadId: '',
+        raw: {},
+        atUserIds: [],
+        atMe: false,
+        position: 2,
+        createTime: 1767225601000
+      };
+      const askMsg = {
+        messageId: 'om_stk_ask',
+        fromId: '42',
+        chatId: '900001',
+        chatType: 2,
+        type: 4,
+        content: '/ai 这个表情包是什么意思？',
+        rootId: '',
+        parentId: '',
+        threadId: '',
+        raw: {},
+        atUserIds: [],
+        atMe: false,
+        position: 3,
+        createTime: 1767225602000
+      };
+      fake.historyMessages.push(stkOkMsg, stkDeniedMsg, askMsg);
+      await fake.emit(stkOkMsg);
+      await fake.emit(stkDeniedMsg);
+
+      const stkItem = service.inbox().find(item => item.messageId === 'om_stk_ok');
+      expect(stkItem?.payload).toMatchObject({
+        imageKeys: ['v3_0037_sticker_1'],
+        images: [{ imageKey: 'v3_0037_sticker_1', source: 'sticker', width: 330, height: 330 }]
+      });
+
+      // 2) 触发 /ai，上下文应注入下载命令与 unsupported / permission_denied 原因
+      await fake.emit(askMsg);
+
+      await vi.waitFor(() => expect(rt.dispatched).toHaveLength(1));
+      const prompt = rt.dispatched[0]!.agentPrompt ?? '';
+      expect(prompt).toContain('前文表情包消息');
+      expect(prompt).toContain('imageKey=v3_0037_sticker_1');
+      expect(prompt).toContain('agent-dock lark avatar download-image --chat 900001 --message om_stk_ok --image-key v3_0037_sticker_1');
+      expect(prompt).toContain('unsupported / permission_denied');
+    });
+  });
 });

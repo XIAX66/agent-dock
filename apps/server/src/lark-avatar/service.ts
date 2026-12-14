@@ -486,7 +486,7 @@ interface ContextImageReference {
   chatId: string;
   threadId?: string;
   rootId?: string;
-  source: 'standalone' | 'inline';
+  source: 'standalone' | 'inline' | 'sticker';
   quoted: boolean;
   fromTrigger: boolean;
   imageKey?: string;
@@ -530,7 +530,7 @@ const safeContextImageFileName = (messageId: string, imageKey: string, index: nu
 };
 
 const isEffectiveContextMessage = (message: LarkIncomingMessage): boolean => {
-  if (message.type === 5) return true;
+  if (message.type === 5 || message.type === 10) return true;
   if (message.type === 2 || message.type === 4) {
     return Boolean(message.content.trim()) || Boolean(message.images?.length);
   }
@@ -2129,6 +2129,12 @@ export class LarkAvatarService {
         content: message.content,
         atMe: message.atMe,
         ...(message.atUserIds.length ? { atUserIds: message.atUserIds } : {}),
+        ...(message.images?.length
+          ? {
+              images: message.images,
+              imageKeys: message.images.map(image => image.imageKey)
+            }
+          : {}),
         ...(replyTarget.rootId ? { replyRootId: replyTarget.rootId } : {}),
         ...(replyTarget.quote ? { replyQuote: true } : {}),
         ...(replyTarget.threadChat ? { replyThreadChat: true } : {})
@@ -2686,6 +2692,18 @@ export class LarkAvatarService {
           fromTrigger,
           missingKeyReason: '消息内容中未解析到有效的 imageKey（可能为已撤回、已加密或协议暂不支持的图片消息）'
         });
+      } else if (message.type === 10) {
+        results.push({
+          index: nextIndex++,
+          messageId: message.messageId,
+          chatId: input.chatId,
+          ...(message.threadId ? { threadId: message.threadId } : {}),
+          ...(message.rootId ? { rootId: message.rootId } : {}),
+          source: 'sticker',
+          quoted,
+          fromTrigger,
+          missingKeyReason: 'unsupported / permission_denied：表情包消息未解析到可下载的 file_key（可能受版权、权限或组织安全策略限制）'
+        });
       }
     }
 
@@ -2757,7 +2775,8 @@ export class LarkAvatarService {
       const imageRefSuffix = msgImages.length
         ? ` (见下方图片附件 ${msgImages.map(image => `#${image.index}`).join(', ')})`
         : '';
-      const body = message.content.trim() || (message.type === 5 ? '[图片]' : `[消息类型 ${message.type}]`);
+      const body = message.content.trim()
+        || (message.type === 5 ? '[图片]' : message.type === 10 ? '[表情包]' : `[消息类型 ${message.type}]`);
       return `${index + 1}. [${time}] ${who}${metaSuffix}: ${body}${imageRefSuffix}${marker}`;
     });
 
@@ -2770,10 +2789,10 @@ export class LarkAvatarService {
           '若图片缺少 imageKey 或按需下载失败，请向用户如实说明具体失败原因，绝不要猜测图片内容。',
           ...contextImages.map(image => {
             const originLabel = image.fromTrigger
-              ? (image.source === 'standalone' ? '本次请求的独立图片消息' : '本次请求的富文本内嵌图片')
+              ? (image.source === 'standalone' ? '本次请求的独立图片消息' : image.source === 'sticker' ? '本次请求的表情包消息' : '本次请求的富文本内嵌图片')
               : image.quoted
-                ? (image.source === 'standalone' ? '显式引用的独立图片消息' : '显式引用的富文本内嵌图片')
-                : (image.source === 'standalone' ? '前文独立图片消息' : '前文富文本内嵌图片');
+                ? (image.source === 'standalone' ? '显式引用的独立图片消息' : image.source === 'sticker' ? '显式引用的表情包消息' : '显式引用的富文本内嵌图片')
+                : (image.source === 'standalone' ? '前文独立图片消息' : image.source === 'sticker' ? '前文表情包消息' : '前文富文本内嵌图片');
             const attrs: string[] = [
               `来源：${originLabel}`,
               `messageId=${image.messageId}`

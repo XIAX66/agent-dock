@@ -56,10 +56,10 @@ export interface DecodedFrame {
 }
 
 export interface LarkMessageImage {
-  /** 飞书图片资源 key（如 img_v3_... / img_v2_...），用于通过个人账号文件网关下载。 */
+  /** 飞书图片/表情包资源 key（如 img_v3_... / img_v2_... / v3_...），用于通过个人账号文件网关下载。 */
   imageKey: string;
-  /** standalone：独立图片消息（type=5）；inline：富文本/文本内嵌图片（TAG.IMG）。 */
-  source: 'standalone' | 'inline';
+  /** standalone：独立图片消息（type=5）；inline：富文本/文本内嵌图片（TAG.IMG）；sticker：表情包（type=10）。 */
+  source: 'standalone' | 'inline' | 'sticker';
   width?: number;
   height?: number;
   alt?: string;
@@ -1020,6 +1020,40 @@ export const extractMessageImages = (messageType: number, content: Buffer): Lark
     if (messageType === 4) {
       const text = decodeObject<{ richText?: Record<string, unknown> }>('messages.TextContent', content);
       return extractRichTextImages(text.richText);
+    }
+    if (messageType === 10) {
+      const trimmed = content.toString('utf8').trim();
+      if (trimmed.startsWith('{')) {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        const rawKey = [parsed.file_key, parsed.fileKey, parsed.image_key, parsed.imageKey, parsed.key]
+          .find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim() ?? '';
+        if (!rawKey) return [];
+        const width = positiveInt(typeof parsed.width === 'number' ? parsed.width : undefined);
+        const height = positiveInt(typeof parsed.height === 'number' ? parsed.height : undefined);
+        const alt = typeof parsed.alt === 'string' && parsed.alt.trim() ? parsed.alt.trim() : undefined;
+        return [{
+          imageKey: rawKey,
+          source: 'sticker',
+          ...(width ? { width } : {}),
+          ...(height ? { height } : {}),
+          ...(alt ? { alt } : {})
+        }];
+      }
+      const sticker = decodeObject<{
+        key?: string;
+        width?: number;
+        height?: number;
+      }>('messages.StickerContent', content);
+      const key = String(sticker.key ?? '').trim();
+      if (!key) return [];
+      const width = positiveInt(sticker.width);
+      const height = positiveInt(sticker.height);
+      return [{
+        imageKey: key,
+        source: 'sticker',
+        ...(width ? { width } : {}),
+        ...(height ? { height } : {})
+      }];
     }
   } catch {
     return [];

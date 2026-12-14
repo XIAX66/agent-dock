@@ -694,4 +694,40 @@ describe('LarkProtocolClient websocket auth', () => {
     expect(attempts3).toBe(1);
     expect(delays3).toEqual([]);
   });
+
+  it('downloads animated GIF sticker via v3_ file_key static-resource endpoint (#99)', async () => {
+    const credentials: LarkAvatarCredentials = {
+      region: 'feishu',
+      cookies: { session: 'session-1' },
+      savedAt: 0,
+      deviceId: 'local-device',
+      appKey: 'app-key',
+      userId: 'user-1',
+      csrfToken: 'csrf',
+      webAppId: '161471'
+    };
+    const gifBytes = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00]);
+    const requestedUrls: string[] = [];
+    const client = new LarkProtocolClient({
+      credentials,
+      fetcher: (async (req: RequestInfo | URL) => {
+        requestedUrls.push(String(req));
+        return new Response(gifBytes, { status: 200, headers: { 'content-type': 'image/gif' } });
+      }) as unknown as typeof fetch
+    });
+
+    const result = await client.downloadImage({
+      chatId: '900001',
+      messageId: '7300099',
+      imageKey: 'v3_0037_sticker_gif_key'
+    });
+    expect(requestedUrls).toEqual([
+      'https://internal-api-lark-file.feishu.cn/static-resource/image/v3_0037_sticker_gif_key'
+    ]);
+    expect(result).toMatchObject({
+      contentType: 'image/gif',
+      extension: 'gif',
+      size: gifBytes.byteLength
+    });
+  });
 });
