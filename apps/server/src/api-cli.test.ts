@@ -211,6 +211,9 @@ describe('agent-dock api execution against daemon', () => {
       if (req.url === '/api/plain') {
         return { contentType: 'text/plain; charset=utf-8', body: 'plain text response' };
       }
+      if (req.url === '/api/empty') {
+        return { status: 204, body: '' };
+      }
       return { body: JSON.stringify({ method: req.method, path: req.url, received: req.body ? JSON.parse(req.body) : null }) };
     });
 
@@ -231,6 +234,12 @@ describe('agent-dock api execution against daemon', () => {
     const rawOut = await runApiCommand('/api/plain', undefined, { raw: true }, { daemonDir });
     expect(rawOut).toBe('plain text response');
 
+    await expect(runApiCommand('/api/plain', undefined, {}, { daemonDir }))
+      .rejects.toThrow(/text\/plain.*--raw/);
+
+    const emptyOut = await runApiCommand('/api/empty', undefined, {}, { daemonDir });
+    expect(emptyOut).toBe('{}\n');
+
     expect(seen).toEqual([
       {
         method: 'GET',
@@ -249,6 +258,20 @@ describe('agent-dock api execution against daemon', () => {
       {
         method: 'GET',
         url: '/api/plain',
+        cookie: `agentdock_web=${encodeURIComponent(token)}`,
+        contentType: undefined,
+        body: ''
+      },
+      {
+        method: 'GET',
+        url: '/api/plain',
+        cookie: `agentdock_web=${encodeURIComponent(token)}`,
+        contentType: undefined,
+        body: ''
+      },
+      {
+        method: 'GET',
+        url: '/api/empty',
         cookie: `agentdock_web=${encodeURIComponent(token)}`,
         contentType: undefined,
         body: ''

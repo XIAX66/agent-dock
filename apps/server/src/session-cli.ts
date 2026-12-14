@@ -258,12 +258,13 @@ export async function callDaemon<T = Record<string, unknown>>(
   body?: unknown,
   options: { timeoutMs?: number } = {}
 ): Promise<T> {
-  const { text } = await callDaemonRaw(state, path, method, body, options);
+  const { contentType, text } = await callDaemonRaw(state, path, method, body, options);
   if (!text.trim()) return {} as T;
   try {
     return JSON.parse(text) as T;
   } catch {
-    return {} as T;
+    const typeHint = contentType ? `（Content-Type: ${contentType}）` : '';
+    throw new Error(`daemon 返回了非 JSON 响应${typeHint}；如需获取原始内容，请加上 --raw。`);
   }
 }
 
