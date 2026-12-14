@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { SendTimeHint, TimelineTurn, UserMessageTime } from './SendTimeHint';
+import { formatModelDisplayName, formatTurnExecutionMeta, SendTimeHint, TimelineTurn, UserMessageTime } from './SendTimeHint';
 import { formatSendTime } from './send-time';
 
 // 组件内部用 new Date() 判断「是不是今天」。夹具和冻结时钟都用本机时区构造，
@@ -68,6 +68,39 @@ describe('SendTimeHint', () => {
     }));
     expect(html).not.toContain('ui-send-time');
     expect(html).not.toContain('tabindex');
+  });
+
+  it('renders executionMeta with friendly model and reasoning effort on the opposite side without hover hiding', () => {
+    const executionMeta = formatTurnExecutionMeta({
+      model: 'gemini-4-hydrogen',
+      reasoningEffort: 'medium',
+      models: [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen (recommended)' }],
+      reasoningEfforts: [{ id: 'medium', name: 'Medium' }],
+      locale: 'zh'
+    });
+    expect(executionMeta).toEqual({
+      label: 'Gemini 4 Hydrogen · Medium',
+      title: '模型：Gemini 4 Hydrogen (gemini-4-hydrogen) · 思考深度：Medium'
+    });
+    const html = renderToStaticMarkup(createElement(TimelineTurn, {
+      turnId: 'turn-meta',
+      time: { timestamp, kind: '完成' },
+      executionMeta,
+      children: createElement('p', null, '答案')
+    }));
+    expect(html).toContain('data-testid="turn-execution-meta-turn-meta"');
+    expect(html).toContain('Gemini 4 Hydrogen · Medium');
+    expect(html).toContain('right-0');
+    expect(html).not.toContain('ui-turn-hover-actions');
+  });
+
+  it('omits executionMeta gracefully when neither model nor reasoningEffort is present', () => {
+    expect(formatTurnExecutionMeta({ model: '', reasoningEffort: undefined })).toBeUndefined();
+    expect(formatModelDisplayName('custom/model-x', [])).toBe('custom/model-x');
+    expect(formatTurnExecutionMeta({ model: 'gpt-5.4', locale: 'en' })).toEqual({
+      label: 'gpt-5.4',
+      title: 'Model: gpt-5.4'
+    });
   });
 });
 

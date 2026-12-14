@@ -1,6 +1,54 @@
 import { memo, type ReactNode } from 'react';
+import type { Locale } from '@agent-dock/agent-dock-shared';
+import type { AgentModel } from './api';
 import { formatSendTime, formatSendTimeTitle, formatUserMessageTime } from './send-time';
-import { useBi } from './i18n';
+import { getCurrentLocale, useBi } from './i18n';
+
+export type TurnExecutionMeta = {
+  label: string;
+  title: string;
+};
+
+/** 复用与 Composer 一致的模型友好名规则，去掉末尾的推荐标记。 */
+export function formatModelDisplayName(modelId: string, models: readonly AgentModel[] = []): string {
+  const trimmed = modelId.trim();
+  if (!trimmed) return '';
+  const rawName = models.find(item => item.id === trimmed)?.name;
+  return rawName?.replace(/\s*(?:\(recommended\)|（推荐）)\s*$/i, '').trim() || rawName || trimmed;
+}
+
+/**
+ * 格式化轮次末尾的模型与思考深度元信息；两者都缺失时返回 undefined 以便优雅省略。
+ */
+export function formatTurnExecutionMeta(input: {
+  model?: string | null;
+  reasoningEffort?: string | null;
+  models?: readonly AgentModel[];
+  reasoningEfforts?: readonly AgentModel[];
+  locale?: Locale | 'zh' | 'en';
+}): TurnExecutionMeta | undefined {
+  const modelId = input.model?.trim() ?? '';
+  const effortId = input.reasoningEffort?.trim() ?? '';
+  if (!modelId && !effortId) return undefined;
+
+  const modelLabel = modelId ? formatModelDisplayName(modelId, input.models) : '';
+  const effortLabel = effortId
+    ? (input.reasoningEfforts?.find(item => item.id === effortId)?.name || effortId)
+    : '';
+  const label = [modelLabel, effortLabel].filter(Boolean).join(' · ');
+  if (!label) return undefined;
+
+  const zh = String(input.locale ?? getCurrentLocale()).startsWith('zh');
+  const titleParts: string[] = [];
+  if (modelLabel) {
+    const modelDetail = modelLabel !== modelId ? `${modelLabel} (${modelId})` : modelLabel;
+    titleParts.push(zh ? `模型：${modelDetail}` : `Model: ${modelDetail}`);
+  }
+  if (effortLabel) {
+    titleParts.push(zh ? `思考深度：${effortLabel}` : `Reasoning: ${effortLabel}`);
+  }
+  return { label, title: titleParts.join(' · ') };
+}
 
 /**
  * 轮次末尾的时间角标。
@@ -41,24 +89,25 @@ export const UserMessageTime = memo(function UserMessageTime({ timestamp }: { ti
 
 /**
  * 一轮的时间线容器。时间角标本身不进 Tab 序列；已结束的轮次由一个容器承载唯一的
- * 键盘停靠点，聚焦轮内任意位置或悬停整轮都会显示这一处时间与克制的轻量操作图标。
+ * 键盘停靠点，聚焦轮内任意位置或悬停整轮都会显示这一处时间，右侧则常驻展示
+ * 克制的模型与思考深度元信息（均绝对定位在预留的底边距内，不引发跳动）。
  */
 export const TimelineTurn = memo(function TimelineTurn({
   turnId,
   time,
-  actions,
+  executionMeta,
   children
 }: {
   turnId: string;
   time?: { timestamp: string; align?: 'left' | 'right'; kind?: string };
-  actions?: ReactNode;
+  executionMeta?: TurnExecutionMeta;
   children: ReactNode;
 }) {
   const L = useBi();
   const title = time ? formatSendTimeTitle(time.timestamp) : '';
   const kind = time?.kind === '完成' || time?.kind === 'Done' ? L("完成", "Done") : (time?.kind === '发送' || time?.kind === 'Sent' || !time?.kind ? L("发送", "Sent") : time.kind);
-  const hasFooterRow = Boolean(time || actions);
-  const actionsAlignClass = time?.align === 'right' ? 'left-0' : 'right-0';
+  const hasFooterRow = Boolean(time || executionMeta);
+  const metaAlignClass = time?.align === 'right' ? 'left-0' : 'right-0';
   return <div
     className={`relative ${hasFooterRow ? 'ui-send-time-row mb-10' : ''} ${time ? 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/40 focus-visible:ring-offset-4 focus-visible:ring-offset-canvas' : ''}`}
     data-timeline-turn={turnId}
@@ -66,13 +115,14 @@ export const TimelineTurn = memo(function TimelineTurn({
   >
     {children}
     {time && <SendTimeHint timestamp={time.timestamp} align={time.align} kind={time.kind}/>}
-    {actions && (
-      <div
-        className={`ui-turn-hover-actions absolute -bottom-7 ${actionsAlignClass} z-10 flex items-center gap-1`}
-        data-testid={`turn-hover-actions-${turnId}`}
+    {executionMeta && (
+      <span
+        title={executionMeta.title}
+        data-testid={`turn-execution-meta-${turnId}`}
+        className={`ui-turn-execution-meta absolute -bottom-7 ${metaAlignClass} z-10 max-w-[65%] select-none truncate py-0.5 text-[11px] leading-3 text-zinc-400`}
       >
-        {actions}
-      </div>
+        {executionMeta.label}
+      </span>
     )}
   </div>;
 });

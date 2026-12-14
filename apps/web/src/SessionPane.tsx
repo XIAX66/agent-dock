@@ -30,7 +30,7 @@ import { buildOptimisticInteractionPreview, collectPluginInteractions, type Opti
 import { ActivityPanel, SystemPromptBubble, TimelineItem } from './TimelineItems';
 import { extractTurnPaperRef } from './paper-reading/paper-utils';
 import { shouldRenderRecoveryCard, TaskRecoveryConfirmCard } from './TaskRecoveryTimeline';
-import { TimelineTurn } from './SendTimeHint';
+import { formatTurnExecutionMeta, TimelineTurn } from './SendTimeHint';
 import { Composer, type ComposerOutputPluginItem } from './Composer';
 import {
   buildEffectiveGlobalPluginsConfig,
@@ -2027,6 +2027,10 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       <div className="relative min-h-0 flex-1"><div ref={timelineScroll.containerRef} onScroll={timelineScroll.onScroll} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('[data-timeline-disclosure]')) timelineScroll.pauseFollowing(); }} className="absolute inset-0 overscroll-contain overflow-y-auto [overflow-anchor:none]"><div ref={timelineScroll.contentRef} data-enter-static={enteredWhileEventsLoading ? '' : undefined} className={`${enteredWhileEventsLoading ? '' : 'ui-timeline-fade'} mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6 sm:py-8 ${shareSelectMode ? 'pb-24 sm:pb-24' : ''} ${!events.isPending && !timeline.length ? 'flex min-h-full flex-col justify-center' : ''}`}>
         {shouldShowTimelineSkeleton(events.isPending, timeline.length) ?<div className="space-y-5"><div className="h-4 w-3/4 ui-skeleton rounded bg-zinc-200"/><div className="h-4 w-1/2 ui-skeleton rounded bg-zinc-200"/><div className="h-20 ui-skeleton rounded-xl bg-zinc-100"/></div> : (timeline.length || visibleRecoveryCards.length > 0) ? <>{session.systemPrompt?.trim() && <div data-search-item-key={SYSTEM_PROMPT_SEARCH_KEY} data-search-active={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'true' : undefined} className={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'ui-search-active-item' : undefined}><SystemPromptBubble prompt={session.systemPrompt.trim()} forceOpen={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY}/></div>}{(() => {
           const matchedRecoveryIds = new Set<string>();
+          const usageTurnByTaskId = new Map<string, NonNullable<typeof effectiveSessionUsage>['turns'][number]>();
+          for (const usageTurn of effectiveSessionUsage?.turns ?? []) {
+            if (usageTurn.taskId) usageTurnByTaskId.set(usageTurn.taskId, usageTurn);
+          }
           const renderRecoveryCard = (rec: TaskRecoveryRecord) => (
             <TaskRecoveryConfirmCard
               key={rec.id}
@@ -2067,21 +2071,23 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                 ? turnSelectableItems.filter(item => selectedShareIds.has(item.id)).length
                 : 0;
 
-              const turnHoverActions = !shareSelectMode && turnExportable ? (
-                <HoverTooltip content={L('选择此轮导出图片', 'Select to export as image')}>
-                  <button
-                    type="button"
-                    data-testid={`turn-select-export-btn-${turn.turnId}`}
-                    aria-label={L('选择此轮导出图片', 'Select to export as image')}
-                    onClick={() => enterShareSelectMode(
-                      computeDefaultSelectionForTurn(timelineTurns, turn.turnId, 'with_prompt', false)
-                    )}
-                    className="grid h-5 w-5 place-items-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800"
-                  >
-                    <ImageDown size={12.5}/>
-                  </button>
-                </HoverTooltip>
-              ) : undefined;
+              const usageTurn = turnFirstTaskId ? usageTurnByTaskId.get(turnFirstTaskId) : undefined;
+              const turnModel = (usageTurn?.model?.trim() || undefined)
+                ?? (session.model?.trim() || undefined)
+                ?? (models.data?.defaultModel?.trim() || undefined);
+              const modelChangedFromSession = Boolean(usageTurn?.model?.trim() && session.model?.trim() && usageTurn.model.trim() !== session.model.trim());
+              const turnReasoningEffort = modelChangedFromSession
+                ? undefined
+                : (session.reasoningEffort?.trim() || undefined) ?? (models.data?.defaultReasoningEffort?.trim() || undefined);
+              const turnExecutionMeta = time
+                ? formatTurnExecutionMeta({
+                    model: turnModel,
+                    reasoningEffort: turnReasoningEffort,
+                    models: models.data?.models,
+                    reasoningEfforts: models.data?.reasoningEfforts,
+                    locale
+                  })
+                : undefined;
 
               const renderSelectableSection = (
                 sectionId: string,
@@ -2175,7 +2181,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                     <span aria-hidden="true" className="h-px flex-1 bg-zinc-200/60"/>
                   </div>
                 )}
-                <TimelineTurn turnId={turn.turnId} time={time} actions={turnHoverActions}>
+                <TimelineTurn turnId={turn.turnId} time={time} executionMeta={turnExecutionMeta}>
                   {turn.sections.map(section => {
                     const selectionId = sectionSelectionId(section);
                     const exportable = isExportableSection(section);

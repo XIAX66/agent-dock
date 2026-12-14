@@ -520,17 +520,17 @@ describe('TraceImageExportDialog bilingual UI & theme parity', () => {
     const timelineItems = readFileSync(join(here, 'TimelineItems.tsx'), 'utf8');
     const sessionPane = readFileSync(join(here, 'SessionPane.tsx'), 'utf8');
 
-    // Removed cluttered dual/per-message buttons
+    // Removed cluttered dual/per-message buttons and unclickable turn hover export button
     expect(timelineItems).not.toContain('message-export-image-btn');
     expect(timelineItems).not.toContain('分享图');
     expect(sessionPane).not.toContain('turn-export-image-btn-');
     expect(sessionPane).not.toContain('turn-export-reply-only-btn-');
     expect(sessionPane).not.toContain('turn-enter-multiselect-btn-');
+    expect(sessionPane).not.toContain('turn-select-export-btn-');
     expect(sessionPane).not.toContain("id: 'select-share-image'");
 
     // Restrained single entry + select-first flow wired cleanly
     expect(sessionPane).toContain('testId="session-export-image-btn"');
-    expect(sessionPane).toContain('data-testid={`turn-select-export-btn-${turn.turnId}`}');
     expect(sessionPane).toContain('data-testid="timeline-multi-select-bar"');
     expect(sessionPane).toContain("id: 'export-image'");
   });

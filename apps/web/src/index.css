@@ -127,17 +127,13 @@ html[data-theme="dark"] .ui-user-bubble .ui-inline-code {
 /* 终态轮次的发送时间：绝对定位在整轮下方，不参与布局，出现/消失都不会让时间线跳动。
    桌面端悬停轮内任意位置、或用键盘聚焦轮容器/轮内控件时出现；触摸屏没有 hover，
    直接常驻成一行 11px 小字，不把信息锁在悬停里。 */
-.ui-send-time,
-.ui-turn-hover-actions { opacity: 1; }
+.ui-send-time { opacity: 1; }
 @media (hover: hover) and (pointer: fine) {
   /* 时间本身不再进 Tab 序列，键盘停靠点由整轮容器承载。只压 opacity、不加 visibility:hidden。 */
-  .ui-send-time,
-  .ui-turn-hover-actions { opacity: 0; pointer-events: none; transition: opacity 120ms ease-out; }
+  .ui-send-time { opacity: 0; pointer-events: none; transition: opacity 120ms ease-out; }
   .ui-send-time-row:hover .ui-send-time,
   .ui-send-time-row:focus-within .ui-send-time,
-  .ui-send-time:focus,
-  .ui-send-time-row:hover .ui-turn-hover-actions,
-  .ui-send-time-row:focus-within .ui-turn-hover-actions { opacity: 1; pointer-events: auto; }
+  .ui-send-time:focus { opacity: 1; pointer-events: auto; }
 }
 /* 用户消息的发送时间：桌面端跟着整条消息悬停/聚焦出现；触摸屏没有 hover，保持常驻。
    桌面端让整行绝对定位，不占气泡下方的布局高度，出现/消失都不会让后续消息跳动。 */
