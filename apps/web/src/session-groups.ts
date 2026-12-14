@@ -39,10 +39,9 @@ export function applySessionActivityFromSseEvent<T extends Pick<Session, 'lastMe
 ): T {
   const timestamp = typeof event.timestamp === 'string' && event.timestamp.trim() ? event.timestamp : undefined;
   if (!timestamp) return session;
-  const isUserOrDelegatedTurnStart = event.type === 'text'
-    && event.data?.role === 'user'
-    && (typeof event.data.origin !== 'string' || !NON_ACTIVITY_SSE_ORIGINS.has(event.data.origin.trim()));
-  const isTurnCompleted = event.type === 'completed';
+  const isActivityOrigin = typeof event.data?.origin !== 'string' || !NON_ACTIVITY_SSE_ORIGINS.has(event.data.origin.trim());
+  const isUserOrDelegatedTurnStart = event.type === 'text' && event.data?.role === 'user' && isActivityOrigin;
+  const isTurnCompleted = event.type === 'completed' && isActivityOrigin;
   if (!isUserOrDelegatedTurnStart && !isTurnCompleted) return session;
   if (session.lastMessageAt && session.lastMessageAt >= timestamp) return session;
   return { ...session, lastMessageAt: timestamp };

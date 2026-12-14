@@ -2096,7 +2096,10 @@ export class AgentDockRuntime {
           this.recentlySwitchedSessions.delete(id);
           await this.saveTask(task, 'completed');
           await this.saveState(session, 'completed');
-          await this.emit(id, 'completed', { stopReason: outcome.stopReason ?? 'end_turn' });
+          await this.emit(id, 'completed', {
+            stopReason: outcome.stopReason ?? 'end_turn',
+            ...(task.origin ? { origin: task.origin } : {})
+          });
           await this.emitTurnEvent(session, { kind: 'completed', taskId: task.id, taskOrigin: task.origin ?? undefined, durationMs, summary: outcome.finalText });
         }
       } catch (error) {

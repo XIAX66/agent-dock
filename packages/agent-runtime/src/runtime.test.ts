@@ -2032,6 +2032,9 @@ describe('会话名的三级回退', () => {
       const t = await h.runtime.dispatch(session.id, `bg-${origin}`, 'queue', `bg-${origin}`, undefined, origin);
       await vi.waitFor(async () => expect((await h.runtime.getTasks(session.id)).find(item => item.id === t.id)?.status).toBe('completed'));
       expect((await h.repos.sessions.get(session.id))?.lastMessageAt).toBe(oldAt);
+      const events = await h.repos.events.list(session.id);
+      const completedEvents = events.filter(e => e.type === 'completed');
+      expect(completedEvents.at(-1)?.data).toMatchObject({ stopReason: 'end_turn', origin });
     }
 
     await h.runtime.shutdown();

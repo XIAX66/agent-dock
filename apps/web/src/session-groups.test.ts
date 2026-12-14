@@ -142,14 +142,25 @@ describe('sessionActivityTime', () => {
       type: 'completed',
       timestamp: '2026-11-07T09:00:00.000Z'
     }).lastMessageAt).toBe('2026-11-07T10:00:00.000Z');
-    // 纯内部后台轮次不误顶
+    // 纯内部后台轮次不误顶（text 与 completed 均忽略）
     for (const origin of ['maintenance', 'handoff', 'injected', 'recovery']) {
       expect(applySessionActivityFromSseEvent(base, {
         type: 'text',
         timestamp: '2026-11-07T15:00:00.000Z',
         data: { role: 'user', origin }
       }).lastMessageAt).toBe('2026-11-07T10:00:00.000Z');
+      expect(applySessionActivityFromSseEvent(base, {
+        type: 'completed',
+        timestamp: '2026-11-07T15:00:00.000Z',
+        data: { origin }
+      }).lastMessageAt).toBe('2026-11-07T10:00:00.000Z');
     }
+    // 允许正常非后台 origin（如 assistant_reply）的 completed 事件刷新
+    expect(applySessionActivityFromSseEvent(base, {
+      type: 'completed',
+      timestamp: '2026-11-07T13:00:00.000Z',
+      data: { origin: 'assistant_reply' }
+    }).lastMessageAt).toBe('2026-11-07T13:00:00.000Z');
     // 普通状态事件不刷新 lastMessageAt
     expect(applySessionActivityFromSseEvent(base, {
       type: 'status',
