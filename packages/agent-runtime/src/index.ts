@@ -1034,22 +1034,34 @@ export class AgentDockRuntime {
       assertSessionArchivable?: (sessionId: string) => Promise<void> | void;
     } = {}
   ): Promise<RemoveProjectResult> {
-    const trimmedCwd = cwd.length > 1 ? cwd.replace(/\/+$/, '') || '/' : cwd;
-    let project = await this.repos.projects.getByCwd(cwd)
-      ?? (trimmedCwd !== cwd ? await this.repos.projects.getByCwd(trimmedCwd) : undefined);
-    let normalized: string | undefined;
-    if (!project) {
-      try {
-        normalized = await resolveProjectPath(cwd);
-        project = await this.repos.projects.getByCwd(normalized);
-      } catch {
-        // 目录可能已被删除或移动；允许继续按原始/去尾斜杠 cwd 查找关联会话。
+    // 严格优先精确匹配原始 cwd，绝不对末尾带空白的真实路径做 trim 重定向到另一个项目。
+    let project = await this.repos.projects.getByCwd(cwd);
+    let targetCwd = project?.cwd ?? cwd;
+    const allSessions = await this.repos.sessions.list();
+    let activeSessions = allSessions.filter(session => !session.archivedAt && session.cwd === targetCwd);
+
+    if (!project && !activeSessions.length) {
+      const stripSlash = cwd.length > 1 ? cwd.replace(/\/+$/, '') || '/' : cwd;
+      if (stripSlash !== cwd) {
+        project = await this.repos.projects.getByCwd(stripSlash);
+        if (project) {
+          targetCwd = project.cwd;
+          activeSessions = allSessions.filter(session => !session.archivedAt && session.cwd === targetCwd);
+        }
       }
     }
-    const targetCwd = project?.cwd ?? normalized ?? trimmedCwd;
-    const activeSessions = (await this.repos.sessions.list()).filter(
-      session => !session.archivedAt && session.cwd === targetCwd
-    );
+    if (!project && !activeSessions.length) {
+      try {
+        const normalized = await resolveProjectPath(cwd);
+        project = await this.repos.projects.getByCwd(normalized);
+        if (project) {
+          targetCwd = project.cwd;
+          activeSessions = allSessions.filter(session => !session.archivedAt && session.cwd === targetCwd);
+        }
+      } catch {
+        // 目录可能已被删除或移动；允许保持未命中并由下方返回 404。
+      }
+    }
     if (!project && !activeSessions.length) {
       throw new RuntimeError('PROJECT_NOT_FOUND', `项目不存在：${cwd}`, 404);
     }
@@ -1062,15 +1074,42 @@ export class AgentDockRuntime {
     }
     const archivedSessions: Session[] = [];
     if (activeSessions.length) {
+      // 先全量预检，尽量在产生任何副作用前快速拒绝（例如已包含当前主会话）。
       if (options.assertSessionArchivable) {
         for (const session of activeSessions) {
           await options.assertSessionArchivable(session.id);
         }
       }
+      // 逐个归档时在每次 stop 前与最终落库前再次核验主会话保护，防止等待前序会话停止期间身份变化。
       for (const session of activeSessions) {
-        const archived = await this.archive(session.id);
-        archivedSessions.push(await this.titledSession(archived));
+        try {
+          const archived = await this.archive(session.id, {
+            ...(options.assertSessionArchivable ? { assertArchivable: options.assertSessionArchivable } : {})
+          });
+          archivedSessions.push(await this.titledSession(archived));
+        } catch (error) {
+          if (archivedSessions.length > 0 && error instanceof RuntimeError) {
+            throw new RuntimeError(
+              error.code,
+              `${error.message}（此前已归档 ${archivedSessions.length} 个会话，项目未移除）`,
+              error.statusCode
+            );
+          }
+          throw error;
+        }
       }
+    }
+    // 临删除项目登记前再核对一次活跃会话，防止并发新建会话后仍把刚刷新的项目登记与置顶删掉。
+    const remainingActive = (await this.repos.sessions.list()).filter(
+      session => !session.archivedAt && session.cwd === targetCwd
+    );
+    if (remainingActive.length > 0) {
+      const partialNote = archivedSessions.length > 0 ? `（已归档 ${archivedSessions.length} 个会话，项目未移除）` : '';
+      throw new RuntimeError(
+        'PROJECT_HAS_ACTIVE_SESSIONS',
+        `移除期间该项目新增了 ${remainingActive.length} 个活跃会话，已中止移除项目${partialNote}`,
+        409
+      );
     }
     if (project) {
       await this.repos.projects.delete(project.id);
@@ -3223,12 +3262,16 @@ export class AgentDockRuntime {
     }
     await this.saveState(session, 'stopped');
   }
-  async archive(id: string) {
+  async archive(id: string, options?: { assertArchivable?: (sessionId: string) => Promise<void> | void }) {
     const session = await this.repos.sessions.get(id);
     if (!session) throw new RuntimeError('SESSION_NOT_FOUND', `Unknown session: ${id}`, 404);
     if (session.archivedAt) return session;
+    await options?.assertArchivable?.(id);
     await this.stop(id);
+    // stop 完成后、正式写入 archivedAt 前再次校验，防止等待停止期间会话被设为当前主会话。
+    await options?.assertArchivable?.(id);
     const stopped = (await this.repos.sessions.get(id)) ?? session;
+    if (stopped.archivedAt) return stopped;
     stopped.archivedAt = now();
     stopped.updatedAt = stopped.archivedAt;
     await this.repos.sessions.save(stopped);
