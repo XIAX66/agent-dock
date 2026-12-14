@@ -52,7 +52,8 @@ export function ImportProjectDialog({ onClose, onImported }: { onClose(): void; 
       if (!result.supported) { setLocalError(L("当前桌面端不支持目录选择器，请手动输入绝对路径", "Directory picker unavailable; please enter the absolute path manually")); return; }
       if (!result.path) { setLocalError(L("没有拿到所选目录，请重试", "Could not read selected folder; please retry")); return; }
       setPath(result.path);
-      submit(result.path);
+      // 原生目录选择器返回的是操作系统精确路径（可能含合法末尾空格），不做 trim 截断。
+      importProject.mutate(result.path);
     } catch (cause) {
       setLocalError(cause instanceof Error ? cause.message : String(cause));
     } finally {

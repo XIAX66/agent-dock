@@ -30,8 +30,11 @@ export function expandHome(input: string, home = homedir()): string {
 
 export async function resolveProjectPath(raw: unknown, options: { fs?: ProjectPathFs; home?: string } = {}): Promise<string> {
   const fs = options.fs ?? defaultFs;
-  const text = typeof raw === 'string' ? raw.trim() : '';
-  if (!text) throw new RuntimeError('PROJECT_PATH_REQUIRED', '请输入项目路径', 400);
+  if (typeof raw !== 'string' || !raw.trim()) {
+    throw new RuntimeError('PROJECT_PATH_REQUIRED', '请输入项目路径', 400);
+  }
+  // 仅用 trim() 判空，保留非空路径自身合法的首尾空白字符，避免把末尾带空格的真实目录静默解析到相邻目录。
+  const text = raw;
   const expanded = expandHome(text, options.home);
   if (!isAbsolute(expanded)) {
     throw new RuntimeError('PROJECT_PATH_NOT_ABSOLUTE', '请填写绝对路径（例如 /Users/you/code 或 C:\\code；可用 ~ 表示主目录）', 400);

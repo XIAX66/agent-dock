@@ -499,7 +499,15 @@ export class ScheduleService {
       // 没绑定会话的 new_session 任务不依赖任何已有会话；绑定了固定会话的，来源会话没了就停用。
       source = await this.runtime.getSession(schedule.sessionId);
       if (!source || source.archivedAt) {
-        await this.disable(schedule.id, '来源会话不存在或已归档');
+        // 核对任务最新绑定：若在抢占与投递之间已被改绑到其他会话，跳过本次旧投递而不是误停用新绑定。
+        const latest = await this.schedules.get(schedule.id);
+        if (!latest || !latest.enabled) {
+          return { status: 'skipped', reason: '定时任务已暂停或删除，本次跳过', sessionId: null, taskId: null };
+        }
+        if ((latest.sessionId ?? null) !== (schedule.sessionId ?? null)) {
+          return { status: 'skipped', reason: '定时任务在触发期间已换绑目标会话，本次跳过', sessionId: null, taskId: null };
+        }
+        await this.disable(schedule.id, '来源会话不存在或已归档', schedule.sessionId);
         return { status: 'failed', reason: '来源会话不存在或已归档，定时任务已停用', sessionId: schedule.sessionId, taskId: null };
       }
     }
@@ -548,9 +556,10 @@ export class ScheduleService {
     }
   }
 
-  private async disable(id: string, reason: string) {
+  private async disable(id: string, reason: string, expectedSessionId?: string | null) {
     const current = await this.schedules.get(id);
     if (!current?.enabled) return;
+    if (expectedSessionId !== undefined && (current.sessionId ?? null) !== expectedSessionId) return;
     await this.schedules.save({ ...current, enabled: false, nextRunAt: null, lastStatus: 'failed', updatedAt: this.clock().toISOString() });
     this.options.log?.warn(`定时任务 ${id} 已停用：${reason}`);
   }
@@ -560,8 +569,9 @@ export class ScheduleService {
     const current = await this.schedules.get(schedule.id);
     if (!current) return;
     const stamp = this.clock().toISOString();
-    // 单次任务由定时器触发后结束（nextRunAt 已在抢占时置空）；手动触发不影响它的计划。
-    const completedOnce = !manual && !isRecurring(current);
+    // 单次任务由定时器触发后结束（nextRunAt 已在抢占时置空）；手动触发或投递期间已改绑重排的不误关。
+    const rescheduled = Boolean(current.nextRunAt && current.nextRunAt !== schedule.nextRunAt);
+    const completedOnce = !manual && !isRecurring(current) && !(outcome.status === 'skipped' && rescheduled);
     await this.schedules.save({
       ...current,
       lastRunAt: fireAt.toISOString(),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { projectContextMenuEntries, projectRemoveConfirmCopy } from './project-context-menu';
+import { countBoundActiveSchedules, projectContextMenuEntries, projectRemoveConfirmCopy } from './project-context-menu';
 import { pruneWorkspaceFromOrder } from './sidebar-order';
 
 describe('项目右键菜单项', () => {
@@ -88,15 +88,32 @@ describe('项目移除确认文案', () => {
     expect(copy.confirmLabel).toBe('确认移除');
   });
 
-  it('含活跃会话时说明归档数量、运行中停止提示与主会话提醒', () => {
+  it('含活跃会话时说明归档数量、运行中停止提示、绑定定时任务提醒与主会话提醒', () => {
     const copy = projectRemoveConfirmCopy(
-      { label: 'demo', cwd: '/Users/me/demo', activeSessionCount: 4, busyCount: 1, hasMainSession: true },
+      { label: 'demo', cwd: '/Users/me/demo', activeSessionCount: 4, busyCount: 1, hasMainSession: true, boundScheduleCount: 2 },
       'zh-CN'
     );
     expect(copy.title).toContain('归档会话并移除');
     expect(copy.description).toContain('4 个活跃会话');
     expect(copy.description).toContain('1 个正在运行');
+    expect(copy.description).toContain('2 个绑定到这些会话的定时任务');
     expect(copy.description).toContain('当前主会话');
     expect(copy.confirmLabel).toBe('归档并移除');
+  });
+});
+
+describe('countBoundActiveSchedules', () => {
+  it('只统计启用中且固定绑定在待归档会话上的定时任务，忽略已停用与跟随主会话任务', () => {
+    const schedules = [
+      { enabled: true, sessionId: 'ses_1' },
+      { enabled: true, sessionId: 'ses_2' },
+      { enabled: false, sessionId: 'ses_1' },
+      { enabled: true, sessionId: '__main__' },
+      { enabled: true, sessionId: 'ses_other_project' },
+      { enabled: true, sessionId: null }
+    ];
+    expect(countBoundActiveSchedules(schedules, ['ses_1', 'ses_2'])).toBe(2);
+    expect(countBoundActiveSchedules(schedules, [])).toBe(0);
+    expect(countBoundActiveSchedules(undefined, ['ses_1'])).toBe(0);
   });
 });

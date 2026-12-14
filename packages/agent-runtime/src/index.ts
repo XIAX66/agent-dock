@@ -296,6 +296,10 @@ export class AgentDockRuntime {
   private readonly activeRiskPolicies = new Map<string, ToolRiskPolicy | undefined>();
   private readonly turnStartedAt = new Map<string, number>();
   private readonly interruptedTurns = new Set<string>();
+  // 在途归档互斥表：同步登记正在执行 stop + 写 archivedAt 的会话，供 AssistantService.setMainSession 同步拒绝并发升主会话。
+  private readonly inFlightArchives = new Map<string, Promise<Session>>();
+  // 在途会话启动计数（按 cwd）：覆盖 projects.ensure(cwd) 与 sessions.save(session) 之间的微任务窗口，防止 removeProject 误删刚刷新的登记。
+  private readonly inFlightStartsByCwd = new Map<string, number>();
   private readonly hardInterrupts = new Set<string>();
   private readonly turnWaiters = new Map<string, Set<() => void>>();
   private readonly queues = new Map<string, TaskRecord[]>();
@@ -1099,15 +1103,17 @@ export class AgentDockRuntime {
         }
       }
     }
-    // 临删除项目登记前再核对一次活跃会话，防止并发新建会话后仍把刚刷新的项目登记与置顶删掉。
+    // 临删除项目登记前再核对一次活跃会话与在途启动，防止并发新建会话后仍把刚刷新的项目登记与置顶删掉。
     const remainingActive = (await this.repos.sessions.list()).filter(
       session => !session.archivedAt && session.cwd === targetCwd
     );
-    if (remainingActive.length > 0) {
+    const inFlightStarts = this.inFlightStartsByCwd.get(targetCwd) ?? 0;
+    if (remainingActive.length > 0 || inFlightStarts > 0) {
+      const addedCount = remainingActive.length + inFlightStarts;
       const partialNote = archivedSessions.length > 0 ? `（已归档 ${archivedSessions.length} 个会话，项目未移除）` : '';
       throw new RuntimeError(
         'PROJECT_HAS_ACTIVE_SESSIONS',
-        `移除期间该项目新增了 ${remainingActive.length} 个活跃会话，已中止移除项目${partialNote}`,
+        `移除期间该项目新增了 ${addedCount} 个活跃会话，已中止移除项目${partialNote}`,
         409
       );
     }
@@ -1115,6 +1121,10 @@ export class AgentDockRuntime {
       await this.repos.projects.delete(project.id);
     }
     return { removed: true, cwd: targetCwd, archivedSessions };
+  }
+  /** 该会话是否正处于归档流程中（包含等待 stop 完成到写入 archivedAt 的全窗口）。 */
+  isArchiving(sessionId: string): boolean {
+    return this.inFlightArchives.has(sessionId);
   }
   /**
    * 把算好的标题贴到会话上。三级全空时**不加字段**，而不是加一个空串——
@@ -1747,8 +1757,15 @@ export class AgentDockRuntime {
       const resolved = await this.options.createSystemPrompt(session, { hasExplicitSystemPrompt: Boolean(input.systemPrompt) });
       if (resolved !== undefined) session.systemPrompt = resolved;
     }
-    await this.repos.projects.ensure(session.cwd);
-    await this.repos.sessions.save(session);
+    this.inFlightStartsByCwd.set(session.cwd, (this.inFlightStartsByCwd.get(session.cwd) ?? 0) + 1);
+    try {
+      await this.repos.projects.ensure(session.cwd);
+      await this.repos.sessions.save(session);
+    } finally {
+      const next = (this.inFlightStartsByCwd.get(session.cwd) ?? 1) - 1;
+      if (next <= 0) this.inFlightStartsByCwd.delete(session.cwd);
+      else this.inFlightStartsByCwd.set(session.cwd, next);
+    }
     // 导入历史必须先于任何状态事件落库：时间线按 sequence 排序，先写历史才能让「过去」
     // 出现在「正在启动」之前。这里不 emit status，交给下面正常的启动流程。
     if (input.importTurns?.length) await this.seedImportedTurns(session, input.importTurns);
@@ -3262,23 +3279,40 @@ export class AgentDockRuntime {
     }
     await this.saveState(session, 'stopped');
   }
-  async archive(id: string, options?: { assertArchivable?: (sessionId: string) => Promise<void> | void }) {
-    const session = await this.repos.sessions.get(id);
-    if (!session) throw new RuntimeError('SESSION_NOT_FOUND', `Unknown session: ${id}`, 404);
-    if (session.archivedAt) return session;
-    await options?.assertArchivable?.(id);
-    await this.stop(id);
-    // stop 完成后、正式写入 archivedAt 前再次校验，防止等待停止期间会话被设为当前主会话。
-    await options?.assertArchivable?.(id);
-    const stopped = (await this.repos.sessions.get(id)) ?? session;
-    if (stopped.archivedAt) return stopped;
-    stopped.archivedAt = now();
-    stopped.updatedAt = stopped.archivedAt;
-    await this.repos.sessions.save(stopped);
-    // 归档会从列表里消失，置顶就没有意义；顺带避免「归档后重新出现时还钉在顶部」。
-    await this.repos.sessions.savePinned(id, null);
-    stopped.pinnedAt = null;
-    return stopped;
+  async archive(id: string, options?: { assertArchivable?: (sessionId: string) => Promise<void> | void }): Promise<Session> {
+    const existingFlight = this.inFlightArchives.get(id);
+    if (existingFlight) {
+      // 同一会话已在归档中：仍先跑调用方的权限/主会话断言，随后复用同一份在途归档，避免重复 stop。
+      await options?.assertArchivable?.(id);
+      return existingFlight;
+    }
+    // 必须在第一个 await 之前同步写入 inFlightArchives，与 AssistantService.setMainSession 构成零缝隙同步互斥。
+    const task = (async (): Promise<Session> => {
+      const session = await this.repos.sessions.get(id);
+      if (!session) throw new RuntimeError('SESSION_NOT_FOUND', `Unknown session: ${id}`, 404);
+      if (session.archivedAt) return session;
+      await options?.assertArchivable?.(id);
+      await this.stop(id);
+      // stop 完成后、正式写入 archivedAt 前再次校验，防止无守卫路径或异步窗口内主会话状态变化。
+      await options?.assertArchivable?.(id);
+      const stopped = (await this.repos.sessions.get(id)) ?? session;
+      if (stopped.archivedAt) return stopped;
+      stopped.archivedAt = now();
+      stopped.updatedAt = stopped.archivedAt;
+      await this.repos.sessions.save(stopped);
+      // 归档会从列表里消失，置顶就没有意义；顺带避免「归档后重新出现时还钉在顶部」。
+      await this.repos.sessions.savePinned(id, null);
+      stopped.pinnedAt = null;
+      return stopped;
+    })();
+    this.inFlightArchives.set(id, task);
+    try {
+      return await task;
+    } finally {
+      if (this.inFlightArchives.get(id) === task) {
+        this.inFlightArchives.delete(id);
+      }
+    }
   }
   async restart(id: string) {
     const { session, driver: existingDriver } = await this.active(id);

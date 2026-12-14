@@ -78,7 +78,7 @@ import { HoverTooltip, HoverTooltipText, TooltipProvider } from './HoverTooltip'
 import { SessionHoverCard } from './SessionHoverCard';
 import { SessionContextMenu } from './SessionContextMenu';
 import { ProjectContextMenu } from './ProjectContextMenu';
-import { projectRemoveConfirmCopy } from './project-context-menu';
+import { countBoundActiveSchedules, projectRemoveConfirmCopy } from './project-context-menu';
 import { createQuickArchiveController, type QuickArchiveSnapshot } from './quick-archive';
 import { isContextMenuKeyboardEvent, shouldOpenSessionFromClick } from './session-context-menu';
 import { useToast } from './Toast';
@@ -783,6 +783,11 @@ export default function App() {
   const [projectMenu, setProjectMenu] = useState<{ cwd: string; point: { x: number; y: number }; anchor: HTMLElement }>();
   // 只存项目定位与错误；活跃会话数 / 运行中数量 / 主会话状态均实时派生，避免弹窗期间后台变化导致状态陈旧。
   const [removeProjectTarget, setRemoveProjectTarget] = useState<{ cwd: string; label: string; error?: string }>();
+  const projectRemoveSchedules = useQuery({
+    queryKey: ['schedules'],
+    queryFn: () => api.schedules(),
+    enabled: !webDenied && Boolean(removeProjectTarget)
+  });
   // 右键菜单选中「重命名会话」后，用递增请求号让对应行进入就地编辑。
   const [renameRequest, setRenameRequest] = useState<{ sessionId: string; nonce: number }>();
   const copyToast = useToast(1_800);
@@ -834,6 +839,7 @@ export default function App() {
         for (const archived of result.archivedSessions) unreadStore.clearSession(archived.id);
         void qc.invalidateQueries({ queryKey: ['assistant-state'] });
         void qc.invalidateQueries({ queryKey: ['assistant-lifecycle'] });
+        void qc.invalidateQueries({ queryKey: ['schedules'] });
       }
       void qc.invalidateQueries({ queryKey: ['projects'] });
       void qc.invalidateQueries({ queryKey: ['sessions'] });
@@ -1458,13 +1464,17 @@ export default function App() {
         : [];
       const liveBusyCount = liveActive.filter(session => busyStates.has(session.state)).length;
       const liveHasMain = Boolean(mainSessionId && liveActive.some(session => session.id === mainSessionId));
+      const liveBoundSchedules = liveActive.length
+        ? countBoundActiveSchedules(projectRemoveSchedules.data, liveActive.map(session => session.id))
+        : 0;
       const copy = removeProjectTarget
         ? projectRemoveConfirmCopy({
             cwd: removeProjectTarget.cwd,
             label: removeProjectTarget.label,
             activeSessionCount: liveActive.length,
             busyCount: liveBusyCount,
-            hasMainSession: liveHasMain
+            hasMainSession: liveHasMain,
+            boundScheduleCount: liveBoundSchedules
           }, locale)
         : undefined;
       return <ConfirmDialog

@@ -650,12 +650,12 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
   }))));
   // 只登记项目路径，不执行命令；路径校验（绝对路径 / 存在 / 是目录 / 读写权限）在 runtime 内。
   app.post<{ Body: { path?: string } }>('/api/projects', async request => runtime.registerProject(request.body?.path));
-  // 项目 id 含绝对路径，不适合放在 URL 里，统一用 body 传 cwd。
+  // 项目 id 含绝对路径，不适合放在 URL 里，统一用 body 传 cwd。保留原始 cwd（仅判空不做 trim）。
   app.patch<{ Body: { cwd?: string; pinned?: boolean } }>('/api/projects/pin', async request => {
-    const cwd = typeof request.body?.cwd === 'string' ? request.body.cwd.trim() : '';
-    if (!cwd) throw new RuntimeError('PROJECT_PATH_REQUIRED', '缺少项目路径', 400);
+    const rawCwd = typeof request.body?.cwd === 'string' ? request.body.cwd : '';
+    if (!rawCwd.trim()) throw new RuntimeError('PROJECT_PATH_REQUIRED', '缺少项目路径', 400);
     if (typeof request.body?.pinned !== 'boolean') throw new RuntimeError('INVALID_PIN', 'pinned 必须是布尔值', 400);
-    return runtime.setProjectPinned(cwd, request.body.pinned);
+    return runtime.setProjectPinned(rawCwd, request.body.pinned);
   });
   // 从列表移除项目（绝不删本地目录）；与 /api/projects/pin 一样用 body 传 cwd。
   // 保留原始 cwd（不做 trim），避免末尾带空白的合法目录名在精确查找前被静默重定向到另一个项目。

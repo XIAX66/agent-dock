@@ -1,4 +1,4 @@
-import type { Locale } from '@agent-dock/agent-dock-shared';
+import { isMainSessionScheduleTarget, type Locale } from '@agent-dock/agent-dock-shared';
 import { bi, getCurrentLocale } from './i18n';
 
 /**
@@ -56,11 +56,34 @@ export function projectContextMenuEntries(
   ];
 }
 
+/** 统计启用中且固定绑定在待归档会话上的定时任务数（跟随主会话的任务不随单会话归档停用，不计入）。 */
+export function countBoundActiveSchedules(
+  schedules: ReadonlyArray<{ enabled: boolean; sessionId?: string | null }> | undefined,
+  activeSessionIds: Iterable<string>
+): number {
+  if (!schedules?.length) return 0;
+  const targets = new Set(activeSessionIds);
+  if (!targets.size) return 0;
+  let count = 0;
+  for (const schedule of schedules) {
+    if (!schedule.enabled || !schedule.sessionId || isMainSessionScheduleTarget(schedule.sessionId)) continue;
+    if (targets.has(schedule.sessionId)) count++;
+  }
+  return count;
+}
+
 export function projectRemoveConfirmCopy(
-  project: { label: string; cwd: string; activeSessionCount: number; busyCount?: number; hasMainSession?: boolean },
+  project: {
+    label: string;
+    cwd: string;
+    activeSessionCount: number;
+    busyCount?: number;
+    hasMainSession?: boolean;
+    boundScheduleCount?: number;
+  },
   locale: Locale = getCurrentLocale()
 ): { title: string; description: string; confirmLabel: string } {
-  const { label, activeSessionCount, busyCount = 0, hasMainSession = false } = project;
+  const { label, activeSessionCount, busyCount = 0, hasMainSession = false, boundScheduleCount = 0 } = project;
   if (activeSessionCount <= 0) {
     return {
       title: bi(`移除项目「${label}」？`, `Remove project "${label}"?`, locale),
@@ -75,14 +98,21 @@ export function projectRemoveConfirmCopy(
   const runningHint = busyCount > 0
     ? bi(`其中 ${busyCount} 个正在运行的会话会先停止。`, `${busyCount} running session(s) will be stopped first. `, locale)
     : '';
+  const scheduleHint = boundScheduleCount > 0
+    ? bi(
+        ` 另有 ${boundScheduleCount} 个绑定到这些会话的定时任务将在归档后自动停用（如需保留请先改绑）。`,
+        ` ${boundScheduleCount} schedule(s) bound to these sessions will be disabled on their next run unless rebound first.`,
+        locale
+      )
+    : '';
   const mainHint = hasMainSession
     ? bi(' 注意：该项目包含当前主会话，需先交接或解除主会话后才能归档。', ' Note: this project contains the current main session, which must be handed over before archiving.', locale)
     : '';
   return {
     title: bi(`归档会话并移除「${label}」？`, `Archive sessions & remove "${label}"?`, locale),
     description: bi(
-      `将该项目的 ${activeSessionCount} 个活跃会话移入「归档会话」并从项目列表移除。${runningHint}历史消息与本地磁盘文件都不会被删除，之后可在「归档会话」中查看或重新导入项目。${mainHint}`,
-      `Moves all ${activeSessionCount} active session(s) in this project to Archived Sessions and removes the project from the sidebar. ${runningHint}Chat history and local files on disk will not be deleted.${mainHint}`,
+      `将该项目的 ${activeSessionCount} 个活跃会话移入「归档会话」并从项目列表移除。${runningHint}历史消息与本地磁盘文件都不会被删除，之后可在「归档会话」中查看或重新导入项目。${scheduleHint}${mainHint}`,
+      `Moves all ${activeSessionCount} active session(s) in this project to Archived Sessions and removes the project from the sidebar. ${runningHint}Chat history and local files on disk will not be deleted.${scheduleHint}${mainHint}`,
       locale
     ),
     confirmLabel: bi('归档并移除', 'Archive & Remove', locale)
