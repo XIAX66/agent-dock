@@ -439,11 +439,13 @@ const buildMessageSegments = (text: string, mentions: LarkMention[]): RichTextSe
 
 const applyReplyTarget = (
   request: Record<string, unknown>,
-  input: { rootId?: string; quote?: boolean; threadChat?: boolean }
+  input: { rootId?: string; parentId?: string; quote?: boolean; threadChat?: boolean }
 ): void => {
-  if (!input.rootId) return;
-  request.rootId = input.rootId;
-  request.parentId = input.rootId;
+  const rootId = input.rootId || input.parentId;
+  const parentId = input.parentId || input.rootId;
+  if (!rootId) return;
+  request.rootId = rootId;
+  request.parentId = parentId;
   if (!input.quote && !input.threadChat) request.isReplyInThread = true;
 };
 
@@ -452,6 +454,7 @@ export const encodePutMessageRequest = (input: {
   text: string;
   mentions?: LarkMention[];
   rootId?: string;
+  parentId?: string;
   quote?: boolean;
   threadChat?: boolean;
 }): Buffer => {
@@ -504,6 +507,7 @@ export const encodePutImageMessageRequest = (input: {
   chatId: string;
   imageKey: string;
   rootId?: string;
+  parentId?: string;
   quote?: boolean;
   threadChat?: boolean;
 }): Buffer => {
@@ -532,6 +536,7 @@ export const encodePutFileMessageRequest = (input: {
   fileSize: number;
   fileMime?: string;
   rootId?: string;
+  parentId?: string;
   quote?: boolean;
   threadChat?: boolean;
 }): Buffer => {

@@ -127,6 +127,7 @@ export const extractInlineMentionTokens = (text: string): InlineMentionToken[] =
 export interface ResolvedLarkTarget {
   chatId: string;
   rootId?: string;
+  parentId?: string;
   mentions: ResolvedLarkMention[];
 }
 
@@ -382,12 +383,15 @@ export class LarkAvatarIdResolver {
     };
   }
 
-  async resolveRoot(chat: ResolvedLarkChat, root: string): Promise<string> {
+  async resolveReplyAnchor(chat: ResolvedLarkChat, target: string): Promise<{ rootId: string; parentId: string }> {
     const client = this.requireClient();
-    const raw = root.trim();
+    const raw = target.trim();
     if (!raw) throw new LarkAvatarResolutionError('INVALID_INPUT', 'rootId 或消息关键字不能为空');
 
-    if (numericIdPattern.test(raw)) return this.toDecimalId(raw, 'rootId');
+    if (numericIdPattern.test(raw)) {
+      const id = this.toDecimalId(raw, 'rootId');
+      return { rootId: id, parentId: id };
+    }
 
     if (messageIdPattern.test(raw)) {
       if (!client.messagesByIds) throw apiUnavailable('按消息 ID 取消息');
@@ -404,7 +408,10 @@ export class LarkAvatarIdResolver {
           hint: '请指定该消息所在的群，或改用数字 chatId 对应的会话。'
         });
       }
-      return this.messageRootId(message);
+      return {
+        rootId: this.messageRootId(message),
+        parentId: this.messageSelfId(message)
+      };
     }
 
     const search = await this.searchMessages(chat, raw);
@@ -426,7 +433,15 @@ export class LarkAvatarIdResolver {
     if (!message) {
       throw new LarkAvatarResolutionError('ROOT_NOT_FOUND', `消息 ${match.messageId} 在最近消息缓存里已失效`);
     }
-    return this.messageRootId(message);
+    return {
+      rootId: this.messageRootId(message),
+      parentId: this.messageSelfId(message)
+    };
+  }
+
+  async resolveRoot(chat: ResolvedLarkChat, root: string): Promise<string> {
+    const anchor = await this.resolveReplyAnchor(chat, root);
+    return anchor.rootId;
   }
 
   /**
@@ -514,6 +529,16 @@ export class LarkAvatarIdResolver {
       });
     }
     return numericIdPattern.test(raw) ? this.toDecimalId(raw, '消息的 rootId') : raw;
+  }
+
+  private messageSelfId(message: LarkIncomingMessage): string {
+    const raw = message.messageId || message.rootId;
+    if (!raw) {
+      throw new LarkAvatarResolutionError('ROOT_NOT_FOUND', '消息没有可用的 messageId 或 rootId', {
+        hint: '请改用数字 rootId 或 om_* 消息 ID。'
+      });
+    }
+    return numericIdPattern.test(raw) ? this.toDecimalId(raw, '消息的 parentId') : raw;
   }
 
   async searchUsers(chat: ResolvedLarkChat, query: string): Promise<LarkUserSearchResult> {
@@ -669,11 +694,11 @@ export class LarkAvatarIdResolver {
     match?: LarkChatMatchMode;
   }): Promise<ResolvedLarkTarget> {
     const chat = await this.resolveChat(input.chat, { ...(input.match ? { match: input.match } : {}) });
-    const rootId = input.root?.trim() ? await this.resolveRoot(chat, input.root) : undefined;
+    const anchor = input.root?.trim() ? await this.resolveReplyAnchor(chat, input.root) : undefined;
     const mentions = input.mentions?.length ? await this.resolveMentions(chat, input.mentions) : [];
     return {
       chatId: chat.chatId,
-      ...(rootId !== undefined ? { rootId } : {}),
+      ...(anchor ? { rootId: anchor.rootId, parentId: anchor.parentId } : {}),
       mentions
     };
   }

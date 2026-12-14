@@ -465,6 +465,7 @@ describe('lark avatar id resolution', () => {
     expect(target).toEqual({
       chatId: '900001',
       rootId: '700001',
+      parentId: '700001',
       mentions: [{ userId: '5001', name: '小肥鱼' }]
     });
     expect(typeof target.chatId).toBe('string');
@@ -530,6 +531,7 @@ describe('lark avatar service resolution wiring', () => {
     })).resolves.toEqual({
       chatId: '900001',
       rootId: '700001',
+      parentId: '700001',
       mentions: [{ userId: '5001', name: '小肥鱼' }]
     });
   });
@@ -596,5 +598,44 @@ describe('inline @mention extraction and strict resolution (#95)', () => {
       { userId: '5005', content: 'John Doe', offset: body.indexOf('@John Doe') },
       { userId: '5001', content: '张三', offset: body.lastIndexOf('@张三') }
     ]);
+  });
+});
+
+describe('deep reply-chain anchor resolution (#96)', () => {
+  it('preserves rootId=M0 and parentId=M2 for om_* and keyword targets while keeping numeric root===parent', async () => {
+    const fake = fakeClient({
+      chats: [chatInfo({ id: '900001', name: '测试群', type: 2, lastMessagePosition: 10 })],
+      messages: [
+        incoming({ messageId: '700000', chatId: '900001', content: '根消息 M0', position: 1 }),
+        incoming({ messageId: '700001', chatId: '900001', rootId: '700000', content: '中间回复 M1', position: 2 }),
+        incoming({ messageId: '700002', chatId: '900001', rootId: '700000', content: '深层目标 M2', position: 3 })
+      ],
+      messageAliases: { om_m2: '700002' }
+    });
+    const resolver = makeResolver(fake.client);
+    const chat = await resolver.resolveChat('900001');
+
+    // om_* 命中 M2
+    await expect(resolver.resolveReplyAnchor(chat, 'om_m2')).resolves.toEqual({
+      rootId: '700000',
+      parentId: '700002'
+    });
+    // 关键字命中 M2
+    await expect(resolver.resolveReplyAnchor(chat, '深层目标 M2')).resolves.toEqual({
+      rootId: '700000',
+      parentId: '700002'
+    });
+    // numeric 输入保持 root === parent === 输入
+    await expect(resolver.resolveReplyAnchor(chat, '700000')).resolves.toEqual({
+      rootId: '700000',
+      parentId: '700000'
+    });
+    // resolveTarget 透传完整 anchor
+    await expect(resolver.resolveTarget({ chat: '900001', root: 'om_m2' })).resolves.toEqual({
+      chatId: '900001',
+      rootId: '700000',
+      parentId: '700002',
+      mentions: []
+    });
   });
 });

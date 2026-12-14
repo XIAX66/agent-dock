@@ -464,4 +464,50 @@ describe('Lark protocol protobuf', () => {
     expect(extractMessageImages(5, Buffer.alloc(0))).toEqual([]);
     expect(extractMessageImages(5, Buffer.from([0xff, 0xff, 0xff]))).toEqual([]);
   });
+
+  it('encodes distinct rootId and parentId across text, image and file PutMessageRequest (#96)', () => {
+    const putType = root.lookupType('lark.messages.PutMessageRequest');
+    const decodePut = (buf: Buffer) => putType.toObject(putType.decode(buf), { longs: String, defaults: false }) as {
+      rootId?: string;
+      parentId?: string;
+      isReplyInThread?: boolean;
+    };
+
+    // 1) 深层引用链：rootId=M0, parentId=M2
+    const deepText = decodePut(encodePutMessageRequest({
+      chatId: '900001',
+      text: '回复 M2',
+      rootId: '700000',
+      parentId: '700002'
+    }));
+    expect(deepText).toMatchObject({ rootId: '700000', parentId: '700002', isReplyInThread: true });
+
+    const deepImage = decodePut(encodePutImageMessageRequest({
+      chatId: '900001',
+      imageKey: 'img_v3_deep',
+      rootId: '700000',
+      parentId: '700002',
+      quote: true
+    }));
+    expect(deepImage).toMatchObject({ rootId: '700000', parentId: '700002' });
+    expect(deepImage.isReplyInThread ?? false).toBe(false);
+
+    const deepFile = decodePut(encodePutFileMessageRequest({
+      chatId: '900001',
+      fileKey: 'file_v3_deep',
+      fileName: 'report.pdf',
+      fileSize: 128,
+      rootId: '700000',
+      parentId: '700002',
+      threadChat: true
+    }));
+    expect(deepFile).toMatchObject({ rootId: '700000', parentId: '700002' });
+    expect(deepFile.isReplyInThread ?? false).toBe(false);
+
+    // 2) 单边回落：只给 rootId 时 parent 回落 root；只给 parentId 时 root 回落 parent
+    expect(decodePut(encodePutMessageRequest({ chatId: '900001', text: '仅 root', rootId: '700000' })))
+      .toMatchObject({ rootId: '700000', parentId: '700000', isReplyInThread: true });
+    expect(decodePut(encodePutMessageRequest({ chatId: '900001', text: '仅 parent', parentId: '700002' })))
+      .toMatchObject({ rootId: '700002', parentId: '700002', isReplyInThread: true });
+  });
 });

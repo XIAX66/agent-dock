@@ -871,6 +871,7 @@ export class LarkAvatarService {
 
     const replyOptions = {
       ...(target.rootId !== undefined ? { rootId: target.rootId } : {}),
+      ...(target.parentId !== undefined && target.parentId !== target.rootId ? { parentId: target.parentId } : {}),
       ...(target.rootId !== undefined && input.inThread !== true ? { quote: true } : {}),
       ...(target.rootId !== undefined && input.inThread === true && chat.type === 'topic' ? { threadChat: true } : {})
     };

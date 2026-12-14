@@ -94,6 +94,7 @@ export interface LarkProtocolClientLike {
     text: string;
     mentions?: LarkMention[];
     rootId?: string;
+    parentId?: string;
     quote?: boolean;
     threadChat?: boolean;
   }): Promise<{ messageId: string }>;
@@ -110,6 +111,7 @@ export interface LarkProtocolClientLike {
     chatId: string;
     imageKey: string;
     rootId?: string;
+    parentId?: string;
     quote?: boolean;
     threadChat?: boolean;
   }): Promise<{ messageId: string }>;
@@ -120,6 +122,7 @@ export interface LarkProtocolClientLike {
     fileSize: number;
     fileMime?: string;
     rootId?: string;
+    parentId?: string;
     quote?: boolean;
     threadChat?: boolean;
   }): Promise<{ messageId: string }>;
@@ -487,6 +490,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     text: string;
     mentions?: LarkMention[];
     rootId?: string;
+    parentId?: string;
     quote?: boolean;
     threadChat?: boolean;
   }): Promise<{ messageId: string }> {
@@ -849,6 +853,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     chatId: string;
     imageKey: string;
     rootId?: string;
+    parentId?: string;
     quote?: boolean;
     threadChat?: boolean;
   }): Promise<{ messageId: string }> {
@@ -868,6 +873,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     fileSize: number;
     fileMime?: string;
     rootId?: string;
+    parentId?: string;
     quote?: boolean;
     threadChat?: boolean;
   }): Promise<{ messageId: string }> {

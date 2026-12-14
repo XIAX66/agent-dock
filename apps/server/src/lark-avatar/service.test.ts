@@ -2584,4 +2584,55 @@ describe('Lark avatar service', () => {
       expect(fake.sent[1]?.mentions).toEqual([{ userId: '100', content: '小肥鱼', offset: 2 }]);
     });
   });
+
+  describe('deep reply-chain parentId anchor (#96)', () => {
+    it('passes distinct rootId=M0 and parentId=M2 through sendMessage into PutMessageRequest wire', async () => {
+      const fake = fakeClient();
+      const clientWithLookup: LarkProtocolClientLike = {
+        ...fake.client,
+        async messagesByIds(ids) {
+          if (ids.includes('om_m2')) {
+            return [{
+              messageId: '700002',
+              chatId: '900001',
+              fromId: '100',
+              rootId: '700000',
+              parentId: '700001',
+              type: 4,
+              content: 'M2 消息',
+              raw: {},
+              atUserIds: [],
+              atMe: false,
+              createTime: 1767225600000,
+              position: 3
+            }];
+          }
+          return [];
+        }
+      };
+      const service = createService({ client: clientWithLookup });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+
+      const sent = await service.sendMessage({
+        chat: '900001',
+        text: '回复 M2',
+        replyTo: 'om_m2',
+        inThread: true
+      });
+      expect(sent).toMatchObject({ chatId: '900001', rootId: '700000' });
+      expect(fake.sent[0]).toMatchObject({
+        chatId: '900001',
+        rootId: '700000',
+        parentId: '700002'
+      });
+
+      const decoded = decodePutMessage(fake.sent[0]!);
+      expect(decoded).toMatchObject({
+        chatId: '900001',
+        rootId: '700000',
+        parentId: '700002',
+        isReplyInThread: true
+      });
+    });
+  });
 });
