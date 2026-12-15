@@ -23,6 +23,25 @@ const PromptEditor = lazy(() => import('./PromptEditor'));
 
 const parseMemberNames = (value: string) => [...new Set(value.split(/[\n,，]/).map(item => item.trim()).filter(Boolean))];
 
+/**
+ * Guard profile-sync form state updates against tab-switch races: if the user
+ * switched to a different bot while `syncLarkBotProfile` was in flight, keep
+ * the newly selected bot's name and banner untouched.
+ */
+export function applySyncedBotProfileResult(params: {
+  activeAppId: string | null;
+  targetAppId: string;
+  appName: string;
+  bannerText: string;
+  setName: (name: string) => void;
+  setSavedBanner: (banner: string) => void;
+}): boolean {
+  if (params.activeAppId !== params.targetAppId) return false;
+  params.setName(params.appName);
+  params.setSavedBanner(params.bannerText);
+  return true;
+}
+
 function RowSegmented({ options, value, onChange, ariaLabel }: { options: Array<{ value: string; label: string }>; value: string; onChange(value: string): void; ariaLabel?: string }) {
   return <SlidingSegmented
     ariaLabel={ariaLabel}
@@ -115,6 +134,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const [turnSync, setTurnSync] = useState<LarkTurnSyncConfig>(DEFAULT_LARK_TURN_SYNC);
 
   const activeAppId = selectedAppId ?? config.data?.bots[0]?.appId ?? null;
+  const activeAppIdRef = useRef(activeAppId);
+  activeAppIdRef.current = activeAppId;
   const current = config.data?.bots.find(bot => bot.appId === activeAppId);
   const defaultWorkspace = agents.find(agent => agent.id === defaultAgentId)?.cwd || capabilities.data?.workingDirectory;
   const agentSelectionSaved = Boolean(current?.setupComplete && current.defaultAgentId === defaultAgentId);
@@ -182,11 +203,17 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const syncProfile = useMutation({
     mutationFn: (targetAppId: string) => api.syncLarkBotProfile(targetAppId),
     onMutate: () => setSavedBanner(undefined),
-    onSuccess: data => {
+    onSuccess: (data, targetAppId) => {
       qc.setQueryData(['lark-config'], data.config);
       void qc.invalidateQueries({ queryKey: ['lark-config'] });
-      setName(data.botInfo.appName);
-      setSavedBanner(L(`已同步最新机器人头像与昵称：${data.botInfo.appName}`, `Synced latest bot avatar & name: ${data.botInfo.appName}`));
+      applySyncedBotProfileResult({
+        activeAppId: activeAppIdRef.current,
+        targetAppId,
+        appName: data.botInfo.appName,
+        bannerText: L(`已同步最新机器人头像与昵称：${data.botInfo.appName}`, `Synced latest bot avatar & name: ${data.botInfo.appName}`),
+        setName,
+        setSavedBanner
+      });
     }
   });
   const save = useMutation({

@@ -67,7 +67,7 @@ vi.mock('./DeferredMount', () => ({
   DeferredSkeleton: () => null
 }));
 
-import { LarkConfigPanel } from './LarkConfigPanel';
+import { applySyncedBotProfileResult, LarkConfigPanel } from './LarkConfigPanel';
 
 const agents: Agent[] = [
   { id: 'codex', name: 'Codex', command: 'codex', args: [], protocol: 'acp', cwd: '/tmp', env: {}, permissionMode: 'ask', timeout: 600, capabilities: { pause: false, resume: true }, builtin: true, version: 'test' }
@@ -99,5 +99,36 @@ describe('LarkConfigPanel profile sync UI', () => {
   it('renders BotAvatar img with the provided avatar url', () => {
     const html = renderToStaticMarkup(createElement(BotAvatar, { url: 'https://example.com/bot-new.png', size: 20 }));
     expect(html).toContain('src="https://example.com/bot-new.png"');
+  });
+
+  it('skips overwriting name and banner when user switched bot tabs while profile sync was in flight (#108)', () => {
+    const setName = vi.fn();
+    const setSavedBanner = vi.fn();
+
+    // User switched to Bot B while Bot A's sync was in flight
+    const appliedWhenSwitched = applySyncedBotProfileResult({
+      activeAppId: 'cli_bot_b',
+      targetAppId: 'cli_bot_a',
+      appName: 'Bot A Synced Name',
+      bannerText: 'Synced Bot A',
+      setName,
+      setSavedBanner
+    });
+    expect(appliedWhenSwitched).toBe(false);
+    expect(setName).not.toHaveBeenCalled();
+    expect(setSavedBanner).not.toHaveBeenCalled();
+
+    // User is still on Bot A when Bot A's sync resolves
+    const appliedWhenMatching = applySyncedBotProfileResult({
+      activeAppId: 'cli_bot_a',
+      targetAppId: 'cli_bot_a',
+      appName: 'Bot A Synced Name',
+      bannerText: 'Synced Bot A',
+      setName,
+      setSavedBanner
+    });
+    expect(appliedWhenMatching).toBe(true);
+    expect(setName).toHaveBeenCalledWith('Bot A Synced Name');
+    expect(setSavedBanner).toHaveBeenCalledWith('Synced Bot A');
   });
 });
