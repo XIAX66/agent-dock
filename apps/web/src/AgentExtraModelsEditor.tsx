@@ -154,9 +154,9 @@ export function AgentExtraModelsEditor({
               type="button"
               onClick={clearAll}
               data-testid="agent-extra-models-clear-btn"
-              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium text-zinc-500 hover:bg-zinc-200/60 hover:text-red-600"
+              className="inline-flex h-10 items-center gap-1 rounded-md px-2.5 text-[12px] font-medium text-zinc-500 hover:bg-zinc-200/60 hover:text-red-600 sm:h-7 sm:px-2 sm:text-[11.5px]"
             >
-              <Trash2 size={11.5} />
+              <Trash2 size={12} />
               <span>{L('清空', 'Clear')}</span>
             </button>
           )}
@@ -171,7 +171,7 @@ export function AgentExtraModelsEditor({
               aria-selected={mode === 'list'}
               onClick={switchToList}
               data-testid="agent-extra-models-mode-list"
-              className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11.5px] font-medium transition-colors ${
+              className={`inline-flex h-10 items-center gap-1 rounded-md px-3 text-[12px] font-medium transition-colors sm:h-7 sm:px-2.5 sm:text-[11.5px] ${
                 mode === 'list'
                   ? 'bg-zinc-900 text-white'
                   : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
@@ -186,7 +186,7 @@ export function AgentExtraModelsEditor({
               aria-selected={mode === 'bulk'}
               onClick={switchToBulk}
               data-testid="agent-extra-models-mode-bulk"
-              className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11.5px] font-medium transition-colors ${
+              className={`inline-flex h-10 items-center gap-1 rounded-md px-3 text-[12px] font-medium transition-colors sm:h-7 sm:px-2.5 sm:text-[11.5px] ${
                 mode === 'bulk'
                   ? 'bg-zinc-900 text-white'
                   : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
@@ -224,14 +224,14 @@ export function AgentExtraModelsEditor({
               spellCheck={false}
               autoComplete="off"
               data-testid="agent-extra-models-input"
-              className="ui-field h-9 min-w-0 flex-1 rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400"
+              className="ui-field h-11 min-w-0 flex-1 rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-[16px] text-zinc-900 placeholder:text-zinc-400 sm:h-9 sm:text-[12px]"
             />
             <button
               type="button"
               disabled={!inputValue.trim()}
               onClick={() => commitInput(inputValue)}
               data-testid="agent-extra-models-add-btn"
-              className="inline-flex h-9 shrink-0 items-center gap-1 rounded-md border border-zinc-300 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex h-11 shrink-0 items-center gap-1 rounded-md border border-zinc-300 bg-white px-3.5 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-45 sm:h-9 sm:px-3 sm:text-[12px]"
             >
               <Plus size={13} />
               <span>{L('添加', 'Add')}</span>
@@ -276,9 +276,9 @@ export function AgentExtraModelsEditor({
                     onClick={() => removeModel(id)}
                     aria-label={L(`移除额外模型 ${id}`, `Remove extra model ${id}`)}
                     data-testid="agent-extra-model-remove"
-                    className="grid h-5 w-5 shrink-0 place-items-center rounded text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-600"
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-600 sm:h-5 sm:w-5"
                   >
-                    <X size={11.5} />
+                    <X size={13} className="sm:h-3 sm:w-3" />
                   </button>
                 </span>
               ))}
@@ -299,7 +299,7 @@ export function AgentExtraModelsEditor({
               '每行一个模型 ID，或用逗号/分号分隔，自动去重：\nprovider-a/claude-opus-4-6\nprovider-b/deepseek-v4',
               'One model ID per line (or comma/semicolon separated; auto-deduplicated):\nprovider-a/claude-opus-4-6\nprovider-b/deepseek-v4'
             )}
-            className="ui-field w-full resize-y rounded-lg border border-zinc-200 bg-white p-2.5 font-mono text-[12px] leading-5 text-zinc-900 placeholder:text-zinc-400"
+            className="ui-field w-full resize-y rounded-lg border border-zinc-200 bg-white p-2.5 font-mono text-[16px] leading-5 text-zinc-900 placeholder:text-zinc-400 sm:text-[12px]"
           />
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
             <span>

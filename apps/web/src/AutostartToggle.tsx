@@ -25,7 +25,7 @@ export function AutostartToggle({ enabled }: { enabled: boolean }) {
   if (!data?.supported) return null;
   const checked = toggle.isPending ? Boolean(toggle.variables) : data.enabled;
   const label = t('power.autostart.label');
-  return <div className="flex h-[34px] items-center gap-2 text-[12px]">
+  return <div className="flex min-h-[44px] items-center gap-2 py-1 text-[13px] sm:min-h-0 sm:h-[34px] sm:py-0 sm:text-[12px]">
     <HoverTooltip content={data.enabled ? t('power.autostart.tooltipOn', { path: data.plistPath ?? '' }) : t('power.autostart.tooltipOff')}>
       <span className="min-w-0 flex-1 truncate">{label}</span>
     </HoverTooltip>

@@ -15,7 +15,7 @@ import { useBi } from './i18n';
  * Radix 会把提示定位到视口原点（实测偏出上千像素）。
  */
 export function IconButton({ label, disabled, active, testId, onClick, children }: { label: string; disabled?: boolean; active?: boolean; testId?: string; onClick(event: MouseEvent<HTMLButtonElement>): void; children: ReactNode }) {
-  const button = <button type="button" data-testid={testId} aria-label={label} aria-pressed={active} disabled={disabled} onClick={onClick} className={`ui-press grid h-8 w-8 place-items-center rounded-lg hover:bg-zinc-100 hover:text-zinc-900 active:scale-[.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50 disabled:pointer-events-none disabled:opacity-30 ${active ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-500'}`}>{children}</button>;
+  const button = <button type="button" data-testid={testId} aria-label={label} aria-pressed={active} disabled={disabled} onClick={onClick} className={`ui-press grid h-11 w-11 place-items-center rounded-xl touch-manipulation hover:bg-zinc-100 hover:text-zinc-900 active:scale-[.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50 disabled:pointer-events-none disabled:opacity-30 sm:h-8 sm:w-8 sm:rounded-lg ${active ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-500'}`}>{children}</button>;
   return <HoverTooltip content={label}>{button}</HoverTooltip>;
 }
 
@@ -61,13 +61,17 @@ export function SlidingSegmented<T extends string>({
       : 'rounded-xl p-1';
   const thumbRadius = size === 'xs' ? 'rounded-[6px]' : 'rounded-lg';
   const thumbInset = size === 'md' ? 4 : 2;
-  const itemHeight = size === 'xs' ? 'h-6 text-[11.5px] px-2' : size === 'sm' ? 'h-7 text-[12px] px-2.5' : 'h-7 text-[12px] px-3';
+  const itemHeight = size === 'xs'
+    ? 'h-9 text-[12px] px-2 sm:h-6 sm:text-[11.5px]'
+    : size === 'sm'
+      ? 'h-10 text-[12.5px] px-2.5 sm:h-7 sm:text-[12px]'
+      : 'h-10 text-[13px] px-2.5 sm:h-7 sm:px-3 sm:text-[12px]';
 
   return (
     <div
       role={role}
       aria-label={ariaLabel}
-      className={`relative grid items-center bg-zinc-100 ${trackMetrics} ${className}`}
+      className={`relative grid min-w-0 items-center bg-zinc-100 ${trackMetrics} ${className}`}
       style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
     >
       <span
@@ -93,7 +97,7 @@ export function SlidingSegmented<T extends string>({
             aria-label={option.ariaLabel}
             disabled={option.disabled}
             onClick={() => onChange(option.value)}
-            className={`relative z-10 flex items-center justify-center gap-1.5 whitespace-nowrap font-medium transition-colors duration-150 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-40 ${thumbRadius} ${itemHeight} ${active ? 'text-zinc-900' : 'text-zinc-500 hover:text-zinc-800'} ${itemClassName}`}
+            className={`relative z-10 flex min-w-0 items-center justify-center gap-1.5 overflow-hidden whitespace-nowrap font-medium transition-colors duration-150 touch-manipulation active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-40 ${thumbRadius} ${itemHeight} ${active ? 'text-zinc-900' : 'text-zinc-500 hover:text-zinc-800'} ${itemClassName}`}
           >
             {option.label}
           </button>
@@ -114,7 +118,7 @@ export function SlidingSegmented<T extends string>({
  */
 export function SettingRow({ title, description, children, className = '', inline = false }: { title: ReactNode; description?: ReactNode; children: ReactNode; className?: string; inline?: boolean }) {
   if (inline) {
-    return <div className={`flex items-center justify-between gap-4 border-t border-zinc-100 px-4 py-3.5 first:border-t-0 ${className}`}>
+    return <div className={`flex min-h-[54px] items-center justify-between gap-3.5 border-t border-zinc-100 px-3.5 py-3.5 first:border-t-0 sm:min-h-0 sm:gap-4 sm:px-4 ${className}`}>
       <div className="min-w-0 flex-1">
         <div className="text-[14px] text-zinc-900">{title}</div>
         {description && <div className="mt-0.5 text-[12px] leading-5 text-zinc-500">{description}</div>}
@@ -122,7 +126,7 @@ export function SettingRow({ title, description, children, className = '', inlin
       <div className="flex shrink-0 items-center justify-end">{children}</div>
     </div>;
   }
-  return <div className={`flex flex-col gap-2.5 border-t border-zinc-100 px-4 py-3.5 first:border-t-0 min-[520px]:flex-row min-[520px]:items-center min-[520px]:gap-4 ${className}`}>
+  return <div className={`flex flex-col gap-2.5 border-t border-zinc-100 px-3.5 py-3.5 first:border-t-0 min-[520px]:flex-row min-[520px]:items-center min-[520px]:gap-4 sm:px-4 ${className}`}>
     <div className="min-w-0 flex-1">
       <div className="text-[14px] text-zinc-900">{title}</div>
       {description && <div className="mt-0.5 text-[12px] leading-5 text-zinc-500">{description}</div>}
@@ -154,16 +158,16 @@ function ConfirmDialogPanel({ title, description, confirmLabel, tone = 'warning'
   const cancelRef = useRef<HTMLButtonElement>(null);
   useModalFocusTrap({ panel: panelRef, initial: cancelRef, dismissible: !busy, onDismiss: onCancel });
   const danger = tone === 'danger';
-  return <div className="ui-overlay fixed inset-0 z-50 grid place-items-center bg-scrim/35 p-4" onMouseDown={event => { if (!busy && event.currentTarget === event.target) onCancel(); }}>
+  return <div className="ui-overlay fixed inset-0 z-[70] grid place-items-center bg-scrim/35 p-4" onMouseDown={event => { if (!busy && event.currentTarget === event.target) onCancel(); }}>
     <div ref={panelRef} role="alertdialog" aria-modal="true" aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-description" className="ui-dialog w-full max-w-[420px] overflow-hidden rounded-[14px] border border-zinc-200 bg-white shadow-[0_28px_90px_rgba(24,24,27,.24)]">
       <div className="flex gap-3.5 px-5 pb-4 pt-5">
         <div className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${danger ? 'bg-red-50 text-red-600 ring-1 ring-red-100' : 'bg-amber-50 text-amber-700 ring-1 ring-amber-100'}`}><AlertTriangle size={19} strokeWidth={1.8}/></div>
         <div className="min-w-0 pt-0.5"><h2 id="confirm-dialog-title" className="text-[16px] font-semibold tracking-[-.01em] text-zinc-900">{title}</h2><p id="confirm-dialog-description" className="mt-1.5 text-[12px] leading-5 text-zinc-500">{description}</p></div>
       </div>
       {error && <div className="mx-5 mb-4 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-[12px] leading-4 text-red-700">{error}</div>}
-      <div className="flex justify-end gap-2 border-t border-zinc-100 bg-zinc-50/70 px-5 py-3.5">
-        <Button ref={cancelRef} size="large" disabled={busy} onClick={onCancel}>{L("取消", "Cancel")}</Button>
-        <Button type="primary" danger={danger} size="large" loading={busy} onClick={onConfirm} className="min-w-24">{busy ? L("处理中", "Processing") : confirmLabel}</Button>
+      <div className="flex justify-end gap-2 border-t border-zinc-100 bg-zinc-50/70 px-4 py-3.5 sm:px-5">
+        <Button ref={cancelRef} size="large" disabled={busy} onClick={onCancel} className="!min-h-[44px] flex-1 sm:!min-h-0 sm:flex-none">{L("取消", "Cancel")}</Button>
+        <Button type="primary" danger={danger} size="large" loading={busy} onClick={onConfirm} className="!min-h-[44px] min-w-24 flex-1 sm:!min-h-0 sm:flex-none">{busy ? L("处理中", "Processing") : confirmLabel}</Button>
       </div>
     </div>
   </div>;

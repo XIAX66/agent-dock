@@ -50,7 +50,7 @@ export function EditorModeSegmented() {
             aria-checked={active}
             aria-label={label}
             onClick={() => setComposerEditorMode(value)}
-            className={`relative z-10 flex h-7 min-w-0 items-center justify-center whitespace-nowrap rounded-md px-1 text-[12px] leading-none transition-colors active:scale-[.98] ${
+            className={`relative z-10 flex h-10 min-w-0 items-center justify-center whitespace-nowrap rounded-md px-1 text-[13px] leading-none transition-colors touch-manipulation active:scale-[.98] sm:h-7 sm:text-[12px] ${
               active ? 'font-medium text-zinc-900' : 'text-zinc-500 hover:text-zinc-800'
             }`}
           >

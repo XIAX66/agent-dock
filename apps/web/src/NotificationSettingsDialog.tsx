@@ -57,6 +57,7 @@ import {
   type NotificationSoundTheme
 } from './notifications-local';
 import { bi, useBi } from './i18n';
+import { blurActiveEditableElement, useIsTouchOrMobile } from './mobile-ui';
 
 type DialogTab = 'rules' | 'local' | 'lark' | 'extensions';
 
@@ -175,7 +176,7 @@ function SegmentedPills<T extends string | number>({
             type="button"
             disabled={disabled}
             onClick={() => onChange(option.value)}
-            className={`h-7 rounded-md px-2.5 text-[12px] font-medium transition-all disabled:opacity-50 ${
+            className={`min-h-[40px] rounded-md px-3 text-[12.5px] font-medium transition-all disabled:opacity-50 sm:min-h-0 sm:h-7 sm:px-2.5 sm:text-[12px] ${
               active
                 ? 'bg-white text-zinc-900 shadow-[0_1px_2px_rgba(0,0,0,.07)] ring-1 ring-zinc-200/80 dark:bg-zinc-200 dark:ring-zinc-300/80'
                 : 'text-zinc-500 hover:text-zinc-800'
@@ -304,6 +305,7 @@ export function NotificationSettingsDialog({
   flat?: boolean;
 }) {
   const L = useBi();
+  const isTouchOrMobile = useIsTouchOrMobile();
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   useModalFocusTrap({ panel: panelRef, initial: closeRef, dismissible: true, onDismiss: onClose, enabled: !embedded });
@@ -647,9 +649,9 @@ export function NotificationSettingsDialog({
                 type="button"
                 onClick={onClose}
                 aria-label={L("关闭通知设置", "Close notification settings")}
-                className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800"
+                className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800 sm:h-8 sm:w-8"
               >
-                <X size={16}/>
+                <X size={18} className="sm:h-4 sm:w-4"/>
               </button>
             )}
           </div>
@@ -671,7 +673,7 @@ export function NotificationSettingsDialog({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setTab(item.id)}
-                  className={`flex h-8 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 text-[11.5px] font-medium transition-all sm:shrink-0 sm:justify-start sm:gap-1.5 sm:px-3 sm:text-[12.5px] ${
+                  className={`flex h-10 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 text-[11.5px] font-medium transition-all sm:h-8 sm:shrink-0 sm:justify-start sm:gap-1.5 sm:px-3 sm:text-[12.5px] ${
                     active
                       ? 'bg-white text-zinc-900 shadow-[0_1px_2px_rgba(0,0,0,.06)] ring-1 ring-zinc-200/90 dark:bg-zinc-100 dark:ring-zinc-300/75'
                       : 'text-zinc-500 hover:bg-white/60 hover:text-zinc-800 dark:hover:bg-zinc-100/50'
@@ -967,7 +969,7 @@ export function NotificationSettingsDialog({
                             <button
                               type="button"
                               onClick={() => void handleRequestBrowserPermission()}
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-zinc-900 px-3 text-[12px] font-medium text-white transition-colors hover:bg-zinc-700"
+                              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 text-[12.5px] font-medium text-white transition-colors hover:bg-zinc-700 sm:h-8 sm:px-3 sm:text-[12px]"
                             >
                               <Bell size={12}/>{L("一键授权", "Grant Access")}
                             </button>
@@ -975,7 +977,7 @@ export function NotificationSettingsDialog({
                           <button
                             type="button"
                             onClick={() => void handleTestLocalPopup()}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900"
+                            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900 sm:h-8 sm:px-2.5 sm:text-[12px]"
                           >
                             <Send size={12}/>{L("发送测试", "Send Test")}
                           </button>
@@ -1106,7 +1108,7 @@ export function NotificationSettingsDialog({
                                 key={sample.kind}
                                 type="button"
                                 onClick={() => void handlePreviewSound(sample.kind)}
-                                className={`inline-flex h-7 items-center justify-center gap-1 rounded-md border px-2 text-[11.5px] font-medium transition-colors ${
+                                className={`inline-flex h-10 items-center justify-center gap-1 rounded-md border px-2.5 text-[12px] font-medium transition-colors sm:h-7 sm:px-2 sm:text-[11.5px] ${
                                   soundTesting === sample.kind
                                     ? 'border-zinc-900 bg-zinc-900 text-white'
                                     : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100'
@@ -1181,10 +1183,9 @@ export function NotificationSettingsDialog({
                             type="button"
                             disabled={testingKey === 'lark'}
                             onClick={() => void runRemoteTest('lark')}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-50"
+                            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-50 sm:h-8 sm:px-2.5 sm:text-[12px]"
                           >
                             {testingKey === 'lark' ? <Spinner size={12}/> : <Send size={12}/>}
-                            
                             {L("发送测试", "Send Test")}
                           </button>
                           <Switch
@@ -1214,9 +1215,8 @@ export function NotificationSettingsDialog({
                             <button
                               type="button"
                               onClick={onOpenLarkSettings}
-                              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white transition-colors hover:bg-zinc-700"
+                              className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 text-[12.5px] font-medium text-white transition-colors hover:bg-zinc-700 sm:h-9 sm:flex-none sm:text-[12px]"
                             >
-                              
                               {L("前往飞书设置", "Go to Lark Settings")}
                               <ExternalLink size={12}/>
                             </button>
@@ -1229,10 +1229,9 @@ export function NotificationSettingsDialog({
                                   setTab('extensions');
                                 }
                               }}
-                              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900"
+                              className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900 sm:h-9 sm:flex-none sm:text-[12px]"
                             >
                               <Webhook size={12}/>
-                              
                               {L("改用飞书群 Webhook", "Use Lark Webhook Instead")}
                             </button>
                           </div>
@@ -1310,13 +1309,14 @@ export function NotificationSettingsDialog({
                           >
                             <div className="flex w-full items-center gap-1.5 min-[520px]:w-72">
                               <Select
-                                showSearch
+                                showSearch={!isTouchOrMobile}
                                 allowClear
                                 className="min-w-0 flex-1"
                                 size="middle"
                                 loading={larkChatsQuery.isFetching}
                                 placeholder={L("选择或搜索群聊", "Select or search groups")}
                                 optionFilterProp="label"
+                                onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
                                 value={draft.lark.fallbackReceiveId?.startsWith('oc_') ? draft.lark.fallbackReceiveId : undefined}
                                 onChange={chatId => patchDraft(c => ({
                                   ...c,
@@ -1375,9 +1375,8 @@ export function NotificationSettingsDialog({
                                       fallbackReceiveIdType: 'open_id'
                                     }
                                   }))}
-                                  className="h-8 shrink-0 rounded-md border border-zinc-200 bg-white px-2 text-[11.5px] font-medium text-zinc-600 hover:bg-zinc-50"
+                                  className="h-10 shrink-0 rounded-md border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-600 hover:bg-zinc-50 sm:h-8 sm:px-2 sm:text-[11.5px]"
                                 >
-                                  
                                   {L("填本人", "Use Me")}
                                 </button>
                               )}
@@ -1440,7 +1439,7 @@ export function NotificationSettingsDialog({
                         <button
                           type="button"
                           onClick={addWebhook}
-                          className="inline-flex h-8 items-center gap-1 rounded-lg bg-zinc-900 px-2.5 text-[12px] font-medium text-white transition-colors hover:bg-zinc-700"
+                          className="inline-flex h-10 items-center gap-1 rounded-lg bg-zinc-900 px-3 text-[12.5px] font-medium text-white transition-colors hover:bg-zinc-700 sm:h-8 sm:px-2.5 sm:text-[12px]"
                         >
                           <Plus size={13}/>{L("添加 Webhook", "Add Webhook")}
                         </button>
@@ -1497,10 +1496,9 @@ export function NotificationSettingsDialog({
                                       type="button"
                                       disabled={!hook.url.trim() || testingKey === `webhook:${hook.id}`}
                                       onClick={() => void runRemoteTest('webhook', hook.id)}
-                                      className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[11.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40"
+                                      className="inline-flex h-10 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-7 sm:px-2 sm:text-[11.5px]"
                                     >
                                       {testingKey === `webhook:${hook.id}` ? <Spinner size={11}/> : <Send size={11}/>}
-                                      
                                       {L("测试", "Test")}
                                     </button>
                                     <Switch
@@ -1510,7 +1508,7 @@ export function NotificationSettingsDialog({
                                       onChange={checked => updateWebhook(hook.id, item => ({ ...item, enabled: checked }))}
                                     />
                                     <IconButton label={L("删除 Webhook", "Delete Webhook")} onClick={() => removeWebhook(hook.id)}>
-                                      <Trash2 size={13} className="text-zinc-400 hover:text-red-500"/>
+                                      <Trash2 size={14} className="text-zinc-400 hover:text-red-500"/>
                                     </IconButton>
                                   </div>
                                 </div>
@@ -1533,7 +1531,7 @@ export function NotificationSettingsDialog({
                                                   ? WEBHOOK_PRESET_META[preset].label
                                                   : item.name
                                               }))}
-                                              className={`h-7 rounded-md border px-2.5 text-[11.5px] font-medium transition-colors ${
+                                              className={`h-10 rounded-md border px-3 text-[12px] font-medium transition-colors sm:h-7 sm:px-2.5 sm:text-[11.5px] ${
                                                 active
                                                   ? 'border-zinc-900 bg-zinc-900 text-white'
                                                   : 'border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:text-zinc-900'
@@ -1622,18 +1620,18 @@ export function NotificationSettingsDialog({
                                             ...item,
                                             headers: [...item.headers, { key: '', value: '' }]
                                           }))}
-                                          className="inline-flex items-center gap-1 text-[11.5px] font-medium text-zinc-600 hover:text-zinc-900"
+                                          className="inline-flex min-h-[36px] items-center gap-1 rounded-md px-2 text-[12px] font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 sm:min-h-0 sm:px-0 sm:text-[11.5px] sm:hover:bg-transparent"
                                         >
                                           <Plus size={12}/>{L("添加请求头", "Add Header")}
                                         </button>
                                       </div>
                                       {hook.headers.length > 0 && (
-                                        <div className="space-y-1.5">
+                                        <div className="space-y-2 sm:space-y-1.5">
                                           {hook.headers.map((header, idx) => (
-                                            <div key={idx} className="flex items-center gap-1.5">
+                                            <div key={idx} className="flex flex-col gap-1.5 rounded-lg border border-zinc-200/80 bg-white p-2 sm:flex-row sm:items-center sm:border-0 sm:bg-transparent sm:p-0">
                                               <Input
                                                 size="small"
-                                                className="w-28 shrink-0 font-mono text-[11.5px] sm:w-44"
+                                                className="w-full shrink-0 font-mono text-[16px] sm:w-44 sm:text-[11.5px]"
                                                 placeholder={L("Header 名", "Header Name")}
                                                 value={header.key}
                                                 onChange={event => updateWebhook(hook.id, item => ({
@@ -1641,25 +1639,27 @@ export function NotificationSettingsDialog({
                                                   headers: item.headers.map((h, i) => (i === idx ? { ...h, key: event.target.value } : h))
                                                 }))}
                                               />
-                                              <Input
-                                                size="small"
-                                                className="min-w-0 flex-1 font-mono text-[11.5px]"
-                                                placeholder={header.masked ? L("已脱敏（输入新值覆盖）", "Masked (enter new value to overwrite)") : L("Header 值", "Header Value")}
-                                                value={header.value}
-                                                onChange={event => updateWebhook(hook.id, item => ({
-                                                  ...item,
-                                                  headers: item.headers.map((h, i) => (i === idx ? { ...h, value: event.target.value, masked: false } : h))
-                                                }))}
-                                              />
-                                              <IconButton
-                                                label={L("移除请求头", "Remove header")}
-                                                onClick={() => updateWebhook(hook.id, item => ({
-                                                  ...item,
-                                                  headers: item.headers.filter((_, i) => i !== idx)
-                                                }))}
-                                              >
-                                                <X size={12}/>
-                                              </IconButton>
+                                              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                                                <Input
+                                                  size="small"
+                                                  className="min-w-0 flex-1 font-mono text-[16px] sm:text-[11.5px]"
+                                                  placeholder={header.masked ? L("已脱敏（输入新值覆盖）", "Masked (enter new value to overwrite)") : L("Header 值", "Header Value")}
+                                                  value={header.value}
+                                                  onChange={event => updateWebhook(hook.id, item => ({
+                                                    ...item,
+                                                    headers: item.headers.map((h, i) => (i === idx ? { ...h, value: event.target.value, masked: false } : h))
+                                                  }))}
+                                                />
+                                                <IconButton
+                                                  label={L("移除请求头", "Remove header")}
+                                                  onClick={() => updateWebhook(hook.id, item => ({
+                                                    ...item,
+                                                    headers: item.headers.filter((_, i) => i !== idx)
+                                                  }))}
+                                                >
+                                                  <X size={13}/>
+                                                </IconButton>
+                                              </div>
                                             </div>
                                           ))}
                                         </div>
@@ -1696,10 +1696,9 @@ export function NotificationSettingsDialog({
                             type="button"
                             disabled={!draft.commandHook.trustConfirmed || !draft.commandHook.command.trim() || testingKey === 'command'}
                             onClick={() => void runRemoteTest('command')}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40"
+                            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-8 sm:px-2.5 sm:text-[12px]"
                           >
                             {testingKey === 'command' ? <Spinner size={12}/> : <Play size={11}/>}
-                            
                             {L("发送测试", "Send Test")}
                           </button>
                           <Switch
@@ -1722,7 +1721,7 @@ export function NotificationSettingsDialog({
                                 
                                 {L("命令将以当前守护进程权限在本机 Shell 中执行。为防止命令注入，会话标题和摘要", "Runs with daemon shell permissions. To prevent injection, titles and summaries are ")}<strong>{L("不会拼接到命令行", "never interpolated into command arguments")}</strong>{L("，而是全部通过只读环境变量与标准输入 JSON 传入。", " — they are passed via read-only environment variables and stdin JSON.")}
                               </p>
-                              <label className="mt-2 inline-flex cursor-pointer items-center gap-2 font-medium text-amber-900">
+                              <label className="mt-2 inline-flex min-h-[44px] cursor-pointer items-center gap-2 font-medium text-amber-900 sm:min-h-0">
                                 <input
                                   type="checkbox"
                                   checked={draft.commandHook.trustConfirmed}
@@ -1737,9 +1736,8 @@ export function NotificationSettingsDialog({
                                       }
                                     }));
                                   }}
-                                  className="h-3.5 w-3.5 rounded border-amber-400 accent-zinc-900"
+                                  className="h-4 w-4 rounded border-amber-400 accent-zinc-900 sm:h-3.5 sm:w-3.5"
                                 />
-                                
                                 {L("我了解风险，仅配置自己信任的本地命令或脚本", "I understand the risks and only run commands/scripts I trust")}
                               </label>
                             </div>
@@ -1779,7 +1777,7 @@ export function NotificationSettingsDialog({
                           <button
                             type="button"
                             onClick={() => setEnvVarsOpen(open => !open)}
-                            className="flex w-full items-center justify-between px-3 py-2 text-left text-[12px] font-medium text-zinc-600 hover:bg-zinc-100/60"
+                            className="flex min-h-[44px] w-full items-center justify-between px-3 py-2 text-left text-[12px] font-medium text-zinc-600 hover:bg-zinc-100/60 sm:min-h-0"
                           >
                             <span>{L("可用环境变量与 stdin JSON 速查", "Environment Variables & Stdin JSON Reference")}</span>
                             {envVarsOpen ? <ChevronDown size={13}/> : <ChevronRight size={13}/>}
@@ -1845,10 +1843,9 @@ export function NotificationSettingsDialog({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="h-9 rounded-lg px-3.5 text-[12.5px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+                  className="h-11 flex-1 rounded-lg border border-zinc-200 px-3.5 text-[13px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 sm:h-9 sm:flex-none sm:border-0 sm:text-[12.5px]"
                 >
-                  
-                  {L("关闭", "Off")}
+                  {L("关闭", "Close")}
                 </button>
               </HoverTooltip>
             )}
@@ -1856,7 +1853,7 @@ export function NotificationSettingsDialog({
               type="button"
               disabled={!dirty || saveMutation.isPending}
               onClick={() => saveMutation.mutate()}
-              className="inline-flex h-9 min-w-[92px] items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-[12.5px] font-medium text-white transition-colors hover:bg-zinc-700 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex h-11 min-w-[92px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-[13px] font-medium text-white transition-colors hover:bg-zinc-700 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-40 sm:h-9 sm:flex-none sm:text-[12.5px]"
             >
               {saveMutation.isPending ? <><Spinner size={12} className="text-white"/>{L("保存中", "Saving")}</> : L("保存设置", "Save Settings")}
             </button>

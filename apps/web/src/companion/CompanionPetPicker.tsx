@@ -109,7 +109,7 @@ export function CompanionPetPicker({ activeFallback }: { activeFallback?: Assist
           type="button"
           disabled={importPet.isPending}
           onClick={() => input.current?.click()}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 px-2.5 text-[12px] text-zinc-700 hover:bg-zinc-50 disabled:opacity-40"
+          className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-200 px-3 text-[12.5px] text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-8 sm:px-2.5 sm:text-[12px]"
         >
           {importPet.isPending ? <LoaderCircle size={13} className="animate-spin"/> : <Upload size={13}/>}
           {importPet.isPending ? L('导入中…', 'Importing…') : L('导入 Codex Pets 包', 'Import Codex Pets ZIP')}
@@ -118,7 +118,7 @@ export function CompanionPetPicker({ activeFallback }: { activeFallback?: Assist
           type="button"
           disabled={activate.isPending}
           onClick={() => activate.mutate(null)}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40"
+          className="inline-flex h-10 items-center gap-1.5 rounded-lg px-3 text-[12.5px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40 sm:h-8 sm:px-2.5 sm:text-[12px]"
         >
           <RotateCcw size={13}/>{L('恢复内置小猫', 'Restore Built-in')}
         </button>}
@@ -159,7 +159,7 @@ export function CompanionPetPicker({ activeFallback }: { activeFallback?: Assist
                 if (confirmRemove === pet.id) remove.mutate(pet.id);
                 else { setConfirmRemove(pet.id); window.setTimeout(() => setConfirmRemove(current => current === pet.id ? undefined : current), 4_000); }
               }}
-              className={`absolute right-1 top-1 grid h-6 items-center rounded-md px-1.5 text-[10.5px] ${confirmRemove === pet.id ? 'bg-red-50 text-red-700' : 'text-zinc-400 opacity-0 hover:bg-zinc-100 hover:text-zinc-700 group-hover/pet:opacity-100 max-sm:opacity-100'}`}
+              className={`absolute right-1 top-1 grid h-8 min-w-[32px] place-items-center rounded-md px-2 text-[11px] sm:h-6 sm:min-w-0 sm:px-1.5 sm:text-[10.5px] ${confirmRemove === pet.id ? 'bg-red-50 text-red-700' : 'text-zinc-400 opacity-0 hover:bg-zinc-100 hover:text-zinc-700 group-hover/pet:opacity-100 max-sm:opacity-100'}`}
             >
               {confirmRemove === pet.id ? L('确认删除', 'Confirm') : <Trash2 size={12}/>}
             </button>

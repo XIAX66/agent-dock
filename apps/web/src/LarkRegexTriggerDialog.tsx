@@ -197,7 +197,7 @@ const LarkRegexMessageRow = memo(function LarkRegexMessageRow({
       <div className="ui-regex-msg-inner">
         <div className="ui-regex-msg-card flex items-start gap-2 sm:gap-2.5">
           {/* 命中消息勾选框（用于批量补偿） */}
-          <div className="mt-1.5 flex w-5 shrink-0 justify-center">
+          <div className="mt-0.5 flex w-9 shrink-0 justify-center sm:mt-1.5 sm:w-5">
             {matched ? (
               <HoverTooltip content={triggered ? L("已补偿过（单条卡片仍可点重新补偿）", "Already backfilled (can re-run individually)") : isChecked ? L("取消勾选", "Deselect") : L("勾选纳入批量补偿", "Select for batch backfill")}>
                 <button
@@ -206,15 +206,19 @@ const LarkRegexMessageRow = memo(function LarkRegexMessageRow({
                   aria-checked={isChecked}
                   aria-label={L(`勾选消息 ${msg.messageId}`, `Select message ${msg.messageId}`)}
                   onClick={() => onToggleSelect(msg.messageId)}
-                  className={`ui-press grid h-4 w-4 place-items-center rounded border transition-colors ${
-                    isChecked
-                      ? 'border-sky-600 bg-sky-600 text-white'
-                      : triggered
-                        ? 'border-emerald-300 bg-emerald-50 text-emerald-600'
-                        : 'border-zinc-300 bg-white text-transparent hover:border-zinc-500'
-                  }`}
+                  className="ui-press grid h-10 w-10 place-items-center rounded-lg touch-manipulation sm:h-4 sm:w-4 sm:rounded"
                 >
-                  <Check key={isChecked ? 'on' : 'off'} size={10} className={isChecked ? 'ui-icon-pop' : ''} />
+                  <span
+                    className={`grid h-5 w-5 place-items-center rounded border transition-colors sm:h-4 sm:w-4 ${
+                      isChecked
+                        ? 'border-sky-600 bg-sky-600 text-white'
+                        : triggered
+                          ? 'border-emerald-300 bg-emerald-50 text-emerald-600'
+                          : 'border-zinc-300 bg-white text-transparent hover:border-zinc-500'
+                    }`}
+                  >
+                    <Check key={isChecked ? 'on' : 'off'} size={11} className={`${isChecked ? 'ui-icon-pop' : ''} sm:h-[10px] sm:w-[10px]`} />
+                  </span>
                 </button>
               </HoverTooltip>
             ) : (
@@ -310,7 +314,7 @@ const LarkRegexMessageRow = memo(function LarkRegexMessageRow({
                     data-busy={isBusy ? 'true' : 'false'}
                     data-active={triggered ? 'false' : 'true'}
                     onClick={() => onBackfillOne(msg, triggered)}
-                    className={`ui-regex-hover-action ui-press inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                    className={`ui-regex-hover-action ui-press inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 sm:h-7 sm:gap-1 sm:rounded-lg sm:px-2.5 sm:text-[11px] ${
                       triggered
                         ? 'border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900'
                         : 'border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-800'
@@ -1022,8 +1026,7 @@ export function LarkRegexTriggerDialog({
                   {rules.filter(r => r.enabled).length}  {L("条生效中", " active")}
                 </span>
               </div>
-              <p className="truncate text-[11px] text-zinc-500">
-                
+              <p className={`${embedded ? 'hidden sm:block' : ''} truncate text-[11px] text-zinc-500`}>
                 {L("实时匹配群消息自动唤起，支持话题 / 主线程模式、实时高亮筛选与历史命中补偿", "Auto-trigger bots when group messages match regex patterns with live preview & history backfill")}
               </p>
             </div>
@@ -1044,10 +1047,10 @@ export function LarkRegexTriggerDialog({
             <button
               type="button"
               onClick={() => resetToNewRule(botId || bots[0]?.appId)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900"
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900 sm:h-8 sm:rounded-lg sm:px-2.5 sm:text-[12px]"
             >
-              <Plus size={13} />
-              <span className="hidden sm:inline">{L("新建规则", "New Rule")}</span>
+              <Plus size={14} className="sm:h-[13px] sm:w-[13px]" />
+              <span>{L("新建规则", "New Rule")}</span>
             </button>
             {!embedded && (
               <IconButton label={L("关闭群聊正则唤起", "Close Regex Triggers")} onClick={onClose}>
@@ -1065,7 +1068,7 @@ export function LarkRegexTriggerDialog({
               return (
                 <div
                   key={rule.id}
-                  className={`group flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[12px] transition-all ${
+                  className={`group flex min-h-[44px] shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 text-[12.5px] transition-all sm:min-h-0 sm:gap-1.5 sm:px-2.5 sm:text-[12px] ${
                     active
                       ? 'border-zinc-300 bg-white text-zinc-900 shadow-sm'
                       : 'border-transparent bg-transparent text-zinc-600 hover:border-zinc-200/80 hover:bg-white/75 hover:text-zinc-900'
@@ -1074,7 +1077,7 @@ export function LarkRegexTriggerDialog({
                   <button
                     type="button"
                     onClick={() => hydrateFromRule(rule)}
-                    className="flex items-center gap-1.5 text-left"
+                    className="flex min-h-[36px] items-center gap-1.5 text-left sm:min-h-0"
                   >
                     <span
                       className={`h-1.5 w-1.5 shrink-0 rounded-full ${
@@ -1105,14 +1108,13 @@ export function LarkRegexTriggerDialog({
             <button
               type="button"
               onClick={() => resetToNewRule(botId || bots[0]?.appId)}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-xl border border-dashed px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl border border-dashed px-3 py-1.5 text-[12.5px] font-medium transition-colors sm:min-h-0 sm:px-2.5 sm:text-[12px] ${
                 selectedRuleId === null
                   ? 'border-zinc-400 bg-white text-zinc-900 shadow-sm'
                   : 'border-zinc-300 text-zinc-500 hover:border-zinc-400 hover:bg-white hover:text-zinc-800'
               }`}
             >
-              <Plus size={12} />
-              
+              <Plus size={13} className="sm:h-3 sm:w-3" />
               {L("新建规则", "New Rule")}
             </button>
           </div>
@@ -1124,7 +1126,7 @@ export function LarkRegexTriggerDialog({
             role="tablist"
             ariaLabel={L("视图切换", "Switch view")}
             size="md"
-            itemClassName="h-8"
+            itemClassName="h-11 sm:h-8"
             value={mobilePane}
             onChange={setMobilePane}
             options={[
@@ -1190,9 +1192,8 @@ export function LarkRegexTriggerDialog({
                   <button
                     type="button"
                     onClick={onOpenLarkSettings}
-                    className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-[12px] font-medium text-white transition-opacity hover:opacity-90"
+                    className="mt-4 inline-flex h-11 items-center gap-1.5 rounded-xl bg-zinc-900 px-5 text-[13px] font-medium text-white transition-opacity hover:opacity-90 sm:h-9 sm:rounded-lg sm:px-4 sm:text-[12px]"
                   >
-                    
                     {L("前往飞书设置", "Go to Lark Settings")}
                   </button>
                 </div>
@@ -1220,7 +1221,7 @@ export function LarkRegexTriggerDialog({
                             value={ruleName}
                             onChange={event => setRuleName(event.target.value)}
                             placeholder={resolvedChatName ? L(`${resolvedChatName} 告警监听`, `${resolvedChatName} Alert Watch`) : L("例如：核心交易群 P0 告警排查", "e.g., Checkout Group P0 Alert Triage")}
-                            className="ui-field mt-1 h-9 w-full rounded-lg border border-zinc-300 bg-white px-3 text-[12px] text-zinc-900 placeholder:text-zinc-400"
+                            className="ui-field mt-1 h-11 w-full rounded-xl border border-zinc-300 bg-white px-3 text-[16px] text-zinc-900 placeholder:text-zinc-400 sm:h-9 sm:rounded-lg sm:text-[12px]"
                           />
                         </label>
 
@@ -1293,9 +1294,9 @@ export function LarkRegexTriggerDialog({
                                     .catch(() => void chatsQuery.refetch());
                                 }}
                                 aria-label={L("刷新群聊列表", "Refresh groups")}
-                                className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40"
+                                className="inline-flex h-9 items-center gap-1 rounded-lg px-2.5 text-[12px] text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40 sm:h-6 sm:rounded-md sm:px-1.5 sm:text-[11px]"
                               >
-                                <RefreshCw size={11} className={chatsQuery.isFetching ? 'animate-spin' : ''} />
+                                <RefreshCw size={12} className={`${chatsQuery.isFetching ? 'animate-spin' : ''} sm:h-[11px] sm:w-[11px]`} />
                                 <span>{L("刷新", "Refresh")}</span>
                               </button>
                             </HoverTooltip>
@@ -1304,22 +1305,22 @@ export function LarkRegexTriggerDialog({
 
                         <div className="mt-1 overflow-hidden rounded-xl border border-zinc-200 bg-white">
                           <div className="flex items-center gap-2 border-b border-zinc-100 bg-zinc-50/70 px-2.5 py-1.5">
-                            <Search size={12} className="shrink-0 text-zinc-400" />
+                            <Search size={14} className="shrink-0 text-zinc-400 sm:h-3 sm:w-3" />
                             <input
                               type="text"
                               value={chatSearch}
                               onChange={event => setChatSearch(event.target.value)}
                               placeholder={L("搜索群名称或 oc_ 群聊 ID…", "Search group name or oc_ ID…")}
-                              className="h-6 min-w-0 flex-1 bg-transparent text-[12px] text-zinc-800 placeholder:text-zinc-400"
+                              className="h-9 min-w-0 flex-1 bg-transparent text-[16px] text-zinc-800 placeholder:text-zinc-400 sm:h-6 sm:text-[12px]"
                             />
                             {chatSearch && (
                               <button
                                 type="button"
                                 aria-label={L("清空群搜索", "Clear group search")}
                                 onClick={() => setChatSearch('')}
-                                className="grid h-5 w-5 place-items-center rounded text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700"
+                                className="grid h-9 w-9 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700 sm:h-5 sm:w-5 sm:rounded"
                               >
-                                <X size={11} />
+                                <X size={14} className="sm:h-[11px] sm:w-[11px]" />
                               </button>
                             )}
                           </div>
@@ -1361,7 +1362,7 @@ export function LarkRegexTriggerDialog({
                                       setSelectedMessageIds(new Set());
                                       setLocalBackfillResults({});
                                     }}
-                                    className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors ${
+                                    className={`flex min-h-[48px] w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors sm:min-h-0 sm:rounded-lg sm:px-2 sm:py-1.5 ${
                                       active ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-700 hover:bg-zinc-50'
                                     }`}
                                   >
@@ -1468,7 +1469,7 @@ export function LarkRegexTriggerDialog({
                         className="min-w-0 flex-1 bg-transparent font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400"
                       />
                       <span className="select-none font-mono text-[14px] text-zinc-400">/</span>
-                      <div className="flex shrink-0 items-center gap-0.5 pl-0.5">
+                      <div className="flex shrink-0 items-center gap-1 pl-0.5 sm:gap-0.5">
                         {FLAG_OPTIONS.map(option => {
                           const active = flags.includes(option.flag);
                           return (
@@ -1477,7 +1478,7 @@ export function LarkRegexTriggerDialog({
                                 type="button"
                                 aria-pressed={active}
                                 onClick={() => setFlags(current => toggleRegexFlag(current, option.flag))}
-                                className={`grid h-6 w-6 place-items-center rounded-md font-mono text-[11px] font-semibold transition-colors ${
+                                className={`grid h-10 w-9 place-items-center rounded-lg font-mono text-[13px] font-semibold transition-colors sm:h-6 sm:w-6 sm:rounded-md sm:text-[11px] ${
                                   active
                                     ? 'bg-zinc-900 text-white'
                                     : 'bg-zinc-100 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-800'
@@ -1560,7 +1561,7 @@ export function LarkRegexTriggerDialog({
                                 setIgnoredSenderIds([]);
                                 setIgnoredSenderNames({});
                               }}
-                              className="rounded-md px-1.5 py-0.5 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-800"
+                              className="inline-flex h-9 items-center rounded-lg px-2.5 text-[12px] text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-800 sm:h-auto sm:rounded-md sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                             >
                               {L("清空", "Clear")}
                             </button>
@@ -1569,9 +1570,9 @@ export function LarkRegexTriggerDialog({
                             type="button"
                             onClick={() => setMemberPickerOpen(prev => !prev)}
                             data-testid="lark-regex-ignored-members-toggle"
-                            className="inline-flex h-6 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900"
+                            className="inline-flex h-10 items-center gap-1 rounded-xl border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900 sm:h-6 sm:rounded-md sm:px-2 sm:text-[11px]"
                           >
-                            <Plus size={11} className={memberPickerOpen ? 'rotate-45 transition-transform' : 'transition-transform'} />
+                            <Plus size={12} className={`${memberPickerOpen ? 'rotate-45 transition-transform' : 'transition-transform'} sm:h-[11px] sm:w-[11px]`} />
                             <span>{memberPickerOpen ? L("收起成员列表", "Hide Picker") : L("选择忽略成员", "Pick Members")}</span>
                           </button>
                         </div>
@@ -1601,9 +1602,9 @@ export function LarkRegexTriggerDialog({
                                     type="button"
                                     aria-label={L(`移除忽略成员 ${displayName}`, `Remove ignored member ${displayName}`)}
                                     onClick={() => toggleIgnoredMember(openId)}
-                                    className="grid h-4 w-4 shrink-0 place-items-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800"
+                                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800 sm:h-4 sm:w-4"
                                   >
-                                    <X size={10} />
+                                    <X size={13} className="sm:h-[10px] sm:w-[10px]" />
                                   </button>
                                 </HoverTooltip>
                               </span>
@@ -1615,22 +1616,22 @@ export function LarkRegexTriggerDialog({
                       {memberPickerOpen && (
                         <div className="mt-2 overflow-hidden rounded-xl border border-zinc-200 bg-white">
                           <div className="flex items-center gap-2 border-b border-zinc-100 bg-zinc-50/70 px-2.5 py-1.5">
-                            <Search size={12} className="shrink-0 text-zinc-400" />
+                            <Search size={14} className="shrink-0 text-zinc-400 sm:h-3 sm:w-3" />
                             <input
                               type="text"
                               value={memberSearch}
                               onChange={event => setMemberSearch(event.target.value)}
                               placeholder={L("按成员姓名或 ou_ ID 搜索…", "Search by member name or ou_ ID…")}
-                              className="h-6 min-w-0 flex-1 bg-transparent text-[11px] text-zinc-800 placeholder:text-zinc-400"
+                              className="h-9 min-w-0 flex-1 bg-transparent text-[16px] text-zinc-800 placeholder:text-zinc-400 sm:h-6 sm:text-[11px]"
                             />
                             {memberSearch && (
                               <button
                                 type="button"
                                 aria-label={L("清空成员搜索", "Clear member search")}
                                 onClick={() => setMemberSearch('')}
-                                className="grid h-5 w-5 place-items-center rounded text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700"
+                                className="grid h-9 w-9 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700 sm:h-5 sm:w-5 sm:rounded"
                               >
-                                <X size={10} />
+                                <X size={14} className="sm:h-[10px] sm:w-[10px]" />
                               </button>
                             )}
                           </div>
@@ -1653,7 +1654,7 @@ export function LarkRegexTriggerDialog({
                                     key={member.openId}
                                     type="button"
                                     onClick={() => toggleIgnoredMember(member.openId, member.name)}
-                                    className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
+                                    className={`flex min-h-[46px] w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left transition-colors sm:min-h-0 sm:rounded-lg sm:px-2 sm:py-1.5 ${
                                       checked ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-700 hover:bg-zinc-50'
                                     }`}
                                   >
@@ -1701,13 +1702,13 @@ export function LarkRegexTriggerDialog({
                                 }
                               }}
                               placeholder={L("或手动输入飞书 open_id（ou_…）回车添加", "Or enter Lark open_id (ou_…) and press Enter")}
-                              className="h-7 min-w-0 flex-1 rounded-md border border-zinc-200 bg-white px-2 font-mono text-[11px] text-zinc-800 placeholder:font-sans placeholder:text-zinc-400"
+                              className="h-11 min-w-0 flex-1 rounded-xl border border-zinc-200 bg-white px-3 font-mono text-[16px] text-zinc-800 placeholder:font-sans placeholder:text-zinc-400 sm:h-7 sm:rounded-md sm:px-2 sm:text-[11px]"
                             />
                             <button
                               type="button"
                               disabled={!manualIgnoredId.trim()}
                               onClick={addManualIgnoredMember}
-                              className="inline-flex h-7 shrink-0 items-center rounded-md bg-zinc-900 px-2.5 text-[11px] font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35"
+                              className="inline-flex h-11 shrink-0 items-center rounded-xl bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35 sm:h-7 sm:rounded-md sm:px-2.5 sm:text-[11px]"
                             >
                               {L("添加", "Add")}
                             </button>
@@ -1727,7 +1728,7 @@ export function LarkRegexTriggerDialog({
                     <div
                       role="radiogroup"
                       aria-label={L("唤起模式", "Reply Mode")}
-                      className="mt-2.5 grid grid-cols-2 gap-2"
+                      className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2"
                     >
                       {([
                         {
@@ -1792,7 +1793,7 @@ export function LarkRegexTriggerDialog({
                       <div
                         role="radiogroup"
                         aria-label={L("同话题触发策略", "Same-Thread Trigger Policy")}
-                        className="mt-2 grid grid-cols-2 gap-2"
+                        className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2"
                       >
                         {([
                           {
@@ -1853,9 +1854,9 @@ export function LarkRegexTriggerDialog({
                             type="button"
                             onClick={() => setPromptModalOpen(true)}
                             data-testid="lark-regex-expand-prompt"
-                            className="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-600 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900"
+                            className="inline-flex h-9 items-center gap-1 rounded-xl border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-600 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900 sm:h-7 sm:rounded-lg sm:px-2 sm:text-[11px]"
                           >
-                            <Maximize2 size={11} />
+                            <Maximize2 size={12} className="sm:h-[11px] sm:w-[11px]" />
                             <span>{L("放大编辑", "Expand")}</span>
                           </button>
                         </HoverTooltip>
@@ -1892,7 +1893,7 @@ export function LarkRegexTriggerDialog({
                             <button
                               type="button"
                               onClick={() => handleApplyTemplate(template)}
-                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-all ${
+                              className={`inline-flex min-h-[38px] items-center gap-1 rounded-full border px-3 py-1 text-[12px] font-medium transition-all sm:min-h-0 sm:px-2.5 sm:text-[11px] ${
                                 active
                                   ? 'border-zinc-900 bg-zinc-900 text-white shadow-sm'
                                   : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:border-zinc-300 hover:bg-white'
@@ -1938,14 +1939,14 @@ export function LarkRegexTriggerDialog({
                         aria-label={L("预输入 Prompt 模板", "Pre-injected Prompt Template")}
                         className="block min-h-[148px] w-full resize-y bg-transparent px-3.5 py-2.5 text-[13px] leading-6 text-zinc-900 placeholder:text-zinc-400"
                       />
-                      <div className="flex flex-wrap items-center gap-1 border-t border-zinc-100 bg-zinc-50/80 px-2.5 py-2">
-                        <span className="mr-0.5 text-[10px] font-medium text-zinc-400">{L("插入变量：", "Insert variable:")}</span>
+                      <div className="flex flex-wrap items-center gap-1.5 border-t border-zinc-100 bg-zinc-50/80 px-2.5 py-2 sm:gap-1">
+                        <span className="mr-0.5 text-[11px] font-medium text-zinc-400 sm:text-[10px]">{L("插入变量：", "Insert variable:")}</span>
                         {variables.map(item => (
                           <HoverTooltip key={item.key} content={`${item.label}：${item.description}`}>
                             <button
                               type="button"
                               onClick={() => handleInsertVariable(item.token)}
-                              className="inline-flex items-center rounded-md border border-zinc-200/90 bg-white px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 transition-colors hover:border-zinc-400 hover:text-zinc-900 active:scale-[.97]"
+                              className="inline-flex min-h-[36px] items-center rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1 font-mono text-[11.5px] text-zinc-600 transition-colors hover:border-zinc-400 hover:text-zinc-900 active:scale-[.97] sm:min-h-0 sm:rounded-md sm:px-1.5 sm:py-0.5 sm:text-[10px]"
                             >
                               {item.token}
                             </button>
@@ -1969,7 +1970,7 @@ export function LarkRegexTriggerDialog({
             </div>
 
             {/* 左栏底部操作栏 */}
-            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-zinc-200/80 bg-white px-3.5 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-4">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-zinc-200/80 bg-white px-3.5 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4">
               {selectedRuleId ? (
                 confirmDelete ? (
                   <div className="flex items-center gap-1.5">
@@ -1977,18 +1978,16 @@ export function LarkRegexTriggerDialog({
                       type="button"
                       disabled={deleteRule.isPending}
                       onClick={() => deleteRule.mutate(selectedRuleId)}
-                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-red-600 px-2.5 text-[12px] font-medium text-white hover:bg-red-700 disabled:opacity-40"
+                      className="inline-flex h-11 items-center gap-1 rounded-xl bg-red-600 px-3 text-[13px] font-medium text-white hover:bg-red-700 disabled:opacity-40 sm:h-8 sm:rounded-lg sm:px-2.5 sm:text-[12px]"
                     >
-                      {deleteRule.isPending ? <LoaderCircle size={12} className="animate-spin" /> : <Trash2 size={12} />}
-                      
+                      {deleteRule.isPending ? <LoaderCircle size={13} className="animate-spin" /> : <Trash2 size={13} />}
                       {L("确认删除", "Confirm Delete")}
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmDelete(false)}
-                      className="h-8 rounded-lg px-2 text-[12px] text-zinc-500 hover:bg-zinc-100"
+                      className="h-11 rounded-xl px-3 text-[13px] text-zinc-500 hover:bg-zinc-100 sm:h-8 sm:rounded-lg sm:px-2 sm:text-[12px]"
                     >
-                      
                       {L("取消", "Cancel")}
                     </button>
                   </div>
@@ -1996,27 +1995,27 @@ export function LarkRegexTriggerDialog({
                   <button
                     type="button"
                     onClick={() => setConfirmDelete(true)}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[12px] font-medium text-red-600 transition-colors hover:bg-red-50"
+                    className="inline-flex h-11 items-center gap-1.5 rounded-xl border border-red-200/70 bg-red-50/40 px-3 text-[13px] font-medium text-red-600 transition-colors hover:bg-red-50 sm:h-8 sm:rounded-lg sm:border-transparent sm:bg-transparent sm:px-2 sm:text-[12px]"
                   >
-                    <Trash2 size={13} />
+                    <Trash2 size={14} className="sm:h-[13px] sm:w-[13px]" />
                     <span>{L("删除", "Delete")}</span>
                   </button>
                 )
               ) : (
-                <span className="truncate text-[11px] text-zinc-400">
+                <span className="hidden truncate text-[11px] text-zinc-400 sm:inline">
                   {chatId ? L("可先在右侧预览命中，再保存规则", "Preview matches on the right before saving") : L("选择机器人与群聊开始配置", "Select a bot and group to begin")}
                 </span>
               )}
 
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="ml-auto flex flex-1 shrink-0 items-center justify-end gap-2 sm:ml-0 sm:flex-none sm:gap-1.5">
                 {chatId && (
                   <button
                     type="button"
                     onClick={() => setMobilePane('preview')}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 lg:hidden"
+                    className="inline-flex h-11 items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-[13px] font-medium text-zinc-700 hover:bg-zinc-50 lg:hidden"
                   >
                     <span>{L("看命中", "Preview")}</span>
-                    <span className="rounded-full bg-amber-100 px-1.5 text-[10px] font-semibold tabular-nums text-amber-800">
+                    <span className="rounded-full bg-amber-100 px-1.5 text-[10.5px] font-semibold tabular-nums text-amber-800">
                       {visibleMatchedCount}
                     </span>
                   </button>
@@ -2025,16 +2024,16 @@ export function LarkRegexTriggerDialog({
                   type="button"
                   disabled={!canSaveRule}
                   onClick={() => saveRule.mutate()}
-                  className="inline-flex h-8 min-w-[92px] items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white transition-all hover:bg-zinc-800 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-35"
+                  className="inline-flex h-11 min-w-[100px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-zinc-900 px-4 text-[14px] font-medium text-white transition-all hover:bg-zinc-800 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-35 sm:h-8 sm:min-w-[92px] sm:flex-none sm:rounded-lg sm:px-3.5 sm:text-[12px]"
                 >
                   {saveRule.isPending ? (
                     <>
-                      <LoaderCircle size={12} className="animate-spin" />
+                      <LoaderCircle size={13} className="animate-spin" />
                       <span>{L("保存中…", "Saving…")}</span>
                     </>
                   ) : savedNotice ? (
                     <>
-                      <Check key="saved" size={13} className="ui-icon-pop text-emerald-400" />
+                      <Check key="saved" size={14} className="ui-icon-pop text-emerald-400" />
                       <span>{L("已保存", "Saved")}</span>
                     </>
                   ) : (
@@ -2090,9 +2089,9 @@ export function LarkRegexTriggerDialog({
                       disabled={messagesQuery.isFetching}
                       onClick={() => void messagesQuery.refetch()}
                       aria-label={L("刷新群聊消息", "Refresh group messages")}
-                      className="grid h-8 w-8 place-items-center rounded-lg border border-zinc-200 bg-white text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40"
+                      className="grid h-10 w-10 place-items-center rounded-xl border border-zinc-200 bg-white text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40 sm:h-8 sm:w-8 sm:rounded-lg"
                     >
-                      <RefreshCw size={13} className={messagesQuery.isFetching ? 'animate-spin' : ''} />
+                      <RefreshCw size={14} className={`${messagesQuery.isFetching ? 'animate-spin' : ''} sm:h-[13px] sm:w-[13px]`} />
                     </button>
                   </HoverTooltip>
                 )}
@@ -2214,7 +2213,7 @@ export function LarkRegexTriggerDialog({
                       
                       {L("选中机器人和它所在的群聊后，这里会自动加载最近群聊记录；输入正则表达式即可实时高亮预览命中并一键发起历史补偿。", "Recent group messages load automatically once you pick a bot and group; enter a regex to highlight hits and run history backfill.")}
                     </p>
-                    <div className="mt-5 grid grid-cols-3 gap-2 text-left">
+                    <div className="mt-5 grid grid-cols-1 gap-2 text-left sm:grid-cols-3">
                       {[
                         ['1', L("选群拉消息", "Load Group"), L("复用机器人凭证", "Uses bot credentials")],
                         ['2', L("正则预匹配", "Live Preview"), L("子串高亮筛选", "Match highlighting")],
@@ -2353,9 +2352,9 @@ export function LarkRegexTriggerDialog({
             <button
               type="button"
               onClick={() => setPromptModalOpen(false)}
-              className="inline-flex h-8 items-center gap-1 rounded-lg bg-zinc-900 px-3 text-[12px] font-medium text-white hover:bg-zinc-800"
+              className="inline-flex h-10 items-center gap-1 rounded-xl bg-zinc-900 px-3.5 text-[13px] font-medium text-white hover:bg-zinc-800 sm:h-8 sm:rounded-lg sm:px-3 sm:text-[12px]"
             >
-              <Check size={13} />
+              <Check size={14} className="sm:h-[13px] sm:w-[13px]" />
               <span>{L("完成", "Done")}</span>
             </button>
           </div>

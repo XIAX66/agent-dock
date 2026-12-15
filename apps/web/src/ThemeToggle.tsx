@@ -51,7 +51,7 @@ export function ThemeSegmented({ onOpenStudio }: { onOpenStudio?(): void }) {
               aria-checked={mode === value}
               aria-label={label}
               onClick={() => setThemeMode(value)}
-              className={`relative z-10 flex h-7 min-w-0 items-center justify-center gap-[3px] whitespace-nowrap rounded-md px-0.5 text-[12px] leading-none transition-colors active:scale-[.98] ${mode === value ? 'font-medium text-zinc-900' : 'text-zinc-500 hover:text-zinc-800'}`}
+              className={`relative z-10 flex h-10 min-w-0 items-center justify-center gap-[3px] whitespace-nowrap rounded-md px-0.5 text-[13px] leading-none transition-colors touch-manipulation active:scale-[.98] sm:h-7 sm:text-[12px] ${mode === value ? 'font-medium text-zinc-900' : 'text-zinc-500 hover:text-zinc-800'}`}
             >
               <Icon size={12} className="shrink-0"/>
               <span>{label}</span>

@@ -95,13 +95,13 @@ export function CatProfile({ onOpenSession, onOpenCeremony }: { onOpenSession(id
       {cat && <span className="ui-stage-chip" data-stage={cat.lifeStage}>{generationLabel(cat.generation)} · {stageLabel[cat.lifeStage]}</span>}
       <span className={`text-[12px] ${levelClass[overview.level]}`}>{overview.level === 'ok' ? L("指标都正常", "All metrics healthy") : `${levelLabel[overview.level]}：${overview.reasons.filter(reason => reason.level === overview.level).map(formatReason).join('、')}`}</span>
       <div className="ml-auto flex flex-wrap items-center gap-1.5">
-        {lineage.length > 1 && <button type="button" disabled={syncBot.isPending} onClick={() => syncBot.mutate()} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 px-2.5 text-[12px] text-zinc-700 hover:bg-zinc-50 disabled:opacity-40">
+        {lineage.length > 1 && <button type="button" disabled={syncBot.isPending} onClick={() => syncBot.mutate()} className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-200 px-3 text-[12.5px] text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-8 sm:px-2.5 sm:text-[12px]">
           <RefreshCw size={13} className={syncBot.isPending ? 'animate-spin' : ''}/>{syncBot.isPending ? L("同步中…", "Syncing…") : L("同步飞书机器人", "Sync Lark Bot")}
         </button>}
-        <button type="button" disabled={!cat || maintenanceRunning || runNow.isPending || Boolean(runningHandoff)} onClick={() => runNow.mutate()} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 px-2.5 text-[12px] text-zinc-700 hover:bg-zinc-50 disabled:opacity-40">
+        <button type="button" disabled={!cat || maintenanceRunning || runNow.isPending || Boolean(runningHandoff)} onClick={() => runNow.mutate()} className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-200 px-3 text-[12.5px] text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-8 sm:px-2.5 sm:text-[12px]">
           {maintenanceRunning || runNow.isPending ? <LoaderCircle size={13} className="animate-spin"/> : <Brush size={13}/>}{maintenanceRunning ? L("正在整理…", "Tidying…") : L("立即整理", "Tidy Now")}
         </button>
-        <button type="button" disabled={!cat} onClick={() => onOpenCeremony(proposal?.id ?? runningHandoff?.id)} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-zinc-900 px-2.5 text-[12px] font-medium text-white hover:bg-zinc-700 disabled:opacity-40">
+        <button type="button" disabled={!cat} onClick={() => onOpenCeremony(proposal?.id ?? runningHandoff?.id)} className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-zinc-900 px-3 text-[12.5px] font-medium text-white hover:bg-zinc-700 disabled:opacity-40 sm:h-8 sm:px-2.5 sm:text-[12px]">
           {runningHandoff ? L("查看交接进度", "View Handover") : proposal ? L("交接提议待确认", "Handover Pending") : L("交接仪式", "Handover Ceremony")}
         </button>
       </div>
@@ -142,7 +142,7 @@ export function CatProfile({ onOpenSession, onOpenCeremony }: { onOpenSession(id
                 {(['tidy', 'handoff'] as const).map(levelKey => <td key={levelKey} className="whitespace-nowrap px-3 py-1.5 text-right align-middle">
                   <input inputMode="decimal" value={drafts[`${metric}.${levelKey}`] ?? ''} placeholder={L("关", "Off")} aria-label={L(`${metricLabel[metric]}的${levelKey === 'tidy' ? '整理' : '交接'}阈值`, `${levelKey === 'tidy' ? 'Tidy' : 'Handover'} threshold for ${metricLabel[metric]}`)}
                     onChange={event => { const value = event.target.value; setNotice(undefined); setDrafts(current => ({ ...current, [`${metric}.${levelKey}`]: value })); }}
-                    className="ui-field h-7 w-16 rounded-md border border-zinc-200 bg-white px-2 text-right text-[12px] tabular-nums text-zinc-800 outline-none placeholder:text-zinc-300"/>
+                    className="ui-field h-10 w-20 rounded-md border border-zinc-200 bg-white px-2 text-right text-[16px] tabular-nums text-zinc-800 outline-none placeholder:text-zinc-300 sm:h-7 sm:w-16 sm:text-[12px]"/>
                 </td>)}
                 <td className={`whitespace-nowrap px-3 py-2 text-right align-middle text-[11.5px] font-medium ${levelClass[level]}`}>{levelLabel[level]}</td>
               </tr>;
@@ -152,12 +152,12 @@ export function CatProfile({ onOpenSession, onOpenCeremony }: { onOpenSession(id
       </div>
     </div>
     <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px] text-zinc-600">
-      <label className="flex items-center gap-1.5"><input type="checkbox" checked={config.autoMaintenance} disabled={save.isPending} onChange={event => save.mutate({ autoMaintenance: event.target.checked })} className="h-3.5 w-3.5 accent-zinc-900"/>{L("到整理档自动开整理轮次", "Auto-run maintenance turn at Tidy threshold")}</label>
-      <label className="flex items-center gap-1.5"><input type="checkbox" checked={config.autoProposeHandoff} disabled={save.isPending} onChange={event => save.mutate({ autoProposeHandoff: event.target.checked })} className="h-3.5 w-3.5 accent-zinc-900"/>{L("到交接档提议交接（仍要你确认）", "Propose handover at Handover threshold (requires your approval)")}</label>
-      <label className="flex items-center gap-1.5"><input type="checkbox" checked={config.autoFoldClosedNotes !== false} disabled={save.isPending} onChange={event => save.mutate({ autoFoldClosedNotes: event.target.checked })} className="h-3.5 w-3.5 accent-zinc-900"/>{L("已完成超期便签按 TTL 自动折叠", "Auto-fold closed notes past TTL")}</label>
-      <label className="flex items-center gap-1.5"><input type="checkbox" checked={config.staleWaitingSignal !== false} disabled={save.isPending} onChange={event => save.mutate({ staleWaitingSignal: event.target.checked })} className="h-3.5 w-3.5 accent-zinc-900"/>{L("等待超期发送一次复查提醒", "Send one-time stale waiting reminder")}</label>
+      <label className="flex min-h-[38px] items-center gap-2 sm:min-h-0 sm:gap-1.5"><input type="checkbox" checked={config.autoMaintenance} disabled={save.isPending} onChange={event => save.mutate({ autoMaintenance: event.target.checked })} className="h-4 w-4 accent-zinc-900 sm:h-3.5 sm:w-3.5"/>{L("到整理档自动开整理轮次", "Auto-run maintenance turn at Tidy threshold")}</label>
+      <label className="flex min-h-[38px] items-center gap-2 sm:min-h-0 sm:gap-1.5"><input type="checkbox" checked={config.autoProposeHandoff} disabled={save.isPending} onChange={event => save.mutate({ autoProposeHandoff: event.target.checked })} className="h-4 w-4 accent-zinc-900 sm:h-3.5 sm:w-3.5"/>{L("到交接档提议交接（仍要你确认）", "Propose handover at Handover threshold (requires your approval)")}</label>
+      <label className="flex min-h-[38px] items-center gap-2 sm:min-h-0 sm:gap-1.5"><input type="checkbox" checked={config.autoFoldClosedNotes !== false} disabled={save.isPending} onChange={event => save.mutate({ autoFoldClosedNotes: event.target.checked })} className="h-4 w-4 accent-zinc-900 sm:h-3.5 sm:w-3.5"/>{L("已完成超期便签按 TTL 自动折叠", "Auto-fold closed notes past TTL")}</label>
+      <label className="flex min-h-[38px] items-center gap-2 sm:min-h-0 sm:gap-1.5"><input type="checkbox" checked={config.staleWaitingSignal !== false} disabled={save.isPending} onChange={event => save.mutate({ staleWaitingSignal: event.target.checked })} className="h-4 w-4 accent-zinc-900 sm:h-3.5 sm:w-3.5"/>{L("等待超期发送一次复查提醒", "Send one-time stale waiting reminder")}</label>
       <span className="text-zinc-400">{L("每天最多自动整理", "Max auto-tidy/day: ")} {config.maxAutoRunsPerDay} {L("次；关闭超", "; fold after ")} {config.foldClosedAfterHours} {L("小时自动折叠；等待超", "h; stale after ")} {config.staleWaitingAfterHours ?? 24} {L("小时提醒", "h")}</span>
-      <button type="button" disabled={!Object.keys(changed).length || invalid || save.isPending} onClick={() => save.mutate({ set: changed })} className="ml-auto h-7 rounded-md bg-zinc-900 px-2.5 text-[12px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40">{save.isPending ? L("保存中…", "Saving…") : L("保存阈值", "Save Thresholds")}</button>
+      <button type="button" disabled={!Object.keys(changed).length || invalid || save.isPending} onClick={() => save.mutate({ set: changed })} className="ml-auto h-10 rounded-md bg-zinc-900 px-3.5 text-[12.5px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40 sm:h-7 sm:px-2.5 sm:text-[12px]">{save.isPending ? L("保存中…", "Saving…") : L("保存阈值", "Save Thresholds")}</button>
     </div>
     {invalid && <p className="mt-1 text-[11px] text-red-600">{L("阈值要填正数，留空表示关掉这一档。", "Enter positive numbers; leave blank to disable a threshold.")}</p>}
     {notice && <p className="mt-1 text-[11px] text-emerald-600">{notice}</p>}
@@ -171,7 +171,7 @@ export function CatProfile({ onOpenSession, onOpenCeremony }: { onOpenSession(id
           <span className={`rounded px-1 text-[10.5px] leading-[18px] ${record.state === 'active' ? 'bg-emerald-100 text-emerald-700' : 'bg-zinc-200 text-zinc-600'}`}>{catStateLabel[record.state]} · {stageLabel[record.lifeStage]}</span>
           <span className="text-zinc-500">{record.rounds}  {L("轮 · 认领于", " turns · Adopted ")} {sinceLabel(record.adoptedAt) || L("刚刚", "Just now")}{record.retiredAt ? L(` · 退休于 ${sinceLabel(record.retiredAt) || '刚刚'}`, ` · Retired ${sinceLabel(record.retiredAt) || 'just now'}`) : ''}</span>
           <code className="truncate font-mono text-[10.5px] text-zinc-400" title={record.sessionId}>{record.sessionId}</code>
-          {record.state !== 'active' && <button type="button" onClick={() => onOpenSession(record.sessionId)} className="ml-auto inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11.5px] text-zinc-600 hover:bg-zinc-200"><Eye size={12}/>{L("查看会话（只读）", "View Session (Read-only)")}</button>}
+          {record.state !== 'active' && <button type="button" onClick={() => onOpenSession(record.sessionId)} className="ml-auto inline-flex h-9 items-center gap-1 rounded px-2.5 text-[12px] text-zinc-600 hover:bg-zinc-200 sm:h-6 sm:px-1.5 sm:text-[11.5px]"><Eye size={12}/>{L("查看会话（只读）", "View Session (Read-only)")}</button>}
         </li>)}
       </ol>
     </div>}
@@ -186,7 +186,7 @@ export function CatProfile({ onOpenSession, onOpenCeremony }: { onOpenSession(id
               <span className="text-zinc-400">{sinceLabel(run.createdAt)}</span>
               {run.batch && run.archiveBatchId && (run.batch.undoneAt
                 ? <span className="ml-auto text-[11px] text-zinc-400">{L("已取出", "Restored")} {run.batch.count}  {L("张", " notes")}</span>
-                : <button type="button" disabled={undo.isPending} onClick={() => undo.mutate(run.archiveBatchId!)} className="ml-auto inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11.5px] text-zinc-600 hover:bg-zinc-200 disabled:opacity-40"><RotateCcw size={11}/>{L("撤销折叠", "Unfold")} {run.batch.count}  {L("张", " notes")}</button>)}
+                : <button type="button" disabled={undo.isPending} onClick={() => undo.mutate(run.archiveBatchId!)} className="ml-auto inline-flex h-9 items-center gap-1 rounded px-2.5 text-[12px] text-zinc-600 hover:bg-zinc-200 disabled:opacity-40 sm:h-6 sm:px-1.5 sm:text-[11.5px]"><RotateCcw size={11}/>{L("撤销折叠", "Unfold")} {run.batch.count}  {L("张", " notes")}</button>)}
             </div>
             {(run.summary || run.error) && <p className="mt-0.5 line-clamp-2 text-[11.5px] leading-5 text-zinc-500">{run.summary ?? run.error}</p>}
           </li>)}
@@ -196,7 +196,7 @@ export function CatProfile({ onOpenSession, onOpenCeremony }: { onOpenSession(id
         <h4 className="text-[12px] font-semibold text-zinc-500">{L("交接记录", "Handover History")}</h4>
         <ul className="mt-1 flex flex-col gap-1">
           {overview.handoffs.slice(0, 4).map(handoff => <li key={handoff.id}>
-            <button type="button" onClick={() => onOpenCeremony(handoff.id)} className="flex w-full items-center gap-1.5 rounded-md bg-zinc-50 px-2 py-1.5 text-left text-[12px] hover:bg-zinc-100">
+            <button type="button" onClick={() => onOpenCeremony(handoff.id)} className="flex min-h-[44px] w-full items-center gap-1.5 rounded-md bg-zinc-50 px-2.5 py-2 text-left text-[12px] hover:bg-zinc-100 sm:min-h-0 sm:px-2 sm:py-1.5">
               <Archive size={12} className="shrink-0 text-zinc-400"/>
               <span className="truncate text-zinc-800">{handoff.successorName ? L(`交给${handoff.successorName}`, `Handed over to ${handoff.successorName}`) : L("交接", "Handover")} · {handoff.outcome ? outcomeLabel[handoff.outcome] : handoff.state === 'cancelled' ? L("已取消", "Cancelled") : handoff.state === 'rolled_back' ? L("已回滚", "Rolled Back") : handoff.state === 'proposed' ? L("等你确认", "Pending Approval") : L("进行中", "Running")}</span>
               <span className="ml-auto shrink-0 text-zinc-400">{sinceLabel(handoff.completedAt ?? handoff.createdAt)}</span>
@@ -210,15 +210,15 @@ export function CatProfile({ onOpenSession, onOpenCeremony }: { onOpenSession(id
       <p className="text-[11.5px] leading-5 text-zinc-400">{early.note}</p>
       <button type="button" aria-expanded={early.mode === 'confirm' ? confirmEarly : undefined}
         onClick={() => early.mode === 'progress' ? onOpenCeremony(overview.handoff?.id) : setConfirmEarly(value => !value)}
-        className="mt-0.5 text-[11.5px] text-zinc-500 underline decoration-zinc-300 underline-offset-2 hover:text-zinc-800">
+        className="mt-0.5 inline-flex min-h-[40px] items-center text-[12px] text-zinc-500 underline decoration-zinc-300 underline-offset-2 hover:text-zinc-800 sm:min-h-0 sm:text-[11.5px]">
         {early.label}
       </button>
       {early.mode === 'confirm' && confirmEarly && <div role="group" aria-label={L("确认提前交接", "Confirm Early Handover")} className="mt-2 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-2 text-[12px] leading-5 text-zinc-600">
         <p>{L("现在只是发起提议，还要在交接仪式里再点一次「开始交接」才会执行。交接后当前主会话归档成只读，新猫接班。", "This only creates a proposal; click \"Start Handover\" in the ceremony to execute. The current main session archives as read-only when the successor takes over.")}</p>
         {info.busy && <p className="mt-0.5 text-amber-700">{L("主会话这一轮还没结束；确认后如果还在忙，会提示你等这一轮结束。", "The main session is still running a turn; you may be asked to wait until it completes.")}</p>}
-        <div className="mt-1.5 flex flex-wrap items-center gap-2">
-          <button type="button" disabled={earlyHandoff.isPending} onClick={() => setConfirmEarly(false)} className="h-7 rounded-md px-2 text-[12px] text-zinc-500 hover:bg-zinc-200 disabled:opacity-40">{L("再想想", "Cancel")}</button>
-          <button type="button" disabled={earlyHandoff.isPending} onClick={() => earlyHandoff.mutate()} className="h-7 rounded-md border border-zinc-300 bg-white px-2.5 text-[12px] font-medium text-zinc-800 hover:bg-zinc-100 disabled:opacity-40">{earlyHandoff.isPending ? L("发起中…", "Proposing…") : L("发起交接提议", "Propose Handover")}</button>
+        <div className="mt-2 flex flex-wrap items-center gap-2 sm:mt-1.5">
+          <button type="button" disabled={earlyHandoff.isPending} onClick={() => setConfirmEarly(false)} className="h-10 rounded-md px-3 text-[12.5px] text-zinc-500 hover:bg-zinc-200 disabled:opacity-40 sm:h-7 sm:px-2 sm:text-[12px]">{L("再想想", "Cancel")}</button>
+          <button type="button" disabled={earlyHandoff.isPending} onClick={() => earlyHandoff.mutate()} className="h-10 rounded-md border border-zinc-300 bg-white px-3 text-[12.5px] font-medium text-zinc-800 hover:bg-zinc-100 disabled:opacity-40 sm:h-7 sm:px-2.5 sm:text-[12px]">{earlyHandoff.isPending ? L("发起中…", "Proposing…") : L("发起交接提议", "Propose Handover")}</button>
         </div>
       </div>}
     </div>}

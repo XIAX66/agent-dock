@@ -70,7 +70,7 @@ type Conversation = {
 };
 type ChatOption = LarkAvatarChatSummary & { avatarFallbackUrl?: string };
 
-const input = 'mt-1.5 h-9 w-full rounded-lg border border-zinc-300 bg-white px-3 text-[12px] text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-zinc-500';
+const input = 'mt-1.5 h-11 w-full rounded-xl border border-zinc-300 bg-white px-3 text-[16px] text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-zinc-500 sm:h-9 sm:rounded-lg sm:text-[12px]';
 const field = 'text-[12px] font-medium text-zinc-700';
 const section = 'rounded-xl border border-zinc-200 bg-white';
 const splitList = (value: string) => value.split(/[\s,，]+/).map(item => item.trim()).filter(Boolean);
@@ -191,12 +191,12 @@ function ConnectView({
 
   if (!open) {
     return (
-      <div className="flex h-full items-center justify-center overflow-y-auto p-6">
-        <div className="w-full max-w-[620px] text-center">
+      <div className="flex h-full items-start justify-center overflow-y-auto overscroll-contain p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:items-center sm:p-6">
+        <div className="w-full max-w-[620px] py-2 text-center sm:py-0">
           <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-zinc-900 text-white shadow-sm"><Wifi size={25}/></div>
           <h2 className="mt-5 text-[22px] font-semibold tracking-tight text-zinc-900">{L("连接你的飞书账号", "Connect Your Lark Account")}</h2>
           <p className="mx-auto mt-2 max-w-[520px] text-[13px] leading-6 text-zinc-500">{L("直接扫码登录飞书网页端。消息通过本人身份的 WebSocket 常驻接收，并定时补拉群聊；收到触发词后 Agent 会结合上下文直接以你的身份回复。", "Sign in to Lark Web via QR code. Receives messages over WebSocket as your account and replies with context when triggered.")}</p>
-          <div className="mt-6 grid gap-2 text-left sm:grid-cols-3">
+          <div className="mt-6 grid grid-cols-1 gap-2 text-left sm:grid-cols-3">
             {[
               ['1', L("手机扫码", "Scan QR"), L("用飞书或 Lark App 扫码确认", "Confirm with Feishu / Lark app")],
               ['2', L("持续监听", "Live Listener"), L("WebSocket + 30 秒群聊补拉", "WebSocket + 30s group sync")],
@@ -205,27 +205,27 @@ function ConnectView({
           </div>
           {status?.lastError && <p className="mx-auto mt-4 max-w-[520px] rounded-lg bg-red-50 px-3 py-2 text-left text-[12px] text-red-700">{status.lastError}</p>}
           {config?.account && <p className="mt-5 text-[11px] text-zinc-400">{L("上次连接", "Last Connected")} <span className="text-zinc-600">{config.account.name}</span>{config.account.userId ? ` · ${config.account.userId}` : ''}</p>}
-          <Button type="primary" size="large" className="mt-6 !h-10 !rounded-lg !bg-zinc-900 !px-5 !text-[13px]" onClick={onOpen}>{config?.account ? L("重新扫码连接", "Reconnect via QR") : L("扫码连接", "Connect via QR")}</Button>
+          <Button type="primary" size="large" className="mt-6 !h-11 !w-full !rounded-xl !bg-zinc-900 !px-5 !text-[14px] sm:!h-10 sm:!w-auto sm:!rounded-lg sm:!text-[13px]" onClick={onOpen}>{config?.account ? L("重新扫码连接", "Reconnect via QR") : L("扫码连接", "Connect via QR")}</Button>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="h-full overflow-y-auto p-5">
-      <button type="button" onClick={() => setOpen(false)} className="inline-flex items-center gap-1.5 text-[12px] text-zinc-500 hover:text-zinc-900"><ArrowLeft size={13}/>{L("返回", "Back")}</button>
-      <div className="mx-auto mt-4 max-w-[860px]">
+    <div className="h-full overflow-y-auto overscroll-contain p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:p-5">
+      <button type="button" onClick={() => setOpen(false)} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 sm:min-h-0 sm:px-0 sm:text-[12px] sm:font-normal sm:text-zinc-500 sm:hover:bg-transparent"><ArrowLeft size={15} className="sm:h-[13px] sm:w-[13px]"/>{L("返回", "Back")}</button>
+      <div className="mx-auto mt-3 max-w-[860px] sm:mt-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div><h2 className="text-[20px] font-semibold text-zinc-900">{status?.connected ? L("重新连接账号", "Reconnect Account") : L("扫码连接飞书账号", "Scan QR to Connect Lark")}</h2><p className="mt-1 text-[12px] leading-5 text-zinc-500">{L("不需要 App ID、App Secret，也不需要创建机器人。", "No App ID, App Secret, or bot creation needed.")}</p></div>
+          <div><h2 className="text-[19px] font-semibold text-zinc-900 sm:text-[20px]">{status?.connected ? L("重新连接账号", "Reconnect Account") : L("扫码连接飞书账号", "Scan QR to Connect Lark")}</h2><p className="mt-1 text-[12px] leading-5 text-zinc-500">{L("不需要 App ID、App Secret，也不需要创建机器人。", "No App ID, App Secret, or bot creation needed.")}</p></div>
           <StatusPill connected={status?.connected} state={status?.state} listening={status?.listening}/>
         </div>
 
         <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
-          <div className={`${section} flex flex-col items-center p-5 text-center`}>
-            <div className="flex w-full items-center justify-between">
+          <div className={`${section} flex flex-col items-center p-4 text-center sm:p-5`}>
+            <div className="flex w-full items-center justify-between gap-2">
               <h3 className="text-[13px] font-semibold text-zinc-900">{L("手机扫码登录", "Mobile QR Sign-in")}</h3>
               <div className="flex rounded-lg bg-zinc-100 p-0.5">
-                {(['feishu', 'lark'] as const).map(value => <button key={value} type="button" onClick={() => onRegion(value)} disabled={starting} className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${region === value ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-500 hover:text-zinc-800'}`}>{value === 'feishu' ? L("飞书", "Feishu") : 'Lark'}</button>)}
+                {(['feishu', 'lark'] as const).map(value => <button key={value} type="button" onClick={() => onRegion(value)} disabled={starting} className={`min-h-[36px] rounded-md px-3 py-1 text-[12px] font-medium transition-colors sm:min-h-0 sm:px-2.5 sm:text-[11px] ${region === value ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-500 hover:text-zinc-800'}`}>{value === 'feishu' ? L("飞书", "Feishu") : 'Lark'}</button>)}
               </div>
             </div>
             <div className="mt-4 grid h-[196px] w-[196px] place-items-center rounded-2xl bg-white p-2 ring-1 ring-zinc-200">
@@ -236,9 +236,9 @@ function ConnectView({
             </div>
             <p className={`mt-3 text-[12px] leading-5 ${failed ? 'text-red-600' : 'text-zinc-600'}`}>{message || (waiting ? L("打开飞书 App，扫一扫二维码", "Open Lark / Feishu app and scan") : L("正在准备登录…", "Preparing sign-in…"))}</p>
             <p className="mt-1 text-[10px] text-zinc-400">{login?.attempt ? L(`第 ${login.attempt} / 6 次`, `Attempt ${login.attempt} / 6`) : L("扫码后请在手机上确认", "Confirm sign-in on your phone")}{login?.state === 'scanned' ? L(" · 已扫码", " · Scanned") : ''}</p>
-            <div className="mt-3 flex gap-2">
-              <Button size="small" loading={starting} onClick={onStart}>{failed || success ? L("重新生成", "Regenerate") : L("刷新二维码", "Refresh QR")}</Button>
-              <Button size="small" onClick={onCancel}>{L("取消", "Cancel")}</Button>
+            <div className="mt-3 flex w-full gap-2 sm:w-auto">
+              <Button size="middle" className="!h-10 flex-1 sm:!h-7 sm:flex-none" loading={starting} onClick={onStart}>{failed || success ? L("重新生成", "Regenerate") : L("刷新二维码", "Refresh QR")}</Button>
+              <Button size="middle" className="!h-10 flex-1 sm:!h-7 sm:flex-none" onClick={onCancel}>{L("取消", "Cancel")}</Button>
             </div>
           </div>
 
@@ -253,11 +253,11 @@ function ConnectView({
               </ul>
             </div>
             <div className={`${section} p-4`}>
-              <button type="button" onClick={() => setAdvanced(value => !value)} className="flex w-full items-center justify-between text-left"><span className="text-[12px] font-medium text-zinc-700">{L("高级：导入 Cookie", "Advanced: Import Cookie")}</span><span className="text-[11px] text-zinc-400">{advanced ? L("收起", "Collapse") : L("展开", "Expand")}</span></button>
+              <button type="button" onClick={() => setAdvanced(value => !value)} className="flex min-h-[40px] w-full items-center justify-between text-left sm:min-h-0"><span className="text-[13px] font-medium text-zinc-700 sm:text-[12px]">{L("高级：导入 Cookie", "Advanced: Import Cookie")}</span><span className="text-[12px] text-zinc-400 sm:text-[11px]">{advanced ? L("收起", "Collapse") : L("展开", "Expand")}</span></button>
               {advanced && <div className="mt-3">
                 <p className="text-[11px] leading-5 text-zinc-500">{L("扫码不可用时，可从已登录的飞书网页复制完整 Cookie。必须包含", "If QR is unavailable, paste your full Lark Web Cookie containing")} <code className="rounded bg-zinc-100 px-1">session</code>{L("。", ".")}</p>
-                <textarea value={cookie} onChange={event => setCookie(event.target.value)} placeholder="session=...; passport_web_did=...; swp_csrf_token=..." className={`${input} min-h-20 resize-y`}/>
-                <Button size="small" className="mt-2" loading={importing} disabled={!cookie.trim()} onClick={onCookieImport}>{L("导入 Cookie", "Import Cookie")}</Button>
+                <textarea value={cookie} onChange={event => setCookie(event.target.value)} placeholder="session=...; passport_web_did=...; swp_csrf_token=..." className={`${input} min-h-24 resize-y py-2 sm:min-h-20`}/>
+                <Button size="middle" className="mt-2 !h-10 !w-full sm:!h-7 sm:!w-auto" loading={importing} disabled={!cookie.trim()} onClick={onCookieImport}>{L("导入 Cookie", "Import Cookie")}</Button>
               </div>}
             </div>
           </div>
@@ -839,10 +839,10 @@ export function LarkAvatarPanel() {
               <p className="mt-0.5 truncate text-[11px] text-zinc-500">{status.data?.account?.email || status.data?.account?.userId || L(`${status.data?.region === 'lark' ? 'Lark' : '飞书'} WebSocket`, `${status.data?.region === 'lark' ? 'Lark' : 'Feishu'} WebSocket`)}</p>
             </div>
           </div>
-          <div className="grid w-full grid-cols-3 gap-1.5 sm:flex sm:w-auto sm:items-center sm:gap-2">
-            <Button size="small" className="!h-8 !w-full sm:!h-auto sm:!w-auto" icon={<RefreshCw size={12}/>} loading={poll.isPending} disabled={!listening} onClick={() => poll.mutate()}>{L("立即同步", "Sync Now")}</Button>
-            <Button size="small" className="!h-8 !w-full sm:!h-auto sm:!w-auto" icon={listening ? <Pause size={12}/> : <Play size={12}/>} loading={setListening.isPending} onClick={() => setListening.mutate(!listening)}>{listening ? L("暂停监听", "Pause") : L("恢复监听", "Resume")}</Button>
-            <Button size="small" className="!h-8 !w-full sm:!h-auto sm:!w-auto" onClick={() => openTab('settings')}>{L("连接设置", "Connection Settings")}</Button>
+          <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:gap-2">
+            <Button size="small" className="!h-10 flex-1 sm:!h-auto sm:flex-none" icon={<RefreshCw size={12}/>} loading={poll.isPending} disabled={!listening} onClick={() => poll.mutate()}>{L("立即同步", "Sync")}</Button>
+            <Button size="small" className="!h-10 flex-1 sm:!h-auto sm:flex-none" icon={listening ? <Pause size={12}/> : <Play size={12}/>} loading={setListening.isPending} onClick={() => setListening.mutate(!listening)}>{listening ? L("暂停监听", "Pause") : L("恢复监听", "Resume")}</Button>
+            <Button size="small" className="!h-10 flex-1 sm:!h-auto sm:flex-none" onClick={() => openTab('settings')}>{L("设置", "Settings")}</Button>
           </div>
         </div>
         <div className="mt-2.5 grid grid-cols-3 gap-1 rounded-xl bg-zinc-100 p-1 sm:mt-3 sm:flex sm:w-auto sm:items-center sm:gap-1 sm:rounded-none sm:bg-transparent sm:p-0">
@@ -850,7 +850,7 @@ export function LarkAvatarPanel() {
             ['overview', L("概览", "Overview")],
             ['chats', L("会话", "Chats")],
             ['settings', L("设置", "Settings")]
-          ] as const).map(([value, label]) => <button key={value} type="button" onClick={() => openTab(value)} className={`relative flex items-center justify-center rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors ${tab === value ? 'bg-white text-zinc-900 shadow-sm sm:bg-zinc-100 sm:shadow-none' : 'text-zinc-500 hover:text-zinc-800 sm:hover:bg-zinc-50'}`}>{label}{value === 'chats' && pendingDrafts.length > 0 && <span className="ml-1.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-700">{pendingDrafts.length}</span>}</button>)}
+          ] as const).map(([value, label]) => <button key={value} type="button" onClick={() => openTab(value)} className={`relative flex min-h-[40px] items-center justify-center rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors sm:min-h-0 sm:text-[12px] ${tab === value ? 'bg-white text-zinc-900 shadow-sm sm:bg-zinc-100 sm:shadow-none' : 'text-zinc-500 hover:text-zinc-800 sm:hover:bg-zinc-50'}`}>{label}{value === 'chats' && pendingDrafts.length > 0 && <span className="ml-1.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-700">{pendingDrafts.length}</span>}</button>)}
         </div>
       </div>
 
@@ -977,7 +977,7 @@ export function LarkAvatarPanel() {
             data-testid="lark-avatar-chat-list"
             className={`${mobileChatView === 'detail' && selected ? 'hidden sm:flex' : 'flex'} min-h-0 flex-1 flex-col sm:w-[270px] sm:flex-none sm:border-r sm:border-zinc-100`}
           >
-            <div className="shrink-0 p-3"><div className="relative"><Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400"/><input value={search} onChange={event => setSearch(event.target.value)} placeholder={L("搜索会话", "Search chats")} className="h-9 w-full rounded-lg bg-zinc-100 pl-8 pr-3 text-[12px] text-zinc-800 outline-none placeholder:text-zinc-400 sm:h-8"/></div></div>
+            <div className="shrink-0 p-3"><div className="relative"><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 sm:left-2.5 sm:h-[13px] sm:w-[13px]"/><input value={search} onChange={event => setSearch(event.target.value)} placeholder={L("搜索会话", "Search chats")} className="h-11 w-full rounded-xl bg-zinc-100 pl-9 pr-3 text-[16px] text-zinc-800 outline-none placeholder:text-zinc-400 sm:h-8 sm:rounded-lg sm:pl-8 sm:text-[12px]"/></div></div>
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-2">
               {filtered.map(conversation => <button key={conversation.key} type="button" data-testid={`chat-list-item-${conversation.chatId}`} onClick={() => { setSelectedKey(conversation.key); setMobileChatView('detail'); }} className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-3 text-left transition-colors sm:items-start sm:rounded-lg sm:py-2.5 ${conversation.key === selectedKey ? 'bg-zinc-100' : 'hover:bg-zinc-50'}`}><Avatar name={conversation.title} src={conversation.avatarUrl} fallbackSrc={conversation.avatarFallbackUrl} size={36}/><div className="min-w-0 flex-1"><div className="flex items-center justify-between gap-2"><span className="truncate text-[13px] font-medium text-zinc-800 sm:text-[12px]">{conversation.title}</span><span className="shrink-0 text-[10px] text-zinc-400 sm:text-[9px]">{timeLabel(conversation.latestAt)}</span></div><p className="mt-0.5 truncate text-[12px] text-zinc-500 sm:text-[11px]">{conversation.latestText || L("暂无消息", "No messages")}</p>{conversation.drafts.some(draft => draft.state === 'pending' || draft.state === 'failed') && <span className="mt-1 inline-flex items-center gap-1 text-[10px] text-amber-700"><Sparkles size={10}/>{L("有回复待补发", "Pending draft(s)")}</span>}</div><ChevronRight size={15} className="shrink-0 text-zinc-300 sm:hidden"/></button>)}
               {!filtered.length && <p className="px-3 py-10 text-center text-[12px] text-zinc-400 sm:text-[11px]">{search ? L("没有匹配的会话", "No matching chats") : L("还没有会话", "No chats yet")}</p>}
@@ -995,9 +995,9 @@ export function LarkAvatarPanel() {
                     data-testid="mobile-chat-back"
                     aria-label={L("返回会话列表", "Back to chats")}
                     onClick={() => setMobileChatView('list')}
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 sm:hidden"
+                    className="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 sm:hidden"
                   >
-                    <ArrowLeft size={16}/>
+                    <ArrowLeft size={18}/>
                   </button>
                   <Avatar name={selected.title} src={selected.avatarUrl} fallbackSrc={selected.avatarFallbackUrl} size={30}/>
                   <div className="min-w-0">
@@ -1066,7 +1066,7 @@ export function LarkAvatarPanel() {
                     })}
                     testId="lark-avatar-composer-ai"
                   />
-                  <button type="button" aria-label={L("发送消息", "Send message")} disabled={!composer.trim() || manualSend.isPending} onClick={() => manualSend.mutate({ conversation: selected, body: composer })} className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-zinc-900 text-white transition-opacity hover:bg-zinc-800 disabled:opacity-30 sm:h-8 sm:w-8"><Send size={13}/></button>
+                  <button type="button" aria-label={L("发送消息", "Send message")} disabled={!composer.trim() || manualSend.isPending} onClick={() => manualSend.mutate({ conversation: selected, body: composer })} className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-zinc-900 text-white transition-opacity hover:bg-zinc-800 disabled:opacity-30 sm:h-8 sm:w-8"><Send size={15} className="sm:h-[13px] sm:w-[13px]"/></button>
                 </div>
               </div>
             </> : <div className="grid h-full place-items-center text-center"><div><MessageCircle size={28} className="mx-auto text-zinc-300"/><p className="mt-2 text-[12px] text-zinc-400">{L("选择左侧会话查看消息", "Select a chat on the left to view messages")}</p></div></div>}
@@ -1105,7 +1105,7 @@ export function LarkAvatarPanel() {
                   <span className={field}>{L("工作目录", "Workspace")}</span>
                   <div className="mt-1.5 flex items-start gap-2">
                     <div className="min-w-0 flex-1"><SuggestedValueInput size="compact" wrapperClassName="" value={workspace} onChange={setWorkspace} label={L("工作目录", "Workspace")} placeholder={L("留空使用默认工作目录", "Leave blank for default workspace")} suggestion={selectedAgent?.cwd || capabilities.data?.workingDirectory} suggestionLabel={L("使用 Agent 默认工作目录", "Use Agent default workspace")}/></div>
-                    <button type="button" disabled={!capabilities.data?.directoryPicker || pickWorkspace.isPending} onClick={() => pickWorkspace.mutate()} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40">{pickWorkspace.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <FolderOpen size={12}/>}{L("选择", "Browse")}</button>
+                    <button type="button" disabled={!capabilities.data?.directoryPicker || pickWorkspace.isPending} onClick={() => pickWorkspace.mutate()} className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3 text-[12.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40 sm:h-9 sm:rounded-lg sm:text-[12px]">{pickWorkspace.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <FolderOpen size={13}/>}{L("选择", "Browse")}</button>
                   </div>
                 </div>
                 <label className="flex flex-col"><span className={field}>{L("单轮超时（秒）", "Turn Timeout (sec)")}</span><input className={`${input} tabular-nums`} type="number" min={0} max={86400} value={agentTimeoutSeconds} onChange={event => setAgentTimeoutSeconds(Math.min(86_400, Math.max(0, Number(event.target.value) || 0)))}/><p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{L("0 表示不限制；超时后会结束本轮。", "0 = no limit; cancels turn after timeout.")}</p></label>
@@ -1130,17 +1130,17 @@ export function LarkAvatarPanel() {
                 <div className="mt-3 space-y-3">
                   {listenChats.length > 0 && <div className="flex flex-wrap gap-1.5">{listenChats.map(id => {
                     const chat = chatOptions.find(item => item.id === id);
-                    return <span key={id} className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 py-1 pl-2 pr-1 text-[11px] text-zinc-700"><span className="max-w-[240px] truncate">{chat && chat.type !== 'unknown' ? chat.name : id}</span><button type="button" aria-label={L(`移除 ${chat?.name || id}`, `Remove ${chat?.name || id}`)} onClick={() => toggleChat(id)} className="grid h-4 w-4 place-items-center rounded text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700"><X size={10}/></button></span>;
+                    return <span key={id} className="inline-flex min-h-[36px] max-w-full items-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-50 py-1 pl-2.5 pr-1 text-[12px] text-zinc-700 sm:min-h-0 sm:rounded-lg sm:pl-2 sm:text-[11px]"><span className="max-w-[220px] truncate sm:max-w-[240px]">{chat && chat.type !== 'unknown' ? chat.name : id}</span><button type="button" aria-label={L(`移除 ${chat?.name || id}`, `Remove ${chat?.name || id}`)} onClick={() => toggleChat(id)} className="grid h-8 w-8 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700 sm:h-4 sm:w-4 sm:rounded"><X size={13} className="sm:h-[10px] sm:w-[10px]"/></button></span>;
                   })}</div>}
                   <div className="overflow-hidden rounded-xl border border-zinc-200">
                     <div className="flex items-center gap-2 border-b border-zinc-100 bg-zinc-50/70 p-2">
-                      <div className="relative min-w-0 flex-1"><Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400"/><input value={chatSearch} onChange={event => setChatSearch(event.target.value)} placeholder={L("搜索群名或 Chat ID", "Search group name or Chat ID")} className="h-8 w-full rounded-lg border border-zinc-200 bg-white pl-8 pr-3 text-[12px] text-zinc-800 outline-none placeholder:text-zinc-400 focus:border-zinc-400"/></div>
-                      <button type="button" disabled={availableChats.isFetching} onClick={() => void availableChats.refetch()} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-200 disabled:opacity-40" aria-label={L("刷新会话列表", "Refresh chat list")}><RefreshCw size={13} className={availableChats.isFetching ? 'animate-spin' : ''}/></button>
+                      <div className="relative min-w-0 flex-1"><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 sm:left-2.5 sm:h-[13px] sm:w-[13px]"/><input value={chatSearch} onChange={event => setChatSearch(event.target.value)} placeholder={L("搜索群名或 Chat ID", "Search group name or Chat ID")} className="h-11 w-full rounded-xl border border-zinc-200 bg-white pl-9 pr-3 text-[16px] text-zinc-800 outline-none placeholder:text-zinc-400 focus:border-zinc-400 sm:h-8 sm:rounded-lg sm:pl-8 sm:text-[12px]"/></div>
+                      <button type="button" disabled={availableChats.isFetching} onClick={() => void availableChats.refetch()} className="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-500 hover:bg-zinc-200 disabled:opacity-40 sm:h-8 sm:w-8 sm:rounded-lg" aria-label={L("刷新会话列表", "Refresh chat list")}><RefreshCw size={15} className={`${availableChats.isFetching ? 'animate-spin' : ''} sm:h-[13px] sm:w-[13px]`}/></button>
                     </div>
-                    <div className="max-h-[230px] overflow-y-auto p-1.5">
+                    <div className="max-h-[240px] overflow-y-auto p-1.5">
                       {filteredChatOptions.map(chat => {
                         const checked = listenChats.includes(chat.id);
-                        return <button key={chat.id} type="button" onClick={() => toggleChat(chat.id)} className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${checked ? 'bg-zinc-100' : 'hover:bg-zinc-50'}`}><Avatar name={chat.name} src={chat.avatarUrl} fallbackSrc={chat.avatarFallbackUrl} size={30}/><div className="min-w-0 flex-1"><p className="truncate text-[12px] font-medium text-zinc-800">{chat.name}</p><p className="truncate text-[10px] text-zinc-400">{chatTypeText(chat.type)}{chat.memberCount ? L(` · ${chat.memberCount} 人`, ` · ${chat.memberCount} members`) : ''} · {chat.id}</p></div><span className={`grid h-5 w-5 shrink-0 place-items-center rounded-full border ${checked ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-300 text-transparent'}`}><Check size={11}/></span></button>;
+                        return <button key={chat.id} type="button" onClick={() => toggleChat(chat.id)} className={`flex min-h-[52px] w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors sm:min-h-0 sm:rounded-lg ${checked ? 'bg-zinc-100' : 'hover:bg-zinc-50'}`}><Avatar name={chat.name} src={chat.avatarUrl} fallbackSrc={chat.avatarFallbackUrl} size={30}/><div className="min-w-0 flex-1"><p className="truncate text-[13px] font-medium text-zinc-800 sm:text-[12px]">{chat.name}</p><p className="truncate text-[10.5px] text-zinc-400 sm:text-[10px]">{chatTypeText(chat.type)}{chat.memberCount ? L(` · ${chat.memberCount} 人`, ` · ${chat.memberCount} members`) : ''} · {chat.id}</p></div><span className={`grid h-5 w-5 shrink-0 place-items-center rounded-full border ${checked ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-300 text-transparent'}`}><Check size={11}/></span></button>;
                       })}
                       {!filteredChatOptions.length && <div className="px-3 py-8 text-center text-[11px] text-zinc-400">{availableChats.isFetching ? L("正在读取飞书会话…", "Loading Lark chats…") : chatSearch ? L("没有匹配的会话", "No matching chats") : L("暂无可选会话，可使用下方手动输入", "No chats found; enter a Chat ID manually below")}</div>}
                     </div>
@@ -1190,7 +1190,7 @@ export function LarkAvatarPanel() {
                         key={val}
                         type="button"
                         onClick={() => setInboxMaxItemsInput(val)}
-                        className={`inline-flex h-6 items-center rounded-md px-2 text-[11px] font-medium transition-colors ${inboxMaxItemsInput.trim() === val ? 'bg-zinc-900 text-white' : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 hover:text-zinc-900'}`}
+                        className={`inline-flex h-10 items-center rounded-lg px-3 text-[12px] font-medium transition-colors sm:h-6 sm:rounded-md sm:px-2 sm:text-[11px] ${inboxMaxItemsInput.trim() === val ? 'bg-zinc-900 text-white' : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 hover:text-zinc-900'}`}
                       >
                         {label}
                       </button>
@@ -1221,7 +1221,7 @@ export function LarkAvatarPanel() {
                         key={val}
                         type="button"
                         onClick={() => setInboxCleanupWarnThresholdInput(val)}
-                        className={`inline-flex h-6 items-center rounded-md px-2 text-[11px] font-medium transition-colors ${inboxCleanupWarnThresholdInput.trim() === val ? 'bg-zinc-900 text-white' : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 hover:text-zinc-900'}`}
+                        className={`inline-flex h-10 items-center rounded-lg px-3 text-[12px] font-medium transition-colors sm:h-6 sm:rounded-md sm:px-2 sm:text-[11px] ${inboxCleanupWarnThresholdInput.trim() === val ? 'bg-zinc-900 text-white' : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 hover:text-zinc-900'}`}
                       >
                         {label}
                       </button>
@@ -1523,7 +1523,7 @@ export function LarkAvatarPanel() {
                     : reactionDiagnostics.dataUpdatedAt
                       ? L(`上次更新 ${fullTime(new Date(reactionDiagnostics.dataUpdatedAt).toISOString())}`, `Updated ${fullTime(new Date(reactionDiagnostics.dataUpdatedAt).toISOString())}`)
                       : L("刷新排障数据", "Refresh diagnostics")}
-                  className={`inline-flex h-8 min-w-[84px] shrink-0 items-center justify-center gap-1.5 rounded-lg px-2.5 text-[11px] transition-colors disabled:opacity-40 ${refreshState === 'failed' ? 'text-red-600 hover:bg-red-50' : 'text-zinc-500 hover:bg-zinc-100'}`}>
+                  className={`inline-flex h-10 min-w-[88px] shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 text-[12px] transition-colors disabled:opacity-40 sm:h-8 sm:min-w-[84px] sm:rounded-lg sm:px-2.5 sm:text-[11px] ${refreshState === 'failed' ? 'text-red-600 hover:bg-red-50' : 'text-zinc-500 hover:bg-zinc-100'}`}>
                   <RefreshCw size={12} className={refreshState === 'refreshing' ? 'animate-spin' : ''}/>
                   {refreshState === 'refreshing' ? L("刷新中", "Refreshing") : refreshState === 'failed' ? L("刷新失败", "Refresh failed") : refreshState === 'done' ? L("已刷新", "Refreshed") : L("刷新", "Refresh")}
                 </button>
@@ -1609,12 +1609,12 @@ export function LarkAvatarPanel() {
 
             </div>
           </div>
-          <div className="shrink-0 border-t border-zinc-200/80 bg-white px-3.5 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-4 sm:py-3">
+          <div className="shrink-0 border-t border-zinc-200/80 bg-white px-3.5 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4 sm:py-3">
             <div className="mx-auto flex max-w-[820px] flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
               <p className={`text-[11px] ${retentionInputError ? 'text-red-600' : 'text-zinc-500'}`}>
                 {retentionInputError || L("修改后点击保存，新规则立即生效。", "Click Save to apply changes immediately.")}
               </p>
-              <Button type="primary" loading={saveConfig.isPending} disabled={Boolean(retentionInputError)} onClick={() => saveConfig.mutate()} className="!h-9 !w-full !rounded-lg !bg-zinc-900 sm:!h-auto sm:!w-auto">{L("保存配置", "Save Settings")}</Button>
+              <Button type="primary" loading={saveConfig.isPending} disabled={Boolean(retentionInputError)} onClick={() => saveConfig.mutate()} className="!h-11 !w-full !rounded-xl !bg-zinc-900 !text-[14px] sm:!h-9 sm:!w-auto sm:!rounded-lg sm:!text-[12px]">{L("保存配置", "Save Settings")}</Button>
             </div>
           </div>
         </div>

@@ -230,9 +230,9 @@ function RoutingRuleCard({
             onClick={() => onMove(-1)}
             aria-label={L('上移规则优先级', 'Move route up')}
             data-testid={`routing-rule-up-${index}`}
-            className="grid h-6 w-6 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-30"
+            className="grid h-10 w-10 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-30 sm:h-6 sm:w-6"
           >
-            <ChevronUp size={13}/>
+            <ChevronUp size={15} className="sm:h-[13px] sm:w-[13px]"/>
           </button>
           <button
             type="button"
@@ -240,9 +240,9 @@ function RoutingRuleCard({
             onClick={() => onMove(1)}
             aria-label={L('下移规则优先级', 'Move route down')}
             data-testid={`routing-rule-down-${index}`}
-            className="grid h-6 w-6 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-30"
+            className="grid h-10 w-10 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-30 sm:h-6 sm:w-6"
           >
-            <ChevronDown size={13}/>
+            <ChevronDown size={15} className="sm:h-[13px] sm:w-[13px]"/>
           </button>
         </div>
 
@@ -279,7 +279,7 @@ function RoutingRuleCard({
             onClick={onSetDefault}
             disabled={isDefault}
             data-testid={`routing-rule-default-${index}`}
-            className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors ${
+            className={`inline-flex h-10 items-center gap-1 rounded-md border px-2.5 text-[12px] font-medium transition-colors sm:h-6 sm:px-2 sm:text-[11px] ${
               isDefault
                 ? 'border-sky-200 bg-sky-50 text-sky-700'
                 : 'border-zinc-200 bg-white text-zinc-500 hover:border-zinc-300 hover:text-zinc-800'
@@ -302,9 +302,9 @@ function RoutingRuleCard({
             onClick={onDelete}
             aria-label={L('删除规则', 'Delete route')}
             data-testid={`routing-rule-delete-${index}`}
-            className="grid h-6 w-6 place-items-center rounded text-zinc-400 hover:bg-red-50 hover:text-red-600"
+            className="grid h-10 w-10 place-items-center rounded text-zinc-400 hover:bg-red-50 hover:text-red-600 sm:h-6 sm:w-6"
           >
-            <Trash2 size={13}/>
+            <Trash2 size={15} className="sm:h-[13px] sm:w-[13px]"/>
           </button>
         </div>
       </div>
@@ -846,7 +846,7 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
                 disabled={draft.routes.length >= ROUTING_POLICY_MAX_ROUTES}
                 onClick={handleAddRoute}
                 data-testid="routing-add-rule"
-                className="ui-press inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40"
+                className="ui-press inline-flex h-10 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40 sm:h-8 sm:px-2.5 sm:text-[12px]"
               >
                 <Plus size={13}/>
                 <span>{L('新增规则', 'Add Route')}</span>
@@ -958,12 +958,12 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
 
           {/* Collapsible Live Prompt Preview */}
           <div className="overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50/70">
-            <div className="flex items-center justify-between gap-2 px-3 py-2">
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 sm:py-2">
               <button
                 type="button"
                 data-testid="routing-preview-toggle"
                 onClick={() => setPreviewOpen(open => !open)}
-                className="flex min-w-0 flex-1 items-center gap-2 text-left text-[12px] font-medium text-zinc-800 hover:text-zinc-950"
+                className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2 text-left text-[12px] font-medium text-zinc-800 hover:text-zinc-950 sm:min-h-0"
               >
                 {previewOpen ? <ChevronDown size={14} className="shrink-0 text-zinc-400"/> : <ChevronRight size={14} className="shrink-0 text-zinc-400"/>}
                 <Eye size={13} className="shrink-0 text-zinc-500"/>
@@ -979,7 +979,7 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
                 <button
                   type="button"
                   onClick={() => void handleCopyPreview()}
-                  className="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900"
+                  className="inline-flex h-9 shrink-0 items-center gap-1 rounded border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 sm:h-6 sm:px-2 sm:text-[11px]"
                 >
                   {copiedPreview ? <Check size={11} className="text-emerald-600"/> : <Copy size={11}/>}
                   <span>{copiedPreview ? L('已复制', 'Copied') : L('复制', 'Copy')}</span>
@@ -1040,25 +1040,25 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
           )}
 
           {/* Footer Action Bar */}
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50/75 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50/75 px-3 py-2.5 sm:py-2">
             <button
               type="button"
               disabled={resetMutation.isPending || saveMutation.isPending}
               onClick={() => resetMutation.mutate()}
               data-testid="routing-reset-button"
-              className="ui-press inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40"
+              className="ui-press inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-8 sm:flex-none sm:rounded-md sm:text-[12px]"
             >
               {resetMutation.isPending ? <Spinner size={12}/> : <RotateCcw size={12}/>}
               <span>{L('恢复默认', 'Reset Defaults')}</span>
             </button>
 
-            <div className="ml-auto flex items-center gap-2">
+            <div className="flex flex-1 items-center justify-end gap-2 sm:ml-auto sm:flex-none">
               <button
                 type="button"
                 disabled={!canSave}
                 onClick={() => saveMutation.mutate()}
                 data-testid="routing-save-button"
-                className="ui-press inline-flex h-8 items-center gap-1.5 rounded-md bg-zinc-900 px-3.5 text-[12px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40"
+                className="ui-press inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 text-[12.5px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40 sm:h-8 sm:w-auto sm:rounded-md sm:text-[12px]"
               >
                 {saveMutation.isPending && <Spinner size={12}/>}
                 <span>{L('保存策略并热生效', 'Save & Hot-Reload')}</span>

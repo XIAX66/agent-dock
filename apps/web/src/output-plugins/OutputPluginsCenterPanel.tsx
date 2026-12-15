@@ -42,7 +42,7 @@ function CopyMiniButton({ text, label }: { text: string; label: string }) {
         type="button"
         aria-label={label}
         onClick={handleCopy}
-        className="ui-press inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-zinc-200 bg-[rgb(var(--surface))] px-2 text-[11px] font-medium text-zinc-600 hover:border-zinc-300 hover:text-zinc-900"
+        className="ui-press inline-flex h-9 shrink-0 items-center gap-1 rounded-md border border-zinc-200 bg-[rgb(var(--surface))] px-2.5 text-[12px] font-medium text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 sm:h-6 sm:px-2 sm:text-[11px]"
       >
         {copied ? <Check size={11} className="text-emerald-600"/> : <Copy size={11}/>}
         <span>{copied ? L("已复制", "Copied") : L("复制", "Copy")}</span>
@@ -157,12 +157,12 @@ function PluginCatalogCard({
         />
       </div>
 
-      <div className="border-t border-zinc-200/75 bg-zinc-50/50 px-3.5 py-2 sm:px-4">
+      <div className="border-t border-zinc-200/75 bg-zinc-50/50 px-3.5 py-1.5 sm:px-4 sm:py-2">
         <button
           type="button"
           aria-expanded={expanded}
           onClick={() => setExpanded(value => !value)}
-          className="flex w-full items-center gap-1.5 text-left text-[11.5px] font-medium text-zinc-600 hover:text-zinc-900"
+          className="flex min-h-[44px] w-full items-center gap-1.5 text-left text-[12px] font-medium text-zinc-600 hover:text-zinc-900 sm:min-h-0 sm:text-[11.5px]"
         >
           <ChevronRight size={13} className={`shrink-0 transition-transform duration-150 ${expanded ? 'rotate-90' : ''}`}/>
           <Code2 size={12} className="shrink-0 text-zinc-400"/>
@@ -339,7 +339,7 @@ export function OutputPluginsCenterPanel({ flat = false }: { flat?: boolean } = 
                     data-testid="output-plugins-reload"
                     disabled={reloadLocal.isPending}
                     onClick={() => reloadLocal.mutate()}
-                    className="ui-press ml-auto inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-[11.5px] font-medium text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100 disabled:opacity-50"
+                    className="ui-press ml-auto inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-[12px] font-medium text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100 disabled:opacity-50 sm:h-7 sm:px-2.5 sm:text-[11.5px]"
                   >
                     <RefreshCw size={11} className={reloadLocal.isPending ? 'animate-spin' : ''}/>
                     <span>{reloadLocal.isPending ? L("扫描中…", "Scanning…") : L("重新扫描", "Rescan")}</span>
@@ -377,7 +377,7 @@ export function OutputPluginsCenterPanel({ flat = false }: { flat?: boolean } = 
                     type="button"
                     aria-expanded={templateOpen}
                     onClick={() => setTemplateOpen(value => !value)}
-                    className="flex w-full items-center gap-1.5 text-left text-[11.5px] font-medium text-zinc-600 hover:text-zinc-900"
+                    className="flex min-h-[44px] w-full items-center gap-1.5 text-left text-[12px] font-medium text-zinc-600 hover:text-zinc-900 sm:min-h-0 sm:text-[11.5px]"
                   >
                     <ChevronRight size={13} className={`shrink-0 transition-transform duration-150 ${templateOpen ? 'rotate-90' : ''}`}/>
                     <span>{L("查看声明式插件 JSON 模板（release-signoff.json）", "View Declarative Plugin JSON Template (release-signoff.json)")}</span>

@@ -759,7 +759,7 @@ export function ThemeStudioDialog({
                 disabled={busyId === 'reset'}
                 onClick={() => void handleResetDefault()}
                 aria-label={L("恢复默认主题", "Reset to Default Theme")}
-                className="ui-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50"
+                className="ui-press inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50 sm:h-8 sm:px-2.5"
               >
                 <RotateCcw size={13}/>
                 <span className="hidden sm:inline">{L("恢复默认", "Reset")}</span>
@@ -772,7 +772,7 @@ export function ThemeStudioDialog({
                   type="button"
                   onClick={handleClose}
                   aria-label={L("关闭主题工坊", "Close Theme Studio")}
-                  className="ui-press grid h-8 w-8 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                  className="ui-press grid h-10 w-10 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 sm:h-8 sm:w-8"
                 >
                   <X size={16}/>
                 </button>
@@ -782,7 +782,7 @@ export function ThemeStudioDialog({
         </div>
 
         {/* 四大功能工作区标签条 */}
-        <div className="flex shrink-0 flex-col gap-2 border-b border-zinc-200/80 bg-zinc-50/60 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+        <div className="flex shrink-0 flex-col gap-2 border-b border-zinc-200/80 bg-zinc-50/60 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
           <SlidingSegmented<StudioTab>
             ariaLabel={L("主题工坊工作区", "Theme Studio tabs")}
             role="tablist"
@@ -797,12 +797,12 @@ export function ThemeStudioDialog({
               setTab(next);
             }}
             className="w-full sm:w-auto"
-            itemClassName="px-2 sm:px-3"
+            itemClassName="px-1.5 text-[12px] sm:px-3"
             options={[
-              { value: 'gallery', label: <><Palette size={13}/><span>{L("画廊", "Gallery")}</span></> },
-              { value: 'ai', label: <><Sparkles size={13}/><span>{L("AI 定制", "AI Creator")}</span></> },
-              { value: 'vscode', label: <><FolderArchive size={13}/><span>VS Code</span></> },
-              { value: 'editor', label: <><SlidersHorizontal size={13}/><span>{L("调色板", "Palette")}</span></> }
+              { value: 'gallery', label: <><Palette size={13} className="hidden sm:inline"/><span className="truncate">{L("画廊", "Gallery")}</span></> },
+              { value: 'ai', label: <><Sparkles size={13} className="hidden sm:inline"/><span className="truncate">{L("AI 定制", "AI")}</span></> },
+              { value: 'vscode', label: <><FolderArchive size={13} className="hidden sm:inline"/><span className="truncate">VS Code</span></> },
+              { value: 'editor', label: <><SlidersHorizontal size={13} className="hidden sm:inline"/><span className="truncate">{L("调色板", "Palette")}</span></> }
             ]}
           />
           <div className="hidden items-center gap-2 text-[11.5px] text-zinc-500 sm:flex">
@@ -816,7 +816,7 @@ export function ThemeStudioDialog({
         {statusMessage && (
           <div
             role={statusMessage.tone === 'error' ? 'alert' : 'status'}
-            className={`ui-status-banner-in mx-4 mt-3 flex shrink-0 items-center gap-2 rounded-xl border px-3 py-2 text-[12.5px] sm:mx-5 ${
+            className={`ui-status-banner-in mx-3.5 mt-3 flex shrink-0 items-center gap-2 rounded-xl border px-3 py-2 text-[12.5px] sm:mx-5 ${
               statusMessage.tone === 'error'
                 ? 'border-red-200 bg-red-50 text-red-700'
                 : statusMessage.tone === 'success'
@@ -831,16 +831,16 @@ export function ThemeStudioDialog({
                 type="button"
                 aria-label={L("关闭状态提示", "Dismiss status notice")}
                 onClick={() => setStatusMessage(null)}
-                className="grid h-5 w-5 shrink-0 place-items-center rounded hover:bg-zinc-200/50"
+                className="grid h-8 w-8 shrink-0 place-items-center rounded hover:bg-zinc-200/50 sm:h-5 sm:w-5"
               >
-                <X size={12}/>
+                <X size={13}/>
               </button>
             </HoverTooltip>
           </div>
         )}
 
         {/* 主滚动内容区 */}
-        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-4 sm:px-5">
+        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-3.5 py-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-5 sm:pb-4">
           {/* ============ 1. 主题画廊 ============ */}
           {tab === 'gallery' && (
             <div className="ui-view-fade space-y-5">
@@ -855,7 +855,7 @@ export function ThemeStudioDialog({
                       key={item.value}
                       type="button"
                       onClick={() => setGalleryFilter(item.value)}
-                      className={`ui-press h-7 rounded-full border px-3 text-[12px] font-medium ${
+                      className={`ui-press h-10 rounded-full border px-3.5 text-[12.5px] font-medium sm:h-7 sm:px-3 sm:text-[12px] ${
                         galleryFilter === item.value
                           ? 'border-accent bg-accent text-accent-fg'
                           : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900'
@@ -865,16 +865,16 @@ export function ThemeStudioDialog({
                     </button>
                   ))}
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <div className="relative min-w-0 flex-1 sm:w-52 sm:flex-none">
-                    <Search size={12} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400"/>
+                <div className="flex flex-wrap items-center gap-2 sm:gap-1.5">
+                  <div className="relative min-w-0 flex-1 basis-full sm:w-52 sm:flex-none sm:basis-auto">
+                    <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 sm:left-2.5 sm:h-3 sm:w-3"/>
                     <input
                       type="text"
                       value={galleryQuery}
                       onChange={event => setGalleryQuery(event.target.value)}
                       placeholder={L("筛选主题…", "Filter themes…")}
                       aria-label={L("筛选主题", "Filter themes")}
-                      className="ui-field h-7 w-full rounded-lg border border-zinc-200 bg-white pl-7 pr-6 text-[12px] text-zinc-900 placeholder:text-zinc-400"
+                      className="ui-field h-11 w-full rounded-lg border border-zinc-200 bg-white pl-9 pr-10 text-[16px] text-zinc-900 placeholder:text-zinc-400 sm:h-7 sm:pl-7 sm:pr-6 sm:text-[12px]"
                     />
                     {galleryQuery && (
                       <HoverTooltip content={L("清空搜索", "Clear search")}>
@@ -882,9 +882,9 @@ export function ThemeStudioDialog({
                           type="button"
                           aria-label={L("清空主题搜索", "Clear theme search")}
                           onClick={() => setGalleryQuery('')}
-                          className="absolute right-1.5 top-1/2 grid h-4 w-4 -translate-y-1/2 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+                          className="absolute right-1.5 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 sm:h-4 sm:w-4"
                         >
-                          <X size={11}/>
+                          <X size={13}/>
                         </button>
                       </HoverTooltip>
                     )}
@@ -892,16 +892,16 @@ export function ThemeStudioDialog({
                   <button
                     type="button"
                     onClick={() => setTab('ai')}
-                    className="ui-press inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-100"
+                    className="ui-press inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-100 sm:h-7 sm:flex-none sm:gap-1 sm:px-2.5 sm:text-[12px]"
                   >
-                    <Sparkles size={12} className="text-amber-600"/>{L("AI 定制", "AI Creator")}
+                    <Sparkles size={13} className="text-amber-600"/>{L("AI 定制", "AI Creator")}
                   </button>
                   <button
                     type="button"
                     onClick={() => setTab('vscode')}
-                    className="ui-press inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-100"
+                    className="ui-press inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-100 sm:h-7 sm:flex-none sm:gap-1 sm:px-2.5 sm:text-[12px]"
                   >
-                    <Upload size={12} className="text-blue-600"/>{L("导入 VS Code", "Import VS Code")}
+                    <Upload size={13} className="text-blue-600"/>{L("导入 VS Code", "Import VS Code")}
                   </button>
                 </div>
               </div>
@@ -913,9 +913,8 @@ export function ThemeStudioDialog({
                   <button
                     type="button"
                     onClick={() => { setGalleryFilter('all'); setGalleryQuery(''); }}
-                    className="ui-press mt-1 h-7 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-100"
+                    className="ui-press mt-1 h-10 rounded-lg border border-zinc-200 bg-white px-4 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-100 sm:h-7 sm:px-3 sm:text-[12px]"
                   >
-                    
                     {L("清空筛选", "Clear Filters")}
                   </button>
                 </div>
@@ -999,9 +998,8 @@ export function ThemeStudioDialog({
                         onCloseDialog: handleClose,
                         onOpenLlmSettings
                       })}
-                      className="ui-press h-8 shrink-0 rounded-lg border border-amber-300 bg-white px-3 text-[12px] font-medium text-amber-900 hover:bg-amber-100/70"
+                      className="ui-press h-10 shrink-0 rounded-lg border border-amber-300 bg-white px-3.5 text-[12.5px] font-medium text-amber-900 hover:bg-amber-100/70 sm:h-8 sm:px-3 sm:text-[12px]"
                     >
-                      
                       {L("前往配置模型端点", "Configure Model Endpoint")}
                     </button>
                   )}
@@ -1040,7 +1038,7 @@ export function ThemeStudioDialog({
                   }}
                   placeholder={L("例如：雨夜东京霓虹赛博感，深靛蓝底色配柔和青蓝高亮，适合深夜长时间写代码…", "e.g., Rainy Tokyo cyberpunk indigo canvas with soft cyan accents, comfortable for late-night coding…")}
                   aria-label={L("主题配色诉求描述", "Theme palette prompt")}
-                  className="ui-field w-full resize-none rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-[13px] leading-6 text-zinc-900 placeholder:text-zinc-400"
+                  className="ui-field w-full resize-none rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-[16px] leading-6 text-zinc-900 placeholder:text-zinc-400 sm:text-[13px]"
                 />
 
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1050,7 +1048,7 @@ export function ThemeStudioDialog({
                       key={item.id}
                       type="button"
                       onClick={() => { setAiPrompt(item.prompt); setAiMode(item.mode); }}
-                      className="ui-press rounded-full border border-zinc-200 bg-white px-2.5 py-1 text-[11.5px] text-zinc-600 hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-900"
+                      className="ui-press min-h-[38px] rounded-full border border-zinc-200 bg-white px-3 py-1.5 text-[12px] text-zinc-600 hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 sm:min-h-0 sm:px-2.5 sm:py-1 sm:text-[11.5px]"
                     >
                       {item.label}
                     </button>
@@ -1061,14 +1059,13 @@ export function ThemeStudioDialog({
                   <span className="text-[11.5px] text-zinc-400">
                     {llm.configured && llm.model ? L(`当前模型：${llm.model}`, `Model: ${llm.model}`) : L("未配置模型端点时按钮自动置灰", "Disabled until an LLM endpoint is configured")}
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
                     {aiGenerating && (
                       <button
                         type="button"
                         onClick={() => { aiAbortRef.current?.abort(); setAiGenerating(false); }}
-                        className="ui-press h-8 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-600 hover:bg-zinc-100"
+                        className="ui-press h-11 rounded-xl border border-zinc-200 bg-white px-3.5 text-[13px] font-medium text-zinc-600 hover:bg-zinc-100 sm:h-8 sm:rounded-lg sm:px-3 sm:text-[12px]"
                       >
-                        
                         {L("取消", "Cancel")}
                       </button>
                     )}
@@ -1077,14 +1074,14 @@ export function ThemeStudioDialog({
                         <span
                           tabIndex={0}
                           data-testid="theme-ai-generate-unconfigured"
-                          className="inline-flex cursor-not-allowed rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50"
+                          className="inline-flex w-full cursor-not-allowed rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50 sm:w-auto"
                         >
                           <button
                             type="button"
                             disabled
                             aria-disabled="true"
                             aria-label={L("AI 生成配色主题（需先配置 LLM 模型端点）", "Generate AI Theme (Configure LLM endpoint first)")}
-                            className="pointer-events-none inline-flex h-9 items-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-100 px-4 text-[12.5px] font-medium text-zinc-400 opacity-65"
+                            className="pointer-events-none inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-100 px-4 text-[13px] font-medium text-zinc-400 opacity-65 sm:h-9 sm:w-auto sm:text-[12.5px]"
                           >
                             <Sparkles size={14}/>
                             <span>{L("AI 生成配色", "Generate Theme")}</span>
@@ -1097,7 +1094,7 @@ export function ThemeStudioDialog({
                         disabled={!aiPrompt.trim() || aiGenerating}
                         onClick={() => void handleAiGenerate()}
                         data-testid="theme-ai-generate-btn"
-                        className="ui-press inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-[12.5px] font-medium text-accent-fg shadow-sm hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                        className="ui-press inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-medium text-accent-fg shadow-sm hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 sm:h-9 sm:w-auto sm:text-[12.5px]"
                       >
                         {aiGenerating ? <Spinner size={13} label={L("正在生成主题", "Generating theme")}/> : <Wand2 size={14}/>}
                         <span>{aiGenerating ? L("正在构思色板…", "Crafting palette…") : L("AI 生成配色", "Generate Theme")}</span>
@@ -1125,7 +1122,7 @@ export function ThemeStudioDialog({
                     <button
                       type="button"
                       onClick={() => toggleThemePreview(aiResult.theme)}
-                      className={`ui-press inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium ${
+                      className={`ui-press inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-medium sm:h-8 sm:px-2.5 sm:text-[12px] ${
                         isPreviewingTheme(aiResult.theme.id)
                           ? 'border-amber-300 bg-amber-50 text-amber-800'
                           : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100'
@@ -1154,7 +1151,7 @@ export function ThemeStudioDialog({
                         <button
                           type="button"
                           onClick={() => loadThemeIntoEditor(aiResult.theme, true)}
-                          className="ui-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-100"
+                          className="ui-press inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-100 sm:h-8 sm:flex-none sm:text-[12px]"
                         >
                           <SlidersHorizontal size={12.5}/>{L("进入调色板微调", "Fine-Tune Palette")}
                         </button>
@@ -1162,7 +1159,7 @@ export function ThemeStudioDialog({
                           type="button"
                           disabled={busyId === 'ai-save'}
                           onClick={() => void handleSaveAiTheme()}
-                          className="ui-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-50"
+                          className="ui-press inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-50 sm:h-8 sm:flex-none sm:text-[12px]"
                         >
                           <Check size={13}/>{L("保存并立即应用", "Save & Apply")}
                         </button>
@@ -1184,10 +1181,11 @@ export function ThemeStudioDialog({
                   value={vscInputMode}
                   onChange={setVscInputMode}
                   className="w-full sm:w-auto"
+                  itemClassName="px-1.5 sm:px-2.5"
                   options={[
-                    { value: 'file', label: <><Upload size={11}/>{L("上传 .vsix / JSON", "Upload .vsix / JSON")}</> },
-                    { value: 'source', label: <><Globe size={11}/>{L("Marketplace / 路径", "Marketplace / Path")}</> },
-                    { value: 'json', label: <><FileCode2 size={11}/>{L("粘贴 JSONC", "Paste JSONC")}</> }
+                    { value: 'file', label: <><Upload size={11} className="hidden sm:inline"/><span className="sm:hidden">{L("上传文件", "File")}</span><span className="hidden sm:inline">{L("上传 .vsix / JSON", "Upload .vsix / JSON")}</span></> },
+                    { value: 'source', label: <><Globe size={11} className="hidden sm:inline"/><span className="sm:hidden">{L("市场 / 路径", "Market")}</span><span className="hidden sm:inline">{L("Marketplace / 路径", "Marketplace / Path")}</span></> },
+                    { value: 'json', label: <><FileCode2 size={11} className="hidden sm:inline"/><span className="sm:hidden">JSONC</span><span className="hidden sm:inline">{L("粘贴 JSONC", "Paste JSONC")}</span></> }
                   ]}
                 />
                 <span className="text-[11.5px] text-zinc-400">{L("支持多变体 .vsix、include 继承与 JSONC 注释", "Supports multi-variant .vsix, include inheritance & JSONC comments")}</span>
@@ -1248,13 +1246,13 @@ export function ThemeStudioDialog({
                       placeholder={L("enkia.tokyo-night 或 https://marketplace.visualstudio.com/items?itemName=... 或 ~/.vscode/extensions/...", "enkia.tokyo-night or https://marketplace.visualstudio.com/items?itemName=... or ~/.vscode/extensions/...")}
                       aria-label={L("VS Code Marketplace 链接、扩展 ID 或本机路径", "VS Code Marketplace URL, extension ID, or local path")}
                       spellCheck={false}
-                      className="ui-field h-9 min-w-0 flex-1 rounded-xl border border-zinc-200 bg-white px-3 font-mono text-[12.5px] text-zinc-900 placeholder:text-zinc-400"
+                      className="ui-field h-11 min-w-0 flex-1 rounded-xl border border-zinc-200 bg-white px-3 font-mono text-[16px] text-zinc-900 placeholder:text-zinc-400 sm:h-9 sm:text-[12.5px]"
                     />
                     <button
                       type="button"
                       disabled={!vscSourceText.trim() || vscParsing}
                       onClick={() => void parseVsCodePayload({ source: vscSourceText.trim() })}
-                      className="ui-press inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-accent px-4 text-[12.5px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-45"
+                      className="ui-press inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-45 sm:h-9 sm:text-[12.5px]"
                     >
                       {vscParsing ? <Spinner size={13} label={L("解析中", "Parsing")}/> : <Globe size={13.5}/>}
                       <span>{vscParsing ? L("解析中…", "Parsing…") : L("解析主题", "Parse Theme")}</span>
@@ -1267,7 +1265,7 @@ export function ThemeStudioDialog({
                         key={id}
                         type="button"
                         onClick={() => setVscSourceText(id)}
-                        className="rounded-md border border-zinc-200 bg-white px-2 py-0.5 font-mono text-[11px] text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                        className="min-h-[36px] rounded-md border border-zinc-200 bg-white px-2.5 py-1 font-mono text-[11.5px] text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 sm:min-h-0 sm:px-2 sm:py-0.5 sm:text-[11px]"
                       >
                         {id}
                       </button>
@@ -1286,14 +1284,14 @@ export function ThemeStudioDialog({
                     placeholder={L("{\n  // 支持注释与尾逗号\n  \"name\": \"My Theme\",\n  \"type\": \"dark\",\n  \"colors\": {\n    \"editor.background\": \"#1a1b26\",\n    \"editor.foreground\": \"#c0caf5\",\n    \"button.background\": \"#7aa2f7\",\n  }\n}", "{\n  // Comments and trailing commas supported\n  \"name\": \"My Theme\",\n  \"type\": \"dark\",\n  \"colors\": {\n    \"editor.background\": \"#1a1b26\",\n    \"editor.foreground\": \"#c0caf5\",\n    \"button.background\": \"#7aa2f7\",\n  }\n}")}
                     aria-label={L("VS Code 主题 JSONC 内容", "VS Code theme JSONC content")}
                     spellCheck={false}
-                    className="ui-field w-full resize-y rounded-xl border border-zinc-200 bg-white px-3 py-2.5 font-mono text-[12px] leading-5 text-zinc-900 placeholder:text-zinc-400"
+                    className="ui-field w-full resize-y rounded-xl border border-zinc-200 bg-white px-3 py-2.5 font-mono text-[16px] leading-5 text-zinc-900 placeholder:text-zinc-400 sm:text-[12px]"
                   />
                   <div className="flex justify-end">
                     <button
                       type="button"
                       disabled={!vscJsonText.trim() || vscParsing}
                       onClick={() => void parseVsCodePayload({ jsonText: vscJsonText.trim(), fileName: 'pasted-theme.jsonc' })}
-                      className="ui-press inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-[12.5px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-45"
+                      className="ui-press inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-45 sm:h-9 sm:w-auto sm:text-[12.5px]"
                     >
                       {vscParsing ? <Spinner size={13} label={L("解析中", "Parsing")}/> : <FileCode2 size={14}/>}
                       <span>{L("解析 JSONC", "Parse JSONC")}</span>
@@ -1315,15 +1313,14 @@ export function ThemeStudioDialog({
                         <span className="text-[12px] text-zinc-500">{L("共", "")} {vscBundle.variants.length}  {L("个变体", " variant(s)")}</span>
                       </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                       {vscBundle.variants.length > 1 && (
                         <button
                           type="button"
                           disabled={vscImporting}
                           onClick={() => void handleConfirmVsCodeImport(true)}
-                          className="ui-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
+                          className="ui-press inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 sm:h-8 sm:flex-none sm:text-[12px]"
                         >
-                          
                           {L("导入全部并应用选中", "Import All & Apply Selected")}
                         </button>
                       )}
@@ -1332,7 +1329,7 @@ export function ThemeStudioDialog({
                         disabled={vscImporting || !vscSelectedLabel}
                         onClick={() => void handleConfirmVsCodeImport(false)}
                         data-testid="vscode-import-apply-btn"
-                        className="ui-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-50"
+                        className="ui-press inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-50 sm:h-8 sm:flex-none sm:text-[12px]"
                       >
                         {vscImporting ? <Spinner size={12} label={L("导入中", "Importing")}/> : <Check size={13}/>}
                         <span>{L("导入并立即应用", "Import & Apply")}</span>
@@ -1377,13 +1374,13 @@ export function ThemeStudioDialog({
                                 type="button"
                                 aria-label={previewing ? L(`退出预览 ${variant.label}`, `Stop previewing ${variant.label}`) : L(`预览 ${variant.label}`, `Preview ${variant.label}`)}
                                 onClick={event => { event.stopPropagation(); toggleThemePreview(variant.theme); }}
-                                className={`ui-press grid h-7 w-7 shrink-0 place-items-center rounded-lg border ${
+                                className={`ui-press grid h-10 w-10 shrink-0 place-items-center rounded-lg border sm:h-7 sm:w-7 ${
                                   previewing
                                     ? 'border-amber-300 bg-amber-50 text-amber-800'
                                     : 'border-zinc-200 bg-white text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900'
                                 }`}
                               >
-                                {previewing ? <EyeOff size={13}/> : <Eye size={13}/>}
+                                {previewing ? <EyeOff size={14}/> : <Eye size={14}/>}
                               </button>
                             </HoverTooltip>
                           </div>
@@ -1396,7 +1393,6 @@ export function ThemeStudioDialog({
 
               <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 px-3.5 py-2.5 text-[12px] leading-5 text-zinc-600">
                 <strong className="font-semibold text-zinc-800">{L("会话直发快捷方式：", "Chat shortcut: ")}</strong>
-                
                 {L("也可以直接把", "You can also drag a")} <code className="rounded bg-zinc-100 px-1 py-0.5 font-mono text-[11px]">.vsix</code> / <code className="rounded bg-zinc-100 px-1 py-0.5 font-mono text-[11px]">.json</code> / <code className="rounded bg-zinc-100 px-1 py-0.5 font-mono text-[11px]">.jsonc</code>  {L("拖进任意会话输入框发给小猫或 Agent，它会直接运行", "file into any chat composer and the Agent will run")} <code className="rounded bg-zinc-100 px-1 py-0.5 font-mono text-[11px]">{L("agent-dock theme import-vscode &lt;路径&gt; --apply", "agent-dock theme import-vscode <path> --apply")}</code>  {L("为你实时换肤。", "to apply it live.")}
               </div>
             </div>
@@ -1406,7 +1402,7 @@ export function ThemeStudioDialog({
           {tab === 'editor' && (
             <div className="ui-view-fade space-y-4">
               {/* 顶部元信息 + 实时 Mini UI + 对比度仪表盘 */}
-              <div className="grid grid-cols-1 gap-4 rounded-2xl border border-zinc-200 bg-zinc-50/40 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,300px)]">
+              <div className="grid grid-cols-1 gap-4 rounded-2xl border border-zinc-200 bg-zinc-50/40 p-3.5 sm:p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,300px)]">
                 <div className="space-y-3 min-w-0">
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_auto]">
                     <div>
@@ -1416,7 +1412,7 @@ export function ThemeStudioDialog({
                         value={editName}
                         onChange={event => setEditName(event.target.value)}
                         placeholder={L("给你的专属主题起个名字", "Name your custom theme")}
-                        className="ui-field h-9 w-full rounded-xl border border-zinc-200 bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400"
+                        className="ui-field h-11 w-full rounded-xl border border-zinc-200 bg-white px-3 text-[16px] text-zinc-900 placeholder:text-zinc-400 sm:h-9 sm:text-[13px]"
                       />
                     </div>
                     <div>
@@ -1426,7 +1422,7 @@ export function ThemeStudioDialog({
                         size="sm"
                         value={editMode}
                         onChange={next => setEditMode(next)}
-                        className="h-9"
+                        className="h-11 w-full sm:h-9 sm:w-auto"
                         options={[
                           { value: 'light', label: <><Sun size={12}/>{L("浅色", "Light")}</> },
                           { value: 'dark', label: <><Moon size={12}/>{L("深色", "Dark")}</> }
@@ -1442,7 +1438,7 @@ export function ThemeStudioDialog({
                       value={editDescription}
                       onChange={event => setEditDescription(event.target.value)}
                       placeholder={L("例如：低蓝光护眼深夜工作台", "e.g., Low-blue-light dark desk for late nights")}
-                      className="ui-field h-8 w-full rounded-xl border border-zinc-200 bg-white px-3 text-[12.5px] text-zinc-900 placeholder:text-zinc-400"
+                      className="ui-field h-11 w-full rounded-xl border border-zinc-200 bg-white px-3 text-[16px] text-zinc-900 placeholder:text-zinc-400 sm:h-8 sm:text-[12.5px]"
                     />
                   </div>
 
@@ -1456,7 +1452,7 @@ export function ThemeStudioDialog({
                       <button
                         type="button"
                         onClick={handleAutoHealEditor}
-                        className="ui-press inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-[11.5px] font-medium text-zinc-700 hover:bg-zinc-100"
+                        className="ui-press inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-100 sm:h-7 sm:gap-1 sm:px-2.5 sm:text-[11.5px]"
                       >
                         <ShieldCheck size={12} className="text-emerald-600"/>{L("一键护眼修正", "Auto-Fix Contrast")}
                       </button>
@@ -1493,7 +1489,7 @@ export function ThemeStudioDialog({
                     <button
                       type="button"
                       onClick={() => setLivePreviewEditor(v => !v)}
-                      className={`ui-press inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium ${
+                      className={`ui-press inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] font-medium sm:h-8 sm:text-[12px] ${
                         livePreviewEditor
                           ? 'border-amber-300 bg-amber-50 text-amber-800'
                           : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100'
@@ -1510,9 +1506,9 @@ export function ThemeStudioDialog({
                           setEditTokens({ ...getDefaultThemeForMode(editMode).tokens });
                           setHexDrafts({});
                         }}
-                        className="ui-press grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                        className="ui-press grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 sm:h-8 sm:w-8"
                       >
-                        <RotateCcw size={13}/>
+                        <RotateCcw size={14}/>
                       </button>
                     </HoverTooltip>
                   </div>
@@ -1533,14 +1529,14 @@ export function ThemeStudioDialog({
                         const draftVal = hexDrafts[key] ?? currentHex;
                         const invalid = draftVal !== currentHex && normalizeHexColor(draftVal) === null;
                         return (
-                          <div key={key} className="flex items-center gap-2 rounded-lg px-1 py-0.5 hover:bg-zinc-50">
-                            <label className="relative h-7 w-7 shrink-0 cursor-pointer overflow-hidden rounded-lg border border-zinc-300 shadow-inner">
+                          <div key={key} className="flex items-center gap-2 rounded-lg px-1 py-1 hover:bg-zinc-50 sm:py-0.5">
+                            <label className="relative h-10 w-10 shrink-0 cursor-pointer overflow-hidden rounded-lg border border-zinc-300 shadow-inner sm:h-7 sm:w-7">
                               <input
                                 type="color"
                                 value={currentHex}
                                 aria-label={L(`选择${label}颜色`, `Pick ${label} color`)}
                                 onChange={event => updateEditorToken(key, event.target.value)}
-                                className="absolute -inset-2 h-12 w-12 cursor-pointer border-0 bg-transparent p-0"
+                                className="absolute -inset-2 h-14 w-14 cursor-pointer border-0 bg-transparent p-0 sm:h-12 sm:w-12"
                               />
                             </label>
                             <div className="min-w-0 flex-1">
@@ -1554,7 +1550,7 @@ export function ThemeStudioDialog({
                               spellCheck={false}
                               onChange={event => updateEditorToken(key, event.target.value)}
                               onBlur={() => setHexDrafts(prev => { const next = { ...prev }; delete next[key]; return next; })}
-                              className="ui-field h-7 w-[90px] shrink-0 rounded-lg border border-zinc-200 bg-white px-2 font-mono text-[11.5px] text-zinc-800"
+                              className="ui-field h-10 w-[108px] shrink-0 rounded-lg border border-zinc-200 bg-white px-2 font-mono text-[16px] text-zinc-800 sm:h-7 sm:w-[90px] sm:text-[11.5px]"
                             />
                           </div>
                         );
@@ -1569,20 +1565,18 @@ export function ThemeStudioDialog({
 
         {/* 调色板底栏操作条 */}
         {tab === 'editor' && (
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-zinc-200 bg-zinc-50/70 px-4 py-3 sm:px-5">
-            <div className="text-[11.5px] text-zinc-500">
-              
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-zinc-200 bg-zinc-50/70 px-3.5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 sm:pb-3">
+            <div className="hidden text-[11.5px] text-zinc-500 sm:block">
               {L("保存时会自动经过 WCAG 对比度守护并同步广播到所有已打开窗口", "Saving runs WCAG contrast guards and syncs across all open windows")}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
               {editId && (
                 <button
                   type="button"
                   disabled={savingEditor}
                   onClick={() => void handleSaveEditor(true)}
-                  className="ui-press h-8 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
+                  className="ui-press h-11 flex-1 rounded-lg border border-zinc-200 bg-white px-3 text-[13px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 sm:h-8 sm:flex-none sm:text-[12px]"
                 >
-                  
                   {L("另存为新主题", "Save as Copy")}
                 </button>
               )}
@@ -1591,7 +1585,7 @@ export function ThemeStudioDialog({
                 disabled={savingEditor || !editName.trim()}
                 onClick={() => void handleSaveEditor(false)}
                 data-testid="theme-editor-save-btn"
-                className="ui-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-4 text-[12px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-45"
+                className="ui-press inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-4 text-[13px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-45 sm:h-8 sm:flex-none sm:text-[12px]"
               >
                 {savingEditor ? <Spinner size={12} label={L("保存中", "Saving")}/> : <Check size={13}/>}
                 <span>{editId ? L("保存修改并应用", "Save & Apply") : L("保存主题并应用", "Save & Apply")}</span>
@@ -1695,17 +1689,15 @@ function ThemeCard({
               <button
                 type="button"
                 onClick={onDelete}
-                className="ui-press h-6 rounded-md bg-red-600 px-2 text-[11px] font-medium text-white hover:bg-red-700"
+                className="ui-press h-9 rounded-md bg-red-600 px-2.5 text-[12px] font-medium text-white hover:bg-red-700 sm:h-6 sm:px-2 sm:text-[11px]"
               >
-                
                 {L("确认删除", "Confirm Delete")}
               </button>
               <button
                 type="button"
                 onClick={onCancelDelete}
-                className="ui-press h-6 rounded-md px-1.5 text-[11px] text-zinc-500 hover:bg-zinc-100"
+                className="ui-press h-9 rounded-md px-2 text-[12px] text-zinc-500 hover:bg-zinc-100 sm:h-6 sm:px-1.5 sm:text-[11px]"
               >
-                
                 {L("取消", "Cancel")}
               </button>
             </>
@@ -1716,9 +1708,9 @@ function ThemeCard({
                   type="button"
                   aria-label={L(`编辑主题 ${localized.name}`, `Edit theme ${localized.name}`)}
                   onClick={onEdit}
-                  className="ui-press grid h-7 w-7 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                  className="ui-press grid h-10 w-10 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 sm:h-7 sm:w-7"
                 >
-                  <SlidersHorizontal size={13}/>
+                  <SlidersHorizontal size={14}/>
                 </button>
               </HoverTooltip>
               <HoverTooltip content={L("导出主题 JSON", "Export theme JSON")}>
@@ -1726,9 +1718,9 @@ function ThemeCard({
                   type="button"
                   aria-label={L(`导出主题 ${localized.name}`, `Export theme ${localized.name}`)}
                   onClick={onExport}
-                  className="ui-press grid h-7 w-7 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                  className="ui-press grid h-10 w-10 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 sm:h-7 sm:w-7"
                 >
-                  <Download size={13}/>
+                  <Download size={14}/>
                 </button>
               </HoverTooltip>
               {onDelete && theme.source !== 'builtin' && (
@@ -1737,9 +1729,9 @@ function ThemeCard({
                     type="button"
                     aria-label={L(`删除主题 ${localized.name}`, `Delete theme ${localized.name}`)}
                     onClick={onDelete}
-                    className="ui-press grid h-7 w-7 place-items-center rounded-lg text-zinc-500 hover:bg-red-50 hover:text-red-600"
+                    className="ui-press grid h-10 w-10 place-items-center rounded-lg text-zinc-500 hover:bg-red-50 hover:text-red-600 sm:h-7 sm:w-7"
                   >
-                    <Trash2 size={13}/>
+                    <Trash2 size={14}/>
                   </button>
                 </HoverTooltip>
               )}

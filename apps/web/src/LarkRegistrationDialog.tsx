@@ -18,10 +18,10 @@ export function LarkRegistrationDialog({ onClose, onComplete }: { onClose(): voi
   const [remaining] = useCountDown({ targetDate: state.kind === 'waiting' ? state.expiresAt : undefined });
   const expired = state.kind === 'waiting' && Date.now() >= state.expiresAt;
   const busy = state.kind === 'starting' || state.kind === 'saving';
-  const buttonClass = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md px-3 text-[12px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 disabled:opacity-50';
-  return <div className="ui-overlay fixed inset-0 z-50 grid place-items-center bg-scrim/30 p-4" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
+  const buttonClass = 'inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3.5 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 disabled:opacity-50 sm:min-h-9 sm:rounded-md sm:px-3 sm:text-[12px]';
+  return <div className="ui-overlay fixed inset-0 z-[70] grid place-items-center bg-scrim/30 p-3 sm:p-4" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
     <div ref={panel} role="dialog" aria-modal="true" aria-labelledby="lark-registration-title" className="ui-dialog flex max-h-[calc(100dvh-2rem)] w-full max-w-[440px] flex-col overflow-hidden rounded-[14px] border border-zinc-200 bg-white shadow-xl">
-      <div className="flex items-center justify-between border-b border-zinc-100 px-4 py-3"><h2 id="lark-registration-title" className="text-[16px] font-semibold text-zinc-900">{L("扫码创建飞书机器人", "Scan QR to Create Lark Bot")}</h2><button ref={closeButton} type="button" aria-label={L("关闭扫码创建", "Close QR registration")} onClick={close} className={`${buttonClass} text-zinc-500 hover:bg-zinc-100`}><X size={16}/></button></div>
+      <div className="flex items-center justify-between border-b border-zinc-100 px-4 py-2.5 sm:py-3"><h2 id="lark-registration-title" className="text-[16px] font-semibold text-zinc-900">{L("扫码创建飞书机器人", "Scan QR to Create Lark Bot")}</h2><button ref={closeButton} type="button" aria-label={L("关闭扫码创建", "Close QR registration")} onClick={close} className={`${buttonClass} w-11 px-0 text-zinc-500 hover:bg-zinc-100 sm:w-auto sm:px-3`}><X size={16}/></button></div>
       <div className="space-y-4 overflow-y-auto px-5 py-5 text-[12px] leading-5 text-zinc-600">
         <p>{L("使用飞书扫码，在授权页确认应用名称和权限。完成后自动保存凭证，再配置工作区、可用成员和 Agent。", "Scan with Lark to authorize the new app. Credentials save automatically before configuring workspace, allowlist, and Agent.")}</p>
         <div aria-live="polite">

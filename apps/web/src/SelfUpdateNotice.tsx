@@ -170,21 +170,21 @@ function ServerUpdateNotice({ enabled }: { enabled: boolean }) {
     ? L(`当前是前台运行的 AgentDock 进程，界面无法重启它。请先在终端按 Ctrl-C 停止，再执行 npm install -g @agent-dock/cli@${data.distTag}，然后重新启动；需要后台常驻可改用 agent-dock start。`, `AgentDock is running in the foreground and cannot self-restart. Press Ctrl-C in terminal, run npm install -g @agent-dock/cli@${data.distTag}, and start again (or use agent-dock start for background mode).`)
     : L(`桌面版请在 AgentDock 应用内升级；浏览器访问时请在运行服务的那台机器上执行 npm install -g @agent-dock/cli@${data.distTag} && agent-dock restart。`, `Update via the desktop app, or run npm install -g @agent-dock/cli@${data.distTag} && agent-dock restart on the host machine.`);
   return <>
-    {showBanner && <div className="mb-2 flex h-9 items-center gap-2 rounded-lg border border-zinc-200 bg-white/80 pl-2.5 pr-1 text-[12px] text-zinc-600 shadow-[0_1px_2px_rgba(24,24,27,.04)]">
+    {showBanner && <div className="mb-2 flex min-h-[44px] items-center gap-2 rounded-lg border border-zinc-200 bg-white/80 pl-2.5 pr-1 text-[12.5px] text-zinc-600 shadow-[0_1px_2px_rgba(24,24,27,.04)] sm:min-h-0 sm:h-9 sm:text-[12px]">
       {updating ? <Spinner size={13} className="shrink-0 text-zinc-400"/> : <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"/>}
       <HoverTooltip content={target ? L(`${data.distTag} 通道 ${target}`, `${data.distTag} channel ${target}`) : L("新版本", "New version")}>
         <span className="min-w-0 flex-1 truncate">{updating ? L("正在升级，完成后自动刷新", "Updating — page will reload automatically") : <>{L("新版本", "New version")} <span className="font-mono text-zinc-800">{shortVersion(target!)}</span>  {L("可用", "available")}</>}</span>
       </HoverTooltip>
       {!updating && <HoverTooltip content={data.canUpdate ? L("安装新版本并重启服务", "Install update and restart service") : L("查看手动升级方式", "View manual update instructions")}>
-        <button type="button" onClick={() => { if (updating) return; if (!data.canUpdate) { setHintOpen(true); return; } start.reset(); setConfirmOpen(true); }} className="h-7 shrink-0 rounded-md px-2 text-[12px] font-medium text-zinc-900 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50">{L("升级", "Update")}</button>
+        <button type="button" onClick={() => { if (updating) return; if (!data.canUpdate) { setHintOpen(true); return; } start.reset(); setConfirmOpen(true); }} className="h-10 shrink-0 rounded-md px-3 text-[13px] font-medium text-zinc-900 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50 sm:h-7 sm:px-2 sm:text-[12px]">{L("升级", "Update")}</button>
       </HoverTooltip>}
     </div>}
-    <div className="flex h-8 items-center gap-2 text-[12px]">
+    <div className="flex min-h-[44px] items-center gap-2 text-[13px] sm:min-h-0 sm:h-8 sm:text-[12px]">
       <HoverTooltip content={data.currentVersion}><span className="min-w-0 flex-1 truncate">AgentDock <span className="font-mono">{shortVersion(data.currentVersion)}</span></span></HoverTooltip>
       {/* 有更新提示时也要保留手动检查：服务端缓存 30 分钟，刚发完版时横幅上的版本号
           可能已经过期，没有这个入口就只能等缓存自然失效。 */}
       <HoverTooltip content={updating ? L("升级进行中", "Updating") : check.isPending ? L("正在检查更新", "Checking for updates") : L("检查更新", "Check Updates")}>
-        <button type="button" aria-label={L("检查更新", "Check Updates")} disabled={check.isPending || updating} onClick={() => check.mutate()} className="ml-auto grid h-7 w-7 shrink-0 place-items-center rounded-md text-zinc-400 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50 disabled:pointer-events-none"><RefreshCw size={13} strokeWidth={2} className={check.isPending ? 'animate-spin text-zinc-500' : ''}/></button>
+        <button type="button" aria-label={L("检查更新", "Check Updates")} disabled={check.isPending || updating} onClick={() => check.mutate()} className="ml-auto grid h-10 w-10 shrink-0 place-items-center rounded-lg text-zinc-400 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50 disabled:pointer-events-none sm:h-7 sm:w-7 sm:rounded-md"><RefreshCw size={14} strokeWidth={2} className={`${check.isPending ? 'animate-spin text-zinc-500' : ''} sm:h-[13px] sm:w-[13px]`}/></button>
       </HoverTooltip>
     </div>
     {/* 侧边栏带 transform，内部的 fixed 会以侧边栏为包含块只盖住它自己；弹窗和 toast 挂到 body 才能全屏。 */}

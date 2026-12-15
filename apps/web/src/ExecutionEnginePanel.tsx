@@ -304,7 +304,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                 data-testid="herder-reprobe-btn"
                 disabled={reProbe.isPending}
                 onClick={() => reProbe.mutate()}
-                className="ui-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+                className="ui-press inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 sm:h-8 sm:px-2.5 sm:text-[12px]"
               >
                 <RefreshCw size={12} className={reProbe.isPending ? 'animate-spin' : ''}/>
                 <span>{reProbe.isPending ? L('探测中…', 'Probing…') : L('重新探测', 'Re-probe')}</span>
@@ -376,7 +376,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                         force: true,
                         startDaemon: herderSettings?.autoStartServer ?? true
                       })}
-                      className="ui-press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white/90 px-2.5 text-[11.5px] font-medium text-zinc-700 hover:bg-white disabled:opacity-50"
+                      className="ui-press inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white/90 px-3 text-[12px] font-medium text-zinc-700 hover:bg-white disabled:opacity-50 sm:h-7 sm:px-2.5 sm:text-[11.5px]"
                     >
                       {herderInstall.isInstalling
                         ? <Spinner size={11} className="text-emerald-600"/>
@@ -421,7 +421,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                           force: false,
                           startDaemon: herderSettings?.autoStartServer ?? true
                         })}
-                        className="ui-press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-[12.5px] font-medium text-white shadow-sm hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-65"
+                        className="ui-press inline-flex h-11 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-[13px] font-medium text-white shadow-sm hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-65 sm:h-9 sm:w-auto sm:text-[12.5px]"
                       >
                         {herderInstall.isInstalling
                           ? <Spinner size={13} className="text-white"/>
@@ -516,7 +516,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                         force: Boolean(herderStatus?.binaryFound),
                         startDaemon: herderSettings?.autoStartServer ?? true
                       })}
-                      className="ui-press shrink-0 rounded-md border border-red-200 bg-white px-2 py-0.5 text-[11px] font-medium text-red-700 hover:bg-red-50"
+                      className="ui-press h-9 shrink-0 rounded-md border border-red-200 bg-white px-3 text-[12px] font-medium text-red-700 hover:bg-red-50 sm:h-auto sm:px-2 sm:py-0.5 sm:text-[11px]"
                     >
                       {L('重试', 'Retry')}
                     </button>
@@ -531,7 +531,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                     type="button"
                     data-testid="herder-manual-install-toggle"
                     onClick={() => setManualInstallOpen(open => !open)}
-                    className="inline-flex items-center gap-1 text-[11.5px] font-medium text-zinc-600 hover:text-zinc-900"
+                    className="inline-flex min-h-[44px] items-center gap-1 text-[12px] font-medium text-zinc-600 hover:text-zinc-900 sm:min-h-0 sm:text-[11.5px]"
                   >
                     <ChevronDown
                       size={12}
@@ -552,7 +552,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                           ? L('后台服务未活跃时，创建 Herdr 会话将自动拉起，或手动执行：', 'Auto-start launches herdr server on demand, or run manually:')
                           : L('快速安装与启动指引：', 'Quick Install & Start:')}
                       </div>
-                      <div className="mt-1 space-y-0.5 font-mono text-[11px] text-zinc-700">
+                      <div className="mt-1 space-y-0.5 break-all font-mono text-[11px] text-zinc-700">
                         {!herderStatus?.binaryFound && (
                           <>
                             <div>agent-dock herder install</div>
@@ -579,7 +579,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                     type="button"
                     data-testid="herder-mode-shared"
                     onClick={() => setSessionName('')}
-                    className={`ui-press flex-1 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
+                    className={`ui-press min-h-[44px] flex-1 rounded-lg border px-2.5 py-1.5 text-[12.5px] font-medium transition-colors sm:min-h-0 sm:text-[12px] ${
                       isolationMode === 'shared'
                         ? 'border-zinc-900 bg-zinc-900 text-white'
                         : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'
@@ -591,7 +591,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                     type="button"
                     data-testid="herder-mode-isolated"
                     onClick={() => { if (!sessionName.trim()) setSessionName('agentdock'); }}
-                    className={`ui-press flex-1 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
+                    className={`ui-press min-h-[44px] flex-1 rounded-lg border px-2.5 py-1.5 text-[12.5px] font-medium transition-colors sm:min-h-0 sm:text-[12px] ${
                       isolationMode === 'isolated'
                         ? 'border-zinc-900 bg-zinc-900 text-white'
                         : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'
@@ -618,7 +618,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                   onChange={e => setSessionName(e.target.value)}
                   placeholder={L('留空共享默认，或填如 agentdock', 'Empty for shared default, or e.g. agentdock')}
                   spellCheck={false}
-                  className="ui-field mt-1.5 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-[12px] text-zinc-800 placeholder:text-zinc-400"
+                  className="ui-field mt-1.5 h-11 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-[16px] text-zinc-800 placeholder:text-zinc-400 sm:h-8 sm:text-[12px]"
                 />
               </div>
 
@@ -633,7 +633,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                   onChange={e => setBinaryPath(e.target.value)}
                   placeholder="herdr"
                   spellCheck={false}
-                  className="ui-field mt-1.5 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-[12px] text-zinc-800 placeholder:text-zinc-400"
+                  className="ui-field mt-1.5 h-11 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-[16px] text-zinc-800 placeholder:text-zinc-400 sm:h-8 sm:text-[12px]"
                 />
               </div>
 
@@ -648,7 +648,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                   onChange={e => setSocketPath(e.target.value)}
                   placeholder="~/.config/herdr/herdr.sock"
                   spellCheck={false}
-                  className="ui-field mt-1.5 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-[12px] text-zinc-800 placeholder:text-zinc-400"
+                  className="ui-field mt-1.5 h-11 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-[16px] text-zinc-800 placeholder:text-zinc-400 sm:h-8 sm:text-[12px]"
                 />
               </div>
             </div>
@@ -665,7 +665,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                       socketPath: socketPath.trim()
                     }
                   })}
-                  className="ui-press h-8 rounded-lg bg-zinc-900 px-3 text-[12px] font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+                  className="ui-press h-11 w-full rounded-lg bg-zinc-900 px-3.5 text-[13px] font-medium text-white hover:bg-zinc-700 disabled:opacity-50 sm:h-8 sm:w-auto sm:px-3 sm:text-[12px]"
                 >
                   {saveSettings.isPending ? L('保存中…', 'Saving…') : L('保存 Socket 配置', 'Save Socket Settings')}
                 </button>
@@ -812,7 +812,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                       </div>
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 p-0.5">
+                  <div className="flex w-full shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 p-0.5 sm:w-auto">
                     {([
                       { value: '', label: L('跟随全局', 'Default') },
                       { value: 'acpx', label: 'ACPX' },
@@ -827,7 +827,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                           onClick={() => {
                             if (!selected) updateAgentEngine.mutate({ agent, engine: opt.value });
                           }}
-                          className={`ui-press rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors ${
+                          className={`ui-press min-h-[40px] flex-1 rounded-md px-2.5 py-1.5 text-[12px] font-medium transition-colors sm:min-h-0 sm:flex-none sm:px-2 sm:py-1 sm:text-[11.5px] ${
                             selected
                               ? 'bg-white text-zinc-900 shadow-sm ring-1 ring-zinc-200'
                               : 'text-zinc-500 hover:text-zinc-800'

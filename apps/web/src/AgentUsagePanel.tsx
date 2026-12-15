@@ -349,9 +349,9 @@ export function AgentQuotaView({
             onClick={onRefresh}
             disabled={isRefreshing}
             aria-label={L(`刷新 ${displayName} 额度`, `Refresh ${displayName} quota`)}
-            className="grid h-6 w-6 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-wait disabled:opacity-50"
+            className="grid h-10 w-10 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-wait disabled:opacity-50 sm:h-6 sm:w-6"
           >
-            <RefreshCw size={12} className={isRefreshing ? 'animate-spin' : ''}/>
+            <RefreshCw size={14} className={`${isRefreshing ? 'animate-spin' : ''} sm:h-3 sm:w-3`}/>
           </button>
         </HoverTooltip>
       </div>
@@ -372,7 +372,7 @@ export function AgentQuotaView({
               type="button"
               onClick={() => onSourceChange?.(nextSourceTarget)}
               data-usage-source-switch={nextSourceTarget}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
             >
               <ArrowLeftRight size={10} className="shrink-0"/>
               <span>{switchLabel}</span>
@@ -567,7 +567,7 @@ export function AgentQuotaView({
               aria-expanded={accountsExpanded}
               data-magpie-accounts-toggle=""
               onClick={() => setAccountsExpanded(v => !v)}
-              className="flex w-full items-center justify-between rounded-lg border border-zinc-200/75 bg-white/80 px-2.5 py-1.5 text-[11px] font-medium text-zinc-600 transition-colors hover:bg-white hover:text-zinc-900"
+              className="flex min-h-[44px] w-full items-center justify-between rounded-lg border border-zinc-200/75 bg-white/80 px-3 py-2 text-[12px] font-medium text-zinc-600 transition-colors hover:bg-white hover:text-zinc-900 sm:min-h-0 sm:px-2.5 sm:py-1.5 sm:text-[11px]"
             >
               <span className="inline-flex items-center gap-1.5">
                 <Users size={11} className="shrink-0 text-zinc-400"/>

@@ -79,5 +79,5 @@ export default function PromptEditor({ value, onChange, aiContext, resetKey }: {
 }
 
 function ModeTab({ active, onClick, icon, children }: { active: boolean; onClick: () => void; icon: ReactNode; children: ReactNode }) {
-  return <button type="button" aria-pressed={active} onClick={onClick} className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[12px] ${active ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-500 hover:text-zinc-800'}`}>{icon}{children}</button>;
+  return <button type="button" aria-pressed={active} onClick={onClick} className={`inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1 text-[13px] transition-colors sm:min-h-0 sm:gap-1 sm:rounded sm:px-1.5 sm:py-0.5 sm:text-[12px] ${active ? 'bg-white font-medium text-zinc-900 shadow-sm' : 'text-zinc-500 hover:text-zinc-800'}`}>{icon}{children}</button>;
 }

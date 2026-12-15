@@ -59,11 +59,11 @@ export function AssistantSettingsDialog({ onClose, onOpenMain, onAdopt, onOpenSe
           </HoverTooltip>
           <div className="min-w-0 flex-1">
             <form className="flex items-center gap-1.5" onSubmit={event => { event.preventDefault(); if (trimmed && trimmed !== info.name) rename.mutate(trimmed); }}>
-              <input value={name} maxLength={16} onChange={event => setName(event.target.value)} aria-label={L("小猫的名字", "Companion name")} className="ui-field h-8 min-w-0 flex-1 rounded-lg border border-zinc-300 bg-white px-2.5 text-[14px] font-semibold text-zinc-900 outline-none sm:w-36 sm:flex-none"/>
+              <input value={name} maxLength={16} onChange={event => setName(event.target.value)} aria-label={L("小猫的名字", "Companion name")} className="ui-field h-11 min-w-0 flex-1 rounded-lg border border-zinc-300 bg-white px-2.5 text-[16px] font-semibold text-zinc-900 outline-none sm:h-8 sm:w-36 sm:flex-none sm:text-[14px]"/>
               <HoverTooltip content={L("随机换一个名字", "Randomize name")}>
-                <button type="button" onClick={() => setName(current => pickKittenName(current.trim()))} aria-label={L("随机换一个名字", "Randomize name")} className="ui-dice grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"><Dices size={15}/></button>
+                <button type="button" onClick={() => setName(current => pickKittenName(current.trim()))} aria-label={L("随机换一个名字", "Randomize name")} className="ui-dice grid h-11 w-11 shrink-0 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 sm:h-8 sm:w-8"><Dices size={16} className="sm:h-[15px] sm:w-[15px]"/></button>
               </HoverTooltip>
-              {trimmed && trimmed !== info.name && <button type="submit" disabled={rename.isPending} className="h-8 shrink-0 rounded-lg bg-zinc-900 px-3 text-[12px] font-medium text-white hover:bg-zinc-700 disabled:opacity-40">{rename.isPending ? L("改名中…", "Renaming…") : L("改名", "Rename")}</button>}
+              {trimmed && trimmed !== info.name && <button type="submit" disabled={rename.isPending} className="h-11 shrink-0 rounded-lg bg-zinc-900 px-3.5 text-[13px] font-medium text-white hover:bg-zinc-700 disabled:opacity-40 sm:h-8 sm:px-3 sm:text-[12px]">{rename.isPending ? L("改名中…", "Renaming…") : L("改名", "Rename")}</button>}
             </form>
             <p className="mt-1.5 text-[12px] text-zinc-500">{info.status}  {L("· 认领于", "· Adopted ")} {sinceLabel(info.companion?.adoptedAt ?? main.createdAt) || L("刚刚", "just now")} · {info.counts.open}  {L("张便签还没收尾", " open note(s)")}</p>
             <p className="mt-0.5 truncate font-mono text-[11px] text-zinc-400" title={main.cwd ? `${main.id} · ${main.cwd}` : main.id}>
@@ -72,8 +72,8 @@ export function AssistantSettingsDialog({ onClose, onOpenMain, onAdopt, onOpenSe
           </div>
         </div>
         <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:flex-col sm:items-end sm:gap-1.5">
-          <button type="button" onClick={onOpenMain} className="h-8 flex-1 rounded-lg bg-zinc-900 px-3 text-[12px] font-medium text-white hover:bg-zinc-700 sm:flex-none">{L("打开主会话", "Open Main Session")}</button>
-          <button type="button" disabled={release.isPending} onClick={() => setConfirmRelease(true)} className="h-8 rounded-lg px-2.5 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40 sm:h-7 sm:px-2">{L("让它休息", "Put to Rest")}</button>
+          <button type="button" onClick={onOpenMain} className="h-11 flex-1 rounded-lg bg-zinc-900 px-3.5 text-[13px] font-medium text-white hover:bg-zinc-700 sm:h-8 sm:flex-none sm:px-3 sm:text-[12px]">{L("打开主会话", "Open Main Session")}</button>
+          <button type="button" disabled={release.isPending} onClick={() => setConfirmRelease(true)} className="h-11 rounded-lg border border-zinc-200 px-3 text-[12.5px] text-zinc-600 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40 sm:h-7 sm:border-0 sm:px-2 sm:text-[12px] sm:text-zinc-500">{L("让它休息", "Put to Rest")}</button>
         </div>
       </div> : <div className="flex flex-col gap-3 border-b border-zinc-100 px-4 py-4 sm:flex-row sm:items-center sm:gap-4 sm:px-5">
         <div className="flex min-w-0 flex-1 items-center gap-3.5 sm:gap-4">
@@ -81,10 +81,10 @@ export function AssistantSettingsDialog({ onClose, onOpenMain, onAdopt, onOpenSe
           <div className="min-w-0 flex-1">
             <p className="text-[14px] font-semibold text-zinc-900">{L("还没有认领小猫", "No Companion Adopted")}</p>
             <p className="mt-1 text-[12px] leading-5 text-zinc-500">{L("认领后它就是你的主会话：派侧边会话干活、盯进度、验收结果，派出去的事都贴成便签。", "Once adopted, it becomes your main session to delegate, supervise, and review side-session tasks as sticky notes.")}</p>
-            {inviteDismissed && <button type="button" onClick={() => useCompanionStore.getState().dismissInvite(false)} className="mt-1 text-[12px] text-zinc-500 underline underline-offset-2 hover:text-zinc-800">{L("重新在首页和侧栏显示邀请", "Show adoption banner again")}</button>}
+            {inviteDismissed && <button type="button" onClick={() => useCompanionStore.getState().dismissInvite(false)} className="mt-1 min-h-[36px] text-[12px] text-zinc-500 underline underline-offset-2 hover:text-zinc-800 sm:min-h-0">{L("重新在首页和侧栏显示邀请", "Show adoption banner again")}</button>}
           </div>
         </div>
-        <button type="button" onClick={onAdopt} className="inline-flex h-9 w-full shrink-0 items-center justify-center gap-1.5 rounded-full bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-700 sm:w-auto"><PawPrint size={14}/>{L("去认领", "Adopt")}</button>
+        <button type="button" onClick={onAdopt} className="inline-flex h-11 w-full shrink-0 items-center justify-center gap-1.5 rounded-full bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-700 sm:h-9 sm:w-auto"><PawPrint size={14}/>{L("去认领", "Adopt")}</button>
       </div>}
 
       {info.adopted && main && <CompanionPetPicker activeFallback={info.pet}/>}
@@ -125,7 +125,7 @@ export function AssistantSettingsDialog({ onClose, onOpenMain, onAdopt, onOpenSe
       <div className="flex h-12 shrink-0 items-center gap-3 border-b border-zinc-100 px-4">
         <div className="flex items-center gap-2 text-[16px] font-semibold text-zinc-900"><PawPrint size={16}/>{L("小猫与督办", "Companion & Supervision")}</div>
         {attention > 0 && <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[11px] leading-none text-amber-700">{attention}  {L("项待你处理", " need attention")}</span>}
-        <button ref={closeRef} type="button" onClick={onClose} aria-label={L("关闭", "Close")} className="ml-auto grid h-8 w-8 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800"><X size={16}/></button>
+        <button ref={closeRef} type="button" onClick={onClose} aria-label={L("关闭", "Close")} className="ml-auto grid h-11 w-11 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 sm:h-8 sm:w-8"><X size={18} className="sm:h-4 sm:w-4"/></button>
       </div>
       <DeferredMount placeholder={<div className="min-h-0 flex-1 overflow-y-auto px-4 py-3"><DeferredSkeleton/></div>}>
         {body}

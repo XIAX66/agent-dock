@@ -89,8 +89,8 @@ export function LarkTurnSyncControls({
 }) {
   const L = useBi();
   const compact = variant === 'compact';
-  const padX = compact ? 'px-3' : 'px-4';
-  const padY = compact ? 'py-2.5' : 'py-3';
+  const padX = compact ? 'px-3' : 'px-3.5 sm:px-4';
+  const padY = compact ? 'py-2.5' : 'py-3.5 sm:py-3';
   const copy = TARGET_COPY[targetKind];
 
   const setEnabled = (enabled: boolean) => {

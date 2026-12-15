@@ -342,7 +342,7 @@ export function TaskRecoverySettingsDialog({
                         disabled={disabledGuardrails || saveMutation.isPending}
                         data-testid={`task-recovery-window-${preset.value}`}
                         onClick={() => updateConfig({ windowMinutes: preset.value })}
-                        className={`h-7 rounded-lg border px-2.5 text-[12px] font-medium transition-colors disabled:opacity-50 ${
+                        className={`h-10 rounded-lg border px-3 text-[12.5px] font-medium transition-colors disabled:opacity-50 sm:h-7 sm:px-2.5 sm:text-[12px] ${
                           active
                             ? 'border-sky-300 bg-sky-50 text-sky-800 dark:text-sky-200'
                             : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
@@ -363,7 +363,7 @@ export function TaskRecoverySettingsDialog({
                       onChange={event => setCustomWindowDraft(event.target.value)}
                       onBlur={commitCustomWindow}
                       onKeyDown={event => { if (event.key === 'Enter') commitCustomWindow(); }}
-                      className="ui-field h-7 w-16 rounded-lg border border-zinc-200 bg-white px-2 text-center text-[12px] tabular-nums text-zinc-900 disabled:opacity-50"
+                      className="ui-field h-10 w-20 rounded-lg border border-zinc-200 bg-white px-2 text-center text-[16px] tabular-nums text-zinc-900 disabled:opacity-50 sm:h-7 sm:w-16 sm:text-[12px]"
                     />
                     <span className="text-[12px] text-zinc-500">{L("分钟", "min")}</span>
                   </div>
@@ -376,7 +376,7 @@ export function TaskRecoverySettingsDialog({
                   <div className="text-[13px] font-medium text-zinc-900">{L("单任务最大自动恢复次数", "Max Auto-Recoveries per Task")}</div>
                   <div className="text-[11.5px] text-zinc-500">{L("默认 1 次，达到上限后强制暂停自动续跑，杜绝崩溃死循环。", "Default 1; pauses auto-resume after reaching the limit to prevent crash loops.")}</div>
                 </div>
-                <div className="inline-flex shrink-0 flex-wrap items-center gap-1">
+                <div className="inline-flex shrink-0 flex-wrap items-center gap-1.5 sm:gap-1">
                   {MAX_ATTEMPTS_OPTIONS.map(opt => {
                     const active = config.maxAutoAttempts === opt.value;
                     return (
@@ -386,7 +386,7 @@ export function TaskRecoverySettingsDialog({
                         disabled={disabledGuardrails || saveMutation.isPending}
                         data-testid={`task-recovery-attempts-${opt.value}`}
                         onClick={() => updateConfig({ maxAutoAttempts: opt.value })}
-                        className={`h-7 rounded-lg border px-2.5 text-[12px] font-medium transition-colors disabled:opacity-50 ${
+                        className={`h-10 rounded-lg border px-3 text-[12.5px] font-medium transition-colors disabled:opacity-50 sm:h-7 sm:px-2.5 sm:text-[12px] ${
                           active
                             ? 'border-sky-300 bg-sky-50 text-sky-800 dark:text-sky-200'
                             : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
@@ -406,7 +406,7 @@ export function TaskRecoverySettingsDialog({
                     <div className="text-[13px] font-medium text-zinc-900">{L("多任务错峰启动间隔", "Staggered Launch Interval")}</div>
                     <div className="text-[11.5px] text-zinc-500">{L("同时中断多个普通会话时按间隔排队拉起，防止并发打爆。", "Launches multiple interrupted sessions with staggered delays to prevent concurrency spikes.")}</div>
                   </div>
-                  <div className="inline-flex shrink-0 flex-wrap items-center gap-1">
+                  <div className="inline-flex shrink-0 flex-wrap items-center gap-1.5 sm:gap-1">
                     {STAGGER_PRESETS.map(opt => {
                       const active = config.staggerSeconds === opt.value;
                       return (
@@ -415,7 +415,7 @@ export function TaskRecoverySettingsDialog({
                           type="button"
                           disabled={saveMutation.isPending}
                           onClick={() => updateConfig({ staggerSeconds: opt.value })}
-                          className={`h-7 rounded-lg border px-2.5 text-[12px] font-medium transition-colors disabled:opacity-50 ${
+                          className={`h-10 rounded-lg border px-3 text-[12.5px] font-medium transition-colors disabled:opacity-50 sm:h-7 sm:px-2.5 sm:text-[12px] ${
                             active
                               ? 'border-sky-300 bg-sky-50 text-sky-800 dark:text-sky-200'
                               : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
@@ -486,7 +486,7 @@ export function TaskRecoverySettingsDialog({
                         <button
                           type="button"
                           onClick={() => { onClose(); onOpenSession(item.sessionId); }}
-                          className="ui-press inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 text-[11.5px] font-medium text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900"
+                          className="ui-press inline-flex h-10 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 sm:h-7 sm:px-2 sm:text-[11.5px]"
                         >
                           <span>{L("查看", "View")}</span>
                           <ExternalLink size={11}/>

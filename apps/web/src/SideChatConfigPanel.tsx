@@ -11,7 +11,7 @@ import { useBi } from './i18n';
 
 const labelClass = 'text-[12px] font-medium text-zinc-700';
 const hintClass = 'mt-1 text-[12px] leading-5 text-zinc-400';
-const buttonSecondary = 'ui-press flex h-9 items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40';
+const buttonSecondary = 'ui-press flex h-11 items-center justify-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 text-[13px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-9 sm:rounded-md sm:px-3 sm:text-[12px]';
 
 /**
  * 侧边对话配置面板。
@@ -160,8 +160,20 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
                 });
               }}
               options={[
-                { value: 'follow_current', label: L("跟随当前会话", "Follow Current Session") },
-                { value: 'custom_agent', label: L("指定独立 Agent", "Dedicated Agent") }
+                {
+                  value: 'follow_current',
+                  label: <>
+                    <span className="sm:hidden">{L("跟随当前", "Follow Current")}</span>
+                    <span className="hidden sm:inline">{L("跟随当前会话", "Follow Current Session")}</span>
+                  </>
+                },
+                {
+                  value: 'custom_agent',
+                  label: <>
+                    <span className="sm:hidden">{L("指定 Agent", "Custom Agent")}</span>
+                    <span className="hidden sm:inline">{L("指定独立 Agent", "Dedicated Agent")}</span>
+                  </>
+                }
               ]}
             />
 
@@ -192,10 +204,9 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
                           type="button"
                           disabled={refreshModels.isPending || models.isFetching}
                           onClick={() => refreshModels.mutate()}
-                          className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-700 disabled:opacity-40"
+                          className="inline-flex min-h-[36px] items-center gap-1 rounded-md px-2 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-40 sm:min-h-0 sm:px-0 sm:text-[11px] sm:text-zinc-400 sm:hover:bg-transparent"
                         >
                           <RefreshCw size={11} className={refreshModels.isPending || models.isFetching ? 'animate-spin' : ''}/>
-                          
                           {L("刷新模型", "Refresh models")}
                         </button>
                       )}
@@ -238,8 +249,20 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
               value={draft.openMode}
               onChange={value => patch({ openMode: value as SideChatConfig['openMode'] })}
               options={[
-                { value: 'side_pane', label: L("右侧副屏并排打开", "Open in Right Split Pane") },
-                { value: 'switch_session', label: L("直接切换到侧边会话", "Switch to Side Session") }
+                {
+                  value: 'side_pane',
+                  label: <>
+                    <span className="sm:hidden">{L("副屏并排", "Split Pane")}</span>
+                    <span className="hidden sm:inline">{L("右侧副屏并排打开", "Open in Right Split Pane")}</span>
+                  </>
+                },
+                {
+                  value: 'switch_session',
+                  label: <>
+                    <span className="sm:hidden">{L("直接切换", "Switch Session")}</span>
+                    <span className="hidden sm:inline">{L("直接切换到侧边会话", "Switch to Side Session")}</span>
+                  </>
+                }
               ]}
             />
           </section>
@@ -274,7 +297,7 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
                           key={preset}
                           type="button"
                           onClick={() => patch({ triggerPrefix: preset })}
-                          className={`rounded border px-1.5 py-0.5 font-mono transition-colors ${draft.triggerPrefix.trim() === preset ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-300'}`}
+                          className={`min-h-[34px] rounded border px-2.5 py-1 font-mono text-[12px] transition-colors sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px] ${draft.triggerPrefix.trim() === preset ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:border-zinc-300'}`}
                         >
                           {preset}
                         </button>
@@ -283,7 +306,7 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
                   </div>
                   <Input
                     size="large"
-                    className="mt-1.5 font-mono text-[12px]"
+                    className="mt-1.5 font-mono text-[16px] sm:text-[12px]"
                     maxLength={32}
                     value={draft.triggerPrefix}
                     placeholder={L("默认 /btw，也可自定义如 btw:", "Default /btw, or customize e.g. btw:")}
@@ -301,8 +324,20 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
                       value={draft.btwSessionReuse}
                       onChange={value => patch({ btwSessionReuse: value as SideChatConfig['btwSessionReuse'] })}
                       options={[
-                        { value: 'new_session', label: L("每次新建侧边会话", "New Side Session Each Time") },
-                        { value: 'reuse_latest', label: L("优先复用最近侧边会话", "Reuse Latest Side Session") }
+                        {
+                          value: 'new_session',
+                          label: <>
+                            <span className="sm:hidden">{L("每次新建", "New Each Time")}</span>
+                            <span className="hidden sm:inline">{L("每次新建侧边会话", "New Side Session Each Time")}</span>
+                          </>
+                        },
+                        {
+                          value: 'reuse_latest',
+                          label: <>
+                            <span className="sm:hidden">{L("优先复用", "Reuse Latest")}</span>
+                            <span className="hidden sm:inline">{L("优先复用最近侧边会话", "Reuse Latest Side Session")}</span>
+                          </>
+                        }
                       ]}
                     />
                   </div>
@@ -327,27 +362,25 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
     </div>
 
     <div className={flat
-      ? 'flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50/75 px-4 py-2.5'
-      : 'sticky bottom-0 flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-t border-zinc-100 bg-white px-3.5 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-2'}>
+      ? 'flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50/75 px-3.5 py-2.5 sm:px-4'
+      : 'sticky bottom-0 flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-t border-zinc-100 bg-white px-3.5 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-2 sm:pb-2'}>
       <button
         type="button"
         disabled={reset.isPending || save.isPending}
         onClick={() => reset.mutate()}
-        className={buttonSecondary}
+        className={`${buttonSecondary} flex-1 sm:flex-none`}
       >
         {reset.isPending ? <Spinner size={13}/> : <RotateCcw size={13}/>}
-        
         {L("恢复默认", "Reset Defaults")}
       </button>
-      <div className="ml-auto flex items-center gap-2">
+      <div className="flex flex-1 items-center justify-end gap-2 sm:ml-auto sm:flex-none">
         <button
           type="button"
           disabled={!canSubmit || save.isPending}
           onClick={() => save.mutate()}
-          className="ui-press flex h-9 items-center gap-1.5 rounded-md bg-zinc-900 px-4 text-[12px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40"
+          className="ui-press flex h-11 w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40 sm:h-9 sm:w-auto sm:rounded-md sm:text-[12px]"
         >
           {save.isPending && <Spinner size={13}/>}
-          
           {L("保存配置", "Save Settings")}
         </button>
       </div>

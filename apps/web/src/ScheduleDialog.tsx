@@ -91,6 +91,7 @@ import {
   type ScheduleFormState
 } from './schedule-view';
 import { bi, useBi } from './i18n';
+import { blurActiveEditableElement, shouldAutoFocusPanelInput, useIsTouchOrMobile } from './mobile-ui';
 
 type PanelViewTab = 'schedules' | 'activity';
 type ActivityStatusFilter = 'all' | ScheduleRun['status'];
@@ -154,7 +155,7 @@ function CopySnippetButton({ text, label }: { text: string; label: string }) {
         type="button"
         aria-label={label}
         onClick={copy}
-        className="ui-press inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-600 transition-colors hover:border-zinc-300 hover:text-zinc-900"
+        className="ui-press inline-flex h-9 shrink-0 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-600 transition-colors hover:border-zinc-300 hover:text-zinc-900 sm:h-6 sm:px-2 sm:text-[11px]"
       >
         {copied ? <Check size={11} className="text-emerald-600"/> : <Copy size={11}/>}
         <span>{copied ? L('已复制', 'Copied') : L('复制', 'Copy')}</span>
@@ -258,7 +259,7 @@ function RunTimelineItem({
           <button
             type="button"
             onClick={() => onOpenSession(run.sessionId!)}
-            className="ui-press inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 text-[11.5px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900"
+            className="ui-press inline-flex h-10 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900 sm:h-7 sm:px-2 sm:text-[11.5px]"
           >
             <span className="hidden max-w-[120px] truncate sm:inline">{sessionTitle || L('查看会话', 'Open')}</span>
             <span className="sm:hidden">{L('查看', 'Open')}</span>
@@ -736,16 +737,16 @@ function ScheduleCard({
 
         <div className="flex w-full items-center justify-between gap-1 sm:w-auto sm:justify-end">
           {/* 移动端操作按钮 */}
-          <div className="flex items-center gap-0.5 sm:hidden">
+          <div className="flex items-center gap-1 sm:hidden">
             <HoverTooltip content={L('立即执行一次', 'Run Now')}>
               <button
                 type="button"
                 aria-label={L('立即执行一次', 'Run Now')}
                 disabled={busy}
                 onClick={() => actions.run.mutate(schedule.id)}
-                className="ui-press grid h-7 w-7 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-900 disabled:opacity-40"
+                className="ui-press grid h-10 w-10 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-900 disabled:opacity-40"
               >
-                {actions.run.isPending && actions.run.variables === schedule.id ? <Spinner size={12}/> : <Zap size={13}/>}
+                {actions.run.isPending && actions.run.variables === schedule.id ? <Spinner size={14}/> : <Zap size={15}/>}
               </button>
             </HoverTooltip>
             <HoverTooltip content={L('编辑定时任务', 'Edit Schedule')}>
@@ -754,9 +755,9 @@ function ScheduleCard({
                 aria-label={L('编辑定时任务', 'Edit Schedule')}
                 disabled={busy}
                 onClick={() => onEdit(schedule)}
-                className="ui-press grid h-7 w-7 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-900 disabled:opacity-40"
+                className="ui-press grid h-10 w-10 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-900 disabled:opacity-40"
               >
-                <Pencil size={13}/>
+                <Pencil size={15}/>
               </button>
             </HoverTooltip>
             <HoverTooltip content={L('删除定时任务', 'Delete Schedule')}>
@@ -765,19 +766,19 @@ function ScheduleCard({
                 aria-label={L('删除定时任务', 'Delete Schedule')}
                 disabled={busy}
                 onClick={() => setConfirmDelete(true)}
-                className="ui-press grid h-7 w-7 place-items-center rounded-lg text-zinc-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
+                className="ui-press grid h-10 w-10 place-items-center rounded-lg text-zinc-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
               >
-                <Trash2 size={13}/>
+                <Trash2 size={15}/>
               </button>
             </HoverTooltip>
           </div>
           <button
             type="button"
             onClick={() => setOpen(value => !value)}
-            className="ui-press inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-900"
+            className="ui-press inline-flex h-10 items-center gap-1 rounded-md px-3 text-[12px] font-medium text-zinc-600 transition-colors hover:bg-zinc-200/60 hover:text-zinc-900 sm:h-6 sm:px-2 sm:text-[11.5px] sm:text-zinc-500"
           >
             <span>{open ? L('收起详情', 'Hide Details') : L('指令与历史', 'Prompt & History')}</span>
-            <ChevronRight size={12} className={`transition-transform duration-150 ${open ? 'rotate-90' : ''}`}/>
+            <ChevronRight size={13} className={`transition-transform duration-150 ${open ? 'rotate-90' : ''}`}/>
           </button>
         </div>
       </div>
@@ -891,7 +892,7 @@ function GlobalActivityView({
               key={chip.id}
               type="button"
               onClick={() => setStatusFilter(chip.id)}
-              className={`ui-press inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors ${
+              className={`ui-press inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-medium transition-colors sm:h-7 sm:px-2.5 sm:text-[12px] ${
                 active
                   ? 'border-zinc-300 bg-white text-zinc-900 shadow-sm'
                   : 'border-transparent bg-zinc-100/80 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800'
@@ -948,6 +949,7 @@ function ScheduleForm({
   onCancel(): void;
 }) {
   const L = useBi();
+  const isTouchOrMobile = useIsTouchOrMobile();
   const qc = useQueryClient();
   const candidates = useMemo(() => bindableSessions(sessions), [sessions]);
   const enabledAgents = useMemo(() => agents.filter(agent => !agent.disabled), [agents]);
@@ -1133,12 +1135,12 @@ function ScheduleForm({
           <div className={`rounded-lg ${promptFlash.flashClass}`}>
             <Input.TextArea
               id="schedule-prompt-input"
-              autoFocus
+              autoFocus={shouldAutoFocusPanelInput()}
               value={form.prompt}
               onChange={event => update({ prompt: event.target.value })}
               autoSize={{ minRows: 3, maxRows: 8 }}
               placeholder={L('写成能独立执行的完整指令，例如：汇总昨天群里的消息，列出待办', 'Write a self-contained instruction, e.g., Summarize yesterday\'s group chat and list action items')}
-              className="text-[13px] leading-5"
+              className="text-[16px] leading-6 sm:text-[13px] sm:leading-5"
             />
           </div>
           <span className={sub}>{L('到点时 Agent 看不到现在的对话，把背景写进去。', 'Include all context needed — the Agent may not see this chat when triggered.')}</span>
@@ -1147,7 +1149,7 @@ function ScheduleForm({
         <div className="flex flex-col gap-2">
           <span className={label}>{L('什么时候', 'When')}</span>
           <SlidingSegmented<ScheduleFormState['kind']>
-            className="self-start"
+            className="w-full sm:w-auto sm:self-start"
             size="sm"
             ariaLabel={L('触发类型', 'Trigger type')}
             value={form.kind}
@@ -1161,7 +1163,7 @@ function ScheduleForm({
             <>
               <div className="flex flex-wrap items-center gap-2">
                 <Select
-                  className="w-28"
+                  className="min-w-[120px] flex-1 sm:w-28 sm:flex-none"
                   value={form.recurrence.kind}
                   onChange={kind => setRecurrence({ kind })}
                   options={recurrenceKinds.map(item => ({ value: item.kind, label: item.label }))}
@@ -1176,13 +1178,13 @@ function ScheduleForm({
                     showNow={false}
                     value={form.recurrence.time ? dayjs(form.recurrence.time, 'HH:mm') : null}
                     onChange={value => setRecurrence({ time: value ? value.format('HH:mm') : '' })}
-                    className="w-28"
+                    className="min-w-[120px] flex-1 sm:w-28 sm:flex-none"
                   />
                 )}
                 {form.recurrence.kind === 'hourly' && (
                   <Select
                     aria-label={L('每小时的第几分', 'Minute of hour')}
-                    className="w-32"
+                    className="min-w-[130px] flex-1 sm:w-32 sm:flex-none"
                     value={form.recurrence.minute}
                     onChange={minute => setRecurrence({ minute })}
                     options={[0, 5, 10, 15, 20, 30, 45].map(minute => ({
@@ -1192,7 +1194,7 @@ function ScheduleForm({
                   />
                 )}
                 {form.recurrence.kind === 'interval' && (
-                  <Space.Compact>
+                  <Space.Compact className="w-full sm:w-auto">
                     <InputNumber<number>
                       aria-label={L('间隔', 'Interval')}
                       min={1}
@@ -1200,11 +1202,11 @@ function ScheduleForm({
                       value={form.recurrence.every}
                       onChange={value => setRecurrence({ every: value ?? 0 })}
                       prefix={<span className="text-zinc-400">{L('每', 'Every')}</span>}
-                      className="w-28"
+                      className="flex-1 sm:w-28 sm:flex-none"
                     />
                     <Select<IntervalUnit>
                       aria-label={L('间隔单位', 'Interval unit')}
-                      className="w-20"
+                      className="w-24 sm:w-20"
                       value={form.recurrence.everyUnit}
                       onChange={everyUnit => setRecurrence({ everyUnit })}
                       options={intervalUnits.map(item => ({ value: item.unit, label: item.label }))}
@@ -1255,13 +1257,14 @@ function ScheduleForm({
                 disabledDate={day => day.isBefore(dayjs(now), 'day')}
                 value={form.runAt ? dayjs(form.runAt) : null}
                 onChange={value => update({ runAt: value ? value.format('YYYY-MM-DDTHH:mm') : '' })}
-                className="w-48"
+                className="w-full sm:w-48"
               />
-              <div className="flex flex-wrap gap-1">
+              <div className="flex flex-wrap gap-1.5 sm:gap-1">
                 {oncePresets(now).map(preset => (
                   <Button
                     key={preset.label}
                     size="small"
+                    className="max-sm:!h-9 max-sm:!px-3"
                     type={form.runAt === preset.value ? 'primary' : 'text'}
                     onClick={() => update({ runAt: preset.value })}
                   >
@@ -1276,7 +1279,7 @@ function ScheduleForm({
         <div className="flex flex-col gap-2">
           <span className={label}>{L('在哪里执行', 'Where to run')}</span>
           <SlidingSegmented<ScheduleFormState['delivery']>
-            className="self-start"
+            className="w-full sm:w-auto sm:self-start"
             size="sm"
             ariaLabel={L('投递方式', 'Delivery mode')}
             value={form.delivery}
@@ -1296,6 +1299,7 @@ function ScheduleForm({
                   placeholder={L('选择 Agent', 'Select Agent')}
                   notFoundContent={L('没有可用 Agent', 'No available Agents')}
                   options={agentOptions}
+                  onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
                   onChange={agentId => update({ agentId, model: '', reasoningEffort: '' })}
                 />
               </div>
@@ -1303,10 +1307,11 @@ function ScheduleForm({
                 <span className={sub}>{L('模型', 'Model')}</span>
                 <Select
                   value={form.model}
-                  showSearch
+                  showSearch={!isTouchOrMobile}
                   optionFilterProp="label"
                   loading={models.isFetching}
                   options={modelOptions}
+                  onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
                   onChange={model => update({ model })}
                 />
               </div>
@@ -1318,6 +1323,7 @@ function ScheduleForm({
                     value={effectiveReasoningEffort}
                     loading={models.isFetching}
                     options={reasoningEffortOptions}
+                    onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
                     onChange={reasoningEffort => update({ reasoningEffort })}
                   />
                 </div>
@@ -1370,8 +1376,9 @@ function ScheduleForm({
               value={form.appendSessionId || undefined}
               placeholder={L('选择会话', 'Select Session')}
               notFoundContent={L('没有可追加的会话', 'No sessions available')}
-              showSearch
+              showSearch={!isTouchOrMobile}
               optionFilterProp="title"
+              onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
               options={[
                 {
                   value: SCHEDULE_MAIN_SESSION_ID,
@@ -1475,8 +1482,8 @@ function ScheduleForm({
           <span className="mr-auto hidden text-[12px] text-zinc-400 sm:inline">
             ⌘/Ctrl + Enter {editing ? L('保存', 'Save') : L('创建', 'Create')}
           </span>
-          <Button onClick={onCancel} disabled={saving}>{L('取消', 'Cancel')}</Button>
-          <Button type="primary" onClick={submit} loading={saving} disabled={!form.prompt.trim() || oncePast}>
+          <Button className="max-sm:!h-11 max-sm:flex-1" onClick={onCancel} disabled={saving}>{L('取消', 'Cancel')}</Button>
+          <Button className="max-sm:!h-11 max-sm:flex-1" type="primary" onClick={submit} loading={saving} disabled={!form.prompt.trim() || oncePast}>
             {editing ? L('保存修改', 'Save Changes') : L('创建', 'Create')}
           </Button>
         </div>
@@ -1605,16 +1612,16 @@ export function ScheduleDialog({
         : 'ui-dialog flex h-[100dvh] w-full max-w-4xl flex-col overflow-hidden rounded-none border-0 bg-white shadow-[0_24px_80px_rgba(24,24,27,.2)] sm:h-[min(780px,88dvh)] sm:rounded-[14px] sm:border sm:border-zinc-200'}
     >
       {showTopChrome && (
-        <div className="flex h-12 shrink-0 items-center gap-2 border-b border-zinc-100 px-4 sm:px-5">
+        <div className="flex min-h-12 shrink-0 items-center gap-2 border-b border-zinc-100 px-3.5 py-1.5 sm:h-12 sm:px-5 sm:py-0">
           {formOpen ? (
             <>
               <button
                 type="button"
                 onClick={closeForm}
                 aria-label={L('返回列表', 'Back to list')}
-                className="ui-press -ml-1.5 grid h-8 w-8 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
+                className="ui-press -ml-1.5 grid h-10 w-10 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 sm:h-8 sm:w-8"
               >
-                <ArrowLeft size={16}/>
+                <ArrowLeft size={18} className="sm:h-4 sm:w-4"/>
               </button>
               <div className={embedded ? 'text-[14px] font-semibold text-zinc-900' : 'text-[15px] font-semibold text-zinc-900'}>
                 {editing ? L('编辑定时任务', 'Edit Schedule') : L('新建定时任务', 'New Schedule')}
@@ -1639,9 +1646,9 @@ export function ScheduleDialog({
                 type="button"
                 data-testid="schedule-new-btn"
                 onClick={() => setCreating(true)}
-                className="ui-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12px] font-medium text-accent-fg transition-opacity hover:opacity-90"
+                className="ui-press inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium text-accent-fg transition-opacity hover:opacity-90 sm:h-8 sm:px-3 sm:text-[12px]"
               >
-                <Plus size={13.5}/>
+                <Plus size={14}/>
                 <span>{L('新建任务', 'New')}</span>
               </button>
             )}
@@ -1651,9 +1658,9 @@ export function ScheduleDialog({
                   type="button"
                   onClick={onClose}
                   aria-label={L('关闭', 'Close')}
-                  className="ui-press grid h-8 w-8 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800"
+                  className="ui-press grid h-10 w-10 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 sm:h-8 sm:w-8"
                 >
-                  <X size={16}/>
+                  <X size={18} className="sm:h-4 sm:w-4"/>
                 </button>
               </HoverTooltip>
             )}
@@ -1705,7 +1712,7 @@ export function ScheduleDialog({
                     type="button"
                     data-testid="schedule-empty-new-btn"
                     onClick={() => setCreating(true)}
-                    className="ui-press mt-3 inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13px] font-medium text-accent-fg transition-opacity hover:opacity-90"
+                    className="ui-press mt-3 inline-flex h-11 items-center gap-1.5 rounded-lg bg-accent px-5 text-[13.5px] font-medium text-accent-fg transition-opacity hover:opacity-90 sm:h-9 sm:px-4 sm:text-[13px]"
                   >
                     <Plus size={14}/>
                     <span>{L('新建定时任务', 'New Schedule')}</span>
@@ -1750,7 +1757,7 @@ export function ScheduleDialog({
                         type="button"
                         data-testid="schedule-new-btn"
                         onClick={() => setCreating(true)}
-                        className="ui-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12px] font-medium text-accent-fg transition-opacity hover:opacity-90"
+                        className="ui-press inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium text-accent-fg transition-opacity hover:opacity-90 sm:h-8 sm:px-3 sm:text-[12px]"
                       >
                         <Plus size={13.5}/>
                         <span>{L('新建定时任务', 'New Schedule')}</span>
@@ -1765,7 +1772,7 @@ export function ScheduleDialog({
                     <>
                       {/* 筛选条 + 搜索框 */}
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="flex min-w-0 items-center gap-1 overflow-x-auto pb-0.5 no-scrollbar">
+                        <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar sm:gap-1">
                           {filterChips.map(chip => {
                             const active = filterTab === chip.id;
                             return (
@@ -1774,7 +1781,7 @@ export function ScheduleDialog({
                                 type="button"
                                 data-testid={`schedule-filter-${chip.id}`}
                                 onClick={() => setFilterTab(chip.id)}
-                                className={`ui-press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors ${
+                                className={`ui-press inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-medium whitespace-nowrap transition-colors sm:h-7 sm:px-2.5 sm:text-[12px] ${
                                   active
                                     ? 'border-zinc-300 bg-white text-zinc-900 shadow-sm'
                                     : 'border-transparent bg-zinc-100/80 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800'
@@ -1788,8 +1795,8 @@ export function ScheduleDialog({
                           })}
                         </div>
 
-                        <div className="ui-field-within relative flex h-8 w-full items-center rounded-lg border border-zinc-200/90 bg-white px-2.5 sm:w-56">
-                          <Search size={13} className="shrink-0 text-zinc-400"/>
+                        <div className="ui-field-within relative flex h-11 w-full items-center rounded-lg border border-zinc-200/90 bg-white px-3 sm:h-8 sm:w-56 sm:px-2.5">
+                          <Search size={14} className="shrink-0 text-zinc-400 sm:h-[13px] sm:w-[13px]"/>
                           <input
                             type="text"
                             data-testid="schedule-search-input"
@@ -1797,7 +1804,7 @@ export function ScheduleDialog({
                             onChange={event => setSearchQuery(event.target.value)}
                             placeholder={L('搜索名称、指令、会话、cron…', 'Search tasks, prompts, cron…')}
                             aria-label={L('搜索定时任务', 'Search schedules')}
-                            className="min-w-0 flex-1 bg-transparent pl-2 pr-1 text-[12px] text-zinc-900 placeholder:text-zinc-400"
+                            className="min-w-0 flex-1 bg-transparent pl-2 pr-1 text-[16px] text-zinc-900 placeholder:text-zinc-400 sm:text-[12px]"
                           />
                           {searchQuery && (
                             <HoverTooltip content={L('清空搜索', 'Clear search')}>
@@ -1805,9 +1812,9 @@ export function ScheduleDialog({
                                 type="button"
                                 aria-label={L('清空搜索', 'Clear search')}
                                 onClick={() => setSearchQuery('')}
-                                className="grid h-5 w-5 shrink-0 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+                                className="grid h-9 w-9 shrink-0 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 sm:h-5 sm:w-5"
                               >
-                                <X size={11}/>
+                                <X size={13} className="sm:h-[11px] sm:w-[11px]"/>
                               </button>
                             </HoverTooltip>
                           )}
@@ -1827,7 +1834,7 @@ export function ScheduleDialog({
                             <button
                               type="button"
                               onClick={() => { setSearchQuery(''); setFilterTab('all'); }}
-                              className="ui-press mt-3 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50"
+                              className="ui-press mt-3 h-10 rounded-lg border border-zinc-200 bg-white px-4 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 sm:h-auto sm:px-3 sm:py-1.5 sm:text-[12px]"
                             >
                               {L('重置筛选', 'Reset filters')}
                             </button>

@@ -203,7 +203,7 @@ export function AgentEnvEditor({
             onClick={switchToKv}
             data-testid="agent-env-mode-kv"
             title={mode === 'dotenv' && dotenvErrors.length > 0 ? L('请先修复 .env 语法错误后再切换', 'Fix .env syntax errors before switching') : undefined}
-            className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11.5px] font-medium transition-colors disabled:opacity-45 ${
+            className={`inline-flex h-10 items-center gap-1 rounded-md px-3 text-[12px] font-medium transition-colors disabled:opacity-45 sm:h-7 sm:px-2.5 sm:text-[11.5px] ${
               mode === 'kv'
                 ? 'bg-zinc-900 text-white'
                 : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
@@ -218,7 +218,7 @@ export function AgentEnvEditor({
             aria-selected={mode === 'dotenv'}
             onClick={switchToDotenv}
             data-testid="agent-env-mode-dotenv"
-            className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11.5px] font-medium transition-colors ${
+            className={`inline-flex h-10 items-center gap-1 rounded-md px-3 text-[12px] font-medium transition-colors sm:h-7 sm:px-2.5 sm:text-[11.5px] ${
               mode === 'dotenv'
                 ? 'bg-zinc-900 text-white'
                 : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
@@ -273,9 +273,9 @@ export function AgentEnvEditor({
                       type="button"
                       onClick={() => toggleRevealDefaultKey(key)}
                       aria-label={revealed ? L('隐藏默认值', 'Hide default value') : L('显示默认值', 'Reveal default value')}
-                      className="grid h-6 w-6 shrink-0 place-items-center rounded text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700"
+                      className="grid h-9 w-9 shrink-0 place-items-center rounded text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700 sm:h-6 sm:w-6"
                     >
-                      {revealed ? <EyeOff size={12} /> : <Eye size={12} />}
+                      {revealed ? <EyeOff size={13} /> : <Eye size={13} />}
                     </button>
                   )}
                   {overridden ? (
@@ -287,7 +287,7 @@ export function AgentEnvEditor({
                       type="button"
                       onClick={() => overrideBuiltinDefault(key, value)}
                       data-testid={`agent-env-override-${key}`}
-                      className="shrink-0 rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50"
+                      className="h-9 shrink-0 rounded border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 sm:h-auto sm:px-2 sm:py-0.5 sm:text-[11px]"
                     >
                       {L('覆盖', 'Override')}
                     </button>
@@ -342,7 +342,7 @@ export function AgentEnvEditor({
                             spellCheck={false}
                             autoComplete="off"
                             data-testid="agent-env-key-input"
-                            className="ui-field h-9 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400"
+                            className="ui-field h-11 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-[16px] text-zinc-900 placeholder:text-zinc-400 sm:h-9 sm:text-[12px]"
                           />
                           {overridesDefault && !err?.key && (
                             <span className="mt-1 inline-block rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-800">
@@ -360,9 +360,9 @@ export function AgentEnvEditor({
                           onClick={() => removeRow(entry.uid)}
                           aria-label={L('删除此环境变量', 'Remove variable')}
                           data-testid="agent-env-remove-row-mobile"
-                          className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-zinc-200 bg-white text-zinc-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 sm:hidden"
+                          className="grid h-11 w-11 shrink-0 place-items-center rounded-md border border-zinc-200 bg-white text-zinc-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 sm:hidden"
                         >
-                          <Trash2 size={14} />
+                          <Trash2 size={15} />
                         </button>
                       </div>
 
@@ -382,8 +382,8 @@ export function AgentEnvEditor({
                             spellCheck={false}
                             autoComplete="off"
                             data-testid="agent-env-value-input"
-                            className={`ui-field h-9 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400 ${
-                              sensitive ? 'pr-9' : ''
+                            className={`ui-field h-11 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-[16px] text-zinc-900 placeholder:text-zinc-400 sm:h-9 sm:text-[12px] ${
+                              sensitive ? 'pr-11 sm:pr-9' : ''
                             }`}
                           />
                           {sensitive && (
@@ -392,9 +392,9 @@ export function AgentEnvEditor({
                               onClick={() => toggleRevealUid(entry.uid)}
                               aria-label={revealed ? L('隐藏敏感值', 'Hide secret value') : L('显示敏感值', 'Reveal secret value')}
                               data-testid="agent-env-toggle-secret"
-                              className="absolute right-1 top-1 grid h-7 w-7 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+                              className="absolute right-1 top-1 grid h-9 w-9 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 sm:h-7 sm:w-7"
                             >
-                              {revealed ? <EyeOff size={13} /> : <Eye size={13} />}
+                              {revealed ? <EyeOff size={14} /> : <Eye size={14} />}
                             </button>
                           )}
                         </div>
@@ -432,7 +432,7 @@ export function AgentEnvEditor({
               type="button"
               onClick={addBlankRow}
               data-testid="agent-env-add-btn"
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50"
+              className="inline-flex h-11 items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 sm:h-8 sm:px-2.5 sm:text-[12px]"
             >
               <Plus size={13} />
               <span>{L('添加环境变量', 'Add Variable')}</span>
@@ -442,7 +442,7 @@ export function AgentEnvEditor({
                 type="button"
                 onClick={addProxyPreset}
                 data-testid="agent-env-add-proxy-preset"
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-[11.5px] font-medium text-zinc-600 hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-800"
+                className="inline-flex h-11 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-600 hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-800 sm:h-8 sm:px-2.5 sm:text-[11.5px]"
               >
                 <Globe size={12} />
                 <span>{L('填入代理模板 (HTTP / HTTPS / NO_PROXY)', 'Add Proxy Template')}</span>
@@ -470,7 +470,7 @@ export function AgentEnvEditor({
                 type="button"
                 onClick={() => setDotenvSecretsUnlocked(true)}
                 data-testid="agent-env-dotenv-unlock-btn"
-                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-amber-300 bg-white px-2.5 text-[11.5px] font-medium text-amber-900 hover:bg-amber-50"
+                className="inline-flex h-10 shrink-0 items-center gap-1 rounded-md border border-amber-300 bg-white px-3 text-[12px] font-medium text-amber-900 hover:bg-amber-50 sm:h-7 sm:px-2.5 sm:text-[11.5px]"
               >
                 <Eye size={12} />
                 <span>{L('显示明文并编辑', 'Reveal & Edit')}</span>
@@ -491,7 +491,7 @@ export function AgentEnvEditor({
                   '# 每行一条 KEY=VALUE（支持 # 注释与 export 前缀）\nHTTP_PROXY=http://127.0.0.1:7890\nHTTPS_PROXY=http://127.0.0.1:7890\nNO_PROXY=localhost,127.0.0.1',
                   '# One KEY=VALUE per line (# comments and export prefix supported)\nHTTP_PROXY=http://127.0.0.1:7890\nHTTPS_PROXY=http://127.0.0.1:7890\nNO_PROXY=localhost,127.0.0.1'
                 )}
-                className="ui-field w-full resize-y rounded-lg border border-zinc-200 bg-white p-2.5 font-mono text-[12px] leading-5 text-zinc-900 placeholder:text-zinc-400"
+                className="ui-field w-full resize-y rounded-lg border border-zinc-200 bg-white p-2.5 font-mono text-[16px] leading-5 text-zinc-900 placeholder:text-zinc-400 sm:text-[12px]"
               />
               {dotenvErrors.length > 0 && (
                 <div

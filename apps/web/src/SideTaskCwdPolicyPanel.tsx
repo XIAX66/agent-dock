@@ -113,9 +113,9 @@ function WorkspaceRouteCard({
             onClick={() => onMove(-1)}
             aria-label={L('上移工作区优先级', 'Move workspace up')}
             data-testid={`cwd-workspace-up-${index}`}
-            className="grid h-6 w-6 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-30"
+            className="grid h-10 w-10 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-30 sm:h-6 sm:w-6"
           >
-            <ChevronUp size={13}/>
+            <ChevronUp size={15} className="sm:h-[13px] sm:w-[13px]"/>
           </button>
           <button
             type="button"
@@ -123,9 +123,9 @@ function WorkspaceRouteCard({
             onClick={() => onMove(1)}
             aria-label={L('下移工作区优先级', 'Move workspace down')}
             data-testid={`cwd-workspace-down-${index}`}
-            className="grid h-6 w-6 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-30"
+            className="grid h-10 w-10 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-30 sm:h-6 sm:w-6"
           >
-            <ChevronDown size={13}/>
+            <ChevronDown size={15} className="sm:h-[13px] sm:w-[13px]"/>
           </button>
         </div>
 
@@ -159,9 +159,9 @@ function WorkspaceRouteCard({
             onClick={onDelete}
             aria-label={L('删除工作区', 'Delete workspace')}
             data-testid={`cwd-workspace-delete-${index}`}
-            className="grid h-6 w-6 place-items-center rounded text-zinc-400 hover:bg-red-50 hover:text-red-600"
+            className="grid h-10 w-10 place-items-center rounded text-zinc-400 hover:bg-red-50 hover:text-red-600 sm:h-6 sm:w-6"
           >
-            <Trash2 size={13}/>
+            <Trash2 size={15} className="sm:h-[13px] sm:w-[13px]"/>
           </button>
         </div>
       </div>
@@ -219,11 +219,10 @@ function WorkspaceRouteCard({
                 type="button"
                 disabled={pickDirectory.isPending}
                 onClick={() => pickDirectory.mutate()}
-                title={L('选择本地目录', 'Browse directory')}
                 aria-label={L('选择本地目录', 'Browse directory')}
-                className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-zinc-200 bg-white text-zinc-500 hover:border-zinc-300 hover:text-zinc-900 disabled:opacity-40"
+                className="grid h-11 w-11 shrink-0 place-items-center rounded-lg border border-zinc-200 bg-white text-zinc-500 hover:border-zinc-300 hover:text-zinc-900 disabled:opacity-40 sm:h-8 sm:w-8"
               >
-                {pickDirectory.isPending ? <RefreshCw size={13} className="animate-spin"/> : <FolderOpen size={13}/>}
+                {pickDirectory.isPending ? <RefreshCw size={14} className="animate-spin"/> : <FolderOpen size={14}/>}
               </button>
             )}
           </div>
@@ -617,9 +616,27 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                 }));
               }}
               options={[
-                { value: 'inherit_main', label: L('继承主会话目录（默认）', 'Inherit Main CWD (Default)') },
-                { value: 'home', label: L('中性主目录 (~)', 'Neutral Home (~)') },
-                { value: 'custom', label: L('自定义默认目录', 'Custom Default') }
+                {
+                  value: 'inherit_main',
+                  label: <>
+                    <span className="sm:hidden">{L('继承主目录', 'Inherit Main')}</span>
+                    <span className="hidden sm:inline">{L('继承主会话目录（默认）', 'Inherit Main CWD (Default)')}</span>
+                  </>
+                },
+                {
+                  value: 'home',
+                  label: <>
+                    <span className="sm:hidden">{L('主目录 (~)', 'Home (~)')}</span>
+                    <span className="hidden sm:inline">{L('中性主目录 (~)', 'Neutral Home (~)')}</span>
+                  </>
+                },
+                {
+                  value: 'custom',
+                  label: <>
+                    <span className="sm:hidden">{L('自定义', 'Custom')}</span>
+                    <span className="hidden sm:inline">{L('自定义默认目录', 'Custom Default')}</span>
+                  </>
+                }
               ]}
             />
 
@@ -630,7 +647,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                   <button
                     type="button"
                     onClick={() => updateDraft(current => ({ ...current, defaultSideTaskCwd: '~' }))}
-                    className="text-[11px] text-zinc-500 hover:text-zinc-900"
+                    className="min-h-[36px] rounded px-2 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 sm:min-h-0 sm:px-0 sm:text-[11px] sm:hover:bg-transparent"
                   >
                     {L('填入 ~', 'Use ~')}
                   </button>
@@ -638,7 +655,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                 <div className="mt-1 flex items-center gap-1.5">
                   <Input
                     size="middle"
-                    className="flex-1 font-mono text-[12px]"
+                    className="flex-1 font-mono text-[16px] sm:text-[12px]"
                     maxLength={500}
                     value={draft.defaultSideTaskCwd ?? ''}
                     placeholder={L('例如：/Users/you/workspace 或 ~', 'e.g. /Users/you/workspace or ~')}
@@ -651,11 +668,10 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                       type="button"
                       disabled={pickDefaultDirectory.isPending}
                       onClick={() => pickDefaultDirectory.mutate()}
-                      title={L('选择目录', 'Browse directory')}
                       aria-label={L('选择默认侧边目录', 'Browse default side-task directory')}
-                      className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-zinc-200 bg-white text-zinc-500 hover:border-zinc-300 hover:text-zinc-900 disabled:opacity-40"
+                      className="grid h-11 w-11 shrink-0 place-items-center rounded-lg border border-zinc-200 bg-white text-zinc-500 hover:border-zinc-300 hover:text-zinc-900 disabled:opacity-40 sm:h-8 sm:w-8"
                     >
-                      {pickDefaultDirectory.isPending ? <RefreshCw size={13} className="animate-spin"/> : <FolderOpen size={13}/>}
+                      {pickDefaultDirectory.isPending ? <RefreshCw size={14} className="animate-spin"/> : <FolderOpen size={14}/>}
                     </button>
                   )}
                 </div>
@@ -712,7 +728,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                 disabled={draft.workspaces.length >= CWD_POLICY_MAX_WORKSPACES}
                 onClick={handleAddWorkspace}
                 data-testid="cwd-add-workspace"
-                className="ui-press inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40"
+                className="ui-press inline-flex h-10 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40 sm:h-8 sm:px-2.5 sm:text-[12px]"
               >
                 <Plus size={13}/>
                 <span>{L('新增工作区', 'Add Workspace')}</span>
@@ -733,7 +749,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                       onClick={() => handleImportProject(project)}
                       title={project.cwd}
                       data-testid={`cwd-import-project-${project.name}`}
-                      className="ui-press inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 disabled:opacity-40"
+                      className="ui-press inline-flex min-h-[36px] items-center gap-1 rounded-full border border-zinc-200 bg-white px-3 py-1 text-[12px] font-medium text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 disabled:opacity-40 sm:min-h-0 sm:px-2.5 sm:text-[11px]"
                     >
                       <Plus size={10} className="text-zinc-400"/>
                       <span>{project.name}</span>
@@ -802,12 +818,12 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
 
           {/* Collapsible Live Prompt Preview */}
           <div className="overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50/70">
-            <div className="flex items-center justify-between gap-2 px-3 py-2">
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 sm:py-2">
               <button
                 type="button"
                 data-testid="cwd-preview-toggle"
                 onClick={() => setPreviewOpen(open => !open)}
-                className="flex min-w-0 flex-1 items-center gap-2 text-left text-[12px] font-medium text-zinc-800 hover:text-zinc-950"
+                className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2 text-left text-[12px] font-medium text-zinc-800 hover:text-zinc-950 sm:min-h-0"
               >
                 {previewOpen ? <ChevronDown size={14} className="shrink-0 text-zinc-400"/> : <ChevronRight size={14} className="shrink-0 text-zinc-400"/>}
                 <Eye size={13} className="shrink-0 text-zinc-500"/>
@@ -823,7 +839,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                 <button
                   type="button"
                   onClick={() => void handleCopyPreview()}
-                  className="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900"
+                  className="inline-flex h-9 shrink-0 items-center gap-1 rounded border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 sm:h-6 sm:px-2 sm:text-[11px]"
                 >
                   {copiedPreview ? <Check size={11} className="text-emerald-600"/> : <Copy size={11}/>}
                   <span>{copiedPreview ? L('已复制', 'Copied') : L('复制', 'Copy')}</span>
@@ -887,25 +903,25 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
           )}
 
           {/* Footer Action Bar */}
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50/75 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50/75 px-3 py-2.5 sm:py-2">
             <button
               type="button"
               disabled={resetMutation.isPending || saveMutation.isPending}
               onClick={() => resetMutation.mutate()}
               data-testid="cwd-policy-reset-button"
-              className="ui-press inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40"
+              className="ui-press inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-8 sm:flex-none sm:rounded-md sm:text-[12px]"
             >
               {resetMutation.isPending ? <Spinner size={12}/> : <RotateCcw size={12}/>}
               <span>{L('恢复默认', 'Reset Defaults')}</span>
             </button>
 
-            <div className="ml-auto flex items-center gap-2">
+            <div className="flex flex-1 items-center justify-end gap-2 sm:ml-auto sm:flex-none">
               <button
                 type="button"
                 disabled={!canSave}
                 onClick={() => saveMutation.mutate()}
                 data-testid="cwd-policy-save-button"
-                className="ui-press inline-flex h-8 items-center gap-1.5 rounded-md bg-zinc-900 px-3.5 text-[12px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40"
+                className="ui-press inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 text-[12.5px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40 sm:h-8 sm:w-auto sm:rounded-md sm:text-[12px]"
               >
                 {saveMutation.isPending && <Spinner size={12}/>}
                 <span>{L('保存目录策略并热生效', 'Save & Hot-Reload')}</span>

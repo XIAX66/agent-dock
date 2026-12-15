@@ -168,13 +168,13 @@ export function KeepAwakeToggle({ enabled }: { enabled: boolean }) {
   const displayPending = pending && toggle.variables?.keepDisplay !== undefined;
 
   return <>
-    <div className="flex h-[34px] items-center gap-2 text-[12px]" data-keep-awake-state={checked ? 'on' : 'off'}>
+    <div className="flex min-h-[44px] items-center gap-2 py-1 text-[13px] sm:min-h-0 sm:h-[34px] sm:py-0 sm:text-[12px]" data-keep-awake-state={checked ? 'on' : 'off'}>
       <HoverTooltip content={t('power.keepAwake.tooltip')}>
         <span className="min-w-0 flex-1 truncate">{keepAwakeLabel}</span>
       </HoverTooltip>
       <Switch size="small" className="!ml-auto shrink-0" aria-label={keepAwakeLabel} checked={checked} loading={mainPending} disabled={displayPending} onChange={value => toggle.mutate({ enabled: value })}/>
     </div>
-    <div className={`flex h-[34px] items-center gap-2 text-[12px] transition-opacity ${checked ? '' : 'opacity-50'}`}>
+    <div className={`flex min-h-[44px] items-center gap-2 py-1 text-[13px] transition-opacity sm:min-h-0 sm:h-[34px] sm:py-0 sm:text-[12px] ${checked ? '' : 'opacity-50'}`}>
       <HoverTooltip content={t('power.keepDisplay.tooltip')}>
         <span className="min-w-0 flex-1 truncate">{keepDisplayLabel}</span>
       </HoverTooltip>

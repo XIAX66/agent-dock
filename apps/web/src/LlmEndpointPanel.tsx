@@ -11,7 +11,7 @@ import { useBi } from './i18n';
 // 放一起会明显不齐，所以下拉一律用 CompactSelect。
 const labelClass = 'text-[12px] font-medium text-zinc-700';
 const hintClass = 'mt-1 text-[12px] leading-4 text-zinc-400';
-const buttonSecondary = 'ui-press flex h-9 items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40';
+const buttonSecondary = 'ui-press flex h-11 items-center justify-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 text-[13px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-9 sm:rounded-md sm:px-3 sm:text-[12px]';
 
 /** 表单草稿。apiKey 空串的语义是「沿用已存的那把」，所以它不参与「是否已配置」的判断。 */
 interface EndpointDraft {
@@ -148,7 +148,7 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
             <div className="truncate text-[12px] font-medium text-emerald-900" title={`${candidate.label} · ${candidate.baseUrl} · ${candidate.model}`}>{candidate.label}</div>
             <div className="truncate font-mono text-[12px] text-emerald-700/80" title={`${candidate.baseUrl} · ${candidate.model}`}>{candidate.baseUrl} · {candidate.model}</div>
           </div>
-          <button type="button" disabled={applyDetected.isPending} onClick={() => applyDetected.mutate(candidate.id)} className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-emerald-300 bg-white px-2 text-[12px] font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-40">{applyDetected.isPending && <Spinner size={11}/>}{L("使用", "Use")}</button>
+          <button type="button" disabled={applyDetected.isPending} onClick={() => applyDetected.mutate(candidate.id)} className="flex h-10 shrink-0 items-center gap-1 rounded-md border border-emerald-300 bg-white px-3 text-[12.5px] font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-40 sm:h-7 sm:px-2 sm:text-[12px]">{applyDetected.isPending && <Spinner size={11}/>}{L("使用", "Use")}</button>
         </div>)}
       </div>
       <p className="mt-1.5 text-[12px] leading-4 text-emerald-700/80">{L("密钥只在服务端读取，不会下发浏览器；应用后仍可手动修改。", "API keys are read only on the server and never exposed to the browser.")}</p>
@@ -158,12 +158,12 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
         <div className="text-[12px] font-medium text-amber-800">{L("自动识别暂不可用", "Auto-detection unavailable")}</div>
         <p className="mt-0.5 break-words text-[12px] leading-4 text-amber-700/90">{detectRouteMissing ? L("服务端还没有检测接口（版本较旧），升级 daemon 后可用；也可以直接在下面手动填写。", "Server does not expose auto-detection yet; enter settings manually below.") : detected.error.message}</p>
       </div>
-      <button type="button" onClick={() => void detected.refetch()} className="flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[12px] font-medium text-amber-700 hover:bg-amber-100" aria-label={L("重新检测", "Re-detect")}><RefreshCw size={11}/>{L("重试", "Retry")}</button>
+      <button type="button" onClick={() => void detected.refetch()} className="flex h-9 shrink-0 items-center gap-1 rounded px-2.5 text-[12px] font-medium text-amber-700 hover:bg-amber-100 sm:h-6 sm:px-1.5" aria-label={L("重新检测", "Re-detect")}><RefreshCw size={11}/>{L("重试", "Retry")}</button>
     </div> : detected.isSuccess ? <div className="mt-3 rounded-lg border border-zinc-200 bg-zinc-50/70 px-3 py-2">
-      <div className="flex items-center gap-1.5 text-[12px] font-medium text-zinc-600">
+      <div className="flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-zinc-600">
         <Wand2 size={13}/>{L("自动识别", "Auto-Detect")}
         <span className="font-normal text-zinc-400">{L("未发现本机已有的端点", "No local endpoints detected")}</span>
-        <button type="button" onClick={() => void detected.refetch()} className="ml-auto flex h-6 items-center gap-1 rounded px-1.5 text-[12px] text-zinc-400 hover:bg-zinc-100 hover:text-zinc-600" aria-label={L("重新检测", "Re-detect")}><RefreshCw size={11}/>{L("重新检测", "Re-detect")}</button>
+        <button type="button" onClick={() => void detected.refetch()} className="ml-auto flex h-9 items-center gap-1 rounded px-2.5 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700 sm:h-6 sm:px-1.5 sm:text-zinc-400" aria-label={L("重新检测", "Re-detect")}><RefreshCw size={11}/>{L("重新检测", "Re-detect")}</button>
       </div>
       <p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("会读取 Claude Code 的 ~/.claude/settings.json、Codex 的 ~/.codex/config.toml，以及 ANTHROPIC_* / OPENAI_* 环境变量。", "Scans ~/.claude/settings.json, ~/.codex/config.toml, and ANTHROPIC_* / OPENAI_* environment variables.")}</p>
     </div> : null}
@@ -175,7 +175,7 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
       </div>
       <div>
         <span className={labelClass}>{L("模型", "Model")}</span>
-        <Input size="large" className="mt-1.5 font-mono text-[12px]" value={draft.model} placeholder={L("例如 gpt-5 或 claude-fable-5", "e.g., gpt-5 or claude-sonnet-4")} onChange={event => patch({ model: event.target.value })}/>
+        <Input size="large" className="mt-1.5 font-mono text-[16px] sm:text-[12px]" value={draft.model} placeholder={L("例如 gpt-5 或 claude-fable-5", "e.g., gpt-5 or claude-sonnet-4")} onChange={event => patch({ model: event.target.value })}/>
         <p className={hintClass}>{L("填模型 id，不是显示名。", "Enter the model ID, not display name.")}</p>
       </div>
     </div>
@@ -188,21 +188,21 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
 
     <div className="mt-3">
       <span className={labelClass}>Base URL</span>
-      <Input size="large" className="mt-1.5 font-mono text-[12px]" value={draft.baseUrl} placeholder={activeFormat?.baseUrlPlaceholder ?? 'https://api.openai.com/v1'} onChange={event => patch({ baseUrl: event.target.value })}/>
+      <Input size="large" className="mt-1.5 font-mono text-[16px] sm:text-[12px]" value={draft.baseUrl} placeholder={activeFormat?.baseUrlPlaceholder ?? 'https://api.openai.com/v1'} onChange={event => patch({ baseUrl: event.target.value })}/>
       <p className={hintClass}>{L("带不带 /v1 都可以，会自动补齐。", "Works with or without trailing /v1.")}</p>
     </div>
 
     <div className="mt-3">
       <span className={labelClass}>API Key</span>
-      <Input.Password size="large" className="mt-1.5 font-mono text-[12px]" value={draft.apiKey} placeholder={hasKey ? L("已保存，留空不修改", "Saved — leave blank to keep") : 'sk-…'} autoComplete="off" onChange={event => patch({ apiKey: event.target.value })}/>
+      <Input.Password size="large" className="mt-1.5 font-mono text-[16px] sm:text-[12px]" value={draft.apiKey} placeholder={hasKey ? L("已保存，留空不修改", "Saved — leave blank to keep") : 'sk-…'} autoComplete="off" onChange={event => patch({ apiKey: event.target.value })}/>
       <p className={hintClass}>{L("明文存在本机数据库里，只在调用时发给你填的这个地址，不会下发给浏览器。", "Stored locally in SQLite and sent only to your configured endpoint; never sent to the browser.")}</p>
     </div>
 
     <div className="mt-4 flex flex-wrap items-center gap-2">
-      <button type="button" disabled={!canSave || save.isPending} onClick={() => save.mutate()} className="ui-press flex h-9 items-center gap-1.5 rounded-md bg-zinc-900 px-4 text-[12px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40">{save.isPending && <Spinner size={13}/>}{L("保存", "Save")}</button>
+      <button type="button" disabled={!canSave || save.isPending} onClick={() => save.mutate()} className="ui-press flex h-11 flex-1 items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40 sm:h-9 sm:flex-none sm:rounded-md sm:text-[12px]">{save.isPending && <Spinner size={13}/>}{L("保存", "Save")}</button>
       {saved?.configured && <>
-        <button type="button" disabled={testing} onClick={runTest} className={buttonSecondary}>{testing ? <Spinner size={13}/> : <RefreshCw size={13}/>}{testing ? L("试跑中…", "Testing…") : L("试跑", "Test")}</button>
-        <button type="button" disabled={clear.isPending} onClick={() => clear.mutate()} className={`${buttonSecondary} ml-auto text-zinc-500`}><Trash2 size={13}/>{L("清除", "Clear")}</button>
+        <button type="button" disabled={testing} onClick={runTest} className={`${buttonSecondary} flex-1 sm:flex-none`}>{testing ? <Spinner size={13}/> : <RefreshCw size={13}/>}{testing ? L("试跑中…", "Testing…") : L("试跑", "Test")}</button>
+        <button type="button" disabled={clear.isPending} onClick={() => clear.mutate()} className={`${buttonSecondary} sm:ml-auto text-zinc-500`}><Trash2 size={13}/>{L("清除", "Clear")}</button>
       </>}
     </div>
 

@@ -13,6 +13,7 @@ import {
   Cpu,
   FolderOpen,
   Globe,
+  LayoutGrid,
   MessagesSquare,
   MonitorDown,
   Palette,
@@ -388,7 +389,7 @@ function GeneralFlatPanel({
 
           {showPwaRow && (
             <div className="px-4 py-3" data-testid="settings-pwa-install-row">
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                 <div className="flex min-w-0 items-center gap-2.5">
                   <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-zinc-200 bg-zinc-50 text-zinc-600">
                     {pwa.installing
@@ -413,7 +414,7 @@ function GeneralFlatPanel({
                   type="button"
                   disabled={pwa.installing}
                   onClick={() => void handlePwaInstall()}
-                  className="ui-press h-8 shrink-0 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-50"
+                  className="ui-press h-11 w-full shrink-0 whitespace-nowrap rounded-xl border border-zinc-200 bg-white px-3 text-[13px] font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-50 sm:h-8 sm:w-auto sm:rounded-lg sm:text-[12px]"
                 >
                   {pwa.canPrompt ? t('settings.general.app.pwaInstallBtn') : showPwaGuide ? t('settings.general.app.pwaGuideHide') : t('settings.general.app.pwaGuideBtn')}
                 </button>
@@ -487,11 +488,11 @@ function GeneralFlatPanel({
               type="button"
               data-testid="settings-open-theme-studio"
               onClick={onOpenThemeStudio}
-              className="ui-press inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900"
+              className="ui-press inline-flex h-11 w-full shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-zinc-200 bg-white px-3 text-[13px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900 sm:h-8 sm:w-auto sm:rounded-lg sm:text-[12px]"
             >
-              <Palette size={13} className="text-accent"/>
+              <Palette size={14} className="text-accent sm:h-[13px] sm:w-[13px]"/>
               <span>{t('settings.general.appearance.openStudio')}</span>
-              <ChevronRight size={13} className="text-zinc-400"/>
+              <ChevronRight size={14} className="text-zinc-400 sm:h-[13px] sm:w-[13px]"/>
             </button>
           </div>
         </div>
@@ -563,7 +564,7 @@ function GeneralFlatPanel({
                   type="button"
                   data-testid={`settings-tool-${tool.id}`}
                   onClick={() => onQuickAction(tool.id)}
-                  className="ui-press group flex min-w-0 items-center gap-3 rounded-xl border border-zinc-200/90 bg-white px-3 py-2.5 text-left transition-colors hover:border-zinc-300 hover:bg-zinc-50/80"
+                  className="ui-press group flex min-h-[56px] min-w-0 items-center gap-3 rounded-xl border border-zinc-200/90 bg-white px-3.5 py-3 text-left transition-colors hover:border-zinc-300 hover:bg-zinc-50/80 sm:min-h-0 sm:px-3 sm:py-2.5"
                 >
                   <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-zinc-200/80 bg-zinc-50 text-zinc-600 transition-colors group-hover:text-zinc-900">
                     <Icon size={15}/>
@@ -638,6 +639,7 @@ export function SettingsCenterDialog({
   const [highlightedSection, setHighlightedSection] = useState<SettingsSectionId | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeResultIdx, setActiveResultIdx] = useState(0);
+  const [mobileDirectoryOpen, setMobileDirectoryOpen] = useState(false);
 
   const panelRef = useRef<HTMLDivElement>(null);
   const contentScrollRef = useRef<HTMLDivElement>(null);
@@ -741,6 +743,10 @@ export function SettingsCenterDialog({
     initial: panelRef,
     dismissible: true,
     onDismiss: () => {
+      if (mobileDirectoryOpen) {
+        setMobileDirectoryOpen(false);
+        return;
+      }
       if (searchQuery.trim()) {
         setSearchQuery('');
         return;
@@ -752,6 +758,7 @@ export function SettingsCenterDialog({
   const navigate = (nextCategory: SettingsCategoryId, nextSection?: SettingsSectionId) => {
     setCategory(nextCategory);
     setSearchQuery('');
+    setMobileDirectoryOpen(false);
     if (nextSection) {
       setScrollRequest(prev => ({ section: nextSection, nonce: (prev?.nonce ?? 0) + 1 }));
     } else {
@@ -1207,30 +1214,37 @@ export function SettingsCenterDialog({
           </div>
         </aside>
 
-        {/* ==================== 移动端：顶部标题 + 搜索 + 单层紧凑横向分类栏 ==================== */}
-        <div className="flex shrink-0 flex-col border-b border-zinc-200/80 bg-rail pt-[env(safe-area-inset-top,0px)] md:hidden">
-          <div className="flex items-center justify-between gap-2 px-3.5 pb-2 pt-2.5">
+        {/* ==================== 移动端：顶部标题 + 搜索 + 分组目录抽屉入口 + 单层横向分类栏 ==================== */}
+        {/* 注意：外层 .ui-dialog 在 index.css 已处理顶部安全区 padding-top，此处不再重复叠加 env(safe-area-inset-top) */}
+        <div className="flex shrink-0 flex-col border-b border-zinc-200/80 bg-rail md:hidden">
+          <div className="flex min-h-[50px] items-center justify-between gap-2 px-3 py-1">
             <div className="flex min-w-0 items-center gap-2">
-              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent">
-                <Settings size={14}/>
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
+                <Settings size={15}/>
               </span>
-              <h2 className="truncate text-[15px] font-semibold text-zinc-900">{t('settings.center.title')}</h2>
+              <div className="min-w-0">
+                <h2 className="truncate text-[15px] font-semibold leading-tight text-zinc-900">{t('settings.center.title')}</h2>
+                {!searching && (
+                  <p className="truncate text-[11px] leading-tight text-zinc-500">{activeCategoryMeta.label}</p>
+                )}
+              </div>
             </div>
             <HoverTooltip content={L('关闭设置中心（Esc）', 'Close Settings Center (Esc)')} side="bottom" align="end" hoverOnly>
               <button
                 type="button"
                 onClick={onClose}
+                data-testid="settings-mobile-close"
                 aria-label={t('settings.center.closeAria')}
-                className="ui-press grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                className="ui-press grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-500 touch-manipulation hover:bg-zinc-100 hover:text-zinc-900"
               >
-                <X size={16}/>
+                <X size={18}/>
               </button>
             </HoverTooltip>
           </div>
 
-          <div className="px-3 pb-2">
-            <div className="ui-field-within relative flex h-9 items-center rounded-lg border border-zinc-200 bg-white px-2.5">
-              <Search size={13} className="shrink-0 text-zinc-400"/>
+          <div className="flex items-center gap-2 px-3 pb-2">
+            <div className="ui-field-within relative flex h-11 min-w-0 flex-1 items-center rounded-xl border border-zinc-200 bg-white px-3">
+              <Search size={15} className="shrink-0 text-zinc-400"/>
               <input
                 type="text"
                 data-testid="settings-search-input-mobile"
@@ -1239,7 +1253,7 @@ export function SettingsCenterDialog({
                 onKeyDown={handleSearchKeyDown}
                 placeholder={t('settings.center.searchMobilePlaceholder')}
                 aria-label={t('settings.center.searchAria')}
-                className="min-w-0 flex-1 bg-transparent pl-2 pr-1 text-[12.5px] text-zinc-900 placeholder:text-zinc-400"
+                className="min-w-0 flex-1 bg-transparent pl-2 pr-1 text-[16px] text-zinc-900 placeholder:text-zinc-400"
               />
               {searchQuery && (
                 <HoverTooltip content={t('settings.center.clearSearchAria')} side="bottom">
@@ -1247,20 +1261,35 @@ export function SettingsCenterDialog({
                     type="button"
                     aria-label={t('settings.center.clearSearchAria')}
                     onClick={() => setSearchQuery('')}
-                    className="grid h-5 w-5 shrink-0 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+                    className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
                   >
-                    <X size={12}/>
+                    <X size={15}/>
                   </button>
                 </HoverTooltip>
               )}
             </div>
+            <button
+              type="button"
+              data-testid="settings-mobile-directory-trigger"
+              aria-expanded={mobileDirectoryOpen}
+              aria-label={L('浏览全部分类', 'Browse all categories')}
+              onClick={() => setMobileDirectoryOpen(open => !open)}
+              className={`ui-press inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-[13px] font-medium transition-colors touch-manipulation ${
+                mobileDirectoryOpen
+                  ? 'border-accent bg-accent text-accent-fg shadow-sm'
+                  : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
+              }`}
+            >
+              <LayoutGrid size={15} className="shrink-0"/>
+              <span>{L('全部', 'All')}</span>
+            </button>
           </div>
 
           <div
             ref={mobileTabsRef}
             role="tablist"
             aria-label={t('settings.center.navAria')}
-            className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto px-3 pb-2 no-scrollbar"
+            className="composer-toolbar-scroll flex min-w-0 max-w-full items-center gap-1.5 overflow-x-auto px-3 pb-2.5 pr-6 no-scrollbar"
           >
             {categories.map(cat => {
               const Icon = CATEGORY_ICON[cat.id];
@@ -1273,19 +1302,113 @@ export function SettingsCenterDialog({
                   aria-selected={active}
                   data-testid={`settings-mobile-nav-${cat.id}`}
                   onClick={() => navigate(cat.id)}
-                  className={`ui-press flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12px] transition-colors ${
+                  className={`ui-press flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-[13px] transition-colors touch-manipulation ${
                     active
                       ? 'bg-accent font-medium text-accent-fg shadow-sm'
-                      : 'border border-zinc-200/80 bg-white text-zinc-600'
+                      : 'border border-zinc-200/80 bg-white text-zinc-700'
                   }`}
                 >
-                  <Icon size={13} className="shrink-0"/>
+                  <Icon size={14} className="shrink-0"/>
                   <span>{cat.mobileLabel}</span>
+                  {renderCategoryBadge(cat.id, active)}
                 </button>
               );
             })}
           </div>
         </div>
+
+        {/* 移动端全部分类分组抽屉：一键直达任意设置页，无需在 11 个横向标签里反复滑动寻找 */}
+        {mobileDirectoryOpen && (
+          <div
+            data-testid="settings-mobile-directory-overlay"
+            onClick={event => { if (event.target === event.currentTarget) setMobileDirectoryOpen(false); }}
+            className="fixed inset-0 z-[65] flex flex-col justify-end bg-scrim/40 md:hidden"
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={L('全部设置分类', 'All Settings Categories')}
+              data-testid="settings-mobile-directory-sheet"
+              className="ui-bottom-sheet flex max-h-[82dvh] w-full flex-col overflow-hidden rounded-t-[20px] border-t border-zinc-200 bg-white pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-16px_48px_rgba(0,0,0,0.2)]"
+            >
+              <div className="flex shrink-0 justify-center pb-1 pt-2.5" aria-hidden="true">
+                <span className="h-1 w-9 rounded-full bg-zinc-300/90"/>
+              </div>
+              <div className="flex shrink-0 items-center justify-between border-b border-zinc-100 px-4 py-2">
+                <span className="text-[15px] font-semibold text-zinc-900">{L('全部设置分类', 'All Settings')}</span>
+                <button
+                  type="button"
+                  aria-label={L('关闭分类菜单', 'Close category menu')}
+                  onClick={() => setMobileDirectoryOpen(false)}
+                  className="grid h-11 w-11 place-items-center rounded-xl text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                >
+                  <X size={18}/>
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3">
+                {groups.map((group, groupIdx) => (
+                  <div key={group.id} className={groupIdx > 0 ? 'mt-4' : ''}>
+                    <div className="px-1 pb-1.5 text-[11px] font-semibold tracking-[.04em] text-zinc-400">
+                      {group.label}
+                    </div>
+                    <div className="space-y-1.5">
+                      {group.categories.map(cat => {
+                        const Icon = CATEGORY_ICON[cat.id];
+                        const active = !searching && category === cat.id;
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            data-testid={`settings-mobile-dir-${cat.id}`}
+                            onClick={() => navigate(cat.id)}
+                            className={`ui-press flex min-h-[52px] w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                              active
+                                ? 'border-accent/50 bg-accent-soft/50 text-zinc-900'
+                                : 'border-zinc-200/80 bg-white text-zinc-700 active:bg-zinc-50'
+                            }`}
+                          >
+                            <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl border ${
+                              active ? 'border-accent/30 bg-white text-accent' : 'border-zinc-200/80 bg-zinc-50 text-zinc-500'
+                            }`}>
+                              <Icon size={16}/>
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-[14px] font-medium text-zinc-900">{cat.label}</span>
+                                {renderCategoryBadge(cat.id, active)}
+                              </div>
+                              <p className="mt-0.5 truncate text-[12px] text-zinc-500">{cat.description}</p>
+                            </div>
+                            <ChevronRight size={15} className="shrink-0 text-zinc-400"/>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+                <div className="mt-4 grid grid-cols-2 gap-2 border-t border-zinc-100 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => { setMobileDirectoryOpen(false); triggerQuickAction('usage'); }}
+                    className="ui-press flex h-11 min-w-0 items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-50 px-3 text-[13px] font-medium text-zinc-700 active:bg-zinc-100"
+                  >
+                    <BarChart3 size={15} className="shrink-0 text-zinc-500"/>
+                    <span className="truncate">{t('settings.center.footer.usage')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setMobileDirectoryOpen(false); triggerQuickAction('archived'); }}
+                    className="ui-press flex h-11 min-w-0 items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-50 px-3 text-[13px] font-medium text-zinc-700 active:bg-zinc-100"
+                  >
+                    <Archive size={15} className="shrink-0 text-zinc-500"/>
+                    <span className="truncate">{t('settings.center.footer.archived')}</span>
+                    {archivedCount > 0 && <span className="text-[11.5px] tabular-nums text-zinc-400">{archivedCount}</span>}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* ==================== 右侧内容区（彻底无二级 Tab 条，直接平铺渲染） ==================== */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white">
