@@ -46,6 +46,8 @@ const composerGfm = gfm.filter(plugin => plugin !== wrapInTaskListInputRule);
  */
 export interface ComposerEditorHandle {
   focus(): void;
+  /** 主动让编辑区失焦，用于移动端打开模型/参数选择器前立即收起软键盘。 */
+  blur(): void;
   /** 光标前当前文本块的纯文本，用于 `/` 查询（不要拿它当 Markdown 偏移）。 */
   textBeforeCaret(): string;
   /** 若光标前是 `/查询`，用 text 就地替换查询部分（保留前导空白），返回是否命中。 */
@@ -410,6 +412,12 @@ const RichComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>
 
   useImperativeHandle(ref, () => ({
     focus: () => { editor.current?.action(ctx => ctx.get(editorViewCtx).focus()); },
+    blur: () => {
+      editor.current?.action(ctx => {
+        const dom = ctx.get(editorViewCtx).dom;
+        if (dom instanceof HTMLElement) dom.blur();
+      });
+    },
     textBeforeCaret: () => editor.current?.action(textBeforeCaret) ?? latest.current.value,
     replaceSlashWith: text => editor.current?.action(ctx => replaceSlashIn(ctx, text)) ?? false,
     insertAtCaret: text => { editor.current?.action(ctx => insertAtCaretIn(ctx, text)); },

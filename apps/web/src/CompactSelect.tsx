@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Select } from 'antd';
 import { AgentIcon } from './AgentIcon';
+import { blurActiveEditableElement, useIsTouchOrMobile } from './mobile-ui';
 
 export type CompactOption = { value: string; label: string; meta?: string; agentId?: string };
 
@@ -14,6 +15,7 @@ export type CompactOption = { value: string; label: string; meta?: string; agent
 export function CompactSelect({ options, value, placeholder, disabledText, disabled = false, size = 'default', popupWidth, onChange }: { options: CompactOption[]; value: string; placeholder: string; disabledText: string; disabled?: boolean; size?: 'default' | 'sm'; /** 下拉层宽度：false 跟随内容，数字固定像素；不传则和触发器同宽。 */ popupWidth?: number | false; onChange(value: string): void }) {
   const rows = options.map((option, index) => ({ option, key: `${index}:${option.value}` }));
   const selectedKey = rows.find(row => row.option.value === value)?.key;
+  const isTouchOrMobile = useIsTouchOrMobile();
   // 固定宽度是桌面值（360/380 等），窄屏会超出视口。这里按视口封顶后再交给 antd，
   // 让它按真实宽度做翻转/贴边；只靠 CSS max-width 会让弹层位置仍按旧宽度算，向左溢出。
   const [viewportWidth, setViewportWidth] = useState(() => (typeof window === 'undefined' ? 1024 : window.innerWidth));
@@ -34,10 +36,13 @@ export function CompactSelect({ options, value, placeholder, disabledText, disab
       value={selectedKey}
       disabled={disabled || !options.length}
       placeholder={options.length ? placeholder : disabledText}
-      showSearch={options.length > 8}
+      showSearch={!isTouchOrMobile && options.length > 8}
       optionFilterProp="title"
       popupMatchSelectWidth={resolvedPopupWidth ?? true}
       listHeight={240}
+      onDropdownVisibleChange={open => {
+        if (open && isTouchOrMobile) blurActiveEditableElement();
+      }}
       onChange={(key: string) => { const row = rows.find(item => item.key === key); if (row) onChange(row.option.value); }}
       options={rows.map(({ option, key }) => ({
         value: key,

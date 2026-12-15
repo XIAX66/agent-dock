@@ -39,6 +39,7 @@ import {
   type AiTextUndoState
 } from './ai-text-assist-state';
 import { useBi, useLocale } from './i18n';
+import { blurActiveEditableElement, shouldAutoFocusPanelInput } from './mobile-ui';
 
 export {
   LLM_UNCONFIGURED_TOOLTIP,
@@ -487,7 +488,9 @@ export function AiTextAssistControl({
     updatePosition();
     const frame = window.requestAnimationFrame(() => {
       updatePosition();
-      instructionInputRef.current?.focus();
+      if (shouldAutoFocusPanelInput()) {
+        instructionInputRef.current?.focus();
+      }
     });
     return () => window.cancelAnimationFrame(frame);
   }, [open, updatePosition, activeMode, busy, error, regexHint]);
@@ -630,6 +633,9 @@ export function AiTextAssistControl({
       });
       return;
     }
+    if (!open && !shouldAutoFocusPanelInput()) {
+      blurActiveEditableElement();
+    }
     setError(undefined);
     setOpen(prev => !prev);
   };
@@ -665,10 +671,10 @@ export function AiTextAssistControl({
   };
 
   const triggerSizing = variant === 'icon'
-    ? (size === 'sm' ? 'h-8 w-8 rounded-lg' : 'h-7 w-7 rounded-lg')
+    ? (size === 'sm' ? 'h-11 w-11 rounded-lg sm:h-8 sm:w-8' : 'h-10 w-10 rounded-lg sm:h-7 sm:w-7')
     : variant === 'inline'
-      ? (size === 'sm' ? 'h-7 w-7 rounded-md' : 'h-6 w-6 rounded-md')
-      : (size === 'sm' ? 'h-7 gap-1.5 rounded-lg px-2.5 text-[12px]' : 'h-6 gap-1 rounded-md px-2 text-[11.5px]');
+      ? (size === 'sm' ? 'h-10 w-10 rounded-md sm:h-7 sm:w-7' : 'h-9 w-9 rounded-md sm:h-6 sm:w-6')
+      : (size === 'sm' ? 'h-9 gap-1.5 rounded-lg px-3 text-[12px] sm:h-7 sm:px-2.5' : 'h-9 gap-1 rounded-md px-2.5 text-[12px] sm:h-6 sm:px-2 sm:text-[11.5px]');
 
   const iconSize = variant === 'icon' ? (size === 'sm' ? 14 : 13) : (size === 'sm' ? 12.5 : 11.5);
 

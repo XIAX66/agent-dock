@@ -82,6 +82,7 @@ export const PlainComposerEditor = forwardRef<ComposerEditorHandle, ComposerEdit
 
   useImperativeHandle(ref, () => ({
     focus: () => { textareaRef.current?.focus(); },
+    blur: () => { textareaRef.current?.blur(); },
     textBeforeCaret: () => liveRef.current!.textBeforeCaret(),
     replaceSlashWith: text => {
       const replaced = liveRef.current!.replaceSlashWith(text);

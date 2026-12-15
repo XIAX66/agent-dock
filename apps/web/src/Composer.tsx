@@ -1,4 +1,5 @@
 import { type Dispatch, type ReactNode, type RefObject, type SetStateAction, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useEventListener } from 'ahooks';
 import { AlertCircle, ArrowUp, BookOpen, Bot, BrainCircuit, Check, ChevronDown, CornerDownLeft, CornerDownRight, Cpu, File, FilePenLine, FileText, Folder, FolderOpen, Gauge, ImageIcon, ListEnd, Paperclip, Plus, Puzzle, RefreshCw, RotateCcw, Search, Settings2, ShieldAlert, Sparkles, Square, Terminal as TerminalIcon, Undo2, X, Zap } from 'lucide-react';
 import { Switch } from 'antd';
@@ -22,6 +23,13 @@ import { isPdfFilePath } from './paper-reading/paper-utils';
 import { useDockStore, type PaperQuotePayload } from './store';
 import type { LiveStreamTpsResult } from './live-tps';
 import { useBi, useLocale } from './i18n';
+import {
+  blurActiveEditableElement,
+  isTouchOrMobileViewport,
+  shouldAutoFocusPanelInput,
+  useIsMobileViewport,
+  useVisualViewportOverlayStyle
+} from './mobile-ui';
 
 export interface ComposerOutputPluginItem {
   id: string;
@@ -47,7 +55,12 @@ type ComposerPanel = 'commands' | 'models' | 'reasoning' | 'agent' | 'engine' | 
 const supportedCommands = new Set(['goal', 'plan', 'fast']);
 const EMPTY_WORKSPACE_OPTIONS: readonly string[] = [];
 
-function useDismissComposerPanel(popover: RefObject<HTMLDivElement | null>, panel: ComposerPanel, setPanel: Dispatch<SetStateAction<ComposerPanel>>) {
+function useDismissComposerPanel(
+  popover: RefObject<HTMLDivElement | null>,
+  panel: ComposerPanel,
+  setPanel: Dispatch<SetStateAction<ComposerPanel>>,
+  enabled = true
+) {
   // capture 阶段监听：面板内的按钮会在 click 时改状态，冒泡阶段判断会慢一拍。
   // enable 交给 ahooks，省掉手写的「if (!panel) return」与增删监听。
   useEventListener('pointerdown', event => {
@@ -57,7 +70,7 @@ function useDismissComposerPanel(popover: RefObject<HTMLDivElement | null>, pane
       || (target instanceof Element && Boolean(target.closest('[data-ai-assist-portal]')));
     const onPanelTrigger = target instanceof Element && Boolean(target.closest('[data-composer-panel-trigger]'));
     if (shouldDismissComposerPanel({ insidePopover, onPanelTrigger })) setPanel(undefined);
-  }, { target: () => document, capture: true, enable: Boolean(panel) });
+  }, { target: () => document, capture: true, enable: Boolean(panel) && enabled });
 }
 
 /**
@@ -165,6 +178,10 @@ export interface ComposerModelPanelProps {
   savingExtraModel?: boolean;
   onRefreshModels(): void;
   onClose(): void;
+  /** 覆盖搜索框自动聚焦策略；默认在桌面细指针下自动聚焦，在移动端/触屏设备上严禁自动拉起软键盘。 */
+  autoFocusSearch?: boolean;
+  /** 移动端底部抽屉态：放大触控热区、头部展示关闭按钮并撑满抽屉滚动区。 */
+  mobileSheet?: boolean;
 }
 
 export function ComposerModelPanel({
@@ -182,9 +199,12 @@ export function ComposerModelPanel({
   onSaveExtraModel,
   savingExtraModel = false,
   onRefreshModels,
-  onClose
+  onClose,
+  autoFocusSearch,
+  mobileSheet = false
 }: ComposerModelPanelProps) {
   const L = useBi();
+  const resolvedAutoFocus = autoFocusSearch ?? shouldAutoFocusPanelInput();
   const visibleModels = useMemo(() => filterAgentModels(models, modelQuery), [models, modelQuery]);
   const trimmedCustomModel = modelQuery.trim();
   const canApplyCustomModel = Boolean(
@@ -207,28 +227,40 @@ export function ComposerModelPanel({
   };
 
   return (
-    <div data-testid="composer-models-popover">
-      <div className="flex items-center border-b border-zinc-100 px-3 py-2.5">
-        <Gauge size={13} className="mr-2 text-zinc-500"/>
-        <span className="text-xs font-semibold">
+    <div data-testid="composer-models-popover" className={mobileSheet ? 'flex min-h-0 flex-1 flex-col' : undefined}>
+      <div className={`flex shrink-0 items-center border-b border-zinc-100 ${mobileSheet ? 'px-4 py-2.5' : 'px-3 py-2.5'}`}>
+        <Gauge size={mobileSheet ? 15 : 13} className="mr-2 shrink-0 text-zinc-500"/>
+        <span className={mobileSheet ? 'text-[14px] font-semibold text-zinc-900' : 'text-xs font-semibold'}>
           {allowCustomModel ? L("选择或输入模型 ID", "Select or Enter Model ID") : L("切换模型", "Switch Model")}
         </span>
         {refreshingModels && <span className="ml-auto text-[12px] text-zinc-400">{L("正在刷新…", "Refreshing…")}</span>}
-        <button
-          type="button"
-          disabled={refreshingModels}
-          onClick={onRefreshModels}
-          className={`${refreshingModels ? 'ml-1' : 'ml-auto'} grid h-7 w-7 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 disabled:cursor-wait disabled:text-zinc-400`}
-          aria-label={refreshingModels ? L("正在刷新模型列表", "Refreshing models") : L("刷新模型列表", "Refresh models")}
-          title={refreshingModels ? L("正在刷新模型列表", "Refreshing models") : L("刷新模型列表", "Refresh models")}
-        >
-          <RefreshCw size={12} className={refreshingModels ? 'animate-spin' : ''}/>
-        </button>
+        <HoverTooltip content={refreshingModels ? L("正在刷新模型列表", "Refreshing models") : L("刷新模型列表", "Refresh models")}>
+          <button
+            type="button"
+            disabled={refreshingModels}
+            onClick={onRefreshModels}
+            className={`${refreshingModels ? 'ml-1' : 'ml-auto'} grid shrink-0 place-items-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 disabled:cursor-wait disabled:text-zinc-400 ${mobileSheet ? 'h-11 w-11' : 'h-7 w-7 rounded-md'}`}
+            aria-label={refreshingModels ? L("正在刷新模型列表", "Refreshing models") : L("刷新模型列表", "Refresh models")}
+          >
+            <RefreshCw size={mobileSheet ? 15 : 12} className={refreshingModels ? 'animate-spin' : ''}/>
+          </button>
+        </HoverTooltip>
+        {mobileSheet && (
+          <button
+            type="button"
+            onClick={onClose}
+            data-testid="composer-sheet-close"
+            aria-label={L("关闭模型选择器", "Close model picker")}
+            className="ml-1 grid h-11 w-11 shrink-0 place-items-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+          >
+            <X size={18}/>
+          </button>
+        )}
       </div>
-      <div className="flex items-center gap-1.5 border-b border-zinc-100 px-2.5 py-2">
-        <Search size={13} className="shrink-0 text-zinc-400"/>
+      <div className={`flex shrink-0 items-center gap-2 border-b border-zinc-100 ${mobileSheet ? 'px-3.5 py-2.5' : 'gap-1.5 px-2.5 py-2'}`}>
+        <Search size={mobileSheet ? 15 : 13} className="shrink-0 text-zinc-400"/>
         <input
-          autoFocus
+          autoFocus={resolvedAutoFocus}
           value={modelQuery}
           onChange={event => onModelQueryChange(event.target.value)}
           onKeyDown={event => {
@@ -252,22 +284,22 @@ export function ComposerModelPanel({
           aria-label={L("搜索模型", "Search models")}
           data-testid="composer-model-search-input"
           spellCheck={false}
-          className="h-8 min-w-0 flex-1 rounded-md border border-zinc-300 bg-white px-2 text-[12px] text-zinc-700 outline-none placeholder:text-zinc-400 focus:border-zinc-400"
+          className={`min-w-0 flex-1 rounded-lg border border-zinc-300 bg-white text-zinc-700 outline-none placeholder:text-zinc-400 focus:border-zinc-400 ${mobileSheet ? 'h-11 px-3 text-[16px]' : 'h-8 rounded-md px-2 text-[12px]'}`}
         />
         {modelQuery && (
           <button
             type="button"
             onClick={() => onModelQueryChange('')}
             aria-label={L("清空模型搜索", "Clear model search")}
-            className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+            className={`grid shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 ${mobileSheet ? 'h-10 w-10' : 'h-6 w-6 rounded-md'}`}
           >
-            <X size={12}/>
+            <X size={mobileSheet ? 16 : 12}/>
           </button>
         )}
       </div>
-      <div className="max-h-72 overflow-y-auto p-1.5">
+      <div className={`overflow-y-auto overscroll-contain ${mobileSheet ? 'min-h-0 flex-1 space-y-0.5 p-2.5' : 'max-h-72 p-1.5'}`}>
         {canApplyCustomModel && (
-          <div className="mb-1 flex flex-wrap items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 p-1">
+          <div className="mb-1 flex flex-wrap items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-1.5">
             <button
               type="button"
               disabled={customMatchesActive}
@@ -276,9 +308,9 @@ export function ComposerModelPanel({
                 onModelChange(trimmedCustomModel);
                 onClose();
               }}
-              className="ui-press flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-xs text-emerald-800 hover:bg-emerald-100/70 disabled:cursor-default disabled:opacity-75"
+              className={`ui-press flex min-w-0 flex-1 items-center gap-2 rounded-lg text-left text-emerald-800 hover:bg-emerald-100/70 disabled:cursor-default disabled:opacity-75 ${mobileSheet ? 'min-h-[44px] px-2.5 py-2 text-[13.5px]' : 'rounded-md px-1.5 py-1.5 text-xs'}`}
             >
-              <TerminalIcon size={12} className="shrink-0"/>
+              <TerminalIcon size={mobileSheet ? 14 : 12} className="shrink-0"/>
               <span className="min-w-0 flex-1 truncate font-mono">
                 {customMatchesActive
                   ? L(`当前正在使用：${trimmedCustomModel}`, `Currently using: ${trimmedCustomModel}`)
@@ -286,46 +318,48 @@ export function ComposerModelPanel({
               </span>
             </button>
             {onSaveExtraModel && (
-              <button
-                type="button"
-                disabled={savingExtraModel}
-                data-testid="composer-custom-model-save-extra"
-                title={L("使用该模型并加入当前 Agent 的额外模型列表，下次可直接从列表中选择", "Use this model and save it to this Agent's Extra Models for future selection")}
-                onClick={() => applyCustomAndSave(trimmedCustomModel)}
-                className="ui-press inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-emerald-200 bg-white px-2 text-[11px] font-medium text-emerald-800 hover:bg-emerald-50 disabled:opacity-50"
-              >
-                {savingExtraModel ? <Spinner size={11}/> : <Plus size={11}/>}
-                <span>{L("加入额外模型", "Save Extra")}</span>
-              </button>
+              <HoverTooltip content={L("使用该模型并加入当前 Agent 的额外模型列表，下次可直接从列表中选择", "Use this model and save it to this Agent's Extra Models for future selection")}>
+                <button
+                  type="button"
+                  disabled={savingExtraModel}
+                  data-testid="composer-custom-model-save-extra"
+                  onClick={() => applyCustomAndSave(trimmedCustomModel)}
+                  className={`ui-press inline-flex shrink-0 items-center gap-1 rounded-lg border border-emerald-200 bg-white font-medium text-emerald-800 hover:bg-emerald-50 disabled:opacity-50 ${mobileSheet ? 'h-10 px-3 text-[12.5px]' : 'h-7 rounded-md px-2 text-[11px]'}`}
+                >
+                  {savingExtraModel ? <Spinner size={11}/> : <Plus size={11}/>}
+                  <span>{L("加入额外模型", "Save Extra")}</span>
+                </button>
+              </HoverTooltip>
             )}
           </div>
         )}
         {activeCustomModel && activeModelId && (
           <div
             data-testid="composer-active-custom-model"
-            className="mb-1 flex items-center gap-2 rounded-lg border border-zinc-200/80 bg-zinc-50/80 px-2.5 py-2 text-xs text-zinc-700"
+            className={`mb-1 flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50/80 text-zinc-700 ${mobileSheet ? 'min-h-[46px] px-3 py-2.5 text-[13.5px]' : 'rounded-lg px-2.5 py-2 text-xs'}`}
           >
             <span className="flex w-5 shrink-0 items-center">
               {switchingModel && activeModelId === pendingModel
                 ? <Spinner size={11} label={L("切换中", "Switching")} className="text-sky-600"/>
-                : <Check size={12}/>}
+                : <Check size={mobileSheet ? 15 : 12}/>}
             </span>
             <span className="min-w-0 flex-1 truncate font-mono" title={activeModelId}>{activeModelId}</span>
-            <span className="shrink-0 rounded bg-zinc-200/75 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600">
+            <span className="shrink-0 rounded bg-zinc-200/75 px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-600">
               {L("自定义", "Custom")}
             </span>
             {onSaveExtraModel && (
-              <button
-                type="button"
-                disabled={savingExtraModel}
-                data-testid="composer-active-custom-model-save-extra"
-                title={L("保存到当前 Agent 的额外模型列表", "Save to this Agent's Extra Models")}
-                onClick={() => { void onSaveExtraModel(activeModelId); }}
-                className="ui-press inline-flex h-6 shrink-0 items-center gap-1 rounded border border-zinc-200 bg-white px-1.5 text-[10.5px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
-              >
-                {savingExtraModel ? <Spinner size={10}/> : <Plus size={10}/>}
-                <span>{L("加入额外模型", "Save Extra")}</span>
-              </button>
+              <HoverTooltip content={L("保存到当前 Agent 的额外模型列表", "Save to this Agent's Extra Models")}>
+                <button
+                  type="button"
+                  disabled={savingExtraModel}
+                  data-testid="composer-active-custom-model-save-extra"
+                  onClick={() => { void onSaveExtraModel(activeModelId); }}
+                  className={`ui-press inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 ${mobileSheet ? 'h-9 px-2.5 text-[12px]' : 'h-6 rounded px-1.5 text-[10.5px]'}`}
+                >
+                  {savingExtraModel ? <Spinner size={10}/> : <Plus size={10}/>}
+                  <span>{L("加入额外模型", "Save Extra")}</span>
+                </button>
+              </HoverTooltip>
             )}
           </div>
         )}
@@ -337,23 +371,38 @@ export function ComposerModelPanel({
               key={model.id}
               type="button"
               disabled={isSelected}
+              data-testid="composer-model-option"
+              data-selected={isSelected ? 'true' : undefined}
               onClick={() => { onModelChange(model.id); onClose(); }}
-              className="ui-press flex w-full items-center rounded-lg px-2.5 py-2 text-left text-xs text-zinc-700 hover:bg-zinc-100 disabled:opacity-60"
+              className={`ui-press flex w-full items-center text-left transition-colors ${
+                mobileSheet
+                  ? `min-h-[46px] rounded-xl px-3 py-2.5 text-[14px] ${isSelected ? 'bg-zinc-100 font-medium text-zinc-900' : 'text-zinc-800 active:bg-zinc-100'}`
+                  : `rounded-lg px-2.5 py-2 text-xs text-zinc-700 hover:bg-zinc-100 disabled:opacity-60`
+              }`}
             >
               <span className="flex w-5 shrink-0 items-center">
-                {isPendingRow ? <Spinner size={11} label={L("切换中", "Switching")} className="text-sky-600"/> : isSelected ? <Check size={12}/> : null}
+                {isPendingRow ? <Spinner size={mobileSheet ? 14 : 11} label={L("切换中", "Switching")} className="text-sky-600"/> : isSelected ? <Check size={mobileSheet ? 15 : 12}/> : null}
               </span>
-              <span className="min-w-0 flex-1 truncate">{model.name}</span>
+              {mobileSheet ? (
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{model.name}</span>
+                  {model.name !== model.id && !isPendingRow && (
+                    <span className="mt-0.5 block truncate font-mono text-[11.5px] font-normal text-zinc-400">{model.id}</span>
+                  )}
+                </span>
+              ) : (
+                <span className="min-w-0 flex-1 truncate">{model.name}</span>
+              )}
               {isPendingRow
                 ? <span className="ml-2 shrink-0 text-[11px] font-medium text-sky-600">{L("切换中…", "Switching…")}</span>
-                : model.name !== model.id
+                : !mobileSheet && model.name !== model.id
                   ? <span className="ml-3 max-w-[48%] truncate font-mono text-[12px] text-zinc-400">{model.id}</span>
                   : null}
             </button>
           );
         })}
         {!visibleModels.length && !canApplyCustomModel && !activeCustomModel && (
-          <div className={`mx-1 my-1 rounded-lg px-3 py-5 text-center text-xs ${modelReadiness.kind === 'blocked' ? 'bg-red-50 text-red-700' : 'text-zinc-500'}`}>
+          <div className={`mx-1 my-1 rounded-xl px-3 py-6 text-center ${mobileSheet ? 'text-[13px] leading-5' : 'rounded-lg py-5 text-xs'} ${modelReadiness.kind === 'blocked' ? 'bg-red-50 text-red-700' : 'text-zinc-500'}`}>
             {trimmedCustomModel
               ? L("没有匹配的模型", "No matching models")
               : effectiveEngine === 'herder'
@@ -516,7 +565,9 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
     const liveValue = composerSubmitValue(editor.current?.getValue(), value);
     if (liveValue !== value) onChange(liveValue);
     setRenderedEditorMode(next);
-    requestAnimationFrame(() => editor.current?.focus());
+    if (!isTouchOrMobileViewport()) {
+      requestAnimationFrame(() => editor.current?.focus());
+    }
   };
   // 光标前当前文本块的纯文本。Milkdown 的文档位置与 Markdown 字符串偏移不是一回事，
   // 所以 / 查询只看光标前这段纯文本，替换动作也交给编辑器按文档位置做。
@@ -525,7 +576,31 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
   const popover = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const [pluginsPopoverPlacement, setPluginsPopoverPlacement] = useState<ComposerPopoverPlacement>({ direction: 'up' });
-  useDismissComposerPanel(popover, panel, setPanel);
+  const isMobileViewport = useIsMobileViewport();
+  const useMobileSheet = isMobileViewport && Boolean(panel);
+  const mobileSheetOverlayStyle = useVisualViewportOverlayStyle(useMobileSheet);
+  const dismissEditorKeyboard = useCallback(() => {
+    editor.current?.blur();
+    blurActiveEditableElement();
+  }, []);
+  const handleTriggerPointerDown = useCallback(() => {
+    if (isTouchOrMobileViewport()) dismissEditorKeyboard();
+  }, [dismissEditorKeyboard]);
+  const toggleComposerPanel = useCallback((target: Exclude<ComposerPanel, undefined>, beforeOpen?: () => void) => {
+    setPanel(current => {
+      if (current === target) return undefined;
+      dismissEditorKeyboard();
+      beforeOpen?.();
+      return target;
+    });
+  }, [dismissEditorKeyboard]);
+  useDismissComposerPanel(popover, panel, setPanel, !useMobileSheet);
+  useEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    setPanel(undefined);
+  }, { target: () => window, capture: true, enable: useMobileSheet });
   // 每次打开「切换模型」或「工作目录」都从空搜索词开始；关掉面板时也清掉，避免下次打开还带着上次的过滤。
   useEffect(() => { if (panel !== 'models') setModelQuery(''); }, [panel]);
   useEffect(() => { if (panel !== 'workspace') setWsDraft(''); }, [panel]);
@@ -895,14 +970,15 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
         aria-busy={pluginsBusy || undefined}
         aria-label={pluginsTriggerTooltip}
         disabled={sending}
-        onClick={() => setPanel(current => current === 'plugins' ? undefined : 'plugins')}
+        onPointerDown={handleTriggerPointerDown}
+        onClick={() => toggleComposerPanel('plugins')}
         onKeyDown={event => {
           if (event.key === 'Escape' && panel === 'plugins') {
             event.preventDefault();
             setPanel(undefined);
           }
         }}
-        className={`ui-press inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-medium leading-none transition-colors disabled:opacity-45 ${
+        className={`ui-press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium leading-none transition-colors touch-manipulation disabled:opacity-45 sm:h-6 sm:gap-1 sm:px-2 sm:text-[11px] ${
           enabledPluginCount > 0
             ? (panel === 'plugins'
                 ? 'border-sky-200 bg-sky-100/95 text-sky-800'
@@ -948,14 +1024,15 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
           `Execution Engine: ${effectiveEngine === 'herder' ? 'Herdr' : 'ACPX'}, click to switch`
         )}
         disabled={draftSubmitting}
-        onClick={() => setPanel(current => current === 'engine' ? undefined : 'engine')}
+        onPointerDown={handleTriggerPointerDown}
+        onClick={() => toggleComposerPanel('engine')}
         onKeyDown={event => {
           if (event.key === 'Escape' && panel === 'engine') {
             event.preventDefault();
             setPanel(undefined);
           }
         }}
-        className={`ui-press ml-auto inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-medium leading-none transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+        className={`ui-press ml-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium leading-none transition-colors touch-manipulation disabled:cursor-not-allowed disabled:opacity-45 sm:h-6 sm:gap-1 sm:px-2 sm:text-[11px] ${
           effectiveEngine === 'herder'
             ? (!herderAvailable
                 ? (panel === 'engine'
@@ -1004,48 +1081,112 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
   const popoverPlacement = panel === 'plugins'
     ? (isPluginsDown ? 'bottom-start' : 'top-start')
     : 'top';
-
-  return <div className={draft ? 'w-full' : 'bg-gradient-to-t from-canvas via-canvas to-transparent px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-8 sm:pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pt-7'}><div className="mx-auto w-full max-w-[760px]">
-    {!draft && <QueuedTasks tasks={queuedTasks} cancellingTaskId={cancellingTaskId} steeringTaskId={steeringTaskId} editingTaskId={editingTaskId} outputPluginRegistry={outputPluginRegistry} onCancel={onCancelQueued} onSteer={onSteerQueued} onEdit={onEditQueued}/>}
-    <div ref={cardRef} onDrop={onDrop} onDragOver={onDragOver} data-interrupting-send={interruptingSend ? '' : undefined} data-submitting={draftSubmitting ? '' : undefined} aria-busy={draftSubmitting || undefined} className={`relative rounded-[20px] border bg-white p-1.5 shadow-[0_1px_2px_rgba(0,0,0,.04)] transition-[border-color,box-shadow,background-color] duration-150 ease-out sm:p-2 ${interruptingSend ? 'border-orange-200 ring-1 ring-orange-200/70' : draftSubmitting ? 'border-zinc-300 ring-1 ring-zinc-300/60' : 'border-zinc-200 hover:border-zinc-300 focus-within:border-zinc-400'} ${queuedTasks.length ? 'rounded-t-[10px]' : ''} ${composerFlash.flashClass}`}>
-      <ExitGate open={Boolean(commandPanel || panel === 'models' || panel === 'reasoning' || panel === 'agent' || panel === 'engine' || panel === 'workspace' || panel === 'systemPrompt' || panel === 'plugins')} ms={150}><div ref={popover} data-placement={popoverPlacement} data-popover-align={panel === 'engine' ? 'end' : 'start'} style={panel === 'plugins' && pluginsPopoverPlacement.maxHeight ? { maxHeight: `${pluginsPopoverPlacement.maxHeight}px` } : undefined} className={`ui-popover absolute z-20 flex w-full flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-[0_18px_55px_rgba(24,24,27,.16)] ${isPluginsDown ? 'top-[2.5rem] sm:top-[2.625rem]' : 'bottom-[calc(100%+8px)]'} ${panel === 'plugins' && !isPluginsDown ? 'ui-popover-up' : ''} ${panel === 'engine' ? 'right-0 sm:right-1 sm:w-[392px]' : panel === 'plugins' ? 'left-0 sm:left-1 sm:w-[min(440px,100%)]' : 'left-0 sm:left-2 sm:w-[460px]'}`}>
-        {commandPanel && <div data-testid="composer-slash-menu" className="max-h-80 overflow-y-auto p-1.5">{visibleCommands.length > 0 && <div className="px-2.5 pb-1.5 pt-1 text-[12px] font-semibold text-zinc-400">{L("命令", "Commands")}</div>}{visibleCommands.map(command => <button key={command.name} type="button" data-testid="composer-command-item" onMouseDown={event => event.preventDefault()} onClick={() => chooseCommand(command)} className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left hover:bg-zinc-100"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-zinc-100 font-mono text-[13px] text-zinc-700">/</span><span className="min-w-0 flex-1"><span className="block text-[12px] font-medium text-zinc-800">/{command.name}</span><span className="block truncate text-[12px] text-zinc-500">{command.description || L("Agent 提供的命令", "Commands provided by Agent")}</span></span></button>)}{visibleSkills.length > 0 && <div className="mx-2 mt-1 border-t border-zinc-100 px-0.5 pb-1 pt-2 text-[12px] font-semibold text-zinc-400">Skills</div>}{visibleSkills.map(skill => <button key={skill.path} type="button" data-testid="composer-skill-item" onMouseDown={event => event.preventDefault()} onClick={() => chooseSkill(skill.name)} className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left hover:bg-zinc-100"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-amber-50 text-amber-700"><Sparkles size={13}/></span><span className="min-w-0 flex-1"><span className="block text-[12px] font-medium text-zinc-800">{skill.name}</span><span className="block truncate text-[12px] text-zinc-500">{skill.description || skill.path}</span></span></button>)}{!visibleCommands.length && !visibleSkills.length && <div className="px-3 py-5 text-center text-xs text-zinc-500">{L("没有匹配项", "No matches")}</div>}</div>}
-        {panel === 'models' && (
-          <ComposerModelPanel
-            models={models}
-            modelQuery={modelQuery}
-            onModelQueryChange={setModelQuery}
-            activeModelId={activeModelId}
-            switchingModel={switchingModel}
-            pendingModel={pendingModel}
-            refreshingModels={refreshingModels}
-            allowCustomModel={allowCustomModel}
-            effectiveEngine={effectiveEngine}
-            modelReadiness={modelReadiness}
-            onModelChange={onModelChange}
-            onSaveExtraModel={onSaveExtraModel}
-            savingExtraModel={savingExtraModel}
-            onRefreshModels={onRefreshModels}
-            onClose={() => setPanel(undefined)}
-          />
-        )}
-        {panel === 'engine' && onEngineChange && <div data-testid="composer-engine-popover" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setPanel(undefined); } }}>
-          <div className="flex items-center border-b border-zinc-100 px-3 py-2.5"><Cpu size={13} className="mr-2 text-zinc-500"/><span className="text-xs font-semibold text-zinc-900">{L("选择执行引擎（创建会话后锁定）", "Select Execution Engine (locked on creation)")}</span></div>
-          <div className="space-y-1 p-1.5">
-            <button type="button" data-testid="composer-engine-option-acpx" onClick={() => { onEngineChange('acpx'); setPanel(undefined); }} className={`ui-press flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${effectiveEngine === 'acpx' ? 'bg-zinc-50 hover:bg-zinc-100 dark:bg-zinc-100/70' : 'hover:bg-zinc-100'}`}>
-              <span className="mt-0.5 w-4 shrink-0 text-sky-600">{effectiveEngine === 'acpx' && <Check size={13}/>}</span>
+  const anyPanelOpen = Boolean(commandPanel || panel === 'models' || panel === 'reasoning' || panel === 'agent' || panel === 'engine' || panel === 'workspace' || panel === 'systemPrompt' || panel === 'plugins');
+  const autoFocusInput = shouldAutoFocusPanelInput();
+  const sheetCloseButton = useMobileSheet ? (
+    <button
+      type="button"
+      onClick={() => setPanel(undefined)}
+      data-testid="composer-sheet-close"
+      aria-label={L("关闭选择面板", "Close picker")}
+      className="ml-auto grid h-11 w-11 shrink-0 place-items-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+    >
+      <X size={18}/>
+    </button>
+  ) : null;
+  const panelContent = (
+    <>
+      {commandPanel && (
+        <div data-testid="composer-slash-menu" className={useMobileSheet ? 'flex min-h-0 flex-1 flex-col' : undefined}>
+          {useMobileSheet && (
+            <div className="flex shrink-0 items-center border-b border-zinc-100 px-4 py-2.5">
+              <span className="mr-2 grid h-6 w-6 place-items-center rounded-md bg-zinc-100 font-mono text-[13px] font-semibold text-zinc-700">/</span>
+              <span className="text-[14px] font-semibold text-zinc-900">{L("命令与 Skill", "Commands & Skills")}</span>
+              {sheetCloseButton}
+            </div>
+          )}
+          <div className={`overflow-y-auto overscroll-contain ${useMobileSheet ? 'min-h-0 flex-1 space-y-0.5 p-2.5' : 'max-h-[min(20rem,45dvh)] p-1.5'}`}>
+            {visibleCommands.length > 0 && <div className="px-2.5 pb-1.5 pt-1 text-[12px] font-semibold text-zinc-400">{L("命令", "Commands")}</div>}
+            {visibleCommands.map(command => (
+              <button
+                key={command.name}
+                type="button"
+                data-testid="composer-command-item"
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => chooseCommand(command)}
+                className={`flex w-full items-center gap-3 text-left hover:bg-zinc-100 ${useMobileSheet ? 'min-h-[48px] rounded-xl px-3 py-2.5 active:bg-zinc-100' : 'rounded-lg px-2.5 py-2'}`}
+              >
+                <span className={`grid ${useMobileSheet ? 'h-9 w-9' : 'h-7 w-7'} shrink-0 place-items-center rounded-lg bg-zinc-100 font-mono ${useMobileSheet ? 'text-[14px]' : 'text-[13px]'} text-zinc-700`}>/</span>
+                <span className="min-w-0 flex-1">
+                  <span className={`block font-medium text-zinc-800 ${useMobileSheet ? 'text-[14px]' : 'text-[12px]'}`}>/{command.name}</span>
+                  <span className="block truncate text-[12px] text-zinc-500">{command.description || L("Agent 提供的命令", "Commands provided by Agent")}</span>
+                </span>
+              </button>
+            ))}
+            {visibleSkills.length > 0 && <div className="mx-2 mt-1 border-t border-zinc-100 px-0.5 pb-1 pt-2 text-[12px] font-semibold text-zinc-400">Skills</div>}
+            {visibleSkills.map(skill => (
+              <button
+                key={skill.path}
+                type="button"
+                data-testid="composer-skill-item"
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => chooseSkill(skill.name)}
+                className={`flex w-full items-center gap-3 text-left hover:bg-zinc-100 ${useMobileSheet ? 'min-h-[48px] rounded-xl px-3 py-2.5 active:bg-zinc-100' : 'rounded-lg px-2.5 py-2'}`}
+              >
+                <span className={`grid ${useMobileSheet ? 'h-9 w-9' : 'h-7 w-7'} shrink-0 place-items-center rounded-lg bg-amber-50 text-amber-700`}><Sparkles size={useMobileSheet ? 15 : 13}/></span>
+                <span className="min-w-0 flex-1">
+                  <span className={`block font-medium text-zinc-800 ${useMobileSheet ? 'text-[14px]' : 'text-[12px]'}`}>{skill.name}</span>
+                  <span className="block truncate text-[12px] text-zinc-500">{skill.description || skill.path}</span>
+                </span>
+              </button>
+            ))}
+            {!visibleCommands.length && !visibleSkills.length && <div className="px-3 py-6 text-center text-xs text-zinc-500">{L("没有匹配项", "No matches")}</div>}
+          </div>
+        </div>
+      )}
+      {panel === 'models' && (
+        <ComposerModelPanel
+          models={models}
+          modelQuery={modelQuery}
+          onModelQueryChange={setModelQuery}
+          activeModelId={activeModelId}
+          switchingModel={switchingModel}
+          pendingModel={pendingModel}
+          refreshingModels={refreshingModels}
+          allowCustomModel={allowCustomModel}
+          effectiveEngine={effectiveEngine}
+          modelReadiness={modelReadiness}
+          onModelChange={onModelChange}
+          onSaveExtraModel={onSaveExtraModel}
+          savingExtraModel={savingExtraModel}
+          onRefreshModels={onRefreshModels}
+          onClose={() => setPanel(undefined)}
+          autoFocusSearch={autoFocusInput}
+          mobileSheet={useMobileSheet}
+        />
+      )}
+      {panel === 'engine' && onEngineChange && (
+        <div data-testid="composer-engine-popover" className={useMobileSheet ? 'flex min-h-0 flex-1 flex-col' : undefined} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setPanel(undefined); } }}>
+          <div className={`flex shrink-0 items-center border-b border-zinc-100 ${useMobileSheet ? 'px-4 py-2.5' : 'px-3 py-2.5'}`}>
+            <Cpu size={useMobileSheet ? 15 : 13} className="mr-2 shrink-0 text-zinc-500"/>
+            <span className={useMobileSheet ? 'text-[14px] font-semibold text-zinc-900' : 'text-xs font-semibold text-zinc-900'}>{L("选择执行引擎（创建会话后锁定）", "Select Execution Engine (locked on creation)")}</span>
+            {sheetCloseButton}
+          </div>
+          <div className={`overflow-y-auto overscroll-contain ${useMobileSheet ? 'min-h-0 flex-1 space-y-1.5 p-3' : 'space-y-1 p-1.5'}`}>
+            <button type="button" data-testid="composer-engine-option-acpx" onClick={() => { onEngineChange('acpx'); setPanel(undefined); }} className={`ui-press flex w-full items-start gap-2.5 text-left transition-colors ${useMobileSheet ? 'min-h-[56px] rounded-xl px-3 py-3' : 'rounded-lg px-2.5 py-2'} ${effectiveEngine === 'acpx' ? 'bg-zinc-50 hover:bg-zinc-100 dark:bg-zinc-100/70' : 'hover:bg-zinc-100'}`}>
+              <span className="mt-0.5 w-4 shrink-0 text-sky-600">{effectiveEngine === 'acpx' && <Check size={useMobileSheet ? 15 : 13}/>}</span>
               <span className="min-w-0 flex-1">
-                <span className="flex flex-wrap items-center gap-1.5 text-[12.5px] font-semibold text-zinc-900">
+                <span className={`flex flex-wrap items-center gap-1.5 font-semibold text-zinc-900 ${useMobileSheet ? 'text-[14px]' : 'text-[12.5px]'}`}>
                   <span>ACPX</span>
                   <span className="rounded bg-sky-50 px-1.5 py-px text-[10px] font-medium text-sky-700">{L("全血 ACP", "Full ACP")}</span>
                 </span>
-                <span className="mt-0.5 block text-[11.5px] leading-4 text-zinc-500">{L("结构化工具卡、思考流、动态模型与运行中热切模型。", "Structured tool cards, thinking stream, dynamic models & live switching.")}</span>
+                <span className={`mt-0.5 block leading-4 text-zinc-500 ${useMobileSheet ? 'text-[12.5px] leading-5' : 'text-[11.5px]'}`}>{L("结构化工具卡、思考流、动态模型与运行中热切模型。", "Structured tool cards, thinking stream, dynamic models & live switching.")}</span>
               </span>
             </button>
-            <button type="button" data-testid="composer-engine-option-herder" onClick={() => { onEngineChange('herder'); setPanel(undefined); }} className={`ui-press flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${effectiveEngine === 'herder' ? 'bg-emerald-50/55 hover:bg-emerald-50/90' : 'hover:bg-zinc-100'}`}>
-              <span className="mt-0.5 w-4 shrink-0 text-emerald-600">{effectiveEngine === 'herder' && <Check size={13}/>}</span>
+            <button type="button" data-testid="composer-engine-option-herder" onClick={() => { onEngineChange('herder'); setPanel(undefined); }} className={`ui-press flex w-full items-start gap-2.5 text-left transition-colors ${useMobileSheet ? 'min-h-[56px] rounded-xl px-3 py-3' : 'rounded-lg px-2.5 py-2'} ${effectiveEngine === 'herder' ? 'bg-emerald-50/55 hover:bg-emerald-50/90' : 'hover:bg-zinc-100'}`}>
+              <span className="mt-0.5 w-4 shrink-0 text-emerald-600">{effectiveEngine === 'herder' && <Check size={useMobileSheet ? 15 : 13}/>}</span>
               <span className="min-w-0 flex-1">
-                <span className="flex flex-wrap items-center gap-1.5 text-[12.5px] font-semibold text-zinc-900">
+                <span className={`flex flex-wrap items-center gap-1.5 font-semibold text-zinc-900 ${useMobileSheet ? 'text-[14px]' : 'text-[12.5px]'}`}>
                   <span>Herdr</span>
                   <span className="rounded bg-emerald-50 px-1.5 py-px text-[10px] font-medium text-emerald-700">{L("直驱 CLI · PTY + JSONL", "Direct CLI · PTY + JSONL")}</span>
                   {!herderAvailable && (
@@ -1054,29 +1195,89 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
                     </span>
                   )}
                 </span>
-                <span className="mt-0.5 block text-[11.5px] leading-4 text-zinc-500">{L("绕过 ACP 直接驱动 25+ 原生 CLI（含 Trae CLI），支持实时终端直连与多 Agent JSONL 旁路。", "Drives 25+ native CLIs (incl. Trae CLI) directly with live PTY attach and multi-agent JSONL sidecars.")}</span>
+                <span className={`mt-0.5 block leading-4 text-zinc-500 ${useMobileSheet ? 'text-[12.5px] leading-5' : 'text-[11.5px]'}`}>{L("绕过 ACP 直接驱动 25+ 原生 CLI（含 Trae CLI），支持实时终端直连与多 Agent JSONL 旁路。", "Drives 25+ native CLIs (incl. Trae CLI) directly with live PTY attach and multi-agent JSONL sidecars.")}</span>
               </span>
             </button>
           </div>
-        </div>}
-        {panel === 'reasoning' && <div><div className="flex items-center border-b border-zinc-100 px-3 py-2.5"><BrainCircuit size={13} className="mr-2 text-zinc-500"/><span className="text-xs font-semibold">{L("思考深度", "Reasoning")}</span>{refreshingModels && <span className="ml-auto inline-flex items-center gap-1 text-[11px] text-zinc-400"><Spinner size={11} label={L("正在刷新", "Refreshing")}/>{L("刷新中…", "Refreshing…")}</span>}</div><div className="max-h-72 overflow-y-auto p-1.5">{reasoningEfforts.map(effort => {
-            const isSelected = effort.id === activeReasoningId;
-            const isPendingRow = switchingReasoningEffort && effort.id === pendingReasoningEffort;
-            return <button key={effort.id} type="button" disabled={isSelected} onClick={() => { onReasoningEffortChange(effort.id); setPanel(undefined); }} className="ui-press flex w-full items-center rounded-lg px-2.5 py-2 text-left text-xs text-zinc-700 hover:bg-zinc-100 disabled:opacity-60"><span className="flex w-5 shrink-0 items-center">{isPendingRow ? <Spinner size={11} label={L("切换中", "Switching")} className="text-sky-600"/> : isSelected ? <Check size={12}/> : null}</span><span className="min-w-0 flex-1 truncate">{effort.name}</span>{isPendingRow && <span className="ml-2 shrink-0 text-[11px] font-medium text-sky-600">{L("切换中…", "Switching…")}</span>}</button>;
-          })}{!reasoningEfforts.length && <div className="px-3 py-6 text-center text-xs text-zinc-500">{refreshingModels ? L("正在读取可选思考深度…", "Loading reasoning efforts…") : L("当前模型未提供思考深度选项", "No reasoning options for this model")}</div>}</div></div>}
-        {panel === 'agent' && <div>
-          <div className="flex items-center border-b border-zinc-100 px-3 py-2.5"><Bot size={13} className="mr-2 text-zinc-500"/><span className="text-xs font-semibold">{L("选择 Agent", "Select Agent")}</span></div>
-          <div className="max-h-72 overflow-y-auto p-1.5">
-            {(agents ?? []).map(agent => <button key={agent.id} type="button" onClick={() => { onAgentChange?.(agent.id); setPanel(undefined); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-zinc-700 hover:bg-zinc-100"><span className="w-5 shrink-0">{agent.id === currentAgentId && <Check size={12}/>}</span><AgentIcon agentId={agent.id} agentName={agent.name} size={14}/><span className="min-w-0 flex-1 truncate">{agent.name}</span></button>)}
+        </div>
+      )}
+      {panel === 'reasoning' && (
+        <div data-testid="composer-reasoning-popover" className={useMobileSheet ? 'flex min-h-0 flex-1 flex-col' : undefined}>
+          <div className={`flex shrink-0 items-center border-b border-zinc-100 ${useMobileSheet ? 'px-4 py-2.5' : 'px-3 py-2.5'}`}>
+            <BrainCircuit size={useMobileSheet ? 15 : 13} className="mr-2 shrink-0 text-zinc-500"/>
+            <span className={useMobileSheet ? 'text-[14px] font-semibold text-zinc-900' : 'text-xs font-semibold'}>{L("思考深度", "Reasoning")}</span>
+            {refreshingModels && <span className="ml-auto inline-flex items-center gap-1 text-[11px] text-zinc-400"><Spinner size={11} label={L("正在刷新", "Refreshing")}/>{L("刷新中…", "Refreshing…")}</span>}
+            {sheetCloseButton}
+          </div>
+          <div className={`overflow-y-auto overscroll-contain ${useMobileSheet ? 'min-h-0 flex-1 space-y-0.5 p-2.5' : 'max-h-72 p-1.5'}`}>
+            {reasoningEfforts.map(effort => {
+              const isSelected = effort.id === activeReasoningId;
+              const isPendingRow = switchingReasoningEffort && effort.id === pendingReasoningEffort;
+              return (
+                <button
+                  key={effort.id}
+                  type="button"
+                  disabled={isSelected}
+                  onClick={() => { onReasoningEffortChange(effort.id); setPanel(undefined); }}
+                  className={`ui-press flex w-full items-center text-left transition-colors ${
+                    useMobileSheet
+                      ? `min-h-[46px] rounded-xl px-3 py-2.5 text-[14px] ${isSelected ? 'bg-zinc-100 font-medium text-zinc-900' : 'text-zinc-800 active:bg-zinc-100'}`
+                      : 'rounded-lg px-2.5 py-2 text-xs text-zinc-700 hover:bg-zinc-100 disabled:opacity-60'
+                  }`}
+                >
+                  <span className="flex w-5 shrink-0 items-center">{isPendingRow ? <Spinner size={useMobileSheet ? 14 : 11} label={L("切换中", "Switching")} className="text-sky-600"/> : isSelected ? <Check size={useMobileSheet ? 15 : 12}/> : null}</span>
+                  <span className="min-w-0 flex-1 truncate">{effort.name}</span>
+                  {isPendingRow && <span className="ml-2 shrink-0 text-[11px] font-medium text-sky-600">{L("切换中…", "Switching…")}</span>}
+                </button>
+              );
+            })}
+            {!reasoningEfforts.length && <div className="px-3 py-6 text-center text-xs text-zinc-500">{refreshingModels ? L("正在读取可选思考深度…", "Loading reasoning efforts…") : L("当前模型未提供思考深度选项", "No reasoning options for this model")}</div>}
+          </div>
+        </div>
+      )}
+      {panel === 'agent' && (
+        <div data-testid="composer-agent-popover" className={useMobileSheet ? 'flex min-h-0 flex-1 flex-col' : undefined}>
+          <div className={`flex shrink-0 items-center border-b border-zinc-100 ${useMobileSheet ? 'px-4 py-2.5' : 'px-3 py-2.5'}`}>
+            <Bot size={useMobileSheet ? 15 : 13} className="mr-2 shrink-0 text-zinc-500"/>
+            <span className={useMobileSheet ? 'text-[14px] font-semibold text-zinc-900' : 'text-xs font-semibold'}>{L("选择 Agent", "Select Agent")}</span>
+            {sheetCloseButton}
+          </div>
+          <div className={`overflow-y-auto overscroll-contain ${useMobileSheet ? 'min-h-0 flex-1 space-y-0.5 p-2.5' : 'max-h-72 p-1.5'}`}>
+            {(agents ?? []).map(agent => {
+              const selected = agent.id === currentAgentId;
+              return (
+                <button
+                  key={agent.id}
+                  type="button"
+                  onClick={() => { onAgentChange?.(agent.id); setPanel(undefined); }}
+                  className={`flex w-full items-center gap-2.5 text-left transition-colors ${
+                    useMobileSheet
+                      ? `min-h-[46px] rounded-xl px-3 py-2.5 text-[14px] ${selected ? 'bg-zinc-100 font-medium text-zinc-900' : 'text-zinc-800 active:bg-zinc-100'}`
+                      : 'gap-2 rounded-lg px-2.5 py-2 text-xs text-zinc-700 hover:bg-zinc-100'
+                  }`}
+                >
+                  <span className="w-5 shrink-0">{selected && <Check size={useMobileSheet ? 15 : 12}/>}</span>
+                  <AgentIcon agentId={agent.id} agentName={agent.name} size={useMobileSheet ? 16 : 14}/>
+                  <span className="min-w-0 flex-1 truncate">{agent.name}</span>
+                </button>
+              );
+            })}
             {!(agents ?? []).length && <div className="px-3 py-6 text-center text-xs text-zinc-500">{L("没有可用 Agent", "No available Agents")}</div>}
           </div>
-        </div>}
-        {panel === 'workspace' && <div data-testid="composer-workspace-popover">
-          <div className="flex items-center border-b border-zinc-100 px-3 py-2.5"><FolderOpen size={13} className="mr-2 text-zinc-500"/><span className="text-xs font-semibold">{L("工作目录", "Workspace")}</span><span className="ml-auto hidden text-[12px] text-zinc-400 sm:inline">{L("回车应用", "Enter to apply")}</span></div>
-          <div className="flex items-center gap-1.5 border-b border-zinc-100 px-2.5 py-2">
-            <Search size={13} className="shrink-0 text-zinc-400"/>
+        </div>
+      )}
+      {panel === 'workspace' && (
+        <div data-testid="composer-workspace-popover" className={useMobileSheet ? 'flex min-h-0 flex-1 flex-col' : undefined}>
+          <div className={`flex shrink-0 items-center border-b border-zinc-100 ${useMobileSheet ? 'px-4 py-2.5' : 'px-3 py-2.5'}`}>
+            <FolderOpen size={useMobileSheet ? 15 : 13} className="mr-2 shrink-0 text-zinc-500"/>
+            <span className={useMobileSheet ? 'text-[14px] font-semibold text-zinc-900' : 'text-xs font-semibold'}>{L("工作目录", "Workspace")}</span>
+            <span className="ml-auto hidden text-[12px] text-zinc-400 sm:inline">{L("回车应用", "Enter to apply")}</span>
+            {sheetCloseButton}
+          </div>
+          <div className={`flex shrink-0 items-center gap-1.5 border-b border-zinc-100 ${useMobileSheet ? 'px-3.5 py-2.5' : 'px-2.5 py-2'}`}>
+            <Search size={useMobileSheet ? 15 : 13} className="shrink-0 text-zinc-400"/>
             <input
-              autoFocus
+              autoFocus={autoFocusInput}
               data-testid="composer-workspace-input"
               value={wsDraft}
               onChange={event => setWsDraft(event.target.value)}
@@ -1097,24 +1298,26 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
               placeholder={L("筛选最近目录或输入 /绝对路径", "Filter recent directories or enter /absolute/path")}
               aria-label={L("筛选工作目录或输入绝对路径", "Filter workspace directories or enter absolute path")}
               spellCheck={false}
-              className="h-8 min-w-0 flex-1 rounded-md border border-zinc-300 bg-white px-2 font-mono text-[12px] text-zinc-700 outline-none placeholder:font-sans placeholder:text-zinc-400 focus:border-zinc-400"
+              className={`min-w-0 flex-1 rounded-lg border border-zinc-300 bg-white font-mono text-zinc-700 outline-none placeholder:font-sans placeholder:text-zinc-400 focus:border-zinc-400 ${useMobileSheet ? 'h-11 px-3 text-[16px]' : 'h-8 rounded-md px-2 text-[12px]'}`}
             />
-            {wsDraft && <button type="button" data-testid="composer-workspace-clear" onClick={() => setWsDraft('')} aria-label={L("清空目录筛选", "Clear directory filter")} className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"><X size={12}/></button>}
-            {directoryPickerAvailable && <button type="button" disabled={pickingDirectory} onClick={() => { onPickDirectory?.(); setPanel(undefined); }} title={pickingDirectory ? L("选择中…", "Selecting…") : L("选择目录", "Browse")} aria-label={L("选择目录", "Browse")} className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40">{pickingDirectory ? <RefreshCw size={13} className="animate-spin"/> : <FolderOpen size={13}/>}</button>}
+            {wsDraft && <button type="button" data-testid="composer-workspace-clear" onClick={() => setWsDraft('')} aria-label={L("清空目录筛选", "Clear directory filter")} className={`grid shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 ${useMobileSheet ? 'h-10 w-10' : 'h-6 w-6 rounded-md'}`}><X size={useMobileSheet ? 16 : 12}/></button>}
+            {directoryPickerAvailable && <HoverTooltip content={pickingDirectory ? L("选择中…", "Selecting…") : L("选择目录", "Browse")}><button type="button" disabled={pickingDirectory} onClick={() => { onPickDirectory?.(); setPanel(undefined); }} aria-label={L("选择目录", "Browse")} className={`grid shrink-0 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40 ${useMobileSheet ? 'h-11 w-11' : 'h-8 w-8 rounded-md'}`}>{pickingDirectory ? <RefreshCw size={13} className="animate-spin"/> : <FolderOpen size={useMobileSheet ? 16 : 13}/>}</button></HoverTooltip>}
           </div>
-          <div className="border-b border-zinc-100 p-1.5">
-            <button type="button" data-testid="composer-workspace-default" onClick={() => { onWorkspaceChange?.(''); setPanel(undefined); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-zinc-100"><span className="w-4 shrink-0">{!workspacePath && <Check size={12}/>}</span><span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700">{L("使用 Agent 默认目录", "Use Agent default directory")}</span></button>
+          <div className="shrink-0 border-b border-zinc-100 p-1.5">
+            <button type="button" data-testid="composer-workspace-default" onClick={() => { onWorkspaceChange?.(''); setPanel(undefined); }} className={`flex w-full items-center gap-2 text-left hover:bg-zinc-100 ${useMobileSheet ? 'min-h-[46px] rounded-xl px-3 py-2.5' : 'rounded-lg px-2.5 py-2'}`}><span className="w-4 shrink-0">{!workspacePath && <Check size={useMobileSheet ? 15 : 12}/>}</span><span className={`min-w-0 flex-1 truncate text-zinc-700 ${useMobileSheet ? 'text-[14px]' : 'text-[13px]'}`}>{L("使用 Agent 默认目录", "Use Agent default directory")}</span></button>
           </div>
-          <div className="max-h-72 overflow-y-auto p-1.5">
-            {canApplyCustomWorkspace && <button type="button" data-testid="composer-workspace-custom-apply" onClick={() => { onWorkspaceChange?.(trimmedWorkspaceDraft); setPanel(undefined); }} className="ui-press mb-1 flex w-full items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-2 text-left text-xs text-emerald-800 hover:bg-emerald-100/70"><FolderOpen size={12} className="shrink-0"/><span className="min-w-0 flex-1 truncate">{L(`使用路径：${trimmedWorkspaceDraft}`, `Use path: ${trimmedWorkspaceDraft}`)}</span></button>}
-            {visibleWorkspaces.map(path => <button key={path} type="button" data-testid="composer-workspace-option" data-workspace-path={path} onClick={() => { onWorkspaceChange?.(path); setPanel(undefined); }} className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-zinc-100"><span className="mt-0.5 w-4 shrink-0">{workspacePath === path && <Check size={12}/>}</span><span className="min-w-0 flex-1"><span className="block truncate text-[13px] text-zinc-700">{displayWorkspaceLabel(path, homeDirectory, locale)}</span><span className="mt-0.5 block truncate font-mono text-[12px] text-zinc-400">{path}</span></span></button>)}
+          <div className={`overflow-y-auto overscroll-contain ${useMobileSheet ? 'min-h-0 flex-1 space-y-0.5 p-2.5' : 'max-h-72 p-1.5'}`}>
+            {canApplyCustomWorkspace && <button type="button" data-testid="composer-workspace-custom-apply" onClick={() => { onWorkspaceChange?.(trimmedWorkspaceDraft); setPanel(undefined); }} className={`ui-press mb-1 flex w-full items-center gap-2 border border-emerald-200 bg-emerald-50/70 text-left text-emerald-800 hover:bg-emerald-100/70 ${useMobileSheet ? 'min-h-[46px] rounded-xl px-3 py-2.5 text-[13.5px]' : 'rounded-lg px-2.5 py-2 text-xs'}`}><FolderOpen size={useMobileSheet ? 14 : 12} className="shrink-0"/><span className="min-w-0 flex-1 truncate">{L(`使用路径：${trimmedWorkspaceDraft}`, `Use path: ${trimmedWorkspaceDraft}`)}</span></button>}
+            {visibleWorkspaces.map(path => <button key={path} type="button" data-testid="composer-workspace-option" data-workspace-path={path} onClick={() => { onWorkspaceChange?.(path); setPanel(undefined); }} className={`flex w-full items-start gap-2 text-left hover:bg-zinc-100 ${useMobileSheet ? `min-h-[48px] rounded-xl px-3 py-2.5 ${workspacePath === path ? 'bg-zinc-100' : ''}` : 'rounded-lg px-2.5 py-2'}`}><span className="mt-0.5 w-4 shrink-0">{workspacePath === path && <Check size={useMobileSheet ? 15 : 12}/>}</span><span className="min-w-0 flex-1"><span className={`block truncate text-zinc-700 ${useMobileSheet ? 'text-[14px] font-medium' : 'text-[13px]'}`}>{displayWorkspaceLabel(path, homeDirectory, locale)}</span><span className="mt-0.5 block truncate font-mono text-[12px] text-zinc-400">{path}</span></span></button>)}
             {!visibleWorkspaces.length && !canApplyCustomWorkspace && <div data-testid="composer-workspace-empty" className="px-3 py-4 text-center text-[12px] text-zinc-400">{trimmedWorkspaceDraft ? L("没有匹配的目录", "No matching directories") : L("还没有其他工作区", "No other workspaces yet")}</div>}
           </div>
-        </div>}
-        {panel === 'systemPrompt' && onSystemPromptChange && <div>
-          <div className="flex flex-wrap items-center gap-2 border-b border-zinc-100 px-3 py-2">
-            <BookOpen size={13} className="shrink-0 text-zinc-500"/>
-            <span className="text-xs font-semibold text-zinc-900">{L("会话 System Prompt", "Session System Prompt")}</span>
+        </div>
+      )}
+      {panel === 'systemPrompt' && onSystemPromptChange && (
+        <div className={useMobileSheet ? 'flex min-h-0 flex-1 flex-col' : undefined}>
+          <div className={`flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-100 ${useMobileSheet ? 'px-4 py-2.5' : 'px-3 py-2'}`}>
+            <BookOpen size={useMobileSheet ? 15 : 13} className="shrink-0 text-zinc-500"/>
+            <span className={useMobileSheet ? 'text-[14px] font-semibold text-zinc-900' : 'text-xs font-semibold text-zinc-900'}>{L("会话 System Prompt", "Session System Prompt")}</span>
             <div className="ml-auto flex items-center gap-1.5">
               <AiTextAssistControl
                 mode="prompt_write"
@@ -1134,32 +1337,35 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
                 })}
                 testId="draft-system-prompt-ai"
               />
+              {sheetCloseButton}
             </div>
           </div>
-          <div className="space-y-2 p-3">
+          <div className={`space-y-2.5 ${useMobileSheet ? 'p-4' : 'space-y-2 p-3'}`}>
             <textarea
-              autoFocus
+              autoFocus={autoFocusInput}
               rows={5}
               value={systemPrompt ?? ''}
               onChange={event => onSystemPromptChange(event.target.value)}
               onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setPanel(undefined); } }}
               placeholder={L("可选：为本会话设定角色、编码约束或输出要求，创建会话时自动写入 Agent System Prompt…", "Optional: define role, coding rules, or output style for this session…")}
               aria-label={L("会话 System Prompt", "Session System Prompt")}
-              className={`ui-field w-full resize-y rounded-lg border border-zinc-200 bg-white px-2.5 py-2 font-mono text-[12px] leading-5 text-zinc-800 outline-none placeholder:text-zinc-400 ${systemPromptFlash.flashClass}`}
+              className={`ui-field w-full resize-y rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono leading-5 text-zinc-800 outline-none placeholder:text-zinc-400 ${useMobileSheet ? 'text-[16px]' : 'px-2.5 text-[12px]'} ${systemPromptFlash.flashClass}`}
             />
             <div className="flex items-center justify-between gap-2 text-[11.5px] text-zinc-400">
               <span className="tabular-nums">{(systemPrompt ?? '').length}  {L("字 · 创建会话时注入", " chars · Injected on creation")}</span>
               <div className="flex items-center gap-1.5">
-                {Boolean(systemPrompt?.trim()) && <button type="button" onClick={() => onSystemPromptChange('')} className="rounded-md px-2 py-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800">{L("清空", "Clear")}</button>}
-                <button type="button" onClick={() => setPanel(undefined)} className="rounded-md bg-zinc-900 px-2.5 py-1 font-medium text-white hover:bg-zinc-700">{L("完成", "Done")}</button>
+                {Boolean(systemPrompt?.trim()) && <button type="button" onClick={() => onSystemPromptChange('')} className={`rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 ${useMobileSheet ? 'min-h-[44px] px-3.5 text-[13px]' : 'rounded-md px-2 py-1'}`}>{L("清空", "Clear")}</button>}
+                <button type="button" onClick={() => setPanel(undefined)} className={`rounded-lg bg-zinc-900 font-medium text-white hover:bg-zinc-700 ${useMobileSheet ? 'min-h-[44px] px-4 text-[13px]' : 'rounded-md px-2.5 py-1'}`}>{L("完成", "Done")}</button>
               </div>
             </div>
           </div>
-        </div>}
-        {panel === 'plugins' && effectiveOutputPlugins.length > 0 && <div data-testid="composer-output-plugins-popover" data-scope={effectivePluginsScope} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setPanel(undefined); } }} className="flex min-h-0 flex-1 flex-col">
-          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-100 px-3 py-2.5">
-            <Puzzle size={13} className="shrink-0 text-sky-600 dark:text-sky-400"/>
-            <span className="text-xs font-semibold text-zinc-900">{pluginsPopoverTitle}</span>
+        </div>
+      )}
+      {panel === 'plugins' && effectiveOutputPlugins.length > 0 && (
+        <div data-testid="composer-output-plugins-popover" data-scope={effectivePluginsScope} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setPanel(undefined); } }} className="flex min-h-0 flex-1 flex-col">
+          <div className={`flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-100 ${useMobileSheet ? 'px-4 py-2.5' : 'px-3 py-2.5'}`}>
+            <Puzzle size={useMobileSheet ? 15 : 13} className="shrink-0 text-sky-600 dark:text-sky-400"/>
+            <span className={useMobileSheet ? 'text-[14px] font-semibold text-zinc-900' : 'text-xs font-semibold text-zinc-900'}>{pluginsPopoverTitle}</span>
             <span className="rounded-full border border-zinc-200 bg-zinc-50 px-1.5 py-px text-[10.5px] font-medium tabular-nums text-zinc-500">
               {enabledPluginCount} / {effectiveOutputPlugins.length}  {L("已启用", "Enabled")}
             </span>
@@ -1169,9 +1375,9 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
                   type="button"
                   data-testid="composer-plugins-reset-all"
                   onClick={() => onResetAllOutputPlugins()}
-                  className="ui-press inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
+                  className={`ui-press inline-flex items-center gap-1 rounded-lg font-medium text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 ${useMobileSheet ? 'h-10 px-2.5 text-[12px]' : 'h-6 rounded-md px-2 text-[11px]'}`}
                 >
-                  <RotateCcw size={11}/>
+                  <RotateCcw size={useMobileSheet ? 12 : 11}/>
                   <span>{L("恢复默认", "Reset Defaults")}</span>
                 </button>
               )}
@@ -1180,18 +1386,19 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
                   type="button"
                   data-testid="composer-plugins-open-center"
                   onClick={() => { setPanel(undefined); onOpenOutputPluginsCenter(); }}
-                  className="ui-press inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
+                  className={`ui-press inline-flex items-center gap-1 rounded-lg font-medium text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 ${useMobileSheet ? 'h-10 px-2.5 text-[12px]' : 'h-6 rounded-md px-2 text-[11px]'}`}
                 >
-                  <Settings2 size={11}/>
+                  <Settings2 size={useMobileSheet ? 12 : 11}/>
                   <span>{L("全局插件中心", "Plugin Center")}</span>
                 </button>
               )}
+              {sheetCloseButton}
             </div>
           </div>
-          <div data-testid="composer-plugins-scope-banner" className="shrink-0 border-b border-zinc-100 bg-zinc-50/60 px-3 py-1.5 text-[11px] leading-4 text-zinc-500">
+          <div data-testid="composer-plugins-scope-banner" className="shrink-0 border-b border-zinc-100 bg-zinc-50/60 px-3.5 py-2 text-[11.5px] leading-4 text-zinc-500 sm:px-3 sm:py-1.5 sm:text-[11px]">
             {pluginsScopeBannerText}
           </div>
-          <div className="min-h-0 max-h-72 flex-1 divide-y divide-zinc-100 overflow-y-auto p-1.5">
+          <div className={`min-h-0 flex-1 divide-y divide-zinc-100 overflow-y-auto overscroll-contain ${useMobileSheet ? 'p-2.5' : 'max-h-72 p-1.5'}`}>
             {effectiveOutputPlugins.map(plugin => {
               const localizedPlugin = localizeOutputPluginDisplay(plugin, locale);
               const rowPending = switchingOutputPluginId === plugin.id
@@ -1210,21 +1417,20 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
                   data-plugin-id={plugin.id}
                   data-state={plugin.enabled ? 'on' : 'off'}
                   data-override={isOverridden ? 'explicit' : 'inherit'}
-                  className="flex items-start gap-2.5 rounded-lg px-2 py-2 transition-colors hover:bg-zinc-50"
+                  className={`flex items-center gap-2.5 rounded-xl transition-colors hover:bg-zinc-50 ${useMobileSheet ? 'min-h-[56px] px-2.5 py-2.5' : 'items-start rounded-lg px-2 py-2'}`}
                 >
-                  <span className={`mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg border ${
+                  <span className={`grid shrink-0 place-items-center rounded-lg border ${useMobileSheet ? 'h-9 w-9' : 'mt-0.5 h-7 w-7'} ${
                     plugin.enabled
                       ? 'border-sky-200/90 bg-sky-50 text-sky-700 dark:text-sky-300'
                       : 'border-zinc-200 bg-zinc-50 text-zinc-400'
                   }`}>
-                    <PluginIcon name={plugin.icon} size={13}/>
+                    <PluginIcon name={plugin.icon} size={useMobileSheet ? 15 : 13}/>
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-[12.5px] font-medium text-zinc-900">{localizedPlugin.name}</span>
+                      <span className={`truncate font-medium text-zinc-900 ${useMobileSheet ? 'text-[13.5px]' : 'text-[12.5px]'}`}>{localizedPlugin.name}</span>
                       {!plugin.builtin && (
                         <span className="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-1.5 py-px text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                          
                           {L("扩展", "Custom")}
                         </span>
                       )}
@@ -1238,25 +1444,23 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
                               onClick={() => onSetOutputPlugin(plugin.id, null)}
                               className="ml-0.5 underline opacity-80 hover:opacity-100"
                             >
-                              
                               {L("重置", "Reset")}
                             </button>
                           )}
                         </span>
                       ) : (
                         <span className="shrink-0 text-[10.5px] text-zinc-400">
-                          
                           {L("跟随全局", "Follow Global")}
                         </span>
                       )}
                     </div>
-                    <p className="mb-0 mt-0.5 line-clamp-1 text-[11px] leading-4 text-zinc-500">
+                    <p className="mb-0 mt-0.5 line-clamp-2 text-[11.5px] leading-4 text-zinc-500 sm:line-clamp-1 sm:text-[11px]">
                       {localizedPlugin.description}
                     </p>
                   </div>
                   <Switch
                     size="small"
-                    className="mt-1 shrink-0"
+                    className="shrink-0 sm:mt-1"
                     aria-label={L(`切换插件：${localizedPlugin.name}`, `Toggle plugin: ${localizedPlugin.name}`)}
                     checked={plugin.enabled}
                     loading={rowPending}
@@ -1267,15 +1471,58 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
               );
             })}
           </div>
-        </div>}
-      </div></ExitGate>
+        </div>
+      )}
+    </>
+  );
+
+  const mobileSheetPortal = useMobileSheet && typeof document !== 'undefined'
+    ? createPortal(
+        <ExitGate open={useMobileSheet} ms={160}>
+          <div
+            data-testid="composer-mobile-sheet-overlay"
+            style={mobileSheetOverlayStyle}
+            onClick={event => {
+              if (event.target === event.currentTarget) setPanel(undefined);
+            }}
+            className="ui-overlay fixed inset-0 z-[55] flex flex-col justify-end bg-scrim/40 !p-0"
+          >
+            <div
+              ref={popover}
+              role="dialog"
+              aria-modal="true"
+              data-testid="composer-mobile-sheet"
+              className="ui-bottom-sheet flex max-h-[78dvh] w-full flex-col overflow-hidden rounded-t-[20px] border-t border-zinc-200 bg-white pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-16px_48px_rgba(0,0,0,0.2)]"
+            >
+              <div className="flex shrink-0 justify-center pb-1 pt-2.5" aria-hidden="true">
+                <span className="h-1 w-9 rounded-full bg-zinc-300/90"/>
+              </div>
+              {panelContent}
+            </div>
+          </div>
+        </ExitGate>,
+        document.body
+      )
+    : null;
+
+  return <div className={draft ? 'w-full' : 'bg-gradient-to-t from-canvas via-canvas to-transparent px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-8 sm:pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pt-7'}><div className="mx-auto w-full max-w-[760px]">
+    {!draft && <QueuedTasks tasks={queuedTasks} cancellingTaskId={cancellingTaskId} steeringTaskId={steeringTaskId} editingTaskId={editingTaskId} outputPluginRegistry={outputPluginRegistry} onCancel={onCancelQueued} onSteer={onSteerQueued} onEdit={onEditQueued}/>}
+    <div ref={cardRef} onDrop={onDrop} onDragOver={onDragOver} data-interrupting-send={interruptingSend ? '' : undefined} data-submitting={draftSubmitting ? '' : undefined} aria-busy={draftSubmitting || undefined} className={`relative rounded-[20px] border bg-white p-1.5 shadow-[0_1px_2px_rgba(0,0,0,.04)] transition-[border-color,box-shadow,background-color] duration-150 ease-out sm:p-2 ${interruptingSend ? 'border-orange-200 ring-1 ring-orange-200/70' : draftSubmitting ? 'border-zinc-300 ring-1 ring-zinc-300/60' : 'border-zinc-200 hover:border-zinc-300 focus-within:border-zinc-400'} ${queuedTasks.length ? 'rounded-t-[10px]' : ''} ${composerFlash.flashClass}`}>
+      {!useMobileSheet && (
+        <ExitGate open={anyPanelOpen} ms={150}>
+          <div ref={popover} data-placement={popoverPlacement} data-popover-align={panel === 'engine' ? 'end' : 'start'} style={panel === 'plugins' && pluginsPopoverPlacement.maxHeight ? { maxHeight: `${pluginsPopoverPlacement.maxHeight}px` } : undefined} className={`ui-popover absolute z-20 flex w-full flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-[0_18px_55px_rgba(24,24,27,.16)] ${isPluginsDown ? 'top-[2.5rem] sm:top-[2.625rem]' : 'bottom-[calc(100%+8px)]'} ${panel === 'plugins' && !isPluginsDown ? 'ui-popover-up' : ''} ${panel === 'engine' ? 'right-0 sm:right-1 sm:w-[392px]' : panel === 'plugins' ? 'left-0 sm:left-1 sm:w-[min(440px,100%)]' : 'left-0 sm:left-2 sm:w-[460px]'}`}>
+            {panelContent}
+          </div>
+        </ExitGate>
+      )}
+      {mobileSheetPortal}
       {showTopBar && (
         <div
           data-testid="composer-top-bar"
           onClick={event => {
-            if (event.target === event.currentTarget) editor.current?.focus();
+            if (event.target === event.currentTarget && !isTouchOrMobileViewport()) editor.current?.focus();
           }}
-          className="flex min-w-0 cursor-text items-center gap-1.5 px-1 pb-0.5 pt-0.5"
+          className="flex min-w-0 cursor-text items-center gap-1.5 px-1 pb-1 pt-0.5 sm:pb-0.5"
         >
           {pluginsCornerControl}
           {engineCornerControl}
@@ -1348,7 +1595,7 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
       {aiUndo?.canUndo && <div className="mx-1.5 mb-1 flex items-center justify-end">
         <AiUndoCapsule undoDepth={aiUndo.undoDepth} lastLabel={aiUndo.lastLabel} undoing={aiUndo.undoing} onUndo={aiUndo.undo} onDismiss={aiUndo.clearUndo}/>
       </div>}
-      <div data-testid="composer-bottom-bar" className={`flex min-w-0 items-center gap-x-0.5 gap-y-1 px-0.5 pb-1 sm:flex-nowrap sm:gap-1 sm:px-1 ${draft && !lockedTarget ? 'flex-wrap' : ''}`}><button type="button" data-composer-panel-trigger disabled={draftSubmitting} onClick={() => setPanel(panel === 'commands' ? undefined : 'commands')} className="ui-press grid h-8 w-7 shrink-0 place-items-center rounded-lg font-mono text-[16px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-45 sm:w-8" aria-label={L("打开命令与 Skill 菜单", "Open commands & Skills menu")} title={L("命令与 Skill（/）", "Commands & Skills (/)")}>/</button><button type="button" disabled={draftSubmitting} onClick={() => imageInput.current?.click()} className="ui-press grid h-8 w-7 shrink-0 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-45 sm:w-8" aria-label={L("上传文件", "Upload File")} title={uploading.length ? L("文件上传中…", "Uploading files…") : L("上传文件", "Upload File")}>{uploading.length > 0 ? <RefreshCw size={14} className="animate-spin"/> : <Paperclip size={14}/>}</button><input ref={imageInput} type="file" multiple className="hidden" onChange={event => { const files = event.target.files; if (files) { for (const file of files) void uploadFile(file); } event.target.value = ''; }}/><div className={draft && !lockedTarget ? 'order-first flex w-full min-w-0 flex-wrap items-center gap-1 border-b border-zinc-100 pb-1 sm:order-none sm:w-auto sm:flex-1 sm:flex-nowrap sm:gap-1 sm:overflow-x-auto sm:border-b-0 sm:pb-0 no-scrollbar' : 'no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto sm:gap-1'}>{lockedTarget}{!lockedTarget && <>{draft && <button type="button" data-composer-panel-trigger disabled={draftSubmitting} onClick={() => setPanel(panel === 'agent' ? undefined : 'agent')} title={currentAgent?.name ?? L("选择 Agent", "Select Agent")} className={`ui-press flex h-7 min-w-0 max-w-[136px] shrink-0 items-center gap-1 rounded-lg px-1.5 text-[12px] hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:max-w-[8rem] sm:gap-1 sm:px-1.5 ${panel === 'agent' ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-500'}`}><AgentIcon agentId={currentAgentId} agentName={currentAgent?.name} size={12}/><span className="truncate">{currentAgent?.name ?? L("选择 Agent", "Select Agent")}</span><ChevronDown size={10} className={`shrink-0 transition-transform duration-150 ${panel === 'agent' ? 'rotate-180' : ''}`}/></button>}{draft && <button type="button" data-composer-panel-trigger data-testid="composer-workspace-trigger" disabled={draftSubmitting} onClick={() => { setWsDraft(''); setPanel(panel === 'workspace' ? undefined : 'workspace'); }} title={workspacePath || L("工作目录", "Workspace")} className={`ui-press flex h-7 min-w-0 max-w-[116px] shrink-0 items-center gap-1 rounded-lg px-1.5 text-[12px] hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:max-w-[7.25rem] sm:gap-1 sm:px-1.5 ${panel === 'workspace' ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-500'}`}><Folder size={12} className="shrink-0"/><span className="truncate">{workspaceLabel}</span><ChevronDown size={10} className={`shrink-0 transition-transform duration-150 ${panel === 'workspace' ? 'rotate-180' : ''}`}/></button>}<HoverTooltip content={liveModelSwitchDisabled ? modelSwitchDisabledTooltip : undefined} side="top"><button type="button" data-composer-panel-trigger data-testid="composer-model-trigger" data-state={liveModelSwitchDisabled ? 'locked' : modelChipState} disabled={liveModelSwitchDisabled || draftSubmitting} aria-busy={switchingModel || modelCatalogLoading || undefined} onClick={() => { if (liveModelSwitchDisabled || draftSubmitting) return; setModelQuery(''); setPanel(current => current === 'models' ? undefined : 'models'); }} title={liveModelSwitchDisabled ? undefined : modelTitle} className={`ui-press flex h-7 min-w-0 shrink-0 items-center rounded-lg border text-[12px] transition-colors disabled:cursor-not-allowed disabled:opacity-55 sm:h-8 ${draft ? 'gap-1 px-1.5 sm:max-w-[9.5rem] sm:gap-1 sm:px-1.5' : 'gap-0.5 px-1 sm:max-w-[16rem] sm:gap-1.5 sm:px-2'} ${liveModelSwitchDisabled ? 'max-w-[120px] cursor-not-allowed border-zinc-200/70 bg-zinc-50 text-zinc-400 opacity-75' : switchingModel ? 'ui-chip-loading max-w-[112px]' : modelJustSwitched ? (draft ? 'ui-chip-saved max-w-[112px]' : 'ui-chip-saved max-w-[88px]') : modelCatalogLoading ? 'max-w-[104px] border-zinc-200/80 bg-zinc-50 text-zinc-500' : panel === 'models' ? (draft ? 'max-w-[112px] border-transparent bg-zinc-100 text-zinc-900' : 'max-w-[88px] border-transparent bg-zinc-100 text-zinc-900') : (draft ? 'max-w-[112px] border-transparent text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800' : 'max-w-[88px] border-transparent text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800')}`}>{switchingModel ? <Spinner size={12} label={L("正在切换模型", "Switching model")} className="shrink-0 text-sky-600"/> : modelCatalogLoading ? <Spinner size={12} label={L("正在读取模型列表", "Loading models")} className="shrink-0 text-zinc-400"/> : modelJustSwitched ? <Check key="model-saved" size={12} className="ui-icon-pop shrink-0 text-emerald-600"/> : <Gauge size={12} className="shrink-0"/>}<span className="truncate sm:hidden">{modelCompactDisplay}</span><span className="hidden truncate sm:inline">{modelDisplay}</span>{!liveModelSwitchDisabled && <ChevronDown size={10} className={`shrink-0 transition-transform duration-150 ${panel === 'models' ? 'rotate-180' : ''}`}/>}</button></HoverTooltip><HoverTooltip content={liveReasoningSwitchDisabled ? reasoningSwitchDisabledTooltip : undefined} side="top"><button type="button" data-composer-panel-trigger data-testid="composer-reasoning-trigger" data-state={liveReasoningSwitchDisabled ? 'locked' : reasoningChipState} disabled={liveReasoningSwitchDisabled || draftSubmitting} aria-busy={switchingReasoningEffort || reasoningCatalogLoading || undefined} onClick={() => { if (liveReasoningSwitchDisabled || draftSubmitting) return; setPanel(panel === 'reasoning' ? undefined : 'reasoning'); }} title={liveReasoningSwitchDisabled ? undefined : reasoningTitle} className={`ui-press flex h-7 min-w-0 shrink-0 items-center rounded-lg border text-[12px] transition-colors disabled:cursor-not-allowed disabled:opacity-55 sm:h-8 ${draft ? 'gap-1 px-1.5 sm:max-w-[6.25rem] sm:gap-1 sm:px-1.5' : 'gap-0.5 px-1 sm:max-w-[10rem] sm:gap-1.5 sm:px-2'} ${liveReasoningSwitchDisabled ? 'max-w-[104px] cursor-not-allowed border-zinc-200/70 bg-zinc-50 text-zinc-400 opacity-75' : switchingReasoningEffort ? 'ui-chip-loading max-w-[92px]' : reasoningJustSwitched ? (draft ? 'ui-chip-saved max-w-[104px]' : 'ui-chip-saved max-w-[88px]') : reasoningCatalogLoading ? 'max-w-[92px] border-zinc-200/80 bg-zinc-50 text-zinc-500' : panel === 'reasoning' ? (draft ? 'max-w-[104px] border-transparent bg-zinc-100 text-zinc-900' : 'max-w-[88px] border-transparent bg-zinc-100 text-zinc-900') : (draft ? 'max-w-[104px] border-transparent text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800' : 'max-w-[88px] border-transparent text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800')}`}>{switchingReasoningEffort ? <Spinner size={12} label={L("正在切换思考深度", "Switching reasoning effort")} className="shrink-0 text-sky-600"/> : reasoningCatalogLoading ? <Spinner size={12} label={L("正在读取思考深度", "Loading reasoning effort")} className="shrink-0 text-zinc-400"/> : reasoningJustSwitched ? <Check key="reasoning-saved" size={12} className="ui-icon-pop shrink-0 text-emerald-600"/> : <BrainCircuit size={12} className="shrink-0"/>}<span className="truncate">{reasoningTriggerDisplay}</span>{!liveReasoningSwitchDisabled && <ChevronDown size={10} className={`shrink-0 transition-transform duration-150 ${panel === 'reasoning' ? 'rotate-180' : ''}`}/>}</button></HoverTooltip>{draft && onSystemPromptChange && <HoverTooltip content={L("会话 System Prompt", "Session System Prompt")} side="top"><button type="button" data-composer-panel-trigger data-testid="draft-system-prompt-trigger" disabled={draftSubmitting} onClick={() => setPanel(panel === 'systemPrompt' ? undefined : 'systemPrompt')} className={`ui-press flex h-7 min-w-0 shrink-0 items-center gap-1 rounded-lg px-1.5 text-[12px] disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:gap-1 sm:px-1.5 ${panel === 'systemPrompt' || systemPrompt?.trim() ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800'}`}><BookOpen size={12} className="shrink-0"/><span className="whitespace-nowrap">{L("系统提示词", "System Prompt")}</span>{Boolean(systemPrompt?.trim()) && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"/>}</button></HoverTooltip>}</>}</div><div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1.5">
+      <div data-testid="composer-bottom-bar" className={`mt-1 flex min-w-0 items-center gap-x-1 gap-y-1.5 border-t border-zinc-100 px-0.5 pb-1 pt-1.5 sm:mt-0 sm:flex-nowrap sm:gap-1 sm:border-t-0 sm:px-1 sm:pt-0 ${!lockedTarget ? 'flex-wrap' : ''}`}><button type="button" data-composer-panel-trigger disabled={draftSubmitting} onPointerDown={handleTriggerPointerDown} onClick={() => toggleComposerPanel('commands')} className="ui-press grid h-11 w-11 shrink-0 place-items-center rounded-xl font-mono text-[17px] text-zinc-500 touch-manipulation hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:w-8 sm:rounded-lg sm:text-[16px]" aria-label={L("打开命令与 Skill 菜单", "Open commands & Skills menu")} title={L("命令与 Skill（/）", "Commands & Skills (/)")}>/</button><button type="button" disabled={draftSubmitting} onPointerDown={handleTriggerPointerDown} onClick={() => imageInput.current?.click()} className="ui-press grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-500 touch-manipulation hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:w-8 sm:rounded-lg" aria-label={L("上传文件", "Upload File")} title={uploading.length ? L("文件上传中…", "Uploading files…") : L("上传文件", "Upload File")}>{uploading.length > 0 ? <RefreshCw size={15} className="animate-spin sm:h-[14px] sm:w-[14px]"/> : <Paperclip size={16} className="sm:h-[14px] sm:w-[14px]"/>}</button><input ref={imageInput} type="file" multiple className="hidden" onChange={event => { const files = event.target.files; if (files) { for (const file of files) void uploadFile(file); } event.target.value = ''; }}/><div className={!lockedTarget ? 'order-first flex w-full min-w-0 flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-zinc-100 pb-1.5 sm:order-none sm:w-auto sm:flex-1 sm:gap-1 sm:border-b-0 sm:pb-0 no-scrollbar' : 'no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto sm:gap-1'}>{lockedTarget}{!lockedTarget && <>{draft && <button type="button" data-composer-panel-trigger disabled={draftSubmitting} onPointerDown={handleTriggerPointerDown} onClick={() => toggleComposerPanel('agent')} title={currentAgent?.name ?? L("选择 Agent", "Select Agent")} className={`ui-press flex h-11 min-w-0 max-w-[148px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[13px] touch-manipulation hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:max-w-[8rem] sm:gap-1 sm:rounded-lg sm:px-1.5 sm:text-[12px] ${panel === 'agent' ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-600 sm:text-zinc-500'}`}><AgentIcon agentId={currentAgentId} agentName={currentAgent?.name} size={14}/><span className="truncate">{currentAgent?.name ?? L("选择 Agent", "Select Agent")}</span><ChevronDown size={12} className={`shrink-0 transition-transform duration-150 sm:h-[10px] sm:w-[10px] ${panel === 'agent' ? 'rotate-180' : ''}`}/></button>}{draft && <button type="button" data-composer-panel-trigger data-testid="composer-workspace-trigger" disabled={draftSubmitting} onPointerDown={handleTriggerPointerDown} onClick={() => toggleComposerPanel('workspace', () => setWsDraft(''))} title={workspacePath || L("工作目录", "Workspace")} className={`ui-press flex h-11 min-w-0 max-w-[144px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[13px] touch-manipulation hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:max-w-[7.25rem] sm:gap-1 sm:rounded-lg sm:px-1.5 sm:text-[12px] ${panel === 'workspace' ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-600 sm:text-zinc-500'}`}><Folder size={14} className="shrink-0 sm:h-[12px] sm:w-[12px]"/><span className="truncate">{workspaceLabel}</span><ChevronDown size={12} className={`shrink-0 transition-transform duration-150 sm:h-[10px] sm:w-[10px] ${panel === 'workspace' ? 'rotate-180' : ''}`}/></button>}<HoverTooltip content={liveModelSwitchDisabled ? modelSwitchDisabledTooltip : undefined} side="top"><button type="button" data-composer-panel-trigger data-testid="composer-model-trigger" data-state={liveModelSwitchDisabled ? 'locked' : modelChipState} disabled={liveModelSwitchDisabled || draftSubmitting} aria-busy={switchingModel || modelCatalogLoading || undefined} onPointerDown={handleTriggerPointerDown} onClick={() => { if (liveModelSwitchDisabled || draftSubmitting) return; toggleComposerPanel('models', () => setModelQuery('')); }} title={liveModelSwitchDisabled ? undefined : modelTitle} className={`ui-press flex h-11 min-w-0 shrink-0 items-center rounded-xl border text-[13px] transition-colors touch-manipulation disabled:cursor-not-allowed disabled:opacity-55 sm:h-8 sm:rounded-lg sm:text-[12px] ${draft ? 'gap-1.5 px-2.5 sm:max-w-[9.5rem] sm:gap-1 sm:px-1.5' : 'gap-1.5 px-2.5 sm:max-w-[16rem] sm:gap-1.5 sm:px-2'} ${liveModelSwitchDisabled ? 'max-w-[164px] cursor-not-allowed border-zinc-200/70 bg-zinc-50 text-zinc-400 opacity-75' : switchingModel ? 'ui-chip-loading max-w-[176px]' : modelJustSwitched ? (draft ? 'ui-chip-saved max-w-[176px]' : 'ui-chip-saved max-w-[176px]') : modelCatalogLoading ? 'max-w-[148px] border-zinc-200/80 bg-zinc-50 text-zinc-500' : panel === 'models' ? 'max-w-[176px] border-zinc-200/80 bg-zinc-100 text-zinc-900 sm:border-transparent' : 'max-w-[176px] border-zinc-200/70 bg-zinc-50/70 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-800 sm:border-transparent sm:bg-transparent sm:text-zinc-500'}`}>{switchingModel ? <Spinner size={13} label={L("正在切换模型", "Switching model")} className="shrink-0 text-sky-600"/> : modelCatalogLoading ? <Spinner size={13} label={L("正在读取模型列表", "Loading models")} className="shrink-0 text-zinc-400"/> : modelJustSwitched ? <Check key="model-saved" size={13} className="ui-icon-pop shrink-0 text-emerald-600"/> : <Gauge size={14} className="shrink-0 sm:h-[12px] sm:w-[12px]"/>}<span className="truncate sm:hidden">{modelCompactDisplay}</span><span className="hidden truncate sm:inline">{modelDisplay}</span>{!liveModelSwitchDisabled && <ChevronDown size={12} className={`shrink-0 transition-transform duration-150 sm:h-[10px] sm:w-[10px] ${panel === 'models' ? 'rotate-180' : ''}`}/>}</button></HoverTooltip><HoverTooltip content={liveReasoningSwitchDisabled ? reasoningSwitchDisabledTooltip : undefined} side="top"><button type="button" data-composer-panel-trigger data-testid="composer-reasoning-trigger" data-state={liveReasoningSwitchDisabled ? 'locked' : reasoningChipState} disabled={liveReasoningSwitchDisabled || draftSubmitting} aria-busy={switchingReasoningEffort || reasoningCatalogLoading || undefined} onPointerDown={handleTriggerPointerDown} onClick={() => { if (liveReasoningSwitchDisabled || draftSubmitting) return; toggleComposerPanel('reasoning'); }} title={liveReasoningSwitchDisabled ? undefined : reasoningTitle} className={`ui-press flex h-11 min-w-0 shrink-0 items-center rounded-xl border text-[13px] transition-colors touch-manipulation disabled:cursor-not-allowed disabled:opacity-55 sm:h-8 sm:rounded-lg sm:text-[12px] ${draft ? 'gap-1.5 px-2.5 sm:max-w-[6.25rem] sm:gap-1 sm:px-1.5' : 'gap-1.5 px-2.5 sm:max-w-[10rem] sm:gap-1.5 sm:px-2'} ${liveReasoningSwitchDisabled ? 'max-w-[104px] cursor-not-allowed border-zinc-200/70 bg-zinc-50 text-zinc-400 opacity-75' : switchingReasoningEffort ? 'ui-chip-loading max-w-[92px]' : reasoningJustSwitched ? (draft ? 'ui-chip-saved max-w-[104px]' : 'ui-chip-saved max-w-[88px]') : reasoningCatalogLoading ? 'max-w-[92px] border-zinc-200/80 bg-zinc-50 text-zinc-500' : panel === 'reasoning' ? (draft ? 'max-w-[104px] border-zinc-200/80 bg-zinc-100 text-zinc-900 sm:border-transparent' : 'max-w-[88px] border-zinc-200/80 bg-zinc-100 text-zinc-900 sm:border-transparent') : (draft ? 'max-w-[104px] border-zinc-200/70 bg-zinc-50/70 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-800 sm:border-transparent sm:bg-transparent sm:text-zinc-500' : 'max-w-[88px] border-zinc-200/70 bg-zinc-50/70 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-800 sm:border-transparent sm:bg-transparent sm:text-zinc-500')}`}>{switchingReasoningEffort ? <Spinner size={13} label={L("正在切换思考深度", "Switching reasoning effort")} className="shrink-0 text-sky-600"/> : reasoningCatalogLoading ? <Spinner size={13} label={L("正在读取思考深度", "Loading reasoning effort")} className="shrink-0 text-zinc-400"/> : reasoningJustSwitched ? <Check key="reasoning-saved" size={13} className="ui-icon-pop shrink-0 text-emerald-600"/> : <BrainCircuit size={14} className="shrink-0 sm:h-[12px] sm:w-[12px]"/>}<span className="truncate">{reasoningTriggerDisplay}</span>{!liveReasoningSwitchDisabled && <ChevronDown size={12} className={`shrink-0 transition-transform duration-150 sm:h-[10px] sm:w-[10px] ${panel === 'reasoning' ? 'rotate-180' : ''}`}/>}</button></HoverTooltip>{draft && onSystemPromptChange && <HoverTooltip content={L("会话 System Prompt", "Session System Prompt")} side="top"><button type="button" data-composer-panel-trigger data-testid="draft-system-prompt-trigger" disabled={draftSubmitting} onPointerDown={handleTriggerPointerDown} onClick={() => toggleComposerPanel('systemPrompt')} className={`ui-press flex h-11 min-w-0 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[13px] touch-manipulation disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:gap-1 sm:rounded-lg sm:px-1.5 sm:text-[12px] ${panel === 'systemPrompt' || systemPrompt?.trim() ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-800 sm:text-zinc-500'}`}><BookOpen size={14} className="shrink-0 sm:h-[12px] sm:w-[12px]"/><span className="whitespace-nowrap">{L("系统提示词", "System Prompt")}</span>{Boolean(systemPrompt?.trim()) && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"/>}</button></HoverTooltip>}</>}</div><div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
         <HoverTooltip content={editorMode === 'plain' ? L("当前为纯文本模式（不转换 Markdown），点击切回富文本", "Plain text mode active (no Markdown conversion). Click for rich text") : L("切换为纯文本模式（避免代码符号被转为 Markdown）", "Switch to plain text mode (keep code symbols raw)")} side="top">
           <button
             type="button"
@@ -1358,13 +1605,13 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
             aria-pressed={editorMode === 'plain'}
             aria-label={editorMode === 'plain' ? L("切回富文本输入模式", "Switch to rich text input mode") : L("切换为纯文本输入模式", "Switch to plain text input mode")}
             onClick={toggleEditorMode}
-            className={`ui-press grid h-8 w-7 shrink-0 place-items-center rounded-lg transition-colors disabled:cursor-not-allowed disabled:opacity-45 sm:w-8 ${
+            className={`ui-press grid h-11 w-11 shrink-0 place-items-center rounded-xl transition-colors touch-manipulation disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:w-8 sm:rounded-lg ${
               editorMode === 'plain'
                 ? 'bg-zinc-100 text-zinc-900 ring-1 ring-inset ring-zinc-200/80'
                 : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800'
             }`}
           >
-            <FileText size={14}/>
+            <FileText size={16} className="sm:h-[14px] sm:w-[14px]"/>
           </button>
         </HoverTooltip>
         <AiTextAssistControl
@@ -1385,15 +1632,15 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
           ariaLabel={L("AI 润色或帮写消息", "AI polish or draft message")}
           testId="composer-ai-assist"
         />
-        {!draft && busy && hasComposerText && !interruptingSend && <button type="button" disabled={sending} onClick={() => setModeOpen(open => !open)} title={L(`发送方式：${mode === 'interrupt' ? '打断并发送' : '排队发送'}`, `Send mode: ${mode === 'interrupt' ? 'Interrupt & Send' : 'Queue'}`)} aria-haspopup="menu" aria-expanded={modeOpen} className={`ui-press flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] font-medium disabled:opacity-50 ${mode === 'interrupt' ? 'bg-orange-50 text-orange-700' : 'text-zinc-600 hover:bg-zinc-100'}`}>{mode === 'interrupt' ? <Zap size={12}/> : <ListEnd size={12}/>}<span>{mode === 'interrupt' ? L("打断", "Interrupt") : L("排队", "Queue")}</span><ChevronDown size={10} className={`transition-transform duration-150 ${modeOpen ? 'rotate-180' : ''}`}/></button>}
-        <ExitGate open={!draft && modeOpen && !interruptingSend} ms={150}><div role="menu" data-placement="top" className="ui-popover absolute bottom-12 right-10 z-20 w-52 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-[0_16px_45px_rgba(24,24,27,.16)]"><button type="button" role="menuitemradio" aria-checked={mode === 'queue'} onClick={() => { onModeChange('queue'); setModeOpen(false); }} className="ui-press flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-[12px] hover:bg-zinc-100"><ListEnd size={13}/><span className="flex-1 text-left">{L("排队发送", "Queue Message")}</span>{mode === 'queue' && <Check size={12} className="ui-icon-pop"/>}</button><button type="button" role="menuitemradio" aria-checked={mode === 'interrupt'} onClick={() => { onModeChange('interrupt'); setModeOpen(false); }} className="ui-press flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-[12px] hover:bg-zinc-100"><Zap size={13}/><span className="flex-1 text-left">{L("打断并发送", "Interrupt & Send")}</span>{mode === 'interrupt' && <Check size={12} className="ui-icon-pop"/>}</button></div></ExitGate>
+        {!draft && busy && hasComposerText && !interruptingSend && <button type="button" disabled={sending} onPointerDown={handleTriggerPointerDown} onClick={() => setModeOpen(open => !open)} title={L(`发送方式：${mode === 'interrupt' ? '打断并发送' : '排队发送'}`, `Send mode: ${mode === 'interrupt' ? 'Interrupt & Send' : 'Queue'}`)} aria-haspopup="menu" aria-expanded={modeOpen} className={`ui-press flex h-11 shrink-0 items-center gap-1 rounded-xl px-2.5 text-[12.5px] font-medium touch-manipulation disabled:opacity-50 sm:h-8 sm:rounded-lg sm:px-2 sm:text-[12px] ${mode === 'interrupt' ? 'bg-orange-50 text-orange-700' : 'text-zinc-600 hover:bg-zinc-100'}`}>{mode === 'interrupt' ? <Zap size={13}/> : <ListEnd size={13}/>}<span>{mode === 'interrupt' ? L("打断", "Interrupt") : L("排队", "Queue")}</span><ChevronDown size={11} className={`transition-transform duration-150 ${modeOpen ? 'rotate-180' : ''}`}/></button>}
+        <ExitGate open={!draft && modeOpen && !interruptingSend} ms={150}><div role="menu" data-placement="top" className="ui-popover absolute bottom-14 right-4 z-20 w-56 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-[0_16px_45px_rgba(24,24,27,.16)] sm:bottom-12 sm:right-10 sm:w-52"><button type="button" role="menuitemradio" aria-checked={mode === 'queue'} onClick={() => { onModeChange('queue'); setModeOpen(false); }} className="ui-press flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-[13px] hover:bg-zinc-100 sm:h-8 sm:min-h-0 sm:px-2.5 sm:text-[12px]"><ListEnd size={14}/><span className="flex-1 text-left">{L("排队发送", "Queue Message")}</span>{mode === 'queue' && <Check size={13} className="ui-icon-pop"/>}</button><button type="button" role="menuitemradio" aria-checked={mode === 'interrupt'} onClick={() => { onModeChange('interrupt'); setModeOpen(false); }} className="ui-press flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-[13px] hover:bg-zinc-100 sm:h-8 sm:min-h-0 sm:px-2.5 sm:text-[12px]"><Zap size={14}/><span className="flex-1 text-left">{L("打断并发送", "Interrupt & Send")}</span>{mode === 'interrupt' && <Check size={13} className="ui-icon-pop"/>}</button></div></ExitGate>
         {interruptingSend
-          ? <button type="button" disabled aria-busy="true" aria-label={L("正在打断并发送", "Interrupting & sending")} className="inline-flex h-8 shrink-0 cursor-wait items-center gap-1.5 whitespace-nowrap rounded-full bg-orange-100 px-3 text-[12px] font-medium text-orange-700"><Spinner size={12} label={L("正在打断", "Interrupting")}/><span>{L("正在打断…", "Interrupting…")}</span></button>
+          ? <button type="button" disabled aria-busy="true" aria-label={L("正在打断并发送", "Interrupting & sending")} className="inline-flex h-11 shrink-0 cursor-wait items-center gap-1.5 whitespace-nowrap rounded-full bg-orange-100 px-3.5 text-[12.5px] font-medium text-orange-700 sm:h-8 sm:px-3 sm:text-[12px]"><Spinner size={12} label={L("正在打断", "Interrupting")}/><span>{L("正在打断…", "Interrupting…")}</span></button>
           : draftSubmitting
-            ? <button type="button" disabled aria-busy="true" data-testid="composer-submit-loading" aria-label={sendingLabel ?? L("正在创建会话并发送", "Creating session and sending")} className="inline-flex h-8 shrink-0 cursor-wait items-center gap-1.5 whitespace-nowrap rounded-full bg-accent px-3 text-[12px] font-medium text-accent-fg opacity-90 shadow-[0_1px_2px_rgba(0,0,0,.16)]"><Spinner size={12} label={sendingLabel ?? L("创建中…", "Creating…")} className="opacity-95"/><span>{sendingLabel ?? L("创建中…", "Creating…")}</span></button>
+            ? <button type="button" disabled aria-busy="true" data-testid="composer-submit-loading" aria-label={sendingLabel ?? L("正在创建会话并发送", "Creating session and sending")} className="inline-flex h-11 shrink-0 cursor-wait items-center gap-1.5 whitespace-nowrap rounded-full bg-accent px-3.5 text-[12.5px] font-medium text-accent-fg opacity-90 shadow-[0_1px_2px_rgba(0,0,0,.16)] sm:h-8 sm:px-3 sm:text-[12px]"><Spinner size={12} label={sendingLabel ?? L("创建中…", "Creating…")} className="opacity-95"/><span>{sendingLabel ?? L("创建中…", "Creating…")}</span></button>
             : !draft && busy && !hasComposerText && !references.length && !paperQuote
-              ? <button type="button" onClick={onInterrupt} aria-label={L("中断当前任务", "Stop current task")} className="ui-press grid h-8 w-8 place-items-center rounded-full bg-zinc-900 text-white hover:bg-zinc-700 active:scale-95"><Square size={12} fill="currentColor"/></button>
-              : <span className="shrink-0" title={modelReadiness.kind === 'blocked' ? modelReadiness.reason : undefined}><button type="button" disabled={!canSend} onClick={() => { setSubmitEpoch(epoch => epoch + 1); onSubmit(composerSubmitValue(editor.current?.getValue(), value)); }} aria-label={sendLabel} aria-keyshortcuts={sendShortcut === 'enter' ? 'Enter' : sendShortcut === 'mod-enter' ? (mac ? 'Meta+Enter' : 'Control+Enter') : undefined} title={sendShortcut === 'mod-enter' ? L(`${sendLabel}（${modKeyLabel}+Enter 发送，Enter 换行）`, `${sendLabel} (${modKeyLabel}+Enter to send, Enter for newline)`) : sendShortcut === 'button-only' ? L(`${sendLabel}（仅点击发送，已禁用快捷键发送）`, `${sendLabel} (Click to send, keyboard shortcut disabled)`) : L(`${sendLabel}（Enter 发送，Shift+Enter 换行）`, `${sendLabel} (Enter to send, Shift+Enter for newline)`)} className="ui-press grid h-8 w-8 place-items-center rounded-full bg-accent text-accent-fg shadow-[0_1px_2px_rgba(0,0,0,.16)] hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 disabled:opacity-100 disabled:shadow-none"><ArrowUp size={15} strokeWidth={2.2}/></button></span>}
+              ? <button type="button" onClick={onInterrupt} aria-label={L("中断当前任务", "Stop current task")} className="ui-press grid h-11 w-11 place-items-center rounded-full bg-zinc-900 text-white touch-manipulation hover:bg-zinc-700 active:scale-95 sm:h-8 sm:w-8"><Square size={13} fill="currentColor"/></button>
+              : <span className="shrink-0" title={modelReadiness.kind === 'blocked' ? modelReadiness.reason : undefined}><button type="button" disabled={!canSend} onClick={() => { setSubmitEpoch(epoch => epoch + 1); onSubmit(composerSubmitValue(editor.current?.getValue(), value)); }} aria-label={sendLabel} aria-keyshortcuts={sendShortcut === 'enter' ? 'Enter' : sendShortcut === 'mod-enter' ? (mac ? 'Meta+Enter' : 'Control+Enter') : undefined} title={sendShortcut === 'mod-enter' ? L(`${sendLabel}（${modKeyLabel}+Enter 发送，Enter 换行）`, `${sendLabel} (${modKeyLabel}+Enter to send, Enter for newline)`) : sendShortcut === 'button-only' ? L(`${sendLabel}（仅点击发送，已禁用快捷键发送）`, `${sendLabel} (Click to send, keyboard shortcut disabled)`) : L(`${sendLabel}（Enter 发送，Shift+Enter 换行）`, `${sendLabel} (Enter to send, Shift+Enter for newline)`)} className="ui-press grid h-11 w-11 place-items-center rounded-full bg-accent text-accent-fg shadow-[0_1px_2px_rgba(0,0,0,.16)] touch-manipulation hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 disabled:opacity-100 disabled:shadow-none sm:h-8 sm:w-8"><ArrowUp size={17} strokeWidth={2.2} className="sm:h-[15px] sm:w-[15px]"/></button></span>}
       </div></div>
     </div></div></div>;
 }

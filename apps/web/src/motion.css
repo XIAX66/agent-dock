@@ -517,6 +517,12 @@ html[data-theme="dark"] .ant-message .ant-message-notice-content {
       animation: ui-sheet-out var(--dur-base) var(--ease-swift) forwards;
     }
   }
+  .ui-bottom-sheet {
+    animation: ui-sheet-in var(--dur-panel) var(--ease-out-expo) backwards;
+  }
+  [data-closing] .ui-bottom-sheet {
+    animation: ui-sheet-out var(--dur-base) var(--ease-swift) forwards;
+  }
 
   /* 方向化 Popover / 菜单进退场 */
   .ui-popover {
