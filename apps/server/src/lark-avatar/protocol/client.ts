@@ -711,6 +711,16 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       if (!response.ok) {
         const details = await this.readMediaErrorDetails(response);
         const { snippet } = details;
+        if (details.isTransientSecurityScan) {
+          const idPart = details.requestId ? `，requestId=${details.requestId}` : '';
+          const msgPart = details.userMessage ? `：${details.userMessage}` : '';
+          throw new TransientSecurityScanError(
+            new LarkProtocolError(
+              'LARK_MEDIA_DOWNLOAD_POLICY_BLOCKED',
+              `图片下载受安全策略限制（HTTP ${response.status}，code=${MEDIA_SECURITY_SCAN_ERROR_CODE}${idPart}），资源可能仍在安全扫描中或被组织策略拦截，请稍后重试${msgPart}`
+            )
+          );
+        }
         if (response.status === 401 || response.status === 403) {
           throw new LarkProtocolError(
             'LARK_MEDIA_DOWNLOAD_AUTH',
@@ -729,16 +739,6 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
           throw new LarkProtocolError(
             'LARK_MEDIA_DOWNLOAD_NOT_FOUND',
             `图片资源不存在、已过期或已被撤回（HTTP ${response.status}${snippet ? `：${snippet}` : ''}）`
-          );
-        }
-        if (details.isTransientSecurityScan) {
-          const idPart = details.requestId ? `，requestId=${details.requestId}` : '';
-          const msgPart = details.userMessage ? `：${details.userMessage}` : '';
-          throw new TransientSecurityScanError(
-            new LarkProtocolError(
-              'LARK_MEDIA_DOWNLOAD_POLICY_BLOCKED',
-              `图片下载受安全策略限制（HTTP ${response.status}，code=${MEDIA_SECURITY_SCAN_ERROR_CODE}${idPart}），资源可能仍在安全扫描中或被组织策略拦截，请稍后重试${msgPart}`
-            )
           );
         }
         throw new LarkProtocolError(

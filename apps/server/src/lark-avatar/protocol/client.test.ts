@@ -693,6 +693,54 @@ describe('LarkProtocolClient websocket auth', () => {
     })).rejects.toMatchObject({ code: 'LARK_MEDIA_DOWNLOAD_HTTP' });
     expect(attempts3).toBe(1);
     expect(delays3).toEqual([]);
+
+    // 4) HTTP 403 携带 311121 时也应进入瞬态重试而非直接当成鉴权失败；普通 403 仍立即报鉴权失败 (#107)
+    const delays403Scan: number[] = [];
+    let attempts403Scan = 0;
+    const client403Scan = new LarkProtocolClient({
+      credentials,
+      mediaDownloadRetry: {
+        sleep: async ms => { delays403Scan.push(ms); }
+      },
+      fetcher: (async () => {
+        attempts403Scan += 1;
+        if (attempts403Scan === 1) {
+          return new Response(JSON.stringify({
+            code: 900,
+            request_id: 'req-403-scan',
+            err: { code: 311121, user_err_message: 'Scanning in progress' }
+          }), { status: 403, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } });
+      }) as unknown as typeof fetch
+    });
+    const ok403 = await client403Scan.downloadImage({
+      chatId: '900001',
+      messageId: '7300010',
+      imageKey: 'img_v3_403_scan_recover'
+    });
+    expect(ok403.contentType).toBe('image/png');
+    expect(attempts403Scan).toBe(2);
+    expect(delays403Scan).toEqual([5_000]);
+
+    let attempts403Auth = 0;
+    const client403Auth = new LarkProtocolClient({
+      credentials,
+      mediaDownloadRetry: { sleep: async () => {} },
+      fetcher: (async () => {
+        attempts403Auth += 1;
+        return new Response(JSON.stringify({ code: 900, msg: 'Forbidden' }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' }
+        });
+      }) as unknown as typeof fetch
+    });
+    await expect(client403Auth.downloadImage({
+      chatId: '900001',
+      messageId: '7300010',
+      imageKey: 'img_v3_403_auth'
+    })).rejects.toMatchObject({ code: 'LARK_MEDIA_DOWNLOAD_AUTH' });
+    expect(attempts403Auth).toBe(1);
   });
 
   it('downloads animated GIF sticker via v3_ file_key static-resource endpoint (#99)', async () => {
