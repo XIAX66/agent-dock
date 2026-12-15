@@ -228,9 +228,24 @@ export interface ExtractedTrailingXmlBlock {
 }
 
 /**
+ * 容错校验：闭合标签后允许的“可忽略尾缀”仅限：
+ * - 空白字符（含换行、制表符等）；
+ * - 零宽/不可见格式字符（`\u200B-\u200D`、`\u2060`、`\uFEFF`）与 ASCII 控制字符；
+ * - 模型偶发泄漏到末尾的控制 token（如 `<ctrl46>`、`<|endoftext|>`、`<|im_end|>`、`<｜end▁of▁sentence｜>`）。
+ *
+ * 严格避免匹配普通自然语言正文或常规 HTML/XML 标签，防止误吞正文或把中段示例误判为末尾卡片。
+ */
+const IGNORABLE_TRAILING_SUFFIX_PATTERN =
+  /^(?:[\s\u200B-\u200D\u2060\uFEFF\x00-\x1F\x7F]|<ctrl\d+>|<[|｜][^|｜>\r\n]*[|｜]>)*$/i;
+
+export function isIgnorableTrailingXmlSuffix(suffix: string): boolean {
+  return suffix === '' || IGNORABLE_TRAILING_SUFFIX_PATTERN.test(suffix);
+}
+
+/**
  * 严格提取回答**末尾**的完整 `<tagName ...>...</tagName>` 块（支持可选自闭合检查前的标准双标签）：
  * - 自动忽略 Markdown 围栏代码块与行内代码；
- * - 闭合标签后仅允许空白字符；
+ * - 闭合标签后仅允许空白字符、零宽字符或模型泄漏的尾部控制 token（如 `<ctrl46>`、`<|...|>`）；
  * - 起始与闭合之间若嵌套了同标签闭合，拒绝解析。
  */
 export function extractTrailingXmlBlock(
@@ -252,7 +267,7 @@ export function extractTrailingXmlBlock(
   if (closeIdx < 0) return null;
 
   const endIndex = closeIdx + closeTag.length;
-  if (text.slice(endIndex).trim() !== '') return null;
+  if (!isIgnorableTrailingXmlSuffix(text.slice(endIndex))) return null;
 
   const escapedTag = escapeRegexLiteral(normalizedTag);
   const openPattern = new RegExp(`<${escapedTag}(?=[\\s>])([^>]*)>`, 'gi');

@@ -584,4 +584,34 @@ describe('output-plugins shared contract & registry', () => {
       fields: [{ name: 'region', label: '区域', type: 'select', required: true, options: [{ value: 'cn', label: '中国' }] }]
     });
   });
+
+  it('tolerates trailing model control tokens (e.g. <ctrl46>, <|im_end|>) and zero-width chars on ConfirmAction and declarative plugins', () => {
+    const registry = createDefaultOutputPluginRegistry();
+    registry.register(createDeclarativeOutputPlugin(deployApprovalManifest));
+
+    const confirmWithCtrl = `请确认是否继续：\n\n<agentdock-confirm-action id="confirm_ctrl_1" title="确认发布" risk="medium">\n  <summary>执行预发环境同步</summary>\n</agentdock-confirm-action><ctrl46>`;
+    const parsedConfirm = registry.parseTrailingOutput(confirmWithCtrl);
+    expect(parsedConfirm?.pluginId).toBe(BUILTIN_CONFIRM_ACTION_PLUGIN_ID);
+    expect(parsedConfirm?.proseText).toBe('请确认是否继续：');
+    expect(parsedConfirm?.rawXml.endsWith('</agentdock-confirm-action>')).toBe(true);
+    expect(parsedConfirm?.rawXml).not.toContain('<ctrl46>');
+    expect(registry.findTrailingRawBlock(confirmWithCtrl)?.id).toBe(BUILTIN_CONFIRM_ACTION_PLUGIN_ID);
+
+    const streamingSplit = registry.splitStreamingOutput(confirmWithCtrl, true);
+    expect(streamingSplit.kind).toBe('complete');
+    if (streamingSplit.kind === 'complete') {
+      expect(streamingSplit.proseText).toBe('请确认是否继续：');
+      expect(streamingSplit.rawXml).not.toContain('<ctrl46>');
+    }
+
+    const deployWithMixedSuffix = `准备发布：\n<agentdock-deploy-approval id="dep_ctrl_1" title="发布审批">\n  <summary>发布到预发</summary>\n</agentdock-deploy-approval>\u200B<|im_end|> <ctrl46>\n`;
+    const parsedDeploy = registry.parseTrailingOutput(deployWithMixedSuffix);
+    expect(parsedDeploy?.pluginId).toBe('local:deploy-approval');
+    expect(parsedDeploy?.rawXml.endsWith('</agentdock-deploy-approval>')).toBe(true);
+
+    // 闭合标签后仍有自然语言正文时，严格拒绝解析
+    const confirmWithProseAfter = `<agentdock-confirm-action id="confirm_mid" title="确认"><summary>S</summary></agentdock-confirm-action><ctrl46>\n以上仅作格式展示`;
+    expect(registry.parseTrailingOutput(confirmWithProseAfter)).toBeNull();
+    expect(registry.splitStreamingOutput(confirmWithProseAfter, false).kind).toBe('none');
+  });
 });

@@ -445,4 +445,63 @@ describe('ask-user-question XML protocol', () => {
     });
     expect(parseAskUserQuestionAnswer(contradictory)).toBeNull();
   });
+
+  it('tolerates trailing leaked model control tokens (e.g. <ctrl46>, <|...|>) and zero-width chars without swallowing prose', () => {
+    const issue110Repro = `请确认本轮测试目标：
+
+<agentdock-ask-user-question id="full_tom_qa_mac_target" title="确认完整 tom-qa 实测目标"> <question id="target_choice" multi="false" allow-other="true"> <prompt>准备好后，希望用哪种方式跑这轮完整的 \`tom-qa\` Mac mini 实测？</prompt> <option value="new_tom_ai_full_qa" recommended="true" description="标准 tom-qa 任务">新建 tom-ai 任务跑完整 tom-qa 流程</option> <option value="other_kb_project" description="其他 KB 项目">换另一个有 KB 的项目来测</option> <option value="hold_for_now" description="先不建新任务">先不跑，我准备好了再叫你</option> </question> </agentdock-ask-user-question><ctrl46>`;
+
+    const extracted = extractTrailingAskUserQuestion(issue110Repro);
+    expect(extracted).not.toBeNull();
+    expect(extracted!.proseText).toBe('请确认本轮测试目标：');
+    expect(extracted!.spec.id).toBe('full_tom_qa_mac_target');
+    expect(extracted!.spec.questions[0]?.options).toHaveLength(3);
+    expect(extracted!.rawXml.endsWith('</agentdock-ask-user-question>')).toBe(true);
+    expect(extracted!.rawXml).not.toContain('<ctrl46>');
+
+    for (const streaming of [true, false]) {
+      const split = splitStreamingAskUserQuestion(issue110Repro, streaming);
+      expect(split.kind).toBe('complete');
+      if (split.kind === 'complete') {
+        expect(split.proseText).toBe('请确认本轮测试目标：');
+        expect(split.spec.id).toBe('full_tom_qa_mac_target');
+        expect(split.rawXml).not.toContain('<ctrl46>');
+      }
+    }
+
+    // 多个控制 token、pipe 分隔特殊 token、零宽字符与混合空白
+    const mixedSuffixes = [
+      '<ctrl46><ctrl0>',
+      '  \u200B<ctrl46>\uFEFF\n\u200D ',
+      '<|endoftext|>',
+      '\u200C<|im_end|> <｜end▁of▁sentence｜>\n'
+    ];
+    for (const suffix of mixedSuffixes) {
+      const sample = `<agentdock-ask-user-question id="q_ctrl"><question id="q1"><prompt>选一个</prompt><option value="a">A</option></question></agentdock-ask-user-question>${suffix}`;
+      const parsed = extractTrailingAskUserQuestion(sample);
+      expect(parsed?.spec.id).toBe('q_ctrl');
+      expect(parsed?.rawXml.endsWith('</agentdock-ask-user-question>')).toBe(true);
+    }
+
+    // 边界：闭合标签后若仍有正文或常规 HTML 标签，仍严格拒绝（不误吞正文）
+    const withTrailingProse = `<agentdock-ask-user-question id="mid"><question id="q1"><prompt>P</prompt><option value="a">A</option></question></agentdock-ask-user-question><ctrl46>\n补充说明文本`;
+    expect(extractTrailingAskUserQuestion(withTrailingProse)).toBeNull();
+    expect(splitStreamingAskUserQuestion(withTrailingProse, false).kind).toBe('none');
+
+    const withTrailingHtml = `<agentdock-ask-user-question id="mid"><question id="q1"><prompt>P</prompt><option value="a">A</option></question></agentdock-ask-user-question></div>`;
+    expect(extractTrailingAskUserQuestion(withTrailingHtml)).toBeNull();
+
+    const withNonNumericCtrl = `<agentdock-ask-user-question id="mid"><question id="q1"><prompt>P</prompt><option value="a">A</option></question></agentdock-ask-user-question><ctrl>`;
+    expect(extractTrailingAskUserQuestion(withNonNumericCtrl)).toBeNull();
+
+    // 边界：围栏代码块内的示例 XML 后紧跟控制 token 仍严格忽略
+    const fencedWithCtrl = `\`\`\`xml\n<agentdock-ask-user-question id="demo"><question id="q1"><prompt>P</prompt><option value="a">A</option></question></agentdock-ask-user-question>\n\`\`\`<ctrl46>`;
+    expect(extractTrailingAskUserQuestion(fencedWithCtrl)).toBeNull();
+
+    // 边界：畸形 XML（缺少 prompt 或 allow-other="false" 且无选项）即使带 <ctrl46> 仍返回 null
+    const missingPromptWithCtrl = `<agentdock-ask-user-question id="bad"><question id="q1"><option value="a">A</option></question></agentdock-ask-user-question><ctrl46>`;
+    expect(extractTrailingAskUserQuestion(missingPromptWithCtrl)).toBeNull();
+    const noOptionsNoOtherWithCtrl = `<agentdock-ask-user-question id="bad"><question id="q1" allow-other="false"><prompt>只有问题没选项</prompt></question></agentdock-ask-user-question><ctrl46>`;
+    expect(extractTrailingAskUserQuestion(noOptionsNoOtherWithCtrl)).toBeNull();
+  });
 });
