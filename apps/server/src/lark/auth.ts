@@ -57,9 +57,9 @@ export interface LarkClientAssertionToken {
   targetInfo?: LarkTargetInfo;
 }
 
-/** Matches @larksuiteoapi/node-sdk ClientAssertionProvider contract. */
+/** Matches @larksuiteoapi/node-sdk ClientAssertionProvider contract (with optional AbortSignal extension). */
 export interface LarkClientAssertionProvider {
-  retrieveToken(aud: string): LarkClientAssertionToken | Promise<LarkClientAssertionToken>;
+  retrieveToken(aud: string, options?: { signal?: AbortSignal }): LarkClientAssertionToken | Promise<LarkClientAssertionToken>;
 }
 
 export interface LarkPrivateKeyAssertionConfig {
@@ -520,7 +520,9 @@ export function createClientAssertionProvider(
 
   if (config.type === 'private_key') {
     return {
-      async retrieveToken(aud: string): Promise<LarkClientAssertionToken> {
+      async retrieveToken(aud: string, retrieveOptions?: { signal?: AbortSignal }): Promise<LarkClientAssertionToken> {
+        const signal = retrieveOptions?.signal;
+        signal?.throwIfAborted();
         let pem = config.privateKeyPem;
         if (!pem && config.privateKeyPath) {
           if (process.platform !== 'win32' && !warnedPaths.has(config.privateKeyPath)) {
@@ -536,9 +538,11 @@ export function createClientAssertionProvider(
               // Handled below when reading the file.
             }
           }
+          signal?.throwIfAborted();
           try {
-            pem = await readFile(config.privateKeyPath, 'utf8');
+            pem = await readFile(config.privateKeyPath, { encoding: 'utf8', ...(signal ? { signal } : {}) });
           } catch (error) {
+            if (signal?.aborted) throw error;
             throw new LarkServiceError(
               'LARK_ASSERTION_FAILED',
               `Failed to read Lark private key file ${config.privateKeyPath}: ${error instanceof Error ? error.message : String(error)}`,
@@ -563,7 +567,9 @@ export function createClientAssertionProvider(
   }
 
   return {
-    async retrieveToken(aud: string): Promise<LarkClientAssertionToken> {
+    async retrieveToken(aud: string, retrieveOptions?: { signal?: AbortSignal }): Promise<LarkClientAssertionToken> {
+      const signal = retrieveOptions?.signal;
+      signal?.throwIfAborted();
       const normalizedAud = aud.trim();
       if (!normalizedAud || /[\s\r\n\0]/.test(normalizedAud)) {
         throw new LarkServiceError('LARK_ASSERTION_INVALID', `Invalid assertion audience: ${aud}`, 400);
@@ -580,6 +586,7 @@ export function createClientAssertionProvider(
             timeout: timeoutMs,
             maxBuffer: MAX_EXEC_STDOUT_BYTES,
             windowsHide: true,
+            ...(signal ? { signal } : {}),
             env: {
               ...baseEnv,
               LARK_ASSERTION_AUD: normalizedAud,
@@ -588,6 +595,10 @@ export function createClientAssertionProvider(
           },
           (error, out, errOut) => {
             if (error) {
+              if (signal?.aborted) {
+                reject(error);
+                return;
+              }
               const errRecord = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string | null };
               const timedOut = errRecord.killed && (errRecord.signal === 'SIGTERM' || errRecord.signal === 'SIGKILL');
               const stderrSnippet = redactLarkCredentials(String(errOut ?? '').trim()).slice(0, 300);
@@ -626,33 +637,35 @@ export async function exchangeClientAssertionForTenantToken(input: {
   const oauthBaseUrl = resolveOauthBaseUrl({ domain: input.domain, oauthBaseUrl: input.oauthBaseUrl });
   const aud = extractAudFromUrl(oauthBaseUrl);
 
-  let assertion: LarkClientAssertionToken;
-  try {
-    assertion = await input.provider.retrieveToken(aud);
-  } catch (error) {
-    if (error instanceof LarkServiceError) throw error;
-    throw new LarkServiceError(
-      'LARK_ASSERTION_FAILED',
-      `Client assertion provider failed: ${redactLarkCredentials(error instanceof Error ? error.message : String(error))}`,
-      502
-    );
-  }
-  const assertionValue = typeof assertion?.value === 'string' ? assertion.value.trim() : '';
-  if (!assertionValue) {
-    throw new LarkServiceError('LARK_ASSERTION_FAILED', 'Client assertion token is empty', 502);
-  }
-
-  let url = `${oauthBaseUrl}${OAUTH_TOKEN_URI}`;
-  const headers: Record<string, string> = { 'content-type': 'application/json; charset=utf-8' };
-  if (assertion.targetInfo) {
-    url = buildProxyUrl(assertion.targetInfo, OAUTH_TOKEN_URI);
-    headers[X_TARGET_SERVICE] = aud;
-  }
-
   const controller = new AbortController();
   const signal = input.signal ? AbortSignal.any([input.signal, controller.signal]) : controller.signal;
   try {
     return await abortable((async () => {
+      signal.throwIfAborted();
+      let assertion: LarkClientAssertionToken;
+      try {
+        assertion = await input.provider.retrieveToken(aud, { signal });
+      } catch (error) {
+        if (signal.aborted) throw error;
+        if (error instanceof LarkServiceError) throw error;
+        throw new LarkServiceError(
+          'LARK_ASSERTION_FAILED',
+          `Client assertion provider failed: ${redactLarkCredentials(error instanceof Error ? error.message : String(error))}`,
+          502
+        );
+      }
+      const assertionValue = typeof assertion?.value === 'string' ? assertion.value.trim() : '';
+      if (!assertionValue) {
+        throw new LarkServiceError('LARK_ASSERTION_FAILED', 'Client assertion token is empty', 502);
+      }
+
+      let url = `${oauthBaseUrl}${OAUTH_TOKEN_URI}`;
+      const headers: Record<string, string> = { 'content-type': 'application/json; charset=utf-8' };
+      if (assertion.targetInfo) {
+        url = buildProxyUrl(assertion.targetInfo, OAUTH_TOKEN_URI);
+        headers[X_TARGET_SERVICE] = aud;
+      }
+
       signal.throwIfAborted();
       const response = await input.fetcher(url, {
         method: 'POST',
@@ -725,15 +738,15 @@ export function toLarkBotAuthInput(
   baseUrl?: string;
 } {
   const authMode = resolveLarkAuthMode(config.authMode);
-  const resolvedBaseUrl = overrideBaseUrl?.trim() || config.domain?.trim() || undefined;
+  const resolvedDomain = overrideBaseUrl?.trim() || config.domain?.trim() || undefined;
   return {
     appId: config.appId,
     authMode,
     ...(config.appSecret ? { appSecret: config.appSecret } : {}),
     ...(authMode === 'client_assertion' && config.clientAssertion ? { clientAssertion: config.clientAssertion } : {}),
-    ...(config.domain ? { domain: config.domain } : {}),
+    ...(resolvedDomain ? { domain: resolvedDomain } : {}),
     ...(config.oauthBaseUrl ? { oauthBaseUrl: config.oauthBaseUrl } : {}),
-    ...(resolvedBaseUrl ? { baseUrl: resolvedBaseUrl } : {})
+    ...(resolvedDomain ? { baseUrl: resolvedDomain } : {})
   };
 }
 

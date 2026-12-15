@@ -24,6 +24,7 @@ import {
   type TaskRecord
 } from '@agent-dock/agent-dock-shared';
 import { getActiveServerLocale } from '../locale-service.js';
+import { collectLarkSecrets, redactLarkCredentials } from './auth.js';
 import {
   defaultLarkTraceLimit,
   normalizeLarkTurnSyncConfig,
@@ -417,7 +418,7 @@ export function redactSensitiveContent(text: string, extraSecrets: readonly (str
     .replace(/(Authorization\s*:\s*Bearer\s+)([^\s'",}\]]+)/gi, '$1[REDACTED]')
     .replace(/(app_secret\s*[=:"']+\s*)([^\s'",}\]]+)/gi, '$1[REDACTED]')
     .replace(/\bv1\.[A-Za-z0-9_-]{32,}\b/g, '[REDACTED]');
-  return result;
+  return redactLarkCredentials(result);
 }
 
 function sanitizeEventForSync(event: AgentEvent, secrets: readonly (string | undefined)[]): AgentEvent {
@@ -1521,7 +1522,7 @@ export class LarkTurnSyncService {
   }
 
   private secretsFor(config: StoredLarkConfig): string[] {
-    return config.appSecret ? [config.appSecret] : [];
+    return collectLarkSecrets(config);
   }
 
   private groupSendScopeForTarget(

@@ -940,4 +940,42 @@ describe('Lark card service', () => {
     expect(String(fetcher.mock.calls[2]?.[0])).toContain('/open-apis/contact/v3/users/batch_get_id?user_id_type=open_id');
     expect(JSON.parse(String(fetcher.mock.calls[2]?.[1]?.body))).toEqual({ emails: ['alice@example.com'] });
   });
+
+  it('honors overrideBaseUrl for OAuth token exchange and forwards custom env to exec assertion provider', async () => {
+    const { toLarkBotAuthInput } = await import('./auth.js');
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(response({ access_token: 'tenant_exec_tok', expires_in: 7200 }))
+      .mockResolvedValueOnce(response({ code: 0, data: { message_id: 'om_1' } }));
+
+    const authInput = toLarkBotAuthInput(
+      {
+        appId: 'cli_exec_override',
+        authMode: 'client_assertion',
+        domain: 'https://open.feishu.cn',
+        clientAssertion: {
+          type: 'exec',
+          command: process.execPath,
+          args: [
+            '-e',
+            'if (process.env.CUSTOM_LARK_SECRET !== "from_custom_env") process.exit(2); console.log(JSON.stringify({ value: "jwt_" + process.env.LARK_ASSERTION_AUD }));'
+          ]
+        }
+      },
+      'https://open.larksuite.com'
+    );
+
+    const service = createLarkCardService(
+      { CUSTOM_LARK_SECRET: 'from_custom_env' },
+      fetcher as typeof fetch,
+      authInput
+    );
+    await service.sendText({ receiveId: 'oc_1', receiveIdType: 'chat_id', text: 'hello' });
+
+    expect(String(fetcher.mock.calls[0]?.[0])).toBe('https://accounts.larksuite.com/oauth/v3/token');
+    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toMatchObject({
+      client_assertion: 'jwt_accounts.larksuite.com',
+      client_id: 'cli_exec_override'
+    });
+    expect(String(fetcher.mock.calls[1]?.[0])).toBe('https://open.larksuite.com/open-apis/im/v1/messages?receive_id_type=chat_id');
+  });
 });

@@ -430,11 +430,54 @@ describe('WSClient wiring, dual-aud separation, fingerprint & redaction', () => 
       baseUrl: 'https://open.larksuite.com'
     });
 
+    const overriddenAuthInput = toLarkBotAuthInput(
+      {
+        appId: 'cli_a',
+        authMode: 'client_assertion',
+        clientAssertion: normalized,
+        domain: 'https://open.feishu.cn'
+      },
+      'https://open.larksuite.com'
+    );
+    expect(overriddenAuthInput).toMatchObject({
+      appId: 'cli_a',
+      authMode: 'client_assertion',
+      domain: 'https://open.larksuite.com',
+      baseUrl: 'https://open.larksuite.com'
+    });
+
     const jwt = signClientAssertionJwt({ appId: 'cli_a', aud: 'accounts.feishu.cn', privateKeyPem: ecP256Pair.privateKey });
     const raw = `err app_secret=my_sec client_assertion=${jwt} key=${rsaPair.privateKey}`;
     const redacted = redactLarkCredentials(raw, ['my_sec']);
     expect(redacted).not.toContain('my_sec');
     expect(redacted).not.toContain(jwt);
     expect(redacted).not.toContain('BEGIN PRIVATE KEY');
+  });
+
+  it('aborts in-flight exec provider and retrieveToken via AbortSignal', async () => {
+    const slowProvider = createClientAssertionProvider('cli_abort_exec', {
+      type: 'exec',
+      command: process.execPath,
+      args: ['-e', 'setTimeout(() => console.log("late"), 5000)'],
+      timeoutMs: 5000
+    });
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 50);
+
+    const startedAt = Date.now();
+    await expect(
+      exchangeClientAssertionForTenantToken({
+        appId: 'cli_abort_exec',
+        domain: 'https://open.feishu.cn',
+        provider: slowProvider,
+        fetcher: vi.fn() as unknown as typeof fetch,
+        signal: controller.signal
+      })
+    ).rejects.toMatchObject({ code: 'LARK_TIMEOUT', statusCode: 504 });
+    expect(Date.now() - startedAt).toBeLessThan(2000);
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(slowProvider.retrieveToken('accounts.feishu.cn', { signal: preAborted.signal })).rejects.toThrow();
   });
 });

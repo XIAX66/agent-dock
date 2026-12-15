@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -252,6 +253,19 @@ describe('turn sync classification & safety helpers', () => {
     expect(cleaned).not.toContain('abcdefghijklmnopqrstuvwxyz0123456789');
     expect(cleaned).not.toContain('tok_xyz_999');
     expect(cleaned).toContain('[REDACTED]');
+
+    const pemRaw = [
+      'key=-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\n-----END PRIVATE KEY-----',
+      'client_assertion=eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJjbGlfMSJ9.sig123456',
+      'inline=eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJjbGlfMSJ9.sigabcdef'
+    ].join(' ');
+    const pemCleaned = redactSensitiveContent(pemRaw);
+    expect(pemCleaned).not.toContain('MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC');
+    expect(pemCleaned).not.toContain('BEGIN PRIVATE KEY');
+    expect(pemCleaned).not.toContain('sig123456');
+    expect(pemCleaned).not.toContain('sigabcdef');
+    expect(pemCleaned).toContain('[REDACTED_PRIVATE_KEY]');
+    expect(pemCleaned).toContain('[redacted_jwt]');
   });
 
   it('renders sourceBadge tag and summary prefix in buildLarkCard', () => {
@@ -3136,5 +3150,66 @@ describe('LarkTurnSyncService', () => {
     });
     expect(mainSynced).toMatchObject({ action: 'synced_text', chatId: 'oc_grp42' });
     expect(cardService.sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it('redacts inline privateKeyPem from client_assertion bot config in synced turn output', async () => {
+    const { privateKey: inlinePem } = generateKeyPairSync('ec', {
+      namedCurve: 'prime256v1',
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' }
+    });
+    const pemBody = inlinePem.split('\n').slice(1, -2).join('\n');
+    const repos = createTestRepos();
+    await seedBot(repos, {
+      appId: 'cli_pem_bot',
+      authMode: 'client_assertion',
+      appSecret: undefined,
+      clientAssertion: {
+        type: 'private_key',
+        privateKeyPem: inlinePem
+      }
+    });
+    await bindHandover(repos, {
+      appId: 'cli_pem_bot',
+      chatId: 'oc_pem_chat',
+      sessionId: 'ses_pem_1',
+      turnSync: { enabled: true, quietReply: true }
+    });
+
+    const runtime = new FakeSyncRuntime();
+    runtime.addSession({ id: 'ses_pem_1', source: 'assistant-main' });
+    const cardService = fakeCardService();
+    const syncService = new LarkTurnSyncService({
+      runtime,
+      configRepository: repos.config,
+      cardMappings: repos.channelMappings,
+      turnTracker: new LarkTurnTracker(),
+      resolveService: async () => cardService,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+    });
+    cleanups.push(() => syncService.close());
+
+    runtime.addTask({
+      id: 'task_pem_1',
+      sessionId: 'ses_pem_1',
+      prompt: 'test pem redaction',
+      status: 'completed',
+      origin: 'user',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+    const res = await syncService.handleTurnEvent({
+      id: 'tevt_pem_1',
+      kind: 'completed',
+      sessionId: 'ses_pem_1',
+      taskId: 'task_pem_1',
+      agentId: 'claude',
+      summary: `Leaked key: ${inlinePem}`,
+      timestamp: new Date().toISOString()
+    });
+    expect(res).toMatchObject({ action: 'synced_card', chatId: 'oc_pem_chat' });
+    const sentPayload = JSON.stringify((cardService.send as any).mock.calls[0]?.[0] ?? {});
+    expect(sentPayload).not.toContain(pemBody);
+    expect(sentPayload).not.toContain('BEGIN PRIVATE KEY');
   });
 });

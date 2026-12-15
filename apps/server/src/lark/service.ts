@@ -811,7 +811,7 @@ export function loadLarkBotConfig(env: NodeJS.ProcessEnv = process.env, input: L
     if (!input.clientAssertionProvider && !clientAssertion) {
       throw new LarkServiceError('MISSING_LARK_CONFIG', 'Missing required Lark client assertion configuration', 400);
     }
-    resolveOauthBaseUrl({ domain: domain ?? baseUrl, oauthBaseUrl });
+    resolveOauthBaseUrl({ domain: baseUrl, oauthBaseUrl });
     return {
       appId,
       authMode,
@@ -1187,7 +1187,11 @@ export class LarkCardService {
   private defaultChatAvatarPromise?: Promise<string | undefined>;
   private readonly userNameCache = new Map<string, { name: string; expiresAt: number }>();
 
-  constructor(private readonly config: LarkBotConfig, private readonly fetcher: Fetch = globalThis.fetch) {}
+  constructor(
+    private readonly config: LarkBotConfig,
+    private readonly fetcher: Fetch = globalThis.fetch,
+    private readonly env: NodeJS.ProcessEnv = process.env
+  ) {}
 
   private async cardInput<T extends LarkCardInput>(input: T): Promise<T> {
     if ((input.state ?? 'running') !== 'running' || input.loadingImageKey) return input;
@@ -2096,7 +2100,9 @@ export class LarkCardService {
       if (!this.config.clientAssertion) {
         throw new LarkServiceError('MISSING_LARK_CONFIG', 'Missing required Lark client assertion configuration', 400);
       }
-      this.assertionProvider = createClientAssertionProvider(this.config.appId, this.config.clientAssertion);
+      this.assertionProvider = createClientAssertionProvider(this.config.appId, this.config.clientAssertion, {
+        env: this.env
+      });
     }
     return this.assertionProvider;
   }
@@ -2106,7 +2112,7 @@ export class LarkCardService {
     if (this.config.authMode === 'client_assertion' || this.config.clientAssertionProvider) {
       const exchanged = await exchangeClientAssertionForTenantToken({
         appId: this.config.appId,
-        domain: this.config.domain || this.config.baseUrl,
+        domain: this.config.baseUrl || this.config.domain || 'https://open.feishu.cn',
         ...(this.config.oauthBaseUrl ? { oauthBaseUrl: this.config.oauthBaseUrl } : {}),
         provider: this.resolveAssertionProvider(),
         fetcher: this.fetcher,
@@ -2164,5 +2170,5 @@ export class LarkCardService {
 }
 
 export function createLarkCardService(env: NodeJS.ProcessEnv = process.env, fetcher: Fetch = globalThis.fetch, input: LarkBotConfigInput = {}) {
-  return new LarkCardService(loadLarkBotConfig(env, input), fetcher);
+  return new LarkCardService(loadLarkBotConfig(env, input), fetcher, env);
 }
