@@ -648,3 +648,12 @@ html[data-theme="dark"] .ui-kitten-reply-bubble {
 html[data-theme="dark"] .ui-kitten-reply-header {
   border-bottom-color: rgb(167 139 250 / .26);
 }
+
+/* 隐藏滚动条但保留滚轮与编程平滑滚动（用于左侧轮次刻度轨道）。 */
+.ui-scrollbar-none {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.ui-scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
