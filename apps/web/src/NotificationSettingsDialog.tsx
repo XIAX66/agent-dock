@@ -58,6 +58,13 @@ import {
 } from './notifications-local';
 import { bi, useBi } from './i18n';
 import { blurActiveEditableElement, useIsTouchOrMobile } from './mobile-ui';
+import {
+  SettingsDirtyBar,
+  SettingsDisclosureSection,
+  SettingsSectionHeader,
+  SettingsStatusPill
+} from './settings/SettingsPrimitives';
+import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
 
 type DialogTab = 'rules' | 'local' | 'lark' | 'extensions';
 
@@ -113,12 +120,17 @@ function StatusPill({ tone, children }: { tone: 'emerald' | 'amber' | 'red' | 'z
   );
 }
 
-function InlineTestFeedback({ result }: { result?: NotificationTestResult | { ok: boolean; durationMs?: number; detail?: string; error?: string; consoleUrl?: string } }) {
+type TrackedNotificationTestResult = (NotificationTestResult | { ok: boolean; durationMs?: number; detail?: string; error?: string; consoleUrl?: string }) & {
+  testedWithDraft?: boolean;
+};
+
+function InlineTestFeedback({ result }: { result?: TrackedNotificationTestResult }) {
   const L = useBi();
   if (!result) return null;
   return (
     <div
       role="status"
+      data-testid={result.testedWithDraft ? 'notification-draft-test-feedback' : undefined}
       className={`mt-2.5 flex items-start gap-2 rounded-lg border px-3 py-2 text-[12px] leading-5 ${
         result.ok
           ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
@@ -129,14 +141,26 @@ function InlineTestFeedback({ result }: { result?: NotificationTestResult | { ok
         ? <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-emerald-600"/>
         : <XCircle size={14} className="mt-0.5 shrink-0 text-red-500"/>}
       <div className="min-w-0 flex-1 break-words">
-        <div className="font-medium">
-          {result.ok ? L("测试通知已送达", "Test notification delivered") : L("测试通知发送失败", "Test notification failed")}
+        <div className="flex flex-wrap items-center gap-1.5 font-medium">
+          <span>
+            {result.ok
+              ? (result.testedWithDraft
+                ? L("已按当前草稿试发成功（尚未保存）", "Draft test delivered (not saved yet)")
+                : L("测试通知已送达", "Test notification delivered"))
+              : L("测试通知发送失败", "Test notification failed")}
+          </span>
           {typeof result.durationMs === 'number' && result.durationMs >= 0 && (
-            <span className="ml-1.5 font-mono text-[11px] font-normal opacity-80">{result.durationMs}ms</span>
+            <span className="font-mono text-[11px] font-normal opacity-80">{result.durationMs}ms</span>
           )}
         </div>
         {(result.detail || result.error) && (
           <div className="mt-0.5 opacity-90">{result.ok ? result.detail : result.error}</div>
+        )}
+        {result.ok && result.testedWithDraft && (
+          <div className="mt-1 inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+            <AlertTriangle size={11} className="shrink-0 text-amber-600"/>
+            <span>{L("本次按草稿试发，实际配置尚未保存；请点击下方「保存设置」使其生效。", "Sent using unsaved draft values — click Save Settings below to apply permanently.")}</span>
+          </div>
         )}
         {!result.ok && result.consoleUrl && (
           <a
@@ -218,7 +242,8 @@ function SectionCard({
   action,
   children,
   muted = false,
-  stackActionOnMobile = false
+  stackActionOnMobile = false,
+  fieldId
 }: {
   title: string;
   description?: string;
@@ -228,9 +253,13 @@ function SectionCard({
   children: ReactNode;
   muted?: boolean;
   stackActionOnMobile?: boolean;
+  fieldId?: string;
 }) {
   return (
-    <section className={`overflow-hidden rounded-xl border border-zinc-200 bg-white transition-opacity ${muted ? 'opacity-60' : ''}`}>
+    <section
+      {...(fieldId ? { 'data-settings-field': fieldId } : {})}
+      className={`scroll-mt-4 overflow-hidden rounded-xl border border-zinc-200 bg-white transition-opacity ${muted ? 'opacity-60' : ''}`}
+    >
       <div
         className={`flex gap-3 border-b border-zinc-100 px-4 py-3 ${
           stackActionOnMobile
@@ -306,6 +335,7 @@ export function NotificationSettingsDialog({
 }) {
   const L = useBi();
   const isTouchOrMobile = useIsTouchOrMobile();
+  const { inSettingsCenter, navigateDeep } = useSettingsDeepLink('notifications');
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   useModalFocusTrap({ panel: panelRef, initial: closeRef, dismissible: true, onDismiss: onClose, enabled: !embedded });
@@ -334,17 +364,18 @@ export function NotificationSettingsDialog({
 
   // 本机试听 & 弹窗测试反馈
   const [soundTesting, setSoundTesting] = useState<NotificationEventKind | null>(null);
-  const [localTestResult, setLocalTestResult] = useState<{ ok: boolean; durationMs?: number; detail?: string; error?: string }>();
+  const [localTestResult, setLocalTestResult] = useState<TrackedNotificationTestResult>();
 
   // 远端通道测试结果
-  const [larkTestResult, setLarkTestResult] = useState<NotificationTestResult>();
-  const [webhookTestResults, setWebhookTestResults] = useState<Record<string, NotificationTestResult>>({});
-  const [commandTestResult, setCommandTestResult] = useState<NotificationTestResult>();
+  const [larkTestResult, setLarkTestResult] = useState<TrackedNotificationTestResult>();
+  const [webhookTestResults, setWebhookTestResults] = useState<Record<string, TrackedNotificationTestResult>>({});
+  const [commandTestResult, setCommandTestResult] = useState<TrackedNotificationTestResult>();
   const [testingKey, setTestingKey] = useState<string | null>(null);
 
-  // Webhook 展开编辑态 & Hook 环境变量速查展开
+  // Webhook 展开编辑态 & Hook 环境变量速查展开 & 扩展折叠控制
   const [expandedWebhookId, setExpandedWebhookId] = useState<string | null>(null);
   const [envVarsOpen, setEnvVarsOpen] = useState(false);
+  const [webhooksSectionOpen, setWebhooksSectionOpen] = useState(false);
 
   // 探测桌面原生能力与刷新浏览器权限状态
   useEffect(() => {
@@ -401,8 +432,29 @@ export function NotificationSettingsDialog({
     }
   });
 
+  const handleDiscard = () => {
+    setDraft(configQuery.data?.config ?? DEFAULT_SERVER_NOTIFICATION_CONFIG);
+    setDirty(false);
+    setSaveNotice(undefined);
+  };
+
+  useSettingsDirtyGuard('notifications', {
+    dirty,
+    label: L('通知与提醒（服务端配置）', 'Notifications (Server Config)'),
+    onSave: async () => {
+      try {
+        await saveMutation.mutateAsync();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    onDiscard: handleDiscard
+  });
+
   const runRemoteTest = async (channel: 'lark' | 'webhook' | 'command', webhookId?: string) => {
     const key = webhookId ? `webhook:${webhookId}` : channel;
+    const isDraftTest = dirty;
     setTestingKey(key);
     try {
       const result = await api.testNotificationChannel({
@@ -410,16 +462,18 @@ export function NotificationSettingsDialog({
         ...(webhookId ? { webhookId } : {}),
         draftConfig: serializeDraftForSave(draft)
       });
-      if (channel === 'lark') setLarkTestResult(result);
-      else if (channel === 'command') setCommandTestResult(result);
-      else if (webhookId) setWebhookTestResults(prev => ({ ...prev, [webhookId]: result }));
+      const tracked: TrackedNotificationTestResult = { ...result, testedWithDraft: isDraftTest };
+      if (channel === 'lark') setLarkTestResult(tracked);
+      else if (channel === 'command') setCommandTestResult(tracked);
+      else if (webhookId) setWebhookTestResults(prev => ({ ...prev, [webhookId]: tracked }));
       void queryClient.invalidateQueries({ queryKey: ['notifications-config'] });
     } catch (error) {
-      const failure: NotificationTestResult = {
+      const failure: TrackedNotificationTestResult = {
         channel: key,
         ok: false,
         durationMs: 0,
-        error: error instanceof Error ? error.message : String(error)
+        error: error instanceof Error ? error.message : String(error),
+        testedWithDraft: isDraftTest
       };
       if (channel === 'lark') setLarkTestResult(failure);
       else if (channel === 'command') setCommandTestResult(failure);
@@ -600,6 +654,31 @@ export function NotificationSettingsDialog({
     if (expandedWebhookId === id) setExpandedWebhookId(null);
   };
 
+  const antiSpamCustomizedCount = useMemo(() => {
+    const def = DEFAULT_SERVER_NOTIFICATION_CONFIG;
+    return (
+      (draft.antiSpam.minDurationSec !== def.antiSpam.minDurationSec ? 1 : 0) +
+      (draft.antiSpam.coalesceWindowMs !== def.antiSpam.coalesceWindowMs ? 1 : 0) +
+      (draft.antiSpam.remoteOnlyWhenAway !== def.antiSpam.remoteOnlyWhenAway ? 1 : 0) +
+      (draft.scopes.normalSessions !== def.scopes.normalSessions ? 1 : 0) +
+      (draft.scopes.assistantSubtasks !== def.scopes.assistantSubtasks ? 1 : 0) +
+      (draft.scopes.scheduledSessions !== def.scopes.scheduledSessions ? 1 : 0)
+    );
+  }, [draft.antiSpam, draft.scopes]);
+
+  const scheduledScopeLabel = draft.scopes.scheduledSessions === 'failed_only'
+    ? L('定时：仅失败', 'Schedules: Failed')
+    : draft.scopes.scheduledSessions === 'all'
+      ? L('定时：全部', 'Schedules: All')
+      : L('定时：关', 'Schedules: Off');
+
+  const manualChatIdValue = draft.lark.mode === 'chat' ? (draft.lark.fallbackReceiveId ?? '') : '';
+  const manualChatIdInvalid = Boolean(
+    draft.lark.mode === 'chat' &&
+    manualChatIdValue.trim() &&
+    !/^oc_[a-zA-Z0-9]+$/.test(manualChatIdValue.trim())
+  );
+
   const content = (
       <div
         ref={panelRef}
@@ -607,34 +686,32 @@ export function NotificationSettingsDialog({
         aria-modal={embedded ? undefined : 'true'}
         aria-label={embedded ? undefined : L("通知设置", "Notification Settings")}
         className={embedded
-          ? 'flex min-h-0 flex-1 flex-col overflow-hidden bg-white'
+          ? 'flex min-h-0 flex-1 flex-col bg-white'
           : 'ui-dialog flex h-[100dvh] w-full max-w-none flex-col overflow-hidden rounded-none border-0 border-zinc-200 bg-white shadow-[0_24px_80px_rgba(0,0,0,.28)] sm:h-[min(740px,calc(100dvh-2.5rem))] sm:max-w-[760px] sm:rounded-[14px] sm:border'}
       >
-        {/* 顶栏 */}
-        <div className={`flex shrink-0 items-center justify-between gap-2.5 border-b border-zinc-100 ${embedded ? 'px-4 py-2.5 sm:px-5' : 'px-3.5 py-3 sm:px-5'}`}>
+        {/* 顶栏（仅独立弹窗保留大顶栏；嵌入配置中心时移除重复顶栏改由紧凑 SectionHeader 承载） */}
+        {!embedded && (
+        <div className="flex shrink-0 items-center justify-between gap-2.5 border-b border-zinc-100 px-3.5 py-3 sm:px-5">
           <div className="flex min-w-0 flex-1 items-center gap-3">
-            {!embedded && (
-              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-zinc-200 bg-zinc-50 text-zinc-800">
-                <Bell size={17} strokeWidth={1.9}/>
-              </span>
-            )}
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-zinc-200 bg-zinc-50 text-zinc-800">
+              <Bell size={17} strokeWidth={1.9}/>
+            </span>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className={`${embedded ? 'text-[14px]' : 'text-[16px]'} font-semibold tracking-[-.01em] text-zinc-900`}>{L("通知渠道与规则", "Notification Channels & Rules")}</h2>
+                <h2 className="text-[16px] font-semibold tracking-[-.01em] text-zinc-900">{L("通知渠道与规则", "Notification Channels & Rules")}</h2>
                 {envBadge}
               </div>
               <p className="mt-0.5 hidden text-[12px] leading-[1.45] text-zinc-500 sm:block">
                 {L("Agent 完成、失败或等待审批时，通过本机、飞书或 Webhook 及时反馈", "Alerts via desktop, Lark, or Webhooks on completion, failure, or approval")}
               </p>
               <p className="mt-0.5 truncate text-[11.5px] text-zinc-500 sm:hidden">
-                
                 {L("完成、失败或等待审批时及时提醒", "Alerts on completion, failure, or approval")}
               </p>
             </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            <label className="flex cursor-pointer items-center gap-2 rounded-full border border-zinc-200 bg-zinc-50/80 px-2.5 py-1 text-[12px] font-medium text-zinc-700">
+            <label data-settings-field="notifications-master" className="flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full border border-zinc-200 bg-zinc-50/80 px-3 py-1 text-[12px] font-medium text-zinc-700 sm:min-h-0 sm:px-2.5">
               <span className="max-sm:hidden">{draft.enabled ? L("通知已开启", "Notifications On") : L("通知已暂停", "Notifications Paused")}</span>
               <Switch
                 size="small"
@@ -643,19 +720,18 @@ export function NotificationSettingsDialog({
                 onChange={checked => patchDraft(current => ({ ...current, enabled: checked }))}
               />
             </label>
-            {!embedded && (
-              <button
-                ref={closeRef}
-                type="button"
-                onClick={onClose}
-                aria-label={L("关闭通知设置", "Close notification settings")}
-                className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800 sm:h-8 sm:w-8"
-              >
-                <X size={18} className="sm:h-4 sm:w-4"/>
-              </button>
-            )}
+            <button
+              ref={closeRef}
+              type="button"
+              onClick={onClose}
+              aria-label={L("关闭通知设置", "Close notification settings")}
+              className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800 sm:h-8 sm:w-8"
+            >
+              <X size={18} className="sm:h-4 sm:w-4"/>
+            </button>
           </div>
         </div>
+        )}
 
         {/* 导航分区栏（独立弹窗保留；嵌入平铺设置中心时直接垂直平铺全部 4 组，彻底消除二级 Tab） */}
         {!flat && (
@@ -714,14 +790,36 @@ export function NotificationSettingsDialog({
                 {/* ==================== GROUP 1: 触发与降噪 ==================== */}
                 {(flat || tab === 'rules') && (
                   <div data-settings-section="notifications-rules" className="scroll-mt-4 space-y-3.5">
-                    {flat && (
-                      <div className="flex items-center gap-2 px-0.5">
-                        <SlidersHorizontal size={13} className="shrink-0 text-accent"/>
-                        <span className="text-[12.5px] font-semibold text-zinc-800">{L("触发与降噪", "Triggers & Noise Control")}</span>
-                        <span className="h-px flex-1 bg-zinc-200/80"/>
+                    {embedded && (
+                      <div data-settings-field="notifications-master" className="scroll-mt-4">
+                        <SettingsSectionHeader
+                          icon={Bell}
+                          title={L("全局通知总开关与核心事件", "Global Notification Master & Core Events")}
+                          description={L("本机弹窗/提示音即时生效于当前设备；下方服务端触发规则与远程推送需点击保存同步。", "Local popup/sound prefs apply immediately on this device; server rules and remote channels require Save.")}
+                          badge={
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {envBadge}
+                              <SettingsStatusPill tone="info" size="xs">
+                                {L("服务端配置 · 需保存", "Server config · Save required")}
+                              </SettingsStatusPill>
+                            </div>
+                          }
+                          actions={
+                            <label className="flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full border border-zinc-200 bg-white px-3 py-1 text-[12px] font-medium text-zinc-700 sm:min-h-0 sm:px-2.5">
+                              <span>{draft.enabled ? L("通知已开启", "On") : L("通知已暂停", "Paused")}</span>
+                              <Switch
+                                size="small"
+                                aria-label={L("通知总开关", "Master notification toggle")}
+                                checked={draft.enabled}
+                                onChange={checked => patchDraft(current => ({ ...current, enabled: checked }))}
+                              />
+                            </label>
+                          }
+                        />
                       </div>
                     )}
                     <SectionCard
+                      fieldId="notifications-events"
                       title={L("触发事件", "Trigger Events")}
                       description={L("选择哪些运行状态变化需要通知；用户手动点击「停止 / 中断」永远不会触发打扰。", "Choose which state changes notify you; manual stops never trigger alerts.")}
                       icon={<Bell size={14}/>}
@@ -790,131 +888,144 @@ export function NotificationSettingsDialog({
                       </div>
                     </SectionCard>
 
-                    <SectionCard
-                      title={L("防刷屏与降噪", "Anti-Spam & Quiet Rules")}
-                      description={L("过滤 2 秒快问快答与密集批处理，只把真正值得关注的时刻送达给你。", "Filter quick 2-second exchanges and noisy bursts.")}
-                      icon={<Clock size={14}/>}
-                      muted={!draft.enabled}
+                    <SettingsDisclosureSection
+                      groupId="notifications-anti-spam"
+                      icon={Clock}
+                      title={L("防刷屏降噪与会话范围", "Anti-Spam Noise Control & Session Scopes")}
+                      description={L("过滤短时问答、合并多条远端推送、仅离机推送及按会话来源控制通知范围。", "Configure minimum duration, coalescing window, away-only remote push, and per-source session scopes.")}
+                      customizedCount={antiSpamCustomizedCount}
+                      summaryChips={[
+                        draft.antiSpam.minDurationSec > 0 ? L(`最短 ${draft.antiSpam.minDurationSec}s`, `Min ${draft.antiSpam.minDurationSec}s`) : L('不限时长', 'Any duration'),
+                        draft.antiSpam.remoteOnlyWhenAway ? L(`离机 ${draft.antiSpam.awayAfterSec}s 才推远程`, `Remote away > ${draft.antiSpam.awayAfterSec}s`) : L('远程始终推送', 'Remote always'),
+                        scheduledScopeLabel
+                      ]}
                     >
-                      <SettingRow
-                        title={L("最短运行时长阈值", "Minimum Duration Threshold")}
-                        description={L("仅运行超过该时长的「正常完成」才通知；失败报错与等待审批始终立即提醒。", "Only notify on completions longer than this duration; failures and approvals always alert.")}
-                      >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <SegmentedPills
-                            value={isCustomDuration ? -1 : draft.antiSpam.minDurationSec}
-                            options={[...DURATION_PRESETS]}
-                            onChange={val => patchDraft(c => ({ ...c, antiSpam: { ...c.antiSpam, minDurationSec: val } }))}
-                          />
-                          <InputNumber<number>
-                            size="small"
-                            min={0}
-                            max={3600}
-                            value={draft.antiSpam.minDurationSec}
-                            suffix="s"
-                            aria-label={L("自定义最短运行秒数", "Custom minimum seconds")}
-                            className="!w-20 font-mono"
-                            onChange={value => patchDraft(c => ({
-                              ...c,
-                              antiSpam: { ...c.antiSpam, minDurationSec: Math.max(0, Math.min(3600, Math.round(value ?? 0))) }
-                            }))}
-                          />
-                        </div>
-                      </SettingRow>
+                      <div className={`space-y-4 transition-opacity ${draft.enabled ? '' : 'opacity-60'}`}>
+                        <div className="-mx-3.5 -mt-1 sm:-mx-4">
+                          <SettingRow
+                            title={L("最短运行时长阈值", "Minimum Duration Threshold")}
+                            description={L("仅运行超过该时长的「正常完成」才通知；失败报错与等待审批始终立即提醒。", "Only notify on completions longer than this duration; failures and approvals always alert.")}
+                          >
+                            <div className="flex flex-wrap items-center gap-2">
+                              <SegmentedPills
+                                value={isCustomDuration ? -1 : draft.antiSpam.minDurationSec}
+                                options={[...DURATION_PRESETS]}
+                                onChange={val => patchDraft(c => ({ ...c, antiSpam: { ...c.antiSpam, minDurationSec: val } }))}
+                              />
+                              <InputNumber<number>
+                                size="small"
+                                min={0}
+                                max={3600}
+                                value={draft.antiSpam.minDurationSec}
+                                suffix="s"
+                                aria-label={L("自定义最短运行秒数", "Custom minimum seconds")}
+                                className="!w-20 font-mono"
+                                onChange={value => patchDraft(c => ({
+                                  ...c,
+                                  antiSpam: { ...c.antiSpam, minDurationSec: Math.max(0, Math.min(3600, Math.round(value ?? 0))) }
+                                }))}
+                              />
+                            </div>
+                          </SettingRow>
 
-                      <SettingRow
-                        title={L("短窗口合并节流", "Short-Window Coalescing")}
-                        description={L("远程通道（飞书 / Webhook / Hook）在短窗口内收到多条同类完成事件时合并为一条摘要。", "Combines multiple remote alerts within a short window into one digest.")}
-                      >
-                        <SegmentedPills
-                          value={draft.antiSpam.coalesceWindowMs}
-                          options={[
-                            { value: 0, label: L("不合并", "Off") },
-                            { value: 3000, label: L("3 秒", "3s") },
-                            { value: 8000, label: L("8 秒", "8s") }
-                          ]}
-                          onChange={val => patchDraft(c => ({ ...c, antiSpam: { ...c.antiSpam, coalesceWindowMs: val } }))}
-                        />
-                      </SettingRow>
-
-                      <CompactSwitchRow
-                        title={L("仅离开电脑时推送远程通道", "Remote Push Only When Away")}
-                        description={L("开启后，只要桌面客户端或网页前台活跃，飞书 / Webhook / Hook 自动静默，避免在电脑前震动手机。", "Mutes Lark, Webhooks, and Hooks while AgentDock is active on your screen.")}
-                      >
-                        <div className="flex items-center gap-2">
-                          {draft.antiSpam.remoteOnlyWhenAway && (
-                            <InputNumber<number>
-                              size="small"
-                              min={5}
-                              max={3600}
-                              value={draft.antiSpam.awayAfterSec}
-                              suffix="s"
-                              aria-label={L("离机判定秒数", "Idle away threshold (seconds)")}
-                              className="!w-[72px] font-mono"
-                              onChange={value => patchDraft(c => ({
-                                ...c,
-                                antiSpam: { ...c.antiSpam, awayAfterSec: Math.max(5, Math.min(3600, Math.round(value ?? 30))) }
-                              }))}
+                          <SettingRow
+                            title={L("短窗口合并节流", "Short-Window Coalescing")}
+                            description={L("远程通道（飞书 / Webhook / Hook）在短窗口内收到多条同类完成事件时合并为一条摘要。", "Combines multiple remote alerts within a short window into one digest.")}
+                          >
+                            <SegmentedPills
+                              value={draft.antiSpam.coalesceWindowMs}
+                              options={[
+                                { value: 0, label: L("不合并", "Off") },
+                                { value: 3000, label: L("3 秒", "3s") },
+                                { value: 8000, label: L("8 秒", "8s") }
+                              ]}
+                              onChange={val => patchDraft(c => ({ ...c, antiSpam: { ...c.antiSpam, coalesceWindowMs: val } }))}
                             />
-                          )}
-                          <Switch
-                            size="small"
-                            aria-label={L("仅离开电脑时推送远程通道", "Remote Push Only When Away")}
-                            checked={draft.antiSpam.remoteOnlyWhenAway}
-                            onChange={checked => patchDraft(c => ({ ...c, antiSpam: { ...c.antiSpam, remoteOnlyWhenAway: checked } }))}
-                          />
-                        </div>
-                      </CompactSwitchRow>
-                    </SectionCard>
+                          </SettingRow>
 
-                    <SectionCard
-                      title={L("会话范围", "Session Scopes")}
-                      description={L("按会话来源细粒度控制，避免后台批处理或便签并发派活时消息刷屏。", "Control alerts per session source to prevent background noise.")}
-                      icon={<SlidersHorizontal size={14}/>}
-                      muted={!draft.enabled}
-                    >
-                      <CompactSwitchRow
-                        title={L("普通会话与主会话", "Regular & Main Sessions")}
-                        description={L("包括本地新建会话、外部导入会话、小猫主会话及手动打开的 /btw 侧边聊天。", "Local sessions, imported sessions, companion main session, and manual /btw side chats.")}
-                      >
-                        <Switch
-                          size="small"
-                          aria-label={L("通知普通会话与主会话", "Notify for regular & main sessions")}
-                          checked={draft.scopes.normalSessions}
-                          onChange={checked => patchDraft(c => ({ ...c, scopes: { ...c.scopes, normalSessions: checked } }))}
-                        />
-                      </CompactSwitchRow>
-                      <CompactSwitchRow
-                        title={
-                          <span className="flex flex-wrap items-center gap-1.5">
-                            <span>{L("小猫派出的便签子会话", "Companion Delegated Side Sessions")}</span>
-                            <StatusPill tone="zinc">{L("默认静音", "Muted by default")}</StatusPill>
-                          </span>
-                        }
-                        description={L("小猫同时派多个侧边任务时，默认静默子会话、只由主会话统一验收汇报；如需逐个提醒可手动开启。", "Muted by default so only the main companion reports back; enable for per-subtask alerts.")}
-                      >
-                        <Switch
-                          size="small"
-                          aria-label={L("通知小猫派出的便签子会话", "Notify for companion subtasks")}
-                          checked={draft.scopes.assistantSubtasks}
-                          onChange={checked => patchDraft(c => ({ ...c, scopes: { ...c.scopes, assistantSubtasks: checked } }))}
-                        />
-                      </CompactSwitchRow>
-                      <SettingRow
-                        title={L("定时任务会话", "Scheduled Sessions")}
-                        description={L("后台周期执行的定时任务；推荐设为「仅失败」，异常时第一时间知晓。", "Background recurring tasks — \"Failures Only\" is recommended.")}
-                      >
-                        <SegmentedPills<ScheduledNotifyMode>
-                          value={draft.scopes.scheduledSessions}
-                          options={[
-                            { value: 'failed_only', label: L("仅失败", "Failures Only") },
-                            { value: 'all', label: L("全部", "All") },
-                            { value: 'off', label: L("关闭", "Off") }
-                          ]}
-                          onChange={val => patchDraft(c => ({ ...c, scopes: { ...c.scopes, scheduledSessions: val } }))}
-                        />
-                      </SettingRow>
-                    </SectionCard>
+                          <div data-settings-field="notifications-remote-away" className="scroll-mt-4 border-t border-zinc-100">
+                            <CompactSwitchRow
+                              title={L("仅离开电脑时推送远程通道", "Remote Push Only When Away")}
+                              description={L("开启后，只要桌面客户端或网页前台活跃，飞书 / Webhook / Hook 自动静默，避免在电脑前震动手机。", "Mutes Lark, Webhooks, and Hooks while AgentDock is active on your screen.")}
+                            >
+                              <div className="flex items-center gap-2">
+                                {draft.antiSpam.remoteOnlyWhenAway && (
+                                  <InputNumber<number>
+                                    size="small"
+                                    min={5}
+                                    max={3600}
+                                    value={draft.antiSpam.awayAfterSec}
+                                    suffix="s"
+                                    aria-label={L("离机判定秒数", "Idle away threshold (seconds)")}
+                                    className="!w-[72px] font-mono"
+                                    onChange={value => patchDraft(c => ({
+                                      ...c,
+                                      antiSpam: { ...c.antiSpam, awayAfterSec: Math.max(5, Math.min(3600, Math.round(value ?? 30))) }
+                                    }))}
+                                  />
+                                )}
+                                <Switch
+                                  size="small"
+                                  aria-label={L("仅离开电脑时推送远程通道", "Remote Push Only When Away")}
+                                  checked={draft.antiSpam.remoteOnlyWhenAway}
+                                  onChange={checked => patchDraft(c => ({ ...c, antiSpam: { ...c.antiSpam, remoteOnlyWhenAway: checked } }))}
+                                />
+                              </div>
+                            </CompactSwitchRow>
+                          </div>
+                        </div>
+
+                        <div data-settings-field="notifications-scopes" className="scroll-mt-4 border-t border-zinc-200/80 pt-3">
+                          <div className="mb-1 flex items-center gap-1.5 text-[12px] font-semibold text-zinc-700">
+                            <SlidersHorizontal size={12} className="text-zinc-400"/>
+                            <span>{L("会话范围", "Session Scopes")}</span>
+                          </div>
+                          <div className="-mx-3.5 sm:-mx-4">
+                            <CompactSwitchRow
+                              title={L("普通会话与主会话", "Regular & Main Sessions")}
+                              description={L("包括本地新建会话、外部导入会话、小猫主会话及手动打开的 /btw 侧边聊天。", "Local sessions, imported sessions, companion main session, and manual /btw side chats.")}
+                            >
+                              <Switch
+                                size="small"
+                                aria-label={L("通知普通会话与主会话", "Notify for regular & main sessions")}
+                                checked={draft.scopes.normalSessions}
+                                onChange={checked => patchDraft(c => ({ ...c, scopes: { ...c.scopes, normalSessions: checked } }))}
+                              />
+                            </CompactSwitchRow>
+                            <CompactSwitchRow
+                              title={
+                                <span className="flex flex-wrap items-center gap-1.5">
+                                  <span>{L("小猫派出的便签子会话", "Companion Delegated Side Sessions")}</span>
+                                  <StatusPill tone="zinc">{L("默认静音", "Muted by default")}</StatusPill>
+                                </span>
+                              }
+                              description={L("小猫同时派多个侧边任务时，默认静默子会话、只由主会话统一验收汇报；如需逐个提醒可手动开启。", "Muted by default so only the main companion reports back; enable for per-subtask alerts.")}
+                            >
+                              <Switch
+                                size="small"
+                                aria-label={L("通知小猫派出的便签子会话", "Notify for companion subtasks")}
+                                checked={draft.scopes.assistantSubtasks}
+                                onChange={checked => patchDraft(c => ({ ...c, scopes: { ...c.scopes, assistantSubtasks: checked } }))}
+                              />
+                            </CompactSwitchRow>
+                            <SettingRow
+                              title={L("定时任务会话", "Scheduled Sessions")}
+                              description={L("后台周期执行的定时任务；推荐设为「仅失败」，异常时第一时间知晓。", "Background recurring tasks — \"Failures Only\" is recommended.")}
+                            >
+                              <SegmentedPills<ScheduledNotifyMode>
+                                value={draft.scopes.scheduledSessions}
+                                options={[
+                                  { value: 'failed_only', label: L("仅失败", "Failures Only") },
+                                  { value: 'all', label: L("全部", "All") },
+                                  { value: 'off', label: L("关闭", "Off") }
+                                ]}
+                                onChange={val => patchDraft(c => ({ ...c, scopes: { ...c.scopes, scheduledSessions: val } }))}
+                              />
+                            </SettingRow>
+                          </div>
+                        </div>
+                      </div>
+                    </SettingsDisclosureSection>
                   </div>
                 )}
 
@@ -925,6 +1036,7 @@ export function NotificationSettingsDialog({
                       <div className="flex items-center gap-2 px-0.5">
                         <BellRing size={13} className="shrink-0 text-accent"/>
                         <span className="text-[12.5px] font-semibold text-zinc-800">{L("本机提醒", "Local Alerts")}</span>
+                        <SettingsStatusPill tone="ok" size="xs">{L("本机即时生效 · 无需保存", "Instant local prefs")}</SettingsStatusPill>
                         <span className="h-px flex-1 bg-zinc-200/80"/>
                       </div>
                     )}
@@ -954,11 +1066,12 @@ export function NotificationSettingsDialog({
                     )}
 
                     <SectionCard
-                      title={envState.isDesktop ? L("桌面客户端原生通知", "Desktop Native Notifications") : L("浏览器系统通知", "Browser System Notifications")}
+                      fieldId="notifications-local-popup"
+                      title={envState.isDesktop ? L("桌面客户端原生通知与提示音", "Desktop Native Notifications & Sound") : L("浏览器系统通知与提示音", "Browser System Notifications & Sound")}
                       description={
                         envState.isDesktop
                           ? L(`复用 Electron 系统原生通知（${desktopCaps?.platform === 'darwin' ? 'macOS 通知中心' : desktopCaps?.platform === 'win32' ? 'Windows 通知中心' : '系统桌面通知'}），不受局域网 HTTP 限制，点击通知可直接唤起窗口定位会话。`, `Uses native OS notifications (${desktopCaps?.platform === 'darwin' ? 'macOS Notification Center' : desktopCaps?.platform === 'win32' ? 'Windows Notification Center' : 'Desktop Notifications'}) without HTTP LAN restrictions.`)
-                          : L("当页面在后台或切到其他会话时弹出桌面横幅；点击横幅立即切回对应会话。偏好仅保存在本设备。", "Shows a desktop banner when in the background or another session; clicking jumps straight there. Saved per device.")
+                          : L("当页面在后台或切到其他会话时弹出桌面横幅；点击横幅立即切回对应会话。偏好仅保存在本设备且即时生效。", "Shows a desktop banner when in the background or another session; clicking jumps straight there. Saved per device immediately.")
                       }
                       icon={envState.isDesktop ? <Laptop size={14}/> : <BellRing size={14}/>}
                       badge={envBadge}
@@ -1021,6 +1134,29 @@ export function NotificationSettingsDialog({
                         />
                       </SettingRow>
 
+                      <CompactSwitchRow
+                        title={L("轻柔提示音", "Subtle Notification Chime")}
+                        description={L("内置 Web Audio 实时合成，自动区分完成、失败与审批音色。", "Zero-latency Web Audio synthesis with distinct tones for done, failed, and approval.")}
+                      >
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={!localPrefs.soundEnabled}
+                            onClick={() => void handlePreviewSound('completed')}
+                            className="inline-flex h-9 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-7 sm:px-2 sm:text-[11.5px]"
+                          >
+                            <Play size={10} className="fill-current"/>
+                            {L("试听", "Preview")}
+                          </button>
+                          <Switch
+                            size="small"
+                            aria-label={L("开启提示音", "Enable notification sound")}
+                            checked={localPrefs.soundEnabled}
+                            onChange={checked => patchLocalPrefs({ soundEnabled: checked })}
+                          />
+                        </div>
+                      </CompactSwitchRow>
+
                       {envState.isDesktop && (
                         <CompactSwitchRow
                           title={L("Dock 弹跳与未读角标", "Dock Bounce & Unread Badge")}
@@ -1042,115 +1178,130 @@ export function NotificationSettingsDialog({
                       )}
                     </SectionCard>
 
-                    <SectionCard
-                      title={L("轻柔提示音", "Subtle Notification Chime")}
-                      description={L("内置 Web Audio 实时合成，零外部音频加载延迟；自动区分完成、失败与等待审批音色。", "Zero-latency Web Audio synthesis with distinct tones for done, failed, and approval.")}
-                      icon={localPrefs.soundEnabled ? <Volume2 size={14}/> : <VolumeX size={14}/>}
-                      badge={localPrefs.soundEnabled ? <StatusPill tone="emerald">{L("已开启", "On")}</StatusPill> : <StatusPill tone="zinc">{L("已静音", "Muted")}</StatusPill>}
-                      action={
-                        <Switch
-                          size="small"
-                          aria-label={L("开启提示音", "Enable notification sound")}
-                          checked={localPrefs.soundEnabled}
-                          onChange={checked => patchLocalPrefs({ soundEnabled: checked })}
-                        />
-                      }
+                    <SettingsDisclosureSection
+                      groupId="notifications-sound-advanced"
+                      icon={localPrefs.soundEnabled ? Volume2 : VolumeX}
+                      title={L("音色、音量与页面角标细节", "Sound Theme, Volume & Tab/Sidebar Badges")}
+                      description={L("选择提示音主题、调节音量、试听三类状态音效，或开关侧边栏圆点与标签页角标。", "Customize chime theme, volume, event audio samples, and browser tab/sidebar indicators.")}
+                      summaryChips={[
+                        localPrefs.soundEnabled
+                          ? `${SOUND_THEMES.find(t => t.value === localPrefs.soundTheme)?.label ?? localPrefs.soundTheme} · ${Math.round(localPrefs.soundVolume * 100)}%`
+                          : L('提示音已静音', 'Sound muted'),
+                        localPrefs.sidebarUnreadDot ? L('侧边栏圆点：开', 'Sidebar dot: On') : L('侧边栏圆点：关', 'Sidebar dot: Off'),
+                        localPrefs.tabTitleBadge ? L('标签页角标：开', 'Tab badge: On') : L('标签页角标：关', 'Tab badge: Off')
+                      ]}
                     >
-                      <div className={`space-y-4 p-4 transition-opacity ${localPrefs.soundEnabled ? '' : 'pointer-events-none opacity-50'}`}>
-                        <div className="grid gap-2 sm:grid-cols-3">
-                          {SOUND_THEMES.map(theme => {
-                            const active = localPrefs.soundTheme === theme.value;
-                            return (
-                              <button
-                                key={theme.value}
-                                type="button"
-                                onClick={() => {
-                                  patchLocalPrefs({ soundTheme: theme.value });
-                                  void playNotificationSound(theme.value, 'completed', localPrefs.soundVolume);
-                                }}
-                                className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-all ${
-                                  active
-                                    ? 'border-zinc-900 bg-zinc-50 ring-1 ring-zinc-900/10 dark:bg-zinc-100/70'
-                                    : 'border-zinc-200 bg-white hover:border-zinc-300'
-                                }`}
-                              >
-                                <span className="text-[13px] font-medium text-zinc-900">{theme.label}</span>
-                                <span className="mt-0.5 text-[11.5px] text-zinc-500">{theme.hint}</span>
-                              </button>
-                            );
-                          })}
+                      <div className="space-y-4">
+                        <div className="space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[12px] font-medium text-zinc-600">
+                              {L("关闭上方提示音总开关后，下方音色与试听控件将同步禁用并禁止键盘聚焦。", "When chime is muted, theme and preview controls are disabled for both mouse and keyboard.")}
+                            </span>
+                            {localPrefs.soundEnabled ? <StatusPill tone="emerald">{L("已开启", "On")}</StatusPill> : <StatusPill tone="zinc">{L("已静音", "Muted")}</StatusPill>}
+                          </div>
+                          <fieldset
+                            disabled={!localPrefs.soundEnabled}
+                            data-testid="notifications-sound-fieldset"
+                            className={`min-w-0 space-y-3 border-0 p-0 transition-opacity ${localPrefs.soundEnabled ? '' : 'opacity-50'}`}
+                          >
+                            <div className="grid gap-2 sm:grid-cols-3">
+                              {SOUND_THEMES.map(theme => {
+                                const active = localPrefs.soundTheme === theme.value;
+                                return (
+                                  <button
+                                    key={theme.value}
+                                    type="button"
+                                    onClick={() => {
+                                      patchLocalPrefs({ soundTheme: theme.value });
+                                      void playNotificationSound(theme.value, 'completed', localPrefs.soundVolume);
+                                    }}
+                                    className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-all disabled:cursor-not-allowed ${
+                                      active
+                                        ? 'border-zinc-900 bg-zinc-50 ring-1 ring-zinc-900/10 dark:bg-zinc-100/70'
+                                        : 'border-zinc-200 bg-white hover:border-zinc-300'
+                                    }`}
+                                  >
+                                    <span className="text-[13px] font-medium text-zinc-900">{theme.label}</span>
+                                    <span className="mt-0.5 text-[11.5px] text-zinc-500">{theme.hint}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            <div className="flex flex-col gap-2.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 px-3.5 py-2.5 sm:flex-row sm:items-center sm:gap-3">
+                              <div className="flex flex-1 items-center gap-3">
+                                <span className="shrink-0 text-[12px] font-medium text-zinc-600">{L("音量", "Volume")}</span>
+                                <input
+                                  type="range"
+                                  min={0.1}
+                                  max={1}
+                                  step={0.05}
+                                  aria-label={L("提示音音量", "Chime volume")}
+                                  value={localPrefs.soundVolume}
+                                  onChange={event => patchLocalPrefs({ soundVolume: Number(event.target.value) })}
+                                  className="h-1.5 min-w-[96px] flex-1 cursor-pointer accent-zinc-900 disabled:cursor-not-allowed"
+                                />
+                                <span className="w-9 shrink-0 text-right font-mono text-[12px] tabular-nums text-zinc-500">
+                                  {Math.round(localPrefs.soundVolume * 100)}%
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-3 gap-1.5 sm:flex sm:shrink-0 sm:items-center">
+                                {([
+                                  { kind: 'completed' as const, label: L("试听完成", "Test Done") },
+                                  { kind: 'waiting_approval' as const, label: L("审批", "Approval") },
+                                  { kind: 'failed' as const, label: L("失败", "Failed") }
+                                ]).map(sample => (
+                                  <button
+                                    key={sample.kind}
+                                    type="button"
+                                    onClick={() => void handlePreviewSound(sample.kind)}
+                                    className={`inline-flex h-10 items-center justify-center gap-1 rounded-md border px-2.5 text-[12px] font-medium transition-colors disabled:cursor-not-allowed sm:h-7 sm:px-2 sm:text-[11.5px] ${
+                                      soundTesting === sample.kind
+                                        ? 'border-zinc-900 bg-zinc-900 text-white'
+                                        : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100'
+                                    }`}
+                                  >
+                                    <Play size={10} className="fill-current"/>
+                                    {sample.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </fieldset>
                         </div>
 
-                        <div className="flex flex-col gap-2.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 px-3.5 py-2.5 sm:flex-row sm:items-center sm:gap-3">
-                          <div className="flex flex-1 items-center gap-3">
-                            <span className="shrink-0 text-[12px] font-medium text-zinc-600">{L("音量", "Volume")}</span>
-                            <input
-                              type="range"
-                              min={0.1}
-                              max={1}
-                              step={0.05}
-                              aria-label={L("提示音音量", "Chime volume")}
-                              value={localPrefs.soundVolume}
-                              onChange={event => patchLocalPrefs({ soundVolume: Number(event.target.value) })}
-                              className="h-1.5 min-w-[96px] flex-1 cursor-pointer accent-zinc-900"
-                            />
-                            <span className="w-9 shrink-0 text-right font-mono text-[12px] tabular-nums text-zinc-500">
-                              {Math.round(localPrefs.soundVolume * 100)}%
-                            </span>
+                        <div data-settings-field="notifications-badges" className="scroll-mt-4 border-t border-zinc-200/80 pt-3">
+                          <div className="mb-1 flex items-center gap-1.5 text-[12px] font-semibold text-zinc-700">
+                            <Bell size={12} className="text-zinc-400"/>
+                            <span>{L("页面角标与侧边栏轻提示", "Tab Badge & Sidebar Indicators")}</span>
                           </div>
-                          <div className="grid grid-cols-3 gap-1.5 sm:flex sm:shrink-0 sm:items-center">
-                            {([
-                              { kind: 'completed' as const, label: L("试听完成", "Test Done") },
-                              { kind: 'waiting_approval' as const, label: L("审批", "Approval") },
-                              { kind: 'failed' as const, label: L("失败", "Failed") }
-                            ]).map(sample => (
-                              <button
-                                key={sample.kind}
-                                type="button"
-                                onClick={() => void handlePreviewSound(sample.kind)}
-                                className={`inline-flex h-10 items-center justify-center gap-1 rounded-md border px-2.5 text-[12px] font-medium transition-colors sm:h-7 sm:px-2 sm:text-[11.5px] ${
-                                  soundTesting === sample.kind
-                                    ? 'border-zinc-900 bg-zinc-900 text-white'
-                                    : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100'
-                                }`}
-                              >
-                                <Play size={10} className="fill-current"/>
-                                {sample.label}
-                              </button>
-                            ))}
+                          <div className="-mx-3.5 sm:-mx-4">
+                            <CompactSwitchRow
+                              title={L("侧边栏未读完成点", "Sidebar Unread Dot")}
+                              description={L("其他会话完成或需要审批时，在侧边栏会话行右侧亮起柔和圆点，点进即消。", "Highlights inactive sessions with a subtle dot until opened.")}
+                            >
+                              <Switch
+                                size="small"
+                                aria-label={L("开启侧边栏未读完成点", "Enable sidebar unread dot")}
+                                checked={localPrefs.sidebarUnreadDot}
+                                onChange={checked => patchLocalPrefs({ sidebarUnreadDot: checked })}
+                              />
+                            </CompactSwitchRow>
+                            <CompactSwitchRow
+                              title={L("浏览器标签页标题提醒", "Browser Tab Title Alert")}
+                              description={L("标签页处于后台时在标题前稳定显示 (N) 未读计数，切回页面即恢复。", "Displays a static (N) unread count in the tab title while in the background, clearing when you return.")}
+                            >
+                              <Switch
+                                size="small"
+                                aria-label={L("开启标签页标题提醒", "Enable tab title alerts")}
+                                checked={localPrefs.tabTitleBadge}
+                                onChange={checked => patchLocalPrefs({ tabTitleBadge: checked })}
+                              />
+                            </CompactSwitchRow>
                           </div>
                         </div>
                       </div>
-                    </SectionCard>
-
-                    <SectionCard
-                      title={L("页面角标与侧边栏轻提示", "Tab Badge & Sidebar Indicators")}
-                      description={L("零权限依赖，在所有浏览器与局域网环境下均稳定生效。", "Requires zero permissions and works in every browser and LAN setup.")}
-                      icon={<Bell size={14}/>}
-                    >
-                      <CompactSwitchRow
-                        title={L("侧边栏未读完成点", "Sidebar Unread Dot")}
-                        description={L("其他会话完成或需要审批时，在侧边栏会话行右侧亮起柔和圆点，点进即消。", "Highlights inactive sessions with a subtle dot until opened.")}
-                      >
-                        <Switch
-                          size="small"
-                          aria-label={L("开启侧边栏未读完成点", "Enable sidebar unread dot")}
-                          checked={localPrefs.sidebarUnreadDot}
-                          onChange={checked => patchLocalPrefs({ sidebarUnreadDot: checked })}
-                        />
-                      </CompactSwitchRow>
-                      <CompactSwitchRow
-                        title={L("浏览器标签页标题提醒", "Browser Tab Title Alert")}
-                        description={L("标签页处于后台时在标题前稳定显示 (N) 未读计数，切回页面即恢复。", "Displays a static (N) unread count in the tab title while in the background, clearing when you return.")}
-                      >
-                        <Switch
-                          size="small"
-                          aria-label={L("开启标签页标题提醒", "Enable tab title alerts")}
-                          checked={localPrefs.tabTitleBadge}
-                          onChange={checked => patchLocalPrefs({ tabTitleBadge: checked })}
-                        />
-                      </CompactSwitchRow>
-                    </SectionCard>
+                    </SettingsDisclosureSection>
                   </div>
                 )}
 
@@ -1161,10 +1312,12 @@ export function NotificationSettingsDialog({
                       <div className="flex items-center gap-2 px-0.5">
                         <Send size={13} className="shrink-0 text-accent"/>
                         <span className="text-[12.5px] font-semibold text-zinc-800">{L("飞书机器人推送", "Lark Bot Push")}</span>
+                        <SettingsStatusPill tone="info" size="xs">{L("服务端配置 · 需保存", "Server config · Save required")}</SettingsStatusPill>
                         <span className="h-px flex-1 bg-zinc-200/80"/>
                       </div>
                     )}
                     <SectionCard
+                      fieldId="notifications-lark-push"
                       title={L("飞书机器人主动推送", "Lark Bot Push Notifications")}
                     description={L("复用已绑定的飞书自建机器人，向本人私聊、指定群或当前托管群发送状态卡片与会话直达链接，离开电脑也能用手机掌握进度。", "Uses a configured Lark bot to push status cards and direct session links to your DM or group.")}
                     icon={<Send size={14}/>}
@@ -1214,7 +1367,7 @@ export function NotificationSettingsDialog({
                           <div className="flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto">
                             <button
                               type="button"
-                              onClick={onOpenLarkSettings}
+                              onClick={() => inSettingsCenter ? navigateDeep({ category: 'lark', step: 1 }) : onOpenLarkSettings()}
                               className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 text-[12.5px] font-medium text-white transition-colors hover:bg-zinc-700 sm:h-9 sm:flex-none sm:text-[12px]"
                             >
                               {L("前往飞书设置", "Go to Lark Settings")}
@@ -1223,6 +1376,7 @@ export function NotificationSettingsDialog({
                             <button
                               type="button"
                               onClick={() => {
+                                setWebhooksSectionOpen(true);
                                 if (flat) {
                                   panelRef.current?.querySelector<HTMLElement>('[data-settings-section="notifications-extensions"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                                 } else {
@@ -1307,33 +1461,61 @@ export function NotificationSettingsDialog({
                             title={L("目标飞书群", "Target Lark Group")}
                             description={L("从机器人已加入的群聊中选择；也可直接粘贴 oc_ 开头的群 ID。", "Pick from groups the bot joined or paste an oc_ chat ID.")}
                           >
-                            <div className="flex w-full items-center gap-1.5 min-[520px]:w-72">
-                              <Select
-                                showSearch={!isTouchOrMobile}
-                                allowClear
-                                className="min-w-0 flex-1"
+                            <div className="w-full space-y-1.5 min-[520px]:w-72">
+                              <div className="flex w-full items-center gap-1.5">
+                                <Select
+                                  showSearch={!isTouchOrMobile}
+                                  allowClear
+                                  className="min-w-0 flex-1"
+                                  size="middle"
+                                  loading={larkChatsQuery.isFetching}
+                                  placeholder={L("选择或搜索已加入群聊", "Select or search joined groups")}
+                                  optionFilterProp="label"
+                                  onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
+                                  value={(larkChatsQuery.data?.items ?? []).some(c => c.chatId === draft.lark.fallbackReceiveId) ? draft.lark.fallbackReceiveId : undefined}
+                                  onChange={chatId => patchDraft(c => ({
+                                    ...c,
+                                    lark: { ...c.lark, fallbackReceiveId: chatId || undefined, fallbackReceiveIdType: 'chat_id' }
+                                  }))}
+                                  options={(larkChatsQuery.data?.items ?? []).map(chat => ({
+                                    value: chat.chatId,
+                                    label: chat.name || chat.chatId
+                                  }))}
+                                />
+                                <IconButton
+                                  label={L("刷新群列表", "Refresh groups")}
+                                  disabled={larkChatsQuery.isFetching}
+                                  onClick={() => void larkChatsQuery.refetch()}
+                                >
+                                  <RefreshCw size={13} className={larkChatsQuery.isFetching ? 'animate-spin' : ''}/>
+                                </IconButton>
+                              </div>
+                              <Input
                                 size="middle"
-                                loading={larkChatsQuery.isFetching}
-                                placeholder={L("选择或搜索群聊", "Select or search groups")}
-                                optionFilterProp="label"
-                                onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
-                                value={draft.lark.fallbackReceiveId?.startsWith('oc_') ? draft.lark.fallbackReceiveId : undefined}
-                                onChange={chatId => patchDraft(c => ({
-                                  ...c,
-                                  lark: { ...c.lark, fallbackReceiveId: chatId || undefined, fallbackReceiveIdType: 'chat_id' }
-                                }))}
-                                options={(larkChatsQuery.data?.items ?? []).map(chat => ({
-                                  value: chat.chatId,
-                                  label: chat.name || chat.chatId
-                                }))}
+                                allowClear
+                                className="font-mono text-[16px] sm:text-[12px]"
+                                data-testid="notifications-lark-manual-chat-id"
+                                aria-label={L("手动输入目标飞书群 oc_ ID", "Manual target Lark group oc_ ID")}
+                                placeholder={L("或直接粘贴群 ID（oc_xxx）", "Or paste group ID (oc_xxx)")}
+                                value={manualChatIdValue}
+                                status={manualChatIdInvalid ? 'warning' : undefined}
+                                onChange={event => {
+                                  const val = event.target.value.trim();
+                                  patchDraft(c => ({
+                                    ...c,
+                                    lark: {
+                                      ...c.lark,
+                                      fallbackReceiveId: val || undefined,
+                                      fallbackReceiveIdType: 'chat_id'
+                                    }
+                                  }));
+                                }}
                               />
-                              <IconButton
-                                label={L("刷新群列表", "Refresh groups")}
-                                disabled={larkChatsQuery.isFetching}
-                                onClick={() => void larkChatsQuery.refetch()}
-                              >
-                                <RefreshCw size={13} className={larkChatsQuery.isFetching ? 'animate-spin' : ''}/>
-                              </IconButton>
+                              {manualChatIdInvalid && (
+                                <p className="text-[11px] leading-4 text-amber-700" data-testid="notifications-lark-chat-id-hint">
+                                  {L("飞书群 ID 通常以 oc_ 开头（如 oc_a1b2c3...），请核对后再试发。", "Lark group IDs usually start with oc_ (e.g., oc_a1b2c3...).")}
+                                </p>
+                              )}
                             </div>
                           </SettingRow>
                         ) : (
@@ -1396,6 +1578,7 @@ export function NotificationSettingsDialog({
                           />
                         </CompactSwitchRow>
 
+                        <div data-settings-field="notifications-skip-origin-lark" className="scroll-mt-4 border-t border-zinc-100">
                         <CompactSwitchRow
                           title={L("跳过飞书原群防重复", "Skip Original Lark Group (Dedupe)")}
                           description={L("飞书群聊直接发起的会话原群已有卡片或回复，推送目标同为该群时自动跳过。", "Skips pushing if the turn already posted a card to that same Lark group.")}
@@ -1407,6 +1590,7 @@ export function NotificationSettingsDialog({
                             onChange={checked => patchDraft(c => ({ ...c, lark: { ...c.lark, skipOriginalLarkChat: checked } }))}
                           />
                         </CompactSwitchRow>
+                        </div>
 
                         {larkTestResult && (
                           <div className="border-t border-zinc-100 px-4 pb-3.5 pt-1">
@@ -1426,38 +1610,46 @@ export function NotificationSettingsDialog({
                       <div className="flex items-center gap-2 px-0.5">
                         <Webhook size={13} className="shrink-0 text-accent"/>
                         <span className="text-[12.5px] font-semibold text-zinc-800">{L("Webhook 与本地 Hook", "Webhooks & Local Hooks")}</span>
+                        <SettingsStatusPill tone="info" size="xs">{L("服务端配置 · 需保存", "Server config · Save required")}</SettingsStatusPill>
                         <span className="h-px flex-1 bg-zinc-200/80"/>
                       </div>
                     )}
-                    <SectionCard
-                      title={L("通用 Webhook", "Universal Webhooks")}
-                      description={L("一键适配飞书群机器人、钉钉、企微、Bark、ntfy、Slack、Discord 或自建接口；所有密钥在后端加密/脱敏管理，绝不回显明文。", "Presets for Lark, DingTalk, WeCom, Bark, ntfy, Slack, Discord, or custom JSON endpoints. Secrets stay masked server-side.")}
-                      icon={<Webhook size={14}/>}
-                      stackActionOnMobile
-                      badge={draft.webhooks.length > 0 ? <StatusPill tone="zinc">{draft.webhooks.length}  {L("条", "")}</StatusPill> : undefined}
-                      action={
-                        <button
-                          type="button"
-                          onClick={addWebhook}
-                          className="inline-flex h-10 items-center gap-1 rounded-lg bg-zinc-900 px-3 text-[12.5px] font-medium text-white transition-colors hover:bg-zinc-700 sm:h-8 sm:px-2.5 sm:text-[12px]"
-                        >
-                          <Plus size={13}/>{L("添加 Webhook", "Add Webhook")}
-                        </button>
-                      }
+                    <SettingsDisclosureSection
+                      groupId="notifications-webhooks"
+                      icon={Webhook}
+                      open={webhooksSectionOpen}
+                      onOpenChange={setWebhooksSectionOpen}
+                      title={L("通用 Webhook（钉钉 / 企微 / Bark / Slack / 飞书群机器人等）", "Universal Webhooks (DingTalk / WeCom / Bark / Slack / Lark Group)")}
+                      description={L("配置多条 Webhook 接收端与签名密钥，所有密钥服务端加密脱敏存储。", "Configure custom webhook endpoints and signing secrets (stored masked server-side).")}
+                      customizedCount={draft.webhooks.length}
+                      customizedLabel={L(`已配 ${draft.webhooks.length} 条`, `${draft.webhooks.length} configured`)}
+                      summaryChips={draft.webhooks.slice(0, 3).map(hook => `${hook.name || WEBHOOK_PRESET_META[hook.preset].shortLabel}${hook.enabled ? '' : L('（停用）', ' (Off)')}`)}
                     >
-                      {draft.webhooks.length === 0 ? (
-                        <div className="px-4 py-6 text-center">
-                          <div className="mx-auto mb-2 grid h-10 w-10 place-items-center rounded-xl border border-dashed border-zinc-300 bg-zinc-50 text-zinc-400">
-                            <Webhook size={17}/>
-                          </div>
-                          <div className="text-[13px] font-medium text-zinc-700">{L("还没有配置 Webhook", "No Webhooks Configured")}</div>
-                          <p className="mx-auto mt-1 max-w-md text-[12px] leading-5 text-zinc-500">
-                            
-                            {L("支持钉钉、企业微信、Bark（iOS）、ntfy、Slack、飞书群自定义机器人及任意自定义 JSON 接收端。", "Supports DingTalk, WeCom, Bark, ntfy, Slack, Discord, Lark Group Bot, and custom JSON hooks.")}
-                          </p>
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 pb-2.5">
+                          <span className="text-[12px] text-zinc-500">
+                            {L("支持飞书群机器人、钉钉、企微、Bark、ntfy、Slack、Discord 与自定义 JSON。", "Presets for Lark Group, DingTalk, WeCom, Bark, ntfy, Slack, Discord, and custom JSON.")}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={addWebhook}
+                            className="inline-flex h-10 shrink-0 items-center gap-1 rounded-lg bg-zinc-900 px-3 text-[12.5px] font-medium text-white transition-colors hover:bg-zinc-700 sm:h-8 sm:px-2.5 sm:text-[12px]"
+                          >
+                            <Plus size={13}/>{L("添加 Webhook", "Add Webhook")}
+                          </button>
                         </div>
-                      ) : (
-                        <div className="divide-y divide-zinc-100">
+                        {draft.webhooks.length === 0 ? (
+                          <div className="px-4 py-5 text-center">
+                            <div className="mx-auto mb-2 grid h-10 w-10 place-items-center rounded-xl border border-dashed border-zinc-300 bg-zinc-50 text-zinc-400">
+                              <Webhook size={17}/>
+                            </div>
+                            <div className="text-[13px] font-medium text-zinc-700">{L("还没有配置 Webhook", "No Webhooks Configured")}</div>
+                            <p className="mx-auto mt-1 max-w-md text-[12px] leading-5 text-zinc-500">
+                              {L("点击右上角「添加 Webhook」即可快速选择预设模板并配置签名密钥。", "Click \"Add Webhook\" above to pick a preset template and configure optional signing secrets.")}
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="-mx-3.5 divide-y divide-zinc-100 sm:-mx-4">
                           {draft.webhooks.map(hook => {
                             const expanded = expandedWebhookId === hook.id;
                             const presetMeta = WEBHOOK_PRESET_META[hook.preset];
@@ -1676,42 +1868,53 @@ export function NotificationSettingsDialog({
                               </div>
                             );
                           })}
-                        </div>
-                      )}
-                    </SectionCard>
+                          </div>
+                        )}
+                      </div>
+                    </SettingsDisclosureSection>
 
-                    <SectionCard
+                    <SettingsDisclosureSection
+                      groupId="notifications-shell"
+                      icon={Terminal}
                       title={L("本地命令 Hook（Shell 回调）", "Local Command Hook (Shell Callback)")}
-                      description={L("通知触发时在本机异步执行自定义命令或脚本（如 osascript / terminal-notifier / say / 自动化脚本），超时自动清理进程组，不阻塞 Agent。", "Runs a local command or script asynchronously on alert (e.g., osascript, terminal-notifier, say) with automatic timeout cleanup.")}
-                      icon={<Terminal size={14}/>}
-                      stackActionOnMobile
-                      badge={
+                      description={L("通知触发时在本机异步执行自定义命令或脚本（环境变量与 stdin JSON 传参）。", "Run a trusted local shell command asynchronously when notifications fire.")}
+                      customizedCount={draft.commandHook.enabled ? 1 : 0}
+                      customizedLabel={L("已启用", "Enabled")}
+                      summaryChips={[
                         draft.commandHook.enabled
-                          ? <StatusPill tone="emerald">{L("已启用", "Enabled")}</StatusPill>
-                          : <StatusPill tone="zinc">{L("默认关闭", "Off by default")}</StatusPill>
-                      }
-                      action={
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={!draft.commandHook.trustConfirmed || !draft.commandHook.command.trim() || testingKey === 'command'}
-                            onClick={() => void runRemoteTest('command')}
-                            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-8 sm:px-2.5 sm:text-[12px]"
-                          >
-                            {testingKey === 'command' ? <Spinner size={12}/> : <Play size={11}/>}
-                            {L("发送测试", "Send Test")}
-                          </button>
-                          <Switch
-                            size="small"
-                            aria-label={L("启用本地命令 Hook", "Enable local command hook")}
-                            disabled={!draft.commandHook.trustConfirmed}
-                            checked={draft.commandHook.enabled && draft.commandHook.trustConfirmed}
-                            onChange={checked => patchDraft(c => ({ ...c, commandHook: { ...c.commandHook, enabled: checked } }))}
-                          />
-                        </div>
-                      }
+                          ? (draft.commandHook.command.trim() || L('已启用', 'Enabled'))
+                          : L('默认关闭', 'Off by default')
+                      ]}
                     >
-                      <div className="space-y-3.5 p-4">
+                      <div className="space-y-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 pb-2.5">
+                          <div className="flex items-center gap-2">
+                            {draft.commandHook.enabled
+                              ? <StatusPill tone="emerald">{L("已启用", "Enabled")}</StatusPill>
+                              : <StatusPill tone="zinc">{L("默认关闭", "Off by default")}</StatusPill>}
+                            <span className="text-[12px] text-zinc-500">
+                              {L("超时自动清理进程组，不阻塞 Agent。", "Auto-cleans process group on timeout without blocking Agents.")}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={!draft.commandHook.trustConfirmed || !draft.commandHook.command.trim() || testingKey === 'command'}
+                              onClick={() => void runRemoteTest('command')}
+                              className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-8 sm:px-2.5 sm:text-[12px]"
+                            >
+                              {testingKey === 'command' ? <Spinner size={12}/> : <Play size={11}/>}
+                              {L("发送测试", "Send Test")}
+                            </button>
+                            <Switch
+                              size="small"
+                              aria-label={L("启用本地命令 Hook", "Enable local command hook")}
+                              disabled={!draft.commandHook.trustConfirmed}
+                              checked={draft.commandHook.enabled && draft.commandHook.trustConfirmed}
+                              onChange={checked => patchDraft(c => ({ ...c, commandHook: { ...c.commandHook, enabled: checked } }))}
+                            />
+                          </div>
+                        </div>
                         <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12px] leading-5 text-amber-800">
                           <div className="flex items-start gap-2">
                             <ShieldAlert size={15} className="mt-0.5 shrink-0 text-amber-600"/>
@@ -1799,35 +2002,40 @@ export function NotificationSettingsDialog({
                         )}
                         <InlineTestFeedback result={commandTestResult}/>
                       </div>
-                    </SectionCard>
+                    </SettingsDisclosureSection>
                   </div>
                 )}
 
-                {saveNotice && (
-                  <div
-                    role="status"
-                    className={`flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-[12px] font-medium ${
-                      saveNotice.ok
-                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                        : 'border-red-200 bg-red-50 text-red-700'
-                    }`}
-                  >
-                    {saveNotice.ok ? <CheckCircle2 size={14}/> : <AlertTriangle size={14}/>}
-                    <span>{saveNotice.text}</span>
-                  </div>
+                {embedded && (
+                  <SettingsDirtyBar
+                    dirty={dirty}
+                    saving={saveMutation.isPending}
+                    summary={L("有未保存的服务端通知配置更改（本机弹窗与提示音已即时生效）", "Unsaved server notification changes (local popup & sound prefs apply immediately)")}
+                    savedMessage={saveNotice?.ok ? saveNotice.text : undefined}
+                    errorMessage={saveNotice && !saveNotice.ok ? saveNotice.text : undefined}
+                    saveLabel={L("保存设置", "Save Settings")}
+                    onSave={() => saveMutation.mutate()}
+                    onDiscard={handleDiscard}
+                  />
                 )}
               </div>
             )}
           </div>
         </DeferredMount>
 
-        {/* 底栏 */}
+        {/* 独立弹窗底栏（嵌入模式改由上方 SettingsDirtyBar 承载） */}
+        {!embedded && (
         <div className="flex shrink-0 flex-col gap-2.5 border-t border-zinc-100 bg-white px-3.5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:px-5 sm:pb-3">
           <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-zinc-500 sm:text-[12px]">
             {dirty ? (
               <>
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"/>
                 <span className="truncate">{L("有未保存的服务端配置更改", "Unsaved server configuration changes")}</span>
+              </>
+            ) : saveNotice ? (
+              <>
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${saveNotice.ok ? 'bg-emerald-500' : 'bg-red-500'}`}/>
+                <span className={`truncate ${saveNotice.ok ? 'text-emerald-700' : 'text-red-700'}`}>{saveNotice.text}</span>
               </>
             ) : (
               <>
@@ -1838,17 +2046,25 @@ export function NotificationSettingsDialog({
           </div>
 
           <div className="flex w-full shrink-0 items-center justify-end gap-2 sm:w-auto">
-            {!embedded && (
-              <HoverTooltip content={L("关闭弹窗", "Close")}>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="h-11 flex-1 rounded-lg border border-zinc-200 px-3.5 text-[13px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 sm:h-9 sm:flex-none sm:border-0 sm:text-[12.5px]"
-                >
-                  {L("关闭", "Close")}
-                </button>
-              </HoverTooltip>
+            {dirty && (
+              <button
+                type="button"
+                disabled={saveMutation.isPending}
+                onClick={handleDiscard}
+                className="h-11 rounded-lg border border-zinc-200 px-3 text-[13px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 sm:h-9 sm:text-[12.5px]"
+              >
+                {L("放弃", "Discard")}
+              </button>
             )}
+            <HoverTooltip content={L("关闭弹窗", "Close")}>
+              <button
+                type="button"
+                onClick={onClose}
+                className="h-11 flex-1 rounded-lg border border-zinc-200 px-3.5 text-[13px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 sm:h-9 sm:flex-none sm:border-0 sm:text-[12.5px]"
+              >
+                {L("关闭", "Close")}
+              </button>
+            </HoverTooltip>
             <button
               type="button"
               disabled={!dirty || saveMutation.isPending}
@@ -1859,6 +2075,7 @@ export function NotificationSettingsDialog({
             </button>
           </div>
         </div>
+        )}
       </div>
   );
 
@@ -1866,7 +2083,7 @@ export function NotificationSettingsDialog({
 
   return (
     <div
-      className="ui-overlay ui-overlay-sheet fixed inset-0 z-[60] grid place-items-center bg-black/40 p-0 sm:p-4"
+      className="ui-overlay ui-overlay-sheet fixed inset-0 z-[60] grid place-items-center bg-scrim/35 p-0 sm:p-4"
       onMouseDown={event => { if (event.currentTarget === event.target) onClose(); }}
     >
       {content}

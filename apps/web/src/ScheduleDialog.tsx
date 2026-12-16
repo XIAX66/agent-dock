@@ -1,5 +1,5 @@
 import { Spinner } from './Loaders';
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useInterval, useUpdateEffect } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -22,6 +22,7 @@ import {
   Plus,
   Repeat,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   X,
@@ -92,6 +93,8 @@ import {
 } from './schedule-view';
 import { bi, useBi } from './i18n';
 import { blurActiveEditableElement, shouldAutoFocusPanelInput, useIsTouchOrMobile } from './mobile-ui';
+import { SettingsDisclosureSection } from './settings/SettingsPrimitives';
+import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
 
 type PanelViewTab = 'schedules' | 'activity';
 type ActivityStatusFilter = 'all' | ScheduleRun['status'];
@@ -967,6 +970,7 @@ function ScheduleForm({
       ...(candidates[0]?.id ? { fallbackSessionId: candidates[0].id } : {})
     })
   }));
+  const initialFormSnapshotRef = useRef<string>(JSON.stringify(form));
   const [error, setError] = useState<string>();
   const [now, setNow] = useState(() => new Date());
   useInterval(() => setNow(new Date()), 30_000);
@@ -1007,21 +1011,49 @@ function ScheduleForm({
 
   function update(patch: Partial<ScheduleFormState>) { setForm(current => ({ ...current, ...patch })); setError(undefined); }
   const setRecurrence = (patch: Partial<Recurrence>) => update({ recurrence: { ...form.recurrence, ...patch } });
-  const submit = () => {
-    if (saving) return;
+  const submitAsync = async (): Promise<boolean> => {
+    if (saving) return false;
     const normalizedForm = effectiveReasoningEffort === form.reasoningEffort
       ? form
       : { ...form, reasoningEffort: effectiveReasoningEffort };
     if (editing) {
       const updated = scheduleFormToUpdate(normalizedForm);
-      if (!updated.input) { setError(updated.error); return; }
-      edit.mutate(updated.input);
-      return;
+      if (!updated.input) { setError(updated.error); return false; }
+      try {
+        await edit.mutateAsync(updated.input);
+        return true;
+      } catch {
+        return false;
+      }
     }
     const result = scheduleFormToInput(normalizedForm, session ? { parentSessionId: session.id } : {});
-    if (result.error || !result.input) { setError(result.error); return; }
-    create.mutate(result.input);
+    if (result.error || !result.input) { setError(result.error); return false; }
+    try {
+      await create.mutateAsync(result.input);
+      return true;
+    } catch {
+      return false;
+    }
   };
+
+  const submit = () => { void submitAsync(); };
+
+  const formDirty = useMemo(
+    () => JSON.stringify(form) !== initialFormSnapshotRef.current,
+    [form]
+  );
+
+  useSettingsDirtyGuard('schedules-form', {
+    dirty: formDirty,
+    label: editing ? L('编辑定时任务', 'Edit Schedule') : L('新建定时任务', 'New Schedule'),
+    onSave: submitAsync,
+    onDiscard: () => onCancel()
+  });
+
+  const scheduleAdvancedCustomizedCount =
+    (form.delivery === 'new_session' && form.model ? 1 : 0) +
+    (form.delivery === 'new_session' && effectiveReasoningEffort ? 1 : 0) +
+    (form.name.trim() ? 1 : 0);
 
   const built = form.kind === 'recurring' ? recurrenceToTrigger(form.recurrence) : undefined;
   const trigger = built?.trigger;
@@ -1291,67 +1323,16 @@ function ScheduleForm({
           />
           <span className={sub}>{deliveryHints[form.delivery]}</span>
           {form.delivery === 'new_session' ? (
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <div className="flex flex-col gap-1">
-                <span className={sub}>Agent</span>
-                <Select
-                  value={form.agentId || undefined}
-                  placeholder={L('选择 Agent', 'Select Agent')}
-                  notFoundContent={L('没有可用 Agent', 'No available Agents')}
-                  options={agentOptions}
-                  onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
-                  onChange={agentId => update({ agentId, model: '', reasoningEffort: '' })}
-                />
-              </div>
-              <div className="flex flex-col gap-1">
-                <span className={sub}>{L('模型', 'Model')}</span>
-                <Select
-                  value={form.model}
-                  showSearch={!isTouchOrMobile}
-                  optionFilterProp="label"
-                  loading={models.isFetching}
-                  options={modelOptions}
-                  onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
-                  onChange={model => update({ model })}
-                />
-              </div>
-              {showReasoningEffort && (
-                <div className="flex flex-col gap-1 sm:col-span-2">
-                  <span className={sub}>{L('思考深度', 'Reasoning Effort')}</span>
-                  <Select
-                    aria-label={L('思考深度', 'Reasoning Effort')}
-                    value={effectiveReasoningEffort}
-                    loading={models.isFetching}
-                    options={reasoningEffortOptions}
-                    onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
-                    onChange={reasoningEffort => update({ reasoningEffort })}
-                  />
-                </div>
-              )}
-              <div className="flex flex-col gap-1 sm:col-span-2">
-                <span className={sub}>
-                  {L('工作目录', 'Workspace')}{' '}
-                  <span className="text-zinc-300">{L('可以直接输入绝对路径', 'Enter an absolute path')}</span>
-                </span>
-                <Space.Compact className="w-full">
-                  <AutoComplete
-                    className="min-w-0 flex-1"
-                    value={form.cwd}
-                    onChange={cwd => update({ cwd })}
-                    options={workspaceOptions}
-                    filterOption={(input, option) => String(option?.value ?? '').toLowerCase().includes(input.toLowerCase())}
-                    placeholder="/path/to/project"
-                    popupMatchSelectWidth
-                  >
-                    <Input className="font-mono text-[12px]" aria-label={L('工作目录', 'Workspace')} allowClear/>
-                  </AutoComplete>
-                  {capabilities.data?.directoryPicker && (
-                    <Button icon={<FolderOpen size={13}/>} loading={pickDirectory.isPending} onClick={() => pickDirectory.mutate()}>
-                      {L('浏览', 'Browse')}
-                    </Button>
-                  )}
-                </Space.Compact>
-              </div>
+            <div className="flex flex-col gap-1">
+              <span className={sub}>Agent</span>
+              <Select
+                value={form.agentId || undefined}
+                placeholder={L('选择 Agent', 'Select Agent')}
+                notFoundContent={L('没有可用 Agent', 'No available Agents')}
+                options={agentOptions}
+                onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
+                onChange={agentId => update({ agentId, model: '', reasoningEffort: '' })}
+              />
             </div>
           ) : session && !editing ? (
             isCurrentMain ? (
@@ -1412,42 +1393,117 @@ function ScheduleForm({
           )}
         </div>
 
-        <div className="flex flex-col gap-1.5">
-          <AiFieldHeader
-            label={L('名称', 'Name')}
-            htmlFor="schedule-name-input"
-            hint={L('可选', 'Optional')}
-            assist={
-              <AiTextAssistControl
-                mode="title_generate"
-                variant="pill"
-                size="xs"
-                popoverSide="top"
-                popoverAlign="end"
-                value={form.name}
-                onChange={name => update({ name })}
-                onFlash={nameFlash.triggerFlash}
-                resetKey={scheduleResetKey}
-                context={() => ({
-                  field: L('定时任务名称', 'Schedule name'),
-                  purpose: L('用于定时任务列表展示的简短中文任务名称（6–18 字）', 'Short descriptive schedule name for list display'),
-                  scheduleSummary: `${when} · ${target}`,
-                  maxChars: 20,
-                  ...(form.prompt.trim() ? { recentMessages: [{ role: L('定时任务内容', 'Schedule prompt'), text: form.prompt.trim().slice(0, 600) }] } : {})
-                })}
-                testId="schedule-name-ai"
+        <SettingsDisclosureSection
+          groupId="schedule-advanced"
+          icon={SlidersHorizontal}
+          title={L('高级选项：模型覆盖、工作目录、任务名称与时区', 'Advanced: Model Override, Workspace, Custom Name & Timezone')}
+          description={L('按需自定义模型与思考深度、指定新会话工作目录或自定义展示名称。', 'Optionally override model/effort, customize new-session workspace, or set a display name.')}
+          customizedCount={scheduleAdvancedCustomizedCount}
+          summaryChips={[
+            formTimezone,
+            ...(form.delivery === 'new_session' && form.model ? [form.model] : []),
+            ...(form.delivery === 'new_session' && form.cwd ? [form.cwd.split(/[\\/]/).filter(Boolean).pop() || form.cwd] : []),
+            ...(form.name.trim() ? [form.name.trim()] : [])
+          ]}
+        >
+          <div className="space-y-4">
+            {form.delivery === 'new_session' && (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div className="flex flex-col gap-1">
+                  <span className={sub}>{L('模型', 'Model')}</span>
+                  <Select
+                    value={form.model}
+                    showSearch={!isTouchOrMobile}
+                    optionFilterProp="label"
+                    loading={models.isFetching}
+                    options={modelOptions}
+                    onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
+                    onChange={model => update({ model })}
+                  />
+                </div>
+                {showReasoningEffort && (
+                  <div className="flex flex-col gap-1">
+                    <span className={sub}>{L('思考深度', 'Reasoning Effort')}</span>
+                    <Select
+                      aria-label={L('思考深度', 'Reasoning Effort')}
+                      value={effectiveReasoningEffort}
+                      loading={models.isFetching}
+                      options={reasoningEffortOptions}
+                      onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
+                      onChange={reasoningEffort => update({ reasoningEffort })}
+                    />
+                  </div>
+                )}
+                <div className="flex flex-col gap-1 sm:col-span-2">
+                  <span className={sub}>
+                    {L('工作目录', 'Workspace')}{' '}
+                    <span className="text-zinc-300">{L('可以直接输入绝对路径', 'Enter an absolute path')}</span>
+                  </span>
+                  <Space.Compact className="w-full">
+                    <AutoComplete
+                      className="min-w-0 flex-1"
+                      value={form.cwd}
+                      onChange={cwd => update({ cwd })}
+                      options={workspaceOptions}
+                      filterOption={(input, option) => String(option?.value ?? '').toLowerCase().includes(input.toLowerCase())}
+                      placeholder="/path/to/project"
+                      popupMatchSelectWidth
+                    >
+                      <Input className="font-mono text-[12px]" aria-label={L('工作目录', 'Workspace')} allowClear/>
+                    </AutoComplete>
+                    {capabilities.data?.directoryPicker && (
+                      <Button icon={<FolderOpen size={13}/>} loading={pickDirectory.isPending} onClick={() => pickDirectory.mutate()}>
+                        {L('浏览', 'Browse')}
+                      </Button>
+                    )}
+                  </Space.Compact>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-col gap-1.5">
+              <AiFieldHeader
+                label={L('名称', 'Name')}
+                htmlFor="schedule-name-input"
+                hint={L('可选', 'Optional')}
+                assist={
+                  <AiTextAssistControl
+                    mode="title_generate"
+                    variant="pill"
+                    size="xs"
+                    popoverSide="top"
+                    popoverAlign="end"
+                    value={form.name}
+                    onChange={name => update({ name })}
+                    onFlash={nameFlash.triggerFlash}
+                    resetKey={scheduleResetKey}
+                    context={() => ({
+                      field: L('定时任务名称', 'Schedule name'),
+                      purpose: L('用于定时任务列表展示的简短中文任务名称（6–18 字）', 'Short descriptive schedule name for list display'),
+                      scheduleSummary: `${when} · ${target}`,
+                      maxChars: 20,
+                      ...(form.prompt.trim() ? { recentMessages: [{ role: L('定时任务内容', 'Schedule prompt'), text: form.prompt.trim().slice(0, 600) }] } : {})
+                    })}
+                    testId="schedule-name-ai"
+                  />
+                }
               />
-            }
-          />
-          <div className={`rounded-lg ${nameFlash.flashClass}`}>
-            <Input
-              id="schedule-name-input"
-              value={form.name}
-              onChange={event => update({ name: event.target.value })}
-              placeholder={form.prompt.trim() ? form.prompt.trim().slice(0, 24) : L('不填则取内容开头', 'Defaults to prompt opening')}
-            />
+              <div className={`rounded-lg ${nameFlash.flashClass}`}>
+                <Input
+                  id="schedule-name-input"
+                  value={form.name}
+                  onChange={event => update({ name: event.target.value })}
+                  placeholder={form.prompt.trim() ? form.prompt.trim().slice(0, 24) : L('不填则取内容开头', 'Defaults to prompt opening')}
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-zinc-50/70 px-3 py-2 text-[12px]">
+              <span className="text-zinc-500">{L('执行时区', 'Execution Timezone')}</span>
+              <code className="font-mono text-[11.5px] font-medium text-zinc-700">{formTimezone}</code>
+            </div>
           </div>
-        </div>
+        </SettingsDisclosureSection>
       </div>
 
       <div className="shrink-0 border-t border-zinc-100 bg-zinc-50 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5">
@@ -1513,6 +1569,7 @@ export function ScheduleDialog({
   embedded?: boolean;
 }) {
   const L = useBi();
+  const { deepLink } = useSettingsDeepLink('schedules');
   const agents = useQuery({ queryKey: ['agents'], queryFn: () => api.agents() });
   const panelRef = useRef<HTMLDivElement>(null);
   useModalFocusTrap({ panel: panelRef, initial: panelRef, dismissible: true, onDismiss: onClose, enabled: !embedded });
@@ -1525,6 +1582,13 @@ export function ScheduleDialog({
   const [searchQuery, setSearchQuery] = useState('');
   const formOpen = creating || Boolean(editing);
   const closeForm = () => { setCreating(false); setEditing(undefined); };
+
+  // 全局搜索命中「定时任务高级选项」时自动打开表单以展示 schedule-advanced 折叠区
+  useEffect(() => {
+    if (deepLink?.expandAdvancedGroup === 'schedule-advanced' && !formOpen) {
+      setCreating(true);
+    }
+  }, [deepLink?.expandAdvancedGroup, deepLink?.nonce, formOpen]);
 
   const recentRuns = useQuery({
     queryKey: ['schedules', 'recent-runs', session?.id ?? 'all'],
@@ -1689,7 +1753,7 @@ export function ScheduleDialog({
         </DeferredMount>
       ) : (
         <DeferredMount placeholder={<div className="min-h-0 flex-1 overflow-y-auto px-4 py-3"><DeferredSkeleton/></div>}>
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-4">
+          <div data-settings-field="schedules-list" className="scroll-mt-4 min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-4">
             <div className="mx-auto w-full max-w-4xl space-y-3.5">
               {schedules.isLoading && (
                 <div className="flex items-center gap-2 py-3 text-[12px] text-zinc-400">

@@ -52,6 +52,8 @@ import {
   syncThemesSnapshot,
   useThemesState
 } from './themes';
+import { SettingsSectionHeader } from './settings/SettingsPrimitives';
+import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
 
 type StudioTab = 'gallery' | 'ai' | 'vscode' | 'editor';
 type GalleryFilter = 'all' | 'light' | 'dark';
@@ -351,6 +353,7 @@ export function ThemeStudioDialog({
 }: ThemeStudioDialogProps) {
   const L = useBi();
   const locale = useLocale();
+  const { deepLink, inSettingsCenter, navigateDeep } = useSettingsDeepLink('theme-studio');
   const panelRef = useRef<HTMLDivElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -360,6 +363,14 @@ export function ThemeStudioDialog({
   const llm = useLlmAvailability();
 
   const [tab, setTab] = useState<StudioTab>(initialTab);
+
+  // 响应配置中心全局搜索与跨页深链的 subTab 切换
+  useEffect(() => {
+    const nextTab = deepLink?.subTab;
+    if (nextTab === 'gallery' || nextTab === 'ai' || nextTab === 'vscode' || nextTab === 'editor') {
+      setTab(nextTab);
+    }
+  }, [deepLink?.subTab, deepLink?.nonce]);
   const [galleryFilter, setGalleryFilter] = useState<GalleryFilter>('all');
   const [galleryQuery, setGalleryQuery] = useState('');
   const [statusMessage, setStatusMessage] = useState<{ tone: 'success' | 'error' | 'info'; text: string } | null>(null);
@@ -403,6 +414,21 @@ export function ThemeStudioDialog({
   const [hexDrafts, setHexDrafts] = useState<Partial<Record<CustomThemeTokenKey, string>>>({});
   const [livePreviewEditor, setLivePreviewEditor] = useState(false);
   const [savingEditor, setSavingEditor] = useState(false);
+  const [editorBaseline, setEditorBaseline] = useState(() => JSON.stringify({
+    name: isBuiltinThemeId(activeTheme.id) ? L(`${activeLocalizedTheme.name} · 定制`, `${activeLocalizedTheme.name} · Custom`) : activeTheme.name,
+    description: activeLocalizedTheme.description ?? '',
+    mode: activeTheme.mode,
+    tokens: activeTheme.tokens
+  }));
+  const editorDirty = useMemo(() => {
+    const current = JSON.stringify({
+      name: editName,
+      description: editDescription,
+      mode: editMode,
+      tokens: editTokens
+    });
+    return current !== editorBaseline;
+  }, [editName, editDescription, editMode, editTokens, editorBaseline]);
 
   const handleClose = useCallback(() => {
     aiAbortRef.current?.abort();
@@ -454,11 +480,15 @@ export function ThemeStudioDialog({
   const loadThemeIntoEditor = (theme: CustomTheme, asCopy = false) => {
     const editableId = !asCopy && !isBuiltinThemeId(theme.id) ? theme.id : undefined;
     const localized = localizeThemeDisplay(theme, locale);
+    const nextName = editableId ? theme.name : L(`${localized.name} · 定制`, `${localized.name} · Custom`);
+    const nextDesc = editableId ? (theme.description ?? '') : (localized.description ?? '');
+    const nextTokens = { ...theme.tokens };
     setEditId(editableId);
-    setEditName(editableId ? theme.name : L(`${localized.name} · 定制`, `${localized.name} · Custom`));
-    setEditDescription(editableId ? (theme.description ?? '') : (localized.description ?? ''));
+    setEditName(nextName);
+    setEditDescription(nextDesc);
     setEditMode(theme.mode);
-    setEditTokens({ ...theme.tokens });
+    setEditTokens(nextTokens);
+    setEditorBaseline(JSON.stringify({ name: nextName, description: nextDesc, mode: theme.mode, tokens: nextTokens }));
     setHexDrafts({});
     setStatusMessage(null);
     setTab('editor');
@@ -662,11 +692,11 @@ export function ThemeStudioDialog({
     });
   };
 
-  const handleSaveEditor = async (saveAsNew: boolean) => {
+  const handleSaveEditor = async (saveAsNew: boolean): Promise<boolean> => {
     const trimmedName = editName.trim();
     if (!trimmedName) {
       setStatusMessage({ tone: 'error', text: L("请输入主题名称", "Please enter a theme name") });
-      return;
+      return false;
     }
     setSavingEditor(true);
     setStatusMessage(null);
@@ -691,19 +721,55 @@ export function ThemeStudioDialog({
       setLivePreviewEditor(false);
       setPreviewTheme(null);
       setEditId(res.theme.id);
+      setEditName(res.theme.name);
+      setEditDescription(res.theme.description ?? '');
+      setEditMode(res.theme.mode);
       setEditTokens(res.theme.tokens);
+      setEditorBaseline(JSON.stringify({
+        name: res.theme.name,
+        description: res.theme.description ?? '',
+        mode: res.theme.mode,
+        tokens: res.theme.tokens
+      }));
       setHexDrafts({});
       syncThemesSnapshot(res.state);
       setStatusMessage({
         tone: 'success',
         text: L(`已保存并实时应用「${res.theme.name}」（WCAG ${res.report.grade}）`, `Saved and applied "${res.theme.name}" (WCAG ${res.report.grade})`)
       });
+      return true;
     } catch (error) {
       setStatusMessage({ tone: 'error', text: error instanceof Error ? error.message : String(error) });
+      return false;
     } finally {
       setSavingEditor(false);
     }
   };
+
+  useSettingsDirtyGuard('theme-studio-editor', {
+    dirty: editorDirty,
+    label: L('主题调色板', 'Theme Palette Editor'),
+    onSave: () => handleSaveEditor(false),
+    onDiscard: () => {
+      try {
+        const parsed = JSON.parse(editorBaseline) as {
+          name: string;
+          description: string;
+          mode: CustomThemeMode;
+          tokens: CustomThemeTokens;
+        };
+        setEditName(parsed.name);
+        setEditDescription(parsed.description);
+        setEditMode(parsed.mode);
+        setEditTokens({ ...parsed.tokens });
+        setHexDrafts({});
+        setLivePreviewEditor(false);
+        setPreviewTheme(null);
+      } catch {
+        /* ignore malformed snapshot */
+      }
+    }
+  });
 
   const isPreviewingTheme = (themeId: string) => previewTheme?.id === themeId;
   const toggleThemePreview = (theme: CustomTheme) => {
@@ -728,16 +794,50 @@ export function ThemeStudioDialog({
           ? 'flex min-h-0 flex-1 flex-col overflow-hidden bg-white text-zinc-900'
           : 'ui-dialog flex h-[100dvh] w-full flex-col overflow-hidden bg-white text-zinc-900 shadow-[0_28px_90px_rgba(0,0,0,.28)] sm:h-[min(86dvh,760px)] sm:max-w-[940px] sm:rounded-2xl sm:border sm:border-zinc-200'}
       >
-        {/* 顶栏 */}
-        <div className={`flex shrink-0 flex-wrap items-center gap-2.5 border-b ${embedded ? 'border-zinc-100 px-4 py-2.5 sm:px-5' : 'border-zinc-200 px-4 py-3 sm:px-5'}`}>
-          {!embedded && (
-            <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent ring-1 ring-inset ring-zinc-200/70">
-              <Palette size={17}/>
-            </div>
-          )}
+        {/* 顶栏：独立弹窗保留完整大顶栏；嵌入设置中心时改用紧凑 SettingsSectionHeader */}
+        {embedded ? (
+          <div className="shrink-0 border-b border-zinc-100 px-4 pt-3 sm:px-5">
+            <SettingsSectionHeader
+              icon={Palette}
+              title={L("主题工坊", "Theme Studio")}
+              description={L("语义化配色引擎 · WCAG 对比度守护 · 支持 AI 定制、VS Code 插件导入与实时热切换", "Semantic palettes · WCAG contrast guard · AI creator, VS Code import & live switch")}
+              badge={
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex max-w-[180px] items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] font-medium text-zinc-700">
+                    <span className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-zinc-300" style={{ backgroundColor: activeTheme.tokens.accent }}/>
+                    <span className="truncate">{activeLocalizedTheme.name}</span>
+                  </span>
+                  {previewTheme && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                      <Eye size={11}/>{L("正在预览", "Previewing")}
+                    </span>
+                  )}
+                </div>
+              }
+              actions={
+                <HoverTooltip content={L("恢复跟随系统的默认浅色 / 深色主题", "Restore system-following Default Light / Dark themes")}>
+                  <button
+                    type="button"
+                    disabled={busyId === 'reset'}
+                    onClick={() => void handleResetDefault()}
+                    aria-label={L("恢复默认主题", "Reset to Default Theme")}
+                    className="ui-press inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50 sm:h-8 sm:px-2.5"
+                  >
+                    <RotateCcw size={13}/>
+                    <span className="hidden sm:inline">{L("恢复默认", "Reset")}</span>
+                  </button>
+                </HoverTooltip>
+              }
+            />
+          </div>
+        ) : (
+        <div className="flex shrink-0 flex-wrap items-center gap-2.5 border-b border-zinc-200 px-4 py-3 sm:px-5">
+          <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent ring-1 ring-inset ring-zinc-200/70">
+            <Palette size={17}/>
+          </div>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 id={embedded ? undefined : 'theme-studio-title'} className={embedded ? 'text-[14px] font-semibold tracking-[-.01em] text-zinc-900' : 'text-[15px] font-semibold tracking-[-.01em] text-zinc-900'}>{L("主题工坊", "Theme Studio")}</h2>
+              <h2 id="theme-studio-title" className="text-[15px] font-semibold tracking-[-.01em] text-zinc-900">{L("主题工坊", "Theme Studio")}</h2>
               <span className="inline-flex max-w-[180px] items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11.5px] font-medium text-zinc-700">
                 <span className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-zinc-300" style={{ backgroundColor: activeTheme.tokens.accent }}/>
                 <span className="truncate">{activeLocalizedTheme.name}</span>
@@ -765,21 +865,20 @@ export function ThemeStudioDialog({
                 <span className="hidden sm:inline">{L("恢复默认", "Reset")}</span>
               </button>
             </HoverTooltip>
-            {!embedded && (
-              <HoverTooltip content={L("关闭主题工坊（Esc）", "Close Theme Studio (Esc)")} hoverOnly>
-                <button
-                  ref={closeBtnRef}
-                  type="button"
-                  onClick={handleClose}
-                  aria-label={L("关闭主题工坊", "Close Theme Studio")}
-                  className="ui-press grid h-10 w-10 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 sm:h-8 sm:w-8"
-                >
-                  <X size={16}/>
-                </button>
-              </HoverTooltip>
-            )}
+            <HoverTooltip content={L("关闭主题工坊（Esc）", "Close Theme Studio (Esc)")} hoverOnly>
+              <button
+                ref={closeBtnRef}
+                type="button"
+                onClick={handleClose}
+                aria-label={L("关闭主题工坊", "Close Theme Studio")}
+                className="ui-press grid h-10 w-10 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 sm:h-8 sm:w-8"
+              >
+                <X size={16}/>
+              </button>
+            </HoverTooltip>
           </div>
         </div>
+        )}
 
         {/* 四大功能工作区标签条 */}
         <div className="flex shrink-0 flex-col gap-2 border-b border-zinc-200/80 bg-zinc-50/60 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
@@ -972,7 +1071,7 @@ export function ThemeStudioDialog({
 
           {/* ============ 2. AI 一句话定制 ============ */}
           {tab === 'ai' && (
-            <div className="ui-view-fade space-y-4">
+            <div data-settings-field="theme-ai-generator" className="scroll-mt-4 ui-view-fade space-y-4">
               {!llm.configured && (
                 <div
                   data-testid="theme-ai-unconfigured-banner"
@@ -981,11 +1080,10 @@ export function ThemeStudioDialog({
                   <div className="min-w-0 space-y-0.5">
                     <div className="font-semibold">{L("尚未配置 LLM 模型端点", "LLM Model Endpoint Not Configured")}</div>
                     <p className="text-[12px] leading-5 text-amber-800/90">
-                      
-                      {L("配置模型端点后，即可在这里用一句话生成定制配色；你也可以随时直接让小猫或会话里的 Agent 调用", "Configure an LLM endpoint to generate themes in one sentence, or ask any Agent to run")} <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px]">agent-dock theme create --apply</code>  {L("为你生成主题。", "for you.")}
+                      {L("在「设置 → 大脑与引擎 → 模型与运行引擎」配置模型端点后，即可在这里用一句话生成定制配色；你也可以直接让小猫或 Agent 调用", "Configure an LLM endpoint in Settings → Brain & Runtime → Models & Engines to generate themes in one sentence, or ask any Agent to run")} <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px]">agent-dock theme create --apply</code> {L("为你生成主题。", "for you.")}
                     </p>
                   </div>
-                  {onOpenLlmSettings && (
+                  {(onOpenLlmSettings || inSettingsCenter) && (
                     <button
                       type="button"
                       data-testid="theme-ai-open-llm-settings"
@@ -996,7 +1094,7 @@ export function ThemeStudioDialog({
                           setPreviewTheme(null);
                         },
                         onCloseDialog: handleClose,
-                        onOpenLlmSettings
+                        onOpenLlmSettings: onOpenLlmSettings ?? (() => navigateDeep({ category: 'models-engines', section: 'llm' }))
                       })}
                       className="ui-press h-10 shrink-0 rounded-lg border border-amber-300 bg-white px-3.5 text-[12.5px] font-medium text-amber-900 hover:bg-amber-100/70 sm:h-8 sm:px-3 sm:text-[12px]"
                     >
@@ -1070,7 +1168,7 @@ export function ThemeStudioDialog({
                       </button>
                     )}
                     {!llm.configured ? (
-                      <HoverTooltip content={L('请先在「设置 → Agent 与能力 → 模型端点」配置 LLM 模型端点', 'Configure an LLM endpoint in Settings → Agents & Capabilities → Model Endpoints')} side="top">
+                      <HoverTooltip content={L('请先在「设置 → 大脑与引擎 → 模型与运行引擎」配置 LLM 模型端点', 'Configure an LLM endpoint in Settings → Brain & Runtime → Models & Engines')} side="top">
                         <span
                           tabIndex={0}
                           data-testid="theme-ai-generate-unconfigured"
@@ -1173,7 +1271,7 @@ export function ThemeStudioDialog({
 
           {/* ============ 3. VS Code 主题插件导入 ============ */}
           {tab === 'vscode' && (
-            <div className="ui-view-fade space-y-4">
+            <div data-settings-field="theme-vscode-import" className="scroll-mt-4 ui-view-fade space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <SlidingSegmented<VsCodeInputMode>
                   ariaLabel={L("VS Code 导入来源", "VS Code import source")}
@@ -1400,7 +1498,7 @@ export function ThemeStudioDialog({
 
           {/* ============ 4. 实时色板微调 ============ */}
           {tab === 'editor' && (
-            <div className="ui-view-fade space-y-4">
+            <div data-settings-field="theme-token-editor" className="scroll-mt-4 ui-view-fade space-y-4">
               {/* 顶部元信息 + 实时 Mini UI + 对比度仪表盘 */}
               <div className="grid grid-cols-1 gap-4 rounded-2xl border border-zinc-200 bg-zinc-50/40 p-3.5 sm:p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,300px)]">
                 <div className="space-y-3 min-w-0">

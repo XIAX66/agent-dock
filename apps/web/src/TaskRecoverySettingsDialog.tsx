@@ -11,6 +11,7 @@ import {
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   X
 } from 'lucide-react';
@@ -29,6 +30,7 @@ import { Spinner } from './Loaders';
 import { IconButton } from './ui-controls';
 import { useModalFocusTrap } from './useModalFocusTrap';
 import { bi, useBi } from './i18n';
+import { SettingsDisclosureSection } from './settings/SettingsPrimitives';
 
 export function taskRecoveryModeShortLabel(mode?: TaskRecoveryMode): string {
   switch (mode) {
@@ -123,12 +125,14 @@ export function TaskRecoverySettingsDialog({
   onClose,
   onOpenSession,
   embedded = false,
-  flat = false
+  flat = false,
+  defaultAdvancedOpen = false
 }: {
   onClose(): void;
   onOpenSession?(sessionId: string): void;
   embedded?: boolean;
   flat?: boolean;
+  defaultAdvancedOpen?: boolean;
 }) {
   const L = useBi();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -186,6 +190,10 @@ export function TaskRecoverySettingsDialog({
 
   const disabledGuardrails = config.mode === 'off';
   const records = recordsQuery.data?.items ?? [];
+  const customizedGuardrailsCount =
+    (config.windowMinutes !== DEFAULT_TASK_RECOVERY_CONFIG.windowMinutes ? 1 : 0) +
+    (config.maxAutoAttempts !== DEFAULT_TASK_RECOVERY_CONFIG.maxAutoAttempts ? 1 : 0) +
+    (config.staggerSeconds !== DEFAULT_TASK_RECOVERY_CONFIG.staggerSeconds ? 1 : 0);
 
   const inner = (
     <div
@@ -196,8 +204,8 @@ export function TaskRecoverySettingsDialog({
       aria-labelledby={embedded ? undefined : 'task-recovery-dialog-title'}
       data-testid="task-recovery-settings-dialog"
       className={embedded
-        ? (flat ? 'flex flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white' : 'flex min-h-0 flex-1 flex-col overflow-hidden')
-        : 'flex max-h-[90dvh] w-full max-w-[580px] flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-[rgb(var(--surface))] shadow-[0_24px_60px_rgba(12,13,16,.24)]'}
+        ? (flat ? 'flex flex-col rounded-2xl border border-zinc-200 bg-white' : 'flex min-h-0 flex-1 flex-col overflow-hidden')
+        : 'ui-dialog flex max-h-[90dvh] w-full max-w-[580px] flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-[rgb(var(--surface))] shadow-[0_24px_60px_rgba(12,13,16,.24)]'}
     >
       {!flat ? (
         <header className={`flex items-start gap-3 border-b ${embedded ? 'border-zinc-100 px-4 py-3 sm:px-5' : 'border-zinc-200 px-4 py-3.5 sm:px-5'}`}>
@@ -260,8 +268,8 @@ export function TaskRecoverySettingsDialog({
           )}
 
           {/* 1. 三档恢复策略 */}
-          <section className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
+          <section data-settings-field="task-recovery-mode" className="scroll-mt-4 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-[13px] font-semibold text-zinc-900">{L("恢复策略", "Recovery Policy")}</h3>
               <span className="text-[11.5px] text-zinc-400">{L("修改立即生效，重启后生效于新检测到的中断任务", "Changes apply immediately to newly detected interrupted tasks")}</span>
             </div>
@@ -315,8 +323,24 @@ export function TaskRecoverySettingsDialog({
             </div>
           </section>
 
-          {/* 2. 安全护栏 */}
-          <section className={`overflow-hidden rounded-xl border border-zinc-200 bg-white transition-opacity ${disabledGuardrails ? 'opacity-55' : ''}`}>
+          {/* 2. 高级：安全护栏、硬性排除说明与最近审计记录（默认折叠） */}
+          <SettingsDisclosureSection
+            groupId="recovery-advanced"
+            defaultOpen={defaultAdvancedOpen}
+            icon={SlidersHorizontal}
+            title={L("防风暴护栏与最近恢复审计记录", "Safety Guardrails & Recovery Audit Log")}
+            description={L("配置有效时间窗口、单任务最大自动恢复次数、错峰间隔，并查看最近重启触发的恢复记录。", "Configure valid recovery window, max attempts, staggered launch delay, and inspect recent recovery audit entries.")}
+            customizedCount={customizedGuardrailsCount}
+            summaryChips={[
+              L(`窗口 ${config.windowMinutes} 分钟`, `Window ${config.windowMinutes}m`),
+              L(`最多 ${config.maxAutoAttempts} 次`, `Max ${config.maxAutoAttempts}x`),
+              ...(config.mode === 'auto' ? [L(`错峰 ${config.staggerSeconds} 秒`, `Stagger ${config.staggerSeconds}s`)] : []),
+              L(`${records.length} 条审计记录`, `${records.length} log(s)`)
+            ]}
+          >
+            <div className="space-y-4">
+              {/* 安全护栏 */}
+              <section className={`overflow-hidden rounded-xl border border-zinc-200 bg-white transition-opacity ${disabledGuardrails ? 'opacity-55' : ''}`}>
             <div className="flex items-center gap-2 border-b border-zinc-100 px-3.5 py-2.5">
               <ShieldCheck size={15} className="shrink-0 text-emerald-600 dark:text-emerald-400"/>
               <h3 className="text-[13px] font-semibold text-zinc-900">{L("安全护栏", "Safety Guardrails")}</h3>
@@ -498,6 +522,8 @@ export function TaskRecoverySettingsDialog({
               </div>
             )}
           </section>
+            </div>
+          </SettingsDisclosureSection>
         </div>
       </div>
   );
@@ -506,7 +532,7 @@ export function TaskRecoverySettingsDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3 backdrop-blur-[2px] sm:p-5"
+      className="ui-overlay ui-overlay-sheet fixed inset-0 z-50 grid place-items-center bg-scrim/35 p-3 sm:p-5"
       onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}
     >
       {inner}

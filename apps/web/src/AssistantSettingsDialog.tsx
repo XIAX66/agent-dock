@@ -52,7 +52,7 @@ export function AssistantSettingsDialog({ onClose, onOpenMain, onAdopt, onOpenSe
 
   const body = (
     <div className={flat ? '' : 'min-h-0 flex-1 overflow-y-auto pb-[max(0.75rem,env(safe-area-inset-bottom))]'}>
-      {info.adopted && main ? <div className="flex flex-col gap-3 border-b border-zinc-100 px-4 py-4 sm:flex-row sm:items-center sm:gap-4 sm:px-5">
+      {info.adopted && main ? <div data-settings-field="assistant-main-session" className="scroll-mt-4 flex flex-col gap-3 border-b border-zinc-100 px-4 py-4 sm:flex-row sm:items-center sm:gap-4 sm:px-5">
         <div className="flex min-w-0 flex-1 items-center gap-3.5 sm:gap-4">
           <HoverTooltip content={`${info.moodMeta.label} · ${info.moodMeta.hint}`} hoverOnly>
             <span className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl bg-zinc-50 ring-1 ring-zinc-200"><Kitten variant="face" size={50} mood={info.mood} stage={info.stage} collar label={`${info.name}：${info.moodMeta.label}`}/></span>
@@ -75,7 +75,7 @@ export function AssistantSettingsDialog({ onClose, onOpenMain, onAdopt, onOpenSe
           <button type="button" onClick={onOpenMain} className="h-11 flex-1 rounded-lg bg-zinc-900 px-3.5 text-[13px] font-medium text-white hover:bg-zinc-700 sm:h-8 sm:flex-none sm:px-3 sm:text-[12px]">{L("打开主会话", "Open Main Session")}</button>
           <button type="button" disabled={release.isPending} onClick={() => setConfirmRelease(true)} className="h-11 rounded-lg border border-zinc-200 px-3 text-[12.5px] text-zinc-600 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40 sm:h-7 sm:border-0 sm:px-2 sm:text-[12px] sm:text-zinc-500">{L("让它休息", "Put to Rest")}</button>
         </div>
-      </div> : <div className="flex flex-col gap-3 border-b border-zinc-100 px-4 py-4 sm:flex-row sm:items-center sm:gap-4 sm:px-5">
+      </div> : <div data-settings-field="assistant-main-session" className="scroll-mt-4 flex flex-col gap-3 border-b border-zinc-100 px-4 py-4 sm:flex-row sm:items-center sm:gap-4 sm:px-5">
         <div className="flex min-w-0 flex-1 items-center gap-3.5 sm:gap-4">
           <span className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl border border-dashed border-zinc-300"><Kitten variant="face" size={46} mood="curious" label={L("等待认领的小猫", "Companion awaiting adoption")}/></span>
           <div className="min-w-0 flex-1">
@@ -87,7 +87,7 @@ export function AssistantSettingsDialog({ onClose, onOpenMain, onAdopt, onOpenSe
         <button type="button" onClick={onAdopt} className="inline-flex h-11 w-full shrink-0 items-center justify-center gap-1.5 rounded-full bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-700 sm:h-9 sm:w-auto"><PawPrint size={14}/>{L("去认领", "Adopt")}</button>
       </div>}
 
-      {info.adopted && main && <CompanionPetPicker activeFallback={info.pet}/>}
+      {info.adopted && main && <div data-settings-field="companion-pet-picker" className="scroll-mt-4"><CompanionPetPicker activeFallback={info.pet}/></div>}
 
       {info.adopted && main && <CatProfile
         onOpenSession={id => onOpenSession?.(id)}
@@ -109,7 +109,7 @@ export function AssistantSettingsDialog({ onClose, onOpenMain, onAdopt, onOpenSe
   const confirmDialog = <ConfirmDialog open={confirmRelease} tone="warning" title={L(`让${info.name}休息？`, `Put ${info.name} to rest?`)} description={L("解除后它不再是主会话：不会再收到督办信号，也不能派活和验收。会话本身和已有的便签都会保留，之后可以在首页重新认领一只。", "Releasing removes its main-session role without deleting the session or existing sticky notes. You can adopt again anytime.")} confirmLabel={L("让它休息", "Put to Rest")} busy={release.isPending} onCancel={() => { if (!release.isPending) setConfirmRelease(false); }} onConfirm={() => release.mutate()}/>;
 
   if (embedded) {
-    return <div className={flat ? 'flex flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white' : 'flex min-h-0 flex-1 flex-col overflow-hidden'}>
+    return <div className={flat ? 'flex flex-col rounded-2xl border border-zinc-200 bg-white' : 'flex min-h-0 flex-1 flex-col overflow-hidden'}>
       {attention > 0 && <div className="flex shrink-0 items-center gap-2 border-b border-zinc-100 px-4 py-2 sm:px-5">
         <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium leading-none text-amber-700">{attention}  {L("项待你处理", " need attention")}</span>
       </div>}

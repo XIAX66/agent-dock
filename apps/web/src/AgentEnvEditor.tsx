@@ -10,6 +10,7 @@ import {
   type EnvEntryDraft
 } from './agent-config-form';
 import { useBi } from './i18n';
+import { HoverTooltip } from './HoverTooltip';
 
 export interface AgentEnvEditorProps {
   entries: EnvEntryDraft[];
@@ -195,23 +196,30 @@ export function AgentEnvEditor({
           aria-label={L('环境变量编辑模式', 'Environment variable editor mode')}
           className="inline-flex shrink-0 rounded-lg border border-zinc-200 bg-white p-0.5"
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'kv'}
-            disabled={mode === 'dotenv' && dotenvErrors.length > 0}
-            onClick={switchToKv}
-            data-testid="agent-env-mode-kv"
-            title={mode === 'dotenv' && dotenvErrors.length > 0 ? L('请先修复 .env 语法错误后再切换', 'Fix .env syntax errors before switching') : undefined}
-            className={`inline-flex h-10 items-center gap-1 rounded-md px-3 text-[12px] font-medium transition-colors disabled:opacity-45 sm:h-7 sm:px-2.5 sm:text-[11.5px] ${
-              mode === 'kv'
-                ? 'bg-zinc-900 text-white'
-                : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
-            }`}
+          <HoverTooltip
+            content={mode === 'dotenv' && dotenvErrors.length > 0
+              ? L('请先修复 .env 语法错误后再切换', 'Fix .env syntax errors before switching')
+              : undefined}
           >
-            <List size={12} />
-            <span>Key-Value</span>
-          </button>
+            <span className="inline-flex">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'kv'}
+                disabled={mode === 'dotenv' && dotenvErrors.length > 0}
+                onClick={switchToKv}
+                data-testid="agent-env-mode-kv"
+                className={`inline-flex h-10 items-center gap-1 rounded-md px-3 text-[12px] font-medium transition-colors disabled:opacity-45 sm:h-7 sm:px-2.5 sm:text-[11.5px] ${
+                  mode === 'kv'
+                    ? 'bg-zinc-900 text-white'
+                    : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
+                }`}
+              >
+                <List size={12} />
+                <span>Key-Value</span>
+              </button>
+            </span>
+          </HoverTooltip>
           <button
             type="button"
             role="tab"

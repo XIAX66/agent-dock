@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Check, MessagesSquare, RefreshCw, RotateCcw } from 'lucide-react';
+import { MessagesSquare, RefreshCw, RotateCcw } from 'lucide-react';
 import { Input, Segmented, Switch } from 'antd';
 import { api, type SideChatConfig } from './api';
 import { CompactSelect } from './CompactSelect';
@@ -8,10 +8,34 @@ import { Spinner } from './Loaders';
 import { agentModelsQueryKey, loadAgentModels, readCachedAgentModels } from './model-cache';
 import { DEFAULT_SIDE_CHAT_CONFIG, DEFAULT_SIDE_CHAT_TRIGGER_PREFIX } from './side-chat-config';
 import { useBi } from './i18n';
+import { SettingsCard, SettingsDirtyBar, SettingsSectionHeader } from './settings/SettingsPrimitives';
+import { useSettingsDirtyGuard } from './settings/settings-context';
 
 const labelClass = 'text-[12px] font-medium text-zinc-700';
 const hintClass = 'mt-1 text-[12px] leading-5 text-zinc-400';
-const buttonSecondary = 'ui-press flex h-11 items-center justify-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 text-[13px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-9 sm:rounded-md sm:px-3 sm:text-[12px]';
+
+function normalizeSideChatPayload(cfg: SideChatConfig, fallbackAgentId?: string): SideChatConfig {
+  const triggerPrefix = cfg.triggerPrefix.trim() || DEFAULT_SIDE_CHAT_TRIGGER_PREFIX;
+  if (cfg.targetMode === 'custom_agent') {
+    return {
+      targetMode: 'custom_agent',
+      agentId: (cfg.agentId || fallbackAgentId) || undefined,
+      model: cfg.model?.trim() || undefined,
+      reasoningEffort: cfg.reasoningEffort?.trim() || undefined,
+      openMode: cfg.openMode,
+      btwEnabled: cfg.btwEnabled,
+      triggerPrefix,
+      btwSessionReuse: cfg.btwSessionReuse
+    };
+  }
+  return {
+    targetMode: 'follow_current',
+    openMode: cfg.openMode,
+    btwEnabled: cfg.btwEnabled,
+    triggerPrefix,
+    btwSessionReuse: cfg.btwSessionReuse
+  };
+}
 
 /**
  * 侧边对话配置面板。
@@ -60,24 +84,15 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
   };
 
   const normalizedTrigger = draft.triggerPrefix.trim() || DEFAULT_SIDE_CHAT_TRIGGER_PREFIX;
-  const payload: SideChatConfig = draft.targetMode === 'custom_agent'
-    ? {
-        targetMode: 'custom_agent',
-        agentId: selectedAgentId || undefined,
-        model: draft.model?.trim() || undefined,
-        reasoningEffort: draft.reasoningEffort?.trim() || undefined,
-        openMode: draft.openMode,
-        btwEnabled: draft.btwEnabled,
-        triggerPrefix: normalizedTrigger,
-        btwSessionReuse: draft.btwSessionReuse
-      }
-    : {
-        targetMode: 'follow_current',
-        openMode: draft.openMode,
-        btwEnabled: draft.btwEnabled,
-        triggerPrefix: normalizedTrigger,
-        btwSessionReuse: draft.btwSessionReuse
-      };
+  const payload = useMemo<SideChatConfig>(
+    () => normalizeSideChatPayload(draft, availableAgents[0]?.id),
+    [draft, availableAgents]
+  );
+  const baselinePayload = useMemo<SideChatConfig>(
+    () => normalizeSideChatPayload(state.data?.config ?? DEFAULT_SIDE_CHAT_CONFIG, availableAgents[0]?.id),
+    [state.data?.config, availableAgents]
+  );
+  const dirty = hydrated && JSON.stringify(payload) !== JSON.stringify(baselinePayload);
 
   const canSubmit = payload.targetMode === 'follow_current' || Boolean(payload.agentId);
 
@@ -99,6 +114,26 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
       setFeedback({ ok: true, message: L("已恢复为默认侧边对话配置。", "Restored default Side Chat settings.") });
     },
     onError: error => setFeedback({ ok: false, message: error instanceof Error ? error.message : String(error) })
+  });
+
+  const handleDiscard = () => {
+    if (state.data?.config) setDraft(state.data.config);
+    setFeedback(undefined);
+  };
+
+  useSettingsDirtyGuard('side-chat-config', {
+    dirty,
+    label: L('侧边对话与 /btw', 'Side Chat & /btw'),
+    onSave: async () => {
+      if (!canSubmit) return false;
+      try {
+        await save.mutateAsync();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    onDiscard: handleDiscard
   });
 
   const modelOptions = useMemo(() => {
@@ -127,24 +162,20 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
     ];
   }, [models.data?.reasoningEfforts, models.data?.defaultReasoningEffort, draft.reasoningEffort]);
 
-  return <div className={flat ? 'space-y-3.5' : 'flex min-h-0 flex-1 flex-col'}>
+  return <div data-settings-field="side-chat-config" className={flat ? 'scroll-mt-4 space-y-3.5' : 'flex min-h-0 flex-1 flex-col scroll-mt-4'}>
     <div className={flat ? '' : 'min-h-0 flex-1 overflow-y-auto px-3.5 py-4 sm:px-5'}>
       <div className={flat ? 'space-y-3.5' : 'mx-auto max-w-2xl space-y-5'}>
         {!flat && (
-          <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 px-4 py-3">
-            <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-900">
-              <MessagesSquare size={15} className="text-zinc-600"/>
-              <span>{L("侧边对话与 /btw 共享配置", "Side Chat & /btw Configuration")}</span>
-            </div>
-            <p className="mt-1 text-[12px] leading-5 text-zinc-500">
-              {L("配置打开侧边聊天时的默认 Agent、模型、思考深度和打开方式。默认情况下，在任意会话输入框里输入", "Configure the default Agent, model, reasoning effort, and launch behavior for side chats and")} <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-zinc-700 ring-1 ring-zinc-200">{L("/btw <问题>", "/btw <question>")}</code> {L("会直接复用这里的侧边对话配置。", "commands across sessions.")}
-            </p>
-          </div>
+          <SettingsSectionHeader
+            icon={MessagesSquare}
+            title={L("侧边对话与 /btw 共享配置", "Side Chat & /btw Configuration")}
+            description={L("配置打开侧边聊天时的默认 Agent、模型、思考深度和打开方式；在任意会话输入框里输入 /btw <问题> 会直接复用此处配置。", "Configure the default Agent, model, reasoning effort, and launch behavior for side chats and /btw <question> commands.")}
+          />
         )}
 
         {state.isLoading ? <div className="flex items-center gap-2 py-6 text-[12px] text-zinc-400"><Spinner size={13}/>{L("正在读取配置…", "Loading configuration…")}</div> : <>
           {/* 1. Agent 与模型策略 */}
-          <section className="space-y-3 rounded-xl border border-zinc-200 bg-white p-4">
+          <SettingsCard padding="sm" className="space-y-3">
             <div>
               <div className={labelClass}>{L("侧边对话使用的 Agent", "Agent for Side Chat")}</div>
               <p className={hintClass}>{L("选择侧边对话是跟随当前主会话，还是固定由指定 Agent 承接。", "Choose whether side chats follow the current session or use a dedicated Agent.")}</p>
@@ -236,10 +267,10 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
                 <p className={hintClass}>{L("工作目录仍自动跟随当前主会话，便于就地查看同一项目代码；若指定 Agent 后续被停用，会自动回退到当前会话的 Agent。", "Workspace still follows the active session; falls back to the session Agent if disabled.")}</p>
               </div>
             )}
-          </section>
+          </SettingsCard>
 
           {/* 2. 打开方式 */}
-          <section className="space-y-3 rounded-xl border border-zinc-200 bg-white p-4">
+          <SettingsCard fieldId="side-chat-open-mode" padding="sm" className="space-y-3">
             <div>
               <div className={labelClass}>{L("打开方式", "Open Behavior")}</div>
               <p className={hintClass}>{L("决定发起侧边对话后在界面上如何呈现。", "Choose how newly triggered side chats appear in the UI.")}</p>
@@ -265,10 +296,10 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
                 }
               ]}
             />
-          </section>
+          </SettingsCard>
 
           {/* 3. 飞书机器人与网页端快捷触发 */}
-          <section className="space-y-3 rounded-xl border border-zinc-200 bg-white p-4">
+          <SettingsCard padding="sm" className="space-y-3">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className={labelClass}>{L("快捷触发侧边对话（飞书机器人 + 网页端共用）", "Quick Trigger (Shared by Lark & Web)")}</div>
@@ -349,40 +380,45 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
                 </div>
               </div>
             )}
-          </section>
+          </SettingsCard>
 
-          {feedback && (
-            <div className={`ui-status-banner-in flex items-start gap-2 rounded-md border px-3 py-2 text-[12px] leading-5 ${feedback.ok ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'}`}>
-              {feedback.ok ? <Check size={13} className="ui-icon-pop mt-0.5 shrink-0"/> : <AlertTriangle size={13} className="mt-0.5 shrink-0"/>}
-              <span>{feedback.message}</span>
+          <SettingsDirtyBar
+            dirty={dirty}
+            saving={save.isPending}
+            saveDisabled={!canSubmit}
+            disabledReason={!canSubmit ? L("请先选择一个可用的独立 Agent。", "Select an available dedicated Agent first.") : undefined}
+            savedMessage={feedback?.ok ? feedback.message : undefined}
+            errorMessage={feedback && !feedback.ok ? feedback.message : undefined}
+            saveLabel={L("保存配置", "Save Settings")}
+            onSave={() => save.mutate()}
+            onDiscard={handleDiscard}
+            extraActions={
+              <button
+                type="button"
+                disabled={reset.isPending || save.isPending}
+                onClick={() => reset.mutate()}
+                className="ui-press inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:min-h-[34px] sm:rounded-lg sm:text-[12px]"
+              >
+                {reset.isPending ? <Spinner size={12}/> : <RotateCcw size={12}/>}
+                {L("恢复默认", "Reset Defaults")}
+              </button>
+            }
+          />
+
+          {!dirty && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={reset.isPending || save.isPending}
+                onClick={() => reset.mutate()}
+                className="ui-press inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40 sm:min-h-[30px]"
+              >
+                {reset.isPending ? <Spinner size={12}/> : <RotateCcw size={12}/>}
+                {L("恢复默认", "Reset Defaults")}
+              </button>
             </div>
           )}
         </>}
-      </div>
-    </div>
-
-    <div className={flat
-      ? 'flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50/75 px-3.5 py-2.5 sm:px-4'
-      : 'sticky bottom-0 flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-t border-zinc-100 bg-white px-3.5 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-2 sm:pb-2'}>
-      <button
-        type="button"
-        disabled={reset.isPending || save.isPending}
-        onClick={() => reset.mutate()}
-        className={`${buttonSecondary} flex-1 sm:flex-none`}
-      >
-        {reset.isPending ? <Spinner size={13}/> : <RotateCcw size={13}/>}
-        {L("恢复默认", "Reset Defaults")}
-      </button>
-      <div className="flex flex-1 items-center justify-end gap-2 sm:ml-auto sm:flex-none">
-        <button
-          type="button"
-          disabled={!canSubmit || save.isPending}
-          onClick={() => save.mutate()}
-          className="ui-press flex h-11 w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40 sm:h-9 sm:w-auto sm:rounded-md sm:text-[12px]"
-        >
-          {save.isPending && <Spinner size={13}/>}
-          {L("保存配置", "Save Settings")}
-        </button>
       </div>
     </div>
   </div>;

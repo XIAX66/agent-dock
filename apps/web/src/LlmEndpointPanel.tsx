@@ -1,11 +1,21 @@
-import { Spinner } from './Loaders';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Check, RefreshCw, Trash2, Wand2 } from 'lucide-react';
+import { AlertTriangle, Check, RefreshCw, Sparkles, Trash2, Wand2 } from 'lucide-react';
 import { Input } from 'antd';
 import { api, WebAccessDeniedError, type LlmAuthType, type LlmFormat } from './api';
 import { CompactSelect } from './CompactSelect';
 import { useBi } from './i18n';
+import { Spinner } from './Loaders';
+import { ConfirmDialog } from './ui-controls';
+import { useSettingsDirtyGuard } from './settings/settings-context';
+import {
+  SettingsCard,
+  SettingsDirtyBar,
+  SettingsDisclosureSection,
+  SettingsEmptyOrErrorCard,
+  SettingsSectionHeader,
+  SettingsStatusPill
+} from './settings/SettingsPrimitives';
 
 // 与 Agent 表单同一套输入样式：原生 <select> 的高度/圆角/字体不受控，和旁边的输入框
 // 放一起会明显不齐，所以下拉一律用 CompactSelect。
@@ -41,26 +51,37 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
   const detected = useQuery({ queryKey: ['llm-detect'], queryFn: api.detectLlm, refetchOnWindowFocus: false, staleTime: 60_000, retry: false });
   const [draft, setDraft] = useState<EndpointDraft>(emptyDraft);
   const [feedback, setFeedback] = useState<{ ok: boolean; message: string }>();
+  const [savedNotice, setSavedNotice] = useState<string>();
   const [hydrated, setHydrated] = useState(false);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   // 试跑走流式：增量累积在这里实时渲染。用 ref 存中止函数，面板卸载时要把连接掐掉。
   const [streamed, setStreamed] = useState<string>();
   const [testing, setTesting] = useState(false);
   const abortRef = useRef<(() => void) | undefined>(undefined);
-  useEffect(() => () => abortRef.current?.(), []);
+  const savedTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => {
+    abortRef.current?.();
+    if (savedTimerRef.current !== undefined) window.clearTimeout(savedTimerRef.current);
+  }, []);
 
   const saved = state.data;
+  const baseline = useMemo<EndpointDraft>(
+    () => ({
+      format: saved?.format ?? 'openai-chat',
+      baseUrl: saved?.baseUrl ?? '',
+      apiKey: '',
+      model: saved?.model ?? '',
+      auth: saved?.auth ?? 'api-key'
+    }),
+    [saved?.format, saved?.baseUrl, saved?.model, saved?.auth]
+  );
+
   // 水合：把已存的端点填回表单，但密钥永远留空——服务端不回传它，用户想改再输。
   useEffect(() => {
     if (!saved || hydrated) return;
-    setDraft({
-      format: saved.format ?? 'openai-chat',
-      baseUrl: saved.baseUrl ?? '',
-      apiKey: '',
-      model: saved.model ?? '',
-      auth: saved.auth ?? 'api-key'
-    });
+    setDraft(baseline);
     setHydrated(true);
-  }, [saved, hydrated]);
+  }, [saved, hydrated, baseline]);
 
   const formats = saved?.formats ?? [];
   // 探测失败也要说话：接口 404（服务端还是旧版本）和「本机确实没有配置」如果都静默，
@@ -72,7 +93,39 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
   const hasKey = Boolean(saved?.apiKeySet);
   const authTypes = saved?.authTypes ?? [];
 
-  const patch = (partial: Partial<EndpointDraft>) => { setDraft(current => ({ ...current, ...partial })); setFeedback(undefined); };
+  const dirty = useMemo(() => {
+    return (
+      draft.format !== baseline.format
+      || draft.baseUrl.trim() !== baseline.baseUrl.trim()
+      || draft.model.trim() !== baseline.model.trim()
+      || draft.auth !== baseline.auth
+      || draft.apiKey.trim().length > 0
+    );
+  }, [draft, baseline]);
+
+  const missingInitialKey = !hasKey && !draft.apiKey.trim();
+  const canSave = Boolean(draft.baseUrl.trim() && draft.model.trim() && draft.format && !missingInitialKey);
+  const disabledReason = useMemo(() => {
+    if (!draft.baseUrl.trim()) return L('请先填写 Base URL', 'Enter Base URL first');
+    if (!draft.model.trim()) return L('请先填写模型 ID', 'Enter Model ID first');
+    if (missingInitialKey) return L('首次配置需填写 API Key', 'API Key is required for initial setup');
+    return undefined;
+  }, [draft.baseUrl, draft.model, missingInitialKey, L]);
+
+  const formatCustomizedCount = (draft.format !== 'openai-chat' ? 1 : 0)
+    + (draft.format === 'anthropic-messages' && draft.auth !== 'api-key' ? 1 : 0);
+
+  const patch = (partial: Partial<EndpointDraft>) => {
+    setDraft(current => ({ ...current, ...partial }));
+    setFeedback(undefined);
+    setSavedNotice(undefined);
+  };
+
+  const flashSavedNotice = useCallback((message: string) => {
+    setSavedNotice(message);
+    if (savedTimerRef.current !== undefined) window.clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = window.setTimeout(() => setSavedNotice(undefined), 3500);
+  }, []);
 
   const save = useMutation({
     mutationFn: async () => api.saveLlm({
@@ -80,27 +133,74 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
       baseUrl: draft.baseUrl.trim(),
       model: draft.model.trim(),
       auth: draft.auth,
-      // 空串不下发：服务端把它当作「沿用已存的密钥」。首次配置没密钥由服务端报 400。
+      // 空串不下发：服务端把它当作「沿用已存的密钥」。首次配置已在前端拦截。
       ...(draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {})
     }),
-    onSuccess: () => { setFeedback(undefined); setDraft(current => ({ ...current, apiKey: '' })); void queryClient.invalidateQueries({ queryKey: ['llm'] }); },
+    onSuccess: result => {
+      queryClient.setQueryData(['llm'], (prev: typeof saved) => (
+        prev
+          ? {
+              ...prev,
+              ...result,
+              configured: true,
+              apiKeySet: true
+            }
+          : result
+      ));
+      setDraft({
+        format: result.format ?? draft.format,
+        baseUrl: result.baseUrl ?? draft.baseUrl.trim(),
+        apiKey: '',
+        model: result.model ?? draft.model.trim(),
+        auth: result.auth ?? draft.auth
+      });
+      setHydrated(true);
+      const okMsg = L('配置已保存并生效。', 'Configuration saved and active.');
+      setFeedback({ ok: true, message: okMsg });
+      flashSavedNotice(okMsg);
+      void queryClient.invalidateQueries({ queryKey: ['llm'] });
+    },
     onError: error => setFeedback({ ok: false, message: error instanceof Error ? error.message : String(error) })
   });
+
   const applyDetected = useMutation({
     mutationFn: async (id: string) => api.applyDetectedLlm(id),
     onSuccess: result => {
       // 不能只 invalidate 后等水合：旧的 saved（未配置）会先被 effect 灌进表单并
       // 把 hydrated 置回 true，新值就再也进不来了。这里直接用写库结果填。
-      setDraft({ format: result.format ?? 'openai-chat', baseUrl: result.baseUrl ?? '', apiKey: '', model: result.model ?? '', auth: result.auth ?? 'api-key' });
+      queryClient.setQueryData(['llm'], (prev: typeof saved) => (
+        prev ? { ...prev, ...result, configured: true, apiKeySet: true } : result
+      ));
+      setDraft({
+        format: result.format ?? 'openai-chat',
+        baseUrl: result.baseUrl ?? '',
+        apiKey: '',
+        model: result.model ?? '',
+        auth: result.auth ?? 'api-key'
+      });
       setHydrated(true);
-      setFeedback({ ok: true, message: L("已应用检测到的端点，密钥已保存在服务端；可以直接试跑或继续修改。", "Applied detected endpoint with key saved on the server. Test it or edit below.") });
+      const msg = L(
+        '已应用检测到的端点，密钥已保存在服务端；可以直接测试连接或继续修改。',
+        'Applied detected endpoint with key saved on the server. Test connection or edit below.'
+      );
+      setFeedback({ ok: true, message: msg });
+      flashSavedNotice(L('已应用并保存检测到的端点', 'Detected endpoint applied & saved'));
       void queryClient.invalidateQueries({ queryKey: ['llm'] });
     },
     onError: error => setFeedback({ ok: false, message: error instanceof Error ? error.message : String(error) })
   });
+
   const clear = useMutation({
     mutationFn: async () => api.clearLlm(),
-    onSuccess: () => { setDraft(emptyDraft); setHydrated(false); setFeedback(undefined); void queryClient.invalidateQueries({ queryKey: ['llm'] }); },
+    onSuccess: () => {
+      setClearConfirmOpen(false);
+      setDraft(emptyDraft);
+      setHydrated(false);
+      setStreamed(undefined);
+      setFeedback({ ok: true, message: L('已清除模型端点与密钥配置。', 'Model endpoint and API key cleared.') });
+      flashSavedNotice(L('已清除端点配置', 'Endpoint cleared'));
+      void queryClient.invalidateQueries({ queryKey: ['llm'] });
+    },
     onError: error => setFeedback({ ok: false, message: error instanceof Error ? error.message : String(error) })
   });
 
@@ -108,7 +208,7 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
    * 试跑。走流式把字实时显示出来——冷启动被换成一次 HTTP 往返之后，剩下的等待
    * 主要是模型自己的推理时间，边等边看比盯着转圈好。onDelta 是旁路，最终结果以 done 为准。
    */
-  function runTest() {
+  const runTest = useCallback(() => {
     abortRef.current?.();
     setStreamed('');
     setFeedback(undefined);
@@ -119,99 +219,355 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
         setTesting(false);
         // 以 done 的完整文本为准：万一某个增量事件丢了，这里仍能拿到全文。
         setStreamed(result.text);
-        setFeedback({ ok: true, message: result.truncated ? L("试跑通过，但回答因长度上限被截断。", "Test passed (response truncated at token limit).") : L("试跑通过。", "Test passed.") });
+        setFeedback({
+          ok: true,
+          message: result.truncated
+            ? L('连接测试通过，但回答因长度上限被截断。', 'Connection test passed (response truncated at token limit).')
+            : L('连接测试通过，当前配置可用。', 'Connection test passed. Configuration is ready.')
+        });
       },
-      onFailed: error => { setTesting(false); setStreamed(undefined); setFeedback({ ok: false, message: error.message }); }
+      onFailed: error => {
+        setTesting(false);
+        setStreamed(undefined);
+        setFeedback({ ok: false, message: error.message });
+      }
     });
+  }, [L]);
+
+  const handleSave = useCallback(async () => {
+    if (!canSave) return false;
+    try {
+      await save.mutateAsync();
+      return true;
+    } catch {
+      return false;
+    }
+  }, [canSave, save]);
+
+  const handleSaveAndTest = useCallback(async () => {
+    if (dirty) {
+      if (!canSave) return;
+      const ok = await handleSave();
+      if (!ok) return;
+    }
+    runTest();
+  }, [dirty, canSave, handleSave, runTest]);
+
+  const handleDiscard = useCallback(() => {
+    setDraft(baseline);
+    setFeedback(undefined);
+    setSavedNotice(undefined);
+  }, [baseline]);
+
+  useSettingsDirtyGuard('llm-endpoint', {
+    dirty,
+    saving: save.isPending,
+    label: L('模型端点', 'Model Endpoint'),
+    onSave: handleSave,
+    onDiscard: handleDiscard
+  });
+
+  const canTest = dirty ? canSave : Boolean(saved?.configured);
+
+  const innerContent = (
+    <div className="space-y-4">
+      <SettingsSectionHeader
+        icon={Sparkles}
+        title={L('AI 辅助模型接口（LLM）', 'AI Assist Model Endpoint (LLM)')}
+        description={L(
+          '自动写标题、AI 写作润色、AI 生成主题与 AI 正则生成均通过此接口直连模型，单次 HTTP 往返。',
+          'Auto-titles, AI writing assist, AI Theme Studio, and AI regex generation call this endpoint directly.'
+        )}
+        badge={
+          saved?.configured
+            ? <SettingsStatusPill tone="ok" dot>{L('已配置', 'Configured')}</SettingsStatusPill>
+            : <SettingsStatusPill tone="neutral">{L('未配置', 'Not Configured')}</SettingsStatusPill>
+        }
+        actions={saved?.configured && saved.model ? (
+          <span className="max-w-[200px] truncate rounded-md border border-zinc-200/80 bg-zinc-50 px-2 py-0.5 font-mono text-[11px] text-zinc-600" title={saved.model}>
+            {saved.model}
+          </span>
+        ) : undefined}
+      />
+
+      {state.isError && (
+        <SettingsEmptyOrErrorCard
+          kind="error"
+          compact
+          title={L('读取模型端点配置失败', 'Failed to load model endpoint configuration')}
+          description={state.error instanceof Error ? state.error.message : String(state.error)}
+          actionLabel={L('重试', 'Retry')}
+          onAction={() => void state.refetch()}
+        />
+      )}
+
+      {candidates.length > 0 ? (
+        <div className="rounded-xl border border-emerald-200/90 bg-emerald-50/65 p-3">
+          <div className="flex items-center gap-1.5 text-[12px] font-medium text-emerald-800">
+            <Wand2 size={13}/>
+            <span>{L('检测到本机已有的模型端点', 'Detected local model endpoints')}</span>
+          </div>
+          <div className="mt-2 space-y-1.5">
+            {candidates.map(candidate => (
+              <div key={candidate.id} className="flex items-center gap-2 rounded-lg border border-emerald-200/70 bg-white/85 px-2.5 py-2">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[12px] font-medium text-emerald-900" title={`${candidate.label} · ${candidate.baseUrl} · ${candidate.model}`}>{candidate.label}</div>
+                  <div className="truncate font-mono text-[11.5px] text-emerald-700/80" title={`${candidate.baseUrl} · ${candidate.model}`}>{candidate.baseUrl} · {candidate.model}</div>
+                </div>
+                <button
+                  type="button"
+                  disabled={applyDetected.isPending}
+                  onClick={() => applyDetected.mutate(candidate.id)}
+                  className="ui-press flex h-10 shrink-0 items-center gap-1 rounded-lg border border-emerald-300 bg-white px-3 text-[12.5px] font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-40 sm:h-7 sm:rounded-md sm:px-2.5 sm:text-[12px]"
+                >
+                  {applyDetected.isPending && <Spinner size={11}/>}
+                  <span>{L('一键使用', 'Use')}</span>
+                </button>
+              </div>
+            ))}
+          </div>
+          <p className="mt-1.5 text-[11.5px] leading-4 text-emerald-700/85">
+            {L('密钥只在服务端读取，不会下发浏览器；应用后仍可手动修改。', 'API keys are read only on the server and never exposed to the browser.')}
+          </p>
+        </div>
+      ) : detectFailed ? (
+        <SettingsEmptyOrErrorCard
+          kind="warning"
+          compact
+          title={L('自动识别暂不可用', 'Auto-detection unavailable')}
+          description={detectRouteMissing
+            ? L('服务端还没有检测接口（版本较旧），升级 daemon 后可用；也可以直接在下面手动填写。', 'Server does not expose auto-detection yet; enter settings manually below.')
+            : detected.error.message}
+          actionLabel={L('重试', 'Retry')}
+          onAction={() => void detected.refetch()}
+        />
+      ) : detected.isSuccess ? (
+        <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 px-3 py-2.5">
+          <div className="flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-zinc-600">
+            <Wand2 size={13}/>
+            <span>{L('自动识别', 'Auto-Detect')}</span>
+            <span className="font-normal text-zinc-400">{L('未发现本机已有的端点', 'No local endpoints detected')}</span>
+            <button
+              type="button"
+              onClick={() => void detected.refetch()}
+              className="ml-auto flex h-9 items-center gap-1 rounded-md px-2.5 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700 sm:h-6 sm:px-1.5"
+              aria-label={L('重新检测', 'Re-detect')}
+            >
+              <RefreshCw size={11}/>
+              <span>{L('重新检测', 'Re-detect')}</span>
+            </button>
+          </div>
+          <p className="mt-1 text-[11.5px] leading-4 text-zinc-400">
+            {L('会读取 Claude Code 的 ~/.claude/settings.json、Codex 的 ~/.codex/config.toml，以及 ANTHROPIC_* / OPENAI_* 环境变量。', 'Scans ~/.claude/settings.json, ~/.codex/config.toml, and ANTHROPIC_* / OPENAI_* environment variables.')}
+          </p>
+        </div>
+      ) : null}
+
+      {/* 首屏核心 3 项：Base URL / Model / API Key */}
+      <div className="space-y-3" data-settings-field="llm-endpoint-form">
+        <div data-settings-field="llm-base-url">
+          <span className={labelClass}>{L('接口地址（Base URL）', 'Base URL')}</span>
+          <Input
+            size="large"
+            data-testid="llm-base-url-input"
+            className="mt-1.5 font-mono text-[16px] sm:text-[12px]"
+            value={draft.baseUrl}
+            placeholder={activeFormat?.baseUrlPlaceholder ?? 'https://api.openai.com/v1'}
+            onChange={event => patch({ baseUrl: event.target.value })}
+          />
+          <p className={hintClass}>{L('带不带 /v1 都可以，会自动补齐。', 'Works with or without trailing /v1.')}</p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div data-settings-field="llm-model">
+            <span className={labelClass}>{L('模型名称（Model ID）', 'Model ID')}</span>
+            <Input
+              size="large"
+              data-testid="llm-model-input"
+              className="mt-1.5 font-mono text-[16px] sm:text-[12px]"
+              value={draft.model}
+              placeholder={L('例如 gpt-5 或 claude-sonnet-4', 'e.g., gpt-5 or claude-sonnet-4')}
+              onChange={event => patch({ model: event.target.value })}
+            />
+            <p className={hintClass}>{L('填模型 ID，不是显示名。', 'Enter the model ID, not display name.')}</p>
+          </div>
+
+          <div data-settings-field="llm-api-key">
+            <div className="flex items-center justify-between gap-2">
+              <span className={labelClass}>API Key</span>
+              {hasKey && (
+                <SettingsStatusPill tone="ok" size="xs">
+                  {L('已保存密钥', 'Key saved')}
+                </SettingsStatusPill>
+              )}
+            </div>
+            <Input.Password
+              size="large"
+              data-testid="llm-api-key-input"
+              className="mt-1.5 font-mono text-[16px] sm:text-[12px]"
+              value={draft.apiKey}
+              placeholder={hasKey ? L('已保存密钥 · 留空则保持不变', 'Saved key · leave blank to keep') : 'sk-…'}
+              autoComplete="off"
+              onChange={event => patch({ apiKey: event.target.value })}
+            />
+            <p className={missingInitialKey && (draft.baseUrl.trim() || draft.model.trim()) ? 'mt-1 text-[11.5px] leading-4 text-amber-700' : hintClass}>
+              {missingInitialKey && (draft.baseUrl.trim() || draft.model.trim())
+                ? L('首次配置必须填写 API Key 才能保存。', 'API Key is required for initial configuration.')
+                : L('仅存于本机数据库，绝不下发浏览器。', 'Stored locally in SQLite and never exposed to the browser.')}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* 折叠高级区：协议格式与鉴权头 */}
+      <SettingsDisclosureSection
+        groupId="llm-format-advanced"
+        title={L('协议格式与鉴权头（高级）', 'Protocol Format & Auth Header')}
+        description={L('按目标接口切换 OpenAI / Anthropic 线协议与鉴权头方式。', 'Switch wire format (OpenAI / Anthropic) and custom auth header.')}
+        customizedCount={formatCustomizedCount}
+        summaryChips={[
+          activeFormat?.label ?? draft.format,
+          ...(draft.format === 'anthropic-messages' ? [draft.auth] : [])
+        ]}
+      >
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div data-settings-field="llm-format">
+            <span className={labelClass}>{L('接口协议格式', 'Wire Format')}</span>
+            <CompactSelect
+              popupWidth={360}
+              options={formats.map(option => ({ value: option.value, label: option.label, meta: option.value }))}
+              value={draft.format}
+              placeholder={L('选择格式', 'Select format')}
+              disabledText={L('读取中…', 'Loading…')}
+              onChange={value => patch({ format: value as LlmFormat })}
+            />
+          </div>
+
+          {draft.format === 'anthropic-messages' && authTypes.length > 0 && (
+            <div data-settings-field="llm-auth-header">
+              <span className={labelClass}>{L('鉴权头', 'Auth Header')}</span>
+              <CompactSelect
+                popupWidth={420}
+                options={authTypes.map(option => ({ value: option.value, label: option.label }))}
+                value={draft.auth}
+                placeholder={L('选择鉴权方式', 'Select auth header')}
+                disabledText=""
+                onChange={value => patch({ auth: value as LlmAuthType })}
+              />
+              <p className={hintClass}>
+                {L('官方 API Key 用 x-api-key；Claude Code 代理凭证用 Bearer。', 'Use x-api-key for official Anthropic keys; use Bearer for proxy tokens.')}
+              </p>
+            </div>
+          )}
+        </div>
+      </SettingsDisclosureSection>
+
+      {/* 操作与验证闭环条 */}
+      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+        <button
+          type="button"
+          data-testid={dirty ? 'llm-save-and-test-btn' : 'llm-test-btn'}
+          disabled={!canTest || testing || save.isPending}
+          onClick={() => void handleSaveAndTest()}
+          className={`${buttonSecondary} flex-1 sm:flex-none`}
+        >
+          {testing || (dirty && save.isPending) ? <Spinner size={13}/> : <RefreshCw size={13}/>}
+          <span>
+            {testing
+              ? L('测试连接中…', 'Testing…')
+              : dirty
+                ? L('保存并测试连接', 'Save & Test Connection')
+                : L('测试连接', 'Test Connection')}
+          </span>
+        </button>
+
+        {saved?.configured && (
+          <button
+            type="button"
+            data-testid="llm-clear-btn"
+            disabled={clear.isPending || save.isPending}
+            onClick={() => setClearConfirmOpen(true)}
+            className={`${buttonSecondary} border-red-200/80 text-red-700 hover:bg-red-50 sm:ml-auto`}
+          >
+            <Trash2 size={13}/>
+            <span>{L('清除配置', 'Clear Config')}</span>
+          </button>
+        )}
+      </div>
+
+      <SettingsDirtyBar
+        dirty={dirty}
+        saving={save.isPending}
+        saveDisabled={!canSave}
+        disabledReason={disabledReason}
+        savedMessage={savedNotice}
+        errorMessage={!dirty && feedback && !feedback.ok ? feedback.message : undefined}
+        sticky={false}
+        onSave={() => void handleSave()}
+        onDiscard={handleDiscard}
+      />
+
+      {/* 流式试跑的实时输出。空串也占位，让用户看到「已经在出了」而不是没反应。 */}
+      {streamed !== undefined && (
+        <div className="ui-status-banner-in rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5">
+          <div className="text-[11.5px] font-medium text-zinc-400">
+            {L('模型输出', 'Model Output')}
+            {testing ? L('（生成中…）', ' (Generating…)') : ''}
+          </div>
+          <p className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-zinc-800">
+            {streamed || (testing ? '…' : L('（没有返回内容）', '(Empty response)'))}
+          </p>
+        </div>
+      )}
+
+      {feedback && (dirty || feedback.ok) && (
+        <div
+          role={feedback.ok ? 'status' : 'alert'}
+          data-testid="llm-feedback-banner"
+          className={`ui-status-banner-in flex items-start gap-2 rounded-xl border px-3 py-2 text-[12px] leading-5 ${
+            feedback.ok
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-red-200 bg-red-50 text-red-700'
+          }`}
+        >
+          {feedback.ok
+            ? <Check size={13} className="ui-icon-pop mt-0.5 shrink-0"/>
+            : <AlertTriangle size={13} className="mt-0.5 shrink-0"/>}
+          <span className="min-w-0 break-words">{feedback.message}</span>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={clearConfirmOpen}
+        tone="danger"
+        title={L('清除模型端点与密钥？', 'Clear Model Endpoint & API Key?')}
+        description={L(
+          '清除后将删除服务端保存的 Base URL、模型名与 API Key，AI 写作润色、AI 生成主题与 AI 正则生成将暂停使用。',
+          'This removes the saved Base URL, model, and API key from the server. AI writing assist, AI Theme Studio, and AI regex generation will be unavailable until reconfigured.'
+        )}
+        confirmLabel={L('确认清除', 'Clear Config')}
+        busy={clear.isPending}
+        error={clear.error instanceof Error ? clear.error.message : undefined}
+        onCancel={() => { if (!clear.isPending) setClearConfirmOpen(false); }}
+        onConfirm={() => clear.mutate()}
+      />
+    </div>
+  );
+
+  if (flat) {
+    return (
+      <SettingsCard data-testid="llm-endpoint-panel">
+        {innerContent}
+      </SettingsCard>
+    );
   }
 
-  const canSave = Boolean(draft.baseUrl.trim() && draft.model.trim() && draft.format);
-
-  return <div className={flat ? 'rounded-2xl border border-zinc-200 bg-white px-4 py-4 sm:px-5' : 'min-h-0 flex-1 overflow-y-auto px-3.5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-5'}>
-    <div className="flex items-center gap-2">
-      <span className="text-[13px] font-semibold text-zinc-800">{L("模型端点", "Model Endpoint")}</span>
-      {saved?.configured
-        ? <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[12px] font-medium text-emerald-700">{L("已配置", "Configured")}</span>
-        : <span className="rounded bg-zinc-200 px-1.5 py-0.5 text-[12px] text-zinc-600">{L("未配置", "Not Configured")}</span>}
-      {saved?.configured && <span className="ml-auto min-w-0 truncate font-mono text-[12px] text-zinc-400" title={saved.model}>{saved.model}</span>}
+  return (
+    <div
+      data-testid="llm-endpoint-panel"
+      className="min-h-0 flex-1 overflow-y-auto px-3.5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-5"
+    >
+      <SettingsCard>{innerContent}</SettingsCard>
     </div>
-    <p className="mt-1.5 text-[12px] leading-5 text-zinc-500">
-      
-      {L("平台要靠模型能力的功能（自动写描述、生成配置等）都走这里直连模型，一次 HTTP 往返。填好下面四项即可。", "Built-in AI utilities (auto-titles, AI writing assist, AI Theme Studio) call this endpoint directly.")}
-    </p>
-
-    {candidates.length > 0 ? <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3">
-      <div className="flex items-center gap-1.5 text-[12px] font-medium text-emerald-800"><Wand2 size={13}/>{L("检测到本机已有的模型端点", "Detected local model endpoints")}</div>
-      <div className="mt-1.5 space-y-1.5">
-        {candidates.map(candidate => <div key={candidate.id} className="flex items-center gap-2">
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[12px] font-medium text-emerald-900" title={`${candidate.label} · ${candidate.baseUrl} · ${candidate.model}`}>{candidate.label}</div>
-            <div className="truncate font-mono text-[12px] text-emerald-700/80" title={`${candidate.baseUrl} · ${candidate.model}`}>{candidate.baseUrl} · {candidate.model}</div>
-          </div>
-          <button type="button" disabled={applyDetected.isPending} onClick={() => applyDetected.mutate(candidate.id)} className="flex h-10 shrink-0 items-center gap-1 rounded-md border border-emerald-300 bg-white px-3 text-[12.5px] font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-40 sm:h-7 sm:px-2 sm:text-[12px]">{applyDetected.isPending && <Spinner size={11}/>}{L("使用", "Use")}</button>
-        </div>)}
-      </div>
-      <p className="mt-1.5 text-[12px] leading-4 text-emerald-700/80">{L("密钥只在服务端读取，不会下发浏览器；应用后仍可手动修改。", "API keys are read only on the server and never exposed to the browser.")}</p>
-    </div> : detectFailed ? <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2">
-      <AlertTriangle size={13} className="mt-0.5 shrink-0 text-amber-600"/>
-      <div className="min-w-0 flex-1">
-        <div className="text-[12px] font-medium text-amber-800">{L("自动识别暂不可用", "Auto-detection unavailable")}</div>
-        <p className="mt-0.5 break-words text-[12px] leading-4 text-amber-700/90">{detectRouteMissing ? L("服务端还没有检测接口（版本较旧），升级 daemon 后可用；也可以直接在下面手动填写。", "Server does not expose auto-detection yet; enter settings manually below.") : detected.error.message}</p>
-      </div>
-      <button type="button" onClick={() => void detected.refetch()} className="flex h-9 shrink-0 items-center gap-1 rounded px-2.5 text-[12px] font-medium text-amber-700 hover:bg-amber-100 sm:h-6 sm:px-1.5" aria-label={L("重新检测", "Re-detect")}><RefreshCw size={11}/>{L("重试", "Retry")}</button>
-    </div> : detected.isSuccess ? <div className="mt-3 rounded-lg border border-zinc-200 bg-zinc-50/70 px-3 py-2">
-      <div className="flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-zinc-600">
-        <Wand2 size={13}/>{L("自动识别", "Auto-Detect")}
-        <span className="font-normal text-zinc-400">{L("未发现本机已有的端点", "No local endpoints detected")}</span>
-        <button type="button" onClick={() => void detected.refetch()} className="ml-auto flex h-9 items-center gap-1 rounded px-2.5 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700 sm:h-6 sm:px-1.5 sm:text-zinc-400" aria-label={L("重新检测", "Re-detect")}><RefreshCw size={11}/>{L("重新检测", "Re-detect")}</button>
-      </div>
-      <p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("会读取 Claude Code 的 ~/.claude/settings.json、Codex 的 ~/.codex/config.toml，以及 ANTHROPIC_* / OPENAI_* 环境变量。", "Scans ~/.claude/settings.json, ~/.codex/config.toml, and ANTHROPIC_* / OPENAI_* environment variables.")}</p>
-    </div> : null}
-
-    <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-      <div>
-        <span className={labelClass}>{L("格式", "Format")}</span>
-        <CompactSelect popupWidth={360} options={formats.map(option => ({ value: option.value, label: option.label, meta: option.value }))} value={draft.format} placeholder={L("选择格式", "Select format")} disabledText={L("读取中…", "Loading…")} onChange={value => patch({ format: value as LlmFormat })}/>
-      </div>
-      <div>
-        <span className={labelClass}>{L("模型", "Model")}</span>
-        <Input size="large" className="mt-1.5 font-mono text-[16px] sm:text-[12px]" value={draft.model} placeholder={L("例如 gpt-5 或 claude-fable-5", "e.g., gpt-5 or claude-sonnet-4")} onChange={event => patch({ model: event.target.value })}/>
-        <p className={hintClass}>{L("填模型 id，不是显示名。", "Enter the model ID, not display name.")}</p>
-      </div>
-    </div>
-
-    {draft.format === 'anthropic-messages' && authTypes.length > 0 && <div className="mt-3">
-      <span className={labelClass}>{L("鉴权头", "Auth Header")}</span>
-      <CompactSelect popupWidth={420} options={authTypes.map(option => ({ value: option.value, label: option.label }))} value={draft.auth} placeholder={L("选择鉴权方式", "Select auth header")} disabledText="" onChange={value => patch({ auth: value as LlmAuthType })}/>
-      <p className={hintClass}>{L("官方 API Key 用 x-api-key；Claude Code 的 ANTHROPIC_AUTH_TOKEN 等代理凭证用 Bearer。", "Use x-api-key for official Anthropic keys; use Bearer for OpenAI or proxy tokens.")}</p>
-    </div>}
-
-    <div className="mt-3">
-      <span className={labelClass}>Base URL</span>
-      <Input size="large" className="mt-1.5 font-mono text-[16px] sm:text-[12px]" value={draft.baseUrl} placeholder={activeFormat?.baseUrlPlaceholder ?? 'https://api.openai.com/v1'} onChange={event => patch({ baseUrl: event.target.value })}/>
-      <p className={hintClass}>{L("带不带 /v1 都可以，会自动补齐。", "Works with or without trailing /v1.")}</p>
-    </div>
-
-    <div className="mt-3">
-      <span className={labelClass}>API Key</span>
-      <Input.Password size="large" className="mt-1.5 font-mono text-[16px] sm:text-[12px]" value={draft.apiKey} placeholder={hasKey ? L("已保存，留空不修改", "Saved — leave blank to keep") : 'sk-…'} autoComplete="off" onChange={event => patch({ apiKey: event.target.value })}/>
-      <p className={hintClass}>{L("明文存在本机数据库里，只在调用时发给你填的这个地址，不会下发给浏览器。", "Stored locally in SQLite and sent only to your configured endpoint; never sent to the browser.")}</p>
-    </div>
-
-    <div className="mt-4 flex flex-wrap items-center gap-2">
-      <button type="button" disabled={!canSave || save.isPending} onClick={() => save.mutate()} className="ui-press flex h-11 flex-1 items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40 sm:h-9 sm:flex-none sm:rounded-md sm:text-[12px]">{save.isPending && <Spinner size={13}/>}{L("保存", "Save")}</button>
-      {saved?.configured && <>
-        <button type="button" disabled={testing} onClick={runTest} className={`${buttonSecondary} flex-1 sm:flex-none`}>{testing ? <Spinner size={13}/> : <RefreshCw size={13}/>}{testing ? L("试跑中…", "Testing…") : L("试跑", "Test")}</button>
-        <button type="button" disabled={clear.isPending} onClick={() => clear.mutate()} className={`${buttonSecondary} sm:ml-auto text-zinc-500`}><Trash2 size={13}/>{L("清除", "Clear")}</button>
-      </>}
-    </div>
-
-    {/* 流式试跑的实时输出。空串也占位，让用户看到「已经在出了」而不是没反应。 */}
-    {streamed !== undefined && <div className="ui-status-banner-in mt-3 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2">
-      <div className="text-[12px] font-medium text-zinc-400">{L("模型输出", "Model Output")}{testing ? L("（生成中…）", "(Generating…)") : ''}</div>
-      <p className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-zinc-800">{streamed || (testing ? '…' : L("（没有返回内容）", "(Empty response)"))}</p>
-    </div>}
-
-    {feedback && <div className={`ui-status-banner-in mt-3 flex items-start gap-2 rounded-md border px-3 py-2 text-[12px] leading-5 ${feedback.ok ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'}`}>{feedback.ok ? <Check size={13} className="ui-icon-pop mt-0.5 shrink-0"/> : <AlertTriangle size={13} className="mt-0.5 shrink-0"/>}<span className="min-w-0 break-words">{feedback.message}</span></div>}
-  </div>;
+  );
 }

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMemoizedFn } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Switch } from 'antd';
@@ -45,8 +45,14 @@ import {
 import { AiTextAssistControl, LLM_UNCONFIGURED_TOOLTIP, useAiFlash } from './AiTextAssist';
 import { CompactSelect } from './CompactSelect';
 import { HoverTooltip } from './HoverTooltip';
-import { IconButton, SlidingSegmented } from './ui-controls';
+import { ConfirmDialog, IconButton, SlidingSegmented } from './ui-controls';
 import { useToast } from './Toast';
+import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
+import {
+  SettingsDisclosureSection,
+  SettingsSectionHeader,
+  SettingsStatusPill
+} from './settings/SettingsPrimitives';
 import {
   computeBackfillSelectionStats,
   DEFAULT_REGEX_QUICK_PROMPTS,
@@ -363,6 +369,7 @@ export function LarkRegexTriggerDialog({
   const L = useBi();
   const qc = useQueryClient();
   const toast = useToast();
+  const { navigateDeep, inSettingsCenter } = useSettingsDeepLink('lark-regex');
 
   // 基础数据：机器人列表 & 已保存规则 + 模板
   const larkConfig = useQuery({
@@ -414,6 +421,8 @@ export function LarkRegexTriggerDialog({
   const [localBackfillResults, setLocalBackfillResults] = useState<Record<string, LarkRegexBackfillItemResult>>({});
   const [busyMessageIds, setBusyMessageIds] = useState<Set<string>>(() => new Set());
   const [savedNotice, setSavedNotice] = useState(false);
+  const [baselineRuleSnapshot, setBaselineRuleSnapshot] = useState<string | null>(null);
+  const [batchBackfillConfirmOpen, setBatchBackfillConfirmOpen] = useState(false);
 
   // 高亮闪烁与撤销辅助
   const regexFlash = useAiFlash();
@@ -443,7 +452,45 @@ export function LarkRegexTriggerDialog({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [embedded, onClose, promptModalOpen]);
 
+  const serializeRuleDraft = useCallback((s: {
+    ruleName: string;
+    enabled: boolean;
+    ignoreBotMessages: boolean;
+    botId: string;
+    chatId: string;
+    pattern: string;
+    flags: string;
+    replyMode: LarkRegexReplyMode;
+    threadTriggerPolicy: LarkRegexThreadTriggerPolicy;
+    ignoredSenderIds: string[];
+    promptTemplate: string;
+    presetId?: string;
+  }) => JSON.stringify(s), []);
+
+  const currentRuleSnapshot = useMemo(
+    () => serializeRuleDraft({
+      ruleName,
+      enabled,
+      ignoreBotMessages,
+      botId,
+      chatId,
+      pattern,
+      flags,
+      replyMode,
+      threadTriggerPolicy,
+      ignoredSenderIds,
+      promptTemplate,
+      presetId
+    }),
+    [serializeRuleDraft, ruleName, enabled, ignoreBotMessages, botId, chatId, pattern, flags, replyMode, threadTriggerPolicy, ignoredSenderIds, promptTemplate, presetId]
+  );
+
+  const dirty = baselineRuleSnapshot !== null && currentRuleSnapshot !== baselineRuleSnapshot;
+
   const hydrateFromRule = (rule: LarkRegexTriggerRule) => {
+    const nextFlags = rule.flags || 'i';
+    const nextThreadPolicy: LarkRegexThreadTriggerPolicy = rule.threadTriggerPolicy === 'every_match' ? 'every_match' : 'first_only';
+    const nextIgnored = rule.ignoredSenderIds ?? [];
     setSelectedRuleId(rule.id);
     setRuleName(rule.name);
     setEnabled(rule.enabled);
@@ -452,10 +499,10 @@ export function LarkRegexTriggerDialog({
     setChatId(rule.chatId);
     setChatName(rule.chatName);
     setPattern(rule.pattern);
-    setFlags(rule.flags || 'i');
+    setFlags(nextFlags);
     setReplyMode(rule.replyMode);
-    setThreadTriggerPolicy(rule.threadTriggerPolicy === 'every_match' ? 'every_match' : 'first_only');
-    setIgnoredSenderIds(rule.ignoredSenderIds ?? []);
+    setThreadTriggerPolicy(nextThreadPolicy);
+    setIgnoredSenderIds(nextIgnored);
     setIgnoredSenderNames(rule.ignoredSenderNames ?? {});
     setMemberPickerOpen(false);
     setMemberSearch('');
@@ -467,15 +514,30 @@ export function LarkRegexTriggerDialog({
     setSelectedMessageIds(new Set());
     setLocalBackfillResults({});
     prevFlagsStackRef.current = [];
+    setBaselineRuleSnapshot(serializeRuleDraft({
+      ruleName: rule.name,
+      enabled: rule.enabled,
+      ignoreBotMessages: rule.ignoreBotMessages,
+      botId: rule.botId,
+      chatId: rule.chatId,
+      pattern: rule.pattern,
+      flags: nextFlags,
+      replyMode: rule.replyMode,
+      threadTriggerPolicy: nextThreadPolicy,
+      ignoredSenderIds: nextIgnored,
+      promptTemplate: rule.promptTemplate,
+      presetId: rule.presetId
+    }));
   };
 
   const resetToNewRule = (defaultBotId?: string) => {
     const firstTemplate = templates[0] ?? FALLBACK_PROMPT_TEMPLATES[0]!;
+    const nextBotId = defaultBotId ?? bots[0]?.appId ?? '';
     setSelectedRuleId(null);
     setRuleName('');
     setEnabled(true);
     setIgnoreBotMessages(true);
-    setBotId(defaultBotId ?? bots[0]?.appId ?? '');
+    setBotId(nextBotId);
     setChatId('');
     setChatName('');
     setPattern('');
@@ -494,6 +556,20 @@ export function LarkRegexTriggerDialog({
     setSelectedMessageIds(new Set());
     setLocalBackfillResults({});
     prevFlagsStackRef.current = [];
+    setBaselineRuleSnapshot(serializeRuleDraft({
+      ruleName: '',
+      enabled: true,
+      ignoreBotMessages: true,
+      botId: nextBotId,
+      chatId: '',
+      pattern: '',
+      flags: 'i',
+      replyMode: 'thread',
+      threadTriggerPolicy: 'first_only',
+      ignoredSenderIds: [],
+      promptTemplate: firstTemplate.promptTemplate,
+      presetId: firstTemplate.id
+    }));
   };
 
   // 初次加载完成时：若有已保存规则自动选中首条，否则默认选中第一个机器人
@@ -504,7 +580,7 @@ export function LarkRegexTriggerDialog({
     if (rules.length > 0) {
       hydrateFromRule(rules[0]!);
     } else if (bots.length > 0) {
-      setBotId(bots[0]!.appId);
+      resetToNewRule(bots[0]!.appId);
     }
   }, [initialized, larkConfig.isLoading, triggersQuery.isLoading, rules, bots]);
 
@@ -773,6 +849,20 @@ export function LarkRegexTriggerDialog({
     onSuccess: ({ rule }) => {
       setSelectedRuleId(rule.id);
       setRuleName(rule.name);
+      setBaselineRuleSnapshot(serializeRuleDraft({
+        ruleName: rule.name,
+        enabled: rule.enabled,
+        ignoreBotMessages: rule.ignoreBotMessages,
+        botId: rule.botId,
+        chatId: rule.chatId,
+        pattern: rule.pattern,
+        flags: rule.flags || 'i',
+        replyMode: rule.replyMode,
+        threadTriggerPolicy: rule.threadTriggerPolicy === 'every_match' ? 'every_match' : 'first_only',
+        ignoredSenderIds: rule.ignoredSenderIds ?? [],
+        promptTemplate: rule.promptTemplate,
+        presetId: rule.presetId
+      }));
       setSavedNotice(true);
       if (savedNoticeTimerRef.current !== null) window.clearTimeout(savedNoticeTimerRef.current);
       savedNoticeTimerRef.current = window.setTimeout(() => setSavedNotice(false), 2200);
@@ -939,6 +1029,56 @@ export function LarkRegexTriggerDialog({
   const canSaveRule = Boolean(botId && chatId && pattern.trim() && previewState.valid && !saveRule.isPending);
   const hasValidActiveRegex = Boolean(pattern.trim() && previewState.valid);
 
+  const handleSaveRuleForGuard = useCallback(async () => {
+    if (!canSaveRule) return false;
+    try {
+      await saveRule.mutateAsync();
+      return true;
+    } catch {
+      return false;
+    }
+  }, [canSaveRule, saveRule]);
+
+  const handleDiscardRule = useCallback(() => {
+    const existing = selectedRuleId ? rules.find(r => r.id === selectedRuleId) : undefined;
+    if (existing) hydrateFromRule(existing);
+    else resetToNewRule(botId || bots[0]?.appId);
+  }, [selectedRuleId, rules, botId, bots]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const { confirmBeforeSwitch } = useSettingsDirtyGuard('lark-regex', {
+    dirty,
+    saving: saveRule.isPending,
+    label: L('群消息自动触发', 'Regex Triggers'),
+    onSave: handleSaveRuleForGuard,
+    onDiscard: handleDiscardRule
+  });
+
+  const switchRuleGuarded = (rule: LarkRegexTriggerRule) => {
+    if (selectedRuleId === rule.id) return;
+    confirmBeforeSwitch(() => hydrateFromRule(rule));
+  };
+
+  const newRuleGuarded = () => {
+    confirmBeforeSwitch(() => resetToNewRule(botId || bots[0]?.appId));
+  };
+
+  const openBotSetupTarget = (targetAppId?: string, targetStep: 1 | 2 = 2) => {
+    if (inSettingsCenter) {
+      navigateDeep({
+        category: 'lark',
+        ...(targetAppId ? { itemId: targetAppId } : {}),
+        step: targetStep
+      });
+    } else {
+      onOpenLarkSettings?.();
+    }
+  };
+
+  const filterAdvancedCustomizedCount = (!ignoreBotMessages ? 1 : 0)
+    + (ignoredSenderIds.length > 0 ? 1 : 0)
+    + (threadTriggerPolicy !== 'first_only' ? 1 : 0)
+    + (flags !== 'i' ? 1 : 0);
+
   const getMessageHitInfo = (messageId: string): {
     triggered: boolean;
     sessionId?: string;
@@ -1008,57 +1148,89 @@ export function LarkRegexTriggerDialog({
           ? 'flex min-h-0 flex-1 flex-col overflow-hidden bg-white'
           : 'ui-dialog flex h-[100dvh] w-full max-w-none flex-col overflow-hidden rounded-none border-0 border-zinc-200 bg-white shadow-[0_24px_72px_rgba(12,13,16,.2)] sm:h-[min(880px,calc(100dvh-2rem))] sm:max-w-[1320px] sm:rounded-[16px] sm:border'}
       >
-        {/* 顶部标题栏 */}
-        <header className={`flex shrink-0 items-center justify-between gap-3 border-b ${embedded ? 'border-zinc-100 px-4 py-2.5 sm:px-5' : 'border-zinc-200/80 px-3.5 py-2.5 sm:px-5 sm:py-3'}`}>
-          <div className="flex min-w-0 items-center gap-2.5">
-            {!embedded && (
+        {/* 顶部标题栏（嵌入态采用紧凑 SettingsSectionHeader 消除重复大顶栏） */}
+        {embedded ? (
+          <div className="shrink-0 border-b border-zinc-100 px-4 pt-2.5 sm:px-5">
+            <SettingsSectionHeader
+              title={L("规则与实时命中工作台", "Rules & Live Match Workspace")}
+              badge={
+                <SettingsStatusPill tone={rules.some(r => r.enabled) ? 'ok' : 'neutral'} dot size="xs">
+                  {L(`${rules.filter(r => r.enabled).length} 条生效中`, `${rules.filter(r => r.enabled).length} active`)}
+                </SettingsStatusPill>
+              }
+              actions={
+                <>
+                  <HoverTooltip content={previewCollapsed ? L("展开右侧群聊预览与历史补偿栏", "Show message preview & backfill pane") : L("收起右侧预览栏，获得更宽敞的配置与 Prompt 编辑空间", "Collapse preview pane for wider rule & prompt editing")}>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewCollapsed(prev => !prev)}
+                      aria-pressed={!previewCollapsed}
+                      data-testid="lark-regex-toggle-preview"
+                      className="hidden h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900 lg:inline-flex"
+                    >
+                      {previewCollapsed ? <PanelRightOpen size={13} /> : <PanelRightClose size={13} />}
+                      <span>{previewCollapsed ? L("展开预览", "Show Preview") : L("收起预览", "Hide Preview")}</span>
+                    </button>
+                  </HoverTooltip>
+                  <button
+                    type="button"
+                    onClick={newRuleGuarded}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900 sm:h-8 sm:rounded-lg sm:px-2.5 sm:text-[12px]"
+                  >
+                    <Plus size={14} className="sm:h-[13px] sm:w-[13px]" />
+                    <span>{L("新建规则", "New Rule")}</span>
+                  </button>
+                </>
+              }
+            />
+          </div>
+        ) : (
+          <header className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-200/80 px-3.5 py-2.5 sm:px-5 sm:py-3">
+            <div className="flex min-w-0 items-center gap-2.5">
               <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-zinc-900 text-white shadow-sm">
                 <Regex size={15} />
               </span>
-            )}
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className={`truncate font-semibold tracking-tight text-zinc-900 ${embedded ? 'text-[14px]' : 'text-[15px] sm:text-[16px]'}`}>
-                  
-                  {L("飞书群聊正则唤起", "Group Regex Triggers")}
-                </h2>
-                <span className="hidden rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 sm:inline-flex">
-                  {rules.filter(r => r.enabled).length}  {L("条生效中", " active")}
-                </span>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h2 className="truncate text-[15px] font-semibold tracking-tight text-zinc-900 sm:text-[16px]">
+                    {L("飞书群聊正则唤起", "Group Regex Triggers")}
+                  </h2>
+                  <span className="hidden rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 sm:inline-flex">
+                    {rules.filter(r => r.enabled).length} {L("条生效中", "active")}
+                  </span>
+                </div>
+                <p className="truncate text-[11px] text-zinc-500">
+                  {L("实时匹配群消息自动唤起，支持话题 / 主线程模式、实时高亮筛选与历史命中补偿", "Auto-trigger bots when group messages match regex patterns with live preview & history backfill")}
+                </p>
               </div>
-              <p className={`${embedded ? 'hidden sm:block' : ''} truncate text-[11px] text-zinc-500`}>
-                {L("实时匹配群消息自动唤起，支持话题 / 主线程模式、实时高亮筛选与历史命中补偿", "Auto-trigger bots when group messages match regex patterns with live preview & history backfill")}
-              </p>
             </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <HoverTooltip content={previewCollapsed ? L("展开右侧群聊预览与历史补偿栏", "Show message preview & backfill pane") : L("收起右侧预览栏，获得更宽敞的配置与 Prompt 编辑空间", "Collapse preview pane for wider rule & prompt editing")}>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <HoverTooltip content={previewCollapsed ? L("展开右侧群聊预览与历史补偿栏", "Show message preview & backfill pane") : L("收起右侧预览栏，获得更宽敞的配置与 Prompt 编辑空间", "Collapse preview pane for wider rule & prompt editing")}>
+                <button
+                  type="button"
+                  onClick={() => setPreviewCollapsed(prev => !prev)}
+                  aria-pressed={!previewCollapsed}
+                  data-testid="lark-regex-toggle-preview"
+                  className="hidden h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900 lg:inline-flex"
+                >
+                  {previewCollapsed ? <PanelRightOpen size={13} /> : <PanelRightClose size={13} />}
+                  <span>{previewCollapsed ? L("展开预览", "Show Preview") : L("收起预览", "Hide Preview")}</span>
+                </button>
+              </HoverTooltip>
               <button
                 type="button"
-                onClick={() => setPreviewCollapsed(prev => !prev)}
-                aria-pressed={!previewCollapsed}
-                data-testid="lark-regex-toggle-preview"
-                className="hidden h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900 lg:inline-flex"
+                onClick={newRuleGuarded}
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900 sm:h-8 sm:rounded-lg sm:px-2.5 sm:text-[12px]"
               >
-                {previewCollapsed ? <PanelRightOpen size={13} /> : <PanelRightClose size={13} />}
-                <span>{previewCollapsed ? L("展开预览", "Show Preview") : L("收起预览", "Hide Preview")}</span>
+                <Plus size={14} className="sm:h-[13px] sm:w-[13px]" />
+                <span>{L("新建规则", "New Rule")}</span>
               </button>
-            </HoverTooltip>
-            <button
-              type="button"
-              onClick={() => resetToNewRule(botId || bots[0]?.appId)}
-              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900 sm:h-8 sm:rounded-lg sm:px-2.5 sm:text-[12px]"
-            >
-              <Plus size={14} className="sm:h-[13px] sm:w-[13px]" />
-              <span>{L("新建规则", "New Rule")}</span>
-            </button>
-            {!embedded && (
               <IconButton label={L("关闭群聊正则唤起", "Close Regex Triggers")} onClick={onClose}>
                 <X size={16} />
               </IconButton>
-            )}
-          </div>
-        </header>
+            </div>
+          </header>
+        )}
 
         {/* 已保存规则横向切换条 */}
         {rules.length > 0 && (
@@ -1076,7 +1248,7 @@ export function LarkRegexTriggerDialog({
                 >
                   <button
                     type="button"
-                    onClick={() => hydrateFromRule(rule)}
+                    onClick={() => switchRuleGuarded(rule)}
                     className="flex min-h-[36px] items-center gap-1.5 text-left sm:min-h-0"
                   >
                     <span
@@ -1107,7 +1279,7 @@ export function LarkRegexTriggerDialog({
             })}
             <button
               type="button"
-              onClick={() => resetToNewRule(botId || bots[0]?.appId)}
+              onClick={newRuleGuarded}
               className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl border border-dashed px-3 py-1.5 text-[12.5px] font-medium transition-colors sm:min-h-0 sm:px-2.5 sm:text-[12px] ${
                 selectedRuleId === null
                   ? 'border-zinc-400 bg-white text-zinc-900 shadow-sm'
@@ -1177,7 +1349,7 @@ export function LarkRegexTriggerDialog({
             }`}
           >
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3.5 sm:px-5 sm:py-4">
-              <div className={`space-y-4 ${previewCollapsed ? 'mx-auto max-w-[820px]' : ''}`}>
+              <div data-settings-field="lark-regex-editor" className={`space-y-4 ${previewCollapsed ? 'mx-auto max-w-[820px]' : ''}`}>
               {/* 若尚未配置任何飞书机器人 */}
               {!larkConfig.isLoading && bots.length === 0 ? (
                 <div className="rounded-2xl border border-zinc-200 bg-white p-6 text-center shadow-sm">
@@ -1186,12 +1358,11 @@ export function LarkRegexTriggerDialog({
                   </div>
                   <h3 className="mt-3 text-[14px] font-semibold text-zinc-900">{L("还没有配置飞书机器人", "No Lark Bots Configured")}</h3>
                   <p className="mt-1 text-[12px] leading-5 text-zinc-500">
-                    
                     {L("群聊正则唤起会复用机器人的凭证、默认 Agent、模型与安全门禁配置。请先添加一个飞书机器人。", "Group regex triggers reuse your bot's credentials, default Agent, model, and safety gates. Add a Lark bot first.")}
                   </p>
                   <button
                     type="button"
-                    onClick={onOpenLarkSettings}
+                    onClick={() => openBotSetupTarget(undefined, 1)}
                     className="mt-4 inline-flex h-11 items-center gap-1.5 rounded-xl bg-zinc-900 px-5 text-[13px] font-medium text-white transition-opacity hover:opacity-90 sm:h-9 sm:rounded-lg sm:px-4 sm:text-[12px]"
                   >
                     {L("前往飞书设置", "Go to Lark Settings")}
@@ -1254,14 +1425,13 @@ export function LarkRegexTriggerDialog({
                         <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-2.5 py-2 text-[11px] leading-4 text-amber-800">
                           <AlertTriangle size={13} className="mt-0.5 shrink-0" />
                           <div className="min-w-0 flex-1">
-                            
                             {L("该机器人尚未配置默认 Agent，发起轮次前需先完成配置。", "This bot needs a default Agent before it can run turns.")}
                             <button
                               type="button"
-                              onClick={onOpenLarkSettings}
+                              data-testid="lark-regex-fix-bot-btn"
+                              onClick={() => openBotSetupTarget(selectedBot.appId, 2)}
                               className="ml-1 font-semibold underline underline-offset-2"
                             >
-                              
                               {L("去完善", "Configure")}
                             </button>
                           </div>
@@ -1492,7 +1662,7 @@ export function LarkRegexTriggerDialog({
                       </div>
                     </div>
 
-                    {/* 实时校验状态 / AI 生成说明 / 防自激开关 */}
+                    {/* 实时校验状态 / AI 生成说明 */}
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
                         {previewState.loading ? (
@@ -1517,19 +1687,11 @@ export function LarkRegexTriggerDialog({
                           >
                             <CheckCircle2 size={11} />
                             <span>
-                              
                               {L("语法安全 ·", "Syntax valid ·")} {chatId ? L(`命中 ${previewState.matchedCount} / ${messages.length} 条`, `${previewState.matchedCount} / ${messages.length} matched`) : L("选择群聊即可预览命中", "Select a group to preview matches")}
                             </span>
                           </span>
                         )}
                       </div>
-
-                      <HoverTooltip content={L("默认开启：跳过其他机器人发送的消息，防止多个机器人互相触发死循环（机器人自身发出的消息始终被屏蔽）", "Skips messages from other bots to prevent infinite loops (own messages always ignored)")}>
-                        <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 text-[11px] text-zinc-500">
-                          <span>{L("忽略机器人消息", "Ignore bot messages")}</span>
-                          <Switch size="small" checked={ignoreBotMessages} onChange={setIgnoreBotMessages} />
-                        </label>
-                      </HoverTooltip>
                     </div>
 
                     {aiRegexExplanation && (
@@ -1538,184 +1700,6 @@ export function LarkRegexTriggerDialog({
                         <span className="min-w-0 flex-1">{aiRegexExplanation}</span>
                       </div>
                     )}
-
-                    {/* 忽略指定用户（#34）：可视化群成员多选 + 手动 open_id 兜底 */}
-                    <div className="mt-3 rounded-xl border border-zinc-200/80 bg-zinc-50/60 p-2.5" data-testid="lark-regex-ignored-members">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
-                          <UserX size={13} className="text-zinc-500" />
-                          <span className="text-[11px] font-semibold text-zinc-700">
-                            {L("忽略指定成员", "Ignore Specific Members")}
-                          </span>
-                          {ignoredSenderIds.length > 0 && (
-                            <span className="rounded-full bg-zinc-200/80 px-1.5 py-0.2 text-[10px] font-semibold tabular-nums text-zinc-700">
-                              {ignoredSenderIds.length}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          {ignoredSenderIds.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setIgnoredSenderIds([]);
-                                setIgnoredSenderNames({});
-                              }}
-                              className="inline-flex h-9 items-center rounded-lg px-2.5 text-[12px] text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-800 sm:h-auto sm:rounded-md sm:px-1.5 sm:py-0.5 sm:text-[11px]"
-                            >
-                              {L("清空", "Clear")}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setMemberPickerOpen(prev => !prev)}
-                            data-testid="lark-regex-ignored-members-toggle"
-                            className="inline-flex h-10 items-center gap-1 rounded-xl border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900 sm:h-6 sm:rounded-md sm:px-2 sm:text-[11px]"
-                          >
-                            <Plus size={12} className={`${memberPickerOpen ? 'rotate-45 transition-transform' : 'transition-transform'} sm:h-[11px] sm:w-[11px]`} />
-                            <span>{memberPickerOpen ? L("收起成员列表", "Hide Picker") : L("选择忽略成员", "Pick Members")}</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      <p className="mt-1 text-[10px] leading-4 text-zinc-400">
-                        {L("被忽略成员发送的群消息即使命中正则也不会自动触发（按飞书 open_id 稳定匹配）", "Messages from selected members are skipped even if they match the regex (matched by Lark open_id)")}
-                      </p>
-
-                      {ignoredSenderIds.length > 0 && (
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                          {ignoredSenderIds.map(openId => {
-                            const displayName = memberNameById[openId] || openId;
-                            return (
-                              <span
-                                key={openId}
-                                className="inline-flex max-w-full items-center gap-1 rounded-full border border-zinc-200 bg-white py-0.5 pl-2 pr-1 text-[11px] text-zinc-700 shadow-[0_1px_1px_rgba(0,0,0,.03)]"
-                              >
-                                <span className="max-w-[140px] truncate font-medium">{displayName}</span>
-                                {displayName !== openId && (
-                                  <span className="hidden max-w-[90px] truncate font-mono text-[9px] text-zinc-400 sm:inline">
-                                    {openId}
-                                  </span>
-                                )}
-                                <HoverTooltip content={L("移除忽略", "Remove")}>
-                                  <button
-                                    type="button"
-                                    aria-label={L(`移除忽略成员 ${displayName}`, `Remove ignored member ${displayName}`)}
-                                    onClick={() => toggleIgnoredMember(openId)}
-                                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800 sm:h-4 sm:w-4"
-                                  >
-                                    <X size={13} className="sm:h-[10px] sm:w-[10px]" />
-                                  </button>
-                                </HoverTooltip>
-                              </span>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {memberPickerOpen && (
-                        <div className="mt-2 overflow-hidden rounded-xl border border-zinc-200 bg-white">
-                          <div className="flex items-center gap-2 border-b border-zinc-100 bg-zinc-50/70 px-2.5 py-1.5">
-                            <Search size={14} className="shrink-0 text-zinc-400 sm:h-3 sm:w-3" />
-                            <input
-                              type="text"
-                              value={memberSearch}
-                              onChange={event => setMemberSearch(event.target.value)}
-                              placeholder={L("按成员姓名或 ou_ ID 搜索…", "Search by member name or ou_ ID…")}
-                              className="h-9 min-w-0 flex-1 bg-transparent text-[16px] text-zinc-800 placeholder:text-zinc-400 sm:h-6 sm:text-[11px]"
-                            />
-                            {memberSearch && (
-                              <button
-                                type="button"
-                                aria-label={L("清空成员搜索", "Clear member search")}
-                                onClick={() => setMemberSearch('')}
-                                className="grid h-9 w-9 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700 sm:h-5 sm:w-5 sm:rounded"
-                              >
-                                <X size={14} className="sm:h-[10px] sm:w-[10px]" />
-                              </button>
-                            )}
-                          </div>
-
-                          <div className="max-h-[156px] overflow-y-auto p-1">
-                            {!chatId ? (
-                              <p className="px-2.5 py-3 text-center text-[11px] text-zinc-400">
-                                {L("请先在第 1 步选择目标群聊，再从群成员中勾选", "Select a target group in Step 1 first to browse members")}
-                              </p>
-                            ) : membersQuery.isLoading && memberDirectory.length === 0 ? (
-                              <div className="flex items-center justify-center gap-1.5 py-3 text-[11px] text-zinc-400">
-                                <LoaderCircle size={12} className="animate-spin" />
-                                <span>{L("正在读取群成员…", "Loading group members…")}</span>
-                              </div>
-                            ) : filteredMembers.length > 0 ? (
-                              filteredMembers.map(member => {
-                                const checked = ignoredSenderIds.includes(member.openId);
-                                return (
-                                  <button
-                                    key={member.openId}
-                                    type="button"
-                                    onClick={() => toggleIgnoredMember(member.openId, member.name)}
-                                    className={`flex min-h-[46px] w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left transition-colors sm:min-h-0 sm:rounded-lg sm:px-2 sm:py-1.5 ${
-                                      checked ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-700 hover:bg-zinc-50'
-                                    }`}
-                                  >
-                                    <span
-                                      className={`grid h-4 w-4 shrink-0 place-items-center rounded border transition-colors ${
-                                        checked ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-300 bg-white text-transparent'
-                                      }`}
-                                    >
-                                      <Check size={10} />
-                                    </span>
-                                    <CircleAvatar name={member.name} size={22} />
-                                    <div className="min-w-0 flex-1">
-                                      <div className="flex items-center gap-1.5">
-                                        <span className="truncate text-[12px] font-medium">{member.name}</span>
-                                        {member.source === 'recent' && (
-                                          <span className="shrink-0 rounded bg-zinc-100 px-1 py-0.2 text-[9px] text-zinc-500">{L("近期发言", "Recent")}</span>
-                                        )}
-                                      </div>
-                                      <p className="truncate font-mono text-[10px] text-zinc-400">{member.openId}</p>
-                                    </div>
-                                  </button>
-                                );
-                              })
-                            ) : (
-                              <p className="px-2.5 py-3 text-center text-[11px] text-zinc-400">
-                                {memberSearch
-                                  ? L("没有匹配的群成员", "No matching members")
-                                  : membersQuery.isError
-                                    ? L("未获取到群成员列表（可能缺少通讯录/群成员权限），可在下方手动添加 open_id", "Could not fetch group members (missing scope); add an open_id manually below")
-                                    : L("暂未发现可选成员，可在下方手动添加 open_id", "No members found yet; add an open_id manually below")}
-                              </p>
-                            )}
-                          </div>
-
-                          {/* 手动添加 open_id 兜底栏 */}
-                          <div className="flex items-center gap-1.5 border-t border-zinc-100 bg-zinc-50/70 px-2 py-1.5">
-                            <input
-                              type="text"
-                              value={manualIgnoredId}
-                              onChange={event => setManualIgnoredId(event.target.value)}
-                              onKeyDown={event => {
-                                if (event.key === 'Enter') {
-                                  event.preventDefault();
-                                  addManualIgnoredMember();
-                                }
-                              }}
-                              placeholder={L("或手动输入飞书 open_id（ou_…）回车添加", "Or enter Lark open_id (ou_…) and press Enter")}
-                              className="h-11 min-w-0 flex-1 rounded-xl border border-zinc-200 bg-white px-3 font-mono text-[16px] text-zinc-800 placeholder:font-sans placeholder:text-zinc-400 sm:h-7 sm:rounded-md sm:px-2 sm:text-[11px]"
-                            />
-                            <button
-                              type="button"
-                              disabled={!manualIgnoredId.trim()}
-                              onClick={addManualIgnoredMember}
-                              className="inline-flex h-11 shrink-0 items-center rounded-xl bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35 sm:h-7 sm:rounded-md sm:px-2.5 sm:text-[11px]"
-                            >
-                              {L("添加", "Add")}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
                   </section>
 
                   {/* 第 3 步：唤起模式（话题内 vs 主线程） */}
@@ -1778,66 +1762,6 @@ export function LarkRegexTriggerDialog({
                           </button>
                         );
                       })}
-                    </div>
-
-                    {/* 同话题后续触发策略（#35） */}
-                    <div className="mt-3 border-t border-zinc-100 pt-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold text-zinc-700">
-                          {L("同话题触发策略", "Same-Thread Trigger Policy")}
-                        </span>
-                        <span className="text-[10px] text-zinc-400">
-                          {L("控制已唤起话题内未 @ 的后续消息", "Controls unmentioned follow-ups in the same thread")}
-                        </span>
-                      </div>
-                      <div
-                        role="radiogroup"
-                        aria-label={L("同话题触发策略", "Same-Thread Trigger Policy")}
-                        className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2"
-                      >
-                        {([
-                          {
-                            value: 'first_only' as const,
-                            title: L("仅首次自动唤起（推荐）", "First Match Only (Default)"),
-                            desc: L("首次命中后同话题未 @ 消息不再重复触发；显式 @ 机器人可继续同会话追问", "Auto-wakes once per thread; follow-up replies require @bot and stay in the same session")
-                          },
-                          {
-                            value: 'every_match' as const,
-                            title: L("每次命中都触发", "Every Matching Message"),
-                            desc: L("同话题内每条命中正则的未 @ 消息都会再次自动唤起", "Triggers on every unmentioned message matching the regex in the thread")
-                          }
-                        ]).map(option => {
-                          const active = threadTriggerPolicy === option.value;
-                          return (
-                            <button
-                              key={option.value}
-                              type="button"
-                              role="radio"
-                              aria-checked={active}
-                              onClick={() => setThreadTriggerPolicy(option.value)}
-                              className={`flex flex-col items-start rounded-xl border p-2.5 text-left transition-all ${
-                                active
-                                  ? 'border-zinc-900 bg-zinc-50 text-zinc-900 ring-1 ring-zinc-900/10'
-                                  : 'border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:text-zinc-900'
-                              }`}
-                            >
-                              <div className="flex w-full items-center justify-between gap-1">
-                                <span className="text-[11px] font-semibold">{option.title}</span>
-                                <span
-                                  className={`grid h-3.5 w-3.5 shrink-0 place-items-center rounded-full border ${
-                                    active ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-300 text-transparent'
-                                  }`}
-                                >
-                                  <Check size={8} />
-                                </span>
-                              </div>
-                              <p className="mt-1 text-[10px] leading-4 text-zinc-500">
-                                {option.desc}
-                              </p>
-                            </button>
-                          );
-                        })}
-                      </div>
                     </div>
                   </section>
 
@@ -1959,11 +1883,321 @@ export function LarkRegexTriggerDialog({
                     <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50/80 px-2.5 py-2 text-[11px] leading-4 text-zinc-500">
                       <Info size={13} className="mt-0.5 shrink-0 text-zinc-400" />
                       <span>
-                        
                         {L("除上方模板外，每次唤起都会", "In addition to this template, every trigger ")}<strong className="font-medium text-zinc-700">{L("自动附带基础上下文", "automatically includes base context")}</strong>{L("（所在群聊名称与 ID、所属机器人、触发规则、发送人、消息时间、原始消息及命中片段），同时完整复用该机器人的预注入 Prompt 与安全门禁。", " (group name/ID, bot, rule, sender, timestamp, full message, and matched text), plus the bot's prompt and safety gates.")}
                       </span>
                     </div>
                   </section>
+
+                  {/* 折叠高级区 #1：发送人过滤与同话题触发策略 */}
+                  <SettingsDisclosureSection
+                    groupId="regex-filter-advanced"
+                    icon={UserX}
+                    title={L('高级过滤与同话题策略', 'Sender Filters & Same-Thread Policy')}
+                    description={L('忽略机器人消息、排除指定群成员 open_id，并控制已唤起话题内后续消息的触发频率。', 'Ignore bot messages, exclude specific group members by open_id, and tune same-thread follow-up triggers.')}
+                    customizedCount={filterAdvancedCustomizedCount}
+                    summaryChips={[
+                      ignoreBotMessages ? L('忽略机器人', 'Ignore bots') : L('允许机器人触发', 'Allow bots'),
+                      ignoredSenderIds.length > 0 ? L(`忽略 ${ignoredSenderIds.length} 位成员`, `${ignoredSenderIds.length} ignored`) : L('未排除成员', 'No excluded members'),
+                      threadTriggerPolicy === 'every_match' ? L('同话题每次命中触发', 'Trigger every match') : L('同话题仅首次触发', 'First match only')
+                    ]}
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200/80 bg-zinc-50/50 px-3 py-2.5">
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-medium text-zinc-800">{L("忽略其他机器人消息", "Ignore bot messages")}</div>
+                          <p className="mt-0.5 text-[10.5px] leading-4 text-zinc-500">{L("默认开启：跳过其他机器人发送的消息，防止多个机器人互相触发死循环。", "On by default: skips messages from other bots to prevent infinite loops.")}</p>
+                        </div>
+                        <Switch size="small" checked={ignoreBotMessages} onChange={setIgnoreBotMessages} />
+                      </div>
+
+                      {/* 忽略指定用户（#34）：可视化群成员多选 + 手动 open_id 兜底 */}
+                      <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/60 p-2.5" data-testid="lark-regex-ignored-members">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <UserX size={13} className="text-zinc-500" />
+                            <span className="text-[11px] font-semibold text-zinc-700">
+                              {L("忽略指定成员", "Ignore Specific Members")}
+                            </span>
+                            {ignoredSenderIds.length > 0 && (
+                              <span className="rounded-full bg-zinc-200/80 px-1.5 py-0.2 text-[10px] font-semibold tabular-nums text-zinc-700">
+                                {ignoredSenderIds.length}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {ignoredSenderIds.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setIgnoredSenderIds([]);
+                                  setIgnoredSenderNames({});
+                                }}
+                                className="inline-flex h-9 items-center rounded-lg px-2.5 text-[12px] text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-800 sm:h-auto sm:rounded-md sm:px-1.5 sm:py-0.5 sm:text-[11px]"
+                              >
+                                {L("清空", "Clear")}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setMemberPickerOpen(prev => !prev)}
+                              data-testid="lark-regex-ignored-members-toggle"
+                              className="inline-flex h-10 items-center gap-1 rounded-xl border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900 sm:h-6 sm:rounded-md sm:px-2 sm:text-[11px]"
+                            >
+                              <Plus size={12} className={`${memberPickerOpen ? 'rotate-45 transition-transform' : 'transition-transform'} sm:h-[11px] sm:w-[11px]`} />
+                              <span>{memberPickerOpen ? L("收起成员列表", "Hide Picker") : L("选择忽略成员", "Pick Members")}</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <p className="mt-1 text-[10px] leading-4 text-zinc-400">
+                          {L("被忽略成员发送的群消息即使命中正则也不会自动触发（按飞书 open_id 稳定匹配）", "Messages from selected members are skipped even if they match the regex (matched by Lark open_id)")}
+                        </p>
+
+                        {ignoredSenderIds.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {ignoredSenderIds.map(openId => {
+                              const displayName = memberNameById[openId] || openId;
+                              return (
+                                <span
+                                  key={openId}
+                                  className="inline-flex max-w-full items-center gap-1 rounded-full border border-zinc-200 bg-white py-0.5 pl-2 pr-1 text-[11px] text-zinc-700 shadow-[0_1px_1px_rgba(0,0,0,.03)]"
+                                >
+                                  <span className="max-w-[140px] truncate font-medium">{displayName}</span>
+                                  {displayName !== openId && (
+                                    <span className="hidden max-w-[90px] truncate font-mono text-[9px] text-zinc-400 sm:inline">
+                                      {openId}
+                                    </span>
+                                  )}
+                                  <HoverTooltip content={L("移除忽略", "Remove")}>
+                                    <button
+                                      type="button"
+                                      aria-label={L(`移除忽略成员 ${displayName}`, `Remove ignored member ${displayName}`)}
+                                      onClick={() => toggleIgnoredMember(openId)}
+                                      className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800 sm:h-4 sm:w-4"
+                                    >
+                                      <X size={13} className="sm:h-[10px] sm:w-[10px]" />
+                                    </button>
+                                  </HoverTooltip>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {memberPickerOpen && (
+                          <div className="mt-2 overflow-hidden rounded-xl border border-zinc-200 bg-white">
+                            <div className="flex items-center gap-2 border-b border-zinc-100 bg-zinc-50/70 px-2.5 py-1.5">
+                              <Search size={14} className="shrink-0 text-zinc-400 sm:h-3 sm:w-3" />
+                              <input
+                                type="text"
+                                value={memberSearch}
+                                onChange={event => setMemberSearch(event.target.value)}
+                                placeholder={L("按成员姓名或 ou_ ID 搜索…", "Search by member name or ou_ ID…")}
+                                className="h-9 min-w-0 flex-1 bg-transparent text-[16px] text-zinc-800 placeholder:text-zinc-400 sm:h-6 sm:text-[11px]"
+                              />
+                              {memberSearch && (
+                                <button
+                                  type="button"
+                                  aria-label={L("清空成员搜索", "Clear member search")}
+                                  onClick={() => setMemberSearch('')}
+                                  className="grid h-9 w-9 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700 sm:h-5 sm:w-5 sm:rounded"
+                                >
+                                  <X size={14} className="sm:h-[10px] sm:w-[10px]" />
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="max-h-[156px] overflow-y-auto p-1">
+                              {!chatId ? (
+                                <p className="px-2.5 py-3 text-center text-[11px] text-zinc-400">
+                                  {L("请先在第 1 步选择目标群聊，再从群成员中勾选", "Select a target group in Step 1 first to browse members")}
+                                </p>
+                              ) : membersQuery.isLoading && memberDirectory.length === 0 ? (
+                                <div className="flex items-center justify-center gap-1.5 py-3 text-[11px] text-zinc-400">
+                                  <LoaderCircle size={12} className="animate-spin" />
+                                  <span>{L("正在读取群成员…", "Loading group members…")}</span>
+                                </div>
+                              ) : filteredMembers.length > 0 ? (
+                                filteredMembers.map(member => {
+                                  const checked = ignoredSenderIds.includes(member.openId);
+                                  return (
+                                    <button
+                                      key={member.openId}
+                                      type="button"
+                                      onClick={() => toggleIgnoredMember(member.openId, member.name)}
+                                      className={`flex min-h-[46px] w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left transition-colors sm:min-h-0 sm:rounded-lg sm:px-2 sm:py-1.5 ${
+                                        checked ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-700 hover:bg-zinc-50'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`grid h-4 w-4 shrink-0 place-items-center rounded border transition-colors ${
+                                          checked ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-300 bg-white text-transparent'
+                                        }`}
+                                      >
+                                        <Check size={10} />
+                                      </span>
+                                      <CircleAvatar name={member.name} size={22} />
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="truncate text-[12px] font-medium">{member.name}</span>
+                                          {member.source === 'recent' && (
+                                            <span className="shrink-0 rounded bg-zinc-100 px-1 py-0.2 text-[9px] text-zinc-500">{L("近期发言", "Recent")}</span>
+                                          )}
+                                        </div>
+                                        <p className="truncate font-mono text-[10px] text-zinc-400">{member.openId}</p>
+                                      </div>
+                                    </button>
+                                  );
+                                })
+                              ) : (
+                                <p className="px-2.5 py-3 text-center text-[11px] text-zinc-400">
+                                  {memberSearch
+                                    ? L("没有匹配的群成员", "No matching members")
+                                    : membersQuery.isError
+                                      ? L("未获取到群成员列表（可能缺少通讯录/群成员权限），可在下方手动添加 open_id", "Could not fetch group members (missing scope); add an open_id manually below")
+                                      : L("暂未发现可选成员，可在下方手动添加 open_id", "No members found yet; add an open_id manually below")}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1.5 border-t border-zinc-100 bg-zinc-50/70 px-2 py-1.5">
+                              <input
+                                type="text"
+                                value={manualIgnoredId}
+                                onChange={event => setManualIgnoredId(event.target.value)}
+                                onKeyDown={event => {
+                                  if (event.key === 'Enter') {
+                                    event.preventDefault();
+                                    addManualIgnoredMember();
+                                  }
+                                }}
+                                placeholder={L("或手动输入飞书 open_id（ou_…）回车添加", "Or enter Lark open_id (ou_…) and press Enter")}
+                                className="h-11 min-w-0 flex-1 rounded-xl border border-zinc-200 bg-white px-3 font-mono text-[16px] text-zinc-800 placeholder:font-sans placeholder:text-zinc-400 sm:h-7 sm:rounded-md sm:px-2 sm:text-[11px]"
+                              />
+                              <button
+                                type="button"
+                                disabled={!manualIgnoredId.trim()}
+                                onClick={addManualIgnoredMember}
+                                className="inline-flex h-11 shrink-0 items-center rounded-xl bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35 sm:h-7 sm:rounded-md sm:px-2.5 sm:text-[11px]"
+                              >
+                                {L("添加", "Add")}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 同话题后续触发策略（#35） */}
+                      <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/40 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11.5px] font-semibold text-zinc-700">
+                            {L("同话题触发策略", "Same-Thread Trigger Policy")}
+                          </span>
+                          <span className="text-[10.5px] text-zinc-400">
+                            {L("控制已唤起话题内未 @ 的后续消息", "Controls unmentioned follow-ups in the same thread")}
+                          </span>
+                        </div>
+                        <div
+                          role="radiogroup"
+                          aria-label={L("同话题触发策略", "Same-Thread Trigger Policy")}
+                          className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2"
+                        >
+                          {([
+                            {
+                              value: 'first_only' as const,
+                              title: L("仅首次自动唤起（推荐）", "First Match Only (Default)"),
+                              desc: L("首次命中后同话题未 @ 消息不再重复触发；显式 @ 机器人可继续同会话追问", "Auto-wakes once per thread; follow-up replies require @bot and stay in the same session")
+                            },
+                            {
+                              value: 'every_match' as const,
+                              title: L("每次命中都触发", "Every Matching Message"),
+                              desc: L("同话题内每条命中正则的未 @ 消息都会再次自动唤起", "Triggers on every unmentioned message matching the regex in the thread")
+                            }
+                          ]).map(option => {
+                            const active = threadTriggerPolicy === option.value;
+                            return (
+                              <button
+                                key={option.value}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                onClick={() => setThreadTriggerPolicy(option.value)}
+                                className={`flex flex-col items-start rounded-xl border p-2.5 text-left transition-all ${
+                                  active
+                                    ? 'border-zinc-900 bg-white text-zinc-900 ring-1 ring-zinc-900/10'
+                                    : 'border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:text-zinc-900'
+                                }`}
+                              >
+                                <div className="flex w-full items-center justify-between gap-1">
+                                  <span className="text-[11px] font-semibold">{option.title}</span>
+                                  <span
+                                    className={`grid h-3.5 w-3.5 shrink-0 place-items-center rounded-full border ${
+                                      active ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-300 text-transparent'
+                                    }`}
+                                  >
+                                    <Check size={8} />
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-[10px] leading-4 text-zinc-500">
+                                  {option.desc}
+                                </p>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </SettingsDisclosureSection>
+
+                  {/* 折叠高级区 #2：历史消息试跑与批量回扫 */}
+                  <SettingsDisclosureSection
+                    groupId="regex-backfill-advanced"
+                    icon={Zap}
+                    title={L('历史消息试跑与批量回扫', 'History Test & Batch Backfill')}
+                    description={L('对群内最近 50 条历史消息做命中回扫，按勾选安全补发（带幂等去重与二次确认）。', 'Backfill matched historical messages from the last 50 group messages with idempotent deduplication.')}
+                    summaryChips={[
+                      chatId
+                        ? L(`命中 ${selectionStats.matchedIds.length} 条 · 待补 ${selectionStats.uncompensatedMatchedIds.length} 条`, `${selectionStats.matchedIds.length} matched · ${selectionStats.uncompensatedMatchedIds.length} pending`)
+                        : L('请先选择目标群聊', 'Select a group first')
+                    ]}
+                  >
+                    <div className="space-y-2.5 text-[12px]">
+                      <p className="text-[11.5px] leading-5 text-zinc-500">
+                        {chatId
+                          ? L(
+                              `当前群聊最近 ${messages.length} 条消息中，共命中 ${selectionStats.matchedIds.length} 条（已补偿 ${selectionStats.compensatedMatchedCount} 条，未补偿 ${selectionStats.uncompensatedMatchedIds.length} 条）。`,
+                              `Among the last ${messages.length} messages, ${selectionStats.matchedIds.length} matched (${selectionStats.compensatedMatchedCount} already backfilled, ${selectionStats.uncompensatedMatchedIds.length} pending).`
+                            )
+                          : L('先在第 1 步选择机器人与所在群聊，即可加载历史消息进行试跑与批量补偿。', 'Select a bot and target group above to preview history and run batch backfill.')}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPreviewCollapsed(false);
+                            setFilterMode('matched');
+                            setMobilePane('preview');
+                          }}
+                          className="ui-press inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50"
+                        >
+                          <Filter size={12} />
+                          <span>{L("在预览栏仅看命中消息", "Show Matches in Preview")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!chatId || !hasValidActiveRegex || selectionStats.uncompensatedMatchedIds.length === 0 || anyBatchBusy || !selectedBot?.setupComplete}
+                          onClick={() => {
+                            setSelectedMessageIds(new Set(selectionStats.uncompensatedMatchedIds));
+                            setBatchBackfillConfirmOpen(true);
+                          }}
+                          className="ui-press inline-flex h-9 items-center gap-1.5 rounded-lg bg-zinc-900 px-3 text-[12px] font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {anyBatchBusy ? <LoaderCircle size={12} className="animate-spin" /> : <Zap size={12} />}
+                          <span>{L(`批量补偿未命中 (${selectionStats.uncompensatedMatchedIds.length})`, `Backfill Pending (${selectionStats.uncompensatedMatchedIds.length})`)}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </SettingsDisclosureSection>
                 </>
               )}
               </div>
@@ -2008,6 +2242,16 @@ export function LarkRegexTriggerDialog({
               )}
 
               <div className="ml-auto flex flex-1 shrink-0 items-center justify-end gap-2 sm:ml-0 sm:flex-none sm:gap-1.5">
+                {dirty && (
+                  <button
+                    type="button"
+                    disabled={saveRule.isPending}
+                    onClick={handleDiscardRule}
+                    className="inline-flex h-11 items-center rounded-xl border border-zinc-200 bg-white px-3 text-[13px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-45 sm:h-8 sm:rounded-lg sm:px-2.5 sm:text-[12px]"
+                  >
+                    {L("放弃改动", "Discard")}
+                  </button>
+                )}
                 {chatId && (
                   <button
                     type="button"
@@ -2183,10 +2427,7 @@ export function LarkRegexTriggerDialog({
                     <button
                       type="button"
                       disabled={selectionStats.selectedCount === 0 || anyBatchBusy || !selectedBot?.setupComplete}
-                      onClick={() => {
-                        const targets = messages.filter(item => selectedMessageIds.has(item.messageId));
-                        void runBackfill(targets, false);
-                      }}
+                      onClick={() => setBatchBackfillConfirmOpen(true)}
                       className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-zinc-900 px-3 text-[11px] font-medium text-white shadow-sm transition-all hover:bg-zinc-800 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       {anyBatchBusy ? <LoaderCircle size={11} className="animate-spin" /> : <Zap size={11} />}
@@ -2408,11 +2649,32 @@ export function LarkRegexTriggerDialog({
     </div>
   ) : null;
 
+  const batchBackfillConfirmDialog = (
+    <ConfirmDialog
+      open={batchBackfillConfirmOpen}
+      tone="warning"
+      title={L(`确认批量补偿 ${selectionStats.selectedCount} 条历史消息？`, `Backfill ${selectionStats.selectedCount} historical message(s)?`)}
+      description={L(
+        `将由机器人「${selectedBot?.name || botId}」向选中的 ${selectionStats.selectedCount} 条历史命中消息依次发起任务（已补偿过的消息会自动幂等跳过）。`,
+        `Bot "${selectedBot?.name || botId}" will dispatch turns for the ${selectionStats.selectedCount} selected message(s) (previously backfilled items are skipped idempotently).`
+      )}
+      confirmLabel={L("确认批量补偿", "Confirm Backfill")}
+      busy={anyBatchBusy}
+      onCancel={() => { if (!anyBatchBusy) setBatchBackfillConfirmOpen(false); }}
+      onConfirm={() => {
+        const targets = messages.filter(item => selectedMessageIds.has(item.messageId));
+        setBatchBackfillConfirmOpen(false);
+        void runBackfill(targets, false);
+      }}
+    />
+  );
+
   if (embedded) {
     return (
       <>
         {panelContent}
         {promptEditorModal}
+        {batchBackfillConfirmDialog}
         {toast.toast}
       </>
     );
@@ -2425,6 +2687,7 @@ export function LarkRegexTriggerDialog({
     >
       {panelContent}
       {promptEditorModal}
+      {batchBackfillConfirmDialog}
       {toast.toast}
     </div>
   );

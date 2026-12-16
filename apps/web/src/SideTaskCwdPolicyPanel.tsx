@@ -14,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  SlidersHorizontal,
   Trash2
 } from 'lucide-react';
 import { Checkbox, Input, Segmented, Switch } from 'antd';
@@ -29,9 +30,12 @@ import {
   type WorkspaceRouteHint
 } from '@agent-dock/agent-dock-shared';
 import { api, type Project } from './api';
+import { Disclosure } from './Disclosure';
+import { HoverTooltip } from './HoverTooltip';
 import { Spinner } from './Loaders';
-import { useToast } from './Toast';
 import { useBi, useLocale } from './i18n';
+import { SettingsDirtyBar, SettingsDisclosureSection } from './settings/SettingsPrimitives';
+import { useSettingsDirtyGuard } from './settings/settings-context';
 import {
   cloneCwdPolicy,
   createBlankWorkspaceHint,
@@ -52,6 +56,7 @@ interface WorkspaceRouteCardProps {
   workspace: WorkspaceRouteHint;
   index: number;
   total: number;
+  defaultExpanded?: boolean;
   directoryPickerAvailable: boolean;
   serverWarnings: CwdPolicyWarning[];
   validationIssues: CwdDraftValidationIssue[];
@@ -66,6 +71,7 @@ function WorkspaceRouteCard({
   workspace,
   index,
   total,
+  defaultExpanded = false,
   directoryPickerAvailable,
   serverWarnings,
   validationIssues,
@@ -77,7 +83,12 @@ function WorkspaceRouteCard({
 }: WorkspaceRouteCardProps) {
   const L = useBi();
   const [aliasesDraft, setAliasesDraft] = useState(() => formatAliasesInput(workspace.aliases));
+  const [expanded, setExpanded] = useState(defaultExpanded || validationIssues.length > 0);
   const serializedAliases = useMemo(() => formatAliasesInput(workspace.aliases), [workspace.aliases]);
+
+  useEffect(() => {
+    if (validationIssues.length > 0) setExpanded(true);
+  }, [validationIssues.length]);
 
   useEffect(() => {
     if (parseAliasesInput(aliasesDraft).join('\u0000') !== (workspace.aliases ?? []).join('\u0000')) {
@@ -101,7 +112,7 @@ function WorkspaceRouteCard({
           : 'border-zinc-200/75 bg-zinc-50/75 opacity-80'
       }`}
     >
-      <div className="flex flex-wrap items-center gap-2 border-b border-zinc-100 px-3 py-2">
+      <div className={`flex flex-wrap items-center gap-2 px-3 py-2 ${expanded ? 'border-b border-zinc-100' : ''}`}>
         <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-zinc-100 px-1.5 font-mono text-[10.5px] font-semibold tabular-nums text-zinc-500">
           #{index + 1}
         </span>
@@ -129,20 +140,37 @@ function WorkspaceRouteCard({
           </button>
         </div>
 
-        <code className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-zinc-800">
-          {workspace.id.trim() || L('未命名', 'unnamed')}
-        </code>
+        <button
+          type="button"
+          aria-expanded={expanded}
+          data-testid={`cwd-workspace-expand-${index}`}
+          onClick={() => setExpanded(prev => !prev)}
+          className="flex min-h-[36px] min-w-0 flex-1 flex-wrap items-center gap-1.5 rounded-md px-1 text-left transition-colors hover:bg-zinc-50 sm:min-h-0"
+        >
+          <ChevronRight size={13} className={`shrink-0 text-zinc-400 transition-transform ${expanded ? 'rotate-90 text-zinc-700' : ''}`}/>
+          <span className="truncate text-[12.5px] font-medium text-zinc-900">
+            {workspace.name.trim() || workspace.id.trim() || L('未命名工作区', 'Unnamed workspace')}
+          </span>
+          <code className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-zinc-700">
+            {workspace.id.trim() || L('未命名', 'unnamed')}
+          </code>
+          {!expanded && workspace.path.trim() && (
+            <span className="max-w-[220px] truncate font-mono text-[11px] text-zinc-400">
+              {workspace.path.trim()}
+            </span>
+          )}
+        </button>
 
         {serverWarnings.map((warning, warnIdx) => (
-          <span
-            key={warnIdx}
-            title={warning.message}
-            data-testid={`cwd-workspace-warning-${workspace.id || index}`}
-            className="inline-flex max-w-[260px] items-center gap-1 truncate rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10.5px] font-medium text-amber-700"
-          >
-            <AlertTriangle size={10} className="shrink-0"/>
-            <span className="truncate">{warning.message}</span>
-          </span>
+          <HoverTooltip key={warnIdx} content={warning.message}>
+            <span
+              data-testid={`cwd-workspace-warning-${workspace.id || index}`}
+              className="inline-flex max-w-[240px] items-center gap-1 truncate rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10.5px] font-medium text-amber-700"
+            >
+              <AlertTriangle size={10} className="shrink-0"/>
+              <span className="truncate">{warning.message}</span>
+            </span>
+          </HoverTooltip>
         ))}
 
         <div className="ml-auto flex items-center gap-2">
@@ -166,6 +194,7 @@ function WorkspaceRouteCard({
         </div>
       </div>
 
+      <Disclosure open={expanded}>
       <div className="space-y-2.5 p-3">
         <div className="grid gap-2.5 sm:grid-cols-2">
           <div>
@@ -273,6 +302,7 @@ function WorkspaceRouteCard({
           </div>
         )}
       </div>
+      </Disclosure>
     </div>
   );
 }
@@ -286,7 +316,6 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
   const L = useBi();
   const locale = useLocale();
   const queryClient = useQueryClient();
-  const { toast, show: showToast } = useToast(4_500);
 
   const policyQuery = useQuery({
     queryKey: ['assistant-cwd-policy'],
@@ -308,9 +337,9 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
 
   const [draft, setDraft] = useState<AssistantCwdPolicy>(() => cloneCwdPolicy(DEFAULT_CWD_POLICY));
   const [hydrated, setHydrated] = useState(false);
-  const [previewOpen, setPreviewOpen] = useState(false);
   const [copiedPreview, setCopiedPreview] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; message: string }>();
+  const [newlyAddedRowKey, setNewlyAddedRowKey] = useState<string>();
 
   const rowKeysRef = useRef<string[]>([]);
   const manualIdKeysRef = useRef<Set<string>>(new Set());
@@ -400,6 +429,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
     const created = createBlankWorkspaceHint(draft.workspaces, locale);
     const rowKey = `wk_${nextRowKeyRef.current++}`;
     rowKeysRef.current = [...rowKeysRef.current, rowKey];
+    setNewlyAddedRowKey(rowKey);
     updateDraft(current => ({ ...current, workspaces: [...current.workspaces, created] }));
   };
 
@@ -409,6 +439,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
     const rowKey = `wk_${nextRowKeyRef.current++}`;
     rowKeysRef.current = [...rowKeysRef.current, rowKey];
     manualIdKeysRef.current.add(rowKey);
+    setNewlyAddedRowKey(rowKey);
     updateDraft(current => ({ ...current, workspaces: [...current.workspaces, created] }));
   };
 
@@ -475,18 +506,17 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
       const saved = cloneCwdPolicy(result.policy);
       syncRowKeys(saved.workspaces, true);
       setDraft(saved);
+      setNewlyAddedRowKey(undefined);
       queryClient.setQueryData(['assistant-cwd-policy'], result);
       const message = L(
         '目录路由策略已保存，主会话下一轮将立即热生效（无需重启或交接）。',
         'Directory routing policy saved — hot-reloaded on the next main-session turn (no restart needed).'
       );
       setFeedback({ ok: true, message });
-      showToast(message, 'success');
     },
     onError: error => {
       const message = error instanceof Error ? error.message : String(error);
       setFeedback({ ok: false, message });
-      showToast(message, 'error');
     }
   });
 
@@ -496,18 +526,17 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
       const resetPolicy = cloneCwdPolicy(result.policy);
       syncRowKeys(resetPolicy.workspaces, true);
       setDraft(resetPolicy);
+      setNewlyAddedRowKey(undefined);
       queryClient.setQueryData(['assistant-cwd-policy'], result);
       const message = L(
         '已恢复默认目录策略（未传 --cwd 时默认继承主会话工作目录）。',
         'Reset to default directory policy (inherits the main session directory when --cwd is omitted).'
       );
       setFeedback({ ok: true, message });
-      showToast(message, 'info');
     },
     onError: error => {
       const message = error instanceof Error ? error.message : String(error);
       setFeedback({ ok: false, message });
-      showToast(message, 'error');
     }
   });
 
@@ -543,14 +572,48 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
     };
   }, [draft.defaultCwdMode, enabledWorkspaces.length, L]);
 
+  const baselineSnapshot = useMemo(
+    () => JSON.stringify(prepareCwdPolicyPayload(policyQuery.data?.policy ?? DEFAULT_CWD_POLICY)),
+    [policyQuery.data?.policy]
+  );
+  const draftSnapshot = useMemo(() => JSON.stringify(preparedPayload), [preparedPayload]);
+  const dirty = hydrated && draftSnapshot !== baselineSnapshot;
   const canSave = validationIssues.length === 0 && !saveMutation.isPending && !resetMutation.isPending;
+
+  const handleDiscard = () => {
+    const baseline = cloneCwdPolicy(policyQuery.data?.policy ?? DEFAULT_CWD_POLICY);
+    syncRowKeys(baseline.workspaces, true);
+    setDraft(baseline);
+    setNewlyAddedRowKey(undefined);
+    setFeedback(undefined);
+  };
+
+  useSettingsDirtyGuard('side-task-cwd', {
+    dirty,
+    label: L('侧边任务默认目录与目录路由', 'Side-Task Directory Routing'),
+    onSave: async () => {
+      if (!canSave) return false;
+      try {
+        await saveMutation.mutateAsync();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    onDiscard: handleDiscard
+  });
+
+  const firstIssueReason = validationIssues[0]
+    ? L(validationIssues[0].zh, validationIssues[0].en)
+    : undefined;
+  const advancedCustomizedCount = (draft.extraGuidance?.trim() ? 1 : 0);
 
   return (
     <section
       data-testid="side-task-cwd-policy"
-      className="border-t border-zinc-100 px-4 py-4 sm:px-5"
+      data-settings-field="subtask-cwd-policy"
+      className="scroll-mt-4 border-t border-zinc-100 px-4 py-4 sm:px-5"
     >
-      {toast}
 
       {/* Section header */}
       <div className="flex items-start justify-between gap-3">
@@ -742,18 +805,18 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                 </div>
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
                   {importableProjects.map(project => (
-                    <button
-                      key={project.id}
-                      type="button"
-                      disabled={draft.workspaces.length >= CWD_POLICY_MAX_WORKSPACES}
-                      onClick={() => handleImportProject(project)}
-                      title={project.cwd}
-                      data-testid={`cwd-import-project-${project.name}`}
-                      className="ui-press inline-flex min-h-[36px] items-center gap-1 rounded-full border border-zinc-200 bg-white px-3 py-1 text-[12px] font-medium text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 disabled:opacity-40 sm:min-h-0 sm:px-2.5 sm:text-[11px]"
-                    >
-                      <Plus size={10} className="text-zinc-400"/>
-                      <span>{project.name}</span>
-                    </button>
+                    <HoverTooltip key={project.id} content={project.cwd}>
+                      <button
+                        type="button"
+                        disabled={draft.workspaces.length >= CWD_POLICY_MAX_WORKSPACES}
+                        onClick={() => handleImportProject(project)}
+                        data-testid={`cwd-import-project-${project.name}`}
+                        className="ui-press inline-flex min-h-[36px] items-center gap-1 rounded-full border border-zinc-200 bg-white px-3 py-1 text-[12px] font-medium text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 disabled:opacity-40 sm:min-h-0 sm:px-2.5 sm:text-[11px]"
+                      >
+                        <Plus size={10} className="text-zinc-400"/>
+                        <span>{project.name}</span>
+                      </button>
+                    </HoverTooltip>
                   ))}
                 </div>
               </div>
@@ -778,6 +841,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                       workspace={workspace}
                       index={index}
                       total={draft.workspaces.length}
+                      defaultExpanded={rowKey === newlyAddedRowKey}
                       directoryPickerAvailable={directoryPickerAvailable}
                       serverWarnings={wsWarnings}
                       validationIssues={wsIssues}
@@ -793,64 +857,65 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
             )}
           </div>
 
-          {/* Extra Directory Guidance */}
-          <div className="rounded-xl border border-zinc-200 bg-white p-3">
-            <div className="flex items-center justify-between">
-              <label className={labelClass}>{L('补充目录路由说明（可选，随策略注入）', 'Extra directory routing notes (optional)')}</label>
-              <span className="font-mono text-[10.5px] tabular-nums text-zinc-400">
-                {(draft.extraGuidance ?? '').length}/{CWD_POLICY_EXTRA_GUIDANCE_MAX_CHARS}
-              </span>
-            </div>
-            <Input.TextArea
-              rows={2}
-              className="mt-1 text-[12px]"
-              maxLength={CWD_POLICY_EXTRA_GUIDANCE_MAX_CHARS}
-              value={draft.extraGuidance ?? ''}
-              placeholder={L(
-                '例如：纯浏览器操作、飞书消息或跨仓调研一律省略 --cwd 走中性目录；改仓库源码必须传对应仓库绝对路径。',
-                'e.g. Omit --cwd for browser or cross-repo tasks; always pass the exact repo path for code edits.'
-              )}
-              aria-label={L('补充目录路由说明', 'Extra directory routing notes')}
-              data-testid="cwd-extra-guidance"
-              onChange={event => updateDraft(current => ({ ...current, extraGuidance: event.target.value }))}
-            />
-          </div>
+          {/* 高级选项：补充目录说明与 XML 实时注入预览（默认折叠） */}
+          <SettingsDisclosureSection
+            groupId="cwd-advanced"
+            icon={SlidersHorizontal}
+            title={L('高级：补充目录说明与 XML 注入预览', 'Advanced: Extra Guidance & XML Injection Preview')}
+            description={L('追加自定义目录路由说明，或查看实际注入主会话上下文的 <agentdock-directory-routing> 原始文本。', 'Add optional guidance or inspect the rendered <agentdock-directory-routing> XML injected into the main session.')}
+            customizedCount={advancedCustomizedCount}
+            summaryChips={[
+              L(`${liveRenderedPrompt.length} 字符预览`, `${liveRenderedPrompt.length} chars preview`)
+            ]}
+          >
+            <div className="space-y-3.5">
+              <div>
+                <div className="flex items-center justify-between">
+                  <label className={labelClass}>{L('补充目录路由说明（可选，随策略注入）', 'Extra directory routing notes (optional)')}</label>
+                  <span className="font-mono text-[10.5px] tabular-nums text-zinc-400">
+                    {(draft.extraGuidance ?? '').length}/{CWD_POLICY_EXTRA_GUIDANCE_MAX_CHARS}
+                  </span>
+                </div>
+                <Input.TextArea
+                  rows={2}
+                  className="mt-1 text-[12px]"
+                  maxLength={CWD_POLICY_EXTRA_GUIDANCE_MAX_CHARS}
+                  value={draft.extraGuidance ?? ''}
+                  placeholder={L(
+                    '例如：纯浏览器操作、飞书消息或跨仓调研一律省略 --cwd 走中性目录；改仓库源码必须传对应仓库绝对路径。',
+                    'e.g. Omit --cwd for browser or cross-repo tasks; always pass the exact repo path for code edits.'
+                  )}
+                  aria-label={L('补充目录路由说明', 'Extra directory routing notes')}
+                  data-testid="cwd-extra-guidance"
+                  onChange={event => updateDraft(current => ({ ...current, extraGuidance: event.target.value }))}
+                />
+              </div>
 
-          {/* Collapsible Live Prompt Preview */}
-          <div className="overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50/70">
-            <div className="flex items-center justify-between gap-2 px-3 py-1.5 sm:py-2">
-              <button
-                type="button"
-                data-testid="cwd-preview-toggle"
-                onClick={() => setPreviewOpen(open => !open)}
-                className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2 text-left text-[12px] font-medium text-zinc-800 hover:text-zinc-950 sm:min-h-0"
-              >
-                {previewOpen ? <ChevronDown size={14} className="shrink-0 text-zinc-400"/> : <ChevronRight size={14} className="shrink-0 text-zinc-400"/>}
-                <Eye size={13} className="shrink-0 text-zinc-500"/>
-                <span className="truncate">{L('实时注入预览（<agentdock-directory-routing>）', 'Live Injection Preview (<agentdock-directory-routing>)')}</span>
-                <span
-                  data-testid="cwd-preview-char-count"
-                  className="shrink-0 rounded-full border border-zinc-200 bg-white px-2 py-px font-mono text-[10.5px] tabular-nums text-zinc-500"
-                >
-                  {liveRenderedPrompt.length} {L('字符', 'chars')}
-                </span>
-              </button>
-              {liveRenderedPrompt && (
-                <button
-                  type="button"
-                  onClick={() => void handleCopyPreview()}
-                  className="inline-flex h-9 shrink-0 items-center gap-1 rounded border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 sm:h-6 sm:px-2 sm:text-[11px]"
-                >
-                  {copiedPreview ? <Check size={11} className="text-emerald-600"/> : <Copy size={11}/>}
-                  <span>{copiedPreview ? L('已复制', 'Copied') : L('复制', 'Copy')}</span>
-                </button>
-              )}
-            </div>
-
-            {previewOpen && (
-              <div className="border-t border-zinc-200/80 bg-white p-3" data-testid="cwd-preview-body">
+              <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3" data-testid="cwd-preview-body">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-zinc-700">
+                    <Eye size={13} className="shrink-0 text-zinc-500"/>
+                    <span className="truncate">{L('实时注入预览（<agentdock-directory-routing>）', 'Live Injection Preview (<agentdock-directory-routing>)')}</span>
+                    <span
+                      data-testid="cwd-preview-char-count"
+                      className="shrink-0 rounded-full border border-zinc-200 bg-white px-2 py-px font-mono text-[10.5px] tabular-nums text-zinc-500"
+                    >
+                      {liveRenderedPrompt.length} {L('字符', 'chars')}
+                    </span>
+                  </div>
+                  {liveRenderedPrompt && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyPreview()}
+                      className="inline-flex h-9 shrink-0 items-center gap-1 rounded border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 sm:h-6 sm:px-2 sm:text-[11px]"
+                    >
+                      {copiedPreview ? <Check size={11} className="text-emerald-600"/> : <Copy size={11}/>}
+                      <span>{copiedPreview ? L('已复制', 'Copied') : L('复制', 'Copy')}</span>
+                    </button>
+                  )}
+                </div>
                 {liveRenderedPrompt ? (
-                  <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-zinc-50 p-2.5 font-mono text-[11px] leading-[1.55] text-zinc-700 ring-1 ring-zinc-200/70">
+                  <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-white p-2.5 font-mono text-[11px] leading-[1.55] text-zinc-700 ring-1 ring-zinc-200/70">
                     {liveRenderedPrompt}
                   </pre>
                 ) : (
@@ -862,8 +927,8 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                   </p>
                 )}
               </div>
-            )}
-          </div>
+            </div>
+          </SettingsDisclosureSection>
 
           {/* Global validation issues & server warnings */}
           {globalIssues.length > 0 && (
@@ -888,46 +953,45 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
             </div>
           )}
 
-          {feedback && (
-            <div
-              data-testid="cwd-policy-feedback-banner"
-              className={`ui-status-banner-in flex items-start gap-2 rounded-lg border px-3 py-2 text-[12px] leading-5 ${
-                feedback.ok
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                  : 'border-red-200 bg-red-50 text-red-700'
-              }`}
-            >
-              {feedback.ok ? <Check size={13} className="mt-0.5 shrink-0"/> : <AlertTriangle size={13} className="mt-0.5 shrink-0"/>}
-              <span>{feedback.message}</span>
-            </div>
-          )}
-
-          {/* Footer Action Bar */}
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50/75 px-3 py-2.5 sm:py-2">
-            <button
-              type="button"
-              disabled={resetMutation.isPending || saveMutation.isPending}
-              onClick={() => resetMutation.mutate()}
-              data-testid="cwd-policy-reset-button"
-              className="ui-press inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-8 sm:flex-none sm:rounded-md sm:text-[12px]"
-            >
-              {resetMutation.isPending ? <Spinner size={12}/> : <RotateCcw size={12}/>}
-              <span>{L('恢复默认', 'Reset Defaults')}</span>
-            </button>
-
-            <div className="flex flex-1 items-center justify-end gap-2 sm:ml-auto sm:flex-none">
+          {/* 统一粘底保存条（替代会被父容器裁切的局部 Toast） */}
+          <SettingsDirtyBar
+            dirty={dirty}
+            saving={saveMutation.isPending}
+            saveDisabled={!canSave}
+            disabledReason={firstIssueReason}
+            savedMessage={feedback?.ok ? feedback.message : undefined}
+            errorMessage={feedback && !feedback.ok ? feedback.message : undefined}
+            saveLabel={L('保存目录策略并热生效', 'Save & Hot-Reload')}
+            onSave={() => saveMutation.mutate()}
+            onDiscard={handleDiscard}
+            extraActions={
               <button
                 type="button"
-                disabled={!canSave}
-                onClick={() => saveMutation.mutate()}
-                data-testid="cwd-policy-save-button"
-                className="ui-press inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 text-[12.5px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40 sm:h-8 sm:w-auto sm:rounded-md sm:text-[12px]"
+                disabled={resetMutation.isPending || saveMutation.isPending}
+                onClick={() => resetMutation.mutate()}
+                data-testid="cwd-policy-reset-button"
+                className="ui-press inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:min-h-[34px] sm:rounded-lg sm:text-[12px]"
               >
-                {saveMutation.isPending && <Spinner size={12}/>}
-                <span>{L('保存目录策略并热生效', 'Save & Hot-Reload')}</span>
+                {resetMutation.isPending ? <Spinner size={12}/> : <RotateCcw size={12}/>}
+                <span>{L('恢复默认', 'Reset Defaults')}</span>
+              </button>
+            }
+          />
+
+          {!dirty && (draft.defaultCwdMode !== 'inherit_main' || draft.workspaces.length > 0) && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={resetMutation.isPending || saveMutation.isPending}
+                onClick={() => resetMutation.mutate()}
+                data-testid="cwd-policy-reset-button"
+                className="ui-press inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40 sm:min-h-[30px]"
+              >
+                {resetMutation.isPending ? <Spinner size={12}/> : <RotateCcw size={12}/>}
+                <span>{L('恢复默认', 'Reset Defaults')}</span>
               </button>
             </div>
-          </div>
+          )}
         </div>
       )}
     </section>

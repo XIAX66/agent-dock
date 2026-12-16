@@ -1,10 +1,11 @@
 import { Spinner } from './Loaders';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Bot, CheckCircle2, MessagesSquare, Plug, Plus, Puzzle, RefreshCw, Search, X } from 'lucide-react';
+import { AlertTriangle, BarChart3, Bot, CheckCircle2, KeyRound, MessagesSquare, Plug, Plus, Puzzle, RefreshCw, Search, Sparkles, X } from 'lucide-react';
 import { Input, Segmented } from 'antd';
 import { api, type Agent, type RescanAgentsResult } from './api';
 import { ConfirmDialog } from './ui-controls';
+import { HoverTooltip } from './HoverTooltip';
 import { useModalFocusTrap } from './useModalFocusTrap';
 import {
   agentToDraft,
@@ -30,6 +31,13 @@ import { AgentIcon } from './AgentIcon';
 import { AgentUsagePanel } from './AgentUsagePanel';
 import { clearCachedAgentModels } from './model-cache';
 import { useBi } from './i18n';
+import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
+import {
+  SettingsCard,
+  SettingsDisclosureSection,
+  SettingsScopeBanner,
+  SettingsStatusPill
+} from './settings/SettingsPrimitives';
 
 const labelClass = 'text-[12px] font-medium text-zinc-700';
 
@@ -174,7 +182,14 @@ export function AgentsManagePanel({
 }) {
   const L = useBi();
   const queryClient = useQueryClient();
+  const { deepLink, navigateDeep } = useSettingsDeepLink('agents');
   const agents = useQuery({ queryKey: ['agents-admin'], queryFn: () => api.agents(true), refetchOnWindowFocus: false });
+  const enginesQuery = useQuery({
+    queryKey: ['execution-engines'],
+    queryFn: () => api.executionEngines(false),
+    refetchOnWindowFocus: false,
+    staleTime: 30_000
+  });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isNew, setIsNew] = useState(false);
   const [draft, setDraft] = useState<AgentFormDraft>(newAgentDraft());
@@ -195,6 +210,23 @@ export function AgentsManagePanel({
   const selected: Agent | undefined = selectedId ? sorted.find(agent => agent.id === selectedId) : undefined;
   const isBuiltin = Boolean(selected?.builtin) && !isNew;
 
+  // 默认选中第一个可用 Agent，避免首屏空白并确保搜索直达折叠区时节点已挂载
+  useEffect(() => {
+    if (isNew || selectedId || sorted.length === 0) return;
+    const preferred = sorted.find(a => !a.disabled) ?? sorted[0];
+    if (preferred) setSelectedId(preferred.id);
+  }, [isNew, selectedId, sorted]);
+
+  // 响应深链 itemId 选中指定 Agent
+  useEffect(() => {
+    if (!deepLink?.itemId) return;
+    const target = sorted.find(a => a.id === deepLink.itemId);
+    if (target && !dirty) {
+      setIsNew(false);
+      setSelectedId(target.id);
+    }
+  }, [deepLink?.itemId, deepLink?.nonce, sorted, dirty]);
+
   useEffect(() => {
     setSaveMessage(undefined);
     setProbeResult(undefined);
@@ -214,6 +246,12 @@ export function AgentsManagePanel({
   const errorByField = useMemo(() => new Map<FormError['field'], string>(errors.map(error => [error.field, error.message])), [errors]);
   const valid = canSave(draft, { builtin: isBuiltin, dotenvErrors });
   const cliLaunchHint = useMemo(() => isBuiltin ? undefined : detectKnownCliLaunchHint(draft.command, draft.args), [isBuiltin, draft.command, draft.args]);
+
+  const activeEnvCount = useMemo(
+    () => (draft.envEntries ?? []).filter(entry => entry.key.trim() || entry.value !== '').length,
+    [draft.envEntries]
+  );
+  const extraModelsCount = (draft.extraModels ?? []).length;
 
   const patch = (partial: Partial<AgentFormDraft>) => {
     setDraft(current => ({ ...current, ...partial }));
@@ -259,31 +297,48 @@ export function AgentsManagePanel({
       void queryClient.invalidateQueries({ queryKey: ['agents'] });
     }
   });
+
+  // BUG-10：当草稿干净且并非新建 Agent 时，仅调用模型探测，绝不无谓发起 PUT /api/agents/:id
   const probe = useMutation({
     mutationFn: async () => {
+      if (!dirty && !isNew && selected) {
+        const models = await api.agentModels(selected.id, undefined, true);
+        return { saved: selected, models, didSave: false };
+      }
       const saved = await submitDraft();
       const models = await api.agentModels(saved.id, undefined, true);
-      return { saved, models };
+      return { saved, models, didSave: true };
     },
-    onSuccess: ({ saved, models }) => {
-      setDraft(agentToDraft(saved));
+    onSuccess: ({ saved, models, didSave }) => {
+      if (didSave) {
+        setDraft(agentToDraft(saved));
+        setDirty(false);
+        setDotenvErrors([]);
+        setResetSeq(seq => seq + 1);
+        setIsNew(false);
+        setSelectedId(saved.id);
+        void queryClient.invalidateQueries({ queryKey: ['agents-admin'] });
+        void queryClient.invalidateQueries({ queryKey: ['agents'] });
+      }
       setSaveMessage(undefined);
       setProbeOk(true);
+      const prefixZh = didSave ? '已保存，' : '';
+      const prefixEn = didSave ? 'Saved — ' : '';
       setProbeResult(models.models.length
-        ? L(`已保存，探测到 ${models.models.length} 个模型${models.defaultModel ? `，默认 ${models.defaultModel}` : ''}${models.warning ? `；${models.warning}` : ''}`, `Saved — detected ${models.models.length} model(s)${models.defaultModel ? `, default ${models.defaultModel}` : ''}${models.warning ? `; ${models.warning}` : ''}`)
-        : L(`已保存，但这个 Agent 没有报告可用模型${models.warning ? `；${models.warning}` : '。它仍可启动，模型可在新建会话时选择。'}`, `Saved, but this Agent reported no models${models.warning ? `; ${models.warning}` : '. It can still launch normally.'}`));
-      setDirty(false);
-      setDotenvErrors([]);
-      setResetSeq(seq => seq + 1);
-      setIsNew(false);
-      setSelectedId(saved.id);
+        ? L(
+            `${prefixZh}探测到 ${models.models.length} 个模型${models.defaultModel ? `，默认 ${models.defaultModel}` : ''}${models.warning ? `；${models.warning}` : ''}`,
+            `${prefixEn}detected ${models.models.length} model(s)${models.defaultModel ? `, default ${models.defaultModel}` : ''}${models.warning ? `; ${models.warning}` : ''}`
+          )
+        : L(
+            `${prefixZh}这个 Agent 没有报告可用模型${models.warning ? `；${models.warning}` : '。它仍可启动，模型可在新建会话时选择。'}`,
+            `${prefixEn}this Agent reported no models${models.warning ? `; ${models.warning}` : '. It can still launch normally.'}`
+          ));
       clearCachedAgentModels(saved.id);
-      void queryClient.invalidateQueries({ queryKey: ['agents-admin'] });
-      void queryClient.invalidateQueries({ queryKey: ['agents'] });
       void queryClient.invalidateQueries({ queryKey: ['agent-models', saved.id] });
     },
     onError: error => { setProbeOk(false); setProbeResult(error instanceof Error ? error.message : String(error)); }
   });
+
   const toggleDisabled = useMutation({
     mutationFn: async (disabled: boolean) => api.setAgentDisabled(selected!.id, disabled),
     onSuccess: () => {
@@ -292,6 +347,18 @@ export function AgentsManagePanel({
       void queryClient.invalidateQueries({ queryKey: ['agents'] });
     }
   });
+
+  const resetEngineOverride = useMutation({
+    mutationFn: async (agent: Agent) => {
+      const { engine: _old, ...rest } = agent;
+      return api.updateAgent(agent.id, rest);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['agents-admin'] });
+      void queryClient.invalidateQueries({ queryKey: ['agents'] });
+    }
+  });
+
   const rescan = useMutation({
     mutationFn: () => api.rescanAgents(),
     onMutate: () => { setRescanError(undefined); },
@@ -315,28 +382,73 @@ export function AgentsManagePanel({
     onDirtyChange?.(dirty || save.isPending || toggleDisabled.isPending);
   }, [dirty, save.isPending, toggleDisabled.isPending, onDirtyChange]);
 
-  const handleReset = () => {
-    if (!selected) return;
-    setDraft(agentToDraft(selected));
+  const handleReset = useCallback(() => {
+    if (isNew) {
+      setDraft(newAgentDraft());
+    } else if (selected) {
+      setDraft(agentToDraft(selected));
+    }
     setDirty(false);
     setDotenvErrors([]);
     setSaveMessage(undefined);
     setProbeResult(undefined);
     setResetSeq(seq => seq + 1);
+  }, [isNew, selected]);
+
+  const handleSaveForGuard = useCallback(async () => {
+    if (!valid) return false;
+    try {
+      await save.mutateAsync();
+      return true;
+    } catch {
+      return false;
+    }
+  }, [valid, save]);
+
+  const { confirmBeforeSwitch } = useSettingsDirtyGuard('agents-manage', {
+    dirty,
+    saving: save.isPending || probe.isPending,
+    label: isNew ? L('新建自定义 Agent', 'New Custom Agent') : (selected?.name ?? 'Agent'),
+    onSave: handleSaveForGuard,
+    onDiscard: handleReset
+  });
+
+  const selectAgentGuarded = (id: string) => {
+    if (!isNew && selectedId === id) return;
+    confirmBeforeSwitch(() => {
+      setIsNew(false);
+      setSelectedId(id);
+    });
+  };
+
+  const startNewAgentGuarded = () => {
+    if (isNew) return;
+    confirmBeforeSwitch(() => {
+      setIsNew(true);
+      setSelectedId(null);
+    });
   };
 
   const builtins = sorted.filter(agent => agent.builtin);
   const customs = sorted.filter(agent => !agent.builtin);
   const envResetKey = `${isNew ? 'new' : selectedId ?? 'none'}:${resetSeq}`;
+  const globalEngineId = enginesQuery.data?.settings.defaultEngine ?? 'acpx';
+  const globalEngineLabel = globalEngineId === 'herder' ? 'Herdr (Direct CLI)' : 'ACPX';
+  const isCleanExisting = !dirty && !isNew && Boolean(selected);
+
+  const firstInvalidReason = useMemo(() => {
+    if (dotenvErrors.length > 0) return dotenvErrors[0]?.message;
+    return errors[0]?.message;
+  }, [dotenvErrors, errors]);
 
   return <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
     <div className="flex min-h-0 flex-1 flex-col md:grid md:grid-cols-[200px_1fr] lg:grid-cols-[220px_1fr]">
       <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-zinc-100 bg-zinc-50/60 px-3 py-2 no-scrollbar md:hidden">
-        <button type="button" disabled={rescan.isPending} onClick={() => rescan.mutate()} data-testid="rescan-agents-mobile-btn" className="flex h-11 shrink-0 items-center gap-1.5 rounded-full border border-zinc-300 bg-white px-3.5 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 sm:h-8 sm:gap-1 sm:px-3 sm:text-[12px]">{rescan.isPending ? <Spinner size={12}/> : <Search size={12}/>}{L("重扫 CLI", "Rescan")}</button>
-        <button type="button" onClick={() => { setIsNew(true); setSelectedId(null); }} className={`flex h-11 shrink-0 items-center gap-1.5 rounded-full border border-dashed px-3.5 text-[12.5px] font-medium transition-colors sm:h-8 sm:gap-1 sm:px-3 sm:text-[12px] ${isNew ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-300 bg-white text-zinc-600'}`}><Plus size={13}/>{L("自定义", "Custom")}</button>
+        <button type="button" disabled={rescan.isPending} onClick={() => rescan.mutate()} data-testid="rescan-agents-mobile-btn" data-settings-field="agents-rescan" className="flex h-11 shrink-0 items-center gap-1.5 rounded-full border border-zinc-300 bg-white px-3.5 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 sm:h-8 sm:gap-1 sm:px-3 sm:text-[12px]">{rescan.isPending ? <Spinner size={12}/> : <Search size={12}/>}{L("重扫 CLI", "Rescan")}</button>
+        <button type="button" onClick={startNewAgentGuarded} className={`flex h-11 shrink-0 items-center gap-1.5 rounded-full border border-dashed px-3.5 text-[12.5px] font-medium transition-colors sm:h-8 sm:gap-1 sm:px-3 sm:text-[12px] ${isNew ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-300 bg-white text-zinc-600'}`}><Plus size={13}/>{L("自定义", "Custom")}</button>
         {sorted.map(agent => {
           const active = !isNew && selectedId === agent.id;
-          return <button key={agent.id} type="button" data-testid={`agent-pill-${agent.id}`} onClick={() => { setIsNew(false); setSelectedId(agent.id); }} className={`flex h-11 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-[12.5px] font-medium transition-colors sm:h-8 sm:px-3 sm:text-[12px] ${active ? 'border-zinc-900 bg-zinc-900 text-white' : agent.disabled ? 'border-zinc-200 bg-white text-zinc-400' : 'border-zinc-200 bg-white text-zinc-700'}`}>
+          return <button key={agent.id} type="button" data-testid={`agent-pill-${agent.id}`} onClick={() => selectAgentGuarded(agent.id)} className={`flex h-11 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-[12.5px] font-medium transition-colors sm:h-8 sm:px-3 sm:text-[12px] ${active ? 'border-zinc-900 bg-zinc-900 text-white' : agent.disabled ? 'border-zinc-200 bg-white text-zinc-400' : 'border-zinc-200 bg-white text-zinc-700'}`}>
             <AgentIcon agentId={agent.id} agentName={agent.name} size={14} onDark={active}/>
             <span>{agent.name}</span>
             {agent.disabled && <span className={`text-[10.5px] ${active ? 'text-white/75' : 'text-zinc-400'}`}>{L("停用", "Disabled")}</span>}
@@ -345,68 +457,215 @@ export function AgentsManagePanel({
         {agents.isLoading && <span className="flex shrink-0 items-center gap-1.5 px-2 text-[12px] text-zinc-400"><Spinner size={12}/>{L("读取中…", "Loading…")}</span>}
       </div>
       <div className="hidden overflow-y-auto overscroll-contain border-r border-zinc-100 bg-zinc-50/60 p-2 md:block">
-        <button type="button" disabled={rescan.isPending} onClick={() => rescan.mutate()} data-testid="rescan-agents-btn" className="mb-1.5 flex h-9 w-full items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50">{rescan.isPending ? <Spinner size={13}/> : <Search size={13}/>}{rescan.isPending ? L("扫描中…", "Scanning…") : L("重新扫描本机 CLI", "Rescan local CLIs")}</button>
-        <button type="button" onClick={() => { setIsNew(true); setSelectedId(null); }} data-testid="new-custom-agent-btn" className={`mb-2 flex h-9 w-full items-center gap-2 rounded-lg border border-dashed border-zinc-300 px-3 text-[12px] font-medium ${isNew ? 'border-zinc-800 bg-zinc-900 text-white' : 'text-zinc-600 hover:bg-white'}`}><Plus size={14}/>{L("自定义 Agent", "Custom Agent")}</button>
-        <AgentGroup label={L("内置", "Built-in")} agents={builtins} selectedId={isNew ? null : selectedId} onSelect={id => { setIsNew(false); setSelectedId(id); }}/>
-        <AgentGroup label={L("自定义", "Custom")} agents={customs} selectedId={isNew ? null : selectedId} onSelect={id => { setIsNew(false); setSelectedId(id); }}/>
+        <button type="button" disabled={rescan.isPending} onClick={() => rescan.mutate()} data-testid="rescan-agents-btn" data-settings-field="agents-rescan" className="mb-1.5 flex h-9 w-full items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50">{rescan.isPending ? <Spinner size={13}/> : <Search size={13}/>}{rescan.isPending ? L("扫描中…", "Scanning…") : L("重新扫描本机 CLI", "Rescan local CLIs")}</button>
+        <button type="button" onClick={startNewAgentGuarded} data-testid="new-custom-agent-btn" className={`mb-2 flex h-9 w-full items-center gap-2 rounded-lg border border-dashed border-zinc-300 px-3 text-[12px] font-medium ${isNew ? 'border-zinc-800 bg-zinc-900 text-white' : 'text-zinc-600 hover:bg-white'}`}><Plus size={14}/>{L("自定义 Agent", "Custom Agent")}</button>
+        <AgentGroup label={L("内置", "Built-in")} agents={builtins} selectedId={isNew ? null : selectedId} onSelect={selectAgentGuarded}/>
+        <AgentGroup label={L("自定义", "Custom")} agents={customs} selectedId={isNew ? null : selectedId} onSelect={selectAgentGuarded}/>
         {agents.isLoading && <div className="flex items-center gap-2 px-2 py-2 text-[12px] text-zinc-400"><Spinner size={12}/>{L("读取中…", "Loading…")}</div>}
         {agents.error && <div className="px-2 py-2 text-[12px] text-red-600">{agents.error instanceof Error ? agents.error.message : L("读取失败（会话链接无权打开 Agent 设置，请用 master 地址）", "Failed to load (session link cannot access Agent settings — use the admin console URL)")}</div>}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-4 sm:px-4 md:px-5">
         {agents.error && <div className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-600 md:hidden">{agents.error instanceof Error ? agents.error.message : L("读取失败（会话链接无权打开 Agent 设置，请用 master 地址）", "Failed to load (session link cannot access Agent settings — use the admin console URL)")}</div>}
-        <RescanResultBanner result={rescanResult} error={rescanError} onDismiss={() => { setRescanResult(undefined); setRescanError(undefined); }} onSelectAgent={id => { setIsNew(false); setSelectedId(id); }}/>
+        <RescanResultBanner result={rescanResult} error={rescanError} onDismiss={() => { setRescanResult(undefined); setRescanError(undefined); }} onSelectAgent={selectAgentGuarded}/>
         {(isNew || selected) ? <div className="space-y-4">
-          {isBuiltin
-            ? <>
-              <div className="flex items-center gap-2"><AgentIcon agentId={selected!.id} agentName={selected!.name} size={16}/><div className="min-w-0 flex-1"><ReadOnlyField label={L("名称", "Name")} value={selected!.name}/></div></div>
-              <ReadOnlyField label={L("启动命令", "Command")} value={[selected!.command, ...(selected!.args ?? [])].join(' ')} mono/>
-              <ReadOnlyField label={L("工作目录", "Workspace")} value={selected!.cwd} mono hint={L("跟随会话", "Follow Session")}/>
-              {['codex', 'claude', 'cursor', 'antigravity', 'omp', 'opencode'].includes(selected!.id) && <AgentUsagePanel agentId={selected!.id}/>}
-              <AgentEnvEditor
-                entries={draft.envEntries ?? []}
-                defaultEnv={selected!.defaultEnv}
-                showValidation={dirty}
-                resetKey={envResetKey}
-                onChange={envEntries => patch({ envEntries })}
-                onDotenvErrorsChange={nextErrors => {
-                  setDotenvErrors(nextErrors);
-                  if (nextErrors.length > 0) setDirty(true);
-                }}
-              />
-              <AgentExtraModelsEditor
-                models={draft.extraModels ?? []}
-                resetKey={envResetKey}
-                onChange={extraModels => patch({ extraModels })}
-              />
-              <p className="text-[12px] leading-5 text-zinc-400">{L("内置 Agent 的名称、启动命令与参数由本机扫描得出（只读），新安装或升级 CLI 后可点击「重新扫描本机 CLI」刷新；额外环境变量与额外模型可随时自定义且重扫不丢失。", "Built-in Agent name, command, and args are auto-detected (read-only). Click \"Rescan local CLIs\" after installing or upgrading CLIs. Custom extra environment variables and extra models are preserved across rescans.")}</p>
+          {isBuiltin ? (
+            <>
+              {/* 首屏核心卡：身份头 + 启动命令 + 工作目录 */}
+              <SettingsCard padding="sm" fieldId="agent-system-prompt" className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <AgentIcon agentId={selected!.id} agentName={selected!.name} size={20}/>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-[14px] font-semibold text-zinc-900">{selected!.name}</span>
+                        <SettingsStatusPill tone="neutral" size="xs">{L('内置默认', 'Built-in')}</SettingsStatusPill>
+                        <SettingsStatusPill tone={selected!.disabled ? 'warn' : 'ok'} dot size="xs">
+                          {selected!.disabled ? L('已停用', 'Disabled') : L('已启用', 'Enabled')}
+                        </SettingsStatusPill>
+                      </div>
+                      <div className="mt-0.5 font-mono text-[11px] text-zinc-400">
+                        {selected!.id}{selected!.version ? ` · v${selected!.version}` : ''}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" data-settings-field="agent-command-config">
+                  <ReadOnlyField label={L("启动命令", "Command")} value={[selected!.command, ...(selected!.args ?? [])].join(' ')} mono/>
+                  <div data-settings-field="agent-workspace">
+                    <ReadOnlyField label={L("工作目录", "Workspace")} value={selected!.cwd} mono hint={L("跟随会话", "Follow Session")}/>
+                  </div>
+                </div>
+              </SettingsCard>
+
+              {/* 执行引擎继承关系提示条 */}
+              <div data-settings-field="agent-engine-scope">
+                <SettingsScopeBanner
+                  scope={selected!.engine ? 'overridden' : 'inherited'}
+                  globalSummary={L(
+                    `执行引擎沿用全局默认：${globalEngineLabel}`,
+                    `Execution engine inherits global default: ${globalEngineLabel}`
+                  )}
+                  overrideSummary={L(
+                    `当前 Agent 单独覆写为 ${selected!.engine === 'herder' ? 'Herdr (Direct CLI)' : 'ACPX'}（全局默认：${globalEngineLabel}）`,
+                    `This Agent overrides engine to ${selected!.engine === 'herder' ? 'Herdr (Direct CLI)' : 'ACPX'} (global default: ${globalEngineLabel})`
+                  )}
+                  onJumpToGlobal={() => navigateDeep({
+                    category: 'models-engines',
+                    section: 'engines',
+                    expandAdvancedGroup: 'engines-per-agent-advanced'
+                  })}
+                  jumpLabel={L('引擎设置', 'Engine settings')}
+                  onResetToGlobal={selected!.engine ? () => resetEngineOverride.mutate(selected!) : undefined}
+                  resetting={resetEngineOverride.isPending}
+                />
+              </div>
+
+              {/* 折叠高级区 #1：环境变量与密钥 */}
+              <SettingsDisclosureSection
+                groupId="agent-env-advanced"
+                icon={KeyRound}
+                title={L('环境变量与密钥（高级）', 'Environment Variables & Secrets')}
+                description={L('单独为该 Agent 注入网络代理（HTTP_PROXY 等）或覆盖内置默认环境变量。', 'Inject per-Agent proxy or custom environment variables without affecting other Agents.')}
+                customizedCount={activeEnvCount}
+                customizedLabel={L(`已自定义 ${activeEnvCount} 个变量`, `${activeEnvCount} custom var(s)`)}
+                summaryChips={
+                  activeEnvCount > 0
+                    ? [L(`${activeEnvCount} 个自定义变量`, `${activeEnvCount} custom var(s)`)]
+                    : [L('使用内置默认环境', 'Using built-in defaults')]
+                }
+              >
+                <AgentEnvEditor
+                  entries={draft.envEntries ?? []}
+                  defaultEnv={selected!.defaultEnv}
+                  showValidation={dirty}
+                  resetKey={envResetKey}
+                  onChange={envEntries => patch({ envEntries })}
+                  onDotenvErrorsChange={nextErrors => {
+                    setDotenvErrors(nextErrors);
+                    if (nextErrors.length > 0) setDirty(true);
+                  }}
+                />
+              </SettingsDisclosureSection>
+
+              {/* 折叠高级区 #2：额外可选模型 */}
+              <SettingsDisclosureSection
+                groupId="agent-extra-models-advanced"
+                icon={Sparkles}
+                title={L('额外可选模型列表（高级）', 'Extra Models List')}
+                description={L('为多模型中转站/网关补充额外模型 ID，合并显示到输入框模型选择器。', 'Add extra gateway model IDs to merge into the composer model picker.')}
+                customizedCount={extraModelsCount}
+                customizedLabel={L(`已添加 ${extraModelsCount} 个模型`, `${extraModelsCount} model(s)`)}
+                summaryChips={
+                  extraModelsCount > 0
+                    ? (draft.extraModels ?? []).slice(0, 3)
+                    : [L('仅显示 CLI 自动发现模型', 'CLI-discovered models only')]
+                }
+              >
+                <AgentExtraModelsEditor
+                  models={draft.extraModels ?? []}
+                  resetKey={envResetKey}
+                  onChange={extraModels => patch({ extraModels })}
+                />
+              </SettingsDisclosureSection>
+
+              {/* 折叠高级区 #3：近期调用与 Token 用量 */}
+              {['codex', 'claude', 'cursor', 'antigravity', 'omp', 'opencode'].includes(selected!.id) && (
+                <SettingsDisclosureSection
+                  groupId="agent-usage-advanced"
+                  icon={BarChart3}
+                  title={L('近期调用与额度用量', 'Recent Usage & Quota')}
+                  description={L('查看本机该 CLI 账号的实时配额与近期 Token 消耗统计。', 'Inspect local CLI account quota and recent token usage statistics.')}
+                  summaryChips={[L('按需展开加载用量明细', 'Expand to inspect usage metrics')]}
+                >
+                  <AgentUsagePanel agentId={selected!.id}/>
+                </SettingsDisclosureSection>
+              )}
+
+              <p className="text-[11.5px] leading-5 text-zinc-400">
+                {L(
+                  '内置 Agent 的名称、启动命令与参数由本机扫描得出（只读），新安装或升级 CLI 后可点击「重新扫描本机 CLI」刷新；额外环境变量与额外模型可随时自定义且重扫不丢失。',
+                  'Built-in Agent name, command, and args are auto-detected (read-only). Click "Rescan local CLIs" after installing or upgrading CLIs. Custom extra environment variables and extra models are preserved across rescans.'
+                )}
+              </p>
             </>
-            : <>
-              <div><span className={labelClass}>{L("名称", "Name")}</span><Input size="large" className="mt-1 text-[12px]" value={draft.name} placeholder={L("例如 DeepSeek Harness", "e.g., DeepSeek Harness")} onChange={event => patch({ name: event.target.value })}/><FieldError message={errorByField.get('name')}/></div>
-              <div><span className={labelClass}>{L("启动命令", "Command")}</span><Input size="large" className="mt-1 font-mono text-[12px]" value={draft.command} placeholder={L("例如 /usr/local/bin/dsh", "e.g., /usr/local/bin/dsh")} onChange={event => patch({ command: event.target.value })}/><FieldError message={errorByField.get('command')}/></div>
-              <div><span className={labelClass}>{L("启动参数（可选）", "Launch Args (Optional)")}</span><Input size="large" className="mt-1 font-mono text-[12px]" value={draft.args ?? ''} placeholder={L("例如 acp 或 --acp（留空则不传参数）", "e.g., acp or --acp (optional)")} onChange={event => patch({ args: event.target.value })}/></div>
-              <KnownCliHintBanner hint={cliLaunchHint} rescanning={rescan.isPending} onRescan={() => rescan.mutate()} onApplySuggestion={next => patch(next)}/>
-              <div><span className={labelClass}>{L("工作目录（可选）", "Workspace (Optional)")}</span><Input size="large" className="mt-1 font-mono text-[12px]" value={draft.cwd} placeholder={L("留空跟随会话", "Leave blank to follow session")} onChange={event => patch({ cwd: event.target.value })}/></div>
-              <AgentEnvEditor
-                entries={draft.envEntries ?? []}
-                showValidation={dirty}
-                resetKey={envResetKey}
-                onChange={envEntries => patch({ envEntries })}
-                onDotenvErrorsChange={nextErrors => {
-                  setDotenvErrors(nextErrors);
-                  if (nextErrors.length > 0) setDirty(true);
-                }}
-              />
-              <AgentExtraModelsEditor
-                models={draft.extraModels ?? []}
-                resetKey={envResetKey}
-                onChange={extraModels => patch({ extraModels })}
-              />
-              <p className="text-[12px] leading-5 text-zinc-400">{L("若新安装了内置支持的 CLI（如 agy / claude / codex / gemini），请优先点击「重新扫描本机 CLI」自动发现。协议、超时与模型探测由运行时自动管理。", "For built-in CLIs (e.g., agy / claude / codex / gemini), click \"Rescan local CLIs\" first. Protocol, timeouts, and model discovery are managed automatically.")}</p>
-            </>}
-          {saveMessage && <div data-testid="agent-save-success-banner" className="flex items-start gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12px] leading-5 text-emerald-800"><CheckCircle2 size={13} className="mt-0.5 shrink-0"/><span>{saveMessage}</span></div>}
-          {probeResult && <div data-testid="agent-probe-result-banner" className={`flex items-start gap-2 rounded-md border px-3 py-2 text-[12px] leading-5 ${probeOk ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'}`}><AlertTriangle size={13} className="mt-0.5 shrink-0"/>{probeResult}</div>}
-          {save.error && <div data-testid="agent-save-error-banner" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{save.error instanceof Error ? save.error.message : L("保存失败", "Save failed")}</div>}
-          {toggleDisabled.error && <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{toggleDisabled.error instanceof Error ? toggleDisabled.error.message : L("操作失败", "Action failed")}</div>}
+          ) : (
+            <>
+              <SettingsCard padding="sm" fieldId="agent-system-prompt" className="space-y-3">
+                <div><span className={labelClass}>{L("名称", "Name")}</span><Input size="large" className="mt-1 text-[16px] sm:text-[12px]" value={draft.name} placeholder={L("例如 DeepSeek Harness", "e.g., DeepSeek Harness")} onChange={event => patch({ name: event.target.value })}/><FieldError message={errorByField.get('name')}/></div>
+                <div data-settings-field="agent-command-config"><span className={labelClass}>{L("启动命令", "Command")}</span><Input size="large" className="mt-1 font-mono text-[16px] sm:text-[12px]" value={draft.command} placeholder={L("例如 /usr/local/bin/dsh", "e.g., /usr/local/bin/dsh")} onChange={event => patch({ command: event.target.value })}/><FieldError message={errorByField.get('command')}/></div>
+                <div><span className={labelClass}>{L("启动参数（可选）", "Launch Args (Optional)")}</span><Input size="large" className="mt-1 font-mono text-[16px] sm:text-[12px]" value={draft.args ?? ''} placeholder={L("例如 acp 或 --acp（留空则不传参数）", "e.g., acp or --acp (optional)")} onChange={event => patch({ args: event.target.value })}/></div>
+                <KnownCliHintBanner hint={cliLaunchHint} rescanning={rescan.isPending} onRescan={() => rescan.mutate()} onApplySuggestion={next => patch(next)}/>
+                <div data-settings-field="agent-workspace"><span className={labelClass}>{L("工作目录（可选）", "Workspace (Optional)")}</span><Input size="large" className="mt-1 font-mono text-[16px] sm:text-[12px]" value={draft.cwd} placeholder={L("留空跟随会话", "Leave blank to follow session")} onChange={event => patch({ cwd: event.target.value })}/></div>
+              </SettingsCard>
+
+              {!isNew && selected && (
+                <div data-settings-field="agent-engine-scope">
+                  <SettingsScopeBanner
+                    scope={selected.engine ? 'overridden' : 'inherited'}
+                    globalSummary={L(
+                      `执行引擎沿用全局默认：${globalEngineLabel}`,
+                      `Execution engine inherits global default: ${globalEngineLabel}`
+                    )}
+                    overrideSummary={L(
+                      `当前 Agent 单独覆写为 ${selected.engine === 'herder' ? 'Herdr (Direct CLI)' : 'ACPX'}（全局默认：${globalEngineLabel}）`,
+                      `This Agent overrides engine to ${selected.engine === 'herder' ? 'Herdr (Direct CLI)' : 'ACPX'} (global default: ${globalEngineLabel})`
+                    )}
+                    onJumpToGlobal={() => navigateDeep({
+                      category: 'models-engines',
+                      section: 'engines',
+                      expandAdvancedGroup: 'engines-per-agent-advanced'
+                    })}
+                    jumpLabel={L('引擎设置', 'Engine settings')}
+                    onResetToGlobal={selected.engine ? () => resetEngineOverride.mutate(selected) : undefined}
+                    resetting={resetEngineOverride.isPending}
+                  />
+                </div>
+              )}
+
+              <SettingsDisclosureSection
+                groupId="agent-env-advanced"
+                icon={KeyRound}
+                title={L('环境变量与密钥（高级）', 'Environment Variables & Secrets')}
+                description={L('为该自定义 Agent 注入网络代理或专属环境变量。', 'Inject proxy settings or custom environment variables for this Agent.')}
+                customizedCount={activeEnvCount}
+                customizedLabel={L(`已自定义 ${activeEnvCount} 个变量`, `${activeEnvCount} custom var(s)`)}
+              >
+                <AgentEnvEditor
+                  entries={draft.envEntries ?? []}
+                  showValidation={dirty}
+                  resetKey={envResetKey}
+                  onChange={envEntries => patch({ envEntries })}
+                  onDotenvErrorsChange={nextErrors => {
+                    setDotenvErrors(nextErrors);
+                    if (nextErrors.length > 0) setDirty(true);
+                  }}
+                />
+              </SettingsDisclosureSection>
+
+              <SettingsDisclosureSection
+                groupId="agent-extra-models-advanced"
+                icon={Sparkles}
+                title={L('额外可选模型列表（高级）', 'Extra Models List')}
+                description={L('补充网关提供的模型 ID 到输入框选择器。', 'Add extra gateway model IDs to the composer model selector.')}
+                customizedCount={extraModelsCount}
+                customizedLabel={L(`已添加 ${extraModelsCount} 个模型`, `${extraModelsCount} model(s)`)}
+              >
+                <AgentExtraModelsEditor
+                  models={draft.extraModels ?? []}
+                  resetKey={envResetKey}
+                  onChange={extraModels => patch({ extraModels })}
+                />
+              </SettingsDisclosureSection>
+
+              <p className="text-[11.5px] leading-5 text-zinc-400">{L("若新安装了内置支持的 CLI（如 agy / claude / codex / gemini），请优先点击「重新扫描本机 CLI」自动发现。协议、超时与模型探测由运行时自动管理。", "For built-in CLIs (e.g., agy / claude / codex / gemini), click \"Rescan local CLIs\" first. Protocol, timeouts, and model discovery are managed automatically.")}</p>
+            </>
+          )}
+
+          {saveMessage && <div data-testid="agent-save-success-banner" role="status" className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12px] leading-5 text-emerald-800"><CheckCircle2 size={13} className="mt-0.5 shrink-0"/><span>{saveMessage}</span></div>}
+          {probeResult && <div data-testid="agent-probe-result-banner" role={probeOk ? 'status' : 'alert'} className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-[12px] leading-5 ${probeOk ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'}`}>{probeOk ? <CheckCircle2 size={13} className="mt-0.5 shrink-0"/> : <AlertTriangle size={13} className="mt-0.5 shrink-0"/>}<span>{probeResult}</span></div>}
+          {save.error && <div data-testid="agent-save-error-banner" role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{save.error instanceof Error ? save.error.message : L("保存失败", "Save failed")}</div>}
+          {toggleDisabled.error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{toggleDisabled.error instanceof Error ? toggleDisabled.error.message : L("操作失败", "Action failed")}</div>}
         </div> : <div className="grid min-h-[260px] place-items-center text-[12px] text-zinc-400"><span className="md:hidden">{L("从上方选择 Agent，或新建一个自定义 Agent。", "Select an Agent above or create a custom Agent.")}</span><span className="hidden md:inline">{L("从左侧选择 Agent，或新建一个自定义 Agent。", "Select an Agent on the left or create a custom Agent.")}</span></div>}
       </div>
     </div>
@@ -414,16 +673,46 @@ export function AgentsManagePanel({
       {isBuiltin
         ? <button type="button" disabled={toggleDisabled.isPending} onClick={() => setDeleteConfirm(true)} className={`flex h-11 items-center rounded-lg border px-3 text-[12.5px] font-medium disabled:opacity-40 sm:h-9 sm:rounded-md sm:text-[12px] ${selected!.disabled ? 'border-zinc-300 text-zinc-700 hover:bg-zinc-50' : 'border-red-200 text-red-600 hover:bg-red-50'}`}>{selected!.disabled ? L("重新启用", "Re-enable") : L("停用（内置）", "Disable (Built-in)")}</button>
         : !isNew && <button type="button" disabled={remove.isPending || save.isPending} onClick={() => setDeleteConfirm(true)} className="flex h-11 items-center rounded-lg border border-red-200 px-3 text-[12.5px] font-medium text-red-600 hover:bg-red-50 disabled:opacity-40 sm:h-9 sm:rounded-md sm:text-[12px]">{L("删除", "Delete")}</button>}
-      <span className="hidden text-[12px] text-zinc-400 sm:inline">{selected?.version ? L(`版本 ${selected.version}`, `Version ${selected.version}`) : ''}{selected ? `　${selected.id}` : ''}</span>
+      {dirty && !valid && firstInvalidReason ? (
+        <span data-testid="agent-save-disabled-reason" className="inline-flex items-center gap-1 text-[11.5px] text-amber-800">
+          <AlertTriangle size={12} className="shrink-0 text-amber-600"/>
+          <span>{firstInvalidReason}</span>
+        </span>
+      ) : (
+        <span className="hidden text-[12px] text-zinc-400 sm:inline">{selected?.version ? L(`版本 ${selected.version}`, `Version ${selected.version}`) : ''}{selected ? `　${selected.id}` : ''}</span>
+      )}
       <div className="ml-auto flex flex-1 flex-wrap items-center justify-end gap-2 sm:flex-none">
-        <button type="button" disabled={!valid || probe.isPending || save.isPending} onClick={() => probe.mutate()} data-testid="agent-save-probe-btn" className="flex h-11 items-center justify-center gap-1.5 rounded-lg border border-zinc-300 px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-9 sm:rounded-md sm:text-[12px]">{probe.isPending ? <Spinner size={13}/> : <RefreshCw size={13}/>}<span className="sm:hidden">{L("探测", "Probe")}</span><span className="hidden sm:inline">{L("保存并探测模型", "Save & Probe Models")}</span></button>
-        {isBuiltin && dirty && <button type="button" disabled={save.isPending || probe.isPending} onClick={handleReset} data-testid="agent-reset-btn" className="flex h-11 items-center rounded-lg border border-zinc-300 px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-9 sm:rounded-md sm:text-[12px]">{L("重置", "Reset")}</button>}
+        <button
+          type="button"
+          disabled={(!isCleanExisting && !valid) || probe.isPending || save.isPending}
+          onClick={() => probe.mutate()}
+          data-testid="agent-save-probe-btn"
+          data-settings-field="agent-probe-btn"
+          className="flex h-11 items-center justify-center gap-1.5 rounded-lg border border-zinc-300 px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-9 sm:rounded-md sm:text-[12px]"
+        >
+          {probe.isPending ? <Spinner size={13}/> : <RefreshCw size={13}/>}
+          <span className="sm:hidden">{L("探测", "Probe")}</span>
+          <span className="hidden sm:inline">
+            {isCleanExisting ? L("重新探测", "Re-probe") : L("保存并探测模型", "Save & Probe Models")}
+          </span>
+        </button>
+        {dirty && (
+          <button
+            type="button"
+            disabled={save.isPending || probe.isPending}
+            onClick={handleReset}
+            data-testid="agent-reset-btn"
+            className="flex h-11 items-center rounded-lg border border-zinc-300 px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-9 sm:rounded-md sm:text-[12px]"
+          >
+            {L("放弃改动", "Discard")}
+          </button>
+        )}
         {!embedded && onClose && <button type="button" onClick={onClose} className="flex h-11 items-center rounded-lg border border-zinc-300 px-4 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 sm:h-9 sm:rounded-md sm:text-[12px]">{isBuiltin && !dirty ? L("关闭", "Close") : L("取消", "Cancel")}</button>}
         <button type="button" disabled={!valid || (isBuiltin && !dirty) || save.isPending || probe.isPending} onClick={() => save.mutate()} data-testid="agent-save-btn" className="flex h-11 items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40 sm:h-9 sm:rounded-md sm:text-[12px]">{save.isPending && <Spinner size={13}/>}{L("保存", "Save")}</button>
       </div>
     </div>}
     {isBuiltin
-      ? <ConfirmDialog open={deleteConfirm} tone={selected?.disabled ? undefined : 'danger'} title={selected?.disabled ? L("重新启用此内置 Agent？", "Re-enable this built-in Agent?") : L("停用此内置 Agent？", "Disable this built-in Agent?")} description={selected?.disabled ? L("启用后可以在新建会话时再次选择它。", "Once enabled, it will be selectable when creating new sessions.") : L("停用后新建会话将无法选择它，配置保留在数据库中；下次启动不会自动复活。", "Disabled Agents cannot be selected for new sessions; configuration stays stored.")} confirmLabel={selected?.disabled ? L("重新启用", "Re-enable") : L("停用", "Disabled")} busy={toggleDisabled.isPending} error={toggleDisabled.error instanceof Error ? toggleDisabled.error.message : undefined} onCancel={() => setDeleteConfirm(false)} onConfirm={() => toggleDisabled.mutate(!selected?.disabled)}/>
+      ? <ConfirmDialog open={deleteConfirm} tone={selected?.disabled ? undefined : 'danger'} title={selected?.disabled ? L("重新启用此内置 Agent？", "Re-enable this built-in Agent?") : L("停用此内置 Agent？", "Disable this built-in Agent?")} description={selected?.disabled ? L("启用后可以在新建会话时再次选择它。", "Once enabled, it will be selectable when creating new sessions.") : L("停用后新建会话将无法选择它，配置保留在数据库中；下次启动不会自动复活。", "Disabled Agents cannot be selected for new sessions; configuration stays stored.")} confirmLabel={selected?.disabled ? L("重新启用", "Re-enable") : L("停用", "Disable")} busy={toggleDisabled.isPending} error={toggleDisabled.error instanceof Error ? toggleDisabled.error.message : undefined} onCancel={() => setDeleteConfirm(false)} onConfirm={() => toggleDisabled.mutate(!selected?.disabled)}/>
       : <ConfirmDialog open={deleteConfirm} tone="danger" title={L("删除此自定义 Agent？", "Delete this custom Agent?")} description={L("删除后不可恢复，已有历史会话保留但无法再启动该 Agent。", "This cannot be undone. Existing sessions remain viewable but cannot be resumed.")} confirmLabel={L("删除", "Delete")} busy={remove.isPending} error={remove.error instanceof Error ? remove.error.message : undefined} onCancel={() => setDeleteConfirm(false)} onConfirm={() => remove.mutate()}/>}
   </div>;
 }
@@ -473,10 +762,19 @@ function AgentGroup({ label, agents, selectedId, onSelect }: { label: string; ag
   if (!agents.length) return null;
   return <div className="mb-2">
     <div className="px-2 py-1 text-[12px] font-medium uppercase tracking-wide text-zinc-400">{label}</div>
-    {agents.map(agent => <button key={agent.id} type="button" data-testid={`agent-item-${agent.id}`} onClick={() => onSelect(agent.id)} title={agent.id} className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] transition-colors ${selectedId === agent.id ? 'bg-zinc-900 text-white' : agent.disabled ? 'text-zinc-300' : 'text-zinc-700 hover:bg-white'}`}>
-      <AgentIcon agentId={agent.id} agentName={agent.name} size={13} onDark={selectedId === agent.id}/>
-      <span className="min-w-0 flex-1 truncate">{agent.name}</span>
-      {agent.disabled && <span className={`shrink-0 rounded px-1 py-0.5 text-[12px] ${selectedId === agent.id ? 'bg-white/20 text-white/80' : 'bg-zinc-200 text-zinc-500'}`}>{L("停用", "Disabled")}</span>}
-    </button>)}
+    {agents.map(agent => (
+      <HoverTooltip key={agent.id} content={agent.id} side="right" hoverOnly>
+        <button
+          type="button"
+          data-testid={`agent-item-${agent.id}`}
+          onClick={() => onSelect(agent.id)}
+          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] transition-colors ${selectedId === agent.id ? 'bg-zinc-900 text-white' : agent.disabled ? 'text-zinc-300' : 'text-zinc-700 hover:bg-white'}`}
+        >
+          <AgentIcon agentId={agent.id} agentName={agent.name} size={13} onDark={selectedId === agent.id}/>
+          <span className="min-w-0 flex-1 truncate">{agent.name}</span>
+          {agent.disabled && <span className={`shrink-0 rounded px-1 py-0.5 text-[12px] ${selectedId === agent.id ? 'bg-white/20 text-white/80' : 'bg-zinc-200 text-zinc-500'}`}>{L("停用", "Disabled")}</span>}
+        </button>
+      </HoverTooltip>
+    ))}
   </div>;
 }
