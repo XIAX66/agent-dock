@@ -1,30 +1,132 @@
 /**
- * 分享卡片 DOM → 高清 @2x PNG 光栅化、本地下载与剪贴板图片写入工具。
- * modern-screenshot 按需懒加载，不增加首屏包体。
+ * 分享卡片 DOM → 高清 PNG 光栅化、本地下载与剪贴板图片写入工具。
+ * modern-screenshot 按需懒加载，不增加首屏包体；支持取消竞态、主线程让帧与超高画布倍率安全收敛。
  */
+
+export const MAX_RASTER_CANVAS_SIZE = 16_384;
 
 export interface RasterizeShareCardOptions {
   scale?: number;
   backgroundColor?: string | null;
+  maximumCanvasSize?: number;
+  signal?: AbortSignal;
+  /** 在启动昂贵的 DOM 克隆前先让出一帧，确保按钮加载态或遮罩先完成绘制。默认 true。 */
+  yieldToMain?: boolean;
 }
 
 export interface RasterizeShareCardResult {
   blob: Blob;
   width: number;
   height: number;
+  logicalWidth: number;
+  logicalHeight: number;
   scale: number;
+  clampedScale: boolean;
 }
 
 export type CopyImageResult =
   | { ok: true }
   | { ok: false; reason: 'unsupported' | 'failed'; message?: string };
 
-async function waitForFontsAndImages(root: HTMLElement): Promise<void> {
+export function createRasterizeAbortError(): Error {
+  const err = new Error('Image rasterization cancelled.');
+  err.name = 'AbortError';
+  return err;
+}
+
+export function isRasterizeAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw createRasterizeAbortError();
+}
+
+/**
+ * 依据画布最长边与浏览器 Canvas 尺寸上限收敛实际缩放倍率，
+ * 避免超长选区按 @2x 直接超限导致空白图或导出失败，同时确保返回尺寸与真实产物一致。
+ */
+export function resolveEffectiveRasterScale(input: {
+  logicalWidth: number;
+  logicalHeight: number;
+  requestedScale: number;
+  maximumCanvasSize?: number;
+}): { scale: number; clamped: boolean } {
+  const maxDim = Math.max(1, input.maximumCanvasSize ?? MAX_RASTER_CANVAS_SIZE);
+  const requested = Math.max(0.25, input.requestedScale);
+  const longestSide = Math.max(1, input.logicalWidth, input.logicalHeight);
+  if (longestSide * requested <= maxDim) {
+    return { scale: requested, clamped: false };
+  }
+  const safeScale = Math.max(0.25, Math.floor((maxDim / longestSide) * 100) / 100);
+  return { scale: Math.min(requested, safeScale), clamped: true };
+}
+
+function waitForMainThreadPaint(signal?: AbortSignal): Promise<void> {
+  throwIfAborted(signal);
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let rafId: number | undefined;
+    let idleId: number | undefined;
+    let timerId: number | undefined;
+
+    const cleanup = () => {
+      if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      }
+      if (idleId !== undefined && typeof window !== 'undefined' && typeof (window as Window & { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback === 'function') {
+        (window as Window & { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(idleId);
+      }
+      if (timerId !== undefined) {
+        clearTimeout(timerId);
+      }
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(createRasterizeAbortError());
+    };
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    const scheduleIdleOrResolve = () => {
+      if (settled) return;
+      const ric = typeof window !== 'undefined'
+        ? (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback
+        : undefined;
+      if (typeof ric === 'function') {
+        idleId = ric(finish, { timeout: 60 });
+      } else {
+        finish();
+      }
+    };
+
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(() => scheduleIdleOrResolve());
+    } else {
+      timerId = setTimeout(finish, 0) as unknown as number;
+    }
+  });
+}
+
+async function waitForFontsAndImages(root: HTMLElement, signal?: AbortSignal): Promise<void> {
+  throwIfAborted(signal);
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     await Promise.race([
       document.fonts.ready.catch(() => undefined),
       new Promise<void>(resolve => window.setTimeout(resolve, 1_500))
     ]);
+    throwIfAborted(signal);
   }
 
   const images = Array.from(root.querySelectorAll('img'));
@@ -32,14 +134,20 @@ async function waitForFontsAndImages(root: HTMLElement): Promise<void> {
 
   await Promise.all(
     images.map(async img => {
+      if (signal?.aborted) return;
       if (!img.complete) {
         await new Promise<void>(resolve => {
-          const done = () => resolve();
+          const done = () => {
+            signal?.removeEventListener('abort', done);
+            resolve();
+          };
+          signal?.addEventListener('abort', done, { once: true });
           img.addEventListener('load', done, { once: true });
           img.addEventListener('error', done, { once: true });
           window.setTimeout(done, 2_000);
         });
       }
+      if (signal?.aborted) return;
       if (typeof img.decode === 'function') {
         try {
           await img.decode();
@@ -49,16 +157,32 @@ async function waitForFontsAndImages(root: HTMLElement): Promise<void> {
       }
     })
   );
+  throwIfAborted(signal);
+}
+
+function needsExplicitSvgDimension(attr: string | null): boolean {
+  if (!attr) return true;
+  const trimmed = attr.trim();
+  return !trimmed || trimmed === '100%' || trimmed === 'auto';
 }
 
 /**
  * 为克隆出的 SVG 补齐 xmlns 与实测像素宽高，防止 Mermaid / QRCode / Lucide 图标在
  * foreignObject 光栅化时出现零尺寸或比例漂移。
+ * 已有显式像素宽高的图标（如 Lucide）跳过 getBoundingClientRect，并对需测量的节点先读后写，避免长会话强制回流。
  */
-function normalizeClonedSvgs(sourceRoot: HTMLElement, clonedRoot: HTMLElement): void {
+export function normalizeClonedSvgs(sourceRoot: HTMLElement, clonedRoot: HTMLElement): void {
   const sourceSvgs = Array.from(sourceRoot.querySelectorAll('svg'));
   const clonedSvgs = Array.from(clonedRoot.querySelectorAll('svg'));
   const count = Math.min(sourceSvgs.length, clonedSvgs.length);
+
+  const pendingMeasurements: Array<{
+    dstSvg: SVGSVGElement;
+    width: number;
+    height: number;
+    needsWidth: boolean;
+    needsHeight: boolean;
+  }> = [];
 
   for (let i = 0; i < count; i++) {
     const srcSvg = sourceSvgs[i]!;
@@ -66,17 +190,25 @@ function normalizeClonedSvgs(sourceRoot: HTMLElement, clonedRoot: HTMLElement): 
     if (!dstSvg.getAttribute('xmlns')) {
       dstSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     }
+    const needsWidth = needsExplicitSvgDimension(dstSvg.getAttribute('width'));
+    const needsHeight = needsExplicitSvgDimension(dstSvg.getAttribute('height'));
+    if (!needsWidth && !needsHeight) continue;
+
     const rect = srcSvg.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
-      const w = Math.round(rect.width * 100) / 100;
-      const h = Math.round(rect.height * 100) / 100;
-      if (!dstSvg.getAttribute('width') || dstSvg.getAttribute('width') === '100%') {
-        dstSvg.setAttribute('width', String(w));
-      }
-      if (!dstSvg.getAttribute('height') || dstSvg.getAttribute('height') === '100%') {
-        dstSvg.setAttribute('height', String(h));
-      }
+      pendingMeasurements.push({
+        dstSvg,
+        width: Math.round(rect.width * 100) / 100,
+        height: Math.round(rect.height * 100) / 100,
+        needsWidth,
+        needsHeight
+      });
     }
+  }
+
+  for (const item of pendingMeasurements) {
+    if (item.needsWidth) item.dstSvg.setAttribute('width', String(item.width));
+    if (item.needsHeight) item.dstSvg.setAttribute('height', String(item.height));
   }
 }
 
@@ -88,18 +220,33 @@ export async function rasterizeShareCardToBlob(
     throw new Error('Image export is only available in a browser environment.');
   }
 
-  await waitForFontsAndImages(element);
+  const { signal, yieldToMain = true } = options;
+  throwIfAborted(signal);
 
-  const scale = options.scale ?? 2;
+  if (yieldToMain) {
+    await waitForMainThreadPaint(signal);
+  }
+
+  await waitForFontsAndImages(element, signal);
+
+  const requestedScale = options.scale ?? 2;
+  const maxCanvasSize = options.maximumCanvasSize ?? MAX_RASTER_CANVAS_SIZE;
   const rect = element.getBoundingClientRect();
   const logicalWidth = Math.max(1, Math.ceil(Math.max(rect.width, element.scrollWidth)));
   const logicalHeight = Math.max(1, Math.ceil(Math.max(rect.height, element.scrollHeight)));
+  const { scale, clamped } = resolveEffectiveRasterScale({
+    logicalWidth,
+    logicalHeight,
+    requestedScale,
+    maximumCanvasSize: maxCanvasSize
+  });
 
   const { domToBlob } = await import('modern-screenshot');
+  throwIfAborted(signal);
 
   // 在读取 computedStyle 之前先将根节点切入静态捕获态并移除焦点，彻底杜绝 hover/focus 描边与交互浮标混入成图
   const activeEl = document.activeElement;
-  if (activeEl instanceof HTMLElement && element.contains(activeEl)) {
+  if (typeof HTMLElement !== 'undefined' && activeEl instanceof HTMLElement && element.contains(activeEl)) {
     activeEl.blur();
   }
   const prevCaptureAttr = element.getAttribute('data-export-capture');
@@ -113,7 +260,7 @@ export async function rasterizeShareCardToBlob(
       height: logicalHeight,
       type: 'image/png',
       backgroundColor: options.backgroundColor ?? null,
-      maximumCanvasSize: 16_384,
+      maximumCanvasSize: maxCanvasSize,
       features: {
         copyScrollbar: false,
         removeAbnormalAttributes: true,
@@ -122,13 +269,13 @@ export async function rasterizeShareCardToBlob(
         restoreScrollPosition: false
       },
       filter: node => {
-        if (node instanceof Element && node.getAttribute('data-export-ignore') === 'true') {
+        if (typeof Element !== 'undefined' && node instanceof Element && node.getAttribute('data-export-ignore') === 'true') {
           return false;
         }
         return true;
       },
       onCloneNode: cloned => {
-        if (cloned instanceof HTMLElement) {
+        if (typeof HTMLElement !== 'undefined' && cloned instanceof HTMLElement) {
           cloned.setAttribute('data-export-capture', 'true');
           normalizeClonedSvgs(element, cloned);
         }
@@ -139,6 +286,8 @@ export async function rasterizeShareCardToBlob(
     else element.setAttribute('data-export-capture', prevCaptureAttr);
   }
 
+  throwIfAborted(signal);
+
   if (!blob) {
     throw new Error('Failed to render PNG image.');
   }
@@ -147,7 +296,10 @@ export async function rasterizeShareCardToBlob(
     blob,
     width: Math.round(logicalWidth * scale),
     height: Math.round(logicalHeight * scale),
-    scale
+    logicalWidth,
+    logicalHeight,
+    scale,
+    clampedScale: clamped
   };
 }
 

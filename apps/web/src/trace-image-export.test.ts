@@ -15,13 +15,25 @@ import {
   redactTraceImageText
 } from './trace-export-model';
 import {
+  addSelectionIds,
+  assessShareCardExportComplexity,
   buildTraceShareEntries,
+  clearTraceImageExportCachesForTest,
   collectSelectableTraceItems,
   computeDefaultSelectionForTurn,
+  computeVirtualListRange,
+  countSelectedInItems,
+  countVisibleMaskedBlocks,
+  extractItemIdFromRedactionKey,
+  filterSelectableTraceItems,
   filterTraceSectionsForExport,
   formatTraceImageFilename,
+  groupMaskedKeysByEntry,
   includeActivitiesForSelectedTurns,
+  makeActivityStepRedactionKey,
   makeBlockRedactionKey,
+  parseEntryMaskedSignature,
+  removeSelectionIds,
   resolveAnchorTurnIdFromSelection,
   sectionSelectionId,
   selectOnlyMessageIds,
@@ -30,7 +42,14 @@ import {
   toggleSelectionId,
   toggleTurnSelection
 } from './trace-image-export-model';
-import { TraceShareCard } from './TraceShareCard';
+import {
+  ShareActivityCard,
+  ShareCardEntryItem,
+  ShareMarkdownBlockRow,
+  ShareMarkdownBlocks,
+  ShareMarkdownListItemRow,
+  TraceShareCard
+} from './TraceShareCard';
 import { TraceImageExportDialog } from './TraceImageExportDialog';
 
 const CJK_RE = /[\u4e00-\u9fff]/;
@@ -533,5 +552,434 @@ describe('TraceImageExportDialog bilingual UI & theme parity', () => {
     expect(sessionPane).toContain('testId="session-export-image-btn"');
     expect(sessionPane).toContain('data-testid="timeline-multi-select-bar"');
     expect(sessionPane).toContain("id: 'export-image'");
+  });
+
+  it('renders search filter input in share-multiselect-panel across both Chinese and English', () => {
+    const zhHtml = renderStudio('zh-CN', 'multiple');
+    expect(zhHtml).toContain('data-testid="share-multi-search-input"');
+    expect(zhHtml).toContain('搜索正文、工具或 #轮次');
+    expect(zhHtml).toContain('data-testid="share-multiselect-virtual-list"');
+
+    const enHtml = renderStudio('en-US', 'multiple');
+    expect(enHtml).toContain('data-testid="share-multi-search-input"');
+    expect(enHtml).toContain('Search text, tools, or #turn');
+    expect(enHtml).toContain('data-testid="share-multiselect-virtual-list"');
+    expect(CJK_RE.test(enHtml)).toBe(false);
+  });
+});
+
+function buildLongConversationTurns(turnCount: number) {
+  const tasks: Task[] = [];
+  const events: TimelineEvent[] = [];
+  let seq = 1;
+  for (let i = 0; i < turnCount; i++) {
+    const num = i + 1;
+    const baseMs = Date.UTC(2026, 11, 9, 8, 0, 0) + i * 60_000;
+    const taskId = `long_task_${num}`;
+    tasks.push({
+      id: taskId,
+      sessionId: sampleSession.id,
+      prompt: `Turn ${num} prompt about topic_${num}`,
+      status: 'completed',
+      createdAt: new Date(baseMs).toISOString(),
+      updatedAt: new Date(baseMs + 30_000).toISOString()
+    });
+    events.push({
+      id: `long_u_${num}`,
+      sequence: seq++,
+      type: 'text',
+      timestamp: new Date(baseMs).toISOString(),
+      data: {
+        role: 'user',
+        taskId,
+        text: `Turn ${num} prompt: ${'prefix '.repeat(16)}deep_body_keyword_${num} at end`
+      }
+    });
+    events.push({
+      id: `long_t_${num}`,
+      sequence: seq++,
+      type: 'tool_call',
+      timestamp: new Date(baseMs + 5_000).toISOString(),
+      data: {
+        toolCallId: `long_tc_${num}`,
+        name: num % 2 === 0 ? 'read_file' : 'terminal',
+        status: 'completed',
+        startedAt: new Date(baseMs + 5_000).toISOString(),
+        completedAt: new Date(baseMs + 8_000).toISOString(),
+        input: num % 2 === 0
+          ? { path: `/Users/alice/workspace/file_${num}.ts` }
+          : { command: `pnpm test --filter suite_${num}` },
+        output: `ok suite_${num}`
+      }
+    });
+    events.push({
+      id: `long_a_${num}`,
+      sequence: seq++,
+      type: 'text',
+      timestamp: new Date(baseMs + 20_000).toISOString(),
+      data: {
+        role: 'assistant',
+        text: [
+          `### Summary ${num}`,
+          '',
+          `Assistant explanation for **marker_${num}** with /Users/alice/repo/f${num}.ts.`,
+          '',
+          `- Bullet item A for ${num}`,
+          `- Bullet item B for ${num}`
+        ].join('\n')
+      }
+    });
+  }
+  const timeline = buildTimeline(events, tasks);
+  const sections = buildTimelineSections(timeline, tasks);
+  return groupTimelineSections(sections);
+}
+
+describe('Issue #111: virtual scrolling, search filtering, entry-level caching, memo isolation & raster offloading', () => {
+  afterEach(() => {
+    clearTraceImageExportCachesForTest();
+  });
+
+  it('computes bounded virtual list windows and clamps overscrolled offsets when filtered lists shrink', () => {
+    expect(computeVirtualListRange({
+      totalCount: 0,
+      scrollTop: 0,
+      viewportHeight: 172,
+      itemHeight: 48
+    })).toEqual({ startIndex: 0, endIndex: 0, offsetTop: 0, totalHeight: 0 });
+
+    const topWindow = computeVirtualListRange({
+      totalCount: 200,
+      scrollTop: 0,
+      viewportHeight: 172,
+      itemHeight: 48,
+      overscan: 4
+    });
+    expect(topWindow.startIndex).toBe(0);
+    expect(topWindow.endIndex).toBe(8);
+    expect(topWindow.offsetTop).toBe(0);
+    expect(topWindow.totalHeight).toBe(9_600);
+
+    const midWindow = computeVirtualListRange({
+      totalCount: 200,
+      scrollTop: 4_800,
+      viewportHeight: 172,
+      itemHeight: 48,
+      overscan: 4
+    });
+    expect(midWindow.startIndex).toBe(96);
+    expect(midWindow.endIndex).toBe(108);
+    expect(midWindow.offsetTop).toBe(96 * 48);
+
+    // Shrinking list from 200 items down to 5 items while scrollTop was 4800 must clamp cleanly
+    const shrunkWindow = computeVirtualListRange({
+      totalCount: 5,
+      scrollTop: 4_800,
+      viewportHeight: 172,
+      itemHeight: 48,
+      overscan: 4
+    });
+    expect(shrunkWindow.startIndex).toBe(0);
+    expect(shrunkWindow.endIndex).toBe(5);
+    expect(shrunkWindow.offsetTop).toBe(0);
+    expect(shrunkWindow.totalHeight).toBe(240);
+  });
+
+  it('mounts only a small virtualized slice of checkbox items in TraceImageExportDialog for a 60-turn conversation', () => {
+    const longTurns = buildLongConversationTurns(60);
+    const allItems = collectSelectableTraceItems(longTurns, { assistantLabel: 'Codex', locale: 'zh-CN' });
+    expect(allItems.length).toBe(180);
+
+    const html = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'zh-CN' },
+        createElement(TraceImageExportDialog, {
+          session: sampleSession,
+          turns: longTurns,
+          initialScope: 'multiple',
+          initialSelectedIds: ['event:long_u_1', 'event:long_a_1'],
+          onClose: () => undefined
+        })
+      )
+    );
+
+    expect(html).toContain('data-total-count="180"');
+    const renderedMatch = /data-rendered-count="(\d+)"/.exec(html);
+    expect(renderedMatch).not.toBeNull();
+    const renderedCount = Number.parseInt(renderedMatch![1]!, 10);
+    expect(renderedCount).toBeGreaterThan(0);
+    expect(renderedCount).toBeLessThanOrEqual(12);
+
+    const checkboxMatches = html.match(/role="checkbox"/g) ?? [];
+    expect(checkboxMatches.length).toBe(renderedCount);
+  });
+
+  it('filters selectable items by full body, tool name/command, label, #turnIndex, bare number, and preserves existing selection on matched batch actions', () => {
+    const longTurns = buildLongConversationTurns(15);
+    const items = collectSelectableTraceItems(longTurns, { assistantLabel: 'Codex', locale: 'en-US' });
+
+    // 1. Deep body keyword beyond 84-char preview truncation
+    const deepHits = filterSelectableTraceItems(items, 'deep_body_keyword_12');
+    expect(deepHits.map(i => i.id)).toEqual(['event:long_u_12']);
+
+    // 2. Markdown-stripped bold keyword in assistant body
+    const markerHits = filterSelectableTraceItems(items, 'MARKER_7');
+    expect(markerHits.map(i => i.id)).toEqual(['event:long_a_7']);
+
+    // 3. Tool name / command inside activity block
+    const toolHits = filterSelectableTraceItems(items, 'suite_9');
+    expect(toolHits).toHaveLength(1);
+    expect(toolHits[0]!.kind).toBe('activity');
+    expect(toolHits[0]!.turnIndex).toBe(8);
+
+    const readFileHits = filterSelectableTraceItems(items, 'read_file file_4.ts');
+    expect(readFileHits).toHaveLength(1);
+    expect(readFileHits[0]!.kind).toBe('activity');
+    expect(readFileHits[0]!.turnIndex).toBe(3);
+
+    // 4. Exact #turnIndex (#3 must match turn #3 only and NOT turn #13!)
+    const hashTurn3 = filterSelectableTraceItems(items, '#3');
+    expect(hashTurn3.length).toBe(3);
+    expect(hashTurn3.every(i => i.turnIndex === 2)).toBe(true);
+
+    // 5. Combined #turnIndex + keyword (#3 terminal)
+    const hashTurn3Tool = filterSelectableTraceItems(items, '#3 terminal');
+    expect(hashTurn3Tool).toHaveLength(1);
+    expect(hashTurn3Tool[0]!.kind).toBe('activity');
+    expect(hashTurn3Tool[0]!.turnIndex).toBe(2);
+
+    // 6. Bare turn number ("3") matches turn #3 and items mentioning 3
+    const bare3 = filterSelectableTraceItems(items, '3');
+    expect(bare3.some(i => i.turnIndex === 2 && i.kind === 'user')).toBe(true);
+    expect(bare3.some(i => i.turnIndex === 2 && i.kind === 'activity')).toBe(true);
+
+    // 7. Preserving existing selectedIds when filtering and applying select/deselect matched
+    const existingSelected = new Set<string>(['event:long_u_1', 'event:long_a_1']);
+    const afterSelectMatched = addSelectionIds(existingSelected, hashTurn3.map(i => i.id));
+    expect(afterSelectMatched.has('event:long_u_1')).toBe(true);
+    expect(afterSelectMatched.has('event:long_a_1')).toBe(true);
+    expect(countSelectedInItems(hashTurn3, afterSelectMatched)).toBe(3);
+    expect(afterSelectMatched.size).toBe(5);
+
+    const afterDeselectMatched = removeSelectionIds(afterSelectMatched, hashTurn3.map(i => i.id));
+    expect(afterDeselectMatched.has('event:long_u_1')).toBe(true);
+    expect(afterDeselectMatched.has('event:long_a_1')).toBe(true);
+    expect(countSelectedInItems(hashTurn3, afterDeselectMatched)).toBe(0);
+    expect(afterDeselectMatched.size).toBe(2);
+  });
+
+  it('caches splitMarkdownIntoMaskableBlocks and buildTraceShareEntries per section with stable references and invalidates on content mutation', () => {
+    clearTraceImageExportCachesForTest();
+    const md = '# Heading\n\nParagraph text\n\n- item 1\n- item 2';
+    const blocks1 = splitMarkdownIntoMaskableBlocks(md);
+    const blocks2 = splitMarkdownIntoMaskableBlocks(md);
+    expect(blocks1).toBe(blocks2);
+
+    const turns = buildSampleTurns();
+    const allItems = collectSelectableTraceItems(turns, { assistantLabel: 'Codex', locale: 'en-US' });
+    const allItemsSecond = collectSelectableTraceItems(turns, { assistantLabel: 'Codex', locale: 'en-US' });
+    // Unchanged sections reuse exact SelectableTraceItem references
+    expect(allItemsSecond[0]).toBe(allItems[0]);
+    expect(allItemsSecond[1]).toBe(allItems[1]);
+
+    const firstSections = filterTraceSectionsForExport({
+      turns,
+      scope: 'multiple',
+      selectedIds: new Set(['event:ev_u1', 'event:ev_a1']),
+      traceDetail: 'expanded'
+    });
+    const res1 = buildTraceShareEntries({
+      sections: firstSections,
+      assistantLabel: 'Codex',
+      autoRedact: true,
+      traceDetail: 'expanded',
+      locale: 'en-US'
+    });
+
+    // Adding one more selected item should reuse the EXACT same entry references for ev_u1 and ev_a1
+    const expandedSections = filterTraceSectionsForExport({
+      turns,
+      scope: 'multiple',
+      selectedIds: new Set(['event:ev_u1', 'event:ev_a1', 'event:ev_a2']),
+      traceDetail: 'expanded'
+    });
+    const res2 = buildTraceShareEntries({
+      sections: expandedSections,
+      assistantLabel: 'Codex',
+      autoRedact: true,
+      traceDetail: 'expanded',
+      locale: 'en-US'
+    });
+
+    expect(res2.entries).toHaveLength(3);
+    expect(res2.entries[0]).toBe(res1.entries[0]);
+    expect(res2.entries[1]).toBe(res1.entries[1]);
+    expect(res2.entries[1]!.blocks).toBe(res1.entries[1]!.blocks);
+    expect(res2.autoRedactionCount).toBe(res1.autoRedactionCount);
+    expect(res2.countsByRule).toEqual(res1.countsByRule);
+
+    // Switching autoRedact off uses a distinct cache variant without colliding
+    const unredacted = buildTraceShareEntries({
+      sections: firstSections,
+      assistantLabel: 'Codex',
+      autoRedact: false,
+      traceDetail: 'expanded',
+      locale: 'en-US'
+    });
+    expect(unredacted.autoRedactionCount).toBe(0);
+    expect(unredacted.entries[0]).not.toBe(res1.entries[0]);
+    expect(unredacted.entries[0]!.markdown).toContain('/Users/alice');
+
+    // In-place event text mutation (e.g. streaming update) must invalidate the section cache
+    const mutableSection = firstSections[0]!;
+    if (mutableSection.kind === 'event') {
+      const originalText = mutableSection.event.data.text;
+      mutableSection.event.data.text = 'Updated streamed text without secrets';
+      const afterMutate = buildTraceShareEntries({
+        sections: [mutableSection],
+        assistantLabel: 'Codex',
+        autoRedact: true,
+        traceDetail: 'expanded',
+        locale: 'en-US'
+      });
+      expect(afterMutate.entries[0]).not.toBe(res1.entries[0]);
+      expect(afterMutate.entries[0]!.markdown).toBe('Updated streamed text without secrets');
+      expect(afterMutate.autoRedactionCount).toBe(0);
+      mutableSection.event.data.text = originalText;
+    }
+  });
+
+  it('isolates per-entry masking signatures and memoizes TraceShareCard entry and block components', () => {
+    const reactMemoSymbol = Symbol.for('react.memo');
+    expect((ShareCardEntryItem as unknown as { $$typeof?: symbol }).$$typeof).toBe(reactMemoSymbol);
+    expect((ShareMarkdownBlocks as unknown as { $$typeof?: symbol }).$$typeof).toBe(reactMemoSymbol);
+    expect((ShareActivityCard as unknown as { $$typeof?: symbol }).$$typeof).toBe(reactMemoSymbol);
+    expect((ShareMarkdownBlockRow as unknown as { $$typeof?: symbol }).$$typeof).toBe(reactMemoSymbol);
+    expect((ShareMarkdownListItemRow as unknown as { $$typeof?: symbol }).$$typeof).toBe(reactMemoSymbol);
+
+    const k1 = makeBlockRedactionKey('event:ev_a1', 0);
+    const k2 = makeBlockRedactionKey('event:ev_a1', 2, 1);
+    const k3 = makeActivityStepRedactionKey('activity:act_1', 'step_0', 0);
+
+    expect(extractItemIdFromRedactionKey(k1)).toBe('event:ev_a1');
+    expect(extractItemIdFromRedactionKey(k2)).toBe('event:ev_a1');
+    expect(extractItemIdFromRedactionKey(k3)).toBe('activity:act_1');
+
+    const beforeMask = new Set<string>([k1]);
+    const beforeMap = groupMaskedKeysByEntry(beforeMask);
+    // Toggle a mask on activity:act_1; event:ev_a1 and untouched event:ev_a2 keep identical primitive signatures
+    const afterMask = toggleMaskedBlockKey(beforeMask, k3);
+    const afterMap = groupMaskedKeysByEntry(afterMask);
+
+    expect(Object.is(beforeMap.get('event:ev_a1') ?? '', afterMap.get('event:ev_a1') ?? '')).toBe(true);
+    expect(Object.is(beforeMap.get('event:ev_a2') ?? '', afterMap.get('event:ev_a2') ?? '')).toBe(true);
+    expect(beforeMap.get('activity:act_1') ?? '').toBe('');
+    expect(afterMap.get('activity:act_1')).toBe(k3);
+
+    const parsed = parseEntryMaskedSignature(afterMap.get('activity:act_1') ?? '');
+    expect(parsed.has(k3)).toBe(true);
+    expect(parsed.size).toBe(1);
+    expect(countVisibleMaskedBlocks(afterMask, new Set(['event:ev_a1']))).toBe(1);
+    expect(countVisibleMaskedBlocks(afterMask, new Set(['event:ev_a1', 'activity:act_1']))).toBe(2);
+
+    // Source guard: TraceShareCard passes per-entry maskedSignature strings, never global maskedBlockKeys Set
+    const shareCardSrc = readFileSync(join(here, 'TraceShareCard.tsx'), 'utf8');
+    expect(shareCardSrc).toContain('groupMaskedKeysByEntry(maskedBlockKeys)');
+    expect(shareCardSrc).toContain('maskedSignature={maskedSignatureByEntry.get(entry.id) ?? \'\'}');
+    expect(shareCardSrc).not.toContain('maskedBlockKeys={maskedBlockKeys}');
+  });
+
+  it('assesses large and ultra-tall selections and renders localized performance notices in TraceImageExportDialog', () => {
+    const shortTurns = buildSampleTurns();
+    const shortSections = filterTraceSectionsForExport({
+      turns: shortTurns,
+      scope: 'with_prompt',
+      anchorTurnId: shortTurns[0]!.turnId,
+      selectedIds: new Set(),
+      traceDetail: 'messages_only'
+    });
+    const shortEntries = buildTraceShareEntries({
+      sections: shortSections,
+      assistantLabel: 'Codex',
+      autoRedact: true,
+      traceDetail: 'messages_only',
+      locale: 'en-US'
+    }).entries;
+
+    const shortPlan = assessShareCardExportComplexity(shortEntries);
+    expect(shortPlan.isLargeSelection).toBe(false);
+    expect(shortPlan.isUltraTall).toBe(false);
+    expect(shortPlan.recommendedPreviewScale).toBe(2);
+    expect(shortPlan.recommendedExportScale).toBe(2);
+    expect(shortPlan.autoRefreshPreview).toBe(true);
+
+    // Tall measured canvas triggers large selection & ultra-tall export scale clamping
+    const ultraTallPlan = assessShareCardExportComplexity(shortEntries, 10_000);
+    expect(ultraTallPlan.isLargeSelection).toBe(true);
+    expect(ultraTallPlan.isUltraTall).toBe(true);
+    expect(ultraTallPlan.recommendedPreviewScale).toBe(1);
+    expect(ultraTallPlan.recommendedExportScale).toBe(1.63);
+    expect(ultraTallPlan.autoRefreshPreview).toBe(false);
+
+    // 10-turn large (non-ultra-tall) selection renders @1x preview / @2x PNG notice in both zh-CN and en-US
+    const longTurns = buildLongConversationTurns(10);
+    const allItems = collectSelectableTraceItems(longTurns, { assistantLabel: 'Codex', locale: 'zh-CN' });
+    const selectedIds = allItems.filter(i => i.isMessage).map(i => i.id);
+
+    const zhHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'zh-CN' },
+        createElement(TraceImageExportDialog, {
+          session: sampleSession,
+          turns: longTurns,
+          initialScope: 'multiple',
+          initialSelectedIds: selectedIds,
+          onClose: () => undefined
+        })
+      )
+    );
+    expect(zhHtml).toContain('data-testid="share-large-selection-notice"');
+    expect(zhHtml).toContain('720px · @1x 预览 / @2x PNG');
+
+    resetLocaleForTest('en-US', 'en-US');
+    const enHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en-US' },
+        createElement(TraceImageExportDialog, {
+          session: sampleSession,
+          turns: longTurns,
+          initialScope: 'multiple',
+          initialSelectedIds: selectedIds,
+          onClose: () => undefined
+        })
+      )
+    );
+    expect(enHtml).toContain('data-testid="share-large-selection-notice"');
+    expect(enHtml).toContain('@1x preview / @2x PNG');
+    expect(CJK_RE.test(enHtml)).toBe(false);
+
+    // 25-turn ultra-tall selection renders ultra-tall canvas notice with clamped export scale
+    const ultraTurns = buildLongConversationTurns(25);
+    const ultraItems = collectSelectableTraceItems(ultraTurns, { assistantLabel: 'Codex', locale: 'en-US' });
+    const ultraSelectedIds = ultraItems.filter(i => i.isMessage).map(i => i.id);
+    const ultraHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en-US' },
+        createElement(TraceImageExportDialog, {
+          session: sampleSession,
+          turns: ultraTurns,
+          initialScope: 'multiple',
+          initialSelectedIds: ultraSelectedIds,
+          onClose: () => undefined
+        })
+      )
+    );
+    expect(ultraHtml).toContain('data-testid="share-large-selection-notice"');
+    expect(ultraHtml).toContain('Very tall canvas');
+    expect(CJK_RE.test(ultraHtml)).toBe(false);
   });
 });

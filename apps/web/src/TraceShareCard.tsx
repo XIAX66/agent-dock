@@ -1,5 +1,6 @@
-import { forwardRef, memo, type KeyboardEvent, type ReactNode } from 'react';
+import { forwardRef, memo, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
+import type { Locale } from '@agent-dock/agent-dock-shared';
 import {
   AlertTriangle,
   BookOpen,
@@ -40,8 +41,10 @@ import { formatSendTime } from './send-time';
 import type { ToolKind } from './tool-presentation';
 import {
   formatCardEyebrowMeta,
+  groupMaskedKeysByEntry,
   makeActivityStepRedactionKey,
   makeBlockRedactionKey,
+  parseEntryMaskedSignature,
   type MarkdownBlockUnit,
   type ShareCardActivityStep,
   type ShareCardActivitySummary,
@@ -169,14 +172,114 @@ const RedactableBlock = memo(function RedactableBlock({
   );
 });
 
-const ShareMarkdownBlocks = memo(function ShareMarkdownBlocks({
+export const ShareMarkdownListItemRow = memo(function ShareMarkdownListItemRow({
+  blockKey,
+  markdown,
+  taskChecked,
+  masked,
+  sessionId,
+  cardTheme,
+  enableRichBlocks,
+  interactive,
+  onToggleMaskBlock
+}: {
+  blockKey: string;
+  markdown: string;
+  taskChecked?: boolean;
+  masked: boolean;
+  sessionId?: string;
+  cardTheme: TraceShareCardTheme;
+  enableRichBlocks: boolean;
+  interactive: boolean;
+  onToggleMaskBlock?: (key: string) => void;
+}) {
+  const itemTask = taskChecked !== undefined;
+  return (
+    <li className={`ui-share-list-item ${itemTask ? 'ui-share-list-item--task' : ''}`}>
+      {itemTask && !masked && (
+        <span
+          className="ui-md-checkbox"
+          data-checked={taskChecked ? 'true' : 'false'}
+          aria-hidden="true"
+        >
+          {taskChecked ? <Check size={11} strokeWidth={2.8}/> : null}
+        </span>
+      )}
+      <RedactableBlock
+        blockKey={blockKey}
+        masked={masked}
+        interactive={interactive}
+        onToggle={onToggleMaskBlock}
+        compact
+      >
+        <div className="markdown text-[14px] leading-[1.68] text-zinc-800">
+          <MarkdownContent
+            sessionId={sessionId}
+            enableRichBlocks={enableRichBlocks}
+            themeMode={cardTheme}
+            staticExport
+            showLinkedImageThumbnails={false}
+          >
+            {markdown}
+          </MarkdownContent>
+        </div>
+      </RedactableBlock>
+    </li>
+  );
+});
+
+export const ShareMarkdownBlockRow = memo(function ShareMarkdownBlockRow({
+  blockKey,
+  markdown,
+  masked,
+  sessionId,
+  cardTheme,
+  enableRichBlocks,
+  highlightSlashCommands,
+  interactive,
+  onToggleMaskBlock
+}: {
+  blockKey: string;
+  markdown: string;
+  masked: boolean;
+  sessionId?: string;
+  cardTheme: TraceShareCardTheme;
+  enableRichBlocks: boolean;
+  highlightSlashCommands: boolean;
+  interactive: boolean;
+  onToggleMaskBlock?: (key: string) => void;
+}) {
+  return (
+    <RedactableBlock
+      blockKey={blockKey}
+      masked={masked}
+      interactive={interactive}
+      onToggle={onToggleMaskBlock}
+    >
+      <div className="markdown text-[14.5px] leading-[1.7] text-zinc-800">
+        <MarkdownContent
+          sessionId={sessionId}
+          enableRichBlocks={enableRichBlocks}
+          highlightSlashCommands={highlightSlashCommands}
+          themeMode={cardTheme}
+          staticExport
+          showLinkedImageThumbnails={false}
+        >
+          {markdown}
+        </MarkdownContent>
+      </div>
+    </RedactableBlock>
+  );
+});
+
+export const ShareMarkdownBlocks = memo(function ShareMarkdownBlocks({
   itemId,
   blocks,
   sessionId,
   cardTheme,
   enableRichBlocks,
   highlightSlashCommands = false,
-  maskedBlockKeys,
+  maskedSignature,
   onToggleMaskBlock,
   interactive
 }: {
@@ -186,10 +289,12 @@ const ShareMarkdownBlocks = memo(function ShareMarkdownBlocks({
   cardTheme: TraceShareCardTheme;
   enableRichBlocks: boolean;
   highlightSlashCommands?: boolean;
-  maskedBlockKeys: ReadonlySet<string>;
+  maskedSignature: string;
   onToggleMaskBlock?: (key: string) => void;
   interactive: boolean;
 }) {
+  const maskedBlockKeys = useMemo(() => parseEntryMaskedSignature(maskedSignature), [maskedSignature]);
+
   return (
     <div className="space-y-2">
       {blocks.map(unit => {
@@ -209,42 +314,19 @@ const ShareMarkdownBlocks = memo(function ShareMarkdownBlocks({
             >
               {unit.items.map(listItem => {
                 const blockKey = makeBlockRedactionKey(itemId, unit.blockIndex, listItem.itemIndex);
-                const masked = maskedBlockKeys.has(blockKey);
-                const itemTask = listItem.taskChecked !== undefined;
                 return (
-                  <li
+                  <ShareMarkdownListItemRow
                     key={blockKey}
-                    className={`ui-share-list-item ${itemTask ? 'ui-share-list-item--task' : ''}`}
-                  >
-                    {itemTask && !masked && (
-                      <span
-                        className="ui-md-checkbox"
-                        data-checked={listItem.taskChecked ? 'true' : 'false'}
-                        aria-hidden="true"
-                      >
-                        {listItem.taskChecked ? <Check size={11} strokeWidth={2.8}/> : null}
-                      </span>
-                    )}
-                    <RedactableBlock
-                      blockKey={blockKey}
-                      masked={masked}
-                      interactive={interactive}
-                      onToggle={onToggleMaskBlock}
-                      compact
-                    >
-                      <div className="markdown text-[14px] leading-[1.68] text-zinc-800">
-                        <MarkdownContent
-                          sessionId={sessionId}
-                          enableRichBlocks={enableRichBlocks}
-                          themeMode={cardTheme}
-                          staticExport
-                          showLinkedImageThumbnails={false}
-                        >
-                          {listItem.markdown}
-                        </MarkdownContent>
-                      </div>
-                    </RedactableBlock>
-                  </li>
+                    blockKey={blockKey}
+                    markdown={listItem.markdown}
+                    taskChecked={listItem.taskChecked}
+                    masked={maskedBlockKeys.has(blockKey)}
+                    sessionId={sessionId}
+                    cardTheme={cardTheme}
+                    enableRichBlocks={enableRichBlocks}
+                    interactive={interactive}
+                    onToggleMaskBlock={onToggleMaskBlock}
+                  />
                 );
               })}
             </ListTag>
@@ -252,41 +334,32 @@ const ShareMarkdownBlocks = memo(function ShareMarkdownBlocks({
         }
 
         const blockKey = makeBlockRedactionKey(itemId, unit.blockIndex);
-        const masked = maskedBlockKeys.has(blockKey);
         return (
-          <RedactableBlock
+          <ShareMarkdownBlockRow
             key={blockKey}
             blockKey={blockKey}
-            masked={masked}
+            markdown={unit.markdown}
+            masked={maskedBlockKeys.has(blockKey)}
+            sessionId={sessionId}
+            cardTheme={cardTheme}
+            enableRichBlocks={enableRichBlocks}
+            highlightSlashCommands={highlightSlashCommands && unit.blockIndex === 0}
             interactive={interactive}
-            onToggle={onToggleMaskBlock}
-          >
-            <div className="markdown text-[14.5px] leading-[1.7] text-zinc-800">
-              <MarkdownContent
-                sessionId={sessionId}
-                enableRichBlocks={enableRichBlocks}
-                highlightSlashCommands={highlightSlashCommands && unit.blockIndex === 0}
-                themeMode={cardTheme}
-                staticExport
-                showLinkedImageThumbnails={false}
-              >
-                {unit.markdown}
-              </MarkdownContent>
-            </div>
-          </RedactableBlock>
+            onToggleMaskBlock={onToggleMaskBlock}
+          />
         );
       })}
     </div>
   );
 });
 
-const ShareActivityCard = memo(function ShareActivityCard({
+export const ShareActivityCard = memo(function ShareActivityCard({
   itemId,
   activity,
   sessionId,
   cardTheme,
   enableRichBlocks,
-  maskedBlockKeys,
+  maskedSignature,
   onToggleMaskBlock,
   interactive
 }: {
@@ -295,11 +368,12 @@ const ShareActivityCard = memo(function ShareActivityCard({
   sessionId?: string;
   cardTheme: TraceShareCardTheme;
   enableRichBlocks: boolean;
-  maskedBlockKeys: ReadonlySet<string>;
+  maskedSignature: string;
   onToggleMaskBlock?: (key: string) => void;
   interactive: boolean;
 }) {
   const L = useBi();
+  const maskedBlockKeys = useMemo(() => parseEntryMaskedSignature(maskedSignature), [maskedSignature]);
   const StatusIcon =
     activity.status === 'failed'
       ? CircleX
@@ -478,6 +552,190 @@ const ShareActivityCard = memo(function ShareActivityCard({
   );
 });
 
+export interface ShareCardEntryItemProps {
+  entry: TraceShareCardEntry;
+  maskedSignature: string;
+  hasTopGap: boolean;
+  hasTopDivider: boolean;
+  sessionId?: string;
+  agentId?: string;
+  agentName?: string;
+  cardTheme: TraceShareCardTheme;
+  hideSenderAndTime: boolean;
+  enableRichBlocks: boolean;
+  interactive: boolean;
+  onToggleMaskBlock?: (key: string) => void;
+  referenceNowMs: number;
+  locale: Locale;
+}
+
+export const ShareCardEntryItem = memo(function ShareCardEntryItem({
+  entry,
+  maskedSignature,
+  hasTopGap,
+  hasTopDivider,
+  sessionId,
+  agentId,
+  agentName,
+  cardTheme,
+  hideSenderAndTime,
+  enableRichBlocks,
+  interactive,
+  onToggleMaskBlock,
+  referenceNowMs,
+  locale
+}: ShareCardEntryItemProps) {
+  const displaySpeaker = hideSenderAndTime ? entry.anonymizedSpeakerLabel : entry.speakerLabel;
+  const displayTime = useMemo(
+    () => (!hideSenderAndTime && entry.timestamp ? formatSendTime(entry.timestamp, new Date(referenceNowMs), locale) : ''),
+    [hideSenderAndTime, entry.timestamp, referenceNowMs, locale]
+  );
+
+  if (entry.role === 'activity' && entry.activity) {
+    return (
+      <ShareActivityCard
+        itemId={entry.id}
+        activity={entry.activity}
+        sessionId={sessionId}
+        cardTheme={cardTheme}
+        enableRichBlocks={enableRichBlocks}
+        maskedSignature={maskedSignature}
+        onToggleMaskBlock={onToggleMaskBlock}
+        interactive={interactive}
+      />
+    );
+  }
+
+  if (entry.role === 'user') {
+    return (
+      <section
+        data-testid="share-card-user-entry"
+        className={`rounded-2xl border border-zinc-200/80 bg-[rgb(var(--bubble))] px-4 py-3.5 ${hasTopGap ? 'mt-1' : ''}`}
+      >
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-zinc-200/90 text-zinc-700">
+              {entry.kind === 'assistant_reply' && !hideSenderAndTime ? (
+                <span aria-hidden="true" className="text-[11px] leading-none">🐾</span>
+              ) : (
+                <User size={11.5}/>
+              )}
+            </span>
+            <span className="truncate text-[12px] font-semibold text-zinc-700">
+              {displaySpeaker}
+            </span>
+          </div>
+          {displayTime && (
+            <span className="shrink-0 whitespace-nowrap text-[11px] tabular-nums text-zinc-400">
+              {displayTime}
+            </span>
+          )}
+        </div>
+        {entry.blocks && entry.blocks.length > 0 && (
+          <ShareMarkdownBlocks
+            itemId={entry.id}
+            blocks={entry.blocks}
+            sessionId={sessionId}
+            cardTheme={cardTheme}
+            enableRichBlocks={enableRichBlocks}
+            highlightSlashCommands
+            maskedSignature={maskedSignature}
+            onToggleMaskBlock={onToggleMaskBlock}
+            interactive={interactive}
+          />
+        )}
+      </section>
+    );
+  }
+
+  if (entry.role === 'system') {
+    const isError = entry.kind === 'error';
+    const isWarning = entry.kind === 'warning';
+    const boxClass = isError
+      ? 'border-red-200 bg-red-50/70'
+      : isWarning
+        ? 'border-amber-200 bg-amber-50/70'
+        : 'border-zinc-200 bg-zinc-50/70';
+    const headingTone = isError
+      ? 'text-red-800'
+      : isWarning
+        ? 'text-amber-800'
+        : 'text-zinc-700';
+    return (
+      <section
+        data-testid={`share-card-${entry.kind}-entry`}
+        className={`rounded-xl border px-4 py-3 ${boxClass}`}
+      >
+        <div className={`mb-2 flex items-center justify-between gap-2 text-[12px] font-semibold ${headingTone}`}>
+          <span className="inline-flex items-center gap-1.5">
+            {isError ? <CircleX size={13}/> : isWarning ? <AlertTriangle size={13}/> : <Terminal size={13}/>}
+            <span>{displaySpeaker}</span>
+          </span>
+          {displayTime && (
+            <span className="font-normal tabular-nums text-zinc-400">{displayTime}</span>
+          )}
+        </div>
+        {entry.blocks && entry.blocks.length > 0 && (
+          <ShareMarkdownBlocks
+            itemId={entry.id}
+            blocks={entry.blocks}
+            sessionId={sessionId}
+            cardTheme={cardTheme}
+            enableRichBlocks={enableRichBlocks}
+            maskedSignature={maskedSignature}
+            onToggleMaskBlock={onToggleMaskBlock}
+            interactive={interactive}
+          />
+        )}
+      </section>
+    );
+  }
+
+  return (
+    <article
+      data-testid="share-card-assistant-entry"
+      className={hasTopDivider ? 'border-t border-zinc-100 pt-5' : ''}
+    >
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="grid h-6 w-6 shrink-0 place-items-center rounded-lg border border-zinc-200 bg-zinc-50 text-zinc-700">
+            {hideSenderAndTime ? (
+              <Bot size={13.5}/>
+            ) : (
+              <AgentIcon
+                agentId={agentId}
+                agentName={agentName}
+                size={14}
+                onDark={cardTheme === 'dark'}
+              />
+            )}
+          </span>
+          <span className="truncate text-[13px] font-semibold text-zinc-900">
+            {displaySpeaker}
+          </span>
+        </div>
+        {displayTime && (
+          <span className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-zinc-400">
+            {displayTime}
+          </span>
+        )}
+      </div>
+      {entry.blocks && entry.blocks.length > 0 && (
+        <ShareMarkdownBlocks
+          itemId={entry.id}
+          blocks={entry.blocks}
+          sessionId={sessionId}
+          cardTheme={cardTheme}
+          enableRichBlocks={enableRichBlocks}
+          maskedSignature={maskedSignature}
+          onToggleMaskBlock={onToggleMaskBlock}
+          interactive={interactive}
+        />
+      )}
+    </article>
+  );
+});
+
 export const TraceShareCard = forwardRef<HTMLDivElement, TraceShareCardProps>(function TraceShareCard(
   {
     sessionId,
@@ -499,12 +757,18 @@ export const TraceShareCard = forwardRef<HTMLDivElement, TraceShareCardProps>(fu
 ) {
   const L = useBi();
   const locale = useLocale();
+  const [referenceNowMs] = useState(() => Date.now());
+  const maskedSignatureByEntry = useMemo(
+    () => groupMaskedKeysByEntry(maskedBlockKeys),
+    [maskedBlockKeys]
+  );
   const firstTimestamp = entries.find(entry => entry.timestamp)?.timestamp;
   const eyebrowMeta = formatCardEyebrowMeta({
     entryCount: entries.length,
     timestamp: firstTimestamp,
     hideSenderAndTime,
-    locale
+    locale,
+    now: new Date(referenceNowMs)
   });
 
   const wordmarkSrc = cardTheme === 'dark' ? '/brand/wordmark-dark.svg' : '/brand/wordmark-light.svg';
@@ -549,161 +813,25 @@ export const TraceShareCard = forwardRef<HTMLDivElement, TraceShareCardProps>(fu
               {L('请至少选择一条对话或过程块以预览图片', 'Select at least one message or trace block to preview.')}
             </div>
           ) : (
-            entries.map((entry, idx) => {
-              const displaySpeaker = hideSenderAndTime ? entry.anonymizedSpeakerLabel : entry.speakerLabel;
-              const displayTime = !hideSenderAndTime && entry.timestamp
-                ? formatSendTime(entry.timestamp, new Date(), locale)
-                : '';
-
-              if (entry.role === 'activity' && entry.activity) {
-                return (
-                  <ShareActivityCard
-                    key={entry.id}
-                    itemId={entry.id}
-                    activity={entry.activity}
-                    sessionId={sessionId}
-                    cardTheme={cardTheme}
-                    enableRichBlocks={enableRichBlocks}
-                    maskedBlockKeys={maskedBlockKeys}
-                    onToggleMaskBlock={onToggleMaskBlock}
-                    interactive={interactive}
-                  />
-                );
-              }
-
-              if (entry.role === 'user') {
-                return (
-                  <section
-                    key={entry.id}
-                    data-testid="share-card-user-entry"
-                    className={`rounded-2xl border border-zinc-200/80 bg-[rgb(var(--bubble))] px-4 py-3.5 ${idx > 0 ? 'mt-1' : ''}`}
-                  >
-                    <div className="mb-2 flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-zinc-200/90 text-zinc-700">
-                          {entry.kind === 'assistant_reply' && !hideSenderAndTime ? (
-                            <span aria-hidden="true" className="text-[11px] leading-none">🐾</span>
-                          ) : (
-                            <User size={11.5}/>
-                          )}
-                        </span>
-                        <span className="truncate text-[12px] font-semibold text-zinc-700">
-                          {displaySpeaker}
-                        </span>
-                      </div>
-                      {displayTime && (
-                        <span className="shrink-0 whitespace-nowrap text-[11px] tabular-nums text-zinc-400">
-                          {displayTime}
-                        </span>
-                      )}
-                    </div>
-                    {entry.blocks && entry.blocks.length > 0 && (
-                      <ShareMarkdownBlocks
-                        itemId={entry.id}
-                        blocks={entry.blocks}
-                        sessionId={sessionId}
-                        cardTheme={cardTheme}
-                        enableRichBlocks={enableRichBlocks}
-                        highlightSlashCommands
-                        maskedBlockKeys={maskedBlockKeys}
-                        onToggleMaskBlock={onToggleMaskBlock}
-                        interactive={interactive}
-                      />
-                    )}
-                  </section>
-                );
-              }
-
-              if (entry.role === 'system') {
-                const isError = entry.kind === 'error';
-                const isWarning = entry.kind === 'warning';
-                const boxClass = isError
-                  ? 'border-red-200 bg-red-50/70'
-                  : isWarning
-                    ? 'border-amber-200 bg-amber-50/70'
-                    : 'border-zinc-200 bg-zinc-50/70';
-                const headingTone = isError
-                  ? 'text-red-800'
-                  : isWarning
-                    ? 'text-amber-800'
-                    : 'text-zinc-700';
-                return (
-                  <section
-                    key={entry.id}
-                    data-testid={`share-card-${entry.kind}-entry`}
-                    className={`rounded-xl border px-4 py-3 ${boxClass}`}
-                  >
-                    <div className={`mb-2 flex items-center justify-between gap-2 text-[12px] font-semibold ${headingTone}`}>
-                      <span className="inline-flex items-center gap-1.5">
-                        {isError ? <CircleX size={13}/> : isWarning ? <AlertTriangle size={13}/> : <Terminal size={13}/>}
-                        <span>{displaySpeaker}</span>
-                      </span>
-                      {displayTime && (
-                        <span className="font-normal tabular-nums text-zinc-400">{displayTime}</span>
-                      )}
-                    </div>
-                    {entry.blocks && entry.blocks.length > 0 && (
-                      <ShareMarkdownBlocks
-                        itemId={entry.id}
-                        blocks={entry.blocks}
-                        sessionId={sessionId}
-                        cardTheme={cardTheme}
-                        enableRichBlocks={enableRichBlocks}
-                        maskedBlockKeys={maskedBlockKeys}
-                        onToggleMaskBlock={onToggleMaskBlock}
-                        interactive={interactive}
-                      />
-                    )}
-                  </section>
-                );
-              }
-
-              // Assistant reply entry
-              return (
-                <article
-                  key={entry.id}
-                  data-testid="share-card-assistant-entry"
-                  className={idx > 0 && entries[idx - 1]?.role === 'assistant' ? 'border-t border-zinc-100 pt-5' : ''}
-                >
-                  <div className="mb-3 flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="grid h-6 w-6 shrink-0 place-items-center rounded-lg border border-zinc-200 bg-zinc-50 text-zinc-700">
-                        {hideSenderAndTime ? (
-                          <Bot size={13.5}/>
-                        ) : (
-                          <AgentIcon
-                            agentId={agentId}
-                            agentName={agentName}
-                            size={14}
-                            onDark={cardTheme === 'dark'}
-                          />
-                        )}
-                      </span>
-                      <span className="truncate text-[13px] font-semibold text-zinc-900">
-                        {displaySpeaker}
-                      </span>
-                    </div>
-                    {displayTime && (
-                      <span className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-zinc-400">
-                        {displayTime}
-                      </span>
-                    )}
-                  </div>
-                  {entry.blocks && entry.blocks.length > 0 && (
-                    <ShareMarkdownBlocks
-                      itemId={entry.id}
-                      blocks={entry.blocks}
-                      sessionId={sessionId}
-                      cardTheme={cardTheme}
-                      enableRichBlocks={enableRichBlocks}
-                      maskedBlockKeys={maskedBlockKeys}
-                      onToggleMaskBlock={onToggleMaskBlock}
-                      interactive={interactive}
-                    />
-                  )}
-                </article>
-              );
-            })
+            entries.map((entry, idx) => (
+              <ShareCardEntryItem
+                key={entry.id}
+                entry={entry}
+                maskedSignature={maskedSignatureByEntry.get(entry.id) ?? ''}
+                hasTopGap={idx > 0}
+                hasTopDivider={idx > 0 && entries[idx - 1]?.role === 'assistant'}
+                sessionId={sessionId}
+                agentId={agentId}
+                agentName={agentName}
+                cardTheme={cardTheme}
+                hideSenderAndTime={hideSenderAndTime}
+                enableRichBlocks={enableRichBlocks}
+                interactive={interactive}
+                onToggleMaskBlock={onToggleMaskBlock}
+                referenceNowMs={referenceNowMs}
+                locale={locale}
+              />
+            ))
           )}
         </div>
 

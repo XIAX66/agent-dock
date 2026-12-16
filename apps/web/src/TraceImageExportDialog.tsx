@@ -1,4 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type UIEvent
+} from 'react';
 import { Switch } from 'antd';
 import {
   AlertTriangle,
@@ -14,8 +25,10 @@ import {
   Maximize2,
   MessageSquare,
   Moon,
+  RefreshCw,
   RotateCcw,
   Scan,
+  Search,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
@@ -37,12 +50,19 @@ import { SlidingSegmented } from './ui-controls';
 import { useModalFocusTrap } from './useModalFocusTrap';
 import { TraceShareCard } from './TraceShareCard';
 import {
+  addSelectionIds,
+  assessShareCardExportComplexity,
   buildTraceShareEntries,
   collectSelectableTraceItems,
   computeDefaultSelectionForTurn,
+  computeVirtualListRange,
+  countSelectedInItems,
+  countVisibleMaskedBlocks,
+  filterSelectableTraceItems,
   filterTraceSectionsForExport,
   formatTraceImageFilename,
   includeActivitiesForSelectedTurns,
+  removeSelectionIds,
   resolveDefaultAnchorTurnId,
   selectOnlyMessageIds,
   toggleMaskedBlockKey,
@@ -55,10 +75,15 @@ import {
 import {
   copyPngBlobToClipboard,
   downloadPngBlob,
+  isRasterizeAbortError,
   rasterizeShareCardToBlob
 } from './trace-image-rasterize';
 
 const ImageLightbox = lazy(() => import('./ImageLightbox'));
+
+export const SELECTABLE_LIST_ROW_HEIGHT = 48;
+export const SELECTABLE_LIST_VIEWPORT_HEIGHT = 172;
+export const SELECTABLE_LIST_OVERSCAN = 4;
 
 export interface TraceImageExportDialogProps {
   session: Session;
@@ -82,6 +107,7 @@ interface RenderedPreviewState {
   width: number;
   height: number;
   scale: number;
+  configToken: object;
 }
 
 function SelectableItemIcon({ kind }: { kind: SelectableTraceItem['kind'] }) {
@@ -91,6 +117,167 @@ function SelectableItemIcon({ kind }: { kind: SelectableTraceItem['kind'] }) {
   if (kind === 'terminal') return <Terminal size={12} className="shrink-0 text-zinc-500"/>;
   return <AlertTriangle size={12} className="shrink-0 text-amber-600"/>;
 }
+
+const SelectableTraceRow = memo(function SelectableTraceRow({
+  item,
+  checked,
+  index,
+  totalCount,
+  onToggle
+}: {
+  item: SelectableTraceItem;
+  checked: boolean;
+  index: number;
+  totalCount: number;
+  onToggle: (item: SelectableTraceItem) => void;
+}) {
+  return (
+    <div
+      role="listitem"
+      aria-posinset={index + 1}
+      aria-setsize={totalCount}
+      style={{ height: `${SELECTABLE_LIST_ROW_HEIGHT}px` }}
+      className="pb-1"
+    >
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={checked}
+        data-testid={`share-multi-item-${item.id}`}
+        onClick={() => onToggle(item)}
+        className={`flex h-[44px] w-full items-start gap-2 rounded-lg px-2 py-1 text-left transition-colors ${
+          checked ? 'bg-zinc-100/90 text-zinc-900' : 'text-zinc-500 hover:bg-zinc-50'
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          className={`mt-0.5 grid h-3.5 w-3.5 shrink-0 place-items-center rounded-[4px] border ${
+            checked
+              ? 'border-accent bg-accent text-accent-fg'
+              : 'border-zinc-300 bg-white text-transparent'
+          }`}
+        >
+          <Check size={9.5} strokeWidth={3}/>
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-1 text-[11.5px] font-medium leading-4">
+            <SelectableItemIcon kind={item.kind}/>
+            <span className="truncate">{item.label}</span>
+            <span className="ml-auto shrink-0 text-[10px] tabular-nums text-zinc-400">
+              #{item.turnIndex + 1}
+            </span>
+          </span>
+          <span className="mt-0.5 block truncate text-[11px] leading-4 text-zinc-500">
+            {item.preview}
+          </span>
+        </span>
+      </button>
+    </div>
+  );
+});
+
+const VirtualSelectableList = memo(function VirtualSelectableList({
+  items,
+  selectedIds,
+  onToggle,
+  resetScrollKey,
+  ariaLabel
+}: {
+  items: readonly SelectableTraceItem[];
+  selectedIds: ReadonlySet<string>;
+  onToggle: (item: SelectableTraceItem) => void;
+  resetScrollKey: string;
+  ariaLabel: string;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [viewportHeight, setViewportHeight] = useState(SELECTABLE_LIST_VIEWPORT_HEIGHT);
+  const [scrollState, setScrollState] = useState(() => ({ key: resetScrollKey, row: 0 }));
+  const effectiveScrollRow = scrollState.key === resetScrollKey ? scrollState.row : 0;
+
+  useEffect(() => {
+    setScrollState(prev => (prev.key === resetScrollKey && prev.row === 0 ? prev : { key: resetScrollKey, row: 0 }));
+    if (containerRef.current) {
+      containerRef.current.scrollTop = 0;
+    }
+  }, [resetScrollKey]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const syncHeight = () => {
+      const next = Math.round(el.clientHeight);
+      if (next > 0) {
+        setViewportHeight(prev => (prev === next ? prev : next));
+      }
+    };
+    syncHeight();
+    const observer = new ResizeObserver(syncHeight);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const range = useMemo(
+    () =>
+      computeVirtualListRange({
+        totalCount: items.length,
+        scrollTop: effectiveScrollRow * SELECTABLE_LIST_ROW_HEIGHT,
+        viewportHeight,
+        itemHeight: SELECTABLE_LIST_ROW_HEIGHT,
+        overscan: SELECTABLE_LIST_OVERSCAN
+      }),
+    [items.length, effectiveScrollRow, viewportHeight]
+  );
+
+  const visibleItems = useMemo(
+    () => items.slice(range.startIndex, range.endIndex),
+    [items, range.startIndex, range.endIndex]
+  );
+
+  const handleScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
+    const nextRowAnchor = Math.floor(event.currentTarget.scrollTop / SELECTABLE_LIST_ROW_HEIGHT);
+    setScrollState(prev => (
+      prev.key === resetScrollKey && prev.row === nextRowAnchor
+        ? prev
+        : { key: resetScrollKey, row: nextRowAnchor }
+    ));
+  }, [resetScrollKey]);
+
+  return (
+    <div
+      ref={containerRef}
+      role="list"
+      aria-label={ariaLabel}
+      data-testid="share-multiselect-virtual-list"
+      data-total-count={items.length}
+      data-rendered-count={visibleItems.length}
+      onScroll={handleScroll}
+      className="max-h-[172px] overflow-y-auto overscroll-contain pr-0.5"
+    >
+      <div style={{ height: `${range.totalHeight}px`, position: 'relative' }}>
+        <div
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            transform: `translate3d(0, ${range.offsetTop}px, 0)`
+          }}
+        >
+          {visibleItems.map((item, offset) => (
+            <SelectableTraceRow
+              key={item.id}
+              item={item}
+              checked={selectedIds.has(item.id)}
+              index={range.startIndex + offset}
+              totalCount={items.length}
+              onToggle={onToggle}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+});
 
 export function TraceImageExportDialog({
   session,
@@ -114,7 +301,11 @@ export function TraceImageExportDialog({
   const panelRef = useRef<HTMLDivElement>(null);
   const copyBtnRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const renderGenerationRef = useRef(0);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const exportAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
 
   const title = sessionLabel(session, agent?.name);
   const assistantLabel = agent?.name?.trim() || session.agentId || 'Agent';
@@ -156,6 +347,8 @@ export function TraceImageExportDialog({
 
   const [scope, setScope] = useState<TraceImageScope>(initialScope);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => initialSelectionSet);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
   const [traceDetail, setTraceDetail] = useState<TraceDetailLevel>(
     initialTraceDetail ?? (initialSelectedHasActivity ? 'compact' : 'messages_only')
   );
@@ -171,6 +364,7 @@ export function TraceImageExportDialog({
   const [renderingPreview, setRenderingPreview] = useState(false);
   const [renderedZoom, setRenderedZoom] = useState<'fit' | number>('fit');
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [measuredCardHeight, setMeasuredCardHeight] = useState<number | undefined>(undefined);
 
   const [downloading, setDownloading] = useState(false);
   const [copying, setCopying] = useState(false);
@@ -178,15 +372,16 @@ export function TraceImageExportDialog({
   const [feedbackError, setFeedbackError] = useState<string>();
 
   const busy = downloading || copying;
+  const hasSearchQuery = searchQuery.trim().length > 0;
 
   useModalFocusTrap({
     panel: panelRef,
     initial: copyBtnRef,
-    dismissible: !busy && !lightboxOpen,
+    dismissible: !busy && !lightboxOpen && !(searchFocused && searchQuery.length > 0),
     onDismiss: onClose
   });
 
-  // 释放 ObjectURL，避免反复渲染造成内存泄漏
+  // 释放 ObjectURL 与在途光栅化任务，避免反复渲染或关闭弹窗造成竞态与内存泄漏
   const renderedUrlRef = useRef<string | null>(null);
   const replaceRenderedPreview = useCallback((next: RenderedPreviewState | null) => {
     if (renderedUrlRef.current && renderedUrlRef.current !== next?.url) {
@@ -196,8 +391,21 @@ export function TraceImageExportDialog({
     setRenderedPreview(next);
   }, []);
 
+  const cancelPendingPreviewRender = useCallback(() => {
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    renderGenerationRef.current += 1;
+    setRenderingPreview(false);
+  }, []);
+
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      previewAbortRef.current?.abort();
+      previewAbortRef.current = null;
+      exportAbortRef.current?.abort();
+      exportAbortRef.current = null;
       if (renderedUrlRef.current) {
         URL.revokeObjectURL(renderedUrlRef.current);
         renderedUrlRef.current = null;
@@ -210,6 +418,16 @@ export function TraceImageExportDialog({
     const timer = window.setTimeout(() => setCopiedJustNow(false), 2_000);
     return () => window.clearTimeout(timer);
   }, [copiedJustNow]);
+
+  const filteredSelectableItems = useMemo(
+    () => (hasSearchQuery ? filterSelectableTraceItems(selectableItems, searchQuery) : selectableItems),
+    [selectableItems, searchQuery, hasSearchQuery]
+  );
+
+  const matchedSelectedCount = useMemo(
+    () => (hasSearchQuery ? countSelectedInItems(filteredSelectableItems, selectedIds) : selectedIds.size),
+    [hasSearchQuery, filteredSelectableItems, selectedIds]
+  );
 
   const filteredSections = useMemo(
     () =>
@@ -236,18 +454,56 @@ export function TraceImageExportDialog({
     [filteredSections, assistantLabel, autoRedact, traceDetail, locale]
   );
 
-  const activeEntryIds = useMemo(() => new Set(entries.map(entry => entry.id)), [entries]);
-  const visibleMaskedCount = useMemo(() => {
-    let count = 0;
-    for (const key of maskedBlockKeys) {
-      const idx = key.indexOf(':b');
-      const stepIdx = key.indexOf(':step:');
-      const splitAt = idx >= 0 && stepIdx >= 0 ? Math.min(idx, stepIdx) : Math.max(idx, stepIdx);
-      const itemId = splitAt > 0 ? key.slice(0, splitAt) : key;
-      if (activeEntryIds.has(itemId)) count += 1;
+  // 高频勾选或全选大选区时延迟提交右侧预览卡片，确保左侧勾选框交互始终跟手不掉帧
+  const deferredCardEntries = useDeferredValue(entries);
+  const isCardSyncing = deferredCardEntries !== entries;
+
+  useEffect(() => {
+    if (entries.length === 0) {
+      setMeasuredCardHeight(undefined);
+      return;
     }
-    return count;
-  }, [maskedBlockKeys, activeEntryIds]);
+    const node = cardRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    const syncHeight = () => {
+      const raw = Math.ceil(Math.max(node.getBoundingClientRect().height, node.scrollHeight));
+      if (raw <= 0) return;
+      // 按 64px 量化，避免微小高度抖动引发多余重渲染
+      const bucketed = Math.ceil(raw / 64) * 64;
+      setMeasuredCardHeight(prev => (prev === bucketed ? prev : bucketed));
+    };
+    syncHeight();
+    const observer = new ResizeObserver(syncHeight);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [entries.length]);
+
+  const complexity = useMemo(
+    () => assessShareCardExportComplexity(entries, measuredCardHeight),
+    [entries, measuredCardHeight]
+  );
+
+  const renderConfigToken = useMemo(
+    () => ({}),
+    [
+      entries,
+      cardTheme,
+      showTopicEyebrow,
+      hideSenderAndTime,
+      showFooterAndQr,
+      maskedBlockKeys,
+      locale
+    ]
+  );
+
+  const isRenderedPreviewFresh = Boolean(renderedPreview && renderedPreview.configToken === renderConfigToken);
+  const isRenderedPreviewStale = Boolean(renderedPreview && renderedPreview.configToken !== renderConfigToken);
+
+  const activeEntryIds = useMemo(() => new Set(entries.map(entry => entry.id)), [entries]);
+  const visibleMaskedCount = useMemo(
+    () => countVisibleMaskedBlocks(maskedBlockKeys, activeEntryIds),
+    [maskedBlockKeys, activeEntryIds]
+  );
 
   const handleToggleMaskBlock = useCallback((blockKey: string) => {
     setMaskedBlockKeys(prev => toggleMaskedBlockKey(prev, blockKey));
@@ -284,73 +540,138 @@ export function TraceImageExportDialog({
     return selectableItems.some(item => item.kind === 'activity' && (selectedIds.has(item.id) || selectedTurnIds.has(item.turnId)));
   }, [hasAnyActivity, scope, selectableItems, anchorTurnId, selectedIds]);
 
-  const handleToggleSelectableItem = (item: SelectableTraceItem) => {
+  const traceDetailRef = useRef(traceDetail);
+  traceDetailRef.current = traceDetail;
+
+  const handleToggleSelectableItem = useCallback((item: SelectableTraceItem) => {
     setSelectedIds(prev => {
       const next = toggleSelectionId(prev, item.id);
-      if (item.kind === 'activity' && next.has(item.id) && traceDetail === 'messages_only') {
+      if (item.kind === 'activity' && next.has(item.id) && traceDetailRef.current === 'messages_only') {
         setTraceDetail('compact');
       }
       return next;
     });
-  };
+  }, []);
 
-  const renderCardBlob = useCallback(async () => {
+  const handleSelectMatchedItems = useCallback(() => {
+    if (filteredSelectableItems.length === 0) return;
+    setSelectedIds(prev => addSelectionIds(prev, filteredSelectableItems.map(item => item.id)));
+    if (
+      traceDetailRef.current === 'messages_only'
+      && filteredSelectableItems.some(item => item.kind === 'activity')
+    ) {
+      setTraceDetail('compact');
+    }
+  }, [filteredSelectableItems]);
+
+  const handleDeselectMatchedItems = useCallback(() => {
+    if (filteredSelectableItems.length === 0) return;
+    setSelectedIds(prev => removeSelectionIds(prev, filteredSelectableItems.map(item => item.id)));
+  }, [filteredSelectableItems]);
+
+  const renderCardBlob = useCallback(async (options: { scale: number; signal?: AbortSignal }) => {
     const node = cardRef.current;
     if (!node) throw new Error(L('预览卡片尚未就绪，请稍后再试', 'Preview card is not ready yet.'));
     const backgroundColor = cardTheme === 'dark' ? '#121316' : '#f3f4f7';
-    return rasterizeShareCardToBlob(node, { scale: 2, backgroundColor });
+    return rasterizeShareCardToBlob(node, {
+      scale: options.scale,
+      backgroundColor,
+      signal: options.signal,
+      yieldToMain: true
+    });
   }, [cardTheme, L]);
 
-  const generateRenderedPreview = useCallback(async () => {
+  const generateRenderedPreview = useCallback(async (
+    targetScale: number = complexity.recommendedPreviewScale,
+    token: object = renderConfigToken
+  ) => {
     if (entries.length === 0) {
+      cancelPendingPreviewRender();
       replaceRenderedPreview(null);
       return;
     }
+    previewAbortRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
     const gen = ++renderGenerationRef.current;
     setRenderingPreview(true);
     setFeedbackError(undefined);
     try {
       // 等待 React 提交完当前配置变化（如 Mermaid / 暗色切换 / 打码替换）后再捕获
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-      const result = await renderCardBlob();
-      if (gen !== renderGenerationRef.current) return;
+      if (controller.signal.aborted || gen !== renderGenerationRef.current || !mountedRef.current) return;
+      const result = await renderCardBlob({ scale: targetScale, signal: controller.signal });
+      if (controller.signal.aborted || gen !== renderGenerationRef.current || !mountedRef.current) return;
       const url = URL.createObjectURL(result.blob);
       replaceRenderedPreview({
         url,
         blob: result.blob,
         width: result.width,
         height: result.height,
-        scale: result.scale
+        scale: result.scale,
+        configToken: token
       });
     } catch (err) {
-      if (gen !== renderGenerationRef.current) return;
+      if (isRasterizeAbortError(err) || gen !== renderGenerationRef.current || !mountedRef.current) return;
       setFeedbackError(
         err instanceof Error
           ? err.message
           : L('渲染图片失败，请重试', 'Failed to render image preview. Please try again.')
       );
     } finally {
-      if (gen === renderGenerationRef.current) {
+      if (gen === renderGenerationRef.current && mountedRef.current) {
+        if (previewAbortRef.current === controller) previewAbortRef.current = null;
         setRenderingPreview(false);
       }
     }
-  }, [entries.length, renderCardBlob, replaceRenderedPreview, L]);
+  }, [
+    entries.length,
+    complexity.recommendedPreviewScale,
+    renderConfigToken,
+    cancelPendingPreviewRender,
+    renderCardBlob,
+    replaceRenderedPreview,
+    L
+  ]);
 
-  // 处于「查看渲染图」模式时，任意设置或脱敏变更都会自动重渲最新高清图
+  // 编辑态绝不触发光栅化；切回编辑态或内容变化导致旧预览失效时立即取消在途任务并释放旧图内存
+  useEffect(() => {
+    if (viewMode !== 'edit') return;
+    cancelPendingPreviewRender();
+    if (renderedPreview && renderedPreview.configToken !== renderConfigToken) {
+      replaceRenderedPreview(null);
+    }
+  }, [viewMode, renderedPreview, renderConfigToken, cancelPendingPreviewRender, replaceRenderedPreview]);
+
+  // 成品预览态按体量分层调度：
+  // - 首次进入（无预览图）时自动按推荐倍率生成一次（常规 @2x，大选区 @1x 快速预览）；
+  // - 预览态下修改配置时：常规选区 220ms 防抖自动刷新，大选区不反复自动光栅化，改为提示用户按需点击刷新或直接导出 @2x。
   useEffect(() => {
     if (viewMode !== 'rendered') return;
+    if (entries.length === 0) {
+      cancelPendingPreviewRender();
+      replaceRenderedPreview(null);
+      return;
+    }
+    if (isCardSyncing) return;
+    if (renderedPreview && renderedPreview.configToken === renderConfigToken) return;
+    if (renderedPreview && !complexity.autoRefreshPreview) return;
+
+    const delay = renderedPreview ? 220 : 60;
     const timer = window.setTimeout(() => {
-      void generateRenderedPreview();
-    }, 160);
+      void generateRenderedPreview(complexity.recommendedPreviewScale, renderConfigToken);
+    }, delay);
     return () => window.clearTimeout(timer);
   }, [
     viewMode,
-    entries,
-    cardTheme,
-    showTopicEyebrow,
-    hideSenderAndTime,
-    showFooterAndQr,
-    maskedBlockKeys,
+    entries.length,
+    isCardSyncing,
+    renderedPreview,
+    renderConfigToken,
+    complexity.autoRefreshPreview,
+    complexity.recommendedPreviewScale,
+    cancelPendingPreviewRender,
+    replaceRenderedPreview,
     generateRenderedPreview
   ]);
 
@@ -359,41 +680,71 @@ export function TraceImageExportDialog({
       setRenderedZoom('fit');
       setViewMode('rendered');
     } else {
+      cancelPendingPreviewRender();
       setViewMode('edit');
     }
   };
 
+  const resolveExportBlob = useCallback(async () => {
+    const canReusePreview = Boolean(
+      isRenderedPreviewFresh
+      && !renderingPreview
+      && renderedPreview
+      && renderedPreview.scale >= complexity.recommendedExportScale
+    );
+    if (canReusePreview && renderedPreview) {
+      return renderedPreview;
+    }
+    exportAbortRef.current?.abort();
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    try {
+      return await renderCardBlob({
+        scale: complexity.recommendedExportScale,
+        signal: controller.signal
+      });
+    } finally {
+      if (exportAbortRef.current === controller) exportAbortRef.current = null;
+    }
+  }, [
+    isRenderedPreviewFresh,
+    renderingPreview,
+    renderedPreview,
+    complexity.recommendedExportScale,
+    renderCardBlob
+  ]);
+
   const handleDownloadPng = async () => {
-    if (busy || entries.length === 0) return;
+    if (busy || entries.length === 0 || isCardSyncing) return;
     setDownloading(true);
     setFeedbackError(undefined);
     try {
-      const result = viewMode === 'rendered' && renderedPreview && !renderingPreview
-        ? renderedPreview
-        : await renderCardBlob();
+      const result = await resolveExportBlob();
+      if (!mountedRef.current) return;
       const filename = formatTraceImageFilename(title || session.id);
       downloadPngBlob(result.blob, filename);
       onExported?.(L(`已导出图片：${filename}`, `Image saved: ${filename}`));
     } catch (err) {
+      if (isRasterizeAbortError(err) || !mountedRef.current) return;
       setFeedbackError(
         err instanceof Error
           ? err.message
           : L('导出 PNG 失败，请稍后重试', 'Failed to download PNG. Please try again.')
       );
     } finally {
-      setDownloading(false);
+      if (mountedRef.current) setDownloading(false);
     }
   };
 
   const handleCopyImage = async () => {
-    if (busy || entries.length === 0) return;
+    if (busy || entries.length === 0 || isCardSyncing) return;
     setCopying(true);
     setFeedbackError(undefined);
     try {
-      const result = viewMode === 'rendered' && renderedPreview && !renderingPreview
-        ? renderedPreview
-        : await renderCardBlob();
+      const result = await resolveExportBlob();
+      if (!mountedRef.current) return;
       const copyRes = await copyPngBlobToClipboard(result.blob);
+      if (!mountedRef.current) return;
       if (copyRes.ok) {
         setCopiedJustNow(true);
         onExported?.(L('已复制图片到剪贴板', 'Copied image to clipboard'));
@@ -413,13 +764,14 @@ export function TraceImageExportDialog({
         );
       }
     } catch (err) {
+      if (isRasterizeAbortError(err) || !mountedRef.current) return;
       setFeedbackError(
         err instanceof Error
           ? err.message
           : L('生成图片失败，请稍后重试', 'Failed to generate image. Please try again.')
       );
     } finally {
-      setCopying(false);
+      if (mountedRef.current) setCopying(false);
     }
   };
 
@@ -528,14 +880,111 @@ export function TraceImageExportDialog({
                 ]}
               />
 
-              {/* Multi-select inline checklist + timeline picker shortcut */}
+              {/* Multi-select inline checklist + search filter + virtual scrolling */}
               {scope === 'multiple' && (
                 <div
                   data-testid="share-multiselect-panel"
                   className="space-y-2 rounded-xl border border-zinc-200/90 bg-white p-2.5"
                 >
+                  {/* Search input bar */}
+                  <div
+                    role="search"
+                    aria-label={L('搜索自选消息', 'Search selectable items')}
+                    className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50/75 px-2 py-1 transition-colors focus-within:border-zinc-400 focus-within:bg-white"
+                  >
+                    <Search size={12.5} aria-hidden="true" className="shrink-0 text-zinc-400"/>
+                    <input
+                      ref={searchInputRef}
+                      type="text"
+                      value={searchQuery}
+                      onFocus={() => setSearchFocused(true)}
+                      onBlur={() => setSearchFocused(false)}
+                      onChange={event => setSearchQuery(event.target.value)}
+                      onKeyDown={event => {
+                        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                        if (event.key === 'Escape' && searchQuery.length > 0) {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          event.nativeEvent.stopPropagation();
+                          setSearchQuery('');
+                        }
+                      }}
+                      placeholder={L('搜索正文、工具或 #轮次（如 #3）…', 'Search text, tools, or #turn (e.g. #3)…')}
+                      aria-label={L('搜索消息、工具或轮次号', 'Search messages, tools, or turn number')}
+                      data-testid="share-multi-search-input"
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="min-w-0 flex-1 bg-transparent text-[11.5px] leading-4 text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
+                    />
+                    {hasSearchQuery && (
+                      <span
+                        role="status"
+                        aria-live="polite"
+                        data-testid="share-multi-search-count"
+                        className={`shrink-0 whitespace-nowrap text-[10.5px] font-medium tabular-nums ${
+                          filteredSelectableItems.length > 0 ? 'text-zinc-500' : 'text-amber-700'
+                        }`}
+                      >
+                        {filteredSelectableItems.length > 0
+                          ? `${filteredSelectableItems.length} / ${selectableItems.length}`
+                          : L('0 匹配', '0 matches')}
+                      </span>
+                    )}
+                    {searchQuery.length > 0 && (
+                      <HoverTooltip content={L('清空搜索', 'Clear search')}>
+                        <button
+                          type="button"
+                          data-testid="share-multi-search-clear"
+                          aria-label={L('清空搜索', 'Clear search')}
+                          onClick={() => {
+                            setSearchQuery('');
+                            searchInputRef.current?.focus();
+                          }}
+                          className="grid h-4 w-4 shrink-0 place-items-center rounded text-zinc-400 transition-colors hover:bg-zinc-200/70 hover:text-zinc-700"
+                        >
+                          <X size={11}/>
+                        </button>
+                      </HoverTooltip>
+                    )}
+                  </div>
+
+                  {/* Match-scoped batch actions when search query is active */}
+                  {hasSearchQuery && (
+                    <div
+                      data-testid="share-multi-match-actions"
+                      className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-zinc-200/80 bg-zinc-50/75 px-2 py-1 text-[11px]"
+                    >
+                      <span className="tabular-nums text-zinc-600">
+                        {L(
+                          `匹配 ${filteredSelectableItems.length} 项（已选 ${matchedSelectedCount}）`,
+                          `${filteredSelectableItems.length} matched (${matchedSelectedCount} selected)`
+                        )}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          data-testid="share-multi-select-matched"
+                          disabled={filteredSelectableItems.length === 0 || matchedSelectedCount === filteredSelectableItems.length}
+                          onClick={handleSelectMatchedItems}
+                          className="font-medium text-zinc-700 transition-colors hover:text-zinc-950 hover:underline disabled:cursor-not-allowed disabled:opacity-40 disabled:no-underline"
+                        >
+                          {L('勾选匹配项', 'Select matches')}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="share-multi-deselect-matched"
+                          disabled={matchedSelectedCount === 0}
+                          onClick={handleDeselectMatchedItems}
+                          className="text-zinc-500 transition-colors hover:text-zinc-900 hover:underline disabled:cursor-not-allowed disabled:opacity-40 disabled:no-underline"
+                        >
+                          {L('取消匹配项', 'Deselect matches')}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
-                    <span className="font-medium text-zinc-700 tabular-nums">
+                    <span data-testid="share-multi-selected-summary" className="font-medium text-zinc-700 tabular-nums">
                       {L(`已选 ${selectedIds.size} / ${selectableItems.length}`, `${selectedIds.size} / ${selectableItems.length} selected`)}
                     </span>
                     <div className="flex items-center gap-2 text-zinc-500">
@@ -566,47 +1015,32 @@ export function TraceImageExportDialog({
                     </div>
                   </div>
 
-                  <div className="max-h-[172px] space-y-1 overflow-y-auto pr-0.5">
-                    {selectableItems.map(item => {
-                      const checked = selectedIds.has(item.id);
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          role="checkbox"
-                          aria-checked={checked}
-                          data-testid={`share-multi-item-${item.id}`}
-                          onClick={() => handleToggleSelectableItem(item)}
-                          className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
-                            checked ? 'bg-zinc-100/90 text-zinc-900' : 'text-zinc-500 hover:bg-zinc-50'
-                          }`}
-                        >
-                          <span
-                            aria-hidden="true"
-                            className={`mt-0.5 grid h-3.5 w-3.5 shrink-0 place-items-center rounded-[4px] border ${
-                              checked
-                                ? 'border-accent bg-accent text-accent-fg'
-                                : 'border-zinc-300 bg-white text-transparent'
-                            }`}
-                          >
-                            <Check size={9.5} strokeWidth={3}/>
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="flex items-center gap-1 text-[11.5px] font-medium leading-4">
-                              <SelectableItemIcon kind={item.kind}/>
-                              <span className="truncate">{item.label}</span>
-                              <span className="ml-auto shrink-0 text-[10px] text-zinc-400">
-                                #{item.turnIndex + 1}
-                              </span>
-                            </span>
-                            <span className="mt-0.5 block truncate text-[11px] leading-4 text-zinc-500">
-                              {item.preview}
-                            </span>
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {hasSearchQuery && filteredSelectableItems.length === 0 ? (
+                    <div
+                      data-testid="share-multi-search-empty"
+                      className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-zinc-200 px-3 py-5 text-center text-[11.5px] text-zinc-500"
+                    >
+                      <span>{L('未找到匹配的消息或工具', 'No matching messages or tools')}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          searchInputRef.current?.focus();
+                        }}
+                        className="text-[11px] font-medium text-zinc-700 hover:text-zinc-950 hover:underline"
+                      >
+                        {L('清空搜索词', 'Clear search')}
+                      </button>
+                    </div>
+                  ) : (
+                    <VirtualSelectableList
+                      items={filteredSelectableItems}
+                      selectedIds={selectedIds}
+                      onToggle={handleToggleSelectableItem}
+                      resetScrollKey={searchQuery.trim().toLowerCase()}
+                      ariaLabel={L('可选对话与过程列表', 'Selectable messages and traces')}
+                    />
+                  )}
 
                   {onPickOnTimeline && (
                     <button
@@ -853,13 +1287,28 @@ export function TraceImageExportDialog({
                       )}
                     </span>
                   </span>
-                  <span className="shrink-0 rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-[10.5px] text-zinc-500">
-                    720px · @2x PNG
-                  </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {isCardSyncing && (
+                      <span className="inline-flex items-center gap-1 text-[10.5px] text-zinc-400">
+                        <LoaderCircle size={11} className="animate-spin"/>
+                        <span>{L('更新中…', 'Updating…')}</span>
+                      </span>
+                    )}
+                    <span
+                      data-testid="share-export-spec-badge"
+                      className="shrink-0 rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-[10.5px] text-zinc-500"
+                    >
+                      {complexity.isUltraTall
+                        ? `720px · @${complexity.recommendedExportScale}x PNG`
+                        : complexity.isLargeSelection
+                          ? L('720px · @1x 预览 / @2x PNG', '720px · @1x preview / @2x PNG')
+                          : '720px · @2x PNG'}
+                    </span>
+                  </div>
                 </>
               ) : (
                 <>
-                  <span className="inline-flex items-center gap-1.5 font-medium text-zinc-700">
+                  <span className="inline-flex flex-wrap items-center gap-1.5 font-medium text-zinc-700">
                     <ImageIcon size={12.5} className="shrink-0 text-zinc-500"/>
                     <span>{L('成品预览', 'Image Preview')}</span>
                     {renderedPreview && (
@@ -870,9 +1319,29 @@ export function TraceImageExportDialog({
                         {renderedPreview.width} × {renderedPreview.height} · @{renderedPreview.scale}x
                       </span>
                     )}
+                    {renderedPreview && renderedPreview.scale < complexity.recommendedExportScale && (
+                      <span className="rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10.5px] font-normal text-zinc-500">
+                        {L(
+                          `导出 @${complexity.recommendedExportScale}x`,
+                          `Exports @${complexity.recommendedExportScale}x`
+                        )}
+                      </span>
+                    )}
                   </span>
 
                   <div className="flex items-center gap-1">
+                    {isRenderedPreviewStale && !renderingPreview && (
+                      <button
+                        type="button"
+                        data-testid="share-refresh-preview-btn"
+                        disabled={entries.length === 0 || isCardSyncing}
+                        onClick={() => void generateRenderedPreview(complexity.recommendedPreviewScale, renderConfigToken)}
+                        className="inline-flex h-6 items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 text-[11px] font-medium text-amber-900 transition-colors hover:bg-amber-100/80 disabled:opacity-40"
+                      >
+                        <RefreshCw size={11}/>
+                        <span>{L('刷新预览', 'Refresh')}</span>
+                      </button>
+                    )}
                     <HoverTooltip content={L('缩小', 'Zoom out')}>
                       <button
                         type="button"
@@ -932,11 +1401,40 @@ export function TraceImageExportDialog({
               )}
             </div>
 
+            {/* Large Selection / Ultra-Tall Canvas Performance Notice */}
+            {entries.length > 0 && complexity.isLargeSelection && (
+              <div
+                role="status"
+                data-testid="share-large-selection-notice"
+                className={`flex shrink-0 items-start gap-2 border-b px-4 py-2 text-[11.5px] leading-4 ${
+                  complexity.isUltraTall
+                    ? 'border-amber-200/90 bg-amber-50/90 text-amber-900'
+                    : 'border-zinc-200/80 bg-zinc-50/90 text-zinc-600'
+                }`}
+              >
+                <AlertTriangle
+                  size={13}
+                  className={`mt-0.5 shrink-0 ${complexity.isUltraTall ? 'text-amber-600' : 'text-zinc-400'}`}
+                />
+                <span className="min-w-0 flex-1">
+                  {complexity.isUltraTall
+                    ? L(
+                        `选区画布较长（${entries.length} 项 · 约 ${complexity.effectiveHeightPx}px），已启用 @1x 快速预览，导出时将自动适配画布上限（@${complexity.recommendedExportScale}x）以避免裁切；建议通过左侧搜索精简选区。`,
+                        `Very tall canvas (${entries.length} items · ~${complexity.effectiveHeightPx}px). Fast @1x preview is active and export scales to @${complexity.recommendedExportScale}x to fit canvas limits; consider narrowing selection via search.`
+                      )
+                    : L(
+                        `当前选区较长（${entries.length} 项 · 约 ${complexity.effectiveHeightPx}px），生成长图可能耗时稍久。成品预览将使用 @1x 快速渲染，下载/复制时仍输出 @2x 高清 PNG。`,
+                        `Long selection (${entries.length} items · ~${complexity.effectiveHeightPx}px). Exporting may take a moment; preview uses fast @1x rendering while Download & Copy export crisp @2x PNG.`
+                      )}
+                </span>
+              </div>
+            )}
+
             {/* Live Card Scrollable Viewport (kept mounted even in rendered mode so DOM capture always has true geometry) */}
             <div className="relative min-h-0 flex-1 overflow-hidden">
               <div
                 aria-hidden={viewMode === 'rendered'}
-                className="h-full w-full overflow-auto px-4 py-6 sm:px-6"
+                className={`h-full w-full overflow-auto px-4 py-6 sm:px-6 ${viewMode === 'rendered' ? 'pointer-events-none' : ''}`}
               >
                 <div className="mx-auto flex w-fit min-w-full justify-center">
                   <TraceShareCard
@@ -946,7 +1444,7 @@ export function TraceImageExportDialog({
                     agentId={session.agentId}
                     agentName={agent?.name}
                     modelLabel={modelLabel}
-                    entries={entries}
+                    entries={deferredCardEntries}
                     cardTheme={cardTheme}
                     showTopicEyebrow={showTopicEyebrow}
                     hideSenderAndTime={hideSenderAndTime}
@@ -954,7 +1452,7 @@ export function TraceImageExportDialog({
                     enableRichBlocks={enableRichBlocks}
                     maskedBlockKeys={maskedBlockKeys}
                     onToggleMaskBlock={handleToggleMaskBlock}
-                    interactive={viewMode === 'edit'}
+                    interactive
                   />
                 </div>
               </div>
@@ -968,7 +1466,11 @@ export function TraceImageExportDialog({
                   {renderingPreview && !renderedPreview ? (
                     <div className="flex h-full min-h-[240px] flex-col items-center justify-center gap-2.5 text-[12.5px] text-zinc-500">
                       <LoaderCircle size={20} className="animate-spin text-zinc-600"/>
-                      <span>{L('正在渲染高清图片…', 'Rendering high-res image…')}</span>
+                      <span>
+                        {complexity.recommendedPreviewScale === 1
+                          ? L('正在生成 @1x 快速预览…', 'Rendering fast @1x preview…')
+                          : L('正在渲染高清图片…', 'Rendering high-res image…')}
+                      </span>
                     </div>
                   ) : renderedPreview ? (
                     <div className="relative mx-auto flex min-h-full w-fit min-w-full flex-col items-center justify-start">
@@ -976,6 +1478,22 @@ export function TraceImageExportDialog({
                         <div className="mb-3 inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3 py-1 text-[11.5px] text-zinc-600 shadow-sm">
                           <LoaderCircle size={12} className="animate-spin"/>
                           <span>{L('正在更新渲染图…', 'Updating preview…')}</span>
+                        </div>
+                      )}
+                      {!renderingPreview && isRenderedPreviewStale && (
+                        <div
+                          data-testid="share-rendered-stale-banner"
+                          className="mb-3 inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50/95 px-3 py-1 text-[11.5px] text-amber-900 shadow-sm"
+                        >
+                          <span>{L('内容或样式已变更，预览尚未同步', 'Selection or settings changed')}</span>
+                          <button
+                            type="button"
+                            onClick={() => void generateRenderedPreview(complexity.recommendedPreviewScale, renderConfigToken)}
+                            className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-amber-900 shadow-sm transition-colors hover:bg-amber-100/80"
+                          >
+                            <RefreshCw size={10.5}/>
+                            <span>{L('重新渲染', 'Refresh')}</span>
+                          </button>
                         </div>
                       )}
                       <button
@@ -1044,7 +1562,7 @@ export function TraceImageExportDialog({
             <button
               type="button"
               data-testid="share-toggle-rendered-btn"
-              disabled={entries.length === 0}
+              disabled={entries.length === 0 || isCardSyncing}
               onClick={handleToggleViewMode}
               className={`ui-press inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                 viewMode === 'rendered'
@@ -1065,7 +1583,7 @@ export function TraceImageExportDialog({
             <button
               type="button"
               data-testid="share-download-png-btn"
-              disabled={busy || entries.length === 0}
+              disabled={busy || entries.length === 0 || isCardSyncing}
               onClick={() => void handleDownloadPng()}
               className="ui-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-800 transition-colors hover:border-zinc-300 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40"
             >
@@ -1077,7 +1595,7 @@ export function TraceImageExportDialog({
               ref={copyBtnRef}
               type="button"
               data-testid="share-copy-image-btn"
-              disabled={busy || entries.length === 0}
+              disabled={busy || entries.length === 0 || isCardSyncing}
               onClick={() => void handleCopyImage()}
               className="ui-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[12.5px] font-medium text-accent-fg shadow-[0_1px_2px_rgba(0,0,0,.14)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             >
