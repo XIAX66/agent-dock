@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { LarkBotConfig } from './api';
 import {
   DEFAULT_LARK_AUTH_FORM,
+  DEFAULT_LARK_SUPERAGENT,
   DEFAULT_LARK_TURN_SYNC,
   DEFAULT_NEW_LARK_BOT_FORM,
   buildLarkAuthPayload,
@@ -9,6 +10,7 @@ import {
   canToggleHardGate,
   hydrateLarkAuthForm,
   isLarkAuthFormReady,
+  normalizeLarkSuperagentForm,
   normalizeLarkTurnSyncForm,
   parseExecArgsLines,
   resolveReasoningEffort,
@@ -229,6 +231,30 @@ describe('Lark authMode & ClientAssertion form contract', () => {
         args: ['--env', 'prod'],
         timeoutMs: 8000
       }
+    });
+  });
+
+  it('normalizes Lark SuperAgent form config with safe defaults', () => {
+    expect(DEFAULT_NEW_LARK_BOT_FORM.superagent).toEqual(DEFAULT_LARK_SUPERAGENT);
+    expect(normalizeLarkSuperagentForm(undefined)).toEqual({
+      defaultMode: 'off',
+      deliveryFormat: 'inherit',
+      orchestratorReplyMode: 'all',
+      subtaskVisibility: 'silent',
+      threadCollapse: true
+    });
+    expect(normalizeLarkSuperagentForm({
+      defaultMode: 'on',
+      deliveryFormat: 'agent_text',
+      orchestratorReplyMode: 'final_only',
+      subtaskVisibility: 'milestones',
+      threadCollapse: false
+    })).toEqual({
+      defaultMode: 'on',
+      deliveryFormat: 'agent_text',
+      orchestratorReplyMode: 'final_only',
+      subtaskVisibility: 'milestones',
+      threadCollapse: false
     });
   });
 });

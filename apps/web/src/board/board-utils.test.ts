@@ -166,11 +166,11 @@ describe('board-utils & board-store', () => {
       items: [
         makeItem(
           { id: 'bitem_1', tags: ['p0'], kittenNote: '重点盯一下动效' },
-          { title: '前端看板拖拽', agentId: 'claude', visualState: 'running' }
+          { title: '前端看板拖拽', agentId: 'claude', visualState: 'running', ownerSessionId: 'ses_main', ownerSessionTitle: '小猫' }
         ),
         makeItem(
           { id: 'bitem_2', tags: ['db'] },
-          { title: '收尾验证', stageTitle: '收尾验证', originalTitle: '后端 SQLite 迁移', agentId: 'codex', visualState: 'review' }
+          { title: '收尾验证', stageTitle: '收尾验证', originalTitle: '后端 SQLite 迁移', agentId: 'codex', visualState: 'review', ownerSessionId: 'ses_orch_1', ownerSessionTitle: '架构讨论组' }
         )
       ]
     };
@@ -180,6 +180,9 @@ describe('board-utils & board-store', () => {
     expect(filterBoardColumns([col], { query: '收尾', agentId: 'all', visualState: 'all' })[0]!.items.map(i => i.id)).toEqual(['bitem_2']);
     expect(filterBoardColumns([col], { query: '', agentId: 'codex', visualState: 'all' })[0]!.items.map(i => i.id)).toEqual(['bitem_2']);
     expect(filterBoardColumns([col], { query: '', agentId: 'all', visualState: 'review' })[0]!.items.map(i => i.id)).toEqual(['bitem_2']);
+    expect(filterBoardColumns([col], { query: '', agentId: 'all', visualState: 'all', ownerSessionId: 'ses_orch_1' })[0]!.items.map(i => i.id)).toEqual(['bitem_2']);
+    expect(filterBoardColumns([col], { query: '架构讨论组', agentId: 'all', visualState: 'all', ownerSessionId: 'all' })[0]!.items.map(i => i.id)).toEqual(['bitem_2']);
+    expect(describeColumnRule({ taskStates: ['running'], ownerSessionIds: ['ses_orch_1'] })).toContain('调度:1');
   });
 
   it('formats elapsed time, project basenames, rule summaries, and quick kitten prompts', () => {

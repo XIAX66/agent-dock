@@ -237,4 +237,38 @@ describe('adopt-model pure logic', () => {
     expect(releaseDialogEnHtml).toContain('Release from Companion?');
     expect(CJK_RE.test(releaseDialogEnHtml), `CJK leaked into en-US ReleaseSessionDialog: ${releaseDialogEnHtml}`).toBe(false);
   });
+
+  it('prevents adopting active SuperAgent sessions, worker sessions, or sessions owning open tasks', () => {
+    const activeOrchestrator = resolveSessionAdoptState({
+      session: baseSession({ id: 'ses_orch', orchestratorMode: 'on' }),
+      mainSessionId: 'ses_main'
+    });
+    expect(activeOrchestrator.canAdopt).toBe(false);
+
+    const onceOrchestrator = resolveSessionAdoptState({
+      session: baseSession({ id: 'ses_once', orchestratorMode: 'once' }),
+      mainSessionId: 'ses_main'
+    });
+    expect(onceOrchestrator.canAdopt).toBe(false);
+
+    const workerSession = resolveSessionAdoptState({
+      session: baseSession({ id: 'ses_worker', orchestrationDepth: 1 }),
+      mainSessionId: 'ses_main'
+    });
+    expect(workerSession.canAdopt).toBe(false);
+
+    const hasOwnedOpenTask = resolveSessionAdoptState({
+      session: baseSession({ id: 'ses_prev_orch', orchestratorMode: 'off' }),
+      mainSessionId: 'ses_main',
+      hasOwnedOpenTasks: true
+    });
+    expect(hasOwnedOpenTask.canAdopt).toBe(false);
+
+    const cleanOrdinary = resolveSessionAdoptState({
+      session: baseSession({ id: 'ses_plain', orchestratorMode: 'off', orchestrationDepth: 0 }),
+      mainSessionId: 'ses_main',
+      hasOwnedOpenTasks: false
+    });
+    expect(cleanOrdinary.canAdopt).toBe(true);
+  });
 });

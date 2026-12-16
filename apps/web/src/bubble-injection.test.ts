@@ -49,4 +49,14 @@ describe('bubble injection extraction', () => {
       charCount: '用户在飞书消息上添加了「THUMBSUP」表情'.length
     });
   });
+
+  it('detects dynamic SuperAgent role, exit, and paused-tasks tags', () => {
+    expect(detectInjectionTags('<agentdock-superagent-role mode="on">\n...\n</agentdock-superagent-role>\n<agentdock-paused-tasks>\n...\n</agentdock-paused-tasks>')).toEqual([
+      'SuperAgent 角色',
+      '暂停中事项'
+    ]);
+    expect(detectInjectionTags('<agentdock-superagent-off>\n已关闭\n</agentdock-superagent-off>')).toEqual([
+      '退出 SuperAgent'
+    ]);
+  });
 });

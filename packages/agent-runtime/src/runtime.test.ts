@@ -2040,4 +2040,37 @@ describe('会话名的三级回退', () => {
     await h.runtime.shutdown();
     h.repos.close();
   });
+
+  it('updates orchestratorMode via setOrchestratorMode with SSE status broadcast and passes context to sessionPrompt', async () => {
+    const promptCalls: Array<{ prompt: string; rawPrompt?: string; mode?: string }> = [];
+    const h = harness({
+      onSend: emit => emit({ type: 'text', data: { text: 'delegated ok' } }),
+      sessionPrompt: async (session, prompt) => {
+        promptCalls.push({ prompt, mode: session.orchestratorMode });
+        if (session.orchestratorMode === 'once') {
+          await h.runtime.setOrchestratorMode(session.id, { orchestratorMode: 'off' });
+        }
+        return `[ORCH] ${prompt}`;
+      }
+    });
+    await h.runtime.initialize([agent]);
+    const session = await h.runtime.start({ agentId: 'mock', orchestratorMode: 'off', orchestrationDepth: 0 });
+    const statusEvents: any[] = [];
+    const unsub = h.runtime.subscribe(session.id, event => {
+      if (event.type === 'status') statusEvents.push(event.data);
+    });
+
+    const updated = await h.runtime.setOrchestratorMode(session.id, { orchestratorMode: 'once', orchestratorMaxDepth: 2 });
+    expect(updated.orchestratorMode).toBe('once');
+    expect(updated.orchestratorMaxDepth).toBe(2);
+    expect(statusEvents.some(d => d.orchestratorMode === 'once' && d.orchestratorMaxDepth === 2)).toBe(true);
+
+    await h.runtime.send(session.id, '帮我拆活');
+    expect(promptCalls).toEqual([{ prompt: '帮我拆活', mode: 'once' }]);
+    expect((await h.runtime.getSession(session.id))?.orchestratorMode).toBe('off');
+
+    unsub();
+    await h.runtime.shutdown();
+    h.repos.close();
+  });
 });

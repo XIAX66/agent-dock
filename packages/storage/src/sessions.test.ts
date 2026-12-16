@@ -161,4 +161,55 @@ describe('session last_message_at', () => {
       expect(cleared?.reasoningEffort ?? null).toBeNull();
     } finally { repos.close(); }
   });
+
+  it('persists orchestratorMode/depth/maxDepth, migrates legacy DBs, and protects narrow updates from stale save()', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agentdock-superagent-migrate-'));
+    const file = join(dir, 'agentdock.db');
+    const legacy = new Database(file);
+    legacy.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, state TEXT NOT NULL, cwd TEXT NOT NULL, model TEXT, reasoning_effort TEXT, system_prompt TEXT, permission_mode TEXT DEFAULT 'full-trust', source TEXT, source_id TEXT, archived_at TEXT, protocol TEXT, run_id TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      INSERT INTO sessions (id, agent_id, state, cwd, run_id, created_at, updated_at) VALUES ('legacy_orch', 'claude', 'idle', '/tmp', 'run', '2026-09-23T00:00:00.000Z', '2026-09-23T00:00:00.000Z');
+    `);
+    legacy.close();
+    const repos = createRepositories(file);
+    try {
+      const migrated = await repos.sessions.get('legacy_orch');
+      expect(migrated?.orchestratorMode ?? 'off').toBe('off');
+      expect(migrated?.orchestrationDepth ?? 0).toBe(0);
+      expect(migrated?.orchestratorMaxDepth ?? 1).toBe(1);
+
+      await repos.sessions.save(session({
+        id: 'ses_worker',
+        orchestratorMode: 'off',
+        orchestrationDepth: 1,
+        orchestratorMaxDepth: 1
+      }));
+      expect(await repos.sessions.get('ses_worker')).toMatchObject({
+        orchestratorMode: 'off',
+        orchestrationDepth: 1,
+        orchestratorMaxDepth: 1
+      });
+
+      await repos.sessions.saveOrchestratorConfig('legacy_orch', { orchestratorMode: 'on', orchestratorMaxDepth: 2 });
+      expect(await repos.sessions.get('legacy_orch')).toMatchObject({
+        orchestratorMode: 'on',
+        orchestratorMaxDepth: 2
+      });
+
+      // Stale full-row save must NOT overwrite narrow orchestratorMode / orchestratorMaxDepth updates
+      await repos.sessions.save(session({
+        id: 'legacy_orch',
+        state: 'completed',
+        orchestratorMode: 'off',
+        orchestratorMaxDepth: 1
+      }));
+      const afterStaleSave = await repos.sessions.get('legacy_orch');
+      expect(afterStaleSave?.state).toBe('completed');
+      expect(afterStaleSave?.orchestratorMode).toBe('on');
+      expect(afterStaleSave?.orchestratorMaxDepth).toBe(2);
+    } finally {
+      repos.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
