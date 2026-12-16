@@ -5,6 +5,7 @@ import { formatWaitingDurationZh } from './timing.js';
 import { resolveCwdArgument } from './cwd.js';
 
 export interface AssistantCliOptions { json?: boolean; from?: string }
+export interface TaskListCliOptions extends AssistantCliOptions { owner?: string; all?: boolean }
 export interface TaskStartCliOptions extends AssistantCliOptions {
   title?: string; notes?: string; notesFile?: string; doneWhen?: string[];
   expectMinutes?: string; profile?: string; agent?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string; plan?: boolean;
@@ -165,7 +166,7 @@ export function formatTask(task: Record<string, unknown>): string {
   const lines = [
     `${task.id}  ${displayTitle}`,
     hasDistinctStage ? `原标题：${originalTitle}` : '',
-    `状态：${state}  返工：${task.round} 轮${task.sessionId ? `  会话：${task.sessionId}` : ''}`,
+    `状态：${state}  返工：${task.round} 轮${task.sessionId ? `  会话：${task.sessionId}` : ''}${task.ownerSessionId ? `  调度：${task.ownerSessionId}` : ''}`,
     waitingLine,
     supersededLine ? `取代去向：${supersededLine}` : '',
     task.adopted ? `来源：小猫接管${task.adoptedAt ? `（纳编于 ${String(task.adoptedAt)}）` : ''}` : '',
@@ -329,8 +330,12 @@ export async function runTaskPlan(options: TaskStartCliOptions): Promise<string>
   return runTaskStart(undefined, { ...options, plan: true });
 }
 
-export async function runTaskList(options: AssistantCliOptions): Promise<string> {
-  return print(await callDaemon(daemon(), '/api/assistant/tasks', 'GET'), options.json);
+export async function runTaskList(options: TaskListCliOptions): Promise<string> {
+  const owner = options.all
+    ? undefined
+    : (options.owner?.trim() || options.from?.trim() || currentSessionId());
+  const query = owner ? `?ownerSessionId=${encodeURIComponent(owner)}` : '';
+  return print(await callDaemon(daemon(), `/api/assistant/tasks${query}`, 'GET'), options.json);
 }
 
 export async function runTaskShow(id: string, options: AssistantCliOptions): Promise<string> {

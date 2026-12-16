@@ -180,7 +180,10 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
     });
   }
 
-  app.get('/api/assistant/tasks', async () => ({ tasks: assistant.listTasks() }));
+  app.get<{ Querystring: { ownerSessionId?: string } }>('/api/assistant/tasks', async request => {
+    const owner = request.query?.ownerSessionId?.trim();
+    return { tasks: owner ? assistant.listTasksByOwner(owner) : assistant.listTasks() };
+  });
 
   app.get<{ Params: { id: string } }>('/api/assistant/tasks/:id', async (request, reply) => {
     const task = assistant.getTask(request.params.id);
@@ -206,7 +209,7 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
   });
 
   app.patch<{ Params: { id: string }; Body: { title?: string; stageTitle?: string | null; from?: string } }>('/api/assistant/tasks/:id', async request => {
-    assertMain(assistant, request.body?.from);
+    assistant.assertTaskOwnership(request.params.id, request.body?.from);
     const body = request.body ?? {};
     return {
       task: assistant.updateTask(request.params.id, {
@@ -217,7 +220,7 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
   });
 
   app.post<{ Body: TaskBody & { from?: string } }>('/api/assistant/tasks', async request => {
-    assertMain(assistant, request.body?.from);
+    const { ownerId } = await assistant.resolveDispatchOwner(request.body?.from);
     await assistant.lifecycle.assertNoSystemRound(request.body?.from, request.body?.plan === true ? '记计划卡' : '派活');
     const body = request.body ?? {};
     const title = body.title?.trim();
@@ -234,7 +237,8 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
       ...(body.cwd?.trim() ? { cwd: body.cwd.trim() } : {}),
       ...(body.inheritCwd === true ? { inheritCwd: true } : {}),
       ...(body.model?.trim() ? { model: body.model.trim() } : {}),
-      ...(body.reasoningEffort?.trim() ? { reasoningEffort: body.reasoningEffort.trim() } : {})
+      ...(body.reasoningEffort?.trim() ? { reasoningEffort: body.reasoningEffort.trim() } : {}),
+      ownerSessionId: ownerId
     };
     if (body.plan === true) {
       const task = assistant.planTask(input);
@@ -271,13 +275,13 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
   });
 
   app.post<{ Params: { id: string }; Body: { from?: string } }>('/api/assistant/tasks/:id/release', async request => {
-    assertMain(assistant, request.body?.from);
+    assistant.assertTaskOwnership(request.params.id, request.body?.from);
     await assistant.lifecycle.assertNoSystemRound(request.body?.from, '解除会话接管');
     return await assistant.releaseTask(request.params.id);
   });
 
   app.post<{ Params: { id: string }; Body: { from?: string; profileId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string } }>('/api/assistant/tasks/:id/start', async request => {
-    assertMain(assistant, request.body?.from);
+    assistant.assertTaskOwnership(request.params.id, request.body?.from);
     await assistant.lifecycle.assertNoSystemRound(request.body?.from, '让计划卡开工');
     const body = request.body ?? {};
     const task = await assistant.startPlannedTask(request.params.id, {
@@ -286,14 +290,15 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
       ...(body.cwd?.trim() ? { cwd: body.cwd.trim() } : {}),
       ...(body.inheritCwd === true ? { inheritCwd: true } : {}),
       ...(body.model?.trim() ? { model: body.model.trim() } : {}),
-      ...(body.reasoningEffort?.trim() ? { reasoningEffort: body.reasoningEffort.trim() } : {})
+      ...(body.reasoningEffort?.trim() ? { reasoningEffort: body.reasoningEffort.trim() } : {}),
+      ...(body.from?.trim() ? { from: body.from.trim() } : {})
     });
     const mismatch = await assistant.inspectTaskCwdMismatch({ title: task.title, notes: task.notes, cwd: task.cwd });
     return { task, ...(mismatch ? { warnings: [mismatch] } : {}) };
   });
 
   app.post<{ Params: { id: string }; Body: { verdict?: string; checks?: TaskCheck[]; note?: string; from?: string } & ClosureSupersessionInput }>('/api/assistant/tasks/:id/review', async request => {
-    assertMain(assistant, request.body?.from);
+    assistant.assertTaskOwnership(request.params.id, request.body?.from);
     const verdict = request.body?.verdict;
     if (verdict !== 'accepted' && verdict !== 'rework' && verdict !== 'needs_user' && verdict !== 'cancelled') {
       throw bad('verdict 必须是 accepted / rework / needs_user / cancelled');
@@ -307,7 +312,7 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
   });
 
   app.post<{ Params: { id: string }; Body: { text?: string; mode?: string; stageTitle?: string | null; stage?: string | null; from?: string } }>('/api/assistant/tasks/:id/append', async request => {
-    assertMain(assistant, request.body?.from);
+    assistant.assertTaskOwnership(request.params.id, request.body?.from);
     const text = request.body?.text?.trim();
     if (!text) throw bad('text 必填');
     const mode = request.body?.mode ?? 'queue';
@@ -326,7 +331,8 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
     if (!parsed.success) {
       throw bad(`代答参数不合法：${parsed.error.issues.map(issue => `${issue.path.join('.') || 'body'} ${issue.message}`).join('；')}`);
     }
-    const mainId = assertMain(assistant, parsed.data.from);
+    const ownedTask = assistant.assertTaskOwnership(request.params.id, parsed.data.from);
+    const responderSessionId = parsed.data.from ?? assistant.effectiveOwnerSessionId(ownedTask);
     const result = await assistant.answerTaskInteraction(request.params.id, {
       widgetId: parsed.data.widgetId ?? parsed.data.instanceId,
       pluginId: parsed.data.pluginId,
@@ -343,7 +349,7 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
       fields: parsed.data.fields,
       note: parsed.data.note,
       responderName: parsed.data.responderName,
-      responderSessionId: parsed.data.from ?? mainId,
+      responderSessionId,
       mode: parsed.data.mode
     });
     if (result.status === 'already_submitted') {
@@ -371,7 +377,7 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
   });
 
   app.post<{ Params: { id: string }; Body: { reason?: string; from?: string } & ClosureSupersessionInput }>('/api/assistant/tasks/:id/cancel', async request => {
-    assertMain(assistant, request.body?.from);
+    assistant.assertTaskOwnership(request.params.id, request.body?.from);
     const closure: ClosureSupersessionInput = {
       ...(request.body?.supersededBy !== undefined ? { supersededBy: request.body.supersededBy } : {}),
       ...(request.body?.supersededByTaskId !== undefined ? { supersededByTaskId: request.body.supersededByTaskId } : {}),
@@ -390,23 +396,25 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
     return { task: await assistant.reportTask(from, kind, text, request.body?.evidence) };
   });
 
-  app.get('/api/assistant/watches', async () => ({ watches: assistant.listWatches() }));
+  app.get<{ Querystring: { ownerSessionId?: string } }>('/api/assistant/watches', async request => {
+    const owner = request.query?.ownerSessionId?.trim();
+    const watches = assistant.listWatches();
+    return { watches: owner ? watches.filter(watch => watch.ownerSessionId === owner) : watches };
+  });
 
   app.post<{ Body: {
     name?: string; command?: string; cwd?: string; every?: string; timeout?: string;
     mode?: 'once' | 'repeat'; cooldown?: string; expires?: string; from?: string;
   } }>('/api/assistant/watches', async request => {
-    assertMain(assistant, request.body?.from);
+    const { ownerId } = await assistant.resolveDispatchOwner(request.body?.from);
     await assistant.lifecycle.assertNoSystemRound(request.body?.from, '加 watch');
     const body = request.body ?? {};
     const name = body.name?.trim();
     const command = body.command?.trim();
     if (!name) throw bad('name 必填');
     if (!command) throw bad('command 必填');
-    const owner = assistant.mainSessionId;
-    if (!owner) throw bad('还没有指定主会话');
     return { watch: assistant.addWatch({
-      ownerSessionId: owner, name, command,
+      ownerSessionId: ownerId, name, command,
       ...(body.cwd?.trim() ? { cwd: body.cwd.trim() } : {}),
       every: body.every?.trim() || '60s',
       ...(body.timeout ? { timeout: body.timeout } : {}),
@@ -417,26 +425,26 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
   });
 
   app.post<{ Params: { id: string }; Body: { from?: string } }>('/api/assistant/watches/:id/pause', async request => {
-    assertMain(assistant, request.body?.from);
+    assistant.assertWatchOwnership(request.params.id, request.body?.from);
     return { watch: assistant.pauseWatch(request.params.id) };
   });
   app.post<{ Params: { id: string }; Body: { from?: string } }>('/api/assistant/watches/:id/resume', async request => {
-    assertMain(assistant, request.body?.from);
+    assistant.assertWatchOwnership(request.params.id, request.body?.from);
     return { watch: assistant.resumeWatch(request.params.id) };
   });
   app.post<{ Params: { id: string }; Body: { from?: string } }>('/api/assistant/watches/:id/run', async request => {
-    assertMain(assistant, request.body?.from);
+    assistant.assertWatchOwnership(request.params.id, request.body?.from);
     return { watch: await assistant.runWatchNow(request.params.id) };
   });
   app.delete<{ Params: { id: string }; Body: { from?: string } }>('/api/assistant/watches/:id', async request => {
-    assertMain(assistant, request.body?.from);
+    assistant.assertWatchOwnership(request.params.id, request.body?.from);
     return assistant.removeWatch(request.params.id);
   });
 
   app.get('/api/assistant/drafts', async () => ({ drafts: assistant.listDrafts() }));
 
   app.post<{ Body: { channel?: DraftRecord['channel']; target?: string; body?: string; payload?: Record<string, unknown>; taskId?: string; from?: string } }>('/api/assistant/drafts', async request => {
-    assertMain(assistant, request.body?.from);
+    const callerId = await assistant.resolveOrchestratorOrOwnerCaller(request.body?.from);
     const body = request.body ?? {};
     if (body.channel !== 'github_comment' && body.channel !== 'lark_reply') throw bad('channel 必须是 github_comment 或 lark_reply');
     if (!body.target?.trim()) throw bad('target 必填');
@@ -445,26 +453,31 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
       channel: body.channel, target: body.target.trim(), body: body.body,
       ...(body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload) ? { payload: body.payload } : {}),
       ...(body.taskId ? { taskId: body.taskId } : {}),
-      ...(assistant.mainSessionId ? { createdBy: assistant.mainSessionId } : {})
+      ...(callerId ? { createdBy: callerId } : {})
     }) };
   });
 
   app.post<{ Params: { id: string }; Body: { from?: string } }>('/api/assistant/drafts/:id/send', async request => {
-    assertMain(assistant, request.body?.from);
+    await assistant.resolveOrchestratorOrOwnerCaller(request.body?.from);
     return { draft: await assistant.sendDraft(request.params.id) };
   });
   app.post<{ Params: { id: string }; Body: { from?: string } }>('/api/assistant/drafts/:id/discard', async request => {
-    assertMain(assistant, request.body?.from);
+    await assistant.resolveOrchestratorOrOwnerCaller(request.body?.from);
     return { draft: assistant.discardDraft(request.params.id) };
   });
 
   app.post<{ Body: { text?: string; ask?: boolean; urgent?: boolean; from?: string } }>('/api/assistant/notify', async request => {
-    assertMain(assistant, request.body?.from);
+    const callerId = await assistant.resolveOrchestratorOrOwnerCaller(request.body?.from);
     // 系统轮次（整理 / 交接说明）不打扰用户；真要紧的 --urgent 仍放行。
     if (request.body?.urgent !== true) await assistant.lifecycle.assertNoSystemRound(request.body?.from, '发通知');
     const text = request.body?.text?.trim();
     if (!text) throw bad('text 必填');
-    return await assistant.notify({ text, ask: request.body?.ask === true, urgent: request.body?.urgent === true });
+    return await assistant.notify({
+      text,
+      ask: request.body?.ask === true,
+      urgent: request.body?.urgent === true,
+      ...(callerId ? { sessionId: callerId } : {})
+    });
   });
 
   // 给测试和脚本用：立刻跑一轮扫描，不必等 30 秒。

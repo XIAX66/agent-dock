@@ -1072,6 +1072,16 @@ export class BoardService {
     const taskById = new Map(tasks.map(t => [t.id, t]));
     const taskSessionIds = new Set(tasks.map(t => t.sessionId).filter((id): id is string => Boolean(id)));
     const mainSessionId = this.assistant?.mainSessionId;
+    const companion = this.assistant ? await this.assistant.getCompanion().catch(() => undefined) : undefined;
+    const resolveOwnerSessionTitle = (ownerId: string | undefined): string | undefined => {
+      if (!ownerId) return undefined;
+      if (mainSessionId && ownerId === mainSessionId) {
+        return companion?.name ?? '主会话';
+      }
+      const ownerSession = sessionById.get(ownerId);
+      if (!ownerSession) return ownerId;
+      return resolveSessionDisplayTitle(ownerSession, { agentName: agentNames.get(ownerSession.agentId) });
+    };
 
     // 批量查最近验收记录与累计 token（内存轻聚合，避免重 IO）
     const latestReviewByTask = new Map<string, TaskReviewRecord>();
@@ -1124,11 +1134,15 @@ export class BoardService {
           : (task.state === 'closed' && task.outcome === 'accepted' ? task.doneWhen.length : 0);
 
         const displayTitle = taskDisplayTitle(task);
+        const ownerSessionId = task.ownerSessionId ?? mainSessionId;
+        const ownerSessionTitle = resolveOwnerSessionTitle(ownerSessionId);
         return {
           title: displayTitle,
           ...(task.stageTitle ? { stageTitle: task.stageTitle } : {}),
           ...(task.stageTitle && task.stageTitle.trim() && task.stageTitle.trim() !== task.title ? { originalTitle: task.title } : {}),
           visualState,
+          ...(ownerSessionId ? { ownerSessionId } : {}),
+          ...(ownerSessionTitle ? { ownerSessionTitle } : {}),
           ...(task.sessionId ? { sessionId: task.sessionId } : {}),
           ...(session ? { sessionState: session.state, interruptIntent: session.interruptIntent ?? null } : {}),
           taskId: task.id,

@@ -1,7 +1,7 @@
 import { createWriteStream, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createRepositories } from '@agent-dock/agent-dock-storage';
-import { ASSISTANT_REPLY_ORIGIN, RuntimeError, type RepositoryBundle, type Session, type TaskRecord } from '@agent-dock/agent-dock-shared';
+import { ASSISTANT_REPLY_ORIGIN, isSessionOrchestratorActive, isSessionOrchestratorMode, RuntimeError, type RepositoryBundle, type Session, type SessionOrchestratorMode, type TaskRecord } from '@agent-dock/agent-dock-shared';
 import { AssistantStore } from './assistant/store.js';
 import { isInternalSession } from './boards/rules.js';
 import { isDaemonRunning, readDaemonStatus, resolveDaemonDir } from './daemon/daemon.js';
@@ -73,22 +73,32 @@ export interface SessionExportCliOptions {
 export interface AssistantSessionLinks {
   mainSessionId?: string;
   lineageSessionIds: Set<string>;
-  tasksBySession: Map<string, { id: string; state: string; title: string; adopted?: boolean }>;
+  tasksBySession: Map<string, { id: string; state: string; title: string; ownerSessionId?: string; adopted?: boolean }>;
   taskSessionIds: Set<string>;
+  /** 每个任务关联侧边/接管会话对应的真实编排归属会话 ID（缺省回退 mainSessionId）。 */
+  taskOwnerBySession: Map<string, string>;
+  /** 名下有未关闭事项的编排会话 ID 集合（用于互斥阻止被接管）。 */
+  ownedOpenTaskSessions: Set<string>;
 }
 
 /** 读取主会话与便签纳编映射；不创建不存在的 assistant 库文件。 */
 async function readAssistantSessionLinks(database: string, repos: RepositoryBundle): Promise<AssistantSessionLinks> {
   const mainSessionId = (await repos.config.get('assistant.main'))?.trim() || undefined;
   const lineageSessionIds = new Set<string>(mainSessionId ? [mainSessionId] : []);
-  const tasksBySession = new Map<string, { id: string; state: string; title: string; adopted?: boolean }>();
+  const tasksBySession = new Map<string, { id: string; state: string; title: string; ownerSessionId?: string; adopted?: boolean }>();
   const taskSessionIds = new Set<string>();
+  const taskOwnerBySession = new Map<string, string>();
+  const ownedOpenTaskSessions = new Set<string>();
   const assistantDb = database === ':memory:' ? undefined : `${database}.assistant.db`;
   if (assistantDb && existsSync(assistantDb)) {
     const store = new AssistantStore(assistantDb);
     try {
       for (const cat of store.listCats()) lineageSessionIds.add(cat.sessionId);
       for (const task of store.listTasks()) {
+        const effectiveOwner = task.ownerSessionId?.trim() || mainSessionId;
+        if (effectiveOwner && task.state !== 'closed') {
+          ownedOpenTaskSessions.add(effectiveOwner);
+        }
         if (!task.sessionId) continue;
         taskSessionIds.add(task.sessionId);
         const current = tasksBySession.get(task.sessionId);
@@ -97,22 +107,26 @@ async function readAssistantSessionLinks(database: string, repos: RepositoryBund
             id: task.id,
             state: task.state,
             title: task.title,
+            ...(effectiveOwner ? { ownerSessionId: effectiveOwner } : {}),
             ...(task.adopted ? { adopted: true } : {})
           });
+          if (effectiveOwner) {
+            taskOwnerBySession.set(task.sessionId, effectiveOwner);
+          }
         }
       }
     } finally {
       store.close();
     }
   }
-  return { mainSessionId, lineageSessionIds, tasksBySession, taskSessionIds };
+  return { mainSessionId, lineageSessionIds, tasksBySession, taskSessionIds, taskOwnerBySession, ownedOpenTaskSessions };
 }
 
-/** 只允许主会话与它派生/纳编的侧边会话互相操作。 */
+/** 只允许编排会话（主会话或任意 SuperAgent 会话）与它自己派生/纳编的侧边会话互相操作。 */
 export function sessionPeerIds(
   sessions: Session[],
   sourceId: string,
-  assistantLinks?: Pick<AssistantSessionLinks, 'mainSessionId' | 'taskSessionIds'>
+  assistantLinks?: Pick<AssistantSessionLinks, 'mainSessionId' | 'taskSessionIds'> & Partial<Pick<AssistantSessionLinks, 'taskOwnerBySession'>>
 ): string[] {
   const source = sessions.find(session => session.id === sourceId);
   if (!source) throw new Error(`会话不存在：${sourceId}。可用 agent-dock session list 查看全部会话。`);
@@ -122,14 +136,40 @@ export function sessionPeerIds(
   for (const session of sessions) {
     if (session.source === 'side-chat' && session.sourceId === sourceId && session.id !== sourceId) peers.add(session.id);
   }
-  if (assistantLinks?.mainSessionId) {
-    const mainId = assistantLinks.mainSessionId;
-    if (sourceId === mainId) {
-      for (const session of sessions) {
-        if (session.id !== sourceId && assistantLinks.taskSessionIds.has(session.id)) peers.add(session.id);
+  if (assistantLinks) {
+    const ownerMap = assistantLinks.taskOwnerBySession;
+    const sessionIds = new Set(sessions.map(session => session.id));
+    if (ownerMap && ownerMap.size > 0) {
+      // 按真实的 (ownerSessionId, task.sessionId) 成对建立通信权限，确保不同编排会话租户隔离。
+      for (const [taskSid, ownerId] of ownerMap.entries()) {
+        if (ownerId === sourceId && taskSid !== sourceId && sessionIds.has(taskSid)) {
+          peers.add(taskSid);
+        } else if (taskSid === sourceId && ownerId !== sourceId && sessionIds.has(ownerId)) {
+          peers.add(ownerId);
+        }
       }
-    } else if (assistantLinks.taskSessionIds.has(sourceId) && mainId !== sourceId && sessions.some(session => session.id === mainId)) {
-      peers.add(mainId);
+    }
+    // 兼容未传 taskOwnerBySession 的旧调用与未写入 owner 的历史数据：仅当未明确绑定其他 owner 时才按 mainSessionId 兜底。
+    if (assistantLinks.mainSessionId) {
+      const mainId = assistantLinks.mainSessionId;
+      if (sourceId === mainId) {
+        for (const session of sessions) {
+          if (
+            session.id !== sourceId
+            && assistantLinks.taskSessionIds.has(session.id)
+            && (!ownerMap || !ownerMap.has(session.id) || ownerMap.get(session.id) === mainId)
+          ) {
+            peers.add(session.id);
+          }
+        }
+      } else if (
+        assistantLinks.taskSessionIds.has(sourceId)
+        && (!ownerMap || !ownerMap.has(sourceId) || ownerMap.get(sourceId) === mainId)
+        && mainId !== sourceId
+        && sessionIds.has(mainId)
+      ) {
+        peers.add(mainId);
+      }
     }
   }
   return extendedSessionPeerIds(sessions, sourceId, [...peers]);
@@ -317,7 +357,9 @@ export async function runSessionSend(targetId: string, message: string, options:
       (assistantLinks.mainSessionId && assistantLinks.mainSessionId === fromId)
       || fromSession?.source === 'assistant-main'
     );
-    if (isMainAssistant && (targetSession?.source === 'side-chat' || assistantLinks.taskSessionIds.has(targetId))) {
+    const isTaskOwner = assistantLinks.taskOwnerBySession.get(targetId) === fromId
+      || (isSessionOrchestratorActive(fromSession) && targetSession?.source === 'side-chat' && targetSession.sourceId === fromId);
+    if (isTaskOwner || (isMainAssistant && (targetSession?.source === 'side-chat' || assistantLinks.taskSessionIds.has(targetId)))) {
       origin = ASSISTANT_REPLY_ORIGIN;
     }
   } finally {
@@ -340,6 +382,51 @@ export async function runSessionCancel(targetId: string, taskId: string, options
   return controlPeer(targetId, `/api/sessions/${encodeURIComponent(targetId)}/queue/${encodeURIComponent(taskId)}`, 'DELETE', options);
 }
 
+export interface SessionSuperagentCliOptions {
+  maxDepth?: string;
+  json?: boolean;
+  daemonDir?: string;
+}
+
+export async function runSessionSuperagent(
+  sessionId: string,
+  rawMode?: string,
+  options: SessionSuperagentCliOptions = {}
+): Promise<string> {
+  const target = sessionId?.trim();
+  if (!target) throw new Error('session-id 必填');
+  const state = requireDaemon(options.daemonDir);
+  const action = (rawMode?.trim().toLowerCase() || 'status');
+  if (action === 'status' && options.maxDepth === undefined) {
+    const session = await callDaemon<Session>(state, `/api/sessions/${encodeURIComponent(target)}`, 'GET');
+    if (options.json) return `${JSON.stringify({ session }, null, 2)}\n`;
+    const mode = session.source === 'assistant-main' ? 'on (main)' : (session.orchestratorMode ?? 'off');
+    const depth = session.orchestrationDepth ?? 0;
+    const maxDepth = session.orchestratorMaxDepth ?? 1;
+    return `${session.id}  SuperAgent=${mode}  depth=${depth}/${maxDepth}\n`;
+  }
+  const body: { orchestratorMode?: SessionOrchestratorMode; orchestratorMaxDepth?: number } = {};
+  if (action !== 'status') {
+    if (!isSessionOrchestratorMode(action)) {
+      throw new Error(`模式必须是 on / off / once / status，收到：${rawMode}`);
+    }
+    body.orchestratorMode = action;
+  }
+  if (options.maxDepth !== undefined) {
+    const parsed = Number(options.maxDepth);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 4) {
+      throw new Error('--max-depth 必须是 1~4 的整数');
+    }
+    body.orchestratorMaxDepth = parsed;
+  }
+  const updated = await callDaemon<Session>(state, `/api/sessions/${encodeURIComponent(target)}/config`, 'PATCH', body);
+  if (options.json) return `${JSON.stringify({ session: updated }, null, 2)}\n`;
+  const mode = updated.orchestratorMode ?? 'off';
+  const depth = updated.orchestrationDepth ?? 0;
+  const maxDepth = updated.orchestratorMaxDepth ?? 1;
+  return `已更新会话 ${updated.id}：SuperAgent=${mode}（depth=${depth}/${maxDepth}）\n`;
+}
+
 export async function runSessionList(options: SessionCliOptions = {}): Promise<string> {
   if (options.unadopted && options.adopted) throw new Error('--unadopted 与 --adopted 不能同时使用。');
   const filename = resolveDatabasePath(options.database);
@@ -359,7 +446,8 @@ export async function runSessionList(options: SessionCliOptions = {}): Promise<s
         || session.source === 'assistant-main'
         || assistantLinks.lineageSessionIds.has(session.id);
       const adopted = Boolean(task);
-      const adoptable = !isMain && !session.archivedAt && !isInternalSession(session) && !adopted;
+      const isOrchestrator = isSessionOrchestratorActive(session) || assistantLinks.ownedOpenTaskSessions.has(session.id);
+      const adoptable = !isMain && !session.archivedAt && !isInternalSession(session) && !adopted && !isOrchestrator;
       const title = session.customTitle?.trim()
         || session.agentTitle?.trim()
         || session.title?.trim()

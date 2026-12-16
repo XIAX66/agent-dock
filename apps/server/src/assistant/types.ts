@@ -1,6 +1,6 @@
-import type { TaskSupersession } from '@agent-dock/agent-dock-shared';
+import type { ChannelReplyContext, TaskSupersession } from '@agent-dock/agent-dock-shared';
 
-export type { TaskSupersession };
+export type { ChannelReplyContext, TaskSupersession };
 
 export const assistantTaskStates = ['running', 'review', 'needs_user', 'closed'] as const;
 export type AssistantTaskState = (typeof assistantTaskStates)[number];
@@ -44,6 +44,10 @@ export interface AssistantTask {
   expectMinutes?: number;
   state: AssistantTaskState;
   round: number;
+  /** 调度/拥有该事项的编排会话 ID（缺省为当前主会话，向后兼容老数据）。 */
+  ownerSessionId?: string;
+  /** 可选外部渠道异步回复上下文（如飞书群/私聊触发消息与可见性策略），用于多轮督办回推。 */
+  replyContext?: ChannelReplyContext;
   sessionId?: string;
   agentId?: string;
   cwd?: string;
@@ -168,6 +172,10 @@ export interface AssistantSignal {
   title: string;
   detail: string;
   taskId?: string;
+  /** 调度/拥有该事项的编排会话 ID（缺省为当前主会话，向后兼容老数据）。 */
+  ownerSessionId?: string;
+  /** 可选外部渠道异步回复上下文（如飞书群/私聊触发消息与可见性策略），用于多轮督办回推。 */
+  replyContext?: ChannelReplyContext;
   sessionId?: string;
   fingerprint: string;
 }
@@ -201,4 +209,5 @@ export interface NotifyInput {
   text: string;
   ask?: boolean;
   urgent?: boolean;
+  sessionId?: string;
 }

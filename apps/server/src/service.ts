@@ -147,10 +147,10 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       hasExplicitSystemPrompt: context?.hasExplicitSystemPrompt,
       getPluginGuidance: target => outputPlugins?.initialSystemPromptForSession(target, { markInjected: true })
     }),
-    // 先串飞书工具提示，再串主会话快照，最后按开关注入所有启用的纯 XML 交互插件协议；均只影响实际发给 Agent 的文本，不改变时间线用户原话。
-    sessionPrompt: async (session, prompt, origin) => {
+    // 先串飞书工具提示，再串编排快照/动态 SuperAgent 提示，最后按开关注入所有启用的纯 XML 交互插件协议；均只影响实际发给 Agent 的文本，不改变时间线用户原话。
+    sessionPrompt: async (session, prompt, origin, context) => {
       const withTools = await agentTools.promptForSession(session, prompt);
-      const withAssistant = assistant ? await assistant.composePrompt(session, withTools, origin) : withTools;
+      const withAssistant = assistant ? await assistant.composePrompt(session, withTools, origin, context) : withTools;
       return outputPlugins ? outputPlugins.promptForSession(session, withAssistant, origin) : withAssistant;
     }
   });
@@ -213,12 +213,19 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       })
     });
     let larkHandoverRuntimeSync: ((change: { fromSessionIds: readonly string[]; toSessionId: string; chatIds?: readonly string[] }) => void) | undefined;
+    let larkTaskMutatedHook: ((task: import('./assistant/types.js').AssistantTask) => void) | undefined;
     // 主会话/事项/watch/督办。旧 sources-router 从 M0 起不再构造，代码留到 M2 删除。
     assistant = new AssistantService({
       databaseUrl: config.databaseUrl,
       runtime,
       repos,
       log: { info: () => undefined, warn: message => console.warn(String(message)) },
+      resolveActiveReplyContext: sessionId => larkTurnTracker.getActiveSessionReplyContext(sessionId),
+      onSupervisionDispatched: info => {
+        if (info.replyContext) {
+          larkTurnTracker.recordTurnReplyContext(info.runtimeTaskId, info.replyContext, info.taskIds);
+        }
+      },
       notify: async input => {
         if (!notifications) return legacyLarkNotify(input);
         const state = await notifications.getPublicState();
@@ -245,8 +252,9 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       onTaskMutated: task => {
         boards?.hub.broadcast({
           event: 'task.updated',
-          data: { taskId: task.id, sessionId: task.sessionId, state: task.state, timestamp: task.updatedAt }
+          data: { taskId: task.id, sessionId: task.sessionId, ownerSessionId: task.ownerSessionId, state: task.state, timestamp: task.updatedAt }
         });
+        larkTaskMutatedHook?.(task);
       },
       onTaskReleased: task => {
         boards?.hub.broadcast({
@@ -331,7 +339,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
         return false;
       }
     });
-    app = await buildApp(runtime, { webRoot, webAuth, shareLinks, schedules, instanceId, config: repos.config, discoverBuiltinAgents: () => builtinAgents(config.defaultCwd, { refresh: true }), ...(assistant ? { assistant } : {}), ...(selfUpdate ? { selfUpdate } : {}), system: { keepAwake, locale: localeService, ...(autostart ? { autostart } : {}) }, executionEngine, llm: { service: llm }, sideChatConfig, outputPlugins, askUserQuestion, notifications, boards, themes, taskRecovery, lark: { env, config: repos.config, agents: repos.agents, cardMappings: repos.channelMappings, runtime, agentTools, turnTracker: larkTurnTracker, listeningDisabled: env.AGENTDOCK_DISABLE_LARK_LISTENER === 'true', onHandoverCacheSyncReady: sync => { larkHandoverRuntimeSync = sync; } }, larkAvatar });
+    app = await buildApp(runtime, { webRoot, webAuth, shareLinks, schedules, instanceId, config: repos.config, discoverBuiltinAgents: () => builtinAgents(config.defaultCwd, { refresh: true }), ...(assistant ? { assistant } : {}), ...(selfUpdate ? { selfUpdate } : {}), system: { keepAwake, locale: localeService, ...(autostart ? { autostart } : {}) }, executionEngine, llm: { service: llm }, sideChatConfig, outputPlugins, askUserQuestion, notifications, boards, themes, taskRecovery, lark: { env, config: repos.config, agents: repos.agents, cardMappings: repos.channelMappings, runtime, agentTools, turnTracker: larkTurnTracker, listeningDisabled: env.AGENTDOCK_DISABLE_LARK_LISTENER === 'true', onHandoverCacheSyncReady: sync => { larkHandoverRuntimeSync = sync; }, onTaskMutatedHandlerReady: handler => { larkTaskMutatedHook = handler; } }, larkAvatar });
     // 先静默 Fastify 在 listen 回调里自动打印的 "Server listening at ..."，
     // 待回环 /health 实例归属自检真正通过后再恢复日志并输出，杜绝任何假成功日志。
     const previousLogLevel = typeof app.log.level === 'string' ? app.log.level : undefined;

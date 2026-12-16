@@ -141,9 +141,13 @@ export function inspectCwdPolicyWarnings(
  */
 export function resolveEffectiveDefaultSideTaskCwd(
   policy: AssistantCwdPolicy,
-  options: { mainCwd?: string; homeDir?: string } = {}
+  options: { mainCwd?: string; homeDir?: string; isMainSession?: boolean } = {}
 ): string {
   const home = resolve(options.homeDir ?? homedir());
+  if (options.isMainSession === false) {
+    if (options.mainCwd?.trim()) return normalizeResolvedPath(options.mainCwd);
+    return home;
+  }
   if (policy.defaultCwdMode === 'custom' && policy.defaultSideTaskCwd?.trim()) {
     const probe = probeDirectoryStatus(policy.defaultSideTaskCwd);
     if (probe.ok) return probe.resolved;
@@ -156,10 +160,12 @@ export function resolveEffectiveDefaultSideTaskCwd(
 }
 
 /**
- * Deterministic side-task cwd resolution (Issue #74):
+ * Deterministic side-task cwd resolution (Issue #74 + Issue #119):
  * 1. Explicit `--cwd <dir>` always wins (validated on disk; rejects if paired with `--inherit-cwd`).
- * 2. Explicit `--inherit-cwd` opts into inheriting the main session's `cwd`.
- * 3. Configured `AssistantCwdPolicy`:
+ * 2. Explicit `--inherit-cwd` opts into inheriting the orchestrator session's `cwd`.
+ * 3. Non-main orchestrator sessions (`isMainSession === false`) default to inheriting their own `cwd`
+ *    (falls back to `$HOME`), so enabling SuperAgent in a project session naturally works in that repo.
+ * 4. Main session follows configured `AssistantCwdPolicy`:
  *    - `inherit_main` (default) -> main session's `cwd` (falls back to `$HOME` if main has no cwd);
  *    - `custom` -> configured `defaultSideTaskCwd` (gracefully degrades to `$HOME` if removed on disk);
  *    - `home` -> neutral user home directory (`$HOME`), decoupled from main session `cwd`.
@@ -169,6 +175,7 @@ export function resolveSideTaskCwd(options: {
   mainCwd?: string;
   explicitCwd?: string;
   inheritCwd?: boolean;
+  isMainSession?: boolean;
   homeDir?: string;
   onWarning?: (message: string) => void;
 }): ResolvedSideTaskCwd {
@@ -186,6 +193,13 @@ export function resolveSideTaskCwd(options: {
   }
 
   if (options.inheritCwd === true) {
+    if (options.mainCwd?.trim()) {
+      return { cwd: normalizeResolvedPath(options.mainCwd), source: 'inherit_main' };
+    }
+    return { cwd: home, source: 'default_home' };
+  }
+
+  if (options.isMainSession === false) {
     if (options.mainCwd?.trim()) {
       return { cwd: normalizeResolvedPath(options.mainCwd), source: 'inherit_main' };
     }

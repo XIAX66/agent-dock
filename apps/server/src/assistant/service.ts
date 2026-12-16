@@ -9,11 +9,14 @@ import {
   assistantRoutingPolicyInputSchema,
   CWD_POLICY_RESET_NOTICE,
   DEFAULT_CWD_POLICY,
+  DEFAULT_ORCHESTRATION_MAX_DEPTH,
   DEFAULT_ROUTING_POLICY,
   getEnabledRoutes,
   isAssistantReplyOrigin,
   isCwdPolicyCustomized,
   isRoutingPolicyActive,
+  isSessionOrchestratorActive,
+  MAX_ORCHESTRATION_MAX_DEPTH,
   normalizeCwdPolicy,
   normalizeRoutingPolicy,
   now,
@@ -32,9 +35,11 @@ import {
   type AssistantCwdPolicyState,
   type AssistantRoutingPolicy,
   type AssistantRoutingPolicyState,
+  type ChannelReplyContext,
   type RepositoryBundle,
   type Session,
   type SessionInterruptIntent,
+  type SessionOrchestratorMode,
   type TaskCwdMismatchWarning,
   type TaskRecord
 } from '@agent-dock/agent-dock-shared';
@@ -133,6 +138,23 @@ const COMPANION_KEY = 'assistant.companion';
 export const DEFAULT_COMPANION_NAME = '小A同学';
 const MAX_COMPANION_NAME = 16;
 const SNAPSHOT_HASH_KEY = 'assistant.snapshot.hashes';
+const SESSION_PROMPT_STATES_KEY = 'assistant.session_prompt_states';
+const SUPERAGENT_ROLE_VERSION = 'v1';
+const DEFAULT_MAX_CONCURRENT_TASKS_PER_OWNER = 8;
+
+interface SessionPromptState {
+  active: boolean;
+  roleVersion?: string;
+  snapshotHashes?: Record<string, string>;
+  routingPolicyState?: string;
+  cwdPolicyState?: string;
+  needsFullSnapshot?: boolean;
+}
+
+function replyContextKey(ctx?: ChannelReplyContext): string {
+  if (!ctx) return '';
+  return `${ctx.channel}:${ctx.appId}:${ctx.chatId}:${ctx.threadId ?? ''}:${ctx.triggerMessageId ?? ''}`;
+}
 const SIGNAL_THROTTLE_MS: Record<AssistantSignalKind, number> = {
   review: 10 * 60_000,
   needs_you: 2 * 60_000,
@@ -264,6 +286,17 @@ export interface AssistantServiceOptions {
   companionPetsRoot?: string;
   /** 可选：读取已缓存的 Agent 模型目录（默认读取 agent-models 内存缓存；便于单测注入）。 */
   getCachedAgentModels?: CachedAgentModelsLookup;
+  /** 可选：读取指定编排会话当前入站轮次的外部渠道回复上下文（如飞书 chatId/triggerMessageId/threadId）。 */
+  resolveActiveReplyContext?: (sessionId: string) => ChannelReplyContext | undefined;
+  /** 可选：督办轮次成功派发给 ownerSessionId 时的通知回调（供飞书异步回推将督办轮次绑定回原来源渠道）。 */
+  onSupervisionDispatched?: (info: {
+    ownerSessionId: string;
+    runtimeTaskId: string;
+    replyContext?: ChannelReplyContext;
+    taskIds: string[];
+  }) => void;
+  /** 单个编排会话同时允许运行中的子任务软上限（默认 8）。 */
+  maxConcurrentTasksPerOwner?: number;
 }
 
 export interface StartTaskInput {
@@ -273,14 +306,18 @@ export interface StartTaskInput {
   expectMinutes?: number;
   /** 可选：按模型路由策略的规则 ID（`--profile <id>`）展开目标 Agent/模型/思考深度。 */
   profileId?: string;
-  /** 不传时继承主会话的 Agent；主会话是 Codex 就派 Codex，是 Claude 就派 Claude。 */
+  /** 不传时继承编排会话的 Agent；编排会话是 Codex 就派 Codex，是 Claude 就派 Claude。 */
   agentId?: string;
-  /** 侧边会话工作目录；不传时按目录路由策略解析（默认继承主会话工作目录）。 */
+  /** 侧边会话工作目录；不传时按目录路由策略解析（普通编排会话默认继承自身 cwd）。 */
   cwd?: string;
-  /** 显式继承主会话的工作目录（与 `cwd` 互斥；默认策略切到 ~ 或自定义目录时可临时覆盖）。 */
+  /** 显式继承编排会话的工作目录（与 `cwd` 互斥；默认策略切到 ~ 或自定义目录时可临时覆盖）。 */
   inheritCwd?: boolean;
   model?: string;
   reasoningEffort?: string;
+  /** 可选：调用方编排会话 ID（CLI `from` 或内部直调传入；缺省按主会话兜底）。 */
+  ownerSessionId?: string;
+  /** 可选：外部渠道异步回复上下文（缺省自动通过 `resolveActiveReplyContext` 捕获）。 */
+  replyContext?: ChannelReplyContext;
 }
 
 export interface PlanTaskInput extends StartTaskInput {}
@@ -322,6 +359,9 @@ export class AssistantService {
   private readonly onTaskReleased?: AssistantServiceOptions['onTaskReleased'];
   private readonly decorateMainSystemPrompt?: AssistantServiceOptions['decorateMainSystemPrompt'];
   private readonly lookupCachedAgentModels: CachedAgentModelsLookup;
+  private readonly resolveActiveReplyContext?: AssistantServiceOptions['resolveActiveReplyContext'];
+  private readonly onSupervisionDispatched?: AssistantServiceOptions['onSupervisionDispatched'];
+  private readonly maxConcurrentTasksPerOwner: number;
   private readonly outputPlugins: OutputPluginService;
   private readonly companionPets: CompanionPetStore;
   private activePetValue?: CompanionPet;
@@ -330,9 +370,12 @@ export class AssistantService {
   private timer?: NodeJS.Timeout;
   private flushTimer?: NodeJS.Timeout;
   private mainSessionIdValue?: string;
-  private pendingSignals: AssistantSignal[] = [];
-  /** 最近一次仍处于 queued 状态的督办注入批次，供下一次 flush 合并而不是覆盖。 */
-  private queuedInjectedBatch?: { sessionId: string; taskId: string; signals: AssistantSignal[] };
+  /** 按 ownerSessionId 分桶的待发督办信号，支持主会话与任意启用 SuperAgent 的普通会话并行督办。 */
+  private readonly pendingSignals = new Map<string, AssistantSignal[]>();
+  /** 按 ownerSessionId 记录仍处于 queued 状态的督办注入批次，供下一次 flush 合并而不是覆盖。 */
+  private readonly queuedInjectedBatch = new Map<string, { sessionId: string; taskId: string; replyContextKey: string; signals: AssistantSignal[] }>();
+  /** 非主会话 SuperAgent 的动态提示词注入状态机（按 sessionId 隔离）。 */
+  private readonly sessionPromptStates = new Map<string, SessionPromptState>();
   private readonly recentSignals = new Map<string, number>();
   private readonly runningWatches = new Set<string>();
   private readonly adoptingSessions = new Set<string>();
@@ -353,6 +396,9 @@ export class AssistantService {
     this.onTaskReleased = options.onTaskReleased;
     this.decorateMainSystemPrompt = options.decorateMainSystemPrompt;
     this.lookupCachedAgentModels = options.getCachedAgentModels ?? ((agent, model) => getCachedAgentModels(agent, model));
+    this.resolveActiveReplyContext = options.resolveActiveReplyContext;
+    this.onSupervisionDispatched = options.onSupervisionDispatched;
+    this.maxConcurrentTasksPerOwner = options.maxConcurrentTasksPerOwner ?? DEFAULT_MAX_CONCURRENT_TASKS_PER_OWNER;
     this.outputPlugins = options.outputPlugins ?? new OutputPluginService({
       config: this.repos.config,
       channelMappings: this.repos.channelMappings,
@@ -416,9 +462,221 @@ export class AssistantService {
 
   async initialize() {
     this.mainSessionIdValue = (await this.repos.config.get(MAIN_SESSION_KEY))?.trim() || undefined;
+    if (this.mainSessionIdValue) {
+      this.store.backfillTaskOwners(this.mainSessionIdValue);
+    }
+    this.loadSessionPromptStates();
     this.warnLegacySettings();
     await this.refreshMainSystemPrompt();
     await this.lifecycle.initialize();
+  }
+
+  private loadSessionPromptStates() {
+    this.sessionPromptStates.clear();
+    const raw = this.store.getSetting(SESSION_PROMPT_STATES_KEY);
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw) as Record<string, SessionPromptState>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      for (const [sessionId, state] of Object.entries(parsed)) {
+        if (!sessionId || !state || typeof state !== 'object') continue;
+        this.sessionPromptStates.set(sessionId, {
+          active: state.active === true,
+          ...(typeof state.roleVersion === 'string' ? { roleVersion: state.roleVersion } : {}),
+          ...(state.snapshotHashes && typeof state.snapshotHashes === 'object' ? { snapshotHashes: state.snapshotHashes } : {}),
+          ...(typeof state.routingPolicyState === 'string' ? { routingPolicyState: state.routingPolicyState } : {}),
+          ...(typeof state.cwdPolicyState === 'string' ? { cwdPolicyState: state.cwdPolicyState } : {}),
+          ...(state.needsFullSnapshot ? { needsFullSnapshot: true } : {})
+        });
+      }
+    } catch { /* 忽略损坏缓存 */ }
+  }
+
+  private persistSessionPromptStates() {
+    if (!this.sessionPromptStates.size) {
+      this.store.deleteSetting(SESSION_PROMPT_STATES_KEY);
+      return;
+    }
+    const serialized = Object.fromEntries(this.sessionPromptStates.entries());
+    this.store.setSetting(SESSION_PROMPT_STATES_KEY, JSON.stringify(serialized));
+  }
+
+  isMainSessionId(sessionId?: string): boolean {
+    return Boolean(sessionId && this.mainSessionIdValue && sessionId === this.mainSessionIdValue);
+  }
+
+  effectiveOwnerSessionId(task: Pick<AssistantTask, 'ownerSessionId'>): string | undefined {
+    const explicit = task.ownerSessionId?.trim();
+    return explicit || this.mainSessionIdValue;
+  }
+
+  isSessionOrchestrator(session: Pick<Session, 'id' | 'source' | 'orchestratorMode'> | undefined): boolean {
+    if (!session) return false;
+    return this.isMainSessionId(session.id) || isSessionOrchestratorActive(session);
+  }
+
+  hasOpenTasksOwnedBy(sessionId: string): boolean {
+    return this.store.listTasks().some(task => task.state !== 'closed' && this.effectiveOwnerSessionId(task) === sessionId);
+  }
+
+  findTaskBySession(sessionId: string): AssistantTask | undefined {
+    const task = this.store.findTaskBySession(sessionId);
+    return task ? this.enrichTask(task) : undefined;
+  }
+
+  listTasksByOwner(ownerSessionId: string, nowMs = Date.now()): AssistantTask[] {
+    return this.store.listTasks()
+      .filter(task => this.effectiveOwnerSessionId(task) === ownerSessionId)
+      .map(task => this.enrichTask(task, nowMs));
+  }
+
+  /**
+   * 校验某会话是否允许切换 SuperAgent 编排配置（防嵌套套娃、防归档/内部会话、防非法深度）。
+   */
+  async assertCanEnableOrchestrator(
+    sessionId: string,
+    patch: { orchestratorMode?: SessionOrchestratorMode | null; orchestratorMaxDepth?: number | null; allowNested?: boolean } = {}
+  ): Promise<Session> {
+    const session = await this.repos.sessions.get(sessionId);
+    if (!session) throw new RuntimeError('SESSION_NOT_FOUND', `会话不存在：${sessionId}`, 404);
+    if (session.archivedAt) {
+      throw new RuntimeError('SESSION_ARCHIVED', '已归档会话为只读状态，不能修改 SuperAgent 编排模式', 409);
+    }
+    if (patch.orchestratorMaxDepth !== undefined && patch.orchestratorMaxDepth !== null) {
+      if (
+        !Number.isInteger(patch.orchestratorMaxDepth)
+        || patch.orchestratorMaxDepth < 1
+        || patch.orchestratorMaxDepth > MAX_ORCHESTRATION_MAX_DEPTH
+      ) {
+        throw new RuntimeError(
+          'INVALID_SESSION_CONFIG',
+          `orchestratorMaxDepth 必须是 1~${MAX_ORCHESTRATION_MAX_DEPTH} 的整数`,
+          400
+        );
+      }
+    }
+    if (this.isMainSessionId(session.id) || session.source === 'assistant-main') {
+      if (patch.orchestratorMode === 'off') {
+        throw new RuntimeError('MAIN_SESSION_ALWAYS_ORCHESTRATOR', '主会话始终具备编排能力；如需停用主会话，请在设置中操作', 409);
+      }
+      return session;
+    }
+    const nextMode = patch.orchestratorMode ?? session.orchestratorMode ?? 'off';
+    if (nextMode === 'on' || nextMode === 'once') {
+      if (isInternalSessionSource(session.source)) {
+        throw new RuntimeError('CANNOT_ENABLE_ORCHESTRATOR_INTERNAL', '系统内部会话不支持开启 SuperAgent 编排模式', 409);
+      }
+      if (!patch.allowNested) {
+        const depth = session.orchestrationDepth ?? 0;
+        const boundTask = this.store.findOpenTaskBySession(session.id);
+        if (depth >= 1 || boundTask) {
+          throw new RuntimeError(
+            'CANNOT_ENABLE_ORCHESTRATOR_ON_WORKER',
+            '当前会话是编排派出的子任务或已纳编工作会话，默认禁止嵌套开启 SuperAgent（防递归套娃）。',
+            409
+          );
+        }
+      }
+    }
+    return session;
+  }
+
+  /**
+   * 派活层级鉴权（Tier 1）：解析并校验发起 `task start / plan / watch add` 的编排会话。
+   * - 带 `from`：允许主会话，或任意 `orchestratorMode === 'on' | 'once'` 的未归档会话；
+   * - 不带 `from`（Web UI 或人类终端）：默认归属当前主会话（兼容既有行为）。
+   */
+  async resolveDispatchOwner(from?: string): Promise<{ ownerId: string; ownerSession: Session | undefined; isMain: boolean }> {
+    const caller = from?.trim();
+    if (caller) {
+      if (this.isMainSessionId(caller)) {
+        const mainSession = await this.repos.sessions.get(caller);
+        if (mainSession?.archivedAt) throw new RuntimeError('SESSION_ARCHIVED', '主会话已归档，无法派发新任务', 409);
+        return { ownerId: caller, ownerSession: mainSession, isMain: true };
+      }
+      const session = await this.repos.sessions.get(caller);
+      if (!session) {
+        throw new RuntimeError('FORBIDDEN', `未知的调用会话：${caller}`, 403);
+      }
+      if (session.archivedAt) {
+        throw new RuntimeError('SESSION_ARCHIVED', '已归档会话不能发起编排派活', 409);
+      }
+      if (!isSessionOrchestratorActive(session)) {
+        throw new RuntimeError(
+          'ORCHESTRATOR_REQUIRED',
+          '当前会话未开启 SuperAgent 编排模式，不能派发子任务。请先在界面打开 SuperAgent 开关或运行 `agent-dock session superagent <session-id> on`。',
+          403
+        );
+      }
+      return { ownerId: session.id, ownerSession: session, isMain: false };
+    }
+    const mainId = this.requireMain();
+    const mainSession = await this.repos.sessions.get(mainId);
+    return { ownerId: mainId, ownerSession: mainSession, isMain: true };
+  }
+
+  /**
+   * 已拥有事项管理层级鉴权（Tier 2）：允许人类（无 `from`）或该事项真正的 `ownerSessionId` 操作
+   * `review / append / answer / update / cancel / release / startPlanned`。
+   * 即使编排会话事后关闭了 SuperAgent（或 `'once'` 模式已自动回落为 `'off'`），仍允许收尾自己名下的在途任务。
+   */
+  assertTaskOwnership(taskId: string, from?: string): AssistantTask {
+    const task = this.store.getTask(taskId)
+      ?? this.store.findOpenTaskBySession(taskId)
+      ?? this.store.findTaskBySession(taskId);
+    if (!task) throw new RuntimeError('TASK_NOT_FOUND', `事项不存在：${taskId}`, 404);
+    const caller = from?.trim();
+    if (caller) {
+      const ownerId = this.effectiveOwnerSessionId(task);
+      if (!ownerId || caller !== ownerId) {
+        throw new RuntimeError('TASK_OWNER_MISMATCH', '只有派发该事项的编排会话才能操作它', 403);
+      }
+    }
+    return task;
+  }
+
+  assertWatchOwnership(watchId: string, from?: string): WatchRecord {
+    const watch = this.store.getWatch(watchId);
+    if (!watch) throw new RuntimeError('WATCH_NOT_FOUND', `watch 不存在：${watchId}`, 404);
+    const caller = from?.trim();
+    if (caller && caller !== watch.ownerSessionId) {
+      throw new RuntimeError('WATCH_OWNER_MISMATCH', '只有创建该 watch 的编排会话才能操作它', 403);
+    }
+    return watch;
+  }
+
+  /** 校验创建草稿或发送通知的调用方：主会话、已开 SuperAgent 的会话，或名下仍有未关闭任务的编排会话均放行。 */
+  async resolveOrchestratorOrOwnerCaller(from?: string): Promise<string | undefined> {
+    const caller = from?.trim();
+    if (!caller) return this.mainSessionIdValue;
+    if (this.isMainSessionId(caller)) return caller;
+    const session = await this.repos.sessions.get(caller);
+    if (!session) throw new RuntimeError('FORBIDDEN', `未知的调用会话：${caller}`, 403);
+    if (isSessionOrchestratorActive(session) || this.hasOpenTasksOwnedBy(caller)) return caller;
+    throw new RuntimeError('ORCHESTRATOR_REQUIRED', '只有主会话或开启 SuperAgent 模式的会话能执行这个操作', 403);
+  }
+
+  private assertDispatchQuotaAndDepth(ownerId: string, ownerSession: Session | undefined) {
+    const depth = ownerSession?.orchestrationDepth ?? 0;
+    const maxDepth = ownerSession?.orchestratorMaxDepth ?? DEFAULT_ORCHESTRATION_MAX_DEPTH;
+    if (depth >= maxDepth) {
+      throw new RuntimeError(
+        'ORCHESTRATION_DEPTH_EXCEEDED',
+        `当前会话编排嵌套深度（${depth}）已达上限（${maxDepth}），禁止继续向下派发子会话。`,
+        403
+      );
+    }
+    const runningCount = this.store.listTasks().filter(
+      task => task.state === 'running' && this.effectiveOwnerSessionId(task) === ownerId
+    ).length;
+    if (runningCount >= this.maxConcurrentTasksPerOwner) {
+      throw new RuntimeError(
+        'ORCHESTRATOR_CONCURRENCY_LIMIT',
+        `当前编排会话同时运行中的子任务已达上限（${this.maxConcurrentTasksPerOwner}），请先验收或取消部分事项后再派新任务。`,
+        429
+      );
+    }
+    return { nextDepth: depth + 1 };
   }
 
   /**
@@ -565,6 +823,7 @@ export class AssistantService {
       }
       await this.repos.config.set(MAIN_SESSION_KEY, sessionId);
       this.mainSessionIdValue = sessionId;
+      this.store.backfillTaskOwners(sessionId);
       this.snapshotFull = true;
       this.store.deleteSetting(ROUTING_POLICY_HASH_KEY);
       this.store.deleteSetting(CWD_POLICY_HASH_KEY);
@@ -743,6 +1002,7 @@ export class AssistantService {
     } else {
       this.store.deleteSetting(ROUTING_POLICY_HASH_KEY);
     }
+    this.invalidateSessionPolicyStates('routing', isRoutingPolicyActive(normalized));
     return this.getRoutingPolicy();
   }
 
@@ -755,12 +1015,37 @@ export class AssistantService {
     } else {
       this.store.deleteSetting(ROUTING_POLICY_HASH_KEY);
     }
+    this.invalidateSessionPolicyStates('routing', false);
     return {
       configured: false,
       policy: { ...DEFAULT_ROUTING_POLICY, routes: [] },
       renderedPrompt: '',
       warnings: []
     };
+  }
+
+  private invalidateSessionPolicyStates(kind: 'routing' | 'cwd', active: boolean) {
+    if (!this.sessionPromptStates.size) return;
+    let mutated = false;
+    for (const state of this.sessionPromptStates.values()) {
+      const prev = kind === 'routing' ? state.routingPolicyState : state.cwdPolicyState;
+      const activePrefix = kind === 'routing' ? ROUTING_POLICY_ACTIVE_HASH_PREFIX : CWD_POLICY_ACTIVE_HASH_PREFIX;
+      const resetSentinel = kind === 'routing' ? ROUTING_POLICY_RESET_SENTINEL : CWD_POLICY_RESET_SENTINEL;
+      let next: string | undefined;
+      if (active) {
+        next = undefined;
+      } else if (prev?.startsWith(activePrefix) || prev === resetSentinel) {
+        next = resetSentinel;
+      } else {
+        next = undefined;
+      }
+      if (prev !== next) {
+        if (kind === 'routing') state.routingPolicyState = next;
+        else state.cwdPolicyState = next;
+        mutated = true;
+      }
+    }
+    if (mutated) this.persistSessionPromptStates();
   }
 
   /**
@@ -770,19 +1055,25 @@ export class AssistantService {
    * - 未变更：省略完整块；
    * - 激活 → 停用：输出一次性重置提示并清除状态，此后零注入。
    */
-  private composeRoutingPolicyBlock(policy: AssistantRoutingPolicy, forceFull: boolean): string {
-    const previousState = this.store.getSetting(ROUTING_POLICY_HASH_KEY);
+  private composeRoutingPolicyBlock(
+    policy: AssistantRoutingPolicy,
+    forceFull: boolean,
+    sessionState?: SessionPromptState
+  ): string {
+    const previousState = sessionState ? sessionState.routingPolicyState : this.store.getSetting(ROUTING_POLICY_HASH_KEY);
     if (isRoutingPolicyActive(policy)) {
       const rendered = renderRoutingPolicyPrompt(policy);
       const nextState = `${ROUTING_POLICY_ACTIVE_HASH_PREFIX}${hash(rendered)}`;
       if (!forceFull && previousState === nextState) {
         return '';
       }
-      this.store.setSetting(ROUTING_POLICY_HASH_KEY, nextState);
+      if (sessionState) sessionState.routingPolicyState = nextState;
+      else this.store.setSetting(ROUTING_POLICY_HASH_KEY, nextState);
       return rendered;
     }
     if (previousState === ROUTING_POLICY_RESET_SENTINEL || previousState?.startsWith(ROUTING_POLICY_ACTIVE_HASH_PREFIX)) {
-      this.store.deleteSetting(ROUTING_POLICY_HASH_KEY);
+      if (sessionState) sessionState.routingPolicyState = undefined;
+      else this.store.deleteSetting(ROUTING_POLICY_HASH_KEY);
       return ROUTING_POLICY_DISABLED_NOTICE;
     }
     return '';
@@ -845,6 +1136,7 @@ export class AssistantService {
     } else {
       this.store.deleteSetting(CWD_POLICY_HASH_KEY);
     }
+    this.invalidateSessionPolicyStates('cwd', isCwdPolicyCustomized(normalized));
     return this.getCwdPolicy();
   }
 
@@ -857,6 +1149,7 @@ export class AssistantService {
     } else {
       this.store.deleteSetting(CWD_POLICY_HASH_KEY);
     }
+    this.invalidateSessionPolicyStates('cwd', false);
     return this.getCwdPolicy();
   }
 
@@ -864,20 +1157,23 @@ export class AssistantService {
     policy: AssistantCwdPolicy,
     effectiveDefaultCwd: string,
     homeDirectory: string,
-    forceFull: boolean
+    forceFull: boolean,
+    sessionState?: SessionPromptState
   ): string {
-    const previousState = this.store.getSetting(CWD_POLICY_HASH_KEY);
+    const previousState = sessionState ? sessionState.cwdPolicyState : this.store.getSetting(CWD_POLICY_HASH_KEY);
     if (isCwdPolicyCustomized(policy)) {
       const rendered = renderCwdPolicyPrompt(policy, { effectiveDefaultCwd, homeDirectory });
       const nextState = `${CWD_POLICY_ACTIVE_HASH_PREFIX}${hash(rendered)}`;
       if (!forceFull && previousState === nextState) {
         return '';
       }
-      this.store.setSetting(CWD_POLICY_HASH_KEY, nextState);
+      if (sessionState) sessionState.cwdPolicyState = nextState;
+      else this.store.setSetting(CWD_POLICY_HASH_KEY, nextState);
       return rendered;
     }
     if (previousState === CWD_POLICY_RESET_SENTINEL || previousState?.startsWith(CWD_POLICY_ACTIVE_HASH_PREFIX)) {
-      this.store.deleteSetting(CWD_POLICY_HASH_KEY);
+      if (sessionState) sessionState.cwdPolicyState = undefined;
+      else this.store.deleteSetting(CWD_POLICY_HASH_KEY);
       return CWD_POLICY_RESET_NOTICE;
     }
     return '';
@@ -906,53 +1202,109 @@ export class AssistantService {
   }
 
   /**
-   * 主会话每一轮开头的状态快照。只对主会话生效；没有变化时整块省略。
-   * 快照是「事实」，督办信号是「提醒」：即使信号漏了，主会话下一轮也能看到状态。
+   * 编排会话（全局主会话或任意开启 SuperAgent 模式的普通会话）每一轮开头的状态快照与动态编排指令。
+   * - 未开启 SuperAgent 的普通会话：若此前曾开启过，注入一次性 `<agentdock-superagent-off>` 复位提示后零注入；
+   * - 开启 SuperAgent 的普通会话：首次注入 `<agentdock-superagent-role>`，按 ownerSessionId 隔离快照与暂停事项，
+   *   复用全局模型路由策略与目录路由，且在 `'once'` 模式下首轮自动消费为 `'off'`。
    */
-  async composePrompt(session: Session, prompt: string, origin?: string): Promise<string> {
-    if (!this.mainSessionIdValue || session.id !== this.mainSessionIdValue) return prompt;
-    const fullSnapshot = this.snapshotFull;
-    const sections = await this.snapshotSections();
+  async composePrompt(
+    session: Session,
+    prompt: string,
+    origin?: string,
+    context?: { taskId?: string; rawPrompt?: string }
+  ): Promise<string> {
+    const isMain = this.isMainSessionId(session.id);
+    const mode: SessionOrchestratorMode = isMain ? 'on' : (session.orchestratorMode ?? 'off');
+    const classifySource = context?.rawPrompt ?? prompt;
+    const isSystemTurn = Boolean(origin && SYSTEM_TURN_ORIGINS.has(origin)) || classifyMainTurn(classifySource) === 'system';
+
+    if (!isMain && mode === 'off') {
+      const prevState = this.sessionPromptStates.get(session.id);
+      if (isSystemTurn) {
+        // 即使模式已关闭（或 `'once'` 首轮已消费），仍在途的子任务汇报回来时需让编排者看到最新本会话事项快照。
+        if (!this.hasOpenTasksOwnedBy(session.id) && !prevState?.active) return prompt;
+        const sections = await this.snapshotSections(session.id, false, false);
+        const lines = Object.values(sections).filter(Boolean);
+        const contextBlock = lines.length
+          ? `<agentdock-context>\n${truncate(lines.join('\n\n'), 2_000)}\n</agentdock-context>`
+          : '';
+        return contextBlock ? `${contextBlock}\n\n${prompt}` : prompt;
+      }
+      if (!prevState?.active) return prompt;
+      this.sessionPromptStates.delete(session.id);
+      this.persistSessionPromptStates();
+      return `${buildSuperagentOffNotice()}\n\n${prompt}`;
+    }
+
+    const sessionState = isMain ? undefined : (this.sessionPromptStates.get(session.id) ?? {
+      active: true,
+      needsFullSnapshot: true
+    });
+    const fullSnapshot = isMain ? this.snapshotFull : Boolean(sessionState?.needsFullSnapshot || !sessionState?.active);
+    const roleBlock = !isMain && sessionState?.roleVersion !== SUPERAGENT_ROLE_VERSION
+      ? buildSuperagentRolePrompt(session)
+      : '';
+    if (sessionState) {
+      sessionState.active = true;
+      sessionState.roleVersion = SUPERAGENT_ROLE_VERSION;
+      sessionState.needsFullSnapshot = false;
+    }
+
+    const sections = await this.snapshotSections(session.id, isMain, fullSnapshot);
     const hashes = Object.fromEntries(Object.entries(sections).map(([key, value]) => [key, hash(value)]));
-    const previous = this.readSnapshotHashes();
+    const previous = isMain ? this.readSnapshotHashes() : (sessionState?.snapshotHashes ?? {});
     const changed = Object.entries(sections)
-      .filter(([key, value]) => fullSnapshot || previous[key] !== hashes[key])
+      .filter(([key]) => fullSnapshot || previous[key] !== hashes[key])
       .map(([key]) => key);
-    this.store.setSetting(SNAPSHOT_HASH_KEY, JSON.stringify(hashes));
-    this.snapshotFull = false;
+    if (isMain) {
+      this.store.setSetting(SNAPSHOT_HASH_KEY, JSON.stringify(hashes));
+      this.snapshotFull = false;
+    } else if (sessionState) {
+      sessionState.snapshotHashes = hashes;
+    }
     const lines = changed.map(key => sections[key]).filter(Boolean);
-    const context = lines.length
+    const contextBlock = lines.length
       ? `<agentdock-context>\n${truncate(lines.join('\n\n'), 2_000)}\n</agentdock-context>`
       : '';
     const { policy: routingPolicy } = this.readRoutingPolicy();
-    const routingBlock = this.composeRoutingPolicyBlock(routingPolicy, fullSnapshot);
+    const routingBlock = this.composeRoutingPolicyBlock(routingPolicy, fullSnapshot, sessionState);
     const { policy: cwdPolicy } = this.readCwdPolicy();
     const homeDirectory = homedir();
     const effectiveDefaultCwd = resolveEffectiveDefaultSideTaskCwd(cwdPolicy, {
       mainCwd: session.cwd,
-      homeDir: homeDirectory
+      homeDir: homeDirectory,
+      isMainSession: isMain
     });
-    const cwdBlock = this.composeCwdPolicyBlock(cwdPolicy, effectiveDefaultCwd, homeDirectory, fullSnapshot);
-    // 主会话最容易犯的错是「说能派活，却自己用 Bash 干」。在用户消息前加一条
-    // 按意图触发的硬约束，比只在 system prompt 里写「尽量派活」可靠。
-    // origin 是可靠判据：文本可能被飞书工具说明、定时任务说明等层反复加前缀，
-    // 光看开头会漏掉注入来源。文本兜底仍保留在 buildSuperagentDirective 里。
-    // 注意：ACP 只给事后的 tool_call 事件，主会话又是 full-trust（Bash/Read 不会产生
-    // permission request），这里没有办法做成真正的「执行前拦截」；不为此安装会影响
-    // 用户工作区的 Agent hook，先把意图约束放在离用户消息最近的位置。
-    const isSystemTurn = Boolean(origin && SYSTEM_TURN_ORIGINS.has(origin)) || classifyMainTurn(prompt) === 'system';
+    const cwdBlock = this.composeCwdPolicyBlock(cwdPolicy, effectiveDefaultCwd, homeDirectory, fullSnapshot, sessionState);
+    if (sessionState) {
+      this.sessionPromptStates.set(session.id, sessionState);
+      this.persistSessionPromptStates();
+    }
+
     const pausedTasks = isSystemTurn
       ? []
-      : this.listTasks().filter(task => task.state !== 'closed' && (isUserStopped(task) || isUserTextPaused(task)));
+      : this.listTasksByOwner(session.id).filter(task => task.state !== 'closed' && (isUserStopped(task) || isUserTextPaused(task)));
     const pausedTasksBlock = buildPausedTasksDirective(pausedTasks);
     const directive = isSystemTurn
       ? ''
       : buildSuperagentDirective(
-        prompt,
+        classifySource,
         isRoutingPolicyActive(routingPolicy) ? routingPolicy : undefined,
-        { policy: cwdPolicy, effectiveDefaultCwd, homeDirectory }
+        { policy: cwdPolicy, effectiveDefaultCwd, homeDirectory },
+        { isMain }
       );
-    const prefix = [context, routingBlock, cwdBlock, pausedTasksBlock, directive].filter(Boolean).join('\n\n');
+
+    // 单轮编排（once）：消费本次用户轮次后原子切回 off，并在下一轮发送一次性 <agentdock-superagent-off> 复位提示。
+    if (!isMain && mode === 'once' && !isSystemTurn) {
+      const setMode = (this.runtime as { setOrchestratorMode?: (id: string, patch: { orchestratorMode: SessionOrchestratorMode }) => Promise<Session> }).setOrchestratorMode;
+      if (typeof setMode === 'function') {
+        await setMode.call(this.runtime, session.id, { orchestratorMode: 'off' }).catch(error => {
+          this.log.warn(`单轮 SuperAgent 消费回落失败（${session.id}）：${error instanceof Error ? error.message : String(error)}`);
+        });
+      }
+    }
+
+    const prefix = [roleBlock, contextBlock, routingBlock, cwdBlock, pausedTasksBlock, directive].filter(Boolean).join('\n\n');
     return prefix ? `${prefix}\n\n${prompt}` : prompt;
   }
 
@@ -962,19 +1314,21 @@ export class AssistantService {
     try { return JSON.parse(raw) as Record<string, string>; } catch { return {}; }
   }
 
-  private async snapshotSections(): Promise<Record<string, string>> {
+  private async snapshotSections(ownerSessionId: string, isMain: boolean, fullSnapshot: boolean): Promise<Record<string, string>> {
     const sections: Record<string, string> = {};
     // 时间只在全量快照里给：它每分钟都变，放进增量会让快照永远「有变化」。
-    if (this.snapshotFull) sections.now = `现在：${formatSingaporeNow()}`;
-    // 名字也走快照：改名后下一轮自动带上新名字，不用重启会话去换 system prompt。
-    const companion = await this.getCompanion();
-    if (companion) sections.companion = `你的名字：${companion.name}（用户认领的小猫，自称时用这个名字）`;
-    // 第几代、几岁、前任是谁：阶段很少变，基本只在全量快照里出现。
-    const lineage = await this.lifecycle.snapshotLine().catch(() => '');
-    if (lineage) sections.lineage = lineage;
-    const tasks = this.listTasks().filter(task => task.state !== 'closed').slice(0, 8);
+    if (fullSnapshot) sections.now = `现在：${formatSingaporeNow()}`;
+    if (isMain) {
+      // 名字也走快照：改名后下一轮自动带上新名字，不用重启会话去换 system prompt。
+      const companion = await this.getCompanion();
+      if (companion) sections.companion = `你的名字：${companion.name}（用户认领的小猫，自称时用这个名字）`;
+      // 第几代、几岁、前任是谁：阶段很少变，基本只在全量快照里出现。
+      const lineage = await this.lifecycle.snapshotLine().catch(() => '');
+      if (lineage) sections.lineage = lineage;
+    }
+    const tasks = this.listTasksByOwner(ownerSessionId).filter(task => task.state !== 'closed').slice(0, 8);
     if (tasks.length) {
-      sections.tasks = ['事项：', ...tasks.map(task => {
+      sections.tasks = [isMain ? '事项：' : '本会话编排事项：', ...tasks.map(task => {
         const state = task.plan ? '计划待确认'
           : task.state === 'running' ? '进行中'
             : task.state === 'review' ? '待验收'
@@ -987,15 +1341,17 @@ export class AssistantService {
         return `- [${task.id}] ${taskDisplayTitle(task)} · ${state}${stops}${paused}${staleNote} · 返工 ${task.round} 轮`;
       })].join('\n');
     }
-    const pendingDrafts = this.store.listDrafts().filter(draft => draft.state === 'pending');
+    const pendingDrafts = this.store.listDrafts().filter(draft =>
+      draft.state === 'pending' && (isMain ? (!draft.createdBy || draft.createdBy === ownerSessionId) : draft.createdBy === ownerSessionId)
+    );
     if (pendingDrafts.length) sections.drafts = `草稿：待确认 ${pendingDrafts.length} 条。`;
-    const watches = this.store.listWatches();
+    const watches = this.store.listWatches().filter(watch => watch.ownerSessionId === ownerSessionId);
     const activeWatches = watches.filter(watch => watch.state === 'active');
     if (activeWatches.length) {
       const failed = activeWatches.find(watch => watch.failCount >= 3);
       sections.watches = `watch：进行中 ${activeWatches.length} 条${failed ? `；最近失败：${failed.name}` : ''}。`;
     }
-    if (this.boardSnapshotProvider) {
+    if (isMain && this.boardSnapshotProvider) {
       const boardLine = await this.boardSnapshotProvider().catch(() => '');
       if (boardLine) sections.board = boardLine;
     }
@@ -1186,18 +1542,42 @@ export class AssistantService {
     });
   }
 
-  private signal(kind: AssistantSignalKind, title: string, detail: string, taskId?: string, sessionId?: string) {
+  private signal(
+    kind: AssistantSignalKind,
+    title: string,
+    detail: string,
+    taskId?: string,
+    sessionId?: string,
+    options?: { ownerSessionId?: string; replyContext?: ChannelReplyContext }
+  ) {
+    const task = taskId ? this.store.getTask(taskId) : undefined;
+    const ownerSessionId = options?.ownerSessionId?.trim()
+      || (task ? this.effectiveOwnerSessionId(task) : undefined)
+      || this.mainSessionIdValue;
+    if (!ownerSessionId) return;
+    const replyContext = options?.replyContext ?? task?.replyContext;
     const fingerprint = `${kind}:${taskId ?? sessionId ?? title}`;
     const last = this.recentSignals.get(fingerprint) ?? 0;
     if (Date.now() - last < SIGNAL_THROTTLE_MS[kind]) return;
     this.recentSignals.set(fingerprint, Date.now());
-    this.pendingSignals.push({ kind, title, detail, ...(taskId ? { taskId } : {}), ...(sessionId ? { sessionId } : {}), fingerprint });
+    const bucket = this.pendingSignals.get(ownerSessionId) ?? [];
+    bucket.push({
+      kind,
+      title,
+      detail,
+      ownerSessionId,
+      ...(replyContext ? { replyContext } : {}),
+      ...(taskId ? { taskId } : {}),
+      ...(sessionId ? { sessionId } : {}),
+      fingerprint
+    });
+    this.pendingSignals.set(ownerSessionId, bucket);
     if (this.flushTimer) return;
     this.flushTimer = setTimeout(() => { this.flushTimer = undefined; void this.flushSignals(); }, 15_000);
     this.flushTimer.unref();
   }
 
-  /** 测试和手动触发用：立刻把待发信号注入主会话，不等 15 秒合并窗口。 */
+  /** 测试和手动触发用：立刻把待发信号注入各对应编排会话，不等 15 秒合并窗口。 */
   async flushNow() { await this.flushSignals(); }
 
   private formatSignalsPayload(signals: readonly AssistantSignal[]) {
@@ -1220,47 +1600,104 @@ export class AssistantService {
   }
 
   private async flushSignals() {
-    const signals = this.pendingSignals.splice(0);
-    const mainSessionId = this.mainSessionIdValue;
-    if (!signals.length || !mainSessionId) return;
-    try {
-      const tasks = await this.runtime.getTasks(mainSessionId);
-      const queued = tasks.find(task => task.status === 'queued' && task.origin === 'injected');
-      if (queued) {
-        const mergedSignals = this.queuedInjectedBatch?.sessionId === mainSessionId && this.queuedInjectedBatch.taskId === queued.id
-          ? [...this.queuedInjectedBatch.signals, ...signals]
-          : [...signals];
-        const { visible, full } = this.formatSignalsPayload(mergedSignals);
-        try {
-          await this.runtime.updateQueued(mainSessionId, queued.id, visible, full);
-          this.queuedInjectedBatch = { sessionId: mainSessionId, taskId: queued.id, signals: mergedSignals };
-          return;
-        } catch (error) {
-          // queued 督办任务可能在 getTasks 与 updateQueued 间隙刚被取出执行：回落到新派发，不能把本批信号丢掉。
-          if (!(error instanceof RuntimeError && error.code === 'QUEUED_TASK_NOT_FOUND')) throw error;
-          if (this.queuedInjectedBatch?.taskId === queued.id) this.queuedInjectedBatch = undefined;
+    if (!this.pendingSignals.size) return;
+    const entries = [...this.pendingSignals.entries()];
+    this.pendingSignals.clear();
+
+    for (const [ownerSessionId, ownerSignals] of entries) {
+      if (!ownerSignals.length) continue;
+      // 非主会话若已归档或被删，安全记录日志后丢弃，绝不误串回全局主会话。
+      const ownerSession = await this.repos.sessions.get(ownerSessionId).catch(() => undefined);
+      if (ownerSession?.archivedAt) {
+        this.log.warn(`编排会话 ${ownerSessionId} 已归档，跳过 ${ownerSignals.length} 条督办信号`);
+        continue;
+      }
+      if (!ownerSession && !this.isMainSessionId(ownerSessionId)) {
+        this.log.warn(`编排会话 ${ownerSessionId} 不存在，跳过 ${ownerSignals.length} 条督办信号`);
+        continue;
+      }
+
+      // 同一编排会话（如按 Issue #104 多群共享主会话）可能并行持有不同飞书群/触发消息的 replyContext：
+      // 按 replyContextKey 分组，确保每批督办轮次都能精准回推至对应的飞书群与原消息线程。
+      const subBuckets = new Map<string, { replyContext?: ChannelReplyContext; signals: AssistantSignal[] }>();
+      for (const sig of ownerSignals) {
+        const key = replyContextKey(sig.replyContext);
+        const existing = subBuckets.get(key);
+        if (existing) {
+          existing.signals.push(sig);
+        } else {
+          subBuckets.set(key, { ...(sig.replyContext ? { replyContext: sig.replyContext } : {}), signals: [sig] });
         }
       }
-      const { visible, full } = this.formatSignalsPayload(signals);
-      // 每次督办批次带独立 clientMessageId：同窗口内两批不同事项若恰好有相同可见标题
-      // （如「📋 督办 · 2 个事项有变化」），绝不能被 runtime 的 30s HTTP 重放去重吞掉。
-      const dispatched = await this.runtime.dispatch(
-        mainSessionId,
-        visible,
-        'queue',
-        full,
-        undefined,
-        'injected',
-        `assistant-signal:${randomUUID()}`
-      );
-      if (dispatched?.status === 'queued') {
-        this.queuedInjectedBatch = { sessionId: mainSessionId, taskId: dispatched.id, signals: [...signals] };
-      } else {
-        this.queuedInjectedBatch = undefined;
+
+      for (const [ctxKey, group] of subBuckets) {
+        const signals = group.signals;
+        const taskIds = signals.map(s => s.taskId).filter((id): id is string => Boolean(id));
+        try {
+          const tasks = await this.runtime.getTasks(ownerSessionId);
+          const queued = tasks.find(task => task.status === 'queued' && task.origin === 'injected');
+          const cachedBatch = this.queuedInjectedBatch.get(ownerSessionId);
+          if (queued && (!cachedBatch || cachedBatch.taskId !== queued.id || cachedBatch.replyContextKey === ctxKey)) {
+            const mergedSignals = cachedBatch && cachedBatch.sessionId === ownerSessionId && cachedBatch.taskId === queued.id
+              ? [...cachedBatch.signals, ...signals]
+              : [...signals];
+            const { visible, full } = this.formatSignalsPayload(mergedSignals);
+            try {
+              await this.runtime.updateQueued(ownerSessionId, queued.id, visible, full);
+              this.queuedInjectedBatch.set(ownerSessionId, {
+                sessionId: ownerSessionId,
+                taskId: queued.id,
+                replyContextKey: ctxKey,
+                signals: mergedSignals
+              });
+              this.onSupervisionDispatched?.({
+                ownerSessionId,
+                runtimeTaskId: queued.id,
+                ...(group.replyContext ? { replyContext: group.replyContext } : {}),
+                taskIds: [...new Set(mergedSignals.map(s => s.taskId).filter((id): id is string => Boolean(id)))]
+              });
+              continue;
+            } catch (error) {
+              // queued 督办任务可能在 getTasks 与 updateQueued 间隙刚被取出执行：回落到新派发，不能把本批信号丢掉。
+              if (!(error instanceof RuntimeError && error.code === 'QUEUED_TASK_NOT_FOUND')) throw error;
+              if (cachedBatch?.taskId === queued.id) this.queuedInjectedBatch.delete(ownerSessionId);
+            }
+          }
+          const { visible, full } = this.formatSignalsPayload(signals);
+          // 每次督办批次带独立 clientMessageId：同窗口内两批不同事项若恰好有相同可见标题
+          // （如「📋 督办 · 2 个事项有变化」），绝不能被 runtime 的 30s HTTP 重放去重吞掉。
+          const dispatched = await this.runtime.dispatch(
+            ownerSessionId,
+            visible,
+            'queue',
+            full,
+            undefined,
+            'injected',
+            `assistant-signal:${randomUUID()}`
+          );
+          if (dispatched?.status === 'queued') {
+            this.queuedInjectedBatch.set(ownerSessionId, {
+              sessionId: ownerSessionId,
+              taskId: dispatched.id,
+              replyContextKey: ctxKey,
+              signals: [...signals]
+            });
+          } else {
+            this.queuedInjectedBatch.delete(ownerSessionId);
+          }
+          if (dispatched?.id) {
+            this.onSupervisionDispatched?.({
+              ownerSessionId,
+              runtimeTaskId: dispatched.id,
+              ...(group.replyContext ? { replyContext: group.replyContext } : {}),
+              taskIds
+            });
+          }
+        } catch (error) {
+          this.log.warn(`督办注入失败（${ownerSessionId}）：${error instanceof Error ? error.message : String(error)}`);
+          // 编排会话可能刚被归档或重启：下一轮扫描会重新推导，不丢事实。
+        }
       }
-    } catch (error) {
-      this.log.warn(`督办注入失败：${error instanceof Error ? error.message : String(error)}`);
-      // 主会话可能刚被归档或重启：下一轮扫描会重新推导，不丢事实。
     }
   }
 
@@ -1269,19 +1706,25 @@ export class AssistantService {
    * 1. 显式参数（--agent / --model / --reasoning-effort）始终最高优先（跨 Agent 自动隔离模型/思考深度）；
    * 2. 显式 --profile <id> 命中已启用的路由规则（未知或停用返回 400 并列出可用规则）；
    * 3. 策略启用且 fallbackMode='default_route' 时，未传任何显式覆盖自动套用 defaultRouteId；
-   * 4. 兜底继承主会话配置（策略关闭或 inherit_main 时 100% 保持既有行为）。
+   * 4. 兜底继承编排会话配置（策略关闭或 inherit_main 时 100% 保持既有行为）。
    * 派活期若路由指向的 Agent 已停用或模型不在缓存发现列表中，记录告警并优雅降级，不卡死任务创建。
    */
-  async resolveTaskConfig(main: Session | undefined, input: ResolveTaskConfigInput): Promise<ResolvedTaskConfig> {
+  async resolveTaskConfig(
+    owner: Session | undefined,
+    input: ResolveTaskConfigInput,
+    options?: { isMainSession?: boolean }
+  ): Promise<ResolvedTaskConfig> {
     const { policy } = this.readRoutingPolicy();
     const { policy: cwdPolicy } = this.readCwdPolicy();
     const needsCatalog = Boolean(input.profileId?.trim())
       || (isRoutingPolicyActive(policy) && policy.fallbackMode === 'default_route' && !input.agentId && !input.model && !input.reasoningEffort);
     const agents = needsCatalog ? await this.listRuntimeAgents(true) : undefined;
+    const isMainSession = options?.isMainSession ?? (owner ? this.isMainSessionId(owner.id) : true);
     return resolveRoutedTaskConfig({
       policy,
       cwdPolicy,
-      main,
+      main: owner,
+      isMainSession,
       defaultAgentId: this.defaultAgentId(),
       input,
       agents,
@@ -1445,11 +1888,12 @@ export class AssistantService {
 
   listReviews(taskId: string) { return this.store.listReviews(taskId); }
 
-  private findStoppedTask(title?: string) {
+  private findStoppedTask(title?: string, ownerSessionId?: string) {
     const needle = title?.trim();
     return this.store.listTasks().find(task =>
       task.state !== 'closed'
       && isUserStopped(task)
+      && (!ownerSessionId || this.effectiveOwnerSessionId(task) === ownerSessionId)
       && (!needle || task.title.trim() === needle || task.stageTitle?.trim() === needle)
     );
   }
@@ -1553,14 +1997,14 @@ export class AssistantService {
     return true;
   }
 
-  private async inspectMainSessionContext(): Promise<MainSessionResumeContext> {
-    const mainId = this.mainSessionIdValue;
-    if (!mainId) return {};
+  private async inspectOwnerSessionContext(ownerSessionId?: string): Promise<MainSessionResumeContext> {
+    const targetId = ownerSessionId?.trim() || this.mainSessionIdValue;
+    if (!targetId) return {};
     const [events, storedTasks, runtimeTasks] = await Promise.all([
-      this.repos.events.listRecent(mainId, 200).catch(() => [] as AgentEvent[]),
-      this.repos.tasks.listBySession(mainId).catch(() => [] as TaskRecord[]),
+      this.repos.events.listRecent(targetId, 200).catch(() => [] as AgentEvent[]),
+      this.repos.tasks.listBySession(targetId).catch(() => [] as TaskRecord[]),
       typeof this.runtime.getTasks === 'function'
-        ? this.runtime.getTasks(mainId).catch(() => [] as TaskRecord[])
+        ? this.runtime.getTasks(targetId).catch(() => [] as TaskRecord[])
         : Promise.resolve([] as TaskRecord[])
     ]);
     return analyzeMainSessionResumeContext({
@@ -1593,10 +2037,11 @@ export class AssistantService {
     return undefined;
   }
 
-  private async findUserPausedTask(title?: string): Promise<{ task: AssistantTask; pause: SideSessionUserPause } | undefined> {
+  private async findUserPausedTask(title?: string, ownerSessionId?: string): Promise<{ task: AssistantTask; pause: SideSessionUserPause } | undefined> {
     const needle = title?.trim();
     for (const task of this.store.listTasks()) {
       if (task.state === 'closed') continue;
+      if (ownerSessionId && this.effectiveOwnerSessionId(task) !== ownerSessionId) continue;
       if (needle && task.title.trim() !== needle && task.stageTitle?.trim() !== needle) continue;
       const pause = await this.resolveActiveUserPause(task);
       if (pause) return { task, pause };
@@ -1630,28 +2075,29 @@ export class AssistantService {
     requestText: string,
     from?: string
   ): Promise<{ resumedPause?: SideSessionUserPause; resumedStop: boolean }> {
-    let mainContext: MainSessionResumeContext | undefined;
-    const loadMainContext = async () => {
-      if (!mainContext) mainContext = await this.inspectMainSessionContext();
-      return mainContext;
+    const ownerId = this.effectiveOwnerSessionId(task);
+    let ownerContext: MainSessionResumeContext | undefined;
+    const loadOwnerContext = async () => {
+      if (!ownerContext) ownerContext = await this.inspectOwnerSessionContext(ownerId);
+      return ownerContext;
     };
 
     const stopped = isUserStopped(task);
     if (stopped) {
       if (!hasExplicitResume(requestText)) throw this.stoppedTaskError(task);
-      const context = await loadMainContext();
+      const context = await loadOwnerContext();
       if (context.runningSystemTurnOrigin) throw this.stoppedTaskError(task);
     }
 
     const activePause = await this.resolveActiveUserPause(task);
     if (activePause) {
-      const context = await loadMainContext();
-      const fromMainSession = Boolean(from && this.mainSessionIdValue && from === this.mainSessionIdValue);
+      const context = await loadOwnerContext();
+      const fromOwnerSession = Boolean(from && ownerId && from === ownerId);
       const decision = evaluateUserPauseResumeGuard({
         requestText,
         activePause,
         mainContext: context,
-        fromMainSession
+        fromMainSession: fromOwnerSession
       });
       if (!decision.allowed) {
         throw this.userPausedTaskError(task, activePause, decision.reason);
@@ -1663,7 +2109,7 @@ export class AssistantService {
   }
 
   /**
-   * 拦截主会话通过 `agent-dock session send`（`origin=assistant_reply`）绕过 `task append`
+   * 拦截编排会话通过 `agent-dock session send`（`origin=assistant_reply`）绕过 `task append`
    * 向已被用户停止或暂停的侧边会话派发过时续跑；人类直接发送（Web/飞书/普通 CLI）不受影响。
    */
   async prepareAssistantSessionSend(
@@ -1674,7 +2120,8 @@ export class AssistantService {
     if (!isAssistantReplyOrigin(origin)) return {};
     const task = this.store.findOpenTaskBySession(sessionId);
     if (!task) return {};
-    const { resumedPause, resumedStop } = await this.assertContinuationAllowed(task, prompt, this.mainSessionIdValue);
+    const ownerId = this.effectiveOwnerSessionId(task);
+    const { resumedPause, resumedStop } = await this.assertContinuationAllowed(task, prompt, ownerId);
     if (!resumedPause && !resumedStop) return {};
     return {
       onDispatched: () => {
@@ -1733,33 +2180,35 @@ export class AssistantService {
   }
 
   async startTask(input: StartTaskInput): Promise<AssistantTask> {
-    const mainId = this.requireMain();
-    const stopped = this.findStoppedTask(input.title);
+    const { ownerId, ownerSession, isMain } = await this.resolveDispatchOwner(input.ownerSessionId);
+    const { nextDepth } = this.assertDispatchQuotaAndDepth(ownerId, ownerSession);
+    const stopped = this.findStoppedTask(input.title, ownerId);
     if (stopped) throw this.stoppedTaskError(stopped);
-    const paused = await this.findUserPausedTask(input.title);
+    const paused = await this.findUserPausedTask(input.title, ownerId);
     if (paused) throw this.userPausedTaskError(paused.task, paused.pause, 'start_blocked');
     if (input.cwd?.trim() && input.inheritCwd === true) {
       throw new RuntimeError('INVALID_TASK_CWD', '不能同时指定 --cwd 和 --inherit-cwd，请二选一。', 400);
     }
-    const main = await this.repos.sessions.get(mainId);
     // 显式 --cwd 只在这里校验一次：不存在/不是目录/不可读直接 400，
     // 不要先建一个 running 事项再让 Agent 在错误目录里失败。
     const explicitCwd = validateCwd(input.cwd);
-    // 按 4 级路由优先级解析执行配置；工作目录走独立默认侧边目录（或显式 --cwd / --inherit-cwd）。
-    const { agentId, cwd, model, reasoningEffort, routeId } = await this.resolveTaskConfig(main, {
+    // 按 4 级路由优先级解析执行配置；主会话走全局目录策略，非主编排会话默认继承自身 cwd。
+    const { agentId, cwd, model, reasoningEffort, routeId } = await this.resolveTaskConfig(ownerSession, {
       ...input,
       cwd: explicitCwd,
       ...(input.inheritCwd === true ? { inheritCwd: true } : {})
-    });
+    }, { isMainSession: isMain });
     const mismatch = await this.inspectTaskCwdMismatch({ title: input.title, notes: input.notes, cwd });
     if (mismatch) this.log.warn(mismatch.message);
+    const replyContext = input.replyContext ?? this.resolveActiveReplyContext?.(ownerId);
     const session = await this.runtime.start({
       agentId,
       ...(cwd ? { cwd } : {}),
       ...(model ? { model } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
       source: 'side-chat',
-      sourceId: mainId
+      sourceId: ownerId,
+      orchestrationDepth: nextDepth
     });
     const task = this.store.createTask({
       title: input.title,
@@ -1767,6 +2216,8 @@ export class AssistantService {
       doneWhen: input.doneWhen,
       ...(input.expectMinutes === undefined ? {} : { expectMinutes: input.expectMinutes }),
       state: 'running',
+      ownerSessionId: ownerId,
+      ...(replyContext ? { replyContext } : {}),
       sessionId: session.id,
       agentId,
       ...(cwd ? { cwd } : {}),
@@ -1776,7 +2227,7 @@ export class AssistantService {
     });
     await this.nameSession(session.id, task.title);
     try {
-      await this.runtime.dispatch(session.id, buildTaskPrompt(task));
+      await this.runtime.dispatch(session.id, buildTaskPrompt(task, { isMain }));
     } catch (error) {
       task.state = 'needs_user';
       task.staleNotifiedAt = undefined;
@@ -1791,19 +2242,22 @@ export class AssistantService {
   }
 
   planTask(input: PlanTaskInput): AssistantTask {
-    this.requireMain();
+    const ownerId = input.ownerSessionId?.trim() || this.requireMain();
     if (input.cwd?.trim() && input.inheritCwd === true) {
       throw new RuntimeError('INVALID_TASK_CWD', '不能同时指定 --cwd 和 --inherit-cwd，请二选一。', 400);
     }
     const cwd = validateCwd(input.cwd);
     const { policy } = this.readRoutingPolicy();
     const plannedRouting = resolvePlannedTaskRouting(policy, input);
+    const replyContext = input.replyContext ?? this.resolveActiveReplyContext?.(ownerId);
     const task = this.store.createTask({
       title: input.title,
       ...(input.notes ? { notes: input.notes } : {}),
       doneWhen: input.doneWhen,
       ...(input.expectMinutes === undefined ? {} : { expectMinutes: input.expectMinutes }),
       state: 'review',
+      ownerSessionId: ownerId,
+      ...(replyContext ? { replyContext } : {}),
       ...(plannedRouting.agentId ? { agentId: plannedRouting.agentId } : {}),
       ...(cwd ? { cwd } : {}),
       ...(input.inheritCwd === true ? { inheritCwd: true } : {}),
@@ -1819,7 +2273,7 @@ export class AssistantService {
 
   async startPlannedTask(
     id: string,
-    overrides: { profileId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string } = {}
+    overrides: { profileId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string; from?: string } = {}
   ): Promise<AssistantTask> {
     const task = this.store.getTask(id);
     if (!task) throw new Error(`事项不存在：${id}`);
@@ -1829,8 +2283,10 @@ export class AssistantService {
     if (overrides.cwd?.trim() && overrides.inheritCwd === true) {
       throw new RuntimeError('INVALID_TASK_CWD', '不能同时指定 --cwd 和 --inherit-cwd，请二选一。', 400);
     }
-    const mainId = this.requireMain();
-    const main = await this.repos.sessions.get(mainId);
+    const ownerId = this.effectiveOwnerSessionId(task) ?? this.requireMain();
+    const isMain = this.isMainSessionId(ownerId);
+    const ownerSession = await this.repos.sessions.get(ownerId);
+    const { nextDepth } = this.assertDispatchQuotaAndDepth(ownerId, ownerSession);
     // 计划卡里的目录也可能在建卡后消失；开工前再校验一次。显式覆盖（--cwd 或 --inherit-cwd）优先于计划卡记录。
     let explicitCwd: string | undefined;
     let inheritCwd: boolean | undefined;
@@ -1850,32 +2306,33 @@ export class AssistantService {
 
     let resolved: ResolvedTaskConfig;
     if (explicitProfile) {
-      resolved = await this.resolveTaskConfig(main, {
+      resolved = await this.resolveTaskConfig(ownerSession, {
         profileId: explicitProfile,
         ...(explicitAgent ? { agentId: explicitAgent } : {}),
         ...(explicitCwd ? { cwd: explicitCwd } : {}),
         ...(inheritCwd ? { inheritCwd: true } : {}),
         ...(explicitModel ? { model: explicitModel } : {}),
         ...(explicitEffort ? { reasoningEffort: explicitEffort } : {})
-      });
+      }, { isMainSession: isMain });
     } else if (explicitAgent) {
       const sameAsPlan = explicitAgent === task.agentId;
-      resolved = await this.resolveTaskConfig(main, {
+      resolved = await this.resolveTaskConfig(ownerSession, {
         agentId: explicitAgent,
         ...(explicitCwd ? { cwd: explicitCwd } : {}),
         ...(inheritCwd ? { inheritCwd: true } : {}),
         ...(explicitModel ?? (sameAsPlan ? task.model : undefined) ? { model: explicitModel ?? (sameAsPlan ? task.model : undefined) } : {}),
         ...(explicitEffort ?? (sameAsPlan ? task.reasoningEffort : undefined) ? { reasoningEffort: explicitEffort ?? (sameAsPlan ? task.reasoningEffort : undefined) } : {})
-      });
+      }, { isMainSession: isMain });
       if (sameAsPlan && task.routeId) resolved.routeId = task.routeId;
     } else if (task.routeId && task.agentId) {
       const agents = await this.listRuntimeAgents(true);
       const { policy: cwdPolicy } = this.readCwdPolicy();
       const resolvedCwd = resolveSideTaskCwd({
         policy: cwdPolicy,
-        mainCwd: main?.cwd,
+        mainCwd: ownerSession?.cwd,
         explicitCwd,
         inheritCwd,
+        isMainSession: isMain,
         onWarning: message => this.log.warn(message)
       });
       resolved = degradePlannedRoutedTask({
@@ -1886,33 +2343,39 @@ export class AssistantService {
         ...(explicitModel ? { explicitModel } : {}),
         ...(explicitEffort ? { explicitEffort } : {}),
         cwd: resolvedCwd.cwd,
-        main,
+        main: ownerSession,
         defaultAgentId: this.defaultAgentId(),
         agents,
         getCachedModels: this.lookupCachedAgentModels,
         onWarning: message => this.log.warn(message)
       });
     } else {
-      resolved = await this.resolveTaskConfig(main, {
+      resolved = await this.resolveTaskConfig(ownerSession, {
         ...(task.agentId ? { agentId: task.agentId } : {}),
         ...(explicitCwd ? { cwd: explicitCwd } : {}),
         ...(inheritCwd ? { inheritCwd: true } : {}),
         ...(explicitModel ?? task.model ? { model: explicitModel ?? task.model } : {}),
         ...(explicitEffort ?? task.reasoningEffort ? { reasoningEffort: explicitEffort ?? task.reasoningEffort } : {})
-      });
+      }, { isMainSession: isMain });
     }
 
     const { agentId, cwd, model, reasoningEffort, routeId } = resolved;
     const mismatch = await this.inspectTaskCwdMismatch({ title: task.title, notes: task.notes, cwd });
     if (mismatch) this.log.warn(mismatch.message);
+    const activeReplyContext = this.resolveActiveReplyContext?.(ownerId);
+    if (activeReplyContext && !task.replyContext) {
+      task.replyContext = activeReplyContext;
+    }
     const session = await this.runtime.start({
       agentId,
       ...(cwd ? { cwd } : {}),
       ...(model ? { model } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
       source: 'side-chat',
-      sourceId: mainId
+      sourceId: ownerId,
+      orchestrationDepth: nextDepth
     });
+    task.ownerSessionId = ownerId;
     task.sessionId = session.id;
     task.agentId = agentId;
     task.cwd = cwd;
@@ -1928,7 +2391,7 @@ export class AssistantService {
     beginTaskRun(task);
     this.store.saveTask(task);
     await this.nameSession(session.id, taskDisplayTitle(task));
-    await this.runtime.dispatch(session.id, buildTaskPrompt(task));
+    await this.runtime.dispatch(session.id, buildTaskPrompt(task, { isMain }));
     const enriched = this.enrichTask(task);
     this.onTaskMutated?.(enriched);
     return enriched;
@@ -1968,6 +2431,13 @@ export class AssistantService {
     if (isInternalSessionSource(session.source)) {
       throw new RuntimeError('CANNOT_ADOPT_INTERNAL_SESSION', '系统内部会话不支持小猫接管', 409);
     }
+    if (isSessionOrchestratorActive(session) || this.hasOpenTasksOwnedBy(session.id)) {
+      throw new RuntimeError(
+        'CANNOT_ADOPT_ORCHESTRATOR_SESSION',
+        '该会话已开启 SuperAgent 编排模式或名下存在未关闭的子事项，不能被接管为子任务（防递归嵌套）。',
+        409
+      );
+    }
     this.assertSessionNotAdopted(session.id);
     if (this.adoptingSessions.has(session.id)) {
       throw new RuntimeError('SESSION_ALREADY_ADOPTED', '该会话正在被小猫接管，请勿重复操作', 409);
@@ -1995,6 +2465,7 @@ export class AssistantService {
         doneWhen,
         ...(input.expectMinutes === undefined ? {} : { expectMinutes: input.expectMinutes }),
         state: initialState,
+        ownerSessionId: mainId,
         sessionId: session.id,
         agentId: session.agentId,
         ...(session.cwd ? { cwd: session.cwd } : {}),
@@ -2078,9 +2549,13 @@ export class AssistantService {
     }
     const sessionId = task.sessionId;
     this.store.deleteTaskWithReviews(task.id);
-    this.pendingSignals = this.pendingSignals.filter(signal => signal.taskId !== task.id);
-    if (this.queuedInjectedBatch) {
-      this.queuedInjectedBatch.signals = this.queuedInjectedBatch.signals.filter(signal => signal.taskId !== task.id);
+    for (const [ownerId, signals] of this.pendingSignals.entries()) {
+      const remaining = signals.filter(signal => signal.taskId !== task.id);
+      if (remaining.length) this.pendingSignals.set(ownerId, remaining);
+      else this.pendingSignals.delete(ownerId);
+    }
+    for (const batch of this.queuedInjectedBatch.values()) {
+      batch.signals = batch.signals.filter(signal => signal.taskId !== task.id);
     }
     for (const fingerprint of [...this.recentSignals.keys()]) {
       if (fingerprint.endsWith(`:${task.id}`)) this.recentSignals.delete(fingerprint);
@@ -2278,9 +2753,9 @@ export class AssistantService {
     | { status: 'submitted'; task: AssistantTask; pluginId: string; instanceId: string; payload: unknown; dispatchedTask?: unknown }
     | { status: 'already_submitted'; task: AssistantTask; pluginId: string; instanceId: string; existing: unknown }
   > {
-    const mainId = this.requireMain();
     const task = this.store.getTask(taskId);
     if (!task) throw new RuntimeError('TASK_NOT_FOUND', `事项不存在：${taskId}`, 404);
+    const ownerId = input.responderSessionId?.trim() || this.effectiveOwnerSessionId(task) || this.requireMain();
     if (task.plan) throw new RuntimeError('TASK_NOT_STARTED', '计划卡还没开工，没有可代答的侧边会话', 409);
     if (isUserStopped(task)) throw this.stoppedTaskError(task);
     const activePause = await this.resolveActiveUserPause(task);
@@ -2291,9 +2766,17 @@ export class AssistantService {
     if (!session) throw new RuntimeError('SESSION_NOT_FOUND', `侧边会话不存在：${task.sessionId}`, 404);
     if (session.archivedAt) throw new RuntimeError('SESSION_ARCHIVED', '侧边会话已归档，无法提交代答', 409);
 
-    const companion = await this.getCompanion();
-    const responderName = normalizeCompanionName(input.responderName) ?? companion?.name ?? DEFAULT_COMPANION_NAME;
-    const responderSessionId = input.responderSessionId?.trim() || mainId;
+    const isMainOwner = this.isMainSessionId(ownerId);
+    let defaultResponderName = DEFAULT_COMPANION_NAME;
+    if (isMainOwner) {
+      const companion = await this.getCompanion();
+      defaultResponderName = companion?.name ?? DEFAULT_COMPANION_NAME;
+    } else {
+      const ownerSession = await this.repos.sessions.get(ownerId);
+      defaultResponderName = normalizeCompanionName(ownerSession?.customTitle || ownerSession?.agentTitle || ownerSession?.title) ?? 'SuperAgent';
+    }
+    const responderName = normalizeCompanionName(input.responderName) ?? defaultResponderName;
+    const responderSessionId = ownerId;
 
     const pending = await findPendingSessionInteraction({
       sessionId: session.id,
@@ -2385,7 +2868,10 @@ export class AssistantService {
     if (!task) throw new Error(`事项不存在：${id}`);
     if (task.plan) throw new Error('计划卡还没开工；先用 task start <计划ID> 开工，或把补充写进计划');
     const { resumedPause } = await this.assertContinuationAllowed(task, request, options.from);
-    const mainId = this.requireMain();
+    const ownerId = this.effectiveOwnerSessionId(task) ?? this.requireMain();
+    const isMain = this.isMainSessionId(ownerId);
+    const activeReplyContext = this.resolveActiveReplyContext?.(ownerId);
+    if (activeReplyContext) task.replyContext = activeReplyContext;
     if (task.archivedAt) this.store.unarchiveTasks([id], now());
     if (task.state === 'closed') task.round += 1;
     const wasRunning = task.state === 'running';
@@ -2407,30 +2893,32 @@ export class AssistantService {
     }
     task.notes = [task.notes, `续做要求：${request}`].filter(Boolean).join('\n');
     const message = [
-      '主会话小猫回复/续做指示（续做原事项，不要新开便签）：',
+      isMain ? '主会话小猫回复/续做指示（续做原事项，不要新开便签）：' : '编排会话（SuperAgent）回复/续做指示（续做原事项，不要新开便签）：',
       request,
       '',
       task.doneWhen.length ? '沿用原事项的验收标准；完成后逐条给出证据。' : '完成后请给出清晰结果与验证证据。'
     ].join('\n');
     let session = task.sessionId ? await this.repos.sessions.get(task.sessionId) : undefined;
     if (!session || session.archivedAt) {
-      const main = await this.repos.sessions.get(mainId);
+      const ownerSession = await this.repos.sessions.get(ownerId);
       const existingCwd = validateCwd(task.cwd);
-      const { agentId, cwd, model, reasoningEffort } = await this.resolveTaskConfig(main, {
+      const { agentId, cwd, model, reasoningEffort } = await this.resolveTaskConfig(ownerSession, {
         ...(task.agentId ? { agentId: task.agentId } : {}),
         ...(existingCwd ? { cwd: existingCwd } : {}),
         ...(!existingCwd && task.inheritCwd ? { inheritCwd: true } : {}),
         ...(task.model ? { model: task.model } : {}),
         ...(task.reasoningEffort ? { reasoningEffort: task.reasoningEffort } : {})
-      });
+      }, { isMainSession: isMain });
       session = await this.runtime.start({
         agentId,
         ...(cwd ? { cwd } : {}),
         ...(model ? { model } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
         source: 'side-chat',
-        sourceId: mainId
+        sourceId: ownerId,
+        orchestrationDepth: (ownerSession?.orchestrationDepth ?? 0) + 1
       });
+      task.ownerSessionId = ownerId;
       task.sessionId = session.id;
       task.agentId = agentId;
       if (cwd) task.cwd = cwd;
@@ -2439,7 +2927,7 @@ export class AssistantService {
       await this.nameSession(session.id, taskDisplayTitle(task));
       this.store.saveTask(task);
       this.onTaskMutated?.(this.enrichTask(task));
-      await this.runtime.dispatch(session.id, request, mode, `${buildTaskPrompt(task)}\n\n${message}`, undefined, ASSISTANT_REPLY_ORIGIN);
+      await this.runtime.dispatch(session.id, request, mode, `${buildTaskPrompt(task, { isMain })}\n\n${message}`, undefined, ASSISTANT_REPLY_ORIGIN);
       let resumeSaved = false;
       if (isUserStopped(task)) {
         task.lastResumedAt = now();
@@ -2622,14 +3110,14 @@ export class AssistantService {
         watch.failCount = 0;
         watch.fireCount += 1;
         if (watch.mode === 'once') watch.state = 'fired';
-        this.signal('needs_you', `watch：${watch.name}`, `条件满足${watch.lastOutput ? `：${watch.lastOutput}` : ''}`);
+        this.signal('needs_you', `watch：${watch.name}`, `条件满足${watch.lastOutput ? `：${watch.lastOutput}` : ''}`, undefined, undefined, { ownerSessionId: watch.ownerSessionId });
       } else if (outcome.kind === 'miss') {
         // 正常 exit 1 表示条件尚未满足（静默未命中）：重置连续失败计数且不唤醒主会话。
         watch.failCount = 0;
       } else {
         watch.failCount += 1;
         if (watch.failCount >= 3) {
-          this.signal('needs_you', `watch：${watch.name}`, `脚本连续 ${watch.failCount} 次失败（${outcome.reason}）${watch.lastOutput ? `：${watch.lastOutput}` : ''}`);
+          this.signal('needs_you', `watch：${watch.name}`, `脚本连续 ${watch.failCount} 次失败（${outcome.reason}）${watch.lastOutput ? `：${watch.lastOutput}` : ''}`, undefined, undefined, { ownerSessionId: watch.ownerSessionId });
         }
       }
       this.store.saveWatch(watch);
@@ -2738,14 +3226,15 @@ export class AssistantService {
     if (!text) throw new Error('通知内容不能为空');
     const ask = input.ask === true;
     const urgent = input.urgent === true;
-    const sent = await this.sendNotification(text, ask, urgent);
+    const sessionId = input.sessionId?.trim() || this.mainSessionIdValue;
+    const sent = await this.sendNotification(text, ask, urgent, sessionId);
     const id = this.store.addNotification(text, ask, urgent, sent ? 'sent' : 'failed');
     return { id, sent };
   }
 
-  private async sendNotification(text: string, ask: boolean, urgent: boolean): Promise<boolean> {
+  private async sendNotification(text: string, ask: boolean, urgent: boolean, sessionId?: string): Promise<boolean> {
     if (!this.notifyChannel) return false;
-    try { return await this.notifyChannel({ text, ask, urgent, ...(this.mainSessionIdValue ? { sessionId: this.mainSessionIdValue } : {}) }); }
+    try { return await this.notifyChannel({ text, ask, urgent, ...(sessionId ? { sessionId } : {}) }); }
     catch (error) {
       this.log.warn(`通知推送失败：${error instanceof Error ? error.message : String(error)}`);
       return false;
@@ -2916,19 +3405,62 @@ export interface SuperagentCwdContext {
   homeDirectory?: string;
 }
 
+/**
+ * 普通会话动态开启 SuperAgent 编排模式时一次性注入的精简角色契约（不篡改原会话 systemPrompt，不重启会话）。
+ */
+export function buildSuperagentRolePrompt(session?: Pick<Session, 'cwd' | 'orchestratorMode'>): string {
+  const modeLabel = session?.orchestratorMode === 'once' ? '单轮编排（once，本轮派活后自动恢复普通模式）' : '常开编排（on）';
+  const cwdHint = session?.cwd ? `默认继承本会话当前工作目录（${session.cwd}），跨仓任务可显式传 --cwd <绝对路径>` : '默认继承本会话工作目录，跨仓任务可显式传 --cwd <绝对路径>';
+  return [
+    `<agentdock-superagent-role version="${SUPERAGENT_ROLE_VERSION}">`,
+    `本会话已按需开启 SuperAgent 编排模式（${modeLabel}）。在此模式下你的核心职责是拆解任务、派发侧边子会话、异步验收并汇总结论，不要自己直接读大段代码/跑耗时命令/改文件（除非用户明确说「你自己做 / 不用派活」或只是纯闲聊/状态查询/拍板）。`,
+    `常用编排命令（$agentdock_session_id 已自动绑定本会话）：`,
+    `- 派活：agent-dock task start --title "..." --notes "背景/范围/禁止事项" --done-when "可验证证据"（支持 --profile / --agent / --model / --reasoning-effort / --cwd；${cwdHint}）`,
+    `- 计划：agent-dock task plan --title "..." --notes "..." --done-when "..."（需先确认方案时使用，确认后 agent-dock task start <任务ID> 开工）`,
+    `- 查看与验收：agent-dock task list（默认仅列本会话派出的事项）、agent-dock task show <任务ID>、agent-dock session show <子会话ID>、agent-dock task review <任务ID> --verdict accepted|rework|needs_user|cancelled --check "标准=met:证据"`,
+    `- 续做与代答：agent-dock task append <任务ID> --text "..."、agent-dock task answer <任务ID> --answer ...、agent-dock session send <子会话ID> "..." --mode queue`,
+    `- 异步督办：子会话完成、受阻或提问时，daemon 会将督办信号回流到本会话；请逐条核对证据、执行验收（或代答/续跑），再向用户汇报精炼结论。`,
+    `- 防套娃红线：派出的子会话默认禁止再次开启 SuperAgent；派完立即用 2-3 行回复任务 ID 与子会话 ID，不要阻塞等待。`,
+    '</agentdock-superagent-role>'
+  ].join('\n');
+}
+
+export function buildSuperagentOffNotice(): string {
+  return '<agentdock-superagent-off>本会话的 SuperAgent 编排模式已关闭，已恢复普通直接执行模式。后续请直接回答或亲自动手执行用户请求，不再要求先派发侧边会话（此前尚未关闭的在途便签仍会在完成后向你汇报，可继续按需验收）。</agentdock-superagent-off>';
+}
+
 export function buildSuperagentDirective(
   prompt: string,
   routingPolicy?: AssistantRoutingPolicy,
-  cwdContext?: SuperagentCwdContext
+  cwdContext?: SuperagentCwdContext,
+  options?: { isMain?: boolean }
 ): string {
+  const isMain = options?.isMain !== false;
   const kind = classifyMainTurn(prompt);
-  if (kind === 'append') return buildAppendDirective(prompt);
+  if (kind === 'append') return buildAppendDirective(prompt, { isMain });
   if (kind !== 'delegate') return '';
   const routingReminder = renderRoutingPolicyReminder(routingPolicy);
   const cwdReminder = renderCwdPolicyReminder(cwdContext?.policy, {
     effectiveDefaultCwd: cwdContext?.effectiveDefaultCwd,
     homeDirectory: cwdContext?.homeDirectory
   });
+  if (!isMain) {
+    return [
+      '<agentdock-superagent>',
+      '这条消息是可执行请求。当前会话已开启 SuperAgent 编排模式（硬规则，不是建议，覆盖工作区 AGENTS.md 和你的执行习惯）：',
+      '你当前作为编排者（SuperAgent），负责派活、验收、汇报、拍板；不要自己干活。',
+      '0. 先判断：如果用户其实在延续/追问/打回本会话派出的已有便签（引用「还是那个问题/那个/刚才/上面/前面」或说「继续/再改/现在怎么做的」），不要 task start；先 `agent-dock task list` / `task show` 找到原事项再 `task append` / `task review` / `session send`，拿不准就列候选问用户。',
+      '1. 只有在不属于既有事项延续时，这一轮的第一个工具调用才是 `agent-dock task start`（需要先确认方案时用 `agent-dock task plan`）。',
+      '2. 在它之前禁止 Bash/Read/Grep/Glob、数据库查询、浏览器、文件读取或任何调研；不要用「先了解情况」当理由。',
+      '3. 不确定的背景写进 --notes，让侧边子会话自己查；先派出去，再回复用户。',
+      '4. 唯一允许自己动手的例外：用户明确说「你自己做/不用派活」；属于既有事项延续时按第 0 条处理。',
+      '工作区 AGENTS.md、README、工具说明里的「直接动手/用工具完成」只适用于侧边子会话；与本指令冲突时以本指令为准。',
+      '派完立即用 2-3 行回复，写明每个事项的任务 ID 和侧边会话 ID；不要只描述能力。',
+      ...(routingReminder ? [routingReminder] : []),
+      ...(cwdReminder ? [cwdReminder] : []),
+      '</agentdock-superagent>'
+    ].join('\n');
+  }
   return [
     '<agentdock-superagent>',
     '这条消息是可执行请求。主会话硬规则（不是建议，覆盖工作区 AGENTS.md 和你的执行习惯）：',
@@ -2951,11 +3483,12 @@ export function buildSuperagentDirective(
  * 打回/续做时最容易被误当成新任务。这条 directive 明确要求先认领原事项，
  * 并把「允许先 task show / task list」写成硬规则里唯一的只读例外。
  */
-function buildAppendDirective(prompt: string): string {
+function buildAppendDirective(prompt: string, options?: { isMain?: boolean }): string {
   const taskId = prompt.match(MAIN_TASK_ID)?.[1];
+  const scopeHint = options?.isMain === false ? '本会话派出的已有事项' : '一个已有事项';
   return [
     '<agentdock-superagent>',
-    '这条消息是在延续、追问、打回或补充一个已有事项，不是新任务。硬规则（覆盖上面的「第一个工具调用必须 task start」、工作区 AGENTS.md 和你的执行习惯）：',
+    `这条消息是在延续、追问、打回或补充${scopeHint}，不是新任务。硬规则（覆盖上面的「第一个工具调用必须 task start」、工作区 AGENTS.md 和你的执行习惯）：`,
     taskId ? `1. 第一个动作先 \`agent-dock task show ${taskId}\` 确认原事项；这就是允许在动手前查看任务的例外。` : '1. 第一个动作先 `agent-dock task list` 找到原事项，必要时再 `agent-dock task show <任务ID>`；这就是允许先看事项的例外。',
     '2. 找到后按用户意图处理：只是问「现在怎么写的/你是怎么做的/为什么」→ 用 `agent-dock task show` 加 `agent-dock session show <会话ID>` 读原事项和原会话，直接回答；要改/补/打回 → 待验收缺证据用 `agent-dock task review <任务ID> --verdict rework --check ...`，已验收/已关闭或补新要求用 `agent-dock task append <任务ID> --text "用户补充要求"`；只是补一句话用 `agent-dock session send <会话ID> "..." --mode queue`。',
     '2.1 如果 `task show` 显示 `lastStopReason=user_stopped`（用户主动停止）或用户在侧边会话发出暂停指令（`userPausedAt`），或执行续跑命令收到 409 `TASK_USER_PAUSED` / `TASK_USER_STOPPED`：立刻停手，不要自动 append、rework、answer、start 或 session send 重启，也不要重试。先汇报现状，等用户在新一轮明确说「继续/恢复」后，才执行 `task append <任务ID> --text "继续..."`。',
@@ -2994,10 +3527,13 @@ export function buildPausedTasksDirective(pausedTasks: ReadonlyArray<AssistantTa
   ].join('\n');
 }
 
-export function buildTaskPrompt(task: AssistantTask): string {
+export function buildTaskPrompt(task: AssistantTask, options?: { isMain?: boolean }): string {
+  const isMain = options?.isMain !== false;
   const displayTitle = taskDisplayTitle(task);
   const lines = [
-    '你是主会话派出的侧边会话，独立推进并完成下面的事项。',
+    isMain
+      ? '你是主会话派出的侧边会话，独立推进并完成下面的事项。'
+      : '你是编排会话（SuperAgent）派出的侧边子会话，独立推进并完成下面的事项。',
     `事项 ID：${task.id}`,
     `事项：${displayTitle}`,
     task.stageTitle && task.stageTitle.trim() && task.stageTitle.trim() !== task.title ? `原始事项：${task.title}` : '',
@@ -3009,7 +3545,9 @@ export function buildTaskPrompt(task: AssistantTask): string {
     '执行要求：',
     '- 直接动手完成，不要只给建议；需要读文件、跑命令、改代码就用工具。',
     '- 不要做与事项无关的改动；不要提交或推送，除非事项明确要求。',
-    '- 琐碎或可自查的技术细节自行决策推进；真遇到关键产品分叉、需求歧义或高风险需要确认时，直接把问题、你的推荐方案和备选方案清晰写在回复里并结束本轮即可，无需额外运行提问命令（主会话会自动看到你的最后回复，能代答的直接拍板续跑，需用户拍板的会转呈给用户再把结论传回给你）。',
+    isMain
+      ? '- 琐碎或可自查的技术细节自行决策推进；真遇到关键产品分叉、需求歧义或高风险需要确认时，直接把问题、你的推荐方案和备选方案清晰写在回复里并结束本轮即可，无需额外运行提问命令（主会话会自动看到你的最后回复，能代答的直接拍板续跑，需用户拍板的会转呈给用户再把结论传回给你）。'
+      : '- 琐碎或可自查的技术细节自行决策推进；真遇到关键产品分叉、需求歧义或高风险需要确认时，直接把问题、你的推荐方案和备选方案清晰写在回复里并结束本轮即可，无需额外运行提问命令（编排会话会自动收到你的最后回复，能代答的直接拍板续跑，需用户拍板的会转呈给用户再把结论传回给你）。',
     '- 需要浏览器操作时先运行 `ego-browser skill`，用 ego-browser；不要用无头浏览器或临时 Playwright/Puppeteer 脚本。',
     '- 完成后运行 `agent-dock task report --kind done --text "..." --evidence "..."` 汇报，并在最终回复里逐条对照验收标准给出证据。',
     '- 遇到环境/权限硬阻塞无法继续时，可用 `agent-dock task report --kind blocked --text "..."` 汇报，或直接说明阻塞原因结束本轮。',

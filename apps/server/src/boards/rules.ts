@@ -198,6 +198,7 @@ const KNOWN_RULE_KEYS = new Set([
   'taskStates',
   'sessionStates',
   'agentIds',
+  'ownerSessionIds',
   'cwdContains',
   'source',
   'includeArchived',
@@ -224,6 +225,7 @@ export function isSameColumnRule(a: BoardColumnRule | null | undefined, b: Board
     && sameNormalizedStringList(a.taskStates, b.taskStates)
     && sameNormalizedStringList(a.sessionStates, b.sessionStates)
     && sameNormalizedStringList(a.agentIds, b.agentIds)
+    && sameNormalizedStringList(a.ownerSessionIds, b.ownerSessionIds)
     && (a.cwdContains?.trim() ?? '') === (b.cwdContains?.trim() ?? '')
     && (a.source?.trim() ?? '') === (b.source?.trim() ?? '')
     && Boolean(a.includeArchived) === Boolean(b.includeArchived)
@@ -266,6 +268,11 @@ export function matchesColumnRule(rule: BoardColumnRule, candidate: RuleCandidat
   if (rule.agentIds?.length) {
     const agentId = task?.agentId ?? session?.agentId;
     if (!agentId || !rule.agentIds.includes(agentId)) return false;
+  }
+
+  if (rule.ownerSessionIds?.length) {
+    const ownerId = task?.ownerSessionId ?? (session?.source === 'side-chat' ? session.sourceId : undefined);
+    if (!ownerId || !rule.ownerSessionIds.includes(ownerId)) return false;
   }
 
   if (rule.cwdContains?.trim()) {

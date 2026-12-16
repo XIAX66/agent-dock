@@ -42,7 +42,7 @@ import { sleep } from './daemon/time.js';
 import { resolveDaemonDir } from './daemon/daemon.js';
 import { selfRestartBlockReason, targetDaemonDatabase, type SelfRestartAction } from './daemon/self-guard.js';
 import { runNpmForAgentDockUpdate, updateAgentDock } from './update.js';
-import { runSessionCancel, runSessionInterrupt, runSessionList, runSessionPeers, runSessionSend, runSessionShow, streamSessionExport, streamSessionShow } from './session-cli.js';
+import { runSessionCancel, runSessionInterrupt, runSessionList, runSessionPeers, runSessionSend, runSessionShow, runSessionSuperagent, streamSessionExport, streamSessionShow } from './session-cli.js';
 import { devDown, devEnv, devRun, devUp } from './dev-sandbox.js';
 import { runPasswordClear, runPasswordSet, runPasswordStatus } from './password-cli.js';
 import { webPasswordEnabled } from './web-password.js';
@@ -250,6 +250,7 @@ async function main() {
     sessionSend: async (targetId, message, options) => { process.stdout.write(await runSessionSend(targetId, message, options)); },
     sessionInterrupt: async (targetId, options) => { process.stdout.write(await runSessionInterrupt(targetId, options)); },
     sessionCancel: async (targetId, taskId, options) => { process.stdout.write(await runSessionCancel(targetId, taskId, options)); },
+    sessionSuperagent: async (sessionId, mode, options) => { process.stdout.write(await runSessionSuperagent(sessionId, mode, options)); },
     devUp: async options => { process.stdout.write(await devUp({ ...(options.repo ? { repo: options.repo } : {}), ...(options.port ? { port: Number(options.port) } : {}) })); },
     devRun: args => { process.exitCode = devRun(args); },
     devEnv: options => { process.stdout.write(devEnv(options.repo ? { repo: options.repo } : {})); },

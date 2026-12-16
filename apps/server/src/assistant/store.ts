@@ -1,7 +1,7 @@
 import { openDatabase } from '@agent-dock/agent-dock-storage';
 import { makeId, now } from '@agent-dock/agent-dock-shared';
 import type {
-  AssistantTask, AssistantTaskOutcome, AssistantTaskState, DraftRecord, DraftState,
+  AssistantTask, AssistantTaskOutcome, AssistantTaskState, ChannelReplyContext, DraftRecord, DraftState,
   TaskCheck, TaskReviewRecord, TaskSupersession, WatchMode, WatchRecord, WatchState
 } from './types.js';
 import type {
@@ -18,7 +18,7 @@ export const ASSISTANT_SCHEMA = `
     id TEXT PRIMARY KEY, title TEXT NOT NULL, stage_title TEXT, notes TEXT NOT NULL DEFAULT '',
     done_when TEXT NOT NULL DEFAULT '[]', expect_minutes INTEGER,
     state TEXT NOT NULL, round INTEGER NOT NULL DEFAULT 0,
-    session_id TEXT, agent_id TEXT, cwd TEXT, inherit_cwd INTEGER NOT NULL DEFAULT 0, model TEXT, reasoning_effort TEXT, route_id TEXT,
+    session_id TEXT, owner_session_id TEXT, reply_context TEXT, agent_id TEXT, cwd TEXT, inherit_cwd INTEGER NOT NULL DEFAULT 0, model TEXT, reasoning_effort TEXT, route_id TEXT,
     plan INTEGER NOT NULL DEFAULT 0, adopted INTEGER NOT NULL DEFAULT 0, adopted_at TEXT, outcome TEXT,
     stop_count INTEGER NOT NULL DEFAULT 0, last_stop_reason TEXT, last_stopped_at TEXT, last_resumed_at TEXT, resumed_stop_count INTEGER,
     user_paused_at TEXT, user_pause_text TEXT, user_pause_marker TEXT, user_pause_resumed_at TEXT, user_pause_resumed_marker TEXT,
@@ -99,7 +99,7 @@ const parseJson = <T>(value: string | null | undefined, fallback: T): T => {
 
 type TaskRow = {
   id: string; title: string; stage_title?: string | null; notes: string; done_when: string; expect_minutes: number | null;
-  state: string; round: number; session_id: string | null; agent_id: string | null; cwd: string | null; inherit_cwd?: number | null;
+  state: string; round: number; session_id: string | null; owner_session_id?: string | null; reply_context?: string | null; agent_id: string | null; cwd: string | null; inherit_cwd?: number | null;
   model: string | null; reasoning_effort: string | null; route_id?: string | null;
   plan: number; adopted?: number | null; adopted_at?: string | null; outcome: string | null; created_at: string; updated_at: string; closed_at: string | null;
   started_at?: string | null; run_started_at?: string | null; completed_at?: string | null; active_ms?: number | null;
@@ -139,8 +139,41 @@ const parseSupersession = (raw: string | null | undefined, fallbackTaskId?: stri
   return undefined;
 };
 
+const parseReplyContext = (raw: string | null | undefined): ChannelReplyContext | undefined => {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const rec = parsed as Record<string, unknown>;
+    if (rec.channel !== 'lark') return undefined;
+    if (typeof rec.appId !== 'string' || !rec.appId.trim()) return undefined;
+    if (typeof rec.chatId !== 'string' || !rec.chatId.trim()) return undefined;
+    const chatType = rec.chatType === 'p2p' ? 'p2p' : 'group';
+    return {
+      channel: 'lark',
+      appId: rec.appId.trim(),
+      chatId: rec.chatId.trim(),
+      chatType,
+      ...(typeof rec.triggerMessageId === 'string' && rec.triggerMessageId.trim() ? { triggerMessageId: rec.triggerMessageId.trim() } : {}),
+      ...(typeof rec.threadId === 'string' && rec.threadId.trim() ? { threadId: rec.threadId.trim() } : {}),
+      ...(typeof rec.replyInThread === 'boolean' ? { replyInThread: rec.replyInThread } : {}),
+      ...(typeof rec.requesterOpenId === 'string' && rec.requesterOpenId.trim() ? { requesterOpenId: rec.requesterOpenId.trim() } : {}),
+      ...(typeof rec.rootTurnTaskId === 'string' && rec.rootTurnTaskId.trim() ? { rootTurnTaskId: rec.rootTurnTaskId.trim() } : {}),
+      ...(rec.deliveryFormat === 'inherit' || rec.deliveryFormat === 'agent_text' || rec.deliveryFormat === 'card'
+        ? { deliveryFormat: rec.deliveryFormat } : {}),
+      ...(rec.orchestratorReplyMode === 'all' || rec.orchestratorReplyMode === 'final_only'
+        ? { orchestratorReplyMode: rec.orchestratorReplyMode } : {}),
+      ...(rec.subtaskVisibility === 'silent' || rec.subtaskVisibility === 'milestones' || rec.subtaskVisibility === 'verbose'
+        ? { subtaskVisibility: rec.subtaskVisibility } : {})
+    };
+  } catch {
+    return undefined;
+  }
+};
+
 const taskFromRow = (row: TaskRow): AssistantTask => {
   const supersededBy = parseSupersession(row.superseded_by, row.superseded_by_task_id);
+  const replyContext = parseReplyContext(row.reply_context);
   return {
     id: row.id, title: row.title,
     ...(row.stage_title?.trim() ? { stageTitle: row.stage_title.trim() } : {}),
@@ -148,6 +181,8 @@ const taskFromRow = (row: TaskRow): AssistantTask => {
     doneWhen: parseJson<string[]>(row.done_when, []),
     ...(row.expect_minutes === null ? {} : { expectMinutes: row.expect_minutes }),
     state: row.state as AssistantTaskState, round: row.round,
+    ...(row.owner_session_id?.trim() ? { ownerSessionId: row.owner_session_id.trim() } : {}),
+    ...(replyContext ? { replyContext } : {}),
     ...(row.session_id ? { sessionId: row.session_id } : {}),
     ...(row.agent_id ? { agentId: row.agent_id } : {}),
     ...(row.cwd ? { cwd: row.cwd } : {}),
@@ -278,6 +313,10 @@ export class AssistantStore {
     if (!columns.has('user_pause_marker')) this.sqlite.exec('ALTER TABLE assistant_tasks ADD COLUMN user_pause_marker TEXT');
     if (!columns.has('user_pause_resumed_at')) this.sqlite.exec('ALTER TABLE assistant_tasks ADD COLUMN user_pause_resumed_at TEXT');
     if (!columns.has('user_pause_resumed_marker')) this.sqlite.exec('ALTER TABLE assistant_tasks ADD COLUMN user_pause_resumed_marker TEXT');
+    // Issue #119：任意会话按需开启 SuperAgent 编排模式，显式记录 owner_session_id 与外部渠道异步回复上下文。
+    if (!columns.has('owner_session_id')) this.sqlite.exec('ALTER TABLE assistant_tasks ADD COLUMN owner_session_id TEXT');
+    if (!columns.has('reply_context')) this.sqlite.exec('ALTER TABLE assistant_tasks ADD COLUMN reply_context TEXT');
+    this.sqlite.exec('CREATE INDEX IF NOT EXISTS assistant_tasks_owner ON assistant_tasks(owner_session_id, state)');
     // lark_reply 草稿要记住 chat/replyTo/inThread/at：旧库补一列 JSON，github 草稿不受影响。
     const draftColumns = new Set((this.sqlite.prepare('PRAGMA table_info(assistant_drafts)').all() as Array<{ name: string }>).map(column => column.name));
     if (!draftColumns.has('payload')) this.sqlite.exec('ALTER TABLE assistant_drafts ADD COLUMN payload TEXT');
@@ -309,6 +348,23 @@ export class AssistantStore {
     return (this.sqlite.prepare('SELECT * FROM assistant_tasks ORDER BY created_at DESC').all() as TaskRow[]).map(taskFromRow);
   }
 
+  listTasksByOwner(ownerSessionId: string): AssistantTask[] {
+    return (this.sqlite.prepare('SELECT * FROM assistant_tasks WHERE owner_session_id = ? ORDER BY created_at DESC').all(ownerSessionId) as TaskRow[]).map(taskFromRow);
+  }
+
+  /** 将历史未填 owner_session_id 的老便签一次性回填为主会话（幂等，不改 updated_at）。 */
+  backfillTaskOwners(ownerSessionId: string): number {
+    if (!ownerSessionId.trim()) return 0;
+    return this.sqlite.prepare(
+      "UPDATE assistant_tasks SET owner_session_id = ? WHERE owner_session_id IS NULL OR TRIM(owner_session_id) = ''"
+    ).run(ownerSessionId.trim()).changes;
+  }
+
+  /** 更新事项归属会话（用于主会话交接/回滚，不改 updated_at 以免污染等待时长）。 */
+  setTaskOwner(id: string, ownerSessionId: string): boolean {
+    return this.sqlite.prepare('UPDATE assistant_tasks SET owner_session_id = ? WHERE id = ?').run(ownerSessionId, id).changes > 0;
+  }
+
   getTask(id: string): AssistantTask | undefined {
     const row = this.sqlite.prepare('SELECT * FROM assistant_tasks WHERE id = ?').get(id) as TaskRow | undefined;
     return row ? taskFromRow(row) : undefined;
@@ -326,7 +382,8 @@ export class AssistantStore {
 
   createTask(input: {
     title: string; notes?: string; doneWhen?: string[]; expectMinutes?: number;
-    state?: AssistantTaskState; sessionId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean;
+    state?: AssistantTaskState; ownerSessionId?: string; replyContext?: ChannelReplyContext;
+    sessionId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean;
     model?: string; reasoningEffort?: string; routeId?: string; plan?: boolean; adopted?: boolean; adoptedAt?: string;
   }): AssistantTask {
     const stamp = now();
@@ -336,6 +393,8 @@ export class AssistantStore {
       doneWhen: input.doneWhen ?? [],
       ...(input.expectMinutes === undefined ? {} : { expectMinutes: input.expectMinutes }),
       state, round: 0,
+      ...(input.ownerSessionId?.trim() ? { ownerSessionId: input.ownerSessionId.trim() } : {}),
+      ...(input.replyContext ? { replyContext: input.replyContext } : {}),
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       ...(input.agentId ? { agentId: input.agentId } : {}),
       ...(input.cwd ? { cwd: input.cwd } : {}),
@@ -357,13 +416,13 @@ export class AssistantStore {
     task.updatedAt = now();
     const supersededByTaskId = task.supersededBy?.kind === 'task' ? (task.supersededBy.id ?? null) : null;
     this.sqlite.prepare(`INSERT INTO assistant_tasks
-      (id, title, stage_title, notes, done_when, expect_minutes, state, round, session_id, agent_id, cwd, inherit_cwd, model, reasoning_effort, route_id, plan, adopted, adopted_at, outcome,
+      (id, title, stage_title, notes, done_when, expect_minutes, state, round, session_id, owner_session_id, reply_context, agent_id, cwd, inherit_cwd, model, reasoning_effort, route_id, plan, adopted, adopted_at, outcome,
        stop_count, last_stop_reason, last_stopped_at, last_resumed_at, resumed_stop_count,
        user_paused_at, user_pause_text, user_pause_marker, user_pause_resumed_at, user_pause_resumed_marker,
        started_at, run_started_at, completed_at, active_ms,
        stale_notified_at, superseded_by, superseded_by_task_id, external_ref,
        created_at, updated_at, closed_at)
-      VALUES (@id, @title, @stageTitle, @notes, @doneWhen, @expectMinutes, @state, @round, @sessionId, @agentId, @cwd, @inheritCwd, @model, @reasoningEffort, @routeId, @plan, @adopted, @adoptedAt, @outcome,
+      VALUES (@id, @title, @stageTitle, @notes, @doneWhen, @expectMinutes, @state, @round, @sessionId, @ownerSessionId, @replyContext, @agentId, @cwd, @inheritCwd, @model, @reasoningEffort, @routeId, @plan, @adopted, @adoptedAt, @outcome,
        @stopCount, @lastStopReason, @lastStoppedAt, @lastResumedAt, @resumedStopCount,
        @userPausedAt, @userPauseText, @userPauseMarker, @userPauseResumedAt, @userPauseResumedMarker,
        @startedAt, @runStartedAt, @completedAt, @activeMs,
@@ -372,7 +431,10 @@ export class AssistantStore {
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title, stage_title = excluded.stage_title, notes = excluded.notes, done_when = excluded.done_when,
         expect_minutes = excluded.expect_minutes, state = excluded.state, round = excluded.round,
-        session_id = excluded.session_id, agent_id = excluded.agent_id, cwd = excluded.cwd, inherit_cwd = excluded.inherit_cwd,
+        session_id = excluded.session_id,
+        owner_session_id = COALESCE(excluded.owner_session_id, assistant_tasks.owner_session_id),
+        reply_context = COALESCE(excluded.reply_context, assistant_tasks.reply_context),
+        agent_id = excluded.agent_id, cwd = excluded.cwd, inherit_cwd = excluded.inherit_cwd,
         model = excluded.model, reasoning_effort = excluded.reasoning_effort, route_id = excluded.route_id,
         plan = excluded.plan, adopted = excluded.adopted, adopted_at = excluded.adopted_at, outcome = excluded.outcome,
         stop_count = excluded.stop_count, last_stop_reason = excluded.last_stop_reason,
@@ -391,7 +453,10 @@ export class AssistantStore {
         closed_at = excluded.closed_at`).run({
       id: task.id, title: task.title, stageTitle: task.stageTitle ?? null, notes: task.notes, doneWhen: JSON.stringify(task.doneWhen),
       expectMinutes: task.expectMinutes ?? null, state: task.state, round: task.round,
-      sessionId: task.sessionId ?? null, agentId: task.agentId ?? null, cwd: task.cwd ?? null, inheritCwd: task.inheritCwd ? 1 : 0,
+      sessionId: task.sessionId ?? null,
+      ownerSessionId: task.ownerSessionId?.trim() || null,
+      replyContext: task.replyContext ? JSON.stringify(task.replyContext) : null,
+      agentId: task.agentId ?? null, cwd: task.cwd ?? null, inheritCwd: task.inheritCwd ? 1 : 0,
       model: task.model ?? null, reasoningEffort: task.reasoningEffort ?? null, routeId: task.routeId ?? null,
       plan: task.plan ? 1 : 0, adopted: task.adopted ? 1 : 0, adoptedAt: task.adoptedAt ?? null, outcome: task.outcome ?? null,
       stopCount: task.stopCount ?? 0, lastStopReason: task.lastStopReason ?? null,

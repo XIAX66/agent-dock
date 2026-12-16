@@ -21,6 +21,7 @@ import {
   declarativeInteractionFieldSchema,
   DEFAULT_ASK_USER_QUESTION_CONFIG,
   isAskUserQuestionSkipped,
+  isSessionOrchestratorActive,
   normalizeGlobalOutputPluginsConfig,
   normalizeOutputPluginId,
   now,
@@ -593,11 +594,11 @@ export class OutputPluginService {
         const tokenGrowth = baselineUsedTokens > 0 && latestUsedTokens > baselineUsedTokens
           ? latestUsedTokens - baselineUsedTokens
           : 0;
-        const isMain = session.source === 'assistant-main';
-        const isMainInjected = isMain && origin === 'injected';
+        const isOrchestrator = session.source === 'assistant-main' || isSessionOrchestratorActive(session);
+        const isMainInjected = isOrchestrator && origin === 'injected';
         const turnThreshold = isMainInjected
           ? MAIN_INJECTED_REMINDER_TURN_INTERVAL
-          : isMain
+          : isOrchestrator
             ? MAIN_SESSION_REMINDER_TURN_INTERVAL
             : LONG_SESSION_REMINDER_TURN_INTERVAL;
         const tokenThreshold = isMainInjected

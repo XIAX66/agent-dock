@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { INSTANCE_HEADER } from './port-ownership.js';
-import { isExecutionEngineId, resolveEffectiveEngine, RuntimeError, steerQueuedModes, type AgentConfig, type ConfigRepository, type ExecutionEngineId, type Session, type SteerQueuedMode, type SteerQueuedOptions } from '@agent-dock/agent-dock-shared';
+import { isExecutionEngineId, isSessionOrchestratorMode, MAX_ORCHESTRATION_MAX_DEPTH, resolveEffectiveEngine, RuntimeError, steerQueuedModes, type AgentConfig, type ConfigRepository, type ExecutionEngineId, type Session, type SessionOrchestratorMode, type SteerQueuedMode, type SteerQueuedOptions } from '@agent-dock/agent-dock-shared';
 import type { AgentDockRuntime } from '@agent-dock/agent-dock-runtime';
 import { builtinAgents } from '@agent-dock/agent-dock-config';
 import { getActiveServerLocale } from './locale-service.js';
@@ -880,7 +880,7 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     const probe = request.query?.probe === '1' || request.query?.probe === 'true';
     return runtime.getFastModeStatus(request.params.id, { probe });
   });
-  app.patch<{ Params: { id: string }; Body: { model?: string; reasoningEffort?: string; fastMode?: boolean; askUserQuestionEnabled?: boolean | null; outputPlugins?: Record<string, boolean | null> } }>('/api/sessions/:id/config', async (request, reply) => {
+  app.patch<{ Params: { id: string }; Body: { model?: string; reasoningEffort?: string; fastMode?: boolean; askUserQuestionEnabled?: boolean | null; outputPlugins?: Record<string, boolean | null>; orchestratorMode?: SessionOrchestratorMode | null; orchestratorMaxDepth?: number | null } }>('/api/sessions/:id/config', async (request, reply) => {
     const model = request.body?.model?.trim();
     const reasoningEffort = request.body?.reasoningEffort?.trim();
     const hasFastMode = request.body !== undefined
@@ -895,8 +895,27 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     const hasOutputPluginsOverride = request.body !== undefined
       && Object.prototype.hasOwnProperty.call(request.body, 'outputPlugins')
       && request.body.outputPlugins !== undefined;
+    const hasOrchestratorMode = request.body !== undefined
+      && Object.prototype.hasOwnProperty.call(request.body, 'orchestratorMode')
+      && request.body.orchestratorMode !== undefined;
+    const hasOrchestratorMaxDepth = request.body !== undefined
+      && Object.prototype.hasOwnProperty.call(request.body, 'orchestratorMaxDepth')
+      && request.body.orchestratorMaxDepth !== undefined;
     if (hasAskOverride && request.body.askUserQuestionEnabled !== null && typeof request.body.askUserQuestionEnabled !== 'boolean') {
       throw new RuntimeError('INVALID_SESSION_CONFIG', 'askUserQuestionEnabled must be boolean or null', 400);
+    }
+    if (hasOrchestratorMode && request.body.orchestratorMode !== null && !isSessionOrchestratorMode(request.body.orchestratorMode)) {
+      throw new RuntimeError('INVALID_SESSION_CONFIG', 'orchestratorMode must be "off", "on", "once", or null', 400);
+    }
+    if (
+      hasOrchestratorMaxDepth
+      && request.body.orchestratorMaxDepth !== null
+      && (typeof request.body.orchestratorMaxDepth !== 'number'
+        || !Number.isInteger(request.body.orchestratorMaxDepth)
+        || request.body.orchestratorMaxDepth < 1
+        || request.body.orchestratorMaxDepth > MAX_ORCHESTRATION_MAX_DEPTH)
+    ) {
+      throw new RuntimeError('INVALID_SESSION_CONFIG', `orchestratorMaxDepth must be an integer between 1 and ${MAX_ORCHESTRATION_MAX_DEPTH}, or null`, 400);
     }
     if (hasOutputPluginsOverride) {
       const patch = request.body.outputPlugins;
@@ -909,8 +928,8 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
         }
       }
     }
-    if (!model && !reasoningEffort && !hasFastMode && !hasAskOverride && !hasOutputPluginsOverride) {
-      throw new RuntimeError('INVALID_SESSION_CONFIG', 'Model, reasoning effort, fastMode, outputPlugins, or askUserQuestionEnabled is required', 400);
+    if (!model && !reasoningEffort && !hasFastMode && !hasAskOverride && !hasOutputPluginsOverride && !hasOrchestratorMode && !hasOrchestratorMaxDepth) {
+      throw new RuntimeError('INVALID_SESSION_CONFIG', 'Model, reasoning effort, fastMode, outputPlugins, askUserQuestionEnabled, or orchestratorMode is required', 400);
     }
     let updated: Awaited<ReturnType<AgentDockRuntime['setModel']>> | undefined;
     let sessionRebuilt = false;
@@ -954,6 +973,16 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     }
     if (hasAskOverride) {
       updated = await runtime.setAskUserQuestionEnabled(request.params.id, request.body.askUserQuestionEnabled ?? null);
+    }
+    if (hasOrchestratorMode || hasOrchestratorMaxDepth) {
+      const orchestratorPatch = {
+        ...(hasOrchestratorMode ? { orchestratorMode: request.body.orchestratorMode ?? null } : {}),
+        ...(hasOrchestratorMaxDepth ? { orchestratorMaxDepth: request.body.orchestratorMaxDepth ?? null } : {})
+      };
+      if (options.assistant) {
+        await options.assistant.assertCanEnableOrchestrator(request.params.id, orchestratorPatch);
+      }
+      updated = await runtime.setOrchestratorMode(request.params.id, orchestratorPatch);
     }
     // 活跃 ACP 连接切完模型/思考深度后，直接用适配器内存里的最新 configOptions 回填服务端缓存
     // 并随响应带回，省去前端二次往返触发慢速 oneshot 模型探测。

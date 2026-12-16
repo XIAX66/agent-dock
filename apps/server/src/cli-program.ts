@@ -6,8 +6,9 @@ import type {
 } from './sources-router/cli.js';
 import type {
   AssistantCliOptions, DraftCreateCliOptions, MainCliOptions, NotifyCliOptions,
-  TaskAdoptCliOptions, TaskAnswerCliOptions, TaskAppendCliOptions, TaskCancelCliOptions, TaskReportCliOptions, TaskReviewCliOptions, TaskStartCliOptions, TaskUpdateCliOptions, WatchAddCliOptions
+  TaskAdoptCliOptions, TaskAnswerCliOptions, TaskAppendCliOptions, TaskCancelCliOptions, TaskListCliOptions, TaskReportCliOptions, TaskReviewCliOptions, TaskStartCliOptions, TaskUpdateCliOptions, WatchAddCliOptions
 } from './assistant/cli.js';
+import type { SessionSuperagentCliOptions } from './session-cli.js';
 import type {
   LarkMessageListenCliOptions, LarkMessageReadCliOptions, LarkMessageSendCliOptions
 } from './lark/message-cli.js';
@@ -161,6 +162,7 @@ export interface CliHandlers {
   sessionSend?(targetId: string, message: string, options: SessionControlCliOptions): void | Promise<void>;
   sessionInterrupt?(targetId: string, options: SessionControlCliOptions): void | Promise<void>;
   sessionCancel?(targetId: string, taskId: string, options: SessionControlCliOptions): void | Promise<void>;
+  sessionSuperagent?(sessionId: string, mode: string | undefined, options: SessionSuperagentCliOptions): void | Promise<void>;
   devUp?(options: DevCliOptions): void | Promise<void>;
   devRun?(args: string[], options: DevCliOptions): void | Promise<void>;
   devEnv?(options: DevCliOptions): void | Promise<void>;
@@ -195,7 +197,7 @@ export interface CliHandlers {
   taskPlan?(options: TaskStartCliOptions): void | Promise<void>;
   taskAdopt?(sessionId: string, options: TaskAdoptCliOptions): void | Promise<void>;
   taskRelease?(id: string, options: AssistantCliOptions): void | Promise<void>;
-  taskList?(options: AssistantCliOptions): void | Promise<void>;
+  taskList?(options: TaskListCliOptions): void | Promise<void>;
   taskShow?(id: string, options: AssistantCliOptions): void | Promise<void>;
   taskUpdate?(id: string, options: TaskUpdateCliOptions): void | Promise<void>;
   taskReview?(id: string, options: TaskReviewCliOptions): void | Promise<void>;
@@ -678,6 +680,13 @@ Final delivery:
     .argument('<task-id>', 'Queued task ID from session show')
     .option('--from <session-id>', 'Source session ID (defaults to agentdock_session_id)')
     .action((targetId, taskId, options) => handlers.sessionCancel?.(targetId, taskId, options));
+  session.command('superagent')
+    .description('View or toggle on-demand SuperAgent orchestration mode for a session (on | off | once | status)')
+    .argument('<session-id>', 'Session ID (ses_*)')
+    .argument('[mode]', 'on | off | once | status (defaults to status)')
+    .option('--max-depth <n>', 'Optional orchestration nesting depth limit (1-4; default 1)')
+    .option('--json', 'Output JSON')
+    .action((sessionId, mode, options) => handlers.sessionSuperagent?.(sessionId, mode, options));
   session.addHelpText('after', `
 Inside an AgentDock session the current session ID is in $agentdock_session_id; --from and peers default to it.
 
@@ -702,7 +711,7 @@ Notes:
   Claude ListAgents/SendMessage cannot reach AgentDock sessions; use these commands instead.
   Reads go straight to the local database (no network or token needed).`);
 
-  const task = program.command('task').description('主会话事项：派活、计划、验收、返工（只有主会话能调用，report 除外）');
+  const task = program.command('task').description('编排事项：派活、计划、验收、返工（主会话及开启 SuperAgent 模式的会话可调用，report 给侧边会话）');
   const addTaskOptions = (command: Command) => command
     .option('--title <title>', '事项标题')
     .option('--notes <text>', '派活说明')
@@ -742,7 +751,10 @@ Notes:
     .option('--json', '输出 JSON')
     .action((id, options) => handlers.taskRelease?.(id, options));
   task.command('list')
-    .description('列出事项')
+    .description('列出事项（会话内默认仅列本会话派出的事项；--all 查看全部）')
+    .option('--owner <session-id>', '仅列出指定编排会话派出的事项')
+    .option('--all', '列出所有编排会话的全部事项')
+    .option('--from <session-id>', '来源会话；默认 $agentdock_session_id')
     .option('--json', '输出 JSON')
     .action(options => handlers.taskList?.(options));
   task.command('show')

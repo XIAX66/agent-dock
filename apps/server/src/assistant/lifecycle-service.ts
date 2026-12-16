@@ -296,6 +296,17 @@ export class AssistantLifecycle {
     return this.store.listCats().filter(item => item.familyId === cat.familyId && item.generation < cat.generation).map(item => item.sessionId);
   }
 
+  /** 判断某事项/watch/草稿是否归属全局主会话（及其历代血缘前任），隔离普通会话按需开启 SuperAgent 派出的事项。 */
+  private isMainOwned(ownerSessionId: string | undefined, cat?: CatRecord): boolean {
+    const owner = ownerSessionId?.trim();
+    if (!owner) return true;
+    const mainId = this.host.mainSessionId();
+    if (mainId && owner === mainId) return true;
+    const activeCat = cat ?? (mainId ? this.store.findCatBySession(mainId, ['active']) : undefined);
+    if (activeCat && owner === activeCat.sessionId) return true;
+    return this.ancestorSessionIds(activeCat).includes(owner);
+  }
+
   // ---------------------------------------------------------------- 指标
 
   async collectMetrics(force = false): Promise<CollectedMetrics | undefined> {
@@ -312,7 +323,7 @@ export class AssistantLifecycle {
       this.repos.events.countConversationSegments(mainId),
       this.repos.events.listRecent(mainId, 400)
     ]);
-    const notes = this.store.listTasks();
+    const notes = this.store.listTasks().filter(task => this.isMainOwned(task.ownerSessionId, cat));
     const metrics: LifecycleMetrics = {
       rounds: countRounds(tasks),
       compactions,
@@ -552,7 +563,7 @@ export class AssistantLifecycle {
     const config = this.getConfig();
     const reasons = input.reasons ?? reasonsFor(collected.metrics, config, [...lifecycleMetricKeys]);
     const closedNotes = this.store.listTasks()
-      .filter(task => task.state === 'closed' && !task.archivedAt)
+      .filter(task => this.isMainOwned(task.ownerSessionId, collected.cat) && task.state === 'closed' && !task.archivedAt)
       .map(task => ({ id: task.id, title: taskDisplayTitle(task), ...(task.closedAt ? { closedAt: task.closedAt } : {}), ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.cwd ? { cwd: task.cwd } : {}) }));
     const fileRefs = extractFileRefs(await this.repos.events.listRecent(mainId, 1_000));
     const stamp = now();
@@ -649,6 +660,7 @@ export class AssistantLifecycle {
     const automatic = input.source !== 'manual';
     const candidates = all.filter(task => {
       if (task.state !== 'closed' || task.archivedAt) return false;
+      if (automatic && !input.taskIds?.length && !this.isMainOwned(task.ownerSessionId)) return false;
       if (automatic && task.restoredAt) return false;
       if (input.taskIds?.length && !input.taskIds.includes(task.id)) return false;
       if (cutoff === undefined) return true;
@@ -918,7 +930,9 @@ export class AssistantLifecycle {
       if (fromSession.archivedAt) throw new Error('旧主会话已经归档了');
       const collected = await this.collectMetrics(true);
       const metrics = collected?.metrics ?? record.metrics as LifecycleMetrics;
-      const notes = this.store.listTasks();
+      const notes = this.store.listTasks().filter(task => this.isMainOwned(task.ownerSessionId, fromCat));
+      const mainWatches = this.store.listWatches().filter(watch => this.isMainOwned(watch.ownerSessionId, fromCat));
+      const mainDrafts = this.store.listDrafts().filter(draft => !draft.createdBy || this.isMainOwned(draft.createdBy, fromCat));
       const closedCount = notes.filter(task => task.state === 'closed' && !task.archivedAt).length;
       const batchId = makeId('aarch');
       const runtimeTasks = await this.runtime.getTasks(fromSession.id);
@@ -939,7 +953,7 @@ export class AssistantLifecycle {
           cwd: fromSession.cwd
         },
         successorName, metrics, ...(letter ? { letter } : {}),
-        tasks: runtimeTasks, openTasks: notes, watches: this.store.listWatches(), drafts: this.store.listDrafts(), fileRefs,
+        tasks: runtimeTasks, openTasks: notes, watches: mainWatches, drafts: mainDrafts, fileRefs,
         closedNotes: { archived: closedCount, ...(closedCount ? { batchId } : {}) }, ancestors
       });
       this.store.saveHandoff({ ...this.store.getHandoff(id)!, package: pkg, metrics });
@@ -1018,15 +1032,16 @@ export class AssistantLifecycle {
   }
 
   private async transferItems(id: string, fromCat: CatRecord, fromSessionId: string, toSessionId: string) {
-    const watches = this.store.listWatches();
+    const watches = this.store.listWatches().filter(watch => this.isMainOwned(watch.ownerSessionId, fromCat));
     const sessions = new Map<string, { archivedAt?: string; state: string } | undefined>();
-    const tasks = this.store.listTasks();
+    const tasks = this.store.listTasks().filter(task => this.isMainOwned(task.ownerSessionId, fromCat));
+    const drafts = this.store.listDrafts().filter(draft => !draft.createdBy || this.isMainOwned(draft.createdBy, fromCat));
     for (const task of tasks) {
       if (!task.sessionId || task.state === 'closed' || sessions.has(task.sessionId)) continue;
       const session = await this.repos.sessions.get(task.sessionId);
       sessions.set(task.sessionId, session ? { ...(session.archivedAt ? { archivedAt: session.archivedAt } : {}), state: session.state } : undefined);
     }
-    const plan = planTransfers({ tasks, watches, drafts: this.store.listDrafts(), sessions });
+    const plan = planTransfers({ tasks, watches, drafts, sessions });
     for (const item of plan) {
       const existing = this.store.getTransfer(id, item.kind, item.itemId);
       if (existing && existing.status !== 'failed' && existing.status !== 'reverted') continue;
@@ -1036,7 +1051,12 @@ export class AssistantLifecycle {
         status: item.status, detail: item.detail, createdAt: existing?.createdAt ?? stamp, updatedAt: stamp
       };
       try {
-        if (item.kind === 'watch') {
+        if (item.kind === 'task') {
+          const task = this.store.getTask(item.itemId);
+          if (!task) throw new Error('事项已被删除');
+          record.previous = { ownerSessionId: existing?.previous?.ownerSessionId ?? task.ownerSessionId ?? fromSessionId };
+          if (!this.store.setTaskOwner(task.id, toSessionId)) throw new Error('事项已被删除');
+        } else if (item.kind === 'watch') {
           const watch = this.store.getWatch(item.itemId);
           if (!watch) throw new Error('watch 已被删除');
           record.previous = { ownerSessionId: existing?.previous?.ownerSessionId ?? watch.ownerSessionId };
@@ -1270,7 +1290,9 @@ export class AssistantLifecycle {
           }
           continue;
         }
-        if (transfer.kind === 'watch' && typeof transfer.previous?.ownerSessionId === 'string') {
+        if (transfer.kind === 'task' && typeof transfer.previous?.ownerSessionId === 'string') {
+          this.store.setTaskOwner(transfer.itemId, transfer.previous.ownerSessionId);
+        } else if (transfer.kind === 'watch' && typeof transfer.previous?.ownerSessionId === 'string') {
           this.store.setWatchOwner(transfer.itemId, transfer.previous.ownerSessionId);
         }
         transfer.status = 'reverted';

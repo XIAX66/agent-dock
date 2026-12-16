@@ -344,6 +344,7 @@ export function resolveRoutedTaskConfig(options: {
   policy: AssistantRoutingPolicy;
   cwdPolicy?: AssistantCwdPolicy;
   main: Session | undefined;
+  isMainSession?: boolean;
   defaultAgentId: string;
   input: ResolveTaskConfigInput;
   agents?: readonly AgentConfig[];
@@ -351,12 +352,13 @@ export function resolveRoutedTaskConfig(options: {
   homeDir?: string;
   onWarning?: (message: string) => void;
 }): ResolvedTaskConfig {
-  const { policy, cwdPolicy, main, defaultAgentId, input, agents, getCachedModels, homeDir, onWarning } = options;
+  const { policy, cwdPolicy, main, isMainSession, defaultAgentId, input, agents, getCachedModels, homeDir, onWarning } = options;
   const resolvedCwd = resolveSideTaskCwd({
     policy: cwdPolicy,
     mainCwd: main?.cwd,
     explicitCwd: input.cwd,
     inheritCwd: input.inheritCwd,
+    ...(isMainSession !== undefined ? { isMainSession } : {}),
     homeDir,
     onWarning
   });
