@@ -413,4 +413,40 @@ describe('gateway config fingerprint & ACPX model/gateway switch recovery', () =
       await second.stop({ discardSession: true });
     }
   });
+
+  it('tracks OMP models.yml and config.yml in external config fingerprint for omp and custom-id omp commands (#112)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'agentdock-omp-fp-'));
+    dirs.push(root);
+    const home = join(root, 'home');
+    const ompAgentDir = join(home, '.omp', 'agent');
+    await mkdir(ompAgentDir, { recursive: true });
+    const configYml = join(ompAgentDir, 'config.yml');
+    const modelsYml = join(ompAgentDir, 'models.yml');
+    const modelsDb = join(ompAgentDir, 'models.db');
+    await writeFile(configYml, 'modelRoles:\n  default: anthropic/claude-sonnet-4-5\n', 'utf8');
+    await writeFile(modelsYml, 'providers: {}\n', 'utf8');
+    await writeFile(modelsDb, 'sqlite-v1', 'utf8');
+
+    const ompAgent = { id: 'omp', command: 'omp', args: [], env: {}, cwd: root };
+    const customOmpAgent = { id: 'my-pi', command: '/opt/bin/omp', args: [], env: {}, cwd: root };
+
+    const fp1 = await computeAgentExternalConfigFingerprint(ompAgent, { home, env: { HOME: home } });
+    const customFp1 = await computeAgentExternalConfigFingerprint(customOmpAgent, { home, env: { HOME: home } });
+
+    // 修改 models.yml 后指纹立即失效。
+    await writeFile(modelsYml, 'providers:\n  magpie: {}\n', 'utf8');
+    const t1 = new Date(Date.now() + 2_000);
+    await utimes(modelsYml, t1, t1);
+    const fp2 = await computeAgentExternalConfigFingerprint(ompAgent, { home, env: { HOME: home } });
+    const customFp2 = await computeAgentExternalConfigFingerprint(customOmpAgent, { home, env: { HOME: home } });
+    expect(fp2).not.toBe(fp1);
+    expect(customFp2).not.toBe(customFp1);
+
+    // 仅触碰 SQLite models.db（如只读 `omp models --json` 触发 WAL checkpoint）不得误伤缓存指纹。
+    await writeFile(modelsDb, 'sqlite-v2-wal-checkpoint', 'utf8');
+    const t2 = new Date(Date.now() + 4_000);
+    await utimes(modelsDb, t2, t2);
+    const fp3 = await computeAgentExternalConfigFingerprint(ompAgent, { home, env: { HOME: home } });
+    expect(fp3).toBe(fp2);
+  });
 });

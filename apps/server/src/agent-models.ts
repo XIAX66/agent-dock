@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createAcpRuntime, createAgentRegistry, createRuntimeStore, type AcpRuntime, type AcpRuntimeEnsureInput, type AcpRuntimeHandle, type AcpRuntimeStatus } from 'acpx/runtime';
@@ -22,6 +22,12 @@ const ACP_PROBE_SHUTDOWN_TIMEOUT_MS = 5_000;
 
 export interface AgentModel { id: string; name: string }
 export interface AgentModelsResult { models: AgentModel[]; defaultModel?: string; reasoningEfforts: AgentModel[]; defaultReasoningEffort?: string; source?: 'acp' | 'cli' | 'agent'; warning?: string }
+export interface CliModelsDiscoveryResult {
+  models: AgentModel[];
+  defaultModel?: string;
+  reasoningEfforts?: AgentModel[];
+  defaultReasoningEffort?: string;
+}
 
 export class AgentModelProbeTimeoutError extends Error {
   constructor(readonly phase: 'ensureSession' | 'getStatus' | 'close', readonly timeoutMs: number) {
@@ -79,24 +85,320 @@ class ProbeConcurrencyLimiter {
 
 const probeLimiter = new ProbeConcurrencyLimiter(ACP_MODEL_PROBE_MAX_CONCURRENCY);
 
-const cliCommands: Record<string, { command: string; args: string[]; parse(output: string): AgentModel[] }> = {
+interface CliCommandContext {
+  agent?: AgentConfig;
+  model?: string;
+  env: NodeJS.ProcessEnv;
+}
+
+interface CliCommandDefinition {
+  command: string;
+  aliases?: readonly string[];
+  binaryNames?: readonly string[];
+  args: string[];
+  fallbackArgsList?: readonly (readonly string[])[];
+  parse(output: string, context: CliCommandContext): Promise<CliModelsDiscoveryResult> | CliModelsDiscoveryResult;
+}
+
+function stripYamlScalar(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const quoted = trimmed.match(/^(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)')(?:\s+#.*)?$/);
+  if (quoted) {
+    const inner = (quoted[1] !== undefined ? quoted[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\') : quoted[2] ?? '').trim();
+    return inner || undefined;
+  }
+  const withoutComment = trimmed.replace(/\s+#.*$/, '').trim();
+  return withoutComment || undefined;
+}
+
+/**
+ * 从 OMP `config.yml` 中提取 `modelRoles.default` 与 `defaultThinkingLevel`（只读元数据，不触及凭据）。
+ */
+export function extractOmpConfigDefaults(yamlText: string): { defaultModel?: string; defaultReasoningEffort?: string } {
+  let inModelRoles = false;
+  let modelRolesIndent = -1;
+  let defaultModel: string | undefined;
+  let defaultReasoningEffort: string | undefined;
+  for (const rawLine of yamlText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const indent = rawLine.length - rawLine.trimStart().length;
+    if (inModelRoles) {
+      if (indent <= modelRolesIndent) {
+        inModelRoles = false;
+      } else {
+        const match = trimmed.match(/^default\s*:\s*(.+)$/);
+        if (match && !defaultModel) {
+          defaultModel = stripYamlScalar(match[1]!);
+        }
+        continue;
+      }
+    }
+    if (indent === 0) {
+      if (/^modelRoles\s*:\s*(#.*)?$/.test(trimmed)) {
+        inModelRoles = true;
+        modelRolesIndent = indent;
+        continue;
+      }
+      const thinkingMatch = trimmed.match(/^defaultThinkingLevel\s*:\s*(.+)$/);
+      if (thinkingMatch && !defaultReasoningEffort) {
+        defaultReasoningEffort = stripYamlScalar(thinkingMatch[1]!);
+      }
+    }
+  }
+  return {
+    ...(defaultModel ? { defaultModel } : {}),
+    ...(defaultReasoningEffort ? { defaultReasoningEffort } : {})
+  };
+}
+
+function expandHomeDir(raw: string, home: string): string {
+  if (raw === '~') return home;
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) return join(home, raw.slice(2));
+  return raw;
+}
+
+async function readOmpConfigDefaults(env: NodeJS.ProcessEnv): Promise<{ defaultModel?: string; defaultReasoningEffort?: string }> {
+  const home = env.HOME?.trim() || homedir();
+  const rawAgentDir = env.OMP_AGENT_DIR?.trim() || env.PI_CODING_AGENT_DIR?.trim() || join(home, '.omp', 'agent');
+  const agentDir = expandHomeDir(rawAgentDir, home);
+  for (const filename of ['config.yml', 'config.yaml']) {
+    try {
+      const content = await readFile(join(agentDir, filename), 'utf8');
+      return extractOmpConfigDefaults(content);
+    } catch {
+      // ignore missing config file
+    }
+  }
+  return {};
+}
+
+interface ParsedOmpCatalog {
+  models: AgentModel[];
+  thinkingByKey: Map<string, AgentModel[]>;
+}
+
+function normalizeThinkingEfforts(raw: unknown): AgentModel[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const efforts: AgentModel[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const id = item.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    efforts.push({ id, name: id });
+  }
+  return efforts;
+}
+
+function tryParseOmpJson(output: string): unknown {
+  const trimmed = output.trim();
+  if (!trimmed) return undefined;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    // 某些旧版本或扩展可能在 stdout 前后输出日志行，按行倒序寻找 JSON 载体。
+    const lines = trimmed.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i]!.trim();
+      if (!(line.startsWith('{') || line.startsWith('['))) continue;
+      try {
+        return JSON.parse(line);
+      } catch { /* continue */ }
+    }
+    return undefined;
+  }
+}
+
+export function parseOmpModelsOutput(output: string): ParsedOmpCatalog {
+  const models: AgentModel[] = [];
+  const seen = new Set<string>();
+  const thinkingByKey = new Map<string, AgentModel[]>();
+
+  const parsedJson = tryParseOmpJson(output);
+  const items = Array.isArray(parsedJson)
+    ? parsedJson
+    : parsedJson && typeof parsedJson === 'object' && Array.isArray((parsedJson as { models?: unknown }).models)
+      ? (parsedJson as { models: unknown[] }).models
+      : undefined;
+
+  if (items) {
+    for (const raw of items) {
+      if (!raw || typeof raw !== 'object') continue;
+      const entry = raw as Record<string, unknown>;
+      const kind = typeof entry.kind === 'string' ? entry.kind.trim().toLowerCase() : '';
+      if (kind && kind !== 'chat') continue;
+      const provider = typeof entry.provider === 'string' ? entry.provider.trim() : '';
+      const rawId = typeof entry.id === 'string' ? entry.id.trim() : '';
+      const selector = typeof entry.selector === 'string' ? entry.selector.trim() : '';
+      const id = selector || (provider && rawId ? `${provider}/${rawId}` : rawId);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const name = (typeof entry.name === 'string' ? entry.name.trim() : '') || rawId || id;
+      models.push({ id, name });
+      const thinking = normalizeThinkingEfforts(entry.thinking);
+      if (thinking.length) {
+        thinkingByKey.set(id, thinking);
+        if (rawId && !thinkingByKey.has(rawId)) thinkingByKey.set(rawId, thinking);
+      }
+    }
+    return { models, thinkingByKey };
+  }
+
+  // 兜底：兼容未支持 --json 的旧版 `omp models` 分组表格输出。
+  let currentProvider = '';
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const providerMatch = line.match(/^([^\s│┌├└─]+)\s+\(\d+\)$/);
+    if (providerMatch) {
+      currentProvider = providerMatch[1]!;
+      continue;
+    }
+    if (!line.startsWith('│')) continue;
+    const cols = line.split('│').slice(1, -1).map(col => col.trim());
+    const rawId = cols[0];
+    if (!rawId || rawId.toLowerCase() === 'model' || /^[-─]+$/.test(rawId)) continue;
+    const id = currentProvider && !rawId.startsWith(`${currentProvider}/`) ? `${currentProvider}/${rawId}` : rawId;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    models.push({ id, name: rawId });
+    const rawThinking = cols[3];
+    if (rawThinking && rawThinking !== '-' && rawThinking.toLowerCase() !== 'none') {
+      const thinking = normalizeThinkingEfforts(rawThinking.split(','));
+      if (thinking.length) {
+        thinkingByKey.set(id, thinking);
+        if (!thinkingByKey.has(rawId)) thinkingByKey.set(rawId, thinking);
+      }
+    }
+  }
+  return { models, thinkingByKey };
+}
+
+function lookupOmpThinking(thinkingByKey: Map<string, AgentModel[]>, modelId: string | undefined): AgentModel[] {
+  if (!modelId) return [];
+  const trimmed = modelId.trim();
+  if (!trimmed) return [];
+  const exact = thinkingByKey.get(trimmed);
+  if (exact) return exact;
+  const withoutSuffix = trimmed.replace(/:(off|minimal|low|medium|high|xhigh|max)$/i, '');
+  if (withoutSuffix !== trimmed) {
+    const stripped = thinkingByKey.get(withoutSuffix);
+    if (stripped) return stripped;
+  }
+  const slashIdx = withoutSuffix.indexOf('/');
+  if (slashIdx > 0) {
+    const withoutProvider = withoutSuffix.slice(slashIdx + 1);
+    const byRawId = thinkingByKey.get(withoutProvider);
+    if (byRawId) return byRawId;
+  }
+  return [];
+}
+
+const cliCommands: Record<string, CliCommandDefinition> = {
   cursor: {
-    command: 'cursor-agent', args: ['--list-models'],
-    parse: output => output.split(/\r?\n/).flatMap(line => {
-      const match = line.trim().match(/^(\S+)\s+-\s+(.+)$/);
-      return match ? [{ id: match[1]!, name: match[2]!.replace(/\s+\(default\)$/, '') }] : [];
+    command: 'cursor-agent',
+    binaryNames: ['cursor-agent', 'cursor'],
+    args: ['--list-models'],
+    parse: output => ({
+      models: output.split(/\r?\n/).flatMap(line => {
+        const match = line.trim().match(/^(\S+)\s+-\s+(.+)$/);
+        return match ? [{ id: match[1]!, name: match[2]!.replace(/\s+\(default\)$/, '') }] : [];
+      })
     })
   },
-  trae: { command: 'traecli', args: ['models'], parse: parseModelIds },
-  opencode: { command: 'opencode', args: ['models'], parse: parseModelIds },
+  trae: {
+    command: 'traecli',
+    binaryNames: ['traecli'],
+    args: ['models'],
+    parse: output => ({ models: parseModelIds(output) })
+  },
+  opencode: {
+    command: 'opencode',
+    binaryNames: ['opencode'],
+    args: ['models'],
+    parse: output => ({ models: parseModelIds(output) })
+  },
   pi: {
-    command: 'pi', args: ['--list-models'],
-    parse: output => output.split(/\r?\n/).slice(1).flatMap(line => {
-      const match = line.trim().match(/^(\S+)\s+(\S+)\s+/);
-      return match ? [{ id: `${match[1]}/${match[2]}`, name: match[2]! }] : [];
+    command: 'pi',
+    binaryNames: ['pi'],
+    args: ['--list-models'],
+    parse: output => ({
+      models: output.split(/\r?\n/).slice(1).flatMap(line => {
+        const match = line.trim().match(/^(\S+)\s+(\S+)\s+/);
+        return match ? [{ id: `${match[1]}/${match[2]}`, name: match[2]! }] : [];
+      })
     })
+  },
+  omp: {
+    command: 'omp',
+    aliases: ['oh-my-pi'],
+    binaryNames: ['omp'],
+    // 优先加 --no-extensions 避免加载重型扩展导致 10s+ 阻塞；若返回空或旧版不支持该标志则回退完整调用。
+    args: ['models', '--json', '--no-extensions'],
+    fallbackArgsList: [['models', '--json'], ['models']],
+    parse: async (output, context) => {
+      const parsed = parseOmpModelsOutput(output);
+      if (!parsed.models.length) return { models: [] };
+      const defaults = await readOmpConfigDefaults(context.env);
+      const effectiveDefaultModel = context.agent?.model || defaults.defaultModel;
+      const targetModel = context.model || effectiveDefaultModel || parsed.models[0]?.id;
+      const reasoningEfforts = lookupOmpThinking(parsed.thinkingByKey, targetModel);
+      const defaultReasoningEffort = defaults.defaultReasoningEffort
+        && reasoningEfforts.some(effort => effort.id === defaults.defaultReasoningEffort)
+        ? defaults.defaultReasoningEffort
+        : undefined;
+      return {
+        models: parsed.models,
+        ...(defaults.defaultModel ? { defaultModel: defaults.defaultModel } : {}),
+        ...(reasoningEfforts.length ? { reasoningEfforts } : {}),
+        ...(defaultReasoningEffort ? { defaultReasoningEffort } : {})
+      };
+    }
   }
 };
+
+const GENERIC_RUNTIME_BASENAMES = new Set(['node', 'bun', 'tsx', 'deno', 'npx', 'python', 'python3', 'sh', 'bash', 'zsh', 'env']);
+
+function normalizedCommandBase(command: string | undefined): string | undefined {
+  const trimmed = command?.trim();
+  if (!trimmed) return undefined;
+  return trimmed.split(/[\\/]/).pop()?.replace(/\.(exe|cmd|bat|mjs|cjs|js|sh)$/i, '').toLowerCase() || undefined;
+}
+
+function resolveCliCommandDefinition(agentId: string, agent?: AgentConfig): CliCommandDefinition | undefined {
+  const lowerId = agentId.trim().toLowerCase();
+  if (cliCommands[lowerId]) return cliCommands[lowerId];
+  for (const definition of Object.values(cliCommands)) {
+    if (definition.aliases?.includes(lowerId)) return definition;
+  }
+  const cmdBase = normalizedCommandBase(agent?.command);
+  if (cmdBase) {
+    if (cliCommands[cmdBase]) return cliCommands[cmdBase];
+    for (const definition of Object.values(cliCommands)) {
+      if (definition.command.toLowerCase() === cmdBase || definition.binaryNames?.includes(cmdBase)) {
+        return definition;
+      }
+    }
+  }
+  return undefined;
+}
+
+function resolveCliExecutable(definition: CliCommandDefinition, agent?: AgentConfig): string {
+  const rawCommand = agent?.command?.trim();
+  if (!rawCommand) return definition.command;
+  const base = normalizedCommandBase(rawCommand);
+  if (!base || GENERIC_RUNTIME_BASENAMES.has(base) || /acp$/i.test(base) || /acp\.(m?js|cjs)$/i.test(rawCommand)) {
+    return definition.command;
+  }
+  const hasPathSeparator = rawCommand.includes('/') || rawCommand.includes('\\');
+  if (hasPathSeparator || base === definition.command.toLowerCase() || definition.binaryNames?.includes(base)) {
+    return rawCommand;
+  }
+  return definition.command;
+}
 
 function parseModelIds(output: string): AgentModel[] {
   return output.split(/\r?\n/).map(line => line.trim()).filter(line => line && !/\s/.test(line) && !line.startsWith('[')).map(id => ({ id, name: id }));
@@ -175,12 +477,37 @@ async function discoverThroughAcp(agent: AgentConfig, model?: string): Promise<A
   }
 }
 
-async function discoverThroughCli(agentId: string, agentEnv?: Record<string, string>): Promise<AgentModel[]> {
-  const definition = cliCommands[agentId];
-  if (!definition) return [];
+async function discoverThroughCli(
+  agentId: string,
+  agentEnv?: Record<string, string>,
+  context?: { agent?: AgentConfig; model?: string }
+): Promise<CliModelsDiscoveryResult> {
+  const definition = resolveCliCommandDefinition(agentId, context?.agent);
+  if (!definition) return { models: [] };
+  const executable = resolveCliExecutable(definition, context?.agent);
   const env = agentEnv && Object.keys(agentEnv).length ? { ...process.env, ...agentEnv } : process.env;
-  const { stdout } = await run(definition.command, definition.args, { timeout: 15_000, maxBuffer: 2 * 1024 * 1024, env });
-  return definition.parse(stdout);
+  const parseContext: CliCommandContext = { agent: context?.agent, model: context?.model, env };
+  const argCandidates: ReadonlyArray<readonly string[]> = [definition.args, ...(definition.fallbackArgsList ?? [])];
+  let lastError: unknown;
+  let lastResult: CliModelsDiscoveryResult = { models: [] };
+  for (let i = 0; i < argCandidates.length; i += 1) {
+    const candidateArgs = [...argCandidates[i]!];
+    try {
+      const { stdout } = await run(executable, candidateArgs, {
+        timeout: i === 0 ? 15_000 : 25_000,
+        maxBuffer: 8 * 1024 * 1024,
+        env
+      });
+      const parsed = await definition.parse(stdout, parseContext);
+      lastResult = parsed;
+      if (parsed.models.length > 0) return parsed;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (lastResult.models.length > 0) return lastResult;
+  if (lastError) throw lastError;
+  return lastResult;
 }
 
 export function agentModelsCacheKey(agent: AgentConfig, model?: string, engine: ExecutionEngineId = 'acpx'): string {
@@ -325,7 +652,11 @@ export interface DiscoverAgentModelsOptions {
   /** 测试注入用：替换真实冷探测实现。 */
   probeAcp?: (agent: AgentConfig, model?: string) => Promise<AgentModelsResult | undefined>;
   /** 测试注入用：替换 CLI 兜底探测实现。 */
-  probeCli?: (agentId: string, agentEnv?: Record<string, string>) => Promise<AgentModel[]>;
+  probeCli?: (
+    agentId: string,
+    agentEnv?: Record<string, string>,
+    context?: { agent?: AgentConfig; model?: string }
+  ) => Promise<AgentModel[] | CliModelsDiscoveryResult>;
   /** 测试注入用：自定义时钟。 */
   now?: () => number;
   /** 测试注入用：自定义并发上限。 */
@@ -422,8 +753,20 @@ export async function discoverAgentModels(
     }
     if (!value?.models.length) {
       try {
-        const models = await probeCli(agent.id, agent.env);
-        if (models.length) value = { models, ...(agent.model ? { defaultModel: agent.model } : {}), reasoningEfforts: value?.reasoningEfforts ?? [], ...(value?.defaultReasoningEffort ? { defaultReasoningEffort: value.defaultReasoningEffort } : {}), source: 'cli' };
+        const rawCli = await probeCli(agent.id, agent.env, { agent, model });
+        const cli: CliModelsDiscoveryResult = Array.isArray(rawCli) ? { models: rawCli } : rawCli;
+        if (cli.models.length) {
+          const defaultModel = agent.model || cli.defaultModel;
+          const reasoningEfforts = cli.reasoningEfforts?.length ? cli.reasoningEfforts : (value?.reasoningEfforts ?? []);
+          const defaultReasoningEffort = cli.defaultReasoningEffort ?? value?.defaultReasoningEffort;
+          value = {
+            models: cli.models,
+            ...(defaultModel ? { defaultModel } : {}),
+            reasoningEfforts,
+            ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+            source: 'cli'
+          };
+        }
       } catch { /* Fall through to the Agent's configured default. */ }
     }
     value ??= { models: [], ...(agent.model ? { defaultModel: agent.model } : {}), reasoningEfforts: [], source: 'agent' };
@@ -431,11 +774,12 @@ export async function discoverAgentModels(
     // by the provider's /models endpoint). Existing IDs take precedence to keep
     // their display names; extra models fall back to using the ID as the name.
     value = mergeExtraModels(value, agent.extraModels);
-    if (value.source === 'acp' && !warning) {
+    const isPositiveResult = !warning && (value.source === 'acp' || (value.source === 'cli' && value.models.length > 0));
+    if (isPositiveResult) {
       lastGoodCache.set(cacheKey, { agentId: agent.id, value, externalFingerprint });
     }
     if (warning) value = { ...value, warning };
-    const ttlMs = value.source === 'acp' && !warning ? ACP_MODEL_POSITIVE_CACHE_TTL_MS : ACP_MODEL_NEGATIVE_CACHE_TTL_MS;
+    const ttlMs = isPositiveResult ? ACP_MODEL_POSITIVE_CACHE_TTL_MS : ACP_MODEL_NEGATIVE_CACHE_TTL_MS;
     cache.set(cacheKey, { agentId: agent.id, expiresAt: now() + ttlMs, value, externalFingerprint });
     return value;
   })();

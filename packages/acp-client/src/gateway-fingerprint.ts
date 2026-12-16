@@ -96,6 +96,17 @@ function looksLikeClaude(agent: Pick<AgentConfig, 'id' | 'command' | 'args'>): b
   return text.includes('claude');
 }
 
+function looksLikeOmp(agent: Pick<AgentConfig, 'id' | 'command' | 'args'>): boolean {
+  const lowerId = agent.id.toLowerCase();
+  if (lowerId === 'omp' || lowerId === 'oh-my-pi') return true;
+  const cmdBase = agent.command
+    .split(/[\\/]/)
+    .pop()
+    ?.replace(/\.(exe|cmd|bat|mjs|cjs|js)$/i, '')
+    .toLowerCase();
+  return cmdBase === 'omp';
+}
+
 /**
  * 计算 Agent 外部网关与 CLI 配置文件的轻量元数据指纹（仅 stat mtime/size/ino，毫秒级、不泄露任何密钥）。
  * 当用户通过 Magpie 切换网关/更新插件模型目录，或修改 ~/.codex/config.toml、~/.claude/settings.json 时，
@@ -151,8 +162,24 @@ export async function computeAgentExternalConfigFingerprint(
   if (lowerId === 'opencode') {
     files.add(join(home, '.config', 'opencode', 'opencode.json'));
     files.add(join(home, '.config', 'opencode', 'config.json'));
-  } else if (lowerId === 'omp') {
-    files.add(join(home, '.omp', 'agent', 'config.yml'));
+  }
+  if (looksLikeOmp(agent)) {
+    const ompAgentDir = expandHomePath(
+      trimmedString(agentEnv.OMP_AGENT_DIR)
+        ?? trimmedString(procEnv.OMP_AGENT_DIR)
+        ?? trimmedString(agentEnv.PI_CODING_AGENT_DIR)
+        ?? trimmedString(procEnv.PI_CODING_AGENT_DIR)
+        ?? join(home, '.omp', 'agent'),
+      home
+    );
+    // 监控 OMP 声明式配置文件（config/models）；不纳入 SQLite models.db，
+    // 因只读执行 `omp models --json` 会触发 SQLite WAL checkpoint 改写 models.db mtime，
+    // 若纳入指纹会导致每次探测立刻使刚写入的缓存与运行中会话指纹失效。
+    files.add(join(ompAgentDir, 'config.yml'));
+    files.add(join(ompAgentDir, 'config.yaml'));
+    files.add(join(ompAgentDir, 'models.yml'));
+    files.add(join(ompAgentDir, 'models.yaml'));
+    files.add(join(ompAgentDir, 'models.json'));
   }
 
   const sortedFiles = [...files].sort((a, b) => a.localeCompare(b));

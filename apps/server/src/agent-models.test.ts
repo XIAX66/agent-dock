@@ -1,11 +1,25 @@
 import { readFileSync } from 'node:fs';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createAcpRuntime, createAgentRegistry, createRuntimeStore, type AcpRuntime } from 'acpx/runtime';
-import { agentModelsCacheKey, agentModelProbeWarning, AgentModelProbeTimeoutError, discoverAgentModels, modelsFromAcpStatus, modelsFromConfigOptions, probeModelsThroughAcpRuntime, seedAgentModelsCache } from './agent-models.js';
+import {
+  ACP_MODEL_NEGATIVE_CACHE_TTL_MS,
+  agentModelsCacheKey,
+  agentModelProbeWarning,
+  AgentModelProbeTimeoutError,
+  discoverAgentModels,
+  extractOmpConfigDefaults,
+  getCachedAgentModels,
+  modelsFromAcpStatus,
+  modelsFromConfigOptions,
+  parseOmpModelsOutput,
+  probeModelsThroughAcpRuntime,
+  resetAgentModelsProbeStateForTests,
+  seedAgentModelsCache
+} from './agent-models.js';
 
 const probeInput = { sessionKey: 'probe', agent: 'codex', mode: 'oneshot' as const };
 const handle = { sessionKey: 'probe', backend: 'acpx', runtimeSessionName: 'probe', acpxRecordId: 'probe-record' };
@@ -267,4 +281,260 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     const spawns = (await readFile(spawnLog, 'utf8')).trim().split('\n').filter(Boolean);
     expect(spawns).toHaveLength(1);
   } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+describe('OMP CLI model discovery (#112)', () => {
+  it('parses omp models --json output, filters non-chat models, deduplicates selectors, and falls back to plain-text tables', () => {
+    const jsonOutput = JSON.stringify({
+      models: [
+        {
+          provider: 'anthropic',
+          kind: 'chat',
+          id: 'claude-sonnet-4-5',
+          selector: 'anthropic/claude-sonnet-4-5',
+          name: 'Claude Sonnet 4.5',
+          thinking: ['minimal', 'low', 'medium', 'high']
+        },
+        {
+          provider: 'anthropic',
+          kind: 'chat',
+          id: 'claude-sonnet-4-5',
+          selector: 'anthropic/claude-sonnet-4-5',
+          name: 'Duplicate Name Ignored',
+          thinking: ['low']
+        },
+        {
+          provider: 'openai',
+          kind: 'embedding',
+          id: 'text-embedding-3-large',
+          selector: 'openai/text-embedding-3-large',
+          name: 'Embedding Model'
+        },
+        {
+          provider: 'magpie',
+          id: 'cpa/claude-opus-5-5',
+          name: 'Claude Opus 5.5',
+          thinking: ['low', 'high', 'max']
+        }
+      ]
+    });
+    const parsed = parseOmpModelsOutput(jsonOutput);
+    expect(parsed.models).toEqual([
+      { id: 'anthropic/claude-sonnet-4-5', name: 'Claude Sonnet 4.5' },
+      { id: 'magpie/cpa/claude-opus-5-5', name: 'Claude Opus 5.5' }
+    ]);
+    expect(parsed.thinkingByKey.get('anthropic/claude-sonnet-4-5')).toEqual([
+      { id: 'minimal', name: 'minimal' },
+      { id: 'low', name: 'low' },
+      { id: 'medium', name: 'medium' },
+      { id: 'high', name: 'high' }
+    ]);
+
+    const tableOutput = [
+      'magpie (2)',
+      '┌────────────────────┬─────────┬─────────┬────────────────┬────────┐',
+      '│ model              │ context │ max-out │ thinking       │ images │',
+      '├────────────────────┼─────────┼─────────┼────────────────┼────────┤',
+      '│ doubao/glm-5-3     │    300K │    131K │ low,high,max   │ yes    │',
+      '│ doubao/plain-chat  │    128K │     16K │ -              │ no     │',
+      '└────────────────────┴─────────┴─────────┴────────────────┴────────┘'
+    ].join('\n');
+    const fallbackParsed = parseOmpModelsOutput(tableOutput);
+    expect(fallbackParsed.models).toEqual([
+      { id: 'magpie/doubao/glm-5-3', name: 'doubao/glm-5-3' },
+      { id: 'magpie/doubao/plain-chat', name: 'doubao/plain-chat' }
+    ]);
+    expect(fallbackParsed.thinkingByKey.get('magpie/doubao/glm-5-3')).toEqual([
+      { id: 'low', name: 'low' },
+      { id: 'high', name: 'high' },
+      { id: 'max', name: 'max' }
+    ]);
+    expect(fallbackParsed.thinkingByKey.has('magpie/doubao/plain-chat')).toBe(false);
+  });
+
+  it('extracts defaultModel and defaultThinkingLevel from OMP config.yml', () => {
+    expect(extractOmpConfigDefaults(`
+# OMP config
+modelRoles:
+  default: "magpie/cpa/claude-sonnet-5-5" # comment
+  fast: magpie/doubao/auto
+defaultThinkingLevel: high
+`)).toEqual({
+      defaultModel: 'magpie/cpa/claude-sonnet-5-5',
+      defaultReasoningEffort: 'high'
+    });
+  });
+
+  it('discovers OMP models, thinking levels, and config.yml defaults for engine=herder, supports custom agent IDs and positive TTL with models.yml invalidation', async () => {
+    resetAgentModelsProbeStateForTests();
+    const root = await mkdtemp(join(tmpdir(), 'agentdock-omp-discovery-'));
+    try {
+      const home = join(root, 'home');
+      const ompAgentDir = join(home, '.omp', 'agent');
+      await mkdir(ompAgentDir, { recursive: true });
+      const modelsYml = join(ompAgentDir, 'models.yml');
+      const configYml = join(ompAgentDir, 'config.yml');
+      const spawnLog = join(root, 'omp-spawns.log');
+      const payloadFile = join(root, 'omp-models-payload.json');
+      await writeFile(configYml, 'modelRoles:\n  default: magpie/cpa/claude-sonnet-5-5\ndefaultThinkingLevel: high\n', 'utf8');
+      await writeFile(modelsYml, 'version: 1\n', 'utf8');
+      await writeFile(payloadFile, JSON.stringify({
+        models: [
+          {
+            provider: 'magpie',
+            kind: 'chat',
+            id: 'cpa/claude-sonnet-5-5',
+            selector: 'magpie/cpa/claude-sonnet-5-5',
+            name: 'Claude Sonnet 5.5',
+            thinking: ['low', 'medium', 'high', 'max']
+          },
+          {
+            provider: 'magpie',
+            kind: 'chat',
+            id: 'doubao/auto',
+            selector: 'magpie/doubao/auto',
+            name: '自动',
+            thinking: ['low', 'medium']
+          }
+        ]
+      }), 'utf8');
+
+      const fakeOmp = join(root, 'omp');
+      await writeFile(fakeOmp, `#!/bin/sh
+echo "$@" >> ${JSON.stringify(spawnLog)}
+if [ "$1" = "models" ] && [ "$2" = "--json" ]; then
+  cat ${JSON.stringify(payloadFile)}
+  exit 0
+fi
+exit 1
+`, 'utf8');
+      await chmod(fakeOmp, 0o755);
+
+      let clock = 5_000_000;
+      const now = () => clock;
+      const agent = {
+        id: 'omp',
+        name: 'OMP',
+        command: fakeOmp,
+        args: [],
+        protocol: 'pty' as const,
+        engine: 'herder' as const,
+        cwd: root,
+        env: { HOME: home },
+        permissionMode: 'full-trust' as const,
+        timeout: 30,
+        capabilities: { pause: false, resume: true },
+        builtin: true
+      };
+
+      const first = await discoverAgentModels(agent, undefined, false, 'herder', { now });
+      expect(first).toEqual({
+        models: [
+          { id: 'magpie/cpa/claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
+          { id: 'magpie/doubao/auto', name: '自动' }
+        ],
+        defaultModel: 'magpie/cpa/claude-sonnet-5-5',
+        reasoningEfforts: [
+          { id: 'low', name: 'low' },
+          { id: 'medium', name: 'medium' },
+          { id: 'high', name: 'high' },
+          { id: 'max', name: 'max' }
+        ],
+        defaultReasoningEffort: 'high',
+        source: 'cli'
+      });
+      // 成功 CLI 结果进入 lastGoodCache，供路由策略同步读取。
+      expect(getCachedAgentModels(agent, undefined, 'herder', clock)).toEqual(first);
+
+      // 超过负缓存 90s（但在正缓存 5 分钟内）依然命中缓存，不重复拉起 omp 子进程。
+      clock += ACP_MODEL_NEGATIVE_CACHE_TTL_MS + 30_000;
+      const cachedHit = await discoverAgentModels(agent, undefined, false, 'herder', { now });
+      expect(cachedHit).toEqual(first);
+      expect((await readFile(spawnLog, 'utf8')).trim().split('\n')).toHaveLength(1);
+
+      // 请求指定模型时返回该模型对应的 thinking 列表（doubao/auto 仅支持 low/medium，不返回不匹配的 high 默认值）。
+      const specific = await discoverAgentModels(agent, 'magpie/doubao/auto', false, 'herder', { now });
+      expect(specific.reasoningEfforts).toEqual([
+        { id: 'low', name: 'low' },
+        { id: 'medium', name: 'medium' }
+      ]);
+      expect(specific.defaultReasoningEffort).toBeUndefined();
+
+      // 修改 ~/.omp/agent/models.yml 后，即使仍在 5 分钟 TTL 内也会立即失效缓存并重新探测。
+      await writeFile(payloadFile, JSON.stringify({
+        models: [
+          {
+            provider: 'magpie',
+            kind: 'chat',
+            id: 'cpa/claude-opus-5-5',
+            selector: 'magpie/cpa/claude-opus-5-5',
+            name: 'Claude Opus 5.5',
+            thinking: ['high', 'max']
+          }
+        ]
+      }), 'utf8');
+      await writeFile(modelsYml, 'version: 2\n', 'utf8');
+      const future = new Date(Date.now() + 3_000);
+      await utimes(modelsYml, future, future);
+      const afterModelsChange = await discoverAgentModels(agent, undefined, false, 'herder', { now });
+      expect(afterModelsChange.models).toEqual([{ id: 'magpie/cpa/claude-opus-5-5', name: 'Claude Opus 5.5' }]);
+
+      // 自定义 Agent ID（如 my-oh-my-pi）只要 command 指向 omp，同样走 OMP 探测逻辑。
+      const customAgent = { ...agent, id: 'my-oh-my-pi', model: 'magpie/cpa/claude-opus-5-5' };
+      const customRes = await discoverAgentModels(customAgent, undefined, false, 'herder', { now });
+      expect(customRes.source).toBe('cli');
+      expect(customRes.models).toEqual([{ id: 'magpie/cpa/claude-opus-5-5', name: 'Claude Opus 5.5' }]);
+      expect(customRes.defaultModel).toBe('magpie/cpa/claude-opus-5-5');
+    } finally {
+      resetAgentModelsProbeStateForTests();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to plain-text `omp models` if an older OMP CLI rejects `--json`', async () => {
+    resetAgentModelsProbeStateForTests();
+    const root = await mkdtemp(join(tmpdir(), 'agentdock-omp-fallback-'));
+    try {
+      const fakeOmp = join(root, 'omp');
+      await writeFile(fakeOmp, `#!/bin/sh
+if [ "$2" = "--json" ]; then
+  echo "unknown flag --json" >&2
+  exit 2
+fi
+cat <<'EOF'
+magpie (1)
+┌────────────────────┬─────────┬─────────┬──────────────┬────────┐
+│ model              │ context │ max-out │ thinking     │ images │
+├────────────────────┼─────────┼─────────┼──────────────┼────────┤
+│ doubao/glm-5-3     │    300K │    131K │ low,high     │ yes    │
+└────────────────────┴─────────┴─────────┴──────────────┴────────┘
+EOF
+`, 'utf8');
+      await chmod(fakeOmp, 0o755);
+
+      const agent = {
+        id: 'omp',
+        name: 'OMP',
+        command: fakeOmp,
+        args: [],
+        protocol: 'pty' as const,
+        engine: 'herder' as const,
+        cwd: root,
+        env: { HOME: root },
+        permissionMode: 'full-trust' as const,
+        timeout: 30,
+        capabilities: { pause: false, resume: true },
+        builtin: true
+      };
+      const result = await discoverAgentModels(agent, undefined, true, 'herder');
+      expect(result).toMatchObject({
+        source: 'cli',
+        models: [{ id: 'magpie/doubao/glm-5-3', name: 'doubao/glm-5-3' }],
+        reasoningEfforts: [{ id: 'low', name: 'low' }, { id: 'high', name: 'high' }]
+      });
+    } finally {
+      resetAgentModelsProbeStateForTests();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
