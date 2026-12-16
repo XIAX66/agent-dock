@@ -47,6 +47,7 @@ export interface BoardColumnRule {
   taskStates?: BoardTaskRuleState[];
   sessionStates?: SessionState[];
   agentIds?: string[];
+  ownerSessionIds?: string[];
   cwdContains?: string;
   source?: string;
   includeArchived?: boolean;
@@ -56,6 +57,7 @@ export interface BoardColumnRule {
 
 export interface BoardFilter {
   agentId?: string;
+  ownerSessionId?: string;
   cwd?: string;
   query?: string;
   onlyPinned?: boolean;
@@ -141,6 +143,9 @@ export interface BoardItemLiveDigest {
   interruptIntent?: SessionInterruptIntent | null;
   taskId?: string;
   taskState?: 'running' | 'review' | 'needs_user' | 'closed';
+  /** 派发或接管此便签的调度会话 ID 与展示标题（主会话或开启 SuperAgent 模式的普通会话）。 */
+  ownerSessionId?: string;
+  ownerSessionTitle?: string;
   plan?: boolean;
   /** 是否为普通会话经「小猫接管（纳编）」绑定的便签。 */
   adopted?: boolean;

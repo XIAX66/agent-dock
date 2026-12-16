@@ -1,9 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import type { AgentConfig, AgentEvent, DaemonRestartInterruptedCandidate, EngineCapabilities, EventType, ExecutionEngineId, ExecutionEngineSettings, ImportedTurn, PermissionMode, PermissionRequestData, ProjectRecord, RemoveProjectResult, RepositoryBundle, RuntimeActivityEvent, RuntimeTurnEvent, RuntimeTurnStartedEvent, Session, SessionEngineMeta, SessionFastModeStatus, SessionInterruptIntent, SessionUsageDetail, StartSessionInput, SteerQueuedOptions, SteerQueuedOutcome, TaskRecord, ToolCallData, ToolRiskPolicy, TurnEventKind, TurnUsageRecord, UsageBreakdown, UsageBreakdownGroup, UsageQueryFilter, UsageSummary } from '@agent-dock/agent-dock-shared';
+import type { AgentConfig, AgentEvent, DaemonRestartInterruptedCandidate, EngineCapabilities, EventType, ExecutionEngineId, ExecutionEngineSettings, ImportedTurn, PermissionMode, PermissionRequestData, ProjectRecord, RemoveProjectResult, RepositoryBundle, RuntimeActivityEvent, RuntimeTurnEvent, RuntimeTurnStartedEvent, Session, SessionEngineMeta, SessionFastModeStatus, SessionInterruptIntent, SessionOrchestratorMode, SessionUsageDetail, StartSessionInput, SteerQueuedOptions, SteerQueuedOutcome, TaskRecord, ToolCallData, ToolRiskPolicy, TurnEventKind, TurnUsageRecord, UsageBreakdown, UsageBreakdownGroup, UsageQueryFilter, UsageSummary } from '@agent-dock/agent-dock-shared';
 import { basename } from 'node:path';
 import { resolveProjectPath } from './project-path.js';
-import { ACPX_DEFERRED_WAIT_CORRECTION_PROMPT, agentConfigSchema, areEnvRecordsEqual, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, DEFAULT_EXECUTION_ENGINE, DEFAULT_EXECUTION_ENGINE_SETTINGS, diffUserEnvFromEffective, EXECUTION_ENGINE_CONFIG_KEY, isAgentAuthErrorText, isDeferredAsyncWaitText, isExecutionEngineId, isValidAgentExtraModelId, makeId, mergeAgentEnv, mergeSessionOutputPluginsPatch, normalizeAgentExtraModels, normalizeExecutionEngineSettings, normalizeSessionOutputPlugins, now, pickFinalAssistantText, resolveEffectiveEngine, resolveEngineCapabilities, RuntimeError, TASK_RECOVERY_ORIGIN, unresolvedToolCallsAfterAnswer } from '@agent-dock/agent-dock-shared';
+import { ACPX_DEFERRED_WAIT_CORRECTION_PROMPT, agentConfigSchema, areEnvRecordsEqual, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, DEFAULT_EXECUTION_ENGINE, DEFAULT_EXECUTION_ENGINE_SETTINGS, diffUserEnvFromEffective, EXECUTION_ENGINE_CONFIG_KEY, isAgentAuthErrorText, isDeferredAsyncWaitText, isExecutionEngineId, isSessionOrchestratorActive, isSessionOrchestratorMode, isValidAgentExtraModelId, makeId, MAX_ORCHESTRATION_MAX_DEPTH, mergeAgentEnv, mergeSessionOutputPluginsPatch, normalizeAgentExtraModels, normalizeExecutionEngineSettings, normalizeSessionOutputPlugins, now, pickFinalAssistantText, resolveEffectiveEngine, resolveEngineCapabilities, RuntimeError, TASK_RECOVERY_ORIGIN, unresolvedToolCallsAfterAnswer } from '@agent-dock/agent-dock-shared';
 export type { AgentConfig };
 import { AcpModelSwitchError, AcpxAdapter, computeAgentRuntimeFingerprint, describeAcpError, wrapAgentForSsh, type AcpSetModelResult, type AcpSteerResult, type NormalizedDriverEvent } from '@agent-dock/agent-dock-acp-client';
 import { HerdrSocketClient, resolveHerdrSocketPath } from '@agent-dock/agent-dock-herder-client';
@@ -195,7 +195,12 @@ export interface RuntimeOptions {
   sessionEnvironment?: (session: Session) => Record<string, string>;
   /** 创建会话时确定一次，并作为持久 ACP / Herdr session 的 system prompt 保存。 */
   createSystemPrompt?: (session: Session, context?: CreateSystemPromptContext) => string | undefined | Promise<string | undefined>;
-  sessionPrompt?: (session: Session, prompt: string, origin?: string) => string | Promise<string>;
+  sessionPrompt?: (
+    session: Session,
+    prompt: string,
+    origin?: string,
+    context?: { taskId?: string; rawPrompt?: string }
+  ) => string | Promise<string>;
 }
 
 /** `runOnce` 的入参：借哪个 Agent、问什么、最多等多久。 */
@@ -1746,6 +1751,9 @@ export class AgentDockRuntime {
       ...(input.sshHost ? { sshHost: input.sshHost } : {}),
       askUserQuestionEnabled: initialAskEnabled,
       ...(Object.keys(initialOutputPlugins).length ? { outputPlugins: initialOutputPlugins } : {}),
+      ...(isSessionOrchestratorMode(input.orchestratorMode) ? { orchestratorMode: input.orchestratorMode } : {}),
+      orchestrationDepth: typeof input.orchestrationDepth === 'number' && Number.isInteger(input.orchestrationDepth) && input.orchestrationDepth >= 0 ? input.orchestrationDepth : 0,
+      ...(typeof input.orchestratorMaxDepth === 'number' && Number.isInteger(input.orchestratorMaxDepth) && input.orchestratorMaxDepth >= 0 ? { orchestratorMaxDepth: input.orchestratorMaxDepth } : {}),
       protocol: capability.protocol,
       engine: resolvedEngineId,
       engineCapabilities: engine.resolveCapabilities(undefined, agent.id),
@@ -2111,13 +2119,20 @@ export class AgentDockRuntime {
         if (reanchoredHerderBlocked) {
           await this.saveState(session, 'waiting_for_permission');
         }
-        // 若用户在重连期间刚刚切换过会话级交互插件开关，取库内最新覆写值后再决定是否注入 XML 规范。
+        // 若用户在重连期间刚刚切换过会话级交互插件或 SuperAgent 编排开关，取库内最新覆写值后再组装本轮提示词。
         const latestSession = await this.repos.sessions.get(id);
         if (latestSession) {
           session.askUserQuestionEnabled = latestSession.askUserQuestionEnabled ?? null;
           session.outputPlugins = latestSession.outputPlugins;
+          session.orchestratorMode = latestSession.orchestratorMode;
+          session.orchestrationDepth = latestSession.orchestrationDepth ?? 0;
+          session.orchestratorMaxDepth = latestSession.orchestratorMaxDepth ?? null;
         }
-        const resolvedAgentPrompt = await this.options.sessionPrompt?.(session, agentPrompt, task.origin ?? undefined) ?? agentPrompt;
+        const wasOrchestratorTurn = isSessionOrchestratorActive(session);
+        const resolvedAgentPrompt = await this.options.sessionPrompt?.(session, agentPrompt, task.origin ?? undefined, {
+          taskId: task.id,
+          rawPrompt: task.prompt
+        }) ?? agentPrompt;
         const promptForAttempt = await this.buildPromptWithOptionalContextBridge(id, task.id, resolvedAgentPrompt);
         task.sentPrompt = promptForAttempt;
         await this.repos.tasks.save(task);
@@ -2183,10 +2198,10 @@ export class AgentDockRuntime {
           outcome = await this.executeTurnAndResolve(id, session, task, driver, promptForAttempt, retryAfterSequence);
         }
         // ACPX 按轮次收口，end_turn 后不会把内置后台任务/subAgent/定时器的完成事件异步推回唤醒会话。
-        // 若非主会话给出了「后台在跑、等完成后再汇报」的挂起回复，自动注入一次纠偏续跑（每轮最多 1 次）。
+        // 若非编排会话给出了「后台在跑、等完成后再汇报」的挂起回复，自动注入一次纠偏续跑（每轮最多 1 次）。
         if (
           outcome.status === 'completed'
-          && session.source !== 'assistant-main'
+          && !wasOrchestratorTurn
           && !this.interruptedTurns.has(id)
           && isDeferredAsyncWaitText(outcome.finalText)
         ) {
@@ -3215,6 +3230,81 @@ export class AgentDockRuntime {
       throw new RuntimeError('INVALID_ASK_USER_QUESTION_ENABLED', 'askUserQuestionEnabled must be boolean or null', 400);
     }
     return this.setOutputPlugins(id, { [BUILTIN_ASK_USER_QUESTION_PLUGIN_ID]: enabled });
+  }
+  /**
+   * 极速更新会话级 SuperAgent 编排模式与可选最大嵌套深度（纯本地元数据更新，绝不重启底层 CLI/ACP 驱动进程）。
+   * 落库走窄写入口并立即通过 SSE 广播，确保运行中切换不被轮次收尾整行 save 覆写。
+   */
+  async setOrchestratorMode(
+    id: string,
+    patch: { orchestratorMode?: SessionOrchestratorMode | null; orchestratorMaxDepth?: number | null }
+  ): Promise<Session> {
+    if (!patch || typeof patch !== 'object') {
+      throw new RuntimeError('INVALID_ORCHESTRATOR_CONFIG', 'orchestrator config patch is required', 400);
+    }
+    const hasMode = Object.prototype.hasOwnProperty.call(patch, 'orchestratorMode') && patch.orchestratorMode !== undefined;
+    const hasMaxDepth = Object.prototype.hasOwnProperty.call(patch, 'orchestratorMaxDepth') && patch.orchestratorMaxDepth !== undefined;
+    if (!hasMode && !hasMaxDepth) {
+      throw new RuntimeError('INVALID_ORCHESTRATOR_CONFIG', 'orchestratorMode or orchestratorMaxDepth is required', 400);
+    }
+    if (hasMode && patch.orchestratorMode !== null && !isSessionOrchestratorMode(patch.orchestratorMode)) {
+      throw new RuntimeError('INVALID_ORCHESTRATOR_CONFIG', 'orchestratorMode must be off, on, once, or null', 400);
+    }
+    if (hasMaxDepth && patch.orchestratorMaxDepth !== null) {
+      if (
+        typeof patch.orchestratorMaxDepth !== 'number'
+        || !Number.isInteger(patch.orchestratorMaxDepth)
+        || patch.orchestratorMaxDepth < 0
+        || patch.orchestratorMaxDepth > MAX_ORCHESTRATION_MAX_DEPTH
+      ) {
+        throw new RuntimeError(
+          'INVALID_ORCHESTRATOR_CONFIG',
+          `orchestratorMaxDepth must be an integer between 0 and ${MAX_ORCHESTRATION_MAX_DEPTH}, or null`,
+          400
+        );
+      }
+    }
+    const session = await this.repos.sessions.get(id);
+    if (!session) throw new RuntimeError('SESSION_NOT_FOUND', `Unknown session: ${id}`, 404);
+    if (session.archivedAt) throw new RuntimeError('SESSION_ARCHIVED', 'Archived sessions are read-only', 409);
+
+    const nextMode: SessionOrchestratorMode | undefined = hasMode
+      ? (patch.orchestratorMode === null || patch.orchestratorMode === 'off' ? 'off' : patch.orchestratorMode)
+      : session.orchestratorMode;
+    const nextMaxDepth: number | null = hasMaxDepth
+      ? (patch.orchestratorMaxDepth ?? null)
+      : (session.orchestratorMaxDepth ?? null);
+
+    const updatedAt = now();
+    if (typeof this.repos.sessions.saveOrchestratorConfig === 'function') {
+      await this.repos.sessions.saveOrchestratorConfig(
+        id,
+        {
+          ...(hasMode ? { orchestratorMode: nextMode ?? null } : {}),
+          ...(hasMaxDepth ? { orchestratorMaxDepth: nextMaxDepth } : {})
+        },
+        updatedAt
+      );
+    } else {
+      await this.repos.sessions.save({
+        ...session,
+        ...(nextMode ? { orchestratorMode: nextMode } : {}),
+        ...(nextMaxDepth !== null ? { orchestratorMaxDepth: nextMaxDepth } : { orchestratorMaxDepth: null }),
+        updatedAt
+      });
+    }
+    const updated: Session = {
+      ...session,
+      ...(nextMode ? { orchestratorMode: nextMode } : { orchestratorMode: undefined }),
+      orchestratorMaxDepth: nextMaxDepth,
+      updatedAt
+    };
+    await this.emit(id, 'status', {
+      state: updated.state,
+      orchestratorMode: nextMode ?? 'off',
+      orchestratorMaxDepth: nextMaxDepth
+    });
+    return this.titledSession(updated);
   }
   private waitForTurn(id: string) {
     if (!this.activeTurns.has(id)) return Promise.resolve();

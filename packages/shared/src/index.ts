@@ -203,6 +203,115 @@ export interface AgentEvent<T = unknown> {
 export const sessionTitleSources = ['user', 'agent', 'prompt'] as const;
 export type SessionTitleSource = (typeof sessionTitleSources)[number];
 
+/**
+ * 会话级 SuperAgent 编排模式：
+ * - `off`：普通直接执行模式（默认）；
+ * - `on`：持续开启 SuperAgent 编排模式，自动动态注入编排指引并允许派发侧边子会话；
+ * - `once`：仅对下一条用户消息临时开启 SuperAgent 编排，派发后自动回落为 `off`（已派出的在途任务仍照常回流督办）。
+ */
+export const sessionOrchestratorModes = ['off', 'on', 'once'] as const;
+export type SessionOrchestratorMode = (typeof sessionOrchestratorModes)[number];
+
+/** 默认嵌套派发深度上限（depth=0 根会话可派 depth=1 子工作会话，子工作会话默认禁止套娃再派活）。 */
+export const DEFAULT_ORCHESTRATION_MAX_DEPTH = 1;
+export const MAX_ORCHESTRATION_MAX_DEPTH = 4;
+
+export function isSessionOrchestratorMode(value: unknown): value is SessionOrchestratorMode {
+  return value === 'off' || value === 'on' || value === 'once';
+}
+
+export function isSessionOrchestratorActive(
+  session: Pick<Session, 'source' | 'orchestratorMode'> | undefined | null
+): boolean {
+  if (!session) return false;
+  return session.source === 'assistant-main'
+    || session.orchestratorMode === 'on'
+    || session.orchestratorMode === 'once';
+}
+
+/** 飞书/渠道机器人 SuperAgent 编排交付格式。 */
+export const larkSuperagentDeliveryFormats = ['inherit', 'agent_text', 'card'] as const;
+export type LarkSuperagentDeliveryFormat = (typeof larkSuperagentDeliveryFormats)[number];
+
+/** 编排者（SuperAgent）自身 agent_text 回推策略。 */
+export const larkSuperagentOrchestratorReplyModes = ['all', 'final_only'] as const;
+export type LarkSuperagentOrchestratorReplyMode = (typeof larkSuperagentOrchestratorReplyModes)[number];
+
+/** 中间派生子会话执行过程的可见性策略。 */
+export const larkSuperagentSubtaskVisibilities = ['silent', 'milestones', 'verbose'] as const;
+export type LarkSuperagentSubtaskVisibility = (typeof larkSuperagentSubtaskVisibilities)[number];
+
+export interface LarkSuperagentConfig {
+  /** 机器人新建会话的默认 SuperAgent 模式（off / on / once）。 */
+  defaultMode: SessionOrchestratorMode;
+  /** 交付样式：inherit（跟随 quietReply）| agent_text（直接发送 agent_text）| card（Schema 2.0 卡片）。 */
+  deliveryFormat: LarkSuperagentDeliveryFormat;
+  /** 编排者自身输出回推粒度：all（所有轮次 agent_text）| final_only（仅最终结论或需用户拍板）。 */
+  orchestratorReplyMode: LarkSuperagentOrchestratorReplyMode;
+  /** 派生子会话过程可见性：silent（仅汇总）| milestones（关键节点）| verbose（子会话完整过程，默认话题折叠）。 */
+  subtaskVisibility: LarkSuperagentSubtaskVisibility;
+  /** 群聊下异步督办与子会话过程是否默认收拢到触发消息的话题内回复。 */
+  threadCollapse: boolean;
+}
+
+export interface LarkSuperagentConfigInput {
+  defaultMode?: SessionOrchestratorMode;
+  deliveryFormat?: LarkSuperagentDeliveryFormat;
+  orchestratorReplyMode?: LarkSuperagentOrchestratorReplyMode;
+  subtaskVisibility?: LarkSuperagentSubtaskVisibility;
+  threadCollapse?: boolean;
+}
+
+export const DEFAULT_LARK_SUPERAGENT_CONFIG: LarkSuperagentConfig = {
+  defaultMode: 'off',
+  deliveryFormat: 'inherit',
+  orchestratorReplyMode: 'all',
+  subtaskVisibility: 'silent',
+  threadCollapse: true
+};
+
+export function normalizeLarkSuperagentConfig(
+  input?: LarkSuperagentConfigInput | null,
+  fallback: LarkSuperagentConfig = DEFAULT_LARK_SUPERAGENT_CONFIG
+): LarkSuperagentConfig {
+  const base: LarkSuperagentConfig = {
+    defaultMode: isSessionOrchestratorMode(fallback.defaultMode) ? fallback.defaultMode : DEFAULT_LARK_SUPERAGENT_CONFIG.defaultMode,
+    deliveryFormat: larkSuperagentDeliveryFormats.includes(fallback.deliveryFormat) ? fallback.deliveryFormat : DEFAULT_LARK_SUPERAGENT_CONFIG.deliveryFormat,
+    orchestratorReplyMode: larkSuperagentOrchestratorReplyModes.includes(fallback.orchestratorReplyMode) ? fallback.orchestratorReplyMode : DEFAULT_LARK_SUPERAGENT_CONFIG.orchestratorReplyMode,
+    subtaskVisibility: larkSuperagentSubtaskVisibilities.includes(fallback.subtaskVisibility) ? fallback.subtaskVisibility : DEFAULT_LARK_SUPERAGENT_CONFIG.subtaskVisibility,
+    threadCollapse: typeof fallback.threadCollapse === 'boolean' ? fallback.threadCollapse : DEFAULT_LARK_SUPERAGENT_CONFIG.threadCollapse
+  };
+  if (!input || typeof input !== 'object') return base;
+  return {
+    defaultMode: isSessionOrchestratorMode(input.defaultMode) ? input.defaultMode : base.defaultMode,
+    deliveryFormat: input.deliveryFormat && larkSuperagentDeliveryFormats.includes(input.deliveryFormat) ? input.deliveryFormat : base.deliveryFormat,
+    orchestratorReplyMode: input.orchestratorReplyMode && larkSuperagentOrchestratorReplyModes.includes(input.orchestratorReplyMode) ? input.orchestratorReplyMode : base.orchestratorReplyMode,
+    subtaskVisibility: input.subtaskVisibility && larkSuperagentSubtaskVisibilities.includes(input.subtaskVisibility) ? input.subtaskVisibility : base.subtaskVisibility,
+    threadCollapse: typeof input.threadCollapse === 'boolean' ? input.threadCollapse : base.threadCollapse
+  };
+}
+
+/** 持久化在 assistant_tasks 上的来源渠道回复上下文，支撑异步多轮回推闭环与派生子会话可见性控制。 */
+export interface ChannelReplyContext {
+  channel: 'lark';
+  appId: string;
+  chatId: string;
+  chatType: 'group' | 'p2p';
+  /** 触发本波编排的原消息 ID（如飞书 om_*），用于精准 reply / replyInThread。 */
+  triggerMessageId?: string;
+  /** 原话题 ID（如飞书 omt_*）。 */
+  threadId?: string;
+  /** 异步督办结论与子过程是否默认回复到话题内。 */
+  replyInThread?: boolean;
+  /** 发起人 open_id（用于终态精准 @ 提醒）。 */
+  requesterOpenId?: string;
+  /** 触发本波编排的原始 runtime taskId，用于串联同一波次的并发子任务。 */
+  rootTurnTaskId?: string;
+  deliveryFormat?: LarkSuperagentDeliveryFormat;
+  orchestratorReplyMode?: LarkSuperagentOrchestratorReplyMode;
+  subtaskVisibility?: LarkSuperagentSubtaskVisibility;
+}
+
 export interface Session {
   id: string;
   agentId: string;
@@ -274,6 +383,12 @@ export interface Session {
    * - `true` / `false` 表示显式覆写；缺失或 `null` 表示跟随全局默认。
    */
   outputPlugins?: Record<string, boolean | null>;
+  /** 会话级 SuperAgent 编排模式（off / on / once；缺失或 off 表示普通直执会话，主会话隐式恒定开启）。 */
+  orchestratorMode?: SessionOrchestratorMode;
+  /** 编排委派树深度（根会话=0，派出的子工作会话=父深度+1；用于防套娃递归）。 */
+  orchestrationDepth?: number;
+  /** 可选会话级最大嵌套深度覆写（缺省使用全局默认 1）。 */
+  orchestratorMaxDepth?: number | null;
 }
 
 export interface SessionFastModeStatus {
@@ -321,6 +436,12 @@ export interface StartSessionInput {
   askUserQuestionEnabled?: boolean | null;
   /** 可选的会话级纯 XML 交互插件覆写映射；缺省或 null 表示跟随全局默认。 */
   outputPlugins?: Record<string, boolean | null>;
+  /** 可选初始 SuperAgent 编排模式（默认 off）。 */
+  orchestratorMode?: SessionOrchestratorMode;
+  /** 可选编排委派树深度（默认 0）。 */
+  orchestrationDepth?: number;
+  /** 可选最大嵌套深度覆写（缺省使用全局默认 1）。 */
+  orchestratorMaxDepth?: number | null;
   /**
    * 若为 true，会话持久化并进入 starting 状态后立即返回，底层 driver.start() 在后台异步启动；
    * 首个任务与配置变更会自动复用/衔接此次启动，避免前端新建会话阻塞等待 CLI 冷启动握手。
@@ -387,6 +508,15 @@ export interface SessionRepository {
    * 与 saveTitles / saveOutputPlugins 同理，避免轮次收尾整行 save 用旧内存快照冲掉最新引擎元数据。
    */
   saveEngineMeta?(id: string, engineMeta: SessionEngineMeta | null, updatedAt?: string): Promise<void>;
+  /**
+   * 会话级 SuperAgent 编排模式与最大嵌套深度窄列写入口：
+   * 避免轮次收尾整行 save 用过期内存快照覆盖用户中途切换的 SuperAgent 开关。
+   */
+  saveOrchestratorConfig?(
+    id: string,
+    patch: { orchestratorMode?: SessionOrchestratorMode | null; orchestratorMaxDepth?: number | null },
+    updatedAt?: string
+  ): Promise<void>;
 }
 export interface TaskRecord { id: string; sessionId: string; prompt: string; /** 实际提交给 ACP Agent 的本轮文本；旧任务或未执行任务为空。 */ sentPrompt?: string | null; /** 本轮最终输出（该轮最后一条 assistant 文本）；未跑完判定流程的轮次为空。 */ finalText?: string | null; status: string; /** 任务来源；`injected` 表示 daemon 注入的督办消息，网页不渲染成用户气泡。 */ origin?: string | null; createdAt: string; updatedAt: string }
 export interface TaskRepository { save(task: TaskRecord): Promise<void>; listBySession(sessionId: string): Promise<TaskRecord[]>; firstPromptBySessions(sessionIds: string[]): Promise<Record<string, string>> }

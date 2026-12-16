@@ -11,6 +11,7 @@ import {
   BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
   DEFAULT_EXECUTION_ENGINE,
   isExecutionEngineId,
+  isSessionOrchestratorMode,
   mergeSessionOutputPluginsPatch,
   normalizeSessionOutputPlugins,
   resolveEngineCapabilities,
@@ -22,6 +23,7 @@ import {
   type ScheduleRunRecord,
   type Session,
   type SessionEngineMeta,
+  type SessionOrchestratorMode,
   type TaskRecord
 } from '@agent-dock/agent-dock-shared';
 import { agentConfigs, channelMappings, configs, errors, events, machines, permissionRequests, projects, scheduleRuns, schedules, sessions, tasks, toolCalls } from './schema.js';
@@ -100,7 +102,7 @@ export function createRepositories(filename: string, options: { nativeFallback?:
     CREATE TABLE IF NOT EXISTS agent_configs (id TEXT PRIMARY KEY, json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS machines (id TEXT PRIMARY KEY, name TEXT NOT NULL, metadata TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, machine_id TEXT, name TEXT NOT NULL, cwd TEXT NOT NULL, pinned_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, state TEXT NOT NULL, interrupt_intent TEXT, cwd TEXT NOT NULL, model TEXT, reasoning_effort TEXT, fast_mode INTEGER, system_prompt TEXT, permission_mode TEXT DEFAULT 'full-trust', source TEXT, source_id TEXT, ssh_host TEXT, archived_at TEXT, protocol TEXT, engine TEXT DEFAULT 'acpx', engine_meta TEXT, last_message_at TEXT, custom_title TEXT, agent_title TEXT, pinned_at TEXT, ask_user_question_enabled INTEGER, output_plugins TEXT, run_id TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, state TEXT NOT NULL, interrupt_intent TEXT, cwd TEXT NOT NULL, model TEXT, reasoning_effort TEXT, fast_mode INTEGER, system_prompt TEXT, permission_mode TEXT DEFAULT 'full-trust', source TEXT, source_id TEXT, ssh_host TEXT, archived_at TEXT, protocol TEXT, engine TEXT DEFAULT 'acpx', engine_meta TEXT, last_message_at TEXT, custom_title TEXT, agent_title TEXT, pinned_at TEXT, ask_user_question_enabled INTEGER, output_plugins TEXT, orchestrator_mode TEXT, orchestration_depth INTEGER NOT NULL DEFAULT 0, orchestrator_max_depth INTEGER, run_id TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, prompt TEXT NOT NULL, sent_prompt TEXT, final_text TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS tasks_session_created ON tasks(session_id, created_at);
     CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, sequence INTEGER NOT NULL, type TEXT NOT NULL, timestamp TEXT NOT NULL, data TEXT NOT NULL, raw TEXT);
@@ -145,6 +147,10 @@ export function createRepositories(filename: string, options: { nativeFallback?:
   // 执行引擎与引擎运行时元数据（默认 'acpx'，存量会话 100% 向后兼容零破坏）。
   if (!sessionColumns.some(column => column.name === 'engine')) sqlite.exec("ALTER TABLE sessions ADD COLUMN engine TEXT DEFAULT 'acpx'");
   if (!sessionColumns.some(column => column.name === 'engine_meta')) sqlite.exec('ALTER TABLE sessions ADD COLUMN engine_meta TEXT');
+  // 会话级 SuperAgent 编排能力与委派嵌套深度（增量列，存量会话零破坏兼容）。
+  if (!sessionColumns.some(column => column.name === 'orchestrator_mode')) sqlite.exec('ALTER TABLE sessions ADD COLUMN orchestrator_mode TEXT');
+  if (!sessionColumns.some(column => column.name === 'orchestration_depth')) sqlite.exec('ALTER TABLE sessions ADD COLUMN orchestration_depth INTEGER NOT NULL DEFAULT 0');
+  if (!sessionColumns.some(column => column.name === 'orchestrator_max_depth')) sqlite.exec('ALTER TABLE sessions ADD COLUMN orchestrator_max_depth INTEGER');
   const projectColumns = sqlite.pragma('table_info(projects)') as Array<{ name: string }>;
   if (!projectColumns.some(column => column.name === 'pinned_at')) sqlite.exec('ALTER TABLE projects ADD COLUMN pinned_at TEXT');
   const taskColumns = sqlite.pragma('table_info(tasks)') as Array<{ name: string }>;
@@ -192,7 +198,25 @@ export function createRepositories(filename: string, options: { nativeFallback?:
     const engine = isExecutionEngineId(row.engine) ? row.engine : DEFAULT_EXECUTION_ENGINE;
     const engineMeta = parseSessionEngineMetaColumn(row.engineMeta);
     const engineCapabilities = resolveEngineCapabilities(engine, engineMeta, { agentId: row.agentId });
-    const { outputPlugins: _rawPlugins, engine: _rawEngine, engineMeta: _rawEngineMeta, fastMode: rawFastMode, ...rest } = row;
+    const {
+      outputPlugins: _rawPlugins,
+      engine: _rawEngine,
+      engineMeta: _rawEngineMeta,
+      fastMode: rawFastMode,
+      orchestratorMode: rawOrchestratorMode,
+      orchestrationDepth: rawOrchestrationDepth,
+      orchestratorMaxDepth: rawOrchestratorMaxDepth,
+      ...rest
+    } = row;
+    const orchestratorMode: SessionOrchestratorMode | undefined = isSessionOrchestratorMode(rawOrchestratorMode)
+      ? rawOrchestratorMode
+      : undefined;
+    const orchestrationDepth = typeof rawOrchestrationDepth === 'number' && Number.isInteger(rawOrchestrationDepth) && rawOrchestrationDepth >= 0
+      ? rawOrchestrationDepth
+      : 0;
+    const orchestratorMaxDepth = typeof rawOrchestratorMaxDepth === 'number' && Number.isInteger(rawOrchestratorMaxDepth) && rawOrchestratorMaxDepth >= 0
+      ? rawOrchestratorMaxDepth
+      : null;
     return {
       ...(rest as unknown as Session),
       ...(typeof rawFastMode === 'boolean' ? { fastMode: rawFastMode } : {}),
@@ -200,7 +224,10 @@ export function createRepositories(filename: string, options: { nativeFallback?:
       ...(engineMeta ? { engineMeta } : {}),
       engineCapabilities,
       askUserQuestionEnabled: askEnabled,
-      ...(Object.keys(mergedPlugins).length ? { outputPlugins: mergedPlugins } : {})
+      ...(Object.keys(mergedPlugins).length ? { outputPlugins: mergedPlugins } : {}),
+      ...(orchestratorMode ? { orchestratorMode } : {}),
+      orchestrationDepth,
+      ...(orchestratorMaxDepth !== null ? { orchestratorMaxDepth } : {})
     };
   };
   const serializeSessionPluginColumns = (
@@ -247,6 +274,9 @@ export function createRepositories(filename: string, options: { nativeFallback?:
           pinnedAt: _pinnedAt,
           askUserQuestionEnabled,
           outputPlugins,
+          orchestratorMode,
+          orchestrationDepth,
+          orchestratorMaxDepth,
           engine,
           engineMeta,
           engineCapabilities: _engineCapabilities,
@@ -264,12 +294,22 @@ export function createRepositories(filename: string, options: { nativeFallback?:
         const pluginColumns = serializeSessionPluginColumns(outputPlugins, askUserQuestionEnabled);
         const normalizedEngine = isExecutionEngineId(engine) ? engine : DEFAULT_EXECUTION_ENGINE;
         const serializedEngineMeta = engineMeta && typeof engineMeta === 'object' ? JSON.stringify(engineMeta) : null;
+        const normalizedOrchestratorMode = isSessionOrchestratorMode(orchestratorMode) ? orchestratorMode : null;
+        const normalizedDepth = typeof orchestrationDepth === 'number' && Number.isInteger(orchestrationDepth) && orchestrationDepth >= 0
+          ? orchestrationDepth
+          : 0;
+        const normalizedMaxDepth = typeof orchestratorMaxDepth === 'number' && Number.isInteger(orchestratorMaxDepth) && orchestratorMaxDepth >= 0
+          ? orchestratorMaxDepth
+          : null;
         const inserted = {
           ...persisted,
           engine: normalizedEngine,
           engineMeta: serializedEngineMeta,
           askUserQuestionEnabled: pluginColumns.askUserQuestionEnabled,
-          outputPlugins: pluginColumns.outputPluginsJson
+          outputPlugins: pluginColumns.outputPluginsJson,
+          orchestratorMode: normalizedOrchestratorMode,
+          orchestrationDepth: normalizedDepth,
+          orchestratorMaxDepth: normalizedMaxDepth
         };
         db.insert(sessions).values(inserted).onConflictDoUpdate({ target: sessions.id, set: persisted }).run();
       },
@@ -311,6 +351,24 @@ export function createRepositories(filename: string, options: { nativeFallback?:
           engineMeta: serialized,
           updatedAt: updatedAt ?? new Date().toISOString()
         }).where(eq(sessions.id, id)).run();
+      },
+      async saveOrchestratorConfig(id, patch, updatedAt) {
+        const updates: Record<string, unknown> = {
+          updatedAt: updatedAt ?? new Date().toISOString()
+        };
+        if (Object.prototype.hasOwnProperty.call(patch, 'orchestratorMode')) {
+          updates.orchestratorMode = isSessionOrchestratorMode(patch.orchestratorMode)
+            ? patch.orchestratorMode
+            : null;
+        }
+        if (Object.prototype.hasOwnProperty.call(patch, 'orchestratorMaxDepth')) {
+          updates.orchestratorMaxDepth = typeof patch.orchestratorMaxDepth === 'number'
+            && Number.isInteger(patch.orchestratorMaxDepth)
+            && patch.orchestratorMaxDepth >= 0
+            ? patch.orchestratorMaxDepth
+            : null;
+        }
+        db.update(sessions).set(updates).where(eq(sessions.id, id)).run();
       }
     },
     tasks: {
