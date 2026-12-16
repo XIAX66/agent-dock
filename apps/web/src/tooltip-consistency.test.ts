@@ -56,6 +56,8 @@ const files = [
   'ImageLightbox.tsx',
   'TraceImageExportDialog.tsx',
   'TraceShareCard.tsx',
+  'SelectionQuotePopover.tsx',
+  'SelectionImageExportDialog.tsx',
   'rich-markdown/RichBlocks.tsx',
   'paper-reading/PaperReaderPanel.tsx',
   'paper-reading/PdfPageCanvas.tsx'

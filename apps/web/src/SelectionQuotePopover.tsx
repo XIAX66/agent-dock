@@ -1,31 +1,44 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { CornerDownRight } from 'lucide-react';
+import { CornerDownRight, ImageDown } from 'lucide-react';
 import {
   computeSelectionPopoverPosition,
   resolveAssistantSelection,
   type SelectionPopoverPosition,
   type SelectionQuoteTarget
 } from './selection-quote';
+import {
+  extractSelectionMarkdown,
+  type SelectionExportPayload
+} from './selection-image-export';
 import { useBi } from './i18n';
 
-const ESTIMATED_POPOVER_SIZE = { width: 96, height: 34 };
+const ESTIMATED_SINGLE_POPOVER_SIZE = { width: 108, height: 36 };
+const ESTIMATED_DUAL_POPOVER_SIZE = { width: 208, height: 36 };
 
 /**
  * Agent 回复区域的划词浮层：
  * 仅当选区落在当前时间线容器的 `[data-assistant-output]` 内部且非空时显示。
- * 点击外部、选区清空、按 Esc 或容器滚动时立即收起，不干扰原生复制与右键菜单。
+ * 支持「引用回复」与「导出为图片」并列操作；点击外部、选区清空、按 Esc 或容器滚动时立即收起，
+ * 不干扰原生复制与右键菜单。
  */
 export function SelectionQuotePopover({
   containerRef,
   enabled = true,
-  onQuote
+  canQuote = true,
+  onQuote,
+  onExportImage
 }: {
   containerRef: RefObject<HTMLElement | null>;
   enabled?: boolean;
+  canQuote?: boolean;
   onQuote(text: string): void;
+  onExportImage?(payload: SelectionExportPayload): void;
 }) {
   const L = useBi();
+  const hasAnyAction = canQuote || Boolean(onExportImage);
+  const active = enabled && hasAnyAction;
+  const estimatedPopoverSize = canQuote && onExportImage ? ESTIMATED_DUAL_POPOVER_SIZE : ESTIMATED_SINGLE_POPOVER_SIZE;
   const [target, setTarget] = useState<SelectionQuoteTarget | null>(null);
   const [position, setPosition] = useState<SelectionPopoverPosition | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -38,7 +51,7 @@ export function SelectionQuotePopover({
   }, []);
 
   const syncFromSelection = useCallback(() => {
-    if (!enabled) {
+    if (!active) {
       dismiss();
       return;
     }
@@ -48,7 +61,7 @@ export function SelectionQuotePopover({
       return;
     }
     setTarget(next);
-  }, [containerRef, dismiss, enabled]);
+  }, [active, containerRef, dismiss]);
 
   const scheduleSync = useCallback(() => {
     if (rafRef.current !== undefined) window.cancelAnimationFrame(rafRef.current);
@@ -59,11 +72,11 @@ export function SelectionQuotePopover({
   }, [syncFromSelection]);
 
   useEffect(() => {
-    if (!enabled) dismiss();
-  }, [dismiss, enabled]);
+    if (!active) dismiss();
+  }, [active, dismiss]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!active) return;
 
     const onPointerDown = (event: PointerEvent) => {
       const node = event.target;
@@ -120,15 +133,15 @@ export function SelectionQuotePopover({
       document.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('resize', onWindowResize);
     };
-  }, [dismiss, enabled, scheduleSync]);
+  }, [active, dismiss, scheduleSync]);
 
   useEffect(() => {
     const container = containerRef.current;
-    if (!container || !enabled) return;
+    if (!container || !active) return;
     const onScroll = () => dismiss();
     container.addEventListener('scroll', onScroll, { passive: true });
     return () => container.removeEventListener('scroll', onScroll);
-  }, [containerRef, dismiss, enabled]);
+  }, [active, containerRef, dismiss]);
 
   useLayoutEffect(() => {
     if (!target) {
@@ -138,7 +151,7 @@ export function SelectionQuotePopover({
     const popoverRect = popoverRef.current?.getBoundingClientRect();
     const popoverSize = popoverRect && popoverRect.width > 0 && popoverRect.height > 0
       ? { width: popoverRect.width, height: popoverRect.height }
-      : ESTIMATED_POPOVER_SIZE;
+      : estimatedPopoverSize;
     const containerRect = containerRef.current?.getBoundingClientRect();
     setPosition(
       computeSelectionPopoverPosition({
@@ -155,13 +168,13 @@ export function SelectionQuotePopover({
           : undefined
       })
     );
-  }, [containerRef, target]);
+  }, [containerRef, estimatedPopoverSize, target]);
 
   if (!target || typeof document === 'undefined') return null;
 
   const fallback = computeSelectionPopoverPosition({
     selectionRect: target.rect,
-    popoverSize: ESTIMATED_POPOVER_SIZE,
+    popoverSize: estimatedPopoverSize,
     viewport: { width: window.innerWidth, height: window.innerHeight }
   });
   const coords = position ?? fallback;
@@ -174,23 +187,45 @@ export function SelectionQuotePopover({
       data-testid="selection-quote-popover"
       data-placement={coords.placement}
       style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
-      className="ui-popover fixed z-50 flex items-center rounded-full border border-zinc-200/90 bg-white/95 p-1 shadow-[0_8px_24px_rgba(0,0,0,.14)] backdrop-blur-sm"
+      className="ui-popover fixed z-50 flex items-center gap-0.5 rounded-full border border-zinc-200/90 bg-white/95 p-1 shadow-[0_8px_24px_rgba(0,0,0,.14)] backdrop-blur-sm"
     >
-      <button
-        type="button"
-        data-testid="selection-quote-button"
-        onMouseDown={event => event.preventDefault()}
-        onClick={() => {
-          const quoted = target.text;
-          dismiss();
-          window.getSelection()?.removeAllRanges();
-          onQuote(quoted);
-        }}
-        className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-900 active:scale-[0.98]"
-      >
-        <CornerDownRight size={13} className="shrink-0 text-zinc-500" />
-        <span>{L("引用回复", "Quote Reply")}</span>
-      </button>
+      {canQuote && (
+        <button
+          type="button"
+          data-testid="selection-quote-button"
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            const quoted = target.text;
+            dismiss();
+            window.getSelection()?.removeAllRanges();
+            onQuote(quoted);
+          }}
+          className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-900 active:scale-[0.98]"
+        >
+          <CornerDownRight size={13} className="shrink-0 text-zinc-500" />
+          <span>{L("引用回复", "Quote Reply")}</span>
+        </button>
+      )}
+      {canQuote && onExportImage && (
+        <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-zinc-200/90" />
+      )}
+      {onExportImage && (
+        <button
+          type="button"
+          data-testid="selection-export-image-button"
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            const payload = extractSelectionMarkdown(window.getSelection(), target.text);
+            dismiss();
+            window.getSelection()?.removeAllRanges();
+            if (payload.plainText) onExportImage(payload);
+          }}
+          className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-900 active:scale-[0.98]"
+        >
+          <ImageDown size={13} className="shrink-0 text-zinc-500" />
+          <span>{L("导出为图片", "Export as Image")}</span>
+        </button>
+      )}
     </div>,
     document.body
   );

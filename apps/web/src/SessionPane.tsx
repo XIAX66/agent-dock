@@ -82,6 +82,7 @@ import { useElapsedNow } from './useElapsedNow';
 import { SelectionQuotePopover } from './SelectionQuotePopover';
 import { TurnNavRail } from './TurnNavRail';
 import { normalizeQuotedText } from './selection-quote';
+import type { SelectionExportPayload } from './selection-image-export';
 import { getSessionStarterPrompts } from './prompt-templates';
 import { evaluateHerderAutoTakeover, herderAutoTakeoverState, isDesktopViewport } from './herder-blocked-ux';
 import { useBi, useLocale, useT } from './i18n';
@@ -100,6 +101,7 @@ import {
 } from './trace-image-export-model';
 
 const TraceImageExportDialog = lazy(() => import('./TraceImageExportDialog'));
+const SelectionImageExportDialog = lazy(() => import('./SelectionImageExportDialog'));
 
 /** 主会话输入框的占位：单独成组件，小猫改名或发送快捷键变更时只重渲染这一小块，不拖着整条时间线。 */
 function CompanionPlaceholder() {
@@ -1565,11 +1567,13 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     initialSelectedIds?: string[];
     initialTraceDetail?: TraceDetailLevel;
   } | null>(null);
+  const [selectionExportPayload, setSelectionExportPayload] = useState<SelectionExportPayload | null>(null);
 
   useEffect(() => {
     setShareSelectMode(false);
     setSelectedShareIds(new Set());
     setImageExportState(null);
+    setSelectionExportPayload(null);
   }, [session.id]);
 
   useEffect(() => {
@@ -2358,7 +2362,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
           hidden={shareSelectMode || shouldShowTimelineSkeleton(events.isPending, timeline.length)}
           onPauseFollowing={timelineScroll.pauseFollowing}
         />
-        <ExitGate open={showScrollToBottom && !shareSelectMode} ms={150}><div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center"><button type="button" onClick={timelineScroll.scrollToBottom} className="ui-fab-in ui-press pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-zinc-200 bg-white text-zinc-600 shadow-[0_6px_18px_rgba(0,0,0,.13)] hover:-translate-y-0.5 hover:border-zinc-300 hover:text-zinc-900 active:scale-95" aria-label={L("回到最新消息", "Jump to latest")}><ArrowDown size={15}/></button></div></ExitGate><SelectionQuotePopover containerRef={timelineScroll.containerRef} enabled={!session.archivedAt && !mainNeedsRestart && !shareSelectMode} onQuote={handleQuoteReply}/></div>
+        <ExitGate open={showScrollToBottom && !shareSelectMode} ms={150}><div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center"><button type="button" onClick={timelineScroll.scrollToBottom} className="ui-fab-in ui-press pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-zinc-200 bg-white text-zinc-600 shadow-[0_6px_18px_rgba(0,0,0,.13)] hover:-translate-y-0.5 hover:border-zinc-300 hover:text-zinc-900 active:scale-95" aria-label={L("回到最新消息", "Jump to latest")}><ArrowDown size={15}/></button></div></ExitGate><SelectionQuotePopover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode} canQuote={!session.archivedAt && !mainNeedsRestart} onQuote={handleQuoteReply} onExportImage={payload => setSelectionExportPayload(payload)}/></div>
       {!session.archivedAt && prompt.length > MAX_DRAFT_CHARS && <div role="status" className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-center text-[12px] text-amber-700">{L("草稿超过", "Draft exceeds ")} {MAX_DRAFT_CHARS.toLocaleString()}  {L("字符，超出部分不会保存，刷新后会丢失。", " chars; the excess will not be saved across refresh.")}</div>}
       {session.archivedAt || mainNeedsRestart
         ? mainNeedsRestart
@@ -2411,6 +2415,21 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
           onPickOnTimeline={ids => enterShareSelectMode(ids)}
           onExported={msg => syncToast.show(msg, 'success')}
           onClose={() => setImageExportState(null)}
+        />
+      </Suspense>
+    )}
+    {selectionExportPayload && (
+      <Suspense fallback={null}>
+        <SelectionImageExportDialog
+          sessionId={session.id}
+          sessionTitle={sessionLabel(session, agent?.name)}
+          agentId={session.agentId}
+          agentName={agent?.name}
+          modelLabel={session.model}
+          enableRichBlocks={enabledOutputPluginIds.has(BUILTIN_RICH_BLOCKS_PLUGIN_ID)}
+          payload={selectionExportPayload}
+          onExported={msg => syncToast.show(msg, 'success')}
+          onClose={() => setSelectionExportPayload(null)}
         />
       </Suspense>
     )}
