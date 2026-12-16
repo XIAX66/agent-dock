@@ -271,24 +271,48 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
 
   const innerContent = (
     <div className="space-y-4">
-      <SettingsSectionHeader
-        icon={Sparkles}
-        title={L('AI 辅助模型接口（LLM）', 'AI Assist Model Endpoint (LLM)')}
-        description={L(
-          '自动写标题、AI 写作润色、AI 生成主题与 AI 正则生成均通过此接口直连模型，单次 HTTP 往返。',
-          'Auto-titles, AI writing assist, AI Theme Studio, and AI regex generation call this endpoint directly.'
-        )}
-        badge={
-          saved?.configured
-            ? <SettingsStatusPill tone="ok" dot>{L('已配置', 'Configured')}</SettingsStatusPill>
-            : <SettingsStatusPill tone="neutral">{L('未配置', 'Not Configured')}</SettingsStatusPill>
-        }
-        actions={saved?.configured && saved.model ? (
-          <span className="max-w-[200px] truncate rounded-md border border-zinc-200/80 bg-zinc-50 px-2 py-0.5 font-mono text-[11px] text-zinc-600" title={saved.model}>
-            {saved.model}
-          </span>
-        ) : undefined}
-      />
+      {!flat ? (
+        <SettingsSectionHeader
+          icon={Sparkles}
+          title={L('AI 辅助模型接口（LLM）', 'AI Assist Model Endpoint (LLM)')}
+          description={L(
+            '自动写标题、AI 写作润色、AI 生成主题与 AI 正则生成均通过此接口直连模型。',
+            'Auto-titles, AI writing assist, AI Theme Studio, and AI regex generation call this endpoint directly.'
+          )}
+          badge={
+            saved?.configured
+              ? <SettingsStatusPill tone="ok" dot>{L('已配置', 'Configured')}</SettingsStatusPill>
+              : <SettingsStatusPill tone="neutral">{L('未配置', 'Not Configured')}</SettingsStatusPill>
+          }
+          actions={saved?.configured && saved.model ? (
+            <span className="max-w-[200px] truncate rounded-md border border-zinc-200/80 bg-zinc-50 px-2 py-0.5 font-mono text-[11px] text-zinc-600" title={saved.model}>
+              {saved.model}
+            </span>
+          ) : undefined}
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+          <div className="flex min-w-0 items-center gap-2 text-[12px]">
+            <span className={`h-2 w-2 shrink-0 rounded-full ${saved?.configured ? 'bg-emerald-500' : 'bg-zinc-300'}`}/>
+            <span className="font-medium text-zinc-800">
+              {saved?.configured
+                ? (saved.model ? `${L('已连接', 'Configured')} · ${saved.model}` : L('已配置', 'Configured'))
+                : L('尚未配置直连模型', 'Not configured')}
+            </span>
+          </div>
+          {candidates.length === 0 && !detectFailed && (
+            <button
+              type="button"
+              onClick={() => void detected.refetch()}
+              className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 sm:h-7"
+              aria-label={L('重新检测本机端点', 'Re-detect local endpoints')}
+            >
+              <Wand2 size={12}/>
+              <span>{L('扫描本机配置', 'Scan local config')}</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {state.isError && (
         <SettingsEmptyOrErrorCard
@@ -302,14 +326,14 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
       )}
 
       {candidates.length > 0 ? (
-        <div className="rounded-xl border border-emerald-200/90 bg-emerald-50/65 p-3">
+        <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/45 p-3">
           <div className="flex items-center gap-1.5 text-[12px] font-medium text-emerald-800">
             <Wand2 size={13}/>
             <span>{L('检测到本机已有的模型端点', 'Detected local model endpoints')}</span>
           </div>
           <div className="mt-2 space-y-1.5">
             {candidates.map(candidate => (
-              <div key={candidate.id} className="flex items-center gap-2 rounded-lg border border-emerald-200/70 bg-white/85 px-2.5 py-2">
+              <div key={candidate.id} className="flex items-center gap-2 rounded-lg border border-emerald-200/70 bg-white px-2.5 py-2">
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[12px] font-medium text-emerald-900" title={`${candidate.label} · ${candidate.baseUrl} · ${candidate.model}`}>{candidate.label}</div>
                   <div className="truncate font-mono text-[11.5px] text-emerald-700/80" title={`${candidate.baseUrl} · ${candidate.model}`}>{candidate.baseUrl} · {candidate.model}</div>
@@ -326,9 +350,6 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
               </div>
             ))}
           </div>
-          <p className="mt-1.5 text-[11.5px] leading-4 text-emerald-700/85">
-            {L('密钥只在服务端读取，不会下发浏览器；应用后仍可手动修改。', 'API keys are read only on the server and never exposed to the browser.')}
-          </p>
         </div>
       ) : detectFailed ? (
         <SettingsEmptyOrErrorCard
@@ -336,31 +357,11 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
           compact
           title={L('自动识别暂不可用', 'Auto-detection unavailable')}
           description={detectRouteMissing
-            ? L('服务端还没有检测接口（版本较旧），升级 daemon 后可用；也可以直接在下面手动填写。', 'Server does not expose auto-detection yet; enter settings manually below.')
+            ? L('服务端暂不支持自动检测，请在下方手动填写。', 'Server does not expose auto-detection yet; enter settings manually below.')
             : detected.error.message}
           actionLabel={L('重试', 'Retry')}
           onAction={() => void detected.refetch()}
         />
-      ) : detected.isSuccess ? (
-        <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 px-3 py-2.5">
-          <div className="flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-zinc-600">
-            <Wand2 size={13}/>
-            <span>{L('自动识别', 'Auto-Detect')}</span>
-            <span className="font-normal text-zinc-400">{L('未发现本机已有的端点', 'No local endpoints detected')}</span>
-            <button
-              type="button"
-              onClick={() => void detected.refetch()}
-              className="ml-auto flex h-9 items-center gap-1 rounded-md px-2.5 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700 sm:h-6 sm:px-1.5"
-              aria-label={L('重新检测', 'Re-detect')}
-            >
-              <RefreshCw size={11}/>
-              <span>{L('重新检测', 'Re-detect')}</span>
-            </button>
-          </div>
-          <p className="mt-1 text-[11.5px] leading-4 text-zinc-400">
-            {L('会读取 Claude Code 的 ~/.claude/settings.json、Codex 的 ~/.codex/config.toml，以及 ANTHROPIC_* / OPENAI_* 环境变量。', 'Scans ~/.claude/settings.json, ~/.codex/config.toml, and ANTHROPIC_* / OPENAI_* environment variables.')}
-          </p>
-        </div>
       ) : null}
 
       {/* 首屏核心 3 项：Base URL / Model / API Key */}

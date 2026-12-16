@@ -1,11 +1,9 @@
 import { useMemo, useState } from 'react';
 import {
-  Activity,
   AlertCircle,
   AlertTriangle,
   ArrowRight,
   Bell,
-  Bot,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -14,8 +12,7 @@ import {
   PawPrint,
   RotateCcw,
   ShieldCheck,
-  Sparkles,
-  Wand2
+  Sparkles
 } from 'lucide-react';
 import type {
   Agent,
@@ -53,7 +50,6 @@ import {
 import {
   SettingsCard,
   SettingsEmptyOrErrorCard,
-  SettingsSectionHeader,
   SettingsStatusPill
 } from './SettingsPrimitives';
 
@@ -247,41 +243,29 @@ export function SettingsOverviewPanel({
     : '';
 
   return (
-    <div data-testid="settings-overview-panel" className="mx-auto max-w-4xl space-y-6">
-      {/* ==================== 模块 A：前置依赖实时体检 ==================== */}
+    <div data-testid="settings-overview-panel" className="mx-auto max-w-3xl space-y-6">
+      {/* ==================== 模块 A：前置依赖实时体检（克制单层容器，无套娃卡片） ==================== */}
       <section data-settings-field="overview-health-card" className="scroll-mt-4">
         {healthReport.status === 'healthy' ? (
-          <SettingsCard padding="sm" className="border-emerald-200/85 bg-emerald-50/45">
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="overflow-hidden rounded-xl border border-emerald-200/80 bg-emerald-50/40">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3">
               <div className="flex min-w-0 items-center gap-2.5">
-                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-emerald-200 bg-white text-emerald-600">
-                  <ShieldCheck size={16}/>
+                <ShieldCheck size={16} className="shrink-0 text-emerald-600"/>
+                <span className="truncate text-[13px] font-medium text-zinc-900">
+                  {L('全部前置依赖已就绪', 'All prerequisites ready')}
                 </span>
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[13.5px] font-semibold text-zinc-900">
-                      {L('配置健康 · 全部前置依赖就绪', 'All Set · All prerequisite checks passed')}
-                    </span>
-                    <SettingsStatusPill tone="ok" size="xs" dot>
-                      {`${healthReport.passedCount}/${healthReport.totalCount}`}
-                    </SettingsStatusPill>
-                  </div>
-                  <p className="mt-0.5 text-[12px] text-zinc-600">
-                    {L(
-                      'AI 助手、执行引擎、LLM 接口、飞书通道与通知路由均未发现冲突或缺失。',
-                      'Agents, runtime engine, LLM endpoint, Lark channels, and notifications have no missing prerequisites.'
-                    )}
-                  </p>
-                </div>
+                <span className="text-[11.5px] tabular-nums text-emerald-700">
+                  {`${healthReport.passedCount}/${healthReport.totalCount}`}
+                </span>
               </div>
               <button
                 type="button"
                 aria-expanded={showAllChecks}
                 data-testid="overview-health-toggle-details"
                 onClick={() => setShowAllChecks(prev => !prev)}
-                className="ui-press inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg border border-emerald-200/90 bg-white px-2.5 text-[12px] font-medium text-emerald-700 hover:bg-emerald-50 sm:min-h-[30px]"
+                className="ui-press inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] font-medium text-emerald-700 hover:bg-emerald-100/60 sm:min-h-[28px]"
               >
-                <span>{showAllChecks ? L('收起明细', 'Hide checks') : L('查看 8 项体检明细', 'View 8 checks')}</span>
+                <span>{showAllChecks ? L('收起', 'Hide') : L(`全部 ${healthReport.totalCount} 项`, `All ${healthReport.totalCount}`)}</span>
                 <ChevronRight
                   size={13}
                   className={`transition-transform duration-150 ${showAllChecks ? 'rotate-90' : ''}`}
@@ -290,96 +274,78 @@ export function SettingsOverviewPanel({
             </div>
 
             <Disclosure open={showAllChecks}>
-              <div className="mt-3 grid grid-cols-1 gap-1.5 border-t border-emerald-200/60 pt-3 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-x-4 gap-y-1.5 border-t border-emerald-200/60 bg-white px-4 py-3 sm:grid-cols-2">
                 {healthReport.checks.map(check => (
                   <div
                     key={check.id}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200/60 bg-white/85 px-2.5 py-1.5 text-[11.5px]"
+                    className="flex items-center justify-between gap-2 py-0.5 text-[12px]"
                   >
                     <span className="inline-flex min-w-0 items-center gap-1.5 text-zinc-800">
                       <CheckCircle2 size={13} className="shrink-0 text-emerald-600"/>
-                      <span className="truncate font-medium">{check.label}</span>
+                      <span className="truncate">{check.label}</span>
                     </span>
-                    <span className="shrink-0 truncate text-[11px] text-zinc-500">{check.summary}</span>
+                    <span className="shrink-0 truncate text-[11.5px] text-zinc-400">{check.summary}</span>
                   </div>
                 ))}
               </div>
             </Disclosure>
-          </SettingsCard>
+          </div>
         ) : (
-          <SettingsCard
-            variant={healthReport.status === 'blocker' ? 'danger' : 'warning'}
-            padding="md"
+          <div
+            className={`overflow-hidden rounded-xl border bg-white ${
+              healthReport.status === 'blocker' ? 'border-red-200/90' : 'border-amber-200/90'
+            }`}
           >
-            <SettingsSectionHeader
-              icon={healthReport.status === 'blocker' ? AlertCircle : AlertTriangle}
-              title={L('前置依赖体检', 'Prerequisite Health Checks')}
-              description={L(
-                '实时检测会导致功能静默失效或体验受限的依赖断点，点击右侧按钮一键定位修复。',
-                'Live checks for missing dependencies that can cause silent failures — click an action to jump directly to the fix.'
-              )}
-              badge={
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {healthReport.blockers.length > 0 && (
-                    <SettingsStatusPill tone="error" dot size="xs">
-                      {L(`${healthReport.blockers.length} 项阻塞`, `${healthReport.blockers.length} blocker(s)`)}
-                    </SettingsStatusPill>
-                  )}
-                  {healthReport.warnings.length > 0 && (
-                    <SettingsStatusPill tone="warn" dot size="xs">
-                      {L(`${healthReport.warnings.length} 项提醒`, `${healthReport.warnings.length} warning(s)`)}
-                    </SettingsStatusPill>
-                  )}
-                </div>
-              }
-              actions={
-                <button
-                  type="button"
-                  aria-expanded={showAllChecks}
-                  data-testid="overview-health-toggle-details"
-                  onClick={() => setShowAllChecks(prev => !prev)}
-                  className="ui-press inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-zinc-200/90 bg-white px-2.5 text-[11.5px] font-medium text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 sm:min-h-0 sm:h-7"
-                >
-                  <span>{L(`全部 ${healthReport.totalCount} 项`, `All ${healthReport.totalCount}`)}</span>
-                  <ChevronRight
-                    size={12}
-                    className={`transition-transform duration-150 ${showAllChecks ? 'rotate-90' : ''}`}
-                  />
-                </button>
-              }
-            />
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 ${
+                healthReport.status === 'blocker' ? 'bg-red-50/55' : 'bg-amber-50/55'
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                {healthReport.status === 'blocker' ? (
+                  <AlertCircle size={14} className="shrink-0 text-red-600"/>
+                ) : (
+                  <AlertTriangle size={14} className="shrink-0 text-amber-700"/>
+                )}
+                <span className="text-[12.5px] font-semibold text-zinc-900">
+                  {L('配置体检', 'Health Check')}
+                </span>
+                <span className="text-[11.5px] text-zinc-500">
+                  {healthReport.blockers.length > 0
+                    ? L(`${healthReport.blockers.length} 项阻塞`, `${healthReport.blockers.length} blocker(s)`)
+                    : L(`${healthReport.warnings.length} 项建议补充`, `${healthReport.warnings.length} suggestion(s)`)}
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-expanded={showAllChecks}
+                data-testid="overview-health-toggle-details"
+                onClick={() => setShowAllChecks(prev => !prev)}
+                className="ui-press inline-flex min-h-[40px] items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium text-zinc-600 hover:bg-white/80 hover:text-zinc-900 sm:min-h-[26px]"
+              >
+                <span>{L(`全部 ${healthReport.totalCount} 项`, `All ${healthReport.totalCount}`)}</span>
+                <ChevronRight
+                  size={12}
+                  className={`transition-transform duration-150 ${showAllChecks ? 'rotate-90' : ''}`}
+                />
+              </button>
+            </div>
 
-            <div className="space-y-2">
+            <div className="divide-y divide-zinc-100">
               {healthReport.issues.map(issue => {
                 const isBlocker = issue.severity === 'blocker';
                 return (
                   <div
                     key={issue.id}
                     data-testid={`overview-health-issue-${issue.id}`}
-                    className={`flex flex-col gap-2.5 rounded-xl border bg-white px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between ${
-                      isBlocker ? 'border-red-200/90' : 'border-amber-200/90'
-                    }`}
+                    className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
                   >
-                    <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                      <span
-                        className={`mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-lg ${
-                          isBlocker ? 'bg-red-50 text-red-600' : 'bg-amber-50 text-amber-700'
-                        }`}
-                      >
-                        {isBlocker ? <AlertCircle size={14}/> : <AlertTriangle size={14}/>}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[13px] font-semibold text-zinc-900">{issue.title}</span>
-                          <span className="rounded border border-zinc-200/80 bg-zinc-50 px-1.5 py-px font-mono text-[10px] text-zinc-500">
-                            {issue.id}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 text-[12px] leading-[1.5] text-zinc-600">{issue.description}</p>
-                      </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[13px] font-medium text-zinc-900">{issue.title}</div>
+                      <p className="mt-0.5 text-[12px] leading-[1.45] text-zinc-500">{issue.description}</p>
                     </div>
 
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:pl-2">
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:pl-3">
                       {issue.secondaryAction && (
                         <button
                           type="button"
@@ -397,7 +363,7 @@ export function SettingsOverviewPanel({
                         className={`ui-press inline-flex min-h-[40px] items-center justify-center gap-1 rounded-lg px-3 text-[12px] font-medium sm:min-h-[30px] ${
                           isBlocker
                             ? 'bg-accent text-accent-fg hover:opacity-90'
-                            : 'border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                            : 'border border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50'
                         }`}
                       >
                         <span>{issue.primaryAction.label}</span>
@@ -410,13 +376,13 @@ export function SettingsOverviewPanel({
             </div>
 
             <Disclosure open={showAllChecks}>
-              <div className="mt-3 grid grid-cols-1 gap-1.5 border-t border-zinc-200/70 pt-3 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-x-4 gap-y-1.5 border-t border-zinc-100 bg-zinc-50/45 px-4 py-3 sm:grid-cols-2">
                 {healthReport.checks.map(check => (
                   <div
                     key={check.id}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-white/90 px-2.5 py-1.5 text-[11.5px]"
+                    className="flex items-center justify-between gap-2 py-0.5 text-[12px]"
                   >
-                    <span className="inline-flex min-w-0 items-center gap-1.5 text-zinc-800">
+                    <span className="inline-flex min-w-0 items-center gap-1.5 text-zinc-700">
                       {check.status === 'ok' ? (
                         <CheckCircle2 size={13} className="shrink-0 text-emerald-600"/>
                       ) : check.status === 'blocker' ? (
@@ -424,73 +390,58 @@ export function SettingsOverviewPanel({
                       ) : (
                         <AlertTriangle size={13} className="shrink-0 text-amber-600"/>
                       )}
-                      <span className="truncate font-medium">{check.label}</span>
+                      <span className="truncate">{check.label}</span>
                     </span>
-                    <span className="shrink-0 truncate text-[11px] text-zinc-500">{check.summary}</span>
+                    <span className="shrink-0 truncate text-[11.5px] text-zinc-400">{check.summary}</span>
                   </div>
                 ))}
               </div>
             </Disclosure>
-          </SettingsCard>
+          </div>
         )}
       </section>
 
-      {/* ==================== 模块 B：当前生效总览（2×2 卡片网格） ==================== */}
-      <section data-settings-field="overview-effective-cards" className="scroll-mt-4">
-        <SettingsSectionHeader
-          icon={Activity}
-          title={L('当前生效总览', 'Active Configuration Snapshot')}
-          description={L(
-            '一眼确认当前运行的 AI 大脑、飞书通道、主会话自动化与消息提醒状态，点击卡片直达微调。',
-            'At-a-glance status of your active AI runtime, Lark channels, Main Session policies, and alerts.'
-          )}
-        />
+      {/* ==================== 模块 B：当前生效总览（极简 2×2 状态网格） ==================== */}
+      <section data-settings-field="overview-effective-cards" className="scroll-mt-4 space-y-2.5">
+        <div className="px-0.5 text-[12.5px] font-semibold text-zinc-700">
+          {L('当前生效配置', 'Active Setup')}
+        </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {/* 1. AI 大脑与引擎 */}
-          <SettingsCard padding="sm" className="flex flex-col justify-between gap-3">
-            <div className="flex items-start justify-between gap-2">
+          <SettingsCard padding="sm" className="flex flex-col justify-between gap-2.5">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
-                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-zinc-200/80 bg-zinc-50 text-accent">
-                  <Cpu size={15}/>
+                <Cpu size={14} className="shrink-0 text-zinc-400"/>
+                <span className="truncate text-[13px] font-semibold text-zinc-900">
+                  {L('大脑与引擎', 'Brain & Runtime')}
                 </span>
-                <div className="min-w-0">
-                  <div className="truncate text-[13px] font-semibold text-zinc-900">
-                    {L('AI 大脑与引擎', 'Brain & Runtime')}
-                  </div>
-                  <div className="truncate text-[11.5px] text-zinc-500">
-                    {L('CLI 助手 · 执行引擎 · LLM 接口', 'Agents · Engine · LLM endpoint')}
-                  </div>
-                </div>
               </div>
               <button
                 type="button"
                 aria-label={L('前往模型与运行引擎', 'Open Models & Engines')}
                 onClick={() => onNavigateDeep({ category: 'models-engines' })}
-                className="ui-press grid min-h-[40px] min-w-[40px] shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 sm:h-8 sm:w-8 sm:min-h-0 sm:min-w-0"
+                className="ui-press grid min-h-[40px] min-w-[40px] shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 sm:h-7 sm:w-7 sm:min-h-0 sm:min-w-0"
               >
-                <ChevronRight size={15}/>
+                <ChevronRight size={14}/>
               </button>
             </div>
 
             <div className="space-y-1.5 text-[12px]">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-zinc-500">{L('可用助手', 'Active Agents')}</span>
+                <span className="text-zinc-500">{L('可用助手', 'Agents')}</span>
                 <button
                   type="button"
                   onClick={() => onNavigateDeep({ category: 'agents' })}
-                  className="inline-flex min-w-0 items-center gap-1 font-medium text-zinc-800 hover:text-accent"
+                  className="truncate font-medium text-zinc-800 hover:text-accent"
                 >
-                  <Bot size={12} className="shrink-0 text-zinc-400"/>
-                  <span className="truncate">
-                    {activeAgents.length > 0
-                      ? L(`${activeAgents.length} 个（${activeAgents[0]!.name} 等）`, `${activeAgents.length} (${activeAgents[0]!.name})`)
-                      : L('0 个可用', '0 available')}
-                  </span>
+                  {activeAgents.length > 0
+                    ? L(`${activeAgents.length} 个（${activeAgents[0]!.name} 等）`, `${activeAgents.length} (${activeAgents[0]!.name})`)
+                    : L('0 个可用', '0 available')}
                 </button>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-zinc-500">{L('全局执行引擎', 'Default Engine')}</span>
+                <span className="text-zinc-500">{L('执行引擎', 'Engine')}</span>
                 <span className="truncate font-medium text-zinc-800">
                   {defaultEngineLabel}
                   {overrideEngineCount > 0
@@ -499,54 +450,43 @@ export function SettingsOverviewPanel({
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-zinc-500">{L('AI 辅助 LLM', 'AI Assist LLM')}</span>
-                <SettingsStatusPill tone={llm?.configured ? 'ok' : 'warn'} size="xs">
+                <span className="text-zinc-500">{L('AI 辅助 LLM', 'LLM Endpoint')}</span>
+                <span className={`truncate font-medium ${llm?.configured ? 'text-emerald-700' : 'text-amber-700'}`}>
                   {llm?.configured ? llm.model || L('已配置', 'Configured') : L('未配置', 'Not set')}
-                </SettingsStatusPill>
+                </span>
               </div>
             </div>
           </SettingsCard>
 
           {/* 2. 飞书与外部通道 */}
-          <SettingsCard padding="sm" className="flex flex-col justify-between gap-3">
-            <div className="flex items-start justify-between gap-2">
+          <SettingsCard padding="sm" className="flex flex-col justify-between gap-2.5">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
-                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-zinc-200/80 bg-zinc-50 text-accent">
-                  <LarkIcon size={15}/>
+                <LarkIcon size={14} className="shrink-0 text-zinc-400"/>
+                <span className="truncate text-[13px] font-semibold text-zinc-900">
+                  {L('飞书与通道', 'Lark & Channels')}
                 </span>
-                <div className="min-w-0">
-                  <div className="truncate text-[13px] font-semibold text-zinc-900">
-                    {L('飞书与外部通道', 'Lark & Channels')}
-                  </div>
-                  <div className="truncate text-[11.5px] text-zinc-500">
-                    {L('机器人长连接 · 个人分身 · 群正则', 'Lark Bots · Avatar · Regex rules')}
-                  </div>
-                </div>
               </div>
               <button
                 type="button"
                 aria-label={L('前往飞书机器人', 'Open Lark Bots')}
                 onClick={() => onNavigateDeep({ category: 'lark' })}
-                className="ui-press grid min-h-[40px] min-w-[40px] shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 sm:h-8 sm:w-8 sm:min-h-0 sm:min-w-0"
+                className="ui-press grid min-h-[40px] min-w-[40px] shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 sm:h-7 sm:w-7 sm:min-h-0 sm:min-w-0"
               >
-                <ChevronRight size={15}/>
+                <ChevronRight size={14}/>
               </button>
             </div>
 
             <div className="space-y-1.5 text-[12px]">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-zinc-500">{L('飞书机器人', 'Lark Bots')}</span>
-                <SettingsStatusPill
-                  tone={enabledBots.length > 0 ? 'ok' : totalBots > 0 ? 'warn' : 'neutral'}
-                  dot={enabledBots.length > 0}
-                  size="xs"
-                >
+                <span className={`font-medium ${enabledBots.length > 0 ? 'text-emerald-700' : 'text-zinc-500'}`}>
                   {enabledBots.length > 0
                     ? L(`${enabledBots.length} 在线`, `${enabledBots.length} online`)
                     : totalBots > 0
                       ? L(`${totalBots} 已配 · 未监听`, `${totalBots} idle`)
                       : L('未配置', 'None')}
-                </SettingsStatusPill>
+                </span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-zinc-500">{L('AI 飞书分身', 'Lark Avatar')}</span>
@@ -561,7 +501,7 @@ export function SettingsOverviewPanel({
                 </button>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-zinc-500">{L('群自动触发规则', 'Regex Rules')}</span>
+                <span className="text-zinc-500">{L('群自动触发', 'Regex Rules')}</span>
                 <button
                   type="button"
                   onClick={() => onNavigateDeep({ category: 'lark-regex' })}
@@ -574,34 +514,27 @@ export function SettingsOverviewPanel({
           </SettingsCard>
 
           {/* 3. 主会话与自动化 */}
-          <SettingsCard padding="sm" className="flex flex-col justify-between gap-3">
-            <div className="flex items-start justify-between gap-2">
+          <SettingsCard padding="sm" className="flex flex-col justify-between gap-2.5">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
-                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-zinc-200/80 bg-zinc-50 text-accent">
-                  <PawPrint size={15}/>
+                <PawPrint size={14} className="shrink-0 text-zinc-400"/>
+                <span className="truncate text-[13px] font-semibold text-zinc-900">
+                  {L('主会话与自动化', 'Main Session & Automation')}
                 </span>
-                <div className="min-w-0">
-                  <div className="truncate text-[13px] font-semibold text-zinc-900">
-                    {L('主会话与自动化', 'Main Session & Automation')}
-                  </div>
-                  <div className="truncate text-[11.5px] text-zinc-500">
-                    {L('主会话督办 · 崩溃恢复 · 定时任务', 'Companion · Recovery · Schedules')}
-                  </div>
-                </div>
               </div>
               <button
                 type="button"
                 aria-label={L('前往主会话与托管策略', 'Open Main Session & Policies')}
                 onClick={() => onNavigateDeep({ category: 'automation' })}
-                className="ui-press grid min-h-[40px] min-w-[40px] shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 sm:h-8 sm:w-8 sm:min-h-0 sm:min-w-0"
+                className="ui-press grid min-h-[40px] min-w-[40px] shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 sm:h-7 sm:w-7 sm:min-h-0 sm:min-w-0"
               >
-                <ChevronRight size={15}/>
+                <ChevronRight size={14}/>
               </button>
             </div>
 
             <div className="space-y-1.5 text-[12px]">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-zinc-500">{L('主会话状态', 'Main Session')}</span>
+                <span className="text-zinc-500">{L('主会话', 'Main Session')}</span>
                 {mainSessionId ? (
                   <button
                     type="button"
@@ -617,13 +550,13 @@ export function SettingsOverviewPanel({
                     onClick={onAdopt}
                     className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
                   >
-                    <span>{L('未认领 · 去认领', 'Not adopted · Adopt')}</span>
+                    <span>{L('去认领', 'Adopt')}</span>
                     <ArrowRight size={11}/>
                   </button>
                 )}
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-zinc-500">{L('崩溃自动恢复', 'Auto-Recovery')}</span>
+                <span className="text-zinc-500">{L('中断恢复', 'Auto-Recovery')}</span>
                 <span className="font-medium text-zinc-800">{recoveryModeLabel}</span>
               </div>
               <div className="flex items-center justify-between gap-2">
@@ -640,42 +573,35 @@ export function SettingsOverviewPanel({
           </SettingsCard>
 
           {/* 4. 消息提醒与打扰 */}
-          <SettingsCard padding="sm" className="flex flex-col justify-between gap-3">
-            <div className="flex items-start justify-between gap-2">
+          <SettingsCard padding="sm" className="flex flex-col justify-between gap-2.5">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
-                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-zinc-200/80 bg-zinc-50 text-accent">
-                  <Bell size={15}/>
+                <Bell size={14} className="shrink-0 text-zinc-400"/>
+                <span className="truncate text-[13px] font-semibold text-zinc-900">
+                  {L('消息提醒', 'Notifications')}
                 </span>
-                <div className="min-w-0">
-                  <div className="truncate text-[13px] font-semibold text-zinc-900">
-                    {L('消息提醒与打扰', 'Notifications & Noise')}
-                  </div>
-                  <div className="truncate text-[11.5px] text-zinc-500">
-                    {L('触发事件 · 提示音 · 飞书推 · 节流', 'Events · Sound · Lark push · Throttle')}
-                  </div>
-                </div>
               </div>
               <button
                 type="button"
                 aria-label={L('前往消息与打扰控制', 'Open Notifications')}
                 onClick={() => onNavigateDeep({ category: 'notifications' })}
-                className="ui-press grid min-h-[40px] min-w-[40px] shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 sm:h-8 sm:w-8 sm:min-h-0 sm:min-w-0"
+                className="ui-press grid min-h-[40px] min-w-[40px] shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 sm:h-7 sm:w-7 sm:min-h-0 sm:min-w-0"
               >
-                <ChevronRight size={15}/>
+                <ChevronRight size={14}/>
               </button>
             </div>
 
             <div className="space-y-1.5 text-[12px]">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-zinc-500">{L('通知与事件', 'Alerts & Events')}</span>
+                <span className="text-zinc-500">{L('提醒事件', 'Events')}</span>
                 <span className="truncate font-medium text-zinc-800">
                   {notifEnabled
                     ? activeEventLabels.join(' / ') || L('已开启', 'On')
-                    : L('已总关闭', 'Muted')}
+                    : L('已关闭', 'Muted')}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-zinc-500">{L('本机声音 / 弹窗', 'Sound / Popup')}</span>
+                <span className="text-zinc-500">{L('声音 / 弹窗', 'Sound / Popup')}</span>
                 <span className="truncate font-medium text-zinc-800">
                   {localNotifPrefs.soundEnabled ? L('声音开', 'Sound on') : L('静音', 'Muted')}
                   {' · '}
@@ -683,7 +609,7 @@ export function SettingsOverviewPanel({
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-zinc-500">{L('防打扰节流', 'Anti-Spam')}</span>
+                <span className="text-zinc-500">{L('防打扰', 'Anti-Spam')}</span>
                 <span className="truncate font-medium tabular-nums text-zinc-800">
                   {notifCfg
                     ? `≥${notifCfg.antiSpam.minDurationSec}s · ${Math.round(notifCfg.antiSpam.coalesceWindowMs / 1000)}s`
@@ -695,29 +621,29 @@ export function SettingsOverviewPanel({
         </div>
       </section>
 
-      {/* ==================== 模块 C：4 套安全可逆场景预设 ==================== */}
-      <section data-settings-field="overview-presets-section" className="scroll-mt-4">
-        <SettingsSectionHeader
-          icon={Wand2}
-          title={L('一键场景预设（可预览 · 随时撤销）', 'One-Click Scenario Presets (Preview & Undo)')}
-          description={L(
-            '不想逐项翻配置？挑选贴近你的工作流，先预览字段变更再应用；应用前自动备份快照，随时一键无损还原。',
-            'Pick a workflow preset, inspect the exact field diff before applying, and roll back cleanly in one click anytime.'
-          )}
-        />
+      {/* ==================== 模块 C：一键场景预设（极简无胶囊堆砌） ==================== */}
+      <section data-settings-field="overview-presets-section" className="scroll-mt-4 space-y-2.5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
+          <span className="text-[12.5px] font-semibold text-zinc-700">
+            {L('场景预设', 'Scenario Presets')}
+          </span>
+          <span className="text-[11.5px] text-zinc-400">
+            {L('先预览变更再应用，随时一键撤销', 'Preview diff before applying · instant undo')}
+          </span>
+        </div>
 
         {/* 回滚横幅 */}
         {undoRecord && (
           <div
             data-testid="overview-preset-undo-banner"
-            className="mb-3 flex flex-col gap-2.5 rounded-xl border border-blue-200/85 bg-blue-50/60 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+            className="flex flex-col gap-2 rounded-xl border border-blue-200/80 bg-blue-50/50 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
           >
-            <div className="flex min-w-0 items-center gap-2 text-[12.5px] text-blue-800">
-              <Sparkles size={14} className="shrink-0 text-blue-600"/>
+            <div className="flex min-w-0 items-center gap-2 text-[12px] text-blue-800">
+              <Sparkles size={13} className="shrink-0 text-blue-600"/>
               <span className="min-w-0 break-words font-medium">
                 {L(
-                  `最近已应用预设「${undoPresetName}」· 保留完整还原快照`,
-                  `Active preset "${undoPresetName}" · Full rollback snapshot ready`
+                  `已应用「${undoPresetName}」`,
+                  `Applied "${undoPresetName}"`
                 )}
               </span>
             </div>
@@ -726,17 +652,17 @@ export function SettingsOverviewPanel({
               data-testid="overview-preset-undo-btn"
               disabled={undoing || applyingPresetId !== null || webDenied}
               onClick={() => void handleUndoPreset()}
-              className="ui-press inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 text-[12px] font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 sm:min-h-[30px]"
+              className="ui-press inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-white px-2.5 text-[12px] font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 sm:min-h-[28px]"
             >
               {undoing ? <Spinner size={12}/> : <RotateCcw size={12}/>}
-              <span>{L('撤销并还原到应用前', 'Undo & restore previous')}</span>
+              <span>{L('撤销还原', 'Undo')}</span>
             </button>
           </div>
         )}
 
         {/* 应用/撤销反馈 */}
         {presetFeedback && (
-          <div className="mb-3">
+          <div>
             {presetFeedback.tone === 'error' ? (
               <SettingsEmptyOrErrorCard
                 kind="error"
@@ -748,7 +674,7 @@ export function SettingsOverviewPanel({
               <div
                 role="status"
                 data-testid="overview-preset-feedback"
-                className="ui-status-banner-in space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/75 px-3.5 py-2.5 text-[12px] text-emerald-800"
+                className="ui-status-banner-in space-y-2 rounded-xl border border-emerald-200/80 bg-emerald-50/60 px-3.5 py-2.5 text-[12px] text-emerald-800"
               >
                 <div className="flex items-center gap-2 font-medium">
                   <Check size={14} className="shrink-0 text-emerald-600"/>
@@ -776,7 +702,7 @@ export function SettingsOverviewPanel({
           </div>
         )}
 
-        {/* 4 套预设卡片网格 */}
+        {/* 4 套预设精简网格 */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {presets.map(preset => {
             const preview = presetPreviews[preset.id];
@@ -787,41 +713,23 @@ export function SettingsOverviewPanel({
                 key={preset.id}
                 fieldId={`preset-card-${preset.id}`}
                 padding="sm"
-                className={`flex flex-col justify-between gap-3 ${
+                className={`flex flex-col justify-between gap-2.5 ${
                   isSelected ? 'border-accent ring-1 ring-accent/25' : ''
                 }`}
               >
                 <div>
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <span className="text-[13.5px] font-semibold text-zinc-900">{preset.name}</span>
-                    {isApplied ? (
-                      <SettingsStatusPill tone="info" size="xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-semibold text-zinc-900">{preset.name}</span>
+                    {isApplied && (
+                      <span className="text-[11px] font-medium text-blue-700">
                         {L('当前已应用', 'Applied')}
-                      </SettingsStatusPill>
-                    ) : preset.zeroPrerequisites ? (
-                      <SettingsStatusPill tone="ok" size="xs">
-                        {L('开箱即用', 'Ready now')}
-                      </SettingsStatusPill>
-                    ) : (
-                      <SettingsStatusPill tone="neutral" size="xs">
-                        {preset.audience}
-                      </SettingsStatusPill>
+                      </span>
                     )}
                   </div>
-                  <p className="mt-1.5 text-[12px] leading-[1.5] text-zinc-600">{preset.summary}</p>
-                  <div className="mt-2.5 flex flex-wrap gap-1.5">
-                    {preset.highlights.map(hl => (
-                      <span
-                        key={hl}
-                        className="rounded-md border border-zinc-200/80 bg-zinc-50 px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-600"
-                      >
-                        {hl}
-                      </span>
-                    ))}
-                  </div>
+                  <p className="mt-1 line-clamp-2 text-[12px] leading-[1.45] text-zinc-500">{preset.summary}</p>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 border-t border-zinc-100 pt-2.5">
+                <div className="flex items-center justify-between gap-2 pt-1">
                   {!preview.canApply && preview.blockedAction ? (
                     <button
                       type="button"
@@ -830,29 +738,29 @@ export function SettingsOverviewPanel({
                         if (preview.blockedAction?.kind === 'adopt-main') onAdopt();
                         else if (preview.blockedAction?.target) onNavigateDeep(preview.blockedAction.target);
                       }}
-                      className="ui-press inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 text-[12px] font-medium text-amber-800 hover:bg-amber-100 sm:min-h-[32px]"
+                      className="ui-press inline-flex min-h-[40px] w-full items-center justify-center gap-1 rounded-lg border border-amber-200 bg-amber-50/70 px-3 text-[12px] font-medium text-amber-800 hover:bg-amber-100/70 sm:min-h-[30px]"
                     >
                       <span>{preview.blockedAction.label}</span>
                       <ArrowRight size={12}/>
                     </button>
                   ) : (
                     <>
-                      <span className="text-[11.5px] tabular-nums text-zinc-500">
+                      <span className="text-[11.5px] tabular-nums text-zinc-400">
                         {preview.changedCount > 0
-                          ? L(`将调整 ${preview.changedCount} 项配置`, `${preview.changedCount} change(s)`)
-                          : L('当前配置已与该预设一致', 'Already matches preset')}
+                          ? L(`调整 ${preview.changedCount} 项`, `${preview.changedCount} change(s)`)
+                          : L('已匹配', 'Matched')}
                       </span>
                       <button
                         type="button"
                         data-testid={`overview-preset-preview-${preset.id}`}
                         onClick={() => setPreviewingPresetId(curr => (curr === preset.id ? null : preset.id))}
-                        className={`ui-press inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg px-3 text-[12px] font-medium sm:min-h-[30px] ${
+                        className={`ui-press inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg px-2.5 text-[12px] font-medium sm:min-h-[28px] ${
                           isSelected
                             ? 'bg-accent text-accent-fg'
                             : 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900'
                         }`}
                       >
-                        <span>{isSelected ? L('收起预览', 'Close preview') : L('预览并应用', 'Preview & apply')}</span>
+                        <span>{isSelected ? L('收起', 'Close') : L('预览并应用', 'Preview')}</span>
                       </button>
                     </>
                   )}

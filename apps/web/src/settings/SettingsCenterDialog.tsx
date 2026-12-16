@@ -93,7 +93,7 @@ import {
 } from './settings-context';
 import { evaluateSettingsHealth, getEnabledLarkBots } from './settings-health';
 import { SettingsOverviewPanel } from './SettingsOverviewPanel';
-import { SettingsCard, SettingsSectionHeader, SettingsStatusPill } from './SettingsPrimitives';
+import { SettingsCard, SettingsStatusPill } from './SettingsPrimitives';
 import {
   getSettingsCategories,
   getSettingsCategoryMap,
@@ -305,12 +305,11 @@ function SettingsScrollPane({
   );
 }
 
-/** 统一平铺区块外壳：套用 SettingsSectionHeader 与锚点容器。 */
+/** 统一平铺区块外壳：macOS / Linear 克制分组标题与锚点容器。 */
 function SettingsFlatSection({
   sectionId,
   title,
   description,
-  icon,
   badge,
   divided = false,
   highlighted = false,
@@ -331,15 +330,19 @@ function SettingsFlatSection({
     <section
       data-settings-section={sectionId}
       data-testid={testId}
-      className={`scroll-mt-4 ${divided ? 'border-t border-zinc-200/75 pt-6' : ''}`}
+      className={`scroll-mt-4 ${divided ? 'border-t border-zinc-100 pt-5' : ''}`}
     >
-      <SettingsSectionHeader
-        icon={icon}
-        title={title}
-        description={description}
-        badge={badge}
-        className="px-0.5 pb-2.5"
-      />
+      <div className="mb-2.5 flex flex-wrap items-baseline justify-between gap-2 px-0.5">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h4 className="text-[12.5px] font-semibold tracking-[-.01em] text-zinc-700">{title}</h4>
+            {badge}
+          </div>
+          {description && (
+            <p className="mt-0.5 text-[11.5px] leading-[1.45] text-zinc-400">{description}</p>
+          )}
+        </div>
+      </div>
       <div
         className={`rounded-xl transition-opacity duration-200 ${
           highlighted ? 'ui-settings-flash' : ''
@@ -356,8 +359,6 @@ function GeneralFlatPanel({
   archivedCount,
   updateBadge,
   highlightedSection,
-  healthIssueCount,
-  onOpenOverview,
   onOpenThemeStudio,
   onQuickAction
 }: {
@@ -365,8 +366,6 @@ function GeneralFlatPanel({
   archivedCount: number;
   updateBadge: UpdateBadgeState | null;
   highlightedSection: SettingsSectionId | null;
-  healthIssueCount: number;
-  onOpenOverview(): void;
   onOpenThemeStudio(): void;
   onQuickAction(action: SettingsQuickActionId): void;
 }) {
@@ -383,7 +382,6 @@ function GeneralFlatPanel({
   const desktopUpdate = useDesktopUpdate();
   const pwa = usePwaInstall();
   const [showPwaGuide, setShowPwaGuide] = useState(false);
-  const [overviewHintDismissed, setOverviewHintDismissed] = useState(false);
 
   // 「系统与电源」卡片始终在非拒绝态展示（#32）：即使在非 macOS 或状态探测失败时也明确展示永不休眠状态与原因，
   // 保证用户无论点选还是搜索「永不休眠」都能稳定定位到可见入口。
@@ -427,53 +425,6 @@ function GeneralFlatPanel({
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
-      {/* 轻量总览与体检引导条（可一键关闭） */}
-      {!overviewHintDismissed && (
-        <SettingsCard
-          variant="subtle"
-          padding="sm"
-          data-testid="settings-general-overview-hint"
-          className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between"
-        >
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-zinc-200/80 bg-white text-accent">
-              <ShieldCheck size={15}/>
-            </span>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-1.5 text-[12.5px] font-semibold text-zinc-900">
-                <span>{t('settings.general.overviewHint.title')}</span>
-                {healthIssueCount > 0 && (
-                  <SettingsStatusPill tone="warn" size="xs">
-                    {L(`${healthIssueCount} 项待关注`, `${healthIssueCount} to review`)}
-                  </SettingsStatusPill>
-                )}
-              </div>
-              <p className="mt-0.5 text-[11.5px] text-zinc-500">{t('settings.general.overviewHint.desc')}</p>
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onOpenOverview}
-              className="ui-press inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 sm:min-h-[30px]"
-            >
-              <span>{t('settings.general.overviewHint.cta')}</span>
-              <ChevronRight size={13}/>
-            </button>
-            <HoverTooltip content={L('隐藏此提示', 'Dismiss hint')}>
-              <button
-                type="button"
-                aria-label={L('隐藏此提示', 'Dismiss hint')}
-                onClick={() => setOverviewHintDismissed(true)}
-                className="ui-press grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
-              >
-                <X size={13}/>
-              </button>
-            </HoverTooltip>
-          </div>
-        </SettingsCard>
-      )}
-
       {/* 1. 系统与电源（开机自启 / 永不休眠 / 屏幕常亮 — 首屏最醒目位置） */}
       {showPowerSection && (
         <SettingsFlatSection
@@ -1469,8 +1420,6 @@ function SettingsCenterDialogInner({
           archivedCount={archivedCount}
           updateBadge={updateBadge}
           highlightedSection={highlightedSection}
-          healthIssueCount={healthReport.issues.length}
-          onOpenOverview={() => navigate('overview')}
           onOpenThemeStudio={() => navigate('theme-studio')}
           onQuickAction={triggerQuickAction}
         />

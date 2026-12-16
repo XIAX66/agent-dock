@@ -794,43 +794,8 @@ export function ThemeStudioDialog({
           ? 'flex min-h-0 flex-1 flex-col overflow-hidden bg-white text-zinc-900'
           : 'ui-dialog flex h-[100dvh] w-full flex-col overflow-hidden bg-white text-zinc-900 shadow-[0_28px_90px_rgba(0,0,0,.28)] sm:h-[min(86dvh,760px)] sm:max-w-[940px] sm:rounded-2xl sm:border sm:border-zinc-200'}
       >
-        {/* 顶栏：独立弹窗保留完整大顶栏；嵌入设置中心时改用紧凑 SettingsSectionHeader */}
-        {embedded ? (
-          <div className="shrink-0 border-b border-zinc-100 px-4 pt-3 sm:px-5">
-            <SettingsSectionHeader
-              icon={Palette}
-              title={L("主题工坊", "Theme Studio")}
-              description={L("语义化配色引擎 · WCAG 对比度守护 · 支持 AI 定制、VS Code 插件导入与实时热切换", "Semantic palettes · WCAG contrast guard · AI creator, VS Code import & live switch")}
-              badge={
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex max-w-[180px] items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] font-medium text-zinc-700">
-                    <span className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-zinc-300" style={{ backgroundColor: activeTheme.tokens.accent }}/>
-                    <span className="truncate">{activeLocalizedTheme.name}</span>
-                  </span>
-                  {previewTheme && (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
-                      <Eye size={11}/>{L("正在预览", "Previewing")}
-                    </span>
-                  )}
-                </div>
-              }
-              actions={
-                <HoverTooltip content={L("恢复跟随系统的默认浅色 / 深色主题", "Restore system-following Default Light / Dark themes")}>
-                  <button
-                    type="button"
-                    disabled={busyId === 'reset'}
-                    onClick={() => void handleResetDefault()}
-                    aria-label={L("恢复默认主题", "Reset to Default Theme")}
-                    className="ui-press inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50 sm:h-8 sm:px-2.5"
-                  >
-                    <RotateCcw size={13}/>
-                    <span className="hidden sm:inline">{L("恢复默认", "Reset")}</span>
-                  </button>
-                </HoverTooltip>
-              }
-            />
-          </div>
-        ) : (
+        {/* 顶栏：仅独立弹窗保留大顶栏；嵌入设置中心时直接呈现单一工作区工具条，零重复标题 */}
+        {!embedded && (
         <div className="flex shrink-0 flex-wrap items-center gap-2.5 border-b border-zinc-200 px-4 py-3 sm:px-5">
           <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent ring-1 ring-inset ring-zinc-200/70">
             <Palette size={17}/>
@@ -880,8 +845,8 @@ export function ThemeStudioDialog({
         </div>
         )}
 
-        {/* 四大功能工作区标签条 */}
-        <div className="flex shrink-0 flex-col gap-2 border-b border-zinc-200/80 bg-zinc-50/60 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+        {/* 单一工作区标签条 */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-100 px-4 py-2.5 sm:px-6">
           <SlidingSegmented<StudioTab>
             ariaLabel={L("主题工坊工作区", "Theme Studio tabs")}
             role="tablist"
@@ -896,7 +861,7 @@ export function ThemeStudioDialog({
               setTab(next);
             }}
             className="w-full sm:w-auto"
-            itemClassName="px-1.5 text-[12px] sm:px-3"
+            itemClassName="px-2 text-[12px] sm:px-3"
             options={[
               { value: 'gallery', label: <><Palette size={13} className="hidden sm:inline"/><span className="truncate">{L("画廊", "Gallery")}</span></> },
               { value: 'ai', label: <><Sparkles size={13} className="hidden sm:inline"/><span className="truncate">{L("AI 定制", "AI")}</span></> },
@@ -904,10 +869,27 @@ export function ThemeStudioDialog({
               { value: 'editor', label: <><SlidersHorizontal size={13} className="hidden sm:inline"/><span className="truncate">{L("调色板", "Palette")}</span></> }
             ]}
           />
-          <div className="hidden items-center gap-2 text-[11.5px] text-zinc-500 sm:flex">
-            <span>{L("偏好：", "Mode: ")}{modePrefText}</span>
-            <span aria-hidden="true">·</span>
-            <span className="tabular-nums">{L("共", "")} {themes.length}  {L("套主题", " themes")}</span>
+          <div className="flex items-center gap-2 text-[11.5px] text-zinc-500">
+            {previewTheme && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                <Eye size={11}/>{L("预览中", "Previewing")}
+              </span>
+            )}
+            <span className="hidden md:inline">{modePrefText} · {activeLocalizedTheme.name}</span>
+            {embedded && (
+              <HoverTooltip content={L("恢复跟随系统的默认浅色 / 深色主题", "Restore system-following Default Light / Dark themes")}>
+                <button
+                  type="button"
+                  disabled={busyId === 'reset'}
+                  onClick={() => void handleResetDefault()}
+                  aria-label={L("恢复默认主题", "Reset to Default Theme")}
+                  className="ui-press inline-flex h-9 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-50 sm:h-7"
+                >
+                  <RotateCcw size={12}/>
+                  <span>{L("恢复默认", "Reset")}</span>
+                </button>
+              </HoverTooltip>
+            )}
           </div>
         </div>
 
@@ -965,7 +947,7 @@ export function ThemeStudioDialog({
                   ))}
                 </div>
                 <div className="flex flex-wrap items-center gap-2 sm:gap-1.5">
-                  <div className="relative min-w-0 flex-1 basis-full sm:w-52 sm:flex-none sm:basis-auto">
+                  <div className="relative min-w-0 flex-1 basis-full sm:w-56 sm:flex-none sm:basis-auto">
                     <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 sm:left-2.5 sm:h-3 sm:w-3"/>
                     <input
                       type="text"
@@ -988,20 +970,6 @@ export function ThemeStudioDialog({
                       </HoverTooltip>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setTab('ai')}
-                    className="ui-press inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-100 sm:h-7 sm:flex-none sm:gap-1 sm:px-2.5 sm:text-[12px]"
-                  >
-                    <Sparkles size={13} className="text-amber-600"/>{L("AI 定制", "AI Creator")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTab('vscode')}
-                    className="ui-press inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-100 sm:h-7 sm:flex-none sm:gap-1 sm:px-2.5 sm:text-[12px]"
-                  >
-                    <Upload size={13} className="text-blue-600"/>{L("导入 VS Code", "Import VS Code")}
-                  </button>
                 </div>
               </div>
 
@@ -1767,17 +1735,20 @@ function ThemeCard({
         </div>
       </button>
 
-      <div className="mt-2.5 flex items-center justify-between gap-1.5 border-t border-zinc-100 px-0.5 pt-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-1">
-          <span className="inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[10.5px] text-zinc-600">
-            {theme.mode === 'dark' ? <Moon size={10}/> : <Sun size={10}/>}
-            {theme.mode === 'dark' ? L("深色", "Dark") : L("浅色", "Light")}
-          </span>
-          <span className={`rounded-full border px-1.5 py-0.5 text-[10.5px] font-medium ${badge.className}`}>
-            {badge.label}
-          </span>
+      <div className="mt-2 flex items-center justify-between gap-1.5 px-0.5 pt-1">
+        <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-zinc-400">
+          <span>{theme.mode === 'dark' ? L("深色", "Dark") : L("浅色", "Light")}</span>
+          {theme.source !== 'builtin' && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">{badge.label}</span>
+            </>
+          )}
           {isDefaultBuiltin && (
-            <span className="rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500">{L("默认", "Default")}</span>
+            <>
+              <span aria-hidden="true">·</span>
+              <span>{L("默认", "Default")}</span>
+            </>
           )}
         </div>
 

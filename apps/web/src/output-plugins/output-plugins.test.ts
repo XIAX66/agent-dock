@@ -258,14 +258,10 @@ describe('Web Output Plugins system', () => {
     );
     expect(html).toContain('data-testid="output-plugins-center"');
     expect(html).toContain('data-testid="output-plugins-global-scope-banner"');
-    expect(html).toContain('全局默认开关 · 仅影响未单独覆写的会话，不会强行覆盖已在单会话里单独配置的插件');
-    expect(html).toContain('交互插件中心');
+    expect(html).toContain('全局默认仅影响未单独覆写的会话');
     expect(html).toContain('询问卡片（AskUserQuestion）');
     expect(html).toContain('操作确认卡（ConfirmAction）');
     expect(html).toContain('富文本排版块（metrics / steps）');
-    expect(html).toContain('Markdown 块');
-    expect(html).toContain('Web 富文本');
-    expect(html).toContain('飞书降级');
     expect(html).toContain('默认关闭');
     expect(html).toContain('发布审批卡');
     expect(html).toContain('部署参数表');
@@ -298,10 +294,7 @@ describe('Web Output Plugins system', () => {
       )
     );
     expect(enHtml).toContain('Rich Blocks (metrics / steps)');
-    expect(enHtml).toContain('Markdown Blocks');
-    expect(enHtml).toContain('Web Rich');
-    expect(enHtml).toContain('Lark Fallback');
-    expect(enHtml).toContain('Default Off');
+    expect(enHtml).toContain('Off by default');
     expect(enHtml).toContain(`data-testid="plugin-center-card-${BUILTIN_RICH_BLOCKS_PLUGIN_ID}"`);
     expect(enHtml).toContain('data-plugin-enabled="false"');
     expect(/[\u4e00-\u9fff]/.test(enHtml)).toBe(false);

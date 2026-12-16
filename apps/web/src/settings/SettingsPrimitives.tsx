@@ -15,8 +15,7 @@ import {
   Inbox,
   Layers,
   RotateCcw,
-  Save,
-  SlidersHorizontal
+  Save
 } from 'lucide-react';
 import { Disclosure } from '../Disclosure';
 import { useBi } from '../i18n';
@@ -123,16 +122,16 @@ export interface SettingsCardProps extends Omit<HTMLAttributes<HTMLDivElement>, 
 }
 
 const CARD_VARIANT_STYLES: Record<SettingsCardVariant, string> = {
-  default: 'border-zinc-200/85 bg-white shadow-[0_1px_2px_rgba(0,0,0,.028)]',
-  subtle: 'border-zinc-200/75 bg-zinc-50/75',
-  warning: 'border-amber-200/90 bg-amber-50/55',
-  danger: 'border-red-200/90 bg-red-50/55'
+  default: 'border-zinc-200/80 bg-white',
+  subtle: 'border-zinc-200/70 bg-zinc-50/60',
+  warning: 'border-amber-200/85 bg-amber-50/45',
+  danger: 'border-red-200/85 bg-red-50/45'
 };
 
 const CARD_PADDING_STYLES: Record<'none' | 'sm' | 'md', string> = {
   none: '',
   sm: 'p-3 sm:p-3.5',
-  md: 'p-4 sm:p-5'
+  md: 'p-4'
 };
 
 export function SettingsCard({
@@ -152,6 +151,91 @@ export function SettingsCard({
       className={`relative min-w-0 scroll-mt-4 rounded-xl border transition-colors ${CARD_VARIANT_STYLES[variant]} ${CARD_PADDING_STYLES[padding]} ${className}`}
     >
       {children}
+    </div>
+  );
+}
+
+/* ============================================================================
+ * 2b. SettingsGroup & SettingsRow — macOS / Linear 极简分组列表原语（无套娃边框）
+ * ============================================================================ */
+
+export interface SettingsGroupProps {
+  title?: ReactNode;
+  description?: ReactNode;
+  actions?: ReactNode;
+  sectionId?: SettingsSectionId | string;
+  fieldId?: string;
+  className?: string;
+  children?: ReactNode;
+}
+
+export function SettingsGroup({
+  title,
+  description,
+  actions,
+  sectionId,
+  fieldId,
+  className = '',
+  children
+}: SettingsGroupProps) {
+  return (
+    <section
+      {...(sectionId ? { 'data-settings-section': sectionId } : {})}
+      {...(fieldId ? { 'data-settings-field': fieldId } : {})}
+      className={`min-w-0 scroll-mt-4 space-y-2 ${className}`}
+    >
+      {(title || actions) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+          <div className="min-w-0">
+            {title && (
+              <h3 className="text-[12.5px] font-semibold tracking-[-.01em] text-zinc-700">{title}</h3>
+            )}
+            {description && (
+              <p className="mt-0.5 text-[11.5px] leading-[1.45] text-zinc-500">{description}</p>
+            )}
+          </div>
+          {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
+        </div>
+      )}
+      <div className="min-w-0 overflow-hidden rounded-xl border border-zinc-200/80 bg-white divide-y divide-zinc-100">
+        {children}
+      </div>
+    </section>
+  );
+}
+
+export interface SettingsRowProps {
+  title: ReactNode;
+  description?: ReactNode;
+  control?: ReactNode;
+  fieldId?: string;
+  className?: string;
+  children?: ReactNode;
+}
+
+export function SettingsRow({
+  title,
+  description,
+  control,
+  fieldId,
+  className = '',
+  children
+}: SettingsRowProps) {
+  return (
+    <div
+      {...(fieldId ? { 'data-settings-field': fieldId } : {})}
+      className={`min-w-0 scroll-mt-4 px-4 py-3 ${className}`}
+    >
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+        <div className="min-w-0 flex-1">
+          <div className="text-[13px] font-medium leading-[1.35] text-zinc-900">{title}</div>
+          {description && (
+            <p className="mt-0.5 text-[11.5px] leading-[1.45] text-zinc-500">{description}</p>
+          )}
+        </div>
+        {control && <div className="flex shrink-0 items-center gap-2">{control}</div>}
+      </div>
+      {children && <div className="mt-2.5 min-w-0">{children}</div>}
     </div>
   );
 }
@@ -262,66 +346,58 @@ export function SettingsDisclosureSection({
   }, [deepLink?.expandAdvancedGroup, deepLink?.nonce, groupId]);
 
   const badgeText = customizedLabel ?? L(`已自定义 ${customizedCount} 项`, `${customizedCount} customized`);
-  const visibleChips = !isOpen && summaryChips?.length ? summaryChips.filter(Boolean) : [];
+  const visibleChips = !isOpen && summaryChips?.length ? summaryChips.filter(Boolean).slice(0, 3) : [];
+  const summaryLine = visibleChips.join(' · ');
 
   return (
     <div
       data-settings-disclosure={groupId}
       data-settings-field={fieldId ?? groupId}
       data-open={isOpen ? 'true' : 'false'}
-      className={`relative min-w-0 scroll-mt-4 overflow-hidden rounded-xl border border-zinc-200/80 bg-zinc-50/45 transition-colors ${isOpen ? 'border-zinc-200 bg-white shadow-[0_1px_2px_rgba(0,0,0,.025)]' : 'hover:border-zinc-300/80'} ${className}`}
+      className={`relative min-w-0 scroll-mt-4 overflow-hidden rounded-xl border border-zinc-200/75 bg-white transition-colors ${isOpen ? 'border-zinc-200' : 'hover:border-zinc-300/80'} ${className}`}
     >
       <button
         type="button"
         aria-expanded={isOpen}
         data-testid={`settings-disclosure-trigger-${groupId}`}
         onClick={() => setOpen(!isOpen)}
-        className="flex min-h-[46px] w-full min-w-0 items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-zinc-50/90 sm:min-h-[42px] sm:px-4"
+        className="flex min-h-[44px] w-full min-w-0 items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-zinc-50/75 sm:min-h-[40px]"
       >
-        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <ChevronRight
-            size={15}
+            size={14}
             aria-hidden="true"
-            className={`mt-0.5 shrink-0 text-zinc-400 transition-transform duration-200 ${isOpen ? 'rotate-90 text-zinc-700' : ''}`}
+            className={`shrink-0 text-zinc-400 transition-transform duration-200 ${isOpen ? 'rotate-90 text-zinc-700' : ''}`}
           />
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {icon && (
-                <span className="inline-flex shrink-0 text-zinc-500" aria-hidden="true">
-                  {renderIcon(icon, 14)}
-                </span>
-              )}
-              <span className="text-[13px] font-medium text-zinc-800">{title}</span>
-              {customizedCount > 0 && (
-                <SettingsStatusPill tone="info" size="xs">
-                  {badgeText}
-                </SettingsStatusPill>
-              )}
-            </div>
-            {description && (
-              <p className="mt-0.5 text-[11.5px] leading-[1.45] text-zinc-500">{description}</p>
-            )}
-            {visibleChips.length > 0 && (
-              <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                {visibleChips.map((chip, idx) => (
-                  <span
-                    key={`${chip}-${idx}`}
-                    className="inline-flex max-w-full items-center truncate rounded-md border border-zinc-200/80 bg-white px-1.5 py-0.5 text-[10.5px] text-zinc-600"
-                  >
-                    {chip}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
+          {icon && (
+            <span className="inline-flex shrink-0 text-zinc-400" aria-hidden="true">
+              {renderIcon(icon, 14)}
+            </span>
+          )}
+          <span className="truncate text-[13px] font-medium text-zinc-800">{title}</span>
+          {customizedCount > 0 && (
+            <span className="shrink-0 whitespace-nowrap rounded-full bg-blue-50 px-1.5 py-px text-[10.5px] font-medium tabular-nums text-blue-700">
+              {badgeText}
+            </span>
+          )}
         </div>
-        <span className="shrink-0 whitespace-nowrap text-[11px] font-medium text-zinc-400">
-          {isOpen ? L('收起', 'Hide') : L('展开', 'Show')}
-        </span>
+        <div className="flex min-w-0 shrink-0 items-center gap-2.5">
+          {summaryLine && (
+            <span className="hidden max-w-[240px] truncate text-[11.5px] text-zinc-400 sm:inline">
+              {summaryLine}
+            </span>
+          )}
+          <span className="shrink-0 whitespace-nowrap text-[11.5px] text-zinc-400">
+            {isOpen ? L('收起', 'Hide') : L('展开', 'Show')}
+          </span>
+        </div>
       </button>
 
       <Disclosure open={isOpen}>
-        <div className="border-t border-zinc-200/70 bg-white px-3.5 py-3.5 sm:px-4 sm:py-4">
+        <div className="border-t border-zinc-100 bg-white px-4 py-3.5">
+          {description && (
+            <p className="mb-3 text-[12px] leading-[1.5] text-zinc-500">{description}</p>
+          )}
           {children}
         </div>
       </Disclosure>
@@ -330,7 +406,7 @@ export function SettingsDisclosureSection({
 }
 
 /* ============================================================================
- * 5. SettingsPipelineStrip — 极简 3 节点链路图条（谁来收 → 进哪聊 → 谁来回）
+ * 5. SettingsPipelineStrip — 极简 3 节点单行链路条（无套娃卡片，谁来收 → 进哪聊 → 谁来回）
  * ============================================================================ */
 
 export type SettingsPipelineRole = 'receive' | 'route' | 'reply';
@@ -352,101 +428,80 @@ export interface SettingsPipelineStripProps {
   className?: string;
 }
 
-const PIPELINE_STATUS_STYLES: Record<SettingsPipelineStatus, { box: string; dot: string; label: string }> = {
+const PIPELINE_STATUS_STYLES: Record<SettingsPipelineStatus, { row: string; dot: string; label: string }> = {
   ok: {
-    box: 'border-zinc-200/85 bg-white hover:border-zinc-300',
+    row: 'hover:bg-zinc-100/70',
     dot: 'bg-emerald-500',
     label: 'text-zinc-500'
   },
   warn: {
-    box: 'border-amber-200/90 bg-amber-50/55 hover:border-amber-300',
+    row: 'bg-amber-50/45 hover:bg-amber-50/80',
     dot: 'bg-amber-500',
     label: 'text-amber-800'
   },
   blocker: {
-    box: 'border-red-200/90 bg-red-50/55 hover:border-red-300',
+    row: 'bg-red-50/45 hover:bg-red-50/80',
     dot: 'bg-red-500',
     label: 'text-red-700'
   },
   muted: {
-    box: 'border-zinc-200/75 bg-zinc-50/75 hover:border-zinc-300',
+    row: 'hover:bg-zinc-100/60',
     dot: 'bg-zinc-400',
     label: 'text-zinc-500'
   }
 };
 
-export function SettingsPipelineStrip({ title, steps, className = '' }: SettingsPipelineStripProps) {
+export function SettingsPipelineStrip({ steps, className = '' }: SettingsPipelineStripProps) {
   if (steps.length === 0) return null;
 
   return (
     <div
       data-testid="settings-pipeline-strip"
-      className={`min-w-0 rounded-xl border border-zinc-200/80 bg-zinc-50/60 p-3 sm:p-3.5 ${className}`}
+      className={`min-w-0 overflow-hidden rounded-xl border border-zinc-200/80 bg-zinc-50/55 ${className}`}
     >
-      {title && (
-        <div className="mb-2 flex items-center gap-1.5 px-0.5 text-[11px] font-semibold tracking-[.02em] text-zinc-500">
-          <SlidersHorizontal size={12} className="shrink-0 text-accent" aria-hidden="true"/>
-          <span className="truncate">{title}</span>
-        </div>
-      )}
-
-      {/* 桌面端横向链路，移动端（<640px，390px 视口）自动切为纵向紧凑 3 行零横向溢出 */}
-      <div className="flex flex-col gap-1.5 sm:flex-row sm:items-stretch sm:gap-2">
+      {/* 桌面端单条三段无内边框；移动端（<640px）自动纵向紧凑分栏零横向溢出 */}
+      <div className="flex flex-col divide-y divide-zinc-200/70 sm:flex-row sm:items-stretch sm:divide-x sm:divide-y-0">
         {steps.map((step, index) => {
           const tone = PIPELINE_STATUS_STYLES[step.status];
           const clickable = typeof step.onClick === 'function';
           const content = (
-            <>
-              <div className="flex items-center justify-between gap-1.5">
-                <span className={`inline-flex min-w-0 items-center gap-1.5 text-[11px] font-medium ${tone.label}`}>
-                  <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${tone.dot}`}/>
-                  <span className="truncate">{step.label}</span>
-                </span>
-                {clickable && (
-                  <ChevronRight
-                    size={13}
-                    aria-hidden="true"
-                    className="shrink-0 text-zinc-400 transition-transform group-hover:translate-x-0.5 group-hover:text-zinc-700"
-                  />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${tone.dot}`}/>
+                <span className={`shrink-0 text-[11px] font-medium ${tone.label}`}>{step.label}</span>
+                {index < steps.length - 1 && (
+                  <ArrowRight size={11} aria-hidden="true" className="ml-auto hidden shrink-0 text-zinc-300 sm:block"/>
                 )}
               </div>
-              <div className="mt-1 truncate text-[12.5px] font-semibold text-zinc-900">{step.value}</div>
+              <div className="mt-0.5 flex items-baseline gap-1.5 min-w-0">
+                <span className="truncate text-[12.5px] font-medium text-zinc-900">{step.value}</span>
+                {step.hint && (
+                  <span className="hidden min-w-0 truncate text-[11px] text-zinc-400 md:inline">· {step.hint}</span>
+                )}
+              </div>
               {step.hint && (
-                <div className="mt-0.5 min-w-0 truncate text-[11px] leading-[1.4] text-zinc-500">{step.hint}</div>
+                <div className="mt-0.5 min-w-0 truncate text-[11px] text-zinc-400 md:hidden">{step.hint}</div>
               )}
-            </>
+            </div>
           );
 
-          const nodeClass = `group relative flex min-w-0 flex-1 flex-col justify-center rounded-lg border px-3 py-2 text-left transition-colors ${tone.box} ${
-            clickable ? 'ui-press min-h-[48px] cursor-pointer sm:min-h-0' : ''
+          const nodeClass = `group flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left transition-colors ${tone.row} ${
+            clickable ? 'ui-press min-h-[44px] cursor-pointer sm:min-h-0' : ''
           }`;
 
-          return (
-            <div key={step.id ?? `${step.role}-${index}`} className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-2">
-              {clickable ? (
-                <button
-                  type="button"
-                  data-pipeline-role={step.role}
-                  onClick={step.onClick}
-                  className={nodeClass}
-                >
-                  {content}
-                </button>
-              ) : (
-                <div data-pipeline-role={step.role} className={nodeClass}>
-                  {content}
-                </div>
-              )}
-              {index < steps.length - 1 && (
-                <>
-                  <div className="hidden shrink-0 items-center justify-center text-zinc-300 sm:flex" aria-hidden="true">
-                    <ArrowRight size={14}/>
-                  </div>
-                  <div className="flex h-3 items-center pl-4 sm:hidden" aria-hidden="true">
-                    <span className="h-full w-px bg-zinc-300/80"/>
-                  </div>
-                </>
-              )}
+          return clickable ? (
+            <button
+              key={step.id ?? `${step.role}-${index}`}
+              type="button"
+              data-pipeline-role={step.role}
+              onClick={step.onClick}
+              className={nodeClass}
+            >
+              {content}
+            </button>
+          ) : (
+            <div key={step.id ?? `${step.role}-${index}`} data-pipeline-role={step.role} className={nodeClass}>
+              {content}
             </div>
           );
         })}
@@ -456,7 +511,7 @@ export function SettingsPipelineStrip({ title, steps, className = '' }: Settings
 }
 
 /* ============================================================================
- * 6. SettingsScopeBanner — 全局默认 → 局部覆写继承关系提示条
+ * 6. SettingsScopeBanner — 全局默认 → 局部覆写继承关系提示条（克制单行）
  * ============================================================================ */
 
 export type SettingsScopeKind = 'inherited' | 'overridden' | 'global';
@@ -488,46 +543,41 @@ export function SettingsScopeBanner({
 
   const containerStyle =
     scope === 'overridden'
-      ? 'border-blue-200/85 bg-blue-50/60 text-blue-800'
-      : 'border-zinc-200/80 bg-zinc-50/80 text-zinc-600';
+      ? 'border-blue-200/75 bg-blue-50/40 text-blue-800'
+      : 'border-zinc-200/75 bg-zinc-50/50 text-zinc-600';
 
-  const pillTone: SettingsStatusTone =
-    scope === 'overridden' ? 'info' : scope === 'global' ? 'accent' : 'neutral';
-
-  const pillLabel =
+  const labelText =
     scope === 'overridden'
       ? L('已局部覆写', 'Overridden')
       : scope === 'global'
         ? L('全局默认', 'Global default')
-        : L('沿用全局默认', 'Inherits global');
+        : L('沿用全局', 'Inherits global');
 
   return (
     <div
       data-settings-scope={scope}
-      className={`flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px] leading-[1.45] ${containerStyle} ${className}`}
+      className={`flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-[12px] leading-[1.45] ${containerStyle} ${className}`}
     >
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-        <span className="inline-flex shrink-0 items-center gap-1.5">
-          <Layers size={13} className="shrink-0 opacity-75" aria-hidden="true"/>
-          <SettingsStatusPill tone={pillTone} size="xs">
-            {pillLabel}
-          </SettingsStatusPill>
+        <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-zinc-700">
+          <Layers size={13} className="shrink-0 text-zinc-400" aria-hidden="true"/>
+          <span>{labelText}</span>
         </span>
-        <span className="min-w-0 break-words">
+        <span className="min-w-0 break-words text-zinc-500">
           {scope === 'overridden' && overrideSummary ? overrideSummary : globalSummary}
         </span>
       </div>
 
       {(onJumpToGlobal || (scope === 'overridden' && onResetToGlobal)) && (
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           {onJumpToGlobal && (
             <button
               type="button"
               onClick={onJumpToGlobal}
-              className="ui-press inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-zinc-200/90 bg-white px-2.5 text-[11.5px] font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 sm:min-h-[26px]"
+              className="ui-press inline-flex min-h-[34px] items-center gap-0.5 text-[12px] font-medium text-zinc-600 hover:text-zinc-900 sm:min-h-[24px]"
             >
               <span>{jumpLabel ?? L('查看全局', 'View global')}</span>
-              <ChevronRight size={12}/>
+              <ChevronRight size={13}/>
             </button>
           )}
           {scope === 'overridden' && onResetToGlobal && (

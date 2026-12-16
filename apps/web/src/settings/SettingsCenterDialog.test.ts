@@ -433,7 +433,7 @@ describe('SettingsCenterDialog 5-group / 12-category rendering, Overview, Genera
     expect(html).toContain('data-testid="settings-tool-archived"');
     expect(html).toContain('data-testid="settings-tool-import"');
     expect(html).toContain('data-testid="settings-tool-share"');
-    expect(html).toContain('data-testid="settings-general-overview-hint"');
+    expect(html).not.toContain('data-testid="settings-general-overview-hint"');
   });
 
   it('never renders a 2nd-level sub-tab bar in any of the 12 flat categories', () => {

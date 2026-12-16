@@ -471,7 +471,6 @@ describe('Execution Engine timeline & degradation UI', () => {
     expect(zhHtml).toContain('Herdr (Direct CLI)');
     expect(zhHtml).toContain('Herdr 已连接（v0.9.5）');
     expect(zhHtml).toContain('共享默认会话');
-    expect(zhHtml).toContain('Antigravity');
     // 渐进式披露：默认折叠 3 个高级区块并展示已自定义摘要
     expect(zhHtml).toContain('data-settings-disclosure="engines-per-agent-advanced"');
     expect(zhHtml).toContain('data-settings-disclosure="engines-socket-advanced"');
@@ -485,6 +484,7 @@ describe('Execution Engine timeline & degradation UI', () => {
         )
       )
     );
+    expect(zhExpandedHtml).toContain('Antigravity');
     expect(zhExpandedHtml).toContain('Trae CLI JSONL');
     expect(zhExpandedHtml).toContain('Herdr PTY 托管');
 
@@ -667,18 +667,18 @@ describe('Execution Engine timeline & degradation UI', () => {
     };
 
     const missingZh = renderPanel('zh-CN', missingOverview);
-    expect(missingZh).toContain('一键自动安装 Herdr');
+    expect(missingZh).toContain('一键安装 Herdr');
     expect(missingZh).toContain('herder-auto-install-btn');
     expect(missingZh).toContain('herder-manual-install-toggle');
     expect(missingZh).toContain('~/.agentdock/bin/herdr');
 
     const missingEn = renderPanel('en-US', missingOverview);
-    expect(missingEn).toContain('Auto-Install Herdr');
+    expect(missingEn).toContain('Install Herdr');
     expect(missingEn).toContain('herder-auto-install-btn');
     expect(missingEn).toContain('~/.agentdock/bin/herdr');
     expect(CJK_RE.test(missingEn)).toBe(false);
 
-    // 2. Managed binary installed -> AgentDock Managed badge + Reinstall / Check Update button
+    // 2. Managed binary installed -> AgentDock Managed badge + Update button
     const managedOverview = sampleOverview();
     managedOverview.herderStatus = {
       ...managedOverview.herderStatus,
@@ -690,11 +690,11 @@ describe('Execution Engine timeline & degradation UI', () => {
     };
     const managedZh = renderPanel('zh-CN', managedOverview);
     expect(managedZh).toContain('AgentDock 托管 · ~/.agentdock/bin/herdr');
-    expect(managedZh).toContain('重新安装 / 检查更新');
+    expect(managedZh).toContain('herder-reinstall-btn');
 
     const managedEn = renderPanel('en-US', managedOverview);
     expect(managedEn).toContain('AgentDock Managed · ~/.agentdock/bin/herdr');
-    expect(managedEn).toContain('Reinstall / Check Update');
+    expect(managedEn).toContain('herder-reinstall-btn');
     expect(CJK_RE.test(managedEn)).toBe(false);
 
     // 3. In-progress downloading state -> live progress bar
