@@ -16,6 +16,8 @@ import {
 import { describeQueuedTask, isInteractionOrigin } from './queued-task-display';
 import {
   EMOJI_TRIGGER_ORIGIN,
+  eventRenderSignature,
+  groupRenderSignature,
   type TimelineEvent,
   type TimelineSection,
   type TimelineTurn
@@ -82,8 +84,9 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function stripImageReferenceLines(text: string): string {
-  return text
+function stripImageReferenceLines(text: string): { text: string; firstImageName?: string } {
+  let firstImageName: string | undefined;
+  const kept = text
     .split('\n')
     .filter(line => {
       const match = line.match(/^(?:\/file|\[文件\]|\[图片\])\s+(.+)$/);
@@ -91,9 +94,15 @@ function stripImageReferenceLines(text: string): string {
       const path = match[1]!.trim();
       const ext = path.split('.').pop()?.toLowerCase();
       if (!ext || !IMAGE_UPLOAD_EXTENSIONS.has(`.${ext}`)) return true;
-      return !path.includes('.agentdock/uploads');
+      if (!path.includes('.agentdock/uploads')) return true;
+      if (!firstImageName) {
+        const base = workspaceBasename(path);
+        if (base && base !== '.' && base !== '..') firstImageName = base;
+      }
+      return false;
     })
     .join('\n');
+  return firstImageName ? { text: kept, firstImageName } : { text: kept };
 }
 
 /** 去除 Markdown 常见装饰记号并压缩为紧凑单行纯文本。 */
@@ -207,7 +216,8 @@ function resolveNavigableUserPrompt(
       : bi(`小猫${suffix}`, `Kitten${suffix}`, locale);
   }
 
-  const withoutMediaLines = stripPdfReferenceLines(stripImageReferenceLines(rawText));
+  const strippedImages = stripImageReferenceLines(rawText);
+  const withoutMediaLines = stripPdfReferenceLines(strippedImages.text);
   const readingRef = parsePaperReadingMessageHeader(withoutMediaLines);
   const afterPaperHeader = readingRef ? readingRef.body : withoutMediaLines;
   const strippedRule = stripLegacyPaperCitationRule(afterPaperHeader);
@@ -229,6 +239,14 @@ function resolveNavigableUserPrompt(
   if (readingRef?.title) {
     const paperTitle = cleanPreviewText(readingRef.title, 120);
     if (paperTitle) return { title: paperTitle, ...(sourceBadge ? { sourceBadge } : {}) };
+  }
+
+  if (strippedImages.firstImageName) {
+    const imageTitle = cleanPreviewText(
+      `${bi('[图片]', '[Image]', locale)} ${strippedImages.firstImageName}`,
+      120
+    );
+    if (imageTitle) return { title: imageTitle, ...(sourceBadge ? { sourceBadge } : {}) };
   }
 
   const rawFallback = cleanPreviewText(rawText, 120);
@@ -416,12 +434,17 @@ function resolveTurnStatus(
   hasAssistantPreview: boolean
 ): TurnNavStatus {
   let hasErrorEvent = false;
-  let lastTaskStatus = '';
+  let lastTaskStatus = turn.taskStatus ?? '';
   for (const section of turn.sections) {
     if (section.kind === 'activity' && section.taskStatus) {
       lastTaskStatus = section.taskStatus;
-    } else if (section.kind === 'event' && section.event.type === 'error') {
-      hasErrorEvent = true;
+    } else if (section.kind === 'event') {
+      if (section.taskStatus && !lastTaskStatus) {
+        lastTaskStatus = section.taskStatus;
+      }
+      if (section.event.type === 'error') {
+        hasErrorEvent = true;
+      }
     }
   }
 
@@ -449,15 +472,84 @@ interface TurnBaseExtract {
   timestamp?: string;
 }
 
-const terminalTurnExtractCache = new Map<string, WeakMap<TimelineTurn, TurnBaseExtract | null>>();
+interface CachedTurnExtractEntry {
+  signature: string;
+  value: TurnBaseExtract | null;
+}
 
-function getTurnCacheForLocale(locale: Locale): WeakMap<TimelineTurn, TurnBaseExtract | null> {
-  let cache = terminalTurnExtractCache.get(locale);
+const MAX_CACHED_TURNS_PER_LOCALE = 600;
+const terminalTurnExtractCache = new WeakMap<
+  OutputPluginRegistry,
+  Map<string, Map<string, CachedTurnExtractEntry>>
+>();
+
+function hashStringFNV1a(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+/**
+ * 为已进入终态的轮次计算轻量内容签名：
+ * 覆盖轮次元数据与各段事件/活动组签名（含文本内容哈希），
+ * 既能让流式更新新建的 `TimelineTurn` 对象命中缓存，又能在历史事件修正时自动失效。
+ */
+function computeTerminalTurnSignature(turn: TimelineTurn): string {
+  const parts: string[] = [
+    turn.turnId,
+    turn.sentAt ?? '',
+    turn.completedAt ?? '',
+    turn.taskStatus ?? '',
+    String(turn.sections.length)
+  ];
+  for (const section of turn.sections) {
+    if (section.kind === 'activity') {
+      parts.push(`a:${section.id}:${section.taskStatus}:${section.groups.map(groupRenderSignature).join(';')}`);
+    } else {
+      const ev = section.event;
+      const text = typeof ev.data.text === 'string' ? hashStringFNV1a(ev.data.text) : '';
+      const origin = typeof ev.data.origin === 'string' ? ev.data.origin : '';
+      const responder = typeof ev.data.responderName === 'string' ? ev.data.responderName : '';
+      parts.push(
+        `e:${ev.id}:${ev.type}:${ev.timestamp ?? ''}:${eventRenderSignature(ev)}:${origin}:${responder}:${text}`
+      );
+    }
+  }
+  return parts.join('|');
+}
+
+function getTurnCache(
+  registry: OutputPluginRegistry,
+  locale: Locale
+): Map<string, CachedTurnExtractEntry> {
+  let byLocale = terminalTurnExtractCache.get(registry);
+  if (!byLocale) {
+    byLocale = new Map();
+    terminalTurnExtractCache.set(registry, byLocale);
+  }
+  let cache = byLocale.get(locale);
   if (!cache) {
-    cache = new WeakMap();
-    terminalTurnExtractCache.set(locale, cache);
+    cache = new Map();
+    byLocale.set(locale, cache);
   }
   return cache;
+}
+
+function setCachedTurnExtract(
+  cache: Map<string, CachedTurnExtractEntry>,
+  turnId: string,
+  entry: CachedTurnExtractEntry
+): void {
+  if (cache.has(turnId)) {
+    cache.delete(turnId);
+  } else if (cache.size >= MAX_CACHED_TURNS_PER_LOCALE) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(turnId, entry);
 }
 
 function extractTurnBase(
@@ -465,10 +557,13 @@ function extractTurnBase(
   locale: Locale,
   registry: OutputPluginRegistry
 ): TurnBaseExtract | null {
-  const canCache = turn.terminal && registry === defaultOutputPluginRegistry;
-  const cache = canCache ? getTurnCacheForLocale(locale) : undefined;
-  if (cache && cache.has(turn)) {
-    return cache.get(turn) ?? null;
+  const cache = turn.terminal ? getTurnCache(registry, locale) : undefined;
+  const signature = cache ? computeTerminalTurnSignature(turn) : undefined;
+  if (cache && signature !== undefined) {
+    const cached = cache.get(turn.turnId);
+    if (cached && cached.signature === signature) {
+      return cached.value;
+    }
   }
 
   let userEvent: TimelineEvent | undefined;
@@ -480,13 +575,17 @@ function extractTurnBase(
   }
 
   if (!userEvent) {
-    cache?.set(turn, null);
+    if (cache && signature !== undefined) {
+      setCachedTurnExtract(cache, turn.turnId, { signature, value: null });
+    }
     return null;
   }
 
   const resolvedPrompt = resolveNavigableUserPrompt(userEvent, locale, registry);
   if (!resolvedPrompt) {
-    cache?.set(turn, null);
+    if (cache && signature !== undefined) {
+      setCachedTurnExtract(cache, turn.turnId, { signature, value: null });
+    }
     return null;
   }
 
@@ -502,14 +601,17 @@ function extractTurnBase(
     editedFiles,
     ...(timestamp ? { timestamp } : {})
   };
-  cache?.set(turn, extracted);
+  if (cache && signature !== undefined) {
+    setCachedTurnExtract(cache, turn.turnId, { signature, value: extracted });
+  }
   return extracted;
 }
 
 /**
  * 从时间线轮次列表中构建可导航的有效对话条目列表。
- * 已进入终态（`turn.terminal === true`）的历史轮次通过 WeakMap 缓存 O(1) 复用，
- * 流式输出期间仅重新计算末尾正在进行的轮次。
+ * 已进入终态（`turn.terminal === true`）的历史轮次按「插件注册表 + 语言 + 内容签名」缓存复用，
+ * 即使流式更新重新分组生成新 `TimelineTurn` 对象，历史轮次仍可命中缓存；
+ * 仅当历史事件内容变化、切换语言或切换插件注册表时重新提取。
  */
 export function buildTurnNavItems(
   turns: readonly TimelineTurn[],

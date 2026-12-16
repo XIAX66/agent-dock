@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type RefObject
 } from 'react';
 import type { OutputPluginRegistry } from '@agent-dock/agent-dock-shared';
@@ -47,7 +48,31 @@ export interface TurnNavRailProps {
   outputPluginRegistry?: OutputPluginRegistry;
   /** 多选导出模式或骨架屏加载态下暂时隐藏导航条。 */
   hidden?: boolean;
-  onPauseFollowing(): void;
+  onPauseFollowing(options?: { lockUntilUserScroll?: boolean }): void;
+}
+
+const SCROLL_INTERRUPT_KEYS = new Set([
+  'PageUp',
+  'PageDown',
+  'ArrowUp',
+  'ArrowDown',
+  'Home',
+  'End',
+  ' '
+]);
+
+/** 根据按键计算刻度轨道内 roving tabIndex 的下一个焦点索引；非导航键返回 null。 */
+export function resolveRovingTickNextIndex(
+  key: string,
+  currentIndex: number,
+  totalCount: number
+): number | null {
+  if (totalCount <= 0) return null;
+  if (key === 'ArrowUp') return Math.max(0, currentIndex - 1);
+  if (key === 'ArrowDown') return Math.min(totalCount - 1, currentIndex + 1);
+  if (key === 'Home') return 0;
+  if (key === 'End') return totalCount - 1;
+  return null;
 }
 
 /** 鼠标悬停在 ^ / v 滚动小条上时的连续滚动速度（px/s，约 14.5 格/秒）。 */
@@ -130,21 +155,12 @@ export const TurnNavRail = memo(function TurnNavRail({
   const L = useBi();
   const locale = useLocale();
 
-  const items = useMemo(
-    () =>
-      buildTurnNavItems(turns, {
-        sessionBusy,
-        locale,
-        registry: outputPluginRegistry
-      }),
-    [turns, sessionBusy, locale, outputPluginRegistry]
-  );
-
   const [wrapperSize, setWrapperSize] = useState<{ width: number; height: number }>({
     width: 0,
     height: 0
   });
   const [activeTurnId, setActiveTurnId] = useState<string | undefined>(undefined);
+  const [focusedTurnId, setFocusedTurnId] = useState<string | undefined>(undefined);
   const [hoverState, setHoverState] = useState<HoverState | null>(null);
   const [isPointerInside, setIsPointerInside] = useState(false);
   const [popoverHeight, setPopoverHeight] = useState(104);
@@ -157,19 +173,22 @@ export const TurnNavRail = memo(function TurnNavRail({
 
   const trackRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const tickButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const hoverDismissTimerRef = useRef<number | null>(null);
   const scrollFadeTimerRef = useRef<number | null>(null);
+  const resizeMeasureTimerRef = useRef<number | null>(null);
   const rafMeasureRef = useRef<number | null>(null);
   const autoScrollRafRef = useRef<number | null>(null);
   const autoScrollLastTsRef = useRef<number | null>(null);
-  /** 清理平滑跳转注册的 scrollend 监听与兜底定时器，防止组件卸载、切会话或连续点击时泄漏。 */
+  /** 清理跳转注册的 scrollend 监听与兜底定时器，防止组件卸载、切会话或连续点击时泄漏。 */
   const jumpCleanupRef = useRef<(() => void) | null>(null);
   /** 标记当前会话的轨道是否已完成首次居中定位（首次定位用 auto 避免首帧闪动）。 */
   const hasCenteredTrackRef = useRef(false);
-  /** 点击跳转平滑滚动期间短暂锁定高亮目标，防止滚过中间轮次时高亮闪烁。 */
+  /** 点击跳转期间短暂锁定高亮目标，防止滚过中间轮次时高亮闪烁。 */
   const jumpLockRef = useRef<{ turnId: string; expiresAt: number } | null>(null);
   /** 点击落点钉住保护：目标轮次很短时防止落稳后被视口 28% 参考线误判为下一轮，用户主动滚动后即释放。 */
   const pinnedJumpRef = useRef<{ turnId: string; targetScrollTop: number } | null>(null);
+  const prevIsFollowingRef = useRef(isFollowing);
 
   const cancelHoverDismiss = useCallback(() => {
     if (hoverDismissTimerRef.current !== null) {
@@ -182,6 +201,13 @@ export const TurnNavRail = memo(function TurnNavRail({
     if (scrollFadeTimerRef.current !== null) {
       window.clearTimeout(scrollFadeTimerRef.current);
       scrollFadeTimerRef.current = null;
+    }
+  }, []);
+
+  const clearResizeMeasureTimer = useCallback(() => {
+    if (resizeMeasureTimerRef.current !== null) {
+      window.clearTimeout(resizeMeasureTimerRef.current);
+      resizeMeasureTimerRef.current = null;
     }
   }, []);
 
@@ -206,16 +232,25 @@ export const TurnNavRail = memo(function TurnNavRail({
   useEffect(() => {
     cancelHoverDismiss();
     clearScrollFadeTimer();
+    clearResizeMeasureTimer();
     clearJumpCleanup();
     stopAutoScroll();
     setActiveTurnId(undefined);
+    setFocusedTurnId(undefined);
     setHoverState(null);
     setIsPointerInside(false);
     setRecentlyScrolling(false);
     hasCenteredTrackRef.current = false;
     jumpLockRef.current = null;
     pinnedJumpRef.current = null;
-  }, [sessionId, cancelHoverDismiss, clearScrollFadeTimer, clearJumpCleanup, stopAutoScroll]);
+  }, [
+    sessionId,
+    cancelHoverDismiss,
+    clearScrollFadeTimer,
+    clearResizeMeasureTimer,
+    clearJumpCleanup,
+    stopAutoScroll
+  ]);
 
   // 监听外层对话容器宽高：窄容器（分屏、抽屉、窄窗口、移动端）自动隐藏。
   // 注意必须使用 useEffect 而非 useLayoutEffect：父级 HostComponent 的 ref 在子组件 layout effect 之后才 attach。
@@ -238,10 +273,21 @@ export const TurnNavRail = memo(function TurnNavRail({
     return () => observer.disconnect();
   }, [wrapperRef, containerRef, sessionId]);
 
-  const isVisible =
-    !hidden &&
-    items.length >= MIN_TURNS_FOR_NAV &&
-    wrapperSize.width >= MIN_CONTAINER_WIDTH_FOR_NAV;
+  // 隐藏态或窄容器下推迟条目构建，避免不可见时在流式更新期间浪费提取开销
+  const canBuildItems = !hidden && wrapperSize.width >= MIN_CONTAINER_WIDTH_FOR_NAV;
+  const items = useMemo(
+    () =>
+      canBuildItems
+        ? buildTurnNavItems(turns, {
+            sessionBusy,
+            locale,
+            registry: outputPluginRegistry
+          })
+        : [],
+    [canBuildItems, turns, sessionBusy, locale, outputPluginRegistry]
+  );
+
+  const isVisible = canBuildItems && items.length >= MIN_TURNS_FOR_NAV;
 
   const maxVisible = resolveMaxVisibleTicksForHeight(wrapperSize.height, MAX_VISIBLE_TICKS);
   const isScrollable = items.length > maxVisible;
@@ -489,15 +535,30 @@ export const TurnNavRail = memo(function TurnNavRail({
       }
     };
 
+    const clearJumpLockOnKeyDown = (event: KeyboardEvent) => {
+      if (SCROLL_INTERRUPT_KEYS.has(event.key)) {
+        clearJumpLockOnUserInput();
+      }
+    };
+
     container.addEventListener('scroll', onScroll, { passive: true });
     container.addEventListener('wheel', clearJumpLockOnUserInput, { passive: true });
     container.addEventListener('touchmove', clearJumpLockOnUserInput, { passive: true });
+    container.addEventListener('pointerdown', clearJumpLockOnUserInput, { passive: true });
+    container.addEventListener('keydown', clearJumpLockOnKeyDown);
 
-    // 正文异步加载（代码块、折叠过程块、图片等）撑开高度后自动补测活跃轮次，无需鼠标触发
+    // 正文异步加载（代码块、折叠过程块、图片等）撑开高度后自动补测活跃轮次；
+    // 做轻量节流避免非跟随态流式输出时每帧全量读取 getBoundingClientRect。
     let contentResizeObserver: ResizeObserver | undefined;
     const contentEl = container.firstElementChild;
     if (contentEl && typeof ResizeObserver !== 'undefined') {
-      contentResizeObserver = new ResizeObserver(() => scheduleMeasure());
+      contentResizeObserver = new ResizeObserver(() => {
+        if (resizeMeasureTimerRef.current !== null) return;
+        resizeMeasureTimerRef.current = window.setTimeout(() => {
+          resizeMeasureTimerRef.current = null;
+          scheduleMeasure();
+        }, 160);
+      });
       contentResizeObserver.observe(contentEl);
     }
 
@@ -505,20 +566,31 @@ export const TurnNavRail = memo(function TurnNavRail({
       container.removeEventListener('scroll', onScroll);
       container.removeEventListener('wheel', clearJumpLockOnUserInput);
       container.removeEventListener('touchmove', clearJumpLockOnUserInput);
+      container.removeEventListener('pointerdown', clearJumpLockOnUserInput);
+      container.removeEventListener('keydown', clearJumpLockOnKeyDown);
       contentResizeObserver?.disconnect();
       clearScrollFadeTimer();
+      clearResizeMeasureTimer();
       if (rafMeasureRef.current !== null) {
         cancelAnimationFrame(rafMeasureRef.current);
         rafMeasureRef.current = null;
       }
     };
-  }, [isVisible, containerRef, scheduleMeasure, clearScrollFadeTimer]);
+  }, [isVisible, containerRef, scheduleMeasure, clearScrollFadeTimer, clearResizeMeasureTimer]);
 
-  // 轮次列表长度、跟随状态或容器高度变化时刷新一次当前活跃轮次
+  // 轮次列表长度、跟随状态或容器高度变化时刷新一次当前活跃轮次；
+  // 当用户点击「回到最新消息」恢复跟随时，立即释放旧跳转锁防止高亮卡在历史轮次。
   useEffect(() => {
+    const resumedFollowing = isFollowing && !prevIsFollowingRef.current;
+    prevIsFollowingRef.current = isFollowing;
+    if (resumedFollowing) {
+      clearJumpCleanup();
+      jumpLockRef.current = null;
+      pinnedJumpRef.current = null;
+    }
     if (!isVisible) return;
     scheduleMeasure();
-  }, [isVisible, items.length, isFollowing, wrapperSize.height, scheduleMeasure]);
+  }, [isVisible, items.length, isFollowing, wrapperSize.height, scheduleMeasure, clearJumpCleanup]);
 
   // 从实时 items 派生当前悬停条目与索引，保证流式输出或语言切换时浮层内容同步刷新
   const hoveredIndex = useMemo(
@@ -546,11 +618,12 @@ export const TurnNavRail = memo(function TurnNavRail({
     () => () => {
       cancelHoverDismiss();
       clearScrollFadeTimer();
+      clearResizeMeasureTimer();
       clearJumpCleanup();
       if (rafMeasureRef.current !== null) cancelAnimationFrame(rafMeasureRef.current);
       if (autoScrollRafRef.current !== null) cancelAnimationFrame(autoScrollRafRef.current);
     },
-    [cancelHoverDismiss, clearScrollFadeTimer, clearJumpCleanup]
+    [cancelHoverDismiss, clearScrollFadeTimer, clearResizeMeasureTimer, clearJumpCleanup]
   );
 
   // 测量浮层实际高度以精确钳制上下安全边界
@@ -609,7 +682,7 @@ export const TurnNavRail = memo(function TurnNavRail({
       if (!targetEl) return;
 
       clearJumpCleanup();
-      onPauseFollowing();
+      onPauseFollowing({ lockUntilUserScroll: true });
       setActiveTurnId(turnId);
 
       const containerRect = container.getBoundingClientRect();
@@ -628,7 +701,26 @@ export const TurnNavRail = memo(function TurnNavRail({
       pinnedJumpRef.current = { turnId, targetScrollTop: clampedTop };
 
       if (plan.behavior === 'auto') {
-        jumpLockRef.current = { turnId, expiresAt: performance.now() + 120 };
+        const lockToken = { turnId, expiresAt: performance.now() + 120 };
+        jumpLockRef.current = lockToken;
+        let autoTimer: number | null = null;
+        const cleanupAuto = () => {
+          if (autoTimer !== null) {
+            window.clearTimeout(autoTimer);
+            autoTimer = null;
+          }
+        };
+        autoTimer = window.setTimeout(() => {
+          autoTimer = null;
+          if (jumpCleanupRef.current === cleanupAuto) {
+            jumpCleanupRef.current = null;
+          }
+          if (jumpLockRef.current === lockToken) {
+            jumpLockRef.current = null;
+          }
+          scheduleMeasure();
+        }, 130);
+        jumpCleanupRef.current = cleanupAuto;
         container.scrollTo({ top: clampedTop, behavior: 'auto' });
         return;
       }
@@ -667,6 +759,32 @@ export const TurnNavRail = memo(function TurnNavRail({
       });
     },
     [containerRef, clearJumpCleanup, onPauseFollowing, scheduleMeasure]
+  );
+
+  const rovingTickIndex = useMemo(() => {
+    if (items.length === 0) return 0;
+    if (focusedTurnId) {
+      const idx = items.findIndex(item => item.turnId === focusedTurnId);
+      if (idx >= 0) return idx;
+    }
+    return resolvedActiveIndex;
+  }, [items, focusedTurnId, resolvedActiveIndex]);
+
+  const handleTickKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLButtonElement>, itemIndex: number) => {
+      const nextIndex = resolveRovingTickNextIndex(event.key, itemIndex, items.length);
+      if (nextIndex === null || nextIndex === itemIndex) return;
+      event.preventDefault();
+      const nextItem = items[nextIndex];
+      if (!nextItem) return;
+      setFocusedTurnId(nextItem.turnId);
+      const nextButton = tickButtonRefs.current.get(nextItem.turnId);
+      if (nextButton) {
+        nextButton.scrollIntoView?.({ block: 'nearest' });
+        nextButton.focus();
+      }
+    },
+    [items]
   );
 
   if (!isVisible) return null;
@@ -761,6 +879,11 @@ export const TurnNavRail = memo(function TurnNavRail({
         <div
           ref={trackRef}
           data-testid="turn-nav-track"
+          onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setFocusedTurnId(undefined);
+            }
+          }}
           onScroll={() => {
             syncTrackEdges();
             // 轨道滚动时收起旧刻度预览卡片，避免卡片与滚动后的刻度错位
@@ -786,7 +909,12 @@ export const TurnNavRail = memo(function TurnNavRail({
             return (
               <button
                 key={item.turnId}
+                ref={el => {
+                  if (el) tickButtonRefs.current.set(item.turnId, el);
+                  else tickButtonRefs.current.delete(item.turnId);
+                }}
                 type="button"
+                tabIndex={itemIndex === rovingTickIndex ? 0 : -1}
                 data-testid={`turn-nav-tick-${item.index}`}
                 data-turn-id={item.turnId}
                 data-active={isActive ? 'true' : 'false'}
@@ -795,9 +923,11 @@ export const TurnNavRail = memo(function TurnNavRail({
                 onMouseEnter={event =>
                   openHoverForButton(event.currentTarget, item.turnId, 'tick')
                 }
-                onFocus={event =>
-                  openHoverForButton(event.currentTarget, item.turnId, 'tick')
-                }
+                onFocus={event => {
+                  setFocusedTurnId(item.turnId);
+                  openHoverForButton(event.currentTarget, item.turnId, 'tick');
+                }}
+                onKeyDown={event => handleTickKeyDown(event, itemIndex)}
                 onBlur={scheduleHoverDismiss}
                 onClick={() => jumpToTurn(item.turnId)}
                 className="group/tick flex h-[11px] w-7 shrink-0 items-center pl-1.5 focus-visible:rounded focus-visible:ring-2 focus-visible:ring-zinc-400/50"

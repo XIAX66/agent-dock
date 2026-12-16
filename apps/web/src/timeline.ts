@@ -21,8 +21,8 @@ export type OptimisticMessage = { id: string; prompt: string; origin?: string; i
 /** 「等待发送」面板的一行：服务端已入队的任务；pending 是刚提交、服务端还没确认的消息，不能操作。 */
 export type QueuedTask = Task & { pending?: true };
 export type TimelineActivityGroup = { id: string; label: string; labelTitle: string; events: TimelineEvent[]; startedAt: string; completedAt?: string };
-/** 同一轮的片段共享 turnId 和发送/完成时间，渲染时据此合并成一个悬停区域。 */
-export type TimelineSectionMeta = { terminal: boolean; sentAt?: string; completedAt?: string; turnId: string };
+/** 同一轮的片段共享 turnId、发送/完成时间与任务状态，渲染时据此合并成一个悬停区域。 */
+export type TimelineSectionMeta = { terminal: boolean; sentAt?: string; completedAt?: string; turnId: string; taskStatus?: string };
 export type TimelineSection =
   | ({ kind: 'event'; event: TimelineEvent; final: boolean } & TimelineSectionMeta)
   | ({
@@ -44,6 +44,7 @@ export type TimelineTurn = {
   terminal: boolean;
   sentAt?: string;
   completedAt?: string;
+  taskStatus?: string;
 };
 
 /**
@@ -704,12 +705,14 @@ export function groupTimelineSections(sections: TimelineSection[]): TimelineTurn
       previous.sections.push(section);
       previous.terminal &&= section.terminal;
       previous.completedAt ??= section.completedAt;
+      if (section.taskStatus) previous.taskStatus = section.taskStatus;
       continue;
     }
     turns.push({
       turnId: section.turnId, sections: [section], terminal: section.terminal,
       ...(section.sentAt ? { sentAt: section.sentAt } : {}),
-      ...(section.completedAt ? { completedAt: section.completedAt } : {})
+      ...(section.completedAt ? { completedAt: section.completedAt } : {}),
+      ...(section.taskStatus ? { taskStatus: section.taskStatus } : {})
     });
   }
   return turns;
@@ -859,6 +862,7 @@ export function buildTimelineSections(timeline: TimelineEvent[], tasks: Task[] =
       : undefined;
     const effectiveTask = targetTask ?? task;
     const terminal = effectiveTask ? terminalTaskStatuses.has(effectiveTask.status) : turnIndex < turns.length - 1;
+    const turnTaskStatus = effectiveTask?.status ?? (terminal ? 'completed' : 'running');
     // 发送时间取落库的任务创建时间；早期数据没有 task 记录时退回这一轮用户事件的到达时间。
     // 只在终态挂出去，排队/执行中的那一轮不会拿运行时间冒充发送时间。
     const sentAt = task?.createdAt ?? userMessage?.timestamp;
@@ -868,6 +872,7 @@ export function buildTimelineSections(timeline: TimelineEvent[], tasks: Task[] =
     const completedAt = terminal ? effectiveTask?.updatedAt ?? turn.at(-1)?.timestamp : undefined;
     const meta: TimelineSectionMeta = {
       terminal, turnId,
+      taskStatus: turnTaskStatus,
       ...(terminal && sentAt ? { sentAt } : {}),
       ...(completedAt ? { completedAt } : {})
     };

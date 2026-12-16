@@ -1,11 +1,22 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ASK_USER_QUESTION_ANSWER_ORIGIN,
   ASSISTANT_REPLY_ORIGIN,
+  defaultOutputPluginRegistry,
+  OutputPluginRegistry,
   serializeAskUserQuestionAnswer,
   TASK_RECOVERY_ORIGIN
 } from '@agent-dock/agent-dock-shared';
-import { EMOJI_TRIGGER_ORIGIN, type TimelineEvent, type TimelineSection, type TimelineTurn } from './timeline';
+import type { Task } from './api';
+import {
+  buildTimelineSections,
+  EMOJI_TRIGGER_ORIGIN,
+  groupTimelineSections,
+  type TimelineEvent,
+  type TimelineSection,
+  type TimelineTurn
+} from './timeline';
+import { resolveRovingTickNextIndex } from './TurnNavRail';
 import {
   buildTurnNavItems,
   clampPopoverTop,
@@ -481,6 +492,163 @@ describe('turn-nav-model', () => {
       expect(
         computeCenteredTrackScrollTop({ activeIndex: 10, totalCount: 20, viewportHeightPx: 330 })
       ).toBe(0);
+    });
+  });
+
+  describe('real timeline grouping, terminal cache, image fallback, and roving keyboard nav', () => {
+    it('distinguishes pre-output user interruption from completed-without-reply via real groupTimelineSections', () => {
+      const interruptedTask: Task = {
+        id: 'task-int-1',
+        sessionId: 'sess-1',
+        prompt: '帮我分析一下性能瓶颈',
+        status: 'interrupted',
+        createdAt: '2026-12-14T10:00:00.000Z',
+        updatedAt: '2026-12-14T10:00:02.000Z'
+      };
+      const completedSilentTask: Task = {
+        id: 'task-done-2',
+        sessionId: 'sess-1',
+        prompt: '静默执行即可',
+        status: 'completed',
+        createdAt: '2026-12-14T10:01:00.000Z',
+        updatedAt: '2026-12-14T10:01:05.000Z'
+      };
+      const timeline: TimelineEvent[] = [
+        makeEvent('text', { role: 'user', text: interruptedTask.prompt, taskId: interruptedTask.id }, interruptedTask.createdAt),
+        makeEvent('text', { role: 'user', text: completedSilentTask.prompt, taskId: completedSilentTask.id }, completedSilentTask.createdAt)
+      ];
+
+      const sections = buildTimelineSections(timeline, [interruptedTask, completedSilentTask]);
+      const turns = groupTimelineSections(sections);
+      const items = buildTurnNavItems(turns, { locale: 'zh-CN' });
+
+      expect(items).toHaveLength(2);
+      expect(items[0]).toMatchObject({
+        userTitle: '帮我分析一下性能瓶颈',
+        assistantPreview: '',
+        status: 'interrupted'
+      });
+      expect(items[1]).toMatchObject({
+        userTitle: '静默执行即可',
+        assistantPreview: '',
+        status: 'completed'
+      });
+    });
+
+    it('reuses terminal turn cache across newly allocated TimelineTurn objects and custom registries, and invalidates on content/locale/registry changes', () => {
+      const customRegistry = new OutputPluginRegistry(defaultOutputPluginRegistry.list());
+      const splitSpy = vi.spyOn(customRegistry, 'splitStreamingOutput');
+
+      const buildClonedTurn = (assistantText: string): TimelineTurn => ({
+        turnId: 'turn-cache-test-1',
+        terminal: true,
+        sentAt: '2026-12-14T10:10:00.000Z',
+        completedAt: '2026-12-14T10:10:10.000Z',
+        taskStatus: 'completed',
+        sections: [
+          {
+            kind: 'event',
+            turnId: 'turn-cache-test-1',
+            terminal: true,
+            final: false,
+            event: {
+              id: 'ev-cache-user',
+              sequence: 100,
+              timestamp: '2026-12-14T10:10:00.000Z',
+              type: 'text',
+              data: { role: 'user', text: '缓存命中测试' }
+            }
+          },
+          {
+            kind: 'event',
+            turnId: 'turn-cache-test-1',
+            terminal: true,
+            final: true,
+            event: {
+              id: 'ev-cache-assistant',
+              sequence: 101,
+              timestamp: '2026-12-14T10:10:10.000Z',
+              type: 'text',
+              data: { role: 'assistant', text: assistantText }
+            }
+          }
+        ]
+      });
+
+      const first = buildTurnNavItems([buildClonedTurn('回复内容 Alpha')], {
+        locale: 'zh-CN',
+        registry: customRegistry
+      });
+      expect(first[0]?.assistantPreview).toBe('回复内容 Alpha');
+      expect(splitSpy).toHaveBeenCalledTimes(1);
+
+      // 模拟流式 SSE 重分组：传入全新的 TimelineTurn 对象，内容完全不变 -> 命中缓存，不再重解析
+      const second = buildTurnNavItems([buildClonedTurn('回复内容 Alpha')], {
+        locale: 'zh-CN',
+        registry: customRegistry
+      });
+      expect(second[0]?.assistantPreview).toBe('回复内容 Alpha');
+      expect(splitSpy).toHaveBeenCalledTimes(1);
+
+      // 历史事件文本被更正（同长度修正） -> 缓存失效并重新提取
+      const corrected = buildTurnNavItems([buildClonedTurn('回复内容 Bravo')], {
+        locale: 'zh-CN',
+        registry: customRegistry
+      });
+      expect(corrected[0]?.assistantPreview).toBe('回复内容 Bravo');
+      expect(splitSpy).toHaveBeenCalledTimes(2);
+
+      // 切换语言 -> 独立缓存槽，重新提取
+      buildTurnNavItems([buildClonedTurn('回复内容 Bravo')], {
+        locale: 'en-US',
+        registry: customRegistry
+      });
+      expect(splitSpy).toHaveBeenCalledTimes(3);
+
+      // 切换插件注册表 -> 独立缓存槽，重新提取
+      const otherRegistry = new OutputPluginRegistry(defaultOutputPluginRegistry.list());
+      const otherSpy = vi.spyOn(otherRegistry, 'splitStreamingOutput');
+      buildTurnNavItems([buildClonedTurn('回复内容 Bravo')], {
+        locale: 'en-US',
+        registry: otherRegistry
+      });
+      expect(otherSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back to basename for image-only uploaded prompts without leaking .agentdock/uploads path', () => {
+      const turn: TimelineTurn = {
+        turnId: 'turn-img-only',
+        terminal: true,
+        sections: [
+          {
+            kind: 'event',
+            turnId: 'turn-img-only',
+            terminal: true,
+            final: false,
+            event: makeEvent('text', {
+              role: 'user',
+              text: '/file /Users/dev/project/.agentdock/uploads/screenshot-01.png'
+            })
+          }
+        ]
+      };
+
+      const zh = buildTurnNavItems([turn], { locale: 'zh-CN' });
+      const en = buildTurnNavItems([turn], { locale: 'en-US' });
+      expect(zh[0]?.userTitle).toBe('[图片] screenshot-01.png');
+      expect(zh[0]?.userTitle).not.toContain('.agentdock/uploads');
+      expect(en[0]?.userTitle).toBe('[Image] screenshot-01.png');
+    });
+
+    it('computes roving tabIndex target indices for ArrowUp/ArrowDown/Home/End', () => {
+      expect(resolveRovingTickNextIndex('ArrowUp', 0, 100)).toBe(0);
+      expect(resolveRovingTickNextIndex('ArrowUp', 5, 100)).toBe(4);
+      expect(resolveRovingTickNextIndex('ArrowDown', 5, 100)).toBe(6);
+      expect(resolveRovingTickNextIndex('ArrowDown', 99, 100)).toBe(99);
+      expect(resolveRovingTickNextIndex('Home', 42, 100)).toBe(0);
+      expect(resolveRovingTickNextIndex('End', 42, 100)).toBe(99);
+      expect(resolveRovingTickNextIndex('Tab', 42, 100)).toBeNull();
+      expect(resolveRovingTickNextIndex('Enter', 42, 100)).toBeNull();
     });
   });
 });
