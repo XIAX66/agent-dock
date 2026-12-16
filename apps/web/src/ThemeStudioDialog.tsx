@@ -327,6 +327,22 @@ export interface ThemeStudioDialogProps {
   embedded?: boolean;
 }
 
+export function handleThemeStudioOpenLlmSettings(input: {
+  embedded: boolean;
+  onCleanupBeforeNavigate: () => void;
+  onCloseDialog: () => void;
+  onOpenLlmSettings: () => void;
+}): void {
+  if (input.embedded) {
+    // embedded 形态运行在 SettingsCenterDialog 内部，onClose 会卸载整个设置中心并丢弃随后分类导航（#116）。
+    input.onCleanupBeforeNavigate();
+    input.onOpenLlmSettings();
+    return;
+  }
+  input.onCloseDialog();
+  input.onOpenLlmSettings();
+}
+
 export function ThemeStudioDialog({
   onClose,
   onOpenLlmSettings,
@@ -973,7 +989,16 @@ export function ThemeStudioDialog({
                   {onOpenLlmSettings && (
                     <button
                       type="button"
-                      onClick={() => { handleClose(); onOpenLlmSettings(); }}
+                      data-testid="theme-ai-open-llm-settings"
+                      onClick={() => handleThemeStudioOpenLlmSettings({
+                        embedded,
+                        onCleanupBeforeNavigate: () => {
+                          aiAbortRef.current?.abort();
+                          setPreviewTheme(null);
+                        },
+                        onCloseDialog: handleClose,
+                        onOpenLlmSettings
+                      })}
                       className="ui-press h-8 shrink-0 rounded-lg border border-amber-300 bg-white px-3 text-[12px] font-medium text-amber-900 hover:bg-amber-100/70"
                     >
                       

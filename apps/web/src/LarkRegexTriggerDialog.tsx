@@ -65,7 +65,6 @@ interface LarkRegexTriggerDialogProps {
   onClose(): void;
   onOpenSession(sessionId: string): void;
   onOpenLarkSettings(): void;
-  onOpenLlmSettings?: () => void;
   embedded?: boolean;
 }
 

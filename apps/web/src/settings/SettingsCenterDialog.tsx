@@ -1040,7 +1040,6 @@ export function SettingsCenterDialog({
           onClose={onClose}
           onOpenSession={id => { onClose(); onOpenSession(id); }}
           onOpenLarkSettings={() => navigate('lark')}
-          onOpenLlmSettings={() => navigate('models-engines', 'llm')}
         />
       );
     }

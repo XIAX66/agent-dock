@@ -1,10 +1,10 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BUILTIN_THEMES, themeToCssVariables } from '@agent-dock/agent-dock-shared';
 import { TooltipProvider } from './HoverTooltip';
-import { ThemeStudioDialog, ThemeMiniPreview } from './ThemeStudioDialog';
+import { ThemeStudioDialog, ThemeMiniPreview, handleThemeStudioOpenLlmSettings } from './ThemeStudioDialog';
 import { ThemeSegmented } from './ThemeToggle';
 import { referenceFromUpload } from './composer-utils';
 import { setPreviewTheme, syncThemesSnapshot } from './themes';
@@ -50,8 +50,44 @@ describe('frontend theme engine & ThemeStudioDialog', () => {
     );
     expect(html).toContain('theme-ai-unconfigured-banner');
     expect(html).toContain('theme-ai-generate-unconfigured');
+    expect(html).toContain('theme-ai-open-llm-settings');
     expect(html).toContain('前往配置模型端点');
     expect(html).toContain('aria-disabled="true"');
+  });
+
+  it('navigates to LLM settings without closing settings center when ThemeStudioDialog is embedded (#116)', () => {
+    const onCloseDialog = vi.fn();
+    const onOpenLlmSettings = vi.fn();
+    const onCleanupBeforeNavigate = vi.fn();
+
+    handleThemeStudioOpenLlmSettings({
+      embedded: true,
+      onCleanupBeforeNavigate,
+      onCloseDialog,
+      onOpenLlmSettings
+    });
+    expect(onCloseDialog).not.toHaveBeenCalled();
+    expect(onCleanupBeforeNavigate).toHaveBeenCalledTimes(1);
+    expect(onOpenLlmSettings).toHaveBeenCalledTimes(1);
+
+    onCloseDialog.mockClear();
+    onOpenLlmSettings.mockClear();
+    onCleanupBeforeNavigate.mockClear();
+
+    handleThemeStudioOpenLlmSettings({
+      embedded: false,
+      onCleanupBeforeNavigate,
+      onCloseDialog,
+      onOpenLlmSettings
+    });
+    expect(onCloseDialog).toHaveBeenCalledTimes(1);
+    expect(onOpenLlmSettings).toHaveBeenCalledTimes(1);
+    expect(onCleanupBeforeNavigate).not.toHaveBeenCalled();
+
+    const embeddedHtml = renderWithProviders(
+      createElement(ThemeStudioDialog, { embedded: true, onClose: () => {}, onOpenLlmSettings: () => {}, initialTab: 'ai' })
+    );
+    expect(embeddedHtml).toContain('theme-ai-open-llm-settings');
   });
 
   it('renders VS Code import tab with dropzone and session upload hint', () => {
