@@ -97,11 +97,6 @@ export function AssistantSettingsDialog({ onClose, onOpenMain, onAdopt, onOpenSe
       <SideTaskRoutingPolicyPanel mainAgentId={main?.agentId}/>
 
       <SideTaskCwdPolicyPanel mainCwd={main?.cwd}/>
-
-      <div className="border-t border-zinc-100 px-4 py-3 text-[12px] leading-5 text-zinc-400 sm:px-5">
-        
-        {L("小猫派活、验收和 watch 用 CLI 完成：", "Delegation, reviews, and watches run via CLI: ")}<code className="rounded bg-zinc-100 px-1 py-0.5 font-mono text-[11px] text-zinc-600">agent-dock task|watch|notify -h</code>{L("。侧边会话只能", ". Side sessions can only run ")}<code className="rounded bg-zinc-100 px-1 py-0.5 font-mono text-[11px] text-zinc-600">task report</code>{L(" 和 ", " and ")}<code className="rounded bg-zinc-100 px-1 py-0.5 font-mono text-[11px] text-zinc-600">draft create</code>{L("。命令行认领：", ". Adopt via CLI: ")}<code className="rounded bg-zinc-100 px-1 py-0.5 font-mono text-[11px] text-zinc-600">{L("agent-dock main set --agent claude --name 小A同学", "agent-dock main set --agent claude --name Mochi")}</code>{L("。", ".")}
-      </div>
       {error && <div className="mx-4 mb-3 rounded-md border border-red-200 bg-red-50 px-2.5 py-2 text-[12px] text-red-700 sm:mx-5">{error}</div>}
     </div>
   );
@@ -109,7 +104,7 @@ export function AssistantSettingsDialog({ onClose, onOpenMain, onAdopt, onOpenSe
   const confirmDialog = <ConfirmDialog open={confirmRelease} tone="warning" title={L(`让${info.name}休息？`, `Put ${info.name} to rest?`)} description={L("解除后它不再是主会话：不会再收到督办信号，也不能派活和验收。会话本身和已有的便签都会保留，之后可以在首页重新认领一只。", "Releasing removes its main-session role without deleting the session or existing sticky notes. You can adopt again anytime.")} confirmLabel={L("让它休息", "Put to Rest")} busy={release.isPending} onCancel={() => { if (!release.isPending) setConfirmRelease(false); }} onConfirm={() => release.mutate()}/>;
 
   if (embedded) {
-    return <div className={flat ? 'flex flex-col rounded-2xl border border-zinc-200 bg-white' : 'flex min-h-0 flex-1 flex-col overflow-hidden'}>
+    return <div className={flat ? 'flex flex-col rounded-xl border border-zinc-200/80 bg-white' : 'flex min-h-0 flex-1 flex-col overflow-hidden'}>
       {attention > 0 && <div className="flex shrink-0 items-center gap-2 border-b border-zinc-100 px-4 py-2 sm:px-5">
         <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium leading-none text-amber-700">{attention}  {L("项待你处理", " need attention")}</span>
       </div>}

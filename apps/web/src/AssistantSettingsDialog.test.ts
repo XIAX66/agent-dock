@@ -59,7 +59,7 @@ describe('AssistantSettingsDialog', () => {
     expect(catSource).toContain("useSettingsDirtyGuard('cat-lifecycle'");
 
     // AssistantSettingsDialog: flat container drops overflow-hidden & exposes search field anchors
-    expect(assistantSource).toContain("flat ? 'flex flex-col rounded-2xl border border-zinc-200 bg-white'");
+    expect(assistantSource).toContain("flat ? 'flex flex-col rounded-xl border border-zinc-200/80 bg-white'");
     expect(assistantSource).toContain('data-settings-field="assistant-main-session"');
     expect(assistantSource).toContain('data-settings-field="companion-pet-picker"');
 

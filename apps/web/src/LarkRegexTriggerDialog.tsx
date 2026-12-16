@@ -1139,6 +1139,8 @@ export function LarkRegexTriggerDialog({
   const visibleMatchedCount = previewState.matchedCount;
   const anyBatchBusy = selectionStats.matchedIds.some(id => busyMessageIds.has(id));
 
+  const noBotsConfigured = !larkConfig.isLoading && bots.length === 0;
+
   const panelContent = (
       <div
         role={embedded ? undefined : 'dialog'}
@@ -1148,17 +1150,60 @@ export function LarkRegexTriggerDialog({
           ? 'flex min-h-0 flex-1 flex-col overflow-hidden bg-white'
           : 'ui-dialog flex h-[100dvh] w-full max-w-none flex-col overflow-hidden rounded-none border-0 border-zinc-200 bg-white shadow-[0_24px_72px_rgba(12,13,16,.2)] sm:h-[min(880px,calc(100dvh-2rem))] sm:max-w-[1320px] sm:rounded-[16px] sm:border'}
       >
-        {/* 顶部标题栏（嵌入态采用紧凑 SettingsSectionHeader 消除重复大顶栏） */}
+        {/* 顶部标题栏：零机器人嵌入态不渲染空工作台顶栏 */}
         {embedded ? (
-          <div className="shrink-0 border-b border-zinc-100 px-4 pt-2.5 sm:px-5">
-            <SettingsSectionHeader
-              title={L("规则与实时命中工作台", "Rules & Live Match Workspace")}
-              badge={
-                <SettingsStatusPill tone={rules.some(r => r.enabled) ? 'ok' : 'neutral'} dot size="xs">
-                  {L(`${rules.filter(r => r.enabled).length} 条生效中`, `${rules.filter(r => r.enabled).length} active`)}
-                </SettingsStatusPill>
-              }
-              actions={
+          !noBotsConfigured ? (
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-100 px-4 py-2 sm:px-6">
+            <span className="inline-flex items-center gap-1.5 text-[12px] text-zinc-500">
+              <span className={`h-1.5 w-1.5 rounded-full ${rules.some(r => r.enabled) ? 'bg-emerald-500' : 'bg-zinc-300'}`}/>
+              <span className="tabular-nums">{L(`${rules.filter(r => r.enabled).length} 条规则生效中`, `${rules.filter(r => r.enabled).length} active rule(s)`)}</span>
+            </span>
+            <div className="flex items-center gap-1.5">
+              <HoverTooltip content={previewCollapsed ? L("展开右侧群聊预览与历史补偿栏", "Show message preview & backfill pane") : L("收起右侧预览栏，获得更宽敞的配置与 Prompt 编辑空间", "Collapse preview pane for wider rule & prompt editing")}>
+                <button
+                  type="button"
+                  onClick={() => setPreviewCollapsed(prev => !prev)}
+                  aria-pressed={!previewCollapsed}
+                  data-testid="lark-regex-toggle-preview"
+                  className="hidden h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900 lg:inline-flex"
+                >
+                  {previewCollapsed ? <PanelRightOpen size={13} /> : <PanelRightClose size={13} />}
+                  <span>{previewCollapsed ? L("展开预览", "Show Preview") : L("收起预览", "Hide Preview")}</span>
+                </button>
+              </HoverTooltip>
+              <button
+                type="button"
+                onClick={newRuleGuarded}
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900 sm:h-8 sm:rounded-lg sm:px-2.5 sm:text-[12px]"
+              >
+                <Plus size={14} className="sm:h-[13px] sm:w-[13px]" />
+                <span>{L("新建规则", "New Rule")}</span>
+              </button>
+            </div>
+          </div>
+          ) : null
+        ) : (
+          <header className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-200/80 px-3.5 py-2.5 sm:px-5 sm:py-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-zinc-900 text-white shadow-sm">
+                <Regex size={15} />
+              </span>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h2 className="truncate text-[15px] font-semibold tracking-tight text-zinc-900 sm:text-[16px]">
+                    {L("飞书群聊正则唤起", "Group Regex Triggers")}
+                  </h2>
+                  <span className="hidden rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 sm:inline-flex">
+                    {rules.filter(r => r.enabled).length} {L("条生效中", "active")}
+                  </span>
+                </div>
+                <p className="truncate text-[11px] text-zinc-500">
+                  {L("实时匹配群消息自动唤起，支持话题 / 主线程模式、实时高亮筛选与历史命中补偿", "Auto-trigger bots when group messages match regex patterns with live preview & history backfill")}
+                </p>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {!noBotsConfigured && (
                 <>
                   <HoverTooltip content={previewCollapsed ? L("展开右侧群聊预览与历史补偿栏", "Show message preview & backfill pane") : L("收起右侧预览栏，获得更宽敞的配置与 Prompt 编辑空间", "Collapse preview pane for wider rule & prompt editing")}>
                     <button
@@ -1181,50 +1226,7 @@ export function LarkRegexTriggerDialog({
                     <span>{L("新建规则", "New Rule")}</span>
                   </button>
                 </>
-              }
-            />
-          </div>
-        ) : (
-          <header className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-200/80 px-3.5 py-2.5 sm:px-5 sm:py-3">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-zinc-900 text-white shadow-sm">
-                <Regex size={15} />
-              </span>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <h2 className="truncate text-[15px] font-semibold tracking-tight text-zinc-900 sm:text-[16px]">
-                    {L("飞书群聊正则唤起", "Group Regex Triggers")}
-                  </h2>
-                  <span className="hidden rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 sm:inline-flex">
-                    {rules.filter(r => r.enabled).length} {L("条生效中", "active")}
-                  </span>
-                </div>
-                <p className="truncate text-[11px] text-zinc-500">
-                  {L("实时匹配群消息自动唤起，支持话题 / 主线程模式、实时高亮筛选与历史命中补偿", "Auto-trigger bots when group messages match regex patterns with live preview & history backfill")}
-                </p>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <HoverTooltip content={previewCollapsed ? L("展开右侧群聊预览与历史补偿栏", "Show message preview & backfill pane") : L("收起右侧预览栏，获得更宽敞的配置与 Prompt 编辑空间", "Collapse preview pane for wider rule & prompt editing")}>
-                <button
-                  type="button"
-                  onClick={() => setPreviewCollapsed(prev => !prev)}
-                  aria-pressed={!previewCollapsed}
-                  data-testid="lark-regex-toggle-preview"
-                  className="hidden h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900 lg:inline-flex"
-                >
-                  {previewCollapsed ? <PanelRightOpen size={13} /> : <PanelRightClose size={13} />}
-                  <span>{previewCollapsed ? L("展开预览", "Show Preview") : L("收起预览", "Hide Preview")}</span>
-                </button>
-              </HoverTooltip>
-              <button
-                type="button"
-                onClick={newRuleGuarded}
-                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900 sm:h-8 sm:rounded-lg sm:px-2.5 sm:text-[12px]"
-              >
-                <Plus size={14} className="sm:h-[13px] sm:w-[13px]" />
-                <span>{L("新建规则", "New Rule")}</span>
-              </button>
+              )}
               <IconButton label={L("关闭群聊正则唤起", "Close Regex Triggers")} onClick={onClose}>
                 <X size={16} />
               </IconButton>
@@ -1232,6 +1234,29 @@ export function LarkRegexTriggerDialog({
           </header>
         )}
 
+        {noBotsConfigured ? (
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-6 sm:px-6">
+            <div className="mx-auto max-w-3xl">
+              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-200 bg-zinc-50/40 px-6 py-12 text-center">
+                <div className="grid h-11 w-11 place-items-center rounded-xl bg-zinc-100 text-zinc-500">
+                  <Bot size={20} />
+                </div>
+                <h3 className="mt-3 text-[14px] font-semibold text-zinc-900">{L("请先添加一个飞书机器人", "Add a Lark Bot First")}</h3>
+                <p className="mt-1 max-w-md text-[12.5px] leading-5 text-zinc-500">
+                  {L("群聊正则自动触发会复用机器人的凭证、默认 Agent 与安全门禁。完成机器人配置后即可在这里设定关键词/正则规则并预览群消息命中。", "Group regex triggers reuse your bot's credentials, default Agent, and safety gates. Add a Lark bot first to configure rules and preview live matches.")}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => openBotSetupTarget(undefined, 1)}
+                  className="ui-press mt-4 inline-flex h-10 items-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-[13px] font-medium text-white transition-opacity hover:opacity-90 sm:h-9 sm:text-[12.5px]"
+                >
+                  {L("前往飞书机器人设置", "Open Lark Bot Settings")}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+        <>
         {/* 已保存规则横向切换条 */}
         {rules.length > 0 && (
           <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-zinc-100 bg-zinc-50/70 px-3.5 py-2 no-scrollbar sm:px-5">
@@ -2565,6 +2590,8 @@ export function LarkRegexTriggerDialog({
             </div>
           </section>
         </div>
+        </>
+        )}
       </div>
   );
 

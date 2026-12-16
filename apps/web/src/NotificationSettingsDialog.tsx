@@ -772,8 +772,8 @@ export function NotificationSettingsDialog({
         )}
 
         {/* 主体滚动区 */}
-        <DeferredMount placeholder={<div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5"><DeferredSkeleton/></div>}>
-          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-zinc-50/40 px-3.5 py-4 sm:px-5">
+        <DeferredMount placeholder={<div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6"><DeferredSkeleton/></div>}>
+          <div className={`min-h-0 flex-1 overflow-y-auto overflow-x-hidden ${flat ? 'bg-white px-4 py-5 sm:px-6' : 'bg-zinc-50/40 px-3.5 py-4 sm:px-5'}`}>
             {configQuery.isLoading ? (
               <div className="flex items-center justify-center gap-2 py-12 text-[13px] text-zinc-400">
                 <Spinner size={14}/>{L("正在加载通知设置…", "Loading notification settings…")}
@@ -781,57 +781,48 @@ export function NotificationSettingsDialog({
             ) : (
               <div className={flat ? 'mx-auto max-w-3xl space-y-6' : 'space-y-4'}>
                 {!draft.enabled && (
-                  <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12px] leading-5 text-amber-800">
+                  <div className="flex items-start gap-2.5 rounded-xl border border-amber-200/80 bg-amber-50/70 px-3.5 py-2.5 text-[12px] leading-5 text-amber-800">
                     <PauseCircle size={15} className="mt-0.5 shrink-0 text-amber-600"/>
-                    <div>{L("全局通知总开关已暂停，Agent 轮次结束将不再推送任何通道提醒；点击右上角开关可随时恢复。", "Global notifications are paused. Toggle the master switch above to resume alerts.")}</div>
+                    <div>{L("全局通知总开关已暂停，Agent 轮次结束将不再推送任何通道提醒。", "Global notifications are paused. Toggle the switch below to resume alerts.")}</div>
                   </div>
                 )}
 
                 {/* ==================== GROUP 1: 触发与降噪 ==================== */}
                 {(flat || tab === 'rules') && (
-                  <div data-settings-section="notifications-rules" className="scroll-mt-4 space-y-3.5">
+                  <div data-settings-section="notifications-rules" className="scroll-mt-4 space-y-3">
                     {embedded && (
-                      <div data-settings-field="notifications-master" className="scroll-mt-4">
-                        <SettingsSectionHeader
-                          icon={Bell}
-                          title={L("全局通知总开关与核心事件", "Global Notification Master & Core Events")}
-                          description={L("本机弹窗/提示音即时生效于当前设备；下方服务端触发规则与远程推送需点击保存同步。", "Local popup/sound prefs apply immediately on this device; server rules and remote channels require Save.")}
-                          badge={
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {envBadge}
-                              <SettingsStatusPill tone="info" size="xs">
-                                {L("服务端配置 · 需保存", "Server config · Save required")}
-                              </SettingsStatusPill>
-                            </div>
-                          }
-                          actions={
-                            <label className="flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full border border-zinc-200 bg-white px-3 py-1 text-[12px] font-medium text-zinc-700 sm:min-h-0 sm:px-2.5">
-                              <span>{draft.enabled ? L("通知已开启", "On") : L("通知已暂停", "Paused")}</span>
-                              <Switch
-                                size="small"
-                                aria-label={L("通知总开关", "Master notification toggle")}
-                                checked={draft.enabled}
-                                onChange={checked => patchDraft(current => ({ ...current, enabled: checked }))}
-                              />
-                            </label>
-                          }
-                        />
+                      <div className="flex items-baseline justify-between gap-2 px-0.5">
+                        <h3 className="text-[13px] font-semibold text-zinc-900">{L("通知开关与触发事件", "Master Switch & Triggers")}</h3>
+                        <span className="text-[11.5px] text-zinc-400">{L("手动停止或归档会话不打扰", "Manual stops never alert")}</span>
                       </div>
                     )}
-                    <SectionCard
-                      fieldId="notifications-events"
-                      title={L("触发事件", "Trigger Events")}
-                      description={L("选择哪些运行状态变化需要通知；用户手动点击「停止 / 中断」永远不会触发打扰。", "Choose which state changes notify you; manual stops never trigger alerts.")}
-                      icon={<Bell size={14}/>}
-                      muted={!draft.enabled}
+                    <section
+                      data-settings-field="notifications-events"
+                      className="scroll-mt-4 overflow-hidden rounded-xl border border-zinc-200/80 bg-white divide-y divide-zinc-100"
                     >
-                      <div className="grid gap-2.5 p-4 sm:grid-cols-3">
+                      {embedded && (
+                        <div data-settings-field="notifications-master" className="flex items-center justify-between gap-3.5 px-4 py-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[13.5px] font-medium text-zinc-900">{L("开启任务通知", "Enable Notifications")}</div>
+                            <div className="mt-0.5 text-[12px] text-zinc-500">
+                              {L("关闭后暂停所有提醒通道，下方服务端规则更改后需点击保存。", "Pauses all alert channels when off; save below to sync server rules.")}
+                            </div>
+                          </div>
+                          <Switch
+                            size="small"
+                            aria-label={L("通知总开关", "Master notification toggle")}
+                            checked={draft.enabled}
+                            onChange={checked => patchDraft(current => ({ ...current, enabled: checked }))}
+                          />
+                        </div>
+                      )}
+                      <div className={`grid gap-2.5 p-3.5 sm:grid-cols-3 sm:px-4 transition-opacity ${draft.enabled ? '' : 'opacity-50'}`}>
                         {[
                           {
                             key: 'completed' as const,
                             checked: draft.events.completed,
                             title: L("正常完成", "Completed"),
-                            desc: L("Agent 产出最终结果并结束本轮", "Agent produced final output and finished the turn"),
+                            desc: L("Agent 产出结果并结束本轮", "Agent finished and produced output"),
                             dot: 'bg-emerald-500',
                             onToggle: (v: boolean) => patchDraft(c => ({ ...c, events: { ...c.events, completed: v } }))
                           },
@@ -839,15 +830,15 @@ export function NotificationSettingsDialog({
                             key: 'failed' as const,
                             checked: draft.events.failed,
                             title: L("失败报错", "Failed / Error"),
-                            desc: L("运行出错、超时或异常退出（无视时长阈值）", "Errors, timeouts, or crashes (always alerts immediately)"),
+                            desc: L("出错、超时或异常退出（即时提醒）", "Errors, timeouts, or crashes (immediate)"),
                             dot: 'bg-red-500',
                             onToggle: (v: boolean) => patchDraft(c => ({ ...c, events: { ...c.events, failed: v } }))
                           },
                           {
                             key: 'waitingApproval' as const,
                             checked: draft.events.waitingApproval,
-                            title: L("等待审批 / 拍板", "Approval / Input Needed"),
-                            desc: L("高危工具请求授权，或小猫主动请你拍板", "High-risk permission request or companion needs your decision"),
+                            title: L("等待审批 / 拍板", "Approval Needed"),
+                            desc: L("请求工具授权或小猫等你拍板", "Permission prompt or decision needed"),
                             dot: 'bg-orange-500',
                             onToggle: (v: boolean) => patchDraft(c => ({ ...c, events: { ...c.events, waitingApproval: v } }))
                           }
@@ -857,15 +848,15 @@ export function NotificationSettingsDialog({
                             type="button"
                             aria-pressed={item.checked}
                             onClick={() => item.onToggle(!item.checked)}
-                            className={`group flex flex-col items-start rounded-xl border p-3 text-left transition-all ${
+                            className={`group flex flex-col items-start rounded-lg border p-3 text-left transition-all ${
                               item.checked
-                                ? 'border-zinc-300 bg-zinc-50/90 shadow-[0_1px_2px_rgba(0,0,0,.04)] dark:border-zinc-300 dark:bg-zinc-100/70'
-                                : 'border-zinc-200/80 bg-white opacity-65 hover:opacity-100'
+                                ? 'border-zinc-300 bg-zinc-50/70 dark:bg-zinc-100/60'
+                                : 'border-zinc-200/75 bg-white opacity-60 hover:opacity-100'
                             }`}
                           >
                             <div className="flex w-full items-center justify-between gap-2">
-                              <span className="flex items-center gap-1.5 text-[13px] font-semibold text-zinc-900">
-                                <span className={`h-2 w-2 rounded-full ${item.dot}`}/>
+                              <span className="flex items-center gap-1.5 text-[13px] font-medium text-zinc-900">
+                                <span className={`h-1.5 w-1.5 rounded-full ${item.dot}`}/>
                                 {item.title}
                               </span>
                               <span
@@ -878,15 +869,11 @@ export function NotificationSettingsDialog({
                                 <Check size={10} strokeWidth={3}/>
                               </span>
                             </div>
-                            <p className="mt-1.5 text-[11.5px] leading-4 text-zinc-500">{item.desc}</p>
+                            <p className="mt-1 text-[11.5px] leading-4 text-zinc-500">{item.desc}</p>
                           </button>
                         ))}
                       </div>
-                      <div className="flex items-center gap-1.5 border-t border-zinc-100 bg-zinc-50/60 px-4 py-2 text-[11.5px] text-zinc-500">
-                        <Info size={13} className="shrink-0 text-zinc-400"/>
-                        <span>{L("已内置硬保护：你亲手点击「停止 / 中断」或归档会话时，绝不发送通知。", "Built-in safeguard: manually stopping or archiving a session never sends alerts.")}</span>
-                      </div>
-                    </SectionCard>
+                    </section>
 
                     <SettingsDisclosureSection
                       groupId="notifications-anti-spam"
@@ -1031,13 +1018,11 @@ export function NotificationSettingsDialog({
 
                 {/* ==================== GROUP 2: 本机提醒 ==================== */}
                 {(flat || tab === 'local') && (
-                  <div data-settings-section="notifications-local" className="scroll-mt-4 space-y-3.5">
+                  <div data-settings-section="notifications-local" className="scroll-mt-4 space-y-3">
                     {flat && (
-                      <div className="flex items-center gap-2 px-0.5">
-                        <BellRing size={13} className="shrink-0 text-accent"/>
-                        <span className="text-[12.5px] font-semibold text-zinc-800">{L("本机提醒", "Local Alerts")}</span>
-                        <SettingsStatusPill tone="ok" size="xs">{L("本机即时生效 · 无需保存", "Instant local prefs")}</SettingsStatusPill>
-                        <span className="h-px flex-1 bg-zinc-200/80"/>
+                      <div className="flex items-baseline justify-between gap-2 px-0.5">
+                        <h3 className="text-[13px] font-semibold text-zinc-900">{L("本机提醒", "Local Alerts")}</h3>
+                        <span className="text-[11.5px] text-zinc-400">{L("仅限当前设备 · 即时生效", "This device only · Instant")}</span>
                       </div>
                     )}
                     {/* 非 HTTPS 局域网降级提示 */}
@@ -1070,10 +1055,9 @@ export function NotificationSettingsDialog({
                       title={envState.isDesktop ? L("桌面客户端原生通知与提示音", "Desktop Native Notifications & Sound") : L("浏览器系统通知与提示音", "Browser System Notifications & Sound")}
                       description={
                         envState.isDesktop
-                          ? L(`复用 Electron 系统原生通知（${desktopCaps?.platform === 'darwin' ? 'macOS 通知中心' : desktopCaps?.platform === 'win32' ? 'Windows 通知中心' : '系统桌面通知'}），不受局域网 HTTP 限制，点击通知可直接唤起窗口定位会话。`, `Uses native OS notifications (${desktopCaps?.platform === 'darwin' ? 'macOS Notification Center' : desktopCaps?.platform === 'win32' ? 'Windows Notification Center' : 'Desktop Notifications'}) without HTTP LAN restrictions.`)
-                          : L("当页面在后台或切到其他会话时弹出桌面横幅；点击横幅立即切回对应会话。偏好仅保存在本设备且即时生效。", "Shows a desktop banner when in the background or another session; clicking jumps straight there. Saved per device immediately.")
+                          ? L(`使用系统原生通知，点击横幅可直接切回对应会话。`, `Uses native OS notifications — clicking jumps straight to the session.`)
+                          : L("后台或切到其他会话时弹出桌面横幅，点击立即定位会话。", "Shows a desktop banner when in the background; click to jump to the session.")
                       }
-                      icon={envState.isDesktop ? <Laptop size={14}/> : <BellRing size={14}/>}
                       badge={envBadge}
                       stackActionOnMobile
                       action={
@@ -1307,30 +1291,56 @@ export function NotificationSettingsDialog({
 
                 {/* ==================== GROUP 3: 飞书机器人推送 ==================== */}
                 {(flat || tab === 'lark') && (
-                  <div data-settings-section="notifications-lark" className="scroll-mt-4 space-y-3.5">
+                  <div data-settings-section="notifications-lark" className="scroll-mt-4 space-y-3">
                     {flat && (
-                      <div className="flex items-center gap-2 px-0.5">
-                        <Send size={13} className="shrink-0 text-accent"/>
-                        <span className="text-[12.5px] font-semibold text-zinc-800">{L("飞书机器人推送", "Lark Bot Push")}</span>
-                        <SettingsStatusPill tone="info" size="xs">{L("服务端配置 · 需保存", "Server config · Save required")}</SettingsStatusPill>
-                        <span className="h-px flex-1 bg-zinc-200/80"/>
+                      <div className="flex items-baseline justify-between gap-2 px-0.5">
+                        <h3 className="text-[13px] font-semibold text-zinc-900">{L("飞书推送", "Lark Push")}</h3>
+                        <span className="text-[11.5px] text-zinc-400">{L("需保存同步", "Save to apply")}</span>
                       </div>
                     )}
+                    {!larkBots.length ? (
+                      <section
+                        data-settings-field="notifications-lark-push"
+                        className="scroll-mt-4 flex flex-col items-start justify-between gap-3 rounded-xl border border-zinc-200/80 bg-white px-4 py-3.5 sm:flex-row sm:items-center"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13.5px] font-medium text-zinc-900">{L("尚未绑定飞书自建机器人", "No Lark Bot Bound")}</div>
+                          <p className="mt-0.5 text-[12px] text-zinc-500">
+                            {L("绑定后可向私聊或托管群推送状态卡片；或改用飞书群 Webhook。", "Bind a bot to push status cards to DMs or groups, or use a Lark Webhook below.")}
+                          </p>
+                        </div>
+                        <div className="flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto">
+                          <button
+                            type="button"
+                            onClick={() => inSettingsCenter ? navigateDeep({ category: 'lark', step: 1 }) : onOpenLarkSettings()}
+                            className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-3 text-[12.5px] font-medium text-white transition-colors hover:bg-zinc-700 sm:h-8 sm:flex-none sm:text-[12px]"
+                          >
+                            {L("前往飞书设置", "Lark Settings")}
+                            <ExternalLink size={12}/>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWebhooksSectionOpen(true);
+                              if (flat) {
+                                panelRef.current?.querySelector<HTMLElement>('[data-settings-section="notifications-extensions"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                              } else {
+                                setTab('extensions');
+                              }
+                            }}
+                            className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900 sm:h-8 sm:flex-none sm:text-[12px]"
+                          >
+                            {L("改用 Webhook", "Use Webhook")}
+                          </button>
+                        </div>
+                      </section>
+                    ) : (
                     <SectionCard
                       fieldId="notifications-lark-push"
-                      title={L("飞书机器人主动推送", "Lark Bot Push Notifications")}
-                    description={L("复用已绑定的飞书自建机器人，向本人私聊、指定群或当前托管群发送状态卡片与会话直达链接，离开电脑也能用手机掌握进度。", "Uses a configured Lark bot to push status cards and direct session links to your DM or group.")}
-                    icon={<Send size={14}/>}
-                    stackActionOnMobile
-                    badge={
-                      !larkBots.length
-                        ? <StatusPill tone="zinc">{L("未绑定机器人", "No Bot Bound")}</StatusPill>
-                        : draft.lark.enabled
-                          ? <StatusPill tone="emerald"><Check size={11}/>{L("已启用", "Enabled")}</StatusPill>
-                          : <StatusPill tone="zinc">{L("未开启", "Off")}</StatusPill>
-                    }
-                    action={
-                      larkBots.length > 0 ? (
+                      title={L("飞书机器人推送", "Lark Bot Push")}
+                      description={L("向本人私聊、指定群或原托管群发送状态卡片与会话直达链接。", "Push status cards and session links to your DM or Lark group.")}
+                      stackActionOnMobile
+                      action={
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
@@ -1351,72 +1361,8 @@ export function NotificationSettingsDialog({
                             }))}
                           />
                         </div>
-                      ) : undefined
-                    }
-                  >
-                    {!larkBots.length ? (
-                      <div>
-                        <div className="flex flex-col items-start gap-3.5 p-5 sm:flex-row sm:items-center sm:justify-between">
-                          <div className="min-w-0">
-                            <div className="text-[13.5px] font-semibold text-zinc-900">{L("尚未绑定飞书自建机器人", "No Lark Bot Configured Yet")}</div>
-                            <p className="mt-1 text-[12px] leading-5 text-zinc-500">
-                              
-                              {L("绑定后即可自动向本人私聊或托管群推送状态卡片；如果你只需向飞书群发提醒，也可直接配置飞书自定义群机器人 Webhook。", "Configure a Lark bot to push status cards to DMs or hosted groups, or use a Lark Group Webhook instead.")}
-                            </p>
-                          </div>
-                          <div className="flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto">
-                            <button
-                              type="button"
-                              onClick={() => inSettingsCenter ? navigateDeep({ category: 'lark', step: 1 }) : onOpenLarkSettings()}
-                              className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 text-[12.5px] font-medium text-white transition-colors hover:bg-zinc-700 sm:h-9 sm:flex-none sm:text-[12px]"
-                            >
-                              {L("前往飞书设置", "Go to Lark Settings")}
-                              <ExternalLink size={12}/>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setWebhooksSectionOpen(true);
-                                if (flat) {
-                                  panelRef.current?.querySelector<HTMLElement>('[data-settings-section="notifications-extensions"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                                } else {
-                                  setTab('extensions');
-                                }
-                              }}
-                              className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900 sm:h-9 sm:flex-none sm:text-[12px]"
-                            >
-                              <Webhook size={12}/>
-                              {L("改用飞书群 Webhook", "Use Lark Webhook Instead")}
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="grid gap-2.5 border-t border-zinc-100 bg-zinc-50/50 p-4 sm:grid-cols-3">
-                          {[
-                            {
-                              title: L("智能跟随原群", "Smart Group Routing"),
-                              desc: L("已托管给飞书群的会话自动回推原群，未托管会话直达本人私聊或指定提醒群。", "Routes hosted sessions back to their group; others go to your DM or fallback target.")
-                            },
-                            {
-                              title: L("卡片摘要 + 直达按钮", "Summary Card + Direct Link"),
-                              desc: L("包含状态、耗时、最终回答前 200 字纯文本摘要，并附自动签名的直达会话链接。", "Includes status, duration, 200-char reply preview, and a signed session link.")
-                            },
-                            {
-                              title: L("离机推送防打扰", "Away-Only Quiet Mode"),
-                              desc: L("配合「仅离开电脑时推送」在桌前自动静默，原群已有机器人回复时自动去重。", "Stays silent while you're active at the keyboard and avoids duplicate group cards.")
-                            }
-                          ].map(feature => (
-                            <div
-                              key={feature.title}
-                              className="rounded-xl border border-zinc-200/80 bg-white px-3 py-2.5"
-                            >
-                              <div className="text-[12.5px] font-medium text-zinc-900">{feature.title}</div>
-                              <p className="mt-1 text-[11.5px] leading-4 text-zinc-500">{feature.desc}</p>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ) : (
+                      }
+                    >
                       <>
                         <SettingRow
                           title={L("发送机器人", "Sender Bot")}
@@ -1598,20 +1544,18 @@ export function NotificationSettingsDialog({
                           </div>
                         )}
                       </>
-                    )}
                     </SectionCard>
+                    )}
                   </div>
                 )}
 
                 {/* ==================== GROUP 4: Webhook 与本地 Hook ==================== */}
                 {(flat || tab === 'extensions') && (
-                  <div data-settings-section="notifications-extensions" className="scroll-mt-4 space-y-3.5">
+                  <div data-settings-section="notifications-extensions" className="scroll-mt-4 space-y-3">
                     {flat && (
-                      <div className="flex items-center gap-2 px-0.5">
-                        <Webhook size={13} className="shrink-0 text-accent"/>
-                        <span className="text-[12.5px] font-semibold text-zinc-800">{L("Webhook 与本地 Hook", "Webhooks & Local Hooks")}</span>
-                        <SettingsStatusPill tone="info" size="xs">{L("服务端配置 · 需保存", "Server config · Save required")}</SettingsStatusPill>
-                        <span className="h-px flex-1 bg-zinc-200/80"/>
+                      <div className="flex items-baseline justify-between gap-2 px-0.5">
+                        <h3 className="text-[13px] font-semibold text-zinc-900">{L("扩展通道（Webhook 与本地 Hook）", "Extensions (Webhooks & Hooks)")}</h3>
+                        <span className="text-[11.5px] text-zinc-400">{L("需保存同步", "Save to apply")}</span>
                       </div>
                     )}
                     <SettingsDisclosureSection

@@ -464,10 +464,10 @@ export function AgentsManagePanel({
         {agents.isLoading && <div className="flex items-center gap-2 px-2 py-2 text-[12px] text-zinc-400"><Spinner size={12}/>{L("读取中…", "Loading…")}</div>}
         {agents.error && <div className="px-2 py-2 text-[12px] text-red-600">{agents.error instanceof Error ? agents.error.message : L("读取失败（会话链接无权打开 Agent 设置，请用 master 地址）", "Failed to load (session link cannot access Agent settings — use the admin console URL)")}</div>}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-4 sm:px-4 md:px-5">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6">
         {agents.error && <div className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-600 md:hidden">{agents.error instanceof Error ? agents.error.message : L("读取失败（会话链接无权打开 Agent 设置，请用 master 地址）", "Failed to load (session link cannot access Agent settings — use the admin console URL)")}</div>}
         <RescanResultBanner result={rescanResult} error={rescanError} onDismiss={() => { setRescanResult(undefined); setRescanError(undefined); }} onSelectAgent={selectAgentGuarded}/>
-        {(isNew || selected) ? <div className="space-y-4">
+        {(isNew || selected) ? <div className="mx-auto max-w-3xl space-y-4">
           {isBuiltin ? (
             <>
               {/* 首屏核心卡：身份头 + 启动命令 + 工作目录 */}
@@ -476,12 +476,14 @@ export function AgentsManagePanel({
                   <div className="flex min-w-0 items-center gap-2.5">
                     <AgentIcon agentId={selected!.id} agentName={selected!.name} size={20}/>
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate text-[14px] font-semibold text-zinc-900">{selected!.name}</span>
-                        <SettingsStatusPill tone="neutral" size="xs">{L('内置默认', 'Built-in')}</SettingsStatusPill>
-                        <SettingsStatusPill tone={selected!.disabled ? 'warn' : 'ok'} dot size="xs">
-                          {selected!.disabled ? L('已停用', 'Disabled') : L('已启用', 'Enabled')}
-                        </SettingsStatusPill>
+                        <span className="inline-flex items-center gap-1.5 text-[11.5px] text-zinc-500">
+                          <span className={`h-1.5 w-1.5 rounded-full ${selected!.disabled ? 'bg-amber-500' : 'bg-emerald-500'}`}/>
+                          <span>{selected!.disabled ? L('已停用', 'Disabled') : L('已启用', 'Enabled')}</span>
+                          <span className="text-zinc-300">·</span>
+                          <span>{L('内置', 'Built-in')}</span>
+                        </span>
                       </div>
                       <div className="mt-0.5 font-mono text-[11px] text-zinc-400">
                         {selected!.id}{selected!.version ? ` · v${selected!.version}` : ''}
@@ -525,14 +527,14 @@ export function AgentsManagePanel({
               <SettingsDisclosureSection
                 groupId="agent-env-advanced"
                 icon={KeyRound}
-                title={L('环境变量与密钥（高级）', 'Environment Variables & Secrets')}
-                description={L('单独为该 Agent 注入网络代理（HTTP_PROXY 等）或覆盖内置默认环境变量。', 'Inject per-Agent proxy or custom environment variables without affecting other Agents.')}
+                title={L('环境变量与密钥', 'Environment Variables & Secrets')}
+                description={L('单独为该 Agent 注入网络代理或自定义环境变量。', 'Inject per-Agent proxy or custom environment variables.')}
                 customizedCount={activeEnvCount}
-                customizedLabel={L(`已自定义 ${activeEnvCount} 个变量`, `${activeEnvCount} custom var(s)`)}
+                customizedLabel={L(`已自定义 ${activeEnvCount} 个`, `${activeEnvCount} custom`)}
                 summaryChips={
                   activeEnvCount > 0
                     ? [L(`${activeEnvCount} 个自定义变量`, `${activeEnvCount} custom var(s)`)]
-                    : [L('使用内置默认环境', 'Using built-in defaults')]
+                    : [L('默认环境', 'Defaults')]
                 }
               >
                 <AgentEnvEditor
@@ -552,14 +554,14 @@ export function AgentsManagePanel({
               <SettingsDisclosureSection
                 groupId="agent-extra-models-advanced"
                 icon={Sparkles}
-                title={L('额外可选模型列表（高级）', 'Extra Models List')}
-                description={L('为多模型中转站/网关补充额外模型 ID，合并显示到输入框模型选择器。', 'Add extra gateway model IDs to merge into the composer model picker.')}
+                title={L('额外可选模型', 'Extra Models')}
+                description={L('为多模型中转站补充额外模型 ID，合并显示到输入框模型选择器。', 'Add extra gateway model IDs to merge into the composer model picker.')}
                 customizedCount={extraModelsCount}
-                customizedLabel={L(`已添加 ${extraModelsCount} 个模型`, `${extraModelsCount} model(s)`)}
+                customizedLabel={L(`已添加 ${extraModelsCount} 个`, `${extraModelsCount} added`)}
                 summaryChips={
                   extraModelsCount > 0
                     ? (draft.extraModels ?? []).slice(0, 3)
-                    : [L('仅显示 CLI 自动发现模型', 'CLI-discovered models only')]
+                    : [L('自动发现', 'Auto-discovered')]
                 }
               >
                 <AgentExtraModelsEditor
@@ -576,18 +578,11 @@ export function AgentsManagePanel({
                   icon={BarChart3}
                   title={L('近期调用与额度用量', 'Recent Usage & Quota')}
                   description={L('查看本机该 CLI 账号的实时配额与近期 Token 消耗统计。', 'Inspect local CLI account quota and recent token usage statistics.')}
-                  summaryChips={[L('按需展开加载用量明细', 'Expand to inspect usage metrics')]}
+                  summaryChips={[L('展开查看', 'Expand')]}
                 >
                   <AgentUsagePanel agentId={selected!.id}/>
                 </SettingsDisclosureSection>
               )}
-
-              <p className="text-[11.5px] leading-5 text-zinc-400">
-                {L(
-                  '内置 Agent 的名称、启动命令与参数由本机扫描得出（只读），新安装或升级 CLI 后可点击「重新扫描本机 CLI」刷新；额外环境变量与额外模型可随时自定义且重扫不丢失。',
-                  'Built-in Agent name, command, and args are auto-detected (read-only). Click "Rescan local CLIs" after installing or upgrading CLIs. Custom extra environment variables and extra models are preserved across rescans.'
-                )}
-              </p>
             </>
           ) : (
             <>
@@ -626,10 +621,10 @@ export function AgentsManagePanel({
               <SettingsDisclosureSection
                 groupId="agent-env-advanced"
                 icon={KeyRound}
-                title={L('环境变量与密钥（高级）', 'Environment Variables & Secrets')}
+                title={L('环境变量与密钥', 'Environment Variables & Secrets')}
                 description={L('为该自定义 Agent 注入网络代理或专属环境变量。', 'Inject proxy settings or custom environment variables for this Agent.')}
                 customizedCount={activeEnvCount}
-                customizedLabel={L(`已自定义 ${activeEnvCount} 个变量`, `${activeEnvCount} custom var(s)`)}
+                customizedLabel={L(`已自定义 ${activeEnvCount} 个`, `${activeEnvCount} custom`)}
               >
                 <AgentEnvEditor
                   entries={draft.envEntries ?? []}
@@ -646,10 +641,10 @@ export function AgentsManagePanel({
               <SettingsDisclosureSection
                 groupId="agent-extra-models-advanced"
                 icon={Sparkles}
-                title={L('额外可选模型列表（高级）', 'Extra Models List')}
+                title={L('额外可选模型', 'Extra Models')}
                 description={L('补充网关提供的模型 ID 到输入框选择器。', 'Add extra gateway model IDs to the composer model selector.')}
                 customizedCount={extraModelsCount}
-                customizedLabel={L(`已添加 ${extraModelsCount} 个模型`, `${extraModelsCount} model(s)`)}
+                customizedLabel={L(`已添加 ${extraModelsCount} 个`, `${extraModelsCount} added`)}
               >
                 <AgentExtraModelsEditor
                   models={draft.extraModels ?? []}
@@ -657,8 +652,6 @@ export function AgentsManagePanel({
                   onChange={extraModels => patch({ extraModels })}
                 />
               </SettingsDisclosureSection>
-
-              <p className="text-[11.5px] leading-5 text-zinc-400">{L("若新安装了内置支持的 CLI（如 agy / claude / codex / gemini），请优先点击「重新扫描本机 CLI」自动发现。协议、超时与模型探测由运行时自动管理。", "For built-in CLIs (e.g., agy / claude / codex / gemini), click \"Rescan local CLIs\" first. Protocol, timeouts, and model discovery are managed automatically.")}</p>
             </>
           )}
 

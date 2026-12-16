@@ -38,7 +38,7 @@ import { Spinner } from './Loaders';
 import { useBi, useLocale } from './i18n';
 import { agentModelsQueryKey, loadAgentModels, readCachedAgentModels } from './model-cache';
 import { SettingsDirtyBar, SettingsDisclosureSection } from './settings/SettingsPrimitives';
-import { useSettingsDirtyGuard } from './settings/settings-context';
+import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
 import {
   applyStarterPreset,
   cloneRoutingPolicy,
@@ -780,10 +780,12 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
     onDiscard: handleDiscard
   });
 
+  const { deepLink } = useSettingsDeepLink('automation');
   const firstIssueReason = validationIssues[0]
     ? L(validationIssues[0].zh, validationIssues[0].en)
     : undefined;
   const advancedCustomizedCount = (draft.extraGuidance?.trim() ? 1 : 0);
+  const showRoutingBody = draft.enabled || dirty || draft.routes.length > 0 || deepLink?.expandAdvancedGroup === 'routing-advanced';
 
   return (
     <section
@@ -796,29 +798,29 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <GitBranch size={14} className="shrink-0 text-accent"/>
-            <h4 className="text-[13.5px] font-semibold tracking-[-.01em] text-zinc-900">
-              {L('侧边任务模型路由策略', 'Side-Task Model Routing')}
+            <GitBranch size={14} className="shrink-0 text-zinc-400"/>
+            <h4 className="text-[13px] font-semibold tracking-[-.01em] text-zinc-900">
+              {L('侧边任务模型路由', 'Side-Task Model Routing')}
             </h4>
             <span
               data-testid="routing-status-badge"
-              className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+              className={`text-[11px] font-medium ${
                 draft.enabled && enabledRoutes.length > 0
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                  : 'border-zinc-200 bg-zinc-50 text-zinc-500'
+                  ? 'text-emerald-700'
+                  : 'text-zinc-400'
               }`}
             >
               {draft.enabled && enabledRoutes.length > 0
                 ? L(`已启用 · ${enabledRoutes.length} 条规则`, `Active · ${enabledRoutes.length} route(s)`)
                 : draft.enabled
-                  ? L('已启用 · 无可用规则', 'Enabled · No active routes')
-                  : L('已关闭 · 继承主会话', 'Disabled · Inherit Main')}
+                  ? L('已启用', 'Enabled')
+                  : L('默认继承主会话', 'Inherits main')}
             </span>
           </div>
-          <p className="mt-1 text-[12px] leading-5 text-zinc-500">
+          <p className="mt-0.5 text-[12px] leading-5 text-zinc-500">
             {L(
-              '为不同任务类型（如规划架构、日常实现、评审验收）配置目标 Agent、模型与思考深度。保存后通过 <agentdock-routing-policy> 在主会话下一轮热生效，并支持 task start/plan --profile <id> 确定性展开。',
-              'Route delegated side tasks to specific Agents, models, and reasoning efforts by task role. Changes hot-reload into the next main-session turn via <agentdock-routing-policy> and resolve deterministically via --profile <id>.'
+              '按任务类型自动分派给不同 Agent、模型与思考深度。',
+              'Route delegated side tasks to specific Agents, models, and reasoning efforts by task role.'
             )}
           </p>
         </div>
@@ -837,96 +839,82 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
           <Spinner size={13}/>
           <span>{L('正在读取模型路由策略…', 'Loading routing policy…')}</span>
         </div>
+      ) : !showRoutingBody ? (
+        <div
+          data-testid="routing-disabled-hint"
+          className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[12px] text-zinc-400"
+        >
+          <span>{L('快速启用模板：', 'Quick start:')}</span>
+          {([
+            { id: 'single_default' as const, title: L('单一默认', 'Single Default') },
+            { id: 'plan_execute' as const, title: L('规划 / 执行分工', 'Plan / Execute') },
+            { id: 'custom' as const, title: L('多角色模板', 'Multi-Role') }
+          ]).map(preset => (
+            <button
+              key={preset.id}
+              type="button"
+              data-testid={`routing-preset-${preset.id}`}
+              onClick={() => handleApplyPreset(preset.id)}
+              className="ui-press rounded-md border border-zinc-200/80 bg-zinc-50/70 px-2 py-0.5 text-[11.5px] font-medium text-zinc-600 hover:border-zinc-300 hover:bg-white hover:text-zinc-900"
+            >
+              {preset.title}
+            </button>
+          ))}
+        </div>
       ) : (
         <div className="mt-3.5 space-y-3.5">
           {/* Starter Presets */}
-          <div className="rounded-xl border border-zinc-200/90 bg-zinc-50/70 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-zinc-700">
-                <Sparkles size={12} className="text-accent"/>
-                <span>{L('开箱模板（一键套用后可自由微调）', 'Starter Presets (One-click templates)')}</span>
-              </div>
-            </div>
-            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
-              {([
-                {
-                  id: 'single_default' as const,
-                  title: L('单一固定默认', 'Single Default'),
-                  desc: L('所有侧边任务固定路由到一个目标模型', 'Route all side tasks to one fixed target')
-                },
-                {
-                  id: 'plan_execute' as const,
-                  title: L('规划 / 执行分工', 'Plan / Execute Split'),
-                  desc: L('planning + execution 两条经典分工规则', 'Two starter routes: planning + execution')
-                },
-                {
-                  id: 'custom' as const,
-                  title: L('多角色自定义', 'Custom Multi-Rule'),
-                  desc: L('规划 / 实现 / 评审 / 调研 4 角色模板', 'planning, execution, review, research roles')
-                }
-              ]).map(preset => {
-                const selected = draft.enabled && draft.preset === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    data-testid={`routing-preset-${preset.id}`}
-                    onClick={() => handleApplyPreset(preset.id)}
-                    className={`ui-press flex flex-col rounded-lg border px-2.5 py-2 text-left transition-colors ${
-                      selected
-                        ? 'border-zinc-900 bg-white ring-1 ring-zinc-900/10'
-                        : 'border-zinc-200 bg-white hover:border-zinc-300 hover:bg-zinc-50'
-                    }`}
-                  >
-                    <span className="text-[12px] font-semibold text-zinc-900">{preset.title}</span>
-                    <span className="mt-0.5 text-[11px] leading-4 text-zinc-500">{preset.desc}</span>
-                  </button>
-                );
-              })}
-            </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-zinc-500">
+            <Sparkles size={12} className="shrink-0 text-zinc-400"/>
+            <span>{L('套用模板：', 'Presets:')}</span>
+            {([
+              { id: 'single_default' as const, title: L('单一固定默认', 'Single Default') },
+              { id: 'plan_execute' as const, title: L('规划 / 执行分工', 'Plan / Execute') },
+              { id: 'custom' as const, title: L('多角色自定义', 'Multi-Role') }
+            ]).map(preset => {
+              const selected = draft.enabled && draft.preset === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  data-testid={`routing-preset-${preset.id}`}
+                  onClick={() => handleApplyPreset(preset.id)}
+                  className={`ui-press rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                    selected
+                      ? 'border-zinc-900 bg-zinc-900 text-white'
+                      : 'border-zinc-200 bg-white text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50'
+                  }`}
+                >
+                  {preset.title}
+                </button>
+              );
+            })}
           </div>
 
-          {!draft.enabled && (
-            <div
-              data-testid="routing-disabled-hint"
-              className="rounded-xl border border-dashed border-zinc-200 bg-zinc-50/60 px-3 py-2.5 text-[12px] leading-5 text-zinc-500"
-            >
-              {L(
-                '当前策略已关闭：主会话不会注入任何路由提示词（零额外 token），所有侧边任务保持 100% 继承主会话配置。打开右上角开关或点击上方任一模板即可开始配置。',
-                'Routing policy is disabled: zero routing text is injected into the main session, and delegated tasks inherit the main session as before. Toggle the switch above or pick a starter preset to configure rules.'
-              )}
-            </div>
-          )}
-
           {/* Rules Editor */}
-          <div className="space-y-2.5">
+          <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <div>
-                <div className="text-[12px] font-semibold text-zinc-800">
-                  {L('路由规则列表（按优先级从上到下匹配）', 'Routing Rules (Priority order)')}
-                </div>
-                <p className={hintClass}>
-                  {L('规则 ID 用于 CLI 参数 --profile <id>；可随时开关单条规则或调整优先级顺序。', 'Route IDs map directly to --profile <id>; reorder or toggle individual rules anytime.')}
-                </p>
+              <div className="text-[12px] font-medium text-zinc-700">
+                {L('路由规则（按优先级从上到下）', 'Routing Rules (Priority order)')}
               </div>
               <button
                 type="button"
                 disabled={draft.routes.length >= ROUTING_POLICY_MAX_ROUTES}
                 onClick={handleAddRoute}
                 data-testid="routing-add-rule"
-                className="ui-press inline-flex h-10 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40 sm:h-8 sm:px-2.5 sm:text-[12px]"
+                className="ui-press inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40 sm:h-7"
               >
-                <Plus size={13}/>
+                <Plus size={12}/>
                 <span>{L('新增规则', 'Add Route')}</span>
               </button>
             </div>
 
             {draft.routes.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-zinc-200 px-3 py-4 text-center text-[12px] text-zinc-400">
-                {L('暂无路由规则。点击「新增规则」或选择上方开箱模板快速创建。', 'No routes configured yet. Click "Add Route" or pick a starter preset above.')}
+              <div className="rounded-xl border border-dashed border-zinc-200 px-3 py-3 text-center text-[12px] text-zinc-400">
+                {L('暂无路由规则，点击「新增规则」或套用上方模板创建。', 'No routes yet. Click "Add Route" or pick a preset above.')}
               </div>
             ) : (
-              <div className="space-y-2.5">
+              <div className="space-y-2">
                 {draft.routes.map((rule, index) => {
                   const rowKey = rowKeysRef.current[index] ?? `idx_${index}`;
                   const isDefault = draft.fallbackMode === 'default_route' && draft.defaultRouteId === rule.id;
@@ -957,27 +945,20 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
           </div>
 
           {/* Global Policy Controls */}
-          <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-3">
-            <div className="text-[12px] font-semibold text-zinc-800">
-              {L('全局路由行为', 'Global Policy Controls')}
-            </div>
+          <div className="space-y-2.5 border-t border-zinc-100 pt-3">
+            <Checkbox
+              checked={draft.userOverrideFirst}
+              data-testid="routing-user-override-checkbox"
+              onChange={event => updateDraft(current => ({ ...current, userOverrideFirst: event.target.checked }))}
+            >
+              <span className="text-[12px] text-zinc-600">
+                {L('优先遵循对话中显式指定的 Agent / 模型', 'Always respect explicit user agent/model requests')}
+              </span>
+            </Checkbox>
 
-            <div>
-              <Checkbox
-                checked={draft.userOverrideFirst}
-                data-testid="routing-user-override-checkbox"
-                onChange={event => updateDraft(current => ({ ...current, userOverrideFirst: event.target.checked }))}
-              >
-                <span className="text-[12px] text-zinc-700">
-                  {L('始终优先遵循用户在对话中显式指定的 Agent / 模型 / 思考深度', 'Always respect explicit user agent/model/effort requests')}
-                </span>
-              </Checkbox>
-            </div>
-
-            <div className="space-y-2">
-              <div className={labelClass}>{L('未匹配任务 / 未传 --profile 时的默认行为', 'Unmatched task behavior')}</div>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <span className="text-[12px] font-medium text-zinc-700">{L('未匹配任务时', 'When unmatched')}</span>
               <Segmented
-                block
                 value={draft.fallbackMode}
                 data-testid="routing-fallback-mode"
                 onChange={value => {
@@ -985,37 +966,34 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
                   updateDraft(current => reconcileDefaultRoute({ ...current, fallbackMode: nextMode }));
                 }}
                 options={[
-                  { value: 'default_route', label: L('使用默认路由', 'Use default route') },
-                  { value: 'inherit_main', label: L('继承主会话配置', 'Inherit main session') }
+                  { value: 'default_route', label: L('使用默认路由', 'Default route') },
+                  { value: 'inherit_main', label: L('继承主会话', 'Inherit main') }
                 ]}
               />
-
-              {draft.fallbackMode === 'default_route' && (
-                <div>
-                  <label className={labelClass}>{L('默认兜底路由', 'Default Fallback Route')}</label>
-                  <CompactSelect
-                    size="sm"
-                    value={draft.defaultRouteId ?? ''}
-                    onChange={value => updateDraft(current => ({ ...current, defaultRouteId: value || undefined }))}
-                    options={defaultRouteOptions}
-                    placeholder={L('选择一条已启用的默认路由', 'Select an enabled default route')}
-                    disabledText={L('请先启用至少一条路由规则', 'Enable at least one route first')}
-                  />
-                </div>
-              )}
             </div>
+
+            {draft.fallbackMode === 'default_route' && (
+              <div>
+                <label className={labelClass}>{L('默认兜底路由', 'Default Fallback Route')}</label>
+                <CompactSelect
+                  size="sm"
+                  value={draft.defaultRouteId ?? ''}
+                  onChange={value => updateDraft(current => ({ ...current, defaultRouteId: value || undefined }))}
+                  options={defaultRouteOptions}
+                  placeholder={L('选择一条已启用的默认路由', 'Select an enabled default route')}
+                  disabledText={L('请先启用至少一条路由规则', 'Enable at least one route first')}
+                />
+              </div>
+            )}
           </div>
 
           {/* 高级选项：补充路由说明与 XML 实时注入预览（默认折叠） */}
           <SettingsDisclosureSection
             groupId="routing-advanced"
             icon={SlidersHorizontal}
-            title={L('高级：补充路由说明与 XML 注入预览', 'Advanced: Extra Guidance & XML Injection Preview')}
+            title={L('高级：路由说明与 XML 预览', 'Advanced: Notes & XML Preview')}
             description={L('追加自定义路由补充说明，或查看实际注入到主会话上下文的 <agentdock-routing-policy> 原始文本。', 'Add optional guidance or inspect the rendered <agentdock-routing-policy> XML injected into the main session.')}
             customizedCount={advancedCustomizedCount}
-            summaryChips={[
-              L(`${liveRenderedPrompt.length} 字符预览`, `${liveRenderedPrompt.length} chars preview`)
-            ]}
           >
             <div className="space-y-3.5">
               <div>

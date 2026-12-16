@@ -625,15 +625,15 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
             </h4>
             <span
               data-testid="cwd-policy-status-badge"
-              className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-medium text-emerald-700"
+              className="text-[11.5px] text-zinc-400"
             >
               {statusBadge.label}
             </span>
           </div>
-          <p className="mt-1 text-[12px] leading-5 text-zinc-500">
+          <p className="mt-0.5 text-[12px] leading-5 text-zinc-500">
             {L(
-              '未传 --cwd 时默认继承主会话工作目录，也可按需切换为中性主目录 (~) 或自定义默认目录；通过下方工作区目录路由表与路径错配提醒，引导主会话派活时精准落到目标项目目录。',
-              'Side tasks inherit the main session working directory by default when --cwd is omitted, and can optionally use Neutral Home (~) or a custom default folder. Register workspaces below so SuperAgent consistently routes tasks to the right repo.'
+              '设置侧边任务默认工作目录，按需登记常用项目以便自动分派。',
+              'Choose the default directory for side tasks and optionally register common workspaces.'
             )}
           </p>
         </div>
@@ -642,24 +642,24 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
       {policyQuery.isLoading ? (
         <div className="mt-3 flex items-center gap-2 py-4 text-[12px] text-zinc-400">
           <Spinner size={13}/>
-          <span>{L('正在读取目录路由策略…', 'Loading directory routing policy…')}</span>
+          <span>{L('正在读取目录策略…', 'Loading directory policy…')}</span>
         </div>
       ) : (
-        <div className="mt-3.5 space-y-3.5">
-          {/* Default Side-Task Directory Card */}
-          <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-3">
+        <div className="mt-3 space-y-3">
+          {/* Default Side-Task Directory */}
+          <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-[12px] font-semibold text-zinc-800">
-                {L('未传 --cwd 时的默认侧边任务目录', 'Default Side-Task Directory (when --cwd is omitted)')}
-              </div>
+              <span className="text-[12px] font-medium text-zinc-700">
+                {L('默认侧边目录', 'Default Directory')}
+              </span>
               <span
                 data-testid="cwd-effective-default"
                 title={effectiveDefaultPreview}
-                className="inline-flex max-w-full items-center gap-1 truncate rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-[11px] text-zinc-600"
+                className="inline-flex max-w-[260px] items-center gap-1 truncate font-mono text-[11px] text-zinc-400"
               >
                 {draft.defaultCwdMode === 'home'
-                  ? <Home size={11} className="shrink-0 text-zinc-400"/>
-                  : <FolderOpen size={11} className="shrink-0 text-zinc-400"/>}
+                  ? <Home size={11} className="shrink-0"/>
+                  : <FolderOpen size={11} className="shrink-0"/>}
                 <span className="truncate">{effectiveDefaultPreview}</span>
               </span>
             </div>
@@ -683,7 +683,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                   value: 'inherit_main',
                   label: <>
                     <span className="sm:hidden">{L('继承主目录', 'Inherit Main')}</span>
-                    <span className="hidden sm:inline">{L('继承主会话目录（默认）', 'Inherit Main CWD (Default)')}</span>
+                    <span className="hidden sm:inline">{L('继承主会话目录', 'Inherit Main CWD')}</span>
                   </>
                 },
                 {
@@ -697,7 +697,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                   value: 'custom',
                   label: <>
                     <span className="sm:hidden">{L('自定义', 'Custom')}</span>
-                    <span className="hidden sm:inline">{L('自定义默认目录', 'Custom Default')}</span>
+                    <span className="hidden sm:inline">{L('自定义目录', 'Custom')}</span>
                   </>
                 }
               ]}
@@ -706,7 +706,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
             {draft.defaultCwdMode === 'custom' && (
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <label className={labelClass}>{L('自定义默认侧边目录（defaultSideTaskCwd）', 'Custom Default Side-Task Directory')}</label>
+                  <label className={labelClass}>{L('自定义默认目录', 'Custom Directory')}</label>
                   <button
                     type="button"
                     onClick={() => updateDraft(current => ({ ...current, defaultSideTaskCwd: '~' }))}
@@ -738,99 +738,74 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                     </button>
                   )}
                 </div>
-                <p className={`mt-1 ${hintClass}`}>
-                  {L(
-                    '保存时会校验该目录在磁盘上存在且可访问；若需某个任务沿用主会话目录，派活时可传 --inherit-cwd。',
-                    'Validated on disk when saved; pass --inherit-cwd on a task whenever you want to reuse the main session folder.'
-                  )}
-                </p>
               </div>
             )}
 
-            {draft.defaultCwdMode === 'inherit_main' && (
-              <p className={hintClass}>
-                {L(
-                  `默认沿用主会话工作目录${mainCwd ? `（${mainCwd}）` : ''}；派活明确指定其他仓库时使用 --cwd <绝对路径>。`,
-                  `Inherits the main session directory by default${mainCwd ? ` (${mainCwd})` : ''}; pass --cwd <abs-path> when targeting another repository.`
-                )}
-              </p>
-            )}
-
-            <div>
+            <div className="pt-0.5">
               <Checkbox
                 checked={draft.warnOnPathMismatch}
                 data-testid="cwd-mismatch-warning-checkbox"
                 onChange={event => updateDraft(current => ({ ...current, warnOnPathMismatch: event.target.checked }))}
               >
-                <span className="text-[12px] text-zinc-700">
+                <span className="text-[12px] text-zinc-600">
                   {L(
-                    '开启路径错配提醒（任务标题/说明提及了其他工作区或目录，但目标 --cwd 不一致时输出非阻塞提示）',
-                    'Warn on path mismatch when task text references another known workspace or directory than target --cwd'
+                    '路径错配时给出非阻塞提醒',
+                    'Warn when task text references a different workspace'
                   )}
                 </span>
               </Checkbox>
             </div>
           </div>
 
-          {/* Known Workspaces Registry */}
-          <div className="space-y-2.5">
+          {/* Known Workspaces Registry (compact inline header, no empty dashed box) */}
+          <div className="space-y-2 border-t border-zinc-100 pt-3">
             <div className="flex items-center justify-between gap-2">
-              <div>
-                <div className="text-[12px] font-semibold text-zinc-800">
-                  {L('常用工作区 / 目录路由表（注入 SuperAgent 上下文）', 'Known Workspaces & Directory Registry')}
-                </div>
-                <p className={hintClass}>
-                  {L(
-                    '列出常用代码仓库与中性目录的适用场景，让主会话派活时稳定传入正确的 --cwd；越靠前优先级越高。',
-                    'Register repositories and neutral folders with usage criteria so SuperAgent consistently picks the right --cwd.'
-                  )}
-                </p>
+              <div className="min-w-0">
+                <span className="text-[12px] font-medium text-zinc-700">
+                  {L('常用工作区目录', 'Registered Workspaces')}
+                </span>
+                {draft.workspaces.length === 0 && (
+                  <span className="ml-2 text-[11.5px] text-zinc-400">
+                    {L('暂无登记', 'None yet')}
+                  </span>
+                )}
               </div>
               <button
                 type="button"
                 disabled={draft.workspaces.length >= CWD_POLICY_MAX_WORKSPACES}
                 onClick={handleAddWorkspace}
                 data-testid="cwd-add-workspace"
-                className="ui-press inline-flex h-10 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40 sm:h-8 sm:px-2.5 sm:text-[12px]"
+                className="ui-press inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40 sm:h-7"
               >
-                <Plus size={13}/>
+                <Plus size={12}/>
                 <span>{L('新增工作区', 'Add Workspace')}</span>
               </button>
             </div>
 
             {importableProjects.length > 0 && (
-              <div className="rounded-xl border border-zinc-200/90 bg-zinc-50/70 px-3 py-2">
-                <div className="text-[11px] font-medium text-zinc-500">
-                  {L('从已有项目一键导入：', 'Quick-import from registered projects:')}
-                </div>
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  {importableProjects.map(project => (
-                    <HoverTooltip key={project.id} content={project.cwd}>
-                      <button
-                        type="button"
-                        disabled={draft.workspaces.length >= CWD_POLICY_MAX_WORKSPACES}
-                        onClick={() => handleImportProject(project)}
-                        data-testid={`cwd-import-project-${project.name}`}
-                        className="ui-press inline-flex min-h-[36px] items-center gap-1 rounded-full border border-zinc-200 bg-white px-3 py-1 text-[12px] font-medium text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 disabled:opacity-40 sm:min-h-0 sm:px-2.5 sm:text-[11px]"
-                      >
-                        <Plus size={10} className="text-zinc-400"/>
-                        <span>{project.name}</span>
-                      </button>
-                    </HoverTooltip>
-                  ))}
-                </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-zinc-400">
+                  {L('快速导入：', 'Import:')}
+                </span>
+                {importableProjects.map(project => (
+                  <HoverTooltip key={project.id} content={project.cwd}>
+                    <button
+                      type="button"
+                      disabled={draft.workspaces.length >= CWD_POLICY_MAX_WORKSPACES}
+                      onClick={() => handleImportProject(project)}
+                      data-testid={`cwd-import-project-${project.name}`}
+                      className="ui-press inline-flex min-h-[32px] items-center gap-1 rounded-full border border-zinc-200 bg-white px-2.5 py-0.5 text-[11.5px] font-medium text-zinc-600 hover:border-zinc-300 hover:bg-zinc-50 disabled:opacity-40 sm:min-h-0"
+                    >
+                      <Plus size={10} className="text-zinc-400"/>
+                      <span>{project.name}</span>
+                    </button>
+                  </HoverTooltip>
+                ))}
               </div>
             )}
 
-            {draft.workspaces.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-zinc-200 px-3 py-4 text-center text-[12px] text-zinc-400">
-                {L(
-                  '暂无自定义工作区提示。点击「新增工作区」或从上方已有项目一键导入，帮助主会话精准选择 --cwd。',
-                  'No workspace hints configured yet. Click "Add Workspace" or import a project above to guide SuperAgent directory selection.'
-                )}
-              </div>
-            ) : (
-              <div className="space-y-2.5">
+            {draft.workspaces.length > 0 && (
+              <div className="space-y-2">
                 {draft.workspaces.map((workspace, index) => {
                   const rowKey = rowKeysRef.current[index] ?? `wk_idx_${index}`;
                   const wsWarnings = serverWarnings.filter(warning => warning.workspaceId === workspace.id);
@@ -861,12 +836,9 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
           <SettingsDisclosureSection
             groupId="cwd-advanced"
             icon={SlidersHorizontal}
-            title={L('高级：补充目录说明与 XML 注入预览', 'Advanced: Extra Guidance & XML Injection Preview')}
+            title={L('高级：目录说明与 XML 预览', 'Advanced: Notes & XML Preview')}
             description={L('追加自定义目录路由说明，或查看实际注入主会话上下文的 <agentdock-directory-routing> 原始文本。', 'Add optional guidance or inspect the rendered <agentdock-directory-routing> XML injected into the main session.')}
             customizedCount={advancedCustomizedCount}
-            summaryChips={[
-              L(`${liveRenderedPrompt.length} 字符预览`, `${liveRenderedPrompt.length} chars preview`)
-            ]}
           >
             <div className="space-y-3.5">
               <div>

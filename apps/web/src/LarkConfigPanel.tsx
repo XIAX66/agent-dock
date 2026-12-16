@@ -803,7 +803,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       id: 'receive',
       role: 'receive' as const,
       label: L('谁来收', 'Receiver'),
-      value: name.trim() || appId.trim() || L('新机器人（未填 App ID）', 'New Bot (No App ID)'),
+      value: name.trim() || appId.trim() || L('未填 App ID', 'No App ID'),
       status: (!authReady
         ? 'blocker'
         : config.data?.listeningDisabled || !listening
@@ -855,16 +855,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
         : 'ui-dialog flex h-[100dvh] w-full max-w-none flex-col overflow-hidden rounded-none border-0 border-zinc-200 bg-white shadow-[0_20px_64px_rgba(24,24,27,.18)] sm:h-auto sm:max-h-[calc(100dvh-2rem)] sm:max-w-[680px] sm:rounded-[14px] sm:border'}
     >
-      {embedded ? (
-        <div className="flex shrink-0 flex-col gap-2 border-b border-zinc-100 px-3.5 py-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-5 sm:py-2.5">
-          <p className="hidden min-w-0 text-[12px] text-zinc-500 sm:block">{L("每个飞书机器人拥有独立工作区、成员白名单与 Agent 门禁", "Each Lark bot has its own workspace, allowlist, and safety gates")}</p>
-          <div className="no-scrollbar flex min-w-0 items-center gap-1.5 overflow-x-auto sm:flex-wrap sm:gap-1">
-            <button type="button" onClick={() => setRegistrationOpen(true)} disabled={!config.data || save.isPending} className="ui-press flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-800 transition-colors hover:bg-zinc-50 disabled:opacity-40 sm:order-last sm:h-7 sm:rounded-lg sm:px-2.5 sm:text-[12px] sm:text-zinc-700"><Plus size={13} className="sm:h-3 sm:w-3"/>{L("扫码创建机器人", "Scan QR to Create Bot")}</button>
-            <a href="https://open.larkoffice.com/app" target="_blank" rel="noreferrer" className="flex h-10 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-zinc-200/70 bg-zinc-50/70 px-3 text-[12.5px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 sm:h-7 sm:rounded-lg sm:border-transparent sm:bg-transparent sm:px-2 sm:text-[12px] sm:text-zinc-500">{L("飞书开发者后台", "Lark Open Platform")}<ExternalLink size={12} className="sm:h-[11px] sm:w-[11px]"/></a>
-            <a href="https://open.larkoffice.com/page/launcher?from=backend_oneclick" target="_blank" rel="noreferrer" className="flex h-10 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-zinc-200/70 bg-zinc-50/70 px-3 text-[12.5px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 sm:h-7 sm:rounded-lg sm:border-transparent sm:bg-transparent sm:px-2 sm:text-[12px]">{L("快速创建", "Quick Create")}<ExternalLink size={12} className="sm:h-[11px] sm:w-[11px]"/></a>
-          </div>
-        </div>
-      ) : (
+      {!embedded && (
         <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-y-2 border-b border-zinc-100 px-3.5 py-2.5 sm:px-4 sm:py-3">
           <div className="min-w-0">
             <h2 className="text-[16px] font-semibold text-zinc-900">{L("飞书机器人", "Lark Bots")}</h2>
@@ -880,23 +871,30 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         </div>
       )}
 
-      <div data-testid="lark-bot-switcher" className="flex shrink-0 items-center gap-1.5 border-b border-zinc-100 bg-zinc-50/70 px-3 py-2 sm:px-4">
+      {/* 单一紧凑机器人切换与快捷创建条（消除双层顶栏堆叠） */}
+      <div data-testid="lark-bot-switcher" className="flex shrink-0 items-center gap-1.5 border-b border-zinc-100 bg-zinc-50/50 px-3.5 py-2 sm:px-6">
         <div className="composer-toolbar-scroll flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pr-4 no-scrollbar sm:gap-1 sm:pr-0">
           {config.data?.bots.length
-            ? config.data.bots.map(bot => <button key={bot.appId} type="button" onClick={() => selectBotGuarded(bot.appId, bot.setupComplete ? 1 : 2)} className={`ui-press flex h-11 max-w-[230px] shrink-0 items-center gap-1.5 rounded-xl px-3 text-[13px] font-medium transition-colors touch-manipulation sm:h-8 sm:max-w-[250px] sm:rounded-lg sm:px-2.5 sm:text-[12px] ${selectedAppId === bot.appId ? 'bg-white text-zinc-900 shadow-sm ring-1 ring-zinc-200' : 'text-zinc-600 hover:bg-white/70 hover:text-zinc-800 sm:text-zinc-500'}`}>{bot.avatarUrl ? <BotAvatar url={bot.avatarUrl} size={15} className="h-[15px] w-[15px] shrink-0 rounded-sm object-cover sm:h-[13px] sm:w-[13px]"/> : <Bot size={14} className="shrink-0 sm:h-[13px] sm:w-[13px]"/>}<span title={bot.name} className="min-w-0 max-w-28 truncate sm:max-w-32">{bot.tabLabel}</span>{bot.setupComplete ? <span className="flex shrink-0 items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 sm:px-1 sm:text-[12px]"><Check size={10} className="sm:h-[9px] sm:w-[9px]"/><span className="hidden sm:inline">{L("已配置", "Configured")}</span></span> : <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] text-amber-700 sm:px-1 sm:text-[12px]">{L("待配置", "Setup")}</span>}{bot.activeListening && <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500 sm:h-1.5 sm:w-1.5"/>}</button>)
-            : !config.isLoading && <span className="truncate px-1 text-[12px] text-zinc-400">{L("尚未添加机器人 · 填写下方凭证即可创建", "No bots yet — fill in credentials below")}</span>}
+            ? config.data.bots.map(bot => <button key={bot.appId} type="button" onClick={() => selectBotGuarded(bot.appId, bot.setupComplete ? 1 : 2)} className={`ui-press flex h-11 max-w-[230px] shrink-0 items-center gap-1.5 rounded-xl px-3 text-[13px] font-medium transition-colors touch-manipulation sm:h-8 sm:max-w-[250px] sm:rounded-lg sm:px-2.5 sm:text-[12px] ${selectedAppId === bot.appId ? 'bg-white text-zinc-900 shadow-sm ring-1 ring-zinc-200' : 'text-zinc-600 hover:bg-white/70 hover:text-zinc-800 sm:text-zinc-500'}`}>{bot.avatarUrl ? <BotAvatar url={bot.avatarUrl} size={15} className="h-[15px] w-[15px] shrink-0 rounded-sm object-cover sm:h-[13px] sm:w-[13px]"/> : <Bot size={14} className="shrink-0 sm:h-[13px] sm:w-[13px]"/>}<span title={bot.name} className="min-w-0 max-w-28 truncate sm:max-w-32">{bot.tabLabel}</span>{bot.setupComplete ? <span className="flex shrink-0 items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 sm:px-1 sm:text-[11px]"><Check size={10} className="sm:h-[9px] sm:w-[9px]"/><span className="hidden sm:inline">{L("已配置", "Configured")}</span></span> : <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] text-amber-700 sm:px-1 sm:text-[11px]">{L("待配置", "Setup")}</span>}{bot.activeListening && <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500 sm:h-1.5 sm:w-1.5"/>}</button>)
+            : !config.isLoading && <span className="truncate px-1 text-[12px] text-zinc-400">{L("填写下方凭证即可添加首个机器人", "Fill in credentials below to add your first bot")}</span>}
         </div>
-        <button type="button" data-testid="lark-add-bot-btn" onClick={() => selectBotGuarded('', 1)} className={`ui-press flex h-11 shrink-0 items-center gap-1 rounded-xl border px-3 text-[13px] font-medium transition-colors touch-manipulation sm:h-8 sm:rounded-lg sm:border-transparent sm:px-2.5 sm:text-[12px] ${selectedAppId === '' ? 'border-zinc-300 bg-white text-zinc-900 shadow-sm ring-1 ring-zinc-200' : 'border-zinc-200/80 bg-white text-zinc-700 hover:bg-white/70 hover:text-zinc-900 sm:bg-transparent sm:text-zinc-500'}`}><Plus size={14} className="sm:h-[13px] sm:w-[13px]"/><span className="sm:hidden">{L("新增", "Add")}</span><span className="hidden sm:inline">{L("新增机器人", "Add Bot")}</span></button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {embedded && (
+            <>
+              <a href="https://open.larkoffice.com/app" target="_blank" rel="noreferrer" className="hidden h-8 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[12px] text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 lg:inline-flex">{L("开发者后台", "Console")}<ExternalLink size={11}/></a>
+              <button type="button" onClick={() => setRegistrationOpen(true)} disabled={!config.data || save.isPending} className="ui-press hidden h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-40 sm:inline-flex">{L("扫码创建", "Scan QR")}</button>
+            </>
+          )}
+          <button type="button" data-testid="lark-add-bot-btn" onClick={() => selectBotGuarded('', 1)} className={`ui-press flex h-11 shrink-0 items-center gap-1 rounded-xl border px-3 text-[13px] font-medium transition-colors touch-manipulation sm:h-8 sm:rounded-lg sm:px-2.5 sm:text-[12px] ${selectedAppId === '' ? 'border-zinc-300 bg-white text-zinc-900 shadow-sm' : 'border-zinc-200/80 bg-white text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900'}`}><Plus size={14} className="sm:h-[13px] sm:w-[13px]"/><span className="sm:hidden">{L("新增", "Add")}</span><span className="hidden sm:inline">{L("新增机器人", "Add Bot")}</span></button>
+        </div>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto overscroll-contain px-3.5 py-3.5 sm:px-5 sm:py-4">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5">
+        <div className={embedded ? 'mx-auto max-w-3xl space-y-3.5' : 'space-y-3.5'}>
         <DeferredMount placeholder={<div className="min-h-[320px]"><DeferredSkeleton/></div>}>
         {config.isLoading ? <div className="space-y-2.5"><div className="h-11 ui-skeleton rounded-md bg-zinc-100 sm:h-9"/><div className="h-11 ui-skeleton rounded-md bg-zinc-100 sm:h-9"/><div className="h-11 ui-skeleton rounded-md bg-zinc-100 sm:h-9"/></div> : <>
-          {/* 极简链路条：谁来收 → 进哪聊 → 谁来回 */}
-          <SettingsPipelineStrip
-            title={L('当前机器人消息链路（点击节点快速定位）', 'Bot Message Pipeline (click node to jump)')}
-            steps={pipelineSteps}
-          />
+          {/* 极简单行链路条：谁来收 → 进哪聊 → 谁来回 */}
+          <SettingsPipelineStrip steps={pipelineSteps}/>
 
           <SlidingSegmented
             ariaLabel={L("飞书配置步骤", "Lark setup steps")}
@@ -1677,10 +1675,12 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         </DeferredMount>
         {savedBanner && <div role="status" className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12px] font-medium text-emerald-800"><CheckCircle2 size={14} className="shrink-0 text-emerald-600"/><span>{savedBanner}</span></div>}
         {formError && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-[12px] leading-5 text-red-700"><div>{formError.message}</div>{permissionRelatedError && permissionSettingsUrl && <a href={permissionSettingsUrl} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 font-medium text-red-800 underline decoration-red-300 underline-offset-2 hover:text-red-950">{L("打开当前机器人的权限配置", "Open bot permission settings")}<ExternalLink size={11}/></a>}</div>}
+        </div>
       </div>
 
       {/* 底部统一操作栏：显式展示保存禁用原因与跨 Step 一键跳转 */}
-      <div data-testid="lark-config-footer" className="shrink-0 border-t border-zinc-100 bg-white px-3.5 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-3">
+      <div data-testid="lark-config-footer" className="shrink-0 border-t border-zinc-100 bg-white px-4 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-3">
+        <div className={embedded ? 'mx-auto max-w-3xl' : ''}>
         {saveBlocker && (
           <div
             role="alert"
@@ -1721,6 +1721,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
             {!embedded && <button type="button" onClick={requestClose} className="ui-press h-11 shrink-0 rounded-xl border border-zinc-200 px-3.5 text-[13.5px] font-medium text-zinc-700 hover:bg-zinc-100 sm:h-auto sm:rounded-md sm:border-transparent sm:px-3 sm:py-1.5 sm:text-xs sm:text-zinc-600">{step === 2 && current && !current.setupComplete ? L("稍后完成", "Finish Later") : L("取消", "Cancel")}</button>}
             <button type="submit" disabled={!canSave || save.isPending} data-testid="lark-save-submit-btn" className="ui-press h-11 min-w-[96px] flex-1 rounded-xl bg-zinc-900 px-4 text-[14px] font-medium text-white hover:bg-zinc-700 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-35 sm:h-auto sm:min-w-20 sm:flex-none sm:rounded-md sm:px-3 sm:py-1.5 sm:text-xs">{save.isPending ? L("保存中", "Saving") : agentCapabilitiesPending ? L("读取模型中", "Loading models") : advancesToAgentStep ? L("下一步", "Next") : L("保存", "Save")}</button>
           </div>
+        </div>
         </div>
       </div>
     </form>

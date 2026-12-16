@@ -157,6 +157,8 @@ function ConnectView({
   status,
   open,
   setOpen,
+  canGoBack = false,
+  inSettingsCenter = false,
   region,
   login,
   starting,
@@ -174,6 +176,8 @@ function ConnectView({
   status?: LarkAvatarStatus;
   open: boolean;
   setOpen(value: boolean): void;
+  canGoBack?: boolean;
+  inSettingsCenter?: boolean;
   region: LarkAvatarRegion;
   login?: LarkAvatarLoginSnapshot;
   starting: boolean;
@@ -204,76 +208,100 @@ function ConnectView({
 
   if (!open) {
     return (
-      <div className="flex h-full items-start justify-center overflow-y-auto overscroll-contain p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:items-center sm:p-6">
-        <div className="w-full max-w-[620px] py-2 text-center sm:py-0">
-          <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-zinc-900 text-white shadow-sm"><Wifi size={25}/></div>
-          <h2 className="mt-5 text-[22px] font-semibold tracking-tight text-zinc-900">{L("连接你的飞书账号", "Connect Your Lark Account")}</h2>
-          <p className="mx-auto mt-2 max-w-[520px] text-[13px] leading-6 text-zinc-500">{L("直接扫码登录飞书网页端。消息通过本人身份的 WebSocket 常驻接收，并定时补拉群聊；收到触发词后 Agent 会结合上下文直接以你的身份回复。", "Sign in to Lark Web via QR code. Receives messages over WebSocket as your account and replies with context when triggered.")}</p>
-          <div className="mt-6 grid grid-cols-1 gap-2 text-left sm:grid-cols-3">
-            {[
-              ['1', L("手机扫码", "Scan QR"), L("用飞书或 Lark App 扫码确认", "Confirm with Feishu / Lark app")],
-              ['2', L("持续监听", "Live Listener"), L("WebSocket + 30 秒群聊补拉", "WebSocket + 30s group sync")],
-              ['3', L("Agent 直接回复", "Direct Agent Replies"), L("按所选转发策略自动发回聊天", "Posts Agent responses back to chat")]
-            ].map(([step, title, hint]) => <div key={step} className="rounded-xl border border-zinc-200 bg-zinc-50/60 p-3"><span className="grid h-6 w-6 place-items-center rounded-full bg-white text-[11px] font-semibold text-zinc-700 shadow-sm">{step}</span><p className="mt-2 text-[12px] font-medium text-zinc-800">{title}</p><p className="mt-0.5 text-[11px] leading-4 text-zinc-500">{hint}</p></div>)}
-          </div>
-          {status?.lastError && <p className="mx-auto mt-4 max-w-[520px] rounded-lg bg-red-50 px-3 py-2 text-left text-[12px] text-red-700">{status.lastError}</p>}
-          {config?.account && <p className="mt-5 text-[11px] text-zinc-400">{L("上次连接", "Last Connected")} <span className="text-zinc-600">{config.account.name}</span>{config.account.userId ? ` · ${config.account.userId}` : ''}</p>}
-          <Button type="primary" size="large" className="mt-6 !h-11 !w-full !rounded-xl !bg-zinc-900 !px-5 !text-[14px] sm:!h-10 sm:!w-auto sm:!rounded-lg sm:!text-[13px]" onClick={onOpen}>{config?.account ? L("重新扫码连接", "Reconnect via QR") : L("扫码连接", "Connect via QR")}</Button>
+      <div className="flex h-full items-start justify-center overflow-y-auto overscroll-contain px-4 py-8 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:items-center sm:px-6">
+        <div className="w-full max-w-md rounded-xl border border-zinc-200/80 bg-white px-6 py-8 text-center">
+          <div className="mx-auto grid h-11 w-11 place-items-center rounded-xl bg-zinc-100 text-zinc-600"><Wifi size={20}/></div>
+          <h2 className="mt-3.5 text-[15px] font-semibold text-zinc-900">{L("连接你的飞书账号", "Connect Your Lark Account")}</h2>
+          <p className="mt-1.5 text-[12.5px] leading-5 text-zinc-500">{L("扫码登录飞书网页端，以本人身份常驻接收消息并在触发后自动回复，无需创建机器人。", "Scan to sign in to Lark Web as yourself. Receives messages over WebSocket with no bot setup needed.")}</p>
+          {status?.lastError && <p className="mt-3 rounded-lg border border-red-200/80 bg-red-50/70 px-3 py-2 text-left text-[12px] text-red-700">{status.lastError}</p>}
+          {config?.account && <p className="mt-3 text-[11.5px] text-zinc-400">{L("上次连接", "Last connected")}：{config.account.name}</p>}
+          <Button type="primary" size="middle" className="mt-5 !h-10 !w-full !rounded-lg !bg-zinc-900 !px-5 !text-[13px] sm:!h-9 sm:!w-auto" onClick={onOpen}>{config?.account ? L("重新扫码连接", "Reconnect via QR") : L("扫码连接", "Connect via QR")}</Button>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="h-full overflow-y-auto overscroll-contain p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:p-5">
-      <button type="button" onClick={() => setOpen(false)} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 sm:min-h-0 sm:px-0 sm:text-[12px] sm:font-normal sm:text-zinc-500 sm:hover:bg-transparent"><ArrowLeft size={15} className="sm:h-[13px] sm:w-[13px]"/>{L("返回", "Back")}</button>
-      <div className="mx-auto mt-3 max-w-[860px] sm:mt-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div><h2 className="text-[19px] font-semibold text-zinc-900 sm:text-[20px]">{status?.connected ? L("重新连接账号", "Reconnect Account") : L("扫码连接飞书账号", "Scan QR to Connect Lark")}</h2><p className="mt-1 text-[12px] leading-5 text-zinc-500">{L("不需要 App ID、App Secret，也不需要创建机器人。", "No App ID, App Secret, or bot creation needed.")}</p></div>
-          <StatusPill connected={status?.connected} state={status?.state} listening={status?.listening}/>
-        </div>
+    <div className="h-full overflow-y-auto overscroll-contain px-4 py-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-6">
+      <div className="mx-auto max-w-3xl space-y-4">
+        {canGoBack && (
+          <button type="button" onClick={() => setOpen(false)} className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-2 text-[12.5px] font-medium text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 sm:min-h-0 sm:px-0 sm:hover:bg-transparent">
+            <ArrowLeft size={14}/>{L("返回分身工作台", "Back to Avatar")}
+          </button>
+        )}
 
-        <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
-          <div className={`${section} flex flex-col items-center p-4 text-center sm:p-5`}>
-            <div className="flex w-full items-center justify-between gap-2">
-              <h3 className="text-[13px] font-semibold text-zinc-900">{L("手机扫码登录", "Mobile QR Sign-in")}</h3>
-              <div className="flex rounded-lg bg-zinc-100 p-0.5">
-                {(['feishu', 'lark'] as const).map(value => <button key={value} type="button" onClick={() => onRegion(value)} disabled={starting} className={`min-h-[36px] rounded-md px-3 py-1 text-[12px] font-medium transition-colors sm:min-h-0 sm:px-2.5 sm:text-[11px] ${region === value ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-500 hover:text-zinc-800'}`}>{value === 'feishu' ? L("飞书", "Feishu") : 'Lark'}</button>)}
+        {!inSettingsCenter && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[16px] font-semibold text-zinc-900">{status?.connected ? L("重新连接账号", "Reconnect Account") : L("扫码连接飞书账号", "Scan QR to Connect Lark")}</h2>
+              <p className="mt-0.5 text-[12px] text-zinc-500">{L("无需 App ID / App Secret，凭证仅保存在本机 SQLite。", "No App ID/Secret needed; credentials stay in local SQLite.")}</p>
+            </div>
+            <StatusPill connected={status?.connected} state={status?.state} listening={status?.listening}/>
+          </div>
+        )}
+
+        <div className="overflow-hidden rounded-xl border border-zinc-200/80 bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 px-4 py-3">
+            <div className="flex items-center gap-2">
+              <h3 className="text-[13.5px] font-semibold text-zinc-900">{L("手机扫码登录", "Mobile QR Sign-in")}</h3>
+              {inSettingsCenter && <StatusPill connected={status?.connected} state={status?.state} listening={status?.listening}/>}
+            </div>
+            <div className="flex rounded-lg bg-zinc-100 p-0.5">
+              {(['feishu', 'lark'] as const).map(value => (
+                <button key={value} type="button" onClick={() => onRegion(value)} disabled={starting} className={`min-h-[34px] rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors sm:min-h-0 sm:text-[11.5px] ${region === value ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-500 hover:text-zinc-800'}`}>
+                  {value === 'feishu' ? L("飞书", "Feishu") : 'Lark'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-col items-center gap-5 px-5 py-6 sm:flex-row sm:items-center sm:gap-7">
+            <div className="grid h-[180px] w-[180px] shrink-0 place-items-center rounded-xl bg-white p-2 ring-1 ring-zinc-200/80">
+              {success ? <div className="text-center"><CheckCircle2 size={38} className="mx-auto text-emerald-500"/><p className="mt-2 text-[12px] font-medium text-zinc-800">{L("登录成功", "Signed In")}</p></div>
+                : waiting && login?.qrContent ? <QRCodeSVG value={login.qrContent} size={164} marginSize={2} title={L(`${region === 'feishu' ? '飞书' : 'Lark'}登录二维码`, `${region === 'feishu' ? 'Feishu' : 'Lark'} QR Code`)}/>
+                : starting || login?.state === 'starting' ? <div className="text-center text-zinc-400"><LoaderCircle size={28} className="mx-auto animate-spin"/><p className="mt-2 text-[11px]">{L("正在获取二维码", "Fetching QR code")}</p></div>
+                : <div className="text-center text-zinc-400"><CircleAlert size={28} className="mx-auto"/><p className="mt-2 max-w-[140px] text-[11px] leading-4">{failed ? L("二维码获取失败", "Failed to load QR code") : L("等待生成二维码", "Waiting for QR code")}</p></div>}
+            </div>
+
+            <div className="min-w-0 flex-1 text-center sm:text-left">
+              <p className={`text-[13px] font-medium leading-5 ${failed ? 'text-red-600' : 'text-zinc-800'}`}>
+                {message || (waiting ? L("打开飞书 App 扫一扫确认登录", "Open Feishu / Lark app and scan to sign in") : L("正在准备登录…", "Preparing sign-in…"))}
+              </p>
+              <p className="mt-1 text-[12px] leading-5 text-zinc-500">
+                {L("无需 App ID 或创建机器人；凭证仅保存在本机 SQLite，会话失效时重新扫码即可。", "No bot setup required; credentials remain strictly in local SQLite and can be refreshed anytime.")}
+              </p>
+              <p className="mt-1.5 text-[11px] text-zinc-400">
+                {login?.attempt ? L(`第 ${login.attempt} / 6 次刷新`, `Refresh ${login.attempt} / 6`) : L("扫码后请在手机端确认", "Confirm on your phone after scanning")}
+                {login?.state === 'scanned' ? L(" · 已扫码", " · Scanned") : ''}
+              </p>
+              <div className="mt-4 flex flex-wrap justify-center gap-2 sm:justify-start">
+                <Button size="middle" className="!h-9 sm:!h-8" loading={starting} onClick={onStart}>{failed || success ? L("重新生成", "Regenerate") : L("刷新二维码", "Refresh QR")}</Button>
+                {canGoBack && <Button size="middle" className="!h-9 sm:!h-8" onClick={onCancel}>{L("取消", "Cancel")}</Button>}
               </div>
             </div>
-            <div className="mt-4 grid h-[196px] w-[196px] place-items-center rounded-2xl bg-white p-2 ring-1 ring-zinc-200">
-              {success ? <div className="text-center"><CheckCircle2 size={42} className="mx-auto text-emerald-500"/><p className="mt-2 text-[12px] font-medium text-zinc-800">{L("登录成功", "Signed In")}</p></div>
-                : waiting && login?.qrContent ? <QRCodeSVG value={login.qrContent} size={180} marginSize={2} title={L(`${region === 'feishu' ? '飞书' : 'Lark'}登录二维码`, `${region === 'feishu' ? 'Feishu' : 'Lark'} QR Code`)}/>
-                : starting || login?.state === 'starting' ? <div className="text-center text-zinc-400"><LoaderCircle size={30} className="mx-auto animate-spin"/><p className="mt-2 text-[11px]">{L("正在获取二维码", "Fetching QR code")}</p></div>
-                : <div className="text-center text-zinc-400"><CircleAlert size={30} className="mx-auto"/><p className="mt-2 max-w-[150px] text-[11px] leading-4">{failed ? L("二维码获取失败", "Failed to load QR code") : L("等待生成二维码", "Waiting for QR code")}</p></div>}
-            </div>
-            <p className={`mt-3 text-[12px] leading-5 ${failed ? 'text-red-600' : 'text-zinc-600'}`}>{message || (waiting ? L("打开飞书 App，扫一扫二维码", "Open Lark / Feishu app and scan") : L("正在准备登录…", "Preparing sign-in…"))}</p>
-            <p className="mt-1 text-[10px] text-zinc-400">{login?.attempt ? L(`第 ${login.attempt} / 6 次`, `Attempt ${login.attempt} / 6`) : L("扫码后请在手机上确认", "Confirm sign-in on your phone")}{login?.state === 'scanned' ? L(" · 已扫码", " · Scanned") : ''}</p>
-            <div className="mt-3 flex w-full gap-2 sm:w-auto">
-              <Button size="middle" className="!h-10 flex-1 sm:!h-7 sm:flex-none" loading={starting} onClick={onStart}>{failed || success ? L("重新生成", "Regenerate") : L("刷新二维码", "Refresh QR")}</Button>
-              <Button size="middle" className="!h-10 flex-1 sm:!h-7 sm:flex-none" onClick={onCancel}>{L("取消", "Cancel")}</Button>
-            </div>
           </div>
+        </div>
 
-          <div className="space-y-3">
-            <div className={`${section} p-4`}>
-              <div className="flex items-center gap-2"><ShieldCheck size={15} className="text-zinc-500"/><h3 className="text-[13px] font-semibold text-zinc-900">{L("登录后会发生什么", "How it works after sign-in")}</h3></div>
-              <ul className="mt-3 space-y-2 text-[11px] leading-5 text-zinc-500">
-                <li>{L("· 凭证只保存在本机 SQLite，不会下发给浏览器。", "· Credentials stay in local SQLite and are never exposed to the browser.")}</li>
-                <li>{L("· 以你的本人身份建立长连接，不经过机器人。", "· Connects directly as your personal account without a bot.")}</li>
-                <li>{L("· Agent 的文本输出会直接以你的身份发回当前聊天。", "· Agent replies are sent back to the chat as you.")}</li>
-                <li>{L("· 会话失效时状态会变为「会话已失效」，重新扫码即可。", "· Re-scan anytime if the session expires.")}</li>
-              </ul>
+        <div className="overflow-hidden rounded-xl border border-zinc-200/80 bg-white">
+          <button
+            type="button"
+            onClick={() => setAdvanced(value => !value)}
+            className="flex min-h-[42px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-zinc-50/70"
+          >
+            <span className="text-[12.5px] font-medium text-zinc-700">{L("高级：手动导入飞书网页 Cookie", "Advanced: Import Lark Web Cookie")}</span>
+            <span className="text-[11.5px] text-zinc-400">{advanced ? L("收起", "Hide") : L("展开", "Show")}</span>
+          </button>
+          {advanced && (
+            <div className="border-t border-zinc-100 px-4 py-3.5">
+              <p className="text-[11.5px] leading-5 text-zinc-500">
+                {L("扫码不可用时，可粘贴已登录飞书网页端的完整 Cookie（须含", "If QR is unavailable, paste your full Lark Web Cookie containing")} <code className="rounded bg-zinc-100 px-1 font-mono text-[11px]">session</code>{L("）。", ").")}
+              </p>
+              <textarea value={cookie} onChange={event => setCookie(event.target.value)} placeholder="session=...; passport_web_did=...; swp_csrf_token=..." className={`${input} min-h-20 resize-y py-2 font-mono text-[12px]`}/>
+              <div className="mt-2.5 flex justify-end">
+                <Button size="middle" className="!h-9 sm:!h-8" loading={importing} disabled={!cookie.trim()} onClick={onCookieImport}>{L("导入 Cookie", "Import Cookie")}</Button>
+              </div>
             </div>
-            <div className={`${section} p-4`}>
-              <button type="button" onClick={() => setAdvanced(value => !value)} className="flex min-h-[40px] w-full items-center justify-between text-left sm:min-h-0"><span className="text-[13px] font-medium text-zinc-700 sm:text-[12px]">{L("高级：导入 Cookie", "Advanced: Import Cookie")}</span><span className="text-[12px] text-zinc-400 sm:text-[11px]">{advanced ? L("收起", "Collapse") : L("展开", "Expand")}</span></button>
-              {advanced && <div className="mt-3">
-                <p className="text-[11px] leading-5 text-zinc-500">{L("扫码不可用时，可从已登录的飞书网页复制完整 Cookie。必须包含", "If QR is unavailable, paste your full Lark Web Cookie containing")} <code className="rounded bg-zinc-100 px-1">session</code>{L("。", ".")}</p>
-                <textarea value={cookie} onChange={event => setCookie(event.target.value)} placeholder="session=...; passport_web_did=...; swp_csrf_token=..." className={`${input} min-h-24 resize-y py-2 sm:min-h-20`}/>
-                <Button size="middle" className="mt-2 !h-10 !w-full sm:!h-7 sm:!w-auto" loading={importing} disabled={!cookie.trim()} onClick={onCookieImport}>{L("导入 Cookie", "Import Cookie")}</Button>
-              </div>}
-            </div>
-          </div>
+          )}
         </div>
       </div>
     </div>
@@ -361,7 +389,7 @@ export function LarkAvatarPanel() {
   const L = useBi();
   const locale = useLocale();
   const qc = useQueryClient();
-  const { deepLink, navigateDeep, onAdopt } = useSettingsDeepLink('lark-avatar');
+  const { inSettingsCenter, deepLink, navigateDeep, onAdopt } = useSettingsDeepLink('lark-avatar');
   const companion = useCompanion();
   const status = useQuery({ queryKey: ['lark-avatar-status'], queryFn: api.larkAvatarStatus, refetchInterval: 5_000 });
   const config = useQuery({ queryKey: ['lark-avatar-config'], queryFn: api.larkAvatarConfig });
@@ -1190,6 +1218,8 @@ export function LarkAvatarPanel() {
       status={status.data}
       open={showConnect}
       setOpen={setShowConnect}
+      canGoBack={sessionReady}
+      inSettingsCenter={inSettingsCenter}
       region={region}
       login={loginStatus.data}
       starting={startLogin.isPending}
@@ -1447,9 +1477,9 @@ export function LarkAvatarPanel() {
       )}
 
       {tab === 'settings' && (
-        <div className="flex min-h-0 flex-1 flex-col bg-zinc-50/60">
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-5">
-            <div className="mx-auto max-w-[820px] space-y-4">
+        <div className="flex min-h-0 flex-1 flex-col bg-white">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6">
+            <div className="mx-auto max-w-3xl space-y-4">
               {/* BUG-02：远端同步更新温和提示条（不覆盖未保存草稿） */}
               {remoteConfigStale && (
                 <div

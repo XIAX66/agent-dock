@@ -1753,8 +1753,8 @@ export function ScheduleDialog({
         </DeferredMount>
       ) : (
         <DeferredMount placeholder={<div className="min-h-0 flex-1 overflow-y-auto px-4 py-3"><DeferredSkeleton/></div>}>
-          <div data-settings-field="schedules-list" className="scroll-mt-4 min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-4">
-            <div className="mx-auto w-full max-w-4xl space-y-3.5">
+          <div data-settings-field="schedules-list" className="scroll-mt-4 min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6">
+            <div className="mx-auto w-full max-w-3xl space-y-3.5">
               {schedules.isLoading && (
                 <div className="flex items-center gap-2 py-3 text-[12px] text-zinc-400">
                   <Spinner size={13}/>{L('正在读取定时任务…', 'Loading schedules…')}

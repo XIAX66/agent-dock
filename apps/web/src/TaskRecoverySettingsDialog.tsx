@@ -204,7 +204,7 @@ export function TaskRecoverySettingsDialog({
       aria-labelledby={embedded ? undefined : 'task-recovery-dialog-title'}
       data-testid="task-recovery-settings-dialog"
       className={embedded
-        ? (flat ? 'flex flex-col rounded-2xl border border-zinc-200 bg-white' : 'flex min-h-0 flex-1 flex-col overflow-hidden')
+        ? (flat ? 'flex flex-col rounded-xl border border-zinc-200/80 bg-white' : 'flex min-h-0 flex-1 flex-col overflow-hidden')
         : 'ui-dialog flex max-h-[90dvh] w-full max-w-[580px] flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-[rgb(var(--surface))] shadow-[0_24px_60px_rgba(12,13,16,.24)]'}
     >
       {!flat ? (
@@ -271,12 +271,11 @@ export function TaskRecoverySettingsDialog({
           <section data-settings-field="task-recovery-mode" className="scroll-mt-4 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-[13px] font-semibold text-zinc-900">{L("恢复策略", "Recovery Policy")}</h3>
-              <span className="text-[11.5px] text-zinc-400">{L("修改立即生效，重启后生效于新检测到的中断任务", "Changes apply immediately to newly detected interrupted tasks")}</span>
+              <span className="text-[11.5px] text-zinc-400">{L("修改即时生效", "Applies immediately")}</span>
             </div>
-            <div role="radiogroup" aria-label={L("中断恢复模式", "Recovery Mode")} className="space-y-2">
+            <div role="radiogroup" aria-label={L("中断恢复模式", "Recovery Mode")} className="overflow-hidden rounded-xl border border-zinc-200/80 bg-white divide-y divide-zinc-100">
               {MODE_OPTIONS.map(option => {
                 const selected = config.mode === option.value;
-                const Icon = option.value === 'auto' ? RefreshCw : option.value === 'confirm' ? MessageSquare : PowerOff;
                 return (
                   <button
                     key={option.value}
@@ -286,37 +285,30 @@ export function TaskRecoverySettingsDialog({
                     data-testid={`task-recovery-mode-${option.value}`}
                     disabled={saveMutation.isPending}
                     onClick={() => { if (!selected) updateConfig({ mode: option.value }); }}
-                    className={`ui-press flex w-full items-start gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors ${
+                    className={`ui-press flex w-full items-start gap-3 px-3.5 py-3 text-left transition-colors ${
                       selected
-                        ? 'border-sky-300 bg-sky-50/55 ring-1 ring-sky-200/80'
-                        : 'border-zinc-200 bg-white hover:border-zinc-300 hover:bg-zinc-50/70'
+                        ? 'bg-zinc-50/75 dark:bg-zinc-100/40'
+                        : 'bg-white hover:bg-zinc-50/50'
                     }`}
                   >
-                    <span className={`mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg border ${
+                    <span className={`mt-1 grid h-4 w-4 shrink-0 place-items-center rounded-full border ${
                       selected
-                        ? 'border-sky-200 bg-white text-sky-700 dark:text-sky-300'
-                        : 'border-zinc-200 bg-zinc-50 text-zinc-500'
+                        ? 'border-zinc-900 bg-zinc-900 text-white'
+                        : 'border-zinc-300 bg-white'
                     }`}>
-                      <Icon size={14}/>
+                      {selected && <Check size={10} strokeWidth={3}/>}
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[13.5px] font-semibold text-zinc-900">{option.title}</span>
+                        <span className="text-[13px] font-medium text-zinc-900">{option.title}</span>
                         {option.badge && (
-                          <span className="rounded-full border border-sky-200 bg-sky-50 px-1.5 py-px text-[10.5px] font-medium text-sky-700 dark:text-sky-300">
-                            {option.badge}
+                          <span className="text-[11px] font-medium text-accent">
+                            · {option.badge}
                           </span>
                         )}
                       </div>
                       <p className="mt-0.5 text-[12px] leading-5 text-zinc-500">{option.description}</p>
                     </div>
-                    <span className={`mt-1 grid h-4 w-4 shrink-0 place-items-center rounded-full border ${
-                      selected
-                        ? 'border-sky-600 bg-sky-600 text-[#ffffff]'
-                        : 'border-zinc-300 bg-white'
-                    }`}>
-                      {selected && <Check size={10} strokeWidth={3}/>}
-                    </span>
                   </button>
                 );
               })}
@@ -332,9 +324,7 @@ export function TaskRecoverySettingsDialog({
             description={L("配置有效时间窗口、单任务最大自动恢复次数、错峰间隔，并查看最近重启触发的恢复记录。", "Configure valid recovery window, max attempts, staggered launch delay, and inspect recent recovery audit entries.")}
             customizedCount={customizedGuardrailsCount}
             summaryChips={[
-              L(`窗口 ${config.windowMinutes} 分钟`, `Window ${config.windowMinutes}m`),
-              L(`最多 ${config.maxAutoAttempts} 次`, `Max ${config.maxAutoAttempts}x`),
-              ...(config.mode === 'auto' ? [L(`错峰 ${config.staggerSeconds} 秒`, `Stagger ${config.staggerSeconds}s`)] : []),
+              L(`窗口 ${config.windowMinutes} 分钟 · 最多 ${config.maxAutoAttempts} 次`, `Window ${config.windowMinutes}m · Max ${config.maxAutoAttempts}x`),
               L(`${records.length} 条审计记录`, `${records.length} log(s)`)
             ]}
           >
