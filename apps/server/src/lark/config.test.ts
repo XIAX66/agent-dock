@@ -276,6 +276,53 @@ describe('Lark bot reactionConfirmation defaults, persistence & validation', () 
   });
 });
 
+describe('Lark bot reactionResponseEnabled & showQueuedCard switches (#114)', () => {
+  it('defaults both switches to true for new and legacy configs and preserves per-bot isolation', async () => {
+    const repo = repository();
+    const created = await configured(repo, { appId: 'cli_bot_a', appSecret: 'sec_a' });
+    expect(created.reactionResponseEnabled).toBe(true);
+    expect(created.showQueuedCard).toBe(true);
+    expect(publicLarkConfigs([created]).bots[0]).toMatchObject({
+      reactionResponseEnabled: true,
+      showQueuedCard: true
+    });
+
+    // 历史落盘数据缺省两个字段时归一化为 true，不引入行为回退。
+    await repo.set('lark.bots', JSON.stringify([{ appId: 'cli_legacy_114', appSecret: 'sec_legacy' }]));
+    const legacy = await readLarkConfig(repo, 'cli_legacy_114');
+    expect(legacy?.reactionResponseEnabled).toBe(true);
+    expect(legacy?.showQueuedCard).toBe(true);
+    expect(publicLarkConfigs([legacy!]).bots[0]).toMatchObject({
+      reactionResponseEnabled: true,
+      showQueuedCard: true
+    });
+
+    // 多机器人独立生效：关闭 botA 的两个开关，不影响 botB 默认值，且后续无关保存保留原值。
+    await saveLarkConfig(repo, undefined, {
+      appId: 'cli_bot_b',
+      appSecret: 'sec_b'
+    });
+    await saveLarkConfig(repo, undefined, {
+      originalAppId: 'cli_legacy_114',
+      reactionResponseEnabled: false,
+      showQueuedCard: false
+    });
+    await saveLarkConfig(repo, undefined, {
+      stage: 'agent',
+      originalAppId: 'cli_legacy_114',
+      defaultAgentId: 'codex',
+      preInjectPrompt: 'preserve switches'
+    });
+
+    const botA = await readLarkConfig(repo, 'cli_legacy_114');
+    const botB = await readLarkConfig(repo, 'cli_bot_b');
+    expect(botA?.reactionResponseEnabled).toBe(false);
+    expect(botA?.showQueuedCard).toBe(false);
+    expect(botB?.reactionResponseEnabled).toBe(true);
+    expect(botB?.showQueuedCard).toBe(true);
+  });
+});
+
 describe('Lark bot ClientAssertion authMode, redaction & zero-downtime migration', () => {
   const testEcKey = generateKeyPairSync('ec', {
     namedCurve: 'prime256v1',

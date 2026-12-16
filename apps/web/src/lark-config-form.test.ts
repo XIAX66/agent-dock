@@ -3,6 +3,7 @@ import type { LarkBotConfig } from './api';
 import {
   DEFAULT_LARK_AUTH_FORM,
   DEFAULT_LARK_TURN_SYNC,
+  DEFAULT_NEW_LARK_BOT_FORM,
   buildLarkAuthPayload,
   canSaveHardGate,
   canToggleHardGate,
@@ -138,6 +139,11 @@ describe('Lark authMode & ClientAssertion form contract', () => {
       appId: 'cli_legacy',
       authMode: 'app_secret'
     });
+  });
+
+  it('defaults reactionResponseEnabled and showQueuedCard to true on new Lark bot form (#114)', () => {
+    expect(DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled).toBe(true);
+    expect(DEFAULT_NEW_LARK_BOT_FORM.showQueuedCard).toBe(true);
   });
 
   it('supports switching a legacy bot to client_assertion (private_key path) and clearing legacy appSecret', () => {

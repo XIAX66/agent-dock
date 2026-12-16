@@ -128,6 +128,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const [pushIntervalMs, setPushIntervalMs] = useState<number>(DEFAULT_NEW_LARK_BOT_FORM.pushIntervalMs);
   const [traceLimit, setTraceLimit] = useState(String(defaultLarkTraceLimit));
   const [quietReply, setQuietReply] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.quietReply);
+  const [reactionResponseEnabled, setReactionResponseEnabled] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled);
+  const [showQueuedCard, setShowQueuedCard] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.showQueuedCard);
   const [mentionOnProgressCard, setMentionOnProgressCard] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.mentionOnProgressCard);
   const [queuedSteerMode, setQueuedSteerMode] = useState<LarkQueuedSteerMode>(DEFAULT_NEW_LARK_BOT_FORM.queuedSteerMode);
   const [queuedSteerFallbackToInterrupt, setQueuedSteerFallbackToInterrupt] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.queuedSteerFallbackToInterrupt);
@@ -181,7 +183,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     const nextAuth = hydrateLarkAuthForm(bot);
     setName(bot?.name ?? ''); setWorkspace(bot?.workspace ?? ''); setWebBaseUrl(bot?.webBaseUrl ?? ''); setAppId(bot?.appId ?? ''); setAuthForm(nextAuth); setAdvancedDomainOpen(Boolean(nextAuth.domain || nextAuth.oauthBaseUrl)); setRestrictUsers(Boolean(bot?.allowedUsers.length || bot?.allowedEmails.length || bot?.allowedUserNames?.length)); setAllowedUserNames(bot?.allowedUserNames?.length ? bot.allowedUserNames : (bot?.allowedUsers ?? []).map(user => user.name)); setAllowedBotNames(bot?.allowedBotNames?.length ? bot.allowedBotNames : (bot?.allowedBots ?? []).map(b => b.name)); setPeerBotsAllowed(bot?.peerBotsAllowed !== false);
     setDefaultAgentId(agents.some(agent => agent.id === bot?.defaultAgentId) ? bot?.defaultAgentId ?? '' : agents[0]?.id ?? '');
-    setDefaultModel(bot?.defaultModel ?? ''); setDefaultReasoningEffort(bot?.defaultReasoningEffort ?? ''); setListening(bot ? bot.listening : DEFAULT_NEW_LARK_BOT_FORM.listening); setPushIntervalMs(bot?.pushIntervalMs ?? DEFAULT_NEW_LARK_BOT_FORM.pushIntervalMs); setTraceLimit((bot?.traceLimit ?? defaultLarkTraceLimit).toString()); setQuietReply(bot ? bot.quietReply : DEFAULT_NEW_LARK_BOT_FORM.quietReply); setMentionOnProgressCard(bot ? bot.mentionOnProgressCard === true : DEFAULT_NEW_LARK_BOT_FORM.mentionOnProgressCard); setQueuedSteerMode(bot ? (bot.queuedSteerMode ?? 'interrupt') : DEFAULT_NEW_LARK_BOT_FORM.queuedSteerMode); setQueuedSteerFallbackToInterrupt(bot ? (bot.queuedSteerMode === 'mid-turn' && bot.queuedSteerFallbackToInterrupt === true) : DEFAULT_NEW_LARK_BOT_FORM.queuedSteerFallbackToInterrupt); setTurnSync(bot?.turnSync ? normalizeLarkTurnSyncForm(bot.turnSync) : DEFAULT_LARK_TURN_SYNC);
+    setDefaultModel(bot?.defaultModel ?? ''); setDefaultReasoningEffort(bot?.defaultReasoningEffort ?? ''); setListening(bot ? bot.listening : DEFAULT_NEW_LARK_BOT_FORM.listening); setPushIntervalMs(bot?.pushIntervalMs ?? DEFAULT_NEW_LARK_BOT_FORM.pushIntervalMs); setTraceLimit((bot?.traceLimit ?? defaultLarkTraceLimit).toString()); setQuietReply(bot ? bot.quietReply : DEFAULT_NEW_LARK_BOT_FORM.quietReply); setReactionResponseEnabled(bot ? bot.reactionResponseEnabled !== false : DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled); setShowQueuedCard(bot ? bot.showQueuedCard !== false : DEFAULT_NEW_LARK_BOT_FORM.showQueuedCard); setMentionOnProgressCard(bot ? bot.mentionOnProgressCard === true : DEFAULT_NEW_LARK_BOT_FORM.mentionOnProgressCard); setQueuedSteerMode(bot ? (bot.queuedSteerMode ?? 'interrupt') : DEFAULT_NEW_LARK_BOT_FORM.queuedSteerMode); setQueuedSteerFallbackToInterrupt(bot ? (bot.queuedSteerMode === 'mid-turn' && bot.queuedSteerFallbackToInterrupt === true) : DEFAULT_NEW_LARK_BOT_FORM.queuedSteerFallbackToInterrupt); setTurnSync(bot?.turnSync ? normalizeLarkTurnSyncForm(bot.turnSync) : DEFAULT_LARK_TURN_SYNC);
     setPreInjectPrompt(bot?.preInjectPrompt ?? ''); setGroupToolsEnabled(bot ? bot.groupToolsEnabled : DEFAULT_NEW_LARK_BOT_FORM.groupToolsEnabled); setGroupToolsAllowSend(bot ? bot.groupToolsAllowSend : DEFAULT_NEW_LARK_BOT_FORM.groupToolsAllowSend); setGroupSessionScope(bot ? bot.groupSessionScope : DEFAULT_NEW_LARK_BOT_FORM.groupSessionScope); setHighRiskAllowedUserNames(bot?.highRiskAllowedUserNames?.length ? bot.highRiskAllowedUserNames : (bot?.highRiskAllowedUsers ?? []).map(user => user.name)); setHighRiskPattern(bot?.highRiskPattern ?? ''); setGateEnabled(bot ? bot.gateEnabled : DEFAULT_NEW_LARK_BOT_FORM.gateEnabled); setHardGateEnabled(bot?.hardGateEnabled ?? false); setHookTrustConfirmed(bot?.hookTrustConfirmed ?? false);
   });
 
@@ -232,6 +234,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         pushIntervalMs,
         traceLimit: Number(traceLimit),
         quietReply,
+        reactionResponseEnabled,
+        showQueuedCard,
         mentionOnProgressCard,
         queuedSteerMode,
         queuedSteerFallbackToInterrupt: queuedSteerMode === 'mid-turn' && queuedSteerFallbackToInterrupt,
@@ -637,6 +641,20 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
             <SettingRow inline title={L("静默回复（不显示 trace 卡片）", "Quiet Reply (hide trace cards)")} description={L("不发送 trace 卡片，任务结束时由服务自动把最终回复以文本发送到会话；Agent 会被提示如何在本模式下 @ 他人。", "Skips live trace cards and sends only the final plain reply when done.")}>
               <Switch size="small" checked={quietReply} onChange={() => setQuietReply(value => !value)}/>
             </SettingRow>
+            <SettingRow
+              inline
+              title={L("表情回应", "Emoji Reactions")}
+              description={L("默认开启：收到消息时自动贴确认表情，并响应用户在机器人消息上添加的表情确认/触发；关闭后不再贴 ack 表情，也忽略该机器人的入站表情事件。", "On by default: adds an acknowledgement emoji on arrival and handles emoji confirmations/triggers on bot messages. Turn off to suppress ack emojis and ignore inbound reaction events for this bot.")}
+            >
+              <Switch size="small" aria-label={L("表情回应", "Emoji Reactions")} checked={reactionResponseEnabled} onChange={() => setReactionResponseEnabled(value => !value)}/>
+            </SettingRow>
+            <SettingRow
+              inline
+              title={L("显示排队信息卡片", "Show Queued Status Card")}
+              description={L("默认开启：会话忙时展示排队卡片（静默模式下发送排队文本）并提示前面任务数；关闭后排队阶段静默等待，进入执行（running）后才建卡，且不提示前面任务数。与「静默回复」的区别：静默回复隐藏全程所有卡片，本开关仅隐藏排队阶段。", "On by default: shows a queued card (or queued text in Quiet Reply) with the ahead count while busy. Turn off to stay silent while queued and create the execution card only when running starts, without ahead-count notices. Unlike Quiet Reply (hides all cards), this only hides the queued phase.")}
+            >
+              <Switch size="small" aria-label={L("显示排队信息卡片", "Show Queued Status Card")} checked={showQueuedCard} onChange={() => setShowQueuedCard(value => !value)}/>
+            </SettingRow>
             {!quietReply && <>
               <SettingRow inline title={L("过程卡片 @ 提及用户", "Mention User on Progress Cards")} description={L("默认关闭：仅在任务完成、失败、中断或需要确认时 @ 用户，避免执行期间反复打扰；开启后排队与流式过程卡片也会 @ 用户。", "Off by default: only mentions the user on terminal or confirmation cards (completed, failed, interrupted, or approval) to avoid noisy alerts while running. Enable to also mention on queued and live progress cards.")}>
                 <Switch size="small" aria-label={L("过程卡片 @ 提及用户", "Mention User on Progress Cards")} checked={mentionOnProgressCard} onChange={() => setMentionOnProgressCard(value => !value)}/>
@@ -647,33 +665,35 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
               <SettingRow title={L("Trace 阶段上限", "Trace Step Limit")} description={L(`默认 ${defaultLarkTraceLimit}；心跳渲染时最多保留最近 N 个执行阶段，超过飞书 24KB / 180 组件限制时仍会自动裁剪较早记录。`, `Default ${defaultLarkTraceLimit}; keeps the last N execution steps while auto-trimming under Lark's 24KB / 180 element limit.`)}>
                 <InputNumber size="middle" min={1} max={200} step={1} precision={0} value={traceLimit === '' ? null : Number(traceLimit)} onChange={value => setTraceLimit(value == null ? '' : String(value))} className="!w-full min-[520px]:!w-40 font-mono"/>
               </SettingRow>
-              <SettingRow
-                title={L("排队卡片「引导」行为", "Queued Card \"Steer\" Behavior")}
-                description={queuedSteerMode === 'mid-turn'
-                  ? L("优先通过 ACP 轮中引导直接向当前执行轮次注入新指引，不打断运行中的任务；底层不支持或工具风险策略不一致时默认安全保持排队。", "Injects queued guidance into the active turn via ACP without interrupting it; safely keeps queued if unsupported or risk policies differ.")
-                  : L("点击「引导」时直接打断当前执行轮次，并立刻将排队消息置顶作为新一轮执行。", "Interrupts the active turn and immediately promotes the queued message into a new turn.")}
-              >
-                <RowSegmented
-                  ariaLabel={L("排队卡片「引导」行为", "Queued Card \"Steer\" Behavior")}
-                  value={queuedSteerMode}
-                  onChange={value => {
-                    const next = value === 'mid-turn' ? 'mid-turn' : 'interrupt';
-                    setQueuedSteerMode(next);
-                    if (next !== 'mid-turn') setQueuedSteerFallbackToInterrupt(false);
-                  }}
-                  options={[
-                    { value: 'mid-turn', label: L("不中断注入", "Mid-turn Inject") },
-                    { value: 'interrupt', label: L("打断切换", "Interrupt & Switch") }
-                  ]}
-                />
-              </SettingRow>
-              {queuedSteerMode === 'mid-turn' && <SettingRow
-                inline
-                title={L("不支持轮中引导时回退打断", "Fallback to Interrupt if Unsupported")}
-                description={L("默认关闭：若底层 Agent 不支持轮中引导或工具风险策略不一致，保持消息继续排队并给出非破坏性提示，绝不意外打断当前执行。", "Off by default: keeps the message queued with a non-destructive notice when unsupported or risk policies mismatch, without interrupting the running turn.")}
-              >
-                <Switch size="small" checked={queuedSteerFallbackToInterrupt} onChange={() => setQueuedSteerFallbackToInterrupt(value => !value)}/>
-              </SettingRow>}
+              {showQueuedCard && <>
+                <SettingRow
+                  title={L("排队卡片「引导」行为", "Queued Card \"Steer\" Behavior")}
+                  description={queuedSteerMode === 'mid-turn'
+                    ? L("优先通过 ACP 轮中引导直接向当前执行轮次注入新指引，不打断运行中的任务；底层不支持或工具风险策略不一致时默认安全保持排队。", "Injects queued guidance into the active turn via ACP without interrupting it; safely keeps queued if unsupported or risk policies differ.")
+                    : L("点击「引导」时直接打断当前执行轮次，并立刻将排队消息置顶作为新一轮执行。", "Interrupts the active turn and immediately promotes the queued message into a new turn.")}
+                >
+                  <RowSegmented
+                    ariaLabel={L("排队卡片「引导」行为", "Queued Card \"Steer\" Behavior")}
+                    value={queuedSteerMode}
+                    onChange={value => {
+                      const next = value === 'mid-turn' ? 'mid-turn' : 'interrupt';
+                      setQueuedSteerMode(next);
+                      if (next !== 'mid-turn') setQueuedSteerFallbackToInterrupt(false);
+                    }}
+                    options={[
+                      { value: 'mid-turn', label: L("不中断注入", "Mid-turn Inject") },
+                      { value: 'interrupt', label: L("打断切换", "Interrupt & Switch") }
+                    ]}
+                  />
+                </SettingRow>
+                {queuedSteerMode === 'mid-turn' && <SettingRow
+                  inline
+                  title={L("不支持轮中引导时回退打断", "Fallback to Interrupt if Unsupported")}
+                  description={L("默认关闭：若底层 Agent 不支持轮中引导或工具风险策略不一致，保持消息继续排队并给出非破坏性提示，绝不意外打断当前执行。", "Off by default: keeps the message queued with a non-destructive notice when unsupported or risk policies mismatch, without interrupting the running turn.")}
+                >
+                  <Switch size="small" checked={queuedSteerFallbackToInterrupt} onChange={() => setQueuedSteerFallbackToInterrupt(value => !value)}/>
+                </SettingRow>}
+              </>}
             </>}
           </div>
           <LarkTurnSyncControls value={turnSync} onChange={setTurnSync} variant="settings"/>

@@ -363,6 +363,14 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
     config: StoredLarkConfig,
     overrideService?: LarkCardService
   ): Promise<LarkReactionConfirmationResult | undefined> => {
+    if (config.reactionResponseEnabled === false) {
+      return {
+        handled: false,
+        outcome: 'ignored',
+        reason: 'disabled',
+        messageId: event.messageId
+      };
+    }
     const preflight = evaluateReactionConfirmationPreflight({
       event,
       config: config.reactionConfirmation

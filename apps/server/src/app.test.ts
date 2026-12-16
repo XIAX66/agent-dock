@@ -530,7 +530,14 @@ describe('HTTP API boundary', () => {
     expect(afterAgentSave.json().bots[0]).toMatchObject({ mentionOnProgressCard: true });
 
     const disabledMention = await app.inject({ method: 'PUT', url: '/api/lark/config', payload: { originalAppId: 'cli_saved', mentionOnProgressCard: false } });
-    expect(disabledMention.json().bots[0]).toMatchObject({ mentionOnProgressCard: false });
+    expect(disabledMention.json().bots[0]).toMatchObject({ mentionOnProgressCard: false, reactionResponseEnabled: true, showQueuedCard: true });
+
+    const mutedNoise = await app.inject({ method: 'PUT', url: '/api/lark/config', payload: { originalAppId: 'cli_saved', reactionResponseEnabled: false, showQueuedCard: false } });
+    expect(mutedNoise.json().bots[0]).toMatchObject({ reactionResponseEnabled: false, showQueuedCard: false });
+    expect(JSON.parse((await repos.config.get(larkBotsConfigKey))!)[0]).toMatchObject({ reactionResponseEnabled: false, showQueuedCard: false });
+
+    const fetched = await app.inject({ method: 'GET', url: '/api/lark/config' });
+    expect(fetched.json().bots[0]).toMatchObject({ reactionResponseEnabled: false, showQueuedCard: false });
   });
 
   it('persists independent group-tool discovery and send policies', async () => {

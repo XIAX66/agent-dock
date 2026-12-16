@@ -4304,4 +4304,190 @@ describe('Lark p2p thread reply, root context & reconciliation (#77)', () => {
     expect(service.replyText).not.toHaveBeenCalled();
     coordinator.stop();
   });
+
+  it('disables outbound ack reactions and inbound reaction handling when reactionResponseEnabled is false (#114)', async () => {
+    let listenerCb: ((event: AgentEvent) => void) | undefined;
+    const runtime = {
+      start: vi.fn(async () => session),
+      getSession: vi.fn(async () => session),
+      subscribe: vi.fn((_sid: string, cb: (event: AgentEvent) => void) => {
+        listenerCb = cb;
+        return vi.fn();
+      }),
+      send: vi.fn(async () => {
+        listenerCb?.(agentEvent(1, 'text', { text: '收到并处理完成' }));
+        listenerCb?.(agentEvent(2, 'completed', {}));
+      }),
+      interrupt: vi.fn()
+    };
+    const service = {
+      getUserName: vi.fn(async () => '小明'),
+      addReaction: vi.fn(async () => ({ reactionId: 'r_should_not_exist' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_no_react_card' })),
+      reply: vi.fn(async () => ({ messageId: 'om_no_react_reply' })),
+      update: vi.fn(async () => ({})),
+      sendText: vi.fn(async () => ({ messageId: 'om_text' })),
+      replyText: vi.fn(async () => ({ messageId: 'om_rtext' }))
+    };
+
+    const coordinator = new LarkMessageCoordinator(runtime as any, service as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, () => 0, 'ou_bot');
+    const mutedConfig = { ...config, reactionResponseEnabled: false };
+    await coordinator.handle({
+      messageId: 'om_no_ack_1',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 不贴表情' }),
+      senderOpenId: 'ou_user',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, mutedConfig);
+
+    await vi.waitFor(() => expect(service.reply).toHaveBeenCalledOnce());
+    expect(service.addReaction).not.toHaveBeenCalled();
+    expect(service.deleteReaction).not.toHaveBeenCalled();
+
+    // 入站表情确认在 reactionResponseEnabled=false 时直接短路忽略，即使 reactionConfirmation.enabled=true。
+    const reactionRes = await coordinator.handleReaction({
+      messageId: 'om_no_react_reply',
+      emojiType: 'THUMBSUP',
+      operatorType: 'user',
+      operatorId: 'ou_user'
+    }, { ...mutedConfig, reactionConfirmation: { enabled: true, targetScope: 'bot_messages', confirmEmojis: ['THUMBSUP'], rejectEmojis: ['NO'], ackReply: true } });
+    expect(reactionRes).toMatchObject({ handled: false, outcome: 'ignored', reason: 'disabled' });
+    coordinator.stop();
+  });
+
+  it('defers card creation until running and suppresses queued notices when showQueuedCard is false (#114)', async () => {
+    const subscribers: Array<(event: AgentEvent) => void> = [];
+    const busySession = { ...session, state: 'thinking' as const };
+    const runtime = {
+      start: vi.fn(async () => busySession),
+      getSession: vi.fn(async () => busySession),
+      subscribe: vi.fn((_sid: string, cb: (event: AgentEvent) => void) => {
+        subscribers.push(cb);
+        return () => {
+          const idx = subscribers.indexOf(cb);
+          if (idx >= 0) subscribers.splice(idx, 1);
+        };
+      }),
+      dispatch: vi.fn(async () => ({ id: 'rt_queued_114', status: 'queued', queuedAhead: 2 })),
+      interrupt: vi.fn(async () => undefined)
+    };
+    const service = {
+      getUserName: vi.fn(async () => '小明'),
+      addReaction: vi.fn(async () => ({ reactionId: 'r_deferred' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_send_card' })),
+      reply: vi.fn(async () => ({ messageId: 'om_deferred_running_card' })),
+      update: vi.fn(async () => ({})),
+      sendText: vi.fn(async () => ({ messageId: 'om_quiet_text' })),
+      replyText: vi.fn(async () => ({ messageId: 'om_quiet_reply' }))
+    };
+
+    const coordinator = new LarkMessageCoordinator(runtime as any, service as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, () => 0, 'ou_bot');
+    const noQueueCardConfig = { ...config, showQueuedCard: false, quietReply: false };
+    await coordinator.handle({
+      messageId: 'om_q_trigger',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 排队时保持安静' }),
+      senderOpenId: 'ou_user',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, noQueueCardConfig);
+
+    await vi.waitFor(() => expect(runtime.dispatch).toHaveBeenCalledOnce());
+    // 排队阶段完全不创建、不更新任何排队卡片，也不发排队文本。
+    expect(service.reply).not.toHaveBeenCalled();
+    expect(service.send).not.toHaveBeenCalled();
+    expect(service.update).not.toHaveBeenCalled();
+    expect(service.replyText).not.toHaveBeenCalled();
+    expect(service.sendText).not.toHaveBeenCalled();
+    // 表情回应默认开启：延迟建卡前先保留 ack 表情。
+    expect(service.addReaction).toHaveBeenCalledOnce();
+    expect(service.deleteReaction).not.toHaveBeenCalled();
+
+    // 进入 running 后首次创建运行卡片，并撤回 ack 表情。
+    for (const cb of [...subscribers]) {
+      cb({ id: 'ev_run', sessionId: session.id, sequence: 1, type: 'task', timestamp: new Date().toISOString(), data: { task: { id: 'rt_queued_114', status: 'running' } } });
+    }
+    await vi.waitFor(() => expect(service.reply).toHaveBeenCalledOnce());
+    expect(service.reply).toHaveBeenCalledWith(expect.objectContaining({
+      messageId: 'om_q_trigger',
+      state: 'running'
+    }));
+    await vi.waitFor(() => expect(service.deleteReaction).toHaveBeenCalledWith('om_q_trigger', 'r_deferred'));
+
+    // 后续输出与终态更新复用同一张延迟创建的 cardMessageId。
+    for (const cb of [...subscribers]) {
+      cb(agentEvent(2, 'text', { text: '轮到我执行并完成了' }));
+      cb({ id: 'ev_done', sessionId: session.id, sequence: 3, type: 'task', timestamp: new Date().toISOString(), data: { task: { id: 'rt_queued_114', status: 'completed' } } });
+    }
+    await vi.waitFor(() => expect(service.update).toHaveBeenCalledWith(expect.objectContaining({
+      messageId: 'om_deferred_running_card',
+      state: 'completed'
+    })));
+    // 全程仅建卡一次（running），没有任何 queued 状态卡片。
+    expect(service.reply).toHaveBeenCalledTimes(1);
+    expect(service.update.mock.calls.some(([arg]) => arg.state === 'queued')).toBe(false);
+    coordinator.stop();
+  });
+
+  it('suppresses quietReply queued ahead text notice when showQueuedCard is false (#114)', async () => {
+    const subscribers: Array<(event: AgentEvent) => void> = [];
+    const busySession = { ...session, state: 'thinking' as const };
+    const runtime = {
+      start: vi.fn(async () => busySession),
+      getSession: vi.fn(async () => busySession),
+      subscribe: vi.fn((_sid: string, cb: (event: AgentEvent) => void) => {
+        subscribers.push(cb);
+        return () => {
+          const idx = subscribers.indexOf(cb);
+          if (idx >= 0) subscribers.splice(idx, 1);
+        };
+      }),
+      dispatch: vi.fn(async () => ({ id: 'rt_quiet_q_114', status: 'queued', queuedAhead: 3 })),
+      interrupt: vi.fn(async () => undefined)
+    };
+    const service = {
+      getUserName: vi.fn(async () => '小明'),
+      addReaction: vi.fn(async () => ({ reactionId: 'r_q' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_s' })),
+      reply: vi.fn(async () => ({ messageId: 'om_r' })),
+      update: vi.fn(async () => ({})),
+      sendText: vi.fn(async () => ({ messageId: 'om_st' })),
+      replyText: vi.fn(async () => ({ messageId: 'om_rt' }))
+    };
+
+    const coordinator = new LarkMessageCoordinator(runtime as any, service as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, () => 0, 'ou_bot');
+    await coordinator.handle({
+      messageId: 'om_quiet_q_trigger',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 静默且不报排队数' }),
+      senderOpenId: 'ou_user',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, { ...config, quietReply: true, showQueuedCard: false });
+
+    await vi.waitFor(() => expect(runtime.dispatch).toHaveBeenCalledOnce());
+    // 静默模式下同样不发送「已收到请求，前面还有 3 个任务…」的排队提示文本。
+    expect(service.replyText).not.toHaveBeenCalled();
+    expect(service.sendText).not.toHaveBeenCalled();
+
+    // 轮次真正开始并完成后，正常发回最终文本回复。
+    for (const cb of [...subscribers]) {
+      cb({ id: 'ev_run', sessionId: session.id, sequence: 1, type: 'task', timestamp: new Date().toISOString(), data: { task: { id: 'rt_quiet_q_114', status: 'running' } } });
+      cb(agentEvent(2, 'text', { text: '静默最终结果' }));
+      cb({ id: 'ev_done', sessionId: session.id, sequence: 3, type: 'task', timestamp: new Date().toISOString(), data: { task: { id: 'rt_quiet_q_114', status: 'completed' } } });
+    }
+    await vi.waitFor(() => expect(service.replyText).toHaveBeenCalledOnce());
+    expect(service.replyText).toHaveBeenCalledWith(expect.objectContaining({
+      messageId: 'om_quiet_q_trigger',
+      text: '静默最终结果'
+    }));
+    coordinator.stop();
+  });
 });

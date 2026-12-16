@@ -63,6 +63,8 @@ export const DEFAULT_NEW_LARK_BOT_FORM = {
   groupSessionScope: 'chat' as const,
   peerBotsAllowed: true,
   quietReply: false,
+  reactionResponseEnabled: true,
+  showQueuedCard: true,
   mentionOnProgressCard: defaultLarkMentionOnProgressCard,
   queuedSteerMode: 'mid-turn' as const,
   queuedSteerFallbackToInterrupt: false,

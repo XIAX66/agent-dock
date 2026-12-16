@@ -40,6 +40,8 @@ export {
 export type LarkQueuedSteerMode = SteerQueuedMode;
 export const defaultLarkQueuedSteerMode: LarkQueuedSteerMode = 'mid-turn';
 export const defaultLarkQueuedSteerFallbackToInterrupt = false;
+export const defaultLarkReactionResponseEnabled = true;
+export const defaultLarkShowQueuedCard = true;
 
 export const larkBotsConfigKey = 'lark.bots';
 export const larkCredentialsConfigKey = 'lark.credentials';
@@ -150,6 +152,10 @@ export interface StoredLarkConfig {
   hideTraceOnComplete: boolean;
   /** 静默模式：不展示 trace 卡片，最终回复由服务自动以文本消息发送到会话。 */
   quietReply: boolean;
+  /** 是否回应表情（默认 true）：关闭后不再处理用户入站表情事件（确认与触发），也不再给消息贴 ack 表情。 */
+  reactionResponseEnabled?: boolean;
+  /** 是否显示排队信息卡片（默认 true）：关闭后排队阶段不发送卡片/排队数提示（含静默模式排队文本），待进入 running 时再建卡。 */
+  showQueuedCard?: boolean;
   /** 过程卡片（queued / running）是否 @ 提及用户：默认 false（仅终态或需确认卡片 @），开启后过程卡片也 @。 */
   mentionOnProgressCard?: boolean;
   /** 飞书排队卡片「引导（Steer）」按钮语义：`mid-turn` 优先不中断注入当前轮次，`interrupt` 打断并立即切换。 */
@@ -203,6 +209,8 @@ export interface SaveLarkConfigInput {
   traceLimit?: number | null;
   hideTraceOnComplete?: boolean;
   quietReply?: boolean;
+  reactionResponseEnabled?: boolean;
+  showQueuedCard?: boolean;
   mentionOnProgressCard?: boolean;
   queuedSteerMode?: LarkQueuedSteerMode;
   queuedSteerFallbackToInterrupt?: boolean;
@@ -253,6 +261,10 @@ export interface PublicLarkConfig {
   hideTraceOnComplete: boolean;
   /** 静默模式：不展示 trace 卡片，最终回复由服务自动以文本消息发送到会话。 */
   quietReply: boolean;
+  /** 是否回应表情（默认 true）：关闭后不再处理用户入站表情事件（确认与触发），也不再给消息贴 ack 表情。 */
+  reactionResponseEnabled: boolean;
+  /** 是否显示排队信息卡片（默认 true）：关闭后排队阶段不发送卡片/排队数提示（含静默模式排队文本），待进入 running 时再建卡。 */
+  showQueuedCard: boolean;
   /** 过程卡片（queued / running）是否 @ 提及用户：默认 false（仅终态或需确认卡片 @），开启后过程卡片也 @。 */
   mentionOnProgressCard: boolean;
   /** 飞书排队卡片「引导（Steer）」按钮语义：`mid-turn` 优先不中断注入当前轮次，`interrupt` 打断并立即切换。 */
@@ -371,6 +383,8 @@ function normalizeStoredConfig(parsed: Partial<StoredLarkConfig>): StoredLarkCon
     traceLimit,
     hideTraceOnComplete: parsed.hideTraceOnComplete !== false,
     quietReply: parsed.quietReply === true,
+    reactionResponseEnabled: parsed.reactionResponseEnabled !== false,
+    showQueuedCard: parsed.showQueuedCard !== false,
     mentionOnProgressCard: parsed.mentionOnProgressCard === true,
     queuedSteerMode: parsed.queuedSteerMode === 'mid-turn' ? 'mid-turn' : 'interrupt',
     queuedSteerFallbackToInterrupt: parsed.queuedSteerMode === 'mid-turn' && parsed.queuedSteerFallbackToInterrupt === true,
@@ -458,6 +472,8 @@ export const publicLarkConfig = (config: StoredLarkConfig, activeAppIds: Readonl
     traceLimit: config.traceLimit ?? defaultLarkTraceLimit,
     hideTraceOnComplete: config.hideTraceOnComplete,
     quietReply: config.quietReply === true,
+    reactionResponseEnabled: config.reactionResponseEnabled !== false,
+    showQueuedCard: config.showQueuedCard !== false,
     mentionOnProgressCard: config.mentionOnProgressCard === true,
     queuedSteerMode: config.queuedSteerMode === 'mid-turn' ? 'mid-turn' : 'interrupt',
     queuedSteerFallbackToInterrupt: config.queuedSteerMode === 'mid-turn' && config.queuedSteerFallbackToInterrupt === true,
@@ -554,6 +570,8 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
   const traceLimit = input.traceLimit === undefined ? current?.traceLimit ?? defaultLarkTraceLimit : input.traceLimit ?? defaultLarkTraceLimit;
   const hideTraceOnComplete = input.hideTraceOnComplete ?? current?.hideTraceOnComplete ?? true;
   const quietReply = input.quietReply ?? current?.quietReply ?? false;
+  const reactionResponseEnabled = input.reactionResponseEnabled ?? current?.reactionResponseEnabled ?? defaultLarkReactionResponseEnabled;
+  const showQueuedCard = input.showQueuedCard ?? current?.showQueuedCard ?? defaultLarkShowQueuedCard;
   const mentionOnProgressCard = input.mentionOnProgressCard ?? current?.mentionOnProgressCard ?? defaultLarkMentionOnProgressCard;
   const queuedSteerMode: LarkQueuedSteerMode = input.queuedSteerMode === 'mid-turn' || input.queuedSteerMode === 'interrupt'
     ? input.queuedSteerMode
@@ -621,6 +639,8 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
     traceLimit,
     hideTraceOnComplete,
     quietReply,
+    reactionResponseEnabled,
+    showQueuedCard,
     mentionOnProgressCard,
     queuedSteerMode,
     queuedSteerFallbackToInterrupt,

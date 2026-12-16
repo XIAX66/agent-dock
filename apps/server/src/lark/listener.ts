@@ -4369,6 +4369,14 @@ export class LarkMessageCoordinator {
    * 以及已追踪的机器人完成态回复消息；完成授权校验、幂等去重、状态流转与可选轻量线程/引用回执。
    */
   async handleReaction(event: LarkReactionEvent, config: StoredLarkConfig): Promise<LarkReactionConfirmationResult> {
+    if (config.reactionResponseEnabled === false) {
+      return {
+        handled: false,
+        outcome: 'ignored',
+        reason: 'disabled',
+        messageId: event.messageId
+      };
+    }
     const preflight = evaluateReactionConfirmationPreflight({
       event,
       config: config.reactionConfirmation,
@@ -4986,7 +4994,7 @@ export class LarkMessageCoordinator {
     const firstAttempt = !task.cardMessageId;
     const emojiType = acknowledgementEmojis[Math.floor(this.random() * acknowledgementEmojis.length)] ?? acknowledgementEmojis[0];
     let reactionId: string | undefined;
-    if (firstAttempt && !task.skipReaction) {
+    if (firstAttempt && !task.skipReaction && config.reactionResponseEnabled !== false) {
       try {
         reactionId = (await this.service.addReaction(event.messageId, emojiType)).reactionId;
       } catch (error) {
@@ -5175,14 +5183,23 @@ export class LarkMessageCoordinator {
       }
     }
 
+    const showQueuedCard = config.showQueuedCard !== false;
+    const deferInitialCard = !config.quietReply && !showQueuedCard && Boolean(this.runtime.dispatch);
     const sessionAlreadyBusy = Boolean(this.runtime.dispatch)
       && ['starting', 'thinking', 'running_tool', 'waiting_for_permission', 'interrupting'].includes(session.state);
     task.state = sessionAlreadyBusy ? 'queued' : 'running';
     task.events = [];
     task.startedAt = Date.now();
     task.interruptRequested = false;
-    if (config.quietReply) {
-      // 静默模式：不创建、不更新 trace 卡片，最终回复由服务在终态时以文本发送。
+    const revokeAckReaction = async () => {
+      if (!reactionId || config.quietReply) return;
+      const toDelete = reactionId;
+      reactionId = undefined;
+      try { await this.service.deleteReaction(event.messageId, toDelete); }
+      catch (error) { this.log.warn({ error, messageId: event.messageId, reactionId: toDelete }, '撤销飞书确认表情失败'); }
+    };
+    if (config.quietReply || deferInitialCard) {
+      // 静默模式不展示 trace 卡片；关闭「排队卡片」时延迟至真正进入 running（或终态）再首次建卡（#114）。
       task.lastSuccessfulElements = [];
     } else {
       const initialElements = boundLarkCardElements(renderLarkCardElements([], config));
@@ -5202,10 +5219,9 @@ export class LarkMessageCoordinator {
       task.lastSuccessfulElements = initialElements;
     }
     await this.saveCardTask(task);
-    if (reactionId && !config.quietReply) {
-      // 静默回复没有 trace 卡片，确认表情是唯一的可见反馈，保留不撤回。
-      try { await this.service.deleteReaction(event.messageId, reactionId); }
-      catch (error) { this.log.warn({ error, messageId: event.messageId, reactionId }, '撤销飞书确认表情失败'); }
+    if (!deferInitialCard) {
+      // 静默回复没有 trace 卡片，确认表情是唯一的可见反馈，保留不撤回；延迟建卡场景留到首次建卡或结束时再撤回。
+      await revokeAckReaction();
     }
 
     let timer: NodeJS.Timeout | undefined;
@@ -5227,11 +5243,66 @@ export class LarkMessageCoordinator {
           pendingUpdate = undefined;
           const liveRunningTasks = await this.runningTasksFor(pending.input.sessionId ?? task.sessionId, session.source);
           const runningTasksOpt = liveRunningTasks.length ? { runningTasks: liveRunningTasks } : {};
-          const updateInput = { ...pending.input, ...runningTasksOpt };
+          const currentMessageId = pending.input.messageId || task.cardMessageId;
+          const updateInput = { ...pending.input, ...(currentMessageId ? { messageId: currentMessageId } : {}), ...runningTasksOpt };
           let lastError: unknown;
           let delivered = false;
           let contentRejected = false;
           const attempts = pending.terminal ? 3 : 1;
+          if (!currentMessageId) {
+            if (pending.input.state === 'queued') continue;
+            const { messageId: _unusedMessageId, ...sendPayload } = updateInput;
+            for (let attempt = 1; attempt <= attempts; attempt++) {
+              try {
+                const created = await sendTaskCard(this.service, event, {
+                  ...sendPayload,
+                  ...replyDeliveryOpt
+                }, this.log);
+                task.cardMessageId = created.messageId;
+                lastError = undefined;
+                delivered = true;
+                if (pending.input.elements) task.lastSuccessfulElements = pending.input.elements as LarkCardElement[];
+                cardRateLimitFailures = 0;
+                cardRateLimitedUntil = 0;
+                await revokeAckReaction();
+                break;
+              } catch (error) {
+                lastError = error;
+                if (isLarkCardContentRejected(error)) { contentRejected = true; break; }
+                if (isLarkMessageRateLimit(error)) {
+                  cardRateLimitFailures += 1;
+                  cardRateLimitedUntil = Date.now() + larkRateLimitBackoffMs(cardRateLimitFailures);
+                }
+                this.log.warn({ error, taskId: task.id, state: pending.input.state, attempt, attempts }, '延迟创建飞书任务卡片失败');
+                if (attempt < attempts) {
+                  const retryDelay = isLarkMessageRateLimit(error)
+                    ? Math.max(0, cardRateLimitedUntil - Date.now())
+                    : attempt * 300;
+                  await new Promise(resolve => setTimeout(resolve, retryDelay));
+                }
+              }
+            }
+            if (lastError && contentRejected && pending.terminal) {
+              const safeElements = patchRejectedCardDelta(task.lastSuccessfulElements, pending.input.elements as LarkCardElement[] | undefined);
+              try {
+                const minimal = await sendTaskCard(this.service, event, {
+                  ...sendPayload,
+                  elements: safeElements,
+                  markdown: undefined,
+                  ...replyDeliveryOpt
+                }, this.log);
+                task.cardMessageId = minimal.messageId;
+                task.lastSuccessfulElements = safeElements;
+                delivered = true;
+                lastError = undefined;
+                await revokeAckReaction();
+              } catch (fallbackError) {
+                this.log.error({ error: fallbackError, contentError: lastError, taskId: task.id }, '延迟创建飞书终态最小卡片失败');
+              }
+            }
+            if (delivered && pending.input.state) await this.saveCardTask(task, pending.input.state);
+            continue;
+          }
           for (let attempt = 1; attempt <= attempts; attempt++) {
             try {
               await this.service.update(updateInput);
@@ -5240,6 +5311,7 @@ export class LarkMessageCoordinator {
               if (pending.input.elements) task.lastSuccessfulElements = pending.input.elements as LarkCardElement[];
               cardRateLimitFailures = 0;
               cardRateLimitedUntil = 0;
+              await revokeAckReaction();
               break;
             } catch (error) {
               lastError = error;
@@ -5498,24 +5570,27 @@ export class LarkMessageCoordinator {
       const agentReplyInThread = agentReplyMode === 'thread';
       if (agentReplyMode && agentReplyInThread !== defaultReplyInThread) {
         task.replyMode = agentReplyMode;
-        const notice = agentReplyInThread ? '已按要求在话题中回复结果。' : '已按要求在群聊中直接回复结果。';
-        pendingUpdate = {
-          terminal: true,
-          completed,
-          input: {
-            messageId: task.cardMessageId!,
-            state,
-            sourceBadge: larkSourceBadge(),
-            ...mentionOpt(),
-            taskId: task.id,
-            taskName: cardTaskName,
-            elapsedSeconds: (Date.now() - task.startedAt!) / 1_000,
-            sessionId: task.sessionId,
-            ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}),
-            elements: [{ tag: 'markdown', content: notice }]
-          }
-        };
-        await flushUpdates();
+        if (updateChain) await updateChain;
+        if (task.cardMessageId) {
+          const notice = agentReplyInThread ? '已按要求在话题中回复结果。' : '已按要求在群聊中直接回复结果。';
+          pendingUpdate = {
+            terminal: true,
+            completed,
+            input: {
+              messageId: task.cardMessageId,
+              state,
+              sourceBadge: larkSourceBadge(),
+              ...mentionOpt(),
+              taskId: task.id,
+              taskName: cardTaskName,
+              elapsedSeconds: (Date.now() - task.startedAt!) / 1_000,
+              sessionId: task.sessionId,
+              ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}),
+              elements: [{ tag: 'markdown', content: notice }]
+            }
+          };
+          await flushUpdates();
+        }
         const replyActions = this.sessionReopenActions(task, state);
         const replyRunningTasks = await this.runningTasksFor(task.sessionId, session.source);
         const replacement = await sendTaskCard(this.service, event, {
@@ -5537,6 +5612,7 @@ export class LarkMessageCoordinator {
           replyInThread: agentReplyInThread
         }, this.log);
         task.cardMessageId = replacement.messageId;
+        await revokeAckReaction();
         await this.saveCardTask(task, state);
       } else {
         await update(state, completed);
@@ -5672,6 +5748,7 @@ export class LarkMessageCoordinator {
         task.requestUpdate = undefined;
         task.clearQueuedTimer = undefined;
         task.requestQueuedUpdate = undefined;
+        void revokeAckReaction();
       };
       const finish = (state: 'completed' | 'failed' | 'interrupted' | 'steered') => {
         if (settling || settled) return;
@@ -5769,8 +5846,23 @@ export class LarkMessageCoordinator {
         const pendingBuffered = buffered;
         buffered = [];
         for (const agentEvent of pendingBuffered) receive(agentEvent);
+        if (runtimeTask.status === 'running' && !active && !settled && !settling) {
+          clearQueuedTimer();
+          active = true;
+          heartbeatActive = true;
+          task.state = 'running';
+          task.queuedNotice = undefined;
+          task.startedAt = Date.now();
+          if (deferInitialCard || sessionAlreadyBusy) {
+            await update('running').finally(scheduleHeartbeat);
+          } else {
+            scheduleHeartbeat();
+          }
+        } else if (deferInitialCard && active && updateChain) {
+          await updateChain;
+        }
         await this.saveCardTask(task, task.state === 'queued' && runtimeTask.status === 'queued' ? 'queued' : task.state);
-        if (runtimeTask.status === 'queued' && (runtimeTask.queuedAhead ?? 0) > 0 && task.state === 'queued') {
+        if (runtimeTask.status === 'queued' && (runtimeTask.queuedAhead ?? 0) > 0 && task.state === 'queued' && showQueuedCard) {
           const queuedAhead = runtimeTask.queuedAhead!;
           const queuedStartedAt = Date.now();
           if (config.quietReply) {
@@ -6005,6 +6097,13 @@ export class LarkLongConnectionListener implements LarkListener {
         if (!reaction) return;
         this.log.info({ messageId: reaction.messageId, emojiType: reaction.emojiType, operatorType: reaction.operatorType, operatorId: reaction.operatorId }, '收到飞书表情事件');
         const handlerConfig = this.config ?? config;
+        if (handlerConfig.reactionResponseEnabled === false) {
+          this.log.info(
+            { messageId: reaction.messageId, emojiType: reaction.emojiType, appId: handlerConfig.appId },
+            '机器人已关闭表情回应开关，已忽略飞书表情事件'
+          );
+          return;
+        }
         void (async () => {
           if (coordinator) {
             const coordResult = await coordinator.handleReaction(reaction, handlerConfig);
