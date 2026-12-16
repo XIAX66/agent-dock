@@ -141,7 +141,11 @@ export interface LarkProtocolClientLike {
 }
 
 export class LarkProtocolError extends Error {
-  constructor(public readonly code: string, message: string) {
+  constructor(
+    public readonly code: string,
+    message: string,
+    public readonly httpStatus?: number
+  ) {
     super(message);
     this.name = 'LarkProtocolError';
   }
@@ -176,6 +180,9 @@ const MEDIA_DOWNLOAD_TIMEOUT_MS = 30_000;
 const MEDIA_SECURITY_SCAN_ERROR_CODE = 311121;
 const DEFAULT_MEDIA_SCAN_RETRY_DELAYS_MS = [5_000, 15_000, 30_000];
 const DEFAULT_MEDIA_SCAN_MAX_WAIT_MS = 60_000;
+/** 触发消息经长连极速推达时，反应网关可能尚未同步消息索引（HTTP 400: message not found），用有界短退避越过短暂最终一致性窗口（#117）。 */
+const DEFAULT_REACTION_RETRY_DELAYS_MS = [400, 800, 1_500];
+const DEFAULT_REACTION_RETRY_MAX_WAIT_MS = 3_000;
 const MEDIA_KEY_PATTERN = /^[\w\-.]{1,200}$/;
 const MEDIA_ENTITY_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const TRUSTED_MEDIA_HOST_SUFFIXES = [
@@ -211,6 +218,37 @@ export interface LarkMediaDownloadRetryOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
+export interface LarkReactionRetryOptions {
+  delaysMs?: number[];
+  maxWaitMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export const isRetryableReactionError = (error: unknown): boolean => {
+  if (error instanceof LarkProtocolError) {
+    if (error.code === 'LARK_GATEWAY_HTTP') {
+      const status = error.httpStatus;
+      if (status !== undefined && (status >= 500 || status === 429)) return true;
+      if ((status === undefined || status === 400) && /message\s+not\s+found/i.test(error.message)) {
+        return true;
+      }
+      return /HTTP\s+(429|5\d\d)\b/i.test(error.message);
+    }
+    if (error.code === 'LARK_GATEWAY_STATUS') {
+      return /message\s+not\s+found/i.test(error.message);
+    }
+    return false;
+  }
+  // 网络抖动或单次请求超时（非协议业务拒收）允许在有界退避内重试。
+  if (error instanceof Error) {
+    return error.name === 'TimeoutError'
+      || error.name === 'AbortError'
+      || error.name === 'TypeError'
+      || /fetch failed|timeout|timed out|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|socket hang up|network/i.test(error.message);
+  }
+  return false;
+};
+
 const defaultSleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
 
 export class LarkProtocolClient implements LarkProtocolClientLike {
@@ -219,6 +257,11 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
   private readonly jar: CookieJar;
   private readonly region;
   private readonly mediaScanRetry: {
+    delaysMs: number[];
+    maxWaitMs: number;
+    sleep: (ms: number) => Promise<void>;
+  };
+  private readonly reactionRetry: {
     delaysMs: number[];
     maxWaitMs: number;
     sleep: (ms: number) => Promise<void>;
@@ -234,6 +277,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     credentials: LarkAvatarCredentials;
     fetcher?: Fetch;
     mediaDownloadRetry?: LarkMediaDownloadRetryOptions;
+    reactionRetry?: LarkReactionRetryOptions;
   }) {
     this.credentials = input.credentials;
     this.fetcher = input.fetcher ?? fetch;
@@ -243,6 +287,11 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       delaysMs: input.mediaDownloadRetry?.delaysMs ?? DEFAULT_MEDIA_SCAN_RETRY_DELAYS_MS,
       maxWaitMs: Math.max(0, input.mediaDownloadRetry?.maxWaitMs ?? DEFAULT_MEDIA_SCAN_MAX_WAIT_MS),
       sleep: input.mediaDownloadRetry?.sleep ?? defaultSleep
+    };
+    this.reactionRetry = {
+      delaysMs: input.reactionRetry?.delaysMs ?? DEFAULT_REACTION_RETRY_DELAYS_MS,
+      maxWaitMs: Math.max(0, input.reactionRetry?.maxWaitMs ?? DEFAULT_REACTION_RETRY_MAX_WAIT_MS),
+      sleep: input.reactionRetry?.sleep ?? defaultSleep
     };
   }
 
@@ -1094,15 +1143,31 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
 
   async react(messageId: string, type: string): Promise<{ count: number }> {
     if (!messageId || !type) return { count: 0 };
-    const payload = await this.gatewayRequest(CMD_PUT_REACTION, encodePutReactionRequest(messageId, type));
-    const response = payload.length ? decodePutReactionResponse(payload) : undefined;
-    const count = Number(response?.count ?? 0);
-    // 网关可能 HTTP 200 但实际没加上表情（旧实现 1011 命令就是这样静默失败）。
-    // 只有明确返回 count > 0 才算成功，否则让调用方把这条记进失败诊断。
-    if (!(count > 0)) {
-      throw new LarkProtocolError('LARK_REACTION_NOT_APPLIED', '飞书网关未返回表情数量（count=0），表情可能没有加上');
+    const { delaysMs, maxWaitMs, sleep } = this.reactionRetry;
+    let totalWaitedMs = 0;
+    let attempt = 0;
+    while (true) {
+      try {
+        const payload = await this.gatewayRequest(CMD_PUT_REACTION, encodePutReactionRequest(messageId, type));
+        const response = payload.length ? decodePutReactionResponse(payload) : undefined;
+        const count = Number(response?.count ?? 0);
+        // 网关可能 HTTP 200 但实际没加上表情（旧实现 1011 命令就是这样静默失败）。
+        // 只有明确返回 count > 0 才算成功，否则让调用方把这条记进失败诊断。
+        if (!(count > 0)) {
+          throw new LarkProtocolError('LARK_REACTION_NOT_APPLIED', '飞书网关未返回表情数量（count=0），表情可能没有加上');
+        }
+        return { count };
+      } catch (error) {
+        if (!isRetryableReactionError(error)) throw error;
+        const nextDelay = delaysMs[attempt];
+        if (nextDelay === undefined || nextDelay <= 0 || totalWaitedMs + nextDelay > maxWaitMs) {
+          throw error;
+        }
+        attempt += 1;
+        totalWaitedMs += nextDelay;
+        await sleep(nextDelay);
+      }
     }
-    return { count };
   }
 
   private async gatewayRequest(cmd: number, payload: Buffer): Promise<Buffer> {
@@ -1145,7 +1210,11 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       } catch {
         detail = raw.toString('utf8').trim().slice(0, 200);
       }
-      throw new LarkProtocolError('LARK_GATEWAY_HTTP', `飞书网关请求失败：HTTP ${response.status}${detail ? `：${detail}` : ''}`);
+      throw new LarkProtocolError(
+        'LARK_GATEWAY_HTTP',
+        `飞书网关请求失败：HTTP ${response.status}${detail ? `：${detail}` : ''}`,
+        response.status
+      );
     }
     const raw = Buffer.from(await response.arrayBuffer());
     const decoded = decodePacket(raw);

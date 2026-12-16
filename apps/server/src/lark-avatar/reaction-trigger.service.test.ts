@@ -76,6 +76,7 @@ const fakeClient = () => {
   let gate: Promise<void> | undefined;
   let openGate: (() => void) | undefined;
   let reactResult: { count: number } = { count: 1 };
+  let reactError: Error | undefined;
   const client: LarkProtocolClientLike = {
     start(next) {
       handlers = next;
@@ -90,6 +91,7 @@ const fakeClient = () => {
     async react(messageId, type) {
       reacted.push({ messageId, type });
       if (gate) await gate;
+      if (reactError) throw reactError;
       return reactResult;
     },
     async lookup(chatIds, userIds) {
@@ -115,6 +117,7 @@ const fakeClient = () => {
       openGate = undefined;
     },
     setReactionResult(result: { count: number }) { reactResult = result; },
+    setReactionError(error: Error | undefined) { reactError = error; },
     async emit(input: Partial<LarkIncomingMessage>) {
       await handlers?.onMessage({
         messageId: 'om_1',
@@ -938,5 +941,37 @@ describe('Lark avatar reaction authorization and failure classification', () => 
     );
     expect(res).toMatchObject({ ok: true, action: 'trigger', sessionId: 'ses_main' });
     expect(mainDispatches).toHaveLength(1);
+  });
+
+  it('retains outbound reaction failure count and lastFailed snapshot across subsequent successful triggers (#117)', async () => {
+    const { service, client } = harness({
+      config: { emojiReactions: true },
+      withCredentials: true,
+      mainSessionId: 'ses_main'
+    });
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    service.start();
+
+    client.setReactionError(new Error('飞书网关请求失败：HTTP 400：message not found'));
+    await client.emit({ messageId: 'om_fail_1', content: '/ai 第一次失败', fromId: '42' });
+    await vi.waitFor(() => expect(service.reactionDiagnostics().outboundReactionStats?.failed).toBe(1));
+
+    client.setReactionError(undefined);
+    client.setReactionResult({ count: 1 });
+    await client.emit({ messageId: 'om_ok_2', content: '/ai 第二次成功', fromId: '42' });
+    await vi.waitFor(() => expect(service.reactionDiagnostics().outboundReactionStats?.total).toBe(2));
+
+    const diag = service.reactionDiagnostics();
+    expect(diag.lastOutboundReaction?.messageId).toBe('om_ok_2');
+    expect(diag.lastOutboundReaction?.failed).toEqual([]);
+    expect(diag.outboundReactionStats).toMatchObject({
+      total: 2,
+      succeeded: 1,
+      failed: 1,
+      lastFailed: {
+        messageId: 'om_fail_1'
+      }
+    });
+    expect(diag.outboundReactionStats?.lastFailed?.failed[0]?.error).toContain('message not found');
   });
 });

@@ -276,6 +276,8 @@ export interface LarkReactionDiagnostics {
   source?: LarkReactionSourceStatus;
   /** 「随机表情回应」是出站请求，和上面的 reaction 触发方向相反；失败原因单独记。 */
   lastOutboundReaction?: LarkOutboundReactionDiagnostic;
+  /** 累计出站表情回应统计及最近一次失败快照，避免偶发失败被后续正常触发覆盖后无法追溯（#117）。 */
+  outboundReactionStats?: LarkOutboundReactionStats;
 }
 
 /** 排障接口只返回账本摘要，不带消息正文/上下文。 */
@@ -287,6 +289,13 @@ export interface LarkOutboundReactionDiagnostic {
   picked: string[];
   succeeded: Array<{ emoji: string; count: number }>;
   failed: Array<{ emoji: string; error: string }>;
+}
+
+export interface LarkOutboundReactionStats {
+  total: number;
+  succeeded: number;
+  failed: number;
+  lastFailed?: LarkOutboundReactionDiagnostic;
 }
 
 export interface LarkReactionSourceStatus {
@@ -647,6 +656,7 @@ export class LarkAvatarService {
   private readonly pendingReactionReplyUnsubs = new Set<() => void>();
   private lastReactionEvent?: LarkReactionDiagnosticEvent;
   private lastOutboundReaction?: LarkOutboundReactionDiagnostic;
+  private outboundReactionStats: LarkOutboundReactionStats = { total: 0, succeeded: 0, failed: 0 };
   private reactionSourceStatus?: LarkReactionSourceStatus;
   private reactionSourceStatusProvider?: () => LarkReactionSourceStatus | Promise<LarkReactionSourceStatus>;
   private lastSyncAt = 0;
@@ -2256,16 +2266,24 @@ export class LarkAvatarService {
         this.forgetSelfReaction(message.messageId, emoji);
       }
     });
-    this.lastOutboundReaction = {
+    const record: LarkOutboundReactionDiagnostic = {
       at: this.clock().toISOString(),
       messageId: message.messageId,
       picked,
       succeeded,
       failed
     };
+    this.lastOutboundReaction = record;
+    this.outboundReactionStats.total += 1;
+    if (failed.length) {
+      this.outboundReactionStats.failed += 1;
+      this.outboundReactionStats.lastFailed = record;
+    } else {
+      this.outboundReactionStats.succeeded += 1;
+    }
     if (failed.length) {
       this.log.warn(
-        `飞书替身表情回应失败 ${failed.length}/${picked.length}（message=${message.messageId}）：`
+        `飞书替身表情回应失败 ${failed.length}/${picked.length}（message=${message.messageId}，累计失败=${this.outboundReactionStats.failed}/${this.outboundReactionStats.total}）：`
         + failed.map(item => `${item.emoji}: ${item.error}`).join('；')
       );
     } else {
@@ -3666,7 +3684,8 @@ export class LarkAvatarService {
       ...(this.lastReactionEvent ? { lastEvent: this.lastReactionEvent } : {}),
       triggers: this.store.listReactionTriggers(limit).map(reactionTriggerSummary),
       ...(this.reactionSourceStatus ? { source: this.reactionSourceStatus } : {}),
-      ...(this.lastOutboundReaction ? { lastOutboundReaction: this.lastOutboundReaction } : {})
+      ...(this.lastOutboundReaction ? { lastOutboundReaction: this.lastOutboundReaction } : {}),
+      ...(this.outboundReactionStats.total > 0 ? { outboundReactionStats: { ...this.outboundReactionStats } } : {})
     };
   }
 

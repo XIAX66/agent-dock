@@ -96,10 +96,83 @@ describe('LarkProtocolClient websocket auth', () => {
       encodePacket({ payloadType: 1, cmd: 25, sid: 'message not found' }),
       { status: 400 }
     )) as unknown as typeof fetch;
-    const client = new LarkProtocolClient({ credentials, fetcher });
+    const sleeps: number[] = [];
+    const client = new LarkProtocolClient({
+      credentials,
+      fetcher,
+      reactionRetry: { delaysMs: [10, 20], maxWaitMs: 100, sleep: async ms => { sleeps.push(ms); } }
+    });
 
     await expect(client.react('0', 'THUMBSUP'))
       .rejects.toThrow('飞书网关请求失败：HTTP 400：message not found');
+    expect(sleeps).toEqual([10, 20]);
+  });
+
+  it('retries transient HTTP 400 message not found, 5xx, and network errors on PutReaction with bounded backoff (#117)', async () => {
+    const credentials: LarkAvatarCredentials = {
+      region: 'feishu',
+      cookies: { session: 'session-1' },
+      savedAt: 0,
+      deviceId: 'local-device',
+      appKey: 'app-key',
+      userId: 'user-1',
+      csrfToken: 'csrf',
+      webAppId: '161471'
+    };
+
+    // 1. 极速推达触发消息时前两次 HTTP 400: message not found，第 3 次网关索引同步后成功。
+    let attempts = 0;
+    const sleeps: number[] = [];
+    const flakyNotFound = (async () => {
+      attempts += 1;
+      if (attempts <= 2) {
+        return new Response(encodePacket({ payloadType: 1, cmd: 25, sid: 'message not found' }), { status: 400 });
+      }
+      return new Response(encodePacket({ payloadType: 1, cmd: 25, payload: encodePutReactionResponse(1) }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const client = new LarkProtocolClient({
+      credentials,
+      fetcher: flakyNotFound,
+      reactionRetry: { delaysMs: [400, 800, 1500], maxWaitMs: 3000, sleep: async ms => { sleeps.push(ms); } }
+    });
+    await expect(client.react('7707449809967303948', 'OnIt')).resolves.toEqual({ count: 1 });
+    expect(attempts).toBe(3);
+    expect(sleeps).toEqual([400, 800]);
+
+    // 2. 网关 503 与网络抖动同样会按退避重试直至成功。
+    let netAttempts = 0;
+    const netSleeps: number[] = [];
+    const flakyNetwork = (async () => {
+      netAttempts += 1;
+      if (netAttempts === 1) return new Response('bad gateway', { status: 503 });
+      if (netAttempts === 2) throw new TypeError('fetch failed');
+      return new Response(encodePacket({ payloadType: 1, cmd: 25, payload: encodePutReactionResponse(1) }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const netClient = new LarkProtocolClient({
+      credentials,
+      fetcher: flakyNetwork,
+      reactionRetry: { delaysMs: [400, 800, 1500], maxWaitMs: 3000, sleep: async ms => { netSleeps.push(ms); } }
+    });
+    await expect(netClient.react('7707449809967303948', 'OnIt')).resolves.toEqual({ count: 1 });
+    expect(netAttempts).toBe(3);
+    expect(netSleeps).toEqual([400, 800]);
+
+    // 3. 永久错误（如非 message-not-found 的 400 / 401）不得浪费时间重试，应立即失败。
+    let permAttempts = 0;
+    const permSleeps: number[] = [];
+    const permanent400 = (async () => {
+      permAttempts += 1;
+      return new Response(encodePacket({ payloadType: 1, cmd: 25, sid: 'invalid reaction type' }), { status: 400 });
+    }) as unknown as typeof fetch;
+    const permClient = new LarkProtocolClient({
+      credentials,
+      fetcher: permanent400,
+      reactionRetry: { delaysMs: [400, 800, 1500], maxWaitMs: 3000, sleep: async ms => { permSleeps.push(ms); } }
+    });
+    await expect(permClient.react('7707449809967303948', 'BAD_EMOJI'))
+      .rejects.toThrow('飞书网关请求失败：HTTP 400：invalid reaction type');
+    expect(permAttempts).toBe(1);
+    expect(permSleeps).toEqual([]);
   });
 
   it('treats a 200 response with count=0 or an empty payload as a failed reaction', async () => {
