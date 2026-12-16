@@ -2,12 +2,12 @@ import type { Locale } from '@agent-dock/agent-dock-shared';
 import type { LlmAssistAction, LlmAssistMode } from './api';
 import { bi, getCurrentLocale } from './i18n';
 
-export const LLM_UNCONFIGURED_TOOLTIP = '配置 LLM 模型端点后即可使用 AI 辅助写作与优化（前往 设置 → Agent 与能力 → 模型端点）';
+export const LLM_UNCONFIGURED_TOOLTIP = '配置 LLM 模型端点后即可使用 AI 辅助写作与优化（前往 设置 → 大脑与引擎 → 模型与运行引擎）';
 
 export function getLlmUnconfiguredTooltip(locale: Locale = getCurrentLocale()): string {
   return bi(
     LLM_UNCONFIGURED_TOOLTIP,
-    'Configure an LLM endpoint to enable AI writing & polish (Settings → Agents & Capabilities → Model Endpoints)',
+    'Configure an LLM endpoint to enable AI writing & polish (Settings → Brain & Runtime → Models & Engines)',
     locale
   );
 }

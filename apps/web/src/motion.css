@@ -173,6 +173,13 @@
   0% { opacity: 0.52; transform: scale(1); }
   75%, 100% { opacity: 0; transform: scale(2.35); }
 }
+/* 配置中心深链命中脉冲：仅用伪元素驱动 opacity + transform，严禁 box-shadow/background-color 重绘 */
+@keyframes ui-settings-flash-pulse {
+  0% { opacity: 0; transform: scale(0.992); }
+  18% { opacity: 0.92; transform: scale(1.006); }
+  58% { opacity: 0.62; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1); }
+}
 @keyframes ui-thinking-caret {
   0%, 45% { opacity: 1; }
   46%, 100% { opacity: 0; }
@@ -364,6 +371,22 @@ html[data-theme="dark"] .ui-settings-scrollbar-thumb {
 }
 .ui-live-orbit::after {
   background: rgba(217, 119, 6, 0.55);
+}
+
+/* 配置中心深链命中脉冲（伪元素承载 2px 强调描边，零重排、零 box-shadow 动画） */
+.ui-settings-flash,
+[data-settings-flash="true"] {
+  position: relative;
+}
+.ui-settings-flash::after,
+[data-settings-flash="true"]::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  border: 2px solid rgb(var(--accent));
+  pointer-events: none;
+  opacity: 0;
 }
 
 /* ============================================================================
@@ -634,6 +657,10 @@ html[data-theme="dark"] .ant-message .ant-message-notice-content {
   .ui-live-ring::after {
     animation: ui-live-ring-pulse 1.8s var(--ease-out-expo) infinite;
   }
+  .ui-settings-flash::after,
+  [data-settings-flash="true"]::after {
+    animation: ui-settings-flash-pulse 1.4s var(--ease-out-expo) backwards;
+  }
   .ui-chip-loading::after {
     opacity: 1;
     animation: ui-chip-shimmer 1.25s ease-in-out infinite;
@@ -721,5 +748,11 @@ html[data-theme="dark"] .ant-message .ant-message-notice-content {
   }
   html[data-theme="dark"] .ui-ai-flash {
     box-shadow: 0 0 0 1.5px rgba(251, 191, 36, 0.38);
+  }
+  .ui-settings-flash::after,
+  [data-settings-flash="true"]::after {
+    animation: none;
+    opacity: 0.72;
+    transform: none;
   }
 }

@@ -1,16 +1,22 @@
 import type { Locale } from '@agent-dock/agent-dock-shared';
 import type { AppDialogKind } from '../dialog-store';
 import { getCurrentLocale, tWeb, type WebMessageKey } from '../i18n';
+import type { SettingsDeepLinkTarget } from './settings-context';
+
+export type { SettingsDeepLinkTarget };
 
 /**
- * 左侧导航轻量分组标题（纯视觉归类，不构成嵌套层级；其下每个分类均为平级一键直达）。
+ * 左侧导航轻量分组标题（5 组纯视觉归类，不构成嵌套层级；其下 12 个分类均为平级一键直达）。
  */
-export type SettingsGroupId = 'system' | 'agents' | 'automation' | 'collaboration';
+export type SettingsGroupId = 'start' | 'system' | 'agents' | 'automation' | 'collaboration';
 
 /**
- * 单层扁平一级分类：彻底消灭「一级导航 + 二级 Tab」嵌套，点击左侧任一分类直接平铺呈现全部配置项。
+ * 单层扁平一级分类（12 项）：
+ * - 完整保留既有 11 个 Category ID（外观分类继续保持 `'theme-studio'`）；
+ * - 顶层新增 `'overview'`（总览与体检）。
  */
 export type SettingsCategoryId =
+  | 'overview'
   | 'general'
   | 'theme-studio'
   | 'models-engines'
@@ -19,8 +25,8 @@ export type SettingsCategoryId =
   | 'automation'
   | 'schedules'
   | 'lark'
-  | 'lark-regex'
   | 'lark-avatar'
+  | 'lark-regex'
   | 'notifications';
 
 /**
@@ -101,6 +107,7 @@ interface RawSettingsCategoryMeta {
 }
 
 const RAW_SETTINGS_GROUPS: readonly RawSettingsGroupMeta[] = [
+  { id: 'start', labelKey: 'settings.group.start' },
   { id: 'system', labelKey: 'settings.group.system' },
   { id: 'agents', labelKey: 'settings.group.agents' },
   { id: 'automation', labelKey: 'settings.group.automation' },
@@ -108,6 +115,13 @@ const RAW_SETTINGS_GROUPS: readonly RawSettingsGroupMeta[] = [
 ];
 
 const RAW_SETTINGS_CATEGORIES: readonly RawSettingsCategoryMeta[] = [
+  {
+    id: 'overview',
+    group: 'start',
+    labelKey: 'settings.cat.overview.label',
+    mobileLabelKey: 'settings.cat.overview.mobile',
+    descriptionKey: 'settings.cat.overview.desc'
+  },
   {
     id: 'general',
     group: 'system',
@@ -165,18 +179,18 @@ const RAW_SETTINGS_CATEGORIES: readonly RawSettingsCategoryMeta[] = [
     descriptionKey: 'settings.cat.lark.desc'
   },
   {
-    id: 'lark-regex',
-    group: 'collaboration',
-    labelKey: 'settings.cat.lark-regex.label',
-    mobileLabelKey: 'settings.cat.lark-regex.mobile',
-    descriptionKey: 'settings.cat.lark-regex.desc'
-  },
-  {
     id: 'lark-avatar',
     group: 'collaboration',
     labelKey: 'settings.cat.lark-avatar.label',
     mobileLabelKey: 'settings.cat.lark-avatar.mobile',
     descriptionKey: 'settings.cat.lark-avatar.desc'
+  },
+  {
+    id: 'lark-regex',
+    group: 'collaboration',
+    labelKey: 'settings.cat.lark-regex.label',
+    mobileLabelKey: 'settings.cat.lark-regex.mobile',
+    descriptionKey: 'settings.cat.lark-regex.desc'
   },
   {
     id: 'notifications',
@@ -218,13 +232,22 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategoryMeta[] = getSettingsC
 export const SETTINGS_CATEGORY_MAP: Readonly<Record<SettingsCategoryId, SettingsCategoryMeta>> = getSettingsCategoryMap('zh-CN');
 
 export type SettingsQuickActionId = 'usage' | 'archived' | 'import' | 'share';
+export type SettingsSearchItemKind = 'category' | 'section' | 'field' | 'action' | 'preset';
 
 export interface SettingsSearchItem {
   id: string;
+  kind: SettingsSearchItemKind;
   title: string;
   description: string;
   category: SettingsCategoryId;
   section?: SettingsSectionId;
+  fieldAnchor?: string;
+  subTab?: string;
+  step?: 1 | 2;
+  expandAdvancedGroup?: string;
+  inAdvanced?: boolean;
+  breadcrumb: string;
+  breadcrumbBi: readonly [string, string];
   keywords: readonly string[];
   quickAction?: SettingsQuickActionId;
   requiresPwaVisible?: boolean;
@@ -232,45 +255,126 @@ export interface SettingsSearchItem {
 
 interface RawSettingsSearchItem {
   id: string;
-  titleKey: WebMessageKey;
-  descriptionKey: WebMessageKey;
+  kind: SettingsSearchItemKind;
+  titleKey?: WebMessageKey;
+  descriptionKey?: WebMessageKey;
+  titleBi?: readonly [string, string];
+  descriptionBi?: readonly [string, string];
+  breadcrumbBi: readonly [string, string];
   category: SettingsCategoryId;
   section?: SettingsSectionId;
+  fieldAnchor?: string;
+  subTab?: string;
+  step?: 1 | 2;
+  expandAdvancedGroup?: string;
+  inAdvanced?: boolean;
   keywords: readonly string[];
   quickAction?: SettingsQuickActionId;
   requiresPwaVisible?: boolean;
 }
 
 const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
-  // 1. General & System / Theme Studio
+  // ==================== 0. 总览与体检（Overview / Quick Start） ====================
+  {
+    id: 'overview-health',
+    kind: 'category',
+    titleKey: 'settings.search.overview.title',
+    descriptionKey: 'settings.search.overview.desc',
+    breadcrumbBi: ['开始 › 总览与体检', 'Get Started › Overview & Health'],
+    category: 'overview',
+    fieldAnchor: 'overview-health-card',
+    keywords: ['总览', '体检', '诊断', '依赖', '排查', '健康', '快速开始', '新手', '向导', 'zonglan', 'tijian', 'zhenduan', 'yilai', 'zl', 'tj', 'overview', 'health', 'check', 'diagnostics', 'prerequisites', 'quickstart']
+  },
+  {
+    id: 'overview-presets',
+    kind: 'preset',
+    titleBi: ['一键场景预设（主会话收口 / 群聊静默 / 分身终稿 / 专注免打扰）', 'One-Click Scenario Presets (Unified / Quiet / Avatar / Focus)'],
+    descriptionBi: ['预览字段变更 Diff 后一键应用，随时无损撤销还原到应用前配置', 'Preview exact field diffs before applying, with one-click lossless undo'],
+    breadcrumbBi: ['总览与体检 › 场景预设', 'Overview & Health › Scenario Presets'],
+    category: 'overview',
+    fieldAnchor: 'overview-presets-section',
+    keywords: ['场景预设', '一键配置', '预设', '模板', '回滚', '撤销', 'yushe', 'changjing', 'huigun', 'ys', 'preset', 'presets', 'rollback', 'undo']
+  },
+  {
+    id: 'preset-unified-main',
+    kind: 'preset',
+    titleBi: ['场景预设：主会话统一收口', 'Preset: Unified Main Session'],
+    descriptionBi: ['飞书分身与表情触发汇入主会话、仅发终稿，搭配自动崩溃恢复与精简通知', 'Route Lark Avatar & emoji triggers to Main Session with final-only replies & auto-recovery'],
+    breadcrumbBi: ['总览与体检 › 场景预设', 'Overview & Health › Presets'],
+    category: 'overview',
+    fieldAnchor: 'preset-card-unified-main',
+    keywords: ['主会话统一收口', '统一收口', '收口预设', 'shoukou', 'unified', 'main preset']
+  },
+  {
+    id: 'preset-quiet-group',
+    kind: 'preset',
+    titleBi: ['场景预设：群聊静默助手', 'Preset: Quiet Group Assistant'],
+    descriptionBi: ['关闭飞书进度卡/排队卡刷屏，开启静默终稿、按群共享会话与防打扰节流', 'Silence progress/queue cards, enable quiet final replies, shared group sessions & anti-spam'],
+    breadcrumbBi: ['总览与体检 › 场景预设', 'Overview & Health › Presets'],
+    category: 'overview',
+    fieldAnchor: 'preset-card-quiet-group',
+    keywords: ['群聊静默助手', '不刷屏', '静默助手', 'qunliaojingmo', 'quiet group', 'no spam']
+  },
+  {
+    id: 'preset-personal-avatar',
+    kind: 'preset',
+    titleBi: ['场景预设：个人飞书分身（仅发终稿）', 'Preset: Personal Lark Avatar (Final Only)'],
+    descriptionBi: ['个人飞书独立会话 + 锚点记忆 + OK 表情触发自动回复终稿，关闭冗余随机回执', 'Isolated avatar chat, anchor memory, OK emoji triggers with final reply & no duplicate receipts'],
+    breadcrumbBi: ['总览与体检 › 场景预设', 'Overview & Health › Presets'],
+    category: 'overview',
+    fieldAnchor: 'preset-card-personal-avatar',
+    keywords: ['个人飞书分身', '分身终稿', 'gerenfenshen', 'personal avatar']
+  },
+  {
+    id: 'preset-focus-zero',
+    kind: 'preset',
+    titleBi: ['场景预设：专注零打扰模式', 'Preset: Deep Focus Zero-Distraction'],
+    descriptionBi: ['仅在失败/待审批时提醒、关闭提示音、仅后台弹窗、旁聊复用副屏会话（零前置依赖）', 'Alert only on failures/approvals, mute sounds, background popups only, reuse side-pane chat'],
+    breadcrumbBi: ['总览与体检 › 场景预设', 'Overview & Health › Presets'],
+    category: 'overview',
+    fieldAnchor: 'preset-card-focus-zero',
+    keywords: ['专注零打扰', '专注模式', '零打扰', '沉浸模式', 'zhuanzhu', 'lingdarao', 'focus mode', 'dnd', 'zero distraction']
+  },
+
+  // ==================== 1. 通用与习惯 / 外观与主题（Basics） ====================
   {
     id: 'keep-awake',
+    kind: 'section',
     titleKey: 'settings.search.keepAwake.title',
     descriptionKey: 'settings.search.keepAwake.desc',
+    breadcrumbBi: ['通用与习惯 › 系统与电源', 'General › System & Power'],
     category: 'general',
     section: 'power',
+    fieldAnchor: 'keep-awake',
     keywords: ['永不休眠', '休眠', '屏幕常亮', '常亮', '熄屏', '电源', '防休眠', 'xiumian', 'yongbuxiumian', 'pingmuchangliang', 'changliang', 'xiping', 'dianyuan', 'ybxm', 'pmcl', 'xm', 'caffeinate', 'awake', 'display', 'sleep', 'power']
   },
   {
     id: 'autostart',
+    kind: 'section',
     titleKey: 'settings.search.autostart.title',
     descriptionKey: 'settings.search.autostart.desc',
+    breadcrumbBi: ['通用与习惯 › 系统与电源', 'General › System & Power'],
     category: 'general',
     section: 'power',
+    fieldAnchor: 'autostart',
     keywords: ['开机', '自启', '登录启动', '启动项', 'kaiji', 'ziqi', 'kaijiziqi', 'qidong', 'kj', 'kjzq', 'launchd', 'autostart', 'startup', 'boot', 'login']
   },
   {
     id: 'version-update',
+    kind: 'section',
     titleKey: 'settings.search.versionUpdate.title',
     descriptionKey: 'settings.search.versionUpdate.desc',
+    breadcrumbBi: ['通用与习惯 › 版本与更新', 'General › Version & Updates'],
     category: 'general',
     section: 'app',
     keywords: ['版本', '更新', '升级', '检查更新', '新版', 'banben', 'gengxin', 'shengji', 'bb', 'gx', 'sj', 'version', 'update', 'upgrade', 'release']
   },
   {
     id: 'pwa-install',
+    kind: 'field',
     titleKey: 'settings.search.pwaInstall.title',
     descriptionKey: 'settings.search.pwaInstall.desc',
+    breadcrumbBi: ['通用与习惯 › 版本与更新', 'General › Version & Updates'],
     category: 'general',
     section: 'app',
     keywords: ['安装', '桌面应用', 'pwa', '浏览器', '独立窗口', 'anzhuang', 'zhuomian', 'zhuomianyingyong', 'az', 'zm', 'install', 'desktop', 'app'],
@@ -278,47 +382,54 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
   },
   {
     id: 'language-region',
+    kind: 'field',
     titleKey: 'settings.search.language.title',
     descriptionKey: 'settings.search.language.desc',
+    breadcrumbBi: ['通用与习惯 › 语言与外观', 'General › Language & Appearance'],
     category: 'general',
     section: 'appearance',
+    fieldAnchor: 'language-region',
     keywords: ['语言', '地区', '中文', '简体中文', '英文', '英语', '双语', '国际化', '跟随系统', 'yuyan', 'zhongwen', 'yingwen', 'yingyu', 'shuangyu', 'guojihua', 'yy', 'zw', 'yw', 'language', 'locale', 'region', 'english', 'chinese', 'zh', 'en', 'i18n', 'bilingual', 'system']
   },
   {
     id: 'appearance-mode',
+    kind: 'field',
     titleKey: 'settings.search.appearance.title',
     descriptionKey: 'settings.search.appearance.desc',
+    breadcrumbBi: ['通用与习惯 › 语言与外观', 'General › Language & Appearance'],
     category: 'general',
     section: 'appearance',
-    keywords: ['外观', '浅色', '深色', '暗黑', '亮色', '夜间', '跟随系统', 'waiguan', 'qianse', 'shense', 'anhei', 'liangse', 'yejian', 'gensuixitong', 'wg', 'qs', 'ss', 'theme', 'dark', 'light', 'mode', 'appearance']
-  },
-  {
-    id: 'theme-studio',
-    titleKey: 'settings.search.themeStudio.title',
-    descriptionKey: 'settings.search.themeStudio.desc',
-    category: 'theme-studio',
-    keywords: ['主题', '工坊', '配色', '皮肤', '颜色', '画廊', '调色板', 'zhuti', 'zhutigongfang', 'gongfang', 'peise', 'pifu', 'yanse', 'tiaoseban', 'hualang', 'zt', 'ztgf', 'ps', 'vscode', 'vsix', 'wcag', 'tokyo', 'dracula', 'matcha', 'theme', 'studio', 'palette', 'color']
+    fieldAnchor: 'appearance-mode',
+    keywords: ['外观', '浅色', '深色', '暗黑', '暗色', '亮色', '夜间', '跟随系统', 'waiguan', 'qianse', 'shense', 'anhei', 'anse', 'liangse', 'yejian', 'gensuixitong', 'wg', 'qs', 'ss', 'theme', 'dark', 'light', 'mode', 'appearance']
   },
   {
     id: 'editor-mode',
+    kind: 'field',
     titleKey: 'settings.search.editorMode.title',
     descriptionKey: 'settings.search.editorMode.desc',
+    breadcrumbBi: ['通用与习惯 › 输入与发送', 'General › Input & Sending'],
     category: 'general',
     section: 'input',
+    fieldAnchor: 'editor-mode',
     keywords: ['纯文本', '富文本', '编辑模式', '输入框', '输入模式', '格式', '转义', '代码', 'markdown', 'chunwenben', 'fuwenben', 'bianjimoshi', 'shurukuang', 'shurumoshi', 'zhuanyi', 'daima', 'cwb', 'fwb', 'bjms', 'plain', 'rich', 'text', 'raw', 'editor', 'mode', 'composer', 'input', 'code']
   },
   {
     id: 'send-shortcut',
+    kind: 'field',
     titleKey: 'settings.search.sendShortcut.title',
     descriptionKey: 'settings.search.sendShortcut.desc',
+    breadcrumbBi: ['通用与习惯 › 输入与发送', 'General › Input & Sending'],
     category: 'general',
     section: 'input',
+    fieldAnchor: 'send-shortcut',
     keywords: ['发送', '快捷键', '回车', '换行', '误触', '输入框', '仅点击', '鼠标', 'fasong', 'kuaijiejian', 'huiche', 'huanhang', 'wuchu', 'shurukuang', 'jindianji', 'fs', 'kjj', 'hc', 'wc', 'enter', 'cmd', 'ctrl', 'shift', 'send', 'shortcut', 'newline', 'click', 'button', 'composer', 'input']
   },
   {
     id: 'usage-dashboard',
+    kind: 'action',
     titleKey: 'settings.search.usage.title',
     descriptionKey: 'settings.search.usage.desc',
+    breadcrumbBi: ['通用与习惯 › 工作区工具', 'General › Workspace Tools'],
     category: 'general',
     section: 'tools',
     quickAction: 'usage',
@@ -326,8 +437,10 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
   },
   {
     id: 'archived-sessions',
+    kind: 'action',
     titleKey: 'settings.search.archived.title',
     descriptionKey: 'settings.search.archived.desc',
+    breadcrumbBi: ['通用与习惯 › 工作区工具', 'General › Workspace Tools'],
     category: 'general',
     section: 'tools',
     quickAction: 'archived',
@@ -335,8 +448,10 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
   },
   {
     id: 'import-session',
+    kind: 'action',
     titleKey: 'settings.search.import.title',
     descriptionKey: 'settings.search.import.desc',
+    breadcrumbBi: ['通用与习惯 › 工作区工具', 'General › Workspace Tools'],
     category: 'general',
     section: 'tools',
     quickAction: 'import',
@@ -344,136 +459,985 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
   },
   {
     id: 'share-mobile',
+    kind: 'action',
     titleKey: 'settings.search.share.title',
     descriptionKey: 'settings.search.share.desc',
+    breadcrumbBi: ['通用与习惯 › 工作区工具', 'General › Workspace Tools'],
     category: 'general',
     section: 'tools',
     quickAction: 'share',
     keywords: ['手机', '扫码', '二维码', '移动端', '局域网', '访问', 'shouji', 'saoma', 'erweima', 'sj', 'sm', 'ewm', 'share', 'mobile', 'qr']
   },
+  {
+    id: 'theme-studio',
+    kind: 'category',
+    titleKey: 'settings.search.themeStudio.title',
+    descriptionKey: 'settings.search.themeStudio.desc',
+    breadcrumbBi: ['外观与主题 › 主题画廊', 'Appearance › Theme Gallery'],
+    category: 'theme-studio',
+    subTab: 'gallery',
+    keywords: ['主题', '工坊', '配色', '皮肤', '颜色', '画廊', '调色板', 'zhuti', 'zhutigongfang', 'gongfang', 'peise', 'pifu', 'yanse', 'tiaoseban', 'hualang', 'zt', 'ztgf', 'ps', 'wcag', 'tokyo', 'dracula', 'matcha', 'theme', 'studio', 'palette', 'color']
+  },
+  {
+    id: 'theme-ai-generate',
+    kind: 'field',
+    titleBi: ['AI 一句话生成主题配色', 'AI Theme Generator'],
+    descriptionBi: ['输入氛围描述（如「深海极光」「抹茶纸感」），由 LLM 自动生成并校验对比度', 'Describe a mood and let the configured LLM generate a contrast-checked theme'],
+    breadcrumbBi: ['外观与主题 › AI 生成主题', 'Appearance › AI Theme'],
+    category: 'theme-studio',
+    subTab: 'ai',
+    fieldAnchor: 'theme-ai-generator',
+    keywords: ['ai主题', 'ai配色', '生成主题', '智能配色', 'aizhuti', 'shengchengzhuti', 'ai theme', 'generate theme', 'palette']
+  },
+  {
+    id: 'theme-vscode-import',
+    kind: 'field',
+    titleBi: ['导入 VS Code 主题（VSIX / Marketplace）', 'Import VS Code Theme (VSIX / Marketplace)'],
+    descriptionBi: ['粘贴 VS Code 扩展链接或上传 JSON/VSIX 文件，一键映射为 AgentDock 主题', 'Paste a VS Code marketplace URL or upload JSON/VSIX to import a color theme'],
+    breadcrumbBi: ['外观与主题 › 导入 VS Code', 'Appearance › Import VS Code'],
+    category: 'theme-studio',
+    subTab: 'vscode',
+    fieldAnchor: 'theme-vscode-import',
+    keywords: ['vscode', 'vs code', 'vsix', '导入主题', '插件主题', 'daoruzhuti', 'marketplace', 'theme import', 'json']
+  },
+  {
+    id: 'theme-token-editor',
+    kind: 'field',
+    titleBi: ['底层语义色板微调（20 色 Token）', 'Custom Color Token Editor (20 Tokens)'],
+    descriptionBi: ['精细调节背景、侧栏、强调色、代码区与边框等 20 项底层色彩变量', 'Fine-tune all 20 surface, rail, accent, border, and code color tokens'],
+    breadcrumbBi: ['外观与主题 › 色板编辑器', 'Appearance › Token Editor'],
+    category: 'theme-studio',
+    subTab: 'editor',
+    fieldAnchor: 'theme-token-editor',
+    inAdvanced: true,
+    keywords: ['色板', '微调', '颜色变量', 'token', '强调色', '字体颜色', '背景色', 'seban', 'weitiao', 'accent', 'color editor', 'custom colors']
+  },
 
-  // 2. Models & Agents
+  // ==================== 2. 大脑与引擎（Models & Engines / Agents / Capabilities） ====================
   {
     id: 'llm-endpoint',
+    kind: 'section',
     titleKey: 'settings.search.llm.title',
     descriptionKey: 'settings.search.llm.desc',
+    breadcrumbBi: ['模型与运行引擎 › AI 辅助模型接口', 'Models & Engines › LLM Endpoint'],
     category: 'models-engines',
     section: 'llm',
-    keywords: ['模型', '端点', 'ai', '文本辅助', '优化', '润色', 'moxing', 'duandian', 'moxingduandian', 'wenbenfuzhu', 'runse', 'mx', 'dd', 'wbfz', 'api', 'key', 'base url', 'openai', 'anthropic', 'llm', 'endpoint', 'assist']
+    fieldAnchor: 'llm-endpoint-form',
+    keywords: ['模型', '端点', '模型接口', 'ai', '文本辅助', '优化', '润色', 'base url', 'api key', 'moxing', 'duandian', 'moxingduandian', 'wenbenfuzhu', 'runse', 'mx', 'dd', 'wbfz', 'api', 'key', 'openai', 'anthropic', 'llm', 'endpoint', 'assist']
+  },
+  {
+    id: 'llm-api-key',
+    kind: 'field',
+    titleBi: ['LLM API Key 与 Base URL 凭据', 'LLM API Key & Base URL'],
+    descriptionBi: ['配置直连模型的接口地址、模型名、API 密钥并测试连通性', 'Set direct LLM base URL, model name, API key, and run connection test'],
+    breadcrumbBi: ['模型与运行引擎 › AI 辅助模型接口', 'Models & Engines › LLM Endpoint'],
+    category: 'models-engines',
+    section: 'llm',
+    fieldAnchor: 'llm-api-key',
+    keywords: ['api key', 'apikey', '密钥', 'base url', 'baseurl', '测试连接', '试跑', 'miyao', 'ceshilianjie', 'openai', 'anthropic', 'bearer', 'token']
+  },
+  {
+    id: 'llm-protocol-format',
+    kind: 'field',
+    titleBi: ['LLM 协议格式与鉴权方式（OpenAI / Anthropic）', 'LLM Protocol Format & Auth Type'],
+    descriptionBi: ['手动指定 OpenAI Chat / Responses / Anthropic Messages 格式与鉴权头', 'Manually override OpenAI Chat, Responses, or Anthropic Messages wire format'],
+    breadcrumbBi: ['模型与运行引擎 › 协议格式高级选项', 'Models & Engines › Protocol Format'],
+    category: 'models-engines',
+    section: 'llm',
+    fieldAnchor: 'llm-format-advanced',
+    expandAdvancedGroup: 'llm-format-advanced',
+    inAdvanced: true,
+    keywords: ['协议格式', '线格式', '鉴权头', 'x-api-key', 'bearer', 'openai-chat', 'openai-responses', 'anthropic-messages', 'xieyi', 'format', 'auth']
   },
   {
     id: 'execution-engines',
+    kind: 'section',
     titleKey: 'settings.search.engines.title',
     descriptionKey: 'settings.search.engines.desc',
+    breadcrumbBi: ['模型与运行引擎 › 后台执行引擎', 'Models & Engines › Execution Engines'],
     category: 'models-engines',
     section: 'engines',
-    keywords: ['执行引擎', '引擎', 'acpx', 'herdr', 'herder', 'pty', 'jsonl', 'socket', '旁路', '直驱', 'zhixingyinqing', 'yinqing', 'zxyq', 'engine', 'engines', 'direct', 'cli', 'transcript', 'sidecar']
+    fieldAnchor: 'execution-engine-default',
+    keywords: ['执行引擎', '引擎', 'acpx', 'herdr', 'herder', 'direct', '直连', '直驱', 'zhixingyinqing', 'yinqing', 'zxyq', 'engine', 'engines', 'cli']
+  },
+  {
+    id: 'engines-per-agent-override',
+    kind: 'field',
+    titleBi: ['按 Agent 覆写执行引擎', 'Per-Agent Execution Engine Override'],
+    descriptionBi: ['为单个 CLI 助手指定独立执行引擎（局部覆写或恢复沿用全局默认）', 'Override Direct or Herdr execution engine for individual CLI agents'],
+    breadcrumbBi: ['模型与运行引擎 › 按 Agent 覆写', 'Models & Engines › Per-Agent Overrides'],
+    category: 'models-engines',
+    section: 'engines',
+    fieldAnchor: 'engines-per-agent-advanced',
+    expandAdvancedGroup: 'engines-per-agent-advanced',
+    inAdvanced: true,
+    keywords: ['局部覆写', '按agent覆写', '单独引擎', '覆写引擎', 'fuxie', 'override', 'per-agent', 'engine override', 'inherit']
+  },
+  {
+    id: 'engines-herder-socket',
+    kind: 'field',
+    titleBi: ['Socket 路径、超时与 JSONL 转录旁路（Herdr）', 'Socket Path, Timeout & JSONL Sidecar (Herdr)'],
+    descriptionBi: ['调整 Herdr 守护进程 Socket 路径、隔离模式、自动启动与 JSONL 转录旁路开关', 'Configure Herdr socket path, isolation mode, auto-start, and JSONL transcript sidecar'],
+    breadcrumbBi: ['模型与运行引擎 › Herdr Socket 高级参数', 'Models & Engines › Herdr Socket Settings'],
+    category: 'models-engines',
+    section: 'engines',
+    fieldAnchor: 'engines-socket-advanced',
+    expandAdvancedGroup: 'engines-socket-advanced',
+    inAdvanced: true,
+    keywords: ['socket', 'jsonl', '旁路', '转录', 'herdr', 'herder', '超时', 'timeout', 'isolation', 'sidecar', 'transcript', 'binary', 'chaoshi']
+  },
+  {
+    id: 'engines-adapters-matrix',
+    kind: 'field',
+    titleBi: ['CLI Adapter 引擎兼容矩阵', 'CLI Adapter Compatibility Matrix'],
+    descriptionBi: ['查看各内置 CLI 助手对 Herdr 与 JSONL 转录旁路的适配状态', 'Inspect Herdr and JSONL sidecar compatibility across all supported CLIs'],
+    breadcrumbBi: ['模型与运行引擎 › CLI 兼容矩阵', 'Models & Engines › CLI Compatibility'],
+    category: 'models-engines',
+    section: 'engines',
+    fieldAnchor: 'engines-adapters-advanced',
+    expandAdvancedGroup: 'engines-adapters-advanced',
+    inAdvanced: true,
+    keywords: ['adapter', '适配', '兼容', '矩阵', 'shipei', 'jianrong', 'compatibility', 'matrix', 'cli support']
   },
   {
     id: 'agents-manage',
+    kind: 'category',
     titleKey: 'settings.search.agents.title',
     descriptionKey: 'settings.search.agents.desc',
+    breadcrumbBi: ['AI 助手（Agents）', 'Agents'],
     category: 'agents',
-    keywords: ['agent', '智能体', '内置', '自定义', '探测', '停用', '启用', '环境变量', '额外环境变量', '代理', '额外模型', '自定义模型', '网关模型', '模型列表', 'extramodels', 'extra models', 'gateway', 'models', 'ewaimoxing', 'zidingyimoxing', 'huanjingbianliang', 'hjbl', 'daili', 'zhinengti', 'zidingyi', 'tance', 'guanli', 'znt', 'claude', 'codex', 'cursor', 'opencode', 'antigravity', 'cli', 'env', 'proxy', 'http_proxy', 'https_proxy', 'no_proxy']
+    fieldAnchor: 'agent-probe-btn',
+    keywords: ['agent', '智能体', '助手', '内置', '自定义', '探测', '停用', '启用', 'zhinengti', 'zhushou', 'zidingyi', 'tance', 'guanli', 'znt', 'claude', 'codex', 'gemini', 'cursor', 'opencode', 'antigravity', 'cli', 'probe']
+  },
+  {
+    id: 'agent-env-vars',
+    kind: 'field',
+    titleBi: ['Agent 环境变量与代理（.env / HTTP_PROXY）', 'Agent Environment Variables & Proxy (.env)'],
+    descriptionBi: ['按 Agent 配置自定义环境变量、代理地址、密钥覆写与 .env 批量编辑', 'Configure per-agent environment variables, HTTP proxy, and .env overrides'],
+    breadcrumbBi: ['AI 助手 › 环境变量与密钥', 'Agents › Environment Variables'],
+    category: 'agents',
+    fieldAnchor: 'agent-env-advanced',
+    expandAdvancedGroup: 'agent-env-advanced',
+    inAdvanced: true,
+    keywords: ['环境变量', '额外环境变量', '.env', '代理', 'http_proxy', 'https_proxy', 'no_proxy', 'huanjingbianliang', 'hjbl', 'daili', 'env', 'environment', 'proxy', 'secret']
+  },
+  {
+    id: 'agent-extra-models',
+    kind: 'field',
+    titleBi: ['Agent 额外可选模型与网关模型列表', 'Agent Extra & Gateway Models'],
+    descriptionBi: ['手动追加自定义模型 ID 或第三方网关模型，便于会话内一键切换', 'Add custom or gateway model IDs to an agent model selector'],
+    breadcrumbBi: ['AI 助手 › 额外可选模型', 'Agents › Extra Models'],
+    category: 'agents',
+    fieldAnchor: 'agent-extra-models-advanced',
+    expandAdvancedGroup: 'agent-extra-models-advanced',
+    inAdvanced: true,
+    keywords: ['额外模型', '自定义模型', '网关模型', '模型列表', 'extramodels', 'extra models', 'gateway', 'ewaimoxing', 'zidingyimoxing', 'custom model']
+  },
+  {
+    id: 'agent-usage-quota',
+    kind: 'field',
+    titleBi: ['Agent 账号用量与额度面板', 'Agent Account Usage & Quota'],
+    descriptionBi: ['查看 Claude、Codex、Cursor、Antigravity 等账号实时剩余额度与刷新周期', 'Inspect live quota windows and rate limits per CLI agent account'],
+    breadcrumbBi: ['AI 助手 › 近期用量与额度', 'Agents › Usage & Quotas'],
+    category: 'agents',
+    fieldAnchor: 'agent-usage-advanced',
+    expandAdvancedGroup: 'agent-usage-advanced',
+    inAdvanced: true,
+    keywords: ['账号用量', '额度', '配额', '限流', '剩余额度', 'edu', 'peie', 'usage', 'quota', 'rate limit', 'magpie']
+  },
+  {
+    id: 'agent-permission-mode',
+    kind: 'field',
+    titleBi: ['Agent 默认权限模式与启动命令参数', 'Agent Permission Mode & Launch Command'],
+    descriptionBi: ['调整自定义或内置助手的默认审批策略（询问 / 只读自动 / 全信任）与启动参数', 'Configure default permission mode (ask / approve-reads / full-trust) and CLI args'],
+    breadcrumbBi: ['AI 助手 › 权限与启动参数', 'Agents › Permissions & Command'],
+    category: 'agents',
+    fieldAnchor: 'agent-command-config',
+    keywords: ['权限模式', '全信任', '启动命令', '命令行参数', 'quanxianmoshi', 'full-trust', 'permissionMode', 'command', 'args']
+  },
+  {
+    id: 'agent-system-prompt',
+    kind: 'field',
+    titleBi: ['Agent 全局系统提示词（System Prompt）', 'Agent System Prompt'],
+    descriptionBi: ['为指定 CLI 助手配置每次会话默认附加的系统级提示词', 'Set a default system prompt injected for a specific CLI agent'],
+    breadcrumbBi: ['AI 助手 › 系统提示词', 'Agents › System Prompt'],
+    category: 'agents',
+    fieldAnchor: 'agent-system-prompt',
+    keywords: ['系统提示词', '全局提示词', 'systemPrompt', 'system prompt', 'xitongtishici']
   },
   {
     id: 'side-chat',
+    kind: 'section',
     titleKey: 'settings.search.sideChat.title',
     descriptionKey: 'settings.search.sideChat.desc',
+    breadcrumbBi: ['旁聊与输出插件 › 侧边旁聊（/btw）', 'Side Chat & Plugins › Side Chat (/btw)'],
     category: 'capabilities',
     section: 'side-chat',
-    keywords: ['侧边对话', '侧边聊天', '副屏', 'btw', '快捷指令', 'cebian', 'cebianduihua', 'cebianliaotian', 'fuping', 'cb', 'cbdh', 'side', 'chat']
+    fieldAnchor: 'side-chat-config',
+    keywords: ['侧边对话', '旁聊', '侧边聊天', '副屏', 'btw', '/btw', '快捷指令', '会话复用', 'cebian', 'pangliao', 'cebianduihua', 'cebianliaotian', 'fuping', 'cb', 'cbdh', 'side', 'chat', 'side-chat', 'reuse']
+  },
+  {
+    id: 'side-chat-open-mode',
+    kind: 'field',
+    titleBi: ['旁聊打开方式（右侧副屏 vs 切换会话）与触发前缀', 'Side Chat Open Mode & Trigger Prefix'],
+    descriptionBi: ['设置 /btw 旁聊是否在右侧分屏打开、是否复用上次旁聊会话与自定义前缀', 'Choose split-pane vs switch-session open mode, session reuse, and /btw trigger prefix'],
+    breadcrumbBi: ['旁聊与输出插件 › 侧边旁聊', 'Side Chat & Plugins › Side Chat'],
+    category: 'capabilities',
+    section: 'side-chat',
+    fieldAnchor: 'side-chat-open-mode',
+    keywords: ['右侧副屏', '分屏', '旁聊前缀', 'btw前缀', 'side_pane', 'openMode', 'btwSessionReuse', 'triggerPrefix']
   },
   {
     id: 'output-plugins',
+    kind: 'section',
     titleKey: 'settings.search.outputPlugins.title',
     descriptionKey: 'settings.search.outputPlugins.desc',
+    breadcrumbBi: ['旁聊与输出插件 › 输出插件中心', 'Side Chat & Plugins › Output Plugins'],
     category: 'capabilities',
     section: 'output-plugins',
-    keywords: ['交互插件', '插件中心', '询问卡', '确认卡', '富文本', '指标', '时间轴', 'xml', 'metrics', 'steps', 'kpi', 'rich-blocks', '插件', 'chajian', 'jiaohuchajian', 'chajianzhongxin', 'xunwenka', 'querenka', 'fuwenben', 'cj', 'jhcj', 'askuserquestion', 'confirm', 'plugin', 'plugins', 'output']
+    fieldAnchor: 'output-plugins-center',
+    keywords: ['交互插件', '输出插件', '插件中心', '询问卡', '确认卡', '富文本', '指标', '时间轴', 'xml', 'metrics', 'steps', 'kpi', 'rich-blocks', '插件', 'chajian', 'jiaohuchajian', 'chajianzhongxin', 'xunwenka', 'querenka', 'fuwenben', 'cj', 'jhcj', 'askuserquestion', 'confirm', 'plugin', 'plugins', 'output']
+  },
+  {
+    id: 'output-plugins-reload',
+    kind: 'field',
+    titleBi: ['输出插件热重载与局部会话覆写说明', 'Reload Declarative Output Plugins & Session Overrides'],
+    descriptionBi: ['热重载本地声明式 JSON 输出插件，了解全局默认开关与单会话覆写继承规则', 'Hot-reload local declarative JSON output plugins and review global vs session overrides'],
+    breadcrumbBi: ['旁聊与输出插件 › 输出插件中心', 'Side Chat & Plugins › Output Plugins'],
+    category: 'capabilities',
+    section: 'output-plugins',
+    fieldAnchor: 'output-plugins-reload',
+    keywords: ['热重载', 'json插件', '声明式插件', '会话覆写', 'rechongzai', 'reload', 'declarative']
   },
 
-  // 3. Automation
+  // ==================== 3. 接管与自动化（Automation & Schedules） ====================
   {
     id: 'assistant',
+    kind: 'section',
     titleKey: 'settings.search.assistant.title',
     descriptionKey: 'settings.search.assistant.desc',
+    breadcrumbBi: ['主会话与托管策略 › 主会话与伴侣', 'Main Session & Policies › Companion'],
     category: 'automation',
     section: 'assistant',
-    keywords: ['小猫', '督办', '主会话', '认领', '改名', '形象', '宠物', '换形象', '导入', 'codex pets', 'codexpets', '精灵图', '便签', '交接', '退休', '生命周期', '路由', '模型路由', '路由策略', '目录路由', '默认目录', '工作目录', '工作区', '侧边任务', 'xiaomao', 'duban', 'xiaomaoyuduban', 'zhuhuihua', 'renling', 'xingxiang', 'chongwu', 'daoru', 'bianqian', 'jiaojie', 'luyou', 'moxingluyou', 'mululuyou', 'morenmulu', 'xm', 'db', 'xmdb', 'assistant', 'companion', 'cat', 'kitten', 'pet', 'pets', 'avatar', 'sprite', 'supervision', 'routing', 'route', 'profile', 'model routing', 'cwd', 'directory', 'workspace', 'defaultSideTaskCwd', 'inherit-cwd']
+    fieldAnchor: 'assistant-main-session',
+    keywords: ['小猫', '伴侣', '督办', '主会话', '认领', '改名', '形象', '宠物', '换形象', '导入', 'codex pets', 'codexpets', '精灵图', 'xiaomao', 'banlv', 'duban', 'zhuhuihua', 'renling', 'xingxiang', 'chongwu', 'xm', 'db', 'assistant', 'companion', 'cat', 'kitten', 'pet', 'pets', 'sprite', 'supervision']
+  },
+  {
+    id: 'assistant-pet-picker',
+    kind: 'field',
+    titleBi: ['伴侣形象选择与 Codex Pets 精灵图导入', 'Companion Pet Picker & Codex Pets Import'],
+    descriptionBi: ['切换内置小猫/宠物外观，或上传自定义 Codex Pets ZIP 精灵图包', 'Switch built-in companion pets or import custom Codex Pets sprite packs'],
+    breadcrumbBi: ['主会话与托管策略 › 伴侣形象', 'Main Session & Policies › Companion Pet'],
+    category: 'automation',
+    section: 'assistant',
+    fieldAnchor: 'companion-pet-picker',
+    keywords: ['换形象', '宠物形象', '精灵图', 'codex pets', 'zip', 'pet picker', 'sprite', 'huanxingxiang']
+  },
+  {
+    id: 'assistant-adopt-rename',
+    kind: 'field',
+    titleBi: ['认领主会话、给小猫改名与切换托管会话', 'Adopt Main Session & Rename Companion'],
+    descriptionBi: ['认领当前主会话作为全局督办入口，随时改名或释放托管状态', 'Adopt or switch your Main Session companion, rename it, or release supervision'],
+    breadcrumbBi: ['主会话与托管策略 › 主会话状态', 'Main Session & Policies › Main Session'],
+    category: 'automation',
+    section: 'assistant',
+    fieldAnchor: 'assistant-main-session',
+    keywords: ['认领主会话', '主会话认领', '小猫改名', '释放托管', 'renling', 'gaiming', 'adopt', 'rename', 'mainSession']
+  },
+  {
+    id: 'cat-lifecycle-thresholds',
+    kind: 'field',
+    titleBi: ['伴侣生命值、老化阈值与自动整理参数', 'Companion Lifecycle Thresholds & Auto-Maintenance'],
+    descriptionBi: ['调整轮次、压缩次数、便签数、上下文占比等生命阈值与每日自动整理上限', 'Configure rounds, compaction, note thresholds, and daily auto-maintenance limits'],
+    breadcrumbBi: ['主会话与托管策略 › 伴侣生命值高级参数', 'Main Session & Policies › Lifecycle Thresholds'],
+    category: 'automation',
+    section: 'assistant',
+    fieldAnchor: 'cat-lifecycle-advanced',
+    expandAdvancedGroup: 'cat-lifecycle-advanced',
+    inAdvanced: true,
+    keywords: ['生命阈值', '生命周期', '老化', '自动整理', '便签归档', '退休', '交接阈值', 'shengming', 'yuzhi', 'zhengli', 'tuixiu', 'lifecycle', 'threshold', 'maintenance', 'handoff', 'fold']
+  },
+  {
+    id: 'cat-history-logs',
+    kind: 'field',
+    titleBi: ['伴侣成长记录、整理日志与代际交接历史', 'Companion Growth, Maintenance & Handoff History'],
+    descriptionBi: ['查看历代小猫谱系、自动整理批次与交接迁移明细', 'View companion lineage, maintenance runs, and handoff transfer records'],
+    breadcrumbBi: ['主会话与托管策略 › 成长与交接日志', 'Main Session & Policies › History Logs'],
+    category: 'automation',
+    section: 'assistant',
+    fieldAnchor: 'cat-history-advanced',
+    expandAdvancedGroup: 'cat-history-advanced',
+    inAdvanced: true,
+    keywords: ['成长记录', '交接日志', '整理记录', '历代小猫', '谱系', '归档批次', 'jiaojie', 'puxi', 'rizhi', 'lineage', 'handoff history', 'maintenance runs']
+  },
+  {
+    id: 'subtask-routing-policy',
+    kind: 'field',
+    titleBi: ['子任务自动分派与模型路由策略', 'Subtask Model Routing Policy'],
+    descriptionBi: ['按任务关键词自动指派最合适的 Agent 与模型，支持快捷场景模板与兜底策略', 'Route subtasks to the best Agent and model automatically with templates and fallback'],
+    breadcrumbBi: ['主会话与托管策略 › 子任务分派策略', 'Main Session & Policies › Subtask Routing'],
+    category: 'automation',
+    section: 'assistant',
+    fieldAnchor: 'subtask-routing-policy',
+    keywords: ['子任务路由', '分派策略', '模型路由', '路由规则', '侧边任务', '兜底策略', 'luyou', 'moxingluyou', 'fenpai', 'zirenwu', 'routing', 'route', 'profile', 'model routing', 'subtask', 'fallback']
+  },
+  {
+    id: 'subtask-routing-advanced',
+    kind: 'field',
+    titleBi: ['子任务路由附加引导语与原始 XML 预览', 'Subtask Routing Guidance & Raw XML'],
+    descriptionBi: ['自定义注入给主会话的路由提示词与查看编译后的 <agentdock-routing-policy> XML', 'Customize routing prompt guidance and inspect compiled routing policy XML'],
+    breadcrumbBi: ['主会话与托管策略 › 路由高级设置', 'Main Session & Policies › Routing Advanced'],
+    category: 'automation',
+    section: 'assistant',
+    fieldAnchor: 'routing-advanced',
+    expandAdvancedGroup: 'routing-advanced',
+    inAdvanced: true,
+    keywords: ['路由提示词', '引导语', '原始xml', 'routing xml', 'guidance', 'yindaoyu', 'prompt', 'routing policy']
+  },
+  {
+    id: 'subtask-cwd-policy',
+    kind: 'field',
+    titleBi: ['子任务默认工作目录与工作区约束', 'Subtask Workspace & Directory Policy (CWD)'],
+    descriptionBi: ['设置子任务目录约束模式（自由 / 优先已注册 / 严格限定）与已注册工作区别名', 'Set directory constraints (free / prefer registered / strict) and workspace hints'],
+    breadcrumbBi: ['主会话与托管策略 › 工作目录约束', 'Main Session & Policies › Directory Policy'],
+    category: 'automation',
+    section: 'assistant',
+    fieldAnchor: 'subtask-cwd-policy',
+    keywords: ['工作目录', '目录约束', '默认目录', '目录路由', '工作区', 'cwd', 'workspace', 'directory', 'mululuyou', 'morenmulu', 'gongzuomulu', 'gongzuoqu', 'defaultSideTaskCwd', 'inherit-cwd']
+  },
+  {
+    id: 'subtask-cwd-advanced',
+    kind: 'field',
+    titleBi: ['目录约束附加引导语与原始 XML 预览', 'Directory Policy Guidance & Raw XML'],
+    descriptionBi: ['自定义工作目录附加约束提示词与查看编译后的目录策略 XML', 'Customize directory policy guidance text and inspect compiled XML'],
+    breadcrumbBi: ['主会话与托管策略 › 目录高级设置', 'Main Session & Policies › CWD Advanced'],
+    category: 'automation',
+    section: 'assistant',
+    fieldAnchor: 'cwd-advanced',
+    expandAdvancedGroup: 'cwd-advanced',
+    inAdvanced: true,
+    keywords: ['目录提示词', '目录引导语', 'cwd xml', 'cwd guidance', 'directory prompt']
   },
   {
     id: 'task-recovery',
+    kind: 'section',
     titleKey: 'settings.search.taskRecovery.title',
     descriptionKey: 'settings.search.taskRecovery.desc',
+    breadcrumbBi: ['主会话与托管策略 › 崩溃自动恢复', 'Main Session & Policies › Task Recovery'],
     category: 'automation',
     section: 'task-recovery',
-    keywords: ['中断', '自动恢复', '恢复', '断点续跑', '重启', '护栏', '错峰', '确认卡', 'huifu', 'zidonghuifu', 'zhongduan', 'zhongduanhuifu', 'xupao', 'chongqi', 'hulan', 'hf', 'zdhf', 'zd', 'recovery', 'resume', 'restart', 'auto']
+    fieldAnchor: 'task-recovery-mode',
+    keywords: ['崩溃恢复', '中断', '自动恢复', '恢复', '断点续跑', '重启', '确认卡', 'huifu', 'zidonghuifu', 'bengkui', 'zhongduan', 'zhongduanhuifu', 'xupao', 'chongqi', 'hf', 'zdhf', 'zd', 'recovery', 'resume', 'restart', 'auto', 'crash']
+  },
+  {
+    id: 'task-recovery-guardrails',
+    kind: 'field',
+    titleBi: ['恢复防风暴护栏（时间窗 / 最大次数 / 错峰）与审计记录', 'Recovery Storm Guardrails & Audit Log'],
+    descriptionBi: ['设置中断恢复时间窗口、单链最大自动重试次数、错峰间隔与历史恢复审计日志', 'Tune recovery window minutes, max auto attempts, stagger delay, and audit records'],
+    breadcrumbBi: ['主会话与托管策略 › 崩溃恢复高级护栏', 'Main Session & Policies › Recovery Guardrails'],
+    category: 'automation',
+    section: 'task-recovery',
+    fieldAnchor: 'recovery-advanced',
+    expandAdvancedGroup: 'recovery-advanced',
+    inAdvanced: true,
+    keywords: ['护栏', '时间窗', '错峰', '最大自动次数', '防风暴', '恢复日志', '审计', 'hulan', 'cuofeng', 'shijianchuang', 'guardrail', 'window', 'stagger', 'maxAutoAttempts', 'audit']
   },
   {
     id: 'schedules',
+    kind: 'category',
     titleKey: 'settings.search.schedules.title',
     descriptionKey: 'settings.search.schedules.desc',
+    breadcrumbBi: ['定时任务', 'Schedules'],
     category: 'schedules',
-    keywords: ['定时任务', '定时', '计划任务', '周期', 'cron', '巡检', '提醒', 'dingshi', 'dingshirenwu', 'jihuarenwu', 'zhouqi', 'ds', 'dsrw', 'schedule', 'schedules', 'timer']
+    fieldAnchor: 'schedules-list',
+    keywords: ['定时任务', '定时', '计划任务', '周期', 'cron', '巡检', '提醒', '日历', 'dingshi', 'dingshirenwu', 'jihuarenwu', 'zhouqi', 'ds', 'dsrw', 'schedule', 'schedules', 'timer', 'interval']
+  },
+  {
+    id: 'schedule-advanced',
+    kind: 'field',
+    titleBi: ['定时任务时区、投递模式与运行模板高级选项', 'Schedule Timezone, Delivery & Advanced Options'],
+    descriptionBi: ['配置定时任务时区、新建会话或追加投递、工作目录与模型覆盖', 'Configure schedule timezone, delivery mode, working directory, and model overrides'],
+    breadcrumbBi: ['定时任务 › 任务高级选项', 'Schedules › Advanced Options'],
+    category: 'schedules',
+    fieldAnchor: 'schedule-advanced',
+    expandAdvancedGroup: 'schedule-advanced',
+    inAdvanced: true,
+    keywords: ['时区', '投递方式', '定时模板', '定时高级', 'shiqu', 'timezone', 'delivery', 'cron advanced']
   },
 
-  // 4. Lark & Notifications
+  // ==================== 4. 通道与提醒（Lark Bots / Lark Avatar / Regex / Notifications） ====================
   {
     id: 'lark-bots',
+    kind: 'category',
     titleKey: 'settings.search.larkBots.title',
     descriptionKey: 'settings.search.larkBots.desc',
+    breadcrumbBi: ['飞书机器人', 'Lark Bots'],
     category: 'lark',
-    keywords: ['飞书', '机器人', '长连接', '白名单', '门禁', 'hook', '静默回复', 'trace', '同步', 'feishu', 'jiqiren', 'feishujiqiren', 'baimingdan', 'menjin', 'fs', 'fsjqr', 'jqr', 'lark', 'bot', 'bots']
+    step: 1,
+    fieldAnchor: 'lark-bot-connection',
+    keywords: ['飞书', '机器人', '长连接', '自建应用', 'app id', 'app secret', '扫码创建', 'feishu', 'jiqiren', 'feishujiqiren', 'changlianjie', 'fs', 'fsjqr', 'jqr', 'lark', 'bot', 'bots', 'ws', 'websocket']
   },
   {
-    id: 'lark-regex',
-    titleKey: 'settings.search.larkRegex.title',
-    descriptionKey: 'settings.search.larkRegex.desc',
-    category: 'lark-regex',
-    keywords: ['飞书', '群聊', '正则', '唤起', '自动触发', '补偿', '监听规则', 'feishu', 'qunliao', 'zhengze', 'huanqi', 'qunliaozhengze', 'buchang', 'fs', 'zz', 'qlzz', 'regex', 'trigger', 'lark']
+    id: 'lark-bot-allowlist',
+    kind: 'field',
+    titleBi: ['飞书机器人访问白名单（允许用户 / 互聊机器人）', 'Lark Bot Access Allowlist (Users & Peer Bots)'],
+    descriptionBi: ['限制哪些飞书成员或同伴机器人可以唤起当前机器人，配置默认工作区与 Web 链接', 'Restrict which Lark users or peer bots can message this bot, plus workspace & web URL'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › 访问白名单与工作区', 'Lark Bots › Step 1 › Allowlist & Workspace'],
+    category: 'lark',
+    step: 1,
+    fieldAnchor: 'lark-allowed-users',
+    expandAdvancedGroup: 'lark-access-advanced',
+    inAdvanced: true,
+    keywords: ['白名单', '权限', '谁能对话', '允许用户', '互聊机器人', 'peer bot', 'webbaseurl', 'baimingdan', 'yunxuyonghu', 'huliao', 'bmd', 'allowlist', 'whitelist', 'allowedUsers', 'allowedBots', 'peerBotsAllowed']
+  },
+  {
+    id: 'lark-bot-display-sync',
+    kind: 'field',
+    titleBi: ['飞书机器人回复风格（安静终稿 / 进度卡 / 全轮次同步）', 'Lark Bot Reply Style, Trace Cards & Turn Sync'],
+    descriptionBi: ['配置静默只发终稿、排队卡、进度卡 @ 提及、Trace 过程卡上限与全轮次同步开关', 'Configure quiet final reply, queued card, progress mentions, trace card limit & turn sync'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › 回复风格与过程同步', 'Lark Bots › Step 1 › Display & Turn Sync'],
+    category: 'lark',
+    step: 1,
+    fieldAnchor: 'lark-quiet-reply',
+    expandAdvancedGroup: 'lark-display-advanced',
+    inAdvanced: true,
+    keywords: ['静默回复', '过程卡', '进度卡', '排队卡', 'trace', '全轮次同步', 'turn sync', '刷屏', 'jingmohuifu', 'guochengka', 'jinduka', 'tongbu', 'quietReply', 'showQueuedCard', 'mentionOnProgressCard', 'traceLimit', 'turnSync']
+  },
+  {
+    id: 'lark-bot-jwt-domain',
+    kind: 'field',
+    titleBi: ['飞书 JWT 私钥鉴权（PEM / Exec）与私有化域名', 'Lark JWT Private Key Auth (PEM / Exec) & Custom Domain'],
+    descriptionBi: ['切换 App Secret / JWT 鉴权，配置 PEM 私钥、动态签发命令、TTL 及私有化开放平台域名', 'Switch to JWT client assertion (PEM / exec), TTL, algorithm, and custom Lark domain'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › JWT 鉴权与私有化域名', 'Lark Bots › Step 1 › JWT Auth & Domain'],
+    category: 'lark',
+    step: 1,
+    fieldAnchor: 'lark-auth-mode',
+    expandAdvancedGroup: 'lark-auth-domain-advanced',
+    inAdvanced: true,
+    keywords: ['私钥', 'pem', 'jwt', 'client_assertion', 'exec', 'ttl', 'kid', 'rs256', 'es256', '域名', '私有化', '开放平台', 'siyao', 'yuming', 'siyouhua', 'private key', 'domain', 'oauth', 'authMode']
+  },
+  {
+    id: 'lark-bot-turn-sync',
+    kind: 'field',
+    titleBi: ['飞书全轮次同步（Web / 定时 / 督办回复同步到群）', 'Lark Turn Sync (Mirror Web / Schedule / Supervision Turns)'],
+    descriptionBi: ['把 Web 端、定时任务或小猫督办产生的对话轮次自动同步回对应飞书群', 'Mirror turns from Web, Schedules, and Supervision back into bound Lark chats'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › 回复风格与过程同步', 'Lark Bots › Step 1 › Turn Sync'],
+    category: 'lark',
+    step: 1,
+    fieldAnchor: 'lark-turn-sync',
+    expandAdvancedGroup: 'lark-display-advanced',
+    inAdvanced: true,
+    keywords: ['全轮次同步', '轮次同步', '同步到飞书', '静默定时过滤', 'luncitongbu', 'turnSync', 'supervision', 'filterSilentSchedule']
+  },
+  {
+    id: 'lark-bot-queued-steer',
+    kind: 'field',
+    titleBi: ['飞书排队卡、插队打断与过程卡条数上限', 'Lark Queued Card, Mid-Turn Steer & Trace Limit'],
+    descriptionBi: ['控制任务排队提示卡、运行中插队策略（mid-turn / interrupt）与 Trace 过程卡保留条数', 'Control queued cards, mid-turn vs interrupt steering, and max Trace card entries'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › 回复风格与过程同步', 'Lark Bots › Step 1 › Display & Queue'],
+    category: 'lark',
+    step: 1,
+    fieldAnchor: 'lark-trace-limit',
+    expandAdvancedGroup: 'lark-display-advanced',
+    inAdvanced: true,
+    keywords: ['排队卡', '插队', '打断', 'trace条数', '隐藏过程卡', 'paidui', 'chadui', 'queuedSteerMode', 'showQueuedCard', 'traceLimit', 'hideTraceOnComplete']
+  },
+  {
+    id: 'lark-bot-workspace-hook',
+    kind: 'field',
+    titleBi: ['飞书机器人默认工作区与 Web 跳转基地址', 'Lark Bot Default Workspace & Web Base URL'],
+    descriptionBi: ['指定机器人新建会话的默认目录，以及飞书卡片「打开 Web」链接的基础域名', 'Set default workspace directory for bot sessions and Web Base URL for card links'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › 访问白名单与工作区', 'Lark Bots › Step 1 › Workspace & URL'],
+    category: 'lark',
+    step: 1,
+    fieldAnchor: 'lark-workspace',
+    expandAdvancedGroup: 'lark-access-advanced',
+    inAdvanced: true,
+    keywords: ['机器人工作区', '卡片链接', 'webbaseurl', '默认工作区', 'jiqirengongzuoqu', 'workspace', 'webBaseUrl']
+  },
+  {
+    id: 'lark-bot-peer-bots',
+    kind: 'field',
+    titleBi: ['允许同伴飞书机器人互聊白名单', 'Allowed Peer Lark Bots'],
+    descriptionBi: ['开启机器人间协同互聊，并限定允许互相触发的同伴机器人列表', 'Allow bot-to-bot collaboration with an explicit allowlist of peer Lark bots'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › 访问白名单与工作区', 'Lark Bots › Step 1 › Peer Bots'],
+    category: 'lark',
+    step: 1,
+    fieldAnchor: 'lark-peer-bots',
+    expandAdvancedGroup: 'lark-access-advanced',
+    inAdvanced: true,
+    keywords: ['同伴机器人', '机器人互聊', '互聊', 'peerBotsAllowed', 'allowedBots', 'peer bot']
+  },
+  {
+    id: 'lark-bot-custom-domain',
+    kind: 'field',
+    titleBi: ['飞书国际版（Lark）与私有化开放平台域名', 'Lark Global & Private Deployment Domain'],
+    descriptionBi: ['配置自定义飞书 OpenAPI 与 OAuth 域名，适配 Lark 海外版或企业私有化部署', 'Set custom OpenAPI and OAuth base URLs for Lark Global or private deployments'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › JWT 鉴权与私有化域名', 'Lark Bots › Step 1 › Custom Domain'],
+    category: 'lark',
+    step: 1,
+    fieldAnchor: 'lark-custom-domain',
+    expandAdvancedGroup: 'lark-auth-domain-advanced',
+    inAdvanced: true,
+    keywords: ['私有化域名', '国际版', '海外版', 'oauth', 'open.larksuite.com', 'siyouhua', 'domain', 'oauthBaseUrl']
+  },
+  {
+    id: 'lark-bot-group-tools',
+    kind: 'field',
+    titleBi: ['飞书群消息读取与发送工具权限（Group Tools）', 'Lark Group Read/Send Tools'],
+    descriptionBi: ['允许机器人内 Agent 主动查询群聊历史或代发群消息', 'Grant agents tools to inspect Lark group history or send messages'],
+    breadcrumbBi: ['飞书机器人 › 第 2 步 › 群工具与前置提示词', 'Lark Bots › Step 2 › Group Tools'],
+    category: 'lark',
+    step: 2,
+    fieldAnchor: 'lark-group-tools',
+    expandAdvancedGroup: 'lark-agent-advanced',
+    inAdvanced: true,
+    keywords: ['群工具', '读群消息', '发群消息', 'qungongju', 'groupToolsEnabled', 'groupToolsAllowSend']
+  },
+  {
+    id: 'lark-bot-agent-model',
+    kind: 'field',
+    titleBi: ['飞书机器人默认执行 Agent、模型与推理强度', 'Lark Bot Default Agent, Model & Reasoning Effort'],
+    descriptionBi: ['第 2 步核心配置：为机器人绑定默认 CLI 助手、模型与思考深度', 'Step 2: Bind default CLI agent, model, and reasoning effort for this bot'],
+    breadcrumbBi: ['飞书机器人 › 第 2 步 › 绑定 AI 与安全', 'Lark Bots › Step 2 › Agent & Safety'],
+    category: 'lark',
+    step: 2,
+    fieldAnchor: 'lark-default-agent',
+    keywords: ['机器人agent', '机器人模型', '推理强度', '思考深度', '默认agent', 'tuiliqiangdu', 'sikaoshendu', 'defaultAgentId', 'defaultModel', 'reasoningEffort', 'step 2']
+  },
+  {
+    id: 'lark-bot-group-session-scope',
+    kind: 'field',
+    titleBi: ['飞书群聊会话归属（同群共享 / 按人隔离）', 'Lark Group Session Scope (Shared Chat vs Per-User)'],
+    descriptionBi: ['决定同一飞书群内所有成员共享上下文，还是按发送人各自隔离会话', 'Choose whether group members share one chat session or get per-user isolated sessions'],
+    breadcrumbBi: ['飞书机器人 › 第 2 步 › 群聊会话归属', 'Lark Bots › Step 2 › Group Session Scope'],
+    category: 'lark',
+    step: 2,
+    fieldAnchor: 'group-session-scope',
+    keywords: ['群聊共享', '会话隔离', '会话归属', '按群', '按人', '同群共享', 'qunliaogongxiang', 'huihuageli', 'groupSessionScope', 'shared chat', 'isolated']
+  },
+  {
+    id: 'lark-bot-pre-inject-prompt',
+    kind: 'field',
+    titleBi: ['飞书机器人前置提示词（Pre-inject Prompt）与群工具', 'Lark Bot Pre-inject Prompt & Group Tools'],
+    descriptionBi: ['为飞书对话自动附加系统前置提示词，以及是否允许读取/发送群消息工具', 'Configure pre-injected system prompt and Lark group message tools'],
+    breadcrumbBi: ['飞书机器人 › 第 2 步 › 群工具与前置提示词', 'Lark Bots › Step 2 › Group Tools & Prompt'],
+    category: 'lark',
+    step: 2,
+    fieldAnchor: 'lark-pre-inject-prompt',
+    expandAdvancedGroup: 'lark-agent-advanced',
+    inAdvanced: true,
+    keywords: ['提示词', '前置提示词', '预注入', 'system prompt', '群工具', 'tishici', 'qianzhi', 'yuzhuru', 'qungongju', 'preInjectPrompt', 'groupTools', 'prompt']
+  },
+  {
+    id: 'lark-bot-gate',
+    kind: 'field',
+    titleBi: ['飞书高风险操作门禁与审批拦截（Gate / Hook）', 'Lark Security Gate & High-Risk Approval'],
+    descriptionBi: ['配置软/硬门禁、高风险命令正则表达式、审批人白名单与本地 Hook 安装', 'Configure soft/hard gates, high-risk regex patterns, approvers, and local Hook setup'],
+    breadcrumbBi: ['飞书机器人 › 第 2 步 › 精细门禁与高风险正则', 'Lark Bots › Step 2 › Security Gate'],
+    category: 'lark',
+    step: 2,
+    fieldAnchor: 'lark-gate-config',
+    expandAdvancedGroup: 'lark-gate-advanced',
+    inAdvanced: true,
+    keywords: ['门禁', '安全门禁', '高风险', '审批', '自动执行', '权限模式', 'hook', '高风险正则', 'menjin', 'gaofengxian', 'shenpi', 'mj', 'gfx', 'gate', 'softGate', 'hardGate', 'highRiskPattern', 'approval']
   },
   {
     id: 'lark-avatar',
+    kind: 'category',
     titleKey: 'settings.search.larkAvatar.title',
     descriptionKey: 'settings.search.larkAvatar.desc',
+    breadcrumbBi: ['AI 飞书分身', 'Lark Avatar'],
     category: 'lark-avatar',
-    keywords: ['飞书', '替身', '分身', '私聊', '草稿', '表情', '转发', 'feishu', 'tishen', 'feishutishen', 'fenshen', 'siliao', 'caogao', 'biaoqing', 'fs', 'ts', 'fsts', 'avatar', 'lark']
+    subTab: 'settings',
+    fieldAnchor: 'avatar-connection',
+    keywords: ['飞书', '替身', '分身', '个人飞书', '扫码登录', '私聊', '草稿', 'feishu', 'tishen', 'feishutishen', 'fenshen', 'feishufenshen', 'siliao', 'caogao', 'fs', 'ts', 'fsts', 'avatar', 'lark', 'personal']
+  },
+  {
+    id: 'avatar-listening-scope',
+    kind: 'field',
+    titleBi: ['飞书分身收消息范围与发送人白名单', 'Lark Avatar Listening Chats & Sender Allowlist'],
+    descriptionBi: ['选择个人分身监听哪些私聊/群聊，以及仅响应哪些指定发送人', 'Select which chats and allowed senders your personal Lark Avatar listens to'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 收消息范围', 'Lark Avatar › Settings › Listening Scope'],
+    category: 'lark-avatar',
+    subTab: 'settings',
+    fieldAnchor: 'listening-scope',
+    keywords: ['分身白名单', '收消息范围', '监听群聊', '允许发送人', '白名单', 'jiantingqun', 'fasongren', 'listenChats', 'allowedSenders', 'allowlist', 'scope']
+  },
+  {
+    id: 'avatar-message-route',
+    kind: 'field',
+    titleBi: ['飞书分身对话路由（汇入主会话 vs 独立分身会话）', 'Lark Avatar Message Route (Main Session vs Avatar Session)'],
+    descriptionBi: ['决定收到的飞书私聊/群消息进入主会话统一收口，还是独立分身会话处理', 'Route incoming Lark Avatar messages to your Main Session or an isolated Avatar session'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 进哪聊与谁来回', 'Lark Avatar › Settings › Routing & Replies'],
+    category: 'lark-avatar',
+    subTab: 'settings',
+    fieldAnchor: 'message-route',
+    keywords: ['主会话', '汇入主会话', '独立会话', '进哪聊', '对话路由', '消息路由', 'zhuhuihua', 'dulihuihua', 'huiru', 'messageRoute', 'route', 'main session', 'avatar session']
+  },
+  {
+    id: 'avatar-reply-forward-mode',
+    kind: 'field',
+    titleBi: ['飞书分身回复转发策略（仅发终稿 / 流式转发 / 仅本地）', 'Lark Avatar Reply Forward Mode (Final Only / All / Local Only)'],
+    descriptionBi: ['控制 AI 回答是只把最终结论发回飞书、逐段转发过程文本，还是仅在本地留存', 'Choose whether to forward only the final reply, all progress chunks, or keep replies local'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 进哪聊与谁来回', 'Lark Avatar › Settings › Routing & Replies'],
+    category: 'lark-avatar',
+    subTab: 'settings',
+    fieldAnchor: 'reply-forward-mode',
+    keywords: ['仅发终稿', '回复转发', '谁来回', '不在飞书回复', '过程文本', '流式', 'zhonggao', 'huifuzhuanfa', 'replyForwardMode', 'final_only', 'forward']
+  },
+  {
+    id: 'avatar-reaction-trigger',
+    kind: 'field',
+    titleBi: ['表情触发任务（给消息贴 OK 等表情自动派活）', 'Emoji Reaction Trigger (Auto-Run Tasks on Emoji)'],
+    descriptionBi: ['给任意飞书消息贴指定表情即可拉起 AI 处理（需至少 1 个在线飞书 Bot 接收事件）', 'React to any Lark message with an emoji to trigger an AI task (requires an online Lark Bot)'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 表情触发快捷卡', 'Lark Avatar › Settings › Emoji Trigger'],
+    category: 'lark-avatar',
+    subTab: 'settings',
+    fieldAnchor: 'reaction-trigger-enabled',
+    keywords: ['表情', '表情触发', '贴表情', 'reaction', 'ok表情', '点赞触发', '派活', 'biaoqing', 'biaoqingchufa', 'tiebiaoqing', 'bq', 'bqcf', 'emoji', 'reactionTriggerEnabled', 'reactionTriggerEmoji', 'trigger']
+  },
+  {
+    id: 'avatar-reaction-reply',
+    kind: 'field',
+    titleBi: ['表情触发结果发回飞书（回复发回飞书开关）', 'Send Reaction Trigger Replies Back to Lark'],
+    descriptionBi: ['控制表情触发执行完成后，是否将 AI 回答直接回复回原飞书消息或话题', 'Control whether results from emoji-triggered tasks are posted back to the Lark message/thread'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 表情触发快捷卡', 'Lark Avatar › Settings › Emoji Trigger'],
+    category: 'lark-avatar',
+    subTab: 'settings',
+    fieldAnchor: 'reaction-reply-enabled',
+    keywords: ['回复发回飞书', '表情回复', '发回飞书', '表情结果', 'fahui', 'huifufahui', 'reactionReplyEnabled', 'reactionReplyMode', 'reply back']
+  },
+  {
+    id: 'avatar-reaction-diagnostics',
+    kind: 'field',
+    titleBi: ['表情触发路由、作用域（按群/话题/消息）与实时诊断', 'Reaction Trigger Route, Scope & Live Diagnostics'],
+    descriptionBi: ['配置表情触发进主会话还是独立轮次、会话隔离粒度以及排查 Bot 长连接诊断账本', 'Tune reaction route, session scope (chat/thread/message), and inspect live event diagnostics'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 表情触发路由与诊断', 'Lark Avatar › Settings › Reaction Diagnostics'],
+    category: 'lark-avatar',
+    subTab: 'settings',
+    fieldAnchor: 'reaction-trigger-advanced',
+    expandAdvancedGroup: 'reaction-trigger-advanced',
+    inAdvanced: true,
+    keywords: ['表情诊断', '表情路由', '话题隔离', '按群', '按话题', '按消息', 'reactionSessionScope', 'reactionTriggerRoute', 'diagnostics', 'biaoqingzhenduan']
+  },
+  {
+    id: 'avatar-emoji-receipt',
+    kind: 'field',
+    titleBi: ['收到消息随机贴表情回执（仅已读确认，非触发任务）', 'Random Emoji Read Receipt (Acknowledgement Only)'],
+    descriptionBi: ['分身收到消息时自动贴一个表情表示已读收到；与「表情触发任务」完全独立', 'Add a random emoji reaction on incoming messages as a read receipt (separate from Emoji Triggers)'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 回复样式与上下文', 'Lark Avatar › Settings › Reply Style'],
+    category: 'lark-avatar',
+    subTab: 'settings',
+    fieldAnchor: 'emoji-reactions',
+    expandAdvancedGroup: 'avatar-reply-advanced',
+    inAdvanced: true,
+    keywords: ['表情回执', '已读表情', '随机表情', '表情确认', '表情', 'biaoqinghuizhi', 'yidubiaoqing', 'suijibiaoqing', 'emojiReactions', 'read receipt', 'emoji', 'reaction']
+  },
+  {
+    id: 'avatar-reply-style',
+    kind: 'field',
+    titleBi: ['飞书分身回复位置、触发前缀、落款签名与上下文条数', 'Lark Avatar Reply Placement, Prefix, Signature & Context'],
+    descriptionBi: ['调整话题内回复、消息触发前缀、回复落款签名与附带的历史消息条数', 'Customize thread reply placement, trigger prefix, reply signature, and context message count'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 回复样式与上下文', 'Lark Avatar › Settings › Reply Style'],
+    category: 'lark-avatar',
+    subTab: 'settings',
+    fieldAnchor: 'avatar-reply-advanced',
+    expandAdvancedGroup: 'avatar-reply-advanced',
+    inAdvanced: true,
+    keywords: ['签名', '落款', '触发前缀', '上下文条数', '话题回复', '引用回复', '提示词', 'qianming', 'qianzhui', 'shangxiawen', 'replySignature', 'triggerPrefix', 'contextMessages', 'replyInTopic', 'signature']
+  },
+  {
+    id: 'avatar-runtime-timeout',
+    kind: 'field',
+    titleBi: ['飞书分身单轮超时、记忆作用域与历史消息清理', 'Lark Avatar Timeout, Memory Scope & Inbox Retention'],
+    descriptionBi: ['配置分身单次执行超时秒数、工作区路径、锚点/整群记忆模式及收件箱留存上限', 'Configure agent timeout seconds, workspace, anchor/chat memory scope, and inbox cleanup'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 运行环境与留存清理', 'Lark Avatar › Settings › Runtime & Retention'],
+    category: 'lark-avatar',
+    subTab: 'settings',
+    fieldAnchor: 'avatar-runtime-advanced',
+    expandAdvancedGroup: 'avatar-runtime-advanced',
+    inAdvanced: true,
+    keywords: ['超时', 'timeout', '阻塞', '等待', '记忆', '留存', '清理', '收件箱', 'chaoshi', 'jiyi', 'liucun', 'qingli', 'agentTimeoutSeconds', 'contextScope', 'inboxMaxItems', 'retention', 'cleanup']
+  },
+  {
+    id: 'avatar-agent-model',
+    kind: 'field',
+    titleBi: ['飞书分身执行大脑（Agent、模型与推理强度）', 'Lark Avatar Agent, Model & Reasoning Effort'],
+    descriptionBi: ['为个人飞书分身指定使用的 CLI 助手、默认模型与思考深度', 'Select which CLI agent, model, and reasoning effort power your Lark Avatar'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 执行大脑', 'Lark Avatar › Settings › Brain'],
+    category: 'lark-avatar',
+    subTab: 'settings',
+    fieldAnchor: 'avatar-agent-model',
+    keywords: ['分身模型', '分身agent', '执行大脑', 'fenshenmoxing', 'avatar model', 'avatar agent']
+  },
+  {
+    id: 'avatar-trigger-prefix',
+    kind: 'field',
+    titleBi: ['飞书分身消息触发前缀与落款签名', 'Lark Avatar Trigger Prefix & Reply Signature'],
+    descriptionBi: ['要求消息以特定前缀开头才触发回复，并为分身自动发出的消息追加签名落款', 'Require a trigger prefix before replying and append a custom signature to outgoing replies'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 回复样式与上下文', 'Lark Avatar › Settings › Prefix & Signature'],
+    category: 'lark-avatar',
+    subTab: 'settings',
+    fieldAnchor: 'avatar-trigger-prefix',
+    expandAdvancedGroup: 'avatar-reply-advanced',
+    inAdvanced: true,
+    keywords: ['触发前缀', '落款签名', '前缀', 'chufaqianzhui', 'luokuan', 'triggerPrefix', 'replySignature']
+  },
+  {
+    id: 'avatar-memory-scope',
+    kind: 'field',
+    titleBi: ['飞书分身记忆作用域（锚点上下文 vs 整群记忆）', 'Lark Avatar Context Scope (Anchor vs Chat)'],
+    descriptionBi: ['决定分身按当前引用锚点独立记忆，还是在整场群聊/私聊里持续共享记忆', 'Choose whether Avatar keeps memory per anchor message or across the whole chat'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 运行环境与留存清理', 'Lark Avatar › Settings › Memory Scope'],
+    category: 'lark-avatar',
+    subTab: 'settings',
+    fieldAnchor: 'avatar-context-scope',
+    expandAdvancedGroup: 'avatar-runtime-advanced',
+    inAdvanced: true,
+    keywords: ['锚点记忆', '整群记忆', '记忆作用域', 'maodian', 'contextScope', 'anchor']
+  },
+  {
+    id: 'avatar-inbox-cleanup',
+    kind: 'field',
+    titleBi: ['飞书分身收件箱留存上限与一键清理', 'Lark Avatar Inbox Retention Limit & Cleanup'],
+    descriptionBi: ['设定本地收件箱最多保留条数、预警阈值并手动清理历史记录', 'Configure max stored inbox items, cleanup threshold, and manual inbox purge'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 运行环境与留存清理', 'Lark Avatar › Settings › Inbox Retention'],
+    category: 'lark-avatar',
+    subTab: 'settings',
+    fieldAnchor: 'avatar-inbox-retention',
+    expandAdvancedGroup: 'avatar-runtime-advanced',
+    inAdvanced: true,
+    keywords: ['收件箱清理', '历史消息清理', '留存上限', 'shoujianxiang', 'inboxMaxItems', 'inboxCleanupWarnThreshold', 'cleanup']
+  },
+  {
+    id: 'lark-regex',
+    kind: 'category',
+    titleKey: 'settings.search.larkRegex.title',
+    descriptionKey: 'settings.search.larkRegex.desc',
+    breadcrumbBi: ['群消息自动触发', 'Regex Triggers'],
+    category: 'lark-regex',
+    fieldAnchor: 'lark-regex-editor',
+    keywords: ['飞书', '群聊', '群消息', '正则', '关键词', '唤起', '自动触发', '监听规则', 'feishu', 'qunliao', 'zhengze', 'huanqi', 'qunliaozhengze', 'guanjianci', 'fs', 'zz', 'qlzz', 'regex', 'trigger', 'keyword', 'lark']
+  },
+  {
+    id: 'lark-regex-filter-advanced',
+    kind: 'field',
+    titleBi: ['群自动触发发送人过滤、正则 Flags 与话题策略', 'Regex Trigger Sender Filter, Flags & Thread Policy'],
+    descriptionBi: ['忽略机器人消息、排除指定发送人、调整正则标志位与同话题触发频率', 'Ignore bot messages, exclude specific senders, set regex flags & thread trigger policy'],
+    breadcrumbBi: ['群消息自动触发 › 过滤与高级参数', 'Regex Triggers › Filter & Advanced'],
+    category: 'lark-regex',
+    fieldAnchor: 'regex-filter-advanced',
+    expandAdvancedGroup: 'regex-filter-advanced',
+    inAdvanced: true,
+    keywords: ['发送人过滤', '忽略机器人', '正则flags', '冷却', '防抖', 'guolv', 'huluejiqiren', 'ignoreBotMessages', 'ignoredSenderIds', 'flags', 'threadTriggerPolicy']
+  },
+  {
+    id: 'lark-regex-backfill',
+    kind: 'field',
+    titleBi: ['群消息正则历史试跑与批量回扫补偿', 'Regex Trigger History Preview & Batch Backfill'],
+    descriptionBi: ['拉取群历史消息实时试跑正则高亮，并对漏触发消息执行批量回扫补跑', 'Preview regex highlights on past group messages and batch backfill missed triggers'],
+    breadcrumbBi: ['群消息自动触发 › 历史试跑与批量回扫', 'Regex Triggers › Backfill & Preview'],
+    category: 'lark-regex',
+    fieldAnchor: 'regex-backfill-advanced',
+    expandAdvancedGroup: 'regex-backfill-advanced',
+    inAdvanced: true,
+    keywords: ['回扫', '补偿', '历史试跑', '批量补跑', 'huisao', 'buchang', 'backfill', 'history preview']
   },
   {
     id: 'notifications',
+    kind: 'category',
     titleKey: 'settings.search.notifications.title',
     descriptionKey: 'settings.search.notifications.desc',
+    breadcrumbBi: ['消息与打扰控制', 'Notifications'],
     category: 'notifications',
     section: 'notifications-rules',
-    keywords: ['通知', '提醒', '渠道', '降噪', '弹窗', '提示音', '声音', '飞书推送', 'webhook', '钉钉', '企微', 'bark', 'ntfy', 'slack', 'discord', 'shell', 'hook', 'tongzhi', 'tixing', 'qudao', 'jiangzao', 'tanchuang', 'tishiyin', 'shengyin', 'tz', 'tx', 'tzqd', 'notification', 'notifications', 'notify', 'alert']
+    fieldAnchor: 'notifications-master',
+    keywords: ['通知', '提醒', '渠道', '消息提醒', '任务完成提醒', '审批提醒', 'tongzhi', 'tixing', 'qudao', 'tz', 'tx', 'tzqd', 'notification', 'notifications', 'notify', 'alert']
+  },
+  {
+    id: 'notifications-local',
+    kind: 'section',
+    titleBi: ['本机桌面弹窗与提示时机', 'Local Desktop Popups & Timing'],
+    descriptionBi: ['控制浏览器/桌面原生系统弹窗开关，以及仅后台触发还是切走会话即提醒', 'Configure native desktop popups and whether they fire only in background or on inactive tabs'],
+    breadcrumbBi: ['消息与打扰控制 › 本机提醒', 'Notifications › Local Alerts'],
+    category: 'notifications',
+    section: 'notifications-local',
+    fieldAnchor: 'notifications-local-popup',
+    keywords: ['弹窗', '桌面提醒', '系统通知', '后台弹窗', 'tanchuang', 'zhuomiantixing', 'popup', 'popupWhen', 'desktop notification', 'systemPopup']
+  },
+  {
+    id: 'notifications-sound',
+    kind: 'field',
+    titleBi: ['提示音、音色主题、音量与 Dock 角标红点', 'Notification Sound, Theme, Volume & Dock Badge'],
+    descriptionBi: ['开启或静音提示音，选择 Chime / Soft / Crystal 音色、调节音量与标签页红点', 'Toggle sound alerts, pick Chime/Soft/Crystal themes, tune volume, and Dock/tab badges'],
+    breadcrumbBi: ['消息与打扰控制 › 提示音与角标细节', 'Notifications › Sound & Badges'],
+    category: 'notifications',
+    section: 'notifications-local',
+    fieldAnchor: 'notifications-sound-advanced',
+    expandAdvancedGroup: 'notifications-sound-advanced',
+    inAdvanced: true,
+    keywords: ['声音', '提示音', '音量', '静音', '音效', '角标', '红点', 'shengyin', 'tishiyin', 'yinliang', 'jingyin', 'yinxiao', 'sy', 'tsy', 'sound', 'audio', 'volume', 'mute', 'chime', 'badge', 'dock']
+  },
+  {
+    id: 'notifications-anti-spam',
+    kind: 'field',
+    titleBi: ['防打扰节流、合并窗口与监听会话范围', 'Anti-Spam Throttling, Coalescing & Session Scopes'],
+    descriptionBi: ['设置最短运行时长阈值、合并窗口、离开判定秒数，以及子任务/定时任务是否提醒', 'Set minimum duration, coalesce window, away-only remote push, and subtask/schedule scopes'],
+    breadcrumbBi: ['消息与打扰控制 › 防打扰与会话范围', 'Notifications › Anti-Spam & Scopes'],
+    category: 'notifications',
+    section: 'notifications-rules',
+    fieldAnchor: 'notifications-anti-spam',
+    expandAdvancedGroup: 'notifications-anti-spam',
+    inAdvanced: true,
+    keywords: ['防打扰', '降噪', '节流', '合并窗口', '离开时推送', '免打扰', 'fangdarao', 'jiangzao', 'jieliu', 'miandarao', 'fdr', 'anti-spam', 'antispam', 'throttle', 'coalesce', 'away', 'scopes', 'minDurationSec']
+  },
+  {
+    id: 'notifications-events',
+    kind: 'field',
+    titleBi: ['通知触发事件（任务完成 / 任务失败 / 等待审批）', 'Notification Trigger Events (Completed / Failed / Approval)'],
+    descriptionBi: ['精细勾选需要提醒的事件类型，例如专注时只保留失败与审批提醒', 'Choose which lifecycle events trigger alerts: completed, failed, or waiting approval'],
+    breadcrumbBi: ['消息与打扰控制 › 触发事件', 'Notifications › Trigger Events'],
+    category: 'notifications',
+    section: 'notifications-rules',
+    fieldAnchor: 'notifications-events',
+    keywords: ['触发事件', '完成提醒', '失败提醒', '等待审批', 'chufashijian', 'completed', 'failed', 'waitingApproval']
+  },
+  {
+    id: 'notifications-away-only',
+    kind: 'field',
+    titleBi: ['离开电脑时才推送远程通知（Away Mode）', 'Remote Push Only When Away'],
+    descriptionBi: ['人在电脑前操作 Web 控制台时不重复发飞书/Webhook，离开超过设定秒数再推送', 'Suppress remote Lark/Webhook alerts while active at your desk; send only when away'],
+    breadcrumbBi: ['消息与打扰控制 › 防打扰与会话范围', 'Notifications › Anti-Spam'],
+    category: 'notifications',
+    section: 'notifications-rules',
+    fieldAnchor: 'notifications-remote-away',
+    expandAdvancedGroup: 'notifications-anti-spam',
+    inAdvanced: true,
+    keywords: ['离开推送', '人在电脑前', '远程推送', 'likai', 'remoteOnlyWhenAway', 'awayAfterSec']
+  },
+  {
+    id: 'notifications-scopes',
+    kind: 'field',
+    titleBi: ['通知会话范围（普通会话 / 小猫子任务 / 定时任务）', 'Notification Session Scopes (Normal / Subtasks / Schedules)'],
+    descriptionBi: ['分别控制普通会话、主会话子任务以及定时任务是否发送通知（或仅失败提醒）', 'Toggle alerts independently for normal chats, assistant subtasks, and scheduled runs'],
+    breadcrumbBi: ['消息与打扰控制 › 防打扰与会话范围', 'Notifications › Session Scopes'],
+    category: 'notifications',
+    section: 'notifications-rules',
+    fieldAnchor: 'notifications-scopes',
+    expandAdvancedGroup: 'notifications-anti-spam',
+    inAdvanced: true,
+    keywords: ['会话范围', '子任务通知', '定时任务通知', 'huihuafanwei', 'normalSessions', 'assistantSubtasks', 'scheduledSessions']
+  },
+  {
+    id: 'notifications-dock-badge',
+    kind: 'field',
+    titleBi: ['标签页角标、侧栏未读红点与桌面 Dock 弹跳', 'Tab Title Badge, Sidebar Unread Dot & Dock Bounce'],
+    descriptionBi: ['独立控制浏览器标签标题未读数、侧栏红点提示与桌面客户端 Dock 图标弹跳', 'Configure browser tab badges, sidebar unread indicators, and desktop Dock bounce'],
+    breadcrumbBi: ['消息与打扰控制 › 提示音与角标细节', 'Notifications › Badges & Dock'],
+    category: 'notifications',
+    section: 'notifications-local',
+    fieldAnchor: 'notifications-badges',
+    expandAdvancedGroup: 'notifications-sound-advanced',
+    inAdvanced: true,
+    keywords: ['未读红点', '标签页角标', 'dock弹跳', 'hongdian', 'jiaobiao', 'tabTitleBadge', 'sidebarUnreadDot', 'desktopBounceAndBadge']
+  },
+  {
+    id: 'notifications-lark-push',
+    kind: 'section',
+    titleBi: ['飞书主动推送通知与目标群选择', 'Lark Push Notifications & Target Chat'],
+    descriptionBi: ['将任务完成/失败/审批事件推送到飞书私聊或指定群（支持选择群或手填 oc_ 群 ID）', 'Push task alerts to Lark DM or a chosen group chat (picker or manual oc_ chat ID)'],
+    breadcrumbBi: ['消息与打扰控制 › 飞书推送', 'Notifications › Lark Push'],
+    category: 'notifications',
+    section: 'notifications-lark',
+    fieldAnchor: 'notifications-lark-push',
+    keywords: ['飞书推送', '飞书通知', '目标群', 'oc_', '跳过原飞书群', 'feishutuisong', 'feishutongzhi', 'mubiaoqun', 'lark push', 'chatId', 'fallbackReceiveId']
+  },
+  {
+    id: 'notifications-skip-origin-lark',
+    kind: 'field',
+    titleBi: ['飞书推送跳过原飞书群（防群内重复刷屏）', 'Skip Original Lark Chat on Push Notifications'],
+    descriptionBi: ['当会话本身来自飞书群时，避免任务完成后再往同一个群发重复通知卡片', 'Prevent duplicate notification pushes to the same Lark group where the task started'],
+    breadcrumbBi: ['消息与打扰控制 › 飞书推送', 'Notifications › Lark Push'],
+    category: 'notifications',
+    section: 'notifications-lark',
+    fieldAnchor: 'notifications-skip-origin-lark',
+    keywords: ['跳过原群', '重复通知', 'tiaoguoyuanqun', 'skipOriginalLarkChat']
+  },
+  {
+    id: 'notifications-webhooks',
+    kind: 'field',
+    titleBi: ['Webhook 推送渠道（钉钉 / 企微 / Bark / ntfy / Slack / Discord）', 'Webhook Channels (DingTalk / WeCom / Bark / ntfy / Slack / Discord)'],
+    descriptionBi: ['配置自定义 Webhook 推送地址、Header、密钥签名与事件过滤', 'Configure custom Webhook endpoints, headers, signing secrets, and event filters'],
+    breadcrumbBi: ['消息与打扰控制 › Webhook 渠道', 'Notifications › Webhooks'],
+    category: 'notifications',
+    section: 'notifications-extensions',
+    fieldAnchor: 'notifications-webhooks',
+    expandAdvancedGroup: 'notifications-webhooks',
+    inAdvanced: true,
+    keywords: ['webhook', 'webhooks', '钉钉', '企微', '企业微信', 'bark', 'ntfy', 'slack', 'discord', '推送地址', 'dingding', 'qiwei', 'http hook']
+  },
+  {
+    id: 'notifications-shell-hook',
+    kind: 'field',
+    titleBi: ['本地 Shell Hook 通知脚本', 'Local Shell Hook Command'],
+    descriptionBi: ['在任务完成或异常时自动触发本机自定义 Shell 命令并注入事件环境变量', 'Execute a local shell script with event env vars whenever notifications fire'],
+    breadcrumbBi: ['消息与打扰控制 › 本地 Shell Hook', 'Notifications › Shell Hook'],
+    category: 'notifications',
+    section: 'notifications-extensions',
+    fieldAnchor: 'notifications-shell',
+    expandAdvancedGroup: 'notifications-shell',
+    inAdvanced: true,
+    keywords: ['shell', 'shell hook', 'command hook', '本地脚本', '命令行通知', 'jiaoben', 'mingling', 'commandHook', 'script', 'hook']
   }
 ];
 
+function resolveItemTitle(raw: RawSettingsSearchItem, locale: Locale): string {
+  if (raw.titleKey) return tWeb(raw.titleKey, undefined, locale);
+  return locale === 'en-US' ? raw.titleBi![1] : raw.titleBi![0];
+}
+
+function resolveItemDescription(raw: RawSettingsSearchItem, locale: Locale): string {
+  if (raw.descriptionKey) return tWeb(raw.descriptionKey, undefined, locale);
+  return locale === 'en-US' ? raw.descriptionBi![1] : raw.descriptionBi![0];
+}
+
+function toPublicSearchItem(raw: RawSettingsSearchItem, locale: Locale): SettingsSearchItem {
+  return {
+    id: raw.id,
+    kind: raw.kind,
+    title: resolveItemTitle(raw, locale),
+    description: resolveItemDescription(raw, locale),
+    category: raw.category,
+    ...(raw.section ? { section: raw.section } : {}),
+    ...(raw.fieldAnchor ? { fieldAnchor: raw.fieldAnchor } : {}),
+    ...(raw.subTab ? { subTab: raw.subTab } : {}),
+    ...(raw.step ? { step: raw.step } : {}),
+    ...(raw.expandAdvancedGroup ? { expandAdvancedGroup: raw.expandAdvancedGroup } : {}),
+    ...(raw.inAdvanced ? { inAdvanced: raw.inAdvanced } : {}),
+    breadcrumb: locale === 'en-US' ? raw.breadcrumbBi[1] : raw.breadcrumbBi[0],
+    breadcrumbBi: raw.breadcrumbBi,
+    keywords: raw.keywords,
+    ...(raw.quickAction ? { quickAction: raw.quickAction } : {}),
+    ...(raw.requiresPwaVisible ? { requiresPwaVisible: raw.requiresPwaVisible } : {})
+  };
+}
+
 export function getSettingsSearchItems(locale: Locale = getCurrentLocale()): readonly SettingsSearchItem[] {
-  return RAW_SETTINGS_SEARCH_ITEMS.map(item => ({
-    id: item.id,
-    title: tWeb(item.titleKey, undefined, locale),
-    description: tWeb(item.descriptionKey, undefined, locale),
-    category: item.category,
-    ...(item.section ? { section: item.section } : {}),
-    keywords: item.keywords,
-    ...(item.quickAction ? { quickAction: item.quickAction } : {}),
-    ...(item.requiresPwaVisible ? { requiresPwaVisible: item.requiresPwaVisible } : {})
-  }));
+  return RAW_SETTINGS_SEARCH_ITEMS.map(item => toPublicSearchItem(item, locale));
 }
 
 export const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = getSettingsSearchItems('zh-CN');
 
 const SUGGESTED_TAG_KEYS: readonly WebMessageKey[] = [
-  'settings.tag.language',
-  'settings.tag.themeStudio',
+  'settings.tag.reaction',
+  'settings.tag.webhook',
+  'settings.tag.gate',
   'settings.tag.llm',
-  'settings.tag.plugins',
-  'settings.tag.schedules',
+  'settings.tag.themeStudio',
   'settings.tag.recovery',
   'settings.tag.larkRegex',
-  'settings.tag.webhook'
+  'settings.tag.language'
 ];
 
 export function getSuggestedSearchTags(locale: Locale = getCurrentLocale()): readonly string[] {
@@ -495,7 +1459,6 @@ const SECTIONS_BY_CATEGORY: Readonly<Partial<Record<SettingsCategoryId, readonly
 /** 历史二级 Tab / 独立标识到单层扁平分类与平铺区块的兼容映射表。 */
 const LEGACY_KEY_MAP: Readonly<Record<string, SettingsNavigationTarget>> = {
   // General & Appearance
-  overview: { category: 'general' },
   power: { category: 'general', section: 'power' },
   'keep-awake': { category: 'general', section: 'power' },
   autostart: { category: 'general', section: 'power' },
@@ -513,6 +1476,7 @@ const LEGACY_KEY_MAP: Readonly<Record<string, SettingsNavigationTarget>> = {
   // Old 'agent' category & its 6 sub-tabs
   agent: { category: 'models-engines', section: 'llm' },
   llm: { category: 'models-engines', section: 'llm' },
+  'llm-endpoint': { category: 'models-engines', section: 'llm' },
   engines: { category: 'models-engines', section: 'engines' },
   agents: { category: 'agents' },
   'side-chat': { category: 'capabilities', section: 'side-chat' },
@@ -541,6 +1505,9 @@ const LEGACY_KEY_MAP: Readonly<Record<string, SettingsNavigationTarget>> = {
 
 /**
  * 规范化外部深链或历史二级 Tab 调用，自动映射到单层扁平分类与区块锚点。
+ * - `normalizeSettingsTarget('overview')` -> `{ category: 'overview' }`
+ * - `normalizeSettingsTarget('general')` -> `{ category: 'general' }`
+ * - 全部历史 alias（`agent`/`theme-studio`/`lark`/`notifications`/`assistant`/`task-recovery` 等）保持原映射不变。
  */
 export function normalizeSettingsTarget(
   category: SettingsCategoryId | LegacySettingsCategoryId | string = 'general',
@@ -551,14 +1518,20 @@ export function normalizeSettingsTarget(
     if (category === 'notifications' && subTabOrSection === 'lark') {
       return { category: 'notifications', section: 'notifications-lark' };
     }
+    if (subTabOrSection === 'overview' && category === 'general') {
+      return { category: 'general' };
+    }
     const mappedSub = LEGACY_KEY_MAP[subTabOrSection];
     if (mappedSub) {
-      // 如果传入的 category 本身是已识别的新分类且与 mappedSub 不冲突，仅在合法或跨旧分类迁移时采用 mappedSub
-      const isLegacyParent = category === 'general' || category === 'agent' || category === 'automation' || category === 'lark' || category === 'notifications';
+      const isLegacyParent =
+        category === 'general' ||
+        category === 'agent' ||
+        category === 'automation' ||
+        category === 'lark' ||
+        category === 'notifications';
       if (isLegacyParent || mappedSub.category === category) {
         return mappedSub;
       }
-      // 显式新分类 + 未知/跨类 subTab：平滑回落到该分类本身
       if (VALID_CATEGORY_IDS.has(category)) {
         return { category: category as SettingsCategoryId };
       }
@@ -574,7 +1547,7 @@ export function normalizeSettingsTarget(
     }
   }
 
-  // 2. 直接匹配新的一级扁平分类 ID
+  // 2. 直接匹配新的一级扁平分类 ID（含 'overview'、'general'、'theme-studio' 等全部 12 项）
   if (VALID_CATEGORY_IDS.has(category)) {
     return { category: category as SettingsCategoryId };
   }
@@ -596,11 +1569,16 @@ export function resolveDialogKindToSettingsTarget(
   }
 ): SettingsNavigationTarget | null {
   switch (kind) {
-    case 'settings':
+    case 'settings': {
+      const hasExplicitSub = Boolean(options?.settingsSection ?? options?.settingsSubTab);
+      if (!options?.settingsCategory && !hasExplicitSub) {
+        return { category: 'overview' };
+      }
       return normalizeSettingsTarget(
         options?.settingsCategory ?? 'general',
         options?.settingsSection ?? options?.settingsSubTab
       );
+    }
     case 'theme-studio':
       return { category: 'theme-studio' };
     case 'agent':
@@ -634,10 +1612,9 @@ export interface SearchSettingsOptions {
 }
 
 /**
- * Bilingual keyword search & ranking:
- * Matches Chinese, English, and Pinyin tokens regardless of active display locale
- * (searching "飞书" or "语言" in English UI, or "lark" / "language" in Chinese UI both work),
- * returning items localized in `options.locale ?? getCurrentLocale()`.
+ * Bilingual + Pinyin field-level keyword search & ranking:
+ * Matches Chinese, English, and Pinyin tokens regardless of active display locale,
+ * returning field-level deep-link items localized in `options.locale ?? getCurrentLocale()`.
  */
 export function searchSettingsItems(
   rawQuery: string,
@@ -656,48 +1633,49 @@ export function searchSettingsItems(
   for (const raw of RAW_SETTINGS_SEARCH_ITEMS) {
     if (raw.requiresPwaVisible && !showPwaInstall) continue;
 
-    const zhTitle = tWeb(raw.titleKey, undefined, 'zh-CN');
-    const enTitle = tWeb(raw.titleKey, undefined, 'en-US');
-    const zhDesc = tWeb(raw.descriptionKey, undefined, 'zh-CN');
-    const enDesc = tWeb(raw.descriptionKey, undefined, 'en-US');
+    const zhTitle = resolveItemTitle(raw, 'zh-CN');
+    const enTitle = resolveItemTitle(raw, 'en-US');
+    const zhDesc = resolveItemDescription(raw, 'zh-CN');
+    const enDesc = resolveItemDescription(raw, 'en-US');
     const zhCat = zhCatMap[raw.category].label;
     const enCat = enCatMap[raw.category].label;
+    const crumbLower = `${raw.breadcrumbBi[0]} ${raw.breadcrumbBi[1]}`.toLowerCase();
 
     const titleLower = `${zhTitle} ${enTitle}`.toLowerCase();
     const activeTitleLower = (displayLocale === 'en-US' ? enTitle : zhTitle).toLowerCase();
     const descLower = `${zhDesc} ${enDesc}`.toLowerCase();
     const catLower = `${zhCat} ${enCat}`.toLowerCase();
-    const kwJoined = raw.keywords.join(' ').toLowerCase();
-    const haystack = `${titleLower} ${descLower} ${catLower} ${kwJoined}`;
+    const kwLowerList = raw.keywords.map(kw => kw.toLowerCase());
+    const kwJoined = kwLowerList.join(' ');
+    const haystack = `${titleLower} ${descLower} ${catLower} ${crumbLower} ${kwJoined}`;
 
     if (!tokens.every(token => haystack.includes(token))) continue;
 
     let score = 0;
     const zhTitleLower = zhTitle.toLowerCase();
     const enTitleLower = enTitle.toLowerCase();
-    if (activeTitleLower === trimmed || zhTitleLower === trimmed || enTitleLower === trimmed) score += 100;
-    else if (activeTitleLower.startsWith(trimmed) || zhTitleLower.startsWith(trimmed) || enTitleLower.startsWith(trimmed)) score += 60;
-    else if (titleLower.includes(trimmed)) score += 40;
+
+    if (activeTitleLower === trimmed || zhTitleLower === trimmed || enTitleLower === trimmed) score += 110;
+    else if (activeTitleLower.startsWith(trimmed) || zhTitleLower.startsWith(trimmed) || enTitleLower.startsWith(trimmed)) score += 68;
+    else if (titleLower.includes(trimmed)) score += 46;
+
+    if (kwLowerList.includes(trimmed)) score += 26;
 
     for (const token of tokens) {
-      if (titleLower.includes(token)) score += 20;
-      else if (raw.keywords.some(kw => kw.toLowerCase() === token)) score += 16;
-      else if (raw.keywords.some(kw => kw.toLowerCase().includes(token))) score += 12;
-      else if (catLower.includes(token)) score += 8;
-      else if (descLower.includes(token)) score += 6;
+      if (titleLower.includes(token)) score += 22;
+      else if (kwLowerList.includes(token)) score += 18;
+      else if (kwLowerList.some(kw => kw.startsWith(token))) score += 14;
+      else if (kwLowerList.some(kw => kw.includes(token))) score += 11;
+      else if (catLower.includes(token) || crumbLower.includes(token)) score += 8;
+      else if (descLower.includes(token)) score += 5;
     }
 
+    // 同分时一级分类 / 区块略优先于折叠高级子字段，保持大类关键词直觉排序
+    if (raw.kind === 'category' || raw.kind === 'section') score += 4;
+    if (!raw.inAdvanced) score += 2;
+
     scored.push({
-      item: {
-        id: raw.id,
-        title: displayLocale === 'en-US' ? enTitle : zhTitle,
-        description: displayLocale === 'en-US' ? enDesc : zhDesc,
-        category: raw.category,
-        ...(raw.section ? { section: raw.section } : {}),
-        keywords: raw.keywords,
-        ...(raw.quickAction ? { quickAction: raw.quickAction } : {}),
-        ...(raw.requiresPwaVisible ? { requiresPwaVisible: raw.requiresPwaVisible } : {})
-      },
+      item: toPublicSearchItem(raw, displayLocale),
       score
     });
   }
