@@ -1053,6 +1053,91 @@ describe('Lark avatar service', () => {
     expect(fake.sent[1]?.threadChat).toBeUndefined();
   });
 
+  it('honors quote/direct/thread replyMode when real Lark Web messages carry default threadId (#113)', async () => {
+    const fake = fakeClient();
+    const service = createService({ client: fake.client });
+    await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+
+    // 1. 普通群主会话顶层消息（threadId === messageId, position > 0）→ quote 生效且 threadKey 落主会话
+    await service.saveConfig({ replyMode: 'quote', replyInTopic: true });
+    await fake.emit({
+      messageId: '7481001', fromId: '42', chatId: 'oc_group', chatType: 2,
+      rootId: '', parentId: '', threadId: '7481001', position: 20, content: '/ai 群主会话引用'
+    });
+    await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+    expect(fake.sent[0]).toMatchObject({ chatId: 'oc_group', rootId: '7481001', quote: true });
+    expect(fake.sent[0]?.threadChat).toBeUndefined();
+    expect(service.inbox().find(item => item.messageId === '7481001')?.threadKey).toBe('lark:oc_group');
+
+    // 2. 单聊主会话顶层消息（threadId === messageId, position > 0）→ quote 生效
+    await fake.emit({
+      messageId: '7481002', fromId: '42', chatId: 'oc_chat', chatType: 1,
+      rootId: '', parentId: '', threadId: '7481002', position: 21, content: '/ai 单聊引用'
+    });
+    await vi.waitFor(() => expect(fake.sent).toHaveLength(2));
+    expect(fake.sent[1]).toMatchObject({ chatId: 'oc_chat', rootId: '7481002', quote: true });
+    expect(service.inbox().find(item => item.messageId === '7481002')?.threadKey).toBe('lark:oc_chat');
+
+    // 3. 普通群主会话引用回复（rootId === threadId === targetId, position > 0）→ 仍属主会话，走 quote
+    await fake.emit({
+      messageId: '7481003', fromId: '42', chatId: 'oc_group', chatType: 2,
+      rootId: '7481000', parentId: '7481000', threadId: '7481000', position: 22, content: '/ai 群主会话引用别人的话'
+    });
+    await vi.waitFor(() => expect(fake.sent).toHaveLength(3));
+    expect(fake.sent[2]).toMatchObject({ chatId: 'oc_group', rootId: '7481003', quote: true });
+    expect(service.inbox().find(item => item.messageId === '7481003')?.threadKey).toBe('lark:oc_group');
+
+    // 4. direct 模式下普通群顶层 / 单聊顶层 / 普通群引用全部直接发送（不带 rootId，也不开话题）
+    await service.saveConfig({ replyMode: 'direct', replyInTopic: true });
+    await fake.emit({
+      messageId: '7481004', fromId: '42', chatId: 'oc_group', chatType: 2,
+      rootId: '', threadId: '7481004', position: 23, content: '/ai 群直接发'
+    });
+    await fake.emit({
+      messageId: '7481005', fromId: '42', chatId: 'oc_chat', chatType: 1,
+      rootId: '', threadId: '7481005', position: 24, content: '/ai 单聊直接发'
+    });
+    await fake.emit({
+      messageId: '7481006', fromId: '42', chatId: 'oc_group', chatType: 2,
+      rootId: '7481000', parentId: '7481000', threadId: '7481000', position: 25, content: '/ai 群引用直接发'
+    });
+    await vi.waitFor(() => expect(fake.sent).toHaveLength(6));
+    expect(fake.sent[3]?.rootId).toBeUndefined();
+    expect(fake.sent[4]?.rootId).toBeUndefined();
+    expect(fake.sent[5]?.rootId).toBeUndefined();
+
+    // 5. thread 模式下主会话消息按开话题回复（rootId = messageId 且无 quote）
+    await service.saveConfig({ replyMode: 'thread', replyInTopic: true });
+    await fake.emit({
+      messageId: '7481007', fromId: '42', chatId: 'oc_group', chatType: 2,
+      rootId: '', threadId: '7481007', position: 26, content: '/ai 群主会话开话题'
+    });
+    await vi.waitFor(() => expect(fake.sent).toHaveLength(7));
+    expect(fake.sent[6]).toMatchObject({ chatId: 'oc_group', rootId: '7481007' });
+    expect(fake.sent[6]?.quote).toBeUndefined();
+
+    // 6. 普通群真正的话题内回复（position < 0, threadId !== messageId）→ 走 replyInTopic
+    await service.saveConfig({ replyMode: 'quote', replyInTopic: true });
+    await fake.emit({
+      messageId: '7481008', fromId: '42', chatId: 'oc_group', chatType: 2,
+      rootId: '7481000', parentId: '7481000', threadId: '7481000', position: -3, content: '/ai 真正的话题回复'
+    });
+    await vi.waitFor(() => expect(fake.sent).toHaveLength(8));
+    expect(fake.sent[7]).toMatchObject({ chatId: 'oc_group', rootId: '7481000' });
+    expect(fake.sent[7]?.quote).toBeUndefined();
+    expect(service.inbox().find(item => item.messageId === '7481008')?.threadKey).toBe('lark:oc_group:7481000');
+
+    // 7. replyInTopic = false 时，真正的话题内回复也落回主会话直接发送
+    await service.saveConfig({ replyMode: 'quote', replyInTopic: false });
+    await fake.emit({
+      messageId: '7481009', fromId: '42', chatId: 'oc_group', chatType: 2,
+      rootId: '7481000', parentId: '7481000', threadId: '7481000', position: -4, content: '/ai 话题里但回主会话'
+    });
+    await vi.waitFor(() => expect(fake.sent).toHaveLength(9));
+    expect(fake.sent[8]?.rootId).toBeUndefined();
+    expect(service.inbox().find(item => item.messageId === '7481009')?.threadKey).toBe('lark:oc_group:7481000');
+  });
+
   it('appends the configured reply signature to Agent messages', async () => {
     const fake = fakeClient();
     const service = createService({ client: fake.client });

@@ -46,6 +46,7 @@ export interface LarkReactionMessage {
   chatType?: string;
   threadId?: string;
   rootId?: string;
+  position?: number;
   senderId?: string;
   senderName?: string;
   content: string;

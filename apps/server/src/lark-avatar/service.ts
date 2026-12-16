@@ -537,23 +537,66 @@ const isEffectiveContextMessage = (message: LarkIncomingMessage): boolean => {
   return false;
 };
 
+type ThreadDetectableMessage = Pick<LarkIncomingMessage, 'messageId' | 'rootId' | 'threadId'> & {
+  position?: number;
+};
+
+const isDistinctThreadId = (threadId: string | undefined, messageId: string | undefined): boolean => {
+  const tid = threadId?.trim() ?? '';
+  if (!tid) return false;
+  if (messageId && tid === messageId.trim()) return false;
+  return true;
+};
+
 /**
- * 普通群里的「引用」也会带 rootId/parentId，但它仍属于主消息流；
- * 真正的话题消息带 threadId，话题群则整群都是话题。
- * 只凭 rootId 判断会把主会话引用错分到话题会话。
+ * 判断消息是否真正处于「话题流内」（而非主会话顶层消息或主会话引用回复）。
+ *
+ * 飞书 Web Protobuf 协议实测（#113）：
+ * - 普通群/单聊主会话顶层消息会默认携带 `threadId === messageId`（`position >= 0`）；
+ * - 普通群主会话引用回复会同时携带 `rootId`/`parentId` 与非空数字 `threadId`，但仍在主消息流（`position >= 0`）；
+ * - 普通群真正的话题内回复脱离主消息流（`position < 0`），且 `threadId !== messageId`；
+ * - OpenAPI（`im.v1.message.get`）仅对真正的话题消息下发 `omt_*` 前缀的 `threadId`；
+ * - 话题群（`chatType === 'topic'` 或 `chatMode === 2 | 3`）整群消息均归属话题。
  */
+const isTopicMessage = (
+  message: { messageId?: string; rootId?: string; threadId?: string; position?: number },
+  chatType?: string,
+  chatMode?: number
+): boolean => {
+  if (chatType === 'topic') return true;
+  if (chatType === 'group' && (chatMode === 2 || chatMode === 3)) return true;
+
+  const tid = message.threadId?.trim() ?? '';
+  const distinctThreadId = isDistinctThreadId(tid, message.messageId);
+  if (distinctThreadId && tid.startsWith('omt_')) return true;
+
+  if (chatType === 'group') {
+    return distinctThreadId && typeof message.position === 'number' && message.position < 0;
+  }
+
+  if (chatType === 'p2p') {
+    if (distinctThreadId && typeof message.position === 'number' && message.position < 0) return true;
+    // 飞书 Web 单聊引用回复同样带非空数字 threadId 且 position >= 0，不能误判为话题回复。
+    if (distinctThreadId && typeof message.position === 'number' && message.position >= 0) return false;
+    return Boolean(message.rootId?.trim());
+  }
+
+  if (!distinctThreadId) return false;
+  if (typeof message.position === 'number' && message.position >= 0) return false;
+  return true;
+};
+
 const threadAnchorFor = (
-  message: Pick<LarkIncomingMessage, 'messageId' | 'rootId' | 'threadId'>,
+  message: ThreadDetectableMessage,
   chatType: string,
   chatMode?: number
 ): string => {
   if (chatType === 'topic') return message.rootId || message.messageId;
-  if (message.threadId || (chatType === 'group' && (chatMode === 2 || chatMode === 3))) {
-    return message.rootId || message.threadId;
+  if (chatType === 'group' && (chatMode === 2 || chatMode === 3)) {
+    return message.rootId || message.threadId || message.messageId;
   }
-  // 私聊沿用既有行为：rootId 视为话题根，不影响普通群引用的分流。
-  if (chatType === 'p2p' && message.rootId) return message.rootId;
-  return '';
+  if (!isTopicMessage(message, chatType, chatMode)) return '';
+  return message.rootId || message.threadId || '';
 };
 
 export class LarkAvatarService {
@@ -2126,6 +2169,8 @@ export class LarkAvatarService {
       receivedAt: this.clock().toISOString(),
       payload: {
         ...message.raw,
+        position: message.position,
+        ...(chatMode !== undefined ? { chatMode } : {}),
         content: message.content,
         atMe: message.atMe,
         ...(message.atUserIds.length ? { atUserIds: message.atUserIds } : {}),
@@ -2295,7 +2340,7 @@ export class LarkAvatarService {
   }
 
   private replyTargetFor(
-    message: Pick<LarkIncomingMessage, 'messageId' | 'rootId' | 'threadId'>,
+    message: ThreadDetectableMessage,
     chatType: string,
     config: LarkAvatarConfig,
     chatMode?: number
@@ -2320,9 +2365,24 @@ export class LarkAvatarService {
       if (config) {
         const rawRootId = typeof item.payload.rootId === 'string' ? item.payload.rootId : '';
         const rawThreadId = typeof item.payload.threadId === 'string' ? item.payload.threadId : '';
-        const inThread = item.threadKey !== `lark:${item.chatId}`;
-        const chatMode = inThread ? 2 : 1;
-        return this.replyTargetFor({ messageId: item.messageId, rootId: rawRootId, threadId: rawThreadId }, item.chatType, config, chatMode);
+        const rawPosition = typeof item.payload.position === 'number' ? item.payload.position : undefined;
+        const storedChatMode = typeof item.payload.chatMode === 'number' ? item.payload.chatMode : undefined;
+        const inferredThreadMode = storedChatMode === undefined
+          && rawPosition === undefined
+          && isDistinctThreadId(rawThreadId, item.messageId)
+          && item.threadKey !== `lark:${item.chatId}`;
+        const chatMode = storedChatMode ?? (inferredThreadMode ? 2 : 1);
+        return this.replyTargetFor(
+          {
+            messageId: item.messageId,
+            rootId: rawRootId,
+            threadId: rawThreadId,
+            ...(rawPosition !== undefined ? { position: rawPosition } : {})
+          },
+          item.chatType,
+          config,
+          chatMode
+        );
       }
     }
     return {
@@ -3740,7 +3800,7 @@ export class LarkAvatarService {
     const { sessionId, message, reply, port } = input;
     if (this.closed || !port.replyText || !this.runtime.subscribe) return undefined;
     const replyText = port.replyText.bind(port);
-    const replyInThread = reply === 'thread' || Boolean(message.threadId);
+    const replyInThread = reply === 'thread' || isTopicMessage(message, message.chatType);
     const buffered: AgentEvent[] = [];
     let targetTaskId: string | undefined;
     let settled = false;

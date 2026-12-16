@@ -301,6 +301,40 @@ describe('Lark avatar reaction trigger', () => {
     expect(replyText).toHaveBeenCalledWith({ messageId: 'om_target', text: '好了', replyInThread: true });
   });
 
+  it('does not force replyInThread when reactionReplyMode=reply and target only carries default Web threadId (#113)', async () => {
+    const { service, runtime } = harness({ mainSessionId: 'ses_main', config: { reactionReplyEnabled: true, reactionReplyMode: 'reply' } });
+    let listener: ((event: any) => void) | undefined;
+    runtime.subscribe = (_id, next) => { listener = next; return () => { listener = undefined; }; };
+    const replyText = vi.fn(async () => ({ messageId: 'om_reply' }));
+
+    // 1. 顶层消息携带 threadId === messageId（position >= 0）：不应强制开话题
+    await service.handleReaction(
+      userReaction,
+      port({ replyText, getMessage: vi.fn(async () => ({ ...message, chatType: 'group', threadId: message.messageId, position: 12 })) })
+    );
+    listener?.({ type: 'task', data: { task: { id: 'task_main_1', status: 'completed', finalText: '主会话引用即可' } } });
+    expect(replyText).toHaveBeenCalledWith({ messageId: 'om_target', text: '主会话引用即可' });
+
+    // 2. 普通群真正的话题回复（position < 0 且 threadId !== messageId）：应保持留在话题内
+    replyText.mockClear();
+    await service.handleReaction(
+      { ...userReaction, messageId: 'om_real_thread_msg', actionTime: '1700000000999' },
+      port({
+        replyText,
+        getMessage: vi.fn(async () => ({
+          ...message,
+          messageId: 'om_real_thread_msg',
+          chatType: 'group',
+          rootId: '7481000',
+          threadId: '7481000',
+          position: -3
+        }))
+      })
+    );
+    listener?.({ type: 'task', data: { task: { id: 'task_main_2', status: 'completed', finalText: '留在话题里' } } });
+    expect(replyText).toHaveBeenCalledWith({ messageId: 'om_real_thread_msg', text: '留在话题里', replyInThread: true });
+  });
+
   it('does not reply or promise a reply when the switch is off', async () => {
     const { service, runtime, mainDispatches } = harness({ mainSessionId: 'ses_main' });
     const subscribe = vi.fn(() => () => undefined);
