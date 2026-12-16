@@ -11,8 +11,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import type { AgentConfig, AgentEvent, AskUserQuestionAnswerItem, AskUserQuestionAnswerPayload, AskUserQuestionSpec, ConfirmActionInteractionPayload, ConfirmActionSpec, ConfigRepository, ChannelMappingRepository, Locale, PermissionMode, Session, TaskRecord, ToolRiskPolicy } from '@agent-dock/agent-dock-shared';
-import { degradeRichMarkdownForLark, summarizeHerderBlockedPrompt, tShared } from '@agent-dock/agent-dock-shared';
+import type { AgentConfig, AgentEvent, AskUserQuestionAnswerItem, AskUserQuestionAnswerPayload, AskUserQuestionSpec, ChannelReplyContext, ConfirmActionInteractionPayload, ConfirmActionSpec, ConfigRepository, ChannelMappingRepository, Locale, PermissionMode, Session, SessionOrchestratorMode, TaskRecord, ToolRiskPolicy } from '@agent-dock/agent-dock-shared';
+import { degradeRichMarkdownForLark, isSessionOrchestratorActive, summarizeHerderBlockedPrompt, tShared } from '@agent-dock/agent-dock-shared';
 import { getActiveServerLocale } from '../locale-service.js';
 import { defaultHighRiskPattern, defaultLarkTraceLimit, readLarkConfig, type StoredLarkConfig } from './config.js';
 import { parseLarkMessageContent, type LarkMessageResource } from './message-content.js';
@@ -93,6 +93,10 @@ import {
   parseFastModeCommand
 } from './fast-mode-command.js';
 import {
+  executeSuperagentCommand,
+  parseSuperagentCommand
+} from './superagent-command.js';
+import {
   ASK_USER_QUESTION_ANSWER_ORIGIN,
   BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
   BUILTIN_CONFIRM_ACTION_PLUGIN_ID,
@@ -127,7 +131,7 @@ type ListenerLog = {
 };
 
 export interface LarkRuntime {
-  start(input: { agentId: string; cwd?: string; model?: string; reasoningEffort?: string; systemPrompt?: string; permissionMode?: PermissionMode; source?: string; sourceId?: string }): Promise<Session>;
+  start(input: { agentId: string; cwd?: string; model?: string; reasoningEffort?: string; systemPrompt?: string; permissionMode?: PermissionMode; source?: string; sourceId?: string; orchestratorMode?: SessionOrchestratorMode }): Promise<Session>;
   listAgents?(): Promise<AgentConfig[]>;
   listSessions?(): Promise<Session[]>;
   getSession(id: string): Promise<Session | undefined>;
@@ -136,6 +140,7 @@ export interface LarkRuntime {
   setPermissionMode?(id: string, mode: PermissionMode): Promise<Session>;
   setFastMode?(id: string, enabled: boolean): Promise<Session>;
   getFastModeStatus?(id: string, options?: { probe?: boolean }): Promise<SessionFastModeStatus>;
+  setOrchestratorMode?(id: string, patch: { orchestratorMode?: SessionOrchestratorMode | null; orchestratorMaxDepth?: number | null }): Promise<Session>;
   send(id: string, prompt: string, agentPrompt?: string): Promise<unknown>;
   dispatch?(id: string, prompt: string, mode?: 'queue' | 'interrupt', agentPrompt?: string, riskPolicy?: ToolRiskPolicy, origin?: string, clientMessageId?: string): Promise<{ id: string; status: string; queuedAhead?: number }>;
   getTasks?(id: string): Promise<TaskRecord[]>;
@@ -1825,7 +1830,8 @@ export class LarkMessageCoordinator {
     private readonly turnTracker?: LarkTurnTracker,
     private readonly postCallbackCardPatchDelayMs: number = DEFAULT_POST_CALLBACK_CARD_PATCH_DELAY_MS,
     private readonly getLineage?: () => HandoverCatLike[],
-    private readonly resolveRunningTasks?: LarkRunningTasksProvider
+    private readonly resolveRunningTasks?: LarkRunningTasksProvider,
+    private readonly validateOrchestrator?: (sessionId: string, mode: SessionOrchestratorMode) => Promise<unknown>
   ) {}
 
   private async runningTasksFor(sessionId?: string, sessionSource?: string): Promise<readonly LarkRunningTask[]> {
@@ -4895,11 +4901,15 @@ export class LarkMessageCoordinator {
         return existing;
       }
     }
+    const defaultOrchestratorMode = config.superagent?.defaultMode && config.superagent.defaultMode !== 'off'
+      ? config.superagent.defaultMode
+      : undefined;
     const session = await this.runtime.start({
       agentId: config.defaultAgentId,
       ...(config.workspace ? { cwd: config.workspace } : {}),
       ...(config.defaultModel ? { model: config.defaultModel } : {}),
       ...(config.defaultReasoningEffort ? { reasoningEffort: config.defaultReasoningEffort } : {}),
+      ...(defaultOrchestratorMode ? { orchestratorMode: defaultOrchestratorMode } : {}),
       permissionMode: 'full-trust',
       source: 'lark',
       sourceId
@@ -5181,10 +5191,56 @@ export class LarkMessageCoordinator {
         task.rawUserText = fastResult.followUpPrompt;
         cardTaskName = task.taskDisplayName ?? formatLarkCardTaskName(fastResult.followUpPrompt, task.regexTrigger);
       }
+      // SuperAgent 编排模式控制命令（Issue #119）：支持 `/superagent on|off|once|status` 及 `/superagent on <任务>`。
+      const superagentCmd = parseSuperagentCommand(task.rawUserText ?? prompt);
+      if (superagentCmd) {
+        const superResult = await executeSuperagentCommand(this.runtime, session, superagentCmd, {
+          botConfig: config,
+          validate: this.validateOrchestrator
+        });
+        if (superResult.ok && superResult.mode) {
+          session = { ...session, orchestratorMode: superResult.mode };
+        }
+        if (!superResult.ok || !superResult.followUpPrompt) {
+          task.state = superResult.ok ? 'completed' : 'failed';
+          task.startedAt = Date.now();
+          if (!superResult.ok) task.failureReason = superResult.title;
+          const card = await deliverTaskFailure(this.service, event, config, {
+            state: superResult.ok ? 'completed' : 'failed',
+            retryable: false,
+            sourceBadge: larkSourceBadge(),
+            ...mentionOpt(),
+            taskId: task.id,
+            taskName: superResult.title,
+            markdown: superResult.markdown,
+            sessionId: session.id,
+            ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}),
+            ...replyDeliveryOpt
+          }, this.log);
+          if (card.messageId) task.cardMessageId = card.messageId;
+          if (reactionId && !config.quietReply) await this.service.deleteReaction(event.messageId, reactionId).catch(() => undefined);
+          return;
+        }
+        const activeSource = task.rawUserText ?? prompt;
+        const strippedPrompt = activeSource && prompt.endsWith(activeSource)
+          ? `${prompt.slice(0, prompt.length - activeSource.length)}${superResult.followUpPrompt}`
+          : superResult.followUpPrompt;
+        prompt = strippedPrompt;
+        task.prompt = strippedPrompt;
+        task.rawUserText = superResult.followUpPrompt;
+        cardTaskName = task.taskDisplayName ?? formatLarkCardTaskName(superResult.followUpPrompt, task.regexTrigger);
+      }
     }
 
+    const superagentCfg = config.superagent;
+    const isOrchestratorSession = session.source === 'assistant-main' || isSessionOrchestratorActive(session);
+    const effectiveQuietReply = isOrchestratorSession && superagentCfg?.deliveryFormat === 'agent_text'
+      ? true
+      : isOrchestratorSession && superagentCfg?.deliveryFormat === 'card'
+        ? false
+        : config.quietReply;
     const showQueuedCard = config.showQueuedCard !== false;
-    const deferInitialCard = !config.quietReply && !showQueuedCard && Boolean(this.runtime.dispatch);
+    const deferInitialCard = !effectiveQuietReply && !showQueuedCard && Boolean(this.runtime.dispatch);
     const sessionAlreadyBusy = Boolean(this.runtime.dispatch)
       && ['starting', 'thinking', 'running_tool', 'waiting_for_permission', 'interrupting'].includes(session.state);
     task.state = sessionAlreadyBusy ? 'queued' : 'running';
@@ -5192,13 +5248,13 @@ export class LarkMessageCoordinator {
     task.startedAt = Date.now();
     task.interruptRequested = false;
     const revokeAckReaction = async () => {
-      if (!reactionId || config.quietReply) return;
+      if (!reactionId || effectiveQuietReply) return;
       const toDelete = reactionId;
       reactionId = undefined;
       try { await this.service.deleteReaction(event.messageId, toDelete); }
       catch (error) { this.log.warn({ error, messageId: event.messageId, reactionId: toDelete }, '撤销飞书确认表情失败'); }
     };
-    if (config.quietReply || deferInitialCard) {
+    if (effectiveQuietReply || deferInitialCard) {
       // 静默模式不展示 trace 卡片；关闭「排队卡片」时延迟至真正进入 running（或终态）再首次建卡（#114）。
       task.lastSuccessfulElements = [];
     } else {
@@ -5459,7 +5515,7 @@ export class LarkMessageCoordinator {
     // 回复方式（话题 / 直接回复），则把原卡片降级为提示，并以 Agent 指定的方式补发终态卡片。
     const finalizeCard = async (state: 'completed' | 'failed' | 'interrupted' | 'steered', completed: boolean) => {
       if (state === 'steered') {
-        if (config.quietReply) {
+        if (effectiveQuietReply) {
           await sendQuietFinalReply(
             this.service,
             event,
@@ -5494,8 +5550,21 @@ export class LarkMessageCoordinator {
         ? task.regexTrigger.replyMode === 'thread'
         : Boolean(task.forceReplyInThread || event.threadId?.trim());
       const resolvedReplyInThread = agentReplyMode ? agentReplyMode === 'thread' : defaultReplyInThread;
-      // 静默模式：不展示 trace 卡片，由服务把最终回复以文本自动发送到会话。
-      if (config.quietReply) {
+      // 静默模式（或 SuperAgent agent_text 交付模式）：不展示 trace 卡片，由服务把最终回复以纯文本自动发送到会话。
+      if (effectiveQuietReply) {
+        // 若机器人配置了「仅推最终整理结论（final_only）」且本轮已派出在途子任务、无交互卡等待拍板，则跳过首轮派活确认文本，待异步督办验收整理结论后统一推送。
+        if (
+          isOrchestratorSession
+          && superagentCfg?.orchestratorReplyMode === 'final_only'
+          && completed
+          && !extractedPlugin
+          && sessionId
+        ) {
+          const spawnedRunning = await this.runningTasksFor(sessionId, session.source);
+          if (spawnedRunning.length > 0) {
+            return;
+          }
+        }
         const finalText = extractedPlugin ? truncate(extractedPlugin.proseText, 6_000) : extractFinalText(task.events);
         const suffix = state === 'failed'
           ? '\n\n（任务未完全成功，详见 AgentDock Web 会话记录。）'
@@ -5656,7 +5725,7 @@ export class LarkMessageCoordinator {
     };
     const scheduleHeartbeat = () => {
       // 静默模式无卡片可更新，跳过心跳定时器。
-      if (config.quietReply || !heartbeatActive || timer) return;
+      if (effectiveQuietReply || !heartbeatActive || timer) return;
       timer = setTimeout(() => {
         timer = undefined;
         void update('running').finally(scheduleHeartbeat);
@@ -5696,7 +5765,7 @@ export class LarkMessageCoordinator {
   - direct：直接回复到群聊主流（不创建话题）
 - 该设置仅对当前任务的最终结果卡片生效；大多数情况下遵循默认行为即可。`);
     }
-    if (config.quietReply) {
+    if (effectiveQuietReply) {
       staticInjected.push(`[AgentDock 静默回复模式 · 自动注入]
 - 当前机器人开启了「静默回复」：本次任务**不会展示 trace 卡片**，你的**最后一条回复会由服务自动发送**到当前会话（无需、也请不要用 group send 重复发送最终答案）。
 - 请把这份自动发送的最终回复放在你的最后一条文本消息里，服务会在任务结束时把它发送到对应会话。
@@ -5745,6 +5814,7 @@ export class LarkMessageCoordinator {
         clearQueuedTimer();
         if (timer) clearTimeout(timer);
         unsubscribe();
+        this.turnTracker?.clearActiveSessionReplyContext(session.id, runtimeTaskId);
         task.requestUpdate = undefined;
         task.clearQueuedTimer = undefined;
         task.requestQueuedUpdate = undefined;
@@ -5826,6 +5896,24 @@ export class LarkMessageCoordinator {
         else receive(agentEvent);
       });
       const releaseLarkDispatch = this.turnTracker?.beginLarkDispatch(session.id);
+      const replyContextBase: ChannelReplyContext = {
+        channel: 'lark',
+        appId: config.appId,
+        chatId: event.chatId,
+        chatType: event.chatType === 'p2p' ? 'p2p' : 'group',
+        triggerMessageId: event.messageId,
+        ...(event.threadId?.trim() ? { threadId: event.threadId.trim() } : {}),
+        replyInThread: Boolean(
+          task.forceReplyInThread
+          || event.threadId?.trim()
+          || (!forceMainThread && event.chatType === 'group' && superagentCfg?.threadCollapse)
+        ),
+        ...(task.mentionOpenId ? { requesterOpenId: task.mentionOpenId } : {}),
+        ...(superagentCfg?.deliveryFormat ? { deliveryFormat: superagentCfg.deliveryFormat } : {}),
+        ...(superagentCfg?.orchestratorReplyMode ? { orchestratorReplyMode: superagentCfg.orchestratorReplyMode } : {}),
+        ...(superagentCfg?.subtaskVisibility ? { subtaskVisibility: superagentCfg.subtaskVisibility } : {})
+      };
+      this.turnTracker?.setActiveSessionReplyContext(session.id, replyContextBase);
       try {
         let runtimeTask: { id: string; status: string; queuedAhead?: number };
         try {
@@ -5833,6 +5921,10 @@ export class LarkMessageCoordinator {
             ? await this.runtime.dispatch(session.id, prompt, 'queue', agentPrompt, riskPolicy, task.origin, task.clientMessageId)
             : await this.runtime.dispatch(session.id, prompt, 'queue', agentPrompt, riskPolicy);
           this.turnTracker?.markLarkOwnedTask(runtimeTask.id);
+          this.turnTracker?.setActiveSessionReplyContext(session.id, {
+            ...replyContextBase,
+            rootTurnTaskId: runtimeTask.id
+          });
           if (task.mentionOpenId) {
             this.turnTracker?.recordTaskInitiator(runtimeTask.id, task.mentionOpenId);
           }
@@ -5865,7 +5957,7 @@ export class LarkMessageCoordinator {
         if (runtimeTask.status === 'queued' && (runtimeTask.queuedAhead ?? 0) > 0 && task.state === 'queued' && showQueuedCard) {
           const queuedAhead = runtimeTask.queuedAhead!;
           const queuedStartedAt = Date.now();
-          if (config.quietReply) {
+          if (effectiveQuietReply) {
             await sendQuietFinalReply(this.service, event, `已收到请求，前面还有 ${queuedAhead} 个任务，完成后我会把结果发到这里。`, this.log, task.forceReplyInThread, forceMainThread);
           } else {
             const pushQueuedCard = () => {
@@ -5990,6 +6082,8 @@ export interface LarkLongConnectionListenerOptions {
   getLineage?: () => HandoverCatLike[];
   /** 主会话在途进行中任务提供者：每次推卡/刷新时程序性附加（普通会话返回空数组，异常静默降级）。 */
   resolveRunningTasks?: LarkRunningTasksProvider;
+  /** 可选校验：飞书 `/superagent` 命令切换编排模式前的业务守卫（委托 `assistant.assertCanEnableOrchestrator`）。 */
+  validateOrchestrator?: (sessionId: string, mode: SessionOrchestratorMode) => Promise<unknown>;
   env?: NodeJS.ProcessEnv;
   fetcher?: typeof globalThis.fetch;
   /** 覆盖飞书 OpenAPI 域名（Lark 国际版或私有网关）。 */
@@ -6084,7 +6178,8 @@ export class LarkLongConnectionListener implements LarkListener {
       this.options.turnTracker,
       DEFAULT_POST_CALLBACK_CARD_PATCH_DELAY_MS,
       this.options.getLineage,
-      this.options.resolveRunningTasks
+      this.options.resolveRunningTasks,
+      this.options.validateOrchestrator
     ) : undefined;
     try { await coordinator?.startReconciliation(config); }
     catch (error) { this.log.warn({ error, appId: config.appId }, '飞书卡片终态对账启动失败，继续建立消息监听'); }

@@ -1,5 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { defaultLarkMentionOnProgressCard, defaultLarkTraceLimit, validateHighRiskPattern, type AgentRepository, type ConfigRepository, type SteerQueuedMode } from '@agent-dock/agent-dock-shared';
+import {
+  DEFAULT_LARK_SUPERAGENT_CONFIG,
+  defaultLarkMentionOnProgressCard,
+  defaultLarkTraceLimit,
+  normalizeLarkSuperagentConfig,
+  validateHighRiskPattern,
+  type AgentRepository,
+  type ConfigRepository,
+  type LarkSuperagentConfig,
+  type LarkSuperagentConfigInput,
+  type SteerQueuedMode
+} from '@agent-dock/agent-dock-shared';
 import { isAbsolute } from 'node:path';
 import {
   larkAuthModes,
@@ -25,6 +36,10 @@ import {
 } from './reaction-confirmation.js';
 
 export {
+  DEFAULT_LARK_SUPERAGENT_CONFIG,
+  normalizeLarkSuperagentConfig,
+  type LarkSuperagentConfig,
+  type LarkSuperagentConfigInput,
   larkAuthModes,
   type LarkAuthMode,
   type LarkClientAssertionConfig,
@@ -164,6 +179,8 @@ export interface StoredLarkConfig {
   queuedSteerFallbackToInterrupt?: boolean;
   /** 绑定飞书群全轮次实时同步策略（系统督办 / Web 对话 / 定时任务 / 整理维护）。 */
   turnSync?: LarkTurnSyncConfig;
+  /** 飞书机器人级 SuperAgent 编排适配与输出可见性配置（Issue #119）。 */
+  superagent?: LarkSuperagentConfig;
   /** 飞书消息表情回应确认配置（`im.message.reaction.created_v1`）。 */
   reactionConfirmation?: LarkReactionConfirmationConfig;
   allowedUsers: LarkAllowedUser[];
@@ -215,6 +232,7 @@ export interface SaveLarkConfigInput {
   queuedSteerMode?: LarkQueuedSteerMode;
   queuedSteerFallbackToInterrupt?: boolean;
   turnSync?: LarkTurnSyncConfigInput;
+  superagent?: LarkSuperagentConfigInput;
   reactionConfirmation?: LarkReactionConfirmationConfigInput;
   allowedUsers?: LarkAllowedUser[];
   allowedUserNames?: string[];
@@ -273,6 +291,8 @@ export interface PublicLarkConfig {
   queuedSteerFallbackToInterrupt: boolean;
   /** 绑定飞书群全轮次实时同步策略（系统督办 / Web 对话 / 定时任务 / 整理维护）。 */
   turnSync: LarkTurnSyncConfig;
+  /** 飞书机器人级 SuperAgent 编排适配与输出可见性配置（Issue #119）。 */
+  superagent: LarkSuperagentConfig;
   /** 飞书消息表情回应确认配置（`im.message.reaction.created_v1`）。 */
   reactionConfirmation: LarkReactionConfirmationConfig;
   allowedUsers: LarkAllowedUser[];
@@ -389,6 +409,7 @@ function normalizeStoredConfig(parsed: Partial<StoredLarkConfig>): StoredLarkCon
     queuedSteerMode: parsed.queuedSteerMode === 'mid-turn' ? 'mid-turn' : 'interrupt',
     queuedSteerFallbackToInterrupt: parsed.queuedSteerMode === 'mid-turn' && parsed.queuedSteerFallbackToInterrupt === true,
     turnSync: normalizeLarkTurnSyncConfig(parsed.turnSync),
+    superagent: normalizeLarkSuperagentConfig(parsed.superagent),
     reactionConfirmation: normalizeLarkReactionConfirmationConfig(parsed.reactionConfirmation),
     allowedUsers: normalizeAllowedUsers(parsed.allowedUsers),
     allowedUserNames: normalizeNames(parsed.allowedUserNames),
@@ -478,6 +499,7 @@ export const publicLarkConfig = (config: StoredLarkConfig, activeAppIds: Readonl
     queuedSteerMode: config.queuedSteerMode === 'mid-turn' ? 'mid-turn' : 'interrupt',
     queuedSteerFallbackToInterrupt: config.queuedSteerMode === 'mid-turn' && config.queuedSteerFallbackToInterrupt === true,
     turnSync: normalizeLarkTurnSyncConfig(config.turnSync),
+    superagent: normalizeLarkSuperagentConfig(config.superagent),
     reactionConfirmation: normalizeLarkReactionConfirmationConfig(config.reactionConfirmation),
     allowedUsers: config.allowedUsers,
     allowedUserNames: config.allowedUserNames ?? [],
@@ -579,6 +601,7 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
   const queuedSteerFallbackToInterrupt = queuedSteerMode === 'mid-turn'
     && (input.queuedSteerFallbackToInterrupt ?? current?.queuedSteerFallbackToInterrupt ?? defaultLarkQueuedSteerFallbackToInterrupt);
   const turnSync = normalizeLarkTurnSyncConfig(input.turnSync, normalizeLarkTurnSyncConfig(current?.turnSync));
+  const superagent = normalizeLarkSuperagentConfig(input.superagent, normalizeLarkSuperagentConfig(current?.superagent));
   const reactionConfirmation = validateLarkReactionConfirmationConfigInput(
     input.reactionConfirmation,
     normalizeLarkReactionConfirmationConfig(current?.reactionConfirmation)
@@ -645,6 +668,7 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
     queuedSteerMode,
     queuedSteerFallbackToInterrupt,
     turnSync,
+    superagent,
     reactionConfirmation,
     allowedUsers,
     allowedUserNames,

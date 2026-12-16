@@ -198,6 +198,8 @@ export interface LarkRoutesOptions {
   taskRecovery?: TaskRecoveryService;
   /** 注册主会话交接/自愈后刷新飞书内存路由缓存的回调。 */
   onHandoverCacheSyncReady?: (sync: (change: { fromSessionIds: readonly string[]; toSessionId: string; chatIds?: readonly string[] }) => void) => void;
+  /** 注册飞书子任务里程碑同步回调（供 AssistantService.onTaskMutated 转发）。 */
+  onTaskMutatedHandlerReady?: (handler: (task: import('../assistant/types.js').AssistantTask) => void) => void;
   /** 可选覆盖：主会话飞书卡片在途进行中任务提供者（未传时自动基于 `assistant` 构造）。 */
   resolveRunningTasks?: LarkRunningTasksProvider;
   /** 可选活跃 SSE 响应集合，用于统一统计和 `preClose` 收口。 */
@@ -687,6 +689,9 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
     turnTracker,
     getLineage: lineage,
     resolveRunningTasks,
+    ...(options.assistant ? {
+      validateOrchestrator: (sessionId, mode) => options.assistant!.assertCanEnableOrchestrator(sessionId, { orchestratorMode: mode })
+    } : {}),
     env,
     fetcher,
     peerBotAuthorized: (appId, chatId, senderOpenId) => options.agentTools?.isConfiguredPeer(appId, chatId, senderOpenId) ?? Promise.resolve(false),
@@ -1114,11 +1119,19 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
         log: app.log,
         getLineage: lineage,
         resolveRunningTasks,
+        ...(options.assistant ? { assistant: options.assistant } : {}),
         outputPlugins: resolvedOutputPlugins,
         larkPluginAdapters: resolvedPluginAdapters
       })
     : undefined;
   turnSyncService?.start();
+  if (turnSyncService && options.onTaskMutatedHandlerReady) {
+    options.onTaskMutatedHandlerReady(task => {
+      void turnSyncService.handleAssistantTaskMutated(task).catch(error => {
+        app.log.warn({ error, taskId: task.id, state: task.state }, '飞书子任务里程碑推送失败');
+      });
+    });
+  }
 
   app.addHook('onClose', async () => {
     unsubscribePluginInteraction?.();

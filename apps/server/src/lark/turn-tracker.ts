@@ -1,4 +1,4 @@
-import { normalizeOutputPluginId } from '@agent-dock/agent-dock-shared';
+import { normalizeOutputPluginId, type ChannelReplyContext } from '@agent-dock/agent-dock-shared';
 
 export const larkSyncCardChannel = (appId: string) => `lark-sync-card:${appId}`;
 
@@ -148,6 +148,66 @@ export class LarkTurnTracker {
   private readonly sentPluginCards = new Set<string>();
   private readonly sessionInitiators = new Map<string, string>();
   private readonly taskInitiators = new Map<string, string>();
+  /** 当前正在执行的飞书入站轮次回复上下文（按 sessionId 索引），供 AssistantService 派活时持久化到任务。 */
+  private readonly activeSessionReplyContexts = new Map<string, ChannelReplyContext>();
+  /** 异步督办轮次与来源渠道回复上下文映射（按 runtimeTaskId 索引），供 LarkTurnSyncService 精准回推。 */
+  private readonly turnReplyContexts = new Map<string, { replyContext: ChannelReplyContext; taskIds?: string[] }>();
+
+  setActiveSessionReplyContext(sessionId: string | undefined, context: ChannelReplyContext): void {
+    const sid = sessionId?.trim();
+    if (!sid) return;
+    if (this.activeSessionReplyContexts.has(sid)) {
+      this.activeSessionReplyContexts.delete(sid);
+    }
+    this.activeSessionReplyContexts.set(sid, { ...context });
+    if (this.activeSessionReplyContexts.size > MAX_TRACKED_SESSIONS) {
+      const oldest = this.activeSessionReplyContexts.keys().next().value;
+      if (oldest) this.activeSessionReplyContexts.delete(oldest);
+    }
+  }
+
+  clearActiveSessionReplyContext(sessionId: string | undefined, rootTurnTaskId?: string): void {
+    const sid = sessionId?.trim();
+    if (!sid) return;
+    const current = this.activeSessionReplyContexts.get(sid);
+    if (!current) return;
+    if (rootTurnTaskId && current.rootTurnTaskId && current.rootTurnTaskId !== rootTurnTaskId) return;
+    this.activeSessionReplyContexts.delete(sid);
+  }
+
+  getActiveSessionReplyContext(sessionId: string | undefined): ChannelReplyContext | undefined {
+    const sid = sessionId?.trim();
+    if (!sid) return undefined;
+    const ctx = this.activeSessionReplyContexts.get(sid);
+    return ctx ? { ...ctx } : undefined;
+  }
+
+  recordTurnReplyContext(runtimeTaskId: string | undefined, replyContext: ChannelReplyContext, taskIds?: string[]): void {
+    const tid = runtimeTaskId?.trim();
+    if (!tid) return;
+    if (this.turnReplyContexts.has(tid)) {
+      this.turnReplyContexts.delete(tid);
+    }
+    this.turnReplyContexts.set(tid, {
+      replyContext: { ...replyContext },
+      ...(taskIds?.length ? { taskIds: [...taskIds] } : {})
+    });
+    if (this.turnReplyContexts.size > MAX_OWNED_TASKS) {
+      const oldest = this.turnReplyContexts.keys().next().value;
+      if (oldest) this.turnReplyContexts.delete(oldest);
+    }
+  }
+
+  getTurnReplyContext(runtimeTaskId: string | undefined): { replyContext: ChannelReplyContext; taskIds?: string[] } | undefined {
+    const tid = runtimeTaskId?.trim();
+    if (!tid) return undefined;
+    const entry = this.turnReplyContexts.get(tid);
+    if (!entry) return undefined;
+    return {
+      replyContext: { ...entry.replyContext },
+      ...(entry.taskIds ? { taskIds: [...entry.taskIds] } : {})
+    };
+  }
 
   recordSessionInitiator(sessionId: string | undefined, openId: string | undefined): void {
     const sid = sessionId?.trim();

@@ -23,15 +23,17 @@ export type LarkRunningTasksProvider = (
 
 export interface MainSessionRunningTasksProviderOptions {
   listTasks: () =>
-    | readonly Pick<AssistantTask, 'id' | 'title' | 'stageTitle' | 'state' | 'sessionId' | 'archivedAt'>[]
-    | Promise<readonly Pick<AssistantTask, 'id' | 'title' | 'stageTitle' | 'state' | 'sessionId' | 'archivedAt'>[]>;
+    | readonly Pick<AssistantTask, 'id' | 'title' | 'stageTitle' | 'state' | 'sessionId' | 'ownerSessionId' | 'archivedAt'>[]
+    | Promise<readonly Pick<AssistantTask, 'id' | 'title' | 'stageTitle' | 'state' | 'sessionId' | 'ownerSessionId' | 'archivedAt'>[]>;
   getMainSessionId?: () => string | undefined;
   getSession?: (
     sessionId: string
   ) =>
-    | Pick<Session, 'id' | 'source'>
+    | Pick<Session, 'id' | 'source' | 'orchestratorMode'>
     | undefined
-    | Promise<Pick<Session, 'id' | 'source'> | undefined>;
+    | Promise<Pick<Session, 'id' | 'source' | 'orchestratorMode'> | undefined>;
+  /** 可选快速判断：用于已关闭 SuperAgent 模式但仍有在途子任务的会话继续展示运行面板。 */
+  hasOwnedRunningTasks?: (sessionId: string) => boolean | Promise<boolean>;
 }
 
 /**
@@ -221,34 +223,49 @@ export function withLarkCardRunningTasks(
 }
 
 /**
- * 构造纯程序性主会话在途任务查询器：
- * - 仅对主会话（`source === 'assistant-main'` 或匹配当前 `mainSessionId`）返回 `state === 'running'` 且未归档的事项；
- * - 普通会话 / 侧边会话始终返回空数组；
+ * 构造纯程序性编排会话在途任务查询器（主会话与任意启用 SuperAgent 的普通会话共用）：
+ * - 按 `task.ownerSessionId` 严格过滤出属于当前会话的 `state === 'running'` 且未归档事项；
+ * - 缺省 `ownerSessionId` 的历史老便签自动归属主会话（保持 100% 向后兼容）；
+ * - 没有任何在途事项的普通会话与侧边会话始终返回空数组；
  * - 任何查询异常均静默降级返回空数组，绝不阻塞或导致飞书卡片发送失败。
  */
-export function createMainSessionRunningTasksProvider(
+export function createSessionRunningTasksProvider(
   options: MainSessionRunningTasksProviderOptions
 ): LarkRunningTasksProvider {
   return async (sessionId, hint) => {
     const sid = sessionId?.trim();
     if (!sid) return [];
+    if (hint?.sessionSource === 'side-chat') return [];
     try {
-      let isMain = hint?.sessionSource === 'assistant-main';
-      if (!isMain && typeof options.getMainSessionId === 'function') {
-        const mainId = options.getMainSessionId()?.trim();
-        if (mainId && mainId === sid) isMain = true;
-      }
-      if (!isMain && !hint?.sessionSource && typeof options.getSession === 'function') {
+      const mainId = typeof options.getMainSessionId === 'function'
+        ? options.getMainSessionId()?.trim()
+        : undefined;
+      let isMain = hint?.sessionSource === 'assistant-main' || Boolean(mainId && mainId === sid);
+      let isOrchestrator = isMain;
+      if (!isOrchestrator && typeof options.getSession === 'function') {
         const session = await options.getSession(sid);
-        if (session?.source === 'assistant-main') isMain = true;
+        if (session?.source === 'assistant-main') {
+          isMain = true;
+          isOrchestrator = true;
+        } else if (session?.orchestratorMode === 'on' || session?.orchestratorMode === 'once') {
+          isOrchestrator = true;
+        }
       }
-      if (!isMain) return [];
+      if (!isOrchestrator && typeof options.hasOwnedRunningTasks === 'function') {
+        if (await options.hasOwnedRunningTasks(sid)) isOrchestrator = true;
+      }
+      if (!isOrchestrator) return [];
 
       const tasks = await options.listTasks();
       if (!Array.isArray(tasks) || tasks.length === 0) return [];
       const running: LarkRunningTask[] = [];
       for (const task of tasks) {
         if (!task || task.state !== 'running' || task.archivedAt) continue;
+        const explicitOwner = task.ownerSessionId?.trim();
+        const belongsToSession = explicitOwner
+          ? explicitOwner === sid
+          : isMain;
+        if (!belongsToSession) continue;
         const taskSessionId = task.sessionId?.trim();
         running.push({
           ...(task.id ? { id: task.id } : {}),
@@ -262,6 +279,9 @@ export function createMainSessionRunningTasksProvider(
     }
   };
 }
+
+/** 向后兼容导出别名，等价于 `createSessionRunningTasksProvider`。 */
+export const createMainSessionRunningTasksProvider = createSessionRunningTasksProvider;
 
 /** 统一安全调用在途任务查询器（同步抛错与异步 reject 均静默降级为空数组）。 */
 export async function resolveRunningTasksSafely(

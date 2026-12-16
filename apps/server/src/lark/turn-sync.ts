@@ -15,6 +15,7 @@ import {
   tShared,
   type AgentEvent,
   type ChannelMappingRepository,
+  type ChannelReplyContext,
   type ConfigRepository,
   type Locale,
   type OutputPluginRegistry,
@@ -24,6 +25,7 @@ import {
   type TaskRecord
 } from '@agent-dock/agent-dock-shared';
 import { getActiveServerLocale } from '../locale-service.js';
+import { taskDisplayTitle, type AssistantTask } from '../assistant/types.js';
 import { collectLarkSecrets, redactLarkCredentials } from './auth.js';
 import {
   defaultLarkTraceLimit,
@@ -519,6 +521,12 @@ export interface LarkTurnSyncServiceOptions {
   getLineage?: () => HandoverCatLike[];
   /** 主会话在途进行中任务提供者：每次推卡/刷新时程序性附加（普通会话返回空数组，异常静默降级）。 */
   resolveRunningTasks?: LarkRunningTasksProvider;
+  /** 可选助理编排服务只读句柄：用于 SuperAgent 异步督办 `final_only` 判定、非主会话督办徽标与 `verbose` 子会话回推。 */
+  assistant?: {
+    readonly mainSessionId?: string;
+    findTaskBySession(sessionId: string): AssistantTask | undefined;
+    listTasks(): AssistantTask[];
+  };
   outputPlugins?: OutputPluginService;
   larkPluginAdapters?: LarkOutputPluginAdapterRegistry;
   nowMs?: () => number;
@@ -693,6 +701,11 @@ interface ResolvedSyncTarget extends SyncDeliveryTarget {
   ownerOpenId?: string;
   memberOpenIds?: string[];
   turnSyncOverride?: LarkTurnSyncConfigInput;
+  /** 持久化在编排任务上的来源渠道回复上下文（用于异步督办多轮回推与子过程可见性策略）。 */
+  replyContext?: ChannelReplyContext;
+  /** 标记本目标是由 `subtaskVisibility === 'verbose'` 动态派生的侧边子会话同步流。 */
+  isVerboseSubtask?: boolean;
+  subtaskTitle?: string;
 }
 
 type PendingCardUpdate = {
@@ -751,6 +764,7 @@ export class LarkTurnSyncService {
   private readonly activeTurns = new Map<string, ActiveSyncedTurn>();
   private readonly settlingTerminalTasks = new Set<string>();
   private readonly syncedTerminalTasks = new Set<string>();
+  private readonly sentMilestones = new Set<string>();
   private readonly inflightOperations = new Set<Promise<unknown>>();
   private readonly nowMs: () => number;
   private readonly larkPluginAdapters: LarkOutputPluginAdapterRegistry;
@@ -1265,25 +1279,185 @@ export class LarkTurnSyncService {
 
   private async resolveTarget(
     sessionId: string,
-    hint?: { sessionSource?: string; sessionSourceId?: string }
+    hint?: { sessionSource?: string; sessionSourceId?: string },
+    taskId?: string
   ): Promise<ResolvedSyncTarget | undefined> {
+    // 1. 优先命中异步督办轮次绑定的持久化来源渠道上下文（支持任意 SuperAgent 会话与 Issue #104 跨群路由精确回推）。
+    const trackedCtx = this.options.turnTracker.getTurnReplyContext(taskId);
+    if (trackedCtx?.replyContext) {
+      const ctx = trackedCtx.replyContext;
+      const useThread = ctx.chatType === 'group' && Boolean(ctx.replyInThread && (ctx.threadId || ctx.triggerMessageId));
+      const baseBinding = await this.bindingLookup(sessionId, hint).catch(() => undefined);
+      return {
+        appId: ctx.appId,
+        chatId: ctx.chatId,
+        receiveIdType: 'chat_id',
+        chatType: ctx.chatType,
+        kind: baseBinding?.kind ?? (ctx.chatType === 'p2p' ? 'lark-p2p' : 'lark-group'),
+        ...(ctx.requesterOpenId ? { ownerOpenId: ctx.requesterOpenId } : baseBinding?.ownerOpenId ? { ownerOpenId: baseBinding.ownerOpenId } : {}),
+        ...(baseBinding?.memberOpenIds?.length ? { memberOpenIds: baseBinding.memberOpenIds } : {}),
+        ...(useThread && ctx.threadId ? { threadId: ctx.threadId } : {}),
+        ...(useThread && ctx.triggerMessageId ? { replyMessageId: ctx.triggerMessageId } : {}),
+        ...(baseBinding?.turnSync ? { turnSyncOverride: baseBinding.turnSync } : {}),
+        replyContext: ctx
+      };
+    }
+
+    // 2. 常规飞书绑定（托管群 / 原生飞书群 / 飞书私聊）。
     const binding = await this.bindingLookup(sessionId, hint).catch(() => undefined);
-    if (!binding) return undefined;
-    const threadScope = binding.kind === 'lark-group' ? parseLarkThreadScope(binding.scope) : undefined;
-    return {
-      appId: binding.appId,
-      chatId: binding.chatId,
-      receiveIdType: binding.receiveIdType,
-      chatType: binding.chatType,
-      kind: binding.kind,
-      ...(binding.scope ? { scope: binding.scope } : {}),
-      ...(binding.ownerOpenId ? { ownerOpenId: binding.ownerOpenId } : {}),
-      ...(binding.memberOpenIds?.length ? { memberOpenIds: binding.memberOpenIds } : {}),
-      ...(threadScope?.threadId ? { threadId: threadScope.threadId } : {}),
-      ...(threadScope?.replyMessageId ? { replyMessageId: threadScope.replyMessageId } : {}),
-      ...(threadScope?.invalidThreadScope ? { invalidThreadScope: threadScope.invalidThreadScope } : {}),
-      ...(binding.turnSync ? { turnSyncOverride: binding.turnSync } : {})
+    if (binding) {
+      const threadScope = binding.kind === 'lark-group' ? parseLarkThreadScope(binding.scope) : undefined;
+      return {
+        appId: binding.appId,
+        chatId: binding.chatId,
+        receiveIdType: binding.receiveIdType,
+        chatType: binding.chatType,
+        kind: binding.kind,
+        ...(binding.scope ? { scope: binding.scope } : {}),
+        ...(binding.ownerOpenId ? { ownerOpenId: binding.ownerOpenId } : {}),
+        ...(binding.memberOpenIds?.length ? { memberOpenIds: binding.memberOpenIds } : {}),
+        ...(threadScope?.threadId ? { threadId: threadScope.threadId } : {}),
+        ...(threadScope?.replyMessageId ? { replyMessageId: threadScope.replyMessageId } : {}),
+        ...(threadScope?.invalidThreadScope ? { invalidThreadScope: threadScope.invalidThreadScope } : {}),
+        ...(binding.turnSync ? { turnSyncOverride: binding.turnSync } : {})
+      };
+    }
+
+    // 3. 派生侧边子会话过程同步（仅当用户将机器人子会话过程可见性设为 `verbose` 时启用，群聊默认话题折叠）。
+    if (this.options.assistant && (!hint?.sessionSource || hint.sessionSource === 'side-chat')) {
+      const subtask = this.options.assistant.findTaskBySession(sessionId);
+      const ctx = subtask?.replyContext;
+      if (subtask && ctx?.subtaskVisibility === 'verbose') {
+        const useThread = ctx.chatType === 'group' && Boolean(ctx.threadId || ctx.triggerMessageId);
+        return {
+          appId: ctx.appId,
+          chatId: ctx.chatId,
+          receiveIdType: 'chat_id',
+          chatType: ctx.chatType,
+          kind: ctx.chatType === 'p2p' ? 'lark-p2p' : 'lark-group',
+          ...(ctx.requesterOpenId ? { ownerOpenId: ctx.requesterOpenId } : {}),
+          ...(useThread && ctx.threadId ? { threadId: ctx.threadId } : {}),
+          ...(useThread && ctx.triggerMessageId ? { replyMessageId: ctx.triggerMessageId } : {}),
+          replyContext: ctx,
+          isVerboseSubtask: true,
+          subtaskTitle: taskDisplayTitle(subtask)
+        };
+      }
+    }
+
+    return undefined;
+  }
+
+  private effectiveQuietReplyFor(turn: Pick<ActiveSyncedTurn, 'botConfig' | 'target'>): boolean {
+    const format = turn.target.replyContext?.deliveryFormat ?? turn.botConfig.superagent?.deliveryFormat;
+    if (format === 'agent_text') return true;
+    if (format === 'card') return false;
+    return turn.botConfig.quietReply;
+  }
+
+  private refineSourceForTarget(
+    source: ClassifiedTurnSource,
+    target: ResolvedSyncTarget,
+    sessionId: string,
+    sessionSource?: string
+  ): ClassifiedTurnSource {
+    if (target.isVerboseSubtask) {
+      const label = target.subtaskTitle ? `🔧 子任务 · ${target.subtaskTitle}` : '🔧 子任务过程';
+      return {
+        category: 'supervision',
+        badge: label,
+        label: '子任务过程',
+        tagColor: 'turquoise'
+      };
+    }
+    if (
+      source.category === 'supervision'
+      && this.options.assistant?.mainSessionId
+      && sessionId !== this.options.assistant.mainSessionId
+      && sessionSource !== 'assistant-main'
+      && source.badge.includes('小猫')
+    ) {
+      return {
+        ...source,
+        badge: '⚡ 编排督办'
+      };
+    }
+    return source;
+  }
+
+  private shouldDeferFinalOnlySupervision(turn: ActiveSyncedTurn, state: 'completed' | 'failed' | 'interrupted', hasPluginCard: boolean): boolean {
+    if (turn.source.category !== 'supervision' || turn.target.isVerboseSubtask) return false;
+    if (state !== 'completed' || hasPluginCard) return false;
+    const replyMode = turn.target.replyContext?.orchestratorReplyMode ?? turn.botConfig.superagent?.orchestratorReplyMode ?? 'all';
+    if (replyMode !== 'final_only') return false;
+    if (!this.options.assistant) return false;
+    const ctx = turn.target.replyContext;
+    const rootId = ctx?.rootTurnTaskId;
+    const ownedTasks = this.options.assistant.listTasks().filter(task => {
+      const owner = task.ownerSessionId ?? this.options.assistant?.mainSessionId;
+      if (owner !== turn.sessionId) return false;
+      if (rootId && task.replyContext?.rootTurnTaskId) {
+        return task.replyContext.rootTurnTaskId === rootId;
+      }
+      if (ctx?.chatId && task.replyContext?.chatId) {
+        return task.replyContext.chatId === ctx.chatId;
+      }
+      return true;
+    });
+    if (!ownedTasks.length) return false;
+    if (ownedTasks.some(task => task.state === 'needs_user')) return false;
+    return ownedTasks.some(task => task.state === 'running' || task.state === 'review');
+  }
+
+  /**
+   * 子任务里程碑节点通知（仅当 `replyContext.subtaskVisibility === 'milestones'` 时触发）：
+   * 在子任务启动、受阻/需关注、汇报待验收时推送紧凑单行进度提示，按 `${taskId}:${state}:${round}` 去重。
+   */
+  async handleAssistantTaskMutated(task: AssistantTask): Promise<{ sent: boolean; messageId?: string; reason?: string }> {
+    if (this.stopped) return { sent: false, reason: 'stopped' };
+    const ctx = task.replyContext;
+    if (!ctx || ctx.channel !== 'lark' || ctx.subtaskVisibility !== 'milestones') {
+      return { sent: false, reason: 'not_milestones' };
+    }
+    const title = taskDisplayTitle(task);
+    let line: string | undefined;
+    if (task.state === 'running' && task.round === 0 && !task.plan) {
+      line = `🚀 子任务已启动：${title}（${task.id}）`;
+    } else if (task.state === 'needs_user') {
+      line = `⚠️ 子任务需要关注：${title}（${task.id}）`;
+    } else if (task.state === 'review' && !task.plan) {
+      line = `✅ 子任务已汇报，等待编排验收：${title}（${task.id}）`;
+    }
+    if (!line) return { sent: false, reason: `ignored_state:${task.state}` };
+    const dedupeKey = `${task.id}:${task.state}:${task.round}`;
+    if (this.sentMilestones.has(dedupeKey)) {
+      return { sent: false, reason: 'duplicate' };
+    }
+    this.sentMilestones.add(dedupeKey);
+    if (this.sentMilestones.size > MAX_SYNCED_TERMINAL_TASKS) {
+      const oldest = this.sentMilestones.values().next().value;
+      if (oldest) this.sentMilestones.delete(oldest);
+    }
+    const useThread = ctx.chatType === 'group' && Boolean(ctx.replyInThread && (ctx.threadId || ctx.triggerMessageId));
+    const target: SyncDeliveryTarget = {
+      appId: ctx.appId,
+      chatId: ctx.chatId,
+      receiveIdType: 'chat_id',
+      chatType: ctx.chatType,
+      ...(useThread && ctx.threadId ? { threadId: ctx.threadId } : {}),
+      ...(useThread && ctx.triggerMessageId ? { replyMessageId: ctx.triggerMessageId } : {})
     };
+    const service = await this.options.resolveService(ctx.appId);
+    const sent = await this.deliverText({
+      service,
+      target,
+      text: line,
+      idempotencyKey: `tsync_ms_${task.id}_${task.state}_${task.round}`.slice(0, 50)
+    });
+    if (sent.messageId) {
+      this.options.turnTracker.markOutboundMessage(sent.messageId);
+    }
+    return { sent: true, messageId: sent.messageId };
   }
 
   private async resolveMentionForTurn(
@@ -1544,7 +1718,7 @@ export class LarkTurnSyncService {
 
   private scheduleHeartbeat(turn: ActiveSyncedTurn): void {
     if (this.stopped || turn.settled || turn.settling || turn.heartbeatTimer) return;
-    if (turn.botConfig.quietReply) return;
+    if (this.effectiveQuietReplyFor(turn)) return;
     if (turn.source.category === 'schedule' && turn.syncConfig.filterSilentSchedule) return;
     if (this.isGroupSentForTurn(turn)) {
       turn.sentViaGroupTool = true;
@@ -1767,15 +1941,20 @@ export class LarkTurnSyncService {
     const target = await this.resolveTarget(event.sessionId, {
       sessionSource: event.sessionSource,
       sessionSourceId: event.sessionSourceId
-    });
+    }, event.taskId);
     if (!target) return { tracked: false, reason: 'unbound' };
 
     const botConfig = await readLarkConfig(this.options.configRepository, target.appId);
     if (!botConfig) return { tracked: false, reason: 'bot_not_found' };
 
     const syncConfig = normalizeLarkTurnSyncConfig(target.turnSyncOverride, normalizeLarkTurnSyncConfig(botConfig.turnSync));
-    const source = classifyTurnSource({ taskOrigin: event.taskOrigin, prompt: event.prompt });
-    if (!isTurnCategoryEnabled(syncConfig, source.category, event.taskOrigin)) {
+    const source = this.refineSourceForTarget(
+      classifyTurnSource({ taskOrigin: event.taskOrigin, prompt: event.prompt }),
+      target,
+      event.sessionId,
+      event.sessionSource
+    );
+    if (!target.isVerboseSubtask && !isTurnCategoryEnabled(syncConfig, source.category, event.taskOrigin)) {
       return { tracked: false, reason: `category_disabled:${source.category}` };
     }
 
@@ -1922,7 +2101,7 @@ export class LarkTurnSyncService {
       const target = await this.resolveTarget(event.sessionId, {
         sessionSource: event.sessionSource,
         sessionSourceId: event.sessionSourceId
-      });
+      }, taskId);
       if (!target) return { action: 'skipped', reason: 'unbound' };
 
       const botConfig = await readLarkConfig(this.options.configRepository, target.appId);
@@ -1932,8 +2111,13 @@ export class LarkTurnSyncService {
       const prompt = taskRecord?.prompt ?? '';
       const sentPrompt = taskRecord?.sentPrompt ?? '';
       const taskOrigin = event.taskOrigin ?? taskRecord?.origin ?? undefined;
-      const source = classifyTurnSource({ taskOrigin, prompt, sentPrompt });
-      if (!isTurnCategoryEnabled(syncConfig, source.category, taskOrigin)) {
+      const source = this.refineSourceForTarget(
+        classifyTurnSource({ taskOrigin, prompt, sentPrompt }),
+        target,
+        event.sessionId,
+        event.sessionSource
+      );
+      if (!target.isVerboseSubtask && !isTurnCategoryEnabled(syncConfig, source.category, taskOrigin)) {
         return { action: 'skipped', reason: `category_disabled:${source.category}` };
       }
 
@@ -1974,12 +2158,17 @@ export class LarkTurnSyncService {
         turn.heartbeatTimer = undefined;
       }
       // 终态拿到完整 sentPrompt 后细化督办徽标摘要（例如补充「验收督办」「异常预警」）。
-      if (taskRecord?.sentPrompt && turn.source.category === 'supervision' && !turn.source.detailLabel) {
-        const refined = classifyTurnSource({
-          taskOrigin: turn.taskOrigin,
-          prompt: turn.prompt || taskRecord.prompt,
-          sentPrompt: taskRecord.sentPrompt
-        });
+      if (taskRecord?.sentPrompt && turn.source.category === 'supervision' && !turn.source.detailLabel && !turn.target.isVerboseSubtask) {
+        const refined = this.refineSourceForTarget(
+          classifyTurnSource({
+            taskOrigin: turn.taskOrigin,
+            prompt: turn.prompt || taskRecord.prompt,
+            sentPrompt: taskRecord.sentPrompt
+          }),
+          turn.target,
+          turn.sessionId,
+          turn.sessionSource
+        );
         turn.source = refined;
         turn.taskName = formatSyncedTaskName(
           turn.prompt || taskRecord.prompt,
@@ -2147,13 +2336,20 @@ export class LarkTurnSyncService {
         }
       }
 
+      // 2.5 SuperAgent `orchestratorReplyMode === 'final_only'`：本波次仍有在途子任务且未触发 needs_user/交互卡时，暂不推送中间督办文本，等待所有子任务验收完毕汇总结论再推送。
+      if (this.shouldDeferFinalOnlySupervision(turn, state, Boolean(extractedPlugin)) && !turn.cardMessageId) {
+        this.cleanupTurn(turn);
+        this.markTerminalSynced(taskId);
+        return { action: 'skipped', reason: 'orchestrator_final_only_pending' };
+      }
+
       const service = await this.options.resolveService(turn.target.appId);
       const elapsedSeconds = event.durationMs !== undefined
         ? Math.max(0, event.durationMs / 1_000)
         : Math.max(0, (this.nowMs() - turn.startedAt) / 1_000);
 
-      // 3. 静默回复模式（quietReply: true）：仅最终回复以纯文本直发原绑定位置（话题绑定则回复回原话题）
-      if (turn.botConfig.quietReply) {
+      // 3. 静默回复模式（quietReply: true 或 SuperAgent deliveryFormat === 'agent_text'）：仅最终回复以纯文本直发原绑定位置（话题绑定则回复回原话题）
+      if (this.effectiveQuietReplyFor(turn)) {
         const prose = extractedPlugin ? extractedPlugin.proseText : redactedFinalText;
         if (!prose.trim() && extractedPlugin && state === 'completed') {
           let pluginMsgId: string | undefined;
