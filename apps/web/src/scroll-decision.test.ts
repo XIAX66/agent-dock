@@ -52,6 +52,22 @@ describe('decideScrollAction', () => {
   it('自定义阈值生效', () => {
     expect(decideScrollAction({ layoutDriven: false, following: true, userInteracting: false, userScrollUp: false, metrics: m(2400), threshold: 120 })).toBe('release');
   });
+
+  it('导航跳转暂停后即使落点距底部 20px 或 33px 也不自动恢复跟随，直到允许恢复', () => {
+    // 落点距底部 20px（<= resumeThreshold 32px）：allowAutoResume=false 时保持 hold，不拉回底部
+    const gap20 = m(2580);
+    expect(decideScrollAction({ layoutDriven: false, following: false, userInteracting: false, userScrollUp: false, allowAutoResume: false, metrics: gap20 })).toBe('hold');
+    // 后续流式回复增高（layoutDriven=true）且仍距底部 20px：继续 hold
+    expect(decideScrollAction({ layoutDriven: true, following: false, userInteracting: false, userScrollUp: false, allowAutoResume: false, metrics: gap20 })).toBe('hold');
+
+    // 落点距底部 33px（> resumeThreshold 32px）：同样保持 hold
+    const gap33 = m(2567);
+    expect(decideScrollAction({ layoutDriven: false, following: false, userInteracting: false, userScrollUp: false, allowAutoResume: false, metrics: gap33 })).toBe('hold');
+    expect(decideScrollAction({ layoutDriven: true, following: false, userInteracting: false, userScrollUp: false, allowAutoResume: false, metrics: gap33 })).toBe('hold');
+
+    // 用户主动滚回底部（allowAutoResume=true, gap=20px）：恢复跟随
+    expect(decideScrollAction({ layoutDriven: false, following: false, userInteracting: true, userScrollUp: false, allowAutoResume: true, metrics: gap20 })).toBe('resume');
+  });
 });
 
 describe('isUserScrollIntent', () => {

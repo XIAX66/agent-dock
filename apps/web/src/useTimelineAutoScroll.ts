@@ -8,6 +8,25 @@ export const isNearScrollBottom = (metrics: ScrollMetrics, threshold = 64) =>
   metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight <= threshold;
 
 /**
+ * 显式导航跳转暂停跟随后，是否允许在贴近底部时自动恢复跟随：
+ * - 普通暂停（`navPausedAt === null`）：沿用原有逻辑，允许贴底自动恢复。
+ * - 导航跳转暂停：必须出现晚于跳转时刻的用户主动向下/定位滚动输入且本帧非布局驱动，
+ *   避免跳转落点距底部 <= 32px 时被自身 scroll 或后续流式增长的 ResizeObserver 拉回底部。
+ */
+export function canResumeFollowingAfterNavPause(input: {
+  navPausedAt: number | null;
+  lastUserInputAt: number;
+  layoutDriven: boolean;
+  userInteracting: boolean;
+  userScrollUp: boolean;
+}): boolean {
+  const { navPausedAt, lastUserInputAt, layoutDriven, userInteracting, userScrollUp } = input;
+  if (navPausedAt === null) return true;
+  if (layoutDriven || userScrollUp) return false;
+  return userInteracting && lastUserInputAt > navPausedAt;
+}
+
+/**
  * ResizeObserver 回调里是否就地钉底。回调发生在布局之后、绘制之前，此时钉底，这一帧画出来就已在底部。
  * 和帧末 flush 用同一套决策：只在跟随中，且这次高度变化按 decideScrollAction 判为 'pin' 时才钉。
  * 用户正在上滑或已经翻走时不钉，交给帧末 flush 处理。
@@ -55,6 +74,8 @@ export function useTimelineAutoScroll(scopeKey: string | undefined, contentVersi
   const lastUserUpAtRef = useRef(0);
   // 触摸滚动上一帧的触点 Y，用于判定手指方向。
   const lastTouchYRef = useRef<number | null>(null);
+  // 由显式导航跳转（如轮次导航条）触发的暂停时间戳；非 null 时禁止无用户滚动的贴底自动恢复。
+  const navPausedAtRef = useRef<number | null>(null);
   // 是否有待处理的帧末决策（RO 与 scroll 都汇聚到这里，去重、延后到帧末执行一次）。
   const pendingFrameRef = useRef<number | null>(null);
 
@@ -78,6 +99,7 @@ export function useTimelineAutoScroll(scopeKey: string | undefined, contentVersi
   // 若这次提交恰好发生在某个 rAF 回调里，新注册的 rAF 要等到下一帧，会先画出一帧停在顶部的画面。
   // rAF 仍保留，用来兜住提交之后同一帧里的晚到布局。
   useLayoutEffect(() => {
+    navPausedAtRef.current = null;
     updateFollowing(true);
     // 上一个会话的滚轮/触摸意图不能带进新会话：否则切到一个正在加载历史的长会话时，
     // 400ms 内的「上滑」会让 RO 首帧判定 release，内容长高后不再贴底。
@@ -103,11 +125,22 @@ export function useTimelineAutoScroll(scopeKey: string | undefined, contentVersi
     if (!container) return;
     const layoutDriven = sizeChangedRef.current;
     sizeChangedRef.current = false;
+    const now = performance.now();
+    const userInteracting = isUserScrollIntent(lastUserInputAtRef.current, now);
+    const userScrollUp = isUserScrollIntent(lastUserUpAtRef.current, now);
+    const allowAutoResume = canResumeFollowingAfterNavPause({
+      navPausedAt: navPausedAtRef.current,
+      lastUserInputAt: lastUserInputAtRef.current,
+      layoutDriven,
+      userInteracting,
+      userScrollUp
+    });
     const action = decideScrollAction({
       layoutDriven,
       following: followingRef.current,
-      userInteracting: isUserScrollIntent(lastUserInputAtRef.current, performance.now()),
-      userScrollUp: isUserScrollIntent(lastUserUpAtRef.current, performance.now()),
+      userInteracting,
+      userScrollUp,
+      allowAutoResume,
       metrics: { scrollHeight: container.scrollHeight, scrollTop: container.scrollTop, clientHeight: container.clientHeight }
     });
     if (action === 'pin') {
@@ -118,7 +151,10 @@ export function useTimelineAutoScroll(scopeKey: string | undefined, contentVersi
       updateFollowing(false);
       return;
     }
-    if (action === 'resume') updateFollowing(true);
+    if (action === 'resume') {
+      navPausedAtRef.current = null;
+      updateFollowing(true);
+    }
   });
   const scheduleFlush = useMemoizedFn(() => {
     if (pendingFrameRef.current !== null) return; // 本帧已排过，去重
@@ -204,6 +240,7 @@ export function useTimelineAutoScroll(scopeKey: string | undefined, contentVersi
   });
 
   const scrollToBottom = useMemoizedFn(() => {
+    navPausedAtRef.current = null;
     updateFollowing(true);
     const container = containerRef.current;
     if (container) {
@@ -213,9 +250,17 @@ export function useTimelineAutoScroll(scopeKey: string | undefined, contentVersi
     }
   });
 
-  // 用户主动开合执行过程时，保留当前阅读位置。随后的 ResizeObserver 只负责记录
-  // 高度变化，不再把点击的行从视口里推走；用户滚回底部后会自动恢复跟随。
-  const pauseFollowing = useMemoizedFn(() => updateFollowing(false));
+  // 用户主动开合执行过程或点击轮次导航跳转时，保留当前阅读位置。
+  // 传 lockUntilUserScroll 时，即使落点距底部 <= 32px 也不会被自动跟随拉回，
+  // 直到用户主动滚动回底部或点击「回到最新消息」才恢复。
+  const pauseFollowing = useMemoizedFn((options?: { lockUntilUserScroll?: boolean }) => {
+    if (options?.lockUntilUserScroll) {
+      navPausedAtRef.current = performance.now();
+      lastUserInputAtRef.current = 0;
+      lastUserUpAtRef.current = 0;
+    }
+    updateFollowing(false);
+  });
 
   return { containerRef, contentRef, isFollowing, onScroll, scrollToBottom, pauseFollowing };
 }

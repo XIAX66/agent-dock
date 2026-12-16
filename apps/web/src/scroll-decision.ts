@@ -31,8 +31,22 @@ export function decideScrollAction(input: {
   threshold?: number;
   /** 回到底部多少像素以内才恢复跟随；必须明显小于 threshold 才形成滞回带。 */
   resumeThreshold?: number;
+  /**
+   * 非跟随态贴近底部时是否允许自动恢复跟随（默认 true）。
+   * 显式导航跳转暂停跟随后置为 false，直到用户再次主动滚动回底部或点击「回到最新消息」才恢复。
+   */
+  allowAutoResume?: boolean;
 }): ScrollAction {
-  const { layoutDriven, following, userInteracting, userScrollUp, metrics, threshold = 96, resumeThreshold = 32 } = input;
+  const {
+    layoutDriven,
+    following,
+    userInteracting,
+    userScrollUp,
+    metrics,
+    threshold = 96,
+    resumeThreshold = 32,
+    allowAutoResume = true
+  } = input;
   const gap = metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight;
   const farFromBottom = gap > threshold;
   const closeToBottom = gap <= resumeThreshold;
@@ -49,8 +63,8 @@ export function decideScrollAction(input: {
     return 'hold';
   }
 
-  // 非跟随中：只有回到更近的 resumeThreshold 以内才恢复跟随，避免与 release 阈值互相抖动。
-  if (closeToBottom) return 'resume';
+  // 非跟随中：只有回到更近的 resumeThreshold 以内且允许自动恢复时才恢复跟随，避免与 release 阈值互相抖动。
+  if (closeToBottom) return allowAutoResume ? 'resume' : 'hold';
   return 'hold';
 }
 

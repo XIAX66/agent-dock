@@ -20,6 +20,7 @@ const files = [
   'SidebarPwaInstallButton.tsx',
   'PaneHost.tsx',
   'SessionPane.tsx',
+  'TurnNavRail.tsx',
   'SessionAgentUsagePopover.tsx',
   'AgentUsagePanel.tsx',
   'UsageSourceBadge.tsx',
