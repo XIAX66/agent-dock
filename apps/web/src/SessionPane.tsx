@@ -1,5 +1,5 @@
 import { ExitGate } from './ExitGate';
-import { PanelRight, AlarmClock, ArrowDown, BookOpen, Bot, Check, ExternalLink, FileDown, ImageDown, ListChecks, Menu, MessageSquare, PawPrint, Puzzle, Search, SlidersHorizontal, StickyNote, Sunset, Archive, Unlink, X, RefreshCw, RotateCcw, ScrollText, MoreHorizontal, Terminal } from 'lucide-react';
+import { PanelRight, AlarmClock, ArrowDown, BookOpen, Bot, Check, ExternalLink, FileDown, ImageDown, ListChecks, Menu, MessageSquare, PawPrint, Puzzle, Search, SlidersHorizontal, StickyNote, Sunset, Archive, Unlink, X, RefreshCw, RotateCcw, ScrollText, MoreHorizontal, Terminal, Zap } from 'lucide-react';
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useDebounce } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -9,6 +9,7 @@ import {
   classifyHerderBlockedKind,
   defaultOutputPluginRegistry,
   isAskUserQuestionSkipped,
+  isSessionOrchestratorActive,
   mergeSessionOutputPluginsPatch,
   outputPluginInstanceKey,
   resolveEngineCapabilities,
@@ -21,9 +22,10 @@ import {
   type OutputPluginMetadata,
   type OutputPluginRegistry,
   type OutputPluginsGlobalConfig,
+  type SessionOrchestratorMode,
   type TaskRecoveryRecord
 } from '@agent-dock/agent-dock-shared';
-import { api, type Agent, type AgentModelsResult, type DockEvent, type EngineCapabilities, type ExecutionEngineId, type LlmAssistContext, type Session, type SessionEngineMeta, type Task } from './api';
+import { api, type Agent, type AgentModelsResult, type AssistantState, type AssistantTask, type DockEvent, type EngineCapabilities, type ExecutionEngineId, type LlmAssistContext, type Session, type SessionEngineMeta, type Task } from './api';
 import { AiTextAssistControl, useAiFlash } from './AiTextAssist';
 import { awaitsFirstOutput, bindOptimisticTask, buildTimeline, buildTimelineSections, EMOJI_TRIGGER_ORIGIN, groupTimelineSections, hasLatestTurnOutput, isStreamingSection, isTurnOngoing, optimisticRowKeys, startsImmediately, timelineRowKey, turnTimeBadge, waitingQueuedTasks, type OptimisticMessage } from './timeline';
 import { buildOptimisticInteractionPreview, collectPluginInteractions, type OptimisticPluginInteraction, type PersistedPluginInteraction } from './queued-task-display';
@@ -125,6 +127,144 @@ function CompanionPlaceholder() {
 type SendMode = 'queue' | 'interrupt';
 /** 表情触发、整理轮次、交接说明与断点续跑等系统静默轮次不进「等待发送」面板；交互卡片响应纳入队列条以友好摘要展示。 */
 const HIDDEN_QUEUE_ORIGINS: ReadonlySet<string> = new Set([EMOJI_TRIGGER_ORIGIN, 'maintenance', 'handoff', TASK_RECOVERY_ORIGIN]);
+
+const EMPTY_OWNED_TASKS: AssistantTask[] = [];
+
+/** 开启 SuperAgent 编排模式的普通会话输入框提示占位。 */
+function SuperagentPlaceholder({ mode }: { mode: 'on' | 'once' }) {
+  const L = useBi();
+  return <><span className="hidden sm:inline">{mode === 'once' ? L("单轮 SuperAgent 编排已就绪：本条消息将自动拆活派发子会话，发完恢复普通直执", "1-turn SuperAgent ready: next message will delegate side tasks, then revert to direct mode") : L("SuperAgent 模式已开启：输入复杂任务将自动拆活派发子会话并异步督办验收", "SuperAgent active: complex tasks will dispatch side sessions with async supervision")}</span><span className="sm:hidden">{mode === 'once' ? L("单轮 SuperAgent 已就绪", "1-turn SuperAgent ready") : L("SuperAgent 模式已开启", "SuperAgent mode active")}</span></>;
+}
+
+/** 普通会话顶栏的 SuperAgent 模式切换器（off / on / once）。 */
+function SessionSuperagentControl({
+  mode,
+  disabled,
+  switching,
+  onSelect
+}: {
+  mode: SessionOrchestratorMode;
+  disabled?: boolean;
+  switching?: boolean;
+  onSelect(mode: SessionOrchestratorMode): void;
+}) {
+  const L = useBi();
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useDismissOnOutsidePointer(root, open, () => setOpen(false));
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setOpen(false);
+        trigger.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open]);
+
+  const active = mode === 'on' || mode === 'once';
+  const label = mode === 'on'
+    ? 'SuperAgent'
+    : mode === 'once'
+      ? L('单轮编排', '1-Turn')
+      : 'SuperAgent';
+  const tooltip = mode === 'on'
+    ? L('SuperAgent 编排模式（常开）：可拆活派发子会话并接收异步督办；点击切换', 'SuperAgent Mode (Always On): dispatches side tasks & receives async supervision; click to change')
+    : mode === 'once'
+      ? L('SuperAgent 编排模式（仅本轮）：下一轮自动编排派活后恢复普通直执；点击切换', 'SuperAgent Mode (Next Turn Only): delegates next turn then reverts; click to change')
+      : L('开启 SuperAgent 编排模式：按需赋予本会话拆活派子会话与异步督办能力', 'Enable SuperAgent Mode: grant this session task delegation and async supervision');
+
+  const options: Array<{ value: SessionOrchestratorMode; title: string; desc: string }> = [
+    {
+      value: 'off',
+      title: L('关闭（直接执行）', 'Off (Direct Execution)'),
+      desc: L('普通会话模式，直接动手处理，不派发子会话', 'Normal session: execute directly without delegating')
+    },
+    {
+      value: 'on',
+      title: L('常开（SuperAgent）', 'Always On (SuperAgent)'),
+      desc: L('持续拥有拆活派子会话、模型路由与异步督办能力', 'Full task delegation, routing policy & async supervision')
+    },
+    {
+      value: 'once',
+      title: L('仅本轮（临时授权）', 'Next Turn Only (Once)'),
+      desc: L('仅对下一条用户消息生效，发出后自动恢复关闭', 'Applies only to the next user turn, then auto-reverts')
+    }
+  ];
+
+  return <div ref={root} className="relative shrink-0">
+    <HoverTooltip content={open ? undefined : tooltip} hoverOnly>
+      <button
+        ref={trigger}
+        type="button"
+        disabled={disabled || switching}
+        data-testid="session-superagent-toggle"
+        data-orchestrator-mode={mode}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={tooltip}
+        onClick={() => setOpen(current => !current)}
+        className={`ui-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 sm:px-2.5 ${
+          mode === 'on'
+            ? 'border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:text-sky-300'
+            : mode === 'once'
+              ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+              : 'border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900'
+        }`}
+      >
+        <Zap size={13} className={`shrink-0 ${mode === 'on' ? 'fill-current text-sky-600 dark:text-sky-400' : mode === 'once' ? 'text-amber-600' : 'text-zinc-400'}`}/>
+        <span className="hidden sm:inline">{label}</span>
+        {active && <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${mode === 'on' ? 'bg-sky-500' : 'bg-amber-500'}`}/>}
+      </button>
+    </HoverTooltip>
+    <ExitGate open={open} ms={150}>
+      <div
+        role="menu"
+        data-testid="session-superagent-menu"
+        aria-label={L('SuperAgent 编排模式', 'SuperAgent Orchestration Mode')}
+        data-placement="top-end"
+        className="ui-popover absolute right-0 top-[calc(100%+6px)] z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-zinc-200 bg-white p-1.5 shadow-[0_16px_48px_rgba(0,0,0,.16)]"
+      >
+        <div className="px-2.5 py-1 text-[11px] font-medium text-zinc-400">
+          {L('SuperAgent 编排模式', 'SuperAgent Mode')}
+        </div>
+        {options.map(opt => {
+          const selected = mode === opt.value;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              role="menuitemradio"
+              aria-checked={selected}
+              data-testid={`session-superagent-opt-${opt.value}`}
+              onClick={() => {
+                setOpen(false);
+                if (opt.value !== mode) onSelect(opt.value);
+              }}
+              className={`ui-press flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                selected ? 'bg-sky-50/80 text-zinc-900' : 'text-zinc-700 hover:bg-zinc-100'
+              }`}
+            >
+              <span className={`mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full border ${
+                selected ? 'border-sky-600 bg-sky-600 text-white' : 'border-zinc-300 bg-white text-transparent'
+              }`}>
+                <Check size={10} strokeWidth={3}/>
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[12.5px] font-medium leading-4">{opt.title}</span>
+                <span className="mt-0.5 block text-[11px] leading-4 text-zinc-500">{opt.desc}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </ExitGate>
+  </div>;
+}
 
 /**
  * 会话标题栏的副屏开关。空副屏里直接展示可打开的面板类型。
@@ -321,6 +461,25 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   const isAncestorMain = useIsAncestorMainSession(session.id);
   const adoptState = useSessionAdoptState(session);
   const companionNav = useCompanionNav();
+  const orchestratorMode: SessionOrchestratorMode = isMain ? 'on' : (session.orchestratorMode ?? 'off');
+  const isWorkerSession = !isMain && ((session.orchestrationDepth ?? 0) >= 1 || Boolean(adoptState.task));
+  const canToggleSuperagent = !isMain && !session.archivedAt && !adoptState.isInternal && !adoptState.isAncestorMain && !isWorkerSession;
+  const selectOwnedTasks = useCallback(
+    (state: AssistantState) => state.tasks.filter(task => !task.archivedAt && task.ownerSessionId === session.id),
+    [session.id]
+  );
+  const ownedTasks = useQuery({
+    queryKey: ['assistant-state'],
+    queryFn: api.assistantState,
+    retry: false,
+    staleTime: 5_000,
+    enabled: !isMain,
+    select: selectOwnedTasks
+  }).data ?? EMPTY_OWNED_TASKS;
+  const ownedRunningCount = useMemo(() => ownedTasks.filter(task => task.state === 'running').length, [ownedTasks]);
+  const [switchingOrchestrator, setSwitchingOrchestrator] = useState(false);
+  const orchestratorSwitchVersionRef = useRef(0);
+  const orchestratorSwitchInFlightRef = useRef(false);
   // 主会话被归档，或者恢复时 Agent 没起来留下 stopped/failed，都要能从这里重试；
   // 否则归档标记清掉后横幅就消失，输入框却还是禁用，仍然是个死角。
   const mainNeedsRestart = isMain && (Boolean(session.archivedAt) || session.state === 'stopped' || session.state === 'failed');
@@ -948,6 +1107,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     reasoningSwitchLaneRef.current.reset();
     pluginSwitchVersionRef.current += 1;
     pluginSwitchInFlightRef.current = false;
+    orchestratorSwitchVersionRef.current += 1;
+    orchestratorSwitchInFlightRef.current = false;
+    setSwitchingOrchestrator(false);
     setPendingModel(undefined);
     setPendingReasoningEffort(undefined);
     setModelJustSwitched(false);
@@ -964,6 +1126,8 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     reasoningSwitchLaneRef.current.reset();
     pluginSwitchVersionRef.current += 1;
     pluginSwitchInFlightRef.current = false;
+    orchestratorSwitchVersionRef.current += 1;
+    orchestratorSwitchInFlightRef.current = false;
     window.clearTimeout(modelSavedTimerRef.current);
     window.clearTimeout(reasoningSavedTimerRef.current);
     window.clearTimeout(pluginSavedTimerRef.current);
@@ -1123,6 +1287,45 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     if (Object.keys(patch).length) handlePatchOutputPlugins(patch);
   }, [composerOutputPlugins, handlePatchOutputPlugins]);
 
+  const handleSetOrchestratorMode = useCallback((nextMode: SessionOrchestratorMode) => {
+    if (!canToggleSuperagent) return;
+    const latestSession = qc.getQueryData<Session[]>(['sessions'])?.find(item => item.id === session.id) ?? session;
+    const previousMode: SessionOrchestratorMode = latestSession.orchestratorMode ?? 'off';
+    const version = ++orchestratorSwitchVersionRef.current;
+    orchestratorSwitchInFlightRef.current = true;
+    setSwitchingOrchestrator(true);
+    setActionError(undefined);
+    qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => (
+      item.id === session.id ? { ...item, orchestratorMode: nextMode } : item
+    )));
+    void api.setSessionOrchestrator(session.id, { orchestratorMode: nextMode }).then(updatedSession => {
+      if (orchestratorSwitchVersionRef.current !== version) return;
+      orchestratorSwitchInFlightRef.current = false;
+      setSwitchingOrchestrator(false);
+      qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => (
+        item.id === updatedSession.id ? { ...item, ...updatedSession } : item
+      )));
+      syncToastRef.current.show(
+        nextMode === 'on'
+          ? L("已开启 SuperAgent 编排模式：可拆活派发子会话并接收异步督办", "SuperAgent mode enabled: can dispatch side tasks with async supervision")
+          : nextMode === 'once'
+            ? L("已设为单轮 SuperAgent 编排：下一条消息生效后自动关闭", "1-turn SuperAgent mode armed for the next message")
+            : L("已关闭 SuperAgent 编排模式，恢复普通直接执行", "SuperAgent mode disabled — back to direct execution"),
+        'info'
+      );
+    }).catch(error => {
+      if (orchestratorSwitchVersionRef.current !== version) return;
+      orchestratorSwitchInFlightRef.current = false;
+      setSwitchingOrchestrator(false);
+      qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => (
+        item.id === session.id ? { ...item, orchestratorMode: previousMode } : item
+      )));
+      const message = error instanceof Error ? error.message : String(error);
+      setActionError(message);
+      syncToastRef.current.show(L(`切换 SuperAgent 模式失败：${message}`, `Failed to update SuperAgent mode: ${message}`), 'error');
+    });
+  }, [canToggleSuperagent, qc, session]);
+
   const switchingModel = pendingModel !== undefined;
   const switchingReasoningEffort = pendingReasoningEffort !== undefined;
   const modelReadiness = getModelReadiness({ loaded: models.data !== undefined, loading: models.data === undefined && (models.isPending || models.isFetching || refreshModels.isPending), switching: switchingModel, failed: models.data === undefined && models.isError });
@@ -1191,6 +1394,13 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
         if (typeof event.data.message === 'string' && event.data.message.trim() && !modelSwitchLaneRef.current.pending) {
           syncToastRef.current.show(event.data.message.trim(), 'info');
         }
+      }
+      if (event.type === 'status' && (Object.hasOwn(event.data, 'orchestratorMode') || Object.hasOwn(event.data, 'orchestratorMaxDepth')) && !orchestratorSwitchInFlightRef.current) {
+        qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === session.id ? {
+          ...item,
+          ...(typeof event.data.orchestratorMode === 'string' ? { orchestratorMode: event.data.orchestratorMode as SessionOrchestratorMode } : {}),
+          ...(typeof event.data.orchestratorMaxDepth === 'number' ? { orchestratorMaxDepth: event.data.orchestratorMaxDepth } : {})
+        } : item));
       }
       if (event.type === 'status' && Object.hasOwn(stateLabels, event.data.state)) qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === session.id ? {
         ...item,
@@ -1957,22 +2167,43 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               tooltip={L("AI 根据会话内容生成标题（生成后可一键撤销）", "Generate a title from conversation context (one-click undo)")}
               testId="session-title-ai-assist"
             />
-            {adoptState.task && (
-              <HoverTooltip content={L(
-                `${adoptState.companionName}正在督办此会话（${getNoteToneLabel(noteTone(adoptState.task), locale)}）· 点击直达便签`,
-                `Supervised by ${adoptState.companionName} (${getNoteToneLabel(noteTone(adoptState.task), locale)}) · Click to view note`
-              )}>
-                <button
-                  type="button"
-                  data-testid="session-adopted-badge"
-                  onClick={() => useCompanionStore.getState().openDrawer({ highlight: adoptState.task!.id })}
-                  className="ui-press inline-flex h-[20px] shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-1.5 text-[11px] font-medium leading-none text-amber-700 transition-colors hover:border-amber-300 hover:bg-amber-100"
-                >
-                  <PawPrint size={10} className="shrink-0 text-amber-600"/>
-                  <span className="max-[370px]:hidden">{adoptState.task.adopted ? L("小猫已接管", "Adopted") : L("小猫便签", "Kitten Note")}</span>
-                </button>
-              </HoverTooltip>
-            )}
+            {adoptState.task && (() => {
+              const taskOwnerId = adoptState.task.ownerSessionId;
+              const isNonMainTaskOwner = Boolean(taskOwnerId && taskOwnerId !== mainSessionId);
+              const badgeTooltip = isNonMainTaskOwner
+                ? L(
+                    `由 SuperAgent 调度会话派发（${getNoteToneLabel(noteTone(adoptState.task), locale)}）· 点击查看便签`,
+                    `Dispatched by a SuperAgent session (${getNoteToneLabel(noteTone(adoptState.task), locale)}) · Click to view note`
+                  )
+                : L(
+                    `${adoptState.companionName}正在督办此会话（${getNoteToneLabel(noteTone(adoptState.task), locale)}）· 点击直达便签`,
+                    `Supervised by ${adoptState.companionName} (${getNoteToneLabel(noteTone(adoptState.task), locale)}) · Click to view note`
+                  );
+              return (
+                <HoverTooltip content={badgeTooltip}>
+                  <button
+                    type="button"
+                    data-testid="session-adopted-badge"
+                    onClick={() => useCompanionStore.getState().openDrawer({
+                      highlight: adoptState.task!.id,
+                      ...(isNonMainTaskOwner && taskOwnerId ? { scope: { kind: 'session', sessionId: taskOwnerId } } : {})
+                    })}
+                    className={`ui-press inline-flex h-[20px] shrink-0 items-center gap-1 rounded-full border px-1.5 text-[11px] font-medium leading-none transition-colors ${
+                      isNonMainTaskOwner
+                        ? 'border-sky-200 bg-sky-50 text-sky-700 hover:border-sky-300 hover:bg-sky-100 dark:text-sky-300'
+                        : 'border-amber-200 bg-amber-50 text-amber-700 hover:border-amber-300 hover:bg-amber-100'
+                    }`}
+                  >
+                    {isNonMainTaskOwner ? <Zap size={10} className="shrink-0 text-sky-600 dark:text-sky-400"/> : <PawPrint size={10} className="shrink-0 text-amber-600"/>}
+                    <span className="max-[370px]:hidden">
+                      {isNonMainTaskOwner
+                        ? L("SuperAgent 便签", "SuperAgent Note")
+                        : (adoptState.task.adopted ? L("小猫已接管", "Adopted") : L("小猫便签", "Kitten Note"))}
+                    </span>
+                  </button>
+                </HoverTooltip>
+              );
+            })()}
             {(session.archivedAt || mainNeedsRestart) && engineBadge}
             {session.sshHost && <HoverTooltip content={L(`通过 SSH 在 ${session.sshHost} 上运行`, `Running over SSH on ${session.sshHost}`)}><span className="shrink-0 rounded border border-sky-200 bg-sky-50 px-1 py-px text-[11px] font-medium leading-4 text-sky-700 max-sm:hidden">SSH · {session.sshHost}</span></HoverTooltip>}
           </div>
@@ -1991,7 +2222,36 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
             </span>
           </div>
         </div>}
-        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {canToggleSuperagent && (
+            <SessionSuperagentControl
+              mode={orchestratorMode}
+              disabled={Boolean(session.archivedAt)}
+              switching={switchingOrchestrator}
+              onSelect={handleSetOrchestratorMode}
+            />
+          )}
+          {!isMain && (isSessionOrchestratorActive(session) || ownedTasks.length > 0) && (
+            <HoverTooltip content={L(`查看本会话派出的便签任务（共 ${ownedTasks.length} 条）`, `View sticky notes dispatched by this session (${ownedTasks.length})`)}>
+              <button
+                type="button"
+                data-testid="session-local-notes-btn"
+                aria-label={L("本会话便签", "Session Sticky Notes")}
+                onClick={() => useCompanionStore.getState().openDrawer({
+                  scope: { kind: 'session', sessionId: session.id, title: sessionLabel(session, agent?.name) }
+                })}
+                className="ui-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900"
+              >
+                <StickyNote size={13} className="shrink-0 text-sky-600 dark:text-sky-400"/>
+                <span className="hidden md:inline">{L("便签", "Notes")}</span>
+                <span className={`inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10.5px] font-semibold tabular-nums ${
+                  ownedRunningCount > 0 ? 'bg-blue-500 text-white' : 'bg-zinc-100 text-zinc-600'
+                }`}>
+                  {ownedTasks.length}
+                </span>
+              </button>
+            </HoverTooltip>
+          )}
           {adoptState.canAdopt && (
             <HoverTooltip content={L(`交给${adoptState.companionName}接管（无损纳编为便签子会话）`, `Hand over to ${adoptState.companionName} (enroll as sticky note)`)}>
               <button
@@ -2380,7 +2640,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               </button>
             </div>
             : <div className="border-t border-zinc-200 bg-white/75 px-4 py-3 text-center text-xs text-zinc-500">{L("该会话已归档，仅支持查看。", "This session is archived and read-only.")}</div>
-        : <Composer sessionId={session.id} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} quotedText={quotedText} onClearQuote={() => setQuotedText(undefined)} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={session.model ?? models.data?.defaultModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
+        : <Composer sessionId={session.id} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : (orchestratorMode === 'on' || orchestratorMode === 'once') ? { placeholder: <SuperagentPlaceholder mode={orchestratorMode}/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} quotedText={quotedText} onClearQuote={() => setQuotedText(undefined)} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={session.model ?? models.data?.defaultModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
         </div>
       </div>
     </section>

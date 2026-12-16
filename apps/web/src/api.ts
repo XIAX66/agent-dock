@@ -24,6 +24,7 @@ import type {
   AssistantCwdPolicyState,
   AssistantRoutingPolicy,
   AssistantRoutingPolicyState,
+  ChannelReplyContext,
   CwdPolicyWarning,
   ConfirmActionDecision,
   ConfirmActionInteractionPayload,
@@ -42,6 +43,11 @@ import type {
   HerdrInstallPhase,
   HerdrInstallState,
   HerdrProbeStatus,
+  LarkSuperagentConfig,
+  LarkSuperagentConfigInput,
+  LarkSuperagentDeliveryFormat,
+  LarkSuperagentOrchestratorReplyMode,
+  LarkSuperagentSubtaskVisibility,
   ModelRouteRule,
   OutputPluginCatalogItem,
   OutputPluginsCatalogSnapshot,
@@ -49,6 +55,7 @@ import type {
   RoutingFallbackMode,
   RoutingPolicyPreset,
   RoutingPolicyWarning,
+  SessionOrchestratorMode,
   SideTaskDefaultCwdMode,
   TaskCwdMismatchWarning,
   WorkspaceRouteHint,
@@ -108,6 +115,7 @@ export type {
   AssistantCwdPolicyState,
   AssistantRoutingPolicy,
   AssistantRoutingPolicyState,
+  ChannelReplyContext,
   CwdPolicyWarning,
   ConfirmActionDecision,
   ConfirmActionInteractionPayload,
@@ -126,6 +134,11 @@ export type {
   HerdrInstallPhase,
   HerdrInstallState,
   HerdrProbeStatus,
+  LarkSuperagentConfig,
+  LarkSuperagentConfigInput,
+  LarkSuperagentDeliveryFormat,
+  LarkSuperagentOrchestratorReplyMode,
+  LarkSuperagentSubtaskVisibility,
   ModelRouteRule,
   OutputPluginCatalogItem,
   OutputPluginsCatalogSnapshot,
@@ -133,6 +146,7 @@ export type {
   RoutingFallbackMode,
   RoutingPolicyPreset,
   RoutingPolicyWarning,
+  SessionOrchestratorMode,
   SideTaskDefaultCwdMode,
   TaskCwdMismatchWarning,
   WorkspaceRouteHint,
@@ -377,7 +391,7 @@ export type LarkClientAssertionConfigInput =
       args?: string[];
       timeoutMs?: number | null;
     };
-export type LarkBotConfig = { configured: true; appId: string; authMode?: LarkAuthMode; hasAppSecret?: boolean; clientAssertion?: PublicLarkClientAssertionConfig; domain?: string; oauthBaseUrl?: string; name: string; tabLabel: string; setupComplete: boolean; avatarUrl?: string; workspace?: string; webBaseUrl?: string; defaultAgentId?: string; defaultModel?: string; defaultReasoningEffort?: string; preInjectPrompt: string; listening: boolean; activeListening: boolean; groupToolsEnabled: boolean; groupToolsAllowSend: boolean; groupSessionScope: 'user' | 'chat'; pushIntervalMs: number; traceLimit?: number; hideTraceOnComplete: boolean; quietReply: boolean; reactionResponseEnabled?: boolean; showQueuedCard?: boolean; mentionOnProgressCard?: boolean; queuedSteerMode?: LarkQueuedSteerMode; queuedSteerFallbackToInterrupt?: boolean; turnSync: LarkTurnSyncConfig; allowedUsers: LarkAllowedUser[]; allowedUserNames?: string[]; allowedEmails: string[]; allowedBots: LarkAllowedUser[]; allowedBotNames?: string[]; peerBotsAllowed: boolean; highRiskAllowedUsers: LarkAllowedUser[]; highRiskAllowedUserNames?: string[]; highRiskAllowedEmails: string[]; highRiskPattern: string; gateEnabled: boolean; softGateEnabled: boolean; hardGateEnabled: boolean; hookTrustConfirmed: boolean };
+export type LarkBotConfig = { configured: true; appId: string; authMode?: LarkAuthMode; hasAppSecret?: boolean; clientAssertion?: PublicLarkClientAssertionConfig; domain?: string; oauthBaseUrl?: string; name: string; tabLabel: string; setupComplete: boolean; avatarUrl?: string; workspace?: string; webBaseUrl?: string; defaultAgentId?: string; defaultModel?: string; defaultReasoningEffort?: string; preInjectPrompt: string; listening: boolean; activeListening: boolean; groupToolsEnabled: boolean; groupToolsAllowSend: boolean; groupSessionScope: 'user' | 'chat'; pushIntervalMs: number; traceLimit?: number; hideTraceOnComplete: boolean; quietReply: boolean; reactionResponseEnabled?: boolean; showQueuedCard?: boolean; mentionOnProgressCard?: boolean; queuedSteerMode?: LarkQueuedSteerMode; queuedSteerFallbackToInterrupt?: boolean; turnSync: LarkTurnSyncConfig; superagent?: LarkSuperagentConfig; allowedUsers: LarkAllowedUser[]; allowedUserNames?: string[]; allowedEmails: string[]; allowedBots: LarkAllowedUser[]; allowedBotNames?: string[]; peerBotsAllowed: boolean; highRiskAllowedUsers: LarkAllowedUser[]; highRiskAllowedUserNames?: string[]; highRiskAllowedEmails: string[]; highRiskPattern: string; gateEnabled: boolean; softGateEnabled: boolean; hardGateEnabled: boolean; hookTrustConfirmed: boolean };
 export type LarkConfig = { configured: boolean; bots: LarkBotConfig[]; listeningDisabled: boolean };
 export type LarkHookStatus = { agentId?: string; supported: boolean; installed: boolean; writable: boolean; trustRequired: boolean; hooksPath?: string; reason?: string; trustInstructions?: string };
 export type LarkBotChatItem = { chatId: string; name: string; description?: string; avatar?: string; ownerId?: string; external?: boolean; chatMode?: string; chatStatus?: string };
@@ -525,7 +539,7 @@ export type LarkAvatarLoginState = 'idle' | 'starting' | 'waiting' | 'scanned' |
 export type LarkAvatarLoginSnapshot = { state: LarkAvatarLoginState; message: string; region: LarkAvatarRegion; qrContent?: string; attempt: number; expiresAt?: string };
 export type LarkAvatarInboxItem = { id: string; threadKey: string; chatId: string; chatType: string; chatName?: string; chatAvatarUrl?: string; senderId?: string; senderName?: string; senderAvatarUrl?: string; title: string; summary?: string; tier: 'action' | 'fyi' | 'noise'; state: 'new' | 'handled'; occurredAt: string; receivedAt: string; payload?: Record<string, unknown> };
 export type LarkAvatarDraft = { id: string; itemId?: string; threadKey?: string; target: string; replyRootId?: string; replyQuote?: boolean; replyThreadChat?: boolean; body: string; state: 'pending' | 'sent' | 'failed' | 'discarded'; sentMessageId?: string; attempts: number; lastError?: string; createdAt: string; updatedAt: string; sentAt?: string };
-export type Session = { id: string; agentId: string; state: string; interruptIntent?: 'user' | 'agent_cancelled' | 'daemon_restart'; error?: string; cwd: string; model?: string; reasoningEffort?: string; permissionMode?: 'full-trust'; source?: string; sourceId?: string; sshHost?: string; archivedAt?: string; protocol?: Exclude<Protocol, 'auto'>; engine?: ExecutionEngineId; engineMeta?: SessionEngineMeta | null; engineCapabilities?: EngineCapabilities; runId: string; createdAt: string; updatedAt: string; /** 最后一次对话时间；旧数据为空，排序需回退 updatedAt。 */ lastMessageAt?: string | null; systemPrompt?: string; title?: string; titleSource?: 'user' | 'agent' | 'prompt'; customTitle?: string | null; agentTitle?: string | null; /** 非空即置顶；只影响「时间」视图。 */ pinnedAt?: string | null; /** 会话级 XML 询问卡片覆写：null/undefined = 跟随全局默认（向后兼容）。 */ askUserQuestionEnabled?: boolean | null; /** 会话级纯 XML 交互插件覆写映射：缺失或 null = 跟随全局默认。 */ outputPlugins?: Record<string, boolean | null> };
+export type Session = { id: string; agentId: string; state: string; interruptIntent?: 'user' | 'agent_cancelled' | 'daemon_restart'; error?: string; cwd: string; model?: string; reasoningEffort?: string; permissionMode?: 'full-trust'; source?: string; sourceId?: string; sshHost?: string; archivedAt?: string; protocol?: Exclude<Protocol, 'auto'>; engine?: ExecutionEngineId; engineMeta?: SessionEngineMeta | null; engineCapabilities?: EngineCapabilities; runId: string; createdAt: string; updatedAt: string; /** 最后一次对话时间；旧数据为空，排序需回退 updatedAt。 */ lastMessageAt?: string | null; systemPrompt?: string; title?: string; titleSource?: 'user' | 'agent' | 'prompt'; customTitle?: string | null; agentTitle?: string | null; /** 非空即置顶；只影响「时间」视图。 */ pinnedAt?: string | null; /** 会话级 XML 询问卡片覆写：null/undefined = 跟随全局默认（向后兼容）。 */ askUserQuestionEnabled?: boolean | null; /** 会话级纯 XML 交互插件覆写映射：缺失或 null = 跟随全局默认。 */ outputPlugins?: Record<string, boolean | null>; /** 会话级 SuperAgent 编排开关（off/on/once）。 */ orchestratorMode?: SessionOrchestratorMode; /** 编排嵌套深度（0=普通/顶层，1=子工作会话）。 */ orchestrationDepth?: number; /** 最大允许派发子任务深度（默认 1）。 */ orchestratorMaxDepth?: number };
 export type Project = { id: string; machineId?: string | null; name: string; cwd: string; pinnedAt?: string | null; exists: boolean; createdAt: string; updatedAt: string };
 export type RegisterProjectResult = { project: Project; created: boolean };
 export type RemoveProjectResult = { removed: boolean; cwd: string; archivedSessions: Session[] };
@@ -601,6 +615,10 @@ export type AssistantTask = {
   supersededBy?: TaskSupersession; externalRef?: string;
   /** 命中模型路由策略时的规则 ID（--profile <id> 或 defaultRouteId）。 */
   routeId?: string;
+  /** 派发该任务的调度会话 ID（主会话或开启 SuperAgent 模式的普通会话）。 */
+  ownerSessionId?: string;
+  /** 来源渠道异步回推上下文（如飞书 chatId/messageId/threadId）。 */
+  replyContext?: ChannelReplyContext;
 };
 export type AssistantWatch = {
   id: string; ownerSessionId: string; name: string; command: string; cwd?: string;
@@ -1341,6 +1359,7 @@ export const api = {
   // 传 null 表示恢复跟随全局默认；纯元数据极速切换，不触发 CLI 冷启动。
   setSessionAskUserQuestionEnabled: (id: string, askUserQuestionEnabled: boolean | null) => json<Session>(`/api/sessions/${id}/config`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ askUserQuestionEnabled }) }),
   setSessionOutputPlugins: (id: string, outputPlugins: Record<string, boolean | null>) => json<Session>(`/api/sessions/${id}/config`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ outputPlugins }) }),
+  setSessionOrchestrator: (id: string, body: { orchestratorMode?: SessionOrchestratorMode | null; orchestratorMaxDepth?: number | null }) => json<Session>(`/api/sessions/${id}/config`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   // 传 null / 空串表示「恢复自动命名」，由服务端回落到 Agent 名或首条 prompt 摘要。
   setSessionTitle: (id: string, title: string | null) => json<Session>(`/api/sessions/${id}/title`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title }) }),
   cancelQueued: (id: string, taskId: string) => json<Task>(`/api/sessions/${id}/queue/${taskId}`, { method: 'DELETE' }),
@@ -1353,7 +1372,7 @@ export const api = {
   larkConfig: () => json<LarkConfig>('/api/lark/config'),
   inspectLarkBot: (body: { originalAppId?: string; appId: string; authMode?: LarkAuthMode; appSecret?: string; clientAssertion?: LarkClientAssertionConfigInput | null; domain?: string | null; oauthBaseUrl?: string | null }) => json<{ appName: string; openId: string; avatarUrl?: string; activateStatus?: number }>('/api/lark/bot/inspect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   syncLarkBotProfile: (appId: string) => json<{ botInfo: { appName: string; openId: string; avatarUrl?: string; activateStatus?: number }; config: LarkConfig }>('/api/lark/bot/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ appId }) }),
-  saveLarkConfig: (body: { stage: 'lark' | 'agent'; originalAppId?: string; appId?: string; authMode?: LarkAuthMode; appSecret?: string; clearAppSecret?: boolean; clientAssertion?: LarkClientAssertionConfigInput | null; domain?: string | null; oauthBaseUrl?: string | null; workspace?: string; webBaseUrl?: string; defaultAgentId?: string; defaultModel?: string; defaultReasoningEffort?: string; preInjectPrompt?: string; listening?: boolean; groupToolsEnabled?: boolean; groupToolsAllowSend?: boolean; groupSessionScope?: 'user' | 'chat'; pushIntervalMs?: number; traceLimit?: number | null; quietReply?: boolean; reactionResponseEnabled?: boolean; showQueuedCard?: boolean; mentionOnProgressCard?: boolean; queuedSteerMode?: LarkQueuedSteerMode; queuedSteerFallbackToInterrupt?: boolean; turnSync?: LarkTurnSyncConfigInput; allowedUsers?: LarkAllowedUser[]; allowedUserNames?: string[]; allowedEmails?: string[]; allowedBots?: LarkAllowedUser[]; allowedBotNames?: string[]; peerBotsAllowed?: boolean; highRiskAllowedUsers?: LarkAllowedUser[]; highRiskAllowedUserNames?: string[]; highRiskAllowedEmails?: string[]; highRiskPattern?: string; gateEnabled?: boolean; softGateEnabled?: boolean; hardGateEnabled?: boolean; hookTrustConfirmed?: boolean }) => json<LarkConfig>('/api/lark/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  saveLarkConfig: (body: { stage: 'lark' | 'agent'; originalAppId?: string; appId?: string; authMode?: LarkAuthMode; appSecret?: string; clearAppSecret?: boolean; clientAssertion?: LarkClientAssertionConfigInput | null; domain?: string | null; oauthBaseUrl?: string | null; workspace?: string; webBaseUrl?: string; defaultAgentId?: string; defaultModel?: string; defaultReasoningEffort?: string; preInjectPrompt?: string; listening?: boolean; groupToolsEnabled?: boolean; groupToolsAllowSend?: boolean; groupSessionScope?: 'user' | 'chat'; pushIntervalMs?: number; traceLimit?: number | null; quietReply?: boolean; reactionResponseEnabled?: boolean; showQueuedCard?: boolean; mentionOnProgressCard?: boolean; queuedSteerMode?: LarkQueuedSteerMode; queuedSteerFallbackToInterrupt?: boolean; turnSync?: LarkTurnSyncConfigInput; superagent?: LarkSuperagentConfigInput; allowedUsers?: LarkAllowedUser[]; allowedUserNames?: string[]; allowedEmails?: string[]; allowedBots?: LarkAllowedUser[]; allowedBotNames?: string[]; peerBotsAllowed?: boolean; highRiskAllowedUsers?: LarkAllowedUser[]; highRiskAllowedUserNames?: string[]; highRiskAllowedEmails?: string[]; highRiskPattern?: string; gateEnabled?: boolean; softGateEnabled?: boolean; hardGateEnabled?: boolean; hookTrustConfirmed?: boolean }) => json<LarkConfig>('/api/lark/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   deleteLarkConfig: (appId: string) => json<LarkConfig>(`/api/lark/config/${encodeURIComponent(appId)}`, { method: 'DELETE' }),
   larkHookStatus: (appId: string) => json<LarkHookStatus>(`/api/lark/hooks/status?appId=${encodeURIComponent(appId)}`),
   installLarkHook: (appId: string, highRiskPattern: string) => json<LarkHookStatus>('/api/lark/hooks/install', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ appId, highRiskPattern }) }),

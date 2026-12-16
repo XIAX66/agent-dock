@@ -180,7 +180,7 @@ export function BoardWorkspace({
   const setMobileColumn = useBoardStore(s => s.setMobileColumn);
 
   const [filterOpen, setFilterOpen] = useState(false);
-  const [filter, setFilter] = useState<BoardFilterState>({ query: '', agentId: 'all', visualState: 'all' });
+  const [filter, setFilter] = useState<BoardFilterState>({ query: '', agentId: 'all', visualState: 'all', ownerSessionId: 'all' });
   const [createBoardOpen, setCreateBoardOpen] = useState(false);
   const [columnModal, setColumnModal] = useState<{ open: boolean; editing: HydratedBoardColumn | null }>({ open: false, editing: null });
   const [addCardColumn, setAddCardColumn] = useState<HydratedBoardColumn | null>(null);
@@ -236,6 +236,22 @@ export function BoardWorkspace({
   const filteredColumns = useMemo(() => filterBoardColumns(rawColumns, filter), [rawColumns, filter]);
   const columnIds = useMemo(() => filteredColumns.map(col => `col:${col.id}`), [filteredColumns]);
   const allItemsFlat = useMemo(() => rawColumns.flatMap(col => col.items), [rawColumns]);
+  const ownerFilterOptions = useMemo(() => {
+    const map = new Map<string, { id: string; label: string; isMain: boolean }>();
+    for (const item of allItemsFlat) {
+      const ownerId = item.live.ownerSessionId;
+      if (!ownerId || map.has(ownerId)) continue;
+      const isMain = ownerId === companion.mainId;
+      map.set(ownerId, {
+        id: ownerId,
+        label: isMain
+          ? L(`${companion.name}（主会话）`, `${companion.name} (Main)`)
+          : `⚡ ${item.live.ownerSessionTitle || ownerId}`,
+        isMain
+      });
+    }
+    return [...map.values()].sort((a, b) => (a.isMain === b.isMain ? a.label.localeCompare(b.label) : a.isMain ? -1 : 1));
+  }, [allItemsFlat, companion.mainId, companion.name, L]);
   const filteredItemsFlat = useMemo(
     () => filteredColumns.flatMap(col => col.items.map(item => ({ item, column: col }))),
     [filteredColumns]
@@ -948,10 +964,22 @@ export function BoardWorkspace({
             <option value="all">{L("全部 Agent", "All Agents")}</option>
             {agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
           </select>
+          <select
+            data-testid="board-filter-owner"
+            aria-label={L("按调度会话筛选", "Filter by orchestrator session")}
+            value={filter.ownerSessionId}
+            onChange={e => setFilter(f => ({ ...f, ownerSessionId: e.target.value }))}
+            className="h-8 max-w-[200px] rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-700"
+          >
+            <option value="all">{L("全部调度会话", "All Orchestrators")}</option>
+            {ownerFilterOptions.map(opt => (
+              <option key={opt.id} value={opt.id}>{opt.label}</option>
+            ))}
+          </select>
           {isFilterActive(filter) && (
             <button
               type="button"
-              onClick={() => setFilter({ query: '', agentId: 'all', visualState: 'all' })}
+              onClick={() => setFilter({ query: '', agentId: 'all', visualState: 'all', ownerSessionId: 'all' })}
               className="ui-press h-8 rounded-lg px-2.5 text-[12px] font-medium text-blue-600 hover:bg-blue-50"
             >
               
@@ -1081,6 +1109,7 @@ export function BoardWorkspace({
                             allColumns={rawColumns}
                             density={density}
                             agentsById={agentsById}
+                            mainSessionId={companion.mainId}
                             selectedIds={selectedSet}
                             drawerCardId={drawerCardId}
                             landedCardId={landedCardId}
@@ -1108,6 +1137,7 @@ export function BoardWorkspace({
                           allColumns={rawColumns}
                           density={density}
                           agentsById={agentsById}
+                          mainSessionId={companion.mainId}
                           selectedIds={selectedSet}
                           drawerCardId={drawerCardId}
                           landedCardId={landedCardId}
@@ -1149,6 +1179,7 @@ export function BoardWorkspace({
                             item={item}
                             density={density}
                             agent={item.live.agentId ? agentsById.get(item.live.agentId) : undefined}
+                            mainSessionId={companion.mainId}
                             columns={rawColumns}
                             selected={selectedSet.has(item.id)}
                             activeDrawer={drawerCardId === item.id}
@@ -1216,6 +1247,7 @@ export function BoardWorkspace({
               item={activeDrag.item}
               density={density}
               agent={activeDrag.item.live.agentId ? agentsById.get(activeDrag.item.live.agentId) : undefined}
+              mainSessionId={companion.mainId}
               columns={rawColumns}
               isOverlay
             />

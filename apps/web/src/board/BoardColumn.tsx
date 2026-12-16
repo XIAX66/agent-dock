@@ -25,6 +25,7 @@ export interface BoardColumnProps {
   allColumns: HydratedBoardColumn[];
   density: BoardDensity;
   agentsById: Map<string, Agent>;
+  mainSessionId?: string;
   selectedIds: ReadonlySet<string>;
   drawerCardId?: string;
   landedCardId?: string;
@@ -43,6 +44,7 @@ export const BoardColumn = memo(function BoardColumn({
   allColumns,
   density,
   agentsById,
+  mainSessionId,
   selectedIds,
   drawerCardId,
   landedCardId,
@@ -309,6 +311,7 @@ export const BoardColumn = memo(function BoardColumn({
               item={item}
               density={density}
               agent={item.live.agentId ? agentsById.get(item.live.agentId) : undefined}
+              mainSessionId={mainSessionId}
               columns={allColumns}
               selected={selectedIds.has(item.id)}
               activeDrawer={drawerCardId === item.id}

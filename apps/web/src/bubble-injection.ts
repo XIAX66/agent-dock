@@ -11,7 +11,10 @@ export interface BubbleInjection {
 
 const INJECTION_TAG_RULES: ReadonlyArray<{ pattern: RegExp; label: string; labelEn: string }> = [
   { pattern: /<agentdock-context>/, label: '上下文快照', labelEn: 'Context Snapshot' },
+  { pattern: /<agentdock-superagent-role\b/, label: 'SuperAgent 角色', labelEn: 'SuperAgent Role' },
+  { pattern: /<agentdock-superagent-off>/, label: '退出 SuperAgent', labelEn: 'SuperAgent Off' },
   { pattern: /<agentdock-superagent>/, label: '编排指令', labelEn: 'Orchestration' },
+  { pattern: /<agentdock-paused-tasks>/, label: '暂停中事项', labelEn: 'Paused Tasks' },
   { pattern: /\[AgentDock 飞书会话工具\]/, label: '飞书工具', labelEn: 'Lark Tools' },
   { pattern: /\[AgentDock 群工具提醒\]/, label: '群工具提醒', labelEn: 'Group Tool Reminder' },
   { pattern: /\[AgentDock 凭证保密(?:要求|提醒)\]/, label: '凭证保密', labelEn: 'Secret Protection' },

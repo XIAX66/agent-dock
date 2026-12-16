@@ -1,16 +1,17 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { useEventListener, useMemoizedFn } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowUpRight, Columns3, LoaderCircle, PawPrint, Send, Settings2, Trash2, X } from 'lucide-react';
-import { api, type AssistantDraft } from '../api';
+import { ArrowUpRight, Columns3, LoaderCircle, PawPrint, Send, Settings2, Trash2, X, Zap } from 'lucide-react';
+import { api, type AssistantDraft, type AssistantTask } from '../api';
 import { ArchiveShelf } from './ArchiveShelf';
 import { Kitten } from './Kitten';
 import { StickyNote } from './StickyNote';
-import { groupNotes, type NoteCounts, type NoteFilter } from './companion-model';
+import { countNotes, groupNotes, type NoteCounts, type NoteFilter } from './companion-model';
 import { prefersReducedMotion, springEasing } from './effects';
 import { useAssistantState, useCompanion, useCompanionNav } from './useCompanion';
-import { useCompanionStore } from './companion-store';
+import { useCompanionStore, type DrawerScope } from './companion-store';
 import { HoverTooltip } from '../HoverTooltip';
+import { sessionLabel } from '../session-groups';
 import { bi, useBi } from '../i18n';
 
 const FILTERS: Array<{ key: NoteFilter; label: string; count(counts: NoteCounts): number; hot?(counts: NoteCounts): boolean }> = [
@@ -98,32 +99,71 @@ function DraftCard({ draft }: { draft: AssistantDraft }) {
   </div>;
 }
 
-function DrawerBody({ filter, expandedId, onToggle, highlight, now }: { filter: NoteFilter; expandedId?: string; onToggle(id: string): void; highlight?: { taskId: string; nonce: number }; now: number }) {
+function DrawerBody({
+  scope,
+  tasks,
+  filter,
+  expandedId,
+  onToggle,
+  highlight,
+  now,
+  ownerTitleBySessionId
+}: {
+  scope: DrawerScope;
+  tasks: AssistantTask[];
+  filter: NoteFilter;
+  expandedId?: string;
+  onToggle(id: string): void;
+  highlight?: { taskId: string; nonce: number };
+  now: number;
+  ownerTitleBySessionId: ReadonlyMap<string, string>;
+}) {
   const L = useBi();
   const info = useCompanion();
   const nav = useCompanionNav();
   const drafts = useAssistantState().data?.drafts;
   const agents = useQuery({ queryKey: ['agents'], queryFn: () => api.agents(), staleTime: 60_000 }).data;
   const scroller = useRef<HTMLDivElement>(null);
-  const sections = useMemo(() => groupNotes(info.tasks, filter), [info.tasks, filter]);
-  const pendingDrafts = useMemo(() => (drafts ?? []).filter(draft => draft.state === 'pending'), [drafts]);
+  const isMainScope = scope.kind === 'main';
+  const sections = useMemo(() => groupNotes(tasks, filter), [tasks, filter]);
+  const pendingDrafts = useMemo(
+    () => (isMainScope ? (drafts ?? []).filter(draft => draft.state === 'pending') : []),
+    [drafts, isMainScope]
+  );
   const showDrafts = pendingDrafts.length > 0 && (filter === 'all' || filter === 'needs_user');
-  const signature = `${filter}|${expandedId ?? ''}|${sections.map(section => `${section.key}:${section.tasks.map(task => task.id).join(',')}`).join(';')}|${pendingDrafts.length}`;
+  const signature = `${scope.kind}:${scope.kind === 'session' ? scope.sessionId : ''}|${filter}|${expandedId ?? ''}|${sections.map(section => `${section.key}:${section.tasks.map(task => task.id).join(',')}`).join(';')}|${pendingDrafts.length}`;
   useFlip(scroller, signature);
 
   let index = 0;
   const empty = !sections.some(section => section.tasks.length) && !showDrafts;
+  const showAdoptPrompt = isMainScope && !info.adopted;
   return <div ref={scroller} className="ui-drawer-body">
-    {!info.adopted ? <div className="flex flex-col items-center px-6 pb-6 pt-10 text-center">
+    {showAdoptPrompt ? <div className="flex flex-col items-center px-6 pb-6 pt-10 text-center">
       <Kitten size={72} mood="curious"/>
       <p className="mt-3 text-[14px] font-semibold text-zinc-800">{L("还没有小猫帮你记便签", "No Companion adopted yet")}</p>
       <p className="mt-1 text-[12.5px] leading-5 text-zinc-500">{L("认领一只小猫当主会话，它派出去的活都会贴在这里。", "Adopt a Companion as your main session; every delegated task appears here as a sticky note.")}</p>
       <button type="button" onClick={() => { useCompanionStore.getState().closeDrawer(); nav.goAdopt(); }} className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-full bg-zinc-900 px-4 text-[13px] font-medium text-white transition-transform hover:bg-zinc-700 active:scale-95"><PawPrint size={14}/>{L("去认领", "Adopt")}</button>
     </div> : empty ? <div className="flex flex-col items-center px-6 pb-6 pt-10 text-center">
-      <Kitten size={68} mood={filter === 'all' ? 'sleepy' : 'idle'} stage={info.stage} collar/>
+      {isMainScope ? (
+        <Kitten size={68} mood={filter === 'all' ? 'sleepy' : 'idle'} stage={info.stage} collar/>
+      ) : (
+        <span className="grid h-14 w-14 place-items-center rounded-2xl border border-sky-200 bg-sky-50 text-sky-600 dark:text-sky-300">
+          <Zap size={24}/>
+        </span>
+      )}
       <p className="mt-3 text-[14px] font-semibold text-zinc-800">{filter === 'all' ? L("一张便签都还没有", "No sticky notes yet") : filter === 'needs_user' ? L("没有需要你点头的事", "Nothing needs your approval") : L("这一栏是空的", "This filter is empty")}</p>
-      <p className="mt-1 max-w-[260px] text-[12.5px] leading-5 text-zinc-500">{filter === 'all' ? L(`跟${info.name}说说要做的事，它会拆成便签派出去，做完帮你验收。`, `Tell ${info.name} what you need — it will dispatch tasks and review the results.`) : filter === 'needs_user' ? L(`${info.name}拿不准的事、写好等你点头的计划会贴到这里。`, `Questions and plans from ${info.name} awaiting your sign-off will appear here.`) : L("换个分类看看吧。", "Try switching to another filter.")}</p>
-      {filter === 'all' && <button type="button" onClick={() => { useCompanionStore.getState().closeDrawer(); nav.openMain(); }} className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-full bg-zinc-900 px-4 text-[13px] font-medium text-white transition-transform hover:bg-zinc-700 active:scale-95"><PawPrint size={14}/>{L("和", "Chat with ")}{info.name}{L("聊聊", "")}</button>}
+      <p className="mt-1 max-w-[260px] text-[12.5px] leading-5 text-zinc-500">
+        {!isMainScope
+          ? (filter === 'all'
+              ? L("本会话开启 SuperAgent 模式后派出的子任务便签会实时贴在这里。", "Side tasks dispatched by this SuperAgent session will appear here in real time.")
+              : L("换个分类看看吧。", "Try switching to another filter."))
+          : filter === 'all'
+            ? L(`跟${info.name}说说要做的事，它会拆成便签派出去，做完帮你验收。`, `Tell ${info.name} what you need — it will dispatch tasks and review the results.`)
+            : filter === 'needs_user'
+              ? L(`${info.name}拿不准的事、写好等你点头的计划会贴到这里。`, `Questions and plans from ${info.name} awaiting your sign-off will appear here.`)
+              : L("换个分类看看吧。", "Try switching to another filter.")}
+      </p>
+      {isMainScope && filter === 'all' && <button type="button" onClick={() => { useCompanionStore.getState().closeDrawer(); nav.openMain(); }} className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-full bg-zinc-900 px-4 text-[13px] font-medium text-white transition-transform hover:bg-zinc-700 active:scale-95"><PawPrint size={14}/>{L("和", "Chat with ")}{info.name}{L("聊聊", "")}</button>}
     </div> : <>
       {showDrafts && <section className="ui-drawer-section">
         <h3 className="ui-drawer-section-title">{L("待你确认的草稿 ·", "Drafts awaiting approval ·")} {pendingDrafts.length}</h3>
@@ -132,11 +172,25 @@ function DrawerBody({ filter, expandedId, onToggle, highlight, now }: { filter: 
       {sections.map(section => <section key={section.key} className="ui-drawer-section">
         <h3 className="ui-drawer-section-title">{section.label} · {section.tasks.length}</h3>
         {section.tasks.length ? <div className="ui-note-grid">
-          {section.tasks.map(task => <StickyNote key={task.id} task={task} index={index++} expanded={expandedId === task.id} highlightNonce={highlight?.taskId === task.id ? highlight.nonce : undefined} kittenName={info.name} agent={agents?.find(agent => agent.id === task.agentId)} now={now} onToggle={onToggle}/>)}
+          {section.tasks.map(task => (
+            <StickyNote
+              key={task.id}
+              task={task}
+              index={index++}
+              expanded={expandedId === task.id}
+              highlightNonce={highlight?.taskId === task.id ? highlight.nonce : undefined}
+              kittenName={info.name}
+              ownerLabel={task.ownerSessionId ? ownerTitleBySessionId.get(task.ownerSessionId) : undefined}
+              showOwnerBadge={scope.kind === 'all'}
+              agent={agents?.find(agent => agent.id === task.agentId)}
+              now={now}
+              onToggle={onToggle}
+            />
+          ))}
         </div> : <p className="px-1 text-[12px] text-zinc-400">{L("这一栏是空的。", "This tab is empty.")}</p>}
       </section>)}
     </>}
-    {info.adopted && (filter === 'all' || filter === 'closed') && <ArchiveShelf/>}
+    {isMainScope && info.adopted && (filter === 'all' || filter === 'closed') && <ArchiveShelf/>}
   </div>;
 }
 
@@ -151,13 +205,17 @@ export function StickyDrawer() {
   const L = useBi();
   const open = useCompanionStore(store => store.drawerOpen);
   const nonce = useCompanionStore(store => store.drawerNonce);
+  const scope = useCompanionStore(store => store.drawerScope);
   const filter = useCompanionStore(store => store.filter);
   const highlight = useCompanionStore(store => store.highlight);
   const info = useCompanion();
   const nav = useCompanionNav();
+  const sessions = useQuery({ queryKey: ['sessions'], queryFn: api.sessions, staleTime: 10_000, enabled: open }).data;
+  const agents = useQuery({ queryKey: ['agents'], queryFn: () => api.agents(), staleTime: 60_000, enabled: open }).data;
   const [expandedId, setExpandedId] = useState<string>();
   const [now, setNow] = useState(() => Date.now());
   const [dragging, setDragging] = useState(false);
+  const [lastSessionScope, setLastSessionScope] = useState<{ sessionId: string; title?: string }>();
   const rootRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -166,8 +224,36 @@ export function StickyDrawer() {
   const swipe = useRef<{ id: number; x: number; y: number; mode?: 'swipe' | 'scroll'; dx: number } | undefined>(undefined);
   const close = useMemoizedFn(() => useCompanionStore.getState().closeDrawer());
 
-  const counts = info.counts;
-  useFilterPill(filterRef, filter, `${nonce}|${info.adopted}|${counts.open}|${counts.closed}|${counts.needsUser}|${counts.planned}|${counts.review}|${counts.running}`);
+  useEffect(() => {
+    if (scope.kind === 'session') setLastSessionScope({ sessionId: scope.sessionId, title: scope.title });
+  }, [scope]);
+
+  const ownerTitleBySessionId = useMemo(() => {
+    const map = new Map<string, string>();
+    const agentNames = new Map((agents ?? []).map(a => [a.id, a.name]));
+    for (const s of sessions ?? []) {
+      if (s.id === info.mainId) map.set(s.id, info.name);
+      else map.set(s.id, sessionLabel(s, agentNames.get(s.agentId)));
+    }
+    return map;
+  }, [sessions, agents, info.mainId, info.name]);
+
+  const isMainScope = scope.kind === 'main';
+  const isSessionScope = scope.kind === 'session';
+  const isAllScope = scope.kind === 'all';
+  const scopedTasks = useMemo(() => {
+    if (scope.kind === 'session') return info.allTasks.filter(task => task.ownerSessionId === scope.sessionId);
+    if (scope.kind === 'all') return info.allTasks;
+    return info.tasks;
+  }, [scope, info.allTasks, info.tasks]);
+  const hasNonMainTasks = useMemo(
+    () => info.allTasks.some(task => task.ownerSessionId && task.ownerSessionId !== info.mainId),
+    [info.allTasks, info.mainId]
+  );
+  const counts = useMemo(() => (isMainScope ? info.counts : countNotes(scopedTasks)), [isMainScope, info.counts, scopedTasks]);
+  const canViewContent = !isMainScope || info.adopted;
+
+  useFilterPill(filterRef, filter, `${nonce}|${scope.kind}|${canViewContent}|${counts.open}|${counts.closed}|${counts.needsUser}|${counts.planned}|${counts.review}|${counts.running}`);
 
   // 被定位的便签自动展开；每次打开抽屉都从收起开始。
   useEffect(() => { if (highlight) setExpandedId(highlight.taskId); }, [highlight]);
@@ -220,21 +306,36 @@ export function StickyDrawer() {
 
   // 第一次打开之前不建 DOM。
   if (!nonce) return null;
+  const sessionScopeTitle = scope.kind === 'session'
+    ? (scope.title || ownerTitleBySessionId.get(scope.sessionId) || L("当前会话", "Current Session"))
+    : undefined;
+  const drawerTitle = isSessionScope
+    ? L(`${sessionScopeTitle} · 便签`, `${sessionScopeTitle} · Notes`)
+    : isAllScope
+      ? L("全部编排便签", "All Orchestrated Notes")
+      : (info.adopted ? L(`${info.name}的便签`, `${info.name}'s Notes`) : L("便签", "Notes"));
   const summary = [
     counts.needsUser ? L(`${counts.needsUser} 件需要你`, `${counts.needsUser} need you`) : '',
     counts.planned ? L(`${counts.planned} 张计划等你点头`, `${counts.planned} plan(s) pending`) : '',
     counts.running ? L(`${counts.running} 张进行中`, `${counts.running} running`) : '',
     counts.review ? L(`${counts.review} 张待验收`, `${counts.review} in review`) : '',
     !counts.open && counts.closed ? L(`${counts.closed} 张已完成`, `${counts.closed} done`) : ''
-  ].filter(Boolean).join(' · ') || (info.adopted ? L("还没有便签", "No notes yet") : L("还没有认领小猫", "No Companion yet"));
+  ].filter(Boolean).join(' · ') || (canViewContent ? L("还没有便签", "No notes yet") : L("还没有认领小猫", "No Companion yet"));
+  const showScopeBar = isSessionScope || isAllScope || hasNonMainTasks;
 
-  return <div ref={rootRef} className="ui-drawer-root" data-open={open || undefined} data-dragging={dragging || undefined} inert={!open} aria-hidden={!open}>
+  return <div ref={rootRef} className="ui-drawer-root" data-open={open || undefined} data-dragging={dragging || undefined} data-drawer-scope={scope.kind} inert={!open} aria-hidden={!open}>
     <div className="ui-drawer-backdrop" onClick={close}/>
-    <aside ref={panelRef} role="dialog" aria-modal="true" aria-label={L(`${info.name}的便签`, `${info.name}'s Notes`)} className="ui-drawer" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}>
+    <aside ref={panelRef} role="dialog" aria-modal="true" aria-label={drawerTitle} className="ui-drawer" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}>
       <div key={`head-${nonce}`} className="ui-drawer-head">
-        <span className="ui-companion-avatar ui-cat-hover-host"><Kitten variant="face" size={30} mood={info.adopted ? info.mood : 'curious'} stage={info.adopted ? info.stage : undefined} collar={info.adopted} interactive={false}/></span>
+        {isMainScope ? (
+          <span className="ui-companion-avatar ui-cat-hover-host"><Kitten variant="face" size={30} mood={info.adopted ? info.mood : 'curious'} stage={info.adopted ? info.stage : undefined} collar={info.adopted} interactive={false}/></span>
+        ) : (
+          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-sky-200 bg-sky-50 text-sky-600 dark:text-sky-300">
+            <Zap size={16}/>
+          </span>
+        )}
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-[15px] font-semibold tracking-[-.01em] text-zinc-900">{info.adopted ? L(`${info.name}的便签`, `${info.name}'s Notes`) : L("便签", "Notes")}</h2>
+          <h2 className="truncate text-[15px] font-semibold tracking-[-.01em] text-zinc-900">{drawerTitle}</h2>
           <p className="truncate text-[12px] text-zinc-500">{summary}</p>
         </div>
         <HoverTooltip content={L("打开任务看板视图", "Open Kanban board view")} side="bottom" align="end">
@@ -253,15 +354,68 @@ export function StickyDrawer() {
           <button ref={closeRef} type="button" onClick={close} aria-label={L("收起便签", "Close drawer")} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-900"><X size={16}/></button>
         </HoverTooltip>
       </div>
-      {info.adopted && <div key={`filter-${nonce}`} ref={filterRef} className="ui-filter" role="toolbar" aria-label={L("按状态筛选便签", "Filter sticky notes by status")}>
+      {showScopeBar && (
+        <div className="flex items-center gap-1 border-b border-zinc-100 px-3.5 py-1.5 text-[11.5px]" role="tablist" aria-label={L("便签归属范围", "Sticky note scope")}>
+          {lastSessionScope && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isSessionScope}
+              data-testid="drawer-scope-session"
+              onClick={() => useCompanionStore.getState().setDrawerScope({ kind: 'session', sessionId: lastSessionScope.sessionId, title: lastSessionScope.title })}
+              className={`inline-flex h-6 items-center gap-1 rounded-md px-2 font-medium transition-colors ${
+                isSessionScope
+                  ? 'bg-sky-50 text-sky-700 ring-1 ring-sky-200 dark:text-sky-300'
+                  : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800'
+              }`}
+            >
+              <Zap size={11}/>
+              <span>{L("仅本会话", "This Session")}</span>
+            </button>
+          )}
+          {info.adopted && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isMainScope}
+              data-testid="drawer-scope-main"
+              onClick={() => useCompanionStore.getState().setDrawerScope({ kind: 'main' })}
+              className={`inline-flex h-6 items-center gap-1 rounded-md px-2 font-medium transition-colors ${
+                isMainScope
+                  ? 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
+                  : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800'
+              }`}
+            >
+              <PawPrint size={11}/>
+              <span>{info.name}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isAllScope}
+            data-testid="drawer-scope-all"
+            onClick={() => useCompanionStore.getState().setDrawerScope({ kind: 'all' })}
+            className={`inline-flex h-6 items-center gap-1 rounded-md px-2 font-medium transition-colors ${
+              isAllScope
+                ? 'bg-zinc-900 text-white'
+                : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800'
+            }`}
+          >
+            <span>{L("全部便签", "All Notes")}</span>
+            <span className="tabular-nums opacity-75">{info.allTasks.length}</span>
+          </button>
+        </div>
+      )}
+      {canViewContent && <div key={`filter-${nonce}-${scope.kind}`} ref={filterRef} className="ui-filter" role="toolbar" aria-label={L("按状态筛选便签", "Filter sticky notes by status")}>
         <span className="ui-filter-pill" aria-hidden="true"/>
         {FILTERS.map(item => {
           const count = item.count(counts);
           return <button key={item.key} type="button" data-filter={item.key} aria-pressed={filter === item.key} data-hot={item.hot?.(counts) ? '' : undefined} onClick={() => { useCompanionStore.getState().setFilter(item.key); setExpandedId(undefined); }} className="ui-filter-chip">{item.label}{count > 0 && <span className="ui-filter-count">{count}</span>}</button>;
         })}
       </div>}
-      <DrawerBody key={nonce} filter={filter} expandedId={expandedId} onToggle={toggleNote} highlight={highlight} now={now}/>
-      {info.adopted && <div className="ui-drawer-foot">
+      <DrawerBody key={`${nonce}-${scope.kind}-${scope.kind === 'session' ? scope.sessionId : ''}`} scope={scope} tasks={scopedTasks} filter={filter} expandedId={expandedId} onToggle={toggleNote} highlight={highlight} now={now} ownerTitleBySessionId={ownerTitleBySessionId}/>
+      {isMainScope && info.adopted && <div className="ui-drawer-foot">
         <HoverTooltip content={L("配置小猫督办、验收与交接设置", "Configure companion supervision, review & handover settings")} side="top" align="start">
           <button type="button" onClick={() => { close(); nav.openSettings(); }} aria-label={L("督办设置", "Companion Settings")} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-900"><Settings2 size={14}/>{L("督办设置", "Companion Settings")}</button>
         </HoverTooltip>

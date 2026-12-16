@@ -65,12 +65,13 @@ export interface SessionAdoptState {
 }
 
 export function resolveSessionAdoptState(input: {
-  session: Pick<Session, 'id' | 'source' | 'archivedAt'>;
+  session: Pick<Session, 'id' | 'source' | 'archivedAt' | 'orchestratorMode' | 'orchestrationDepth'>;
   mainSessionId?: string | null;
   ancestorSessionIds?: readonly string[];
   companionName?: string | null;
   task?: AssistantTask;
   tasks?: readonly AssistantTask[];
+  hasOwnedOpenTasks?: boolean;
   locale?: Locale;
 }): SessionAdoptState {
   const mainId = input.mainSessionId?.trim() || undefined;
@@ -79,8 +80,13 @@ export function resolveSessionAdoptState(input: {
   const isAncestorMain = Boolean(input.ancestorSessionIds?.includes(input.session.id));
   const isInternal = isInternalSessionSource(input.session.source);
   const task = input.task ?? findTaskForSession(input.tasks, input.session.id);
+  const isOrchestratorActive = input.session.orchestratorMode === 'on' || input.session.orchestratorMode === 'once';
+  const isOrchestratedWorker = (input.session.orchestrationDepth ?? 0) >= 1;
+  const ownsOpenTasks = input.hasOwnedOpenTasks ?? Boolean(
+    input.tasks?.some(item => item.ownerSessionId === input.session.id && item.state !== 'closed' && !item.archivedAt)
+  );
   const companionName = input.companionName?.trim() || bi('小猫', 'Companion', input.locale ?? getCurrentLocale());
-  const canAdopt = hasMain && !isMain && !isAncestorMain && !isInternal && !input.session.archivedAt && !task;
+  const canAdopt = hasMain && !isMain && !isAncestorMain && !isInternal && !input.session.archivedAt && !task && !isOrchestratorActive && !isOrchestratedWorker && !ownsOpenTasks;
   const canRelease = hasMain && !isMain && !isAncestorMain && Boolean(task && !task.plan && task.sessionId);
   return {
     hasMain,
@@ -128,7 +134,7 @@ const selectAncestors = (state: AssistantState) => state.lifecycle?.ancestorSess
  * 订阅单个会话的小猫接管态。各字段都从 React Query 结构共享后的缓存里直接选出，
  * 无关便签轮询变动时不会拖着整条时间线重渲染。
  */
-export function useSessionAdoptState(session: Pick<Session, 'id' | 'source' | 'archivedAt'>): SessionAdoptState {
+export function useSessionAdoptState(session: Pick<Session, 'id' | 'source' | 'archivedAt' | 'orchestratorMode' | 'orchestrationDepth'>): SessionAdoptState {
   const locale = useLocale();
   const mainSessionId = useQuery({
     queryKey: ['assistant-state'],
@@ -162,9 +168,20 @@ export function useSessionAdoptState(session: Pick<Session, 'id' | 'source' | 'a
     staleTime: 5_000,
     select: selectTask
   }).data;
+  const selectHasOwnedOpenTasks = useCallback(
+    (state: AssistantState) => state.tasks.some(item => item.ownerSessionId === session.id && item.state !== 'closed' && !item.archivedAt),
+    [session.id]
+  );
+  const hasOwnedOpenTasks = useQuery({
+    queryKey: ['assistant-state'],
+    queryFn: api.assistantState,
+    retry: false,
+    staleTime: 5_000,
+    select: selectHasOwnedOpenTasks
+  }).data;
 
   return useMemo(
-    () => resolveSessionAdoptState({ session, mainSessionId, ancestorSessionIds, companionName, task, locale }),
-    [session.id, session.source, session.archivedAt, mainSessionId, ancestorSessionIds, companionName, task, locale]
+    () => resolveSessionAdoptState({ session, mainSessionId, ancestorSessionIds, companionName, task, hasOwnedOpenTasks, locale }),
+    [session.id, session.source, session.archivedAt, session.orchestratorMode, session.orchestrationDepth, mainSessionId, ancestorSessionIds, companionName, task, hasOwnedOpenTasks, locale]
   );
 }

@@ -212,10 +212,11 @@ export interface BoardFilterState {
   query: string;
   agentId: string;
   visualState: BoardVisualState | 'all';
+  ownerSessionId?: string;
 }
 
 export function isFilterActive(filter: BoardFilterState): boolean {
-  return Boolean(filter.query.trim()) || filter.agentId !== 'all' || filter.visualState !== 'all';
+  return Boolean(filter.query.trim()) || filter.agentId !== 'all' || filter.visualState !== 'all' || Boolean(filter.ownerSessionId && filter.ownerSessionId !== 'all');
 }
 
 export function filterBoardColumns(columns: HydratedBoardColumn[], filter: BoardFilterState): HydratedBoardColumn[] {
@@ -226,6 +227,7 @@ export function filterBoardColumns(columns: HydratedBoardColumn[], filter: Board
     items: column.items.filter(item => {
       if (filter.agentId !== 'all' && item.live.agentId !== filter.agentId) return false;
       if (filter.visualState !== 'all' && item.live.visualState !== filter.visualState) return false;
+      if (filter.ownerSessionId && filter.ownerSessionId !== 'all' && item.live.ownerSessionId !== filter.ownerSessionId) return false;
       if (!q) return true;
       const hay = [
         item.live.title,
@@ -235,6 +237,7 @@ export function filterBoardColumns(columns: HydratedBoardColumn[], filter: Board
         item.kittenNote ?? '',
         item.live.cwd ?? '',
         item.live.agentId ?? '',
+        item.live.ownerSessionTitle ?? '',
         item.tags.join(' ')
       ].join(' ').toLowerCase();
       return hay.includes(q);
@@ -421,6 +424,7 @@ export function describeColumnRule(rule: BoardColumnRule | null | undefined, loc
     parts.push(`${bi('会话', 'Sessions', locale)}:${rule.sessionStates.join('/')}`);
   }
   if (rule.agentIds?.length) parts.push(`Agent:${rule.agentIds.join('/')}`);
+  if (rule.ownerSessionIds?.length) parts.push(`${bi('调度', 'Orchestrator', locale)}:${rule.ownerSessionIds.length}`);
   if (rule.cwdContains) parts.push(`${bi('目录', 'Dir', locale)}:${projectBasename(rule.cwdContains)}`);
   if (rule.updatedWithinHours && rule.updatedWithinHours > 0) {
     parts.push(bi(`最近${rule.updatedWithinHours}小时`, `Last ${rule.updatedWithinHours}h`, locale));
@@ -493,6 +497,7 @@ export function matchColumnRulePreset(rule: BoardColumnRule | null | undefined):
       && sameSorted(preset.rule.taskStates, rule.taskStates)
       && sameSorted(preset.rule.sessionStates, rule.sessionStates)
       && sameSorted(preset.rule.agentIds, rule.agentIds)
+      && sameSorted(preset.rule.ownerSessionIds, rule.ownerSessionIds)
       && (preset.rule.cwdContains?.trim() ?? '') === (rule.cwdContains?.trim() ?? '')
       && (preset.rule.source?.trim() ?? '') === (rule.source?.trim() ?? '')
       && Boolean(preset.rule.includeArchived) === Boolean(rule.includeArchived)

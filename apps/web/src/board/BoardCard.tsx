@@ -14,7 +14,8 @@ import {
   Pin,
   PinOff,
   RotateCcw,
-  Trash2
+  Trash2,
+  Zap
 } from 'lucide-react';
 import type { Agent, BoardDensity, HydratedBoardColumn, HydratedBoardItem } from '../api';
 import { AgentIcon } from '../AgentIcon';
@@ -45,6 +46,7 @@ interface BoardCardSurfaceProps {
   item: HydratedBoardItem;
   density: BoardDensity;
   agent?: Agent;
+  mainSessionId?: string;
   columns: HydratedBoardColumn[];
   selected?: boolean;
   activeDrawer?: boolean;
@@ -59,6 +61,7 @@ export const BoardCardSurface = memo(function BoardCardSurface({
   item,
   density,
   agent,
+  mainSessionId,
   columns,
   selected = false,
   activeDrawer = false,
@@ -220,6 +223,16 @@ export const BoardCardSurface = memo(function BoardCardSurface({
               {item.live.adopted && <PawPrint size={9.5} className="shrink-0 text-amber-600"/>}
               {item.entityKind === 'task' ? (item.live.adopted ? L("已接管", "Adopted") : L("便签", "Note")) : item.entityKind === 'session' ? L("会话", "Session") : L("文字", "Text")}
             </span>
+            {item.entityKind === 'task' && item.live.ownerSessionId && item.live.ownerSessionTitle && item.live.ownerSessionId !== mainSessionId && (
+              <span
+                data-testid="board-card-owner-badge"
+                title={L(`由 ${item.live.ownerSessionTitle} 编排派发`, `Orchestrated by ${item.live.ownerSessionTitle}`)}
+                className="inline-flex max-w-[120px] items-center gap-0.5 truncate rounded-md bg-sky-50 px-1.5 py-0.5 text-[10.5px] font-medium text-sky-700 dark:text-sky-300"
+              >
+                <Zap size={9.5} className="shrink-0"/>
+                <span className="truncate">{item.live.ownerSessionTitle}</span>
+              </span>
+            )}
             {waitingBadge && (
               <span
                 data-waiting-age=""
@@ -389,6 +402,7 @@ export interface SortableBoardCardProps {
   item: HydratedBoardItem;
   density: BoardDensity;
   agent?: Agent;
+  mainSessionId?: string;
   columns: HydratedBoardColumn[];
   selected: boolean;
   activeDrawer: boolean;
@@ -422,6 +436,7 @@ export const SortableBoardCard = memo(function SortableBoardCard(props: Sortable
         item={props.item}
         density={props.density}
         agent={props.agent}
+        mainSessionId={props.mainSessionId}
         columns={props.columns}
         selected={props.selected}
         activeDrawer={props.activeDrawer}

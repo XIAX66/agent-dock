@@ -12,7 +12,7 @@ import { triggerPwaInstall, usePwaInstall } from './pwa-install';
 import { Component, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from 'react';
 import { useMount, useEventListener, useUpdateEffect, useLocalStorageState, useMemoizedFn } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Archive, BarChart3, ChevronRight, Columns3, Folder, FolderPlus, GripVertical, LoaderCircle, Menu, MonitorDown, MoreHorizontal, PanelLeftOpen, Pin, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, X } from 'lucide-react';
+import { AlertTriangle, Archive, BarChart3, ChevronRight, Columns3, Folder, FolderPlus, GripVertical, LoaderCircle, Menu, MonitorDown, MoreHorizontal, PanelLeftOpen, Pin, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, X, Zap } from 'lucide-react';
 import { api, WebAccessDeniedError, type Agent, type AssistantState, type AssistantTask, type Project, type Session } from './api';
 import { useDockStore, type PaneTab, type PaneTabKind } from './store';
 import { PaneHost } from './PaneHost';
@@ -264,6 +264,9 @@ const SessionRow = memo(function SessionRow({ session, agent, botName, parentLab
     <SessionRowLeadingIcons session={session} agent={agent} noteOf={noteOf} adopted={adopted} showAgentIcon={showAgentIcon} active={active}/>
     {/* 行内不再放任何操作图标：重命名和归档都收进右键/长按菜单，避免 hover 时堆一排按钮。 */}
     <SessionTitleEditor session={session} label={primary} nameClassName="min-w-0 flex-1 truncate text-[14px]" editRequest={renameRequest}/>
+    {!noteOf && session.source !== 'assistant-main' && (session.orchestratorMode === 'on' || session.orchestratorMode === 'once') && (
+      <Zap key="superagent" size={11} aria-label={session.orchestratorMode === 'once' ? L('单轮 SuperAgent', '1-Turn SuperAgent') : L('SuperAgent 编排模式', 'SuperAgent Mode')} className={`shrink-0 ${session.orchestratorMode === 'on' ? 'text-sky-600 dark:text-sky-400' : 'text-amber-500'}`}/>
+    )}
     {session.pinnedAt && <Pin key="pinned" size={11} aria-label={L('已置顶', 'Pinned')} className="ui-icon-pop shrink-0 fill-current text-amber-500"/>}
     <span className="flex shrink-0 items-center justify-end">{trailing}</span>
   </div>;
@@ -1018,11 +1021,27 @@ export default function App() {
     // 侧边会话的父标题在这儿查好再传下去，卡片自己不去翻会话列表（它只是展示层）。
     // 父会话被归档或不在当前筛选里就查不到，卡片会降级成不带出处。
     const parent = session.sourceId ? sortedSessions.find(item => item.id === session.sourceId) : undefined;
-    // 派出的便签与无损纳编的普通会话统一按 assistant_tasks 识别；交接后前代猫的便签仍留在 tasks 中。
+    // 派出的便签与无损纳编的普通会话统一按 assistant_tasks 识别；支持主会话小猫与任意 SuperAgent 调度会话归属。
     const boundTask = taskBySessionId.get(session.id);
-    const noteOf = mainSessionId && (boundTask || (!assistantState.isSuccess && isLineageSource(session.sourceId, mainSessionId, assistantState.data?.lifecycle?.ancestorSessionIds) && sideChatParentId(session)))
-      ? assistantState.data?.companion?.name ?? L('小猫', 'Kitten')
+    const ancestorIds = assistantState.data?.lifecycle?.ancestorSessionIds;
+    const isMainOwner = Boolean(
+      boundTask && (
+        !boundTask.ownerSessionId
+        || (mainSessionId && (boundTask.ownerSessionId === mainSessionId || ancestorIds?.includes(boundTask.ownerSessionId)))
+      )
+    );
+    const nonMainOwnerSession = boundTask && !isMainOwner && boundTask.ownerSessionId
+      ? sortedSessions.find(item => item.id === boundTask.ownerSessionId)
       : undefined;
+    const noteOf = boundTask
+      ? (isMainOwner
+          ? (assistantState.data?.companion?.name ?? L('小猫', 'Kitten'))
+          : (nonMainOwnerSession
+              ? sessionLabel(nonMainOwnerSession, agents.data?.find(item => item.id === nonMainOwnerSession.agentId)?.name)
+              : 'SuperAgent'))
+      : (mainSessionId && !assistantState.isSuccess && isLineageSource(session.sourceId, mainSessionId, ancestorIds) && sideChatParentId(session)
+          ? (assistantState.data?.companion?.name ?? L('小猫', 'Kitten'))
+          : undefined);
     return <SessionRow key={session.id} session={session} drag={drag} noteOf={noteOf} adopted={Boolean(boundTask?.adopted)} showAgentIcon={options?.showAgentIcon ?? true} agent={agents.data?.find(item => item.id === session.agentId)} botName={larkConfig.data?.bots.find(bot => session.sourceId?.startsWith(`${bot.appId}:`))?.name} parentLabel={parent ? sessionLabel(parent, agents.data?.find(item => item.id === parent.agentId)?.name) : undefined} active={primarySessionId === session.id || tabs.some(tab => (tab.kind === 'session' || tab.kind === 'side-chat') && tab.sessionId === session.id)} unread={localNotifyPrefs.sidebarUnreadDot ? unreadBySession[session.id] : undefined} renameRequest={renameRequest?.sessionId === session.id ? renameRequest.nonce : undefined} onSelect={selectSession} onOpenContextMenu={handleSessionContextMenu}/>;
   };
   // TooltipProvider 必须挂在根部：Radix 用它统一管理「同一时刻只显示一个提示」与交错延迟。

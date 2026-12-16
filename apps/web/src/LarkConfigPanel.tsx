@@ -21,18 +21,19 @@ import {
   Trash2,
   Users,
   Wrench,
-  X
+  X,
+  Zap
 } from 'lucide-react';
 import { Input, InputNumber, Switch } from 'antd';
 import { defaultLarkTraceLimit, validateHighRiskPattern } from '@agent-dock/agent-dock-shared';
-import { api, type Agent, type LarkAssertionProviderType, type LarkAuthMode, type LarkBotConfig, type LarkJwtAlgorithm, type LarkQueuedSteerMode, type LarkTurnSyncConfig } from './api';
+import { api, type Agent, type LarkAssertionProviderType, type LarkAuthMode, type LarkBotConfig, type LarkJwtAlgorithm, type LarkQueuedSteerMode, type LarkSuperagentConfig, type LarkTurnSyncConfig } from './api';
 import { BotAvatar } from './AgentIcon';
 import { AiFieldHeader, AiTextAssistControl, useAiFlash } from './AiTextAssist';
 import { CompactSelect } from './CompactSelect';
 import { DeferredMount, DeferredSkeleton } from './DeferredMount';
 import { ExitGate } from './ExitGate';
 import { HoverTooltip } from './HoverTooltip';
-import { DEFAULT_LARK_AUTH_FORM, DEFAULT_LARK_TURN_SYNC, DEFAULT_NEW_LARK_BOT_FORM, buildLarkAuthPayload, canSaveHardGate, canToggleHardGate, hasSavedAppSecret, hasSavedPrivateKeyPem, hydrateLarkAuthForm, isLarkAuthFormReady, normalizeLarkTurnSyncForm, resolveReasoningEffort, withSavedOption, type LarkAuthFormState } from './lark-config-form';
+import { DEFAULT_LARK_AUTH_FORM, DEFAULT_LARK_SUPERAGENT, DEFAULT_LARK_TURN_SYNC, DEFAULT_NEW_LARK_BOT_FORM, buildLarkAuthPayload, canSaveHardGate, canToggleHardGate, hasSavedAppSecret, hasSavedPrivateKeyPem, hydrateLarkAuthForm, isLarkAuthFormReady, normalizeLarkSuperagentForm, normalizeLarkTurnSyncForm, resolveReasoningEffort, withSavedOption, type LarkAuthFormState } from './lark-config-form';
 import { LarkRegistrationDialog } from './LarkRegistrationDialog';
 import { LarkTurnSyncControls, summarizeLarkTurnSync } from './LarkTurnSyncControls';
 import { agentModelsQueryKey, loadAgentModels, readCachedAgentModels } from './model-cache';
@@ -114,7 +115,7 @@ function MemberNameTagInput({ value, placeholder, onChange }: { value: string[];
 }
 
 const STEP2_DISCLOSURE_GROUPS = new Set(['lark-agent-advanced', 'lark-gate-advanced']);
-const STEP1_DISCLOSURE_GROUPS = new Set(['lark-access-advanced', 'lark-display-advanced', 'lark-auth-domain-advanced']);
+const STEP1_DISCLOSURE_GROUPS = new Set(['lark-access-advanced', 'lark-display-advanced', 'lark-superagent-advanced', 'lark-auth-domain-advanced']);
 
 function compactWorkspaceHint(raw?: string): string {
   const trimmed = (raw ?? '').trim().replace(/[\\/]+$/, '');
@@ -177,10 +178,12 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const [queuedSteerMode, setQueuedSteerMode] = useState<LarkQueuedSteerMode>(DEFAULT_NEW_LARK_BOT_FORM.queuedSteerMode);
   const [queuedSteerFallbackToInterrupt, setQueuedSteerFallbackToInterrupt] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.queuedSteerFallbackToInterrupt);
   const [turnSync, setTurnSync] = useState<LarkTurnSyncConfig>(DEFAULT_LARK_TURN_SYNC);
+  const [superagent, setSuperagent] = useState<LarkSuperagentConfig>(DEFAULT_LARK_SUPERAGENT);
 
   // 可控展开状态：供报错定位、Hook 缺工作区跳转与深链精准展开
   const [accessOpen, setAccessOpen] = useState(false);
   const [displayOpen, setDisplayOpen] = useState(false);
+  const [superagentOpen, setSuperagentOpen] = useState(false);
   const [authDomainOpen, setAuthDomainOpen] = useState(false);
   const [agentAdvOpen, setAgentAdvOpen] = useState(false);
   const [gateAdvOpen, setGateAdvOpen] = useState(false);
@@ -214,7 +217,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     L(`工作区：${workspace.trim() || '使用 Agent 默认工作目录'}`, `Workspace: ${workspace.trim() || 'Agent default'}`),
     L(`群协作工具：${groupToolsEnabled ? (groupToolsAllowSend ? '已开启（可读写）' : '已开启（只读）') : '未开启'}`, `Group tools: ${groupToolsEnabled ? (groupToolsAllowSend ? 'Read & Write' : 'Read-only') : 'Off'}`),
     L(`回复模式：${quietReply ? '静默回复（最终答案由服务端自动发送）' : 'Trace 卡片'}`, `Reply mode: ${quietReply ? 'Quiet Reply' : 'Trace Card'}`),
-    L(`非飞书轮次同步：${summarizeLarkTurnSync(turnSync)}`, `Non-Lark turn sync: ${summarizeLarkTurnSync(turnSync)}`)
+    L(`非飞书轮次同步：${summarizeLarkTurnSync(turnSync)}`, `Non-Lark turn sync: ${summarizeLarkTurnSync(turnSync)}`),
+    L(`SuperAgent 编排：${superagent.defaultMode === 'on' ? '常开' : superagent.defaultMode === 'once' ? '单轮' : '关闭'}`, `SuperAgent: ${superagent.defaultMode}`)
   ].join('\n');
 
   const serializeForm = useCallback(
@@ -249,6 +253,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       queuedSteerMode: LarkQueuedSteerMode;
       queuedSteerFallbackToInterrupt: boolean;
       turnSync: LarkTurnSyncConfig;
+      superagent: LarkSuperagentConfig;
     }) => JSON.stringify(s),
     []
   );
@@ -276,6 +281,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     const nextQueuedSteerMode = bot ? (bot.queuedSteerMode ?? 'interrupt') : DEFAULT_NEW_LARK_BOT_FORM.queuedSteerMode;
     const nextQueuedSteerFallback = bot ? (bot.queuedSteerMode === 'mid-turn' && bot.queuedSteerFallbackToInterrupt === true) : DEFAULT_NEW_LARK_BOT_FORM.queuedSteerFallbackToInterrupt;
     const nextTurnSync = bot?.turnSync ? normalizeLarkTurnSyncForm(bot.turnSync) : DEFAULT_LARK_TURN_SYNC;
+    const nextSuperagent = bot?.superagent ? normalizeLarkSuperagentForm(bot.superagent) : DEFAULT_LARK_SUPERAGENT;
     const nextPreInjectPrompt = bot?.preInjectPrompt ?? '';
     const nextGroupToolsEnabled = bot ? bot.groupToolsEnabled : DEFAULT_NEW_LARK_BOT_FORM.groupToolsEnabled;
     const nextGroupToolsAllowSend = bot ? bot.groupToolsAllowSend : DEFAULT_NEW_LARK_BOT_FORM.groupToolsAllowSend;
@@ -308,6 +314,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     setQueuedSteerMode(nextQueuedSteerMode);
     setQueuedSteerFallbackToInterrupt(nextQueuedSteerFallback);
     setTurnSync(nextTurnSync);
+    setSuperagent(nextSuperagent);
     setPreInjectPrompt(nextPreInjectPrompt);
     setGroupToolsEnabled(nextGroupToolsEnabled);
     setGroupToolsAllowSend(nextGroupToolsAllowSend);
@@ -348,7 +355,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       mentionOnProgressCard: nextMentionOnProgressCard,
       queuedSteerMode: nextQueuedSteerMode,
       queuedSteerFallbackToInterrupt: nextQueuedSteerFallback,
-      turnSync: nextTurnSync
+      turnSync: nextTurnSync,
+      superagent: nextSuperagent
     }));
   }, [agents, serializeForm]);
 
@@ -383,7 +391,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       mentionOnProgressCard,
       queuedSteerMode,
       queuedSteerFallbackToInterrupt,
-      turnSync
+      turnSync,
+      superagent
     }),
     [
       serializeForm,
@@ -416,7 +425,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       mentionOnProgressCard,
       queuedSteerMode,
       queuedSteerFallbackToInterrupt,
-      turnSync
+      turnSync,
+      superagent
     ]
   );
 
@@ -462,6 +472,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     }
     if (deepLink.expandAdvancedGroup === 'lark-access-advanced') setAccessOpen(true);
     if (deepLink.expandAdvancedGroup === 'lark-display-advanced') setDisplayOpen(true);
+    if (deepLink.expandAdvancedGroup === 'lark-superagent-advanced') setSuperagentOpen(true);
     if (deepLink.expandAdvancedGroup === 'lark-auth-domain-advanced') setAuthDomainOpen(true);
     if (deepLink.expandAdvancedGroup === 'lark-agent-advanced') setAgentAdvOpen(true);
     if (deepLink.expandAdvancedGroup === 'lark-gate-advanced') setGateAdvOpen(true);
@@ -522,7 +533,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         mentionOnProgressCard,
         queuedSteerMode,
         queuedSteerFallbackToInterrupt: queuedSteerMode === 'mid-turn' && queuedSteerFallbackToInterrupt,
-        turnSync
+        turnSync,
+        superagent
       });
       qc.setQueryData(['lark-config'], larkSaved);
       try {
@@ -792,6 +804,15 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     if (JSON.stringify(turnSync) !== JSON.stringify(DEFAULT_LARK_TURN_SYNC)) n++;
     return n;
   }, [quietReply, reactionResponseEnabled, showQueuedCard, mentionOnProgressCard, pushIntervalMs, traceLimit, queuedSteerMode, queuedSteerFallbackToInterrupt, turnSync]);
+  const superagentCustomizedCount = useMemo(() => {
+    let n = 0;
+    if (superagent.defaultMode !== DEFAULT_LARK_SUPERAGENT.defaultMode) n++;
+    if (superagent.deliveryFormat !== DEFAULT_LARK_SUPERAGENT.deliveryFormat) n++;
+    if (superagent.orchestratorReplyMode !== DEFAULT_LARK_SUPERAGENT.orchestratorReplyMode) n++;
+    if (superagent.subtaskVisibility !== DEFAULT_LARK_SUPERAGENT.subtaskVisibility) n++;
+    if (superagent.threadCollapse !== DEFAULT_LARK_SUPERAGENT.threadCollapse) n++;
+    return n;
+  }, [superagent]);
   const authDomainCustomizedCount = (authForm.authMode === 'client_assertion' ? 1 : 0) + (authForm.domain.trim() ? 1 : 0) + (authForm.oauthBaseUrl.trim() ? 1 : 0);
   const agentAdvCustomizedCount = (preInjectPrompt.trim() ? 1 : 0) + (groupToolsEnabled !== DEFAULT_NEW_LARK_BOT_FORM.groupToolsEnabled ? 1 : 0) + (groupToolsAllowSend !== DEFAULT_NEW_LARK_BOT_FORM.groupToolsAllowSend ? 1 : 0);
   const gateAdvCustomizedCount = (gateEnabled ? 1 : 0) + (hardGateEnabled ? 1 : 0) + (highRiskPattern.trim() ? 1 : 0) + (highRiskAllowedUserNames.length > 0 ? 1 : 0);
@@ -837,10 +858,10 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       label: L('谁来回', 'Responder'),
       value: selectedAgent?.name ?? (defaultAgentId || L('未绑定默认 Agent', 'No Default Agent')),
       status: (!defaultAgentId || (current && !current.setupComplete) ? 'warn' : 'ok') as 'ok' | 'warn',
-      hint: `${defaultModel ? `${defaultModel} · ` : ''}${quietReply ? L('安静终稿', 'Quiet Final') : L('Trace 过程卡', 'Trace Cards')}${gateEnabled ? L(' · 已启门禁', ' · Gated') : ''}`,
+      hint: `${defaultModel ? `${defaultModel} · ` : ''}${quietReply ? L('安静终稿', 'Quiet Final') : L('Trace 过程卡', 'Trace Cards')}${superagent.defaultMode !== 'off' ? L(` · SuperAgent ${superagent.defaultMode === 'on' ? '常开' : '单轮'}`, ` · SuperAgent ${superagent.defaultMode === 'on' ? 'On' : 'Once'}`) : ''}${gateEnabled ? L(' · 已启门禁', ' · Gated') : ''}`,
       onClick: () => setStep(2)
     }
-  ], [L, name, appId, authReady, config.data?.listeningDisabled, listening, current, authForm.authMode, groupSessionScope, workspace, defaultWorkspace, selectedAgent?.name, defaultAgentId, defaultModel, quietReply, gateEnabled]);
+  ], [L, name, appId, authReady, config.data?.listeningDisabled, listening, current, authForm.authMode, groupSessionScope, workspace, defaultWorkspace, selectedAgent?.name, defaultAgentId, defaultModel, quietReply, superagent.defaultMode, gateEnabled]);
 
   const formContent = (
     <form
@@ -1231,7 +1252,143 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                 </div>
               </SettingsDisclosureSection>
 
-              {/* Step 1 折叠高级区 #3：JWT 无密钥鉴权与私有化域名 */}
+              {/* Step 1 折叠高级区 #3：SuperAgent 编排模式与输出可见性 */}
+              <SettingsDisclosureSection
+                groupId="lark-superagent-advanced"
+                fieldId="lark-superagent-settings"
+                icon={Zap}
+                title={L('SuperAgent 编排模式与输出可见性', 'SuperAgent Orchestration & Output Visibility')}
+                description={L('配置该机器人会话是否默认启用 SuperAgent 拆活编排，以及编排者 agent_text 回复与派生子会话过程如何回推到飞书（群内也可随时发送 /superagent on|off|once 临时切换）。', 'Configure default SuperAgent task delegation for this bot, how orchestrator agent_text replies push back asynchronously, and whether derived side-session progress is sent to Lark (/superagent on|off|once also works in chat).')}
+                open={superagentOpen}
+                onOpenChange={setSuperagentOpen}
+                customizedCount={superagentCustomizedCount}
+                summaryChips={[
+                  superagent.defaultMode === 'on'
+                    ? L('默认常开', 'Always On')
+                    : superagent.defaultMode === 'once'
+                      ? L('首轮单次', 'Once')
+                      : L('默认关闭', 'Off'),
+                  superagent.subtaskVisibility === 'verbose'
+                    ? L('子会话过程', 'Verbose')
+                    : superagent.subtaskVisibility === 'milestones'
+                      ? L('关键节点', 'Milestones')
+                      : L('仅编排汇总', 'Silent')
+                ]}
+              >
+                <div data-testid="lark-superagent-settings" className="overflow-hidden rounded-xl border border-zinc-200 bg-white">
+                  <SettingRow
+                    title={L("默认编排模式", "Default Orchestrator Mode")}
+                    description={superagent.defaultMode === 'on'
+                      ? L("新会话自动开启 SuperAgent 模式：自动拆活派子会话，子任务完成后异步督办并整理结论回推。", "New sessions start in SuperAgent mode: delegate side tasks and asynchronously push summarized conclusions.")
+                      : superagent.defaultMode === 'once'
+                        ? L("仅首轮启用编排，发完自动切回普通直执模式。", "Arms orchestration for the first turn only, then reverts to direct execution.")
+                        : L("默认关闭（普通直执模式）；群内仍可用 /superagent on 或在网页端按需临时开启。", "Off by default (direct execution); still toggleable via /superagent on or the Web UI.")}
+                  >
+                    <div data-testid="lark-superagent-default-mode" className="w-full min-[520px]:w-auto">
+                      <RowSegmented
+                        ariaLabel={L("默认编排模式", "Default Orchestrator Mode")}
+                        value={superagent.defaultMode}
+                        onChange={value => setSuperagent(prev => ({ ...prev, defaultMode: value === 'on' || value === 'once' ? value : 'off' }))}
+                        options={[
+                          { value: 'off', label: L("关闭", "Off") },
+                          { value: 'on', label: L("常开", "Always On") },
+                          { value: 'once', label: L("单轮", "Once") }
+                        ]}
+                      />
+                    </div>
+                  </SettingRow>
+                  <SettingRow
+                    title={L("编排者输出形式", "Orchestrator Delivery Format")}
+                    description={superagent.deliveryFormat === 'agent_text'
+                      ? L("将编排者每轮回复以纯文本 agent_text 推送到飞书（含派活说明与督办整理结论），避免冗余卡片。", "Sends orchestrator replies as clean agent_text messages (dispatch acks & async conclusions) without card chrome.")
+                      : superagent.deliveryFormat === 'card'
+                        ? L("强制以飞书卡片展示编排者进度与结论。", "Always render orchestrator updates and conclusions as Lark cards.")
+                        : L("跟随当前机器人上方的「静默回复 / Trace 卡片」设置。", "Follows the bot's Quiet Reply / Trace Card setting above.")}
+                  >
+                    <div data-testid="lark-superagent-delivery-format" className="w-full min-[520px]:w-auto">
+                      <RowSegmented
+                        ariaLabel={L("编排者输出形式", "Orchestrator Delivery Format")}
+                        value={superagent.deliveryFormat}
+                        onChange={value => setSuperagent(prev => ({ ...prev, deliveryFormat: value === 'agent_text' || value === 'card' ? value : 'inherit' }))}
+                        options={[
+                          { value: 'inherit', label: L("跟随设置", "Inherit") },
+                          { value: 'agent_text', label: L("纯文本", "agent_text") },
+                          { value: 'card', label: L("卡片", "Card") }
+                        ]}
+                      />
+                    </div>
+                  </SettingRow>
+                  <SettingRow
+                    title={L("编排者回复同步", "Orchestrator Reply Sync")}
+                    description={superagent.orchestratorReplyMode === 'final_only'
+                      ? L("跳过中间派活确认，待本批派生子任务全部收敛验收后，仅回推编排者整理出的最终结论。", "Skips intermediate dispatch acks and pushes only the final summarized conclusion once all tasks settle.")
+                      : L("同步编排者全部 agent_text 回复（包括接单派活确认、阶段汇总与最终验收结论）。", "Sends all orchestrator agent_text replies (dispatch acks, progress summaries, and final conclusions).")}
+                  >
+                    <div data-testid="lark-superagent-reply-mode" className="w-full min-[520px]:w-auto">
+                      <RowSegmented
+                        ariaLabel={L("编排者回复同步", "Orchestrator Reply Sync")}
+                        value={superagent.orchestratorReplyMode}
+                        onChange={value => setSuperagent(prev => ({ ...prev, orchestratorReplyMode: value === 'final_only' ? 'final_only' : 'all' }))}
+                        options={[
+                          { value: 'all', label: L("全部编排回复", "All Replies") },
+                          { value: 'final_only', label: L("仅最终结论", "Final Only") }
+                        ]}
+                      />
+                    </div>
+                  </SettingRow>
+                  <SettingRow
+                    title={L("派生子会话过程可见性", "Derived Side-Session Visibility")}
+                    description={superagent.subtaskVisibility === 'verbose'
+                      ? L("同步派生子会话的执行过程与产出（建议配合下方话题折叠，避免污染群主消息流）。", "Forwards derived side-session turns to Lark (pair with thread collapse to keep main chat clean).")
+                      : superagent.subtaskVisibility === 'milestones'
+                        ? L("仅在子任务启动、需要拍板或交付待验收时发送轻量节点提示，不刷过程日志。", "Sends lightweight milestone notices on subtask start, needs-input, and review-ready events.")
+                        : L("静默不发送子会话过程，群内仅看编排者统一整理后的回复，最清爽不刷屏。", "Silent: hides side-session chatter so chat only sees the orchestrator's clean summaries.")}
+                  >
+                    <div data-testid="lark-superagent-subtask-visibility" className="w-full min-[520px]:w-auto">
+                      <RowSegmented
+                        ariaLabel={L("派生子会话过程可见性", "Derived Side-Session Visibility")}
+                        value={superagent.subtaskVisibility}
+                        onChange={value => setSuperagent(prev => ({ ...prev, subtaskVisibility: value === 'milestones' || value === 'verbose' ? value : 'silent' }))}
+                        options={[
+                          { value: 'silent', label: L("仅编排汇总", "Silent") },
+                          { value: 'milestones', label: L("关键节点", "Milestones") },
+                          { value: 'verbose', label: L("子会话过程", "Verbose") }
+                        ]}
+                      />
+                    </div>
+                  </SettingRow>
+                  <SettingRow
+                    inline
+                    title={L("群聊话题内折叠过程", "Collapse Progress in Group Threads")}
+                    description={L("默认开启：在群聊里把子任务节点与异步结论优先回复到原消息的话题串下，保持群主消息流整洁。", "On by default: routes subtask milestones and async conclusions under the trigger message thread in group chats.")}
+                  >
+                    <Switch
+                      size="small"
+                      aria-label={L("群聊话题内折叠过程", "Collapse Progress in Group Threads")}
+                      checked={superagent.threadCollapse}
+                      onChange={() => setSuperagent(prev => ({ ...prev, threadCollapse: !prev.threadCollapse }))}
+                    />
+                  </SettingRow>
+                  {superagent.defaultMode !== 'off' && (!turnSync.enabled || !turnSync.sources.supervision) && (
+                    <div className="mx-3.5 mb-3 mt-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] leading-5 text-amber-800 sm:mx-4">
+                      <span className="flex min-w-0 flex-1 items-start gap-2">
+                        <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-600"/>
+                        <span>{L("提示：当前关闭了上方「回复风格、过程卡片与轮次同步 → 系统督办」，子任务完成后的异步验收结论将不会自动回推到飞书，建议保持开启。", "Tip: \"Reply Style, Trace Cards & Turn Sync → Supervision\" above is off; async conclusions after side tasks complete will not auto-push back to Lark unless enabled.")}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setDisplayOpen(true)}
+                        className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-accent underline-offset-2 hover:underline"
+                      >
+                        <span>{L("展开轮次同步", "Open Turn Sync")}</span>
+                        <ChevronRight size={12}/>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </SettingsDisclosureSection>
+
+              {/* Step 1 折叠高级区 #4：JWT 无密钥鉴权与私有化域名 */}
               <SettingsDisclosureSection
                 groupId="lark-auth-domain-advanced"
                 icon={KeyRound}

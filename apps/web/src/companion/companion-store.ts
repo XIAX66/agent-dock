@@ -9,6 +9,12 @@ export type CompanionBubble = { id: number; text: string; tone: BubbleTone; acti
 /** 首页输入框发给谁：开一个新对话，还是交给小猫（主会话）。 */
 export type HomeTarget = 'new' | 'companion';
 
+/** 便签抽屉作用域：默认主会话，或某个开启 SuperAgent 模式的普通会话，或全部编排便签。 */
+export type DrawerScope =
+  | { kind: 'main' }
+  | { kind: 'session'; sessionId: string; title?: string }
+  | { kind: 'all' };
+
 const INVITE_KEY = 'agentdock:companion-invite-dismissed';
 const TARGET_KEY = 'agentdock:home-target';
 
@@ -26,6 +32,7 @@ type CompanionUiStore = {
   drawerOpen: boolean;
   /** 每打开一次抽屉加一：抽屉内容按它重新挂载，便签每次都重新「落」一遍。 */
   drawerNonce: number;
+  drawerScope: DrawerScope;
   filter: NoteFilter;
   /** 打开抽屉时要闪一下的便签；nonce 让同一张便签可以被反复定位。 */
   highlight?: { taskId: string; nonce: number };
@@ -51,7 +58,8 @@ type CompanionUiStore = {
   ceremony?: { handoffId?: string; nonce: number };
   openCeremony(handoffId?: string): void;
   closeCeremony(): void;
-  openDrawer(options?: { filter?: NoteFilter; highlight?: string }): void;
+  openDrawer(options?: { filter?: NoteFilter; highlight?: string; scope?: DrawerScope }): void;
+  setDrawerScope(scope: DrawerScope): void;
   closeDrawer(): void;
   toggleDrawer(): void;
   setFilter(filter: NoteFilter): void;
@@ -75,6 +83,7 @@ const MAX_QUEUE = 3;
 export const useCompanionStore = create<CompanionUiStore>(set => ({
   drawerOpen: false,
   drawerNonce: 0,
+  drawerScope: { kind: 'main' },
   filter: 'all',
   queue: [],
   lastActiveAt: Date.now(),
@@ -87,6 +96,7 @@ export const useCompanionStore = create<CompanionUiStore>(set => ({
   openDrawer: options => set(state => ({
     drawerOpen: true,
     drawerNonce: state.drawerOpen ? state.drawerNonce : state.drawerNonce + 1,
+    drawerScope: options?.scope ?? (options?.highlight ? state.drawerScope : { kind: 'main' }),
     filter: options?.filter ?? (options?.highlight ? 'all' : state.filter),
     ...(options?.highlight ? { highlight: { taskId: options.highlight, nonce: (state.highlight?.nonce ?? 0) + 1 } } : {}),
     // 抽屉打开时便签就摆在眼前，气泡没有必要再播。
@@ -94,10 +104,11 @@ export const useCompanionStore = create<CompanionUiStore>(set => ({
     queue: [],
     lastActiveAt: Date.now()
   })),
+  setDrawerScope: scope => set({ drawerScope: scope }),
   closeDrawer: () => set({ drawerOpen: false }),
   toggleDrawer: () => set(state => state.drawerOpen
     ? { drawerOpen: false }
-    : { drawerOpen: true, drawerNonce: state.drawerNonce + 1, bubble: undefined, queue: [], lastActiveAt: Date.now() }),
+    : { drawerOpen: true, drawerNonce: state.drawerNonce + 1, drawerScope: { kind: 'main' }, bubble: undefined, queue: [], lastActiveAt: Date.now() }),
   setFilter: filter => set({ filter }),
   say: (text, tone = 'info', action) => set(state => {
     if (state.drawerOpen) return {};

@@ -47,8 +47,9 @@ export function useAssistantState(enabled = true) {
     refetchInterval: query => {
       const data = query.state.data as AssistantState | undefined;
       if (query.state.error) return 30_000;
-      if (!data?.mainSessionId) return 8_000;
-      const busy = isMainBusy(data.mainSession?.state) || data.tasks.some(task => task.state === 'running');
+      const hasRunningTask = Boolean(data?.tasks.some(task => task.state === 'running'));
+      if (!data?.mainSessionId) return hasRunningTask ? 2_500 : 8_000;
+      const busy = isMainBusy(data.mainSession?.state) || hasRunningTask;
       return busy ? 2_500 : 5_000;
     }
   });
@@ -131,7 +132,10 @@ export type CompanionInfo = {
   /** 当前主会话形象（旧服务端没有时为空，Kitten 会回退内置小猫）。 */
   pet?: AssistantCompanionPet;
   name: string;
+  /** 仅主会话（及历代前任）归属的未归档便签：驱动小猫心情、计数和气泡。 */
   tasks: AssistantTask[];
+  /** 全站所有编排会话（主会话 + 启用 SuperAgent 模式的普通会话）的未归档便签。 */
+  allTasks: AssistantTask[];
   counts: NoteCounts;
   /** 等用户确认发送的草稿（GitHub 评论、飞书回复）。 */
   pendingDrafts: number;
@@ -158,11 +162,29 @@ export function useCompanion(): CompanionInfo {
   const select = useCallback((sessions: Session[]) => sessions.find(session => session.id === mainId), [mainId]);
   const live = useQuery({ queryKey: ['sessions'], queryFn: api.sessions, refetchInterval: 2_000, refetchIntervalInBackground: true, enabled: Boolean(mainId), select }).data;
   const mainSession = mainId ? live ?? data?.mainSession ?? undefined : undefined;
-  const allTasks = data?.tasks ?? EMPTY_TASKS;
-  // 归档区的便签不上墙：计数、分区、气泡都只看墙上的。
-  const tasks = useMemo(() => allTasks.some(task => task.archivedAt) ? allTasks.filter(task => !task.archivedAt) : allTasks, [allTasks]);
-  const archivedTasks = useMemo(() => allTasks.some(task => task.archivedAt) ? allTasks.filter(task => task.archivedAt) : EMPTY_TASKS, [allTasks]);
+  const rawTasks = data?.tasks ?? EMPTY_TASKS;
   const lifecycle = data?.lifecycle ?? undefined;
+  const ancestorIds = lifecycle?.ancestorSessionIds;
+  // 全站未归档便签（含普通 SuperAgent 会话派出的任务）。
+  const allTasks = useMemo(
+    () => (rawTasks.some(task => task.archivedAt) ? rawTasks.filter(task => !task.archivedAt) : rawTasks),
+    [rawTasks]
+  );
+  // 主会话归属便签：严格隔离普通 SuperAgent 会话派活，避免污染小猫心情与计数。
+  const tasks = useMemo(() => {
+    if (!mainId) return EMPTY_TASKS;
+    return allTasks.filter(
+      task => !task.ownerSessionId || task.ownerSessionId === mainId || Boolean(ancestorIds?.includes(task.ownerSessionId))
+    );
+  }, [allTasks, mainId, ancestorIds]);
+  const archivedTasks = useMemo(() => {
+    if (!rawTasks.some(task => task.archivedAt)) return EMPTY_TASKS;
+    return rawTasks.filter(task => {
+      if (!task.archivedAt) return false;
+      if (!mainId) return false;
+      return !task.ownerSessionId || task.ownerSessionId === mainId || Boolean(ancestorIds?.includes(task.ownerSessionId));
+    });
+  }, [rawTasks, mainId, ancestorIds]);
   const stage = lifecycle?.cat?.lifeStage;
   const recent = useCompanionStore(store => store.recent);
   const lastActiveAt = useCompanionStore(store => store.lastActiveAt);
@@ -205,6 +227,7 @@ export function useCompanion(): CompanionInfo {
       ...(pet ? { pet } : {}),
       name,
       tasks,
+      allTasks,
       counts,
       pendingDrafts,
       mood,
@@ -225,7 +248,7 @@ export function useCompanion(): CompanionInfo {
       ...(lifecycle ? { lifecycle } : {}),
       ...(lifecycle?.cat ? { stage: lifecycle.cat.lifeStage, generation: lifecycle.cat.generation } : {})
     };
-  }, [state.isSuccess, mainId, mainSession, companion, pet, tasks, archivedTasks, lifecycle, pendingDrafts, maintenanceRunning, mainState, mainError, archived, mood, recent]);
+  }, [state.isSuccess, mainId, mainSession, companion, pet, tasks, allTasks, archivedTasks, lifecycle, pendingDrafts, maintenanceRunning, mainState, mainError, archived, mood, recent]);
 }
 
 /* ---------- 导航：小猫的各处入口都要能「去主会话 / 打开便签对应的会话 / 去认领」 ---------- */

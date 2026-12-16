@@ -1,14 +1,32 @@
-import { defaultLarkMentionOnProgressCard, type Locale } from '@agent-dock/agent-dock-shared';
+import {
+  DEFAULT_LARK_SUPERAGENT_CONFIG,
+  defaultLarkMentionOnProgressCard,
+  normalizeLarkSuperagentConfig,
+  type Locale
+} from '@agent-dock/agent-dock-shared';
 import type {
   LarkAssertionProviderType,
   LarkAuthMode,
   LarkBotConfig,
   LarkClientAssertionConfigInput,
   LarkJwtAlgorithm,
+  LarkSuperagentConfig,
+  LarkSuperagentConfigInput,
   LarkTurnSyncConfig,
   LarkTurnSyncConfigInput
 } from './api';
 import { bi, getCurrentLocale } from './i18n';
+
+export const DEFAULT_LARK_SUPERAGENT: LarkSuperagentConfig = {
+  ...DEFAULT_LARK_SUPERAGENT_CONFIG
+};
+
+export function normalizeLarkSuperagentForm(
+  input?: LarkSuperagentConfigInput | null,
+  fallback: LarkSuperagentConfig = DEFAULT_LARK_SUPERAGENT
+): LarkSuperagentConfig {
+  return normalizeLarkSuperagentConfig(input, fallback);
+}
 
 export const DEFAULT_LARK_TURN_SYNC: LarkTurnSyncConfig = {
   enabled: true,
@@ -70,7 +88,8 @@ export const DEFAULT_NEW_LARK_BOT_FORM = {
   queuedSteerFallbackToInterrupt: false,
   pushIntervalMs: 1_000,
   gateEnabled: false,
-  turnSync: DEFAULT_LARK_TURN_SYNC
+  turnSync: DEFAULT_LARK_TURN_SYNC,
+  superagent: DEFAULT_LARK_SUPERAGENT
 } as const;
 
 export type HardGateFormState = {

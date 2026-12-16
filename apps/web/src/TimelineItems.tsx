@@ -977,7 +977,7 @@ export const TimelineItem = memo(function TimelineItem({
   if (event.data.origin === 'injected') {
     const baseDetail = typeof event.data.detail === 'string' ? event.data.detail : '';
     const detail = sentPrompt && sentPrompt.length > baseDetail.length ? sentPrompt : baseDetail;
-    return <SupervisionNotice text={event.data.text} detail={detail} timestamp={event.timestamp}/>;
+    return <SupervisionNotice text={event.data.text} detail={detail} timestamp={event.timestamp} sessionId={sessionId}/>;
   }
   // 整理轮次 / 交接说明：系统发起的轮次，同样不是用户气泡。
   if (isSystemRoundOrigin(event.data.origin)) {

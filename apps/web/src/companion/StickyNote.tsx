@@ -1,11 +1,12 @@
 import { memo, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, Check, ChevronUp, Clock, ExternalLink, Hourglass, ListChecks, LoaderCircle, MessageCircleHeart, PanelRightOpen, PawPrint, PencilLine, Play, RotateCcw, Trash2, Unlink, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronUp, Clock, ExternalLink, Hourglass, ListChecks, LoaderCircle, MessageCircleHeart, PanelRightOpen, PawPrint, PencilLine, Play, RotateCcw, Trash2, Unlink, X, Zap } from 'lucide-react';
 import { api, type Agent, type AssistantReview, type AssistantTask } from '../api';
 import { AgentIcon } from '../AgentIcon';
 import { elapsedText, resolveElapsed } from '../elapsed';
 import { workspaceLabel } from '../session-groups';
 import { useElapsedNow } from '../useElapsedNow';
+import { useDockStore } from '../store';
 import { formatWaitingAge, isSafeHttpUrl, noteTilt, noteTone, noteToneLabel, resolveTaskWaitingMs, sinceLabel, tapeTilt, taskDisplayTitle } from './companion-model';
 import { burst, prefersReducedMotion } from './effects';
 import { useCompanion, useCompanionNav } from './useCompanion';
@@ -33,12 +34,14 @@ function checksFor(task: AssistantTask, review?: AssistantReview) {
  * 点一下展开成整行，看完成标准的验收勾选、最近一次验收意见，并能直接打开对应的侧边会话。
  * 状态变成「已验收」时盖一个章并撒一把彩纸；被定位（从督办提示、气泡点过来）时闪一圈。
  */
-export const StickyNote = memo(function StickyNote({ task, index, expanded, highlightNonce, kittenName, agent, now, onToggle }: {
+export const StickyNote = memo(function StickyNote({ task, index, expanded, highlightNonce, kittenName, ownerLabel, showOwnerBadge = false, agent, now, onToggle }: {
   task: AssistantTask;
   index: number;
   expanded: boolean;
   highlightNonce?: number;
   kittenName: string;
+  ownerLabel?: string;
+  showOwnerBadge?: boolean;
   agent?: Agent;
   now: number;
   onToggle(id: string): void;
@@ -48,6 +51,8 @@ export const StickyNote = memo(function StickyNote({ task, index, expanded, high
   const qc = useQueryClient();
   const nav = useCompanionNav();
   const companion = useCompanion();
+  const isNonMainOwner = Boolean(task.ownerSessionId && task.ownerSessionId !== companion.mainId);
+  const effectiveOwnerName = isNonMainOwner ? (ownerLabel || L("调度会话", "Orchestrator")) : kittenName;
   const article = useRef<HTMLElement>(null);
   const ring = useRef<HTMLSpanElement>(null);
   const tone = noteTone(task);
@@ -80,7 +85,7 @@ export const StickyNote = memo(function StickyNote({ task, index, expanded, high
   const supersededBy = task.supersededBy;
   const externalRef = task.externalRef;
   const successorFromState = supersededBy?.kind === 'task' && supersededBy.id
-    ? [...companion.tasks, ...companion.archivedTasks].find(candidate => candidate.id === supersededBy.id)
+    ? [...companion.allTasks, ...companion.archivedTasks].find(candidate => candidate.id === supersededBy.id)
     : undefined;
   const successorInfo = detail.data?.supersededByTask ?? (successorFromState ? {
     id: successorFromState.id,
@@ -139,8 +144,14 @@ export const StickyNote = memo(function StickyNote({ task, index, expanded, high
 
   const ask = () => {
     const store = useCompanionStore.getState();
-    store.draftForMain(L(`关于便签「${displayTitle}」（${task.id}）：`, `Regarding note "${displayTitle}" (${task.id}): `));
+    const draft = L(`关于便签「${displayTitle}」（${task.id}）：`, `Regarding note "${displayTitle}" (${task.id}): `);
     store.closeDrawer();
+    if (isNonMainOwner && task.ownerSessionId) {
+      useDockStore.getState().setSessionDraft(task.ownerSessionId, draft);
+      nav.openSession(task.ownerSessionId);
+      return;
+    }
+    store.draftForMain(draft);
     nav.openMain();
   };
   const openSession = (where: 'primary' | 'pane') => {
@@ -177,8 +188,8 @@ export const StickyNote = memo(function StickyNote({ task, index, expanded, high
         <button type="button" className="ui-note-action" data-primary={!task.sessionId || undefined} disabled={start.isPending} onClick={() => start.mutate()} aria-label={L(`${actionLabelPrefix}：开工`, `${actionLabelPrefix}: Start`)}>{start.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Play size={12}/>}<span className="ui-note-action-text">{L("开工", "Start")}</span></button>
       </HoverTooltip>
     )}
-    <HoverTooltip content={L(`把这张便签带去问${kittenName}`, `Ask ${kittenName} about this note`)} side="top">
-      <button type="button" className="ui-note-action" onClick={ask} aria-label={L(`${actionLabelPrefix}：问问${kittenName}`, `${actionLabelPrefix}: Ask ${kittenName}`)}><MessageCircleHeart size={12}/><span className="ui-note-action-text">{L("问问", "Ask ")}{kittenName}</span></button>
+    <HoverTooltip content={L(`把这张便签带去问${effectiveOwnerName}`, `Ask ${effectiveOwnerName} about this note`)} side="top">
+      <button type="button" className="ui-note-action" onClick={ask} aria-label={L(`${actionLabelPrefix}：问问${effectiveOwnerName}`, `${actionLabelPrefix}: Ask ${effectiveOwnerName}`)}><MessageCircleHeart size={12}/><span className="ui-note-action-text">{isNonMainOwner ? L("问调度", "Ask") : `${L("问问", "Ask ")}${kittenName}`}</span></button>
     </HoverTooltip>
     {task.adopted && task.sessionId && (
       <HoverTooltip content={confirmRelease ? L("再点一次确认解除接管（保留对话历史）", "Click again to release (keeps history)") : L("解除小猫接管，回归普通会话", "Release from companion back to normal session")} side="top">
@@ -220,6 +231,12 @@ export const StickyNote = memo(function StickyNote({ task, index, expanded, high
             >
               <Hourglass size={9}/>
               {waitingBadge}
+            </span>
+          )}
+          {showOwnerBadge && isNonMainOwner && ownerLabel && (
+            <span className="inline-flex max-w-[130px] items-center gap-0.5 truncate rounded-full border border-sky-200 bg-sky-50 px-1.5 py-px text-[10px] font-medium text-sky-700 dark:text-sky-300" title={L(`由 ${ownerLabel} 编排派发`, `Orchestrated by ${ownerLabel}`)}>
+              <Zap size={9} className="shrink-0"/>
+              <span className="truncate">{ownerLabel}</span>
             </span>
           )}
           {task.adopted && <span className="inline-flex items-center gap-0.5 rounded-full border border-amber-200 bg-amber-50 px-1.5 py-px text-[10px] font-medium text-amber-700"><PawPrint size={9}/>{L("已接管", "Adopted")}</span>}
@@ -336,7 +353,7 @@ export const StickyNote = memo(function StickyNote({ task, index, expanded, high
                 </li>)}
               </ul>
             </div>}
-            {latestReview?.note && <div className="rounded-lg bg-zinc-900/[.04] px-2.5 py-2 text-[12px] leading-5 text-zinc-600"><span className="font-medium text-zinc-800">{kittenName}{L("的验收意见：", "'s review:")}</span>{latestReview.note}</div>}
+            {latestReview?.note && <div className="rounded-lg bg-zinc-900/[.04] px-2.5 py-2 text-[12px] leading-5 text-zinc-600"><span className="font-medium text-zinc-800">{effectiveOwnerName}{L("的验收意见：", "'s review:")}</span>{latestReview.note}</div>}
             {expanded && detail.isLoading && <div className="flex items-center gap-1.5 text-[11.5px] text-zinc-400"><LoaderCircle size={11} className="animate-spin"/>{L("正在取验收记录…", "Loading review log…")}</div>}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-500">
               {task.cwd && <span title={task.cwd} className="truncate">📁 {workspaceLabel(task.cwd)}</span>}
