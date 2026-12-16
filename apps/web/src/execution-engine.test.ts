@@ -472,15 +472,28 @@ describe('Execution Engine timeline & degradation UI', () => {
     expect(zhHtml).toContain('Herdr 已连接（v0.9.5）');
     expect(zhHtml).toContain('共享默认会话');
     expect(zhHtml).toContain('Antigravity');
-    expect(zhHtml).toContain('Trae CLI JSONL');
-    expect(zhHtml).toContain('Herdr PTY 托管');
+    // 渐进式披露：默认折叠 3 个高级区块并展示已自定义摘要
+    expect(zhHtml).toContain('data-settings-disclosure="engines-per-agent-advanced"');
+    expect(zhHtml).toContain('data-settings-disclosure="engines-socket-advanced"');
+    expect(zhHtml).toContain('data-settings-disclosure="engines-adapters-advanced"');
+    expect(zhHtml).toContain('已覆写 2 个 Agent');
+
+    const zhExpandedHtml = renderToStaticMarkup(
+      createElement(QueryClientProvider, { client: zhQc },
+        createElement(I18nProvider, { locale: 'zh-CN' },
+          createElement(ExecutionEnginePanel, { initialOverview: overview, agents: sampleAgents, defaultOpenAdvanced: true })
+        )
+      )
+    );
+    expect(zhExpandedHtml).toContain('Trae CLI JSONL');
+    expect(zhExpandedHtml).toContain('Herdr PTY 托管');
 
     setLocalePreference('en-US');
     const enQc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const enHtml = renderToStaticMarkup(
       createElement(QueryClientProvider, { client: enQc },
         createElement(I18nProvider, { locale: 'en-US' },
-          createElement(ExecutionEnginePanel, { initialOverview: overview, agents: sampleAgents })
+          createElement(ExecutionEnginePanel, { initialOverview: overview, agents: sampleAgents, defaultOpenAdvanced: true })
         )
       )
     );
@@ -517,6 +530,24 @@ describe('Execution Engine timeline & degradation UI', () => {
     );
     expect(customEnHtml).toContain('Custom Socket');
     expect(customEnHtml.match(/[\u4e00-\u9fff]+/g)).toBeNull();
+  });
+
+  it('closes BUG-09 & BUG-01: uninstalled Herdr click guard, explicit error banners, and dirty guard wiring', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { dirname, join } = await import('node:path');
+    const { fileURLToPath } = await import('node:url');
+    const dir = dirname(fileURLToPath(import.meta.url));
+    const source = readFileSync(join(dir, 'ExecutionEnginePanel.tsx'), 'utf8');
+    // BUG-09: 未装 Herdr 时点击卡片不直接发 PUT defaultEngine='herder'，改为引导安装
+    expect(source).toContain('data-testid="herder-not-installed-guard"');
+    expect(source).toContain('const herderReady = Boolean(herderStatus?.binaryFound || herderStatus?.reachable)');
+    expect(source).toContain('setHerderInstallPromptOpen(true)');
+    // BUG-09: reProbe / saveSettings / updateAgentEngine 错误均显式渲染并可重试
+    expect(source).toContain('reProbe.error &&');
+    expect(source).toContain('saveSettings.error &&');
+    expect(source).toContain('updateAgentEngine.error &&');
+    // BUG-01: Socket 草稿接入脏状态拦截
+    expect(source).toContain("useSettingsDirtyGuard('execution-engines-socket'");
   });
 
   it('shows honest PTY degradation note in SessionUsagePopoverBody when usageMetrics is false', () => {

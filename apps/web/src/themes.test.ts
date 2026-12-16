@@ -88,6 +88,11 @@ describe('frontend theme engine & ThemeStudioDialog', () => {
       createElement(ThemeStudioDialog, { embedded: true, onClose: () => {}, onOpenLlmSettings: () => {}, initialTab: 'ai' })
     );
     expect(embeddedHtml).toContain('theme-ai-open-llm-settings');
+    // BUG-06: 彻底清理过期路径文案，更新至「大脑与引擎 → 模型与运行引擎」并暴露深链锚点
+    expect(embeddedHtml).not.toContain('Agent 与能力');
+    expect(embeddedHtml).not.toContain('Agents &amp; Capabilities');
+    expect(embeddedHtml).toContain('大脑与引擎 → 模型与运行引擎');
+    expect(embeddedHtml).toContain('data-settings-field="theme-ai-generator"');
   });
 
   it('renders VS Code import tab with dropzone and session upload hint', () => {

@@ -160,20 +160,33 @@ describe('TaskRecoverySettingsDialog', () => {
       items: [makeRecord({ status: 'pending_confirm' })]
     });
 
-    const html = renderToStaticMarkup(
+    const collapsedHtml = renderToStaticMarkup(
       createElement(QueryClientProvider, { client: queryClient },
         createElement(TooltipProvider, null,
           createElement(TaskRecoverySettingsDialog, { onClose: vi.fn(), onOpenSession: vi.fn() })
         )
       )
     );
-    expect(html).toContain('普通会话中断自动恢复');
-    expect(html).toContain('task-recovery-mode-auto');
-    expect(html).toContain('task-recovery-mode-confirm');
-    expect(html).toContain('task-recovery-mode-off');
-    expect(html).toContain('有效时间窗口');
-    expect(html).toContain('单任务最大自动恢复次数');
-    expect(html).toContain('多任务错峰启动间隔');
-    expect(html).toContain('重构账单导出接口并验证单测');
+    expect(collapsedHtml).toContain('普通会话中断自动恢复');
+    expect(collapsedHtml).toContain('task-recovery-mode-auto');
+    expect(collapsedHtml).toContain('task-recovery-mode-confirm');
+    expect(collapsedHtml).toContain('task-recovery-mode-off');
+    expect(collapsedHtml).toContain('data-settings-disclosure="recovery-advanced"');
+    expect(collapsedHtml).toContain('窗口 15 分钟');
+    expect(collapsedHtml).toContain('1 条审计记录');
+    expect(collapsedHtml).toContain('bg-scrim/35');
+    expect(collapsedHtml).not.toContain('bg-black/40');
+
+    const expandedHtml = renderToStaticMarkup(
+      createElement(QueryClientProvider, { client: queryClient },
+        createElement(TooltipProvider, null,
+          createElement(TaskRecoverySettingsDialog, { onClose: vi.fn(), onOpenSession: vi.fn(), defaultAdvancedOpen: true })
+        )
+      )
+    );
+    expect(expandedHtml).toContain('有效时间窗口');
+    expect(expandedHtml).toContain('单任务最大自动恢复次数');
+    expect(expandedHtml).toContain('多任务错峰启动间隔');
+    expect(expandedHtml).toContain('重构账单导出接口并验证单测');
   });
 });

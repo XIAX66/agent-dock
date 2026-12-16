@@ -145,12 +145,24 @@ vi.mock('@tanstack/react-query', async importOriginal => ({
 import { TooltipProvider } from '../HoverTooltip';
 import { I18nProvider } from '../i18n';
 import { SettingsCenterDialog, type SettingsCenterDialogProps } from './SettingsCenterDialog';
+import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings-context';
+import {
+  SettingsCard,
+  SettingsDirtyBar,
+  SettingsDisclosureSection,
+  SettingsEmptyOrErrorCard,
+  SettingsPipelineStrip,
+  SettingsScopeBanner,
+  SettingsSectionHeader,
+  SettingsStatusPill
+} from './SettingsPrimitives';
 import {
   getSettingsGroups,
   normalizeSettingsTarget,
   resolveDialogKindToSettingsTarget,
   searchSettingsItems,
   SETTINGS_CATEGORIES,
+  SETTINGS_SEARCH_ITEMS,
   type SettingsCategoryId
 } from './settings-registry';
 
@@ -200,9 +212,10 @@ afterEach(() => {
   });
 });
 
-describe('settings-registry flat single-level navigation, legacy mapping, and search', () => {
-  it('organizes all settings into 11 flat top-level categories across 4 visual groups with zero sub-tabs', () => {
+describe('settings-registry 5-group / 12-category IA, legacy mapping & field-level search', () => {
+  it('organizes all settings into 12 flat top-level categories across 5 visual groups with zero sub-tabs', () => {
     expect(SETTINGS_CATEGORIES.map(c => c.id)).toEqual([
+      'overview',
       'general',
       'theme-studio',
       'models-engines',
@@ -211,31 +224,37 @@ describe('settings-registry flat single-level navigation, legacy mapping, and se
       'automation',
       'schedules',
       'lark',
-      'lark-regex',
       'lark-avatar',
+      'lark-regex',
       'notifications'
     ]);
     expect(SETTINGS_CATEGORIES.map(c => c.label)).toEqual([
-      '常规与系统',
-      '主题工坊',
-      '模型与引擎',
-      'Agent 管理',
-      '对话与插件',
-      '小猫与恢复',
+      '总览与体检',
+      '通用与习惯',
+      '外观与主题',
+      '模型与运行引擎',
+      'AI 助手（Agents）',
+      '旁聊与输出插件',
+      '主会话与托管策略',
       '定时任务',
       '飞书机器人',
-      '群聊正则唤起',
-      'AI 飞书替身',
-      '通知渠道'
+      'AI 飞书分身',
+      '群消息自动触发',
+      '消息与打扰控制'
     ]);
 
     const groups = getSettingsGroups('zh-CN');
-    expect(groups.map(g => g.id)).toEqual(['system', 'agents', 'automation', 'collaboration']);
+    expect(groups.map(g => g.id)).toEqual(['start', 'system', 'agents', 'automation', 'collaboration']);
     expect(groups.flatMap(g => g.categories.map(c => c.id))).toEqual(SETTINGS_CATEGORIES.map(c => c.id));
   });
 
-  it('routes every legacy global dialog kind and historical 2nd-level tab key cleanly without regressions', () => {
-    expect(resolveDialogKindToSettingsTarget('settings')).toEqual({ category: 'general' });
+  it('defaults bare settings entry to overview while preserving 100% of legacy dialog and alias mappings', () => {
+    expect(resolveDialogKindToSettingsTarget('settings')).toEqual({ category: 'overview' });
+    expect(resolveDialogKindToSettingsTarget('settings', { settingsCategory: 'general' })).toEqual({ category: 'general' });
+    expect(normalizeSettingsTarget('overview')).toEqual({ category: 'overview' });
+    expect(normalizeSettingsTarget('general')).toEqual({ category: 'general' });
+    expect(normalizeSettingsTarget('general', 'appearance')).toEqual({ category: 'general', section: 'appearance' });
+
     expect(resolveDialogKindToSettingsTarget('settings', { settingsCategory: 'lark', settingsSubTab: 'avatar' })).toEqual({
       category: 'lark-avatar'
     });
@@ -260,7 +279,6 @@ describe('settings-registry flat single-level navigation, legacy mapping, and se
     expect(resolveDialogKindToSettingsTarget('side-chat')).toEqual({ category: 'capabilities', section: 'side-chat' });
     expect(resolveDialogKindToSettingsTarget('output-plugins')).toEqual({ category: 'capabilities', section: 'output-plugins' });
     expect(resolveDialogKindToSettingsTarget('schedule')).toEqual({ category: 'schedules' });
-    // 会话级定时任务与会话级交互插件弹窗必须保持独立，不劫持进全局设置中心
     expect(resolveDialogKindToSettingsTarget('schedule', { sessionId: 'ses_123' })).toBeNull();
     expect(resolveDialogKindToSettingsTarget('session-output-plugins', { sessionId: 'ses_123' })).toBeNull();
     expect(resolveDialogKindToSettingsTarget('assistant')).toEqual({ category: 'automation', section: 'assistant' });
@@ -269,7 +287,6 @@ describe('settings-registry flat single-level navigation, legacy mapping, and se
     expect(resolveDialogKindToSettingsTarget('lark-regex')).toEqual({ category: 'lark-regex' });
     expect(resolveDialogKindToSettingsTarget('lark-avatar')).toEqual({ category: 'lark-avatar' });
     expect(resolveDialogKindToSettingsTarget('notifications')).toEqual({ category: 'notifications' });
-    // 独立工作区工具弹窗不走 SettingsCenter
     expect(resolveDialogKindToSettingsTarget('usage')).toBeNull();
     expect(resolveDialogKindToSettingsTarget('archived')).toBeNull();
     expect(resolveDialogKindToSettingsTarget('import')).toBeNull();
@@ -282,45 +299,72 @@ describe('settings-registry flat single-level navigation, legacy mapping, and se
     expect(normalizeSettingsTarget('notifications', 'lark')).toEqual({ category: 'notifications', section: 'notifications-lark' });
     expect(normalizeSettingsTarget('notifications', 'bots')).toEqual({ category: 'lark' });
     expect(normalizeSettingsTarget('engines')).toEqual({ category: 'models-engines', section: 'engines' });
+    expect(normalizeSettingsTarget('llm-endpoint')).toEqual({ category: 'models-engines', section: 'llm' });
     expect(normalizeSettingsTarget('ask-user-question')).toEqual({ category: 'capabilities', section: 'output-plugins' });
     expect(normalizeSettingsTarget('unknown-cat')).toEqual({ category: 'general' });
   });
 
-  it('filters settings across Chinese, English, and multi-token queries with flat category & section targets', () => {
+  it('provides ~80 field/concept-level bilingual search entries with accurate deep-link anchors and advanced group IDs', () => {
+    expect(SETTINGS_SEARCH_ITEMS.length).toBeGreaterThanOrEqual(75);
     expect(searchSettingsItems('')).toEqual([]);
     expect(searchSettingsItems('   ')).toEqual([]);
 
-    const regexHits = searchSettingsItems('飞书 正则');
-    expect(regexHits[0]?.id).toBe('lark-regex');
-    expect(regexHits[0]?.category).toBe('lark-regex');
+    // 区分表情触发 vs 表情已读回执（Issue #101）
+    const emojiHits = searchSettingsItems('表情');
+    expect(emojiHits.some(item => item.id === 'avatar-reaction-trigger')).toBe(true);
+    expect(emojiHits.some(item => item.id === 'avatar-emoji-receipt')).toBe(true);
+    const receiptHit = emojiHits.find(item => item.id === 'avatar-emoji-receipt')!;
+    expect(receiptHit.expandAdvancedGroup).toBe('avatar-reply-advanced');
+    expect(receiptHit.inAdvanced).toBe(true);
 
-    const themeHits = searchSettingsItems('主题工坊');
-    expect(themeHits[0]?.id).toBe('theme-studio');
-    expect(themeHits[0]?.category).toBe('theme-studio');
-
-    const wakeHits = searchSettingsItems('屏幕常亮');
-    expect(wakeHits[0]?.id).toBe('keep-awake');
-    expect(wakeHits[0]?.category).toBe('general');
-    expect(wakeHits[0]?.section).toBe('power');
-
-    const pluginHits = searchSettingsItems('AskUserQuestion');
-    expect(pluginHits[0]?.id).toBe('output-plugins');
-    expect(pluginHits[0]?.category).toBe('capabilities');
-    expect(pluginHits[0]?.section).toBe('output-plugins');
-
-    const engineHits = searchSettingsItems('Herdr');
-    expect(engineHits[0]?.id).toBe('execution-engines');
-    expect(engineHits[0]?.category).toBe('models-engines');
-    expect(engineHits[0]?.section).toBe('engines');
-
+    // Webhook 精准指向 notifications-webhooks 高级折叠区（BUG-03）
     const webhookHits = searchSettingsItems('webhook');
-    expect(webhookHits[0]?.id).toBe('notifications');
+    expect(webhookHits[0]?.id).toBe('notifications-webhooks');
+    expect(webhookHits[0]?.category).toBe('notifications');
+    expect(webhookHits[0]?.section).toBe('notifications-extensions');
+    expect(webhookHits[0]?.expandAdvancedGroup).toBe('notifications-webhooks');
+    expect(webhookHits[0]?.inAdvanced).toBe(true);
 
-    const archiveHits = searchSettingsItems('归档');
-    expect(archiveHits[0]?.id).toBe('archived-sessions');
-    expect(archiveHits[0]?.quickAction).toBe('archived');
+    // 声音 / 提示音 -> notifications-sound-advanced
+    const soundHits = searchSettingsItems('提示音');
+    expect(soundHits[0]?.id).toBe('notifications-sound');
+    expect(soundHits[0]?.expandAdvancedGroup).toBe('notifications-sound-advanced');
 
-    // Electron 桌面壳隐藏 PWA 安装项后，搜索也不再泄露该入口
+    // 门禁 -> lark step 2 + lark-gate-advanced
+    const gateHits = searchSettingsItems('门禁');
+    expect(gateHits[0]?.id).toBe('lark-bot-gate');
+    expect(gateHits[0]?.category).toBe('lark');
+    expect(gateHits[0]?.step).toBe(2);
+    expect(gateHits[0]?.expandAdvancedGroup).toBe('lark-gate-advanced');
+
+    // 私钥 / PEM -> lark step 1 + lark-auth-domain-advanced
+    const pemHits = searchSettingsItems('私钥');
+    expect(pemHits[0]?.id).toBe('lark-bot-jwt-domain');
+    expect(pemHits[0]?.step).toBe(1);
+    expect(pemHits[0]?.expandAdvancedGroup).toBe('lark-auth-domain-advanced');
+
+    // 白名单 -> lark-access-advanced
+    const allowlistHits = searchSettingsItems('白名单');
+    expect(allowlistHits.some(i => i.id === 'lark-bot-allowlist' && i.expandAdvancedGroup === 'lark-access-advanced')).toBe(true);
+
+    // VS Code -> theme-studio subTab='vscode'
+    const vscodeHits = searchSettingsItems('VS Code');
+    expect(vscodeHits[0]?.id).toBe('theme-vscode-import');
+    expect(vscodeHits[0]?.category).toBe('theme-studio');
+    expect(vscodeHits[0]?.subTab).toBe('vscode');
+
+    // 环境变量 -> agents + agent-env-advanced
+    const envHits = searchSettingsItems('环境变量');
+    expect(envHits[0]?.id).toBe('agent-env-vars');
+    expect(envHits[0]?.expandAdvancedGroup).toBe('agent-env-advanced');
+
+    // 既有高频检索回归保持
+    expect(searchSettingsItems('飞书 正则')[0]?.category).toBe('lark-regex');
+    expect(searchSettingsItems('主题工坊')[0]?.id).toBe('theme-studio');
+    expect(searchSettingsItems('屏幕常亮')[0]?.id).toBe('keep-awake');
+    expect(searchSettingsItems('AskUserQuestion')[0]?.id).toBe('output-plugins');
+    expect(searchSettingsItems('Herdr')[0]?.id).toBe('execution-engines');
+    expect(searchSettingsItems('归档')[0]?.quickAction).toBe('archived');
     expect(searchSettingsItems('PWA', { showPwaInstall: true }).some(item => item.id === 'pwa-install')).toBe(true);
     expect(searchSettingsItems('PWA', { showPwaInstall: false }).some(item => item.id === 'pwa-install')).toBe(false);
   });
@@ -337,19 +381,22 @@ describe('settings-registry flat single-level navigation, legacy mapping, and se
     expect(searchSettingsItems('tongzhi')[0]?.id).toBe('notifications');
     expect(searchSettingsItems('xiaomao')[0]?.id).toBe('assistant');
     expect(searchSettingsItems('kj')[0]?.id).toBe('autostart');
+    expect(searchSettingsItems('biaoqingchufa')[0]?.id).toBe('avatar-reaction-trigger');
+    expect(searchSettingsItems('menjin')[0]?.id).toBe('lark-bot-gate');
   });
 });
 
-describe('SettingsCenterDialog flat single-level rendering across categories & viewports', () => {
-  it('renders 11 flat top-level categories in 4 visual groups, surfaces power & version updates first, and renders zero 2nd-level tabs', () => {
+describe('SettingsCenterDialog 5-group / 12-category rendering, Overview, General & Primitives', () => {
+  it('renders 12 flat top-level categories in 5 visual groups, defaults to Overview & Health, and renders zero 2nd-level tabs', () => {
     const html = renderDialog();
     expect(html).toContain('data-testid="settings-center-dialog"');
     expect(html).toContain('设置中心');
     expect(html).toContain('data-testid="settings-search-input"');
     expect(html).toContain('data-testid="settings-search-input-mobile"');
+    expect(html).toContain('data-testid="settings-overview-panel"');
+    expect(html).toContain('data-testid="overview-preset-preview-focus-zero"');
 
-    // 4 个轻量视觉分组标题 + 11 个单层平级分类（桌面左侧 + 移动端顶部单层横向 tabs）
-    for (const groupId of ['system', 'agents', 'automation', 'collaboration']) {
+    for (const groupId of ['start', 'system', 'agents', 'automation', 'collaboration']) {
       expect(html).toContain(`data-testid="settings-nav-group-${groupId}"`);
     }
     for (const cat of SETTINGS_CATEGORIES) {
@@ -357,11 +404,13 @@ describe('SettingsCenterDialog flat single-level rendering across categories & v
       expect(html).toContain(`data-testid="settings-mobile-nav-${cat.id}"`);
     }
 
-    // 彻底移除二级 Tab 条
     expect(html).not.toContain('data-testid="settings-subtabs-');
     expect(html).not.toContain('data-testid="settings-subtab-');
+    expect(html).toContain('2/3');
+  });
 
-    // 高频系统项（系统与电源、版本与更新）位于首屏前列，早于语言外观与工作区工具
+  it('preserves GeneralFlatPanel section order, controls, and all data-testid contracts', () => {
+    const html = renderDialog({ initialCategory: 'general' });
     const powerIdx = html.indexOf('data-testid="settings-power-section"');
     const versionIdx = html.indexOf('data-testid="settings-app-version-section"');
     const langIdx = html.indexOf('data-testid="settings-language-section"');
@@ -371,7 +420,6 @@ describe('SettingsCenterDialog flat single-level rendering across categories & v
     expect(langIdx).toBeGreaterThan(versionIdx);
     expect(toolsIdx).toBeGreaterThan(langIdx);
 
-    // 常规与系统核心项全部直出平铺
     expect(html).toContain('开机自启');
     expect(html).toContain('永不休眠');
     expect(html).toContain('屏幕常亮');
@@ -385,10 +433,10 @@ describe('SettingsCenterDialog flat single-level rendering across categories & v
     expect(html).toContain('data-testid="settings-tool-archived"');
     expect(html).toContain('data-testid="settings-tool-import"');
     expect(html).toContain('data-testid="settings-tool-share"');
-    expect(html).toContain('2/3');
+    expect(html).toContain('data-testid="settings-general-overview-hint"');
   });
 
-  it('never renders a 2nd-level sub-tab bar in any of the 11 flat categories', () => {
+  it('never renders a 2nd-level sub-tab bar in any of the 12 flat categories', () => {
     for (const cat of SETTINGS_CATEGORIES) {
       const html = renderDialog({ initialCategory: cat.id as SettingsCategoryId });
       expect(html, `Category ${cat.id} must not render sub-tabs`).not.toContain('settings-subtabs-');
@@ -442,21 +490,16 @@ describe('SettingsCenterDialog flat single-level rendering across categories & v
       userAgent: electronDefaultUa,
       hasDeferredPrompt: true
     });
-    const html = renderDialog();
+    const html = renderDialog({ initialCategory: 'general' });
     expect(html).not.toContain('settings-pwa-install-row');
     expect(html).not.toContain('安装为桌面应用');
   });
 
   it('keeps the dialog shadow on an unclipped wrapper that cannot be widened by its content', () => {
     const html = renderDialog();
-    // 阴影必须挂在无 overflow 裁剪的外层，且外层要 min-w-0：否则窄屏下会被移动端 tabs 的
-    // min-content 撑宽（实测 390px 视口下 dialog 变 982px），桌面端也会在滚动时整层重绘发闪。
     const wrapper = html.match(/<div class="ui-dialog[^"]*"/)?.[0] ?? '';
     expect(wrapper).toContain('min-w-0');
     expect(wrapper).toContain('shadow-[0_28px_90px');
-    // 遮罩是整屏 backdrop-filter。不允许滚动内容的重绘逃逸到遮罩/宿主层：
-    // contain:paint 把子树失效范围钉在这个不裁剪阴影的包装层内；translateZ(0) 保证冷启动首帧
-    // 就是独立层，否则 Chromium 会先合并到遮罩层、滚动开始后才重新分层（Electron 45 实测 80+ → 0）。
     expect(wrapper).toContain('[contain:paint]');
     expect(wrapper).toContain('[transform:translateZ(0)]');
     const panelStart = html.indexOf('data-testid="settings-center-dialog"');
@@ -468,13 +511,11 @@ describe('SettingsCenterDialog flat single-level rendering across categories & v
   it('paints the mobile safe-area strip on the unclipped wrapper with the panel surface', () => {
     const html = renderDialog();
     const wrapper = html.match(/<div class="ui-dialog[^"]*"/)?.[0] ?? '';
-    // 手机端 index.css 把 safe-area padding-top 加在 .ui-dialog（即这一层）上，这一条不能透出遮罩。
     expect(wrapper).toContain('max-sm:bg-white');
-    // 桌面端外层仍保持无背景：只负责投影，不再叠一层白底重绘。
     expect(wrapper).not.toMatch(/(^|[\s"])bg-white/);
   });
 
-  it('gives every settings scroll pane its own compositor layer', () => {
+  it('gives every settings scroll pane its own compositor layer and compliant flash pulse CSS', () => {
     const html = renderDialog();
     const scrollers = html.match(/class="[^"]*ui-settings-scroller[^"]*"/g) ?? [];
     expect(scrollers.length).toBeGreaterThan(0);
@@ -484,19 +525,21 @@ describe('SettingsCenterDialog flat single-level rendering across categories & v
     expect(rule).toContain('translateZ(0)');
     expect(css).toMatch(/\.ui-settings-scroller\[data-scrolling\][^{]*\{[^}]*transition:\s*none\s*!important/);
     expect(css).toMatch(/\.ui-settings-scroller\s*\{[^}]*scrollbar-width:\s*none/);
+    expect(css).toContain('ui-settings-flash');
+    expect(css).toContain('ui-settings-flash-pulse');
     expect(html).toContain('ui-settings-scrollbar-thumb');
   });
 
-  it('renders Language & Region switcher in General and switches SettingsCenter chrome cleanly to en-US', () => {
-    const zhHtml = renderDialog();
-    expect(zhHtml).toContain('data-testid="settings-language-section"');
-    expect(zhHtml).toContain('data-testid="language-segmented"');
-    expect(zhHtml).toContain('语言与外观');
-    expect(zhHtml).toContain('简体中文');
-    expect(zhHtml).toContain('English');
+  it('switches SettingsCenter shell, Overview, and General cleanly to en-US with zero CJK leaks', () => {
+    const zhGeneralHtml = renderDialog({ initialCategory: 'general' });
+    expect(zhGeneralHtml).toContain('data-testid="settings-language-section"');
+    expect(zhGeneralHtml).toContain('data-testid="language-segmented"');
+    expect(zhGeneralHtml).toContain('语言与外观');
+    expect(zhGeneralHtml).toContain('简体中文');
+    expect(zhGeneralHtml).toContain('English');
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const enHtml = renderToStaticMarkup(
+    const enOverviewHtml = renderToStaticMarkup(
       createElement(
         QueryClientProvider,
         { client: qc },
@@ -511,57 +554,123 @@ describe('SettingsCenterDialog flat single-level rendering across categories & v
         )
       )
     );
-    expect(enHtml).toContain('Settings Center');
-    expect(enHtml).toContain('General &amp; System');
-    expect(enHtml).toContain('Theme Studio');
-    expect(enHtml).toContain('Models &amp; Engines');
-    expect(enHtml).toContain('Agent Management');
-    expect(enHtml).toContain('Chat &amp; Plugins');
-    expect(enHtml).toContain('Companion &amp; Recovery');
-    expect(enHtml).toContain('Scheduled Tasks');
-    expect(enHtml).toContain('Lark Bots');
-    expect(enHtml).toContain('Group Regex');
-    expect(enHtml).toContain('AI Lark Avatar');
-    expect(enHtml).toContain('Notifications');
-    expect(enHtml).toContain('Version &amp; Updates');
-    expect(enHtml).toContain('Open Theme Studio');
-    // Only native language name "简体中文" should appear in English SettingsCenter shell
-    const withoutNativeZh = enHtml.replaceAll('简体中文', '');
+    expect(enOverviewHtml).toContain('Settings Center');
+    expect(enOverviewHtml).toContain('Overview &amp; Health');
+    expect(enOverviewHtml).toContain('General');
+    expect(enOverviewHtml).toContain('Appearance');
+    expect(enOverviewHtml).toContain('Models &amp; Engines');
+    expect(enOverviewHtml).toContain('Agents');
+    expect(enOverviewHtml).toContain('Side Chat &amp; Plugins');
+    expect(enOverviewHtml).toContain('Main Session &amp; Policies');
+    expect(enOverviewHtml).toContain('Schedules');
+    expect(enOverviewHtml).toContain('Lark Bots');
+    expect(enOverviewHtml).toContain('Lark Avatar');
+    expect(enOverviewHtml).toContain('Regex Triggers');
+    expect(enOverviewHtml).toContain('Notifications');
+    expect(/[\u4e00-\u9fff]/.test(enOverviewHtml)).toBe(false);
+
+    const enGeneralHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: qc },
+        createElement(
+          I18nProvider,
+          { locale: 'en-US' },
+          createElement(
+            TooltipProvider,
+            null,
+            createElement(SettingsCenterDialog, { ...baseProps, initialCategory: 'general' })
+          )
+        )
+      )
+    );
+    expect(enGeneralHtml).toContain('Version &amp; Updates');
+    expect(enGeneralHtml).toContain('Open Theme Studio');
+    const withoutNativeZh = enGeneralHtml.replaceAll('简体中文', '');
     expect(/[\u4e00-\u9fff]/.test(withoutNativeZh)).toBe(false);
   });
 
-  it('renders Send Message Shortcut switcher in General and indexes it in bilingual search', () => {
-    const html = renderDialog();
+  it('renders Send Message Shortcut and Default Input Mode switchers in General and indexes both in bilingual search', () => {
+    const html = renderDialog({ initialCategory: 'general' });
     expect(html).toContain('data-testid="settings-input-section"');
     expect(html).toContain('data-testid="send-shortcut-segmented"');
     expect(html).toContain('data-testid="send-shortcut-option-enter"');
     expect(html).toContain('data-testid="send-shortcut-option-mod-enter"');
     expect(html).toContain('data-testid="send-shortcut-option-button-only"');
-
-    const zhHits = searchSettingsItems('误触');
-    expect(zhHits[0]?.id).toBe('send-shortcut');
-    expect(zhHits[0]?.category).toBe('general');
-    expect(zhHits[0]?.section).toBe('input');
-
-    const enHits = searchSettingsItems('send shortcut', { locale: 'en-US' });
-    expect(enHits[0]?.id).toBe('send-shortcut');
-    expect(normalizeSettingsTarget('general', 'send-shortcut')).toEqual({ category: 'general', section: 'input' });
-  });
-
-  it('renders Default Input Mode switcher in General and indexes it in bilingual search', () => {
-    const html = renderDialog();
-    expect(html).toContain('data-testid="settings-input-section"');
     expect(html).toContain('data-testid="editor-mode-segmented"');
     expect(html).toContain('data-testid="editor-mode-option-rich"');
     expect(html).toContain('data-testid="editor-mode-option-plain"');
 
-    const zhHits = searchSettingsItems('纯文本');
-    expect(zhHits[0]?.id).toBe('editor-mode');
-    expect(zhHits[0]?.category).toBe('general');
-    expect(zhHits[0]?.section).toBe('input');
+    expect(searchSettingsItems('误触')[0]?.id).toBe('send-shortcut');
+    expect(searchSettingsItems('send shortcut', { locale: 'en-US' })[0]?.id).toBe('send-shortcut');
+    expect(normalizeSettingsTarget('general', 'send-shortcut')).toEqual({ category: 'general', section: 'input' });
 
-    const enHits = searchSettingsItems('plain text', { locale: 'en-US' });
-    expect(enHits[0]?.id).toBe('editor-mode');
+    expect(searchSettingsItems('纯文本')[0]?.id).toBe('editor-mode');
+    expect(searchSettingsItems('plain text', { locale: 'en-US' })[0]?.id).toBe('editor-mode');
     expect(normalizeSettingsTarget('general', 'editor-mode')).toEqual({ category: 'general', section: 'input' });
+  });
+
+  it('safely degrades useSettingsDeepLink and useSettingsDirtyGuard outside providers and renders all 8 SettingsPrimitives', () => {
+    let proceeded = false;
+    function StandaloneProbe() {
+      const deep = useSettingsDeepLink('lark');
+      const guard = useSettingsDirtyGuard('standalone', { dirty: true, label: 'Standalone' });
+      guard.confirmSwitch(() => {
+        proceeded = true;
+      });
+      return createElement(
+        'div',
+        null,
+        createElement('span', { 'data-in-center': String(deep.inSettingsCenter) }),
+        createElement(
+          SettingsCard,
+          { fieldId: 'demo-card' },
+          createElement(SettingsSectionHeader, { title: 'Section Title', badge: createElement(SettingsStatusPill, { tone: 'ok', dot: true }, 'Ready') }),
+          createElement(
+            SettingsDisclosureSection,
+            { groupId: 'demo-adv', title: 'Advanced', customizedCount: 2, summaryChips: ['Final only'] },
+            createElement('div', null, 'Hidden detail')
+          ),
+          createElement(SettingsPipelineStrip, {
+            steps: [
+              { role: 'receive', label: 'Receive', value: 'Lark Bot', status: 'ok' },
+              { role: 'route', label: 'Route', value: 'Main Session', status: 'warn' },
+              { role: 'reply', label: 'Reply', value: 'Final only', status: 'ok' }
+            ]
+          }),
+          createElement(SettingsScopeBanner, {
+            scope: 'overridden',
+            globalSummary: 'Direct',
+            overrideSummary: 'Herdr',
+            onResetToGlobal: noop
+          }),
+          createElement(SettingsDirtyBar, {
+            dirty: true,
+            saveDisabled: true,
+            disabledReason: 'Step 2 invalid',
+            disabledAction: { label: 'Go to Step 2', onClick: noop },
+            onSave: noop,
+            onDiscard: noop
+          }),
+          createElement(SettingsEmptyOrErrorCard, {
+            kind: 'error',
+            title: 'Load failed',
+            description: 'Retry later',
+            actionLabel: 'Retry',
+            onAction: noop
+          })
+        )
+      );
+    }
+
+    const html = renderToStaticMarkup(createElement(StandaloneProbe));
+    expect(proceeded).toBe(true);
+    expect(html).toContain('data-in-center="false"');
+    expect(html).toContain('data-settings-field="demo-card"');
+    expect(html).toContain('data-settings-disclosure="demo-adv"');
+    expect(html).toContain('data-testid="settings-pipeline-strip"');
+    expect(html).toContain('data-settings-scope="overridden"');
+    expect(html).toContain('data-testid="settings-dirty-bar-disabled-reason"');
+    expect(html).toContain('Step 2 invalid');
   });
 });

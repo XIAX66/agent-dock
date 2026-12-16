@@ -130,5 +130,14 @@ describe('LarkRegexTriggerDialog utils & UI consistency', () => {
     expect(dialogSource).toContain('data-testid="lark-regex-expand-prompt"');
     expect(dialogSource).toContain('data-testid="lark-regex-toggle-preview"');
     expect(dialogSource).toContain('threadTriggerPolicy');
+    // BUG-01, BUG-03, BUG-06: 脏状态守卫、渐进式披露折叠区与带参深链跳飞书第 2 步
+    expect(dialogSource).toContain("useSettingsDirtyGuard('lark-regex'");
+    expect(dialogSource).toContain('confirmBeforeSwitch(');
+    expect(dialogSource).toContain('groupId="regex-filter-advanced"');
+    expect(dialogSource).toContain('groupId="regex-backfill-advanced"');
+    expect(dialogSource).toContain('data-testid="lark-regex-fix-bot-btn"');
+    expect(dialogSource).toContain("category: 'lark'");
+    expect(dialogSource).toContain('itemId: targetAppId');
+    expect(dialogSource).toContain('step: targetStep');
   });
 });

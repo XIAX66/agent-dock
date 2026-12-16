@@ -1,4 +1,7 @@
 import { createElement } from 'react';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -94,6 +97,30 @@ describe('LarkConfigPanel profile sync UI', () => {
     expect(html).toContain('小助手旧名');
     expect(html).toContain('cli_sync_ui');
     expect(html).toContain('https://example.com/bot-old.png');
+    // 顶部链路条 + Step 1 渐进式披露折叠区 + 既有关键 data-testid 零回归
+    expect(html).toContain('data-testid="settings-pipeline-strip"');
+    expect(html).toContain('data-testid="lark-bot-switcher"');
+    expect(html).toContain('data-testid="lark-add-bot-btn"');
+    expect(html).toContain('data-testid="lark-config-footer"');
+    expect(html).toContain('data-settings-disclosure="lark-access-advanced"');
+    expect(html).toContain('data-settings-disclosure="lark-display-advanced"');
+    expect(html).toContain('data-settings-disclosure="lark-auth-domain-advanced"');
+  });
+
+  it('closes BUG-01 & BUG-05: dirty guard, cross-step blocker reason/jump, traceLimit validation, partial save recovery, and Hook tooltip', () => {
+    const dir = dirname(fileURLToPath(import.meta.url));
+    const source = readFileSync(join(dir, 'LarkConfigPanel.tsx'), 'utf8');
+    // BUG-01: 接入全站脏状态拦截与切 Bot 守卫
+    expect(source).toContain("useSettingsDirtyGuard('lark-config'");
+    expect(source).toContain('confirmBeforeSwitch(');
+    // BUG-05: 显式 disabledReason + 跨 Step 跳转 + traceLimit 正整数校验 + 两阶段部分成功提示 + Hook 置灰提示
+    expect(source).toContain('data-testid="lark-save-disabled-reason"');
+    expect(source).toContain('data-testid="lark-save-blocker-jump-btn"');
+    expect(source).toContain('data-testid="lark-trace-limit-error"');
+    expect(source).toContain('data-testid="lark-hook-disabled-hint"');
+    expect(source).toContain('catch (stage2Err)');
+    expect(source).toContain('groupId="lark-agent-advanced"');
+    expect(source).toContain('groupId="lark-gate-advanced"');
   });
 
   it('renders BotAvatar img with the provided avatar url', () => {

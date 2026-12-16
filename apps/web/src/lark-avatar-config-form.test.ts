@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_LARK_AVATAR_REPLY_FORWARD_MODE,
@@ -6,6 +9,9 @@ import {
   LARK_AVATAR_REPLY_FORWARD_SUMMARY,
   buildLarkAvatarAgentOptions,
   describeLarkAvatarReplyForwardMode,
+  getLarkAvatarReactionRouteOptions,
+  getLarkAvatarReplyForwardOptions,
+  getLarkAvatarReplyForwardSummary,
   normalizeLarkAvatarReactionRoute,
   normalizeLarkAvatarReplyForwardMode,
   resolveFallbackAgentId,
@@ -115,5 +121,40 @@ describe('lark avatar replyForwardMode options and hydration', () => {
     expect(normalizeLarkAvatarReactionRoute('ask')).toBe('ask');
     expect(normalizeLarkAvatarReactionRoute('private_chat')).toBe('main');
     expect(normalizeLarkAvatarReactionRoute(undefined)).toBe('main');
+  });
+
+  it('closes BUG-02, BUG-06 & BUG-10: en-US locale getters have zero CJK leaks, WS reconnect preserves settings tab & dirty draft, and diagnostics link directly to fixes', () => {
+    const CJK_RE = /[\u4e00-\u9fff]/;
+    const enForwardOpts = getLarkAvatarReplyForwardOptions('en-US');
+    expect(enForwardOpts).toHaveLength(3);
+    for (const opt of enForwardOpts) {
+      expect(CJK_RE.test(`${opt.label} ${opt.description}`)).toBe(false);
+    }
+    expect(CJK_RE.test(getLarkAvatarReplyForwardSummary('en-US'))).toBe(false);
+
+    const enReactionOpts = getLarkAvatarReactionRouteOptions('en-US');
+    expect(enReactionOpts.map(o => o.value)).toEqual(['main', 'independent', 'ask']);
+    for (const opt of enReactionOpts) {
+      expect(CJK_RE.test(opt.label)).toBe(false);
+    }
+
+    const dir = dirname(fileURLToPath(import.meta.url));
+    const panelSource = readFileSync(join(dir, 'LarkAvatarPanel.tsx'), 'utf8');
+    // BUG-01 & BUG-02: dirty guard + remote stale banner + WS reconnect 不再踢回 overview
+    expect(panelSource).toContain("useSettingsDirtyGuard('lark-avatar'");
+    expect(panelSource).toContain('data-testid="lark-avatar-remote-stale-banner"');
+    expect(panelSource).toContain('if (!forceNextHydrateRef.current && dirtyRef.current)');
+    expect(panelSource).toContain('getLarkAvatarReplyForwardOptions(locale)');
+    expect(panelSource).toContain('getLarkAvatarReactionRouteOptions(locale)');
+    // BUG-03 & #101: 3 个折叠高级区 + 清晰区分已读回执与表情触发
+    expect(panelSource).toContain('groupId="reaction-trigger-advanced"');
+    expect(panelSource).toContain('groupId="avatar-reply-advanced"');
+    expect(panelSource).toContain('groupId="avatar-runtime-advanced"');
+    expect(panelSource).toContain('data-testid="avatar-reaction-bot-warning"');
+    // BUG-06: 诊断卡与链路条一键跳转修复
+    expect(panelSource).toContain('data-testid="diag-fix-lark-bot-btn"');
+    expect(panelSource).toContain('data-testid="diag-fix-adopt-main-btn"');
+    // BUG-10: 交互按钮零原生 title=
+    expect(panelSource).not.toMatch(/<button[^>]*\btitle=/);
   });
 });

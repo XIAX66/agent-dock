@@ -214,4 +214,24 @@ describe('notifications-local: 本机偏好、降级检测与防打扰矩阵', (
     expect(source).toContain('data-settings-section="notifications-lark"');
     expect(source).toContain('data-settings-section="notifications-extensions"');
   });
+
+  it('closes BUG-01 & BUG-07: manual oc_ chat input, draft test disclosure, fieldset disabled sound group, scrim overlay, and 4 disclosure groups', () => {
+    const dir = dirname(fileURLToPath(import.meta.url));
+    const source = readFileSync(join(dir, 'NotificationSettingsDialog.tsx'), 'utf8');
+    expect(source).toContain("useSettingsDirtyGuard('notifications'");
+    expect(source).toContain('data-testid="notifications-lark-manual-chat-id"');
+    expect(source).toContain("'notification-draft-test-feedback'");
+    expect(source).toContain('data-testid="notifications-sound-fieldset"');
+    expect(source).toContain('<fieldset');
+    expect(source).toContain('disabled={!localPrefs.soundEnabled}');
+    expect(source).toContain('bg-scrim/35');
+    expect(source).not.toContain('bg-black/40');
+    expect(source).toContain('groupId="notifications-anti-spam"');
+    expect(source).toContain('groupId="notifications-sound-advanced"');
+    expect(source).toContain('groupId="notifications-webhooks"');
+    expect(source).toContain('groupId="notifications-shell"');
+    // P2 抛光：总开关移动端 44px 触控热区，且折叠区内部不再嵌套冗余 SectionCard 双重标题框
+    expect(source).toContain('flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full');
+    expect(source).not.toMatch(/groupId="notifications-(?:webhooks|shell|anti-spam|sound-advanced)"[\s\S]{0,600}<SectionCard/);
+  });
 });

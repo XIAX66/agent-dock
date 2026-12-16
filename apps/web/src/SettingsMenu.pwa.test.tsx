@@ -80,6 +80,7 @@ import { TooltipProvider } from './HoverTooltip';
 
 const noop = () => undefined;
 const baseProps = {
+  initialCategory: 'general' as const,
   webDenied: false,
   agents: [],
   sessions: [],

@@ -153,16 +153,17 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
     // Flat categories & visual groups localized completely in en-US
     const enCats = getSettingsCategories('en-US');
     expect(enCats.map(c => c.label)).toEqual([
-      'General & System',
-      'Theme Studio',
+      'Overview & Health',
+      'General',
+      'Appearance',
       'Models & Engines',
-      'Agent Management',
-      'Chat & Plugins',
-      'Companion & Recovery',
-      'Scheduled Tasks',
+      'Agents',
+      'Side Chat & Plugins',
+      'Main Session & Policies',
+      'Schedules',
       'Lark Bots',
-      'Group Regex',
-      'AI Lark Avatar',
+      'Lark Avatar',
+      'Regex Triggers',
       'Notifications'
     ]);
     for (const cat of enCats) {
@@ -172,10 +173,11 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
     }
     const enGroups = getSettingsGroups('en-US');
     expect(enGroups.map(g => g.label)).toEqual([
-      'General & Appearance',
-      'Models & Agents',
+      'Get Started',
+      'Basics',
+      'Brain & Runtime',
       'Automation',
-      'Lark & Alerts'
+      'Channels & Alerts'
     ]);
     for (const group of enGroups) {
       expect(CJK_RE.test(group.label)).toBe(false);
