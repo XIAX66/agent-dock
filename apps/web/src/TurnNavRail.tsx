@@ -346,10 +346,10 @@ export const TurnNavRail = memo(function TurnNavRail({
       cancelHoverDismiss();
       clearJumpCleanup();
       stopAutoScroll();
-      if (hoverState !== null) setHoverState(null);
-      if (isPointerInside) setIsPointerInside(false);
+      setHoverState(prev => (prev === null ? prev : null));
+      setIsPointerInside(prev => (prev ? false : prev));
     }
-  }, [isVisible, isScrollable, hoverState, isPointerInside, cancelHoverDismiss, clearJumpCleanup, stopAutoScroll]);
+  }, [isVisible, isScrollable, cancelHoverDismiss, clearJumpCleanup, stopAutoScroll]);
 
   // 首次显示可滚动轨道时，在绘制前同步定位到当前活跃轮次居中位置（零闪动、无需鼠标触发）
   useLayoutEffect(() => {
@@ -999,7 +999,11 @@ export const TurnNavRail = memo(function TurnNavRail({
       {hoverState && hoveredItem && (
         <div
           ref={popoverRef}
-          role="tooltip"
+          role="region"
+          aria-label={L(
+            `轮次 #${hoveredItem.index} 预览`,
+            `Turn #${hoveredItem.index} preview`
+          )}
           data-testid="turn-nav-popover"
           style={{ top: `${clampedPopoverTop}px` }}
           onMouseEnter={handleRailMouseEnter}
