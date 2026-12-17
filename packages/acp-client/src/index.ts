@@ -163,9 +163,39 @@ const compactionPhase = (text: unknown): 'start' | 'completed' | 'failed' | unde
   if (typeof text !== 'string') return undefined;
   if (text === 'Compacting...') return 'start';
   if (text === '\n\nCompacting completed.') return 'completed';
-  if (text.startsWith('\n\nCompacting failed')) return 'failed';
+  if (text.startsWith('\n\nCompacting failed') || text === 'Compacting failed' || text.startsWith('Compacting failed:')) return 'failed';
   return undefined;
 };
+
+function compactionFailedDetail(text: string): string | undefined {
+  return text.replace(/^(?:\r?\n)*Compacting failed/, '').replace(/^[:\s]+/, '').trim() || undefined;
+}
+
+function extractCompactionErrorDetail(rawError: unknown): string | undefined {
+  if (typeof rawError === 'string') return rawError.trim() || undefined;
+  if (rawError && typeof rawError === 'object') {
+    const record = rawError as Record<string, unknown>;
+    for (const key of ['message', 'detail', 'error'] as const) {
+      if (typeof record[key] === 'string' && record[key].trim()) return record[key].trim();
+    }
+    return undefined;
+  }
+  return rawError != null ? String(rawError).trim() || undefined : undefined;
+}
+
+function normalizeAssistantTextChunk(rawText: unknown): NormalizedDriverEvent {
+  const text = typeof rawText === 'string' ? rawText : '';
+  const phase = compactionPhase(text);
+  if (phase) {
+    const detail = phase === 'failed' ? compactionFailedDetail(text) : undefined;
+    return { type: 'status', data: { state: 'compaction', phase, ...(detail ? { detail } : {}) } };
+  }
+  // cursor-agent 把内部流错误当成正文 chunk 推出来，且 turn 仍报 end_turn。
+  // 收成 status：飞书卡片和 Web 时间线都会跳过 status，避免染红或并进最终回复，
+  // 同时交由 runtime 终态判定在未恢复时标为 failed 并透出真实错误详情。
+  if (isAgentStreamErrorText(text)) return { type: 'status', data: { state: 'agent_stream_error', detail: text.trim() } };
+  return { type: 'text', data: { text } };
+}
 
 /**
  * ACP 的 tool_call_update 除了 rawOutput 还允许把结果放在 content 数组里：
@@ -200,19 +230,15 @@ export function normalizeAcpxEvent(input: unknown): NormalizedDriverEvent | unde
   const event = input as Record<string, any>; const update = event.params?.update ?? event.update ?? event.data?.update ?? event; const kind = update.sessionUpdate ?? event.tag ?? event.type;
   if (kind === 'text_delta') {
     const text = typeof event.text === 'string' ? event.text : '';
-    if (event.stream === 'thought' && !text.trim()) return undefined;
-    return { type: event.stream === 'thought' ? 'thinking' : 'text', data: { text } };
+    if (event.stream === 'thought') {
+      if (!text.trim()) return undefined;
+      return { type: 'thinking', data: { text } };
+    }
+    return normalizeAssistantTextChunk(text);
   }
-  if (kind === 'agent_message_chunk') {
-    const text = update.content?.text ?? event.text ?? event.message ?? '';
-    const phase = compactionPhase(text);
-    if (phase) return { type: 'status', data: { state: 'compaction', phase, ...(phase === 'failed' ? { detail: String(text).slice('\n\nCompacting failed'.length).replace(/^[:\s]+/, '').trim() || undefined } : {}) } };
-    // cursor-agent 把内部流错误当成正文 chunk 推出来，且 turn 仍报 end_turn。
-    // 收成 status：飞书卡片和 Web 时间线都会跳过 status，避免染红或并进最终回复。
-    if (typeof text === 'string' && isAgentStreamErrorText(text)) return { type: 'status', data: { state: 'agent_stream_error', detail: text.trim() } };
-    return { type: 'text', data: { text } };
+  if (kind === 'agent_message_chunk' || kind === 'text') {
+    return normalizeAssistantTextChunk(update.content?.text ?? event.text ?? event.message ?? '');
   }
-  if (kind === 'text') return { type: 'text', data: { text: update.content?.text ?? event.text ?? event.message ?? '' } };
   if (kind === 'agent_thought_chunk' || kind === 'thinking') {
     const text = update.content?.text ?? event.text ?? '';
     // 过滤空/纯空白思考块噪声：避免无意义 agent_thought_chunk 落库切碎连续回答或产生空过程块。
@@ -253,7 +279,8 @@ export function normalizeAcpxEvent(input: unknown): NormalizedDriverEvent | unde
   if (kind === 'compaction_update') {
     const status = String(update.status ?? event.status ?? '');
     const phase = status === 'completed' ? 'completed' : status === 'failed' ? 'failed' : status === 'cancelled' ? 'cancelled' : 'start';
-    return { type: 'status', data: { state: 'compaction', phase, ...(update.compactionId ? { compactionId: update.compactionId } : {}), ...(status === 'failed' && update.error ? { detail: String(update.error) } : {}) } };
+    const detail = status === 'failed' ? extractCompactionErrorDetail(update.error ?? event.error) : undefined;
+    return { type: 'status', data: { state: 'compaction', phase, ...(update.compactionId ? { compactionId: update.compactionId } : {}), ...(detail ? { detail } : {}) } };
   }
   // 压缩摘要正文不是对话内容，也不该落成 raw_terminal 污染事件体积。
   if (kind === 'compaction_summary_chunk') return { type: 'status', data: { state: 'compaction', phase: 'summary', ...(update.compactionId ? { compactionId: update.compactionId } : {}) } };

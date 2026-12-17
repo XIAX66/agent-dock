@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { AgentConfig, AgentEvent, DaemonRestartInterruptedCandidate, EngineCapabilities, EventType, ExecutionEngineId, ExecutionEngineSettings, ImportedTurn, PermissionMode, PermissionRequestData, ProjectRecord, RemoveProjectResult, RepositoryBundle, RuntimeActivityEvent, RuntimeTurnEvent, RuntimeTurnStartedEvent, Session, SessionEngineMeta, SessionFastModeStatus, SessionInterruptIntent, SessionOrchestratorMode, SessionUsageDetail, StartSessionInput, SteerQueuedOptions, SteerQueuedOutcome, TaskRecord, ToolCallData, ToolRiskPolicy, TurnEventKind, TurnUsageRecord, UsageBreakdown, UsageBreakdownGroup, UsageQueryFilter, UsageSummary } from '@agent-dock/agent-dock-shared';
 import { basename } from 'node:path';
 import { resolveProjectPath } from './project-path.js';
-import { ACPX_DEFERRED_WAIT_CORRECTION_PROMPT, agentConfigSchema, areEnvRecordsEqual, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, DEFAULT_EXECUTION_ENGINE, DEFAULT_EXECUTION_ENGINE_SETTINGS, diffUserEnvFromEffective, EXECUTION_ENGINE_CONFIG_KEY, isAgentAuthErrorText, isDeferredAsyncWaitText, isExecutionEngineId, isSessionOrchestratorActive, isSessionOrchestratorMode, isValidAgentExtraModelId, makeId, MAX_ORCHESTRATION_MAX_DEPTH, mergeAgentEnv, mergeSessionOutputPluginsPatch, normalizeAgentExtraModels, normalizeExecutionEngineSettings, normalizeSessionOutputPlugins, now, pickFinalAssistantText, resolveEffectiveEngine, resolveEngineCapabilities, RuntimeError, TASK_RECOVERY_ORIGIN, unresolvedToolCallsAfterAnswer } from '@agent-dock/agent-dock-shared';
+import { ACPX_DEFERRED_WAIT_CORRECTION_PROMPT, agentConfigSchema, areEnvRecordsEqual, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, DEFAULT_EXECUTION_ENGINE, DEFAULT_EXECUTION_ENGINE_SETTINGS, diffUserEnvFromEffective, EXECUTION_ENGINE_CONFIG_KEY, findUnrecoveredStatusFailure, formatTurnStatusFailureMessage, isAgentAuthErrorText, isDeferredAsyncWaitText, isExecutionEngineId, isSessionOrchestratorActive, isSessionOrchestratorMode, isValidAgentExtraModelId, makeId, MAX_ORCHESTRATION_MAX_DEPTH, mergeAgentEnv, mergeSessionOutputPluginsPatch, normalizeAgentExtraModels, normalizeExecutionEngineSettings, normalizeSessionOutputPlugins, now, pickFinalAssistantText, resolveEffectiveEngine, resolveEngineCapabilities, RuntimeError, TASK_RECOVERY_ORIGIN, unresolvedToolCallsAfterAnswer } from '@agent-dock/agent-dock-shared';
 export type { AgentConfig };
 import { AcpModelSwitchError, AcpxAdapter, computeAgentRuntimeFingerprint, describeAcpError, wrapAgentForSsh, type AcpSetModelResult, type AcpSteerResult, type NormalizedDriverEvent } from '@agent-dock/agent-dock-acp-client';
 import { HerdrSocketClient, resolveHerdrSocketPath } from '@agent-dock/agent-dock-herder-client';
@@ -450,9 +450,21 @@ export class AgentDockRuntime {
     if (AgentDockRuntime.isTruncatedStopReason(stopReason)) {
       return { status: 'failed', stopReason, message: `输出因达到 token 上限被截断（stopReason: ${stopReason}），未产生完整最终输出` };
     }
-    // 终态判定只读一次事件：unresolvedToolCallsAfterAnswer 与 pickFinalAssistantText 共用同一份切片。
+    // 终态判定只读一次事件：findUnrecoveredStatusFailure、unresolvedToolCallsAfterAnswer 与 pickFinalAssistantText 共用同一份切片。
     // 切片由本轮锚点定界，不再「先全量读整个会话再切」——重会话上那一次是几百 MB 的读取。
     const turnEvents = await this.turnEventsFor(session.id, task.id, afterSequence);
+    // 驱动把内部流错误（agent_stream_error）或上下文压缩失败（compaction failed）归一化成 status，
+    // 且上游 ACP 仍可能回 stopReason=end_turn。若之后没有新有效正文恢复，必须直接判 failed 并透出真实错误，
+    // 绝不把错误之前（尤其是工具调用之前）的旧正文退化当成本轮最终输出。
+    const statusFailure = findUnrecoveredStatusFailure(turnEvents);
+    if (statusFailure) {
+      return {
+        status: 'failed',
+        stopReason,
+        message: formatTurnStatusFailureMessage(statusFailure),
+        finalText: ''
+      };
+    }
     // 顺便把这段文本带出去落库（调用方写进 task.finalText）：判「有没有最终输出」用的就是它，
     // 不再让轨迹面板为了显示每轮输出重新扫一遍事件——重会话上一轮就是全量扫描。
     const finalText = pickFinalAssistantText(turnEvents);

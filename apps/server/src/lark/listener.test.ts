@@ -3049,6 +3049,27 @@ describe('Lark trace rendering', () => {
     expect(JSON.stringify(elements)).toContain("<font color='trace_running'>●</font>");
   });
 
+  it('does not promote pre-tool prose when an unrecovered stream or compaction failure status occurred (#124)', () => {
+    const preTool = '我先查一下代码再回答。';
+    const elements = renderLarkCardElements([
+      agentEvent(1, 'text', { text: preTool }),
+      agentEvent(2, 'tool_call', { id: 'read-1', name: 'Read', status: 'running' }),
+      agentEvent(3, 'tool_result', { id: 'read-1', name: 'Read', status: 'completed', output: 'ok' }),
+      agentEvent(4, 'status', { state: 'agent_stream_error', detail: 'Error: RetriableError: WritableIterable is closed' }),
+      agentEvent(5, 'error', { message: 'Agent 输出流异常中断：Error: RetriableError: WritableIterable is closed' })
+    ], config, true);
+    expect(elements.find(element => element.element_id === 'final_output')).toBeUndefined();
+    expect(JSON.stringify(elements)).toContain('WritableIterable is closed');
+
+    // 若错误后恢复了有效正文，卡片应只把恢复后的正文提升为 final_output，而不与错误前旧文本粘在一起。
+    const recoveredElements = renderLarkCardElements([
+      agentEvent(1, 'text', { text: '旧半截' }),
+      agentEvent(2, 'status', { state: 'agent_stream_error', detail: 'Error: RetriableError: transient' }),
+      agentEvent(3, 'text', { text: '恢复后的最终结论。' })
+    ], config, true);
+    expect(recoveredElements.find(element => element.element_id === 'final_output')).toMatchObject({ content: '恢复后的最终结论。' });
+  });
+
   it('上一轮起在后台的进程推送落在回答中间：卡片仍给完整回答，不多出一条执行中的调用', () => {
     const carried = (sequence: number) => agentEvent(sequence, 'tool_call', { id: 'bg-server', name: 'tool call', status: 'in_progress', carriedOver: true });
     const elements = renderLarkCardElements([

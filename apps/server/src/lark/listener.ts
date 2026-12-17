@@ -108,12 +108,14 @@ import {
   BUILTIN_CONFIRM_ACTION_PLUGIN_ID,
   CONFIRM_ACTION_INTERACTION_ORIGIN,
   defaultOutputPluginRegistry,
+  findUnrecoveredStatusFailure,
   formatAskUserQuestionAnswerForAgent,
   formatConfirmActionInteractionForAgent,
   isAgentStreamErrorText,
   isAgentWarningText,
   isAskUserQuestionSkipped,
   isCarriedOverToolCall,
+  isTurnStatusFailure,
   normalizeOutputPluginId,
   now,
   OUTPUT_PLUGIN_INTERACTION_ORIGIN_PREFIX,
@@ -924,8 +926,13 @@ function compactTrace(events: AgentEvent[]): TraceEntry[] {
   const result: TraceEntry[] = [];
   const tools = new Map<string, TraceEntry>();
   const permissions = new Map<string, TraceEntry>();
+  let breakTextMerge = false;
   for (const event of events) {
-    if (event.type === 'task' || event.type === 'completed' || event.type === 'status') continue;
+    if (event.type === 'status') {
+      if (isTurnStatusFailure(event)) breakTextMerge = true;
+      continue;
+    }
+    if (event.type === 'task' || event.type === 'completed') continue;
     // 更早轮次起在后台的进程在本轮推的进度：不属于这一轮，也别让它按首次出现占位、把回答切成两段。
     if (isCarriedOverToolCall(event)) continue;
     let data = event.data && typeof event.data === 'object' ? event.data as Record<string, any> : { value: event.data };
@@ -943,13 +950,19 @@ function compactTrace(events: AgentEvent[]): TraceEntry[] {
     }
     const previous = result.at(-1);
     const role = data.role ?? 'assistant';
-    if ((event.type === 'text' || event.type === 'thinking') && previous?.type === event.type && (previous.data.role ?? 'assistant') === role) {
+    const canMergeWithPrevious = (event.type === 'text' || event.type === 'thinking')
+      && previous?.type === event.type
+      && (previous.data.role ?? 'assistant') === role
+      && !(event.type === 'text' && breakTextMerge);
+    if (canMergeWithPrevious) {
       previous.data.text = `${previous.data.text ?? ''}${data.text ?? ''}`;
       previous.data.startedAt = previous.data.startedAt ?? previous.timestamp;
       previous.data.completedAt = event.timestamp;
       previous.timestamp = event.timestamp;
       continue;
     }
+    if (event.type === 'text' && typeof data.text === 'string' && !data.text.trim()) continue;
+    breakTextMerge = false;
     if ((event.type === 'tool_call' || event.type === 'tool_result') && data.id) {
       const isTerminalTool = (type: string, status: unknown) =>
         /completed|failed|error|cancelled|canceled|rejected|aborted/.test(String(status ?? '').toLowerCase()) || type === 'tool_result';
@@ -1606,12 +1619,14 @@ const findFinalMessageEntry = (entries: TraceEntry[]): TraceEntry | undefined =>
 
 /** 提取轮次原始未截断最终回复文本（用于完整解析末尾 AskUserQuestion XML）。 */
 const extractRawFinalText = (events: AgentEvent[]): string => {
+  if (findUnrecoveredStatusFailure(events)) return '';
   const finalMessage = findFinalMessageEntry(compactTrace(events));
   return typeof finalMessage?.data?.text === 'string' ? finalMessage.data.text : '';
 };
 
 /** 提取轮次最终回复文本（直接 compact 事件并定位）。 */
 const extractFinalText = (events: AgentEvent[]): string => {
+  if (findUnrecoveredStatusFailure(events)) return '';
   const finalMessage = findFinalMessageEntry(compactTrace(events));
   return finalMessage ? truncate(finalMessage.data.text, 6_000) : '';
 };
@@ -1702,8 +1717,8 @@ export function renderLarkCardElements(
       : new Set<string>([BUILTIN_ASK_USER_QUESTION_PLUGIN_ID]));
   const hasEnabledPlugins = enabledPluginIds.size > 0;
   const entries = compactTrace(events);
-  // final 文本仅用于 completed 终态卡片；运行中/其他状态不提升 final_output。
-  const finalMessage = completed ? findFinalMessageEntry(entries) : undefined;
+  // final 文本仅用于 completed 终态卡片；运行中/其他状态或存在未恢复状态失败时不提升 final_output。
+  const finalMessage = completed && !findUnrecoveredStatusFailure(events) ? findFinalMessageEntry(entries) : undefined;
   let finalText = '';
   if (finalMessage) {
     const rawText = String(finalMessage.data.text ?? '');
@@ -5864,13 +5879,26 @@ export class LarkMessageCoordinator {
           }
         }
         const finalText = extractedPlugin ? truncate(extractedPlugin.proseText, 6_000) : extractFinalText(task.events);
+        const latestFailureError = state === 'failed'
+          ? (() => {
+              for (let index = task.events.length - 1; index >= 0; index -= 1) {
+                const item = task.events[index]!;
+                if (item.type !== 'error') continue;
+                const message = (item.data as Record<string, unknown> | undefined)?.message;
+                if (typeof message === 'string' && message.trim()) return message.trim();
+              }
+              return undefined;
+            })()
+          : undefined;
         const suffix = state === 'failed'
-          ? '\n\n（任务未完全成功，详见 AgentDock Web 会话记录。）'
+          ? (latestFailureError
+              ? `\n\n（执行失败：${truncate(latestFailureError, 800)}）`
+              : '\n\n（任务未完全成功，详见 AgentDock Web 会话记录。）')
           : state === 'interrupted'
             ? '\n\n（任务已被取消。）'
             : '';
         // 静默模式唯一的终态交付通道：必须保证最终回复送达，瞬态失败要重试。
-        const reply = `${finalText}${suffix}`;
+        const reply = `${finalText}${suffix}`.trim();
         if (reply.trim() || !extractedPlugin) {
           const maxQuietReplyAttempts = 3;
           let lastQuietError: unknown;
@@ -6144,8 +6172,14 @@ export class LarkMessageCoordinator {
           }
           // 若轮次已变（用户点击了重试并启动了新一轮），本轮终态回调不得覆盖新状态。
           if (task.turn !== currentTurn) return;
-          const resolvedState = state === 'completed' && hasUnresolvedToolCalls(task.events) ? 'failed' : state;
-          if (resolvedState !== state) this.log.warn({ taskId: task.id, runtimeTaskId }, '任务已结束但仍有工具未返回结果，按失败终态处理');
+          const hasUnrecoveredFailure = Boolean(findUnrecoveredStatusFailure(task.events));
+          const resolvedState = state === 'completed' && (hasUnresolvedToolCalls(task.events) || hasUnrecoveredFailure) ? 'failed' : state;
+          if (resolvedState !== state) {
+            this.log.warn(
+              { taskId: task.id, runtimeTaskId, reason: hasUnrecoveredFailure ? 'unrecovered_status_failure' : 'unresolved_tool_calls' },
+              hasUnrecoveredFailure ? '任务存在未恢复的流/压缩错误状态事件，按失败终态处理' : '任务已结束但仍有工具未返回结果，按失败终态处理'
+            );
+          }
           settled = true;
           active = false;
           task.state = resolvedState;

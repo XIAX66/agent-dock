@@ -1,7 +1,7 @@
 import type { DockEvent, Task } from './api';
 import { bi, getCurrentLocale } from './i18n';
 import { busyStates } from './session-states';
-import { agentWarningPrefix, isAgentStreamErrorText, isCarriedOverToolCall, isTurnActivity, pickFinalAssistantEntry, stripAgentStreamErrorSuffix, type Locale } from '@agent-dock/agent-dock-shared';
+import { agentWarningPrefix, isAgentStreamErrorText, isCarriedOverToolCall, isTurnActivity, isTurnStatusFailure, pickFinalAssistantEntry, stripAgentStreamErrorSuffix, type Locale } from '@agent-dock/agent-dock-shared';
 
 /** 表情触发的轮次（飞书 reaction；也用于兼容历史静默触发记录）：没有用户气泡。 */
 export const EMOJI_TRIGGER_ORIGIN = 'emoji';
@@ -267,6 +267,8 @@ type TimelineBuildState = {
   timeline: TimelineEvent[];
   toolIndexes: Map<string, number>;
   seenWarnings: Set<string>;
+  /** 遇到未恢复/中途流错误或压缩失败状态事件时置位，防止错误前旧正文与错误后恢复正文被粘成同一条。 */
+  breakAssistantTextMerge?: boolean;
 };
 
 type TimelineCacheEntry = TimelineBuildState & {
@@ -381,7 +383,11 @@ export function isTerminalToolStatus(status: unknown): boolean {
 /** 处理单个事件；完整构建与增量构建共用，避免两份规则漂移。 */
 function applyTimelineEvent(state: TimelineBuildState, event: DockEvent, showRawTerminal = false) {
   const { timeline, toolIndexes, seenWarnings } = state;
-  if (event.type === 'status' || event.type === 'task' || event.type === 'completed') return;
+  if (event.type === 'status') {
+    if (isTurnStatusFailure(event)) state.breakAssistantTextMerge = true;
+    return;
+  }
+  if (event.type === 'task' || event.type === 'completed') return;
   if (event.type === 'raw_terminal') {
     const cleanedText = cleanRawTerminalText(event, showRawTerminal);
     if (!cleanedText) return;
@@ -441,7 +447,7 @@ function applyTimelineEvent(state: TimelineBuildState, event: DockEvent, showRaw
 
   if (current.type === 'text' && role !== 'user') {
     const rawText = typeof current.data.text === 'string' ? current.data.text : '';
-    if (previous?.type === 'text' && (previous.data.role ?? 'assistant') !== 'user') {
+    if (!state.breakAssistantTextMerge && previous?.type === 'text' && (previous.data.role ?? 'assistant') !== 'user') {
       previous.data.text = `${previous.data.text ?? ''}${rawText}`;
       previous.sequence = current.sequence;
       previous.timestamp = current.timestamp;
@@ -451,6 +457,7 @@ function applyTimelineEvent(state: TimelineBuildState, event: DockEvent, showRaw
     // 孤立纯空白正文片（非连续正文流内部换行）不切分相邻工具/思考，也不产出空白正文段落。
     if (!rawText.trim()) return;
   }
+  state.breakAssistantTextMerge = false;
 
   if (current.type === 'text' && current.data.role === 'user') toolIndexes.clear();
 
@@ -930,7 +937,9 @@ export function buildTimelineSections(timeline: TimelineEvent[], tasks: Task[] =
         if (assistantDescription(event) && typeof event.data.text === 'string' && event.data.text.trim()) finalEntries.add(event);
       }
       // 回答写完后再跑收尾工具（飞书 group send 等）的轮次没有尾部正文，退回原规则。
-      if (!finalEntries.size && finalEntry) finalEntries.add(finalEntry);
+      // 仅在已完成轮次（completed）启用退化：失败或中断的轮次若最后一次活动后没有新正文，
+      // 工具调用前的过渡叙述不是最终回答，必须留在过程块内。
+      if (!finalEntries.size && finalEntry && turnTaskStatus === 'completed') finalEntries.add(finalEntry);
     }
     const hasAnswer = finalEntries.size > 0;
     // 完全没有思考/工具/终端的纯聊天轮次保持原来的正文行，不要为了“过程块”给普通问答套一层时间线圆点。

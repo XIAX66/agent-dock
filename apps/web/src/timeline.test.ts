@@ -718,4 +718,33 @@ describe('send time on terminal segments', () => {
       }
     });
   });
+
+  it('keeps pre-tool prose inside activity block on failed turns interrupted by stream/compaction errors (#124)', () => {
+    const tasks = [{ id: 'task-1', sessionId: 's1', prompt: '查一下', status: 'failed', createdAt: '', updatedAt: '' }];
+    const timeline = buildTimeline([
+      event(1, 'text', { text: '查一下', role: 'user', taskId: 'task-1' }),
+      event(2, 'text', { text: '我先查一下代码。', role: 'assistant' }),
+      event(3, 'tool_call', { id: 'read-1', name: 'Read', status: 'running' }),
+      event(4, 'tool_result', { id: 'read-1', name: 'Read', status: 'completed', output: 'ok' }),
+      event(5, 'status', { state: 'agent_stream_error', detail: 'Error: RetriableError: WritableIterable is closed' }),
+      event(6, 'error', { message: 'Agent 输出流异常中断：Error: RetriableError: WritableIterable is closed' })
+    ]);
+    const sections = buildTimelineSections(timeline, tasks);
+    expect(sections.some(section => section.kind === 'event' && section.final)).toBe(false);
+    const activity: any = sections.find(section => section.kind === 'activity');
+    expect(activity).toMatchObject({ hasAnswer: false, taskStatus: 'failed' });
+    expect(sections.some(section => section.kind === 'event' && section.event.type === 'error' && String(section.event.data.message).includes('WritableIterable is closed'))).toBe(true);
+  });
+
+  it('does not glue pre-error text into post-error recovery prose across status failure barriers (#124)', () => {
+    const timeline = buildTimeline([
+      event(1, 'text', { text: '问题', role: 'user', taskId: 'task-1' }),
+      event(2, 'text', { text: '旧半截', role: 'assistant' }),
+      event(3, 'status', { state: 'agent_stream_error', detail: 'Error: RetriableError: transient' }),
+      event(4, 'text', { text: '恢复后的', role: 'assistant' }),
+      event(5, 'text', { text: '完整回答。', role: 'assistant' })
+    ]);
+    const assistantTexts = timeline.filter(item => item.type === 'text' && item.data.role !== 'user').map(item => item.data.text);
+    expect(assistantTexts).toEqual(['旧半截', '恢复后的完整回答。']);
+  });
 });

@@ -453,8 +453,13 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     expect(normalizeAcpxEvent(chunk('Compacting...'))).toEqual({ type: 'status', data: { state: 'compaction', phase: 'start' } });
     expect(normalizeAcpxEvent(chunk('\n\nCompacting completed.'))).toEqual({ type: 'status', data: { state: 'compaction', phase: 'completed' } });
     expect(normalizeAcpxEvent(chunk('\n\nCompacting failed: context window exceeded'))).toEqual({ type: 'status', data: { state: 'compaction', phase: 'failed', detail: 'context window exceeded' } });
+    expect(normalizeAcpxEvent(chunk('Compacting failed: upstream 503'))).toEqual({ type: 'status', data: { state: 'compaction', phase: 'failed', detail: 'upstream 503' } });
+    expect(normalizeAcpxEvent({ type: 'text_delta', stream: 'output', text: '\n\nCompacting failed: token limit' })).toEqual({
+      type: 'status', data: { state: 'compaction', phase: 'failed', detail: 'token limit' }
+    });
     // 普通回复文本不应被误判为压缩横幅。
     expect(normalizeAcpxEvent(chunk('Compacting the workspace is done.'))).toMatchObject({ type: 'text', data: { text: 'Compacting the workspace is done.' } });
+    expect(normalizeAcpxEvent(chunk('Compacting failed jobs succeeded.'))).toMatchObject({ type: 'text', data: { text: 'Compacting failed jobs succeeded.' } });
   });
 
   it('maps structured codex compaction updates and skips summary chunks', () => {
@@ -465,6 +470,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       .toEqual({ type: 'status', data: { state: 'compaction', phase: 'completed', compactionId: 'cmp_1' } });
     expect(normalizeAcpxEvent(update('compaction_update', { compactionId: 'cmp_2', status: 'failed', error: 'context window exceeded' })))
       .toEqual({ type: 'status', data: { state: 'compaction', phase: 'failed', compactionId: 'cmp_2', detail: 'context window exceeded' } });
+    expect(normalizeAcpxEvent(update('compaction_update', { compactionId: 'cmp_3', status: 'failed', error: { message: 'structured compaction error' } })))
+      .toEqual({ type: 'status', data: { state: 'compaction', phase: 'failed', compactionId: 'cmp_3', detail: 'structured compaction error' } });
     expect(normalizeAcpxEvent(update('compaction_summary_chunk', { compactionId: 'cmp_1', content: { text: 'summary' } })))
       .toEqual({ type: 'status', data: { state: 'compaction', phase: 'summary', compactionId: 'cmp_1' } });
   });
@@ -472,6 +479,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   it('maps cursor-agent stream errors to status instead of assistant text', () => {
     const chunk = (text: string) => ({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
     expect(normalizeAcpxEvent(chunk('\n\nError: RetriableError: WritableIterable is closed'))).toEqual({
+      type: 'status', data: { state: 'agent_stream_error', detail: 'Error: RetriableError: WritableIterable is closed' }
+    });
+    expect(normalizeAcpxEvent({ type: 'text_delta', stream: 'output', text: '\n\nError: RetriableError: WritableIterable is closed' })).toEqual({
       type: 'status', data: { state: 'agent_stream_error', detail: 'Error: RetriableError: WritableIterable is closed' }
     });
     expect(normalizeAcpxEvent(chunk('Error: T: WritableIterable is closed'))).toMatchObject({ type: 'status', data: { state: 'agent_stream_error' } });

@@ -41,6 +41,94 @@ const toolCallIdOf = (entry: TurnOutcomeEntry) => String(entry.data?.id ?? '');
 const toolStatusOf = (entry: TurnOutcomeEntry) => String(entry.data?.status ?? (entry.type === 'tool_result' ? 'completed' : 'running')).toLowerCase();
 
 /**
+ * 轮次中由驱动归一化出的状态级失败（如 cursor-agent 的 `agent_stream_error`、
+ * claude-agent-acp / codex-acp 的 `compaction(phase='failed')`）。
+ *
+ * 这类事件原本被转换成 `status` 以避免污染可见正文，但若后续没有产生新的有效 assistant 正文恢复，
+ * 本轮实际上已异常中断，绝不能把错误之前（尤其是工具调用之前）的旧正文退化当成最终输出。
+ */
+export interface TurnStatusFailure {
+  kind: 'agent_stream_error' | 'compaction_failed';
+  detail?: string;
+}
+
+function readStatusFailureDetail(data: Record<string, unknown>): string | undefined {
+  for (const key of ['detail', 'error', 'message'] as const) {
+    const value = data[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+/** 识别单条事件是否属于轮次内可打断本轮的失败状态事件。 */
+export function extractTurnStatusFailure(entry: TurnOutcomeEntry): TurnStatusFailure | undefined {
+  if (entry.type !== 'status') return undefined;
+  const data = entry.data;
+  if (!data || typeof data !== 'object') return undefined;
+  const record = data as Record<string, unknown>;
+  const state = typeof record.state === 'string' ? record.state.trim() : '';
+  const detail = readStatusFailureDetail(record);
+  if (state === 'agent_stream_error') {
+    return { kind: 'agent_stream_error', ...(detail ? { detail } : {}) };
+  }
+  if (state === 'compaction' && record.phase === 'failed') {
+    return { kind: 'compaction_failed', ...(detail ? { detail } : {}) };
+  }
+  return undefined;
+}
+
+export const isTurnStatusFailure = (entry: TurnOutcomeEntry): boolean => extractTurnStatusFailure(entry) !== undefined;
+
+export function formatTurnStatusFailureMessage(failure: TurnStatusFailure): string {
+  if (failure.kind === 'compaction_failed') {
+    return failure.detail
+      ? `Agent 上下文压缩失败：${failure.detail}`
+      : 'Agent 上下文压缩失败，本轮任务未正常结束';
+  }
+  return failure.detail
+    ? `Agent 输出流异常中断：${failure.detail}`
+    : 'Agent 输出流异常中断，本轮任务未正常结束';
+}
+
+function cleanAssistantChunkText(entry: TurnOutcomeEntry): string {
+  if (!isAssistantText(entry)) return '';
+  const text = typeof entry.data?.text === 'string' ? entry.data.text : '';
+  if (!text || isAgentWarningText(text) || isAgentStreamErrorText(text)) return '';
+  return stripAgentStreamErrorSuffix(text);
+}
+
+/**
+ * 检查事件序列的当前轮次中是否存在「尚未恢复」的状态失败事件。
+ *
+ * 时序规则：
+ * - 遇到 `agent_stream_error` 或 `compaction(phase='failed')` 时记录待恢复失败；
+ * - 只有在该事件之后出现非空的有效 assistant 正文（排除告警、流错误与纯空白片段），
+ *   才视为 Agent 已自动恢复，清除待恢复失败；
+ * - 遇到新一轮用户消息（非 mid-turn steering）时重置上下文，保证传入多轮事件也能按末轮判定。
+ */
+export function findUnrecoveredStatusFailure(entries: TurnOutcomeEntry[]): TurnStatusFailure | undefined {
+  let pending: TurnStatusFailure | undefined;
+  for (const entry of entries) {
+    if (entry.type === 'text' && entry.data?.role === 'user' && entry.data?.steered !== true) {
+      pending = undefined;
+      continue;
+    }
+    const failure = extractTurnStatusFailure(entry);
+    if (failure) {
+      pending = failure.detail || pending?.kind !== failure.kind
+        ? failure
+        : { ...failure, ...(pending.detail ? { detail: pending.detail } : {}) };
+      continue;
+    }
+    if (!pending) continue;
+    if (cleanAssistantChunkText(entry).trim()) {
+      pending = undefined;
+    }
+  }
+  return pending;
+}
+
+/**
  * 更早的轮次发起、当前轮次里还在推进度的调用（runtime 落库时打 `carriedOver`）。
  * 它既不是这一轮的活动，也不是这一轮没收口的调用：Agent 这一轮根本没碰它。
  *
@@ -109,15 +197,15 @@ export function unresolvedToolCallsAfterAnswer(entries: TurnOutcomeEntry[]): str
   return unresolvedToolCallIds(answerIndex < 0 ? folded : folded.slice(answerIndex + 1));
 }
 
-/** 严格规则下的最终输出：最后一次活动（思考 / 工具调用）之后的最后一条 assistant text。 */
+/** 严格规则下的最终输出：最后一次活动（思考 / 工具调用）或状态失败屏障之后的最后一条 assistant text。 */
 function pickStrictAssistantIndex(entries: TurnOutcomeEntry[]): number {
-  let lastActivity = -1;
+  let lastBarrier = -1;
   let lastAssistantText = -1;
   entries.forEach((entry, index) => {
-    if (isTurnActivity(entry)) lastActivity = index;
+    if (isTurnActivity(entry) || isTurnStatusFailure(entry)) lastBarrier = index;
     else if (isAssistantText(entry)) lastAssistantText = index;
   });
-  return lastAssistantText > lastActivity ? lastAssistantText : -1;
+  return lastAssistantText > lastBarrier ? lastAssistantText : -1;
 }
 
 function lastAssistantTextIndex(entries: TurnOutcomeEntry[]): number {
@@ -131,9 +219,12 @@ function pickFinalAssistantIndex(entries: TurnOutcomeEntry[]): number {
   if (strict >= 0) return strict;
   const lastText = lastAssistantTextIndex(entries);
   if (lastText < 0) return -1;
-  // 退化只在「Agent 已经越过最后一步动作」时才成立：答案之后还卡着没收口的工具调用，说明
-  // 它是说到一半去干活、然后没回来——那句话多半是「我先看一下文件」，不是回答。
-  return unresolvedToolCallIds(entries.slice(lastText + 1)).length ? -1 : lastText;
+  const afterLastText = entries.slice(lastText + 1);
+  // 退化只在「Agent 已经越过最后一步动作且未发生未恢复流/压缩失败」时才成立：
+  // 答案之后若卡着没收口的工具调用，或出现了未恢复的 agent_stream_error / compaction failed，
+  // 说明它在后续执行中异常中断——之前那句话多半是「我先看一下文件」或半截正文，不能当最终回答。
+  if (unresolvedToolCallIds(afterLastText).length || afterLastText.some(isTurnStatusFailure)) return -1;
+  return lastText;
 }
 
 /**
@@ -227,20 +318,22 @@ function foldAssistantText(entries: TurnOutcomeEntry[]): FoldedEntry[] {
       continue;
     }
     if (isTurnActivity(entry) || !isAssistantText(entry)) {
-      // 活动与新一轮用户消息原样留下当分隔符；轮中不中断引导（`steered: true`）附属于当前运行轮次，
-      // 不截断宿主轮次的流式正文合并；其余类型（status / raw_terminal / error …）直接丢掉。
-      if (isTurnActivity(entry) || (entry.data?.role === 'user' && entry.data?.steered !== true)) folded.push(entry);
+      // 活动、状态失败屏障与新一轮用户消息原样留下当分隔符；轮中不中断引导（`steered: true`）附属于当前运行轮次，
+      // 不截断宿主轮次的流式正文合并；其余类型（普通 status / raw_terminal / error …）直接丢掉。
+      if (isTurnActivity(entry) || isTurnStatusFailure(entry) || (entry.data?.role === 'user' && entry.data?.steered !== true)) folded.push(entry);
       continue;
     }
-    const text = typeof entry.data?.text === 'string' ? entry.data.text : '';
-    if (isAgentWarningText(text) || isAgentStreamErrorText(text)) continue;
-    const cleaned = stripAgentStreamErrorSuffix(text);
+    const cleaned = cleanAssistantChunkText(entry);
     if (!cleaned) continue;
     const previous = folded.at(-1);
     if (previous && isAssistantText(previous)) {
       previous.data = { ...previous.data, text: stripAgentStreamErrorSuffix(`${typeof previous.data.text === 'string' ? previous.data.text : ''}${cleaned}`) };
       previous.origin = entry;
-    } else folded.push({ type: entry.type, data: { ...entry.data, text: cleaned }, origin: entry });
+    } else if (cleaned.trim()) {
+      // 孤立的纯空白片段不能开启一段新的 assistant 正文（避免活动或状态失败后的空白块冒充恢复回答）；
+      // 连续正文流内部的换行片段已由上方 previous 分支原样拼接保留。
+      folded.push({ type: entry.type, data: { ...entry.data, text: cleaned }, origin: entry });
+    }
   }
   return folded;
 }

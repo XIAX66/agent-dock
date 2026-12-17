@@ -3212,4 +3212,63 @@ describe('LarkTurnSyncService', () => {
     expect(sentPayload).not.toContain(pemBody);
     expect(sentPayload).not.toContain('BEGIN PRIVATE KEY');
   });
+
+  it('surfaces stream error detail without leaking pre-tool prose in quiet sync mode (#124)', async () => {
+    const repos = createTestRepos();
+    await seedBot(repos, { appId: 'cli_err_bot', quietReply: true });
+    await bindHandover(repos, {
+      appId: 'cli_err_bot',
+      chatId: 'oc_err_chat',
+      sessionId: 'ses_err_1',
+      turnSync: { enabled: true, quietReply: true }
+    });
+
+    const runtime = new FakeSyncRuntime();
+    runtime.addSession({ id: 'ses_err_1', source: 'assistant-main' });
+    for (const ev of [
+      { id: 'e1', sessionId: 'ses_err_1', sequence: 1, type: 'text' as const, timestamp: '2026-12-01T00:00:00Z', data: { role: 'user', taskId: 'task_err_1', text: '排查线上问题' } },
+      { id: 'e2', sessionId: 'ses_err_1', sequence: 2, type: 'text' as const, timestamp: '2026-12-01T00:00:01Z', data: { role: 'assistant', text: '我先查一下日志。' } },
+      { id: 'e3', sessionId: 'ses_err_1', sequence: 3, type: 'tool_call' as const, timestamp: '2026-12-01T00:00:02Z', data: { id: 't1', name: 'Read', status: 'running' } },
+      { id: 'e4', sessionId: 'ses_err_1', sequence: 4, type: 'tool_result' as const, timestamp: '2026-12-01T00:00:03Z', data: { id: 't1', name: 'Read', status: 'completed', output: 'ok' } },
+      { id: 'e5', sessionId: 'ses_err_1', sequence: 5, type: 'status' as const, timestamp: '2026-12-01T00:00:04Z', data: { state: 'agent_stream_error', detail: 'Error: RetriableError: WritableIterable is closed' } },
+      { id: 'e6', sessionId: 'ses_err_1', sequence: 6, type: 'error' as const, timestamp: '2026-12-01T00:00:05Z', data: { message: 'Agent 输出流异常中断：Error: RetriableError: WritableIterable is closed' } }
+    ]) {
+      runtime.pushSessionEvent('ses_err_1', ev);
+    }
+    runtime.addTask({
+      id: 'task_err_1',
+      sessionId: 'ses_err_1',
+      prompt: '排查线上问题',
+      finalText: '',
+      status: 'failed',
+      origin: 'user',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:05Z'
+    });
+    const cardService = fakeCardService();
+    const syncService = new LarkTurnSyncService({
+      runtime,
+      configRepository: repos.config,
+      cardMappings: repos.channelMappings,
+      turnTracker: new LarkTurnTracker(),
+      resolveService: async () => cardService,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+    });
+    cleanups.push(() => syncService.close());
+
+    const res = await syncService.handleTurnEvent({
+      id: 'tevt_err_1',
+      kind: 'failed',
+      sessionId: 'ses_err_1',
+      taskId: 'task_err_1',
+      agentId: 'cursor',
+      summary: '',
+      error: 'Agent 输出流异常中断：Error: RetriableError: WritableIterable is closed',
+      timestamp: '2026-12-01T00:00:05Z'
+    });
+    expect(res).toMatchObject({ action: 'synced_text', chatId: 'oc_err_chat' });
+    const sentText = String((cardService.sendText as any).mock.calls[0]?.[0]?.text ?? '');
+    expect(sentText).toContain('WritableIterable is closed');
+    expect(sentText).not.toContain('我先查一下日志。');
+  });
 });

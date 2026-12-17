@@ -2073,4 +2073,187 @@ describe('会话名的三级回退', () => {
     await h.runtime.shutdown();
     h.repos.close();
   });
+
+  it('marks turn failed and surfaces error detail when unrecovered agent_stream_error follows completed tool calls (#124)', async () => {
+    const turnEvents: any[] = [];
+    const h = harness({
+      onSend: emit => {
+        emit({ type: 'text', data: { text: '我先查一下代码再给你回复。' } });
+        emit({ type: 'tool_call', data: { id: 't1', name: 'read', input: 'src/index.ts', status: 'running' } });
+        emit({ type: 'tool_result', data: { id: 't1', name: 'read', output: 'ok', status: 'completed' } });
+        emit({ type: 'status', data: { state: 'agent_stream_error', detail: 'Error: RetriableError: WritableIterable is closed' } });
+        emit({ type: 'completed', data: { stopReason: 'end_turn' } });
+      }
+    });
+    h.runtime.onTurnEvent(event => turnEvents.push(event));
+    await h.runtime.initialize([agent]);
+    const session = await h.runtime.start({ agentId: 'mock' });
+
+    const task = await h.runtime.send(session.id, '帮我排查这个问题');
+    expect(task.status).toBe('failed');
+    expect(task.finalText).toBe('');
+    expect(await h.runtime.getTurnText(session.id, task.id)).toBe('');
+
+    const events = await h.runtime.getEvents(session.id);
+    const errorEvent = events.find(event => event.type === 'error');
+    expect((errorEvent?.data as any)?.message).toContain('Error: RetriableError: WritableIterable is closed');
+    expect(events.some(event => event.type === 'completed')).toBe(false);
+
+    const updatedSession = await h.runtime.getSession(session.id);
+    expect(updatedSession?.state).toBe('idle');
+    expect(updatedSession?.error).toContain('Error: RetriableError: WritableIterable is closed');
+
+    expect(turnEvents.at(-1)).toMatchObject({
+      kind: 'failed',
+      taskId: task.id,
+      error: expect.stringContaining('Error: RetriableError: WritableIterable is closed')
+    });
+    expect(turnEvents.at(-1)?.summary ?? '').toBe('');
+
+    // 会话必须保持可复用：下一轮正常输出能继续完成。
+    h.driver.send = vi.fn(async () => {
+      h.emit({ type: 'text', data: { text: '恢复后正常完成。' } });
+      h.emit({ type: 'completed', data: { stopReason: 'end_turn' } });
+    });
+    const next = await h.runtime.send(session.id, '重试一下');
+    expect(next.status).toBe('completed');
+    expect(next.finalText).toBe('恢复后正常完成。');
+
+    await h.runtime.shutdown();
+    h.repos.close();
+  });
+
+  it('marks turn failed and surfaces detail when unrecovered compaction failed status follows pre-tool prose (#124)', async () => {
+    const h = harness({
+      onSend: emit => {
+        emit({ type: 'text', data: { text: '好的，我先读取文件。' } });
+        emit({ type: 'tool_call', data: { id: 't1', name: 'read', input: 'README.md', status: 'running' } });
+        emit({ type: 'tool_result', data: { id: 't1', name: 'read', output: 'ok', status: 'completed' } });
+        emit({ type: 'status', data: { state: 'compaction', phase: 'start' } });
+        emit({ type: 'status', data: { state: 'compaction', phase: 'failed', detail: 'context window exceeded' } });
+        emit({ type: 'completed', data: { stopReason: 'end_turn' } });
+      }
+    });
+    await h.runtime.initialize([agent]);
+    const session = await h.runtime.start({ agentId: 'mock' });
+
+    const task = await h.runtime.send(session.id, '分析一下仓库');
+    expect(task.status).toBe('failed');
+    expect(task.finalText).toBe('');
+    const updatedSession = await h.runtime.getSession(session.id);
+    expect(updatedSession?.state).toBe('idle');
+    expect(updatedSession?.error).toContain('context window exceeded');
+    const errorEvent = (await h.runtime.getEvents(session.id)).find(event => event.type === 'error');
+    expect((errorEvent?.data as any)?.message).toContain('context window exceeded');
+
+    await h.runtime.shutdown();
+    h.repos.close();
+  });
+
+  it('surfaces stream/compaction failure detail even when no assistant text was emitted or a tool remained unresolved (#124)', async () => {
+    const h1 = harness({
+      onSend: emit => {
+        emit({ type: 'tool_call', data: { id: 't1', name: 'bash', status: 'running' } });
+        emit({ type: 'status', data: { state: 'agent_stream_error', detail: 'Error: T: [resource_exhausted] Error' } });
+        emit({ type: 'completed', data: { stopReason: 'end_turn' } });
+      }
+    });
+    await h1.runtime.initialize([agent]);
+    const result = await h1.runtime.runOnce({ agentId: 'mock', prompt: 'run check' });
+    expect(result.status).toBe('failed');
+    expect(result.text).toBe('');
+    expect(result.error).toContain('Error: T: [resource_exhausted] Error');
+    await h1.runtime.shutdown();
+    h1.repos.close();
+  });
+
+  it('does not treat whitespace or non-prose events after agent_stream_error as recovery (#124)', async () => {
+    const h = harness({
+      onSend: emit => {
+        emit({ type: 'text', data: { text: '先看一下目录。' } });
+        emit({ type: 'tool_call', data: { id: 't1', name: 'ls', status: 'running' } });
+        emit({ type: 'tool_result', data: { id: 't1', name: 'ls', output: '.', status: 'completed' } });
+        emit({ type: 'status', data: { state: 'agent_stream_error', detail: 'Error: RetriableError: stream reset' } });
+        emit({ type: 'text', data: { text: '   \n  ' } });
+        emit({ type: 'thinking', data: { text: '再试一下' } });
+        emit({ type: 'status', data: { state: 'usage', used: 1200, size: 200000 } });
+        emit({ type: 'completed', data: { stopReason: 'end_turn' } });
+      }
+    });
+    await h.runtime.initialize([agent]);
+    const session = await h.runtime.start({ agentId: 'mock' });
+    const task = await h.runtime.send(session.id, '查一下');
+    expect(task.status).toBe('failed');
+    expect(task.finalText).toBe('');
+    expect((await h.runtime.getSession(session.id))?.error).toContain('Error: RetriableError: stream reset');
+    await h.runtime.shutdown();
+    h.repos.close();
+  });
+
+  it('completes normally when recovery assistant prose follows an earlier stream error or compaction failure (#124)', async () => {
+    let turn = 0;
+    const h = harness({
+      onSend: emit => {
+        turn += 1;
+        if (turn === 1) {
+          emit({ type: 'text', data: { text: '我先查一下代码。' } });
+          emit({ type: 'tool_call', data: { id: 't1', name: 'read', status: 'running' } });
+          emit({ type: 'tool_result', data: { id: 't1', name: 'read', output: 'ok', status: 'completed' } });
+          emit({ type: 'status', data: { state: 'agent_stream_error', detail: 'Error: RetriableError: temporary reset' } });
+          emit({ type: 'text', data: { text: '已自动重试并定位问题：缺少状态错误检查。' } });
+          emit({ type: 'completed', data: { stopReason: 'end_turn' } });
+          return;
+        }
+        if (turn === 2) {
+          emit({ type: 'status', data: { state: 'compaction', phase: 'start' } });
+          emit({ type: 'status', data: { state: 'compaction', phase: 'failed', detail: 'transient 502' } });
+          emit({ type: 'text', data: { text: '压缩失败后继续作答：结论已同步。' } });
+          emit({ type: 'tool_call', data: { id: 'send', name: 'group send', status: 'running' } });
+          emit({ type: 'tool_result', data: { id: 'send', name: 'group send', output: 'ok', status: 'completed' } });
+          emit({ type: 'completed', data: { stopReason: 'end_turn' } });
+          return;
+        }
+        // 第三轮：正常完成的 compaction 绝不被误伤。
+        emit({ type: 'text', data: { text: '先总结一下。' } });
+        emit({ type: 'status', data: { state: 'compaction', phase: 'start' } });
+        emit({ type: 'status', data: { state: 'compaction', phase: 'completed' } });
+        emit({ type: 'tool_call', data: { id: 'done', name: 'group send', status: 'running' } });
+        emit({ type: 'tool_result', data: { id: 'done', name: 'group send', output: 'ok', status: 'completed' } });
+        emit({ type: 'completed', data: { stopReason: 'end_turn' } });
+      }
+    });
+    await h.runtime.initialize([agent]);
+    const session = await h.runtime.start({ agentId: 'mock' });
+
+    const t1 = await h.runtime.send(session.id, 'first');
+    expect(t1.status).toBe('completed');
+    expect(t1.finalText).toBe('已自动重试并定位问题：缺少状态错误检查。');
+
+    const t2 = await h.runtime.send(session.id, 'second');
+    expect(t2.status).toBe('completed');
+    expect(t2.finalText).toBe('压缩失败后继续作答：结论已同步。');
+
+    const t3 = await h.runtime.send(session.id, 'third');
+    expect(t3.status).toBe('completed');
+    expect(t3.finalText).toBe('先总结一下。');
+
+    expect((await h.runtime.getEvents(session.id)).some(event => event.type === 'error')).toBe(false);
+    await h.runtime.shutdown();
+    h.repos.close();
+  });
+
+  it('keeps interrupted outcome when cancelled stopReason arrives after agent_stream_error (#124)', async () => {
+    const h = harness({
+      onSend: emit => {
+        emit({ type: 'status', data: { state: 'agent_stream_error', detail: 'Error: RetriableError: canceled' } });
+        emit({ type: 'completed', data: { stopReason: 'cancelled' } });
+      }
+    });
+    await h.runtime.initialize([agent]);
+    const session = await h.runtime.start({ agentId: 'mock' });
+    const task = await h.runtime.send(session.id, 'cancel me');
+    expect(task.status).toBe('interrupted');
+    await h.runtime.shutdown();
+    h.repos.close();
+  });
 });

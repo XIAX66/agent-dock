@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentWarningPrefix, antigravityAuthErrorPattern, hasUnresolvedToolCalls, isAgentAuthErrorText, isAgentStreamErrorText, isAgentWarningText, isDeferredAsyncWaitText, isTurnActivity, pickFinalAssistantEntry, pickFinalAssistantText, stripAgentStreamErrorSuffix, unresolvedToolCallsAfterAnswer } from './turn-outcome.js';
+import { agentWarningPrefix, antigravityAuthErrorPattern, extractTurnStatusFailure, findUnrecoveredStatusFailure, formatTurnStatusFailureMessage, hasUnresolvedToolCalls, isAgentAuthErrorText, isAgentStreamErrorText, isAgentWarningText, isDeferredAsyncWaitText, isTurnActivity, isTurnStatusFailure, pickFinalAssistantEntry, pickFinalAssistantText, stripAgentStreamErrorSuffix, unresolvedToolCallsAfterAnswer } from './turn-outcome.js';
 
 const text = (value: string, role: 'user' | 'assistant' = 'assistant') => ({ type: 'text', data: { role, text: value } });
 const thinking = () => ({ type: 'thinking', data: { text: '…' } });
@@ -295,5 +295,175 @@ describe('后台进程的进度推送', () => {
     expect(isDeferredAsyncWaitText('x'.repeat(650) + ' 正在后台运行，完成后再汇报')).toBe(false);
     expect(isDeferredAsyncWaitText('')).toBe(false);
     expect(isDeferredAsyncWaitText(undefined)).toBe(false);
+  });
+});
+
+describe('状态失败事件（agent_stream_error / compaction failed）与恢复态时序判定', () => {
+  const streamErr = (detail?: string) => ({ type: 'status', data: { state: 'agent_stream_error', ...(detail ? { detail } : {}) } });
+  const compaction = (phase: string, detail?: string) => ({ type: 'status', data: { state: 'compaction', phase, ...(detail ? { detail } : {}) } });
+
+  it('只将 agent_stream_error 与 compaction(phase=failed) 识别为状态失败事件', () => {
+    expect(extractTurnStatusFailure(streamErr('Error: RetriableError: WritableIterable is closed'))).toEqual({
+      kind: 'agent_stream_error',
+      detail: 'Error: RetriableError: WritableIterable is closed'
+    });
+    expect(extractTurnStatusFailure(compaction('failed', 'context window exceeded'))).toEqual({
+      kind: 'compaction_failed',
+      detail: 'context window exceeded'
+    });
+    expect(extractTurnStatusFailure({ type: 'status', data: { state: 'compaction', phase: 'failed', error: 'token limit' } })).toEqual({
+      kind: 'compaction_failed',
+      detail: 'token limit'
+    });
+    expect(isTurnStatusFailure(streamErr())).toBe(true);
+    expect(isTurnStatusFailure(compaction('failed'))).toBe(true);
+
+    // 正常状态与非失败压缩阶段均不误判。
+    for (const entry of [
+      compaction('start'),
+      compaction('summary'),
+      compaction('completed'),
+      compaction('cancelled'),
+      { type: 'status', data: { state: 'running' } },
+      { type: 'status', data: { state: 'usage', used: 1000, size: 200000 } },
+      { type: 'text', data: { text: 'agent_stream_error' } }
+    ]) {
+      expect(extractTurnStatusFailure(entry)).toBeUndefined();
+      expect(isTurnStatusFailure(entry)).toBe(false);
+    }
+
+    expect(formatTurnStatusFailureMessage({ kind: 'agent_stream_error', detail: 'Error: RetriableError: closed' }))
+      .toBe('Agent 输出流异常中断：Error: RetriableError: closed');
+    expect(formatTurnStatusFailureMessage({ kind: 'agent_stream_error' }))
+      .toBe('Agent 输出流异常中断，本轮任务未正常结束');
+    expect(formatTurnStatusFailureMessage({ kind: 'compaction_failed', detail: 'context window exceeded' }))
+      .toBe('Agent 上下文压缩失败：context window exceeded');
+    expect(formatTurnStatusFailureMessage({ kind: 'compaction_failed' }))
+      .toBe('Agent 上下文压缩失败，本轮任务未正常结束');
+  });
+
+  it('工具调用后发生未恢复 agent_stream_error / compaction failed 时，绝不退化回退到工具前过渡正文', () => {
+    const streamInterrupted = [
+      text('我先查一下源码。'),
+      toolCall('t1'),
+      toolResult('t1'),
+      streamErr('Error: RetriableError: WritableIterable is closed')
+    ];
+    expect(findUnrecoveredStatusFailure(streamInterrupted)).toEqual({
+      kind: 'agent_stream_error',
+      detail: 'Error: RetriableError: WritableIterable is closed'
+    });
+    expect(pickFinalAssistantText(streamInterrupted)).toBe('');
+    expect(pickFinalAssistantEntry(streamInterrupted)).toBeUndefined();
+
+    const compactionInterrupted = [
+      text('好的，我先读取文件。'),
+      toolCall('t1'),
+      toolResult('t1'),
+      compaction('start'),
+      compaction('failed', 'context window exceeded')
+    ];
+    expect(findUnrecoveredStatusFailure(compactionInterrupted)).toEqual({
+      kind: 'compaction_failed',
+      detail: 'context window exceeded'
+    });
+    expect(pickFinalAssistantText(compactionInterrupted)).toBe('');
+    expect(pickFinalAssistantEntry(compactionInterrupted)).toBeUndefined();
+  });
+
+  it('无工具调用时正文后发生未恢复流错误或压缩失败，同样判未恢复且不返回半截旧正文', () => {
+    const halfWay = [text('方案如下：1. 首先'), streamErr('Error: RetriableError: http/2 stream closed')];
+    expect(findUnrecoveredStatusFailure(halfWay)).toEqual({
+      kind: 'agent_stream_error',
+      detail: 'Error: RetriableError: http/2 stream closed'
+    });
+    expect(pickFinalAssistantText(halfWay)).toBe('');
+  });
+
+  it('失败之后仅出现空白文本、告警、思考、工具或 usage 状态，不算已恢复', () => {
+    const stillBroken = [
+      text('我先查一下。'),
+      toolCall('t1'),
+      toolResult('t1'),
+      streamErr('Error: RetriableError: closed'),
+      text('   \n\t '),
+      warning(),
+      thinking(),
+      { type: 'status', data: { state: 'usage', used: 2000, size: 200000 } }
+    ];
+    expect(findUnrecoveredStatusFailure(stillBroken)).toEqual({
+      kind: 'agent_stream_error',
+      detail: 'Error: RetriableError: closed'
+    });
+    expect(pickFinalAssistantText(stillBroken)).toBe('');
+  });
+
+  it('早期出现流错误或压缩失败、后续恢复产出新有效正文时，判为已恢复且只取恢复后的正文', () => {
+    const recoveredDirect = [
+      text('半截旧输出'),
+      streamErr('Error: RetriableError: transient'),
+      text('恢复后的'),
+      text('完整答案。')
+    ];
+    expect(findUnrecoveredStatusFailure(recoveredDirect)).toBeUndefined();
+    expect(pickFinalAssistantText(recoveredDirect)).toBe('恢复后的完整答案。');
+
+    const recoveredThenTailTool = [
+      text('先查一下'),
+      toolCall('t1'),
+      toolResult('t1'),
+      compaction('start'),
+      compaction('failed', 'rate limit'),
+      text('已完成排查，根因已修复。'),
+      toolCall('send'),
+      toolResult('send')
+    ];
+    expect(findUnrecoveredStatusFailure(recoveredThenTailTool)).toBeUndefined();
+    expect(pickFinalAssistantText(recoveredThenTailTool)).toBe('已完成排查，根因已修复。');
+  });
+
+  it('同轮先恢复又再次失败时，返回最后一次未恢复失败；新一轮用户消息重置失败上下文', () => {
+    const failRecoverFail = [
+      streamErr('first transient'),
+      text('第一次恢复了'),
+      toolCall('t1'),
+      toolResult('t1'),
+      compaction('failed', 'second fatal')
+    ];
+    expect(findUnrecoveredStatusFailure(failRecoverFail)).toEqual({
+      kind: 'compaction_failed',
+      detail: 'second fatal'
+    });
+    expect(pickFinalAssistantText(failRecoverFail)).toBe('');
+
+    const nextTurn = [
+      streamErr('prev turn error'),
+      text('下一轮提问', 'user'),
+      text('新轮次正常回复')
+    ];
+    expect(findUnrecoveredStatusFailure(nextTurn)).toBeUndefined();
+    expect(pickFinalAssistantText(nextTurn)).toBe('新轮次正常回复');
+
+    // 轮中引导（steered）属于当前轮次，不清除当前未恢复失败。
+    const steeredDuringError = [
+      streamErr('current turn error'),
+      { type: 'text', data: { role: 'user', text: '补充一下', steered: true } }
+    ];
+    expect(findUnrecoveredStatusFailure(steeredDuringError)).toEqual({
+      kind: 'agent_stream_error',
+      detail: 'current turn error'
+    });
+  });
+
+  it('正常完成的 compaction 不会打断连续正文流，也不影响终态', () => {
+    const normalCompaction = [
+      text('前半段'),
+      compaction('start'),
+      compaction('summary'),
+      compaction('completed'),
+      text('后半段')
+    ];
+    expect(findUnrecoveredStatusFailure(normalCompaction)).toBeUndefined();
+    expect(pickFinalAssistantText(normalCompaction)).toBe('前半段后半段');
   });
 });
