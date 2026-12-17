@@ -127,7 +127,7 @@ describe('LarkConfigPanel profile sync UI', () => {
     expect(source).toContain('groupId="lark-agent-advanced"');
     expect(source).toContain('groupId="lark-gate-advanced"');
 
-    // 深搜索索引应能直达飞书 SuperAgent 折叠高级区
+    // 深搜索索引应能直达飞书 SuperAgent、表情确认与统一会话路由、以及分身绑定机器人
     const hits = searchSettingsItems('superagent');
     const superagentHit = hits.find(item => item.id === 'lark-bot-superagent');
     expect(superagentHit).toBeDefined();
@@ -135,6 +135,12 @@ describe('LarkConfigPanel profile sync UI', () => {
     expect(superagentHit?.step).toBe(1);
     expect(superagentHit?.expandAdvancedGroup).toBe('lark-superagent-advanced');
     expect(superagentHit?.fieldAnchor).toBe('lark-superagent-settings');
+
+    expect(searchSettingsItems('sessionRoute').some(item => item.id === 'lark-bot-group-session-scope' && item.fieldAnchor === 'lark-session-route')).toBe(true);
+    expect(searchSettingsItems('reactionConfirmation').some(item => item.id === 'lark-bot-reaction-confirmation' && item.expandAdvancedGroup === 'lark-display-advanced')).toBe(true);
+    expect(searchSettingsItems('reactionTriggerBotAppIds').some(item => item.id === 'avatar-reaction-bots' && item.fieldAnchor === 'reaction-trigger-bots')).toBe(true);
+    expect(source).toContain('data-settings-field="lark-session-route"');
+    expect(source).toContain('data-settings-field="lark-reaction-confirmation"');
   });
 
   it('renders BotAvatar img with the provided avatar url', () => {

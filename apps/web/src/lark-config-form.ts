@@ -9,7 +9,12 @@ import type {
   LarkAuthMode,
   LarkBotConfig,
   LarkClientAssertionConfigInput,
+  LarkGroupSessionScope,
   LarkJwtAlgorithm,
+  LarkMainRouteFallback,
+  LarkReactionConfirmationConfig,
+  LarkReactionConfirmationConfigInput,
+  LarkSessionRoute,
   LarkSuperagentConfig,
   LarkSuperagentConfigInput,
   LarkTurnSyncConfig,
@@ -74,14 +79,54 @@ export function normalizeLarkTurnSyncForm(
  * - `groupSessionScope: 'chat'`：普通群主流消息默认全群共享上下文（话题内仍按话题隔离）。
  * - `turnSync`：默认开启系统督办 + Web 对话 + 定时任务（静默过滤）同步，关闭整理维护避免刷屏。
  */
+export const DEFAULT_LARK_REACTION_CONFIRMATION: LarkReactionConfirmationConfig = {
+  enabled: true,
+  confirmEmojis: ['THUMBSUP', 'DONE', 'OK', 'CheckMark'],
+  rejectEmojis: ['THUMBSDOWN', 'CROSS', 'NO', 'CrossMark'],
+  targetScope: 'bot_messages',
+  ackReply: true
+};
+
+export function normalizeLarkReactionConfirmationForm(
+  input?: LarkReactionConfirmationConfigInput | null,
+  fallback: LarkReactionConfirmationConfig = DEFAULT_LARK_REACTION_CONFIRMATION
+): LarkReactionConfirmationConfig {
+  return {
+    enabled: typeof input?.enabled === 'boolean' ? input.enabled : fallback.enabled,
+    confirmEmojis: Array.isArray(input?.confirmEmojis) && input.confirmEmojis.length > 0
+      ? [...input.confirmEmojis]
+      : [...fallback.confirmEmojis],
+    rejectEmojis: Array.isArray(input?.rejectEmojis) && input.rejectEmojis.length > 0
+      ? [...input.rejectEmojis]
+      : [...fallback.rejectEmojis],
+    targetScope: input?.targetScope === 'pending_only' ? 'pending_only' : input?.targetScope === 'bot_messages' ? 'bot_messages' : fallback.targetScope,
+    ackReply: typeof input?.ackReply === 'boolean' ? input.ackReply : fallback.ackReply
+  };
+}
+
+export function normalizeLarkGroupSessionScope(value: unknown, fallback: LarkGroupSessionScope = 'chat'): LarkGroupSessionScope {
+  return value === 'user' || value === 'chat' || value === 'per_turn' ? value : fallback;
+}
+
+export function normalizeLarkSessionRoute(value: unknown): LarkSessionRoute {
+  return value === 'main' ? 'main' : 'isolated';
+}
+
+export function normalizeLarkMainRouteFallback(value: unknown): LarkMainRouteFallback {
+  return value === 'reject' ? 'reject' : 'isolated';
+}
+
 export const DEFAULT_NEW_LARK_BOT_FORM = {
   listening: true,
   groupToolsEnabled: true,
   groupToolsAllowSend: true,
-  groupSessionScope: 'chat' as const,
+  groupSessionScope: 'chat' as LarkGroupSessionScope,
+  sessionRoute: 'isolated' as LarkSessionRoute,
+  mainRouteFallback: 'isolated' as LarkMainRouteFallback,
   peerBotsAllowed: true,
   quietReply: false,
   reactionResponseEnabled: true,
+  reactionConfirmation: DEFAULT_LARK_REACTION_CONFIRMATION,
   showQueuedCard: true,
   mentionOnProgressCard: defaultLarkMentionOnProgressCard,
   queuedSteerMode: 'mid-turn' as const,

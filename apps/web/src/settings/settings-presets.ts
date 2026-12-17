@@ -86,7 +86,7 @@ export interface LarkBotRollbackEntry {
   quietReply: boolean;
   showQueuedCard: boolean;
   mentionOnProgressCard: boolean;
-  groupSessionScope: 'user' | 'chat';
+  groupSessionScope: 'user' | 'chat' | 'per_turn';
 }
 
 export interface SettingsPresetUndoRecord {
@@ -356,7 +356,7 @@ export function previewSettingsPreset(
           diffs,
           scope,
           L('群聊会话归属', 'Group session scope'),
-          bot.groupSessionScope === 'chat' ? L('同群共享', 'Shared chat') : L('按人隔离', 'Per user'),
+          bot.groupSessionScope === 'chat' ? L('同群共享', 'Shared chat') : bot.groupSessionScope === 'per_turn' ? L('每次新开', 'New per turn') : L('按人隔离', 'Per user'),
           L('同群共享', 'Shared chat')
         );
       }

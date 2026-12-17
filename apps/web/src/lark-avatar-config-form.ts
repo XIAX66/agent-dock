@@ -1,10 +1,19 @@
 import type { Locale } from '@agent-dock/agent-dock-shared';
-import type { LarkAvatarReactionRoute, LarkAvatarReplyForwardMode } from './api';
+import type {
+  LarkAvatarReactionMultiBotMode,
+  LarkAvatarReactionRoute,
+  LarkAvatarReactionSessionScope,
+  LarkAvatarReactionTargetScope,
+  LarkAvatarReplyForwardMode
+} from './api';
 import { bi, getCurrentLocale } from './i18n';
 import { withSavedOption } from './lark-config-form';
 
 export const DEFAULT_LARK_AVATAR_REPLY_FORWARD_MODE: LarkAvatarReplyForwardMode = 'final_only';
 export const DEFAULT_LARK_AVATAR_REACTION_TRIGGER_EMOJI = 'OK';
+export const DEFAULT_LARK_AVATAR_REACTION_TARGET_SCOPE: LarkAvatarReactionTargetScope = 'all_messages';
+export const DEFAULT_LARK_AVATAR_REACTION_MULTI_BOT_MODE: LarkAvatarReactionMultiBotMode = 'ask';
+export const DEFAULT_LARK_AVATAR_REACTION_SESSION_SCOPE: LarkAvatarReactionSessionScope = 'chat';
 
 export function getLarkAvatarReactionRouteOptions(
   locale: Locale = getCurrentLocale()
@@ -21,6 +30,53 @@ export const LARK_AVATAR_REACTION_ROUTE_OPTIONS: Array<{ value: LarkAvatarReacti
 
 export function normalizeLarkAvatarReactionRoute(value: unknown): LarkAvatarReactionRoute {
   return value === 'ask' || value === 'independent' || value === 'main' ? value : 'main';
+}
+
+export function normalizeLarkAvatarReactionTargetScope(value: unknown): LarkAvatarReactionTargetScope {
+  return value === 'own_bot_messages' ? 'own_bot_messages' : DEFAULT_LARK_AVATAR_REACTION_TARGET_SCOPE;
+}
+
+export function normalizeLarkAvatarReactionMultiBotMode(value: unknown): LarkAvatarReactionMultiBotMode {
+  return value === 'first' ? 'first' : DEFAULT_LARK_AVATAR_REACTION_MULTI_BOT_MODE;
+}
+
+export function normalizeLarkAvatarReactionSessionScope(value: unknown): LarkAvatarReactionSessionScope {
+  return value === 'thread' || value === 'message' || value === 'chat'
+    ? value
+    : DEFAULT_LARK_AVATAR_REACTION_SESSION_SCOPE;
+}
+
+export function normalizeLarkAvatarReactionBotAppIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.map(item => String(item ?? '').trim()).filter(Boolean))];
+}
+
+export function getLarkAvatarReactionTargetScopeOptions(
+  locale: Locale = getCurrentLocale()
+): Array<{ value: LarkAvatarReactionTargetScope; label: string }> {
+  return [
+    { value: 'all_messages', label: bi('全部消息', 'All messages', locale) },
+    { value: 'own_bot_messages', label: bi('仅本机器人消息', 'Own bot messages', locale) }
+  ];
+}
+
+export function getLarkAvatarReactionMultiBotOptions(
+  locale: Locale = getCurrentLocale()
+): Array<{ value: LarkAvatarReactionMultiBotMode; label: string }> {
+  return [
+    { value: 'ask', label: bi('卡片选择机器人', 'Prompt to choose bot', locale) },
+    { value: 'first', label: bi('按优先级承接', 'Highest priority bot', locale) }
+  ];
+}
+
+export function getLarkAvatarReactionSessionScopeOptions(
+  locale: Locale = getCurrentLocale()
+): Array<{ value: LarkAvatarReactionSessionScope; label: string }> {
+  return [
+    { value: 'chat', label: bi('同群共用', 'Shared per chat', locale) },
+    { value: 'thread', label: bi('按话题复用', 'Per thread', locale) },
+    { value: 'message', label: bi('每条消息新开', 'Per message', locale) }
+  ];
 }
 
 export interface LarkAvatarReplyForwardOption {

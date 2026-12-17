@@ -26,14 +26,15 @@ import {
 } from 'lucide-react';
 import { Input, InputNumber, Switch } from 'antd';
 import { defaultLarkTraceLimit, validateHighRiskPattern } from '@agent-dock/agent-dock-shared';
-import { api, type Agent, type LarkAssertionProviderType, type LarkAuthMode, type LarkBotConfig, type LarkJwtAlgorithm, type LarkQueuedSteerMode, type LarkSuperagentConfig, type LarkTurnSyncConfig } from './api';
+import { api, type Agent, type LarkAssertionProviderType, type LarkAuthMode, type LarkBotConfig, type LarkGroupSessionScope, type LarkJwtAlgorithm, type LarkMainRouteFallback, type LarkQueuedSteerMode, type LarkReactionConfirmationConfig, type LarkSessionRoute, type LarkSuperagentConfig, type LarkTurnSyncConfig } from './api';
 import { BotAvatar } from './AgentIcon';
 import { AiFieldHeader, AiTextAssistControl, useAiFlash } from './AiTextAssist';
 import { CompactSelect } from './CompactSelect';
 import { DeferredMount, DeferredSkeleton } from './DeferredMount';
 import { ExitGate } from './ExitGate';
 import { HoverTooltip } from './HoverTooltip';
-import { DEFAULT_LARK_AUTH_FORM, DEFAULT_LARK_SUPERAGENT, DEFAULT_LARK_TURN_SYNC, DEFAULT_NEW_LARK_BOT_FORM, buildLarkAuthPayload, canSaveHardGate, canToggleHardGate, hasSavedAppSecret, hasSavedPrivateKeyPem, hydrateLarkAuthForm, isLarkAuthFormReady, normalizeLarkSuperagentForm, normalizeLarkTurnSyncForm, resolveReasoningEffort, withSavedOption, type LarkAuthFormState } from './lark-config-form';
+import { DEFAULT_LARK_AUTH_FORM, DEFAULT_LARK_REACTION_CONFIRMATION, DEFAULT_LARK_SUPERAGENT, DEFAULT_LARK_TURN_SYNC, DEFAULT_NEW_LARK_BOT_FORM, buildLarkAuthPayload, canSaveHardGate, canToggleHardGate, hasSavedAppSecret, hasSavedPrivateKeyPem, hydrateLarkAuthForm, isLarkAuthFormReady, normalizeLarkGroupSessionScope, normalizeLarkMainRouteFallback, normalizeLarkReactionConfirmationForm, normalizeLarkSessionRoute, normalizeLarkSuperagentForm, normalizeLarkTurnSyncForm, resolveReasoningEffort, withSavedOption, type LarkAuthFormState } from './lark-config-form';
+import { useCompanion } from './companion/useCompanion';
 import { LarkRegistrationDialog } from './LarkRegistrationDialog';
 import { LarkTurnSyncControls, summarizeLarkTurnSync } from './LarkTurnSyncControls';
 import { agentModelsQueryKey, loadAgentModels, readCachedAgentModels } from './model-cache';
@@ -135,7 +136,16 @@ export interface LarkConfigPanelProps {
 
 export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded = false }: LarkConfigPanelProps) {
   const L = useBi();
-  const { deepLink } = useSettingsDeepLink('lark');
+  const { deepLink, inSettingsCenter, navigateDeep, onAdopt } = useSettingsDeepLink('lark');
+  const companion = useCompanion();
+  const hasMainSession = Boolean(companion.adopted && companion.mainSession);
+  const triggerAdoptMain = useCallback(() => {
+    if (onAdopt) {
+      onAdopt();
+    } else if (inSettingsCenter) {
+      navigateDeep({ category: 'automation', section: 'assistant', fieldAnchor: 'assistant-main-session' });
+    }
+  }, [onAdopt, inSettingsCenter, navigateDeep]);
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const qc = useQueryClient();
   const config = useQuery({ queryKey: ['lark-config'], queryFn: api.larkConfig });
@@ -161,7 +171,9 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const [preInjectPrompt, setPreInjectPrompt] = useState('');
   const [groupToolsEnabled, setGroupToolsEnabled] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.groupToolsEnabled);
   const [groupToolsAllowSend, setGroupToolsAllowSend] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.groupToolsAllowSend);
-  const [groupSessionScope, setGroupSessionScope] = useState<'user' | 'chat'>(DEFAULT_NEW_LARK_BOT_FORM.groupSessionScope);
+  const [groupSessionScope, setGroupSessionScope] = useState<LarkGroupSessionScope>(DEFAULT_NEW_LARK_BOT_FORM.groupSessionScope);
+  const [sessionRoute, setSessionRoute] = useState<LarkSessionRoute>(DEFAULT_NEW_LARK_BOT_FORM.sessionRoute);
+  const [mainRouteFallback, setMainRouteFallback] = useState<LarkMainRouteFallback>(DEFAULT_NEW_LARK_BOT_FORM.mainRouteFallback);
   const [highRiskAllowedUserNames, setHighRiskAllowedUserNames] = useState<string[]>([]);
   const [highRiskPattern, setHighRiskPattern] = useState('');
   const [gateEnabled, setGateEnabled] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.gateEnabled);
@@ -173,6 +185,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const [traceLimit, setTraceLimit] = useState(String(defaultLarkTraceLimit));
   const [quietReply, setQuietReply] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.quietReply);
   const [reactionResponseEnabled, setReactionResponseEnabled] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled);
+  const [reactionConfirmation, setReactionConfirmation] = useState<LarkReactionConfirmationConfig>(DEFAULT_LARK_REACTION_CONFIRMATION);
   const [showQueuedCard, setShowQueuedCard] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.showQueuedCard);
   const [mentionOnProgressCard, setMentionOnProgressCard] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.mentionOnProgressCard);
   const [queuedSteerMode, setQueuedSteerMode] = useState<LarkQueuedSteerMode>(DEFAULT_NEW_LARK_BOT_FORM.queuedSteerMode);
@@ -237,7 +250,9 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       preInjectPrompt: string;
       groupToolsEnabled: boolean;
       groupToolsAllowSend: boolean;
-      groupSessionScope: 'user' | 'chat';
+      groupSessionScope: LarkGroupSessionScope;
+      sessionRoute: LarkSessionRoute;
+      mainRouteFallback: LarkMainRouteFallback;
       highRiskAllowedUserNames: string[];
       highRiskPattern: string;
       gateEnabled: boolean;
@@ -248,6 +263,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       traceLimit: string;
       quietReply: boolean;
       reactionResponseEnabled: boolean;
+      reactionConfirmation: LarkReactionConfirmationConfig;
       showQueuedCard: boolean;
       mentionOnProgressCard: boolean;
       queuedSteerMode: LarkQueuedSteerMode;
@@ -276,6 +292,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     const nextTraceLimit = (bot?.traceLimit ?? defaultLarkTraceLimit).toString();
     const nextQuietReply = bot ? bot.quietReply : DEFAULT_NEW_LARK_BOT_FORM.quietReply;
     const nextReactionResponseEnabled = bot ? bot.reactionResponseEnabled !== false : DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled;
+    const nextReactionConfirmation = bot?.reactionConfirmation ? normalizeLarkReactionConfirmationForm(bot.reactionConfirmation) : DEFAULT_LARK_REACTION_CONFIRMATION;
     const nextShowQueuedCard = bot ? bot.showQueuedCard !== false : DEFAULT_NEW_LARK_BOT_FORM.showQueuedCard;
     const nextMentionOnProgressCard = bot ? bot.mentionOnProgressCard === true : DEFAULT_NEW_LARK_BOT_FORM.mentionOnProgressCard;
     const nextQueuedSteerMode = bot ? (bot.queuedSteerMode ?? 'interrupt') : DEFAULT_NEW_LARK_BOT_FORM.queuedSteerMode;
@@ -285,7 +302,9 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     const nextPreInjectPrompt = bot?.preInjectPrompt ?? '';
     const nextGroupToolsEnabled = bot ? bot.groupToolsEnabled : DEFAULT_NEW_LARK_BOT_FORM.groupToolsEnabled;
     const nextGroupToolsAllowSend = bot ? bot.groupToolsAllowSend : DEFAULT_NEW_LARK_BOT_FORM.groupToolsAllowSend;
-    const nextGroupSessionScope = bot ? bot.groupSessionScope : DEFAULT_NEW_LARK_BOT_FORM.groupSessionScope;
+    const nextGroupSessionScope = bot ? normalizeLarkGroupSessionScope(bot.groupSessionScope) : DEFAULT_NEW_LARK_BOT_FORM.groupSessionScope;
+    const nextSessionRoute = bot ? normalizeLarkSessionRoute(bot.sessionRoute) : DEFAULT_NEW_LARK_BOT_FORM.sessionRoute;
+    const nextMainRouteFallback = bot ? normalizeLarkMainRouteFallback(bot.mainRouteFallback) : DEFAULT_NEW_LARK_BOT_FORM.mainRouteFallback;
     const nextHighRiskAllowedUserNames = bot?.highRiskAllowedUserNames?.length ? bot.highRiskAllowedUserNames : (bot?.highRiskAllowedUsers ?? []).map(user => user.name);
     const nextHighRiskPattern = bot?.highRiskPattern ?? '';
     const nextGateEnabled = bot ? bot.gateEnabled : DEFAULT_NEW_LARK_BOT_FORM.gateEnabled;
@@ -309,6 +328,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     setTraceLimit(nextTraceLimit);
     setQuietReply(nextQuietReply);
     setReactionResponseEnabled(nextReactionResponseEnabled);
+    setReactionConfirmation(nextReactionConfirmation);
     setShowQueuedCard(nextShowQueuedCard);
     setMentionOnProgressCard(nextMentionOnProgressCard);
     setQueuedSteerMode(nextQueuedSteerMode);
@@ -319,6 +339,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     setGroupToolsEnabled(nextGroupToolsEnabled);
     setGroupToolsAllowSend(nextGroupToolsAllowSend);
     setGroupSessionScope(nextGroupSessionScope);
+    setSessionRoute(nextSessionRoute);
+    setMainRouteFallback(nextMainRouteFallback);
     setHighRiskAllowedUserNames(nextHighRiskAllowedUserNames);
     setHighRiskPattern(nextHighRiskPattern);
     setGateEnabled(nextGateEnabled);
@@ -341,6 +363,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       groupToolsEnabled: nextGroupToolsEnabled,
       groupToolsAllowSend: nextGroupToolsAllowSend,
       groupSessionScope: nextGroupSessionScope,
+      sessionRoute: nextSessionRoute,
+      mainRouteFallback: nextMainRouteFallback,
       highRiskAllowedUserNames: nextHighRiskAllowedUserNames,
       highRiskPattern: nextHighRiskPattern,
       gateEnabled: nextGateEnabled,
@@ -351,6 +375,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       traceLimit: nextTraceLimit,
       quietReply: nextQuietReply,
       reactionResponseEnabled: nextReactionResponseEnabled,
+      reactionConfirmation: nextReactionConfirmation,
       showQueuedCard: nextShowQueuedCard,
       mentionOnProgressCard: nextMentionOnProgressCard,
       queuedSteerMode: nextQueuedSteerMode,
@@ -377,6 +402,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       groupToolsEnabled,
       groupToolsAllowSend,
       groupSessionScope,
+      sessionRoute,
+      mainRouteFallback,
       highRiskAllowedUserNames,
       highRiskPattern,
       gateEnabled,
@@ -387,6 +414,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       traceLimit,
       quietReply,
       reactionResponseEnabled,
+      reactionConfirmation,
       showQueuedCard,
       mentionOnProgressCard,
       queuedSteerMode,
@@ -411,6 +439,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       groupToolsEnabled,
       groupToolsAllowSend,
       groupSessionScope,
+      sessionRoute,
+      mainRouteFallback,
       highRiskAllowedUserNames,
       highRiskPattern,
       gateEnabled,
@@ -421,6 +451,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       traceLimit,
       quietReply,
       reactionResponseEnabled,
+      reactionConfirmation,
       showQueuedCard,
       mentionOnProgressCard,
       queuedSteerMode,
@@ -529,6 +560,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         traceLimit: Number(traceLimit),
         quietReply,
         reactionResponseEnabled,
+        reactionConfirmation,
         showQueuedCard,
         mentionOnProgressCard,
         queuedSteerMode,
@@ -548,6 +580,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
           groupToolsEnabled,
           groupToolsAllowSend,
           groupSessionScope,
+          sessionRoute,
+          mainRouteFallback,
           highRiskAllowedUserNames,
           highRiskAllowedEmails: [],
           highRiskPattern,
@@ -592,7 +626,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
 
   const installHook = useMutation({
     mutationFn: async () => {
-      const saved = await api.saveLarkConfig({ stage: 'agent', originalAppId: current!.appId, defaultAgentId, defaultModel, defaultReasoningEffort: effectiveDefaultReasoningEffort, preInjectPrompt, listening, groupToolsEnabled, groupToolsAllowSend, groupSessionScope, highRiskAllowedUserNames, highRiskAllowedEmails: [], highRiskPattern, gateEnabled: true, softGateEnabled: true, hardGateEnabled: false, hookTrustConfirmed: false });
+      const saved = await api.saveLarkConfig({ stage: 'agent', originalAppId: current!.appId, defaultAgentId, defaultModel, defaultReasoningEffort: effectiveDefaultReasoningEffort, preInjectPrompt, listening, groupToolsEnabled, groupToolsAllowSend, groupSessionScope, sessionRoute, mainRouteFallback, highRiskAllowedUserNames, highRiskAllowedEmails: [], highRiskPattern, gateEnabled: true, softGateEnabled: true, hardGateEnabled: false, hookTrustConfirmed: false });
       qc.setQueryData(['lark-config'], saved);
       return api.installLarkHook(current!.appId, highRiskPattern);
     },
@@ -795,6 +829,11 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     let n = 0;
     if (quietReply !== DEFAULT_NEW_LARK_BOT_FORM.quietReply) n++;
     if (reactionResponseEnabled !== DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled) n++;
+    if (
+      reactionConfirmation.enabled !== DEFAULT_LARK_REACTION_CONFIRMATION.enabled
+      || reactionConfirmation.targetScope !== DEFAULT_LARK_REACTION_CONFIRMATION.targetScope
+      || reactionConfirmation.ackReply !== DEFAULT_LARK_REACTION_CONFIRMATION.ackReply
+    ) n++;
     if (showQueuedCard !== DEFAULT_NEW_LARK_BOT_FORM.showQueuedCard) n++;
     if (mentionOnProgressCard !== DEFAULT_NEW_LARK_BOT_FORM.mentionOnProgressCard) n++;
     if (pushIntervalMs !== DEFAULT_NEW_LARK_BOT_FORM.pushIntervalMs) n++;
@@ -803,7 +842,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     if (queuedSteerFallbackToInterrupt !== DEFAULT_NEW_LARK_BOT_FORM.queuedSteerFallbackToInterrupt) n++;
     if (JSON.stringify(turnSync) !== JSON.stringify(DEFAULT_LARK_TURN_SYNC)) n++;
     return n;
-  }, [quietReply, reactionResponseEnabled, showQueuedCard, mentionOnProgressCard, pushIntervalMs, traceLimit, queuedSteerMode, queuedSteerFallbackToInterrupt, turnSync]);
+  }, [quietReply, reactionResponseEnabled, reactionConfirmation, showQueuedCard, mentionOnProgressCard, pushIntervalMs, traceLimit, queuedSteerMode, queuedSteerFallbackToInterrupt, turnSync]);
   const superagentCustomizedCount = useMemo(() => {
     let n = 0;
     if (superagent.defaultMode !== DEFAULT_LARK_SUPERAGENT.defaultMode) n++;
@@ -844,12 +883,26 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     {
       id: 'route',
       role: 'route' as const,
-      label: L('进哪聊', 'Session Scope'),
-      value: groupSessionScope === 'chat' ? L('同群共享会话', 'Shared Group Chat') : L('按发送人隔离', 'Isolated per Sender'),
-      status: 'ok' as const,
-      hint: workspace.trim()
-        ? L(`工作区：${compactWorkspaceHint(workspace)}`, `Workspace: ${compactWorkspaceHint(workspace)}`)
-        : L(`目录：${compactWorkspaceHint(defaultWorkspace) || '跟随默认'}`, `Dir: ${compactWorkspaceHint(defaultWorkspace) || 'Default'}`),
+      label: L('进哪聊', 'Session Route'),
+      value: sessionRoute === 'main'
+        ? L('发送给主会话', 'Main Session')
+        : groupSessionScope === 'chat'
+          ? L('同群共享会话', 'Shared Group Chat')
+          : groupSessionScope === 'per_turn'
+            ? L('每轮新开会话', 'New Session per Turn')
+            : L('按发送人隔离', 'Isolated per Sender'),
+      status: (sessionRoute === 'main' && !hasMainSession
+        ? (mainRouteFallback === 'reject' ? 'blocker' : 'warn')
+        : 'ok') as 'ok' | 'warn' | 'blocker',
+      hint: sessionRoute === 'main'
+        ? !hasMainSession
+          ? mainRouteFallback === 'reject'
+            ? L('未认领主会话 · 当前无主会话将拒绝', 'No Main Session · Turns will be rejected')
+            : L('未认领主会话 · 暂自动回退独立会话', 'No Main Session · Falling back to isolated')
+          : L(`汇入主会话（${companion.name}）· 白名单/本人专属`, `Routes to Main Session (${companion.name}) · Allowlist/Owner only`)
+        : workspace.trim()
+          ? L(`工作区：${compactWorkspaceHint(workspace)}`, `Workspace: ${compactWorkspaceHint(workspace)}`)
+          : L(`目录：${compactWorkspaceHint(defaultWorkspace) || '跟随默认'}`, `Dir: ${compactWorkspaceHint(defaultWorkspace) || 'Default'}`),
       onClick: () => setStep(2)
     },
     {
@@ -861,7 +914,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       hint: `${defaultModel ? `${defaultModel} · ` : ''}${quietReply ? L('安静终稿', 'Quiet Final') : L('Trace 过程卡', 'Trace Cards')}${superagent.defaultMode !== 'off' ? L(` · SuperAgent ${superagent.defaultMode === 'on' ? '常开' : '单轮'}`, ` · SuperAgent ${superagent.defaultMode === 'on' ? 'On' : 'Once'}`) : ''}${gateEnabled ? L(' · 已启门禁', ' · Gated') : ''}`,
       onClick: () => setStep(2)
     }
-  ], [L, name, appId, authReady, config.data?.listeningDisabled, listening, current, authForm.authMode, groupSessionScope, workspace, defaultWorkspace, selectedAgent?.name, defaultAgentId, defaultModel, quietReply, superagent.defaultMode, gateEnabled]);
+  ], [L, name, appId, authReady, config.data?.listeningDisabled, listening, current, authForm.authMode, sessionRoute, mainRouteFallback, hasMainSession, companion.name, groupSessionScope, workspace, defaultWorkspace, selectedAgent?.name, defaultAgentId, defaultModel, quietReply, superagent.defaultMode, gateEnabled]);
 
   const formContent = (
     <form
@@ -1165,13 +1218,82 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                       <Switch size="small" checked={quietReply} onChange={() => setQuietReply(value => !value)}/>
                     </SettingRow>
                     </div>
-                    <SettingRow
-                      inline
-                      title={L("表情回应", "Emoji Reactions")}
-                      description={L("默认开启：收到消息时自动贴确认表情，并响应用户在机器人消息上添加的表情确认/触发；关闭后不再贴 ack 表情，也忽略该机器人的入站表情事件。", "On by default: adds an acknowledgement emoji on arrival and handles emoji confirmations/triggers on bot messages. Turn off to suppress ack emojis and ignore inbound reaction events for this bot.")}
-                    >
-                      <Switch size="small" aria-label={L("表情回应", "Emoji Reactions")} checked={reactionResponseEnabled} onChange={() => setReactionResponseEnabled(value => !value)}/>
-                    </SettingRow>
+                    <div data-settings-field="lark-reaction-confirmation" className="scroll-mt-4">
+                      <SettingRow
+                        inline
+                        title={L("表情回应与交互确认", "Emoji Reactions & Confirmation")}
+                        description={L("开启后，收到消息会贴确认表情，并接收该机器人的入站表情事件（供下方「表情确认」与「AI 飞书分身 › 表情触发」共用）。", "When on, adds arrival ack emojis and receives inbound reaction events for both confirmation below and Lark Avatar Emoji Triggers.")}
+                      >
+                        <Switch size="small" aria-label={L("表情回应", "Emoji Reactions")} checked={reactionResponseEnabled} onChange={() => setReactionResponseEnabled(value => !value)}/>
+                      </SettingRow>
+                      {reactionResponseEnabled && (
+                        <>
+                          <SettingRow
+                            inline
+                            title={L("启用机器人消息表情确认", "Confirm Bot Messages via Emoji")}
+                            description={L("用 👍/OK/👎 等表情快速确认或拒绝本机器人的确认卡片与回复消息；不影响人类消息。", "React with 👍/OK/👎 on this bot's confirmation cards or replies to confirm or reject; does not fire on human messages.")}
+                          >
+                            <Switch
+                              size="small"
+                              aria-label={L("启用机器人消息表情确认", "Confirm Bot Messages via Emoji")}
+                              checked={reactionConfirmation.enabled}
+                              onChange={checked => setReactionConfirmation(prev => ({ ...prev, enabled: checked }))}
+                            />
+                          </SettingRow>
+                          {reactionConfirmation.enabled && (
+                            <>
+                              <SettingRow
+                                title={L("表情确认作用范围", "Confirmation Target Scope")}
+                                description={reactionConfirmation.targetScope === 'bot_messages'
+                                  ? L("作用于待确认交互卡，以及本机器人发出的近期回复消息。", "Applies to pending interactive cards and recent bot reply messages.")
+                                  : L("仅作用于待确认的交互卡片（询问/操作确认/恢复卡），普通回复消息不触发确认。", "Applies only to pending interactive cards; regular bot replies are ignored.")}
+                              >
+                                <RowSegmented
+                                  ariaLabel={L("表情确认作用范围", "Confirmation Target Scope")}
+                                  value={reactionConfirmation.targetScope}
+                                  onChange={value => setReactionConfirmation(prev => ({ ...prev, targetScope: value === 'pending_only' ? 'pending_only' : 'bot_messages' }))}
+                                  options={[
+                                    { value: 'bot_messages', label: L("回复与确认卡", "Replies & Cards") },
+                                    { value: 'pending_only', label: L("仅确认卡", "Pending Cards") }
+                                  ]}
+                                />
+                              </SettingRow>
+                              <SettingRow
+                                inline
+                                title={L("表情确认后回复文字回执", "Send Text Ack After Confirmation")}
+                                description={L("收到确认/拒绝表情后在原消息下发一条简短文字确认回执。", "Posts a short confirmation reply under the message after handling the reaction.")}
+                              >
+                                <Switch
+                                  size="small"
+                                  aria-label={L("表情确认后回复文字回执", "Send Text Ack After Confirmation")}
+                                  checked={reactionConfirmation.ackReply}
+                                  onChange={checked => setReactionConfirmation(prev => ({ ...prev, ackReply: checked }))}
+                                />
+                              </SettingRow>
+                            </>
+                          )}
+                        </>
+                      )}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 bg-zinc-50/60 px-3.5 py-2.5 text-[11.5px] leading-5 text-zinc-500 sm:px-4">
+                        <span>
+                          {L(
+                            "语义说明：此处「表情确认」仅作用于本机器人消息/确认卡；若要对群内任意成员消息贴表情触发新任务，请在「AI 飞书分身 › 表情触发」中配置并绑定监听机器人。",
+                            "Note: Confirmation here only acts on this bot's own messages/cards. To trigger a new Agent turn on any human message via emoji, configure Lark Avatar › Emoji Trigger and bind a listener bot."
+                          )}
+                        </span>
+                        {inSettingsCenter && (
+                          <button
+                            type="button"
+                            data-testid="lark-jump-avatar-reaction-btn"
+                            onClick={() => navigateDeep({ category: 'lark-avatar', subTab: 'settings', fieldAnchor: 'reaction-trigger-enabled' })}
+                            className="inline-flex min-h-[44px] shrink-0 items-center gap-0.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 sm:min-h-0 sm:h-7 sm:px-2.5 sm:text-[11.5px]"
+                          >
+                            <span>{L("去配置表情触发", "Open Emoji Trigger")}</span>
+                            <ChevronRight size={12}/>
+                          </button>
+                        )}
+                      </div>
+                    </div>
                     <SettingRow
                       inline
                       title={L("显示排队信息卡片", "Show Queued Status Card")}
@@ -1635,11 +1757,89 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                   {(agentOptions.data?.warning || agentOptions.isError || refreshAgentOptions.isError) && <p role="status" className="mx-4 mb-3 border-l-2 border-amber-300 bg-amber-50 px-2 py-1.5 text-[12px] leading-5 text-amber-800">{agentOptions.data?.warning ?? L("Agent 配置请求失败，请检查服务连接后重新读取。", "Failed to load Agent config; check server connection and refresh.")}</p>}
                 </div>
 
-                <div className="border-t border-zinc-100" data-settings-field="group-session-scope">
-                  <SettingRow title={L("群聊会话归属", "Group Session Scope")} description={groupSessionScope === 'chat' ? L("普通群主流消息全群共享同一上下文（默认）；话题内消息始终按话题隔离。", "Main chat shares one context across the group (default); threads stay isolated.") : L("普通群主流消息按发送人各自隔离上下文；话题内消息始终按话题隔离。", "Main chat isolates context per sender; threads stay isolated.")}>
-                    <RowSegmented ariaLabel={L("群聊会话归属", "Group Session Scope")} value={groupSessionScope} onChange={v => setGroupSessionScope(v as 'user' | 'chat')} options={[{ value: 'chat', label: L("全群共享", "Shared Group") }, { value: 'user', label: L("按人隔离", "Per Sender") }]}/>
+                <div className="border-t border-zinc-100" data-settings-field="lark-session-route">
+                  <SettingRow
+                    title={L("会话路由", "Session Route")}
+                    description={sessionRoute === 'main'
+                      ? L("白名单成员（或未配白名单时的飞书应用创建者）@ 机器人或私聊时直接汇入当前主会话；其他成员自动回退独立会话。保留主会话自身的 SuperAgent 编排状态。", "Allowlisted users (or the Lark app owner when no allowlist is set) route directly into the Main Session; other members automatically fall back to isolated sessions. Preserves Main Session SuperAgent mode.")
+                      : L("默认在飞书独立会话中处理对话，按下方粒度复用或隔离上下文。", "Default: handles conversations in isolated Lark sessions with configurable reuse scope below.")}
+                  >
+                    <RowSegmented
+                      ariaLabel={L("会话路由", "Session Route")}
+                      value={sessionRoute}
+                      onChange={v => setSessionRoute(v === 'main' ? 'main' : 'isolated')}
+                      options={[
+                        { value: 'isolated', label: L("独立会话", "Isolated") },
+                        { value: 'main', label: L("发送给主会话", "Main Session") }
+                      ]}
+                    />
                   </SettingRow>
+
+                  {sessionRoute === 'main' && (
+                    <>
+                      <SettingRow
+                        title={L("无主会话时回退", "Fallback When Main Session Unavailable")}
+                        description={mainRouteFallback === 'reject'
+                          ? L("当前未认领或主会话已停止时直接提示并拒绝，绝不私自新建独立会话。", "Reject with a clear message if no active Main Session exists.")
+                          : L("当前未认领或主会话已停止时，自动回退到独立会话继续处理（推荐）。", "Automatically fall back to an isolated session when no active Main Session exists (recommended).")}
+                      >
+                        <RowSegmented
+                          ariaLabel={L("无主会话时回退", "Fallback When Main Session Unavailable")}
+                          value={mainRouteFallback}
+                          onChange={v => setMainRouteFallback(v === 'reject' ? 'reject' : 'isolated')}
+                          options={[
+                            { value: 'isolated', label: L("回退独立会话", "Fallback Isolated") },
+                            { value: 'reject', label: L("提示并拒绝", "Prompt & Reject") }
+                          ]}
+                        />
+                      </SettingRow>
+                      {!hasMainSession && (
+                        <div data-testid="lark-main-route-missing-banner" className="mx-3.5 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/90 bg-amber-50/70 px-3 py-2 text-[11.5px] text-amber-900 sm:mx-4">
+                          <span className="min-w-0 flex-1 leading-5">
+                            {mainRouteFallback === 'reject'
+                              ? L("当前尚未认领主会话，飞书消息将会被拒绝。建议先一键认领主会话。", "No Main Session is adopted yet — Lark messages will be rejected until you adopt one.")
+                              : L("当前尚未认领主会话，消息会暂自动回退到独立会话；认领主会话后自动生效。", "No Main Session is adopted yet — messages will fall back to isolated sessions until adopted.")}
+                          </span>
+                          {(onAdopt || inSettingsCenter) && (
+                            <button
+                              type="button"
+                              data-testid="lark-adopt-main-btn"
+                              onClick={triggerAdoptMain}
+                              className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg border border-amber-300 bg-white px-3 text-[12px] font-medium text-amber-900 hover:bg-amber-50 sm:min-h-0 sm:h-7 sm:px-2.5 sm:text-[11.5px]"
+                            >
+                              <span>{L("立即认领主会话", "Adopt Main Session")}</span>
+                              <ChevronRight size={12}/>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
+
+                {sessionRoute === 'isolated' && (
+                  <div className="border-t border-zinc-100" data-settings-field="group-session-scope">
+                    <SettingRow
+                      title={L("群聊会话归属", "Group Session Scope")}
+                      description={groupSessionScope === 'chat'
+                        ? L("普通群主流消息全群共享同一上下文（默认）；话题内消息按话题隔离。", "Main chat shares one context across the group (default); threads stay isolated.")
+                        : groupSessionScope === 'per_turn'
+                          ? L("每次唤醒都独立新建一次性会话，适合无状态工具或纯一次性任务。", "Starts a fresh one-shot session for every turn — ideal for stateless tasks.")
+                          : L("普通群主流消息按发送人各自隔离上下文；话题内消息按话题隔离。", "Main chat isolates context per sender; threads stay isolated.")}
+                    >
+                      <RowSegmented
+                        ariaLabel={L("群聊会话归属", "Group Session Scope")}
+                        value={groupSessionScope}
+                        onChange={v => setGroupSessionScope(normalizeLarkGroupSessionScope(v))}
+                        options={[
+                          { value: 'chat', label: L("全群共享", "Shared Group") },
+                          { value: 'user', label: L("按人隔离", "Per Sender") },
+                          { value: 'per_turn', label: L("每次新开", "Per Turn") }
+                        ]}
+                      />
+                    </SettingRow>
+                  </div>
+                )}
 
                 <div className="border-t border-zinc-100" data-settings-field="lark-gate-config">
                   <SettingRow

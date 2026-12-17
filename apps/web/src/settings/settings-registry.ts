@@ -1019,15 +1019,28 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     keywords: ['机器人agent', '机器人模型', '推理强度', '思考深度', '默认agent', 'tuiliqiangdu', 'sikaoshendu', 'defaultAgentId', 'defaultModel', 'reasoningEffort', 'step 2']
   },
   {
+    id: 'lark-bot-reaction-confirmation',
+    kind: 'field',
+    titleBi: ['飞书机器人表情回应与交互确认范围（#76）', 'Lark Bot Emoji Reactions & Confirmation Scope'],
+    descriptionBi: ['配置收到消息贴表情、机器人消息/交互卡表情确认范围与文字回执（与分身表情触发任务区分）', 'Configure ack reactions, confirmation scope on bot messages/cards, and confirmation replies'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › 回复风格与过程同步', 'Lark Bots › Step 1 › Display & Reactions'],
+    category: 'lark',
+    step: 1,
+    fieldAnchor: 'lark-reaction-confirmation',
+    expandAdvancedGroup: 'lark-display-advanced',
+    inAdvanced: true,
+    keywords: ['表情回应', '表情确认', '交互卡确认', '待确认卡片', 'biaoqingqueren', 'biaoqinghuiying', 'reactionResponseEnabled', 'reactionConfirmation', 'pending_only', 'bot_messages', 'ackReply']
+  },
+  {
     id: 'lark-bot-group-session-scope',
     kind: 'field',
-    titleBi: ['飞书群聊会话归属（同群共享 / 按人隔离）', 'Lark Group Session Scope (Shared Chat vs Per-User)'],
-    descriptionBi: ['决定同一飞书群内所有成员共享上下文，还是按发送人各自隔离会话', 'Choose whether group members share one chat session or get per-user isolated sessions'],
-    breadcrumbBi: ['飞书机器人 › 第 2 步 › 群聊会话归属', 'Lark Bots › Step 2 › Group Session Scope'],
+    titleBi: ['飞书机器人会话路由（独立会话 / 发送给主会话）与群聊归属', 'Lark Bot Session Route (Isolated / Main Session) & Group Scope'],
+    descriptionBi: ['选择进入独立会话（全群共享 / 按人隔离 / 每次新开）或统一汇入主会话，并设置无主会话时的回退策略', 'Route bot turns to isolated sessions (shared chat / per user / per turn) or Main Session with fallback guardrails'],
+    breadcrumbBi: ['飞书机器人 › 第 2 步 › 会话路由与群聊归属', 'Lark Bots › Step 2 › Session Route & Scope'],
     category: 'lark',
     step: 2,
-    fieldAnchor: 'group-session-scope',
-    keywords: ['群聊共享', '会话隔离', '会话归属', '按群', '按人', '同群共享', 'qunliaogongxiang', 'huihuageli', 'groupSessionScope', 'shared chat', 'isolated']
+    fieldAnchor: 'lark-session-route',
+    keywords: ['会话路由', '发送给主会话', '主会话', '群聊共享', '会话隔离', '会话归属', '每次新开', '按群', '按人', '同群共享', 'huihualuyou', 'zhuhuihua', 'qunliaogongxiang', 'huihuageli', 'meicixinkai', 'sessionRoute', 'mainRouteFallback', 'groupSessionScope', 'per_turn', 'shared chat', 'isolated', 'main session']
   },
   {
     id: 'lark-bot-pre-inject-prompt',
@@ -1122,17 +1135,28 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     keywords: ['回复发回飞书', '表情回复', '发回飞书', '表情结果', 'fahui', 'huifufahui', 'reactionReplyEnabled', 'reactionReplyMode', 'reply back']
   },
   {
+    id: 'avatar-reaction-bots',
+    kind: 'field',
+    titleBi: ['表情触发绑定监听机器人与多机器人定向仲裁', 'Emoji Trigger Listener Bot Binding & Multi-Bot Direction'],
+    descriptionBi: ['显式指定由哪个本机飞书机器人接收表情事件、是否隐式定向响应及同群多机器人选择卡仲裁', 'Bind which local Lark Bot listens for reactions, enable implicit bot direction, and configure multi-bot arbitration'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 表情触发任务', 'Lark Avatar › Settings › Emoji Trigger'],
+    category: 'lark-avatar',
+    subTab: 'settings',
+    fieldAnchor: 'reaction-trigger-bots',
+    keywords: ['绑定机器人', '监听机器人', '多机器人', '定向', '隐式定向', '仲裁', '选机器人', 'bangdingjiqiren', 'duojiqiren', 'dingxiang', 'reactionTriggerBotAppIds', 'reactionTriggerTargetScope', 'reactionTriggerDirected', 'reactionTriggerMultiBotMode', 'own_bot_messages', 'all_messages']
+  },
+  {
     id: 'avatar-reaction-diagnostics',
     kind: 'field',
-    titleBi: ['表情触发路由、作用域（按群/话题/消息）与实时诊断', 'Reaction Trigger Route, Scope & Live Diagnostics'],
-    descriptionBi: ['配置表情触发进主会话还是独立轮次、会话隔离粒度以及排查 Bot 长连接诊断账本', 'Tune reaction route, session scope (chat/thread/message), and inspect live event diagnostics'],
+    titleBi: ['表情触发路由、会话复用粒度（按群/话题/消息）与实时诊断', 'Reaction Trigger Route, Session Scope & Live Diagnostics'],
+    descriptionBi: ['配置表情触发进主会话还是独立轮次、会话复用粒度、多机器人定向规则以及排查 Bot 群覆盖与逐应用诊断', 'Tune reaction route, session scope (chat/thread/message), multi-bot direction, and inspect group coverage & per-app diagnostics'],
     breadcrumbBi: ['AI 飞书分身 › 设置 › 表情触发路由与诊断', 'Lark Avatar › Settings › Reaction Diagnostics'],
     category: 'lark-avatar',
     subTab: 'settings',
     fieldAnchor: 'reaction-trigger-advanced',
     expandAdvancedGroup: 'reaction-trigger-advanced',
     inAdvanced: true,
-    keywords: ['表情诊断', '表情路由', '话题隔离', '按群', '按话题', '按消息', 'reactionSessionScope', 'reactionTriggerRoute', 'diagnostics', 'biaoqingzhenduan']
+    keywords: ['表情诊断', '表情路由', '话题隔离', '按群', '按话题', '按消息', '群覆盖', '多机器人定向', 'reactionSessionScope', 'reactionTriggerRoute', 'reactionTriggerTargetScope', 'diagnostics', 'biaoqingzhenduan']
   },
   {
     id: 'avatar-emoji-receipt',

@@ -318,4 +318,71 @@ describe('evaluateSettingsHealth (CHK-01 ~ CHK-08)', () => {
       expect(CJK_RE.test(check.summary)).toBe(false);
     }
   });
+
+  it('detects bound bot issues (#101/#103) in CHK-02 and Lark bot sessionRoute=main (#104) in CHK-03 with zero CJK in en-US', () => {
+    // 1. 绑定 Bot 不存在 -> CHK-02 blocker
+    const missingBound = evaluateSettingsHealth({
+      agents: [makeAgent()],
+      larkConfig: { bots: [makeBot({ appId: 'cli_other' })], listeningDisabled: false },
+      larkAvatarConfig: makeAvatarConfig({ reactionTriggerEnabled: true, reactionTriggerBotAppIds: ['cli_removed'] }),
+      mainSessionId: 'ses_main',
+      llm: { configured: true },
+      locale: 'en-US'
+    });
+    expect(missingBound.blockers.find(b => b.id === 'CHK-02')?.primaryAction.target?.fieldAnchor).toBe('reaction-trigger-bots');
+
+    // 2. 绑定 Bot 关闭表情回应 -> CHK-02 blocker
+    const reactionOff = evaluateSettingsHealth({
+      agents: [makeAgent()],
+      larkConfig: { bots: [makeBot({ appId: 'cli_a', reactionResponseEnabled: false })], listeningDisabled: false },
+      larkAvatarConfig: makeAvatarConfig({ reactionTriggerEnabled: true, reactionTriggerBotAppIds: ['cli_a'] }),
+      mainSessionId: 'ses_main',
+      llm: { configured: true },
+      locale: 'en-US'
+    });
+    expect(reactionOff.blockers.find(b => b.id === 'CHK-02')?.primaryAction.target?.fieldAnchor).toBe('lark-reaction-confirmation');
+
+    // 3. 多个在线 Bot 未显式绑定 -> CHK-02 warn
+    const multiUnbound = evaluateSettingsHealth({
+      agents: [makeAgent()],
+      larkConfig: { bots: [makeBot({ appId: 'cli_a' }), makeBot({ appId: 'cli_b' })], listeningDisabled: false },
+      larkAvatarConfig: makeAvatarConfig({ reactionTriggerEnabled: true, reactionTriggerBotAppIds: [] }),
+      mainSessionId: 'ses_main',
+      llm: { configured: true },
+      locale: 'en-US'
+    });
+    expect(multiUnbound.warnings.find(w => w.id === 'CHK-02')?.primaryAction.target?.fieldAnchor).toBe('reaction-trigger-bots');
+
+    // 4. 飞书机器人配置 sessionRoute='main' 且无主会话：fallback='reject' 为 blocker，fallback='isolated' 为 warn
+    const botMainReject = evaluateSettingsHealth({
+      agents: [makeAgent()],
+      larkConfig: { bots: [makeBot({ appId: 'cli_main', name: 'Main Bot', sessionRoute: 'main', mainRouteFallback: 'reject' })], listeningDisabled: false },
+      larkAvatarConfig: makeAvatarConfig({ messageRoute: 'avatar', reactionTriggerEnabled: false }),
+      mainSessionId: null,
+      llm: { configured: true },
+      locale: 'en-US'
+    });
+    expect(botMainReject.blockers.find(b => b.id === 'CHK-03')?.secondaryAction?.target?.fieldAnchor).toBe('lark-session-route');
+
+    const botMainFallback = evaluateSettingsHealth({
+      agents: [makeAgent()],
+      larkConfig: { bots: [makeBot({ appId: 'cli_main', name: 'Main Bot', sessionRoute: 'main', mainRouteFallback: 'isolated' })], listeningDisabled: false },
+      larkAvatarConfig: makeAvatarConfig({ messageRoute: 'avatar', reactionTriggerEnabled: false }),
+      mainSessionId: null,
+      llm: { configured: true },
+      locale: 'en-US'
+    });
+    expect(botMainFallback.warnings.find(w => w.id === 'CHK-03')?.primaryAction.kind).toBe('adopt-main');
+
+    const CJK_RE = /[\u4e00-\u9fff]/;
+    for (const r of [missingBound, reactionOff, multiUnbound, botMainReject, botMainFallback]) {
+      expect(r.totalCount).toBe(8);
+      for (const issue of r.issues) {
+        expect(CJK_RE.test(`${issue.title}${issue.description}${issue.primaryAction.label}${issue.secondaryAction?.label ?? ''}`)).toBe(false);
+      }
+      for (const check of r.checks) {
+        expect(CJK_RE.test(`${check.label}${check.summary}`)).toBe(false);
+      }
+    }
+  });
 });
