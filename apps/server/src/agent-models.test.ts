@@ -15,9 +15,11 @@ import {
   getCachedAgentModels,
   modelsFromAcpStatus,
   modelsFromConfigOptions,
+  parseCursorModelsOutput,
   parseOmpModelsOutput,
   probeModelsThroughAcpRuntime,
   resetAgentModelsProbeStateForTests,
+  resolveCursorCliInvocations,
   seedAgentModelsCache
 } from './agent-models.js';
 
@@ -532,6 +534,173 @@ EOF
         models: [{ id: 'magpie/doubao/glm-5-3', name: 'doubao/glm-5-3' }],
         reasoningEfforts: [{ id: 'low', name: 'low' }, { id: 'high', name: 'high' }]
       });
+    } finally {
+      resetAgentModelsProbeStateForTests();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Cursor Agent CLI model discovery', () => {
+  it('parses cursor-agent --list-models output, extracts defaultModel, strips status suffixes/ANSI/zero-width chars, and deduplicates', () => {
+    const output = [
+      '\x1b[1mAvailable models\x1b[0m',
+      '',
+      'auto - Auto (current, default)',
+      'gpt-5.3-codex-high - Codex 5.3 High',
+      'gpt-5.3-codex-high - Duplicate Ignored',
+      'grok-4.7-low-fast - Grok 4.7 Low Fast\u200b\u200b',
+      'sonnet-4 - Claude Sonnet 4 (current)'
+    ].join('\n');
+
+    expect(parseCursorModelsOutput(output)).toEqual({
+      defaultModel: 'auto',
+      models: [
+        { id: 'auto', name: 'Auto' },
+        { id: 'gpt-5.3-codex-high', name: 'Codex 5.3 High' },
+        { id: 'grok-4.7-low-fast', name: 'Grok 4.7 Low Fast' },
+        { id: 'sonnet-4', name: 'Claude Sonnet 4' }
+      ]
+    });
+  });
+
+  it('never invokes bare `cursor` without `agent` subcommand when planning Cursor CLI invocations', () => {
+    const argsCandidates = [['--list-models'], ['models']];
+
+    const bareCursor = resolveCursorCliInvocations(
+      { id: 'cursor', command: 'cursor' } as any,
+      argsCandidates
+    );
+    expect(bareCursor).toEqual([
+      { command: 'cursor-agent', args: ['--list-models'] },
+      { command: 'cursor-agent', args: ['models'] },
+      { command: 'cursor', args: ['agent', '--list-models'] },
+      { command: 'cursor', args: ['agent', 'models'] }
+    ]);
+
+    const explicitCursorPath = resolveCursorCliInvocations(
+      { id: 'cursor', command: '/Applications/Cursor.app/Contents/Resources/app/bin/cursor' } as any,
+      argsCandidates
+    );
+    expect(explicitCursorPath).toEqual([
+      { command: '/Applications/Cursor.app/Contents/Resources/app/bin/cursor', args: ['agent', '--list-models'] },
+      { command: '/Applications/Cursor.app/Contents/Resources/app/bin/cursor', args: ['agent', 'models'] },
+      { command: 'cursor-agent', args: ['--list-models'] },
+      { command: 'cursor-agent', args: ['models'] },
+      { command: 'cursor', args: ['agent', '--list-models'] },
+      { command: 'cursor', args: ['agent', 'models'] }
+    ]);
+
+    const agentBinary = resolveCursorCliInvocations(
+      { id: 'cursor', command: '/Users/me/.local/bin/agent' } as any,
+      argsCandidates
+    );
+    expect(agentBinary[0]).toEqual({ command: '/Users/me/.local/bin/agent', args: ['--list-models'] });
+    expect(agentBinary).toContainEqual({ command: 'cursor-agent', args: ['--list-models'] });
+    expect(agentBinary).toContainEqual({ command: 'cursor', args: ['agent', '--list-models'] });
+  });
+
+  it('discovers models via `cursor agent --list-models` when `cursor` path is configured without ever running bare `cursor --list-models`', async () => {
+    resetAgentModelsProbeStateForTests();
+    const root = await mkdtemp(join(tmpdir(), 'agentdock-cursor-discovery-'));
+    try {
+      const binDir = join(root, 'bin');
+      await mkdir(binDir, { recursive: true });
+      const callLog = join(root, 'calls.log');
+      const fakeCursor = join(binDir, 'cursor');
+      await writeFile(fakeCursor, `#!/bin/sh
+echo "$@" >> ${JSON.stringify(callLog)}
+if [ "$1" != "agent" ]; then
+  echo "Error: No Cursor IDE installation found. Use 'cursor agent' or 'agent' to run the agent." >&2
+  exit 1
+fi
+if [ "$2" = "--list-models" ]; then
+  echo "Available models"
+  echo ""
+  echo "auto - Auto (current, default)"
+  echo "composer-2.5 - Composer 2.5"
+  exit 0
+fi
+exit 1
+`, 'utf8');
+      await chmod(fakeCursor, 0o755);
+
+      const agent = {
+        id: 'cursor',
+        name: 'Cursor Agent',
+        command: fakeCursor,
+        args: [],
+        protocol: 'pty' as const,
+        engine: 'herder' as const,
+        cwd: root,
+        env: { HOME: root, PATH: binDir },
+        permissionMode: 'full-trust' as const,
+        timeout: 30,
+        capabilities: { pause: false, resume: true },
+        builtin: true
+      };
+
+      const result = await discoverAgentModels(agent, undefined, true, 'herder');
+      expect(result).toEqual({
+        models: [
+          { id: 'auto', name: 'Auto' },
+          { id: 'composer-2.5', name: 'Composer 2.5' }
+        ],
+        defaultModel: 'auto',
+        reasoningEfforts: [],
+        source: 'cli'
+      });
+
+      const logged = (await readFile(callLog, 'utf8')).trim().split('\n');
+      expect(logged).toEqual(['agent --list-models']);
+    } finally {
+      resetAgentModelsProbeStateForTests();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('prefers `cursor-agent` over bare `cursor` when `agent.command` is `cursor`', async () => {
+    resetAgentModelsProbeStateForTests();
+    const root = await mkdtemp(join(tmpdir(), 'agentdock-cursor-prefer-cli-'));
+    try {
+      const binDir = join(root, 'bin');
+      await mkdir(binDir, { recursive: true });
+      const cursorLog = join(root, 'cursor-ide.log');
+      const fakeCursor = join(binDir, 'cursor');
+      const fakeCursorAgent = join(binDir, 'cursor-agent');
+      await writeFile(fakeCursor, `#!/bin/sh
+echo "$@" >> ${JSON.stringify(cursorLog)}
+exit 1
+`, 'utf8');
+      await writeFile(fakeCursorAgent, `#!/bin/sh
+if [ "$1" = "--list-models" ]; then
+  echo "gpt-5.3-codex - Codex 5.3"
+  exit 0
+fi
+exit 1
+`, 'utf8');
+      await chmod(fakeCursor, 0o755);
+      await chmod(fakeCursorAgent, 0o755);
+
+      const agent = {
+        id: 'cursor',
+        name: 'Cursor Agent',
+        command: 'cursor',
+        args: [],
+        protocol: 'pty' as const,
+        engine: 'herder' as const,
+        cwd: root,
+        env: { HOME: root, PATH: `${binDir}:/usr/bin:/bin` },
+        permissionMode: 'full-trust' as const,
+        timeout: 30,
+        capabilities: { pause: false, resume: true },
+        builtin: true
+      };
+
+      const result = await discoverAgentModels(agent, undefined, true, 'herder');
+      expect(result.source).toBe('cli');
+      expect(result.models).toEqual([{ id: 'gpt-5.3-codex', name: 'Codex 5.3' }]);
+      await expect(readFile(cursorLog, 'utf8')).rejects.toThrow();
     } finally {
       resetAgentModelsProbeStateForTests();
       await rm(root, { recursive: true, force: true });

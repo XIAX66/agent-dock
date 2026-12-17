@@ -112,7 +112,7 @@ export const HERDR_NATIVE_CLI_CATALOG: readonly HerdrCliDefinition[] = [
     agentId: 'cursor',
     herdrKind: 'cursor',
     displayName: 'Cursor Agent',
-    cliCommands: ['cursor-agent', 'cursor'],
+    cliCommands: ['cursor-agent'],
     systemPromptChannel: 'first-turn-prefix',
     buildArgs: ({ model, permissionMode, resumeSessionId }) => [
       ...(permissionMode === 'full-trust' ? ['--trust', '--force'] : []),

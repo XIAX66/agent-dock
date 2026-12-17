@@ -91,12 +91,21 @@ interface CliCommandContext {
   env: NodeJS.ProcessEnv;
 }
 
+interface CliInvocationCandidate {
+  command: string;
+  args: string[];
+}
+
 interface CliCommandDefinition {
   command: string;
   aliases?: readonly string[];
   binaryNames?: readonly string[];
   args: string[];
   fallbackArgsList?: readonly (readonly string[])[];
+  resolveInvocations?: (context: {
+    agent?: AgentConfig;
+    argsCandidates: ReadonlyArray<readonly string[]>;
+  }) => CliInvocationCandidate[];
   parse(output: string, context: CliCommandContext): Promise<CliModelsDiscoveryResult> | CliModelsDiscoveryResult;
 }
 
@@ -297,17 +306,94 @@ function lookupOmpThinking(thinkingByKey: Map<string, AgentModel[]>, modelId: st
   return [];
 }
 
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*m/g;
+
+export function parseCursorModelsOutput(output: string): CliModelsDiscoveryResult {
+  const models: AgentModel[] = [];
+  const seen = new Set<string>();
+  let defaultModel: string | undefined;
+  const cleaned = output.replace(ANSI_ESCAPE_RE, '');
+  for (const rawLine of cleaned.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = line.match(/^(\S+)\s+-\s+(.+)$/);
+    if (!match) continue;
+    const id = match[1]!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const rawName = match[2]!.trim();
+    const isDefault = /\((?:current,\s*default|default)\)$/i.test(rawName);
+    const name = rawName
+      .replace(/\s+\((?:current,\s*default|default|current)\)$/i, '')
+      .replace(/[\u200B-\u200D\uFEFF]+$/g, '')
+      .trim() || id;
+    models.push({ id, name });
+    if (isDefault && !defaultModel) {
+      defaultModel = id;
+    }
+  }
+  return {
+    models,
+    ...(defaultModel ? { defaultModel } : {})
+  };
+}
+
+export function resolveCursorCliInvocations(
+  agent: AgentConfig | undefined,
+  argsCandidates: ReadonlyArray<readonly string[]>
+): CliInvocationCandidate[] {
+  const rawCommand = agent?.command?.trim();
+  const base = normalizedCommandBase(rawCommand);
+  const hasPathSeparator = Boolean(rawCommand && (rawCommand.includes('/') || rawCommand.includes('\\')));
+  const isGenericOrAcp = !base
+    || GENERIC_RUNTIME_BASENAMES.has(base)
+    || /acp$/i.test(base)
+    || /acp\.(m?js|cjs)$/i.test(rawCommand ?? '');
+
+  const commands: Array<{ command: string; prefixArgs: string[] }> = [];
+  // `cursor` 是桌面 IDE 启动器，直接执行 `cursor --list-models` 会拉起 GUI 或报错；
+  // 必须优先使用独立的 `cursor-agent`，若仅存在 `cursor` 则必须通过 `cursor agent` 子命令调用。
+  if (base === 'cursor') {
+    if (hasPathSeparator && rawCommand) {
+      commands.push({ command: rawCommand, prefixArgs: ['agent'] });
+    }
+    commands.push({ command: 'cursor-agent', prefixArgs: [] });
+    commands.push({ command: 'cursor', prefixArgs: ['agent'] });
+  } else if (base === 'agent' && rawCommand) {
+    commands.push({ command: rawCommand, prefixArgs: [] });
+    commands.push({ command: 'cursor-agent', prefixArgs: [] });
+    commands.push({ command: 'cursor', prefixArgs: ['agent'] });
+  } else {
+    if (rawCommand && !isGenericOrAcp && (hasPathSeparator || base === 'cursor-agent')) {
+      commands.push({ command: rawCommand, prefixArgs: [] });
+    }
+    commands.push({ command: 'cursor-agent', prefixArgs: [] });
+    commands.push({ command: 'cursor', prefixArgs: ['agent'] });
+  }
+
+  const invocations: CliInvocationCandidate[] = [];
+  const seen = new Set<string>();
+  for (const { command, prefixArgs } of commands) {
+    for (const candidateArgs of argsCandidates) {
+      const args = [...prefixArgs, ...candidateArgs];
+      const key = `${command}\0${args.join('\0')}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      invocations.push({ command, args });
+    }
+  }
+  return invocations;
+}
+
 const cliCommands: Record<string, CliCommandDefinition> = {
   cursor: {
     command: 'cursor-agent',
+    aliases: ['cursor-agent'],
     binaryNames: ['cursor-agent', 'cursor'],
     args: ['--list-models'],
-    parse: output => ({
-      models: output.split(/\r?\n/).flatMap(line => {
-        const match = line.trim().match(/^(\S+)\s+-\s+(.+)$/);
-        return match ? [{ id: match[1]!, name: match[2]!.replace(/\s+\(default\)$/, '') }] : [];
-      })
-    })
+    fallbackArgsList: [['models']],
+    resolveInvocations: ({ agent, argsCandidates }) => resolveCursorCliInvocations(agent, argsCandidates),
+    parse: output => parseCursorModelsOutput(output)
   },
   trae: {
     command: 'traecli',
@@ -484,16 +570,23 @@ async function discoverThroughCli(
 ): Promise<CliModelsDiscoveryResult> {
   const definition = resolveCliCommandDefinition(agentId, context?.agent);
   if (!definition) return { models: [] };
-  const executable = resolveCliExecutable(definition, context?.agent);
   const env = agentEnv && Object.keys(agentEnv).length ? { ...process.env, ...agentEnv } : process.env;
   const parseContext: CliCommandContext = { agent: context?.agent, model: context?.model, env };
   const argCandidates: ReadonlyArray<readonly string[]> = [definition.args, ...(definition.fallbackArgsList ?? [])];
+  const invocations: CliInvocationCandidate[] = definition.resolveInvocations
+    ? definition.resolveInvocations({ agent: context?.agent, argsCandidates: argCandidates })
+    : (() => {
+        const executable = resolveCliExecutable(definition, context?.agent);
+        return argCandidates.map(args => ({ command: executable, args: [...args] }));
+      })();
   let lastError: unknown;
   let lastResult: CliModelsDiscoveryResult = { models: [] };
-  for (let i = 0; i < argCandidates.length; i += 1) {
-    const candidateArgs = [...argCandidates[i]!];
+  const missingCommands = new Set<string>();
+  for (let i = 0; i < invocations.length; i += 1) {
+    const { command, args } = invocations[i]!;
+    if (missingCommands.has(command)) continue;
     try {
-      const { stdout } = await run(executable, candidateArgs, {
+      const { stdout } = await run(command, args, {
         timeout: i === 0 ? 15_000 : 25_000,
         maxBuffer: 8 * 1024 * 1024,
         env
@@ -503,6 +596,9 @@ async function discoverThroughCli(
       if (parsed.models.length > 0) return parsed;
     } catch (error) {
       lastError = error;
+      if (error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'ENOENT') {
+        missingCommands.add(command);
+      }
     }
   }
   if (lastResult.models.length > 0) return lastResult;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { discoverHerdrBuiltinAgents } from './catalog.js';
+import { discoverHerdrBuiltinAgents, resolveHerdrShellExecutable } from './catalog.js';
 
 describe('discoverHerdrBuiltinAgents', () => {
   it('discovers installed Herdr-native CLIs such as omp with pty + herder engine', () => {
@@ -72,5 +72,16 @@ describe('discoverHerdrBuiltinAgents', () => {
       engine: 'herder',
       builtin: true
     });
+  });
+
+  it('does not treat bare `cursor` IDE launcher as the Cursor Agent CLI executable', () => {
+    const discovered = discoverHerdrBuiltinAgents({
+      dependencies: {
+        commandExists: command => command === 'cursor',
+        cliVersion: () => '1.0.0'
+      }
+    });
+    expect(discovered.some(agent => agent.id === 'cursor')).toBe(false);
+    expect(resolveHerdrShellExecutable({ id: 'cursor', command: 'cursor' }, command => command === 'cursor')).toBe('cursor-agent');
   });
 });
