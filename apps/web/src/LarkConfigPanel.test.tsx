@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Agent, LarkConfig } from './api';
 import { DEFAULT_LARK_TURN_SYNC } from './lark-config-form';
 import { BotAvatar } from './AgentIcon';
+import { searchSettingsItems } from './settings/settings-registry';
 
 const mockLarkConfig: LarkConfig = {
   configured: true,
@@ -104,7 +105,9 @@ describe('LarkConfigPanel profile sync UI', () => {
     expect(html).toContain('data-testid="lark-config-footer"');
     expect(html).toContain('data-settings-disclosure="lark-access-advanced"');
     expect(html).toContain('data-settings-disclosure="lark-display-advanced"');
+    expect(html).toContain('data-settings-disclosure="lark-superagent-advanced"');
     expect(html).toContain('data-settings-disclosure="lark-auth-domain-advanced"');
+    expect(html).toContain('SuperAgent 编排模式与输出可见性');
   });
 
   it('closes BUG-01 & BUG-05: dirty guard, cross-step blocker reason/jump, traceLimit validation, partial save recovery, and Hook tooltip', () => {
@@ -119,8 +122,19 @@ describe('LarkConfigPanel profile sync UI', () => {
     expect(source).toContain('data-testid="lark-trace-limit-error"');
     expect(source).toContain('data-testid="lark-hook-disabled-hint"');
     expect(source).toContain('catch (stage2Err)');
+    expect(source).toContain('groupId="lark-superagent-advanced"');
+    expect(source).toContain('data-testid="lark-superagent-settings"');
     expect(source).toContain('groupId="lark-agent-advanced"');
     expect(source).toContain('groupId="lark-gate-advanced"');
+
+    // 深搜索索引应能直达飞书 SuperAgent 折叠高级区
+    const hits = searchSettingsItems('superagent');
+    const superagentHit = hits.find(item => item.id === 'lark-bot-superagent');
+    expect(superagentHit).toBeDefined();
+    expect(superagentHit?.category).toBe('lark');
+    expect(superagentHit?.step).toBe(1);
+    expect(superagentHit?.expandAdvancedGroup).toBe('lark-superagent-advanced');
+    expect(superagentHit?.fieldAnchor).toBe('lark-superagent-settings');
   });
 
   it('renders BotAvatar img with the provided avatar url', () => {

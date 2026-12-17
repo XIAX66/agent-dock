@@ -930,6 +930,19 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     keywords: ['全轮次同步', '轮次同步', '同步到飞书', '静默定时过滤', 'luncitongbu', 'turnSync', 'supervision', 'filterSilentSchedule']
   },
   {
+    id: 'lark-bot-superagent',
+    kind: 'field',
+    titleBi: ['飞书机器人 SuperAgent 编排模式与子会话可见性', 'Lark Bot SuperAgent Orchestration & Subtask Visibility'],
+    descriptionBi: ['配置新会话默认 SuperAgent 模式（关闭 / 常开 / 单轮）、编排者 agent_text 异步回推、三档子过程可见性与话题折叠', 'Configure default SuperAgent mode (off / on / once), orchestrator agent_text pushback, 3-tier subtask visibility & thread collapse'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › SuperAgent 编排与可见性', 'Lark Bots › Step 1 › SuperAgent Orchestration'],
+    category: 'lark',
+    step: 1,
+    fieldAnchor: 'lark-superagent-settings',
+    expandAdvancedGroup: 'lark-superagent-advanced',
+    inAdvanced: true,
+    keywords: ['superagent', '超级智能体', '编排', '拆活', '派活', '子会话', '过程可见性', '话题折叠', '异步回推', 'agent_text', 'bianpai', 'chaihuo', 'zihuihua', 'orchestrator', 'subtaskVisibility', 'threadCollapse', 'deliveryFormat', 'orchestratorReplyMode']
+  },
+  {
     id: 'lark-bot-queued-steer',
     kind: 'field',
     titleBi: ['飞书排队卡、插队打断与过程卡条数上限', 'Lark Queued Card, Mid-Turn Steer & Trace Limit'],

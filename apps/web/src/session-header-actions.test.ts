@@ -41,8 +41,10 @@ describe('会话标题栏精简与聚合布局', () => {
     expect(headerBlock).not.toContain('<BookOpen');
     expect(headerBlock).not.toContain('<Bot');
     expect(headerBlock).not.toContain('<ExternalLink');
-    expect(headerBlock).not.toContain('<StickyNote');
     expect(headerBlock).not.toContain('<Sunset');
+    // 主会话顶栏仍禁止平铺便签按钮；非主会话仅在开启 SuperAgent 编排或已有派出便签时显示 scoped 便签入口
+    expect(headerBlock).toContain('{!isMain && (isSessionOrchestratorActive(session) || ownedTasks.length > 0) && (');
+    expect(headerBlock).toContain('data-testid="session-local-notes-btn"');
   });
 
   it('⋯ 菜单完整收纳会话与主会话辅助操作，并支持轻微状态点提示', () => {
