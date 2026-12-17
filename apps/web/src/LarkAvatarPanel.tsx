@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import type { Locale } from '@agent-dock/agent-dock-shared';
 import { CompactSelect } from './CompactSelect';
+import { ModelSelect } from './ModelSelect';
 import { AiFieldHeader, AiTextAssistControl, AiUndoCapsule, useAiFlash } from './AiTextAssist';
 import { HoverTooltip } from './HoverTooltip';
 import { ReactionEmojiPicker } from './ReactionEmojiPicker';
@@ -824,7 +825,7 @@ export function LarkAvatarPanel() {
         inboxCleanupWarnThreshold: parsedCleanupThreshold.value,
         allowedSenders: [],
         agentId: resolveSaveAgentId(agentId, config.data?.config.agentId),
-        model,
+        model: model.trim(),
         reasoningEffort,
         workspace
       });
@@ -1012,10 +1013,6 @@ export function LarkAvatarPanel() {
   const triggerCount = items.filter(isTriggerItem).length;
   const selectedAgent = agents.data?.find(agent => agent.id === agentId);
   const agentOptions = buildLarkAvatarAgentOptions(agents.data, agentId, locale);
-  const modelOptions = [
-    { value: '', label: models.data?.defaultModel ? L(`Agent 默认（${models.data.defaultModel}）`, `Agent Default (${models.data.defaultModel})`) : L("Agent 默认模型", "Agent Default Model") },
-    ...withSavedOption(models.data?.models ?? [], model, locale).map(option => ({ value: option.id, label: option.name }))
-  ];
   const reasoningOptions = [
     { value: '', label: models.data?.defaultReasoningEffort ? L(`Agent 默认（${models.data.defaultReasoningEffort}）`, `Agent Default (${models.data.defaultReasoningEffort})`) : L("Agent 默认强度", "Agent Default Effort") },
     ...withSavedOption(models.data?.reasoningEfforts ?? [], reasoningEffort, locale).map(option => ({ value: option.id, label: option.name }))
@@ -1621,7 +1618,7 @@ export function LarkAvatarPanel() {
                 />
                 <div className="grid gap-4 sm:grid-cols-2">
                   <label className="flex flex-col"><span className={field}>Agent</span><CompactSelect options={agentOptions} value={agentId} placeholder={L("选择 Agent", "Select Agent")} disabledText={L("没有可用 Agent", "No available Agents")} popupWidth={380} onChange={value => { setAgentId(value); setModel(''); setReasoningEffort(''); }}/></label>
-                  <label className="flex flex-col"><span className={field}>{L("默认模型", "Default Model")}</span><CompactSelect options={modelOptions} value={model} placeholder={L("选择模型", "Select model")} disabledText={L("暂无可用模型", "No available models")} disabled={!models.data?.models.length} popupWidth={380} onChange={setModel}/></label>
+                  <div className="flex flex-col"><span className={field}>{L("默认模型", "Default Model")}</span><ModelSelect key={agentId} models={models.data?.models ?? []} defaultModel={models.data?.defaultModel} value={model} onChange={setModel} popupWidth={380} locale={locale} testIdPrefix="lark-avatar-default-model"/></div>
                 </div>
                 <p className="mt-2.5 text-[11px] leading-5 text-zinc-400">{models.isFetching ? L("正在读取 Agent 能力…", "Loading Agent capabilities…") : models.data?.warning || L("修改 Agent 配置后，下一次触发会创建对应的新会话。", "Changes apply to new sessions created on the next trigger.")}</p>
               </SettingsCard>

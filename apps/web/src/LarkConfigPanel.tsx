@@ -30,6 +30,7 @@ import { api, type Agent, type LarkAssertionProviderType, type LarkAuthMode, typ
 import { BotAvatar } from './AgentIcon';
 import { AiFieldHeader, AiTextAssistControl, useAiFlash } from './AiTextAssist';
 import { CompactSelect } from './CompactSelect';
+import { ModelSelect } from './ModelSelect';
 import { DeferredMount, DeferredSkeleton } from './DeferredMount';
 import { ExitGate } from './ExitGate';
 import { HoverTooltip } from './HoverTooltip';
@@ -574,7 +575,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
           stage: 'agent',
           originalAppId: appId.trim(),
           defaultAgentId,
-          defaultModel,
+          defaultModel: defaultModel.trim(),
           defaultReasoningEffort: effectiveDefaultReasoningEffort,
           preInjectPrompt,
           groupToolsEnabled,
@@ -626,7 +627,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
 
   const installHook = useMutation({
     mutationFn: async () => {
-      const saved = await api.saveLarkConfig({ stage: 'agent', originalAppId: current!.appId, defaultAgentId, defaultModel, defaultReasoningEffort: effectiveDefaultReasoningEffort, preInjectPrompt, listening, groupToolsEnabled, groupToolsAllowSend, groupSessionScope, sessionRoute, mainRouteFallback, highRiskAllowedUserNames, highRiskAllowedEmails: [], highRiskPattern, gateEnabled: true, softGateEnabled: true, hardGateEnabled: false, hookTrustConfirmed: false });
+      const saved = await api.saveLarkConfig({ stage: 'agent', originalAppId: current!.appId, defaultAgentId, defaultModel: defaultModel.trim(), defaultReasoningEffort: effectiveDefaultReasoningEffort, preInjectPrompt, listening, groupToolsEnabled, groupToolsAllowSend, groupSessionScope, sessionRoute, mainRouteFallback, highRiskAllowedUserNames, highRiskAllowedEmails: [], highRiskPattern, gateEnabled: true, softGateEnabled: true, hardGateEnabled: false, hookTrustConfirmed: false });
       qc.setQueryData(['lark-config'], saved);
       return api.installLarkHook(current!.appId, highRiskPattern);
     },
@@ -1744,8 +1745,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                 </div>
 
                 <div data-settings-field="lark-default-model">
-                  <SettingRow title={L("默认模型", "Default Model")} description={!agentOptions.isFetching && !agentOptions.data?.models.length ? L("暂未取得可选模型，保留当前配置；可尝试重新读取。", "Could not fetch model list; keeping current value. Try refreshing.") : L("由 Agent 提供，可覆盖 Agent 默认模型。", "Provided by Agent; overrides Agent default model.")}>
-                    <div className="w-full min-[520px]:w-64"><CompactSelect size="sm" popupWidth={380} options={[{ value: '', label: agentOptions.data?.defaultModel ? L(`Agent 默认 (${agentOptions.data.defaultModel})`, `Agent Default (${agentOptions.data.defaultModel})`) : L("使用 Agent 默认模型", "Use Agent Default Model") }, ...withSavedOption(agentOptions.data?.models ?? [], defaultModel).map(item => ({ value: item.id, label: item.name, meta: item.name === item.id ? undefined : item.id }))]} value={defaultModel} placeholder={L("选择默认模型", "Select default model")} disabled={!agentOptions.data?.models.length} disabledText="" onChange={value => { setDefaultModel(value); setDefaultReasoningEffort(''); }}/></div>
+                  <SettingRow title={L("默认模型", "Default Model")} description={!agentOptions.isFetching && !agentOptions.data?.models.length ? L("暂未取得可选模型，可从下拉切换「自定义模型 ID…」手填或尝试重新读取。", "Could not fetch model list; choose \"Custom model ID…\" to enter one manually or try refreshing.") : L("由 Agent 提供，可覆盖 Agent 默认模型。", "Provided by Agent; overrides Agent default model.")}>
+                    <div className="w-full min-[520px]:w-64"><ModelSelect key={defaultAgentId} size="sm" popupWidth={380} showMeta models={agentOptions.data?.models ?? []} defaultModel={agentOptions.data?.defaultModel} defaultLabel={agentOptions.data?.defaultModel ? L(`Agent 默认 (${agentOptions.data.defaultModel})`, `Agent Default (${agentOptions.data.defaultModel})`) : L("使用 Agent 默认模型", "Use Agent Default Model")} value={defaultModel} placeholder={L("选择默认模型", "Select default model")} testIdPrefix="lark-config-default-model" onChange={value => { setDefaultModel(value); setDefaultReasoningEffort(''); }}/></div>
                   </SettingRow>
                   <SettingRow title={L("推理强度", "Reasoning Effort")} description={!agentOptions.isFetching && !agentOptions.data?.reasoningEfforts.length ? L("该 Agent / 模型暂未提供可选强度，保留当前配置。", "No reasoning options reported; keeping current value.") : L("由 Agent / 模型提供。", "Provided by Agent / model.")}>
                     <div className="w-full min-[520px]:w-64"><CompactSelect size="sm" popupWidth={300} options={[{ value: '', label: agentOptions.data?.defaultReasoningEffort ? L(`Agent 默认 (${agentOptions.data.defaultReasoningEffort})`, `Agent Default (${agentOptions.data.defaultReasoningEffort})`) : L("使用 Agent 默认强度", "Use Agent Default Effort") }, ...withSavedOption(agentOptions.data?.reasoningEfforts ?? [], effectiveDefaultReasoningEffort).map(item => ({ value: item.id, label: item.name }))]} value={effectiveDefaultReasoningEffort} placeholder={L("选择推理强度", "Select reasoning effort")} disabled={!agentOptions.data?.reasoningEfforts.length} disabledText="" onChange={setDefaultReasoningEffort}/></div>
