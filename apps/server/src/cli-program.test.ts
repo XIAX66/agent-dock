@@ -500,4 +500,20 @@ describe('AgentDock CLI', () => {
       raw: true
     }));
   });
+
+  it('parses lark watch list and lark watch test commands', async () => {
+    const larkWatchList = vi.fn();
+    const larkWatchTest = vi.fn();
+    const program = createCliProgram('0.4.13', { larkWatchList, larkWatchTest });
+
+    await program.parseAsync(['node', 'agent-dock', 'lark', 'watch', 'list', '--json']);
+    await program.parseAsync(['node', 'agent-dock', 'lark', 'watch', 'test', 'watch_abc123', '--limit', '80', '--with-llm', '--json']);
+
+    expect(larkWatchList).toHaveBeenCalledWith(expect.objectContaining({ json: true }));
+    expect(larkWatchTest).toHaveBeenCalledWith('watch_abc123', expect.objectContaining({
+      limit: '80',
+      withLlm: true,
+      json: true
+    }));
+  });
 });
