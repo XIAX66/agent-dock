@@ -26,9 +26,11 @@ import {
   Sparkles,
   Trash2,
   UserX,
+  Wand2,
   X,
   Zap
 } from 'lucide-react';
+import { LarkWatchDialog, type WatchEditorTab } from './LarkWatchDialog';
 import {
   api,
   type LarkBotChatItem,
@@ -369,7 +371,29 @@ export function LarkRegexTriggerDialog({
   const L = useBi();
   const qc = useQueryClient();
   const toast = useToast();
-  const { navigateDeep, inSettingsCenter } = useSettingsDeepLink('lark-regex');
+  const { deepLink, navigateDeep, inSettingsCenter } = useSettingsDeepLink('lark-regex');
+  const [panelMode, setPanelMode] = useState<'watch' | 'regex'>('watch');
+  const [watchInitialMode, setWatchInitialMode] = useState<'wizard' | 'advanced'>('wizard');
+  const [watchInitialTab, setWatchInitialTab] = useState<WatchEditorTab>('match');
+
+  useEffect(() => {
+    const anchor = deepLink?.fieldAnchor;
+    if (!anchor) return;
+    if (anchor === 'lark-watch-wizard') {
+      setPanelMode('watch');
+      setWatchInitialMode('wizard');
+    } else if (anchor === 'lark-watch-context-window') {
+      setPanelMode('watch');
+      setWatchInitialMode('advanced');
+      setWatchInitialTab('guard');
+    } else if (anchor === 'lark-watch-advanced') {
+      setPanelMode('watch');
+      setWatchInitialMode('advanced');
+      setWatchInitialTab('match');
+    } else if (anchor === 'lark-regex-editor' || anchor === 'regex-filter-advanced' || anchor === 'regex-backfill-advanced') {
+      setPanelMode('regex');
+    }
+  }, [deepLink?.fieldAnchor, deepLink?.nonce]);
 
   // 基础数据：机器人列表 & 已保存规则 + 模板
   const larkConfig = useQuery({
@@ -1145,11 +1169,68 @@ export function LarkRegexTriggerDialog({
       <div
         role={embedded ? undefined : 'dialog'}
         aria-modal={embedded ? undefined : 'true'}
-        aria-label={embedded ? undefined : L("飞书群聊正则唤起", "Group Regex Triggers")}
+        aria-label={embedded ? undefined : L("飞书群消息自动触发", "Lark Group Auto-Triggers")}
         className={embedded
           ? 'flex min-h-0 flex-1 flex-col overflow-hidden bg-white'
           : 'ui-dialog flex h-[100dvh] w-full max-w-none flex-col overflow-hidden rounded-none border-0 border-zinc-200 bg-white shadow-[0_24px_72px_rgba(12,13,16,.2)] sm:h-[min(880px,calc(100dvh-2rem))] sm:max-w-[1320px] sm:rounded-[16px] sm:border'}
       >
+        {/* 顶层模式切换条：智能值守（Watch 向导 + 高级编辑） vs 经典正则唤起 */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-200/75 bg-zinc-50/55 px-4 py-2 sm:px-6">
+          <div role="tablist" aria-label={L("群自动触发模式", "Group auto-trigger mode")} className="inline-flex items-center gap-1 rounded-xl border border-zinc-200/80 bg-white p-0.5">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={panelMode === 'watch'}
+              data-testid="lark-trigger-mode-watch"
+              onClick={() => setPanelMode('watch')}
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium transition-colors sm:min-h-0 sm:h-7 ${
+                panelMode === 'watch'
+                  ? 'bg-zinc-900 text-white shadow-sm'
+                  : 'text-zinc-600 hover:text-zinc-900'
+              }`}
+            >
+              <Wand2 size={12} />
+              <span>{L("智能值守向导", "Smart Watch")}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={panelMode === 'regex'}
+              data-testid="lark-trigger-mode-regex"
+              onClick={() => setPanelMode('regex')}
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium transition-colors sm:min-h-0 sm:h-7 ${
+                panelMode === 'regex'
+                  ? 'bg-zinc-900 text-white shadow-sm'
+                  : 'text-zinc-600 hover:text-zinc-900'
+              }`}
+            >
+              <Regex size={12} />
+              <span>{L("经典正则唤起", "Classic Regex")}</span>
+            </button>
+          </div>
+          {!embedded && (
+            <IconButton label={L("关闭群消息自动触发", "Close Auto-Triggers")} onClick={onClose}>
+              <X size={16} />
+            </IconButton>
+          )}
+        </div>
+
+        {panelMode === 'watch' ? (
+          <LarkWatchDialog
+            bots={bots}
+            initialMode={watchInitialMode}
+            initialAdvancedTab={watchInitialTab}
+            onOpenLarkSettings={() => openBotSetupTarget(undefined, 1)}
+            onOpenLlmSettings={() => {
+              if (inSettingsCenter) {
+                navigateDeep({ category: 'models-engines', section: 'llm' });
+              } else {
+                onOpenLarkSettings?.();
+              }
+            }}
+          />
+        ) : (
+        <>
         {/* 顶部标题栏：零机器人嵌入态不渲染空工作台顶栏 */}
         {embedded ? (
           !noBotsConfigured ? (
@@ -2590,6 +2671,8 @@ export function LarkRegexTriggerDialog({
             </div>
           </section>
         </div>
+        </>
+        )}
         </>
         )}
       </div>

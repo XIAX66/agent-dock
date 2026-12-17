@@ -1224,6 +1224,36 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     keywords: ['收件箱清理', '历史消息清理', '留存上限', 'shoujianxiang', 'inboxMaxItems', 'inboxCleanupWarnThreshold', 'cleanup']
   },
   {
+    id: 'lark-watch-wizard',
+    kind: 'field',
+    titleBi: ['智能值守向导（自然语言生成监听规则 + 历史试跑）', 'Smart Watch Wizard (NL Rule Draft + Dry-Run)'],
+    descriptionBi: ['通过场景模板或一句话描述生成带保守护栏的飞书监听规则草稿，经历史消息试跑确认后再启用', 'Generate guarded Lark watch rule drafts from templates or natural language, verify via dry-run, then enable'],
+    breadcrumbBi: ['群消息自动触发 › 智能值守向导', 'Regex Triggers › Smart Watch Wizard'],
+    category: 'lark-regex',
+    fieldAnchor: 'lark-watch-wizard',
+    keywords: ['智能值守', '值守向导', '自然语言规则', '自动感知', '告警分诊', '技术求助值班', '关键词值班', '会议通知提取', '历史试跑', 'zhinengzhishou', 'zhishou', 'xiangdao', 'zidongganzhi', 'watch', 'wizard', 'lark watch', 'triage', 'dry-run']
+  },
+  {
+    id: 'lark-watch-context-window',
+    kind: 'field',
+    titleBi: ['智能值守上下文双上限（条数 + 时间窗 / 安静群不回退）', 'Watch Context Dual Cap (Count + Max Age Window)'],
+    descriptionBi: ['同时限制带入 Agent 的群历史消息条数与时间窗（如 5 条 / 近 10 分钟），安静群不足不回退，引用原消息豁免', 'Cap injected group history by both message count and time window (e.g. 5 msgs / 10m) with quiet-group no-fallback and quoted parent exemption'],
+    breadcrumbBi: ['群消息自动触发 › 智能值守 › 护栏与上下文窗', 'Regex Triggers › Smart Watch › Guard & Window'],
+    category: 'lark-regex',
+    fieldAnchor: 'lark-watch-context-window',
+    keywords: ['时间窗', '上下文双上限', '条数上限', '近10分钟', '安静群', '引用豁免', 'shijianchuang', 'shangxiawen', 'contextMaxAgeMinutes', 'contextMessages', 'dual cap', 'quiet group']
+  },
+  {
+    id: 'lark-watch-advanced',
+    kind: 'field',
+    titleBi: ['智能值守高级规则编辑器（卡片字段 / LLM 精判 / 限流护栏）', 'Smart Watch Advanced Editor (Card Field / LLM Judge / Guardrails)'],
+    descriptionBi: ['精细编辑匹配条件树、LLM 判定阈值、话题/静默/只记录交付策略与冷却/并发护栏', 'Fine-tune match condition trees, LLM judge threshold, thread/quiet/none delivery, and rate/concurrency guardrails'],
+    breadcrumbBi: ['群消息自动触发 › 智能值守 › 高级编辑', 'Regex Triggers › Smart Watch › Advanced Edit'],
+    category: 'lark-regex',
+    fieldAnchor: 'lark-watch-advanced',
+    keywords: ['高级编辑', '卡片字段', 'LLM精判', '置信阈值', '冷却', '并发上限', '一键停用', 'cardField', 'WatchLlmJudge', 'cooldownSeconds', 'allowBots', 'advanced watch']
+  },
+  {
     id: 'lark-regex',
     kind: 'category',
     titleKey: 'settings.search.larkRegex.title',

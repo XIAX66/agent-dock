@@ -467,6 +467,242 @@ export type LarkRegexTriggersResponse = {
   templates: LarkRegexPromptTemplate[];
   variables: LarkRegexTemplateVariable[];
 };
+
+export type WatchMsgType =
+  | 'text'
+  | 'post'
+  | 'interactive'
+  | 'image'
+  | 'file'
+  | 'audio'
+  | 'media'
+  | 'video'
+  | 'merge_forward';
+
+export type WatchReplyPolicy = 'thread' | 'quiet' | 'none';
+export type WatchCorrelationMode = 'per_message' | 'per_thread' | 'per_sender' | 'template' | 'fixed_session';
+export type WatchWizardTemplateId = 'alert_triage' | 'tech_help_duty' | 'keyword_duty' | 'meeting_notice_extract';
+
+export type WatchCondition =
+  | { type: 'keyword'; keywords: string[]; mode?: 'any' | 'all'; caseSensitive?: boolean }
+  | { type: 'regex'; pattern: string; flags?: string }
+  | { type: 'sender'; senderIds?: string[]; senderNames?: string[]; exclude?: boolean }
+  | { type: 'msgType'; msgTypes: WatchMsgType[] }
+  | { type: 'cardField'; field: string; pattern: string; flags?: string }
+  | { type: 'llm'; question: string; threshold?: number }
+  | { type: 'all'; conditions: WatchCondition[] }
+  | { type: 'any'; conditions: WatchCondition[] }
+  | { type: 'not'; condition: WatchCondition };
+
+export type WatchRuleSpec = {
+  name: string;
+  description?: string;
+  enabled: boolean;
+  botId: string;
+  chatId: string;
+  chatName?: string;
+  match: WatchCondition;
+  reply: WatchReplyPolicy;
+  quietRecipientId?: string;
+  ackEmoji?: string;
+  correlation: WatchCorrelationMode;
+  correlationTemplate?: string;
+  fixedSessionId?: string;
+  promptTemplate: string;
+  contextMessages: number;
+  contextMaxAgeMinutes?: number;
+  allowBots: boolean;
+  ignoredSenderIds?: string[];
+  cooldownSeconds: number;
+  maxNewCasesPerHour: number;
+  maxTurnsPerCase: number;
+  maxConcurrentWatchSessions: number;
+  presetId?: string;
+  source?: 'wizard' | 'advanced' | 'api';
+};
+
+export type WatchRuleWithStats = WatchRuleSpec & {
+  id: string;
+  createdAt: string;
+  updatedAt: string;
+  hitCount: number;
+  lastTriggeredAt?: string;
+};
+
+export type WatchRuleHit = {
+  id: string;
+  ruleId: string;
+  ruleName: string;
+  botId: string;
+  chatId: string;
+  messageId: string;
+  sessionId?: string;
+  cardMessageId?: string;
+  senderId?: string;
+  senderName?: string;
+  messagePreview: string;
+  matchedSummary: string;
+  llmReason?: string;
+  llmConfidence?: number;
+  injectedContextCount: number;
+  ambientContextCount: number;
+  oldestInjectedAgeSeconds: number | null;
+  quotedParentExempt: boolean;
+  replyPolicy: WatchReplyPolicy;
+  status: 'triggered' | 'recorded_only' | 'suppressed' | 'failed';
+  suppressReason?: string;
+  error?: string;
+  triggeredAt: string;
+};
+
+export type WatchWizardTemplateMeta = {
+  id: WatchWizardTemplateId;
+  name: string;
+  nameEn: string;
+  tagline: string;
+  taglineEn: string;
+  description: string;
+  descriptionEn: string;
+  defaultReply: WatchReplyPolicy;
+  usesLlmWhenAvailable: boolean;
+  examplePrompt: string;
+  examplePromptEn: string;
+  botNote?: string;
+  botNoteEn?: string;
+};
+
+export type WatchDraftGuardrailSummary = {
+  contextMessages: number;
+  contextMaxAgeMinutes: number;
+  allowBots: boolean;
+  correlation: string;
+  cooldownSeconds: number;
+  maxNewCasesPerHour: number;
+  maxTurnsPerCase: number;
+  maxConcurrentWatchSessions: number;
+  quietGroupNoFallback: true;
+  quotedParentExempt: true;
+};
+
+export type WatchDraftResponse = {
+  spec: WatchRuleSpec;
+  mode: 'llm' | 'template' | 'template_fallback';
+  llmConfigured: boolean;
+  llmUsed: boolean;
+  templateId?: WatchWizardTemplateId;
+  explanation: string;
+  degradedReason?: string;
+  guardrails: WatchDraftGuardrailSummary;
+  model?: string;
+};
+
+export type WatchSelectedContextMessage = {
+  messageId: string;
+  senderName: string;
+  senderId?: string;
+  senderType?: string;
+  text: string;
+  msgType?: string;
+  createTimeMs?: number;
+  ageSeconds: number | null;
+  isQuotedParent?: boolean;
+  exemptFromTimeWindow?: boolean;
+};
+
+export type WatchContextWindowStats = {
+  limitMessages: number;
+  maxAgeMinutes: number | null;
+  injectedCount: number;
+  ambientInjectedCount: number;
+  quotedParentIncluded: boolean;
+  quotedParentExempt: boolean;
+  droppedByAgeCount: number;
+  droppedByLimitCount: number;
+  oldestInjectedAgeSeconds: number | null;
+  oldestAmbientAgeSeconds: number | null;
+  messages: WatchSelectedContextMessage[];
+};
+
+export type WatchLlmVerdict = {
+  matched: boolean;
+  confidence: number;
+  reason: string;
+  skipped?: 'unconfigured' | 'rate_limited' | 'timeout' | 'error';
+  model?: string;
+};
+
+export type WatchRuleTestItem = {
+  messageId: string;
+  chatId: string;
+  senderId?: string;
+  senderName: string;
+  senderType: string;
+  msgType: string;
+  text: string;
+  createTime: string;
+  createdAt: string;
+  threadId?: string;
+  rootId?: string;
+  parentId?: string;
+  deleted?: boolean;
+  skippedReason?: 'bot_ignored' | 'sender_ignored' | 'deleted';
+  cheapMatched: boolean;
+  cheapReasons: string[];
+  llmVerdict?: WatchLlmVerdict;
+  matched: boolean;
+  contextWindow?: WatchContextWindowStats;
+};
+
+export type WatchRuleTestResult = {
+  ruleId?: string;
+  ruleName: string;
+  botId: string;
+  chatId: string;
+  evaluation: {
+    sampleLimit: number;
+    scannedCount: number;
+    matchedCount: number;
+    cheapMatchedCount: number;
+    llmEvaluatedCount: number;
+    hitRate: number;
+    highHitRateWarning: boolean;
+    llmUsed: boolean;
+    llmConfigured: boolean;
+    source: 'live_chat' | 'provided_messages';
+  };
+  contextWindowPolicy: {
+    contextMessages: number;
+    contextMaxAgeMinutes: number | null;
+    quietGroupNoFallback: true;
+    quotedParentExempt: true;
+  };
+  injectedWindowSummary: {
+    matchedWithContextCount: number;
+    zeroContextMatchedCount: number;
+    avgInjectedCount: number;
+    maxInjectedCount: number;
+    maxOldestAgeSeconds: number | null;
+    quotedParentExemptCount: number;
+  };
+  items: WatchRuleTestItem[];
+};
+
+export type WatchTestInputMessage = {
+  messageId: string;
+  chatId?: string;
+  senderId?: string;
+  senderName?: string;
+  senderType?: string;
+  msgType?: string;
+  text: string;
+  rawContent?: string;
+  createTime?: string | number;
+  createdAt?: string;
+  threadId?: string;
+  rootId?: string;
+  parentId?: string;
+  deleted?: boolean;
+};
 export type LarkChatMessagesPreviewResponse = {
   botId: string;
   chatId: string;
@@ -1581,6 +1817,29 @@ export const api = {
     json<LarkRegexPreviewResponse>('/api/lark/regex-triggers/preview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), ...(options?.signal ? { signal: options.signal } : {}) }),
   backfillLarkRegexTrigger: (body: { ruleId?: string; ruleName?: string; botId: string; chatId: string; chatName?: string; pattern: string; flags?: string; replyMode: LarkRegexReplyMode; promptTemplate?: string; ignoreBotMessages?: boolean; ignoredSenderIds?: string[]; force?: boolean; messages: Array<{ messageId: string; text: string; senderId?: string; senderName?: string; senderType?: string; threadId?: string; rootId?: string; parentId?: string; msgType?: string; createTime?: string; createdAt?: string }> }) =>
     json<LarkRegexBackfillResponse>('/api/lark/regex-triggers/backfill', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  larkWatchTemplates: () => json<{ templates: WatchWizardTemplateMeta[]; defaults: WatchDraftGuardrailSummary; llmConfigured: boolean }>('/api/lark/watch/templates'),
+  generateLarkWatchDraft: (body: { botId: string; chatId: string; chatName?: string; templateId?: WatchWizardTemplateId; description?: string; preferredReply?: WatchReplyPolicy; sampleMessages?: string[]; templateOnly?: boolean }) =>
+    json<WatchDraftResponse>('/api/lark/watch/draft', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), timeoutMs: 35_000 }),
+  larkWatchRules: () => json<{ rules: WatchRuleWithStats[]; llmConfigured: boolean }>('/api/lark/watch/rules'),
+  createLarkWatchRule: (body: WatchRuleSpec) =>
+    json<{ rule: WatchRuleWithStats }>('/api/lark/watch/rules', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  updateLarkWatchRule: (id: string, body: Partial<Omit<WatchRuleSpec, 'contextMaxAgeMinutes'>> & { contextMaxAgeMinutes?: number | null }) =>
+    json<{ rule: WatchRuleWithStats }>(`/api/lark/watch/rules/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  setLarkWatchRuleEnabled: (id: string, enabled: boolean) =>
+    json<{ rule: WatchRuleWithStats }>(`/api/lark/watch/rules/${encodeURIComponent(id)}/enabled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled }) }),
+  deleteLarkWatchRule: (id: string) =>
+    json<{ deleted: boolean; id: string }>(`/api/lark/watch/rules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  larkWatchHits: (params?: { ruleId?: string; botId?: string; chatId?: string; limit?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.ruleId) query.set('ruleId', params.ruleId);
+    if (params?.botId) query.set('botId', params.botId);
+    if (params?.chatId) query.set('chatId', params.chatId);
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return json<{ hits: WatchRuleHit[] }>(`/api/lark/watch/hits${qs ? `?${qs}` : ''}`);
+  },
+  testLarkWatchRule: (body: { ruleId?: string; spec?: WatchRuleSpec; limit?: number; withLlm?: boolean; messages?: WatchTestInputMessage[] }) =>
+    json<WatchRuleTestResult>('/api/lark/watch/test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), timeoutMs: 45_000 }),
   systemCapabilities: () => json<{
     platform: string;
     directoryPicker: boolean;

@@ -797,6 +797,14 @@ function SettingsCenterDialogInner({
     staleTime: 30_000,
     refetchOnWindowFocus: false
   });
+  const larkWatchQuery = useQuery({
+    queryKey: ['lark-watch-rules'],
+    queryFn: api.larkWatchRules,
+    enabled: !webDenied,
+    retry: false,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false
+  });
   const notificationsQuery = useQuery({
     queryKey: ['notifications-config'],
     queryFn: api.notificationsConfig,
@@ -1210,7 +1218,8 @@ function SettingsCenterDialogInner({
   const activeAgentsCount = agents.filter(a => !a.disabled).length;
   const enabledBots = getEnabledLarkBots(larkConfigQuery.data);
   const incompleteBotsCount = (larkConfigQuery.data?.bots ?? []).filter(b => b.listening && !b.setupComplete).length;
-  const enabledRegexCount = (larkRegexQuery.data?.rules ?? []).filter(r => r.enabled).length;
+  const enabledRegexCount = (larkRegexQuery.data?.rules ?? []).filter(r => r.enabled).length
+    + (larkWatchQuery.data?.rules ?? []).filter(r => r.enabled).length;
   const enabledSchedulesCount = (schedulesQuery.data ?? []).filter(s => s.enabled).length;
   const effectiveRecoveryMode = taskRecoveryQuery.data?.config.mode ?? taskRecoveryMode;
   const avatarHasHealthWarning = healthReport.issues.some(
