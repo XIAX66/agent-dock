@@ -36,6 +36,47 @@ const parseJson = (content: string): Record<string, any> | undefined => {
   catch { return undefined; }
 };
 
+const CARD2_UPGRADE_PLACEHOLDER_RE = /请升级(?:至最新版本)?客户端|please upgrade.*(?:latest|client)/i;
+
+function hasCard2UpgradePlaceholder(elements: unknown): boolean {
+  if (!Array.isArray(elements)) return false;
+  for (const item of elements) {
+    if (Array.isArray(item)) {
+      if (hasCard2UpgradePlaceholder(item)) return true;
+      continue;
+    }
+    const node = asRecord(item);
+    if (!node) continue;
+    const tag = String(node.tag ?? '');
+    if (tag === 'text' || tag === 'plain_text') {
+      const text = String(node.text ?? node.content ?? '');
+      if (CARD2_UPGRADE_PLACEHOLDER_RE.test(text)) return true;
+    }
+    if (Array.isArray(node.elements) && hasCard2UpgradePlaceholder(node.elements)) return true;
+  }
+  return false;
+}
+
+/**
+ * 检测飞书 interactive 消息内容是否为 Card 2.0 降级壳（如入站事件里的「请升级至最新版本客户端」占位结构）。
+ * 已包含 json_card / card_schema / schema 2.0 或 Card 1.0 header/body 的卡片返回 false，避免触发多余回拉。
+ */
+export function isCard2DowngradedShell(contentOrParsed: string | Record<string, any> | undefined): boolean {
+  const parsed = typeof contentOrParsed === 'string' ? parseJson(contentOrParsed) : asRecord(contentOrParsed);
+  if (!parsed) return false;
+  if (
+    typeof parsed.json_card === 'string'
+    || parsed.card_schema !== undefined
+    || parsed.schema === '2.0'
+    || parsed.schema === 2
+    || parsed.header !== undefined
+    || parsed.body !== undefined
+  ) {
+    return false;
+  }
+  return hasCard2UpgradePlaceholder(parsed.elements);
+}
+
 function resourceLabel(type: LarkResourceType, fileName?: string) {
   if (fileName?.trim()) return `${type === 'image' ? '图片' : '文件'}「${fileName.trim()}」`;
   return type === 'image' ? '图片' : '文件';
@@ -69,9 +110,11 @@ export async function parseLarkMessageContent(
   const parsed = parseJson(content);
   if (messageType === 'text') return { text: String(parsed?.text ?? content).trim(), resources: [] };
 
+  const isDowngradedCard2Shell = messageType === 'interactive' && isCard2DowngradedShell(parsed);
   const resources: LarkMessageResource[] = [];
   const seenResources = new Set<string>();
   const addResource = (type: LarkResourceType, keyValue: unknown, fileNameValue?: unknown) => {
+    if (isDowngradedCard2Shell && type === 'image') return '';
     const key = String(keyValue ?? '').trim();
     if (!key || seenResources.has(`${type}:${key}`)) return '';
     seenResources.add(`${type}:${key}`);
@@ -202,7 +245,7 @@ export async function parseLarkMessageContent(
     const card = rawCard ?? parsed;
     const headerProperty = asRecord(card?.header?.property);
     const bodyProperty = asRecord(card?.body?.property);
-    const title = renderNode(headerProperty?.title ?? card?.header?.title).trim();
+    const title = renderNode(headerProperty?.title ?? card?.header?.title ?? (!rawCard ? card?.title : undefined)).trim();
     const subtitle = renderNode(headerProperty?.subtitle ?? card?.header?.subtitle).trim();
     const bodyElements = bodyProperty?.elements ?? card?.body?.elements ?? card?.elements;
     const body = (Array.isArray(bodyElements)

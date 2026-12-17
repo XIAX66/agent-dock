@@ -15,7 +15,7 @@ import type { AgentConfig, AgentEvent, AskUserQuestionAnswerItem, AskUserQuestio
 import { degradeRichMarkdownForLark, isSessionOrchestratorActive, summarizeHerderBlockedPrompt, tShared } from '@agent-dock/agent-dock-shared';
 import { getActiveServerLocale } from '../locale-service.js';
 import { defaultHighRiskPattern, defaultLarkTraceLimit, readLarkConfig, type LarkGroupSessionScope, type StoredLarkConfig } from './config.js';
-import { parseLarkMessageContent, type LarkMessageResource } from './message-content.js';
+import { isCard2DowngradedShell, parseLarkMessageContent, type LarkMessageResource } from './message-content.js';
 import {
   boundLarkCardElements,
   buildInteractionSourceLarkBadge,
@@ -509,16 +509,63 @@ function formatThreadRootBody(text: string, rootMessageId: string): string {
   return `${trimmed.slice(0, LARK_THREAD_ROOT_MAX_CHARS).trimEnd()}\n…（话题根消息正文超过 ${LARK_THREAD_ROOT_MAX_CHARS.toLocaleString('en-US')} 字符上限，已截断；如需查看完整内容，可用 group message ${rootMessageId} 拉取）`;
 }
 
+/**
+ * 当入站 interactive 消息为 Card 2.0 降级壳（「请升级至最新版本客户端」）时，
+ * 通过带 card_msg_content_type=raw_card_content 的 getMessage 回拉完整 raw 卡片；
+ * 非降级壳（如 Card 1.0 / 已含 json_card）零额外请求，回拉失败/超时/无权限/已撤回时安全降级回事件 content。
+ */
+async function resolveInboundInteractiveContent(
+  event: Pick<LarkMessageEvent, 'messageId' | 'messageType' | 'content' | 'chatId'>,
+  service?: Pick<LarkCardService, 'getMessage'>,
+  trace?: { log?: ListenerLog; appId?: string }
+): Promise<string> {
+  if (event.messageType !== 'interactive' || !isCard2DowngradedShell(event.content)) {
+    return event.content;
+  }
+  const messageId = event.messageId.trim();
+  if (!isValidLarkMessageId(messageId) || typeof service?.getMessage !== 'function') {
+    return event.content;
+  }
+  try {
+    const fetched = await service.getMessage(messageId);
+    const returnedMessageId = fetched?.messageId?.trim();
+    if (returnedMessageId && returnedMessageId !== messageId) {
+      trace?.log?.warn(
+        { appId: trace.appId, chatId: event.chatId, messageId, returnedMessageId },
+        '飞书 Card 2.0 回拉 raw 卡片返回的消息 ID 不匹配，降级使用事件 content'
+      );
+      return event.content;
+    }
+    if (fetched?.deleted) {
+      return event.content;
+    }
+    const rawContent = fetched?.rawContent?.trim();
+    if (!rawContent) {
+      return event.content;
+    }
+    return rawContent;
+  } catch (error) {
+    trace?.log?.warn(
+      { error, appId: trace.appId, chatId: event.chatId, messageId },
+      '飞书 Card 2.0 降级壳回拉 raw 卡片失败，降级使用事件 content'
+    );
+    return event.content;
+  }
+}
+
 async function parsePrompt(
   event: LarkMessageEvent,
   selfMention: (mention: { key?: string; name?: string; openId?: string; appId?: string; mentionedType?: string }) => boolean,
   service?: Pick<LarkCardService, 'getMessage' | 'getUserName'>,
-  trace?: { log?: ListenerLog; appId?: string; stripSideChatTriggerPrefix?: string; skipThreadRoot?: boolean }
+  trace?: { log?: ListenerLog; appId?: string; stripSideChatTriggerPrefix?: string; skipThreadRoot?: boolean; resolveContent?: () => Promise<string> }
 ) {
-  const { log, appId, stripSideChatTriggerPrefix, skipThreadRoot } = trace ?? {};
+  const { log, appId, stripSideChatTriggerPrefix, skipThreadRoot, resolveContent } = trace ?? {};
   // 合并转发（merge_forward）消息不自动展开，只返回带 message_id 的占位提示；
   // Agent 如需查看转发内容，可通过群协作工具按 message_id 拉取。
-  const parsed = await parseLarkMessageContent(event.messageType, event.content, {
+  const effectiveContent = resolveContent
+    ? await resolveContent()
+    : await resolveInboundInteractiveContent(event, service, { log, appId });
+  const parsed = await parseLarkMessageContent(event.messageType, effectiveContent, {
     messageId: event.messageId
   });
   let text = renderPromptMentions(parsed.text, event.mentions, selfMention);
@@ -2688,6 +2735,17 @@ export class LarkMessageCoordinator {
 
     // 群聊正则自动唤起：当消息未直接 @ 本机器人时，匹配对应 botId + chatId 的已启用正则规则。
     // 若同一消息已经 @ 了本机器人（shouldWake 已为 true），直接走常规 @ 路径且只触发一轮，避免重复唤起。
+    let resolvedInboundContentPromise: Promise<string> | undefined;
+    const getResolvedInboundContent = () => {
+      if (!resolvedInboundContentPromise) {
+        resolvedInboundContentPromise = resolveInboundInteractiveContent(event, this.service, {
+          log: this.log,
+          appId: config.appId
+        });
+      }
+      return resolvedInboundContentPromise;
+    };
+
     let matchedRegex: Awaited<ReturnType<typeof claimRealtimeLarkRegexTrigger>>;
     let regexParsedText = '';
     if (
@@ -2700,7 +2758,8 @@ export class LarkMessageCoordinator {
       const isSelfBot = Boolean(this.botOpenId && event.senderOpenId === this.botOpenId);
       if (!isSelfBot) {
         try {
-          const quickParsed = await parseLarkMessageContent(event.messageType, event.content, { messageId: event.messageId });
+          const inboundContent = await getResolvedInboundContent();
+          const quickParsed = await parseLarkMessageContent(event.messageType, inboundContent, { messageId: event.messageId });
           regexParsedText = renderPromptMentions(quickParsed.text, event.mentions, mention => this.isSelfMention(config, mention)).trim();
           matchedRegex = await claimRealtimeLarkRegexTrigger(this.configRepository, {
             botId: config.appId,
@@ -2739,12 +2798,13 @@ export class LarkMessageCoordinator {
       const isSelfBot = Boolean(this.botOpenId && event.senderOpenId === this.botOpenId);
       if (!isSelfBot) {
         try {
+          const inboundContent = await getResolvedInboundContent();
           const quickParsed = regexParsedText
             ? { text: regexParsedText }
-            : await parseLarkMessageContent(event.messageType, event.content, { messageId: event.messageId });
+            : await parseLarkMessageContent(event.messageType, inboundContent, { messageId: event.messageId });
           const watchText = renderPromptMentions(quickParsed.text, event.mentions, mention => this.isSelfMention(config, mention)).trim();
           const cardFields = event.messageType === 'interactive'
-            ? await extractCardFields(event.content, event.messageType, watchText)
+            ? await extractCardFields(inboundContent, event.messageType, watchText)
             : undefined;
           let senderName: string | undefined;
           if (event.senderOpenId && event.senderType !== 'app' && event.senderType !== 'bot') {
@@ -2760,7 +2820,7 @@ export class LarkMessageCoordinator {
               chatId: event.chatId,
               msgType: event.messageType,
               text: watchText,
-              rawContent: event.content,
+              rawContent: inboundContent,
               ...(event.senderOpenId ? { senderId: event.senderOpenId } : {}),
               ...(senderName ? { senderName } : {}),
               ...(event.senderType ? { senderType: event.senderType } : {}),
@@ -2860,7 +2920,8 @@ export class LarkMessageCoordinator {
     let matchedNewSideChat = false;
     if (!matchedRegex && !existingSideThread && sideChatConfig.btwEnabled) {
       try {
-        const quickParsed = await parseLarkMessageContent(event.messageType, event.content, { messageId: event.messageId });
+        const inboundContent = await getResolvedInboundContent();
+        const quickParsed = await parseLarkMessageContent(event.messageType, inboundContent, { messageId: event.messageId });
         const quickText = renderPromptMentions(quickParsed.text, event.mentions, mention => this.isSelfMention(config, mention)).trim();
         matchedNewSideChat = matchSideChatTrigger(quickText, sideChatConfig.triggerPrefix).matched;
       } catch { /* 解析失败按普通消息处理 */ }
@@ -2990,6 +3051,7 @@ export class LarkMessageCoordinator {
       const parsed = await parsePrompt(event, mention => this.isSelfMention(config, mention), this.service, {
         log: this.log,
         appId: config.appId,
+        resolveContent: getResolvedInboundContent,
         ...(stripSideChatTriggerPrefix ? { stripSideChatTriggerPrefix } : {}),
         ...(isSideChat ? { skipThreadRoot: true } : {})
       });

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { parseLarkMessageContent } from './message-content.js';
+import { isCard2DowngradedShell, parseLarkMessageContent } from './message-content.js';
 
 describe('parseLarkMessageContent', () => {
   it('converts a Feishu post into readable text without leaking protocol JSON', async () => {
@@ -242,5 +242,50 @@ describe('parseLarkMessageContent', () => {
     expect(parsed.text).not.toContain('中断');
     expect(parsed.text).not.toContain('secret_token_should_not_leak');
     expect(parsed.text).toContain('http://127.0.0.1:4310/sessions/ses_1');
+  });
+
+  it('detects Card 2.0 downgraded shells and avoids false positives on Card 1.0 or raw Card 2.0 (#120)', () => {
+    const downgradedShell = JSON.stringify({
+      title: '线上服务告警',
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_rocket_placeholder' },
+        { tag: 'text', text: '请升级至最新版本客户端，以查看内容' },
+        { tag: 'text', text: '' }
+      ]]
+    });
+    expect(isCard2DowngradedShell(downgradedShell)).toBe(true);
+
+    const card1 = JSON.stringify({
+      header: { title: { tag: 'plain_text', content: 'Card 1.0 标题' } },
+      elements: [{ tag: 'div', text: { tag: 'lark_md', content: '普通卡片正文' } }]
+    });
+    expect(isCard2DowngradedShell(card1)).toBe(false);
+
+    const rawCard2 = JSON.stringify({
+      json_card: JSON.stringify({ schema: '2.0', body: { elements: [] } }),
+      card_schema: 2
+    });
+    expect(isCard2DowngradedShell(rawCard2)).toBe(false);
+
+    const directCard2 = JSON.stringify({
+      schema: '2.0',
+      body: { elements: [{ tag: 'markdown', content: 'hello' }] }
+    });
+    expect(isCard2DowngradedShell(directCard2)).toBe(false);
+  });
+
+  it('preserves top-level title and strips placeholder rocket image when parsing a Card 2.0 downgraded shell (#120)', async () => {
+    const downgradedShell = JSON.stringify({
+      title: 'P0 告警：支付回调超时',
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_rocket_placeholder' },
+        { tag: 'text', text: '请升级至最新版本客户端，以查看内容' },
+        { tag: 'text', text: '' }
+      ]]
+    });
+    const parsed = await parseLarkMessageContent('interactive', downgradedShell);
+    expect(parsed.text).toBe('P0 告警：支付回调超时\n\n请升级至最新版本客户端，以查看内容');
+    expect(parsed.text).not.toContain('[图片]');
+    expect(parsed.resources).toEqual([]);
   });
 });

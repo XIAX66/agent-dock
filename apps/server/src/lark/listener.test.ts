@@ -6,6 +6,7 @@ import type { StoredLarkConfig } from './config.js';
 import { eventsForRuntimeTask, formatLarkCardTaskName, isLarkMessageRateLimit, isTaskInterruptedByDaemonRestart, LARK_THREAD_ROOT_MAX_CHARS, larkHandoverChannel, larkRateLimitBackoffMs, LarkLongConnectionListenerPool, LarkMessageCoordinator, patchRejectedCardDelta, renderLarkCardElements, renderLarkTrace, toLarkCardCallbackResponse } from './listener.js';
 import type { LarkListener, LarkLongConnectionListenerOptions } from './listener.js';
 import { setSessionReplyMode } from './agent-tools.js';
+import { createLarkRegexTriggerRule } from './regex-triggers.js';
 import { LarkServiceError } from './service.js';
 import { setActiveServerLocaleForTest } from '../locale-service.js';
 
@@ -4488,6 +4489,272 @@ describe('Lark p2p thread reply, root context & reconciliation (#77)', () => {
       messageId: 'om_quiet_q_trigger',
       text: '静默最终结果'
     }));
+    coordinator.stop();
+  });
+
+  it('fetches raw Card 2.0 content once when inbound interactive event is a downgraded shell (#120)', async () => {
+    const configRepo = await bindingRepository({});
+    const runtime = {
+      start: vi.fn(async () => session),
+      getSession: vi.fn(async () => session),
+      subscribe: vi.fn(() => vi.fn()),
+      send: vi.fn(async () => {}),
+      interrupt: vi.fn()
+    };
+    const rawCard2Content = JSON.stringify({
+      card_schema: 2,
+      json_card: JSON.stringify({
+        schema: '2.0',
+        header: { title: { tag: 'plain_text', content: '线上告警：订单服务延迟升高' } },
+        body: { elements: [{ tag: 'markdown', content: 'P99 延迟达到 1200ms，请及时排查。' }] }
+      })
+    });
+    const service = {
+      getUserName: vi.fn(async () => '小明'),
+      getMessage: vi.fn(async (messageId: string) => ({
+        messageId,
+        chatId: 'oc_group',
+        messageType: 'interactive',
+        rawContent: rawCard2Content,
+        createTime: '1000',
+        sender: { id: 'ou_user', name: '小明' },
+        mentions: [],
+        deleted: false,
+        updated: false
+      })),
+      downloadResource: vi.fn(),
+      addReaction: vi.fn(async () => ({ reactionId: 'r_1' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_s' })),
+      reply: vi.fn(async () => ({ messageId: 'om_r' })),
+      update: vi.fn(async () => ({}))
+    };
+    const downgradedShell = JSON.stringify({
+      title: '线上告警：订单服务延迟升高',
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_rocket_placeholder' },
+        { tag: 'text', text: '请升级至最新版本客户端，以查看内容' },
+        { tag: 'text', text: '' }
+      ]]
+    });
+
+    const coordinator = new LarkMessageCoordinator(
+      runtime as any,
+      service as any,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      undefined,
+      undefined,
+      configRepo
+    );
+    await coordinator.handle({
+      messageId: 'om_card2_downgraded',
+      chatId: 'oc_group',
+      chatType: 'p2p',
+      messageType: 'interactive',
+      content: downgradedShell,
+      senderOpenId: 'ou_user',
+      mentions: []
+    }, config);
+
+    await vi.waitFor(() => expect(runtime.send).toHaveBeenCalledOnce());
+    // 去重：即使经过 /btw 预解析与 parsePrompt，也只回拉一次 raw 卡片。
+    expect(service.getMessage).toHaveBeenCalledTimes(1);
+    expect(service.getMessage).toHaveBeenCalledWith('om_card2_downgraded');
+    expect(service.downloadResource).not.toHaveBeenCalled();
+    const dispatchedPrompt = (runtime.send.mock.calls[0] as any[])[1] as string;
+    expect(dispatchedPrompt).toContain('线上告警：订单服务延迟升高');
+    expect(dispatchedPrompt).toContain('P99 延迟达到 1200ms，请及时排查。');
+    expect(dispatchedPrompt).not.toContain('请升级至最新版本客户端');
+    coordinator.stop();
+  });
+
+  it('falls back to event content with top-level title and skips placeholder image download when Card 2.0 raw fetch fails (#120)', async () => {
+    const runtime = {
+      start: vi.fn(async () => session),
+      getSession: vi.fn(async () => session),
+      subscribe: vi.fn(() => vi.fn()),
+      send: vi.fn(async () => {}),
+      interrupt: vi.fn()
+    };
+    const warn = vi.fn();
+    const service = {
+      getUserName: vi.fn(async () => '小明'),
+      getMessage: vi.fn(async () => {
+        throw new LarkServiceError('LARK_OPENAPI_ERROR', 'request timeout', 504);
+      }),
+      downloadResource: vi.fn(),
+      addReaction: vi.fn(async () => ({ reactionId: 'r_2' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_s' })),
+      reply: vi.fn(async () => ({ messageId: 'om_r' })),
+      update: vi.fn(async () => ({}))
+    };
+    const downgradedShell = JSON.stringify({
+      title: 'P1 告警：数据库连接池耗尽',
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_rocket_placeholder' },
+        { tag: 'text', text: '请升级至最新版本客户端，以查看内容' }
+      ]]
+    });
+
+    const coordinator = new LarkMessageCoordinator(
+      runtime as any,
+      service as any,
+      { info: vi.fn(), warn, error: vi.fn() },
+      () => 0,
+      'ou_bot'
+    );
+    await coordinator.handle({
+      messageId: 'om_card2_fetch_fail',
+      chatId: 'oc_p2p',
+      chatType: 'p2p',
+      messageType: 'interactive',
+      content: downgradedShell,
+      senderOpenId: 'ou_user',
+      mentions: []
+    }, config);
+
+    await vi.waitFor(() => expect(runtime.send).toHaveBeenCalledOnce());
+    expect(service.getMessage).toHaveBeenCalledTimes(1);
+    expect(service.downloadResource).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalled();
+    const dispatchedPrompt = (runtime.send.mock.calls[0] as any[])[1] as string;
+    expect(dispatchedPrompt).toContain('P1 告警：数据库连接池耗尽');
+    expect(dispatchedPrompt).toContain('请升级至最新版本客户端，以查看内容');
+    expect(dispatchedPrompt).not.toContain('[图片]');
+    coordinator.stop();
+  });
+
+  it('does not call getMessage for normal Card 1.0 interactive messages (#120)', async () => {
+    const runtime = {
+      start: vi.fn(async () => session),
+      getSession: vi.fn(async () => session),
+      subscribe: vi.fn(() => vi.fn()),
+      send: vi.fn(async () => {}),
+      interrupt: vi.fn()
+    };
+    const service = {
+      getUserName: vi.fn(async () => '小明'),
+      getMessage: vi.fn(),
+      addReaction: vi.fn(async () => ({ reactionId: 'r_3' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_s' })),
+      reply: vi.fn(async () => ({ messageId: 'om_r' })),
+      update: vi.fn(async () => ({}))
+    };
+    const card1Content = JSON.stringify({
+      header: { title: { tag: 'plain_text', content: '发布通知' } },
+      elements: [{ tag: 'div', text: { tag: 'lark_md', content: '服务已发布到生产环境。' } }]
+    });
+
+    const coordinator = new LarkMessageCoordinator(
+      runtime as any,
+      service as any,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot'
+    );
+    await coordinator.handle({
+      messageId: 'om_card1_normal',
+      chatId: 'oc_p2p',
+      chatType: 'p2p',
+      messageType: 'interactive',
+      content: card1Content,
+      senderOpenId: 'ou_user',
+      mentions: []
+    }, config);
+
+    await vi.waitFor(() => expect(runtime.send).toHaveBeenCalledOnce());
+    expect(service.getMessage).not.toHaveBeenCalled();
+    const dispatchedPrompt = (runtime.send.mock.calls[0] as any[])[1] as string;
+    expect(dispatchedPrompt).toContain('发布通知');
+    expect(dispatchedPrompt).toContain('服务已发布到生产环境。');
+    coordinator.stop();
+  });
+
+  it('matches group regex triggers against fetched raw Card 2.0 content without duplicate getMessage calls (#120)', async () => {
+    const configRepo = await bindingRepository({});
+    await createLarkRegexTriggerRule(configRepo, [config], {
+      name: 'P0 告警自动响应',
+      botId: config.appId,
+      chatId: 'oc_alert_group',
+      pattern: 'Redis 内存使用率超阈值',
+      promptTemplate: '收到告警：{{message_text}}',
+      replyMode: 'main',
+      enabled: true
+    });
+
+    const runtime = {
+      start: vi.fn(async () => session),
+      getSession: vi.fn(async () => session),
+      subscribe: vi.fn(() => vi.fn()),
+      send: vi.fn(async () => {}),
+      interrupt: vi.fn()
+    };
+    const rawCard2Content = JSON.stringify({
+      card_schema: 2,
+      json_card: JSON.stringify({
+        schema: '2.0',
+        header: { title: { tag: 'plain_text', content: '缓存集群告警' } },
+        body: { elements: [{ tag: 'markdown', content: 'Redis 内存使用率超阈值：当前 96%' }] }
+      })
+    });
+    const service = {
+      getUserName: vi.fn(async () => '告警机器人'),
+      getChatName: vi.fn(async () => 'SRE 告警群'),
+      getMessage: vi.fn(async (messageId: string) => ({
+        messageId,
+        chatId: 'oc_alert_group',
+        messageType: 'interactive',
+        rawContent: rawCard2Content,
+        createTime: '1000',
+        sender: { id: 'ou_alert_sender', name: '告警机器人' },
+        mentions: [],
+        deleted: false,
+        updated: false
+      })),
+      addReaction: vi.fn(async () => ({ reactionId: 'r_4' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_s' })),
+      reply: vi.fn(async () => ({ messageId: 'om_r' })),
+      update: vi.fn(async () => ({}))
+    };
+    const downgradedShell = JSON.stringify({
+      title: '缓存集群告警',
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_rocket_placeholder' },
+        { tag: 'text', text: '请升级至最新版本客户端，以查看内容' }
+      ]]
+    });
+
+    const coordinator = new LarkMessageCoordinator(
+      runtime as any,
+      service as any,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      undefined,
+      undefined,
+      configRepo
+    );
+    await coordinator.handle({
+      messageId: 'om_card2_regex',
+      chatId: 'oc_alert_group',
+      chatType: 'group',
+      messageType: 'interactive',
+      content: downgradedShell,
+      senderOpenId: 'ou_alert_sender',
+      mentions: []
+    }, config);
+
+    await vi.waitFor(() => expect(runtime.send).toHaveBeenCalledOnce());
+    // 正则预解析与 parsePrompt 共享同一次 raw 回拉，绝不重复请求 getMessage。
+    expect(service.getMessage).toHaveBeenCalledTimes(1);
+    expect(service.getMessage).toHaveBeenCalledWith('om_card2_regex');
+    const dispatchedPrompt = (runtime.send.mock.calls[0] as any[])[1] as string;
+    expect(dispatchedPrompt).toContain('Redis 内存使用率超阈值：当前 96%');
     coordinator.stop();
   });
 });
