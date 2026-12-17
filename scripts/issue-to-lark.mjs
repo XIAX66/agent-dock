@@ -32,8 +32,9 @@ function isBotAccount(login, type) {
 }
 
 /**
- * 过滤自我循环、Bot 账号与 PR 评论。
- * workflow_dispatch 手动测试不受 actor/bot 过滤限制。
+ * 过滤 PR 评论、带 AgentDock 回声标记的自动回复评论与 Bot 账号事件。
+ * 仓库 owner 本人新开/重开 Issue 与人工评论必须放行，仅依靠 <!-- agentdock:reply --> 精准防回环。
+ * workflow_dispatch 手动测试不受过滤限制。
  */
 export function shouldIgnoreEvent({ eventName, event, actor }) {
   if (eventName === 'workflow_dispatch') {
@@ -58,14 +59,6 @@ export function shouldIgnoreEvent({ eventName, event, actor }) {
 
   if (isBotAccount(senderLogin, senderType) || isBotAccount(actorLogin, '')) {
     return { ignore: true, reason: `Bot 事件已忽略（actor=${actorLogin || senderLogin}）` };
-  }
-
-  const repoOwner = String(event?.repository?.owner?.login ?? 'coding-ax').trim().toLowerCase();
-  if (
-    (actorLogin && actorLogin.toLowerCase() === repoOwner)
-    || (senderLogin && senderLogin.toLowerCase() === repoOwner)
-  ) {
-    return { ignore: true, reason: `仓库 owner（${repoOwner}）事件已忽略（防自我循环）` };
   }
 
   return { ignore: false };

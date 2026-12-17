@@ -9,11 +9,45 @@ import {
 } from '../scripts/issue-to-lark.mjs';
 
 describe('issue-to-lark', () => {
-  it('ignores repo owner and bot events, except workflow_dispatch', () => {
+  it('allows repo owner issue/comment events and ignores echo-marked replies and bots', () => {
     expect(shouldIgnoreEvent({
       eventName: 'issues',
       actor: 'coding-ax',
-      event: { repository: { owner: { login: 'coding-ax' } }, issue: { user: { login: 'coding-ax', type: 'User' } } }
+      event: {
+        action: 'opened',
+        repository: { owner: { login: 'coding-ax' } },
+        issue: { user: { login: 'coding-ax', type: 'User' } }
+      }
+    }).ignore).toBe(false);
+
+    expect(shouldIgnoreEvent({
+      eventName: 'issues',
+      actor: 'coding-ax',
+      event: {
+        action: 'reopened',
+        repository: { owner: { login: 'coding-ax' } },
+        issue: { user: { login: 'coding-ax', type: 'User' } }
+      }
+    }).ignore).toBe(false);
+
+    expect(shouldIgnoreEvent({
+      eventName: 'issue_comment',
+      actor: 'coding-ax',
+      event: {
+        repository: { owner: { login: 'coding-ax' } },
+        issue: { number: 121 },
+        comment: { body: '补充复现截图和期望行为', user: { login: 'coding-ax', type: 'User' } }
+      }
+    }).ignore).toBe(false);
+
+    expect(shouldIgnoreEvent({
+      eventName: 'issue_comment',
+      actor: 'coding-ax',
+      event: {
+        repository: { owner: { login: 'coding-ax' } },
+        issue: { number: 121 },
+        comment: { body: '自动回复\n<!-- agentdock:reply -->', user: { login: 'coding-ax', type: 'User' } }
+      }
     }).ignore).toBe(true);
 
     expect(shouldIgnoreEvent({
