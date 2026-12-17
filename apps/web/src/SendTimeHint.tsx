@@ -88,9 +88,9 @@ export const UserMessageTime = memo(function UserMessageTime({ timestamp }: { ti
 });
 
 /**
- * 一轮的时间线容器。时间角标本身不进 Tab 序列；已结束的轮次由一个容器承载唯一的
- * 键盘停靠点，聚焦轮内任意位置或悬停整轮都会显示这一处时间，右侧则常驻展示
- * 克制的模型与思考深度元信息（均绝对定位在预留的底边距内，不引发跳动）。
+ * 一轮的时间线容器。时间角标与执行元信息本身不进 Tab 序列；已结束的轮次由一个容器承载唯一的
+ * 键盘停靠点，桌面端聚焦轮内任意位置或悬停整轮都会同时淡入左侧时间与右侧模型/思考深度元信息
+ * （触摸设备没有 hover，CSS 让两者常驻；均绝对定位在预留的底边距内，不引发跳动）。
  */
 export const TimelineTurn = memo(function TimelineTurn({
   turnId,

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { formatModelDisplayName, formatTurnExecutionMeta, SendTimeHint, TimelineTurn, UserMessageTime } from './SendTimeHint';
@@ -70,7 +71,7 @@ describe('SendTimeHint', () => {
     expect(html).not.toContain('tabindex');
   });
 
-  it('renders executionMeta with friendly model and reasoning effort on the opposite side without hover hiding', () => {
+  it('renders executionMeta on the opposite side with truncate, title, and hover-reveal row semantics', () => {
     const executionMeta = formatTurnExecutionMeta({
       model: 'gemini-4-hydrogen',
       reasoningEffort: 'medium',
@@ -88,10 +89,28 @@ describe('SendTimeHint', () => {
       executionMeta,
       children: createElement('p', null, '答案')
     }));
+    expect(html).toContain('ui-send-time-row');
     expect(html).toContain('data-testid="turn-execution-meta-turn-meta"');
+    expect(html).toContain('ui-turn-execution-meta');
+    expect(html).toContain('absolute -bottom-7 right-0');
+    expect(html).toContain('truncate');
+    expect(html).toContain('title="模型：Gemini 4 Hydrogen (gemini-4-hydrogen) · 思考深度：Medium"');
     expect(html).toContain('Gemini 4 Hydrogen · Medium');
-    expect(html).toContain('right-0');
     expect(html).not.toContain('ui-turn-hover-actions');
+  });
+
+  it('aligns ui-turn-execution-meta with desktop hover/focus-within reveal and touch always-visible CSS', () => {
+    const css = readFileSync(new URL('./index.css', import.meta.url), 'utf8');
+    // 触摸屏 / 粗指针兜底：默认 opacity: 1 常驻
+    expect(css).toMatch(/\.ui-send-time,\s*\.ui-turn-execution-meta\s*\{\s*opacity:\s*1;\s*\}/);
+    // 桌面端细指针：默认隐藏且不阻挡点击、不改 display，悬停或 focus-within 轮容器时淡入
+    const mediaStart = css.indexOf('@media (hover: hover) and (pointer: fine)');
+    expect(mediaStart).toBeGreaterThan(-1);
+    const fineBlock = css.slice(mediaStart, css.indexOf('.ui-user-send-time', mediaStart));
+    expect(fineBlock).toMatch(/\.ui-send-time,\s*\.ui-turn-execution-meta\s*\{\s*opacity:\s*0;\s*pointer-events:\s*none;\s*transition:\s*opacity 120ms ease-out;\s*\}/);
+    expect(fineBlock).toContain('.ui-send-time-row:hover .ui-turn-execution-meta');
+    expect(fineBlock).toContain('.ui-send-time-row:focus-within .ui-turn-execution-meta');
+    expect(fineBlock).toMatch(/\.ui-send-time-row:focus-within \.ui-turn-execution-meta\s*\{\s*opacity:\s*1;\s*pointer-events:\s*auto;\s*\}/);
   });
 
   it('omits executionMeta gracefully when neither model nor reasoningEffort is present', () => {
