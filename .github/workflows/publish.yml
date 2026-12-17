@@ -20,15 +20,20 @@ permissions:
   # repository and the exact workflow run that built it.
   id-token: write
 
-concurrency:
-  group: npm-publish-main
-  cancel-in-progress: false
-
 jobs:
   publish:
     # The version-bump commit carries [skip release], so its push to main does
     # not publish again. A manual dispatch always publishes.
     if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip release]') }}
+    # Job-level concurrency keeps npm publishes strictly serial without blocking
+    # future publishes behind the downstream 30-48m desktop build.
+    concurrency:
+      group: npm-publish
+      cancel-in-progress: false
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+      tag: ${{ steps.commit.outputs.tag }}
+      commit: ${{ steps.commit.outputs.commit }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -81,12 +86,32 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --provenance --tag latest --registry=https://registry.npmjs.org
 
-      - name: Commit release version
+      - name: Commit and tag release version
+        id: commit
         env:
           VERSION: ${{ steps.version.outputs.value }}
         run: |
+          TAG="v${VERSION}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add apps/server/package.json
-          git commit -m "chore(release): v${VERSION} [skip release]"
+          git commit -m "chore(release): ${TAG} [skip release]"
           git push origin HEAD:main
+          git tag "$TAG"
+          # Pushing with the default GITHUB_TOKEN does not trigger desktop.yml's
+          # push-tag listener, avoiding duplicate builds; desktop.yml is invoked
+          # directly via workflow_call below.
+          git push origin "refs/tags/${TAG}"
+          COMMIT=$(git rev-parse HEAD)
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    name: Desktop installers
+    needs: publish
+    if: ${{ needs.publish.result == 'success' && needs.publish.outputs.tag != '' }}
+    uses: ./.github/workflows/desktop.yml
+    with:
+      tag: ${{ needs.publish.outputs.tag }}
+      ref: ${{ needs.publish.outputs.commit }}
+    secrets: inherit

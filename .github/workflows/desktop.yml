@@ -2,6 +2,16 @@ name: Desktop installers
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v0.4.25)'
+        required: true
+        type: string
+      ref:
+        description: 'Git commit SHA or ref to check out'
+        required: false
+        type: string
   push:
     # One tag per release: npm (publish.yml runs from main) and the desktop
     # installers share the same version. Linux has no desktop shell; it uses
@@ -13,7 +23,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: desktop-${{ github.ref }}
+  group: desktop-release
   cancel-in-progress: true
 
 jobs:
@@ -65,6 +75,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || inputs.tag || github.ref }}
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -192,7 +204,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ success() && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_call' && startsWith(inputs.tag, 'v'))) }}
     needs: build
     runs-on: ubuntu-latest
     steps:
@@ -205,15 +217,20 @@ jobs:
 
       - name: Resolve version
         id: version
-        run: echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "value=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
 
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.version.outputs.tag }}
           name: AgentDock ${{ steps.version.outputs.value }}
           # electron-updater on stable clients only sees the release marked
           # "latest"; beta tags must not replace it with a prerelease build.
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(steps.version.outputs.tag, '-') }}
           # Cross-link the npm release and the desktop installers so either
           # entry point leads to the other.
           body: |
