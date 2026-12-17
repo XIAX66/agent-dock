@@ -1,6 +1,11 @@
 import vm from 'node:vm';
 import safeRegex from 'safe-regex2';
 import { z } from 'zod';
+import {
+  ROUTE_ID_PATTERN,
+  routeFallbackEntrySchema,
+  ROUTING_FALLBACK_MAX_ENTRIES
+} from '@agent-dock/agent-dock-shared';
 import { parseLarkMessageContent } from '../message-content.js';
 
 export const WATCH_MAX_PATTERN_LENGTH = 1_024;
@@ -226,6 +231,14 @@ export const watchRuleSpecSchema = z.object({
   maxNewCasesPerHour: z.number().int().min(1).max(500).default(10),
   maxTurnsPerCase: z.number().int().min(1).max(100).default(5),
   maxConcurrentWatchSessions: z.number().int().min(1).max(20).default(5),
+  /** 可选：关联全局模型路由策略中的规则 ID（--profile），复用其主路由、额度策略与热备链。 */
+  routeProfileId: z.string().trim().regex(ROUTE_ID_PATTERN).max(48).optional(),
+  /** 可选：该值守规则专属的 Agent / 模型 / 思考深度覆盖（缺省沿用机器人默认配置）。 */
+  agentId: z.string().trim().min(1).max(120).optional(),
+  model: z.string().trim().min(1).max(200).optional(),
+  reasoningEffort: z.string().trim().min(1).max(64).optional(),
+  /** 可选：值守 Case 会话的 429 / 额度热备链（引用路由 ID 或内联 {agentId, model, reasoningEffort}）。 */
+  fallbackChain: z.array(routeFallbackEntrySchema).max(ROUTING_FALLBACK_MAX_ENTRIES).optional(),
   presetId: z.string().trim().max(80).optional(),
   source: z.enum(WATCH_RULE_SOURCES).optional()
 });

@@ -6,10 +6,66 @@ export type RoutingFallbackMode = (typeof routingFallbackModes)[number];
 export const routingPolicyPresets = ['single_default', 'plan_execute', 'custom'] as const;
 export type RoutingPolicyPreset = (typeof routingPolicyPresets)[number];
 
+export const routingQuotaStrategies = ['threshold_backup', 'least_remaining'] as const;
+export type RoutingQuotaStrategy = (typeof routingQuotaStrategies)[number];
+
 /** URL/CLI-safe slug for `--profile <id>`: lowercase alphanumeric + `-`/`_`, max 48 chars. */
 export const ROUTE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 export const ROUTING_POLICY_MAX_ROUTES = 20;
 export const ROUTING_POLICY_EXTRA_GUIDANCE_MAX_CHARS = 500;
+export const ROUTING_FALLBACK_MAX_ENTRIES = 5;
+export const ROUTING_QUOTA_WINDOWS_MAX = 8;
+export const ROUTING_QUOTA_DEFAULT_MIN_REMAINING_PERCENT = 20;
+export const ROUTING_QUOTA_DEFAULT_COOLDOWN_SECONDS = 300;
+export const ROUTING_QUOTA_DEFAULT_COOLDOWN_THRESHOLD = 2;
+export const ROUTING_QUOTA_DEFAULT_MAX_FAILOVERS = 1;
+export const ROUTING_QUOTA_DEFAULT_TTL_SECONDS = 45;
+
+export interface RouteFallbackTarget {
+  /** Standby agent ID from AgentDock's configured/discovered agents */
+  agentId: string;
+  /** Optional standby model ID; omitted means use the standby agent's default model */
+  model?: string;
+  /** Optional standby reasoning effort level */
+  reasoningEffort?: string;
+}
+
+/**
+ * Hot-standby entry for a routing rule:
+ * - `string`: references another route ID in `policy.routes`
+ * - `RouteFallbackTarget`: inline `{ agentId, model?, reasoningEffort? }` standby target
+ */
+export type RouteFallbackEntry = string | RouteFallbackTarget;
+
+export interface RoutingQuotaPolicy {
+  /** Master switch for proactive quota-aware selection. Defaults to false (100% static legacy routing). */
+  enabled: boolean;
+  /**
+   * Quota selection strategy among eligible candidates:
+   * - `threshold_backup`: keep primary unless below `minRemainingPercent` or in 429 cooldown
+   * - `least_remaining`: among healthy candidates, prefer the one with the highest remaining quota
+   */
+  strategy: RoutingQuotaStrategy;
+  /** Minimum remaining quota percentage (0..99) below which a route is demoted as low-quota. */
+  minRemainingPercent: number;
+  /** Optional quota window filter (e.g. ['5h'], ['7d'], ['5h', '7d']). Omitted/empty checks all windows. */
+  windows?: string[];
+  /** Circuit breaker cooldown duration (seconds) after consecutive 429 / quota-exhausted failures. */
+  cooldownSeconds: number;
+  /** Number of consecutive 429 / quota-exhausted failures required to trip circuit breaker cooldown. */
+  cooldownThreshold: number;
+  /** Max automatic failovers per task during startup / first turn (zero side-effects). */
+  maxFailovers: number;
+}
+
+export const DEFAULT_ROUTING_QUOTA_POLICY: RoutingQuotaPolicy = {
+  enabled: false,
+  strategy: 'threshold_backup',
+  minRemainingPercent: ROUTING_QUOTA_DEFAULT_MIN_REMAINING_PERCENT,
+  cooldownSeconds: ROUTING_QUOTA_DEFAULT_COOLDOWN_SECONDS,
+  cooldownThreshold: ROUTING_QUOTA_DEFAULT_COOLDOWN_THRESHOLD,
+  maxFailovers: ROUTING_QUOTA_DEFAULT_MAX_FAILOVERS
+};
 
 export interface ModelRouteRule {
   /** URL/CLI-safe slug used by `--profile <id>`, e.g. "planning", "execution", "review" */
@@ -26,6 +82,12 @@ export interface ModelRouteRule {
   reasoningEffort?: string;
   /** Whether this rule is currently active */
   enabled: boolean;
+  /** Optional ordered hot-standby chain (route IDs or inline targets) for low-quota / 429 failover */
+  fallbackChain?: RouteFallbackEntry[];
+  /** Optional per-route override for `quotaPolicy.minRemainingPercent` (0..99) */
+  minRemainingPercent?: number;
+  /** Optional per-route override for quota window filters (e.g. ['5h', '7d']) */
+  windows?: string[];
 }
 
 export interface AssistantRoutingPolicy {
@@ -42,6 +104,8 @@ export interface AssistantRoutingPolicy {
   defaultRouteId?: string;
   /** Ordered list of routes (higher entries take precedence on ambiguous tasks). */
   routes: ModelRouteRule[];
+  /** Optional quota-aware scheduling & passive 429 failover policy (omitted or disabled = 100% legacy behavior). */
+  quotaPolicy?: RoutingQuotaPolicy;
   /** Optional short supplemental guidance injected with the policy (bounded <= 500 chars). */
   extraGuidance?: string;
   updatedAt?: string;
@@ -53,7 +117,13 @@ export type RoutingPolicyWarningCode =
   | 'MODEL_NOT_DISCOVERED'
   | 'REASONING_EFFORT_NOT_DISCOVERED'
   | 'DEFAULT_ROUTE_MISSING'
-  | 'NO_ENABLED_ROUTES';
+  | 'NO_ENABLED_ROUTES'
+  | 'ROUTE_QUOTA_LOW'
+  | 'ROUTE_CIRCUIT_OPEN'
+  | 'FALLBACK_ROUTE_MISSING'
+  | 'FALLBACK_ROUTE_DISABLED'
+  | 'FALLBACK_AGENT_NOT_FOUND'
+  | 'FALLBACK_AGENT_DISABLED';
 
 export interface RoutingPolicyWarning {
   code: RoutingPolicyWarningCode;
@@ -64,11 +134,51 @@ export interface RoutingPolicyWarning {
   message: string;
 }
 
+export interface RoutingQuotaSnapshotSummary {
+  known: boolean;
+  remainingPercent?: number;
+  window?: string;
+  resetsAt?: number;
+  sampledAt?: number;
+  ageSeconds?: number;
+  stale?: boolean;
+  rateLimitedRecently?: boolean;
+  source?: string;
+  unavailableCode?: string;
+}
+
+export interface RoutingCircuitBreakerStatus {
+  key: string;
+  agentId: string;
+  model?: string;
+  state: 'closed' | 'open';
+  consecutiveFailures: number;
+  cooldownThreshold: number;
+  cooldownUntil?: number;
+  remainingCooldownSeconds?: number;
+  lastFailedAt?: number;
+  lastErrorCode?: string;
+}
+
+export interface RoutingRouteRuntimeStatus {
+  routeId: string;
+  agentId: string;
+  model?: string;
+  effectiveStatus: 'healthy' | 'low_quota' | 'cooldown' | 'unknown' | 'invalid';
+  quota: RoutingQuotaSnapshotSummary;
+  breaker: RoutingCircuitBreakerStatus;
+  fallbackCount: number;
+}
+
 export interface AssistantRoutingPolicyState {
   configured: boolean;
   policy: AssistantRoutingPolicy;
   renderedPrompt: string;
   warnings: RoutingPolicyWarning[];
+  /** Per-route cached quota & circuit-breaker observability snapshots (local only). */
+  routeStatuses?: RoutingRouteRuntimeStatus[];
+  /** Active open circuit breakers across routing targets. */
+  activeBreakers?: RoutingCircuitBreakerStatus[];
 }
 
 export const DEFAULT_ROUTING_POLICY: AssistantRoutingPolicy = {
@@ -101,6 +211,54 @@ const trimmedString = (min: number, max: number) => z.preprocess(
   z.string().min(min).max(max)
 );
 
+const optionalWindowList = z.preprocess(
+  value => {
+    if (value === undefined || value === null) return undefined;
+    if (!Array.isArray(value)) return value;
+    const cleaned = value
+      .map(item => (typeof item === 'string' ? item.trim() : item))
+      .filter(item => item !== '');
+    return cleaned.length > 0 ? cleaned : undefined;
+  },
+  z.array(z.string().min(1).max(48)).max(ROUTING_QUOTA_WINDOWS_MAX).optional()
+);
+
+export const routeFallbackTargetSchema = z.object({
+  agentId: trimmedString(1, 120),
+  model: optionalTrimmedString(200),
+  reasoningEffort: optionalTrimmedString(64),
+  /** Optional shorthand alias for `reasoningEffort` (normalized on save). */
+  effort: optionalTrimmedString(64)
+}).transform((raw): RouteFallbackTarget => {
+  const reasoningEffort = raw.reasoningEffort ?? raw.effort;
+  return {
+    agentId: raw.agentId,
+    ...(raw.model ? { model: raw.model } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {})
+  };
+});
+
+export const routeFallbackEntrySchema = z.union([
+  z.preprocess(
+    value => (typeof value === 'string' ? value.trim() : value),
+    z.string()
+      .min(1, 'Fallback route ID is required')
+      .max(48, 'Fallback route ID must be at most 48 characters')
+      .regex(ROUTE_ID_PATTERN, 'Fallback route ID must be a valid route slug')
+  ),
+  routeFallbackTargetSchema
+]);
+
+export const routingQuotaPolicySchema = z.object({
+  enabled: z.boolean().default(false),
+  strategy: z.enum(routingQuotaStrategies).default('threshold_backup'),
+  minRemainingPercent: z.number().int().min(0).max(99).default(ROUTING_QUOTA_DEFAULT_MIN_REMAINING_PERCENT),
+  windows: optionalWindowList,
+  cooldownSeconds: z.number().int().min(5).max(3_600).default(ROUTING_QUOTA_DEFAULT_COOLDOWN_SECONDS),
+  cooldownThreshold: z.number().int().min(1).max(5).default(ROUTING_QUOTA_DEFAULT_COOLDOWN_THRESHOLD),
+  maxFailovers: z.number().int().min(0).max(3).default(ROUTING_QUOTA_DEFAULT_MAX_FAILOVERS)
+});
+
 export const modelRouteRuleSchema = z.object({
   id: z.preprocess(
     value => (typeof value === 'string' ? value.trim() : value),
@@ -117,7 +275,17 @@ export const modelRouteRuleSchema = z.object({
   agentId: trimmedString(1, 120),
   model: optionalTrimmedString(200),
   reasoningEffort: optionalTrimmedString(64),
-  enabled: z.boolean().default(true)
+  enabled: z.boolean().default(true),
+  fallbackChain: z.preprocess(
+    value => {
+      if (value === undefined || value === null) return undefined;
+      if (Array.isArray(value) && value.length === 0) return undefined;
+      return value;
+    },
+    z.array(routeFallbackEntrySchema).max(ROUTING_FALLBACK_MAX_ENTRIES).optional()
+  ),
+  minRemainingPercent: z.number().int().min(0).max(99).optional(),
+  windows: optionalWindowList
 });
 
 export const assistantRoutingPolicyInputSchema = z.object({
@@ -128,10 +296,14 @@ export const assistantRoutingPolicyInputSchema = z.object({
   fallbackMode: z.enum(routingFallbackModes).default('inherit_main'),
   defaultRouteId: optionalTrimmedString(48),
   routes: z.array(modelRouteRuleSchema).max(ROUTING_POLICY_MAX_ROUTES).default([]),
+  quotaPolicy: routingQuotaPolicySchema.optional(),
+  /** Optional shorthand boolean alias for `quotaPolicy.enabled`. */
+  quotaAware: z.boolean().optional(),
   extraGuidance: optionalTrimmedString(ROUTING_POLICY_EXTRA_GUIDANCE_MAX_CHARS),
   updatedAt: optionalTrimmedString(64)
 }).superRefine((policy, ctx) => {
   const seen = new Set<string>();
+  const routeById = new Map<string, (typeof policy.routes)[number]>();
   for (let index = 0; index < policy.routes.length; index += 1) {
     const route = policy.routes[index]!;
     const key = route.id.toLowerCase();
@@ -143,6 +315,61 @@ export const assistantRoutingPolicyInputSchema = z.object({
       });
     }
     seen.add(key);
+    routeById.set(route.id, route);
+  }
+
+  // Validate fallbackChain route references and prevent direct/indirect cycles.
+  for (let index = 0; index < policy.routes.length; index += 1) {
+    const route = policy.routes[index]!;
+    const chain = route.fallbackChain ?? [];
+    for (let fbIndex = 0; fbIndex < chain.length; fbIndex += 1) {
+      const entry = chain[fbIndex]!;
+      if (typeof entry !== 'string') continue;
+      if (entry === route.id) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['routes', index, 'fallbackChain', fbIndex],
+          message: `Route "${route.id}" cannot reference itself in fallbackChain`
+        });
+        continue;
+      }
+      if (!routeById.has(entry)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['routes', index, 'fallbackChain', fbIndex],
+          message: `Fallback route "${entry}" does not match any route in routes`
+        });
+      }
+    }
+  }
+
+  // Cycle detection across route-ID fallback edges using 3-color DFS.
+  const color = new Map<string, 'visiting' | 'visited'>();
+  const reportedCycles = new Set<string>();
+  const routeIndexById = new Map(policy.routes.map((route, index) => [route.id, index]));
+  const dfs = (routeId: string) => {
+    color.set(routeId, 'visiting');
+    const route = routeById.get(routeId);
+    for (const entry of route?.fallbackChain ?? []) {
+      if (typeof entry !== 'string' || !routeById.has(entry) || entry === routeId) continue;
+      const state = color.get(entry);
+      if (state === 'visiting') {
+        if (!reportedCycles.has(routeId)) {
+          reportedCycles.add(routeId);
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['routes', routeIndexById.get(routeId) ?? 0, 'fallbackChain'],
+            message: `Fallback chain cycle detected involving route "${routeId}" -> "${entry}"`
+          });
+        }
+      } else if (!state) {
+        dfs(entry);
+      }
+    }
+    color.set(routeId, 'visited');
+  };
+  for (const route of policy.routes) {
+    if (!color.has(route.id)) dfs(route.id);
   }
 
   if (policy.defaultRouteId) {
@@ -171,21 +398,93 @@ export const assistantRoutingPolicyInputSchema = z.object({
 
 export type AssistantRoutingPolicyInput = z.input<typeof assistantRoutingPolicyInputSchema>;
 
+function normalizeWindows(windows?: readonly string[]): string[] | undefined {
+  if (!windows?.length) return undefined;
+  const deduped = [...new Set(windows.map(item => item.trim()).filter(Boolean))];
+  return deduped.length ? deduped : undefined;
+}
+
+export function normalizeFallbackEntry(entry: RouteFallbackEntry): RouteFallbackEntry {
+  if (typeof entry === 'string') return entry.trim();
+  const agentId = entry.agentId.trim();
+  const model = entry.model?.trim() || undefined;
+  const reasoningEffort = entry.reasoningEffort?.trim() || undefined;
+  return {
+    agentId,
+    ...(model ? { model } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {})
+  };
+}
+
+export function formatFallbackEntryLabel(entry: RouteFallbackEntry): string {
+  if (typeof entry === 'string') return `profile:${entry}`;
+  const parts = [entry.agentId];
+  if (entry.model) parts.push(entry.model);
+  if (entry.reasoningEffort) parts.push(`reasoning=${entry.reasoningEffort}`);
+  return parts.join('/');
+}
+
+export function resolveEffectiveQuotaPolicy(policy?: Pick<AssistantRoutingPolicy, 'quotaPolicy'>): RoutingQuotaPolicy {
+  const q = policy?.quotaPolicy;
+  if (!q) return { ...DEFAULT_ROUTING_QUOTA_POLICY };
+  const windows = normalizeWindows(q.windows);
+  return {
+    enabled: Boolean(q.enabled),
+    strategy: q.strategy ?? DEFAULT_ROUTING_QUOTA_POLICY.strategy,
+    minRemainingPercent: q.minRemainingPercent ?? DEFAULT_ROUTING_QUOTA_POLICY.minRemainingPercent,
+    ...(windows ? { windows } : {}),
+    cooldownSeconds: q.cooldownSeconds ?? DEFAULT_ROUTING_QUOTA_POLICY.cooldownSeconds,
+    cooldownThreshold: q.cooldownThreshold ?? DEFAULT_ROUTING_QUOTA_POLICY.cooldownThreshold,
+    maxFailovers: q.maxFailovers ?? DEFAULT_ROUTING_QUOTA_POLICY.maxFailovers
+  };
+}
+
+export function isQuotaAwareRoutingActive(policy: AssistantRoutingPolicy | undefined): boolean {
+  return Boolean(policy && isRoutingPolicyActive(policy) && policy.quotaPolicy?.enabled);
+}
+
 export function normalizeRoutingPolicy(
   input: z.infer<typeof assistantRoutingPolicyInputSchema>
 ): AssistantRoutingPolicy {
-  const routes: ModelRouteRule[] = input.routes.map(route => ({
-    id: route.id,
-    name: route.name,
-    when: route.when,
-    agentId: route.agentId,
-    ...(route.model ? { model: route.model } : {}),
-    ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
-    enabled: route.enabled
-  }));
+  const routes: ModelRouteRule[] = input.routes.map(route => {
+    const fallbackChain = route.fallbackChain?.length
+      ? route.fallbackChain.map(normalizeFallbackEntry)
+      : undefined;
+    const windows = normalizeWindows(route.windows);
+    return {
+      id: route.id,
+      name: route.name,
+      when: route.when,
+      agentId: route.agentId,
+      ...(route.model ? { model: route.model } : {}),
+      ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
+      enabled: route.enabled,
+      ...(fallbackChain?.length ? { fallbackChain } : {}),
+      ...(route.minRemainingPercent !== undefined ? { minRemainingPercent: route.minRemainingPercent } : {}),
+      ...(windows ? { windows } : {})
+    };
+  });
   const defaultRouteId = input.defaultRouteId && routes.some(route => route.id === input.defaultRouteId)
     ? input.defaultRouteId
     : undefined;
+  let quotaPolicy: RoutingQuotaPolicy | undefined;
+  if (input.quotaPolicy) {
+    const windows = normalizeWindows(input.quotaPolicy.windows);
+    quotaPolicy = {
+      enabled: input.quotaPolicy.enabled,
+      strategy: input.quotaPolicy.strategy,
+      minRemainingPercent: input.quotaPolicy.minRemainingPercent,
+      ...(windows ? { windows } : {}),
+      cooldownSeconds: input.quotaPolicy.cooldownSeconds,
+      cooldownThreshold: input.quotaPolicy.cooldownThreshold,
+      maxFailovers: input.quotaPolicy.maxFailovers
+    };
+  } else if (input.quotaAware !== undefined) {
+    quotaPolicy = {
+      ...DEFAULT_ROUTING_QUOTA_POLICY,
+      enabled: input.quotaAware
+    };
+  }
   return {
     version: 1,
     enabled: input.enabled,
@@ -194,6 +493,7 @@ export function normalizeRoutingPolicy(
     fallbackMode: input.fallbackMode,
     ...(defaultRouteId ? { defaultRouteId } : {}),
     routes,
+    ...(quotaPolicy ? { quotaPolicy } : {}),
     ...(input.extraGuidance ? { extraGuidance: input.extraGuidance } : {}),
     ...(input.updatedAt ? { updatedAt: input.updatedAt } : {})
   };

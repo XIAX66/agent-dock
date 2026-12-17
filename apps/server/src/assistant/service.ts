@@ -27,6 +27,7 @@ import {
   renderCwdPolicyReminder,
   renderRoutingPolicyPrompt,
   renderRoutingPolicyReminder,
+  resolveEffectiveQuotaPolicy,
   ROUTING_POLICY_DISABLED_NOTICE,
   RuntimeError,
   type AgentConfig,
@@ -37,6 +38,7 @@ import {
   type AssistantRoutingPolicyState,
   type ChannelReplyContext,
   type RepositoryBundle,
+  type RouteFallbackEntry,
   type Session,
   type SessionInterruptIntent,
   type SessionOrchestratorMode,
@@ -63,9 +65,12 @@ import { AssistantLifecycle } from './lifecycle-service.js';
 import { BUILTIN_COMPANION_PET, CompanionPetStore } from './companion-pets.js';
 import { HANDOFF_BRIEFING_MARKER, MAINTENANCE_MARKER, isHandoffExecuting, type HandoffAgentOption } from './lifecycle.js';
 import { discoverAgentModels, getCachedAgentModels } from '../agent-models.js';
+import type { AgentUsage } from '../agent-usage.js';
 import {
   degradePlannedRoutedTask,
   inspectRoutingPolicyWarnings,
+  inspectRoutingRouteStatuses,
+  resolveDirectTargetWithFallback,
   resolvePlannedTaskRouting,
   resolveRoutedTaskConfig,
   ROUTING_POLICY_ACTIVE_HASH_PREFIX,
@@ -73,9 +78,21 @@ import {
   ROUTING_POLICY_KEY,
   ROUTING_POLICY_RESET_SENTINEL,
   type CachedAgentModelsLookup,
+  type ResolvedFallbackCandidate,
   type ResolvedTaskConfig,
-  type ResolveTaskConfigInput
+  type ResolveTaskConfigInput,
+  type RoutingDecisionSummary,
+  type RoutingQuotaContext
 } from './routing-policy.js';
+import {
+  classifyQuotaOrRateLimitError,
+  formatRoutingTargetLabel,
+  RoutingCircuitBreaker,
+  RoutingQuotaSnapshotStore,
+  routingTargetKey,
+  type QuotaOrRateLimitClassification,
+  type RoutingQuotaUsageFetcher
+} from './routing-quota.js';
 import {
   CWD_POLICY_ACTIVE_HASH_PREFIX,
   CWD_POLICY_HASH_KEY,
@@ -286,6 +303,12 @@ export interface AssistantServiceOptions {
   companionPetsRoot?: string;
   /** 可选：读取已缓存的 Agent 模型目录（默认读取 agent-models 内存缓存；便于单测注入）。 */
   getCachedAgentModels?: CachedAgentModelsLookup;
+  /** 可选：自定义额度快照存储（默认进程内短 TTL 缓存；便于单测或与外部共享）。 */
+  quotaSnapshotStore?: RoutingQuotaSnapshotStore;
+  /** 可选：自定义 429 熔断器实例（默认进程内单实例；便于单测或与 Watch 共享）。 */
+  circuitBreaker?: RoutingCircuitBreaker;
+  /** 可选：额度快照异步采集器（仅在后台/显式刷新调用，派活路径绝不触发）。 */
+  fetchAgentUsage?: RoutingQuotaUsageFetcher;
   /** 可选：读取指定编排会话当前入站轮次的外部渠道回复上下文（如飞书 chatId/triggerMessageId/threadId）。 */
   resolveActiveReplyContext?: (sessionId: string) => ChannelReplyContext | undefined;
   /** 可选：督办轮次成功派发给 ownerSessionId 时的通知回调（供飞书异步回推将督办轮次绑定回原来源渠道）。 */
@@ -344,6 +367,27 @@ export interface ReleaseTaskResult {
   sessionId: string;
 }
 
+interface TaskFailoverPlan {
+  ownerId: string;
+  isMain: boolean;
+  nextDepth: number;
+  cwd?: string;
+  candidates: ResolvedFallbackCandidate[];
+  triedKeys: Set<string>;
+  failoverCount: number;
+  maxFailovers: number;
+}
+
+export interface WatchCaseRoutingResolution {
+  agentId: string;
+  model?: string;
+  reasoningEffort?: string;
+  routeId?: string;
+  fallbackCandidates: ResolvedFallbackCandidate[];
+  routingDecision?: RoutingDecisionSummary;
+  maxFailovers: number;
+}
+
 export class AssistantService {
   /** 小猫的一生：指标、整理轮次、交接仪式、归档区（见 lifecycle-service.ts）。 */
   readonly lifecycle: AssistantLifecycle;
@@ -359,6 +403,8 @@ export class AssistantService {
   private readonly onTaskReleased?: AssistantServiceOptions['onTaskReleased'];
   private readonly decorateMainSystemPrompt?: AssistantServiceOptions['decorateMainSystemPrompt'];
   private readonly lookupCachedAgentModels: CachedAgentModelsLookup;
+  private readonly quotaSnapshots: RoutingQuotaSnapshotStore;
+  private readonly circuitBreaker: RoutingCircuitBreaker;
   private readonly resolveActiveReplyContext?: AssistantServiceOptions['resolveActiveReplyContext'];
   private readonly onSupervisionDispatched?: AssistantServiceOptions['onSupervisionDispatched'];
   private readonly maxConcurrentTasksPerOwner: number;
@@ -381,6 +427,10 @@ export class AssistantService {
   private readonly adoptingSessions = new Set<string>();
   /** 正在执行 setMainSession 落库的候选主会话 ID，与 runtime.inFlightArchives 共同构成零缝隙同步互斥。 */
   private readonly switchingMainSessionIds = new Set<string>();
+  /** 侧边任务启动期/首轮 429 自动热备上下文（按 taskId 索引，首轮结束后自动回收）。 */
+  private readonly taskFailoverPlans = new Map<string, TaskFailoverPlan>();
+  /** 正在执行自动热备切换的任务 ID 互斥集合（防 handleStatus 与 scan 竞态重复改派）。 */
+  private readonly activeFailovers = new Set<string>();
   private snapshotFull = true;
   private stopped = false;
 
@@ -396,6 +446,10 @@ export class AssistantService {
     this.onTaskReleased = options.onTaskReleased;
     this.decorateMainSystemPrompt = options.decorateMainSystemPrompt;
     this.lookupCachedAgentModels = options.getCachedAgentModels ?? ((agent, model) => getCachedAgentModels(agent, model));
+    this.quotaSnapshots = options.quotaSnapshotStore ?? new RoutingQuotaSnapshotStore({
+      ...(options.fetchAgentUsage ? { fetchUsage: options.fetchAgentUsage } : {})
+    });
+    this.circuitBreaker = options.circuitBreaker ?? new RoutingCircuitBreaker();
     this.resolveActiveReplyContext = options.resolveActiveReplyContext;
     this.onSupervisionDispatched = options.onSupervisionDispatched;
     this.maxConcurrentTasksPerOwner = options.maxConcurrentTasksPerOwner ?? DEFAULT_MAX_CONCURRENT_TASKS_PER_OWNER;
@@ -712,6 +766,8 @@ export class AssistantService {
     if (this.timer) return;
     this.unsubscribe = this.runtime.onStatus(event => { void this.handleStatus(event); });
     this.lifecycle.start();
+    // 启动后异步预热模型路由策略涉及的额度快照缓存（绝不阻塞启动或派活路径）。
+    void this.refreshRoutingQuotaSnapshots().catch(() => undefined);
     this.timer = setInterval(() => { void this.scan(); }, 30_000);
     this.timer.unref();
   }
@@ -951,13 +1007,154 @@ export class AssistantService {
     return await listFn.call(this.runtime, includeDisabled);
   }
 
-  /** 读取当前侧边任务模型路由策略、实时注入预览文本及针对已发现 Agent/模型的健康告警。 */
-  async getRoutingPolicy(): Promise<AssistantRoutingPolicyState> {
+  private routingQuotaContext(): RoutingQuotaContext {
+    return {
+      getQuotaSnapshot: (agentId, model, options) => this.quotaSnapshots.getCachedSnapshot(agentId, model, options),
+      circuitBreaker: this.circuitBreaker
+    };
+  }
+
+  /** 将外部（如 `/api/usage/quotas` 或测试）刚采集到的额度结果同步喂入路由缓存，避免重复采集。 */
+  ingestQuotaUsage(agentId: string, model: string | undefined, usage: AgentUsage): void {
+    this.quotaSnapshots.ingestUsage(agentId, model, usage);
+    if (usage.routeRateLimited) {
+      const { policy } = this.readRoutingPolicy();
+      const quotaPolicy = resolveEffectiveQuotaPolicy(policy);
+      this.circuitBreaker.recordRateLimitFailure(
+        { agentId, model },
+        {
+          errorCode: 'HTTP_429',
+          cooldownSeconds: quotaPolicy.cooldownSeconds,
+          cooldownThreshold: quotaPolicy.cooldownThreshold
+        }
+      );
+    }
+  }
+
+  /** 异步预热或刷新当前路由策略涉及的 Agent/模型额度快照（仅用于后台周期与显式 refresh，绝不在派活热路径同步调用）。 */
+  async refreshRoutingQuotaSnapshots(options: { force?: boolean; timeoutMs?: number } = {}): Promise<void> {
+    if (this.stopped) return;
+    const { policy } = this.readRoutingPolicy();
+    if (!policy.routes.length) return;
+    const agents = await this.listRuntimeAgents(true).catch(() => undefined);
+    await this.quotaSnapshots.refreshPolicyTargets(policy, agents, options);
+  }
+
+  /** 读取当前侧边任务模型路由策略、实时注入预览文本、每路由额度/熔断状态与健康告警。 */
+  async getRoutingPolicy(options: { refresh?: boolean } = {}): Promise<AssistantRoutingPolicyState> {
     const { configured, policy } = this.readRoutingPolicy();
     const agents = await this.listRuntimeAgents(true);
-    const warnings = inspectRoutingPolicyWarnings(policy, agents, this.lookupCachedAgentModels);
+    if (options.refresh && policy.routes.length) {
+      await this.quotaSnapshots.refreshPolicyTargets(policy, agents, { force: true }).catch(() => undefined);
+    } else if (policy.enabled && policy.routes.length) {
+      // 非强制读取仅走同步内存缓存，并在后台非阻塞预热过期项。
+      void this.quotaSnapshots.refreshPolicyTargets(policy, agents).catch(() => undefined);
+    }
+    const quotaContext = this.routingQuotaContext();
+    const warnings = inspectRoutingPolicyWarnings(policy, agents, this.lookupCachedAgentModels, quotaContext);
+    const routeStatuses = inspectRoutingRouteStatuses(policy, agents, quotaContext);
+    const activeBreakers = this.circuitBreaker.listActiveBreakers();
     const renderedPrompt = renderRoutingPolicyPrompt(policy);
-    return { configured, policy, renderedPrompt, warnings };
+    return { configured, policy, renderedPrompt, warnings, routeStatuses, activeBreakers };
+  }
+
+  /** 手动清除指定目标或全部路由 429 熔断冷却状态（供 CLI / 设置页运维操作）。 */
+  async resetRoutingBreakers(filter?: { agentId?: string; model?: string }): Promise<{ cleared: number; state: AssistantRoutingPolicyState }> {
+    const cleared = this.circuitBreaker.reset(filter);
+    const state = await this.getRoutingPolicy();
+    return { cleared, state };
+  }
+
+  /** 记录一次运行时 429 / 额度耗尽失败（供侧边任务与飞书 Watch Case 共用同一熔断器）。 */
+  recordRoutingRateLimitFailure(
+    target: { agentId: string; model?: string },
+    errorOrClassification?: string | QuotaOrRateLimitClassification
+  ) {
+    const classification = typeof errorOrClassification === 'string'
+      ? classifyQuotaOrRateLimitError(errorOrClassification)
+      : errorOrClassification;
+    const { policy } = this.readRoutingPolicy();
+    const quotaPolicy = resolveEffectiveQuotaPolicy(policy);
+    const result = this.circuitBreaker.recordRateLimitFailure(target, {
+      errorCode: classification?.code ?? 'HTTP_429',
+      retryAfterSeconds: classification?.retryAfterSeconds,
+      cooldownSeconds: quotaPolicy.cooldownSeconds,
+      cooldownThreshold: quotaPolicy.cooldownThreshold
+    });
+    if (result.trippedNow) {
+      const label = formatRoutingTargetLabel(target);
+      this.log.warn(
+        `路由目标 ${label} 连续触发 ${result.status.consecutiveFailures} 次限流/额度不足（${result.status.lastErrorCode ?? 'HTTP_429'}），已进入冷却期（约 ${result.status.remainingCooldownSeconds ?? quotaPolicy.cooldownSeconds}s）。`
+      );
+    }
+    return result;
+  }
+
+  /** 记录一次成功完成轮次，清零该目标的连续 429 失败计数。 */
+  recordRoutingSuccess(target: { agentId: string; model?: string }): void {
+    this.circuitBreaker.recordSuccess(target);
+  }
+
+  /**
+   * 供飞书智能值守（Watch）Case 会话复用同一套额度感知 + 429 熔断 + 热备链解析逻辑（Issue #126 P2）。
+   */
+  async resolveWatchCaseRouting(input: {
+    routeProfileId?: string;
+    agentId?: string;
+    model?: string;
+    reasoningEffort?: string;
+    fallbackChain?: readonly RouteFallbackEntry[];
+    defaultAgentId: string;
+    defaultModel?: string;
+    defaultReasoningEffort?: string;
+  }): Promise<WatchCaseRoutingResolution> {
+    const { policy } = this.readRoutingPolicy();
+    const quotaPolicy = resolveEffectiveQuotaPolicy(policy);
+    const agents = await this.listRuntimeAgents(true).catch(() => undefined);
+    const quotaContext = this.routingQuotaContext();
+
+    if (input.routeProfileId?.trim() && isRoutingPolicyActive(policy)) {
+      const matchedRoute = getEnabledRoutes(policy).find(route => route.id === input.routeProfileId!.trim());
+      if (matchedRoute) {
+        const mergedFallback: RouteFallbackEntry[] = [
+          ...(matchedRoute.fallbackChain ?? []),
+          ...(input.fallbackChain ?? [])
+        ];
+        const resolved = resolveDirectTargetWithFallback({
+          primary: {
+            agentId: input.agentId?.trim() || matchedRoute.agentId,
+            model: input.model?.trim() || matchedRoute.model,
+            reasoningEffort: input.reasoningEffort?.trim() || matchedRoute.reasoningEffort,
+            routeId: matchedRoute.id
+          },
+          ...(mergedFallback.length ? { fallbackChain: mergedFallback } : {}),
+          policy,
+          agents,
+          quotaContext,
+          onWarning: message => this.log.warn(message)
+        });
+        return { ...resolved, maxFailovers: quotaPolicy.maxFailovers };
+      }
+    }
+
+    const primaryAgentId = input.agentId?.trim() || input.defaultAgentId;
+    const sameAsBotDefault = primaryAgentId === input.defaultAgentId;
+    const primaryModel = input.model?.trim() || (sameAsBotDefault ? input.defaultModel : undefined);
+    const primaryEffort = input.reasoningEffort?.trim() || (sameAsBotDefault ? input.defaultReasoningEffort : undefined);
+
+    const resolved = resolveDirectTargetWithFallback({
+      primary: {
+        agentId: primaryAgentId,
+        ...(primaryModel ? { model: primaryModel } : {}),
+        ...(primaryEffort ? { reasoningEffort: primaryEffort } : {})
+      },
+      ...(input.fallbackChain?.length ? { fallbackChain: input.fallbackChain } : {}),
+      policy,
+      agents,
+      quotaContext,
+      onWarning: message => this.log.warn(message)
+    });
+    return { ...resolved, maxFailovers: quotaPolicy.maxFailovers };
   }
 
   /**
@@ -1020,7 +1217,9 @@ export class AssistantService {
       configured: false,
       policy: { ...DEFAULT_ROUTING_POLICY, routes: [] },
       renderedPrompt: '',
-      warnings: []
+      warnings: [],
+      routeStatuses: [],
+      activeBreakers: this.circuitBreaker.listActiveBreakers()
     };
   }
 
@@ -1372,6 +1571,195 @@ export class AssistantService {
     return false;
   }
 
+  private appendTaskNoteLine(existingNotes: string | undefined, line: string): string {
+    const trimmedLine = line.trim();
+    if (!trimmedLine) return existingNotes ?? '';
+    const base = existingNotes?.trim() ?? '';
+    if (!base) return trimmedLine;
+    if (base.includes(trimmedLine)) return base;
+    return `${base}\n${trimmedLine}`;
+  }
+
+  /**
+   * 检测侧边会话失败是否属于上游 429 限流或额度耗尽：
+   * 先检查状态/异常错误正文，若为空或泛化错误（如「Agent 未返回最终输出」），再回看末轮 error / agent_stream_error 事件。
+   */
+  private async detectSessionRateLimitError(sessionId: string, rawError?: string): Promise<QuotaOrRateLimitClassification> {
+    const direct = classifyQuotaOrRateLimitError(rawError);
+    if (direct.matched) return direct;
+    const events = await this.repos.events.listRecent(sessionId, 60).catch(() => [] as AgentEvent[]);
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const ev = events[index]!;
+      if (ev.type === 'error' || ev.type === 'status') {
+        const data = ev.data as Record<string, unknown> | undefined;
+        const text = [
+          typeof data?.message === 'string' ? data.message : '',
+          typeof data?.error === 'string' ? data.error : '',
+          typeof data?.detail === 'string' ? data.detail : ''
+        ].filter(Boolean).join(' ');
+        const matched = classifyQuotaOrRateLimitError(text);
+        if (matched.matched) return matched;
+      }
+    }
+    return { matched: false };
+  }
+
+  /**
+   * 外部副作用护栏（Issue #126 P2）：
+   * 只要当前轮次已发起工具调用或权限请求（`tool_call` / `tool_result` / `permission_request`），
+   * 就认定可能已产生外部副作用，严禁静默重放或自动切换热备。
+   */
+  private async hasTurnSideEffects(sessionId: string): Promise<boolean> {
+    const events = await this.repos.events.listRecent(sessionId, 200).catch(() => [] as AgentEvent[]);
+    return events.some(event =>
+      event.type === 'tool_call'
+      || event.type === 'tool_result'
+      || event.type === 'permission_request'
+    );
+  }
+
+  /**
+   * 侧边任务首轮 429 / 额度耗尽被动熔断与自动热备：
+   * - 始终把 429 / 额度错误记入进程内熔断器；
+   * - 仅在首轮（round=0、非接管会话、会话仅 1 轮任务）且尚未产生工具调用副作用时，
+   *   按热备链自动改派一次（受 `quotaPolicy.maxFailovers` 约束，默认 1 次）；
+   * - 已产生副作用或热备链耗尽时绝不静默重放，返回可解释提示交给主会话/用户决策。
+   */
+  private async handlePossibleRateLimitFailure(
+    task: AssistantTask,
+    sessionId: string,
+    errorText?: string
+  ): Promise<
+    | { kind: 'not_rate_limit' }
+    | { kind: 'switched'; switchedTo: string }
+    | { kind: 'blocked_side_effects'; code: string; nextBackupLabel?: string }
+    | { kind: 'exhausted'; code: string; hadFallbackPlan: boolean }
+  > {
+    const classification = await this.detectSessionRateLimitError(sessionId, errorText);
+    if (!classification.matched) return { kind: 'not_rate_limit' };
+
+    const code = classification.code ?? 'HTTP_429';
+    if (task.agentId) {
+      this.recordRoutingRateLimitFailure({ agentId: task.agentId, model: task.model }, classification);
+    }
+
+    const plan = this.taskFailoverPlans.get(task.id);
+    if (!plan || plan.failoverCount >= plan.maxFailovers || task.round > 0 || task.adopted) {
+      this.taskFailoverPlans.delete(task.id);
+      return { kind: 'exhausted', code, hadFallbackPlan: Boolean(plan) };
+    }
+
+    // 选择下一个尚未尝试且当前未处于 429 冷却期的热备目标
+    const nextIndex = plan.candidates.findIndex(candidate => {
+      const key = routingTargetKey(candidate.agentId, candidate.model);
+      if (plan.triedKeys.has(key)) return false;
+      return !this.circuitBreaker.isInCooldown({ agentId: candidate.agentId, model: candidate.model });
+    });
+    if (nextIndex < 0) {
+      this.taskFailoverPlans.delete(task.id);
+      return { kind: 'exhausted', code, hadFallbackPlan: true };
+    }
+
+    const nextCandidate = plan.candidates[nextIndex]!;
+    // 严格校验是否仍在首轮：会话已执行过多轮任务时绝不自动重放。
+    const sessionTasks = await this.loadSessionTasks(sessionId);
+    if (sessionTasks.length > 1) {
+      this.taskFailoverPlans.delete(task.id);
+      return { kind: 'exhausted', code, hadFallbackPlan: true };
+    }
+
+    // 外部副作用护栏：本轮已执行过任何工具调用/权限交互后不做静默重放。
+    if (await this.hasTurnSideEffects(sessionId)) {
+      this.taskFailoverPlans.delete(task.id);
+      return { kind: 'blocked_side_effects', code, nextBackupLabel: nextCandidate.label };
+    }
+
+    // 互斥锁：防止 handleStatus 与 scan 竞态对同一事项重复热备。
+    if (this.activeFailovers.has(task.id)) {
+      return { kind: 'switched', switchedTo: nextCandidate.label };
+    }
+    this.activeFailovers.add(task.id);
+
+    try {
+      const latest = this.store.getTask(task.id);
+      if (!latest || latest.state === 'closed' || latest.sessionId !== sessionId) {
+        return { kind: 'switched', switchedTo: nextCandidate.label };
+      }
+
+      const prevLabel = formatRoutingTargetLabel({
+        agentId: latest.agentId ?? 'unknown',
+        model: latest.model,
+        routeId: latest.routeId
+      });
+
+      plan.triedKeys.add(routingTargetKey(nextCandidate.agentId, nextCandidate.model));
+      plan.candidates.splice(nextIndex, 1);
+      plan.failoverCount += 1;
+
+      await this.runtime.stop(sessionId).catch(() => undefined);
+
+      const nextSession = await this.runtime.start({
+        agentId: nextCandidate.agentId,
+        ...(plan.cwd ? { cwd: plan.cwd } : {}),
+        ...(nextCandidate.model ? { model: nextCandidate.model } : {}),
+        ...(nextCandidate.reasoningEffort ? { reasoningEffort: nextCandidate.reasoningEffort } : {}),
+        source: 'side-chat',
+        sourceId: plan.ownerId,
+        orchestrationDepth: plan.nextDepth
+      });
+
+      const failoverNote = `[自动热备] 主路由 ${prevLabel} 限流（${code}），已切换到 ${nextCandidate.label}`;
+      latest.sessionId = nextSession.id;
+      latest.agentId = nextCandidate.agentId;
+      latest.model = nextCandidate.model;
+      latest.reasoningEffort = nextCandidate.reasoningEffort;
+      latest.routeId = nextCandidate.routeId ?? latest.routeId;
+      latest.notes = this.appendTaskNoteLine(latest.notes, failoverNote);
+      latest.state = 'running';
+      latest.staleNotifiedAt = undefined;
+      this.recentSignals.delete(`failed:${latest.id}`);
+      this.recentSignals.delete(`stale_waiting:${latest.id}`);
+      beginTaskRun(latest);
+      this.store.saveTask(latest);
+      this.onTaskMutated?.(this.enrichTask(latest));
+
+      await this.nameSession(nextSession.id, taskDisplayTitle(latest));
+      await this.runtime.dispatch(nextSession.id, buildTaskPrompt(latest, { isMain: plan.isMain }));
+      this.log.warn(`事项 ${latest.id} 首轮触发限流（${code}），已自动从 ${prevLabel} 切换至热备 ${nextCandidate.label}（新会话 ${nextSession.id}）。`);
+
+      if (plan.failoverCount >= plan.maxFailovers || plan.candidates.length === 0) {
+        this.taskFailoverPlans.delete(latest.id);
+      }
+      return { kind: 'switched', switchedTo: nextCandidate.label };
+    } catch (error) {
+      const retryErrMsg = error instanceof Error ? error.message : String(error);
+      const retryClass = classifyQuotaOrRateLimitError(retryErrMsg);
+      if (retryClass.matched) {
+        this.recordRoutingRateLimitFailure({ agentId: nextCandidate.agentId, model: nextCandidate.model }, retryClass);
+      }
+      this.log.warn(`事项 ${task.id} 切换热备 ${nextCandidate.label} 失败：${retryErrMsg}`);
+      this.taskFailoverPlans.delete(task.id);
+      return { kind: 'exhausted', code, hadFallbackPlan: true };
+    } finally {
+      this.activeFailovers.delete(task.id);
+    }
+  }
+
+  private rateLimitFailureDetail(
+    outcome: { kind: 'blocked_side_effects'; code: string; nextBackupLabel?: string } | { kind: 'exhausted'; code: string; hadFallbackPlan: boolean },
+    fallbackError?: string,
+    reason: 'failed' | 'timeout' = 'failed'
+  ): string {
+    if (outcome.kind === 'blocked_side_effects') {
+      const backupHint = outcome.nextBackupLabel ? `可用热备：${outcome.nextBackupLabel}；` : '';
+      return `侧边会话触发限流/额度不足（${outcome.code}），但本轮已执行工具调用，为避免重复副作用未自动重放。${backupHint}请先核对现状后决定续跑或改派。`;
+    }
+    if (outcome.hadFallbackPlan) {
+      return `侧边会话触发限流/额度不足（${outcome.code}），热备链已耗尽或达到自动切换上限；请检查额度、切换其他 Agent/模型或稍后重试。`;
+    }
+    return this.failureDetail(fallbackError, reason);
+  }
+
   async handleStatus(event: { sessionId: string; state: Session['state']; error?: string; interruptIntent?: SessionInterruptIntent; queued?: boolean }) {
     if (this.stopped) return;
     const task = this.store.findOpenTaskBySession(event.sessionId);
@@ -1408,16 +1796,38 @@ export class AssistantService {
         return;
       }
       if (task.state !== 'needs_user') {
+        if (event.state === 'failed') {
+          const failover = await this.handlePossibleRateLimitFailure(task, event.sessionId, event.error);
+          if (this.stopped) return;
+          if (failover.kind === 'switched') return;
+          const fresh = this.store.getTask(task.id);
+          if (!fresh || fresh.sessionId !== event.sessionId || fresh.state === 'needs_user' || fresh.state === 'closed') return;
+          fresh.state = 'needs_user';
+          fresh.staleNotifiedAt = undefined;
+          this.recentSignals.delete(`stale_waiting:${fresh.id}`);
+          finishTaskRun(fresh);
+          const reason = isTimeoutMessage(event.error) ? 'timeout' : 'failed';
+          this.recordStop(fresh, reason);
+          this.store.saveTask(fresh);
+          this.onTaskMutated?.(this.enrichTask(fresh));
+          const detail = failover.kind === 'not_rate_limit'
+            ? this.failureDetail(event.error, reason)
+            : this.rateLimitFailureDetail(failover, event.error, reason);
+          this.signal('failed', taskDisplayTitle(fresh), detail, fresh.id, event.sessionId);
+          return;
+        }
         task.state = 'needs_user';
         task.staleNotifiedAt = undefined;
         this.recentSignals.delete(`stale_waiting:${task.id}`);
         finishTaskRun(task);
-        if (event.state === 'interrupted' && isUserStop(event.interruptIntent)) {
+        if (isUserStop(event.interruptIntent)) {
+          this.taskFailoverPlans.delete(task.id);
           const previousStoppedAt = this.recordStop(task, 'user_stopped');
           this.store.saveTask(task);
           this.onTaskMutated?.(this.enrichTask(task));
           this.signalUserStopped(task, event.sessionId, previousStoppedAt);
-        } else if (event.state === 'interrupted' && isIntentionalInterrupt(event.interruptIntent)) {
+        } else if (isIntentionalInterrupt(event.interruptIntent)) {
+          this.taskFailoverPlans.delete(task.id);
           this.recordStop(task, 'interrupted');
           this.store.saveTask(task);
           this.onTaskMutated?.(this.enrichTask(task));
@@ -1438,20 +1848,32 @@ export class AssistantService {
           return;
         }
         if (event.error) {
+          const failover = await this.handlePossibleRateLimitFailure(task, event.sessionId, event.error);
+          if (this.stopped) return;
+          if (failover.kind === 'switched') return;
+          const fresh = this.store.getTask(task.id);
+          if (!fresh || fresh.sessionId !== event.sessionId || fresh.state !== 'running') return;
           const reason = isTimeoutMessage(event.error) ? 'timeout' : 'failed';
-          task.state = 'needs_user';
-          task.staleNotifiedAt = undefined;
-          this.recentSignals.delete(`stale_waiting:${task.id}`);
-          this.recordStop(task, reason);
-          finishTaskRun(task);
-          this.store.saveTask(task);
-          this.onTaskMutated?.(this.enrichTask(task));
-          this.signal('failed', displayTitle, this.failureDetail(event.error, reason), task.id, event.sessionId);
+          fresh.state = 'needs_user';
+          fresh.staleNotifiedAt = undefined;
+          this.recentSignals.delete(`stale_waiting:${fresh.id}`);
+          this.recordStop(fresh, reason);
+          finishTaskRun(fresh);
+          this.store.saveTask(fresh);
+          this.onTaskMutated?.(this.enrichTask(fresh));
+          const detail = failover.kind === 'not_rate_limit'
+            ? this.failureDetail(event.error, reason)
+            : this.rateLimitFailureDetail(failover, event.error, reason);
+          this.signal('failed', taskDisplayTitle(fresh), detail, fresh.id, event.sessionId);
         } else {
           const { events, state: sideUserState } = await this.inspectSideSessionUserState(event.sessionId, task);
           if (this.stopped) return;
           const latest = this.store.getTask(task.id);
           if (!latest || latest.state !== 'running') return;
+          if (latest.agentId) {
+            this.recordRoutingSuccess({ agentId: latest.agentId, model: latest.model });
+          }
+          this.taskFailoverPlans.delete(latest.id);
           latest.state = 'review';
           finishTaskRun(latest);
           this.applySideUserPauseState(latest, sideUserState);
@@ -1729,6 +2151,7 @@ export class AssistantService {
       input,
       agents,
       getCachedModels: this.lookupCachedAgentModels,
+      quotaContext: this.routingQuotaContext(),
       onWarning: message => this.log.warn(message)
     });
   }
@@ -1768,16 +2191,38 @@ export class AssistantService {
           continue;
         }
         if (task.state !== 'needs_user') {
+          if (session.state === 'failed') {
+            const failover = await this.handlePossibleRateLimitFailure(task, task.sessionId, session.error);
+            if (this.stopped) return;
+            if (failover.kind === 'switched') continue;
+            const fresh = this.store.getTask(task.id);
+            if (!fresh || fresh.sessionId !== task.sessionId || fresh.state === 'needs_user' || fresh.state === 'closed') continue;
+            fresh.state = 'needs_user';
+            fresh.staleNotifiedAt = undefined;
+            this.recentSignals.delete(`stale_waiting:${fresh.id}`);
+            finishTaskRun(fresh);
+            const reason = isTimeoutMessage(session.error) ? 'timeout' : 'failed';
+            this.recordStop(fresh, reason);
+            this.store.saveTask(fresh);
+            this.onTaskMutated?.(this.enrichTask(fresh, nowMs));
+            const detail = failover.kind === 'not_rate_limit'
+              ? this.failureDetail(session.error, reason)
+              : this.rateLimitFailureDetail(failover, session.error, reason);
+            this.signal('failed', taskDisplayTitle(fresh), detail, fresh.id, task.sessionId);
+            continue;
+          }
           task.state = 'needs_user';
           task.staleNotifiedAt = undefined;
           this.recentSignals.delete(`stale_waiting:${task.id}`);
           finishTaskRun(task);
-          if (session.state === 'interrupted' && isUserStop(session.interruptIntent)) {
+          if (isUserStop(session.interruptIntent)) {
+            this.taskFailoverPlans.delete(task.id);
             const previousStoppedAt = this.recordStop(task, 'user_stopped');
             this.store.saveTask(task);
             this.onTaskMutated?.(this.enrichTask(task, nowMs));
             this.signalUserStopped(task, task.sessionId, previousStoppedAt);
-          } else if (session.state === 'interrupted' && isIntentionalInterrupt(session.interruptIntent)) {
+          } else if (isIntentionalInterrupt(session.interruptIntent)) {
+            this.taskFailoverPlans.delete(task.id);
             this.recordStop(task, 'interrupted');
             this.store.saveTask(task);
             this.onTaskMutated?.(this.enrichTask(task, nowMs));
@@ -1797,20 +2242,32 @@ export class AssistantService {
           continue;
         }
         if (session.error) {
+          const failover = await this.handlePossibleRateLimitFailure(task, task.sessionId, session.error);
+          if (this.stopped) return;
+          if (failover.kind === 'switched') continue;
+          const fresh = this.store.getTask(task.id);
+          if (!fresh || fresh.sessionId !== task.sessionId || fresh.state !== 'running') continue;
           const reason = isTimeoutMessage(session.error) ? 'timeout' : 'failed';
-          task.state = 'needs_user';
-          task.staleNotifiedAt = undefined;
-          this.recentSignals.delete(`stale_waiting:${task.id}`);
-          this.recordStop(task, reason);
-          finishTaskRun(task);
-          this.store.saveTask(task);
-          this.onTaskMutated?.(this.enrichTask(task, nowMs));
-          this.signal('failed', displayTitle, this.failureDetail(session.error, reason), task.id, task.sessionId);
+          fresh.state = 'needs_user';
+          fresh.staleNotifiedAt = undefined;
+          this.recentSignals.delete(`stale_waiting:${fresh.id}`);
+          this.recordStop(fresh, reason);
+          finishTaskRun(fresh);
+          this.store.saveTask(fresh);
+          this.onTaskMutated?.(this.enrichTask(fresh, nowMs));
+          const detail = failover.kind === 'not_rate_limit'
+            ? this.failureDetail(session.error, reason)
+            : this.rateLimitFailureDetail(failover, session.error, reason);
+          this.signal('failed', taskDisplayTitle(fresh), detail, fresh.id, task.sessionId);
         } else {
           const { events, state: sideUserState } = await this.inspectSideSessionUserState(task.sessionId, task);
           if (this.stopped) return;
           const latest = this.store.getTask(task.id);
           if (!latest || latest.state !== 'running') continue;
+          if (latest.agentId) {
+            this.recordRoutingSuccess({ agentId: latest.agentId, model: latest.model });
+          }
+          this.taskFailoverPlans.delete(latest.id);
           latest.state = 'review';
           finishTaskRun(latest);
           this.applySideUserPauseState(latest, sideUserState);
@@ -1828,6 +2285,8 @@ export class AssistantService {
     }
     this.scanStaleWaitingTasks(nowMs);
     await this.scanWatches();
+    // 后台非阻塞刷新额度快照缓存（30s 周期与 45s TTL 契合，绝不阻塞 scan 与派活）。
+    void this.refreshRoutingQuotaSnapshots().catch(() => undefined);
     // 自动检测：先按 TTL 折叠超期已关闭便签，再按档位决定是否整理或提议交接；同一档只处理一次。
     await this.lifecycle.scan(nowMs).catch(error => this.log.warn(`生命周期扫描失败：${error instanceof Error ? error.message : String(error)}`));
   }
@@ -2179,6 +2638,185 @@ export class AssistantService {
     return enriched;
   }
 
+  /**
+   * 侧边会话启动期（runtime.start + 首轮 dispatch）的 429 / 额度错误热备执行器：
+   * - 尚未产生任何外部副作用，遇到 429 / 额度错误时记录熔断并按热备链自动改派（最多 maxFailovers 次）；
+   * - 成功后若热备链仍有余量，返回剩余 `TaskFailoverPlan` 供首轮异步失败时继续兜底。
+   */
+  private async startAndDispatchSideTask(options: {
+    resolved: ResolvedTaskConfig;
+    ownerId: string;
+    isMain: boolean;
+    nextDepth: number;
+    existingTask?: AssistantTask;
+    createTaskInput?: {
+      title: string;
+      notes?: string;
+      doneWhen: string[];
+      expectMinutes?: number;
+      replyContext?: ChannelReplyContext;
+    };
+    explicitCwd?: string;
+    inheritCwd?: boolean;
+  }): Promise<AssistantTask> {
+    const { resolved, ownerId, isMain, nextDepth, existingTask, createTaskInput, explicitCwd, inheritCwd } = options;
+    const { policy } = this.readRoutingPolicy();
+    const quotaPolicy = resolveEffectiveQuotaPolicy(policy);
+    const maxFailovers = quotaPolicy.maxFailovers;
+
+    let current: {
+      agentId: string;
+      model?: string;
+      reasoningEffort?: string;
+      routeId?: string;
+    } = {
+      agentId: resolved.agentId,
+      ...(resolved.model ? { model: resolved.model } : {}),
+      ...(resolved.reasoningEffort ? { reasoningEffort: resolved.reasoningEffort } : {}),
+      ...(resolved.routeId ? { routeId: resolved.routeId } : {})
+    };
+    const remaining: ResolvedFallbackCandidate[] = [...(resolved.fallbackCandidates ?? [])];
+    const triedKeys = new Set<string>([routingTargetKey(current.agentId, current.model)]);
+    let failoverCount = 0;
+    let extraNotes = resolved.routingDecision?.taskNote ?? '';
+    let task: AssistantTask | undefined = existingTask;
+
+    const pickNextStandby = (): ResolvedFallbackCandidate | undefined => {
+      if (failoverCount >= maxFailovers) return undefined;
+      const idx = remaining.findIndex(item => !triedKeys.has(routingTargetKey(item.agentId, item.model)));
+      if (idx < 0) return undefined;
+      const [picked] = remaining.splice(idx, 1);
+      if (picked) triedKeys.add(routingTargetKey(picked.agentId, picked.model));
+      return picked;
+    };
+
+    for (;;) {
+      let session: Session;
+      try {
+        session = await this.runtime.start({
+          agentId: current.agentId,
+          ...(resolved.cwd ? { cwd: resolved.cwd } : {}),
+          ...(current.model ? { model: current.model } : {}),
+          ...(current.reasoningEffort ? { reasoningEffort: current.reasoningEffort } : {}),
+          source: 'side-chat',
+          sourceId: ownerId,
+          orchestrationDepth: nextDepth
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const classification = classifyQuotaOrRateLimitError(message);
+        if (classification.matched) {
+          this.recordRoutingRateLimitFailure({ agentId: current.agentId, model: current.model }, classification);
+          const next = pickNextStandby();
+          if (next) {
+            const prevLabel = formatRoutingTargetLabel(current);
+            const code = classification.code ?? 'HTTP_429';
+            extraNotes = this.appendTaskNoteLine(extraNotes, `[自动热备] 主路由 ${prevLabel} 启动期限流（${code}），已切换到 ${next.label}`);
+            this.log.warn(`侧边任务启动期触发限流（${code}），自动从 ${prevLabel} 切换至热备 ${next.label}。`);
+            failoverCount += 1;
+            current = {
+              agentId: next.agentId,
+              ...(next.model ? { model: next.model } : {}),
+              ...(next.reasoningEffort ? { reasoningEffort: next.reasoningEffort } : {}),
+              routeId: next.routeId ?? current.routeId
+            };
+            continue;
+          }
+        }
+        throw error;
+      }
+
+      if (!task) {
+        const initialNotes = this.appendTaskNoteLine(createTaskInput?.notes, extraNotes);
+        task = this.store.createTask({
+          title: createTaskInput!.title,
+          ...(initialNotes ? { notes: initialNotes } : {}),
+          doneWhen: createTaskInput!.doneWhen,
+          ...(createTaskInput!.expectMinutes === undefined ? {} : { expectMinutes: createTaskInput!.expectMinutes }),
+          state: 'running',
+          ownerSessionId: ownerId,
+          ...(createTaskInput!.replyContext ? { replyContext: createTaskInput!.replyContext } : {}),
+          sessionId: session.id,
+          agentId: current.agentId,
+          ...(resolved.cwd ? { cwd: resolved.cwd } : {}),
+          ...(current.model ? { model: current.model } : {}),
+          ...(current.reasoningEffort ? { reasoningEffort: current.reasoningEffort } : {}),
+          ...(current.routeId ? { routeId: current.routeId } : {})
+        });
+      } else {
+        task.ownerSessionId = ownerId;
+        task.sessionId = session.id;
+        task.agentId = current.agentId;
+        task.cwd = resolved.cwd;
+        if (explicitCwd) task.inheritCwd = undefined;
+        else if (inheritCwd) task.inheritCwd = true;
+        task.model = current.model;
+        task.reasoningEffort = current.reasoningEffort;
+        task.routeId = current.routeId;
+        if (extraNotes) task.notes = this.appendTaskNoteLine(task.notes, extraNotes);
+        task.plan = false;
+        task.state = 'running';
+        task.staleNotifiedAt = undefined;
+        this.recentSignals.delete(`stale_waiting:${task.id}`);
+        beginTaskRun(task);
+        this.store.saveTask(task);
+      }
+      extraNotes = '';
+
+      await this.nameSession(session.id, taskDisplayTitle(task));
+
+      try {
+        await this.runtime.dispatch(session.id, buildTaskPrompt(task, { isMain }));
+        if (remaining.length > 0 && failoverCount < maxFailovers) {
+          this.taskFailoverPlans.set(task.id, {
+            ownerId,
+            isMain,
+            nextDepth,
+            ...(resolved.cwd ? { cwd: resolved.cwd } : {}),
+            candidates: remaining,
+            triedKeys,
+            failoverCount,
+            maxFailovers
+          });
+        } else {
+          this.taskFailoverPlans.delete(task.id);
+        }
+        const enriched = this.enrichTask(task);
+        this.onTaskMutated?.(enriched);
+        return enriched;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const classification = classifyQuotaOrRateLimitError(message);
+        if (classification.matched) {
+          this.recordRoutingRateLimitFailure({ agentId: current.agentId, model: current.model }, classification);
+          const next = pickNextStandby();
+          if (next) {
+            await this.runtime.stop(session.id).catch(() => undefined);
+            const prevLabel = formatRoutingTargetLabel(current);
+            const code = classification.code ?? 'HTTP_429';
+            extraNotes = `[自动热备] 主路由 ${prevLabel} 首轮派发限流（${code}），已切换到 ${next.label}`;
+            this.log.warn(`事项 ${task.id} 首轮派发触发限流（${code}），自动从 ${prevLabel} 切换至热备 ${next.label}。`);
+            failoverCount += 1;
+            current = {
+              agentId: next.agentId,
+              ...(next.model ? { model: next.model } : {}),
+              ...(next.reasoningEffort ? { reasoningEffort: next.reasoningEffort } : {}),
+              routeId: next.routeId ?? current.routeId
+            };
+            continue;
+          }
+        }
+        this.taskFailoverPlans.delete(task.id);
+        task.state = 'needs_user';
+        task.staleNotifiedAt = undefined;
+        finishTaskRun(task);
+        this.store.saveTask(task);
+        this.onTaskMutated?.(this.enrichTask(task));
+        throw error;
+      }
+    }
+  }
+
   async startTask(input: StartTaskInput): Promise<AssistantTask> {
     const { ownerId, ownerSession, isMain } = await this.resolveDispatchOwner(input.ownerSessionId);
     const { nextDepth } = this.assertDispatchQuotaAndDepth(ownerId, ownerSession);
@@ -2192,53 +2830,28 @@ export class AssistantService {
     // 显式 --cwd 只在这里校验一次：不存在/不是目录/不可读直接 400，
     // 不要先建一个 running 事项再让 Agent 在错误目录里失败。
     const explicitCwd = validateCwd(input.cwd);
-    // 按 4 级路由优先级解析执行配置；主会话走全局目录策略，非主编排会话默认继承自身 cwd。
-    const { agentId, cwd, model, reasoningEffort, routeId } = await this.resolveTaskConfig(ownerSession, {
+    // 按 4 级路由优先级 + 可选额度感知与 429 熔断解析执行配置；主会话走全局目录策略，非主编排会话默认继承自身 cwd。
+    const resolved = await this.resolveTaskConfig(ownerSession, {
       ...input,
       cwd: explicitCwd,
       ...(input.inheritCwd === true ? { inheritCwd: true } : {})
     }, { isMainSession: isMain });
-    const mismatch = await this.inspectTaskCwdMismatch({ title: input.title, notes: input.notes, cwd });
+    const mismatch = await this.inspectTaskCwdMismatch({ title: input.title, notes: input.notes, cwd: resolved.cwd });
     if (mismatch) this.log.warn(mismatch.message);
     const replyContext = input.replyContext ?? this.resolveActiveReplyContext?.(ownerId);
-    const session = await this.runtime.start({
-      agentId,
-      ...(cwd ? { cwd } : {}),
-      ...(model ? { model } : {}),
-      ...(reasoningEffort ? { reasoningEffort } : {}),
-      source: 'side-chat',
-      sourceId: ownerId,
-      orchestrationDepth: nextDepth
+    return await this.startAndDispatchSideTask({
+      resolved,
+      ownerId,
+      isMain,
+      nextDepth,
+      createTaskInput: {
+        title: input.title,
+        ...(input.notes ? { notes: input.notes } : {}),
+        doneWhen: input.doneWhen,
+        ...(input.expectMinutes === undefined ? {} : { expectMinutes: input.expectMinutes }),
+        ...(replyContext ? { replyContext } : {})
+      }
     });
-    const task = this.store.createTask({
-      title: input.title,
-      ...(input.notes ? { notes: input.notes } : {}),
-      doneWhen: input.doneWhen,
-      ...(input.expectMinutes === undefined ? {} : { expectMinutes: input.expectMinutes }),
-      state: 'running',
-      ownerSessionId: ownerId,
-      ...(replyContext ? { replyContext } : {}),
-      sessionId: session.id,
-      agentId,
-      ...(cwd ? { cwd } : {}),
-      ...(model ? { model } : {}),
-      ...(reasoningEffort ? { reasoningEffort } : {}),
-      ...(routeId ? { routeId } : {})
-    });
-    await this.nameSession(session.id, task.title);
-    try {
-      await this.runtime.dispatch(session.id, buildTaskPrompt(task, { isMain }));
-    } catch (error) {
-      task.state = 'needs_user';
-      task.staleNotifiedAt = undefined;
-      finishTaskRun(task);
-      this.store.saveTask(task);
-      this.onTaskMutated?.(this.enrichTask(task));
-      throw error;
-    }
-    const enriched = this.enrichTask(task);
-    this.onTaskMutated?.(enriched);
-    return enriched;
   }
 
   planTask(input: PlanTaskInput): AssistantTask {
@@ -2248,11 +2861,12 @@ export class AssistantService {
     }
     const cwd = validateCwd(input.cwd);
     const { policy } = this.readRoutingPolicy();
-    const plannedRouting = resolvePlannedTaskRouting(policy, input);
+    const plannedRouting = resolvePlannedTaskRouting(policy, input, this.routingQuotaContext());
     const replyContext = input.replyContext ?? this.resolveActiveReplyContext?.(ownerId);
+    const notes = this.appendTaskNoteLine(input.notes, plannedRouting.routingDecision?.taskNote ?? '');
     const task = this.store.createTask({
       title: input.title,
-      ...(input.notes ? { notes: input.notes } : {}),
+      ...(notes ? { notes } : {}),
       doneWhen: input.doneWhen,
       ...(input.expectMinutes === undefined ? {} : { expectMinutes: input.expectMinutes }),
       state: 'review',
@@ -2325,30 +2939,43 @@ export class AssistantService {
       }, { isMainSession: isMain });
       if (sameAsPlan && task.routeId) resolved.routeId = task.routeId;
     } else if (task.routeId && task.agentId) {
-      const agents = await this.listRuntimeAgents(true);
-      const { policy: cwdPolicy } = this.readCwdPolicy();
-      const resolvedCwd = resolveSideTaskCwd({
-        policy: cwdPolicy,
-        mainCwd: ownerSession?.cwd,
-        explicitCwd,
-        inheritCwd,
-        isMainSession: isMain,
-        onWarning: message => this.log.warn(message)
-      });
-      resolved = degradePlannedRoutedTask({
-        routeId: task.routeId,
-        agentId: task.agentId,
-        ...(task.model ? { model: task.model } : {}),
-        ...(task.reasoningEffort ? { reasoningEffort: task.reasoningEffort } : {}),
-        ...(explicitModel ? { explicitModel } : {}),
-        ...(explicitEffort ? { explicitEffort } : {}),
-        cwd: resolvedCwd.cwd,
-        main: ownerSession,
-        defaultAgentId: this.defaultAgentId(),
-        agents,
-        getCachedModels: this.lookupCachedAgentModels,
-        onWarning: message => this.log.warn(message)
-      });
+      const { policy } = this.readRoutingPolicy();
+      const liveRule = isRoutingPolicyActive(policy)
+        ? getEnabledRoutes(policy).find(route => route.id === task.routeId)
+        : undefined;
+      if (liveRule && !explicitModel && !explicitEffort && (policy.quotaPolicy?.enabled || liveRule.fallbackChain?.length)) {
+        // 计划卡关联的路由仍处于活跃态且配置了额度感知/热备链：按最新缓存快照与熔断态重新解析热备。
+        resolved = await this.resolveTaskConfig(ownerSession, {
+          profileId: liveRule.id,
+          ...(explicitCwd ? { cwd: explicitCwd } : {}),
+          ...(inheritCwd ? { inheritCwd: true } : {})
+        }, { isMainSession: isMain });
+      } else {
+        const agents = await this.listRuntimeAgents(true);
+        const { policy: cwdPolicy } = this.readCwdPolicy();
+        const resolvedCwd = resolveSideTaskCwd({
+          policy: cwdPolicy,
+          mainCwd: ownerSession?.cwd,
+          explicitCwd,
+          inheritCwd,
+          isMainSession: isMain,
+          onWarning: message => this.log.warn(message)
+        });
+        resolved = degradePlannedRoutedTask({
+          routeId: task.routeId,
+          agentId: task.agentId,
+          ...(task.model ? { model: task.model } : {}),
+          ...(task.reasoningEffort ? { reasoningEffort: task.reasoningEffort } : {}),
+          ...(explicitModel ? { explicitModel } : {}),
+          ...(explicitEffort ? { explicitEffort } : {}),
+          cwd: resolvedCwd.cwd,
+          main: ownerSession,
+          defaultAgentId: this.defaultAgentId(),
+          agents,
+          getCachedModels: this.lookupCachedAgentModels,
+          onWarning: message => this.log.warn(message)
+        });
+      }
     } else {
       resolved = await this.resolveTaskConfig(ownerSession, {
         ...(task.agentId ? { agentId: task.agentId } : {}),
@@ -2359,42 +2986,21 @@ export class AssistantService {
       }, { isMainSession: isMain });
     }
 
-    const { agentId, cwd, model, reasoningEffort, routeId } = resolved;
-    const mismatch = await this.inspectTaskCwdMismatch({ title: task.title, notes: task.notes, cwd });
+    const mismatch = await this.inspectTaskCwdMismatch({ title: task.title, notes: task.notes, cwd: resolved.cwd });
     if (mismatch) this.log.warn(mismatch.message);
     const activeReplyContext = this.resolveActiveReplyContext?.(ownerId);
     if (activeReplyContext && !task.replyContext) {
       task.replyContext = activeReplyContext;
     }
-    const session = await this.runtime.start({
-      agentId,
-      ...(cwd ? { cwd } : {}),
-      ...(model ? { model } : {}),
-      ...(reasoningEffort ? { reasoningEffort } : {}),
-      source: 'side-chat',
-      sourceId: ownerId,
-      orchestrationDepth: nextDepth
+    return await this.startAndDispatchSideTask({
+      resolved,
+      ownerId,
+      isMain,
+      nextDepth,
+      existingTask: task,
+      explicitCwd,
+      inheritCwd
     });
-    task.ownerSessionId = ownerId;
-    task.sessionId = session.id;
-    task.agentId = agentId;
-    task.cwd = cwd;
-    if (explicitCwd) task.inheritCwd = undefined;
-    else if (inheritCwd) task.inheritCwd = true;
-    task.model = model;
-    task.reasoningEffort = reasoningEffort;
-    task.routeId = routeId;
-    task.plan = false;
-    task.state = 'running';
-    task.staleNotifiedAt = undefined;
-    this.recentSignals.delete(`stale_waiting:${task.id}`);
-    beginTaskRun(task);
-    this.store.saveTask(task);
-    await this.nameSession(session.id, taskDisplayTitle(task));
-    await this.runtime.dispatch(session.id, buildTaskPrompt(task, { isMain }));
-    const enriched = this.enrichTask(task);
-    this.onTaskMutated?.(enriched);
-    return enriched;
   }
 
   /**
@@ -2548,6 +3154,7 @@ export class AssistantService {
       throw new RuntimeError('TASK_NOT_RELEASABLE', '计划卡或未绑定会话的事项不支持解除接管，请使用取消', 400);
     }
     const sessionId = task.sessionId;
+    this.taskFailoverPlans.delete(task.id);
     this.store.deleteTaskWithReviews(task.id);
     for (const [ownerId, signals] of this.pendingSignals.entries()) {
       const remaining = signals.filter(signal => signal.taskId !== task.id);
@@ -3019,6 +3626,7 @@ export class AssistantService {
     this.markUserPauseResumed(task, activePause);
     task.state = 'closed'; task.outcome = 'cancelled'; task.closedAt = now();
     task.staleNotifiedAt = undefined;
+    this.taskFailoverPlans.delete(task.id);
     this.recentSignals.delete(`stale_waiting:${task.id}`);
     if (resolvedClosure.supersededBy) task.supersededBy = resolvedClosure.supersededBy;
     if (resolvedClosure.externalRef) task.externalRef = resolvedClosure.externalRef;

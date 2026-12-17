@@ -1,3 +1,4 @@
+import type { AgentConfig, RouteFallbackEntry } from '@agent-dock/agent-dock-shared';
 import type { LlmEndpointService } from '../../llm/service.js';
 import {
   conditionContainsOverlyBroadPattern,
@@ -232,6 +233,46 @@ function makeGuardrailSummary(spec: WatchRuleSpec): WatchDraftGuardrailSummary {
   };
 }
 
+const CROSS_AGENT_STANDBY_PREFERENCE: Record<string, readonly string[]> = {
+  claude: ['codex', 'antigravity', 'gemini', 'cursor', 'opencode'],
+  codex: ['claude', 'antigravity', 'gemini', 'cursor', 'opencode'],
+  antigravity: ['claude', 'codex', 'gemini', 'cursor', 'opencode'],
+  gemini: ['claude', 'codex', 'antigravity', 'cursor', 'opencode'],
+  cursor: ['claude', 'codex', 'antigravity', 'gemini', 'opencode']
+};
+
+/**
+ * 为值守向导自动挑选一条同规格异 Agent 热备（Issue #126 P2）：
+ * 仅在存在至少一个不同于主 Agent 的已启用 Agent 时生成，避免跨厂商单点限流导致值守静默失效。
+ */
+export function suggestCrossAgentFallback(
+  primaryAgentId: string | undefined,
+  availableAgents: readonly Pick<AgentConfig, 'id' | 'disabled' | 'reasoningEffort'>[] | undefined
+): RouteFallbackEntry[] | undefined {
+  if (!availableAgents?.length) return undefined;
+  const enabled = availableAgents.filter(agent => !agent.disabled);
+  if (enabled.length < 2) return undefined;
+  const primaryId = primaryAgentId?.trim().toLowerCase() || enabled[0]!.id.toLowerCase();
+  const candidates = enabled.filter(agent => agent.id.toLowerCase() !== primaryId);
+  if (!candidates.length) return undefined;
+
+  const preferredOrder = CROSS_AGENT_STANDBY_PREFERENCE[primaryId] ?? [];
+  let chosen = candidates[0]!;
+  for (const preferredId of preferredOrder) {
+    const match = candidates.find(agent => agent.id.toLowerCase() === preferredId);
+    if (match) {
+      chosen = match;
+      break;
+    }
+  }
+  const primaryAgent = enabled.find(agent => agent.id.toLowerCase() === primaryId);
+  const effort = primaryAgent?.reasoningEffort?.trim() || undefined;
+  return [{
+    agentId: chosen.id,
+    ...(effort ? { reasoningEffort: effort } : {})
+  }];
+}
+
 /**
  * 基于内置 4 个典型场景模板构造严格通过 zod 校验的保守安全 WatchRuleSpec 草稿。
  * 在无 LLM 端点时也能 100% 独立产出可试跑、可启用的合法规则。
@@ -244,6 +285,7 @@ export function buildTemplateWatchDraft(input: {
   description?: string;
   preferredReply?: WatchReplyPolicy;
   llmConfigured: boolean;
+  defaultFallbackChain?: RouteFallbackEntry[];
 }): { spec: WatchRuleSpec; explanation: string; degradedReason?: string } {
   const customDesc = input.description?.trim() ?? '';
   const extractedKeywords = customDesc ? extractCustomKeywordsFromDescription(customDesc) : [];
@@ -399,6 +441,7 @@ export function buildTemplateWatchDraft(input: {
     maxNewCasesPerHour: WATCH_WIZARD_SAFE_DEFAULTS.maxNewCasesPerHour,
     maxTurnsPerCase: input.templateId === 'keyword_duty' || input.templateId === 'meeting_notice_extract' ? 3 : WATCH_WIZARD_SAFE_DEFAULTS.maxTurnsPerCase,
     maxConcurrentWatchSessions: WATCH_WIZARD_SAFE_DEFAULTS.maxConcurrentWatchSessions,
+    ...(input.defaultFallbackChain?.length ? { fallbackChain: input.defaultFallbackChain } : {}),
     presetId: input.templateId,
     source: 'wizard'
   };
@@ -407,7 +450,13 @@ export function buildTemplateWatchDraft(input: {
   if (!validated.valid) {
     throw new WatchWizardError('WATCH_DRAFT_VALIDATION_FAILED', validated.error, 400, { issues: validated.issues });
   }
-  return { spec: validated.spec, explanation, ...(degradedReason ? { degradedReason } : {}) };
+  const standbyLabel = input.defaultFallbackChain?.[0]
+    ? (typeof input.defaultFallbackChain[0] === 'string' ? input.defaultFallbackChain[0] : input.defaultFallbackChain[0].agentId)
+    : undefined;
+  const fullExplanation = standbyLabel
+    ? `${explanation} 已默认附带跨 Agent 热备（${standbyLabel}），429 限流时自动切换。`
+    : explanation;
+  return { spec: validated.spec, explanation: fullExplanation, ...(degradedReason ? { degradedReason } : {}) };
 }
 
 const WIZARD_LLM_SYSTEM_PROMPT = [
@@ -469,6 +518,7 @@ export function parseAndValidateWizardLlmOutput(
     chatName?: string;
     templateId?: WatchWizardTemplateId;
     preferredReply?: WatchReplyPolicy;
+    defaultFallbackChain?: RouteFallbackEntry[];
   }
 ): { spec: WatchRuleSpec; explanation: string } {
   const jsonText = stripCodeFences(rawText);
@@ -537,6 +587,7 @@ export function parseAndValidateWizardLlmOutput(
     maxNewCasesPerHour: WATCH_WIZARD_SAFE_DEFAULTS.maxNewCasesPerHour,
     maxTurnsPerCase: WATCH_WIZARD_SAFE_DEFAULTS.maxTurnsPerCase,
     maxConcurrentWatchSessions: WATCH_WIZARD_SAFE_DEFAULTS.maxConcurrentWatchSessions,
+    ...(ctx.defaultFallbackChain?.length ? { fallbackChain: ctx.defaultFallbackChain } : {}),
     ...(ctx.templateId ? { presetId: ctx.templateId } : {}),
     source: 'wizard' as const
   };
@@ -582,7 +633,11 @@ export function parseAndValidateWizardLlmOutput(
 
 export async function generateWatchRuleDraft(
   input: WatchDraftInput,
-  deps: { llmService?: Pick<LlmEndpointService, 'endpoint' | 'run'> } = {}
+  deps: {
+    llmService?: Pick<LlmEndpointService, 'endpoint' | 'run'>;
+    availableAgents?: readonly Pick<AgentConfig, 'id' | 'disabled' | 'reasoningEffort'>[];
+    defaultAgentId?: string;
+  } = {}
 ): Promise<WatchDraftResult> {
   const botId = input.botId?.trim();
   const chatId = input.chatId?.trim();
@@ -595,6 +650,7 @@ export async function generateWatchRuleDraft(
 
   const description = input.description?.trim() ?? '';
   const llmConfigured = Boolean(await deps.llmService?.endpoint().catch(() => undefined));
+  const defaultFallbackChain = suggestCrossAgentFallback(deps.defaultAgentId, deps.availableAgents);
 
   // 1) 显式选择仅用模板，或未填写自然语言描述时：直接走模板
   if (input.templateOnly || (!description && input.templateId)) {
@@ -606,7 +662,8 @@ export async function generateWatchRuleDraft(
       templateId,
       description,
       preferredReply: input.preferredReply,
-      llmConfigured
+      llmConfigured,
+      ...(defaultFallbackChain ? { defaultFallbackChain } : {})
     });
     return {
       spec: built.spec,
@@ -635,7 +692,8 @@ export async function generateWatchRuleDraft(
       templateId: inferredTemplate,
       description,
       preferredReply: input.preferredReply,
-      llmConfigured: false
+      llmConfigured: false,
+      ...(defaultFallbackChain ? { defaultFallbackChain } : {})
     });
     return {
       spec: built.spec,
@@ -676,7 +734,8 @@ export async function generateWatchRuleDraft(
     chatId,
     chatName: input.chatName,
     templateId: input.templateId,
-    preferredReply: input.preferredReply
+    preferredReply: input.preferredReply,
+    ...(defaultFallbackChain ? { defaultFallbackChain } : {})
   });
 
   return {

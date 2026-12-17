@@ -450,11 +450,43 @@ agent-dock lark message listen --chat oc_xxx --timeout 30 --json
 
 对应启动参数：`--lark-app-id`、`--lark-app-secret`、`--lark-receive-id`、`--lark-chat-id`、`--lark-receive-id-type`、`--lark-agent-name`、`--lark-base-url`。`--no-lark-listen` 只覆盖当前进程的监听状态。
 
+### 额度感知调度与 429 自动热备
+
+在「设置 → 自动化 → 侧边任务模型路由」中，可为每条路由配置热备链（`fallbackChain`）并按需启用**额度感知调度**（默认关闭，未开启时与纯静态路由 100% 一致）：
+
+- **主动额度感知（有真实余额数据时）**：后台按短 TTL 缓存（默认 45 秒）复用 Claude / Codex / Cursor / Antigravity / Magpie 额度快照，派活路径只读内存缓存、绝不同步发起网络探测。支持两种策略：
+  - `threshold_backup`（阈值切热备，默认）：主路由健康时保持不动，仅在剩余额度低于 `minRemainingPercent`（默认 20%）或处于 429 冷却期时切换至热备链。
+  - `least_remaining`（按剩余优先）：在多个健康候选间优先调度剩余额度更充裕的目标。
+  - 支持通过 `windows`（如 `5h` / `7d`）限定观察窗口；快照过期或窗口已重置时自动退化为「未知（中性）」，绝不阻塞派活。
+- **反代无余额场景的降级路径（被动 429 熔断 + 热备链）**：
+  - 本机模型经 Magpie / LLMBox 等反代转发且上游不回传余额（`provider_no_quota` 或采集不可用）时，所有路由的额度均视为**未知（中性）**——绝不把「未知」当成 0 额度，也不会误杀主路由。
+  - 一旦任务在**启动期或首轮**撞到 `HTTP 429` / `rate limit` / `quota exhausted` / `provider_no_quota` 错误，daemon 会：
+    1. 将该 `(agentId, model)` 记入进程内轻量熔断器；连续失败达到 `cooldownThreshold`（默认 2 次）后进入冷却期（默认 300 秒，冷却到期或成功完成一轮后自动恢复），后续新任务直接跳过冷却中的主路由。
+    2. 在**尚未产生工具调用等外部副作用**的启动/首轮阶段，按 `fallbackChain` 自动切换至热备重试一次（受 `maxFailovers` 控制，默认 1 次），并在任务说明中标注「主路由 X 限流，已切换到 Y」；若本轮已执行工具调用，则绝不静默重放，转为提醒主会话/用户决策。
+  - 飞书智能值守（Watch）规则派生的 Case 会话复用同一套解析与熔断器，向导生成规则时在多 Agent 环境下会默认附带一条跨 Agent 热备。
+- **优先级与隐私边界**：
+  - 显式 `--agent` / `--model` / `--reasoning-effort`（以及未配置热备链的 `--profile`）永远最高优先，额度不足或冷却中时只告警、不擅自改派。
+  - 精确额度百分比仅用于本机调度、`agent-dock routing show` 与本机设置页健康告警，不写入对外群消息或任务报错正文（仅保留安全错误码如 `HTTP_429`）。
+
+```bash
+# 查看当前路由策略、每路由额度快照、429 熔断状态与热备链
+agent-dock routing show
+agent-dock routing show --refresh
+
+# 账号充值/解限后手动清除 429 熔断冷却（不带参数清空全部）
+agent-dock routing reset-breaker [--agent <agent-id>] [--model <model-id>]
+```
+
 ### 命令行速查
 
 除 `start` / `stop` / `restart` / `status` / `update`、`lark`、`group` 外，发布包还内置：
 
 ```bash
+# 侧边任务路由观测与熔断复位
+agent-dock routing show [--refresh] [--json]
+agent-dock routing reset-breaker [--agent <id>] [--model <id>]
+agent-dock routing cwd
+
 # 定时任务：由 daemon 持久化，会话结束和重启后仍然有效
 agent-dock schedule add "汇总昨天的告警" --cron "0 9 * * 1-5" --name "工作日早报"
 agent-dock schedule add "检查发布状态" --every 45m

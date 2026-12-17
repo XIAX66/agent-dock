@@ -6,6 +6,7 @@ import type {
 } from './sources-router/cli.js';
 import type {
   AssistantCliOptions, DraftCreateCliOptions, MainCliOptions, NotifyCliOptions,
+  RoutingResetBreakerCliOptions, RoutingShowCliOptions,
   TaskAdoptCliOptions, TaskAnswerCliOptions, TaskAppendCliOptions, TaskCancelCliOptions, TaskListCliOptions, TaskReportCliOptions, TaskReviewCliOptions, TaskStartCliOptions, TaskUpdateCliOptions, WatchAddCliOptions
 } from './assistant/cli.js';
 import type { SessionSuperagentCliOptions } from './session-cli.js';
@@ -210,7 +211,8 @@ export interface CliHandlers {
   taskAnswer?(id: string, options: TaskAnswerCliOptions): void | Promise<void>;
   taskReport?(options: TaskReportCliOptions): void | Promise<void>;
   taskCancel?(id: string, options: TaskCancelCliOptions): void | Promise<void>;
-  routingShow?(options: AssistantCliOptions): void | Promise<void>;
+  routingShow?(options: RoutingShowCliOptions): void | Promise<void>;
+  routingResetBreaker?(options: RoutingResetBreakerCliOptions): void | Promise<void>;
   routingCwd?(options: AssistantCliOptions): void | Promise<void>;
   watchAdd?(options: WatchAddCliOptions): void | Promise<void>;
   watchList?(options: AssistantCliOptions): void | Promise<void>;
@@ -856,9 +858,16 @@ Notes:
 
   const routing = program.command('routing').description('查看侧边任务模型路由与目录路由策略及注入预览');
   routing.command('show')
-    .description('查看当前模型路由策略、健康告警和实时注入提示词块')
+    .description('查看当前模型路由策略、每路由额度/429熔断状态、健康告警和实时注入提示词块')
+    .option('--refresh', '强制刷新额度快照后再展示')
     .option('--json', '输出 JSON')
     .action(options => handlers.routingShow?.(options));
+  routing.command('reset-breaker')
+    .description('手动清除模型路由的 429 熔断冷却状态（不传参数则清除全部）')
+    .option('--agent <agent-id>', '仅清除指定 Agent 的熔断记录')
+    .option('--model <model-id>', '仅清除指定模型的熔断记录')
+    .option('--json', '输出 JSON')
+    .action(options => handlers.routingResetBreaker?.(options));
   routing.command('cwd')
     .description('查看侧边任务默认目录、已知工作区目录路由表、健康告警和注入预览')
     .option('--json', '输出 JSON')

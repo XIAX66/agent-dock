@@ -9,9 +9,11 @@ import {
   applyStarterPreset,
   computeRouteHealthBadges,
   createBlankRoute,
+  formatRouteRuntimeBadge,
   prepareRoutingPolicyPayload,
   reconcileDefaultRoute,
   reorderRoutes,
+  syncFallbackChainRouteIds,
   validateRoutingPolicyDraft
 } from './side-task-routing-policy';
 import { SideTaskRoutingPolicyPanel } from './SideTaskRoutingPolicyPanel';
@@ -150,5 +152,182 @@ describe('side-task-routing-policy helpers & UI state', () => {
     );
     expect(enHtml).toContain('Side-Task Model Routing');
     expect(/[\u4e00-\u9fff]/.test(enHtml)).toBe(false);
+  });
+
+  it('validates fallbackChain cycles/self-refs, syncs route renames/deletes, preserves quotaPolicy, and formats runtime badges', () => {
+    const base = applyStarterPreset('plan_execute', sampleAgents, 'claude', 'en-US');
+    const withCycle: AssistantRoutingPolicy = {
+      ...base,
+      quotaPolicy: {
+        enabled: true,
+        strategy: 'threshold_backup',
+        minRemainingPercent: 20,
+        cooldownSeconds: 300,
+        cooldownThreshold: 2,
+        maxFailovers: 1
+      },
+      routes: [
+        { ...base.routes[0]!, id: 'planning', fallbackChain: ['execution'] },
+        { ...base.routes[1]!, id: 'execution', fallbackChain: ['planning'] }
+      ]
+    };
+
+    // Cycle detected cleanly
+    const cycleIssues = validateRoutingPolicyDraft(withCycle, sampleAgents);
+    expect(cycleIssues.some(i => i.field === 'fallbackChain')).toBe(true);
+
+    // Self-reference & missing route ref detected
+    const selfRefIssues = validateRoutingPolicyDraft({
+      ...base,
+      routes: [
+        { ...base.routes[0]!, id: 'planning', fallbackChain: ['planning', 'nonexistent'] },
+        base.routes[1]!
+      ]
+    }, sampleAgents);
+    expect(selfRefIssues.filter(i => i.field === 'fallbackChain').length).toBeGreaterThanOrEqual(2);
+
+    // Syncing fallbackChain on route rename and delete
+    const renamed = syncFallbackChainRouteIds(withCycle.routes, 'execution', 'implement');
+    expect(renamed[0]?.fallbackChain).toEqual(['implement']);
+    const deleted = syncFallbackChainRouteIds(renamed, 'implement', undefined);
+    expect(deleted[0]?.fallbackChain).toBeUndefined();
+
+    // prepareRoutingPolicyPayload preserves quotaPolicy & fallbackChain cleanly
+    const prepared = prepareRoutingPolicyPayload({
+      ...base,
+      quotaPolicy: {
+        enabled: true,
+        strategy: 'least_remaining',
+        minRemainingPercent: 15,
+        cooldownSeconds: 180,
+        cooldownThreshold: 2,
+        maxFailovers: 2
+      },
+      routes: [
+        {
+          ...base.routes[0]!,
+          id: 'planning',
+          fallbackChain: ['execution', { agentId: 'codex', model: 'gpt-5-codex', reasoningEffort: 'high' }]
+        },
+        base.routes[1]!
+      ]
+    });
+    expect(prepared.quotaPolicy).toEqual({
+      enabled: true,
+      strategy: 'least_remaining',
+      minRemainingPercent: 15,
+      cooldownSeconds: 180,
+      cooldownThreshold: 2,
+      maxFailovers: 2
+    });
+    expect(prepared.routes[0]?.fallbackChain).toEqual([
+      'execution',
+      { agentId: 'codex', model: 'gpt-5-codex', reasoningEffort: 'high' }
+    ]);
+
+    // formatRouteRuntimeBadge formats cooldown / low_quota / healthy / unknown in both zh-CN and en-US
+    const cooldownBadge = formatRouteRuntimeBadge({
+      routeId: 'planning',
+      agentId: 'claude',
+      effectiveStatus: 'cooldown',
+      quota: { known: false },
+      breaker: {
+        key: 'claude',
+        agentId: 'claude',
+        state: 'open',
+        consecutiveFailures: 2,
+        cooldownThreshold: 2,
+        remainingCooldownSeconds: 120
+      },
+      fallbackCount: 1
+    }, true);
+    expect(cooldownBadge?.tone).toBe('error');
+    expect(cooldownBadge?.zh).toContain('429 冷却');
+    expect(/[\u4e00-\u9fff]/.test(cooldownBadge?.en ?? '')).toBe(false);
+
+    const lowQuotaBadge = formatRouteRuntimeBadge({
+      routeId: 'planning',
+      agentId: 'claude',
+      effectiveStatus: 'low_quota',
+      quota: { known: true, remainingPercent: 12, window: '5h' },
+      breaker: { key: 'claude', agentId: 'claude', state: 'closed', consecutiveFailures: 0, cooldownThreshold: 2 },
+      fallbackCount: 1
+    }, true);
+    expect(lowQuotaBadge?.tone).toBe('warn');
+    expect(lowQuotaBadge?.en).toContain('12%');
+    expect(/[\u4e00-\u9fff]/.test(lowQuotaBadge?.en ?? '')).toBe(false);
+    expect(/[\u4e00-\u9fff]/.test(lowQuotaBadge?.tooltipEn ?? '')).toBe(false);
+
+    const healthyBadge = formatRouteRuntimeBadge({
+      routeId: 'execution',
+      agentId: 'codex',
+      effectiveStatus: 'healthy',
+      quota: { known: true, remainingPercent: 85, window: '5h' },
+      breaker: { key: 'codex', agentId: 'codex', state: 'closed', consecutiveFailures: 0, cooldownThreshold: 2 },
+      fallbackCount: 0
+    }, true);
+    expect(healthyBadge?.tone).toBe('ok');
+    expect(healthyBadge?.en).toContain('85%');
+    expect(/[\u4e00-\u9fff]/.test(healthyBadge?.en ?? '')).toBe(false);
+
+    const unknownNeutralBadge = formatRouteRuntimeBadge({
+      routeId: 'proxy',
+      agentId: 'codex',
+      effectiveStatus: 'unknown',
+      quota: { known: false },
+      breaker: { key: 'codex', agentId: 'codex', state: 'closed', consecutiveFailures: 0, cooldownThreshold: 2 },
+      fallbackCount: 0
+    }, true);
+    expect(unknownNeutralBadge?.tone).toBe('neutral');
+    expect(unknownNeutralBadge?.en).toBe('Quota N/A');
+
+    // SSR with pre-hydrated routing-policy cache (quotaPolicy + routeStatuses + activeBreakers) has zero CJK leaks in en-US
+    const hydratedQc = new QueryClient();
+    hydratedQc.setQueryData(['agents'], sampleAgents);
+    hydratedQc.setQueryData(['assistant-routing-policy'], {
+      configured: true,
+      policy: prepared,
+      renderedPrompt: renderRoutingPolicyPrompt(prepared),
+      warnings: [],
+      routeStatuses: [
+        {
+          routeId: 'planning',
+          agentId: 'claude',
+          effectiveStatus: 'cooldown',
+          quota: { known: true, remainingPercent: 10, window: '5h' },
+          breaker: {
+            key: 'claude',
+            agentId: 'claude',
+            state: 'open',
+            consecutiveFailures: 2,
+            cooldownThreshold: 2,
+            remainingCooldownSeconds: 240,
+            lastErrorCode: 'HTTP_429'
+          },
+          fallbackCount: 2
+        }
+      ],
+      activeBreakers: [
+        {
+          key: 'claude',
+          agentId: 'claude',
+          state: 'open',
+          consecutiveFailures: 2,
+          cooldownThreshold: 2,
+          remainingCooldownSeconds: 240,
+          lastErrorCode: 'HTTP_429'
+        }
+      ]
+    });
+    const hydratedEn = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: hydratedQc },
+        createElement(I18nProvider, { locale: 'en-US' }, createElement(SideTaskRoutingPolicyPanel))
+      )
+    );
+    expect(hydratedEn).toContain('Quota-Aware &amp; 429 Failover');
+    expect(hydratedEn).toContain('429 cooldown');
+    expect(/[\u4e00-\u9fff]/.test(hydratedEn)).toBe(false);
   });
 });

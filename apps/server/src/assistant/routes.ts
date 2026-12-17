@@ -121,10 +121,20 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
     lifecycle: await assistant.lifecycle.light()
   }));
 
-  // 侧边任务模型路由策略（Issue #69）：GET 附带实时注入预览与健康告警，PUT/DELETE 立即触发下一轮热注入。
-  app.get('/api/assistant/routing-policy', async () => assistant.getRoutingPolicy());
+  // 侧边任务模型路由策略（Issue #69 / #126）：GET 附带实时注入预览、每路由额度/熔断状态与健康告警，PUT/DELETE 立即触发下一轮热注入。
+  app.get<{ Querystring: { refresh?: string } }>('/api/assistant/routing-policy', async request => {
+    const refresh = request.query?.refresh === '1' || request.query?.refresh === 'true';
+    return assistant.getRoutingPolicy({ refresh });
+  });
   app.put('/api/assistant/routing-policy', async request => assistant.saveRoutingPolicy(request.body));
   app.delete('/api/assistant/routing-policy', async () => assistant.resetRoutingPolicy());
+  app.post<{ Body: { agentId?: string; model?: string } }>('/api/assistant/routing-policy/breaker/reset', async request => {
+    const body = request.body ?? {};
+    return assistant.resetRoutingBreakers({
+      ...(body.agentId?.trim() ? { agentId: body.agentId.trim() } : {}),
+      ...(body.model?.trim() ? { model: body.model.trim() } : {})
+    });
+  });
 
   // 侧边任务默认目录与目录路由策略（Issue #74）：解耦主会话 cwd，GET 附带有效默认目录、预览与目录健康告警，PUT/DELETE 热生效。
   app.get('/api/assistant/cwd-policy', async () => assistant.getCwdPolicy());

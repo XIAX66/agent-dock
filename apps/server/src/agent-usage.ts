@@ -86,6 +86,8 @@ export type AgentUsage = {
   source?: string;
   sourceMeta?: UsageSourceMeta;
   alternateSources?: UsageAlternateSource[];
+  /** 最近一轮网关动态路由是否命中上游 429 限流（Magpie `/v1/magpie/route` 信号）。 */
+  routeRateLimited?: boolean;
   stale?: boolean;
   checkedAt: number;
   cacheTtlMs?: number;

@@ -768,7 +768,12 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
     resolveRunningTasks,
     watchService,
     ...(options.assistant ? {
-      validateOrchestrator: (sessionId, mode) => options.assistant!.assertCanEnableOrchestrator(sessionId, { orchestratorMode: mode })
+      validateOrchestrator: (sessionId, mode) => options.assistant!.assertCanEnableOrchestrator(sessionId, { orchestratorMode: mode }),
+      watchRouting: {
+        resolve: input => options.assistant!.resolveWatchCaseRouting(input),
+        recordRateLimit: (target, error) => { options.assistant!.recordRoutingRateLimitFailure(target, error); },
+        recordSuccess: target => { options.assistant!.recordRoutingSuccess(target); }
+      }
     } : {}),
     ...(resolveMainSession ? { resolveMainSession } : {}),
     env,
@@ -1809,7 +1814,12 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
   });
   registerLarkWatchRoutes(app, {
     watchService,
-    llmService: options.llmService
+    llmService: options.llmService,
+    ...(options.runtime?.listAgents ? { listAgents: () => options.runtime!.listAgents!(true) } : {}),
+    resolveBotDefaultAgentId: async botId => {
+      const bots = await readLarkConfigs(options.config).catch(() => []);
+      return bots.find(bot => bot.appId === botId)?.defaultAgentId;
+    }
   });
   registerLarkRegexTriggerRoutes(app, {
     config: options.config,

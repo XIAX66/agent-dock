@@ -36,6 +36,7 @@ import { composeSessionSystemPrompt } from './initial-system-prompt.js';
 import { ScheduleService } from './schedules/service.js';
 import { AssistantService } from './assistant/service.js';
 import { createLarkNotifier } from './assistant/notify.js';
+import { resolveAgentUsage } from './magpie-usage.js';
 import { defaultSessionTokenTtlMs, initWebAccess, issueMasterToken, loadOrCreateWebAccessSecret } from './web-access.js';
 import { ShareLinkService } from './share-link.js';
 import { TaskRecoveryService } from './task-recovery/service.js';
@@ -220,6 +221,12 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       runtime,
       repos,
       log: { info: () => undefined, warn: message => console.warn(String(message)) },
+      fetchAgentUsage: input => resolveAgentUsage({
+        agentId: input.agentId,
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.agentEnv ? { agentEnv: input.agentEnv } : {}),
+        ...(input.refresh ? { refresh: true } : {})
+      }),
       resolveActiveReplyContext: sessionId => larkTurnTracker.getActiveSessionReplyContext(sessionId),
       onSupervisionDispatched: info => {
         if (info.replyContext) {

@@ -1152,6 +1152,7 @@ function projectMagpieUsage(options: {
       ...unavailableUsage(`已识别经由 Magpie 的 ${providerName} 供应商，该供应商未提供上游额度/余额查询。`, sourceLabel, {
         unavailableCode: 'provider_no_quota',
         sourceMeta,
+        ...(routeRateLimited ? { routeRateLimited: true } : {}),
         ...(gatewayStats ? { gatewayStats } : {}),
         ...(alternateSources?.length ? { alternateSources } : {}),
         cacheTtlMs: MAGPIE_CACHE_TTL_MS
@@ -1240,6 +1241,7 @@ function projectMagpieUsage(options: {
         unavailableCode: 'provider_no_quota',
         plan,
         sourceMeta,
+        ...(routeRateLimited ? { routeRateLimited: true } : {}),
         ...(accounts.length > 1 ? { accounts } : {}),
         ...(gatewayStats ? { gatewayStats } : {}),
         ...(allNotices.size ? { notices: [...allNotices] } : {}),
@@ -1260,6 +1262,7 @@ function projectMagpieUsage(options: {
     ...(allNotices.size ? { notices: [...allNotices] } : {}),
     source: sourceLabel,
     sourceMeta,
+    ...(routeRateLimited ? { routeRateLimited: true } : {}),
     ...(alternateSources?.length ? { alternateSources } : {}),
     checkedAt,
     cacheTtlMs: MAGPIE_CACHE_TTL_MS

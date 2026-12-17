@@ -484,7 +484,7 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
       : [];
     const configuredAgent = agents.find(item => item.id === normalizedId);
     const model = query.model?.trim() || session?.model || configuredAgent?.model || undefined;
-    return resolveAgentUsage({
+    const usage = await resolveAgentUsage({
       agentId: normalizedId,
       model,
       sessionId,
@@ -493,6 +493,8 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
       refresh,
       agentEnv: configuredAgent?.env
     });
+    options.assistant?.ingestQuotaUsage(normalizedId, model, usage);
+    return usage;
   };
   app.get<{ Querystring: UsageQuotaQuery }>('/api/codex/usage', async request => resolveQuotaFor('codex', request.query));
   app.get<{ Querystring: UsageQuotaQuery }>('/api/claude/usage', async request => resolveQuotaFor('claude', request.query));

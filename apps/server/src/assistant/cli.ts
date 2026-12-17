@@ -582,6 +582,44 @@ export async function runDraftDiscard(id: string, options: AssistantCliOptions):
   }), options.json);
 }
 
+export interface RoutingShowCliOptions extends AssistantCliOptions { refresh?: boolean }
+export interface RoutingResetBreakerCliOptions extends AssistantCliOptions { agent?: string; model?: string }
+
+function fmtResetShort(resetsAt?: number): string {
+  if (!resetsAt || !Number.isFinite(resetsAt)) return '';
+  const diffMin = Math.ceil((resetsAt * 1_000 - Date.now()) / 60_000);
+  if (diffMin <= 0) return '即将重置';
+  if (diffMin < 60) return `${diffMin}m 后重置`;
+  const h = Math.floor(diffMin / 60);
+  const m = diffMin % 60;
+  return h < 24 ? `${h}h${m ? `${m}m` : ''} 后重置` : `${Math.floor(h / 24)}d${h % 24 ? `${h % 24}h` : ''} 后重置`;
+}
+
+function fmtAgeShort(ageSeconds?: number): string {
+  if (ageSeconds === undefined || !Number.isFinite(ageSeconds)) return '';
+  if (ageSeconds < 60) return `${Math.max(0, Math.floor(ageSeconds))}s 前`;
+  const mins = Math.floor(ageSeconds / 60);
+  return mins < 60 ? `${mins}m 前` : `${Math.floor(mins / 60)}h 前`;
+}
+
+function fmtCooldownShort(seconds?: number): string {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return '即将恢复';
+  if (seconds < 60) return `${Math.ceil(seconds)}s`;
+  return `${Math.ceil(seconds / 60)}m`;
+}
+
+function formatFallbackEntryCli(entry: unknown): string {
+  if (typeof entry === 'string') return `profile:${entry}`;
+  if (entry && typeof entry === 'object') {
+    const rec = entry as Record<string, unknown>;
+    const parts = [String(rec.agentId ?? '')];
+    if (rec.model) parts.push(String(rec.model));
+    if (rec.reasoningEffort) parts.push(`reasoning=${String(rec.reasoningEffort)}`);
+    return parts.filter(Boolean).join('/');
+  }
+  return String(entry ?? '');
+}
+
 export function formatRoutingPolicyState(state: Record<string, unknown>): string {
   const policy = (state.policy && typeof state.policy === 'object' ? state.policy : {}) as Record<string, unknown>;
   const enabled = policy.enabled === true;
@@ -589,12 +627,38 @@ export function formatRoutingPolicyState(state: Record<string, unknown>): string
   const defaultRouteId = typeof policy.defaultRouteId === 'string' ? policy.defaultRouteId : undefined;
   const routes = Array.isArray(policy.routes) ? (policy.routes as Array<Record<string, unknown>>) : [];
   const warnings = Array.isArray(state.warnings) ? (state.warnings as Array<Record<string, unknown>>) : [];
+  const routeStatuses = Array.isArray(state.routeStatuses) ? (state.routeStatuses as Array<Record<string, unknown>>) : [];
+  const activeBreakers = Array.isArray(state.activeBreakers) ? (state.activeBreakers as Array<Record<string, unknown>>) : [];
+  const statusByRouteId = new Map<string, Record<string, unknown>>();
+  for (const st of routeStatuses) {
+    if (typeof st.routeId === 'string') statusByRouteId.set(st.routeId, st);
+  }
+  const quotaPolicy = policy.quotaPolicy && typeof policy.quotaPolicy === 'object'
+    ? policy.quotaPolicy as Record<string, unknown>
+    : undefined;
   const renderedPrompt = typeof state.renderedPrompt === 'string' ? state.renderedPrompt : '';
 
   const lines: string[] = [
     `侧边任务模型路由策略：${enabled ? '已启用' : '已停用'}`,
     `兜底行为：${fallbackMode === 'default_route' ? `默认路由（${defaultRouteId ?? '未指定'}）` : '继承主会话'}  用户显式指令优先：${policy.userOverrideFirst !== false ? '是' : '否'}`
   ];
+  if (quotaPolicy) {
+    const qEnabled = quotaPolicy.enabled === true;
+    const strategy = quotaPolicy.strategy === 'least_remaining' ? '按剩余优先 (least_remaining)' : '阈值切热备 (threshold_backup)';
+    const minRem = typeof quotaPolicy.minRemainingPercent === 'number' ? `${quotaPolicy.minRemainingPercent}%` : '20%';
+    const cooldown = typeof quotaPolicy.cooldownSeconds === 'number' ? `${quotaPolicy.cooldownSeconds}s` : '300s';
+    const threshold = typeof quotaPolicy.cooldownThreshold === 'number' ? `${quotaPolicy.cooldownThreshold} 次` : '2 次';
+    const maxFailovers = typeof quotaPolicy.maxFailovers === 'number' ? `${quotaPolicy.maxFailovers} 次` : '1 次';
+    const windows = Array.isArray(quotaPolicy.windows) && quotaPolicy.windows.length
+      ? `  窗口：${(quotaPolicy.windows as string[]).join(', ')}`
+      : '';
+    lines.push(
+      `额度感知调度：${qEnabled ? '已启用' : '已停用'}  策略：${strategy}  最低阈值：${minRem}${windows}  429 冷却：${cooldown}（连续 ${threshold} 触发，首轮最多改派 ${maxFailovers}）`
+    );
+  } else {
+    lines.push('额度感知调度：已停用（反代无额度时仍支持热备链 + 被动 429 熔断）');
+  }
+
   if (routes.length) {
     lines.push('规则列表：');
     for (const route of routes) {
@@ -608,10 +672,39 @@ export function formatRoutingPolicyState(state: Record<string, unknown>): string
         ...(route.reasoningEffort ? [`reasoning=${String(route.reasoningEffort)}`] : [])
       ].join(', ');
       lines.push(`  - [${status}] ${id}（${name}）${isDefault} -> ${target}${route.when ? ` | ${String(route.when)}` : ''}`);
+
+      const rt = statusByRouteId.get(id);
+      if (rt) {
+        const quota = (rt.quota && typeof rt.quota === 'object' ? rt.quota : {}) as Record<string, unknown>;
+        const breaker = (rt.breaker && typeof rt.breaker === 'object' ? rt.breaker : {}) as Record<string, unknown>;
+        const quotaPart = quota.known === true && typeof quota.remainingPercent === 'number'
+          ? `剩余 ${Math.round(quota.remainingPercent)}%${quota.window ? ` (${String(quota.window)})` : ''}${typeof quota.resetsAt === 'number' ? ` · ${fmtResetShort(quota.resetsAt)}` : ''}${typeof quota.ageSeconds === 'number' ? ` · 快照 ${fmtAgeShort(quota.ageSeconds)}` : ''}`
+          : `未知（中性${quota.stale === true ? ' · 快照已过期' : ''}${typeof quota.unavailableCode === 'string' ? ` · ${quota.unavailableCode}` : ''}）`;
+        const breakerPart = breaker.state === 'open'
+          ? `冷却中（${String(breaker.lastErrorCode ?? 'HTTP_429')}，剩余 ${fmtCooldownShort(typeof breaker.remainingCooldownSeconds === 'number' ? breaker.remainingCooldownSeconds : undefined)}）`
+          : quota.rateLimitedRecently === true
+            ? '正常（近期观测到上游 429）'
+            : Number(breaker.consecutiveFailures ?? 0) > 0
+              ? `正常（近期 429: ${String(breaker.consecutiveFailures)}/${String(breaker.cooldownThreshold ?? 2)}）`
+              : '正常';
+        lines.push(`      额度：${quotaPart}  |  熔断：${breakerPart}`);
+      }
+      if (Array.isArray(route.fallbackChain) && route.fallbackChain.length) {
+        lines.push(`      热备链：${route.fallbackChain.map(formatFallbackEntryCli).join(' -> ')}`);
+      }
     }
   } else {
     lines.push('规则列表：（空）');
   }
+
+  if (activeBreakers.length) {
+    lines.push('活跃 429 熔断：');
+    for (const b of activeBreakers) {
+      const target = b.model ? `${String(b.agentId)}/${String(b.model)}` : String(b.agentId);
+      lines.push(`  * ${target}  [${String(b.lastErrorCode ?? 'HTTP_429')}]  剩余冷却 ${fmtCooldownShort(typeof b.remainingCooldownSeconds === 'number' ? b.remainingCooldownSeconds : undefined)}（连续 ${String(b.consecutiveFailures ?? 0)} 次）`);
+    }
+  }
+
   if (warnings.length) {
     lines.push('健康告警：');
     for (const warning of warnings) {
@@ -624,9 +717,24 @@ export function formatRoutingPolicyState(state: Record<string, unknown>): string
   return lines.join('\n');
 }
 
-export async function runRoutingShow(options: AssistantCliOptions): Promise<string> {
-  const result = await callDaemon(daemon(), '/api/assistant/routing-policy', 'GET');
+export async function runRoutingShow(options: RoutingShowCliOptions): Promise<string> {
+  const qs = options.refresh ? '?refresh=1' : '';
+  const result = await callDaemon(daemon(), `/api/assistant/routing-policy${qs}`, 'GET');
   return options.json ? `${JSON.stringify(result, null, 2)}\n` : `${formatRoutingPolicyState(result)}\n`;
+}
+
+export async function runRoutingResetBreaker(options: RoutingResetBreakerCliOptions): Promise<string> {
+  const result = await callDaemon<{ cleared: number; state: Record<string, unknown> }>(
+    daemon(),
+    '/api/assistant/routing-policy/breaker/reset',
+    'POST',
+    {
+      ...(options.agent?.trim() ? { agentId: options.agent.trim() } : {}),
+      ...(options.model?.trim() ? { model: options.model.trim() } : {})
+    }
+  );
+  if (options.json) return `${JSON.stringify(result, null, 2)}\n`;
+  return `已清除 ${result.cleared} 条路由 429 熔断记录。\n`;
 }
 
 export function formatCwdPolicyState(state: Record<string, unknown>): string {

@@ -11,8 +11,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import type { AgentConfig, AgentEvent, AskUserQuestionAnswerItem, AskUserQuestionAnswerPayload, AskUserQuestionSpec, ChannelReplyContext, ConfirmActionInteractionPayload, ConfirmActionSpec, ConfigRepository, ChannelMappingRepository, Locale, PermissionMode, Session, SessionOrchestratorMode, TaskRecord, ToolRiskPolicy } from '@agent-dock/agent-dock-shared';
+import type { AgentConfig, AgentEvent, AskUserQuestionAnswerItem, AskUserQuestionAnswerPayload, AskUserQuestionSpec, ChannelReplyContext, ConfirmActionInteractionPayload, ConfirmActionSpec, ConfigRepository, ChannelMappingRepository, Locale, PermissionMode, RouteFallbackEntry, Session, SessionOrchestratorMode, TaskRecord, ToolRiskPolicy } from '@agent-dock/agent-dock-shared';
 import { degradeRichMarkdownForLark, isSessionOrchestratorActive, summarizeHerderBlockedPrompt, tShared } from '@agent-dock/agent-dock-shared';
+import type { WatchCaseRoutingResolution } from '../assistant/service.js';
+import { classifyQuotaOrRateLimitError, formatRoutingTargetLabel, routingTargetKey } from '../assistant/routing-quota.js';
 import { getActiveServerLocale } from '../locale-service.js';
 import { defaultHighRiskPattern, defaultLarkTraceLimit, readLarkConfig, type LarkGroupSessionScope, type StoredLarkConfig } from './config.js';
 import { isCard2DowngradedShell, parseLarkMessageContent, type LarkMessageResource } from './message-content.js';
@@ -289,6 +291,13 @@ type LarkTask = {
   };
   /** 命中飞书智能值守（Watch）规则时的派发上下文。 */
   watchTrigger?: WatchIncomingDispatchPlan & { messagePreview: string; senderName?: string };
+  /** 值守 Case 会话的额度感知与 429 自动热备上下文（与侧边任务共用同一解析和熔断器）。 */
+  watchFailover?: {
+    resolved: WatchCaseRoutingResolution;
+    triedKeys: Set<string>;
+    failoverCount: number;
+    currentTarget: { agentId: string; model?: string; reasoningEffort?: string };
+  };
   /** 记录本轮预检或启动阶段的失败原因，便于历史补偿 API 回传精准报错。 */
   failureReason?: string;
   /** 命中侧边对话触发词时的上下文：按 SideChatConfig 创建并绑定侧边会话，不阻塞主会话。 */
@@ -1858,6 +1867,21 @@ export function renderLarkTrace(events: AgentEvent[], config: Pick<StoredLarkCon
   }).filter(Boolean).join('\n\n---\n\n');
 }
 
+export interface LarkWatchRoutingHooks {
+  resolve: (input: {
+    routeProfileId?: string;
+    agentId?: string;
+    model?: string;
+    reasoningEffort?: string;
+    fallbackChain?: readonly RouteFallbackEntry[];
+    defaultAgentId: string;
+    defaultModel?: string;
+    defaultReasoningEffort?: string;
+  }) => Promise<WatchCaseRoutingResolution>;
+  recordRateLimit: (target: { agentId: string; model?: string }, error?: string) => void;
+  recordSuccess: (target: { agentId: string; model?: string }) => void;
+}
+
 export class LarkMessageCoordinator {
   private readonly groups = new Map<string, LarkGroup>();
   private readonly tasks = new Map<string, LarkTask>();
@@ -1908,7 +1932,8 @@ export class LarkMessageCoordinator {
     private readonly resolveRunningTasks?: LarkRunningTasksProvider,
     private readonly validateOrchestrator?: (sessionId: string, mode: SessionOrchestratorMode) => Promise<unknown>,
     private readonly watchService?: LarkWatchService,
-    private readonly resolveMainSession?: () => Promise<Session | undefined>
+    private readonly resolveMainSession?: () => Promise<Session | undefined>,
+    private readonly watchRouting?: LarkWatchRoutingHooks
   ) {}
 
   private async runningTasksFor(sessionId?: string, sessionSource?: string): Promise<readonly LarkRunningTask[]> {
@@ -3109,6 +3134,51 @@ export class LarkMessageCoordinator {
       task.resources = parsed.resources;
       await this.runTurn(task);
       if (task.watchTrigger) {
+        // Watch Case 首轮 429 自动热备（严格遵守「无工具调用副作用」与 maxFailovers 护栏）
+        if (task.watchFailover && this.watchRouting) {
+          while (task.state === 'failed') {
+            const errText = task.failureReason
+              || task.events
+                .filter(item => item.type === 'error')
+                .map(item => String((item.data as { message?: unknown })?.message ?? ''))
+                .join(' ');
+            const rateLimit = classifyQuotaOrRateLimitError(errText);
+            if (!rateLimit.matched) break;
+            this.watchRouting.recordRateLimit(task.watchFailover.currentTarget, errText);
+            const hasSideEffects = task.events.some(
+              item => item.type === 'tool_call' || item.type === 'tool_result' || item.type === 'permission_request'
+            );
+            if (hasSideEffects || task.watchFailover.failoverCount >= task.watchFailover.resolved.maxFailovers) {
+              break;
+            }
+            const next = task.watchFailover.resolved.fallbackCandidates.find(
+              candidate => !task.watchFailover!.triedKeys.has(routingTargetKey(candidate.agentId, candidate.model))
+            );
+            if (!next) break;
+            const prevLabel = formatRoutingTargetLabel(task.watchFailover.currentTarget);
+            task.watchFailover.triedKeys.add(routingTargetKey(next.agentId, next.model));
+            task.watchFailover.failoverCount += 1;
+            task.watchFailover.currentTarget = {
+              agentId: next.agentId,
+              ...(next.model ? { model: next.model } : {}),
+              ...(next.reasoningEffort ? { reasoningEffort: next.reasoningEffort } : {})
+            };
+            group.sessionId = undefined;
+            group.sessionConfigKey = undefined;
+            task.sessionId = undefined;
+            task.failureReason = undefined;
+            task.events = [];
+            task.state = 'queued';
+            this.log.warn(
+              { ruleId: task.watchTrigger.rule.id, chatId: event.chatId, code: rateLimit.code ?? 'HTTP_429', from: prevLabel, to: next.label },
+              '飞书值守 Case 会话首轮触发 429/限流，自动切换至热备重试'
+            );
+            await this.runTurn(task);
+          }
+          if (task.state === 'completed') {
+            this.watchRouting.recordSuccess(task.watchFailover.currentTarget);
+          }
+        }
         try {
           await this.watchService?.recordHit({
             ruleId: task.watchTrigger.rule.id,
@@ -5055,7 +5125,7 @@ export class LarkMessageCoordinator {
     chatId: string,
     chatType: LarkMessageEvent['chatType'],
     scopeId: string,
-    options: { allowMainRoute?: boolean } = {}
+    options: { allowMainRoute?: boolean; overrideTarget?: { agentId: string; model?: string; reasoningEffort?: string } } = {}
   ) {
     // 托管群优先：这个群就是某个已存在会话的入口，不再按 sourceId 新建/复用，也不因配置变更换会话。
     if (group.boundSessionId) {
@@ -5145,8 +5215,13 @@ export class LarkMessageCoordinator {
       this.log.info({ appId: config.appId, chatId }, '当前无活跃主会话，已按回退策略自动切换至独立会话处理');
     }
 
-    if (!config.defaultAgentId) throw new LarkServiceError('LARK_AGENT_CONFIG_REQUIRED', '机器人尚未配置默认 Agent，请在 AgentDock 飞书设置的“Agent 与门禁”中完成配置。', 409);
-    const configKey = larkSessionConfigKey(config);
+    const effectiveAgentId = options.overrideTarget?.agentId?.trim() || config.defaultAgentId;
+    const effectiveModel = options.overrideTarget ? options.overrideTarget.model : config.defaultModel;
+    const effectiveEffort = options.overrideTarget ? options.overrideTarget.reasoningEffort : config.defaultReasoningEffort;
+    if (!effectiveAgentId) throw new LarkServiceError('LARK_AGENT_CONFIG_REQUIRED', '机器人尚未配置默认 Agent，请在 AgentDock 飞书设置的“Agent 与门禁”中完成配置。', 409);
+    const configKey = options.overrideTarget
+      ? `${larkSessionConfigKey(config)}|override:${effectiveAgentId}:${effectiveModel ?? ''}:${effectiveEffort ?? ''}`
+      : larkSessionConfigKey(config);
     const sourceId = larkSourceId(config, chatId, chatType, scopeId);
     const isPerTurn = scopeId.startsWith('turn:');
     if (!isPerTurn && group.sessionId) {
@@ -5167,7 +5242,7 @@ export class LarkMessageCoordinator {
       const sessions = await this.runtime.listSessions();
       const existing = [...sessions].reverse().find(item => item.source === 'lark'
         && item.sourceId === sourceId
-        && item.agentId === config.defaultAgentId
+        && item.agentId === effectiveAgentId
         && !item.archivedAt
         && !['failed', 'stopped'].includes(item.state)
         && (!config.workspace || item.cwd === config.workspace));
@@ -5183,10 +5258,10 @@ export class LarkMessageCoordinator {
       ? config.superagent.defaultMode
       : undefined;
     const session = await this.runtime.start({
-      agentId: config.defaultAgentId,
+      agentId: effectiveAgentId,
       ...(config.workspace ? { cwd: config.workspace } : {}),
-      ...(config.defaultModel ? { model: config.defaultModel } : {}),
-      ...(config.defaultReasoningEffort ? { reasoningEffort: config.defaultReasoningEffort } : {}),
+      ...(effectiveModel ? { model: effectiveModel } : {}),
+      ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
       ...(defaultOrchestratorMode ? { orchestratorMode: defaultOrchestratorMode } : {}),
       permissionMode: 'full-trust',
       source: 'lark',
@@ -5406,6 +5481,42 @@ export class LarkMessageCoordinator {
         }
       }
     }
+    if (task.watchTrigger && !group.boundSessionId && this.watchRouting && !task.watchFailover && config.defaultAgentId) {
+      const rule = task.watchTrigger.rule;
+      const resolved = await this.watchRouting.resolve({
+        ...(rule.routeProfileId ? { routeProfileId: rule.routeProfileId } : {}),
+        ...(rule.agentId ? { agentId: rule.agentId } : {}),
+        ...(rule.model ? { model: rule.model } : {}),
+        ...(rule.reasoningEffort ? { reasoningEffort: rule.reasoningEffort } : {}),
+        ...(rule.fallbackChain?.length ? { fallbackChain: rule.fallbackChain } : {}),
+        defaultAgentId: config.defaultAgentId,
+        ...(config.defaultModel ? { defaultModel: config.defaultModel } : {}),
+        ...(config.defaultReasoningEffort ? { defaultReasoningEffort: config.defaultReasoningEffort } : {})
+      });
+      const currentTarget = {
+        agentId: resolved.agentId,
+        ...(resolved.model ? { model: resolved.model } : {}),
+        ...(resolved.reasoningEffort ? { reasoningEffort: resolved.reasoningEffort } : {})
+      };
+      task.watchFailover = {
+        resolved,
+        triedKeys: new Set([routingTargetKey(currentTarget.agentId, currentTarget.model)]),
+        failoverCount: 0,
+        currentTarget
+      };
+      if (resolved.routingDecision?.switched) {
+        this.log.warn(
+          {
+            ruleId: rule.id,
+            chatId: event.chatId,
+            mode: resolved.routingDecision.mode,
+            selected: formatRoutingTargetLabel(currentTarget)
+          },
+          '飞书值守 Case 会话按额度/429熔断策略自动切换至热备目标'
+        );
+      }
+    }
+
     let session: Session;
     try {
       session = task.sideChat
@@ -5416,7 +5527,10 @@ export class LarkMessageCoordinator {
             event.chatId,
             event.chatType,
             regexScopeId ?? larkGroupScopeId(event, config.groupSessionScope),
-            { allowMainRoute }
+            {
+              allowMainRoute,
+              ...(task.watchFailover ? { overrideTarget: task.watchFailover.currentTarget } : {})
+            }
           );
     }
     catch (error) {
@@ -6418,6 +6532,8 @@ export interface LarkLongConnectionListenerOptions {
   validateOrchestrator?: (sessionId: string, mode: SessionOrchestratorMode) => Promise<unknown>;
   /** 飞书智能值守服务：负责廉价条件 + LLM 精判 + 条数/时间窗双上限上下文拼装。 */
   watchService?: LarkWatchService;
+  /** 可选：飞书智能值守 Case 会话的额度感知 + 429 熔断热备钩子（与 AssistantService 共用同一解析和熔断器）。 */
+  watchRouting?: LarkWatchRoutingHooks;
   /** 可选主会话解析器：当机器人配置 sessionRoute='main' 时获取当前活跃主会话（#104）。 */
   resolveMainSession?: () => Promise<Session | undefined>;
   env?: NodeJS.ProcessEnv;
@@ -6519,7 +6635,8 @@ export class LarkLongConnectionListener implements LarkListener {
       this.options.resolveRunningTasks,
       this.options.validateOrchestrator,
       this.options.watchService,
-      this.options.resolveMainSession
+      this.options.resolveMainSession,
+      this.options.watchRouting
     ) : undefined;
     try { await coordinator?.startReconciliation(config); }
     catch (error) { this.log.warn({ error, appId: config.appId }, '飞书卡片终态对账启动失败，继续建立消息监听'); }

@@ -779,7 +779,7 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     category: 'automation',
     section: 'assistant',
     fieldAnchor: 'subtask-routing-policy',
-    keywords: ['子任务路由', '分派策略', '模型路由', '路由规则', '侧边任务', '兜底策略', 'luyou', 'moxingluyou', 'fenpai', 'zirenwu', 'routing', 'route', 'profile', 'model routing', 'subtask', 'fallback']
+    keywords: ['子任务路由', '分派策略', '模型路由', '路由规则', '侧边任务', '兜底策略', '额度感知', '热备链', '429', '限流', '熔断', 'luyou', 'moxingluyou', 'fenpai', 'zirenwu', 'edu', 'rebei', 'rongduan', 'routing', 'route', 'profile', 'model routing', 'subtask', 'fallback', 'quota', 'failover', 'rate limit', 'circuit breaker']
   },
   {
     id: 'subtask-routing-advanced',

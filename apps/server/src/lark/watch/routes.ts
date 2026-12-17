@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { AgentConfig } from '@agent-dock/agent-dock-shared';
 import type { LlmEndpointService } from '../../llm/service.js';
 import { LarkServiceError } from '../service.js';
 import type { LarkWatchService, WatchRuleTestRequest } from './service.js';
@@ -13,6 +14,8 @@ import {
 export interface LarkWatchRoutesDeps {
   watchService: LarkWatchService;
   llmService?: Pick<LlmEndpointService, 'endpoint' | 'run'>;
+  listAgents?: () => Promise<AgentConfig[]>;
+  resolveBotDefaultAgentId?: (botId: string) => Promise<string | undefined>;
 }
 
 export function registerLarkWatchRoutes(app: FastifyInstance, deps: LarkWatchRoutesDeps) {
@@ -52,11 +55,20 @@ export function registerLarkWatchRoutes(app: FastifyInstance, deps: LarkWatchRou
   })));
 
   /** 根据自然语言描述和/或场景模板生成严格校验过的 WatchRuleSpec 草稿（无 LLM 时优雅降级到模板）。 */
-  app.post<{ Body: WatchDraftInput }>('/api/lark/watch/draft', handleError(async request => (
-    generateWatchRuleDraft(request.body ?? ({} as WatchDraftInput), {
-      llmService: deps.llmService
-    })
-  )));
+  app.post<{ Body: WatchDraftInput }>('/api/lark/watch/draft', handleError(async request => {
+    const body = request.body ?? ({} as WatchDraftInput);
+    const [availableAgents, defaultAgentId] = await Promise.all([
+      deps.listAgents ? deps.listAgents().catch(() => undefined) : Promise.resolve(undefined),
+      deps.resolveBotDefaultAgentId && body.botId?.trim()
+        ? deps.resolveBotDefaultAgentId(body.botId.trim()).catch(() => undefined)
+        : Promise.resolve(undefined)
+    ]);
+    return generateWatchRuleDraft(body, {
+      llmService: deps.llmService,
+      ...(availableAgents ? { availableAgents } : {}),
+      ...(defaultAgentId ? { defaultAgentId } : {})
+    });
+  }));
 
   /** 列出全部飞书智能值守规则及命中统计。 */
   app.get('/api/lark/watch/rules', handleError(async () => ({
