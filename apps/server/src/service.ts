@@ -1,6 +1,8 @@
 import { AutostartService } from './daemon/autostart.js';
+import { DAEMON_DIR_ENV, isDaemonChild } from './daemon/daemon.js';
 import { acquireDatabaseServerLock } from './daemon/db-lock.js';
 import { KeepAwakeService } from './daemon/keep-awake.js';
+import { isDesktopRuntime, resolveDesktopDaemonDir } from './desktop-bridge.js';
 import { AgentDockRuntime } from '@agent-dock/agent-dock-runtime';
 import { builtinAgents, loadConfig, type AppConfig } from '@agent-dock/agent-dock-config';
 import { createRepositories } from '@agent-dock/agent-dock-storage';
@@ -137,13 +139,21 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     defaults: config.executionEngine,
     env
   });
+  const runtimeMode = isDesktopRuntime(env) ? 'desktop' as const : (isDaemonChild(env) ? 'daemon' as const : 'foreground' as const);
+  const effectiveDaemonDir = env[DAEMON_DIR_ENV]?.trim()
+    || (runtimeMode === 'desktop' ? resolveDesktopDaemonDir(config.databaseUrl, env) : undefined);
   const runtime = new AgentDockRuntime(repos, {
     acpxCommand: config.acpxCommand,
     getExecutionEngineSettings: () => executionEngine.getSettings(),
     driverIdleTimeoutMs: config.driverIdleTimeoutMs,
     cleanupIntervalMs: config.cleanupIntervalMs,
-    // agentdock_database：告诉 Agent 自己跑在哪个 daemon 上，CLI 的自杀保护靠它区分「重启自己」和「操作沙箱」。
-    sessionEnvironment: session => ({ agentdock_database: config.databaseUrl, ...capabilities.environmentFor(session) }),
+    // agentdock_database：告诉 Agent 自己跑在哪个 daemon 上，CLI 的自杀保护靠它区分「重启自己」和「操作沙箱」；
+    // AGENTDOCK_DAEMON_DIR：确保 ACPX / Herdr / PTY 等所有执行引擎派生的子进程都能精准连回当前桌面端或 daemon 实例。
+    sessionEnvironment: session => ({
+      agentdock_database: config.databaseUrl,
+      ...(effectiveDaemonDir ? { [DAEMON_DIR_ENV]: effectiveDaemonDir } : {}),
+      ...capabilities.environmentFor(session)
+    }),
     createSystemPrompt: async (session, context) => composeSessionSystemPrompt(session, {
       hasExplicitSystemPrompt: context?.hasExplicitSystemPrompt,
       getPluginGuidance: target => outputPlugins?.initialSystemPromptForSession(target, { markInjected: true })
@@ -220,6 +230,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       databaseUrl: config.databaseUrl,
       runtime,
       repos,
+      runtimeMode,
       log: { info: () => undefined, warn: message => console.warn(String(message)) },
       fetchAgentUsage: input => resolveAgentUsage({
         agentId: input.agentId,

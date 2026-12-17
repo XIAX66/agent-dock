@@ -47,4 +47,14 @@ describe('resolveLoginShell', () => {
     try { expect(resolveLoginShell({})).toEqual({ file: '/bin/bash', args: ['-l'] }); }
     finally { if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform); }
   });
+  it('falls back to ComSpec or cmd.exe on Windows without $SHELL', () => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      expect(resolveLoginShell({ ComSpec: 'C:\\Windows\\System32\\cmd.exe' })).toEqual({ file: 'C:\\Windows\\System32\\cmd.exe', args: [] });
+      expect(resolveLoginShell({})).toEqual({ file: 'cmd.exe', args: [] });
+    } finally {
+      if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
+    }
+  });
 });

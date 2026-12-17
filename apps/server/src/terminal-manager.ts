@@ -48,6 +48,7 @@ function shellQuote(value: string): string {
 
 export function resolveLoginShell(env: NodeJS.ProcessEnv = process.env): { file: string; args: string[] } {
   if (env.SHELL) return { file: env.SHELL, args: ['-l'] };
+  if (process.platform === 'win32') return { file: env.ComSpec || 'cmd.exe', args: [] };
   if (process.platform === 'darwin') return { file: '/bin/zsh', args: ['-l'] };
   return { file: '/bin/bash', args: ['-l'] };
 }

@@ -320,6 +320,8 @@ export interface AssistantServiceOptions {
   }) => void;
   /** 单个编排会话同时允许运行中的子任务软上限（默认 8）。 */
   maxConcurrentTasksPerOwner?: number;
+  /** 服务运行形态（桌面端内置服务 / 独立 daemon / 前台），用于在桌面端上下文提示已自动桥接 CLI。 */
+  runtimeMode?: 'daemon' | 'desktop' | 'foreground';
 }
 
 export interface StartTaskInput {
@@ -408,6 +410,7 @@ export class AssistantService {
   private readonly resolveActiveReplyContext?: AssistantServiceOptions['resolveActiveReplyContext'];
   private readonly onSupervisionDispatched?: AssistantServiceOptions['onSupervisionDispatched'];
   private readonly maxConcurrentTasksPerOwner: number;
+  private readonly runtimeMode?: AssistantServiceOptions['runtimeMode'];
   private readonly outputPlugins: OutputPluginService;
   private readonly companionPets: CompanionPetStore;
   private activePetValue?: CompanionPet;
@@ -453,6 +456,7 @@ export class AssistantService {
     this.resolveActiveReplyContext = options.resolveActiveReplyContext;
     this.onSupervisionDispatched = options.onSupervisionDispatched;
     this.maxConcurrentTasksPerOwner = options.maxConcurrentTasksPerOwner ?? DEFAULT_MAX_CONCURRENT_TASKS_PER_OWNER;
+    this.runtimeMode = options.runtimeMode;
     this.outputPlugins = options.outputPlugins ?? new OutputPluginService({
       config: this.repos.config,
       channelMappings: this.repos.channelMappings,
@@ -1517,6 +1521,9 @@ export class AssistantService {
     const sections: Record<string, string> = {};
     // 时间只在全量快照里给：它每分钟都变，放进增量会让快照永远「有变化」。
     if (fullSnapshot) sections.now = `现在：${formatSingaporeNow()}`;
+    if (this.runtimeMode === 'desktop') {
+      sections.runtime = '运行环境：AgentDock 桌面客户端内置服务（已自动桥接 agent-dock CLI，直接执行 agent-dock task start / task list / session show 等全部命令即可，无需独立 daemon 或全局 npm 安装；勿执行 agent-dock stop / restart / update）。';
+    }
     if (isMain) {
       // 名字也走快照：改名后下一轮自动带上新名字，不用重启会话去换 system prompt。
       const companion = await this.getCompanion();
@@ -4284,14 +4291,18 @@ export function classifyWatchOutcome(result: Pick<WatchCommandResult, 'exitCode'
 }
 
 async function runWatchCommand(watch: WatchRecord): Promise<WatchCommandResult> {
+  const isWin = process.platform === 'win32';
   const shell = resolveLoginShell();
+  const spawnFile = isWin ? (process.env.ComSpec || 'cmd.exe') : shell.file;
+  const spawnArgs = isWin ? ['/d', '/c', watch.command] : [...shell.args, '-c', watch.command];
   return await new Promise(resolve => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(shell.file, [...shell.args, '-c', watch.command], {
+      child = spawn(spawnFile, spawnArgs, {
         cwd: watch.cwd ?? process.cwd(),
         env: { ...process.env, agentdock_watch_id: watch.id, agentdock_session_id: watch.ownerSessionId },
-        detached: process.platform !== 'win32',
+        detached: !isWin,
+        windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe']
       });
     } catch (error) {
@@ -4306,18 +4317,16 @@ async function runWatchCommand(watch: WatchRecord): Promise<WatchCommandResult> 
     const append = (chunk: Buffer) => { output = truncate(output + chunk.toString('utf8'), MAX_OUTPUT); };
     child.stdout?.on('data', append);
     child.stderr?.on('data', append);
+    const terminate = (signal: NodeJS.Signals) => {
+      try {
+        if (!isWin && child.pid) process.kill(-child.pid, signal);
+        else child.kill(signal);
+      } catch { /* already exited */ }
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        if (child.pid) process.kill(-child.pid, 'SIGTERM');
-        else child.kill('SIGTERM');
-      } catch { /* already exited */ }
-      killTimer = setTimeout(() => {
-        try {
-          if (child.pid) process.kill(-child.pid, 'SIGKILL');
-          else child.kill('SIGKILL');
-        } catch { /* already exited */ }
-      }, 2_000);
+      terminate('SIGTERM');
+      killTimer = setTimeout(() => { terminate('SIGKILL'); }, 2_000);
       killTimer.unref();
     }, watch.timeoutSeconds * 1_000);
     timer.unref();

@@ -1,6 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { AccessUrl } from '../access-urls.js';
 
@@ -55,7 +56,17 @@ export interface DaemonState {
    * 绑定局域网时只给 127.0.0.1 等于让用户自己猜 IP，IPv6 还得自己补方括号。
    */
   webAccessUrls?: AccessUrl[];
+  /** 服务托管方：独立后台 daemon 或 AgentDock 桌面客户端内置服务。 */
+  managedBy?: 'daemon' | 'desktop';
+  /** 实际日志文件路径（桌面客户端日志位于 userData/logs/daemon.log）。 */
+  logFile?: string;
   stoppedAt?: string;
+}
+
+export interface ResolveDaemonDirOptions {
+  /** 是否在无存活独立 daemon 时回退探测活跃的桌面客户端内置服务（默认 true；`daemon start` 传 false）。 */
+  includeDesktop?: boolean;
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface DaemonPaths {
@@ -70,13 +81,25 @@ export function defaultDaemonDir(cwd = process.cwd()): string {
   return join(cwd, '.agentdock', 'daemon');
 }
 
+function resolveUserHome(home?: string): string {
+  const explicit = home?.trim();
+  if (explicit) return explicit;
+  const envHome = process.env.HOME?.trim();
+  return envHome || homedir();
+}
+
 /** Path to the global pointer file that records the last-started daemon directory. */
-export function lastDaemonDirPointerFile(home = process.env.HOME ?? homedir()): string {
-  return join(home, '.agentdock', 'last-daemon-dir');
+export function lastDaemonDirPointerFile(home?: string): string {
+  return join(resolveUserHome(home), '.agentdock', 'last-daemon-dir');
+}
+
+/** Path to the global pointer file that records the active Desktop embedded server state directory. */
+export function desktopDaemonDirPointerFile(home?: string): string {
+  return join(resolveUserHome(home), '.agentdock', 'desktop-daemon-dir');
 }
 
 /** Read the last-started daemon directory from the global pointer, if any. */
-export function readLastDaemonDir(home = process.env.HOME ?? homedir()): string | undefined {
+export function readLastDaemonDir(home?: string): string | undefined {
   try {
     const raw = readFileSync(lastDaemonDirPointerFile(home), 'utf8').trim();
     return raw || undefined;
@@ -86,29 +109,60 @@ export function readLastDaemonDir(home = process.env.HOME ?? homedir()): string 
 }
 
 /** Persist the last-started daemon directory to the global pointer. */
-export function writeLastDaemonDir(dir: string, home = process.env.HOME ?? homedir()): void {
+export function writeLastDaemonDir(dir: string, home?: string): void {
   const pointerFile = lastDaemonDirPointerFile(home);
   mkdirSync(dirname(pointerFile), { recursive: true });
-  writeFileSync(pointerFile, `${dir}\n`, 'utf8');
+  writeFileAtomic(pointerFile, `${dir}\n`);
+}
+
+/** Read the active Desktop embedded server state directory from the global desktop pointer, if any. */
+export function readDesktopDaemonDir(home?: string): string | undefined {
+  try {
+    const raw = readFileSync(desktopDaemonDirPointerFile(home), 'utf8').trim();
+    return raw || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Persist the active Desktop embedded server state directory without touching CLI daemon's last-daemon-dir. */
+export function writeDesktopDaemonDir(dir: string, home?: string): void {
+  const pointerFile = desktopDaemonDirPointerFile(home);
+  mkdirSync(dirname(pointerFile), { recursive: true });
+  writeFileAtomic(pointerFile, `${dir}\n`);
 }
 
 /**
  * Resolve which daemon directory to operate on.
  *
  * Priority:
- * 1. The daemon directory under the current working directory, IF it points at
+ * 1. `AGENTDOCK_DAEMON_DIR` pinned by the parent daemon / Desktop embedded server / CLI shim.
+ * 2. The daemon directory under the current working directory, IF it points at
  *    a live daemon process (stale pid files are ignored).
- * 2. The directory recorded in `~/.agentdock/last-daemon-dir`. It remains the
- *    canonical AgentDock root even while the daemon is stopped, preventing a
- *    later start from silently creating a second database under another cwd.
- * 3. The current working directory's daemon directory on the very first run.
+ * 3. A LIVE standalone CLI daemon recorded in `~/.agentdock/last-daemon-dir`.
+ * 4. A LIVE Desktop embedded server recorded in `~/.agentdock/desktop-daemon-dir`
+ *    (when `includeDesktop !== false`).
+ * 5. The directory recorded in `~/.agentdock/last-daemon-dir` even while stopped,
+ *    preserving the canonical CLI root across restarts.
+ * 6. The current working directory's daemon directory on the very first run.
  */
-export function resolveDaemonDir(cwd = process.cwd(), home = process.env.HOME ?? homedir()): string {
-  const pinnedDir = process.env[DAEMON_DIR_ENV]?.trim();
+export function resolveDaemonDir(
+  cwd = process.cwd(),
+  home?: string,
+  options: ResolveDaemonDirOptions = {}
+): string {
+  const env = options.env ?? process.env;
+  const pinnedDir = env[DAEMON_DIR_ENV]?.trim();
   if (pinnedDir && existsSync(pinnedDir)) return pinnedDir;
   const localDir = defaultDaemonDir(cwd);
   if (isDaemonRunning(localDir)) return localDir;
-  const lastDir = readLastDaemonDir(home);
+  const resolvedHome = resolveUserHome(home);
+  const lastDir = readLastDaemonDir(resolvedHome);
+  if (lastDir && existsSync(lastDir) && isDaemonRunning(lastDir)) return lastDir;
+  if (options.includeDesktop !== false) {
+    const desktopDir = readDesktopDaemonDir(resolvedHome);
+    if (desktopDir && existsSync(desktopDir) && isDaemonRunning(desktopDir)) return desktopDir;
+  }
   if (lastDir && existsSync(lastDir)) return lastDir;
   return localDir;
 }
@@ -165,6 +219,35 @@ export function readPidFile(dir = defaultDaemonDir()): number {
   }
 }
 
+function writeFileAtomic(filePath: string, content: string, mode?: number): void {
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true });
+  const tempPath = join(dir, `.${filePath.split(/[\\/]/).pop() ?? 'tmp'}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
+  try {
+    writeFileSync(tempPath, content, { encoding: 'utf8', ...(mode !== undefined ? { mode } : {}) });
+    if (mode !== undefined) {
+      try { chmodSync(tempPath, mode); } catch { /* 非 POSIX 或文件系统不支持时忽略 */ }
+    }
+    try {
+      renameSync(tempPath, filePath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
+        writeFileSync(filePath, content, { encoding: 'utf8', ...(mode !== undefined ? { mode } : {}) });
+        if (mode !== undefined) {
+          try { chmodSync(filePath, mode); } catch { /* 非 POSIX 或文件系统不支持时忽略 */ }
+        }
+        try { rmSync(tempPath, { force: true }); } catch { /* ignore */ }
+      } else {
+        throw error;
+      }
+    }
+  } catch (error) {
+    try { rmSync(tempPath, { force: true }); } catch { /* ignore */ }
+    throw error;
+  }
+}
+
 function ensureDir(dir: string): void {
   mkdirSync(dir, { recursive: true });
 }
@@ -172,14 +255,13 @@ function ensureDir(dir: string): void {
 export function writeState(dir: string, state: DaemonState): void {
   ensureDir(dir);
   const stateFile = join(dir, STATE_FILE);
-  writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
-  // state 里可能带有含 master 凭证的控制台 URL，收紧为仅当前用户可读写。
-  try { chmodSync(stateFile, 0o600); } catch { /* 非 POSIX 或文件系统不支持时忽略 */ }
+  // state 里可能带有含 master 凭证的控制台 URL，原子落盘并收紧为仅当前用户可读写。
+  writeFileAtomic(stateFile, `${JSON.stringify(state, null, 2)}\n`, 0o600);
 }
 
 export function writePidFile(dir: string, pid: number): void {
   ensureDir(dir);
-  writeFileSync(join(dir, PID_FILE), `${pid}\n`, 'utf8');
+  writeFileAtomic(join(dir, PID_FILE), `${pid}\n`, 0o600);
 }
 
 export function clearState(dir: string): void {

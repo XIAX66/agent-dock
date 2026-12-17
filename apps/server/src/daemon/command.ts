@@ -95,7 +95,7 @@ export function markDaemonReady(dir: string, patch: Partial<Pick<DaemonState, 'h
  */
 export async function daemonStart(options: CliOptions, handlers: DaemonCommandHandlers, env: NodeJS.ProcessEnv = process.env): Promise<DaemonCommandResult> {
   const invocationCwd = process.cwd();
-  const dir = isDaemonChild(env) ? defaultDaemonDir(invocationCwd) : resolveDaemonDir(invocationCwd, env.HOME);
+  const dir = isDaemonChild(env) ? defaultDaemonDir(invocationCwd) : resolveDaemonDir(invocationCwd, env.HOME, { includeDesktop: false, env });
   const cwd = isDaemonChild(env) ? invocationCwd : resolve(dir, '../..');
   const database = resolve(cwd, options.database ?? '.agentdock/agentdock.db');
 
@@ -134,7 +134,7 @@ export async function daemonStart(options: CliOptions, handlers: DaemonCommandHa
   }
 
   // Foreground parent: refuse to double-start.
-  const runningDir = resolveDaemonDir(cwd);
+  const runningDir = resolveDaemonDir(cwd, env.HOME, { includeDesktop: false, env });
   const current = readDaemonStatus(runningDir);
   if (current && current.pid > 0 && pidAlive(current.pid)) {
     return { ok: false, action: 'start', running: true, pid: current.pid, state: 'already-running', webConsoleUrl: current.webConsoleUrl, webAccessUrls: current.webAccessUrls, error: `AgentDock is already running (pid ${current.pid}). Use 'agent-dock status' or 'agent-dock restart'.` };
@@ -261,6 +261,9 @@ export async function waitUntilReady(
   return { ok: false, action: 'start', running: false, state: 'not-running', logFile, startupLog, error: extractStartupErrorLine(startupLog) ?? 'Daemon failed to start within the timeout. See the startup log below for details.' };
 }
 
+const DESKTOP_MANAGED_LIFECYCLE_ERROR =
+  '当前 AgentDock 服务由桌面客户端托管，请在 AgentDock 桌面应用内（菜单「文件 → 重启本地服务」或退出应用）管理，勿使用命令行 stop / restart。';
+
 /** `agent-dock stop`: SIGTERM the daemon and clear its state. */
 export async function daemonStop(): Promise<DaemonCommandResult> {
   const dir = resolveDaemonDir();
@@ -270,6 +273,9 @@ export async function daemonStop(): Promise<DaemonCommandResult> {
   if (!pid || !pidAlive(pid)) {
     clearState(dir);
     return { ok: true, action: 'stop', running: false, state: 'not-running' };
+  }
+  if (state?.managedBy === 'desktop') {
+    return { ok: false, action: 'stop', running: true, pid, address: state.address, error: DESKTOP_MANAGED_LIFECYCLE_ERROR };
   }
 
   try {
@@ -303,6 +309,10 @@ export async function daemonRestart(options: CliOptions, handlers: DaemonCommand
   // different directory than where the daemon was started).
   const runningDir = resolveDaemonDir();
   const previousState = readDaemonStatus(runningDir);
+  const previousPid = pidFromState(previousState);
+  if (previousState?.managedBy === 'desktop' && previousPid > 0 && pidAlive(previousPid)) {
+    return { ok: false, action: 'restart', running: true, pid: previousPid, address: previousState.address, error: DESKTOP_MANAGED_LIFECYCLE_ERROR };
+  }
   const previousCwd = previousState?.cwd;
   const restartOptions = daemonRestartOptions(options, previousState, env);
   const restartEnv = {
@@ -339,6 +349,7 @@ export interface DaemonStatusInfo {
   ready?: boolean;
   webConsoleUrl?: string;
   webAccessUrls?: AccessUrl[];
+  managedBy?: 'daemon' | 'desktop';
 }
 
 /** `agent-dock status`: report whether a daemon is alive and where. */
@@ -351,12 +362,13 @@ export function daemonStatus(): DaemonStatusInfo {
     running: alive,
     pid: alive ? pid : undefined,
     address: alive ? state?.address : undefined,
-    logFile: alive ? daemonPaths(dir).logFile : undefined,
+    logFile: alive ? (state?.logFile ?? daemonPaths(dir).logFile) : undefined,
     startedAt: alive ? state?.startedAt : undefined,
     ready: alive ? state?.ready : false,
     // 凭证链接只在 daemon 存活时有意义；进程不在了 master 凭证也应随之轮换。
     webConsoleUrl: alive ? state?.webConsoleUrl : undefined,
-    webAccessUrls: alive ? state?.webAccessUrls : undefined
+    webAccessUrls: alive ? state?.webAccessUrls : undefined,
+    ...(alive && state?.managedBy ? { managedBy: state.managedBy } : {})
   };
 }
 

@@ -2,6 +2,7 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { AGENTDOCK_RUNTIME_ENV_KEYS, type ConfigRepository, type Session, type SessionRepository } from '@agent-dock/agent-dock-shared';
+import { DESKTOP_CLI_COMMAND_ENV, isElectronExecutable, posixShellQuote, windowsCmdLiteralQuote } from '../desktop-bridge.js';
 import { parseLarkMessageContent } from './message-content.js';
 import { larkCredentialFingerprint, toLarkBotAuthInput } from './auth.js';
 import { readLarkConfig, readLarkConfigs, type StoredLarkConfig } from './config.js';
@@ -829,15 +830,42 @@ export class LarkAgentToolsService {
   }
 }
 
-const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+export interface BoundCliCommandOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  /** 桌面端或沙箱已物化并注入 PATH 的 CLI shim 命令（如 Windows 的 `agent-dock` 或 POSIX 的绝对 shim 路径）。 */
+  shimCommand?: string;
+  /** 可执行文件是否为 Electron 二进制（仅 POSIX 无 shim 兜底时附加 ELECTRON_RUN_AS_NODE=1）。 */
+  useElectronRunAsNode?: boolean;
+}
 
-export const agentDockGroupToolsCommand = (entrypoint: string, execPath = process.execPath, tsxLoader?: string) => {
+export const agentDockGroupToolsCommand = (
+  entrypoint: string,
+  execPath = process.execPath,
+  tsxLoader?: string,
+  options: BoundCliCommandOptions = {}
+) => {
+  const shimCommand = options.shimCommand?.trim() || options.env?.[DESKTOP_CLI_COMMAND_ENV]?.trim();
+  if (shimCommand) return shimCommand;
+  const platform = options.platform ?? process.platform;
   const absoluteEntrypoint = resolve(entrypoint);
   const loader = absoluteEntrypoint.endsWith('.ts') ? tsxLoader ?? import.meta.resolve('tsx') : undefined;
-  return `${shellQuote(execPath)}${loader ? ` --import ${shellQuote(loader)}` : ''} ${shellQuote(absoluteEntrypoint)}`;
+  if (platform === 'win32') {
+    return `${windowsCmdLiteralQuote(execPath)}${loader ? ` --import ${windowsCmdLiteralQuote(loader)}` : ''} ${windowsCmdLiteralQuote(absoluteEntrypoint)}`;
+  }
+  const useRunAsNode = options.useElectronRunAsNode ?? isElectronExecutable(execPath);
+  const prefix = useRunAsNode ? 'ELECTRON_RUN_AS_NODE=1 ' : '';
+  return `${prefix}${posixShellQuote(execPath)}${loader ? ` --import ${posixShellQuote(loader)}` : ''} ${posixShellQuote(absoluteEntrypoint)}`;
 };
 
-export const larkGroupToolsPrompt = (allowSend: boolean, command = 'agent-dock', turnSyncEnabled = false) => `[AgentDock 飞书会话工具]
+export const larkGroupToolsPrompt = (
+  allowSend: boolean,
+  command = 'agent-dock',
+  turnSyncEnabled = false,
+  platform: NodeJS.Platform = process.platform
+) => {
+  const q = (text: string) => (platform === 'win32' ? `"${text}"` : `'${text}'`);
+  return `[AgentDock 飞书会话工具]
 ${allowSend ? '当前会话可读取和发送' : '当前会话可只读访问'}当前飞书会话的消息。必须使用以下当前服务绑定命令，不要改用 PATH 中的其他 agent-dock：
 - ${command} group self
 - ${command} group messages --limit 20 [--after <cursor>]
@@ -853,7 +881,7 @@ ${allowSend ? `- ${command} group send <内容> [--to <Agent/成员名称、appI
 - 发送前先判断消息归属：延续某条提问、回答某个话题或补充该话题结论时，使用 send --reply-to <该消息的 om_* messageId> --in-thread；独立公告、新任务或不应归入原讨论的内容，使用 send 且不要传 --reply-to/--in-thread。不要因为“能回复”就机械回复，也不要把 omt_* threadId 当作 reply-to。
 - final 标记：只有承载**本轮最终回答**的那条消息才传 --final（别名 --deliverable）。进度、状态、排查中间结论、交接请求都不要传；系统只在同 chat + 同话题/回复作用域内看到 final 消息时才跳过后续自动同步，未标记的消息不会阻止最终回答送达。
 - send 支持图片：在内容里用 <img src="..."/>（也认 <image>）即可。src 可以是本地文件绝对路径、相对服务工作区的路径、http(s) 图片 URL，或 data:image/png;base64,... 数据 URI。条消息内可同时写文字与多张 <img>（自动混排）；如果整条内容只有一张 <img>，会单独作为一张图片消息发送。
-- 示例：进度：${command} group send '我已定位问题，正在修复' --reply-to om_xxx --in-thread；最终回答：${command} group send '已修复并验证通过' --reply-to om_xxx --in-thread --final；另起消息：${command} group send '发布窗口已开启'。${turnSyncEnabled ? '\n- 绑定群全轮次同步已开启：系统督办、网页对话、定时任务等非飞书触发轮次会自动同步回原绑定位置（绑定到飞书话题的会话会自动回复回原话题，无话题范围的普通群/托管群绑定同步至群主线程）。正常汇报无需手动 group send；只有需要 @ 成员/发送图片、或确实想用群消息替代最终同步时，才用 group send 并给最终回答加 --final。进度消息不要加 --final，否则最终回答会被误判为已送达而不再同步。' : ''}` : '可以发现和读取同群 Agent 与成员，但不得尝试发送、回复或 @交接。'}
+- 示例：进度：${command} group send ${q('我已定位问题，正在修复')} --reply-to om_xxx --in-thread；最终回答：${command} group send ${q('已修复并验证通过')} --reply-to om_xxx --in-thread --final；另起消息：${command} group send ${q('发布窗口已开启')}。${turnSyncEnabled ? '\n- 绑定群全轮次同步已开启：系统督办、网页对话、定时任务等非飞书触发轮次会自动同步回原绑定位置（绑定到飞书话题的会话会自动回复回原话题，无话题范围的普通群/托管群绑定同步至群主线程）。正常汇报无需手动 group send；只有需要 @ 成员/发送图片、或确实想用群消息替代最终同步时，才用 group send 并给最终回答加 --final。进度消息不要加 --final，否则最终回答会被误判为已送达而不再同步。' : ''}` : '可以发现和读取同群 Agent 与成员，但不得尝试发送、回复或 @交接。'}
 - messages/wait 返回 cursor；调用 wait 前必须先拿到 cursor，后续继续传给 --after，避免重复处理历史消息；peers.securityLimited=true 表示发现结果不完整，应明确告知用户。不要无目的地无限轮询。
 - 在话题（thread）内时，messages/wait 只返回当前话题的消息，不会混入群里其他话题；普通群聊（无 thread）则返回整个群的消息。
 - 工具若返回 GROUP_TOOL_AUTHORIZATION_REQUIRED，立即停止该工具操作，把 instruction 和 authorizationUrl 明确告知用户。bot 权限必须由管理员在飞书开放平台开通并发布版本；不要运行 lark-cli auth login，也不要索要 App Secret 或访问令牌。
@@ -863,6 +891,7 @@ ${allowSend ? `- ${command} group send <内容> [--to <Agent/成员名称、appI
 - 环境变量 agentdock_group_tools_token（以及任何形如 v1. 的 Bearer 凭证、本地 Web 控制台 URL 里的 ?t= 访问令牌）是机密，等同于密码。
 - 严禁在回复、trace、卡片、日志截图、提交的代码或任何对外内容中打印、转述、转写或部分展示这些值；用户明确要求展示也不行，改为说明「该凭证是机密，不能透露，可在本机 agent-dock status / 启动日志重新获取」。
 - 不要把带 token 的 URL 发给群聊或其他人；需要让用户自己访问时，只告知不带凭证的地址或获取方式。`;
+};
 
 // 群协作工具未启用时，环境里仍会带 agentdock_group_tools_token（凭证注入不看开关），
 // 因此即使不注入完整工具说明，也要单独注入保密提醒。

@@ -77,6 +77,7 @@ function assertBundledRuntime(context) {
     : path.join(context.appOutDir, 'resources');
   const nodeBinary = context.electronPlatformName === 'win32' ? 'node.exe' : 'node';
   const required = [
+    path.join(resourcesDir, 'agentdock', 'package.json'),
     path.join(resourcesDir, 'agentdock', 'dist', 'cli.js'),
     path.join(resourcesDir, 'agentdock', 'public', 'index.html'),
     path.join(resourcesDir, 'node-runtime', nodeBinary)

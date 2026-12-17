@@ -2,6 +2,7 @@
 import { AutostartService } from './daemon/autostart.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { resolve } from 'node:path';
 import { loadEnvFile } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { configureNativeFallback } from '@agent-dock/agent-dock-storage';
@@ -40,7 +41,22 @@ import { daemonRestart, daemonStart, daemonStatus, daemonStop, type DaemonReadyI
 import { formatAccessUrls, formatDaemonCommandResult, formatDaemonStatus } from './daemon/command-format.js';
 import { accessUrls } from './access-urls.js';
 import { sleep } from './daemon/time.js';
-import { resolveDaemonDir } from './daemon/daemon.js';
+import { DAEMON_DIR_ENV, isDaemonRunning, readDaemonStatus, resolveDaemonDir } from './daemon/daemon.js';
+import {
+  DESKTOP_CLI_COMMAND_ENV,
+  DESKTOP_LOG_FILE_ENV,
+  DESKTOP_POINTER_ENABLED_ENV,
+  DESKTOP_SHIM_DIR_ENV,
+  ensureProcessPathEntry,
+  isDesktopRuntime,
+  isElectronExecutable,
+  materializeDesktopCliShim,
+  prependPathEntries,
+  publishDesktopRuntimeState,
+  resolveDesktopDaemonDir,
+  resolveDesktopShimDir,
+  type DesktopCliBridgePaths
+} from './desktop-bridge.js';
 import { selfRestartBlockReason, targetDaemonDatabase, type SelfRestartAction } from './daemon/self-guard.js';
 import { runNpmForAgentDockUpdate, updateAgentDock } from './update.js';
 import { runSessionCancel, runSessionInterrupt, runSessionList, runSessionPeers, runSessionSend, runSessionShow, runSessionSuperagent, streamSessionExport, streamSessionShow } from './session-cli.js';
@@ -70,7 +86,39 @@ const interactiveOutput = () => Boolean(process.stdout.isTTY && process.env.NO_C
 try { loadEnvFile(); } catch {}
 
 async function serve(options: CliOptions, onReady?: (info?: DaemonReadyInfo) => void) {
-  const service = await startLocalServer({ env: environmentFromCli(options), groupToolsCommand: agentDockGroupToolsCommand(fileURLToPath(import.meta.url)), cliEntrypoint: fileURLToPath(import.meta.url) });
+  const entrypoint = fileURLToPath(import.meta.url);
+  let effectiveEnv = environmentFromCli(options);
+  const managedByDesktop = isDesktopRuntime(effectiveEnv) && !onReady;
+  let desktopBridge: DesktopCliBridgePaths | undefined;
+  if (managedByDesktop) {
+    const databasePath = resolve(effectiveEnv.AGENTDOCK_DEFAULT_CWD ?? process.cwd(), effectiveEnv.AGENTDOCK_DATABASE_URL ?? './.agentdock/agentdock.db');
+    const desktopDaemonDir = resolveDesktopDaemonDir(databasePath, effectiveEnv);
+    const desktopShimDir = resolveDesktopShimDir(databasePath, effectiveEnv);
+    const tsxLoader = entrypoint.endsWith('.ts') ? import.meta.resolve('tsx') : undefined;
+    desktopBridge = materializeDesktopCliShim({
+      shimDir: desktopShimDir,
+      daemonDir: desktopDaemonDir,
+      nodePath: process.execPath,
+      cliPath: entrypoint,
+      useElectronRunAsNode: isElectronExecutable(process.execPath),
+      ...(tsxLoader ? { tsxLoader } : {}),
+      env: effectiveEnv
+    });
+    process.env[DAEMON_DIR_ENV] = desktopBridge.daemonDir;
+    ensureProcessPathEntry(desktopBridge.shimDir);
+    effectiveEnv = {
+      ...prependPathEntries(effectiveEnv, [desktopBridge.shimDir]),
+      [DAEMON_DIR_ENV]: desktopBridge.daemonDir,
+      [DESKTOP_SHIM_DIR_ENV]: desktopBridge.shimDir,
+      [DESKTOP_CLI_COMMAND_ENV]: desktopBridge.boundCliCommand
+    };
+  }
+  const groupToolsCommand = agentDockGroupToolsCommand(entrypoint, process.execPath, undefined, {
+    env: effectiveEnv,
+    ...(desktopBridge ? { shimCommand: desktopBridge.boundCliCommand } : {}),
+    useElectronRunAsNode: isElectronExecutable(process.execPath)
+  });
+  const service = await startLocalServer({ env: effectiveEnv, groupToolsCommand, cliEntrypoint: entrypoint });
   // 监听行不带凭证（这一行会进日志文件）；凭证只出现在下面分条的控制台块里。
   const bare = accessUrls({ host: service.config.host, port: service.config.port });
   process.stdout.write(`AgentDock UI and API listening on ${bare.map(entry => entry.url).join('  ')}\n`);
@@ -87,6 +135,26 @@ async function serve(options: CliOptions, onReady?: (info?: DaemonReadyInfo) => 
   // webConsoleUrl / webAccessUrls 随时取回（daemon state 文件按 0600 落盘）。
   const displayHost = service.config.host === '0.0.0.0' || service.config.host === '::' ? '127.0.0.1' : service.config.host;
   const address = `http://${displayHost.includes(':') ? `[${displayHost}]` : displayHost}:${service.config.port}`;
+  let cleanupDesktopState: (() => void) | undefined;
+  if (managedByDesktop && desktopBridge) {
+    const published = publishDesktopRuntimeState({
+      daemonDir: desktopBridge.daemonDir,
+      cwd: service.config.defaultCwd,
+      database: service.config.databaseUrl,
+      host: service.config.host,
+      port: service.config.port,
+      address,
+      ...(service.boundAddress ? { boundAddress: service.boundAddress } : {}),
+      instanceId: service.instanceId,
+      ...(webConsoleUrl ? { webConsoleUrl } : {}),
+      webAccessUrls: urls,
+      ...(effectiveEnv[DESKTOP_LOG_FILE_ENV]?.trim() ? { logFile: effectiveEnv[DESKTOP_LOG_FILE_ENV].trim() } : {}),
+      pointerEnabled: effectiveEnv[DESKTOP_POINTER_ENABLED_ENV] !== '0',
+      ...(effectiveEnv.HOME ? { home: effectiveEnv.HOME } : {})
+    });
+    cleanupDesktopState = published.cleanup;
+    process.once('exit', cleanupDesktopState);
+  }
   onReady?.({
     host: service.config.host,
     port: service.config.port,
@@ -101,10 +169,12 @@ async function serve(options: CliOptions, onReady?: (info?: DaemonReadyInfo) => 
   const shutdown = async (signal: NodeJS.Signals) => {
     if (closing) {
       process.stderr.write(`Received ${signal} again; forcing exit.\n`);
+      cleanupDesktopState?.();
       process.exit(130);
     }
     closing = true;
     process.stdout.write('Shutting down AgentDock… Press Ctrl-C again to force exit.\n');
+    cleanupDesktopState?.();
     hardStop = setTimeout(() => {
       process.stderr.write('Shutdown exceeded 5 seconds; forcing exit.\n');
       process.exit(1);
@@ -175,6 +245,7 @@ async function main() {
       guardSelfRestart('stop');
       const result = await daemonStop();
       process.stdout.write(`${JSON.stringify(result)}\n`);
+      if (!result.ok) process.exitCode = 1;
     },
     daemonRestart: async options => {
       guardSelfRestart('restart');
@@ -194,6 +265,10 @@ async function main() {
     },
     update: async options => {
       guardSelfRestart('update');
+      const targetDir = resolveDaemonDir();
+      if (isDesktopRuntime(process.env) || (readDaemonStatus(targetDir)?.managedBy === 'desktop' && isDaemonRunning(targetDir))) {
+        throw new Error('当前 AgentDock 服务由桌面客户端托管，请使用桌面客户端内置的「检查更新」升级。');
+      }
       output(await updateAgentDock(packageJson.version, options, {
         packageName: packageJson.name,
         runNpm: runNpmForAgentDockUpdate,

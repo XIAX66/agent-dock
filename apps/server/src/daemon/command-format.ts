@@ -63,10 +63,13 @@ export function formatDaemonStatus(status: DaemonStatusInfo, options: TerminalFo
   if (!status.running) return 'AgentDock 未运行。\n启动：agent-dock start';
 
   const state = status.ready ? '运行中' : '启动中';
+  const pidDetail = status.managedBy === 'desktop'
+    ? `桌面端内置服务，pid ${status.pid ?? '未知'}`
+    : `pid ${status.pid ?? '未知'}`;
   const lines = [
     options.interactive
-      ? `${ansi.bold}AgentDock${ansi.reset} ${status.ready ? ansi.green : ansi.yellow}${state}${ansi.reset}（pid ${status.pid ?? '未知'}）`
-      : `AgentDock ${state}（pid ${status.pid ?? '未知'}）`,
+      ? `${ansi.bold}AgentDock${ansi.reset} ${status.ready ? ansi.green : ansi.yellow}${state}${ansi.reset}（${pidDetail}）`
+      : `AgentDock ${state}（${pidDetail}）`,
     ...(status.address ? [`监听：${options.interactive ? '↗ ' : ''}${terminalLink(status.address, options.interactive ?? false)}`] : []),
     ...(status.startedAt ? [`启动时间：${new Date(status.startedAt).toLocaleString('zh-CN')}`] : []),
     ...(status.logFile ? [`日志：${status.logFile}`] : [])

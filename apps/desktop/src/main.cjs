@@ -24,6 +24,14 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { createUpdaterController } = require('./updater.cjs');
+const {
+  buildDesktopServerEnv,
+  buildDesktopShellPath,
+  clearDesktopDaemonStateIfOwned,
+  materializeDesktopCliBridge,
+  resolveDesktopRuntimeBinary,
+  resolvePathEnvKey
+} = require('./cli-bridge.cjs');
 
 const APP_NAME = 'AgentDock';
 const APP_ID = 'com.agentdock.desktop';
@@ -51,6 +59,8 @@ const state = {
   logStream: null,
   logPath: null,
   dataDir: null,
+  daemonDir: null,
+  shimDir: null,
   quitting: false,
   restarting: false,
   starting: null,
@@ -74,82 +84,56 @@ function writeJson(file, value) {
   try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value, null, 2)); } catch { /* non-fatal */ }
 }
 
-/** GUI-launched apps get a minimal PATH; agents live in Homebrew / nvm / Volta / ~/.local/bin. */
+/** GUI-launched apps get a minimal PATH; agents live in Homebrew / nvm / Volta / ~/.local/bin (macOS) or AppData/npm / Volta (Windows). */
 function shellPath() {
-  const parts = [];
-  const push = value => {
-    for (const entry of String(value ?? '').split(path.delimiter)) {
-      if (entry && !parts.includes(entry)) parts.push(entry);
-    }
-  };
-  push(process.env.PATH);
-  const shell = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
-  try {
-    // -i is intentional: nvm/volta are usually wired in .zshrc, which a
-    // non-interactive login shell does not read. A timeout keeps a broken rc
-    // file from blocking startup.
-    const result = spawnSync(shell, ['-ilc', 'printf "__AGENTDOCK_PATH__%s" "$PATH"'], { encoding: 'utf8', timeout: 4_000 });
-    const text = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
-    const match = text.match(/__AGENTDOCK_PATH__([^\n]*)/);
-    if (match) push(match[1]);
-  } catch { /* keep the inherited PATH */ }
-  const home = app.getPath('home');
-  push([
-    path.join(home, '.local', 'bin'),
-    path.join(home, '.volta', 'bin'),
-    path.join(home, '.bun', 'bin'),
-    path.join(home, '.cargo', 'bin'),
-    path.join(home, '.npm-global', 'bin'),
-    '/opt/homebrew/bin',
-    '/opt/homebrew/sbin',
-    '/usr/local/bin',
-    '/usr/bin',
-    '/bin',
-    '/usr/sbin',
-    '/sbin'
-  ].join(path.delimiter));
-  return parts.join(path.delimiter);
+  return buildDesktopShellPath({
+    env: process.env,
+    platform: process.platform,
+    home: app.getPath('home'),
+    spawnSync
+  });
 }
 
 const PATH = shellPath();
 
-function nodeExecutableName() {
-  return process.platform === 'win32' ? 'node.exe' : 'node';
-}
-
-function runtimeRoot() {
-  return path.join(process.resourcesPath, 'agentdock');
-}
-
 function resolveServerPaths() {
-  if (app.isPackaged) {
-    return {
-      cli: path.join(runtimeRoot(), 'dist', 'cli.js'),
-      node: path.join(process.resourcesPath, 'node-runtime', nodeExecutableName())
-    };
-  }
-  const repoRoot = path.resolve(__dirname, '..', '..', '..');
-  const cli = process.env.AGENTDOCK_DESKTOP_CLI || path.join(repoRoot, 'apps', 'server', 'dist', 'cli.js');
-  return { cli, node: process.env.AGENTDOCK_DESKTOP_NODE || findSystemNode() };
+  return resolveDesktopRuntimeBinary({
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    repoRoot: path.resolve(__dirname, '..', '..', '..'),
+    platform: process.platform,
+    env: process.env,
+    electronExecPath: process.execPath,
+    checkedBinary,
+    findSystemNode
+  });
 }
 
 function findSystemNode() {
   try {
-    const result = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['node'], { encoding: 'utf8', env: { ...process.env, PATH } });
+    const envWithPath = { ...process.env, [resolvePathEnvKey(process.env, process.platform)]: PATH };
+    const result = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['node'], { encoding: 'utf8', env: envWithPath, windowsHide: true });
     const first = (result.stdout ?? '').split(/\r?\n/).map(line => line.trim()).find(Boolean);
     if (first) return first;
   } catch { /* fall through */ }
   const home = os.homedir();
-  const candidates = [
-    '/opt/homebrew/bin/node',
-    '/usr/local/bin/node',
-    path.join(home, '.volta', 'bin', 'node'),
-    path.join(home, '.local', 'bin', 'node')
-  ];
-  try {
-    const nvm = path.join(home, '.nvm', 'versions', 'node');
-    for (const version of fs.readdirSync(nvm).sort().reverse()) candidates.push(path.join(nvm, version, 'bin', 'node'));
-  } catch { /* no nvm */ }
+  const candidates = process.platform === 'win32'
+    ? [
+        path.join(process.env.ProgramFiles || 'C:\\Program Files', 'nodejs', 'node.exe'),
+        path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Volta', 'bin', 'node.exe')
+      ]
+    : [
+        '/opt/homebrew/bin/node',
+        '/usr/local/bin/node',
+        path.join(home, '.volta', 'bin', 'node'),
+        path.join(home, '.local', 'bin', 'node')
+      ];
+  if (process.platform !== 'win32') {
+    try {
+      const nvm = path.join(home, '.nvm', 'versions', 'node');
+      for (const version of fs.readdirSync(nvm).sort().reverse()) candidates.push(path.join(nvm, version, 'bin', 'node'));
+    } catch { /* no nvm */ }
+  }
   for (const candidate of candidates) {
     try { fs.accessSync(candidate, fs.constants.X_OK); return candidate; } catch { /* next */ }
   }
@@ -532,7 +516,7 @@ function baseUrlFor(port) {
 async function startDaemon() {
   if (state.starting) return state.starting;
   state.starting = (async () => {
-    const { cli, node } = resolveServerPaths();
+    const { cli, node, useElectronRunAsNode } = resolveServerPaths();
     if (!fs.existsSync(cli)) {
       throw new Error(
         app.isPackaged
@@ -546,7 +530,19 @@ async function startDaemon() {
     const database = path.join(dataDir, 'agentdock.db');
     const cwd = process.env.AGENTDOCK_DESKTOP_CWD || app.getPath('home');
     fs.mkdirSync(dataDir, { recursive: true });
+    const bridge = materializeDesktopCliBridge({
+      dataDir,
+      nodePath: node,
+      cliPath: cli,
+      platform: process.platform,
+      useElectronRunAsNode,
+      env: process.env
+    });
+    state.daemonDir = bridge.daemonDir;
+    state.shimDir = bridge.shimDir;
+    const isolatedProfile = Boolean(process.env.AGENTDOCK_DESKTOP_USER_DATA?.trim());
     log(`数据目录：${dataDir}`);
+    log(`CLI 桥接目录：${bridge.shimDir}（状态目录：${bridge.daemonDir}）`);
 
     const tried = new Set();
     let lastError = '';
@@ -556,6 +552,7 @@ async function startDaemon() {
       tried.add(port);
       const instanceToken = crypto.randomUUID();
       const lanAccess = lanAccessEnabled();
+      clearDesktopDaemonStateIfOwned(bridge.daemonDir);
       // 默认只监听回环，但访问防护始终开启：本机窗口来自回环，会被自动补发 master
       // 凭证，不出现登录框；同时这层门也挡住了本机浏览器里其他网页借回环发起的
       // CSRF/DNS-rebinding 请求。开启「局域网访问」只改变监听面（--host 0.0.0.0），
@@ -565,19 +562,21 @@ async function startDaemon() {
         : [cli, '--local-only', '--port', String(port), '--database', database, '--cwd', cwd];
       log(`启动服务（第 ${attempt} 次，端口 ${port}，局域网访问${lanAccess ? '开启' : '关闭'}）：${node} ${args.map(arg => (/\s/.test(arg) ? JSON.stringify(arg) : arg)).join(' ')}`);
 
+      const serverEnv = buildDesktopServerEnv({
+        baseEnv: process.env,
+        platform: process.platform,
+        home: app.getPath('home'),
+        bridge,
+        nodePath: node,
+        instanceToken,
+        logPath: state.logPath,
+        isolatedProfile,
+        useElectronRunAsNode,
+        shellPathValue: PATH
+      });
       const child = spawn(node, args, {
         cwd: app.isPackaged ? dataDir : path.dirname(cli),
-        env: {
-          ...process.env,
-          PATH,
-          // Always on: loopback clients pass as the machine owner, while a
-          // rebound domain or a cross-site page cannot. Public QR links also
-          // need a signing secret even when the shell stays on loopback.
-          AGENTDOCK_WEB_AUTH: 'on',
-          // Ownership proof: /health from some other daemon on the same port
-          // must not be mistaken for our child becoming ready.
-          AGENTDOCK_DESKTOP_INSTANCE: instanceToken
-        },
+        env: serverEnv,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         // Own process group on Unix so quit can terminate the server *and* the
@@ -597,6 +596,7 @@ async function startDaemon() {
       child.once('error', error => log(`服务进程错误：${error.message}`));
       child.once('exit', (code, signal) => {
         log(`服务进程退出：code=${code ?? 'null'} signal=${signal ?? 'null'}`);
+        clearDesktopDaemonStateIfOwned(bridge.daemonDir, child.pid);
         if (state.child === child) state.child = null;
         // During startup the boot/restart path owns the error dialog; showing one
         // here as well would stack two dialogs for the same exit.
@@ -645,6 +645,7 @@ async function stopDaemon({ forRestart = false } = {}) {
   });
   killChildTree(child, 'SIGTERM');
   if (!(await exited)) killChildTree(child, 'SIGKILL');
+  clearDesktopDaemonStateIfOwned(state.daemonDir, child.pid);
   if (forRestart) state.restarting = false;
 }
 

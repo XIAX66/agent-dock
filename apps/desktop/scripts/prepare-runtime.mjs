@@ -159,7 +159,9 @@ async function main() {
   }
 
   const describe = () => readdirSync(deployedDir).sort().join(', ');
-  if (!existsSync(join(deployedDir, 'dist', 'cli.js'))) fail(`deployed runtime is missing dist/cli.js (contents: ${describe()})`);
+  const deployedCli = join(deployedDir, 'dist', 'cli.js');
+  if (!existsSync(join(deployedDir, 'package.json'))) fail(`deployed runtime is missing package.json (contents: ${describe()})`);
+  if (!existsSync(deployedCli)) fail(`deployed runtime is missing dist/cli.js (contents: ${describe()})`);
   if (!existsSync(join(deployedDir, 'public', 'index.html'))) fail(`deployed runtime is missing the web UI; run \`pnpm build\` first (contents: ${describe()})`);
 
   if (nodeOverride) {
@@ -168,6 +170,18 @@ async function main() {
     const version = process.env.AGENTDOCK_NODE_VERSION || '24.16.0';
     await downloadNode(version);
   }
+
+  // Verify the packaged Node binary can actually execute the unpacked CLI
+  // entrypoint (all production dependencies resolved cleanly, no broken links).
+  const bundledNode = join(nodeDir, process.platform === 'win32' ? 'node.exe' : 'node');
+  const cliCheck = spawnSync(bundledNode, [deployedCli, '--version'], { encoding: 'utf8', windowsHide: true });
+  if (cliCheck.error || cliCheck.status !== 0 || !cliCheck.stdout?.trim()) {
+    fail(
+      `bundled CLI smoke check failed (${bundledNode} ${deployedCli} --version): ` +
+      `status=${cliCheck.status ?? 'null'} error=${cliCheck.error?.message ?? ''} stderr=${(cliCheck.stderr ?? '').trim()}`
+    );
+  }
+  console.log(`[desktop-runtime] verified bundled CLI: v${cliCheck.stdout.trim()}`);
 
   const size = (dir) => {
     const result = spawnSync('du', ['-sh', dir], { encoding: 'utf8' });

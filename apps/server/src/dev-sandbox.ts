@@ -1,10 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AGENTDOCK_GROUP_TOOLS_ENV_KEYS, AGENTDOCK_RUNTIME_ENV_KEYS } from '@agent-dock/agent-dock-shared';
 import { DAEMON_CWD_ENV, DAEMON_DIR_ENV, DAEMON_ENV_FLAG, DAEMON_STARTED_AT_ENV } from './daemon/daemon.js';
+import { DESKTOP_BRIDGE_ENV_KEYS, prependPathEntries } from './desktop-bridge.js';
 
 /**
  * `agent-dock dev`：用当前源码的构建产物起一个完全隔离的 daemon，给「Agent 迭代 AgentDock 自己」做验证。
@@ -69,15 +70,19 @@ export function sandboxEnv(sandbox: DevSandbox, base: NodeJS.ProcessEnv = proces
     AGENTDOCK_ALLOW_MESSAGE_TEST: 'true',
     [AGENTDOCK_RUNTIME_ENV_KEYS.database]: sandbox.database
   };
-  const pathKey = process.platform === 'win32'
-    ? Object.keys(base).find(key => key.toUpperCase() === 'PATH') ?? 'PATH'
-    : 'PATH';
-  env[pathKey] = [shimDir(sandbox), base[pathKey]].filter(Boolean).join(delimiter);
+  const withShimPath = prependPathEntries(env, [shimDir(sandbox)]);
+  Object.assign(env, withShimPath);
+  if (process.platform === 'win32') {
+    const pathKey = Object.keys(withShimPath).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === 'PATH' && key !== pathKey) delete env[key];
+    }
+  }
   // 这些是正式实例注入给当前 Agent 的：带进沙箱会让 session/group 类命令打到正式实例上。
   for (const key of [AGENTDOCK_RUNTIME_ENV_KEYS.sessionId, ...AGENTDOCK_GROUP_TOOLS_ENV_KEYS]) delete env[key];
-  // Agent 跑在正式 daemon 的子进程树里，会继承它的 daemon 标记；带进去后沙箱的 `daemon start` 会把自己当成 daemon 本体，
-  // 直接在前台起服务（dev up 卡住、日志写不出来）。
-  for (const key of [DAEMON_ENV_FLAG, DAEMON_CWD_ENV, DAEMON_STARTED_AT_ENV, DAEMON_DIR_ENV]) delete env[key];
+  // Agent 跑在正式 daemon 或桌面客户端的子进程树里，会继承它的 daemon / desktop 标记；
+  // 带进去后沙箱的 `daemon start` 会把自己当成 daemon/desktop 本体，破坏隔离。
+  for (const key of [DAEMON_ENV_FLAG, DAEMON_CWD_ENV, DAEMON_STARTED_AT_ENV, DAEMON_DIR_ENV, ...DESKTOP_BRIDGE_ENV_KEYS]) delete env[key];
   // 不覆盖 CLAUDE_CONFIG_DIR / CODEX_HOME：macOS 上 Claude 的登录态在钥匙串里，临时 HOME 下仍能取到；
   // 显式改 CLAUDE_CONFIG_DIR 会让它换一个钥匙串条目去查。
   return env;
