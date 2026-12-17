@@ -10,6 +10,7 @@ import { packagedNativeFallback } from './native-compat.js';
 import { startLocalServer } from './service.js';
 import { runLarkSend, runLarkUpdate } from './lark/cli.js';
 import { runLarkMessageListen, runLarkMessageRead, runLarkMessageSend } from './lark/message-cli.js';
+import { runLarkWatchList, runLarkWatchTest } from './lark/watch/cli.js';
 import {
   LarkAvatarCliError,
   runLarkAvatarChats, runLarkAvatarConfigSet, runLarkAvatarConfigShow, runLarkAvatarDiagnostics,
@@ -204,6 +205,8 @@ async function main() {
     larkMessageSend: async (text, options) => { process.stdout.write(await runLarkMessageSend(text, options)); },
     larkMessageRead: async options => { process.stdout.write(await runLarkMessageRead(options)); },
     larkMessageListen: async options => { await runLarkMessageListen(options); },
+    larkWatchList: async options => { process.stdout.write(await runLarkWatchList(options)); },
+    larkWatchTest: async (ruleId, options) => { process.stdout.write(await runLarkWatchTest(ruleId, options)); },
     larkAvatarSend: async options => { process.stdout.write(await runLarkAvatarSend(options)); },
     larkAvatarDownloadImage: async options => { process.stdout.write(await runLarkAvatarDownloadImage(options)); },
     larkAvatarDiagnostics: async options => { process.stdout.write(await runLarkAvatarDiagnostics(options)); },

@@ -79,6 +79,8 @@ import {
 import type { AskUserQuestionService } from '../ask-user-question.js';
 import type { OutputPluginService } from '../output-plugins/service.js';
 import { LarkBotChatCache, registerLarkRegexTriggerRoutes } from './regex-triggers.js';
+import { LarkWatchService, registerLarkWatchRoutes } from './watch/index.js';
+import type { LlmEndpointService } from '../llm/service.js';
 import type { LarkAvatarService, LarkReactionPort, LarkReactionSourceStatus } from '../lark-avatar/service.js';
 import type { LarkChatMessage } from './service.js';
 import { installLarkHook, larkHookStatus } from './security-hooks.js';
@@ -206,6 +208,10 @@ export interface LarkRoutesOptions {
   streams?: Set<import('node:http').ServerResponse>;
   /** 仅隔离沙箱开启：注册 `/api/lark/reaction-confirm-test` 冒烟测试入口，正式实例始终关闭。 */
   allowReactionTest?: boolean;
+  /** 平台 LLM 端点服务：供飞书智能值守向导生成草稿与 WatchLlmJudge 意图精判复用。 */
+  llmService?: Pick<LlmEndpointService, 'endpoint' | 'run'>;
+  /** 可选注入：飞书智能值守服务实例（便于单测替换）。 */
+  watchService?: LarkWatchService;
 }
 
 type ReactionChatInfo = { webChatId?: string; name?: string; type?: 'p2p' | 'group' | 'topic' | 'unknown' };
@@ -679,6 +685,11 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       messageId: event.messageId
     };
   };
+  const watchService = options.watchService ?? new LarkWatchService({
+    config: options.config,
+    llmService: options.llmService,
+    resolveLarkService: appId => resolveService(undefined, appId)
+  });
   const listener = options.listener ?? new LarkLongConnectionListenerPool(app.log, {
     runtime: options.runtime,
     cardMappings: options.cardMappings,
@@ -689,6 +700,7 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
     turnTracker,
     getLineage: lineage,
     resolveRunningTasks,
+    watchService,
     ...(options.assistant ? {
       validateOrchestrator: (sessionId, mode) => options.assistant!.assertCanEnableOrchestrator(sessionId, { orchestratorMode: mode })
     } : {}),
@@ -1603,6 +1615,10 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       if (error instanceof LarkServiceError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message, ...(error.details?.consoleUrl ? { consoleUrl: error.details.consoleUrl } : {}) } });
       throw error;
     }
+  });
+  registerLarkWatchRoutes(app, {
+    watchService,
+    llmService: options.llmService
   });
   registerLarkRegexTriggerRoutes(app, {
     config: options.config,

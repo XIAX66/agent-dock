@@ -89,6 +89,12 @@ import {
   type LarkRegexTriggerHitType
 } from './regex-triggers.js';
 import {
+  extractCardFields,
+  parseLarkCreateTimeMs,
+  type LarkWatchService,
+  type WatchIncomingDispatchPlan
+} from './watch/index.js';
+import {
   executeFastModeCommand,
   parseFastModeCommand
 } from './fast-mode-command.js';
@@ -278,6 +284,8 @@ type LarkTask = {
     claimId?: string;
     rootMessageId?: string;
   };
+  /** 命中飞书智能值守（Watch）规则时的派发上下文。 */
+  watchTrigger?: WatchIncomingDispatchPlan & { messagePreview: string; senderName?: string };
   /** 记录本轮预检或启动阶段的失败原因，便于历史补偿 API 回传精准报错。 */
   failureReason?: string;
   /** 命中侧边对话触发词时的上下文：按 SideChatConfig 创建并绑定侧边会话，不阻塞主会话。 */
@@ -1831,7 +1839,8 @@ export class LarkMessageCoordinator {
     private readonly postCallbackCardPatchDelayMs: number = DEFAULT_POST_CALLBACK_CARD_PATCH_DELAY_MS,
     private readonly getLineage?: () => HandoverCatLike[],
     private readonly resolveRunningTasks?: LarkRunningTasksProvider,
-    private readonly validateOrchestrator?: (sessionId: string, mode: SessionOrchestratorMode) => Promise<unknown>
+    private readonly validateOrchestrator?: (sessionId: string, mode: SessionOrchestratorMode) => Promise<unknown>,
+    private readonly watchService?: LarkWatchService
   ) {}
 
   private async runningTasksFor(sessionId?: string, sessionSource?: string): Promise<readonly LarkRunningTask[]> {
@@ -2711,6 +2720,96 @@ export class LarkMessageCoordinator {
       }
     }
 
+    // 飞书智能值守（Watch）规则匹配：未直接 @ 且未命中正则规则时，按廉价条件优先 -> 可选 LLM 精判 -> 双上限上下文执行。
+    let matchedWatch: (WatchIncomingDispatchPlan & { messagePreview: string; senderName?: string }) | undefined;
+    if (
+      !shouldWake
+      && !matchedRegex
+      && !this.stopped
+      && !this.handledMessages.has(event.messageId)
+      && event.chatType === 'group'
+      && this.watchService
+    ) {
+      const isSelfBot = Boolean(this.botOpenId && event.senderOpenId === this.botOpenId);
+      if (!isSelfBot) {
+        try {
+          const quickParsed = regexParsedText
+            ? { text: regexParsedText }
+            : await parseLarkMessageContent(event.messageType, event.content, { messageId: event.messageId });
+          const watchText = renderPromptMentions(quickParsed.text, event.mentions, mention => this.isSelfMention(config, mention)).trim();
+          const cardFields = event.messageType === 'interactive'
+            ? await extractCardFields(event.content, event.messageType, watchText)
+            : undefined;
+          let senderName: string | undefined;
+          if (event.senderOpenId && event.senderType !== 'app' && event.senderType !== 'bot') {
+            senderName = await this.service.getUserName(event.senderOpenId).catch(() => undefined);
+          }
+          const chatName = (await this.resolveCurrentChatName(config, event)) || event.chatId;
+          const plan = await this.watchService.evaluateIncomingMessage({
+            botId: config.appId,
+            chatId: event.chatId,
+            chatName,
+            message: {
+              messageId: event.messageId,
+              chatId: event.chatId,
+              msgType: event.messageType,
+              text: watchText,
+              rawContent: event.content,
+              ...(event.senderOpenId ? { senderId: event.senderOpenId } : {}),
+              ...(senderName ? { senderName } : {}),
+              ...(event.senderType ? { senderType: event.senderType } : {}),
+              createTimeMs: parseLarkCreateTimeMs(event.createTime) ?? Date.now(),
+              createTimeRaw: event.createTime,
+              ...(event.threadId ? { threadId: event.threadId } : {}),
+              ...(event.rootId ? { rootId: event.rootId } : {}),
+              ...(event.parentId ? { parentId: event.parentId } : {}),
+              ...(cardFields ? { cardFields } : {})
+            },
+            larkService: this.service
+          });
+          if (plan) {
+            if (plan.rule.reply === 'none') {
+              // 「只记录不回复」模式：纯感知建档，不发群消息打扰。
+              this.handledMessages.add(event.messageId);
+              await this.watchService.recordHit({
+                ruleId: plan.rule.id,
+                ruleName: plan.rule.name,
+                botId: config.appId,
+                chatId: event.chatId,
+                messageId: event.messageId,
+                senderId: event.senderOpenId,
+                senderName,
+                messagePreview: watchText.slice(0, 120),
+                matchedSummary: plan.matchedSummary,
+                llmReason: plan.llmVerdict?.reason,
+                llmConfidence: plan.llmVerdict?.confidence,
+                injectedContextCount: plan.contextWindow.injectedCount,
+                ambientContextCount: plan.contextWindow.ambientInjectedCount,
+                oldestInjectedAgeSeconds: plan.contextWindow.oldestInjectedAgeSeconds,
+                quotedParentExempt: plan.contextWindow.quotedParentExempt,
+                replyPolicy: 'none',
+                status: 'recorded_only'
+              });
+              plan.releaseSlot();
+              this.log.info(
+                { messageId: event.messageId, chatId: event.chatId, appId: config.appId, ruleId: plan.rule.id },
+                '飞书群消息命中智能值守规则（只记录不回复模式）'
+              );
+              return;
+            }
+            matchedWatch = { ...plan, messagePreview: watchText.slice(0, 120), ...(senderName ? { senderName } : {}) };
+            shouldWake = true;
+            this.log.info(
+              { messageId: event.messageId, chatId: event.chatId, appId: config.appId, ruleId: plan.rule.id, reply: plan.rule.reply },
+              '飞书群消息命中智能值守规则，自动唤起机器人'
+            );
+          }
+        } catch (error) {
+          this.log.warn({ error, messageId: event.messageId, chatId: event.chatId, appId: config.appId }, '评估飞书智能值守规则失败');
+        }
+      }
+    }
+
     // 单人群聊（群内只有 1 名人类成员，不含机器人）且未 @ 别人时，免 @ 自动响应；群内超过 1 人自动关闭。
     if (
       !shouldWake
@@ -2730,6 +2829,9 @@ export class LarkMessageCoordinator {
       this.log.info({ messageId: event.messageId, chatId: event.chatId, appId: config.appId, botOpenId: this.botOpenId, mentions: event.mentions }, '飞书消息含 @ 但未命中本机器人，跳过');
     }
     if (this.stopped || !shouldWake || this.handledMessages.has(event.messageId)) {
+      if (matchedWatch) {
+        matchedWatch.releaseSlot();
+      }
       if (matchedRegex?.claim && matchedRegex.claim.status === 'pending') {
         void releaseLarkRegexThreadClaim(this.configRepository, {
           botId: config.appId,
@@ -2790,9 +2892,12 @@ export class LarkMessageCoordinator {
       : continueRegexThread
         ? `${event.chatId}:regex-thread:${continueRegexThread.rootMessageId}`
         : undefined;
+    const watchGroupKey = matchedWatch
+      ? `watch:${event.chatId}:${matchedWatch.correlationKey}`
+      : undefined;
     const groupKey = isSideChat
       ? `side-chat:${event.chatId}:${existingSideThread ? existingSideThread.key : triggerRootId}`
-      : (regexGroupKey ?? mainGroupKey);
+      : (watchGroupKey ?? regexGroupKey ?? mainGroupKey);
     const group = this.groups.get(groupKey) ?? { tail: Promise.resolve() };
     if (existingSideThread) {
       group.boundSessionId = existingSideThread.sessionId;
@@ -2800,11 +2905,13 @@ export class LarkMessageCoordinator {
       if (event.threadId?.trim()) {
         void this.saveSideChatThread(config.appId, [existingSideThread.key, event.threadId.trim()], existingSideThread.sessionId);
       }
+    } else if (matchedWatch?.rule.correlation === 'fixed_session' && matchedWatch.rule.fixedSessionId) {
+      group.boundSessionId = matchedWatch.rule.fixedSessionId;
     } else if (continueRegexThread?.sessionId) {
       group.boundSessionId = continueRegexThread.sessionId;
     } else if (matchedRegex?.existingSessionId && matchedRegex.rule.replyMode === 'thread') {
       group.boundSessionId = matchedRegex.existingSessionId;
-    } else if (!isSideChat && !matchedRegex && !continueRegexThread && this.cardMappings) {
+    } else if (!isSideChat && !matchedRegex && !matchedWatch && !continueRegexThread && this.cardMappings) {
       // 「托管给机器人」：每次入站均核对最新绑定（含主会话血缘自愈），
       // 避免内存缓存停留在已退休旧主会话导致该群静默退化成普通群。
       try {
@@ -2841,7 +2948,8 @@ export class LarkMessageCoordinator {
       state: 'queued',
       events: [],
       turn: 0,
-      ...(isSideChat || matchedRegex?.rule.replyMode === 'thread' || Boolean(continueRegexThread) ? { forceReplyInThread: true } : {}),
+      ...(isSideChat || matchedRegex?.rule.replyMode === 'thread' || matchedWatch?.rule.reply === 'thread' || Boolean(continueRegexThread) ? { forceReplyInThread: true } : {}),
+      ...(matchedWatch ? { watchTrigger: matchedWatch } : {}),
       ...(matchedRegex ? {
         regexTrigger: {
           ruleId: matchedRegex.rule.id,
@@ -2879,7 +2987,9 @@ export class LarkMessageCoordinator {
         ...(stripSideChatTriggerPrefix ? { stripSideChatTriggerPrefix } : {}),
         ...(isSideChat ? { skipThreadRoot: true } : {})
       });
-      if (task.regexTrigger) {
+      if (task.watchTrigger) {
+        task.prompt = task.watchTrigger.prompt;
+      } else if (task.regexTrigger) {
         let senderName = task.regexTrigger.senderName;
         if (!senderName && event.senderOpenId && event.senderType !== 'app' && event.senderType !== 'bot') {
           senderName = await this.service.getUserName(event.senderOpenId).catch(() => undefined);
@@ -2915,7 +3025,34 @@ export class LarkMessageCoordinator {
       }
       task.resources = parsed.resources;
       await this.runTurn(task);
-      if (task.regexTrigger) {
+      if (task.watchTrigger) {
+        try {
+          await this.watchService?.recordHit({
+            ruleId: task.watchTrigger.rule.id,
+            ruleName: task.watchTrigger.rule.name,
+            botId: config.appId,
+            chatId: event.chatId,
+            messageId: event.messageId,
+            ...(task.sessionId ? { sessionId: task.sessionId } : {}),
+            ...(task.cardMessageId ? { cardMessageId: task.cardMessageId } : {}),
+            ...(event.senderOpenId ? { senderId: event.senderOpenId } : {}),
+            ...(task.watchTrigger.senderName ? { senderName: task.watchTrigger.senderName } : {}),
+            messagePreview: task.watchTrigger.messagePreview,
+            matchedSummary: task.watchTrigger.matchedSummary,
+            ...(task.watchTrigger.llmVerdict?.reason ? { llmReason: task.watchTrigger.llmVerdict.reason } : {}),
+            ...(task.watchTrigger.llmVerdict?.confidence !== undefined ? { llmConfidence: task.watchTrigger.llmVerdict.confidence } : {}),
+            injectedContextCount: task.watchTrigger.contextWindow.injectedCount,
+            ambientContextCount: task.watchTrigger.contextWindow.ambientInjectedCount,
+            oldestInjectedAgeSeconds: task.watchTrigger.contextWindow.oldestInjectedAgeSeconds,
+            quotedParentExempt: task.watchTrigger.contextWindow.quotedParentExempt,
+            replyPolicy: task.watchTrigger.rule.reply,
+            status: task.state === 'failed' ? 'failed' : 'triggered',
+            ...(task.failureReason ? { error: task.failureReason } : {})
+          });
+        } finally {
+          task.watchTrigger.releaseSlot();
+        }
+      } else if (task.regexTrigger) {
         const failedBeforeSession = task.state === 'failed' && !task.sessionId;
         if (failedBeforeSession && task.regexTrigger.claimId) {
           await releaseLarkRegexThreadClaim(this.configRepository, {
@@ -2954,6 +3091,9 @@ export class LarkMessageCoordinator {
         });
       }
     }).catch(error => {
+      if (task.watchTrigger) {
+        task.watchTrigger.releaseSlot();
+      }
       if (task.regexTrigger?.claimId && !task.sessionId) {
         void releaseLarkRegexThreadClaim(this.configRepository, {
           botId: config.appId,
@@ -6084,6 +6224,8 @@ export interface LarkLongConnectionListenerOptions {
   resolveRunningTasks?: LarkRunningTasksProvider;
   /** 可选校验：飞书 `/superagent` 命令切换编排模式前的业务守卫（委托 `assistant.assertCanEnableOrchestrator`）。 */
   validateOrchestrator?: (sessionId: string, mode: SessionOrchestratorMode) => Promise<unknown>;
+  /** 飞书智能值守服务：负责廉价条件 + LLM 精判 + 条数/时间窗双上限上下文拼装。 */
+  watchService?: LarkWatchService;
   env?: NodeJS.ProcessEnv;
   fetcher?: typeof globalThis.fetch;
   /** 覆盖飞书 OpenAPI 域名（Lark 国际版或私有网关）。 */
@@ -6179,7 +6321,8 @@ export class LarkLongConnectionListener implements LarkListener {
       DEFAULT_POST_CALLBACK_CARD_PATCH_DELAY_MS,
       this.options.getLineage,
       this.options.resolveRunningTasks,
-      this.options.validateOrchestrator
+      this.options.validateOrchestrator,
+      this.options.watchService
     ) : undefined;
     try { await coordinator?.startReconciliation(config); }
     catch (error) { this.log.warn({ error, appId: config.appId }, '飞书卡片终态对账启动失败，继续建立消息监听'); }

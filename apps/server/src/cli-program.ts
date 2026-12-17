@@ -13,6 +13,9 @@ import type {
   LarkMessageListenCliOptions, LarkMessageReadCliOptions, LarkMessageSendCliOptions
 } from './lark/message-cli.js';
 import type {
+  LarkWatchListCliOptions, LarkWatchTestCliOptions
+} from './lark/watch/cli.js';
+import type {
   LarkAvatarCommonCliOptions,
   LarkAvatarConfigSetCliOptions,
   LarkAvatarDiagnosticsCliOptions,
@@ -141,6 +144,8 @@ export interface CliHandlers {
   larkMessageSend?(text: string | undefined, options: LarkMessageSendCliOptions): void | Promise<void>;
   larkMessageRead?(options: LarkMessageReadCliOptions): void | Promise<void>;
   larkMessageListen?(options: LarkMessageListenCliOptions): void | Promise<void>;
+  larkWatchList?(options: LarkWatchListCliOptions): void | Promise<void>;
+  larkWatchTest?(ruleId: string, options: LarkWatchTestCliOptions): void | Promise<void>;
   larkAvatarSend?(options: LarkAvatarSendCliOptions): void | Promise<void>;
   larkAvatarDownloadImage?(options: LarkAvatarDownloadImageCliOptions): void | Promise<void>;
   larkAvatarDiagnostics?(options: LarkAvatarDiagnosticsCliOptions): void | Promise<void>;
@@ -563,6 +568,21 @@ Examples:
   $ agent-dock lark message listen --chat oc_xxx
   $ agent-dock lark message listen --bot "发布机器人" --once
   $ agent-dock lark message listen --chat oc_xxx --timeout 30 --json`);
+
+  const larkWatch = lark.command('watch')
+    .description('飞书智能值守监听规则列表与历史试跑（区分评估样本与实际注入上下文窗口）');
+  larkWatch.command('list')
+    .description('列出已配置的飞书智能值守规则及上下文双上限策略')
+    .option('--json', '输出 JSON')
+    .action(options => handlers.larkWatchList?.(options));
+  larkWatch.command('test')
+    .description('使用群历史消息试跑单条监听规则（展示评估样本命中率与实际注入上下文窗口统计）')
+    .argument('<rule-id>', '监听规则 ID')
+    .option('--limit <count>', 'dry-run 评估样本扫描条数（1-200，默认 50）', '50')
+    .option('--with-llm', '开启 LLM 意图精判试跑')
+    .option('--no-llm', '仅运行廉价过滤条件试跑，跳过 LLM 精判')
+    .option('--json', '输出完整 JSON 试跑报告')
+    .action((ruleId, options) => handlers.larkWatchTest?.(ruleId, options));
 
   const group = program.command('group').description('Collaborate with Agents in the current Lark group');
   group.command('self')
