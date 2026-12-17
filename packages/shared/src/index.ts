@@ -889,3 +889,37 @@ export const defaultLarkTraceLimit = 50;
 
 /** 飞书过程流式卡片（queued / running）默认是否 @ 提及用户：默认关闭，仅终态或需确认卡片才 @，避免执行期间反复打扰。 */
 export const defaultLarkMentionOnProgressCard = false;
+
+const DESKTOP_IDE_LAUNCHER_RULES: Record<string, { basename: string; bundlePattern: RegExp }> = {
+  cursor: { basename: 'cursor', bundlePattern: /cursor\.app(?:[\\/]|$)/i },
+  kiro: { basename: 'kiro', bundlePattern: /kiro\.app(?:[\\/]|$)/i }
+};
+
+function normalizedExecutableBase(command: string): string | undefined {
+  return command
+    .split(/[\\/]/)
+    .pop()
+    ?.replace(/\.(exe|cmd|bat|mjs|cjs|js|sh)$/i, '')
+    .toLowerCase() || undefined;
+}
+
+/**
+ * 判断命令是否指向桌面 Cursor IDE 启动器（如 `cursor`、`/usr/local/bin/cursor`、`*Cursor.app*`），
+ * 避免无头 CLI 探测或执行时误拉起桌面 GUI 抢占焦点。
+ */
+export function isCursorDesktopIdeCommand(command: string | undefined): boolean {
+  return isDesktopIdeLauncherCommand('cursor', command);
+}
+
+/**
+ * 判断命令是否指向指定内置 Agent 对应的桌面 IDE 启动器（如 `cursor` / `Cursor.app`、`kiro` / `Kiro.app`）。
+ */
+export function isDesktopIdeLauncherCommand(agentId: string | undefined, command: string | undefined): boolean {
+  const trimmed = command?.trim();
+  const normalizedId = agentId?.trim().toLowerCase();
+  if (!trimmed || !normalizedId) return false;
+  const rule = DESKTOP_IDE_LAUNCHER_RULES[normalizedId];
+  if (!rule) return false;
+  if (rule.bundlePattern.test(trimmed)) return true;
+  return normalizedExecutableBase(trimmed) === rule.basename;
+}

@@ -10,7 +10,7 @@ import {
 } from '@agent-dock/agent-dock-shared';
 import { listAcpxBuiltinAgents } from '@agent-dock/agent-dock-acp-client';
 import { discoverHerdrBuiltinAgents } from '@agent-dock/agent-dock-herder-client';
-import { commandExists } from '@agent-dock/agent-dock-transports';
+import { commandExists, withLocalBinInPath } from '@agent-dock/agent-dock-transports';
 import { z } from 'zod';
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
@@ -53,7 +53,7 @@ const agentDetails: Record<string, AgentDetail> = {
 
 export function cliVersion(command: string, prefixArgs: string[] = []): string | undefined {
   for (const args of [['--version'], ['-V'], ['version']]) {
-    const result = spawnSync(command, [...prefixArgs, ...args], { encoding: 'utf8', timeout: 1500, env: { ...process.env, NO_COLOR: '1' } });
+    const result = spawnSync(command, [...prefixArgs, ...args], { encoding: 'utf8', timeout: 1500, env: withLocalBinInPath({ ...process.env, NO_COLOR: '1' }) });
     const line = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.split(/\r?\n/).map(value => value.trim()).find(Boolean);
     if (result.status === 0 && line) return line.slice(0, 100);
   }

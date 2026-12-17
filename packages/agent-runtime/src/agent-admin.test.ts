@@ -35,6 +35,24 @@ describe('mergeDiscoveredAgent', () => {
     expect(merged.disabled).toBe(true);
     expect(merged.version).toBe('2.0');
   });
+
+  it('自动将历史持久化的桌面 IDE 启动器（cursor / /usr/local/bin/cursor / Cursor.app / kiro）迁移到无头 CLI', () => {
+    const discoveredCursor: AgentConfig = { ...baseAgent, id: 'cursor', name: 'Cursor Agent', command: 'cursor-agent', args: ['acp'] };
+    for (const legacyCmd of ['cursor', '/usr/local/bin/cursor', '/Applications/Cursor.app/Contents/Resources/app/bin/cursor']) {
+      const merged = mergeDiscoveredAgent({ ...discoveredCursor, command: legacyCmd, args: [] }, discoveredCursor);
+      expect(merged.command).toBe('cursor-agent');
+    }
+
+    const customAgentCmd = mergeDiscoveredAgent(
+      { ...discoveredCursor, command: '/Users/me/.local/bin/cursor-agent', args: [] },
+      discoveredCursor
+    );
+    expect(customAgentCmd.command).toBe('/Users/me/.local/bin/cursor-agent');
+
+    const discoveredKiro: AgentConfig = { ...baseAgent, id: 'kiro', name: 'Kiro', command: 'kiro-cli-chat' };
+    const mergedKiro = mergeDiscoveredAgent({ ...discoveredKiro, command: '/usr/local/bin/kiro' }, discoveredKiro);
+    expect(mergedKiro.command).toBe('kiro-cli-chat');
+  });
 });
 
 describe('agent admin CRUD', () => {

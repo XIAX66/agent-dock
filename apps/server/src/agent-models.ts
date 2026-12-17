@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 import { createAcpRuntime, createAgentRegistry, createRuntimeStore, type AcpRuntime, type AcpRuntimeEnsureInput, type AcpRuntimeHandle, type AcpRuntimeStatus } from 'acpx/runtime';
-import type { AgentConfig, ExecutionEngineId } from '@agent-dock/agent-dock-shared';
+import { isCursorDesktopIdeCommand, isDesktopIdeLauncherCommand, type AgentConfig, type ExecutionEngineId } from '@agent-dock/agent-dock-shared';
 import { buildAcpxSessionOptions, computeAgentExternalConfigFingerprint, resolveAcpxAgentArgv } from '@agent-dock/agent-dock-acp-client';
 
 const run = promisify(execFile);
@@ -351,25 +351,13 @@ export function resolveCursorCliInvocations(
     || /acp\.(m?js|cjs)$/i.test(rawCommand ?? '');
 
   const commands: Array<{ command: string; prefixArgs: string[] }> = [];
-  // `cursor` 是桌面 IDE 启动器，直接执行 `cursor --list-models` 会拉起 GUI 或报错；
-  // 必须优先使用独立的 `cursor-agent`，若仅存在 `cursor` 则必须通过 `cursor agent` 子命令调用。
-  if (base === 'cursor') {
-    if (hasPathSeparator && rawCommand) {
-      commands.push({ command: rawCommand, prefixArgs: ['agent'] });
-    }
-    commands.push({ command: 'cursor-agent', prefixArgs: [] });
-    commands.push({ command: 'cursor', prefixArgs: ['agent'] });
-  } else if (base === 'agent' && rawCommand) {
+  // 彻底禁止调用任何桌面 Cursor IDE 启动器（`cursor`、`/usr/local/bin/cursor`、`*Cursor.app*`），
+  // 即使带 `agent` 子命令在 macOS 上仍可能通过 `open -a Cursor.app` 拉起 GUI 抢焦点；统一只使用 `cursor-agent`
+  // （或用户显式配置的非桌面包装命令，如 `~/.local/bin/agent`）。
+  if (rawCommand && !isGenericOrAcp && !isCursorDesktopIdeCommand(rawCommand) && (hasPathSeparator || base === 'cursor-agent' || base === 'agent')) {
     commands.push({ command: rawCommand, prefixArgs: [] });
-    commands.push({ command: 'cursor-agent', prefixArgs: [] });
-    commands.push({ command: 'cursor', prefixArgs: ['agent'] });
-  } else {
-    if (rawCommand && !isGenericOrAcp && (hasPathSeparator || base === 'cursor-agent')) {
-      commands.push({ command: rawCommand, prefixArgs: [] });
-    }
-    commands.push({ command: 'cursor-agent', prefixArgs: [] });
-    commands.push({ command: 'cursor', prefixArgs: ['agent'] });
   }
+  commands.push({ command: 'cursor-agent', prefixArgs: [] });
 
   const invocations: CliInvocationCandidate[] = [];
   const seen = new Set<string>();
@@ -389,7 +377,7 @@ const cliCommands: Record<string, CliCommandDefinition> = {
   cursor: {
     command: 'cursor-agent',
     aliases: ['cursor-agent'],
-    binaryNames: ['cursor-agent', 'cursor'],
+    binaryNames: ['cursor-agent'],
     args: ['--list-models'],
     fallbackArgsList: [['models']],
     resolveInvocations: ({ agent, argsCandidates }) => resolveCursorCliInvocations(agent, argsCandidates),
@@ -475,6 +463,10 @@ function resolveCliCommandDefinition(agentId: string, agent?: AgentConfig): CliC
 function resolveCliExecutable(definition: CliCommandDefinition, agent?: AgentConfig): string {
   const rawCommand = agent?.command?.trim();
   if (!rawCommand) return definition.command;
+  const targetAgentId = definition.command === 'cursor-agent' ? 'cursor' : agent?.id;
+  if (isDesktopIdeLauncherCommand(targetAgentId, rawCommand) || isCursorDesktopIdeCommand(rawCommand)) {
+    return definition.command;
+  }
   const base = normalizedCommandBase(rawCommand);
   if (!base || GENERIC_RUNTIME_BASENAMES.has(base) || /acp$/i.test(base) || /acp\.(m?js|cjs)$/i.test(rawCommand)) {
     return definition.command;
@@ -563,6 +555,23 @@ async function discoverThroughAcp(agent: AgentConfig, model?: string): Promise<A
   }
 }
 
+function withLocalBinInPath(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+): NodeJS.ProcessEnv {
+  if (platform === 'win32') return env;
+  const resolvedHome = (env.HOME ?? homedir()).trim();
+  if (!resolvedHome) return env;
+  const localBin = join(resolvedHome, '.local', 'bin');
+  const currentPath = env.PATH ?? '';
+  const entries = currentPath.split(delimiter).filter(Boolean);
+  if (entries.includes(localBin)) return env;
+  return {
+    ...env,
+    PATH: entries.length > 0 ? `${currentPath}${delimiter}${localBin}` : localBin
+  };
+}
+
 async function discoverThroughCli(
   agentId: string,
   agentEnv?: Record<string, string>,
@@ -570,7 +579,8 @@ async function discoverThroughCli(
 ): Promise<CliModelsDiscoveryResult> {
   const definition = resolveCliCommandDefinition(agentId, context?.agent);
   if (!definition) return { models: [] };
-  const env = agentEnv && Object.keys(agentEnv).length ? { ...process.env, ...agentEnv } : process.env;
+  const baseEnv = agentEnv && Object.keys(agentEnv).length ? { ...process.env, ...agentEnv } : { ...process.env };
+  const env = withLocalBinInPath(baseEnv);
   const parseContext: CliCommandContext = { agent: context?.agent, model: context?.model, env };
   const argCandidates: ReadonlyArray<readonly string[]> = [definition.args, ...(definition.fallbackArgsList ?? [])];
   const invocations: CliInvocationCandidate[] = definition.resolveInvocations

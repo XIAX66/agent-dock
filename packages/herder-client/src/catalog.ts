@@ -1,6 +1,9 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import {
+  isDesktopIdeLauncherCommand,
   type AgentConfig,
   type HerdrCliSupportInfo,
   type HerdrInstallState,
@@ -182,7 +185,7 @@ export const HERDR_NATIVE_CLI_CATALOG: readonly HerdrCliDefinition[] = [
         : [])
   ] },
   { agentId: 'amp', herdrKind: 'amp', displayName: 'Amp', cliCommands: ['amp'], systemPromptChannel: 'first-turn-prefix' },
-  { agentId: 'kiro', herdrKind: 'kiro', displayName: 'Kiro', cliCommands: ['kiro-cli-chat', 'kiro'], systemPromptChannel: 'first-turn-prefix' },
+  { agentId: 'kiro', herdrKind: 'kiro', displayName: 'Kiro', cliCommands: ['kiro-cli-chat'], systemPromptChannel: 'first-turn-prefix' },
   { agentId: 'maki', herdrKind: 'maki', displayName: 'Maki', cliCommands: ['maki'], systemPromptChannel: 'first-turn-prefix' },
   { agentId: 'cline', herdrKind: 'cline', displayName: 'Cline', cliCommands: ['cline'], systemPromptChannel: 'first-turn-prefix' },
   { agentId: 'muse', herdrKind: 'muse', displayName: 'Muse', cliCommands: ['muse'], systemPromptChannel: 'first-turn-prefix' },
@@ -239,9 +242,15 @@ export function resolveHerdrShellExecutable(
 ): string {
   const def = lookupHerdrCliDefinition(agent.id) ?? lookupHerdrCliDefinition(resolveHerdrAgentKind(agent));
   if (def) {
-    // Prefer an explicit absolute/relative command path if the user configured one directly (e.g. /tmp/bin/traecli),
-    // unless it points to an ACP wrapper script (`*-acp.mjs`).
-    if (agent.command && (agent.command.includes('/') || agent.command.includes('\\')) && !/acp\.(m?js|cjs)$/i.test(agent.command)) {
+    // 拦截历史持久化的桌面 IDE 启动器路径（如 /usr/local/bin/cursor、*Cursor.app*、/usr/local/bin/kiro），
+    // 以及 ACP 包装脚本（*-acp.mjs），统一回退到无头 CLI。
+    const isDesktopLauncher = isDesktopIdeLauncherCommand(def.agentId, agent.command);
+    if (
+      agent.command
+      && !isDesktopLauncher
+      && (agent.command.includes('/') || agent.command.includes('\\'))
+      && !/acp\.(m?js|cjs)$/i.test(agent.command)
+    ) {
       return agent.command;
     }
     const found = def.cliCommands.find(commandExists);
@@ -280,6 +289,23 @@ export function buildHerdrAgentArgs(
   ];
 }
 
+function withLocalBinInPath(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+): NodeJS.ProcessEnv {
+  if (platform === 'win32') return env;
+  const resolvedHome = (env.HOME ?? homedir()).trim();
+  if (!resolvedHome) return env;
+  const localBin = join(resolvedHome, '.local', 'bin');
+  const currentPath = env.PATH ?? '';
+  const entries = currentPath.split(delimiter).filter(Boolean);
+  if (entries.includes(localBin)) return env;
+  return {
+    ...env,
+    PATH: entries.length > 0 ? `${currentPath}${delimiter}${localBin}` : localBin
+  };
+}
+
 export function defaultCommandExists(command: string): boolean {
   if (!command.trim()) return false;
   if (command.includes('/') || command.includes('\\')) {
@@ -290,12 +316,15 @@ export function defaultCommandExists(command: string): boolean {
       return false;
     }
   }
-  return spawnSync(process.platform === 'win32' ? 'where' : 'which', [command], { stdio: 'ignore' }).status === 0;
+  return spawnSync(process.platform === 'win32' ? 'where' : 'which', [command], {
+    stdio: 'ignore',
+    env: withLocalBinInPath(process.env)
+  }).status === 0;
 }
 
 export function readBinaryVersion(command: string): string | undefined {
   for (const args of [['--version'], ['-V'], ['version']]) {
-    const res = spawnSync(command, args, { encoding: 'utf8', timeout: 1500, env: { ...process.env, NO_COLOR: '1' } });
+    const res = spawnSync(command, args, { encoding: 'utf8', timeout: 1500, env: withLocalBinInPath({ ...process.env, NO_COLOR: '1' }) });
     const line = `${res.stdout ?? ''}\n${res.stderr ?? ''}`.split(/\r?\n/).map(item => item.trim()).find(Boolean);
     if (res.status === 0 && line) return line.slice(0, 100);
   }

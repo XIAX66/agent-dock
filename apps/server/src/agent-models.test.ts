@@ -564,7 +564,7 @@ describe('Cursor Agent CLI model discovery', () => {
     });
   });
 
-  it('never invokes bare `cursor` without `agent` subcommand when planning Cursor CLI invocations', () => {
+  it('never invokes desktop Cursor IDE binaries (`cursor`, `/usr/local/bin/cursor`, `*Cursor.app*`) when planning Cursor CLI invocations', () => {
     const argsCandidates = [['--list-models'], ['models']];
 
     const bareCursor = resolveCursorCliInvocations(
@@ -573,9 +573,16 @@ describe('Cursor Agent CLI model discovery', () => {
     );
     expect(bareCursor).toEqual([
       { command: 'cursor-agent', args: ['--list-models'] },
-      { command: 'cursor-agent', args: ['models'] },
-      { command: 'cursor', args: ['agent', '--list-models'] },
-      { command: 'cursor', args: ['agent', 'models'] }
+      { command: 'cursor-agent', args: ['models'] }
+    ]);
+
+    const usrLocalCursor = resolveCursorCliInvocations(
+      { id: 'cursor', command: '/usr/local/bin/cursor' } as any,
+      argsCandidates
+    );
+    expect(usrLocalCursor).toEqual([
+      { command: 'cursor-agent', args: ['--list-models'] },
+      { command: 'cursor-agent', args: ['models'] }
     ]);
 
     const explicitCursorPath = resolveCursorCliInvocations(
@@ -583,38 +590,39 @@ describe('Cursor Agent CLI model discovery', () => {
       argsCandidates
     );
     expect(explicitCursorPath).toEqual([
-      { command: '/Applications/Cursor.app/Contents/Resources/app/bin/cursor', args: ['agent', '--list-models'] },
-      { command: '/Applications/Cursor.app/Contents/Resources/app/bin/cursor', args: ['agent', 'models'] },
       { command: 'cursor-agent', args: ['--list-models'] },
-      { command: 'cursor-agent', args: ['models'] },
-      { command: 'cursor', args: ['agent', '--list-models'] },
-      { command: 'cursor', args: ['agent', 'models'] }
+      { command: 'cursor-agent', args: ['models'] }
     ]);
 
     const agentBinary = resolveCursorCliInvocations(
       { id: 'cursor', command: '/Users/me/.local/bin/agent' } as any,
       argsCandidates
     );
-    expect(agentBinary[0]).toEqual({ command: '/Users/me/.local/bin/agent', args: ['--list-models'] });
-    expect(agentBinary).toContainEqual({ command: 'cursor-agent', args: ['--list-models'] });
-    expect(agentBinary).toContainEqual({ command: 'cursor', args: ['agent', '--list-models'] });
+    expect(agentBinary).toEqual([
+      { command: '/Users/me/.local/bin/agent', args: ['--list-models'] },
+      { command: '/Users/me/.local/bin/agent', args: ['models'] },
+      { command: 'cursor-agent', args: ['--list-models'] },
+      { command: 'cursor-agent', args: ['models'] }
+    ]);
   });
 
-  it('discovers models via `cursor agent --list-models` when `cursor` path is configured without ever running bare `cursor --list-models`', async () => {
+  it('ignores desktop `cursor` path and discovers models via `~/.local/bin/cursor-agent` without ever executing `cursor`', async () => {
     resetAgentModelsProbeStateForTests();
     const root = await mkdtemp(join(tmpdir(), 'agentdock-cursor-discovery-'));
     try {
       const binDir = join(root, 'bin');
+      const localBinDir = join(root, '.local', 'bin');
       await mkdir(binDir, { recursive: true });
-      const callLog = join(root, 'calls.log');
+      await mkdir(localBinDir, { recursive: true });
+      const ideCallLog = join(root, 'ide-calls.log');
       const fakeCursor = join(binDir, 'cursor');
+      const fakeCursorAgent = join(localBinDir, 'cursor-agent');
       await writeFile(fakeCursor, `#!/bin/sh
-echo "$@" >> ${JSON.stringify(callLog)}
-if [ "$1" != "agent" ]; then
-  echo "Error: No Cursor IDE installation found. Use 'cursor agent' or 'agent' to run the agent." >&2
-  exit 1
-fi
-if [ "$2" = "--list-models" ]; then
+echo "$@" >> ${JSON.stringify(ideCallLog)}
+exit 1
+`, 'utf8');
+      await writeFile(fakeCursorAgent, `#!/bin/sh
+if [ "$1" = "--list-models" ]; then
   echo "Available models"
   echo ""
   echo "auto - Auto (current, default)"
@@ -624,6 +632,7 @@ fi
 exit 1
 `, 'utf8');
       await chmod(fakeCursor, 0o755);
+      await chmod(fakeCursorAgent, 0o755);
 
       const agent = {
         id: 'cursor',
@@ -651,8 +660,7 @@ exit 1
         source: 'cli'
       });
 
-      const logged = (await readFile(callLog, 'utf8')).trim().split('\n');
-      expect(logged).toEqual(['agent --list-models']);
+      await expect(readFile(ideCallLog, 'utf8')).rejects.toThrow();
     } finally {
       resetAgentModelsProbeStateForTests();
       await rm(root, { recursive: true, force: true });

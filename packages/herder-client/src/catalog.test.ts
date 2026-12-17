@@ -74,7 +74,7 @@ describe('discoverHerdrBuiltinAgents', () => {
     });
   });
 
-  it('does not treat bare `cursor` IDE launcher as the Cursor Agent CLI executable', () => {
+  it('does not treat bare `cursor` or desktop Cursor.app IDE launchers as the Cursor Agent CLI executable', () => {
     const discovered = discoverHerdrBuiltinAgents({
       dependencies: {
         commandExists: command => command === 'cursor',
@@ -83,5 +83,29 @@ describe('discoverHerdrBuiltinAgents', () => {
     });
     expect(discovered.some(agent => agent.id === 'cursor')).toBe(false);
     expect(resolveHerdrShellExecutable({ id: 'cursor', command: 'cursor' }, command => command === 'cursor')).toBe('cursor-agent');
+    expect(resolveHerdrShellExecutable({ id: 'cursor', command: '/usr/local/bin/cursor' }, () => true)).toBe('cursor-agent');
+    expect(resolveHerdrShellExecutable({
+      id: 'cursor',
+      command: '/Applications/Cursor.app/Contents/Resources/app/bin/cursor'
+    }, () => true)).toBe('cursor-agent');
+    expect(resolveHerdrShellExecutable({
+      id: 'cursor',
+      command: '/Users/me/.local/bin/cursor-agent'
+    }, () => false)).toBe('/Users/me/.local/bin/cursor-agent');
+  });
+
+  it('does not fall back to desktop `kiro` IDE launcher for Kiro CLI discovery or shell resolution', () => {
+    const discovered = discoverHerdrBuiltinAgents({
+      dependencies: {
+        commandExists: command => command === 'kiro',
+        cliVersion: () => '1.0.0'
+      }
+    });
+    expect(discovered.some(agent => agent.id === 'kiro')).toBe(false);
+    expect(resolveHerdrShellExecutable({ id: 'kiro', command: '/usr/local/bin/kiro' }, () => true)).toBe('kiro-cli-chat');
+    expect(resolveHerdrShellExecutable({
+      id: 'kiro',
+      command: '/Applications/Kiro.app/Contents/MacOS/Kiro'
+    }, () => true)).toBe('kiro-cli-chat');
   });
 });

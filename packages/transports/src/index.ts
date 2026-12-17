@@ -1,11 +1,35 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import readline from 'node:readline';
 import * as pty from 'node-pty';
 import type { AgentConfig, AgentCapabilities } from '@agent-dock/agent-dock-shared';
 import { normalizeAcpxEvent, type NormalizedDriverEvent } from '@agent-dock/agent-dock-acp-client';
 
 export interface ProbeMatrix { acp: boolean; jsonl: boolean; pipe: boolean; pty: boolean }
+
+/**
+ * 在非 Windows 环境下将 `~/.local/bin` 追加到 `PATH` 末尾（去重且保留已有 `PATH` 前置优先级）。
+ */
+export function withLocalBinInPath(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  homeDir?: string
+): NodeJS.ProcessEnv {
+  if (platform === 'win32') return env;
+  const resolvedHome = (homeDir ?? env.HOME ?? homedir()).trim();
+  if (!resolvedHome) return env;
+  const localBin = join(resolvedHome, '.local', 'bin');
+  const currentPath = env.PATH ?? '';
+  const entries = currentPath.split(delimiter).filter(Boolean);
+  if (entries.includes(localBin)) return env;
+  return {
+    ...env,
+    PATH: entries.length > 0 ? `${currentPath}${delimiter}${localBin}` : localBin
+  };
+}
+
 export function commandExists(command: string) {
   if (command.includes('/') || command.includes('\\')) {
     try {
@@ -15,7 +39,10 @@ export function commandExists(command: string) {
       return false;
     }
   }
-  return spawnSync(process.platform === 'win32' ? 'where' : 'which', [command], { stdio: 'ignore' }).status === 0;
+  return spawnSync(process.platform === 'win32' ? 'where' : 'which', [command], {
+    stdio: 'ignore',
+    env: withLocalBinInPath(process.env)
+  }).status === 0;
 }
 
 export function probeAgent(agent: AgentConfig, acpxCommand = 'acpx'): AgentCapabilities {
@@ -35,7 +62,7 @@ export class JsonlTransport {
   constructor(private readonly agent: AgentConfig, private readonly options: ProcessTransportOptions) {}
   async start() {
     if (this.child) return;
-    this.child = spawn(this.agent.command, this.agent.args, { cwd: this.agent.cwd, env: { ...process.env, ...this.agent.env }, detached: process.platform !== 'win32' });
+    this.child = spawn(this.agent.command, this.agent.args, { cwd: this.agent.cwd, env: withLocalBinInPath({ ...process.env, ...this.agent.env }), detached: process.platform !== 'win32' });
     readline.createInterface({ input: this.child.stdout }).on('line', line => { const event = normalizeAcpxEvent(line); if (event) this.options.onEvent(event); });
     readline.createInterface({ input: this.child.stderr }).on('line', line => this.options.onEvent({ type: 'raw_terminal', data: { text: line }, raw: line }));
     this.child.once('exit', code => { this.child = undefined; this.options.onExit?.(code); });
@@ -54,7 +81,8 @@ export class PtyTransport {
   constructor(private readonly agent: AgentConfig, private readonly options: ProcessTransportOptions) {}
   async start() {
     if (this.child) return;
-    const env = Object.fromEntries(Object.entries({ ...process.env, ...this.agent.env }).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+    const rawEnv = Object.fromEntries(Object.entries({ ...process.env, ...this.agent.env }).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+    const env = Object.fromEntries(Object.entries(withLocalBinInPath(rawEnv)).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
     this.child = pty.spawn(this.agent.command, this.agent.args, { name: 'xterm-256color', cwd: this.agent.cwd ?? process.cwd(), env });
     this.child.onData(raw => this.options.onEvent({ type: 'raw_terminal', data: { text: raw }, raw }));
     this.child.onExit(({ exitCode }) => { this.child = undefined; this.options.onExit?.(exitCode); });
