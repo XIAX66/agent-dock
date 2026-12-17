@@ -1,4 +1,9 @@
-import type { LarkReactionRoute } from './reaction-trigger.js';
+import type {
+  LarkReactionMultiBotMode,
+  LarkReactionRoute,
+  LarkReactionSessionScope,
+  LarkReactionTargetScope
+} from './reaction-trigger.js';
 
 export const inboxTiers = ['action', 'fyi', 'noise'] as const;
 export type InboxTier = (typeof inboxTiers)[number];
@@ -89,6 +94,16 @@ export interface LarkAvatarConfig {
   reactionTriggerRoute: LarkReactionRoute;
   /** 忽略机器人/应用添加的表情，默认 true。 */
   reactionTriggerIgnoreBots: boolean;
+  /** 显式绑定负责监听表情事件的本机机器人 appId 列表（空数组表示兼容旧行为，自动监听全部已启用机器人）（#103）。 */
+  reactionTriggerBotAppIds?: string[];
+  /** 表情触发目标消息范围：all_messages（默认）或 own_bot_messages（仅本机器人消息）（#102）。 */
+  reactionTriggerTargetScope?: LarkReactionTargetScope;
+  /** 隐式定向：目标消息由某个机器人发出时，仅对应机器人响应，其余忽略（默认 true）（#102）。 */
+  reactionTriggerDirected?: boolean;
+  /** 同机多机器人同时命中同一人类消息时的仲裁策略：ask（轻量机器人选择卡，默认）或 first（按优先级承接）（#102）。 */
+  reactionTriggerMultiBotMode?: LarkReactionMultiBotMode;
+  /** 独立会话路由的会话复用粒度：chat（同群共用，默认）/ thread（按话题）/ message（每条消息新开）（#104）。 */
+  reactionSessionScope?: LarkReactionSessionScope;
   /** 表情触发轮次结束后，把最终回答静默回复到原消息；默认关。 */
   reactionReplyEnabled: boolean;
   reactionReplyMode: LarkReactionReplyMode;
@@ -140,6 +155,11 @@ export interface PublicLarkAvatarConfig {
   reactionTriggerEmoji: string;
   reactionTriggerRoute: LarkReactionRoute;
   reactionTriggerIgnoreBots: boolean;
+  reactionTriggerBotAppIds: string[];
+  reactionTriggerTargetScope: LarkReactionTargetScope;
+  reactionTriggerDirected: boolean;
+  reactionTriggerMultiBotMode: LarkReactionMultiBotMode;
+  reactionSessionScope: LarkReactionSessionScope;
   reactionReplyEnabled: boolean;
   reactionReplyMode: LarkReactionReplyMode;
   replySignature: string;

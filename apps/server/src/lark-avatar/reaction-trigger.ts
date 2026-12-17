@@ -11,6 +11,18 @@ import { normalizeLarkReactionEmoji } from '@agent-dock/agent-dock-shared';
 export const reactionRoutes = ['ask', 'main', 'independent'] as const;
 export type LarkReactionRoute = (typeof reactionRoutes)[number];
 
+/** 表情触发目标消息范围（#102）：全部消息或仅本机器人发出的消息。 */
+export const reactionTargetScopes = ['all_messages', 'own_bot_messages'] as const;
+export type LarkReactionTargetScope = (typeof reactionTargetScopes)[number];
+
+/** 同机多机器人同时命中同一人类消息时的仲裁策略（#102）：卡片选机器人或按优先级自动承接。 */
+export const reactionMultiBotModes = ['ask', 'first'] as const;
+export type LarkReactionMultiBotMode = (typeof reactionMultiBotModes)[number];
+
+/** 表情触发独立会话的复用粒度（#104）：同群共用、按话题复用、或每条消息新开。 */
+export const reactionSessionScopes = ['chat', 'thread', 'message'] as const;
+export type LarkReactionSessionScope = (typeof reactionSessionScopes)[number];
+
 export interface LarkReactionTriggerSettings {
   /** 关闭时不接收任何 reaction 触发。 */
   enabled: boolean;
@@ -20,6 +32,16 @@ export interface LarkReactionTriggerSettings {
   route: LarkReactionRoute;
   /** 机器人/应用添加的表情是否忽略，默认忽略。 */
   ignoreBots: boolean;
+  /** 显式绑定负责监听表情事件的本机机器人 appId 列表；空数组表示兼容旧行为（任意已启用机器人）。 */
+  botAppIds?: string[];
+  /** 允许触发表情的目标消息范围；默认 all_messages。 */
+  targetScope?: LarkReactionTargetScope;
+  /** 隐式定向（默认开启）：目标消息由某个机器人发出时，仅对应机器人处理，其余机器人按 target_not_self 忽略。 */
+  directed?: boolean;
+  /** 同机多机器人均命中同一人类消息时的仲裁策略；默认 ask（弹轻量机器人选择卡）。 */
+  multiBotMode?: LarkReactionMultiBotMode;
+  /** 独立会话路由的会话复用粒度；默认 chat（同群共用）。 */
+  sessionScope?: LarkReactionSessionScope;
 }
 
 export type LarkReactionOperatorType = 'user' | 'bot' | 'app' | 'unknown';
@@ -49,6 +71,10 @@ export interface LarkReactionMessage {
   position?: number;
   senderId?: string;
   senderName?: string;
+  /** OpenAPI 消息发送者类型（如 user / app / bot），用于多机器人隐式定向（#102）。 */
+  senderType?: string;
+  /** OpenAPI 消息发送者 ID 类型（如 open_id / app_id）。 */
+  senderIdType?: string;
   content: string;
   messageType?: string;
   createTime?: string;
@@ -60,6 +86,10 @@ export type ReactionIgnoreReason =
   | 'emoji_mismatch'
   | 'self_reaction'
   | 'bot_reaction'
+  | 'bot_not_bound'
+  | 'target_not_self'
+  | 'target_not_own_bot'
+  | 'arbitrated_other_bot'
   | 'operator_not_allowed'
   | 'operator_identity_unresolved'
   | 'dispatch_uncertain'
@@ -134,6 +164,129 @@ export function evaluateReactionTrigger(input: {
 
 export function routeFromUnknown(value: unknown): LarkReactionRoute | undefined {
   return reactionRoutes.find(route => route === value);
+}
+
+export function targetScopeFromUnknown(value: unknown): LarkReactionTargetScope | undefined {
+  return reactionTargetScopes.find(scope => scope === value);
+}
+
+export function multiBotModeFromUnknown(value: unknown): LarkReactionMultiBotMode | undefined {
+  return reactionMultiBotModes.find(mode => mode === value);
+}
+
+export function sessionScopeFromUnknown(value: unknown): LarkReactionSessionScope | undefined {
+  return reactionSessionScopes.find(scope => scope === value);
+}
+
+/** 校验某个本机机器人应用是否被绑定用于接收表情触发（空列表表示兼容旧配置，接受全部已启用机器人）。 */
+export function isBotBoundForReaction(
+  appId: string | undefined,
+  boundBotAppIds: readonly string[] | undefined
+): boolean {
+  if (!boundBotAppIds || boundBotAppIds.length === 0) return true;
+  const trimmed = appId?.trim();
+  if (!trimmed) return false;
+  return boundBotAppIds.includes(trimmed);
+}
+
+/** 判断目标消息是否由当前机器人应用自身发出（同时支持 app_id 与 bot open_id 匹配）。 */
+export function isMessageFromBot(
+  message: Pick<LarkReactionMessage, 'senderId' | 'senderType' | 'senderIdType'>,
+  bot: { appId?: string; botOpenId?: string }
+): boolean {
+  const sid = message.senderId?.trim();
+  if (!sid) return false;
+  const appId = bot.appId?.trim();
+  const botOpenId = bot.botOpenId?.trim();
+  if (appId && sid === appId) return true;
+  if (botOpenId && sid === botOpenId) return true;
+  return false;
+}
+
+/** 判断目标消息是否由机器人/应用发出（用于隐式定向与目标范围过滤）。 */
+export function isBotAuthoredMessage(
+  message: Pick<LarkReactionMessage, 'senderId' | 'senderType' | 'senderIdType'>,
+  knownBotIds?: ReadonlySet<string>
+): boolean {
+  const senderType = message.senderType?.trim().toLowerCase();
+  const senderIdType = message.senderIdType?.trim().toLowerCase();
+  const sid = message.senderId?.trim() ?? '';
+  if (senderType === 'app' || senderType === 'bot') return true;
+  if (senderIdType === 'app_id') return true;
+  if (sid.startsWith('cli_')) return true;
+  if (sid && knownBotIds?.has(sid)) return true;
+  return false;
+}
+
+export type ReactionTargetDecision =
+  | { allow: true; ownedBySelf: boolean; botAuthored: boolean }
+  | { allow: false; reason: 'target_not_self' | 'target_not_own_bot' };
+
+/**
+ * 评估目标消息是否命中当前机器人的触发范围（#102）：
+ * - 若目标消息由当前机器人自己发出：始终放行（ownedBySelf=true，隐式定向直接命中，不弹多机仲裁卡）；
+ * - 若目标消息由其他机器人发出：在 own_bot_messages 或 directed=true（默认）时按 target_not_self 忽略；
+ * - 若目标消息由人类发出：在 own_bot_messages 时按 target_not_own_bot 忽略，否则放行。
+ */
+export function evaluateReactionMessageTarget(input: {
+  message: Pick<LarkReactionMessage, 'senderId' | 'senderType' | 'senderIdType'>;
+  targetScope?: LarkReactionTargetScope;
+  directed?: boolean;
+  appId?: string;
+  botOpenId?: string;
+  knownBotIds?: ReadonlySet<string>;
+}): ReactionTargetDecision {
+  const scope = input.targetScope ?? 'all_messages';
+  const directed = input.directed !== false;
+  const ownedBySelf = isMessageFromBot(input.message, {
+    ...(input.appId ? { appId: input.appId } : {}),
+    ...(input.botOpenId ? { botOpenId: input.botOpenId } : {})
+  });
+  if (ownedBySelf) {
+    return { allow: true, ownedBySelf: true, botAuthored: true };
+  }
+  const botAuthored = isBotAuthoredMessage(input.message, input.knownBotIds);
+  if (botAuthored) {
+    if (scope === 'own_bot_messages' || directed) {
+      return { allow: false, reason: 'target_not_self' };
+    }
+    return { allow: true, ownedBySelf: false, botAuthored: true };
+  }
+  if (scope === 'own_bot_messages') {
+    return { allow: false, reason: 'target_not_own_bot' };
+  }
+  return { allow: true, ownedBySelf: false, botAuthored: false };
+}
+
+/**
+ * 计算表情触发独立会话的 sourceId（#104）：
+ * - chat（默认）：同群共用 `lark-reaction:${chatId}`
+ * - thread：真话题内按话题复用 `lark-reaction:${chatId}:${threadAnchor}`，主消息流按群复用 `lark-reaction:${chatId}`
+ * - message：兼容旧行为 `lark-reaction:${chatId}:${threadId || messageId}`
+ */
+export function reactionSessionSourceId(
+  message: Pick<LarkReactionMessage, 'chatId' | 'messageId' | 'threadId' | 'rootId' | 'position' | 'chatType'>,
+  scope: LarkReactionSessionScope = 'chat',
+  isRealThread?: boolean
+): string {
+  if (scope === 'chat') {
+    return `lark-reaction:${message.chatId}`;
+  }
+  if (scope === 'thread') {
+    const tid = message.threadId?.trim() ?? '';
+    const distinctThread = Boolean(tid && tid !== message.messageId.trim());
+    const inThread = isRealThread ?? (
+      message.chatType === 'topic'
+      || (distinctThread && (tid.startsWith('omt_') || typeof message.position !== 'number' || message.position < 0))
+    );
+    if (inThread) {
+      const anchor = (distinctThread ? tid : '') || message.rootId?.trim() || message.messageId;
+      return `lark-reaction:${message.chatId}:${anchor}`;
+    }
+    return `lark-reaction:${message.chatId}`;
+  }
+  const scopeId = message.threadId || message.messageId;
+  return `lark-reaction:${message.chatId}:${scopeId}`;
 }
 
 const clip = (value: string, limit: number): string =>

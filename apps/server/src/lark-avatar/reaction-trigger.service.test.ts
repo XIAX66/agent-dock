@@ -204,6 +204,7 @@ const harness = (input: {
     mainSession,
     clientFactory: () => client.client,
     clock: now,
+    reactionArbitrationWindowMs: 25,
     log: { info: () => undefined, warn: msg => { warnings.push(msg); } }
   });
   services.push(service);
@@ -521,14 +522,39 @@ describe('Lark avatar reaction trigger', () => {
     expect(noPortRestart.warnings.some(msg => String(msg).includes('降级为不自动回复'))).toBe(true);
   });
 
-  it('creates an independent session for the message thread', async () => {
-    const { service, started, dispatched } = harness({ config: { reactionTriggerRoute: 'independent' } });
-    const result = await service.handleReaction({ ...userReaction, messageId: 'om_target' }, port());
-    expect(result).toMatchObject({ ok: true, action: 'trigger', sessionId: 'ses_1' });
-    expect(started[0]).toMatchObject({ source: 'lark-avatar-reaction', sourceId: 'lark-reaction:oc_chat:om_target' });
-    expect(dispatched).toHaveLength(1);
-    expect(dispatched[0]).toMatchObject({ sessionId: 'ses_1' });
-    expect(dispatched[0]!.origin).toBeUndefined();
+  it('creates an independent session according to reactionSessionScope (chat default, thread, message) (#104)', async () => {
+    // 默认 chat 粒度：同群连续对不同消息贴表情复用同一个会话
+    const byChat = harness({ config: { reactionTriggerRoute: 'independent' } });
+    const first = await byChat.service.handleReaction({ ...userReaction, messageId: 'om_target' }, port());
+    expect(first).toMatchObject({ ok: true, action: 'trigger', sessionId: 'ses_1' });
+    expect(byChat.started[0]).toMatchObject({ source: 'lark-avatar-reaction', sourceId: 'lark-reaction:oc_chat' });
+    expect(byChat.dispatched).toHaveLength(1);
+    expect(byChat.dispatched[0]).toMatchObject({ sessionId: 'ses_1' });
+    expect(byChat.dispatched[0]!.origin).toBeUndefined();
+
+    const second = await byChat.service.handleReaction(
+      { ...userReaction, messageId: 'om_other' },
+      port({ getMessage: vi.fn(async () => ({ ...message, messageId: 'om_other' })) })
+    );
+    expect(second).toMatchObject({ ok: true, action: 'trigger', sessionId: 'ses_1' });
+    expect(byChat.started).toHaveLength(1);
+
+    // thread 粒度：真话题按话题复用，主消息流按群复用
+    const byThread = harness({ config: { reactionTriggerRoute: 'independent', reactionSessionScope: 'thread' } });
+    await byThread.service.handleReaction(
+      { ...userReaction, messageId: 'om_main_top' },
+      port({ getMessage: vi.fn(async () => ({ ...message, messageId: 'om_main_top' })) })
+    );
+    await byThread.service.handleReaction(
+      { ...userReaction, messageId: 'om_in_thread' },
+      port({ getMessage: vi.fn(async () => ({ ...message, messageId: 'om_in_thread', threadId: 'omt_42' })) })
+    );
+    expect(byThread.started.map(s => s.sourceId)).toEqual(['lark-reaction:oc_chat', 'lark-reaction:oc_chat:omt_42']);
+
+    // message 粒度：兼容旧行为，每条消息单独起新会话
+    const byMessage = harness({ config: { reactionTriggerRoute: 'independent', reactionSessionScope: 'message' } });
+    await byMessage.service.handleReaction({ ...userReaction, messageId: 'om_target' }, port());
+    expect(byMessage.started[0]).toMatchObject({ source: 'lark-avatar-reaction', sourceId: 'lark-reaction:oc_chat:om_target' });
   });
 
   it('asks first, then dispatches only after an authorised card action', async () => {
@@ -973,5 +999,227 @@ describe('Lark avatar reaction authorization and failure classification', () => 
       }
     });
     expect(diag.outboundReactionStats?.lastFailed?.failed[0]?.error).toContain('message not found');
+  });
+});
+
+describe('Lark avatar multi-bot binding, direction & arbitration (#102/#103)', () => {
+  it('filters unbound bots before claiming lock and records per-app attempts without clobbering bound outcome (#103)', async () => {
+    const { service, mainDispatches } = harness({
+      config: { reactionTriggerBotAppIds: ['cli_bound'] },
+      mainSessionId: 'ses_main'
+    });
+    const unboundPort = port();
+    const boundPort = port();
+
+    // 非绑定机器人先到达：必须忽略且不拉消息、不抢占锁
+    const ignored = await service.handleReaction(
+      { ...userReaction, actionTime: '5000', appId: 'cli_other' },
+      unboundPort,
+      { appId: 'cli_other', botName: '无关机器人' }
+    );
+    expect(ignored).toMatchObject({ ok: false, action: 'ignore', reason: 'bot_not_bound' });
+    expect(unboundPort.getMessage).not.toHaveBeenCalled();
+
+    // 绑定机器人随后到达：正常触发
+    const triggered = await service.handleReaction(
+      { ...userReaction, actionTime: '5000', appId: 'cli_bound' },
+      boundPort,
+      { appId: 'cli_bound', botName: '绑定机器人' }
+    );
+    expect(triggered).toMatchObject({ ok: true, action: 'trigger', sessionId: 'ses_main' });
+    expect(mainDispatches).toHaveLength(1);
+
+    // 另一非绑定机器人在绑定机器人之后到达：不得覆盖顶层 outcome，但记录在 appAttempts
+    await service.handleReaction(
+      { ...userReaction, actionTime: '5000', appId: 'cli_third' },
+      unboundPort,
+      { appId: 'cli_third', botName: '第三个机器人' }
+    );
+    const diag = service.reactionDiagnostics();
+    expect(diag.lastEvent?.outcome).toBe('triggered:main');
+    expect(diag.lastEvent?.appId).toBe('cli_bound');
+    expect(diag.lastEvent?.appAttempts?.map(a => `${a.appId}:${a.outcome}`)).toEqual([
+      'cli_other:ignored:bot_not_bound',
+      'cli_bound:triggered:main',
+      'cli_third:ignored:bot_not_bound'
+    ]);
+  });
+
+  it('implicitly directs bot-authored messages to the sending bot without lock poisoning (#102)', async () => {
+    const { service, mainDispatches } = harness({
+      config: { reactionTriggerDirected: true, reactionTriggerTargetScope: 'all_messages' },
+      mainSessionId: 'ses_main'
+    });
+    const botBMessage = { ...message, messageId: 'om_from_b', senderId: 'cli_bot_b', senderType: 'app', senderIdType: 'app_id' };
+    const portA = port({ getMessage: vi.fn(async () => botBMessage) });
+    const portB = port({ getMessage: vi.fn(async () => botBMessage) });
+    const commonEvent = { ...userReaction, messageId: 'om_from_b', actionTime: '6000' };
+
+    // Bot A 先收到事件：识别到是 Bot B 发出的消息，按 target_not_self 忽略且不抢账本锁
+    const resA = await service.handleReaction(commonEvent, portA, {
+      appId: 'cli_bot_a',
+      botName: 'Bot A',
+      eligibleBotAppIds: ['cli_bot_a', 'cli_bot_b']
+    });
+    expect(resA).toMatchObject({ ok: false, action: 'ignore', reason: 'target_not_self' });
+
+    // Bot B 后收到事件：精准命中 ownedBySelf，零延迟直接触发（不弹选择卡）
+    const resB = await service.handleReaction(commonEvent, portB, {
+      appId: 'cli_bot_b',
+      botName: 'Bot B',
+      eligibleBotAppIds: ['cli_bot_a', 'cli_bot_b']
+    });
+    expect(resB).toMatchObject({ ok: true, action: 'trigger', sessionId: 'ses_main' });
+    expect(portA.sendAskCard).not.toHaveBeenCalled();
+    expect(portB.sendAskCard).not.toHaveBeenCalled();
+    expect(mainDispatches).toHaveLength(1);
+  });
+
+  it('enforces own_bot_messages target scope by appId and botOpenId (#102)', async () => {
+    const { service, mainDispatches } = harness({
+      config: { reactionTriggerTargetScope: 'own_bot_messages' },
+      mainSessionId: 'ses_main'
+    });
+    // 人类消息被忽略
+    const humanRes = await service.handleReaction(
+      { ...userReaction, messageId: 'om_human', actionTime: '7000' },
+      port({ getMessage: vi.fn(async () => ({ ...message, messageId: 'om_human', senderId: 'ou_alice', senderType: 'user' })) }),
+      { appId: 'cli_bot_a', botOpenId: 'ou_bot_a' }
+    );
+    expect(humanRes).toMatchObject({ ok: false, action: 'ignore', reason: 'target_not_own_bot' });
+
+    // 自己通过 botOpenId 发出的消息正常触发
+    const ownRes = await service.handleReaction(
+      { ...userReaction, messageId: 'om_own', actionTime: '7001' },
+      port({ getMessage: vi.fn(async () => ({ ...message, messageId: 'om_own', senderId: 'ou_bot_a', senderType: 'app', senderIdType: 'open_id' })) }),
+      { appId: 'cli_bot_a', botOpenId: 'ou_bot_a' }
+    );
+    expect(ownRes).toMatchObject({ ok: true, action: 'trigger', sessionId: 'ses_main' });
+    expect(mainDispatches).toHaveLength(1);
+  });
+
+  it('arbitrates same-daemon multi-bot human message collisions with a single bot-choice card and routes reply to chosen bot (#102)', async () => {
+    const { service, runtime, mainDispatches, store } = harness({
+      config: { reactionTriggerMultiBotMode: 'ask', reactionTriggerRoute: 'main', reactionReplyEnabled: true },
+      mainSessionId: 'ses_main'
+    });
+    let listener: ((event: any) => void) | undefined;
+    runtime.subscribe = (_id, next) => { listener = next; return () => { listener = undefined; }; };
+
+    const sendAskCardA = vi.fn(async () => ({ messageId: 'om_bot_select_card' }));
+    const updateAskCardA = vi.fn(async () => undefined);
+    const replyTextA = vi.fn(async () => ({ messageId: 'om_reply_a' }));
+    const sendAskCardB = vi.fn(async () => ({ messageId: 'om_should_not_send' }));
+    const updateAskCardB = vi.fn(async () => undefined);
+    const replyTextB = vi.fn(async () => ({ messageId: 'om_reply_b' }));
+
+    const portA = port({ sendAskCard: sendAskCardA, updateAskCard: updateAskCardA, replyText: replyTextA });
+    const portB = port({ sendAskCard: sendAskCardB, updateAskCard: updateAskCardB, replyText: replyTextB });
+    const sharedEvent = { ...userReaction, messageId: 'om_multi_human', actionTime: '8000' };
+
+    const [resA, resB] = await Promise.all([
+      service.handleReaction(sharedEvent, portA, {
+        appId: 'cli_bot_a',
+        botName: '研发助手 A',
+        eligibleBotAppIds: ['cli_bot_a', 'cli_bot_b'],
+        botPriorityOrder: ['cli_bot_a', 'cli_bot_b']
+      }),
+      service.handleReaction(sharedEvent, portB, {
+        appId: 'cli_bot_b',
+        botName: '运维助手 B',
+        eligibleBotAppIds: ['cli_bot_a', 'cli_bot_b'],
+        botPriorityOrder: ['cli_bot_a', 'cli_bot_b']
+      })
+    ]);
+
+    expect(resA).toMatchObject({ ok: true, action: 'awaiting_route' });
+    expect(resB).toMatchObject({ ok: false, action: 'ignore', reason: 'arbitrated_other_bot' });
+    expect(sendAskCardA).toHaveBeenCalledTimes(1);
+    expect(sendAskCardB).not.toHaveBeenCalled();
+    expect(sendAskCardA).toHaveBeenCalledWith(expect.objectContaining({
+      candidates: [
+        { appId: 'cli_bot_a', name: '研发助手 A' },
+        { appId: 'cli_bot_b', name: '运维助手 B' }
+      ],
+      defaultRoute: 'main'
+    }));
+
+    // 用户点击卡片选择 Bot B：必须用发卡方 Bot A 更新原卡，同时用被选中的 Bot B 发最终静默回复！
+    const triggerKey = store.listReactionTriggers()[0]!.key;
+    const resolved = await service.resolveReactionRoute({
+      value: { action: 'avatar_reaction_route', trigger_id: triggerKey, route: 'main', app_id: 'cli_bot_b' },
+      operatorId: 'ou_me',
+      appId: 'cli_bot_a',
+      authorize: () => true,
+      port: portA
+    });
+    expect(resolved).toMatchObject({ type: 'success' });
+    expect(resolved?.content).toContain('运维助手 B');
+    expect(updateAskCardA).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_bot_select_card', ok: true }));
+    expect(updateAskCardB).not.toHaveBeenCalled();
+    expect(mainDispatches).toHaveLength(1);
+
+    listener?.({ type: 'task', data: { task: { id: 'task_main_1', status: 'completed', finalText: '由运维助手 B 回复' } } });
+    expect(replyTextB).toHaveBeenCalledWith(expect.objectContaining({ text: '由运维助手 B 回复' }));
+    expect(replyTextA).not.toHaveBeenCalled();
+  });
+
+  it('supports deterministic priority arbitration (first mode), single-bot direct execution, and cancel action (#102)', async () => {
+    // 1. first 模式：优先级最高的 bot 自动执行，其余按 arbitrated_other_bot 忽略
+    const firstMode = harness({
+      config: { reactionTriggerMultiBotMode: 'first', reactionTriggerRoute: 'main' },
+      mainSessionId: 'ses_main'
+    });
+    const ev1 = { ...userReaction, messageId: 'om_first', actionTime: '9001' };
+    const [rB, rA] = await Promise.all([
+      firstMode.service.handleReaction(ev1, port(), {
+        appId: 'cli_bot_b',
+        botName: 'Bot B',
+        eligibleBotAppIds: ['cli_bot_a', 'cli_bot_b'],
+        botPriorityOrder: ['cli_bot_a', 'cli_bot_b']
+      }),
+      firstMode.service.handleReaction(ev1, port(), {
+        appId: 'cli_bot_a',
+        botName: 'Bot A',
+        eligibleBotAppIds: ['cli_bot_a', 'cli_bot_b'],
+        botPriorityOrder: ['cli_bot_a', 'cli_bot_b']
+      })
+    ]);
+    expect(rA).toMatchObject({ ok: true, action: 'trigger' });
+    expect(rB).toMatchObject({ ok: false, action: 'ignore', reason: 'arbitrated_other_bot' });
+    expect(firstMode.mainDispatches).toHaveLength(1);
+
+    // 2. 只有 1 个在线机器人真正收到事件（另一个不在该群）：窗口结束后直接执行，不弹多余选择卡
+    const soleBot = harness({
+      config: { reactionTriggerMultiBotMode: 'ask', reactionTriggerRoute: 'main' },
+      mainSessionId: 'ses_main'
+    });
+    const solePort = port();
+    const soleRes = await soleBot.service.handleReaction(
+      { ...userReaction, messageId: 'om_sole', actionTime: '9002' },
+      solePort,
+      {
+        appId: 'cli_bot_a',
+        botName: 'Bot A',
+        eligibleBotAppIds: ['cli_bot_a', 'cli_bot_b']
+      }
+    );
+    expect(soleRes).toMatchObject({ ok: true, action: 'trigger' });
+    expect(solePort.sendAskCard).not.toHaveBeenCalled();
+
+    // 3. 选择卡支持 cancel 取消
+    const cancelCase = harness({ config: { reactionTriggerRoute: 'ask' }, mainSessionId: 'ses_main' });
+    const cancelPort = port();
+    await cancelCase.service.handleReaction({ ...userReaction, messageId: 'om_cancel', actionTime: '9003' }, cancelPort);
+    const cancelKey = cancelCase.store.listReactionTriggers()[0]!.key;
+    const cancelled = await cancelCase.service.resolveReactionRoute({
+      value: { action: 'avatar_reaction_route', trigger_id: cancelKey, route: 'cancel' },
+      operatorId: 'ou_me',
+      authorize: () => true,
+      port: cancelPort
+    });
+    expect(cancelled).toMatchObject({ type: 'success', content: '已取消' });
+    expect(cancelCase.store.reactionTrigger(cancelKey)).toMatchObject({ state: 'ignored', reason: 'cancelled_by_user' });
+    expect(cancelCase.mainDispatches).toHaveLength(0);
   });
 });

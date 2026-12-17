@@ -2,9 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { larkReactionEmojiOptions } from '@agent-dock/agent-dock-shared';
 import {
   buildReactionPrompt,
+  evaluateReactionMessageTarget,
   evaluateReactionTrigger,
+  isBotAuthoredMessage,
+  isBotBoundForReaction,
+  isMessageFromBot,
   isReactionTriggerId,
   normalizeReactionEmoji,
+  reactionSessionSourceId,
   reactionSummary,
   reactionTriggerKey,
   routeFromUnknown
@@ -144,5 +149,93 @@ describe('routeFromUnknown', () => {
     expect(routeFromUnknown('independent')).toBe('independent');
     expect(routeFromUnknown('private_chat')).toBeUndefined();
     expect(routeFromUnknown('nope')).toBeUndefined();
+  });
+});
+
+describe('multi-bot binding, implicit direction and target scope (#102/#103)', () => {
+  it('allows any bot when bound list is empty, and restricts to bound bots when non-empty', () => {
+    expect(isBotBoundForReaction('cli_a', [])).toBe(true);
+    expect(isBotBoundForReaction('cli_a', undefined)).toBe(true);
+    expect(isBotBoundForReaction('cli_a', ['cli_a'])).toBe(true);
+    expect(isBotBoundForReaction('cli_b', ['cli_a'])).toBe(false);
+    expect(isBotBoundForReaction(undefined, ['cli_a'])).toBe(false);
+  });
+
+  it('matches bot-authored messages by appId, botOpenId, senderType or knownBotIds', () => {
+    const botMsgByAppId = { senderId: 'cli_bot_a', senderType: 'app', senderIdType: 'app_id' };
+    const botMsgByOpenId = { senderId: 'ou_bot_a', senderType: 'app', senderIdType: 'open_id' };
+    const humanMsg = { senderId: 'ou_alice', senderType: 'user', senderIdType: 'open_id' };
+
+    expect(isMessageFromBot(botMsgByAppId, { appId: 'cli_bot_a' })).toBe(true);
+    expect(isMessageFromBot(botMsgByOpenId, { appId: 'cli_bot_a', botOpenId: 'ou_bot_a' })).toBe(true);
+    expect(isMessageFromBot(humanMsg, { appId: 'cli_bot_a', botOpenId: 'ou_bot_a' })).toBe(false);
+    expect(isBotAuthoredMessage(botMsgByAppId)).toBe(true);
+    expect(isBotAuthoredMessage(humanMsg)).toBe(false);
+    expect(isBotAuthoredMessage({ senderId: 'ou_bot_b' }, new Set(['ou_bot_b']))).toBe(true);
+  });
+
+  it('enforces implicit bot direction and own_bot_messages target scope', () => {
+    const botBMsg = { senderId: 'cli_bot_b', senderType: 'app', senderIdType: 'app_id' };
+    const humanMsg = { senderId: 'ou_alice', senderType: 'user', senderIdType: 'open_id' };
+
+    // 隐式定向开启（默认）：Bot B 发出的消息，只有 Bot B 命中，Bot A 按 target_not_self 忽略
+    expect(evaluateReactionMessageTarget({
+      message: botBMsg,
+      targetScope: 'all_messages',
+      directed: true,
+      appId: 'cli_bot_a'
+    })).toEqual({ allow: false, reason: 'target_not_self' });
+    expect(evaluateReactionMessageTarget({
+      message: botBMsg,
+      targetScope: 'all_messages',
+      directed: true,
+      appId: 'cli_bot_b'
+    })).toEqual({ allow: true, ownedBySelf: true, botAuthored: true });
+
+    // 关闭隐式定向时，all_messages 允许其他机器人响应
+    expect(evaluateReactionMessageTarget({
+      message: botBMsg,
+      targetScope: 'all_messages',
+      directed: false,
+      appId: 'cli_bot_a'
+    })).toEqual({ allow: true, ownedBySelf: false, botAuthored: true });
+
+    // own_bot_messages：忽略人类消息（target_not_own_bot）和其他机器人消息（target_not_self）
+    expect(evaluateReactionMessageTarget({
+      message: humanMsg,
+      targetScope: 'own_bot_messages',
+      directed: true,
+      appId: 'cli_bot_a'
+    })).toEqual({ allow: false, reason: 'target_not_own_bot' });
+    expect(evaluateReactionMessageTarget({
+      message: botBMsg,
+      targetScope: 'own_bot_messages',
+      directed: true,
+      appId: 'cli_bot_a'
+    })).toEqual({ allow: false, reason: 'target_not_self' });
+    expect(evaluateReactionMessageTarget({
+      message: botBMsg,
+      targetScope: 'own_bot_messages',
+      directed: true,
+      appId: 'cli_bot_b'
+    })).toEqual({ allow: true, ownedBySelf: true, botAuthored: true });
+  });
+});
+
+describe('reactionSessionSourceId (#104)', () => {
+  it('supports chat, thread (respecting #113 real thread detection), and message scopes', () => {
+    const mainStreamMsg = { chatId: 'oc_group_1', messageId: 'om_1', chatType: 'group' };
+    const defaultWebThreadMsg = { chatId: 'oc_group_1', messageId: 'om_2', threadId: 'om_2', position: 5, chatType: 'group' };
+    const realThreadMsg = { chatId: 'oc_group_1', messageId: 'om_3', threadId: 'omt_topic_1', chatType: 'group' };
+
+    expect(reactionSessionSourceId(mainStreamMsg, 'chat')).toBe('lark-reaction:oc_group_1');
+    expect(reactionSessionSourceId(realThreadMsg, 'chat')).toBe('lark-reaction:oc_group_1');
+
+    expect(reactionSessionSourceId(mainStreamMsg, 'thread')).toBe('lark-reaction:oc_group_1');
+    expect(reactionSessionSourceId(defaultWebThreadMsg, 'thread')).toBe('lark-reaction:oc_group_1');
+    expect(reactionSessionSourceId(realThreadMsg, 'thread')).toBe('lark-reaction:oc_group_1:omt_topic_1');
+
+    expect(reactionSessionSourceId(mainStreamMsg, 'message')).toBe('lark-reaction:oc_group_1:om_1');
+    expect(reactionSessionSourceId(realThreadMsg, 'message')).toBe('lark-reaction:oc_group_1:omt_topic_1');
   });
 });

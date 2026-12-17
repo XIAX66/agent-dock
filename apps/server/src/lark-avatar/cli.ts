@@ -430,23 +430,52 @@ const formatDiagnosticsEvent = (value: unknown): string => {
   if (!value || typeof value !== 'object') return '还没有收到 reaction 事件。';
   const event = value as Record<string, unknown>;
   const who = [event.operatorType, event.operatorId].filter(Boolean).join('/');
+  const bot = event.botName ? ` [${String(event.botName)}]` : event.appId ? ` [${String(event.appId)}]` : '';
   const target = [event.sessionId ? `session=${String(event.sessionId)}` : '', event.taskId ? `task=${String(event.taskId)}` : ''].filter(Boolean).join(' ');
-  return [
-    `${String(event.at ?? '')}  ${String(event.emojiType ?? '')}  ${who || 'unknown'}`,
+  const lines = [
+    `${String(event.at ?? '')}  ${String(event.emojiType ?? '')}  ${who || 'unknown'}${bot}`,
     `  ${String(event.outcome ?? '')}${event.detail ? `：${String(event.detail)}` : ''}${target ? `  ${target}` : ''}`
-  ].join('\n');
+  ];
+  const attempts = Array.isArray(event.appAttempts) ? event.appAttempts as Array<Record<string, unknown>> : [];
+  if (attempts.length > 1) {
+    for (const attempt of attempts) {
+      const label = attempt.botName ? `${String(attempt.botName)} (${String(attempt.appId ?? '')})` : String(attempt.appId ?? '');
+      lines.push(`    · ${label} → ${String(attempt.outcome ?? '')}${attempt.detail ? `（${String(attempt.detail)}）` : ''}`);
+    }
+  }
+  return lines.join('\n');
 };
 
 export function formatLarkAvatarDiagnostics(result: Record<string, unknown>): string {
   const triggers = Array.isArray(result.triggers) ? result.triggers as Array<Record<string, unknown>> : [];
-  const lines = ['最近一次表情事件：', formatDiagnosticsEvent(result.lastEvent), '', `最近 ${triggers.length} 条触发账本：`];
+  const source = result.source && typeof result.source === 'object' ? result.source as Record<string, unknown> : undefined;
+  const lines: string[] = [];
+  if (source) {
+    const bound = Array.isArray(source.boundBotAppIds) ? source.boundBotAppIds.map(String) : [];
+    const bots = Array.isArray(source.bots) ? source.bots as Array<Record<string, unknown>> : [];
+    const uncovered = Array.isArray(source.uncoveredListenChats) ? source.uncoveredListenChats as Array<Record<string, unknown>> : [];
+    lines.push(
+      `事件通道：绑定=${bound.length ? bound.join(', ') : '自动（全部已启用机器人）'}  状态=${String(source.bindingState ?? (source.listenerActive ? 'active' : 'inactive'))}`
+    );
+    for (const bot of bots) {
+      const tag = bot.bound ? '[已绑定]' : '[未绑定]';
+      const status = bot.activeListening ? '监听中' : bot.listening ? '连接中/离线' : '未监听';
+      const chats = typeof bot.chatCount === 'number' ? ` · 已入群 ${bot.chatCount} 个` : bot.chatListError ? ` · 群列表拉取受限` : '';
+      lines.push(`  - ${tag} ${String(bot.name ?? bot.appId ?? '')} (${String(bot.appId ?? '')}) ${status}${bot.reactionResponseEnabled === false ? ' · 表情回应已关' : ''}${chats}`);
+    }
+    if (uncovered.length > 0) {
+      lines.push(`  ⚠️ 监听白名单中有 ${uncovered.length} 个群未加入所选机器人：${uncovered.map(c => String(c.name || c.chatId || '')).join('、')}`);
+    }
+    lines.push('');
+  }
+  lines.push('最近一次表情事件：', formatDiagnosticsEvent(result.lastEvent), '', `最近 ${triggers.length} 条触发账本：`);
   if (!triggers.length) lines.push('- 暂无记录');
   for (const trigger of triggers) {
     lines.push(`- ${String(trigger.createdAt ?? '')} [${String(trigger.key ?? '')}] ${String(trigger.emoji ?? '')} ${String(trigger.state ?? '')}`
       + `${trigger.reason ? `（${String(trigger.reason)}）` : ''}${trigger.taskId ? ` task=${String(trigger.taskId)}` : ''}`);
   }
   if (!result.lastEvent) {
-    lines.push('', '如果已经在飞书加过表情：确认机器人已在目标会话、应用已订阅 im.message.reaction.created_v1、且替身监听未暂停。');
+    lines.push('', '如果已经在飞书加过表情：确认已绑定的本机机器人已在目标群聊中、应用已订阅 im.message.reaction.created_v1、且替身监听未暂停。');
   }
   return `${lines.join('\n')}\n`;
 }
@@ -515,6 +544,12 @@ export interface LarkAvatarConfigSetCliOptions extends LarkAvatarCommonCliOption
   reactionRoute?: string;
   reactionIgnoreBots?: boolean;
   noReactionIgnoreBots?: boolean;
+  reactionBots?: string;
+  reactionTargetScope?: string;
+  reactionDirected?: boolean;
+  noReactionDirected?: boolean;
+  reactionMultiBot?: string;
+  reactionSessionScope?: string;
   replySignature?: string;
   agentTimeout?: string;
   agent?: string;
@@ -587,7 +622,7 @@ export async function runLarkAvatarConfigShow(options: LarkAvatarCommonCliOption
     `消息路由：${cfg.messageRoute === 'main' ? '主会话' : '独立替身会话'}`,
     `上下文：最近 ${String(cfg.contextMessages ?? 12)} 条（范围=${String(cfg.contextScope ?? 'anchor')}）`,
     `记录保留：上限 ${Number(cfg.inboxMaxItems ?? 60) === 0 ? '不限制' : `${String(cfg.inboxMaxItems)} 条`} · 提醒阈值 ${Number(cfg.inboxCleanupWarnThreshold ?? 200) === 0 ? '关闭' : `${String(cfg.inboxCleanupWarnThreshold)} 条`}`,
-    `表情触发：${cfg.reactionTriggerEnabled ? `开启（emoji=${String(cfg.reactionTriggerEmoji ?? 'OK')} · 路由=${String(cfg.reactionTriggerRoute ?? 'main')}）` : '关闭'}`,
+    `表情触发：${cfg.reactionTriggerEnabled ? `开启（emoji=${String(cfg.reactionTriggerEmoji ?? 'OK')} · 路由=${String(cfg.reactionTriggerRoute ?? 'main')} · 复用=${String(cfg.reactionSessionScope ?? 'chat')} · 绑定Bot=${Array.isArray(cfg.reactionTriggerBotAppIds) && cfg.reactionTriggerBotAppIds.length ? cfg.reactionTriggerBotAppIds.join(',') : '自动全部'} · 范围=${String(cfg.reactionTriggerTargetScope ?? 'all_messages')} · 隐式定向=${cfg.reactionTriggerDirected === false ? '关' : '开'} · 多机仲裁=${String(cfg.reactionTriggerMultiBotMode ?? 'ask')}）` : '关闭'}`,
     `执行器：Agent=${String(cfg.agentId || '默认')}  Model=${String(cfg.model || '默认')}  Workspace=${String(cfg.workspace || '默认')}`
   ];
   return `${lines.join('\n')}\n`;
@@ -635,6 +670,32 @@ export async function runLarkAvatarConfigSet(options: LarkAvatarConfigSetCliOpti
   }
   if (options.reactionIgnoreBots) patch.reactionTriggerIgnoreBots = true;
   if (options.noReactionIgnoreBots) patch.reactionTriggerIgnoreBots = false;
+  if (options.reactionBots !== undefined) {
+    const raw = options.reactionBots.trim();
+    patch.reactionTriggerBotAppIds = !raw || raw === 'auto' || raw === 'all' || raw === 'none'
+      ? []
+      : raw.split(',').map(s => s.trim()).filter(Boolean);
+  }
+  if (options.reactionTargetScope !== undefined) {
+    if (options.reactionTargetScope !== 'all_messages' && options.reactionTargetScope !== 'own_bot_messages') {
+      throw new Error('--reaction-target-scope 必须是 all_messages 或 own_bot_messages');
+    }
+    patch.reactionTriggerTargetScope = options.reactionTargetScope;
+  }
+  if (options.reactionDirected) patch.reactionTriggerDirected = true;
+  if (options.noReactionDirected) patch.reactionTriggerDirected = false;
+  if (options.reactionMultiBot !== undefined) {
+    if (options.reactionMultiBot !== 'ask' && options.reactionMultiBot !== 'first') {
+      throw new Error('--reaction-multi-bot 必须是 ask 或 first');
+    }
+    patch.reactionTriggerMultiBotMode = options.reactionMultiBot;
+  }
+  if (options.reactionSessionScope !== undefined) {
+    if (!['chat', 'thread', 'message'].includes(options.reactionSessionScope)) {
+      throw new Error('--reaction-session-scope 必须是 chat / thread / message');
+    }
+    patch.reactionSessionScope = options.reactionSessionScope;
+  }
   if (options.replySignature !== undefined) patch.replySignature = options.replySignature;
   if (options.agentTimeout !== undefined) patch.agentTimeoutSeconds = parseNonNegInt(options.agentTimeout, '--agent-timeout');
   if (options.agent !== undefined) patch.agentId = options.agent.trim();

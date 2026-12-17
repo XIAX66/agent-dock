@@ -254,6 +254,37 @@ describe('lark avatar send CLI', () => {
     expect(reactionDiagnosticsLimit('0')).toBe(1);
     expect(reactionDiagnosticsLimit('500')).toBe(100);
     expect(reactionDiagnosticsLimit(undefined)).toBe(10);
+
+    const rich = formatLarkAvatarDiagnostics({
+      source: {
+        boundBotAppIds: ['cli_bound'],
+        bindingState: 'bound_ready',
+        bots: [
+          { appId: 'cli_bound', name: '主力 Bot', bound: true, activeListening: true, listening: true, reactionResponseEnabled: true, chatCount: 5 },
+          { appId: 'cli_other', name: '备用 Bot', bound: false, activeListening: false, listening: false, reactionResponseEnabled: false }
+        ],
+        uncoveredListenChats: [{ chatId: 'oc_missing', name: '项目群' }]
+      },
+      lastEvent: {
+        at: '2026-01-01T00:00:00.000Z',
+        messageId: 'om_multi',
+        emojiType: 'THUMBSUP',
+        operatorType: 'user',
+        operatorId: 'ou_me',
+        appId: 'cli_bound',
+        botName: '主力 Bot',
+        outcome: 'triggered:main',
+        appAttempts: [
+          { appId: 'cli_bound', botName: '主力 Bot', outcome: 'triggered:main' },
+          { appId: 'cli_other', botName: '备用 Bot', outcome: 'ignored:bot_not_bound' }
+        ]
+      },
+      triggers: []
+    });
+    expect(rich).toContain('绑定=cli_bound');
+    expect(rich).toContain('已入群 5 个');
+    expect(rich).toContain('项目群');
+    expect(rich).toContain('ignored:bot_not_bound');
   });
 
   it('builds and validates on-demand download-image input and blocks path traversal keys', () => {

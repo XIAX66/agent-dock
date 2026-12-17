@@ -9,7 +9,13 @@ import type {
   LarkAvatarState,
   LarkRegionName
 } from './types.js';
-import { normalizeReactionEmoji, routeFromUnknown } from './reaction-trigger.js';
+import {
+  multiBotModeFromUnknown,
+  normalizeReactionEmoji,
+  routeFromUnknown,
+  sessionScopeFromUnknown,
+  targetScopeFromUnknown
+} from './reaction-trigger.js';
 
 /**
  * 最近消息面板默认保留条数。
@@ -137,6 +143,13 @@ const stateFromRow = (row: StateRow): LarkAvatarState => {
       // 历史配置可能残留已下线的 private_chat 等路由，读库时平滑降级为安全的 main。
       reactionTriggerRoute: routeFromUnknown(parsed.reactionTriggerRoute) ?? 'main',
       reactionTriggerIgnoreBots: parsed.reactionTriggerIgnoreBots !== false,
+      reactionTriggerBotAppIds: Array.isArray(parsed.reactionTriggerBotAppIds)
+        ? [...new Set(parsed.reactionTriggerBotAppIds.map(item => String(item ?? '').trim()).filter(Boolean))]
+        : [],
+      reactionTriggerTargetScope: targetScopeFromUnknown(parsed.reactionTriggerTargetScope) ?? 'all_messages',
+      reactionTriggerDirected: parsed.reactionTriggerDirected !== false,
+      reactionTriggerMultiBotMode: multiBotModeFromUnknown(parsed.reactionTriggerMultiBotMode) ?? 'ask',
+      reactionSessionScope: sessionScopeFromUnknown(parsed.reactionSessionScope) ?? 'chat',
       reactionReplyEnabled: parsed.reactionReplyEnabled === true,
       reactionReplyMode: parsed.reactionReplyMode === 'thread' ? 'thread' : 'reply',
       replySignature: typeof parsed.replySignature === 'string' ? parsed.replySignature : '',

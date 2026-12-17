@@ -303,7 +303,57 @@ describe('Lark avatar routes', () => {
     expect(hidden.statusCode).toBe(404);
     const diagnostics = await app.inject({ method: 'GET', url: '/api/lark-avatar/reaction-diagnostics' });
     expect(diagnostics.statusCode).toBe(200);
-    expect(diagnostics.json()).toEqual({ triggers: [] });
+    expect(diagnostics.json()).toEqual({ triggers: [], avatarReady: false, avatarState: 'disconnected' });
+  });
+
+  it('persists and validates reaction bot binding, target scope, multi-bot mode and session scope (#102/#103/#104)', async () => {
+    const { app } = await buildApp();
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/lark-avatar/config',
+      payload: {
+        reactionTriggerEnabled: true,
+        reactionTriggerEmoji: 'THUMBSUP',
+        reactionTriggerRoute: 'independent',
+        reactionTriggerBotAppIds: ['cli_bot_a', 'cli_bot_b', 'cli_bot_a'],
+        reactionTriggerTargetScope: 'own_bot_messages',
+        reactionTriggerDirected: false,
+        reactionTriggerMultiBotMode: 'first',
+        reactionSessionScope: 'thread'
+      }
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().config).toMatchObject({
+      reactionTriggerBotAppIds: ['cli_bot_a', 'cli_bot_b'],
+      reactionTriggerTargetScope: 'own_bot_messages',
+      reactionTriggerDirected: false,
+      reactionTriggerMultiBotMode: 'first',
+      reactionSessionScope: 'thread'
+    });
+
+    const aliasSaved = await app.inject({
+      method: 'PUT',
+      url: '/api/lark-avatar/config',
+      payload: { reactionTriggerBotAppId: 'cli_single' }
+    });
+    expect(aliasSaved.statusCode).toBe(200);
+    expect(aliasSaved.json().config.reactionTriggerBotAppIds).toEqual(['cli_single']);
+
+    const badScope = await app.inject({
+      method: 'PUT',
+      url: '/api/lark-avatar/config',
+      payload: { reactionSessionScope: 'invalid' }
+    });
+    expect(badScope.statusCode).toBe(400);
+    expect(badScope.json().error.code).toBe('INVALID_REACTION_SESSION_SCOPE');
+
+    const badTarget = await app.inject({
+      method: 'PUT',
+      url: '/api/lark-avatar/config',
+      payload: { reactionTriggerTargetScope: 'invalid' }
+    });
+    expect(badTarget.statusCode).toBe(400);
+    expect(badTarget.json().error.code).toBe('INVALID_REACTION_TARGET_SCOPE');
   });
 
   it('injects a fake reaction, then resolves the ask card route', async () => {

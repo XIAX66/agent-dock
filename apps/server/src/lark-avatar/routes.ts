@@ -5,7 +5,12 @@ import { LarkAvatarResolutionError, larkAvatarResolutionHttpStatus, type LarkCha
 import { LarkAvatarCardError, type LarkAvatarCardBridge } from './card.js';
 import { LarkAvatarMediaError } from './media.js';
 import type { LarkAvatarReplyForwardMode, LarkRegionName } from './types.js';
-import type { LarkReactionRoute } from './reaction-trigger.js';
+import type {
+  LarkReactionMultiBotMode,
+  LarkReactionRoute,
+  LarkReactionSessionScope,
+  LarkReactionTargetScope
+} from './reaction-trigger.js';
 import { LarkProtocolError, type LarkProtocolClientLike } from './protocol/client.js';
 import type { LarkIncomingMessage } from './protocol/proto.js';
 
@@ -76,7 +81,7 @@ export function registerLarkAvatarRoutes(app: FastifyInstance, service: LarkAvat
   app.get('/api/lark-avatar/status', async () => service.status());
   app.get('/api/lark-avatar/config', async () => service.publicState() ?? null);
   app.get('/api/lark-avatar/chats', async () => service.availableChats());
-  app.put<{ Body: { region?: LarkRegionName; triggerPrefix?: string; contextMessages?: number; contextScope?: 'anchor' | 'chat'; replyInTopic?: boolean; replyMode?: 'direct' | 'quote' | 'thread'; replyForwardMode?: LarkAvatarReplyForwardMode; emojiReactions?: boolean; messageRoute?: 'avatar' | 'main'; reactionTriggerEnabled?: boolean; reactionTriggerEmoji?: string; reactionTriggerRoute?: LarkReactionRoute; reactionTriggerIgnoreBots?: boolean; reactionReplyEnabled?: boolean; reactionReplyMode?: 'reply' | 'thread'; replySignature?: string; agentTimeoutSeconds?: number; listening?: boolean; listenChats?: string[]; inboxMaxItems?: number; inboxCleanupWarnThreshold?: number; allowedSenders?: string[]; agentId?: string; model?: string; reasoningEffort?: string; workspace?: string } }>('/api/lark-avatar/config', async (request, reply) => {
+  app.put<{ Body: { region?: LarkRegionName; triggerPrefix?: string; contextMessages?: number; contextScope?: 'anchor' | 'chat'; replyInTopic?: boolean; replyMode?: 'direct' | 'quote' | 'thread'; replyForwardMode?: LarkAvatarReplyForwardMode; emojiReactions?: boolean; messageRoute?: 'avatar' | 'main'; reactionTriggerEnabled?: boolean; reactionTriggerEmoji?: string; reactionTriggerRoute?: LarkReactionRoute; reactionTriggerIgnoreBots?: boolean; reactionTriggerBotAppId?: string; reactionTriggerBotAppIds?: string[]; reactionTriggerTargetScope?: LarkReactionTargetScope; reactionTriggerDirected?: boolean; reactionTriggerMultiBotMode?: LarkReactionMultiBotMode; reactionSessionScope?: LarkReactionSessionScope; reactionReplyEnabled?: boolean; reactionReplyMode?: 'reply' | 'thread'; replySignature?: string; agentTimeoutSeconds?: number; listening?: boolean; listenChats?: string[]; inboxMaxItems?: number; inboxCleanupWarnThreshold?: number; allowedSenders?: string[]; agentId?: string; model?: string; reasoningEffort?: string; workspace?: string } }>('/api/lark-avatar/config', async (request, reply) => {
     try { return await service.saveConfig(request.body ?? {}); }
     catch (error) { return handleError(reply, error); }
   });
@@ -257,10 +262,16 @@ export function registerLarkAvatarRoutes(app: FastifyInstance, service: LarkAvat
     operatorId?: string;
     operatorType?: string;
     actionTime?: string;
+    appId?: string;
+    botName?: string;
+    botOpenId?: string;
     chatId?: string;
     chatName?: string;
+    threadId?: string;
     senderId?: string;
     senderName?: string;
+    senderType?: string;
+    senderIdType?: string;
     content?: string;
   } }>('/api/lark-avatar/reaction-test', async (request, reply) => {
     if (!options.allowReactionTest) {
@@ -277,8 +288,11 @@ export function registerLarkAvatarRoutes(app: FastifyInstance, service: LarkAvat
       chatId: body.chatId?.trim() || 'oc_test_chat',
       chatName: body.chatName?.trim() || '测试群',
       chatType: 'group',
+      ...(body.threadId?.trim() ? { threadId: body.threadId.trim() } : {}),
       senderId: body.senderId?.trim() || 'ou_test_sender',
       senderName: body.senderName?.trim() || '测试用户',
+      ...(body.senderType?.trim() ? { senderType: body.senderType.trim() } : {}),
+      ...(body.senderIdType?.trim() ? { senderIdType: body.senderIdType.trim() } : {}),
       content: body.content?.trim() || '表情触发测试消息',
       messageType: 'text',
       createTime: String(Date.now())
@@ -299,8 +313,13 @@ export function registerLarkAvatarRoutes(app: FastifyInstance, service: LarkAvat
       emojiType,
       ...(body.operatorId?.trim() ? { operatorId: body.operatorId.trim() } : { operatorId: 'ou_test_operator' }),
       operatorType,
+      ...(body.appId?.trim() ? { appId: body.appId.trim() } : {}),
       actionTime: body.actionTime?.trim() || String(Date.now())
-    }, port);
+    }, port, {
+      ...(body.appId?.trim() ? { appId: body.appId.trim() } : {}),
+      ...(body.botName?.trim() ? { botName: body.botName.trim() } : {}),
+      ...(body.botOpenId?.trim() ? { botOpenId: body.botOpenId.trim() } : {})
+    });
     return { ...result, diagnostics: service.reactionDiagnostics(5) };
   });
   app.post<{ Body: { triggerId?: string; route?: string; operatorId?: string } }>('/api/lark-avatar/reaction-route-test', async (request, reply) => {
