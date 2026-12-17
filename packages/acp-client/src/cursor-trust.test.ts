@@ -77,11 +77,12 @@ describe('cursor-agent ACP --trust resolution (#125)', () => {
     }))).toEqual(['/opt/bin/my-cursor-wrapper', '--trust', 'acp']);
   });
 
-  it('does not duplicate --trust when --trust, --yolo, -f, or --force is already present', () => {
-    for (const flag of ['--trust', '--yolo', '-f', '--force']) {
-      expect(resolveAcpxAgentArgv(cursorAgentConfig({ args: [flag, 'acp'] }))).toEqual(['cursor-agent', flag, 'acp']);
-    }
+  it('deduplicates only when --trust is already present, and still injects --trust alongside --force, -f, or --yolo', () => {
+    expect(resolveAcpxAgentArgv(cursorAgentConfig({ args: ['--trust', 'acp'] }))).toEqual(['cursor-agent', '--trust', 'acp']);
     expect(resolveAcpxAgentArgv(cursorAgentConfig({ args: ['acp', '--trust'] }))).toEqual(['cursor-agent', 'acp', '--trust']);
+    for (const flag of ['--force', '-f', '--yolo']) {
+      expect(resolveAcpxAgentArgv(cursorAgentConfig({ args: [flag, 'acp'] }))).toEqual(['cursor-agent', flag, '--trust', 'acp']);
+    }
   });
 
   it('leaves non-full-trust permissionModes and non-cursor/non-acp commands untouched', () => {
@@ -103,9 +104,19 @@ describe('cursor-agent ACP --trust resolution (#125)', () => {
     }))).toEqual(['cursor-agent', '--version']);
   });
 
-  it('exposes cursor with --trust before acp in listAcpxBuiltinAgents()', () => {
+  it('keeps cursor default args as [acp] in listAcpxBuiltinAgents() so switching permissionMode to ask does not leave --trust behind', () => {
     const cursor = listAcpxBuiltinAgents().find(agent => agent.id === 'cursor');
-    expect(cursor).toEqual({ id: 'cursor', argv: ['cursor-agent', '--trust', 'acp'] });
+    expect(cursor).toEqual({ id: 'cursor', argv: ['cursor-agent', 'acp'] });
+
+    const persistedBuiltin = cursorAgentConfig({
+      command: cursor!.argv[0]!,
+      args: cursor!.argv.slice(1),
+      permissionMode: 'full-trust'
+    });
+    expect(resolveAcpxAgentArgv(persistedBuiltin)).toEqual(['cursor-agent', '--trust', 'acp']);
+    expect(resolveAcpxAgentArgv({ ...persistedBuiltin, permissionMode: 'ask' })).toEqual(['cursor-agent', 'acp']);
+    expect(resolveAcpxAgentArgv({ ...persistedBuiltin, permissionMode: 'approve-reads' })).toEqual(['cursor-agent', 'acp']);
+    expect(resolveAcpxAgentArgv({ ...persistedBuiltin, permissionMode: 'deny-all' })).toEqual(['cursor-agent', 'acp']);
   });
 
   it('spawns cursor-agent with --trust before acp in AcpxAdapter under full-trust and without it under ask', async () => {

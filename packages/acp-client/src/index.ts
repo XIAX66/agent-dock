@@ -81,8 +81,6 @@ const flattenRiskText = (value: unknown, output: string[] = []): string[] => {
   else if (value && typeof value === 'object') for (const item of Object.values(value)) flattenRiskText(item, output);
   return output;
 };
-const CURSOR_TRUST_FLAGS = new Set(['--trust', '--yolo', '-f', '--force']);
-
 function commandBasenameWithoutExt(command: string): string {
   const normalized = command.trim().replaceAll('\\', '/');
   const base = normalized.split('/').pop() ?? '';
@@ -105,7 +103,8 @@ function isCursorAcpTarget(
  *
  * `cursor-agent`（或 `agent` / `cursor agent`）在 `acp` 子命令下需要全局前置 `--trust`
  * 才能在未预先信任的工作目录执行 `session/new`；仅在 `permissionMode === 'full-trust'`
- * 且未显式指定信任/强制参数时注入，避免在非 full-trust 模式下越权。
+ * 且未显式指定 `--trust` 时于运行时动态注入，避免在非 full-trust 模式下越权，
+ * 也不与 `--force` / `-f` / `--yolo` 混淆。
  */
 export function resolveAcpxAgentArgv(
   agent: Pick<AgentConfig, 'id' | 'command' | 'args' | 'permissionMode'>
@@ -118,7 +117,7 @@ export function resolveAcpxAgentArgv(
   if (acpIndex < 0 || !isCursorAcpTarget(agent, acpIndex)) {
     return [agent.command, ...args];
   }
-  if (args.some(arg => CURSOR_TRUST_FLAGS.has(arg))) {
+  if (args.includes('--trust')) {
     return [agent.command, ...args];
   }
   return [
@@ -137,17 +136,6 @@ export function listAcpxBuiltinAgents(options: ResolveExecutableOptions = {}): A
     const argv = typeof command === 'string' ? [command] : [...command];
     if (id === 'codex') return { id, argv: [process.execPath, agentLauncherPath('codex')] };
     if (id === 'antigravity') return { id, argv: antigravityArgv(argv, options) };
-    if (id === 'cursor') {
-      return {
-        id,
-        argv: resolveAcpxAgentArgv({
-          id,
-          command: argv[0] ?? '',
-          args: argv.slice(1),
-          permissionMode: 'full-trust'
-        })
-      };
-    }
     return { id, argv };
   });
 }
