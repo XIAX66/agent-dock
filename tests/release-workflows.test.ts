@@ -47,8 +47,10 @@ describe('release workflows (publish.yml -> desktop.yml)', () => {
   it('checks out the passed ref/tag and resolves tag_name/prerelease in desktop.yml release job', () => {
     expect(DESKTOP_YML).toContain('ref: ${{ inputs.ref || inputs.tag || github.ref }}');
     expect(DESKTOP_YML).toContain(
-      "if: ${{ success() && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_call' && startsWith(inputs.tag, 'v'))) }}"
+      "if: ${{ success() && (startsWith(github.ref, 'refs/tags/v') || startsWith(inputs.tag, 'v')) }}"
     );
+    expect(DESKTOP_YML).not.toContain("github.event_name == 'workflow_call'");
+    expect(DESKTOP_YML).toContain("startsWith(inputs.tag, 'v')");
     expect(DESKTOP_YML).toContain('RELEASE_TAG: ${{ inputs.tag || github.ref_name }}');
     expect(DESKTOP_YML).toContain('tag_name: ${{ steps.version.outputs.tag }}');
     expect(DESKTOP_YML).toContain("prerelease: ${{ contains(steps.version.outputs.tag, '-') }}");
