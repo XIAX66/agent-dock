@@ -81,7 +81,13 @@ import type { OutputPluginService } from '../output-plugins/service.js';
 import { LarkBotChatCache, registerLarkRegexTriggerRoutes } from './regex-triggers.js';
 import { LarkWatchService, registerLarkWatchRoutes } from './watch/index.js';
 import type { LlmEndpointService } from '../llm/service.js';
-import type { LarkAvatarService, LarkReactionPort, LarkReactionSourceStatus } from '../lark-avatar/service.js';
+import type {
+  LarkAvatarService,
+  LarkReactionBindingState,
+  LarkReactionBotCoverage,
+  LarkReactionPort,
+  LarkReactionSourceStatus
+} from '../lark-avatar/service.js';
 import type { LarkChatMessage } from './service.js';
 import { installLarkHook, larkHookStatus } from './security-hooks.js';
 import { registerLarkAgentToolRoutes } from './agent-tools-routes.js';
@@ -250,6 +256,8 @@ const toReactionMessage = async (
     ...(item.threadId ? { threadId: item.threadId } : {}),
     ...(item.sender.id ? { senderId: item.sender.id } : {}),
     ...(item.sender.name ? { senderName: item.sender.name } : {}),
+    ...(item.sender.type ? { senderType: item.sender.type } : {}),
+    ...(item.sender.idType ? { senderIdType: item.sender.idType } : {}),
     content: parsed.text.trim(),
     messageType: item.messageType,
     ...(item.createTime ? { createTime: item.createTime } : {})
@@ -303,6 +311,57 @@ export const avatarReactionPort = (
   },
   async sendAskCard(input) {
     const summary = escapeCardMarkdown(input.summary);
+    if (input.candidates && input.candidates.length > 1) {
+      const candidates = input.candidates.slice(0, 5);
+      const defaultRoute = input.defaultRoute === 'main' || input.defaultRoute === 'independent'
+        ? input.defaultRoute
+        : undefined;
+      const buttons = defaultRoute
+        ? [
+            ...candidates.map((bot, index) => ({
+              action: 'avatar_reaction_route',
+              label: bot.name?.trim() || bot.appId,
+              ...(index === 0 ? { style: 'primary' as const } : {}),
+              value: { trigger_id: input.triggerId, route: defaultRoute, app_id: bot.appId }
+            })),
+            { action: 'avatar_reaction_route', label: '取消', value: { trigger_id: input.triggerId, route: 'cancel' } }
+          ]
+        : [
+            ...candidates.slice(0, 3).flatMap((bot, index) => {
+              const label = bot.name?.trim() || bot.appId;
+              return [
+                {
+                  action: 'avatar_reaction_route',
+                  label: `${label} · 主会话`,
+                  ...(index === 0 ? { style: 'primary' as const } : {}),
+                  value: { trigger_id: input.triggerId, route: 'main', app_id: bot.appId }
+                },
+                {
+                  action: 'avatar_reaction_route',
+                  label: `${label} · 独立会话`,
+                  value: { trigger_id: input.triggerId, route: 'independent', app_id: bot.appId }
+                }
+              ];
+            }),
+            { action: 'avatar_reaction_route', label: '取消', value: { trigger_id: input.triggerId, route: 'cancel' } }
+          ];
+      return service.sendChoiceCard({
+        chatId: input.chatId,
+        replyTo: input.replyTo,
+        title: 'AI 替身 · 选择处理机器人',
+        sourceBadge: buildLarkOriginSourceBadge(undefined, 'emoji'),
+        ...(input.mentionOpenId ? { mentionOpenId: input.mentionOpenId } : {}),
+        markdown: [
+          `你在一条消息上添加了「${input.emoji}」，当前群内有多个机器人可响应。`,
+          '',
+          `> ${summary}`,
+          '',
+          '请选择由哪个机器人处理这一轮：'
+        ].join('\n'),
+        buttons,
+        idempotencyKey: `avatar-reaction-ask:${input.triggerId}`
+      });
+    }
     return service.sendChoiceCard({
       chatId: input.chatId,
       replyTo: input.replyTo,
@@ -690,6 +749,13 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
     llmService: options.llmService,
     resolveLarkService: appId => resolveService(undefined, appId)
   });
+  const resolveMainSession = options.assistant && options.runtime
+    ? async () => {
+        const mainId = options.assistant?.mainSessionId;
+        if (!mainId || !options.runtime) return undefined;
+        return options.runtime.getSession(mainId).catch(() => undefined);
+      }
+    : undefined;
   const listener = options.listener ?? new LarkLongConnectionListenerPool(app.log, {
     runtime: options.runtime,
     cardMappings: options.cardMappings,
@@ -704,6 +770,7 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
     ...(options.assistant ? {
       validateOrchestrator: (sessionId, mode) => options.assistant!.assertCanEnableOrchestrator(sessionId, { orchestratorMode: mode })
     } : {}),
+    ...(resolveMainSession ? { resolveMainSession } : {}),
     env,
     fetcher,
     peerBotAuthorized: (appId, chatId, senderOpenId) => options.agentTools?.isConfiguredPeer(appId, chatId, senderOpenId) ?? Promise.resolve(false),
@@ -711,6 +778,27 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
     onReaction: async (event, config) => {
       if (!options.larkAvatar) return;
       try {
+        const allConfigs = await readLarkConfigs(options.config).catch(() => [config]);
+        const boundBotAppIds = options.larkAvatar.publicState()?.config.reactionTriggerBotAppIds ?? [];
+        const activeSet = new Set(listener.activeAppIds);
+        const activeConfigs = allConfigs.filter(item =>
+          (activeSet.size === 0 ? item.listening : activeSet.has(item.appId))
+          && item.reactionResponseEnabled !== false
+        );
+        const eligibleConfigs = boundBotAppIds.length > 0
+          ? activeConfigs.filter(item => boundBotAppIds.includes(item.appId))
+          : activeConfigs;
+        const eligibleBotAppIds = [...new Set(eligibleConfigs.map(item => item.appId))];
+        const botPriorityOrder = boundBotAppIds.length > 0
+          ? [...boundBotAppIds, ...allConfigs.map(item => item.appId)]
+          : allConfigs.map(item => item.appId);
+        const knownBotIds = new Set<string>();
+        for (const item of allConfigs) {
+          knownBotIds.add(item.appId);
+          const openId = listener.botOpenIdFor?.(item.appId);
+          if (openId) knownBotIds.add(openId);
+        }
+        const botOpenId = listener.botOpenIdFor?.(config.appId);
         const avatarService = await resolveService(undefined, config.appId);
         const port = avatarReactionPort(
           avatarService,
@@ -720,6 +808,11 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
         );
         await options.larkAvatar.handleReaction(event, port, {
           appId: config.appId,
+          botName: config.name ?? config.appId,
+          ...(botOpenId ? { botOpenId } : {}),
+          eligibleBotAppIds,
+          botPriorityOrder,
+          knownBotIds,
           // reaction 与消息入口共用同一套机器人白名单；未授权时只落一条 ignored 账本，不派发。
           authorizeOperator: (operatorId, operatorType, operatorIdentity) => isLarkOperatorAllowed({
             config,
@@ -769,7 +862,19 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       const routed = await options.larkAvatar.resolveReactionRoute({
         value,
         ...(operatorOpenId ? { operatorId: operatorOpenId } : {}),
+        appId: config.appId,
         port,
+        resolvePort: async targetAppId => {
+          const targetConfig = await readLarkConfig(options.config, targetAppId);
+          if (!targetConfig) return undefined;
+          const targetService = await resolveService(undefined, targetAppId);
+          return avatarReactionPort(
+            targetService,
+            options.larkAvatar!,
+            app.log,
+            options.config ? async () => Boolean(await readLarkConfig(options.config, targetAppId)) : undefined
+          );
+        },
         authorize: () => authorizeCardOperator({
           config,
           ...(operatorOpenId ? { operatorOpenId } : {}),
@@ -854,17 +959,104 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
     return service;
   };
 
+  const chatCache = new LarkBotChatCache(20_000);
   const initialConfigs = await readLarkConfigs(options.config);
   if (!listeningDisabled) await syncListeners(initialConfigs);
   const reactionSourceStatus = async (): Promise<LarkReactionSourceStatus> => {
     const configs = await readLarkConfigs(options.config);
+    const activeAppIds = listener.activeAppIds;
+    const activeSet = new Set(activeAppIds);
+    const avatarState = options.larkAvatar?.publicState();
+    const boundBotAppIds = avatarState?.config.reactionTriggerBotAppIds ?? [];
+    const boundSet = new Set(boundBotAppIds);
+    const shouldInspectCoverage = Boolean(avatarState?.config.reactionTriggerEnabled && !listeningDisabled);
+
+    const bots: LarkReactionBotCoverage[] = await Promise.all(configs.map(async config => {
+      const bound = boundSet.size > 0 ? boundSet.has(config.appId) : config.listening;
+      const activeListening = activeSet.has(config.appId);
+      const reactionResponseEnabled = config.reactionResponseEnabled !== false;
+      const entry: LarkReactionBotCoverage = {
+        appId: config.appId,
+        name: config.name ?? config.appId,
+        listening: config.listening,
+        activeListening,
+        reactionResponseEnabled,
+        bound
+      };
+      if (shouldInspectCoverage && (bound || activeListening)) {
+        try {
+          const botService = await resolveService(undefined, config.appId);
+          const listed = await chatCache.list(config.appId, botService, { all: true });
+          entry.chatCount = listed.items.length;
+          entry.chats = listed.items.slice(0, 50).map(item => ({
+            chatId: item.chatId,
+            ...(item.name ? { name: item.name } : {})
+          }));
+        } catch (error) {
+          entry.chatListError = error instanceof Error ? error.message : String(error);
+        }
+      }
+      return entry;
+    }));
+
+    let bindingState: LarkReactionBindingState;
+    if (configs.length === 0) {
+      bindingState = 'no_bot';
+    } else if (boundBotAppIds.length > 0) {
+      const matched = bots.filter(bot => boundSet.has(bot.appId));
+      if (matched.length === 0) {
+        bindingState = 'bound_missing';
+      } else if (matched.some(bot => bot.activeListening && bot.reactionResponseEnabled)) {
+        bindingState = 'bound_ready';
+      } else if (matched.some(bot => bot.activeListening && !bot.reactionResponseEnabled)) {
+        bindingState = 'bound_reaction_disabled';
+      } else {
+        bindingState = 'bound_offline';
+      }
+    } else {
+      const usable = bots.filter(bot => bot.activeListening && bot.reactionResponseEnabled);
+      if (usable.length > 1) bindingState = 'auto_multi';
+      else if (usable.length === 1) bindingState = 'auto_single';
+      else if (bots.some(bot => bot.activeListening && !bot.reactionResponseEnabled)) bindingState = 'bound_reaction_disabled';
+      else bindingState = 'bound_offline';
+    }
+
+    const listenChats = avatarState?.config.listenChats ?? [];
+    const effectiveBots = bots.filter(bot =>
+      (boundSet.size > 0 ? boundSet.has(bot.appId) : bot.activeListening)
+      && bot.chatCount !== undefined
+    );
+    let uncoveredListenChats: Array<{ chatId: string; name?: string }> | undefined;
+    if (listenChats.length > 0 && effectiveBots.length > 0) {
+      const coveredOpenChatIds = new Set<string>();
+      for (const bot of effectiveBots) {
+        for (const chat of bot.chats ?? []) coveredOpenChatIds.add(chat.chatId);
+      }
+      const totalChats = effectiveBots.reduce((sum, bot) => sum + (bot.chatCount ?? 0), 0);
+      const missing: Array<{ chatId: string; name?: string }> = [];
+      for (const rawId of listenChats) {
+        const chatId = rawId.trim();
+        if (!chatId) continue;
+        if (chatId.startsWith('oc_')) {
+          if (!coveredOpenChatIds.has(chatId)) missing.push({ chatId });
+        } else if (totalChats === 0) {
+          missing.push({ chatId });
+        }
+      }
+      if (missing.length > 0) uncoveredListenChats = missing;
+    }
+
     return {
       botConfigured: configs.length > 0,
       botEnabled: configs.filter(config => config.listening).length,
       botAppIds: configs.map(config => config.appId),
       listenerActive: listener.listening,
-      activeAppIds: listener.activeAppIds,
-      listenerDisabled: listeningDisabled
+      activeAppIds,
+      listenerDisabled: listeningDisabled,
+      boundBotAppIds: [...boundBotAppIds],
+      bindingState,
+      bots,
+      ...(uncoveredListenChats ? { uncoveredListenChats } : {})
     };
   };
   options.larkAvatar?.setReactionSourceStatusProvider(reactionSourceStatus);
@@ -879,7 +1071,6 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       }, 'AI 替身已启用表情触发，但飞书机器人 reaction 事件通道未就绪');
     }
   }
-  const chatCache = new LarkBotChatCache(20_000);
   const fallbackCoordinators = new Map<string, LarkMessageCoordinator>();
   options.onHandoverCacheSyncReady?.(change => {
     listener.rebindHandoverSession?.(change);
@@ -1649,7 +1840,12 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
             turnTracker,
             DEFAULT_POST_CALLBACK_CARD_PATCH_DELAY_MS,
             lineage,
-            resolveRunningTasks
+            resolveRunningTasks,
+            options.assistant
+              ? (sessionId, mode) => options.assistant!.assertCanEnableOrchestrator(sessionId, { orchestratorMode: mode })
+              : undefined,
+            watchService,
+            resolveMainSession
           );
           fallbackCoordinators.set(botConfig.appId, coordinator);
         }

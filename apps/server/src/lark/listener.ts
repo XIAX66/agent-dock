@@ -14,7 +14,7 @@ import { basename, join } from 'node:path';
 import type { AgentConfig, AgentEvent, AskUserQuestionAnswerItem, AskUserQuestionAnswerPayload, AskUserQuestionSpec, ChannelReplyContext, ConfirmActionInteractionPayload, ConfirmActionSpec, ConfigRepository, ChannelMappingRepository, Locale, PermissionMode, Session, SessionOrchestratorMode, TaskRecord, ToolRiskPolicy } from '@agent-dock/agent-dock-shared';
 import { degradeRichMarkdownForLark, isSessionOrchestratorActive, summarizeHerderBlockedPrompt, tShared } from '@agent-dock/agent-dock-shared';
 import { getActiveServerLocale } from '../locale-service.js';
-import { defaultHighRiskPattern, defaultLarkTraceLimit, readLarkConfig, type StoredLarkConfig } from './config.js';
+import { defaultHighRiskPattern, defaultLarkTraceLimit, readLarkConfig, type LarkGroupSessionScope, type StoredLarkConfig } from './config.js';
 import { parseLarkMessageContent, type LarkMessageResource } from './message-content.js';
 import {
   boundLarkCardElements,
@@ -228,6 +228,7 @@ export interface LarkListener {
   start(config: StoredLarkConfig): Promise<void>;
   stop(): void;
   coordinatorFor?(): LarkMessageCoordinator | undefined;
+  botOpenIdFor?(): string | undefined;
   rebindHandoverSession?(change: { fromSessionIds: readonly string[]; toSessionId: string; chatIds?: readonly string[] }): void;
 }
 
@@ -418,9 +419,11 @@ const larkSessionConfigKey = (config: StoredLarkConfig) => JSON.stringify([
 ]);
 
 // 群聊不能按 chat_id 复用同一个 Agent 会话，否则不同话题/提问人的历史和预注入 Prompt 会串在一起。
+// per_turn 模式下每次触发都分配独立的新会话；
 // 话题群优先按 thread_id 隔离，让同一话题内的连续追问复用同一会话；
 // 普通群聊没有 thread_id 时，根据 groupSessionScope 配置决定：user=按发送人隔离，chat=全群共享。
-const larkGroupScopeId = (event: LarkMessageEvent, groupSessionScope: 'user' | 'chat' = 'user') => {
+const larkGroupScopeId = (event: LarkMessageEvent, groupSessionScope: LarkGroupSessionScope = 'user') => {
+  if (groupSessionScope === 'per_turn') return `turn:${event.messageId}`;
   if (event.chatType !== 'group') return event.chatType;
   const thread = event.threadId?.trim();
   if (thread) return `thread:${thread}`;
@@ -430,7 +433,7 @@ const larkGroupScopeId = (event: LarkMessageEvent, groupSessionScope: 'user' | '
   return `message:${event.messageId}`;
 };
 
-const larkGroupKey = (event: LarkMessageEvent, groupSessionScope: 'user' | 'chat' = 'user') => `${event.chatId}:${larkGroupScopeId(event, groupSessionScope)}`;
+const larkGroupKey = (event: LarkMessageEvent, groupSessionScope: LarkGroupSessionScope = 'user') => `${event.chatId}:${larkGroupScopeId(event, groupSessionScope)}`;
 
 const larkReplyContext = (event: LarkMessageEvent) => ({
   // 回复 API 的路径参数只能使用真实的 om_* 消息 ID。回复触发消息即可保留准确的上下文位置。
@@ -443,8 +446,8 @@ const larkReplyContext = (event: LarkMessageEvent) => ({
 
 const larkSourceId = (config: StoredLarkConfig, chatId: string, chatType: string, scopeId: string) => {
   const base = `${config.appId}:${chatId}:${chatType}`;
-  // sourceId 会持久化到 runtime session；群聊追加 scopeId 后，私聊仍保持旧格式，群聊则能按话题或发送人复用会话。
-  return chatType === 'group' ? `${base}:${scopeId}` : base;
+  // sourceId 会持久化到 runtime session；群聊或 per_turn 模式追加 scopeId，私聊常规复用保持旧格式。
+  return chatType === 'group' || scopeId.startsWith('turn:') ? `${base}:${scopeId}` : base;
 };
 
 const escapeRegExpLiteral = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1822,6 +1825,8 @@ export class LarkMessageCoordinator {
   private readonly resolvedHerderPermissions = new Set<string>();
   /** 回调返回后延迟执行的异步 PATCH 兜底定时器（stop 时统一清理，避免泄漏）。 */
   private readonly postCallbackTimers = new Set<NodeJS.Timeout>();
+  /** 缓存当前飞书应用的创建者 open_id（sessionRoute=main 且未配白名单时用于本人安全校验，null 表示已查过但不可用）。 */
+  private cachedAppOwnerOpenId?: string | null;
 
   constructor(
     private readonly runtime: LarkRuntime,
@@ -1840,7 +1845,8 @@ export class LarkMessageCoordinator {
     private readonly getLineage?: () => HandoverCatLike[],
     private readonly resolveRunningTasks?: LarkRunningTasksProvider,
     private readonly validateOrchestrator?: (sessionId: string, mode: SessionOrchestratorMode) => Promise<unknown>,
-    private readonly watchService?: LarkWatchService
+    private readonly watchService?: LarkWatchService,
+    private readonly resolveMainSession?: () => Promise<Session | undefined>
   ) {}
 
   private async runningTasksFor(sessionId?: string, sessionSource?: string): Promise<readonly LarkRunningTask[]> {
@@ -3103,6 +3109,10 @@ export class LarkMessageCoordinator {
         });
       }
       this.log.error({ error, chatId: event.chatId, messageId: event.messageId }, '处理飞书唤醒消息失败');
+    }).finally(() => {
+      if (groupKey.includes(':turn:') && this.groups.get(groupKey) === group) {
+        this.groups.delete(groupKey);
+      }
     });
     this.groups.set(groupKey, group);
   }
@@ -4942,7 +4952,34 @@ export class LarkMessageCoordinator {
     this.resolvedHerderPermissions.clear();
   }
 
-  private async sessionFor(group: LarkGroup, config: StoredLarkConfig, chatId: string, chatType: LarkMessageEvent['chatType'], scopeId: string) {
+  private async resolveAppOwnerOpenId(): Promise<string | undefined> {
+    if (this.cachedAppOwnerOpenId !== undefined) {
+      return this.cachedAppOwnerOpenId ?? undefined;
+    }
+    if (typeof this.service.getAppOwner !== 'function') {
+      this.cachedAppOwnerOpenId = null;
+      return undefined;
+    }
+    try {
+      const owner = await this.service.getAppOwner();
+      const openId = owner?.openId?.trim();
+      this.cachedAppOwnerOpenId = openId && openId.startsWith('ou_') ? openId : null;
+      return this.cachedAppOwnerOpenId ?? undefined;
+    } catch (error) {
+      this.log.warn({ error }, '读取飞书应用创建者失败，主会话直通将按安全策略回退独立会话');
+      this.cachedAppOwnerOpenId = null;
+      return undefined;
+    }
+  }
+
+  private async sessionFor(
+    group: LarkGroup,
+    config: StoredLarkConfig,
+    chatId: string,
+    chatType: LarkMessageEvent['chatType'],
+    scopeId: string,
+    options: { allowMainRoute?: boolean } = {}
+  ) {
     // 托管群优先：这个群就是某个已存在会话的入口，不再按 sourceId 新建/复用，也不因配置变更换会话。
     if (group.boundSessionId) {
       const isUsableSession = (candidate: Session | undefined): boolean =>
@@ -5008,10 +5045,34 @@ export class LarkMessageCoordinator {
 
       group.boundSessionId = undefined;
     }
+
+    // 统一会话路由（#104）：当机器人配置 sessionRoute='main' 且发送人通过安全护栏时，直接汇入当前活跃主会话；
+    // 绝不把主会话 ID 写入 group.sessionId（避免配置变动误 stop 主会话），也绝不覆盖主会话的 orchestratorMode（#119 共存）。
+    if (options.allowMainRoute && config.sessionRoute === 'main') {
+      const main = await this.resolveMainSession?.().catch(() => undefined);
+      const mainUsable = Boolean(main && !main.archivedAt && !['failed', 'stopped'].includes(main.state));
+      if (main && mainUsable) {
+        if (main.permissionMode !== 'full-trust' && this.runtime.setPermissionMode) {
+          return this.runtime.setPermissionMode(main.id, 'full-trust');
+        }
+        return main;
+      }
+      const fallback = config.mainRouteFallback === 'reject' ? 'reject' : 'isolated';
+      if (fallback === 'reject') {
+        throw new LarkServiceError(
+          'LARK_MAIN_SESSION_UNAVAILABLE',
+          '当前机器人已配置「发送给主会话」，但没有活跃的主会话。请在 AgentDock Web 领养/启动主会话，或将回退策略改为「回退独立会话」。',
+          409
+        );
+      }
+      this.log.info({ appId: config.appId, chatId }, '当前无活跃主会话，已按回退策略自动切换至独立会话处理');
+    }
+
     if (!config.defaultAgentId) throw new LarkServiceError('LARK_AGENT_CONFIG_REQUIRED', '机器人尚未配置默认 Agent，请在 AgentDock 飞书设置的“Agent 与门禁”中完成配置。', 409);
     const configKey = larkSessionConfigKey(config);
     const sourceId = larkSourceId(config, chatId, chatType, scopeId);
-    if (group.sessionId) {
+    const isPerTurn = scopeId.startsWith('turn:');
+    if (!isPerTurn && group.sessionId) {
       const existing = await this.runtime.getSession(group.sessionId);
       const reusable = existing && !['failed', 'stopped'].includes(existing.state);
       if (reusable && group.sessionConfigKey === configKey) {
@@ -5025,7 +5086,7 @@ export class LarkMessageCoordinator {
       group.sessionId = undefined;
       group.sessionConfigKey = undefined;
     }
-    if (this.runtime.listSessions) {
+    if (!isPerTurn && this.runtime.listSessions) {
       const sessions = await this.runtime.listSessions();
       const existing = [...sessions].reverse().find(item => item.source === 'lark'
         && item.sourceId === sourceId
@@ -5054,8 +5115,10 @@ export class LarkMessageCoordinator {
       source: 'lark',
       sourceId
     });
-    group.sessionId = session.id;
-    group.sessionConfigKey = configKey;
+    if (!isPerTurn) {
+      group.sessionId = session.id;
+      group.sessionConfigKey = configKey;
+    }
     return session;
   }
 
@@ -5240,11 +5303,44 @@ export class LarkMessageCoordinator {
     const regexScopeId = task.regexTrigger?.replyMode === 'thread'
       ? `regex-thread:${task.regexTrigger.rootMessageId || event.rootId?.trim() || event.messageId}`
       : undefined;
+    // 主会话路由安全护栏（#104）：
+    // - 仅普通对话消息（非 /btw 侧聊、非正则/智能值守触发、非机器人发送者）才允许进入主会话；
+    // - 若机器人配置了白名单，已通过白名单的人类成员可直接进入主会话；
+    // - 若机器人未配白名单，仅应用创建者本人允许进入主会话，其他成员自动回退独立会话（fail-closed）。
+    let allowMainRoute = false;
+    if (
+      !task.sideChat
+      && !task.regexTrigger
+      && !task.watchTrigger
+      && !group.boundSessionId
+      && config.sessionRoute === 'main'
+      && !botSender
+    ) {
+      if (accessRestricted) {
+        allowMainRoute = true;
+      } else if (senderOpenId) {
+        const ownerOpenId = await this.resolveAppOwnerOpenId();
+        allowMainRoute = Boolean(ownerOpenId && ownerOpenId === senderOpenId);
+        if (!allowMainRoute) {
+          this.log.info(
+            { appId: config.appId, chatId: event.chatId, senderOpenId },
+            '发送人非应用创建者且机器人未配置白名单，主会话路由已按安全策略自动回退独立会话'
+          );
+        }
+      }
+    }
     let session: Session;
     try {
       session = task.sideChat
         ? await this.sideChatSessionFor(task)
-        : await this.sessionFor(group, config, event.chatId, event.chatType, regexScopeId ?? larkGroupScopeId(event, config.groupSessionScope));
+        : await this.sessionFor(
+            group,
+            config,
+            event.chatId,
+            event.chatType,
+            regexScopeId ?? larkGroupScopeId(event, config.groupSessionScope),
+            { allowMainRoute }
+          );
     }
     catch (error) {
       task.state = 'failed'; task.startedAt = Date.now();
@@ -6226,6 +6322,8 @@ export interface LarkLongConnectionListenerOptions {
   validateOrchestrator?: (sessionId: string, mode: SessionOrchestratorMode) => Promise<unknown>;
   /** 飞书智能值守服务：负责廉价条件 + LLM 精判 + 条数/时间窗双上限上下文拼装。 */
   watchService?: LarkWatchService;
+  /** 可选主会话解析器：当机器人配置 sessionRoute='main' 时获取当前活跃主会话（#104）。 */
+  resolveMainSession?: () => Promise<Session | undefined>;
   env?: NodeJS.ProcessEnv;
   fetcher?: typeof globalThis.fetch;
   /** 覆盖飞书 OpenAPI 域名（Lark 国际版或私有网关）。 */
@@ -6283,6 +6381,7 @@ export interface LarkLongConnectionListenerOptions {
 export class LarkLongConnectionListener implements LarkListener {
   private client?: LarkWSClient;
   private coordinator?: LarkMessageCoordinator;
+  private resolvedBotOpenId?: string;
   private credentials?: string;
   private config?: StoredLarkConfig;
   listening = false;
@@ -6305,6 +6404,7 @@ export class LarkLongConnectionListener implements LarkListener {
     let botOpenId: string;
     try { botOpenId = await service.getBotOpenId(); }
     catch (error) { throw new LarkServiceError('LARK_LISTENER_START_FAILED', `Failed to resolve Lark bot identity: ${error instanceof Error ? error.message : String(error)}`, 502); }
+    this.resolvedBotOpenId = botOpenId;
     const coordinator = this.options.runtime ? new LarkMessageCoordinator(
       this.options.runtime,
       service,
@@ -6322,7 +6422,8 @@ export class LarkLongConnectionListener implements LarkListener {
       this.options.getLineage,
       this.options.resolveRunningTasks,
       this.options.validateOrchestrator,
-      this.options.watchService
+      this.options.watchService,
+      this.options.resolveMainSession
     ) : undefined;
     try { await coordinator?.startReconciliation(config); }
     catch (error) { this.log.warn({ error, appId: config.appId }, '飞书卡片终态对账启动失败，继续建立消息监听'); }
@@ -6532,6 +6633,10 @@ export class LarkLongConnectionListener implements LarkListener {
     return this.coordinator;
   }
 
+  botOpenIdFor(): string | undefined {
+    return this.resolvedBotOpenId;
+  }
+
   rebindHandoverSession(change: { fromSessionIds: readonly string[]; toSessionId: string; chatIds?: readonly string[] }): void {
     this.coordinator?.rebindHandoverSession(change);
   }
@@ -6541,6 +6646,7 @@ export class LarkLongConnectionListener implements LarkListener {
     this.coordinator?.stop();
     this.client = undefined;
     this.coordinator = undefined;
+    this.resolvedBotOpenId = undefined;
     this.credentials = undefined;
     this.config = undefined;
     this.listening = false;
@@ -6553,6 +6659,7 @@ export interface LarkListenerPool {
   sync(configs: StoredLarkConfig[]): Promise<void>;
   stop(): void;
   coordinatorFor?(appId: string): LarkMessageCoordinator | undefined;
+  botOpenIdFor?(appId: string): string | undefined;
   rebindHandoverSession?(change: { fromSessionIds: readonly string[]; toSessionId: string; chatIds?: readonly string[] }): void;
 }
 
@@ -6573,6 +6680,10 @@ export class LarkLongConnectionListenerPool implements LarkListenerPool {
   get activeAppIds() { return [...this.listeners.keys()]; }
   coordinatorFor(appId: string): LarkMessageCoordinator | undefined {
     return this.listeners.get(appId)?.coordinatorFor?.();
+  }
+
+  botOpenIdFor(appId: string): string | undefined {
+    return this.listeners.get(appId)?.botOpenIdFor?.();
   }
 
   rebindHandoverSession(change: { fromSessionIds: readonly string[]; toSessionId: string; chatIds?: readonly string[] }): void {

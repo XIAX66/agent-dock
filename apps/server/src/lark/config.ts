@@ -130,6 +130,18 @@ export function normalizeLarkTurnSyncConfig(
   };
 }
 
+/** 飞书机器人会话路由目标（#104）：isolated=按群/人/话题/每轮独立会话，main=发送给主会话。 */
+export const larkSessionRoutes = ['isolated', 'main'] as const;
+export type LarkSessionRoute = (typeof larkSessionRoutes)[number];
+
+/** 飞书机器人配置「发送给主会话」且当前无活跃主会话时的降级策略（#104）。 */
+export const larkMainRouteFallbacks = ['isolated', 'reject'] as const;
+export type LarkMainRouteFallback = (typeof larkMainRouteFallbacks)[number];
+
+/** 独立会话模式下群聊主流消息（非话题内）的隔离策略：user=按发送人隔离，chat=全群共享，per_turn=每次新开。 */
+export const larkGroupSessionScopes = ['user', 'chat', 'per_turn'] as const;
+export type LarkGroupSessionScope = (typeof larkGroupSessionScopes)[number];
+
 export interface StoredLarkConfig {
   /** 管理员每次保存生成新版本；身份绑定写回不改变此版本。 */
   revision?: string;
@@ -160,8 +172,12 @@ export interface StoredLarkConfig {
   listening: boolean;
   groupToolsEnabled: boolean;
   groupToolsAllowSend: boolean;
-  /** 群聊主流消息（非话题内）的 Session 隔离策略：user=按发送人隔离，chat=全群共享。话题内消息始终按 thread_id 隔离。 */
-  groupSessionScope: 'user' | 'chat';
+  /** 群聊主流消息（非话题内）的 Session 隔离策略：user=按发送人隔离，chat=全群共享，per_turn=每次新开。话题内消息始终按 thread_id 隔离（除非 per_turn）。 */
+  groupSessionScope: LarkGroupSessionScope;
+  /** 会话路由目标：isolated（独立会话，默认）或 main（发送给主会话，仅限白名单/应用所有者）（#104）。 */
+  sessionRoute?: LarkSessionRoute;
+  /** sessionRoute=main 且无活跃主会话时的降级策略：isolated（回退独立会话，默认）或 reject（提示并拒绝）（#104）。 */
+  mainRouteFallback?: LarkMainRouteFallback;
   pushIntervalMs: number;
   traceLimit?: number;
   hideTraceOnComplete: boolean;
@@ -221,7 +237,9 @@ export interface SaveLarkConfigInput {
   listening?: boolean;
   groupToolsEnabled?: boolean;
   groupToolsAllowSend?: boolean;
-  groupSessionScope?: 'user' | 'chat';
+  groupSessionScope?: LarkGroupSessionScope;
+  sessionRoute?: LarkSessionRoute;
+  mainRouteFallback?: LarkMainRouteFallback;
   pushIntervalMs?: number;
   traceLimit?: number | null;
   hideTraceOnComplete?: boolean;
@@ -273,7 +291,9 @@ export interface PublicLarkConfig {
   activeListening: boolean;
   groupToolsEnabled: boolean;
   groupToolsAllowSend: boolean;
-  groupSessionScope: 'user' | 'chat';
+  groupSessionScope: LarkGroupSessionScope;
+  sessionRoute: LarkSessionRoute;
+  mainRouteFallback: LarkMainRouteFallback;
   pushIntervalMs: number;
   traceLimit?: number;
   hideTraceOnComplete: boolean;
@@ -319,7 +339,9 @@ export interface PublicLarkConfigCollection {
 
 export const defaultLarkPushIntervalMs = 1_000;
 /** 新建飞书机器人默认群主流消息全群共享；历史已落盘但缺省该字段的旧记录在 normalizeStoredConfig 仍保留 user 兼容。 */
-export const defaultLarkGroupSessionScope: StoredLarkConfig['groupSessionScope'] = 'chat';
+export const defaultLarkGroupSessionScope: LarkGroupSessionScope = 'chat';
+export const defaultLarkSessionRoute: LarkSessionRoute = 'isolated';
+export const defaultLarkMainRouteFallback: LarkMainRouteFallback = 'isolated';
 export { defaultLarkMentionOnProgressCard, defaultLarkTraceLimit } from '@agent-dock/agent-dock-shared';
 export const defaultHighRiskPattern = String.raw`(?:^|[\s;&|])(?:sudo|rm|shred|dd|mkfs|diskutil|launchctl|kill|pkill|lark-?cli|larkcli|ssh|scp|rsync|osascript)\b|\bgit\s+(?:push|reset|clean|checkout)\b|\b(?:npm|pnpm|yarn)\s+(?:publish|unpublish)\b|\bcurl\b[^\n]*(?:-X|--request)\s*(?:POST|PUT|PATCH|DELETE)\b`;
 
@@ -398,7 +420,13 @@ function normalizeStoredConfig(parsed: Partial<StoredLarkConfig>): StoredLarkCon
     listening: parsed.listening === true,
     groupToolsEnabled: parsed.groupToolsEnabled === true,
     groupToolsAllowSend: parsed.groupToolsEnabled === true && parsed.groupToolsAllowSend === true,
-    groupSessionScope: parsed.groupSessionScope === 'chat' ? 'chat' : 'user',
+    groupSessionScope: parsed.groupSessionScope === 'chat'
+      ? 'chat'
+      : parsed.groupSessionScope === 'per_turn'
+        ? 'per_turn'
+        : 'user',
+    sessionRoute: parsed.sessionRoute === 'main' ? 'main' : 'isolated',
+    mainRouteFallback: parsed.mainRouteFallback === 'reject' ? 'reject' : 'isolated',
     pushIntervalMs: Number.isInteger(pushIntervalMs) && pushIntervalMs >= 500 && pushIntervalMs <= 20_000 ? pushIntervalMs : defaultLarkPushIntervalMs,
     traceLimit,
     hideTraceOnComplete: parsed.hideTraceOnComplete !== false,
@@ -489,6 +517,8 @@ export const publicLarkConfig = (config: StoredLarkConfig, activeAppIds: Readonl
     groupToolsEnabled: config.groupToolsEnabled,
     groupToolsAllowSend: config.groupToolsAllowSend,
     groupSessionScope: config.groupSessionScope,
+    sessionRoute: config.sessionRoute === 'main' ? 'main' : defaultLarkSessionRoute,
+    mainRouteFallback: config.mainRouteFallback === 'reject' ? 'reject' : defaultLarkMainRouteFallback,
     pushIntervalMs: config.pushIntervalMs,
     traceLimit: config.traceLimit ?? defaultLarkTraceLimit,
     hideTraceOnComplete: config.hideTraceOnComplete,
@@ -585,9 +615,24 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
   const listening = input.listening ?? current?.listening ?? false;
   const groupToolsEnabled = input.groupToolsEnabled ?? current?.groupToolsEnabled ?? false;
   const groupToolsAllowSend = groupToolsEnabled && (input.groupToolsAllowSend ?? current?.groupToolsAllowSend ?? false);
-  const groupSessionScope = input.groupSessionScope === 'chat' || input.groupSessionScope === 'user'
-    ? input.groupSessionScope
-    : (current?.groupSessionScope ?? defaultLarkGroupSessionScope);
+  if (input.groupSessionScope !== undefined && !(larkGroupSessionScopes as readonly string[]).includes(input.groupSessionScope)) {
+    throw new LarkServiceError('INVALID_LARK_CONFIG', `Unsupported groupSessionScope: ${String(input.groupSessionScope)}`, 400);
+  }
+  if (input.sessionRoute !== undefined && !(larkSessionRoutes as readonly string[]).includes(input.sessionRoute)) {
+    throw new LarkServiceError('INVALID_LARK_CONFIG', `Unsupported sessionRoute: ${String(input.sessionRoute)}`, 400);
+  }
+  if (input.mainRouteFallback !== undefined && !(larkMainRouteFallbacks as readonly string[]).includes(input.mainRouteFallback)) {
+    throw new LarkServiceError('INVALID_LARK_CONFIG', `Unsupported mainRouteFallback: ${String(input.mainRouteFallback)}`, 400);
+  }
+  const groupSessionScope: LarkGroupSessionScope = input.groupSessionScope
+    ?? current?.groupSessionScope
+    ?? defaultLarkGroupSessionScope;
+  const sessionRoute: LarkSessionRoute = input.sessionRoute
+    ?? current?.sessionRoute
+    ?? defaultLarkSessionRoute;
+  const mainRouteFallback: LarkMainRouteFallback = input.mainRouteFallback
+    ?? current?.mainRouteFallback
+    ?? defaultLarkMainRouteFallback;
   const pushIntervalMs = input.pushIntervalMs ?? current?.pushIntervalMs ?? defaultLarkPushIntervalMs;
   const traceLimit = input.traceLimit === undefined ? current?.traceLimit ?? defaultLarkTraceLimit : input.traceLimit ?? defaultLarkTraceLimit;
   const hideTraceOnComplete = input.hideTraceOnComplete ?? current?.hideTraceOnComplete ?? true;
@@ -658,6 +703,8 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
     groupToolsEnabled,
     groupToolsAllowSend,
     groupSessionScope,
+    sessionRoute,
+    mainRouteFallback,
     pushIntervalMs,
     traceLimit,
     hideTraceOnComplete,

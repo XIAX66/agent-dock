@@ -58,4 +58,56 @@ describe('avatarReactionPort replyText bot config guard', () => {
     expect(replyText).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_2' }), expect.stringContaining('配置已移除'));
   });
+
+  it('builds a multi-bot selection card with per-bot app_id buttons and cancel action (#102)', async () => {
+    const sendChoiceCard = vi.fn(async () => ({ messageId: 'om_bot_choice' }));
+    const reactionPort = avatarReactionPort(
+      { sendChoiceCard } as unknown as Parameters<typeof avatarReactionPort>[0],
+      {} as Parameters<typeof avatarReactionPort>[1],
+      { warn: vi.fn() }
+    );
+    await reactionPort.sendAskCard!({
+      chatId: 'oc_group_1',
+      replyTo: 'om_human',
+      triggerId: 'trigger_1234567890123456',
+      emoji: 'THUMBSUP',
+      summary: '张三：帮我查一下日志',
+      candidates: [
+        { appId: 'cli_bot_a', name: '研发助手 A' },
+        { appId: 'cli_bot_b', name: '运维助手 B' }
+      ],
+      defaultRoute: 'main'
+    });
+    expect(sendChoiceCard).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'AI 替身 · 选择处理机器人',
+      buttons: [
+        expect.objectContaining({ label: '研发助手 A', value: { trigger_id: 'trigger_1234567890123456', route: 'main', app_id: 'cli_bot_a' } }),
+        expect.objectContaining({ label: '运维助手 B', value: { trigger_id: 'trigger_1234567890123456', route: 'main', app_id: 'cli_bot_b' } }),
+        expect.objectContaining({ label: '取消', value: { trigger_id: 'trigger_1234567890123456', route: 'cancel' } })
+      ]
+    }));
+  });
+
+  it('preserves senderType and senderIdType in getMessage for bot-authored direction checks (#102)', async () => {
+    const getMessage = vi.fn(async () => ({
+      messageId: 'om_bot_msg',
+      chatId: 'oc_group_1',
+      messageType: 'text',
+      rawContent: JSON.stringify({ text: '机器人消息正文' }),
+      sender: { id: 'cli_bot_b', idType: 'app_id', type: 'app', name: 'Bot B' },
+      createTime: '1700000000000'
+    }));
+    const reactionPort = avatarReactionPort(
+      { getMessage } as unknown as Parameters<typeof avatarReactionPort>[0],
+      { resolveChat: vi.fn(async () => ({ chatId: '123', name: '测试群', type: 'group' })) } as unknown as Parameters<typeof avatarReactionPort>[1],
+      { warn: vi.fn() }
+    );
+    const loaded = await reactionPort.getMessage('om_bot_msg');
+    expect(loaded).toMatchObject({
+      messageId: 'om_bot_msg',
+      senderId: 'cli_bot_b',
+      senderType: 'app',
+      senderIdType: 'app_id'
+    });
+  });
 });

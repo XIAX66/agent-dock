@@ -449,3 +449,55 @@ describe('Lark bot ClientAssertion authMode, redaction & zero-downtime migration
     })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG', statusCode: 400 });
   });
 });
+
+describe('Lark bot unified session routing config (#104)', () => {
+  it('defaults sessionRoute=isolated & mainRouteFallback=isolated for new and legacy configs, and persists main + per_turn', async () => {
+    const repo = repository();
+    const created = await configured(repo, { appId: 'cli_route_1', appSecret: 'sec_1' });
+    expect(created.sessionRoute).toBe('isolated');
+    expect(created.mainRouteFallback).toBe('isolated');
+    expect(created.groupSessionScope).toBe('chat');
+    expect(publicLarkConfigs([created]).bots[0]).toMatchObject({
+      sessionRoute: 'isolated',
+      mainRouteFallback: 'isolated',
+      groupSessionScope: 'chat'
+    });
+
+    // Legacy stored record without sessionRoute / groupSessionScope keeps 100% backward compatibility
+    await repo.set('lark.bots', JSON.stringify([{ appId: 'cli_legacy_route', appSecret: 'sec_legacy' }]));
+    const legacy = await readLarkConfig(repo, 'cli_legacy_route');
+    expect(legacy?.sessionRoute).toBe('isolated');
+    expect(legacy?.mainRouteFallback).toBe('isolated');
+    expect(legacy?.groupSessionScope).toBe('user');
+
+    // Persist sessionRoute='main', mainRouteFallback='reject', and groupSessionScope='per_turn'
+    await saveLarkConfig(repo, undefined, {
+      stage: 'agent',
+      originalAppId: 'cli_legacy_route',
+      defaultAgentId: 'codex',
+      sessionRoute: 'main',
+      mainRouteFallback: 'reject',
+      groupSessionScope: 'per_turn'
+    });
+    const updated = await readLarkConfig(repo, 'cli_legacy_route');
+    expect(updated?.sessionRoute).toBe('main');
+    expect(updated?.mainRouteFallback).toBe('reject');
+    expect(updated?.groupSessionScope).toBe('per_turn');
+
+    // Reject invalid values cleanly with 400
+    await expect(saveLarkConfig(repo, undefined, {
+      originalAppId: 'cli_legacy_route',
+      sessionRoute: 'invalid_route' as any
+    })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG', statusCode: 400 });
+
+    await expect(saveLarkConfig(repo, undefined, {
+      originalAppId: 'cli_legacy_route',
+      mainRouteFallback: 'drop' as any
+    })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG', statusCode: 400 });
+
+    await expect(saveLarkConfig(repo, undefined, {
+      originalAppId: 'cli_legacy_route',
+      groupSessionScope: 'room' as any
+    })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG', statusCode: 400 });
+  });
+});
