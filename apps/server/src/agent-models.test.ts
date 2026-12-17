@@ -706,4 +706,81 @@ exit 1
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('passes --trust before acp during ACP model discovery for cursor-agent under full-trust only (#125)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cursor-acp-model-probe-'));
+    const createProbeBin = async (dir: string, logPath: string) => {
+      const binPath = join(dir, 'cursor-agent');
+      await writeFile(binPath, `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+import readline from 'node:readline';
+
+if (!process.argv.slice(2).includes('acp')) process.exit(1);
+writeFileSync(${JSON.stringify(logPath)}, JSON.stringify(process.argv.slice(2)));
+const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === 'initialize') return send({ jsonrpc: '2.0', id, result: { protocolVersion: params.protocolVersion, agentCapabilities: {}, authMethods: [] } });
+  if (method === 'session/new') {
+    if (!process.argv.slice(2).includes('--trust')) {
+      return send({ jsonrpc: '2.0', id, error: { code: -32600, message: 'Workspace Trust Required' } });
+    }
+    return send({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        sessionId: 'probe',
+        configOptions: [{ id: 'model', category: 'model', type: 'select', name: 'Model', currentValue: 'sonnet-4', options: [{ name: 'Sonnet 4', value: 'sonnet-4' }] }]
+      }
+    });
+  }
+});
+`, 'utf8');
+      await chmod(binPath, 0o755);
+      return binPath;
+    };
+
+    try {
+      const trustedLog = join(root, 'trusted-argv.json');
+      const trustedBin = await createProbeBin(root, trustedLog);
+      const trustedResult = await discoverAgentModels({
+        id: 'cursor',
+        name: 'Cursor Agent',
+        command: trustedBin,
+        args: ['acp'],
+        protocol: 'acp',
+        cwd: root,
+        env: {},
+        permissionMode: 'full-trust',
+        timeout: 10,
+        capabilities: { pause: false, resume: true },
+        builtin: true
+      });
+      expect(trustedResult.source).toBe('acp');
+      expect(trustedResult.models).toEqual([{ id: 'sonnet-4', name: 'Sonnet 4' }]);
+      expect(JSON.parse(await readFile(trustedLog, 'utf8'))).toEqual(['--trust', 'acp']);
+
+      const askDir = join(root, 'ask');
+      await mkdir(askDir, { recursive: true });
+      const askLog = join(askDir, 'ask-argv.json');
+      const askBin = await createProbeBin(askDir, askLog);
+      await discoverAgentModels({
+        id: 'cursor',
+        name: 'Cursor Agent',
+        command: askBin,
+        args: ['acp'],
+        protocol: 'acp',
+        cwd: askDir,
+        env: {},
+        permissionMode: 'ask',
+        timeout: 10,
+        capabilities: { pause: false, resume: true },
+        builtin: true
+      });
+      expect(JSON.parse(await readFile(askLog, 'utf8'))).toEqual(['acp']);
+    } finally {
+      resetAgentModelsProbeStateForTests();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

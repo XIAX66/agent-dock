@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createAcpRuntime, createAgentRegistry, createRuntimeStore, type AcpRuntime, type AcpRuntimeEnsureInput, type AcpRuntimeHandle, type AcpRuntimeStatus } from 'acpx/runtime';
 import type { AgentConfig, ExecutionEngineId } from '@agent-dock/agent-dock-shared';
-import { buildAcpxSessionOptions, computeAgentExternalConfigFingerprint } from '@agent-dock/agent-dock-acp-client';
+import { buildAcpxSessionOptions, computeAgentExternalConfigFingerprint, resolveAcpxAgentArgv } from '@agent-dock/agent-dock-acp-client';
 
 const run = promisify(execFile);
 export const ACP_MODEL_PROBE_TIMEOUT_MS = 30_000;
@@ -550,7 +550,7 @@ async function discoverThroughAcp(agent: AgentConfig, model?: string): Promise<A
   const runtime = createAcpRuntime({
     cwd: agent.cwd ?? process.cwd(),
     sessionStore: createRuntimeStore({ stateDir }),
-    agentRegistry: createAgentRegistry({ overrides: { [agent.id]: [agent.command, ...agent.args] } }),
+    agentRegistry: createAgentRegistry({ overrides: { [agent.id]: resolveAcpxAgentArgv(agent) } }),
     permissionMode: agent.permissionMode === 'full-trust' ? 'approve-all' : agent.permissionMode === 'deny-all' ? 'deny-all' : 'approve-reads',
     nonInteractivePermissions: 'fail',
     timeoutMs: Math.min(agent.timeout * 1000, ACP_MODEL_PROBE_TIMEOUT_MS)

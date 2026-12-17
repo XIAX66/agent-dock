@@ -81,6 +81,54 @@ const flattenRiskText = (value: unknown, output: string[] = []): string[] => {
   else if (value && typeof value === 'object') for (const item of Object.values(value)) flattenRiskText(item, output);
   return output;
 };
+const CURSOR_TRUST_FLAGS = new Set(['--trust', '--yolo', '-f', '--force']);
+
+function commandBasenameWithoutExt(command: string): string {
+  const normalized = command.trim().replaceAll('\\', '/');
+  const base = normalized.split('/').pop() ?? '';
+  return base.replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
+}
+
+function isCursorAcpTarget(
+  agent: Pick<AgentConfig, 'id' | 'command' | 'args'>,
+  acpIndex: number
+): boolean {
+  const base = commandBasenameWithoutExt(agent.command);
+  if (base === 'cursor-agent') return true;
+  if (base === 'cursor') return agent.args.slice(0, acpIndex).includes('agent');
+  if (base === 'agent') return true;
+  return agent.id.toLowerCase() === 'cursor';
+}
+
+/**
+ * 解析传递给 acpx `agentRegistry` 的真实启动参数。
+ *
+ * `cursor-agent`（或 `agent` / `cursor agent`）在 `acp` 子命令下需要全局前置 `--trust`
+ * 才能在未预先信任的工作目录执行 `session/new`；仅在 `permissionMode === 'full-trust'`
+ * 且未显式指定信任/强制参数时注入，避免在非 full-trust 模式下越权。
+ */
+export function resolveAcpxAgentArgv(
+  agent: Pick<AgentConfig, 'id' | 'command' | 'args' | 'permissionMode'>
+): string[] {
+  const args = agent.args ?? [];
+  if (!agent.command || agent.permissionMode !== 'full-trust') {
+    return [agent.command, ...args];
+  }
+  const acpIndex = args.indexOf('acp');
+  if (acpIndex < 0 || !isCursorAcpTarget(agent, acpIndex)) {
+    return [agent.command, ...args];
+  }
+  if (args.some(arg => CURSOR_TRUST_FLAGS.has(arg))) {
+    return [agent.command, ...args];
+  }
+  return [
+    agent.command,
+    ...args.slice(0, acpIndex),
+    '--trust',
+    ...args.slice(acpIndex)
+  ];
+}
+
 export function listAcpxBuiltinAgents(options: ResolveExecutableOptions = {}): AcpxBuiltinAgent[] {
   const registry = createAgentRegistry();
   return registry.list().map(id => {
@@ -89,6 +137,17 @@ export function listAcpxBuiltinAgents(options: ResolveExecutableOptions = {}): A
     const argv = typeof command === 'string' ? [command] : [...command];
     if (id === 'codex') return { id, argv: [process.execPath, agentLauncherPath('codex')] };
     if (id === 'antigravity') return { id, argv: antigravityArgv(argv, options) };
+    if (id === 'cursor') {
+      return {
+        id,
+        argv: resolveAcpxAgentArgv({
+          id,
+          command: argv[0] ?? '',
+          args: argv.slice(1),
+          permissionMode: 'full-trust'
+        })
+      };
+    }
     return { id, argv };
   });
 }
@@ -770,7 +829,7 @@ export class AcpxAdapter {
     this.runtime = createAcpRuntime({
       cwd,
       sessionStore: this.sessionStore,
-      agentRegistry: createAgentRegistry({ overrides: { [agent.id]: [agent.command, ...agent.args] } }),
+      agentRegistry: createAgentRegistry({ overrides: { [agent.id]: resolveAcpxAgentArgv(agent) } }),
       permissionMode: agent.permissionMode === 'full-trust' ? 'approve-all' : agent.permissionMode === 'deny-all' ? 'deny-all' : 'approve-reads',
       nonInteractivePermissions: 'fail', timeoutMs: agent.timeout * 1000,
       onPermissionRequest: async request => {
