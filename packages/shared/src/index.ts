@@ -251,7 +251,7 @@ export interface LarkSuperagentConfig {
   orchestratorReplyMode: LarkSuperagentOrchestratorReplyMode;
   /** 派生子会话过程可见性：silent（仅汇总）| milestones（关键节点）| verbose（子会话完整过程，默认话题折叠）。 */
   subtaskVisibility: LarkSuperagentSubtaskVisibility;
-  /** 群聊下异步督办与子会话过程是否默认收拢到触发消息的话题内回复。 */
+  /** 群聊下派生子会话过程（milestones / verbose）是否折叠到触发消息的话题内回复（默认关闭；不改变主会话异步督办结论与交互卡片的原作用域）。 */
   threadCollapse: boolean;
 }
 
@@ -268,7 +268,7 @@ export const DEFAULT_LARK_SUPERAGENT_CONFIG: LarkSuperagentConfig = {
   deliveryFormat: 'inherit',
   orchestratorReplyMode: 'all',
   subtaskVisibility: 'silent',
-  threadCollapse: true
+  threadCollapse: false
 };
 
 export function normalizeLarkSuperagentConfig(
@@ -302,8 +302,10 @@ export interface ChannelReplyContext {
   triggerMessageId?: string;
   /** 原话题 ID（如飞书 omt_*）。 */
   threadId?: string;
-  /** 异步督办结论与子过程是否默认回复到话题内。 */
+  /** 原触发轮次是否在话题内回复（仅原消息在话题内、强制话题模式或显式 group reply-mode=thread 时为 true；群主流顶层消息为 false）。 */
   replyInThread?: boolean;
+  /** 群聊下派生子会话过程（milestones / verbose）是否折叠到触发消息的话题内回复（对应 superagent.threadCollapse）。 */
+  subtaskThreadCollapse?: boolean;
   /** 发起人 open_id（用于终态精准 @ 提醒）。 */
   requesterOpenId?: string;
   /** 触发本波编排的原始 runtime taskId，用于串联同一波次的并发子任务。 */

@@ -377,6 +377,36 @@ describe('Lark card service', () => {
     expect(byId(JSON.parse(body.content), 'task_status').text.content).toContain('已完成');
   });
 
+  it('returns threadId and rootId from card reply and replyInteractiveCard responses (#127)', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(response({ code: 0, tenant_access_token: 'token', expire: 7200 }))
+      .mockResolvedValueOnce(response({ code: 0, data: { message_id: 'om_reply_card', chat_id: 'oc_group', thread_id: 'omt_created_1', root_id: 'om_source' } }))
+      .mockResolvedValueOnce(response({ code: 0, data: { message_id: 'om_reply_plugin', chat_id: 'oc_group', thread_id: 'omt_created_1', root_id: 'om_source' } }));
+    const service = createLarkCardService({ LARK_APP_ID: 'cli_test', LARK_APP_SECRET: 'secret_test' }, fetcher as typeof fetch);
+    await expect(service.reply({
+      messageId: 'om_source',
+      replyInThread: true,
+      state: 'completed',
+      taskId: 'task-thread',
+      markdown: '话题内回复'
+    })).resolves.toEqual({
+      messageId: 'om_reply_card',
+      chatId: 'oc_group',
+      threadId: 'omt_created_1',
+      rootId: 'om_source'
+    });
+    await expect(service.replyInteractiveCard({
+      messageId: 'om_source',
+      replyInThread: true,
+      card: { schema: '2.0', body: { elements: [] } }
+    })).resolves.toEqual({
+      messageId: 'om_reply_plugin',
+      chatId: 'oc_group',
+      threadId: 'omt_created_1',
+      rootId: 'om_source'
+    });
+  });
+
   it('adds and removes a reaction through the bot API', async () => {
     const fetcher = vi.fn()
       .mockResolvedValueOnce(response({ code: 0, tenant_access_token: 'token', expire: 7200 }))

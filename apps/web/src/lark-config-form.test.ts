@@ -241,20 +241,20 @@ describe('Lark authMode & ClientAssertion form contract', () => {
       deliveryFormat: 'inherit',
       orchestratorReplyMode: 'all',
       subtaskVisibility: 'silent',
-      threadCollapse: true
+      threadCollapse: false
     });
     expect(normalizeLarkSuperagentForm({
       defaultMode: 'on',
       deliveryFormat: 'agent_text',
       orchestratorReplyMode: 'final_only',
       subtaskVisibility: 'milestones',
-      threadCollapse: false
+      threadCollapse: true
     })).toEqual({
       defaultMode: 'on',
       deliveryFormat: 'agent_text',
       orchestratorReplyMode: 'final_only',
       subtaskVisibility: 'milestones',
-      threadCollapse: false
+      threadCollapse: true
     });
   });
 });

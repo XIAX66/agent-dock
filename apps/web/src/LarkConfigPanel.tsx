@@ -1483,7 +1483,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                   <SettingRow
                     inline
                     title={L("群聊话题内折叠过程", "Collapse Progress in Group Threads")}
-                    description={L("默认开启：在群聊里把子任务节点与异步结论优先回复到原消息的话题串下，保持群主消息流整洁。", "On by default: routes subtask milestones and async conclusions under the trigger message thread in group chats.")}
+                    description={L("默认关闭：开启后在群聊里将派生子任务的节点与过程折叠到触发消息的话题串下；主会话督办结论与交互卡片始终保持原消息作用域。", "Off by default: collapses derived subtask milestones and progress under the trigger message thread in group chats; main-session supervision conclusions and interactive cards stay in the original message scope.")}
                   >
                     <Switch
                       size="small"

@@ -576,6 +576,109 @@ describe('Lark message coordinator', () => {
     expect(service.update).toHaveBeenCalledWith(expect.objectContaining({ state: 'completed', elements: expect.arrayContaining([expect.objectContaining({ content: expect.stringContaining('群聊') })]) }));
   });
 
+  it('honors group reply-mode --mode thread|direct consistently for both quietReply text and trailing interactive cards (#127)', async () => {
+    const askBlock = [
+      '请拍板：',
+      '<agentdock-ask-user-question id="ask_rm_1" title="确认">',
+      '  <question id="q1"><prompt>继续？</prompt><option value="ok">继续</option></question>',
+      '</agentdock-ask-user-question>'
+    ].join('\n');
+
+    // 1) quietReply + group reply-mode --mode thread on top-level message -> BOTH replyText and replyInteractiveCard use replyInThread: true & persist returned threadId
+    let subscriber1: ((event: AgentEvent) => void) | undefined;
+    const runtime1 = {
+      start: vi.fn(async () => session), getSession: vi.fn(async () => session),
+      subscribe: vi.fn((_id: string, listener: (event: AgentEvent) => void) => { subscriber1 = listener; return vi.fn(); }),
+      send: vi.fn(async () => {
+        setSessionReplyMode(session.id, 'thread');
+        subscriber1?.(agentEvent(1, 'text', { text: askBlock }));
+        subscriber1?.(agentEvent(2, 'completed', {}));
+      }),
+      interrupt: vi.fn(async () => {})
+    };
+    const service1 = {
+      addReaction: vi.fn(async () => ({ reactionId: 'r_q1' })),
+      sendText: vi.fn(async () => ({ messageId: 'om_st_1', chatId: 'oc_group' })),
+      replyText: vi.fn(async () => ({ messageId: 'om_rt_1', chatId: 'oc_group', threadId: 'omt_from_reply_mode', rootId: 'om_top_rm' })),
+      replyInteractiveCard: vi.fn(async () => ({ messageId: 'om_ask_rm_1', chatId: 'oc_group', threadId: 'omt_from_reply_mode', rootId: 'om_top_rm' })),
+      sendInteractiveCard: vi.fn(async () => ({ messageId: 'om_ask_fallback_1', chatId: 'oc_group' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_s1', chatId: 'oc_group' })),
+      reply: vi.fn(async () => ({ messageId: 'om_r1', chatId: 'oc_group' })),
+      update: vi.fn(async () => ({ messageId: 'om_r1', chatId: 'oc_group' }))
+    };
+    const savedMappings1: Array<Record<string, unknown>> = [];
+    const cardMappings1 = {
+      list: vi.fn(async () => []),
+      get: vi.fn(async () => undefined),
+      save: vi.fn(async (entry: Record<string, unknown>) => { savedMappings1.push(entry); }),
+      delete: vi.fn(async () => undefined)
+    };
+    const coord1 = new LarkMessageCoordinator(runtime1 as any, service1 as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, Math.random, 'ou_bot', undefined, cardMappings1 as any);
+    coord1.handle({
+      messageId: 'om_top_rm',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 帮我确认' }),
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, { ...config, quietReply: true });
+    await vi.waitFor(() => expect(service1.replyInteractiveCard).toHaveBeenCalledTimes(1));
+    expect(service1.replyText).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_top_rm', replyInThread: true }));
+    expect(service1.replyInteractiveCard).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_top_rm', replyInThread: true }));
+    const askCardRecord1 = JSON.parse(String(savedMappings1.find(item => String(item.channel).includes('ask'))?.extra ?? '{}'));
+    expect(askCardRecord1).toMatchObject({ replyInThread: true, threadId: 'omt_from_reply_mode', rootId: 'om_top_rm' });
+    coord1.stop();
+
+    // 2) quietReply + group reply-mode --mode direct on thread message -> BOTH replyText and replyInteractiveCard omit replyInThread: true & strip stale threadId
+    let subscriber2: ((event: AgentEvent) => void) | undefined;
+    const runtime2 = {
+      start: vi.fn(async () => session), getSession: vi.fn(async () => session),
+      subscribe: vi.fn((_id: string, listener: (event: AgentEvent) => void) => { subscriber2 = listener; return vi.fn(); }),
+      send: vi.fn(async () => {
+        setSessionReplyMode(session.id, 'direct');
+        subscriber2?.(agentEvent(1, 'text', { text: askBlock.replace('ask_rm_1', 'ask_rm_2') }));
+        subscriber2?.(agentEvent(2, 'completed', {}));
+      }),
+      interrupt: vi.fn(async () => {})
+    };
+    const service2 = {
+      addReaction: vi.fn(async () => ({ reactionId: 'r_q2' })),
+      sendText: vi.fn(async () => ({ messageId: 'om_st_2', chatId: 'oc_group' })),
+      replyText: vi.fn(async () => ({ messageId: 'om_rt_2', chatId: 'oc_group' })),
+      replyInteractiveCard: vi.fn(async () => ({ messageId: 'om_ask_rm_2', chatId: 'oc_group' })),
+      sendInteractiveCard: vi.fn(async () => ({ messageId: 'om_ask_fallback_2', chatId: 'oc_group' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_s2', chatId: 'oc_group' })),
+      reply: vi.fn(async () => ({ messageId: 'om_r2', chatId: 'oc_group' })),
+      update: vi.fn(async () => ({ messageId: 'om_r2', chatId: 'oc_group' }))
+    };
+    const savedMappings2: Array<Record<string, unknown>> = [];
+    const cardMappings2 = {
+      list: vi.fn(async () => []),
+      get: vi.fn(async () => undefined),
+      save: vi.fn(async (entry: Record<string, unknown>) => { savedMappings2.push(entry); }),
+      delete: vi.fn(async () => undefined)
+    };
+    const coord2 = new LarkMessageCoordinator(runtime2 as any, service2 as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, Math.random, 'ou_bot', undefined, cardMappings2 as any);
+    coord2.handle({
+      messageId: 'om_thread_rm',
+      threadId: 'omt_orig_rm',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 回到主流确认' }),
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, { ...config, quietReply: true });
+    await vi.waitFor(() => expect(service2.replyInteractiveCard).toHaveBeenCalledTimes(1));
+    expect(service2.replyText.mock.calls[0]?.[0]).not.toHaveProperty('replyInThread');
+    expect(service2.replyInteractiveCard).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_thread_rm', replyInThread: false }));
+    const askCardRecord2 = JSON.parse(String(savedMappings2.find(item => String(item.channel).includes('ask'))?.extra ?? '{}'));
+    expect(askCardRecord2.replyInThread).toBeUndefined();
+    expect(askCardRecord2.threadId).toBeUndefined();
+    coord2.stop();
+  });
+
   it('falls back to a top-level group send when replying to the triggering message fails', async () => {
     const runtime = {
       start: vi.fn(async () => session), getSession: vi.fn(async () => session),

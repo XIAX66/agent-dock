@@ -157,6 +157,7 @@ const parseReplyContext = (raw: string | null | undefined): ChannelReplyContext 
       ...(typeof rec.triggerMessageId === 'string' && rec.triggerMessageId.trim() ? { triggerMessageId: rec.triggerMessageId.trim() } : {}),
       ...(typeof rec.threadId === 'string' && rec.threadId.trim() ? { threadId: rec.threadId.trim() } : {}),
       ...(typeof rec.replyInThread === 'boolean' ? { replyInThread: rec.replyInThread } : {}),
+      ...(typeof rec.subtaskThreadCollapse === 'boolean' ? { subtaskThreadCollapse: rec.subtaskThreadCollapse } : {}),
       ...(typeof rec.requesterOpenId === 'string' && rec.requesterOpenId.trim() ? { requesterOpenId: rec.requesterOpenId.trim() } : {}),
       ...(typeof rec.rootTurnTaskId === 'string' && rec.rootTurnTaskId.trim() ? { rootTurnTaskId: rec.rootTurnTaskId.trim() } : {}),
       ...(rec.deliveryFormat === 'inherit' || rec.deliveryFormat === 'agent_text' || rec.deliveryFormat === 'card'

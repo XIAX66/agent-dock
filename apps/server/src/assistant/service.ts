@@ -191,7 +191,7 @@ interface SessionPromptState {
 
 function replyContextKey(ctx?: ChannelReplyContext): string {
   if (!ctx) return '';
-  return `${ctx.channel}:${ctx.appId}:${ctx.chatId}:${ctx.threadId ?? ''}:${ctx.triggerMessageId ?? ''}`;
+  return `${ctx.channel}:${ctx.appId}:${ctx.chatId}:${ctx.threadId ?? ''}:${ctx.triggerMessageId ?? ''}:${ctx.replyInThread ? '1' : '0'}`;
 }
 const SIGNAL_THROTTLE_MS: Record<AssistantSignalKind, number> = {
   review: 10 * 60_000,

@@ -285,7 +285,8 @@ describe('Session-level SuperAgent Orchestration', () => {
       chatId: 'oc_group_42',
       chatType: 'group',
       triggerMessageId: 'om_msg_42',
-      replyInThread: true
+      replyInThread: false,
+      subtaskThreadCollapse: true
     };
     const { repos, service, runtime, listeners } = createHarness({
       resolveActiveReplyContext: (sessionId) => (sessionId === 'ses_s1' ? replyCtx : undefined),

@@ -1009,4 +1009,117 @@ describe('Lark output plugin card strong idempotency & cross-path dedup', () => 
     expect(sentCards[1]!.idempotencyKey?.endsWith('-fb')).toBe(true);
     expect((sentCards[1]!.idempotencyKey ?? '').length).toBeLessThanOrEqual(50);
   });
+
+  it('backfills threadId & rootId from replyInteractiveCard response or getMessage when replyInThread is true, and strips thread metadata on direct/main sends (#127)', async () => {
+    const fixture = createLocalPluginFixture();
+    cleanups.push(() => rmSync(fixture.dir, { recursive: true, force: true }));
+    const adapters = createDefaultLarkOutputPluginAdapterRegistry();
+    const tracker = new LarkTurnTracker();
+    const makeAskSpec = (id: string) => ({
+      id,
+      title: '确认',
+      questions: [{
+        id: 'q1',
+        prompt: '是否继续？',
+        multi: false,
+        allowOther: false,
+        options: [{ value: 'yes', label: '继续' }]
+      }]
+    });
+
+    // 1) replyInteractiveCard directly returns threadId & rootId
+    const recFromReply = await dispatchLarkOutputPluginCard({
+      pluginRegistry: fixture.outputPlugins.registry,
+      larkPluginAdapters: adapters,
+      service: {
+        replyInteractiveCard: vi.fn(async () => ({
+          messageId: 'om_card_thread_1',
+          chatId: 'oc_grp_127',
+          threadId: 'omt_from_reply_1',
+          rootId: 'om_trigger_root_1'
+        }))
+      },
+      turnTracker: tracker,
+      cardMappings: fixture.mappings,
+      appId: 'cli_dedup_bot',
+      sessionId: 'ses_127_a',
+      taskId: 'task_127_a',
+      chatId: 'oc_grp_127',
+      chatType: 'group',
+      replyToMessageId: 'om_trigger_root_1',
+      replyInThread: true,
+      pluginId: BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
+      spec: makeAskSpec('ask_127_reply_meta')
+    });
+    expect(recFromReply?.replyInThread).toBe(true);
+    expect(recFromReply?.threadId).toBe('omt_from_reply_1');
+    expect(recFromReply?.rootId).toBe('om_trigger_root_1');
+
+    // 2) replyInteractiveCard omits threadId -> falls back to getMessage(sent.messageId)
+    const getMessage = vi.fn(async () => ({
+      messageId: 'om_card_thread_2',
+      chatId: 'oc_grp_127',
+      messageType: 'interactive',
+      createTime: '1700000000000',
+      sender: { id: 'ou_bot', type: 'app' },
+      rawContent: '{}',
+      mentions: [],
+      deleted: false,
+      updated: false,
+      threadId: 'omt_from_get_msg_2',
+      rootId: 'om_trigger_root_2'
+    }));
+    const recFromGetMsg = await dispatchLarkOutputPluginCard({
+      pluginRegistry: fixture.outputPlugins.registry,
+      larkPluginAdapters: adapters,
+      service: {
+        replyInteractiveCard: vi.fn(async () => ({
+          messageId: 'om_card_thread_2',
+          chatId: 'oc_grp_127'
+        })),
+        getMessage
+      },
+      turnTracker: tracker,
+      cardMappings: fixture.mappings,
+      appId: 'cli_dedup_bot',
+      sessionId: 'ses_127_b',
+      taskId: 'task_127_b',
+      chatId: 'oc_grp_127',
+      chatType: 'group',
+      replyToMessageId: 'om_trigger_root_2',
+      replyInThread: true,
+      pluginId: BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
+      spec: makeAskSpec('ask_127_getmsg_meta')
+    });
+    expect(getMessage).toHaveBeenCalledWith('om_card_thread_2');
+    expect(recFromGetMsg?.replyInThread).toBe(true);
+    expect(recFromGetMsg?.threadId).toBe('omt_from_get_msg_2');
+    expect(recFromGetMsg?.rootId).toBe('om_trigger_root_2');
+
+    // 3) Explicit replyInThread: false (e.g. group reply-mode --mode direct) never stamps replyInThread or stale threadId
+    const recDirect = await dispatchLarkOutputPluginCard({
+      pluginRegistry: fixture.outputPlugins.registry,
+      larkPluginAdapters: adapters,
+      service: {
+        replyInteractiveCard: vi.fn(async () => ({
+          messageId: 'om_card_direct_3',
+          chatId: 'oc_grp_127'
+        }))
+      },
+      turnTracker: tracker,
+      cardMappings: fixture.mappings,
+      appId: 'cli_dedup_bot',
+      sessionId: 'ses_127_c',
+      taskId: 'task_127_c',
+      chatId: 'oc_grp_127',
+      chatType: 'group',
+      replyToMessageId: 'om_trigger_root_3',
+      replyInThread: false,
+      threadId: 'omt_stale_should_strip',
+      pluginId: BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
+      spec: makeAskSpec('ask_127_direct')
+    });
+    expect(recDirect?.replyInThread).toBeUndefined();
+    expect(recDirect?.threadId).toBeUndefined();
+  });
 });

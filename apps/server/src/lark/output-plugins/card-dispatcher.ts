@@ -16,6 +16,7 @@ import {
   withLarkCardRunningTasks,
   type LarkCardService,
   type LarkCardSourceBadge,
+  type LarkMessageResult,
   type LarkRunningTask
 } from '../service.js';
 import { LarkTurnTracker, type LarkOutputPluginCardDedupKey } from '../turn-tracker.js';
@@ -23,7 +24,7 @@ import { LARK_OUTPUT_PLUGIN_CARD_CHANNEL } from './declarative-adapter.js';
 import type { LarkOutputPluginAdapterRegistry } from './registry.js';
 import type { PersistedLarkOutputPluginCard } from './types.js';
 
-export type LarkOutputPluginCardSenderPort = Partial<Pick<LarkCardService, 'sendInteractiveCard' | 'replyInteractiveCard'>>;
+export type LarkOutputPluginCardSenderPort = Partial<Pick<LarkCardService, 'sendInteractiveCard' | 'replyInteractiveCard' | 'getMessage'>>;
 
 export interface DispatchLarkOutputPluginCardInput {
   pluginRegistry: OutputPluginRegistry;
@@ -227,7 +228,7 @@ export async function dispatchLarkOutputPluginCard(
           })
     );
 
-    let sent: { messageId: string; chatId?: string };
+    let sent: LarkMessageResult;
     try {
       sent = await deliverCard(card, idempotencyKey);
     } catch (error) {
@@ -248,6 +249,32 @@ export async function dispatchLarkOutputPluginCard(
     }
     input.turnTracker?.markOutboundMessage(sent.messageId);
 
+    const deliveredInThread = canReply && Boolean(input.replyInThread);
+    let resolvedThreadId = deliveredInThread
+      ? (sent.threadId?.trim() || input.threadId?.trim() || undefined)
+      : (input.replyInThread === false || input.forceMainThread
+          ? undefined
+          : (input.threadId?.trim() || sent.threadId?.trim() || undefined));
+    let resolvedRootId = deliveredInThread
+      ? (sent.rootId?.trim() || input.rootId?.trim() || undefined)
+      : (input.replyInThread === false || input.forceMainThread
+          ? undefined
+          : (input.rootId?.trim() || sent.rootId?.trim() || undefined));
+    if (deliveredInThread && !resolvedThreadId && sent.messageId && typeof input.service.getMessage === 'function') {
+      try {
+        const meta = await input.service.getMessage(sent.messageId);
+        const metaThreadId = meta?.threadId?.trim();
+        const metaRootId = meta?.rootId?.trim();
+        if (metaThreadId) resolvedThreadId = metaThreadId;
+        if (!resolvedRootId && metaRootId) resolvedRootId = metaRootId;
+      } catch {
+        // 最佳努力回填 threadId，避免卡片已发送成功却因补查元数据失败而中断持久化
+      }
+    }
+    if (deliveredInThread && !resolvedRootId && replyToMessageId) {
+      resolvedRootId = replyToMessageId;
+    }
+
     const record: PersistedLarkOutputPluginCard = {
       cardId,
       pluginId: canonicalId,
@@ -256,10 +283,10 @@ export async function dispatchLarkOutputPluginCard(
       ...(input.receiveIdType === 'open_id' ? { receiveId: targetChatId } : {}),
       chatType: input.chatType,
       messageId: sent.messageId,
-      ...(replyToMessageId ? { replyToMessageId } : {}),
-      ...(input.replyInThread ? { replyInThread: true } : {}),
-      ...(input.threadId ? { threadId: input.threadId } : {}),
-      ...(input.rootId ? { rootId: input.rootId } : {}),
+      ...(canReply && replyToMessageId ? { replyToMessageId } : {}),
+      ...(deliveredInThread ? { replyInThread: true } : {}),
+      ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
+      ...(resolvedRootId ? { rootId: resolvedRootId } : {}),
       sessionId,
       ...(taskId ? { taskId } : {}),
       instanceId: widgetId,

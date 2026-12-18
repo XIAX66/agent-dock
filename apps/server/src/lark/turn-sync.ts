@@ -509,7 +509,7 @@ export interface LarkTurnSyncRuntime {
 }
 
 export type LarkTurnSyncCardPort = Pick<LarkCardService, 'send' | 'update' | 'sendText'>
-  & Partial<Pick<LarkCardService, 'reply' | 'replyText' | 'sendInteractiveCard' | 'replyInteractiveCard' | 'listChatMessages' | 'listChatMembers'>>;
+  & Partial<Pick<LarkCardService, 'reply' | 'replyText' | 'sendInteractiveCard' | 'replyInteractiveCard' | 'listChatMessages' | 'listChatMembers' | 'getMessage'>>;
 
 export interface LarkTurnSyncServiceOptions {
   runtime: LarkTurnSyncRuntime;
@@ -1323,12 +1323,13 @@ export class LarkTurnSyncService {
       };
     }
 
-    // 3. 派生侧边子会话过程同步（仅当用户将机器人子会话过程可见性设为 `verbose` 时启用，群聊默认话题折叠）。
+    // 3. 派生侧边子会话过程同步（仅当用户将机器人子会话过程可见性设为 `verbose` 时启用；
+    //    仅当原触发消息在话题内或显式开启 `superagent.threadCollapse` 时折叠进话题）。
     if (this.options.assistant && (!hint?.sessionSource || hint.sessionSource === 'side-chat')) {
       const subtask = this.options.assistant.findTaskBySession(sessionId);
       const ctx = subtask?.replyContext;
       if (subtask && ctx?.subtaskVisibility === 'verbose') {
-        const useThread = ctx.chatType === 'group' && Boolean(ctx.threadId || ctx.triggerMessageId);
+        const useThread = ctx.chatType === 'group' && Boolean((ctx.replyInThread || ctx.subtaskThreadCollapse) && (ctx.threadId || ctx.triggerMessageId));
         return {
           appId: ctx.appId,
           chatId: ctx.chatId,
@@ -1438,7 +1439,7 @@ export class LarkTurnSyncService {
       const oldest = this.sentMilestones.values().next().value;
       if (oldest) this.sentMilestones.delete(oldest);
     }
-    const useThread = ctx.chatType === 'group' && Boolean(ctx.replyInThread && (ctx.threadId || ctx.triggerMessageId));
+    const useThread = ctx.chatType === 'group' && Boolean((ctx.replyInThread || ctx.subtaskThreadCollapse) && (ctx.threadId || ctx.triggerMessageId));
     const target: SyncDeliveryTarget = {
       appId: ctx.appId,
       chatId: ctx.chatId,
@@ -1571,12 +1572,16 @@ export class LarkTurnSyncService {
         );
       }
       const replyMessageId = await this.resolveReplyAnchor(input.service, input.target);
-      return input.service.reply({
+      const sent = await input.service.reply({
         ...input.card,
         messageId: replyMessageId,
         replyInThread: true,
         idempotencyKey: input.idempotencyKey
       });
+      if (isValidLarkThreadId(sent.threadId) && !isValidLarkThreadId(input.target.threadId)) {
+        input.target.threadId = sent.threadId.trim();
+      }
+      return sent;
     }
     return input.service.send({
       ...this.recipientFor(input.target),
@@ -1601,12 +1606,16 @@ export class LarkTurnSyncService {
         );
       }
       const replyMessageId = await this.resolveReplyAnchor(input.service, input.target);
-      return input.service.replyText({
+      const sent = await input.service.replyText({
         messageId: replyMessageId,
         text: input.text,
         replyInThread: true,
         idempotencyKey: input.idempotencyKey
       });
+      if (isValidLarkThreadId(sent.threadId) && !isValidLarkThreadId(input.target.threadId)) {
+        input.target.threadId = sent.threadId.trim();
+      }
+      return sent;
     }
     return input.service.sendText({
       ...this.recipientFor(input.target),
@@ -1692,6 +1701,9 @@ export class LarkTurnSyncService {
       ...(mentionOpenId ? { mentionOpenId } : {}),
       ...(runningTasks.length ? { runningTasks } : {})
     });
+    if (threadScoped && isValidLarkThreadId(dispatched?.threadId) && !isValidLarkThreadId(input.turn.target.threadId)) {
+      input.turn.target.threadId = dispatched.threadId.trim();
+    }
     return dispatched?.messageId;
   }
 
@@ -2210,7 +2222,7 @@ export class LarkTurnSyncService {
       const rawFinalText = rawFinalFromEvents || event.summary || taskRecord?.finalText || '';
       const redactedFinalText = redactSensitiveContent(rawFinalText, secrets);
       const redactedError = event.error ? redactSensitiveContent(event.error, secrets) : undefined;
-      const threadOutcomeOpt = turn.target.threadId ? { threadId: turn.target.threadId } : {};
+      const threadOutcomeOpt = () => (turn.target.threadId ? { threadId: turn.target.threadId } : {});
 
       // 1. 同轮 group send 智能去重：只有显式 final=true 且作用域匹配的消息才算最终回答已送达；
       //    进度消息、跨话题/主流行消息都不会阻止原位置的最终回答同步。
@@ -2234,11 +2246,11 @@ export class LarkTurnSyncService {
               pluginId: dedupExtractedPlugin.pluginId,
               spec: dedupExtractedPlugin.spec
             }).catch(error => {
-              this.options.log.warn({ error, sessionId: turn.sessionId, pluginId: dedupExtractedPlugin.pluginId, ...threadOutcomeOpt }, 'group send 去重轮次附加推送飞书交互插件卡片失败');
+              this.options.log.warn({ error, sessionId: turn.sessionId, pluginId: dedupExtractedPlugin.pluginId, ...threadOutcomeOpt() }, 'group send 去重轮次附加推送飞书交互插件卡片失败');
             });
           }
           this.options.log.info(
-            { sessionId: turn.sessionId, taskId: turn.taskId, chatId: turn.target.chatId, category: turn.source.category, ...threadOutcomeOpt },
+            { sessionId: turn.sessionId, taskId: turn.taskId, chatId: turn.target.chatId, category: turn.source.category, ...threadOutcomeOpt() },
             '本轮已通过 group send --final 向绑定位置显式交付最终回答，跳过重复同步'
           );
           this.cleanupTurn(turn);
@@ -2288,7 +2300,7 @@ export class LarkTurnSyncService {
             pluginId: dedupExtractedPlugin.pluginId,
             spec: dedupExtractedPlugin.spec
           }).catch(error => {
-            this.options.log.warn({ error, sessionId: turn.sessionId, pluginId: dedupExtractedPlugin.pluginId, ...threadOutcomeOpt }, '去重收口轮次附加推送飞书交互插件卡片失败');
+            this.options.log.warn({ error, sessionId: turn.sessionId, pluginId: dedupExtractedPlugin.pluginId, ...threadOutcomeOpt() }, '去重收口轮次附加推送飞书交互插件卡片失败');
           });
         }
         const messageId = turn.cardMessageId;
@@ -2302,7 +2314,7 @@ export class LarkTurnSyncService {
           appId: turn.target.appId,
           chatType: turn.target.chatType,
           bindingKind: turn.target.kind,
-          ...threadOutcomeOpt
+          ...threadOutcomeOpt()
         };
       }
 
@@ -2314,7 +2326,7 @@ export class LarkTurnSyncService {
         && !turn.cardMessageId
       ) {
         this.options.log.info(
-          { sessionId: turn.sessionId, taskId: turn.taskId, chatId: turn.target.chatId, ...threadOutcomeOpt },
+          { sessionId: turn.sessionId, taskId: turn.taskId, chatId: turn.target.chatId, ...threadOutcomeOpt() },
           '定时任务本轮无实质输出，按静默过滤策略跳过同步'
         );
         this.cleanupTurn(turn);
@@ -2330,7 +2342,7 @@ export class LarkTurnSyncService {
         const rawBlockPlugin = this.pluginRegistry.findTrailingRawBlock(redactedFinalText, enabledOutputPluginIds);
         if (rawBlockPlugin) {
           this.options.log.warn(
-            { sessionId: turn.sessionId, taskId: turn.taskId, pluginId: rawBlockPlugin.id, ...threadOutcomeOpt },
+            { sessionId: turn.sessionId, taskId: turn.taskId, pluginId: rawBlockPlugin.id, ...threadOutcomeOpt() },
             '最终回答末尾交互插件 XML 解析失败，已降级为纯文本；请检查 Agent 输出格式'
           );
         }
@@ -2361,14 +2373,14 @@ export class LarkTurnSyncService {
               spec: extractedPlugin.spec
             });
           } catch (error) {
-            this.options.log.warn({ error, sessionId: turn.sessionId, pluginId: extractedPlugin.pluginId, ...threadOutcomeOpt }, '静默同步推送飞书交互插件卡片失败');
+            this.options.log.warn({ error, sessionId: turn.sessionId, pluginId: extractedPlugin.pluginId, ...threadOutcomeOpt() }, '静默同步推送飞书交互插件卡片失败');
             if (isThreadScopedTarget(turn.target)) throw error;
             pluginMsgId = undefined;
           }
           this.cleanupTurn(turn);
           this.markTerminalSynced(taskId);
           return pluginMsgId
-            ? { action: 'synced_card', messageId: pluginMsgId, category: turn.source.category, chatId: turn.target.chatId, appId: turn.target.appId, chatType: turn.target.chatType, bindingKind: turn.target.kind, ...threadOutcomeOpt }
+            ? { action: 'synced_card', messageId: pluginMsgId, category: turn.source.category, chatId: turn.target.chatId, appId: turn.target.appId, chatType: turn.target.chatType, bindingKind: turn.target.kind, ...threadOutcomeOpt() }
             : { action: 'skipped', reason: 'plugin_card_only' };
         }
         const text = this.formatQuietText({
@@ -2385,7 +2397,7 @@ export class LarkTurnSyncService {
               'LARK_THREAD_REPLY_UNSUPPORTED',
               `Lark service for ${turn.target.appId} does not support replyText() for thread-scoped text sync`,
               500,
-              { appId: turn.target.appId, chatId: turn.target.chatId, ...threadOutcomeOpt }
+              { appId: turn.target.appId, chatId: turn.target.chatId, ...threadOutcomeOpt() }
             );
           }
           await this.resolveReplyAnchor(service, turn.target);
@@ -2430,7 +2442,7 @@ export class LarkTurnSyncService {
             pluginId: extractedPlugin.pluginId,
             spec: extractedPlugin.spec
           }).catch(error => {
-            this.options.log.warn({ error, sessionId: turn.sessionId, pluginId: extractedPlugin.pluginId, ...threadOutcomeOpt }, '静默同步附加推送飞书交互插件卡片失败');
+            this.options.log.warn({ error, sessionId: turn.sessionId, pluginId: extractedPlugin.pluginId, ...threadOutcomeOpt() }, '静默同步附加推送飞书交互插件卡片失败');
           });
         }
         this.cleanupTurn(turn);
@@ -2443,7 +2455,7 @@ export class LarkTurnSyncService {
           appId: turn.target.appId,
           chatType: turn.target.chatType,
           bindingKind: turn.target.kind,
-          ...threadOutcomeOpt
+          ...threadOutcomeOpt()
         };
       }
 
@@ -2555,7 +2567,7 @@ export class LarkTurnSyncService {
           pluginId: extractedPlugin.pluginId,
           spec: extractedPlugin.spec
         }).catch(error => {
-          this.options.log.warn({ error, sessionId: turn.sessionId, pluginId: extractedPlugin.pluginId, ...threadOutcomeOpt }, '同步轮次附加推送飞书交互插件卡片失败');
+          this.options.log.warn({ error, sessionId: turn.sessionId, pluginId: extractedPlugin.pluginId, ...threadOutcomeOpt() }, '同步轮次附加推送飞书交互插件卡片失败');
         });
       }
 
@@ -2569,7 +2581,7 @@ export class LarkTurnSyncService {
         appId: turn.target.appId,
         chatType: turn.target.chatType,
         bindingKind: turn.target.kind,
-        ...threadOutcomeOpt
+        ...threadOutcomeOpt()
       };
     } catch (error) {
       this.cleanupTurn(turn);

@@ -497,5 +497,7 @@ export class LarkTurnTracker {
     this.sentPluginCards.clear();
     this.sessionInitiators.clear();
     this.taskInitiators.clear();
+    this.activeSessionReplyContexts.clear();
+    this.turnReplyContexts.clear();
   }
 }

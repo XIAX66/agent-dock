@@ -1238,7 +1238,12 @@ export class LarkCardService {
     });
     const messageId = payload.data?.message_id;
     if (!messageId) throw new LarkServiceError('INVALID_LARK_RESPONSE', 'Lark send response did not include message_id', 502);
-    return { messageId, chatId: payload.data?.chat_id };
+    return {
+      messageId,
+      chatId: payload.data?.chat_id,
+      ...(payload.data?.thread_id ? { threadId: String(payload.data.thread_id) } : {}),
+      ...(payload.data?.root_id ? { rootId: String(payload.data.root_id) } : {})
+    };
   }
 
   /**
@@ -1275,7 +1280,12 @@ export class LarkCardService {
     );
     const messageId = payload.data?.message_id;
     if (!messageId) throw new LarkServiceError('INVALID_LARK_RESPONSE', 'Lark card response did not include message_id', 502);
-    return { messageId, chatId: payload.data?.chat_id ?? chatId };
+    return {
+      messageId,
+      chatId: payload.data?.chat_id ?? chatId,
+      ...(payload.data?.thread_id ? { threadId: String(payload.data.thread_id) } : {}),
+      ...(payload.data?.root_id ? { rootId: String(payload.data.root_id) } : {})
+    };
   }
 
   /** 选择完成后把询问卡片改成结果态，避免用户重复点击。 */
@@ -1327,7 +1337,12 @@ export class LarkCardService {
     if (!messageId) {
       throw new LarkServiceError('INVALID_LARK_RESPONSE', 'Lark interactive card response did not include message_id', 502);
     }
-    return { messageId, chatId: payload.data?.chat_id ?? chatId };
+    return {
+      messageId,
+      chatId: payload.data?.chat_id ?? chatId,
+      ...(payload.data?.thread_id ? { threadId: String(payload.data.thread_id) } : {}),
+      ...(payload.data?.root_id ? { rootId: String(payload.data.root_id) } : {})
+    };
   }
 
   /** 在指定消息下回复自定义 Schema 2.0 交互卡片（支持 reply_in_thread）。 */
@@ -1358,7 +1373,12 @@ export class LarkCardService {
     if (!replyId) {
       throw new LarkServiceError('INVALID_LARK_RESPONSE', 'Lark interactive card reply response did not include message_id', 502);
     }
-    return { messageId: replyId, chatId: payload.data?.chat_id };
+    return {
+      messageId: replyId,
+      chatId: payload.data?.chat_id,
+      ...(payload.data?.thread_id ? { threadId: String(payload.data.thread_id) } : {}),
+      ...(payload.data?.root_id ? { rootId: String(payload.data.root_id) } : {})
+    };
   }
 
   /** 原地更新已发送的自定义 Schema 2.0 交互卡片（如切换为「✅ 已回答」锁定态）。 */
@@ -1446,7 +1466,12 @@ export class LarkCardService {
     });
     const messageId = payload.data?.message_id;
     if (!messageId) throw new LarkServiceError('INVALID_LARK_RESPONSE', 'Lark notification card response did not include message_id', 502);
-    return { messageId, chatId: payload.data?.chat_id };
+    return {
+      messageId,
+      chatId: payload.data?.chat_id,
+      ...(payload.data?.thread_id ? { threadId: String(payload.data.thread_id) } : {}),
+      ...(payload.data?.root_id ? { rootId: String(payload.data.root_id) } : {})
+    };
   }
 
   async reply(input: LarkReplyInput): Promise<LarkMessageResult> {
@@ -1466,7 +1491,12 @@ export class LarkCardService {
     });
     const replyId = payload.data?.message_id;
     if (!replyId) throw new LarkServiceError('INVALID_LARK_RESPONSE', 'Lark reply response did not include message_id', 502);
-    return { messageId: replyId, chatId: payload.data?.chat_id };
+    return {
+      messageId: replyId,
+      chatId: payload.data?.chat_id,
+      ...(payload.data?.thread_id ? { threadId: String(payload.data.thread_id) } : {}),
+      ...(payload.data?.root_id ? { rootId: String(payload.data.root_id) } : {})
+    };
   }
 
   async update(input: LarkUpdateInput): Promise<LarkMessageResult> {

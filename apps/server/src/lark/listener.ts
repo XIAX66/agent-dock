@@ -44,7 +44,7 @@ import {
   type LarkRunningTasksProvider
 } from './service.js';
 import { clearSessionReplyMode, getSessionReplyMode, type AgentReplyMode } from './agent-tools.js';
-import { larkHandoverChannel, resolveInboundHandoverSession, resolveLineageActiveMainSession } from './handover-binding.js';
+import { larkHandoverChannel, parseLarkSessionSourceBinding, resolveInboundHandoverSession, resolveLineageActiveMainSession } from './handover-binding.js';
 import type { HandoverCatLike } from './kitten-handover.js';
 import {
   normalizeLarkMentionOpenId,
@@ -376,6 +376,7 @@ type PersistedLarkCardTask = {
   chat_id: string;
   reply_message_id?: string;
   reply_in_thread?: boolean;
+  thread_id?: string;
   /** @deprecated 兼容旧记录；历史版本可能错误地写入 omt_* thread_id。 */
   root_message_id?: string;
   card_message_id: string;
@@ -889,16 +890,21 @@ async function sendQuietFinalReply(
   text: string,
   log?: { warn: (...args: any[]) => void },
   forceReplyInThread?: boolean,
-  forceMainThread?: boolean
+  forceMainThread?: boolean,
+  replyInThreadOverride?: boolean
 ): Promise<LarkMessageResult | undefined> {
   const content = text.trim() || '（Agent 未返回最终输出）';
   const hasThread = Boolean(event.threadId?.trim());
   if (forceMainThread && hasThread) {
     return await service.sendText({ chatId: event.chatId, text: content });
   }
-  if ((event.chatType === 'group' || forceReplyInThread || hasThread) && typeof service.replyText === 'function') {
+  const replyInThread = typeof replyInThreadOverride === 'boolean'
+    ? replyInThreadOverride
+    : forceMainThread
+      ? false
+      : Boolean(forceReplyInThread || hasThread);
+  if ((event.chatType === 'group' || replyInThread || hasThread) && typeof service.replyText === 'function') {
     try {
-      const replyInThread = forceMainThread ? false : Boolean(forceReplyInThread || hasThread);
       return await service.replyText({ messageId: event.messageId, text: content, ...(replyInThread ? { replyInThread: true } : {}) });
     } catch (error) {
       // 回复触发消息失败（例如消息已被删除）时回退为群内发送，保证最终回复仍能送达。
@@ -2361,6 +2367,11 @@ export class LarkMessageCoordinator {
     const cardTaskName = task.taskDisplayName ?? formatLarkCardTaskName(task.prompt, task.regexTrigger);
     const hasThread = Boolean(task.event.threadId?.trim());
     const forceMainFromThread = task.regexTrigger?.replyMode === 'main' && hasThread;
+    const resolvedReplyInThread = task.replyMode
+      ? task.replyMode === 'thread'
+      : task.regexTrigger
+        ? task.regexTrigger.replyMode === 'thread'
+        : Boolean(task.forceReplyInThread || hasThread);
     const badgeVariant = this.larkOriginBadgeVariantForTask(task);
     const extra: PersistedLarkCardTask = {
       app_id: task.config.appId,
@@ -2379,7 +2390,8 @@ export class LarkMessageCoordinator {
           ? { reply_in_thread: task.replyMode === 'thread' }
           : task.regexTrigger
             ? { reply_in_thread: task.regexTrigger.replyMode === 'thread' }
-            : (task.forceReplyInThread || hasThread) ? { reply_in_thread: true } : {})
+            : (task.forceReplyInThread || hasThread) ? { reply_in_thread: true } : {}),
+        ...(resolvedReplyInThread && hasThread ? { thread_id: task.event.threadId!.trim() } : {})
       } : {}),
       started_at: task.startedAt
     };
@@ -4201,12 +4213,47 @@ export class LarkMessageCoordinator {
         ? plugin.summarizeInteraction(params.payload)
         : tShared(locale, 'lark.plugin.respondedSummary', { name: plugin.name });
 
+      let resolvedThreadId = record.threadId?.trim() || undefined;
+      let resolvedRootId = record.rootId?.trim() || undefined;
+      if ((record.replyInThread || resolvedThreadId) && !resolvedThreadId) {
+        const backfilled = await this.resolveMessageThreadMetadata({
+          appId: record.appId,
+          chatId: record.chatId,
+          sessionId: record.sessionId,
+          messageId: cardMessageId,
+          replyToMessageId: record.replyToMessageId,
+          threadId: resolvedThreadId,
+          rootId: resolvedRootId
+        });
+        if (backfilled.threadId) {
+          resolvedThreadId = backfilled.threadId;
+          if (!resolvedRootId && backfilled.rootId) resolvedRootId = backfilled.rootId;
+          const updatedRecord: PersistedLarkOutputPluginCard = {
+            ...record,
+            threadId: resolvedThreadId,
+            ...(resolvedRootId ? { rootId: resolvedRootId } : {})
+          };
+          this.pluginCards.set(updatedRecord.cardId, updatedRecord);
+          if (this.cardMappings) {
+            const channel = this.cardChannelForPlugin(updatedRecord.pluginId);
+            void this.cardMappings.save({
+              id: `${channel}:${updatedRecord.cardId}`,
+              channel,
+              externalId: updatedRecord.cardId,
+              sessionId: updatedRecord.sessionId,
+              extra: JSON.stringify(updatedRecord),
+              createdAt: updatedRecord.createdAt
+            }).catch(() => undefined);
+          }
+        }
+      }
+
       const syntheticEvent: LarkMessageEvent = {
         messageId: record.replyToMessageId || record.messageId || `outp-reply-${record.cardId}`,
         chatId: record.chatId,
         chatType: record.chatType || 'group',
-        ...(record.threadId ? { threadId: record.threadId } : {}),
-        ...(record.rootId ? { rootId: record.rootId } : {}),
+        ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
+        ...(resolvedRootId ? { rootId: resolvedRootId } : {}),
         messageType: 'text',
         content: JSON.stringify({ text: displaySummary }),
         ...(operatorOpenId ? { senderOpenId: operatorOpenId } : {}),
@@ -4225,7 +4272,7 @@ export class LarkMessageCoordinator {
         events: [],
         turn: 0,
         sessionId: record.sessionId,
-        ...(record.replyInThread || record.threadId ? { forceReplyInThread: true } : {}),
+        ...(record.replyInThread || resolvedThreadId ? { forceReplyInThread: true } : {}),
         origin: params.origin,
         agentPromptOverride: params.agentPrompt,
         clientMessageId: params.clientMessageId,
@@ -4513,6 +4560,78 @@ export class LarkMessageCoordinator {
     return undefined;
   }
 
+  private async resolveMessageThreadMetadata(input: {
+    appId: string;
+    chatId: string;
+    sessionId: string;
+    messageId?: string;
+    replyToMessageId?: string;
+    threadId?: string;
+    rootId?: string;
+    timeoutMs?: number;
+  }): Promise<{ threadId?: string; rootId?: string }> {
+    let threadId = input.threadId?.trim() || undefined;
+    let rootId = input.rootId?.trim() || undefined;
+    if (threadId) return { threadId, ...(rootId ? { rootId } : {}) };
+
+    const candidateMessageIds = [input.messageId?.trim(), input.replyToMessageId?.trim()]
+      .filter((id): id is string => Boolean(id && id.startsWith('om_')));
+
+    for (const id of candidateMessageIds) {
+      const tracked = this.turnTracker?.getBotMessage(id);
+      if (tracked && tracked.appId === input.appId && tracked.threadId?.trim()) {
+        threadId = tracked.threadId.trim();
+        if (!rootId && tracked.rootId?.trim()) rootId = tracked.rootId.trim();
+        return { threadId, ...(rootId ? { rootId } : {}) };
+      }
+    }
+
+    const session = await this.runtime.getSession(input.sessionId).catch(() => undefined);
+    if (session?.source && session.sourceId) {
+      const parsedBinding = parseLarkSessionSourceBinding(session.source, session.sourceId);
+      if (
+        parsedBinding
+        && parsedBinding.appId === input.appId
+        && parsedBinding.chatId === input.chatId
+        && parsedBinding.scope?.startsWith('thread:')
+      ) {
+        const scopedThread = parsedBinding.scope.slice('thread:'.length).trim();
+        if (scopedThread.startsWith('omt_')) {
+          threadId = scopedThread;
+          return { threadId, ...(rootId ? { rootId } : {}) };
+        }
+      }
+    }
+
+    const lookupMessageId = candidateMessageIds[0];
+    if (lookupMessageId && typeof this.service.getMessage === 'function') {
+      const timeoutMs = Math.max(50, input.timeoutMs ?? 500);
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const meta = await Promise.race([
+          this.service.getMessage(lookupMessageId),
+          new Promise<undefined>(resolve => {
+            timer = setTimeout(() => resolve(undefined), timeoutMs);
+            timer.unref?.();
+          })
+        ]);
+        const metaThreadId = meta?.threadId?.trim();
+        const metaRootId = meta?.rootId?.trim();
+        if (metaThreadId) threadId = metaThreadId;
+        if (!rootId && metaRootId) rootId = metaRootId;
+      } catch {
+        // 最佳努力回填 threadId，失败不阻断交互回调续跑
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    return {
+      ...(threadId ? { threadId } : {}),
+      ...(rootId ? { rootId } : {})
+    };
+  }
+
   private async lookupBotReplyTargetByMessageId(
     messageId: string,
     appId: string
@@ -4537,15 +4656,20 @@ export class LarkMessageCoordinator {
       if (task.cardMessageId !== targetMessageId || task.config.appId !== appId) continue;
       if (task.state !== 'completed') return { kind: 'not_awaiting' };
       if (!task.sessionId) return { kind: 'not_awaiting' };
+      const resolvedReplyInThread = task.replyMode
+        ? task.replyMode === 'thread'
+        : task.regexTrigger
+          ? task.regexTrigger.replyMode === 'thread'
+          : Boolean(task.forceReplyInThread || task.event.threadId?.trim());
       return {
         kind: 'bot_reply',
         sessionId: task.sessionId,
         chatId: task.event.chatId,
         chatType: task.event.chatType || 'group',
-        ...(task.event.threadId ? { threadId: task.event.threadId } : {}),
-        ...(task.event.rootId ? { rootId: task.event.rootId } : {}),
+        ...(resolvedReplyInThread && task.event.threadId ? { threadId: task.event.threadId } : {}),
+        ...(resolvedReplyInThread && task.event.rootId ? { rootId: task.event.rootId } : {}),
         replyToMessageId: task.event.messageId,
-        ...(task.forceReplyInThread || task.event.threadId ? { replyInThread: true } : {})
+        ...(resolvedReplyInThread ? { replyInThread: true } : {})
       };
     }
 
@@ -4575,6 +4699,7 @@ export class LarkMessageCoordinator {
           sessionId: mapping.sessionId,
           chatId: persisted.chat_id,
           chatType: persisted.chat_id.startsWith('oc_') ? 'group' : 'p2p',
+          ...(persisted.reply_in_thread && persisted.thread_id ? { threadId: persisted.thread_id } : {}),
           ...(persisted.reply_message_id ? { replyToMessageId: persisted.reply_message_id } : {}),
           ...(persisted.reply_in_thread ? { replyInThread: true } : {})
         };
@@ -4971,12 +5096,28 @@ export class LarkMessageCoordinator {
         group.boundSessionId = botTarget.sessionId;
       }
 
+      let botTargetThreadId = botTarget.threadId?.trim() || undefined;
+      let botTargetRootId = botTarget.rootId?.trim() || undefined;
+      if (botTarget.replyInThread && !botTargetThreadId) {
+        const backfilled = await this.resolveMessageThreadMetadata({
+          appId: config.appId,
+          chatId: botTarget.chatId,
+          sessionId: botTarget.sessionId,
+          messageId: event.messageId,
+          replyToMessageId: botTarget.replyToMessageId,
+          threadId: botTargetThreadId,
+          rootId: botTargetRootId
+        });
+        if (backfilled.threadId) botTargetThreadId = backfilled.threadId;
+        if (!botTargetRootId && backfilled.rootId) botTargetRootId = backfilled.rootId;
+      }
+
       const syntheticEvent: LarkMessageEvent = {
         messageId: event.messageId,
         chatId: botTarget.chatId,
         chatType: botTarget.chatType || 'group',
-        ...(botTarget.threadId ? { threadId: botTarget.threadId } : {}),
-        ...(botTarget.rootId ? { rootId: botTarget.rootId } : {}),
+        ...(botTargetThreadId ? { threadId: botTargetThreadId } : {}),
+        ...(botTargetRootId ? { rootId: botTargetRootId } : {}),
         messageType: 'text',
         content: JSON.stringify({ text: prompt }),
         ...(event.operatorId ? { senderOpenId: event.operatorId } : {}),
@@ -4995,7 +5136,7 @@ export class LarkMessageCoordinator {
         events: [],
         turn: 0,
         sessionId: botTarget.sessionId,
-        ...(botTarget.replyInThread || botTarget.threadId ? { forceReplyInThread: true } : {}),
+        ...(botTarget.replyInThread || botTargetThreadId ? { forceReplyInThread: true } : {}),
         origin: 'emoji',
         agentPromptOverride: agentPrompt,
         clientMessageId: larkReactionConfirmClientMessageId(config.appId, event.messageId),
@@ -5681,6 +5822,29 @@ export class LarkMessageCoordinator {
       try { await this.service.deleteReaction(event.messageId, toDelete); }
       catch (error) { this.log.warn({ error, messageId: event.messageId, reactionId: toDelete }, '撤销飞书确认表情失败'); }
     };
+    const initialReplyInThread = !forceMainThread && Boolean(task.forceReplyInThread || event.threadId?.trim());
+    const recordSentThreadMetadata = (sent: LarkMessageResult | undefined, inThread: boolean) => {
+      if (!inThread || !sent) return;
+      const sentThreadId = sent.threadId?.trim();
+      const sentRootId = sent.rootId?.trim();
+      let updated = false;
+      if (sentThreadId && !event.threadId?.trim()) {
+        event.threadId = sentThreadId;
+        updated = true;
+      }
+      if (sentRootId && !event.rootId?.trim()) {
+        event.rootId = sentRootId;
+      }
+      if (updated && task.sessionId) {
+        const activeCtx = this.turnTracker?.getActiveSessionReplyContext(task.sessionId);
+        if (activeCtx && activeCtx.triggerMessageId === event.messageId && activeCtx.replyInThread && !activeCtx.threadId) {
+          this.turnTracker?.setActiveSessionReplyContext(task.sessionId, {
+            ...activeCtx,
+            threadId: sentThreadId!
+          });
+        }
+      }
+    };
     if (effectiveQuietReply || deferInitialCard) {
       // 静默模式不展示 trace 卡片；关闭「排队卡片」时延迟至真正进入 running（或终态）再首次建卡（#114）。
       task.lastSuccessfulElements = [];
@@ -5698,6 +5862,7 @@ export class LarkMessageCoordinator {
       } else {
         const card = await sendTaskCard(this.service, event, { state: initialCardState, sourceBadge: larkSourceBadge(), ...cardMentionOpt(initialCardState), taskId: task.id, taskName: cardTaskName, markdown: initialCardMarkdown, sessionId: task.sessionId, ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}), ...initialActionsOpt, ...initialRunningTasksOpt, ...replyDeliveryOpt }, this.log);
         task.cardMessageId = card.messageId;
+        recordSentThreadMetadata(card, initialReplyInThread);
       }
       task.lastSuccessfulElements = initialElements;
     }
@@ -5742,6 +5907,7 @@ export class LarkMessageCoordinator {
                   ...replyDeliveryOpt
                 }, this.log);
                 task.cardMessageId = created.messageId;
+                recordSentThreadMetadata(created, initialReplyInThread);
                 lastError = undefined;
                 delivered = true;
                 if (pending.input.elements) task.lastSuccessfulElements = pending.input.elements as LarkCardElement[];
@@ -5775,6 +5941,7 @@ export class LarkMessageCoordinator {
                   ...replyDeliveryOpt
                 }, this.log);
                 task.cardMessageId = minimal.messageId;
+                recordSentThreadMetadata(minimal, initialReplyInThread);
                 task.lastSuccessfulElements = safeElements;
                 delivered = true;
                 lastError = undefined;
@@ -5855,6 +6022,7 @@ export class LarkMessageCoordinator {
                 ...replyDeliveryOpt
               }, this.log);
               task.cardMessageId = replacement.messageId;
+              recordSentThreadMetadata(replacement, initialReplyInThread);
               task.lastSuccessfulElements = replacementElements;
               delivered = true;
               this.log.info({ previousMessageId: pending.input.messageId, replacementMessageId: replacement.messageId, state: pending.input.state }, '已补发飞书终态卡片');
@@ -5879,6 +6047,7 @@ export class LarkMessageCoordinator {
                     ...replyDeliveryOpt
                   }, this.log);
                   task.cardMessageId = minimal.messageId;
+                  recordSentThreadMetadata(minimal, initialReplyInThread);
                   task.lastSuccessfulElements = patchedElements;
                   delivered = true;
                   this.log.warn({ previousMessageId: pending.input.messageId, replacementMessageId: minimal.messageId, upstreamCode: compensationError.details?.upstreamCode }, '飞书补发终态卡片增量被拒绝，已保留上次成功内容');
@@ -5958,7 +6127,10 @@ export class LarkMessageCoordinator {
       }
       const sessionId = task.sessionId ?? '';
       const agentReplyMode = getSessionReplyMode(sessionId);
-      if (agentReplyMode) clearSessionReplyMode(sessionId);
+      if (agentReplyMode) {
+        clearSessionReplyMode(sessionId);
+        task.replyMode = agentReplyMode;
+      }
       enabledOutputPluginIds = await this.resolveEnabledOutputPluginIds(sessionId || task.sessionId);
       const rawFinalText = completed ? extractRawFinalText(task.events) : '';
       const extractedPlugin = completed && enabledOutputPluginIds.size > 0
@@ -5977,6 +6149,10 @@ export class LarkMessageCoordinator {
         ? task.regexTrigger.replyMode === 'thread'
         : Boolean(task.forceReplyInThread || event.threadId?.trim());
       const resolvedReplyInThread = agentReplyMode ? agentReplyMode === 'thread' : defaultReplyInThread;
+      const resolvedThreadMeta = () => ({
+        threadId: resolvedReplyInThread ? (event.threadId?.trim() || undefined) : undefined,
+        rootId: resolvedReplyInThread ? (event.rootId?.trim() || undefined) : undefined
+      });
       // 静默模式（或 SuperAgent agent_text 交付模式）：不展示 trace 卡片，由服务把最终回复以纯文本自动发送到会话。
       if (effectiveQuietReply) {
         // 若机器人配置了「仅推最终整理结论（final_only）」且本轮已派出在途子任务、无交互卡等待拍板，则跳过首轮派活确认文本，待异步督办验收整理结论后统一推送。
@@ -6019,7 +6195,15 @@ export class LarkMessageCoordinator {
           let sentQuiet: LarkMessageResult | undefined;
           for (let attempt = 1; attempt <= maxQuietReplyAttempts; attempt++) {
             try {
-              sentQuiet = await sendQuietFinalReply(this.service, event, reply, this.log, task.forceReplyInThread, forceMainThread);
+              sentQuiet = await sendQuietFinalReply(
+                this.service,
+                event,
+                reply,
+                this.log,
+                task.forceReplyInThread,
+                forceMainThread,
+                agentReplyMode ? resolvedReplyInThread : undefined
+              );
               lastQuietError = undefined;
               break;
             } catch (error) {
@@ -6037,6 +6221,8 @@ export class LarkMessageCoordinator {
             // 不在本级再打一条 error，否则同一失败会重复记录两条。
             throw lastQuietError;
           }
+          recordSentThreadMetadata(sentQuiet, resolvedReplyInThread);
+          const quietThreadMeta = resolvedThreadMeta();
           if (completed && sessionId && sentQuiet?.messageId) {
             this.turnTracker?.trackBotMessage({
               messageId: sentQuiet.messageId,
@@ -6044,8 +6230,8 @@ export class LarkMessageCoordinator {
               sessionId,
               chatId: event.chatId,
               chatType: event.chatType,
-              ...(event.threadId ? { threadId: event.threadId } : {}),
-              ...(event.rootId ? { rootId: event.rootId } : {}),
+              ...(quietThreadMeta.threadId ? { threadId: quietThreadMeta.threadId } : {}),
+              ...(quietThreadMeta.rootId ? { rootId: quietThreadMeta.rootId } : {}),
               replyToMessageId: event.messageId,
               ...(resolvedReplyInThread ? { replyInThread: true } : {}),
               kind: 'quiet_reply',
@@ -6054,6 +6240,7 @@ export class LarkMessageCoordinator {
           }
         }
         if (extractedPlugin && sessionId) {
+          const quietThreadMeta = resolvedThreadMeta();
           await this.pushOutputPluginCard({
             config,
             sessionId,
@@ -6064,8 +6251,8 @@ export class LarkMessageCoordinator {
             replyToMessageId: event.messageId,
             replyInThread: resolvedReplyInThread,
             forceMainThread,
-            threadId: event.threadId,
-            rootId: event.rootId,
+            ...(quietThreadMeta.threadId ? { threadId: quietThreadMeta.threadId } : {}),
+            ...(quietThreadMeta.rootId ? { rootId: quietThreadMeta.rootId } : {}),
             pluginId: extractedPlugin.pluginId,
             spec: extractedPlugin.spec,
             sourceBadge: larkSourceBadge(),
@@ -6078,7 +6265,6 @@ export class LarkMessageCoordinator {
       }
       const agentReplyInThread = agentReplyMode === 'thread';
       if (agentReplyMode && agentReplyInThread !== defaultReplyInThread) {
-        task.replyMode = agentReplyMode;
         if (updateChain) await updateChain;
         if (task.cardMessageId) {
           const notice = agentReplyInThread ? '已按要求在话题中回复结果。' : '已按要求在群聊中直接回复结果。';
@@ -6121,11 +6307,13 @@ export class LarkMessageCoordinator {
           replyInThread: agentReplyInThread
         }, this.log);
         task.cardMessageId = replacement.messageId;
+        recordSentThreadMetadata(replacement, agentReplyInThread);
         await revokeAckReaction();
         await this.saveCardTask(task, state);
       } else {
         await update(state, completed);
       }
+      const finalThreadMeta = resolvedThreadMeta();
       if (completed && sessionId && task.cardMessageId) {
         this.turnTracker?.trackBotMessage({
           messageId: task.cardMessageId,
@@ -6133,8 +6321,8 @@ export class LarkMessageCoordinator {
           sessionId,
           chatId: event.chatId,
           chatType: event.chatType,
-          ...(event.threadId ? { threadId: event.threadId } : {}),
-          ...(event.rootId ? { rootId: event.rootId } : {}),
+          ...(finalThreadMeta.threadId ? { threadId: finalThreadMeta.threadId } : {}),
+          ...(finalThreadMeta.rootId ? { rootId: finalThreadMeta.rootId } : {}),
           replyToMessageId: event.messageId,
           ...(resolvedReplyInThread ? { replyInThread: true } : {}),
           kind: 'task_card',
@@ -6152,8 +6340,8 @@ export class LarkMessageCoordinator {
           replyToMessageId: event.messageId,
           replyInThread: resolvedReplyInThread,
           forceMainThread,
-          threadId: event.threadId,
-          rootId: event.rootId,
+          ...(finalThreadMeta.threadId ? { threadId: finalThreadMeta.threadId } : {}),
+          ...(finalThreadMeta.rootId ? { rootId: finalThreadMeta.rootId } : {}),
           pluginId: extractedPlugin.pluginId,
           spec: extractedPlugin.spec,
           sourceBadge: larkSourceBadge(),
@@ -6218,10 +6406,20 @@ export class LarkMessageCoordinator {
     // 预注入 Prompt 是用户自己的每轮指令，语义上就该每轮生效；不随 AgentDock 静态说明一起缓存。
     if (config.preInjectPrompt?.trim()) dynamicInjected.push(`[AgentDock 预注入 Prompt]\n${config.preInjectPrompt.trim()}`);
     if (event.chatType === 'group' && config.groupToolsEnabled && config.groupToolsAllowSend) {
+      const currentThreadId = event.threadId?.trim();
+      const inThreadTurn = !forceMainThread && Boolean(task.forceReplyInThread || currentThreadId);
+      const threadIdDisplay = currentThreadId
+        ? currentThreadId
+        : inThreadTurn
+          ? `位于消息 ${event.messageId} 所属话题内（thread_id 暂未获取）`
+          : '事件未提供（当前位于群主消息流）';
+      const replyGuidance = inThreadTurn
+        ? `- 当前消息位于话题内：延续当前讨论或回答当前提问请务必使用 group send '...' --reply-to ${event.messageId} --in-thread（不要漏传 --in-thread 导致发回群主消息流）`
+        : `- 延续当前讨论或回答当前提问：当前在群主消息流，直接 group send '...'（或 --reply-to ${event.messageId} 引用回复，无需 --in-thread）；仅在明确需要开启新话题讨论时再加 --reply-to ${event.messageId} --in-thread`;
       dynamicInjected.push(`[AgentDock 飞书当前消息 · 系统上下文]
 - 当前消息 message_id：${event.messageId}
-- 当前消息 thread_id：${event.threadId?.trim() || '事件未提供'}
-- 延续当前讨论或回答当前提问：group send '...' --reply-to ${event.messageId} --in-thread
+- 当前消息 thread_id：${threadIdDisplay}
+${replyGuidance}
 - 独立公告、新任务或不应归入当前讨论：group send，不要传 --reply-to/--in-thread。
 - final 标记：只有承载本轮最终回答的那条群发消息才加 --final（别名 --deliverable）。进度、状态和中间结论不要加；未标记的消息不会阻止最终回答自动同步。`);
     }
@@ -6342,18 +6540,18 @@ export class LarkMessageCoordinator {
         else receive(agentEvent);
       });
       const releaseLarkDispatch = this.turnTracker?.beginLarkDispatch(session.id);
+      const contextInThread = !forceMainThread && Boolean(task.forceReplyInThread || event.threadId?.trim());
       const replyContextBase: ChannelReplyContext = {
         channel: 'lark',
         appId: config.appId,
         chatId: event.chatId,
         chatType: event.chatType === 'p2p' ? 'p2p' : 'group',
         triggerMessageId: event.messageId,
-        ...(event.threadId?.trim() ? { threadId: event.threadId.trim() } : {}),
-        replyInThread: Boolean(
-          task.forceReplyInThread
-          || event.threadId?.trim()
-          || (!forceMainThread && event.chatType === 'group' && superagentCfg?.threadCollapse)
-        ),
+        ...(contextInThread && event.threadId?.trim() ? { threadId: event.threadId.trim() } : {}),
+        replyInThread: contextInThread,
+        ...(!forceMainThread && event.chatType === 'group' && superagentCfg?.threadCollapse
+          ? { subtaskThreadCollapse: true }
+          : {}),
         ...(task.mentionOpenId ? { requesterOpenId: task.mentionOpenId } : {}),
         ...(superagentCfg?.deliveryFormat ? { deliveryFormat: superagentCfg.deliveryFormat } : {}),
         ...(superagentCfg?.orchestratorReplyMode ? { orchestratorReplyMode: superagentCfg.orchestratorReplyMode } : {}),
