@@ -543,18 +543,18 @@ export function buildWorkspaceOptions(input: {
 
 /**
  * 渲染期解析有效模型：
- * - 目录尚未加载、处于跨模型 placeholder 阶段或为用户显式输入的自定义模型时保留已记住的值；
- * - 目录加载出非空模型列表且不包含该模型时，优雅回退为空串（由调用方展示 Agent 默认模型）。
+ * - 目录尚未加载、处于跨模型 placeholder / 本地未验证缓存刷新阶段、探测告警降级或为用户显式输入的自定义模型时保留已记住的值；
+ * - 经服务端确认的非空无告警模型列表且不包含该模型时，优雅回退为空串（由调用方展示 Agent 默认模型）。
  */
 export function resolveEffectiveModel(
   preferredModel: string | undefined,
   catalog: AgentModelsResult | undefined,
-  options: { isPlaceholderData?: boolean; allowCustom?: boolean } = {}
+  options: { isPlaceholderData?: boolean; allowCustom?: boolean; awaitingVerification?: boolean } = {}
 ): string {
   const clean = nonEmptyString(preferredModel);
   if (!clean) return '';
   if (options.allowCustom) return clean;
-  if (!catalog || options.isPlaceholderData) return clean;
+  if (!catalog || options.isPlaceholderData || options.awaitingVerification || catalog.warning) return clean;
   if (catalog.models.length === 0) return clean;
   return catalog.models.some(item => item.id === clean) ? clean : '';
 }

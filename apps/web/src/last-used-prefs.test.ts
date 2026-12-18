@@ -319,9 +319,11 @@ describe('stale / deleted configuration graceful fallback', () => {
 
     expect(resolveEffectiveModel('gpt-6.1', catalog)).toBe('gpt-6.1');
     expect(resolveEffectiveModel('retired-model', catalog)).toBe('');
-    // 加载中或 placeholder 阶段保持记忆值，不闪回默认。
+    // 加载中、placeholder、未核验本地缓存或降级告警阶段保持记忆值，绝不将刚选中的新模型（如 gemini-helium）闪回默认。
     expect(resolveEffectiveModel('retired-model', undefined)).toBe('retired-model');
     expect(resolveEffectiveModel('retired-model', catalog, { isPlaceholderData: true })).toBe('retired-model');
+    expect(resolveEffectiveModel('gemini-helium', catalog, { awaitingVerification: true })).toBe('gemini-helium');
+    expect(resolveEffectiveModel('gemini-helium', { ...catalog, warning: '正在显示上次缓存' })).toBe('gemini-helium');
 
     let prefs = withLastUsedModel(EMPTY_DRAFT_COMPOSER_PREFS, 'codex', 'retired-model');
     prefs = withLastUsedReasoningEffort(prefs, 'codex', 'xhigh', 'retired-model');

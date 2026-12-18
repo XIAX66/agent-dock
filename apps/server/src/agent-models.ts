@@ -6,7 +6,8 @@ import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 import { createAcpRuntime, createAgentRegistry, createRuntimeStore, type AcpRuntime, type AcpRuntimeEnsureInput, type AcpRuntimeHandle, type AcpRuntimeStatus } from 'acpx/runtime';
 import { isCursorDesktopIdeCommand, isDesktopIdeLauncherCommand, type AgentConfig, type ExecutionEngineId } from '@agent-dock/agent-dock-shared';
-import { buildAcpxSessionOptions, computeAgentExternalConfigFingerprint, resolveAcpxAgentArgv } from '@agent-dock/agent-dock-acp-client';
+import { buildAcpxSessionOptions, computeAgentExternalConfigFingerprint, parseUnadvertisedModelFallback, resolveAcpxAgentArgv, resolveModelAgainstAvailable } from '@agent-dock/agent-dock-acp-client';
+import { antigravitySpawnEnv } from './antigravity-usage.js';
 
 const run = promisify(execFile);
 export const ACP_MODEL_PROBE_TIMEOUT_MS = 30_000;
@@ -308,6 +309,99 @@ function lookupOmpThinking(thinkingByKey: Map<string, AgentModel[]>, modelId: st
 
 const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*m/g;
 
+const ANTIGRAVITY_EFFORT_ORDER = new Map<string, number>([
+  ['none', 0],
+  ['off', 1],
+  ['minimal', 2],
+  ['low', 3],
+  ['medium', 4],
+  ['high', 5],
+  ['xhigh', 6],
+  ['max', 7]
+]);
+
+const ANTIGRAVITY_EFFORT_LABEL_MATCH = new Map<string, readonly string[]>([
+  ['none', ['none']],
+  ['off', ['off']],
+  ['minimal', ['minimal', 'min']],
+  ['low', ['low']],
+  ['medium', ['medium', 'med']],
+  ['high', ['high']],
+  ['xhigh', ['xhigh', 'extra', 'extra high']],
+  ['max', ['max']]
+]);
+
+export interface ParsedAntigravityModelsCatalog {
+  models: AgentModel[];
+  effortsByModel: Map<string, AgentModel[]>;
+}
+
+/**
+ * 解析 `agy models` 输出：
+ * - 清理终端 spinner 回车覆盖（`\r`）与 ANSI 转义序列；
+ * - 通用地将 `<base>-<effort>` + `<Name> (<Effort>)`（如 `gemini-helium-xhigh` / `Gemini Helium (XHigh)`、
+ *   `gemini-4-neon-high`、`claude-opus-5-5-low` 以及未来任意新家族模型）收敛为规范基础模型 + 思考深度列表；
+ * - 对非思考深度后缀（如 `gemini-pro-orchestrator-neon` / `Orchestrator (Neon)`）原样保留。
+ */
+export function parseAntigravityModelsOutput(output: string): ParsedAntigravityModelsCatalog {
+  const models: AgentModel[] = [];
+  const seenModels = new Set<string>();
+  const effortsByModel = new Map<string, AgentModel[]>();
+  const effortSeenByModel = new Map<string, Set<string>>();
+  const cleaned = output.replace(ANSI_ESCAPE_RE, '');
+
+  for (const rawLine of cleaned.split('\n')) {
+    const visible = (rawLine.split('\r').pop() ?? '').trim();
+    if (!visible || /^fetching\b/i.test(visible)) continue;
+    const match = visible.match(/^([a-z0-9][a-z0-9._:/-]*)\s{2,}(.+)$/i);
+    if (!match) continue;
+    const rawId = match[1]!.trim();
+    const rawName = match[2]!.trim();
+    if (!rawId || !rawName) continue;
+
+    let baseId = rawId;
+    let baseName = rawName;
+    let effortEntry: AgentModel | undefined;
+
+    const idSuffix = rawId.match(/^(.+)-([a-z0-9_]+)$/i);
+    const nameSuffix = rawName.match(/^(.+?)\s*\(([^()]+)\)$/);
+    if (idSuffix && nameSuffix) {
+      const candidateEffort = idSuffix[2]!.toLowerCase();
+      const acceptedLabels = ANTIGRAVITY_EFFORT_LABEL_MATCH.get(candidateEffort);
+      const labelText = nameSuffix[2]!.trim();
+      if (acceptedLabels?.includes(labelText.toLowerCase())) {
+        baseId = idSuffix[1]!.trim();
+        baseName = nameSuffix[1]!.trim() || baseId;
+        effortEntry = { id: candidateEffort, name: labelText };
+      }
+    }
+
+    if (!seenModels.has(baseId)) {
+      seenModels.add(baseId);
+      models.push({ id: baseId, name: baseName });
+    }
+    if (effortEntry) {
+      let effortSet = effortSeenByModel.get(baseId);
+      if (!effortSet) {
+        effortSet = new Set<string>();
+        effortSeenByModel.set(baseId, effortSet);
+      }
+      if (!effortSet.has(effortEntry.id)) {
+        effortSet.add(effortEntry.id);
+        const list = effortsByModel.get(baseId) ?? [];
+        list.push(effortEntry);
+        effortsByModel.set(baseId, list);
+      }
+    }
+  }
+
+  for (const list of effortsByModel.values()) {
+    list.sort((left, right) => (ANTIGRAVITY_EFFORT_ORDER.get(left.id) ?? 99) - (ANTIGRAVITY_EFFORT_ORDER.get(right.id) ?? 99));
+  }
+
+  return { models, effortsByModel };
+}
+
 export function parseCursorModelsOutput(output: string): CliModelsDiscoveryResult {
   const models: AgentModel[] = [];
   const seen = new Set<string>();
@@ -374,6 +468,27 @@ export function resolveCursorCliInvocations(
 }
 
 const cliCommands: Record<string, CliCommandDefinition> = {
+  antigravity: {
+    command: 'agy',
+    aliases: ['agy'],
+    binaryNames: ['agy', 'antigravity'],
+    args: ['models'],
+    parse: (output, context) => {
+      const parsed = parseAntigravityModelsOutput(output);
+      if (!parsed.models.length) return { models: [] };
+      const rawTarget = context.model || context.agent?.model || parsed.models[0]?.id;
+      const modelIds = parsed.models.map(item => item.id);
+      const resolvedTarget = rawTarget
+        ? (resolveModelAgainstAvailable(rawTarget, modelIds)?.model ?? rawTarget)
+        : parsed.models[0]?.id;
+      const reasoningEfforts = (resolvedTarget ? parsed.effortsByModel.get(resolvedTarget) : undefined) ?? [];
+      return {
+        models: parsed.models,
+        ...(parsed.models[0]?.id ? { defaultModel: parsed.models[0].id } : {}),
+        ...(reasoningEfforts.length ? { reasoningEfforts } : {})
+      };
+    }
+  },
   cursor: {
     command: 'cursor-agent',
     aliases: ['cursor-agent'],
@@ -482,26 +597,43 @@ function parseModelIds(output: string): AgentModel[] {
   return output.split(/\r?\n/).map(line => line.trim()).filter(line => line && !/\s/.test(line) && !line.startsWith('[')).map(id => ({ id, name: id }));
 }
 
+function collectOptionLabelMap(option: Record<string, any> | undefined): Map<string, string> {
+  const names = new Map<string, string>();
+  const add = (entry: any) => {
+    // 同一 model id 可能带多个别名（如 "xxx[1M]" 与 "xxx"）。保留首个名称，
+    // 后续同 id 项不得覆盖，否则列表里的名字会随探测顺序漂移。
+    if (typeof entry?.value === 'string' && entry.value.trim() && !names.has(entry.value)) {
+      names.set(entry.value, typeof entry.name === 'string' && entry.name.trim() ? entry.name : entry.value);
+    }
+  };
+  for (const item of Array.isArray(option?.options) ? option.options : []) {
+    if (typeof item?.value === 'string') {
+      add(item);
+    } else if (Array.isArray(item?.options)) {
+      for (const nested of item.options) add(nested);
+    }
+  }
+  return names;
+}
+
 export function modelsFromAcpStatus(status: AcpRuntimeStatus | undefined): AgentModelsResult | undefined {
   if (!status) return undefined;
   const configOptions = Array.isArray(status.details?.configOptions) ? status.details.configOptions as Array<Record<string, any>> : [];
   const modelOption = configOptions.find(option => option.id === 'model' || option.category === 'model');
   const reasoningOption = configOptions.find(option => option.category === 'thought_level' || option.id === 'reasoning_effort' || option.id === 'effort');
-  const names = new Map<string, string>();
-  for (const option of Array.isArray(modelOption?.options) ? modelOption.options : []) {
-    // 同一 model id 可能带多个别名（如 "xxx[1M]" 与 "xxx"）。保留首个名称，
-    // 后续同 id 项不得覆盖，否则列表里的名字会随探测顺序漂移。
-    if (typeof option?.value === 'string' && !names.has(option.value)) {
-      names.set(option.value, typeof option.name === 'string' ? option.name : option.value);
-    }
-  }
+  const names = collectOptionLabelMap(modelOption);
   const reasoningEfforts = (Array.isArray(reasoningOption?.options) ? reasoningOption.options : []).flatMap((option: any) => typeof option?.value === 'string' ? [{ id: option.value, name: typeof option.name === 'string' ? option.name : option.value }] : []);
-  // availableModelIds 也可能重复上报同一 id；去重避免下拉出现两行完全同值的选项。
-  const ids = [...new Set(status.models?.availableModelIds?.length ? status.models.availableModelIds : [...names.keys()])];
-  if (!ids.length && !status.models?.currentModelId && !reasoningEfforts.length) return undefined;
+  // 当 ACP 通过 configOptions 上报模型目录时，configOptions.model 才是 set_config_option 真正接受的权威列表
+  // （避免某些 Agent 同时在 legacy models.availableModels 返回带 effort 后缀的 ID 导致下拉与切换口径不一致）；
+  // 无 configOptions 模型项时退回 status.models.availableModelIds。
+  const ids = [...new Set(names.size > 0 ? [...names.keys()] : (status.models?.availableModelIds ?? []))];
+  const currentModelId = (typeof modelOption?.currentValue === 'string' && modelOption.currentValue.trim())
+    ? modelOption.currentValue.trim()
+    : status.models?.currentModelId;
+  if (!ids.length && !currentModelId && !reasoningEfforts.length) return undefined;
   return {
     models: ids.map(id => ({ id, name: names.get(id) ?? id })),
-    ...(status.models?.currentModelId ? { defaultModel: status.models.currentModelId } : {}),
+    ...(currentModelId ? { defaultModel: currentModelId } : {}),
     reasoningEfforts,
     ...(typeof reasoningOption?.currentValue === 'string' ? { defaultReasoningEffort: reasoningOption.currentValue } : {}),
     source: 'acp'
@@ -538,20 +670,40 @@ export async function probeModelsThroughAcpRuntime(runtime: AcpRuntime, input: A
 }
 
 async function discoverThroughAcp(agent: AgentConfig, model?: string): Promise<AgentModelsResult | undefined> {
-  const stateDir = await mkdtemp(join(tmpdir(), 'agentdock-models-'));
-  const runtime = createAcpRuntime({
-    cwd: agent.cwd ?? process.cwd(),
-    sessionStore: createRuntimeStore({ stateDir }),
-    agentRegistry: createAgentRegistry({ overrides: { [agent.id]: resolveAcpxAgentArgv(agent) } }),
-    permissionMode: agent.permissionMode === 'full-trust' ? 'approve-all' : agent.permissionMode === 'deny-all' ? 'deny-all' : 'approve-reads',
-    nonInteractivePermissions: 'fail',
-    timeoutMs: Math.min(agent.timeout * 1000, ACP_MODEL_PROBE_TIMEOUT_MS)
-  });
+  const probeOnce = async (targetModel: string | undefined): Promise<AgentModelsResult | undefined> => {
+    const stateDir = await mkdtemp(join(tmpdir(), 'agentdock-models-'));
+    const runtime = createAcpRuntime({
+      cwd: agent.cwd ?? process.cwd(),
+      sessionStore: createRuntimeStore({ stateDir }),
+      agentRegistry: createAgentRegistry({ overrides: { [agent.id]: resolveAcpxAgentArgv(agent) } }),
+      permissionMode: agent.permissionMode === 'full-trust' ? 'approve-all' : agent.permissionMode === 'deny-all' ? 'deny-all' : 'approve-reads',
+      nonInteractivePermissions: 'fail',
+      timeoutMs: Math.min(agent.timeout * 1000, ACP_MODEL_PROBE_TIMEOUT_MS)
+    });
+    try {
+      return await probeModelsThroughAcpRuntime(runtime, {
+        sessionKey: `agentdock-model-probe-${crypto.randomUUID()}`,
+        agent: agent.id,
+        mode: 'oneshot',
+        cwd: agent.cwd ?? process.cwd(),
+        sessionOptions: buildAcpxSessionOptions({ ...agent, model: targetModel })
+      });
+    } finally {
+      await shutdownProbeRuntime(runtime);
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  };
+
+  const requested = model ?? agent.model;
   try {
-    return await probeModelsThroughAcpRuntime(runtime, { sessionKey: `agentdock-model-probe-${crypto.randomUUID()}`, agent: agent.id, mode: 'oneshot', cwd: agent.cwd ?? process.cwd(), sessionOptions: buildAcpxSessionOptions({ ...agent, model: model ?? agent.model }) });
-  } finally {
-    await shutdownProbeRuntime(runtime);
-    await rm(stateDir, { recursive: true, force: true });
+    return await probeOnce(requested);
+  } catch (error) {
+    if (!requested || error instanceof AgentModelProbeTimeoutError) throw error;
+    const { fallbackModel, availableModels } = parseUnadvertisedModelFallback(error, requested);
+    const isUnadvertised = availableModels.length > 0
+      || /did not advertise (that model|model support)|cannot apply --model/i.test(error instanceof Error ? error.message : String(error));
+    if (!isUnadvertised) throw error;
+    return await probeOnce(fallbackModel);
   }
 }
 
@@ -580,7 +732,10 @@ async function discoverThroughCli(
   const definition = resolveCliCommandDefinition(agentId, context?.agent);
   if (!definition) return { models: [] };
   const baseEnv = agentEnv && Object.keys(agentEnv).length ? { ...process.env, ...agentEnv } : { ...process.env };
-  const env = withLocalBinInPath(baseEnv);
+  const resolvedBaseEnv = definition.command === 'agy' && !agentEnv?.HOME
+    ? antigravitySpawnEnv(baseEnv)
+    : baseEnv;
+  const env = withLocalBinInPath(resolvedBaseEnv);
   const parseContext: CliCommandContext = { agent: context?.agent, model: context?.model, env };
   const argCandidates: ReadonlyArray<readonly string[]> = [definition.args, ...(definition.fallbackArgsList ?? [])];
   const invocations: CliInvocationCandidate[] = definition.resolveInvocations
@@ -628,12 +783,7 @@ export function agentModelsCacheKey(agent: AgentConfig, model?: string, engine: 
 export function modelsFromConfigOptions(configOptions: Array<Record<string, any>>, extraModels?: string[]): AgentModelsResult | undefined {
   const modelOption = configOptions.find(option => option.id === 'model' || option.category === 'model');
   const reasoningOption = configOptions.find(option => option.category === 'thought_level' || option.id === 'reasoning_effort' || option.id === 'effort');
-  const names = new Map<string, string>();
-  for (const option of Array.isArray(modelOption?.options) ? modelOption.options : []) {
-    if (typeof option?.value === 'string' && !names.has(option.value)) {
-      names.set(option.value, typeof option.name === 'string' ? option.name : option.value);
-    }
-  }
+  const names = collectOptionLabelMap(modelOption);
   const reasoningEfforts = (Array.isArray(reasoningOption?.options) ? reasoningOption.options : []).flatMap((option: any) => typeof option?.value === 'string' ? [{ id: option.value, name: typeof option.name === 'string' ? option.name : option.value }] : []);
   const currentModelId = typeof modelOption?.currentValue === 'string' ? modelOption.currentValue : undefined;
   const ids = [...names.keys()];
@@ -655,6 +805,56 @@ export function modelsFromConfigOptions(configOptions: Array<Record<string, any>
     ...(typeof reasoningOption?.currentValue === 'string' ? { defaultReasoningEffort: reasoningOption.currentValue } : {}),
     source: 'acp'
   };
+}
+
+function sameModelIds(left: readonly AgentModel[], right: readonly AgentModel[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i]!.id !== right[i]!.id) return false;
+  }
+  return true;
+}
+
+function mergeBaseCatalogValue(existing: AgentModelsResult | undefined, fresh: AgentModelsResult): AgentModelsResult {
+  if (!existing?.defaultModel) return fresh;
+  if (fresh.models.some(item => item.id === existing.defaultModel)) {
+    return { ...fresh, defaultModel: existing.defaultModel };
+  }
+  return fresh;
+}
+
+function syncBaseCatalogCache(
+  agent: AgentConfig,
+  engine: ExecutionEngineId,
+  value: AgentModelsResult,
+  expiresAt: number,
+  externalFingerprint?: string,
+  excludeKey?: string
+): void {
+  if (!value.models.length) return;
+  const baseKey = agentModelsCacheKey(agent, undefined, engine);
+  if (baseKey !== excludeKey) {
+    const existingBase = cache.get(baseKey);
+    const fingerprintChanged = Boolean(externalFingerprint && existingBase?.externalFingerprint && existingBase.externalFingerprint !== externalFingerprint);
+    if (!existingBase || fingerprintChanged || !sameModelIds(existingBase.value.models, value.models)) {
+      const merged = mergeBaseCatalogValue(fingerprintChanged ? undefined : existingBase?.value, value);
+      cache.set(baseKey, { agentId: agent.id, expiresAt, value: merged, externalFingerprint });
+    }
+    const existingGood = lastGoodCache.get(baseKey);
+    const goodFingerprintChanged = Boolean(externalFingerprint && existingGood?.externalFingerprint && existingGood.externalFingerprint !== externalFingerprint);
+    if (!existingGood || goodFingerprintChanged || !sameModelIds(existingGood.value.models, value.models)) {
+      const mergedGood = mergeBaseCatalogValue(goodFingerprintChanged ? undefined : existingGood?.value, value);
+      lastGoodCache.set(baseKey, { agentId: agent.id, value: mergedGood, externalFingerprint });
+    }
+  }
+  // 同一 Agent 探测到模型目录变化（例如服务端新推送 gemini-helium）时，清理其余带旧模型列表的缓存键，
+  // 防止切往新模型时命中旧列表。
+  for (const [entryKey, entry] of cache.entries()) {
+    if (entry.agentId !== agent.id || entryKey === excludeKey || entryKey === baseKey) continue;
+    if (entry.value.models.length > 0 && !sameModelIds(entry.value.models, value.models)) {
+      cache.delete(entryKey);
+    }
+  }
 }
 
 const cache = new Map<string, { agentId: string; expiresAt: number; value: AgentModelsResult; externalFingerprint?: string }>();
@@ -698,15 +898,7 @@ export function seedAgentModelsCache(
   lastGoodCache.set(key, { agentId: agent.id, value: parsed, externalFingerprint });
   probeBreakers.delete(agent.id);
   if (model) {
-    const baseKey = agentModelsCacheKey(agent, undefined);
-    const existingBase = cache.get(baseKey);
-    if (!existingBase || (externalFingerprint && existingBase.externalFingerprint && existingBase.externalFingerprint !== externalFingerprint)) {
-      cache.set(baseKey, { agentId: agent.id, expiresAt, value: parsed, externalFingerprint });
-    }
-    const existingGood = lastGoodCache.get(baseKey);
-    if (!existingGood || (externalFingerprint && existingGood.externalFingerprint && existingGood.externalFingerprint !== externalFingerprint)) {
-      lastGoodCache.set(baseKey, { agentId: agent.id, value: parsed, externalFingerprint });
-    }
+    syncBaseCatalogCache(agent, 'acpx', parsed, expiresAt, externalFingerprint, key);
   }
   return parsed;
 }
@@ -811,10 +1003,22 @@ export async function discoverAgentModels(
   }
 
   // 若已有活跃会话内存缓存了该 Agent 的 configOptions，非强制刷新时直接复用，免去冷启动子进程（#26）。
+  // 但若本次显式请求了某个 model（如服务端刚上线的新模型 gemini-helium），且该活跃会话的旧目录里并不包含它，
+  // 绝不能拿陈旧活跃会话目录短路返回，必须走实时 ACP 探测获取最新列表。
   if (!forceRefresh && engine !== 'herder' && options.getActiveConfigOptions) {
     const liveOptions = await Promise.resolve(options.getActiveConfigOptions()).catch(() => undefined);
-    const seeded = seedAgentModelsCache(agent, model, liveOptions, now(), externalFingerprint);
-    if (seeded) return seeded;
+    const parsedLive = Array.isArray(liveOptions) && liveOptions.length
+      ? modelsFromConfigOptions(liveOptions, agent.extraModels)
+      : undefined;
+    const liveIds = parsedLive?.models.map(item => item.id) ?? [];
+    const matchesRequestedModel = !model
+      || liveIds.length === 0
+      || parsedLive?.defaultModel === model
+      || Boolean(resolveModelAgainstAvailable(model, liveIds));
+    if (parsedLive && matchesRequestedModel) {
+      const seeded = seedAgentModelsCache(agent, model, liveOptions, now(), externalFingerprint);
+      if (seeded) return seeded;
+    }
   }
 
   const flightKey = forceRefresh ? `${cacheKey}:refresh` : `${cacheKey}:${externalFingerprint ?? ''}`;
@@ -881,12 +1085,14 @@ export async function discoverAgentModels(
     // their display names; extra models fall back to using the ID as the name.
     value = mergeExtraModels(value, agent.extraModels);
     const isPositiveResult = !warning && (value.source === 'acp' || (value.source === 'cli' && value.models.length > 0));
+    const ttlMs = isPositiveResult ? ACP_MODEL_POSITIVE_CACHE_TTL_MS : ACP_MODEL_NEGATIVE_CACHE_TTL_MS;
+    const expiresAt = now() + ttlMs;
     if (isPositiveResult) {
       lastGoodCache.set(cacheKey, { agentId: agent.id, value, externalFingerprint });
+      syncBaseCatalogCache(agent, engine, value, expiresAt, externalFingerprint, cacheKey);
     }
     if (warning) value = { ...value, warning };
-    const ttlMs = isPositiveResult ? ACP_MODEL_POSITIVE_CACHE_TTL_MS : ACP_MODEL_NEGATIVE_CACHE_TTL_MS;
-    cache.set(cacheKey, { agentId: agent.id, expiresAt: now() + ttlMs, value, externalFingerprint });
+    cache.set(cacheKey, { agentId: agent.id, expiresAt, value, externalFingerprint });
     return value;
   })();
   inFlight.set(flightKey, pending);

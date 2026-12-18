@@ -53,6 +53,40 @@ describe('agent model cache', () => {
     expect(readCachedAgentModels('codex', undefined, storage, 2_000)).toBeUndefined();
     expect(readCachedAgentModels('claude', 'opus', storage, 2_000)).toEqual(result);
   });
+
+  it('refreshes an existing base catalog cache when a per-model fetch discovers newly rolled-out models (e.g. gemini-helium)', () => {
+    const storage = memoryStorage();
+    const preHelium = {
+      models: [
+        { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon' }
+      ],
+      defaultModel: 'gemini-4-neon',
+      reasoningEfforts: [{ id: 'high', name: 'High' }],
+      defaultReasoningEffort: 'high',
+      source: 'acp' as const
+    };
+    const postHelium = {
+      models: [
+        { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+        { id: 'gemini-helium', name: 'Gemini Helium' }
+      ],
+      defaultModel: 'gemini-4-neon',
+      reasoningEfforts: [{ id: 'high', name: 'High' }, { id: 'xhigh', name: 'Extra' }],
+      defaultReasoningEffort: 'high',
+      source: 'acp' as const
+    };
+
+    // 旧基础缓存已存在（7 天未过期）
+    writeCachedAgentModels('antigravity', undefined, preHelium, storage, 1_000);
+    // 随后按当前模型刷新到带 gemini-helium 的新目录 -> 基础缓存必须同步更新！
+    writeCachedAgentModels('antigravity', 'gemini-4-neon', postHelium, storage, 2_000);
+
+    const initialForHelium = readInitialAgentModels('antigravity', 'gemini-helium', storage, 3_000);
+    expect(initialForHelium?.models.map(m => m.id)).toContain('gemini-helium');
+    expect(initialForHelium?.defaultModel).toBe('gemini-4-neon');
+  });
 });
 
 describe('model discovery fallback', () => {

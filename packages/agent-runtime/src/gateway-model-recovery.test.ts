@@ -351,4 +351,75 @@ describe('AgentDockRuntime never-brick model/gateway recovery', () => {
       repos.close();
     }
   });
+
+  it('skips stale active session configOptions that omit a newly requested model and persists canonical model/effort on setModel', async () => {
+    const repos = createRepositories(':memory:');
+    const agyAgent: AgentConfig = {
+      ...baseAgent,
+      id: 'antigravity',
+      name: 'Google Antigravity',
+      command: 'agy',
+      args: ['acp'],
+      model: undefined
+    };
+    await repos.agents.save(agyAgent);
+
+    let liveModel: string | undefined = 'gemini-4-neon';
+    let liveEffort: string | undefined = 'high';
+    let advertisedModels = [
+      { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+      { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' }
+    ];
+
+    const runtime = new AgentDockRuntime(repos, {
+      probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }),
+      driverFactory: () => ({
+        start: vi.fn(async () => undefined),
+        send: vi.fn(async () => undefined),
+        interrupt: vi.fn(async () => undefined),
+        resume: vi.fn(async () => undefined),
+        stop: vi.fn(async () => undefined),
+        getConfigOptions: () => [
+          { id: 'model', category: 'model', type: 'select', currentValue: liveModel, options: advertisedModels },
+          { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: liveEffort, options: [{ value: 'high', name: 'High' }, { value: 'xhigh', name: 'Extra' }] }
+        ],
+        getCurrentModel: () => liveModel,
+        getCurrentReasoningEffort: () => liveEffort,
+        setModel: vi.fn(async (requested: string) => {
+          if (requested === 'gemini-helium-xhigh') {
+            advertisedModels = [...advertisedModels, { value: 'gemini-helium', name: 'Gemini Helium' }];
+            liveModel = 'gemini-helium';
+            liveEffort = 'xhigh';
+            return;
+          }
+          liveModel = requested;
+        })
+      })
+    });
+
+    try {
+      const session = await runtime.start({ agentId: 'antigravity', model: 'gemini-4-neon' });
+
+      // 老活跃会话里没有 gemini-helium -> 请求 model=gemini-helium 时不得返回旧会话的陈旧 configOptions
+      await expect(runtime.getActiveSessionConfigOptions('antigravity', 'gemini-helium')).resolves.toBeUndefined();
+      // 请求已包含在目录内的模型仍可复用，避免冷启风暴
+      const reused = await runtime.getActiveSessionConfigOptions('antigravity', 'gemini-4-neon');
+      expect(reused?.find(o => o.id === 'model')?.currentValue).toBe('gemini-4-neon');
+
+      // 切到带 effort 后缀的 gemini-helium-xhigh -> 持久化规范模型 ID 与同步后的思考深度
+      const updated = await runtime.setModel(session.id, 'gemini-helium-xhigh');
+      expect(updated.model).toBe('gemini-helium');
+      expect(updated.reasoningEffort).toBe('xhigh');
+      const persisted = await runtime.getSession(session.id);
+      expect(persisted?.model).toBe('gemini-helium');
+      expect(persisted?.reasoningEffort).toBe('xhigh');
+
+      // 切换刷新目录后，活跃会话已包含 gemini-helium -> 此时可以安全复用
+      const reusedHelium = await runtime.getActiveSessionConfigOptions('antigravity', 'gemini-helium');
+      expect(reusedHelium?.find(o => o.id === 'model')?.currentValue).toBe('gemini-helium');
+    } finally {
+      await runtime.shutdown();
+      repos.close();
+    }
+  });
 });

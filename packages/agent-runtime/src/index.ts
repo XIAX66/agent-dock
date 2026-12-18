@@ -170,6 +170,8 @@ export interface AgentDriver {
   setFastMode?(enabled: boolean): Promise<void>;
   getFastModeStatus?(): Promise<{ supported: boolean; enabled: boolean; reason?: string }>;
   getConfigOptions?(): Array<Record<string, any>> | undefined;
+  getCurrentModel?(): string | undefined;
+  getCurrentReasoningEffort?(): string | undefined;
   hasConfigChanged?(): Promise<boolean>;
   consumeSessionRebuilt?(): boolean;
   consumeLastModelSwitchOutcome?(): AcpSetModelResult['outcome'] | undefined;
@@ -2825,20 +2827,32 @@ export class AgentDockRuntime {
     if (pending.model !== undefined && driver.setModel) {
       try {
         await driver.setModel(pending.model);
-        session.model = pending.model;
+        const effectiveModel = driver.getCurrentModel?.()?.trim() || pending.model;
+        const driverEffort = driver.getCurrentReasoningEffort ? driver.getCurrentReasoningEffort() : undefined;
+        session.model = effectiveModel;
+        if (effectiveModel !== pending.model || (driver.getCurrentReasoningEffort && driverEffort !== session.reasoningEffort)) {
+          const refreshed = (await this.repos.sessions.get(id)) ?? session;
+          refreshed.model = effectiveModel;
+          if (driver.getCurrentReasoningEffort && driverEffort !== refreshed.reasoningEffort) {
+            refreshed.reasoningEffort = driverEffort;
+            session.reasoningEffort = driverEffort;
+          }
+          refreshed.updatedAt = now();
+          await this.repos.sessions.save(refreshed);
+        }
         const outcome = driver.consumeLastModelSwitchOutcome?.();
         if (outcome === 'rebuilt') {
           this.pendingContextBridge.add(id);
           await this.emit(id, 'status', {
             state: 'session_rebuilt',
-            model: pending.model,
-            message: `底层会话已随当前网关/模型配置自动重建，本轮将自动衔接历史上下文（当前模型：${pending.model}）。`
+            model: effectiveModel,
+            message: `底层会话已随当前网关/模型配置自动重建，本轮将自动衔接历史上下文（当前模型：${effectiveModel}）。`
           }).catch(() => undefined);
         } else {
           this.recentlySwitchedSessions.add(id);
         }
         const agent = await this.repos.agents.get(session.agentId).catch(() => undefined);
-        if (agent) await this.recordDriverFingerprint(id, this.configureAgentForSession(agent, { ...session, model: pending.model }));
+        if (agent) await this.recordDriverFingerprint(id, this.configureAgentForSession(agent, { ...session, model: effectiveModel }));
       } catch (error) {
         const message = `应用待生效模型「${pending.model}」失败，将继续使用当前模型：${error instanceof Error ? error.message : String(error)}`;
         await this.emit(id, 'status', { state: latest.state, warning: message }).catch(() => undefined);
@@ -2877,9 +2891,26 @@ export class AgentDockRuntime {
     this.lastModelSwitchRebuilt.delete(id);
     return rebuilt;
   }
+  private configOptionsAdvertiseModel(options: ReadonlyArray<Record<string, any>>, model: string): boolean {
+    const modelOption = options.find(option => option?.id === 'model' || option?.category === 'model');
+    if (!modelOption) return false;
+    if (typeof modelOption.currentValue === 'string' && modelOption.currentValue.trim() === model) return true;
+    const rawOptions = Array.isArray(modelOption.options) ? modelOption.options : [];
+    for (const entry of rawOptions) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (typeof entry.value === 'string' && entry.value.trim() === model) return true;
+      if (Array.isArray(entry.options)) {
+        for (const nested of entry.options) {
+          if (typeof nested?.value === 'string' && nested.value.trim() === model) return true;
+        }
+      }
+    }
+    return false;
+  }
   /**
    * 复用同 Agent 活跃会话内存中已缓存的 ACP configOptions，避免模型探测频繁冷启动子进程（#26）。
-   * 优先匹配相同 model 的本地活跃会话；忽略 SSH 远端会话与外部网关已变化的陈旧驱动，防止返回过期模型目录。
+   * 优先匹配相同 model 的本地活跃会话；忽略 SSH 远端会话与外部网关已变化的陈旧驱动，
+   * 并在显式请求特定 model 时拒绝返回不包含该 model 的旧会话缓存（避免新上线模型被老会话目录误判失效）。
    */
   async getActiveSessionConfigOptions(agentId: string, model?: string): Promise<Array<Record<string, any>> | undefined> {
     let fallback: Array<Record<string, any>> | undefined;
@@ -2889,6 +2920,7 @@ export class AgentDockRuntime {
       const session = await this.repos.sessions.get(sessionId);
       if (!session || session.agentId !== agentId || session.sshHost || session.engine === 'herder') continue;
       if (await this.isDriverConfigStale(sessionId, session, driver)) continue;
+      if (model && !this.configOptionsAdvertiseModel(options, model)) continue;
       if (!model || session.model === model) return options;
       if (!fallback) fallback = options;
     }
@@ -2913,6 +2945,8 @@ export class AgentDockRuntime {
         return session;
       }
       let sessionRebuilt = false;
+      let effectiveModel = normalized;
+      let syncedReasoningEffort: { hasUpdate: boolean; value: string | undefined } = { hasUpdate: false, value: undefined };
       // 休眠会话（无活跃 ACP runtime）：禁止为一次下拉点击冷启动 CLI 进程；
       // 极速落库 SQLite 并通知前端，下次真正发消息唤醒 runtime 时会自动携带新模型。
       // 若后台 deferStart 正在启动中，同步记入 pendingRuntimeConfigs，待启动就绪后自动应用。
@@ -2946,6 +2980,13 @@ export class AgentDockRuntime {
           throw wrapped;
         }
         if (this.modelVersions.get(id) !== version) return (await this.repos.sessions.get(id)) ?? session;
+        effectiveModel = driver.getCurrentModel?.()?.trim() || normalized;
+        if (typeof driver.getCurrentReasoningEffort === 'function') {
+          const driverEffort = driver.getCurrentReasoningEffort()?.trim() || undefined;
+          if (driverEffort !== session.reasoningEffort) {
+            syncedReasoningEffort = { hasUpdate: true, value: driverEffort };
+          }
+        }
         this.clearPendingRuntimeConfigField(id, 'model');
         const outcome = driver.consumeLastModelSwitchOutcome?.();
         if (outcome === 'rebuilt') {
@@ -2957,10 +2998,13 @@ export class AgentDockRuntime {
           this.lastModelSwitchRebuilt.delete(id);
         }
         const agent = await this.repos.agents.get(session.agentId).catch(() => undefined);
-        if (agent) await this.recordDriverFingerprint(id, this.configureAgentForSession(agent, { ...session, model: normalized }));
+        if (agent) await this.recordDriverFingerprint(id, this.configureAgentForSession(agent, { ...session, model: effectiveModel }));
       }
       const latest = (await this.repos.sessions.get(id)) ?? session;
-      latest.model = normalized;
+      latest.model = effectiveModel;
+      if (syncedReasoningEffort.hasUpdate) {
+        latest.reasoningEffort = syncedReasoningEffort.value;
+      }
       if (latest.state === 'failed') {
         // 用户在失败会话上切换备用模型时自动复活为 idle，避免会话被永久锁死在 failed 终态。
         latest.state = 'idle';
@@ -2971,11 +3015,15 @@ export class AgentDockRuntime {
       if (sessionRebuilt) {
         await this.emit(id, 'status', {
           state: 'session_rebuilt',
-          model: normalized,
-          message: `底层会话已随当前网关/模型配置自动重建，下一轮将自动衔接历史上下文（当前模型：${normalized}）。`
+          model: effectiveModel,
+          message: `底层会话已随当前网关/模型配置自动重建，下一轮将自动衔接历史上下文（当前模型：${effectiveModel}）。`
         });
       }
-      await this.emit(id, 'status', { state: latest.state, model: normalized });
+      await this.emit(id, 'status', {
+        state: latest.state,
+        model: effectiveModel,
+        ...(syncedReasoningEffort.hasUpdate && syncedReasoningEffort.value ? { reasoningEffort: syncedReasoningEffort.value } : {})
+      });
       return latest;
     });
   }

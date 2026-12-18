@@ -67,9 +67,15 @@ export function writeCachedAgentModels(agentId: string, model: string | undefine
   try {
     const payload = JSON.stringify({ savedAt: now, value } satisfies CachedAgentModels);
     storage.setItem(cacheKey(agentId, model, engine), payload);
-    // 同步维护同 Agent 基础目录缓存，确保草稿切换 Agent 或切往其他模型时可立即命中本地缓存。
-    if (model && value.models.length > 0 && !readCachedEntry(agentId, undefined, storage, now, engine)) {
-      storage.setItem(cacheKey(agentId, undefined, engine), payload);
+    // 同步刷新同 Agent 基础目录缓存：只要拿到非空模型列表就保持基础缓存最新，
+    // 避免 7 天 TTL 内的陈旧基础缓存缺少刚上线的新模型（如 gemini-helium）导致切换瞬间回弹。
+    if (model && value.models.length > 0) {
+      const existingBase = readCachedEntry(agentId, undefined, storage, now, engine);
+      const mergedBase: AgentModelsResult = existingBase?.defaultModel
+        && value.models.some(item => item.id === existingBase.defaultModel)
+        ? { ...value, defaultModel: existingBase.defaultModel }
+        : value;
+      storage.setItem(cacheKey(agentId, undefined, engine), JSON.stringify({ savedAt: now, value: mergedBase } satisfies CachedAgentModels));
     }
   } catch { /* localStorage may be unavailable or full; the network result remains usable. */ }
 }
@@ -111,6 +117,11 @@ export async function loadAgentModels(agentId: string, model?: string, refresh =
     return { ...cached, warning: bi("Agent 配置请求失败，正在显示上次成功读取的选项，可重新读取。", "Failed to fetch Agent options; showing last cached options. You can refresh to retry.") };
   }
   const reconciled = engine === 'herder' ? result : reconcileAgentModels(result, cached);
-  if (!isRemoteTarget && !reconciled.warning) writeCachedAgentModels(agentId, model, reconciled, undefined, Date.now(), engine);
+  if (!isRemoteTarget && !reconciled.warning) {
+    if (refresh && reconciled.models.length > 0) {
+      clearCachedAgentModels(agentId);
+    }
+    writeCachedAgentModels(agentId, model, reconciled, undefined, Date.now(), engine);
+  }
   return reconciled;
 }

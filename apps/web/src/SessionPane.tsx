@@ -25,7 +25,7 @@ import {
   type SessionOrchestratorMode,
   type TaskRecoveryRecord
 } from '@agent-dock/agent-dock-shared';
-import { api, type Agent, type AgentModelsResult, type AssistantState, type AssistantTask, type DockEvent, type EngineCapabilities, type ExecutionEngineId, type LlmAssistContext, type Session, type SessionEngineMeta, type Task } from './api';
+import { api, type Agent, type AgentModelsResult, type AggregatedSessionsResponse, type AssistantState, type AssistantTask, type DockEvent, type EngineCapabilities, type ExecutionEngineId, type LlmAssistContext, type Session, type SessionEngineMeta, type Task } from './api';
 import { AiTextAssistControl, useAiFlash } from './AiTextAssist';
 import { awaitsFirstOutput, bindOptimisticTask, buildTimeline, buildTimelineSections, EMOJI_TRIGGER_ORIGIN, groupTimelineSections, hasLatestTurnOutput, isStreamingSection, isTurnOngoing, optimisticRowKeys, startsImmediately, timelineRowKey, turnTimeBadge, waitingQueuedTasks, type OptimisticMessage } from './timeline';
 import { buildOptimisticInteractionPreview, collectPluginInteractions, type OptimisticPluginInteraction, type PersistedPluginInteraction } from './queued-task-display';
@@ -1164,6 +1164,28 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     window.clearTimeout(pluginSavedTimerRef.current);
   }, []);
 
+  const patchSessionCache = useCallback((targetId: string, updater: (item: Session) => Session, options?: { cancelInFlight?: boolean }) => {
+    // 取消在途的 2s/3s 会话列表轮询，避免旧快照晚于 PATCH 响应抵达并将刚切换的模型/思考深度覆盖回弹。
+    if (options?.cancelInFlight) {
+      void qc.cancelQueries({ queryKey: ['sessions'] });
+      if (isRemoteSession) void qc.cancelQueries({ queryKey: NODES_SESSIONS_QUERY_KEY });
+    }
+    qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === targetId ? updater(item) : item));
+    if (isRemoteSession) {
+      qc.setQueryData<AggregatedSessionsResponse>(NODES_SESSIONS_QUERY_KEY, current => {
+        if (!current) return current;
+        let touched = false;
+        const sessions = current.sessions.map(item => {
+          if (item.id !== targetId) return item;
+          touched = true;
+          const next = updater(item as unknown as Session);
+          return { ...item, ...next, state: next.state as typeof item.state, nodeId: item.nodeId, nodeName: item.nodeName };
+        });
+        return touched ? { ...current, sessions } : current;
+      });
+    }
+  }, [isRemoteSession, qc]);
+
   const handleModelChange = useCallback((nextModel: string) => {
     void modelSwitchLaneRef.current.submit(nextModel, {
       currentValue: session.model,
@@ -1173,22 +1195,22 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
         setModelJustSwitched(false);
         window.clearTimeout(modelSavedTimerRef.current);
         setPendingModel(target);
-        qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === session.id ? { ...item, model: target } : item));
+        patchSessionCache(session.id, item => ({ ...item, model: target }), { cancelInFlight: true });
       },
       onSuccess: result => {
         const { discoveredModels, sessionRebuilt, ...updatedSession } = result;
         if (discoveredModels) {
-          qc.setQueryData(agentModelsQueryKey(session.agentId, updatedSession.model, session.sshHost, effectiveEngine), discoveredModels);
-          if (!session.sshHost && !discoveredModels.warning) {
+          qc.setQueryData(agentModelsQueryKey(session.agentId, updatedSession.model, session.sshHost, effectiveEngine, session.nodeId), discoveredModels);
+          if (!session.sshHost && !isRemoteSession && !discoveredModels.warning) {
             writeCachedAgentModels(session.agentId, updatedSession.model, discoveredModels, undefined, Date.now(), effectiveEngine);
           }
         }
         setPendingModel(undefined);
         const activeReasoning = reasoningSwitchLaneRef.current.pending;
-        qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === updatedSession.id ? {
+        patchSessionCache(updatedSession.id, () => ({
           ...updatedSession,
           ...(activeReasoning !== undefined ? { reasoningEffort: activeReasoning } : {})
-        } : item));
+        }), { cancelInFlight: true });
         setModelJustSwitched(true);
         modelSavedTimerRef.current = window.setTimeout(() => setModelJustSwitched(false), 1200);
         if (sessionRebuilt) {
@@ -1200,24 +1222,24 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       },
       onRollback: (previousValue, message, error) => {
         setPendingModel(undefined);
-        qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === session.id ? { ...item, model: previousValue } : item));
+        patchSessionCache(session.id, item => ({ ...item, model: previousValue }));
         const freshModels = (error as { discoveredModels?: AgentModelsResult } | undefined)?.discoveredModels;
         if (freshModels) {
-          if (!session.sshHost) clearCachedAgentModels(session.agentId);
-          qc.setQueryData(agentModelsQueryKey(session.agentId, previousValue, session.sshHost, effectiveEngine), freshModels);
-          if (!session.sshHost && !freshModels.warning) {
+          if (!session.sshHost && !isRemoteSession) clearCachedAgentModels(session.agentId);
+          qc.setQueryData(agentModelsQueryKey(session.agentId, previousValue, session.sshHost, effectiveEngine, session.nodeId), freshModels);
+          if (!session.sshHost && !isRemoteSession && !freshModels.warning) {
             writeCachedAgentModels(session.agentId, previousValue, freshModels, undefined, Date.now(), effectiveEngine);
           }
         } else if (!refreshModelsRef.current.isPending) {
           // 切模型失败多半源于外部网关已切换导致目录陈旧：静默强制刷新最新可用模型列表。
-          if (!session.sshHost) clearCachedAgentModels(session.agentId);
+          if (!session.sshHost && !isRemoteSession) clearCachedAgentModels(session.agentId);
           refreshModelsRef.current.mutate({ agentId: session.agentId, currentModel: previousValue });
         }
         setActionError(message);
         syncToastRef.current.show(L(`切换模型失败：${message}`, `Failed to switch model: ${message}`), 'error');
       }
     });
-  }, [effectiveEngine, qc, session.agentId, session.id, session.model, session.sshHost]);
+  }, [effectiveEngine, isRemoteSession, patchSessionCache, qc, session.agentId, session.id, session.model, session.nodeId, session.sshHost]);
 
   const handleReasoningEffortChange = useCallback((nextReasoningEffort: string) => {
     void reasoningSwitchLaneRef.current.submit(nextReasoningEffort, {
@@ -1228,33 +1250,33 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
         setReasoningJustSwitched(false);
         window.clearTimeout(reasoningSavedTimerRef.current);
         setPendingReasoningEffort(target);
-        qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === session.id ? { ...item, reasoningEffort: target } : item));
+        patchSessionCache(session.id, item => ({ ...item, reasoningEffort: target }), { cancelInFlight: true });
       },
       onSuccess: result => {
         const { discoveredModels, ...updatedSession } = result;
         if (discoveredModels) {
-          qc.setQueryData(agentModelsQueryKey(session.agentId, updatedSession.model, session.sshHost, effectiveEngine), discoveredModels);
-          if (!session.sshHost && !discoveredModels.warning) {
+          qc.setQueryData(agentModelsQueryKey(session.agentId, updatedSession.model, session.sshHost, effectiveEngine, session.nodeId), discoveredModels);
+          if (!session.sshHost && !isRemoteSession && !discoveredModels.warning) {
             writeCachedAgentModels(session.agentId, updatedSession.model, discoveredModels, undefined, Date.now(), effectiveEngine);
           }
         }
         setPendingReasoningEffort(undefined);
         const activeModel = modelSwitchLaneRef.current.pending;
-        qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === updatedSession.id ? {
+        patchSessionCache(updatedSession.id, () => ({
           ...updatedSession,
           ...(activeModel !== undefined ? { model: activeModel } : {})
-        } : item));
+        }), { cancelInFlight: true });
         setReasoningJustSwitched(true);
         reasoningSavedTimerRef.current = window.setTimeout(() => setReasoningJustSwitched(false), 1200);
       },
       onRollback: (previousValue, message) => {
         setPendingReasoningEffort(undefined);
-        qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === session.id ? { ...item, reasoningEffort: previousValue } : item));
+        patchSessionCache(session.id, item => ({ ...item, reasoningEffort: previousValue }));
         setActionError(message);
         syncToastRef.current.show(L(`切换思考深度失败：${message}`, `Failed to switch reasoning effort: ${message}`), 'error');
       }
     });
-  }, [effectiveEngine, qc, session.agentId, session.id, session.reasoningEffort, session.sshHost]);
+  }, [effectiveEngine, isRemoteSession, patchSessionCache, qc, session.agentId, session.id, session.nodeId, session.reasoningEffort, session.sshHost]);
 
   const handlePatchOutputPlugins = useCallback((patch: Record<string, boolean | null>, activePluginId?: string) => {
     if (session.archivedAt) return;
@@ -1411,9 +1433,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       if (event.type === 'status' && event.data.state === 'model_fallback') {
         const nextModel = typeof event.data.model === 'string' && event.data.model.trim() ? event.data.model.trim() : undefined;
         if (!modelSwitchLaneRef.current.pending) {
-          qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === session.id ? { ...item, model: nextModel } : item));
+          patchSessionCache(session.id, item => ({ ...item, model: nextModel }));
         }
-        if (!session.sshHost) clearCachedAgentModels(session.agentId);
+        if (!session.sshHost && !isRemoteSession) clearCachedAgentModels(session.agentId);
         void qc.invalidateQueries({ queryKey: ['agent-models', session.agentId] });
         if (typeof event.data.message === 'string' && event.data.message.trim()) {
           syncToastRef.current.show(event.data.message.trim(), 'info');
@@ -1422,20 +1444,20 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       if (event.type === 'status' && event.data.state === 'session_rebuilt') {
         const nextModel = typeof event.data.model === 'string' && event.data.model.trim() ? event.data.model.trim() : undefined;
         if (nextModel && !modelSwitchLaneRef.current.pending) {
-          qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === session.id ? { ...item, model: nextModel } : item));
+          patchSessionCache(session.id, item => ({ ...item, model: nextModel }));
         }
         if (typeof event.data.message === 'string' && event.data.message.trim() && !modelSwitchLaneRef.current.pending) {
           syncToastRef.current.show(event.data.message.trim(), 'info');
         }
       }
       if (event.type === 'status' && (Object.hasOwn(event.data, 'orchestratorMode') || Object.hasOwn(event.data, 'orchestratorMaxDepth')) && !orchestratorSwitchInFlightRef.current) {
-        qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === session.id ? {
+        patchSessionCache(session.id, item => ({
           ...item,
           ...(typeof event.data.orchestratorMode === 'string' ? { orchestratorMode: event.data.orchestratorMode as SessionOrchestratorMode } : {}),
           ...(typeof event.data.orchestratorMaxDepth === 'number' ? { orchestratorMaxDepth: event.data.orchestratorMaxDepth } : {})
-        } : item));
+        }));
       }
-      if (event.type === 'status' && Object.hasOwn(stateLabels, event.data.state)) qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === session.id ? {
+      if (event.type === 'status' && Object.hasOwn(stateLabels, event.data.state)) patchSessionCache(session.id, item => ({
         ...item,
         state: event.data.state,
         error: typeof event.data.error === 'string' ? event.data.error : undefined,
@@ -1460,7 +1482,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                 : undefined
             }
           : {})
-      } : item));
+      }));
       if (event.type === 'task' && event.data.task) {
         const task = event.data.task as Task;
         qc.setQueryData<Task[]>(['tasks', session.id], current => upsertTask(current, task));

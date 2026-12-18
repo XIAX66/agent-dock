@@ -27,7 +27,7 @@ import type { ComposerEditorHandle } from './ComposerEditor';
 import { useComposerSendShortcut } from './composer-prefs';
 import { isMac } from './useShortcuts';
 import { buildPrompt, getModelReadiness, referenceFromUpload, uploadSessionFile, type ComposerReference } from './composer-utils';
-import { agentModelsQueryKey, clearCachedAgentModels, loadAgentModels, readCachedAgentModels, readInitialAgentModels } from './model-cache';
+import { agentModelsQueryKey, clearCachedAgentModels, loadAgentModels, readCachedAgentModels, readInitialAgentModels, writeCachedAgentModels } from './model-cache';
 import {
   buildWorkspaceOptions,
   DRAFT_COMPOSER_PREFS_STORAGE_KEY,
@@ -408,22 +408,28 @@ export function DraftComposer({ agents, sessions, nodes, defaultNodeId, onCreate
     refetchOnMount: true,
     staleTime: 60_000
   });
-  const effectiveModel = effectiveEngine === 'herder'
-    ? (queryModel || models.data?.defaultModel || '')
-    : resolveEffectiveModel(preferredModelIsCustom ? preferredModel : queryModel, models.data, {
-        isPlaceholderData: models.isPlaceholderData,
-        allowCustom: preferredModelIsCustom
-      });
-  const activeModelForReasoning = effectiveModel || models.data?.defaultModel || '';
-  const preferredReasoningEffort = isRemoteSelected
-    ? (remoteReasoningByNodeAgent[remoteAgentKey] ?? '')
-    : getPreferredAgentReasoningEffort(prefs, effectiveAgentId, activeModelForReasoning || undefined);
   const awaitingExactCatalog = Boolean(
     queryModel
     && models.dataUpdatedAt === 0
     && models.isFetching
     && (isRemoteSelected || !readCachedAgentModels(effectiveAgentId, queryModel, undefined, Date.now(), effectiveEngine))
   );
+  const awaitingModelVerification = Boolean(
+    queryModel
+    && models.dataUpdatedAt === 0
+    && models.isFetching
+  );
+  const effectiveModel = effectiveEngine === 'herder'
+    ? (queryModel || models.data?.defaultModel || '')
+    : resolveEffectiveModel(preferredModelIsCustom ? preferredModel : queryModel, models.data, {
+        isPlaceholderData: models.isPlaceholderData,
+        allowCustom: preferredModelIsCustom,
+        awaitingVerification: awaitingModelVerification || awaitingExactCatalog
+      });
+  const activeModelForReasoning = effectiveModel || models.data?.defaultModel || '';
+  const preferredReasoningEffort = isRemoteSelected
+    ? (remoteReasoningByNodeAgent[remoteAgentKey] ?? '')
+    : getPreferredAgentReasoningEffort(prefs, effectiveAgentId, activeModelForReasoning || undefined);
   const effectiveReasoningEffort = resolveEffectiveReasoningEffort(preferredReasoningEffort, models.data, {
     isPlaceholderData: models.isPlaceholderData,
     awaitingExactCatalog
@@ -1019,6 +1025,10 @@ export function DraftComposer({ agents, sessions, nodes, defaultNodeId, onCreate
             setRemoteModelByNodeAgent(current => ({ ...current, [remoteAgentKey]: next }));
           } else {
             const isCustom = !(models.data?.models ?? []).some(item => item.id === next);
+            if (!isCustom && models.data && !models.data.warning && models.data.models.length > 0) {
+              // 将当前已展示的新鲜目录同步写入基础缓存，确保切换 queryKey 后的 initialData 立即包含新模型及其展示名。
+              writeCachedAgentModels(effectiveAgentId, undefined, models.data, undefined, Date.now(), effectiveEngine);
+            }
             updatePrefs(current => withLastUsedModel(current, effectiveAgentId, next, { custom: isCustom }));
           }
         }

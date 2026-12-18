@@ -7,7 +7,10 @@ import {
   AcpxAdapter,
   computeAgentExternalConfigFingerprint,
   extractCodexModelCatalogPath,
-  resetGatewayFingerprintCacheForTests
+  parseUnadvertisedModelFallback,
+  resetGatewayFingerprintCacheForTests,
+  resolveModelAgainstAvailable,
+  resolveModelSelectionFromConfigOptions
 } from './index.js';
 
 const dirs: string[] = [];
@@ -448,5 +451,245 @@ describe('gateway config fingerprint & ACPX model/gateway switch recovery', () =
     await utimes(modelsDb, t2, t2);
     const fp3 = await computeAgentExternalConfigFingerprint(ompAgent, { home, env: { HOME: home } });
     expect(fp3).toBe(fp2);
+  });
+
+  it('resolves effort-suffixed and non-4 model aliases generically without splitting exact advertised IDs', () => {
+    const configOptions = [
+      {
+        id: 'model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'gemini-4-neon',
+        options: [
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+          { value: 'gemini-helium', name: 'Gemini Helium' },
+          { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+          { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+          { value: 'gpt-5.3-codex-high', name: 'Codex 5.3 High' }
+        ]
+      },
+      {
+        id: 'thought_level',
+        category: 'thought_level',
+        type: 'select',
+        currentValue: 'high',
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+          { value: 'xhigh', name: 'Extra' }
+        ]
+      }
+    ];
+
+    // 精确命中的模型（即使自带 -high / -neon 后缀）绝不被误拆
+    expect(resolveModelSelectionFromConfigOptions('gemini-helium', configOptions)).toEqual({ model: 'gemini-helium', normalized: false });
+    expect(resolveModelSelectionFromConfigOptions('gemini-pro-orchestrator-neon', configOptions)).toEqual({ model: 'gemini-pro-orchestrator-neon', normalized: false });
+    expect(resolveModelSelectionFromConfigOptions('gpt-5.3-codex-high', configOptions)).toEqual({ model: 'gpt-5.3-codex-high', normalized: false });
+
+    // 无 -4- 命名与带思考深度后缀的模型 ID（如 agy models 吐出的 gemini-helium-xhigh / claude-opus-5-5-low）自动归一化
+    expect(resolveModelSelectionFromConfigOptions('gemini-helium-xhigh', configOptions)).toEqual({
+      model: 'gemini-helium',
+      reasoningEffort: 'xhigh',
+      normalized: true
+    });
+    expect(resolveModelSelectionFromConfigOptions('gemini-helium-high', configOptions)).toEqual({
+      model: 'gemini-helium',
+      reasoningEffort: 'high',
+      normalized: true
+    });
+    expect(resolveModelSelectionFromConfigOptions('claude-opus-5-5-low', configOptions)).toEqual({
+      model: 'claude-opus-5-5',
+      reasoningEffort: 'low',
+      normalized: true
+    });
+    expect(resolveModelSelectionFromConfigOptions('gemini-helium[effort=medium]', configOptions)).toEqual({
+      model: 'gemini-helium',
+      reasoningEffort: 'medium',
+      normalized: true
+    });
+    expect(resolveModelAgainstAvailable('gemini-lithium:max', ['gemini-lithium'], ['low', 'max'])).toEqual({
+      model: 'gemini-lithium',
+      reasoningEffort: 'max',
+      normalized: true
+    });
+
+    // parseUnadvertisedModelFallback 也应从错误文本提取规范基础模型与思考深度
+    const parsed = parseUnadvertisedModelFallback(
+      new Error('Cannot apply --model "gemini-helium-xhigh": the ACP agent did not advertise that model. Available models: gemini-4-neon, gemini-helium, gemini-4-hydrogen.'),
+      'gemini-helium-xhigh'
+    );
+    expect(parsed).toEqual({
+      rejectedModel: 'gemini-helium-xhigh',
+      availableModels: ['gemini-4-neon', 'gemini-helium', 'gemini-4-hydrogen'],
+      fallbackModel: 'gemini-helium',
+      extractedReasoningEffort: 'xhigh'
+    });
+  });
+
+  it('switches to newly rolled-out gemini-helium and effort-suffixed aliases cleanly on Antigravity-style ACP (stage 1 + stage 2 recycle + effort clamp)', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'agentdock-agy-helium-'));
+    dirs.push(cwd);
+    const script = join(cwd, 'agy-mock.mjs');
+    const stateFile = join(cwd, 'agy-state.json');
+
+    await writeFile(script, `import { readFileSync } from 'node:fs';
+import readline from 'node:readline';
+const stateFile = process.env.mock_agy_state_file;
+const bootState = JSON.parse(readFileSync(stateFile, 'utf8'));
+let currentModel = bootState.defaultModel || 'gemini-4-neon';
+let currentThought = 'high';
+const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n');
+const effortsFor = model => {
+  if (model === 'gemini-4-carbon') return ['low', 'medium', 'high'];
+  if (model.startsWith('gemini-pro-orchestrator')) return [];
+  return ['low', 'medium', 'high', 'xhigh'];
+};
+const buildConfigOptions = () => {
+  const efforts = effortsFor(currentModel);
+  if (efforts.length && !efforts.includes(currentThought)) currentThought = efforts[efforts.length - 1];
+  return [
+    {
+      id: 'model',
+      category: 'model',
+      type: 'select',
+      name: 'Model',
+      currentValue: currentModel,
+      options: bootState.models.map(m => ({ value: m.id, name: m.name }))
+    },
+    ...(efforts.length ? [{
+      id: 'thought_level',
+      category: 'thought_level',
+      type: 'select',
+      name: 'Thinking Level',
+      currentValue: currentThought,
+      options: efforts.map(v => ({ value: v, name: v }))
+    }] : [])
+  ];
+};
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  const { id, method, params = {} } = msg;
+  if (method === 'initialize') {
+    return send({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: params.protocolVersion,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, load: {} } },
+        authMethods: []
+      }
+    });
+  }
+  if (method === 'session/new') {
+    const sid = 'agy-' + process.pid + '-' + Date.now();
+    return send({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        sessionId: sid,
+        models: {
+          currentModelId: currentModel + '-' + currentThought,
+          availableModels: bootState.models.flatMap(m => (effortsFor(m.id).length ? effortsFor(m.id).map(e => ({ modelId: m.id + '-' + e, name: m.name + ' (' + e + ')' })) : [{ modelId: m.id, name: m.name }]))
+        },
+        configOptions: buildConfigOptions()
+      }
+    });
+  }
+  if (method === 'session/resume' || method === 'session/load') {
+    return send({ jsonrpc: '2.0', id, result: { sessionId: params.sessionId, configOptions: buildConfigOptions() } });
+  }
+  if (method === 'session/set_config_option') {
+    if (params.configId === 'model') {
+      if (!bootState.models.some(m => m.id === params.value)) {
+        return send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid value for config option model: ' + params.value } });
+      }
+      currentModel = params.value;
+      return send({ jsonrpc: '2.0', id, result: { configOptions: buildConfigOptions() } });
+    }
+    if (params.configId === 'thought_level') {
+      currentThought = params.value;
+      return send({ jsonrpc: '2.0', id, result: { configOptions: buildConfigOptions() } });
+    }
+    return send({ jsonrpc: '2.0', id, result: { configOptions: buildConfigOptions() } });
+  }
+  if (method === 'session/prompt') {
+    const text = 'model=' + currentModel + ';thought=' + currentThought + ';sid=' + params.sessionId;
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
+    return send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+  }
+  if (id !== undefined) send({ jsonrpc: '2.0', id, result: {} });
+});
+`, 'utf8');
+
+    // 1. 初始进程启动于 gemini-helium 推送前（目录里还没有 gemini-helium）
+    await writeFile(stateFile, JSON.stringify({
+      defaultModel: 'gemini-4-neon',
+      models: [
+        { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon' }
+      ]
+    }), 'utf8');
+
+    const events: any[] = [];
+    const adapter = new AcpxAdapter({
+      id: 'antigravity',
+      name: 'Google Antigravity',
+      command: process.execPath,
+      args: [script],
+      protocol: 'acp',
+      cwd,
+      env: { mock_agy_state_file: stateFile },
+      model: 'gemini-4-neon',
+      permissionMode: 'full-trust',
+      timeout: 15,
+      capabilities: { pause: false, resume: true },
+      builtin: true
+    }, { sessionKey: `agy-helium-${crypto.randomUUID()}`, onEvent: e => events.push(e) });
+
+    try {
+      await adapter.start();
+      await adapter.send('turn 1');
+      const turn1 = events.filter(e => e.type === 'text').map(e => e.data.text).join('');
+      const sid1 = /sid=([^;]+)/.exec(turn1)?.[1];
+      expect(turn1).toContain('model=gemini-4-neon');
+
+      // 2. 服务端推送新模型 gemini-helium（无 -4-）
+      await writeFile(stateFile, JSON.stringify({
+        defaultModel: 'gemini-4-neon',
+        models: [
+          { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+          { id: 'gemini-helium', name: 'Gemini Helium' }
+        ]
+      }), 'utf8');
+
+      // 切到带 effort 后缀的 gemini-helium-xhigh：旧进程不认识 -> 阶段 2 回收重启并保留原 session -> 自动归一化到 gemini-helium + xhigh
+      await expect(adapter.setModel('gemini-helium-xhigh')).resolves.toBeUndefined();
+      expect(adapter.consumeLastModelSwitchOutcome()).toBe('recycled');
+      expect(adapter.getCurrentModel()).toBe('gemini-helium');
+      expect(adapter.getCurrentReasoningEffort()).toBe('xhigh');
+
+      events.length = 0;
+      await adapter.send('turn 2');
+      const turn2 = events.filter(e => e.type === 'text').map(e => e.data.text).join('');
+      expect(turn2).toContain('model=gemini-helium;thought=xhigh');
+      expect(turn2).toContain(`sid=${sid1}`);
+
+      // 3. 原地热切到 gemini-4-carbon（仅支持 low|medium|high）-> reasoningEffort 自动收敛到 high
+      await expect(adapter.setModel('gemini-4-carbon')).resolves.toBeUndefined();
+      expect(adapter.consumeLastModelSwitchOutcome()).toBe('switched');
+      expect(adapter.getCurrentModel()).toBe('gemini-4-carbon');
+      expect(adapter.getCurrentReasoningEffort()).toBe('high');
+
+      // 4. 再热切回 gemini-helium（不带后缀）
+      await expect(adapter.setModel('gemini-helium')).resolves.toBeUndefined();
+      expect(adapter.consumeLastModelSwitchOutcome()).toBe('switched');
+      expect(adapter.getCurrentModel()).toBe('gemini-helium');
+    } finally {
+      await adapter.stop({ discardSession: true });
+    }
   });
 });

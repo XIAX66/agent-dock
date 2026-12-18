@@ -742,15 +742,148 @@ export class TurnTimingTracker {
   }
 }
 
+export interface ResolvedModelSelection {
+  /** Canonical advertised model ID to pass to ACP (`setConfigOption` / `setModel`). */
+  model: string;
+  /** Extracted reasoning effort when the requested ID encoded an effort suffix or `[effort=...]`. */
+  reasoningEffort?: string;
+  /** True when the input was normalized to a different advertised model ID. */
+  normalized: boolean;
+}
+
+const STANDARD_EFFORT_TOKENS = new Set(['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+function collectConfigOptionValues(option: Record<string, any> | undefined): string[] {
+  if (!option || !Array.isArray(option.options)) return [];
+  const values: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    values.push(trimmed);
+  };
+  for (const entry of option.options) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (typeof entry.value === 'string') {
+      push(entry.value);
+    } else if (Array.isArray(entry.options)) {
+      for (const nested of entry.options) push(nested?.value);
+    }
+  }
+  return values;
+}
+
+function findModelConfigOption(options: readonly Record<string, any>[] | undefined): Record<string, any> | undefined {
+  return options?.find(option => option?.id === 'model' || option?.category === 'model');
+}
+
+function findReasoningConfigOption(options: readonly Record<string, any>[] | undefined): Record<string, any> | undefined {
+  return options?.find(option => option?.category === 'thought_level' || option?.id === 'reasoning_effort' || option?.id === 'effort');
+}
+
+function matchAdvertisedValue(candidate: string, advertised: readonly string[]): string | undefined {
+  const exact = advertised.find(id => id === candidate);
+  if (exact) return exact;
+  const lower = candidate.toLowerCase();
+  return advertised.find(id => id.toLowerCase() === lower);
+}
+
+/**
+ * 将请求模型 ID 对齐到 ACP 通告的规范模型 ID（通用逻辑，不硬编码模型家族名）：
+ * 1. 若原串已在可用列表里，直接命中（不拆分自带 `-` 的模型名，如 `gemini-pro-orchestrator-neon`）；
+ * 2. 若带 `[...]` 参数后缀（如 `sonnet[1m]`、`grok-4.6[effort=high]`），拆出基础模型并按需提取 `effort`；
+ * 3. 若带 `-<effort>` / `:<effort>` 后缀（如 `gemini-helium-xhigh`、`claude-opus-5-5-high`）且基础名在可用列表内，
+ *    归一化为规范基础模型 ID，并顺带拆出目标思考深度供运行时同步应用。
+ */
+export function resolveModelAgainstAvailable(
+  requestedModel: string,
+  availableModels: readonly string[],
+  availableEfforts: readonly string[] = []
+): ResolvedModelSelection | undefined {
+  const trimmed = requestedModel.trim();
+  if (!trimmed || availableModels.length === 0) return undefined;
+
+  if (availableModels.includes(trimmed)) {
+    return { model: trimmed, normalized: false };
+  }
+  const caseMatch = matchAdvertisedValue(trimmed, availableModels);
+  if (caseMatch) {
+    return { model: caseMatch, normalized: caseMatch !== trimmed };
+  }
+
+  const effortLookup = new Map<string, string>();
+  for (const effort of availableEfforts) {
+    const clean = effort.trim();
+    if (clean && !effortLookup.has(clean.toLowerCase())) {
+      effortLookup.set(clean.toLowerCase(), clean);
+    }
+  }
+  const resolveEffortToken = (raw: string): string | undefined => {
+    const lower = raw.trim().toLowerCase();
+    if (!lower) return undefined;
+    if (effortLookup.has(lower)) return effortLookup.get(lower);
+    if (STANDARD_EFFORT_TOKENS.has(lower)) return lower;
+    return undefined;
+  };
+
+  const bracketMatch = trimmed.match(/^(.+?)\[([^\]]+)\]$/);
+  if (bracketMatch) {
+    const baseCandidate = bracketMatch[1]!.trim();
+    const matchedBase = matchAdvertisedValue(baseCandidate, availableModels);
+    if (matchedBase) {
+      const effortMatch = /(?:^|,)\s*effort\s*=\s*([^,\]]+)/i.exec(bracketMatch[2]!);
+      const extractedEffort = effortMatch?.[1] ? resolveEffortToken(effortMatch[1]) : undefined;
+      return {
+        model: matchedBase,
+        ...(extractedEffort ? { reasoningEffort: extractedEffort } : {}),
+        normalized: true
+      };
+    }
+  }
+
+  const suffixMatch = trimmed.match(/^(.+?)[-:]([a-z0-9_]+)$/i);
+  if (suffixMatch) {
+    const baseCandidate = suffixMatch[1]!.trim();
+    const suffixToken = suffixMatch[2]!;
+    const extractedEffort = resolveEffortToken(suffixToken);
+    if (extractedEffort) {
+      const matchedBase = matchAdvertisedValue(baseCandidate, availableModels);
+      if (matchedBase) {
+        return {
+          model: matchedBase,
+          reasoningEffort: extractedEffort,
+          normalized: true
+        };
+      }
+    }
+  }
+
+  return undefined;
+}
+
+export function resolveModelSelectionFromConfigOptions(
+  requestedModel: string,
+  configOptions?: readonly Record<string, any>[]
+): ResolvedModelSelection | undefined {
+  if (!configOptions?.length) return undefined;
+  const availableModels = collectConfigOptionValues(findModelConfigOption(configOptions));
+  if (!availableModels.length) return undefined;
+  const availableEfforts = collectConfigOptionValues(findReasoningConfigOption(configOptions));
+  return resolveModelAgainstAvailable(requestedModel, availableModels, availableEfforts);
+}
+
 export interface UnadvertisedModelFallback {
   rejectedModel?: string;
   availableModels: string[];
   fallbackModel?: string;
+  extractedReasoningEffort?: string;
 }
 
 /**
- * 解析 acpx 抛出的未声明模型错误（如 `Cannot replay saved model "sonnet[1m]"... Available models: default, opus, sonnet, haiku.`）：
- * - 若被拒模型带方括号后缀（如 `sonnet[1m]`）且基础名（`sonnet`）仍在可用列表中，优先回退到基础名；
+ * 解析 acpx 抛出的未声明模型错误（如 `Cannot replay saved model "sonnet[1m]"...` 或 `Cannot apply --model "gemini-helium-xhigh"...`）：
+ * - 若被拒模型带 `[...]` 或 `-<effort>` / `:<effort>` 后缀且基础名仍在可用列表中，优先归一化回退到基础名（并提取思考深度）；
  * - 否则回退为 `undefined`（交由 Agent 默认模型处理）。
  */
 export function parseUnadvertisedModelFallback(error: unknown, requestedModel?: string): UnadvertisedModelFallback {
@@ -776,15 +909,20 @@ export function parseUnadvertisedModelFallback(error: unknown, requestedModel?: 
   }
 
   let fallbackModel: string | undefined;
+  let extractedReasoningEffort: string | undefined;
   if (rejectedModel && availableModels.length > 0) {
-    const bracketMatch = rejectedModel.match(/^(.+?)\[[^\]]+\]$/);
-    const baseCandidate = bracketMatch?.[1]?.trim();
-    if (baseCandidate) {
-      fallbackModel = availableModels.find(id => id === baseCandidate)
-        ?? availableModels.find(id => id.toLowerCase() === baseCandidate.toLowerCase());
+    const resolved = resolveModelAgainstAvailable(rejectedModel, availableModels);
+    if (resolved) {
+      fallbackModel = resolved.model;
+      extractedReasoningEffort = resolved.reasoningEffort;
     }
   }
-  return { rejectedModel, availableModels, fallbackModel };
+  return {
+    rejectedModel,
+    availableModels,
+    fallbackModel,
+    ...(extractedReasoningEffort ? { extractedReasoningEffort } : {})
+  };
 }
 
 export function findFastModeConfigOption(options: readonly Record<string, any>[]): Record<string, any> | undefined {
@@ -1091,6 +1229,12 @@ export class AcpxAdapter {
   getConfigOptions(): Array<Record<string, any>> | undefined {
     return this.cachedConfigOptions;
   }
+  getCurrentModel(): string | undefined {
+    return this.agent.model;
+  }
+  getCurrentReasoningEffort(): string | undefined {
+    return this.agent.reasoningEffort;
+  }
   /**
    * 启动阶段应用配置里的思考深度。与模型同理：一个过期/不被当前模型支持的
    * reasoningEffort 不应让整个 Session 起不来（用户会被锁死在改不了配置的状态），
@@ -1242,10 +1386,13 @@ export class AcpxAdapter {
     await this.sessionStore.save(record);
   }
   private async recoverUnadvertisedModel(error: unknown) {
-    const { rejectedModel, fallbackModel } = parseUnadvertisedModelFallback(error, this.agent.model);
+    const { rejectedModel, fallbackModel, extractedReasoningEffort } = parseUnadvertisedModelFallback(error, this.agent.model);
     const rejected = rejectedModel ?? this.agent.model ?? '(unknown)';
     const detail = error instanceof Error ? error.message : String(error);
     this.agent.model = fallbackModel;
+    if (extractedReasoningEffort && !this.agent.reasoningEffort) {
+      this.agent.reasoningEffort = extractedReasoningEffort;
+    }
     this.cachedConfigOptions = undefined;
     await this.scrubPersistedModel(fallbackModel);
     const message = fallbackModel
@@ -1724,47 +1871,125 @@ export class AcpxAdapter {
     if (options.discardSession) await this.resetPersistentState();
   }
   async resolvePermission(id: string, approved: boolean) { const resolve = this.pendingPermissions.get(id); if (!resolve) return false; this.pendingPermissions.delete(id); this.activeTiming?.onPermissionResolved(id, Date.now()); resolve({ outcome: approved ? 'allow_once' : 'reject_once' }); return true; }
+  private async applyExtractedEffortOnLiveHandle(extractedEffort: string | undefined): Promise<string | undefined> {
+    if (!extractedEffort || !this.handle || !this.runtime.setConfigOption) return undefined;
+    const options = this.cachedConfigOptions?.length ? this.cachedConfigOptions : await this.loadConfigOptions(true).catch(() => []);
+    const reasoning = findReasoningConfigOption(options);
+    if (!reasoning || typeof reasoning.id !== 'string') return undefined;
+    const advertisedEfforts = collectConfigOptionValues(reasoning);
+    const matched = advertisedEfforts.length > 0 ? matchAdvertisedValue(extractedEffort, advertisedEfforts) : extractedEffort;
+    if (!matched) return undefined;
+    if (reasoning.currentValue !== matched) {
+      const handle = this.handle;
+      const response = await this.withControlTimeout('setConfigOption', signal =>
+        Promise.resolve(this.runtime.setConfigOption!({ handle, key: reasoning.id, value: matched, signal }))
+      );
+      if (response && Array.isArray((response as { configOptions?: unknown }).configOptions)) {
+        this.cachedConfigOptions = (response as { configOptions: Array<Record<string, any>> }).configOptions;
+      }
+    }
+    this.agent.reasoningEffort = matched;
+    return matched;
+  }
+
   private async applyModelOnLiveHandle(
     model: string,
     preferredOptionId?: string
-  ): Promise<{ applied: true; configOptions?: Array<Record<string, any>> }> {
+  ): Promise<{ applied: true; model: string; reasoningEffort?: string; configOptions?: Array<Record<string, any>> }> {
     const handle = this.handle!;
     let modelOptionId = preferredOptionId;
+    let knownOptions: Array<Record<string, any>> = this.cachedConfigOptions ?? [];
     if (!modelOptionId) {
       let options = await this.loadConfigOptions(false);
-      let modelOption = options.find(option => option.id === 'model' || option.category === 'model');
+      let modelOption = findModelConfigOption(options);
       if (!modelOption || typeof modelOption.id !== 'string') {
         options = await this.loadConfigOptions(true);
-        modelOption = options.find(option => option.id === 'model' || option.category === 'model');
+        modelOption = findModelConfigOption(options);
       }
+      knownOptions = options;
       if (modelOption && typeof modelOption.id === 'string') {
         modelOptionId = modelOption.id;
       }
     }
 
+    const preResolved = resolveModelSelectionFromConfigOptions(model, knownOptions);
+    let targetModel = preResolved?.model ?? model;
+    let extractedEffort = preResolved?.reasoningEffort;
+
     if (modelOptionId) {
-      const response = this.runtime.setConfigOption
-        ? await this.withControlTimeout('setConfigOption', signal =>
-            Promise.resolve(this.runtime.setConfigOption!({ handle, key: modelOptionId!, value: model, signal }))
-          )
-        : undefined;
-      const configOptions = response && Array.isArray((response as { configOptions?: unknown }).configOptions)
-        ? (response as { configOptions: Array<Record<string, any>> }).configOptions
-        : undefined;
+      const sendOption = async (value: string) => {
+        const response = this.runtime.setConfigOption
+          ? await this.withControlTimeout('setConfigOption', signal =>
+              Promise.resolve(this.runtime.setConfigOption!({ handle, key: modelOptionId!, value, signal }))
+            )
+          : undefined;
+        return response && Array.isArray((response as { configOptions?: unknown }).configOptions)
+          ? (response as { configOptions: Array<Record<string, any>> }).configOptions
+          : undefined;
+      };
+
+      let configOptions: Array<Record<string, any>> | undefined;
+      try {
+        configOptions = await sendOption(targetModel);
+      } catch (error) {
+        if (this.isUnadvertisedModelError(error)) {
+          const fallback = parseUnadvertisedModelFallback(error, targetModel);
+          if (fallback.fallbackModel && fallback.fallbackModel !== targetModel) {
+            targetModel = fallback.fallbackModel;
+            extractedEffort = fallback.extractedReasoningEffort ?? extractedEffort;
+            configOptions = await sendOption(targetModel);
+          } else {
+            throw error;
+          }
+        } else {
+          throw error;
+        }
+      }
       this.cachedConfigOptions = configOptions;
-      return { applied: true, configOptions };
+
+      let effectiveModel = targetModel;
+      const returnedModelOpt = findModelConfigOption(configOptions);
+      if (returnedModelOpt && typeof returnedModelOpt.currentValue === 'string' && returnedModelOpt.currentValue.trim()) {
+        const returnedCurrent = returnedModelOpt.currentValue.trim();
+        const advertisedAfter = collectConfigOptionValues(returnedModelOpt);
+        if (returnedCurrent !== effectiveModel && advertisedAfter.length > 0 && !advertisedAfter.includes(effectiveModel) && advertisedAfter.includes(returnedCurrent)) {
+          effectiveModel = returnedCurrent;
+        }
+      }
+
+      const appliedEffort = await this.applyExtractedEffortOnLiveHandle(extractedEffort).catch(() => undefined);
+      if (!appliedEffort && this.agent.reasoningEffort) {
+        const returnedReasoningOpt = findReasoningConfigOption(this.cachedConfigOptions);
+        const supportedEfforts = collectConfigOptionValues(returnedReasoningOpt);
+        if (supportedEfforts.length > 0 && !supportedEfforts.includes(this.agent.reasoningEffort)) {
+          const clamped = typeof returnedReasoningOpt?.currentValue === 'string' && returnedReasoningOpt.currentValue.trim()
+            ? returnedReasoningOpt.currentValue.trim()
+            : undefined;
+          this.agent.reasoningEffort = clamped;
+        }
+      }
+
+      return {
+        applied: true,
+        model: effectiveModel,
+        ...(appliedEffort ? { reasoningEffort: appliedEffort } : {}),
+        configOptions: this.cachedConfigOptions
+      };
     }
 
     if (typeof this.runtime.setModel === 'function') {
       const status = this.runtime.getStatus
         ? await this.withControlTimeout('getStatus', signal => Promise.resolve(this.runtime.getStatus!({ handle, signal }))).catch(() => undefined)
         : undefined;
-      if (status?.models?.availableModelIds?.length || status?.models?.currentModelId) {
+      const legacyAvailable = status?.models?.availableModelIds ?? [];
+      if (legacyAvailable.length || status?.models?.currentModelId) {
+        const legacyResolved = resolveModelAgainstAvailable(model, legacyAvailable);
+        targetModel = legacyResolved?.model ?? model;
         await this.withControlTimeout('setModel', signal =>
-          Promise.resolve(this.runtime.setModel!({ handle, model, signal }))
+          Promise.resolve(this.runtime.setModel!({ handle, model: targetModel, signal }))
         );
         this.cachedConfigOptions = undefined;
-        return { applied: true };
+        return { applied: true, model: targetModel };
       }
     }
 
@@ -1791,17 +2016,18 @@ export class AcpxAdapter {
   async setModel(model: string): Promise<void> {
     this.lastModelSwitchOutcome = undefined;
     const previousModel = this.agent.model;
+    const previousReasoningEffort = this.agent.reasoningEffort;
     const configChanged = this.handle ? await this.hasConfigChanged() : false;
     let knownModelOptionId: string | undefined;
 
     // 阶段 1：外部网关/配置未变化时优先原地热切换（毫秒级，零中断）。
     if (!configChanged) {
       if (!this.handle) await this.start();
-      const cached = this.cachedConfigOptions?.find(option => option.id === 'model' || option.category === 'model');
+      const cached = findModelConfigOption(this.cachedConfigOptions);
       if (cached && typeof cached.id === 'string') knownModelOptionId = cached.id;
       try {
-        await this.applyModelOnLiveHandle(model);
-        this.agent.model = model;
+        const applied = await this.applyModelOnLiveHandle(model);
+        this.agent.model = applied.model;
         this.lastModelSwitchOutcome = 'switched';
         return;
       } catch (stage1Error) {
@@ -1813,18 +2039,21 @@ export class AcpxAdapter {
       }
     }
 
-    // 阶段 2：回收陈旧 ACP 进程但保留底层原生会话（适用于切换 Magpie 网关、更新插件新增模型、Claude queryClosed 等）。
+    // 阶段 2：回收陈旧 ACP 进程但保留底层原生会话（适用于切换 Magpie 网关、更新插件/服务端推送新模型、Claude queryClosed 等）。
     if (typeof this.runtime.close === 'function' && typeof this.runtime.ensureSession === 'function') {
       try {
         await this.stop().catch(() => undefined);
         this.agent.model = model;
         await this.syncDesiredOptionsBeforeEnsure();
+        // 清理从旧落盘记录读回的陈旧目录缓存，确保新进程重启后的真实 configOptions 成为真源。
+        this.cachedConfigOptions = undefined;
         this.handle = await this.runtime.ensureSession(this.sessionInput());
-        await this.applyModelOnLiveHandle(model, knownModelOptionId);
+        const applied = await this.applyModelOnLiveHandle(model, knownModelOptionId);
+        this.agent.model = applied.model;
         await this.applyPermissionMode();
         await this.applyReasoningEffort();
         await this.applyFastMode();
-        if (!this.cachedConfigOptions?.length) {
+        if (!this.getConfigOptions()?.length) {
           await this.loadConfigOptions(true).catch(() => undefined);
         }
         this.startedConfigFingerprint = await computeAgentRuntimeFingerprint(this.agent).catch(() => undefined);
@@ -1833,6 +2062,7 @@ export class AcpxAdapter {
       } catch (stage2Error) {
         if (stage2Error instanceof AcpControlTimeoutError) {
           this.agent.model = previousModel;
+          this.agent.reasoningEffort = previousReasoningEffort;
           throw stage2Error;
         }
         // 继续降级到阶段 3：底层原生会话本身可能与新网关/新模型不兼容，重建干净底层会话。
@@ -1844,16 +2074,39 @@ export class AcpxAdapter {
         await this.resetPersistentState();
         this.resumeSessionDisabled = true;
         this.agent.model = model;
-        this.handle = await this.runtime.ensureSession(this.sessionInput());
+        let targetModelForStage3 = model;
+        let extractedEffortForStage3: string | undefined;
+        try {
+          this.handle = await this.runtime.ensureSession(this.sessionInput());
+        } catch (ensureErr) {
+          if (this.isUnadvertisedModelError(ensureErr)) {
+            const fallback = parseUnadvertisedModelFallback(ensureErr, model);
+            if (fallback.fallbackModel && fallback.fallbackModel !== model) {
+              targetModelForStage3 = fallback.fallbackModel;
+              extractedEffortForStage3 = fallback.extractedReasoningEffort;
+              this.agent.model = targetModelForStage3;
+              if (extractedEffortForStage3) this.agent.reasoningEffort = extractedEffortForStage3;
+              await this.resetPersistentState();
+              this.handle = await this.runtime.ensureSession(this.sessionInput());
+            } else {
+              throw ensureErr;
+            }
+          } else {
+            throw ensureErr;
+          }
+        }
         const freshOptions = await this.loadConfigOptions(true).catch(() => []);
-        const freshModelOption = freshOptions.find(option => option.id === 'model' || option.category === 'model');
-        if (freshModelOption && freshModelOption.currentValue !== model) {
-          await this.applyModelOnLiveHandle(model, typeof freshModelOption.id === 'string' ? freshModelOption.id : knownModelOptionId);
+        const freshModelOption = findModelConfigOption(freshOptions);
+        if (freshModelOption && freshModelOption.currentValue !== targetModelForStage3) {
+          const applied = await this.applyModelOnLiveHandle(targetModelForStage3, typeof freshModelOption.id === 'string' ? freshModelOption.id : knownModelOptionId);
+          this.agent.model = applied.model;
+        } else {
+          this.agent.model = targetModelForStage3;
         }
         await this.applyPermissionMode();
         await this.applyReasoningEffort();
         await this.applyFastMode();
-        if (!this.cachedConfigOptions?.length) {
+        if (!this.getConfigOptions()?.length) {
           await this.loadConfigOptions(true).catch(() => undefined);
         }
         this.startedConfigFingerprint = await computeAgentRuntimeFingerprint(this.agent).catch(() => undefined);
@@ -1862,19 +2115,17 @@ export class AcpxAdapter {
       } catch (stage3Error) {
         if (stage3Error instanceof AcpControlTimeoutError) {
           this.agent.model = previousModel;
+          this.agent.reasoningEffort = previousReasoningEffort;
           throw stage3Error;
         }
         const stage3Msg = stage3Error instanceof Error ? stage3Error.message : String(stage3Error);
         if (this.isUnadvertisedModelError(stage3Error) || /invalid value for config option ['"]?model/i.test(stage3Msg)) {
           let { availableModels } = parseUnadvertisedModelFallback(stage3Error, model);
           await this.tryRefreshCatalogAfterRejectedModel(previousModel, availableModels);
+          this.agent.reasoningEffort = previousReasoningEffort;
           if (availableModels.length === 0 && this.cachedConfigOptions?.length) {
-            const opt = this.cachedConfigOptions.find(o => o.id === 'model' || o.category === 'model');
-            if (opt && Array.isArray(opt.options)) {
-              availableModels = opt.options
-                .map((item: any) => (typeof item?.value === 'string' ? item.value.trim() : ''))
-                .filter(Boolean);
-            }
+            const opt = findModelConfigOption(this.cachedConfigOptions);
+            availableModels = collectConfigOptionValues(opt);
           }
           const summary = availableModels.length > 0
             ? `模型「${model}」不在当前网关/Agent 的最新可用列表内（共刷新 ${availableModels.length} 个可用模型），请重新选择。`
@@ -1887,6 +2138,7 @@ export class AcpxAdapter {
           });
         }
         this.agent.model = previousModel;
+        this.agent.reasoningEffort = previousReasoningEffort;
         await this.stop().catch(() => undefined);
         throw stage3Error;
       }

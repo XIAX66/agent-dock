@@ -15,6 +15,7 @@ import {
   getCachedAgentModels,
   modelsFromAcpStatus,
   modelsFromConfigOptions,
+  parseAntigravityModelsOutput,
   parseCursorModelsOutput,
   parseOmpModelsOutput,
   probeModelsThroughAcpRuntime,
@@ -789,6 +790,165 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     } finally {
       resetAgentModelsProbeStateForTests();
       await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Antigravity / Gemini Helium model discovery & cache freshness', () => {
+  it('prefers authoritative configOptions model IDs over legacy effort-suffixed availableModelIds in modelsFromAcpStatus', () => {
+    const result = modelsFromAcpStatus({
+      models: {
+        currentModelId: 'gemini-4-neon-high',
+        availableModelIds: [
+          'gemini-4-neon-high',
+          'gemini-4-neon-xhigh',
+          'gemini-helium-high',
+          'gemini-helium-xhigh'
+        ]
+      },
+      details: {
+        configOptions: [
+          {
+            id: 'model',
+            category: 'model',
+            currentValue: 'gemini-4-neon',
+            options: [
+              { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+              { value: 'gemini-helium', name: 'Gemini Helium' }
+            ]
+          },
+          {
+            id: 'thought_level',
+            category: 'thought_level',
+            currentValue: 'high',
+            options: [
+              { value: 'low', name: 'Low' },
+              { value: 'medium', name: 'Medium' },
+              { value: 'high', name: 'High' },
+              { value: 'xhigh', name: 'Extra' }
+            ]
+          }
+        ]
+      }
+    });
+
+    expect(result).toEqual({
+      models: [
+        { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { id: 'gemini-helium', name: 'Gemini Helium' }
+      ],
+      defaultModel: 'gemini-4-neon',
+      reasoningEfforts: [
+        { id: 'low', name: 'Low' },
+        { id: 'medium', name: 'Medium' },
+        { id: 'high', name: 'High' },
+        { id: 'xhigh', name: 'Extra' }
+      ],
+      defaultReasoningEffort: 'high',
+      source: 'acp'
+    });
+  });
+
+  it('parses agy models output generically across non-4 model families while preserving non-effort suffixes', () => {
+    const raw = [
+      '\r⠋ Fetching available models...\rgemini-4-neon-high            Gemini 4 Neon (High)',
+      'gemini-4-neon-xhigh           Gemini 4 Neon (XHigh)',
+      'gemini-helium-high            Gemini Helium (High)',
+      'gemini-helium-xhigh           Gemini Helium (XHigh)',
+      'gemini-helium-medium          Gemini Helium (Medium)',
+      'gemini-helium-low             Gemini Helium (Low)',
+      'gemini-pro-orchestrator-neon  Orchestrator (Neon)',
+      'gemini-pro-orchestrator       Orchestrator (Carbon)',
+      'claude-opus-5-5-low           Claude Opus 5.5 (Low)',
+      'claude-opus-5-5-high          Claude Opus 5.5 (High)'
+    ].join('\n');
+
+    const parsed = parseAntigravityModelsOutput(raw);
+    expect(parsed.models).toEqual([
+      { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+      { id: 'gemini-helium', name: 'Gemini Helium' },
+      { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+      { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)' },
+      { id: 'claude-opus-5-5', name: 'Claude Opus 5.5' }
+    ]);
+    expect(parsed.effortsByModel.get('gemini-helium')).toEqual([
+      { id: 'low', name: 'Low' },
+      { id: 'medium', name: 'Medium' },
+      { id: 'high', name: 'High' },
+      { id: 'xhigh', name: 'XHigh' }
+    ]);
+    expect(parsed.effortsByModel.has('gemini-pro-orchestrator-neon')).toBe(false);
+  });
+
+  it('bypasses stale active-session configOptions lacking a newly rolled-out model and refreshes base + sibling caches', async () => {
+    resetAgentModelsProbeStateForTests();
+    try {
+      const agent = {
+        id: 'antigravity',
+        name: 'Google Antigravity',
+        command: '/nonexistent-agy',
+        args: ['acp'],
+        protocol: 'acp' as const,
+        cwd: '/tmp/agy-fresh-cache',
+        env: {},
+        permissionMode: 'full-trust' as const,
+        timeout: 30,
+        capabilities: { pause: false, resume: true },
+        builtin: true
+      };
+
+      const preHeliumOptions = [
+        {
+          id: 'model',
+          category: 'model',
+          currentValue: 'gemini-4-neon',
+          options: [
+            { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+            { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' }
+          ]
+        }
+      ];
+      // 模拟上线前已缓存过基础目录与 gemini-4-neon 目录（指纹未变，因是服务端推送）
+      seedAgentModelsCache(agent, 'gemini-4-neon', preHeliumOptions, 1_000, 'fp-same');
+      expect(getCachedAgentModels(agent, undefined, 'acpx', 1_500)?.models.map(m => m.id)).toEqual([
+        'gemini-4-neon',
+        'gemini-4-carbon'
+      ]);
+
+      const probeAcp = vi.fn(async () => ({
+        models: [
+          { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+          { id: 'gemini-helium', name: 'Gemini Helium' }
+        ],
+        defaultModel: 'gemini-4-neon',
+        reasoningEfforts: [
+          { id: 'low', name: 'Low' },
+          { id: 'high', name: 'High' },
+          { id: 'xhigh', name: 'Extra' }
+        ],
+        defaultReasoningEffort: 'high',
+        source: 'acp' as const
+      }));
+
+      // 请求刚上线的 gemini-helium：老活跃会话目录不包含它 -> 必须跳过短路并走真实 ACP 探测！
+      const discovered = await discoverAgentModels(agent, 'gemini-helium', false, 'acpx', {
+        now: () => 2_000,
+        externalConfigFingerprint: 'fp-same',
+        getActiveConfigOptions: () => preHeliumOptions,
+        probeAcp
+      });
+      expect(probeAcp).toHaveBeenCalledTimes(1);
+      expect(discovered.models.map(m => m.id)).toContain('gemini-helium');
+
+      // 同时基础目录缓存已被同步刷新，不会再残留上线前的 2 模型旧列表
+      expect(getCachedAgentModels(agent, undefined, 'acpx', 2_500)?.models.map(m => m.id)).toEqual([
+        'gemini-4-neon',
+        'gemini-4-carbon',
+        'gemini-helium'
+      ]);
+    } finally {
+      resetAgentModelsProbeStateForTests();
     }
   });
 });
