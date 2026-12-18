@@ -4,6 +4,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import type { DockEvent, TaskRecoveryRecord } from './api';
 import { mergeEventBatch } from './event-buffer';
 import { trackExternalEventSource } from './global-event-stream';
+import { buildSessionStreamUrl, getSessionNodeId } from './nodes/node-routing';
 import { createVisibilitySuspendController } from './visibility-suspend';
 
 /**
@@ -43,6 +44,8 @@ export interface OutputPluginInteractionStreamEvent {
 
 export function useBufferedEventStream(options: {
   sessionId: string | undefined;
+  /** 远端节点 ID（缺省按 sessionNodeRegistry 自动解析；本机会话为 undefined）。 */
+  nodeId?: string;
   enabled: boolean;
   runId: string | undefined;
   queryClient: QueryClient;
@@ -57,7 +60,8 @@ export function useBufferedEventStream(options: {
    */
   onReconnect?(): void;
 }) {
-  const { sessionId, enabled, runId, queryClient, onSidecarEvent, onRecoveryEvent, onOutputPluginInteraction, onReconnect } = options;
+  const { sessionId, nodeId, enabled, runId, queryClient, onSidecarEvent, onRecoveryEvent, onOutputPluginInteraction, onReconnect } = options;
+  const effectiveNodeId = nodeId ?? getSessionNodeId(sessionId);
   // 回调每次 render 都是新引用，直接进依赖会把 SSE 连接反复重建；
   // useMemoizedFn 给出稳定引用且始终读到最新闭包。
   const sidecar = useMemoizedFn(onSidecarEvent);
@@ -149,7 +153,7 @@ export function useBufferedEventStream(options: {
           lastSequence = event.sequence;
         }
       }
-      const nextStream = new EventSource(`/api/sessions/${sessionId}/stream?after=${lastSequence}`);
+      const nextStream = new EventSource(buildSessionStreamUrl(sessionId, lastSequence, effectiveNodeId));
       stream = nextStream;
       trackExternalEventSource('session', 1);
       activeOnOpen = createReconnectNotifier(reconnect);
@@ -196,5 +200,5 @@ export function useBufferedEventStream(options: {
       flush();
       closeStream();
     };
-  }, [sessionId, enabled, runId, queryClient]);
+  }, [sessionId, effectiveNodeId, enabled, runId, queryClient]);
 }

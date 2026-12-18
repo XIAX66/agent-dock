@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, Check, ChevronUp, Clock, ExternalLink, Hourglass, ListChecks, LoaderCircle, MessageCircleHeart, PanelRightOpen, PawPrint, PencilLine, Play, RotateCcw, Trash2, Unlink, X, Zap } from 'lucide-react';
+import { ArrowRight, Check, ChevronUp, Clock, ExternalLink, Hourglass, ListChecks, LoaderCircle, MessageCircleHeart, PanelRightOpen, PawPrint, PencilLine, Play, RotateCcw, Server, Trash2, Unlink, X, Zap } from 'lucide-react';
 import { api, type Agent, type AssistantReview, type AssistantTask } from '../api';
 import { AgentIcon } from '../AgentIcon';
 import { elapsedText, resolveElapsed } from '../elapsed';
@@ -240,6 +240,16 @@ export const StickyNote = memo(function StickyNote({ task, index, expanded, high
             </span>
           )}
           {task.adopted && <span className="inline-flex items-center gap-0.5 rounded-full border border-amber-200 bg-amber-50 px-1.5 py-px text-[10px] font-medium text-amber-700"><PawPrint size={9}/>{L("已接管", "Adopted")}</span>}
+          {task.nodeId && (
+            <span
+              data-testid={`sticky-note-node-${task.id}`}
+              title={L(`运行节点：${task.nodeName ?? task.nodeId}`, `Node: ${task.nodeName ?? task.nodeId}`)}
+              className="inline-flex max-w-[120px] items-center gap-0.5 truncate rounded-full border border-zinc-200/85 bg-zinc-50/90 px-1.5 py-px text-[10px] font-medium text-zinc-600"
+            >
+              <Server size={9} className="shrink-0 text-zinc-400"/>
+              <span className="truncate">{task.nodeName ?? task.nodeId}</span>
+            </span>
+          )}
           {task.doneWhen.length > 0 && <span className="inline-flex items-center gap-1"><ListChecks size={11}/>{task.doneWhen.length}  {L("条标准", " criteria")}</span>}
           {task.expectMinutes ? <span className="inline-flex items-center gap-1"><Clock size={11}/>{L("约", "~")} {task.expectMinutes}  {L("分钟", "m")}</span> : null}
           {(agent || task.agentId) && <span className="inline-flex min-w-0 items-center gap-1"><AgentIcon agentId={task.agentId} agentName={agent?.name} size={11}/><span className="truncate">{agent?.name ?? task.agentId}</span></span>}

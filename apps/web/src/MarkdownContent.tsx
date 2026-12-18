@@ -16,6 +16,7 @@ import { useDockStore } from './store';
 import { HoverTooltip } from './HoverTooltip';
 import { useResolvedTheme } from './theme';
 import { useBi } from './i18n';
+import { buildSessionApiUrl } from './nodes/node-routing';
 import {
   remarkCallouts,
   remarkInlineRichSyntax,
@@ -62,9 +63,9 @@ export function resolveImageSrc(src: string, sessionId: string | undefined): str
     // 跨会话引用（例如侧边会话引用主会话上传的截图）时，必须使用路径里实际的 uploadSessionId，
     // 否则请求落到当前 sessionId 的上传目录下会 404，导致缩略图裂开。
     const [, uploadSessionId, filename] = uploadMatch;
-    return `/api/sessions/${encodeURIComponent(uploadSessionId!)}/uploads/${encodeURIComponent(filename!)}`;
+    return buildSessionApiUrl(uploadSessionId!, `/uploads/${encodeURIComponent(filename!)}`);
   }
-  return `/api/sessions/${sessionId}/fs/read?path=${encodeURIComponent(filePath)}`;
+  return buildSessionApiUrl(sessionId, `/fs/read?path=${encodeURIComponent(filePath)}`);
 }
 
 const trailingPunctuationPattern = /[.,;:!?)\]}>。，；：！？）】》]+$/;

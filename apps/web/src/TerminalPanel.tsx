@@ -8,6 +8,7 @@ import type { ExecutionEngineId } from './api';
 import { getActiveAppDialog } from './dialog-store';
 import { HoverTooltip } from './HoverTooltip';
 import { useBi } from './i18n';
+import { buildSessionTerminalWsUrl, isRemoteNodeId } from './nodes/node-routing';
 import { useDockStore, type TerminalTargetMode } from './store';
 import { attachTerminalTouchScroll } from './terminal-touch-scroll';
 
@@ -20,6 +21,8 @@ type ConnState = 'connecting' | 'open' | 'closed' | 'denied';
  */
 export function TerminalPanel({
   sessionId,
+  nodeId,
+  nodeName,
   sshHost,
   engine,
   herdrPaneId,
@@ -27,6 +30,8 @@ export function TerminalPanel({
   focusNonce = 0
 }: {
   sessionId: string;
+  nodeId?: string;
+  nodeName?: string;
   sshHost?: string;
   engine?: ExecutionEngineId;
   herdrPaneId?: string;
@@ -90,10 +95,10 @@ export function TerminalPanel({
   }, [active]);
 
   const wsUrl = effectiveMode === 'agent'
-    ? `/api/sessions/${sessionId}/terminal?mode=control`
+    ? buildSessionTerminalWsUrl(sessionId, 'control', nodeId)
     : engine === 'herder'
-      ? `/api/sessions/${sessionId}/terminal?mode=shell`
-      : `/api/sessions/${sessionId}/terminal`;
+      ? buildSessionTerminalWsUrl(sessionId, 'shell', nodeId)
+      : buildSessionTerminalWsUrl(sessionId, undefined, nodeId);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -194,11 +199,12 @@ export function TerminalPanel({
     };
   }, [sessionId, wsUrl, epoch]);
 
+  const remoteNodePrefix = isRemoteNodeId(nodeId) ? `${nodeName || nodeId} · ` : '';
   const subtitle = effectiveMode === 'agent'
-    ? `Herdr · Agent PTY (${herdrPaneId})`
+    ? `${remoteNodePrefix}Herdr · Agent PTY (${herdrPaneId})`
     : sshHost
-      ? L(`ssh ${sshHost} · 会话工作目录`, `ssh ${sshHost} · Session Workspace`)
-      : L("$SHELL -l · 会话工作目录", "$SHELL -l · Session Workspace");
+      ? L(`${remoteNodePrefix}ssh ${sshHost} · 会话工作目录`, `${remoteNodePrefix}ssh ${sshHost} · Session Workspace`)
+      : L(`${remoteNodePrefix}$SHELL -l · 会话工作目录`, `${remoteNodePrefix}$SHELL -l · Session Workspace`);
 
   return <div data-testid="terminal-panel" data-terminal-mode={effectiveMode} className="flex h-full min-h-0 flex-col bg-[#18181b]">
     <div className="flex h-9 shrink-0 items-center gap-2 border-b border-[#27272a] px-3 text-[12px] text-[#a1a1aa]">

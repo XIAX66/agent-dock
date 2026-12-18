@@ -1,6 +1,6 @@
 import { DockMascot } from './DockMascot';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { AlertTriangle, Check, Download, PawPrint, Terminal as TerminalIcon } from 'lucide-react';
+import { AlertTriangle, Check, Download, PawPrint, Server, Terminal as TerminalIcon } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
@@ -9,7 +9,9 @@ import {
   type OutputPluginCatalogItem,
   type OutputPluginsGlobalConfig
 } from '@agent-dock/agent-dock-shared';
-import { api, type Agent, type DockEvent, type ExecutionEngineId, type HerdrInstallState, type HerdrProbeStatus, type Session, type Task } from './api';
+import { api, type Agent, type DockEvent, type ExecutionEngineId, type HerdrInstallState, type HerdrProbeStatus, type NodeDescriptor, type Session, type Task } from './api';
+import { hasRemoteNodes, isRemoteNodeId, LOCAL_NODE_ID, nodeAgentSummaryToFallbackAgent } from './nodes/node-routing';
+import { NODES_SESSIONS_QUERY_KEY } from './nodes/useNodes';
 import { Composer, type ComposerOutputPluginItem } from './Composer';
 import { openAppDialog } from './dialog-store';
 import { formatDisplayHerdrPath, formatHerdrInstallPhaseLabel, useHerdrAutoInstall } from './herder-install';
@@ -176,10 +178,14 @@ export function DraftHerdrInstallBanner({
  * 附件为什么不能当场传：/api/sessions/:id/uploads 需要 sessionId。草稿态先建一枚本地引用
  * chip 占位（图片用 objectURL 预览），create 成功后再逐件上传、换成真实路径再拼 prompt。
  */
-export function DraftComposer({ agents, sessions, onCreated, editorRef, hero, collapsed = false, companion, askUserQuestionXmlEnabled = DEFAULT_ASK_USER_QUESTION_CONFIG.askUserQuestionXmlEnabled, outputPluginItems, outputPluginsGlobalConfig }: {
+export function DraftComposer({ agents, sessions, nodes, defaultNodeId, onCreated, editorRef, hero, collapsed = false, companion, askUserQuestionXmlEnabled = DEFAULT_ASK_USER_QUESTION_CONFIG.askUserQuestionXmlEnabled, outputPluginItems, outputPluginsGlobalConfig }: {
   agents: Agent[];
   editorRef?: RefObject<ComposerEditorHandle | null>;
   sessions: Session[];
+  /** 已接入节点列表（仅当存在 >=1 台远端节点时显示运行节点选择器，单机态零噪音）。 */
+  nodes?: NodeDescriptor[];
+  /** 侧栏当前筛选的在线节点，作为新建对话的默认运行节点。 */
+  defaultNodeId?: string;
   onCreated(session: Session): void;
   /** 替换默认的小猫 + 标题（首页舞台用）。 */
   hero?: ReactNode;
@@ -249,27 +255,104 @@ export function DraftComposer({ agents, sessions, onCreated, editorRef, hero, co
   const readLiveDraft = () => editorRef?.current?.getValue() ?? promptRef.current;
   const draftWriter = useSessionDraftWriter(companion?.sessionId, prompt, { skipEmptyValue: creating });
 
+  const hasRemote = !companion && hasRemoteNodes(nodes);
+  const [selectedNodeId, setSelectedNodeId] = useState<string>(() => {
+    if (defaultNodeId && isRemoteNodeId(defaultNodeId) && nodes?.some(node => node.id === defaultNodeId && node.status === 'online')) {
+      return defaultNodeId;
+    }
+    return LOCAL_NODE_ID;
+  });
+  const [remoteAgentIdByNode, setRemoteAgentIdByNode] = useState<Record<string, string>>({});
+  const [remoteCwdByNode, setRemoteCwdByNode] = useState<Record<string, string>>({});
+  const [remoteModelByNodeAgent, setRemoteModelByNodeAgent] = useState<Record<string, string>>({});
+  const [remoteReasoningByNodeAgent, setRemoteReasoningByNodeAgent] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!hasRemote) {
+      if (selectedNodeId !== LOCAL_NODE_ID) setSelectedNodeId(LOCAL_NODE_ID);
+      return;
+    }
+    if (selectedNodeId !== LOCAL_NODE_ID) {
+      const target = nodes?.find(node => node.id === selectedNodeId);
+      if (!target || target.status !== 'online') setSelectedNodeId(LOCAL_NODE_ID);
+    }
+  }, [hasRemote, nodes, selectedNodeId]);
+
+  useEffect(() => {
+    if (!hasRemote || !defaultNodeId) return;
+    if (defaultNodeId === LOCAL_NODE_ID || nodes?.some(node => node.id === defaultNodeId && node.status === 'online')) {
+      setSelectedNodeId(defaultNodeId);
+    }
+  }, [defaultNodeId, hasRemote, nodes]);
+
+  const activeNodeDescriptor = useMemo(
+    () => (hasRemote ? nodes?.find(node => node.id === selectedNodeId) : undefined),
+    [hasRemote, nodes, selectedNodeId]
+  );
+  const isRemoteSelected = Boolean(hasRemote && isRemoteNodeId(selectedNodeId) && activeNodeDescriptor);
+  const effectiveNodeId = isRemoteSelected ? selectedNodeId : undefined;
+
+  const remoteAgentsQuery = useQuery({
+    queryKey: ['node-agents', effectiveNodeId],
+    queryFn: () => api.agentsForNode(effectiveNodeId),
+    enabled: Boolean(effectiveNodeId),
+    staleTime: 30_000,
+    refetchOnWindowFocus: false
+  });
+  const remoteCapabilitiesQuery = useQuery({
+    queryKey: ['node-capabilities', effectiveNodeId],
+    queryFn: () => api.systemCapabilitiesForNode(effectiveNodeId),
+    enabled: Boolean(effectiveNodeId),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false
+  });
+  const remoteProjectsQuery = useQuery({
+    queryKey: ['node-projects', effectiveNodeId],
+    queryFn: () => api.projectsForNode(effectiveNodeId),
+    enabled: Boolean(effectiveNodeId),
+    staleTime: 30_000,
+    refetchOnWindowFocus: false
+  });
+
+  const nodeScopedAgents = useMemo(() => {
+    if (!isRemoteSelected) return agents;
+    if (remoteAgentsQuery.data?.length) return remoteAgentsQuery.data;
+    return (activeNodeDescriptor?.capabilities?.agents ?? []).map(nodeAgentSummaryToFallbackAgent);
+  }, [isRemoteSelected, agents, remoteAgentsQuery.data, activeNodeDescriptor]);
+
+  const nodeScopedSessions = useMemo(
+    () => (isRemoteSelected
+      ? sessions.filter(session => session.nodeId === selectedNodeId)
+      : sessions.filter(session => !isRemoteNodeId(session.nodeId))),
+    [isRemoteSelected, sessions, selectedNodeId]
+  );
+
   // agents 异步到达：优先恢复上次选中的可用 Agent，失效时渲染期兜底到最近活跃会话的 Agent，
   // 再退到可用列表第一个，避免多渲染一帧非法值。
-  const usableAgents = useMemo(() => agents.filter(agent => !agent.disabled), [agents]);
-  const effectiveAgentId = resolveEffectiveAgentId(prefs.agentId, usableAgents, sessions);
+  const usableAgents = useMemo(() => nodeScopedAgents.filter(agent => !agent.disabled), [nodeScopedAgents]);
+  const preferredAgentForTarget = isRemoteSelected ? remoteAgentIdByNode[selectedNodeId] : prefs.agentId;
+  const effectiveAgentId = resolveEffectiveAgentId(preferredAgentForTarget, usableAgents, nodeScopedSessions);
   const selectedAgent = usableAgents.find(agent => agent.id === effectiveAgentId);
   const [selectedEngineOverride, setSelectedEngineOverride] = useState<ExecutionEngineId | undefined>(undefined);
   const executionEnginesQuery = useQuery({
     queryKey: ['execution-engines'],
     queryFn: () => api.executionEngines(false),
+    enabled: !isRemoteSelected,
     staleTime: 30_000,
     refetchOnWindowFocus: false
   });
-  const effectiveEngine: ExecutionEngineId = selectedEngineOverride
-    ?? selectedAgent?.engine
-    ?? executionEnginesQuery.data?.settings.defaultEngine
-    ?? 'acpx';
-  const herderStatus = executionEnginesQuery.data?.herderStatus;
-  const herderAvailable = !herderStatus || herderStatus.binaryFound || herderStatus.reachable;
-  const herderMissing = !companion && effectiveEngine === 'herder' && Boolean(herderStatus) && !herderAvailable;
+  const effectiveEngine: ExecutionEngineId = isRemoteSelected
+    ? (selectedEngineOverride ?? selectedAgent?.engine ?? 'acpx')
+    : (selectedEngineOverride
+      ?? selectedAgent?.engine
+      ?? executionEnginesQuery.data?.settings.defaultEngine
+      ?? 'acpx');
+  const herderStatus = isRemoteSelected ? undefined : executionEnginesQuery.data?.herderStatus;
+  const herderAvailable = isRemoteSelected || !herderStatus || herderStatus.binaryFound || herderStatus.reachable;
+  const herderMissing = !companion && !isRemoteSelected && effectiveEngine === 'herder' && Boolean(herderStatus) && !herderAvailable;
   const herderInstall = useHerdrAutoInstall(herderStatus?.installState);
   const showDraftHerdrBanner = !companion
+    && !isRemoteSelected
     && effectiveEngine === 'herder'
     && Boolean(herderStatus)
     && (herderMissing || herderInstall.isInstalling || Boolean(herderInstall.justInstalledVersion));
@@ -279,33 +362,45 @@ export function DraftComposer({ agents, sessions, onCreated, editorRef, hero, co
   }, [herderInstall.justInstalledVersion]);
   const capabilities = useQuery({ queryKey: ['system-capabilities'], queryFn: api.systemCapabilities });
   const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects, staleTime: 30_000 });
-  const defaultWorkspace = selectedAgent?.cwd || capabilities.data?.workingDirectory;
-  const effectiveCwd = resolveEffectiveWorkspace(prefs.cwd, projects.data);
+  const activeCapabilities = isRemoteSelected ? remoteCapabilitiesQuery.data : capabilities.data;
+  const activeProjects = isRemoteSelected ? remoteProjectsQuery.data : projects.data;
+  const defaultWorkspace = isRemoteSelected
+    ? (selectedAgent?.cwd || activeCapabilities?.workingDirectory || activeNodeDescriptor?.capabilities?.defaultCwd)
+    : (selectedAgent?.cwd || capabilities.data?.workingDirectory);
+  const effectiveCwd = isRemoteSelected
+    ? (remoteCwdByNode[selectedNodeId] ?? '')
+    : resolveEffectiveWorkspace(prefs.cwd, projects.data);
   // 工作目录下拉的候选：当前有效目录 + Agent 默认目录 + 存在的项目目录 + 最近用过的会话目录，按顺序去重。
   const workspaceOptions = useMemo(() => buildWorkspaceOptions({
     currentWorkspace: effectiveCwd,
     defaultWorkspace,
-    projects: projects.data,
-    sessions
-  }), [effectiveCwd, defaultWorkspace, projects.data, sessions]);
+    projects: activeProjects,
+    sessions: nodeScopedSessions
+  }), [effectiveCwd, defaultWorkspace, activeProjects, nodeScopedSessions]);
 
-  const homeDirectory = capabilities.data?.homeDirectory;
-  const preferredModel = getPreferredAgentModel(prefs, effectiveAgentId);
-  const preferredModelIsCustom = isPreferredAgentModelCustom(prefs, effectiveAgentId);
-  const probeKey = effectiveAgentId && preferredModel ? `${effectiveAgentId}\0${preferredModel}` : '';
+  const homeDirectory = activeCapabilities?.homeDirectory;
+  const remoteAgentKey = isRemoteSelected ? `${selectedNodeId}\0${effectiveAgentId}` : '';
+  const preferredModel = isRemoteSelected
+    ? (remoteModelByNodeAgent[remoteAgentKey] ?? '')
+    : getPreferredAgentModel(prefs, effectiveAgentId);
+  const preferredModelIsCustom = isRemoteSelected
+    ? false
+    : isPreferredAgentModelCustom(prefs, effectiveAgentId);
+  const probeKey = effectiveAgentId && preferredModel ? `${effectiveNodeId ?? 'local'}\0${effectiveAgentId}\0${preferredModel}` : '';
   const queryModel = (preferredModelIsCustom && effectiveEngine !== 'herder')
     ? ''
     : (probeKey && rejectedProbeKeys.has(probeKey) ? '' : preferredModel);
 
   const models = useQuery({
-    queryKey: agentModelsQueryKey(effectiveAgentId, queryModel, undefined, effectiveEngine),
-    queryFn: () => loadAgentModels(effectiveAgentId, queryModel || undefined, false, undefined, effectiveEngine),
+    queryKey: agentModelsQueryKey(effectiveAgentId, queryModel, undefined, effectiveEngine, effectiveNodeId),
+    queryFn: () => loadAgentModels(effectiveAgentId, queryModel || undefined, false, undefined, effectiveEngine, effectiveNodeId),
     enabled: Boolean(effectiveAgentId),
-    initialData: () => readInitialAgentModels(effectiveAgentId, queryModel || undefined, undefined, Date.now(), effectiveEngine),
+    initialData: () => (isRemoteSelected ? undefined : readInitialAgentModels(effectiveAgentId, queryModel || undefined, undefined, Date.now(), effectiveEngine)),
     initialDataUpdatedAt: 0,
     // 同一 Agent 且同执行引擎切换模型时沿用上一份目录避免下拉闪空；切 Agent 或切引擎时不跨维度复用，立即可见目标引擎的目录状态。
     placeholderData: (previous, previousQuery) => (
       previousQuery?.queryKey?.[1] === effectiveAgentId
+      && previousQuery?.queryKey?.[3] === (effectiveNodeId ? `node:${effectiveNodeId}` : 'local')
       && previousQuery?.queryKey?.[4] === (effectiveEngine === 'acpx' ? undefined : effectiveEngine)
         ? previous
         : undefined
@@ -320,12 +415,14 @@ export function DraftComposer({ agents, sessions, onCreated, editorRef, hero, co
         allowCustom: preferredModelIsCustom
       });
   const activeModelForReasoning = effectiveModel || models.data?.defaultModel || '';
-  const preferredReasoningEffort = getPreferredAgentReasoningEffort(prefs, effectiveAgentId, activeModelForReasoning || undefined);
+  const preferredReasoningEffort = isRemoteSelected
+    ? (remoteReasoningByNodeAgent[remoteAgentKey] ?? '')
+    : getPreferredAgentReasoningEffort(prefs, effectiveAgentId, activeModelForReasoning || undefined);
   const awaitingExactCatalog = Boolean(
     queryModel
     && models.dataUpdatedAt === 0
     && models.isFetching
-    && !readCachedAgentModels(effectiveAgentId, queryModel, undefined, Date.now(), effectiveEngine)
+    && (isRemoteSelected || !readCachedAgentModels(effectiveAgentId, queryModel, undefined, Date.now(), effectiveEngine))
   );
   const effectiveReasoningEffort = resolveEffectiveReasoningEffort(preferredReasoningEffort, models.data, {
     isPlaceholderData: models.isPlaceholderData,
@@ -360,10 +457,14 @@ export function DraftComposer({ agents, sessions, onCreated, editorRef, hero, co
     }
   }, [effectiveAgentId, effectiveEngine, preferredReasoningEffort, effectiveReasoningEffort, activeModelForReasoning, awaitingExactCatalog, models.data, models.dataUpdatedAt, models.isFetching, models.isPlaceholderData]);
 
-  const skills = useQuery({ queryKey: ['skills', effectiveCwd], queryFn: () => api.skills(effectiveCwd || undefined), staleTime: 60_000 });
+  const skills = useQuery({
+    queryKey: ['skills', effectiveNodeId ?? 'local', effectiveCwd],
+    queryFn: () => api.skills(effectiveCwd || undefined, effectiveNodeId),
+    staleTime: 60_000
+  });
   const refreshModels = useMutation({
-    mutationFn: () => loadAgentModels(effectiveAgentId, queryModel || undefined, true, undefined, effectiveEngine),
-    onSuccess: result => qc.setQueryData(agentModelsQueryKey(effectiveAgentId, queryModel || undefined, undefined, effectiveEngine), result),
+    mutationFn: () => loadAgentModels(effectiveAgentId, queryModel || undefined, true, undefined, effectiveEngine, effectiveNodeId),
+    onSuccess: result => qc.setQueryData(agentModelsQueryKey(effectiveAgentId, queryModel || undefined, undefined, effectiveEngine, effectiveNodeId), result),
     onError: err => setError(err instanceof Error ? err.message : String(err))
   });
   const saveExtraModel = useMutation({
@@ -634,14 +735,19 @@ export function DraftComposer({ agents, sessions, onCreated, editorRef, hero, co
     const draftReferences = references;
     const hasStashedFiles = draftReferences.some(reference => stashed.current.has(reference.id));
     const clientMessageId = createClientMessageId();
-    // 提交时同步巩固本次生效的草稿配置，确保即使沿用推断出的 Agent 或刚恢复的配置也被可靠记住。
-    updatePrefs(current => withConfirmedDraftSubmission(current, {
-      agentId: effectiveAgentId,
-      cwd: effectiveCwd,
-      model: effectiveModel,
-      customModel: preferredModelIsCustom,
-      reasoningEffort: effectiveReasoningEffort
-    }));
+    // 提交时同步巩固本次生效的草稿配置（仅本机节点写本地 localStorage 偏好，避免污染本机路径记忆）。
+    if (!isRemoteSelected) {
+      updatePrefs(current => withConfirmedDraftSubmission(current, {
+        agentId: effectiveAgentId,
+        cwd: effectiveCwd,
+        model: effectiveModel,
+        customModel: preferredModelIsCustom,
+        reasoningEffort: effectiveReasoningEffort
+      }));
+    }
+    const targetNodeOption = isRemoteSelected && activeNodeDescriptor
+      ? { nodeId: activeNodeDescriptor.id, nodeName: activeNodeDescriptor.name }
+      : undefined;
     submittingRef.current = true;
     setSubmitPhase('creating');
     setCreating(true);
@@ -673,14 +779,14 @@ export function DraftComposer({ agents, sessions, onCreated, editorRef, hero, co
           const created = await api.create({
             ...createPayload,
             ...(message ? { initialPrompt: message, clientMessageId } : {})
-          });
+          }, targetNodeOption);
           const { initialTask: serverTask, ...createdSession } = created;
           session = createdSession;
           initialTask = serverTask;
         } else {
           // 携带本地暂存附件：先用 deferStart 极速拿 sessionId（同时后台预热 driver），
           // 并行上传附件后再调用 /send，避免附件上传被 CLI 冷启动阻塞。
-          const created = await api.create(createPayload);
+          const created = await api.create(createPayload, targetNodeOption);
           const { initialTask: _unused, ...createdSession } = created;
           session = createdSession;
           // create 后立刻按真实 sessionId 落草稿：后续上传/发送失败切进会话时还能恢复输入。
@@ -716,6 +822,7 @@ export function DraftComposer({ agents, sessions, onCreated, editorRef, hero, co
           }
         }
         void qc.invalidateQueries({ queryKey: ['sessions'] });
+        if (targetNodeOption) void qc.invalidateQueries({ queryKey: NODES_SESSIONS_QUERY_KEY });
         if (!initialTask) void qc.invalidateQueries({ queryKey: ['tasks', session.id] });
         draftWriter.cancel();
         const draftStorage = getBrowserDraftStorage();
@@ -740,6 +847,7 @@ export function DraftComposer({ agents, sessions, onCreated, editorRef, hero, co
           saveSessionDraft(getBrowserDraftStorage(), session.id, readLiveDraft());
           qc.setQueryData<Session[]>(['sessions'], current => upsertSessionSnapshot(current, session!));
           void qc.invalidateQueries({ queryKey: ['sessions'] });
+        if (targetNodeOption) void qc.invalidateQueries({ queryKey: NODES_SESSIONS_QUERY_KEY });
           onCreated(session);
         }
       } finally {
@@ -759,6 +867,54 @@ export function DraftComposer({ agents, sessions, onCreated, editorRef, hero, co
     </div>}
     <div className="ui-collapse" data-collapsed={collapsed || undefined} aria-hidden={collapsed || undefined} inert={collapsed}><div className="min-w-0">
     <div className="mt-6">
+    {hasRemote && nodes && (
+      <div
+        data-testid="draft-node-selector"
+        role="radiogroup"
+        aria-label={L('运行节点', 'Target Node')}
+        className="mb-2 flex min-w-0 items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar"
+      >
+        <span className="inline-flex shrink-0 items-center gap-1 pr-0.5 text-[11.5px] font-medium text-zinc-500">
+          <Server size={12} className="text-zinc-400"/>
+          <span>{L('运行节点', 'Node')}</span>
+        </span>
+        {nodes.map(node => {
+          const online = node.isLocal || node.status === 'online';
+          const selected = selectedNodeId === node.id;
+          return (
+            <button
+              key={node.id}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              disabled={!online || creating}
+              data-testid={`draft-node-option-${node.id}`}
+              onClick={() => {
+                setSelectedNodeId(node.id);
+                setSelectedEngineOverride(undefined);
+                setError(undefined);
+              }}
+              className={`ui-press inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                selected
+                  ? 'border-zinc-900 bg-zinc-900 text-white'
+                  : 'border-zinc-200/90 bg-white text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  online ? 'bg-emerald-500' : 'bg-zinc-400'
+                }`}
+              />
+              <span className="max-w-[120px] truncate">{node.isLocal ? L('本机', 'Local') : node.name}</span>
+              {!online && (
+                <span className="text-[10.5px] opacity-75">{L('离线', 'Offline')}</span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    )}
     <Composer
       draft
       {...(companion ? {
@@ -791,7 +947,11 @@ export function DraftComposer({ agents, sessions, onCreated, editorRef, hero, co
       agents={usableAgents}
       currentAgentId={companion?.agentId ?? effectiveAgentId}
       onAgentChange={id => {
-        updatePrefs(current => withLastUsedAgent(current, id));
+        if (isRemoteSelected) {
+          setRemoteAgentIdByNode(current => ({ ...current, [selectedNodeId]: id }));
+        } else {
+          updatePrefs(current => withLastUsedAgent(current, id));
+        }
         setSelectedEngineOverride(undefined);
         setModelJustSwitched(false);
         setReasoningJustSwitched(false);
@@ -800,18 +960,24 @@ export function DraftComposer({ agents, sessions, onCreated, editorRef, hero, co
         engine: effectiveEngine,
         onEngineChange: setSelectedEngineOverride,
         herderAvailable,
-        allowCustomModel: true,
-        ...(effectiveAgentId ? {
+        allowCustomModel: !isRemoteSelected,
+        ...(!isRemoteSelected && effectiveAgentId ? {
           onSaveExtraModel: (modelId: string) => { saveExtraModel.mutate(modelId); },
           savingExtraModel: saveExtraModel.isPending
         } : {})
       } : {})}
       workspace={effectiveCwd}
-      onWorkspaceChange={next => updatePrefs(current => withLastUsedWorkspace(current, next, effectiveAgentId))}
+      onWorkspaceChange={next => {
+        if (isRemoteSelected) {
+          setRemoteCwdByNode(current => ({ ...current, [selectedNodeId]: next }));
+        } else {
+          updatePrefs(current => withLastUsedWorkspace(current, next, effectiveAgentId));
+        }
+      }}
       workspaceSuggestion={defaultWorkspace}
       homeDirectory={homeDirectory}
       workspaceOptions={workspaceOptions}
-      directoryPickerAvailable={capabilities.data?.directoryPicker}
+      directoryPickerAvailable={!isRemoteSelected && Boolean(capabilities.data?.directoryPicker)}
       pickingDirectory={pickDirectory.isPending}
       onPickDirectory={() => pickDirectory.mutate()}
       onAttachFile={attach}
@@ -842,15 +1008,19 @@ export function DraftComposer({ agents, sessions, onCreated, editorRef, hero, co
       onEditQueued={() => undefined}
       onModelChange={next => {
         if (effectiveAgentId) {
-          const key = `${effectiveAgentId}\0${next}`;
+          const key = `${effectiveNodeId ?? 'local'}\0${effectiveAgentId}\0${next}`;
           setRejectedProbeKeys(current => {
             if (!current.has(key)) return current;
             const copy = new Set(current);
             copy.delete(key);
             return copy;
           });
-          const isCustom = !(models.data?.models ?? []).some(item => item.id === next);
-          updatePrefs(current => withLastUsedModel(current, effectiveAgentId, next, { custom: isCustom }));
+          if (isRemoteSelected) {
+            setRemoteModelByNodeAgent(current => ({ ...current, [remoteAgentKey]: next }));
+          } else {
+            const isCustom = !(models.data?.models ?? []).some(item => item.id === next);
+            updatePrefs(current => withLastUsedModel(current, effectiveAgentId, next, { custom: isCustom }));
+          }
         }
         setModelJustSwitched(true);
         window.clearTimeout(modelSavedTimerRef.current);
@@ -858,7 +1028,11 @@ export function DraftComposer({ agents, sessions, onCreated, editorRef, hero, co
       }}
       onReasoningEffortChange={next => {
         if (effectiveAgentId) {
-          updatePrefs(current => withLastUsedReasoningEffort(current, effectiveAgentId, next, activeModelForReasoning || undefined));
+          if (isRemoteSelected) {
+            setRemoteReasoningByNodeAgent(current => ({ ...current, [remoteAgentKey]: next }));
+          } else {
+            updatePrefs(current => withLastUsedReasoningEffort(current, effectiveAgentId, next, activeModelForReasoning || undefined));
+          }
         }
         setReasoningJustSwitched(true);
         window.clearTimeout(reasoningSavedTimerRef.current);

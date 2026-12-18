@@ -2,6 +2,7 @@ import type { Locale } from '@agent-dock/agent-dock-shared';
 import type { AgentModel, DockEvent } from './api';
 import { formatQuoteBlock } from './selection-quote';
 import { bi } from './i18n';
+import { buildSessionApiUrl } from './nodes/node-routing';
 
 export type ComposerReference = { id: string; kind: 'file' | 'skill' | 'image'; label: string; value: string; url?: string };
 export type ContextStats = { used?: number; size?: number; compacted?: number; percentage?: number };
@@ -190,7 +191,7 @@ export function queuedImageThumbnailUrl(value: string): string | undefined {
   const sessionId = uploaded.slice(0, slash);
   const filename = uploaded.slice(slash + 1);
   if (!sessionId || !filename) return undefined;
-  return `/api/sessions/${sessionId}/uploads/${filename}`;
+  return buildSessionApiUrl(sessionId, `/uploads/${filename}`);
 }
 
 export function slashQuery(value: string, caret = value.length) {
@@ -251,7 +252,7 @@ export function formatTokens(value?: number) {
  */
 export async function uploadSessionFile(sessionId: string, file: File | Blob): Promise<{ path: string; url: string; filename: string; originalName?: string }> {
   const name = 'name' in file ? file.name : bi("（未命名文件）", "(Untitled file)");
-  const response = await fetch(`/api/sessions/${sessionId}/uploads`, {
+  const response = await fetch(buildSessionApiUrl(sessionId, '/uploads'), {
     method: 'POST',
     headers: {
       'Content-Type': file.type || 'application/octet-stream',

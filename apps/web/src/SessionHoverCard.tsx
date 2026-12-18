@@ -3,6 +3,7 @@ import type { Session } from './api';
 import { modelBadge, modelBadgeText } from './model-label';
 import { absoluteActivityTime, sessionActivityRow, sessionSourceLabel, sessionStatusLabel, sessionTitleSourceLabel } from './session-details';
 import { useBi } from './i18n';
+import { isRemoteNodeId } from './nodes/node-routing';
 
 /**
  * 会话行 hover 卡片。
@@ -25,6 +26,7 @@ export function SessionHoverCard({ session, agentName, botName, parentLabel, now
   const model = modelBadgeText(modelBadge(session.model, session.reasoningEffort));
   const titleSource = sessionTitleSourceLabel(session);
   const rows: Array<{ label: string; value: string; path?: boolean }> = [
+    ...(isRemoteNodeId(session.nodeId) ? [{ label: L("节点", "Node"), value: `${session.nodeName ?? session.nodeId}${session.nodeOffline || session.nodeStale ? L("（离线）", " (Offline)") : ""}` }] : []),
     { label: L("工作目录", "Workspace"), value: session.cwd, path: true },
     sessionActivityRow(session, now),
     { label: L("创建于", "Created"), value: absoluteActivityTime(session.createdAt) },

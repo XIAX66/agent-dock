@@ -143,6 +143,9 @@ export const webZhCN = {
   'settings.cat.theme-studio.label': '外观与主题',
   'settings.cat.theme-studio.mobile': '外观',
   'settings.cat.theme-studio.desc': '浅色/暗色模式、20 套 WCAG 精选画廊、AI 定制主题与 VS Code 导入',
+  'settings.cat.nodes.label': '节点互联',
+  'settings.cat.nodes.mobile': '节点',
+  'settings.cat.nodes.desc': '正向直连服务器与内网反向 WSS 隧道，单控制面板聚合多台机器并跨节点派活',
 
   'settings.cat.models-engines.label': '模型与运行引擎',
   'settings.cat.models-engines.mobile': '模型引擎',
@@ -612,6 +615,9 @@ export const webEnUS: Readonly<Record<WebMessageKey, string>> = {
   'settings.cat.theme-studio.label': 'Appearance',
   'settings.cat.theme-studio.mobile': 'Themes',
   'settings.cat.theme-studio.desc': 'Light/dark mode, 20 WCAG themes, AI palettes, VS Code import & color tokens',
+  'settings.cat.nodes.label': 'Nodes',
+  'settings.cat.nodes.mobile': 'Nodes',
+  'settings.cat.nodes.desc': 'Direct servers & NAT-friendly reverse WSS tunnels for unified multi-node control',
 
   'settings.cat.models-engines.label': 'Models & Engines',
   'settings.cat.models-engines.mobile': 'Models',

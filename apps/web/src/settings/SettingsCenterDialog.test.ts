@@ -115,6 +115,10 @@ vi.mock('../TaskRecoverySettingsDialog', () => ({
 vi.mock('../ThemeStudioDialog', () => ({
   ThemeStudioDialog: () => createElement('div', { 'data-testid': 'mock-theme-studio-panel' }, '主题工坊面板')
 }));
+vi.mock('../NodesSettingsPanel', () => ({
+  NodesSettingsPanel: ({ flat }: { flat?: boolean }) =>
+    createElement('div', { 'data-testid': 'mock-nodes-panel', 'data-flat': String(Boolean(flat)) }, '节点互联面板')
+}));
 vi.mock('../AgentConfigDialog', () => ({
   AgentsManagePanel: () => createElement('div', { 'data-testid': 'mock-agents-panel' }, 'Agent 管理面板')
 }));
@@ -212,12 +216,13 @@ afterEach(() => {
   });
 });
 
-describe('settings-registry 5-group / 12-category IA, legacy mapping & field-level search', () => {
-  it('organizes all settings into 12 flat top-level categories across 5 visual groups with zero sub-tabs', () => {
+describe('settings-registry 5-group / 13-category IA, legacy mapping & field-level search', () => {
+  it('organizes all settings into 13 flat top-level categories across 5 visual groups with zero sub-tabs', () => {
     expect(SETTINGS_CATEGORIES.map(c => c.id)).toEqual([
       'overview',
       'general',
       'theme-studio',
+      'nodes',
       'models-engines',
       'agents',
       'capabilities',
@@ -232,6 +237,7 @@ describe('settings-registry 5-group / 12-category IA, legacy mapping & field-lev
       '总览与体检',
       '通用与习惯',
       '外观与主题',
+      '节点互联',
       '模型与运行引擎',
       'AI 助手（Agents）',
       '旁聊与输出插件',

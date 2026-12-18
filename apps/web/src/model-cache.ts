@@ -1,5 +1,6 @@
 import { api, type AgentModel, type AgentModelsResult, type ExecutionEngineId } from './api';
 import { bi } from './i18n';
+import { isRemoteNodeId } from './nodes/node-routing';
 
 type ModelCacheStorage = Pick<Storage, 'getItem' | 'setItem'> & Partial<Pick<Storage, 'removeItem' | 'key' | 'length'>>;
 type CachedAgentModels = { savedAt: number; value: AgentModelsResult };
@@ -27,10 +28,12 @@ const validResult = (value: unknown): value is AgentModelsResult => {
     && (result.source === undefined || result.source === 'acp' || result.source === 'cli' || result.source === 'agent');
 };
 
-export const agentModelsQueryKey = (agentId?: string, model?: string, sshHost?: string, engine?: ExecutionEngineId) =>
-  engine && engine !== 'acpx'
-    ? (['agent-models', agentId ?? '', model ?? '', sshHost ?? 'local', engine] as const)
-    : (['agent-models', agentId ?? '', model ?? '', sshHost ?? 'local'] as const);
+export const agentModelsQueryKey = (agentId?: string, model?: string, sshHost?: string, engine?: ExecutionEngineId, nodeId?: string) => {
+  const hostScope = isRemoteNodeId(nodeId) ? `node:${nodeId}` : (sshHost ?? 'local');
+  return engine && engine !== 'acpx'
+    ? (['agent-models', agentId ?? '', model ?? '', hostScope, engine] as const)
+    : (['agent-models', agentId ?? '', model ?? '', hostScope] as const);
+};
 
 function readCachedEntry(agentId: string, model: string | undefined, storage: ModelCacheStorage, now: number, engine?: ExecutionEngineId): AgentModelsResult | undefined {
   try {
@@ -97,16 +100,17 @@ export function reconcileAgentModels(result: AgentModelsResult, cached?: AgentMo
   return result;
 }
 
-export async function loadAgentModels(agentId: string, model?: string, refresh = false, sshHost?: string, engine?: ExecutionEngineId): Promise<AgentModelsResult> {
-  // 远端模型目录取决于那台机器上的 Agent 配置，不能和本机共用 localStorage 缓存。
-  const cached = sshHost ? undefined : readCachedAgentModels(agentId, model, undefined, Date.now(), engine);
+export async function loadAgentModels(agentId: string, model?: string, refresh = false, sshHost?: string, engine?: ExecutionEngineId, nodeId?: string): Promise<AgentModelsResult> {
+  // 远端模型目录（SSH 或联邦远端节点）取决于目标机器上的 Agent 配置，不能和本机共用 localStorage 缓存。
+  const isRemoteTarget = Boolean(sshHost) || isRemoteNodeId(nodeId);
+  const cached = isRemoteTarget ? undefined : readCachedAgentModels(agentId, model, undefined, Date.now(), engine);
   let result: AgentModelsResult;
-  try { result = await api.agentModels(agentId, model, refresh, sshHost, engine); }
+  try { result = await api.agentModels(agentId, model, refresh, sshHost, engine, nodeId); }
   catch (error) {
     if (cached?.source !== 'acp') throw error;
     return { ...cached, warning: bi("Agent 配置请求失败，正在显示上次成功读取的选项，可重新读取。", "Failed to fetch Agent options; showing last cached options. You can refresh to retry.") };
   }
   const reconciled = engine === 'herder' ? result : reconcileAgentModels(result, cached);
-  if (!sshHost && !reconciled.warning) writeCachedAgentModels(agentId, model, reconciled, undefined, Date.now(), engine);
+  if (!isRemoteTarget && !reconciled.warning) writeCachedAgentModels(agentId, model, reconciled, undefined, Date.now(), engine);
   return reconciled;
 }

@@ -1,6 +1,7 @@
 import type { Locale } from '@agent-dock/agent-dock-shared';
 import type { Session, Task } from './api';
 import { bi } from './i18n';
+import { buildSessionApiUrl } from './nodes/node-routing';
 import { busyStates } from './session-states';
 
 export type TraceExportScope = 'session' | 'task';
@@ -132,7 +133,7 @@ export function buildTraceExportUrl(input: {
       params.set('redactRules', normalized.join(','));
     }
   }
-  return `/api/sessions/${encodeURIComponent(input.sessionId)}/trace/export?${params.toString()}`;
+  return buildSessionApiUrl(input.sessionId, `/trace/export?${params.toString()}`);
 }
 
 export function parseContentDispositionFilename(header: string | null | undefined, fallback: string): string {

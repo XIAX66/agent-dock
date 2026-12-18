@@ -19,6 +19,7 @@ export type SettingsCategoryId =
   | 'overview'
   | 'general'
   | 'theme-studio'
+  | 'nodes'
   | 'models-engines'
   | 'agents'
   | 'capabilities'
@@ -135,6 +136,13 @@ const RAW_SETTINGS_CATEGORIES: readonly RawSettingsCategoryMeta[] = [
     labelKey: 'settings.cat.theme-studio.label',
     mobileLabelKey: 'settings.cat.theme-studio.mobile',
     descriptionKey: 'settings.cat.theme-studio.desc'
+  },
+  {
+    id: 'nodes',
+    group: 'system',
+    labelKey: 'settings.cat.nodes.label',
+    mobileLabelKey: 'settings.cat.nodes.mobile',
+    descriptionKey: 'settings.cat.nodes.desc'
   },
   {
     id: 'models-engines',
@@ -284,6 +292,38 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     category: 'overview',
     fieldAnchor: 'overview-health-card',
     keywords: ['总览', '体检', '诊断', '依赖', '排查', '健康', '快速开始', '新手', '向导', 'zonglan', 'tijian', 'zhenduan', 'yilai', 'zl', 'tj', 'overview', 'health', 'check', 'diagnostics', 'prerequisites', 'quickstart']
+  },
+  {
+    id: 'nodes-federation',
+    kind: 'category',
+    titleBi: ['节点互联（正向直连 / 反向 WSS 隧道 / 跨节点派活）', 'Multi-Node Federation (Direct & Reverse WSS Tunnel)'],
+    descriptionBi: ['聚合管理多台 Mac / Windows / NAS / Linux 服务器，在单一控制面板查看、新建与跨节点派活', 'Manage multiple Mac, Windows, NAS, or Linux servers from one control panel with reverse tunnels or direct links'],
+    breadcrumbBi: ['基础设置 › 节点互联', 'Basics › Nodes'],
+    category: 'nodes',
+    fieldAnchor: 'nodes-list',
+    keywords: ['节点', '互联', '多节点', '服务器', '隧道', '反向隧道', '直连', '配对', '跨节点', '远端', '内网', 'nas', 'jiedian', 'hulian', 'suidao', 'fuwuqi', 'duojiedian', 'peidui', 'jd', 'hl', 'sd', 'node', 'nodes', 'remote', 'tunnel', 'federation', 'direct', 'pair', 'spoke', 'hub', 'cluster', 'multi-node']
+  },
+  {
+    id: 'nodes-add-entry',
+    kind: 'section',
+    titleBi: ['接入新节点（生成配对命令 / 添加直连服务器）', 'Add Node (Reverse Tunnel Pairing / Direct Server)'],
+    descriptionBi: ['生成一次性反向隧道配对码，或使用独立节点密钥（adn_*）直连公网/局域网服务器', 'Generate a one-time reverse tunnel join command or add a directly reachable server with a dedicated node token'],
+    breadcrumbBi: ['节点互联 › 接入新节点', 'Nodes › Add a Node'],
+    category: 'nodes',
+    fieldAnchor: 'nodes-add',
+    keywords: ['接入节点', '配对码', '加入', '反向隧道', '直连服务器', 'node join', 'node pair', 'tunnel', 'direct', 'pair', 'token', 'remote']
+  },
+  {
+    id: 'nodes-credentials-outbound',
+    kind: 'field',
+    titleBi: ['本机直连密钥与 Spoke 连出隧道', 'Local Access Tokens & Outbound Hub Tunnels'],
+    descriptionBi: ['签发或吊销供其他控制台直连本机的独立密钥（adn_*），或在 UI 中主动连出到远端 Hub', 'Issue/revoke dedicated adn_* access tokens for this host or connect outbound as a Spoke to a remote Hub'],
+    breadcrumbBi: ['节点互联 › 本机凭证与连出隧道', 'Nodes › Local Credentials & Outbound Tunnels'],
+    category: 'nodes',
+    fieldAnchor: 'nodes-credentials-outbound',
+    expandAdvancedGroup: 'nodes-credentials-outbound',
+    inAdvanced: true,
+    keywords: ['直连密钥', '节点密钥', '吊销', '连出', 'spoke', 'hub', 'adn', 'adp', 'access token', 'revoke', 'outbound', 'credentials']
   },
   {
     id: 'overview-presets',
@@ -1539,6 +1579,9 @@ const LEGACY_KEY_MAP: Readonly<Record<string, SettingsNavigationTarget>> = {
   'editor-mode': { category: 'general', section: 'input' },
   tools: { category: 'general', section: 'tools' },
   'theme-studio': { category: 'theme-studio' },
+  nodes: { category: 'nodes' },
+  federation: { category: 'nodes' },
+  tunnel: { category: 'nodes' },
 
   // Old 'agent' category & its 6 sub-tabs
   agent: { category: 'models-engines', section: 'llm' },

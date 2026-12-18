@@ -37,6 +37,7 @@ import {
   Regex,
   RotateCcw,
   Search,
+  Server,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
@@ -61,6 +62,7 @@ import { LarkRegexTriggerDialog } from '../LarkRegexTriggerDialog';
 import { LlmEndpointPanel } from '../LlmEndpointPanel';
 import { Spinner } from '../Loaders';
 import { NotificationSettingsDialog } from '../NotificationSettingsDialog';
+import { NodesSettingsPanel } from '../NodesSettingsPanel';
 import { useLocalNotificationPrefs } from '../notifications-local';
 import { OutputPluginsCenterPanel } from '../output-plugins/OutputPluginsCenterPanel';
 import { ScheduleDialog } from '../ScheduleDialog';
@@ -140,6 +142,7 @@ const CATEGORY_ICON: Record<SettingsCategoryId, SettingsIconComponent> = {
   overview: ShieldCheck,
   general: SlidersHorizontal,
   'theme-studio': Palette,
+  nodes: Server,
   'models-engines': Cpu,
   agents: Bot,
   capabilities: Puzzle,
@@ -199,6 +202,9 @@ function searchItemIcon(item: SettingsSearchItem): SettingsIconComponent {
     case 'subtask-cwd-advanced': return PawPrint;
     case 'task-recovery':
     case 'task-recovery-guardrails': return RotateCcw;
+    case 'nodes-federation':
+    case 'nodes-add-entry':
+    case 'nodes-credentials-outbound': return Server;
     default:
       return CATEGORY_ICON[item.category] ?? Settings;
   }
@@ -773,6 +779,14 @@ function SettingsCenterDialogInner({
     staleTime: 30_000,
     refetchOnWindowFocus: false
   });
+  const nodesQuery = useQuery({
+    queryKey: ['nodes'],
+    queryFn: api.nodes,
+    enabled: !webDenied,
+    retry: false,
+    staleTime: 15_000,
+    refetchOnWindowFocus: false
+  });
   const larkAvatarStatusQuery = useQuery({
     queryKey: ['lark-avatar-status'],
     queryFn: api.larkAvatarStatus,
@@ -1335,6 +1349,18 @@ function SettingsCenterDialogInner({
       );
     }
 
+    if (id === 'nodes') {
+      const remoteNodes = (nodesQuery.data?.nodes ?? []).filter(node => !node.isLocal);
+      if (remoteNodes.length === 0) return null;
+      const online = remoteNodes.filter(node => node.status === 'online').length;
+      return (
+        <span className={`inline-flex shrink-0 items-center gap-1 text-[10.5px] tabular-nums ${online > 0 ? 'text-emerald-700' : 'text-zinc-500'}`}>
+          <span className={`h-1.5 w-1.5 rounded-full ${online > 0 ? 'bg-emerald-500' : 'bg-zinc-400'}`} aria-hidden="true"/>
+          <span>{online}/{remoteNodes.length}</span>
+        </span>
+      );
+    }
+
     if (id === 'lark') {
       if (incompleteBotsCount > 0) {
         return (
@@ -1443,6 +1469,10 @@ function SettingsCenterDialogInner({
           onOpenLlmSettings={() => navigateDeep({ category: 'models-engines', section: 'llm', fieldAnchor: 'llm-endpoint-form' })}
         />
       );
+    }
+
+    if (category === 'nodes') {
+      return renderFlatScrollPane(<NodesSettingsPanel webDenied={webDenied} flat/>);
     }
 
     if (category === 'models-engines') {

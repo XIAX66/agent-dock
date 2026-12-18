@@ -1,5 +1,5 @@
 import { ExitGate } from './ExitGate';
-import { PanelRight, AlarmClock, ArrowDown, BookOpen, Bot, Check, ExternalLink, FileDown, ImageDown, ListChecks, Menu, MessageSquare, PawPrint, Puzzle, Search, SlidersHorizontal, StickyNote, Sunset, Archive, Unlink, X, RefreshCw, RotateCcw, ScrollText, MoreHorizontal, Terminal, Zap } from 'lucide-react';
+import { PanelRight, AlarmClock, ArrowDown, BookOpen, Bot, Check, ExternalLink, FileDown, ImageDown, ListChecks, Menu, MessageSquare, PawPrint, Puzzle, Search, Server, SlidersHorizontal, StickyNote, Sunset, Archive, Unlink, X, RefreshCw, RotateCcw, ScrollText, MoreHorizontal, Terminal, Zap } from 'lucide-react';
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useDebounce } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -88,6 +88,8 @@ import type { SelectionExportPayload } from './selection-image-export';
 import { getSessionStarterPrompts } from './prompt-templates';
 import { evaluateHerderAutoTakeover, herderAutoTakeoverState, isDesktopViewport } from './herder-blocked-ux';
 import { useBi, useLocale, useT } from './i18n';
+import { isRemoteNodeId } from './nodes/node-routing';
+import { NODES_QUERY_KEY, NODES_SESSIONS_QUERY_KEY } from './nodes/useNodes';
 import {
   collectSelectableTraceItems,
   computeDefaultSelectionForTurn,
@@ -458,6 +460,27 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   // 这个面板是不是主会话（小猫）。只订阅主会话 id，不随便签轮询重渲染。
   const mainSessionId = useMainSessionId();
   const isMain = session.id === mainSessionId;
+  const isRemoteSession = isRemoteNodeId(session.nodeId);
+  const isRemoteNodeOffline = Boolean(isRemoteSession && (session.nodeOffline || session.nodeStale));
+  const [testingOfflineNode, setTestingOfflineNode] = useState(false);
+  const recheckRemoteNode = useCallback(async () => {
+    if (!session.nodeId) return;
+    setTestingOfflineNode(true);
+    try {
+      const result = await api.testNode(session.nodeId);
+      void qc.invalidateQueries({ queryKey: NODES_QUERY_KEY });
+      void qc.invalidateQueries({ queryKey: NODES_SESSIONS_QUERY_KEY });
+      if (result.ok) {
+        syncToastRef.current.show(L(`节点「${result.node.name}」已恢复在线`, `Node "${result.node.name}" is back online`), 'success');
+      } else {
+        syncToastRef.current.show(result.error ?? L('节点仍处于离线状态', 'Node is still offline'), 'error');
+      }
+    } catch (error) {
+      syncToastRef.current.show(error instanceof Error ? error.message : String(error), 'error');
+    } finally {
+      setTestingOfflineNode(false);
+    }
+  }, [L, qc, session.nodeId]);
   const isAncestorMain = useIsAncestorMainSession(session.id);
   const adoptState = useSessionAdoptState(session);
   const companionNav = useCompanionNav();
@@ -520,7 +543,8 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       if (heal || !after) return replaceEventTail(live, after, fresh);
       return mergeEventBatch(live, fresh);
     },
-    enabled: true
+    enabled: !isRemoteNodeOffline,
+    retry: isRemoteNodeOffline ? false : 2
   });
   // 首帧即处于 events 加载中时（路由骨架屏刚撤掉、或切到一个还没有缓存的会话），
   // 不要让骨架屏和后续内容各自再播一次入场动画：骨架先淡出、内容再淡入，中间会露出空帧，
@@ -531,8 +555,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   const tasks = useQuery({
     queryKey: ['tasks', session.id],
     queryFn: () => fetchTaskSnapshot(() => qc.getQueryData<Task[]>(['tasks', session.id]), () => api.tasks(session.id)),
-    refetchInterval: 2_000,
-    refetchIntervalInBackground: true
+    enabled: !isRemoteNodeOffline,
+    refetchInterval: isRemoteNodeOffline ? false : 2_000,
+    refetchIntervalInBackground: !isRemoteNodeOffline
   });
   const systemCapabilities = useQuery({ queryKey: ['system-capabilities'], queryFn: api.systemCapabilities, staleTime: 300_000 });
   const syncToast = useToast();
@@ -594,15 +619,15 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   // 避免 PATCH 与未命中的 GET /models 并发撞车触发多余 CLI 探测。
   const modelsQueryModel = pendingModel !== undefined ? modelSwitchLaneRef.current.rollbackValue : session.model;
   const models = useQuery({
-    queryKey: agentModelsQueryKey(session.agentId, modelsQueryModel, session.sshHost, effectiveEngine),
-    queryFn: () => loadAgentModels(session.agentId, modelsQueryModel, false, session.sshHost, effectiveEngine),
-    enabled: !session.archivedAt,
-    initialData: () => session.sshHost ? undefined : readInitialAgentModels(session.agentId, modelsQueryModel, undefined, Date.now(), effectiveEngine),
+    queryKey: agentModelsQueryKey(session.agentId, modelsQueryModel, session.sshHost, effectiveEngine, session.nodeId),
+    queryFn: () => loadAgentModels(session.agentId, modelsQueryModel, false, session.sshHost, effectiveEngine, session.nodeId),
+    enabled: !session.archivedAt && !isRemoteNodeOffline,
+    initialData: () => (session.sshHost || isRemoteSession) ? undefined : readInitialAgentModels(session.agentId, modelsQueryModel, undefined, Date.now(), effectiveEngine),
     initialDataUpdatedAt: 0,
     // 同 Agent 切换模型时沿用上一份目录占位，下拉秒开、不闪回「模型加载中…」，后台 SWR 静默刷新新模型支持的思考深度。
     placeholderData: (previous, previousQuery) => (
       previousQuery?.queryKey?.[1] === session.agentId
-      && previousQuery?.queryKey?.[3] === (session.sshHost ?? 'local')
+      && previousQuery?.queryKey?.[3] === (isRemoteSession ? `node:${session.nodeId}` : (session.sshHost ?? 'local'))
       && previousQuery?.queryKey?.[4] === (effectiveEngine === 'acpx' ? undefined : effectiveEngine)
         ? previous
         : undefined
@@ -610,12 +635,16 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     refetchOnMount: true,
     staleTime: 60_000
   });
-  // Skills are read from the local filesystem; a remote session's cwd is a
-  // remote path, so scanning it locally would return another project's skills.
-  const skills = useQuery({ queryKey: ['skills', session.cwd], queryFn: () => api.skills(session.cwd), enabled: !session.archivedAt && !session.sshHost, staleTime: 60_000 });
+  // Skills are read from the target node's filesystem; remote federated nodes proxy transparently via session.nodeId.
+  const skills = useQuery({
+    queryKey: ['skills', session.nodeId ?? 'local', session.cwd],
+    queryFn: () => api.skills(session.cwd, session.nodeId),
+    enabled: !session.archivedAt && !session.sshHost && !isRemoteNodeOffline,
+    staleTime: 60_000
+  });
   const composerContext = useMemo(() => contextStatsFromEvents(events.data), [events.data]);
   const advertisedCommands = useMemo(() => commandsFromEvents(events.data), [events.data]);
-  const sessionUsage = useQuery({ queryKey: ['session-usage', session.id], queryFn: () => api.sessionUsage(session.id), staleTime: 10_000, refetchOnWindowFocus: false });
+  const sessionUsage = useQuery({ queryKey: ['session-usage', session.id], queryFn: () => api.sessionUsage(session.id), enabled: !isRemoteNodeOffline, staleTime: 10_000, refetchOnWindowFocus: false });
   const turnUsageEvents = useMemo(() => (events.data ?? []).filter(item => item.type === 'status' && item.data?.state === 'turn_usage').length, [events.data]);
   useEffect(() => {
     if (turnUsageEvents > 0) void qc.invalidateQueries({ queryKey: ['session-usage', session.id] });
@@ -649,13 +678,14 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       }, headerElapsedTick))
     : undefined;
   // 标题栏时钟上的高亮：只算启用中的。和弹窗共用同一个缓存键，弹窗里的增删改会自动刷新这里。
-  const schedules = useQuery({ queryKey: ['schedules', session.id], queryFn: () => api.schedules(session.id), enabled: !session.archivedAt, staleTime: 30_000 });
+  const schedules = useQuery({ queryKey: ['schedules', session.id], queryFn: () => api.schedules(session.id), enabled: !session.archivedAt && !isRemoteSession, staleTime: 30_000 });
   const activeSchedules = schedules.data?.filter(item => item.enabled).length ?? 0;
   const sessionRecoveries = useQuery({
     queryKey: ['session-recoveries', session.id],
     queryFn: () => api.sessionRecoveries(session.id),
+    enabled: !isRemoteNodeOffline,
     staleTime: 5_000,
-    refetchOnWindowFocus: true
+    refetchOnWindowFocus: !isRemoteNodeOffline
   });
   const [submittingRecovery, setSubmittingRecovery] = useState<{ id: string; decision: 'resume' | 'dismiss' } | null>(null);
   const [recoveryErrors, setRecoveryErrors] = useState<Record<string, string>>({});
@@ -722,6 +752,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   const sessionPluginInteractions = useQuery({
     queryKey: ['session-output-plugin-interactions', session.id],
     queryFn: () => api.sessionOutputPluginInteractions(session.id),
+    enabled: !isRemoteNodeOffline,
     staleTime: 30_000,
     refetchOnWindowFocus: true
   });
@@ -1067,10 +1098,10 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     onError: error => setActionError(error.message)
   });
   const refreshModels = useMutation({
-    mutationFn: ({ agentId, currentModel }: { agentId: string; currentModel?: string }) => loadAgentModels(agentId, currentModel, true, session.sshHost, effectiveEngine),
+    mutationFn: ({ agentId, currentModel }: { agentId: string; currentModel?: string }) => loadAgentModels(agentId, currentModel, true, session.sshHost, effectiveEngine, session.nodeId),
     onSuccess: (result, variables) => {
       setActionError(undefined);
-      qc.setQueryData(agentModelsQueryKey(variables.agentId, variables.currentModel, session.sshHost, effectiveEngine), result);
+      qc.setQueryData(agentModelsQueryKey(variables.agentId, variables.currentModel, session.sshHost, effectiveEngine, session.nodeId), result);
     },
     onError: error => setActionError(error.message)
   });
@@ -1332,7 +1363,8 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
 
   useBufferedEventStream({
     sessionId: session.id,
-    enabled: events.isSuccess,
+    nodeId: session.nodeId,
+    enabled: events.isSuccess && !isRemoteNodeOffline,
     runId: session.runId,
     queryClient: qc,
     onReconnect: () => {
@@ -1341,6 +1373,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       void sessionRecoveries.refetch();
       void sessionPluginInteractions.refetch();
       void qc.invalidateQueries({ queryKey: ['sessions'] });
+      if (isRemoteSession) void qc.invalidateQueries({ queryKey: NODES_SESSIONS_QUERY_KEY });
       healNextFetch.current = true;
       void events.refetch();
     },
@@ -2205,6 +2238,25 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               );
             })()}
             {(session.archivedAt || mainNeedsRestart) && engineBadge}
+            {isRemoteSession && (
+              <HoverTooltip content={isRemoteNodeOffline
+                ? L(`远端节点「${session.nodeName ?? session.nodeId}」当前离线`, `Remote node "${session.nodeName ?? session.nodeId}" is offline`)
+                : L(`运行于远端节点「${session.nodeName ?? session.nodeId}」`, `Running on remote node "${session.nodeName ?? session.nodeId}"`)}
+              >
+                <span
+                  data-testid="session-header-node-badge"
+                  className={`inline-flex h-[20px] max-w-[140px] shrink-0 items-center gap-1 rounded-full border px-1.5 text-[11px] font-medium leading-none ${
+                    isRemoteNodeOffline
+                      ? 'border-zinc-200 bg-zinc-100/90 text-zinc-500'
+                      : 'border-zinc-200/90 bg-zinc-50 text-zinc-600'
+                  }`}
+                >
+                  <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${isRemoteNodeOffline ? 'bg-zinc-400' : 'bg-emerald-500'}`}/>
+                  <Server size={10} className="shrink-0 text-zinc-400"/>
+                  <span className="truncate">{session.nodeName ?? session.nodeId}</span>
+                </span>
+              </HoverTooltip>
+            )}
             {session.sshHost && <HoverTooltip content={L(`通过 SSH 在 ${session.sshHost} 上运行`, `Running over SSH on ${session.sshHost}`)}><span className="shrink-0 rounded border border-sky-200 bg-sky-50 px-1 py-px text-[11px] font-medium leading-4 text-sky-700 max-sm:hidden">SSH · {session.sshHost}</span></HoverTooltip>}
           </div>
           <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-zinc-500">
@@ -2291,7 +2343,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
       <div ref={timelineWrapperRef} className="relative min-h-0 flex-1"><div ref={timelineScroll.containerRef} onScroll={timelineScroll.onScroll} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('[data-timeline-disclosure]')) timelineScroll.pauseFollowing(); }} className="absolute inset-0 overscroll-contain overflow-y-auto [overflow-anchor:none]"><div ref={timelineScroll.contentRef} data-enter-static={enteredWhileEventsLoading ? '' : undefined} className={`${enteredWhileEventsLoading ? '' : 'ui-timeline-fade'} mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6 sm:py-8 ${shareSelectMode ? 'pb-24 sm:pb-24' : ''} ${!events.isPending && !timeline.length ? 'flex min-h-full flex-col justify-center' : ''}`}>
-        {shouldShowTimelineSkeleton(events.isPending, timeline.length) ?<div className="space-y-5"><div className="h-4 w-3/4 ui-skeleton rounded bg-zinc-200"/><div className="h-4 w-1/2 ui-skeleton rounded bg-zinc-200"/><div className="h-20 ui-skeleton rounded-xl bg-zinc-100"/></div> : (timeline.length || visibleRecoveryCards.length > 0) ? <>{session.systemPrompt?.trim() && <div data-search-item-key={SYSTEM_PROMPT_SEARCH_KEY} data-search-active={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'true' : undefined} className={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'ui-search-active-item' : undefined}><SystemPromptBubble prompt={session.systemPrompt.trim()} forceOpen={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY}/></div>}{(() => {
+        {shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length) ?<div className="space-y-5"><div className="h-4 w-3/4 ui-skeleton rounded bg-zinc-200"/><div className="h-4 w-1/2 ui-skeleton rounded bg-zinc-200"/><div className="h-20 ui-skeleton rounded-xl bg-zinc-100"/></div> : (timeline.length || visibleRecoveryCards.length > 0) ? <>{session.systemPrompt?.trim() && <div data-search-item-key={SYSTEM_PROMPT_SEARCH_KEY} data-search-active={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'true' : undefined} className={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'ui-search-active-item' : undefined}><SystemPromptBubble prompt={session.systemPrompt.trim()} forceOpen={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY}/></div>}{(() => {
           const matchedRecoveryIds = new Set<string>();
           const usageTurnByTaskId = new Map<string, NonNullable<typeof effectiveSessionUsage>['turns'][number]>();
           for (const usageTurn of effectiveSessionUsage?.turns ?? []) {
@@ -2619,12 +2671,30 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
           sessionBusy={sessionBusy}
           isFollowing={timelineScroll.isFollowing}
           outputPluginRegistry={outputPluginRegistry}
-          hidden={shareSelectMode || shouldShowTimelineSkeleton(events.isPending, timeline.length)}
+          hidden={shareSelectMode || shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length)}
           onPauseFollowing={timelineScroll.pauseFollowing}
         />
         <ExitGate open={showScrollToBottom && !shareSelectMode} ms={150}><div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center"><button type="button" onClick={timelineScroll.scrollToBottom} className="ui-fab-in ui-press pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-zinc-200 bg-white text-zinc-600 shadow-[0_6px_18px_rgba(0,0,0,.13)] hover:-translate-y-0.5 hover:border-zinc-300 hover:text-zinc-900 active:scale-95" aria-label={L("回到最新消息", "Jump to latest")}><ArrowDown size={15}/></button></div></ExitGate><SelectionQuotePopover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode} canQuote={!session.archivedAt && !mainNeedsRestart} onQuote={handleQuoteReply} onExportImage={payload => setSelectionExportPayload(payload)}/></div>
       {!session.archivedAt && prompt.length > MAX_DRAFT_CHARS && <div role="status" className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-center text-[12px] text-amber-700">{L("草稿超过", "Draft exceeds ")} {MAX_DRAFT_CHARS.toLocaleString()}  {L("字符，超出部分不会保存，刷新后会丢失。", " chars; the excess will not be saved across refresh.")}</div>}
-      {session.archivedAt || mainNeedsRestart
+      {isRemoteNodeOffline ? (
+        <div data-testid="remote-node-offline-bar" className="flex flex-wrap items-center justify-center gap-2 border-t border-zinc-200 bg-zinc-50/90 px-4 py-3 text-center text-xs text-zinc-600">
+          <span>
+            {L(
+              `节点「${session.nodeName ?? session.nodeId}」当前离线，正在展示最近一次同步的会话摘要；恢复连线后可继续操作。`,
+              `Node "${session.nodeName ?? session.nodeId}" is currently offline (showing last cached summary). Interaction resumes automatically once reconnected.`
+            )}
+          </span>
+          <button
+            type="button"
+            disabled={testingOfflineNode}
+            onClick={() => void recheckRemoteNode()}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
+          >
+            <RefreshCw size={11} className={testingOfflineNode ? 'animate-spin' : ''}/>
+            <span>{testingOfflineNode ? L('检测中…', 'Checking…') : L('重新检测', 'Retry Connection')}</span>
+          </button>
+        </div>
+      ) : session.archivedAt || mainNeedsRestart
         ? mainNeedsRestart
           ? <div className="flex flex-wrap items-center justify-center gap-2 border-t border-amber-200 bg-amber-50/80 px-4 py-3 text-center text-xs text-amber-800">
             <span>{session.archivedAt ? L("当前主会话被归档了：现在既不能继续对话，也不能发起交接。", "The current main session is archived: you cannot continue chatting or initiate a handover.") : L("主会话已停止，输入框不可用；重新启动后可以继续对话。", "The main session is stopped. Restart it to continue chatting.")}</span>

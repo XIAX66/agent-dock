@@ -109,8 +109,30 @@ import type {
   ThemePreferenceMode,
   ThemePreferences,
   ThemesStateSnapshot,
-  VsCodeThemeMeta
+  VsCodeThemeMeta,
+  AggregatedSessionsResponse,
+  FederatedSessionItem,
+  NodeAccessTokenCreated,
+  NodeAccessTokenRecord,
+  NodeAgentSummary,
+  NodeCapabilities,
+  NodeDescriptor,
+  NodePairingInfo,
+  NodePairingRecord,
+  NodeSelfIdentity,
+  NodeSessionSummary,
+  NodeStatus,
+  NodeTransportMode,
+  SpokeHubLinkStatus,
+  SpokeLinkStatus
 } from '@agent-dock/agent-dock-shared';
+import {
+  buildNodeApiUrl,
+  buildNodeProxyPrefix,
+  buildSessionApiUrl,
+  isRemoteNodeId,
+  registerSessionNode
+} from './nodes/node-routing';
 
 export type BoardVisualState = BoardItemLiveDigest['visualState'];
 
@@ -207,8 +229,40 @@ export type {
   ThemePreferenceMode,
   ThemePreferences,
   ThemesStateSnapshot,
-  VsCodeThemeMeta
+  VsCodeThemeMeta,
+  AggregatedSessionsResponse,
+  FederatedSessionItem,
+  NodeAccessTokenCreated,
+  NodeAccessTokenRecord,
+  NodeAgentSummary,
+  NodeCapabilities,
+  NodeDescriptor,
+  NodePairingInfo,
+  NodePairingRecord,
+  NodeSelfIdentity,
+  NodeSessionSummary,
+  NodeStatus,
+  NodeTransportMode,
+  SpokeHubLinkStatus,
+  SpokeLinkStatus
 };
+
+export interface NodeAgentsEntry {
+  nodeId: string;
+  nodeName: string;
+  isLocal: boolean;
+  status: NodeStatus;
+  platform?: string;
+  defaultCwd?: string;
+  agents: NodeAgentSummary[];
+}
+
+export interface NodeTestResult {
+  ok: boolean;
+  node: NodeDescriptor;
+  latencyMs: number | null;
+  error?: string;
+}
 
 export interface ParsedVsCodeThemeVariant {
   theme: CustomTheme;
@@ -818,7 +872,7 @@ export type LarkAvatarLoginState = 'idle' | 'starting' | 'waiting' | 'scanned' |
 export type LarkAvatarLoginSnapshot = { state: LarkAvatarLoginState; message: string; region: LarkAvatarRegion; qrContent?: string; attempt: number; expiresAt?: string };
 export type LarkAvatarInboxItem = { id: string; threadKey: string; chatId: string; chatType: string; chatName?: string; chatAvatarUrl?: string; senderId?: string; senderName?: string; senderAvatarUrl?: string; title: string; summary?: string; tier: 'action' | 'fyi' | 'noise'; state: 'new' | 'handled'; occurredAt: string; receivedAt: string; payload?: Record<string, unknown> };
 export type LarkAvatarDraft = { id: string; itemId?: string; threadKey?: string; target: string; replyRootId?: string; replyQuote?: boolean; replyThreadChat?: boolean; body: string; state: 'pending' | 'sent' | 'failed' | 'discarded'; sentMessageId?: string; attempts: number; lastError?: string; createdAt: string; updatedAt: string; sentAt?: string };
-export type Session = { id: string; agentId: string; state: string; interruptIntent?: 'user' | 'agent_cancelled' | 'daemon_restart'; error?: string; cwd: string; model?: string; reasoningEffort?: string; permissionMode?: 'full-trust'; source?: string; sourceId?: string; sshHost?: string; archivedAt?: string; protocol?: Exclude<Protocol, 'auto'>; engine?: ExecutionEngineId; engineMeta?: SessionEngineMeta | null; engineCapabilities?: EngineCapabilities; runId: string; createdAt: string; updatedAt: string; /** 最后一次对话时间；旧数据为空，排序需回退 updatedAt。 */ lastMessageAt?: string | null; systemPrompt?: string; title?: string; titleSource?: 'user' | 'agent' | 'prompt'; customTitle?: string | null; agentTitle?: string | null; /** 非空即置顶；只影响「时间」视图。 */ pinnedAt?: string | null; /** 会话级 XML 询问卡片覆写：null/undefined = 跟随全局默认（向后兼容）。 */ askUserQuestionEnabled?: boolean | null; /** 会话级纯 XML 交互插件覆写映射：缺失或 null = 跟随全局默认。 */ outputPlugins?: Record<string, boolean | null>; /** 会话级 SuperAgent 编排开关（off/on/once）。 */ orchestratorMode?: SessionOrchestratorMode; /** 编排嵌套深度（0=普通/顶层，1=子工作会话）。 */ orchestrationDepth?: number; /** 最大允许派发子任务深度（默认 1）。 */ orchestratorMaxDepth?: number };
+export type Session = { id: string; agentId: string; state: string; interruptIntent?: 'user' | 'agent_cancelled' | 'daemon_restart'; error?: string; cwd: string; model?: string; reasoningEffort?: string; permissionMode?: 'full-trust'; source?: string; sourceId?: string; sshHost?: string; archivedAt?: string; protocol?: Exclude<Protocol, 'auto'>; engine?: ExecutionEngineId; engineMeta?: SessionEngineMeta | null; engineCapabilities?: EngineCapabilities; runId: string; createdAt: string; updatedAt: string; /** 最后一次对话时间；旧数据为空，排序需回退 updatedAt。 */ lastMessageAt?: string | null; systemPrompt?: string; title?: string; titleSource?: 'user' | 'agent' | 'prompt'; customTitle?: string | null; agentTitle?: string | null; /** 非空即置顶；只影响「时间」视图。 */ pinnedAt?: string | null; /** 会话级 XML 询问卡片覆写：null/undefined = 跟随全局默认（向后兼容）。 */ askUserQuestionEnabled?: boolean | null; /** 会话级纯 XML 交互插件覆写映射：缺失或 null = 跟随全局默认。 */ outputPlugins?: Record<string, boolean | null>; /** 会话级 SuperAgent 编排开关（off/on/once）。 */ orchestratorMode?: SessionOrchestratorMode; /** 编排嵌套深度（0=普通/顶层，1=子工作会话）。 */ orchestrationDepth?: number; /** 最大允许派发子任务深度（默认 1）。 */ orchestratorMaxDepth?: number; /** 多节点联邦归属（本机会话缺省，远端会话带 nodeId / nodeName 及离线缓存标记）。 */ nodeId?: string; nodeName?: string; nodeStale?: boolean; nodeOffline?: boolean };
 export type Project = { id: string; machineId?: string | null; name: string; cwd: string; pinnedAt?: string | null; exists: boolean; createdAt: string; updatedAt: string };
 export type RegisterProjectResult = { project: Project; created: boolean };
 export type RemoveProjectResult = { removed: boolean; cwd: string; archivedSessions: Session[] };
@@ -896,6 +950,9 @@ export type AssistantTask = {
   routeId?: string;
   /** 派发该任务的调度会话 ID（主会话或开启 SuperAgent 模式的普通会话）。 */
   ownerSessionId?: string;
+  /** 跨节点派发归属（本机任务缺省；远端任务记录目标节点 ID 与显示名称）。 */
+  nodeId?: string;
+  nodeName?: string;
   /** 来源渠道异步回推上下文（如飞书 chatId/messageId/threadId）。 */
   replyContext?: ChannelReplyContext;
 };
@@ -1452,14 +1509,14 @@ const buildUsageQuery = (params?: UsageQueryParams, extra?: Record<string, strin
   return s ? `?${s}` : '';
 };
 
-const agentModelsUrl = (id: string, model?: string, refresh = false, sshHost?: string, engine?: ExecutionEngineId) => {
+const agentModelsUrl = (id: string, model?: string, refresh = false, sshHost?: string, engine?: ExecutionEngineId, nodeId?: string) => {
   const query = new URLSearchParams();
   if (model) query.set('model', model);
   if (refresh) query.set('refresh', '1');
   if (sshHost) query.set('sshHost', sshHost);
   if (engine) query.set('engine', engine);
   const suffix = query.toString();
-  return `/api/agents/${id}/models${suffix ? `?${suffix}` : ''}`;
+  return `${buildNodeProxyPrefix(nodeId)}/api/agents/${encodeURIComponent(id)}/models${suffix ? `?${suffix}` : ''}`;
 };
 const buildQuotaQuery = (params: UsageQuotaParams) => {
   const qs = new URLSearchParams();
@@ -1492,8 +1549,19 @@ export const api = {
   agentQuota: (params: UsageQuotaParams) => json<AgentUsage>(`/api/usage/quota${buildQuotaQuery(params)}`, undefined, true),
   usageSummary: (params?: UsageQueryParams) => json<UsageSummary>(`/api/usage/summary${buildUsageQuery(params)}`, undefined, true),
   usageBreakdown: (groupBy: UsageBreakdownGroup, params?: UsageQueryParams) => json<UsageBreakdown>(`/api/usage/breakdown${buildUsageQuery(params, { groupBy })}`, undefined, true),
-  sessionUsage: (sessionId: string) => json<SessionUsageDetail>(`/api/sessions/${encodeURIComponent(sessionId)}/usage`, undefined, true),
+  sessionUsage: (sessionId: string) => json<SessionUsageDetail>(buildSessionApiUrl(sessionId, '/usage'), undefined, true),
   agents: (includeDisabled = false) => json<Agent[]>(`/api/agents${includeDisabled ? '?includeDisabled=1' : ''}`),
+  agentsForNode: (nodeId?: string, includeDisabled = false) => json<Agent[]>(buildNodeApiUrl(`/api/agents${includeDisabled ? '?includeDisabled=1' : ''}`, nodeId), undefined, true),
+  projectsForNode: (nodeId?: string) => json<Project[]>(buildNodeApiUrl('/api/projects', nodeId), undefined, true),
+  systemCapabilitiesForNode: (nodeId?: string) => json<{
+    platform: string;
+    directoryPicker: boolean;
+    filePicker: boolean;
+    workingDirectory: string;
+    homeDirectory: string;
+    accessKind?: 'master' | 'session';
+    paperReading?: boolean;
+  }>(buildNodeApiUrl('/api/system/capabilities', nodeId), undefined, true),
   rescanAgents: () => json<RescanAgentsResult>('/api/agents/rescan', { method: 'POST' }, true),
   createAgent: (body: unknown) => json<Agent>('/api/agents', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   updateAgent: (id: string, body: unknown) => json<Agent>(`/api/agents/${encodeURIComponent(id)}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
@@ -1548,15 +1616,15 @@ export const api = {
     })();
     return () => controller.abort();
   },
-  agentModels: (id: string, model?: string, refresh = false, sshHost?: string, engine?: ExecutionEngineId) => json<AgentModelsResult>(agentModelsUrl(id, model, refresh, sshHost, engine), { timeoutMs: 45_000 }), sessions: () => json<Session[]>('/api/sessions'), projects: () => json<Project[]>('/api/projects'), importProject: (path: string) => json<RegisterProjectResult>('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path }) }), setProjectPinned: (cwd: string, pinned: boolean) => json<Project>('/api/projects/pin', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, pinned }) }), removeProject: (cwd: string, archiveSessions = false) => json<RemoveProjectResult>('/api/projects', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, archiveSessions }) }), setSessionPinned: (id: string, pinned: boolean) => json<Session>(`/api/sessions/${id}/pin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pinned }) }), events: (id: string, after?: number) => json<DockEvent[]>(`/api/sessions/${id}/events?compact=thinking${after ? `&after=${after}` : ''}`), rawEvents: (id: string, before?: number) => json<DockEvent[]>(`/api/sessions/${id}/events?limit=200${before ? `&before=${before}` : ''}`), tasks: (id: string) => json<Task[]>(`/api/sessions/${id}/tasks`), sessionRecord: (id: string) => json<SessionRecord>(`/api/sessions/${id}/record`),
+  agentModels: (id: string, model?: string, refresh = false, sshHost?: string, engine?: ExecutionEngineId, nodeId?: string) => json<AgentModelsResult>(agentModelsUrl(id, model, refresh, sshHost, engine, nodeId), { timeoutMs: 45_000 }), sessions: () => json<Session[]>('/api/sessions'), projects: () => json<Project[]>('/api/projects'), importProject: (path: string) => json<RegisterProjectResult>('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path }) }), setProjectPinned: (cwd: string, pinned: boolean) => json<Project>('/api/projects/pin', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, pinned }) }), removeProject: (cwd: string, archiveSessions = false) => json<RemoveProjectResult>('/api/projects', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, archiveSessions }) }), setSessionPinned: (id: string, pinned: boolean) => json<Session>(buildSessionApiUrl(id, '/pin'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pinned }) }), events: (id: string, after?: number) => json<DockEvent[]>(buildSessionApiUrl(id, `/events?compact=thinking${after ? `&after=${after}` : ''}`)), rawEvents: (id: string, before?: number) => json<DockEvent[]>(buildSessionApiUrl(id, `/events?limit=200${before ? `&before=${before}` : ''}`)), tasks: (id: string) => json<Task[]>(buildSessionApiUrl(id, '/tasks')), sessionRecord: (id: string) => json<SessionRecord>(buildSessionApiUrl(id, '/record')),
   /** 轮次锚点图：只回边界与过程条数，不回事件体。面板整个生命周期只请求一次。 */
-  sessionTurns: (id: string) => json<{ turns: TurnRange[] }>(`/api/sessions/${id}/turns`),
+  sessionTurns: (id: string) => json<{ turns: TurnRange[] }>(buildSessionApiUrl(id, '/turns')),
   /** 单轮事件体（已合并分片）。带上 after/before 可以免掉服务端那一次锚点扫描。 */
   turnEvents: (id: string, taskId: string, range: { after: number; before?: number; limit?: number }) => {
     const query = new URLSearchParams({ after: String(range.after) });
     if (range.before !== undefined) query.set('before', String(range.before));
     if (range.limit !== undefined) query.set('limit', String(range.limit));
-    return json<TurnEventsPage>(`/api/sessions/${id}/turns/${encodeURIComponent(taskId)}/events?${query}`);
+    return json<TurnEventsPage>(buildSessionApiUrl(id, `/turns/${encodeURIComponent(taskId)}/events?${query}`));
   },
   /** 下载执行 Trace（默认全量脱敏，支持按需选择规则或导出原文；仅本地下载，绝不自动上传或发送）。 */
   downloadSessionTrace: async (input: {
@@ -1584,7 +1652,7 @@ export const api = {
         params.set('redactRules', input.redactRules.join(','));
       }
     }
-    const response = await fetch(`/api/sessions/${encodeURIComponent(input.sessionId)}/trace/export?${params.toString()}`, {
+    const response = await fetch(buildSessionApiUrl(input.sessionId, `/trace/export?${params.toString()}`), {
       credentials: 'same-origin'
     });
     if (!response.ok) {
@@ -1626,26 +1694,39 @@ export const api = {
   /** 扫码链接（控制台级）。quietDenied：普通会话令牌没有生成新令牌的权限，不能把整页打成「访问被拒」。 */
   shareLink: (sessionId?: string) => json<ShareLinkResult>(`/api/system/share-link${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`, undefined, true),
   saveShareSettings: (publicUrl: string) => json<ShareSettings>('/api/system/share-settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ publicUrl }) }),
-  create: (body: any) => json<Session & { initialTask?: Task }>('/api/sessions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  create: async (body: any, nodeTarget?: { nodeId?: string; nodeName?: string }): Promise<Session & { initialTask?: Task }> => {
+    const targetNodeId = nodeTarget?.nodeId;
+    const created = await json<Session & { initialTask?: Task }>(buildNodeApiUrl('/api/sessions', targetNodeId), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    if (isRemoteNodeId(targetNodeId)) {
+      const nodeName = nodeTarget?.nodeName || targetNodeId;
+      registerSessionNode(created.id, { nodeId: targetNodeId, nodeName, nodeStatus: 'online', stale: false });
+      return { ...created, nodeId: targetNodeId, nodeName, nodeStale: false, nodeOffline: false };
+    }
+    return created;
+  },
   importSession: (body: { agentId: string; externalSessionId: string; cwd?: string; mode?: 'full' | 'session'; model?: string; reasoningEffort?: string; sshHost?: string }) => json<Session>('/api/sessions/import', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   /**
    * clientMessageId 由「一次用户提交」生成，不在重试时换新：网络层把 POST 原样重放时
    * 服务端凭它认出是同一轮，返回同一个 task，而不是再跑一轮。
    */
-  send: (id: string, prompt: string, mode: 'queue' | 'interrupt' = 'queue', origin?: string, clientMessageId?: string) => json<{ accepted: true; task: Task }>(`/api/sessions/${id}/send`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt, mode, ...(origin ? { origin } : {}), ...(clientMessageId ? { clientMessageId } : {}) }) }),
-  setSessionModel: (id: string, model: string) => json<Session & { discoveredModels?: AgentModelsResult; sessionRebuilt?: boolean }>(`/api/sessions/${id}/config`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model }) }),
-  setSessionReasoningEffort: (id: string, reasoningEffort: string) => json<Session & { discoveredModels?: AgentModelsResult }>(`/api/sessions/${id}/config`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reasoningEffort }) }),
+  send: (id: string, prompt: string, mode: 'queue' | 'interrupt' = 'queue', origin?: string, clientMessageId?: string) => json<{ accepted: true; task: Task }>(buildSessionApiUrl(id, '/send'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt, mode, ...(origin ? { origin } : {}), ...(clientMessageId ? { clientMessageId } : {}) }) }),
+  setSessionModel: (id: string, model: string) => json<Session & { discoveredModels?: AgentModelsResult; sessionRebuilt?: boolean }>(buildSessionApiUrl(id, '/config'), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model }) }),
+  setSessionReasoningEffort: (id: string, reasoningEffort: string) => json<Session & { discoveredModels?: AgentModelsResult }>(buildSessionApiUrl(id, '/config'), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reasoningEffort }) }),
   // 传 null 表示恢复跟随全局默认；纯元数据极速切换，不触发 CLI 冷启动。
-  setSessionAskUserQuestionEnabled: (id: string, askUserQuestionEnabled: boolean | null) => json<Session>(`/api/sessions/${id}/config`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ askUserQuestionEnabled }) }),
-  setSessionOutputPlugins: (id: string, outputPlugins: Record<string, boolean | null>) => json<Session>(`/api/sessions/${id}/config`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ outputPlugins }) }),
-  setSessionOrchestrator: (id: string, body: { orchestratorMode?: SessionOrchestratorMode | null; orchestratorMaxDepth?: number | null }) => json<Session>(`/api/sessions/${id}/config`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  setSessionAskUserQuestionEnabled: (id: string, askUserQuestionEnabled: boolean | null) => json<Session>(buildSessionApiUrl(id, '/config'), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ askUserQuestionEnabled }) }),
+  setSessionOutputPlugins: (id: string, outputPlugins: Record<string, boolean | null>) => json<Session>(buildSessionApiUrl(id, '/config'), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ outputPlugins }) }),
+  setSessionOrchestrator: (id: string, body: { orchestratorMode?: SessionOrchestratorMode | null; orchestratorMaxDepth?: number | null }) => json<Session>(buildSessionApiUrl(id, '/config'), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   // 传 null / 空串表示「恢复自动命名」，由服务端回落到 Agent 名或首条 prompt 摘要。
-  setSessionTitle: (id: string, title: string | null) => json<Session>(`/api/sessions/${id}/title`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title }) }),
-  cancelQueued: (id: string, taskId: string) => json<Task>(`/api/sessions/${id}/queue/${taskId}`, { method: 'DELETE' }),
-  updateQueued: (id: string, taskId: string, prompt: string) => json<Task>(`/api/sessions/${id}/queue/${taskId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt }) }),
+  setSessionTitle: (id: string, title: string | null) => json<Session>(buildSessionApiUrl(id, '/title'), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title }) }),
+  cancelQueued: (id: string, taskId: string) => json<Task>(buildSessionApiUrl(id, `/queue/${encodeURIComponent(taskId)}`), { method: 'DELETE' }),
+  updateQueued: (id: string, taskId: string, prompt: string) => json<Task>(buildSessionApiUrl(id, `/queue/${encodeURIComponent(taskId)}`), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt }) }),
   steerQueued: (id: string, taskId: string, options?: { mode?: 'interrupt' | 'mid-turn'; fallbackToInterrupt?: boolean }) =>
     json<Task & { steerOutcome?: string }>(
-      `/api/sessions/${id}/queue/${taskId}/steer`,
+      buildSessionApiUrl(id, `/queue/${encodeURIComponent(taskId)}/steer`),
       options ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(options) } : { method: 'POST' }
     ),
   larkConfig: () => json<LarkConfig>('/api/lark/config'),
@@ -1706,10 +1787,10 @@ export const api = {
   }>(`/api/assistant/tasks/${encodeURIComponent(id)}`, undefined, true),
   assistantUpdateTask: (id: string, body: { title?: string; stageTitle?: string | null }) => json<{ task: AssistantTask }>(`/api/assistant/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   assistantClearMain: () => json<{ ok: boolean }>('/api/assistant/main', { method: 'DELETE' }),
-  assistantStartTask: (body: { title: string; notes?: string; doneWhen: string[]; expectMinutes?: number; profileId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string; plan?: boolean }) => json<{ task: AssistantTask; warnings?: TaskCwdMismatchWarning[] }>('/api/assistant/tasks', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  assistantStartTask: (body: { title: string; notes?: string; doneWhen: string[]; expectMinutes?: number; profileId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string; nodeId?: string; plan?: boolean }) => json<{ task: AssistantTask; warnings?: TaskCwdMismatchWarning[] }>('/api/assistant/tasks', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   assistantAdoptSession: (body: { sessionId: string; title?: string; notes?: string; doneWhen?: string[]; expectMinutes?: number }) => json<{ task: AssistantTask; session: Session; pendingInteraction?: unknown }>('/api/assistant/tasks/adopt', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   assistantReleaseTask: (id: string) => json<{ released: true; task: AssistantTask; sessionId: string }>(`/api/assistant/tasks/${encodeURIComponent(id)}/release`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }),
-  assistantStartPlanned: (id: string, body?: { profileId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string }) => json<{ task: AssistantTask; warnings?: TaskCwdMismatchWarning[] }>(`/api/assistant/tasks/${encodeURIComponent(id)}/start`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) }),
+  assistantStartPlanned: (id: string, body?: { profileId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string; nodeId?: string }) => json<{ task: AssistantTask; warnings?: TaskCwdMismatchWarning[] }>(`/api/assistant/tasks/${encodeURIComponent(id)}/start`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) }),
   assistantRoutingPolicy: (refresh = false) => json<AssistantRoutingPolicyState>(refresh ? '/api/assistant/routing-policy?refresh=1' : '/api/assistant/routing-policy', undefined, true),
   saveAssistantRoutingPolicy: (policy: AssistantRoutingPolicy) => json<AssistantRoutingPolicyState>('/api/assistant/routing-policy', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(policy) }),
   resetAssistantRoutingPolicy: () => json<AssistantRoutingPolicyState>('/api/assistant/routing-policy', { method: 'DELETE' }),
@@ -1766,7 +1847,7 @@ export const api = {
   saveOutputPluginsConfig: (plugins: Record<string, boolean>) => json<OutputPluginsCatalogSnapshot>('/api/output-plugins/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ plugins }) }),
   reloadOutputPlugins: () => json<OutputPluginsCatalogSnapshot>('/api/output-plugins/reload', { method: 'POST' }),
   sessionOutputPluginInteractions: (sessionId: string) =>
-    json<{ items: Array<{ pluginId: string; instanceId: string; payload: unknown }> }>(`/api/sessions/${encodeURIComponent(sessionId)}/output-plugins/interactions`),
+    json<{ items: Array<{ pluginId: string; instanceId: string; payload: unknown }> }>(buildSessionApiUrl(sessionId, '/output-plugins/interactions')),
   interactOutputPlugin: async (
     sessionId: string,
     pluginId: string,
@@ -1790,7 +1871,7 @@ export const api = {
     | { accepted: true; skipped?: boolean; pluginId: string; instanceId: string; payload: unknown; task?: Task & { queuedAhead?: number } }
     | { alreadySubmitted: true; existing: unknown }
   > => {
-    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/output-plugins/${encodeURIComponent(pluginId)}/interact`, {
+    const response = await fetch(buildSessionApiUrl(sessionId, `/output-plugins/${encodeURIComponent(pluginId)}/interact`), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body)
@@ -1819,7 +1900,7 @@ export const api = {
     | { accepted: true; payload: AskUserQuestionAnswerPayload; task: Task & { queuedAhead?: number } }
     | { alreadyAnswered: true; existing: AskUserQuestionAnswerPayload }
   > => {
-    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/ask-user-question/answer`, {
+    const response = await fetch(buildSessionApiUrl(sessionId, '/ask-user-question/answer'), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body)
@@ -1895,10 +1976,10 @@ export const api = {
     /** 分享访客为 false：不能打开阅读模式。 */
     paperReading?: boolean;
   }>('/api/system/capabilities'),
-  skills: (cwd?: string) => json<SkillReference[]>(`/api/system/skills${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`),
+  skills: (cwd?: string, nodeId?: string) => json<SkillReference[]>(buildNodeApiUrl(`/api/system/skills${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`, nodeId)),
   selectDirectory: () => json<{ path: string }>('/api/system/select-directory', { method: 'POST', timeoutMs: LONG_API_TIMEOUT_MS }),
   selectFile: () => json<{ path: string }>('/api/system/select-file', { method: 'POST', timeoutMs: LONG_API_TIMEOUT_MS }),
-  archive: (id: string) => json<Session>(`/api/sessions/${id}/archive`, { method: 'POST' }),
+  archive: (id: string) => json<Session>(buildSessionApiUrl(id, '/archive'), { method: 'POST' }),
   schedules: (sessionId?: string) => json<Schedule[]>(`/api/schedules${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`),
   scheduleRuns: (id: string) => json<ScheduleRun[]>(`/api/schedules/${encodeURIComponent(id)}/runs?limit=20`),
   recentScheduleRuns: (sessionId?: string) => json<ScheduleRun[]>(`/api/schedule-runs?limit=60${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ''}`),
@@ -1908,28 +1989,28 @@ export const api = {
   resumeSchedule: (id: string) => json<Schedule>(`/api/schedules/${encodeURIComponent(id)}/resume`, { method: 'POST' }),
   runSchedule: (id: string) => json<ScheduleRun>(`/api/schedules/${encodeURIComponent(id)}/run`, { method: 'POST' }),
   deleteSchedule: (id: string) => json<{ deleted: boolean; id: string }>(`/api/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  syncExternal: (id: string) => json<{ added: number; skipped: number }>(`/api/sessions/${id}/sync-external`, { method: 'POST' }),
+  syncExternal: (id: string) => json<{ added: number; skipped: number }>(buildSessionApiUrl(id, '/sync-external'), { method: 'POST' }),
   larkUserProfiles: (appId: string, openIds: string[]) => json<{ users: { openId: string; name: string; avatarUrl?: string }[] }>(`/api/lark/user-profiles?appId=${encodeURIComponent(appId)}&openIds=${encodeURIComponent(openIds.join(','))}`),
   larkAppOwner: (appId: string) => json<{ owner: { openId: string; name: string; ownerType?: string; avatarUrl?: string } | null }>(`/api/lark/app-owner?appId=${encodeURIComponent(appId)}`),
   larkMemberSearch: (appId: string, q: string) => json<{ users: { openId: string; name: string }[]; error?: string }>(`/api/lark/member-search?appId=${encodeURIComponent(appId)}&q=${encodeURIComponent(q)}`),
   larkChatMembers: (appId: string, chatId: string) => json<{ users: { openId: string; name: string }[] }>(`/api/lark/chat-members?appId=${encodeURIComponent(appId)}&chatId=${encodeURIComponent(chatId)}`),
-  sessionHandover: (id: string) => json<SessionHandoverResponse>(`/api/sessions/${id}/handover`),
-  handoverSession: (id: string, body: { appId: string; name?: string; memberOpenIds?: string[]; syncBotProfile?: boolean; turnSync?: LarkTurnSyncConfigInput }) => json<{ sessionId: string; appId: string; chatId: string; name: string; url: string; turnSync?: LarkTurnSyncConfig; effectiveTurnSync?: LarkTurnSyncConfig; kitten?: HandoverKitten | null; botProfile?: HandoverBotProfile | null }>(`/api/sessions/${id}/handover`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
-  updateSessionHandover: (id: string, body: { turnSync?: LarkTurnSyncConfigInput | null }) => json<SessionHandoverResponse>(`/api/sessions/${id}/handover`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  sessionHandover: (id: string) => json<SessionHandoverResponse>(buildSessionApiUrl(id, '/handover')),
+  handoverSession: (id: string, body: { appId: string; name?: string; memberOpenIds?: string[]; syncBotProfile?: boolean; turnSync?: LarkTurnSyncConfigInput }) => json<{ sessionId: string; appId: string; chatId: string; name: string; url: string; turnSync?: LarkTurnSyncConfig; effectiveTurnSync?: LarkTurnSyncConfig; kitten?: HandoverKitten | null; botProfile?: HandoverBotProfile | null }>(buildSessionApiUrl(id, '/handover'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  updateSessionHandover: (id: string, body: { turnSync?: LarkTurnSyncConfigInput | null }) => json<SessionHandoverResponse>(buildSessionApiUrl(id, '/handover'), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   handoverSyncBot: (sessionId?: string) => json<HandoverBotProfile>('/api/lark/handover/sync-bot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(sessionId ? { sessionId } : {}) }),
-  action: (id: string, action: string) => json(`/api/sessions/${id}/${action}`, { method: 'POST' }),
-  permission: (id: string, permissionId: string, approved: boolean) => json(`/api/sessions/${id}/permissions/${permissionId}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ approved }) }),
-  fsList: (id: string, path = '') => json<FsListResult>(`/api/sessions/${id}/fs/list?path=${encodeURIComponent(path)}`, undefined, true),
+  action: (id: string, action: string) => json(buildSessionApiUrl(id, `/${encodeURIComponent(action)}`), { method: 'POST' }),
+  permission: (id: string, permissionId: string, approved: boolean) => json(buildSessionApiUrl(id, `/permissions/${encodeURIComponent(permissionId)}`), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ approved }) }),
+  fsList: (id: string, path = '') => json<FsListResult>(buildSessionApiUrl(id, `/fs/list?path=${encodeURIComponent(path)}`), undefined, true),
   fsReadText: (id: string, path: string, options?: { format?: 'text'; hidden?: boolean }) => {
     const query = new URLSearchParams({ path });
     if (options?.format) query.set('format', options.format);
     if (options?.hidden) query.set('hidden', '1');
     // quietDenied=true：敏感文件黑名单或目录越界会返回 403，应在文件面板内联展示错误，不能把整页打成「访问被拒」。
-    return json<FsReadResult>(`/api/sessions/${id}/fs/read?${query.toString()}`, undefined, true);
+    return json<FsReadResult>(buildSessionApiUrl(id, `/fs/read?${query.toString()}`), undefined, true);
   },
   /** 图片/SVG/PDF 不走 JSON：直接给 <img>/<iframe> 用的同源 URL（cookie/会话令牌语义与其他接口一致）。 */
-  fsReadUrl: (id: string, path: string) => `/api/sessions/${id}/fs/read?path=${encodeURIComponent(path)}`,
-  fsDownloadUrl: (id: string, path: string) => `/api/sessions/${id}/fs/read?path=${encodeURIComponent(path)}&download=1`,
+  fsReadUrl: (id: string, path: string) => buildSessionApiUrl(id, `/fs/read?path=${encodeURIComponent(path)}`),
+  fsDownloadUrl: (id: string, path: string) => buildSessionApiUrl(id, `/fs/read?path=${encodeURIComponent(path)}&download=1`),
 
   // ---- 看板（Kanban） ----
   boards: (includeArchived = false) => json<{ boards: BoardRecord[]; defaultBoardId: string | null }>(`/api/boards${includeArchived ? '?includeArchived=1' : ''}`, undefined, true),
@@ -1995,10 +2076,10 @@ export const api = {
     return json<{ items: TaskRecoveryRecord[] }>(`/api/task-recovery/records${qs ? `?${qs}` : ''}`, undefined, true);
   },
   sessionRecoveries: (id: string) =>
-    json<{ items: TaskRecoveryRecord[] }>(`/api/sessions/${encodeURIComponent(id)}/recoveries`, undefined, true),
+    json<{ items: TaskRecoveryRecord[] }>(buildSessionApiUrl(id, '/recoveries'), undefined, true),
   decideSessionRecovery: (id: string, recoveryId: string, decision: 'resume' | 'dismiss') =>
     json<{ record: TaskRecoveryRecord; alreadyDecided: boolean; dispatchedTaskId?: string }>(
-      `/api/sessions/${encodeURIComponent(id)}/recoveries/${encodeURIComponent(recoveryId)}/decide`,
+      buildSessionApiUrl(id, `/recoveries/${encodeURIComponent(recoveryId)}/decide`),
       { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ decision }) }
     ),
 
@@ -2037,21 +2118,21 @@ export const api = {
       autoInstallReason?: string;
     }>('/api/execution-engines/herder/install/status', undefined, true),
   sendHerderKeys: (sessionId: string, keys: string[]) =>
-    json<{ ok: true; keys: string[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/herder/keys`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ keys }) }),
+    json<{ ok: true; keys: string[] }>(buildSessionApiUrl(sessionId, '/herder/keys'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ keys }) }),
 
   // ---- 论文伴读（PDF 文献库 + Zotero 风格持久化标注） ----
   papers: (sessionId: string) =>
-    json<{ items: PaperCandidateItem[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/papers`, undefined, true),
+    json<{ items: PaperCandidateItem[] }>(buildSessionApiUrl(sessionId, '/papers'), undefined, true),
   paperOpen: (sessionId: string, body: { path?: string; paperId?: string; title?: string }) =>
-    json<{ paper: PaperDocumentRecord; fileUrl: string }>(`/api/sessions/${encodeURIComponent(sessionId)}/papers/open`, {
+    json<{ paper: PaperDocumentRecord; fileUrl: string }>(buildSessionApiUrl(sessionId, '/papers/open'), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body)
     }),
   paperGet: (sessionId: string, paperId: string) =>
-    json<{ paper: PaperDocumentRecord; fileUrl: string }>(`/api/sessions/${encodeURIComponent(sessionId)}/papers/${encodeURIComponent(paperId)}`, undefined, true),
+    json<{ paper: PaperDocumentRecord; fileUrl: string }>(buildSessionApiUrl(sessionId, `/papers/${encodeURIComponent(paperId)}`), undefined, true),
   paperUpdateState: (sessionId: string, paperId: string, body: { lastPage?: number; zoom?: number; darkMode?: boolean; pageCount?: number; title?: string }) =>
-    json<{ paper: PaperDocumentRecord }>(`/api/sessions/${encodeURIComponent(sessionId)}/papers/${encodeURIComponent(paperId)}/state`, {
+    json<{ paper: PaperDocumentRecord }>(buildSessionApiUrl(sessionId, `/papers/${encodeURIComponent(paperId)}/state`), {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body)
@@ -2066,7 +2147,7 @@ export const api = {
     rects?: PaperNormalizedRect[];
     textOffset?: { start: number; end: number };
   }) =>
-    json<{ annotation: PaperAnnotation; paper: PaperDocumentRecord }>(`/api/sessions/${encodeURIComponent(sessionId)}/papers/${encodeURIComponent(paperId)}/annotations`, {
+    json<{ annotation: PaperAnnotation; paper: PaperDocumentRecord }>(buildSessionApiUrl(sessionId, `/papers/${encodeURIComponent(paperId)}/annotations`), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body)
@@ -2078,17 +2159,17 @@ export const api = {
     tags?: string[];
     rects?: PaperNormalizedRect[];
   }) =>
-    json<{ annotation: PaperAnnotation; paper: PaperDocumentRecord }>(`/api/sessions/${encodeURIComponent(sessionId)}/papers/${encodeURIComponent(paperId)}/annotations/${encodeURIComponent(annotationId)}`, {
+    json<{ annotation: PaperAnnotation; paper: PaperDocumentRecord }>(buildSessionApiUrl(sessionId, `/papers/${encodeURIComponent(paperId)}/annotations/${encodeURIComponent(annotationId)}`), {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body)
     }),
   paperDeleteAnnotation: (sessionId: string, paperId: string, annotationId: string) =>
-    json<{ deleted: boolean; paper: PaperDocumentRecord }>(`/api/sessions/${encodeURIComponent(sessionId)}/papers/${encodeURIComponent(paperId)}/annotations/${encodeURIComponent(annotationId)}`, {
+    json<{ deleted: boolean; paper: PaperDocumentRecord }>(buildSessionApiUrl(sessionId, `/papers/${encodeURIComponent(paperId)}/annotations/${encodeURIComponent(annotationId)}`), {
       method: 'DELETE'
     }),
   paperExportPdfUrl: (sessionId: string, paperId: string) =>
-    `/api/sessions/${encodeURIComponent(sessionId)}/papers/${encodeURIComponent(paperId)}/export-pdf`,
+    buildSessionApiUrl(sessionId, `/papers/${encodeURIComponent(paperId)}/export-pdf`),
   paperPruneCache: (sessionId: string) =>
     json<{
       removedCount: number;
@@ -2096,7 +2177,7 @@ export const api = {
       skippedCount: number;
       remainingBytes: number;
       maxBytes: number;
-    }>(`/api/sessions/${encodeURIComponent(sessionId)}/papers/cache/prune`, {
+    }>(buildSessionApiUrl(sessionId, '/papers/cache/prune'), {
       method: 'POST'
     }),
   paperTranslateStream: (
@@ -2111,7 +2192,7 @@ export const api = {
     const controller = new AbortController();
     void (async () => {
       try {
-        const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/papers/translate/stream`, {
+        const response = await fetch(buildSessionApiUrl(sessionId, '/papers/translate/stream'), {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(body),
@@ -2140,5 +2221,42 @@ export const api = {
       }
     })();
     return () => controller.abort();
-  }
+  },
+
+  // ---- 多节点互联（Federation） ----
+  nodes: () => json<{ self: NodeSelfIdentity; nodes: NodeDescriptor[] }>('/api/nodes', undefined, true),
+  nodeDetail: (nodeId: string) => json<{ node: NodeDescriptor; cachedSessions: NodeSessionSummary[] }>(`/api/nodes/${encodeURIComponent(nodeId)}`, undefined, true),
+  nodesSessions: (options?: { nodeId?: string; includeArchived?: boolean }) => {
+    const query = new URLSearchParams();
+    if (options?.nodeId) query.set('nodeId', options.nodeId);
+    if (options?.includeArchived) query.set('includeArchived', '1');
+    const suffix = query.toString();
+    return json<AggregatedSessionsResponse>(`/api/nodes/sessions${suffix ? `?${suffix}` : ''}`, undefined, true);
+  },
+  nodesAgents: () => json<{ nodes: NodeAgentsEntry[] }>('/api/nodes/agents', undefined, true),
+  createNodePairing: (body: { name?: string; ttlMinutes?: number; hubUrl?: string } = {}) =>
+    json<NodePairingInfo>('/api/nodes/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  nodePairings: () => json<{ pairings: NodePairingRecord[] }>('/api/nodes/pairings', undefined, true),
+  revokeNodePairing: (pairId: string) =>
+    json<{ revoked: boolean; pairId: string }>(`/api/nodes/pairings/${encodeURIComponent(pairId)}`, { method: 'DELETE' }),
+  addDirectNode: (body: { url: string; token: string; name?: string; tags?: string[] }) =>
+    json<{ node: NodeDescriptor }>('/api/nodes/direct', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  updateNode: (nodeId: string, body: { name?: string; tags?: string[] }) =>
+    json<{ node: NodeDescriptor }>(`/api/nodes/${encodeURIComponent(nodeId)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  testNode: (nodeId: string) =>
+    json<NodeTestResult>(`/api/nodes/${encodeURIComponent(nodeId)}/test`, { method: 'POST' }),
+  revokeNode: (nodeId: string) =>
+    json<{ ok: boolean; node: NodeDescriptor }>(`/api/nodes/${encodeURIComponent(nodeId)}/revoke`, { method: 'POST' }),
+  removeNode: (nodeId: string) =>
+    json<{ removed: boolean; id: string }>(`/api/nodes/${encodeURIComponent(nodeId)}`, { method: 'DELETE' }),
+  nodeAccessTokens: () => json<{ tokens: NodeAccessTokenRecord[] }>('/api/nodes/access-tokens', undefined, true),
+  createNodeAccessToken: (body: { name?: string } = {}) =>
+    json<NodeAccessTokenCreated>('/api/nodes/access-tokens', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  revokeNodeAccessToken: (id: string) =>
+    json<{ revoked: boolean; id: string }>(`/api/nodes/access-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  nodeHubLinks: () => json<{ links: SpokeHubLinkStatus[] }>('/api/nodes/hub-links', undefined, true),
+  joinNodeHub: (body: { hubUrl: string; pairToken: string; name?: string }) =>
+    json<{ link: SpokeHubLinkStatus }>('/api/nodes/hub-links/join', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  leaveNodeHub: (body: { target?: string; all?: boolean } = {}) =>
+    json<{ removed: number; links: SpokeHubLinkStatus[] }>('/api/nodes/hub-links/leave', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
 };

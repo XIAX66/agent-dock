@@ -94,6 +94,22 @@ import { withViewTransition } from './companion/effects';
 import { BrandLogo } from './BrandLogo';
 import { BoardWorkspace } from './board/BoardWorkspace';
 import { upsertSessionSnapshot } from './new-session-handoff';
+import {
+  filterSessionsByNode,
+  hasRemoteNodes,
+  isRemoteNodeId,
+  LOCAL_NODE_ID,
+  mergeAggregatedSessions,
+  nodeAgentSummaryToFallbackAgent,
+  syncSessionNodeRegistry
+} from './nodes/node-routing';
+import {
+  NODES_SESSIONS_QUERY_KEY,
+  useNodesAgents,
+  useNodesOverview,
+  useNodesSessions,
+  useNodesStream
+} from './nodes/useNodes';
 
 const PaperReaderPanel = lazy(() => import('./paper-reading/PaperReaderPanel'));
 
@@ -179,13 +195,15 @@ function SessionStateIndicator({ session, size = 12 }: { session: Session; size?
   return <span aria-label={sessionStateLabel(session.state, session.interruptIntent, locale)} className={`h-1.5 w-1.5 shrink-0 rounded-full ${stateTone[session.state] ?? 'bg-zinc-400'}`}/>;
 }
 
-const SessionRow = memo(function SessionRow({ session, agent, botName, parentLabel, active, unread, drag, noteOf, adopted = false, showAgentIcon = true, renameRequest, onSelect, onOpenContextMenu }: { session: Session; agent?: Agent; botName?: string; /** 侧边会话的父会话显示名，供 hover 卡片点出来处。 */ parentLabel?: string; active: boolean; /** 有未查看的新完成/待审批通知时展示柔和轻提示点，点击会话后自动清除。 */ unread?: UnreadSessionNotification; /** 传入即表示这一行可拖拽：项目树里用于排序，时间列表里只用于拖到副屏。 */ drag?: ItemDrag; /** 小猫（主会话）派出或接管的便签会话：行首叠放便签微角标。 */ noteOf?: string; /** 是否由普通会话经小猫接管（纳编）绑定。 */ adopted?: boolean; /** 是否在行首展示 Agent 图标（时间视图展示，项目视图同组会话由分组头承载）。 */ showAgentIcon?: boolean; /** 右键菜单发起改名的请求号。 */ renameRequest?: number; onSelect(sessionId: string): void; onOpenContextMenu(sessionId: string, point: { x: number; y: number }, anchor: HTMLElement): void }) {
+const SessionRow = memo(function SessionRow({ session, agent, botName, parentLabel, active, unread, drag, noteOf, adopted = false, showAgentIcon = true, showNodeBadge = false, renameRequest, onSelect, onOpenContextMenu }: { session: Session; agent?: Agent; botName?: string; /** 侧边会话的父会话显示名，供 hover 卡片点出来处。 */ parentLabel?: string; active: boolean; /** 有未查看的新完成/待审批通知时展示柔和轻提示点，点击会话后自动清除。 */ unread?: UnreadSessionNotification; /** 传入即表示这一行可拖拽：项目树里用于排序，时间列表里只用于拖到副屏。 */ drag?: ItemDrag; /** 小猫（主会话）派出或接管的便签会话：行首叠放便签微角标。 */ noteOf?: string; /** 是否由普通会话经小猫接管（纳编）绑定。 */ adopted?: boolean; /** 是否在行首展示 Agent 图标（时间视图展示，项目视图同组会话由分组头承载）。 */ showAgentIcon?: boolean; /** 多节点聚合视图下在远端会话旁展示克制的节点小标。 */ showNodeBadge?: boolean; /** 右键菜单发起改名的请求号。 */ renameRequest?: number; onSelect(sessionId: string): void; onOpenContextMenu(sessionId: string, point: { x: number; y: number }, anchor: HTMLElement): void }) {
   const locale = useLocale();
   const L = useBi();
+  const isRemote = isRemoteNodeId(session.nodeId);
+  const isOffline = Boolean(isRemote && (session.nodeOffline || session.nodeStale));
   const agentName = agent?.name ?? session.agentId;
   const primary = sessionLabel(session, agent?.name);
   const hoverCard = <SessionHoverCard session={session} agentName={agentName} botName={botName} parentLabel={parentLabel} now={new Date()}/>;
-  const attention = busyStates.has(session.state) || session.state === 'failed';
+  const attention = !isOffline && (busyStates.has(session.state) || session.state === 'failed');
   const unreadDotTone = unread?.kind === 'waiting_approval'
     ? 'bg-orange-500 ui-live-dot'
     : unread?.kind === 'failed'
@@ -198,14 +216,16 @@ const SessionRow = memo(function SessionRow({ session, agent, botName, parentLab
     : unread?.kind === 'failed'
       ? L('运行失败', 'Run failed')
       : L('有新完成回复', 'New completed reply');
-  const trailing = attention
-    ? <SessionStateIndicator session={session} size={12}/>
-    : unread
-      ? <span className="flex items-center gap-1.5">
-          <span className="text-[12px] tabular-nums text-zinc-400 max-md:hidden">{relativeTimeLabel(sessionActivityTime(session), Date.now(), locale)}</span>
-          <span aria-label={unreadLabel} className={`h-2 w-2 shrink-0 rounded-full ${unreadDotTone}`}/>
-        </span>
-      : <span className="text-[12px] tabular-nums text-zinc-400 max-md:hidden">{relativeTimeLabel(sessionActivityTime(session), Date.now(), locale)}</span>;
+  const trailing = isOffline
+    ? <span data-testid={`session-offline-badge-${session.id}`} className="text-[10.5px] font-medium text-zinc-400">{L('离线', 'Offline')}</span>
+    : attention
+      ? <SessionStateIndicator session={session} size={12}/>
+      : unread
+        ? <span className="flex items-center gap-1.5">
+            <span className="text-[12px] tabular-nums text-zinc-400 max-md:hidden">{relativeTimeLabel(sessionActivityTime(session), Date.now(), locale)}</span>
+            <span aria-label={unreadLabel} className={`h-2 w-2 shrink-0 rounded-full ${unreadDotTone}`}/>
+          </span>
+        : <span className="text-[12px] tabular-nums text-zinc-400 max-md:hidden">{relativeTimeLabel(sessionActivityTime(session), Date.now(), locale)}</span>;
   const rowRef = useRef<HTMLDivElement>(null);
   const longPress = useRef<{ timer?: ReturnType<typeof setTimeout>; start?: { x: number; y: number } }>({});
   const longPressed = useRef(false);
@@ -259,11 +279,23 @@ const SessionRow = memo(function SessionRow({ session, agent, botName, parentLab
       if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(session.id); }
     }}
     {...(drag?.props ?? {})}
-    className={`group relative flex h-[34px] w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left transition-[color,background-color,opacity] duration-150 ${active ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-700 hover:bg-zinc-100/60'} ${drag?.dragging ? 'opacity-40' : ''} ${drag?.over ? 'ring-1 ring-zinc-300' : ''}`}
+    data-session-id={session.id}
+    data-node-id={session.nodeId ?? LOCAL_NODE_ID}
+    data-node-offline={isOffline ? 'true' : undefined}
+    className={`group relative flex h-[34px] w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left transition-[color,background-color,opacity] duration-150 ${active ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-700 hover:bg-zinc-100/60'} ${isOffline ? 'opacity-65' : ''} ${drag?.dragging ? 'opacity-40' : ''} ${drag?.over ? 'ring-1 ring-zinc-300' : ''}`}
   >
     <SessionRowLeadingIcons session={session} agent={agent} noteOf={noteOf} adopted={adopted} showAgentIcon={showAgentIcon} active={active}/>
     {/* 行内不再放任何操作图标：重命名和归档都收进右键/长按菜单，避免 hover 时堆一排按钮。 */}
     <SessionTitleEditor session={session} label={primary} nameClassName="min-w-0 flex-1 truncate text-[14px]" editRequest={renameRequest}/>
+    {showNodeBadge && isRemote && (
+      <span
+        data-testid={`session-node-badge-${session.id}`}
+        title={session.nodeName ?? session.nodeId}
+        className="max-w-[68px] shrink-0 truncate rounded border border-zinc-200/80 bg-zinc-50/90 px-1 py-px text-[10px] font-medium leading-[14px] text-zinc-500"
+      >
+        {session.nodeName ?? session.nodeId}
+      </span>
+    )}
     {!noteOf && session.source !== 'assistant-main' && (session.orchestratorMode === 'on' || session.orchestratorMode === 'once') && (
       <Zap key="superagent" size={11} aria-label={session.orchestratorMode === 'once' ? L('单轮 SuperAgent', '1-Turn SuperAgent') : L('SuperAgent 编排模式', 'SuperAgent Mode')} className={`shrink-0 ${session.orchestratorMode === 'on' ? 'text-sky-600 dark:text-sky-400' : 'text-amber-500'}`}/>
     )}
@@ -285,6 +317,7 @@ const SessionRow = memo(function SessionRow({ session, agent, botName, parentLab
   && prev.noteOf === next.noteOf
   && prev.adopted === next.adopted
   && prev.showAgentIcon === next.showAgentIcon
+  && prev.showNodeBadge === next.showNodeBadge
   && prev.renameRequest === next.renameRequest
   && prev.drag?.dragging === next.drag?.dragging
   && prev.drag?.over === next.drag?.over
@@ -310,6 +343,7 @@ export default function App() {
     void qc.cancelQueries({ predicate: shouldCancelOnAccessDenied });
   }, { target: () => window });
   const [sidebarOpen, setSidebarOpen] = useState(false); const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Set<string>>(new Set()); const [collapsedAgentGroups, setCollapsedAgentGroups] = useState<Set<string>>(new Set()); const [sessionFilter, setSessionFilter] = useState('all');
+  const [nodeFilter, setNodeFilter] = useState<string>('all');
   const [boardRoute, setBoardRoute] = useState<{ active: boolean; boardId?: string }>(() => {
     const parsed = parseBoardRoute(window.location.pathname);
     return parsed ? { active: true, ...(parsed.boardId ? { boardId: parsed.boardId } : {}) } : { active: false };
@@ -330,6 +364,29 @@ export default function App() {
   const agents = useQuery({ queryKey: ['agents'], queryFn: () => api.agents(), enabled: !webDenied }); const sessions = useQuery({ queryKey: ['sessions'], queryFn: api.sessions, enabled: !webDenied, refetchInterval: webDenied ? false : 2_000, refetchIntervalInBackground: true }); const larkConfig = useQuery({ queryKey: ['lark-config'], queryFn: api.larkConfig, enabled: !webDenied, refetchInterval: webDenied ? false : 5_000 }); const systemCapabilities = useQuery({ queryKey: ['system-capabilities'], queryFn: api.systemCapabilities, enabled: !webDenied }); const assistantState = useAssistantState(!webDenied);
   const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects, enabled: !webDenied, refetchInterval: webDenied ? false : 30_000 });
   const taskRecoveryConfigQuery = useQuery({ queryKey: ['task-recovery-config'], queryFn: api.taskRecoveryConfig, enabled: !webDenied, staleTime: 30_000, refetchOnWindowFocus: false });
+  const nodesOverview = useNodesOverview(!webDenied);
+  const allNodes = nodesOverview.data?.nodes;
+  const hasRemote = useMemo(() => hasRemoteNodes(allNodes), [allNodes]);
+  useNodesStream(!webDenied && hasRemote);
+  const nodesSessions = useNodesSessions(!webDenied && hasRemote);
+  const nodesAgents = useNodesAgents(!webDenied && hasRemote);
+  useEffect(() => {
+    if (!hasRemote) {
+      if (nodeFilter !== 'all') setNodeFilter('all');
+      return;
+    }
+    if (nodeFilter !== 'all' && nodeFilter !== LOCAL_NODE_ID && !allNodes?.some(node => node.id === nodeFilter)) {
+      setNodeFilter('all');
+    }
+  }, [hasRemote, allNodes, nodeFilter]);
+  const findAgentForSession = useMemoizedFn((session: Pick<Session, 'agentId' | 'nodeId'>): Agent | undefined => {
+    const localMatch = agents.data?.find(item => item.id === session.agentId);
+    if (!isRemoteNodeId(session.nodeId)) return localMatch;
+    const remoteEntry = nodesAgents.data?.nodes.find(entry => entry.nodeId === session.nodeId);
+    const remoteSummary = remoteEntry?.agents.find(item => item.id === session.agentId);
+    if (remoteSummary) return nodeAgentSummaryToFallbackAgent(remoteSummary);
+    return localMatch;
+  });
   const mainSessionId = assistantState.data?.mainSessionId ?? undefined;
   const taskBySessionId = useMemo(() => indexTasksBySession(assistantState.data?.tasks), [assistantState.data?.tasks]);
   const [releaseTarget, setReleaseTarget] = useState<{ sessionId: string }>();
@@ -450,8 +507,14 @@ export default function App() {
   }, [urlApplied, boardRoute.active, currentAppRoute, routeMode, primarySessionId, mainSessionId, activeTab, paneOpen, assistantState.isPending]);
   // 默认按「最后一次对话时间」倒序。updatedAt 会被状态切换（工具、授权、归档）刷新，
   // 用它排会把「最近动过的」压过「最近聊过的」，所以改用 lastMessageAt，旧数据回退 updatedAt。
-  const sortedSessions = useMemo(() => [...(sessions.data ?? [])].sort((left, right) => sessionActivityTime(right).localeCompare(sessionActivityTime(left))), [sessions.data]);
-  const visibleSessions = useMemo(() => sortedSessions.filter(session => session.id !== assistantState.data?.mainSessionId && !session.archivedAt && (sessionFilter === 'all' || sessionFilter === 'local' ? sessionFilter === 'all' || session.source !== 'lark' : session.source === 'lark' && session.sourceId?.startsWith(`${sessionFilter}:`))), [sortedSessions, sessionFilter, assistantState.data?.mainSessionId]);
+  // 多节点态聚合远端会话，同时同步 sessionNodeRegistry 供代理层即时解析远端 nodeId。
+  const mergedSessions = useMemo(() => {
+    syncSessionNodeRegistry(nodesSessions.data, assistantState.data?.tasks);
+    return mergeAggregatedSessions(sessions.data ?? [], nodesSessions.data);
+  }, [sessions.data, nodesSessions.data, assistantState.data?.tasks]);
+  const sortedSessions = useMemo(() => [...mergedSessions].sort((left, right) => sessionActivityTime(right).localeCompare(sessionActivityTime(left))), [mergedSessions]);
+  const nodeFilteredSessions = useMemo(() => (hasRemote ? filterSessionsByNode(sortedSessions, nodeFilter) : sortedSessions), [hasRemote, sortedSessions, nodeFilter]);
+  const visibleSessions = useMemo(() => nodeFilteredSessions.filter(session => session.id !== assistantState.data?.mainSessionId && !session.archivedAt && (sessionFilter === 'all' || sessionFilter === 'local' ? sessionFilter === 'all' || session.source !== 'lark' : session.source === 'lark' && session.sourceId?.startsWith(`${sessionFilter}:`))), [nodeFilteredSessions, sessionFilter, assistantState.data?.mainSessionId]);
   const archivedSessions = useMemo(() => sortedSessions.filter(session => session.archivedAt), [sortedSessions]);
   const archivedSessionIdSet = useMemo(() => new Set(archivedSessions.map(session => session.id)), [archivedSessions]);
   const workspaceGroups = useMemo(() => groupSessions(visibleSessions, agents.data ?? []), [visibleSessions, agents.data]);
@@ -798,6 +861,7 @@ export default function App() {
     archive: async id => {
       const archived = await api.archive(id);
       qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === archived.id ? archived : item));
+      void qc.invalidateQueries({ queryKey: NODES_SESSIONS_QUERY_KEY });
       return archived;
     },
     onChange: setQuickArchive
@@ -819,6 +883,7 @@ export default function App() {
     mutationFn: ({ id, pinned }: { id: string; pinned: boolean }) => api.setSessionPinned(id, pinned),
     onSuccess: (updated, vars) => {
       qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === updated.id ? { ...item, ...updated } : item));
+      void qc.invalidateQueries({ queryKey: NODES_SESSIONS_QUERY_KEY });
       copyToast.show(vars.pinned ? L('已置顶会话', 'Session pinned') : L('已取消置顶', 'Session unpinned'), 'success');
     },
     onError: error => setActionError(error instanceof Error ? error.message : String(error))
@@ -952,7 +1017,7 @@ export default function App() {
     !urlApplied
     || ((routeMode === 'root' || routeMode === 'main') && assistantState.isPending)
     || (routeMode === 'main' && Boolean(mainSessionId) && !primarySession && (assistantState.isFetching || sessions.isPending || sessions.isFetching))
-    || (routeMode === 'session' && Boolean(primarySessionId) && !primarySession && sessions.isPending)
+    || (routeMode === 'session' && Boolean(primarySessionId) && !primarySession && (sessions.isPending || nodesOverview.isPending || (hasRemote && nodesSessions.isPending)))
   );
   const boardRunningCount = useMemo(() => visibleSessions.filter(s => busyStates.has(s.state)).length, [visibleSessions]);
 
@@ -1042,7 +1107,7 @@ export default function App() {
       : (mainSessionId && !assistantState.isSuccess && isLineageSource(session.sourceId, mainSessionId, ancestorIds) && sideChatParentId(session)
           ? (assistantState.data?.companion?.name ?? L('小猫', 'Kitten'))
           : undefined);
-    return <SessionRow key={session.id} session={session} drag={drag} noteOf={noteOf} adopted={Boolean(boundTask?.adopted)} showAgentIcon={options?.showAgentIcon ?? true} agent={agents.data?.find(item => item.id === session.agentId)} botName={larkConfig.data?.bots.find(bot => session.sourceId?.startsWith(`${bot.appId}:`))?.name} parentLabel={parent ? sessionLabel(parent, agents.data?.find(item => item.id === parent.agentId)?.name) : undefined} active={primarySessionId === session.id || tabs.some(tab => (tab.kind === 'session' || tab.kind === 'side-chat') && tab.sessionId === session.id)} unread={localNotifyPrefs.sidebarUnreadDot ? unreadBySession[session.id] : undefined} renameRequest={renameRequest?.sessionId === session.id ? renameRequest.nonce : undefined} onSelect={selectSession} onOpenContextMenu={handleSessionContextMenu}/>;
+    return <SessionRow key={session.id} session={session} drag={drag} noteOf={noteOf} adopted={Boolean(boundTask?.adopted)} showAgentIcon={options?.showAgentIcon ?? true} showNodeBadge={hasRemote} agent={findAgentForSession(session)} botName={larkConfig.data?.bots.find(bot => session.sourceId?.startsWith(`${bot.appId}:`))?.name} parentLabel={parent ? sessionLabel(parent, findAgentForSession(parent)?.name) : undefined} active={primarySessionId === session.id || tabs.some(tab => (tab.kind === 'session' || tab.kind === 'side-chat') && tab.sessionId === session.id)} unread={localNotifyPrefs.sidebarUnreadDot ? unreadBySession[session.id] : undefined} renameRequest={renameRequest?.sessionId === session.id ? renameRequest.nonce : undefined} onSelect={selectSession} onOpenContextMenu={handleSessionContextMenu}/>;
   };
   // TooltipProvider 必须挂在根部：Radix 用它统一管理「同一时刻只显示一个提示」与交错延迟。
   return <TooltipProvider><CompanionNavProvider value={companionNav}><div ref={shellRef} className="ui-shell relative flex h-full overflow-hidden bg-canvas font-sans text-zinc-900">
@@ -1115,6 +1180,61 @@ export default function App() {
           />
         </div>
       </div>
+      {hasRemote && allNodes && (
+        <div
+          data-testid="sidebar-node-filter"
+          role="tablist"
+          aria-label={L('按节点筛选会话', 'Filter sessions by node')}
+          className="mt-1.5 flex min-w-0 items-center gap-1 overflow-x-auto px-2.5 pb-0.5 no-scrollbar"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={nodeFilter === 'all'}
+            data-testid="sidebar-node-pill-all"
+            onClick={() => setNodeFilter('all')}
+            className={`ui-press inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition-colors ${
+              nodeFilter === 'all'
+                ? 'bg-zinc-900 text-white'
+                : 'bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-900'
+            }`}
+          >
+            {L('全部', 'All')}
+          </button>
+          {allNodes.map(node => {
+            const active = nodeFilter === node.id;
+            const dotClass = node.isLocal || node.status === 'online'
+              ? 'bg-emerald-500'
+              : node.status === 'connecting'
+                ? 'bg-amber-500'
+                : node.status === 'revoked'
+                  ? 'bg-red-500'
+                  : 'bg-zinc-400';
+            const offline = !node.isLocal && node.status !== 'online';
+            return (
+              <button
+                key={node.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={`sidebar-node-pill-${node.id}`}
+                data-node-status={node.status}
+                onClick={() => setNodeFilter(node.id)}
+                className={`ui-press inline-flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-[11.5px] font-medium transition-colors ${
+                  active
+                    ? 'bg-zinc-900 text-white'
+                    : offline
+                      ? 'bg-zinc-100/60 text-zinc-400 hover:bg-zinc-200/60 hover:text-zinc-700'
+                      : 'bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-900'
+                }`}
+              >
+                <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`}/>
+                <span className="max-w-[96px] truncate">{node.isLocal ? L('本机', 'Local') : node.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
       {sidebarGroupingMode === 'project' && <div className="ui-view-fade mt-1 min-w-0 px-2">
         <button type="button" onClick={() => openAppDialog('project-import')} className="ui-press flex h-7 w-full items-center gap-1.5 whitespace-nowrap rounded-md border border-dashed border-zinc-300 px-2 text-[12px] font-medium text-zinc-600 hover:border-zinc-400 hover:bg-zinc-100 hover:text-zinc-800"><FolderPlus size={12} className="shrink-0"/><span className="truncate">{L('导入项目', 'Import Project')}</span></button>
       </div>}
@@ -1240,14 +1360,14 @@ export default function App() {
         </div>
       ) : primarySession ? <>
         {/* lg 以下右栏全屏覆盖主区（小屏不并排）；lg 以上并排、宽度可拖拽（PaneHost 负责）。 */}
-        <div className={`flex min-w-0 flex-1 ${paneOpen ? 'max-lg:hidden' : ''}`}><SessionPane key={`primary:${primarySession.id}`} session={primarySession} agent={agents.data?.find(agent => agent.id === primarySession.agentId)} pane="primary" onOpenSidebar={() => setSidebarOpen(true)} paneOpen={paneOpen} onTogglePane={() => { setPaneMenuAnchor(undefined); togglePane(); }} onOpenTerminal={openTerminalPane} liveTerminalActive={primaryLiveTerminalActive} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/></div>
+        <div className={`flex min-w-0 flex-1 ${paneOpen ? 'max-lg:hidden' : ''}`}><SessionPane key={`primary:${primarySession.id}`} session={primarySession} agent={findAgentForSession(primarySession)} pane="primary" onOpenSidebar={() => setSidebarOpen(true)} paneOpen={paneOpen} onTogglePane={() => { setPaneMenuAnchor(undefined); togglePane(); }} onOpenTerminal={openTerminalPane} liveTerminalActive={primaryLiveTerminalActive} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/></div>
         {(paneOpen || mountedTabs.length > 0) && <PaneHost tabs={tabs} mountedTabs={mountedTabs} activeTabId={activeTabId} visible={paneOpen} shortcuts={shortcuts} acceptsDrop={Boolean(dragItem?.sessionId)} onDropSession={() => { const dropped = dragItem?.sessionId; setDragItem(undefined); setDragOverItem(undefined); if (dropped) openSessionInPane(dropped); }} onActivate={activateTab} onClose={closeTab} onAdd={anchor => setPaneMenuAnchor(anchor)} onPick={openPaneKind} onHide={() => { setPaneMenuAnchor(undefined); togglePane(); }}>
           {Object.fromEntries(mountedTabs.map(tab => [tab.id,
             // 终端与文件锚定主会话；会话类标签用自己的 sessionId。三者都是廉价组件
             // （终端/文件只读会话的 cwd，不启进程），所以可以全部常驻挂载。
             tab.kind === 'terminal' ? (() => {
               const target = sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession;
-              return <TerminalPanel key={tab.id} sessionId={target.id} sshHost={target.sshHost} engine={target.engine} herdrPaneId={target.engineMeta?.paneId} active={paneOpen && tab.id === activeTabId} focusNonce={tab.terminalFocusNonce ?? 0}/>;
+              return <TerminalPanel key={tab.id} sessionId={target.id} nodeId={target.nodeId} nodeName={target.nodeName} sshHost={target.sshHost} engine={target.engine} herdrPaneId={target.engineMeta?.paneId} active={paneOpen && tab.id === activeTabId} focusNonce={tab.terminalFocusNonce ?? 0}/>;
             })()
             : tab.kind === 'files' ? <FileExplorerPanel key={tab.id} sessionId={tab.anchorSessionId ?? primarySession.id} cwd={sortedSessions.find(item => item.id === tab.anchorSessionId)?.cwd ?? primarySession.cwd} initialPath={tab.filePath} targetLine={tab.fileLine} targetEndLine={tab.fileEndLine} previewNonce={tab.filePreviewNonce} onClose={() => { setPaneMenuAnchor(undefined); togglePane(); }} disabledReason={(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost ? L(`SSH 远端会话（${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}）暂不支持文件浏览；终端面板可以直接连到远端。`, `File explorer is not yet supported for SSH remote sessions (${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}); use the Terminal panel to connect directly.`) : undefined}/>
             : tab.kind === 'paper' ? (
@@ -1278,7 +1398,7 @@ export default function App() {
               </PaperReaderErrorBoundary>
             )
             : tab.kind === 'raw' ? <RawLogPanel key={tab.id} sessionId={tab.anchorSessionId ?? primarySession.id} active={paneOpen && tab.id === activeTabId}/>
-            : (() => { const session = sortedSessions.find(item => item.id === tab.sessionId); return session ? <SessionPane key={tab.id} session={session} agent={agents.data?.find(agent => agent.id === session.agentId)} pane="secondary" onOpenSidebar={() => setSidebarOpen(true)} onOpenRawLog={openRawLog} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/> : <div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('会话已不存在。', 'Session no longer exists.')}</div>; })()
+            : (() => { const session = sortedSessions.find(item => item.id === tab.sessionId); return session ? <SessionPane key={tab.id} session={session} agent={findAgentForSession(session)} pane="secondary" onOpenSidebar={() => setSidebarOpen(true)} onOpenRawLog={openRawLog} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/> : <div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('会话已不存在。', 'Session no longer exists.')}</div>; })()
           ]))}
         </PaneHost>}
         {/* 副屏整个收起时它带着 hidden、收不到 dragover，所以拖拽期间单独在右缘补一个落点。
@@ -1302,7 +1422,7 @@ export default function App() {
             <div className="h-24 w-full ui-skeleton rounded-xl bg-zinc-100/80"/>
           </div>
         </div>
-      ) : <div className="ui-page relative flex flex-1 justify-center overflow-y-auto px-4 pt-[calc(3.25rem+env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-8 md:py-6"><span className="absolute left-[max(0.75rem,env(safe-area-inset-left))] top-[max(0.75rem,env(safe-area-inset-top))] z-10 md:hidden"><IconButton label={L('打开会话列表', 'Open sidebar')} onClick={() => setSidebarOpen(true)}><Menu size={17}/></IconButton></span><HomeStage editorRef={draftTextareaRef} agents={agents.data ?? []} sessions={sessions.data ?? []} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} onCreated={session => selectSession(session.id)}/></div>}
+      ) : <div className="ui-page relative flex flex-1 justify-center overflow-y-auto px-4 pt-[calc(3.25rem+env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-8 md:py-6"><span className="absolute left-[max(0.75rem,env(safe-area-inset-left))] top-[max(0.75rem,env(safe-area-inset-top))] z-10 md:hidden"><IconButton label={L('打开会话列表', 'Open sidebar')} onClick={() => setSidebarOpen(true)}><Menu size={17}/></IconButton></span><HomeStage editorRef={draftTextareaRef} agents={agents.data ?? []} sessions={sortedSessions} nodes={hasRemote ? allNodes : undefined} defaultNodeId={hasRemote && nodeFilter !== 'all' ? nodeFilter : undefined} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} onCreated={session => selectSession(session.id)}/></div>}
     </main>
     <ExitGate open={Boolean(paneMenuAnchor)} ms={150}>{paneMenuAnchor && <PaneTypeMenu anchor={paneMenuAnchor} shortcuts={shortcuts} onPick={openPaneKind} onClose={() => setPaneMenuAnchor(undefined)}/>}</ExitGate>
     {sessionMenu && (() => {
@@ -1456,7 +1576,7 @@ export default function App() {
           // 重复导入不造第二条记录，用全局 toast 明确告诉用户点的是哪一个。
           if (duplicate) copyToast.show(L(`项目已存在：${project.cwd}`, `Project already exists: ${project.cwd}`), 'info');
         }}/>,
-        search: <SessionSearchDialog agents={agents.data ?? []} sessions={sessions.data ?? []} onClose={closeAppDialog} onOpen={session => { closeAppDialog(); selectSession(session.id); }}/>
+        search: <SessionSearchDialog agents={agents.data ?? []} sessions={sortedSessions} onClose={closeAppDialog} onOpen={session => { closeAppDialog(); selectSession(session.id); }}/>
       }}
     />
     {(() => {
