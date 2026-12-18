@@ -304,6 +304,8 @@ export interface ChannelReplyContext {
   threadId?: string;
   /** 原触发轮次是否在话题内回复（仅原消息在话题内、强制话题模式或显式 group reply-mode=thread 时为 true；群主流顶层消息为 false）。 */
   replyInThread?: boolean;
+  /** 本轮是否由 Agent 显式调用 `group reply-mode --mode thread` 覆写为话题回复（托管群用作显式逃生口，区别于入站 thread_id 或历史 threadCollapse 产生的隐式话题标记）。 */
+  explicitReplyInThread?: boolean;
   /** 群聊下派生子会话过程（milestones / verbose）是否折叠到触发消息的话题内回复（对应 superagent.threadCollapse）。 */
   subtaskThreadCollapse?: boolean;
   /** 发起人 open_id（用于终态精准 @ 提醒）。 */

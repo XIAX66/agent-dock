@@ -20,7 +20,7 @@ import {
 import { SelfUpdateService } from './self-update.js';
 import { buildApp } from './app.js';
 import { createHandoverLookup, createLarkSessionBindingLookup } from './lark/handover-binding.js';
-import { getSessionReplyMode, LarkAgentToolCapabilityRegistry, LarkAgentToolsService, loadOrCreateGroupToolsSigningSecret } from './lark/agent-tools.js';
+import { getSessionReplyMode, LarkAgentToolCapabilityRegistry, LarkAgentToolsService, loadOrCreateGroupToolsSigningSecret, resolveActiveLarkReplyContextWithMode } from './lark/agent-tools.js';
 import { LarkTurnTracker } from './lark/turn-tracker.js';
 import { toLarkBotAuthInput } from './lark/auth.js';
 import { readLarkConfigs } from './lark/config.js';
@@ -254,17 +254,10 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
         ...(input.agentEnv ? { agentEnv: input.agentEnv } : {}),
         ...(input.refresh ? { refresh: true } : {})
       }),
-      resolveActiveReplyContext: sessionId => {
-        const ctx = larkTurnTracker.getActiveSessionReplyContext(sessionId);
-        if (!ctx) return undefined;
-        const replyMode = getSessionReplyMode(sessionId);
-        if (replyMode === 'thread') return { ...ctx, replyInThread: true };
-        if (replyMode === 'direct') {
-          const { threadId: _omitted, ...rest } = ctx;
-          return { ...rest, replyInThread: false };
-        }
-        return ctx;
-      },
+      resolveActiveReplyContext: sessionId => resolveActiveLarkReplyContextWithMode(
+        larkTurnTracker.getActiveSessionReplyContext(sessionId),
+        getSessionReplyMode(sessionId)
+      ),
       onSupervisionDispatched: info => {
         if (info.replyContext) {
           larkTurnTracker.recordTurnReplyContext(info.runtimeTaskId, info.replyContext, info.taskIds);

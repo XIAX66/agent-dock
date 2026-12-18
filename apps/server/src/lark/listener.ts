@@ -271,6 +271,10 @@ type LarkTask = {
   replyMode?: AgentReplyMode;
   /** 侧边对话强制以话题形式回复触发消息（reply_in_thread），无论群聊还是私聊。 */
   forceReplyInThread?: boolean;
+  /** 托管给机器人的专属飞书群（lark-handover:<appId>）：入站始终回到同一挂载会话，出站推卡默认强回群主消息流（仅本轮显式 group reply-mode --mode thread 时放行逃生口）。 */
+  handoverForceMainThread?: boolean;
+  /** 触发源已知位于话题内（如存量话题卡片回调/表情确认，即使 thread_id 未回填）；配合 forceMainThread 跳过 /reply 避免被飞书锁在原话题内。 */
+  forceSendInMainStream?: boolean;
   /** 命中群聊正则监听规则或历史补偿时的上下文。 */
   regexTrigger?: {
     ruleId: string;
@@ -844,12 +848,12 @@ async function materializeLarkResources(messageId: string, prompt: string, resou
 async function sendTaskCard(
   service: Pick<LarkCardService, 'send' | 'reply'>,
   event: LarkMessageEvent,
-  input: Omit<Parameters<LarkCardService['send']>[0], 'chatId'> & { replyInThread?: boolean; forceMainThread?: boolean },
+  input: Omit<Parameters<LarkCardService['send']>[0], 'chatId'> & { replyInThread?: boolean; forceMainThread?: boolean; forceDirectSend?: boolean },
   log?: { warn: (...args: any[]) => void }
 ) {
-  const { forceMainThread, ...cardInput } = input;
+  const { forceMainThread, forceDirectSend, ...cardInput } = input;
   const hasThread = Boolean(event.threadId?.trim());
-  if (forceMainThread && hasThread) {
+  if (forceMainThread && (hasThread || forceDirectSend)) {
     return await service.send({ chatId: event.chatId, ...cardInput });
   }
   if ((event.chatType === 'group' || cardInput.replyInThread || hasThread) && typeof service.reply === 'function') {
@@ -899,11 +903,12 @@ async function sendQuietFinalReply(
   log?: { warn: (...args: any[]) => void },
   forceReplyInThread?: boolean,
   forceMainThread?: boolean,
-  replyInThreadOverride?: boolean
+  replyInThreadOverride?: boolean,
+  forceDirectSend?: boolean
 ): Promise<LarkMessageResult | undefined> {
   const content = text.trim() || '（Agent 未返回最终输出）';
   const hasThread = Boolean(event.threadId?.trim());
-  if (forceMainThread && hasThread) {
+  if (forceMainThread && (hasThread || forceDirectSend)) {
     return await service.sendText({ chatId: event.chatId, text: content });
   }
   const replyInThread = typeof replyInThreadOverride === 'boolean'
@@ -927,7 +932,7 @@ async function deliverTaskFailure(
   service: Pick<LarkCardService, 'send' | 'reply' | 'sendText' | 'replyText'>,
   event: LarkMessageEvent,
   config: Pick<StoredLarkConfig, 'quietReply'>,
-  input: Omit<Parameters<LarkCardService['send']>[0], 'chatId'> & { replyInThread?: boolean; forceMainThread?: boolean },
+  input: Omit<Parameters<LarkCardService['send']>[0], 'chatId'> & { replyInThread?: boolean; forceMainThread?: boolean; forceDirectSend?: boolean },
   log?: { warn: (...args: any[]) => void }
 ): Promise<{ messageId: string }> {
   if (config.quietReply) {
@@ -939,7 +944,7 @@ async function deliverTaskFailure(
       .replace(/`/g, '')
       .replace(/\n{3,}/g, '\n\n')
       .trim() || '（AgentDock 处理失败）';
-    await sendQuietFinalReply(service, event, text, log, input.replyInThread, input.forceMainThread);
+    await sendQuietFinalReply(service, event, text, log, input.replyInThread, input.forceMainThread, undefined, input.forceDirectSend);
     return { messageId: '' };
   }
   return await sendTaskCard(service, event, input, log);
@@ -1994,6 +1999,30 @@ export class LarkMessageCoordinator {
     });
   }
 
+  /**
+   * 判定目标 `(appId, chatId, sessionId)` 是否归属该群的托管会话（`lark-handover:<appId>`）：
+   * - 命中当前托管群映射（含主会话血缘交接前的同家族旧代会话）才返回 true；
+   * - 托管群内的 `/btw` 侧聊会话（不同 sessionId）或其他独立会话返回 false，互不干扰。
+   */
+  private async isHandoverBoundSession(appId: string, chatId: string, sessionId?: string): Promise<boolean> {
+    if (!appId || !chatId || !chatId.startsWith('oc_') || !this.cardMappings) return false;
+    try {
+      const resolved = await this.resolveHandoverForChat(appId, chatId);
+      if (!resolved) return false;
+      if (!sessionId) return true;
+      if (resolved.sessionId === sessionId || resolved.migratedFromSessionId === sessionId) return true;
+      const lineage = this.getLineage?.() ?? [];
+      if (lineage.length) {
+        const resolvedCat = lineage.find(cat => cat.sessionId === resolved.sessionId);
+        const targetCat = lineage.find(cat => cat.sessionId === sessionId);
+        if (resolvedCat && targetCat && resolvedCat.familyId === targetCat.familyId) return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   private get resolvedOutputPlugins(): OutputPluginService | undefined {
     return this.outputPlugins ?? this.askUserQuestion?.outputPlugins;
   }
@@ -2374,12 +2403,16 @@ export class LarkMessageCoordinator {
     if (!this.cardMappings || !task.sessionId || !task.cardMessageId || !task.startedAt) return;
     const cardTaskName = task.taskDisplayName ?? formatLarkCardTaskName(task.prompt, task.regexTrigger);
     const hasThread = Boolean(task.event.threadId?.trim());
-    const forceMainFromThread = task.regexTrigger?.replyMode === 'main' && hasThread;
+    const defaultForceMain = task.regexTrigger?.replyMode === 'main' || Boolean(task.handoverForceMainThread);
+    const effectiveForceMain = task.replyMode === 'thread' ? false : defaultForceMain;
+    const forceMainFromThread = effectiveForceMain && (hasThread || Boolean(task.forceSendInMainStream));
     const resolvedReplyInThread = task.replyMode
       ? task.replyMode === 'thread'
-      : task.regexTrigger
-        ? task.regexTrigger.replyMode === 'thread'
-        : Boolean(task.forceReplyInThread || hasThread);
+      : effectiveForceMain
+        ? false
+        : task.regexTrigger
+          ? task.regexTrigger.replyMode === 'thread'
+          : Boolean(task.forceReplyInThread || hasThread);
     const badgeVariant = this.larkOriginBadgeVariantForTask(task);
     const extra: PersistedLarkCardTask = {
       app_id: task.config.appId,
@@ -2396,9 +2429,11 @@ export class LarkMessageCoordinator {
         reply_message_id: task.event.messageId,
         ...(task.replyMode
           ? { reply_in_thread: task.replyMode === 'thread' }
-          : task.regexTrigger
-            ? { reply_in_thread: task.regexTrigger.replyMode === 'thread' }
-            : (task.forceReplyInThread || hasThread) ? { reply_in_thread: true } : {}),
+          : effectiveForceMain
+            ? { reply_in_thread: false }
+            : task.regexTrigger
+              ? { reply_in_thread: task.regexTrigger.replyMode === 'thread' }
+              : (task.forceReplyInThread || hasThread) ? { reply_in_thread: true } : {}),
         ...(resolvedReplyInThread && hasThread ? { thread_id: task.event.threadId!.trim() } : {})
       } : {}),
       started_at: task.startedAt
@@ -3031,9 +3066,20 @@ export class LarkMessageCoordinator {
     const watchGroupKey = matchedWatch
       ? `watch:${event.chatId}:${matchedWatch.correlationKey}`
       : undefined;
+    let resolvedHandover: Awaited<ReturnType<LarkMessageCoordinator['resolveHandoverForChat']>> | undefined;
+    if (!isSideChat && !matchedRegex && !matchedWatch && !continueRegexThread && this.cardMappings) {
+      // 「托管给机器人」：每次入站均核对最新绑定（含主会话血缘自愈），
+      // 避免内存缓存停留在已退休旧主会话导致该群静默退化成普通群。
+      try {
+        resolvedHandover = await this.resolveHandoverForChat(config.appId, event.chatId);
+      } catch (error) {
+        this.log.warn({ error, appId: config.appId, chatId: event.chatId }, '读取托管绑定失败，按普通会话处理');
+      }
+    }
+    const handoverForceMainThread = event.chatType === 'group' && Boolean(resolvedHandover);
     const groupKey = isSideChat
       ? `side-chat:${event.chatId}:${existingSideThread ? existingSideThread.key : triggerRootId}`
-      : (watchGroupKey ?? regexGroupKey ?? mainGroupKey);
+      : (watchGroupKey ?? regexGroupKey ?? (resolvedHandover ? `${event.chatId}:handover` : mainGroupKey));
     const group = this.groups.get(groupKey) ?? { tail: Promise.resolve() };
     if (existingSideThread) {
       group.boundSessionId = existingSideThread.sessionId;
@@ -3047,30 +3093,21 @@ export class LarkMessageCoordinator {
       group.boundSessionId = continueRegexThread.sessionId;
     } else if (matchedRegex?.existingSessionId && matchedRegex.rule.replyMode === 'thread') {
       group.boundSessionId = matchedRegex.existingSessionId;
-    } else if (!isSideChat && !matchedRegex && !matchedWatch && !continueRegexThread && this.cardMappings) {
-      // 「托管给机器人」：每次入站均核对最新绑定（含主会话血缘自愈），
-      // 避免内存缓存停留在已退休旧主会话导致该群静默退化成普通群。
-      try {
-        const resolved = await this.resolveHandoverForChat(config.appId, event.chatId);
-        if (resolved) {
-          if (group.boundSessionId !== resolved.sessionId) {
-            group.boundSessionId = resolved.sessionId;
-            group.sessionId = undefined;
-            group.sessionConfigKey = undefined;
-            if (group.staticPrompt && group.staticPrompt.sessionId !== resolved.sessionId) {
-              group.staticPrompt = undefined;
-            }
-          }
-          if (resolved.migratedFromSessionId) {
-            this.rebindHandoverSession({
-              fromSessionIds: [resolved.migratedFromSessionId],
-              toSessionId: resolved.sessionId,
-              chatIds: [event.chatId]
-            });
-          }
+    } else if (resolvedHandover) {
+      if (group.boundSessionId !== resolvedHandover.sessionId) {
+        group.boundSessionId = resolvedHandover.sessionId;
+        group.sessionId = undefined;
+        group.sessionConfigKey = undefined;
+        if (group.staticPrompt && group.staticPrompt.sessionId !== resolvedHandover.sessionId) {
+          group.staticPrompt = undefined;
         }
-      } catch (error) {
-        this.log.warn({ error, appId: config.appId, chatId: event.chatId }, '读取托管绑定失败，按普通会话处理');
+      }
+      if (resolvedHandover.migratedFromSessionId) {
+        this.rebindHandoverSession({
+          fromSessionIds: [resolvedHandover.migratedFromSessionId],
+          toSessionId: resolvedHandover.sessionId,
+          chatIds: [event.chatId]
+        });
       }
     }
 
@@ -3085,6 +3122,7 @@ export class LarkMessageCoordinator {
       events: [],
       turn: 0,
       ...(isSideChat || matchedRegex?.rule.replyMode === 'thread' || matchedWatch?.rule.reply === 'thread' || Boolean(continueRegexThread) ? { forceReplyInThread: true } : {}),
+      ...(handoverForceMainThread ? { handoverForceMainThread: true } : {}),
       ...(matchedWatch ? { watchTrigger: matchedWatch } : {}),
       ...(matchedRegex ? {
         regexTrigger: {
@@ -4231,9 +4269,11 @@ export class LarkMessageCoordinator {
         ? plugin.summarizeInteraction(params.payload)
         : tShared(locale, 'lark.plugin.respondedSummary', { name: plugin.name });
 
+      const isHandoverTarget = (record.chatType || 'group') === 'group'
+        && await this.isHandoverBoundSession(record.appId, record.chatId, record.sessionId);
       let resolvedThreadId = record.threadId?.trim() || undefined;
       let resolvedRootId = record.rootId?.trim() || undefined;
-      if ((record.replyInThread || resolvedThreadId) && !resolvedThreadId) {
+      if (!isHandoverTarget && (record.replyInThread || resolvedThreadId) && !resolvedThreadId) {
         const backfilled = await this.resolveMessageThreadMetadata({
           appId: record.appId,
           chatId: record.chatId,
@@ -4290,7 +4330,12 @@ export class LarkMessageCoordinator {
         events: [],
         turn: 0,
         sessionId: record.sessionId,
-        ...(record.replyInThread || resolvedThreadId ? { forceReplyInThread: true } : {}),
+        ...(isHandoverTarget
+          ? {
+              handoverForceMainThread: true,
+              ...(record.replyInThread || resolvedThreadId ? { forceSendInMainStream: true } : {})
+            }
+          : (record.replyInThread || resolvedThreadId ? { forceReplyInThread: true } : {})),
         origin: params.origin,
         agentPromptOverride: params.agentPrompt,
         clientMessageId: params.clientMessageId,
@@ -4674,11 +4719,14 @@ export class LarkMessageCoordinator {
       if (task.cardMessageId !== targetMessageId || task.config.appId !== appId) continue;
       if (task.state !== 'completed') return { kind: 'not_awaiting' };
       if (!task.sessionId) return { kind: 'not_awaiting' };
+      const defaultForceMain = task.regexTrigger?.replyMode === 'main' || Boolean(task.handoverForceMainThread);
       const resolvedReplyInThread = task.replyMode
         ? task.replyMode === 'thread'
-        : task.regexTrigger
-          ? task.regexTrigger.replyMode === 'thread'
-          : Boolean(task.forceReplyInThread || task.event.threadId?.trim());
+        : defaultForceMain
+          ? false
+          : task.regexTrigger
+            ? task.regexTrigger.replyMode === 'thread'
+            : Boolean(task.forceReplyInThread || task.event.threadId?.trim());
       return {
         kind: 'bot_reply',
         sessionId: task.sessionId,
@@ -4923,6 +4971,8 @@ export class LarkMessageCoordinator {
             messageId: event.messageId
           };
         }
+        const isHandoverPluginCard = pluginCard.chatType !== 'p2p'
+          && await this.isHandoverBoundSession(config.appId, pluginCard.chatId, pluginCard.sessionId);
         const acked = reactionConfig.ackReply
           ? await sendReactionConfirmationAck({
               service: this.service,
@@ -4930,7 +4980,7 @@ export class LarkMessageCoordinator {
               appId: config.appId,
               messageId: event.messageId,
               chatType: pluginCard.chatType,
-              replyInThread: pluginCard.chatType !== 'p2p',
+              replyInThread: pluginCard.chatType !== 'p2p' && !isHandoverPluginCard,
               actorName: submitted.actedBy ?? event.operatorId,
               intent,
               emoji,
@@ -4993,7 +5043,7 @@ export class LarkMessageCoordinator {
               appId: config.appId,
               messageId: event.messageId,
               chatType: task.event.chatType,
-              replyInThread: task.event.chatType !== 'p2p',
+              replyInThread: task.event.chatType !== 'p2p' && !task.handoverForceMainThread,
               actorName: actorName ?? event.operatorId,
               intent,
               emoji,
@@ -5114,9 +5164,11 @@ export class LarkMessageCoordinator {
         group.boundSessionId = botTarget.sessionId;
       }
 
+      const isHandoverTarget = (botTarget.chatType || 'group') === 'group'
+        && await this.isHandoverBoundSession(config.appId, botTarget.chatId, botTarget.sessionId);
       let botTargetThreadId = botTarget.threadId?.trim() || undefined;
       let botTargetRootId = botTarget.rootId?.trim() || undefined;
-      if (botTarget.replyInThread && !botTargetThreadId) {
+      if (!isHandoverTarget && botTarget.replyInThread && !botTargetThreadId) {
         const backfilled = await this.resolveMessageThreadMetadata({
           appId: config.appId,
           chatId: botTarget.chatId,
@@ -5154,7 +5206,12 @@ export class LarkMessageCoordinator {
         events: [],
         turn: 0,
         sessionId: botTarget.sessionId,
-        ...(botTarget.replyInThread || botTargetThreadId ? { forceReplyInThread: true } : {}),
+        ...(isHandoverTarget
+          ? {
+              handoverForceMainThread: true,
+              ...(botTarget.replyInThread || botTargetThreadId ? { forceSendInMainStream: true } : {})
+            }
+          : (botTarget.replyInThread || botTargetThreadId ? { forceReplyInThread: true } : {})),
         origin: 'emoji',
         agentPromptOverride: agentPrompt,
         clientMessageId: larkReactionConfirmClientMessageId(config.appId, event.messageId),
@@ -5203,7 +5260,7 @@ export class LarkMessageCoordinator {
             appId: config.appId,
             messageId: event.messageId,
             chatType: botTarget.chatType,
-            replyInThread: botTarget.chatType !== 'p2p',
+            replyInThread: botTarget.chatType !== 'p2p' && !isHandoverTarget,
             actorName: actorName ?? event.operatorId,
             intent,
             emoji,
@@ -5490,11 +5547,11 @@ export class LarkMessageCoordinator {
         ? '用户开启了侧边对话，但未输入具体问题。请简短说明侧边对话已就绪，用户可在本话题中继续提问。'
         : await this.buildEmptyMessageFallback(event, config);
     }
-    const forceMainThread = task.regexTrigger?.replyMode === 'main';
+    const forceMainThread = task.regexTrigger?.replyMode === 'main' || Boolean(task.handoverForceMainThread);
     const replyDeliveryOpt = task.forceReplyInThread
       ? { replyInThread: true }
       : forceMainThread
-        ? { replyInThread: false, forceMainThread: true }
+        ? { replyInThread: false, forceMainThread: true, ...(task.forceSendInMainStream ? { forceDirectSend: true } : {}) }
         : {};
     let prompt = task.prompt;
     let cardTaskName = task.taskDisplayName ?? formatLarkCardTaskName(prompt, task.regexTrigger);
@@ -6137,7 +6194,9 @@ export class LarkMessageCoordinator {
             tShared(getActiveServerLocale(), 'lark.card.steeredDefault'),
             this.log,
             task.forceReplyInThread,
-            forceMainThread
+            forceMainThread,
+            undefined,
+            task.forceSendInMainStream
           ).catch(error => this.log.warn({ error, taskId: task.id }, '发送静默轮中引导提示失败'));
           return;
         }
@@ -6164,10 +6223,22 @@ export class LarkMessageCoordinator {
           );
         }
       }
-      const defaultReplyInThread = task.regexTrigger
-        ? task.regexTrigger.replyMode === 'thread'
-        : Boolean(task.forceReplyInThread || event.threadId?.trim());
+      const defaultReplyInThread = forceMainThread
+        ? false
+        : task.regexTrigger
+          ? task.regexTrigger.replyMode === 'thread'
+          : Boolean(task.forceReplyInThread || event.threadId?.trim());
       const resolvedReplyInThread = agentReplyMode ? agentReplyMode === 'thread' : defaultReplyInThread;
+      const effectiveForceMainThread = agentReplyMode === 'thread' ? false : forceMainThread;
+      // 交互插件卡片调用 `replyInteractiveCard` 时：
+      // - 正则 main 规则保持直发群主消息流；
+      // - 托管群中若触发消息位于话题内（含存量话题卡片回调/表情确认），跳过 `/reply` 改走 `sendInteractiveCard` 逃回群主消息流；
+      // - 若触发消息本就在群主消息流，则 `replyInteractiveCard(..., replyInThread: false)` 直接在主消息流引用回复（与 sendTaskCard / sendQuietFinalReply 一致）。
+      const pluginForceMainThread = agentReplyMode === 'thread'
+        ? false
+        : task.regexTrigger?.replyMode === 'main'
+          ? true
+          : Boolean(task.handoverForceMainThread && (event.threadId?.trim() || task.forceSendInMainStream));
       const resolvedThreadMeta = () => ({
         threadId: resolvedReplyInThread ? (event.threadId?.trim() || undefined) : undefined,
         rootId: resolvedReplyInThread ? (event.rootId?.trim() || undefined) : undefined
@@ -6220,8 +6291,9 @@ export class LarkMessageCoordinator {
                 reply,
                 this.log,
                 task.forceReplyInThread,
-                forceMainThread,
-                agentReplyMode ? resolvedReplyInThread : undefined
+                effectiveForceMainThread,
+                agentReplyMode ? resolvedReplyInThread : undefined,
+                task.forceSendInMainStream
               );
               lastQuietError = undefined;
               break;
@@ -6269,7 +6341,7 @@ export class LarkMessageCoordinator {
             chatType: event.chatType,
             replyToMessageId: event.messageId,
             replyInThread: resolvedReplyInThread,
-            forceMainThread,
+            forceMainThread: pluginForceMainThread,
             ...(quietThreadMeta.threadId ? { threadId: quietThreadMeta.threadId } : {}),
             ...(quietThreadMeta.rootId ? { rootId: quietThreadMeta.rootId } : {}),
             pluginId: extractedPlugin.pluginId,
@@ -6358,7 +6430,7 @@ export class LarkMessageCoordinator {
           chatType: event.chatType,
           replyToMessageId: event.messageId,
           replyInThread: resolvedReplyInThread,
-          forceMainThread,
+          forceMainThread: pluginForceMainThread,
           ...(finalThreadMeta.threadId ? { threadId: finalThreadMeta.threadId } : {}),
           ...(finalThreadMeta.rootId ? { rootId: finalThreadMeta.rootId } : {}),
           pluginId: extractedPlugin.pluginId,
@@ -6405,7 +6477,14 @@ export class LarkMessageCoordinator {
 - App ID：${config.appId}${config.workspace ? `\n- 工作区：${config.workspace}` : ''}${currentChatLine}${otherChatsLine}
 - 在飞书消息里 @ 机器人（app）时，text 格式的 <at> 标签不会被解析（会原样显示）。需要 @ 机器人时使用 group send --to <机器人名称或其 open_id>，AgentDock 会自动以 post 格式提及对方；如需手动构造，post 的 at 元素为 {"tag":"at","user_id":"<对方 open_id>","user_name":"<名字>"}。user_id 必须是 ou_ 开头的 open_id（机器人也用 open_id）：填 app_id 或留空时，飞书只会把它显示成蓝色文字，不会通知任何人。open_id 通过 group peers / group members 获取；cli_ 开头的 app_id 只能用于识别机器人，不能作为 @ 目标。`);
     if (event.chatType === 'group') {
-      staticInjected.push(`[AgentDock 飞书回复方式]
+      staticInjected.push(task.handoverForceMainThread
+        ? `[AgentDock 飞书回复方式]
+- 当前群为会话挂载专属群（托管群）：无论用户在群主消息流还是话题内回复，都会回到当前同一会话；系统默认统一将所有卡片与回复推送到群主消息流，不会在话题内继续推卡。
+- 如果本轮确需将结果发回话题内，可以在回复前显式调用：group reply-mode --mode thread
+  - thread：本轮显式覆盖为在话题中回复（创建/加入话题）
+  - direct：直接回复到群聊主流（托管群默认行为）
+- 该设置仅对当前任务生效；大多数情况下遵循默认的群主消息流推送即可。`
+        : `[AgentDock 飞书回复方式]
 - 默认情况下，AgentDock 会根据消息上下文决定回复方式：话题内的回复会在话题中回复，顶层消息会直接回复。
 - 如果你希望改变本次最终结果卡片的回复方式，可以在回复前调用：group reply-mode --mode thread|direct
   - thread：在话题中回复（创建/加入话题）
@@ -6428,13 +6507,17 @@ export class LarkMessageCoordinator {
       const currentThreadId = event.threadId?.trim();
       const inThreadTurn = !forceMainThread && Boolean(task.forceReplyInThread || currentThreadId);
       const threadIdDisplay = currentThreadId
-        ? currentThreadId
+        ? (task.handoverForceMainThread
+            ? `${currentThreadId}（来源话题上下文；托管群默认回复到群主消息流）`
+            : currentThreadId)
         : inThreadTurn
           ? `位于消息 ${event.messageId} 所属话题内（thread_id 暂未获取）`
           : '事件未提供（当前位于群主消息流）';
       const replyGuidance = inThreadTurn
         ? `- 当前消息位于话题内：延续当前讨论或回答当前提问请务必使用 group send '...' --reply-to ${event.messageId} --in-thread（不要漏传 --in-thread 导致发回群主消息流）`
-        : `- 延续当前讨论或回答当前提问：当前在群主消息流，直接 group send '...'（或 --reply-to ${event.messageId} 引用回复，无需 --in-thread）；仅在明确需要开启新话题讨论时再加 --reply-to ${event.messageId} --in-thread`;
+        : task.handoverForceMainThread && currentThreadId
+          ? `- 当前为会话挂载专属群（托管群），虽然触发消息来自话题（thread_id: ${currentThreadId}），但默认回复统一发往群主消息流：请直接使用 group send '...' 发往群主消息流，不要加 --reply-to ${event.messageId} 或 --in-thread（飞书对话题子消息使用 --reply-to 会落回话题内）；仅在确需回到原话题回复时，才显式加 --reply-to ${event.messageId} --in-thread 或先调用 group reply-mode --mode thread`
+          : `- 延续当前讨论或回答当前提问：当前在群主消息流，直接 group send '...'（或 --reply-to ${event.messageId} 引用回复，无需 --in-thread）；仅在明确需要开启新话题讨论时再加 --reply-to ${event.messageId} --in-thread`;
       dynamicInjected.push(`[AgentDock 飞书当前消息 · 系统上下文]
 - 当前消息 message_id：${event.messageId}
 - 当前消息 thread_id：${threadIdDisplay}
@@ -6621,7 +6704,7 @@ ${replyGuidance}
           const queuedAhead = runtimeTask.queuedAhead!;
           const queuedStartedAt = Date.now();
           if (effectiveQuietReply) {
-            await sendQuietFinalReply(this.service, event, `已收到请求，前面还有 ${queuedAhead} 个任务，完成后我会把结果发到这里。`, this.log, task.forceReplyInThread, forceMainThread);
+            await sendQuietFinalReply(this.service, event, `已收到请求，前面还有 ${queuedAhead} 个任务，完成后我会把结果发到这里。`, this.log, task.forceReplyInThread, forceMainThread, undefined, task.forceSendInMainStream);
           } else {
             const pushQueuedCard = () => {
               if (this.stopped || active || settled || settling || task.state !== 'queued') return Promise.resolve();

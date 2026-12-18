@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
-import { AGENTDOCK_RUNTIME_ENV_KEYS, type ConfigRepository, type Session, type SessionRepository } from '@agent-dock/agent-dock-shared';
+import { AGENTDOCK_RUNTIME_ENV_KEYS, type ChannelReplyContext, type ConfigRepository, type Session, type SessionRepository } from '@agent-dock/agent-dock-shared';
 import { DESKTOP_CLI_COMMAND_ENV, isElectronExecutable, posixShellQuote, windowsCmdLiteralQuote } from '../desktop-bridge.js';
 import { parseLarkMessageContent } from './message-content.js';
 import { larkCredentialFingerprint, toLarkBotAuthInput } from './auth.js';
@@ -330,6 +330,24 @@ export function getSessionReplyMode(sessionId: string): AgentReplyMode | undefin
 
 export function clearSessionReplyMode(sessionId: string) {
   sessionReplyModes.delete(sessionId);
+}
+
+/**
+ * 将当前轮次通过 `group reply-mode --mode thread|direct` 显式指定的回复方式合并进活跃的渠道回复上下文：
+ * - `thread`：同时置 `replyInThread: true` 与 `explicitReplyInThread: true`（托管群显式逃生口）；
+ * - `direct`：清掉 `threadId` 与 `explicitReplyInThread` 并置 `replyInThread: false`。
+ */
+export function resolveActiveLarkReplyContextWithMode(
+  ctx: ChannelReplyContext | undefined,
+  replyMode: AgentReplyMode | undefined
+): ChannelReplyContext | undefined {
+  if (!ctx) return undefined;
+  if (replyMode === 'thread') return { ...ctx, replyInThread: true, explicitReplyInThread: true };
+  if (replyMode === 'direct') {
+    const { threadId: _omitted, explicitReplyInThread: _omittedExplicit, ...rest } = ctx;
+    return { ...rest, replyInThread: false };
+  }
+  return ctx;
 }
 
 export class LarkAgentToolsService {

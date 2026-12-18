@@ -1283,11 +1283,15 @@ export class LarkTurnSyncService {
     taskId?: string
   ): Promise<ResolvedSyncTarget | undefined> {
     // 1. 优先命中异步督办轮次绑定的持久化来源渠道上下文（支持任意 SuperAgent 会话与 Issue #104 跨群路由精确回推）。
+    //    托管群（kind === 'handover' 且命中同一 appId/chatId）默认强回群主消息流，仅显式 group reply-mode --mode thread（explicitReplyInThread）才放行进话题。
     const trackedCtx = this.options.turnTracker.getTurnReplyContext(taskId);
     if (trackedCtx?.replyContext) {
       const ctx = trackedCtx.replyContext;
-      const useThread = ctx.chatType === 'group' && Boolean(ctx.replyInThread && (ctx.threadId || ctx.triggerMessageId));
       const baseBinding = await this.bindingLookup(sessionId, hint).catch(() => undefined);
+      const isHandoverTarget = baseBinding?.kind === 'handover' && baseBinding.appId === ctx.appId && baseBinding.chatId === ctx.chatId;
+      const useThread = ctx.chatType === 'group'
+        && Boolean(ctx.replyInThread && (ctx.threadId || ctx.triggerMessageId))
+        && (!isHandoverTarget || Boolean(ctx.explicitReplyInThread));
       return {
         appId: ctx.appId,
         chatId: ctx.chatId,
@@ -1324,12 +1328,20 @@ export class LarkTurnSyncService {
     }
 
     // 3. 派生侧边子会话过程同步（仅当用户将机器人子会话过程可见性设为 `verbose` 时启用；
-    //    仅当原触发消息在话题内或显式开启 `superagent.threadCollapse` 时折叠进话题）。
+    //    仅当原触发消息在话题内或显式开启 `superagent.threadCollapse` 时折叠进话题；
+    //    若归属会话绑定到同一托管群，默认仍强回群主线程，仅显式 explicitReplyInThread 放行）。
     if (this.options.assistant && (!hint?.sessionSource || hint.sessionSource === 'side-chat')) {
       const subtask = this.options.assistant.findTaskBySession(sessionId);
       const ctx = subtask?.replyContext;
       if (subtask && ctx?.subtaskVisibility === 'verbose') {
-        const useThread = ctx.chatType === 'group' && Boolean((ctx.replyInThread || ctx.subtaskThreadCollapse) && (ctx.threadId || ctx.triggerMessageId));
+        const ownerSessionId = subtask.ownerSessionId ?? this.options.assistant.mainSessionId;
+        const ownerBinding = ownerSessionId
+          ? await this.bindingLookup(ownerSessionId).catch(() => undefined)
+          : undefined;
+        const isHandoverTarget = ownerBinding?.kind === 'handover' && ownerBinding.appId === ctx.appId && ownerBinding.chatId === ctx.chatId;
+        const useThread = ctx.chatType === 'group'
+          && Boolean((ctx.replyInThread || ctx.subtaskThreadCollapse) && (ctx.threadId || ctx.triggerMessageId))
+          && (!isHandoverTarget || Boolean(ctx.explicitReplyInThread));
         return {
           appId: ctx.appId,
           chatId: ctx.chatId,
@@ -1439,7 +1451,14 @@ export class LarkTurnSyncService {
       const oldest = this.sentMilestones.values().next().value;
       if (oldest) this.sentMilestones.delete(oldest);
     }
-    const useThread = ctx.chatType === 'group' && Boolean((ctx.replyInThread || ctx.subtaskThreadCollapse) && (ctx.threadId || ctx.triggerMessageId));
+    const ownerSessionId = task.ownerSessionId ?? this.options.assistant?.mainSessionId;
+    const ownerBinding = ownerSessionId
+      ? await this.bindingLookup(ownerSessionId).catch(() => undefined)
+      : undefined;
+    const isHandoverTarget = ownerBinding?.kind === 'handover' && ownerBinding.appId === ctx.appId && ownerBinding.chatId === ctx.chatId;
+    const useThread = ctx.chatType === 'group'
+      && Boolean((ctx.replyInThread || ctx.subtaskThreadCollapse) && (ctx.threadId || ctx.triggerMessageId))
+      && (!isHandoverTarget || Boolean(ctx.explicitReplyInThread));
     const target: SyncDeliveryTarget = {
       appId: ctx.appId,
       chatId: ctx.chatId,
