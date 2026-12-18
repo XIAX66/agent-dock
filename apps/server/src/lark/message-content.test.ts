@@ -288,4 +288,103 @@ describe('parseLarkMessageContent', () => {
     expect(parsed.text).not.toContain('[图片]');
     expect(parsed.resources).toEqual([]);
   });
+
+  it('detects English and multilingual Card 2.0 downgraded shells plus structural fallback without Card 1.0 false positives (#128)', async () => {
+    // 1. 英文租户官方降级壳（无 please，使用 app version）
+    const enOfficialShell = JSON.stringify({
+      title: '[持续中][warning][已确认]【直播涉政】router 强依赖服务报错>5%',
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_02abc_rocket' },
+        { tag: 'text', text: 'Upgrade to the latest app version to view the content' },
+        { tag: 'text', text: '' }
+      ]]
+    });
+    expect(isCard2DowngradedShell(enOfficialShell)).toBe(true);
+    const parsedEn = await parseLarkMessageContent('interactive', enOfficialShell);
+    expect(parsedEn.text).toBe(
+      '[持续中][warning][已确认]【直播涉政】router 强依赖服务报错>5%\n\nUpgrade to the latest app version to view the content'
+    );
+    expect(parsedEn.text).not.toContain('[图片]');
+    expect(parsedEn.resources).toEqual([]);
+
+    // 2. 常见中/英/日/韩降级文案变体
+    const variants = [
+      'Please upgrade to the latest client to view the content',
+      'Update to the latest version to view this content',
+      'Upgrade your app to a newer version',
+      '请升级客户端',
+      '請升級至最新版本客戶端，以查看內容',
+      '最新バージョンにアップグレードしてコンテンツを表示してください',
+      'アプリを最新バージョンにアップデートしてください',
+      '최신 버전으로 업그레이드하여 콘텐츠를 확인하세요'
+    ];
+    for (const text of variants) {
+      const shell = JSON.stringify({
+        title: 'Alert',
+        elements: [[
+          { tag: 'img', image_key: 'img_v3_rocket' },
+          { tag: 'text', text }
+        ]]
+      });
+      expect(isCard2DowngradedShell(shell)).toBe(true);
+    }
+
+    // 3. 未知语言降级壳：依靠嵌套二维数组 + img + 简短 text 的结构信号兜底
+    const unknownLangShell = JSON.stringify({
+      title: 'Service Alert',
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_rocket_placeholder' },
+        { tag: 'text', text: "Veuillez mettre à jour l'application vers la dernière version" },
+        { tag: 'text', text: '' }
+      ]]
+    });
+    expect(isCard2DowngradedShell(unknownLangShell)).toBe(true);
+    const parsedUnknown = await parseLarkMessageContent('interactive', unknownLangShell);
+    expect(parsedUnknown.resources).toEqual([]);
+    expect(parsedUnknown.text).not.toContain('[图片]');
+
+    // 4. 负样本：普通 Card 1.0（即使无 header 且正文包含 upgrade 文案）不应误判
+    const card1DivWithoutHeader = JSON.stringify({
+      elements: [
+        { tag: 'img', img_key: 'img_v3_real_chart' },
+        { tag: 'div', text: { tag: 'plain_text', content: 'Upgrade to the latest app version to view the content' } }
+      ]
+    });
+    expect(isCard2DowngradedShell(card1DivWithoutHeader)).toBe(false);
+
+    const card1MarkdownWithoutHeader = JSON.stringify({
+      elements: [
+        { tag: 'markdown', content: 'Please upgrade to the latest app version' }
+      ]
+    });
+    expect(isCard2DowngradedShell(card1MarkdownWithoutHeader)).toBe(false);
+
+    const card1WithConfig = JSON.stringify({
+      config: { wide_screen_mode: true },
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_chart' },
+        { tag: 'text', text: 'Upgrade to the latest app version to view the content' }
+      ]]
+    });
+    expect(isCard2DowngradedShell(card1WithConfig)).toBe(false);
+
+    // 5. 负样本：非降级壳的嵌套结构（无 img、含链接/交互标签、或超长文本）不应误判
+    expect(isCard2DowngradedShell(JSON.stringify({
+      elements: [[{ tag: 'text', text: '只是一行普通文本' }]]
+    }))).toBe(false);
+
+    expect(isCard2DowngradedShell(JSON.stringify({
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_pic' },
+        { tag: 'a', text: '查看详情', href: 'https://example.com' }
+      ]]
+    }))).toBe(false);
+
+    expect(isCard2DowngradedShell(JSON.stringify({
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_pic' },
+        { tag: 'text', text: 'A'.repeat(250) }
+      ]]
+    }))).toBe(false);
+  });
 });

@@ -4881,4 +4881,105 @@ describe('Lark p2p thread reply, root context & reconciliation (#77)', () => {
     expect(dispatchedPrompt).toContain('Redis 内存使用率超阈值：当前 96%');
     coordinator.stop();
   });
+
+  it('fetches raw Card 2.0 content for English tenant downgraded shell and structural-only shell (#128)', async () => {
+    const configRepo = await bindingRepository({});
+    const runtime = {
+      start: vi.fn(async () => session),
+      getSession: vi.fn(async () => session),
+      subscribe: vi.fn(() => vi.fn()),
+      send: vi.fn(async () => {}),
+      interrupt: vi.fn()
+    };
+    const rawCard2Content = JSON.stringify({
+      card_schema: 2,
+      json_card: JSON.stringify({
+        schema: '2.0',
+        header: { title: { tag: 'plain_text', content: '[持续中][warning][已确认]【直播涉政】router 强依赖服务报错>5%' } },
+        body: { elements: [{ tag: 'markdown', content: '错误率：8.2%，请检查上游 RPC。' }] }
+      })
+    });
+    const service = {
+      getUserName: vi.fn(async () => 'Alice'),
+      getMessage: vi.fn(async (messageId: string) => ({
+        messageId,
+        chatId: 'oc_p2p',
+        messageType: 'interactive',
+        rawContent: rawCard2Content,
+        createTime: '1000',
+        sender: { id: 'ou_user', name: 'Alice' },
+        mentions: [],
+        deleted: false,
+        updated: false
+      })),
+      downloadResource: vi.fn(),
+      addReaction: vi.fn(async () => ({ reactionId: 'r_en' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_s' })),
+      reply: vi.fn(async () => ({ messageId: 'om_r' })),
+      update: vi.fn(async () => ({}))
+    };
+
+    const englishShell = JSON.stringify({
+      title: '[持续中][warning][已确认]【直播涉政】router 强依赖服务报错>5%',
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_02abc_rocket' },
+        { tag: 'text', text: 'Upgrade to the latest app version to view the content' },
+        { tag: 'text', text: '' }
+      ]]
+    });
+
+    const coordinator = new LarkMessageCoordinator(
+      runtime as any,
+      service as any,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      undefined,
+      undefined,
+      configRepo
+    );
+    await coordinator.handle({
+      messageId: 'om_card2_en_shell',
+      chatId: 'oc_p2p',
+      chatType: 'p2p',
+      messageType: 'interactive',
+      content: englishShell,
+      senderOpenId: 'ou_user',
+      mentions: []
+    }, config);
+
+    await vi.waitFor(() => expect(runtime.send).toHaveBeenCalledTimes(1));
+    expect(service.getMessage).toHaveBeenCalledWith('om_card2_en_shell');
+    expect(service.downloadResource).not.toHaveBeenCalled();
+    const enPrompt = (runtime.send.mock.calls[0] as any[])[1] as string;
+    expect(enPrompt).toContain('错误率：8.2%，请检查上游 RPC。');
+    expect(enPrompt).not.toContain('Upgrade to the latest app version');
+
+    // 结构信号兜底：未收录语言（如法语）也能触发 raw 回拉
+    const frenchShell = JSON.stringify({
+      title: 'Service Alert',
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_02abc_rocket' },
+        { tag: 'text', text: "Veuillez mettre à jour l'application vers la dernière version" },
+        { tag: 'text', text: '' }
+      ]]
+    });
+    await coordinator.handle({
+      messageId: 'om_card2_fr_shell',
+      chatId: 'oc_p2p',
+      chatType: 'p2p',
+      messageType: 'interactive',
+      content: frenchShell,
+      senderOpenId: 'ou_user',
+      mentions: []
+    }, config);
+
+    await vi.waitFor(() => expect(runtime.send).toHaveBeenCalledTimes(2));
+    expect(service.getMessage).toHaveBeenCalledWith('om_card2_fr_shell');
+    expect(service.downloadResource).not.toHaveBeenCalled();
+    const frPrompt = (runtime.send.mock.calls[1] as any[])[1] as string;
+    expect(frPrompt).toContain('错误率：8.2%，请检查上游 RPC。');
+    coordinator.stop();
+  });
 });

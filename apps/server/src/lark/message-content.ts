@@ -36,7 +36,21 @@ const parseJson = (content: string): Record<string, any> | undefined => {
   catch { return undefined; }
 };
 
-const CARD2_UPGRADE_PLACEHOLDER_RE = /请升级(?:至最新版本)?客户端|please upgrade.*(?:latest|client)/i;
+const CARD2_UPGRADE_PLACEHOLDER_RE = new RegExp(
+  [
+    // 简体 / 繁体中文：请升级（至/到）最新版本客户端 / 请升级客户端 / 升级至最新版本
+    '(?:请|請)?(?:升级|升級)(?:至|到)?(?:最新|新)?版本(?:客户端|客戶端|应用|應用)?',
+    '(?:请|請)(?:升级|升級)(?:客户端|客戶端|应用|應用)',
+    // 英文：Upgrade/Update to the latest app version / client / newer version（有无 please 均可）
+    '(?:upgrade|update)[^.\\n]{0,40}(?:latest|new(?:er)?\\s+version|app\\s+version|client)',
+    // 日文：最新バージョンにアップグレード / アップデート / 更新
+    '最新バージョン[^。\\n]{0,30}(?:アップグレード|アップデート|更新)',
+    '(?:アップグレード|アップデート)[^。\\n]{0,30}(?:最新|コンテンツ)',
+    // 韩文：최신 버전으로 업그레이드 / 업데이트
+    '최신\\s*버전[^.\\n]{0,30}(?:업그레이드|업데이트)'
+  ].join('|'),
+  'i'
+);
 
 function hasCard2UpgradePlaceholder(elements: unknown): boolean {
   if (!Array.isArray(elements)) return false;
@@ -58,8 +72,49 @@ function hasCard2UpgradePlaceholder(elements: unknown): boolean {
 }
 
 /**
- * 检测飞书 interactive 消息内容是否为 Card 2.0 降级壳（如入站事件里的「请升级至最新版本客户端」占位结构）。
- * 已包含 json_card / card_schema / schema 2.0 或 Card 1.0 header/body 的卡片返回 false，避免触发多余回拉。
+ * 结构信号兜底：飞书 Card 2.0 降级壳通常表现为顶层无 schema/header/body/config，
+ * 且 elements 为嵌套二维数组（[[ { tag: 'img', image_key }, { tag: 'text', text }, ... ]]），
+ * 仅包含占位图节点与简短文本节点（不含 Card 1.0 的 div/markdown/button 等组件）。
+ * 这样即便飞书新增未收录语言的占位文案，也能稳定识别降级壳并触发 raw 回拉。
+ */
+function hasCard2DowngradedShellStructure(elements: unknown): boolean {
+  if (!Array.isArray(elements) || elements.length === 0 || elements.length > 3) return false;
+  if (!elements.every(Array.isArray)) return false;
+
+  let hasImageNode = false;
+  let totalTextLength = 0;
+  let hasNonEmptyTextNode = false;
+
+  for (const row of elements) {
+    for (const item of row) {
+      const node = asRecord(item);
+      if (!node) return false;
+      const tag = String(node.tag ?? '');
+      if (tag === 'img') {
+        const key = String(node.image_key ?? node.file_key ?? '').trim();
+        if (!key) return false;
+        hasImageNode = true;
+        continue;
+      }
+      if (tag === 'text' || tag === 'plain_text') {
+        const text = String(node.text ?? node.content ?? '').trim();
+        if (text) {
+          hasNonEmptyTextNode = true;
+          totalTextLength += text.length;
+        }
+        continue;
+      }
+      return false;
+    }
+  }
+
+  return hasImageNode && hasNonEmptyTextNode && totalTextLength <= 200;
+}
+
+/**
+ * 检测飞书 interactive 消息内容是否为 Card 2.0 降级壳（如入站事件里的「请升级至最新版本客户端」或英文
+ * `"Upgrade to the latest app version to view the content"` 等占位结构）。
+ * 已包含 json_card / card_schema / schema 2.0 或 Card 1.0 header/body/config 的卡片返回 false，避免触发多余回拉。
  */
 export function isCard2DowngradedShell(contentOrParsed: string | Record<string, any> | undefined): boolean {
   const parsed = typeof contentOrParsed === 'string' ? parseJson(contentOrParsed) : asRecord(contentOrParsed);
@@ -71,10 +126,13 @@ export function isCard2DowngradedShell(contentOrParsed: string | Record<string, 
     || parsed.schema === 2
     || parsed.header !== undefined
     || parsed.body !== undefined
+    || parsed.config !== undefined
+    || parsed.i18n_elements !== undefined
+    || parsed.card_link !== undefined
   ) {
     return false;
   }
-  return hasCard2UpgradePlaceholder(parsed.elements);
+  return hasCard2UpgradePlaceholder(parsed.elements) || hasCard2DowngradedShellStructure(parsed.elements);
 }
 
 function resourceLabel(type: LarkResourceType, fileName?: string) {
