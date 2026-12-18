@@ -59,4 +59,42 @@ describe('LarkTurnTracker final delivery (#42)', () => {
       { chatId: 'oc_group', threadScoped: true, threadId: 'omt_thread' }
     )).toBe(true);
   });
+
+  it('tracks live Lark dispatches, sends, plugin cards, and active reply turns in getActivitySnapshot()', () => {
+    const tracker = new LarkTurnTracker();
+    expect(tracker.getActivitySnapshot()).toEqual({
+      pendingDispatches: 0,
+      activeLarkSends: 0,
+      inFlightPluginCards: 0,
+      activeReplyTurns: 0
+    });
+    const endDispatch = tracker.beginLarkDispatch('ses_1');
+    const endSend = tracker.beginLarkSend('ses_1');
+    const claim = tracker.tryClaimOutputPluginCard({ sessionId: 'ses_1', taskId: 't_1', pluginId: 'ask-user-question', widgetId: 'w_1', chatId: 'oc_1' });
+    tracker.setActiveSessionReplyContext('ses_1', {
+      channel: 'lark',
+      appId: 'cli_bot',
+      chatId: 'oc_1',
+      receiveId: 'oc_1',
+      receiveIdType: 'chat_id',
+      rootTurnTaskId: 't_1'
+    });
+    expect(tracker.getActivitySnapshot()).toEqual({
+      pendingDispatches: 1,
+      activeLarkSends: 1,
+      inFlightPluginCards: 1,
+      activeReplyTurns: 1
+    });
+
+    endDispatch();
+    endSend();
+    claim.markSent();
+    tracker.clearActiveSessionReplyContext('ses_1', 't_1');
+    expect(tracker.getActivitySnapshot()).toEqual({
+      pendingDispatches: 0,
+      activeLarkSends: 0,
+      inFlightPluginCards: 0,
+      activeReplyTurns: 0
+    });
+  });
 });

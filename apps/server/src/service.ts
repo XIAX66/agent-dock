@@ -42,7 +42,7 @@ import { resolveAgentUsage } from './magpie-usage.js';
 import { defaultSessionTokenTtlMs, initWebAccess, issueMasterToken, loadOrCreateWebAccessSecret } from './web-access.js';
 import { ShareLinkService } from './share-link.js';
 import { TaskRecoveryService } from './task-recovery/service.js';
-import { initServerLocale, LocaleService } from './locale-service.js';
+import { getActiveServerLocale, initServerLocale, LocaleService } from './locale-service.js';
 import { ExecutionEngineService } from './execution-engine-service.js';
 import { NodeService } from './nodes/service.js';
 
@@ -179,6 +179,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
   let localeService: LocaleService | undefined;
   let taskRecovery: TaskRecoveryService | undefined;
   let nodes: NodeService | undefined;
+  let selfUpdate: SelfUpdateService | undefined;
   let closed = false;
   let webAuth: { enabled: boolean; secret?: string; sessionTokenTtlMs?: number } = { enabled: false };
   try {
@@ -210,7 +211,56 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       })),
       log: { info: () => undefined, warn: message => console.warn(String(message)) }
     });
-    const selfUpdate = options.cliEntrypoint ? new SelfUpdateService({ currentVersion: packageJson.version, packageName: packageJson.name, cliEntrypoint: options.cliEntrypoint, env }) : undefined;
+    selfUpdate = options.cliEntrypoint
+      ? new SelfUpdateService({
+          currentVersion: packageJson.version,
+          packageName: packageJson.name,
+          cliEntrypoint: options.cliEntrypoint,
+          env,
+          config: repos.config,
+          getWorkload: () => {
+            const rt = runtime.getActivitySnapshot();
+            const ast = assistant?.getActivitySnapshot() ?? { runningTasks: 0, runningWatches: 0 };
+            const lark = larkTurnTracker.getActivitySnapshot();
+            const scheduleTicking = schedules?.isTicking() ? 1 : 0;
+            return {
+              activeTurns: rt.activeTurns,
+              activeTasks: rt.activeTasks + ast.runningTasks,
+              queuedTasks: rt.queuedTasks,
+              activeProcesses: rt.pendingStarts + rt.inFlightSteers + rt.syncingSessions + rt.inFlightArchives + rt.activeQueueRuns + ast.runningWatches + scheduleTicking,
+              pendingPermissions: rt.pendingPermissions,
+              activeLarkTurns: lark.pendingDispatches + lark.activeLarkSends + lark.inFlightPluginCards + lark.activeReplyTurns,
+              ...(rt.lastActivityAt !== undefined ? { lastActivityAt: rt.lastActivityAt } : {})
+            };
+          },
+          onNotify: async event => {
+            if (!notifications) return;
+            const en = getActiveServerLocale() === 'en-US';
+            const title = en ? 'AgentDock Update' : 'AgentDock 版本更新';
+            if (event.kind === 'update_available') {
+              const ver = event.targetVersion ?? 'new version';
+              const text = en
+                ? `New version ${ver} (${event.distTag}) is available. Current: ${event.currentVersion}.`
+                : `发现新版本 ${ver}（${event.distTag} 通道），当前版本 ${event.currentVersion}。`;
+              await notifications.emitSystemNotify({ title, text, urgent: false });
+            } else if (event.kind === 'defer_timeout') {
+              const ver = event.targetVersion ?? 'new version';
+              const mins = event.waitedMinutes ?? 0;
+              const text = en
+                ? `Auto-update to ${ver} has been deferred for ${mins}m (${event.detail ?? 'busy/outside window'}). Active tasks were not interrupted; upgrade manually when convenient.`
+                : `自动升级到 ${ver} 已推迟 ${mins} 分钟（${event.detail ?? '持续繁忙或未进入时间窗'}）。未中断任何活跃任务，可择机手动升级。`;
+              await notifications.emitSystemNotify({ title, text, urgent: false });
+            } else if (event.kind === 'install_failed') {
+              const ver = event.targetVersion ?? 'new version';
+              const text = en
+                ? `Auto-update to ${ver} failed; existing service stays running. ${event.detail ?? ''}`.trim()
+                : `自动升级到 ${ver} 失败，旧服务继续运行。${event.detail ?? ''}`.trim();
+              await notifications.emitSystemNotify({ title, text, urgent: true });
+            }
+          }
+        })
+      : undefined;
+    await selfUpdate?.initialize();
     const scheduleLarkLookup = createLarkSessionBindingLookup(
       repos.config,
       repos.channelMappings,
@@ -418,12 +468,14 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     assistant?.start();
     larkAvatar.start();
     taskRecovery.start();
+    selfUpdate?.startScheduler();
   } catch (error) {
     keepAwake?.close();
     localeService?.close();
     boards?.close();
     themes?.close();
     const results = await Promise.allSettled([
+      selfUpdate?.close() ?? Promise.resolve(),
       nodes?.close() ?? Promise.resolve(),
       taskRecovery?.close() ?? Promise.resolve(),
       notifications?.close() ?? Promise.resolve(),
@@ -457,6 +509,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       localeService?.close();
       boards?.close();
       themes?.close();
+      await selfUpdate?.close();
       await nodes?.close();
       await taskRecovery?.close();
       await notifications?.close();

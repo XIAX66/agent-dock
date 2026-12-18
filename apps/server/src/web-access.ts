@@ -215,7 +215,7 @@ export function sessionTokenAllows(method: string, pathname: string, sessionId: 
   return pathname === '/api/sessions' || pathname.startsWith('/api/agents')
     || pathname === '/api/lark/config' || pathname === '/api/system/capabilities'
     || pathname === '/api/system/locale' || pathname === '/api/system/locale/stream'
-    || pathname === '/api/system/skills' || pathname === '/api/system/update'
+    || pathname === '/api/system/skills' || pathname === '/api/system/update' || pathname === '/api/system/update/policy'
     || pathname === '/api/llm' || pathname === '/api/side-chat/config'
     || pathname === '/api/ask-user-question/config'
     || pathname === '/api/output-plugins'

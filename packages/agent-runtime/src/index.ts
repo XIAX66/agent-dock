@@ -3590,6 +3590,42 @@ export class AgentDockRuntime {
     try { await run; } finally { if (this.cleanupRun === run) this.cleanupRun = undefined; }
   }
 
+  /**
+   * 返回当前进程内所有活跃会话/任务/子进程/排队/权限审批的实时快照（零新建状态，直接读取现有注册表）。
+   * 供自动更新安全门禁判定「当前是否绝对空闲」及空闲持续时长。
+   */
+  getActivitySnapshot(): {
+    activeTurns: number;
+    activeTasks: number;
+    queuedTasks: number;
+    pendingStarts: number;
+    inFlightSteers: number;
+    pendingPermissions: number;
+    syncingSessions: number;
+    inFlightArchives: number;
+    activeQueueRuns: number;
+    lastActivityAt?: number;
+  } {
+    let queuedTasks = 0;
+    for (const queue of this.queues.values()) queuedTasks += queue.length;
+    let lastActivityAt: number | undefined;
+    for (const ts of this.lastActivity.values()) {
+      if (lastActivityAt === undefined || ts > lastActivityAt) lastActivityAt = ts;
+    }
+    return {
+      activeTurns: this.activeTurns.size,
+      activeTasks: this.activeTasks.size,
+      queuedTasks,
+      pendingStarts: this.pendingStarts.size,
+      inFlightSteers: this.inFlightSteers.size,
+      pendingPermissions: this.permissions.size,
+      syncingSessions: this.syncingSessions.size,
+      inFlightArchives: this.inFlightArchives.size,
+      activeQueueRuns: this.queueRuns.size,
+      ...(lastActivityAt !== undefined ? { lastActivityAt } : {})
+    };
+  }
+
   async shutdown() {
     this.shuttingDown = true;
     if (this.cleanupTimer) clearInterval(this.cleanupTimer);

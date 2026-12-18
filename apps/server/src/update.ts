@@ -1,18 +1,22 @@
 import { execFile } from 'node:child_process';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { normalizeAutoUpdateRegistry } from '@agent-dock/agent-dock-shared';
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_PACKAGE_NAME = '@agent-dock/cli';
 
 export interface AgentDockUpdateOptions {
   distTag?: string;
+  /** 可选自定义 npm/bnpm registry URL；省略时完全跟随当前 npm / bnpm 环境配置。 */
+  registry?: string;
 }
 
 export interface AgentDockUpdateResult {
   action: 'update';
   packageName: string;
   distTag: string;
+  registry?: string;
   previousVersion: string;
   version: string;
   updated: boolean;
@@ -25,12 +29,56 @@ export interface AgentDockUpdateDependencies {
   packageName?: string;
 }
 
-const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+const defaultNpmBinary = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
-const defaultRunNpm = async (args: string[]) => {
-  const { stdout } = await execFileAsync(npmCommand, args, { encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 });
-  return stdout;
-};
+/**
+ * 解析用于版本检查与全局安装的包管理命令：
+ * - 默认使用 `npm`（Windows 为 `npm.cmd`）；
+ * - 内部 bnpm 等部署可通过 `AGENTDOCK_NPM_COMMAND=bnpm`（或绝对路径）无缝切换，无需硬编码源。
+ */
+export function resolveNpmCommand(env: NodeJS.ProcessEnv = process.env): string {
+  const custom = env.AGENTDOCK_NPM_COMMAND?.trim();
+  if (!custom) return defaultNpmBinary;
+  if (/[\u0000-\u001f\u007f\s;|&$`<>]/.test(custom)) {
+    throw new Error(`Invalid AGENTDOCK_NPM_COMMAND: ${JSON.stringify(custom)}`);
+  }
+  return custom;
+}
+
+/** 从 execFile 失败错误中提取最关键的 npm 报错原因（保留 stderr 语义，互补 #67）。 */
+export function extractNpmErrorReason(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const err = error as { stderr?: unknown; stdout?: unknown; message?: unknown };
+    const stderr = typeof err.stderr === 'string' ? err.stderr : '';
+    const stderrLines = stderr.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const npmErrLine = stderrLines.find(line => /npm\s+(?:err!?|error)|EACCES|ENOTFOUND|ETIMEDOUT|E404|E401|E403/i.test(line))
+      ?? stderrLines.at(-1);
+    if (npmErrLine) return npmErrLine.slice(0, 300);
+    if (typeof err.message === 'string' && err.message.trim()) {
+      const firstLine = err.message.split(/\r?\n/).map(line => line.trim()).find(Boolean);
+      if (firstLine) return firstLine.slice(0, 300);
+    }
+  }
+  return String(error).split(/\r?\n/)[0]!.slice(0, 300);
+}
+
+export function createRunNpmForAgentDockUpdate(env?: NodeJS.ProcessEnv): (args: string[]) => Promise<string> {
+  return async (args: string[]) => {
+    const command = resolveNpmCommand(env);
+    try {
+      const { stdout } = await execFileAsync(command, args, {
+        encoding: 'utf8',
+        maxBuffer: 10 * 1024 * 1024,
+        ...(env ? { env } : {})
+      });
+      return stdout;
+    } catch (error) {
+      throw new Error(extractNpmErrorReason(error), { cause: error });
+    }
+  };
+}
+
+const defaultRunNpm = createRunNpmForAgentDockUpdate();
 
 export function normalizeDistTag(value?: string): string {
   const tag = value?.trim() || 'latest';
@@ -67,8 +115,10 @@ export async function updateAgentDock(
 ): Promise<AgentDockUpdateResult> {
   const packageName = dependencies.packageName ?? DEFAULT_PACKAGE_NAME;
   const distTag = normalizeDistTag(options.distTag);
-  const targetVersion = publishedVersion(await dependencies.runNpm(['view', `${packageName}@${distTag}`, 'version', '--json']));
-  await dependencies.runNpm(['install', '--global', `${packageName}@${distTag}`]);
+  const registry = normalizeAutoUpdateRegistry(options.registry);
+  const registryArgs = registry ? [`--registry=${registry}`] : [];
+  const targetVersion = publishedVersion(await dependencies.runNpm(['view', `${packageName}@${distTag}`, 'version', '--json', ...registryArgs]));
+  await dependencies.runNpm(['install', '--global', `${packageName}@${distTag}`, ...registryArgs]);
   const version = installedVersion(await dependencies.runNpm(['list', '--global', packageName, '--depth=0', '--json']), packageName);
   if (version !== targetVersion) {
     throw new Error(`AgentDock update verification failed: ${distTag} resolved to ${targetVersion}, but npm installed ${version}. The service was not restarted.`);
@@ -77,8 +127,14 @@ export async function updateAgentDock(
   if (!globalRoot) throw new Error('npm did not report its global package directory. The service was not restarted.');
   await dependencies.restart(resolve(globalRoot, packageName, 'dist/cli.js'));
   return {
-    action: 'update', packageName, distTag, previousVersion: currentVersion,
-    version, updated: version !== currentVersion, restarted: true
+    action: 'update',
+    packageName,
+    distTag,
+    ...(registry ? { registry } : {}),
+    previousVersion: currentVersion,
+    version,
+    updated: version !== currentVersion,
+    restarted: true
   };
 }
 

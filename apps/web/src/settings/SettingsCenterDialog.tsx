@@ -67,6 +67,7 @@ import { useLocalNotificationPrefs } from '../notifications-local';
 import { OutputPluginsCenterPanel } from '../output-plugins/OutputPluginsCenterPanel';
 import { ScheduleDialog } from '../ScheduleDialog';
 import { SelfUpdateNotice } from '../SelfUpdateNotice';
+import { AutoUpdateSettingsPanel } from '../AutoUpdateSettingsPanel';
 import { EditorModeSegmented } from '../EditorModeSegmented';
 import { SendShortcutSegmented } from '../SendShortcutSegmented';
 import { useComposerEditorMode, useComposerSendShortcut } from '../composer-prefs';
@@ -167,7 +168,8 @@ function searchItemIcon(item: SettingsSearchItem): SettingsIconComponent {
     case 'autostart':
     case 'keep-awake': return Power;
     case 'pwa-install': return MonitorDown;
-    case 'version-update': return Sparkles;
+    case 'version-update':
+    case 'auto-update': return Sparkles;
     case 'usage-dashboard': return BarChart3;
     case 'archived-sessions': return Archive;
     case 'import-session': return FolderOpen;
@@ -468,6 +470,11 @@ function GeneralFlatPanel({
           <div className="px-4 py-3 text-[12px] text-zinc-500 empty:hidden">
             <SelfUpdateNotice enabled={!webDenied}/>
           </div>
+          {!webDenied && !desktopUpdate.api && (
+            <div data-settings-field="auto-update" className="scroll-mt-4 px-4 py-3 empty:hidden">
+              <AutoUpdateSettingsPanel enabled={!webDenied}/>
+            </div>
+          )}
 
           {showPwaRow && (
             <div className="px-4 py-3" data-testid="settings-pwa-install-row">

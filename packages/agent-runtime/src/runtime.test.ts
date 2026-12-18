@@ -2256,4 +2256,45 @@ describe('会话名的三级回退', () => {
     await h.runtime.shutdown();
     h.repos.close();
   });
+
+  it('reports active turns, queued tasks, and lastActivityAt accurately in getActivitySnapshot()', async () => {
+    const gate = deferred();
+    const h = harness();
+    h.driver.send = vi.fn(async prompt => {
+      if (prompt === 'first') await gate.promise;
+      h.emit({ type: 'text', data: { text: `ok:${prompt}` } });
+    });
+    await h.runtime.initialize([agent]);
+    expect(h.runtime.getActivitySnapshot()).toMatchObject({
+      activeTurns: 0,
+      activeTasks: 0,
+      queuedTasks: 0,
+      pendingStarts: 0,
+      pendingPermissions: 0
+    });
+
+    const session = await h.runtime.start({ agentId: 'mock' });
+    const first = await h.runtime.dispatch(session.id, 'first', 'queue');
+    await vi.waitFor(() => expect(h.driver.send).toHaveBeenCalledWith('first'));
+    const second = await h.runtime.dispatch(session.id, 'second', 'queue');
+
+    const busySnap = h.runtime.getActivitySnapshot();
+    expect(busySnap.activeTurns).toBe(1);
+    expect(busySnap.activeTasks).toBe(1);
+    expect(busySnap.queuedTasks).toBe(1);
+    expect(typeof busySnap.lastActivityAt).toBe('number');
+
+    gate.resolve();
+    await vi.waitFor(async () => expect((await h.runtime.getTasks(session.id)).find(t => t.id === first.id)?.status).toBe('completed'));
+    await vi.waitFor(async () => expect((await h.runtime.getTasks(session.id)).find(t => t.id === second.id)?.status).toBe('completed'));
+    await vi.waitFor(() => expect(h.runtime.getActivitySnapshot()).toMatchObject({
+      activeTurns: 0,
+      activeTasks: 0,
+      queuedTasks: 0,
+      activeQueueRuns: 0
+    }));
+
+    await h.runtime.shutdown();
+    h.repos.close();
+  });
 });

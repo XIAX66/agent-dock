@@ -341,6 +341,31 @@ export class NotificationService {
     return hadSseClients || results.some(result => result.ok);
   }
 
+  /**
+   * 系统级事件通知（例如自动更新发现新版本 / 排空超时 / 自动安装失败）：
+   * 仅在通知总开关启用或有 SSE 前端连接时投递，不打扰未配置远程通知的用户。
+   */
+  async emitSystemNotify(input: { title: string; text: string; urgent?: boolean }): Promise<boolean> {
+    if (this.closed) return false;
+    const { config } = await this.readStoredState();
+    const payload: NotificationPayload = {
+      id: makeId('ntf'),
+      kind: 'notify',
+      sessionId: '',
+      agentId: 'system',
+      sessionTitle: input.title,
+      summary: summarizeNotificationText(input.text, 260),
+      urgent: Boolean(input.urgent),
+      ask: false,
+      timestamp: now()
+    };
+    const hadSseClients = this.emitter.listenerCount('notification') > 0;
+    this.emitter.emit('notification', payload);
+    if (!config.enabled) return hadSseClients;
+    const results = await this.dispatchRemoteChannels(payload, config, { bypassAwayCheck: Boolean(input.urgent) });
+    return hadSseClients || results.some(result => result.ok);
+  }
+
   private enqueueRemote(payload: NotificationPayload, config: StoredNotificationConfig): void {
     const hasRemote = config.lark.enabled
       || config.webhooks.some(hook => hook.enabled)

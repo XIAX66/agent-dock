@@ -2616,6 +2616,14 @@ export class AssistantService {
     };
   }
 
+  /** 返回主会话督办体系内正在执行的事项与在途 watch 计数，供自动更新安全门禁复用。 */
+  getActivitySnapshot(): { runningTasks: number; runningWatches: number } {
+    const runningTasks = this.store.listTasks().filter(
+      task => task.state === 'running' && !isUserStopped(task) && !isUserTextPaused(task)
+    ).length;
+    return { runningTasks, runningWatches: this.runningWatches.size };
+  }
+
   listTasks(nowMs = Date.now()) {
     return this.store.listTasks().map(task => this.enrichTask(task, nowMs));
   }

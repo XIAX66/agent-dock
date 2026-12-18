@@ -242,6 +242,7 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
       'ThemeToggle.tsx',
       'KeepAwakeToggle.tsx',
       'AutostartToggle.tsx',
+      'AutoUpdateSettingsPanel.tsx',
       'SessionPane.tsx',
       'Composer.tsx',
       'DraftComposer.tsx',

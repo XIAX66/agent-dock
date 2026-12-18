@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { normalizeDistTag, updateAgentDock } from './update.js';
+import { extractNpmErrorReason, normalizeDistTag, resolveNpmCommand, updateAgentDock } from './update.js';
 
 describe('AgentDock updater', () => {
   it('installs and verifies the selected dist-tag before restarting', async () => {
@@ -35,5 +35,22 @@ describe('AgentDock updater', () => {
     expect(normalizeDistTag(' fix ')).toBe('fix');
     expect(() => normalizeDistTag('0.1.23')).toThrow('Invalid npm dist-tag');
     expect(() => normalizeDistTag('fix; reboot')).toThrow('Invalid npm dist-tag');
+  });
+
+  it('passes --registry when explicitly configured and supports AGENTDOCK_NPM_COMMAND=bnpm', async () => {
+    const runNpm = vi.fn()
+      .mockResolvedValueOnce('"0.4.32"\n')
+      .mockResolvedValueOnce('installed')
+      .mockResolvedValueOnce(JSON.stringify({ dependencies: { '@agent-dock/cli': { version: '0.4.32' } } }))
+      .mockResolvedValueOnce('/opt/bnpm/lib/node_modules\n');
+    const restart = vi.fn(async (_entrypoint: string) => {});
+    const result = await updateAgentDock('0.4.31', { distTag: 'latest', registry: 'https://bnpm.internal.example.com/' }, { runNpm, restart });
+    expect(result.registry).toBe('https://bnpm.internal.example.com');
+    expect(runNpm).toHaveBeenNthCalledWith(1, ['view', '@agent-dock/cli@latest', 'version', '--json', '--registry=https://bnpm.internal.example.com']);
+    expect(runNpm).toHaveBeenNthCalledWith(2, ['install', '--global', '@agent-dock/cli@latest', '--registry=https://bnpm.internal.example.com']);
+
+    expect(resolveNpmCommand({ AGENTDOCK_NPM_COMMAND: 'bnpm' })).toBe('bnpm');
+    expect(() => resolveNpmCommand({ AGENTDOCK_NPM_COMMAND: 'bnpm; rm -rf /' })).toThrow(/Invalid AGENTDOCK_NPM_COMMAND/);
+    expect(extractNpmErrorReason({ message: 'Command failed: npm view', stderr: 'warn x\nnpm error E404 Not Found\n' })).toBe('npm error E404 Not Found');
   });
 });

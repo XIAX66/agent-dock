@@ -326,10 +326,42 @@ describe('AgentDock CLI', () => {
     expect(daemonStatus).toHaveBeenNthCalledWith(2, { json: true });
   });
 
-  it('parses update with an optional npm dist-tag', async () => {
+  it('parses update with optional dist-tag, registry, and auto-update status/policy subcommands', async () => {
     const update = vi.fn();
-    await createCliProgram('0.0.6', { update }).parseAsync(['node', 'agent-dock', 'update', '--dist-tag', 'fix']);
-    expect(update).toHaveBeenCalledWith(expect.objectContaining({ distTag: 'fix' }));
+    const updateStatus = vi.fn();
+    const updatePolicyShow = vi.fn();
+    const updatePolicySet = vi.fn();
+    const program = createCliProgram('0.0.6', { update, updateStatus, updatePolicyShow, updatePolicySet });
+
+    await program.parseAsync(['node', 'agent-dock', 'update', '--dist-tag', 'fix', '--registry', 'https://bnpm.example.com']);
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ distTag: 'fix', registry: 'https://bnpm.example.com' }));
+
+    await program.parseAsync(['node', 'agent-dock', 'update', 'status', '--refresh', '--json']);
+    expect(updateStatus).toHaveBeenCalledWith(expect.objectContaining({ refresh: true, json: true }));
+
+    await program.parseAsync(['node', 'agent-dock', 'update', 'policy', 'show', '--json']);
+    expect(updatePolicyShow).toHaveBeenCalledWith(expect.objectContaining({ json: true }));
+
+    await program.parseAsync([
+      'node', 'agent-dock', 'update', 'policy', 'set',
+      '--auto-check', '--auto-install', '--check-interval', '60', '--idle-minutes', '10',
+      '--window', '--window-start', '23:00', '--window-end', '05:00', '--timezone', 'Asia/Singapore',
+      '--dist-tag', 'beta', '--registry', 'https://bnpm.example.com', '--reset-backoff', '--json'
+    ]);
+    expect(updatePolicySet).toHaveBeenCalledWith(expect.objectContaining({
+      autoCheck: true,
+      autoInstall: true,
+      checkInterval: '60',
+      idleMinutes: '10',
+      window: true,
+      windowStart: '23:00',
+      windowEnd: '05:00',
+      timezone: 'Asia/Singapore',
+      distTag: 'beta',
+      registry: 'https://bnpm.example.com',
+      resetBackoff: true,
+      json: true
+    }));
   });
   it('dispatches autostart subcommands', () => {
     const autostart = vi.fn();

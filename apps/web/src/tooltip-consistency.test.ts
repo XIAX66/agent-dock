@@ -47,6 +47,7 @@ const files = [
   'ThemeStudioDialog.tsx',
   'ThemeToggle.tsx',
   'SettingsMenu.tsx',
+  'AutoUpdateSettingsPanel.tsx',
   'LarkConfigPanel.tsx',
   'LarkWatchWizard.tsx',
   'LarkWatchDialog.tsx',

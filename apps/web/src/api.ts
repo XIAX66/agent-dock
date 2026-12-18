@@ -24,6 +24,13 @@ import type {
   AssistantCwdPolicyState,
   AssistantRoutingPolicy,
   AssistantRoutingPolicyState,
+  AutoUpdateLastAction,
+  AutoUpdatePolicy,
+  AutoUpdatePolicyInput,
+  AutoUpdateRuntimeState,
+  AutoUpdateSkipReason,
+  AutoUpdateWindow,
+  AutoUpdateWorkloadSnapshot,
   ChannelReplyContext,
   CwdPolicyWarning,
   ConfirmActionDecision,
@@ -878,7 +885,29 @@ export type RegisterProjectResult = { project: Project; created: boolean };
 export type RemoveProjectResult = { removed: boolean; cwd: string; archivedSessions: Session[] };
 export type AutostartStatus = { supported: boolean; enabled: boolean; reason?: string; plistPath?: string; entrypoint?: string };
 export type KeepAwakeStatus = { supported: boolean; enabled: boolean; keepDisplay: boolean; reason?: string };
-export type SelfUpdateStatus = { currentVersion: string; distTag: string; latestVersion?: string; updateAvailable: boolean; canUpdate: boolean; updating: boolean; runtime?: 'daemon' | 'desktop' | 'foreground'; lastError?: string; checkedAt?: number; checkError?: string };
+export type {
+  AutoUpdateLastAction,
+  AutoUpdatePolicy,
+  AutoUpdatePolicyInput,
+  AutoUpdateRuntimeState,
+  AutoUpdateSkipReason,
+  AutoUpdateWindow,
+  AutoUpdateWorkloadSnapshot
+};
+export type SelfUpdateStatus = {
+  currentVersion: string;
+  distTag: string;
+  latestVersion?: string;
+  updateAvailable: boolean;
+  canUpdate: boolean;
+  updating: boolean;
+  runtime?: 'daemon' | 'desktop' | 'foreground';
+  lastError?: string;
+  checkedAt?: number;
+  checkError?: string;
+  policy?: AutoUpdatePolicy;
+  autoUpdate?: AutoUpdateRuntimeState;
+};
 export type ShareLinkKind = 'hostname' | 'lan-v4' | 'lan-v6' | 'public';
 export type ShareLinkUrl = { kind: ShareLinkKind; label: string; url: string };
 export type ShareLinkResult = { sessionId?: string; expiresAt: number; urls: ShareLinkUrl[]; publicUrl?: string; publicUrlSource?: 'env' | 'config'; lanEnabled: boolean };
@@ -1691,6 +1720,11 @@ export const api = {
   // quietDenied：会话 token 没有升级权限，查不到就不显示入口，不能把整页打成「访问被拒」。
   selfUpdateStatus: (refresh = false) => json<SelfUpdateStatus>(`/api/system/update${refresh ? '?refresh=1' : ''}`, undefined, true),
   startSelfUpdate: () => json<SelfUpdateStatus>('/api/system/update', { method: 'POST' }),
+  saveAutoUpdatePolicy: (patch: AutoUpdatePolicyInput) => json<SelfUpdateStatus>('/api/system/update/policy', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch)
+  }),
   /** 扫码链接（控制台级）。quietDenied：普通会话令牌没有生成新令牌的权限，不能把整页打成「访问被拒」。 */
   shareLink: (sessionId?: string) => json<ShareLinkResult>(`/api/system/share-link${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`, undefined, true),
   saveShareSettings: (publicUrl: string) => json<ShareSettings>('/api/system/share-settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ publicUrl }) }),

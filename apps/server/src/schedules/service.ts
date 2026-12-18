@@ -125,6 +125,10 @@ export class ScheduleService {
     void this.tick();
   }
 
+  isTicking(): boolean {
+    return Boolean(this.ticking);
+  }
+
   async stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;

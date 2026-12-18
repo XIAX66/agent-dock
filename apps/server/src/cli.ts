@@ -62,6 +62,7 @@ import {
   type DesktopCliBridgePaths
 } from './desktop-bridge.js';
 import { selfRestartBlockReason, targetDaemonDatabase, type SelfRestartAction } from './daemon/self-guard.js';
+import { runUpdatePolicySet, runUpdatePolicyShow, runUpdateStatus } from './update-cli.js';
 import { runNpmForAgentDockUpdate, updateAgentDock } from './update.js';
 import { runSessionCancel, runSessionInterrupt, runSessionList, runSessionPeers, runSessionSend, runSessionShow, runSessionSuperagent, streamSessionExport, streamSessionShow } from './session-cli.js';
 import { devDown, devEnv, devRun, devUp } from './dev-sandbox.js';
@@ -279,6 +280,9 @@ async function main() {
         restart: restartWithInstalledCli
       }));
     },
+    updateStatus: async options => { process.stdout.write(await runUpdateStatus(options)); },
+    updatePolicyShow: async options => { process.stdout.write(await runUpdatePolicyShow(options)); },
+    updatePolicySet: async options => { process.stdout.write(await runUpdatePolicySet(options)); },
     larkSend: async (markdown, options) => { output(await runLarkSend(markdown, options)); },
     larkUpdate: async (markdown, options) => { output(await runLarkUpdate(markdown, options)); },
     larkMessageSend: async (text, options) => { process.stdout.write(await runLarkMessageSend(text, options)); },

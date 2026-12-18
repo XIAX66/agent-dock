@@ -410,6 +410,17 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     keywords: ['版本', '更新', '升级', '检查更新', '新版', 'banben', 'gengxin', 'shengji', 'bb', 'gx', 'sj', 'version', 'update', 'upgrade', 'release']
   },
   {
+    id: 'auto-update',
+    kind: 'field',
+    titleKey: 'settings.search.autoUpdate.title',
+    descriptionKey: 'settings.search.autoUpdate.desc',
+    breadcrumbBi: ['通用与习惯 › 版本与更新', 'General › Version & Updates'],
+    category: 'general',
+    section: 'app',
+    fieldAnchor: 'auto-update',
+    keywords: ['自动更新', '自动升级', '定时检查', '时间窗', '空闲重启', '跨午夜', '退避', 'bnpm', 'registry', 'dist-tag', 'zidonggengxin', 'zidongshengji', 'shijianchuang', 'zdgx', 'zdsj', 'auto update', 'auto install', 'update window', 'idle restart', 'schedule check']
+  },
+  {
     id: 'pwa-install',
     kind: 'field',
     titleKey: 'settings.search.pwaInstall.title',
@@ -1572,6 +1583,7 @@ const LEGACY_KEY_MAP: Readonly<Record<string, SettingsNavigationTarget>> = {
   app: { category: 'general', section: 'app' },
   version: { category: 'general', section: 'app' },
   'version-update': { category: 'general', section: 'app' },
+  'auto-update': { category: 'general', section: 'app' },
   appearance: { category: 'general', section: 'appearance' },
   language: { category: 'general', section: 'appearance' },
   input: { category: 'general', section: 'input' },

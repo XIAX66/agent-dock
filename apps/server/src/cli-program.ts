@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import type { UpdatePolicySetCliOptions, UpdatePolicyShowCliOptions, UpdateStatusCliOptions } from './update-cli.js';
 import type { DaemonReadyInfo } from './daemon/command.js';
 import type {
   CaseCloseCliOptions, CaseListCliOptions, SourceAddCliOptions, SourceRouterCliOptions,
@@ -101,6 +102,7 @@ export interface AgentGroupCliOptions {
 
 export interface UpdateCliOptions {
   distTag?: string;
+  registry?: string;
 }
 
 export interface StatusCliOptions {
@@ -145,6 +147,9 @@ export interface CliHandlers {
   daemonRestart?(options: CliOptions): void | Promise<void>;
   daemonStatus?(options: StatusCliOptions): void | Promise<void>;
   update?(options: UpdateCliOptions): void | Promise<void>;
+  updateStatus?(options: UpdateStatusCliOptions): void | Promise<void>;
+  updatePolicyShow?(options: UpdatePolicyShowCliOptions): void | Promise<void>;
+  updatePolicySet?(options: UpdatePolicySetCliOptions): void | Promise<void>;
   autostart?(action: 'enable' | 'disable' | 'status', options: { json?: boolean }): void | Promise<void>;
   larkSend?(markdown: string | undefined, options: LarkCliOptions): void | Promise<void>;
   larkUpdate?(markdown: string | undefined, options: LarkCliOptions): void | Promise<void>;
@@ -1291,10 +1296,44 @@ Without a password, the console is reachable only through the credential link pr
 links, or direct local access. With a password, entering it on the login page also grants full access.
 Changes take effect immediately; no restart needed.`);
 
-  program.command('update')
-    .description('Update the global AgentDock package and restart the background service')
+  const updateCmd = program.command('update')
+    .description('Update the global AgentDock package and restart the background service, or manage auto-update policy')
     .option('--dist-tag <tag>', 'npm dist-tag to install (default: latest)', 'latest')
+    .option('--registry <url>', 'Custom npm/bnpm registry URL (default: follow current npm environment)')
     .action(options => handlers.update?.(options));
+  updateCmd.command('status')
+    .description('Show current version, update availability, and auto-update scheduler status')
+    .option('--refresh', 'Force a fresh registry check instead of using cache')
+    .option('--json', 'Output raw JSON')
+    .action(options => handlers.updateStatus?.(options));
+  const updatePolicy = updateCmd.command('policy').description('View or configure optional daemon auto-update policy');
+  updatePolicy.command('show')
+    .description('Show the current auto-update policy and safety gate status')
+    .option('--json', 'Output raw JSON')
+    .action(options => handlers.updatePolicyShow?.(options));
+  updatePolicy.command('set')
+    .description('Update the optional daemon auto-update policy (hot-reloaded immediately)')
+    .option('--auto-check', 'Enable periodic background version checks')
+    .option('--no-auto-check', 'Disable periodic background version checks (also disables auto-install)')
+    .option('--auto-install', 'Enable safe automatic install & restart (daemon only)')
+    .option('--no-auto-install', 'Disable automatic install (notify-only mode)')
+    .option('--notify', 'Send notification when a new version is discovered')
+    .option('--no-notify', 'Disable new-version notifications')
+    .option('--check-interval <minutes>', 'Check interval in minutes (15-1440)')
+    .option('--only-when-idle', 'Require idle cooldown after active turns finish before restarting')
+    .option('--no-only-when-idle', 'Allow restart as soon as all active turns finish (still blocks active tasks)')
+    .option('--idle-minutes <minutes>', 'Idle cooldown threshold in minutes (0-120)')
+    .option('--max-defer-minutes <minutes>', 'Max defer/drain wait minutes before alerting (0 = unlimited, 0-1440)')
+    .option('--window', 'Restrict auto-install to a daily time window')
+    .option('--no-window', 'Remove the daily time window restriction')
+    .option('--window-start <HH:MM>', 'Install window start time in 24h HH:MM (e.g. 03:00)')
+    .option('--window-end <HH:MM>', 'Install window end time in 24h HH:MM (e.g. 06:00; supports overnight like 23:00-05:00)')
+    .option('--timezone <iana>', 'IANA timezone for install window (empty string resets to system local timezone)')
+    .option('--dist-tag <tag>', 'Override npm dist-tag (use "auto" or empty to follow installed version)')
+    .option('--registry <url>', 'Override npm/bnpm registry URL (use "auto" or empty to follow npm environment)')
+    .option('--reset-backoff', 'Clear failure backoff / paused version block')
+    .option('--json', 'Output raw JSON')
+    .action(options => handlers.updatePolicySet?.(options));
 
   const autostart = program.command('autostart').description('Start AgentDock automatically at login (macOS launchd)');
   for (const [action, description] of [['enable', 'Install the login item (runs `agent-dock start` at login)'], ['disable', 'Remove the login item'], ['status', 'Show whether the login item is installed']] as const) {

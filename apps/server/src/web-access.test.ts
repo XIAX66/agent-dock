@@ -71,8 +71,11 @@ describe('web-access tokens', () => {
     expect(sessionTokenAllows('GET', '/api/schedules', sid, new URLSearchParams())).toBe(false);
     expect(sessionTokenAllows('GET', '/api/schedules', sid)).toBe(false);
     expect(sessionTokenAllows('POST', '/api/schedules', sid, new URLSearchParams(`sessionId=${sid}`))).toBe(false);
-    // 触发自升级会 spawn npm install -g 并重启 daemon，只有 master 能进。
+    // 触发自升级与修改自动更新策略只有 master 能进；读取策略状态允许会话 token 只读访问。
     expect(sessionTokenAllows('POST', '/api/system/update', sid)).toBe(false);
+    expect(sessionTokenAllows('GET', '/api/system/update/policy', sid)).toBe(true);
+    expect(sessionTokenAllows('PUT', '/api/system/update/policy', sid)).toBe(false);
+    expect(sessionTokenAllows('PATCH', '/api/system/update/policy', sid)).toBe(false);
   });
 
   it('rejects forged and expired tokens', () => {

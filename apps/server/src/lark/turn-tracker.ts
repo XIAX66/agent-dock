@@ -485,6 +485,29 @@ export class LarkTurnTracker {
     }
   }
 
+  /** 返回飞书侧正在派发、进行中回复轮次、活跃发送与发卡占坑计数，供自动更新空闲门禁复用。 */
+  getActivitySnapshot(): {
+    pendingDispatches: number;
+    activeLarkSends: number;
+    inFlightPluginCards: number;
+    activeReplyTurns: number;
+  } {
+    let pendingDispatches = 0;
+    for (const pending of this.pendingDispatches.values()) pendingDispatches += pending.size;
+    let activeLarkSends = 0;
+    for (const count of this.activeLarkSendSessions.values()) activeLarkSends += count;
+    let inFlightPluginCards = 0;
+    for (const key of this.inFlightPluginCards) {
+      if (key.startsWith('w:')) inFlightPluginCards += 1;
+    }
+    return {
+      pendingDispatches,
+      activeLarkSends,
+      inFlightPluginCards,
+      activeReplyTurns: this.activeSessionReplyContexts.size
+    };
+  }
+
   clear(): void {
     this.larkOwnedTasks.clear();
     this.pendingDispatches.clear();

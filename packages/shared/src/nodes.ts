@@ -414,6 +414,7 @@ const ALLOWED_NODE_PROXY_PREFIXES = [
   '/api/execution-engine/',
   '/api/notifications/',
   '/api/task-recovery/',
+  '/api/system/update/',
   '/api/nodes/remote-tasks/'
 ] as const;
 
