@@ -274,7 +274,7 @@ describe('parseLarkMessageContent', () => {
     expect(isCard2DowngradedShell(directCard2)).toBe(false);
   });
 
-  it('preserves top-level title and strips placeholder rocket image when parsing a Card 2.0 downgraded shell (#120)', async () => {
+  it('preserves top-level title, strips placeholder rocket image, and appends downgraded shell hint (#120, #129)', async () => {
     const downgradedShell = JSON.stringify({
       title: 'P0 告警：支付回调超时',
       elements: [[
@@ -284,9 +284,121 @@ describe('parseLarkMessageContent', () => {
       ]]
     });
     const parsed = await parseLarkMessageContent('interactive', downgradedShell);
-    expect(parsed.text).toBe('P0 告警：支付回调超时\n\n请升级至最新版本客户端，以查看内容');
+    expect(parsed.text).toContain('P0 告警：支付回调超时\n\n请升级至最新版本客户端，以查看内容');
+    expect(parsed.text).toContain('飞书 Card 2.0 降级壳提示');
+    expect(parsed.text).toContain('卡片正文实际缺失');
+    expect(parsed.text).toContain('严禁解读占位图');
+    expect(parsed.text).not.toContain('group message');
     expect(parsed.text).not.toContain('[图片]');
     expect(parsed.resources).toEqual([]);
+
+    const withoutHint = await parseLarkMessageContent('interactive', downgradedShell, {
+      omitDowngradedCardHint: true
+    });
+    expect(withoutHint.text).toBe('P0 告警：支付回调超时\n\n请升级至最新版本客户端，以查看内容');
+  });
+
+  it('tailors Card 2.0 downgraded shell hint by messageId, rawFetchFailed, canUseGroupMessage, and language (#129)', async () => {
+    const zhShell = JSON.stringify({
+      title: '服务告警',
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_rocket_zh' },
+        { tag: 'text', text: '请升级至最新版本客户端，以查看内容' }
+      ]]
+    });
+    const enShell = JSON.stringify({
+      title: '[warning] router error > 5%',
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_rocket_en' },
+        { tag: 'text', text: 'Upgrade to the latest app version to view the content' },
+        { tag: 'text', text: '' }
+      ]]
+    });
+
+    expect(isCard2DowngradedShell(enShell)).toBe(true);
+
+    const zhUnfetchedWithGroup = await parseLarkMessageContent('interactive', zhShell, {
+      messageId: 'om_zh_1',
+      canUseGroupMessage: true
+    });
+    expect(zhUnfetchedWithGroup.text).toContain('请优先调用 group message om_zh_1 尝试回拉完整卡片正文');
+
+    const zhFailedWithGroup = await parseLarkMessageContent('interactive', zhShell, {
+      messageId: 'om_zh_2',
+      rawFetchFailed: true,
+      canUseGroupMessage: true
+    });
+    expect(zhFailedWithGroup.text).toContain('自动回拉完整卡片失败');
+    expect(zhFailedWithGroup.text).toContain('group message om_zh_2');
+
+    const zhNoGroupTools = await parseLarkMessageContent('interactive', zhShell, {
+      messageId: 'om_zh_3',
+      rawFetchFailed: true,
+      canUseGroupMessage: false
+    });
+    expect(zhNoGroupTools.text).toContain('自动回拉完整卡片失败');
+    expect(zhNoGroupTools.text).not.toContain('group message');
+
+    const enParsed = await parseLarkMessageContent('interactive', enShell, {
+      messageId: 'om_en_1',
+      canUseGroupMessage: true
+    });
+    expect(enParsed.text).toContain('[warning] router error > 5%');
+    expect(enParsed.text).toContain('Feishu Card 2.0 Downgraded Shell');
+    expect(enParsed.text).toContain('actual card content is missing');
+    expect(enParsed.text).toContain('Do NOT interpret the placeholder text or placeholder image');
+    expect(enParsed.text).toContain('group message om_en_1');
+    expect(enParsed.resources).toEqual([]);
+
+    const enFailed = await parseLarkMessageContent('interactive', enShell, {
+      messageId: 'om_en_2',
+      rawFetchFailed: true,
+      canUseGroupMessage: false
+    });
+    expect(enFailed.text).toContain('Automatic raw card fetch failed');
+    expect(enFailed.text).not.toContain('group message');
+  });
+
+  it('never injects downgraded shell hint for normal Card 1.0 or raw_card_content (#129)', async () => {
+    const card1 = JSON.stringify({
+      header: { title: { tag: 'plain_text', content: '普通卡片' } },
+      elements: [{ tag: 'div', text: { tag: 'lark_md', content: '请升级至最新版本客户端，以查看内容（业务文案测试）' } }]
+    });
+    const parsedCard1 = await parseLarkMessageContent('interactive', card1, { messageId: 'om_card1' });
+    expect(parsedCard1.text).not.toContain('飞书 Card 2.0 降级壳提示');
+
+    const rawCard2 = JSON.stringify({
+      card_schema: 2,
+      json_card: JSON.stringify({
+        schema: '2.0',
+        header: { title: { tag: 'plain_text', content: '完整卡片' } },
+        body: { elements: [{ tag: 'markdown', content: '真实正文' }] }
+      })
+    });
+    const parsedCard2 = await parseLarkMessageContent('interactive', rawCard2, { messageId: 'om_card2_ok', rawFetchFailed: true });
+    expect(parsedCard2.text).not.toContain('飞书 Card 2.0 降级壳提示');
+  });
+
+  it('injects unfetched downgraded shell hint for merge_forward children with child messageId (#129)', async () => {
+    const downgradedChild = JSON.stringify({
+      title: '子卡片告警',
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_rocket_child' },
+        { tag: 'text', text: '请升级至最新版本客户端，以查看内容' }
+      ]]
+    });
+    const parsed = await parseLarkMessageContent('merge_forward', '"Merged and Forwarded Message"', {
+      messageId: 'om_mf_parent',
+      rawFetchFailed: true,
+      canUseGroupMessage: true,
+      fetchMessageItems: async () => [
+        { messageId: 'om_mf_parent', messageType: 'merge_forward', content: '"Merged and Forwarded Message"' },
+        { messageId: 'om_mf_child_card', messageType: 'interactive', content: downgradedChild, upperMessageId: 'om_mf_parent', sender: { name: '监控' } }
+      ]
+    });
+    expect(parsed.text).toContain('监控: 子卡片告警');
+    expect(parsed.text).toContain('请优先调用 group message om_mf_child_card 尝试回拉完整卡片正文');
+    expect(parsed.text).not.toContain('自动回拉完整卡片失败');
   });
 
   it('detects English and multilingual Card 2.0 downgraded shells plus structural fallback without Card 1.0 false positives (#128)', async () => {
@@ -301,11 +413,18 @@ describe('parseLarkMessageContent', () => {
     });
     expect(isCard2DowngradedShell(enOfficialShell)).toBe(true);
     const parsedEn = await parseLarkMessageContent('interactive', enOfficialShell);
-    expect(parsedEn.text).toBe(
+    expect(parsedEn.text).toContain(
       '[持续中][warning][已确认]【直播涉政】router 强依赖服务报错>5%\n\nUpgrade to the latest app version to view the content'
     );
+    expect(parsedEn.text).toContain('Feishu Card 2.0 Downgraded Shell');
     expect(parsedEn.text).not.toContain('[图片]');
     expect(parsedEn.resources).toEqual([]);
+    const parsedEnWithoutHint = await parseLarkMessageContent('interactive', enOfficialShell, {
+      omitDowngradedCardHint: true
+    });
+    expect(parsedEnWithoutHint.text).toBe(
+      '[持续中][warning][已确认]【直播涉政】router 强依赖服务报错>5%\n\nUpgrade to the latest app version to view the content'
+    );
 
     // 2. 常见中/英/日/韩降级文案变体
     const variants = [
@@ -342,6 +461,7 @@ describe('parseLarkMessageContent', () => {
     const parsedUnknown = await parseLarkMessageContent('interactive', unknownLangShell);
     expect(parsedUnknown.resources).toEqual([]);
     expect(parsedUnknown.text).not.toContain('[图片]');
+    expect(parsedUnknown.text).toContain('飞书 Card 2.0 降级壳提示');
 
     // 4. 负样本：普通 Card 1.0（即使无 header 且正文包含 upgrade 文案）不应误判
     const card1DivWithoutHeader = JSON.stringify({

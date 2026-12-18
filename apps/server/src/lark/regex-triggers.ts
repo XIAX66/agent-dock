@@ -1551,7 +1551,8 @@ export async function fetchLarkChatMessagesForPreview(
 
   const parsedItems = await Promise.all(rawMessages.map(async (item): Promise<LarkPreviewChatMessage> => {
     const parsed = await parseLarkMessageContent(item.messageType, item.rawContent, {
-      messageId: item.messageId
+      messageId: item.messageId,
+      omitDowngradedCardHint: true
     }).catch(() => ({ text: item.rawContent || '', resources: [] }));
     const text = renderMessageMentions(parsed.text, item.mentions).trim();
     const senderType = item.sender.type || 'unknown';

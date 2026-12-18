@@ -517,7 +517,8 @@ export class LarkWatchService {
 
     const evalMessages = await Promise.all(rawMessages.map(async (item): Promise<WatchEvaluationMessage> => {
       const parsed = await parseLarkMessageContent(item.messageType, item.rawContent, {
-        messageId: item.messageId
+        messageId: item.messageId,
+        omitDowngradedCardHint: true
       }).catch(() => ({ text: item.rawContent || '', resources: [] }));
       const text = renderMentionsInText(parsed.text, item.mentions).trim();
       const cardFields = item.messageType === 'interactive'

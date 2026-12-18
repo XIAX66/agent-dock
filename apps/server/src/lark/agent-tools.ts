@@ -297,7 +297,8 @@ async function renderMessageContent(message: LarkChatMessage): Promise<string> {
     // 合并转发（merge_forward）消息不自动展开，只返回带 message_id 的占位提示；
     // Agent 如需查看转发内容，可调用 group message <message_id> 工具拉取。
     const parsed = await parseLarkMessageContent(message.messageType, message.rawContent, {
-      messageId: message.messageId
+      messageId: message.messageId,
+      canUseGroupMessage: true
     });
     // text 消息里的 @ 是 @_user_N 占位符（mention.key），还原成可读的 @名字；
     // post 消息解析后本身已是 @名字，不受影响。
@@ -593,6 +594,8 @@ export class LarkAgentToolsService {
     // 拉取单条消息时，若为合并转发（merge_forward），展开其转发的子消息内容。
     const parsed = await parseLarkMessageContent(message.messageType, message.rawContent, {
       messageId: message.messageId,
+      rawFetchFailed: true,
+      canUseGroupMessage: true,
       fetchMessageItems: (id) => context.client.getMessageItems(id).then(items => items.map(item => ({
         messageId: item.messageId,
         messageType: item.messageType,

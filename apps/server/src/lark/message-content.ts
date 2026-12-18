@@ -25,6 +25,12 @@ export interface LarkMessageItemsFetcher {
 export interface ParseLarkMessageOptions {
   messageId?: string;
   fetchMessageItems?: LarkMessageItemsFetcher;
+  /** 是否已尝试通过 raw_card_content 回拉但仍失败/降级回壳，用于区分警示措辞。 */
+  rawFetchFailed?: boolean;
+  /** 当前会话是否具备 group message <message_id> 能力（默认 true；仅明确关闭时省略该命令指引）。 */
+  canUseGroupMessage?: boolean;
+  /** 正则 / Watch / /btw 预解析等规则匹配场景跳过追加降级提示，避免关键词误命中。 */
+  omitDowngradedCardHint?: boolean;
 }
 
 const asRecord = (value: unknown): Record<string, any> | undefined => value && typeof value === 'object' && !Array.isArray(value)
@@ -36,6 +42,8 @@ const parseJson = (content: string): Record<string, any> | undefined => {
   catch { return undefined; }
 };
 
+const CARD2_UPGRADE_PLACEHOLDER_ZH_RE = /(?:请|請)?(?:升级|升級)(?:至|到)?(?:最新|新)?版本(?:客户端|客戶端|应用|應用)?|(?:请|請)(?:升级|升級)(?:客户端|客戶端|应用|應用)/i;
+const CARD2_UPGRADE_PLACEHOLDER_EN_RE = /(?:upgrade|update)[^.\n]{0,40}(?:latest|new(?:er)?\s+version|app\s+version|client)/i;
 const CARD2_UPGRADE_PLACEHOLDER_RE = new RegExp(
   [
     // 简体 / 繁体中文：请升级（至/到）最新版本客户端 / 请升级客户端 / 升级至最新版本
@@ -51,6 +59,35 @@ const CARD2_UPGRADE_PLACEHOLDER_RE = new RegExp(
   ].join('|'),
   'i'
 );
+
+function detectCard2UpgradePlaceholderLang(elements: unknown): 'zh' | 'en' | undefined {
+  if (!Array.isArray(elements)) return undefined;
+  let detected: 'zh' | 'en' | undefined;
+  for (const item of elements) {
+    if (Array.isArray(item)) {
+      const nested = detectCard2UpgradePlaceholderLang(item);
+      if (nested === 'zh') return 'zh';
+      if (nested === 'en') detected = 'en';
+      continue;
+    }
+    const node = asRecord(item);
+    if (!node) continue;
+    const tag = String(node.tag ?? '');
+    if (tag === 'text' || tag === 'plain_text') {
+      const text = String(node.text ?? node.content ?? '');
+      if (CARD2_UPGRADE_PLACEHOLDER_ZH_RE.test(text)) return 'zh';
+      if (CARD2_UPGRADE_PLACEHOLDER_EN_RE.test(text)) {
+        detected = 'en';
+      }
+    }
+    if (Array.isArray(node.elements)) {
+      const nested = detectCard2UpgradePlaceholderLang(node.elements);
+      if (nested === 'zh') return 'zh';
+      if (nested === 'en') detected = 'en';
+    }
+  }
+  return detected;
+}
 
 function hasCard2UpgradePlaceholder(elements: unknown): boolean {
   if (!Array.isArray(elements)) return false;
@@ -69,6 +106,48 @@ function hasCard2UpgradePlaceholder(elements: unknown): boolean {
     if (Array.isArray(node.elements) && hasCard2UpgradePlaceholder(node.elements)) return true;
   }
   return false;
+}
+
+function formatDowngradedCard2Hint(options: {
+  messageId?: string;
+  rawFetchFailed?: boolean;
+  canUseGroupMessage?: boolean;
+  lang: 'zh' | 'en';
+}): string {
+  const messageId = options.messageId?.trim();
+  const canUseGroupMessage = options.canUseGroupMessage !== false;
+
+  if (options.lang === 'en') {
+    const warning = '⚠️ Feishu Card 2.0 Downgraded Shell: The placeholder text above ("Upgrade to the latest app version to view the content") is a Feishu downgrade notice, NOT the card body—the actual card content is missing. Do NOT interpret the placeholder text or placeholder image as card content, and do NOT fabricate missing details.';
+    if (options.rawFetchFailed) {
+      const retryNote = messageId && canUseGroupMessage
+        ? ` (you may still try \`group message ${messageId}\` if needed)`
+        : '';
+      return `${warning} Automatic raw card fetch failed (permission denied, timeout, or recalled). Clearly inform the user that this card cannot be read and ask them to provide a screenshot or the original text/link${retryNote}.`;
+    }
+    if (messageId && canUseGroupMessage) {
+      return `${warning} Try calling \`group message ${messageId}\` first to fetch the raw card content; if it still fails, clearly inform the user that this card cannot be read and ask them to provide a screenshot or the original text/link.`;
+    }
+    if (messageId && !canUseGroupMessage) {
+      return `${warning} Group message read tools are disabled, so the raw card cannot be fetched by message_id. Clearly inform the user that this card cannot be read and ask them to provide a screenshot or the original text/link.`;
+    }
+    return `${warning} No message_id is available to fetch the raw card. Clearly inform the user that this card cannot be read and ask them to provide a screenshot or the original text/link.`;
+  }
+
+  const warning = '⚠️ 飞书 Card 2.0 降级壳提示：上方「请升级至最新版本客户端，以查看内容」仅为飞书降级占位文案，卡片正文实际缺失；其中的占位图并非用户发送内容，严禁解读占位图/占位文案或编造缺失字段与结论。';
+  if (options.rawFetchFailed) {
+    const retryNote = messageId && canUseGroupMessage
+      ? `（如需再核对可尝试 group message ${messageId}）`
+      : '';
+    return `${warning} 自动回拉完整卡片失败（可能无权限、超时或已撤回）。请明确告知用户该卡片当前无法读取，并请其补发截图或原文/链接${retryNote}。`;
+  }
+  if (messageId && canUseGroupMessage) {
+    return `${warning} 请优先调用 group message ${messageId} 尝试回拉完整卡片正文；若仍无法获取，请明确告知用户该卡片当前无法读取，并请其补发截图或原文/链接。`;
+  }
+  if (messageId && !canUseGroupMessage) {
+    return `${warning} 当前未启用群消息读取工具，无法按 message_id 回拉完整卡片。请明确告知用户该卡片当前无法读取，并请其补发截图或原文/链接。`;
+  }
+  return `${warning} 当前缺少 message_id，无法自动回拉完整卡片。请明确告知用户该卡片当前无法读取，并请其补发截图或原文/链接。`;
 }
 
 /**
@@ -310,7 +389,18 @@ export async function parseLarkMessageContent(
       ? bodyElements.map(renderNode).map(value => value.trim()).filter(Boolean).join('\n\n')
       : renderNode(bodyElements)).trim();
     const sections = [title, subtitle, body].filter(Boolean);
-    return { text: sections.join('\n\n') || '收到一张没有可读文本的飞书卡片。', resources };
+    const baseText = sections.join('\n\n') || '收到一张没有可读文本的飞书卡片。';
+    if (isDowngradedCard2Shell && !options.omitDowngradedCardHint) {
+      const lang = detectCard2UpgradePlaceholderLang(parsed?.elements) ?? 'zh';
+      const hint = formatDowngradedCard2Hint({
+        messageId: options.messageId,
+        rawFetchFailed: options.rawFetchFailed,
+        canUseGroupMessage: options.canUseGroupMessage,
+        lang
+      });
+      return { text: `${baseText}\n\n${hint}`, resources };
+    }
+    return { text: baseText, resources };
   }
 
   if (messageType === 'image') {
@@ -341,7 +431,8 @@ export async function parseLarkMessageContent(
       for (const child of children) {
         const childParsed = await parseLarkMessageContent(child.messageType, child.content, {
           ...options,
-          messageId: child.messageId
+          messageId: child.messageId,
+          rawFetchFailed: false
         });
         const senderName = child.sender?.name?.trim();
         parts.push(senderName ? `${senderName}: ${childParsed.text}` : childParsed.text);

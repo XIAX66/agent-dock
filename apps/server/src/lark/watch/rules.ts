@@ -525,7 +525,7 @@ export async function extractCardFields(
   const title = extractInlineText(headerProp?.title ?? header?.title ?? outer?.title);
   const subtitle = extractInlineText(headerProp?.subtitle ?? header?.subtitle);
   const parsed = rawContent
-    ? await parseLarkMessageContent(messageType, rawContent).catch(() => ({ text: parsedTextFallback, resources: [] }))
+    ? await parseLarkMessageContent(messageType, rawContent, { omitDowngradedCardHint: true }).catch(() => ({ text: parsedTextFallback, resources: [] }))
     : { text: parsedTextFallback, resources: [] };
   const body = parsed.text || parsedTextFallback;
   const fields: Record<string, string> = {};

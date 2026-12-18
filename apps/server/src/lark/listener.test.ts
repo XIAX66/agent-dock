@@ -4691,6 +4691,8 @@ describe('Lark p2p thread reply, root context & reconciliation (#77)', () => {
     expect(dispatchedPrompt).toContain('线上告警：订单服务延迟升高');
     expect(dispatchedPrompt).toContain('P99 延迟达到 1200ms，请及时排查。');
     expect(dispatchedPrompt).not.toContain('请升级至最新版本客户端');
+    expect(dispatchedPrompt).not.toContain('飞书 Card 2.0 降级壳提示');
+    expect(dispatchedPrompt).not.toContain('Feishu Card 2.0 Downgraded Shell');
     coordinator.stop();
   });
 
@@ -4747,6 +4749,10 @@ describe('Lark p2p thread reply, root context & reconciliation (#77)', () => {
     const dispatchedPrompt = (runtime.send.mock.calls[0] as any[])[1] as string;
     expect(dispatchedPrompt).toContain('P1 告警：数据库连接池耗尽');
     expect(dispatchedPrompt).toContain('请升级至最新版本客户端，以查看内容');
+    expect(dispatchedPrompt).toContain('飞书 Card 2.0 降级壳提示');
+    expect(dispatchedPrompt).toContain('自动回拉完整卡片失败');
+    expect(dispatchedPrompt).toContain('严禁解读占位图');
+    expect(dispatchedPrompt).not.toContain('group message om_card2_fetch_fail');
     expect(dispatchedPrompt).not.toContain('[图片]');
     coordinator.stop();
   });
@@ -4879,6 +4885,187 @@ describe('Lark p2p thread reply, root context & reconciliation (#77)', () => {
     expect(service.getMessage).toHaveBeenCalledWith('om_card2_regex');
     const dispatchedPrompt = (runtime.send.mock.calls[0] as any[])[1] as string;
     expect(dispatchedPrompt).toContain('Redis 内存使用率超阈值：当前 96%');
+    expect(dispatchedPrompt).not.toContain('飞书 Card 2.0 降级壳提示');
+    coordinator.stop();
+  });
+
+  it('includes group message <message_id> hint when groupToolsEnabled is true and Card 2.0 raw fetch fails in group or p2p (#129)', async () => {
+    for (const chatType of ['group', 'p2p'] as const) {
+      const runtime = {
+        start: vi.fn(async () => session),
+        getSession: vi.fn(async () => session),
+        subscribe: vi.fn(() => vi.fn()),
+        send: vi.fn(async () => {}),
+        interrupt: vi.fn()
+      };
+      const service = {
+        getUserName: vi.fn(async () => '小明'),
+        getMessage: vi.fn(async () => {
+          throw new LarkServiceError('LARK_OPENAPI_ERROR', 'no permission', 403);
+        }),
+        downloadResource: vi.fn(),
+        addReaction: vi.fn(async () => ({ reactionId: `r_${chatType}` })),
+        deleteReaction: vi.fn(async () => {}),
+        send: vi.fn(async () => ({ messageId: 'om_s' })),
+        reply: vi.fn(async () => ({ messageId: 'om_r' })),
+        update: vi.fn(async () => ({}))
+      };
+      const downgradedShell = JSON.stringify({
+        title: '告警卡片',
+        elements: [[
+          { tag: 'img', image_key: 'img_v3_rocket_placeholder' },
+          { tag: 'text', text: '请升级至最新版本客户端，以查看内容' }
+        ]]
+      });
+      const messageId = `om_card2_${chatType}_fail`;
+      const coordinator = new LarkMessageCoordinator(
+        runtime as any,
+        service as any,
+        { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        () => 0,
+        'ou_bot'
+      );
+      await coordinator.handle({
+        messageId,
+        chatId: chatType === 'group' ? 'oc_group_129' : 'oc_p2p_129',
+        chatType,
+        messageType: 'interactive',
+        content: downgradedShell,
+        senderOpenId: 'ou_user',
+        mentions: chatType === 'group' ? [{ key: '@_user_1', name: 'bot', openId: 'ou_bot' }] : []
+      }, { ...config, groupToolsEnabled: true });
+
+      await vi.waitFor(() => expect(runtime.send).toHaveBeenCalledOnce());
+      const dispatchedPrompt = (runtime.send.mock.calls[0] as any[])[1] as string;
+      expect(dispatchedPrompt).toContain('飞书 Card 2.0 降级壳提示');
+      expect(dispatchedPrompt).toContain('自动回拉完整卡片失败');
+      expect(dispatchedPrompt).toContain(`group message ${messageId}`);
+      coordinator.stop();
+    }
+  });
+
+  it('injects unfetched Card 2.0 downgraded shell hint in empty-@ chat history fallback (#129)', async () => {
+    const runtime = {
+      start: vi.fn(async () => session),
+      getSession: vi.fn(async () => session),
+      subscribe: vi.fn(() => vi.fn()),
+      send: vi.fn(async () => {}),
+      interrupt: vi.fn()
+    };
+    const downgradedShell = JSON.stringify({
+      title: '历史告警卡',
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_rocket_hist' },
+        { tag: 'text', text: '请升级至最新版本客户端，以查看内容' }
+      ]]
+    });
+    const service = {
+      getUserName: vi.fn(async () => '小明'),
+      listChatMessages: vi.fn(async () => ({
+        items: [{
+          messageId: 'om_hist_card2',
+          chatId: 'oc_group_hist',
+          messageType: 'interactive',
+          rawContent: downgradedShell,
+          createTime: '1000',
+          sender: { id: 'ou_alert', name: '告警机器人', type: 'app' },
+          mentions: [],
+          deleted: false,
+          updated: false
+        }]
+      })),
+      addReaction: vi.fn(async () => ({ reactionId: 'r_hist' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_s' })),
+      reply: vi.fn(async () => ({ messageId: 'om_r' })),
+      update: vi.fn(async () => ({}))
+    };
+
+    const coordinator = new LarkMessageCoordinator(
+      runtime as any,
+      service as any,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot'
+    );
+    await coordinator.handle({
+      messageId: 'om_empty_at',
+      chatId: 'oc_group_hist',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@_user_1' }),
+      senderOpenId: 'ou_user',
+      mentions: [{ key: '@_user_1', name: 'bot', openId: 'ou_bot' }]
+    }, { ...config, groupToolsEnabled: true });
+
+    await vi.waitFor(() => expect(runtime.send).toHaveBeenCalledOnce());
+    const dispatchedPrompt = (runtime.send.mock.calls[0] as any[])[1] as string;
+    expect(dispatchedPrompt).toContain('历史告警卡');
+    expect(dispatchedPrompt).toContain('飞书 Card 2.0 降级壳提示');
+    expect(dispatchedPrompt).toContain('请优先调用 group message om_hist_card2 尝试回拉完整卡片正文');
+    expect(dispatchedPrompt).not.toContain('自动回拉完整卡片失败');
+    coordinator.stop();
+  });
+
+  it('does not pollute regex trigger matching with the Card 2.0 downgraded shell hint (#129)', async () => {
+    const configRepo = await bindingRepository({});
+    await createLarkRegexTriggerRule(configRepo, [config], {
+      botId: config.appId,
+      chatId: 'oc_group_regex_129',
+      name: '不应被降级提示误命中',
+      pattern: '严禁解读占位图|飞书 Card 2\\.0 降级壳提示',
+      flags: 'i',
+      promptTemplate: 'triggered: {{message_text}}',
+      replyMode: 'thread',
+      enabled: true
+    });
+    const runtime = {
+      start: vi.fn(async () => session),
+      getSession: vi.fn(async () => session),
+      subscribe: vi.fn(() => vi.fn()),
+      send: vi.fn(async () => {}),
+      interrupt: vi.fn()
+    };
+    const service = {
+      getUserName: vi.fn(async () => '小明'),
+      getMessage: vi.fn(async () => {
+        throw new LarkServiceError('LARK_OPENAPI_ERROR', 'timeout', 504);
+      }),
+      addReaction: vi.fn(async () => ({ reactionId: 'r_regex' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_s' })),
+      reply: vi.fn(async () => ({ messageId: 'om_r' })),
+      update: vi.fn(async () => ({}))
+    };
+    const downgradedShell = JSON.stringify({
+      title: '普通业务卡片',
+      elements: [[
+        { tag: 'img', image_key: 'img_v3_rocket_regex' },
+        { tag: 'text', text: '请升级至最新版本客户端，以查看内容' }
+      ]]
+    });
+
+    const coordinator = new LarkMessageCoordinator(
+      runtime as any,
+      service as any,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      undefined,
+      undefined,
+      configRepo
+    );
+    await coordinator.handle({
+      messageId: 'om_regex_129',
+      chatId: 'oc_group_regex_129',
+      chatType: 'group',
+      messageType: 'interactive',
+      content: downgradedShell,
+      senderOpenId: 'ou_user',
+      mentions: []
+    }, config);
+
+    expect(runtime.send).not.toHaveBeenCalled();
     coordinator.stop();
   });
 
