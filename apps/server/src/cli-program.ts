@@ -48,6 +48,10 @@ import type {
 } from './themes/cli.js';
 import type { HerderInstallCliOptions, HerderStatusCliOptions } from './herder-cli.js';
 import type { ApiCliOptions } from './api-cli.js';
+import type {
+  NodeAddCliOptions, NodeCliCommonOptions, NodeJoinCliOptions, NodeLeaveCliOptions,
+  NodePairCliOptions, NodeTokenCreateCliOptions
+} from './nodes/cli.js';
 
 export interface CliOptions {
   host?: string;
@@ -109,6 +113,8 @@ export interface SessionCliOptions {
   unadopted?: boolean;
   adopted?: boolean;
   active?: boolean;
+  node?: string;
+  allNodes?: boolean;
 }
 
 export interface SessionControlCliOptions {
@@ -296,6 +302,18 @@ export interface CliHandlers {
   herderInstall?(options: HerderInstallCliOptions): void | Promise<void>;
   herderStatus?(options: HerderStatusCliOptions): void | Promise<void>;
   api?(methodOrPath: string, path: string | undefined, options: ApiCliOptions): void | Promise<void>;
+  nodeList?(options: NodeCliCommonOptions): void | Promise<void>;
+  nodeStatus?(options: NodeCliCommonOptions): void | Promise<void>;
+  nodePair?(options: NodePairCliOptions): void | Promise<void>;
+  nodeAdd?(url: string, options: NodeAddCliOptions): void | Promise<void>;
+  nodeJoin?(hubUrl: string, options: NodeJoinCliOptions): void | Promise<void>;
+  nodeLeave?(target: string | undefined, options: NodeLeaveCliOptions): void | Promise<void>;
+  nodeTest?(idOrName: string, options: NodeCliCommonOptions): void | Promise<void>;
+  nodeRevoke?(idOrName: string, options: NodeCliCommonOptions): void | Promise<void>;
+  nodeRemove?(idOrName: string, options: NodeCliCommonOptions): void | Promise<void>;
+  nodeTokenCreate?(options: NodeTokenCreateCliOptions): void | Promise<void>;
+  nodeTokenList?(options: NodeCliCommonOptions): void | Promise<void>;
+  nodeTokenRevoke?(id: string, options: NodeCliCommonOptions): void | Promise<void>;
 }
 
 const collect = (value: string, previous: string[] = []) => [...previous, value];
@@ -659,16 +677,19 @@ Final delivery:
 
   const session = program.command('session').description('Read sessions and communicate between linked main/side sessions');
   session.command('list')
-    .description('List sessions (supports filtering adoptable unadopted ordinary sessions)')
+    .description('List sessions (supports filtering adoptable unadopted ordinary sessions and multi-node aggregation)')
     .option('--unadopted', 'Only list ordinary sessions available for companion adoption')
     .option('--adopted', 'Only list sessions currently enrolled under companion tasks')
     .option('--active', 'Exclude archived sessions')
+    .option('--node <id-or-name>', 'List sessions on a specific federated node (ID or name)')
+    .option('--all-nodes', 'Aggregate sessions across local and all connected federated nodes')
     .option('--json', 'Output enriched session rows as JSON (includes adopted/taskId/adoptable)')
     .option('--database <file>', 'SQLite database path (defaults to the running daemon database)')
     .action(options => handlers.sessionList?.(options));
   session.command('show')
-    .description('Print a readable transcript of one session')
+    .description('Print a readable transcript of one session (automatically routes remote federated task sessions)')
     .argument('<session-id>', 'Session ID (ses_*), see: agent-dock session list')
+    .option('--node <id-or-name>', 'Explicitly read this session from a specific federated node')
     .option('--json', 'Output raw session/tasks/events as JSON')
     .option('--database <file>', 'SQLite database path (defaults to the running daemon database)')
     .action((sessionId, options) => handlers.sessionShow?.(sessionId, options));
@@ -752,6 +773,7 @@ Notes:
     .option('--inherit-cwd', '显式继承主会话的工作目录（与 --cwd 互斥；默认策略切换为 ~ 或自定义目录时可临时覆盖）')
     .option('--model <model>', '侧边会话模型；不传按路由策略或继承主会话')
     .option('--reasoning-effort <effort>', '侧边会话思考深度；不传按路由策略或继承主会话')
+    .option('--node <id-or-name>', '可选：将侧边任务派发到指定的在线远端节点（名称或 ID；不传默认本机）')
     .option('--from <session-id>', '来源会话；默认 $agentdock_session_id')
     .option('--json', '输出 JSON');
   addTaskOptions(task.command('start')
@@ -1592,6 +1614,76 @@ Changes take effect immediately; no restart needed.`);
     .option('--socket <path>', '指定探测的自定义 Socket 路径')
     .option('--json', '输出结构化 JSON')
     .action(options => handlers.herderStatus?.(options));
+
+  const node = program.command('node')
+    .description('多节点双向互联管理：正向直连、反向 WSS 出站隧道配对/入网、连通测试与密钥吊销');
+  node.command('list')
+    .description('列出本机与全部已接入远端节点（状态、传输模式、延迟、可用 Agent 与缓存会话数）')
+    .option('--json', '输出 JSON')
+    .action(options => handlers.nodeList?.(options));
+  node.command('status')
+    .description('查看本机节点身份、已接入远端节点及本机作为 Spoke 的 Hub 隧道连接状态')
+    .option('--json', '输出 JSON')
+    .action(options => handlers.nodeStatus?.(options));
+  node.command('pair')
+    .description('在 Hub 上生成一次性短时配对码与 join 命令（仅展示一次，数据库仅存 SHA-256 哈希）')
+    .option('--name <name>', '建议的节点显示名')
+    .option('--ttl <minutes>', '有效期（分钟，1-1440，默认 15）')
+    .option('--hub-url <url>', '填入建议 join 命令的 Hub 访问地址')
+    .option('--json', '输出 JSON')
+    .action(options => handlers.nodePair?.(options));
+  node.command('add')
+    .description('在 Hub 上添加一台正向直连节点（需目标节点通过 `node token create` 签发的独立密钥）')
+    .argument('<url>', '目标节点的 HTTP/HTTPS 地址（不可包含 ?t=）')
+    .requiredOption('--token <node-token>', '目标节点签发的独立节点访问密钥（adn_*）')
+    .option('--name <name>', '节点显示名称')
+    .option('--tag <tag>', '节点标签，可重复', collect, [])
+    .option('--json', '输出 JSON')
+    .action((url, options) => handlers.nodeAdd?.(url, options));
+  node.command('join')
+    .description('将当前 Spoke 节点经反向出站 WSS 隧道加入指定 Hub（持久化落库，daemon 重启自动重连）')
+    .argument('<hub-url>', 'Hub 地址（http:// 或 https://）')
+    .requiredOption('--token <pair-token>', 'Hub 通过 `agent-dock node pair` 生成的一次性配对码（adp_*）')
+    .option('--name <name>', '本节点在 Hub 中展示的名称')
+    .option('--json', '输出 JSON')
+    .action((hubUrl, options) => handlers.nodeJoin?.(hubUrl, options));
+  node.command('leave')
+    .description('断开本机作为 Spoke 加入的 Hub 隧道并移除持久化凭据')
+    .argument('[hub-id-or-url]', '可选：Hub Link ID、nodeId 或 Hub URL（只加入了一个 Hub 时可省略）')
+    .option('--all', '退出全部已加入的 Hub')
+    .option('--json', '输出 JSON')
+    .action((target, options) => handlers.nodeLeave?.(target, options));
+  node.command('test')
+    .description('测试到指定节点的连通性并刷新延迟、能力与会话摘要缓存')
+    .argument('<node-id-or-name>', '节点 ID 或名称')
+    .option('--json', '输出 JSON')
+    .action((idOrName, options) => handlers.nodeTest?.(idOrName, options));
+  node.command('revoke')
+    .description('吊销指定远端节点（立即断开活跃隧道并拒绝后续重连）')
+    .argument('<node-id-or-name>', '节点 ID 或名称')
+    .option('--json', '输出 JSON')
+    .action((idOrName, options) => handlers.nodeRevoke?.(idOrName, options));
+  node.command('remove')
+    .description('吊销并彻底移除指定远端节点及其离线缓存')
+    .argument('<node-id-or-name>', '节点 ID 或名称')
+    .option('--json', '输出 JSON')
+    .action((idOrName, options) => handlers.nodeRemove?.(idOrName, options));
+  const nodeToken = node.command('token')
+    .description('管理本机签发的正向直连访问密钥（供其他 Hub 直连本机，绝不暴露 master ?t=）');
+  nodeToken.command('create')
+    .description('签发一把新的独立节点访问密钥（仅展示一次，数据库仅存 SHA-256 哈希）')
+    .option('--name <name>', '密钥备注名（如 hub-sg）')
+    .option('--json', '输出 JSON')
+    .action(options => handlers.nodeTokenCreate?.(options));
+  nodeToken.command('list')
+    .description('列出已签发的直连访问密钥（脱敏前缀与状态）')
+    .option('--json', '输出 JSON')
+    .action(options => handlers.nodeTokenList?.(options));
+  nodeToken.command('revoke')
+    .description('吊销指定直连访问密钥')
+    .argument('<token-id>', '密钥 ID（ntok_*）')
+    .option('--json', '输出 JSON')
+    .action((id, options) => handlers.nodeTokenRevoke?.(id, options));
 
   program.command('api')
     .description('Call a local AgentDock daemon HTTP API using the active daemon login state')

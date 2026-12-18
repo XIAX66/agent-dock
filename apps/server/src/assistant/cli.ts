@@ -8,7 +8,7 @@ export interface AssistantCliOptions { json?: boolean; from?: string }
 export interface TaskListCliOptions extends AssistantCliOptions { owner?: string; all?: boolean }
 export interface TaskStartCliOptions extends AssistantCliOptions {
   title?: string; notes?: string; notesFile?: string; doneWhen?: string[];
-  expectMinutes?: string; profile?: string; agent?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string; plan?: boolean;
+  expectMinutes?: string; profile?: string; agent?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string; node?: string; plan?: boolean;
 }
 export interface TaskAdoptCliOptions extends AssistantCliOptions {
   title?: string; notes?: string; notesFile?: string; doneWhen?: string[];
@@ -156,6 +156,7 @@ export function formatTask(task: Record<string, unknown>): string {
     : '';
   const supersededLine = formatSupersessionSummary(task);
   const execution = [
+    ...(task.nodeId ? [`节点：${task.nodeName ? `${task.nodeName}（${task.nodeId}）` : String(task.nodeId)}`] : []),
     ...(task.routeId ? [`路由：${task.routeId}`] : []),
     `Agent：${task.agentId ?? '开工时继承主会话'}`,
     `目录：${task.cwd ?? (task.inheritCwd ? '开工时继承主会话（--inherit-cwd）' : '开工时按默认目录策略解析')}`,
@@ -200,7 +201,8 @@ export function formatTasks(tasks: Array<Record<string, unknown>>): string {
     const supTag = supTarget ? `  [→ ${supTarget}]` : '';
     const stateLabel = task.state === 'closed' ? task.state : task.plan ? 'plan' : userStopped ? '用户已停止' : task.state;
     const pausedTag = task.state !== 'closed' && !userStopped && userPaused ? '  [用户已暂停]' : '';
-    return `${task.id}  [${stateLabel}]${pausedTag}${task.adopted ? '  [接管]' : ''}${task.archivedAt ? '  [已归档]' : ''}${waitingTag}${supTag}  ${displayTitleOf(task)}${task.sessionId ? `  ${task.sessionId}` : ''}`;
+    const nodeTag = task.nodeId ? `  [节点:${String(task.nodeName || task.nodeId)}]` : '';
+    return `${task.id}  [${stateLabel}]${nodeTag}${pausedTag}${task.adopted ? '  [接管]' : ''}${task.archivedAt ? '  [已归档]' : ''}${waitingTag}${supTag}  ${displayTitleOf(task)}${task.sessionId ? `  ${task.sessionId}` : ''}`;
   }).join('\n');
 }
 
@@ -261,11 +263,14 @@ export async function runTaskStart(taskId: string | undefined, options: TaskStar
   if (options.cwd && options.inheritCwd) {
     throw new Error('不能同时指定 --cwd 和 --inherit-cwd，请二选一');
   }
-  const cwd = options.cwd ? resolveCwdArgument(options.cwd) : undefined;
+  const nodeId = options.node?.trim() || undefined;
+  const isRemoteNode = Boolean(nodeId && nodeId !== 'local');
+  // 跨节点任务的工作目录在远端机器文件系统上，不能按本机路径解析/展开 ~
+  const cwd = options.cwd ? (isRemoteNode ? options.cwd.trim() : resolveCwdArgument(options.cwd)) : undefined;
   const inheritCwd = options.inheritCwd === true;
   const profileId = options.profile?.trim() || undefined;
   if (taskId) {
-    // 计划卡开工时也允许显式覆盖执行配置（含 --profile / --cwd / --inherit-cwd）；不传则沿用登记时的值。
+    // 计划卡开工时也允许显式覆盖执行配置（含 --profile / --cwd / --inherit-cwd / --node）；不传则沿用登记时的值。
     const result = await callDaemon(daemon(), `/api/assistant/tasks/${encodeURIComponent(taskId)}/start`, 'POST', {
       ...(profileId ? { profileId } : {}),
       ...(options.agent ? { agentId: options.agent } : {}),
@@ -273,6 +278,7 @@ export async function runTaskStart(taskId: string | undefined, options: TaskStar
       ...(inheritCwd ? { inheritCwd: true } : {}),
       ...(options.model ? { model: options.model } : {}),
       ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
+      ...(nodeId ? { nodeId } : {}),
       ...fromFields(options.from)
     });
     return print(result, options.json);
@@ -291,6 +297,7 @@ export async function runTaskStart(taskId: string | undefined, options: TaskStar
     ...(inheritCwd ? { inheritCwd: true } : {}),
     ...(options.model ? { model: options.model } : {}),
     ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
+    ...(nodeId ? { nodeId } : {}),
     plan: options.plan === true,
     ...fromFields(options.from)
   });

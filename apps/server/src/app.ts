@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { INSTANCE_HEADER } from './port-ownership.js';
-import { isExecutionEngineId, isSessionOrchestratorMode, MAX_ORCHESTRATION_MAX_DEPTH, resolveEffectiveEngine, RuntimeError, steerQueuedModes, type AgentConfig, type ConfigRepository, type ExecutionEngineId, type Session, type SessionOrchestratorMode, type SteerQueuedMode, type SteerQueuedOptions } from '@agent-dock/agent-dock-shared';
+import { isAllowedNodeProxyPath, isExecutionEngineId, isSessionOrchestratorMode, MAX_NODE_PROXY_HOPS, MAX_ORCHESTRATION_MAX_DEPTH, NODE_HOP_HEADER, parseNodeProxyHop, resolveEffectiveEngine, RuntimeError, steerQueuedModes, type AgentConfig, type ConfigRepository, type ExecutionEngineId, type Session, type SessionOrchestratorMode, type SteerQueuedMode, type SteerQueuedOptions } from '@agent-dock/agent-dock-shared';
 import type { AgentDockRuntime } from '@agent-dock/agent-dock-runtime';
 import { builtinAgents } from '@agent-dock/agent-dock-config';
 import { getActiveServerLocale } from './locale-service.js';
@@ -45,6 +45,10 @@ import { isSourceIngressRequest } from './sources-router/constants.js';
 import { registerSourceRouterRoutes } from './sources-router/routes.js';
 import type { SourceRouterService } from './sources-router/service.js';
 import { registerTerminalWebSockets } from './terminal-ws.js';
+import { extractNodeAuthToken, firstHeaderValue, INTERNAL_SPOKE_AUTH_HEADER } from './nodes/security.js';
+import { registerNodeRoutes } from './nodes/routes.js';
+import type { NodeService } from './nodes/service.js';
+import { registerNodeWebSockets } from './nodes/tunnel-ws.js';
 import { registerFsRoutes } from './fs-routes.js';
 import { expandPaperReadingAgentPrompt, hasPaperReadingTag, registerPaperReadingRoutes } from './paper-reading/routes.js';
 import { isSessionShareRequest, redactEventForShare, redactTaskForShare } from './share-view.js';
@@ -168,6 +172,8 @@ export interface BuildAppOptions {
   taskRecovery?: TaskRecoveryService;
   /** 双执行引擎（ACPX / Herdr）配置与状态探测服务。 */
   executionEngine?: ExecutionEngineService;
+  /** 多节点双向互联联邦服务（正向直连 + 反向 WSS 隧道 + 透明代理）；不传表示不挂节点联邦路由。 */
+  nodes?: NodeService;
   /** 本次启动生成的唯一实例标识，用于 /health 回环归属自检（非敏感凭证）。 */
   instanceId?: string;
   /** 共享配置仓库（可选，用于 Trace 导出时补全已知配置密钥的兜底脱敏）。 */
@@ -181,6 +187,10 @@ export interface BuildAppOptions {
 // FST_ERR_CTP_INVALID_MEDIA_TYPE 拒绝合法文件。类型校验放在路由内部，见 uploads 路由。
 const isUploadRequest = (request: { method: string; url: string }) =>
   request.method === 'POST' && /^\/api\/sessions\/[^/]+\/uploads\/?(?:\?|$)/.test(request.url);
+const isNodeProxyRequest = (request: { url: string }) =>
+  /^\/api\/nodes\/[^/]+\/proxy\//.test(request.url);
+const isRawBodyPassthroughRequest = (request: { method: string; url: string }) =>
+  isUploadRequest(request) || isNodeProxyRequest(request);
 
 /** `/record` 最多回多少条事件。它要的是「看这一次请求发了什么」，不需要整个会话的历史。 */
 export const RECORD_EVENT_LIMIT = 200;
@@ -261,21 +271,22 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
   // 大 JSON（重会话的整段时间线）按 Accept-Encoding 压缩，远程经隧道打开时差的全是传输。
   registerJsonCompression(app);
   // 可交互终端走 WebSocket（upgrade 不经 Fastify onRequest，鉴权在 registerTerminalWebSockets 内手工完成）。
-  const terminalManager = registerTerminalWebSockets(app.server, runtime, { webAuth: options.webAuth });
+  const terminalManager = registerTerminalWebSockets(app.server, runtime, { webAuth: options.webAuth, nodes: options.nodes });
+  if (options.nodes) registerNodeWebSockets(app.server, options.nodes, { webAuth: options.webAuth });
   // 兜底 parser：任何未显式注册的类型都按原始 Buffer 交给路由。
   app.addContentTypeParser('*', { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
-  // Fastify 内置的 text/plain parser 默认会解析成 string；上传路由必须拿到原始 Buffer，
+  // Fastify 内置的 text/plain parser 默认会解析成 string；上传与节点代理透传路由必须拿到原始 Buffer，
   // 否则浏览器以 text/plain 上传 .txt / .jsonc 等主题或文本文件会触发 415 报错。
   app.addContentTypeParser('text/plain', { parseAs: 'buffer' }, (request, body, done) => {
     const buffer = body as Buffer;
-    if (isUploadRequest(request)) return done(null, buffer);
+    if (isRawBodyPassthroughRequest(request)) return done(null, buffer);
     return done(null, buffer.toString('utf8'));
   });
-  // application/json 仍需为其余路由解析成对象，但上传路由要拿到原始 Buffer——
+  // application/json 仍需为其余路由解析成对象，但上传与节点代理透传路由要拿到原始 Buffer——
   // 否则上传 .json 文件时 writeFile 会收到已解析对象并抛 ERR_INVALID_ARG_TYPE。
   app.addContentTypeParser('application/json', { parseAs: 'buffer' }, (request, body, done) => {
     const buffer = body as Buffer;
-    if (isUploadRequest(request)) return done(null, buffer);
+    if (isRawBodyPassthroughRequest(request)) return done(null, buffer);
     if (!buffer.length) return done(null, undefined);
     try { done(null, JSON.parse(buffer.toString('utf8'))); }
     catch (error) {
@@ -285,6 +296,40 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     }
   });
   app.addHook('preClose', async () => { loopDelay.disable(); closeAllSseStreams(streams); terminalManager.closeAll(); });
+
+  // 节点级入站鉴权与防环路守卫（无论是否启用 webAuth，携带节点专用头时一律 fail-closed 严格校验）
+  app.addHook('onRequest', async (request, reply) => {
+    const url = new URL(request.url, 'http://agent-dock.local');
+    const internalSpokeHeader = firstHeaderValue(request.headers, INTERNAL_SPOKE_AUTH_HEADER);
+    const presentedNodeToken = extractNodeAuthToken(request.headers);
+    if (internalSpokeHeader === undefined && presentedNodeToken === undefined) return;
+
+    const hopCheck = parseNodeProxyHop(request.headers[NODE_HOP_HEADER]);
+    if (!hopCheck.valid || hopCheck.hop > MAX_NODE_PROXY_HOPS) {
+      return reply.code(508).send({ error: { code: 'NODE_PROXY_HOP_LIMIT', message: `跨节点代理跳数超限（最多允许 ${MAX_NODE_PROXY_HOPS} 跳）` } });
+    }
+
+    if (internalSpokeHeader !== undefined) {
+      if (!options.nodes?.verifyInternalSpokeSecret(internalSpokeHeader)) {
+        return reply.code(401).send({ error: { code: 'INVALID_NODE_TOKEN', message: '内部隧道鉴权失败' } });
+      }
+      if (!isAllowedNodeProxyPath(url.pathname)) {
+        return reply.code(403).send({ error: { code: 'NODE_PROXY_PATH_DENIED', message: `禁止跨节点访问该路径：${url.pathname}` } });
+      }
+      (request as unknown as { nodeAuth?: 'internal' | 'direct' }).nodeAuth = 'internal';
+      return;
+    }
+
+    if (presentedNodeToken !== undefined) {
+      if (!options.nodes?.verifyInboundDirectToken(presentedNodeToken)) {
+        return reply.code(401).send({ error: { code: 'INVALID_NODE_TOKEN', message: '节点访问密钥无效或已吊销' } });
+      }
+      if (!isAllowedNodeProxyPath(url.pathname)) {
+        return reply.code(403).send({ error: { code: 'NODE_PROXY_PATH_DENIED', message: `禁止跨节点访问该路径：${url.pathname}` } });
+      }
+      (request as unknown as { nodeAuth?: 'internal' | 'direct' }).nodeAuth = 'direct';
+    }
+  });
 
   const webAuthEnabled = options.webAuth?.enabled === true && Boolean(options.webAuth.secret);
   if (webAuthEnabled) {
@@ -324,6 +369,10 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
         }
       }
       if (!url.pathname.startsWith('/api/')) return;
+      // 已通过节点级独立密钥（Direct）或本进程 Spoke 回环内部鉴权的受控请求直接放行（路径白名单与跳数守卫已在上游 hook 强制校验）。
+      if ((request as unknown as { nodeAuth?: 'internal' | 'direct' }).nodeAuth) return;
+      // Spoke 使用一次性短时配对码入网换取持久化节点密钥，不持有 Hub 的 Web cookie；路由内部走 SHA-256 + timingSafeEqual + 限流。
+      if (request.method === 'POST' && url.pathname === '/api/nodes/join') return;
       // 密码登录本身就是拿凭证的入口，不能被访问门拦住；两个接口都不返回任何业务数据。
       if (url.pathname === '/api/auth/status' || url.pathname === '/api/auth/login') return;
       // 外部 Source 只有自己的 HMAC 凭证，不能携带 Web cookie；精确豁免两个 Ingress POST，
@@ -344,7 +393,8 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
       // 局域网来源的源地址不是回环，转发出去的卡片链接照旧收窄到本会话。
       // 带 X-Forwarded-For 的请求一定经过反代/隧道，绝不能吃本机直连的补发。
       const forwardedFor = request.headers['x-forwarded-for'];
-      if (!explicitCredential && claim?.kind !== 'master' && isLocalOwnerRequest({ address: request.ip, host: request.headers.host, fetchSite: request.headers['sec-fetch-site'] as string | undefined, forwardedFor: Array.isArray(forwardedFor) ? forwardedFor.join(',') : forwardedFor })) {
+      const hasNodeHop = Boolean(firstHeaderValue(request.headers, NODE_HOP_HEADER));
+      if (!hasNodeHop && !explicitCredential && claim?.kind !== 'master' && isLocalOwnerRequest({ address: request.ip, host: request.headers.host, fetchSite: request.headers['sec-fetch-site'] as string | undefined, forwardedFor: Array.isArray(forwardedFor) ? forwardedFor.join(',') : forwardedFor })) {
         const token = issueMasterToken(secret);
         const localClaim = verifyWebToken(token, secret);
         if (localClaim) {
@@ -440,6 +490,7 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
   });
   await registerSystemRoutes(app, options.system, streams);
   registerExecutionEngineRoutes(app, options.executionEngine, runtime);
+  if (options.nodes) registerNodeRoutes(app, options.nodes, streams);
   if (options.shareLinks) registerShareLinkRoutes(app, options.shareLinks, runtime);
   if (options.selfUpdate) registerSelfUpdateRoutes(app, options.selfUpdate);
   if (options.schedules) registerScheduleRoutes(app, options.schedules);
@@ -1269,7 +1320,8 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
   registerGlobalEventsStreamRoute(app, {
     notifications: options.notifications,
     themes: options.themes,
-    locale: options.system?.locale
+    locale: options.system?.locale,
+    nodes: options.nodes
   }, streams);
 
   const mimeToExt: Record<string, string> = {

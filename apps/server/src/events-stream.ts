@@ -11,18 +11,21 @@
 import type { FastifyInstance } from 'fastify';
 import type { ServerResponse } from 'node:http';
 import type { LocaleService } from './locale-service.js';
+import type { NodeService } from './nodes/service.js';
 import type { NotificationService } from './notifications/service.js';
 import { openSseStream } from './sse-stream.js';
 import type { ThemeService } from './themes/service.js';
 import type { VerifiedWebToken } from './web-access.js';
 
-export const GLOBAL_EVENT_CHANNELS = ['notifications', 'themes', 'locale'] as const;
+export const DEFAULT_GLOBAL_EVENT_CHANNELS = ['notifications', 'themes', 'locale'] as const;
+export const GLOBAL_EVENT_CHANNELS = ['notifications', 'themes', 'locale', 'nodes'] as const;
 export type GlobalEventChannel = (typeof GLOBAL_EVENT_CHANNELS)[number];
 
 export interface GlobalEventsStreamServices {
   notifications?: NotificationService;
   themes?: ThemeService;
   locale?: LocaleService;
+  nodes?: NodeService;
 }
 
 export interface GlobalEventsMuxFrame {
@@ -35,7 +38,7 @@ export interface GlobalEventsMuxFrame {
 const VALID_CHANNELS = new Set<string>(GLOBAL_EVENT_CHANNELS);
 
 export function parseGlobalEventChannels(raw?: string): GlobalEventChannel[] {
-  if (!raw || !raw.trim()) return [...GLOBAL_EVENT_CHANNELS];
+  if (!raw || !raw.trim()) return [...DEFAULT_GLOBAL_EVENT_CHANNELS];
   const seen = new Set<GlobalEventChannel>();
   for (const part of raw.split(',')) {
     const channel = part.trim().toLowerCase();
@@ -102,6 +105,20 @@ export function registerGlobalEventsStreamRoute(
         services.locale.subscribe(event => {
           writeMux({
             channel: 'locale',
+            event: event.type,
+            id: String(event.revision),
+            data: event
+          });
+        })
+      );
+    }
+
+    if (!scopedSessionId && requestedChannels.includes('nodes') && services.nodes) {
+      activeChannels.push('nodes');
+      unsubscribes.push(
+        services.nodes.subscribe(event => {
+          writeMux({
+            channel: 'nodes',
             event: event.type,
             id: String(event.revision),
             data: event

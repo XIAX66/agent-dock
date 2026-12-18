@@ -18,6 +18,7 @@ export * from './cwd-routing.js';
 export * from './agent-env.js';
 export * from './agent-extra-models.js';
 export * from './cache-hit-rate.js';
+export * from './nodes.js';
 import type { BoardRepository } from './boards.js';
 import type { TaskRecoveryRepository } from './task-recovery.js';
 import { agentEnvRecordSchema } from './agent-env.js';

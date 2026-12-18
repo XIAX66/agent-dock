@@ -1,7 +1,19 @@
 import { createWriteStream, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createRepositories } from '@agent-dock/agent-dock-storage';
-import { ASSISTANT_REPLY_ORIGIN, isSessionOrchestratorActive, isSessionOrchestratorMode, RuntimeError, type RepositoryBundle, type Session, type SessionOrchestratorMode, type TaskRecord } from '@agent-dock/agent-dock-shared';
+import {
+  ASSISTANT_REPLY_ORIGIN,
+  isSessionOrchestratorActive,
+  isSessionOrchestratorMode,
+  LOCAL_NODE_ID,
+  RuntimeError,
+  type AgentEvent,
+  type AggregatedSessionsResponse,
+  type RepositoryBundle,
+  type Session,
+  type SessionOrchestratorMode,
+  type TaskRecord
+} from '@agent-dock/agent-dock-shared';
 import { AssistantStore } from './assistant/store.js';
 import { isInternalSession } from './boards/rules.js';
 import { isDaemonRunning, readDaemonStatus, resolveDaemonDir } from './daemon/daemon.js';
@@ -46,6 +58,12 @@ export interface SessionCliOptions {
   adopted?: boolean;
   /** 排除已归档会话。 */
   active?: boolean;
+  /** 可选：指定远端节点 ID 或名称。 */
+  node?: string;
+  /** 可选：跨所有联邦节点聚合列出会话。 */
+  allNodes?: boolean;
+  /** 仅测试用：指定独立 daemon 目录。 */
+  daemonDir?: string;
 }
 
 export interface SessionControlOptions {
@@ -73,10 +91,12 @@ export interface SessionExportCliOptions {
 export interface AssistantSessionLinks {
   mainSessionId?: string;
   lineageSessionIds: Set<string>;
-  tasksBySession: Map<string, { id: string; state: string; title: string; ownerSessionId?: string; adopted?: boolean }>;
+  tasksBySession: Map<string, { id: string; state: string; title: string; ownerSessionId?: string; adopted?: boolean; nodeId?: string; nodeName?: string }>;
   taskSessionIds: Set<string>;
   /** 每个任务关联侧边/接管会话对应的真实编排归属会话 ID（缺省回退 mainSessionId）。 */
   taskOwnerBySession: Map<string, string>;
+  /** 跨节点侧边任务对应的远端节点归属（sessionId -> { nodeId, nodeName }）。 */
+  remoteTaskNodeBySession: Map<string, { nodeId: string; nodeName?: string }>;
   /** 名下有未关闭事项的编排会话 ID 集合（用于互斥阻止被接管）。 */
   ownedOpenTaskSessions: Set<string>;
 }
@@ -85,9 +105,10 @@ export interface AssistantSessionLinks {
 async function readAssistantSessionLinks(database: string, repos: RepositoryBundle): Promise<AssistantSessionLinks> {
   const mainSessionId = (await repos.config.get('assistant.main'))?.trim() || undefined;
   const lineageSessionIds = new Set<string>(mainSessionId ? [mainSessionId] : []);
-  const tasksBySession = new Map<string, { id: string; state: string; title: string; ownerSessionId?: string; adopted?: boolean }>();
+  const tasksBySession = new Map<string, { id: string; state: string; title: string; ownerSessionId?: string; adopted?: boolean; nodeId?: string; nodeName?: string }>();
   const taskSessionIds = new Set<string>();
   const taskOwnerBySession = new Map<string, string>();
+  const remoteTaskNodeBySession = new Map<string, { nodeId: string; nodeName?: string }>();
   const ownedOpenTaskSessions = new Set<string>();
   const assistantDb = database === ':memory:' ? undefined : `${database}.assistant.db`;
   if (assistantDb && existsSync(assistantDb)) {
@@ -101,6 +122,9 @@ async function readAssistantSessionLinks(database: string, repos: RepositoryBund
         }
         if (!task.sessionId) continue;
         taskSessionIds.add(task.sessionId);
+        if (task.nodeId) {
+          remoteTaskNodeBySession.set(task.sessionId, { nodeId: task.nodeId, ...(task.nodeName ? { nodeName: task.nodeName } : {}) });
+        }
         const current = tasksBySession.get(task.sessionId);
         if (!current || (current.state === 'closed' && task.state !== 'closed')) {
           tasksBySession.set(task.sessionId, {
@@ -108,7 +132,9 @@ async function readAssistantSessionLinks(database: string, repos: RepositoryBund
             state: task.state,
             title: task.title,
             ...(effectiveOwner ? { ownerSessionId: effectiveOwner } : {}),
-            ...(task.adopted ? { adopted: true } : {})
+            ...(task.adopted ? { adopted: true } : {}),
+            ...(task.nodeId ? { nodeId: task.nodeId } : {}),
+            ...(task.nodeName ? { nodeName: task.nodeName } : {})
           });
           if (effectiveOwner) {
             taskOwnerBySession.set(task.sessionId, effectiveOwner);
@@ -119,7 +145,7 @@ async function readAssistantSessionLinks(database: string, repos: RepositoryBund
       store.close();
     }
   }
-  return { mainSessionId, lineageSessionIds, tasksBySession, taskSessionIds, taskOwnerBySession, ownedOpenTaskSessions };
+  return { mainSessionId, lineageSessionIds, tasksBySession, taskSessionIds, taskOwnerBySession, remoteTaskNodeBySession, ownedOpenTaskSessions };
 }
 
 /** 只允许编排会话（主会话或任意 SuperAgent 会话）与它自己派生/纳编的侧边会话互相操作。 */
@@ -331,11 +357,56 @@ export async function assertPeerTarget(database: string, targetId: string, from?
   }
 }
 
+async function resolvePeerTarget(
+  database: string,
+  targetId: string,
+  from?: string,
+  allowSelf = false
+): Promise<{ fromId: string; remoteNodeId?: string; isTaskOwner: boolean; isMainAssistant: boolean }> {
+  const repos = createRepositories(database);
+  const fromId = sourceSessionId(from);
+  try {
+    const [sessions, assistantLinks] = await Promise.all([
+      repos.sessions.list(),
+      readAssistantSessionLinks(database, repos)
+    ]);
+    const fromSession = sessions.find(session => session.id === fromId);
+    const target = sessions.find(session => session.id === targetId);
+    const isMainAssistant = Boolean(
+      (assistantLinks.mainSessionId && assistantLinks.mainSessionId === fromId)
+      || fromSession?.source === 'assistant-main'
+    );
+    if (!target) {
+      // 跨节点侧边任务会话不在本机 sessions 表，但在 assistant_tasks 里记有归属 nodeId 与 ownerSessionId
+      const remoteNode = assistantLinks.remoteTaskNodeBySession.get(targetId);
+      const ownerId = assistantLinks.taskOwnerBySession.get(targetId) ?? assistantLinks.mainSessionId;
+      if (remoteNode && ownerId === fromId) {
+        return { fromId, remoteNodeId: remoteNode.nodeId, isTaskOwner: true, isMainAssistant };
+      }
+      throw new RuntimeError('SESSION_NOT_FOUND', `目标会话不存在：${targetId}`, 404);
+    }
+    const allowed = sessionPeerIds(sessions, fromId, assistantLinks);
+    if (fromSession?.source === 'delegated' || target?.source === 'delegated') assertDelegatedControl(fromSession, target, allowed);
+    if (allowSelf) allowed.push(fromId);
+    if (!allowed.includes(targetId)) throw new Error(`目标 ${targetId} 不是当前会话的主副会话。可用 agent-dock session peers 查看可操作的会话。`);
+    if (target.archivedAt) throw new Error(`目标会话 ${targetId} 已归档，不能操作。`);
+    const isTaskOwner = assistantLinks.taskOwnerBySession.get(targetId) === fromId
+      || (isSessionOrchestratorActive(fromSession) && target.source === 'side-chat' && target.sourceId === fromId)
+      || (isMainAssistant && (target.source === 'side-chat' || assistantLinks.taskSessionIds.has(targetId)));
+    return { fromId, isTaskOwner, isMainAssistant };
+  } finally {
+    repos.close();
+  }
+}
+
 async function controlPeer(targetId: string, path: string, method: 'POST' | 'DELETE', options: SessionControlOptions, body?: object): Promise<string> {
   const state = requireDaemon(options.daemonDir);
-  const fromId = await assertPeerTarget(state.database, targetId, options.from);
-  const result = await callDaemon(state, path, method, body);
-  return JSON.stringify({ ok: true, from: fromId, to: targetId, ...result }) + '\n';
+  const { fromId, remoteNodeId } = await resolvePeerTarget(state.database, targetId, options.from);
+  const effectivePath = remoteNodeId
+    ? `/api/nodes/${encodeURIComponent(remoteNodeId)}/proxy${path}`
+    : path;
+  const result = await callDaemon(state, effectivePath, method, body);
+  return JSON.stringify({ ok: true, from: fromId, to: targetId, ...(remoteNodeId ? { nodeId: remoteNodeId } : {}), ...result }) + '\n';
 }
 
 export async function runSessionSend(targetId: string, message: string, options: SessionControlOptions = {}): Promise<string> {
@@ -343,34 +414,19 @@ export async function runSessionSend(targetId: string, message: string, options:
   if (!prompt) throw new Error('消息不能为空。');
   if (options.mode && options.mode !== 'queue' && options.mode !== 'interrupt') throw new Error('发送模式只能是 queue 或 interrupt。');
   const state = requireDaemon(options.daemonDir);
-  const fromId = await assertPeerTarget(state.database, targetId, options.from);
+  const { fromId, remoteNodeId, isTaskOwner } = await resolvePeerTarget(state.database, targetId, options.from);
   // 若发送方为主会话小猫且目标为侧边会话或纳编接管会话，自动标注 origin='assistant_reply'；其余命令行发送标注 origin='cli'。
-  let origin: string = 'cli';
-  const repos = createRepositories(state.database);
-  try {
-    const [assistantLinks, fromSession, targetSession] = await Promise.all([
-      readAssistantSessionLinks(state.database, repos),
-      repos.sessions.get(fromId),
-      repos.sessions.get(targetId)
-    ]);
-    const isMainAssistant = Boolean(
-      (assistantLinks.mainSessionId && assistantLinks.mainSessionId === fromId)
-      || fromSession?.source === 'assistant-main'
-    );
-    const isTaskOwner = assistantLinks.taskOwnerBySession.get(targetId) === fromId
-      || (isSessionOrchestratorActive(fromSession) && targetSession?.source === 'side-chat' && targetSession.sourceId === fromId);
-    if (isTaskOwner || (isMainAssistant && (targetSession?.source === 'side-chat' || assistantLinks.taskSessionIds.has(targetId)))) {
-      origin = ASSISTANT_REPLY_ORIGIN;
-    }
-  } finally {
-    repos.close();
-  }
-  const result = await callDaemon(state, `/api/sessions/${encodeURIComponent(targetId)}/send`, 'POST', {
+  const origin: string = isTaskOwner ? ASSISTANT_REPLY_ORIGIN : 'cli';
+  const basePath = `/api/sessions/${encodeURIComponent(targetId)}/send`;
+  const effectivePath = remoteNodeId
+    ? `/api/nodes/${encodeURIComponent(remoteNodeId)}/proxy${basePath}`
+    : basePath;
+  const result = await callDaemon(state, effectivePath, 'POST', {
     prompt,
     mode: options.mode ?? 'queue',
     origin
   });
-  return JSON.stringify({ ok: true, from: fromId, to: targetId, ...result }) + '\n';
+  return JSON.stringify({ ok: true, from: fromId, to: targetId, ...(remoteNodeId ? { nodeId: remoteNodeId } : {}), ...result }) + '\n';
 }
 
 export async function runSessionInterrupt(targetId: string, options: SessionControlOptions = {}): Promise<string> {
@@ -429,6 +485,22 @@ export async function runSessionSuperagent(
 
 export async function runSessionList(options: SessionCliOptions = {}): Promise<string> {
   if (options.unadopted && options.adopted) throw new Error('--unadopted 与 --adopted 不能同时使用。');
+  if (options.allNodes || (options.node?.trim() && options.node.trim() !== LOCAL_NODE_ID)) {
+    const state = requireDaemon(options.daemonDir);
+    const params = new URLSearchParams();
+    if (options.node?.trim()) params.set('nodeId', options.node.trim());
+    if (!options.active) params.set('includeArchived', '1');
+    const query = params.toString() ? `?${params.toString()}` : '';
+    const aggregated = await callDaemon<AggregatedSessionsResponse>(state, `/api/nodes/sessions${query}`, 'GET');
+    if (options.json) return JSON.stringify(aggregated, null, 2) + '\n';
+    if (!aggregated.sessions.length) return '暂无会话。\n';
+    return aggregated.sessions.map(item => {
+      const staleTag = item.stale ? '  [离线缓存]' : '';
+      const nodeTag = `[node:${item.nodeName}]`;
+      const titleTag = item.title ? `  title=${item.title.replace(/\s+/g, ' ').trim().slice(0, 48)}` : '';
+      return `${item.id}  ${nodeTag}  [${item.state}]${staleTag}  agent=${item.agentId}  cwd=${item.cwd}  updated=${item.updatedAt}${titleTag}`;
+    }).join('\n') + '\n';
+  }
   const filename = resolveDatabasePath(options.database);
   if (!existsSync(filename)) throw new Error(`未找到 AgentDock 数据库：${filename}。daemon 是否启动过？`);
   const repos = createRepositories(filename);
@@ -486,27 +558,97 @@ export async function runSessionList(options: SessionCliOptions = {}): Promise<s
   }
 }
 
-/** 找到库 → 找会话 → 取任务列表；两个 show 路径共用这段前置，close 由这里兜底。 */
-async function withSessionView<T>(sessionId: string, options: SessionCliOptions, view: (repos: RepositoryBundle, session: Session, tasks: TaskRecord[]) => T): Promise<T> {
+interface RemoteSessionTranscript {
+  nodeId: string;
+  nodeName: string;
+  session: Session;
+  tasks: TaskRecord[];
+  events: AgentEvent[];
+}
+
+async function fetchRemoteSessionTranscript(
+  sessionId: string,
+  options: SessionCliOptions,
+  knownNodeId?: string
+): Promise<RemoteSessionTranscript | undefined> {
+  let state: ReturnType<typeof requireDaemon>;
+  try {
+    state = requireDaemon(options.daemonDir);
+  } catch {
+    return undefined;
+  }
+  let targetNodeId = knownNodeId?.trim() || options.node?.trim() || undefined;
+  if (!targetNodeId) {
+    // 兜底查询联邦聚合会话列表，按 sessionId 反查所在节点
+    try {
+      const aggregated = await callDaemon<AggregatedSessionsResponse>(state, '/api/nodes/sessions?includeArchived=1', 'GET');
+      const matched = aggregated.sessions.find(item => item.id === sessionId && !item.isLocal);
+      if (matched) targetNodeId = matched.nodeId;
+    } catch {
+      return undefined;
+    }
+  }
+  if (!targetNodeId || targetNodeId === LOCAL_NODE_ID) return undefined;
+  return await callDaemon<RemoteSessionTranscript>(
+    state,
+    `/api/nodes/${encodeURIComponent(targetNodeId)}/sessions/${encodeURIComponent(sessionId)}/transcript`,
+    'GET',
+    undefined,
+    { timeoutMs: 30_000 }
+  );
+}
+
+function remoteSessionHeader(remote: RemoteSessionTranscript): string {
+  return `节点：${remote.nodeName}（${remote.nodeId}）\n${sessionHeader(remote.session, remote.tasks)}`;
+}
+
+/** 找到库 → 找会话 → 取任务列表；本地不存在时自动检查是否为跨节点侧边任务并透传到对应节点。 */
+async function withSessionView<T>(
+  sessionId: string,
+  options: SessionCliOptions,
+  localView: (repos: RepositoryBundle, session: Session, tasks: TaskRecord[]) => T | Promise<T>,
+  remoteView: (remote: RemoteSessionTranscript) => T | Promise<T>
+): Promise<T> {
+  const explicitNode = options.node?.trim();
+  if (explicitNode && explicitNode !== LOCAL_NODE_ID) {
+    const remote = await fetchRemoteSessionTranscript(sessionId, options, explicitNode);
+    if (!remote) throw new Error(`未能在节点 ${explicitNode} 读取会话：${sessionId}`);
+    return await remoteView(remote);
+  }
   const filename = resolveDatabasePath(options.database);
   if (!existsSync(filename)) throw new Error(`未找到 AgentDock 数据库：${filename}。daemon 是否启动过？`);
   const repos = createRepositories(filename);
+  let knownRemoteNodeId: string | undefined;
   try {
     const session = await repos.sessions.get(sessionId);
-    if (!session) throw new Error(`会话不存在：${sessionId}。可用 agent-dock session list 查看全部会话。`);
-    return await view(repos, session, await repos.tasks.listBySession(sessionId));
+    if (session) {
+      return await localView(repos, session, await repos.tasks.listBySession(sessionId));
+    }
+    const links = await readAssistantSessionLinks(filename, repos);
+    knownRemoteNodeId = links.remoteTaskNodeBySession.get(sessionId)?.nodeId;
   } finally {
     repos.close();
   }
+  const remote = await fetchRemoteSessionTranscript(sessionId, options, knownRemoteNodeId);
+  if (remote) return await remoteView(remote);
+  throw new Error(`会话不存在：${sessionId}。可用 agent-dock session list 查看全部会话。`);
 }
 
 export async function runSessionShow(sessionId: string, options: SessionCliOptions = {}): Promise<string> {
-  return withSessionView(sessionId, options, async (repos, session, tasks) => {
-    if (!options.json) return sessionHeader(session, tasks) + '\n' + formatTranscript(repos.events.iterate(sessionId));
-    // --json 是一次显式导出：调用方要的就是「完整的一份」，内存代价由它自己承担。
-    // 别顺手改成流式——那样就不再是一个合法 JSON 文档了。
-    return JSON.stringify({ session, tasks, events: await repos.events.list(sessionId) }, null, 2) + '\n';
-  });
+  return withSessionView(
+    sessionId,
+    options,
+    async (repos, session, tasks) => {
+      if (!options.json) return sessionHeader(session, tasks) + '\n' + formatTranscript(repos.events.iterate(sessionId));
+      // --json 是一次显式导出：调用方要的就是「完整的一份」，内存代价由它自己承担。
+      // 别顺手改成流式——那样就不再是一个合法 JSON 文档了。
+      return JSON.stringify({ session, tasks, events: await repos.events.list(sessionId) }, null, 2) + '\n';
+    },
+    remote => {
+      if (!options.json) return remoteSessionHeader(remote) + '\n' + formatTranscript(remote.events);
+      return JSON.stringify(remote, null, 2) + '\n';
+    }
+  );
 }
 
 /**
@@ -514,10 +656,18 @@ export async function runSessionShow(sessionId: string, options: SessionCliOptio
  * 逐行迭代直接写出去，内存占用与历史长度无关；`--json` 不走这里。
  */
 export async function streamSessionShow(sessionId: string, options: SessionCliOptions, write: (chunk: string) => void): Promise<void> {
-  await withSessionView(sessionId, options, (repos, session, tasks) => {
-    write(sessionHeader(session, tasks) + '\n');
-    writeTranscript(repos.events.iterate(sessionId), write);
-  });
+  await withSessionView(
+    sessionId,
+    options,
+    (repos, session, tasks) => {
+      write(sessionHeader(session, tasks) + '\n');
+      writeTranscript(repos.events.iterate(sessionId), write);
+    },
+    remote => {
+      write(remoteSessionHeader(remote) + '\n');
+      writeTranscript(remote.events, write);
+    }
+  );
 }
 
 function resolveCliExportFormat(options: SessionExportCliOptions): TraceExportFormat {

@@ -34,6 +34,10 @@ import {
 } from './themes/cli.js';
 import { runHerderInstall, runHerderStatus } from './herder-cli.js';
 import { runApiCommand } from './api-cli.js';
+import {
+  runNodeAdd, runNodeJoin, runNodeLeave, runNodeList, runNodePair, runNodeRemove, runNodeRevoke,
+  runNodeStatus, runNodeTest, runNodeTokenCreate, runNodeTokenList, runNodeTokenRevoke
+} from './nodes/cli.js';
 import { acpxPassThroughArgs, runAcpx } from './acpx.js';
 import { AgentGroupToolCliError, runGroupBots, runGroupMembers, runGroupMessage, runGroupMessages, runGroupPeers, runGroupReplyMode, runGroupSelf, runGroupSend, runGroupWait } from './lark/agent-tools-cli.js';
 import { agentDockGroupToolsCommand } from './lark/agent-tools.js';
@@ -446,7 +450,19 @@ async function main() {
       }));
     },
     herderStatus: async options => { process.stdout.write(await runHerderStatus(options)); },
-    api: async (methodOrPath, path, options) => { process.stdout.write(await runApiCommand(methodOrPath, path, options)); }
+    api: async (methodOrPath, path, options) => { process.stdout.write(await runApiCommand(methodOrPath, path, options)); },
+    nodeList: async options => { process.stdout.write(await runNodeList(options)); },
+    nodeStatus: async options => { process.stdout.write(await runNodeStatus(options)); },
+    nodePair: async options => { process.stdout.write(await runNodePair(options)); },
+    nodeAdd: async (url, options) => { process.stdout.write(await runNodeAdd(url, options)); },
+    nodeJoin: async (hubUrl, options) => { process.stdout.write(await runNodeJoin(hubUrl, options)); },
+    nodeLeave: async (target, options) => { process.stdout.write(await runNodeLeave(target, options)); },
+    nodeTest: async (idOrName, options) => { process.stdout.write(await runNodeTest(idOrName, options)); },
+    nodeRevoke: async (idOrName, options) => { process.stdout.write(await runNodeRevoke(idOrName, options)); },
+    nodeRemove: async (idOrName, options) => { process.stdout.write(await runNodeRemove(idOrName, options)); },
+    nodeTokenCreate: async options => { process.stdout.write(await runNodeTokenCreate(options)); },
+    nodeTokenList: async options => { process.stdout.write(await runNodeTokenList(options)); },
+    nodeTokenRevoke: async (id, options) => { process.stdout.write(await runNodeTokenRevoke(id, options)); }
   });
   await program.parseAsync();
 }

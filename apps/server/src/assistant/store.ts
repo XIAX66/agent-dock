@@ -18,7 +18,7 @@ export const ASSISTANT_SCHEMA = `
     id TEXT PRIMARY KEY, title TEXT NOT NULL, stage_title TEXT, notes TEXT NOT NULL DEFAULT '',
     done_when TEXT NOT NULL DEFAULT '[]', expect_minutes INTEGER,
     state TEXT NOT NULL, round INTEGER NOT NULL DEFAULT 0,
-    session_id TEXT, owner_session_id TEXT, reply_context TEXT, agent_id TEXT, cwd TEXT, inherit_cwd INTEGER NOT NULL DEFAULT 0, model TEXT, reasoning_effort TEXT, route_id TEXT,
+    session_id TEXT, node_id TEXT, node_name TEXT, owner_session_id TEXT, reply_context TEXT, agent_id TEXT, cwd TEXT, inherit_cwd INTEGER NOT NULL DEFAULT 0, model TEXT, reasoning_effort TEXT, route_id TEXT,
     plan INTEGER NOT NULL DEFAULT 0, adopted INTEGER NOT NULL DEFAULT 0, adopted_at TEXT, outcome TEXT,
     stop_count INTEGER NOT NULL DEFAULT 0, last_stop_reason TEXT, last_stopped_at TEXT, last_resumed_at TEXT, resumed_stop_count INTEGER,
     user_paused_at TEXT, user_pause_text TEXT, user_pause_marker TEXT, user_pause_resumed_at TEXT, user_pause_resumed_marker TEXT,
@@ -99,7 +99,7 @@ const parseJson = <T>(value: string | null | undefined, fallback: T): T => {
 
 type TaskRow = {
   id: string; title: string; stage_title?: string | null; notes: string; done_when: string; expect_minutes: number | null;
-  state: string; round: number; session_id: string | null; owner_session_id?: string | null; reply_context?: string | null; agent_id: string | null; cwd: string | null; inherit_cwd?: number | null;
+  state: string; round: number; session_id: string | null; node_id?: string | null; node_name?: string | null; owner_session_id?: string | null; reply_context?: string | null; agent_id: string | null; cwd: string | null; inherit_cwd?: number | null;
   model: string | null; reasoning_effort: string | null; route_id?: string | null;
   plan: number; adopted?: number | null; adopted_at?: string | null; outcome: string | null; created_at: string; updated_at: string; closed_at: string | null;
   started_at?: string | null; run_started_at?: string | null; completed_at?: string | null; active_ms?: number | null;
@@ -184,6 +184,8 @@ const taskFromRow = (row: TaskRow): AssistantTask => {
     ...(row.owner_session_id?.trim() ? { ownerSessionId: row.owner_session_id.trim() } : {}),
     ...(replyContext ? { replyContext } : {}),
     ...(row.session_id ? { sessionId: row.session_id } : {}),
+    ...(row.node_id?.trim() ? { nodeId: row.node_id.trim() } : {}),
+    ...(row.node_name?.trim() ? { nodeName: row.node_name.trim() } : {}),
     ...(row.agent_id ? { agentId: row.agent_id } : {}),
     ...(row.cwd ? { cwd: row.cwd } : {}),
     ...(row.inherit_cwd === 1 ? { inheritCwd: true } : {}),
@@ -316,6 +318,9 @@ export class AssistantStore {
     // Issue #119：任意会话按需开启 SuperAgent 编排模式，显式记录 owner_session_id 与外部渠道异步回复上下文。
     if (!columns.has('owner_session_id')) this.sqlite.exec('ALTER TABLE assistant_tasks ADD COLUMN owner_session_id TEXT');
     if (!columns.has('reply_context')) this.sqlite.exec('ALTER TABLE assistant_tasks ADD COLUMN reply_context TEXT');
+    // 多节点联邦跨节点派活：记录目标 node_id 与 node_name 快照（增量列，老库幂等兼容，单机留 NULL）。
+    if (!columns.has('node_id')) this.sqlite.exec('ALTER TABLE assistant_tasks ADD COLUMN node_id TEXT');
+    if (!columns.has('node_name')) this.sqlite.exec('ALTER TABLE assistant_tasks ADD COLUMN node_name TEXT');
     this.sqlite.exec('CREATE INDEX IF NOT EXISTS assistant_tasks_owner ON assistant_tasks(owner_session_id, state)');
     // lark_reply 草稿要记住 chat/replyTo/inThread/at：旧库补一列 JSON，github 草稿不受影响。
     const draftColumns = new Set((this.sqlite.prepare('PRAGMA table_info(assistant_drafts)').all() as Array<{ name: string }>).map(column => column.name));
@@ -380,10 +385,15 @@ export class AssistantStore {
     return row ? taskFromRow(row) : undefined;
   }
 
+  findOpenRemoteTask(nodeId: string, sessionId: string): AssistantTask | undefined {
+    const row = this.sqlite.prepare("SELECT * FROM assistant_tasks WHERE node_id = ? AND session_id = ? AND state != 'closed' ORDER BY created_at DESC LIMIT 1").get(nodeId, sessionId) as TaskRow | undefined;
+    return row ? taskFromRow(row) : undefined;
+  }
+
   createTask(input: {
     title: string; notes?: string; doneWhen?: string[]; expectMinutes?: number;
     state?: AssistantTaskState; ownerSessionId?: string; replyContext?: ChannelReplyContext;
-    sessionId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean;
+    sessionId?: string; nodeId?: string; nodeName?: string; agentId?: string; cwd?: string; inheritCwd?: boolean;
     model?: string; reasoningEffort?: string; routeId?: string; plan?: boolean; adopted?: boolean; adoptedAt?: string;
   }): AssistantTask {
     const stamp = now();
@@ -396,6 +406,8 @@ export class AssistantStore {
       ...(input.ownerSessionId?.trim() ? { ownerSessionId: input.ownerSessionId.trim() } : {}),
       ...(input.replyContext ? { replyContext: input.replyContext } : {}),
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      ...(input.nodeId?.trim() ? { nodeId: input.nodeId.trim() } : {}),
+      ...(input.nodeName?.trim() ? { nodeName: input.nodeName.trim() } : {}),
       ...(input.agentId ? { agentId: input.agentId } : {}),
       ...(input.cwd ? { cwd: input.cwd } : {}),
       ...(input.inheritCwd ? { inheritCwd: true } : {}),
@@ -416,13 +428,13 @@ export class AssistantStore {
     task.updatedAt = now();
     const supersededByTaskId = task.supersededBy?.kind === 'task' ? (task.supersededBy.id ?? null) : null;
     this.sqlite.prepare(`INSERT INTO assistant_tasks
-      (id, title, stage_title, notes, done_when, expect_minutes, state, round, session_id, owner_session_id, reply_context, agent_id, cwd, inherit_cwd, model, reasoning_effort, route_id, plan, adopted, adopted_at, outcome,
+      (id, title, stage_title, notes, done_when, expect_minutes, state, round, session_id, node_id, node_name, owner_session_id, reply_context, agent_id, cwd, inherit_cwd, model, reasoning_effort, route_id, plan, adopted, adopted_at, outcome,
        stop_count, last_stop_reason, last_stopped_at, last_resumed_at, resumed_stop_count,
        user_paused_at, user_pause_text, user_pause_marker, user_pause_resumed_at, user_pause_resumed_marker,
        started_at, run_started_at, completed_at, active_ms,
        stale_notified_at, superseded_by, superseded_by_task_id, external_ref,
        created_at, updated_at, closed_at)
-      VALUES (@id, @title, @stageTitle, @notes, @doneWhen, @expectMinutes, @state, @round, @sessionId, @ownerSessionId, @replyContext, @agentId, @cwd, @inheritCwd, @model, @reasoningEffort, @routeId, @plan, @adopted, @adoptedAt, @outcome,
+      VALUES (@id, @title, @stageTitle, @notes, @doneWhen, @expectMinutes, @state, @round, @sessionId, @nodeId, @nodeName, @ownerSessionId, @replyContext, @agentId, @cwd, @inheritCwd, @model, @reasoningEffort, @routeId, @plan, @adopted, @adoptedAt, @outcome,
        @stopCount, @lastStopReason, @lastStoppedAt, @lastResumedAt, @resumedStopCount,
        @userPausedAt, @userPauseText, @userPauseMarker, @userPauseResumedAt, @userPauseResumedMarker,
        @startedAt, @runStartedAt, @completedAt, @activeMs,
@@ -432,6 +444,8 @@ export class AssistantStore {
         title = excluded.title, stage_title = excluded.stage_title, notes = excluded.notes, done_when = excluded.done_when,
         expect_minutes = excluded.expect_minutes, state = excluded.state, round = excluded.round,
         session_id = excluded.session_id,
+        node_id = excluded.node_id,
+        node_name = excluded.node_name,
         owner_session_id = COALESCE(excluded.owner_session_id, assistant_tasks.owner_session_id),
         reply_context = COALESCE(excluded.reply_context, assistant_tasks.reply_context),
         agent_id = excluded.agent_id, cwd = excluded.cwd, inherit_cwd = excluded.inherit_cwd,
@@ -454,6 +468,8 @@ export class AssistantStore {
       id: task.id, title: task.title, stageTitle: task.stageTitle ?? null, notes: task.notes, doneWhen: JSON.stringify(task.doneWhen),
       expectMinutes: task.expectMinutes ?? null, state: task.state, round: task.round,
       sessionId: task.sessionId ?? null,
+      nodeId: task.nodeId?.trim() || null,
+      nodeName: task.nodeName?.trim() || null,
       ownerSessionId: task.ownerSessionId?.trim() || null,
       replyContext: task.replyContext ? JSON.stringify(task.replyContext) : null,
       agentId: task.agentId ?? null, cwd: task.cwd ?? null, inheritCwd: task.inheritCwd ? 1 : 0,

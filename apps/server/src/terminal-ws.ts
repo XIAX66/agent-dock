@@ -3,7 +3,10 @@ import type { Duplex } from 'node:stream';
 import { WebSocketServer } from 'ws';
 import type { AgentDockRuntime } from '@agent-dock/agent-dock-runtime';
 import { attachHerdrTerminal } from '@agent-dock/agent-dock-herder-client';
+import { MAX_NODE_PROXY_HOPS, NODE_HOP_HEADER, parseNodeProxyHop } from '@agent-dock/agent-dock-shared';
 import { isLocalOwnerRequest, issueMasterToken, sessionTokenAllows, verifyWebToken, verifyWebTokenFromCookies } from './web-access.js';
+import { extractNodeAuthToken, firstHeaderValue, INTERNAL_SPOKE_AUTH_HEADER } from './nodes/security.js';
+import type { NodeService } from './nodes/service.js';
 import { TerminalManager, encodeFrame, parseTerminalFrame, type TerminalFrame } from './terminal-manager.js';
 
 const TERMINAL_PATH = /^\/api\/sessions\/([^/]+)\/terminal$/;
@@ -11,6 +14,7 @@ const TERMINAL_PATH = /^\/api\/sessions\/([^/]+)\/terminal$/;
 export interface TerminalWsOptions {
   /** 访问门关闭时（本地裸跑）不传 secret，upgrade 一律放行。 */
   webAuth?: { enabled?: boolean; secret?: string };
+  nodes?: NodeService;
   idleTtlMs?: number;
 }
 
@@ -40,7 +44,30 @@ export function registerTerminalWebSockets(server: Server, runtime: AgentDockRun
       try { sessionId = decodeURIComponent(match[1]!); }
       catch { return reject(socket, 400, '{"error":{"code":"INVALID_PATH","message":"Invalid session ID"}}'); }
 
-      if (options.webAuth?.enabled === true && options.webAuth.secret) {
+      const internalSpokeHeader = firstHeaderValue(request.headers, INTERNAL_SPOKE_AUTH_HEADER);
+      const presentedNodeToken = extractNodeAuthToken(request.headers);
+      let nodeAuthorized = false;
+      if (internalSpokeHeader !== undefined) {
+        if (!options.nodes?.verifyInternalSpokeSecret(internalSpokeHeader)) {
+          return reject(socket, 401, '{"error":{"code":"INVALID_NODE_TOKEN","message":"内部隧道鉴权失败"}}');
+        }
+        const hopCheck = parseNodeProxyHop(request.headers[NODE_HOP_HEADER]);
+        if (!hopCheck.valid || hopCheck.hop > MAX_NODE_PROXY_HOPS) {
+          return reject(socket, 403, '{"error":{"code":"NODE_PROXY_HOP_LIMIT","message":"跨节点代理跳数超限"}}');
+        }
+        nodeAuthorized = true;
+      } else if (presentedNodeToken !== undefined) {
+        if (!options.nodes?.verifyInboundDirectToken(presentedNodeToken)) {
+          return reject(socket, 401, '{"error":{"code":"INVALID_NODE_TOKEN","message":"节点访问密钥无效或已吊销"}}');
+        }
+        const hopCheck = parseNodeProxyHop(request.headers[NODE_HOP_HEADER]);
+        if (!hopCheck.valid || hopCheck.hop > MAX_NODE_PROXY_HOPS) {
+          return reject(socket, 403, '{"error":{"code":"NODE_PROXY_HOP_LIMIT","message":"跨节点代理跳数超限"}}');
+        }
+        nodeAuthorized = true;
+      }
+
+      if (!nodeAuthorized && options.webAuth?.enabled === true && options.webAuth.secret) {
         const secret = options.webAuth.secret;
         // 与 HTTP 访问门同一条规则：?t= → master cookie → session cookie，再兜「本机直连」。
         // 终端是 pty，最后一条尤其不能只看源地址：DNS rebinding 下任意网页的源地址也是回环，
@@ -49,7 +76,8 @@ export function registerTerminalWebSockets(server: Server, runtime: AgentDockRun
         const presented = queryClaim
           ?? verifyWebTokenFromCookies(request.headers.cookie, secret);
         const forwardedFor = request.headers['x-forwarded-for'];
-        const localOwner = isLocalOwnerRequest({ address: request.socket.remoteAddress, host: request.headers.host, fetchSite: request.headers['sec-fetch-site'], forwardedFor: Array.isArray(forwardedFor) ? forwardedFor.join(',') : forwardedFor });
+        const hasHopHeader = Boolean(firstHeaderValue(request.headers, NODE_HOP_HEADER));
+        const localOwner = !hasHopHeader && isLocalOwnerRequest({ address: request.socket.remoteAddress, host: request.headers.host, fetchSite: request.headers['sec-fetch-site'], forwardedFor: Array.isArray(forwardedFor) ? forwardedFor.join(',') : forwardedFor });
         // 显式验签通过的链接按其自身作用域生效（会话链接只能进本会话终端），本机直连补发不覆盖。
         const claim = !queryClaim && localOwner && presented?.kind !== 'master' ? verifyWebToken(issueMasterToken(secret), secret) : presented;
         if (!claim) return reject(socket, 401, '{"error":{"code":"UNAUTHORIZED","message":"访问凭证缺失或已过期。"}}');

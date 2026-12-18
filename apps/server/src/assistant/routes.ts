@@ -43,7 +43,7 @@ const answerTaskBodySchema = z.object({
 type TaskBody = {
   title?: string; notes?: string; doneWhen?: string[]; expectMinutes?: number;
   profileId?: string;
-  agentId?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string; plan?: boolean;
+  agentId?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string; nodeId?: string; node?: string; plan?: boolean;
 };
 
 const bad = (message: string) => new RuntimeError('INVALID_ASSISTANT_INPUT', message, 400);
@@ -237,6 +237,7 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
     if (!title) throw bad('title 必填');
     const doneWhen = (body.doneWhen ?? []).map(item => item.trim()).filter(Boolean);
     if (!doneWhen.length) throw bad('至少写一条验收标准');
+    const targetNode = (body.nodeId ?? body.node)?.trim();
     const input = {
       title,
       ...(body.notes?.trim() ? { notes: body.notes.trim() } : {}),
@@ -248,17 +249,20 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
       ...(body.inheritCwd === true ? { inheritCwd: true } : {}),
       ...(body.model?.trim() ? { model: body.model.trim() } : {}),
       ...(body.reasoningEffort?.trim() ? { reasoningEffort: body.reasoningEffort.trim() } : {}),
+      ...(targetNode ? { nodeId: targetNode } : {}),
       ownerSessionId: ownerId
     };
     if (body.plan === true) {
       const task = assistant.planTask(input);
-      const mismatch = task.cwd
+      const mismatch = !task.nodeId && task.cwd
         ? await assistant.inspectTaskCwdMismatch({ title: task.title, notes: task.notes, cwd: task.cwd })
         : undefined;
       return { task, ...(mismatch ? { warnings: [mismatch] } : {}) };
     }
     const task = await assistant.startTask(input);
-    const mismatch = await assistant.inspectTaskCwdMismatch({ title: task.title, notes: task.notes, cwd: task.cwd });
+    const mismatch = !task.nodeId
+      ? await assistant.inspectTaskCwdMismatch({ title: task.title, notes: task.notes, cwd: task.cwd })
+      : undefined;
     return { task, ...(mismatch ? { warnings: [mismatch] } : {}) };
   });
 
@@ -290,10 +294,11 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
     return await assistant.releaseTask(request.params.id);
   });
 
-  app.post<{ Params: { id: string }; Body: { from?: string; profileId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string } }>('/api/assistant/tasks/:id/start', async request => {
+  app.post<{ Params: { id: string }; Body: { from?: string; profileId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string; nodeId?: string; node?: string } }>('/api/assistant/tasks/:id/start', async request => {
     assistant.assertTaskOwnership(request.params.id, request.body?.from);
     await assistant.lifecycle.assertNoSystemRound(request.body?.from, '让计划卡开工');
     const body = request.body ?? {};
+    const targetNode = (body.nodeId ?? body.node)?.trim();
     const task = await assistant.startPlannedTask(request.params.id, {
       ...(body.profileId?.trim() ? { profileId: body.profileId.trim() } : {}),
       ...(body.agentId?.trim() ? { agentId: body.agentId.trim() } : {}),
@@ -301,9 +306,12 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
       ...(body.inheritCwd === true ? { inheritCwd: true } : {}),
       ...(body.model?.trim() ? { model: body.model.trim() } : {}),
       ...(body.reasoningEffort?.trim() ? { reasoningEffort: body.reasoningEffort.trim() } : {}),
+      ...(targetNode ? { nodeId: targetNode } : {}),
       ...(body.from?.trim() ? { from: body.from.trim() } : {})
     });
-    const mismatch = await assistant.inspectTaskCwdMismatch({ title: task.title, notes: task.notes, cwd: task.cwd });
+    const mismatch = !task.nodeId
+      ? await assistant.inspectTaskCwdMismatch({ title: task.title, notes: task.notes, cwd: task.cwd })
+      : undefined;
     return { task, ...(mismatch ? { warnings: [mismatch] } : {}) };
   });
 

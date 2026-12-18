@@ -516,4 +516,63 @@ describe('AgentDock CLI', () => {
       json: true
     }));
   });
+
+  it('parses multi-node CLI subcommands and cross-node flags on task/session commands', async () => {
+    const nodeList = vi.fn();
+    const nodeStatus = vi.fn();
+    const nodePair = vi.fn();
+    const nodeAdd = vi.fn();
+    const nodeJoin = vi.fn();
+    const nodeLeave = vi.fn();
+    const nodeTest = vi.fn();
+    const nodeRevoke = vi.fn();
+    const nodeRemove = vi.fn();
+    const nodeTokenCreate = vi.fn();
+    const nodeTokenList = vi.fn();
+    const nodeTokenRevoke = vi.fn();
+    const taskStart = vi.fn();
+    const taskPlan = vi.fn();
+    const sessionList = vi.fn();
+    const sessionShow = vi.fn();
+
+    const handlers = {
+      nodeList, nodeStatus, nodePair, nodeAdd, nodeJoin, nodeLeave, nodeTest,
+      nodeRevoke, nodeRemove, nodeTokenCreate, nodeTokenList, nodeTokenRevoke,
+      taskStart, taskPlan, sessionList, sessionShow
+    };
+
+    await createCliProgram('0.5.0', handlers).parseAsync(['node', 'agent-dock', 'node', 'list', '--json']);
+    await createCliProgram('0.5.0', handlers).parseAsync(['node', 'agent-dock', 'node', 'status', '--json']);
+    await createCliProgram('0.5.0', handlers).parseAsync(['node', 'agent-dock', 'node', 'pair', '--name', 'worker-mac', '--ttl', '120', '--hub-url', 'https://hub.example.com', '--json']);
+    await createCliProgram('0.5.0', handlers).parseAsync(['node', 'agent-dock', 'node', 'add', 'https://linux.example.com', '--token', 'adn_secret', '--name', 'linux-box', '--tag', 'gpu', '--tag', 'sg', '--json']);
+    await createCliProgram('0.5.0', handlers).parseAsync(['node', 'agent-dock', 'node', 'join', 'https://hub.example.com', '--token', 'adp_code', '--name', 'mac-mini', '--json']);
+    await createCliProgram('0.5.0', handlers).parseAsync(['node', 'agent-dock', 'node', 'leave', 'hublink_1', '--all', '--json']);
+    await createCliProgram('0.5.0', handlers).parseAsync(['node', 'agent-dock', 'node', 'test', 'node_1', '--json']);
+    await createCliProgram('0.5.0', handlers).parseAsync(['node', 'agent-dock', 'node', 'revoke', 'node_1', '--json']);
+    await createCliProgram('0.5.0', handlers).parseAsync(['node', 'agent-dock', 'node', 'remove', 'node_1', '--json']);
+    await createCliProgram('0.5.0', handlers).parseAsync(['node', 'agent-dock', 'node', 'token', 'create', '--name', 'hub-sg', '--json']);
+    await createCliProgram('0.5.0', handlers).parseAsync(['node', 'agent-dock', 'node', 'token', 'list', '--json']);
+    await createCliProgram('0.5.0', handlers).parseAsync(['node', 'agent-dock', 'node', 'token', 'revoke', 'ntok_1', '--json']);
+    await createCliProgram('0.5.0', handlers).parseAsync(['node', 'agent-dock', 'task', 'start', '--title', 'remote job', '--node', 'worker-mac', '--done-when', 'ok']);
+    await createCliProgram('0.5.0', handlers).parseAsync(['node', 'agent-dock', 'task', 'plan', '--title', 'remote plan', '--node', 'linux-box', '--done-when', 'ok']);
+    await createCliProgram('0.5.0', handlers).parseAsync(['node', 'agent-dock', 'session', 'list', '--all-nodes', '--node', 'worker-mac', '--json']);
+    await createCliProgram('0.5.0', handlers).parseAsync(['node', 'agent-dock', 'session', 'show', 'ses_remote_1', '--node', 'worker-mac', '--json']);
+
+    expect(nodeList).toHaveBeenCalledWith(expect.objectContaining({ json: true }));
+    expect(nodeStatus).toHaveBeenCalledWith(expect.objectContaining({ json: true }));
+    expect(nodePair).toHaveBeenCalledWith(expect.objectContaining({ name: 'worker-mac', ttl: '120', hubUrl: 'https://hub.example.com', json: true }));
+    expect(nodeAdd).toHaveBeenCalledWith('https://linux.example.com', expect.objectContaining({ token: 'adn_secret', name: 'linux-box', tag: ['gpu', 'sg'], json: true }));
+    expect(nodeJoin).toHaveBeenCalledWith('https://hub.example.com', expect.objectContaining({ token: 'adp_code', name: 'mac-mini', json: true }));
+    expect(nodeLeave).toHaveBeenCalledWith('hublink_1', expect.objectContaining({ all: true, json: true }));
+    expect(nodeTest).toHaveBeenCalledWith('node_1', expect.objectContaining({ json: true }));
+    expect(nodeRevoke).toHaveBeenCalledWith('node_1', expect.objectContaining({ json: true }));
+    expect(nodeRemove).toHaveBeenCalledWith('node_1', expect.objectContaining({ json: true }));
+    expect(nodeTokenCreate).toHaveBeenCalledWith(expect.objectContaining({ name: 'hub-sg', json: true }));
+    expect(nodeTokenList).toHaveBeenCalledWith(expect.objectContaining({ json: true }));
+    expect(nodeTokenRevoke).toHaveBeenCalledWith('ntok_1', expect.objectContaining({ json: true }));
+    expect(taskStart).toHaveBeenCalledWith(undefined, expect.objectContaining({ title: 'remote job', node: 'worker-mac' }));
+    expect(taskPlan).toHaveBeenCalledWith(expect.objectContaining({ title: 'remote plan', node: 'linux-box' }));
+    expect(sessionList).toHaveBeenCalledWith(expect.objectContaining({ allNodes: true, node: 'worker-mac', json: true }));
+    expect(sessionShow).toHaveBeenCalledWith('ses_remote_1', expect.objectContaining({ node: 'worker-mac', json: true }));
+  });
 });

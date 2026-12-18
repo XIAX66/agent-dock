@@ -44,6 +44,7 @@ import { ShareLinkService } from './share-link.js';
 import { TaskRecoveryService } from './task-recovery/service.js';
 import { initServerLocale, LocaleService } from './locale-service.js';
 import { ExecutionEngineService } from './execution-engine-service.js';
+import { NodeService } from './nodes/service.js';
 
 export interface StartLocalServerOptions {
   env?: NodeJS.ProcessEnv;
@@ -57,6 +58,7 @@ export interface StartLocalServerOptions {
 export interface LocalServer {
   config: AppConfig;
   runtime: AgentDockRuntime;
+  nodes: NodeService;
   /** 本次启动生成的唯一实例标识，用于 /health 归属自检（非敏感凭证）。 */
   instanceId: string;
   /** 实际绑定的监听地址（来自 server.address().address），用于精确归属自检。 */
@@ -176,6 +178,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
   let keepAwake: KeepAwakeService | undefined;
   let localeService: LocaleService | undefined;
   let taskRecovery: TaskRecoveryService | undefined;
+  let nodes: NodeService | undefined;
   let closed = false;
   let webAuth: { enabled: boolean; secret?: string; sessionTokenTtlMs?: number } = { enabled: false };
   try {
@@ -194,6 +197,19 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     themes = new ThemeService({ config: repos.config, llm });
     const sideChatConfig = new SideChatConfigService({ config: repos.config, listAgents: () => runtime.listAgents() });
     const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { name: string; version: string };
+    nodes = new NodeService({
+      databaseUrl: config.databaseUrl,
+      runtime,
+      localApiBaseUrl: () => localApiBaseUrl({ host: config.host, port: actualPort }),
+      defaultCwd: config.defaultCwd,
+      version: packageJson.version,
+      listLarkBots: async () => (await readLarkConfigs(repos.config)).map(bot => ({
+        appId: bot.appId,
+        ...(bot.name ? { name: bot.name } : {}),
+        listening: bot.listening !== false
+      })),
+      log: { info: () => undefined, warn: message => console.warn(String(message)) }
+    });
     const selfUpdate = options.cliEntrypoint ? new SelfUpdateService({ currentVersion: packageJson.version, packageName: packageJson.name, cliEntrypoint: options.cliEntrypoint, env }) : undefined;
     const scheduleLarkLookup = createLarkSessionBindingLookup(
       repos.config,
@@ -267,6 +283,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
         larkHandoverRuntimeSync?.(change);
       },
       boardSnapshot: () => boards ? boards.snapshotForMainSession() : Promise.resolve(''),
+      nodes,
       onTaskMutated: task => {
         boards?.hub.broadcast({
           event: 'task.updated',
@@ -357,7 +374,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
         return false;
       }
     });
-    app = await buildApp(runtime, { webRoot, webAuth, shareLinks, schedules, instanceId, config: repos.config, discoverBuiltinAgents: () => builtinAgents(config.defaultCwd, { refresh: true }), ...(assistant ? { assistant } : {}), ...(selfUpdate ? { selfUpdate } : {}), system: { keepAwake, locale: localeService, ...(autostart ? { autostart } : {}) }, executionEngine, llm: { service: llm }, sideChatConfig, outputPlugins, askUserQuestion, notifications, boards, themes, taskRecovery, lark: { env, config: repos.config, agents: repos.agents, cardMappings: repos.channelMappings, runtime, agentTools, turnTracker: larkTurnTracker, listeningDisabled: env.AGENTDOCK_DISABLE_LARK_LISTENER === 'true', onHandoverCacheSyncReady: sync => { larkHandoverRuntimeSync = sync; }, onTaskMutatedHandlerReady: handler => { larkTaskMutatedHook = handler; } }, larkAvatar });
+    app = await buildApp(runtime, { webRoot, webAuth, shareLinks, schedules, instanceId, config: repos.config, discoverBuiltinAgents: () => builtinAgents(config.defaultCwd, { refresh: true }), ...(assistant ? { assistant } : {}), ...(selfUpdate ? { selfUpdate } : {}), system: { keepAwake, locale: localeService, ...(autostart ? { autostart } : {}) }, executionEngine, nodes, llm: { service: llm }, sideChatConfig, outputPlugins, askUserQuestion, notifications, boards, themes, taskRecovery, lark: { env, config: repos.config, agents: repos.agents, cardMappings: repos.channelMappings, runtime, agentTools, turnTracker: larkTurnTracker, listeningDisabled: env.AGENTDOCK_DISABLE_LARK_LISTENER === 'true', onHandoverCacheSyncReady: sync => { larkHandoverRuntimeSync = sync; }, onTaskMutatedHandlerReady: handler => { larkTaskMutatedHook = handler; } }, larkAvatar });
     // 先静默 Fastify 在 listen 回调里自动打印的 "Server listening at ..."，
     // 待回环 /health 实例归属自检真正通过后再恢复日志并输出，杜绝任何假成功日志。
     const previousLogLevel = typeof app.log.level === 'string' ? app.log.level : undefined;
@@ -391,6 +408,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       app.log.info(`Server listening at ${listeningAddress}`);
     }
     // 听到端口且确认归属本实例后再开始扫描：启动失败时不会先投递出去一半。
+    nodes.start();
     notifications.start();
     boards.start();
     schedules.start();
@@ -403,6 +421,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     boards?.close();
     themes?.close();
     const results = await Promise.allSettled([
+      nodes?.close() ?? Promise.resolve(),
       taskRecovery?.close() ?? Promise.resolve(),
       notifications?.close() ?? Promise.resolve(),
       schedules?.stop() ?? Promise.resolve(),
@@ -423,6 +442,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
   return {
     config: effectiveConfig,
     runtime,
+    nodes,
     instanceId,
     ...(boundAddress ? { boundAddress } : {}),
     webAccess: webAuth.enabled && webAuth.secret ? { enabled: true, adminToken: issueMasterToken(webAuth.secret) } : { enabled: false },
@@ -434,6 +454,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       localeService?.close();
       boards?.close();
       themes?.close();
+      await nodes?.close();
       await taskRecovery?.close();
       await notifications?.close();
       await larkAvatar?.close();
