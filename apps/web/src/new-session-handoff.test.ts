@@ -51,7 +51,7 @@ describe('SessionPane 首包判定统一', () => {
 
   it('骨架屏、空状态居中与入场静态样式都按 events.isPending 判定，不再混用 isLoading', () => {
     expect(source).not.toMatch(/events\.isLoading/);
-    expect(source).toContain('shouldShowTimelineSkeleton(events.isPending, timeline.length)');
+    expect(source).toContain('shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length)');
     expect(source).toContain('useRef(events.isPending).current');
   });
 

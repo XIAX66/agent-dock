@@ -108,7 +108,8 @@ describe('AgentEnvEditor SSR rendering', () => {
       'TaskRecoverySettingsDialog.tsx',
       'NotificationSettingsDialog.tsx',
       'ScheduleDialog.tsx',
-      'ThemeStudioDialog.tsx'
+      'ThemeStudioDialog.tsx',
+      'NodesSettingsPanel.tsx'
     ].map(rel => readFileSync(join(dir, rel), 'utf8')).join('\n');
 
     expect(groupIds.length).toBeGreaterThanOrEqual(20);

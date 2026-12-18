@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { builtinAgents } from '@agent-dock/agent-dock-config';
 import { createRepositories } from '@agent-dock/agent-dock-storage';
 import { agentConfigSchema } from '@agent-dock/agent-dock-shared';
-import { normalizeAcpxEvent } from '@agent-dock/agent-dock-acp-client';
+import { listAcpxBuiltinAgents, normalizeAcpxEvent } from '@agent-dock/agent-dock-acp-client';
 import { correlateToolCalls, selectProtocol } from '@agent-dock/agent-dock-runtime';
+
+const acpxAgentIds = new Set(listAcpxBuiltinAgents().map(agent => agent.id));
 
 describe('acceptance foundations (specified before implementation)', () => {
   it('enables full trust by default', () => {
@@ -11,13 +13,19 @@ describe('acceptance foundations (specified before implementation)', () => {
     expect(builtinAgents().every(a => a.permissionMode === 'full-trust')).toBe(true);
   });
 
-  it.each(builtinAgents().map(agent => [agent.id, agent] as const))('%s is a scanned ACPX agent', (_id, agent) => {
-    expect(agent.protocol).toBe('acp');
+  it.each(builtinAgents().map(agent => [agent.id, agent] as const))('%s is a scanned builtin agent', (id, agent) => {
+    expect(agent.protocol).toBe(acpxAgentIds.has(id) ? 'acp' : 'pty');
     expect(agent.command).toBeTruthy();
   });
 
-  it('uses ACPX registry commands for discovered agents', () => {
-    for (const agent of builtinAgents('/work')) expect(agent).toMatchObject({ protocol: 'acp', cwd: '/work', permissionMode: 'full-trust' });
+  it('uses registry commands and expected protocols for discovered agents', () => {
+    for (const agent of builtinAgents('/work')) {
+      expect(agent).toMatchObject({
+        protocol: acpxAgentIds.has(agent.id) ? 'acp' : 'pty',
+        cwd: '/work',
+        permissionMode: 'full-trust'
+      });
+    }
   });
 
   it('falls back ACP -> JSONL -> PTY based on probes', () => {
