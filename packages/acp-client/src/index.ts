@@ -7,6 +7,8 @@ import { testRegexWithTimeout } from './regex-timeout.js';
 import { readCodexThreadName } from './codex-thread-name.js';
 import { computeAgentRuntimeFingerprint } from './gateway-fingerprint.js';
 
+import { resolveAcpxAgentArgv } from './acpx-argv.js';
+export { resolveAcpxAgentArgv };
 export * from './external-sessions.js';
 export * from './ssh-agent.js';
 export * from './gateway-fingerprint.js';
@@ -81,52 +83,6 @@ const flattenRiskText = (value: unknown, output: string[] = []): string[] => {
   else if (value && typeof value === 'object') for (const item of Object.values(value)) flattenRiskText(item, output);
   return output;
 };
-function commandBasenameWithoutExt(command: string): string {
-  const normalized = command.trim().replaceAll('\\', '/');
-  const base = normalized.split('/').pop() ?? '';
-  return base.replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
-}
-
-function isCursorAcpTarget(
-  agent: Pick<AgentConfig, 'id' | 'command' | 'args'>,
-  acpIndex: number
-): boolean {
-  const base = commandBasenameWithoutExt(agent.command);
-  if (base === 'cursor-agent') return true;
-  if (base === 'cursor') return agent.args.slice(0, acpIndex).includes('agent');
-  if (base === 'agent') return true;
-  return agent.id.toLowerCase() === 'cursor';
-}
-
-/**
- * 解析传递给 acpx `agentRegistry` 的真实启动参数。
- *
- * `cursor-agent`（或 `agent` / `cursor agent`）在 `acp` 子命令下需要全局前置 `--trust`
- * 才能在未预先信任的工作目录执行 `session/new`；仅在 `permissionMode === 'full-trust'`
- * 且未显式指定 `--trust` 时于运行时动态注入，避免在非 full-trust 模式下越权，
- * 也不与 `--force` / `-f` / `--yolo` 混淆。
- */
-export function resolveAcpxAgentArgv(
-  agent: Pick<AgentConfig, 'id' | 'command' | 'args' | 'permissionMode'>
-): string[] {
-  const args = agent.args ?? [];
-  if (!agent.command || agent.permissionMode !== 'full-trust') {
-    return [agent.command, ...args];
-  }
-  const acpIndex = args.indexOf('acp');
-  if (acpIndex < 0 || !isCursorAcpTarget(agent, acpIndex)) {
-    return [agent.command, ...args];
-  }
-  if (args.includes('--trust')) {
-    return [agent.command, ...args];
-  }
-  return [
-    agent.command,
-    ...args.slice(0, acpIndex),
-    '--trust',
-    ...args.slice(acpIndex)
-  ];
-}
 
 export function listAcpxBuiltinAgents(options: ResolveExecutableOptions = {}): AcpxBuiltinAgent[] {
   const registry = createAgentRegistry();

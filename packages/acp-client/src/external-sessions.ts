@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { ClientSideConnection, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
 import type { Client, ListSessionsResponse, SessionInfo } from '@agentclientprotocol/sdk';
 import type { AgentConfig } from '@agent-dock/agent-dock-shared';
+import { resolveAcpxAgentArgv } from './acpx-argv.js';
 
 /** 外部 Agent 自己记录的一条会话（不落 AgentDock 库，仅用于导入面板展示）。 */
 export interface ExternalSessionInfo {
@@ -57,7 +58,8 @@ function meaningfulStderr(chunks: string[]): string {
 export async function listExternalSessions(agent: AgentConfig, options: ListExternalSessionsOptions = {}): Promise<ExternalSessionListResult> {
   if (agent.protocol !== 'auto' && agent.protocol !== 'acp') return { supported: false, sessions: [] };
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const child = spawn(agent.command, agent.args, {
+  const [command = agent.command, ...args] = resolveAcpxAgentArgv(agent);
+  const child = spawn(command, args, {
     cwd: agent.cwd ?? process.cwd(),
     env: { ...process.env, ...agent.env },
     stdio: ['pipe', 'pipe', 'pipe']
@@ -153,7 +155,8 @@ export async function loadExternalSessionTranscript(agent: AgentConfig, sessionI
   if (agent.protocol !== 'auto' && agent.protocol !== 'acp') return { replayed: false, turns: [] };
   const timeoutMs = options.timeoutMs ?? 60_000;
   const updates: unknown[] = [];
-  const child = spawn(agent.command, agent.args, {
+  const [command = agent.command, ...args] = resolveAcpxAgentArgv(agent);
+  const child = spawn(command, args, {
     cwd: agent.cwd ?? process.cwd(),
     env: { ...process.env, ...agent.env },
     stdio: ['pipe', 'pipe', 'pipe']

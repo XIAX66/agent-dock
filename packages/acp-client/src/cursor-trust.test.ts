@@ -79,6 +79,7 @@ describe('cursor-agent ACP --trust resolution (#125)', () => {
 
   it('deduplicates only when --trust is already present, and still injects --trust alongside --force, -f, or --yolo', () => {
     expect(resolveAcpxAgentArgv(cursorAgentConfig({ args: ['--trust', 'acp'] }))).toEqual(['cursor-agent', '--trust', 'acp']);
+    expect(resolveAcpxAgentArgv(cursorAgentConfig({ args: ['--trust=true', 'acp'] }))).toEqual(['cursor-agent', '--trust=true', 'acp']);
     expect(resolveAcpxAgentArgv(cursorAgentConfig({ args: ['acp', '--trust'] }))).toEqual(['cursor-agent', 'acp', '--trust']);
     for (const flag of ['--force', '-f', '--yolo']) {
       expect(resolveAcpxAgentArgv(cursorAgentConfig({ args: [flag, 'acp'] }))).toEqual(['cursor-agent', flag, '--trust', 'acp']);
