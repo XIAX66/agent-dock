@@ -1,4 +1,4 @@
-import { isAgentStreamErrorText, isAgentWarningText, type AgentEvent } from '@agent-dock/agent-dock-shared';
+import { extractAgentStreamErrorSuffix, isAgentStreamErrorText, isAgentWarningText, type AgentEvent } from '@agent-dock/agent-dock-shared';
 
 export type CoalescableType = 'text' | 'thinking';
 
@@ -146,5 +146,6 @@ export class StreamEventCoalescer {
 }
 
 function isSealedSegment(pending: PendingStream) {
-  return pending.type === 'text' && (isAgentWarningText(pending.text) || isAgentStreamErrorText(pending.text));
+  return pending.type === 'text'
+    && (isAgentWarningText(pending.text) || isAgentStreamErrorText(pending.text) || Boolean(extractAgentStreamErrorSuffix(pending.text)));
 }

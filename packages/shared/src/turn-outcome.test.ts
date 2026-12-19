@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentWarningPrefix, antigravityAuthErrorPattern, extractTurnStatusFailure, findUnrecoveredStatusFailure, formatTurnStatusFailureMessage, hasUnresolvedToolCalls, isAgentAuthErrorText, isAgentStreamErrorText, isAgentWarningText, isDeferredAsyncWaitText, isTurnActivity, isTurnStatusFailure, pickFinalAssistantEntry, pickFinalAssistantText, stripAgentStreamErrorSuffix, unresolvedToolCallsAfterAnswer } from './turn-outcome.js';
+import { agentWarningPrefix, antigravityAuthErrorPattern, extractAgentStreamErrorSuffix, extractTurnStatusFailure, findUnrecoveredStatusFailure, formatTurnStatusFailureMessage, hasUnresolvedToolCalls, isAgentAuthErrorText, isAgentStreamErrorText, isAgentWarningText, isDeferredAsyncWaitText, isTurnActivity, isTurnStatusFailure, pickFinalAssistantEntry, pickFinalAssistantText, stripAgentStreamErrorSuffix, unresolvedToolCallsAfterAnswer } from './turn-outcome.js';
 
 const text = (value: string, role: 'user' | 'assistant' = 'assistant') => ({ type: 'text', data: { role, text: value } });
 const thinking = () => ({ type: 'thinking', data: { text: '…' } });
@@ -153,6 +153,8 @@ describe('cursor-agent 内部流错误识别', () => {
     expect(stripAgentStreamErrorSuffix('普通回复')).toBe('普通回复');
     expect(stripAgentStreamErrorSuffix('表格标题\n\n')).toBe('表格标题\n\n');
     expect(stripAgentStreamErrorSuffix('\n| 步骤 | 结果 |\n')).toBe('\n| 步骤 | 结果 |\n');
+    expect(extractAgentStreamErrorSuffix('你好\n\nError: RetriableError: WritableIterable is closed')).toBe('Error: RetriableError: WritableIterable is closed');
+    expect(extractAgentStreamErrorSuffix('普通回复')).toBeUndefined();
   });
 });
 
@@ -465,5 +467,89 @@ describe('状态失败事件（agent_stream_error / compaction failed）与恢�
     ];
     expect(findUnrecoveredStatusFailure(normalCompaction)).toBeUndefined();
     expect(pickFinalAssistantText(normalCompaction)).toBe('前半段后半段');
+  });
+
+  it('assistant 文本块末尾附带 agent_stream_error 后缀时识别为未恢复失败，且后续独立正常输出可恢复 (#132)', () => {
+    const trailingRetriable = [
+      text('我先查一下。'),
+      toolCall('t1'),
+      toolResult('t1'),
+      text('partial response...\n\nError: RetriableError: WritableIterable is closed')
+    ];
+    expect(findUnrecoveredStatusFailure(trailingRetriable)).toEqual({
+      kind: 'agent_stream_error',
+      detail: 'Error: RetriableError: WritableIterable is closed'
+    });
+
+    const trailingShortT = [
+      text('partial response\nError: T: [resource_exhausted] Error')
+    ];
+    expect(findUnrecoveredStatusFailure(trailingShortT)).toEqual({
+      kind: 'agent_stream_error',
+      detail: 'Error: T: [resource_exhausted] Error'
+    });
+
+    // 历史已落库但未归一化成 status 的整段 stream error 文本同样应被识别。
+    const rawStreamErrorText = [
+      text('我先查一下。'),
+      text('\n\nError: RetriableError: WritableIterable is closed')
+    ];
+    expect(findUnrecoveredStatusFailure(rawStreamErrorText)).toEqual({
+      kind: 'agent_stream_error',
+      detail: 'Error: RetriableError: WritableIterable is closed'
+    });
+
+    // 前面已有 agent_stream_error status，后续文本块仍带流错误后缀时绝不能误清除 pending。
+    const statusThenTrailingSuffix = [
+      streamErr('Error: RetriableError: first'),
+      text('partial response...\n\nError: RetriableError: second')
+    ];
+    expect(findUnrecoveredStatusFailure(statusThenTrailingSuffix)).toEqual({
+      kind: 'agent_stream_error',
+      detail: 'Error: RetriableError: second'
+    });
+
+    // 末尾流错误后缀后若仅跟随空白/告警/思考/usage，仍不算恢复；出现独立正常正文则恢复。
+    const trailingStillBroken = [
+      text('partial response...\n\nError: RetriableError: closed'),
+      text('  \n\t '),
+      warning(),
+      thinking(),
+      { type: 'status', data: { state: 'usage', used: 100, size: 2000 } }
+    ];
+    expect(findUnrecoveredStatusFailure(trailingStillBroken)).toEqual({
+      kind: 'agent_stream_error',
+      detail: 'Error: RetriableError: closed'
+    });
+
+    const trailingThenRecovered = [
+      text('partial response...\n\nError: RetriableError: transient'),
+      text('独立恢复后的完整答案。')
+    ];
+    expect(findUnrecoveredStatusFailure(trailingThenRecovered)).toBeUndefined();
+  });
+
+  it('普通正文/代码块/引用里提及 RetriableError 或 T: 时绝不误报为 stream failure (#132)', () => {
+    const inlineDiscussion = [
+      text('当日志里出现 Error: RetriableError: WritableIterable is closed 时，说明底层流已关闭。')
+    ];
+    expect(findUnrecoveredStatusFailure(inlineDiscussion)).toBeUndefined();
+
+    const fencedCodeBlockSingleChunk = [
+      text('常见报错示例：\n```text\nError: RetriableError: WritableIterable is closed\n```')
+    ];
+    expect(findUnrecoveredStatusFailure(fencedCodeBlockSingleChunk)).toBeUndefined();
+
+    const fencedCodeBlockSplitChunks = [
+      text('常见报错示例：\n```text\nError: RetriableError: WritableIterable is closed'),
+      text('\n```')
+    ];
+    expect(findUnrecoveredStatusFailure(fencedCodeBlockSplitChunks)).toBeUndefined();
+
+    const blockquoteAndList = [
+      text('排查记录：\n> Error: RetriableError: WritableIterable is closed'),
+      text('- Error: T: [resource_exhausted] Error')
+    ];
+    expect(findUnrecoveredStatusFailure(blockquoteAndList)).toBeUndefined();
   });
 });

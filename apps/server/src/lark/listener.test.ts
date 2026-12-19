@@ -3106,7 +3106,7 @@ describe('Lark trace rendering', () => {
       agentEvent(1, 'text', { text: '你好，有什么需要帮忙的？' }),
       agentEvent(2, 'text', { text: '\n\nError: RetriableError: WritableIterable is closed' })
     ], config, true);
-    expect(elements.some((element: any) => element.element_id === 'final_output' && String(element.content ?? '') === '你好，有什么需要帮忙的？')).toBe(true);
+    expect(elements.find(element => element.element_id === 'final_output')).toBeUndefined();
     expect(JSON.stringify(elements)).not.toContain('WritableIterable');
     expect(JSON.stringify(elements)).not.toContain('RetriableError');
   });

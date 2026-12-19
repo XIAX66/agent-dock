@@ -93,4 +93,15 @@ describe('写入侧流式分片合并', () => {
     await f.coalescer.flush('session-a');
     expect(f.appended.map(delta => delta.data.text)).toEqual(['Warning: skills budget trimmed', '平台 AI 已就绪。']);
   });
+
+  it('带末尾 agent_stream_error 后缀的正文段立即封口，避免后续恢复块拼到错误行末尾掩盖后缀 (#132)', async () => {
+    const f = fixture({ maxBytes: 1024 });
+    await f.write('text', { text: 'partial response...\n\nError: RetriableError: WritableIterable is closed' });
+    await f.write('text', { text: '恢复后的完整答案。' });
+    await f.coalescer.flush('session-a');
+    expect(f.appended.map(delta => delta.data.text)).toEqual([
+      'partial response...\n\nError: RetriableError: WritableIterable is closed',
+      '恢复后的完整答案。'
+    ]);
+  });
 });

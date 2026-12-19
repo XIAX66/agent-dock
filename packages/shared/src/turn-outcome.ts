@@ -90,6 +90,18 @@ export function formatTurnStatusFailureMessage(failure: TurnStatusFailure): stri
     : 'Agent 输出流异常中断，本轮任务未正常结束';
 }
 
+function extractAssistantTextFailure(entry: TurnOutcomeEntry): TurnStatusFailure | undefined {
+  if (!isAssistantText(entry)) return undefined;
+  const text = typeof entry.data?.text === 'string' ? entry.data.text : '';
+  if (!text || isAgentWarningText(text)) return undefined;
+  if (isAgentStreamErrorText(text)) {
+    const detail = text.trim();
+    return { kind: 'agent_stream_error', ...(detail ? { detail } : {}) };
+  }
+  const suffix = extractAgentStreamErrorSuffix(text);
+  return suffix ? { kind: 'agent_stream_error', detail: suffix } : undefined;
+}
+
 function cleanAssistantChunkText(entry: TurnOutcomeEntry): string {
   if (!isAssistantText(entry)) return '';
   const text = typeof entry.data?.text === 'string' ? entry.data.text : '';
@@ -101,7 +113,7 @@ function cleanAssistantChunkText(entry: TurnOutcomeEntry): string {
  * 检查事件序列的当前轮次中是否存在「尚未恢复」的状态失败事件。
  *
  * 时序规则：
- * - 遇到 `agent_stream_error` 或 `compaction(phase='failed')` 时记录待恢复失败；
+ * - 遇到 `agent_stream_error`、`compaction(phase='failed')` 或带流错误前缀/后缀的 assistant 文本时记录待恢复失败；
  * - 只有在该事件之后出现非空的有效 assistant 正文（排除告警、流错误与纯空白片段），
  *   才视为 Agent 已自动恢复，清除待恢复失败；
  * - 遇到新一轮用户消息（非 mid-turn steering）时重置上下文，保证传入多轮事件也能按末轮判定。
@@ -113,7 +125,7 @@ export function findUnrecoveredStatusFailure(entries: TurnOutcomeEntry[]): TurnS
       pending = undefined;
       continue;
     }
-    const failure = extractTurnStatusFailure(entry);
+    const failure = extractTurnStatusFailure(entry) ?? extractAssistantTextFailure(entry);
     if (failure) {
       pending = failure.detail || pending?.kind !== failure.kind
         ? failure
@@ -276,6 +288,12 @@ export function isAgentAuthErrorText(text: string, pattern?: string): boolean {
   if (!pattern) return false;
   try { return new RegExp(pattern, 'i').test(text); }
   catch { return false; }
+}
+
+/** 提取正文末尾附带的内部流错误后缀（如 `\n\nError: RetriableError: ...`），未匹配返回 undefined。 */
+export function extractAgentStreamErrorSuffix(text: string): string | undefined {
+  const match = agentStreamErrorSuffix.exec(text);
+  return match ? match[0].trim() || undefined : undefined;
 }
 
 /** 已经拼进正文末尾的那一行内部流错误；没有匹配时原样返回。 */

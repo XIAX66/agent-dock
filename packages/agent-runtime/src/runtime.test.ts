@@ -2123,6 +2123,29 @@ describe('会话名的三级回退', () => {
     h.repos.close();
   });
 
+  it('marks turn failed when assistant text chunk carries trailing agent_stream_error suffix (#132)', async () => {
+    const h = harness({
+      onSend: emit => {
+        emit({ type: 'text', data: { text: 'partial response...\n\nError: RetriableError: WritableIterable is closed' } });
+        emit({ type: 'completed', data: { stopReason: 'end_turn' } });
+      }
+    });
+    await h.runtime.initialize([agent]);
+    const session = await h.runtime.start({ agentId: 'mock' });
+
+    const task = await h.runtime.send(session.id, '排查这个问题');
+    expect(task.status).toBe('failed');
+    expect(task.finalText).toBe('');
+    const events = await h.runtime.getEvents(session.id);
+    const errorEvent = events.find(event => event.type === 'error');
+    expect((errorEvent?.data as any)?.message).toContain('Error: RetriableError: WritableIterable is closed');
+    const updatedSession = await h.runtime.getSession(session.id);
+    expect(updatedSession?.error).toContain('Error: RetriableError: WritableIterable is closed');
+
+    await h.runtime.shutdown();
+    h.repos.close();
+  });
+
   it('marks turn failed and surfaces detail when unrecovered compaction failed status follows pre-tool prose (#124)', async () => {
     const h = harness({
       onSend: emit => {
