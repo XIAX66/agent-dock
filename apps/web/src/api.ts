@@ -131,7 +131,14 @@ import type {
   NodeStatus,
   NodeTransportMode,
   SpokeHubLinkStatus,
-  SpokeLinkStatus
+  SpokeLinkStatus,
+  OpenPathRequest,
+  OpenPathResponse,
+  SystemOpenMode,
+  SystemOpenerApp,
+  SystemOpenerKind,
+  SystemOpenerPlatform,
+  SystemOpenersResponse
 } from '@agent-dock/agent-dock-shared';
 import {
   buildNodeApiUrl,
@@ -251,7 +258,14 @@ export type {
   NodeStatus,
   NodeTransportMode,
   SpokeHubLinkStatus,
-  SpokeLinkStatus
+  SpokeLinkStatus,
+  OpenPathRequest,
+  OpenPathResponse,
+  SystemOpenMode,
+  SystemOpenerApp,
+  SystemOpenerKind,
+  SystemOpenerPlatform,
+  SystemOpenersResponse
 };
 
 export interface NodeAgentsEntry {
@@ -2011,6 +2025,12 @@ export const api = {
     paperReading?: boolean;
   }>('/api/system/capabilities'),
   skills: (cwd?: string, nodeId?: string) => json<SkillReference[]>(buildNodeApiUrl(`/api/system/skills${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`, nodeId)),
+  systemOpeners: (refresh = false) => json<SystemOpenersResponse>(`/api/system/openers${refresh ? '?refresh=1' : ''}`, undefined, true),
+  openPath: (body: OpenPathRequest) => json<OpenPathResponse>('/api/system/open-path', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body)
+  }, true),
   selectDirectory: () => json<{ path: string }>('/api/system/select-directory', { method: 'POST', timeoutMs: LONG_API_TIMEOUT_MS }),
   selectFile: () => json<{ path: string }>('/api/system/select-file', { method: 'POST', timeoutMs: LONG_API_TIMEOUT_MS }),
   archive: (id: string) => json<Session>(buildSessionApiUrl(id, '/archive'), { method: 'POST' }),

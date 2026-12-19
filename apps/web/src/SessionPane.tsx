@@ -1,6 +1,6 @@
 import { ExitGate } from './ExitGate';
 import { PanelRight, AlarmClock, ArrowDown, BookOpen, Bot, Check, ExternalLink, FileDown, ImageDown, ListChecks, Menu, MessageSquare, PawPrint, Puzzle, Search, Server, SlidersHorizontal, StickyNote, Sunset, Archive, Unlink, X, RefreshCw, RotateCcw, ScrollText, MoreHorizontal, Terminal, Zap } from 'lucide-react';
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useDebounce } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -82,6 +82,11 @@ import { clearSessionDraft, getBrowserDraftStorage, loadSessionDraft, MAX_DRAFT_
 import { useSessionDraftWriter } from './use-session-draft';
 import { useElapsedNow } from './useElapsedNow';
 import { SelectionQuotePopover } from './SelectionQuotePopover';
+import { OpenWorkspaceButton } from './OpenWorkspaceButton';
+import { TimelinePathContextMenu } from './TimelinePathContextMenu';
+import { evaluateLocalOpenEligibility, useSystemOpeners } from './system-openers';
+import { resolveTimelineContextMenuTarget, type TimelinePathTarget } from './timeline-path-context';
+import type { ContextMenuPoint } from './session-context-menu';
 import { TurnNavRail } from './TurnNavRail';
 import { normalizeQuotedText } from './selection-quote';
 import type { SelectionExportPayload } from './selection-image-export';
@@ -560,6 +565,17 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     refetchIntervalInBackground: !isRemoteNodeOffline
   });
   const systemCapabilities = useQuery({ queryKey: ['system-capabilities'], queryFn: api.systemCapabilities, staleTime: 300_000 });
+  const localOpenEligibility = evaluateLocalOpenEligibility({
+    nodeId: session.nodeId,
+    sshHost: session.sshHost,
+    cwd: session.cwd,
+    accessKind: systemCapabilities.data?.accessKind,
+    requireCwd: false
+  });
+  const canQueryLocalOpeners = systemCapabilities.data !== undefined && systemCapabilities.data.accessKind !== 'session';
+  const systemOpeners = useSystemOpeners(canQueryLocalOpeners);
+  const [timelinePathMenu, setTimelinePathMenu] = useState<{ target: TimelinePathTarget; point: ContextMenuPoint } | null>(null);
+  useEffect(() => { setTimelinePathMenu(null); }, [session.id]);
   const syncToast = useToast();
   const syncToastRef = useRef(syncToast);
   syncToastRef.current = syncToast;
@@ -2340,6 +2356,14 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               </button>
             </HoverTooltip>
           )}
+          <OpenWorkspaceButton
+            cwd={session.cwd}
+            nodeId={session.nodeId}
+            sshHost={session.sshHost}
+            accessKind={systemCapabilities.data?.accessKind}
+            openers={systemOpeners.data}
+            onError={message => syncToastRef.current.show(message, 'error')}
+          />
           {effectiveCapabilities.liveTerminalAttach && !secondary && onOpenTerminal && (
             <IconButton label={L("打开实时 Agent 终端", "Open Live Agent Terminal")} onClick={onOpenTerminal}>
               <Terminal size={15}/>
@@ -2364,7 +2388,22 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       {actionError && <div className="flex items-center border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700"><span className="min-w-0 truncate">{actionError}</span><button className="ml-2 shrink-0" onClick={() => setActionError(undefined)} aria-label={L("关闭错误提示", "Dismiss error")}><X size={13}/></button></div>}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
-      <div ref={timelineWrapperRef} className="relative min-h-0 flex-1"><div ref={timelineScroll.containerRef} onScroll={timelineScroll.onScroll} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('[data-timeline-disclosure]')) timelineScroll.pauseFollowing(); }} className="absolute inset-0 overscroll-contain overflow-y-auto [overflow-anchor:none]"><div ref={timelineScroll.contentRef} data-enter-static={enteredWhileEventsLoading ? '' : undefined} className={`${enteredWhileEventsLoading ? '' : 'ui-timeline-fade'} mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6 sm:py-8 ${shareSelectMode ? 'pb-24 sm:pb-24' : ''} ${!events.isPending && !timeline.length ? 'flex min-h-full flex-col justify-center' : ''}`}>
+      <div ref={timelineWrapperRef} className="relative min-h-0 flex-1"><div ref={timelineScroll.containerRef} onScroll={timelineScroll.onScroll} onContextMenu={(event: ReactMouseEvent<HTMLDivElement>) => {
+        if (shareSelectMode) return;
+        const selectionText = typeof window !== 'undefined' ? window.getSelection()?.toString() : undefined;
+        const target = resolveTimelineContextMenuTarget({
+          target: event.target,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          selectionText
+        });
+        if (!target) {
+          setTimelinePathMenu(null);
+          return;
+        }
+        event.preventDefault();
+        setTimelinePathMenu({ target, point: { x: event.clientX, y: event.clientY } });
+      }} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('[data-timeline-disclosure]')) timelineScroll.pauseFollowing(); }} className="absolute inset-0 overscroll-contain overflow-y-auto [overflow-anchor:none]"><div ref={timelineScroll.contentRef} data-enter-static={enteredWhileEventsLoading ? '' : undefined} className={`${enteredWhileEventsLoading ? '' : 'ui-timeline-fade'} mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6 sm:py-8 ${shareSelectMode ? 'pb-24 sm:pb-24' : ''} ${!events.isPending && !timeline.length ? 'flex min-h-full flex-col justify-center' : ''}`}>
         {shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length) ?<div className="space-y-5"><div className="h-4 w-3/4 ui-skeleton rounded bg-zinc-200"/><div className="h-4 w-1/2 ui-skeleton rounded bg-zinc-200"/><div className="h-20 ui-skeleton rounded-xl bg-zinc-100"/></div> : (timeline.length || visibleRecoveryCards.length > 0) ? <>{session.systemPrompt?.trim() && <div data-search-item-key={SYSTEM_PROMPT_SEARCH_KEY} data-search-active={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'true' : undefined} className={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'ui-search-active-item' : undefined}><SystemPromptBubble prompt={session.systemPrompt.trim()} forceOpen={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY}/></div>}{(() => {
           const matchedRecoveryIds = new Set<string>();
           const usageTurnByTaskId = new Map<string, NonNullable<typeof effectiveSessionUsage>['turns'][number]>();
@@ -2696,7 +2735,19 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
           hidden={shareSelectMode || shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length)}
           onPauseFollowing={timelineScroll.pauseFollowing}
         />
-        <ExitGate open={showScrollToBottom && !shareSelectMode} ms={150}><div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center"><button type="button" onClick={timelineScroll.scrollToBottom} className="ui-fab-in ui-press pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-zinc-200 bg-white text-zinc-600 shadow-[0_6px_18px_rgba(0,0,0,.13)] hover:-translate-y-0.5 hover:border-zinc-300 hover:text-zinc-900 active:scale-95" aria-label={L("回到最新消息", "Jump to latest")}><ArrowDown size={15}/></button></div></ExitGate><SelectionQuotePopover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode} canQuote={!session.archivedAt && !mainNeedsRestart} onQuote={handleQuoteReply} onExportImage={payload => setSelectionExportPayload(payload)}/></div>
+        <ExitGate open={showScrollToBottom && !shareSelectMode} ms={150}><div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center"><button type="button" onClick={timelineScroll.scrollToBottom} className="ui-fab-in ui-press pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-zinc-200 bg-white text-zinc-600 shadow-[0_6px_18px_rgba(0,0,0,.13)] hover:-translate-y-0.5 hover:border-zinc-300 hover:text-zinc-900 active:scale-95" aria-label={L("回到最新消息", "Jump to latest")}><ArrowDown size={15}/></button></div></ExitGate><SelectionQuotePopover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode} canQuote={!session.archivedAt && !mainNeedsRestart} onQuote={handleQuoteReply} onExportImage={payload => setSelectionExportPayload(payload)}/>
+        {timelinePathMenu && (
+          <TimelinePathContextMenu
+            target={timelinePathMenu.target}
+            point={timelinePathMenu.point}
+            cwd={session.cwd}
+            canOpenLocally={localOpenEligibility.allowed}
+            remoteOnlyReason={!localOpenEligibility.allowed && (localOpenEligibility.reason === 'remote_node' || localOpenEligibility.reason === 'ssh') ? localOpenEligibility.reason : undefined}
+            openers={systemOpeners.data}
+            onClose={() => setTimelinePathMenu(null)}
+            onNotice={(text, tone) => syncToastRef.current.show(text, tone ?? 'info')}
+          />
+        )}</div>
       {!session.archivedAt && prompt.length > MAX_DRAFT_CHARS && <div role="status" className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-center text-[12px] text-amber-700">{L("草稿超过", "Draft exceeds ")} {MAX_DRAFT_CHARS.toLocaleString()}  {L("字符，超出部分不会保存，刷新后会丢失。", " chars; the excess will not be saved across refresh.")}</div>}
       {isRemoteNodeOffline ? (
         <div data-testid="remote-node-offline-bar" className="flex flex-wrap items-center justify-center gap-2 border-t border-zinc-200 bg-zinc-50/90 px-4 py-3 text-center text-xs text-zinc-600">

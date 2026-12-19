@@ -536,7 +536,38 @@ export const webZhCN = {
   'herder.blocked.rejected.cli_update': '已取消更新提示',
   'herder.blocked.rejected.confirm': '已取消操作',
   'herder.blocked.rejected.terminal': '已在实时终端取消操作',
-  'herder.blocked.error.resolveFailed': '操作失败，请重试或在实时终端中处理'
+  'herder.blocked.error.resolveFailed': '操作失败，请重试或在实时终端中处理',
+
+  // Local client openers & timeline file/directory context menu
+  'opener.fileManager.darwin': 'Finder',
+  'opener.fileManager.win32': '文件资源管理器',
+  'opener.fileManager.linux': '文件管理器',
+  'opener.openWith': '用 {app} 打开',
+  'opener.openWithCompact': '用{app}打开',
+  'opener.openWorkspaceTooltip': '用 {app} 打开工作区（{cwd}）',
+  'opener.chooseAppTooltip': '选择打开工作区的客户端',
+  'opener.menuAria': '选择打开工作区的客户端',
+  'opener.menuTitle': '打开工作区',
+  'opener.refreshApps': '重新检测已安装客户端',
+  'opener.defaultBadge': '默认',
+  'opener.remoteOnlyHint': '仅支持在对应本机打开',
+  'opener.reveal.darwin.file': '在 Finder 中显示',
+  'opener.reveal.darwin.dir': '在 Finder 中打开',
+  'opener.reveal.win32.file': '在文件资源管理器中显示',
+  'opener.reveal.win32.dir': '在文件资源管理器中打开',
+  'opener.reveal.linux.file': '在文件管理器中打开',
+  'opener.reveal.linux.dir': '在文件管理器中打开',
+  'opener.contextMenuAria': '文件与目录操作',
+  'opener.otherApps': '其他客户端',
+  'opener.copyPath': '复制路径',
+  'opener.copiedPath': '已复制路径',
+  'opener.copyFailedManual': '复制路径失败，请手动复制：',
+  'opener.copyManualAria': '手动复制路径',
+  'opener.error.notFound': '目标文件或目录不存在',
+  'opener.error.unavailable': '未检测到可用的本地客户端',
+  'opener.error.forbidden': '当前访问权限不支持拉起本机客户端',
+  'opener.error.remote': '仅支持在对应本机打开',
+  'opener.error.failed': '无法打开路径：{message}'
 } as const;
 
 export type WebMessageKey = keyof typeof webZhCN;
@@ -1077,7 +1108,38 @@ export const webEnUS: Readonly<Record<WebMessageKey, string>> = {
   'herder.blocked.rejected.cli_update': 'Dismissed update prompt',
   'herder.blocked.rejected.confirm': 'Cancelled action',
   'herder.blocked.rejected.terminal': 'Cancelled in Live Terminal',
-  'herder.blocked.error.resolveFailed': 'Action failed. Please retry or handle it in Live Terminal.'
+  'herder.blocked.error.resolveFailed': 'Action failed. Please retry or handle it in Live Terminal.',
+
+  // Local client openers & timeline file/directory context menu
+  'opener.fileManager.darwin': 'Finder',
+  'opener.fileManager.win32': 'File Explorer',
+  'opener.fileManager.linux': 'File Manager',
+  'opener.openWith': 'Open in {app}',
+  'opener.openWithCompact': 'Open in {app}',
+  'opener.openWorkspaceTooltip': 'Open workspace in {app} ({cwd})',
+  'opener.chooseAppTooltip': 'Choose app to open workspace',
+  'opener.menuAria': 'Choose app to open workspace',
+  'opener.menuTitle': 'Open Workspace',
+  'opener.refreshApps': 'Re-detect installed apps',
+  'opener.defaultBadge': 'Default',
+  'opener.remoteOnlyHint': 'Only supported on the host machine',
+  'opener.reveal.darwin.file': 'Reveal in Finder',
+  'opener.reveal.darwin.dir': 'Open in Finder',
+  'opener.reveal.win32.file': 'Show in File Explorer',
+  'opener.reveal.win32.dir': 'Open in File Explorer',
+  'opener.reveal.linux.file': 'Open in File Manager',
+  'opener.reveal.linux.dir': 'Open in File Manager',
+  'opener.contextMenuAria': 'File & Directory Actions',
+  'opener.otherApps': 'Other Apps',
+  'opener.copyPath': 'Copy Path',
+  'opener.copiedPath': 'Path copied',
+  'opener.copyFailedManual': 'Failed to copy path. Copy manually:',
+  'opener.copyManualAria': 'Copy path manually',
+  'opener.error.notFound': 'File or directory does not exist',
+  'opener.error.unavailable': 'Selected local app is unavailable',
+  'opener.error.forbidden': 'Current access level cannot launch local apps',
+  'opener.error.remote': 'Only supported on the host machine',
+  'opener.error.failed': 'Failed to open path: {message}'
 };
 
 export const webMessages: LocaleCatalog<WebMessageKey> = {

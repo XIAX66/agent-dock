@@ -50,6 +50,8 @@ describe('web-access tokens', () => {
     expect(sessionTokenAllows('GET', '/api/task-recovery/config', claim!.sessionId!)).toBe(true);
     expect(sessionTokenAllows('PUT', '/api/task-recovery/config', claim!.sessionId!)).toBe(false);
     expect(sessionTokenAllows('POST', '/api/system/select-directory', claim!.sessionId!)).toBe(false);
+    expect(sessionTokenAllows('GET', '/api/system/openers', claim!.sessionId!)).toBe(false);
+    expect(sessionTokenAllows('POST', '/api/system/open-path', claim!.sessionId!)).toBe(false);
     expect(sessionTokenAllows('POST', '/api/sessions', claim!.sessionId!)).toBe(false);
     // 分享链接不能进阅读模式：列表、打开、文件流、标注与翻译一律拒绝。
     expect(sessionTokenAllows('GET', '/api/sessions/ses_1/papers', claim!.sessionId!)).toBe(false);

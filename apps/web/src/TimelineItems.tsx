@@ -25,6 +25,7 @@ import { AssistantMarkdown, ThinkingMarkdown } from './TypewriterText';
 import { defaultWebOutputPluginRendererRegistry } from './output-plugins/registry';
 import { elapsedMilliseconds, formatElapsed, summarizeTools, toolActionLabel, toolPresentation, type ToolKind } from './tool-presentation';
 import { toolDetailView, type ToolDetailView } from './tool-detail';
+import { extractPrimaryToolPath, parseTimelineCandidatePath } from './timeline-path-context';
 import { SupervisionNotice } from './companion/SupervisionNotice';
 import { SystemRoundNotice } from './companion/LifecycleNotices';
 import { isSystemRoundOrigin } from './companion/lifecycle-model';
@@ -105,14 +106,27 @@ function ToolDetail({ view }: { view: ToolDetailView }) {
   </div>;
 
   if (view.kind === 'diff') return <div className="space-y-1.5 py-1">
-    {view.path && <div className="truncate font-mono text-[12px] text-zinc-500">{view.path}</div>}
+    {view.path && <div data-file-path={view.path} data-file-kind="file" className="truncate font-mono text-[12px] text-zinc-500">{view.path}</div>}
     {view.note ? <div className="text-[12px] text-zinc-500">{view.note}</div> : <div className="max-h-60 overflow-auto rounded-md border border-zinc-200 bg-zinc-50 py-1 font-mono text-[12px] leading-5">
       {view.lines.map((line, index) => <div key={index} className={`whitespace-pre-wrap break-words px-2.5 ${line.kind === 'add' ? 'bg-emerald-500/10 text-emerald-800' : line.kind === 'remove' ? 'bg-red-500/10 text-red-700' : line.kind === 'meta' ? 'text-zinc-400' : 'text-zinc-600'}`}>{line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' '}{line.text}</div>)}
     </div>}
   </div>;
 
   if (view.kind === 'paths') return <div className="space-y-1.5 py-1">
-    {view.items.length > 0 && <div className="flex flex-wrap gap-1.5">{view.items.map(item => <code key={item} title={item} className="max-w-full truncate rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[12px] text-zinc-600">{item}</code>)}</div>}
+    {view.items.length > 0 && <div className="flex flex-wrap gap-1.5">{view.items.map(item => {
+      const candidatePath = view.mode === 'read'
+        ? parseTimelineCandidatePath(item, { allowSingleSegment: true, source: 'explicit' })
+        : view.mode === 'search'
+          ? parseTimelineCandidatePath(item, { allowSingleSegment: false, source: 'text' })
+          : undefined;
+      return <code
+        key={item}
+        title={item}
+        data-file-path={candidatePath?.path}
+        data-file-kind={candidatePath ? (candidatePath.isDirectory ? 'directory' : 'file') : undefined}
+        className="max-w-full truncate rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[12px] text-zinc-600"
+      >{item}</code>;
+    })}</div>}
     {view.output ? <CollapsibleOutput text={view.output}/> : null}
   </div>;
 
@@ -128,12 +142,27 @@ const ToolCard = memo(function ToolCard({ event, ongoing = true }: { event: Time
   const failed = isToolFailed(event);
   const hasDetails = event.data.input !== undefined || event.data.output !== undefined;
   const presentation = toolPresentation(event.data);
+  const primaryToolPath = (presentation.kind === 'read' || presentation.kind === 'edit' || presentation.kind === 'list' || presentation.kind === 'image' || presentation.kind === 'search')
+    ? extractPrimaryToolPath(event.data)
+    : undefined;
+  const toolPathKind = primaryToolPath
+    ? (presentation.kind === 'list' ? 'directory' : primaryToolPath.kind)
+    : undefined;
   // 轮次已结束但工具从未收到终态时，不得按 Date.now() 继续累积耗时，也不得伪造为成功。
   const elapsed = unresolved
     ? undefined
     : formatElapsed(elapsedMilliseconds(event.data.startedAt ?? event.timestamp, terminal ? event.data.completedAt ?? event.timestamp : undefined));
   return <div className="ui-timeline-item">
-    <button type="button" data-timeline-disclosure aria-expanded={open} disabled={!hasDetails} onClick={() => setOpen(value => !value)} className="group/tool flex min-h-8 w-full items-center gap-2 rounded-md px-1 py-1 text-left text-[12px] text-zinc-500 transition-colors hover:bg-zinc-50 disabled:cursor-default disabled:hover:bg-transparent">
+    <button
+      type="button"
+      data-timeline-disclosure
+      data-file-path={primaryToolPath?.path}
+      data-file-kind={toolPathKind}
+      aria-expanded={open}
+      disabled={!hasDetails}
+      onClick={() => setOpen(value => !value)}
+      className="group/tool flex min-h-8 w-full items-center gap-2 rounded-md px-1 py-1 text-left text-[12px] text-zinc-500 transition-colors hover:bg-zinc-50 disabled:cursor-default disabled:hover:bg-transparent"
+    >
       <ToolKindIcon kind={presentation.kind} size={13}/><span className="min-w-0 flex-1 truncate">{presentation.label}{presentation.detail && presentation.detail !== presentation.label && <span title={presentation.detail} className="ml-1.5 font-mono text-zinc-400">{presentation.detail}</span>}</span>
       <span className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap tabular-nums ${failed ? 'text-red-500' : 'text-zinc-400'}`}>{elapsed && <span>{elapsed}</span>}{running && <Spinner size={12}/>}{unresolved && <span data-tool-unresolved="" className="text-amber-600">{L("状态未回传", "No final status")}</span>}{failed && <span>{L("失败", "Failed")}</span>}{hasDetails && <ChevronRight size={12} className={`transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${open ? 'rotate-90' : ''}`}/>}</span>
     </button>
@@ -142,7 +171,7 @@ const ToolCard = memo(function ToolCard({ event, ongoing = true }: { event: Time
 }, (prev, next) => prev.ongoing === next.ongoing && eventRenderSignature(prev.event) === eventRenderSignature(next.event));
 
 /** 一行可展开的步骤：只露一句话描述 + 状态，点开才看细节。展开状态完全由用户决定，不随流式输出自动开合。 */
-function StepDisclosure({ icon, title, subtitle, meta, running, failed, warning, forceOpen = false, stepId, children }: { icon: ReactNode; title: ReactNode; subtitle?: ReactNode; meta?: ReactNode; running: boolean; failed?: boolean; warning?: boolean; forceOpen?: boolean; stepId?: string; children?: ReactNode }) {
+function StepDisclosure({ icon, title, subtitle, subtitleFilePath, subtitleFileKind, meta, running, failed, warning, forceOpen = false, stepId, children }: { icon: ReactNode; title: ReactNode; subtitle?: ReactNode; subtitleFilePath?: string; subtitleFileKind?: 'file' | 'directory'; meta?: ReactNode; running: boolean; failed?: boolean; warning?: boolean; forceOpen?: boolean; stepId?: string; children?: ReactNode }) {
   const [open, setOpen] = useState(forceOpen);
   useEffect(() => {
     if (forceOpen) setOpen(true);
@@ -157,7 +186,7 @@ function StepDisclosure({ icon, title, subtitle, meta, running, failed, warning,
           {meta && <span className="ml-auto shrink-0 whitespace-nowrap text-[12px] tabular-nums text-zinc-400">{meta}</span>}
           {hasBody && <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${open ? 'rotate-90' : ''}`}/>}
         </span>
-        {subtitle && <span className="mt-0.5 block truncate font-mono text-[12px] leading-4 text-zinc-400">{subtitle}</span>}
+        {subtitle && <span data-file-path={subtitleFilePath} data-file-kind={subtitleFileKind} className="mt-0.5 block truncate font-mono text-[12px] leading-4 text-zinc-400">{subtitle}</span>}
       </span>
     </button>
     <Disclosure open={open}>{hasBody && <div className="mb-0.5 pl-6"><div className="border-l border-zinc-200 pl-3">{children}</div></div>}</Disclosure>
@@ -220,6 +249,12 @@ const ToolsStep = memo(function ToolsStep({ events, ongoing = true, forceOpen = 
     : (events.length > 1 ? L(`${current.label}（${events.length} 项）`, `${current.label} (${events.length})`) : current.label);
   const title = running ? runningLabel : unresolvedCount > 0 ? unresolvedTitle : summary;
   const subtitle = current.detail;
+  const focusPrimaryPath = (current.kind === 'read' || current.kind === 'edit' || current.kind === 'list' || current.kind === 'image' || current.kind === 'search')
+    ? extractPrimaryToolPath(focusEvent.data)
+    : undefined;
+  const focusPathKind = focusPrimaryPath
+    ? (current.kind === 'list' ? 'directory' : focusPrimaryPath.kind)
+    : undefined;
   const metaParts: ReactNode[] = [];
   if (failedCount > 0) metaParts.push(<span key="failed" className="text-red-500">{failedCount}  {L("次失败", " failed")}</span>);
   if (unresolvedCount > 0) {
@@ -239,6 +274,8 @@ const ToolsStep = memo(function ToolsStep({ events, ongoing = true, forceOpen = 
     stepId={stepId}
     title={title}
     subtitle={subtitle}
+    subtitleFilePath={focusPrimaryPath?.path}
+    subtitleFileKind={focusPathKind}
     meta={meta}>
     <div className="space-y-0.5 py-0.5">{events.map(event => <ToolCard key={event.id} event={event} ongoing={ongoing}/>)}</div>
   </StepDisclosure>;
@@ -1063,6 +1100,8 @@ export const TimelineItem = memo(function TimelineItem({
                   key={pdf.path}
                   type="button"
                   data-testid="user-pdf-attachment"
+                  data-file-path={pdf.path}
+                  data-file-kind="file"
                   onClick={() => useDockStore.getState().openPaperReader({
                     sessionId: sessionId!,
                     filePath: pdf.path,
@@ -1076,6 +1115,8 @@ export const TimelineItem = memo(function TimelineItem({
                 <div
                   key={pdf.path}
                   data-testid="user-pdf-attachment-disabled"
+                  data-file-path={pdf.path}
+                  data-file-kind="file"
                   className="inline-flex max-w-full items-center gap-2 rounded-xl border border-zinc-200/90 bg-white/90 px-3 py-2 text-left text-[12.5px] shadow-sm opacity-80"
                 >
                   {card}

@@ -409,6 +409,8 @@ function LinkedImageThumbnails({ images }: { images: LinkedImageItem[] }) {
             key={item.src}
             type="button"
             disabled={failed}
+            data-file-path={item.filePath}
+            data-file-kind="file"
             onClick={() => { setOpened(true); setActiveIndex(idx); }}
             title={item.filePath}
             className={`group flex w-[132px] flex-col overflow-hidden rounded-lg border border-zinc-200 bg-zinc-50/70 text-left transition-all ${failed ? 'cursor-default opacity-80' : 'hover:border-zinc-300 hover:shadow-sm'}`}
@@ -637,8 +639,13 @@ export const MarkdownContent = memo(function MarkdownContent({
       const parsed = href ? parseFileLink(href) : undefined;
       if (parsed && sessionId) {
         const isPdf = isPdfFilePath(parsed.path);
+        const fileDataAttrs = {
+          'data-file-path': parsed.path,
+          ...(parsed.startLine !== undefined ? { 'data-file-line': String(parsed.startLine) } : {}),
+          ...(parsed.column !== undefined ? { 'data-file-col': String(parsed.column) } : {})
+        };
         if (isPdf && !paperReadingAllowed) {
-          return <span title={L('分享链接不支持打开 PDF', 'Share links cannot open PDFs')} className="inline-flex max-w-full items-baseline gap-1 rounded px-1 py-0.5 text-left align-baseline font-medium text-zinc-500"><FileText size={12} className="relative top-[1px] shrink-0 opacity-70"/><span className="min-w-0 [overflow-wrap:anywhere]">{linkChildren}</span></span>;
+          return <span {...fileDataAttrs} title={L('分享链接不支持打开 PDF', 'Share links cannot open PDFs')} className="inline-flex max-w-full items-baseline gap-1 rounded px-1 py-0.5 text-left align-baseline font-medium text-zinc-500"><FileText size={12} className="relative top-[1px] shrink-0 opacity-70"/><span className="min-w-0 [overflow-wrap:anywhere]">{linkChildren}</span></span>;
         }
         return <button
           type="button"
@@ -659,6 +666,7 @@ export const MarkdownContent = memo(function MarkdownContent({
             });
           }}
           className="inline-flex max-w-full items-baseline gap-1 rounded px-1 py-0.5 text-left align-baseline font-medium text-link underline decoration-link/40 underline-offset-2 transition-colors hover:bg-blue-50/70 hover:decoration-link"
+          {...fileDataAttrs}
         ><FileText size={12} className="relative top-[1px] shrink-0 opacity-70"/><span className="min-w-0 [overflow-wrap:anywhere]">{linkChildren}</span></button>;
       }
       return <a href={href} target="_blank" rel="noopener noreferrer" className="font-medium text-link underline decoration-link/40 underline-offset-2 hover:decoration-link">{linkChildren}</a>;

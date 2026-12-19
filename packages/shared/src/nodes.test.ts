@@ -30,6 +30,8 @@ describe('shared node federation protocol guards', () => {
     expect(isAllowedNodeProxyPath('/api/nodes/tunnel')).toBe(false);
     expect(isAllowedNodeProxyPath('/api/lark/agent-tools/send')).toBe(false);
     expect(isAllowedNodeProxyPath('/api/desktop/instance')).toBe(false);
+    expect(isAllowedNodeProxyPath('/api/system/openers')).toBe(false);
+    expect(isAllowedNodeProxyPath('/api/system/open-path')).toBe(false);
     expect(isAllowedNodeProxyPath('/api/share/abc')).toBe(false);
     expect(isAllowedNodeProxyPath('/etc/passwd')).toBe(false);
     expect(isAllowedNodeProxyPath('http://169.254.169.254/latest/meta-data')).toBe(false);

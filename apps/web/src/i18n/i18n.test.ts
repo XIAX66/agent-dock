@@ -244,6 +244,8 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
       'AutostartToggle.tsx',
       'AutoUpdateSettingsPanel.tsx',
       'SessionPane.tsx',
+      'OpenWorkspaceButton.tsx',
+      'TimelinePathContextMenu.tsx',
       'Composer.tsx',
       'DraftComposer.tsx',
       'PromptTemplates.tsx',
