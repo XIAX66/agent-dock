@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   ArrowUp,
@@ -39,7 +39,14 @@ import { MarkdownContent } from './MarkdownContent';
 import { useResolvedTheme } from './theme';
 import { useDockStore } from './store';
 import { usePaperReadingAllowed } from './paper-reading/paper-access';
-import { useBi } from './i18n';
+import { useBi, useLocale } from './i18n';
+import {
+  buildFilePathMenuEntries,
+  registerImageLightboxTrigger,
+  useContextMenu,
+  type ContextMenuPoint
+} from './context-menu';
+import { SYSTEM_OPENERS_QUERY_KEY, usePreferredOpenerId, useSystemOpeners } from './system-openers';
 
 const ImageLightbox = lazy(() => import('./ImageLightbox'));
 
@@ -182,6 +189,11 @@ export function FileExplorerPanel({
   onClose?: () => void;
 }) {
   const L = useBi();
+  const locale = useLocale();
+  const qc = useQueryClient();
+  const { openMenu, shouldBypassEvent } = useContextMenu();
+  const preferredOpenerId = usePreferredOpenerId();
+  const systemOpeners = useSystemOpeners(!disabledReason);
   const paperReadingAllowed = usePaperReadingAllowed();
   const previewPath = initialPath ? filePreviewPath(initialPath, cwd) : undefined;
   const workspacePath = initialPath ? workspacePreviewPath(initialPath, cwd) : undefined;
@@ -274,6 +286,59 @@ export function FileExplorerPanel({
     setViewMode('preview');
     setLightboxOpen(false);
   };
+
+  const openFileEntryContextMenu = useCallback((
+    entryPath: string,
+    isDir: boolean,
+    name: string,
+    point: ContextMenuPoint,
+    event: React.MouseEvent
+  ) => {
+    if (disabledReason) return;
+    if (shouldBypassEvent({ shiftKey: event.shiftKey, target: event.target })) return;
+    event.preventDefault();
+    const isPdf = !isDir && /\.pdf$/i.test(name);
+    const entries = buildFilePathMenuEntries({
+      target: { path: entryPath, isDirectory: isDir, source: 'explicit' },
+      cwd,
+      locale,
+      canOpenLocally: true,
+      openers: systemOpeners.data,
+      preferredOpenerId,
+      onRefreshOpeners: () => { void qc.invalidateQueries({ queryKey: SYSTEM_OPENERS_QUERY_KEY }); },
+      onOpenPaperReader:
+        isPdf && paperReadingAllowed
+          ? () => useDockStore.getState().openPaperReader({
+              sessionId,
+              filePath: entryPath,
+              title: name.replace(/\.pdf$/i, '')
+            })
+          : undefined,
+      onPreviewInPanel: !isPdf
+        ? () => {
+            if (isDir) {
+              openDirectory(entryPath);
+            } else {
+              setSelected(entryPath);
+              setReturnDir(undefined);
+              setActiveLine(undefined);
+              setActiveEndLine(undefined);
+              setViewMode('preview');
+              setLightboxOpen(false);
+            }
+          }
+        : undefined,
+      downloadUrl: !isDir ? api.fsDownloadUrl(sessionId, entryPath) : undefined,
+      downloadFilename: !isDir ? name : undefined
+    });
+    openMenu({
+      id: `file-tree-${entryPath}`,
+      ariaLabel: L(`${name} 的文件操作`, `File actions for ${name}`),
+      testId: 'file-explorer-context-menu',
+      point,
+      entries
+    });
+  }, [disabledReason, shouldBypassEvent, cwd, locale, systemOpeners.data, preferredOpenerId, qc, paperReadingAllowed, sessionId, openMenu, L]);
 
   return <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-white">
     <div className="flex h-10 shrink-0 items-center gap-1.5 overflow-hidden border-b border-zinc-200 px-2.5 text-[12px]">
@@ -427,30 +492,41 @@ export function FileExplorerPanel({
             {listing.isLoading && <div className="flex items-center gap-2 px-3 py-2 text-[12px] text-zinc-400"><Spinner size={12} />{L("读取中…", "Loading…")}</div>}
             {listing.error && <div className="px-3 py-2 text-[12px] leading-4 text-red-600">{listing.error.message}</div>}
             {listing.data && !listing.data.entries.length && <div className="px-3 py-2 text-[12px] text-zinc-400">{L("空目录", "Empty directory")}</div>}
-            {listing.data?.entries.map(entry => (
-              <FileRow
-                key={entry.name}
-                entry={entry}
-                active={selected === joinPath([...segments, entry.name])}
-                onOpen={() => {
-                  const next = joinPath([...segments, entry.name]);
-                  if (entry.type === 'dir') {
-                    setPath(next);
-                  } else {
-                    setSelected(next);
-                    setReturnDir(undefined);
-                    setActiveLine(undefined);
-                    setActiveEndLine(undefined);
-                    setViewMode('preview');
-                    setLightboxOpen(false);
-                    // 窄屏下选完文件自动收起文件树，直接进入全屏单栏预览
-                    if (typeof window !== 'undefined' && window.innerWidth < 768) {
-                      setTreeOpen(false);
-                    }
+            {listing.data?.entries.map(entry => {
+              const entryPath = joinPath([...segments, entry.name]);
+              return (
+                <FileRow
+                  key={entry.name}
+                  entry={entry}
+                  active={selected === entryPath}
+                  onContextMenu={event =>
+                    openFileEntryContextMenu(
+                      entryPath,
+                      entry.type === 'dir',
+                      entry.name,
+                      { x: event.clientX, y: event.clientY },
+                      event
+                    )
                   }
-                }}
-              />
-            ))}
+                  onOpen={() => {
+                    if (entry.type === 'dir') {
+                      setPath(entryPath);
+                    } else {
+                      setSelected(entryPath);
+                      setReturnDir(undefined);
+                      setActiveLine(undefined);
+                      setActiveEndLine(undefined);
+                      setViewMode('preview');
+                      setLightboxOpen(false);
+                      // 窄屏下选完文件自动收起文件树，直接进入全屏单栏预览
+                      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                        setTreeOpen(false);
+                      }
+                    }
+                  }}
+                />
+              );
+            })}
           </div>
         )}
 
@@ -476,6 +552,9 @@ export function FileExplorerPanel({
             <div className="flex h-full flex-col items-center justify-center gap-3 overflow-auto p-4">
               <div className="flex max-h-[calc(100%-32px)] max-w-full items-center justify-center rounded-lg border border-zinc-200 bg-[repeating-conic-gradient(#f4f4f5_0%_25%,#ffffff_0%_50%)] bg-[length:16px_16px] p-3">
                 <img
+                  ref={el => {
+                    if (el) registerImageLightboxTrigger(el, () => setLightboxOpen(true));
+                  }}
                   src={rawUrl}
                   alt={selectedName ?? ''}
                   onClick={() => setLightboxOpen(true)}
@@ -522,6 +601,15 @@ export function FileExplorerPanel({
               onToggleHidden={() => setShowHidden(value => !value)}
               onOpenDirectory={openDirectory}
               onOpenFile={filePath => openFileFromDirectory(filePath, dirData.path)}
+              onContextMenuEntry={(entry, event) =>
+                openFileEntryContextMenu(
+                  entry.path,
+                  entry.kind === 'directory',
+                  entry.name,
+                  { x: event.clientX, y: event.clientY },
+                  event
+                )
+              }
             />
           ) : textData && selectedIsMarkdown && viewMode === 'preview' ? (
             <div className="min-h-0 flex-1 overflow-auto">
@@ -579,7 +667,8 @@ function DirectoryPreviewView({
   showHidden,
   onToggleHidden,
   onOpenDirectory,
-  onOpenFile
+  onOpenFile,
+  onContextMenuEntry
 }: {
   dir: FsReadDirectoryResult;
   cwd: string;
@@ -587,6 +676,7 @@ function DirectoryPreviewView({
   onToggleHidden(): void;
   onOpenDirectory(path: string): void;
   onOpenFile(path: string): void;
+  onContextMenuEntry(entry: FsDirectoryEntry, event: React.MouseEvent): void;
 }) {
   const L = useBi();
   const crumbs = useMemo(() => buildDirectoryBreadcrumbs(dir.path, cwd), [dir.path, cwd]);
@@ -685,6 +775,7 @@ function DirectoryPreviewView({
                 key={entry.path}
                 type="button"
                 onClick={() => (entry.kind === 'directory' ? onOpenDirectory(entry.path) : onOpenFile(entry.path))}
+                onContextMenu={event => onContextMenuEntry(entry, event)}
                 title={entry.name}
                 data-testid={`directory-entry-${entry.kind}`}
                 className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[12.5px] transition-colors hover:bg-zinc-100/80"
@@ -707,8 +798,18 @@ function DirectoryPreviewView({
   );
 }
 
-function FileRow({ entry, active, onOpen }: { entry: FsListEntry; active: boolean; onOpen(): void }) {
-  return <button type="button" onClick={onOpen} title={entry.name} className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] transition-colors ${active ? 'bg-zinc-200/70 text-zinc-900' : 'text-zinc-700 hover:bg-zinc-100'}`}>
+function FileRow({
+  entry,
+  active,
+  onOpen,
+  onContextMenu
+}: {
+  entry: FsListEntry;
+  active: boolean;
+  onOpen(): void;
+  onContextMenu(event: React.MouseEvent): void;
+}) {
+  return <button type="button" onClick={onOpen} onContextMenu={onContextMenu} title={entry.name} className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] transition-colors ${active ? 'bg-zinc-200/70 text-zinc-900' : 'text-zinc-700 hover:bg-zinc-100'}`}>
     {entry.type === 'dir' ? <FolderIcon size={13} className="shrink-0 text-zinc-400" /> : <FileIcon size={13} className="shrink-0 text-zinc-400" />}
     <span className="min-w-0 flex-1 truncate">{entry.name}</span>
     {entry.type === 'file' && <span className="shrink-0 text-[12px] tabular-nums text-zinc-400">{formatSize(entry.size)}</span>}

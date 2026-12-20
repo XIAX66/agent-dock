@@ -78,6 +78,15 @@ import { HoverTooltip, HoverTooltipText, TooltipProvider } from './HoverTooltip'
 import { SessionHoverCard } from './SessionHoverCard';
 import { SessionContextMenu } from './SessionContextMenu';
 import { ProjectContextMenu } from './ProjectContextMenu';
+import {
+  CONTEXT_MENU_OPEN_EVENT,
+  ContextMenuProvider,
+  shouldBypassCustomContextMenu,
+  useContextMenu,
+  useCustomContextMenuEnabled
+} from './context-menu';
+import { isElectronDesktop } from './context-menu/desktop-clipboard';
+import { SYSTEM_OPENERS_QUERY_KEY, useSystemOpeners } from './system-openers';
 import { countBoundActiveSchedules, projectRemoveConfirmCopy } from './project-context-menu';
 import { createQuickArchiveController, type QuickArchiveSnapshot } from './quick-archive';
 import { isContextMenuKeyboardEvent, shouldOpenSessionFromClick } from './session-context-menu';
@@ -198,6 +207,7 @@ function SessionStateIndicator({ session, size = 12 }: { session: Session; size?
 const SessionRow = memo(function SessionRow({ session, agent, botName, parentLabel, active, unread, drag, noteOf, adopted = false, showAgentIcon = true, showNodeBadge = false, renameRequest, onSelect, onOpenContextMenu }: { session: Session; agent?: Agent; botName?: string; /** 侧边会话的父会话显示名，供 hover 卡片点出来处。 */ parentLabel?: string; active: boolean; /** 有未查看的新完成/待审批通知时展示柔和轻提示点，点击会话后自动清除。 */ unread?: UnreadSessionNotification; /** 传入即表示这一行可拖拽：项目树里用于排序，时间列表里只用于拖到副屏。 */ drag?: ItemDrag; /** 小猫（主会话）派出或接管的便签会话：行首叠放便签微角标。 */ noteOf?: string; /** 是否由普通会话经小猫接管（纳编）绑定。 */ adopted?: boolean; /** 是否在行首展示 Agent 图标（时间视图展示，项目视图同组会话由分组头承载）。 */ showAgentIcon?: boolean; /** 多节点聚合视图下在远端会话旁展示克制的节点小标。 */ showNodeBadge?: boolean; /** 右键菜单发起改名的请求号。 */ renameRequest?: number; onSelect(sessionId: string): void; onOpenContextMenu(sessionId: string, point: { x: number; y: number }, anchor: HTMLElement): void }) {
   const locale = useLocale();
   const L = useBi();
+  const { shouldBypassEvent } = useContextMenu();
   const isRemote = isRemoteNodeId(session.nodeId);
   const isOffline = Boolean(isRemote && (session.nodeOffline || session.nodeStale));
   const agentName = agent?.name ?? session.agentId;
@@ -248,7 +258,11 @@ const SessionRow = memo(function SessionRow({ session, agent, botName, parentLab
   const row = <div
     ref={rowRef}
     onClick={() => { if (shouldOpenSessionFromClick(suppressClickUntil.current, Date.now())) onSelect(session.id); }}
-    onContextMenu={event => { event.preventDefault(); openContextMenu({ x: event.clientX, y: event.clientY }); }}
+    onContextMenu={event => {
+      if (shouldBypassEvent({ shiftKey: event.shiftKey, target: event.target })) return;
+      event.preventDefault();
+      openContextMenu({ x: event.clientX, y: event.clientY });
+    }}
     onPointerDown={event => {
       if (event.pointerType === 'mouse') return;
       clearLongPress();
@@ -361,7 +375,7 @@ export default function App() {
   // 浏览器就不会重算并夹取 offsetTop，与这里的 translateY 互相打架。
   // 因此根容器不能带 style prop——React 不管辖内联样式，重渲染才不会覆盖上面的赋值。
   const shellRef = useVisualViewportShell<HTMLDivElement>();
-  const agents = useQuery({ queryKey: ['agents'], queryFn: () => api.agents(), enabled: !webDenied }); const sessions = useQuery({ queryKey: ['sessions'], queryFn: api.sessions, enabled: !webDenied, refetchInterval: webDenied ? false : 2_000, refetchIntervalInBackground: true }); const larkConfig = useQuery({ queryKey: ['lark-config'], queryFn: api.larkConfig, enabled: !webDenied, refetchInterval: webDenied ? false : 5_000 }); const systemCapabilities = useQuery({ queryKey: ['system-capabilities'], queryFn: api.systemCapabilities, enabled: !webDenied }); const assistantState = useAssistantState(!webDenied);
+  const agents = useQuery({ queryKey: ['agents'], queryFn: () => api.agents(), enabled: !webDenied }); const sessions = useQuery({ queryKey: ['sessions'], queryFn: api.sessions, enabled: !webDenied, refetchInterval: webDenied ? false : 2_000, refetchIntervalInBackground: true }); const larkConfig = useQuery({ queryKey: ['lark-config'], queryFn: api.larkConfig, enabled: !webDenied, refetchInterval: webDenied ? false : 5_000 }); const systemCapabilities = useQuery({ queryKey: ['system-capabilities'], queryFn: api.systemCapabilities, enabled: !webDenied }); const canQueryLocalOpeners = !webDenied && systemCapabilities.data !== undefined && systemCapabilities.data.accessKind !== 'session'; const systemOpeners = useSystemOpeners(canQueryLocalOpeners); const customContextMenuEnabled = useCustomContextMenuEnabled(); const assistantState = useAssistantState(!webDenied);
   const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects, enabled: !webDenied, refetchInterval: webDenied ? false : 30_000 });
   const taskRecoveryConfigQuery = useQuery({ queryKey: ['task-recovery-config'], queryFn: api.taskRecoveryConfig, enabled: !webDenied, staleTime: 30_000, refetchOnWindowFocus: false });
   const nodesOverview = useNodesOverview(!webDenied);
@@ -671,6 +685,17 @@ export default function App() {
     setAgentPicker(null);
     setProjectMenu({ cwd, point, anchor });
   });
+  useEffect(() => {
+    const onGlobalMenuOpen = (event: Event) => {
+      const detail = (event as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source === 'global') {
+        setSessionMenu(undefined);
+        setProjectMenu(undefined);
+      }
+    };
+    window.addEventListener(CONTEXT_MENU_OPEN_EVENT, onGlobalMenuOpen);
+    return () => window.removeEventListener(CONTEXT_MENU_OPEN_EVENT, onGlobalMenuOpen);
+  }, []);
   useNotificationCenter({
     enabled: !webDenied,
     primarySessionId: boardRoute.active ? undefined : primarySessionId,
@@ -1131,7 +1156,15 @@ export default function App() {
     return <SessionRow key={session.id} session={session} drag={drag} noteOf={noteOf} adopted={Boolean(boundTask?.adopted)} showAgentIcon={options?.showAgentIcon ?? true} showNodeBadge={hasRemote} agent={findAgentForSession(session)} botName={larkConfig.data?.bots.find(bot => session.sourceId?.startsWith(`${bot.appId}:`))?.name} parentLabel={parent ? sessionLabel(parent, findAgentForSession(parent)?.name) : undefined} active={primarySessionId === session.id || tabs.some(tab => (tab.kind === 'session' || tab.kind === 'side-chat') && tab.sessionId === session.id)} unread={localNotifyPrefs.sidebarUnreadDot ? unreadBySession[session.id] : undefined} renameRequest={renameRequest?.sessionId === session.id ? renameRequest.nonce : undefined} onSelect={selectSession} onOpenContextMenu={handleSessionContextMenu}/>;
   };
   // TooltipProvider 必须挂在根部：Radix 用它统一管理「同一时刻只显示一个提示」与交错延迟。
-  return <TooltipProvider><CompanionNavProvider value={companionNav}><div ref={shellRef} className="ui-shell relative flex h-full overflow-hidden bg-canvas font-sans text-zinc-900">
+  return <TooltipProvider><ContextMenuProvider
+    isRestricted={systemCapabilities.data?.accessKind === 'session'}
+    larkConfigured={Boolean(larkConfig.data?.bots?.length)}
+    openers={systemOpeners.data}
+    onRefreshOpeners={() => { void qc.invalidateQueries({ queryKey: SYSTEM_OPENERS_QUERY_KEY }); }}
+    onNewSession={startNewConversation}
+    onOpenSettings={() => openAppDialog('settings')}
+    onNotify={(text, tone) => copyToast.show(text, tone ?? 'info')}
+  ><CompanionNavProvider value={companionNav}><div ref={shellRef} className="ui-shell relative flex h-full overflow-hidden bg-canvas font-sans text-zinc-900">
     <button
       type="button"
       aria-label={L('关闭会话列表', 'Close sidebar')}
@@ -1282,7 +1315,7 @@ export default function App() {
                   const workspaceDrag = itemDrag('workspaces', workspace.cwd, reorderWorkspaces);
                   const busyCount = workspace.agents.reduce((count, group) => count + group.sessions.filter(session => busyStates.has(session.state)).length, 0);
                   return <div key={workspace.cwd} className="mb-0.5">
-                    <div role="button" tabIndex={0} {...workspaceDrag.props} onClick={() => toggleWorkspace(workspace.cwd)} onContextMenu={event => { event.preventDefault(); handleProjectContextMenu(workspace.cwd, { x: event.clientX, y: event.clientY }, event.currentTarget); }} onKeyDown={event => { if (isContextMenuKeyboardEvent(event)) { event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); handleProjectContextMenu(workspace.cwd, { x: rect.left + 12, y: rect.bottom + 4 }, event.currentTarget); return; } if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleWorkspace(workspace.cwd); } }} title={L(`${workspace.cwd}（右键更多操作，拖拽可换位）`, `${workspace.cwd} (Right-click for actions, drag to reorder)`)} className={`group sticky top-0 z-[1] flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg bg-rail pl-2 pr-1 text-left transition-[background-color,opacity] duration-150 hover:bg-zinc-100/70 ${workspaceDrag.dragging ? 'opacity-40' : ''} ${workspaceDrag.over ? 'ring-1 ring-zinc-300' : ''}`}>
+                    <div role="button" tabIndex={0} {...workspaceDrag.props} onClick={() => toggleWorkspace(workspace.cwd)} onContextMenu={event => { if (shouldBypassCustomContextMenu({ enabled: customContextMenuEnabled, shiftKey: event.shiftKey, target: event.target, lastPointerType: null, isElectron: isElectronDesktop(), isSecureContext: window.isSecureContext })) return; event.preventDefault(); handleProjectContextMenu(workspace.cwd, { x: event.clientX, y: event.clientY }, event.currentTarget); }} onKeyDown={event => { if (isContextMenuKeyboardEvent(event)) { event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); handleProjectContextMenu(workspace.cwd, { x: rect.left + 12, y: rect.bottom + 4 }, event.currentTarget); return; } if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleWorkspace(workspace.cwd); } }} title={L(`${workspace.cwd}（右键更多操作，拖拽可换位）`, `${workspace.cwd} (Right-click for actions, drag to reorder)`)} className={`group sticky top-0 z-[1] flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg bg-rail pl-2 pr-1 text-left transition-[background-color,opacity] duration-150 hover:bg-zinc-100/70 ${workspaceDrag.dragging ? 'opacity-40' : ''} ${workspaceDrag.over ? 'ring-1 ring-zinc-300' : ''}`}>
                       <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${collapsed ? '' : 'rotate-90'}`}/>
                       <Folder size={12} className="shrink-0 text-zinc-400"/>
                       <HoverTooltipText content={workspace.cwd} className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-600">{workspace.label}</HoverTooltipText>
@@ -1381,7 +1414,7 @@ export default function App() {
         </div>
       ) : primarySession ? <>
         {/* 宽主区（>=860px）下并排分栏并动态封顶副屏宽度；窄屏/立屏下副屏在 main 内自动切换为右侧叠加抽屉，主会话保持完整宽度不被挤碎。 */}
-        <div className="flex min-w-0 flex-1 overflow-hidden"><SessionPane key={`primary:${primarySession.id}`} session={primarySession} agent={findAgentForSession(primarySession)} pane="primary" onOpenSidebar={() => setSidebarOpen(true)} paneOpen={paneOpen} onTogglePane={() => { setPaneMenuAnchor(undefined); togglePane(); }} onOpenTerminal={openTerminalPane} liveTerminalActive={primaryLiveTerminalActive} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/></div>
+        <div className="flex min-w-0 flex-1 overflow-hidden"><SessionPane key={`primary:${primarySession.id}`} session={primarySession} agent={findAgentForSession(primarySession)} pane="primary" onOpenSidebar={() => setSidebarOpen(true)} paneOpen={paneOpen} onTogglePane={() => { setPaneMenuAnchor(undefined); togglePane(); }} onOpenTerminal={openTerminalPane} onOpenRawLog={openRawLog} liveTerminalActive={primaryLiveTerminalActive} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/></div>
         {(paneOpen || mountedTabs.length > 0) && <PaneHost tabs={tabs} mountedTabs={mountedTabs} activeTabId={activeTabId} visible={paneOpen} containerWidth={mainWidth} shortcuts={shortcuts} acceptsDrop={Boolean(dragItem?.sessionId)} onDropSession={() => { const dropped = dragItem?.sessionId; setDragItem(undefined); setDragOverItem(undefined); if (dropped) openSessionInPane(dropped); }} onActivate={activateTab} onClose={closeTab} onAdd={anchor => setPaneMenuAnchor(anchor)} onPick={openPaneKind} onHide={() => { setPaneMenuAnchor(undefined); togglePane(); }}>
           {Object.fromEntries(mountedTabs.map(tab => [tab.id,
             // 终端与文件锚定主会话；会话类标签用自己的 sessionId。三者都是廉价组件
@@ -1488,6 +1521,9 @@ export default function App() {
         project={{ cwd: project.cwd, label: project.label, pinnedAt: project.pinnedAt ?? null, activeSessionCount: activeInProject.length, ...(project.missing ? { missing: true } : {}) }}
         point={projectMenu.point}
         anchor={projectMenu.anchor}
+        openers={systemOpeners.data}
+        canOpenLocally={canQueryLocalOpeners}
+        onRefreshOpeners={() => { void qc.invalidateQueries({ queryKey: SYSTEM_OPENERS_QUERY_KEY }); }}
         onClose={() => setProjectMenu(undefined)}
         onNewSession={() => {
           const rect = projectMenu.anchor.getBoundingClientRect();
@@ -1502,7 +1538,7 @@ export default function App() {
           setProjectMenu(undefined);
           setRemoveProjectTarget({ cwd: project.cwd, label: project.label });
         }}
-        onNotice={text => copyToast.show(text, 'success')}
+        onNotice={(text, tone) => copyToast.show(text, tone ?? 'success')}
       />;
     })()}
     {copyToast.toast}
@@ -1673,5 +1709,5 @@ export default function App() {
     })()}
     <ExitGate open={Boolean(agentPicker)} ms={150}>{agentPicker && <AgentPickerMenu cwd={agentPicker.cwd} top={agentPicker.top} left={agentPicker.left} agents={agents.data ?? []} creatingPair={creatingPair} onSelect={agentId => quickCreate.mutate({ agentId, cwd: agentPicker.cwd })} onClose={() => setAgentPicker(null)}/>}</ExitGate>
     <CompanionLayer view={companionView}/>
-  </div></CompanionNavProvider></TooltipProvider>;
+  </div></CompanionNavProvider></ContextMenuProvider></TooltipProvider>;
 }

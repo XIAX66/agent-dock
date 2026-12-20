@@ -5,6 +5,23 @@ import { modelBadge, modelBadgeText } from './model-label';
 import { absoluteActivityTime, sessionStatusLabel } from './session-details';
 import { sessionLabel } from './session-groups';
 import { sessionUrl } from './session-url';
+import {
+  placeContextMenu,
+  type ContextMenuPlacement
+} from './context-menu/placement';
+import type {
+  ContextMenuPoint,
+  ContextMenuSize,
+  ContextMenuViewport
+} from './context-menu/types';
+
+export {
+  placeContextMenu,
+  type ContextMenuPlacement,
+  type ContextMenuPoint,
+  type ContextMenuSize,
+  type ContextMenuViewport
+};
 
 /**
  * 会话右键菜单的纯逻辑：菜单项、可打开的绝对链接、可复制的信息文本、
@@ -13,7 +30,6 @@ import { sessionUrl } from './session-url';
 
 export const CONTEXT_MENU_WIDTH = 240;
 export const CONTEXT_MENU_HEIGHT = 368;
-const CONTEXT_MENU_GAP = 8;
 
 export type SessionContextMenuAction = 'rename' | 'pin' | 'adopt' | 'view-note' | 'release' | 'copy-link' | 'copy-id' | 'copy-title' | 'copy-info' | 'export-trace' | 'archive';
 
@@ -80,30 +96,6 @@ export function sessionContextMenuEntries(
     { kind: 'separator' },
     { kind: 'item', action: 'archive', label: bi('归档会话', 'Archive Session', locale), danger: true }
   ];
-}
-
-export type ContextMenuPoint = { x: number; y: number };
-export type ContextMenuSize = { width: number; height: number };
-export type ContextMenuViewport = { width: number; height: number };
-export type ContextMenuPlacement = { left: number; top: number; flippedHorizontally: boolean; flippedVertically: boolean };
-
-const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max));
-
-/**
- * 右键菜单默认从鼠标位置向右下展开；右侧/下侧放不下就翻到光标左边/上边，
- * 最后再夹回视口内，避免贴边时只露出一半。
- */
-export function placeContextMenu(point: ContextMenuPoint, menu: ContextMenuSize, viewport: ContextMenuViewport, gap = CONTEXT_MENU_GAP): ContextMenuPlacement {
-  const flippedHorizontally = point.x + menu.width + gap > viewport.width;
-  const flippedVertically = point.y + menu.height + gap > viewport.height;
-  const preferredLeft = flippedHorizontally ? point.x - menu.width : point.x;
-  const preferredTop = flippedVertically ? point.y - menu.height : point.y;
-  return {
-    left: clamp(preferredLeft, gap, viewport.width - menu.width - gap),
-    top: clamp(preferredTop, gap, viewport.height - menu.height - gap),
-    flippedHorizontally,
-    flippedVertically
-  };
 }
 
 /** Shift+F10 和键盘上的菜单键（key = ContextMenu）都按右键处理。 */

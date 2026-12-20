@@ -7,9 +7,10 @@ import { history } from '@milkdown/kit/plugin/history';
 import { indent } from '@milkdown/kit/plugin/indent';
 import { trailing } from '@milkdown/kit/plugin/trailing';
 import { getMarkdown, replaceAll } from '@milkdown/kit/utils';
-import { Plugin, Selection } from '@milkdown/kit/prose/state';
+import { AllSelection, Plugin, Selection } from '@milkdown/kit/prose/state';
 import { DOMParser, DOMSerializer } from '@milkdown/kit/prose/model';
 import type { Ctx } from '@milkdown/kit/ctx';
+import { registerRichEditableAdapter } from './context-menu/editable-adapter';
 import { continueList, indentListItem, isInListItem, redundantListMarkerTransaction } from './composer-list';
 import type { CompositionGuard } from './composer-keyboard';
 import { linkedPasteToken, needsPasteSeparator, pastedLink } from './composer-paste';
@@ -275,6 +276,7 @@ const RichComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>
     // 若共用 ref，第一次 create() 在重新挂载之后才 resolve，会把「已取消」覆盖成 false，
     // 于是两个编辑器实例都留在 DOM 里。
     let cancelled = false;
+    let unregisterEditable: (() => void) | null = null;
     const initialValue = latest.current.value;
     valueSync.current.reset(initialValue);
     lastHasContent.current = undefined;
@@ -351,6 +353,74 @@ const RichComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>
       editor.current = created;
       ready.current = true;
       const view = created.action(ctx => ctx.get(editorViewCtx));
+      unregisterEditable = registerRichEditableAdapter(hostElement, {
+        kind: 'prosemirror',
+        isReadOnly: () => false,
+        isComposing: () => isEditorComposing(created),
+        hasContent: () => hasDocContent(created.action(ctx => ctx.get(editorViewCtx).state.doc)),
+        getSelectedText: () => created.action(ctx => {
+          const { state } = ctx.get(editorViewCtx);
+          const { from, to } = state.selection;
+          return from < to ? state.doc.textBetween(from, to, '\n') : '';
+        }),
+        focus: () => created.action(ctx => ctx.get(editorViewCtx).focus()),
+        selectAll: () => created.action(ctx => {
+          const v = ctx.get(editorViewCtx);
+          v.focus();
+          v.dispatch(v.state.tr.setSelection(new AllSelection(v.state.doc)));
+        }),
+        deleteSelection: () => created.action(ctx => {
+          const v = ctx.get(editorViewCtx);
+          const { from, to } = v.state.selection;
+          if (from >= to) return false;
+          v.focus();
+          v.dispatch(v.state.tr.deleteSelection().scrollIntoView());
+          return true;
+        }),
+        insertPlainText: text => created.action(ctx => {
+          const v = ctx.get(editorViewCtx);
+          v.focus();
+          insertTextAtCaret(ctx, text);
+          return true;
+        }),
+        insertRichPaste: payload => {
+          if (payload.files?.length) {
+            latest.current.onFiles(payload.files);
+            return true;
+          }
+          const plain = payload.text ?? '';
+          const html = payload.html ?? '';
+          const link = pastedLink(plain, html);
+          if (link) {
+            const token = linkedPasteToken(link);
+            created.action(ctx => {
+              const v = ctx.get(editorViewCtx);
+              v.focus();
+              const { state } = v;
+              const { $from } = state.selection;
+              const before = $from.parent.isTextblock ? $from.parent.textBetween(0, $from.parentOffset, undefined, '\n') : '';
+              const separator = needsPasteSeparator(before) ? ' ' : '';
+              const slice = markdownSlice(ctx, token);
+              const tr = state.tr.setStoredMarks([]);
+              if (separator) tr.insertText(separator, state.selection.from, state.selection.to);
+              tr.replaceSelection(slice);
+              tr.setStoredMarks([]);
+              v.dispatch(tr.scrollIntoView());
+            });
+            return true;
+          }
+          if (plain) {
+            created.action(ctx => {
+              const v = ctx.get(editorViewCtx);
+              v.focus();
+              const slice = markdownSlice(ctx, plain);
+              v.dispatch(v.state.tr.replaceSelection(slice).scrollIntoView());
+            });
+            return true;
+          }
+          return false;
+        }
+      });
       setEmpty(isEmptyDoc(view.state.doc));
       reportContent(view.state.doc);
       reportSlashContext(view.state);
@@ -388,6 +458,8 @@ const RichComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>
         }
       }
       cancelled = true;
+      unregisterEditable?.();
+      unregisterEditable = null;
       ready.current = false;
       clearScheduledSync();
       dirtyMarkdown.current = false;

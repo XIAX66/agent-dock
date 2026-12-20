@@ -12,6 +12,7 @@ import {
   type SelectionExportPayload
 } from './selection-image-export';
 import { useBi } from './i18n';
+import { CONTEXT_MENU_OPEN_EVENT } from './context-menu/ContextMenuProvider';
 
 const ESTIMATED_SINGLE_POPOVER_SIZE = { width: 108, height: 36 };
 const ESTIMATED_DUAL_POPOVER_SIZE = { width: 208, height: 36 };
@@ -116,6 +117,7 @@ export function SelectionQuotePopover({
     };
 
     const onWindowResize = () => dismiss();
+    const onContextMenuOpen = () => dismiss();
 
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('pointerup', onPointerUp, true);
@@ -123,6 +125,7 @@ export function SelectionQuotePopover({
     document.addEventListener('keydown', onKeyDown);
     document.addEventListener('keyup', onKeyUp);
     window.addEventListener('resize', onWindowResize);
+    window.addEventListener(CONTEXT_MENU_OPEN_EVENT, onContextMenuOpen);
 
     return () => {
       if (rafRef.current !== undefined) window.cancelAnimationFrame(rafRef.current);
@@ -132,6 +135,7 @@ export function SelectionQuotePopover({
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('resize', onWindowResize);
+      window.removeEventListener(CONTEXT_MENU_OPEN_EVENT, onContextMenuOpen);
     };
   }, [active, dismiss, scheduleSync]);
 

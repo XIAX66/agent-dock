@@ -15,7 +15,7 @@
  * installers and code-signing hooks in electron-builder with no extra work.
  */
 
-const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, shell, screen } = require('electron');
+const { app, BrowserWindow, Menu, Notification, clipboard, dialog, ipcMain, shell, screen } = require('electron');
 const { spawn, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -315,6 +315,20 @@ function broadcastWindowFocus(focused) {
   try {
     win.webContents.send('agentdock:desktop-notification:focus', { focused: Boolean(focused) });
   } catch { /* window closed between check and send */ }
+}
+
+function registerClipboardIpc() {
+  ipcMain.handle('agentdock:desktop-clipboard:paste', event => {
+    if (!event.sender.isDestroyed()) event.sender.paste();
+    return true;
+  });
+
+  ipcMain.handle('agentdock:desktop-clipboard:paste-plain-text', event => {
+    if (!event.sender.isDestroyed()) event.sender.pasteAndMatchStyle();
+    return true;
+  });
+
+  ipcMain.handle('agentdock:desktop-clipboard:read-text', () => clipboard.readText());
 }
 
 function registerNotificationIpc() {
@@ -782,6 +796,39 @@ function createWindow() {
     });
   });
 
+  // 仅当网页未调用 event.preventDefault() 时触发（例如 Shift+右键、设置关闭自定义菜单、密码框等逃生场景）。
+  win.webContents.on('context-menu', (_event, params) => {
+    if (win.isDestroyed()) return;
+    const template = [];
+    if (params.isEditable) {
+      template.push(
+        { role: 'cut', label: '剪切', enabled: Boolean(params.editFlags?.canCut) },
+        { role: 'copy', label: '复制', enabled: Boolean(params.editFlags?.canCopy) },
+        { role: 'paste', label: '粘贴', enabled: Boolean(params.editFlags?.canPaste) },
+        { role: 'pasteAndMatchStyle', label: '粘贴为纯文本', enabled: Boolean(params.editFlags?.canPaste) },
+        { type: 'separator' },
+        { role: 'selectAll', label: '全选', enabled: Boolean(params.editFlags?.canSelectAll) },
+        { type: 'separator' }
+      );
+    } else if (params.selectionText && params.selectionText.trim()) {
+      template.push(
+        { role: 'copy', label: '复制' },
+        { type: 'separator' }
+      );
+    }
+    template.push(
+      { role: 'reload', label: '重新加载' },
+      { type: 'separator' },
+      {
+        label: '检查元素',
+        click: () => {
+          if (!win.isDestroyed()) win.webContents.inspectElement(params.x, params.y);
+        }
+      }
+    );
+    Menu.buildFromTemplate(template).popup({ window: win });
+  });
+
   void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(splashHtml())}`);
   return win;
 }
@@ -868,6 +915,7 @@ async function boot() {
   registerUpdateIpc();
   registerNetworkIpc();
   registerProjectIpc();
+  registerClipboardIpc();
   registerNotificationIpc();
   setUpdater();
   const win = createWindow();
