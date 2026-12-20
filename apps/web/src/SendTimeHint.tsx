@@ -119,7 +119,7 @@ export const TimelineTurn = memo(function TimelineTurn({
       <span
         title={executionMeta.title}
         data-testid={`turn-execution-meta-${turnId}`}
-        className={`ui-turn-execution-meta absolute -bottom-7 ${metaAlignClass} z-10 max-w-[65%] select-none truncate py-0.5 text-[11px] leading-3 text-zinc-400`}
+        className={`ui-turn-execution-meta absolute -bottom-7 ${metaAlignClass} z-10 max-w-[56%] select-none truncate py-0.5 text-[11px] leading-3 text-zinc-400 sm:max-w-[65%]`}
       >
         {executionMeta.label}
       </span>

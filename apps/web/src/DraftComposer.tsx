@@ -27,7 +27,7 @@ import type { ComposerEditorHandle } from './ComposerEditor';
 import { useComposerSendShortcut } from './composer-prefs';
 import { isMac } from './useShortcuts';
 import { buildPrompt, getModelReadiness, referenceFromUpload, uploadSessionFile, type ComposerReference } from './composer-utils';
-import { agentModelsQueryKey, clearCachedAgentModels, loadAgentModels, readCachedAgentModels, readInitialAgentModels, writeCachedAgentModels } from './model-cache';
+import { AGENT_MODELS_STALE_TIME_MS, agentModelsQueryKey, clearCachedAgentModels, loadAgentModels, readCachedAgentModels, readInitialAgentModelsEntry, readMemoryAgentModels, writeCachedAgentModels } from './model-cache';
 import {
   buildWorkspaceOptions,
   DRAFT_COMPOSER_PREFS_STORAGE_KEY,
@@ -391,12 +391,22 @@ export function DraftComposer({ agents, sessions, nodes, defaultNodeId, onCreate
     ? ''
     : (probeKey && rejectedProbeKeys.has(probeKey) ? '' : preferredModel);
 
+  const initialModelsSnapshot = useMemo(() => {
+    const fromMemory = readMemoryAgentModels(qc, effectiveAgentId, queryModel || undefined, undefined, effectiveEngine, effectiveNodeId);
+    if (fromMemory?.exact) return fromMemory;
+    const fromStorage = isRemoteSelected
+      ? undefined
+      : readInitialAgentModelsEntry(effectiveAgentId, queryModel || undefined, undefined, Date.now(), effectiveEngine);
+    if (fromStorage?.exact) return fromStorage;
+    return fromMemory ?? fromStorage;
+  }, [qc, effectiveAgentId, queryModel, effectiveEngine, effectiveNodeId, isRemoteSelected]);
+
   const models = useQuery({
     queryKey: agentModelsQueryKey(effectiveAgentId, queryModel, undefined, effectiveEngine, effectiveNodeId),
     queryFn: () => loadAgentModels(effectiveAgentId, queryModel || undefined, false, undefined, effectiveEngine, effectiveNodeId),
     enabled: Boolean(effectiveAgentId),
-    initialData: () => (isRemoteSelected ? undefined : readInitialAgentModels(effectiveAgentId, queryModel || undefined, undefined, Date.now(), effectiveEngine)),
-    initialDataUpdatedAt: 0,
+    initialData: () => initialModelsSnapshot?.value,
+    initialDataUpdatedAt: () => (initialModelsSnapshot?.exact ? initialModelsSnapshot.savedAt : 0),
     // 同一 Agent 且同执行引擎切换模型时沿用上一份目录避免下拉闪空；切 Agent 或切引擎时不跨维度复用，立即可见目标引擎的目录状态。
     placeholderData: (previous, previousQuery) => (
       previousQuery?.queryKey?.[1] === effectiveAgentId
@@ -405,8 +415,9 @@ export function DraftComposer({ agents, sessions, nodes, defaultNodeId, onCreate
         ? previous
         : undefined
     ),
-    refetchOnMount: true,
-    staleTime: 60_000
+    staleTime: AGENT_MODELS_STALE_TIME_MS,
+    refetchOnWindowFocus: false,
+    retry: 1
   });
   const awaitingExactCatalog = Boolean(
     queryModel
@@ -494,11 +505,12 @@ export function DraftComposer({ agents, sessions, nodes, defaultNodeId, onCreate
     onError: err => setError(err instanceof Error ? err.message : String(err))
   });
 
+  const knownDraftModel = Boolean((effectiveModel || selectedAgent?.model)?.trim());
   const modelReadiness = getModelReadiness({
-    loaded: models.data !== undefined,
-    loading: models.data === undefined && (models.isPending || models.isFetching || refreshModels.isPending),
+    loaded: models.data !== undefined || knownDraftModel,
+    loading: models.data === undefined && !knownDraftModel && (models.isPending || models.isFetching || refreshModels.isPending),
     switching: false,
-    failed: models.data === undefined && models.isError
+    failed: models.data === undefined && !knownDraftModel && models.isError
   });
 
   const attach = async (file: File | Blob): Promise<ComposerReference> => {
@@ -940,7 +952,7 @@ export function DraftComposer({ agents, sessions, nodes, defaultNodeId, onCreate
       skills={skills.data ?? []}
       models={models.data?.models ?? []}
       reasoningEfforts={models.data?.reasoningEfforts ?? []}
-      currentModel={effectiveModel || models.data?.defaultModel}
+      currentModel={effectiveModel || models.data?.defaultModel || selectedAgent?.model}
       currentReasoningEffort={effectiveReasoningEffort || models.data?.defaultReasoningEffort}
       context={{}}
       advertisedCommands={[]}

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { clearCachedAgentModels, readCachedAgentModels, readInitialAgentModels, writeCachedAgentModels, reconcileAgentModels } from './model-cache';
+import { agentModelsQueryKey, clearCachedAgentModels, readCachedAgentModels, readInitialAgentModels, readInitialAgentModelsEntry, readMemoryAgentModels, writeCachedAgentModels, reconcileAgentModels } from './model-cache';
 
 const memoryStorage = () => {
   const values = new Map<string, string>();
@@ -86,6 +86,60 @@ describe('agent model cache', () => {
     const initialForHelium = readInitialAgentModels('antigravity', 'gemini-helium', storage, 3_000);
     expect(initialForHelium?.models.map(m => m.id)).toContain('gemini-helium');
     expect(initialForHelium?.defaultModel).toBe('gemini-4-neon');
+  });
+
+  it('preserves exact savedAt for fresh SWR hits and falls back cleanly to sibling entries', () => {
+    const storage = memoryStorage();
+    writeCachedAgentModels('antigravity', 'gemini-4-neon', result, storage, 5_000);
+
+    const exact = readInitialAgentModelsEntry('antigravity', 'gemini-4-neon', storage, 6_000);
+    expect(exact).toEqual({ value: result, savedAt: 5_000, exact: true });
+
+    const fallback = readInitialAgentModelsEntry('antigravity', 'gemini-helium', storage, 6_000);
+    expect(fallback).toEqual({ value: result, savedAt: 0, exact: false });
+
+    // 即使基础键缺失，仍可扫描同 Agent 同引擎的最新非空缓存作为初始占位。
+    storage.removeItem('agentdock.agent_models.v1:antigravity:');
+    const sibling = readInitialAgentModelsEntry('antigravity', 'gemini-helium', storage, 6_000);
+    expect(sibling).toEqual({ value: result, savedAt: 0, exact: false });
+
+    // 不跨执行引擎泄漏（herder 不会误读 acpx 缓存）。
+    expect(readInitialAgentModelsEntry('antigravity', 'gemini-helium', storage, 6_000, 'herder')).toBeUndefined();
+  });
+
+  it('reuses in-memory React Query entries across session switches including SSH and remote nodes', () => {
+    const exactKey = agentModelsQueryKey('antigravity', 'gemini-4-neon', undefined, 'acpx', 'node_sg');
+    const otherModelKey = agentModelsQueryKey('antigravity', 'gemini-4-carbon', undefined, 'acpx', 'node_sg');
+    const localKey = agentModelsQueryKey('antigravity', 'gemini-4-neon');
+    const store = new Map<string, { key: readonly unknown[]; data: typeof result; dataUpdatedAt: number }>([
+      [JSON.stringify(exactKey), { key: exactKey, data: result, dataUpdatedAt: 12_345 }],
+      [JSON.stringify(localKey), { key: localKey, data: { ...result, defaultModel: 'local-only' }, dataUpdatedAt: 99_999 }]
+    ]);
+    const mockQc = {
+      getQueryState: <T,>(key: readonly unknown[]) => {
+        const hit = store.get(JSON.stringify(key));
+        return hit ? { data: hit.data as unknown as T, dataUpdatedAt: hit.dataUpdatedAt } : undefined;
+      },
+      getQueriesData: <T,>({ queryKey }: { queryKey: readonly unknown[] }) => (
+        [...store.values()]
+          .filter(entry => queryKey.every((part, idx) => entry.key[idx] === part))
+          .map(entry => [entry.key, entry.data as unknown as T] as [readonly unknown[], T | undefined])
+      )
+    };
+
+    expect(readMemoryAgentModels(mockQc, 'antigravity', 'gemini-4-neon', undefined, 'acpx', 'node_sg')).toEqual({
+      value: result,
+      savedAt: 12_345,
+      exact: true
+    });
+    // 同远端节点切换模型时复用同节点内存目录，不跨节点错用本地目录。
+    expect(readMemoryAgentModels(mockQc, 'antigravity', 'gemini-4-carbon', undefined, 'acpx', 'node_sg')).toEqual({
+      value: result,
+      savedAt: 0,
+      exact: false
+    });
+    expect(readMemoryAgentModels(mockQc, 'antigravity', 'gemini-4-carbon', 'prod-ssh', 'acpx')).toBeUndefined();
+    expect(otherModelKey[3]).toBe('node:node_sg');
   });
 });
 

@@ -121,11 +121,39 @@ describe('Composer model & reasoning loading/saved micro-interactions', () => {
     expect(html).toContain('ui-icon-pop');
   });
 
-  it('keeps mobile 390px compact width guards on both model and reasoning chips', () => {
-    const html = renderComposer();
-    expect(html).toContain('max-w-[88px]');
+  it('keeps mobile 390px readable width guards on both model and reasoning chips (no Ex... truncation)', () => {
+    const html = renderComposer({
+      models: [{ id: 'gemini-4-neon', name: 'Gemini Neon' }],
+      reasoningEfforts: [{ id: 'xhigh', name: 'Extra High' }],
+      currentModel: 'gemini-4-neon',
+      currentReasoningEffort: 'xhigh'
+    });
+    expect(html).toContain('max-w-[204px]');
+    expect(html).toContain('max-w-[152px]');
+    expect(html).not.toContain('max-w-[88px]');
     expect(html).toContain('sm:max-w-[16rem]');
     expect(html).toContain('sm:max-w-[10rem]');
+    expect(html).toContain('Gemini Neon');
+    expect(html).toContain('Extra High');
+  });
+
+  it('never flashes loading spinner on the model chip when session already has a known currentModel during background SWR fetch', () => {
+    const html = renderComposer({
+      models: [],
+      reasoningEfforts: [],
+      currentModel: 'gemini-4-neon',
+      currentReasoningEffort: 'xhigh',
+      refreshingModels: true,
+      modelReadiness: { kind: 'ready' }
+    });
+    const modelTriggerMatch = html.match(/<button[^>]*data-testid="composer-model-trigger"[^>]*>.*?<\/button>/);
+    expect(modelTriggerMatch).toBeTruthy();
+    const triggerHtml = modelTriggerMatch![0];
+    expect(triggerHtml).toContain('data-state="idle"');
+    expect(triggerHtml).not.toContain('aria-busy="true"');
+    expect(triggerHtml).not.toContain('animate-spin');
+    expect(triggerHtml).not.toContain('模型加载中');
+    expect(triggerHtml).toContain('gemini-4-neon');
   });
 });
 
@@ -311,6 +339,22 @@ describe('ComposerModelPanel custom model ID across all engines (#73)', () => {
     expect(html).toContain('data-testid="composer-active-custom-model"');
     expect(html).toContain('provider-b/model-y');
     expect(html).toContain('data-testid="composer-active-custom-model-save-extra"');
+  });
+
+  it('shows current model + background loading notice instead of Custom badge when panel opens before catalog arrives', () => {
+    const html = renderToStaticMarkup(createElement(ComposerModelPanel, {
+      ...basePanelProps,
+      models: [],
+      activeModelId: 'gemini-4-neon',
+      refreshingModels: true,
+      modelQuery: ''
+    }));
+
+    expect(html).toContain('data-testid="composer-active-custom-model"');
+    expect(html).toContain('gemini-4-neon');
+    expect(html).toContain('当前模型');
+    expect(html).not.toContain('data-testid="composer-active-custom-model-save-extra"');
+    expect(html).toContain('正在后台读取可选模型列表…');
   });
 
   it('keeps ACPX empty-state copy distinct from Herdr and blocks control characters in custom IDs', () => {
