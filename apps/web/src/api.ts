@@ -140,6 +140,13 @@ import type {
   SystemOpenerPlatform,
   SystemOpenersResponse
 } from '@agent-dock/agent-dock-shared';
+import type {
+  BatchInteractionItemInput,
+  BatchInteractionResult,
+  DecisionInboxSnapshot,
+  StewardTriggerMode,
+  WorkstreamsSnapshot
+} from '@agent-dock/agent-dock-shared';
 import {
   buildNodeApiUrl,
   buildNodeProxyPrefix,
@@ -1934,6 +1941,23 @@ export const api = {
     return data as { accepted: true; skipped?: boolean; pluginId: string; instanceId: string; payload: unknown; task?: Task & { queuedAhead?: number } };
   },
   askUserQuestionConfig: () => json<{ configured: boolean; config: AskUserQuestionConfig }>('/api/ask-user-question/config', undefined, true),
+  decisionInbox: (sessionId: string) => json<DecisionInboxSnapshot>(buildSessionApiUrl(sessionId, '/decision-inbox')),
+  dismissDecisionCard: (sessionId: string, pluginId: string, instanceId: string, title?: string) =>
+    json<{ dismissed: true }>(buildSessionApiUrl(sessionId, `/decision-inbox/${encodeURIComponent(pluginId)}/${encodeURIComponent(instanceId)}/dismiss`), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(title ? { title } : {}) }),
+  restoreDecisionCard: (sessionId: string, pluginId: string, instanceId: string) =>
+    json<{ restored: true }>(buildSessionApiUrl(sessionId, `/decision-inbox/${encodeURIComponent(pluginId)}/${encodeURIComponent(instanceId)}/restore`), { method: 'POST' }),
+  batchInteract: (sessionId: string, body: { items: BatchInteractionItemInput[]; note?: string; mode?: 'queue' | 'interrupt'; clientMessageId?: string }) =>
+    json<BatchInteractionResult>(buildSessionApiUrl(sessionId, '/output-plugins/batch-interact'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  workstreams: () => json<WorkstreamsSnapshot>('/api/copilot-hub/workstreams'),
+  stewardSync: () => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/sync', { method: 'POST' }),
+  stewardRegenerate: () => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/regenerate', { method: 'POST' }),
+  stewardSetMode: (mode: StewardTriggerMode) => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/mode', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode }) }),
+  stewardAddPref: (text: string) => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/prefs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) }),
+  stewardDeletePref: (prefId: string) => json<WorkstreamsSnapshot>(`/api/copilot-hub/steward/prefs/${encodeURIComponent(prefId)}`, { method: 'DELETE' }),
+  stewardToggleLog: (logId: string) => json<WorkstreamsSnapshot>(`/api/copilot-hub/steward/logs/${encodeURIComponent(logId)}/toggle`, { method: 'POST' }),
+  updateWorkstream: (wsId: string, patch: { title?: string; pinned?: boolean }) => json<WorkstreamsSnapshot>(`/api/copilot-hub/workstreams/${encodeURIComponent(wsId)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }),
+  closeWorkstream: (wsId: string, force = false) => json<WorkstreamsSnapshot>(`/api/copilot-hub/workstreams/${encodeURIComponent(wsId)}/close`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ force }) }),
+  reopenWorkstream: (wsId: string) => json<WorkstreamsSnapshot>(`/api/copilot-hub/workstreams/${encodeURIComponent(wsId)}/reopen`, { method: 'POST' }),
   saveAskUserQuestionConfig: (body: AskUserQuestionConfig) => json<{ configured: boolean; config: AskUserQuestionConfig }>('/api/ask-user-question/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   answerAskUserQuestion: async (
     sessionId: string,

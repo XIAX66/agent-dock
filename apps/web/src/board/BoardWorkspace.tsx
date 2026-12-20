@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type RefObject
 } from 'react';
 import {
@@ -145,9 +146,12 @@ export interface BoardWorkspaceProps {
   onBoardRouteChange(boardId: string): void;
   onOpenFullSession(sessionId: string): void;
   onOpenSidebar(): void;
+  /** 顶级视图切换（事项 | 执行看板），渲染在顶栏最左侧，与事项总览保持同一位置。 */
+  viewSwitcher?: ReactNode;
 }
 
 export function BoardWorkspace({
+  viewSwitcher,
   routeBoardId,
   agents,
   sessions,
@@ -678,6 +682,8 @@ export function BoardWorkspace({
         <span className="md:hidden">
           <IconButton label={L("打开会话列表", "Open session list")} onClick={onOpenSidebar}><Menu size={17}/></IconButton>
         </span>
+
+        {viewSwitcher}
 
         {/* 多看板快速记忆切换 Tabs */}
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5 [scrollbar-width:none]">

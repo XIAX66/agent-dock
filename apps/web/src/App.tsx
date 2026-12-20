@@ -102,6 +102,9 @@ import { isLineageSource } from './companion/lifecycle-model';
 import { withViewTransition } from './companion/effects';
 import { BrandLogo } from './BrandLogo';
 import { BoardWorkspace } from './board/BoardWorkspace';
+import { BoardViewTabs } from './copilot-hub/BoardViewTabs';
+import { useHubStore } from './copilot-hub/hub-store';
+import { WorkstreamsView } from './copilot-hub/WorkstreamsView';
 import { upsertSessionSnapshot } from './new-session-handoff';
 import {
   filterSessionsByNode,
@@ -358,6 +361,7 @@ export default function App() {
   }, { target: () => window });
   const [sidebarOpen, setSidebarOpen] = useState(false); const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Set<string>>(new Set()); const [collapsedAgentGroups, setCollapsedAgentGroups] = useState<Set<string>>(new Set()); const [sessionFilter, setSessionFilter] = useState('all');
   const [nodeFilter, setNodeFilter] = useState<string>('all');
+  const boardView = useHubStore(state => state.boardView);
   const [boardRoute, setBoardRoute] = useState<{ active: boolean; boardId?: string }>(() => {
     const parsed = parseBoardRoute(window.location.pathname);
     return parsed ? { active: true, ...(parsed.boardId ? { boardId: parsed.boardId } : {}) } : { active: false };
@@ -1395,8 +1399,16 @@ export default function App() {
     </aside>
     <main ref={mainRef} className="relative flex min-w-0 flex-1 overflow-hidden bg-canvas">
       {boardRoute.active ? (
-        <div key="view-board" className="ui-view-enter flex min-w-0 flex-1">
-          <BoardWorkspace
+        <div key={`view-board:${boardView}`} className="ui-view-enter flex min-w-0 flex-1">
+          {boardView === 'workstreams' ? (
+            <WorkstreamsView
+              onOpenSidebar={() => setSidebarOpen(true)}
+              onAskMain={mention => { useHubStore.getState().requestMention(mention); openMain(); }}
+              onOpenInbox={cardKey => { useHubStore.getState().requestInboxFocus(cardKey); openMain(); }}
+              onOpenSession={selectSession}
+            />
+          ) : <BoardWorkspace
+            viewSwitcher={<BoardViewTabs/>}
             routeBoardId={boardRoute.boardId}
             agents={agents.data ?? []}
             sessions={sortedSessions}
@@ -1410,7 +1422,7 @@ export default function App() {
             })}
             onOpenFullSession={selectSession}
             onOpenSidebar={() => setSidebarOpen(true)}
-          />
+          />}
         </div>
       ) : primarySession ? <>
         {/* 宽主区（>=860px）下并排分栏并动态封顶副屏宽度；窄屏/立屏下副屏在 main 内自动切换为右侧叠加抽屉，主会话保持完整宽度不被挤碎。 */}

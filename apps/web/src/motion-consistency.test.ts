@@ -54,7 +54,8 @@ describe('unified motion design system', () => {
       './board/board.css',
       './companion/companion.css',
       './lark-regex-trigger.css',
-      './rich-markdown/rich-markdown.css'
+      './rich-markdown/rich-markdown.css',
+      './copilot-hub/copilot-hub.css'
     ]) {
       expect(read(file)).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)/);
     }
@@ -66,11 +67,17 @@ describe('unified motion design system', () => {
     const companionCss = read('./companion/companion.css');
     const regexCss = read('./lark-regex-trigger.css');
     const richMdCss = read('./rich-markdown/rich-markdown.css');
+    const hubCss = read('./copilot-hub/copilot-hub.css');
 
     // No permanent will-change declarations across stylesheets
-    for (const css of [motionCss, boardCss, regexCss, richMdCss]) {
+    for (const css of [motionCss, boardCss, regexCss, richMdCss, hubCss]) {
       expect(css).not.toMatch(/\bwill-change\s*:/);
     }
+
+    // Copilot Hub: entrances never hold fill-mode both, the AI ripple stays transform/opacity, and the context meter scales instead of animating width
+    expect(hubCss).not.toMatch(/animation:[^;]*\bboth\b/);
+    expect(extractKeyframesBlock(hubCss, 'ui-hub-ripple')).not.toContain('box-shadow');
+    expect(hubCss).not.toMatch(/transition:[^;]*\bwidth\b/);
 
     // Entrance animations in motion.css use fill-mode: backwards (never both) so long timelines release compositor layers once settled
     expect(motionCss).not.toMatch(/animation:[^;]*\bboth\b/);

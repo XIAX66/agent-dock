@@ -293,9 +293,10 @@ describe('system-openers: preference memory, localization & remote node eligibil
     }
 
     // 源码守卫：时间线右键菜单打开客户端时也持久化偏好，移动端更多菜单同步使用 OpenerAppIcon
-    const contextMenuSrc = readFileSync(join(here, 'TimelinePathContextMenu.tsx'), 'utf8');
-    expect(contextMenuSrc).toContain("if (mode === 'open' && app)");
+    const contextMenuSrc = readFileSync(join(here, 'context-menu/resolvers/file-and-code.ts'), 'utf8');
+    expect(contextMenuSrc).toContain("rememberPreference && app && app.kind === 'editor'");
     expect(contextMenuSrc).toContain('savePreferredOpenerId(app.id)');
+    expect(contextMenuSrc).toContain('createElement(OpenerAppIcon');
 
     const sessionPaneSrc = readFileSync(join(here, 'SessionPane.tsx'), 'utf8');
     expect(sessionPaneSrc).toContain('<OpenerAppIcon app={activeLocalOpener}');

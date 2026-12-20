@@ -1,0 +1,667 @@
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { AtSign, Check, ChevronRight, Copy, FileText, FolderGit, GitBranch, GitPullRequest, Image as ImageIcon, Inbox, Menu, Pin, RefreshCw, X } from 'lucide-react';
+import type { WorkstreamDeliverable, WorkstreamView } from '@agent-dock/agent-dock-shared';
+import { api } from '../api';
+import { formatLocalizedRelativeTime, useBi, useLocale } from '../i18n';
+import { HoverTooltip } from '../HoverTooltip';
+import { copyText } from '../session-context-menu';
+import { useMainSessionId } from '../companion/CompanionHeader';
+import { decisionInboxQueryKey } from '../decision-inbox/useDecisionInbox';
+import type { WorkstreamMention } from '../multi-quote';
+import { BoardViewTabs } from './BoardViewTabs';
+import { useHubToast } from './HubToast';
+import { StewardInspector } from './StewardInspector';
+import { panelModeFor, useElementWidth, useNarrowViewport } from './use-element-width';
+import { useWorkstreams, type WorkstreamsController } from './useWorkstreams';
+import {
+  ballTone,
+  countWorkstreams,
+  groupOf,
+  groupWorkstreams,
+  isMine,
+  mentionFromWorkstream,
+  taskStateLabel,
+  unmergedOf,
+  type WorkstreamFilter,
+  type WorkstreamGroupKey
+} from './workstream-model';
+
+const DELIVERABLE_ICON: Record<WorkstreamDeliverable['kind'], typeof GitBranch> = {
+  branch: GitBranch,
+  worktree: FolderGit,
+  screenshot: ImageIcon,
+  doc: FileText,
+  pr: GitPullRequest,
+  file: FileText
+};
+
+function stalledDays(since?: string): number {
+  if (!since) return 0;
+  const ms = Date.now() - Date.parse(since);
+  return Number.isFinite(ms) ? Math.max(1, Math.floor(ms / 86_400_000)) : 0;
+}
+
+/**
+ * 事项总览（Workstream Command Center）：单列分组列表，按「球在谁脚下」从上往下扫——
+ * 轮到你 → AI 推进中 → 可以收尾 → 已完结（默认折叠）。颜色只属于「轮到你」（琥珀）与「阻塞」（红）。
+ */
+export function WorkstreamsView({
+  onOpenSidebar,
+  onAskMain,
+  onOpenInbox,
+  onOpenSession
+}: {
+  onOpenSidebar(): void;
+  onAskMain(mention: WorkstreamMention): void;
+  onOpenInbox(cardKey?: string): void;
+  onOpenSession(sessionId: string): void;
+}) {
+  const L = useBi();
+  const locale = useLocale();
+  const hub = useWorkstreams();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const width = useElementWidth(rootRef);
+  const narrow = useNarrowViewport();
+  const toast = useHubToast(contentRef);
+  const mainSessionId = useMainSessionId();
+  const inbox = useQuery({
+    queryKey: decisionInboxQueryKey(mainSessionId ?? ''),
+    queryFn: () => api.decisionInbox(mainSessionId!),
+    enabled: Boolean(mainSessionId),
+    staleTime: 8_000,
+    refetchInterval: 30_000
+  });
+  const inboxCount = inbox.data?.active.length ?? 0;
+
+  const [filter, setFilter] = useState<WorkstreamFilter>('all');
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [selectedId, setSelectedId] = useState<string>();
+  const [renamingId, setRenamingId] = useState<string>();
+  const [guardId, setGuardId] = useState<string>();
+  const [doneOpen, setDoneOpen] = useState(false);
+  const [inspector, setInspector] = useState<{ open: boolean; focusId?: string }>({ open: false });
+
+  const snapshot = hub.snapshot;
+  const list = useMemo(() => snapshot?.workstreams ?? [], [snapshot]);
+  const counts = useMemo(() => countWorkstreams(list), [list]);
+  const groups = useMemo(() => groupWorkstreams(list, filter), [list, filter]);
+  const flatIds = useMemo(
+    () => groups.flatMap(group => (group.key === 'done' && !doneOpen ? [] : group.items.map(ws => ws.id))),
+    [groups, doneOpen]
+  );
+  const panelMode = panelModeFor(width, narrow, 960);
+  const steward = snapshot?.steward;
+  const lastSync = steward?.lastSyncAt ? formatLocalizedRelativeTime(steward.lastSyncAt, Date.now(), locale) : '';
+
+  useEffect(() => {
+    if (selectedId && !list.some(ws => ws.id === selectedId)) setSelectedId(undefined);
+  }, [list, selectedId]);
+
+  const toggleExpanded = (id: string) => {
+    setExpanded(current => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const ask = (ws: WorkstreamView) => onAskMain(mentionFromWorkstream(ws));
+
+  const closeWorkstream = (ws: WorkstreamView, force = false) => {
+    hub.close.mutate({ id: ws.id, force }, {
+      onSuccess: () => {
+        setGuardId(undefined);
+        toast.show(L(`「${ws.title}」已完结`, `"${ws.title}" closed`), { undo: () => hub.reopen.mutate(ws.id) });
+      },
+      onError: error => toast.show(error instanceof Error ? error.message : String(error), { tone: 'error' })
+    });
+  };
+
+  const requestClose = (ws: WorkstreamView) => {
+    if (unmergedOf(ws)) {
+      setGuardId(ws.id);
+      setExpanded(current => new Set(current).add(ws.id));
+      return;
+    }
+    closeWorkstream(ws);
+  };
+
+  const onListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'j' || event.key === 'k') {
+      if (!flatIds.length) return;
+      event.preventDefault();
+      const index = selectedId ? flatIds.indexOf(selectedId) : -1;
+      const down = event.key === 'ArrowDown' || event.key === 'j';
+      const nextId = flatIds[down ? Math.min(flatIds.length - 1, index + 1) : Math.max(0, index - 1)]!;
+      setSelectedId(nextId);
+      rootRef.current?.querySelector<HTMLElement>(`[data-ws-id="${CSS.escape(nextId)}"]`)?.focus({ preventScroll: false });
+      return;
+    }
+    const ws = selectedId ? list.find(item => item.id === selectedId) : undefined;
+    if (!ws) return;
+    if (event.key === 'Enter' && target.closest('[data-ws-id]') && !target.closest('button')) {
+      event.preventDefault();
+      toggleExpanded(ws.id);
+    } else if (event.key === '@') {
+      event.preventDefault();
+      ask(ws);
+    } else if (event.key === 'Escape') {
+      setExpanded(current => { const next = new Set(current); next.delete(ws.id); return next; });
+    }
+  };
+
+  const groupTitle = (key: WorkstreamGroupKey) => key === 'mine'
+    ? L('轮到你', 'Your turn')
+    : key === 'ai' ? L('AI 推进中', 'AI working') : key === 'ready' ? L('可以收尾', 'Ready to close') : L('已完结', 'Done');
+
+  const statusSegment = (key: WorkstreamFilter, count: number, label: string, attn = false) => (
+    <button
+      type="button"
+      data-testid={`ws-filter-${key}`}
+      aria-pressed={filter === key}
+      onClick={() => setFilter(current => (current === key && key !== 'all' ? 'all' : key))}
+      className={`ui-ws-seg relative whitespace-nowrap py-0.5 transition-colors hover:text-zinc-900 ${filter === key && key !== 'all' ? 'ui-ws-seg-on text-zinc-900' : ''}`}
+    >
+      <b className={`mr-[3px] font-semibold tabular-nums ${attn && count > 0 ? 'ui-attn-text' : 'text-zinc-900'}`}>{count}</b>{label}
+    </button>
+  );
+
+  const inspectorNode = inspector.open && snapshot ? (
+    <StewardInspector
+      mode={panelMode}
+      snapshot={snapshot}
+      hub={hub}
+      {...(inspector.focusId ? { focusWorkstreamId: inspector.focusId } : {})}
+      onClearFocus={() => setInspector({ open: true })}
+      onClose={() => setInspector({ open: false })}
+      onUndoHint={text => toast.show(text)}
+    />
+  ) : null;
+
+  return (
+    <div ref={rootRef} data-testid="workstreams-view" className="relative flex h-full min-w-0 flex-1 flex-col overflow-clip bg-canvas">
+      <header
+        className="relative z-20 flex shrink-0 items-center gap-2 border-b border-zinc-200 bg-canvas px-3 py-2 md:px-4"
+        style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}
+      >
+        <span className="md:hidden">
+          <HoverTooltip content={L('打开会话列表', 'Open session list')}>
+            <button type="button" onClick={onOpenSidebar} aria-label={L('打开会话列表', 'Open session list')} className="grid h-10 w-10 place-items-center rounded-xl text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900">
+              <Menu size={17}/>
+            </button>
+          </HoverTooltip>
+        </span>
+        <BoardViewTabs/>
+        <div className="ml-1.5 hidden min-w-0 items-baseline gap-2 lg:flex">
+          <h1 className="text-[14px] font-semibold text-zinc-900">{L('事项总览', 'Workstreams')}</h1>
+          <span className="truncate text-[12.5px] tabular-nums text-zinc-400">{L(`管家维护 · ${counts.open} 件进行中`, `Kept by the steward · ${counts.open} open`)}</span>
+        </div>
+        <span className="flex-1"/>
+        {steward && (
+          <HoverTooltip content={L('看板管家透视：水位、偏好与可撤销日志', 'Steward inspector: context level, preferences and undoable log')}>
+            <button
+              type="button"
+              data-testid="steward-pill"
+              aria-label={L('打开看板管家透视', 'Open steward inspector')}
+              onClick={() => setInspector(current => ({ open: !current.open }))}
+              className={`inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2.5 text-[12.5px] text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 ${inspector.open ? 'bg-zinc-100 text-zinc-900' : ''}`}
+            >
+              <i aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${steward.syncing ? 'ui-hub-breathe bg-zinc-600' : 'bg-zinc-400'}`}/>
+              {steward.syncing
+                ? <span className="ui-hub-shimmer whitespace-nowrap">{L('管家梳理中…', 'Steward syncing…')}</span>
+                : (
+                  <span className="truncate whitespace-nowrap">
+                    {L('管家', 'Steward')}
+                    <span className="tabular-nums max-sm:hidden"> · Gen {steward.generation}</span>
+                    {lastSync && <span className="max-sm:hidden"> · {L(`${lastSync}梳理`, `synced ${lastSync}`)}</span>}
+                  </span>
+                )}
+            </button>
+          </HoverTooltip>
+        )}
+        <span className="max-sm:hidden">
+          <HoverTooltip content={L('立即梳理', 'Sync now')}>
+            <button
+              type="button"
+              data-testid="steward-sync-icon"
+              aria-label={L('立即梳理', 'Sync now')}
+              disabled={Boolean(steward?.syncing) || hub.sync.isPending}
+              onClick={() => hub.sync.mutate()}
+              className="grid h-8 w-8 place-items-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-40"
+            >
+              <RefreshCw size={15} className={steward?.syncing ? 'animate-spin' : ''}/>
+            </button>
+          </HoverTooltip>
+        </span>
+        {mainSessionId && (
+          <HoverTooltip content={inboxCount ? L(`主会话有 ${inboxCount} 项待拍板`, `${inboxCount} decisions waiting in the main session`) : L('主会话待拍板', 'Main session decisions')}>
+            <button
+              type="button"
+              data-testid="ws-inbox-button"
+              aria-label={L('打开主会话待拍板', 'Open main session decisions')}
+              onClick={() => onOpenInbox()}
+              className="relative grid h-8 w-8 place-items-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+            >
+              <Inbox size={16}/>
+              {inboxCount > 0 && (
+                <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10.5px] font-semibold tabular-nums text-accent-fg">{inboxCount}</span>
+              )}
+            </button>
+          </HoverTooltip>
+        )}
+      </header>
+      <div className="flex min-h-0 flex-1">
+        <div ref={contentRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
+          <div className="ui-ws-page mx-auto w-full max-w-[860px] px-10 pb-20 pt-5 max-md:px-3.5 max-md:pt-3.5" onKeyDown={onListKeyDown}>
+            {hub.query.isPending && !snapshot ? (
+              <div className="space-y-3 pt-2" aria-hidden="true">
+                <div className="h-4 w-2/3 rounded bg-zinc-100 ui-skeleton"/>
+                <div className="h-14 rounded-xl bg-zinc-50 ui-skeleton"/>
+                <div className="h-14 rounded-xl bg-zinc-50 ui-skeleton"/>
+              </div>
+            ) : hub.query.isError && !snapshot ? (
+              <div className="pt-16 text-center text-[13px] text-zinc-500">
+                {L('事项总览加载失败。', 'Failed to load workstreams.')}
+                <button type="button" onClick={() => void hub.query.refetch()} className="ml-2 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900">{L('重试', 'Retry')}</button>
+              </div>
+            ) : list.length === 0 ? (
+              <div className="px-6 pb-10 pt-16 text-center" data-testid="ws-empty">
+                <div className="mx-auto mb-3 grid h-9 w-9 place-items-center rounded-full border border-zinc-300 text-zinc-500"><Check size={17}/></div>
+                <div className="text-[14px] font-medium text-zinc-800">{L('还没有事项', 'No workstreams yet')}</div>
+                <p className="mx-auto mt-1 max-w-[360px] text-[12.5px] leading-[1.6] text-zinc-400">
+                  {L('管家会把侧边便签自动归并成事项，一次性问答不会进来。', 'The steward folds side tasks into workstreams; one-off questions stay out.')}
+                </p>
+                <button
+                  type="button"
+                  disabled={Boolean(steward?.syncing) || hub.sync.isPending}
+                  onClick={() => hub.sync.mutate()}
+                  className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-zinc-200 px-3 text-[12.5px] font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+                >
+                  <RefreshCw size={13} className={steward?.syncing ? 'animate-spin' : ''}/>{L('立即梳理', 'Sync now')}
+                </button>
+              </div>
+            ) : (
+              <>
+                <div role="toolbar" aria-label={L('筛选', 'Filter')} className="ui-ws-status mb-[18px] flex flex-wrap items-center gap-y-0.5 text-[13.5px] text-zinc-500">
+                  {statusSegment('all', counts.open, L('件进行中', ' open'))}
+                  <span aria-hidden="true" className="ui-ws-sep mx-2 text-zinc-300">·</span>
+                  {statusSegment('mine', counts.mine, L('件轮到你', ' your turn'), true)}
+                  <span aria-hidden="true" className="ui-ws-sep mx-2 text-zinc-300">·</span>
+                  {statusSegment('unmerged', counts.unmerged, L('条分支未合入', ' unmerged branches'))}
+                  <span aria-hidden="true" className="ui-ws-sep mx-2 text-zinc-300">·</span>
+                  {statusSegment('ready', counts.ready, L('件可收尾', ' ready to close'))}
+                  {filter !== 'all' && (
+                    <button type="button" onClick={() => setFilter('all')} className="ml-2.5 inline-flex items-center gap-0.5 text-[12px] text-zinc-400 hover:text-zinc-800">
+                      <X size={11}/>{L('清除', 'Clear')}
+                    </button>
+                  )}
+                </div>
+                {groups.length === 0 && (
+                  <p className="px-3 py-6 text-[13px] text-zinc-400">{L('没有符合这个筛选的事项。', 'Nothing matches this filter.')}</p>
+                )}
+                {groups.map(group => (
+                  <section key={group.key} className="mb-[18px]" data-testid={`ws-group-${group.key}`}>
+                    {group.key === 'done' ? (
+                      <button
+                        type="button"
+                        aria-expanded={doneOpen}
+                        onClick={() => setDoneOpen(value => !value)}
+                        className="flex w-full items-center gap-2 px-3 pb-1.5 text-left text-[12px] font-semibold tracking-wide text-zinc-500 hover:text-zinc-900"
+                      >
+                        <ChevronRight size={12} className={`text-zinc-400 transition-transform duration-200 ${doneOpen ? 'rotate-90' : ''}`}/>
+                        {groupTitle(group.key)}<span className="font-medium tabular-nums text-zinc-400">{group.items.length}</span>
+                      </button>
+                    ) : (
+                      <h2 className="flex items-center gap-2 px-3 pb-1.5 text-[12px] font-semibold tracking-wide text-zinc-500">
+                        {groupTitle(group.key)}<span className="font-medium tabular-nums text-zinc-400">{group.items.length}</span>
+                      </h2>
+                    )}
+                    {(group.key !== 'done' || doneOpen) && group.items.map(ws => (
+                      <WorkstreamRow
+                        key={ws.id}
+                        ws={ws}
+                        hub={hub}
+                        selected={selectedId === ws.id}
+                        expanded={expanded.has(ws.id)}
+                        renaming={renamingId === ws.id}
+                        guard={guardId === ws.id}
+                        onSelect={() => setSelectedId(ws.id)}
+                        onToggle={() => { setSelectedId(ws.id); toggleExpanded(ws.id); }}
+                        onStartRename={() => setRenamingId(ws.id)}
+                        onRename={title => {
+                          setRenamingId(undefined);
+                          if (title && title !== ws.title) hub.update.mutate({ id: ws.id, patch: { title } });
+                        }}
+                        onCancelRename={() => setRenamingId(undefined)}
+                        onAsk={() => ask(ws)}
+                        onOpenInbox={cardKey => onOpenInbox(cardKey)}
+                        onRequestClose={() => requestClose(ws)}
+                        onForceClose={() => closeWorkstream(ws, true)}
+                        onCancelGuard={() => setGuardId(undefined)}
+                        onConfirmClose={() => closeWorkstream(ws)}
+                        onReopen={() => hub.reopen.mutate(ws.id, { onSuccess: () => toast.show(L('已重新打开，交回管家继续梳理', 'Reopened — back to the steward')) })}
+                        onTogglePin={() => hub.update.mutate({ id: ws.id, patch: { pinned: !ws.pinned } })}
+                        onOpenLogs={() => setInspector({ open: true, focusId: ws.id })}
+                        onOpenSession={onOpenSession}
+                        onCopied={() => toast.show(L('已复制', 'Copied'))}
+                      />
+                    ))}
+                  </section>
+                ))}
+                <div className="flex flex-wrap gap-3.5 px-3 py-2 text-[11.5px] text-zinc-400 max-md:hidden">
+                  <span>↑↓ {L('选择', 'select')}</span>
+                  <span>↵ {L('展开', 'expand')}</span>
+                  <span>@ {L('追问主会话', 'ask main session')}</span>
+                  <span>{L('双击标题改名', 'double-click a title to rename')}</span>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+        {panelMode === 'docked' && inspectorNode}
+      </div>
+      {panelMode !== 'docked' && inspectorNode}
+      {toast.node}
+    </div>
+  );
+}
+
+function WorkstreamRow({
+  ws,
+  hub,
+  selected,
+  expanded,
+  renaming,
+  guard,
+  onSelect,
+  onToggle,
+  onStartRename,
+  onRename,
+  onCancelRename,
+  onAsk,
+  onOpenInbox,
+  onRequestClose,
+  onForceClose,
+  onCancelGuard,
+  onConfirmClose,
+  onReopen,
+  onTogglePin,
+  onOpenLogs,
+  onOpenSession,
+  onCopied
+}: {
+  ws: WorkstreamView;
+  hub: WorkstreamsController;
+  selected: boolean;
+  expanded: boolean;
+  renaming: boolean;
+  guard: boolean;
+  onSelect(): void;
+  onToggle(): void;
+  onStartRename(): void;
+  onRename(title: string): void;
+  onCancelRename(): void;
+  onAsk(): void;
+  onOpenInbox(cardKey?: string): void;
+  onRequestClose(): void;
+  onForceClose(): void;
+  onCancelGuard(): void;
+  onConfirmClose(): void;
+  onReopen(): void;
+  onTogglePin(): void;
+  onOpenLogs(): void;
+  onOpenSession(sessionId: string): void;
+  onCopied(): void;
+}) {
+  const L = useBi();
+  const locale = useLocale();
+  const tone = ballTone(ws.ball);
+  const group = groupOf(ws);
+  const unmerged = unmergedOf(ws);
+  const stalled = stalledDays(ws.stalledSince);
+  const pendingCount = ws.pendingCards.length;
+  const showNext = (isMine(ws) || ws.ball === 'ready_to_close') && Boolean(ws.nextAction);
+  const time = formatLocalizedRelativeTime(group === 'done' ? (ws.closedAt ?? ws.updatedAt) : ws.lastActivityAt, Date.now(), locale);
+  const accepted = ws.tasks.filter(task => task.state === 'closed' && task.outcome === 'accepted').length;
+  const branchTone = unmerged && group !== 'done' ? (ws.ball === 'ai_working' ? 'dev' : 'attn') : undefined;
+  const ballLabel = tone === 'attn'
+    ? (ws.ball === 'user_review_merge' ? L('等你验收合入', 'Waiting for your review') : L('等你拍板', 'Waiting for your decision'))
+    : tone === 'danger' ? L('阻塞', 'Blocked') : tone === 'ai' ? L('AI 推进中', 'AI working') : tone === 'ready' ? L('建议完结', 'Ready to close') : L('已完结', 'Done');
+
+  const stop = (event: { stopPropagation(): void }) => event.stopPropagation();
+  const copy = (text: string) => { void copyText(text).then(() => onCopied()); };
+
+  return (
+    <div
+      data-ws-id={ws.id}
+      data-testid="ws-row"
+      data-ball={ws.ball}
+      tabIndex={0}
+      role="group"
+      aria-expanded={expanded}
+      aria-label={ws.title}
+      onFocus={onSelect}
+      onClick={event => {
+        if ((event.target as HTMLElement).closest('button, input, a, [data-ws-detail]')) return;
+        onToggle();
+      }}
+      className={`ui-ws-row group/ws relative cursor-pointer rounded-xl px-3 pb-3 pt-[11px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-zinc-400/40 ${
+        expanded || selected ? 'bg-zinc-100/70' : 'hover:bg-zinc-50'
+      } ${group === 'done' ? 'opacity-80' : ''}`}
+    >
+      <div className="ui-ws-l1 flex min-w-0 items-center gap-2.5">
+        <HoverTooltip content={ballLabel}>
+          <i aria-label={ballLabel} className={`ui-ws-dot ui-ws-dot-${tone} relative h-[7px] w-[7px] shrink-0 rounded-full`}/>
+        </HoverTooltip>
+        {renaming ? (
+          <input
+            autoFocus
+            defaultValue={ws.title}
+            maxLength={80}
+            aria-label={L('重命名事项', 'Rename workstream')}
+            onClick={stop}
+            onBlur={event => onRename(event.currentTarget.value.trim())}
+            onKeyDown={event => {
+              event.stopPropagation();
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur(); }
+              if (event.key === 'Escape') { event.preventDefault(); onCancelRename(); }
+            }}
+            className="ui-ws-title min-w-0 flex-1 border-0 border-b border-zinc-400 bg-transparent p-0 text-[15px] font-semibold tracking-tight text-zinc-900 outline-none max-md:text-[16px]"
+          />
+        ) : (
+          <span
+            className="ui-ws-title min-w-0 truncate text-[15px] font-semibold tracking-tight text-zinc-900"
+            onDoubleClick={event => { event.stopPropagation(); onStartRename(); }}
+          >
+            {ws.title}
+          </span>
+        )}
+        {ws.pinned && <Pin aria-label={L('已置顶', 'Pinned')} size={12} className="ui-ws-pin -ml-1 shrink-0 text-zinc-400"/>}
+        {ws.stage && <span className="ui-ws-stage shrink-0 whitespace-nowrap text-[13px] text-zinc-500">{ws.stage}</span>}
+        <span className="ui-ws-spacer flex-1"/>
+        {stalled > 0 && group === 'mine' && (
+          <span className="ui-ws-flag shrink-0 whitespace-nowrap text-[12px] text-zinc-500">{L(`停滞 ${stalled} 天`, `Stalled ${stalled}d`)}</span>
+        )}
+        {branchTone && unmerged && (
+          <HoverTooltip content={`${unmerged.label}${unmerged.meta ? ` · ${unmerged.meta}` : ''}`}>
+            <span className={`ui-ws-flag inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[12px] ${branchTone === 'attn' ? 'ui-attn-text' : 'text-zinc-500'}`}>
+              <GitBranch size={13}/>{branchTone === 'attn' ? L('未合入', 'Unmerged') : L('开发中', 'In progress')}
+            </span>
+          </HoverTooltip>
+        )}
+        <span className="ui-ws-r relative flex h-6 min-w-[56px] shrink-0 items-center justify-end">
+          <span className="whitespace-nowrap text-[12px] tabular-nums text-zinc-400 transition-opacity group-focus-within/ws:opacity-0 group-hover/ws:opacity-0 max-md:!opacity-100">{time}</span>
+          <span className="pointer-events-none absolute -right-1 top-0 flex opacity-0 transition-opacity group-focus-within/ws:pointer-events-auto group-focus-within/ws:opacity-100 group-hover/ws:pointer-events-auto group-hover/ws:opacity-100 max-md:hidden">
+            <HoverTooltip content={L('带上下文追问主会话（@）', 'Ask the main session with context (@)')}>
+              <button type="button" data-testid="ws-ask" onClick={event => { stop(event); onAsk(); }} aria-label={L('追问主会话', 'Ask main session')} className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[12px] text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-900">
+                <AtSign size={13}/>{L('追问', 'Ask')}
+              </button>
+            </HoverTooltip>
+          </span>
+        </span>
+        <span aria-hidden="true" className="ui-ws-br hidden"/>
+      </div>
+      {ws.progress && <p className={`ui-ws-l2 ml-[17px] mt-[3px] break-words text-[13.5px] leading-[1.6] text-zinc-500 ${expanded ? 'line-clamp-4' : 'line-clamp-1 max-md:line-clamp-2'}`}>{ws.progress}</p>}
+      {showNext && (
+        <div className="ml-[17px] mt-2 flex min-h-7 flex-wrap items-baseline gap-x-2.5 gap-y-1.5">
+          <span className="shrink-0 text-[12px] text-zinc-400">{L('下一步', 'Next')}</span>
+          <span className="min-w-0 flex-[1_1_200px] text-[13.5px] leading-[1.5] text-zinc-900">{ws.nextAction}</span>
+          <span className="ml-auto flex shrink-0 self-center gap-1.5 max-md:ml-0">
+            {pendingCount > 0 && (
+              <button
+                type="button"
+                data-testid="ws-open-inbox"
+                onClick={event => { stop(event); onOpenInbox(ws.pendingCards[0] ? `${ws.pendingCards[0].pluginId}:${ws.pendingCards[0].instanceId}` : undefined); }}
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-zinc-200 bg-canvas px-2.5 text-[12.5px] font-medium text-zinc-800 transition-colors hover:border-zinc-300 hover:bg-zinc-50"
+              >
+                {L('去拍板', 'Decide')}<span className="tabular-nums text-zinc-400">{pendingCount}</span>
+              </button>
+            )}
+            {ws.ball === 'ready_to_close' && (
+              <button
+                type="button"
+                data-testid="ws-confirm-close"
+                disabled={hub.close.isPending}
+                onClick={event => { stop(event); onConfirmClose(); }}
+                className="inline-flex h-7 items-center rounded-lg bg-accent px-3 text-[12.5px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {L('确认完结', 'Close it')}
+              </button>
+            )}
+          </span>
+        </div>
+      )}
+      <div className="ui-hub-collapse" data-open={expanded}>
+        <div>
+          {expanded && (
+            <div data-ws-detail="" className="cursor-default pb-0.5 pl-[17px] pt-3.5">
+              {ws.stageTrail.length > 0 && (
+                <ol aria-label={L('阶段', 'Stages')} className="ui-ws-trail mb-4 flex flex-wrap items-center gap-y-1.5 text-[12.5px] text-zinc-400">
+                  {ws.stageTrail.map((name, index) => {
+                    const done = group === 'done' || index < ws.stageIndex;
+                    const current = group !== 'done' && index === ws.stageIndex;
+                    return (
+                      <li key={`${name}-${index}`} className={`inline-flex items-center gap-[5px] whitespace-nowrap ${current ? 'font-semibold text-zinc-900' : done ? 'text-zinc-500' : ''}`}>
+                        {done ? <Check size={11}/> : current ? <i className="inline-block h-1.5 w-1.5 rounded-full bg-zinc-900"/> : null}
+                        {name}
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+              {ws.deliverables.length > 0 && (
+                <DetailSection title={L('交付物', 'Deliverables')}>
+                  {ws.deliverables.map(item => {
+                    const Icon = DELIVERABLE_ICON[item.kind] ?? FileText;
+                    const attn = Boolean(item.unmerged) && ws.ball !== 'ai_working' && group !== 'done';
+                    return (
+                      <div key={`${item.kind}:${item.label}`} className="group/dv -mx-2 flex min-h-[30px] min-w-0 items-center gap-2.5 rounded-lg px-2 py-[3px] text-[13px] hover:bg-zinc-50">
+                        <Icon size={14} className="shrink-0 text-zinc-400"/>
+                        <span className="min-w-0 truncate font-mono text-[12.5px] text-zinc-900">{item.label}</span>
+                        {item.meta && <span className={`shrink-0 whitespace-nowrap text-[12px] ${attn ? 'ui-attn-text' : 'text-zinc-500'}`}>{item.meta}</span>}
+                        <HoverTooltip content={L('复制', 'Copy')}>
+                          <button
+                            type="button"
+                            aria-label={L('复制', 'Copy')}
+                            onClick={() => copy(item.path && item.kind !== 'branch' ? item.path : item.label)}
+                            className="ml-auto grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-400 opacity-0 transition-opacity hover:bg-zinc-200/60 hover:text-zinc-800 focus-visible:opacity-100 group-hover/dv:opacity-100 [@media(hover:none)]:opacity-100"
+                          >
+                            <Copy size={13}/>
+                          </button>
+                        </HoverTooltip>
+                      </div>
+                    );
+                  })}
+                </DetailSection>
+              )}
+              {ws.tasks.length > 0 && (
+                <DetailSection title={L(`执行便签 · ${accepted}/${ws.tasks.length} 已验收`, `Tasks · ${accepted}/${ws.tasks.length} accepted`)}>
+                  {ws.tasks.map(task => {
+                    const state = taskStateLabel(task, L);
+                    const sessionId = task.sessionId;
+                    return (
+                      <button
+                        key={task.id}
+                        type="button"
+                        disabled={!sessionId}
+                        onClick={() => { if (sessionId) onOpenSession(sessionId); }}
+                        className="-mx-2 flex min-h-[30px] w-[calc(100%+16px)] min-w-0 items-center gap-2.5 rounded-lg px-2 py-[3px] text-left text-[13px] hover:bg-zinc-50 disabled:cursor-default disabled:hover:bg-transparent"
+                      >
+                        <span className="min-w-0 truncate text-zinc-700">{task.title}</span>
+                        {task.agentId && <span className="shrink-0 whitespace-nowrap text-[12px] text-zinc-400">{task.agentId}</span>}
+                        <span className={`ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[12px] ${state.danger ? 'text-red-600' : state.attn ? 'ui-attn-text' : 'text-zinc-500'}`}>
+                          {state.done && <Check size={12}/>}{state.text}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </DetailSection>
+              )}
+              {ws.pendingCards.length > 0 && (
+                <DetailSection title={L('直连待拍板', 'Linked decisions')}>
+                  {ws.pendingCards.map(card => (
+                    <button
+                      key={`${card.pluginId}:${card.instanceId}`}
+                      type="button"
+                      onClick={() => onOpenInbox(`${card.pluginId}:${card.instanceId}`)}
+                      className="-mx-2 flex min-h-[30px] w-[calc(100%+16px)] min-w-0 items-center gap-2.5 rounded-lg px-2 py-[3px] text-left text-[13px] hover:bg-zinc-50"
+                    >
+                      <i aria-hidden="true" className="ui-attn-dot h-1.5 w-1.5 shrink-0 rounded-full"/>
+                      <span className="min-w-0 truncate text-zinc-800">{card.title || card.instanceId}</span>
+                      <ChevronRight size={13} className="ml-auto shrink-0 text-zinc-400"/>
+                    </button>
+                  ))}
+                </DetailSection>
+              )}
+              {guard && unmerged && (
+                <div data-testid="ws-close-guard" className="ui-attn-soft mb-1 mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-2 rounded-[10px] px-3 py-2.5 text-[13px] text-zinc-900">
+                  <GitBranch size={14} className="ui-attn-text shrink-0"/>
+                  <span className="min-w-0 flex-1 basis-[180px]"><code className="font-mono text-[12px]">{unmerged.label}</code>{L(' 还没合入，确定现在完结？', ' is not merged yet — close anyway?')}</span>
+                  <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                    <button type="button" onClick={onCancelGuard} className="h-7 rounded-md px-2 text-[12.5px] text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900">{L('再想想', 'Not yet')}</button>
+                    <button type="button" data-testid="ws-force-close" onClick={onForceClose} className="h-7 rounded-lg border border-zinc-300 bg-canvas px-2.5 text-[12.5px] font-medium text-zinc-900 hover:bg-zinc-50">{L('仍然完结', 'Close anyway')}</button>
+                  </span>
+                </div>
+              )}
+              <div className="-mx-2 mt-1 flex flex-wrap gap-1">
+                <DetailAction onClick={onAsk}><AtSign size={13}/>{L('追问主会话', 'Ask main session')}</DetailAction>
+                <DetailAction onClick={onOpenLogs}>{L('管家日志', 'Steward log')}</DetailAction>
+                <DetailAction onClick={onTogglePin}>{ws.pinned ? L('取消置顶', 'Unpin') : L('置顶', 'Pin')}</DetailAction>
+                {group === 'done'
+                  ? <DetailAction onClick={onReopen}>{L('重新打开', 'Reopen')}</DetailAction>
+                  : ws.ball !== 'ready_to_close' && <DetailAction testId="ws-close-more" onClick={onRequestClose}>{L('完结…', 'Close…')}</DetailAction>}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DetailSection({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="mb-3.5">
+      <div className="mb-1 text-[11.5px] tracking-wide text-zinc-400 tabular-nums">{title}</div>
+      {children}
+    </div>
+  );
+}
+
+function DetailAction({ onClick, testId, children }: { onClick(): void; testId?: string; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      onClick={onClick}
+      className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12.5px] text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-900"
+    >
+      {children}
+    </button>
+  );
+}

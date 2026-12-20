@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowUpCircle, BookOpen, BrainCircuit, Check, ChevronRight, CircleStop, CircleX, Clock, Compass, Database, FilePenLine, FlaskConical, FolderOpen, GitBranch, Globe2, Image, ListTodo, MessageCircleQuestion, MessageSquare, Plug, Search, ShieldCheck, Sparkles, Square, StickyNote, Terminal, Users, Workflow, Wrench, X, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowUpCircle, AtSign, BookOpen, BrainCircuit, Check, ChevronRight, CircleStop, CircleX, Clock, Compass, Database, FilePenLine, FlaskConical, FolderOpen, GitBranch, Globe2, Image, ListTodo, MessageCircleQuestion, MessageSquare, Plug, Search, ShieldCheck, Sparkles, Square, StickyNote, Terminal, Users, Workflow, Wrench, X, Zap } from 'lucide-react';
 import { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { QueryClientContext } from '@tanstack/react-query';
 import {
@@ -36,6 +36,8 @@ import { Disclosure } from './Disclosure';
 import { resolveActivityPendingLabel } from './new-session-handoff';
 import { usePaperReadingAllowed } from './paper-reading/paper-access';
 import { extractPdfReferencePaths, extractTurnPaperRef, parsePaperReadingMessageHeader, stripLegacyPaperCitationRule, stripPdfReferenceLines } from './paper-reading/paper-utils';
+import { parseLeadingWorkstreamMentions } from './multi-quote';
+import { HoverTooltip } from './HoverTooltip';
 import { useDockStore } from './store';
 import { useBi, useLocale, useT } from './i18n';
 
@@ -1055,7 +1057,9 @@ export const TimelineItem = memo(function TimelineItem({
     const readingRef = sessionId ? parsePaperReadingMessageHeader(cleanedUserText) : null;
     const rawBodyText = readingRef ? readingRef.body : cleanedUserText;
     const strippedRule = stripLegacyPaperCitationRule(rawBodyText);
-    const text = strippedRule.text;
+    const parsedWorkstreamMentions = parseLeadingWorkstreamMentions(strippedRule.text);
+    const workstreamMentions = parsedWorkstreamMentions.mentions;
+    const text = parsedWorkstreamMentions.body;
     const baseInjection = extractBubbleInjection(rawUserText, sentPrompt);
     const injection: BubbleInjection | null = strippedRule.citationRule
       ? baseInjection
@@ -1171,6 +1175,19 @@ export const TimelineItem = memo(function TimelineItem({
                 )}
               </div>
             )}
+          </div>
+        )}
+        {workstreamMentions.length > 0 && (
+          <div data-testid="user-workstream-mentions" className={`flex flex-wrap gap-1.5 ${text.trim() ? 'mb-2' : ''}`}>
+            {workstreamMentions.map(mention => (
+              <HoverTooltip key={mention.id} content={mention.raw}>
+                <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-zinc-200/90 bg-white/80 px-2 py-0.5 text-[12px] text-zinc-700 dark:border-zinc-300/70 dark:bg-canvas/75">
+                  <AtSign size={11} className="shrink-0 text-zinc-400"/>
+                  <span className="min-w-0 truncate font-medium text-zinc-900">{mention.title}</span>
+                  {mention.stage && <span className="shrink-0 text-zinc-500">· {mention.stage}</span>}
+                </span>
+              </HoverTooltip>
+            ))}
           </div>
         )}
         {text.trim() && <MarkdownContent sessionId={sessionId} highlightSlashCommands>{text}</MarkdownContent>}

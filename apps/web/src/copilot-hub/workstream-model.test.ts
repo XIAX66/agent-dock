@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest';
+import type { WorkstreamView } from '@agent-dock/agent-dock-shared';
+import {
+  ballTone,
+  countWorkstreams,
+  groupOf,
+  groupWorkstreams,
+  logVerb,
+  mentionFromWorkstream,
+  passesFilter,
+  stewardModelLabel,
+  taskStateLabel
+} from './workstream-model';
+
+const zh = (text: string) => text;
+
+function ws(id: string, overrides: Partial<WorkstreamView> = {}): WorkstreamView {
+  return {
+    id,
+    title: `事项 ${id}`,
+    titleLocked: false,
+    status: 'open',
+    ball: 'ai_working',
+    stage: '执行',
+    stageTrail: ['方案对齐', '执行', '验收', '合入 main'],
+    stageIndex: 1,
+    progress: '',
+    nextAction: '',
+    pinned: false,
+    deliverables: [],
+    cardIds: [],
+    completionProposed: false,
+    lastActivityAt: '2026-12-10T00:00:00.000Z',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-10T00:00:00.000Z',
+    tasks: [],
+    pendingCards: [],
+    ...overrides
+  };
+}
+
+const branch = (unmerged: boolean) => [{ kind: 'branch' as const, label: 'feat/x', unmerged, aheadCount: unmerged ? 2 : 0 }];
+
+describe('事项总览模型', () => {
+  const list = [
+    ws('decide', { ball: 'user_decision', lastActivityAt: '2026-12-09T00:00:00.000Z' }),
+    ws('merge', { ball: 'user_review_merge', deliverables: branch(true), lastActivityAt: '2026-12-08T00:00:00.000Z' }),
+    ws('pinned', { ball: 'blocked', pinned: true, lastActivityAt: '2026-12-01T00:00:00.000Z' }),
+    ws('dev', { ball: 'ai_working', deliverables: branch(true) }),
+    ws('ready', { ball: 'ready_to_close', completionProposed: true }),
+    ws('closed-old', { status: 'done', ball: 'done', closedAt: '2026-12-02T00:00:00.000Z' }),
+    ws('closed-new', { status: 'done', ball: 'done', closedAt: '2026-12-05T00:00:00.000Z' })
+  ];
+
+  it('按球权分组：轮到你 → AI 推进中 → 可以收尾 → 已完结；组内置顶优先、再按最近活跃', () => {
+    const groups = groupWorkstreams(list, 'all');
+    expect(groups.map(group => group.key)).toEqual(['mine', 'ai', 'ready', 'done']);
+    expect(groups[0]!.items.map(item => item.id)).toEqual(['pinned', 'decide', 'merge']);
+    expect(groups[3]!.items.map(item => item.id)).toEqual(['closed-new', 'closed-old']);
+    expect(groupOf(ws('x', { status: 'dismissed' }))).toBe('done');
+  });
+
+  it('未合入只统计需要你处理的分支，AI 开发中的分支不算；筛选时隐藏已完结', () => {
+    expect(countWorkstreams(list)).toEqual({ open: 5, mine: 3, unmerged: 1, ready: 1, done: 2 });
+    expect(passesFilter(list[3]!, 'unmerged')).toBe(false);
+    expect(groupWorkstreams(list, 'unmerged').flatMap(group => group.items.map(item => item.id))).toEqual(['merge']);
+    expect(groupWorkstreams(list, 'mine').map(group => group.key)).toEqual(['mine']);
+    expect(groupWorkstreams(list, 'ready').flatMap(group => group.items.map(item => item.id))).toEqual(['ready']);
+  });
+
+  it('球权 → 圆点视觉唯一映射', () => {
+    expect(ballTone('user_decision')).toBe('attn');
+    expect(ballTone('user_review_merge')).toBe('attn');
+    expect(ballTone('blocked')).toBe('danger');
+    expect(ballTone('ai_working')).toBe('ai');
+    expect(ballTone('ready_to_close')).toBe('ready');
+    expect(ballTone('done')).toBe('done');
+  });
+
+  it('@追问 胶囊只带受控上下文：未合入分支、下一步与最近 4 个便签', () => {
+    const tasks = ['a', 'b', 'c', 'd', 'e'].map(id => ({ id: `atask_${id}`, title: id, state: 'running', updatedAt: '2026-12-10T00:00:00.000Z' }));
+    expect(mentionFromWorkstream(ws('m', { stage: '合入 main', nextAction: '合入 feat/x', deliverables: branch(true), tasks }))).toEqual({
+      id: 'm', title: '事项 m', stage: '合入 main', branch: 'feat/x', unmerged: true, nextAction: '合入 feat/x',
+      taskIds: ['atask_b', 'atask_c', 'atask_d', 'atask_e']
+    });
+    expect(mentionFromWorkstream(ws('n', { stage: '', branch: 'dev/n' }))).toEqual({ id: 'n', title: '事项 n', branch: 'dev/n' });
+  });
+
+  it('便签状态、日志动词与模型标签的人话文案', () => {
+    expect(taskStateLabel({ state: 'closed', outcome: 'accepted' }, zh)).toEqual({ text: '已验收', attn: false, done: true });
+    expect(taskStateLabel({ state: 'closed' }, zh).text).toBe('已取消');
+    expect(taskStateLabel({ state: 'review' }, zh)).toMatchObject({ attn: true });
+    expect(taskStateLabel({ state: 'needs_user' }, zh)).toMatchObject({ text: '等你回复', attn: true });
+    expect(taskStateLabel({ state: 'running' }, zh).text).toBe('运行中');
+    expect(taskStateLabel({ state: 'needs_user', stopReason: 'failed' }, zh)).toEqual({ text: '出错了', attn: true, done: false, danger: true });
+    expect(taskStateLabel({ state: 'needs_user', stopReason: 'timeout' }, zh).text).toBe('超时了');
+    expect(taskStateLabel({ state: 'needs_user', stopReason: 'user_stopped' }, zh)).toMatchObject({ text: '已暂停', attn: true });
+    expect(logVerb('regenerate', zh)).toBe('静默换代');
+    expect(logVerb('custom_action', zh)).toBe('custom_action');
+    expect(stewardModelLabel('rules', false, zh)).toBe('规则引擎');
+    expect(stewardModelLabel('gemini-flash', true, zh)).toBe('gemini-flash');
+  });
+});

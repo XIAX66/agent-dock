@@ -265,7 +265,14 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
       'output-plugins/OutputPluginsCenterPanel.tsx',
       'output-plugins/SessionOutputPluginsDialog.tsx',
       'rich-markdown/RichBlocks.tsx',
-      'rich-markdown/MathRenderer.tsx'
+      'rich-markdown/MathRenderer.tsx',
+      'decision-inbox/DecisionInboxPanel.tsx',
+      'MultiQuoteSlot.tsx',
+      'BlockQuoteHover.tsx',
+      'copilot-hub/WorkstreamsView.tsx',
+      'copilot-hub/StewardInspector.tsx',
+      'copilot-hub/HubToast.tsx',
+      'copilot-hub/BoardViewTabs.tsx'
     ];
     const webSrc = resolve(__dirname, '..');
     const violations: string[] = [];

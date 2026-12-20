@@ -8,11 +8,13 @@ import {
   ImageDown,
   MessageSquareText,
   RotateCcw,
-  ScrollText
+  ScrollText,
+  TextQuote
 } from 'lucide-react';
 import { bi } from '../../i18n';
 import { copyText } from '../../session-context-menu';
 import { findMessageContextMeta } from '../dom-registries';
+import { findQuotableBlock, quotableBlockLabel } from '../../quote-blocks';
 import type { ContextMenuEntry, ContextMenuEnvironment, ContextMenuPoint, ContextMenuSpec } from '../types';
 
 export function resolveMessageTurnContextMenu(params: {
@@ -95,6 +97,20 @@ export function resolveMessageTurnContextMenu(params: {
         onSelect: () => scope.onRefillInput(rawMarkdown)
       });
     } else {
+      // 块级一键引用：右键命中段落 / 列表项 / 代码块时直接整段收进多段引用构造器。
+      const block = findQuotableBlock(target);
+      if (block) {
+        const zhLabel = quotableBlockLabel(block.kind, 'zh-CN');
+        const enLabel = quotableBlockLabel(block.kind, 'en-US');
+        entries.push({
+          kind: 'item',
+          id: 'msg-quote-block',
+          testId: 'cm-msg-quote-block',
+          label: bi(`引用此${zhLabel}`, `Quote This ${enLabel}`, locale),
+          icon: TextQuote,
+          onSelect: () => scope.onQuoteReply(block.text, bi(zhLabel, enLabel, locale))
+        });
+      }
       entries.push({
         kind: 'item',
         id: 'msg-quote-full',

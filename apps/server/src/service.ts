@@ -31,6 +31,7 @@ import { AskUserQuestionService } from './ask-user-question.js';
 import { OutputPluginService } from './output-plugins/index.js';
 import { NotificationService } from './notifications/service.js';
 import { BoardService } from './boards/service.js';
+import { CopilotHubService } from './copilot-hub/index.js';
 import { ThemeService } from './themes/service.js';
 import { LarkAvatarService } from './lark-avatar/service.js';
 import { createLarkAvatarCardBridge } from './lark-avatar/card.js';
@@ -173,6 +174,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
   let schedules: ScheduleService | undefined;
   let notifications: NotificationService | undefined;
   let boards: BoardService | undefined;
+  let copilotHub: CopilotHubService | undefined;
   let themes: ThemeService | undefined;
   let larkAvatar: LarkAvatarService | undefined;
   let keepAwake: KeepAwakeService | undefined;
@@ -343,6 +345,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
           data: { taskId: task.id, sessionId: task.sessionId, ownerSessionId: task.ownerSessionId, state: task.state, timestamp: task.updatedAt }
         });
         larkTaskMutatedHook?.(task);
+        copilotHub?.notifyTaskMutated(task);
       },
       onTaskReleased: task => {
         boards?.hub.broadcast({
@@ -362,6 +365,18 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     });
     await assistant.initialize();
     boards = new BoardService({ repos, runtime, assistant });
+    // Copilot Hub：决策收件箱 + 看板管家（独立受约束后台服务，优先路由轻量模型端点，未配置时走确定性规则引擎）。
+    copilotHub = new CopilotHubService({
+      databaseUrl: config.databaseUrl,
+      outputPlugins,
+      listSessionTasks: sessionId => repos.tasks.listBySession(sessionId),
+      listAssistantTasks: () => assistant?.listTasks() ?? [],
+      mainSessionId: () => assistant?.mainSessionId,
+      llm,
+      log: { warn: message => console.warn(String(message)) }
+    });
+    outputPlugins.onInteraction(() => { copilotHub?.notifyInteraction(); });
+    copilotHub.start();
     let openChatService: ReturnType<typeof createLarkCardService> | undefined;
     const openChatLookup = async (openChatId: string) => {
       try {
@@ -427,7 +442,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
         return false;
       }
     });
-    app = await buildApp(runtime, { webRoot, webAuth, shareLinks, schedules, instanceId, config: repos.config, discoverBuiltinAgents: () => builtinAgents(config.defaultCwd, { refresh: true }), ...(assistant ? { assistant } : {}), ...(selfUpdate ? { selfUpdate } : {}), system: { keepAwake, locale: localeService, ...(autostart ? { autostart } : {}) }, executionEngine, nodes, llm: { service: llm }, sideChatConfig, outputPlugins, askUserQuestion, notifications, boards, themes, taskRecovery, lark: { env, config: repos.config, agents: repos.agents, cardMappings: repos.channelMappings, runtime, agentTools, turnTracker: larkTurnTracker, listeningDisabled: env.AGENTDOCK_DISABLE_LARK_LISTENER === 'true', onHandoverCacheSyncReady: sync => { larkHandoverRuntimeSync = sync; }, onTaskMutatedHandlerReady: handler => { larkTaskMutatedHook = handler; } }, larkAvatar });
+    app = await buildApp(runtime, { webRoot, webAuth, shareLinks, schedules, instanceId, config: repos.config, discoverBuiltinAgents: () => builtinAgents(config.defaultCwd, { refresh: true }), ...(assistant ? { assistant } : {}), ...(selfUpdate ? { selfUpdate } : {}), system: { keepAwake, locale: localeService, ...(autostart ? { autostart } : {}) }, executionEngine, nodes, llm: { service: llm }, sideChatConfig, outputPlugins, askUserQuestion, notifications, boards, copilotHub, themes, taskRecovery, lark: { env, config: repos.config, agents: repos.agents, cardMappings: repos.channelMappings, runtime, agentTools, turnTracker: larkTurnTracker, listeningDisabled: env.AGENTDOCK_DISABLE_LARK_LISTENER === 'true', onHandoverCacheSyncReady: sync => { larkHandoverRuntimeSync = sync; }, onTaskMutatedHandlerReady: handler => { larkTaskMutatedHook = handler; } }, larkAvatar });
     // 先静默 Fastify 在 listen 回调里自动打印的 "Server listening at ..."，
     // 待回环 /health 实例归属自检真正通过后再恢复日志并输出，杜绝任何假成功日志。
     const previousLogLevel = typeof app.log.level === 'string' ? app.log.level : undefined;
@@ -508,6 +523,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       keepAwake?.close();
       localeService?.close();
       boards?.close();
+      copilotHub?.stop();
       themes?.close();
       await selfUpdate?.close();
       await nodes?.close();

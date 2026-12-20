@@ -93,7 +93,7 @@ export interface SessionContextMenuScope {
   remoteOnlyReason?: 'remote_node' | 'ssh';
   openers?: SystemOpenersResponse;
   onRefreshOpeners?(): void;
-  onQuoteReply(text: string): void;
+  onQuoteReply(text: string, label?: string): void;
   onRefillInput(text: string): void;
   onSearchInSession(query: string): void;
   onExportSelectionImage(payload: SelectionExportPayload): void;

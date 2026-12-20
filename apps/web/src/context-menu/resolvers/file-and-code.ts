@@ -6,11 +6,12 @@ import {
   CornerDownRight,
   Download,
   Eye,
-  FolderOpen,
   RefreshCw,
   TextSelect
 } from 'lucide-react';
+import { createElement } from 'react';
 import type { Locale, SystemOpenerApp, SystemOpenersResponse } from '@agent-dock/agent-dock-shared';
+import { OpenerAppIcon } from '../../OpenWorkspaceButton';
 import { api } from '../../api';
 import { bi, tWeb } from '../../i18n';
 import { isPdfFilePath } from '../../paper-reading/paper-utils';
@@ -32,7 +33,7 @@ import {
   type TimelinePathTarget
 } from '../../timeline-path-context';
 import { shortcutLabel } from '../../useShortcuts';
-import type { ContextMenuEntry, ContextMenuEnvironment, ContextMenuPoint, ContextMenuSpec } from '../types';
+import type { ContextMenuEntry, ContextMenuEnvironment, ContextMenuIcon, ContextMenuPoint, ContextMenuSpec } from '../types';
 
 export function compactPathHeader(target: Pick<TimelinePathTarget, 'path' | 'line'>): string {
   const raw = target.path.replace(/[\\/]+$/, '') || target.path;
@@ -65,6 +66,18 @@ export interface BuildFilePathEntriesOptions {
  * - 在右侧面板预览 / 在阅读模式打开（PDF）
  * - 复制完整路径 +（相对路径与完整路径不同时）复制相对路径
  */
+const openerIconCache = new Map<string, ContextMenuIcon>();
+/** 菜单里的「用 XX 打开」沿用顶栏同款可识别应用图标（Cursor / VS Code / Finder…），与打开工作区按钮保持一致。 */
+function openerIcon(app: Pick<SystemOpenerApp, 'id' | 'kind'>): ContextMenuIcon {
+  const key = `${app.kind}:${app.id}`;
+  const cached = openerIconCache.get(key);
+  if (cached) return cached;
+  const Icon: ContextMenuIcon = ({ size, className }) => createElement(OpenerAppIcon, { app, size, className });
+  Icon.displayName = `OpenerIcon(${app.id})`;
+  openerIconCache.set(key, Icon);
+  return Icon;
+}
+
 export function buildFilePathMenuEntries(options: BuildFilePathEntriesOptions): ContextMenuEntry[] {
   const {
     target,
@@ -131,7 +144,7 @@ export function buildFilePathMenuEntries(options: BuildFilePathEntriesOptions): 
         id: 'path-open-preferred',
         testId: 'timeline-path-menu-open-editor',
         label: formatOpenWithAppLabel(preferredEditor, openers.platform, locale),
-        icon: Code2,
+        icon: openerIcon(preferredEditor),
         hint: target.line !== undefined ? `:${target.line}` : undefined,
         onSelect: ctx => runOpen('open', preferredEditor, false, ctx.notify)
       });
@@ -143,7 +156,7 @@ export function buildFilePathMenuEntries(options: BuildFilePathEntriesOptions): 
         id: `path-open-${editor.id}`,
         testId: `timeline-path-menu-open-${editor.id}`,
         label: localizeOpenerName(editor, openers.platform, locale),
-        icon: Code2,
+        icon: openerIcon(editor),
         onSelect: (ctx: { notify(text: string, tone?: 'info' | 'success' | 'error'): void }) =>
           runOpen('open', editor, true, ctx.notify)
       })),
@@ -152,7 +165,7 @@ export function buildFilePathMenuEntries(options: BuildFilePathEntriesOptions): 
             kind: 'item' as const,
             id: `path-open-${fileManager.id}`,
             label: localizeOpenerName(fileManager, openers.platform, locale),
-            icon: FolderOpen,
+            icon: openerIcon(fileManager),
             onSelect: (ctx: { notify(text: string, tone?: 'info' | 'success' | 'error'): void }) =>
               runOpen('reveal', fileManager, false, ctx.notify)
           }]
@@ -189,7 +202,7 @@ export function buildFilePathMenuEntries(options: BuildFilePathEntriesOptions): 
       id: 'path-reveal',
       testId: 'timeline-path-menu-reveal',
       label: formatRevealInFileManagerLabel(openers.platform, target.isDirectory, locale),
-      icon: FolderOpen,
+      icon: openerIcon(fileManager ?? { id: 'file_manager', kind: 'file_manager' }),
       onSelect: ctx => runOpen('reveal', fileManager, false, ctx.notify)
     });
   } else if (!canOpenLocally && remoteOnlyReason && !openWithSectionOnly) {

@@ -9,6 +9,10 @@
 import type { FastifyInstance } from 'fastify';
 import {
   ASK_USER_QUESTION_ANSWER_ORIGIN,
+  BATCH_INTERACTION_ORIGIN,
+  makeId,
+  type BatchInteractionItemInput,
+  type BatchInteractionResult,
   ASK_USER_QUESTION_CONFIG_KEY,
   askUserQuestionAnswerItemSchema,
   askUserQuestionConfigSchema,
@@ -182,6 +186,37 @@ const webInteractBodySchema = z.object({
   actionLabel: z.string().trim().max(200).optional(),
   fields: z.array(declarativeInteractionFieldSchema).optional(),
   note: z.string().trim().max(4_000).optional(),
+  mode: z.enum(['queue', 'interrupt']).optional(),
+  clientMessageId: z.string().trim().min(1).max(200).optional()
+});
+
+interface BuiltInteractionPayload {
+  payload: unknown;
+  serializedPrompt: string;
+  agentPrompt: string;
+  origin: string;
+  defaultClientMessageId: string;
+  skipDispatch?: boolean;
+}
+
+const batchInteractItemSchema = z.object({
+  pluginId: z.string().trim().min(1).max(160),
+  instanceId: z.string().trim().min(1).max(200),
+  title: z.string().trim().max(300).optional(),
+  answers: z.array(askUserQuestionAnswerItemSchema).optional(),
+  decision: z.enum(confirmActionDecisions).optional(),
+  decisionLabel: z.string().trim().max(120).optional(),
+  risk: z.enum(confirmActionRisks).optional(),
+  comment: z.string().trim().max(4_000).optional(),
+  actionValue: z.string().trim().max(200).optional(),
+  actionLabel: z.string().trim().max(200).optional(),
+  note: z.string().trim().max(4_000).optional()
+});
+
+const batchInteractBodySchema = z.object({
+  items: z.array(batchInteractItemSchema).min(1).max(20),
+  note: z.string().trim().max(4_000).optional(),
+  source: z.enum(['web', 'assistant']).optional(),
   mode: z.enum(['queue', 'interrupt']).optional(),
   clientMessageId: z.string().trim().min(1).max(200).optional()
 });
@@ -1023,6 +1058,136 @@ export class OutputPluginService {
     };
   }
 
+  /**
+   * 决策收件箱「聚合作答」：一次性锁定多张卡片并只派发 1 轮主会话处理。
+   * - 每张卡片仍按原插件规则构建并落盘幂等映射（原对话流卡片随即变为已答态，飞书侧同步锁卡）；
+   * - 已在其他端答过的卡片归入 alreadySubmitted 跳过，绝不整批报错丢草稿；
+   * - 时间线只新增 1 条可读的「已拍板 N 项」回显，发给 Agent 的文本带上每张卡的显式 ID 锚定。
+   */
+  async submitBatch(input: {
+    sessionId: string;
+    items: BatchInteractionItemInput[];
+    note?: string;
+    source?: OutputPluginInteractionSource;
+    mode?: 'queue' | 'interrupt';
+    clientMessageId?: string;
+  }): Promise<BatchInteractionResult> {
+    const sessionId = input.sessionId.trim();
+    if (!sessionId) throw new RuntimeError('INVALID_OUTPUT_PLUGIN_INTERACTION', 'sessionId 不能为空', 400);
+    if (!input.items.length) throw new RuntimeError('EMPTY_BATCH_INTERACTION', '请至少选择一张已填写的卡片', 400);
+    if (input.items.length > 20) throw new RuntimeError('BATCH_INTERACTION_TOO_LARGE', '单次聚合作答最多 20 张卡片', 400);
+    if (this.options.runtime) {
+      const session = await this.options.runtime.getSession(sessionId);
+      if (!session) throw new RuntimeError('SESSION_NOT_FOUND', `Unknown session: ${sessionId}`, 404);
+      if (session.archivedAt) throw new RuntimeError('SESSION_ARCHIVED', '会话已归档，无法提交交互操作', 409);
+    }
+    const source = input.source ?? 'web';
+    const batchId = makeId('batch');
+    const alreadySubmitted: BatchInteractionResult['alreadySubmitted'] = [];
+    const prepared: Array<{
+      canonicalId: string;
+      plugin: OutputPluginDefinition;
+      instanceId: string;
+      title?: string;
+      lockKey: string;
+      built: BuiltInteractionPayload;
+    }> = [];
+    const seen = new Set<string>();
+    for (const item of input.items) {
+      const canonicalId = normalizeOutputPluginId(item.pluginId);
+      const instanceId = item.instanceId.trim();
+      if (!canonicalId || !instanceId) continue;
+      const dedupeKey = `${canonicalId}:${instanceId}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      const plugin = this.registry.get(canonicalId);
+      if (!plugin) throw new RuntimeError('OUTPUT_PLUGIN_NOT_FOUND', `未找到交互插件：${canonicalId}`, 404);
+      const lockKey = `${canonicalId}:${interactionMappingKey(sessionId, instanceId)}`;
+      if (this.inFlightInteractions.has(lockKey)) {
+        alreadySubmitted.push({ pluginId: canonicalId, instanceId, ...(item.title ? { title: item.title } : {}) });
+        continue;
+      }
+      const existing = await this.getSubmittedInteraction(canonicalId, sessionId, instanceId);
+      if (existing) {
+        alreadySubmitted.push({ pluginId: canonicalId, instanceId, ...(item.title ? { title: item.title } : {}) });
+        continue;
+      }
+      const built = this.buildPayload(plugin, {
+        pluginId: canonicalId,
+        sessionId,
+        instanceId,
+        source,
+        ...(item.title ? { title: item.title } : {}),
+        ...(item.answers ? { answers: item.answers } : {}),
+        ...(item.decision ? { decision: item.decision } : {}),
+        ...(item.decisionLabel ? { decisionLabel: item.decisionLabel } : {}),
+        ...(item.risk ? { risk: item.risk } : {}),
+        ...(item.comment ? { comment: item.comment } : {}),
+        ...(item.actionValue ? { actionValue: item.actionValue } : {}),
+        ...(item.actionLabel ? { actionLabel: item.actionLabel } : {}),
+        ...(item.note ? { note: item.note } : {})
+      }, instanceId);
+      prepared.push({ canonicalId, plugin, instanceId, ...(item.title ? { title: item.title } : {}), lockKey, built });
+    }
+    if (!prepared.length) return { batchId, submitted: [], alreadySubmitted };
+
+    for (const entry of prepared) this.inFlightInteractions.add(entry.lockKey);
+    try {
+      const submitted = prepared.map(entry => ({
+        pluginId: entry.canonicalId,
+        instanceId: entry.instanceId,
+        ...(entry.title ? { title: entry.title } : {}),
+        summary: describeInteractionPayload(entry.canonicalId, entry.built.payload)
+      }));
+      const note = input.note?.trim() || undefined;
+      const visible = formatBatchVisiblePrompt(submitted, note);
+      const agentPrompt = formatBatchAgentPrompt(prepared.map(entry => ({
+        pluginId: entry.canonicalId,
+        instanceId: entry.instanceId,
+        title: entry.title,
+        agentText: entry.built.agentPrompt
+      })), note);
+      if (!this.options.runtime) throw new RuntimeError('RUNTIME_UNAVAILABLE', 'AgentDock runtime 尚未就绪', 503);
+      const clientMessageId = input.clientMessageId?.trim()
+        || `batch:${sessionId}:${prepared.map(entry => entry.instanceId).sort().join(',')}`.slice(0, 200);
+      const task = await this.options.runtime.dispatch(
+        sessionId,
+        visible,
+        input.mode ?? 'queue',
+        agentPrompt,
+        undefined,
+        BATCH_INTERACTION_ORIGIN,
+        clientMessageId
+      );
+      for (const entry of prepared) {
+        const key = interactionMappingKey(sessionId, entry.instanceId);
+        if (this.options.channelMappings) {
+          const channel = interactionMappingChannel(entry.canonicalId);
+          await this.options.channelMappings.save({
+            id: `${channel}:${key}`,
+            channel,
+            externalId: key,
+            sessionId,
+            extra: entry.built.serializedPrompt,
+            createdAt: now()
+          });
+        }
+        await Promise.allSettled(
+          [...this.interactionListeners].map(listener => Promise.resolve(listener({
+            pluginId: entry.canonicalId,
+            instanceId: entry.instanceId,
+            sessionId,
+            source,
+            payload: entry.built.payload
+          })))
+        );
+      }
+      return { batchId, submitted, alreadySubmitted, task };
+    } finally {
+      for (const entry of prepared) this.inFlightInteractions.delete(entry.lockKey);
+    }
+  }
+
   async submitInteraction(input: SubmitOutputPluginInteractionInput): Promise<SubmitOutputPluginInteractionResult> {
     const canonicalId = normalizeOutputPluginId(input.pluginId);
     const sessionId = input.sessionId.trim();
@@ -1133,6 +1298,55 @@ export class OutputPluginService {
   }
 }
 
+function describeInteractionPayload(pluginId: string, payload: unknown): string {
+  if (pluginId === BUILTIN_ASK_USER_QUESTION_PLUGIN_ID) {
+    const answers = (payload as AskUserQuestionAnswerPayload).answers ?? [];
+    return answers.map(item => {
+      const parts = [...item.selectedLabels];
+      if (item.otherText) parts.push(item.otherText);
+      return parts.join('、');
+    }).filter(Boolean).join('；');
+  }
+  if (pluginId === BUILTIN_CONFIRM_ACTION_PLUGIN_ID) {
+    const confirm = payload as ConfirmActionInteractionPayload;
+    return `${confirm.decisionLabel}${confirm.comment ? `（${confirm.comment}）` : ''}`;
+  }
+  const declarative = payload as DeclarativeOutputPluginInteractionPayload;
+  const fields = (declarative.fields ?? []).map(field => `${field.label}：${field.displayValue ?? field.value}`);
+  return [declarative.actionLabel, ...fields, declarative.note].filter(Boolean).join('；');
+}
+
+/** 时间线可见文本：一条紧凑的「已拍板 N 项」回显，兼容所有渠道（纯 Markdown）。 */
+export function formatBatchVisiblePrompt(
+  items: Array<{ title?: string; summary: string }>,
+  note?: string
+): string {
+  const lines = items.map(item => `- **${(item.title ?? '').trim() || '待拍板卡片'}**：${item.summary || '已作答'}`);
+  return [
+    `已拍板 ${items.length} 项 · 合并为 1 轮`,
+    '',
+    ...lines,
+    ...(note ? ['', `> ${note.replace(/\n/g, '\n> ')}`] : [])
+  ].join('\n');
+}
+
+/** 发给 Agent 的文本：自然语言 + 显式卡片 ID 锚定，零协议幻觉。 */
+export function formatBatchAgentPrompt(
+  items: Array<{ pluginId: string; instanceId: string; title?: string; agentText: string }>,
+  note?: string
+): string {
+  const blocks = items.map((item, index) => [
+    `### ${index + 1}. [${item.pluginId} · id=${item.instanceId}]「${(item.title ?? '').trim() || item.instanceId}」`,
+    item.agentText.trim()
+  ].join('\n'));
+  return [
+    `用户已在「决策收件箱」一次性答复了以下 ${items.length} 张待拍板卡片。请合并吸收全部决定、一次性统筹推进，无需逐项二次确认：`,
+    '',
+    blocks.join('\n\n'),
+    ...(note ? ['', `用户统一补充说明：${note}`] : [])
+  ].join('\n');
+}
+
 export function registerOutputPluginRoutes(app: FastifyInstance, service: OutputPluginService): void {
   app.get('/api/output-plugins', async () => service.catalog());
   app.put('/api/output-plugins/config', async request => service.saveGlobalConfig(request.body));
@@ -1143,6 +1357,29 @@ export function registerOutputPluginRoutes(app: FastifyInstance, service: Output
     async request => ({
       items: await service.listSessionInteractions(request.params.id)
     })
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/sessions/:id/output-plugins/batch-interact',
+    async (request, reply) => {
+      const parsed = batchInteractBodySchema.safeParse(request.body);
+      if (!parsed.success) {
+        throw new RuntimeError(
+          'INVALID_OUTPUT_PLUGIN_INTERACTION',
+          `聚合作答参数不合法：${parsed.error.issues.map(issue => `${issue.path.join('.') || 'body'} ${issue.message}`).join('；')}`,
+          400
+        );
+      }
+      const result = await service.submitBatch({
+        sessionId: request.params.id,
+        items: parsed.data.items,
+        ...(parsed.data.note ? { note: parsed.data.note } : {}),
+        ...(parsed.data.mode ? { mode: parsed.data.mode } : {}),
+        ...(parsed.data.clientMessageId ? { clientMessageId: parsed.data.clientMessageId } : {}),
+        source: parsed.data.source ?? 'web'
+      });
+      return reply.code(result.submitted.length ? 202 : 200).send(result);
+    }
   );
 
   app.post<{ Params: { id: string; pluginId: string } }>(

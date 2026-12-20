@@ -453,7 +453,11 @@ export class AssistantService {
   private flushTimer?: NodeJS.Timeout;
   private readonly seenRemoteReportIds = new Set<string>();
   /** 远端侧边会话在当前轮内主动调用 `task report --kind done` 后，等待该轮自然归于 idle/completed，避免收尾期的 thinking/running_tool 把 review 误翻回 running。 */
-  private readonly remoteDoneAwaitingIdle = new Set<string>();
+  /**
+   * 侧边会话（本地与远端）已 `task report --kind done` 但本轮尚未真正空闲的事项：
+   * 汇报后同一轮里的收尾 thinking/running_tool 不能把 review 翻回 running，否则本轮结束时会再发一次 review 督办，主会话出现重复卡片。
+   */
+  private readonly doneAwaitingIdle = new Set<string>();
   private mainSessionIdValue?: string;
   /** 按 ownerSessionId 分桶的待发督办信号，支持主会话与任意启用 SuperAgent 的普通会话并行督办。 */
   private readonly pendingSignals = new Map<string, AssistantSignal[]>();
@@ -1839,12 +1843,18 @@ export class AssistantService {
     const task = this.store.findOpenTaskBySession(event.sessionId);
     if (!task || task.nodeId) return;
     const displayTitle = taskDisplayTitle(task);
+    if (isTerminalSessionState(event.state)) {
+      // 本轮真正结束：清掉「已汇报待空闲」守卫，之后用户在侧边会话追问才会正常切回 running。
+      this.doneAwaitingIdle.delete(task.id);
+    }
     if ((event.state === 'thinking' || event.state === 'running_tool') && !task.plan && task.state !== 'running') {
+      if (task.state === 'review' && this.doneAwaitingIdle.has(task.id)) return;
       // 用户直接在新接管或待验收的会话里发了新消息：同步切回 running，待本轮结束后再触发新一轮验收督办。
       const { state: sideUserState } = await this.inspectSideSessionUserState(event.sessionId, task);
       if (this.stopped) return;
       const latest = this.store.getTask(task.id);
       if (!latest || latest.plan || latest.state === 'closed' || latest.state === 'running') return;
+      if (latest.state === 'review' && this.doneAwaitingIdle.has(latest.id)) return;
       latest.state = 'running';
       latest.staleNotifiedAt = undefined;
       beginTaskRun(latest);
@@ -2100,7 +2110,9 @@ export class AssistantService {
     const entries = [...this.pendingSignals.entries()];
     this.pendingSignals.clear();
 
-    for (const [ownerSessionId, ownerSignals] of entries) {
+    for (const [ownerSessionId, rawOwnerSignals] of entries) {
+      // 同一合并窗口内同一事项同类信号只保留最新一条，主会话卡片流零重复噪音。
+      const ownerSignals = dedupeSignalsByFingerprint(rawOwnerSignals);
       if (!ownerSignals.length) continue;
       // 非主会话若已归档或被删，安全记录日志后丢弃，绝不误串回全局主会话。
       const ownerSession = await this.repos.sessions.get(ownerSessionId).catch(() => undefined);
@@ -2134,9 +2146,9 @@ export class AssistantService {
           const queued = tasks.find(task => task.status === 'queued' && task.origin === 'injected');
           const cachedBatch = this.queuedInjectedBatch.get(ownerSessionId);
           if (queued && (!cachedBatch || cachedBatch.taskId !== queued.id || cachedBatch.replyContextKey === ctxKey)) {
-            const mergedSignals = cachedBatch && cachedBatch.sessionId === ownerSessionId && cachedBatch.taskId === queued.id
+            const mergedSignals = dedupeSignalsByFingerprint(cachedBatch && cachedBatch.sessionId === ownerSessionId && cachedBatch.taskId === queued.id
               ? [...cachedBatch.signals, ...signals]
-              : [...signals];
+              : [...signals]);
             const { visible, full } = this.formatSignalsPayload(mergedSignals);
             try {
               await this.runtime.updateQueued(ownerSessionId, queued.id, visible, full);
@@ -2249,14 +2261,14 @@ export class AssistantService {
       || event.state === 'failed'
       || event.state === 'interrupted'
     ) {
-      this.remoteDoneAwaitingIdle.delete(task.id);
+      this.doneAwaitingIdle.delete(task.id);
     }
 
     if ((event.state === 'thinking' || event.state === 'running_tool') && !task.plan && task.state !== 'running') {
-      if (task.state === 'review' && this.remoteDoneAwaitingIdle.has(task.id)) return;
+      if (task.state === 'review' && this.doneAwaitingIdle.has(task.id)) return;
       const latest = this.store.getTask(task.id);
       if (!latest || latest.plan || latest.state === 'closed' || latest.state === 'running') return;
-      if (latest.state === 'review' && this.remoteDoneAwaitingIdle.has(latest.id)) return;
+      if (latest.state === 'review' && this.doneAwaitingIdle.has(latest.id)) return;
       latest.state = 'running';
       latest.staleNotifiedAt = undefined;
       beginTaskRun(latest);
@@ -2370,7 +2382,7 @@ export class AssistantService {
     const baseDetail = `${payload.text}${payload.evidence ? `（证据：${payload.evidence}）` : ''}`;
 
     if (payload.reportKind === 'done') {
-      this.remoteDoneAwaitingIdle.add(task.id);
+      this.doneAwaitingIdle.add(task.id);
       if (task.state === 'running') {
         task.state = 'review';
         finishTaskRun(task);
@@ -2413,11 +2425,11 @@ export class AssistantService {
           || remoteSession.state === 'failed'
           || remoteSession.state === 'interrupted'
         ) {
-          this.remoteDoneAwaitingIdle.delete(latestTask.id);
+          this.doneAwaitingIdle.delete(latestTask.id);
         }
         const shouldFlipToRunning = (remoteSession.state === 'thinking' || remoteSession.state === 'running_tool')
           && latestTask.state !== 'running'
-          && !(latestTask.state === 'review' && this.remoteDoneAwaitingIdle.has(latestTask.id));
+          && !(latestTask.state === 'review' && this.doneAwaitingIdle.has(latestTask.id));
         if (
           remoteSession.state === 'waiting_for_permission'
           || remoteSession.state === 'failed'
@@ -2447,11 +2459,14 @@ export class AssistantService {
       const session = await this.repos.sessions.get(task.sessionId);
       if (!session) continue;
       const displayTitle = taskDisplayTitle(task);
+      if (isTerminalSessionState(session.state)) this.doneAwaitingIdle.delete(task.id);
       if ((session.state === 'thinking' || session.state === 'running_tool') && !task.plan && task.state !== 'running') {
+        if (task.state === 'review' && this.doneAwaitingIdle.has(task.id)) continue;
         const { state: sideUserState } = await this.inspectSideSessionUserState(task.sessionId, task);
         if (this.stopped) return;
         const latest = this.store.getTask(task.id);
         if (!latest || latest.plan || latest.state === 'closed' || latest.state === 'running') continue;
+        if (latest.state === 'review' && this.doneAwaitingIdle.has(latest.id)) continue;
         latest.state = 'running';
         latest.staleNotifiedAt = undefined;
         beginTaskRun(latest);
@@ -3718,7 +3733,7 @@ export class AssistantService {
       this.markUserPauseResumed(task, activePause);
       task.state = 'closed'; task.outcome = 'accepted'; task.closedAt = now();
       task.staleNotifiedAt = undefined;
-      this.remoteDoneAwaitingIdle.delete(task.id);
+      this.doneAwaitingIdle.delete(task.id);
       this.recentSignals.delete(`stale_waiting:${task.id}`);
       finishTaskRun(task);
       this.store.saveTask(task);
@@ -3731,7 +3746,7 @@ export class AssistantService {
       this.markUserPauseResumed(task, activePause);
       task.state = 'closed'; task.outcome = 'cancelled'; task.closedAt = now();
       task.staleNotifiedAt = undefined;
-      this.remoteDoneAwaitingIdle.delete(task.id);
+      this.doneAwaitingIdle.delete(task.id);
       this.recentSignals.delete(`stale_waiting:${task.id}`);
       if (resolvedClosure.supersededBy) task.supersededBy = resolvedClosure.supersededBy;
       if (resolvedClosure.externalRef) task.externalRef = resolvedClosure.externalRef;
@@ -3774,7 +3789,7 @@ export class AssistantService {
       return enriched;
     }
     if (!task.sessionId) throw new Error('事项没有关联的侧边会话，无法返工');
-    this.remoteDoneAwaitingIdle.delete(task.id);
+    this.doneAwaitingIdle.delete(task.id);
     task.round += 1;
     task.state = 'running';
     task.staleNotifiedAt = undefined;
@@ -3896,7 +3911,7 @@ export class AssistantService {
         };
       }
       if (task.archivedAt) this.store.unarchiveTasks([task.id], now());
-      this.remoteDoneAwaitingIdle.delete(task.id);
+      this.doneAwaitingIdle.delete(task.id);
       const wasRunning = task.state === 'running';
       task.state = 'running';
       if (!wasRunning) {
@@ -4047,7 +4062,7 @@ export class AssistantService {
       task.doneWhen.length ? '沿用原事项的验收标准；完成后逐条给出证据。' : '完成后请给出清晰结果与验证证据。'
     ].join('\n');
     if (task.nodeId && this.nodes) {
-      this.remoteDoneAwaitingIdle.delete(task.id);
+      this.doneAwaitingIdle.delete(task.id);
       let remoteSession = task.sessionId
         ? await getRemoteSession(this.nodes, task.nodeId, task.sessionId)
         : undefined;
@@ -4218,6 +4233,8 @@ export class AssistantService {
       ? `；侧边会话最新用户原话：${sideUserState.activePause.summary}；该暂停指令优先于旧的继续要求，禁止按旧指令自动续跑，先汇报现状并等用户明确要求恢复后再继续`
       : '';
     if (kind === 'done') {
+      // 汇报通常发生在本轮收尾的工具调用里：会话真正空闲前不再因 thinking/running_tool 翻回 running。
+      if (!sideUserState.activePause) this.doneAwaitingIdle.add(task.id);
       if (task.state === 'running' || pauseChanged) {
         if (task.state === 'running') {
           task.state = 'review';
@@ -4248,7 +4265,7 @@ export class AssistantService {
     task.state = 'closed'; task.outcome = 'cancelled'; task.closedAt = now();
     task.staleNotifiedAt = undefined;
     this.taskFailoverPlans.delete(task.id);
-    this.remoteDoneAwaitingIdle.delete(task.id);
+    this.doneAwaitingIdle.delete(task.id);
     this.recentSignals.delete(`stale_waiting:${task.id}`);
     if (resolvedClosure.supersededBy) task.supersededBy = resolvedClosure.supersededBy;
     if (resolvedClosure.externalRef) task.externalRef = resolvedClosure.externalRef;
@@ -4971,4 +4988,15 @@ async function runWatchCommand(watch: WatchRecord): Promise<WatchCommandResult> 
     });
     child.on('close', (code, signal) => finish({ exitCode: code, signal }));
   });
+}
+
+function isTerminalSessionState(state: Session['state']): boolean {
+  return state === 'idle' || state === 'completed' || state === 'stopped' || state === 'failed' || state === 'interrupted';
+}
+
+/** 按 fingerprint（kind + 事项）去重，保留最后到达的一条，顺序按其最后出现位置。 */
+export function dedupeSignalsByFingerprint<T extends { fingerprint?: string }>(signals: readonly T[]): T[] {
+  const lastIndex = new Map<string, number>();
+  signals.forEach((signal, index) => { if (signal.fingerprint) lastIndex.set(signal.fingerprint, index); });
+  return signals.filter((signal, index) => !signal.fingerprint || lastIndex.get(signal.fingerprint) === index);
 }

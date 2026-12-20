@@ -93,8 +93,8 @@ export function CompanionHeader({ agentId, agentName, agentSlot }: { agentId: st
           <AgentIcon agentId={agentId} agentName={agentName} size={13}/>
           <span className="min-w-0 truncate max-sm:hidden">{agentName ?? agentId}</span>
         </>}
-        <span className="shrink-0 text-zinc-300">·</span>
-        <span className={`min-w-0 flex-1 truncate ${info.busy ? 'ui-shimmer-text' : ''}`}>{info.status}</span>
+        <span className="shrink-0 text-zinc-300 max-sm:hidden">·</span>
+        <span className={`min-w-0 flex-1 truncate max-sm:hidden ${info.busy ? 'ui-shimmer-text' : ''}`}>{info.status}</span>
       </div>
       {rename.error && <div className="text-[11px] text-red-600">{rename.error.message}</div>}
     </div>

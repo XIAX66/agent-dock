@@ -70,7 +70,14 @@ const files = [
   'SelectionImageExportDialog.tsx',
   'rich-markdown/RichBlocks.tsx',
   'paper-reading/PaperReaderPanel.tsx',
-  'paper-reading/PdfPageCanvas.tsx'
+  'paper-reading/PdfPageCanvas.tsx',
+  'decision-inbox/DecisionInboxPanel.tsx',
+  'MultiQuoteSlot.tsx',
+  'BlockQuoteHover.tsx',
+  'copilot-hub/WorkstreamsView.tsx',
+  'copilot-hub/StewardInspector.tsx',
+  'copilot-hub/HubToast.tsx',
+  'copilot-hub/BoardViewTabs.tsx'
 ];
 
 const read = (name: string) => readFileSync(join(sourceDir, name), 'utf8');

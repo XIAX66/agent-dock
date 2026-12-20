@@ -27,12 +27,15 @@ export function SelectionQuotePopover({
   containerRef,
   enabled = true,
   canQuote = true,
+  quoteCount = 0,
   onQuote,
   onExportImage
 }: {
   containerRef: RefObject<HTMLElement | null>;
   enabled?: boolean;
   canQuote?: boolean;
+  /** 已累加的引用段数：> 0 时按钮提示「加入引用 · 第 N 段」，强化累加不覆盖的心智。 */
+  quoteCount?: number;
   onQuote(text: string): void;
   onExportImage?(payload: SelectionExportPayload): void;
 }) {
@@ -207,7 +210,7 @@ export function SelectionQuotePopover({
           className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-900 active:scale-[0.98]"
         >
           <CornerDownRight size={13} className="shrink-0 text-zinc-500" />
-          <span>{L("引用回复", "Quote Reply")}</span>
+          <span>{quoteCount > 0 ? L(`加入引用 · 第 ${quoteCount + 1} 段`, `Add quote · #${quoteCount + 1}`) : L("引用回复", "Quote Reply")}</span>
         </button>
       )}
       {canQuote && onExportImage && (

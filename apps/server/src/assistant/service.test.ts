@@ -1169,6 +1169,43 @@ describe('AssistantService', () => {
     expect(service.getTask(task.id)?.state).toBe('review');
   });
 
+  it('does not emit a second [review] when a local side session keeps working after task report --kind done', async () => {
+    const { repos, service, runtime } = harness();
+    await service.initialize();
+    const main = await mainSession(repos);
+    await service.setMainSession(main.id);
+    const task = await service.startTask({ title: '防重督办', doneWhen: ['只督办一次'], agentId: 'claude' });
+    const sideId = task.sessionId!;
+    const before = runtime.dispatch.mock.calls.length;
+
+    await service.reportTask(sideId, 'done', '已完成', 'vitest 通过');
+    // 汇报后同一轮的收尾工具调用：不能把 review 翻回 running。
+    await service.handleStatus({ sessionId: sideId, state: 'running_tool' });
+    expect(service.getTask(task.id)?.state).toBe('review');
+    await service.handleStatus({ sessionId: sideId, state: 'thinking' });
+    await service.handleStatus({ sessionId: sideId, state: 'completed' });
+    await service.flushNow();
+
+    const reviewDispatches = runtime.dispatch.mock.calls.slice(before)
+      .filter(call => String(call[3] ?? '').includes('[review]'));
+    expect(reviewDispatches).toHaveLength(1);
+    expect(String(reviewDispatches[0]![3]).match(/\[review\]/g)).toHaveLength(1);
+
+    // 本轮空闲后用户在侧边会话追问：守卫已释放，正常切回 running。
+    await service.handleStatus({ sessionId: sideId, state: 'thinking' });
+    expect(service.getTask(task.id)?.state).toBe('running');
+  });
+
+  it('dedupes same-fingerprint signals inside one flush window', async () => {
+    const { dedupeSignalsByFingerprint } = await import('./service.js');
+    const out = dedupeSignalsByFingerprint([
+      { fingerprint: 'review:a', detail: 'old' },
+      { fingerprint: 'needs_you:b', detail: 'b' },
+      { fingerprint: 'review:a', detail: 'new' }
+    ]);
+    expect(out.map(item => item.detail)).toEqual(['b', 'new']);
+  });
+
   it('guides the main session to answer technical side-session questions directly and escalate product decisions', () => {
     const prompt = buildMainSystemPrompt();
     expect(prompt).toContain('先看督办信号里的最后回复摘要');
