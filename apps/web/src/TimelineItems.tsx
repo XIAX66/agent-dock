@@ -20,7 +20,7 @@ import {
 import { Spinner } from './Loaders';
 import { buildActivitySteps, isTerminalToolStatus, thinkingTitle, EMOJI_TRIGGER_ORIGIN, eventRenderSignature, groupRenderSignature, sanitizeTerminalPreviewText, type ActivityStep, type TimelineActivityGroup, type TimelineEvent } from './timeline';
 import { extractBubbleInjection, type BubbleInjection } from './bubble-injection';
-import { formatApproxTokens } from './composer-utils';
+import { useApproxTokens } from './token-count';
 import { MarkdownContent } from './MarkdownContent';
 import { AssistantMarkdown, ThinkingMarkdown } from './TypewriterText';
 import { defaultWebOutputPluginRendererRegistry } from './output-plugins/registry';
@@ -794,6 +794,7 @@ const PermissionCard = memo(function PermissionCard({
 function BubbleInjectionBlock({ injection, labelOverride }: { injection: BubbleInjection; labelOverride?: string }) {
   const L = useBi();
   const locale = useLocale();
+  const approxTokens = useApproxTokens(injection.text, locale);
   const [open, setOpen] = useState(false);
   const label = labelOverride ?? (injection.kind === 'prefix' ? L("注入", "Injected") : L("实际发送", "Actual prompt"));
   const summary = injection.tags.length ? injection.tags.join(' · ') : L("系统注入", "System Injection");
@@ -802,7 +803,7 @@ function BubbleInjectionBlock({ injection, labelOverride }: { injection: BubbleI
       <Sparkles size={12} className="shrink-0 text-zinc-400"/>
       <span className="shrink-0 font-medium text-zinc-700">{label}</span>
       <span className="min-w-0 flex-1 truncate text-zinc-500">{summary}</span>
-      <span className="shrink-0 tabular-nums text-[11px] text-zinc-400">{formatApproxTokens(injection.text, locale)}</span>
+      <span className="shrink-0 tabular-nums text-[11px] text-zinc-400" title={approxTokens.title}>{approxTokens.label}</span>
       <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${open ? 'rotate-90' : ''}`}/>
     </button>
     <Disclosure open={open} unmountOnClose>
@@ -883,6 +884,7 @@ const AssistantReplyBubble = memo(function AssistantReplyBubble({
 export const SystemPromptBubble = memo(function SystemPromptBubble({ prompt, forceOpen = false }: { prompt: string; forceOpen?: boolean }) {
   const L = useBi();
   const locale = useLocale();
+  const approxTokens = useApproxTokens(prompt, locale);
   const [open, setOpen] = useState(forceOpen);
   useEffect(() => {
     if (forceOpen) setOpen(true);
@@ -892,7 +894,7 @@ export const SystemPromptBubble = memo(function SystemPromptBubble({ prompt, for
       <button type="button" data-timeline-disclosure aria-expanded={open} onClick={() => setOpen(value => !value)} className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-[12px] text-zinc-600 transition-colors hover:bg-zinc-100/80 hover:text-zinc-900">
         <Sparkles size={12} className="shrink-0 text-zinc-400"/>
         <span className="shrink-0 font-medium text-zinc-700">{L("会话 System Prompt", "Session System Prompt")}</span>
-        <span className="shrink-0 tabular-nums text-[11px] text-zinc-400">{formatApproxTokens(prompt, locale)}</span>
+        <span className="shrink-0 tabular-nums text-[11px] text-zinc-400" title={approxTokens.title}>{approxTokens.label}</span>
         <ChevronRight size={12} className={`ml-auto shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${open ? 'rotate-90' : ''}`}/>
       </button>
       <Disclosure open={open} unmountOnClose>

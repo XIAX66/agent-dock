@@ -68,7 +68,7 @@ import {
 } from './lark-regex-trigger-utils';
 import './lark-regex-trigger.css';
 import { bi, useBi, useLocale } from './i18n';
-import { formatApproxTokens } from './composer-utils';
+import { useApproxTokens } from './token-count';
 
 interface LarkRegexTriggerDialogProps {
   onClose(): void;
@@ -434,6 +434,7 @@ export function LarkRegexTriggerDialog({
   const [memberSearch, setMemberSearch] = useState('');
   const [manualIgnoredId, setManualIgnoredId] = useState('');
   const [promptTemplate, setPromptTemplate] = useState(FALLBACK_PROMPT_TEMPLATES[0]!.promptTemplate);
+  const promptTemplateTokens = useApproxTokens(promptTemplate, locale);
   const [presetId, setPresetId] = useState<string | undefined>(FALLBACK_PROMPT_TEMPLATES[0]!.id);
   const [aiRegexExplanation, setAiRegexExplanation] = useState<string | undefined>();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -2699,8 +2700,8 @@ export function LarkRegexTriggerDialog({
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] tabular-nums text-zinc-500">
-              {formatApproxTokens(promptTemplate, locale)}
+            <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] tabular-nums text-zinc-500" title={promptTemplateTokens.title}>
+              {promptTemplateTokens.label}
             </span>
             <button
               type="button"

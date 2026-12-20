@@ -79,6 +79,7 @@ export default defineConfig({
         manualChunks(id) {
           if (id.includes('/prism-react-renderer/')) return 'syntax-highlighter';
           if (id.includes('/pdfjs-dist/')) return 'pdfjs';
+          if (id.includes('/gpt-tokenizer/')) return 'tokenizer-o200k';
         }
       }
     }

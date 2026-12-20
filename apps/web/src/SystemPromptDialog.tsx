@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, X } from 'lucide-react';
 import type { Session } from './api';
 import { copyText } from './session-context-menu';
-import { formatApproxTokens } from './composer-utils';
+import { useApproxTokens } from './token-count';
 import { IconButton } from './ui-controls';
 import { useModalFocusTrap } from './useModalFocusTrap';
 import { useBi } from './i18n';
@@ -14,6 +14,7 @@ import { useBi } from './i18n';
 export function SystemPromptDialog({ session, onClose }: { session: Session; onClose(): void }) {
   const L = useBi();
   const prompt = session.systemPrompt ?? '';
+  const approxTokens = useApproxTokens(prompt);
   const hasPrompt = Boolean(prompt.trim());
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string>();
@@ -79,8 +80,8 @@ export function SystemPromptDialog({ session, onClose }: { session: Session; onC
           {hasPrompt ? prompt : <span className="text-zinc-400">{L("当前会话暂无系统提示词。", "No system prompt configured for this session.")}</span>}
         </pre>
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-[12px] text-zinc-500">
-          <span className="tabular-nums">
-            {copyError ? <span role="alert" className="text-red-600">{copyError}</span> : L(`${formatApproxTokens(prompt, 'zh-CN')} · 已创建会话的提示词不可修改`, `${formatApproxTokens(prompt, 'en-US')} · Prompt cannot be edited after creation`)}
+          <span className="tabular-nums" title={copyError ? undefined : approxTokens.title}>
+            {copyError ? <span role="alert" className="text-red-600">{copyError}</span> : `${approxTokens.label} · ${L('已创建会话的提示词不可修改', 'Prompt cannot be edited after creation')}`}
           </span>
           <button
             type="button"

@@ -3,7 +3,7 @@ import CodeMirror, { EditorView } from '@uiw/react-codemirror';
 import { markdownLanguage } from '@codemirror/lang-markdown';
 import { Eye, Pencil } from 'lucide-react';
 import { useBi, useLocale } from './i18n';
-import { formatApproxTokens } from './composer-utils';
+import { useApproxTokens } from './token-count';
 import { MarkdownContent } from './MarkdownContent';
 import { AiTextAssistControl, useAiFlash } from './AiTextAssist';
 
@@ -34,6 +34,7 @@ export default function PromptEditor({ value, onChange, aiContext, resetKey }: {
 }) {
   const L = useBi();
   const locale = useLocale();
+  const approxTokens = useApproxTokens(value, locale);
   const [mode, setMode] = useState<'edit' | 'preview'>('edit');
   const flash = useAiFlash();
   const extensions = useMemo(() => [
@@ -68,7 +69,7 @@ export default function PromptEditor({ value, onChange, aiContext, resetKey }: {
           testId="lark-pre-inject-ai"
         />
       )}
-      <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums pr-1 text-[12px] text-zinc-400">{formatApproxTokens(value, locale)}</span>
+      <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums pr-1 text-[12px] text-zinc-400" title={approxTokens.title}>{approxTokens.label}</span>
     </div>
     {mode === 'edit'
       ? <CodeMirror theme="none" value={value} onChange={onChange} height="auto" minHeight="120px" maxHeight="360px" extensions={extensions} basicSetup={setup} indentWithTab={false} placeholder={L('例如：每轮结束时在合适的地方回复发起轮次的用户，并尽量 @ ta，回复尽量简短。', 'e.g. Reply to the user who started the turn when appropriate, @mention them if helpful, and keep responses concise.')}/>
