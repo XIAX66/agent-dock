@@ -157,6 +157,8 @@ export function logVerb(action: string, L: (zh: string, en: string) => string): 
     case 'regenerate': return L('静默换代', 'Silent handoff');
     case 'correction': return L('收到纠偏', 'Correction noted');
     case 'close': return L('你确认完结', 'You closed it');
+    case 'batch_close': return L('确认批量完结', 'Batch closed');
+    case 'archive_sessions': return L('归档关联会话', 'Archived sessions');
     case 'reopen': return L('重新打开', 'Reopened');
     case 'user_edit': return L('你改了事项', 'You edited it');
     case 'toggle_on': return L('开启管家', 'Enabled steward');
@@ -166,7 +168,6 @@ export function logVerb(action: string, L: (zh: string, en: string) => string): 
     case 'regular_sessions_on': return L('纳管普通会话', 'Tracking regular sessions');
     case 'regular_sessions_off': return L('停管普通会话', 'Stopped regular sessions');
     case 'stop': return L('手动停止', 'Stopped run');
-    case 'archive_sessions': return L('归档会话', 'Archived sessions');
     default: return action;
   }
 }

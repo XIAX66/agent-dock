@@ -3485,6 +3485,41 @@ export class AgentDockRuntime {
       }
     }
   }
+  /** 取消归档：清空 archivedAt 恢复会话可见与可用（供管家批量完结撤销等无损回退使用）。 */
+  async unarchive(id: string): Promise<Session> {
+    const session = await this.repos.sessions.get(id);
+    if (!session) throw new RuntimeError('SESSION_NOT_FOUND', `Unknown session: ${id}`, 404);
+    if (!session.archivedAt) return session;
+    (session as unknown as { archivedAt?: string | null }).archivedAt = null;
+    session.updatedAt = now();
+    await this.repos.sessions.save(session);
+    return session;
+  }
+  /**
+   * 写入一条 0 Token 的系统执行回执轮次（持久化 task + events 并走 SSE 实时推送）：
+   * 用于看板管家用户确认/驳回 Agentic 提案后，在真实管家 ACP Trace 中闭环回写执行结果。
+   */
+  async recordSystemReceipt(sessionId: string, prompt: string, receiptText: string, origin = 'steward:receipt'): Promise<TaskRecord> {
+    const session = await this.repos.sessions.get(sessionId);
+    if (!session) throw new RuntimeError('SESSION_NOT_FOUND', `Unknown session: ${sessionId}`, 404);
+    const createdAt = now();
+    const task: TaskRecord = {
+      id: makeId('task'),
+      sessionId,
+      prompt: prompt.trim(),
+      finalText: receiptText.trim(),
+      status: 'completed',
+      origin,
+      createdAt,
+      updatedAt: createdAt
+    };
+    await this.repos.tasks.save(task);
+    await this.emit(sessionId, 'task', { task });
+    await this.emit(sessionId, 'text', { taskId: task.id, text: task.finalText });
+    await this.flushStream(sessionId);
+    await this.emit(sessionId, 'completed', { taskId: task.id });
+    return task;
+  }
   async restart(id: string) {
     const { session, driver: existingDriver } = await this.active(id);
     if (session.engine === 'herder' && existingDriver) {

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronRight, ChevronUp, CornerUpLeft, RefreshCw, X } from 'lucide-react';
-import type { DecisionInboxCard } from '@agent-dock/agent-dock-shared';
+import { isStewardProposalCard, type DecisionInboxCard } from '@agent-dock/agent-dock-shared';
 import { useBi } from '../i18n';
 import { HoverTooltip } from '../HoverTooltip';
 import { isMac } from '../useShortcuts';
+import { StewardProposalItemsList } from '../copilot-hub/StewardProposalCard';
 import {
   askSpec,
   canAnswerInline,
@@ -15,6 +16,9 @@ import {
   isDraftComplete,
   keyQuestionId,
   pickOption,
+  selectedProposalRisk,
+  selectedProposalWorkstreamIds,
+  stewardProposalOf,
   type InboxDraft
 } from './inbox-model';
 import type { DecisionInboxController } from './useDecisionInbox';
@@ -428,11 +432,15 @@ function InboxItem({
   const complete = isDraftComplete(card, draft);
   const keyQid = focused ? keyQuestionId(card, draft) : undefined;
   const base = draft ?? emptyDraft();
-  const risk = card.kind === 'confirm' ? confirmSpec(card)?.risk ?? card.risk : undefined;
+  const stewardProposal = stewardProposalOf(card);
+  const risk = stewardProposal
+    ? selectedProposalRisk(stewardProposal, base.selectedWorkstreamIds, base.archiveLinkedSessions)
+    : card.kind === 'confirm' ? confirmSpec(card)?.risk ?? card.risk : undefined;
   return (
     <article
       data-inbox-card={cardKey(card)}
       data-testid="decision-inbox-card"
+      data-source={card.source ?? 'session'}
       onPointerDown={onFocus}
       onFocusCapture={onFocus}
       className={`group/card relative scroll-m-3 px-5 py-4 transition-opacity ${first ? 'pt-1.5' : 'border-t border-zinc-200'} ${stale && !focused ? 'opacity-60 hover:opacity-100 focus-within:opacity-100' : ''}`}
@@ -440,28 +448,30 @@ function InboxItem({
       {focused && showFocusBar && <span aria-hidden="true" className={`absolute left-0 w-0.5 rounded-r bg-zinc-900 ${first ? 'bottom-3.5 top-1.5' : 'bottom-3.5 top-3.5'}`}/>}
       <div className="flex min-h-5 min-w-0 items-center gap-1.5 text-[12px] text-zinc-400">
         <span className="shrink-0 tabular-nums">
-          {stale
-            ? L(`第 ${Math.max(1, card.turnIndex)} 轮 · 已过 ${card.distance} 轮`, `Turn ${Math.max(1, card.turnIndex)} · ${card.distance} turns ago`)
-            : card.distance === 0
-              ? L(`第 ${Math.max(1, card.turnIndex)} 轮 · 最新`, `Turn ${Math.max(1, card.turnIndex)} · latest`)
-              : L(`第 ${Math.max(1, card.turnIndex)} 轮 · ${card.distance} 轮前`, `Turn ${Math.max(1, card.turnIndex)} · ${card.distance} ${card.distance === 1 ? 'turn' : 'turns'} ago`)}
+          {stewardProposal
+            ? L('看板管家 · Agentic 完结', 'Board steward · Agentic')
+            : stale
+              ? L(`第 ${Math.max(1, card.turnIndex)} 轮 · 已过 ${card.distance} 轮`, `Turn ${Math.max(1, card.turnIndex)} · ${card.distance} turns ago`)
+              : card.distance === 0
+                ? L(`第 ${Math.max(1, card.turnIndex)} 轮 · 最新`, `Turn ${Math.max(1, card.turnIndex)} · latest`)
+                : L(`第 ${Math.max(1, card.turnIndex)} 轮 · ${card.distance} 轮前`, `Turn ${Math.max(1, card.turnIndex)} · ${card.distance} ${card.distance === 1 ? 'turn' : 'turns'} ago`)}
         </span>
         {card.workstreamTitle && <><span className="shrink-0">·</span><span className="min-w-0 truncate">{card.workstreamTitle}</span></>}
         {risk && risk !== 'low' && (
-          <span className={`inline-flex shrink-0 items-center gap-1 ${risk === 'high' ? 'text-red-600' : 'ui-attn-text'}`}>
-            <span className="shrink-0">·</span>
+          <span className={`inline-flex shrink-0 items-center gap-1 ${risk === 'high' ? 'text-red-600 dark:text-red-400' : 'ui-attn-text'}`}>
+            <span className="shrink-0 text-zinc-400">·</span>
             <i className={`h-1.5 w-1.5 rounded-full ${risk === 'high' ? 'bg-red-500' : 'ui-attn-dot'}`}/>
             {risk === 'high' ? L('高风险', 'High risk') : L('中风险', 'Medium risk')}
           </span>
         )}
         <span className="flex-1"/>
         <span className="-mr-2 inline-flex shrink-0 opacity-0 transition-opacity group-hover/card:opacity-100 group-focus-within/card:opacity-100 max-sm:opacity-100" style={focused ? { opacity: 1 } : undefined}>
-          <HoverTooltip content={L('在对话中定位原卡片', 'Locate the original card')}>
+          <HoverTooltip content={stewardProposal ? L('查看管家实时 Trace', 'View steward live trace') : L('在对话中定位原卡片', 'Locate the original card')}>
             <button type="button" data-testid="decision-inbox-locate" onClick={onLocate} className="inline-flex h-[22px] items-center gap-1 rounded-md px-1.5 text-[12px] text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800">
-              <CornerUpLeft size={12}/>{L('定位', 'Locate')}
+              <CornerUpLeft size={12}/>{stewardProposal ? L('Trace', 'Trace') : L('定位', 'Locate')}
             </button>
           </HoverTooltip>
-          <HoverTooltip content={L('跳过：不触发 AI、0 token', 'Skip: no AI turn, zero tokens')}>
+          <HoverTooltip content={stewardProposal ? L('暂不执行：不修改任何事项、0 token', 'Dismiss: no changes, zero tokens') : L('跳过：不触发 AI、0 token', 'Skip: no AI turn, zero tokens')}>
             <button type="button" data-testid="decision-inbox-skip" onClick={onSkip} className="inline-flex h-[22px] items-center rounded-md px-1.5 text-[12px] text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800">
               {L('跳过', 'Skip')}
             </button>
@@ -475,8 +485,8 @@ function InboxItem({
       <CardBody card={card} draft={base} keyQid={keyQid} focused={focused} onDraft={onDraft} onLocate={onLocate}/>
       {complete && (
         <div className="-mb-1.5 -mr-2 mt-1.5 flex justify-end">
-          <button type="button" disabled={sending} onClick={onSendOne} className="rounded-md px-2 py-1 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40">
-            {L('单独发送这一项', 'Send just this one')}
+          <button type="button" data-testid="decision-inbox-send-one" disabled={sending} onClick={onSendOne} className="rounded-md px-2 py-1 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40">
+            {isStewardProposalCard(card) ? L('立即执行这一项', 'Apply just this one') : L('单独发送这一项', 'Send just this one')}
           </button>
         </div>
       )}
@@ -496,39 +506,69 @@ function CardBody({ card, draft, keyQid, focused, onDraft, onLocate }: {
   if (card.kind === 'confirm') {
     const spec = confirmSpec(card);
     if (!spec) return null;
+    const proposal = stewardProposalOf(card);
+    const selectedIds = proposal ? selectedProposalWorkstreamIds(proposal, draft.selectedWorkstreamIds) : [];
+    const archiveLinked = proposal ? (draft.archiveLinkedSessions ?? Boolean(proposal.archiveLinkedSessions)) : false;
+    const liveRisk = proposal ? selectedProposalRisk(proposal, selectedIds, archiveLinked) : spec.risk;
+    const confirmLabel = proposal && proposal.kind === 'close_workstreams'
+      ? liveRisk === 'high'
+        ? L(`确认风险并完结 (${selectedIds.length})`, `Confirm risk & close (${selectedIds.length})`)
+        : L(`确认完结 (${selectedIds.length})`, `Confirm close (${selectedIds.length})`)
+      : spec.confirmLabel;
+    const emptyCloseSelection = Boolean(proposal && proposal.kind === 'close_workstreams' && selectedIds.length === 0);
     return (
       <div>
-        {spec.summary && <p className="mb-2.5 mt-2 text-[13.5px] leading-[1.6] text-zinc-600">{spec.summary}</p>}
-        {spec.details.length > 0 && (
-          <dl className="mb-2.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3.5 gap-y-1 text-[13px]">
-            {spec.details.map(item => (
-              <div key={item.label} className="contents">
-                <dt className="text-zinc-400">{item.label}</dt>
-                <dd className="break-words text-zinc-800">{item.value}</dd>
-              </div>
-            ))}
-          </dl>
+        {spec.summary && <p className="mb-2 mt-2 text-[13.5px] leading-[1.6] text-zinc-600">{spec.summary}</p>}
+        {proposal ? (
+          <div className="mb-3">
+            <StewardProposalItemsList
+              proposal={proposal}
+              selectedIds={selectedIds}
+              archiveLinkedSessions={archiveLinked}
+              compact
+              onSelectedIdsChange={next => onDraft({ ...draft, selectedWorkstreamIds: next })}
+              onArchiveLinkedChange={next => onDraft({ ...draft, archiveLinkedSessions: next })}
+            />
+          </div>
+        ) : (
+          spec.details.length > 0 && (
+            <dl className="mb-2.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3.5 gap-y-1 text-[13px]">
+              {spec.details.map(item => (
+                <div key={item.label} className="contents">
+                  <dt className="text-zinc-400">{item.label}</dt>
+                  <dd className="break-words text-zinc-800">{item.value}</dd>
+                </div>
+              ))}
+            </dl>
+          )
         )}
         {spec.command && <pre className="mb-3 whitespace-pre-wrap break-all rounded-lg border border-zinc-200 bg-[rgb(var(--code-bg))] px-3 py-2 font-mono text-[12px] leading-[1.6] text-zinc-600">{spec.command}</pre>}
         <div className="flex flex-wrap items-center gap-3">
           <div role="radiogroup" aria-label={L('决定', 'Decision')} className="inline-flex gap-0.5 rounded-[10px] bg-zinc-100 p-0.5">
-            {(['confirm', 'cancel'] as const).map((decision, index) => (
-              <button
-                key={decision}
-                type="button"
-                role="radio"
-                aria-checked={draft.decision === decision}
-                onClick={() => onDraft({ ...draft, decision })}
-                className={`h-7 rounded-lg px-3 text-[13px] transition-colors ${
-                  draft.decision === decision
-                    ? decision === 'confirm' ? 'bg-accent font-medium text-accent-fg' : 'bg-white font-medium text-zinc-900 shadow-[0_1px_2px_rgba(0,0,0,.08)] dark:bg-zinc-300/35'
-                    : 'text-zinc-600 hover:text-zinc-900'
-                }`}
-              >
-                {decision === 'confirm' ? spec.confirmLabel : spec.cancelLabel}
-                {focused && <kbd className="ml-1.5 font-sans text-[11px] opacity-50 max-sm:hidden">{index + 1}</kbd>}
-              </button>
-            ))}
+            {(['confirm', 'cancel'] as const).map((decision, index) => {
+              const disabledConfirm = decision === 'confirm' && emptyCloseSelection;
+              return (
+                <button
+                  key={decision}
+                  type="button"
+                  role="radio"
+                  disabled={disabledConfirm}
+                  aria-checked={draft.decision === decision}
+                  data-testid={`decision-inbox-radio-${decision}`}
+                  onClick={() => onDraft({ ...draft, decision })}
+                  className={`h-7 rounded-lg px-3 text-[13px] transition-colors disabled:opacity-40 ${
+                    draft.decision === decision
+                      ? decision === 'confirm'
+                        ? liveRisk === 'high' ? 'bg-red-600 font-medium text-white' : 'bg-accent font-medium text-accent-fg'
+                        : 'bg-white font-medium text-zinc-900 shadow-[0_1px_2px_rgba(0,0,0,.08)] dark:bg-zinc-300/35'
+                      : 'text-zinc-600 hover:text-zinc-900'
+                  }`}
+                >
+                  {decision === 'confirm' ? confirmLabel : spec.cancelLabel}
+                  {focused && <kbd className="ml-1.5 font-sans text-[11px] opacity-50 max-sm:hidden">{index + 1}</kbd>}
+                </button>
+              );
+            })}
           </div>
           {spec.allowComment && (
             <input

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AtSign, Check, ChevronRight, Copy, FileText, FolderGit, GitBranch, GitPullRequest, Image as ImageIcon, Inbox, Menu, MessageSquare, Pin, RefreshCw, ShieldAlert, Square, X } from 'lucide-react';
-import type { WorkstreamDeliverable, WorkstreamView } from '@agent-dock/agent-dock-shared';
+import { GLOBAL_DECISION_INBOX_SESSION_ID, type StewardActionProposal, type StewardApplyProposalInput, type WorkstreamDeliverable, type WorkstreamView } from '@agent-dock/agent-dock-shared';
 import { api } from '../api';
 import { formatLocalizedRelativeTime, useBi, useLocale } from '../i18n';
 import { HoverTooltip } from '../HoverTooltip';
@@ -10,8 +10,10 @@ import { useMainSessionId } from '../companion/CompanionHeader';
 import { decisionInboxQueryKey } from '../decision-inbox/useDecisionInbox';
 import type { WorkstreamMention } from '../multi-quote';
 import { BoardViewTabs } from './BoardViewTabs';
+import { useHubStore } from './hub-store';
 import { useHubToast } from './HubToast';
 import { StewardInspector, type StewardInspectorTab } from './StewardInspector';
+import { StewardProposalCard } from './StewardProposalCard';
 import { panelModeFor, useElementWidth, useNarrowViewport } from './use-element-width';
 import { useWorkstreams, type WorkstreamsController } from './useWorkstreams';
 import {
@@ -71,14 +73,15 @@ export function WorkstreamsView({
   const narrow = useNarrowViewport();
   const toast = useHubToast(contentRef);
   const mainSessionId = useMainSessionId();
+  const inboxTargetId = mainSessionId ?? GLOBAL_DECISION_INBOX_SESSION_ID;
   const inbox = useQuery({
-    queryKey: decisionInboxQueryKey(mainSessionId ?? ''),
-    queryFn: () => api.decisionInbox(mainSessionId!),
-    enabled: Boolean(mainSessionId),
-    staleTime: 8_000,
-    refetchInterval: 30_000
+    queryKey: decisionInboxQueryKey(inboxTargetId),
+    queryFn: () => (mainSessionId ? api.decisionInbox(mainSessionId) : api.globalDecisionInbox()),
+    staleTime: 6_000,
+    refetchInterval: 20_000
   });
   const inboxCount = inbox.data?.active.length ?? 0;
+  const pendingStewardOpen = useHubStore(state => state.pendingStewardOpen);
 
   const [filter, setFilter] = useState<WorkstreamFilter>('all');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -87,6 +90,12 @@ export function WorkstreamsView({
   const [guardId, setGuardId] = useState<string>();
   const [doneOpen, setDoneOpen] = useState(false);
   const [inspector, setInspector] = useState<{ open: boolean; focusId?: string; tab?: StewardInspectorTab; confirmEnable?: boolean }>({ open: false });
+
+  useEffect(() => {
+    if (!pendingStewardOpen) return;
+    useHubStore.getState().consumeStewardOpen(pendingStewardOpen.nonce);
+    setInspector({ open: true, tab: 'trace' });
+  }, [pendingStewardOpen]);
 
   const snapshot = hub.snapshot;
   const list = useMemo(() => snapshot?.workstreams ?? [], [snapshot]);
@@ -98,11 +107,36 @@ export function WorkstreamsView({
   );
   const panelMode = panelModeFor(width, narrow, 960);
   const steward = snapshot?.steward;
-  const pendingProposalCount = useMemo(
-    () => (snapshot?.proposals ?? []).filter(item => item.status === 'pending').length,
+  const pendingProposals = useMemo(
+    () => (snapshot?.proposals ?? []).filter(item => item.status === 'pending'),
     [snapshot?.proposals]
   );
+  const pendingProposalCount = pendingProposals.length;
   const todayTokens = steward?.usage.todayTotalTokens ?? 0;
+
+  const handleApplyProposal = (proposal: StewardActionProposal, input: StewardApplyProposalInput) => {
+    hub.applyProposal.mutate({ id: proposal.id, ...input }, {
+      onSuccess: next => {
+        const applied = next.applied;
+        const closedCount = applied?.closedWorkstreamIds.length ?? 0;
+        const archivedCount = applied?.archivedSessionIds.length ?? 0;
+        const logId = applied?.auditLogId;
+        const msg = closedCount > 0
+          ? archivedCount > 0
+            ? L(`已按确认完结 ${closedCount} 项并归档 ${archivedCount} 条会话`, `Closed ${closedCount} & archived ${archivedCount} session(s)`)
+            : L(`已按确认完结 ${closedCount} 个事项`, `Closed ${closedCount} workstream(s)`)
+          : L('已按确认执行建议', 'Proposal applied');
+        toast.show(msg, logId ? { undo: () => hub.toggleLog.mutate(logId) } : undefined);
+      },
+      onError: error => toast.show(error instanceof Error ? error.message : String(error), { tone: 'error' })
+    });
+  };
+
+  const handleDismissProposal = (proposal: StewardActionProposal) => {
+    hub.dismissProposal.mutate({ id: proposal.id }, {
+      onSuccess: () => toast.show(L('已暂不执行该建议（未改动任何事项）', 'Proposal dismissed (no changes made)'))
+    });
+  };
 
   useEffect(() => {
     if (selectedId && !list.some(ws => ws.id === selectedId)) setSelectedId(undefined);
@@ -198,7 +232,7 @@ export function WorkstreamsView({
       onClearFocus={() => setInspector({ open: true, tab: 'changes' })}
       onClose={() => setInspector({ open: false })}
       {...(onOpenStewardInPane ? { onOpenStewardInPane: sessionId => { setInspector({ open: false }); onOpenStewardInPane(sessionId); } } : {})}
-      onUndoHint={text => toast.show(text)}
+      onUndoHint={(text, undo) => toast.show(text, undo ? { undo } : undefined)}
     />
   ) : null;
 
@@ -309,12 +343,12 @@ export function WorkstreamsView({
             </HoverTooltip>
           </span>
         )}
-        {mainSessionId && (
-          <HoverTooltip content={inboxCount ? L(`主会话有 ${inboxCount} 项待拍板`, `${inboxCount} decisions waiting in the main session`) : L('主会话待拍板（暂无待处理）', 'Main session decisions (all caught up)')}>
+        {(mainSessionId || inboxCount > 0) && (
+          <HoverTooltip content={inboxCount ? L(`有 ${inboxCount} 项待拍板`, `${inboxCount} decisions waiting`) : L('待拍板（暂无待处理）', 'Decisions (all caught up)')}>
             <button
               type="button"
               data-testid="ws-inbox-button"
-              aria-label={L('打开主会话待拍板', 'Open main session decisions')}
+              aria-label={L('打开待拍板', 'Open decisions')}
               onClick={() => onOpenInbox()}
               className="relative grid h-8 w-8 place-items-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
             >
@@ -422,6 +456,32 @@ export function WorkstreamsView({
                     </button>
                   )}
                 </div>
+                {pendingProposals.length > 0 && !inspector.open && (
+                  <section data-testid="ws-pending-proposals" className="mb-5 space-y-2.5">
+                    <div className="flex items-center justify-between text-[12px] text-zinc-500">
+                      <span className="font-medium text-zinc-700">
+                        {L('管家待确认 Agentic 提案', 'Steward pending proposals')} <span className="tabular-nums text-zinc-400">{pendingProposals.length}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setInspector({ open: true, tab: 'trace' })}
+                        className="text-[12px] text-zinc-500 transition-colors hover:text-zinc-900"
+                      >
+                        {L('查看管家 Trace', 'View Trace')}
+                      </button>
+                    </div>
+                    {pendingProposals.map(proposal => (
+                      <StewardProposalCard
+                        key={proposal.id}
+                        proposal={proposal}
+                        busy={hub.applyProposal.isPending && hub.applyProposal.variables?.id === proposal.id}
+                        onApply={handleApplyProposal}
+                        onDismiss={handleDismissProposal}
+                        {...(mainSessionId ? { onOpenInbox: () => onOpenInbox() } : {})}
+                      />
+                    ))}
+                  </section>
+                )}
                 {groups.length === 0 && (
                   <p className="px-3 py-6 text-[13px] text-zinc-400">{L('没有符合这个筛选的事项。', 'Nothing matches this filter.')}</p>
                 )}

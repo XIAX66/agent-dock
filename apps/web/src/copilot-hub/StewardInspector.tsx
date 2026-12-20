@@ -4,6 +4,7 @@ import { ArrowUp, ChevronRight, PanelRightOpen, RefreshCw, ShieldAlert, Square, 
 import {
   isReversibleStewardLog,
   type StewardActionProposal,
+  type StewardApplyProposalInput,
   type StewardLogEntry,
   type StewardTriggerMode,
   type WorkstreamsSnapshot
@@ -90,7 +91,7 @@ export function StewardInspector({
   onClearFocus(): void;
   onClose(): void;
   onOpenStewardInPane?(sessionId: string): void;
-  onUndoHint?(text: string): void;
+  onUndoHint?(text: string, undo?: () => void): void;
 }) {
   const L = useBi();
   const locale = useLocale();
@@ -224,16 +225,27 @@ export function StewardInspector({
     });
   };
 
-  const handleApplyProposal = (proposal: StewardActionProposal, force = false) => {
-    hub.applyProposal.mutate({ id: proposal.id, force }, {
-      onSuccess: () => onUndoHint?.(L('已按你的确认执行建议（可在变更记录中撤销）', 'Proposal applied (undoable in Changes)')),
+  const handleApplyProposal = (proposal: StewardActionProposal, input: StewardApplyProposalInput) => {
+    hub.applyProposal.mutate({ id: proposal.id, ...input }, {
+      onSuccess: next => {
+        const applied = next.applied;
+        const closedCount = applied?.closedWorkstreamIds.length ?? 0;
+        const archivedCount = applied?.archivedSessionIds.length ?? 0;
+        const logId = applied?.auditLogId;
+        const msg = closedCount > 0
+          ? archivedCount > 0
+            ? L(`已按确认完结 ${closedCount} 项并归档 ${archivedCount} 条会话`, `Closed ${closedCount} & archived ${archivedCount} session(s)`)
+            : L(`已按确认完结 ${closedCount} 个事项`, `Closed ${closedCount} workstream(s)`)
+          : L('已按确认执行建议', 'Proposal applied');
+        onUndoHint?.(msg, logId ? () => hub.toggleLog.mutate(logId) : undefined);
+      },
       onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error))
     });
   };
 
   const handleDismissProposal = (proposal: StewardActionProposal) => {
-    hub.dismissProposal.mutate(proposal.id, {
-      onSuccess: () => onUndoHint?.(L('已忽略该建议', 'Proposal dismissed'))
+    hub.dismissProposal.mutate({ id: proposal.id }, {
+      onSuccess: () => onUndoHint?.(L('已暂不执行该建议（未改动任何事项）', 'Proposal dismissed (no changes made)'))
     });
   };
 

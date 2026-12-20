@@ -1,6 +1,16 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 import { Check, ChevronLeft, ChevronRight, MessageSquarePlus } from 'lucide-react';
-import { isStewardSession, type DecisionInboxCard, type OutputPluginCatalogItem, type OutputPluginRegistry, type OutputPluginsGlobalConfig, type WorkstreamView } from '@agent-dock/agent-dock-shared';
+import {
+  GLOBAL_DECISION_INBOX_SESSION_ID,
+  isStewardProposalCard,
+  isStewardSession,
+  type DecisionInboxCard,
+  type OutputPluginCatalogItem,
+  type OutputPluginRegistry,
+  type OutputPluginsGlobalConfig,
+  type StewardApplyProposalInput,
+  type WorkstreamView
+} from '@agent-dock/agent-dock-shared';
 import type { Agent, NodeDescriptor, Session } from '../api';
 import type { ComposerEditorHandle } from '../ComposerEditor';
 import { SessionPane } from '../SessionPane';
@@ -171,11 +181,11 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
     [hub.snapshot?.workstreams]
   );
 
-  // Decisions Tab binds to Main Session if adopted, otherwise current active session (decoupled mode support!).
+  // Decisions Tab binds to Main Session if adopted, otherwise current active session, or global Steward proposals in decoupled mode!
   const inboxTargetSession = mainSession ?? primarySession;
   const inboxSessionId = inboxTargetSession?.id;
-  const inbox = useDecisionInbox(inboxSessionId ?? '', {
-    enabled: Boolean(inboxSessionId),
+  const inbox = useDecisionInbox(inboxSessionId ?? GLOBAL_DECISION_INBOX_SESSION_ID, {
+    enabled: true,
     sessionState: inboxTargetSession?.state
   });
 
@@ -324,6 +334,10 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
   }, [agents, clearPush, companionName, inbox.active.length, locale, L, mainSession, mainSessionId, onNewChat, onOpenMain, onSelectSession, onSelectTab, primarySession?.id, sessions]);
 
   const handleLocateInboxCard = useCallback((card: DecisionInboxCard) => {
+    if (isStewardProposalCard(card)) {
+      pushPage({ kind: 'steward', openTrace: true });
+      return;
+    }
     clearPush();
     if (inboxSessionId && primarySession?.id !== inboxSessionId) {
       if (inboxSessionId === mainSessionId) onOpenMain();
@@ -339,7 +353,7 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
         { duration: 1400 }
       );
     }, 120);
-  }, [clearPush, inboxSessionId, mainSessionId, onOpenMain, onSelectSession, onSelectTab, primarySession?.id]);
+  }, [clearPush, inboxSessionId, mainSessionId, onOpenMain, onSelectSession, onSelectTab, primarySession?.id, pushPage]);
 
   const handleSkipInboxCard = useCallback((card: DecisionInboxCard) => {
     inbox.dismiss.mutate(card, {
@@ -362,20 +376,54 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
     const summaryItems: RecentMobileDecision[] = readyCards.map(card => ({
       key: `${cardKey(card)}:${Date.now()}`,
       title: card.title,
-      summary: L('聚合作答', 'Batch sent')
+      summary: isStewardProposalCard(card) ? L('已按确认执行', 'Confirmed') : L('聚合作答', 'Batch sent')
     }));
     inbox.batch.mutate({ cards: readyCards, note }, {
-      onSuccess: () => {
+      onSuccess: result => {
         setRecentAnswered(prev => [...summaryItems, ...prev].slice(0, 10));
+        const appliedWithLog = [...result.stewardApplied].reverse().find(item => item.auditLogId);
+        const totalClosed = result.stewardApplied.reduce((sum, item) => sum + item.closedWorkstreamIds.length, 0);
+        const undo = appliedWithLog?.auditLogId
+          ? () => hub.toggleLog.mutate(appliedWithLog.auditLogId!, {
+              onSuccess: () => showToast(L('已撤销批量完结', 'Batch close undone'))
+            })
+          : undefined;
         showToast(
-          readyCards.length > 1
-            ? L(`已合并 ${readyCards.length} 项为 1 轮发送`, `Sent ${readyCards.length} items in 1 turn`)
-            : L('已发送', 'Sent')
+          totalClosed > 0 && result.stewardApplied.length === readyCards.length
+            ? L(`已按确认完结 ${totalClosed} 个事项`, `Closed ${totalClosed} workstream(s)`)
+            : readyCards.length > 1
+              ? L(`已合并 ${readyCards.length} 项处理`, `Processed ${readyCards.length} items`)
+              : L('已发送', 'Sent'),
+          undo
         );
       },
       onError: error => showToast(error instanceof Error ? error.message : String(error))
     });
-  }, [inbox, L, showToast]);
+  }, [hub.toggleLog, inbox, L, showToast]);
+
+  const handleDirectApplySteward = useCallback((card: DecisionInboxCard, input: StewardApplyProposalInput) => {
+    hub.applyProposal.mutate({ id: card.instanceId, ...input }, {
+      onSuccess: next => {
+        const applied = next.applied;
+        const closedCount = applied?.closedWorkstreamIds.length ?? 0;
+        const logId = applied?.auditLogId;
+        setRecentAnswered(prev => [{
+          key: `${cardKey(card)}:${Date.now()}`,
+          title: card.title,
+          summary: closedCount > 0 ? L(`已完结 ${closedCount} 项`, `Closed ${closedCount}`) : L('已执行', 'Applied')
+        }, ...prev].slice(0, 10));
+        showToast(
+          closedCount > 0
+            ? L(`已按确认完结 ${closedCount} 个事项`, `Closed ${closedCount} workstream(s)`)
+            : L('已按确认执行建议', 'Proposal applied'),
+          logId ? () => hub.toggleLog.mutate(logId, {
+            onSuccess: () => showToast(L('已撤销批量完结', 'Batch close undone'))
+          }) : undefined
+        );
+      },
+      onError: error => showToast(error instanceof Error ? error.message : String(error))
+    });
+  }, [hub.applyProposal, hub.toggleLog, L, showToast]);
 
   const handleAskWorkstream = useCallback((ws: WorkstreamView) => {
     clearPush();
@@ -522,6 +570,7 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
               onSelectSession(sessionId);
               onSelectTab('chat');
             }}
+            onToast={showToast}
           />
         )}
 
@@ -535,6 +584,7 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
             onSkipCard={handleSkipInboxCard}
             onSkipAllCards={handleSkipAllInboxCards}
             onSendBatch={handleSendInboxBatch}
+            onDirectApplySteward={handleDirectApplySteward}
           />
         )}
 

@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Brain, Check, ChevronRight, Loader2, Play, Square, Wrench, X } from 'lucide-react';
-import type { StewardActionProposal, StewardState } from '@agent-dock/agent-dock-shared';
+import { AlertCircle, Brain, ChevronRight, Loader2, Play, Square, Wrench } from 'lucide-react';
+import type { StewardActionProposal, StewardApplyProposalInput, StewardState } from '@agent-dock/agent-dock-shared';
 import { api, type DockEvent, type Task } from '../api';
 import { useBi } from '../i18n';
 import { useBufferedEventStream } from '../useBufferedEventStream';
+import { StewardProposalCard } from './StewardProposalCard';
 import { formatCompactTokens } from './workstream-model';
 
 interface TraceToolItem {
@@ -202,26 +203,29 @@ function buildStewardTurns(
 export function StewardSessionTrace({
   steward,
   proposals,
+  mobileHold = false,
   onRequestEnable,
   onSyncNow,
   onStopRun,
   onApplyProposal,
   onDismissProposal,
+  onOpenInbox,
   applyingProposalId
 }: {
   steward: StewardState;
   proposals: readonly StewardActionProposal[];
+  mobileHold?: boolean;
   onRequestEnable(): void;
   onSyncNow(): void;
   onStopRun(): void;
-  onApplyProposal(proposal: StewardActionProposal, force?: boolean): void;
+  onApplyProposal(proposal: StewardActionProposal, input: StewardApplyProposalInput): void;
   onDismissProposal(proposal: StewardActionProposal): void;
+  onOpenInbox?(): void;
   applyingProposalId?: string;
 }) {
   const L = useBi();
   const qc = useQueryClient();
   const sessionId = steward.sessionId;
-  const [forceProposalId, setForceProposalId] = useState<string>();
 
   const eventsQuery = useQuery({
     queryKey: ['events', sessionId],
@@ -302,50 +306,23 @@ export function StewardSessionTrace({
       )}
 
       {pendingProposals.length > 0 && (
-        <section data-testid="steward-proposals" className="space-y-2">
-          <div className="text-[11.5px] font-medium tracking-wide text-zinc-400">
-            {L('待确认建议', 'Pending proposals')} <span className="tabular-nums">{pendingProposals.length}</span>
+        <section data-testid="steward-proposals" className="space-y-2.5">
+          <div className="flex items-center gap-1.5 text-[11.5px] font-medium tracking-wide text-zinc-400">
+            <span>{L('待确认 Agentic 提案', 'Pending agentic proposals')}</span>
+            <span className="tabular-nums">{pendingProposals.length}</span>
           </div>
-          {pendingProposals.map(proposal => {
-            const busy = applyingProposalId === proposal.id;
-            const needsForce = forceProposalId === proposal.id;
-            const targetCount = (proposal.workstreamIds?.length ?? 0) + (proposal.sessionIds?.length ?? 0);
-            return (
-              <div key={proposal.id} data-testid="steward-proposal-card" className="ui-attn-soft rounded-[10px] px-3 py-2.5 text-[12.5px] text-zinc-900">
-                <div className="font-medium leading-[1.5]">{proposal.summary}</div>
-                {proposal.reason && <p className="mt-0.5 text-[12px] leading-[1.55] text-zinc-600">{proposal.reason}</p>}
-                {targetCount > 0 && (
-                  <div className="mt-1 text-[11.5px] tabular-nums text-zinc-500">
-                    {L(`涉及 ${targetCount} 项 · 完结/归档权由你确认`, `Affects ${targetCount} item(s) · requires your confirmation`)}
-                  </div>
-                )}
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="steward-proposal-apply"
-                    disabled={busy}
-                    onClick={() => {
-                      setForceProposalId(undefined);
-                      onApplyProposal(proposal, needsForce);
-                    }}
-                    className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2.5 text-[12px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50"
-                  >
-                    <Check size={12}/>
-                    {needsForce ? L('忽略未合入分支并执行', 'Apply anyway') : L('确认执行', 'Confirm')}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="steward-proposal-dismiss"
-                    disabled={busy}
-                    onClick={() => onDismissProposal(proposal)}
-                    className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[12px] text-zinc-600 transition-colors hover:bg-zinc-200/60 hover:text-zinc-900"
-                  >
-                    <X size={12}/>{L('忽略', 'Dismiss')}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+          {pendingProposals.map(proposal => (
+            <StewardProposalCard
+              key={proposal.id}
+              proposal={proposal}
+              busy={applyingProposalId === proposal.id}
+              compact={!mobileHold}
+              mobileHold={mobileHold}
+              onApply={onApplyProposal}
+              onDismiss={onDismissProposal}
+              {...(onOpenInbox ? { onOpenInbox } : {})}
+            />
+          ))}
         </section>
       )}
 

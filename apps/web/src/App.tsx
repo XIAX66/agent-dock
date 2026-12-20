@@ -649,6 +649,12 @@ export default function App() {
     setSidebarOpen(false);
     setPaneMenuAnchor(undefined);
   });
+  const pendingStewardOpen = useHubStore(state => state.pendingStewardOpen);
+  useEffect(() => {
+    if (!pendingStewardOpen || shellMode === 'phone') return;
+    useHubStore.getState().setBoardView('workstreams');
+    openBoard();
+  }, [openBoard, pendingStewardOpen, shellMode]);
   const toggleBoard = useMemoizedFn(() => {
     historyActionRef.current = 'push';
     setBoardRoute(cur => cur.active ? { active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) } : { active: true, ...(cur.boardId ? { boardId: cur.boardId } : {}) });
@@ -1678,7 +1684,12 @@ export default function App() {
             <WorkstreamsView
               onOpenSidebar={() => setSidebarOpen(true)}
               onAskMain={mention => { useHubStore.getState().requestMention(mention); openMain(); }}
-              onOpenInbox={cardKey => { useHubStore.getState().requestInboxFocus(cardKey); openMain(); }}
+              onOpenInbox={cardKey => {
+                useHubStore.getState().requestInboxFocus(cardKey);
+                if (mainSessionId) openMain();
+                else if (primarySession) selectSession(primarySession.id);
+                else if (ordinarySortedSessions[0]) selectSession(ordinarySortedSessions[0].id);
+              }}
               onOpenSession={selectSession}
               onOpenStewardInPane={openStewardInPane}
             />

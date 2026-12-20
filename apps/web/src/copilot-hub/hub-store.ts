@@ -25,6 +25,10 @@ interface HubStore {
   pendingInboxFocus?: { cardKey?: string; nonce: number };
   requestInboxFocus(cardKey?: string): void;
   consumeInboxFocus(nonce: number): void;
+  /** 从待拍板里的管家提案跳转查看管家实时 Trace（一次性消费）。 */
+  pendingStewardOpen?: { nonce: number };
+  requestStewardOpen(): void;
+  consumeStewardOpen(nonce: number): void;
 }
 
 let nonceSeed = 0;
@@ -39,5 +43,7 @@ export const useHubStore = create<HubStore>(set => ({
   requestMention: mention => set({ pendingMention: { mention, nonce: nextNonce() } }),
   consumeMention: nonce => set(state => (state.pendingMention?.nonce === nonce ? { pendingMention: undefined } : state)),
   requestInboxFocus: cardKey => set({ pendingInboxFocus: { ...(cardKey ? { cardKey } : {}), nonce: nextNonce() } }),
-  consumeInboxFocus: nonce => set(state => (state.pendingInboxFocus?.nonce === nonce ? { pendingInboxFocus: undefined } : state))
+  consumeInboxFocus: nonce => set(state => (state.pendingInboxFocus?.nonce === nonce ? { pendingInboxFocus: undefined } : state)),
+  requestStewardOpen: () => set({ pendingStewardOpen: { nonce: nextNonce() } }),
+  consumeStewardOpen: nonce => set(state => (state.pendingStewardOpen?.nonce === nonce ? { pendingStewardOpen: undefined } : state))
 }));

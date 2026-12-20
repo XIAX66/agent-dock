@@ -60,7 +60,7 @@ export const COPILOT_HUB_SCHEMA = `
   CREATE INDEX IF NOT EXISTS hub_steward_logs_created ON hub_steward_logs(created_at);
   CREATE TABLE IF NOT EXISTS hub_steward_proposals (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, summary TEXT NOT NULL, reason TEXT,
-    workstream_ids TEXT, session_ids TEXT, target_title TEXT,
+    workstream_ids TEXT, session_ids TEXT, target_title TEXT, archive_linked_sessions INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL, resolved_at TEXT
   );
   CREATE INDEX IF NOT EXISTS hub_steward_proposals_status ON hub_steward_proposals(status, created_at);
@@ -115,6 +115,11 @@ export class CopilotHubStore {
     this.sqlite = openDatabase(filename);
     if (filename !== ':memory:') this.sqlite.pragma('journal_mode = WAL');
     this.sqlite.exec(COPILOT_HUB_SCHEMA);
+    // 兼容既有数据库升级：补齐 archive_linked_sessions 列。
+    const proposalCols = this.sqlite.prepare('PRAGMA table_info(hub_steward_proposals)').all() as Array<{ name: string }>;
+    if (!proposalCols.some(col => col.name === 'archive_linked_sessions')) {
+      this.sqlite.exec('ALTER TABLE hub_steward_proposals ADD COLUMN archive_linked_sessions INTEGER NOT NULL DEFAULT 0');
+    }
   }
 
   close() { this.sqlite.close(); }
@@ -347,6 +352,7 @@ export class CopilotHubStore {
       .all(limit) as Array<{
         id: string; kind: string; summary: string; reason: string | null;
         workstream_ids: string | null; session_ids: string | null; target_title: string | null;
+        archive_linked_sessions?: number | null;
         status: string; created_at: string; resolved_at: string | null;
       }>;
     return rows.map(row => ({
@@ -357,6 +363,7 @@ export class CopilotHubStore {
       ...(row.workstream_ids ? { workstreamIds: parseJson<string[]>(row.workstream_ids, []) } : {}),
       ...(row.session_ids ? { sessionIds: parseJson<string[]>(row.session_ids, []) } : {}),
       ...(row.target_title ? { targetTitle: row.target_title } : {}),
+      ...(row.archive_linked_sessions === 1 ? { archiveLinkedSessions: true } : {}),
       status: row.status as StewardActionProposal['status'],
       createdAt: row.created_at,
       ...(row.resolved_at ? { resolvedAt: row.resolved_at } : {})
@@ -367,15 +374,15 @@ export class CopilotHubStore {
     return this.listProposals(200).find(item => item.id === id);
   }
 
-  addProposal(input: Omit<StewardActionProposal, 'id' | 'status' | 'createdAt' | 'resolvedAt'>): StewardActionProposal {
+  addProposal(input: Omit<StewardActionProposal, 'id' | 'status' | 'createdAt' | 'resolvedAt' | 'risk' | 'items'>): StewardActionProposal {
     const record: StewardActionProposal = {
       id: makeId('sprop'),
       ...input,
       status: 'pending',
       createdAt: now()
     };
-    this.sqlite.prepare(`INSERT INTO hub_steward_proposals (id, kind, summary, reason, workstream_ids, session_ids, target_title, status, created_at, resolved_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    this.sqlite.prepare(`INSERT INTO hub_steward_proposals (id, kind, summary, reason, workstream_ids, session_ids, target_title, archive_linked_sessions, status, created_at, resolved_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       record.id,
       record.kind,
       record.summary,
@@ -383,6 +390,7 @@ export class CopilotHubStore {
       record.workstreamIds ? JSON.stringify(record.workstreamIds) : null,
       record.sessionIds ? JSON.stringify(record.sessionIds) : null,
       record.targetTitle ?? null,
+      record.archiveLinkedSessions ? 1 : 0,
       record.status,
       record.createdAt,
       null
@@ -392,5 +400,13 @@ export class CopilotHubStore {
 
   resolveProposal(id: string, status: 'applied' | 'dismissed') {
     this.sqlite.prepare('UPDATE hub_steward_proposals SET status = ?, resolved_at = ? WHERE id = ?').run(status, now(), id);
+  }
+
+  reopenProposal(id: string) {
+    this.sqlite.prepare("UPDATE hub_steward_proposals SET status = 'pending', resolved_at = NULL WHERE id = ?").run(id);
+  }
+
+  updateProposalWorkstreams(id: string, workstreamIds: string[]) {
+    this.sqlite.prepare('UPDATE hub_steward_proposals SET workstream_ids = ? WHERE id = ?').run(JSON.stringify(workstreamIds), id);
   }
 }

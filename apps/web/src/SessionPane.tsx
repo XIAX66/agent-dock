@@ -84,9 +84,10 @@ import { useElapsedNow } from './useElapsedNow';
 import { SelectionQuotePopover } from './SelectionQuotePopover';
 import { BlockQuoteHover } from './BlockQuoteHover';
 import { MultiQuoteSlot } from './MultiQuoteSlot';
-import type { DecisionInboxCard } from '@agent-dock/agent-dock-shared';
+import { isStewardProposalCard, type DecisionInboxCard } from '@agent-dock/agent-dock-shared';
 import { DecisionInboxCapsule, DecisionInboxPanel } from './decision-inbox/DecisionInboxPanel';
 import { useDecisionInbox } from './decision-inbox/useDecisionInbox';
+import { workstreamsQueryKey } from './copilot-hub/useWorkstreams';
 import { cardKey as inboxCardKey, findTimelineCard } from './decision-inbox/inbox-model';
 import { useHubStore } from './copilot-hub/hub-store';
 import { useHubToast } from './copilot-hub/HubToast';
@@ -999,11 +1000,12 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   const pendingInboxFocus = useHubStore(state => state.pendingInboxFocus);
   const pendingMention = useHubStore(state => state.pendingMention);
   useEffect(() => {
-    if (!isMain || secondary || !pendingInboxFocus) return;
+    if (secondary || !pendingInboxFocus) return;
+    if (mainSessionId && !isMain) return;
     useHubStore.getState().consumeInboxFocus(pendingInboxFocus.nonce);
     setInboxFocusKey(pendingInboxFocus.cardKey);
     setInboxOpen(true);
-  }, [isMain, secondary, pendingInboxFocus]);
+  }, [isMain, mainSessionId, secondary, pendingInboxFocus]);
   useEffect(() => {
     if (!isMain || secondary || !pendingMention) return;
     useHubStore.getState().consumeMention(pendingMention.nonce);
@@ -1022,11 +1024,28 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       onSuccess: result => {
         const sent = result.submitted.length;
         const already = result.alreadySubmitted.length;
-        hubToast.show(already
+        const appliedWithLog = [...result.stewardApplied].reverse().find(item => item.auditLogId);
+        const totalClosed = result.stewardApplied.reduce((sum, item) => sum + item.closedWorkstreamIds.length, 0);
+        const undo = appliedWithLog?.auditLogId
+          ? () => {
+              void api.stewardToggleLog(appliedWithLog.auditLogId!).then(snap => {
+                qc.setQueryData(workstreamsQueryKey, snap);
+                void qc.invalidateQueries({ queryKey: ['decision-inbox'] });
+                void qc.invalidateQueries({ queryKey: ['sessions'] });
+                hubToast.show(L('已撤销批量完结', 'Batch close undone'));
+              });
+            }
+          : undefined;
+        const message = already
           ? L(`${already} 张卡已在其他端处理，其余 ${sent} 张已发送`, `${already} already answered elsewhere; sent ${sent}`)
-          : L(`已发送 ${sent} 项 · 合并为 1 轮`, `Sent ${sent} · merged into 1 turn`));
+          : totalClosed > 0 && result.stewardApplied.length === sent
+            ? L(`已按确认完结 ${totalClosed} 个事项`, `Closed ${totalClosed} workstream(s)`)
+            : totalClosed > 0
+              ? L(`已处理 ${sent} 项（含完结 ${totalClosed} 个事项）`, `Processed ${sent} item(s) (${totalClosed} closed)`)
+              : L(`已发送 ${sent} 项 · 合并为 1 轮`, `Sent ${sent} · merged into 1 turn`);
+        hubToast.show(message, undo ? { undo } : undefined);
         if (inboxMode === 'sheet' && cards.length >= decisionInbox.active.length) setInboxOpen(false);
-        requestAnimationFrame(() => timelineScroll.scrollToBottom());
+        if (result.task) requestAnimationFrame(() => timelineScroll.scrollToBottom());
       },
       onError: error => hubToast.show(error instanceof Error ? error.message : String(error), { tone: 'error' })
     });
@@ -1047,6 +1066,11 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     );
   };
   const locateInboxCard = (card: DecisionInboxCard) => {
+    if (isStewardProposalCard(card)) {
+      setInboxOpen(false);
+      useHubStore.getState().requestStewardOpen();
+      return;
+    }
     const root = timelineScroll.containerRef.current;
     const element = root ? findTimelineCard(root, card.instanceId) : null;
     if (!root || !element) {

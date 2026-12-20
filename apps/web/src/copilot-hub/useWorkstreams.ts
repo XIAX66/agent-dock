@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { StewardConfigPatch, StewardTriggerMode, WorkstreamsSnapshot } from '@agent-dock/agent-dock-shared';
+import type { StewardApplyProposalInput, StewardConfigPatch, StewardTriggerMode, WorkstreamsSnapshot } from '@agent-dock/agent-dock-shared';
 import { api } from '../api';
 
 export const workstreamsQueryKey = ['copilot-hub', 'workstreams'] as const;
@@ -21,8 +21,10 @@ export function useWorkstreams(options: { enabled?: boolean } = {}) {
   });
   const write = (snapshot: WorkstreamsSnapshot) => {
     qc.setQueryData(workstreamsQueryKey, snapshot);
+    // 双向实时同步：任何管家提案创建/确认/忽略、事项手工完结或撤销操作，立刻刷新全部决策收件箱视图。
+    void qc.invalidateQueries({ queryKey: ['decision-inbox'] });
+    void qc.invalidateQueries({ queryKey: ['sessions'] });
     if (snapshot.steward.sessionId) {
-      void qc.invalidateQueries({ queryKey: ['sessions'] });
       void qc.invalidateQueries({ queryKey: ['events', snapshot.steward.sessionId] });
       void qc.invalidateQueries({ queryKey: ['tasks', snapshot.steward.sessionId] });
       void qc.invalidateQueries({ queryKey: ['session-usage', snapshot.steward.sessionId] });
@@ -61,12 +63,16 @@ export function useWorkstreams(options: { enabled?: boolean } = {}) {
   const addPref = useMutation({ mutationFn: (text: string) => api.stewardAddPref(text), onSuccess: write, onError });
   const deletePref = useMutation({ mutationFn: (prefId: string) => api.stewardDeletePref(prefId), onSuccess: write, onError });
   const applyProposal = useMutation({
-    mutationFn: ({ id, force }: { id: string; force?: boolean }) => api.stewardApplyProposal(id, force),
+    mutationFn: ({ id, ...input }: { id: string } & StewardApplyProposalInput) => api.stewardApplyProposal(id, input),
     onSuccess: write,
     onError
   });
   const dismissProposal = useMutation({
-    mutationFn: (id: string) => api.stewardDismissProposal(id),
+    mutationFn: (input: string | { id: string; comment?: string }) => (
+      typeof input === 'string'
+        ? api.stewardDismissProposal(input)
+        : api.stewardDismissProposal(input.id, input.comment)
+    ),
     onSuccess: write,
     onError
   });

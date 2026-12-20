@@ -379,6 +379,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       listAssistantTasks: () => assistant?.listTasks() ?? [],
       listSessions: () => runtime.listSessions(),
       archiveSession: async sessionId => { await runtime.archive(sessionId); },
+      unarchiveSession: async sessionId => { await runtime.unarchive(sessionId); },
       mainSessionId: () => assistant?.mainSessionId,
       defaultCwd: config.defaultCwd,
       acp: {
@@ -413,6 +414,9 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
         interrupt: async sessionId => { await runtime.interrupt(sessionId); },
         stopSession: async sessionId => { await runtime.stop(sessionId); },
         archiveSession: async sessionId => { await runtime.archive(sessionId); },
+        recordReceipt: async (sessionId, prompt, receiptText) => {
+          await runtime.recordSystemReceipt(sessionId, prompt, receiptText);
+        },
         getUsage: async (sessionIds, todayIsoDate) => {
           const activeId = sessionIds[0];
           const sessionDetail = activeId ? await repos.usage.getSessionUsage(activeId).catch(() => undefined) : undefined;

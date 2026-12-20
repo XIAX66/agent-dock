@@ -121,6 +121,8 @@ describe('事项总览模型与管家 / 收件箱防回归守卫', () => {
     expect(logVerb('link_session', zh)).toBe('归并会话');
     expect(logVerb('toggle_off', zh)).toBe('关闭管家');
     expect(logVerb('propose_action', zh)).toBe('提出建议');
+    expect(logVerb('batch_close', zh)).toBe('确认批量完结');
+    expect(logVerb('archive_sessions', zh)).toBe('归档关联会话');
     expect(logVerb('custom_action', zh)).toBe('custom_action');
     expect(stewardModelLabel('rules', false, zh)).toBe('规则引擎');
     expect(stewardModelLabel('gemini-flash', true, zh)).toBe('gemini-flash');
@@ -139,5 +141,20 @@ describe('事项总览模型与管家 / 收件箱防回归守卫', () => {
     const inboxSrc = readFileSync(resolve(__dirname, '../decision-inbox/DecisionInboxPanel.tsx'), 'utf8');
     expect(inboxSrc).toContain('data-testid="decision-inbox-empty"');
     expect(inboxSrc).toContain('data-testid="decision-inbox-refresh"');
+    expect(inboxSrc).toContain('StewardProposalItemsList');
+
+    // Agentic 完结三端同步与移动端高风险 0.8s 按住确认防回归守卫
+    const proposalCardSrc = readFileSync(resolve(__dirname, './StewardProposalCard.tsx'), 'utf8');
+    expect(proposalCardSrc).toContain('useHoldToConfirm');
+    expect(proposalCardSrc).toContain('steward-proposal-apply-hold');
+    expect(proposalCardSrc).toContain('steward-proposal-unmerged-tag');
+
+    const workstreamsHookSrc = readFileSync(resolve(__dirname, './useWorkstreams.ts'), 'utf8');
+    expect(workstreamsHookSrc).toContain("queryKey: ['decision-inbox']");
+
+    const mobileInboxSrc = readFileSync(resolve(__dirname, '../mobile/MobileDecisionsPage.tsx'), 'utf8');
+    expect(mobileInboxSrc).toContain('useHoldToConfirm');
+    expect(mobileInboxSrc).toContain('StewardProposalItemsList');
+    expect(mobileInboxSrc).toContain('mobile-inbox-hold-confirm-');
   });
 });

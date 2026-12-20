@@ -271,6 +271,8 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
       'BlockQuoteHover.tsx',
       'copilot-hub/WorkstreamsView.tsx',
       'copilot-hub/StewardInspector.tsx',
+      'copilot-hub/StewardSessionTrace.tsx',
+      'copilot-hub/StewardProposalCard.tsx',
       'copilot-hub/HubToast.tsx',
       'copilot-hub/BoardViewTabs.tsx'
     ];

@@ -1,11 +1,12 @@
 import { memo, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Archive, AtSign, ChevronDown, ChevronRight, GitBranch } from 'lucide-react';
-import type { WorkstreamView } from '@agent-dock/agent-dock-shared';
+import type { StewardActionProposal, StewardApplyProposalInput, WorkstreamView } from '@agent-dock/agent-dock-shared';
 import { api, type HydratedBoardColumn } from '../api';
 import { formatLocalizedRelativeTime, useBi, useLocale } from '../i18n';
 import { localizeBoardColumnName } from '../board/board-utils';
 import { useHubStore } from '../copilot-hub/hub-store';
+import { StewardProposalCard } from '../copilot-hub/StewardProposalCard';
 import type { WorkstreamsController } from '../copilot-hub/useWorkstreams';
 import {
   ballTone,
@@ -34,7 +35,8 @@ export const MobileWorkPage = memo(function MobileWorkPage({
   onOpenWorkstream,
   onAskWorkstream,
   onGoInbox,
-  onOpenSession
+  onOpenSession,
+  onToast
 }: {
   hub: WorkstreamsController;
   onOpenSteward(): void;
@@ -43,6 +45,7 @@ export const MobileWorkPage = memo(function MobileWorkPage({
   onAskWorkstream(ws: WorkstreamView): void;
   onGoInbox(): void;
   onOpenSession(sessionId: string): void;
+  onToast(text: string, undo?: () => void): void;
 }) {
   const L = useBi();
   const locale = useLocale();
@@ -57,9 +60,34 @@ export const MobileWorkPage = memo(function MobileWorkPage({
   const snapshot = hub.snapshot;
   const steward = snapshot?.steward;
   const list = useMemo(() => snapshot?.workstreams ?? [], [snapshot]);
+  const pendingProposals = useMemo(
+    () => (snapshot?.proposals ?? []).filter(item => item.status === 'pending'),
+    [snapshot?.proposals]
+  );
   const counts = useMemo(() => countWorkstreams(list), [list]);
   const groups = useMemo(() => groupWorkstreams(list, filter), [list, filter]);
   const todayTokens = steward?.usage.todayTotalTokens ?? 0;
+
+  const handleApplyProposal = (proposal: StewardActionProposal, input: StewardApplyProposalInput) => {
+    hub.applyProposal.mutate({ id: proposal.id, ...input }, {
+      onSuccess: next => {
+        const applied = next.applied;
+        const closedCount = applied?.closedWorkstreamIds.length ?? 0;
+        const logId = applied?.auditLogId;
+        onToast(
+          closedCount > 0 ? L(`已按确认完结 ${closedCount} 个事项`, `Closed ${closedCount} workstream(s)`) : L('已按确认执行建议', 'Proposal applied'),
+          logId ? () => hub.toggleLog.mutate(logId) : undefined
+        );
+      },
+      onError: error => onToast(error instanceof Error ? error.message : String(error))
+    });
+  };
+
+  const handleDismissProposal = (proposal: StewardActionProposal) => {
+    hub.dismissProposal.mutate({ id: proposal.id }, {
+      onSuccess: () => onToast(L('已暂不执行建议', 'Proposal dismissed'))
+    });
+  };
 
   // Lazy-fetch real board lanes only when user switches to 执行看板!
   const boardsQuery = useQuery({
@@ -226,6 +254,26 @@ export const MobileWorkPage = memo(function MobileWorkPage({
             className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
             style={{ paddingBottom: 'calc(var(--m-tab) + var(--m-sab) + 16px)' }}
           >
+            {pendingProposals.length > 0 && (
+              <div data-testid="mobile-work-pending-proposals" className="space-y-2.5 px-4 pt-3">
+                <div className="flex items-center justify-between text-[12.5px] font-medium text-zinc-500">
+                  <span>{L(`管家待确认提案 · ${pendingProposals.length}`, `Steward pending · ${pendingProposals.length}`)}</span>
+                  <button type="button" onClick={onGoInbox} className="text-zinc-600 active:text-zinc-900">
+                    {L('去待拍板', 'Open inbox')}
+                  </button>
+                </div>
+                {pendingProposals.map(proposal => (
+                  <StewardProposalCard
+                    key={proposal.id}
+                    proposal={proposal}
+                    busy={hub.applyProposal.isPending && hub.applyProposal.variables?.id === proposal.id}
+                    mobileHold
+                    onApply={handleApplyProposal}
+                    onDismiss={handleDismissProposal}
+                  />
+                ))}
+              </div>
+            )}
             {list.length === 0 ? (
               <div data-testid="mobile-work-empty" className="px-6 py-16 text-center">
                 <p className="text-[15.5px] font-medium text-zinc-800">{L('还没有事项', 'No workstreams yet')}</p>

@@ -1,7 +1,8 @@
 import { memo, useMemo, useState } from 'react';
 import { Check, CheckCircle2, ChevronRight, MoreHorizontal, RefreshCw, X } from 'lucide-react';
-import type { DecisionInboxCard } from '@agent-dock/agent-dock-shared';
+import type { DecisionInboxCard, StewardApplyProposalInput } from '@agent-dock/agent-dock-shared';
 import { useBi } from '../i18n';
+import { StewardProposalItemsList } from '../copilot-hub/StewardProposalCard';
 import {
   askSpec,
   canAnswerInline,
@@ -11,9 +12,13 @@ import {
   emptyDraft,
   isDraftComplete,
   pickOption,
+  selectedProposalRisk,
+  selectedProposalWorkstreamIds,
+  stewardProposalOf,
   type InboxDraft
 } from '../decision-inbox/inbox-model';
 import type { DecisionInboxController } from '../decision-inbox/useDecisionInbox';
+import { useHoldToConfirm } from './gestures';
 import { SwipeRow } from './SwipeRow';
 import { useMobileSheetStore } from './sheet-store';
 
@@ -37,7 +42,8 @@ export const MobileDecisionsPage = memo(function MobileDecisionsPage({
   onLocateCard,
   onSkipCard,
   onSkipAllCards,
-  onSendBatch
+  onSendBatch,
+  onDirectApplySteward
 }: {
   sessionId?: string;
   inbox: DecisionInboxController;
@@ -47,6 +53,7 @@ export const MobileDecisionsPage = memo(function MobileDecisionsPage({
   onSkipCard(card: DecisionInboxCard): void;
   onSkipAllCards(cards: DecisionInboxCard[]): void;
   onSendBatch(cards: DecisionInboxCard[], note?: string): void;
+  onDirectApplySteward(card: DecisionInboxCard, input: StewardApplyProposalInput): void;
 }) {
   const L = useBi();
   const [staleOpen, setStaleOpen] = useState(false);
@@ -104,10 +111,10 @@ export const MobileDecisionsPage = memo(function MobileDecisionsPage({
     setNoteOpen(false);
   };
 
-  const subtitle = !sessionId
-    ? L('请先打开或创建一个会话', 'Open or create a session first')
-    : active.length > 0
-      ? L(`${active.length} 项等你 · 已填 ${visibleReady}`, `${active.length} waiting · ${visibleReady} ready`)
+  const subtitle = active.length > 0
+    ? L(`${active.length} 项等你 · 已填 ${visibleReady}`, `${active.length} waiting · ${visibleReady} ready`)
+    : !sessionId
+      ? L('当前无待拍板项', 'No pending decisions')
       : L('全部处理完了', 'All caught up');
 
   return (
@@ -158,18 +165,16 @@ export const MobileDecisionsPage = memo(function MobileDecisionsPage({
                 <span>{L('回到对话', 'Back to Chat')}</span>
                 <ChevronRight size={16}/>
               </button>
-              {sessionId && (
-                <button
-                  type="button"
-                  data-testid="mobile-inbox-empty-refresh"
-                  disabled={inbox.query.isFetching}
-                  onClick={() => inbox.refresh()}
-                  className="inline-flex h-11 items-center gap-1.5 rounded-xl border border-zinc-200 px-3.5 text-[14px] font-medium text-zinc-700 active:bg-zinc-100 disabled:opacity-45"
-                >
-                  <RefreshCw size={14} className={inbox.query.isFetching ? 'animate-spin' : ''}/>
-                  <span>{L('刷新', 'Refresh')}</span>
-                </button>
-              )}
+              <button
+                type="button"
+                data-testid="mobile-inbox-empty-refresh"
+                disabled={inbox.query.isFetching}
+                onClick={() => inbox.refresh()}
+                className="inline-flex h-11 items-center gap-1.5 rounded-xl border border-zinc-200 px-3.5 text-[14px] font-medium text-zinc-700 active:bg-zinc-100 disabled:opacity-45"
+              >
+                <RefreshCw size={14} className={inbox.query.isFetching ? 'animate-spin' : ''}/>
+                <span>{L('刷新', 'Refresh')}</span>
+              </button>
             </div>
 
             {(recentAnswered.length > 0 || (inbox.snapshot?.invalidated.length ?? 0) > 0) && (
@@ -209,9 +214,11 @@ export const MobileDecisionsPage = memo(function MobileDecisionsPage({
                 key={cardKey(card)}
                 card={card}
                 draft={drafts[cardKey(card)]}
+                sending={sending}
                 onDraft={next => inbox.setDraft(card, next)}
                 onLocate={() => onLocateCard(card)}
                 onSkip={() => onSkipCard(card)}
+                onDirectApplySteward={input => onDirectApplySteward(card, input)}
               />
             ))}
             <p className="px-4 py-4 text-center text-[12.5px] text-zinc-400">
@@ -245,9 +252,11 @@ export const MobileDecisionsPage = memo(function MobileDecisionsPage({
                     card={card}
                     stale
                     draft={drafts[cardKey(card)]}
+                    sending={sending}
                     onDraft={next => inbox.setDraft(card, next)}
                     onLocate={() => onLocateCard(card)}
                     onSkip={() => onSkipCard(card)}
+                    onDirectApplySteward={input => onDirectApplySteward(card, input)}
                   />
                 ))}
               </div>
@@ -323,16 +332,20 @@ const MobileInboxCardRow = memo(function MobileInboxCardRow({
   card,
   stale = false,
   draft,
+  sending = false,
   onDraft,
   onLocate,
-  onSkip
+  onSkip,
+  onDirectApplySteward
 }: {
   card: DecisionInboxCard;
   stale?: boolean;
   draft?: InboxDraft;
+  sending?: boolean;
   onDraft(next: InboxDraft): void;
   onLocate(): void;
   onSkip(): void;
+  onDirectApplySteward(input: StewardApplyProposalInput): void;
 }) {
   const L = useBi();
   const key = cardKey(card);
@@ -341,7 +354,27 @@ const MobileInboxCardRow = memo(function MobileInboxCardRow({
   const confirm = confirmSpec(card);
   const ask = askSpec(card);
   const decl = declarativeSpec(card);
-  const risk = confirm?.risk ?? card.risk;
+  const stewardProposal = stewardProposalOf(card);
+  const selectedIds = stewardProposal ? selectedProposalWorkstreamIds(stewardProposal, base.selectedWorkstreamIds) : [];
+  const archiveLinked = stewardProposal ? (base.archiveLinkedSessions ?? Boolean(stewardProposal.archiveLinkedSessions)) : false;
+  const risk = stewardProposal
+    ? selectedProposalRisk(stewardProposal, selectedIds, archiveLinked)
+    : confirm?.risk ?? card.risk;
+  const isCloseProposal = stewardProposal?.kind === 'close_workstreams';
+  const emptyCloseSelection = Boolean(isCloseProposal && selectedIds.length === 0);
+  const highRiskHold = Boolean(stewardProposal && risk === 'high');
+
+  const holdConfirm = useHoldToConfirm({
+    disabled: sending || emptyCloseSelection,
+    onConfirm: () => {
+      if (!stewardProposal || emptyCloseSelection) return;
+      onDirectApplySteward({
+        force: true,
+        ...(isCloseProposal ? { workstreamIds: selectedIds, archiveLinkedSessions: archiveLinked } : {}),
+        ...(base.comment?.trim() ? { comment: base.comment.trim() } : {})
+      });
+    }
+  });
 
   return (
     <SwipeRow
@@ -360,15 +393,18 @@ const MobileInboxCardRow = memo(function MobileInboxCardRow({
       <article
         data-testid="mobile-inbox-card"
         data-inbox-card={key}
+        data-source={card.source ?? 'session'}
         className="border-b border-zinc-200/80 bg-canvas px-4 py-4"
       >
         <div className="mb-1.5 flex items-center gap-1.5 text-[12.5px] text-zinc-500">
           <span className="truncate tabular-nums">
-            {stale
-              ? L(`第 ${Math.max(1, card.turnIndex)} 轮 · 已过 ${card.distance} 轮`, `Turn ${Math.max(1, card.turnIndex)} · ${card.distance} turns ago`)
-              : card.distance === 0
-                ? L(`第 ${Math.max(1, card.turnIndex)} 轮 · 最新`, `Turn ${Math.max(1, card.turnIndex)} · latest`)
-                : L(`第 ${Math.max(1, card.turnIndex)} 轮 · ${card.distance} 轮前`, `Turn ${Math.max(1, card.turnIndex)} · ${card.distance}t ago`)}
+            {stewardProposal
+              ? L('看板管家 · Agentic 完结', 'Board steward · Agentic')
+              : stale
+                ? L(`第 ${Math.max(1, card.turnIndex)} 轮 · 已过 ${card.distance} 轮`, `Turn ${Math.max(1, card.turnIndex)} · ${card.distance} turns ago`)
+                : card.distance === 0
+                  ? L(`第 ${Math.max(1, card.turnIndex)} 轮 · 最新`, `Turn ${Math.max(1, card.turnIndex)} · latest`)
+                  : L(`第 ${Math.max(1, card.turnIndex)} 轮 · ${card.distance} 轮前`, `Turn ${Math.max(1, card.turnIndex)} · ${card.distance}t ago`)}
             {card.workstreamTitle ? ` · ${card.workstreamTitle}` : ''}
           </span>
           {risk === 'high' && (
@@ -383,7 +419,7 @@ const MobileInboxCardRow = memo(function MobileInboxCardRow({
             onClick={onLocate}
             className="ml-auto inline-flex h-8 shrink-0 items-center gap-0.5 rounded-lg px-1.5 text-[13px] text-zinc-500 active:bg-zinc-100"
           >
-            <span>{L('定位', 'Locate')}</span>
+            <span>{stewardProposal ? L('Trace', 'Trace') : L('定位', 'Locate')}</span>
             <ChevronRight size={14}/>
           </button>
         </div>
@@ -403,17 +439,30 @@ const MobileInboxCardRow = memo(function MobileInboxCardRow({
         {confirm && (
           <div>
             {confirm.summary && (
-              <p className="mb-2.5 text-[14.5px] leading-[1.5] text-zinc-500">{confirm.summary}</p>
+              <p className="mb-2 text-[14.5px] leading-[1.5] text-zinc-500">{confirm.summary}</p>
             )}
-            {confirm.details.length > 0 && (
-              <div className="mb-2.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13.5px]">
-                {confirm.details.map((item, idx) => (
-                  <div key={idx} className="contents">
-                    <span className="text-zinc-400">{item.label}</span>
-                    <span className="truncate font-mono text-[13px] text-zinc-800">{item.value}</span>
-                  </div>
-                ))}
+            {stewardProposal ? (
+              <div className="mb-3">
+                <StewardProposalItemsList
+                  proposal={stewardProposal}
+                  selectedIds={selectedIds}
+                  archiveLinkedSessions={archiveLinked}
+                  touch
+                  onSelectedIdsChange={next => onDraft({ ...base, selectedWorkstreamIds: next })}
+                  onArchiveLinkedChange={next => onDraft({ ...base, archiveLinkedSessions: next })}
+                />
               </div>
+            ) : (
+              confirm.details.length > 0 && (
+                <div className="mb-2.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13.5px]">
+                  {confirm.details.map((item, idx) => (
+                    <div key={idx} className="contents">
+                      <span className="text-zinc-400">{item.label}</span>
+                      <span className="truncate font-mono text-[13px] text-zinc-800">{item.value}</span>
+                    </div>
+                  ))}
+                </div>
+              )
             )}
             {confirm.command && (
               <div className="mb-3 overflow-x-auto whitespace-nowrap rounded-xl bg-[rgb(var(--code-bg))] px-3 py-2 font-mono text-[13px] text-zinc-700">
@@ -425,7 +474,7 @@ const MobileInboxCardRow = memo(function MobileInboxCardRow({
                 type="button"
                 data-testid={`mobile-inbox-cancel-${card.instanceId}`}
                 onClick={() => onDraft({ ...base, decision: base.decision === 'cancel' ? undefined : 'cancel' })}
-                className={`h-[46px] flex-1 rounded-xl text-[15px] font-medium transition-colors duration-75 ${
+                className={`h-[46px] ${highRiskHold ? 'shrink-0 px-3.5' : 'flex-1'} rounded-xl text-[15px] font-medium transition-colors duration-75 ${
                   base.decision === 'cancel'
                     ? 'bg-accent text-accent-fg'
                     : 'border border-zinc-200 bg-transparent text-zinc-700 active:bg-zinc-100'
@@ -433,18 +482,39 @@ const MobileInboxCardRow = memo(function MobileInboxCardRow({
               >
                 {confirm.cancelLabel}
               </button>
-              <button
-                type="button"
-                data-testid={`mobile-inbox-confirm-${card.instanceId}`}
-                onClick={() => onDraft({ ...base, decision: base.decision === 'confirm' ? undefined : 'confirm' })}
-                className={`h-[46px] flex-1 rounded-xl text-[15px] font-medium transition-colors duration-75 ${
-                  base.decision === 'confirm'
-                    ? 'bg-accent text-accent-fg'
-                    : 'border border-zinc-200 bg-transparent text-zinc-700 active:bg-zinc-100'
-                }`}
-              >
-                {confirm.confirmLabel}
-              </button>
+              {highRiskHold ? (
+                <button
+                  type="button"
+                  data-testid={`mobile-inbox-hold-confirm-${card.instanceId}`}
+                  data-holding={holdConfirm.holding ? 'true' : undefined}
+                  disabled={sending || emptyCloseSelection}
+                  {...holdConfirm.handlers}
+                  className="ui-phone-hold-btn relative flex h-[46px] flex-1 items-center justify-center overflow-hidden rounded-xl border border-red-300 bg-red-50/70 px-3 text-[14px] font-semibold text-red-700 disabled:opacity-45 dark:border-red-500/40 dark:bg-red-950/30 dark:text-red-300"
+                >
+                  <span aria-hidden="true" className="ui-phone-hold-fill bg-red-600/20 dark:bg-red-500/30"/>
+                  <span className="relative z-10 truncate">
+                    {holdConfirm.keyboardArmed
+                      ? L('再按一次 Enter/Space 确认', 'Press Enter/Space again')
+                      : holdConfirm.holding
+                        ? L('按住确认风险并完结…', 'Hold to close…')
+                        : L(`按住 0.8 秒完结 (${selectedIds.length})`, `Hold 0.8s to close (${selectedIds.length})`)}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid={`mobile-inbox-confirm-${card.instanceId}`}
+                  disabled={emptyCloseSelection}
+                  onClick={() => onDraft({ ...base, decision: base.decision === 'confirm' ? undefined : 'confirm' })}
+                  className={`h-[46px] flex-1 rounded-xl text-[15px] font-medium transition-colors duration-75 disabled:opacity-45 ${
+                    base.decision === 'confirm'
+                      ? 'bg-accent text-accent-fg'
+                      : 'border border-zinc-200 bg-transparent text-zinc-700 active:bg-zinc-100'
+                  }`}
+                >
+                  {isCloseProposal ? L(`确认完结 (${selectedIds.length})`, `Confirm close (${selectedIds.length})`) : confirm.confirmLabel}
+                </button>
+              )}
             </div>
           </div>
         )}

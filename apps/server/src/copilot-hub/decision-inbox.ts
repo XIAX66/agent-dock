@@ -4,15 +4,17 @@ import {
   BUILTIN_RICH_BLOCKS_PLUGIN_ID,
   DECISION_INBOX_HIGH_RISK_STALE_AFTER_TURNS,
   DECISION_INBOX_STALE_AFTER_TURNS,
+  GLOBAL_DECISION_INBOX_SESSION_ID,
   normalizeOutputPluginId,
   RuntimeError,
+  STEWARD_PROPOSAL_PLUGIN_ID,
   type ConfirmActionSpec,
   type TaskRecord
 } from '@agent-dock/agent-dock-shared';
 import { isMainSystemTurnOrigin } from '../assistant/user-pause.js';
 import type { OutputPluginService } from '../output-plugins/index.js';
 import type { CopilotHubStore } from './store.js';
-import type { DecisionInboxCard, DecisionInboxSnapshot } from './types.js';
+import type { DecisionInboxCard, DecisionInboxSnapshot, StewardActionProposal } from './types.js';
 
 /** 内部整理 / 交接轮次：既不计入主会话轮次，也不会向用户出卡。 */
 const HIDDEN_ORIGINS = new Set(['maintenance', 'handoff']);
@@ -25,6 +27,79 @@ export interface DecisionInboxDeps {
   isAssistantTaskClosed?(taskId: string): boolean;
   /** 可选：把卡片挂到看板管家的 Workstream 上用于展示。 */
   resolveWorkstream?(card: { pluginId: string; instanceId: string; title: string; text: string }): { id: string; title: string } | undefined;
+  /** 原生聚合看板管家待确认 Agentic 提案到「待拍板」。 */
+  listPendingStewardProposals?(): StewardActionProposal[];
+  dismissStewardProposal?(proposalId: string, comment?: string): Promise<unknown> | unknown;
+  restoreStewardProposal?(proposalId: string): unknown;
+}
+
+function projectStewardProposalCard(proposal: StewardActionProposal, currentTurn: number): DecisionInboxCard {
+  const items = proposal.items ?? [];
+  const risk = proposal.risk ?? 'low';
+  const unmergedItems = items.filter(item => item.unmerged);
+  const activeItems = items.filter(item => item.activeTaskCount > 0 || item.activeSessionCount > 0);
+  const archivableCount = new Set(items.flatMap(item => item.archivableSessionIds)).size;
+  const details: Array<{ label: string; value: string }> = [];
+  if (proposal.kind === 'close_workstreams') {
+    details.push({ label: '目标事项', value: `${items.length || (proposal.workstreamIds?.length ?? 0)} 项` });
+    if (unmergedItems.length > 0) {
+      details.push({
+        label: '未合入风险',
+        value: unmergedItems.map(item => `${item.title} (${item.branch ?? 'branch'}${item.aheadCount ? ` +${item.aheadCount}` : ''})`).join('、')
+      });
+    }
+    if (activeItems.length > 0) {
+      details.push({
+        label: '活跃项提醒',
+        value: `${activeItems.length} 个事项仍有进行中任务或会话`
+      });
+    }
+    if (archivableCount > 0) {
+      details.push({ label: '可联动归档', value: `${archivableCount} 条已结束普通会话` });
+    }
+  } else if (proposal.kind === 'archive_sessions') {
+    details.push({ label: '目标会话', value: `${proposal.sessionIds?.length ?? 0} 条` });
+  } else if (proposal.kind === 'rename_workstream' && proposal.targetTitle) {
+    details.push({ label: '新标题', value: proposal.targetTitle });
+  }
+
+  const confirmLabel = proposal.kind === 'close_workstreams'
+    ? (risk === 'high' ? '确认风险并完结' : '确认完结')
+    : proposal.kind === 'archive_sessions'
+      ? '确认归档'
+      : '确认执行';
+
+  const spec: ConfirmActionSpec = {
+    id: proposal.id,
+    title: proposal.summary,
+    summary: proposal.reason || (proposal.kind === 'close_workstreams'
+      ? '看板管家已逐项核查以下事项，确认放行后将执行完结并记录可一键撤销的审计日志。'
+      : '看板管家提议执行以下操作，确认放行后生效并可撤销。'),
+    risk,
+    details,
+    confirmLabel,
+    cancelLabel: '暂不执行',
+    allowComment: true,
+    commentPlaceholder: '可选附言（将写入管家执行回执）'
+  };
+
+  const singleItem = items.length === 1 ? items[0] : undefined;
+  return {
+    pluginId: STEWARD_PROPOSAL_PLUGIN_ID,
+    instanceId: proposal.id,
+    kind: 'confirm',
+    source: 'steward',
+    title: proposal.summary,
+    taskId: proposal.id,
+    turnIndex: Math.max(1, currentTurn),
+    distance: 0,
+    staleAfter: DECISION_INBOX_HIGH_RISK_STALE_AFTER_TURNS,
+    risk,
+    createdAt: proposal.createdAt,
+    spec,
+    ...(singleItem ? { workstreamId: singleItem.id, workstreamTitle: singleItem.title } : {}),
+    stewardProposal: proposal
+  };
 }
 
 export function cardKind(pluginId: string): DecisionInboxCard['kind'] {
@@ -55,13 +130,16 @@ export class DecisionInboxService {
 
   async snapshot(sessionId: string): Promise<DecisionInboxSnapshot> {
     const trimmed = sessionId.trim();
-    const tasks = await this.deps.listTasks(trimmed).catch(() => [] as TaskRecord[]);
+    const isGlobal = !trimmed || trimmed === GLOBAL_DECISION_INBOX_SESSION_ID;
+    const tasks = isGlobal ? [] : await this.deps.listTasks(trimmed).catch(() => [] as TaskRecord[]);
     const registry = this.deps.outputPlugins.registry;
-    const answered = new Set(
-      (await this.deps.outputPlugins.listSessionInteractions(trimmed).catch(() => []))
-        .map(item => `${normalizeOutputPluginId(item.pluginId)}:${item.instanceId}`)
-    );
-    const states = this.deps.store.listInboxStates(trimmed);
+    const answered = isGlobal
+      ? new Set<string>()
+      : new Set(
+          (await this.deps.outputPlugins.listSessionInteractions(trimmed).catch(() => []))
+            .map(item => `${normalizeOutputPluginId(item.pluginId)}:${item.instanceId}`)
+        );
+    const states = isGlobal ? new Map<string, { state: string; reason?: string }>() : this.deps.store.listInboxStates(trimmed);
 
     let turn = 0;
     const found: Array<DecisionInboxCard & { text: string }> = [];
@@ -154,14 +232,19 @@ export class DecisionInboxService {
       if (distance >= staleAfter) possiblyStale.push(view);
       else active.push(view);
     }
+    // 原生聚合看板管家待确认 Agentic 提案（无论是否开启主会话模式均可统一在「待拍板」审阅与放行）。
+    const pendingStewardProposals = this.deps.listPendingStewardProposals?.() ?? [];
+    for (const proposal of pendingStewardProposals) {
+      active.push(projectStewardProposalCard(proposal, currentTurn));
+    }
     const order = (a: DecisionInboxCard, b: DecisionInboxCard) => {
       const riskRank = (card: DecisionInboxCard) => (card.kind === 'confirm' ? (card.risk === 'high' ? 0 : 1) : 2);
-      return riskRank(a) - riskRank(b) || b.turnIndex - a.turnIndex;
+      return riskRank(a) - riskRank(b) || b.turnIndex - a.turnIndex || b.createdAt.localeCompare(a.createdAt);
     };
     active.sort(order);
     possiblyStale.sort((a, b) => b.turnIndex - a.turnIndex);
     return {
-      sessionId: trimmed,
+      sessionId: isGlobal ? GLOBAL_DECISION_INBOX_SESSION_ID : trimmed,
       currentTurn,
       staleAfterTurns: DECISION_INBOX_STALE_AFTER_TURNS,
       active,
@@ -172,11 +255,19 @@ export class DecisionInboxService {
 
   /**
    * 手动跳过 / 标为过时：严格 0 Token、不触发任何 AI 轮次。
-   * 询问卡走原生 skip（原对话流卡片同步显示「已跳过」）；其余卡片只从收件箱移出，原卡仍可就地作答。
+   * 询问卡走原生 skip（原对话流卡片同步显示「已跳过」）；管家提案卡同步驳回原提案以保证三端一致；
+   * 其余卡片只从收件箱移出，原卡仍可就地作答。
    */
   async dismiss(sessionId: string, pluginId: string, instanceId: string, title?: string): Promise<{ dismissed: true }> {
     const canonicalId = normalizeOutputPluginId(pluginId);
-    if (!sessionId.trim() || !canonicalId || !instanceId.trim()) {
+    if (!canonicalId || !instanceId.trim()) {
+      throw new RuntimeError('INVALID_DECISION_INBOX_DISMISS', 'pluginId 与 instanceId 不能为空', 400);
+    }
+    if (canonicalId === STEWARD_PROPOSAL_PLUGIN_ID) {
+      await this.deps.dismissStewardProposal?.(instanceId.trim());
+      return { dismissed: true };
+    }
+    if (!sessionId.trim() || sessionId.trim() === GLOBAL_DECISION_INBOX_SESSION_ID) {
       throw new RuntimeError('INVALID_DECISION_INBOX_DISMISS', 'sessionId、pluginId 与 instanceId 不能为空', 400);
     }
     if (canonicalId === BUILTIN_ASK_USER_QUESTION_PLUGIN_ID) {
@@ -195,6 +286,10 @@ export class DecisionInboxService {
 
   async restore(sessionId: string, pluginId: string, instanceId: string) {
     const canonicalId = normalizeOutputPluginId(pluginId);
+    if (canonicalId === STEWARD_PROPOSAL_PLUGIN_ID) {
+      this.deps.restoreStewardProposal?.(instanceId.trim());
+      return { restored: true };
+    }
     if (canonicalId === BUILTIN_ASK_USER_QUESTION_PLUGIN_ID) {
       await this.deps.outputPlugins.revokeSubmittedInteraction(canonicalId, sessionId, instanceId).catch(() => false);
     }

@@ -3,12 +3,14 @@ import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Coins, Eye, Hand, Inbo
 import {
   isReversibleStewardLog,
   type StewardActionProposal,
+  type StewardApplyProposalInput,
   type StewardLogEntry,
   type StewardTriggerMode,
   type WorkstreamsSnapshot
 } from '@agent-dock/agent-dock-shared';
 import { formatLocalizedRelativeTime, useBi, useLocale } from '../i18n';
 import type { WorkstreamsController } from '../copilot-hub/useWorkstreams';
+import { StewardProposalCard } from '../copilot-hub/StewardProposalCard';
 import { StewardSessionTrace } from '../copilot-hub/StewardSessionTrace';
 import { formatCompactTokens, logVerb, stewardModelLabel } from '../copilot-hub/workstream-model';
 import { useMobileSheetStore } from './sheet-store';
@@ -60,18 +62,31 @@ export const MobileStewardPage = memo(function MobileStewardPage({
     : L('尚未梳理', 'Never synced');
   const activeAgentLabel = steward.agentName ?? steward.agentId ?? stewardModelLabel(steward.model, steward.llm, L);
 
-  const handleApplyProposal = (proposal: StewardActionProposal, force = false) => {
-    hub.applyProposal.mutate({ id: proposal.id, force }, {
-      onSuccess: () => onToast(L('已按确认执行建议（可撤销）', 'Proposal applied (undoable)')),
+  const handleApplyProposal = (proposal: StewardActionProposal, input: StewardApplyProposalInput) => {
+    hub.applyProposal.mutate({ id: proposal.id, ...input }, {
+      onSuccess: next => {
+        const applied = next.applied;
+        const closedCount = applied?.closedWorkstreamIds.length ?? 0;
+        const archivedCount = applied?.archivedSessionIds.length ?? 0;
+        const logId = applied?.auditLogId;
+        const text = closedCount > 0
+          ? archivedCount > 0
+            ? L(`已按确认完结 ${closedCount} 项并归档 ${archivedCount} 条会话`, `Closed ${closedCount} & archived ${archivedCount} session(s)`)
+            : L(`已按确认完结 ${closedCount} 个事项`, `Closed ${closedCount} workstream(s)`)
+          : L('已按确认执行建议', 'Proposal applied');
+        onToast(text, logId ? () => hub.toggleLog.mutate(logId) : undefined);
+      },
       onError: error => onToast(error instanceof Error ? error.message : String(error))
     });
   };
 
   const handleDismissProposal = (proposal: StewardActionProposal) => {
-    hub.dismissProposal.mutate(proposal.id, {
-      onSuccess: () => onToast(L('已忽略建议', 'Proposal dismissed'))
+    hub.dismissProposal.mutate({ id: proposal.id }, {
+      onSuccess: () => onToast(L('已暂不执行建议', 'Proposal dismissed'))
     });
   };
+
+  const pendingProposals = proposals.filter(item => item.status === 'pending');
 
   const openTraceSheet = () => {
     useMobileSheetStore.getState().openSheet({
@@ -108,6 +123,7 @@ export const MobileStewardPage = memo(function MobileStewardPage({
           <StewardSessionTrace
             steward={steward}
             proposals={proposals}
+            mobileHold
             onRequestEnable={() => openConfirmEnableSheet()}
             onSyncNow={() => hub.sync.mutate()}
             onStopRun={() => hub.stop.mutate()}
@@ -569,6 +585,24 @@ export const MobileStewardPage = memo(function MobileStewardPage({
               <span>{L('查看实时 ACP 会话与完整 Trace', 'Inspect live ACP session & Trace')}</span>
               <ChevronRight size={16} className="text-zinc-400"/>
             </button>
+
+            {pendingProposals.length > 0 && (
+              <div data-testid="mobile-steward-pending-proposals" className="mt-5 space-y-2.5">
+                <div className="text-[13px] font-medium text-zinc-400">
+                  {L(`待确认 Agentic 提案 · ${pendingProposals.length}`, `Pending agentic proposals · ${pendingProposals.length}`)}
+                </div>
+                {pendingProposals.map(proposal => (
+                  <StewardProposalCard
+                    key={proposal.id}
+                    proposal={proposal}
+                    busy={hub.applyProposal.isPending && hub.applyProposal.variables?.id === proposal.id}
+                    mobileHold
+                    onApply={handleApplyProposal}
+                    onDismiss={handleDismissProposal}
+                  />
+                ))}
+              </div>
+            )}
 
             <div className="mt-6 text-[13px] font-medium text-zinc-400">
               {L('可逆开关 · 随时可关闭（无损保留数据）', 'Reversible switches · Safe to toggle anytime')}

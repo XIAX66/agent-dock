@@ -9,7 +9,9 @@ import {
   BUILTIN_CONFIRM_ACTION_PLUGIN_ID,
   DECISION_INBOX_HIGH_RISK_STALE_AFTER_TURNS,
   DECISION_INBOX_STALE_AFTER_TURNS,
+  GLOBAL_DECISION_INBOX_SESSION_ID,
   isStewardSession,
+  STEWARD_PROPOSAL_PLUGIN_ID,
   STEWARD_SESSION_SOURCE,
   type Session,
   type TaskRecord
@@ -266,6 +268,7 @@ function stewardHarness(
     mainSessionId?: string;
     acp?: StewardAcpAdapter;
     archiveSession?: (sessionId: string) => Promise<void>;
+    unarchiveSession?: (sessionId: string) => Promise<void>;
     enable?: boolean;
   } = {}
 ) {
@@ -276,6 +279,7 @@ function stewardHarness(
     listTasks: () => tasks,
     ...(options.sessions ? { listSessions: () => options.sessions! } : {}),
     ...(options.archiveSession ? { archiveSession: options.archiveSession } : {}),
+    ...(options.unarchiveSession ? { unarchiveSession: options.unarchiveSession } : {}),
     mainSessionId: () => ('mainSessionId' in options ? options.mainSessionId : SESSION),
     pendingCards: async () => options.cards ?? [],
     ...(options.acp ? { acp: options.acp } : {}),
@@ -297,6 +301,7 @@ function mockAcpAdapter(replyText = '已完成梳理。'): {
   sendTurn: ReturnType<typeof vi.fn>;
   interrupt: ReturnType<typeof vi.fn>;
   archiveSession: ReturnType<typeof vi.fn>;
+  recordReceipt: ReturnType<typeof vi.fn>;
 } {
   const sessions = new Map<string, Session>();
   let seqId = 0;
@@ -324,6 +329,7 @@ function mockAcpAdapter(replyText = '已完成梳理。'): {
     const s = sessions.get(id);
     if (s) sessions.set(id, { ...s, archivedAt: '2026-12-10T01:00:00.000Z' });
   });
+  const recordReceipt = vi.fn(async () => undefined);
   const adapter: StewardAcpAdapter = {
     listAgents: async () => [{ id: 'codex', name: 'Codex', model: 'gpt-5-mini' }],
     getSession: async id => sessions.get(id),
@@ -332,6 +338,7 @@ function mockAcpAdapter(replyText = '已完成梳理。'): {
     interrupt,
     stopSession: async () => undefined,
     archiveSession,
+    recordReceipt,
     getUsage: async () => ({
       sessionInputTokens: 320,
       sessionOutputTokens: 110,
@@ -342,7 +349,7 @@ function mockAcpAdapter(replyText = '已完成梳理。'): {
       todayCostUsd: 0.0012
     })
   };
-  return { adapter, sessions, startSession, sendTurn, interrupt, archiveSession };
+  return { adapter, sessions, startSession, sendTurn, interrupt, archiveSession, recordReceipt };
 }
 
 const wtGit = (branch: string, ahead: number): GitInfo => ({ repoRoot: '/repo', branch, defaultBranch: 'main', ahead });
@@ -426,9 +433,9 @@ describe('看板管家 BoardStewardService', () => {
     // 「阶段更新」是按便签事实推导的，撤销会被下一次梳理改回去，所以不可撤销。
     const derived = snapshot.logs.find(log => log.action === 'update')!;
     expect(derived).toBeTruthy();
-    expect(() => steward.toggleLog(derived.id)).toThrow(/不可撤销/);
+    await expect(steward.toggleLog(derived.id)).rejects.toThrow(/不可撤销/);
 
-    snapshot = steward.toggleLog(link.id);
+    snapshot = await steward.toggleLog(link.id);
     expect(snapshot.logs.find(log => log.id === link.id)!.revertedAt).toBeTruthy();
     expect(store.listLinks().some(item => item.entityId === 'atask_b')).toBe(false);
     snapshot = await steward.sync('manual');
@@ -439,7 +446,7 @@ describe('看板管家 BoardStewardService', () => {
     snapshot = steward.update(wsId, { title: '收件箱', pinned: true });
     expect(snapshot.workstreams.find(ws => ws.id === wsId)).toMatchObject({ title: '收件箱', titleLocked: true, pinned: true });
     const edit = snapshot.logs.find(log => log.action === 'user_edit')!;
-    snapshot = steward.toggleLog(edit.id);
+    snapshot = await steward.toggleLog(edit.id);
     expect(snapshot.workstreams.find(ws => ws.id === wsId)).toMatchObject({ titleLocked: false, pinned: false });
     expect(() => steward.update(wsId, { title: '   ' })).toThrow();
 
@@ -654,6 +661,190 @@ describe('看板管家 BoardStewardService', () => {
     const applied = await steward.applyProposal(chatted.proposals[0]!.id);
     expect(applied.proposals[0]!.status).toBe('applied');
     expect(applied.workstreams.find(ws => ws.id === targetWsId)!.status).toBe('done');
+    expect(applied.applied?.closedWorkstreamIds).toEqual([targetWsId]);
+    expect(applied.applied?.auditLogId).toBeTruthy();
+    expect(mock.recordReceipt).toHaveBeenCalledTimes(1);
+    expect(mock.recordReceipt.mock.calls[0]![2]).toContain('已按你的确认完成 Agentic 完结');
+  });
+
+  it('Agentic 完结逐项勾选、未合入分支高风险闸门、联动归档普通会话与原子一键撤销', async () => {
+    const regularSessions: Session[] = [
+      {
+        id: 'ses_clean_reg',
+        agentId: 'codex',
+        state: 'completed',
+        cwd: '/repo/clean',
+        title: '整理文档脚本',
+        runId: 'r_clean',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-02T00:00:00.000Z'
+      }
+    ];
+    const tasks = [
+      assistantTask({ id: 'atask_unmerged', title: '实验分支改造', cwd: '/wt/risky', state: 'closed', outcome: 'accepted' }),
+      assistantTask({ id: 'atask_keep', title: 'agent-dock 核心迭代', state: 'running' })
+    ];
+    const archived = new Set<string>();
+    const archiveSession = vi.fn(async (id: string) => {
+      archived.add(id);
+      const s = regularSessions.find(item => item.id === id);
+      if (s) s.archivedAt = '2026-12-10T12:00:00.000Z';
+    });
+    const unarchiveSession = vi.fn(async (id: string) => {
+      archived.delete(id);
+      const s = regularSessions.find(item => item.id === id);
+      if (s) delete s.archivedAt;
+    });
+
+    let targetIds: string[] = [];
+    const mock = mockAcpAdapter();
+    mock.sendTurn.mockImplementation(async (_sid: string, displayPrompt: string) => {
+      if (displayPrompt.includes('完结')) {
+        return {
+          taskId: 'task_chat_batch',
+          status: 'completed',
+          text: `已分析候选事项，其中 1 项存在未合入分支风险。\n\n\`\`\`json steward-update\n${JSON.stringify({
+            workstreams: [],
+            proposals: [{
+              kind: 'close_workstreams',
+              summary: '完结 2 个非核心事项',
+              reason: '匹配你的筛选条件，注意实验分支仍有未合入提交',
+              workstreamIds: targetIds,
+              archiveLinkedSessions: true
+            }]
+          })}\n\`\`\``
+        };
+      }
+      return { taskId: 'task_sync_batch', status: 'completed', text: '常规梳理完成。' };
+    });
+
+    const { steward } = stewardHarness(tasks, {
+      sessions: regularSessions,
+      git: { '/wt/risky': wtGit('feat/risky', 4) },
+      acp: mock.adapter,
+      archiveSession,
+      unarchiveSession
+    });
+    await steward.updateConfig({ includeRegularSessions: true });
+    const synced = await steward.sync('manual');
+    const cleanWs = synced.workstreams.find(ws => ws.sessions.some(s => s.id === 'ses_clean_reg'))!;
+    const riskyWs = synced.workstreams.find(ws => ws.tasks.some(t => t.id === 'atask_unmerged'))!;
+    const keepWs = synced.workstreams.find(ws => ws.tasks.some(t => t.id === 'atask_keep'))!;
+    targetIds = [cleanWs.id, riskyWs.id];
+
+    const chatted = await steward.chat('帮我完结非核心事项并清理旧会话');
+    const proposal = chatted.proposals[0]!;
+    expect(proposal.status).toBe('pending');
+    expect(proposal.risk).toBe('high');
+    expect(proposal.archiveLinkedSessions).toBe(true);
+    expect(proposal.items).toHaveLength(2);
+    expect(proposal.items!.find(i => i.id === riskyWs.id)).toMatchObject({ unmerged: true, aheadCount: 4 });
+    expect(proposal.items!.find(i => i.id === cleanWs.id)?.archivableSessionIds).toEqual(['ses_clean_reg']);
+
+    // 1. 未经 force 试图把含未合入分支的全集完结 → 被 409 拦截，0 状态改动
+    await expect(steward.applyProposal(proposal.id, { force: false })).rejects.toMatchObject({ code: 'WORKSTREAM_UNMERGED_BRANCH' });
+    expect(steward.snapshot().workstreams.filter(w => w.status === 'open')).toHaveLength(3);
+
+    // 2. 空勾选拦截
+    await expect(steward.applyProposal(proposal.id, { workstreamIds: [] })).rejects.toMatchObject({ code: 'STEWARD_PROPOSAL_EMPTY_SELECTION' });
+
+    // 3. 逐项剔除未合入事项，仅勾选 cleanWs 并开启联动归档 → 无需 force 即可安全执行 + 写 0 Token 执行回执
+    const applied = await steward.applyProposal(proposal.id, {
+      workstreamIds: [cleanWs.id],
+      archiveLinkedSessions: true,
+      comment: '保留未合入分支先手动合入'
+    });
+    expect(applied.applied).toMatchObject({
+      proposalId: proposal.id,
+      closedWorkstreamIds: [cleanWs.id],
+      skippedWorkstreamIds: [riskyWs.id],
+      archivedSessionIds: ['ses_clean_reg']
+    });
+    expect(applied.workstreams.find(w => w.id === cleanWs.id)!.status).toBe('done');
+    expect(applied.workstreams.find(w => w.id === riskyWs.id)!.status).toBe('open');
+    expect(applied.workstreams.find(w => w.id === keepWs.id)!.status).toBe('open');
+    expect(archived.has('ses_clean_reg')).toBe(true);
+    expect(mock.recordReceipt).toHaveBeenCalledTimes(1);
+    expect(mock.recordReceipt.mock.calls[0]![2]).toContain('保留未合入分支先手动合入');
+
+    // 4. 一键撤销 batch_close 日志 → 原子重开事项 + 取消归档关联会话
+    const undone = await steward.toggleLog(applied.applied!.auditLogId!);
+    expect(undone.workstreams.find(w => w.id === cleanWs.id)!.status).toBe('open');
+    expect(unarchiveSession).toHaveBeenCalledWith('ses_clean_reg');
+    expect(archived.has('ses_clean_reg')).toBe(false);
+  });
+
+  it('决策收件箱与管家抽屉原生打通、解耦模式可用、跳过/恢复/手工完结三端实时同步去重', async () => {
+    const tasks = [
+      assistantTask({ id: 'atask_ready_1', title: '发布检查清单整理', state: 'closed', outcome: 'accepted' })
+    ];
+    let targetWsId = '';
+    const mock = mockAcpAdapter();
+    mock.sendTurn.mockImplementation(async (_sid: string, displayPrompt: string) => {
+      if (displayPrompt.includes('收尾')) {
+        return {
+          taskId: 'task_inbox_sync',
+          status: 'completed',
+          text: `建议收尾。\n\n\`\`\`json steward-update\n${JSON.stringify({
+            workstreams: [],
+            proposals: [{
+              kind: 'close_workstreams',
+              summary: '收尾 1 个已完成事项',
+              reason: '所有子任务均已验收通过',
+              workstreamIds: [targetWsId]
+            }]
+          })}\n\`\`\``
+        };
+      }
+      return { taskId: 'task_sync_ok', status: 'completed', text: '梳理完成。' };
+    });
+
+    const { outputPlugins } = harness([]);
+    const hub = new CopilotHubService({
+      databaseUrl: ':memory:',
+      outputPlugins,
+      listSessionTasks: async () => [],
+      listAssistantTasks: () => tasks,
+      mainSessionId: () => undefined,
+      acp: mock.adapter
+    });
+    cleanups.push(() => hub.stop());
+    await hub.steward.updateConfig({ enabled: true, confirmed: true });
+    const first = await hub.steward.sync('manual');
+    targetWsId = first.workstreams[0]!.id;
+
+    await hub.steward.chat('把已验收的事项收尾');
+    const proposalId = hub.steward.snapshot().proposals[0]!.id;
+
+    // 1. 无主会话解耦模式：GLOBAL_DECISION_INBOX_SESSION_ID 与任意会话均能原生看到管家提案卡
+    const globalInbox = await hub.inbox.snapshot(GLOBAL_DECISION_INBOX_SESSION_ID);
+    expect(globalInbox.active).toHaveLength(1);
+    expect(globalInbox.active[0]).toMatchObject({
+      pluginId: STEWARD_PROPOSAL_PLUGIN_ID,
+      instanceId: proposalId,
+      kind: 'confirm',
+      source: 'steward',
+      title: '收尾 1 个已完成事项'
+    });
+    expect(globalInbox.active[0]!.stewardProposal?.items?.map(i => i.id)).toEqual([targetWsId]);
+
+    // 2. 再次 sync 时管家不会把自己投射进收件箱的提案误认成用户询问卡导致 ball 退回 user_decision
+    const resynced = await hub.steward.sync('manual');
+    expect(resynced.workstreams[0]!.ball).toBe('ready_to_close');
+
+    // 3. 在收件箱跳过 → 同步驳回管家提案；在收件箱撤销恢复 → 同步回到 pending
+    await hub.inbox.dismiss(GLOBAL_DECISION_INBOX_SESSION_ID, STEWARD_PROPOSAL_PLUGIN_ID, proposalId);
+    expect((await hub.inbox.snapshot(GLOBAL_DECISION_INBOX_SESSION_ID)).active).toEqual([]);
+    expect(hub.steward.snapshot().proposals[0]!.status).toBe('dismissed');
+
+    await hub.inbox.restore(GLOBAL_DECISION_INBOX_SESSION_ID, STEWARD_PROPOSAL_PLUGIN_ID, proposalId);
+    expect((await hub.inbox.snapshot(GLOBAL_DECISION_INBOX_SESSION_ID)).active).toHaveLength(1);
+    expect(hub.steward.snapshot().proposals[0]!.status).toBe('pending');
+
+    // 4. 在事项总览手工完结后 → 自动清理已无目标的待确认提案，收件箱与管家抽屉同时归零（0 脏卡片）
+    hub.steward.close(targetWsId);
+    expect((await hub.inbox.snapshot(GLOBAL_DECISION_INBOX_SESSION_ID)).active).toEqual([]);
+    expect(hub.steward.snapshot().proposals.filter(p => p.status === 'pending')).toEqual([]);
   });
 
   it('parseStewardDirective 容错解析结构化指令与普通文本', () => {

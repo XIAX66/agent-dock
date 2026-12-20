@@ -76,6 +76,8 @@ const files = [
   'BlockQuoteHover.tsx',
   'copilot-hub/WorkstreamsView.tsx',
   'copilot-hub/StewardInspector.tsx',
+  'copilot-hub/StewardSessionTrace.tsx',
+  'copilot-hub/StewardProposalCard.tsx',
   'copilot-hub/HubToast.tsx',
   'copilot-hub/BoardViewTabs.tsx'
 ];

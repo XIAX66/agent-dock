@@ -454,11 +454,13 @@ html[data-theme="dark"] .text-orange-700, html[data-theme="dark"] .text-orange-8
 html[data-theme="dark"] .text-emerald-600, html[data-theme="dark"] .text-emerald-700, html[data-theme="dark"] .text-emerald-800, html[data-theme="dark"] .text-emerald-900, html[data-theme="dark"] .text-emerald-950 { color: rgb(110 231 183); }
 html[data-theme="dark"] .text-sky-500, html[data-theme="dark"] .text-sky-600, html[data-theme="dark"] .text-sky-700, html[data-theme="dark"] .text-sky-800, html[data-theme="dark"] .text-sky-900, html[data-theme="dark"] .text-sky-950 { color: rgb(125 211 252); }
 html[data-theme="dark"] .text-blue-600, html[data-theme="dark"] .text-blue-700, html[data-theme="dark"] .text-blue-800, html[data-theme="dark"] .text-blue-900, html[data-theme="dark"] .text-blue-950 { color: rgb(147 197 253); }
-/* 暗色下 text-white 映射到 --surface（深灰），但落在高饱和彩色按钮/气泡（sky-600 / blue-500 / blue-600 / emerald-600）上应保持纯白字。 */
+/* 暗色下 text-white 映射到 --surface（深灰），但落在高饱和彩色按钮/气泡（sky-600 / blue-500 / blue-600 / emerald-600 / red-500 / red-600）上应保持纯白字。 */
 html[data-theme="dark"] .bg-sky-600.text-white,
 html[data-theme="dark"] .bg-blue-500.text-white,
 html[data-theme="dark"] .bg-blue-600.text-white,
 html[data-theme="dark"] .bg-emerald-600.text-white,
+html[data-theme="dark"] .bg-red-500.text-white,
+html[data-theme="dark"] .bg-red-600.text-white,
 html[data-theme="dark"] .\!bg-emerald-600.\!text-white { color: rgb(255 255 255) !important; }
 
 /* ---------- 弹窗退出动画（由 motion.css 统一定义，配合 ExitGate） ---------- */

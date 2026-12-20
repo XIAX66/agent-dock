@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { DecisionInboxCard } from '@agent-dock/agent-dock-shared';
+import { STEWARD_PROPOSAL_PLUGIN_ID, type DecisionInboxCard, type StewardActionProposal } from '@agent-dock/agent-dock-shared';
 import {
+  archivableSessionCountForSelection,
   canAnswerInline,
   cardKey,
   emptyDraft,
@@ -8,6 +9,8 @@ import {
   isDraftComplete,
   keyQuestionId,
   pickOption,
+  selectedProposalRisk,
+  selectedProposalWorkstreamIds,
   toBatchItem
 } from './inbox-model';
 
@@ -117,5 +120,74 @@ describe('决策收件箱草稿模型', () => {
     expect(selector).toContain('[data-output-plugin-instance="q_db"]');
     const empty = { querySelectorAll: () => [] } as unknown as ParentNode;
     expect(findTimelineCard(empty, 'x')).toBeNull();
+  });
+
+  it('管家 Agentic 完结提案卡：支持逐项勾选、剔除未合入项后动态降级风险、空选阻断与联动归档计数', () => {
+    const proposal: StewardActionProposal = {
+      id: 'sprop_1',
+      kind: 'close_workstreams',
+      summary: '完结 2 个事项',
+      workstreamIds: ['ws_clean', 'ws_unmerged'],
+      risk: 'high',
+      status: 'pending',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      items: [
+        {
+          id: 'ws_clean',
+          title: '已完成文档整理',
+          status: 'open',
+          ball: 'ready_to_close',
+          stage: '建议完结',
+          unmerged: false,
+          activeTaskCount: 0,
+          activeSessionCount: 0,
+          archivableSessionIds: ['ses_1', 'ses_2'],
+          lastActivityAt: '2026-12-01T00:00:00.000Z',
+          inactiveHours: 52,
+          riskReasons: []
+        },
+        {
+          id: 'ws_unmerged',
+          title: '未合入分支实验',
+          status: 'open',
+          ball: 'user_review_merge',
+          stage: '合入 main',
+          branch: 'feat/exp',
+          unmerged: true,
+          aheadCount: 3,
+          activeTaskCount: 0,
+          activeSessionCount: 0,
+          archivableSessionIds: ['ses_2', 'ses_3'],
+          lastActivityAt: '2026-12-01T00:00:00.000Z',
+          inactiveHours: 4,
+          riskReasons: ['分支 feat/exp 还有 3 个提交未合入']
+        }
+      ]
+    };
+    const stewardCard: DecisionInboxCard = {
+      ...base,
+      pluginId: STEWARD_PROPOSAL_PLUGIN_ID,
+      instanceId: proposal.id,
+      kind: 'confirm',
+      source: 'steward',
+      title: proposal.summary,
+      risk: 'high',
+      spec: { id: proposal.id, title: proposal.summary, summary: '确认完结', risk: 'high', confirmLabel: '确认完结', cancelLabel: '暂不执行', details: [], allowComment: true },
+      stewardProposal: proposal
+    };
+
+    expect(selectedProposalWorkstreamIds(proposal)).toEqual(['ws_clean', 'ws_unmerged']);
+    expect(selectedProposalRisk(proposal)).toBe('high');
+    expect(archivableSessionCountForSelection(proposal)).toBe(3);
+
+    // 取消勾选未合入项后：风险立刻降级为 low，且可归档会话数动态重算为 2
+    expect(selectedProposalRisk(proposal, ['ws_clean'])).toBe('low');
+    expect(selectedProposalRisk(proposal, ['ws_clean'], true)).toBe('medium');
+    expect(archivableSessionCountForSelection(proposal, ['ws_clean'])).toBe(2);
+
+    // 空勾选时不能提交确认，但允许选「暂不执行」
+    expect(isDraftComplete(stewardCard, { ...emptyDraft(), decision: 'confirm', selectedWorkstreamIds: [] })).toBe(false);
+    expect(isDraftComplete(stewardCard, { ...emptyDraft(), decision: 'cancel', selectedWorkstreamIds: [] })).toBe(true);
+    expect(isDraftComplete(stewardCard, { ...emptyDraft(), decision: 'confirm', selectedWorkstreamIds: ['ws_clean'] })).toBe(true);
   });
 });

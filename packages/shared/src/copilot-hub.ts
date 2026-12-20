@@ -10,8 +10,18 @@ export const DECISION_INBOX_HIGH_RISK_STALE_AFTER_TURNS = 12;
 /** 看板管家托管 ACP 会话的专用 source 标记；所有常规会话列表视图必须严格过滤隐藏。 */
 export const STEWARD_SESSION_SOURCE = 'steward' as const;
 
+/** 看板管家待确认 Agentic 提案原生聚合进决策收件箱时使用的内置 pluginId。 */
+export const STEWARD_PROPOSAL_PLUGIN_ID = 'builtin:steward-proposal' as const;
+
+/** 解耦主会话模式时（尚无主会话/当前会话），决策收件箱用于聚合管家提案的虚拟会话标识。 */
+export const GLOBAL_DECISION_INBOX_SESSION_ID = '__copilot_hub__' as const;
+
 export function isStewardSession(session: { source?: string | null } | null | undefined): boolean {
   return session?.source === STEWARD_SESSION_SOURCE;
+}
+
+export function isStewardProposalCard(card: { pluginId?: string | null } | null | undefined): boolean {
+  return card?.pluginId === STEWARD_PROPOSAL_PLUGIN_ID;
 }
 
 export type CopilotInboxCardState = 'pending' | 'answered' | 'skipped' | 'auto_invalidated';
@@ -36,6 +46,10 @@ export interface DecisionInboxCard {
   spec: unknown;
   workstreamId?: string;
   workstreamTitle?: string;
+  /** 卡片来源：普通会话输出卡 vs 看板管家 Agentic 提案。 */
+  source?: 'session' | 'steward';
+  /** 当 pluginId === STEWARD_PROPOSAL_PLUGIN_ID 时携带的完整实时管家提案（支持逐项勾选与联动清理）。 */
+  stewardProposal?: StewardActionProposal;
 }
 
 export interface DecisionInboxSnapshot {
@@ -168,7 +182,18 @@ export type StewardLogDiff =
   | { type: 'fields'; workstreamId: string; before: Partial<WorkstreamRecord>; after: Partial<WorkstreamRecord> }
   | { type: 'link'; workstreamId: string; entityKind: WorkstreamLinkEntityKind; entityId: string }
   | { type: 'create'; workstreamId: string }
-  | { type: 'ignore'; taskId: string; entityKind?: 'task' | 'session'; title: string; workstreamId?: string };
+  | { type: 'ignore'; taskId: string; entityKind?: 'task' | 'session'; title: string; workstreamId?: string }
+  | {
+      type: 'batch_close';
+      proposalId?: string;
+      workstreams: Array<{ workstreamId: string; before: Partial<WorkstreamRecord>; after: Partial<WorkstreamRecord> }>;
+      archivedSessionIds?: string[];
+    }
+  | {
+      type: 'archive_sessions';
+      proposalId?: string;
+      sessionIds: string[];
+    };
 
 export interface StewardLogEntry {
   id: string;
@@ -194,6 +219,8 @@ export const STEWARD_REVERSIBLE_LOG_ACTIONS: readonly string[] = [
   'ignore_ephemeral',
   'user_edit',
   'close',
+  'batch_close',
+  'archive_sessions',
   'reopen'
 ];
 
@@ -205,6 +232,25 @@ export type StewardTriggerMode = 'hybrid' | 'event_debounced' | 'periodic_batch'
 
 export type StewardProposalKind = 'close_workstreams' | 'reopen_workstreams' | 'rename_workstream' | 'archive_sessions';
 
+/** 管家待确认完结/重开/改名提案里，单个目标事项的实时风险与关联元数据。 */
+export interface StewardProposalWorkstreamItem {
+  id: string;
+  title: string;
+  status: WorkstreamStatus;
+  ball: WorkstreamBall;
+  stage: string;
+  branch?: string;
+  unmerged: boolean;
+  aheadCount?: number;
+  activeTaskCount: number;
+  activeSessionCount: number;
+  /** 关联的已结束可归档普通会话 ID（不含主会话/管家会话/运行中会话）。 */
+  archivableSessionIds: string[];
+  lastActivityAt: string;
+  inactiveHours: number;
+  riskReasons: string[];
+}
+
 /** 管家对话/分析后提出的待用户确认批量操作建议（完结/归档权永远在用户手里）。 */
 export interface StewardActionProposal {
   id: string;
@@ -214,9 +260,37 @@ export interface StewardActionProposal {
   workstreamIds?: string[];
   sessionIds?: string[];
   targetTitle?: string;
+  /** 管家建议默认是否联动归档关联的已结束普通会话（确认前用户仍可自由勾选/取消）。 */
+  archiveLinkedSessions?: boolean;
+  /** 服务端实时评估的总体风险等级（存在未合入分支或进行中任务/会话时为 high）。 */
+  risk?: 'low' | 'medium' | 'high';
+  /** 服务端实时补齐的逐项元数据，支持确认前逐项勾选/剔除与风险透视。 */
+  items?: StewardProposalWorkstreamItem[];
   status: 'pending' | 'applied' | 'dismissed';
   createdAt: string;
   resolvedAt?: string;
+}
+
+export interface StewardApplyProposalInput {
+  force?: boolean;
+  /** 用户在确认卡中勾选保留的事项 ID 子集（省略则默认提案全部未完结目标）。 */
+  workstreamIds?: string[];
+  /** 用户在确认卡中勾选保留的会话 ID 子集（用于 archive_sessions）。 */
+  sessionIds?: string[];
+  /** 完结事项时是否同时归档关联的已结束普通会话（支持一键撤销恢复）。 */
+  archiveLinkedSessions?: boolean;
+  /** 可选附言，写入管家执行回执与审计记录。 */
+  comment?: string;
+}
+
+export interface StewardApplyProposalOutcome {
+  proposalId: string;
+  kind: StewardProposalKind;
+  closedWorkstreamIds: string[];
+  reopenedWorkstreamIds: string[];
+  skippedWorkstreamIds: string[];
+  archivedSessionIds: string[];
+  auditLogId?: string;
 }
 
 export interface StewardUsageSummary {
@@ -306,4 +380,6 @@ export interface WorkstreamsSnapshot {
   prefs: StewardPreference[];
   logs: StewardLogEntry[];
   proposals: StewardActionProposal[];
+  /** 最近一次确认执行 Agentic 提案的结构化回执（供前端立刻提供一键撤销）。 */
+  applied?: StewardApplyProposalOutcome;
 }

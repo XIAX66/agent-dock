@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import {
   isReversibleStewardLog,
+  isStewardProposalCard,
   isStewardSession,
   now,
   RuntimeError,
@@ -13,10 +14,13 @@ import type {
   DecisionInboxCard,
   StewardActionProposal,
   StewardAgentOption,
+  StewardApplyProposalInput,
+  StewardApplyProposalOutcome,
   StewardConfigPatch,
   StewardLogDiff,
   StewardLogEntry,
   StewardProposalKind,
+  StewardProposalWorkstreamItem,
   StewardState,
   StewardTriggerMode,
   StewardUsageSummary,
@@ -114,6 +118,8 @@ export interface StewardAcpAdapter {
   stopSession(sessionId: string): Promise<void>;
   archiveSession(sessionId: string): Promise<void>;
   getUsage(sessionIds: string[], todayIsoDate: string): Promise<StewardUsageSummary>;
+  /** 可选：写入一条 0 Token 系统执行回执到管家 ACP 会话（用户确认/驳回提案后的闭环回写）。 */
+  recordReceipt?(sessionId: string, prompt: string, receiptText: string): Promise<void>;
 }
 
 export interface BoardStewardDeps {
@@ -121,8 +127,10 @@ export interface BoardStewardDeps {
   listTasks(): AssistantTask[];
   /** 解耦主会话模式后：读取普通会话列表（自动过滤 source="steward" 与主会话）。 */
   listSessions?(): Promise<Session[]> | Session[];
-  /** 可选归档普通会话（用于用户确认执行管家的「归档冗余会话」建议卡）。 */
+  /** 可选归档普通会话（用于用户确认执行管家的「归档冗余会话」或「联动归档」建议卡）。 */
   archiveSession?(sessionId: string): Promise<void>;
+  /** 可选取消归档普通会话（用于一键撤销已归档的关联会话）。 */
+  unarchiveSession?(sessionId: string): Promise<void>;
   mainSessionId(): string | undefined;
   pendingCards(sessionId: string): Promise<DecisionInboxCard[]>;
   defaultCwd?: string;
@@ -253,6 +261,7 @@ export interface ParsedStewardDirective {
     workstreamIds?: string[];
     sessionIds?: string[];
     targetTitle?: string;
+    archiveLinkedSessions?: boolean;
   }>;
   preferences: string[];
 }
@@ -291,7 +300,8 @@ export function parseStewardDirective(text: string): ParsedStewardDirective {
             ...(typeof item.reason === 'string' && item.reason.trim() ? { reason: shortTitle(item.reason, 200) } : {}),
             ...(Array.isArray(item.workstreamIds) ? { workstreamIds: item.workstreamIds.filter((id): id is string => typeof id === 'string') } : {}),
             ...(Array.isArray(item.sessionIds) ? { sessionIds: item.sessionIds.filter((id): id is string => typeof id === 'string') } : {}),
-            ...(typeof item.targetTitle === 'string' && item.targetTitle.trim() ? { targetTitle: shortTitle(item.targetTitle, 80) } : {})
+            ...(typeof item.targetTitle === 'string' && item.targetTitle.trim() ? { targetTitle: shortTitle(item.targetTitle, 80) } : {}),
+            ...(item.archiveLinkedSessions === true ? { archiveLinkedSessions: true } : {})
           }))
       : [];
     const preferences = Array.isArray(parsed.preferences)
@@ -308,17 +318,18 @@ export function buildStewardSystemPrompt(): string {
     '你是 AgentDock 的独立「看板管家」（Board Steward），运行在受控的托管 ACP 会话中。',
     '',
     '【职责与红线】',
-    '1. 你只负责梳理事项总览（Workstreams）、解释每个事项的真实进展与下一步建议、并回应用户的整理/筛选/批量收尾指令。',
+    '1. 你负责梳理事项总览（Workstreams）、解释每个事项的真实进展与下一步建议、并主动识别可收尾事项或执行用户的自然语言筛选/批量收尾指令（例如「帮我完结掉 agent-dock 以外的事项」「把已合入且超过 2 天没动的事项都收尾」）。',
     '2. 严禁修改任何业务代码、严禁执行 git 写操作（commit/checkout/merge/push 等）、严禁派发侧边会话、严禁代答用户询问卡。',
-    '3. 完结权与归档权永远在用户手里：你绝不可声称已直接完结或归档，而是通过下方的 `proposals` 字段输出待确认建议卡，等待用户一键确认执行。',
-    '4. 你的思考过程与回复都会实时展示给用户：请保持透明、简洁、有理有据，不要照抄冗长日志。',
+    '3. Agentic 完结与默认确认原则：完结是你可以主动发起的 Agentic 动作，但默认必须经用户确认放行（绝不可静默直接完结或声称已关闭）。通过 `proposals` 产出结构化待确认卡片后，它会自动同步进入「管家抽屉」「事项总览」与「待拍板（决策收件箱）」；用户确认后由服务端真正执行完结、记录可一键撤销的审计日志，并把执行回执写回本会话。',
+    '4. 风险透明：筛选目标时务必逐项检查 `unmerged`（未合入分支）、`aheadCount`、`activeTaskCount`、`activeSessionCount` 与 `inactiveHours`，把风险明确写入中文说明和提案 `reason`。',
+    '5. 你的思考过程与回复都会实时展示给用户：请保持透明、简洁、有理有据，不要照抄冗长日志。',
     '',
     '【可选结构化输出协议】',
-    '在面向用户的简明中文说明之后，如需更新事项人话进展或提出可确认的批量动作，请附带一个 ```json steward-update 代码块：',
+    '在面向用户的简明中文说明之后，如需更新事项人话进展或发起待用户确认的 Agentic 动作，请附带一个 ```json steward-update 代码块：',
     '```json steward-update',
     '{',
     '  "workstreams": [{ "id": "ws_xxx", "progress": "不超过70字的人话进展", "next": "不超过50字的下一步建议（AI推进中时留空）" }],',
-    '  "proposals": [{ "kind": "close_workstreams|reopen_workstreams|rename_workstream|archive_sessions", "summary": "一句清晰的建议标题", "reason": "判定依据", "workstreamIds": ["ws_xxx"], "sessionIds": ["ses_xxx"], "targetTitle": "可选新标题" }],',
+    '  "proposals": [{ "kind": "close_workstreams|reopen_workstreams|rename_workstream|archive_sessions", "summary": "一句清晰的建议标题", "reason": "筛选依据与风险提示", "workstreamIds": ["ws_xxx"], "sessionIds": ["ses_xxx"], "targetTitle": "可选新标题", "archiveLinkedSessions": false }],',
     '  "preferences": ["可选：用户新提出的长期整理偏好"]',
     '}',
     '```'
@@ -777,38 +788,16 @@ export class BoardStewardService {
     }
   }
 
-  private buildSyncPrompt(trigger: string, openWorkstreams: WorkstreamRecord[]): string {
-    const snap = this.snapshot();
-    const prefs = snap.prefs.slice(0, 15).map(pref => pref.text);
-    const items = openWorkstreams.slice(0, 25).map(ws => {
-      const view = snap.workstreams.find(item => item.id === ws.id);
-      return {
-        id: ws.id,
-        title: ws.title,
-        ball: ws.ball,
-        stage: ws.stage,
-        branch: ws.branch ?? '',
-        unmerged: ws.deliverables.some(d => d.unmerged),
-        tasks: (view?.tasks ?? []).map(t => ({ id: t.id, title: t.title, state: t.state, outcome: t.outcome ?? '' })),
-        sessions: (view?.sessions ?? []).map(s => ({ id: s.id, title: s.title, state: s.state, cwd: s.cwd })),
-        pendingCards: (view?.pendingCards ?? []).map(c => c.title)
-      };
-    });
-    return [
-      `请基于以下最新双源快照执行一次看板梳理（触发源：${trigger}）。`,
-      '1) 简要列出你发现的关键进展、阻塞或需关注事项；',
-      '2) 若需优化人话进展或下一步建议，请输出 ```json steward-update 代码块；无需修改的事项可省略。',
-      '3) 若有明确符合用户持久偏好的批量收尾/归档建议，可放入 `proposals` 等待用户确认，严禁自行完结。',
-      '',
-      '当前快照（JSON）：',
-      JSON.stringify({ 持久偏好: prefs, 进行中事项: items }, null, 2)
-    ].join('\n');
-  }
-
-  private buildChatContextPrompt(userMessage: string): string {
-    const snap = this.snapshot();
-    const prefs = snap.prefs.slice(0, 15).map(pref => pref.text);
-    const items = snap.workstreams.slice(0, 35).map(ws => ({
+  private buildPromptWorkstreamFacts(ws: WorkstreamView) {
+    const unmergedDeliverable = ws.deliverables.find(d => d.unmerged);
+    const activeTaskCount = ws.tasks.filter(t => t.state === 'running' || t.state === 'review' || t.state === 'needs_user').length;
+    const activeSessionCount = ws.sessions.filter(s =>
+      s.state === 'starting' || s.state === 'thinking' || s.state === 'running_tool' || s.state === 'interrupting' || s.state === 'waiting_for_permission'
+    ).length;
+    const archivableSessionCount = this.archivableSessionsOf(ws).length;
+    const inactiveMs = Date.now() - Date.parse(ws.lastActivityAt);
+    const inactiveHours = Number.isFinite(inactiveMs) ? Math.max(0, Math.round(inactiveMs / 3_600_000)) : 0;
+    return {
       id: ws.id,
       title: ws.title,
       status: ws.status,
@@ -816,15 +805,62 @@ export class BoardStewardService {
       stage: ws.stage,
       cwd: ws.cwd ?? '',
       branch: ws.branch ?? '',
-      unmerged: ws.deliverables.some(d => d.unmerged),
-      taskCount: ws.tasks.length,
-      sessionIds: ws.sessions.map(s => s.id)
-    }));
+      unmerged: Boolean(unmergedDeliverable),
+      aheadCount: unmergedDeliverable?.aheadCount ?? 0,
+      activeTaskCount,
+      activeSessionCount,
+      archivableSessionCount,
+      lastActivityAt: ws.lastActivityAt,
+      inactiveHours,
+      tasks: ws.tasks.map(t => ({ id: t.id, title: t.title, state: t.state, outcome: t.outcome ?? '' })),
+      sessions: ws.sessions.map(s => ({ id: s.id, title: s.title, state: s.state, cwd: s.cwd })),
+      pendingCards: ws.pendingCards.map(c => c.title)
+    };
+  }
+
+  private buildSyncPrompt(trigger: string, openWorkstreams: WorkstreamRecord[]): string {
+    const snap = this.snapshot();
+    const prefs = snap.prefs.slice(0, 15).map(pref => pref.text);
+    const pendingProposedIds = new Set(
+      snap.proposals
+        .filter(item => item.status === 'pending' && item.kind === 'close_workstreams')
+        .flatMap(item => item.workstreamIds ?? [])
+    );
+    const items = openWorkstreams.slice(0, 25).map(ws => {
+      const view = snap.workstreams.find(item => item.id === ws.id);
+      return view ? this.buildPromptWorkstreamFacts(view) : {
+        id: ws.id,
+        title: ws.title,
+        status: ws.status,
+        ball: ws.ball,
+        stage: ws.stage,
+        cwd: ws.cwd ?? '',
+        branch: ws.branch ?? '',
+        unmerged: ws.deliverables.some(d => d.unmerged),
+        lastActivityAt: ws.lastActivityAt
+      };
+    });
+    return [
+      `请基于以下最新双源快照执行一次看板梳理（触发源：${trigger}）。`,
+      '1) 简要列出你发现的关键进展、阻塞或需关注事项；',
+      '2) 若需优化人话进展或下一步建议，请输出 ```json steward-update 代码块；无需修改的事项可省略。',
+      '3) 若发现 `ball === "ready_to_close"` 且无未合入分支、也尚未在 `已有待确认完结提案的事项ID` 中的可收尾事项（或符合用户持久偏好的收尾目标），请主动放入 `proposals`（`kind: "close_workstreams"`）等待用户一键确认执行，严禁静默自行完结。',
+      '',
+      '当前快照（JSON）：',
+      JSON.stringify({ 持久偏好: prefs, 已有待确认完结提案的事项ID: [...pendingProposedIds], 进行中事项: items }, null, 2)
+    ].join('\n');
+  }
+
+  private buildChatContextPrompt(userMessage: string): string {
+    const snap = this.snapshot();
+    const prefs = snap.prefs.slice(0, 15).map(pref => pref.text);
+    const items = snap.workstreams.slice(0, 35).map(ws => this.buildPromptWorkstreamFacts(ws));
     return [
       `用户对看板管家下达指令：「${userMessage}」`,
       '',
-      '请先向用户说明你的分析过程与匹配到的具体事项/会话；',
-      '如果用户要求批量完结、重开、改名或归档会话，请务必在 ```json steward-update 代码块的 `proposals` 字段中给出精确的 `workstreamIds` 或 `sessionIds`，由用户一键确认执行（严禁声称已直接关闭）。',
+      '请先向用户说明你的筛选逻辑、逐项核查结果（明确指出每个候选事项的未合入分支/进行中任务/静置时长风险）与匹配到的具体事项/会话；',
+      '如果用户要求完结、批量收尾、重开、改名或归档会话，请务必在 ```json steward-update 代码块的 `proposals` 字段中给出精确的 `workstreamIds`（只包含符合条件的未完结事项）或 `sessionIds`，由用户在管家抽屉或「待拍板」一键勾选确认后由服务端自动执行（严禁声称已直接关闭）。',
+      '如果用户明确要求顺手归档/清理关联普通会话，可在提案中设置 `"archiveLinkedSessions": true`。',
       '如果用户的指令包含长期整理规则，也可写入 `preferences`。',
       '',
       '当前事项与偏好快照（JSON）：',
@@ -847,10 +883,18 @@ export class BoardStewardService {
       store.saveWorkstream(next);
     }
 
+    const existingPending = store.listProposals(50).filter(item => item.status === 'pending');
     for (const proposal of directive.proposals) {
-      // 过滤有效 ID，避免空提案
-      const validWsIds = proposal.workstreamIds?.filter(id => Boolean(store.getWorkstream(id)));
-      const validSessionIds = proposal.sessionIds?.filter(Boolean);
+      // 过滤有效 ID，避免空提案或把已完结事项重复塞进完结提案
+      const dedupedWsIds = proposal.workstreamIds ? [...new Set(proposal.workstreamIds)] : undefined;
+      const validWsIds = dedupedWsIds?.filter(id => {
+        const ws = store.getWorkstream(id);
+        if (!ws) return false;
+        if (proposal.kind === 'close_workstreams') return ws.status === 'open';
+        if (proposal.kind === 'reopen_workstreams') return ws.status === 'done';
+        return ws.status !== 'dismissed';
+      });
+      const validSessionIds = proposal.sessionIds ? [...new Set(proposal.sessionIds.filter(Boolean))] : undefined;
       if (
         (proposal.kind === 'close_workstreams' || proposal.kind === 'reopen_workstreams' || proposal.kind === 'rename_workstream')
         && (!validWsIds || validWsIds.length === 0)
@@ -858,14 +902,24 @@ export class BoardStewardService {
         continue;
       }
       if (proposal.kind === 'archive_sessions' && (!validSessionIds || validSessionIds.length === 0)) continue;
-      store.addProposal({
+
+      // 去重：同类型且完全相同目标集合的 pending 提案不重复堆叠
+      const targetKey = `${proposal.kind}:${[...(validWsIds ?? [])].sort().join(',')}:${[...(validSessionIds ?? [])].sort().join(',')}`;
+      const alreadyPending = existingPending.some(item =>
+        `${item.kind}:${[...(item.workstreamIds ?? [])].sort().join(',')}:${[...(item.sessionIds ?? [])].sort().join(',')}` === targetKey
+      );
+      if (alreadyPending) continue;
+
+      const added = store.addProposal({
         kind: proposal.kind,
         summary: proposal.summary,
         ...(proposal.reason ? { reason: proposal.reason } : {}),
         ...(validWsIds?.length ? { workstreamIds: validWsIds } : {}),
         ...(validSessionIds?.length ? { sessionIds: validSessionIds } : {}),
-        ...(proposal.targetTitle ? { targetTitle: proposal.targetTitle } : {})
+        ...(proposal.targetTitle ? { targetTitle: proposal.targetTitle } : {}),
+        ...(proposal.archiveLinkedSessions ? { archiveLinkedSessions: true } : {})
       });
+      existingPending.push(added);
       this.log({
         action: 'propose_action',
         summary: `提出待确认建议：「${proposal.summary}」`,
@@ -1060,8 +1114,10 @@ export class BoardStewardService {
       store.setJson(IGNORED_SESSIONS_KEY, [...ignoredSessions].slice(-2_000));
     }
 
-    // 2. 重算每个事项的球权 / 动态阶段 / 交付物 / 直连卡片（融合任务与普通会话）
-    const cards = mainId ? await this.deps.pendingCards(mainId).catch(() => []) : [];
+    // 2. 重算每个事项的球权 / 动态阶段 / 交付物 / 直连卡片（融合任务与普通会话；严格排除管家自身提案卡防止循环标记）
+    const cards = mainId
+      ? (await this.deps.pendingCards(mainId).catch(() => [])).filter(card => !isStewardProposalCard(card))
+      : [];
     const cardTitles = store.getJson<Record<string, string>>(CARD_TITLES_KEY, {});
     const fingerprintParts: string[] = [];
 
@@ -1235,6 +1291,7 @@ export class BoardStewardService {
     }
 
     store.setJson(CARD_TITLES_KEY, Object.fromEntries(Object.entries(cardTitles).slice(-300)));
+    this.reconcilePendingProposals();
     return { considered, fingerprint: fingerprintParts.join('|') };
   }
 
@@ -1296,46 +1353,321 @@ export class BoardStewardService {
     return this.snapshot();
   }
 
-  async applyProposal(id: string, force = false): Promise<WorkstreamsSnapshot> {
+  private archivableSessionsOf(ws: Pick<WorkstreamView, 'sessions'>): string[] {
+    const mainId = this.deps.mainSessionId();
+    return ws.sessions
+      .filter(s => {
+        if (s.id === mainId || isStewardSession(s) || s.source === 'assistant-main') return false;
+        const live = this.cachedSessions.get(s.id);
+        if (live?.archivedAt) return false;
+        const state = live?.state ?? s.state;
+        if (state === 'starting' || state === 'thinking' || state === 'running_tool' || state === 'interrupting' || state === 'waiting_for_permission') {
+          return false;
+        }
+        return true;
+      })
+      .map(s => s.id);
+  }
+
+  /** 若待确认提案的所有目标事项都已在别处完结/失效，自动将其标记收起，避免三端残留脏卡片。 */
+  private reconcilePendingProposals(): boolean {
+    const store = this.deps.store;
+    let changed = false;
+    for (const proposal of store.listProposals(50)) {
+      if (proposal.status !== 'pending') continue;
+      if (proposal.kind === 'close_workstreams') {
+        const remainingOpen = (proposal.workstreamIds ?? []).filter(id => store.getWorkstream(id)?.status === 'open');
+        if (remainingOpen.length === 0) {
+          store.resolveProposal(proposal.id, 'dismissed');
+          changed = true;
+        }
+      } else if (proposal.kind === 'reopen_workstreams') {
+        const remainingDone = (proposal.workstreamIds ?? []).filter(id => store.getWorkstream(id)?.status === 'done');
+        if (remainingDone.length === 0) {
+          store.resolveProposal(proposal.id, 'dismissed');
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
+  private enrichProposal(proposal: StewardActionProposal, workstreamsById: ReadonlyMap<string, WorkstreamView>): StewardActionProposal {
+    const rawIds = proposal.workstreamIds ?? [];
+    const items: StewardProposalWorkstreamItem[] = [];
+    for (const id of rawIds) {
+      const ws = workstreamsById.get(id);
+      if (!ws) continue;
+      // 对 pending 的 close_workstreams，仅展示当前仍 open 的可操作目标（避免已被手工关闭的事项继续出现在勾选清单里）
+      if (proposal.status === 'pending' && proposal.kind === 'close_workstreams' && ws.status !== 'open') continue;
+      const unmergedDeliverable = ws.deliverables.find(d => d.unmerged);
+      const activeTaskCount = ws.tasks.filter(t => t.state === 'running' || t.state === 'review' || t.state === 'needs_user').length;
+      const activeSessionCount = ws.sessions.filter(s =>
+        s.state === 'starting' || s.state === 'thinking' || s.state === 'running_tool' || s.state === 'interrupting' || s.state === 'waiting_for_permission'
+      ).length;
+      const archivableSessionIds = this.archivableSessionsOf(ws);
+      const inactiveMs = Date.now() - Date.parse(ws.lastActivityAt);
+      const inactiveHours = Number.isFinite(inactiveMs) ? Math.max(0, Math.round(inactiveMs / 3_600_000)) : 0;
+      const riskReasons: string[] = [];
+      if (unmergedDeliverable) {
+        riskReasons.push(
+          unmergedDeliverable.aheadCount
+            ? `分支 ${unmergedDeliverable.label} 还有 ${unmergedDeliverable.aheadCount} 个提交未合入`
+            : `分支 ${unmergedDeliverable.label} 尚未合入`
+        );
+      }
+      if (activeTaskCount > 0) riskReasons.push(`${activeTaskCount} 个进行中/待处理便签`);
+      if (activeSessionCount > 0) riskReasons.push(`${activeSessionCount} 个活跃会话`);
+      items.push({
+        id: ws.id,
+        title: ws.title,
+        status: ws.status,
+        ball: ws.ball,
+        stage: ws.stage,
+        ...(ws.branch ? { branch: ws.branch } : {}),
+        unmerged: Boolean(unmergedDeliverable),
+        ...(unmergedDeliverable?.aheadCount !== undefined ? { aheadCount: unmergedDeliverable.aheadCount } : {}),
+        activeTaskCount,
+        activeSessionCount,
+        archivableSessionIds,
+        lastActivityAt: ws.lastActivityAt,
+        inactiveHours,
+        riskReasons
+      });
+    }
+
+    let risk: 'low' | 'medium' | 'high' = 'low';
+    if (proposal.kind === 'close_workstreams') {
+      const hasHighRisk = items.some(item => item.unmerged || item.activeTaskCount > 0 || item.activeSessionCount > 0);
+      if (hasHighRisk) risk = 'high';
+      else if (items.length >= 3 || proposal.archiveLinkedSessions) risk = 'medium';
+    } else if (proposal.kind === 'archive_sessions') {
+      risk = 'medium';
+    }
+
+    return {
+      ...proposal,
+      risk,
+      ...(items.length > 0 ? { items } : {})
+    };
+  }
+
+  /** 供 DecisionInboxService 原生投影：返回全部实时补齐风险与逐项信息的 pending 管家提案。 */
+  listPendingProposals(): StewardActionProposal[] {
+    this.reconcilePendingProposals();
+    return this.snapshot().proposals.filter(item => {
+      if (item.status !== 'pending') return false;
+      if (item.kind === 'close_workstreams' || item.kind === 'reopen_workstreams') {
+        return (item.items?.length ?? 0) > 0;
+      }
+      return true;
+    });
+  }
+
+  private async writeProposalReceipt(prompt: string, receiptText: string) {
+    const sessionId = this.readState().sessionId;
+    if (!sessionId || !this.deps.acp?.recordReceipt) return;
+    await this.deps.acp.recordReceipt(sessionId, prompt, receiptText).catch(error => {
+      this.deps.log?.warn(`写入管家执行回执失败：${error instanceof Error ? error.message : String(error)}`);
+    });
+  }
+
+  async applyProposal(id: string, input: boolean | StewardApplyProposalInput = false): Promise<WorkstreamsSnapshot> {
+    const opts: StewardApplyProposalInput = typeof input === 'boolean' ? { force: input } : (input ?? {});
+    const force = opts.force === true;
     const proposal = this.deps.store.getProposal(id);
     if (!proposal) throw new RuntimeError('STEWARD_PROPOSAL_NOT_FOUND', '建议不存在', 404);
     if (proposal.status !== 'pending') return this.snapshotWithModel();
 
+    if (this.deps.listSessions) {
+      const sessions = await Promise.resolve(this.deps.listSessions()).catch(() => []);
+      this.cachedSessions = new Map(sessions.map(session => [session.id, session]));
+    }
+    const snapBefore = this.snapshot();
+    const viewById = new Map(snapBefore.workstreams.map(ws => [ws.id, ws]));
+
+    const closedWorkstreamIds: string[] = [];
+    const reopenedWorkstreamIds: string[] = [];
+    const skippedWorkstreamIds: string[] = [];
+    const archivedSessionIds: string[] = [];
+    let auditLogId: string | undefined;
+
     if (proposal.kind === 'close_workstreams') {
-      for (const wsId of proposal.workstreamIds ?? []) {
-        if (this.deps.store.getWorkstream(wsId)?.status === 'open') {
-          this.close(wsId, force);
+      const allOpenIds = (proposal.workstreamIds ?? []).filter(wsId => this.deps.store.getWorkstream(wsId)?.status === 'open');
+      const requestedSet = opts.workstreamIds ? new Set(opts.workstreamIds) : undefined;
+      const targetIds = requestedSet ? allOpenIds.filter(wsId => requestedSet.has(wsId)) : allOpenIds;
+      for (const wsId of allOpenIds) {
+        if (!targetIds.includes(wsId)) skippedWorkstreamIds.push(wsId);
+      }
+      if (targetIds.length === 0) {
+        throw new RuntimeError('STEWARD_PROPOSAL_EMPTY_SELECTION', '请至少保留 1 个未完结事项再确认执行', 400);
+      }
+
+      // 风险闸门：选中的事项若存在未合入分支，必须显式 force 放行。
+      const unmergedTargets: Array<{ title: string; branch: string }> = [];
+      for (const wsId of targetIds) {
+        const ws = this.deps.store.getWorkstream(wsId)!;
+        const unmerged = ws.deliverables.find(item => item.unmerged);
+        if (unmerged) unmergedTargets.push({ title: ws.title, branch: unmerged.label });
+      }
+      if (unmergedTargets.length > 0 && !force) {
+        const branches = unmergedTargets.map(item => `${item.title} (${item.branch})`).join('、');
+        throw new RuntimeError('WORKSTREAM_UNMERGED_BRANCH', `以下事项仍有未合入分支：${branches}。确认忽略风险请再次提交并带上 force`, 409);
+      }
+
+      const diffs: Array<{ workstreamId: string; before: Partial<WorkstreamRecord>; after: Partial<WorkstreamRecord> }> = [];
+      const closedTitles: string[] = [];
+      const sessionsToArchive = new Set<string>();
+      const shouldArchiveLinked = opts.archiveLinkedSessions ?? proposal.archiveLinkedSessions ?? false;
+
+      for (const wsId of targetIds) {
+        const ws = this.deps.store.getWorkstream(wsId);
+        if (!ws || ws.status !== 'open') continue;
+        const before = pick(ws, TRACKED_FIELDS);
+        const next: WorkstreamRecord = {
+          ...ws,
+          status: 'done',
+          ball: 'done',
+          stage: '已完结',
+          nextAction: '',
+          completionProposed: false,
+          closedAt: now(),
+          closedBy: 'user'
+        };
+        delete next.stalledSince;
+        this.deps.store.saveWorkstream(next);
+        diffs.push({ workstreamId: ws.id, before, after: pick(next, TRACKED_FIELDS) });
+        closedWorkstreamIds.push(ws.id);
+        closedTitles.push(ws.title);
+        if (shouldArchiveLinked) {
+          const view = viewById.get(ws.id);
+          if (view) {
+            for (const sid of this.archivableSessionsOf(view)) sessionsToArchive.add(sid);
+          }
         }
       }
+
+      if (shouldArchiveLinked && this.deps.archiveSession && sessionsToArchive.size > 0) {
+        for (const sid of sessionsToArchive) {
+          try {
+            await this.deps.archiveSession(sid);
+            archivedSessionIds.push(sid);
+          } catch (error) {
+            this.deps.log?.warn(`联动归档普通会话 ${sid} 失败：${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+      }
+
+      const summaryParts = [`确认执行管家建议：完结 ${closedWorkstreamIds.length} 个事项`];
+      if (skippedWorkstreamIds.length > 0) summaryParts.push(`剔除 ${skippedWorkstreamIds.length} 项`);
+      if (archivedSessionIds.length > 0) summaryParts.push(`联动归档 ${archivedSessionIds.length} 条会话`);
+      if (unmergedTargets.length > 0) summaryParts.push('含未合入分支强制确认');
+      const entry = this.log({
+        action: 'batch_close',
+        ...(closedWorkstreamIds.length === 1 ? { workstreamId: closedWorkstreamIds[0] } : {}),
+        actor: 'user',
+        summary: `${summaryParts.join(' · ')}（可一键撤销）。`,
+        diff: {
+          type: 'batch_close',
+          proposalId: id,
+          workstreams: diffs,
+          ...(archivedSessionIds.length ? { archivedSessionIds } : {})
+        }
+      });
+      auditLogId = entry.id;
+
+      const receiptLines = [
+        `已按你的确认完成 Agentic 完结（提案：${proposal.summary}）：`,
+        ...closedTitles.map(title => `- 已完结：${title}`),
+        ...(skippedWorkstreamIds.length > 0 ? [`- 未勾选保留（仍保持进行中）：${skippedWorkstreamIds.length} 项`] : []),
+        ...(archivedSessionIds.length > 0 ? [`- 联动归档已结束普通会话：${archivedSessionIds.length} 条`] : []),
+        ...(unmergedTargets.length > 0 ? [`- 风险确认：已显式放行未合入分支（${unmergedTargets.map(u => u.branch).join('、')}）`] : []),
+        ...(opts.comment?.trim() ? [`- 你的附言：${opts.comment.trim()}`] : []),
+        '全部变更已写入可撤销审计记录，随时可在「变更记录」一键恢复。'
+      ];
+      await this.writeProposalReceipt(`用户确认执行：${proposal.summary}`, receiptLines.join('\n'));
     } else if (proposal.kind === 'reopen_workstreams') {
+      const requestedSet = opts.workstreamIds ? new Set(opts.workstreamIds) : undefined;
       for (const wsId of proposal.workstreamIds ?? []) {
+        if (requestedSet && !requestedSet.has(wsId)) continue;
         if (this.deps.store.getWorkstream(wsId)?.status === 'done') {
           this.reopen(wsId);
+          reopenedWorkstreamIds.push(wsId);
         }
       }
+      await this.writeProposalReceipt(
+        `用户确认执行：${proposal.summary}`,
+        `已按你的确认重新打开 ${reopenedWorkstreamIds.length} 个事项。`
+      );
     } else if (proposal.kind === 'rename_workstream' && proposal.workstreamIds?.[0] && proposal.targetTitle) {
       this.update(proposal.workstreamIds[0], { title: proposal.targetTitle });
+      await this.writeProposalReceipt(
+        `用户确认执行：${proposal.summary}`,
+        `已将事项重命名并锁定为「${proposal.targetTitle}」。`
+      );
     } else if (proposal.kind === 'archive_sessions') {
-      for (const sid of proposal.sessionIds ?? []) {
-        await this.deps.archiveSession?.(sid).catch(() => undefined);
+      const requestedSet = opts.sessionIds ? new Set(opts.sessionIds) : undefined;
+      const targets = (proposal.sessionIds ?? []).filter(sid => !requestedSet || requestedSet.has(sid));
+      for (const sid of targets) {
+        try {
+          await this.deps.archiveSession?.(sid);
+          archivedSessionIds.push(sid);
+        } catch {
+          // ignore individual failure
+        }
       }
-      this.log({
+      const entry = this.log({
         action: 'archive_sessions',
         actor: 'user',
-        summary: `你确认归档了 ${(proposal.sessionIds ?? []).length} 条会话（可在归档列表随时恢复）。`
+        summary: `你确认归档了 ${archivedSessionIds.length} 条会话（可一键撤销恢复）。`,
+        ...(archivedSessionIds.length ? { diff: { type: 'archive_sessions', proposalId: id, sessionIds: archivedSessionIds } } : {})
       });
+      auditLogId = entry.id;
+      await this.writeProposalReceipt(
+        `用户确认执行：${proposal.summary}`,
+        `已按你的确认归档 ${archivedSessionIds.length} 条普通会话（可一键撤销恢复）。`
+      );
     }
 
     this.deps.store.resolveProposal(id, 'applied');
+    this.reconcilePendingProposals();
     this.changed();
-    return this.snapshotWithModel();
+    const applied: StewardApplyProposalOutcome = {
+      proposalId: id,
+      kind: proposal.kind,
+      closedWorkstreamIds,
+      reopenedWorkstreamIds,
+      skippedWorkstreamIds,
+      archivedSessionIds,
+      ...(auditLogId ? { auditLogId } : {})
+    };
+    return {
+      ...(await this.snapshotWithModel()),
+      applied
+    };
   }
 
-  dismissProposal(id: string): WorkstreamsSnapshot {
+  async dismissProposal(id: string, comment?: string): Promise<WorkstreamsSnapshot> {
     const proposal = this.deps.store.getProposal(id);
     if (!proposal) throw new RuntimeError('STEWARD_PROPOSAL_NOT_FOUND', '建议不存在', 404);
     if (proposal.status === 'pending') {
       this.deps.store.resolveProposal(id, 'dismissed');
+      const note = comment?.trim() ? `（附言：${comment.trim()}）` : '';
+      await this.writeProposalReceipt(
+        `用户驳回建议：${proposal.summary}`,
+        `已按你的决定忽略提案「${proposal.summary}」${note}，未修改任何事项或会话状态。`
+      );
+      this.changed();
+    }
+    return this.snapshotWithModel();
+  }
+
+  restoreProposal(id: string): WorkstreamsSnapshot {
+    const proposal = this.deps.store.getProposal(id);
+    if (!proposal) throw new RuntimeError('STEWARD_PROPOSAL_NOT_FOUND', '建议不存在', 404);
+    if (proposal.status === 'dismissed') {
+      this.deps.store.reopenProposal(id);
+      this.reconcilePendingProposals();
       this.changed();
     }
     return this.snapshot();
@@ -1369,6 +1701,7 @@ export class BoardStewardService {
       actor: 'user',
       diff: { type: 'fields', workstreamId: id, before, after: pick(next, TRACKED_FIELDS) }
     });
+    this.reconcilePendingProposals();
     this.changed();
     return this.snapshot();
   }
@@ -1417,8 +1750,8 @@ export class BoardStewardService {
     return this.snapshot();
   }
 
-  /** 真实撤销 / 恢复：按审计日志里的 diff 回放，并记住用户拒绝的归并，避免下次梳理又挂回去。 */
-  toggleLog(id: string) {
+  /** 真实撤销 / 恢复：按审计日志里的 diff 回放（含批量完结与关联会话归档的原子回退），并记住用户拒绝的归并。 */
+  async toggleLog(id: string): Promise<WorkstreamsSnapshot> {
     const entry = this.deps.store.getLog(id);
     if (!entry) throw new RuntimeError('STEWARD_LOG_NOT_FOUND', '日志不存在', 404);
     if (!entry.diff || !isReversibleStewardLog(entry)) throw new RuntimeError('STEWARD_LOG_NOT_REVERSIBLE', '这条记录不可撤销', 400);
@@ -1428,6 +1761,27 @@ export class BoardStewardService {
     if (diff.type === 'fields') {
       const ws = this.requireWorkstream(diff.workstreamId);
       store.saveWorkstream(applyFields(ws, undo ? diff.before : diff.after));
+    } else if (diff.type === 'batch_close') {
+      for (const item of diff.workstreams) {
+        const ws = store.getWorkstream(item.workstreamId);
+        if (!ws) continue;
+        store.saveWorkstream(applyFields(ws, undo ? item.before : item.after));
+      }
+      for (const sid of diff.archivedSessionIds ?? []) {
+        if (undo) {
+          await this.deps.unarchiveSession?.(sid).catch(() => undefined);
+        } else {
+          await this.deps.archiveSession?.(sid).catch(() => undefined);
+        }
+      }
+    } else if (diff.type === 'archive_sessions') {
+      for (const sid of diff.sessionIds) {
+        if (undo) {
+          await this.deps.unarchiveSession?.(sid).catch(() => undefined);
+        } else {
+          await this.deps.archiveSession?.(sid).catch(() => undefined);
+        }
+      }
     } else if (diff.type === 'link') {
       const rejected = new Set(store.getJson<string[]>(REJECTED_KEY, []));
       const key = `${diff.entityId}->${diff.workstreamId}`;
@@ -1461,7 +1815,7 @@ export class BoardStewardService {
         this.rewriteIgnoreDiff(entry, wsId);
         this.changed();
         this.notifyActivity(true);
-        return this.snapshot();
+        return this.snapshotWithModel();
       }
       ignored.add(diff.taskId);
       const restoreId = diff.workstreamId ?? restored;
@@ -1472,9 +1826,10 @@ export class BoardStewardService {
       store.setJson(ignoreKey, [...ignored]);
     }
     store.setLogReverted(id, undo);
+    this.reconcilePendingProposals();
     this.changed();
     this.notifyActivity(true);
-    return this.snapshot();
+    return this.snapshotWithModel();
   }
 
   private rewriteIgnoreDiff(entry: StewardLogEntry, workstreamId?: string) {
@@ -1560,12 +1915,14 @@ export class BoardStewardService {
       usage: EMPTY_USAGE,
       availableAgents: []
     };
+    const workstreamsById = new Map(workstreams.map(ws => [ws.id, ws]));
+    const proposals = store.listProposals(20).map(item => this.enrichProposal(item, workstreamsById));
     return {
       workstreams,
       steward,
       prefs: store.listPrefs(),
       logs,
-      proposals: store.listProposals(20)
+      proposals
     };
   }
 

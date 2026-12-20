@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { isStewardSession, RuntimeError, type Session, type TaskRecord } from '@agent-dock/agent-dock-shared';
+import { GLOBAL_DECISION_INBOX_SESSION_ID, isStewardSession, RuntimeError, type Session, type TaskRecord } from '@agent-dock/agent-dock-shared';
 import type { OutputPluginService } from '../output-plugins/index.js';
 import type { AssistantTask } from '../assistant/types.js';
 import { DecisionInboxService } from './decision-inbox.js';
@@ -37,6 +37,7 @@ export interface CopilotHubServiceOptions {
   /** 解耦主会话：提供全量会话列表，管家按可逆开关决定是否纳管普通会话。 */
   listSessions?(): Promise<Session[]> | Session[];
   archiveSession?(sessionId: string): Promise<void>;
+  unarchiveSession?(sessionId: string): Promise<void>;
   mainSessionId(): string | undefined;
   defaultCwd?: string;
   acp?: StewardAcpAdapter;
@@ -73,13 +74,17 @@ export class CopilotHubService {
           if (!best || score > best.score) best = { id: ws.id, title: ws.title, score };
         }
         return best ? { id: best.id, title: best.title } : undefined;
-      }
+      },
+      listPendingStewardProposals: () => this.steward.listPendingProposals(),
+      dismissStewardProposal: (proposalId, comment) => this.steward.dismissProposal(proposalId, comment),
+      restoreStewardProposal: proposalId => this.steward.restoreProposal(proposalId)
     });
     this.steward = new BoardStewardService({
       store: this.store,
       listTasks: () => options.listAssistantTasks(),
       ...(options.listSessions ? { listSessions: options.listSessions } : {}),
       ...(options.archiveSession ? { archiveSession: options.archiveSession } : {}),
+      ...(options.unarchiveSession ? { unarchiveSession: options.unarchiveSession } : {}),
       mainSessionId: () => options.mainSessionId(),
       pendingCards: async sessionId => (await this.inbox.snapshot(sessionId)).active,
       ...(options.defaultCwd ? { defaultCwd: options.defaultCwd } : {}),
@@ -150,6 +155,14 @@ const configSchema = z.object({
 });
 const patchSchema = z.object({ title: z.string().trim().min(1).max(80).optional(), pinned: z.boolean().optional() });
 const closeSchema = z.object({ force: z.boolean().optional() });
+const applyProposalSchema = z.object({
+  force: z.boolean().optional(),
+  workstreamIds: z.array(z.string().trim().min(1)).max(100).optional(),
+  sessionIds: z.array(z.string().trim().min(1)).max(100).optional(),
+  archiveLinkedSessions: z.boolean().optional(),
+  comment: z.string().trim().max(500).optional()
+});
+const dismissProposalSchema = z.object({ comment: z.string().trim().max(500).optional() });
 
 function parse<T>(schema: z.ZodType<T>, body: unknown, label: string): T {
   const parsed = schema.safeParse(body ?? {});
@@ -160,6 +173,7 @@ function parse<T>(schema: z.ZodType<T>, body: unknown, label: string): T {
 }
 
 export function registerCopilotHubRoutes(app: FastifyInstance, hub: CopilotHubService): void {
+  app.get('/api/copilot-hub/decision-inbox', async () => hub.inbox.snapshot(GLOBAL_DECISION_INBOX_SESSION_ID));
   app.get<{ Params: { id: string } }>('/api/sessions/:id/decision-inbox', async request => hub.inbox.snapshot(request.params.id));
 
   app.post<{ Params: { id: string; pluginId: string; instanceId: string } }>(
@@ -201,16 +215,15 @@ export function registerCopilotHubRoutes(app: FastifyInstance, hub: CopilotHubSe
     return hub.steward.snapshotWithModel();
   });
   app.post<{ Params: { proposalId: string } }>('/api/copilot-hub/steward/proposals/:proposalId/apply', async request => {
-    const body = parse(closeSchema, request.body, '执行建议');
-    return hub.steward.applyProposal(request.params.proposalId, body.force ?? false);
+    const body = parse(applyProposalSchema, request.body, '执行建议');
+    return hub.steward.applyProposal(request.params.proposalId, body);
   });
   app.post<{ Params: { proposalId: string } }>('/api/copilot-hub/steward/proposals/:proposalId/dismiss', async request => {
-    hub.steward.dismissProposal(request.params.proposalId);
-    return hub.steward.snapshotWithModel();
+    const body = parse(dismissProposalSchema, request.body, '忽略建议');
+    return hub.steward.dismissProposal(request.params.proposalId, body.comment);
   });
   app.post<{ Params: { logId: string } }>('/api/copilot-hub/steward/logs/:logId/toggle', async request => {
-    hub.steward.toggleLog(request.params.logId);
-    return hub.steward.snapshotWithModel();
+    return hub.steward.toggleLog(request.params.logId);
   });
   app.patch<{ Params: { wsId: string } }>('/api/copilot-hub/workstreams/:wsId', async request => {
     hub.steward.update(request.params.wsId, parse(patchSchema, request.body, '事项'));
