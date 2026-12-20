@@ -20,6 +20,7 @@ import {
 import { Spinner } from './Loaders';
 import { buildActivitySteps, isTerminalToolStatus, thinkingTitle, EMOJI_TRIGGER_ORIGIN, eventRenderSignature, groupRenderSignature, sanitizeTerminalPreviewText, type ActivityStep, type TimelineActivityGroup, type TimelineEvent } from './timeline';
 import { extractBubbleInjection, type BubbleInjection } from './bubble-injection';
+import { useApproxTokens } from './token-count';
 import { MarkdownContent } from './MarkdownContent';
 import { AssistantMarkdown, ThinkingMarkdown } from './TypewriterText';
 import { defaultWebOutputPluginRendererRegistry } from './output-plugins/registry';
@@ -788,10 +789,12 @@ const PermissionCard = memo(function PermissionCard({
   </div>;
 });
 
-/** 嵌在用户气泡顶部的隐式注入块：默认折叠成一行摘要（标出注入类别与字数），点开即可查看完整原文。
+/** 嵌在用户气泡顶部的隐式注入块：默认折叠成一行摘要（标出注入类别与估算 token 数），点开即可查看完整原文。
  *  通过 Disclosure 的 unmountOnClose 兼顾 200ms 展开/收起动画与收起后卸载 <pre>，避免隐藏内容撑住气泡宽度。 */
 function BubbleInjectionBlock({ injection, labelOverride }: { injection: BubbleInjection; labelOverride?: string }) {
   const L = useBi();
+  const locale = useLocale();
+  const approxTokens = useApproxTokens(injection.text, locale);
   const [open, setOpen] = useState(false);
   const label = labelOverride ?? (injection.kind === 'prefix' ? L("注入", "Injected") : L("实际发送", "Actual prompt"));
   const summary = injection.tags.length ? injection.tags.join(' · ') : L("系统注入", "System Injection");
@@ -800,7 +803,7 @@ function BubbleInjectionBlock({ injection, labelOverride }: { injection: BubbleI
       <Sparkles size={12} className="shrink-0 text-zinc-400"/>
       <span className="shrink-0 font-medium text-zinc-700">{label}</span>
       <span className="min-w-0 flex-1 truncate text-zinc-500">{summary}</span>
-      <span className="shrink-0 tabular-nums text-[11px] text-zinc-400">{injection.charCount}  {L("字", " chars")}</span>
+      <span className="shrink-0 tabular-nums text-[11px] text-zinc-400" title={approxTokens.title}>{approxTokens.label}</span>
       <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${open ? 'rotate-90' : ''}`}/>
     </button>
     <Disclosure open={open} unmountOnClose>
@@ -880,6 +883,8 @@ const AssistantReplyBubble = memo(function AssistantReplyBubble({
 /** 会话创建时写入 ACP 的 System Prompt：放在时间线最顶部，默认折叠，方便一眼看到本会话的底层注入。 */
 export const SystemPromptBubble = memo(function SystemPromptBubble({ prompt, forceOpen = false }: { prompt: string; forceOpen?: boolean }) {
   const L = useBi();
+  const locale = useLocale();
+  const approxTokens = useApproxTokens(prompt, locale);
   const [open, setOpen] = useState(forceOpen);
   useEffect(() => {
     if (forceOpen) setOpen(true);
@@ -889,7 +894,7 @@ export const SystemPromptBubble = memo(function SystemPromptBubble({ prompt, for
       <button type="button" data-timeline-disclosure aria-expanded={open} onClick={() => setOpen(value => !value)} className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-[12px] text-zinc-600 transition-colors hover:bg-zinc-100/80 hover:text-zinc-900">
         <Sparkles size={12} className="shrink-0 text-zinc-400"/>
         <span className="shrink-0 font-medium text-zinc-700">{L("会话 System Prompt", "Session System Prompt")}</span>
-        <span className="shrink-0 tabular-nums text-[11px] text-zinc-400">{prompt.length}  {L("字", " chars")}</span>
+        <span className="shrink-0 tabular-nums text-[11px] text-zinc-400" title={approxTokens.title}>{approxTokens.label}</span>
         <ChevronRight size={12} className={`ml-auto shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${open ? 'rotate-90' : ''}`}/>
       </button>
       <Disclosure open={open} unmountOnClose>

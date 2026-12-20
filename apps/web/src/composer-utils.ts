@@ -3,6 +3,7 @@ import type { AgentModel, DockEvent } from './api';
 import { formatQuoteBlock } from './selection-quote';
 import { bi } from './i18n';
 import { buildSessionApiUrl } from './nodes/node-routing';
+export { estimateApproxTokenCount, formatApproxTokens, formatTokenCountLabel, useApproxTokens } from './token-count';
 
 export type ComposerReference = { id: string; kind: 'file' | 'skill' | 'image'; label: string; value: string; url?: string };
 export type ContextStats = { used?: number; size?: number; compacted?: number; percentage?: number };

@@ -43,6 +43,7 @@ import { Disclosure } from './Disclosure';
 import { HoverTooltip } from './HoverTooltip';
 import { Spinner } from './Loaders';
 import { useBi, useLocale } from './i18n';
+import { useApproxTokens } from './token-count';
 import { agentModelsQueryKey, loadAgentModels, readCachedAgentModels } from './model-cache';
 import { SettingsDirtyBar, SettingsDisclosureSection, SettingsStatusPill } from './settings/SettingsPrimitives';
 import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
@@ -764,6 +765,7 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
     () => renderRoutingPolicyPrompt(preparedPayload),
     [preparedPayload]
   );
+  const previewTokens = useApproxTokens(liveRenderedPrompt, locale);
 
   const serverWarnings = policyQuery.data?.warnings ?? [];
   const routeStatuses = policyQuery.data?.routeStatuses ?? [];
@@ -1483,9 +1485,10 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
                     <span className="truncate">{L('实时注入预览（<agentdock-routing-policy>）', 'Live Injection Preview (<agentdock-routing-policy>)')}</span>
                     <span
                       data-testid="routing-preview-char-count"
+                      title={previewTokens.title}
                       className="shrink-0 rounded-full border border-zinc-200 bg-white px-2 py-px font-mono text-[10.5px] tabular-nums text-zinc-500"
                     >
-                      {liveRenderedPrompt.length} {L('字符', 'chars')}
+                      {previewTokens.label}
                     </span>
                   </div>
                   {liveRenderedPrompt && (
