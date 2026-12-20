@@ -144,6 +144,7 @@ import type {
   BatchInteractionItemInput,
   BatchInteractionResult,
   DecisionInboxSnapshot,
+  StewardConfigPatch,
   StewardTriggerMode,
   WorkstreamsSnapshot
 } from '@agent-dock/agent-dock-shared';
@@ -1949,11 +1950,16 @@ export const api = {
   batchInteract: (sessionId: string, body: { items: BatchInteractionItemInput[]; note?: string; mode?: 'queue' | 'interrupt'; clientMessageId?: string }) =>
     json<BatchInteractionResult>(buildSessionApiUrl(sessionId, '/output-plugins/batch-interact'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   workstreams: () => json<WorkstreamsSnapshot>('/api/copilot-hub/workstreams'),
-  stewardSync: () => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/sync', { method: 'POST' }),
+  stewardUpdateConfig: (patch: StewardConfigPatch) => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }),
+  stewardSync: () => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/sync', { method: 'POST', timeoutMs: 120_000 }),
+  stewardStop: () => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/stop', { method: 'POST' }),
+  stewardChat: (message: string) => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message }), timeoutMs: 120_000 }),
   stewardRegenerate: () => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/regenerate', { method: 'POST' }),
   stewardSetMode: (mode: StewardTriggerMode) => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/mode', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode }) }),
   stewardAddPref: (text: string) => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/prefs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) }),
   stewardDeletePref: (prefId: string) => json<WorkstreamsSnapshot>(`/api/copilot-hub/steward/prefs/${encodeURIComponent(prefId)}`, { method: 'DELETE' }),
+  stewardApplyProposal: (proposalId: string, force = false) => json<WorkstreamsSnapshot>(`/api/copilot-hub/steward/proposals/${encodeURIComponent(proposalId)}/apply`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ force }) }),
+  stewardDismissProposal: (proposalId: string) => json<WorkstreamsSnapshot>(`/api/copilot-hub/steward/proposals/${encodeURIComponent(proposalId)}/dismiss`, { method: 'POST' }),
   stewardToggleLog: (logId: string) => json<WorkstreamsSnapshot>(`/api/copilot-hub/steward/logs/${encodeURIComponent(logId)}/toggle`, { method: 'POST' }),
   updateWorkstream: (wsId: string, patch: { title?: string; pinned?: boolean }) => json<WorkstreamsSnapshot>(`/api/copilot-hub/workstreams/${encodeURIComponent(wsId)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }),
   closeWorkstream: (wsId: string, force = false) => json<WorkstreamsSnapshot>(`/api/copilot-hub/workstreams/${encodeURIComponent(wsId)}/close`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ force }) }),

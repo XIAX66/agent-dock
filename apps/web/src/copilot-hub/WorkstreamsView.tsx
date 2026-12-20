@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AtSign, Check, ChevronRight, Copy, FileText, FolderGit, GitBranch, GitPullRequest, Image as ImageIcon, Inbox, Menu, Pin, RefreshCw, X } from 'lucide-react';
+import { AtSign, Check, ChevronRight, Copy, FileText, FolderGit, GitBranch, GitPullRequest, Image as ImageIcon, Inbox, Menu, MessageSquare, Pin, RefreshCw, ShieldAlert, Square, X } from 'lucide-react';
 import type { WorkstreamDeliverable, WorkstreamView } from '@agent-dock/agent-dock-shared';
 import { api } from '../api';
 import { formatLocalizedRelativeTime, useBi, useLocale } from '../i18n';
@@ -11,16 +11,18 @@ import { decisionInboxQueryKey } from '../decision-inbox/useDecisionInbox';
 import type { WorkstreamMention } from '../multi-quote';
 import { BoardViewTabs } from './BoardViewTabs';
 import { useHubToast } from './HubToast';
-import { StewardInspector } from './StewardInspector';
+import { StewardInspector, type StewardInspectorTab } from './StewardInspector';
 import { panelModeFor, useElementWidth, useNarrowViewport } from './use-element-width';
 import { useWorkstreams, type WorkstreamsController } from './useWorkstreams';
 import {
   ballTone,
   countWorkstreams,
+  formatCompactTokens,
   groupOf,
   groupWorkstreams,
   isMine,
   mentionFromWorkstream,
+  sessionStateLabel,
   taskStateLabel,
   unmergedOf,
   type WorkstreamFilter,
@@ -44,18 +46,21 @@ function stalledDays(since?: string): number {
 
 /**
  * 事项总览（Workstream Command Center）：单列分组列表，按「球在谁脚下」从上往下扫——
- * 轮到你 → AI 推进中 → 可以收尾 → 已完结（默认折叠）。颜色只属于「轮到你」（琥珀）与「阻塞」（红）。
+ * 轮到你 → AI 推进中 → 可以收尾 → 已完结（默认折叠）。
+ * 彻底解耦主会话模式：同时支持主会话便签与普通会话列表双源聚合；管家默认关闭、显式确认开启、全开关无损可逆。
  */
 export function WorkstreamsView({
   onOpenSidebar,
   onAskMain,
   onOpenInbox,
-  onOpenSession
+  onOpenSession,
+  onOpenStewardInPane
 }: {
   onOpenSidebar(): void;
   onAskMain(mention: WorkstreamMention): void;
   onOpenInbox(cardKey?: string): void;
   onOpenSession(sessionId: string): void;
+  onOpenStewardInPane?(sessionId: string): void;
 }) {
   const L = useBi();
   const locale = useLocale();
@@ -81,7 +86,7 @@ export function WorkstreamsView({
   const [renamingId, setRenamingId] = useState<string>();
   const [guardId, setGuardId] = useState<string>();
   const [doneOpen, setDoneOpen] = useState(false);
-  const [inspector, setInspector] = useState<{ open: boolean; focusId?: string }>({ open: false });
+  const [inspector, setInspector] = useState<{ open: boolean; focusId?: string; tab?: StewardInspectorTab; confirmEnable?: boolean }>({ open: false });
 
   const snapshot = hub.snapshot;
   const list = useMemo(() => snapshot?.workstreams ?? [], [snapshot]);
@@ -93,7 +98,11 @@ export function WorkstreamsView({
   );
   const panelMode = panelModeFor(width, narrow, 960);
   const steward = snapshot?.steward;
-  const lastSync = steward?.lastSyncAt ? formatLocalizedRelativeTime(steward.lastSyncAt, Date.now(), locale) : '';
+  const pendingProposalCount = useMemo(
+    () => (snapshot?.proposals ?? []).filter(item => item.status === 'pending').length,
+    [snapshot?.proposals]
+  );
+  const todayTokens = steward?.usage.todayTotalTokens ?? 0;
 
   useEffect(() => {
     if (selectedId && !list.some(ws => ws.id === selectedId)) setSelectedId(undefined);
@@ -108,7 +117,14 @@ export function WorkstreamsView({
     });
   };
 
-  const ask = (ws: WorkstreamView) => onAskMain(mentionFromWorkstream(ws));
+  const ask = (ws: WorkstreamView) => {
+    if (mainSessionId) {
+      onAskMain(mentionFromWorkstream(ws));
+      return;
+    }
+    const targetSessionId = ws.sessions[0]?.id ?? ws.tasks.find(t => t.sessionId)?.sessionId;
+    if (targetSessionId) onOpenSession(targetSessionId);
+  };
 
   const closeWorkstream = (ws: WorkstreamView, force = false) => {
     hub.close.mutate({ id: ws.id, force }, {
@@ -177,8 +193,11 @@ export function WorkstreamsView({
       snapshot={snapshot}
       hub={hub}
       {...(inspector.focusId ? { focusWorkstreamId: inspector.focusId } : {})}
-      onClearFocus={() => setInspector({ open: true })}
+      {...(inspector.tab ? { initialTab: inspector.tab } : {})}
+      {...(inspector.confirmEnable ? { initialConfirmEnable: true } : {})}
+      onClearFocus={() => setInspector({ open: true, tab: 'changes' })}
       onClose={() => setInspector({ open: false })}
+      {...(onOpenStewardInPane ? { onOpenStewardInPane: sessionId => { setInspector({ open: false }); onOpenStewardInPane(sessionId); } } : {})}
       onUndoHint={text => toast.show(text)}
     />
   ) : null;
@@ -197,49 +216,101 @@ export function WorkstreamsView({
           </HoverTooltip>
         </span>
         <BoardViewTabs/>
-        <div className="ml-1.5 hidden min-w-0 items-baseline gap-2 lg:flex">
-          <h1 className="text-[14px] font-semibold text-zinc-900">{L('事项总览', 'Workstreams')}</h1>
-          <span className="truncate text-[12.5px] tabular-nums text-zinc-400">{L(`管家维护 · ${counts.open} 件进行中`, `Kept by the steward · ${counts.open} open`)}</span>
+        <div className="ml-1.5 hidden min-w-0 items-baseline gap-2 xl:flex">
+          <h1 className="shrink-0 whitespace-nowrap text-[14px] font-semibold text-zinc-900">{L('事项总览', 'Workstreams')}</h1>
+          <span className="truncate text-[12.5px] tabular-nums text-zinc-400">
+            {steward?.enabled
+              ? L(`管家已开 · ${counts.open} 件进行中`, `Steward on · ${counts.open} open`)
+              : L(`管家已关闭 · ${counts.open} 件进行中`, `Steward off · ${counts.open} open`)}
+          </span>
         </div>
         <span className="flex-1"/>
         {steward && (
-          <HoverTooltip content={L('看板管家透视：水位、偏好与可撤销日志', 'Steward inspector: context level, preferences and undoable log')}>
-            <button
-              type="button"
-              data-testid="steward-pill"
-              aria-label={L('打开看板管家透视', 'Open steward inspector')}
-              onClick={() => setInspector(current => ({ open: !current.open }))}
-              className={`inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2.5 text-[12.5px] text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 ${inspector.open ? 'bg-zinc-100 text-zinc-900' : ''}`}
-            >
-              <i aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${steward.syncing ? 'ui-hub-breathe bg-zinc-600' : 'bg-zinc-400'}`}/>
-              {steward.syncing
-                ? <span className="ui-hub-shimmer whitespace-nowrap">{L('管家梳理中…', 'Steward syncing…')}</span>
-                : (
+          <div className="flex min-w-0 items-center gap-1">
+            <HoverTooltip content={L('看板管家：开关控制、实时 ACP Trace、Token 消耗与可撤销变更', 'Board steward: toggles, live ACP trace, token usage and undoable changes')}>
+              <button
+                type="button"
+                data-testid="steward-pill"
+                aria-label={L('打开看板管家抽屉', 'Open board steward drawer')}
+                onClick={() => setInspector(current => ({ open: !current.open, tab: 'trace' }))}
+                className={`inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] transition-colors ${
+                  inspector.open
+                    ? 'border-zinc-300 bg-zinc-100 text-zinc-900'
+                    : !steward.enabled
+                      ? 'border-zinc-200/80 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900'
+                      : 'border-zinc-200 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900'
+                }`}
+              >
+                <i
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    !steward.enabled
+                      ? 'border border-zinc-400 bg-transparent'
+                      : steward.syncing
+                        ? 'ui-hub-breathe ui-attn-dot'
+                        : steward.autoTrack
+                          ? 'bg-zinc-900'
+                          : 'bg-zinc-500'
+                  }`}
+                />
+                {steward.syncing ? (
+                  <span className="ui-hub-shimmer truncate whitespace-nowrap">
+                    {L('管家运行中', 'Steward running')}
+                    {steward.model !== 'rules' && <span className="max-sm:hidden"> · {steward.model}</span>}
+                    {todayTokens > 0 && <span className="tabular-nums max-sm:hidden"> · {formatCompactTokens(todayTokens)} tok</span>}
+                  </span>
+                ) : !steward.enabled ? (
                   <span className="truncate whitespace-nowrap">
-                    {L('管家', 'Steward')}
-                    <span className="tabular-nums max-sm:hidden"> · Gen {steward.generation}</span>
-                    {lastSync && <span className="max-sm:hidden"> · {L(`${lastSync}梳理`, `synced ${lastSync}`)}</span>}
+                    {L('管家 · 已关闭', 'Steward · Off')}
+                  </span>
+                ) : (
+                  <span className="truncate whitespace-nowrap">
+                    {steward.autoTrack ? L('管家 · 自动', 'Steward · Auto') : L('管家 · 仅手动', 'Steward · Manual')}
+                    {todayTokens > 0 && <span className="tabular-nums text-zinc-400 max-sm:hidden"> · {formatCompactTokens(todayTokens)} tok</span>}
                   </span>
                 )}
-            </button>
-          </HoverTooltip>
+                {pendingProposalCount > 0 && (
+                  <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold tabular-nums text-accent-fg">
+                    {pendingProposalCount}
+                  </span>
+                )}
+              </button>
+            </HoverTooltip>
+            {steward.syncing && (
+              <HoverTooltip content={L('立即停止正在运行的管家轮次', 'Stop active steward turn')}>
+                <button
+                  type="button"
+                  data-testid="steward-pill-stop"
+                  aria-label={L('停止管家运行', 'Stop steward run')}
+                  disabled={hub.stop.isPending}
+                  onClick={() => hub.stop.mutate()}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-red-300 px-2 text-[12px] font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-40 dark:border-red-500/40 dark:text-red-400 dark:hover:bg-red-950/30"
+                >
+                  <Square size={10} className="fill-current"/>
+                  <span className="max-sm:hidden">{L('停止', 'Stop')}</span>
+                </button>
+              </HoverTooltip>
+            )}
+          </div>
         )}
-        <span className="max-sm:hidden">
-          <HoverTooltip content={L('立即梳理', 'Sync now')}>
-            <button
-              type="button"
-              data-testid="steward-sync-icon"
-              aria-label={L('立即梳理', 'Sync now')}
-              disabled={Boolean(steward?.syncing) || hub.sync.isPending}
-              onClick={() => hub.sync.mutate()}
-              className="grid h-8 w-8 place-items-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-40"
-            >
-              <RefreshCw size={15} className={steward?.syncing ? 'animate-spin' : ''}/>
-            </button>
-          </HoverTooltip>
-        </span>
+        {steward?.enabled && !steward.syncing && (
+          <span className="max-sm:hidden">
+            <HoverTooltip content={L('立即梳理一次', 'Sync once now')}>
+              <button
+                type="button"
+                data-testid="steward-sync-icon"
+                aria-label={L('立即梳理一次', 'Sync once now')}
+                disabled={hub.sync.isPending}
+                onClick={() => hub.sync.mutate(undefined, { onError: error => toast.show(error instanceof Error ? error.message : String(error), { tone: 'error' }) })}
+                className="grid h-8 w-8 place-items-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-40"
+              >
+                <RefreshCw size={15} className={hub.sync.isPending ? 'animate-spin' : ''}/>
+              </button>
+            </HoverTooltip>
+          </span>
+        )}
         {mainSessionId && (
-          <HoverTooltip content={inboxCount ? L(`主会话有 ${inboxCount} 项待拍板`, `${inboxCount} decisions waiting in the main session`) : L('主会话待拍板', 'Main session decisions')}>
+          <HoverTooltip content={inboxCount ? L(`主会话有 ${inboxCount} 项待拍板`, `${inboxCount} decisions waiting in the main session`) : L('主会话待拍板（暂无待处理）', 'Main session decisions (all caught up)')}>
             <button
               type="button"
               data-testid="ws-inbox-button"
@@ -271,22 +342,72 @@ export function WorkstreamsView({
               </div>
             ) : list.length === 0 ? (
               <div className="px-6 pb-10 pt-16 text-center" data-testid="ws-empty">
-                <div className="mx-auto mb-3 grid h-9 w-9 place-items-center rounded-full border border-zinc-300 text-zinc-500"><Check size={17}/></div>
-                <div className="text-[14px] font-medium text-zinc-800">{L('还没有事项', 'No workstreams yet')}</div>
-                <p className="mx-auto mt-1 max-w-[360px] text-[12.5px] leading-[1.6] text-zinc-400">
-                  {L('管家会把侧边便签自动归并成事项，一次性问答不会进来。', 'The steward folds side tasks into workstreams; one-off questions stay out.')}
+                <div className="mx-auto mb-3 grid h-9 w-9 place-items-center rounded-full border border-zinc-300 text-zinc-500">
+                  {steward?.enabled ? <Check size={17}/> : <ShieldAlert size={17}/>}
+                </div>
+                <div className="text-[14px] font-medium text-zinc-800">
+                  {steward?.enabled ? L('还没有事项', 'No workstreams yet') : L('看板管家当前默认关闭', 'Board steward is off by default')}
+                </div>
+                <p className="mx-auto mt-1.5 max-w-[400px] text-[12.5px] leading-[1.65] text-zinc-400">
+                  {steward?.enabled
+                    ? L(
+                        '开启「纳管普通会话列表」后，无需主会话模式也能自动把普通会话与分支整理成事项，实时思考与 Token 消耗全程可见。',
+                        'Enable "Include regular sessions" to organize regular chats and branches even without main-session mode, with live trace and token usage.'
+                      )
+                    : L(
+                        '为避免后台静默消耗 Token，看板管家默认关闭且 0 后台调用。确认开启后即可按需梳理主会话便签或普通会话列表，所有开关随时无损可逆。',
+                        'To prevent silent background token burn, the board steward starts off (0 background calls). Confirm to enable on-demand sync for tasks or regular sessions; every toggle is 100% reversible.'
+                      )}
                 </p>
-                <button
-                  type="button"
-                  disabled={Boolean(steward?.syncing) || hub.sync.isPending}
-                  onClick={() => hub.sync.mutate()}
-                  className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-zinc-200 px-3 text-[12.5px] font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
-                >
-                  <RefreshCw size={13} className={steward?.syncing ? 'animate-spin' : ''}/>{L('立即梳理', 'Sync now')}
-                </button>
+                <div className="mt-4 flex flex-wrap justify-center gap-2">
+                  {!steward?.enabled ? (
+                    <button
+                      type="button"
+                      data-testid="ws-enable-steward-cta"
+                      onClick={() => setInspector({ open: true, tab: 'trace', confirmEnable: true })}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-[9px] bg-accent px-3.5 text-[12.5px] font-medium text-accent-fg transition-opacity hover:opacity-90"
+                    >
+                      {L('确认开启看板管家…', 'Enable board steward…')}
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={Boolean(steward?.syncing) || hub.sync.isPending}
+                        onClick={() => hub.sync.mutate()}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-zinc-200 px-3 text-[12.5px] font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+                      >
+                        <RefreshCw size={13} className={steward?.syncing ? 'animate-spin' : ''}/>{L('立即梳理', 'Sync now')}
+                      </button>
+                      {!steward.includeRegularSessions && (
+                        <button
+                          type="button"
+                          data-testid="ws-enable-regular-sessions-cta"
+                          disabled={hub.updateConfig.isPending}
+                          onClick={() => hub.updateConfig.mutate({ includeRegularSessions: true }, { onSuccess: () => hub.sync.mutate() })}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-zinc-200 px-3 text-[12.5px] text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-50"
+                        >
+                          <MessageSquare size={13}/>{L('同时纳管普通会话列表', 'Also track regular sessions')}
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
               </div>
             ) : (
               <>
+                {!steward?.enabled && (
+                  <div data-testid="ws-steward-off-notice" className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-zinc-200 bg-zinc-50 px-3.5 py-2 text-[12.5px] text-zinc-600">
+                    <span>{L('看板管家已关闭（0 后台 Token 消耗），以下历史事项快照已无损保留。', 'Board steward is off (0 background tokens). Existing workstream snapshots are preserved.')}</span>
+                    <button
+                      type="button"
+                      onClick={() => setInspector({ open: true, tab: 'trace', confirmEnable: true })}
+                      className="shrink-0 font-medium text-zinc-900 underline decoration-zinc-300 underline-offset-4 hover:decoration-zinc-700"
+                    >
+                      {L('重新开启', 'Re-enable')}
+                    </button>
+                  </div>
+                )}
                 <div role="toolbar" aria-label={L('筛选', 'Filter')} className="ui-ws-status mb-[18px] flex flex-wrap items-center gap-y-0.5 text-[13.5px] text-zinc-500">
                   {statusSegment('all', counts.open, L('件进行中', ' open'))}
                   <span aria-hidden="true" className="ui-ws-sep mx-2 text-zinc-300">·</span>
@@ -326,6 +447,7 @@ export function WorkstreamsView({
                         key={ws.id}
                         ws={ws}
                         hub={hub}
+                        hasMainSession={Boolean(mainSessionId)}
                         selected={selectedId === ws.id}
                         expanded={expanded.has(ws.id)}
                         renaming={renamingId === ws.id}
@@ -344,9 +466,9 @@ export function WorkstreamsView({
                         onForceClose={() => closeWorkstream(ws, true)}
                         onCancelGuard={() => setGuardId(undefined)}
                         onConfirmClose={() => closeWorkstream(ws)}
-                        onReopen={() => hub.reopen.mutate(ws.id, { onSuccess: () => toast.show(L('已重新打开，交回管家继续梳理', 'Reopened — back to the steward')) })}
+                        onReopen={() => hub.reopen.mutate(ws.id, { onSuccess: () => toast.show(L('已重新打开', 'Reopened')) })}
                         onTogglePin={() => hub.update.mutate({ id: ws.id, patch: { pinned: !ws.pinned } })}
-                        onOpenLogs={() => setInspector({ open: true, focusId: ws.id })}
+                        onOpenLogs={() => setInspector({ open: true, focusId: ws.id, tab: 'changes' })}
                         onOpenSession={onOpenSession}
                         onCopied={() => toast.show(L('已复制', 'Copied'))}
                       />
@@ -356,7 +478,7 @@ export function WorkstreamsView({
                 <div className="flex flex-wrap gap-3.5 px-3 py-2 text-[11.5px] text-zinc-400 max-md:hidden">
                   <span>↑↓ {L('选择', 'select')}</span>
                   <span>↵ {L('展开', 'expand')}</span>
-                  <span>@ {L('追问主会话', 'ask main session')}</span>
+                  <span>@ {mainSessionId ? L('追问主会话', 'ask main session') : L('打开关联会话', 'open session')}</span>
                   <span>{L('双击标题改名', 'double-click a title to rename')}</span>
                 </div>
               </>
@@ -374,6 +496,7 @@ export function WorkstreamsView({
 function WorkstreamRow({
   ws,
   hub,
+  hasMainSession,
   selected,
   expanded,
   renaming,
@@ -397,6 +520,7 @@ function WorkstreamRow({
 }: {
   ws: WorkstreamView;
   hub: WorkstreamsController;
+  hasMainSession: boolean;
   selected: boolean;
   expanded: boolean;
   renaming: boolean;
@@ -428,6 +552,8 @@ function WorkstreamRow({
   const showNext = (isMine(ws) || ws.ball === 'ready_to_close') && Boolean(ws.nextAction);
   const time = formatLocalizedRelativeTime(group === 'done' ? (ws.closedAt ?? ws.updatedAt) : ws.lastActivityAt, Date.now(), locale);
   const accepted = ws.tasks.filter(task => task.state === 'closed' && task.outcome === 'accepted').length;
+  const linkedSessionId = ws.sessions[0]?.id ?? ws.tasks.find(t => t.sessionId)?.sessionId;
+  const canAskOrOpen = hasMainSession || Boolean(linkedSessionId);
   const branchTone = unmerged && group !== 'done' ? (ws.ball === 'ai_working' ? 'dev' : 'attn') : undefined;
   const ballLabel = tone === 'attn'
     ? (ws.ball === 'user_review_merge' ? L('等你验收合入', 'Waiting for your review') : L('等你拍板', 'Waiting for your decision'))
@@ -496,13 +622,15 @@ function WorkstreamRow({
         )}
         <span className="ui-ws-r relative flex h-6 min-w-[56px] shrink-0 items-center justify-end">
           <span className="whitespace-nowrap text-[12px] tabular-nums text-zinc-400 transition-opacity group-focus-within/ws:opacity-0 group-hover/ws:opacity-0 max-md:!opacity-100">{time}</span>
-          <span className="pointer-events-none absolute -right-1 top-0 flex opacity-0 transition-opacity group-focus-within/ws:pointer-events-auto group-focus-within/ws:opacity-100 group-hover/ws:pointer-events-auto group-hover/ws:opacity-100 max-md:hidden">
-            <HoverTooltip content={L('带上下文追问主会话（@）', 'Ask the main session with context (@)')}>
-              <button type="button" data-testid="ws-ask" onClick={event => { stop(event); onAsk(); }} aria-label={L('追问主会话', 'Ask main session')} className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[12px] text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-900">
-                <AtSign size={13}/>{L('追问', 'Ask')}
-              </button>
-            </HoverTooltip>
-          </span>
+          {canAskOrOpen && (
+            <span className="pointer-events-none absolute -right-1 top-0 flex opacity-0 transition-opacity group-focus-within/ws:pointer-events-auto group-focus-within/ws:opacity-100 group-hover/ws:pointer-events-auto group-hover/ws:opacity-100 max-md:hidden">
+              <HoverTooltip content={hasMainSession ? L('带上下文追问主会话（@）', 'Ask the main session with context (@)') : L('打开关联会话继续', 'Open linked session')}>
+                <button type="button" data-testid="ws-ask" onClick={event => { stop(event); onAsk(); }} aria-label={hasMainSession ? L('追问主会话', 'Ask main session') : L('打开会话', 'Open session')} className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[12px] text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-900">
+                  {hasMainSession ? <><AtSign size={13}/>{L('追问', 'Ask')}</> : <><MessageSquare size={12}/>{L('打开', 'Open')}</>}
+                </button>
+              </HoverTooltip>
+            </span>
+          )}
         </span>
         <span aria-hidden="true" className="ui-ws-br hidden"/>
       </div>
@@ -512,7 +640,7 @@ function WorkstreamRow({
           <span className="shrink-0 text-[12px] text-zinc-400">{L('下一步', 'Next')}</span>
           <span className="min-w-0 flex-[1_1_200px] text-[13.5px] leading-[1.5] text-zinc-900">{ws.nextAction}</span>
           <span className="ml-auto flex shrink-0 self-center gap-1.5 max-md:ml-0">
-            {pendingCount > 0 && (
+            {pendingCount > 0 && hasMainSession && (
               <button
                 type="button"
                 data-testid="ws-open-inbox"
@@ -602,7 +730,30 @@ function WorkstreamRow({
                   })}
                 </DetailSection>
               )}
-              {ws.pendingCards.length > 0 && (
+              {(ws.sessions?.length ?? 0) > 0 && (
+                <DetailSection title={L(`关联普通会话 · ${ws.sessions.length} 条`, `Regular sessions · ${ws.sessions.length}`)}>
+                  {ws.sessions.map(session => {
+                    const state = sessionStateLabel(session, L);
+                    return (
+                      <button
+                        key={session.id}
+                        type="button"
+                        data-testid="ws-session-link"
+                        onClick={() => onOpenSession(session.id)}
+                        className="-mx-2 flex min-h-[30px] w-[calc(100%+16px)] min-w-0 items-center gap-2.5 rounded-lg px-2 py-[3px] text-left text-[13px] hover:bg-zinc-50"
+                      >
+                        <MessageSquare size={12} className="shrink-0 text-zinc-400"/>
+                        <span className="min-w-0 truncate text-zinc-700">{session.title}</span>
+                        <span className="shrink-0 whitespace-nowrap text-[12px] text-zinc-400">{session.agentId}</span>
+                        <span className={`ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[12px] ${state.danger ? 'text-red-600' : state.attn ? 'ui-attn-text' : 'text-zinc-500'}`}>
+                          {state.done && <Check size={12}/>}{state.text}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </DetailSection>
+              )}
+              {ws.pendingCards.length > 0 && hasMainSession && (
                 <DetailSection title={L('直连待拍板', 'Linked decisions')}>
                   {ws.pendingCards.map(card => (
                     <button
@@ -629,7 +780,11 @@ function WorkstreamRow({
                 </div>
               )}
               <div className="-mx-2 mt-1 flex flex-wrap gap-1">
-                <DetailAction onClick={onAsk}><AtSign size={13}/>{L('追问主会话', 'Ask main session')}</DetailAction>
+                {canAskOrOpen && (
+                  <DetailAction onClick={onAsk}>
+                    {hasMainSession ? <><AtSign size={13}/>{L('追问主会话', 'Ask main session')}</> : <><MessageSquare size={12}/>{L('打开关联会话', 'Open session')}</>}
+                  </DetailAction>
+                )}
                 <DetailAction onClick={onOpenLogs}>{L('管家日志', 'Steward log')}</DetailAction>
                 <DetailAction onClick={onTogglePin}>{ws.pinned ? L('取消置顶', 'Unpin') : L('置顶', 'Pin')}</DetailAction>
                 {group === 'done'

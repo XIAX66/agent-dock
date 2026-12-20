@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronRight, ChevronUp, CornerUpLeft, X } from 'lucide-react';
+import { Check, ChevronRight, ChevronUp, CornerUpLeft, RefreshCw, X } from 'lucide-react';
 import type { DecisionInboxCard } from '@agent-dock/agent-dock-shared';
 import { useBi } from '../i18n';
 import { HoverTooltip } from '../HoverTooltip';
@@ -234,10 +234,49 @@ export function DecisionInboxPanel({
       </header>
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {active.length === 0 && (
-          <div className="px-6 pb-10 pt-14 text-center">
-            <div className="ui-pop-in mx-auto mb-3 grid h-9 w-9 place-items-center rounded-full border border-zinc-300 text-zinc-500"><Check size={17}/></div>
-            <div className="text-[14px] font-medium text-zinc-800">{L('都拍完了', 'All caught up')}</div>
-            <div className="mt-0.5 text-[12.5px] text-zinc-400">{L('新卡片出现时，输入框上方会轻轻提示', 'New cards show a quiet hint above the input')}</div>
+          <div data-testid="decision-inbox-empty" className="px-6 pb-8 pt-14 text-center">
+            <div className="ui-pop-in mx-auto mb-3 grid h-10 w-10 place-items-center rounded-full border border-zinc-200 bg-zinc-50 text-zinc-500">
+              <Check size={17}/>
+            </div>
+            <div className="text-[14.5px] font-medium text-zinc-800">{L('当前没有待拍板项', 'No pending decisions')}</div>
+            <p className="mx-auto mt-1 max-w-[280px] text-[12.5px] leading-[1.6] text-zinc-400">
+              {L('全部询问卡与确认卡都已清空。有新卡片出现时会自动聚合到这里，输入框上方也会轻轻提示。', 'All question and confirmation cards are clear. New cards will gather here automatically with a quiet prompt above the composer.')}
+            </p>
+            <div className="mt-4 flex justify-center">
+              <button
+                type="button"
+                data-testid="decision-inbox-refresh"
+                disabled={inbox.query.isFetching}
+                onClick={() => inbox.refresh()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-zinc-200 px-3 text-[12.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-50"
+              >
+                <RefreshCw size={12} className={inbox.query.isFetching ? 'animate-spin' : ''}/>
+                {L('刷新检查', 'Refresh')}
+              </button>
+            </div>
+            {mode !== 'sheet' && (
+              <div className="mt-6 flex flex-wrap justify-center gap-x-3.5 gap-y-1 text-[11.5px] text-zinc-400">
+                <span>{mod}⇧D {L('开关', 'toggle')}</span>
+                <span>1–9 {L('快捷作答', 'quick pick')}</span>
+                <span>{mod}↵ {L('聚合作答', 'send batch')}</span>
+                <span>Esc {L('关闭', 'close')}</span>
+              </div>
+            )}
+            {(inbox.snapshot?.invalidated.length ?? 0) > 0 && (
+              <div data-testid="decision-inbox-recent-invalidated" className="mt-6 border-t border-zinc-200 pt-4 text-left">
+                <div className="mb-1.5 text-[11.5px] font-medium text-zinc-400">
+                  {L('最近已自动收起', 'Recently auto-cleared')} ({inbox.snapshot!.invalidated.length})
+                </div>
+                <ul className="space-y-1">
+                  {inbox.snapshot!.invalidated.slice(0, 4).map(item => (
+                    <li key={`${item.pluginId}:${item.instanceId}`} className="flex items-center justify-between gap-2 text-[12px] text-zinc-500">
+                      <span className="min-w-0 truncate">{item.title || item.instanceId}</span>
+                      <span className="shrink-0 text-[11.5px] text-zinc-400">{item.reason}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )}
         {active.map((card, index) => (

@@ -13,6 +13,7 @@ import { Component, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, u
 import { useMount, useEventListener, useUpdateEffect, useLocalStorageState, useMemoizedFn } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Archive, BarChart3, ChevronRight, Columns3, Folder, FolderPlus, GripVertical, LoaderCircle, Menu, MonitorDown, MoreHorizontal, PanelLeftOpen, Pin, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, X, Zap } from 'lucide-react';
+import { isStewardSession } from '@agent-dock/agent-dock-shared';
 import { api, WebAccessDeniedError, type Agent, type AssistantState, type AssistantTask, type Project, type Session } from './api';
 import { useDockStore, type PaneTab, type PaneTabKind } from './store';
 import { clampSidebarWidthForViewport, PaneHost } from './PaneHost';
@@ -353,6 +354,8 @@ export default function App() {
   const activeTabId = useDockStore(state => state.activeTabId);
   const activeTab = tabs.find(tab => tab.id === activeTabId);
   const [webDenied, setWebDenied] = useState<WebAccessDeniedError>();
+  // 看板/事项视图下点击「副屏展开」时在右侧 PaneHost 对照展示托管 ACP 管家会话（独立于普通会话副屏态）。
+  const [boardStewardPaneSessionId, setBoardStewardPaneSessionId] = useState<string>();
   // 本地 Web 访问门拒绝时（飞书卡片链接过期/被转发越权），整页替换为说明面板，避免数据区白屏。
   // 同时立刻掐掉全部轮询与在途请求：401 后继续 2s 一轮地打接口没有任何意义，只会刷一屏红。
   useEventListener('agentdock:web-access-denied', (event: Event) => {
@@ -531,9 +534,11 @@ export default function App() {
     return mergeAggregatedSessions(sessions.data ?? [], nodesSessions.data);
   }, [sessions.data, nodesSessions.data, assistantState.data?.tasks]);
   const sortedSessions = useMemo(() => [...mergedSessions].sort((left, right) => sessionActivityTime(right).localeCompare(sessionActivityTime(left))), [mergedSessions]);
-  const nodeFilteredSessions = useMemo(() => (hasRemote ? filterSessionsByNode(sortedSessions, nodeFilter) : sortedSessions), [hasRemote, sortedSessions, nodeFilter]);
+  // 看板管家托管 ACP 会话（source="steward"）严格从所有常规会话列表视图过滤隐藏，仅通过管家抽屉与副屏访问。
+  const ordinarySortedSessions = useMemo(() => sortedSessions.filter(session => !isStewardSession(session)), [sortedSessions]);
+  const nodeFilteredSessions = useMemo(() => (hasRemote ? filterSessionsByNode(ordinarySortedSessions, nodeFilter) : ordinarySortedSessions), [hasRemote, ordinarySortedSessions, nodeFilter]);
   const visibleSessions = useMemo(() => nodeFilteredSessions.filter(session => session.id !== assistantState.data?.mainSessionId && !session.archivedAt && (sessionFilter === 'all' || sessionFilter === 'local' ? sessionFilter === 'all' || session.source !== 'lark' : session.source === 'lark' && session.sourceId?.startsWith(`${sessionFilter}:`))), [nodeFilteredSessions, sessionFilter, assistantState.data?.mainSessionId]);
-  const archivedSessions = useMemo(() => sortedSessions.filter(session => session.archivedAt), [sortedSessions]);
+  const archivedSessions = useMemo(() => ordinarySortedSessions.filter(session => session.archivedAt), [ordinarySortedSessions]);
   const archivedSessionIdSet = useMemo(() => new Set(archivedSessions.map(session => session.id)), [archivedSessions]);
   const workspaceGroups = useMemo(() => groupSessions(visibleSessions, agents.data ?? []), [visibleSessions, agents.data]);
   const { pinned: pinnedSessions, rest: unpinnedSessions } = useMemo(() => splitPinned(visibleSessions, isSessionPinned), [visibleSessions]);
@@ -721,6 +726,20 @@ export default function App() {
     const session = sortedSessions.find(item => item.id === sessionId);
     if (!session) return;
     openTab(sessionPaneTab(primarySessionId, sessionId, sessionLabel(session, agents.data?.find(agent => agent.id === session.agentId)?.name)), primarySessionId);
+  };
+  /** 在副屏打开托管看板管家 ACP 会话：在看板/事项视图直接右栏对照打开，不把管家会话放进左侧普通列表。 */
+  const openStewardInPane = (sessionId: string) => {
+    void qc.invalidateQueries({ queryKey: ['sessions'] });
+    if (boardRoute.active) {
+      setBoardStewardPaneSessionId(sessionId);
+      return;
+    }
+    if (!primarySessionId) return;
+    const session = sortedSessions.find(item => item.id === sessionId);
+    const label = session
+      ? sessionLabel(session, agents.data?.find(agent => agent.id === session.agentId)?.name)
+      : L('看板管家', 'Board steward');
+    openTab(sessionPaneTab(primarySessionId, sessionId, label), primarySessionId);
   };
   // 会话标签的标题以会话为准：URL 还原时只能拿会话 id 兜底，会话数据到位后回填；
   // 顺带让首条消息生成标题后标签名跟着更新。
@@ -1398,7 +1417,7 @@ export default function App() {
       </div>
     </aside>
     <main ref={mainRef} className="relative flex min-w-0 flex-1 overflow-hidden bg-canvas">
-      {boardRoute.active ? (
+      {boardRoute.active ? <>
         <div key={`view-board:${boardView}`} className="ui-view-enter flex min-w-0 flex-1">
           {boardView === 'workstreams' ? (
             <WorkstreamsView
@@ -1406,12 +1425,13 @@ export default function App() {
               onAskMain={mention => { useHubStore.getState().requestMention(mention); openMain(); }}
               onOpenInbox={cardKey => { useHubStore.getState().requestInboxFocus(cardKey); openMain(); }}
               onOpenSession={selectSession}
+              onOpenStewardInPane={openStewardInPane}
             />
           ) : <BoardWorkspace
             viewSwitcher={<BoardViewTabs/>}
             routeBoardId={boardRoute.boardId}
             agents={agents.data ?? []}
-            sessions={sortedSessions}
+            sessions={ordinarySortedSessions}
             tasks={assistantState.data?.tasks ?? []}
             draggingSidebarSessionId={dragItem?.sessionId}
             onClearSidebarDrag={() => { setDragItem(undefined); setDragOverItem(undefined); }}
@@ -1424,7 +1444,41 @@ export default function App() {
             onOpenSidebar={() => setSidebarOpen(true)}
           />}
         </div>
-      ) : primarySession ? <>
+        {boardStewardPaneSessionId && (() => {
+          const stewardSession = sortedSessions.find(item => item.id === boardStewardPaneSessionId);
+          const stewardTab: PaneTab = {
+            id: `steward-pane:${boardStewardPaneSessionId}`,
+            kind: 'session',
+            sessionId: boardStewardPaneSessionId,
+            title: stewardSession
+              ? sessionLabel(stewardSession, agents.data?.find(agent => agent.id === stewardSession.agentId)?.name)
+              : L('看板管家', 'Board steward')
+          };
+          return (
+            <PaneHost
+              tabs={[stewardTab]}
+              mountedTabs={[stewardTab]}
+              activeTabId={stewardTab.id}
+              visible
+              containerWidth={mainWidth}
+              shortcuts={shortcuts}
+              acceptsDrop={false}
+              onDropSession={() => undefined}
+              onActivate={() => undefined}
+              onClose={() => setBoardStewardPaneSessionId(undefined)}
+              onAdd={() => undefined}
+              onPick={() => undefined}
+              onHide={() => setBoardStewardPaneSessionId(undefined)}
+            >
+              {{
+                [stewardTab.id]: stewardSession
+                  ? <SessionPane key={stewardTab.id} session={stewardSession} agent={findAgentForSession(stewardSession)} pane="secondary" onOpenSidebar={() => setSidebarOpen(true)} onOpenRawLog={openRawLog} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/>
+                  : <div className="grid h-full place-items-center text-[12px] text-zinc-400">{sessions.isFetching ? L('正在加载管家会话…', 'Loading steward session…') : L('会话已不存在。', 'Session no longer exists.')}</div>
+              }}
+            </PaneHost>
+          );
+        })()}
+      </> : primarySession ? <>
         {/* 宽主区（>=860px）下并排分栏并动态封顶副屏宽度；窄屏/立屏下副屏在 main 内自动切换为右侧叠加抽屉，主会话保持完整宽度不被挤碎。 */}
         <div className="flex min-w-0 flex-1 overflow-hidden"><SessionPane key={`primary:${primarySession.id}`} session={primarySession} agent={findAgentForSession(primarySession)} pane="primary" onOpenSidebar={() => setSidebarOpen(true)} paneOpen={paneOpen} onTogglePane={() => { setPaneMenuAnchor(undefined); togglePane(); }} onOpenTerminal={openTerminalPane} onOpenRawLog={openRawLog} liveTerminalActive={primaryLiveTerminalActive} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/></div>
         {(paneOpen || mountedTabs.length > 0) && <PaneHost tabs={tabs} mountedTabs={mountedTabs} activeTabId={activeTabId} visible={paneOpen} containerWidth={mainWidth} shortcuts={shortcuts} acceptsDrop={Boolean(dragItem?.sessionId)} onDropSession={() => { const dropped = dragItem?.sessionId; setDragItem(undefined); setDragOverItem(undefined); if (dropped) openSessionInPane(dropped); }} onActivate={activateTab} onClose={closeTab} onAdd={anchor => setPaneMenuAnchor(anchor)} onPick={openPaneKind} onHide={() => { setPaneMenuAnchor(undefined); togglePane(); }}>
@@ -1488,7 +1542,7 @@ export default function App() {
             <div className="h-24 w-full ui-skeleton rounded-xl bg-zinc-100/80"/>
           </div>
         </div>
-      ) : <div className="ui-page relative flex flex-1 justify-center overflow-y-auto px-4 pt-[calc(3.25rem+env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-8 md:py-6"><span className="absolute left-[max(0.75rem,env(safe-area-inset-left))] top-[max(0.75rem,env(safe-area-inset-top))] z-10 md:hidden"><IconButton label={L('打开会话列表', 'Open sidebar')} onClick={() => setSidebarOpen(true)}><Menu size={17}/></IconButton></span><HomeStage editorRef={draftTextareaRef} agents={agents.data ?? []} sessions={sortedSessions} nodes={hasRemote ? allNodes : undefined} defaultNodeId={hasRemote && nodeFilter !== 'all' ? nodeFilter : undefined} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} onCreated={session => selectSession(session.id)}/></div>}
+      ) : <div className="ui-page relative flex flex-1 justify-center overflow-y-auto px-4 pt-[calc(3.25rem+env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-8 md:py-6"><span className="absolute left-[max(0.75rem,env(safe-area-inset-left))] top-[max(0.75rem,env(safe-area-inset-top))] z-10 md:hidden"><IconButton label={L('打开会话列表', 'Open sidebar')} onClick={() => setSidebarOpen(true)}><Menu size={17}/></IconButton></span><HomeStage editorRef={draftTextareaRef} agents={agents.data ?? []} sessions={ordinarySortedSessions} nodes={hasRemote ? allNodes : undefined} defaultNodeId={hasRemote && nodeFilter !== 'all' ? nodeFilter : undefined} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} onCreated={session => selectSession(session.id)}/></div>}
     </main>
     <ExitGate open={Boolean(paneMenuAnchor)} ms={150}>{paneMenuAnchor && <PaneTypeMenu anchor={paneMenuAnchor} shortcuts={shortcuts} onPick={openPaneKind} onClose={() => setPaneMenuAnchor(undefined)}/>}</ExitGate>
     {sessionMenu && (() => {
@@ -1595,7 +1649,7 @@ export default function App() {
             />
           ) : null;
         },
-        schedule: sessionId => <ScheduleDialog {...(sessionId ? { session: sortedSessions.find(item => item.id === sessionId) } : {})} sessions={sortedSessions} {...(mainSessionId ? { mainSessionId } : {})} onClose={closeAppDialog} onOpenSession={selectSession}/>,
+        schedule: sessionId => <ScheduleDialog {...(sessionId ? { session: sortedSessions.find(item => item.id === sessionId) } : {})} sessions={ordinarySortedSessions} {...(mainSessionId ? { mainSessionId } : {})} onClose={closeAppDialog} onOpenSession={selectSession}/>,
         handover: sessionId => {
           const session = sessionId ? sortedSessions.find(item => item.id === sessionId) : undefined;
           return session ? <HandoverDialog session={session} agent={agents.data?.find(item => item.id === session.agentId)} onClose={closeAppDialog}/> : null;
@@ -1645,7 +1699,7 @@ export default function App() {
           // 重复导入不造第二条记录，用全局 toast 明确告诉用户点的是哪一个。
           if (duplicate) copyToast.show(L(`项目已存在：${project.cwd}`, `Project already exists: ${project.cwd}`), 'info');
         }}/>,
-        search: <SessionSearchDialog agents={agents.data ?? []} sessions={sortedSessions} onClose={closeAppDialog} onOpen={session => { closeAppDialog(); selectSession(session.id); }}/>
+        search: <SessionSearchDialog agents={agents.data ?? []} sessions={ordinarySortedSessions} onClose={closeAppDialog} onOpen={session => { closeAppDialog(); selectSession(session.id); }}/>
       }}
     />
     {(() => {

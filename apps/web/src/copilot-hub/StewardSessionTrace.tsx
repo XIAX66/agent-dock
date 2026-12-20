@@ -1,0 +1,479 @@
+import { useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertCircle, Brain, Check, ChevronRight, Loader2, Play, Square, Wrench, X } from 'lucide-react';
+import type { StewardActionProposal, StewardState } from '@agent-dock/agent-dock-shared';
+import { api, type DockEvent, type Task } from '../api';
+import { useBi } from '../i18n';
+import { useBufferedEventStream } from '../useBufferedEventStream';
+import { formatCompactTokens } from './workstream-model';
+
+interface TraceToolItem {
+  id: string;
+  name: string;
+  status: string;
+  inputPreview?: string;
+  outputPreview?: string;
+}
+
+interface TraceTurn {
+  id: string;
+  prompt: string;
+  createdAt: string;
+  status: string;
+  thinking: string;
+  tools: TraceToolItem[];
+  answer: string;
+  directiveRaw?: string;
+  error?: string;
+  tokens?: number;
+}
+
+function clock(iso: string) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const today = new Date();
+  const sameDay = date.toDateString() === today.toDateString();
+  const hm = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  return sameDay ? hm : `${date.getMonth() + 1}/${date.getDate()} ${hm}`;
+}
+
+function splitDirectiveBlock(text: string): { prose: string; directiveRaw?: string } {
+  const match = /```(?:json\s+steward-update|steward-update)\s*\n([\s\S]*?)\n```/i.exec(text);
+  if (!match) return { prose: text.trim() };
+  const prose = `${text.slice(0, match.index)}${text.slice(match.index + match[0].length)}`.trim();
+  return { prose, directiveRaw: match[1]?.trim() };
+}
+
+function stringifyPreview(value: unknown, max = 260): string | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const raw = typeof value === 'string' ? value : (() => { try { return JSON.stringify(value, null, 2); } catch { return String(value); } })();
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > max ? `${trimmed.slice(0, max)}…` : trimmed;
+}
+
+function buildStewardTurns(
+  events: readonly DockEvent[],
+  tasks: readonly Task[],
+  tokensByTaskId: ReadonlyMap<string, number>
+): TraceTurn[] {
+  const sortedEvents = [...events].sort((a, b) => a.sequence - b.sequence);
+  const taskById = new Map(tasks.map(t => [t.id, t]));
+  const turns: TraceTurn[] = [];
+  let current: TraceTurn | undefined;
+
+  const ensureTurn = (taskId: string | undefined, createdAt: string, fallbackPrompt: string) => {
+    if (taskId) {
+      const existing = turns.find(item => item.id === taskId);
+      if (existing) { current = existing; return existing; }
+    }
+    if (!current || (taskId && current.id !== taskId)) {
+      const task = taskId ? taskById.get(taskId) : undefined;
+      const id = taskId ?? `turn_${turns.length + 1}`;
+      const next: TraceTurn = {
+        id,
+        prompt: task?.prompt ?? fallbackPrompt,
+        createdAt: task?.createdAt ?? createdAt,
+        status: task?.status ?? 'running',
+        thinking: '',
+        tools: [],
+        answer: '',
+        ...(taskId && tokensByTaskId.has(taskId) ? { tokens: tokensByTaskId.get(taskId) } : {})
+      };
+      turns.push(next);
+      current = next;
+    }
+    return current;
+  };
+
+  for (const event of sortedEvents) {
+    const data = (event.data ?? {}) as Record<string, unknown>;
+    const taskId = typeof data.taskId === 'string' ? data.taskId : undefined;
+
+    if (event.type === 'task' && data.task && typeof data.task === 'object') {
+      const taskObj = data.task as { id?: unknown; prompt?: unknown; status?: unknown; createdAt?: unknown };
+      if (typeof taskObj.id === 'string') {
+        const turn = ensureTurn(
+          taskObj.id,
+          typeof taskObj.createdAt === 'string' ? taskObj.createdAt : event.timestamp,
+          typeof taskObj.prompt === 'string' ? taskObj.prompt : ''
+        );
+        if (typeof taskObj.status === 'string') turn.status = taskObj.status;
+        if (typeof taskObj.prompt === 'string' && taskObj.prompt && !turn.prompt) turn.prompt = taskObj.prompt;
+      }
+      continue;
+    }
+
+    if (event.type === 'text' && data.role === 'user') {
+      const text = typeof data.text === 'string' ? data.text : '';
+      const turn = ensureTurn(taskId, event.timestamp, text);
+      if (text && !turn.prompt) turn.prompt = text;
+      continue;
+    }
+    if (event.type === 'thinking') {
+      const text = typeof data.text === 'string' ? data.text : '';
+      if (!text) continue;
+      const turn = ensureTurn(taskId, event.timestamp, '');
+      turn.thinking += text;
+      continue;
+    }
+    if (event.type === 'tool_call') {
+      const turn = ensureTurn(taskId, event.timestamp, '');
+      const toolId = String(data.toolCallId ?? data.callId ?? data.id ?? `tool_${turn.tools.length + 1}`);
+      const name = String(data.name ?? data.title ?? data.tool ?? 'tool');
+      const status = String(data.status ?? 'running');
+      const inputPreview = stringifyPreview(data.input ?? data.arguments ?? data.rawInput);
+      const outputPreview = stringifyPreview(data.output ?? data.result ?? data.rawOutput);
+      const existing = turn.tools.find(item => item.id === toolId);
+      if (existing) {
+        existing.status = status;
+        if (inputPreview) existing.inputPreview = inputPreview;
+        if (outputPreview) existing.outputPreview = outputPreview;
+      } else {
+        turn.tools.push({ id: toolId, name, status, ...(inputPreview ? { inputPreview } : {}), ...(outputPreview ? { outputPreview } : {}) });
+      }
+      continue;
+    }
+    if (event.type === 'tool_result') {
+      const turn = ensureTurn(taskId, event.timestamp, '');
+      const toolId = String(data.toolCallId ?? data.callId ?? data.id ?? '');
+      const outputPreview = stringifyPreview(data.output ?? data.result ?? data.text ?? data.content);
+      const existing = toolId ? turn.tools.find(item => item.id === toolId) : turn.tools[turn.tools.length - 1];
+      if (existing) {
+        existing.status = data.isError ? 'failed' : 'completed';
+        if (outputPreview) existing.outputPreview = outputPreview;
+      }
+      continue;
+    }
+    if (event.type === 'text') {
+      const text = typeof data.text === 'string' ? data.text : '';
+      if (!text) continue;
+      const turn = ensureTurn(taskId, event.timestamp, '');
+      turn.answer += text;
+      continue;
+    }
+    if (event.type === 'error') {
+      const msg = typeof data.message === 'string' ? data.message : typeof data.error === 'string' ? data.error : '';
+      if (!msg) continue;
+      const turn = ensureTurn(taskId, event.timestamp, '');
+      turn.error = msg;
+      turn.status = 'failed';
+      continue;
+    }
+    if (event.type === 'completed') {
+      const turn = ensureTurn(taskId, event.timestamp, '');
+      if (turn.status === 'running') turn.status = 'completed';
+    }
+  }
+
+  // 兜底：尚无事件流但已有 task 记录（例如刚发出的运行中轮次）
+  for (const task of tasks) {
+    if (turns.some(item => item.id === task.id)) {
+      const found = turns.find(item => item.id === task.id)!;
+      found.status = task.status;
+      if (task.finalText && !found.answer) found.answer = task.finalText;
+      continue;
+    }
+    turns.push({
+      id: task.id,
+      prompt: task.prompt,
+      createdAt: task.createdAt,
+      status: task.status,
+      thinking: '',
+      tools: [],
+      answer: task.finalText ?? '',
+      ...(tokensByTaskId.has(task.id) ? { tokens: tokensByTaskId.get(task.id) } : {})
+    });
+  }
+
+  return turns
+    .map(turn => {
+      const split = splitDirectiveBlock(turn.answer);
+      return { ...turn, answer: split.prose, ...(split.directiveRaw ? { directiveRaw: split.directiveRaw } : {}) };
+    })
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/**
+ * 实时看板管家 ACP 会话 Trace 视图：
+ * 订阅真实托管管家会话（source="steward"）的实时事件流，透明呈现思考过程、只读工具调用、
+ * 整理理由、真实 Token 用量与待确认批量操作建议卡。
+ */
+export function StewardSessionTrace({
+  steward,
+  proposals,
+  onRequestEnable,
+  onSyncNow,
+  onStopRun,
+  onApplyProposal,
+  onDismissProposal,
+  applyingProposalId
+}: {
+  steward: StewardState;
+  proposals: readonly StewardActionProposal[];
+  onRequestEnable(): void;
+  onSyncNow(): void;
+  onStopRun(): void;
+  onApplyProposal(proposal: StewardActionProposal, force?: boolean): void;
+  onDismissProposal(proposal: StewardActionProposal): void;
+  applyingProposalId?: string;
+}) {
+  const L = useBi();
+  const qc = useQueryClient();
+  const sessionId = steward.sessionId;
+  const [forceProposalId, setForceProposalId] = useState<string>();
+
+  const eventsQuery = useQuery({
+    queryKey: ['events', sessionId],
+    queryFn: () => api.events(sessionId!),
+    enabled: Boolean(sessionId),
+    staleTime: 2_000,
+    refetchInterval: steward.syncing ? 2_500 : false
+  });
+  const tasksQuery = useQuery({
+    queryKey: ['tasks', sessionId],
+    queryFn: () => api.tasks(sessionId!),
+    enabled: Boolean(sessionId),
+    staleTime: 2_000,
+    refetchInterval: steward.syncing ? 2_500 : false
+  });
+  const usageQuery = useQuery({
+    queryKey: ['session-usage', sessionId],
+    queryFn: () => api.sessionUsage(sessionId!),
+    enabled: Boolean(sessionId),
+    staleTime: 4_000,
+    refetchInterval: steward.syncing ? 4_000 : false
+  });
+
+  useBufferedEventStream({
+    sessionId,
+    enabled: Boolean(sessionId),
+    runId: sessionId,
+    queryClient: qc,
+    onSidecarEvent: event => {
+      if (event.type === 'task' || event.type === 'completed' || event.type === 'status') {
+        if (sessionId) {
+          void qc.invalidateQueries({ queryKey: ['tasks', sessionId] });
+          void qc.invalidateQueries({ queryKey: ['session-usage', sessionId] });
+        }
+      }
+    },
+    onReconnect: () => {
+      if (sessionId) {
+        void qc.invalidateQueries({ queryKey: ['events', sessionId] });
+        void qc.invalidateQueries({ queryKey: ['tasks', sessionId] });
+      }
+    }
+  });
+
+  const tokensByTaskId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const turn of usageQuery.data?.turns ?? []) {
+      if (turn.taskId && turn.totalTokens > 0) {
+        map.set(turn.taskId, (map.get(turn.taskId) ?? 0) + turn.totalTokens);
+      }
+    }
+    return map;
+  }, [usageQuery.data]);
+
+  const turns = useMemo(
+    () => buildStewardTurns(eventsQuery.data ?? [], tasksQuery.data ?? [], tokensByTaskId),
+    [eventsQuery.data, tasksQuery.data, tokensByTaskId]
+  );
+
+  const pendingProposals = useMemo(
+    () => proposals.filter(item => item.status === 'pending'),
+    [proposals]
+  );
+
+  return (
+    <div data-testid="steward-session-trace" className="space-y-4">
+      {!steward.enabled && sessionId && (
+        <div data-testid="steward-off-preserved-banner" className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-[12px] leading-[1.55] text-zinc-600">
+          {L('看板管家当前已关闭（0 后台 Token 消耗）。以下历史执行 Trace 已无损保留，随时可重新开启。', 'Steward is currently off (0 background tokens). Historical execution traces are preserved losslessly.')}
+        </div>
+      )}
+
+      {steward.lastError && (
+        <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50/70 px-3 py-2 text-[12.5px] leading-[1.5] text-red-700 dark:border-red-500/30 dark:bg-red-950/30 dark:text-red-300">
+          <AlertCircle size={14} className="mt-0.5 shrink-0"/>
+          <span className="min-w-0 flex-1 break-words">{steward.lastError}</span>
+        </div>
+      )}
+
+      {pendingProposals.length > 0 && (
+        <section data-testid="steward-proposals" className="space-y-2">
+          <div className="text-[11.5px] font-medium tracking-wide text-zinc-400">
+            {L('待确认建议', 'Pending proposals')} <span className="tabular-nums">{pendingProposals.length}</span>
+          </div>
+          {pendingProposals.map(proposal => {
+            const busy = applyingProposalId === proposal.id;
+            const needsForce = forceProposalId === proposal.id;
+            const targetCount = (proposal.workstreamIds?.length ?? 0) + (proposal.sessionIds?.length ?? 0);
+            return (
+              <div key={proposal.id} data-testid="steward-proposal-card" className="ui-attn-soft rounded-[10px] px-3 py-2.5 text-[12.5px] text-zinc-900">
+                <div className="font-medium leading-[1.5]">{proposal.summary}</div>
+                {proposal.reason && <p className="mt-0.5 text-[12px] leading-[1.55] text-zinc-600">{proposal.reason}</p>}
+                {targetCount > 0 && (
+                  <div className="mt-1 text-[11.5px] tabular-nums text-zinc-500">
+                    {L(`涉及 ${targetCount} 项 · 完结/归档权由你确认`, `Affects ${targetCount} item(s) · requires your confirmation`)}
+                  </div>
+                )}
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="steward-proposal-apply"
+                    disabled={busy}
+                    onClick={() => {
+                      setForceProposalId(undefined);
+                      onApplyProposal(proposal, needsForce);
+                    }}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2.5 text-[12px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    <Check size={12}/>
+                    {needsForce ? L('忽略未合入分支并执行', 'Apply anyway') : L('确认执行', 'Confirm')}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="steward-proposal-dismiss"
+                    disabled={busy}
+                    onClick={() => onDismissProposal(proposal)}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[12px] text-zinc-600 transition-colors hover:bg-zinc-200/60 hover:text-zinc-900"
+                  >
+                    <X size={12}/>{L('忽略', 'Dismiss')}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      )}
+
+      {!sessionId ? (
+        <div data-testid="steward-trace-empty" className="py-10 text-center">
+          <div className="text-[13.5px] font-medium text-zinc-800">
+            {steward.enabled
+              ? L('管家已就绪，尚未产生执行轮次', 'Steward ready — no runs yet')
+              : L('看板管家默认关闭，0 后台 Token 消耗', 'Board steward is off (0 background tokens)')}
+          </div>
+          <p className="mx-auto mt-1.5 max-w-[290px] text-[12.5px] leading-[1.6] text-zinc-400">
+            {steward.enabled
+              ? L('点击「立即梳理」或在下方发一句指令，真实 ACP 管家会话的思考、只读工具与 Token 消耗会在此全程可见。', 'Click Sync now or send an instruction below. Thinking, read-only tools and real token usage stream here live.')
+              : L('开启后才会按需创建独立托管的 ACP 管家会话（不污染左侧会话列表），并随时可无损关闭。', 'Once confirmed, a managed ACP steward session runs on demand (hidden from your sidebar) and can be turned off losslessly anytime.')}
+          </p>
+          <div className="mt-4 flex justify-center">
+            {steward.enabled ? (
+              steward.syncing ? (
+                <button
+                  type="button"
+                  onClick={onStopRun}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-red-300 px-3 text-[12.5px] font-medium text-red-600 transition-colors hover:bg-red-50 dark:border-red-500/40 dark:text-red-400 dark:hover:bg-red-950/30"
+                >
+                  <Square size={11} className="fill-current"/>{L('停止运行', 'Stop run')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onSyncNow}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-zinc-200 px-3 text-[12.5px] font-medium text-zinc-800 transition-colors hover:bg-zinc-50"
+                >
+                  <Play size={12}/>{L('立即梳理一次', 'Run sync once')}
+                </button>
+              )
+            ) : (
+              <button
+                type="button"
+                data-testid="steward-trace-enable-cta"
+                onClick={onRequestEnable}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[9px] bg-accent px-3.5 text-[12.5px] font-medium text-accent-fg transition-opacity hover:opacity-90"
+              >
+                {L('确认开启看板管家…', 'Enable board steward…')}
+              </button>
+            )}
+          </div>
+        </div>
+      ) : turns.length === 0 ? (
+        <div className="py-8 text-center text-[12.5px] text-zinc-400">
+          {steward.syncing
+            ? <span className="inline-flex items-center gap-1.5"><Loader2 size={13} className="animate-spin"/>{L('正在等待管家会话首条事件…', 'Waiting for steward trace events…')}</span>
+            : L('托管管家会话已建立，暂无历史轮次。', 'Managed steward session created — no turns yet.')}
+        </div>
+      ) : (
+        <ol className="space-y-4">
+          {turns.map((turn, index) => {
+            const sessionBusy = steward.syncing || steward.sessionState === 'thinking' || steward.sessionState === 'running_tool' || steward.sessionState === 'starting';
+            const running = index === 0 && sessionBusy && turn.status === 'running';
+            return (
+              <li key={turn.id} data-testid="steward-trace-turn" className={index === 0 ? '' : 'border-t border-zinc-200 pt-3.5'}>
+                <div className="flex items-center gap-2 text-[11.5px] text-zinc-400">
+                  <span className="min-w-0 flex-1 truncate font-medium text-zinc-700">{turn.prompt || L('管家梳理轮次', 'Steward sync turn')}</span>
+                  {turn.tokens !== undefined && turn.tokens > 0 && (
+                    <span className="shrink-0 tabular-nums text-zinc-500">{formatCompactTokens(turn.tokens)} tok</span>
+                  )}
+                  <span className="shrink-0 tabular-nums">{clock(turn.createdAt)}</span>
+                </div>
+
+                {running && (
+                  <div className="mt-1.5 flex items-center gap-1.5 text-[12px] text-zinc-500">
+                    <Loader2 size={12} className="animate-spin"/>
+                    <span className="ui-hub-shimmer">{L('管家思考与分析中…', 'Steward thinking and analyzing…')}</span>
+                  </div>
+                )}
+
+                {turn.thinking && (
+                  <details open={running || index === 0} className="group/think mt-2 rounded-lg border border-zinc-200/80 bg-zinc-50/70 px-2.5 py-1.5 text-[12px] text-zinc-600">
+                    <summary className="flex cursor-pointer list-none items-center gap-1.5 select-none text-[11.5px] font-medium text-zinc-500 [&::-webkit-details-marker]:hidden">
+                      <ChevronRight size={11} className="transition-transform group-open/think:rotate-90"/>
+                      <Brain size={12} className="text-zinc-400"/>
+                      {L('思考过程', 'Thinking')}
+                    </summary>
+                    <p className="mt-1.5 whitespace-pre-wrap break-words text-[12px] leading-[1.6] text-zinc-600">{turn.thinking}</p>
+                  </details>
+                )}
+
+                {turn.tools.length > 0 && (
+                  <div className="mt-2 space-y-1">
+                    {turn.tools.map(tool => (
+                      <details key={tool.id} className="group/tool rounded-lg border border-zinc-200/80 px-2.5 py-1.5 text-[12px]">
+                        <summary className="flex cursor-pointer list-none items-center gap-1.5 select-none text-zinc-600 [&::-webkit-details-marker]:hidden">
+                          <ChevronRight size={11} className="shrink-0 text-zinc-400 transition-transform group-open/tool:rotate-90"/>
+                          <Wrench size={11} className="shrink-0 text-zinc-400"/>
+                          <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-zinc-800">{tool.name}</span>
+                          <span className={`shrink-0 text-[11px] ${tool.status === 'failed' ? 'text-red-600' : 'text-zinc-400'}`}>{tool.status}</span>
+                        </summary>
+                        {tool.inputPreview && (
+                          <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap break-all rounded bg-zinc-50 px-2 py-1 font-mono text-[11px] text-zinc-600">{tool.inputPreview}</pre>
+                        )}
+                        {tool.outputPreview && (
+                          <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-all rounded bg-zinc-50 px-2 py-1 font-mono text-[11px] text-zinc-500">{tool.outputPreview}</pre>
+                        )}
+                      </details>
+                    ))}
+                  </div>
+                )}
+
+                {turn.answer && (
+                  <div className="mt-2 whitespace-pre-wrap break-words text-[13px] leading-[1.65] text-zinc-800">{turn.answer}</div>
+                )}
+
+                {turn.directiveRaw && (
+                  <details className="group/dir mt-1.5 text-[11.5px] text-zinc-400">
+                    <summary className="flex cursor-pointer list-none items-center gap-1 select-none hover:text-zinc-700 [&::-webkit-details-marker]:hidden">
+                      <ChevronRight size={11} className="transition-transform group-open/dir:rotate-90"/>
+                      {L('查看结构化更新指令', 'View structured directive')}
+                    </summary>
+                    <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-all rounded-lg border border-zinc-200 bg-zinc-50 p-2 font-mono text-[11px] text-zinc-600">{turn.directiveRaw}</pre>
+                  </details>
+                )}
+
+                {turn.error && (
+                  <div className="mt-1.5 text-[12px] text-red-600">{turn.error}</div>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </div>
+  );
+}

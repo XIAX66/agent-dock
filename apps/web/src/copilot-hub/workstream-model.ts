@@ -123,21 +123,60 @@ export function taskStateLabel(
   return { text: L('运行中', 'Running'), attn: false, done: false };
 }
 
+/** 普通会话的人话状态（解耦主会话模式后在事项详情中展示）。 */
+export function sessionStateLabel(
+  session: { state: string; interruptIntent?: string },
+  L: (zh: string, en: string) => string
+): { text: string; attn: boolean; done: boolean; danger?: boolean } {
+  if (session.state === 'failed') return { text: L('出错了', 'Failed'), attn: true, done: false, danger: true };
+  if (session.state === 'interrupted') {
+    return session.interruptIntent === 'user'
+      ? { text: L('已暂停', 'Paused'), attn: true, done: false }
+      : { text: L('意外中断', 'Interrupted'), attn: true, done: false, danger: true };
+  }
+  if (session.state === 'waiting_for_permission') return { text: L('等你审批', 'Needs approval'), attn: true, done: false };
+  if (session.state === 'starting' || session.state === 'thinking' || session.state === 'running_tool' || session.state === 'interrupting') {
+    return { text: L('运行中', 'Running'), attn: false, done: false };
+  }
+  if (session.state === 'completed' || session.state === 'idle' || session.state === 'stopped') {
+    return { text: L('已完成', 'Done'), attn: false, done: true };
+  }
+  return { text: L('待开始', 'Ready'), attn: false, done: false };
+}
+
 /** 管家日志动作 → 一个动词标题。 */
 export function logVerb(action: string, L: (zh: string, en: string) => string): string {
   switch (action) {
     case 'create': return L('新建事项', 'New workstream');
     case 'link_task': return L('归并便签', 'Merged a task');
+    case 'link_session': return L('归并会话', 'Merged a session');
     case 'ignore_ephemeral': return L('忽略杂活', 'Ignored a one-off');
     case 'propose_complete': return L('提议完结', 'Proposed closing');
+    case 'propose_action': return L('提出建议', 'Proposed action');
     case 'update': return L('更新进展', 'Updated progress');
     case 'regenerate': return L('静默换代', 'Silent handoff');
     case 'correction': return L('收到纠偏', 'Correction noted');
     case 'close': return L('你确认完结', 'You closed it');
     case 'reopen': return L('重新打开', 'Reopened');
     case 'user_edit': return L('你改了事项', 'You edited it');
+    case 'toggle_on': return L('开启管家', 'Enabled steward');
+    case 'toggle_off': return L('关闭管家', 'Disabled steward');
+    case 'auto_track_on': return L('开启自动追踪', 'Auto-track enabled');
+    case 'auto_track_off': return L('关闭自动追踪', 'Auto-track disabled');
+    case 'regular_sessions_on': return L('纳管普通会话', 'Tracking regular sessions');
+    case 'regular_sessions_off': return L('停管普通会话', 'Stopped regular sessions');
+    case 'stop': return L('手动停止', 'Stopped run');
+    case 'archive_sessions': return L('归档会话', 'Archived sessions');
     default: return action;
   }
+}
+
+export function formatCompactTokens(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens <= 0) return '0';
+  if (tokens < 1_000) return String(Math.round(tokens));
+  if (tokens < 10_000) return `${(tokens / 1_000).toFixed(1)}k`;
+  if (tokens < 1_000_000) return `${Math.round(tokens / 1_000)}k`;
+  return `${(tokens / 1_000_000).toFixed(2)}M`;
 }
 
 export function stewardModelLabel(model: string, llm: boolean, L: (zh: string, en: string) => string): string {

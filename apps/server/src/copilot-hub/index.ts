@@ -1,30 +1,51 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { RuntimeError, type TaskRecord } from '@agent-dock/agent-dock-shared';
-import type { LlmEndpointService } from '../llm/service.js';
+import { isStewardSession, RuntimeError, type Session, type TaskRecord } from '@agent-dock/agent-dock-shared';
 import type { OutputPluginService } from '../output-plugins/index.js';
 import type { AssistantTask } from '../assistant/types.js';
 import { DecisionInboxService } from './decision-inbox.js';
-import { BoardStewardService, cardMatches, similarity, type GitProbe } from './steward.js';
+import {
+  BoardStewardService,
+  buildStewardSystemPrompt,
+  cardMatches,
+  parseStewardDirective,
+  similarity,
+  type GitProbe,
+  type StewardAcpAdapter
+} from './steward.js';
 import { CopilotHubStore } from './store.js';
 
 export { CopilotHubStore } from './store.js';
 export { DecisionInboxService } from './decision-inbox.js';
-export { BoardStewardService, cardMatches, similarity, tokenize, defaultGitProbe, splitCardKey } from './steward.js';
+export {
+  BoardStewardService,
+  buildStewardSystemPrompt,
+  cardMatches,
+  parseStewardDirective,
+  similarity,
+  tokenize,
+  defaultGitProbe,
+  splitCardKey,
+  type StewardAcpAdapter
+} from './steward.js';
 
 export interface CopilotHubServiceOptions {
   databaseUrl: string;
   outputPlugins: OutputPluginService;
   listSessionTasks(sessionId: string): Promise<TaskRecord[]>;
   listAssistantTasks(): AssistantTask[];
+  /** 解耦主会话：提供全量会话列表，管家按可逆开关决定是否纳管普通会话。 */
+  listSessions?(): Promise<Session[]> | Session[];
+  archiveSession?(sessionId: string): Promise<void>;
   mainSessionId(): string | undefined;
-  llm?: LlmEndpointService;
+  defaultCwd?: string;
+  acp?: StewardAcpAdapter;
   git?: GitProbe;
   log?: { warn(message: string): void };
 }
 
 /**
- * Copilot Hub 门面：决策收件箱 + 看板管家 + Workstream 事项总览，共用一份 SQLite 真源。
+ * Copilot Hub 门面：决策收件箱 + 看板管家（方案 2A 托管 ACP 会话）+ Workstream 事项总览，共用一份 SQLite 真源。
  */
 export class CopilotHubService {
   readonly store: CopilotHubStore;
@@ -54,21 +75,15 @@ export class CopilotHubService {
         return best ? { id: best.id, title: best.title } : undefined;
       }
     });
-    const llm = options.llm;
     this.steward = new BoardStewardService({
       store: this.store,
       listTasks: () => options.listAssistantTasks(),
+      ...(options.listSessions ? { listSessions: options.listSessions } : {}),
+      ...(options.archiveSession ? { archiveSession: options.archiveSession } : {}),
       mainSessionId: () => options.mainSessionId(),
       pendingCards: async sessionId => (await this.inbox.snapshot(sessionId)).active,
-      ...(llm ? {
-        llm: {
-          model: async () => {
-            const state = await llm.state();
-            return state.configured ? (state as { model?: string }).model ?? 'llm' : undefined;
-          },
-          run: input => llm.run(input)
-        }
-      } : {}),
+      ...(options.defaultCwd ? { defaultCwd: options.defaultCwd } : {}),
+      ...(options.acp ? { acp: options.acp } : {}),
       ...(options.git ? { git: options.git } : {}),
       onChanged: () => this.bump(),
       ...(options.log ? { log: options.log } : {})
@@ -102,19 +117,37 @@ export class CopilotHubService {
     if (task.state === 'closed') this.taskStates.delete(task.id);
     else this.taskStates.set(task.id, task.state);
     const milestone = previous !== task.state || task.state === 'review' || task.state === 'closed' || task.state === 'needs_user';
-    this.steward.notifyActivity(milestone);
+    this.steward.notifyActivity(milestone, 'task');
+    this.bump();
+  }
+
+  /** 普通会话轮次结束 / 等审批 / 失败通知：严格跳过管家自身会话防止递归，并受 includeRegularSessions & autoTrack 门禁控制。 */
+  notifySessionMutated(session: { sessionId: string; sessionSource?: string; kind?: string }) {
+    if (isStewardSession({ source: session.sessionSource })) return;
+    const milestone = session.kind === 'failed' || session.kind === 'waiting_approval' || session.kind === 'interrupted' || session.kind === 'completed';
+    this.steward.notifyActivity(milestone, 'session');
     this.bump();
   }
 
   notifyInteraction() {
-    this.steward.notifyActivity(true);
+    this.steward.notifyActivity(true, 'card');
     this.bump();
   }
 }
 
 const dismissSchema = z.object({ title: z.string().trim().max(300).optional() });
 const prefSchema = z.object({ text: z.string().trim().min(1).max(400) });
+const chatSchema = z.object({ message: z.string().trim().min(1).max(2000) });
 const modeSchema = z.object({ mode: z.enum(['hybrid', 'event_debounced', 'periodic_batch', 'manual_only']) });
+const configSchema = z.object({
+  enabled: z.boolean().optional(),
+  autoTrack: z.boolean().optional(),
+  includeRegularSessions: z.boolean().optional(),
+  mode: z.enum(['hybrid', 'event_debounced', 'periodic_batch', 'manual_only']).optional(),
+  agentId: z.string().trim().max(120).optional(),
+  model: z.string().trim().max(200).optional(),
+  confirmed: z.boolean().optional()
+});
 const patchSchema = z.object({ title: z.string().trim().min(1).max(80).optional(), pinned: z.boolean().optional() });
 const closeSchema = z.object({ force: z.boolean().optional() });
 
@@ -150,14 +183,11 @@ export function registerCopilotHubRoutes(app: FastifyInstance, hub: CopilotHubSe
 
   app.get('/api/copilot-hub/workstreams', async () => hub.steward.snapshotWithModel());
   app.get('/api/copilot-hub/version', async () => ({ version: hub.changeVersion }));
-  app.post('/api/copilot-hub/steward/sync', async () => {
-    await hub.steward.sync('manual');
-    return hub.steward.snapshotWithModel();
-  });
-  app.post('/api/copilot-hub/steward/regenerate', async () => {
-    hub.steward.regenerate('manual');
-    return hub.steward.snapshotWithModel();
-  });
+  app.put('/api/copilot-hub/steward/config', async request => hub.steward.updateConfig(parse(configSchema, request.body, '管家配置')));
+  app.post('/api/copilot-hub/steward/sync', async () => hub.steward.sync('manual'));
+  app.post('/api/copilot-hub/steward/stop', async () => hub.steward.stopRun());
+  app.post('/api/copilot-hub/steward/chat', async request => hub.steward.chat(parse(chatSchema, request.body, '管家对话').message));
+  app.post('/api/copilot-hub/steward/regenerate', async () => hub.steward.regenerate('manual'));
   app.put('/api/copilot-hub/steward/mode', async request => {
     hub.steward.setMode(parse(modeSchema, request.body, '触发方式').mode);
     return hub.steward.snapshotWithModel();
@@ -168,6 +198,14 @@ export function registerCopilotHubRoutes(app: FastifyInstance, hub: CopilotHubSe
   });
   app.delete<{ Params: { prefId: string } }>('/api/copilot-hub/steward/prefs/:prefId', async request => {
     hub.steward.deletePreference(request.params.prefId);
+    return hub.steward.snapshotWithModel();
+  });
+  app.post<{ Params: { proposalId: string } }>('/api/copilot-hub/steward/proposals/:proposalId/apply', async request => {
+    const body = parse(closeSchema, request.body, '执行建议');
+    return hub.steward.applyProposal(request.params.proposalId, body.force ?? false);
+  });
+  app.post<{ Params: { proposalId: string } }>('/api/copilot-hub/steward/proposals/:proposalId/dismiss', async request => {
+    hub.steward.dismissProposal(request.params.proposalId);
     return hub.steward.snapshotWithModel();
   });
   app.post<{ Params: { logId: string } }>('/api/copilot-hub/steward/logs/:logId/toggle', async request => {

@@ -2,9 +2,11 @@ import { openDatabase } from '@agent-dock/agent-dock-storage';
 import { makeId, now } from '@agent-dock/agent-dock-shared';
 import type {
   CopilotInboxCardState,
+  StewardActionProposal,
   StewardLogEntry,
   StewardLogDiff,
   StewardPreference,
+  StewardProposalKind,
   WorkstreamBall,
   WorkstreamDeliverable,
   WorkstreamLink,
@@ -56,6 +58,12 @@ export const COPILOT_HUB_SCHEMA = `
     diff TEXT, reverted_at TEXT, created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS hub_steward_logs_created ON hub_steward_logs(created_at);
+  CREATE TABLE IF NOT EXISTS hub_steward_proposals (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL, summary TEXT NOT NULL, reason TEXT,
+    workstream_ids TEXT, session_ids TEXT, target_title TEXT,
+    status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL, resolved_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS hub_steward_proposals_status ON hub_steward_proposals(status, created_at);
 `;
 
 interface WorkstreamRow {
@@ -330,5 +338,59 @@ export class CopilotHubStore {
 
   setLogReverted(id: string, reverted: boolean) {
     this.sqlite.prepare('UPDATE hub_steward_logs SET reverted_at = ? WHERE id = ?').run(reverted ? now() : null, id);
+  }
+
+  // ---------------------------------------------------------------- steward proposals
+
+  listProposals(limit = 30): StewardActionProposal[] {
+    const rows = this.sqlite.prepare('SELECT * FROM hub_steward_proposals ORDER BY created_at DESC, rowid DESC LIMIT ?')
+      .all(limit) as Array<{
+        id: string; kind: string; summary: string; reason: string | null;
+        workstream_ids: string | null; session_ids: string | null; target_title: string | null;
+        status: string; created_at: string; resolved_at: string | null;
+      }>;
+    return rows.map(row => ({
+      id: row.id,
+      kind: row.kind as StewardProposalKind,
+      summary: row.summary,
+      ...(row.reason ? { reason: row.reason } : {}),
+      ...(row.workstream_ids ? { workstreamIds: parseJson<string[]>(row.workstream_ids, []) } : {}),
+      ...(row.session_ids ? { sessionIds: parseJson<string[]>(row.session_ids, []) } : {}),
+      ...(row.target_title ? { targetTitle: row.target_title } : {}),
+      status: row.status as StewardActionProposal['status'],
+      createdAt: row.created_at,
+      ...(row.resolved_at ? { resolvedAt: row.resolved_at } : {})
+    }));
+  }
+
+  getProposal(id: string): StewardActionProposal | undefined {
+    return this.listProposals(200).find(item => item.id === id);
+  }
+
+  addProposal(input: Omit<StewardActionProposal, 'id' | 'status' | 'createdAt' | 'resolvedAt'>): StewardActionProposal {
+    const record: StewardActionProposal = {
+      id: makeId('sprop'),
+      ...input,
+      status: 'pending',
+      createdAt: now()
+    };
+    this.sqlite.prepare(`INSERT INTO hub_steward_proposals (id, kind, summary, reason, workstream_ids, session_ids, target_title, status, created_at, resolved_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      record.id,
+      record.kind,
+      record.summary,
+      record.reason ?? null,
+      record.workstreamIds ? JSON.stringify(record.workstreamIds) : null,
+      record.sessionIds ? JSON.stringify(record.sessionIds) : null,
+      record.targetTitle ?? null,
+      record.status,
+      record.createdAt,
+      null
+    );
+    return record;
+  }
+
+  resolveProposal(id: string, status: 'applied' | 'dismissed') {
+    this.sqlite.prepare('UPDATE hub_steward_proposals SET status = ?, resolved_at = ? WHERE id = ?').run(status, now(), id);
   }
 }

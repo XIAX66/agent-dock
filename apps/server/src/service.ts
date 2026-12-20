@@ -4,6 +4,7 @@ import { acquireDatabaseServerLock } from './daemon/db-lock.js';
 import { KeepAwakeService } from './daemon/keep-awake.js';
 import { isDesktopRuntime, resolveDesktopDaemonDir } from './desktop-bridge.js';
 import { AgentDockRuntime } from '@agent-dock/agent-dock-runtime';
+import { isStewardSession } from '@agent-dock/agent-dock-shared';
 import { builtinAgents, loadConfig, type AppConfig } from '@agent-dock/agent-dock-config';
 import { createRepositories } from '@agent-dock/agent-dock-storage';
 import { randomUUID } from 'node:crypto';
@@ -157,12 +158,17 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       ...(effectiveDaemonDir ? { [DAEMON_DIR_ENV]: effectiveDaemonDir } : {}),
       ...capabilities.environmentFor(session)
     }),
-    createSystemPrompt: async (session, context) => composeSessionSystemPrompt(session, {
-      hasExplicitSystemPrompt: context?.hasExplicitSystemPrompt,
-      getPluginGuidance: target => outputPlugins?.initialSystemPromptForSession(target, { markInjected: true })
-    }),
+    createSystemPrompt: async (session, context) => (
+      isStewardSession(session)
+        ? session.systemPrompt
+        : composeSessionSystemPrompt(session, {
+            hasExplicitSystemPrompt: context?.hasExplicitSystemPrompt,
+            getPluginGuidance: target => outputPlugins?.initialSystemPromptForSession(target, { markInjected: true })
+          })
+    ),
     // 先串飞书工具提示，再串编排快照/动态 SuperAgent 提示，最后按开关注入所有启用的纯 XML 交互插件协议；均只影响实际发给 Agent 的文本，不改变时间线用户原话。
     sessionPrompt: async (session, prompt, origin, context) => {
+      if (isStewardSession(session)) return prompt;
       const withTools = await agentTools.promptForSession(session, prompt);
       const withAssistant = assistant ? await assistant.composePrompt(session, withTools, origin, context) : withTools;
       return outputPlugins ? outputPlugins.promptForSession(session, withAssistant, origin) : withAssistant;
@@ -365,17 +371,82 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     });
     await assistant.initialize();
     boards = new BoardService({ repos, runtime, assistant });
-    // Copilot Hub：决策收件箱 + 看板管家（独立受约束后台服务，优先路由轻量模型端点，未配置时走确定性规则引擎）。
+    // Copilot Hub：决策收件箱 + 看板管家（方案 2A：默认关闭、显式确认开启、受控真实 ACP 会话 + 双源统一）。
     copilotHub = new CopilotHubService({
       databaseUrl: config.databaseUrl,
       outputPlugins,
       listSessionTasks: sessionId => repos.tasks.listBySession(sessionId),
       listAssistantTasks: () => assistant?.listTasks() ?? [],
+      listSessions: () => runtime.listSessions(),
+      archiveSession: async sessionId => { await runtime.archive(sessionId); },
       mainSessionId: () => assistant?.mainSessionId,
-      llm,
+      defaultCwd: config.defaultCwd,
+      acp: {
+        listAgents: async () => (await repos.agents.list())
+          .filter(agent => !agent.disabled)
+          .map(agent => ({ id: agent.id, name: agent.name, ...(agent.model ? { model: agent.model } : {}) })),
+        getSession: sessionId => runtime.getSession(sessionId),
+        startSession: async input => {
+          const created = await runtime.start({
+            agentId: input.agentId,
+            cwd: input.cwd,
+            ...(input.model ? { model: input.model } : {}),
+            permissionMode: 'approve-reads',
+            systemPrompt: input.systemPrompt,
+            source: input.source,
+            sourceId: input.sourceId
+          });
+          await runtime.setSessionTitle(created.id, input.title).catch(() => undefined);
+          return (await runtime.getSession(created.id)) ?? created;
+        },
+        sendTurn: async (sessionId, displayPrompt, agentPrompt) => {
+          const task = await runtime.send(sessionId, displayPrompt, agentPrompt);
+          const text = await runtime.getTurnText(sessionId, task.id).catch(() => '');
+          const sessionError = task.status === 'failed' ? (await runtime.getSession(sessionId))?.error : undefined;
+          return {
+            taskId: task.id,
+            text,
+            status: task.status,
+            ...(sessionError ? { error: sessionError } : {})
+          };
+        },
+        interrupt: async sessionId => { await runtime.interrupt(sessionId); },
+        stopSession: async sessionId => { await runtime.stop(sessionId); },
+        archiveSession: async sessionId => { await runtime.archive(sessionId); },
+        getUsage: async (sessionIds, todayIsoDate) => {
+          const activeId = sessionIds[0];
+          const sessionDetail = activeId ? await repos.usage.getSessionUsage(activeId).catch(() => undefined) : undefined;
+          let todayTotalTokens = 0;
+          let todayTurns = 0;
+          let todayCostUsd = 0;
+          for (const sid of sessionIds) {
+            const summary = await repos.usage.summary({ sessionId: sid, from: todayIsoDate }).catch(() => undefined);
+            if (!summary) continue;
+            todayTotalTokens += summary.totals.totalTokens;
+            todayTurns += summary.totals.turnCount;
+            todayCostUsd += summary.totals.costUsd;
+          }
+          return {
+            sessionInputTokens: sessionDetail?.totals.inputTokens ?? 0,
+            sessionOutputTokens: sessionDetail?.totals.outputTokens ?? 0,
+            sessionCacheReadTokens: sessionDetail?.totals.cacheReadTokens ?? 0,
+            sessionTotalTokens: sessionDetail?.totals.totalTokens ?? 0,
+            todayTotalTokens,
+            todayTurns,
+            todayCostUsd
+          };
+        }
+      },
       log: { warn: message => console.warn(String(message)) }
     });
     outputPlugins.onInteraction(() => { copilotHub?.notifyInteraction(); });
+    runtime.onTurnEvent(event => {
+      copilotHub?.notifySessionMutated({
+        sessionId: event.sessionId,
+        ...(event.sessionSource ? { sessionSource: event.sessionSource } : {}),
+        kind: event.kind
+      });
+    });
     copilotHub.start();
     let openChatService: ReturnType<typeof createLarkCardService> | undefined;
     const openChatLookup = async (openChatId: string) => {

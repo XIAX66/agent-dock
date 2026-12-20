@@ -1,16 +1,29 @@
 import { execFile } from 'node:child_process';
-import { isReversibleStewardLog, now, RuntimeError } from '@agent-dock/agent-dock-shared';
+import {
+  isReversibleStewardLog,
+  isStewardSession,
+  now,
+  RuntimeError,
+  STEWARD_SESSION_SOURCE,
+  type Session
+} from '@agent-dock/agent-dock-shared';
 import type { AssistantTask } from '../assistant/types.js';
 import type { CopilotHubStore } from './store.js';
 import type {
   DecisionInboxCard,
+  StewardActionProposal,
+  StewardAgentOption,
+  StewardConfigPatch,
   StewardLogDiff,
   StewardLogEntry,
+  StewardProposalKind,
   StewardState,
   StewardTriggerMode,
+  StewardUsageSummary,
   WorkstreamBall,
   WorkstreamDeliverable,
   WorkstreamRecord,
+  WorkstreamSessionView,
   WorkstreamTaskView,
   WorkstreamView,
   WorkstreamsSnapshot
@@ -18,6 +31,7 @@ import type {
 
 const STATE_KEY = 'steward.state';
 const IGNORED_KEY = 'steward.ignored_tasks';
+const IGNORED_SESSIONS_KEY = 'steward.ignored_sessions';
 const REJECTED_KEY = 'steward.rejected_links';
 const IGNORE_RESTORE_KEY = 'steward.ignore_restore';
 const CARD_TITLES_KEY = 'steward.card_titles';
@@ -31,20 +45,37 @@ const PERIODIC_MS = 5 * 60_000;
 const STALL_MS = 24 * 60 * 60_000;
 const SIMILARITY_THRESHOLD = 0.34;
 const CARD_SIMILARITY_THRESHOLD = 0.3;
-const MAX_LLM_PER_SYNC = 4;
-/** 疑似一次性杂活在运行中先不建事项；超过这个时长还没结束，说明不是随手一问，照常建事项。 */
 const EPHEMERAL_GRACE_MS = 10 * 60_000;
 
 /** 一次性杂活识别：纯问答 / 翻译 / 汇率 / 概念解释，且没有落下任何分支产物。 */
 const EPHEMERAL_TITLE_RE = /(多少钱|汇率|换算|是什么|什么意思|解释一下|翻译|查一下|查下|几点|天气|what is|translate|convert|how much)/i;
 
+const EMPTY_USAGE: StewardUsageSummary = {
+  sessionInputTokens: 0,
+  sessionOutputTokens: 0,
+  sessionCacheReadTokens: 0,
+  sessionTotalTokens: 0,
+  todayTotalTokens: 0,
+  todayTurns: 0,
+  todayCostUsd: 0
+};
+
 interface PersistedStewardState {
+  enabled: boolean;
+  autoTrack: boolean;
+  includeRegularSessions: boolean;
+  confirmedAt?: string;
+  sessionId?: string;
+  ancestorSessionIds: string[];
+  agentId?: string;
+  model?: string;
   generation: number;
   rounds: number;
   tokens: number;
   callsToday: number;
   callsDay: string;
   lastSyncAt?: string;
+  lastError?: string;
   mode: StewardTriggerMode;
 }
 
@@ -57,18 +88,45 @@ export interface GitInfo {
 
 export type GitProbe = (cwd: string) => Promise<GitInfo | undefined>;
 
-export interface StewardLlm {
-  /** 未配置轻量端点时返回 undefined，管家回退到确定性规则引擎。 */
-  model(): Promise<string | undefined>;
-  run(input: { prompt: string; systemPrompt: string; maxTokens: number; timeoutMs: number }): Promise<{ text: string }>;
+/**
+ * 方案 2A：受控真实 ACP 管家会话适配器。
+ * 管家复用平台真实 ACP Runtime 创建 `source="steward"` 托管会话，实时产出思考/工具/回复与真实 Token 用量，
+ * 并通过中断接口保证用户关闭开关或点击停止时立即停烧 Token。
+ */
+export interface StewardAcpAdapter {
+  listAgents(): Promise<StewardAgentOption[]>;
+  getSession(sessionId: string): Promise<Session | undefined>;
+  startSession(input: {
+    agentId: string;
+    cwd: string;
+    model?: string;
+    systemPrompt: string;
+    source: typeof STEWARD_SESSION_SOURCE;
+    sourceId: string;
+    title: string;
+  }): Promise<Session>;
+  sendTurn(
+    sessionId: string,
+    displayPrompt: string,
+    agentPrompt: string
+  ): Promise<{ taskId: string; text: string; status: string; error?: string }>;
+  interrupt(sessionId: string): Promise<void>;
+  stopSession(sessionId: string): Promise<void>;
+  archiveSession(sessionId: string): Promise<void>;
+  getUsage(sessionIds: string[], todayIsoDate: string): Promise<StewardUsageSummary>;
 }
 
 export interface BoardStewardDeps {
   store: CopilotHubStore;
   listTasks(): AssistantTask[];
+  /** 解耦主会话模式后：读取普通会话列表（自动过滤 source="steward" 与主会话）。 */
+  listSessions?(): Promise<Session[]> | Session[];
+  /** 可选归档普通会话（用于用户确认执行管家的「归档冗余会话」建议卡）。 */
+  archiveSession?(sessionId: string): Promise<void>;
   mainSessionId(): string | undefined;
   pendingCards(sessionId: string): Promise<DecisionInboxCard[]>;
-  llm?: StewardLlm;
+  defaultCwd?: string;
+  acp?: StewardAcpAdapter;
   git?: GitProbe;
   onChanged?(): void;
   log?: { warn(message: string): void };
@@ -127,6 +185,10 @@ function taskTitle(task: Pick<AssistantTask, 'title' | 'stageTitle'>) {
   return (task.stageTitle?.trim() || task.title.trim());
 }
 
+function sessionTitle(session: Pick<Session, 'id' | 'title' | 'customTitle' | 'agentTitle'>) {
+  return (session.customTitle?.trim() || session.title?.trim() || session.agentTitle?.trim() || session.id);
+}
+
 function shortTitle(text: string, max = 28) {
   const clean = text.replace(/\s+/g, ' ').trim();
   return clean.length > max ? `${clean.slice(0, max)}…` : clean;
@@ -141,6 +203,21 @@ function stoppedReason(task: AssistantTask): string | undefined {
     case 'timeout': return '执行超时了';
     default: return undefined;
   }
+}
+
+/** 普通会话的受阻原因识别。 */
+function sessionBlockedReason(session: Session): string | undefined {
+  if (session.state === 'failed') return '出错中断了';
+  if (session.state === 'interrupted' && session.interruptIntent !== 'user') return '意外中断了';
+  return undefined;
+}
+
+function isSessionRunning(session: Session): boolean {
+  return session.state === 'starting' || session.state === 'thinking' || session.state === 'running_tool' || session.state === 'interrupting';
+}
+
+function isSessionNeedsUser(session: Session): boolean {
+  return session.state === 'waiting_for_permission' || (session.state === 'interrupted' && session.interruptIntent === 'user');
 }
 
 function today() {
@@ -167,48 +244,166 @@ function applyFields(ws: WorkstreamRecord, fields: Partial<WorkstreamRecord>): W
   return next as unknown as WorkstreamRecord;
 }
 
+export interface ParsedStewardDirective {
+  workstreams: Array<{ id: string; progress?: string; next?: string }>;
+  proposals: Array<{
+    kind: StewardProposalKind;
+    summary: string;
+    reason?: string;
+    workstreamIds?: string[];
+    sessionIds?: string[];
+    targetTitle?: string;
+  }>;
+  preferences: string[];
+}
+
+const VALID_PROPOSAL_KINDS = new Set<StewardProposalKind>([
+  'close_workstreams',
+  'reopen_workstreams',
+  'rename_workstream',
+  'archive_sessions'
+]);
+
+/** 从管家 ACP 回复里提取结构化 `steward-update` 指令块（解析容错，绝不因普通对话抛错）。 */
+export function parseStewardDirective(text: string): ParsedStewardDirective {
+  const empty: ParsedStewardDirective = { workstreams: [], proposals: [], preferences: [] };
+  if (!text?.trim()) return empty;
+  const fenced = /```(?:json\s+steward-update|steward-update|json)\s*\n([\s\S]*?)\n```/i.exec(text);
+  const raw = fenced?.[1]?.trim();
+  if (!raw) return empty;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const workstreams = Array.isArray(parsed.workstreams)
+      ? parsed.workstreams
+          .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && typeof (item as Record<string, unknown>).id === 'string')
+          .map(item => ({
+            id: String(item.id),
+            ...(typeof item.progress === 'string' && item.progress.trim() ? { progress: shortTitle(item.progress, 90) } : {}),
+            ...(typeof item.next === 'string' && item.next.trim() ? { next: shortTitle(item.next, 70) } : {})
+          }))
+      : [];
+    const proposals = Array.isArray(parsed.proposals)
+      ? parsed.proposals
+          .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && VALID_PROPOSAL_KINDS.has(item.kind as StewardProposalKind) && typeof item.summary === 'string' && Boolean(item.summary.trim()))
+          .map(item => ({
+            kind: item.kind as StewardProposalKind,
+            summary: shortTitle(String(item.summary), 120),
+            ...(typeof item.reason === 'string' && item.reason.trim() ? { reason: shortTitle(item.reason, 200) } : {}),
+            ...(Array.isArray(item.workstreamIds) ? { workstreamIds: item.workstreamIds.filter((id): id is string => typeof id === 'string') } : {}),
+            ...(Array.isArray(item.sessionIds) ? { sessionIds: item.sessionIds.filter((id): id is string => typeof id === 'string') } : {}),
+            ...(typeof item.targetTitle === 'string' && item.targetTitle.trim() ? { targetTitle: shortTitle(item.targetTitle, 80) } : {})
+          }))
+      : [];
+    const preferences = Array.isArray(parsed.preferences)
+      ? parsed.preferences.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())).map(item => item.trim().slice(0, 400))
+      : [];
+    return { workstreams, proposals, preferences };
+  } catch {
+    return empty;
+  }
+}
+
+export function buildStewardSystemPrompt(): string {
+  return [
+    '你是 AgentDock 的独立「看板管家」（Board Steward），运行在受控的托管 ACP 会话中。',
+    '',
+    '【职责与红线】',
+    '1. 你只负责梳理事项总览（Workstreams）、解释每个事项的真实进展与下一步建议、并回应用户的整理/筛选/批量收尾指令。',
+    '2. 严禁修改任何业务代码、严禁执行 git 写操作（commit/checkout/merge/push 等）、严禁派发侧边会话、严禁代答用户询问卡。',
+    '3. 完结权与归档权永远在用户手里：你绝不可声称已直接完结或归档，而是通过下方的 `proposals` 字段输出待确认建议卡，等待用户一键确认执行。',
+    '4. 你的思考过程与回复都会实时展示给用户：请保持透明、简洁、有理有据，不要照抄冗长日志。',
+    '',
+    '【可选结构化输出协议】',
+    '在面向用户的简明中文说明之后，如需更新事项人话进展或提出可确认的批量动作，请附带一个 ```json steward-update 代码块：',
+    '```json steward-update',
+    '{',
+    '  "workstreams": [{ "id": "ws_xxx", "progress": "不超过70字的人话进展", "next": "不超过50字的下一步建议（AI推进中时留空）" }],',
+    '  "proposals": [{ "kind": "close_workstreams|reopen_workstreams|rename_workstream|archive_sessions", "summary": "一句清晰的建议标题", "reason": "判定依据", "workstreamIds": ["ws_xxx"], "sessionIds": ["ses_xxx"], "targetTitle": "可选新标题" }],',
+    '  "preferences": ["可选：用户新提出的长期整理偏好"]',
+    '}',
+    '```'
+  ].join('\n');
+}
+
 /**
- * 独立「看板管家」：受约束的后台梳理服务。
+ * 独立「看板管家」（方案 2A · 受控真实 ACP 会话 + 双源统一 + 全开关默认关闭与 100% 无损可逆）：
  *
- * - 只读：侧边便签状态、主会话未答决策卡、本地 worktree 的未合入分支（`git rev-list`，只读）；
- * - 只写：Workstream 真相表、关联映射、审计日志（全部可撤销）；
- * - 绝不改代码、绝不派活、绝不代答卡片、绝不把事项标为完结——最多提议「可以收尾」，完结权永远在用户手里；
- * - 换代只是把推理引擎的滚动上下文清零，状态全部从 SQLite 重载，因此零失忆、不打断用户。
+ * - 铁律 1：总开关 `enabled`、后台自动追踪 `autoTrack`、普通会话纳管 `includeRegularSessions` 全部默认 OFF；
+ *   daemon 启动不跑任何 startup / periodic / debounce LLM 或 ACP 轮次，确保未确认开启前 0 后台 Token 消耗。
+ * - 铁律 2：关闭总开关或自动追踪时立即清零定时器并中断（interrupt）正在运行的管家 ACP 轮次，同时无损保留所有事项快照、偏好与历史 Trace。
+ * - 铁律 3：解耦主会话模式，统一处理 AssistantTask 与普通 Session（排除 source="steward" 防递归，排除已被 Task 绑定的 session 防重复）。
  */
 export class BoardStewardService {
   private syncing = false;
+  private currentTrigger: 'event' | 'periodic' | 'manual' | 'chat' | undefined;
+  private abortRequested = false;
   private resyncRequested = false;
   private milestoneTimer: NodeJS.Timeout | undefined;
   private chatterTimer: NodeJS.Timeout | undefined;
   private periodicTimer: NodeJS.Timeout | undefined;
   private stopped = false;
   private readonly git: GitProbe;
-  private readonly llmFingerprints = new Map<string, string>();
+  private lastAcpFingerprint = '';
+  private cachedSessions = new Map<string, Session>();
 
   constructor(private readonly deps: BoardStewardDeps) {
     this.git = deps.git ?? defaultGitProbe;
   }
 
+  /** 启动服务：仅在用户已显式开启总开关 + 后台自动追踪时才挂载定时窗口；严禁启动时静默跑 LLM/ACP。 */
   start() {
     this.stopped = false;
-    this.schedulePeriodic();
-    setTimeout(() => { if (!this.stopped) void this.sync('startup'); }, 4_000).unref?.();
+    this.syncTimers();
   }
 
   stop() {
     this.stopped = true;
-    for (const timer of [this.milestoneTimer, this.chatterTimer, this.periodicTimer]) if (timer) clearTimeout(timer);
+    this.clearAllTimers();
+  }
+
+  private clearAllTimers() {
+    for (const timer of [this.milestoneTimer, this.chatterTimer, this.periodicTimer]) {
+      if (timer) clearTimeout(timer);
+    }
+    this.milestoneTimer = undefined;
+    this.chatterTimer = undefined;
+    this.periodicTimer = undefined;
+    this.resyncRequested = false;
+  }
+
+  private syncTimers() {
+    if (this.stopped) return;
+    const state = this.readState();
+    if (!state.enabled || !state.autoTrack) {
+      this.clearAllTimers();
+      return;
+    }
+    if (state.mode === 'hybrid' || state.mode === 'periodic_batch') {
+      if (!this.periodicTimer) this.schedulePeriodic();
+    } else if (this.periodicTimer) {
+      clearTimeout(this.periodicTimer);
+      this.periodicTimer = undefined;
+    }
   }
 
   private readState(): PersistedStewardState {
     const stored = this.deps.store.getJson<Partial<PersistedStewardState>>(STATE_KEY, {});
     return {
+      enabled: stored.enabled === true,
+      autoTrack: stored.autoTrack === true,
+      includeRegularSessions: stored.includeRegularSessions === true,
+      ...(stored.confirmedAt ? { confirmedAt: stored.confirmedAt } : {}),
+      ...(stored.sessionId ? { sessionId: stored.sessionId } : {}),
+      ancestorSessionIds: Array.isArray(stored.ancestorSessionIds) ? stored.ancestorSessionIds.filter((id): id is string => typeof id === 'string') : [],
+      ...(stored.agentId ? { agentId: stored.agentId } : {}),
+      ...(stored.model ? { model: stored.model } : {}),
       generation: stored.generation ?? 1,
       rounds: stored.rounds ?? 0,
       tokens: stored.tokens ?? 0,
       callsToday: stored.callsDay === today() ? stored.callsToday ?? 0 : 0,
       callsDay: today(),
       ...(stored.lastSyncAt ? { lastSyncAt: stored.lastSyncAt } : {}),
+      ...(stored.lastError ? { lastError: stored.lastError } : {}),
       mode: stored.mode ?? 'hybrid'
     };
   }
@@ -220,29 +415,40 @@ export class BoardStewardService {
   private schedulePeriodic() {
     if (this.periodicTimer) clearTimeout(this.periodicTimer);
     this.periodicTimer = setTimeout(() => {
-      const mode = this.readState().mode;
-      if (!this.stopped && (mode === 'hybrid' || mode === 'periodic_batch')) void this.sync('periodic');
-      if (!this.stopped) this.schedulePeriodic();
+      this.periodicTimer = undefined;
+      const state = this.readState();
+      if (!this.stopped && state.enabled && state.autoTrack && (state.mode === 'hybrid' || state.mode === 'periodic_batch')) {
+        void this.sync('periodic');
+        this.schedulePeriodic();
+      }
     }, PERIODIC_MS);
     this.periodicTimer.unref?.();
   }
 
   /**
-   * 混合触发：里程碑事件（验收 / 拍板 / 关闭）防抖 8s；普通活动累积 3 分钟合并窗口；
-   * 运行中到达的新事件自动合入下一批（单飞，不重入）。
+   * 混合触发：严格受 `enabled && autoTrack` 与 `includeRegularSessions` 双重硬门禁约束。
+   * 任一门禁为关闭态时直接丢弃事件，确保 0 后台 Token 消耗。
    */
-  notifyActivity(milestone: boolean) {
+  notifyActivity(milestone: boolean, sourceKind: 'task' | 'session' | 'card' = 'task') {
     if (this.stopped) return;
-    const mode = this.readState().mode;
-    if (mode === 'manual_only' || mode === 'periodic_batch') return;
-    if (milestone || mode === 'event_debounced') {
+    const state = this.readState();
+    if (!state.enabled || !state.autoTrack) return;
+    if (sourceKind === 'session' && !state.includeRegularSessions) return;
+    if (state.mode === 'manual_only' || state.mode === 'periodic_batch') return;
+    if (milestone || state.mode === 'event_debounced') {
       if (this.milestoneTimer) clearTimeout(this.milestoneTimer);
-      this.milestoneTimer = setTimeout(() => { this.milestoneTimer = undefined; void this.sync('event'); }, MILESTONE_DEBOUNCE_MS);
+      this.milestoneTimer = setTimeout(() => {
+        this.milestoneTimer = undefined;
+        void this.sync('event');
+      }, MILESTONE_DEBOUNCE_MS);
       this.milestoneTimer.unref?.();
       return;
     }
     if (this.chatterTimer) return;
-    this.chatterTimer = setTimeout(() => { this.chatterTimer = undefined; void this.sync('event'); }, CHATTER_WINDOW_MS);
+    this.chatterTimer = setTimeout(() => {
+      this.chatterTimer = undefined;
+      void this.sync('event');
+    }, CHATTER_WINDOW_MS);
     this.chatterTimer.unref?.();
   }
 
@@ -254,50 +460,459 @@ export class BoardStewardService {
     try { this.deps.onChanged?.(); } catch { /* 推送失败不影响梳理 */ }
   }
 
-  private isEphemeral(task: AssistantTask, git: GitInfo | undefined): boolean {
+  private isEphemeralTitle(title: string, isClosed: boolean, git: GitInfo | undefined): boolean {
     if (git && git.branch !== git.defaultBranch) return false;
-    if (task.state !== 'closed') return false;
-    return EPHEMERAL_TITLE_RE.test(`${task.title} ${task.stageTitle ?? ''}`);
+    if (!isClosed) return false;
+    return EPHEMERAL_TITLE_RE.test(title);
   }
 
-  /** 看起来像一次性问答、且还在跑的便签：先观望，等它结束再判断要不要建事项（梳理通常发生在便签刚开工时）。 */
-  private shouldDefer(task: AssistantTask, git: GitInfo | undefined): boolean {
+  private shouldDeferTitle(title: string, isClosed: boolean, createdAt: string, git: GitInfo | undefined): boolean {
     if (git && git.branch !== git.defaultBranch) return false;
-    if (task.state === 'closed') return false;
-    if (!EPHEMERAL_TITLE_RE.test(`${task.title} ${task.stageTitle ?? ''}`)) return false;
-    return Date.now() - Date.parse(task.createdAt) < EPHEMERAL_GRACE_MS;
+    if (isClosed) return false;
+    if (!EPHEMERAL_TITLE_RE.test(title)) return false;
+    return Date.now() - Date.parse(createdAt) < EPHEMERAL_GRACE_MS;
   }
 
-  async sync(trigger: 'event' | 'periodic' | 'manual' | 'startup' = 'manual'): Promise<WorkstreamsSnapshot> {
+  /**
+   * 全可逆开关配置更新：
+   * - 开启总开关或开启后台自动追踪必须带 `confirmed: true`；
+   * - 关闭总开关立即清零定时器并中断运行中的 ACP 轮次，同时无损保留所有事项快照、偏好与历史 Trace。
+   */
+  async updateConfig(patch: StewardConfigPatch): Promise<WorkstreamsSnapshot> {
+    const state = this.readState();
+    const enablingMaster = patch.enabled === true && !state.enabled;
+    const enablingAutoTrack = patch.autoTrack === true && !state.autoTrack;
+
+    if (enablingMaster && patch.confirmed !== true) {
+      throw new RuntimeError('STEWARD_CONFIRMATION_REQUIRED', '开启看板管家需要用户明确确认（将使用所选 Agent 并消耗 Token）', 400);
+    }
+    if (enablingAutoTrack && patch.confirmed !== true) {
+      throw new RuntimeError('STEWARD_CONFIRMATION_REQUIRED', '开启后台自动追踪需要用户明确确认（变更时会自动触发整理并消耗 Token）', 400);
+    }
+
+    const turningOffMaster = patch.enabled === false && state.enabled;
+    const turningOffAutoTrack = patch.autoTrack === false && state.autoTrack;
+    const prevRegular = state.includeRegularSessions;
+    const prevAgentId = state.agentId;
+
+    if (patch.agentId !== undefined) state.agentId = patch.agentId.trim() || undefined;
+    if (patch.model !== undefined) state.model = patch.model.trim() || undefined;
+    if (patch.mode !== undefined) state.mode = patch.mode;
+    if (patch.includeRegularSessions !== undefined) state.includeRegularSessions = patch.includeRegularSessions;
+    if (patch.enabled !== undefined) state.enabled = patch.enabled;
+    if (patch.autoTrack !== undefined) state.autoTrack = patch.autoTrack;
+    if (enablingMaster || enablingAutoTrack) {
+      state.confirmedAt = state.confirmedAt ?? now();
+      delete state.lastError;
+    }
+
+    // 更换 Agent 时安全归档旧托管会话，下一轮自动按新 Agent 启动。
+    if (prevAgentId && state.agentId && prevAgentId !== state.agentId && state.sessionId) {
+      const oldSessionId = state.sessionId;
+      if (!state.ancestorSessionIds.includes(oldSessionId)) state.ancestorSessionIds.push(oldSessionId);
+      delete state.sessionId;
+      await this.deps.acp?.archiveSession(oldSessionId).catch(() => undefined);
+    }
+
+    this.writeState(state);
+
+    if (turningOffMaster) {
+      this.clearAllTimers();
+      this.abortRequested = true;
+      if (state.sessionId) {
+        await this.deps.acp?.interrupt(state.sessionId).catch(() => undefined);
+      }
+      this.syncing = false;
+      this.currentTrigger = undefined;
+      this.log({
+        action: 'toggle_off',
+        actor: 'user',
+        summary: '已关闭看板管家：后台已彻底停止（0 Token 消耗），事项快照、偏好与历史会话 Trace 均已无损保留。'
+      });
+    } else if (enablingMaster) {
+      this.abortRequested = false;
+      this.log({
+        action: 'toggle_on',
+        actor: 'user',
+        summary: `已确认开启看板管家（${state.autoTrack ? '后台自动追踪' : '仅手动触发'}${state.includeRegularSessions ? ' · 含普通会话列表' : ''}）。`
+      });
+    } else if (turningOffAutoTrack) {
+      this.clearAllTimers();
+      if (this.syncing && this.currentTrigger !== 'manual' && this.currentTrigger !== 'chat' && state.sessionId) {
+        this.abortRequested = true;
+        await this.deps.acp?.interrupt(state.sessionId).catch(() => undefined);
+        this.syncing = false;
+        this.currentTrigger = undefined;
+      }
+      this.log({
+        action: 'auto_track_off',
+        actor: 'user',
+        summary: '已关闭后台自动追踪：切换为仅手动触发（0 后台 Token 消耗）。'
+      });
+    } else if (enablingAutoTrack) {
+      this.log({
+        action: 'auto_track_on',
+        actor: 'user',
+        summary: '已开启后台自动会话追踪（可随时一键关闭）。'
+      });
+    }
+
+    if (patch.includeRegularSessions !== undefined && patch.includeRegularSessions !== prevRegular) {
+      this.log({
+        action: patch.includeRegularSessions ? 'regular_sessions_on' : 'regular_sessions_off',
+        actor: 'user',
+        summary: patch.includeRegularSessions
+          ? '已开启「纳管普通会话列表」：普通对话会话也将按分支与主题归入事项总览。'
+          : '已关闭「纳管普通会话列表」：停止追踪新普通会话，已有事项快照无损保留。'
+      });
+    }
+
+    this.syncTimers();
+    this.changed();
+    return this.snapshotWithModel();
+  }
+
+  /** 即时中止运行中的管家 ACP 轮次。 */
+  async stopRun(): Promise<WorkstreamsSnapshot> {
+    const state = this.readState();
+    this.abortRequested = true;
+    this.resyncRequested = false;
+    if (state.sessionId) {
+      await this.deps.acp?.interrupt(state.sessionId).catch(() => undefined);
+    }
+    if (this.syncing) {
+      this.syncing = false;
+      this.currentTrigger = undefined;
+      this.log({
+        action: 'stop',
+        actor: 'user',
+        summary: '已手动中止正在执行的看板管家轮次。'
+      });
+    }
+    this.changed();
+    return this.snapshotWithModel();
+  }
+
+  async sync(trigger: 'event' | 'periodic' | 'manual' = 'manual'): Promise<WorkstreamsSnapshot> {
+    const state = this.readState();
+    if (!state.enabled) {
+      if (trigger === 'manual') {
+        throw new RuntimeError('STEWARD_DISABLED', '看板管家当前处于关闭状态，请先确认开启后再执行梳理', 409);
+      }
+      return this.snapshot();
+    }
+    if (trigger !== 'manual' && !state.autoTrack) {
+      return this.snapshot();
+    }
     if (this.syncing) {
       this.resyncRequested = true;
       return this.snapshot();
     }
     this.syncing = true;
+    this.currentTrigger = trigger;
+    this.abortRequested = false;
     this.changed();
     try {
       await this.runSync(trigger);
     } catch (error) {
-      this.deps.log?.warn(`看板管家梳理失败：${error instanceof Error ? error.message : String(error)}`);
+      const msg = error instanceof Error ? error.message : String(error);
+      const latest = this.readState();
+      latest.lastError = msg;
+      this.writeState(latest);
+      this.deps.log?.warn(`看板管家梳理失败：${msg}`);
     } finally {
       this.syncing = false;
+      this.currentTrigger = undefined;
       this.changed();
-      if (this.resyncRequested && !this.stopped) {
+      const after = this.readState();
+      if (this.resyncRequested && !this.stopped && !this.abortRequested && after.enabled && after.autoTrack) {
         this.resyncRequested = false;
         setTimeout(() => { void this.sync('event'); }, 1_000).unref?.();
+      } else {
+        this.resyncRequested = false;
       }
     }
-    return this.snapshot();
+    return this.snapshotWithModel();
   }
 
-  private async runSync(trigger: string) {
-    const store = this.deps.store;
+  /**
+   * 与管家直接对话 / 下达纠偏与整理指令（如「完结掉 agent-dock 以外的事项」）：
+   * 走真实 ACP 管家会话，完整产出思考、工具与结构化建议卡，绝不静默直接完结。
+   */
+  async chat(message: string): Promise<WorkstreamsSnapshot> {
+    const clean = message.trim().slice(0, 2000);
+    if (!clean) throw new RuntimeError('EMPTY_STEWARD_MESSAGE', '指令内容不能为空', 400);
     const state = this.readState();
+    if (!state.enabled) {
+      throw new RuntimeError('STEWARD_DISABLED', '看板管家当前处于关闭状态，请先确认开启后再发送指令', 409);
+    }
+    if (this.syncing) {
+      throw new RuntimeError('STEWARD_BUSY', '看板管家正在执行上一轮，请稍候或先点击停止', 409);
+    }
+
+    this.syncing = true;
+    this.currentTrigger = 'chat';
+    this.abortRequested = false;
+    this.changed();
+    try {
+      // 先刷新一次确定性工作流快照，确保管家拿到最新双源事实。
+      await this.reconcileDeterministic(this.readState());
+      const liveState = this.readState();
+      if (this.deps.acp && !this.abortRequested) {
+        const session = await this.ensureStewardSession(liveState);
+        const contextPrompt = this.buildChatContextPrompt(clean);
+        const turn = await this.deps.acp.sendTurn(session.id, clean, contextPrompt);
+        if (!this.abortRequested && turn.text) {
+          this.applyDirective(parseStewardDirective(turn.text));
+        }
+        const updated = this.readState();
+        updated.rounds += 1;
+        updated.callsToday += 1;
+        updated.lastSyncAt = now();
+        if (turn.status === 'failed' && turn.error) updated.lastError = turn.error;
+        else delete updated.lastError;
+        this.writeState(updated);
+      } else {
+        // 无 ACP 适配器的纯测试环境回退：记为持久偏好并写日志。
+        this.deps.store.addPref(clean.slice(0, 400));
+        this.log({ action: 'correction', summary: `「${shortTitle(clean, 80)}」已写入持久偏好。`, actor: 'user' });
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const latest = this.readState();
+      latest.lastError = msg;
+      this.writeState(latest);
+      throw error;
+    } finally {
+      this.syncing = false;
+      this.currentTrigger = undefined;
+      this.changed();
+    }
+    return this.snapshotWithModel();
+  }
+
+  private async ensureStewardSession(state: PersistedStewardState): Promise<Session> {
+    if (!this.deps.acp) {
+      throw new RuntimeError('STEWARD_ACP_UNAVAILABLE', '当前环境未挂载 ACP 运行时，无法启动管家会话', 503);
+    }
+    if (state.sessionId) {
+      const existing = await this.deps.acp.getSession(state.sessionId).catch(() => undefined);
+      if (existing && !existing.archivedAt && (!state.agentId || existing.agentId === state.agentId)) {
+        return existing;
+      }
+    }
+    const agents = await this.deps.acp.listAgents();
+    const chosen = (state.agentId ? agents.find(item => item.id === state.agentId) : undefined) ?? agents[0];
+    if (!chosen) {
+      throw new RuntimeError('STEWARD_NO_AGENT', '未找到可用的 Agent，请先在设置中启用至少一个 Agent', 409);
+    }
+    const session = await this.deps.acp.startSession({
+      agentId: chosen.id,
+      cwd: this.deps.defaultCwd ?? process.cwd(),
+      ...(state.model ? { model: state.model } : chosen.model ? { model: chosen.model } : {}),
+      systemPrompt: buildStewardSystemPrompt(),
+      source: STEWARD_SESSION_SOURCE,
+      sourceId: `board-steward:gen-${state.generation}`,
+      title: `看板管家 · Gen ${state.generation}`
+    });
+    state.sessionId = session.id;
+    state.agentId = chosen.id;
+    if (!state.ancestorSessionIds.includes(session.id)) {
+      state.ancestorSessionIds = [...state.ancestorSessionIds, session.id].slice(-20);
+    }
+    this.writeState(state);
+    this.changed();
+    return session;
+  }
+
+  private async runSync(trigger: 'event' | 'periodic' | 'manual') {
+    const state = this.readState();
+    const { considered, fingerprint } = await this.reconcileDeterministic(state);
+    if (this.abortRequested) return;
+
+    const refreshed = this.readState();
+    const openWorkstreams = this.deps.store.listWorkstreams().filter(ws => ws.status === 'open');
+    let acpRan = false;
+
+    // 仅在手动梳理或结构事实发生变化时触发真实 ACP 管家推理轮次，杜绝空转烧 Token。
+    if (
+      this.deps.acp
+      && openWorkstreams.length > 0
+      && refreshed.callsToday < DAILY_BUDGET
+      && (trigger === 'manual' || fingerprint !== this.lastAcpFingerprint)
+    ) {
+      try {
+        const session = await this.ensureStewardSession(refreshed);
+        if (this.abortRequested) return;
+        const displayPrompt = trigger === 'manual'
+          ? `手动梳理 ${openWorkstreams.length} 个进行中事项`
+          : `自动追踪增量梳理（${openWorkstreams.length} 个进行中事项）`;
+        const agentPrompt = this.buildSyncPrompt(trigger, openWorkstreams);
+        const turn = await this.deps.acp.sendTurn(session.id, displayPrompt, agentPrompt);
+        acpRan = true;
+        if (!this.abortRequested) {
+          if (turn.text) this.applyDirective(parseStewardDirective(turn.text));
+          this.lastAcpFingerprint = fingerprint;
+          if (turn.status === 'failed' && turn.error) refreshed.lastError = turn.error;
+          else delete refreshed.lastError;
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        refreshed.lastError = msg;
+        this.deps.log?.warn(`看板管家 ACP 轮次异常，保留确定性规则结果：${msg}`);
+      }
+    }
+
+    const latest = this.readState();
+    latest.rounds += 1;
+    latest.tokens += considered * 40 + (acpRan ? 400 : 120);
+    if (acpRan) latest.callsToday += 1;
+    latest.lastSyncAt = now();
+    if (refreshed.lastError) latest.lastError = refreshed.lastError;
+    else delete latest.lastError;
+    this.writeState(latest);
+
+    if (latest.rounds >= MAX_ROUNDS || this.contextPercent(latest) >= REGEN_CONTEXT_PERCENT) {
+      await this.regenerate('auto');
+    }
+  }
+
+  private buildSyncPrompt(trigger: string, openWorkstreams: WorkstreamRecord[]): string {
+    const snap = this.snapshot();
+    const prefs = snap.prefs.slice(0, 15).map(pref => pref.text);
+    const items = openWorkstreams.slice(0, 25).map(ws => {
+      const view = snap.workstreams.find(item => item.id === ws.id);
+      return {
+        id: ws.id,
+        title: ws.title,
+        ball: ws.ball,
+        stage: ws.stage,
+        branch: ws.branch ?? '',
+        unmerged: ws.deliverables.some(d => d.unmerged),
+        tasks: (view?.tasks ?? []).map(t => ({ id: t.id, title: t.title, state: t.state, outcome: t.outcome ?? '' })),
+        sessions: (view?.sessions ?? []).map(s => ({ id: s.id, title: s.title, state: s.state, cwd: s.cwd })),
+        pendingCards: (view?.pendingCards ?? []).map(c => c.title)
+      };
+    });
+    return [
+      `请基于以下最新双源快照执行一次看板梳理（触发源：${trigger}）。`,
+      '1) 简要列出你发现的关键进展、阻塞或需关注事项；',
+      '2) 若需优化人话进展或下一步建议，请输出 ```json steward-update 代码块；无需修改的事项可省略。',
+      '3) 若有明确符合用户持久偏好的批量收尾/归档建议，可放入 `proposals` 等待用户确认，严禁自行完结。',
+      '',
+      '当前快照（JSON）：',
+      JSON.stringify({ 持久偏好: prefs, 进行中事项: items }, null, 2)
+    ].join('\n');
+  }
+
+  private buildChatContextPrompt(userMessage: string): string {
+    const snap = this.snapshot();
+    const prefs = snap.prefs.slice(0, 15).map(pref => pref.text);
+    const items = snap.workstreams.slice(0, 35).map(ws => ({
+      id: ws.id,
+      title: ws.title,
+      status: ws.status,
+      ball: ws.ball,
+      stage: ws.stage,
+      cwd: ws.cwd ?? '',
+      branch: ws.branch ?? '',
+      unmerged: ws.deliverables.some(d => d.unmerged),
+      taskCount: ws.tasks.length,
+      sessionIds: ws.sessions.map(s => s.id)
+    }));
+    return [
+      `用户对看板管家下达指令：「${userMessage}」`,
+      '',
+      '请先向用户说明你的分析过程与匹配到的具体事项/会话；',
+      '如果用户要求批量完结、重开、改名或归档会话，请务必在 ```json steward-update 代码块的 `proposals` 字段中给出精确的 `workstreamIds` 或 `sessionIds`，由用户一键确认执行（严禁声称已直接关闭）。',
+      '如果用户的指令包含长期整理规则，也可写入 `preferences`。',
+      '',
+      '当前事项与偏好快照（JSON）：',
+      JSON.stringify({ 持久偏好: prefs, 全部事项: items }, null, 2)
+    ].join('\n');
+  }
+
+  private applyDirective(directive: ParsedStewardDirective) {
+    const store = this.deps.store;
+    for (const item of directive.workstreams) {
+      const ws = store.getWorkstream(item.id);
+      if (!ws || ws.status !== 'open') continue;
+      const userTurn = ws.ball === 'user_decision' || ws.ball === 'user_review_merge' || ws.ball === 'blocked' || ws.ball === 'ready_to_close';
+      const next: WorkstreamRecord = {
+        ...ws,
+        ...(item.progress ? { progress: item.progress } : {}),
+        ...(item.next && userTurn ? { nextAction: item.next } : {})
+      };
+      if (next.progress === ws.progress && next.nextAction === ws.nextAction) continue;
+      store.saveWorkstream(next);
+    }
+
+    for (const proposal of directive.proposals) {
+      // 过滤有效 ID，避免空提案
+      const validWsIds = proposal.workstreamIds?.filter(id => Boolean(store.getWorkstream(id)));
+      const validSessionIds = proposal.sessionIds?.filter(Boolean);
+      if (
+        (proposal.kind === 'close_workstreams' || proposal.kind === 'reopen_workstreams' || proposal.kind === 'rename_workstream')
+        && (!validWsIds || validWsIds.length === 0)
+      ) {
+        continue;
+      }
+      if (proposal.kind === 'archive_sessions' && (!validSessionIds || validSessionIds.length === 0)) continue;
+      store.addProposal({
+        kind: proposal.kind,
+        summary: proposal.summary,
+        ...(proposal.reason ? { reason: proposal.reason } : {}),
+        ...(validWsIds?.length ? { workstreamIds: validWsIds } : {}),
+        ...(validSessionIds?.length ? { sessionIds: validSessionIds } : {}),
+        ...(proposal.targetTitle ? { targetTitle: proposal.targetTitle } : {})
+      });
+      this.log({
+        action: 'propose_action',
+        summary: `提出待确认建议：「${proposal.summary}」`,
+        actor: 'steward'
+      });
+    }
+
+    const existingPrefs = new Set(store.listPrefs().map(p => p.text));
+    for (const prefText of directive.preferences) {
+      if (existingPrefs.has(prefText)) continue;
+      store.addPref(prefText);
+      existingPrefs.add(prefText);
+      this.log({ action: 'correction', summary: `「${prefText}」已写入持久偏好，换代后继续遵守。`, actor: 'steward' });
+    }
+  }
+
+  /**
+   * 确定性双源归并与状态重算（0 Token）：
+   * 同步覆盖 AssistantTask（主会话便签）与普通 Session（当 includeRegularSessions=true）。
+   */
+  private async reconcileDeterministic(state: PersistedStewardState): Promise<{ considered: number; fingerprint: string }> {
+    const store = this.deps.store;
+    const mainId = this.deps.mainSessionId();
     const tasks = this.deps.listTasks()
       .filter(task => !task.archivedAt && !(task.plan && task.state === 'review'))
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     const taskById = new Map(tasks.map(task => [task.id, task]));
-    const ignored = new Set(store.getJson<string[]>(IGNORED_KEY, []));
+    const taskBoundSessionIds = new Set(tasks.map(task => task.sessionId).filter((id): id is string => Boolean(id)));
+
+    const allSessions = this.deps.listSessions ? await this.deps.listSessions() : [];
+    this.cachedSessions = new Map(allSessions.map(session => [session.id, session]));
+
+    // 解耦主会话：当 includeRegularSessions=true 时纳管普通非归档会话，严格过滤管家会话与已被便签绑定的重复会话。
+    const regularSessions = state.includeRegularSessions
+      ? allSessions
+          .filter(session =>
+            !session.archivedAt
+            && !isStewardSession(session)
+            && session.source !== 'assistant-main'
+            && session.id !== mainId
+            && !taskBoundSessionIds.has(session.id)
+          )
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      : [];
+
+    const ignoredTasks = new Set(store.getJson<string[]>(IGNORED_KEY, []));
+    const ignoredSessions = new Set(store.getJson<string[]>(IGNORED_SESSIONS_KEY, []));
     const rejected = new Set(store.getJson<string[]>(REJECTED_KEY, []));
     const gitCache = new Map<string, Promise<GitInfo | undefined>>();
     const probe = (cwd?: string) => {
@@ -307,38 +922,63 @@ export class BoardStewardService {
       return pending;
     };
 
+    const matchWorkstream = (
+      entityId: string,
+      title: string,
+      groupKey: string | undefined
+    ): WorkstreamRecord | undefined => {
+      const open = store.listWorkstreams().filter(ws => ws.status === 'open');
+      let target = groupKey ? open.find(ws => ws.groupKey === groupKey && !rejected.has(`${entityId}->${ws.id}`)) : undefined;
+      if (target) return target;
+      let best: { ws: WorkstreamRecord; score: number } | undefined;
+      for (const ws of open) {
+        if (rejected.has(`${entityId}->${ws.id}`)) continue;
+        if (groupKey && ws.groupKey && ws.groupKey !== groupKey) continue;
+        const wsLinks = store.listLinks(ws.id);
+        const candidateTitles = [
+          ws.title,
+          ...wsLinks
+            .map(link => {
+              if (link.entityKind === 'task') {
+                const t = taskById.get(link.entityId);
+                return t ? taskTitle(t) : undefined;
+              }
+              if (link.entityKind === 'session') {
+                const s = this.cachedSessions.get(link.entityId);
+                return s ? sessionTitle(s) : undefined;
+              }
+              return undefined;
+            })
+            .filter((value): value is string => Boolean(value))
+        ];
+        const score = Math.max(...candidateTitles.map(candidate => similarity(title, candidate)));
+        if (score >= SIMILARITY_THRESHOLD && (!best || score > best.score)) best = { ws, score };
+      }
+      return best?.ws;
+    };
+
     let considered = 0;
-    // 1. 归并新便签：同分支 → 同事项；否则按标题相似度挂到已有事项；都不命中才新建。
+
+    // 1A. 归并新侧边便签（AssistantTask）
     const linkedTaskIds = new Set(store.listLinks().filter(link => link.entityKind === 'task').map(link => link.entityId));
     for (const task of tasks) {
-      if (linkedTaskIds.has(task.id) || ignored.has(task.id)) continue;
+      if (linkedTaskIds.has(task.id) || ignoredTasks.has(task.id)) continue;
       considered += 1;
       const git = await probe(task.cwd);
-      if (this.shouldDefer(task, git)) continue;
-      if (this.isEphemeral(task, git)) {
-        ignored.add(task.id);
+      const rawTitle = `${task.title} ${task.stageTitle ?? ''}`;
+      if (this.shouldDeferTitle(rawTitle, task.state === 'closed', task.createdAt, git)) continue;
+      if (this.isEphemeralTitle(rawTitle, task.state === 'closed', git)) {
+        ignoredTasks.add(task.id);
         this.log({
           action: 'ignore_ephemeral',
           summary: `「${shortTitle(taskTitle(task), 40)}」是一次性问答，没有建事项。`,
           actor: 'steward',
-          diff: { type: 'ignore', taskId: task.id, title: taskTitle(task) }
+          diff: { type: 'ignore', taskId: task.id, entityKind: 'task', title: taskTitle(task) }
         });
         continue;
       }
       const groupKey = git && git.branch !== git.defaultBranch ? `branch:${git.repoRoot}#${git.branch}` : undefined;
-      const open = store.listWorkstreams().filter(ws => ws.status === 'open');
-      let target = groupKey ? open.find(ws => ws.groupKey === groupKey && !rejected.has(`${task.id}->${ws.id}`)) : undefined;
-      if (!target) {
-        let best: { ws: WorkstreamRecord; score: number } | undefined;
-        for (const ws of open) {
-          if (rejected.has(`${task.id}->${ws.id}`)) continue;
-          if (groupKey && ws.groupKey && ws.groupKey !== groupKey) continue;
-          const titles = [ws.title, ...store.listLinks(ws.id).map(link => taskById.get(link.entityId)).filter(Boolean).map(t => taskTitle(t!))];
-          const score = Math.max(...titles.map(title => similarity(taskTitle(task), title)));
-          if (score >= SIMILARITY_THRESHOLD && (!best || score > best.score)) best = { ws, score };
-        }
-        target = best?.ws;
-      }
+      let target = matchWorkstream(task.id, taskTitle(task), groupKey);
       if (!target) {
         target = store.createWorkstream({
           title: shortTitle(taskTitle(task)),
@@ -366,64 +1006,133 @@ export class BoardStewardService {
       store.addLink({ workstreamId: target.id, entityKind: 'task', entityId: task.id, role: 'primary', linkedBy: 'steward' });
       linkedTaskIds.add(task.id);
     }
-    store.setJson(IGNORED_KEY, [...ignored].slice(-2_000));
+    store.setJson(IGNORED_KEY, [...ignoredTasks].slice(-2_000));
 
-    // 2. 重算每个事项的球权 / 动态阶段 / 交付物 / 直连卡片。
-    const mainId = this.deps.mainSessionId();
+    // 1B. 归并普通会话（解耦主会话模式，受 includeRegularSessions 可逆开关控制）
+    if (state.includeRegularSessions) {
+      const linkedSessionIds = new Set(store.listLinks().filter(link => link.entityKind === 'session').map(link => link.entityId));
+      for (const session of regularSessions) {
+        if (linkedSessionIds.has(session.id) || ignoredSessions.has(session.id)) continue;
+        considered += 1;
+        const git = await probe(session.cwd);
+        const title = sessionTitle(session);
+        const closedLike = session.state === 'completed' || session.state === 'idle' || session.state === 'stopped';
+        if (this.shouldDeferTitle(title, closedLike, session.createdAt, git)) continue;
+        if (this.isEphemeralTitle(title, closedLike, git)) {
+          ignoredSessions.add(session.id);
+          this.log({
+            action: 'ignore_ephemeral',
+            summary: `普通会话「${shortTitle(title, 40)}」是一次性问答，没有建事项。`,
+            actor: 'steward',
+            diff: { type: 'ignore', taskId: session.id, entityKind: 'session', title }
+          });
+          continue;
+        }
+        const groupKey = git && git.branch !== git.defaultBranch ? `branch:${git.repoRoot}#${git.branch}` : undefined;
+        let target = matchWorkstream(session.id, title, groupKey);
+        if (!target) {
+          target = store.createWorkstream({
+            title: shortTitle(title),
+            ...(groupKey ? { groupKey } : {}),
+            ...(session.cwd ? { cwd: session.cwd } : {}),
+            ...(git && git.branch !== git.defaultBranch ? { branch: git.branch } : {}),
+            lastActivityAt: session.lastMessageAt ?? session.updatedAt
+          });
+          this.log({
+            action: 'create',
+            workstreamId: target.id,
+            summary: `从普通会话「${shortTitle(title, 40)}」建立新事项。`,
+            actor: 'steward',
+            diff: { type: 'create', workstreamId: target.id }
+          });
+        } else {
+          this.log({
+            action: 'link_session',
+            workstreamId: target.id,
+            summary: `把普通会话「${shortTitle(title, 40)}」归入此事项。`,
+            actor: 'steward',
+            diff: { type: 'link', workstreamId: target.id, entityKind: 'session', entityId: session.id }
+          });
+        }
+        store.addLink({ workstreamId: target.id, entityKind: 'session', entityId: session.id, role: 'primary', linkedBy: 'steward' });
+        linkedSessionIds.add(session.id);
+      }
+      store.setJson(IGNORED_SESSIONS_KEY, [...ignoredSessions].slice(-2_000));
+    }
+
+    // 2. 重算每个事项的球权 / 动态阶段 / 交付物 / 直连卡片（融合任务与普通会话）
     const cards = mainId ? await this.deps.pendingCards(mainId).catch(() => []) : [];
-    const llmModel = this.deps.llm ? await this.deps.llm.model().catch(() => undefined) : undefined;
-    let llmCalls = 0;
-    let llmTokens = 0;
-    const prefs = store.listPrefs().slice(0, 15).map(pref => pref.text);
     const cardTitles = store.getJson<Record<string, string>>(CARD_TITLES_KEY, {});
+    const fingerprintParts: string[] = [];
 
     for (const ws of store.listWorkstreams().filter(item => item.status === 'open')) {
-      const wsTasks = store.listLinks(ws.id)
+      const links = store.listLinks(ws.id);
+      const wsTasks = links
         .filter(link => link.entityKind === 'task')
         .map(link => taskById.get(link.entityId))
         .filter((task): task is AssistantTask => Boolean(task));
-      const branchTask = wsTasks.find(task => task.cwd);
-      const git = branchTask ? await probe(branchTask.cwd) : ws.cwd ? await probe(ws.cwd) : undefined;
+      const wsTaskSessionIds = new Set(wsTasks.map(task => task.sessionId).filter((id): id is string => Boolean(id)));
+      const wsSessions = links
+        .filter(link => link.entityKind === 'session')
+        .map(link => this.cachedSessions.get(link.entityId))
+        .filter((session): session is Session => session !== undefined && !session.archivedAt && !isStewardSession(session) && !wsTaskSessionIds.has(session.id));
+
+      const cwdSource = wsTasks.find(task => task.cwd)?.cwd ?? wsSessions.find(s => s.cwd)?.cwd ?? ws.cwd;
+      const git = cwdSource ? await probe(cwdSource) : undefined;
       const onBranch = Boolean(git && git.branch !== git.defaultBranch);
       const unmerged = Boolean(onBranch && git && git.ahead > 0);
-      const ids = new Set(wsTasks.map(task => task.id));
-      const titles = [ws.title, ...wsTasks.map(taskTitle)];
+      const taskIds = new Set(wsTasks.map(task => task.id));
+      const titles = [ws.title, ...wsTasks.map(taskTitle), ...wsSessions.map(sessionTitle)];
       const linkedCards = cards.filter(card => {
         const text = `${card.title}\n${JSON.stringify(card.spec)}`;
-        if ((text.match(/atask_[\w-]{6,}/g) ?? []).some(id => ids.has(id))) return true;
+        if ((text.match(/atask_[\w-]{6,}/g) ?? []).some(id => taskIds.has(id))) return true;
         return titles.some(title => cardMatches(card.title, title, CARD_SIMILARITY_THRESHOLD));
       });
 
-      const running = wsTasks.filter(task => task.state === 'running');
-      const review = wsTasks.filter(task => task.state === 'review');
-      const blocked = wsTasks.filter(task => stoppedReason(task));
-      const needsUser = wsTasks.filter(task => task.state === 'needs_user' && !stoppedReason(task));
-      const closed = wsTasks.filter(task => task.state === 'closed');
-      const accepted = closed.filter(task => task.outcome === 'accepted');
+      const runningTasks = wsTasks.filter(task => task.state === 'running');
+      const reviewTasks = wsTasks.filter(task => task.state === 'review');
+      const blockedTasks = wsTasks.filter(task => stoppedReason(task));
+      const needsUserTasks = wsTasks.filter(task => task.state === 'needs_user' && !stoppedReason(task));
+      const acceptedTasks = wsTasks.filter(task => task.state === 'closed' && task.outcome === 'accepted');
+
+      const runningSessions = wsSessions.filter(isSessionRunning);
+      const blockedSessions = wsSessions.filter(session => Boolean(sessionBlockedReason(session)));
+      const needsUserSessions = wsSessions.filter(isSessionNeedsUser);
+
       const trail = onBranch ? ['方案对齐', '执行', '验收', `合入 ${git!.defaultBranch}`] : ['方案对齐', '执行', '验收', '收尾'];
 
       let ball: WorkstreamBall;
       let stageIndex: number;
       let nextAction = '';
-      if (blocked.length) {
+      if (blockedTasks.length) {
         ball = 'blocked';
         stageIndex = 1;
-        nextAction = `「${shortTitle(taskTitle(blocked[0]!), 30)}」${stoppedReason(blocked[0]!)}，去看看原因`;
+        nextAction = `「${shortTitle(taskTitle(blockedTasks[0]!), 30)}」${stoppedReason(blockedTasks[0]!)}，去看看原因`;
+      } else if (blockedSessions.length) {
+        ball = 'blocked';
+        stageIndex = 1;
+        nextAction = `会话「${shortTitle(sessionTitle(blockedSessions[0]!), 30)}」${sessionBlockedReason(blockedSessions[0]!)}，去看看原因`;
       } else if (linkedCards.length) {
         ball = 'user_decision';
-        stageIndex = running.length ? 1 : 2;
+        stageIndex = (runningTasks.length || runningSessions.length) ? 1 : 2;
         nextAction = `答复「${shortTitle(linkedCards[0]!.title, 30)}」`;
-      } else if (needsUser.length) {
+      } else if (needsUserTasks.length) {
         ball = 'user_decision';
         stageIndex = 1;
-        nextAction = needsUser[0]!.lastStopReason === 'user_stopped'
-          ? `你停下了「${shortTitle(taskTitle(needsUser[0]!), 30)}」，决定是否继续`
-          : `处理「${shortTitle(taskTitle(needsUser[0]!), 30)}」的提问`;
-      } else if (review.length) {
+        nextAction = needsUserTasks[0]!.lastStopReason === 'user_stopped'
+          ? `你停下了「${shortTitle(taskTitle(needsUserTasks[0]!), 30)}」，决定是否继续`
+          : `处理「${shortTitle(taskTitle(needsUserTasks[0]!), 30)}」的提问`;
+      } else if (needsUserSessions.length) {
+        ball = 'user_decision';
+        stageIndex = 1;
+        nextAction = needsUserSessions[0]!.state === 'waiting_for_permission'
+          ? `处理会话「${shortTitle(sessionTitle(needsUserSessions[0]!), 30)}」的权限审批`
+          : `你停下了会话「${shortTitle(sessionTitle(needsUserSessions[0]!), 30)}」，决定是否继续`;
+      } else if (reviewTasks.length) {
         ball = 'user_review_merge';
         stageIndex = 2;
-        nextAction = `验收「${shortTitle(taskTitle(review[0]!), 30)}」`;
-      } else if (running.length) {
+        nextAction = `验收「${shortTitle(taskTitle(reviewTasks[0]!), 30)}」`;
+      } else if (runningTasks.length || runningSessions.length) {
         ball = 'ai_working';
         stageIndex = 1;
       } else if (unmerged) {
@@ -435,17 +1144,31 @@ export class BoardStewardService {
         stageIndex = trail.length;
         nextAction = '确认没有遗留，就可以完结';
       }
+
       const stage = stageIndex >= trail.length ? '建议完结' : ball === 'blocked' ? '执行受阻' : linkedCards.length ? '等你拍板' : trail[stageIndex]!;
-      const latest = [...wsTasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-      const lastActivityAt = latest?.updatedAt ?? ws.lastActivityAt;
+      const activityCandidates: Array<{ title: string; running: boolean; closed: boolean; at: string }> = [
+        ...wsTasks.map(task => ({ title: taskTitle(task), running: task.state === 'running', closed: task.state === 'closed', at: task.updatedAt })),
+        ...wsSessions.map(session => ({
+          title: sessionTitle(session),
+          running: isSessionRunning(session),
+          closed: session.state === 'completed' || session.state === 'idle' || session.state === 'stopped',
+          at: session.lastMessageAt ?? session.updatedAt
+        }))
+      ].sort((a, b) => b.at.localeCompare(a.at));
+      const latest = activityCandidates[0];
+      const lastActivityAt = latest?.at ?? ws.lastActivityAt;
+
+      const totalRunning = runningTasks.length + runningSessions.length;
       const counts = [
-        running.length ? `${running.length} 个进行中` : '',
-        review.length ? `${review.length} 个待验收` : '',
-        accepted.length ? `${accepted.length} 个已验收` : ''
+        totalRunning ? `${totalRunning} 个进行中` : '',
+        reviewTasks.length ? `${reviewTasks.length} 个待验收` : '',
+        acceptedTasks.length ? `${acceptedTasks.length} 个已验收` : '',
+        wsSessions.length ? `${wsSessions.length} 个普通会话` : ''
       ].filter(Boolean).join('，');
-      let progress = latest
-        ? `${latest.state === 'running' ? '正在推进' : latest.state === 'closed' ? '最近完成' : '最近更新'}「${shortTitle(taskTitle(latest), 36)}」${counts ? `；${counts}` : ''}${unmerged ? `；${git!.branch} 还有 ${git!.ahead} 个提交未合入 ${git!.defaultBranch}` : ''}。`
+      const deterministicProgress = latest
+        ? `${latest.running ? '正在推进' : latest.closed ? '最近完成' : '最近更新'}「${shortTitle(latest.title, 36)}」${counts ? `；${counts}` : ''}${unmerged ? `；${git!.branch} 还有 ${git!.ahead} 个提交未合入 ${git!.defaultBranch}` : ''}。`
         : ws.progress;
+
       const deliverables: WorkstreamDeliverable[] = onBranch
         ? [{
             kind: 'branch',
@@ -453,46 +1176,20 @@ export class BoardStewardService {
             meta: unmerged ? `+${git!.ahead} · 未合入 ${git!.defaultBranch}` : `已合入 ${git!.defaultBranch}`,
             unmerged,
             aheadCount: git!.ahead,
-            ...(branchTask?.cwd ? { path: branchTask.cwd } : {})
+            ...(cwdSource ? { path: cwdSource } : {})
           }]
         : [];
       const userTurn = ball === 'user_decision' || ball === 'user_review_merge' || ball === 'blocked';
       const stalledSince = userTurn && Date.now() - Date.parse(lastActivityAt) > STALL_MS ? lastActivityAt : undefined;
 
-      // 轻量 LLM 只在事项指纹变化时重写「人话真进展 / 下一步」，并遵守用户持久偏好。
-      const fingerprint = JSON.stringify([ball, stageIndex, wsTasks.map(task => `${task.id}:${task.state}:${task.updatedAt}`), linkedCards.map(card => card.instanceId)]);
-      if (llmModel && this.deps.llm && llmCalls < MAX_LLM_PER_SYNC && state.callsToday + llmCalls < DAILY_BUDGET
-        && this.llmFingerprints.get(ws.id) !== fingerprint && wsTasks.length) {
-        const prompt = JSON.stringify({
-          事项: ws.title,
-          球在谁脚下: ball,
-          阶段: stage,
-          执行便签: wsTasks.map(task => ({ 标题: taskTitle(task), 状态: task.state, 结果: task.outcome ?? '' })),
-          未答拍板卡: linkedCards.map(card => card.title),
-          分支: onBranch ? `${git!.branch}（${unmerged ? `未合入，领先 ${git!.ahead}` : '已合入'}）` : '',
-          用户纠偏偏好: prefs
-        });
-        llmCalls += 1;
-        llmTokens += Math.ceil(prompt.length / 2);
-        try {
-          const result = await this.deps.llm.run({
-            systemPrompt: '你是 AgentDock 的看板管家，只负责把一个事项的现状写成给人看的一句话。只输出 JSON：{"progress":"不超过60字的人话真进展","next":"不超过40字、用户可直接执行的下一步；AI 推进中时为空字符串"}。禁止照抄工具日志，禁止宣布完结。',
-            prompt,
-            maxTokens: 240,
-            timeoutMs: 15_000
-          });
-          const json = /\{[\s\S]*\}/.exec(result.text)?.[0];
-          const parsed = json ? JSON.parse(json) as { progress?: unknown; next?: unknown } : undefined;
-          if (typeof parsed?.progress === 'string' && parsed.progress.trim()) progress = shortTitle(parsed.progress, 80);
-          if (typeof parsed?.next === 'string' && userTurn && parsed.next.trim()) nextAction = shortTitle(parsed.next, 60);
-          this.llmFingerprints.set(ws.id, fingerprint);
-        } catch (error) {
-          this.deps.log?.warn(`看板管家轻量模型调用失败，回退规则引擎：${error instanceof Error ? error.message : String(error)}`);
-        }
-      } else if (this.llmFingerprints.get(ws.id) === fingerprint) {
-        progress = ws.progress || progress;
-        if (userTurn && ws.nextAction) nextAction = ws.nextAction;
-      }
+      fingerprintParts.push(JSON.stringify([
+        ws.id,
+        ball,
+        stageIndex,
+        wsTasks.map(task => `${task.id}:${task.state}:${task.updatedAt}`),
+        wsSessions.map(session => `${session.id}:${session.state}:${session.lastMessageAt ?? session.updatedAt}`),
+        linkedCards.map(card => card.instanceId)
+      ]));
 
       const next: WorkstreamRecord = {
         ...ws,
@@ -500,7 +1197,7 @@ export class BoardStewardService {
         stage,
         stageTrail: trail,
         stageIndex,
-        progress,
+        progress: deterministicProgress,
         nextAction,
         deliverables,
         cardIds: linkedCards.map(card => {
@@ -523,7 +1220,7 @@ export class BoardStewardService {
         || (unmerged && !ws.deliverables.some(item => item.unmerged));
       if (milestone) {
         const summary = next.completionProposed && !ws.completionProposed
-          ? '所有执行便签都已结束，提议完结——完结要等你确认。'
+          ? '关联便签与会话都已结束，提议完结——完结要等你确认。'
           : unmerged && !ws.deliverables.some(item => item.unmerged)
             ? `发现 ${git!.branch} 还有 ${git!.ahead} 个提交未合入 ${git!.defaultBranch}。`
             : `阶段更新为「${stage}」${userTurn ? '，球在你这边' : ''}。`;
@@ -538,48 +1235,46 @@ export class BoardStewardService {
     }
 
     store.setJson(CARD_TITLES_KEY, Object.fromEntries(Object.entries(cardTitles).slice(-300)));
-
-    // 3. 滚动上下文记账与零失忆静默换代。
-    state.rounds += 1;
-    state.tokens += considered * 40 + llmTokens + 120;
-    state.callsToday += llmCalls;
-    state.lastSyncAt = now();
-    this.writeState(state);
-    if (state.rounds >= MAX_ROUNDS || this.contextPercent(state) >= REGEN_CONTEXT_PERCENT) {
-      this.regenerate('auto');
-    }
-    void trigger;
+    return { considered, fingerprint: fingerprintParts.join('|') };
   }
 
   private contextPercent(state: PersistedStewardState) {
     return Math.min(100, Math.round((state.tokens / CONTEXT_TOKEN_BUDGET) * 100));
   }
 
-  /** 静默换代：旧代退休，新代只从 SQLite 真源重载事项清单与纠偏偏好，不弹仪式、不打断用户。 */
-  regenerate(reason: 'auto' | 'manual' = 'manual') {
+  /** 静默换代：归档旧代管家 ACP 会话，新代从 SQLite 真源重载事项清单与纠偏偏好，零失忆。 */
+  async regenerate(reason: 'auto' | 'manual' = 'manual'): Promise<WorkstreamsSnapshot> {
     const state = this.readState();
     const open = this.deps.store.listWorkstreams().filter(ws => ws.status === 'open').length;
     const prefs = this.deps.store.listPrefs().length;
     const from = state.generation;
+    const oldSessionId = state.sessionId;
+    if (oldSessionId) {
+      if (!state.ancestorSessionIds.includes(oldSessionId)) state.ancestorSessionIds.push(oldSessionId);
+      delete state.sessionId;
+      await this.deps.acp?.archiveSession(oldSessionId).catch(() => undefined);
+    }
     state.generation += 1;
     state.rounds = 0;
     state.tokens = open * 60 + prefs * 30;
     this.writeState(state);
-    this.llmFingerprints.clear();
+    this.lastAcpFingerprint = '';
     this.log({
       generation: state.generation,
       action: 'regenerate',
-      summary: `Gen ${from} → Gen ${state.generation}${reason === 'auto' ? '（上下文达到阈值）' : ''}：从 SQLite 重载 ${open} 个事项与 ${prefs} 条偏好，没有打断你。`,
+      summary: `Gen ${from} → Gen ${state.generation}${reason === 'auto' ? '（上下文达到阈值）' : ''}：已归档旧代管家会话并从 SQLite 重载 ${open} 个事项与 ${prefs} 条偏好。`,
       actor: reason === 'manual' ? 'user' : 'steward'
     });
     this.changed();
-    return this.snapshot();
+    return this.snapshotWithModel();
   }
 
   setMode(mode: StewardTriggerMode) {
     const state = this.readState();
     state.mode = mode;
+    if (mode === 'manual_only') state.autoTrack = false;
     this.writeState(state);
+    this.syncTimers();
     this.changed();
     return this.snapshot();
   }
@@ -589,7 +1284,7 @@ export class BoardStewardService {
     if (!clean) throw new RuntimeError('EMPTY_STEWARD_PREFERENCE', '纠偏内容不能为空', 400);
     const pref = this.deps.store.addPref(clean);
     this.log({ action: 'correction', summary: `「${clean}」已写入持久偏好，换代后继续遵守。`, actor: 'user' });
-    this.llmFingerprints.clear();
+    this.lastAcpFingerprint = '';
     this.changed();
     this.notifyActivity(true);
     return pref;
@@ -598,6 +1293,51 @@ export class BoardStewardService {
   deletePreference(id: string) {
     if (!this.deps.store.deletePref(id)) throw new RuntimeError('STEWARD_PREFERENCE_NOT_FOUND', '偏好不存在', 404);
     this.changed();
+    return this.snapshot();
+  }
+
+  async applyProposal(id: string, force = false): Promise<WorkstreamsSnapshot> {
+    const proposal = this.deps.store.getProposal(id);
+    if (!proposal) throw new RuntimeError('STEWARD_PROPOSAL_NOT_FOUND', '建议不存在', 404);
+    if (proposal.status !== 'pending') return this.snapshotWithModel();
+
+    if (proposal.kind === 'close_workstreams') {
+      for (const wsId of proposal.workstreamIds ?? []) {
+        if (this.deps.store.getWorkstream(wsId)?.status === 'open') {
+          this.close(wsId, force);
+        }
+      }
+    } else if (proposal.kind === 'reopen_workstreams') {
+      for (const wsId of proposal.workstreamIds ?? []) {
+        if (this.deps.store.getWorkstream(wsId)?.status === 'done') {
+          this.reopen(wsId);
+        }
+      }
+    } else if (proposal.kind === 'rename_workstream' && proposal.workstreamIds?.[0] && proposal.targetTitle) {
+      this.update(proposal.workstreamIds[0], { title: proposal.targetTitle });
+    } else if (proposal.kind === 'archive_sessions') {
+      for (const sid of proposal.sessionIds ?? []) {
+        await this.deps.archiveSession?.(sid).catch(() => undefined);
+      }
+      this.log({
+        action: 'archive_sessions',
+        actor: 'user',
+        summary: `你确认归档了 ${(proposal.sessionIds ?? []).length} 条会话（可在归档列表随时恢复）。`
+      });
+    }
+
+    this.deps.store.resolveProposal(id, 'applied');
+    this.changed();
+    return this.snapshotWithModel();
+  }
+
+  dismissProposal(id: string): WorkstreamsSnapshot {
+    const proposal = this.deps.store.getProposal(id);
+    if (!proposal) throw new RuntimeError('STEWARD_PROPOSAL_NOT_FOUND', '建议不存在', 404);
+    if (proposal.status === 'pending') {
+      this.deps.store.resolveProposal(id, 'dismissed');
+      this.changed();
+    }
     return this.snapshot();
   }
 
@@ -703,7 +1443,8 @@ export class BoardStewardService {
       const ws = this.requireWorkstream(diff.workstreamId);
       store.saveWorkstream({ ...ws, status: undo ? 'dismissed' : 'open' });
     } else if (diff.type === 'ignore') {
-      const ignored = new Set(store.getJson<string[]>(IGNORED_KEY, []));
+      const ignoreKey = diff.entityKind === 'session' ? IGNORED_SESSIONS_KEY : IGNORED_KEY;
+      const ignored = new Set(store.getJson<string[]>(ignoreKey, []));
       const restored = store.getJson<Record<string, string>>(IGNORE_RESTORE_KEY, {})[entry.id];
       if (undo) {
         ignored.delete(diff.taskId);
@@ -712,12 +1453,11 @@ export class BoardStewardService {
           store.saveWorkstream({ ...store.getWorkstream(wsId)!, status: 'open' });
         } else {
           const ws = store.createWorkstream({ title: shortTitle(diff.title), ball: 'ready_to_close', stage: '建议完结', progress: '一次性问答，由你决定是否保留。', nextAction: '确认没有遗留，就可以完结' });
-          store.addLink({ workstreamId: ws.id, entityKind: 'task', entityId: diff.taskId, role: 'primary', linkedBy: 'user' });
+          store.addLink({ workstreamId: ws.id, entityKind: diff.entityKind ?? 'task', entityId: diff.taskId, role: 'primary', linkedBy: 'user' });
           wsId = ws.id;
         }
-        store.setJson(IGNORED_KEY, [...ignored]);
+        store.setJson(ignoreKey, [...ignored]);
         store.setLogReverted(id, true);
-        // 记下新事项 ID，供「恢复」时再收起。
         this.rewriteIgnoreDiff(entry, wsId);
         this.changed();
         this.notifyActivity(true);
@@ -729,18 +1469,16 @@ export class BoardStewardService {
         const ws = store.getWorkstream(restoreId);
         if (ws) store.saveWorkstream({ ...ws, status: 'dismissed' });
       }
-      store.setJson(IGNORED_KEY, [...ignored]);
+      store.setJson(ignoreKey, [...ignored]);
     }
     store.setLogReverted(id, undo);
     this.changed();
-    // 归并关系变了，球权 / 下一步 / 直连卡片要按新的归属重新推导。
     this.notifyActivity(true);
     return this.snapshot();
   }
 
   private rewriteIgnoreDiff(entry: StewardLogEntry, workstreamId?: string) {
     if (!workstreamId || entry.diff?.type !== 'ignore') return;
-    // 日志只追加不改写：单独记录「撤销忽略时新建的事项」，供「恢复」时再收起。
     const mapping = this.deps.store.getJson<Record<string, string>>(IGNORE_RESTORE_KEY, {});
     mapping[entry.id] = workstreamId;
     this.deps.store.setJson(IGNORE_RESTORE_KEY, mapping);
@@ -755,8 +1493,9 @@ export class BoardStewardService {
     const cardTitles = store.getJson<Record<string, string>>(CARD_TITLES_KEY, {});
     const workstreams: WorkstreamView[] = store.listWorkstreams()
       .map(ws => {
-        const wsTasks: WorkstreamTaskView[] = links
-          .filter(link => link.workstreamId === ws.id && link.entityKind === 'task')
+        const wsLinks = links.filter(link => link.workstreamId === ws.id);
+        const wsTasks: WorkstreamTaskView[] = wsLinks
+          .filter(link => link.entityKind === 'task')
           .map(link => tasks.get(link.entityId))
           .filter((task): task is AssistantTask => Boolean(task))
           .map(task => ({
@@ -769,9 +1508,27 @@ export class BoardStewardService {
             ...(task.sessionId ? { sessionId: task.sessionId } : {}),
             updatedAt: task.updatedAt
           }));
+        const boundSessionIds = new Set(wsTasks.map(task => task.sessionId).filter((id): id is string => Boolean(id)));
+        const wsSessions: WorkstreamSessionView[] = wsLinks
+          .filter(link => link.entityKind === 'session')
+          .map(link => this.cachedSessions.get(link.entityId))
+          .filter((session): session is Session => session !== undefined && !isStewardSession(session) && !boundSessionIds.has(session.id))
+          .map(session => ({
+            id: session.id,
+            title: sessionTitle(session),
+            state: session.state,
+            ...(session.interruptIntent ? { interruptIntent: session.interruptIntent } : {}),
+            agentId: session.agentId,
+            cwd: session.cwd,
+            ...(session.model ? { model: session.model } : {}),
+            ...(session.source ? { source: session.source } : {}),
+            updatedAt: session.updatedAt,
+            ...(session.lastMessageAt ? { lastMessageAt: session.lastMessageAt } : {})
+          }));
         return {
           ...ws,
           tasks: wsTasks,
+          sessions: wsSessions,
           pendingCards: ws.cardIds.map(key => ({ ...splitCardKey(key), title: cardTitles[key] ?? '' }))
         };
       });
@@ -779,9 +1536,18 @@ export class BoardStewardService {
       ? { ...entry, diff: { ...entry.diff, workstreamId: restore[entry.id] } }
       : entry));
     const steward: StewardState = {
+      enabled: state.enabled,
+      autoTrack: state.autoTrack,
+      includeRegularSessions: state.includeRegularSessions,
+      ...(state.confirmedAt ? { confirmedAt: state.confirmedAt } : {}),
+      ...(state.sessionId ? { sessionId: state.sessionId } : {}),
+      ancestorSessionIds: state.ancestorSessionIds,
+      ...(state.agentId ? { agentId: state.agentId } : {}),
+      sessionState: !state.enabled ? 'off' : this.syncing ? 'thinking' : 'idle',
+      acp: Boolean(this.deps.acp),
       generation: state.generation,
-      model: 'rules',
-      llm: false,
+      model: state.model ?? 'rules',
+      llm: Boolean(this.deps.acp && state.enabled),
       rounds: state.rounds,
       maxRounds: MAX_ROUNDS,
       contextPercent: this.contextPercent(state),
@@ -789,23 +1555,63 @@ export class BoardStewardService {
       dailyBudget: DAILY_BUDGET,
       mode: state.mode,
       syncing: this.syncing,
-      ...(state.lastSyncAt ? { lastSyncAt: state.lastSyncAt } : {})
+      ...(state.lastSyncAt ? { lastSyncAt: state.lastSyncAt } : {}),
+      ...(state.lastError ? { lastError: state.lastError } : {}),
+      usage: EMPTY_USAGE,
+      availableAgents: []
     };
-    return { workstreams, steward, prefs: store.listPrefs(), logs };
+    return {
+      workstreams,
+      steward,
+      prefs: store.listPrefs(),
+      logs,
+      proposals: store.listProposals(20)
+    };
   }
 
   async snapshotWithModel(): Promise<WorkstreamsSnapshot> {
+    if (this.deps.listSessions) {
+      const sessions = await Promise.resolve(this.deps.listSessions()).catch(() => []);
+      this.cachedSessions = new Map(sessions.map(session => [session.id, session]));
+    }
     const snap = this.snapshot();
-    const model = this.deps.llm ? await this.deps.llm.model().catch(() => undefined) : undefined;
-    return { ...snap, steward: { ...snap.steward, model: model ?? 'rules', llm: Boolean(model) } };
+    if (!this.deps.acp) return snap;
+
+    const [agents, liveSession, usage] = await Promise.all([
+      this.deps.acp.listAgents().catch(() => [] as StewardAgentOption[]),
+      snap.steward.sessionId ? this.deps.acp.getSession(snap.steward.sessionId).catch(() => undefined) : Promise.resolve(undefined),
+      (() => {
+        const ids = [...new Set([
+          ...(snap.steward.sessionId ? [snap.steward.sessionId] : []),
+          ...snap.steward.ancestorSessionIds
+        ])];
+        return ids.length ? this.deps.acp!.getUsage(ids, today()).catch(() => EMPTY_USAGE) : Promise.resolve(EMPTY_USAGE);
+      })()
+    ]);
+
+    const resolvedAgent = (snap.steward.agentId ? agents.find(a => a.id === snap.steward.agentId) : undefined)
+      ?? (liveSession ? agents.find(a => a.id === liveSession.agentId) : undefined)
+      ?? agents[0];
+    const sessionBusy = liveSession ? isSessionRunning(liveSession) : false;
+
+    return {
+      ...snap,
+      steward: {
+        ...snap.steward,
+        ...(resolvedAgent ? { agentId: resolvedAgent.id, agentName: resolvedAgent.name } : {}),
+        model: liveSession?.model ?? (snap.steward.model !== 'rules' ? snap.steward.model : resolvedAgent?.model ?? resolvedAgent?.name ?? 'rules'),
+        llm: Boolean(resolvedAgent),
+        acp: true,
+        syncing: snap.steward.syncing || sessionBusy,
+        sessionState: !snap.steward.enabled ? 'off' : liveSession?.state ?? (snap.steward.syncing ? 'thinking' : 'idle'),
+        usage,
+        availableAgents: agents
+      }
+    };
   }
 }
 
-/** cardIds 形如 `builtin:ask-user-question:<instanceId>`：插件 ID 自带冒号，按已知前缀拆分。 */
-export function splitCardKey(key: string): { pluginId: string; instanceId: string; title: string } {
-  for (const prefix of ['builtin:ask-user-question', 'builtin:confirm-action']) {
-    if (key.startsWith(`${prefix}:`)) return { pluginId: prefix, instanceId: key.slice(prefix.length + 1), title: '' };
-  }
+export function splitCardKey(key: string): { pluginId: string; instanceId: string } {
   const index = key.lastIndexOf(':');
-  return index > 0 ? { pluginId: key.slice(0, index), instanceId: key.slice(index + 1), title: '' } : { pluginId: key, instanceId: '', title: '' };
+  return index > 0 ? { pluginId: key.slice(0, index), instanceId: key.slice(index + 1) } : { pluginId: key, instanceId: '' };
 }

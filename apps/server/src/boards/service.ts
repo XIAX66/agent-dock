@@ -8,6 +8,7 @@ import {
   compareOrderKeys,
   generateKeyBetween,
   generateNKeysBetween,
+  isStewardSession,
   makeId,
   now,
   RuntimeError,
@@ -428,7 +429,7 @@ export class BoardService {
       columnSpecs = DEFAULT_STATUS_COLUMNS;
     } else if (template === 'project') {
       const projects = await this.runtime.listProjects();
-      const sessions = await this.runtime.listSessions();
+      const sessions = (await this.runtime.listSessions()).filter(s => !isStewardSession(s));
       const cwds = [...projects.map(p => p.cwd), ...sessions.map(s => s.cwd)];
       columnSpecs = buildProjectTemplateColumns(cwds);
     } else {
@@ -1062,10 +1063,11 @@ export class BoardService {
     const columns = this.repos.boards.listColumns(board.id);
     const persistedItems = this.repos.boards.listItems(board.id);
 
-    const [sessions, agents] = await Promise.all([
+    const [allSessions, agents] = await Promise.all([
       this.runtime.listSessions(),
       this.runtime.listAgents(true)
     ]);
+    const sessions = allSessions.filter(s => !isStewardSession(s));
     const agentNames = new Map(agents.map(a => [a.id, a.name]));
     const sessionById = new Map(sessions.map(s => [s.id, s]));
     const tasks = this.assistant?.listTasks() ?? [];

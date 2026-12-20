@@ -1,13 +1,17 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { WorkstreamView } from '@agent-dock/agent-dock-shared';
+import { isStewardSession, STEWARD_SESSION_SOURCE, type WorkstreamView } from '@agent-dock/agent-dock-shared';
 import {
   ballTone,
   countWorkstreams,
+  formatCompactTokens,
   groupOf,
   groupWorkstreams,
   logVerb,
   mentionFromWorkstream,
   passesFilter,
+  sessionStateLabel,
   stewardModelLabel,
   taskStateLabel
 } from './workstream-model';
@@ -34,6 +38,7 @@ function ws(id: string, overrides: Partial<WorkstreamView> = {}): WorkstreamView
     createdAt: '2026-12-01T00:00:00.000Z',
     updatedAt: '2026-12-10T00:00:00.000Z',
     tasks: [],
+    sessions: [],
     pendingCards: [],
     ...overrides
   };
@@ -41,7 +46,7 @@ function ws(id: string, overrides: Partial<WorkstreamView> = {}): WorkstreamView
 
 const branch = (unmerged: boolean) => [{ kind: 'branch' as const, label: 'feat/x', unmerged, aheadCount: unmerged ? 2 : 0 }];
 
-describe('事项总览模型', () => {
+describe('事项总览模型与管家 / 收件箱防回归守卫', () => {
   const list = [
     ws('decide', { ball: 'user_decision', lastActivityAt: '2026-12-09T00:00:00.000Z' }),
     ws('merge', { ball: 'user_review_merge', deliverables: branch(true), lastActivityAt: '2026-12-08T00:00:00.000Z' }),
@@ -86,7 +91,7 @@ describe('事项总览模型', () => {
     expect(mentionFromWorkstream(ws('n', { stage: '', branch: 'dev/n' }))).toEqual({ id: 'n', title: '事项 n', branch: 'dev/n' });
   });
 
-  it('便签状态、日志动词与模型标签的人话文案', () => {
+  it('便签/普通会话状态、Token 格式化、日志动词与管家会话识别', () => {
     expect(taskStateLabel({ state: 'closed', outcome: 'accepted' }, zh)).toEqual({ text: '已验收', attn: false, done: true });
     expect(taskStateLabel({ state: 'closed' }, zh).text).toBe('已取消');
     expect(taskStateLabel({ state: 'review' }, zh)).toMatchObject({ attn: true });
@@ -95,9 +100,44 @@ describe('事项总览模型', () => {
     expect(taskStateLabel({ state: 'needs_user', stopReason: 'failed' }, zh)).toEqual({ text: '出错了', attn: true, done: false, danger: true });
     expect(taskStateLabel({ state: 'needs_user', stopReason: 'timeout' }, zh).text).toBe('超时了');
     expect(taskStateLabel({ state: 'needs_user', stopReason: 'user_stopped' }, zh)).toMatchObject({ text: '已暂停', attn: true });
+
+    expect(sessionStateLabel({ state: 'waiting_for_permission' }, zh)).toEqual({ text: '等你审批', attn: true, done: false });
+    expect(sessionStateLabel({ state: 'failed' }, zh)).toEqual({ text: '出错了', attn: true, done: false, danger: true });
+    expect(sessionStateLabel({ state: 'interrupted', interruptIntent: 'user' }, zh)).toMatchObject({ text: '已暂停', attn: true });
+    expect(sessionStateLabel({ state: 'thinking' }, zh)).toMatchObject({ text: '运行中', attn: false });
+    expect(sessionStateLabel({ state: 'completed' }, zh)).toEqual({ text: '已完成', attn: false, done: true });
+
+    expect(formatCompactTokens(0)).toBe('0');
+    expect(formatCompactTokens(420)).toBe('420');
+    expect(formatCompactTokens(1_540)).toBe('1.5k');
+    expect(formatCompactTokens(48_200)).toBe('48k');
+    expect(formatCompactTokens(1_250_000)).toBe('1.25M');
+
+    expect(isStewardSession({ source: STEWARD_SESSION_SOURCE })).toBe(true);
+    expect(isStewardSession({ source: 'web' })).toBe(false);
+    expect(isStewardSession(undefined)).toBe(false);
+
     expect(logVerb('regenerate', zh)).toBe('静默换代');
+    expect(logVerb('link_session', zh)).toBe('归并会话');
+    expect(logVerb('toggle_off', zh)).toBe('关闭管家');
+    expect(logVerb('propose_action', zh)).toBe('提出建议');
     expect(logVerb('custom_action', zh)).toBe('custom_action');
     expect(stewardModelLabel('rules', false, zh)).toBe('规则引擎');
     expect(stewardModelLabel('gemini-flash', true, zh)).toBe('gemini-flash');
+  });
+
+  it('静态守卫：App.tsx 严格过滤管家会话；SessionPane 0 卡片常驻收件箱入口；DecisionInboxPanel 含空态与刷新', () => {
+    const appSrc = readFileSync(resolve(__dirname, '../App.tsx'), 'utf8');
+    expect(appSrc).toContain('isStewardSession');
+    expect(appSrc).toContain('ordinarySortedSessions');
+    expect(appSrc).toContain('onOpenStewardInPane');
+
+    const paneSrc = readFileSync(resolve(__dirname, '../SessionPane.tsx'), 'utf8');
+    expect(paneSrc).toContain('testId="decision-inbox-trigger"');
+    expect(paneSrc).not.toContain('(inboxPendingTotal > 0 || inboxOpen)');
+
+    const inboxSrc = readFileSync(resolve(__dirname, '../decision-inbox/DecisionInboxPanel.tsx'), 'utf8');
+    expect(inboxSrc).toContain('data-testid="decision-inbox-empty"');
+    expect(inboxSrc).toContain('data-testid="decision-inbox-refresh"');
   });
 });

@@ -9,13 +9,25 @@ import {
   BUILTIN_CONFIRM_ACTION_PLUGIN_ID,
   DECISION_INBOX_HIGH_RISK_STALE_AFTER_TURNS,
   DECISION_INBOX_STALE_AFTER_TURNS,
+  isStewardSession,
+  STEWARD_SESSION_SOURCE,
   type Session,
   type TaskRecord
 } from '@agent-dock/agent-dock-shared';
 import { OutputPluginService } from '../output-plugins/index.js';
 import type { AssistantTask } from '../assistant/types.js';
 import { staleThreshold } from './decision-inbox.js';
-import { BoardStewardService, cardMatches, CopilotHubService, CopilotHubStore, DecisionInboxService, similarity, splitCardKey } from './index.js';
+import {
+  BoardStewardService,
+  cardMatches,
+  CopilotHubService,
+  CopilotHubStore,
+  DecisionInboxService,
+  parseStewardDirective,
+  similarity,
+  splitCardKey,
+  type StewardAcpAdapter
+} from './index.js';
 import type { GitInfo } from './steward.js';
 import type { DecisionInboxCard } from './types.js';
 
@@ -245,19 +257,92 @@ function assistantTask(overrides: Partial<AssistantTask> & Pick<AssistantTask, '
   };
 }
 
-function stewardHarness(tasks: AssistantTask[], options: { git?: Record<string, GitInfo>; cards?: DecisionInboxCard[] } = {}) {
+function stewardHarness(
+  tasks: AssistantTask[],
+  options: {
+    git?: Record<string, GitInfo>;
+    cards?: DecisionInboxCard[];
+    sessions?: Session[];
+    mainSessionId?: string;
+    acp?: StewardAcpAdapter;
+    archiveSession?: (sessionId: string) => Promise<void>;
+    enable?: boolean;
+  } = {}
+) {
   const store = new CopilotHubStore(':memory:');
   const onChanged = vi.fn();
   const steward = new BoardStewardService({
     store,
     listTasks: () => tasks,
-    mainSessionId: () => SESSION,
+    ...(options.sessions ? { listSessions: () => options.sessions! } : {}),
+    ...(options.archiveSession ? { archiveSession: options.archiveSession } : {}),
+    mainSessionId: () => ('mainSessionId' in options ? options.mainSessionId : SESSION),
     pendingCards: async () => options.cards ?? [],
+    ...(options.acp ? { acp: options.acp } : {}),
     git: async cwd => options.git?.[cwd],
     onChanged
   });
+  if (options.enable !== false) {
+    // 既有业务测试直接启用总开关（显式确认），默认关闭的红线由专门用例独立验证。
+    void steward.updateConfig({ enabled: true, confirmed: true });
+  }
   cleanups.push(() => { steward.stop(); store.close(); });
   return { store, steward, onChanged };
+}
+
+function mockAcpAdapter(replyText = '已完成梳理。'): {
+  adapter: StewardAcpAdapter;
+  sessions: Map<string, Session>;
+  startSession: ReturnType<typeof vi.fn>;
+  sendTurn: ReturnType<typeof vi.fn>;
+  interrupt: ReturnType<typeof vi.fn>;
+  archiveSession: ReturnType<typeof vi.fn>;
+} {
+  const sessions = new Map<string, Session>();
+  let seqId = 0;
+  const startSession = vi.fn(async (input: Parameters<StewardAcpAdapter['startSession']>[0]) => {
+    seqId += 1;
+    const created: Session = {
+      id: `ses_steward_${seqId}`,
+      agentId: input.agentId,
+      state: 'idle',
+      cwd: input.cwd,
+      ...(input.model ? { model: input.model } : {}),
+      source: input.source,
+      sourceId: input.sourceId,
+      title: input.title,
+      runId: `run_st_${seqId}`,
+      createdAt: '2026-12-10T00:00:00.000Z',
+      updatedAt: '2026-12-10T00:00:00.000Z'
+    };
+    sessions.set(created.id, created);
+    return created;
+  });
+  const sendTurn = vi.fn(async () => ({ taskId: 'task_st_1', text: replyText, status: 'completed' }));
+  const interrupt = vi.fn(async () => undefined);
+  const archiveSession = vi.fn(async (id: string) => {
+    const s = sessions.get(id);
+    if (s) sessions.set(id, { ...s, archivedAt: '2026-12-10T01:00:00.000Z' });
+  });
+  const adapter: StewardAcpAdapter = {
+    listAgents: async () => [{ id: 'codex', name: 'Codex', model: 'gpt-5-mini' }],
+    getSession: async id => sessions.get(id),
+    startSession,
+    sendTurn,
+    interrupt,
+    stopSession: async () => undefined,
+    archiveSession,
+    getUsage: async () => ({
+      sessionInputTokens: 320,
+      sessionOutputTokens: 110,
+      sessionCacheReadTokens: 60,
+      sessionTotalTokens: 430,
+      todayTotalTokens: 430,
+      todayTurns: 1,
+      todayCostUsd: 0.0012
+    })
+  };
+  return { adapter, sessions, startSession, sendTurn, interrupt, archiveSession };
 }
 
 const wtGit = (branch: string, ahead: number): GitInfo => ({ repoRoot: '/repo', branch, defaultBranch: 'main', ahead });
@@ -373,7 +458,7 @@ describe('看板管家 BoardStewardService', () => {
     await steward.sync('manual');
     steward.addPreference('保持中文');
     const before = steward.snapshot();
-    const after = steward.regenerate('manual');
+    const after = await steward.regenerate('manual');
     expect(after.steward.generation).toBe(before.steward.generation + 1);
     expect(after.steward.rounds).toBe(0);
     expect(after.workstreams.map(ws => ws.id)).toEqual(before.workstreams.map(ws => ws.id));
@@ -389,11 +474,194 @@ describe('看板管家 BoardStewardService', () => {
     const { steward } = stewardHarness(tasks);
     let snapshot = await steward.sync('manual');
     expect(snapshot.workstreams).toEqual([]);
-    expect(snapshot.logs).toEqual([]);
+    expect(snapshot.logs.filter(l => l.action !== 'toggle_on')).toEqual([]);
     tasks[0]!.state = 'closed';
     snapshot = await steward.sync('manual');
     expect(snapshot.workstreams).toEqual([]);
-    expect(snapshot.logs.map(log => log.action)).toEqual(['ignore_ephemeral']);
+    expect(snapshot.logs.filter(l => l.action !== 'toggle_on').map(log => log.action)).toEqual(['ignore_ephemeral']);
+  });
+
+  it('默认全关 0 后台偷跑 Token；开启需显式确认；关闭立即中止 ACP 并 100% 无损保留快照与 Trace', async () => {
+    const tasks = [assistantTask({ id: 'atask_guard', title: '看板管家防偷跑验证', state: 'running' })];
+    const mock = mockAcpAdapter('梳理完成。\n\n```json steward-update\n{"workstreams":[],"proposals":[]}\n```');
+    const { steward } = stewardHarness(tasks, { acp: mock.adapter, enable: false });
+
+    // 1. 默认态全关
+    const initial = await steward.snapshotWithModel();
+    expect(initial.steward).toMatchObject({
+      enabled: false,
+      autoTrack: false,
+      includeRegularSessions: false,
+      sessionState: 'off',
+      acp: true
+    });
+
+    // 2. 启动 + 通知活动 + 自动 sync 均硬阻断：0 次 ACP 会话创建、0 次调用
+    steward.start();
+    steward.notifyActivity(true, 'task');
+    await steward.sync('event');
+    await steward.sync('periodic');
+    expect(mock.startSession).not.toHaveBeenCalled();
+    expect(mock.sendTurn).not.toHaveBeenCalled();
+    await expect(steward.sync('manual')).rejects.toMatchObject({ code: 'STEWARD_DISABLED' });
+    await expect(steward.chat('整理一下')).rejects.toMatchObject({ code: 'STEWARD_DISABLED' });
+
+    // 3. 未确认禁止开启总开关或自动追踪
+    await expect(steward.updateConfig({ enabled: true })).rejects.toMatchObject({ code: 'STEWARD_CONFIRMATION_REQUIRED' });
+    await expect(steward.updateConfig({ autoTrack: true })).rejects.toMatchObject({ code: 'STEWARD_CONFIRMATION_REQUIRED' });
+
+    // 4. 显式确认开启（仍保持仅手动）→ 手动梳理创建 source="steward" 托管 ACP 会话并上报真实 Token
+    await steward.updateConfig({ enabled: true, confirmed: true });
+    const synced = await steward.sync('manual');
+    expect(mock.startSession).toHaveBeenCalledTimes(1);
+    expect(mock.startSession.mock.calls[0]![0]).toMatchObject({ source: STEWARD_SESSION_SOURCE });
+    expect(mock.sendTurn).toHaveBeenCalledTimes(1);
+    expect(synced.workstreams).toHaveLength(1);
+    expect(synced.steward.sessionId).toBe('ses_steward_1');
+    expect(synced.steward.usage.sessionTotalTokens).toBe(430);
+    expect(synced.steward.usage.todayTotalTokens).toBe(430);
+    expect(isStewardSession(mock.sessions.get('ses_steward_1'))).toBe(true);
+
+    // 5. 关闭总开关 → 立即 interrupt 中止 + 100% 无损保留事项与历史 sessionId
+    const turnedOff = await steward.updateConfig({ enabled: false });
+    expect(mock.interrupt).toHaveBeenCalledWith('ses_steward_1');
+    expect(turnedOff.steward.enabled).toBe(false);
+    expect(turnedOff.steward.sessionId).toBe('ses_steward_1');
+    expect(turnedOff.workstreams).toHaveLength(1);
+
+    // 6. 随时可逆重新开启，复用既有快照与会话
+    const reopened = await steward.updateConfig({ enabled: true, confirmed: true });
+    expect(reopened.steward.enabled).toBe(true);
+    expect(reopened.workstreams).toHaveLength(1);
+    expect(reopened.steward.sessionId).toBe('ses_steward_1');
+  });
+
+  it('解耦主会话模式：无主会话时支持双源统一聚合普通会话、过滤 steward/归档/重复会话，且开关可逆无损', async () => {
+    const regularSessions: Session[] = [
+      {
+        id: 'ses_reg_perm',
+        agentId: 'codex',
+        state: 'waiting_for_permission',
+        cwd: '/repo/a',
+        title: '重构支付网关配置',
+        runId: 'r1',
+        createdAt: '2026-12-10T00:00:00.000Z',
+        updatedAt: '2026-12-10T00:05:00.000Z'
+      },
+      {
+        id: 'ses_reg_fail',
+        agentId: 'claude',
+        state: 'failed',
+        cwd: '/repo/b',
+        title: '排查新加坡节点超时',
+        runId: 'r2',
+        createdAt: '2026-12-10T00:01:00.000Z',
+        updatedAt: '2026-12-10T00:06:00.000Z'
+      },
+      {
+        id: 'ses_steward_hidden',
+        agentId: 'codex',
+        state: 'idle',
+        cwd: '/repo',
+        source: STEWARD_SESSION_SOURCE,
+        title: '看板管家 · Gen 1',
+        runId: 'r3',
+        createdAt: '2026-12-10T00:02:00.000Z',
+        updatedAt: '2026-12-10T00:02:00.000Z'
+      },
+      {
+        id: 'ses_bound_task',
+        agentId: 'codex',
+        state: 'thinking',
+        cwd: '/repo/c',
+        title: '已绑定便签的侧边会话',
+        runId: 'r4',
+        createdAt: '2026-12-10T00:03:00.000Z',
+        updatedAt: '2026-12-10T00:04:00.000Z'
+      }
+    ];
+    const tasks = [assistantTask({ id: 'atask_bound', title: '已绑定便签任务', sessionId: 'ses_bound_task', state: 'running' })];
+    const { steward } = stewardHarness(tasks, { sessions: regularSessions, mainSessionId: undefined });
+
+    // 默认未开启普通会话纳管时，只建立便签对应的 1 个事项
+    let snap = await steward.sync('manual');
+    expect(snap.workstreams).toHaveLength(1);
+
+    // 开启「纳管普通会话列表」后，自动纳管 ses_reg_perm 与 ses_reg_fail，同时排除 steward 会话与已绑定便签的重复会话
+    await steward.updateConfig({ includeRegularSessions: true });
+    snap = await steward.sync('manual');
+    expect(snap.workstreams).toHaveLength(3);
+    const permWs = snap.workstreams.find(ws => ws.sessions.some(s => s.id === 'ses_reg_perm'))!;
+    const failWs = snap.workstreams.find(ws => ws.sessions.some(s => s.id === 'ses_reg_fail'))!;
+    expect(permWs).toMatchObject({ ball: 'user_decision' });
+    expect(failWs).toMatchObject({ ball: 'blocked' });
+    expect(snap.workstreams.some(ws => ws.sessions.some(s => s.id === 'ses_steward_hidden'))).toBe(false);
+    expect(snap.workstreams.some(ws => ws.sessions.some(s => s.id === 'ses_bound_task'))).toBe(false);
+
+    // 关闭「纳管普通会话列表」后无损保留已有事项快照，但不再纳管新增普通会话
+    await steward.updateConfig({ includeRegularSessions: false });
+    regularSessions.push({
+      id: 'ses_reg_after_off',
+      agentId: 'codex',
+      state: 'completed',
+      cwd: '/repo/d',
+      title: '关闭后的新普通会话',
+      runId: 'r5',
+      createdAt: '2026-12-10T01:00:00.000Z',
+      updatedAt: '2026-12-10T01:05:00.000Z'
+    });
+    snap = await steward.sync('manual');
+    expect(snap.workstreams).toHaveLength(3);
+    expect(snap.workstreams.some(ws => ws.sessions.some(s => s.id === 'ses_reg_after_off'))).toBe(false);
+  });
+
+  it('管家对话纠偏走真实 ACP 会话并产出待确认建议卡：绝不静默完结，确认后才执行', async () => {
+    const tasks = [
+      assistantTask({ id: 'atask_ad', title: 'agent-dock 看板改造', state: 'running' }),
+      assistantTask({ id: 'atask_other', title: '个人笔记整理脚本', state: 'closed', outcome: 'accepted' })
+    ];
+    let targetWsId = '';
+    const mock = mockAcpAdapter();
+    mock.sendTurn.mockImplementation(async (_sid: string, displayPrompt: string) => {
+      if (displayPrompt.includes('完结掉')) {
+        return {
+          taskId: 'task_chat_1',
+          status: 'completed',
+          text: `已核查全部事项，发现 1 个非 agent-dock 事项可收尾。\n\n\`\`\`json steward-update\n${JSON.stringify({
+            workstreams: [],
+            proposals: [{
+              kind: 'close_workstreams',
+              summary: '完结 1 个非 agent-dock 事项',
+              reason: '符合你的指令，且无未合入分支',
+              workstreamIds: [targetWsId]
+            }]
+          })}\n\`\`\``
+        };
+      }
+      return { taskId: 'task_sync_1', status: 'completed', text: '常规梳理完成。' };
+    });
+
+    const { steward } = stewardHarness(tasks, { acp: mock.adapter });
+    const first = await steward.sync('manual');
+    targetWsId = first.workstreams.find(ws => ws.title.includes('个人笔记'))!.id;
+
+    const chatted = await steward.chat('完结掉 agent-dock 以外的事项');
+    expect(chatted.proposals).toHaveLength(1);
+    expect(chatted.proposals[0]).toMatchObject({ kind: 'close_workstreams', status: 'pending', workstreamIds: [targetWsId] });
+    // 未经用户点击确认，事项仍保持 open
+    expect(chatted.workstreams.find(ws => ws.id === targetWsId)!.status).toBe('open');
+
+    const applied = await steward.applyProposal(chatted.proposals[0]!.id);
+    expect(applied.proposals[0]!.status).toBe('applied');
+    expect(applied.workstreams.find(ws => ws.id === targetWsId)!.status).toBe('done');
+  });
+
+  it('parseStewardDirective 容错解析结构化指令与普通文本', () => {
+    expect(parseStewardDirective('纯文本回复')).toEqual({ workstreams: [], proposals: [], preferences: [] });
+    const parsed = parseStewardDirective('说明\n```json steward-update\n{"workstreams":[{"id":"ws_1","progress":"推进中"}],"proposals":[{"kind":"close_workstreams","summary":"收尾","workstreamIds":["ws_1"]}],"preferences":["中文回复"]}\n```');
+    expect(parsed.workstreams).toEqual([{ id: 'ws_1', progress: '推进中' }]);
+    expect(parsed.proposals).toHaveLength(1);
+    expect(parsed.preferences).toEqual(['中文回复']);
   });
 
   it('卡片只在共享至少 2 个词元时才按相似度挂到事项', () => {

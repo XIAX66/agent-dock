@@ -950,7 +950,6 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   const narrowViewport = useNarrowViewport();
   const inboxMode = panelModeFor(paneWidth, narrowViewport, 960);
   const hubToast = useHubToast(timelineWrapperRef);
-  const inboxPendingTotal = decisionInbox.active.length + decisionInbox.stale.length;
   // 胶囊是面板收起时的唯一入口；面板展开后底栏已有进度与发送，避免两个发送入口并存。
   const inboxCapsuleVisible = inboxEnabled && !inboxOpen && (decisionInbox.active.length > 0 || decisionInbox.ready.length > 0);
   useEffect(() => { setInboxOpen(false); setInboxFocusKey(undefined); }, [session.id]);
@@ -2742,12 +2741,12 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               </IconButton>
             </span>
           )}
-          {inboxEnabled && (inboxPendingTotal > 0 || inboxOpen) && (
+          {inboxEnabled && !secondary && (
             <IconButton
               testId="decision-inbox-trigger"
               label={decisionInbox.active.length > 0
                 ? L(`${decisionInbox.active.length} 项待拍板（${shortcutLabel('d', true)}）`, `${decisionInbox.active.length} decisions waiting (${shortcutLabel('d', true)})`)
-                : L(`待拍板（${shortcutLabel('d', true)}）`, `Decisions (${shortcutLabel('d', true)})`)}
+                : L(`待拍板 · 暂无待处理（${shortcutLabel('d', true)}）`, `Decisions · All caught up (${shortcutLabel('d', true)})`)}
               active={inboxOpen}
               onClick={() => setInboxOpen(open => !open)}
             >
