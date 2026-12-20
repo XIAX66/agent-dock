@@ -19,6 +19,7 @@ import { getDefaultThemeForMode, type CalloutKind, type CustomThemeMode, type Me
 import { HoverTooltip } from '../HoverTooltip';
 import { useT } from '../i18n';
 import { useActiveTheme, useResolvedTheme } from '../themes';
+import { registerDiagramHandle, registerRichTableHandle } from '../context-menu/dom-registries';
 import { copyTextToClipboard, downloadSvgMarkup } from './export-utils';
 import { getCachedMermaidSvg, renderMermaidSvg } from './mermaid-theme';
 import { sanitizeSvgMarkup } from './svg-sanitize';
@@ -250,10 +251,24 @@ export const RichTableBlock = memo(function RichTableBlock({
   children?: ReactNode;
 }) {
   const t = useT();
+  const wrapRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
+  const showSourceRef = useRef(showSource);
+  showSourceRef.current = showSource;
+  const rawMarkdownRef = useRef(rawMarkdown);
+  rawMarkdownRef.current = rawMarkdown;
   useTimeout(() => setCopied(false), copied ? 1_500 : undefined);
+
+  useEffect(() => {
+    if (staticExport || !wrapRef.current) return;
+    return registerRichTableHandle(wrapRef.current, {
+      getRawMarkdown: () => rawMarkdownRef.current?.trim() || serializeTableElementToMarkdown(tableRef.current),
+      isShowingSource: () => showSourceRef.current,
+      toggleSource: () => setShowSource(prev => !prev)
+    });
+  }, [staticExport]);
 
   if (staticExport) {
     return (
@@ -277,7 +292,7 @@ export const RichTableBlock = memo(function RichTableBlock({
   const mdText = showSource ? resolveMarkdown() : '';
 
   return (
-    <div className="ui-rich-table-wrap" data-testid="rich-table">
+    <div ref={wrapRef} className="ui-rich-table-wrap" data-testid="rich-table">
       <div className="ui-rich-table-actions">
         <HoverTooltip content={copied ? t('markdown.table.copied') : t('markdown.table.copyTooltip')}>
           <button
@@ -329,11 +344,35 @@ export const SvgDiagramBlock = memo(function SvgDiagramBlock({
   staticExport?: boolean;
 }) {
   const t = useT();
+  const wrapRef = useRef<HTMLDivElement>(null);
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
   useTimeout(() => setCopied(false), copied ? 1_500 : undefined);
 
   const sanitized = useMemo(() => sanitizeSvgMarkup(code), [code]);
+  const latestSvg = useRef({ sanitized, code, showSource, onOpenLightbox, alt: t('markdown.diagram.svgAlt') });
+  latestSvg.current = { sanitized, code, showSource, onOpenLightbox, alt: t('markdown.diagram.svgAlt') };
+
+  useEffect(() => {
+    if (staticExport || !wrapRef.current || !sanitized) return;
+    return registerDiagramHandle(wrapRef.current, {
+      kind: 'svg',
+      getSvgMarkup: () => latestSvg.current.sanitized || null,
+      getSourceCode: () => latestSvg.current.code,
+      openLightbox: () => {
+        if (!latestSvg.current.sanitized) return;
+        latestSvg.current.onOpenLightbox({
+          svgMarkup: latestSvg.current.sanitized,
+          alt: latestSvg.current.alt,
+          downloadName: 'diagram.svg',
+          kind: 'svg'
+        });
+      },
+      toggleSource: () => setShowSource(prev => !prev),
+      isShowingSource: () => latestSvg.current.showSource
+    });
+  }, [staticExport, sanitized]);
+
   if (!sanitized) return null;
 
   if (staticExport) {
@@ -361,7 +400,7 @@ export const SvgDiagramBlock = memo(function SvgDiagramBlock({
   };
 
   return (
-    <div className="ui-rich-media-block" data-testid="rich-svg-block">
+    <div ref={wrapRef} className="ui-rich-media-block" data-testid="rich-svg-block">
       <div className="ui-rich-floating-actions">
         <HoverTooltip
           content={showSource ? t('markdown.diagram.togglePreviewTooltip') : t('markdown.diagram.toggleSourceTooltip')}
@@ -444,6 +483,7 @@ export const MermaidDiagramBlock = memo(function MermaidDiagramBlock({
   staticExport?: boolean;
 }) {
   const t = useT();
+  const wrapRef = useRef<HTMLDivElement>(null);
   const activeTheme = useActiveTheme();
   const effectiveTheme = useMemo(() => {
     if (!themeMode || activeTheme.mode === themeMode) return activeTheme;
@@ -454,6 +494,29 @@ export const MermaidDiagramBlock = memo(function MermaidDiagramBlock({
   const [svg, setSvg] = useState<string | null>(() => getCachedMermaidSvg(code, effectiveTheme) ?? null);
   const [failed, setFailed] = useState(false);
   useTimeout(() => setCopied(false), copied ? 1_500 : undefined);
+
+  const latestMermaid = useRef({ svg, code, showSource, onOpenLightbox, alt: t('markdown.diagram.mermaidAlt') });
+  latestMermaid.current = { svg, code, showSource, onOpenLightbox, alt: t('markdown.diagram.mermaidAlt') };
+
+  useEffect(() => {
+    if (staticExport || !wrapRef.current) return;
+    return registerDiagramHandle(wrapRef.current, {
+      kind: 'mermaid',
+      getSvgMarkup: () => latestMermaid.current.svg,
+      getSourceCode: () => latestMermaid.current.code,
+      openLightbox: () => {
+        if (!latestMermaid.current.svg) return;
+        latestMermaid.current.onOpenLightbox({
+          svgMarkup: latestMermaid.current.svg,
+          alt: latestMermaid.current.alt,
+          downloadName: 'mermaid-diagram.svg',
+          kind: 'mermaid'
+        });
+      },
+      toggleSource: () => setShowSource(prev => !prev),
+      isShowingSource: () => latestMermaid.current.showSource
+    });
+  }, [staticExport, failed]);
 
   useEffect(() => {
     let cancelled = false;
@@ -542,7 +605,7 @@ export const MermaidDiagramBlock = memo(function MermaidDiagramBlock({
   }
 
   return (
-    <div className="ui-rich-media-block" data-testid="rich-mermaid-block">
+    <div ref={wrapRef} className="ui-rich-media-block" data-testid="rich-mermaid-block">
       <div className="ui-rich-floating-actions">
         <HoverTooltip
           content={showSource ? t('markdown.diagram.toggleDiagramTooltip') : t('markdown.diagram.toggleSourceTooltip')}

@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
 import type { ComposerEditorHandle, ComposerEditorProps } from './ComposerEditor';
+import { registerFilePasteHandler } from './context-menu/dom-registries';
 import {
   computeClampedTextareaHeight,
   createPlainComposerLiveState,
@@ -72,6 +73,12 @@ export const PlainComposerEditor = forwardRef<ComposerEditorHandle, ComposerEdit
       }
     }
   }, [props.value, props.hasTopBar]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    return registerFilePasteHandler(el, files => latest.current.onFiles(files));
+  }, []);
 
   useEffect(() => {
     const live = liveRef.current!;

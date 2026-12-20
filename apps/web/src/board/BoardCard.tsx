@@ -1,4 +1,4 @@
-import { memo, useRef, useState } from 'react';
+import { memo, useCallback, useRef, useState } from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import {
@@ -20,9 +20,11 @@ import {
 import type { Agent, BoardDensity, HydratedBoardColumn, HydratedBoardItem } from '../api';
 import { AgentIcon } from '../AgentIcon';
 import { HoverTooltip } from '../HoverTooltip';
+import { useContextMenuTrigger } from '../context-menu';
 import { formatWaitingAge } from '../companion/companion-model';
 import { useBi, useLocale } from '../i18n';
 import { BoardPopoverMenu } from './BoardPopoverMenu';
+import { buildBoardCardContextMenuSpec } from './board-card-menu';
 import {
   COLUMN_COLOR_STYLES,
   formatBoardElapsed,
@@ -91,6 +93,25 @@ export const BoardCardSurface = memo(function BoardCardSurface({
   const hasSupersession = Boolean(item.live.supersededBy || item.live.externalRef);
   const colStyle = columnBadge ? COLUMN_COLOR_STYLES[columnBadge.color] ?? COLUMN_COLOR_STYLES.zinc : undefined;
 
+  const handleCardContextMenu = useContextMenuTrigger(
+    useCallback(
+      point => {
+        if (isOverlay || !handlers) return null;
+        setMenuOpen(false);
+        return buildBoardCardContextMenuSpec({
+          item,
+          columns,
+          selected,
+          handlers,
+          point,
+          locale
+        });
+      },
+      [isOverlay, handlers, item, columns, selected, locale]
+    ),
+    { disabled: isOverlay || !handlers }
+  );
+
   return (
     <article
       data-board-card-id={item.id}
@@ -98,6 +119,7 @@ export const BoardCardSurface = memo(function BoardCardSurface({
       data-active-drawer={activeDrawer || undefined}
       data-dragging={dragging || undefined}
       data-landed={landed || undefined}
+      onContextMenu={handleCardContextMenu}
       onClick={event => {
         if (isOverlay || menuOpen) return;
         if (event.metaKey || event.ctrlKey) {

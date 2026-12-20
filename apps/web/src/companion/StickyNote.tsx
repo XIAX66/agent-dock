@@ -1,8 +1,10 @@
-import { memo, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, Check, ChevronUp, Clock, ExternalLink, Hourglass, ListChecks, LoaderCircle, MessageCircleHeart, PanelRightOpen, PawPrint, PencilLine, Play, RotateCcw, Server, Trash2, Unlink, X, Zap } from 'lucide-react';
+import { ArrowRight, Check, ChevronUp, Clock, Copy, ExternalLink, Fingerprint, Hourglass, ListChecks, LoaderCircle, MessageCircleHeart, PanelRightOpen, PawPrint, PencilLine, Play, RotateCcw, Server, Trash2, Unlink, X, Zap } from 'lucide-react';
 import { api, type Agent, type AssistantReview, type AssistantTask } from '../api';
 import { AgentIcon } from '../AgentIcon';
+import { useContextMenuTrigger, type ContextMenuEntry } from '../context-menu';
+import { copyText } from '../session-context-menu';
 import { elapsedText, resolveElapsed } from '../elapsed';
 import { workspaceLabel } from '../session-groups';
 import { useElapsedNow } from '../useElapsedNow';
@@ -159,6 +161,128 @@ export const StickyNote = memo(function StickyNote({ task, index, expanded, high
     nav.openTask(task, where);
   };
 
+  const handleNoteContextMenu = useContextMenuTrigger(useCallback((point, event) => {
+    const targetEl = event.target instanceof Element ? event.target : null;
+    // 阶段标题内联输入框留给场景 7（输入框右键菜单）
+    if (targetEl?.closest('input, textarea, a[href]')) return null;
+
+    const entries: ContextMenuEntry[] = [];
+    if (task.sessionId) {
+      entries.push(
+        {
+          kind: 'item',
+          id: 'note-open-session',
+          testId: 'cm-note-open',
+          label: bi('打开侧边会话', 'Open Side Session', locale),
+          icon: ExternalLink,
+          onSelect: () => openSession('primary')
+        },
+        {
+          kind: 'item',
+          id: 'note-open-pane',
+          testId: 'cm-note-open-pane',
+          label: bi('在副屏并排打开', 'Open in Split Pane', locale),
+          icon: PanelRightOpen,
+          onSelect: () => openSession('pane')
+        }
+      );
+    }
+    if (task.plan && !closed) {
+      entries.push({
+        kind: 'item',
+        id: 'note-start-plan',
+        testId: 'cm-note-start',
+        label: bi('按计划开工', 'Start Plan', locale),
+        icon: Play,
+        disabled: start.isPending,
+        onSelect: () => start.mutate()
+      });
+    }
+    entries.push({
+      kind: 'item',
+      id: 'note-ask-owner',
+      testId: 'cm-note-ask',
+      label: isNonMainOwner
+        ? bi(`问问${effectiveOwnerName}`, `Ask ${effectiveOwnerName}`, locale)
+        : bi(`问问${kittenName}`, `Ask ${kittenName}`, locale),
+      icon: MessageCircleHeart,
+      onSelect: () => ask()
+    });
+
+    entries.push(
+      { kind: 'separator' },
+      {
+        kind: 'item',
+        id: 'note-copy-title',
+        testId: 'cm-note-copy-title',
+        label: bi('复制便签标题', 'Copy Note Title', locale),
+        icon: Copy,
+        keepOpen: true,
+        onSelect: async ctx => {
+          const res = await copyText(displayTitle);
+          if (res.ok) {
+            ctx.notify(bi('已复制便签标题', 'Copied note title', locale), 'success');
+            ctx.close();
+            return;
+          }
+          ctx.showManualCopy(bi('复制便签标题', 'Copy Note Title', locale), displayTitle);
+        }
+      },
+      {
+        kind: 'item',
+        id: 'note-copy-id',
+        testId: 'cm-note-copy-id',
+        label: bi('复制便签 ID', 'Copy Note ID', locale),
+        icon: Fingerprint,
+        keepOpen: true,
+        onSelect: async ctx => {
+          const res = await copyText(task.id);
+          if (res.ok) {
+            ctx.notify(bi('已复制便签 ID', 'Copied note ID', locale), 'success');
+            ctx.close();
+            return;
+          }
+          ctx.showManualCopy(bi('复制便签 ID', 'Copy Note ID', locale), task.id);
+        }
+      }
+    );
+
+    if ((task.adopted && task.sessionId) || !closed) {
+      entries.push({ kind: 'separator' });
+      if (task.adopted && task.sessionId) {
+        entries.push({
+          kind: 'item',
+          id: 'note-release',
+          testId: 'cm-note-release',
+          label: bi('解除小猫接管', 'Release from Companion', locale),
+          icon: Unlink,
+          disabled: release.isPending,
+          onSelect: () => release.mutate()
+        });
+      }
+      if (!closed) {
+        entries.push({
+          kind: 'item',
+          id: 'note-cancel',
+          testId: 'cm-note-cancel',
+          label: bi('取消便签', 'Cancel Note', locale),
+          icon: Trash2,
+          danger: true,
+          disabled: cancel.isPending,
+          onSelect: () => cancel.mutate()
+        });
+      }
+    }
+
+    return {
+      id: `sticky-note-${task.id}`,
+      ariaLabel: bi(`便签「${displayTitle}」操作`, `Sticky note actions for ${displayTitle}`, locale),
+      testId: 'sticky-note-context-menu',
+      point,
+      entries
+    };
+  }, [task, closed, displayTitle, effectiveOwnerName, isNonMainOwner, kittenName, locale, start, release, cancel]));
+
   const live = task.state === 'running';
   // 便签上一直显示耗时：排队看等了多久，进行中每秒递增，待验收/已完成定格在执行结束。
   // 父级 now 每 30 秒推一次，实时部分由这里的定时器补齐。
@@ -204,7 +328,7 @@ export const StickyNote = memo(function StickyNote({ task, index, expanded, high
   </div>;
 
   return <div className="ui-note-slot" data-flip-id={task.id} data-expanded={expanded || undefined} style={{ '--i': index } as CSSProperties}>
-    <article ref={article} className={`ui-note ui-note-paper-${tone}`} data-live={live || undefined} style={style} aria-label={`${noteToneLabel[tone]}：${displayTitle}`}>
+    <article ref={article} onContextMenu={handleNoteContextMenu} className={`ui-note ui-note-paper-${tone}`} data-live={live || undefined} style={style} aria-label={`${noteToneLabel[tone]}：${displayTitle}`}>
       <span className="ui-note-tape" aria-hidden="true"/>
       <span ref={ring} className="ui-note-ring" aria-hidden="true"/>
       {closed && <span className="ui-note-stamp" data-fresh={freshStamp || undefined} aria-hidden="true">{task.outcome === 'cancelled' ? L("已取消", "Cancelled") : <><Check size={11} strokeWidth={3}/>{L("已验收", "Approved")}</>}</span>}

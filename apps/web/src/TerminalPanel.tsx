@@ -1,16 +1,24 @@
 import { Spinner } from './Loaders';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import { RefreshCw, Terminal as TerminalIcon } from 'lucide-react';
+import { ClipboardPaste, Copy, CornerDownRight, Eraser, RefreshCw, Terminal as TerminalIcon } from 'lucide-react';
 import '@xterm/xterm/css/xterm.css';
 import type { ExecutionEngineId } from './api';
+import {
+  desktopClipboardApi,
+  findSessionContextMenuScope,
+  useContextMenuTrigger,
+  type ContextMenuEntry
+} from './context-menu';
 import { getActiveAppDialog } from './dialog-store';
 import { HoverTooltip } from './HoverTooltip';
-import { useBi } from './i18n';
+import { bi, useBi, useLocale } from './i18n';
 import { buildSessionTerminalWsUrl, isRemoteNodeId } from './nodes/node-routing';
+import { copyText } from './session-context-menu';
 import { useDockStore, type TerminalTargetMode } from './store';
 import { attachTerminalTouchScroll } from './terminal-touch-scroll';
+import { shortcutLabel } from './useShortcuts';
 
 type ConnState = 'connecting' | 'open' | 'closed' | 'denied';
 
@@ -39,6 +47,7 @@ export function TerminalPanel({
   focusNonce?: number;
 }) {
   const L = useBi();
+  const locale = useLocale();
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -206,6 +215,134 @@ export function TerminalPanel({
       ? L(`${remoteNodePrefix}ssh ${sshHost} · 会话工作目录`, `${remoteNodePrefix}ssh ${sshHost} · Session Workspace`)
       : L(`${remoteNodePrefix}$SHELL -l · 会话工作目录`, `${remoteNodePrefix}$SHELL -l · Session Workspace`);
 
+  const handleTerminalContextMenu = useContextMenuTrigger(useCallback(point => {
+    const term = termRef.current;
+    if (!term) return null;
+    // TUI 鼠标捕获模式（vim / tmux / htop 等）不劫持右键，交还终端应用处理
+    if (term.modes?.mouseTrackingMode && term.modes.mouseTrackingMode !== 'none') {
+      return null;
+    }
+
+    const selection = term.hasSelection() ? term.getSelection() : '';
+    const hasSelection = Boolean(selection);
+    const scope = findSessionContextMenuScope(document.querySelector(`[data-session-pane="primary"]`));
+    const pasteShortcut = shortcutLabel('v');
+
+    const entries: ContextMenuEntry[] = [];
+    if (hasSelection) {
+      entries.push({
+        kind: 'item',
+        id: 'term-copy',
+        testId: 'cm-term-copy',
+        label: bi('复制', 'Copy', locale),
+        icon: Copy,
+        shortcut: shortcutLabel('c'),
+        keepOpen: true,
+        onSelect: async ctx => {
+          const res = await copyText(selection);
+          if (res.ok) {
+            ctx.notify(bi('已复制终端选区', 'Copied terminal selection', locale), 'success');
+            ctx.close();
+            return;
+          }
+          ctx.showManualCopy(bi('复制', 'Copy', locale), selection);
+        }
+      });
+      if (scope && scope.canQuote && !scope.isArchived) {
+        entries.push({
+          kind: 'item',
+          id: 'term-quote',
+          testId: 'cm-term-quote',
+          label: bi('引用到输入框', 'Quote to Input', locale),
+          icon: CornerDownRight,
+          onSelect: () => {
+            scope.onQuoteReply(`\`\`\`\n${selection.trim()}\n\`\`\``);
+          }
+        });
+      }
+      entries.push({ kind: 'separator' });
+    } else {
+      entries.push(
+        {
+          kind: 'item',
+          id: 'term-paste',
+          testId: 'cm-term-paste',
+          label: bi('粘贴', 'Paste', locale),
+          icon: ClipboardPaste,
+          shortcut: pasteShortcut,
+          disabled: state !== 'open',
+          onSelect: async ctx => {
+            try {
+              const desktopClip = desktopClipboardApi();
+              const text = desktopClip
+                ? await desktopClip.readText()
+                : (typeof navigator !== 'undefined' && navigator.clipboard?.readText
+                  ? await navigator.clipboard.readText()
+                  : null);
+              if (text === null) {
+                term.focus();
+                ctx.notify(
+                  bi(
+                    `当前环境不支持网页读取剪贴板，请按 ${pasteShortcut} 粘贴`,
+                    `Clipboard read unavailable — press ${pasteShortcut} to paste`,
+                    locale
+                  ),
+                  'info'
+                );
+                return;
+              }
+              if (text) {
+                term.focus();
+                term.paste(text);
+              }
+            } catch {
+              term.focus();
+              ctx.notify(
+                bi(
+                  `浏览器限制读取剪贴板，请直接按 ${pasteShortcut} 粘贴`,
+                  `Clipboard read blocked — press ${pasteShortcut} to paste`,
+                  locale
+                ),
+                'info'
+              );
+            }
+          }
+        },
+        { kind: 'separator' }
+      );
+    }
+
+    entries.push(
+      {
+        kind: 'item',
+        id: 'term-clear',
+        testId: 'cm-term-clear',
+        label: bi('清屏', 'Clear Terminal', locale),
+        icon: Eraser,
+        onSelect: () => {
+          term.clear();
+          term.focus();
+        }
+      },
+      {
+        kind: 'item',
+        id: 'term-reconnect',
+        testId: 'cm-term-reconnect',
+        label: bi('重连终端', 'Reconnect Terminal', locale),
+        icon: RefreshCw,
+        onSelect: () => setEpoch(value => value + 1)
+      }
+    );
+
+    return {
+      id: `terminal-${sessionId}`,
+      ariaLabel: bi('终端操作', 'Terminal Actions', locale),
+      testId: 'terminal-context-menu',
+      point,
+      entries
+    };
+  }, [locale, sessionId, state]));
+
   return <div data-testid="terminal-panel" data-terminal-mode={effectiveMode} className="flex h-full min-h-0 flex-col bg-[#18181b]">
     <div className="flex h-9 shrink-0 items-center gap-2 border-b border-[#27272a] px-3 text-[12px] text-[#a1a1aa]">
       <TerminalIcon size={13} className="shrink-0 text-[#d4d4d8]"/>
@@ -247,6 +384,6 @@ export function TerminalPanel({
         )}
       </span>
     </div>
-    <div ref={hostRef} className="min-h-0 flex-1 overflow-hidden overscroll-contain touch-pan-x px-2 py-1 [&_.xterm]:h-full"/>
+    <div ref={hostRef} onContextMenu={handleTerminalContextMenu} className="min-h-0 flex-1 overflow-hidden overscroll-contain touch-pan-x px-2 py-1 [&_.xterm]:h-full"/>
   </div>;
 }

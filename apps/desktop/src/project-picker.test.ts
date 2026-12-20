@@ -11,7 +11,7 @@ describe('桌面壳目录选择 bridge', () => {
   it('preload 暴露 projects.pickDirectory 与平台信息', () => {
     expect(preload).toContain("ipcRenderer.invoke('agentdock:desktop-projects:pick-directory')");
     expect(preload).toContain('platform: process.platform');
-    expect(preload).toContain('{ update, network, projects, notifications }');
+    expect(preload).toContain('{ update, network, projects, notifications, clipboard }');
   });
 
   it('主进程只在 macOS 弹系统目录选择器，并把绝对路径交回渲染进程', () => {
@@ -40,5 +40,22 @@ describe('桌面壳原生通知 bridge', () => {
     expect(main).toContain("win.webContents.send('agentdock:desktop-notification:click', { id, sessionId })");
     expect(main).toContain('app.dock?.bounce');
     expect(main).toContain('state.window.flashFrame(true)');
+  });
+});
+
+describe('桌面壳剪贴板粘贴桥接与原生逃生右键菜单', () => {
+  it('preload 暴露 clipboard.paste / pastePlainText / readText', () => {
+    expect(preload).toContain("ipcRenderer.invoke('agentdock:desktop-clipboard:paste')");
+    expect(preload).toContain("ipcRenderer.invoke('agentdock:desktop-clipboard:paste-plain-text')");
+    expect(preload).toContain("ipcRenderer.invoke('agentdock:desktop-clipboard:read-text')");
+  });
+
+  it('主进程注册剪贴板 IPC 与 webContents context-menu 原生逃生兜底', () => {
+    expect(main).toContain("ipcMain.handle('agentdock:desktop-clipboard:paste'");
+    expect(main).toContain('event.sender.paste()');
+    expect(main).toContain('event.sender.pasteAndMatchStyle()');
+    expect(main).toContain("ipcMain.handle('agentdock:desktop-clipboard:read-text'");
+    expect(main).toContain("win.webContents.on('context-menu'");
+    expect(main).toContain('win.webContents.inspectElement(params.x, params.y)');
   });
 });

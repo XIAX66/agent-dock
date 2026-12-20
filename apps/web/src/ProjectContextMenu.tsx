@@ -1,182 +1,163 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useMemo } from 'react';
 import { Archive, Copy, Pin, Plus, Trash2 } from 'lucide-react';
-import { copyText, placeContextMenu, type ContextMenuPoint } from './session-context-menu';
+import type { SystemOpenersResponse } from '@agent-dock/agent-dock-shared';
 import {
-  PROJECT_CONTEXT_MENU_HEIGHT,
-  PROJECT_CONTEXT_MENU_WIDTH,
+  buildFilePathMenuEntries,
+  CONTEXT_MENU_OPEN_EVENT,
+  ContextMenuSurface,
+  useContextMenu,
+  type ContextMenuEntry,
+  type ContextMenuSpec
+} from './context-menu';
+import { bi, useLocale } from './i18n';
+import {
   projectContextMenuEntries,
-  type ProjectContextMenuItem,
   type ProjectContextMenuTarget
 } from './project-context-menu';
-import { useDismissOnOutsidePointer } from './useDismissOnOutsidePointer';
-import { useBi, useLocale } from './i18n';
+import { copyText, type ContextMenuPoint } from './session-context-menu';
+import { usePreferredOpenerId } from './system-openers';
 
 /**
- * 侧栏项目分组行的右键菜单。
- *
- * 与 SessionContextMenu 保持一致的 portal、视口防裁切定位、键盘导航与剪贴板降级行为。
+ * 侧栏项目分组行的右键菜单（统一收敛至全局 ContextMenuSurface）：
+ * 新增「用默认编辑器打开工作区」「用其他应用打开 ▸」「在 Finder / 资源管理器中显示」。
  */
-export function ProjectContextMenu({ project, point, anchor, onClose, onNewSession, onTogglePin, onRemove, onNotice }: {
+export function ProjectContextMenu({
+  project,
+  point,
+  anchor,
+  openers,
+  canOpenLocally = false,
+  onRefreshOpeners,
+  onClose,
+  onNewSession,
+  onTogglePin,
+  onRemove,
+  onNotice
+}: {
   project: ProjectContextMenuTarget;
   point: ContextMenuPoint;
   anchor?: HTMLElement;
+  openers?: SystemOpenersResponse;
+  canOpenLocally?: boolean;
+  onRefreshOpeners?(): void;
   onClose(): void;
   onNewSession(): void;
   onTogglePin(): void;
   onRemove(): void;
-  onNotice(text: string): void;
+  onNotice(text: string, tone?: 'info' | 'success' | 'error'): void;
 }) {
-  const L = useBi();
   const locale = useLocale();
-  const root = useRef<HTMLDivElement>(null);
-  const manualRef = useRef<HTMLTextAreaElement>(null);
-  const [manual, setManual] = useState<{ label: string; value: string }>();
-  const [position, setPosition] = useState(() => placeContextMenu(
-    point,
-    { width: PROJECT_CONTEXT_MENU_WIDTH, height: PROJECT_CONTEXT_MENU_HEIGHT },
-    { width: window.innerWidth, height: window.innerHeight }
-  ));
-  const entries = projectContextMenuEntries(project, { locale });
-  const removeIcon = project.activeSessionCount > 0 ? Archive : Trash2;
-  const latestClose = useRef({ onClose, anchor });
-  latestClose.current = { onClose, anchor };
+  const preferredOpenerId = usePreferredOpenerId();
+  const { closeMenu: closeGlobalMenu } = useContextMenu();
 
-  const close = (restoreFocus = false) => {
-    const { onClose: closeNow, anchor: anchorNow } = latestClose.current;
-    closeNow();
-    if (restoreFocus) requestAnimationFrame(() => anchorNow?.focus());
-  };
+  useEffect(() => {
+    closeGlobalMenu();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(CONTEXT_MENU_OPEN_EVENT));
+    }
+  }, [closeGlobalMenu, project.cwd, point.x, point.y]);
 
-  useDismissOnOutsidePointer(root, true, () => close());
+  const spec = useMemo<ContextMenuSpec>(() => {
+    const rawEntries = projectContextMenuEntries(project, { locale });
+    const removeIcon = project.activeSessionCount > 0 ? Archive : Trash2;
 
-  useLayoutEffect(() => {
-    const rect = root.current?.getBoundingClientRect();
-    if (!rect) return;
-    setPosition(placeContextMenu(
+    const openWorkspaceEntries = !project.missing && canOpenLocally && openers
+      ? buildFilePathMenuEntries({
+          target: { path: project.cwd, isDirectory: true, source: 'explicit' },
+          locale,
+          canOpenLocally: true,
+          openers,
+          preferredOpenerId,
+          onRefreshOpeners,
+          includeHeader: false,
+          openWithSectionOnly: true
+        })
+      : [];
+
+    const entries: ContextMenuEntry[] = [];
+    let insertedOpeners = false;
+
+    for (const raw of rawEntries) {
+      if (raw.kind === 'separator') {
+        entries.push({ kind: 'separator' });
+        continue;
+      }
+
+      if (raw.action === 'copy-path') {
+        if (!insertedOpeners && openWorkspaceEntries.length > 0) {
+          insertedOpeners = true;
+          entries.push({ kind: 'separator' }, ...openWorkspaceEntries);
+        }
+        entries.push({
+          kind: 'item',
+          id: 'project-copy-path',
+          testId: 'project-menu-copy-path',
+          label: raw.label,
+          icon: Copy,
+          keepOpen: true,
+          onSelect: async ctx => {
+            if (!raw.value) {
+              ctx.close();
+              return;
+            }
+            const res = await copyText(raw.value);
+            if (res.ok) {
+              onNotice(bi('已复制项目路径', 'Copied project path', locale), 'success');
+              ctx.close();
+              return;
+            }
+            ctx.showManualCopy(raw.label, raw.value);
+          }
+        });
+        continue;
+      }
+
+      entries.push({
+        kind: 'item',
+        id: `project-${raw.action}`,
+        testId: `project-menu-${raw.action}`,
+        label: raw.label,
+        icon: raw.action === 'new-session' ? Plus : raw.action === 'pin' ? Pin : removeIcon,
+        danger: raw.danger,
+        onSelect: () => {
+          if (raw.action === 'new-session') onNewSession();
+          else if (raw.action === 'pin') onTogglePin();
+          else if (raw.action === 'remove') onRemove();
+        }
+      });
+    }
+
+    return {
+      id: `project-${project.cwd}`,
+      ariaLabel: bi(`${project.label} 的项目操作`, `Project actions for ${project.label}`, locale),
+      testId: 'project-context-menu',
       point,
-      { width: rect.width, height: rect.height },
-      { width: window.innerWidth, height: window.innerHeight }
-    ));
-  }, [point.x, point.y, manual]);
-
-  useEffect(() => {
-    if (manual) {
-      manualRef.current?.focus();
-      manualRef.current?.select();
-      return;
-    }
-    root.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
-  }, [manual]);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        close(true);
-        return;
-      }
-      if (event.key === 'Tab') {
-        event.preventDefault();
-        close(true);
-        return;
-      }
-      if (manual || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End')) return;
-      const buttons = [...(root.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])];
-      if (!buttons.length) return;
-      event.preventDefault();
-      const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
-      const next = event.key === 'Home'
-        ? 0
-        : event.key === 'End'
-          ? buttons.length - 1
-          : current < 0
-            ? (event.key === 'ArrowDown' ? 0 : buttons.length - 1)
-            : (current + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
-      buttons[next]?.focus();
+      anchor,
+      entries
     };
-    const onViewportChange = () => close();
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('scroll', onViewportChange, true);
-    window.addEventListener('resize', onViewportChange);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('scroll', onViewportChange, true);
-      window.removeEventListener('resize', onViewportChange);
-    };
-  }, [manual]);
+  }, [
+    project,
+    locale,
+    openers,
+    canOpenLocally,
+    preferredOpenerId,
+    onRefreshOpeners,
+    point,
+    anchor,
+    onNewSession,
+    onTogglePin,
+    onRemove,
+    onNotice
+  ]);
 
-  const runCopy = async (item: ProjectContextMenuItem) => {
-    if (!item.value) return;
-    const result = await copyText(item.value);
-    if (result.ok) {
-      onNotice(L('已复制项目路径', 'Copied project path'));
-      close();
-      return;
-    }
-    setManual({ label: item.label, value: item.value });
-  };
-
-  const choose = (item: ProjectContextMenuItem) => {
-    if (item.action === 'new-session') {
-      close();
-      onNewSession();
-      return;
-    }
-    if (item.action === 'pin') {
-      close();
-      onTogglePin();
-      return;
-    }
-    if (item.action === 'remove') {
-      close();
-      onRemove();
-      return;
-    }
-    void runCopy(item);
-  };
-
-  const iconFor = (action: ProjectContextMenuItem['action']) => {
-    if (action === 'new-session') return Plus;
-    if (action === 'pin') return Pin;
-    if (action === 'copy-path') return Copy;
-    return removeIcon;
-  };
-
-  const flippedUp = position.top < point.y - 10;
-  const flippedLeft = position.left < point.x - 10;
-  const placement = flippedUp
-    ? (flippedLeft ? 'bottom-end' : 'top-start')
-    : (flippedLeft ? 'top-end' : 'bottom-start');
-
-  return createPortal(<div
-    ref={root}
-    role="menu"
-    aria-label={L(`${project.label} 的项目操作`, `Project actions for ${project.label}`)}
-    data-placement={placement}
-    style={{ top: position.top, left: position.left, width: PROJECT_CONTEXT_MENU_WIDTH }}
-    onContextMenu={event => event.preventDefault()}
-    className="ui-popover fixed z-[70] rounded-xl border border-zinc-200 bg-white p-1.5 shadow-[0_16px_48px_rgba(24,24,27,.18)]"
-  >
-    {entries.map((entry, index) => {
-      if (entry.kind === 'separator') return <div key={`separator-${index}`} role="separator" className="my-1 border-t border-zinc-100"/>;
-      const Icon = iconFor(entry.action);
-      return <button
-        key={entry.action}
-        type="button"
-        role="menuitem"
-        tabIndex={-1}
-        onClick={() => choose(entry)}
-        className={`ui-press flex h-[32px] w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] transition-colors ${entry.danger ? 'text-red-600 hover:bg-red-50' : 'text-zinc-700 hover:bg-zinc-100'}`}
-      >
-        <Icon size={14} className={`shrink-0 ${entry.danger ? 'text-red-500' : 'text-zinc-500'}`}/>
-        <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-      </button>;
-    })}
-    {manual && <div className="mt-1 border-t border-zinc-100 px-1 pb-1 pt-2">
-      <div className="mb-1.5 text-[12px] text-red-600">{manual.label}{L('失败，请手动复制：', ' failed. Copy manually:')}</div>
-      <textarea ref={manualRef} readOnly value={manual.value} rows={3} aria-label={L('手动复制项目路径', 'Copy project path manually')} className="w-full resize-none rounded-md border border-zinc-200 bg-zinc-50 px-2 py-1.5 font-mono text-[12px] leading-4 text-zinc-700 outline-none"/>
-    </div>}
-  </div>, document.body);
+  return (
+    <ContextMenuSurface
+      spec={spec}
+      onClose={restoreFocus => {
+        onClose();
+        if (restoreFocus && anchor) requestAnimationFrame(() => anchor.focus());
+      }}
+      onNotify={(text, tone) => onNotice(text, tone)}
+    />
+  );
 }

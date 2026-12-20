@@ -83,10 +83,13 @@ import { useSessionDraftWriter } from './use-session-draft';
 import { useElapsedNow } from './useElapsedNow';
 import { SelectionQuotePopover } from './SelectionQuotePopover';
 import { OpenWorkspaceButton } from './OpenWorkspaceButton';
-import { TimelinePathContextMenu } from './TimelinePathContextMenu';
-import { evaluateLocalOpenEligibility, useSystemOpeners } from './system-openers';
-import { resolveTimelineContextMenuTarget, type TimelinePathTarget } from './timeline-path-context';
-import type { ContextMenuPoint } from './session-context-menu';
+import { evaluateLocalOpenEligibility, SYSTEM_OPENERS_QUERY_KEY, useSystemOpeners } from './system-openers';
+import {
+  registerMessageContextMeta,
+  registerSessionContextMenuScope,
+  type SessionContextMenuScope
+} from './context-menu';
+import { usePaperReadingAllowed } from './paper-reading/paper-access';
 import { TurnNavRail } from './TurnNavRail';
 import { normalizeQuotedText } from './selection-quote';
 import type { SelectionExportPayload } from './selection-image-export';
@@ -111,6 +114,39 @@ import {
 
 const TraceImageExportDialog = lazy(() => import('./TraceImageExportDialog'));
 const SelectionImageExportDialog = lazy(() => import('./SelectionImageExportDialog'));
+
+/** 将消息的原始 Markdown / turnId / sectionId 注册到弱引用表，供全局右键菜单场景 2 直接读取，不写大体积 DOM 属性。 */
+function MessageContextBoundary({
+  role,
+  rawMarkdown,
+  turnId,
+  sectionId,
+  exportable,
+  children
+}: {
+  role: 'assistant' | 'user';
+  rawMarkdown: string;
+  turnId: string;
+  sectionId: string;
+  exportable: boolean;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const metaRef = useRef({ role, rawMarkdown, turnId, sectionId, exportable });
+  metaRef.current = { role, rawMarkdown, turnId, sectionId, exportable };
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    return registerMessageContextMeta(el, {
+      get role() { return metaRef.current.role; },
+      get rawMarkdown() { return metaRef.current.rawMarkdown; },
+      get turnId() { return metaRef.current.turnId; },
+      get sectionId() { return metaRef.current.sectionId; },
+      get exportable() { return metaRef.current.exportable; }
+    });
+  }, []);
+  return <div ref={ref} style={{ display: 'contents' }}>{children}</div>;
+}
 
 /** 主会话输入框的占位：单独成组件，小猫改名或发送快捷键变更时只重渲染这一小块，不拖着整条时间线。 */
 function CompanionPlaceholder() {
@@ -574,8 +610,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   });
   const canQueryLocalOpeners = systemCapabilities.data !== undefined && systemCapabilities.data.accessKind !== 'session';
   const systemOpeners = useSystemOpeners(canQueryLocalOpeners);
-  const [timelinePathMenu, setTimelinePathMenu] = useState<{ target: TimelinePathTarget; point: ContextMenuPoint } | null>(null);
-  useEffect(() => { setTimelinePathMenu(null); }, [session.id]);
+  const paperReadingAllowed = usePaperReadingAllowed();
   const syncToast = useToast();
   const syncToastRef = useRef(syncToast);
   syncToastRef.current = syncToast;
@@ -1523,6 +1558,85 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     requestAnimationFrame(() => composerTextarea.current?.focus());
   };
 
+  const sessionContextMenuScopeRef = useRef<SessionContextMenuScope | null>(null);
+  sessionContextMenuScopeRef.current = {
+    sessionId: session.id,
+    cwd: session.cwd,
+    isArchived: Boolean(session.archivedAt),
+    canQuote: !session.archivedAt && !mainNeedsRestart,
+    canOpenLocally: localOpenEligibility.allowed,
+    remoteOnlyReason: !localOpenEligibility.allowed && (localOpenEligibility.reason === 'remote_node' || localOpenEligibility.reason === 'ssh')
+      ? localOpenEligibility.reason
+      : undefined,
+    openers: systemOpeners.data,
+    onRefreshOpeners: () => { void qc.invalidateQueries({ queryKey: SYSTEM_OPENERS_QUERY_KEY }); },
+    onQuoteReply: handleQuoteReply,
+    onRefillInput: text => {
+      if (composerTextarea.current) {
+        composerTextarea.current.setValue(text);
+      } else {
+        setPrompt(text);
+      }
+      requestAnimationFrame(() => composerTextarea.current?.focus());
+    },
+    onSearchInSession: query => {
+      setSearchOpen(true);
+      setSearchQuery(query);
+      setSearchIndex(0);
+      requestAnimationFrame(() => {
+        const input = searchInputRef.current;
+        if (!input) return;
+        input.focus();
+        input.select();
+      });
+    },
+    onExportSelectionImage: payload => setSelectionExportPayload(payload),
+    onOpenShareImageStudio: options => openShareImageStudio(options),
+    onEnterShareSelectMode: initialIds => enterShareSelectMode(initialIds),
+    onExportTrace: () => openAppDialog('export-trace', { sessionId: session.id }),
+    onOpenRawLog: () => {
+      if (onOpenRawLog) {
+        onOpenRawLog(session.id);
+      } else {
+        useDockStore.getState().openTab({
+          id: `raw:${session.id}`,
+          kind: 'raw',
+          anchorSessionId: session.id,
+          title: L('原始日志', 'Raw Logs')
+        }, session.id);
+      }
+    },
+    onOpenFilePreview: opts => useDockStore.getState().openFilePreview({ sessionId: session.id, ...opts }),
+    onOpenPaperReader: opts => useDockStore.getState().openPaperReader({ sessionId: session.id, ...opts }),
+    paperReadingAllowed
+  };
+
+  useEffect(() => {
+    const el = paneRootRef.current;
+    if (!el) return;
+    return registerSessionContextMenuScope(el, {
+      get sessionId() { return sessionContextMenuScopeRef.current!.sessionId; },
+      get cwd() { return sessionContextMenuScopeRef.current!.cwd; },
+      get isArchived() { return sessionContextMenuScopeRef.current!.isArchived; },
+      get canQuote() { return sessionContextMenuScopeRef.current!.canQuote; },
+      get canOpenLocally() { return sessionContextMenuScopeRef.current!.canOpenLocally; },
+      get remoteOnlyReason() { return sessionContextMenuScopeRef.current!.remoteOnlyReason; },
+      get openers() { return sessionContextMenuScopeRef.current!.openers; },
+      onRefreshOpeners: () => sessionContextMenuScopeRef.current?.onRefreshOpeners?.(),
+      onQuoteReply: text => sessionContextMenuScopeRef.current?.onQuoteReply(text),
+      onRefillInput: text => sessionContextMenuScopeRef.current?.onRefillInput(text),
+      onSearchInSession: query => sessionContextMenuScopeRef.current?.onSearchInSession(query),
+      onExportSelectionImage: payload => sessionContextMenuScopeRef.current?.onExportSelectionImage(payload),
+      onOpenShareImageStudio: options => sessionContextMenuScopeRef.current?.onOpenShareImageStudio(options),
+      onEnterShareSelectMode: initialIds => sessionContextMenuScopeRef.current?.onEnterShareSelectMode(initialIds),
+      onExportTrace: () => sessionContextMenuScopeRef.current?.onExportTrace(),
+      onOpenRawLog: () => sessionContextMenuScopeRef.current?.onOpenRawLog(),
+      onOpenFilePreview: opts => sessionContextMenuScopeRef.current?.onOpenFilePreview(opts),
+      onOpenPaperReader: opts => sessionContextMenuScopeRef.current?.onOpenPaperReader?.(opts),
+      get paperReadingAllowed() { return sessionContextMenuScopeRef.current!.paperReadingAllowed; }
+    });
+  }, []);
+
   const handleInteractOutputPlugin = useCallback(async (
     plugin: OutputPluginMetadata,
     spec: unknown,
@@ -2388,22 +2502,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       {actionError && <div className="flex items-center border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700"><span className="min-w-0 truncate">{actionError}</span><button className="ml-2 shrink-0" onClick={() => setActionError(undefined)} aria-label={L("关闭错误提示", "Dismiss error")}><X size={13}/></button></div>}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
-      <div ref={timelineWrapperRef} className="relative min-h-0 flex-1"><div ref={timelineScroll.containerRef} onScroll={timelineScroll.onScroll} onContextMenu={(event: ReactMouseEvent<HTMLDivElement>) => {
-        if (shareSelectMode) return;
-        const selectionText = typeof window !== 'undefined' ? window.getSelection()?.toString() : undefined;
-        const target = resolveTimelineContextMenuTarget({
-          target: event.target,
-          clientX: event.clientX,
-          clientY: event.clientY,
-          selectionText
-        });
-        if (!target) {
-          setTimelinePathMenu(null);
-          return;
-        }
-        event.preventDefault();
-        setTimelinePathMenu({ target, point: { x: event.clientX, y: event.clientY } });
-      }} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('[data-timeline-disclosure]')) timelineScroll.pauseFollowing(); }} className="absolute inset-0 overscroll-contain overflow-y-auto [overflow-anchor:none]"><div ref={timelineScroll.contentRef} data-enter-static={enteredWhileEventsLoading ? '' : undefined} className={`${enteredWhileEventsLoading ? '' : 'ui-timeline-fade'} mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6 sm:py-8 ${shareSelectMode ? 'pb-24 sm:pb-24' : ''} ${!events.isPending && !timeline.length ? 'flex min-h-full flex-col justify-center' : ''}`}>
+      <div ref={timelineWrapperRef} className="relative min-h-0 flex-1"><div ref={timelineScroll.containerRef} onScroll={timelineScroll.onScroll} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('[data-timeline-disclosure]')) timelineScroll.pauseFollowing(); }} className="absolute inset-0 overscroll-contain overflow-y-auto [overflow-anchor:none]"><div ref={timelineScroll.contentRef} data-enter-static={enteredWhileEventsLoading ? '' : undefined} className={`${enteredWhileEventsLoading ? '' : 'ui-timeline-fade'} mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6 sm:py-8 ${shareSelectMode ? 'pb-24 sm:pb-24' : ''} ${!events.isPending && !timeline.length ? 'flex min-h-full flex-col justify-center' : ''}`}>
         {shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length) ?<div className="space-y-5"><div className="h-4 w-3/4 ui-skeleton rounded bg-zinc-200"/><div className="h-4 w-1/2 ui-skeleton rounded bg-zinc-200"/><div className="h-20 ui-skeleton rounded-xl bg-zinc-100"/></div> : (timeline.length || visibleRecoveryCards.length > 0) ? <>{session.systemPrompt?.trim() && <div data-search-item-key={SYSTEM_PROMPT_SEARCH_KEY} data-search-active={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'true' : undefined} className={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'ui-search-active-item' : undefined}><SystemPromptBubble prompt={session.systemPrompt.trim()} forceOpen={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY}/></div>}{(() => {
           const matchedRecoveryIds = new Set<string>();
           const usageTurnByTaskId = new Map<string, NonNullable<typeof effectiveSessionUsage>['turns'][number]>();
@@ -2569,7 +2668,15 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                       const isSearchActive = activeSearchMatch?.itemKey === itemKey;
                       const taskId = typeof section.event.data.taskId === 'string' ? section.event.data.taskId : undefined;
                       const isUserLike = section.event.type === 'text' && section.event.data.role === 'user';
+                      const rawMessageText = typeof section.event.data.text === 'string' ? section.event.data.text : '';
                       const itemNode = (
+                        <MessageContextBoundary
+                          role={isUserLike ? 'user' : 'assistant'}
+                          rawMarkdown={rawMessageText}
+                          turnId={turn.turnId}
+                          sectionId={selectionId}
+                          exportable={exportable}
+                        >
                         <div data-search-item-key={itemKey} data-search-active={isSearchActive ? 'true' : undefined} className={isSearchActive ? 'ui-search-active-item' : undefined}>
                           <TimelineItem
                             event={section.event}
@@ -2599,6 +2706,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                             liveTerminalActive={!secondary && liveTerminalActive}
                           />
                         </div>
+                        </MessageContextBoundary>
                       );
                       return <div key={itemKey}>{renderSelectableSection(selectionId, exportable, itemNode, isUserLike ? '' : 'mt-1', isUserLike)}</div>;
                     }
@@ -2736,18 +2844,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
           onPauseFollowing={timelineScroll.pauseFollowing}
         />
         <ExitGate open={showScrollToBottom && !shareSelectMode} ms={150}><div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center"><button type="button" onClick={timelineScroll.scrollToBottom} className="ui-fab-in ui-press pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-zinc-200 bg-white text-zinc-600 shadow-[0_6px_18px_rgba(0,0,0,.13)] hover:-translate-y-0.5 hover:border-zinc-300 hover:text-zinc-900 active:scale-95" aria-label={L("回到最新消息", "Jump to latest")}><ArrowDown size={15}/></button></div></ExitGate><SelectionQuotePopover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode} canQuote={!session.archivedAt && !mainNeedsRestart} onQuote={handleQuoteReply} onExportImage={payload => setSelectionExportPayload(payload)}/>
-        {timelinePathMenu && (
-          <TimelinePathContextMenu
-            target={timelinePathMenu.target}
-            point={timelinePathMenu.point}
-            cwd={session.cwd}
-            canOpenLocally={localOpenEligibility.allowed}
-            remoteOnlyReason={!localOpenEligibility.allowed && (localOpenEligibility.reason === 'remote_node' || localOpenEligibility.reason === 'ssh') ? localOpenEligibility.reason : undefined}
-            openers={systemOpeners.data}
-            onClose={() => setTimelinePathMenu(null)}
-            onNotice={(text, tone) => syncToastRef.current.show(text, tone ?? 'info')}
-          />
-        )}</div>
+        </div>
       {!session.archivedAt && prompt.length > MAX_DRAFT_CHARS && <div role="status" className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-center text-[12px] text-amber-700">{L("草稿超过", "Draft exceeds ")} {MAX_DRAFT_CHARS.toLocaleString()}  {L("字符，超出部分不会保存，刷新后会丢失。", " chars; the excess will not be saved across refresh.")}</div>}
       {isRemoteNodeOffline ? (
         <div data-testid="remote-node-offline-bar" className="flex flex-wrap items-center justify-center gap-2 border-t border-zinc-200 bg-zinc-50/90 px-4 py-3 text-center text-xs text-zinc-600">

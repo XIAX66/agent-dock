@@ -165,15 +165,18 @@ describe('复制降级', () => {
 describe('菜单接线', () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const menuSource = readFileSync(join(here, 'SessionContextMenu.tsx'), 'utf8');
+  const surfaceSource = readFileSync(join(here, 'context-menu', 'ContextMenuSurface.tsx'), 'utf8');
   const app = readFileSync(join(here, 'App.tsx'), 'utf8');
   const titleSource = readFileSync(join(here, 'SessionTitleEditor.tsx'), 'utf8');
   const rowSource = app.slice(app.indexOf('function SessionRow'), app.indexOf('export default function App'));
 
-  it('菜单使用 role=menu/menuitem，并在 portal 里渲染，不会被侧栏 overflow 裁掉', () => {
-    expect(menuSource).toContain('role="menu"');
-    expect(menuSource).toContain('role="menuitem"');
-    expect(menuSource).toContain('createPortal');
-    expect(menuSource).toContain('document.body');
+  it('菜单通过统一 ContextMenuSurface 使用 role=menu/menuitem 并在 portal 里渲染，不会被侧栏 overflow 裁掉', () => {
+    expect(menuSource).toContain('ContextMenuSurface');
+    expect(surfaceSource).toContain('role="menu"');
+    expect(surfaceSource).toContain('role="menuitem"');
+    expect(surfaceSource).toContain('createPortal');
+    expect(surfaceSource).toContain('document.body');
+    expect(surfaceSource).toContain('z-[10020]');
   });
 
   it('归档菜单项复用现有的 quickArchiveController.open，而不是第二套确认逻辑', () => {
@@ -195,8 +198,9 @@ describe('菜单接线', () => {
     expect(app).toContain('renameRequest={renameRequest?.sessionId === session.id ? renameRequest.nonce : undefined}');
   });
 
-  it('右键、Shift+F10/菜单键和移动端长按都能打开同一个菜单', () => {
-    expect(app).toContain('onContextMenu={event => { event.preventDefault(); openContextMenu({ x: event.clientX, y: event.clientY }); }}');
+  it('右键（遵守逃生闸门）、Shift+F10/菜单键和移动端长按都能打开同一个菜单', () => {
+    expect(rowSource).toContain('shouldBypassEvent');
+    expect(rowSource).toContain('openContextMenu({ x: event.clientX, y: event.clientY })');
     expect(app).toContain('isContextMenuKeyboardEvent(event)');
     expect(app).toContain('onPointerDown={event => {');
     expect(app).toContain('}, 480);');

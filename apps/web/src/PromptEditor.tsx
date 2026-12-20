@@ -1,7 +1,8 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import CodeMirror, { EditorView } from '@uiw/react-codemirror';
 import { markdownLanguage } from '@codemirror/lang-markdown';
 import { Eye, Pencil } from 'lucide-react';
+import { registerRichEditableAdapter } from './context-menu/editable-adapter';
 import { useBi } from './i18n';
 import { MarkdownContent } from './MarkdownContent';
 import { AiTextAssistControl, useAiFlash } from './AiTextAssist';
@@ -34,6 +35,11 @@ export default function PromptEditor({ value, onChange, aiContext, resetKey }: {
   const L = useBi();
   const [mode, setMode] = useState<'edit' | 'preview'>('edit');
   const flash = useAiFlash();
+  const cmUnregisterRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    cmUnregisterRef.current?.();
+    cmUnregisterRef.current = null;
+  }, []);
   const extensions = useMemo(() => [
     ...baseExtensions,
     EditorView.contentAttributes.of({ 'aria-label': L('预注入 Prompt', 'Pre-injected prompt') })
@@ -69,7 +75,50 @@ export default function PromptEditor({ value, onChange, aiContext, resetKey }: {
       <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums pr-1 text-[12px] text-zinc-400">{L(`${value.length} 字`, `${value.length} chars`)}</span>
     </div>
     {mode === 'edit'
-      ? <CodeMirror theme="none" value={value} onChange={onChange} height="auto" minHeight="120px" maxHeight="360px" extensions={extensions} basicSetup={setup} indentWithTab={false} placeholder={L('例如：每轮结束时在合适的地方回复发起轮次的用户，并尽量 @ ta，回复尽量简短。', 'e.g. Reply to the user who started the turn when appropriate, @mention them if helpful, and keep responses concise.')}/>
+      ? <CodeMirror
+          theme="none"
+          value={value}
+          onChange={onChange}
+          onCreateEditor={view => {
+            cmUnregisterRef.current?.();
+            cmUnregisterRef.current = registerRichEditableAdapter(view.contentDOM, {
+              kind: 'codemirror',
+              isReadOnly: () => Boolean(view.state.readOnly),
+              isComposing: () => Boolean(view.composing),
+              hasContent: () => view.state.doc.length > 0,
+              getSelectedText: () => {
+                const { from, to } = view.state.selection.main;
+                return from < to ? view.state.sliceDoc(from, to) : '';
+              },
+              focus: () => view.focus(),
+              selectAll: () => {
+                view.focus();
+                view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+              },
+              deleteSelection: () => {
+                const { from, to } = view.state.selection.main;
+                if (from >= to || view.state.readOnly) return false;
+                view.focus();
+                view.dispatch({ changes: { from, to, insert: '' }, selection: { anchor: from } });
+                return true;
+              },
+              insertPlainText: text => {
+                if (view.state.readOnly) return false;
+                const { from, to } = view.state.selection.main;
+                view.focus();
+                view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length } });
+                return true;
+              }
+            });
+          }}
+          height="auto"
+          minHeight="120px"
+          maxHeight="360px"
+          extensions={extensions}
+          basicSetup={setup}
+          indentWithTab={false}
+          placeholder={L('例如：每轮结束时在合适的地方回复发起轮次的用户，并尽量 @ ta，回复尽量简短。', 'e.g. Reply to the user who started the turn when appropriate, @mention them if helpful, and keep responses concise.')}
+        />
       : <div className="max-h-[360px] min-h-[120px] overflow-auto px-3 py-2">
         {value.trim()
           ? <MarkdownContent sessionId={undefined}>{value}</MarkdownContent>

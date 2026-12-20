@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { setLayerDimensions, TextLayer, type PDFDocumentProxy, type PDFPageProxy } from 'pdfjs-dist';
 import { MessageSquareText } from 'lucide-react';
 import { HoverTooltip } from '../HoverTooltip';
+import { useContextMenu } from '../context-menu';
 import {
   convertPdfJsAnnotationsToNative,
   PAPER_COLOR_META,
@@ -77,6 +78,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
   onContextMenuAnnotation,
   onNavigatePage
 }: PdfPageCanvasProps) {
+  const { shouldBypassEvent, closeMenu: closeGlobalMenu } = useContextMenu();
   const shellRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
@@ -604,6 +606,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
         }
       }}
       onContextMenu={event => {
+        if (shouldBypassEvent({ shiftKey: event.shiftKey, target: event.target })) return;
         const selection = window.getSelection()?.toString().trim();
         if (selection) return;
         const shell = shellRef.current;
@@ -615,6 +618,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
         if (hit) {
           event.preventDefault();
           event.stopPropagation();
+          closeGlobalMenu();
           onContextMenuAnnotation(hit, event.clientX, event.clientY);
         }
       }}
