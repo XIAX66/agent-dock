@@ -3,7 +3,7 @@ import type { DockEvent } from './api';
 const CJK_RE = /[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/g;
 
 /**
- * 分语言字符→Token 粗估（仅用于流式进行中的实时 TPS 预览，轮次结束后由上游真实 usage 校准）：
+ * 分语言字符→Token 粗估（用于实时 TPS 预览与 Prompt / 上下文长度估算，轮次结束后由上游真实 usage 校准）：
  * - CJK 字符（中文/日文/全角标点）：约 1.5 字符 / token（~0.67 tok/char）
  * - ASCII / 英文 / 代码：约 4 字符 / token（0.25 tok/char）
  */

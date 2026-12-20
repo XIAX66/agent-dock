@@ -34,6 +34,7 @@ import { Disclosure } from './Disclosure';
 import { HoverTooltip } from './HoverTooltip';
 import { Spinner } from './Loaders';
 import { useBi, useLocale } from './i18n';
+import { formatApproxTokens } from './composer-utils';
 import { SettingsDirtyBar, SettingsDisclosureSection } from './settings/SettingsPrimitives';
 import { useSettingsDirtyGuard } from './settings/settings-context';
 import {
@@ -872,7 +873,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                       data-testid="cwd-preview-char-count"
                       className="shrink-0 rounded-full border border-zinc-200 bg-white px-2 py-px font-mono text-[10.5px] tabular-nums text-zinc-500"
                     >
-                      {liveRenderedPrompt.length} {L('字符', 'chars')}
+                      {formatApproxTokens(liveRenderedPrompt, locale)}
                     </span>
                   </div>
                   {liveRenderedPrompt && (

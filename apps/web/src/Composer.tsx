@@ -18,7 +18,7 @@ import { PluginIcon } from './output-plugins/PluginIcon';
 import { composerKeyAction, createCompositionGuard } from './composer-keyboard';
 import { useComposerEditorMode, useComposerSendShortcut, type ComposerEditorMode } from './composer-prefs';
 import { isMac } from './useShortcuts';
-import { composerSubmitValue, filterAgentModels, filterWorkspaceOptions, isExplicitWorkspacePath, referenceFromUpload, replaceSlashQuery, resolveTopLeftPopoverPlacement, resolveWorkspaceEnterTarget, shouldDismissComposerPanel, slashQuery, uploadSessionFile, workspaceLabel as displayWorkspaceLabel, type ComposerPopoverPlacement, type ComposerReference, type ContextStats, type ModelReadiness } from './composer-utils';
+import { composerSubmitValue, filterAgentModels, filterWorkspaceOptions, formatApproxTokens, isExplicitWorkspacePath, referenceFromUpload, replaceSlashQuery, resolveTopLeftPopoverPlacement, resolveWorkspaceEnterTarget, shouldDismissComposerPanel, slashQuery, uploadSessionFile, workspaceLabel as displayWorkspaceLabel, type ComposerPopoverPlacement, type ComposerReference, type ContextStats, type ModelReadiness } from './composer-utils';
 import { isPdfFilePath } from './paper-reading/paper-utils';
 import { useDockStore, type PaperQuotePayload } from './store';
 import type { LiveStreamTpsResult } from './live-tps';
@@ -1352,7 +1352,7 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
               className={`ui-field w-full resize-y rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono leading-5 text-zinc-800 outline-none placeholder:text-zinc-400 ${useMobileSheet ? 'text-[16px]' : 'px-2.5 text-[12px]'} ${systemPromptFlash.flashClass}`}
             />
             <div className="flex items-center justify-between gap-2 text-[11.5px] text-zinc-400">
-              <span className="tabular-nums">{(systemPrompt ?? '').length}  {L("字 · 创建会话时注入", " chars · Injected on creation")}</span>
+              <span className="tabular-nums">{formatApproxTokens(systemPrompt ?? '', locale)} · {L("创建会话时注入", "Injected on creation")}</span>
               <div className="flex items-center gap-1.5">
                 {Boolean(systemPrompt?.trim()) && <button type="button" onClick={() => onSystemPromptChange('')} className={`rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 ${useMobileSheet ? 'min-h-[44px] px-3.5 text-[13px]' : 'rounded-md px-2 py-1'}`}>{L("清空", "Clear")}</button>}
                 <button type="button" onClick={() => setPanel(undefined)} className={`rounded-lg bg-zinc-900 font-medium text-white hover:bg-zinc-700 ${useMobileSheet ? 'min-h-[44px] px-4 text-[13px]' : 'rounded-md px-2.5 py-1'}`}>{L("完成", "Done")}</button>

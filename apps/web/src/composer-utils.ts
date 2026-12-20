@@ -2,6 +2,7 @@ import type { Locale } from '@agent-dock/agent-dock-shared';
 import type { AgentModel, DockEvent } from './api';
 import { formatQuoteBlock } from './selection-quote';
 import { bi } from './i18n';
+import { estimateTokensFromText } from './live-tps';
 import { buildSessionApiUrl } from './nodes/node-routing';
 
 export type ComposerReference = { id: string; kind: 'file' | 'skill' | 'image'; label: string; value: string; url?: string };
@@ -244,6 +245,27 @@ export function formatTokens(value?: number) {
   if (value < 1_000) return String(value);
   if (value < 1_000_000) return `${(value / 1_000).toFixed(value >= 10_000 ? 0 : 1)}k`;
   return `${(value / 1_000_000).toFixed(1)}m`;
+}
+
+/**
+ * 将文本估算为整数 token 数（复用 live-tps.ts 的分语言 CJK/ASCII 粗估口径）：
+ * - 空字符串或纯空白返回 0
+ * - 非空文本至少返回 1，避免极短提示词显示为 0 token
+ */
+export function estimateApproxTokenCount(text: string): number {
+  if (!text || !text.trim()) return 0;
+  return Math.max(1, Math.round(estimateTokensFromText(text)));
+}
+
+/**
+ * 格式化 Prompt / 上下文 / 注入文本的估算 token 展示文案：
+ * - zh-CN：`约 850 token` / `约 1.2k token`
+ * - en-US：`~1 token` / `~850 tokens` / `~1.2k tokens`
+ */
+export function formatApproxTokens(text: string, locale?: Locale): string {
+  const tokens = estimateApproxTokenCount(text);
+  const formatted = formatTokens(tokens);
+  return bi(`约 ${formatted} token`, `~${formatted} ${tokens === 1 ? 'token' : 'tokens'}`, locale);
 }
 
 /**

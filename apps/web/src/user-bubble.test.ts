@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { SystemPromptBubble, TimelineItem } from './TimelineItems';
 import { Disclosure } from './Disclosure';
 import { TooltipProvider } from './HoverTooltip';
+import { formatApproxTokens } from './composer-utils';
+import { I18nProvider } from './i18n';
 import { EMOJI_TRIGGER_ORIGIN, type TimelineEvent } from './timeline';
 import { formatUserMessageTime } from './send-time';
 
@@ -52,6 +54,9 @@ describe('user bubble sending state', () => {
     const html = render(userText(false), sentPrompt);
     expect(html).toContain('注入');
     expect(html).toContain('上下文快照 · 编排指令');
+    const prefix = '<agentdock-context>\n你的名字：小橘\n</agentdock-context>\n\n<agentdock-superagent>\n先派活\n</agentdock-superagent>';
+    expect(html).toContain(formatApproxTokens(prefix, 'zh-CN'));
+    expect(html).not.toContain(' 字</span>');
     expect(html).toContain('data-timeline-disclosure');
     expect(html).toContain('transition-[grid-template-rows,opacity]');
     expect(html).toContain('grid-rows-[0fr]');
@@ -72,9 +77,39 @@ describe('user bubble sending state', () => {
     expect(html).toContain('飞书表情触发（THUMBSUP）：帮我看下');
   });
 
+  it('renders collapsible injection block with English approx tokens in en-US mode', () => {
+    const enEvent: TimelineEvent = {
+      id: 'u-en', sequence: 10, type: 'text', timestamp: '2026-01-01T00:00:00.000Z',
+      data: { role: 'user', text: 'Check project' }
+    } as TimelineEvent;
+    const prefix = '<agentdock-context>\nRole: Helper\n</agentdock-context>';
+    const html = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en-US' },
+        createElement(TooltipProvider, null, createElement(TimelineItem, { event: enEvent, sessionId: 's1', sentPrompt: `${prefix}\n\nCheck project` }))
+      )
+    );
+    expect(html).toContain('Injected');
+    expect(html).toContain(`>${formatApproxTokens(prefix, 'en-US')}</span>`);
+    expect(html).not.toContain('约 ');
+    expect(html).not.toContain(' 字');
+
+    const sysPrompt = '[AgentDock]\nSession instructions.';
+    const sysHtml = renderToStaticMarkup(
+      createElement(I18nProvider, { locale: 'en-US' }, createElement(SystemPromptBubble, { prompt: sysPrompt }))
+    );
+    expect(sysHtml).toContain('Session System Prompt');
+    expect(sysHtml).toContain(`>${formatApproxTokens(sysPrompt, 'en-US')}</span>`);
+    expect(sysHtml).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
   it('renders a collapsible SystemPromptBubble for session-level systemPrompt', () => {
-    const html = renderToStaticMarkup(createElement(SystemPromptBubble, { prompt: '[AgentDock]\n你运行在 AgentDock 托管的会话中。' }));
+    const prompt = '[AgentDock]\n你运行在 AgentDock 托管的会话中。';
+    const html = renderToStaticMarkup(createElement(SystemPromptBubble, { prompt }));
     expect(html).toContain('会话 System Prompt');
+    expect(html).toContain(formatApproxTokens(prompt, 'zh-CN'));
+    expect(html).not.toContain(' 字</span>');
     expect(html).toContain('data-timeline-disclosure');
     expect(html).toContain('transition-[grid-template-rows,opacity]');
     expect(html).toContain('grid-rows-[0fr]');

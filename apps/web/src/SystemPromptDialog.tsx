@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, X } from 'lucide-react';
 import type { Session } from './api';
 import { copyText } from './session-context-menu';
+import { formatApproxTokens } from './composer-utils';
 import { IconButton } from './ui-controls';
 import { useModalFocusTrap } from './useModalFocusTrap';
 import { useBi } from './i18n';
@@ -79,7 +80,7 @@ export function SystemPromptDialog({ session, onClose }: { session: Session; onC
         </pre>
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-[12px] text-zinc-500">
           <span className="tabular-nums">
-            {copyError ? <span role="alert" className="text-red-600">{copyError}</span> : L(`${prompt.length.toLocaleString()} 字 · 已创建会话的提示词不可修改`, `${prompt.length.toLocaleString()} chars · Prompt cannot be edited after creation`)}
+            {copyError ? <span role="alert" className="text-red-600">{copyError}</span> : L(`${formatApproxTokens(prompt, 'zh-CN')} · 已创建会话的提示词不可修改`, `${formatApproxTokens(prompt, 'en-US')} · Prompt cannot be edited after creation`)}
           </span>
           <button
             type="button"

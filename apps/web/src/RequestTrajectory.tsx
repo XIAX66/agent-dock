@@ -1,12 +1,14 @@
 import { Spinner } from './Loaders';
 import { useMemo, useState, type ReactNode } from 'react';
 import { AlertTriangle, ChevronDown, ChevronRight, Sparkles, Wrench } from 'lucide-react';
+import type { Locale } from '@agent-dock/agent-dock-shared';
 import type { Task, TurnRange } from './api';
+import { formatApproxTokens } from './composer-utils';
 import { buildRoundActivity, processSummary, type RequestPayload, type RequestRound, type RequestRoundActivity, type RequestScope, type RequestTrajectory, type RoundActivityGap } from './session-request-log';
 import { ActivityPanel, TimelineItem } from './TimelineItems';
 import { useRoundProcess } from './useRoundProcess';
 import type { TimelineEvent } from './timeline';
-import { bi, useBi } from './i18n';
+import { bi, useBi, useLocale } from './i18n';
 
 /** 折叠阈值：超过这个字数的文本默认收起来，避免长提示词把轨迹刷屏。 */
 const COLLAPSE_THRESHOLD = 240;
@@ -87,7 +89,7 @@ function TrajectoryNode({ tone, last, children }: { tone: string; last: boolean;
 function ScopeCard({ scope, wrap }: { scope: RequestScope; wrap: boolean }) {
   const L = useBi();
   return <section>
-    <NodeHeader title={L("会话创建", "Session Created")} meta={scope.systemPrompt ? L(`${scope.systemPrompt.length} 字 System Prompt`, `${scope.systemPrompt.length}-char System Prompt`) : undefined}/>
+    <NodeHeader title={L("会话创建", "Session Created")} meta={scope.systemPrompt ? L(`${formatApproxTokens(scope.systemPrompt, 'zh-CN')} System Prompt`, `${formatApproxTokens(scope.systemPrompt, 'en-US')} System Prompt`) : undefined}/>
     {scope.systemPrompt
       ? <TextBlock label={L("会话级 System Prompt", "Session System Prompt")} text={scope.systemPrompt} wrap={wrap}/>
       : <p className="m-0 text-[12px] text-zinc-500">{L("未设置或旧会话未保存 System Prompt。", "Not configured or unsaved in legacy session.")}</p>}
@@ -96,18 +98,19 @@ function ScopeCard({ scope, wrap }: { scope: RequestScope; wrap: boolean }) {
 
 function RoundCard({ round, context, modelLabel, wrap }: { round: RequestRound; context: RequestTrajectoryContext; modelLabel: string; wrap: boolean }) {
   const L = useBi();
+  const locale = useLocale();
   const { payload } = round;
   return <section className="rounded-lg border border-zinc-200 bg-white">
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-zinc-100 px-2.5 py-1.5">
       <span className="text-[12px] font-medium text-zinc-800">{L("第", "Turn #")} {round.index}  {L("轮", " turns")}</span>
       <span className="tabular-nums text-[12px] text-zinc-400" title={round.createdAt}>{formatClock(round.createdAt)}</span>
       <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[12px] text-zinc-600">{taskStatusLabels[round.status] ?? round.status}</span>
-      {payloadBadge(payload)}
+      {payloadBadge(payload, locale)}
       <span className="ml-auto truncate font-mono text-[12px] text-zinc-400" title={round.id}>{round.id}</span>
     </div>
     <div className="flex flex-col gap-2 px-2.5 py-2">
       {payload.state === 'sent' && payload.form === 'injected' ? <>
-        <Caption>{L("实际发送 = 注入内容 + 用户可见，按此顺序拼接，共", "Actual prompt = Injected + User-visible, concatenated in order (")} {payload.text.length}  {L("字。", " chars).")}</Caption>
+        <Caption>{L(`实际发送 = 注入内容 + 用户可见，按此顺序拼接，共${formatApproxTokens(payload.text, 'zh-CN')}。`, `Actual prompt = Injected + User-visible, concatenated in order (${formatApproxTokens(payload.text, 'en-US')}).`)}</Caption>
         <TextBlock label={L("注入内容", "Injected")} text={payload.prefix} wrap={wrap} tone="injected" forceCollapsed/>
         <TextBlock label={L("用户可见", "User Visible")} text={round.visiblePrompt} wrap={wrap}/>
       </> : payload.state === 'sent' && payload.form === 'identical'
@@ -222,11 +225,11 @@ function PayloadDetail({ payload, wrap }: { payload: RequestPayload; wrap: boole
   return undefined;
 }
 
-function payloadBadge(payload: RequestPayload) {
-  if (payload.state === 'not-sent') return <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[12px] text-zinc-500">{bi("未发送", "Not Sent")}</span>;
-  if (payload.state === 'unavailable') return <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[12px] text-zinc-500">{bi("请求未保存", "Prompt Unsaved")}</span>;
-  if (payload.form === 'injected') return <span className="inline-flex items-center gap-0.5 rounded bg-sky-50 px-1.5 py-0.5 text-[12px] text-sky-700"><Sparkles size={10}/>{bi("注入", "Injected")} {payload.prefix.length}  {bi("字", " chars")}</span>;
-  if (payload.form === 'unrelated') return <span className="inline-flex items-center gap-0.5 rounded bg-red-50 px-1.5 py-0.5 text-[12px] text-red-600"><AlertTriangle size={10}/>{bi("正文不一致", "Content Differs")}</span>;
+function payloadBadge(payload: RequestPayload, locale: Locale) {
+  if (payload.state === 'not-sent') return <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[12px] text-zinc-500">{bi("未发送", "Not Sent", locale)}</span>;
+  if (payload.state === 'unavailable') return <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[12px] text-zinc-500">{bi("请求未保存", "Prompt Unsaved", locale)}</span>;
+  if (payload.form === 'injected') return <span className="inline-flex items-center gap-0.5 rounded bg-sky-50 px-1.5 py-0.5 text-[12px] text-sky-700"><Sparkles size={10}/>{bi("注入", "Injected", locale)} {formatApproxTokens(payload.prefix, locale)}</span>;
+  if (payload.form === 'unrelated') return <span className="inline-flex items-center gap-0.5 rounded bg-red-50 px-1.5 py-0.5 text-[12px] text-red-600"><AlertTriangle size={10}/>{bi("正文不一致", "Content Differs", locale)}</span>;
   return undefined;
 }
 
@@ -245,6 +248,7 @@ function Caption({ children }: { children: ReactNode }) {
 // plain 是用户自己写的原文。两者必须一眼能分开，否则看不出哪部分不是人写的。
 function TextBlock({ label, text, wrap, tone = 'plain', forceCollapsed = false }: { label: string; text: string; wrap: boolean; tone?: 'plain' | 'injected'; forceCollapsed?: boolean }) {
   const L = useBi();
+  const locale = useLocale();
   const long = text.length > COLLAPSE_THRESHOLD;
   const [expanded, setExpanded] = useState(!long && !forceCollapsed);
   const shown = expanded ? text : text.slice(0, COLLAPSE_THRESHOLD);
@@ -253,7 +257,7 @@ function TextBlock({ label, text, wrap, tone = 'plain', forceCollapsed = false }
     <div className={`flex items-center gap-2 border-b px-2 py-1 ${injected ? 'border-sky-100' : 'border-zinc-200/80'}`}>
       {injected && <Sparkles size={10} className="shrink-0 text-sky-500"/>}
       <span className={`text-[12px] ${injected ? 'text-sky-700' : 'text-zinc-500'}`}>{label}</span>
-      <span className={`tabular-nums text-[12px] ${injected ? 'text-sky-600/70' : 'text-zinc-400'}`}>{text.length}  {L("字", " chars")}</span>
+      <span className={`tabular-nums text-[12px] ${injected ? 'text-sky-600/70' : 'text-zinc-400'}`}>{formatApproxTokens(text, locale)}</span>
       {(long || forceCollapsed) && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)} className={`ml-auto inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[12px] ${injected ? 'text-sky-700 hover:bg-sky-100' : 'text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-900'}`}>
         {expanded ? <ChevronDown size={11}/> : <ChevronRight size={11}/>}{expanded ? L("收起", "Collapse") : L("展开", "Expand")}
       </button>}

@@ -67,7 +67,8 @@ import {
   toggleRegexFlag
 } from './lark-regex-trigger-utils';
 import './lark-regex-trigger.css';
-import { bi, useBi } from './i18n';
+import { bi, useBi, useLocale } from './i18n';
+import { formatApproxTokens } from './composer-utils';
 
 interface LarkRegexTriggerDialogProps {
   onClose(): void;
@@ -369,6 +370,7 @@ export function LarkRegexTriggerDialog({
   embedded = false
 }: LarkRegexTriggerDialogProps) {
   const L = useBi();
+  const locale = useLocale();
   const qc = useQueryClient();
   const toast = useToast();
   const { deepLink, navigateDeep, inSettingsCenter } = useSettingsDeepLink('lark-regex');
@@ -2698,7 +2700,7 @@ export function LarkRegexTriggerDialog({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] tabular-nums text-zinc-500">
-              {promptTemplate.length} {L("字", " chars")}
+              {formatApproxTokens(promptTemplate, locale)}
             </span>
             <button
               type="button"
