@@ -2,6 +2,8 @@ import type { PaneTab, PaneTabKind } from './store';
 
 export const MAIN_ROUTE_PATH = '/main';
 export const NEW_CHAT_ROUTE_PATH = '/new';
+export const INBOX_ROUTE_PATH = '/inbox';
+export const SESSIONS_ROUTE_PATH = '/sessions';
 export const LAST_ROUTE_STORAGE_KEY = 'agentdock:last-route';
 
 export type RouteMode = 'root' | 'main' | 'home' | 'session';
@@ -12,7 +14,9 @@ export type AppRoute =
   | { kind: 'main' }
   | { kind: 'home' }
   | { kind: 'session'; sessionId: string }
-  | { kind: 'board'; boardId?: string };
+  | { kind: 'board'; boardId?: string }
+  | { kind: 'inbox' }
+  | { kind: 'sessions' };
 
 export type PersistedRoute =
   | { kind: 'main' }
@@ -81,6 +85,8 @@ export function parseAppRoute(pathname: string): AppRoute {
   const normalized = pathname || '/';
   if (normalized === '/') return { kind: 'root' };
   if (normalized === MAIN_ROUTE_PATH || normalized === `${MAIN_ROUTE_PATH}/`) return { kind: 'main' };
+  if (normalized === INBOX_ROUTE_PATH || normalized === `${INBOX_ROUTE_PATH}/`) return { kind: 'inbox' };
+  if (normalized === SESSIONS_ROUTE_PATH || normalized === `${SESSIONS_ROUTE_PATH}/`) return { kind: 'sessions' };
   if (
     normalized === NEW_CHAT_ROUTE_PATH
     || normalized === `${NEW_CHAT_ROUTE_PATH}/`
@@ -111,6 +117,8 @@ export function appRouteUrl(route: AppRoute, options?: { tab?: PaneTab; mainSess
     case 'main': return mainSessionUrl(options?.tab, options?.mainSessionId);
     case 'session': return sessionUrl(route.sessionId, options?.tab);
     case 'board': return boardUrl(route.boardId);
+    case 'inbox': return INBOX_ROUTE_PATH;
+    case 'sessions': return SESSIONS_ROUTE_PATH;
   }
 }
 
@@ -212,6 +220,8 @@ export function toPersistableRoute(
     case 'main': return { kind: 'main' };
     case 'home': return { kind: 'home' };
     case 'board': return { kind: 'board', ...(route.boardId ? { boardId: route.boardId } : {}) };
+    case 'inbox': return null;
+    case 'sessions': return null;
     case 'session': {
       if (context.mainSessionId && route.sessionId === context.mainSessionId) return { kind: 'main' };
       if (context.ancestorSessionIds?.includes(route.sessionId)) return null;

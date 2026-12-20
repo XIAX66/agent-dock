@@ -17,9 +17,11 @@ import {
 } from 'lucide-react';
 import { getDefaultThemeForMode, type CalloutKind, type CustomThemeMode, type MetricItem, type StepItem } from '@agent-dock/agent-dock-shared';
 import { HoverTooltip } from '../HoverTooltip';
-import { useT } from '../i18n';
+import { useBi, useT } from '../i18n';
 import { useActiveTheme, useResolvedTheme } from '../themes';
 import { registerDiagramHandle, registerRichTableHandle } from '../context-menu/dom-registries';
+import { extractTableData } from '../context-menu/table-export';
+import { useActiveShellMode, useMobileCoverStore } from '../mobile/shell-mode';
 import { copyTextToClipboard, downloadSvgMarkup } from './export-utils';
 import { getCachedMermaidSvg, renderMermaidSvg } from './mermaid-theme';
 import { sanitizeSvgMarkup } from './svg-sanitize';
@@ -251,15 +253,38 @@ export const RichTableBlock = memo(function RichTableBlock({
   children?: ReactNode;
 }) {
   const t = useT();
+  const L = useBi();
+  const isPhoneShell = useActiveShellMode() === 'phone';
   const wrapRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [colCount, setColCount] = useState(0);
+  const [atScrollEnd, setAtScrollEnd] = useState(true);
   const showSourceRef = useRef(showSource);
   showSourceRef.current = showSource;
   const rawMarkdownRef = useRef(rawMarkdown);
   rawMarkdownRef.current = rawMarkdown;
   useTimeout(() => setCopied(false), copied ? 1_500 : undefined);
+
+  useEffect(() => {
+    if (!isPhoneShell || staticExport) return;
+    const tbl = tableRef.current;
+    if (tbl) {
+      const firstRow = tbl.querySelector('tr');
+      const count = firstRow ? firstRow.querySelectorAll('th, td').length : 0;
+      setColCount(count);
+    }
+    const sc = scrollRef.current;
+    if (!sc) return;
+    const syncEnd = () => {
+      setAtScrollEnd(sc.scrollLeft + sc.clientWidth >= sc.scrollWidth - 2);
+    };
+    syncEnd();
+    sc.addEventListener('scroll', syncEnd, { passive: true });
+    return () => sc.removeEventListener('scroll', syncEnd);
+  }, [isPhoneShell, showSource, staticExport]);
 
   useEffect(() => {
     if (staticExport || !wrapRef.current) return;
@@ -290,6 +315,58 @@ export const RichTableBlock = memo(function RichTableBlock({
   };
 
   const mdText = showSource ? resolveMarkdown() : '';
+
+  const handleOpenFullscreen = () => {
+    const tbl = tableRef.current;
+    if (!tbl) return;
+    const extracted = extractTableData(tbl, rawMarkdownRef.current);
+    useMobileCoverStore.getState().openTableCover({
+      columnCount: extracted.colCount,
+      markdown: extracted.markdown,
+      headers: extracted.headers,
+      rows: extracted.rows,
+      alignments: extracted.alignments
+    });
+  };
+
+  if (isPhoneShell) {
+    return (
+      <div ref={wrapRef} className="ui-rich-table-wrap my-3" data-testid="rich-table" data-phone-table="true">
+        <div className="mb-1 flex items-center justify-between text-[12px] text-zinc-400">
+          <span className="tabular-nums">
+            {colCount > 0
+              ? L(`表格 · ${colCount} 列 · 左右滑动`, `Table · ${colCount} cols · swipe`)
+              : L('表格 · 左右滑动', 'Table · swipe')}
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="rich-table-copy"
+              onClick={() => void handleCopy()}
+              className={`inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[12.5px] active:bg-zinc-100 ${copied ? 'text-emerald-600' : 'text-zinc-500'}`}
+            >
+              {copied ? <Check size={13}/> : <Copy size={13}/>}
+              <span>{copied ? t('markdown.table.copied') : t('markdown.table.copy')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="rich-table-fullscreen"
+              onClick={handleOpenFullscreen}
+              className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[12.5px] text-zinc-600 active:bg-zinc-100"
+            >
+              <Maximize2 size={13}/>
+              <span>{L('全屏', 'Full')}</span>
+            </button>
+          </div>
+        </div>
+        <div className="ui-phone-table-fade relative" data-at-end={atScrollEnd ? 'true' : undefined}>
+          <div ref={scrollRef} className="markdown-table-scroll !my-0">
+            <table ref={tableRef}>{children}</table>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div ref={wrapRef} className="ui-rich-table-wrap" data-testid="rich-table">

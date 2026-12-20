@@ -18,6 +18,8 @@ import type {
 } from '@agent-dock/agent-dock-shared';
 import { Disclosure } from '../Disclosure';
 import { Spinner } from '../Loaders';
+import { useActiveShellMode } from '../mobile/shell-mode';
+import { useHoldToConfirm } from '../mobile/gestures';
 import { UserMessageTime } from '../SendTimeHint';
 import { InteractionSourceBadge } from './InteractionSourceBadge';
 import { bi, useBi } from '../i18n';
@@ -111,10 +113,26 @@ export const ConfirmActionCard = memo(function ConfirmActionCard({
   onInteract?(input: ConfirmActionInteractInput): void | Promise<void>;
 }) {
   const L = useBi();
+  const isPhoneShell = useActiveShellMode() === 'phone';
   const [commentOpen, setCommentOpen] = useState(false);
   const [comment, setComment] = useState('');
   const [pendingDecision, setPendingDecision] = useState<ConfirmActionDecision | null>(null);
   const meta = riskConfig[spec.risk];
+  const requiresHold = isPhoneShell && spec.risk === 'high';
+  const holdConfirm = useHoldToConfirm({
+    disabled: disabled || submitting || !onInteract || Boolean(answered),
+    onConfirm: () => {
+      if (disabled || submitting || !onInteract) return;
+      setPendingDecision('confirm');
+      const trimmed = comment.trim();
+      void onInteract({
+        decision: 'confirm',
+        decisionLabel: spec.confirmLabel,
+        risk: spec.risk,
+        ...(trimmed ? { comment: trimmed } : {})
+      });
+    }
+  });
 
   if (answered) {
     const confirmed = answered.decision === 'confirm';
@@ -320,32 +338,65 @@ export const ConfirmActionCard = memo(function ConfirmActionCard({
         </div>
       )}
 
-      <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200/80 bg-zinc-50/55 px-4 py-2.5">
-        <span className="min-w-0 text-[12px] text-zinc-500">
-          {disabledReason || (spec.risk === 'high' ? L("高风险操作，请仔细核对后再拍板", "High-risk operation — review carefully before confirming") : L("请确认是否继续执行", "Confirm whether to proceed"))}
-        </span>
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+      <footer className={`flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200/80 bg-zinc-50/55 px-4 py-2.5 ${isPhoneShell ? 'flex-col items-stretch gap-2.5' : ''}`}>
+        {!isPhoneShell && (
+          <span className="min-w-0 text-[12px] text-zinc-500">
+            {disabledReason || (spec.risk === 'high' ? L("高风险操作，请仔细核对后再拍板", "High-risk operation — review carefully before confirming") : L("请确认是否继续执行", "Confirm whether to proceed"))}
+          </span>
+        )}
+        <div className={isPhoneShell ? 'flex w-full items-center gap-2.5' : 'ml-auto flex flex-wrap items-center gap-2'}>
           <button
             type="button"
             disabled={disabled || submitting || !onInteract}
             data-confirm-cancel=""
             onClick={() => handleDecide('cancel')}
-            className="ui-press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-zinc-300 bg-[rgb(var(--surface))] px-3.5 text-[13px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-45"
+            className={`ui-press inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-zinc-300 bg-[rgb(var(--surface))] font-medium text-zinc-700 hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-45 ${isPhoneShell ? 'h-[46px] flex-1 px-3 text-[15px]' : 'h-9 px-3.5 text-[13px]'}`}
           >
             {submitting && pendingDecision === 'cancel' ? <Spinner size={13} label={L("正在提交", "Submitting")}/> : <X size={14}/>}
             <span>{spec.cancelLabel}</span>
           </button>
-          <button
-            type="button"
-            disabled={disabled || submitting || !onInteract}
-            data-confirm-submit=""
-            onClick={() => handleDecide('confirm')}
-            className={`ui-press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-4 text-[13px] font-medium disabled:cursor-not-allowed disabled:opacity-45 ${meta.confirmBtn}`}
-          >
-            {submitting && pendingDecision === 'confirm' ? <Spinner size={13} label={L("正在提交", "Submitting")}/> : <Check size={14}/>}
-            <span>{submitting && pendingDecision === 'confirm' ? L("提交中…", "Submitting…") : spec.confirmLabel}</span>
-          </button>
+          {requiresHold ? (
+            <button
+              type="button"
+              disabled={disabled || submitting || !onInteract}
+              data-confirm-submit=""
+              data-confirm-hold="true"
+              data-holding={holdConfirm.holding ? 'true' : undefined}
+              {...holdConfirm.handlers}
+              className="ui-phone-hold-btn relative inline-flex h-[46px] flex-1 select-none items-center justify-center gap-1.5 overflow-hidden rounded-xl bg-accent px-4 text-[15px] font-semibold text-accent-fg disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <span aria-hidden="true" className="ui-phone-hold-fill"/>
+              <span className="relative z-10 inline-flex items-center gap-1.5">
+                {submitting && pendingDecision === 'confirm' ? <Spinner size={13} label={L("正在提交", "Submitting")}/> : <Check size={15}/>}
+                <span>
+                  {submitting && pendingDecision === 'confirm'
+                    ? L("提交中…", "Submitting…")
+                    : holdConfirm.holding
+                      ? L("继续按住…", "Keep holding…")
+                      : holdConfirm.keyboardArmed
+                        ? L("再按一次确认", "Press again to confirm")
+                        : L(`按住${spec.confirmLabel}`, `Hold to ${spec.confirmLabel}`)}
+                </span>
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={disabled || submitting || !onInteract}
+              data-confirm-submit=""
+              onClick={() => handleDecide('confirm')}
+              className={`ui-press inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl font-medium disabled:cursor-not-allowed disabled:opacity-45 ${isPhoneShell ? 'h-[46px] flex-1 px-4 text-[15px]' : 'h-9 px-4 text-[13px]'} ${meta.confirmBtn}`}
+            >
+              {submitting && pendingDecision === 'confirm' ? <Spinner size={13} label={L("正在提交", "Submitting")}/> : <Check size={14}/>}
+              <span>{submitting && pendingDecision === 'confirm' ? L("提交中…", "Submitting…") : spec.confirmLabel}</span>
+            </button>
+          )}
         </div>
+        {isPhoneShell && (
+          <span className="text-center text-[12px] text-zinc-400">
+            {disabledReason || (requiresHold ? L("高风险操作需按住 0.8 秒，防止误触", "High-risk action: hold 0.8s to prevent accidental taps") : L("请确认是否继续执行", "Confirm whether to proceed"))}
+          </span>
+        )}
       </footer>
     </section>
   );

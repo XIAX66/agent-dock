@@ -7,7 +7,7 @@ import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
 import { CALLOUT_KINDS, parseMetricsBlock, parseStepsBlock, type CalloutKind } from '@agent-dock/agent-dock-shared';
 import { rehypeTextUnits } from './rehype-text-units';
-import { Check, Copy, FileText, ImageOff } from 'lucide-react';
+import { Check, Copy, FileText, ImageOff, WrapText } from 'lucide-react';
 import { Highlight, Prism, themes } from 'prism-react-renderer';
 import { formatLineRange, isImageFilePath, localFileLink, parseFileLink } from './file-preview-link';
 import { isMissingPaperPlaceholder, isPdfFilePath, paperTitleContainedIn, paperTitleExactMatch, pickByPaperTitle, type PaperCandidateItem } from './paper-reading/paper-utils';
@@ -17,6 +17,7 @@ import { HoverTooltip } from './HoverTooltip';
 import { useResolvedTheme } from './theme';
 import { registerImageLightboxTrigger } from './context-menu/dom-registries';
 import { useBi } from './i18n';
+import { useActiveShellMode } from './mobile/shell-mode';
 import { buildSessionApiUrl } from './nodes/node-routing';
 import {
   remarkCallouts,
@@ -331,10 +332,12 @@ const CodeBlock = memo(function CodeBlock({
   staticExport?: boolean;
 }) {
   const L = useBi();
+  const isPhoneShell = useActiveShellMode() === 'phone';
   const { language, label } = resolveCodeLanguage(className);
   const resolvedTheme = useResolvedTheme();
   const dark = (themeMode ?? resolvedTheme) === 'dark';
   const [copied, setCopied] = useState(false);
+  const [wrapLines, setWrapLines] = useState(false);
   // 「已复制」状态 1.5s 后自动回落。delay 传 undefined 即暂停，重复点击会重新计时，
   // 卸载清理由 useTimeout 自己收口，不用手持 timer 句柄。
   useTimeout(() => setCopied(false), copied ? 1_500 : undefined);
@@ -356,14 +359,26 @@ const CodeBlock = memo(function CodeBlock({
     } catch { setCopied(false); }
   };
   return <div className={`code-renderer group/code my-4 overflow-hidden rounded-[10px] border border-zinc-200 bg-[rgb(var(--code-bg))] ${staticExport ? '' : '[contain:layout_paint]'}`}>
-    <div className="flex h-8 items-center px-3">
+    <div className={`flex items-center px-3 ${isPhoneShell ? 'h-9 gap-1' : 'h-8'}`}>
       <span className="font-mono text-[12px] text-zinc-500">{label}</span>
-      {!staticExport && <button type="button" onClick={() => void copy()} className={`ui-press ml-auto flex h-6 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50 ${copied ? 'text-emerald-600' : 'text-zinc-500 hover:text-zinc-900'}`} aria-label={copied ? L("代码已复制", "Code copied") : L("复制代码", "Copy code")}>
+      {!staticExport && isPhoneShell && (
+        <button
+          type="button"
+          data-testid="code-wrap-toggle"
+          aria-pressed={wrapLines}
+          onClick={() => setWrapLines(v => !v)}
+          className={`ui-press ml-auto flex h-8 items-center gap-1 rounded-md px-2 text-[12.5px] font-medium active:bg-zinc-200/70 ${wrapLines ? 'text-zinc-900' : 'text-zinc-500'}`}
+        >
+          <WrapText size={13}/>
+          <span>{L("换行", "Wrap")}</span>
+        </button>
+      )}
+      {!staticExport && <button type="button" onClick={() => void copy()} className={`ui-press ${isPhoneShell ? 'flex h-8 items-center gap-1.5 rounded-md px-2 text-[12.5px]' : 'ml-auto flex h-6 items-center gap-1.5 rounded-md px-2 text-[12px]'} font-medium hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50 ${copied ? 'text-emerald-600' : 'text-zinc-500 hover:text-zinc-900'}`} aria-label={copied ? L("代码已复制", "Code copied") : L("复制代码", "Copy code")}>
         {copied ? <Check key="check" size={12} className="ui-icon-pop"/> : <Copy key="copy" size={12}/>}<span>{copied ? L("已复制", "Copied") : L("复制", "Copy")}</span>
       </button>}
     </div>
     <Highlight theme={dark ? themes.vsDark : themes.vsLight} code={code} language={language}>
-      {({ className: prismClassName, style, tokens, getLineProps, getTokenProps }) => <pre className={`${prismClassName} ${staticExport ? 'm-0 overflow-visible whitespace-pre-wrap break-words px-4 pb-3.5 pt-1 text-[12.5px] leading-6' : 'code-renderer-scroll m-0 overflow-x-auto px-4 pb-3.5 pt-1 text-[13px] leading-6'}`} style={{ ...style, backgroundColor: 'transparent' }}><code>{tokens.map((line, lineIndex) => <span key={lineIndex} {...getLineProps({ line })} className={`block min-h-6 ${staticExport ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : ''}`}>{line.map((token, tokenIndex) => <span key={tokenIndex} {...getTokenProps({ token })}/>)}</span>)}</code></pre>}
+      {({ className: prismClassName, style, tokens, getLineProps, getTokenProps }) => <pre className={`${prismClassName} ${staticExport || wrapLines ? 'm-0 overflow-visible whitespace-pre-wrap break-words px-4 pb-3.5 pt-1 text-[12.5px] leading-6' : 'code-renderer-scroll m-0 overflow-x-auto px-4 pb-3.5 pt-1 text-[13px] leading-6'}`} style={{ ...style, backgroundColor: 'transparent' }}><code>{tokens.map((line, lineIndex) => <span key={lineIndex} {...getLineProps({ line })} className={`block min-h-6 ${staticExport || wrapLines ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : ''}`}>{line.map((token, tokenIndex) => <span key={tokenIndex} {...getTokenProps({ token })}/>)}</span>)}</code></pre>}
     </Highlight>
   </div>;
 });

@@ -1,0 +1,511 @@
+import { memo, useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Archive, AtSign, ChevronDown, ChevronRight, GitBranch } from 'lucide-react';
+import type { WorkstreamView } from '@agent-dock/agent-dock-shared';
+import { api, type HydratedBoardColumn } from '../api';
+import { formatLocalizedRelativeTime, useBi, useLocale } from '../i18n';
+import { localizeBoardColumnName } from '../board/board-utils';
+import { useHubStore } from '../copilot-hub/hub-store';
+import type { WorkstreamsController } from '../copilot-hub/useWorkstreams';
+import {
+  ballTone,
+  countWorkstreams,
+  formatCompactTokens,
+  groupOf,
+  groupWorkstreams,
+  unmergedOf,
+  type WorkstreamFilter,
+  type WorkstreamGroupKey
+} from '../copilot-hub/workstream-model';
+import { SwipeRow } from './SwipeRow';
+
+/**
+ * Mobile Work Tab (`事项`):
+ * - iOS Large Header + Steward Status Capsule (pushes MobileStewardPage)
+ * - `[事项 | 执行看板]` Segmented control
+ * - Filter chips + Live Steward Shimmer Strip (opens live ACP Trace Sheet)
+ * - Ball-grouped single-column workstream rows (>=64px) with left-swipe `@追问` / `完结…`
+ * - Horizontal `scroll-snap` paginated Execution Board lanes (showing 12px peek of next lane)
+ */
+export const MobileWorkPage = memo(function MobileWorkPage({
+  hub,
+  onOpenSteward,
+  onOpenStewardTrace,
+  onOpenWorkstream,
+  onAskWorkstream,
+  onGoInbox,
+  onOpenSession
+}: {
+  hub: WorkstreamsController;
+  onOpenSteward(): void;
+  onOpenStewardTrace(): void;
+  onOpenWorkstream(ws: WorkstreamView): void;
+  onAskWorkstream(ws: WorkstreamView): void;
+  onGoInbox(): void;
+  onOpenSession(sessionId: string): void;
+}) {
+  const L = useBi();
+  const locale = useLocale();
+  const boardView = useHubStore(state => state.boardView);
+  const setBoardView = useHubStore(state => state.setBoardView);
+
+  const [filter, setFilter] = useState<WorkstreamFilter>('all');
+  const [doneOpen, setDoneOpen] = useState(false);
+  const [laneIdx, setLaneIdx] = useState(0);
+  const lanesRef = useRef<HTMLDivElement>(null);
+
+  const snapshot = hub.snapshot;
+  const steward = snapshot?.steward;
+  const list = useMemo(() => snapshot?.workstreams ?? [], [snapshot]);
+  const counts = useMemo(() => countWorkstreams(list), [list]);
+  const groups = useMemo(() => groupWorkstreams(list, filter), [list, filter]);
+  const todayTokens = steward?.usage.todayTotalTokens ?? 0;
+
+  // Lazy-fetch real board lanes only when user switches to 执行看板!
+  const boardsQuery = useQuery({
+    queryKey: ['boards'],
+    queryFn: () => api.boards(),
+    enabled: boardView === 'lanes',
+    staleTime: 10_000
+  });
+  const activeBoardId = boardsQuery.data?.defaultBoardId ?? boardsQuery.data?.boards[0]?.id;
+  const hydratedBoardQuery = useQuery({
+    queryKey: ['board', activeBoardId],
+    queryFn: () => api.board(activeBoardId!),
+    enabled: boardView === 'lanes' && Boolean(activeBoardId),
+    staleTime: 6_000
+  });
+  const columns: HydratedBoardColumn[] = hydratedBoardQuery.data?.columns ?? [];
+
+  const groupTitle = (key: WorkstreamGroupKey) => (
+    key === 'mine'
+      ? L('轮到你', 'Your turn')
+      : key === 'ai'
+        ? L('AI 推进中', 'AI working')
+        : key === 'ready'
+          ? L('可以收尾', 'Ready to close')
+          : L('已完结', 'Done')
+  );
+
+  const filterChips: Array<{ key: WorkstreamFilter; label: string; count: number; amber?: boolean }> = [
+    { key: 'all', label: L('全部', 'All'), count: counts.open },
+    { key: 'mine', label: L('轮到你', 'Your turn'), count: counts.mine, amber: true },
+    { key: 'unmerged', label: L('未合入', 'Unmerged'), count: counts.unmerged },
+    { key: 'ready', label: L('可收尾', 'Ready'), count: counts.ready }
+  ];
+
+  const scrollToLane = (index: number) => {
+    setLaneIdx(index);
+    const el = lanesRef.current?.children[index] as HTMLElement | undefined;
+    el?.scrollIntoView({ inline: 'start', behavior: 'smooth', block: 'nearest' });
+  };
+
+  return (
+    <section data-testid="mobile-work-page" className="flex h-full min-h-0 flex-col bg-canvas text-zinc-900">
+      <header className="ui-phone-large-head shrink-0 bg-canvas px-4 pb-1">
+        <div className="flex h-11 items-center gap-2">
+          <h1 className="m-0 flex-1 text-[30px] font-bold tracking-[-0.02em] text-zinc-900">
+            {L('事项', 'Work')}
+          </h1>
+          <button
+            type="button"
+            data-testid="mobile-steward-pill"
+            onClick={onOpenSteward}
+            className="inline-flex h-9 shrink-0 items-center gap-2 rounded-xl border border-zinc-200 px-3 text-[13.5px] font-medium text-zinc-800 active:bg-zinc-100"
+          >
+            <i
+              aria-hidden="true"
+              className={`h-[7px] w-[7px] shrink-0 rounded-full ${
+                !steward?.enabled
+                  ? 'border-[1.5px] border-zinc-400 bg-transparent'
+                  : steward.syncing
+                    ? 'ui-hub-breathe ui-attn-dot'
+                    : 'bg-zinc-800'
+              }`}
+            />
+            <span>
+              {!steward?.enabled
+                ? L('管家 · 未开启', 'Steward · Off')
+                : steward.syncing
+                  ? L('管家 梳理中', 'Steward Syncing')
+                  : L('管家', 'Steward')}
+            </span>
+          </button>
+        </div>
+
+        <div
+          role="tablist"
+          aria-label={L('事项与执行看板切换', 'Workstreams and execution board switcher')}
+          className="mt-1.5 flex h-9 rounded-xl bg-zinc-100 p-0.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={boardView === 'workstreams'}
+            data-testid="mobile-work-seg-list"
+            onClick={() => setBoardView('workstreams')}
+            className={`flex-1 rounded-[9px] text-[14px] font-medium transition-colors ${
+              boardView === 'workstreams'
+                ? 'bg-canvas text-zinc-900 shadow-sm'
+                : 'text-zinc-500'
+            }`}
+          >
+            {L('事项', 'Workstreams')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={boardView === 'lanes'}
+            data-testid="mobile-work-seg-lanes"
+            onClick={() => setBoardView('lanes')}
+            className={`flex-1 rounded-[9px] text-[14px] font-medium transition-colors ${
+              boardView === 'lanes'
+                ? 'bg-canvas text-zinc-900 shadow-sm'
+                : 'text-zinc-500'
+            }`}
+          >
+            {L('执行看板', 'Board')}
+          </button>
+        </div>
+      </header>
+
+      {boardView === 'workstreams' ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="no-scrollbar flex shrink-0 gap-2 overflow-x-auto px-4 pb-1.5 pt-2">
+            {filterChips.map(chip => {
+              const active = filter === chip.key;
+              return (
+                <button
+                  key={chip.key}
+                  type="button"
+                  data-testid={`mobile-work-filter-${chip.key}`}
+                  aria-pressed={active}
+                  onClick={() => setFilter(cur => (cur === chip.key && chip.key !== 'all' ? 'all' : chip.key))}
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-[13.5px] transition-colors ${
+                    active
+                      ? 'bg-accent text-accent-fg'
+                      : 'border border-zinc-200 bg-transparent text-zinc-700'
+                  }`}
+                >
+                  <span>{chip.label}</span>
+                  <b
+                    className={`font-semibold tabular-nums ${
+                      active ? 'text-accent-fg' : chip.amber && chip.count > 0 ? 'ui-attn-text' : 'text-zinc-900'
+                    }`}
+                  >
+                    {chip.count}
+                  </b>
+                </button>
+              );
+            })}
+          </div>
+
+          {steward?.syncing && (
+            <button
+              type="button"
+              data-testid="mobile-steward-live-strip"
+              onClick={onOpenStewardTrace}
+              className="mx-4 mt-1.5 flex h-10 shrink-0 items-center gap-2 rounded-xl bg-zinc-100 px-3 text-left text-[13px] text-zinc-700 active:bg-zinc-200"
+            >
+              <i aria-hidden="true" className="ui-hub-breathe h-2 w-2 shrink-0 rounded-full bg-zinc-500"/>
+              <span className="ui-hub-shimmer min-w-0 flex-1 truncate font-medium">
+                {L('管家梳理中', 'Steward syncing')}
+                {steward.agentName ? ` · ${steward.agentName}` : ''}
+              </span>
+              {todayTokens > 0 && (
+                <span className="shrink-0 tabular-nums text-zinc-400">{formatCompactTokens(todayTokens)} tok</span>
+              )}
+              <span className="inline-flex shrink-0 items-center gap-0.5 text-zinc-500">
+                Trace
+                <ChevronRight size={14}/>
+              </span>
+            </button>
+          )}
+
+          <div
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+            style={{ paddingBottom: 'calc(var(--m-tab) + var(--m-sab) + 16px)' }}
+          >
+            {list.length === 0 ? (
+              <div data-testid="mobile-work-empty" className="px-6 py-16 text-center">
+                <p className="text-[15.5px] font-medium text-zinc-800">{L('还没有事项', 'No workstreams yet')}</p>
+                <p className="mt-1.5 text-[13.5px] leading-[1.55] text-zinc-400">
+                  {L(
+                    '发起对话任务或开启管家纳管普通会话后，会自动按球权整理到这里。',
+                    'Start a task or enable Steward to track ordinary sessions — workstreams will appear grouped by ball here.'
+                  )}
+                </p>
+              </div>
+            ) : (
+              groups.map(group => {
+                if (group.key === 'done') {
+                  if (filter !== 'all') return null;
+                  return (
+                    <div key="done" className="mt-2">
+                      <button
+                        type="button"
+                        onClick={() => setDoneOpen(v => !v)}
+                        className="flex min-h-[46px] w-full items-center gap-2 px-4 text-left text-[14px] text-zinc-500 active:bg-zinc-100"
+                      >
+                        {doneOpen ? <ChevronDown size={15}/> : <ChevronRight size={15}/>}
+                        <span>{L(`已完结 · ${group.items.length}`, `Done · ${group.items.length}`)}</span>
+                      </button>
+                      {doneOpen && group.items.map(ws => (
+                        <button
+                          key={ws.id}
+                          type="button"
+                          onClick={() => onOpenWorkstream(ws)}
+                          className="flex min-h-[54px] w-full items-center gap-2.5 border-t border-zinc-200/70 px-4 text-left opacity-60 active:bg-zinc-100"
+                        >
+                          <i aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-400"/>
+                          <span className="min-w-0 flex-1 truncate text-[15px] font-medium text-zinc-800">{ws.title}</span>
+                          <span className="shrink-0 text-[12px] tabular-nums text-zinc-400">
+                            {formatLocalizedRelativeTime(ws.updatedAt, Date.now(), locale)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div key={group.key}>
+                    <div className="flex items-center gap-1.5 px-4 pb-1 pt-4 text-[13px] font-medium">
+                      <span className={group.key === 'mine' ? 'ui-attn-text' : 'text-zinc-500'}>
+                        {groupTitle(group.key)}
+                      </span>
+                      <span className="tabular-nums text-zinc-400">{group.items.length}</span>
+                    </div>
+                    {group.items.map(ws => (
+                      <MobileWorkstreamRow
+                        key={ws.id}
+                        workstream={ws}
+                        locale={locale}
+                        onOpen={() => onOpenWorkstream(ws)}
+                        onAsk={() => onAskWorkstream(ws)}
+                        onGoInbox={onGoInbox}
+                      />
+                    ))}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {columns.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center px-6 text-center text-[14px] text-zinc-400">
+              {boardsQuery.isLoading || hydratedBoardQuery.isLoading
+                ? L('正在加载执行看板…', 'Loading execution board…')
+                : L('暂无看板列', 'No board columns yet')}
+            </div>
+          ) : (
+            <>
+              <div
+                role="tablist"
+                aria-label={L('看板列切换', 'Board lanes')}
+                className="no-scrollbar flex shrink-0 gap-5 overflow-x-auto border-b border-zinc-200 px-4 pt-2"
+              >
+                {columns.map((col, idx) => {
+                  const active = idx === laneIdx;
+                  const label = localizeBoardColumnName(col.name, locale);
+                  const isAmber = col.color === 'amber' || col.color === 'orange';
+                  return (
+                    <button
+                      key={col.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => scrollToLane(idx)}
+                      className={`relative h-10 shrink-0 whitespace-nowrap text-[14px] font-medium ${
+                        active ? 'text-zinc-900' : 'text-zinc-500'
+                      }`}
+                    >
+                      <span>{label}</span>
+                      <span className={`ml-1 tabular-nums ${isAmber && col.items.length > 0 ? 'ui-attn-text' : 'text-zinc-400'}`}>
+                        {col.items.length}
+                      </span>
+                      {active && <span aria-hidden="true" className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-zinc-900"/>}
+                    </button>
+                  );
+                })}
+              </div>
+              <div
+                ref={lanesRef}
+                data-testid="mobile-lanes-pager"
+                onScroll={event => {
+                  const el = event.currentTarget;
+                  const next = Math.round(el.scrollLeft / Math.max(1, el.clientWidth - 20));
+                  if (next !== laneIdx && next >= 0 && next < columns.length) {
+                    setLaneIdx(next);
+                  }
+                }}
+                className="ui-phone-lanes min-h-0 flex-1"
+                style={{ paddingBottom: 'calc(var(--m-tab) + var(--m-sab) + 12px)' }}
+              >
+                {columns.map(col => (
+                  <div key={col.id} className="ui-phone-lane h-full overflow-y-auto overscroll-contain">
+                    {col.items.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-zinc-200 px-4 py-10 text-center text-[13.5px] text-zinc-400">
+                        {L('这一列暂时为空', 'No cards in this column')}
+                      </div>
+                    ) : (
+                      col.items.map(item => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            if (item.live.sessionId) onOpenSession(item.live.sessionId);
+                          }}
+                          className="mb-2.5 block w-full rounded-2xl border border-zinc-200/90 bg-[rgb(var(--surface))] p-3.5 text-left active:bg-zinc-100/70"
+                        >
+                          <div className="flex items-center gap-2 text-[15px] font-semibold text-zinc-900">
+                            {item.live.visualState === 'needs_user' && (
+                              <i aria-hidden="true" className="ui-attn-dot h-2 w-2 shrink-0 rounded-full"/>
+                            )}
+                            <span className="min-w-0 flex-1 truncate">{item.live.title || item.id}</span>
+                          </div>
+                          {item.live.activity && (
+                            <p className="mt-1 line-clamp-2 text-[13px] leading-[1.45] text-zinc-500">
+                              {item.live.activity}
+                            </p>
+                          )}
+                          <div className="mt-2 flex items-center gap-2 text-[12px] tabular-nums text-zinc-400">
+                            <span>{formatLocalizedRelativeTime(item.live.updatedAt ?? item.updatedAt, Date.now(), locale)}</span>
+                            {item.live.visualState === 'needs_user' && (
+                              <span
+                                onClick={event => {
+                                  event.stopPropagation();
+                                  onGoInbox();
+                                }}
+                                className="ml-auto font-semibold text-zinc-800"
+                              >
+                                {L('去拍板 ›', 'Decide ›')}
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+});
+
+const MobileWorkstreamRow = memo(function MobileWorkstreamRow({
+  workstream,
+  locale,
+  onOpen,
+  onAsk,
+  onGoInbox
+}: {
+  workstream: WorkstreamView;
+  locale: 'zh-CN' | 'en-US';
+  onOpen(): void;
+  onAsk(): void;
+  onGoInbox(): void;
+}) {
+  const L = useBi();
+  const tone = ballTone(workstream.ball);
+  const group = groupOf(workstream);
+  const unmerged = unmergedOf(workstream);
+  const rel = formatLocalizedRelativeTime(workstream.updatedAt, Date.now(), locale);
+
+  return (
+    <SwipeRow
+      rowId={`work:${workstream.id}`}
+      actions={[
+        {
+          id: 'ask',
+          label: L('追问', 'Ask'),
+          icon: <AtSign size={18}/>,
+          tone: 'ink',
+          onSelect: onAsk
+        },
+        {
+          id: 'close',
+          label: L('完结…', 'Close…'),
+          icon: <Archive size={18}/>,
+          tone: 'muted',
+          onSelect: onOpen
+        }
+      ]}
+    >
+      <div
+        role="button"
+        tabIndex={0}
+        data-testid={`mobile-work-row-${workstream.id}`}
+        onClick={onOpen}
+        onKeyDown={event => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            onOpen();
+          }
+        }}
+        className="relative min-h-[64px] w-full cursor-pointer border-b border-zinc-200/70 bg-canvas px-4 py-3 text-left active:bg-zinc-100/70"
+      >
+        <div className="flex items-center gap-2">
+          <i
+            aria-hidden="true"
+            className={`h-[7px] w-[7px] shrink-0 rounded-full ${
+              tone === 'danger'
+                ? 'bg-red-500'
+                : tone === 'attn'
+                  ? 'ui-attn-dot'
+                  : group === 'ready'
+                    ? 'border-[1.5px] border-zinc-400 bg-transparent'
+                    : 'bg-zinc-400'
+            }`}
+          />
+          <span className="min-w-0 flex-1 truncate text-[16px] font-semibold tracking-[-0.01em] text-zinc-900">
+            {workstream.title}
+          </span>
+          <span className="shrink-0 text-[12.5px] tabular-nums text-zinc-400">{rel}</span>
+        </div>
+
+        <div className="mt-1 flex items-center gap-1.5 pl-3.5 text-[13.5px] text-zinc-500">
+          <span className="truncate">{workstream.stage}</span>
+          {unmerged && (
+            <>
+              <span>·</span>
+              <span className="inline-flex shrink-0 items-center gap-1 font-medium" style={{ color: 'var(--m-amber)' }}>
+                <GitBranch size={13}/>
+                <span>{L('未合入', 'Unmerged')}</span>
+              </span>
+            </>
+          )}
+        </div>
+
+        {group === 'mine' && workstream.nextAction ? (
+          <div className="mt-2 flex items-center gap-2 pl-3.5 text-[14px] leading-[1.4] text-zinc-700">
+            <span className="shrink-0 text-zinc-400">{L('下一步', 'Next')}</span>
+            <span className="min-w-0 flex-1 line-clamp-2">{workstream.nextAction}</span>
+            {workstream.pendingCards.length > 0 && (
+              <button
+                type="button"
+                onClick={event => {
+                  event.stopPropagation();
+                  onGoInbox();
+                }}
+                className="h-8 shrink-0 rounded-xl bg-zinc-100 px-3 text-[13px] font-semibold text-zinc-900 active:bg-zinc-200"
+              >
+                {L(`去拍板 ${workstream.pendingCards.length}`, `Decide ${workstream.pendingCards.length}`)}
+              </button>
+            )}
+          </div>
+        ) : workstream.progress ? (
+          <div className="mt-1 truncate pl-3.5 text-[13.5px] text-zinc-400">
+            {workstream.progress}
+          </div>
+        ) : null}
+      </div>
+    </SwipeRow>
+  );
+});

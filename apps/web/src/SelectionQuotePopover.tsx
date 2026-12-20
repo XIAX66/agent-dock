@@ -13,6 +13,7 @@ import {
 } from './selection-image-export';
 import { useBi } from './i18n';
 import { CONTEXT_MENU_OPEN_EVENT } from './context-menu/ContextMenuProvider';
+import { useActiveShellMode } from './mobile/shell-mode';
 
 const ESTIMATED_SINGLE_POPOVER_SIZE = { width: 108, height: 36 };
 const ESTIMATED_DUAL_POPOVER_SIZE = { width: 208, height: 36 };
@@ -40,6 +41,7 @@ export function SelectionQuotePopover({
   onExportImage?(payload: SelectionExportPayload): void;
 }) {
   const L = useBi();
+  const isPhoneShell = useActiveShellMode() === 'phone';
   const hasAnyAction = canQuote || Boolean(onExportImage);
   const active = enabled && hasAnyAction;
   const estimatedPopoverSize = canQuote && onExportImage ? ESTIMATED_DUAL_POPOVER_SIZE : ESTIMATED_SINGLE_POPOVER_SIZE;
@@ -165,6 +167,8 @@ export function SelectionQuotePopover({
         selectionRect: target.rect,
         popoverSize,
         viewport: { width: window.innerWidth, height: window.innerHeight },
+        preferPlacement: isPhoneShell ? 'bottom' : 'top',
+        gap: isPhoneShell ? 14 : 8,
         bounds: containerRect
           ? {
               top: containerRect.top,
@@ -175,14 +179,16 @@ export function SelectionQuotePopover({
           : undefined
       })
     );
-  }, [containerRef, estimatedPopoverSize, target]);
+  }, [containerRef, estimatedPopoverSize, isPhoneShell, target]);
 
   if (!target || typeof document === 'undefined') return null;
 
   const fallback = computeSelectionPopoverPosition({
     selectionRect: target.rect,
     popoverSize: estimatedPopoverSize,
-    viewport: { width: window.innerWidth, height: window.innerHeight }
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+    preferPlacement: isPhoneShell ? 'bottom' : 'top',
+    gap: isPhoneShell ? 14 : 8
   });
   const coords = position ?? fallback;
 
@@ -207,7 +213,7 @@ export function SelectionQuotePopover({
             window.getSelection()?.removeAllRanges();
             onQuote(quoted);
           }}
-          className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-900 active:scale-[0.98]"
+          className={`flex items-center gap-1.5 whitespace-nowrap rounded-full font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-900 active:scale-[0.98] ${isPhoneShell ? 'h-10 px-3.5 text-[13.5px]' : 'h-7 px-2.5 text-[12px]'}`}
         >
           <CornerDownRight size={13} className="shrink-0 text-zinc-500" />
           <span>{quoteCount > 0 ? L(`加入引用 · 第 ${quoteCount + 1} 段`, `Add quote · #${quoteCount + 1}`) : L("引用回复", "Quote Reply")}</span>
@@ -227,7 +233,7 @@ export function SelectionQuotePopover({
             window.getSelection()?.removeAllRanges();
             if (payload.plainText) onExportImage(payload);
           }}
-          className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-900 active:scale-[0.98]"
+          className={`flex items-center gap-1.5 whitespace-nowrap rounded-full font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-900 active:scale-[0.98] ${isPhoneShell ? 'h-10 px-3.5 text-[13.5px]' : 'h-7 px-2.5 text-[12px]'}`}
         >
           <ImageDown size={13} className="shrink-0 text-zinc-500" />
           <span>{L("导出为图片", "Export as Image")}</span>

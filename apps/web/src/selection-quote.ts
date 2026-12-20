@@ -71,6 +71,7 @@ export function computeSelectionPopoverPosition({
   popoverSize,
   viewport,
   bounds,
+  preferPlacement = 'top',
   gap = 8,
   margin = 12
 }: {
@@ -78,6 +79,8 @@ export function computeSelectionPopoverPosition({
   popoverSize: { width: number; height: number };
   viewport: { width: number; height: number };
   bounds?: Pick<SelectionRect, 'top' | 'bottom' | 'left' | 'right'>;
+  /** Touch/mobile prefers `'bottom'` so the popover never collides with iOS's native top callout bubble. */
+  preferPlacement?: 'top' | 'bottom';
   gap?: number;
   margin?: number;
 }): SelectionPopoverPosition {
@@ -89,12 +92,19 @@ export function computeSelectionPopoverPosition({
   const minTop = Math.max(margin, bounds ? bounds.top + 4 : 0);
   const maxTop = Math.max(minTop, viewport.height - popoverSize.height - margin);
   const aboveTop = selectionRect.top - popoverSize.height - gap;
+  const belowTop = selectionRect.bottom + gap;
+
+  if (preferPlacement === 'bottom') {
+    if (belowTop <= maxTop) {
+      return { left, top: Math.round(clamp(belowTop, minTop, maxTop)), placement: 'bottom' };
+    }
+    return { left, top: Math.round(clamp(aboveTop, minTop, maxTop)), placement: 'top' };
+  }
 
   if (aboveTop >= minTop) {
     return { left, top: Math.round(clamp(aboveTop, minTop, maxTop)), placement: 'top' };
   }
 
-  const belowTop = selectionRect.bottom + gap;
   return { left, top: Math.round(clamp(belowTop, minTop, maxTop)), placement: 'bottom' };
 }
 

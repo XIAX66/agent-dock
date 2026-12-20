@@ -31,6 +31,8 @@ import {
   useIsMobileViewport,
   useVisualViewportOverlayStyle
 } from './mobile-ui';
+import { useActiveShellMode } from './mobile/shell-mode';
+import { useMobileSheetStore } from './mobile/sheet-store';
 
 export interface ComposerOutputPluginItem {
   id: string;
@@ -429,7 +431,7 @@ export function ComposerModelPanel({
   );
 }
 
-export function Composer({ sessionId, state, value, references, quotedText, onClearQuote, aboveSlot, contextSlot, hasContext = false, paperQuote, onClearPaperQuote, sending, sendingMode, sendingLabel, mode, queuedTasks, cancellingTaskId, steeringTaskId, editingTaskId, skills, models, reasoningEfforts, currentModel, currentReasoningEffort, advertisedCommands, builtinCommands = [], modelReadiness, switchingModel, switchingReasoningEffort, pendingModel, pendingReasoningEffort, modelJustSwitched = false, reasoningJustSwitched = false, refreshingModels, editorRef: externalEditorRef, draft, placeholder, sendLabel: sendLabelOverride, lockedTarget, agents, currentAgentId, onAgentChange, engine, onEngineChange, herderAvailable = true, engineCapabilities, engineTranscriptSource, allowCustomModel = false, onSaveExtraModel, savingExtraModel = false, workspace, onWorkspaceChange, workspaceSuggestion, workspaceOptions, homeDirectory, directoryPickerAvailable, pickingDirectory, onPickDirectory, onAttachFile, aiContext, systemPrompt, onSystemPromptChange, outputPlugins, outputPluginRegistry = defaultOutputPluginRegistry, outputPluginsScope, outputPluginsScopeName, switchingOutputPluginId, outputPluginsJustSwitched = false, onSetOutputPlugin, onResetAllOutputPlugins, onOpenOutputPluginsCenter, askUserQuestionEnabled, askUserQuestionOverride, switchingAskUserQuestion = false, askUserQuestionJustSwitched = false, onToggleAskUserQuestion, onChange, onReferencesChange, onModeChange, onSubmit, onInterrupt, onCancelQueued, onSteerQueued, onEditQueued, onModelChange, onReasoningEffortChange, onRefreshModels }: {
+export function Composer({ sessionId, state, value, references, quotedText, onClearQuote, aboveSlot, contextSlot, hasContext = false, paperQuote, onClearPaperQuote, sending, sendingMode, sendingLabel, mode, queuedTasks, cancellingTaskId, steeringTaskId, editingTaskId, skills, models, reasoningEfforts, currentModel, currentReasoningEffort, advertisedCommands, builtinCommands = [], modelReadiness, switchingModel, switchingReasoningEffort, pendingModel, pendingReasoningEffort, modelJustSwitched = false, reasoningJustSwitched = false, refreshingModels, editorRef: externalEditorRef, draft, placeholder, sendLabel: sendLabelOverride, lockedTarget, agents, currentAgentId, onAgentChange, engine, onEngineChange, herderAvailable = true, engineCapabilities, engineTranscriptSource, allowCustomModel = false, onSaveExtraModel, savingExtraModel = false, workspace, onWorkspaceChange, workspaceSuggestion, workspaceOptions, homeDirectory, directoryPickerAvailable, pickingDirectory, onPickDirectory, onAttachFile, aiContext, systemPrompt, onSystemPromptChange, outputPlugins, outputPluginRegistry = defaultOutputPluginRegistry, outputPluginsScope, outputPluginsScopeName, switchingOutputPluginId, outputPluginsJustSwitched = false, onSetOutputPlugin, onResetAllOutputPlugins, onOpenOutputPluginsCenter, askUserQuestionEnabled, askUserQuestionOverride, switchingAskUserQuestion = false, askUserQuestionJustSwitched = false, onToggleAskUserQuestion, phoneKeyboardOpen = false, onChange, onReferencesChange, onModeChange, onSubmit, onInterrupt, onCancelQueued, onSteerQueued, onEditQueued, onModelChange, onReasoningEffortChange, onRefreshModels }: {
   sessionId: string; state: string; value: string; references: ComposerReference[]; quotedText?: string; onClearQuote?(): void; /** 多段引用构造器 + @事项胶囊（结构化插槽）。 */ contextSlot?: ReactNode; /** 浮在输入框正上方的轻量入口（如决策收件箱胶囊），不占布局高度。 */ aboveSlot?: ReactNode; /** 结构化插槽里已有内容：允许正文为空直接发送。 */ hasContext?: boolean; paperQuote?: PaperQuotePayload; onClearPaperQuote?(): void; sending: boolean; sendingMode?: SendMode; /** 草稿态提交中的按钮文案（如「创建中…」「上传附件…」「发送中…」）。 */ sendingLabel?: string; mode: SendMode; queuedTasks: QueuedTask[]; cancellingTaskId?: string; steeringTaskId?: string; editingTaskId?: string;
   // 输入框由 CodeMirror 承载（Markdown 实时编辑）；光标位置由编辑器回报，用于 / 命令查询。
   skills: SkillReference[]; models: AgentModel[]; reasoningEfforts: AgentModel[]; currentModel?: string; currentReasoningEffort?: string; context?: ContextStats; sessionUsage?: SessionUsageDetail; liveTps?: LiveStreamTpsResult; advertisedCommands: Array<{ name: string; description: string }>; builtinCommands?: Array<{ name: string; description: string }>; modelReadiness: ModelReadiness; switchingModel: boolean; switchingReasoningEffort: boolean; pendingModel?: string; pendingReasoningEffort?: string; modelJustSwitched?: boolean; reasoningJustSwitched?: boolean; refreshingModels: boolean;
@@ -499,10 +501,14 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
   switchingAskUserQuestion?: boolean;
   askUserQuestionJustSwitched?: boolean;
   onToggleAskUserQuestion?(): void;
+  /** Phone Shell keyboard state (controls on-focus chip strip & collapses redundant bottom safe-area). */
+  phoneKeyboardOpen?: boolean;
   onChange(value: string): void; onReferencesChange(value: ComposerReference[] | ((current: ComposerReference[]) => ComposerReference[])): void; onModeChange(mode: SendMode): void; onSubmit(value: string): void; onInterrupt(): void; onCancelQueued(taskId: string): void; onSteerQueued(taskId: string): void; onEditQueued(task: Task): void; onModelChange(model: string): void; onReasoningEffortChange(reasoningEffort: string): void; onRefreshModels(): void;
 }) {
   const L = useBi();
   const locale = useLocale();
+  const isPhoneShell = useActiveShellMode() === 'phone';
+  const [phoneFocused, setPhoneFocused] = useState(false);
   const systemPromptTokens = useApproxTokens(systemPrompt ?? '', locale);
   const paperReadingAllowed = usePaperReadingAllowed();
   const [panel, setPanel] = useState<ComposerPanel>();
@@ -1491,7 +1497,7 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
     </>
   );
 
-  const mobileSheetPortal = useMobileSheet && typeof document !== 'undefined'
+  const mobileSheetPortal = !isPhoneShell && useMobileSheet && typeof document !== 'undefined'
     ? createPortal(
         <ExitGate open={useMobileSheet} ms={160}>
           <div
@@ -1519,6 +1525,495 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
         document.body
       )
     : null;
+
+  // Phone Shell dedicated 3-segment minimal composer: `[+] [Input] [↑]`, focus-only chip strip,
+  // and singleton SheetHost Add Tray with in-sheet Model / Reasoning / Plugins drill-down (zero nested sheets!).
+  if (isPhoneShell) {
+    const phoneEditorMode: ComposerEditorMode = editorModeOverride ?? 'plain';
+    const showPhoneChips = phoneFocused || phoneKeyboardOpen;
+
+    const openPhoneModelPicker = (asPush = false) => {
+      dismissEditorKeyboard();
+      const frame = {
+        id: 'phone-composer-models',
+        title: L('切换模型', 'Model'),
+        detent: 'half' as const,
+        testId: 'mobile-model-sheet',
+        content: (
+          <div className="divide-y divide-zinc-200/70">
+            {models.length === 0 ? (
+              <div className="py-6 text-center text-[14px] text-zinc-400">
+                {L('当前 Agent 暂无可切换模型', 'No switchable models available')}
+              </div>
+            ) : (
+              models.map(item => {
+                const selected = item.id === activeModelId;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      onModelChange(item.id);
+                      if (asPush) useMobileSheetStore.getState().popSheet();
+                      else useMobileSheetStore.getState().closeSheet();
+                    }}
+                    className="flex min-h-[52px] w-full items-center gap-3 py-2 text-left active:bg-zinc-100"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[15.5px] font-medium text-zinc-900">{item.name || item.id}</span>
+                      {item.name && item.name !== item.id && <span className="block truncate font-mono text-[12px] text-zinc-500">{item.id}</span>}
+                    </span>
+                    {selected && <Check size={18} className="shrink-0 text-zinc-900"/>}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )
+      };
+      if (asPush) useMobileSheetStore.getState().pushSheet(frame);
+      else useMobileSheetStore.getState().openSheet(frame);
+    };
+
+    const openPhoneReasoningPicker = (asPush = false) => {
+      dismissEditorKeyboard();
+      const frame = {
+        id: 'phone-composer-reasoning',
+        title: L('思考深度', 'Reasoning Effort'),
+        testId: 'mobile-reasoning-sheet',
+        content: (
+          <div className="divide-y divide-zinc-200/70">
+            {reasoningEfforts.length === 0 ? (
+              <div className="py-6 text-center text-[14px] text-zinc-400">
+                {L('当前模型无思考深度选项', 'No reasoning levels for this model')}
+              </div>
+            ) : (
+              reasoningEfforts.map(item => {
+                const selected = item.id === (pendingReasoningEffort ?? currentReasoningEffort);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      onReasoningEffortChange(item.id);
+                      if (asPush) useMobileSheetStore.getState().popSheet();
+                      else useMobileSheetStore.getState().closeSheet();
+                    }}
+                    className="flex min-h-[52px] w-full items-center gap-3 py-2 text-left active:bg-zinc-100"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[15.5px] font-medium text-zinc-900">{item.name || item.id}</span>
+                      {item.name && item.name !== item.id && <span className="block truncate font-mono text-[12px] text-zinc-500">{item.id}</span>}
+                    </span>
+                    {selected && <Check size={18} className="shrink-0 text-zinc-900"/>}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )
+      };
+      if (asPush) useMobileSheetStore.getState().pushSheet(frame);
+      else useMobileSheetStore.getState().openSheet(frame);
+    };
+
+    const openPhonePluginsPicker = (asPush = false) => {
+      dismissEditorKeyboard();
+      const frame = {
+        id: 'phone-composer-plugins',
+        title: L('输出插件', 'Output Plugins'),
+        testId: 'mobile-plugins-sheet',
+        content: (
+          <div className="divide-y divide-zinc-200/70">
+            {effectiveOutputPlugins.map(plugin => {
+              const localized = localizeOutputPluginDisplay(plugin, locale);
+              return (
+                <div key={plugin.id} className="flex min-h-[58px] items-center gap-3 py-2">
+                  <PluginIcon name={plugin.icon} size={18} className="shrink-0 text-zinc-500"/>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[15px] font-medium text-zinc-900">{localized.name}</div>
+                    <div className="truncate text-[12.5px] text-zinc-500">{localized.description}</div>
+                  </div>
+                  <Switch
+                    checked={plugin.enabled}
+                    onChange={checked => handlePluginToggle(plugin, checked)}
+                    aria-label={localized.name}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )
+      };
+      if (asPush) useMobileSheetStore.getState().pushSheet(frame);
+      else useMobileSheetStore.getState().openSheet(frame);
+    };
+
+    const openPhoneCommandsPicker = (asPush = false) => {
+      dismissEditorKeyboard();
+      const frame = {
+        id: 'phone-composer-commands',
+        title: L('命令与 Skill', 'Commands & Skills'),
+        detent: 'half' as const,
+        testId: 'mobile-commands-sheet',
+        content: (
+          <div className="divide-y divide-zinc-200/70">
+            {commands.map(cmd => (
+              <button
+                key={cmd.name}
+                type="button"
+                onClick={() => {
+                  useMobileSheetStore.getState().closeSheet();
+                  chooseCommand(cmd);
+                }}
+                className="flex min-h-[52px] w-full items-center gap-3 py-2 text-left active:bg-zinc-100"
+              >
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-zinc-100 font-mono text-[14px] text-zinc-700">/</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[15px] font-medium text-zinc-900">/{cmd.name}</span>
+                  {cmd.description && <span className="block truncate text-[12.5px] text-zinc-500">{cmd.description}</span>}
+                </span>
+              </button>
+            ))}
+            {skills.map(skill => (
+              <button
+                key={skill.path}
+                type="button"
+                onClick={() => {
+                  useMobileSheetStore.getState().closeSheet();
+                  chooseSkill(skill.name);
+                }}
+                className="flex min-h-[52px] w-full items-center gap-3 py-2 text-left active:bg-zinc-100"
+              >
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-zinc-100 text-zinc-600"><Sparkles size={16}/></span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[15px] font-medium text-zinc-900">{skill.name}</span>
+                  {skill.description && <span className="block truncate text-[12.5px] text-zinc-500">{skill.description}</span>}
+                </span>
+              </button>
+            ))}
+            {commands.length === 0 && skills.length === 0 && (
+              <div className="py-6 text-center text-[14px] text-zinc-400">
+                {L('暂无可用命令或 Skill', 'No commands or skills available')}
+              </div>
+            )}
+          </div>
+        )
+      };
+      if (asPush) useMobileSheetStore.getState().pushSheet(frame);
+      else useMobileSheetStore.getState().openSheet(frame);
+    };
+
+    const openPhoneAddTray = () => {
+      dismissEditorKeyboard();
+      const trayItems: Array<{ id: string; label: string; icon: ReactNode; onTap: () => void; disabled?: boolean }> = [
+        {
+          id: 'file',
+          label: L('文件', 'File'),
+          icon: <Paperclip size={22}/>,
+          onTap: () => {
+            useMobileSheetStore.getState().closeSheet();
+            imageInput.current?.click();
+          }
+        },
+        {
+          id: 'commands',
+          label: L('指令 / Skill', 'Commands'),
+          icon: <span className="font-mono text-[20px] font-semibold">/</span>,
+          onTap: () => openPhoneCommandsPicker(true)
+        },
+        {
+          id: 'plugins',
+          label: L(`插件 ${enabledPluginCount}`, `Plugins ${enabledPluginCount}`),
+          icon: <Puzzle size={22}/>,
+          onTap: () => openPhonePluginsPicker(true)
+        },
+        {
+          id: 'model',
+          label: L('模型', 'Model'),
+          icon: <Sparkles size={22}/>,
+          disabled: liveModelSwitchDisabled,
+          onTap: () => openPhoneModelPicker(true)
+        },
+        {
+          id: 'reasoning',
+          label: L('思考深度', 'Reasoning'),
+          icon: <BrainCircuit size={22}/>,
+          disabled: liveReasoningSwitchDisabled,
+          onTap: () => openPhoneReasoningPicker(true)
+        },
+        {
+          id: 'editor-mode',
+          label: phoneEditorMode === 'plain' ? L('富文本', 'Rich text') : L('纯文本', 'Plain text'),
+          icon: <FileText size={22}/>,
+          onTap: () => {
+            toggleEditorMode();
+            useMobileSheetStore.getState().closeSheet();
+          }
+        }
+      ];
+
+      useMobileSheetStore.getState().openSheet({
+        id: 'phone-add-tray',
+        title: L('添加', 'Add'),
+        testId: 'mobile-add-tray-sheet',
+        content: (
+          <div>
+            <div className="grid grid-cols-4 gap-x-2 gap-y-4 py-2">
+              {trayItems.map(item => (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={item.disabled}
+                  data-testid={`mobile-tray-${item.id}`}
+                  onClick={item.onTap}
+                  className="flex min-w-0 flex-col items-center gap-1.5 text-[12.5px] text-zinc-700 disabled:opacity-40"
+                >
+                  <span className="grid h-[54px] w-[54px] place-items-center rounded-[16px] bg-zinc-100 text-zinc-900 active:bg-zinc-200">
+                    {item.icon}
+                  </span>
+                  <span className="w-full truncate px-0.5 text-center leading-tight">{item.label}</span>
+                </button>
+              ))}
+            </div>
+            <div className="mt-2 border-t border-zinc-200/70 pt-3">
+              <div className="text-[12px] text-zinc-400">{L('当前配置', 'Current')}</div>
+              <div className="mt-1 flex items-center gap-2.5 text-[14.5px] text-zinc-900">
+                <Sparkles size={16} className="shrink-0 text-zinc-400"/>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium">{modelDisplay}</div>
+                  <div className="truncate text-[12.5px] text-zinc-500">
+                    {L(`思考深度 ${reasoningTriggerDisplay} · 插件 ${enabledPluginCount} 个启用`, `Reasoning ${reasoningTriggerDisplay} · ${enabledPluginCount} plugins`)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )
+      });
+    };
+
+    const inlineSlashMaxH = typeof window !== 'undefined'
+      ? Math.max(140, Math.min(280, Math.round((window.visualViewport?.height ?? window.innerHeight) - 210)))
+      : 220;
+
+    return (
+      <div
+        data-testid="phone-composer-wrap"
+        className={draft ? 'w-full' : 'shrink-0 bg-canvas px-2.5 pb-2 pt-1.5'}
+      >
+        <div className="mx-auto w-full max-w-[760px]">
+          {aboveSlot && <div className="mb-1.5">{aboveSlot}</div>}
+          {!draft && <QueuedTasks tasks={queuedTasks} cancellingTaskId={cancellingTaskId} steeringTaskId={steeringTaskId} editingTaskId={editingTaskId} outputPluginRegistry={outputPluginRegistry} onCancel={onCancelQueued} onSteer={onSteerQueued} onEdit={onEditQueued}/>}
+          <div
+            ref={cardRef}
+            data-composer-card=""
+            onFocusCapture={() => setPhoneFocused(true)}
+            onBlurCapture={event => {
+              const next = event.relatedTarget as Node | null;
+              if (!next || !cardRef.current?.contains(next)) setPhoneFocused(false);
+            }}
+            onDrop={onDrop}
+            onDragOver={onDragOver}
+            className={`relative overflow-visible rounded-[24px] border bg-[rgb(var(--surface))] shadow-[0_1px_6px_rgba(0,0,0,.05)] transition-colors ${
+              interruptingSend
+                ? 'border-orange-300'
+                : 'border-zinc-200 focus-within:border-zinc-400'
+            }`}
+          >
+            {/* VisualViewport-clamped inline slash completion (fixes C3 — no 45dvh overflow under header) */}
+            {query !== undefined && (visibleCommands.length > 0 || visibleSkills.length > 0) && (
+              <div
+                data-testid="composer-slash-menu"
+                style={{ maxHeight: `${inlineSlashMaxH}px` }}
+                className="absolute inset-x-0 bottom-[calc(100%+6px)] z-30 overflow-y-auto overscroll-contain rounded-2xl border border-zinc-200 bg-[rgb(var(--elevated))] p-1.5 shadow-[0_12px_36px_rgba(0,0,0,0.16)]"
+              >
+                {visibleCommands.map(cmd => (
+                  <button
+                    key={cmd.name}
+                    type="button"
+                    onMouseDown={e => e.preventDefault()}
+                    onClick={() => chooseCommand(cmd)}
+                    className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-2.5 text-left active:bg-zinc-100"
+                  >
+                    <span className="font-mono text-[13.5px] font-semibold text-zinc-700">/{cmd.name}</span>
+                    <span className="min-w-0 flex-1 truncate text-[12.5px] text-zinc-500">{cmd.description}</span>
+                  </button>
+                ))}
+                {visibleSkills.map(skill => (
+                  <button
+                    key={skill.path}
+                    type="button"
+                    onMouseDown={e => e.preventDefault()}
+                    onClick={() => chooseSkill(skill.name)}
+                    className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-2.5 text-left active:bg-zinc-100"
+                  >
+                    <Sparkles size={14} className="shrink-0 text-zinc-400"/>
+                    <span className="text-[13.5px] font-medium text-zinc-800">{skill.name}</span>
+                    <span className="min-w-0 flex-1 truncate text-[12.5px] text-zinc-500">{skill.description}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {uploadError && (
+              <div className="mx-3 mt-2 flex items-center gap-1.5 rounded-xl bg-red-50 px-2.5 py-1.5 text-[12.5px] text-red-700">
+                <AlertCircle size={13} className="shrink-0"/>
+                <span className="min-w-0 flex-1 truncate">{uploadError}</span>
+                <button type="button" onClick={() => setUploadError(undefined)} aria-label={L('关闭上传错误', 'Dismiss error')}>
+                  <X size={13}/>
+                </button>
+              </div>
+            )}
+
+            {contextSlot && <div className="border-b border-zinc-200/70 px-1.5 pt-1">{contextSlot}</div>}
+
+            {references.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 px-3 pt-2">
+                {references.map(refItem => (
+                  <span key={refItem.id} className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-zinc-100 px-2 py-1 text-[12.5px] text-zinc-700">
+                    <File size={12} className="shrink-0 text-zinc-400"/>
+                    <span className="truncate font-mono">{refItem.label}</span>
+                    <button
+                      type="button"
+                      onClick={() => onReferencesChange(cur => cur.filter(x => x.id !== refItem.id))}
+                      aria-label={L(`移除 ${refItem.label}`, `Remove ${refItem.label}`)}
+                      className="grid h-6 w-6 place-items-center text-zinc-400"
+                    >
+                      <X size={12}/>
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/* 3-segment main row: [+] [Input] [↑] */}
+            <div className="flex items-end gap-1 p-1.5">
+              <button
+                type="button"
+                data-testid="phone-composer-add-btn"
+                disabled={draftSubmitting}
+                onClick={openPhoneAddTray}
+                aria-label={L('添加附件、指令或切换模型', 'Add attachment, commands, or model')}
+                className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-zinc-600 active:bg-zinc-100 disabled:opacity-40"
+              >
+                <Plus size={22}/>
+              </button>
+              <input
+                ref={imageInput}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={event => {
+                  const files = event.target.files;
+                  if (files) {
+                    for (const file of files) void uploadFile(file);
+                  }
+                  event.target.value = '';
+                }}
+              />
+              <div className="min-w-0 flex-1">
+                <ComposerEditor
+                  ref={node => { editor.current = node; if (externalEditorRef) externalEditorRef.current = node; }}
+                  mode={phoneEditorMode}
+                  hasTopBar={false}
+                  enterInsertsNewline={true}
+                  value={value}
+                  ariaLabel={L('消息', 'Message')}
+                  placeholder={placeholder ?? L('输入消息…', 'Type a message…')}
+                  onChange={next => onChange(next)}
+                  onCaretChange={setBeforeCaret}
+                  onContentChange={setEditorHasContent}
+                  onKeydown={keyboard}
+                  compositionGuard={compositionGuard}
+                  onCompositionEnd={() => applyPendingEditorModeSwitch(true)}
+                  onFiles={files => { for (const file of files) void uploadFile(file); }}
+                />
+              </div>
+              {!draft && busy && !hasComposerText && !references.length && !paperQuote ? (
+                <button
+                  type="button"
+                  data-testid="phone-composer-stop-btn"
+                  onClick={onInterrupt}
+                  aria-label={L('中断当前任务', 'Stop current task')}
+                  className="m-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent text-accent-fg active:scale-95"
+                >
+                  <Square size={13} fill="currentColor"/>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="phone-composer-send-btn"
+                  disabled={!canSend}
+                  onClick={() => {
+                    setSubmitEpoch(epoch => epoch + 1);
+                    onSubmit(composerSubmitValue(editor.current?.getValue(), value));
+                  }}
+                  aria-label={sendLabel}
+                  className="m-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent text-accent-fg active:scale-95 disabled:bg-zinc-200 disabled:text-zinc-400"
+                >
+                  <ArrowUp size={18} strokeWidth={2.2}/>
+                </button>
+              )}
+            </div>
+
+            {/* On-focus contextual chip strip: only shown while focused / keyboard open! */}
+            {showPhoneChips && !lockedTarget && (
+              <div
+                data-testid="phone-composer-chips"
+                className="ui-phone-chips-scroll no-scrollbar flex items-center gap-1.5 overflow-x-auto pl-2.5 pr-6 pb-2.5 pt-0.5"
+              >
+                <button
+                  type="button"
+                  data-testid="phone-chip-model"
+                  disabled={liveModelSwitchDisabled || draftSubmitting}
+                  onMouseDown={e => e.preventDefault()}
+                  onClick={() => openPhoneModelPicker(false)}
+                  className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-full bg-zinc-100 px-3 text-[13px] text-zinc-700 active:bg-zinc-200 disabled:opacity-45"
+                >
+                  <Sparkles size={13} className="text-zinc-500"/>
+                  <span className="max-w-[140px] truncate">{modelCompactDisplay}</span>
+                  <ChevronDown size={12} className="text-zinc-400"/>
+                </button>
+                <button
+                  type="button"
+                  data-testid="phone-chip-reasoning"
+                  disabled={liveReasoningSwitchDisabled || draftSubmitting}
+                  onMouseDown={e => e.preventDefault()}
+                  onClick={() => openPhoneReasoningPicker(false)}
+                  className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-full bg-zinc-100 px-3 text-[13px] text-zinc-700 active:bg-zinc-200 disabled:opacity-45"
+                >
+                  <BrainCircuit size={13} className="text-zinc-500"/>
+                  <span>{reasoningTriggerDisplay}</span>
+                  <ChevronDown size={12} className="text-zinc-400"/>
+                </button>
+                <button
+                  type="button"
+                  data-testid="phone-chip-plugins"
+                  onMouseDown={e => e.preventDefault()}
+                  onClick={() => openPhonePluginsPicker(false)}
+                  className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-full bg-zinc-100 px-3 text-[13px] text-zinc-700 active:bg-zinc-200"
+                >
+                  <Puzzle size={13} className="text-zinc-500"/>
+                  <span>{L(`插件 ${enabledPluginCount}`, `Plugins ${enabledPluginCount}`)}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="phone-chip-commands"
+                  onMouseDown={e => e.preventDefault()}
+                  onClick={() => openPhoneCommandsPicker(false)}
+                  className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-full bg-zinc-100 px-3 text-[13px] text-zinc-700 active:bg-zinc-200"
+                >
+                  <span className="font-mono text-zinc-500">/</span>
+                  <span>{L('指令', 'Commands')}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return <div className={draft ? 'w-full' : 'bg-gradient-to-t from-canvas via-canvas to-transparent px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-8 sm:pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pt-7'}><div className="mx-auto w-full max-w-[760px]">
     {aboveSlot && <div className="relative h-0"><div className="pointer-events-none absolute inset-x-0 bottom-0 z-10">{aboveSlot}</div></div>}

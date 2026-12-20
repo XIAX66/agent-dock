@@ -22,6 +22,7 @@ import { Spinner } from './Loaders';
 import { UserMessageTime } from './SendTimeHint';
 import { InteractionSourceBadge } from './output-plugins/InteractionSourceBadge';
 import { useBi } from './i18n';
+import { useActiveShellMode } from './mobile/shell-mode';
 import {
   buildAnsweredQuestionViews,
   shouldCollapseAskAnswerCard,
@@ -320,6 +321,7 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
   onSkip?(): void | Promise<void>;
 }) {
   const L = useBi();
+  const isPhoneShell = useActiveShellMode() === 'phone';
   const [drafts, setDrafts] = useState<DraftMap>(() => initialDrafts(spec));
   const [pendingAction, setPendingAction] = useState<'submit' | 'skip' | null>(null);
   const [showOriginal, setShowOriginal] = useState(false);
@@ -665,7 +667,7 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
                         data-ask-option={option.value}
                         onClick={event => {
                           if (isInteractionDisabled) return;
-                          if (event.detail !== 0 && hasActiveTextSelection(event.currentTarget)) return;
+                          if (!isPhoneShell && event.detail !== 0 && hasActiveTextSelection(event.currentTarget)) return;
                           toggleOption(question, option.value);
                         }}
                         onKeyDown={event => {
@@ -673,7 +675,9 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
                           event.preventDefault();
                           toggleOption(question, option.value);
                         }}
-                        className={`flex w-full select-text items-start gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[rgb(var(--accent)/0.24)] ${
+                        className={`flex w-full items-start gap-3 rounded-xl border text-left transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[rgb(var(--accent)/0.24)] ${
+                          isPhoneShell ? 'min-h-[48px] select-none px-3.5 py-3' : 'select-text px-3.5 py-2.5'
+                        } ${
                           isInteractionDisabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
                         } ${
                           selected
@@ -683,7 +687,9 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
                       >
                         <span
                           aria-hidden="true"
-                          className={`mt-0.5 grid h-[18px] w-[18px] shrink-0 select-none place-items-center border transition-colors ${
+                          className={`mt-0.5 grid shrink-0 select-none place-items-center border transition-colors ${
+                            isPhoneShell ? 'h-[22px] w-[22px]' : 'h-[18px] w-[18px]'
+                          } ${
                             question.multi ? 'rounded-[5px]' : 'rounded-full'
                           } ${
                             selected
@@ -733,7 +739,7 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
                       data-ask-other-toggle={question.id}
                       onClick={event => {
                         if (isInteractionDisabled) return;
-                        if (event.detail !== 0 && hasActiveTextSelection(event.currentTarget)) return;
+                        if (!isPhoneShell && event.detail !== 0 && hasActiveTextSelection(event.currentTarget)) return;
                         toggleOther(question);
                       }}
                       onKeyDown={event => {
@@ -741,7 +747,9 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
                         event.preventDefault();
                         toggleOther(question);
                       }}
-                      className={`flex w-full select-text items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[rgb(var(--accent)/0.24)] ${
+                      className={`flex w-full items-center gap-3 rounded-xl border text-left transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[rgb(var(--accent)/0.24)] ${
+                        isPhoneShell ? 'min-h-[48px] select-none px-3.5 py-3' : 'select-text px-3.5 py-2.5'
+                      } ${
                         isInteractionDisabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
                       } ${
                         draft.otherSelected
@@ -780,7 +788,7 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
                           }
                         }}
                         aria-label={L(`${question.prompt} - 自定义回答`, `${question.prompt} - Custom answer`)}
-                        placeholder={question.otherPlaceholder || L("请输入你的自定义回答（⌘/Ctrl + Enter 提交）…", "Enter your custom answer (⌘/Ctrl + Enter to submit)…")}
+                        placeholder={question.otherPlaceholder || (isPhoneShell ? L("或写下你的想法…", "Or type your own answer…") : L("请输入你的自定义回答（⌘/Ctrl + Enter 提交）…", "Enter your custom answer (⌘/Ctrl + Enter to submit)…"))}
                         className="ui-field w-full resize-y rounded-xl border border-zinc-200 bg-[rgb(var(--bg))] px-3 py-2 text-[13.5px] leading-5 text-zinc-900 placeholder:text-zinc-400 disabled:opacity-60"
                       />
                     </div>
@@ -812,14 +820,14 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
                 ? L("已选择，点击提交继续对话", "Selected — click submit to continue")
                 : L("请选择或填写后提交", "Select or type an answer to submit")}
         </span>
-        <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
+        <div className={isPhoneShell ? 'flex w-full items-center gap-2' : 'ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2'}>
           {onSkip && (
             <button
               type="button"
               disabled={disabled || submitting}
               data-ask-skip=""
               onClick={handleSkip}
-              className="ui-press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-zinc-200 bg-[rgb(var(--surface))] px-3 text-[13px] font-medium text-zinc-600 transition-colors hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-45"
+              className={`ui-press inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-[rgb(var(--surface))] font-medium text-zinc-600 transition-colors hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-45 ${isPhoneShell ? 'h-[46px] px-4 text-[15px]' : 'h-9 px-3 text-[13px]'}`}
             >
               {submitting && pendingAction === 'skip'
                 ? <Spinner size={13} label={L("正在跳过", "Skipping")}/>
@@ -832,7 +840,7 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
             disabled={disabled || submitting || !allAnswered || !onSubmit}
             data-ask-submit=""
             onClick={handleSubmit}
-            className="ui-press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
+            className={`ui-press inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-zinc-900 font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40 ${isPhoneShell ? 'h-[46px] flex-1 px-4 text-[15px]' : 'h-9 px-4 text-[13px]'}`}
           >
             {submitting && pendingAction !== 'skip'
               ? <Spinner size={13} label={L("正在提交", "Submitting")}/>

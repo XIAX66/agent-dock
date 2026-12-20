@@ -1,6 +1,6 @@
 import { ExitGate } from './ExitGate';
-import { PanelRight, AlarmClock, ArrowDown, BookOpen, Bot, Check, ExternalLink, FileDown, ImageDown, Inbox, ListChecks, Menu, MessageSquare, PawPrint, Puzzle, Search, Server, SlidersHorizontal, StickyNote, Sunset, Archive, Unlink, X, RefreshCw, RotateCcw, ScrollText, MoreHorizontal, Terminal, Zap } from 'lucide-react';
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { PanelRight, AlarmClock, ArrowDown, BookOpen, Bot, Check, ChevronDown, ChevronRight, ExternalLink, FileDown, FolderOpen, ImageDown, Inbox, ListChecks, ListOrdered, Menu, MessageSquare, Moon, PawPrint, Puzzle, Search, Server, SlidersHorizontal, StickyNote, Sunset, Archive, Unlink, X, RefreshCw, RotateCcw, ScrollText, MoreHorizontal, Terminal, Zap } from 'lucide-react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { useDebounce } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -99,6 +99,15 @@ import {
   registerSessionContextMenuScope,
   type SessionContextMenuScope
 } from './context-menu';
+import { findMessageContextMeta } from './context-menu/dom-registries';
+import { findQuotableBlock, quotableBlockLabel } from './quote-blocks';
+import { copyText } from './session-context-menu';
+import { AgentIcon } from './AgentIcon';
+import { setThemeMode, useResolvedTheme } from './theme';
+import { useActiveShellMode } from './mobile/shell-mode';
+import { useMobileSheetStore } from './mobile/sheet-store';
+import { classifySwipeAxis, computeRightSwipeQuoteOffset, LONG_PRESS_DELAY_MS, LONG_PRESS_MOVE_THRESHOLD_PX } from './mobile/gestures';
+import type { MobileLongPressPayload } from './mobile/MobileLongPressMenu';
 import { usePaperReadingAllowed } from './paper-reading/paper-access';
 import { TurnNavRail } from './TurnNavRail';
 import { normalizeQuotedText } from './selection-quote';
@@ -462,7 +471,17 @@ function MainSessionMoreMenu({
   return <SessionMenu groups={allGroups} indicator={indicator} tooltip={tooltip}/>;
 }
 
-export const SessionPane = memo(function SessionPane({ session, agent, pane, onOpenSidebar, paneOpen, onTogglePane, onOpenTerminal, liveTerminalActive = false, onOpenRawLog, btwEnabled = false, btwTriggerPrefix = DEFAULT_SIDE_CHAT_TRIGGER_PREFIX, askUserQuestionXmlEnabled = true, outputPluginItems, outputPluginsGlobalConfig, outputPluginRegistry = defaultOutputPluginRegistry, onSideChat }: {
+export interface PhoneSessionCallbacks {
+  keyboardOpen: boolean;
+  scrollBottomNonce: number;
+  onOpenSwitcher(): void;
+  onOpenInboxTab(): void;
+  onOpenSubpage(kind: 'terminal' | 'files' | 'raw'): void;
+  onOpenLongPress(payload: MobileLongPressPayload): void;
+  onToast(text: string, undo?: () => void): void;
+}
+
+export const SessionPane = memo(function SessionPane({ session, agent, pane, onOpenSidebar, paneOpen, onTogglePane, onOpenTerminal, liveTerminalActive = false, onOpenRawLog, btwEnabled = false, btwTriggerPrefix = DEFAULT_SIDE_CHAT_TRIGGER_PREFIX, askUserQuestionXmlEnabled = true, outputPluginItems, outputPluginsGlobalConfig, outputPluginRegistry = defaultOutputPluginRegistry, onSideChat, phoneCallbacks }: {
   session: Session;
   agent?: Agent;
   pane: PaneKind;
@@ -479,11 +498,15 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   outputPluginsGlobalConfig?: OutputPluginsGlobalConfig;
   outputPluginRegistry?: OutputPluginRegistry;
   onSideChat?(source: Session, options?: { initialPrompt?: string; fromBtw?: boolean }): Promise<void> | void;
+  phoneCallbacks?: PhoneSessionCallbacks;
 }) {
   const L = useBi();
   const t = useT();
   const locale = useLocale();
   const qc = useQueryClient();
+  const isPhoneShell = useActiveShellMode() === 'phone' && Boolean(phoneCallbacks);
+  const resolvedTheme = useResolvedTheme();
+  const companion = useCompanion();
   const { setSession, closeTab } = useDockStore();
   const secondary = pane === 'secondary';
   const [prompt, setPrompt] = useState(() => loadSessionDraft(getBrowserDraftStorage(), session.id)); const [composerReferences, setComposerReferences] = useState<ComposerReference[]>([]); const [quoteDrafts, setQuoteDrafts] = useState<QuoteDraft[]>(() => loadComposerContext(session.id).drafts); const [workstreamMentions, setWorkstreamMentions] = useState<WorkstreamMention[]>(() => loadComposerContext(session.id).mentions); const [quoteFlashId, setQuoteFlashId] = useState<string>(); const [paperQuote, setPaperQuote] = useState<PaperQuotePayload>(); const [sendMode, setSendMode] = useState<SendMode>('queue');
@@ -2531,12 +2554,474 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     />
   );
 
+  // Phone double-tap Chat tab -> smoothly jump to bottom of conversation.
+  const phoneScrollBottomNonce = phoneCallbacks?.scrollBottomNonce ?? 0;
+  useEffect(() => {
+    if (!isPhoneShell || phoneScrollBottomNonce === 0) return;
+    timelineScroll.scrollToBottom();
+  }, [isPhoneShell, phoneScrollBottomNonce, timelineScroll]);
+
+  // Phone native touch gestures on message blocks: 460ms long-press -> Action Menu; right-swipe -> instant Quote.
+  const phoneGestureRef = useRef<{
+    pointerId: number;
+    x0: number;
+    y0: number;
+    blockEl: HTMLElement;
+    isAssistant: boolean;
+    axis: 'pending' | 'horizontal' | 'vertical';
+    armed: boolean;
+    timer?: ReturnType<typeof setTimeout>;
+  } | null>(null);
+
+  useEffect(() => () => {
+    if (phoneGestureRef.current?.timer) clearTimeout(phoneGestureRef.current.timer);
+    phoneGestureRef.current = null;
+  }, []);
+
+  const triggerPhoneLongPress = useCallback((target: Element) => {
+    if (!phoneCallbacks) return;
+    const messageHit = findMessageContextMeta(target);
+    const assistantEl = target.closest<HTMLElement>('[data-assistant-output]');
+    const userBubbleEl = target.closest<HTMLElement>('.ui-user-bubble');
+    if (!messageHit && !assistantEl && !userBubbleEl) return;
+
+    const isUser = messageHit ? messageHit.meta.role === 'user' : Boolean(userBubbleEl && !assistantEl);
+    const contentRoot = messageHit?.element ?? assistantEl ?? userBubbleEl;
+    const plainText = (contentRoot?.textContent ?? '').trim();
+    const rawMarkdown = (messageHit?.meta.rawMarkdown ?? '').trim() || plainText;
+    const block = !isUser ? findQuotableBlock(target) : null;
+    const blockText = block?.text?.trim() || rawMarkdown;
+    const blockLabel = block ? quotableBlockLabel(block.kind, locale) : undefined;
+    const previewText = (block?.text || plainText || rawMarkdown).slice(0, 260);
+    const canQuote = !session.archivedAt && !mainNeedsRestart && Boolean(blockText);
+    const alreadyQuoted = !isUser && quotedExcerpts.has(blockText);
+
+    phoneCallbacks.onOpenLongPress({
+      role: isUser ? 'user' : 'assistant',
+      previewText,
+      blockText,
+      blockLabel,
+      rawMarkdown,
+      plainText,
+      turnId: messageHit?.meta.turnId,
+      sectionId: messageHit?.meta.sectionId,
+      canQuote,
+      alreadyQuoted,
+      onQuote: () => {
+        if (isUser) {
+          if (composerTextarea.current) composerTextarea.current.setValue(rawMarkdown);
+          else setPrompt(rawMarkdown);
+          phoneCallbacks.onToast(L('已填入输入框', 'Filled into input'));
+          return;
+        }
+        handleQuoteReply(blockText, blockLabel);
+        phoneCallbacks.onToast(
+          L(`已加入引用 · 第 ${quoteDrafts.length + 1} 段`, `Added quote #${quoteDrafts.length + 1}`),
+          () => setQuoteDrafts(cur => cur.filter(item => item.excerpt !== blockText))
+        );
+      },
+      onCopyPlain: () => {
+        void copyText(plainText).then(() => phoneCallbacks.onToast(L('已复制纯文本', 'Copied plain text')));
+      },
+      onCopyMarkdown: () => {
+        void copyText(rawMarkdown).then(() => phoneCallbacks.onToast(L('已复制 Markdown', 'Copied Markdown')));
+      },
+      ...(onSideChat && !session.archivedAt
+        ? {
+            onStartSideChat: () => {
+              void onSideChat(session, { initialPrompt: `> ${blockText.slice(0, 320)}\n\n` });
+            }
+          }
+        : {}),
+      ...(selectableShareItems.length > 0
+        ? {
+            onExportImage: () => {
+              setImageExportState({
+                scope: 'reply_only',
+                ...(messageHit?.meta.turnId ? { anchorTurnId: messageHit.meta.turnId } : {}),
+                ...(messageHit?.meta.sectionId ? { anchorItemId: messageHit.meta.sectionId } : {})
+              });
+            }
+          }
+        : {}),
+      onViewRawLog: () => phoneCallbacks.onOpenSubpage('raw')
+    });
+  }, [
+    L,
+    handleQuoteReply,
+    locale,
+    mainNeedsRestart,
+    onSideChat,
+    phoneCallbacks,
+    quoteDrafts.length,
+    quotedExcerpts,
+    selectableShareItems.length,
+    session
+  ]);
+
+  const handleTimelinePointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!isPhoneShell || !phoneCallbacks) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const target = event.target as Element | null;
+    if (!target) return;
+    if (target.closest('button, a, input, textarea, select, [data-confirm-card], [data-ask-card], .markdown-table-scroll, pre')) return;
+    const assistantEl = target.closest<HTMLElement>('[data-assistant-output]');
+    const userEl = target.closest<HTMLElement>('.ui-user-bubble');
+    const blockEl = assistantEl ?? userEl;
+    if (!blockEl) return;
+
+    if (phoneGestureRef.current?.timer) clearTimeout(phoneGestureRef.current.timer);
+    const gesture: NonNullable<typeof phoneGestureRef.current> = {
+      pointerId: event.pointerId,
+      x0: event.clientX,
+      y0: event.clientY,
+      blockEl,
+      isAssistant: Boolean(assistantEl),
+      axis: 'pending',
+      armed: false
+    };
+    gesture.timer = setTimeout(() => {
+      if (phoneGestureRef.current !== gesture || gesture.axis !== 'pending') return;
+      phoneGestureRef.current = null;
+      triggerPhoneLongPress(target);
+    }, LONG_PRESS_DELAY_MS);
+    phoneGestureRef.current = gesture;
+  }, [isPhoneShell, phoneCallbacks, triggerPhoneLongPress]);
+
+  const handleTimelinePointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    const g = phoneGestureRef.current;
+    if (!g || g.pointerId !== event.pointerId) return;
+    const dx = event.clientX - g.x0;
+    const dy = event.clientY - g.y0;
+    if (g.axis === 'pending') {
+      if (Math.hypot(dx, dy) < LONG_PRESS_MOVE_THRESHOLD_PX) return;
+      if (g.timer) { clearTimeout(g.timer); g.timer = undefined; }
+      const axis = classifySwipeAxis(dx, dy);
+      g.axis = axis;
+      if (axis !== 'horizontal' || !g.isAssistant || dx <= 0 || session.archivedAt || mainNeedsRestart) {
+        phoneGestureRef.current = null;
+        return;
+      }
+      g.blockEl.style.transition = 'none';
+    }
+    if (g.axis === 'horizontal') {
+      const { offset, armed } = computeRightSwipeQuoteOffset(dx);
+      g.armed = armed;
+      g.blockEl.style.transform = `translate3d(${offset}px, 0, 0)`;
+    }
+  }, [mainNeedsRestart, session.archivedAt]);
+
+  const endTimelinePointer = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    const g = phoneGestureRef.current;
+    if (!g || g.pointerId !== event.pointerId) return;
+    if (g.timer) clearTimeout(g.timer);
+    phoneGestureRef.current = null;
+    if (g.axis === 'horizontal') {
+      g.blockEl.style.transition = 'transform 220ms cubic-bezier(.16,1,.3,1)';
+      g.blockEl.style.transform = '';
+      if (g.armed && phoneCallbacks) {
+        const blockText = (g.blockEl.textContent ?? '').trim().slice(0, 600);
+        if (blockText) {
+          handleQuoteReply(blockText, L('右滑引用', 'Swipe quote'));
+          phoneCallbacks.onToast(
+            L(`已加入引用 · 第 ${quoteDrafts.length + 1} 段`, `Added quote #${quoteDrafts.length + 1}`),
+            () => setQuoteDrafts(cur => cur.filter(item => item.excerpt !== blockText))
+          );
+        }
+      }
+    }
+  }, [L, handleQuoteReply, phoneCallbacks, quoteDrafts.length]);
+
+  const openPhoneMoreSheet = useCallback(() => {
+    if (!phoneCallbacks) return;
+    const openTurnsPicker = () => {
+      useMobileSheetStore.getState().pushSheet({
+        id: 'phone-chat-turns',
+        title: L('跳转到轮次', 'Jump to Turn'),
+        detent: 'half',
+        content: (
+          <div className="divide-y divide-zinc-200/70">
+            {timelineTurns.length === 0 ? (
+              <div className="py-6 text-center text-[14px] text-zinc-400">{L('暂无对话轮次', 'No turns yet')}</div>
+            ) : (
+              timelineTurns.map((turn, idx) => {
+                let preview = L(`第 ${idx + 1} 轮`, `Turn ${idx + 1}`);
+                for (const section of turn.sections) {
+                  if (section.kind === 'event' && section.event.type === 'text' && section.event.data?.role === 'user' && typeof section.event.data.text === 'string') {
+                    preview = section.event.data.text.trim().slice(0, 60) || preview;
+                    break;
+                  }
+                }
+                return (
+                  <button
+                    key={turn.turnId}
+                    type="button"
+                    onClick={() => {
+                      useMobileSheetStore.getState().closeSheet();
+                      const el = timelineScroll.contentRef.current?.querySelector<HTMLElement>(`[data-timeline-turn="${CSS.escape(turn.turnId)}"]`);
+                      if (el) {
+                        timelineScroll.pauseFollowing();
+                        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }
+                    }}
+                    className="flex min-h-[50px] w-full items-center gap-3 py-2 text-left active:bg-zinc-100"
+                  >
+                    <span className="w-7 shrink-0 text-[12.5px] font-semibold tabular-nums text-zinc-400">#{idx + 1}</span>
+                    <span className="min-w-0 flex-1 truncate text-[15px] text-zinc-900">{preview}</span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )
+      });
+    };
+
+    const title = isMain ? companion.name : sessionLabel(session, agent?.name);
+    useMobileSheetStore.getState().openSheet({
+      id: 'phone-chat-more',
+      title,
+      subtitle: isMain ? L('主会话', 'Main') : (agent?.name ?? session.agentId),
+      testId: 'mobile-chat-more-sheet',
+      content: (
+        <div className="flex flex-col divide-y divide-zinc-200/70">
+          <button
+            type="button"
+            data-testid="mobile-more-search"
+            onClick={() => { useMobileSheetStore.getState().closeSheet(); openTimelineSearch(); }}
+            className="flex min-h-[52px] w-full items-center gap-3.5 text-left text-[15.5px] text-zinc-900 active:bg-zinc-100"
+          >
+            <Search size={19} className="text-zinc-500"/>
+            <span>{L('搜索对话', 'Search conversation')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-more-turns"
+            onClick={openTurnsPicker}
+            className="flex min-h-[52px] w-full items-center gap-3.5 text-left text-[15.5px] text-zinc-900 active:bg-zinc-100"
+          >
+            <ListOrdered size={19} className="text-zinc-500"/>
+            <span className="flex-1">{L('跳转到轮次', 'Jump to turn')}</span>
+            <span className="text-[13px] tabular-nums text-zinc-400">{timelineTurns.length}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-more-terminal"
+            onClick={() => { useMobileSheetStore.getState().closeSheet(); phoneCallbacks.onOpenSubpage('terminal'); }}
+            className="flex min-h-[52px] w-full items-center gap-3.5 text-left text-[15.5px] text-zinc-900 active:bg-zinc-100"
+          >
+            <Terminal size={19} className="text-zinc-500"/>
+            <span>{L('实时终端', 'Terminal')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-more-files"
+            onClick={() => { useMobileSheetStore.getState().closeSheet(); phoneCallbacks.onOpenSubpage('files'); }}
+            className="flex min-h-[52px] w-full items-center gap-3.5 text-left text-[15.5px] text-zinc-900 active:bg-zinc-100"
+          >
+            <FolderOpen size={19} className="text-zinc-500"/>
+            <span>{L('工作区文件', 'Workspace files')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-more-raw"
+            onClick={() => { useMobileSheetStore.getState().closeSheet(); phoneCallbacks.onOpenSubpage('raw'); }}
+            className="flex min-h-[52px] w-full items-center gap-3.5 text-left text-[15.5px] text-zinc-900 active:bg-zinc-100"
+          >
+            <ScrollText size={19} className="text-zinc-500"/>
+            <span>{L('原始日志', 'Raw logs')}</span>
+          </button>
+          {selectableShareItems.length > 0 && (
+            <button
+              type="button"
+              data-testid="mobile-more-export-image"
+              onClick={() => { useMobileSheetStore.getState().closeSheet(); enterShareSelectMode(); }}
+              className="flex min-h-[52px] w-full items-center gap-3.5 text-left text-[15.5px] text-zinc-900 active:bg-zinc-100"
+            >
+              <ImageDown size={19} className="text-zinc-500"/>
+              <span>{L('导出对话图片', 'Export as image')}</span>
+            </button>
+          )}
+          {canToggleSuperagent && (
+            <button
+              type="button"
+              onClick={() => {
+                const next = orchestratorMode === 'on' ? 'off' : 'on';
+                void handleSetOrchestratorMode(next);
+                useMobileSheetStore.getState().closeSheet();
+              }}
+              className="flex min-h-[52px] w-full items-center gap-3.5 text-left text-[15.5px] text-zinc-900 active:bg-zinc-100"
+            >
+              <Zap size={19} className="text-zinc-500"/>
+              <span className="flex-1">{L('SuperAgent 编排', 'SuperAgent Mode')}</span>
+              <span className="text-[13.5px] text-zinc-400">{orchestratorMode === 'on' ? L('开', 'On') : L('关', 'Off')}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="mobile-more-theme"
+            onClick={() => {
+              setThemeMode(resolvedTheme === 'dark' ? 'light' : 'dark');
+              useMobileSheetStore.getState().closeSheet();
+            }}
+            className="flex min-h-[52px] w-full items-center gap-3.5 text-left text-[15.5px] text-zinc-900 active:bg-zinc-100"
+          >
+            <Moon size={19} className="text-zinc-500"/>
+            <span>{resolvedTheme === 'dark' ? L('切换浅色主题', 'Switch to Light') : L('切换深色主题', 'Switch to Dark')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-more-archive"
+            onClick={() => {
+              useMobileSheetStore.getState().closeSheet();
+              if (isMain) setMainArchiveBlocked(true);
+              else setArchiveConfirm(true);
+            }}
+            className="flex min-h-[52px] w-full items-center gap-3.5 text-left text-[15.5px] text-red-600 active:bg-red-50 dark:text-red-400"
+          >
+            <Archive size={19}/>
+            <span>{L('归档会话', 'Archive session')}</span>
+          </button>
+        </div>
+      )
+    });
+  }, [
+    L,
+    agent?.name,
+    canToggleSuperagent,
+    companion.name,
+    enterShareSelectMode,
+    handleSetOrchestratorMode,
+    isMain,
+    openTimelineSearch,
+    orchestratorMode,
+    phoneCallbacks,
+    resolvedTheme,
+    selectableShareItems.length,
+    session,
+    timelineScroll,
+    timelineTurns
+  ]);
+
+  const phoneHeader = isPhoneShell && phoneCallbacks ? (() => {
+    const title = isMain ? companion.name : sessionLabel(session, agent?.name);
+    const pendingCount = decisionInbox.active.length;
+    const modelShort = (models.data?.models?.find(m => m.id === resolvedCurrentModel)?.name ?? resolvedCurrentModel ?? '')
+      .replace(/^Claude\s+/i, '')
+      .trim();
+    const needsAttn = pendingCount > 0 || session.state === 'waiting_for_permission';
+    return (
+      <header
+        data-testid="phone-chat-topbar"
+        className="ui-phone-topbar flex min-w-0 shrink-0 items-center gap-1 border-b border-zinc-200/80 bg-canvas px-1.5"
+      >
+        <button
+          type="button"
+          data-testid="phone-chat-title-btn"
+          onClick={phoneCallbacks.onOpenSwitcher}
+          aria-label={L('切换会话', 'Switch session')}
+          className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-xl px-1.5 text-left active:bg-zinc-100"
+        >
+          <span className={`relative grid h-[30px] w-[30px] shrink-0 place-items-center rounded-full bg-zinc-100 text-zinc-800 ${sessionBusy ? 'ui-phone-breathe-ring' : ''}`}>
+            {isMain ? (
+              <svg width={19} height={19} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.65} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M5 9.5 4.2 3.8l4.6 3a8.4 8.4 0 0 1 6.4 0l4.6-3L19 9.5a7.6 7.6 0 0 1 1 3.8c0 4-3.6 6.7-8 6.7s-8-2.7-8-6.7a7.6 7.6 0 0 1 1-3.8Z"/>
+                <path d="M9 13.2v.6M15 13.2v.6M10.8 16.2c.7.5 1.7.5 2.4 0"/>
+              </svg>
+            ) : (
+              <AgentIcon agentId={session.agentId} agentName={agent?.name} size={17}/>
+            )}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-1 text-[16px] font-semibold leading-tight tracking-[-0.01em] text-zinc-900">
+              <span className="truncate">{title}</span>
+              <ChevronDown size={14} className="shrink-0 text-zinc-400"/>
+            </span>
+            <span className="mt-0.5 flex items-center gap-1.5 truncate text-[12px] leading-tight text-zinc-500">
+              <i
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  needsAttn
+                    ? 'ui-attn-dot'
+                    : sessionBusy
+                      ? 'ui-hub-breathe bg-zinc-500'
+                      : 'bg-zinc-400'
+                }`}
+              />
+              <span className="truncate">
+                {isMain ? L('主会话', 'Main') : (agent?.name ?? session.agentId)}
+                {pendingCount > 0
+                  ? ` · ${L(`等你 ${pendingCount} 项`, `${pendingCount} waiting`)}`
+                  : sessionBusy
+                    ? ` · ${sessionStateLabel(session.state, session.interruptIntent, locale)}`
+                    : ''}
+                {modelShort ? ` · ${modelShort}` : ''}
+              </span>
+            </span>
+          </span>
+        </button>
+        <button
+          type="button"
+          data-testid="phone-chat-more-btn"
+          onClick={openPhoneMoreSheet}
+          aria-label={L('更多会话操作', 'More session actions')}
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-600 active:bg-zinc-100"
+        >
+          <MoreHorizontal size={22}/>
+        </button>
+      </header>
+    );
+  })() : null;
+
+  const phoneInboxCapsule = isPhoneShell && phoneCallbacks && inboxCapsuleVisible ? (
+    <div
+      data-testid="phone-inbox-capsule"
+      className="flex h-[36px] w-full items-center gap-2 rounded-xl bg-zinc-100 px-3 text-[13.5px] text-zinc-700"
+    >
+      <button
+        type="button"
+        data-testid="phone-inbox-capsule-open"
+        onClick={phoneCallbacks.onOpenInboxTab}
+        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+      >
+        <i aria-hidden="true" className="ui-attn-dot h-2 w-2 shrink-0 rounded-full"/>
+        <span className="truncate">
+          <b className="font-semibold tabular-nums text-zinc-900">{decisionInbox.active.length}</b>{' '}
+          {L('项待拍板', decisionInbox.active.length === 1 ? 'decision' : 'decisions')}
+          {decisionInbox.ready.length > 0 && (
+            <span className="tabular-nums text-zinc-500"> · {L(`已填 ${decisionInbox.ready.length}`, `${decisionInbox.ready.length} ready`)}</span>
+          )}
+        </span>
+      </button>
+      {decisionInbox.ready.length > 0 ? (
+        <button
+          type="button"
+          data-testid="phone-inbox-capsule-send"
+          disabled={decisionInbox.batch.isPending}
+          onClick={() => sendInboxCards(decisionInbox.ready)}
+          className="h-7 shrink-0 rounded-lg bg-accent px-2.5 text-[12.5px] font-semibold tabular-nums text-accent-fg active:opacity-85 disabled:opacity-45"
+        >
+          {L(`发送 ${decisionInbox.ready.length} 项`, `Send ${decisionInbox.ready.length}`)}
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={phoneCallbacks.onOpenInboxTab}
+          className="inline-flex shrink-0 items-center gap-0.5 text-[13px] text-zinc-500"
+        >
+          <span>{L('去处理', 'Open')}</span>
+          <ChevronRight size={14}/>
+        </button>
+      )}
+    </div>
+  ) : undefined;
+
   // h-full w-full：本组件既被当作并排的 flex 子项（主区），也被塞进 PaneHost 的
   // absolute inset-0 容器（右栏标签）。后者不是 flex 上下文，只写 flex-1 会撑不满，
   // 表现为右栏内容只占左上角一块。
   return <div ref={paneRootRef} data-session-pane={pane} className={`flex h-full min-w-0 w-full overflow-hidden ${secondary ? 'border-l border-zinc-200' : ''}`}>
     <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
-      <header className="ui-session-topbar flex min-w-0 shrink-0 items-center gap-1.5 border-b border-zinc-200 bg-canvas px-2.5 sm:px-4">
+      {phoneHeader ?? <header className="ui-session-topbar flex min-w-0 shrink-0 items-center gap-1.5 border-b border-zinc-200 bg-canvas px-2.5 sm:px-4">
         <span className="mr-0.5 md:hidden"><IconButton label={L("打开会话列表", "Open Session List")} onClick={onOpenSidebar}><Menu size={16}/></IconButton></span>
         {isMain ? <CompanionHeader agentId={session.agentId} agentName={agent?.name} agentSlot={agentUsageTrigger}/> : <div className="min-w-0 flex-1 overflow-hidden">
           <div className="flex min-w-0 items-center gap-1.5">
@@ -2773,11 +3258,11 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
             ? <MainSessionMoreMenu regularGroups={regularMenuGroups} dangerGroups={dangerMenuGroups} baseIndicator={baseMenuIndicator} baseTooltip={baseMenuTooltip}/>
             : <SessionMenu groups={menuGroups.filter(group => group.items.length)} indicator={baseMenuIndicator} tooltip={baseMenuTooltip}/>}
         </div>
-      </header>
+      </header>}
       {actionError && <div className="flex items-center border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700"><span className="min-w-0 truncate">{actionError}</span><button className="ml-2 shrink-0" onClick={() => setActionError(undefined)} aria-label={L("关闭错误提示", "Dismiss error")}><X size={13}/></button></div>}
       <div className="relative flex min-h-0 flex-1 overflow-x-clip">
         <div className="flex min-w-0 flex-1 flex-col">
-      <div ref={timelineWrapperRef} className="relative min-h-0 flex-1"><div ref={timelineScroll.containerRef} onScroll={timelineScroll.onScroll} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('[data-timeline-disclosure]')) timelineScroll.pauseFollowing(); }} className="absolute inset-0 overscroll-contain overflow-y-auto [overflow-anchor:none]"><div ref={timelineScroll.contentRef} data-enter-static={enteredWhileEventsLoading ? '' : undefined} className={`${enteredWhileEventsLoading ? '' : 'ui-timeline-fade'} mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6 sm:py-8 ${shareSelectMode ? 'pb-24 sm:pb-24' : ''} ${!events.isPending && !timeline.length ? 'flex min-h-full flex-col justify-center' : ''}`}>
+      <div ref={timelineWrapperRef} className="relative min-h-0 flex-1"><div ref={timelineScroll.containerRef} onScroll={timelineScroll.onScroll} onPointerDown={isPhoneShell ? handleTimelinePointerDown : undefined} onPointerMove={isPhoneShell ? handleTimelinePointerMove : undefined} onPointerUp={isPhoneShell ? endTimelinePointer : undefined} onPointerCancel={isPhoneShell ? endTimelinePointer : undefined} onContextMenu={isPhoneShell ? event => { const target = event.target as Element | null; if (target && (target.closest('[data-assistant-output]') || target.closest('.ui-user-bubble')) && !target.closest('button, a, input, textarea, [data-confirm-card], [data-ask-card]')) { event.preventDefault(); event.stopPropagation(); triggerPhoneLongPress(target); } } : undefined} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('[data-timeline-disclosure]')) timelineScroll.pauseFollowing(); }} className="absolute inset-0 overscroll-contain overflow-y-auto [overflow-anchor:none]"><div ref={timelineScroll.contentRef} data-enter-static={enteredWhileEventsLoading ? '' : undefined} className={`${enteredWhileEventsLoading ? '' : 'ui-timeline-fade'} mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6 sm:py-8 ${shareSelectMode ? 'pb-24 sm:pb-24' : ''} ${!events.isPending && !timeline.length ? 'flex min-h-full flex-col justify-center' : ''}`}>
         {shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length) ?<div className="space-y-5"><div className="h-4 w-3/4 ui-skeleton rounded bg-zinc-200"/><div className="h-4 w-1/2 ui-skeleton rounded bg-zinc-200"/><div className="h-20 ui-skeleton rounded-xl bg-zinc-100"/></div> : (timeline.length || visibleRecoveryCards.length > 0) ? <>{session.systemPrompt?.trim() && <div data-search-item-key={SYSTEM_PROMPT_SEARCH_KEY} data-search-active={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'true' : undefined} className={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'ui-search-active-item' : undefined}><SystemPromptBubble prompt={session.systemPrompt.trim()} forceOpen={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY}/></div>}{(() => {
           const matchedRecoveryIds = new Set<string>();
           const usageTurnByTaskId = new Map<string, NonNullable<typeof effectiveSessionUsage>['turns'][number]>();
@@ -3107,18 +3592,20 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
             </div>
           </div>
         </ExitGate>
-        <TurnNavRail
-          sessionId={session.id}
-          turns={timelineTurns}
-          containerRef={timelineScroll.containerRef}
-          wrapperRef={timelineWrapperRef}
-          sessionBusy={sessionBusy}
-          isFollowing={timelineScroll.isFollowing}
-          outputPluginRegistry={outputPluginRegistry}
-          hidden={shareSelectMode || shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length)}
-          onPauseFollowing={timelineScroll.pauseFollowing}
-        />
-        <ExitGate open={showScrollToBottom && !shareSelectMode} ms={150}><div className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center ${inboxCapsuleVisible ? 'bottom-[52px]' : 'bottom-3'}`}><button type="button" onClick={timelineScroll.scrollToBottom} className="ui-fab-in ui-press pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-zinc-200 bg-white text-zinc-600 shadow-[0_6px_18px_rgba(0,0,0,.13)] hover:-translate-y-0.5 hover:border-zinc-300 hover:text-zinc-900 active:scale-95" aria-label={L("回到最新消息", "Jump to latest")}><ArrowDown size={15}/></button></div></ExitGate><SelectionQuotePopover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode} canQuote={!session.archivedAt && !mainNeedsRestart} quoteCount={quoteDrafts.length} onQuote={text => handleQuoteReply(text, L('划词', 'Selection'))} onExportImage={payload => setSelectionExportPayload(payload)}/><BlockQuoteHover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode && !session.archivedAt && !mainNeedsRestart} quotedExcerpts={quotedExcerpts} onQuote={(text, label) => handleQuoteReply(text, label)}/>
+        {!isPhoneShell && (
+          <TurnNavRail
+            sessionId={session.id}
+            turns={timelineTurns}
+            containerRef={timelineScroll.containerRef}
+            wrapperRef={timelineWrapperRef}
+            sessionBusy={sessionBusy}
+            isFollowing={timelineScroll.isFollowing}
+            outputPluginRegistry={outputPluginRegistry}
+            hidden={shareSelectMode || shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length)}
+            onPauseFollowing={timelineScroll.pauseFollowing}
+          />
+        )}
+        <ExitGate open={showScrollToBottom && !shareSelectMode} ms={150}><div className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center ${inboxCapsuleVisible ? 'bottom-[52px]' : 'bottom-3'}`}><button type="button" onClick={timelineScroll.scrollToBottom} className="ui-fab-in ui-press pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-zinc-200 bg-white text-zinc-600 shadow-[0_6px_18px_rgba(0,0,0,.13)] hover:-translate-y-0.5 hover:border-zinc-300 hover:text-zinc-900 active:scale-95" aria-label={L("回到最新消息", "Jump to latest")}><ArrowDown size={15}/></button></div></ExitGate><SelectionQuotePopover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode} canQuote={!session.archivedAt && !mainNeedsRestart} quoteCount={quoteDrafts.length} onQuote={text => handleQuoteReply(text, L('划词', 'Selection'))} onExportImage={payload => setSelectionExportPayload(payload)}/>{!isPhoneShell && <BlockQuoteHover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode && !session.archivedAt && !mainNeedsRestart} quotedExcerpts={quotedExcerpts} onQuote={(text, label) => handleQuoteReply(text, label)}/>}
         </div>
       {!session.archivedAt && prompt.length > MAX_DRAFT_CHARS && <div role="status" className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-center text-[12px] text-amber-700">{L("草稿超过", "Draft exceeds ")} {MAX_DRAFT_CHARS.toLocaleString()}  {L("字符，超出部分不会保存，刷新后会丢失。", " chars; the excess will not be saved across refresh.")}</div>}
       {isRemoteNodeOffline ? (
@@ -3155,9 +3642,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               </button>
             </div>
             : <div className="border-t border-zinc-200 bg-white/75 px-4 py-3 text-center text-xs text-zinc-500">{L("该会话已归档，仅支持查看。", "This session is archived and read-only.")}</div>
-        : <Composer sessionId={session.id} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : (orchestratorMode === 'on' || orchestratorMode === 'once') ? { placeholder: <SuperagentPlaceholder mode={orchestratorMode}/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} hasContext={quoteDrafts.length > 0 || workstreamMentions.length > 0} aboveSlot={inboxCapsuleVisible ? <DecisionInboxCapsule activeCount={decisionInbox.active.length} readyCount={decisionInbox.ready.length} sending={decisionInbox.batch.isPending} onOpen={() => setInboxOpen(true)} onSend={() => sendInboxCards(decisionInbox.ready)}/> : undefined} contextSlot={<MultiQuoteSlot drafts={quoteDrafts} mentions={workstreamMentions} flashId={quoteFlashId} onChange={setQuoteDrafts} onMentionsChange={setWorkstreamMentions} onFocusEditor={() => composerTextarea.current?.focus()} onSubmit={() => submit(composerTextarea.current?.getValue() ?? prompt)} onCleared={previous => hubToast.show(L(`已清空 ${previous.length} 段引用`, `Cleared ${previous.length} quotes`), { undo: () => setQuoteDrafts(previous) })}/>} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={resolvedCurrentModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
+        : <Composer sessionId={session.id} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : (orchestratorMode === 'on' || orchestratorMode === 'once') ? { placeholder: <SuperagentPlaceholder mode={orchestratorMode}/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} hasContext={quoteDrafts.length > 0 || workstreamMentions.length > 0} phoneKeyboardOpen={Boolean(phoneCallbacks?.keyboardOpen)} aboveSlot={isPhoneShell ? phoneInboxCapsule : (inboxCapsuleVisible ? <DecisionInboxCapsule activeCount={decisionInbox.active.length} readyCount={decisionInbox.ready.length} sending={decisionInbox.batch.isPending} onOpen={() => setInboxOpen(true)} onSend={() => sendInboxCards(decisionInbox.ready)}/> : undefined)} contextSlot={<MultiQuoteSlot drafts={quoteDrafts} mentions={workstreamMentions} flashId={quoteFlashId} onChange={setQuoteDrafts} onMentionsChange={setWorkstreamMentions} onFocusEditor={() => composerTextarea.current?.focus()} onSubmit={() => submit(composerTextarea.current?.getValue() ?? prompt)} onCleared={previous => hubToast.show(L(`已清空 ${previous.length} 段引用`, `Cleared ${previous.length} quotes`), { undo: () => setQuoteDrafts(previous) })}/>} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={resolvedCurrentModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
         </div>
-        {inboxEnabled && inboxOpen && (
+        {!isPhoneShell && inboxEnabled && inboxOpen && (
           <DecisionInboxPanel
             mode={inboxMode}
             inbox={decisionInbox}
@@ -3227,4 +3714,4 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   // 会话数据更新（流式消息、任务轮询）会带着新的 props 渲染本组件。不在这里兜住的话，
   // 长会话会把整条时间线上千个节点全部重新 diff 一遍。弹窗开关已移到 dialog-store，
   // 打开弹窗不再经过 App/SessionPane；这里只兜住父子数据更新。
-}, (prev, next) => prev.session === next.session && prev.agent === next.agent && prev.pane === next.pane && prev.paneOpen === next.paneOpen && Boolean(prev.liveTerminalActive) === Boolean(next.liveTerminalActive) && prev.btwEnabled === next.btwEnabled && prev.btwTriggerPrefix === next.btwTriggerPrefix && prev.askUserQuestionXmlEnabled === next.askUserQuestionXmlEnabled && prev.outputPluginItems === next.outputPluginItems && prev.outputPluginsGlobalConfig === next.outputPluginsGlobalConfig && prev.outputPluginRegistry === next.outputPluginRegistry);
+}, (prev, next) => prev.session === next.session && prev.agent === next.agent && prev.pane === next.pane && prev.paneOpen === next.paneOpen && Boolean(prev.liveTerminalActive) === Boolean(next.liveTerminalActive) && prev.btwEnabled === next.btwEnabled && prev.btwTriggerPrefix === next.btwTriggerPrefix && prev.askUserQuestionXmlEnabled === next.askUserQuestionXmlEnabled && prev.outputPluginItems === next.outputPluginItems && prev.outputPluginsGlobalConfig === next.outputPluginsGlobalConfig && prev.outputPluginRegistry === next.outputPluginRegistry && Boolean(prev.phoneCallbacks?.keyboardOpen) === Boolean(next.phoneCallbacks?.keyboardOpen) && prev.phoneCallbacks?.scrollBottomNonce === next.phoneCallbacks?.scrollBottomNonce);

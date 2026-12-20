@@ -123,8 +123,11 @@ import {
   useNodesSessions,
   useNodesStream
 } from './nodes/useNodes';
+import { ShellModeContext, useShellMode } from './mobile/shell-mode';
+import type { MobileRootTab } from './mobile/MobileTabBar';
 
 const PaperReaderPanel = lazy(() => import('./paper-reading/PaperReaderPanel'));
+const PhoneShell = lazy(() => import('./mobile/PhoneShell'));
 
 class PaperReaderErrorBoundary extends Component<
   {
@@ -369,6 +372,11 @@ export default function App() {
     const parsed = parseBoardRoute(window.location.pathname);
     return parsed ? { active: true, ...(parsed.boardId ? { boardId: parsed.boardId } : {}) } : { active: false };
   });
+  const shellMode = useShellMode();
+  const [mobileTabRoute, setMobileTabRoute] = useState<'inbox' | 'sessions' | null>(() => {
+    const parsed = parseAppRoute(window.location.pathname);
+    return parsed.kind === 'inbox' || parsed.kind === 'sessions' ? parsed.kind : null;
+  });
   const [urlApplied, setUrlApplied] = useState(false);
   const historyActionRef = useRef<HistoryMode>('none');
   const pendingMainRightRef = useRef<ParsedRight | undefined>(undefined);
@@ -427,6 +435,31 @@ export default function App() {
   const applyUrlToStore = useMemoizedFn(() => {
     historyActionRef.current = 'none';
     const parsed = parseAppRoute(window.location.pathname);
+    if (parsed.kind === 'inbox') {
+      pendingMainRightRef.current = undefined;
+      setBoardRoute({ active: false });
+      if (shellMode === 'phone') {
+        setMobileTabRoute('inbox');
+      } else {
+        setMobileTabRoute(null);
+        useHubStore.getState().requestInboxFocus();
+        if (mainSessionId) restoreFromUrl(mainSessionId, undefined, 'main');
+        else restoreFromUrl(undefined, undefined, 'root');
+      }
+      return;
+    }
+    if (parsed.kind === 'sessions') {
+      pendingMainRightRef.current = undefined;
+      setBoardRoute({ active: false });
+      if (shellMode === 'phone') {
+        setMobileTabRoute('sessions');
+      } else {
+        setMobileTabRoute(null);
+        restoreFromUrl(undefined, undefined, 'root');
+      }
+      return;
+    }
+    setMobileTabRoute(null);
     if (parsed.kind === 'board') {
       pendingMainRightRef.current = undefined;
       setBoardRoute({ active: true, ...(parsed.boardId ? { boardId: parsed.boardId } : {}) });
@@ -505,12 +538,13 @@ export default function App() {
     }
   }, [urlApplied, routeMode, boardRoute.active, primarySessionId, mainSessionId, assistantState.isSuccess, setMainSession, restoreFromUrl, promoteCurrentToMain, buildRightPaneTab]);
   const currentAppRoute = useMemo<AppRoute>(() => {
+    if (shellMode === 'phone' && mobileTabRoute) return { kind: mobileTabRoute };
     if (boardRoute.active) return { kind: 'board', ...(boardRoute.boardId ? { boardId: boardRoute.boardId } : {}) };
     if (routeMode === 'main') return { kind: 'main' };
     if (routeMode === 'home') return { kind: 'home' };
     if (routeMode === 'session' && primarySessionId) return { kind: 'session', sessionId: primarySessionId };
     return { kind: 'root' };
-  }, [boardRoute.active, boardRoute.boardId, routeMode, primarySessionId]);
+  }, [shellMode, mobileTabRoute, boardRoute.active, boardRoute.boardId, routeMode, primarySessionId]);
   // store → 地址栏：显式切换主视图走 pushState 支持浏览器前进/后退；
   // 自动规范化与右栏面板切换走 replaceState；popstate 还原后不改写历史栈。
   useEffect(() => {
@@ -1178,6 +1212,227 @@ export default function App() {
           : undefined);
     return <SessionRow key={session.id} session={session} drag={drag} noteOf={noteOf} adopted={Boolean(boundTask?.adopted)} showAgentIcon={options?.showAgentIcon ?? true} showNodeBadge={hasRemote} agent={findAgentForSession(session)} botName={larkConfig.data?.bots.find(bot => session.sourceId?.startsWith(`${bot.appId}:`))?.name} parentLabel={parent ? sessionLabel(parent, findAgentForSession(parent)?.name) : undefined} active={primarySessionId === session.id || tabs.some(tab => (tab.kind === 'session' || tab.kind === 'side-chat') && tab.sessionId === session.id)} unread={localNotifyPrefs.sidebarUnreadDot ? unreadBySession[session.id] : undefined} renameRequest={renameRequest?.sessionId === session.id ? renameRequest.nonce : undefined} onSelect={selectSession} onOpenContextMenu={handleSessionContextMenu}/>;
   };
+  const renameSessionMutation = useMutation({
+    mutationFn: ({ id, title }: { id: string; title: string }) => api.setSessionTitle(id, title),
+    onSuccess: result => {
+      qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === result.id ? result : item));
+      void qc.invalidateQueries({ queryKey: NODES_SESSIONS_QUERY_KEY });
+    }
+  });
+  const handlePhoneSelectTab = useMemoizedFn((tab: MobileRootTab) => {
+    if (tab === 'inbox' || tab === 'sessions') {
+      historyActionRef.current = 'push';
+      setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
+      setMobileTabRoute(tab);
+      return;
+    }
+    setMobileTabRoute(null);
+    if (tab === 'work') {
+      openBoard();
+      return;
+    }
+    historyActionRef.current = 'push';
+    setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
+  });
+  const phoneActiveTab: MobileRootTab = mobileTabRoute === 'inbox'
+    ? 'inbox'
+    : mobileTabRoute === 'sessions'
+      ? 'sessions'
+      : boardRoute.active
+        ? 'work'
+        : 'chat';
+
+  const sharedDialogs = <>
+    {/* 弹窗开关在 dialog-store 里：打开它们不会重渲染整棵会话树。 */}
+    <DialogHost
+      settingsCenter={target => (
+        <SettingsCenterDialog
+          initialCategory={target.category}
+          initialSection={target.section}
+          webDenied={Boolean(webDenied)}
+          agents={agents.data ?? []}
+          sessions={sortedSessions}
+          {...(mainSessionId ? { mainSessionId } : {})}
+          archivedCount={archivedSessions.length}
+          outputPluginsEnabledCount={outputPluginsCatalog.enabledCount}
+          outputPluginsTotalCount={outputPluginsCatalog.totalCount}
+          taskRecoveryMode={taskRecoveryConfigQuery.data?.config.mode}
+          onClose={closeAppDialog}
+          onOpenSession={id => { closeAppDialog(); setMobileTabRoute(null); selectSession(id); }}
+          onOpenMain={() => { closeAppDialog(); setMobileTabRoute(null); openMain(); }}
+          onAdopt={() => { closeAppDialog(); setMobileTabRoute(null); goAdopt(); }}
+          onOpenUsage={() => openAppDialog('usage')}
+          onOpenArchived={() => openAppDialog('archived')}
+          onOpenImport={() => openAppDialog('import')}
+          onOpenShare={() => openAppDialog('share')}
+        />
+      )}
+      dialogs={{
+        usage: <UsageDashboardDialog agents={agents.data ?? []} onClose={closeAppDialog} onOpenSession={id => { setMobileTabRoute(null); selectSession(id); }}/>,
+        'session-output-plugins': sessionId => {
+          const session = sessionId ? sortedSessions.find(item => item.id === sessionId) : undefined;
+          return session ? (
+            <SessionOutputPluginsDialog
+              session={session}
+              agent={agents.data?.find(item => item.id === session.agentId)}
+              outputPluginItems={outputPluginsCatalog.plugins}
+              outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig}
+              askUserQuestionXmlEnabled={askUserQuestionXmlEnabled}
+              onClose={closeAppDialog}
+              onOpenGlobalCenter={() => openAppDialog('output-plugins')}
+            />
+          ) : null;
+        },
+        schedule: sessionId => <ScheduleDialog {...(sessionId ? { session: sortedSessions.find(item => item.id === sessionId) } : {})} sessions={ordinarySortedSessions} {...(mainSessionId ? { mainSessionId } : {})} onClose={closeAppDialog} onOpenSession={id => { setMobileTabRoute(null); selectSession(id); }}/>,
+        handover: sessionId => {
+          const session = sessionId ? sortedSessions.find(item => item.id === sessionId) : undefined;
+          return session ? <HandoverDialog session={session} agent={agents.data?.find(item => item.id === session.agentId)} onClose={closeAppDialog}/> : null;
+        },
+        'adopt-session': sessionId => {
+          const session = sessionId ? sortedSessions.find(item => item.id === sessionId) : undefined;
+          return session ? (
+            <AdoptSessionDialog
+              session={session}
+              agent={agents.data?.find(item => item.id === session.agentId)}
+              onClose={closeAppDialog}
+              onAdopted={task => {
+                const name = assistantState.data?.companion?.name ?? L('小猫', 'Companion');
+                copyToast.show(L(`已将「${task.title}」交给${name}接管`, `Handed "${task.title}" over to ${name}`), 'success');
+              }}
+            />
+          ) : null;
+        },
+        'system-prompt': sessionId => {
+          const session = sessionId ? sortedSessions.find(item => item.id === sessionId) : undefined;
+          return session?.systemPrompt ? <SystemPromptDialog session={session} onClose={closeAppDialog}/> : null;
+        },
+        'export-trace': sessionId => {
+          const session = sessionId ? sortedSessions.find(item => item.id === sessionId) : undefined;
+          return session ? (
+            <TraceExportDialog
+              session={session}
+              agent={agents.data?.find(item => item.id === session.agentId)}
+              onClose={closeAppDialog}
+              onDownloaded={(filename, redacted) => copyToast.show(
+                redacted
+                  ? L(`已导出脱敏 Trace：${filename}`, `Exported redacted trace: ${filename}`)
+                  : L(`已导出原文 Trace（未脱敏）：${filename}`, `Exported raw unredacted trace: ${filename}`),
+                'success'
+              )}
+            />
+          ) : null;
+        },
+        share: <ShareAppDialog onClose={closeAppDialog}/>,
+        archived: <ArchivedSessionsDialog sessions={archivedSessions} agents={agents.data ?? []} mainSessionId={mainSessionId} onClose={closeAppDialog} onOpenSession={id => { closeAppDialog(); setMobileTabRoute(null); selectSession(id); }}/>,
+        import: <ImportSessionDialog agents={agents.data ?? []} onClose={closeAppDialog} onImported={session => { setMobileTabRoute(null); selectSession(session.id); }}/>,
+        'project-import': <ImportProjectDialog onClose={closeAppDialog} onImported={(project, duplicate) => {
+          closeAppDialog();
+          setSidebarGrouping('project');
+          setSidebarCollapsed(false);
+          setSidebarOpen(false);
+          if (duplicate) copyToast.show(L(`项目已存在：${project.cwd}`, `Project already exists: ${project.cwd}`), 'info');
+        }}/>,
+        search: <SessionSearchDialog agents={agents.data ?? []} sessions={ordinarySortedSessions} onClose={closeAppDialog} onOpen={session => { closeAppDialog(); setMobileTabRoute(null); selectSession(session.id); }}/>
+      }}
+    />
+    {(() => {
+      const target = quickArchive.status === 'closed' ? undefined : sortedSessions.find(session => session.id === quickArchive.sessionId);
+      const targetName = target ? sessionLabel(target, agents.data?.find(agent => agent.id === target.agentId)?.name) : L('该会话', 'this session');
+      return <ConfirmDialog
+        open={quickArchive.status !== 'closed'}
+        tone="warning"
+        title={L(`归档「${targetName}」？`, `Archive "${targetName}"?`)}
+        description={L(
+          '归档后，该会话会从会话列表移入「归档会话」，历史消息和执行记录都会保留，不会被删除。正在运行的会话会先停止。之后可在侧栏设置里的「归档会话」中找回并查看。',
+          'Archiving moves this session into Archived Sessions without deleting its message history or logs. Any running task will be stopped first. You can restore it anytime from Settings → Archived Sessions.'
+        )}
+        confirmLabel={L('确认归档', 'Archive')}
+        busy={quickArchive.status === 'archiving'}
+        error={quickArchive.status === 'error' ? quickArchive.message : undefined}
+        onCancel={() => quickArchiveController.cancel()}
+        onConfirm={() => void quickArchiveController.confirm()}
+      />;
+    })()}
+    {(() => {
+      const target = releaseTarget ? sortedSessions.find(session => session.id === releaseTarget.sessionId) : undefined;
+      const task = target ? taskBySessionId.get(target.id) : undefined;
+      const targetName = target ? sessionLabel(target, agents.data?.find(agent => agent.id === target.agentId)?.name) : L('该会话', 'this session');
+      return (
+        <ReleaseSessionDialog
+          open={Boolean(releaseTarget && task)}
+          task={task}
+          sessionTitle={targetName}
+          companionName={assistantState.data?.companion?.name ?? L('小猫', 'Companion')}
+          onClose={() => setReleaseTarget(undefined)}
+          onReleased={() => copyToast.show(L('已解除小猫接管，回归普通会话', 'Released from companion — returned to normal session'), 'success')}
+        />
+      );
+    })()}
+  </>;
+
+  if (shellMode === 'phone') {
+    const resolvedMainSession = mainSessionId
+      ? sortedSessions.find(item => item.id === mainSessionId) ?? assistantState.data?.mainSession ?? undefined
+      : undefined;
+    return (
+      <TooltipProvider>
+        <ContextMenuProvider
+          isRestricted={systemCapabilities.data?.accessKind === 'session'}
+          larkConfigured={Boolean(larkConfig.data?.bots?.length)}
+          openers={systemOpeners.data}
+          onRefreshOpeners={() => { void qc.invalidateQueries({ queryKey: SYSTEM_OPENERS_QUERY_KEY }); }}
+          onNewSession={startNewConversation}
+          onOpenSettings={() => openAppDialog('settings')}
+          onNotify={(text, tone) => copyToast.show(text, tone ?? 'info')}
+        >
+          <CompanionNavProvider value={companionNav}>
+            <ShellModeContext.Provider value="phone">
+              <Suspense fallback={<div data-testid="phone-shell-loading" className="grid h-full place-items-center bg-canvas text-[13px] text-zinc-400">{L('加载移动端界面…', 'Loading mobile workspace…')}</div>}>
+                <PhoneShell
+                  activeTab={phoneActiveTab}
+                  onSelectTab={handlePhoneSelectTab}
+                  sessions={ordinarySortedSessions}
+                  agents={agents.data ?? []}
+                  findAgentForSession={findAgentForSession}
+                  primarySession={primarySession}
+                  mainSession={resolvedMainSession}
+                  mainSessionId={mainSessionId}
+                  companionName={assistantState.data?.companion?.name ?? L('团子', 'Kitten')}
+                  mainRouteResolving={mainRouteResolving}
+                  sidebarGroupingMode={sidebarGroupingMode}
+                  onSidebarGroupingChange={mode => setSidebarGrouping(mode)}
+                  onSelectSession={id => { setMobileTabRoute(null); selectSession(id); }}
+                  onOpenMain={id => { setMobileTabRoute(null); openMain(id); }}
+                  onNewChat={() => { setMobileTabRoute(null); startNewConversation(); }}
+                  onTogglePin={session => toggleSessionPin.mutate({ id: session.id, pinned: !session.pinnedAt })}
+                  onArchiveSession={session => quickArchiveController.open(session.id)}
+                  onRenameSession={(session, nextTitle) => renameSessionMutation.mutate({ id: session.id, title: nextTitle })}
+                  onAdoptSession={session => openAppDialog('adopt-session', { sessionId: session.id })}
+                  onExportTrace={session => openAppDialog('export-trace', { sessionId: session.id })}
+                  archivedCount={archivedSessions.length}
+                  larkConnected={Boolean(larkConfig.data?.bots?.length)}
+                  askUserQuestionXmlEnabled={askUserQuestionXmlEnabled}
+                  btwEnabled={sideChatConfig.btwEnabled}
+                  btwTriggerPrefix={sideChatConfig.triggerPrefix}
+                  outputPluginItems={outputPluginsCatalog.plugins}
+                  outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig}
+                  outputPluginRegistry={outputPluginsCatalog.registry}
+                  outputPluginsEnabledCount={outputPluginsCatalog.enabledCount}
+                  onSideChat={handleSessionSideChat}
+                  draftTextareaRef={draftTextareaRef}
+                  nodes={hasRemote ? allNodes : undefined}
+                  defaultNodeId={hasRemote && nodeFilter !== 'all' ? nodeFilter : undefined}
+                  onCreatedSession={session => { setMobileTabRoute(null); selectSession(session.id); }}
+                  dialogsSlot={sharedDialogs}
+                />
+              </Suspense>
+            </ShellModeContext.Provider>
+          </CompanionNavProvider>
+        </ContextMenuProvider>
+      </TooltipProvider>
+    );
+  }
+
   // TooltipProvider 必须挂在根部：Radix 用它统一管理「同一时刻只显示一个提示」与交错延迟。
   return <TooltipProvider><ContextMenuProvider
     isRestricted={systemCapabilities.data?.accessKind === 'session'}
@@ -1609,117 +1864,7 @@ export default function App() {
     })()}
     {copyToast.toast}
     {actionError && <div className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-[12px] text-red-700 shadow-[0_12px_32px_rgba(24,24,27,.12)]"><button type="button" onClick={() => setActionError(undefined)} className="mr-2 font-medium underline">{t('common.close')}</button>{actionError}</div>}
-    {/* 弹窗开关在 dialog-store 里：打开它们不会重渲染整棵会话树。 */}
-    <DialogHost
-      settingsCenter={target => (
-        <SettingsCenterDialog
-          initialCategory={target.category}
-          initialSection={target.section}
-          webDenied={Boolean(webDenied)}
-          agents={agents.data ?? []}
-          sessions={sortedSessions}
-          {...(mainSessionId ? { mainSessionId } : {})}
-          archivedCount={archivedSessions.length}
-          outputPluginsEnabledCount={outputPluginsCatalog.enabledCount}
-          outputPluginsTotalCount={outputPluginsCatalog.totalCount}
-          taskRecoveryMode={taskRecoveryConfigQuery.data?.config.mode}
-          onClose={closeAppDialog}
-          onOpenSession={id => { closeAppDialog(); selectSession(id); }}
-          onOpenMain={() => { closeAppDialog(); openMain(); }}
-          onAdopt={() => { closeAppDialog(); goAdopt(); }}
-          onOpenUsage={() => openAppDialog('usage')}
-          onOpenArchived={() => openAppDialog('archived')}
-          onOpenImport={() => openAppDialog('import')}
-          onOpenShare={() => openAppDialog('share')}
-        />
-      )}
-      dialogs={{
-        usage: <UsageDashboardDialog agents={agents.data ?? []} onClose={closeAppDialog} onOpenSession={selectSession}/>,
-        'session-output-plugins': sessionId => {
-          const session = sessionId ? sortedSessions.find(item => item.id === sessionId) : undefined;
-          return session ? (
-            <SessionOutputPluginsDialog
-              session={session}
-              agent={agents.data?.find(item => item.id === session.agentId)}
-              outputPluginItems={outputPluginsCatalog.plugins}
-              outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig}
-              askUserQuestionXmlEnabled={askUserQuestionXmlEnabled}
-              onClose={closeAppDialog}
-              onOpenGlobalCenter={() => openAppDialog('output-plugins')}
-            />
-          ) : null;
-        },
-        schedule: sessionId => <ScheduleDialog {...(sessionId ? { session: sortedSessions.find(item => item.id === sessionId) } : {})} sessions={ordinarySortedSessions} {...(mainSessionId ? { mainSessionId } : {})} onClose={closeAppDialog} onOpenSession={selectSession}/>,
-        handover: sessionId => {
-          const session = sessionId ? sortedSessions.find(item => item.id === sessionId) : undefined;
-          return session ? <HandoverDialog session={session} agent={agents.data?.find(item => item.id === session.agentId)} onClose={closeAppDialog}/> : null;
-        },
-        'adopt-session': sessionId => {
-          const session = sessionId ? sortedSessions.find(item => item.id === sessionId) : undefined;
-          return session ? (
-            <AdoptSessionDialog
-              session={session}
-              agent={agents.data?.find(item => item.id === session.agentId)}
-              onClose={closeAppDialog}
-              onAdopted={task => {
-                const name = assistantState.data?.companion?.name ?? L('小猫', 'Companion');
-                copyToast.show(L(`已将「${task.title}」交给${name}接管`, `Handed "${task.title}" over to ${name}`), 'success');
-              }}
-            />
-          ) : null;
-        },
-        'system-prompt': sessionId => {
-          const session = sessionId ? sortedSessions.find(item => item.id === sessionId) : undefined;
-          return session?.systemPrompt ? <SystemPromptDialog session={session} onClose={closeAppDialog}/> : null;
-        },
-        'export-trace': sessionId => {
-          const session = sessionId ? sortedSessions.find(item => item.id === sessionId) : undefined;
-          return session ? (
-            <TraceExportDialog
-              session={session}
-              agent={agents.data?.find(item => item.id === session.agentId)}
-              onClose={closeAppDialog}
-              onDownloaded={(filename, redacted) => copyToast.show(
-                redacted
-                  ? L(`已导出脱敏 Trace：${filename}`, `Exported redacted trace: ${filename}`)
-                  : L(`已导出原文 Trace（未脱敏）：${filename}`, `Exported raw unredacted trace: ${filename}`),
-                'success'
-              )}
-            />
-          ) : null;
-        },
-        share: <ShareAppDialog onClose={closeAppDialog}/>,
-        archived: <ArchivedSessionsDialog sessions={archivedSessions} agents={agents.data ?? []} mainSessionId={mainSessionId} onClose={closeAppDialog} onOpenSession={id => { closeAppDialog(); selectSession(id); }}/>,
-        import: <ImportSessionDialog agents={agents.data ?? []} onClose={closeAppDialog} onImported={session => selectSession(session.id)}/>,
-        'project-import': <ImportProjectDialog onClose={closeAppDialog} onImported={(project, duplicate) => {
-          closeAppDialog();
-          setSidebarGrouping('project');
-          setSidebarCollapsed(false);
-          setSidebarOpen(false);
-          // 重复导入不造第二条记录，用全局 toast 明确告诉用户点的是哪一个。
-          if (duplicate) copyToast.show(L(`项目已存在：${project.cwd}`, `Project already exists: ${project.cwd}`), 'info');
-        }}/>,
-        search: <SessionSearchDialog agents={agents.data ?? []} sessions={ordinarySortedSessions} onClose={closeAppDialog} onOpen={session => { closeAppDialog(); selectSession(session.id); }}/>
-      }}
-    />
-    {(() => {
-      const target = quickArchive.status === 'closed' ? undefined : sortedSessions.find(session => session.id === quickArchive.sessionId);
-      const targetName = target ? sessionLabel(target, agents.data?.find(agent => agent.id === target.agentId)?.name) : L('该会话', 'this session');
-      return <ConfirmDialog
-        open={quickArchive.status !== 'closed'}
-        tone="warning"
-        title={L(`归档「${targetName}」？`, `Archive "${targetName}"?`)}
-        description={L(
-          '归档后，该会话会从会话列表移入「归档会话」，历史消息和执行记录都会保留，不会被删除。正在运行的会话会先停止。之后可在侧栏设置里的「归档会话」中找回并查看。',
-          'Archiving moves this session into Archived Sessions without deleting its message history or logs. Any running task will be stopped first. You can restore it anytime from Settings → Archived Sessions.'
-        )}
-        confirmLabel={L('确认归档', 'Archive')}
-        busy={quickArchive.status === 'archiving'}
-        error={quickArchive.status === 'error' ? quickArchive.message : undefined}
-        onCancel={() => quickArchiveController.cancel()}
-        onConfirm={() => void quickArchiveController.confirm()}
-      />;
-    })()}
+    {sharedDialogs}
     {(() => {
       const liveActive = removeProjectTarget
         ? sortedSessions.filter(session => !session.archivedAt && session.cwd === removeProjectTarget.cwd)
@@ -1757,21 +1902,6 @@ export default function App() {
           });
         }}
       />;
-    })()}
-    {(() => {
-      const target = releaseTarget ? sortedSessions.find(session => session.id === releaseTarget.sessionId) : undefined;
-      const task = target ? taskBySessionId.get(target.id) : undefined;
-      const targetName = target ? sessionLabel(target, agents.data?.find(agent => agent.id === target.agentId)?.name) : L('该会话', 'this session');
-      return (
-        <ReleaseSessionDialog
-          open={Boolean(releaseTarget && task)}
-          task={task}
-          sessionTitle={targetName}
-          companionName={assistantState.data?.companion?.name ?? L('小猫', 'Companion')}
-          onClose={() => setReleaseTarget(undefined)}
-          onReleased={() => copyToast.show(L('已解除小猫接管，回归普通会话', 'Released from companion — returned to normal session'), 'success')}
-        />
-      );
     })()}
     <ExitGate open={Boolean(agentPicker)} ms={150}>{agentPicker && <AgentPickerMenu cwd={agentPicker.cwd} top={agentPicker.top} left={agentPicker.left} agents={agents.data ?? []} creatingPair={creatingPair} onSelect={agentId => quickCreate.mutate({ agentId, cwd: agentPicker.cwd })} onClose={() => setAgentPicker(null)}/>}</ExitGate>
     <CompanionLayer view={companionView}/>

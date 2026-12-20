@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, AtSign, ChevronDown, ChevronRight, GripVertical, Pe
 import { useBi } from './i18n';
 import { HoverTooltip } from './HoverTooltip';
 import { moveQuoteDraft, reorderQuoteDraft, type QuoteDraft, type WorkstreamMention } from './multi-quote';
+import { useActiveShellMode } from './mobile/shell-mode';
 
 function autosize(el: HTMLTextAreaElement | null, max = 140) {
   if (!el) return;
@@ -37,6 +38,7 @@ export function MultiQuoteSlot({
   onCleared?(previous: QuoteDraft[]): void;
 }) {
   const L = useBi();
+  const isPhoneShell = useActiveShellMode() === 'phone';
   const [collapsed, setCollapsed] = useState(false);
   const [editingId, setEditingId] = useState<string>();
   const [dragId, setDragId] = useState<string>();
@@ -117,14 +119,14 @@ export function MultiQuoteSlot({
       )}
       {drafts.length > 0 && (
         <>
-          {(drafts.length >= 2 || collapsed) && (
-            <div className="mb-0.5 flex h-6 items-center gap-1 pr-0.5 text-[12px] text-zinc-400">
+          {(drafts.length >= 2 || collapsed || isPhoneShell) && (
+            <div className={`mb-0.5 flex items-center gap-1 pr-0.5 text-[12.5px] text-zinc-400 ${isPhoneShell ? 'h-8' : 'h-6 text-[12px]'}`}>
               <button
                 type="button"
                 data-testid="multi-quote-toggle"
                 aria-expanded={!collapsed}
                 onClick={() => setCollapsed(value => !value)}
-                className="inline-flex items-center gap-1 rounded px-0.5 tabular-nums text-zinc-500 hover:text-zinc-800"
+                className={`inline-flex items-center gap-1 rounded px-0.5 tabular-nums text-zinc-500 hover:text-zinc-800 ${isPhoneShell ? 'h-8' : ''}`}
               >
                 {collapsed ? <ChevronRight size={13}/> : <ChevronDown size={13}/>}
                 <span>{L(`${drafts.length} 段引用`, `${drafts.length} quotes`)}{replied ? L(` · ${replied} 条批注`, ` · ${replied} notes`) : ''}</span>
@@ -134,7 +136,7 @@ export function MultiQuoteSlot({
                 type="button"
                 data-testid="multi-quote-clear"
                 onClick={() => { const previous = drafts; onChange([]); onCleared?.(previous); }}
-                className="rounded px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800"
+                className={`rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 ${isPhoneShell ? 'h-8 px-2.5 text-[13px]' : 'px-1.5 py-0.5'}`}
               >
                 {L('清空', 'Clear')}
               </button>
@@ -143,7 +145,7 @@ export function MultiQuoteSlot({
           {!collapsed && (
             <div
               ref={listRef}
-              className={`-mx-1 max-h-[228px] overflow-y-auto px-1 ${drafts.length > 3 ? 'ui-scroll-fade pb-3' : ''}`}
+              className={`-mx-1 max-h-[228px] overflow-y-auto px-1 pb-0.5 ${drafts.length > 3 ? 'ui-scroll-fade pb-3' : ''}`}
             >
               {drafts.map((draft, index) => {
                 const editing = editingId === draft.id;
@@ -203,23 +205,34 @@ export function MultiQuoteSlot({
                         type="button"
                         title={draft.excerpt}
                         onClick={() => replyRefs.current.get(draft.id)?.focus()}
-                        className="min-w-0 border-l-2 border-zinc-300 pl-2 text-left text-[13px] leading-[1.55] text-zinc-500"
+                        className={`min-w-0 border-l-2 pl-2 text-left text-[13px] leading-[1.55] ${isPhoneShell ? 'border-zinc-400 text-zinc-700' : 'border-zinc-300 text-zinc-500'}`}
                       >
                         <span className="line-clamp-1 whitespace-pre-wrap break-words group-focus-within/quote:line-clamp-3">{draft.excerpt}</span>
                       </button>
                     )}
-                    <span className="relative flex h-[22px] min-w-[72px] items-start justify-end">
-                      {draft.label && (
+                    <span className={`relative flex items-start justify-end ${isPhoneShell ? 'h-8 min-w-[34px]' : 'h-[22px] min-w-[72px]'}`}>
+                      {!isPhoneShell && draft.label && (
                         <span className="whitespace-nowrap text-[11px] leading-[22px] text-zinc-400 transition-opacity group-focus-within/quote:opacity-0 group-hover/quote:opacity-0 max-sm:hidden">
                           {draft.label}
                         </span>
                       )}
-                      <span className="pointer-events-none absolute -right-0.5 -top-px flex opacity-0 transition-opacity group-focus-within/quote:pointer-events-auto group-focus-within/quote:opacity-100 group-hover/quote:pointer-events-auto group-hover/quote:opacity-100 max-sm:pointer-events-auto max-sm:opacity-100">
-                        <QuoteTool label={L('上移', 'Move up')} disabled={index === 0} onClick={() => onChange(moveQuoteDraft(drafts, draft.id, -1))}><ArrowUp size={13}/></QuoteTool>
-                        <QuoteTool label={L('下移', 'Move down')} disabled={index === drafts.length - 1} onClick={() => onChange(moveQuoteDraft(drafts, draft.id, 1))}><ArrowDown size={13}/></QuoteTool>
-                        <QuoteTool label={L('裁剪原文', 'Trim quote')} onClick={() => setEditingId(draft.id)}><Pencil size={12}/></QuoteTool>
-                        <QuoteTool label={L('移除引用', 'Remove quote')} onClick={() => remove(draft.id)}><X size={13}/></QuoteTool>
-                      </span>
+                      {isPhoneShell ? (
+                        <button
+                          type="button"
+                          aria-label={L('移除引用', 'Remove quote')}
+                          onClick={() => remove(draft.id)}
+                          className="grid h-8 w-8 place-items-center rounded-lg text-zinc-400 active:bg-zinc-200/70"
+                        >
+                          <X size={15}/>
+                        </button>
+                      ) : (
+                        <span className="pointer-events-none absolute -right-0.5 -top-px flex opacity-0 transition-opacity group-focus-within/quote:pointer-events-auto group-focus-within/quote:opacity-100 group-hover/quote:pointer-events-auto group-hover/quote:opacity-100 max-sm:pointer-events-auto max-sm:opacity-100">
+                          <QuoteTool label={L('上移', 'Move up')} disabled={index === 0} onClick={() => onChange(moveQuoteDraft(drafts, draft.id, -1))}><ArrowUp size={13}/></QuoteTool>
+                          <QuoteTool label={L('下移', 'Move down')} disabled={index === drafts.length - 1} onClick={() => onChange(moveQuoteDraft(drafts, draft.id, 1))}><ArrowDown size={13}/></QuoteTool>
+                          <QuoteTool label={L('裁剪原文', 'Trim quote')} onClick={() => setEditingId(draft.id)}><Pencil size={12}/></QuoteTool>
+                          <QuoteTool label={L('移除引用', 'Remove quote')} onClick={() => remove(draft.id)}><X size={13}/></QuoteTool>
+                        </span>
+                      )}
                     </span>
                     <textarea
                       ref={el => { if (el) replyRefs.current.set(draft.id, el); else replyRefs.current.delete(draft.id); }}
