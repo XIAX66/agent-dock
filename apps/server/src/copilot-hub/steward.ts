@@ -27,6 +27,8 @@ import type {
   WorkstreamBall,
   WorkstreamDeliverable,
   WorkstreamRecord,
+  WorkstreamReworkInput,
+  WorkstreamReworkOutcome,
   WorkstreamSessionView,
   WorkstreamTaskView,
   WorkstreamView,
@@ -73,6 +75,7 @@ interface PersistedStewardState {
   ancestorSessionIds: string[];
   agentId?: string;
   model?: string;
+  reasoningEffort?: string;
   generation: number;
   rounds: number;
   tokens: number;
@@ -104,6 +107,7 @@ export interface StewardAcpAdapter {
     agentId: string;
     cwd: string;
     model?: string;
+    reasoningEffort?: string;
     systemPrompt: string;
     source: typeof STEWARD_SESSION_SOURCE;
     sourceId: string;
@@ -114,6 +118,8 @@ export interface StewardAcpAdapter {
     displayPrompt: string,
     agentPrompt: string
   ): Promise<{ taskId: string; text: string; status: string; error?: string }>;
+  setModel?(sessionId: string, model: string): Promise<void>;
+  setReasoningEffort?(sessionId: string, effort: string): Promise<void>;
   interrupt(sessionId: string): Promise<void>;
   stopSession(sessionId: string): Promise<void>;
   archiveSession(sessionId: string): Promise<void>;
@@ -131,6 +137,10 @@ export interface BoardStewardDeps {
   archiveSession?(sessionId: string): Promise<void>;
   /** 可选取消归档普通会话（用于一键撤销已归档的关联会话）。 */
   unarchiveSession?(sessionId: string): Promise<void>;
+  /** 打回重看 / 返工：向绑定的 AssistantTask 派发返工续做指令。 */
+  reworkAssistantTask?(taskId: string, reason: string): Promise<{ taskId: string; sessionId?: string }>;
+  /** 打回重看 / 返工：向关联的普通会话派发打回重查指令（若已归档应自动恢复）。 */
+  dispatchSessionMessage?(sessionId: string, prompt: string): Promise<void>;
   mainSessionId(): string | undefined;
   pendingCards(sessionId: string): Promise<DecisionInboxCard[]>;
   defaultCwd?: string;
@@ -408,6 +418,7 @@ export class BoardStewardService {
       ancestorSessionIds: Array.isArray(stored.ancestorSessionIds) ? stored.ancestorSessionIds.filter((id): id is string => typeof id === 'string') : [],
       ...(stored.agentId ? { agentId: stored.agentId } : {}),
       ...(stored.model ? { model: stored.model } : {}),
+      ...(stored.reasoningEffort ? { reasoningEffort: stored.reasoningEffort } : {}),
       generation: stored.generation ?? 1,
       rounds: stored.rounds ?? 0,
       tokens: stored.tokens ?? 0,
@@ -505,9 +516,12 @@ export class BoardStewardService {
     const turningOffAutoTrack = patch.autoTrack === false && state.autoTrack;
     const prevRegular = state.includeRegularSessions;
     const prevAgentId = state.agentId;
+    const prevModel = state.model;
+    const prevReasoningEffort = state.reasoningEffort;
 
     if (patch.agentId !== undefined) state.agentId = patch.agentId.trim() || undefined;
     if (patch.model !== undefined) state.model = patch.model.trim() || undefined;
+    if (patch.reasoningEffort !== undefined) state.reasoningEffort = patch.reasoningEffort.trim() || undefined;
     if (patch.mode !== undefined) state.mode = patch.mode;
     if (patch.includeRegularSessions !== undefined) state.includeRegularSessions = patch.includeRegularSessions;
     if (patch.enabled !== undefined) state.enabled = patch.enabled;
@@ -517,12 +531,23 @@ export class BoardStewardService {
       delete state.lastError;
     }
 
-    // 更换 Agent 时安全归档旧托管会话，下一轮自动按新 Agent 启动。
+    // 更换 Agent 时安全归档旧托管会话，下一轮自动按新 Agent 启动；未换 Agent 时对在线会话热切模型/思考深度。
     if (prevAgentId && state.agentId && prevAgentId !== state.agentId && state.sessionId) {
       const oldSessionId = state.sessionId;
       if (!state.ancestorSessionIds.includes(oldSessionId)) state.ancestorSessionIds.push(oldSessionId);
       delete state.sessionId;
       await this.deps.acp?.archiveSession(oldSessionId).catch(() => undefined);
+    } else if (state.sessionId) {
+      if (patch.model !== undefined && state.model && state.model !== prevModel) {
+        await this.deps.acp?.setModel?.(state.sessionId, state.model).catch(error => {
+          this.deps.log?.warn(`热切管家模型失败：${error instanceof Error ? error.message : String(error)}`);
+        });
+      }
+      if (patch.reasoningEffort !== undefined && state.reasoningEffort && state.reasoningEffort !== prevReasoningEffort) {
+        await this.deps.acp?.setReasoningEffort?.(state.sessionId, state.reasoningEffort).catch(error => {
+          this.deps.log?.warn(`热切管家思考深度失败：${error instanceof Error ? error.message : String(error)}`);
+        });
+      }
     }
 
     this.writeState(state);
@@ -721,6 +746,7 @@ export class BoardStewardService {
       agentId: chosen.id,
       cwd: this.deps.defaultCwd ?? process.cwd(),
       ...(state.model ? { model: state.model } : chosen.model ? { model: chosen.model } : {}),
+      ...(state.reasoningEffort ? { reasoningEffort: state.reasoningEffort } : {}),
       systemPrompt: buildStewardSystemPrompt(),
       source: STEWARD_SESSION_SOURCE,
       sourceId: `board-steward:gen-${state.generation}`,
@@ -1722,6 +1748,119 @@ export class BoardStewardService {
     return this.snapshot();
   }
 
+  /**
+   * 打回重看 / 返工：参考经典任务看板返工机制——
+   * 若关联了 AssistantTask 则派发标准返工续做；若为解耦后的普通会话则派发打回重查消息（已归档会话自动恢复）；
+   * 同步把事项拉回「AI 推进中 / 返工重看」状态，清理冲突的待确认完结提案并写入审计轨迹。
+   */
+  async rework(id: string, input: WorkstreamReworkInput): Promise<WorkstreamsSnapshot> {
+    const reason = input.reason.trim().slice(0, 2000);
+    if (!reason) throw new RuntimeError('EMPTY_REWORK_REASON', '打回重看的返工意见不能为空', 400);
+    const ws = this.requireWorkstream(id);
+
+    if (this.deps.listSessions) {
+      const sessions = await Promise.resolve(this.deps.listSessions()).catch(() => []);
+      this.cachedSessions = new Map(sessions.map(session => [session.id, session]));
+    }
+    const links = this.deps.store.listLinks(ws.id);
+    const tasksById = new Map(this.deps.listTasks().map(t => [t.id, t]));
+    const linkedTasks = links
+      .filter(l => l.entityKind === 'task')
+      .map(l => tasksById.get(l.entityId))
+      .filter((t): t is AssistantTask => Boolean(t))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const linkedSessions = links
+      .filter(l => l.entityKind === 'session')
+      .map(l => this.cachedSessions.get(l.entityId))
+      .filter((s): s is Session => Boolean(s) && !isStewardSession(s))
+      .sort((a, b) => (b.lastMessageAt ?? b.updatedAt).localeCompare(a.lastMessageAt ?? a.updatedAt));
+
+    const targetTask = (input.targetTaskId ? linkedTasks.find(t => t.id === input.targetTaskId) : undefined) ?? linkedTasks[0];
+    const targetSession = (input.targetSessionId ? linkedSessions.find(s => s.id === input.targetSessionId) : undefined) ?? linkedSessions[0];
+
+    const reworkPrompt = [
+      `【打回重看 / 返工意见】针对事项「${ws.title}」：`,
+      reason,
+      '',
+      '请重新核查当前实现与结果，逐项修复或补齐验证证据后再汇报。'
+    ].join('\n');
+
+    let mode: WorkstreamReworkOutcome['mode'] = 'reopened_only';
+    let targetId: string | undefined;
+    let targetTitle: string | undefined;
+
+    if (targetTask && this.deps.reworkAssistantTask) {
+      await this.deps.reworkAssistantTask(targetTask.id, reworkPrompt);
+      mode = 'assistant_task';
+      targetId = targetTask.id;
+      targetTitle = taskTitle(targetTask);
+    } else if (targetSession && this.deps.dispatchSessionMessage) {
+      await this.deps.dispatchSessionMessage(targetSession.id, reworkPrompt);
+      mode = 'regular_session';
+      targetId = targetSession.id;
+      targetTitle = sessionTitle(targetSession);
+    }
+
+    const before = pick(ws, TRACKED_FIELDS);
+    const next: WorkstreamRecord = {
+      ...ws,
+      status: 'open',
+      ball: 'ai_working',
+      stage: '返工重看',
+      stageIndex: Math.min(1, Math.max(0, ws.stageTrail.length - 1)),
+      progress: `已打回重看：${shortTitle(reason, 68)}`,
+      nextAction: '',
+      completionProposed: false,
+      lastActivityAt: now()
+    };
+    delete next.closedAt;
+    delete next.closedBy;
+    delete next.stalledSince;
+    this.deps.store.saveWorkstream(next);
+
+    // 若有待确认的完结提案包含此事项，立即把此事项剔除（若提案空则自动收起），防脏卡片误关刚打回的事项。
+    for (const proposal of this.deps.store.listProposals(50)) {
+      if (proposal.status !== 'pending' || proposal.kind !== 'close_workstreams') continue;
+      if (!proposal.workstreamIds?.includes(id)) continue;
+      const remaining = proposal.workstreamIds.filter(wsId => wsId !== id);
+      if (remaining.length === 0) {
+        this.deps.store.resolveProposal(proposal.id, 'dismissed');
+      } else {
+        this.deps.store.updateProposalWorkstreams(proposal.id, remaining);
+      }
+    }
+
+    const targetNote = mode === 'assistant_task'
+      ? `并派回侧边便签「${shortTitle(targetTitle ?? targetId ?? '', 32)}」重做`
+      : mode === 'regular_session'
+        ? `并派回会话「${shortTitle(targetTitle ?? targetId ?? '', 32)}」重查`
+        : '并已重新打开事项';
+    this.log({
+      action: 'rework',
+      workstreamId: id,
+      actor: 'user',
+      summary: `打回重看：「${shortTitle(reason, 72)}」${targetNote}。`,
+      diff: { type: 'fields', workstreamId: id, before, after: pick(next, TRACKED_FIELDS) }
+    });
+    await this.writeProposalReceipt(
+      `用户打回重看：${ws.title}`,
+      `已将事项「${ws.title}」打回重看（意见：${reason}），${targetNote}，事项状态已切换为「AI 推进中 · 返工重看」。`
+    );
+
+    this.notifyActivity(true);
+    this.changed();
+    const reworked: WorkstreamReworkOutcome = {
+      workstreamId: id,
+      mode,
+      ...(targetId ? { targetId } : {}),
+      ...(targetTitle ? { targetTitle } : {})
+    };
+    return {
+      ...(await this.snapshotWithModel()),
+      reworked
+    };
+  }
+
   update(id: string, patch: { title?: string; pinned?: boolean }) {
     const ws = this.requireWorkstream(id);
     const before = pick(ws, TRACKED_FIELDS);
@@ -1902,6 +2041,7 @@ export class BoardStewardService {
       acp: Boolean(this.deps.acp),
       generation: state.generation,
       model: state.model ?? 'rules',
+      ...(state.reasoningEffort ? { reasoningEffort: state.reasoningEffort } : {}),
       llm: Boolean(this.deps.acp && state.enabled),
       rounds: state.rounds,
       maxRounds: MAX_ROUNDS,
@@ -1957,6 +2097,7 @@ export class BoardStewardService {
         ...snap.steward,
         ...(resolvedAgent ? { agentId: resolvedAgent.id, agentName: resolvedAgent.name } : {}),
         model: liveSession?.model ?? (snap.steward.model !== 'rules' ? snap.steward.model : resolvedAgent?.model ?? resolvedAgent?.name ?? 'rules'),
+        ...(liveSession?.reasoningEffort ? { reasoningEffort: liveSession.reasoningEffort } : snap.steward.reasoningEffort ? { reasoningEffort: snap.steward.reasoningEffort } : {}),
         llm: Boolean(resolvedAgent),
         acp: true,
         syncing: snap.steward.syncing || sessionBusy,

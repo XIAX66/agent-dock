@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { isStewardSession, STEWARD_SESSION_SOURCE, type WorkstreamView } from '@agent-dock/agent-dock-shared';
 import {
@@ -71,6 +71,11 @@ describe('事项总览模型与管家 / 收件箱防回归守卫', () => {
     expect(groupWorkstreams(list, 'unmerged').flatMap(group => group.items.map(item => item.id))).toEqual(['merge']);
     expect(groupWorkstreams(list, 'mine').map(group => group.key)).toEqual(['mine']);
     expect(groupWorkstreams(list, 'ready').flatMap(group => group.items.map(item => item.id))).toEqual(['ready']);
+    // 显式筛选「已完结」时只展示已完结事项并按完结时间倒序排列
+    expect(passesFilter(list[5]!, 'done')).toBe(true);
+    expect(passesFilter(list[0]!, 'done')).toBe(false);
+    expect(groupWorkstreams(list, 'done').map(group => group.key)).toEqual(['done']);
+    expect(groupWorkstreams(list, 'done')[0]!.items.map(item => item.id)).toEqual(['closed-new', 'closed-old']);
   });
 
   it('球权 → 圆点视觉唯一映射', () => {
@@ -123,6 +128,7 @@ describe('事项总览模型与管家 / 收件箱防回归守卫', () => {
     expect(logVerb('propose_action', zh)).toBe('提出建议');
     expect(logVerb('batch_close', zh)).toBe('确认批量完结');
     expect(logVerb('archive_sessions', zh)).toBe('归档关联会话');
+    expect(logVerb('rework', zh)).toBe('打回重看');
     expect(logVerb('custom_action', zh)).toBe('custom_action');
     expect(stewardModelLabel('rules', false, zh)).toBe('规则引擎');
     expect(stewardModelLabel('gemini-flash', true, zh)).toBe('gemini-flash');
@@ -156,5 +162,53 @@ describe('事项总览模型与管家 / 收件箱防回归守卫', () => {
     expect(mobileInboxSrc).toContain('useHoldToConfirm');
     expect(mobileInboxSrc).toContain('StewardProposalItemsList');
     expect(mobileInboxSrc).toContain('mobile-inbox-hold-confirm-');
+
+    // 统一标准 Agent Composer + 已完结筛选 / 撤回完结 / 打回重看防回归守卫
+    const inspectorSrc = readFileSync(resolve(__dirname, './StewardInspector.tsx'), 'utf8');
+    expect(inspectorSrc).toContain('StewardComposer');
+    expect(inspectorSrc).toContain('StewardSelect');
+
+    const mobileStewardSrc = readFileSync(resolve(__dirname, '../mobile/MobileStewardPage.tsx'), 'utf8');
+    expect(mobileStewardSrc).toContain('StewardComposer');
+    expect(mobileStewardSrc).toContain('mobile-steward-agent-trigger');
+
+    const workstreamsViewSrc = readFileSync(resolve(__dirname, './WorkstreamsView.tsx'), 'utf8');
+    expect(workstreamsViewSrc).toContain("statusSegment('done'");
+    expect(workstreamsViewSrc).toContain('ws-reopen');
+    expect(workstreamsViewSrc).toContain('ws-rework-trigger');
+
+    const mobileWorkSrc = readFileSync(resolve(__dirname, '../mobile/MobileWorkPage.tsx'), 'utf8');
+    expect(mobileWorkSrc).toContain("key: 'done'");
+    expect(mobileWorkSrc).toContain('mobile-rework-sheet');
+    expect(mobileWorkSrc).toContain('mobile-work-reopen-');
+  });
+
+  it('静态守卫：copilot-hub / decision-inbox / mobile 全目录零浏览器原生 <select>', () => {
+    const dirs = [
+      resolve(__dirname, '.'),
+      resolve(__dirname, '../decision-inbox'),
+      resolve(__dirname, '../mobile')
+    ];
+    const collectTsx = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        if (statSync(full).isDirectory()) out.push(...collectTsx(full));
+        else if (entry.endsWith('.tsx')) out.push(full);
+      }
+      return out;
+    };
+    const offenders: string[] = [];
+    for (const dir of dirs) {
+      for (const file of collectTsx(dir)) {
+        const stripped = readFileSync(file, 'utf8')
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .replace(/\/\/.*$/gm, '');
+        if (/<select(?:\s|>|\/)/i.test(stripped)) {
+          offenders.push(file);
+        }
+      }
+    }
+    expect(offenders, `禁止在看板管家/收件箱/移动端使用浏览器原生 <select>：${offenders.join(', ')}`).toEqual([]);
   });
 });

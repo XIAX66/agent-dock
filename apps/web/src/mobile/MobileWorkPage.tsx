@@ -1,6 +1,6 @@
 import { memo, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Archive, AtSign, ChevronDown, ChevronRight, GitBranch } from 'lucide-react';
+import { Archive, AtSign, ChevronDown, ChevronRight, CornerUpLeft, GitBranch, RotateCcw } from 'lucide-react';
 import type { StewardActionProposal, StewardApplyProposalInput, WorkstreamView } from '@agent-dock/agent-dock-shared';
 import { api, type HydratedBoardColumn } from '../api';
 import { formatLocalizedRelativeTime, useBi, useLocale } from '../i18n';
@@ -18,6 +18,7 @@ import {
   type WorkstreamFilter,
   type WorkstreamGroupKey
 } from '../copilot-hub/workstream-model';
+import { useMobileSheetStore } from './sheet-store';
 import { SwipeRow } from './SwipeRow';
 
 /**
@@ -89,6 +90,94 @@ export const MobileWorkPage = memo(function MobileWorkPage({
     });
   };
 
+  const handleReopenWorkstream = (ws: WorkstreamView) => {
+    hub.reopen.mutate(ws.id, {
+      onSuccess: () => onToast(
+        L(`已撤回「${ws.title}」的完结状态`, `Reopened "${ws.title}"`),
+        () => hub.close.mutate({ id: ws.id, force: true })
+      ),
+      onError: error => onToast(error instanceof Error ? error.message : String(error))
+    });
+  };
+
+  const openReworkSheet = (ws: WorkstreamView) => {
+    const ReworkSheetBody = () => {
+      const [reason, setReason] = useState('');
+      const presets = [
+        L('请重新核查并补充验证证据', 'Recheck and add evidence'),
+        L('边缘场景未覆盖，请再完善', 'Cover remaining edge cases'),
+        L('交互细节不够顺手，再打磨一轮', 'Polish UX details')
+      ];
+      const submit = () => {
+        const clean = reason.trim();
+        if (!clean || hub.rework.isPending) return;
+        hub.rework.mutate({ id: ws.id, reason: clean }, {
+          onSuccess: () => {
+            useMobileSheetStore.getState().closeSheet();
+            onToast(L(`已打回「${ws.title}」重看，回到 AI 推进中`, `Sent "${ws.title}" back for rework`));
+          },
+          onError: error => onToast(error instanceof Error ? error.message : String(error))
+        });
+      };
+      return (
+        <div data-testid="mobile-rework-sheet-body" className="space-y-3 pb-2">
+          <div className="text-[13.5px] text-zinc-500">
+            {ws.tasks.length > 0
+              ? L(`将把返工意见派回「${ws.title}」关联侧边便签重跑。`, `Resumes linked side task of "${ws.title}" with your feedback.`)
+              : ws.sessions.length > 0
+                ? L(`将把返工意见派回「${ws.title}」关联普通会话重查。`, `Dispatches your feedback to "${ws.title}"'s linked session.`)
+                : L(`将重新打开「${ws.title}」并记录返工意见。`, `Reopens "${ws.title}" with your rework note.`)}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {presets.map(preset => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setReason(preset)}
+                className="rounded-full border border-zinc-200 px-3 py-1 text-[12.5px] text-zinc-600 active:bg-zinc-100"
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+          <textarea
+            data-testid="mobile-rework-input"
+            data-mobile-keyboard-trigger=""
+            rows={3}
+            value={reason}
+            onChange={event => setReason(event.target.value)}
+            placeholder={L('写明需要打回重看或补充修改的原因…', 'Describe what needs to be rechecked or fixed…')}
+            className="block w-full resize-none rounded-xl border border-zinc-200 bg-zinc-50/70 px-3 py-2.5 text-[16px] leading-[1.5] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-500"
+          />
+          <div className="flex gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => useMobileSheetStore.getState().closeSheet()}
+              className="h-[46px] flex-1 rounded-2xl bg-zinc-100 text-[15px] font-semibold text-zinc-800"
+            >
+              {L('取消', 'Cancel')}
+            </button>
+            <button
+              type="button"
+              data-testid="mobile-rework-submit"
+              disabled={!reason.trim() || hub.rework.isPending}
+              onClick={submit}
+              className="h-[46px] flex-1 rounded-2xl bg-accent text-[15px] font-semibold text-accent-fg disabled:opacity-45"
+            >
+              {hub.rework.isPending ? L('派发中…', 'Sending…') : L('提交打回重看', 'Send for rework')}
+            </button>
+          </div>
+        </div>
+      );
+    };
+    useMobileSheetStore.getState().openSheet({
+      id: `rework-${ws.id}`,
+      title: L('打回重看', 'Send for rework'),
+      testId: 'mobile-rework-sheet',
+      content: <ReworkSheetBody/>
+    });
+  };
+
   // Lazy-fetch real board lanes only when user switches to 执行看板!
   const boardsQuery = useQuery({
     queryKey: ['boards'],
@@ -119,7 +208,8 @@ export const MobileWorkPage = memo(function MobileWorkPage({
     { key: 'all', label: L('全部', 'All'), count: counts.open },
     { key: 'mine', label: L('轮到你', 'Your turn'), count: counts.mine, amber: true },
     { key: 'unmerged', label: L('未合入', 'Unmerged'), count: counts.unmerged },
-    { key: 'ready', label: L('可收尾', 'Ready'), count: counts.ready }
+    { key: 'ready', label: L('可收尾', 'Ready'), count: counts.ready },
+    { key: 'done', label: L('已完结', 'Done'), count: counts.done }
   ];
 
   const scrollToLane = (index: number) => {
@@ -287,30 +377,60 @@ export const MobileWorkPage = memo(function MobileWorkPage({
             ) : (
               groups.map(group => {
                 if (group.key === 'done') {
-                  if (filter !== 'all') return null;
+                  if (filter !== 'all' && filter !== 'done') return null;
+                  const showDoneItems = filter === 'done' || doneOpen;
                   return (
-                    <div key="done" className="mt-2">
-                      <button
-                        type="button"
-                        onClick={() => setDoneOpen(v => !v)}
-                        className="flex min-h-[46px] w-full items-center gap-2 px-4 text-left text-[14px] text-zinc-500 active:bg-zinc-100"
-                      >
-                        {doneOpen ? <ChevronDown size={15}/> : <ChevronRight size={15}/>}
-                        <span>{L(`已完结 · ${group.items.length}`, `Done · ${group.items.length}`)}</span>
-                      </button>
-                      {doneOpen && group.items.map(ws => (
+                    <div key="done" data-testid="mobile-work-done-group" className={filter === 'done' ? 'mt-1' : 'mt-2'}>
+                      {filter !== 'done' && (
                         <button
-                          key={ws.id}
                           type="button"
-                          onClick={() => onOpenWorkstream(ws)}
-                          className="flex min-h-[54px] w-full items-center gap-2.5 border-t border-zinc-200/70 px-4 text-left opacity-60 active:bg-zinc-100"
+                          data-testid="mobile-work-done-toggle"
+                          onClick={() => setDoneOpen(v => !v)}
+                          className="flex min-h-[46px] w-full items-center gap-2 px-4 text-left text-[14px] text-zinc-500 active:bg-zinc-100"
                         >
-                          <i aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-400"/>
-                          <span className="min-w-0 flex-1 truncate text-[15px] font-medium text-zinc-800">{ws.title}</span>
-                          <span className="shrink-0 text-[12px] tabular-nums text-zinc-400">
-                            {formatLocalizedRelativeTime(ws.updatedAt, Date.now(), locale)}
-                          </span>
+                          {doneOpen ? <ChevronDown size={15}/> : <ChevronRight size={15}/>}
+                          <span>{L(`已完结 · ${group.items.length}`, `Done · ${group.items.length}`)}</span>
                         </button>
+                      )}
+                      {showDoneItems && group.items.map(ws => (
+                        <div
+                          key={ws.id}
+                          data-testid={`mobile-work-done-row-${ws.id}`}
+                          className="flex min-h-[60px] w-full items-center gap-2.5 border-t border-zinc-200/70 px-4 py-2.5"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onOpenWorkstream(ws)}
+                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left active:opacity-75"
+                          >
+                            <i aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-400"/>
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-[15px] font-medium text-zinc-800">{ws.title}</span>
+                              <span className="block text-[12px] tabular-nums text-zinc-400">
+                                {L(`完结于 ${formatLocalizedRelativeTime(ws.closedAt ?? ws.updatedAt, Date.now(), locale)}`, `Closed ${formatLocalizedRelativeTime(ws.closedAt ?? ws.updatedAt, Date.now(), locale)}`)}
+                              </span>
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`mobile-work-rework-${ws.id}`}
+                            onClick={() => openReworkSheet(ws)}
+                            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 px-2.5 text-[12.5px] font-medium text-zinc-700 active:bg-zinc-100"
+                          >
+                            <CornerUpLeft size={12}/>
+                            <span>{L('打回', 'Rework')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`mobile-work-reopen-${ws.id}`}
+                            disabled={hub.reopen.isPending}
+                            onClick={() => handleReopenWorkstream(ws)}
+                            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-zinc-300 px-2.5 text-[12.5px] font-medium text-zinc-900 active:bg-zinc-100 disabled:opacity-45"
+                          >
+                            <RotateCcw size={12}/>
+                            <span>{L('撤回', 'Reopen')}</span>
+                          </button>
+                        </div>
                       ))}
                     </div>
                   );
@@ -331,6 +451,7 @@ export const MobileWorkPage = memo(function MobileWorkPage({
                         locale={locale}
                         onOpen={() => onOpenWorkstream(ws)}
                         onAsk={() => onAskWorkstream(ws)}
+                        onRework={() => openReworkSheet(ws)}
                         onGoInbox={onGoInbox}
                       />
                     ))}
@@ -452,12 +573,14 @@ const MobileWorkstreamRow = memo(function MobileWorkstreamRow({
   locale,
   onOpen,
   onAsk,
+  onRework,
   onGoInbox
 }: {
   workstream: WorkstreamView;
   locale: 'zh-CN' | 'en-US';
   onOpen(): void;
   onAsk(): void;
+  onRework(): void;
   onGoInbox(): void;
 }) {
   const L = useBi();
@@ -471,10 +594,17 @@ const MobileWorkstreamRow = memo(function MobileWorkstreamRow({
       rowId={`work:${workstream.id}`}
       actions={[
         {
+          id: 'rework',
+          label: L('打回', 'Rework'),
+          icon: <CornerUpLeft size={18}/>,
+          tone: 'ink',
+          onSelect: onRework
+        },
+        {
           id: 'ask',
           label: L('追问', 'Ask'),
           icon: <AtSign size={18}/>,
-          tone: 'ink',
+          tone: 'muted',
           onSelect: onAsk
         },
         {

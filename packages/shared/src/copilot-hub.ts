@@ -293,6 +293,19 @@ export interface StewardApplyProposalOutcome {
   auditLogId?: string;
 }
 
+export interface WorkstreamReworkInput {
+  reason: string;
+  targetTaskId?: string;
+  targetSessionId?: string;
+}
+
+export interface WorkstreamReworkOutcome {
+  workstreamId: string;
+  mode: 'assistant_task' | 'regular_session' | 'reopened_only';
+  targetId?: string;
+  targetTitle?: string;
+}
+
 export interface StewardUsageSummary {
   /** 当前管家 ACP 会话累计 Token（来自真实 ACP usage）。 */
   sessionInputTokens: number;
@@ -324,6 +337,8 @@ export interface StewardConfig {
   agentId?: string;
   /** 可选模型覆盖。 */
   model?: string;
+  /** 可选思考深度覆盖。 */
+  reasoningEffort?: string;
   /** 首次显式确认开启时间。 */
   confirmedAt?: string;
 }
@@ -335,6 +350,7 @@ export interface StewardConfigPatch {
   mode?: StewardTriggerMode;
   agentId?: string;
   model?: string;
+  reasoningEffort?: string;
   /** 开启总开关或开启后台自动追踪时必须显式传 true。 */
   confirmed?: boolean;
 }
@@ -359,6 +375,7 @@ export interface StewardState {
   acp: boolean;
   generation: number;
   model: string;
+  reasoningEffort?: string;
   /** 是否走智能推理（真实 ACP 会话或轻量端点）；未开启/未配置时回退规则引擎。 */
   llm: boolean;
   rounds: number;
@@ -382,4 +399,6 @@ export interface WorkstreamsSnapshot {
   proposals: StewardActionProposal[];
   /** 最近一次确认执行 Agentic 提案的结构化回执（供前端立刻提供一键撤销）。 */
   applied?: StewardApplyProposalOutcome;
+  /** 最近一次「打回重看 / 返工」执行回执。 */
+  reworked?: WorkstreamReworkOutcome;
 }

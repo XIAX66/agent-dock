@@ -269,6 +269,8 @@ function stewardHarness(
     acp?: StewardAcpAdapter;
     archiveSession?: (sessionId: string) => Promise<void>;
     unarchiveSession?: (sessionId: string) => Promise<void>;
+    reworkAssistantTask?: (taskId: string, prompt: string) => Promise<void>;
+    dispatchSessionMessage?: (sessionId: string, prompt: string) => Promise<void>;
     enable?: boolean;
   } = {}
 ) {
@@ -280,6 +282,8 @@ function stewardHarness(
     ...(options.sessions ? { listSessions: () => options.sessions! } : {}),
     ...(options.archiveSession ? { archiveSession: options.archiveSession } : {}),
     ...(options.unarchiveSession ? { unarchiveSession: options.unarchiveSession } : {}),
+    ...(options.reworkAssistantTask ? { reworkAssistantTask: options.reworkAssistantTask } : {}),
+    ...(options.dispatchSessionMessage ? { dispatchSessionMessage: options.dispatchSessionMessage } : {}),
     mainSessionId: () => ('mainSessionId' in options ? options.mainSessionId : SESSION),
     pendingCards: async () => options.cards ?? [],
     ...(options.acp ? { acp: options.acp } : {}),
@@ -302,6 +306,8 @@ function mockAcpAdapter(replyText = '已完成梳理。'): {
   interrupt: ReturnType<typeof vi.fn>;
   archiveSession: ReturnType<typeof vi.fn>;
   recordReceipt: ReturnType<typeof vi.fn>;
+  setModel: ReturnType<typeof vi.fn>;
+  setReasoningEffort: ReturnType<typeof vi.fn>;
 } {
   const sessions = new Map<string, Session>();
   let seqId = 0;
@@ -330,6 +336,11 @@ function mockAcpAdapter(replyText = '已完成梳理。'): {
     if (s) sessions.set(id, { ...s, archivedAt: '2026-12-10T01:00:00.000Z' });
   });
   const recordReceipt = vi.fn(async () => undefined);
+  const setModel = vi.fn(async (id: string, model: string) => {
+    const s = sessions.get(id);
+    if (s) sessions.set(id, { ...s, model });
+  });
+  const setReasoningEffort = vi.fn(async () => undefined);
   const adapter: StewardAcpAdapter = {
     listAgents: async () => [{ id: 'codex', name: 'Codex', model: 'gpt-5-mini' }],
     getSession: async id => sessions.get(id),
@@ -339,6 +350,8 @@ function mockAcpAdapter(replyText = '已完成梳理。'): {
     stopSession: async () => undefined,
     archiveSession,
     recordReceipt,
+    setModel,
+    setReasoningEffort,
     getUsage: async () => ({
       sessionInputTokens: 320,
       sessionOutputTokens: 110,
@@ -349,7 +362,7 @@ function mockAcpAdapter(replyText = '已完成梳理。'): {
       todayCostUsd: 0.0012
     })
   };
-  return { adapter, sessions, startSession, sendTurn, interrupt, archiveSession, recordReceipt };
+  return { adapter, sessions, startSession, sendTurn, interrupt, archiveSession, recordReceipt, setModel, setReasoningEffort };
 }
 
 const wtGit = (branch: string, ahead: number): GitInfo => ({ repoRoot: '/repo', branch, defaultBranch: 'main', ahead });
@@ -845,6 +858,102 @@ describe('看板管家 BoardStewardService', () => {
     hub.steward.close(targetWsId);
     expect((await hub.inbox.snapshot(GLOBAL_DECISION_INBOX_SESSION_ID)).active).toEqual([]);
     expect(hub.steward.snapshot().proposals.filter(p => p.status === 'pending')).toEqual([]);
+  });
+
+  it('打回重看 rework 同时支持主会话便签与解耦普通会话：拉回 AI 推进中、清理待完结提案、写入审计与回执', async () => {
+    const regularSessions: Session[] = [
+      {
+        id: 'ses_reg_done',
+        agentId: 'codex',
+        state: 'completed',
+        cwd: '/repo/notes',
+        title: '个人笔记脚本',
+        runId: 'r_notes',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-02T00:00:00.000Z'
+      }
+    ];
+    const tasks = [
+      assistantTask({ id: 'atask_done_1', title: '看板性能专项', state: 'closed', outcome: 'accepted' })
+    ];
+    const reworkAssistantTask = vi.fn(async () => undefined);
+    const dispatchSessionMessage = vi.fn(async () => undefined);
+    const mock = mockAcpAdapter();
+
+    let proposalTargets: string[] = [];
+    mock.sendTurn.mockImplementation(async (_sid: string, displayPrompt: string) => {
+      if (displayPrompt.includes('收尾')) {
+        return {
+          taskId: 'task_rework_prop',
+          status: 'completed',
+          text: `建议收尾。\n\n\`\`\`json steward-update\n${JSON.stringify({
+            workstreams: [],
+            proposals: [{
+              kind: 'close_workstreams',
+              summary: '收尾 2 个已完成事项',
+              reason: '均已完成',
+              workstreamIds: proposalTargets
+            }]
+          })}\n\`\`\``
+        };
+      }
+      return { taskId: 'task_rework_sync', status: 'completed', text: '梳理完成。' };
+    });
+
+    const { steward } = stewardHarness(tasks, {
+      sessions: regularSessions,
+      acp: mock.adapter,
+      reworkAssistantTask,
+      dispatchSessionMessage
+    });
+    await steward.updateConfig({ includeRegularSessions: true });
+    const synced = await steward.sync('manual');
+    const taskWs = synced.workstreams.find(ws => ws.tasks.some(t => t.id === 'atask_done_1'))!;
+    const regWs = synced.workstreams.find(ws => ws.sessions.some(s => s.id === 'ses_reg_done'))!;
+    proposalTargets = [taskWs.id, regWs.id];
+
+    await steward.chat('把完成的事项收尾');
+    expect(steward.snapshot().proposals.filter(p => p.status === 'pending')).toHaveLength(1);
+
+    // 1. 先完结 taskWs，再打回重看 → 恢复 open + ball='ai_working' + stage='返工重看' + 触发 reworkAssistantTask
+    steward.close(taskWs.id);
+    expect(steward.snapshot().workstreams.find(w => w.id === taskWs.id)!.status).toBe('done');
+    const reworkedTask = await steward.rework(taskWs.id, { reason: '补充 390px 移动端暗色验证' });
+    expect(reworkAssistantTask).toHaveBeenCalledTimes(1);
+    expect(reworkAssistantTask.mock.calls[0]![0]).toBe('atask_done_1');
+    expect(reworkAssistantTask.mock.calls[0]![1]).toContain('补充 390px 移动端暗色验证');
+    expect(reworkedTask.reworked).toMatchObject({
+      workstreamId: taskWs.id,
+      mode: 'assistant_task',
+      targetId: 'atask_done_1'
+    });
+    expect(reworkedTask.workstreams.find(w => w.id === taskWs.id)).toMatchObject({
+      status: 'open',
+      ball: 'ai_working',
+      stage: '返工重看',
+      completionProposed: false
+    });
+    expect(reworkedTask.logs[0]?.action).toBe('rework');
+
+    // 2. 打回解耦普通会话事项 → 触发 dispatchSessionMessage，并自动清掉仅剩它的待完结提案
+    const reworkedSession = await steward.rework(regWs.id, { reason: '脚本在空目录会报错，请补单测' });
+    expect(dispatchSessionMessage).toHaveBeenCalledTimes(1);
+    expect(dispatchSessionMessage.mock.calls[0]![0]).toBe('ses_reg_done');
+    expect(dispatchSessionMessage.mock.calls[0]![1]).toContain('脚本在空目录会报错，请补单测');
+    expect(reworkedSession.reworked).toMatchObject({
+      workstreamId: regWs.id,
+      mode: 'regular_session',
+      targetId: 'ses_reg_done'
+    });
+    expect(reworkedSession.proposals.filter(p => p.status === 'pending')).toEqual([]);
+    expect(mock.recordReceipt).toHaveBeenCalled();
+
+    // 3. 在标准 Composer 里热切模型与思考深度 → 持久化并热同步到活跃管家 ACP 会话
+    const switched = await steward.updateConfig({ model: 'gpt-5.4', reasoningEffort: 'high' });
+    expect(switched.steward.model).toBe('gpt-5.4');
+    expect(switched.steward.reasoningEffort).toBe('high');
+    expect(mock.setModel).toHaveBeenCalledWith(switched.steward.sessionId, 'gpt-5.4');
+    expect(mock.setReasoningEffort).toHaveBeenCalledWith(switched.steward.sessionId, 'high');
   });
 
   it('parseStewardDirective 容错解析结构化指令与普通文本', () => {

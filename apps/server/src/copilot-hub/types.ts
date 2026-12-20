@@ -19,6 +19,8 @@ export type {
   WorkstreamLink,
   WorkstreamLinkEntityKind,
   WorkstreamRecord,
+  WorkstreamReworkInput,
+  WorkstreamReworkOutcome,
   WorkstreamSessionView,
   WorkstreamStatus,
   WorkstreamTaskView,

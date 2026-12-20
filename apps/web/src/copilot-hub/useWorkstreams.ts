@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { StewardApplyProposalInput, StewardConfigPatch, StewardTriggerMode, WorkstreamsSnapshot } from '@agent-dock/agent-dock-shared';
+import type { StewardApplyProposalInput, StewardConfigPatch, StewardTriggerMode, WorkstreamReworkInput, WorkstreamsSnapshot } from '@agent-dock/agent-dock-shared';
 import { api } from '../api';
 
 export const workstreamsQueryKey = ['copilot-hub', 'workstreams'] as const;
@@ -88,6 +88,11 @@ export function useWorkstreams(options: { enabled?: boolean } = {}) {
     onError
   });
   const reopen = useMutation({ mutationFn: (id: string) => api.reopenWorkstream(id), onSuccess: write, onError });
+  const rework = useMutation({
+    mutationFn: ({ id, ...body }: { id: string } & WorkstreamReworkInput) => api.reworkWorkstream(id, body),
+    onSuccess: write,
+    onError
+  });
 
   return {
     query,
@@ -105,7 +110,8 @@ export function useWorkstreams(options: { enabled?: boolean } = {}) {
     toggleLog,
     update,
     close,
-    reopen
+    reopen,
+    rework
   };
 }
 

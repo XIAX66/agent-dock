@@ -276,6 +276,13 @@ html[data-theme="dark"] .ui-phone-switch[aria-checked="true"]::after {
   }
 }
 
+/* ---------- Phone Composer Placeholder Safety ---------- */
+.ui-phone-shell .composer-editor-placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ---------- Fullscreen Cover (z-85) ---------- */
 .ui-phone-cover {
   animation: ui-phone-sheet-up 300ms var(--m-ease) both;

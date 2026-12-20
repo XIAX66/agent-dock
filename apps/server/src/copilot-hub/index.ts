@@ -38,6 +38,8 @@ export interface CopilotHubServiceOptions {
   listSessions?(): Promise<Session[]> | Session[];
   archiveSession?(sessionId: string): Promise<void>;
   unarchiveSession?(sessionId: string): Promise<void>;
+  reworkAssistantTask?(taskId: string, reason: string): Promise<{ taskId: string; sessionId?: string }>;
+  dispatchSessionMessage?(sessionId: string, prompt: string): Promise<void>;
   mainSessionId(): string | undefined;
   defaultCwd?: string;
   acp?: StewardAcpAdapter;
@@ -85,6 +87,8 @@ export class CopilotHubService {
       ...(options.listSessions ? { listSessions: options.listSessions } : {}),
       ...(options.archiveSession ? { archiveSession: options.archiveSession } : {}),
       ...(options.unarchiveSession ? { unarchiveSession: options.unarchiveSession } : {}),
+      ...(options.reworkAssistantTask ? { reworkAssistantTask: options.reworkAssistantTask } : {}),
+      ...(options.dispatchSessionMessage ? { dispatchSessionMessage: options.dispatchSessionMessage } : {}),
       mainSessionId: () => options.mainSessionId(),
       pendingCards: async sessionId => (await this.inbox.snapshot(sessionId)).active,
       ...(options.defaultCwd ? { defaultCwd: options.defaultCwd } : {}),
@@ -151,10 +155,16 @@ const configSchema = z.object({
   mode: z.enum(['hybrid', 'event_debounced', 'periodic_batch', 'manual_only']).optional(),
   agentId: z.string().trim().max(120).optional(),
   model: z.string().trim().max(200).optional(),
+  reasoningEffort: z.string().trim().max(120).optional(),
   confirmed: z.boolean().optional()
 });
 const patchSchema = z.object({ title: z.string().trim().min(1).max(80).optional(), pinned: z.boolean().optional() });
 const closeSchema = z.object({ force: z.boolean().optional() });
+const reworkSchema = z.object({
+  reason: z.string().trim().min(1).max(2000),
+  targetTaskId: z.string().trim().min(1).max(120).optional(),
+  targetSessionId: z.string().trim().min(1).max(120).optional()
+});
 const applyProposalSchema = z.object({
   force: z.boolean().optional(),
   workstreamIds: z.array(z.string().trim().min(1)).max(100).optional(),
@@ -236,5 +246,9 @@ export function registerCopilotHubRoutes(app: FastifyInstance, hub: CopilotHubSe
   app.post<{ Params: { wsId: string } }>('/api/copilot-hub/workstreams/:wsId/reopen', async request => {
     hub.steward.reopen(request.params.wsId);
     return hub.steward.snapshotWithModel();
+  });
+  app.post<{ Params: { wsId: string } }>('/api/copilot-hub/workstreams/:wsId/rework', async request => {
+    const body = parse(reworkSchema, request.body, '打回重看');
+    return hub.steward.rework(request.params.wsId, body);
   });
 }

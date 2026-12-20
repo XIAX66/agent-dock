@@ -3,7 +3,7 @@ import type { WorkstreamMention } from '../multi-quote';
 
 /** 「球在谁脚下」分组：轮到你 → AI 推进中 → 可以收尾 → 已完结（默认折叠）。 */
 export type WorkstreamGroupKey = 'mine' | 'ai' | 'ready' | 'done';
-export type WorkstreamFilter = 'all' | 'mine' | 'unmerged' | 'ready';
+export type WorkstreamFilter = 'all' | 'mine' | 'unmerged' | 'ready' | 'done';
 
 const MINE_BALLS: ReadonlySet<WorkstreamBall> = new Set(['user_decision', 'user_review_merge', 'blocked']);
 
@@ -37,6 +37,7 @@ export function ballTone(ball: WorkstreamBall): 'attn' | 'danger' | 'ai' | 'read
 
 export function passesFilter(ws: WorkstreamView, filter: WorkstreamFilter): boolean {
   if (filter === 'all') return true;
+  if (filter === 'done') return groupOf(ws) === 'done';
   if (filter === 'mine') return groupOf(ws) === 'mine';
   if (filter === 'ready') return groupOf(ws) === 'ready';
   // 只统计「需要你处理」的未合入分支：AI 还在开发的分支只是灰色「开发中」。
@@ -77,7 +78,7 @@ export function groupWorkstreams(
   const buckets = new Map<WorkstreamGroupKey, WorkstreamView[]>(order.map(key => [key, []]));
   for (const ws of list) {
     const group = groupOf(ws);
-    if (group === 'done' && filter !== 'all') continue;
+    if (group === 'done' && filter !== 'all' && filter !== 'done') continue;
     if (!passesFilter(ws, filter)) continue;
     buckets.get(group)!.push(ws);
   }
@@ -159,7 +160,8 @@ export function logVerb(action: string, L: (zh: string, en: string) => string): 
     case 'close': return L('你确认完结', 'You closed it');
     case 'batch_close': return L('确认批量完结', 'Batch closed');
     case 'archive_sessions': return L('归档关联会话', 'Archived sessions');
-    case 'reopen': return L('重新打开', 'Reopened');
+    case 'reopen': return L('撤回完结', 'Reopened');
+    case 'rework': return L('打回重看', 'Sent for rework');
     case 'user_edit': return L('你改了事项', 'You edited it');
     case 'toggle_on': return L('开启管家', 'Enabled steward');
     case 'toggle_off': return L('关闭管家', 'Disabled steward');

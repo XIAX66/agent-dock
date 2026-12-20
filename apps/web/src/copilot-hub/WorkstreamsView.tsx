@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AtSign, Check, ChevronRight, Copy, FileText, FolderGit, GitBranch, GitPullRequest, Image as ImageIcon, Inbox, Menu, MessageSquare, Pin, RefreshCw, ShieldAlert, Square, X } from 'lucide-react';
+import { AtSign, Check, ChevronRight, Copy, CornerUpLeft, FileText, FolderGit, GitBranch, GitPullRequest, Image as ImageIcon, Inbox, Menu, MessageSquare, Pin, RefreshCw, RotateCcw, ShieldAlert, Square, X } from 'lucide-react';
 import { GLOBAL_DECISION_INBOX_SESSION_ID, type StewardActionProposal, type StewardApplyProposalInput, type WorkstreamDeliverable, type WorkstreamView } from '@agent-dock/agent-dock-shared';
 import { api } from '../api';
 import { formatLocalizedRelativeTime, useBi, useLocale } from '../i18n';
@@ -88,6 +88,7 @@ export function WorkstreamsView({
   const [selectedId, setSelectedId] = useState<string>();
   const [renamingId, setRenamingId] = useState<string>();
   const [guardId, setGuardId] = useState<string>();
+  const [reworkId, setReworkId] = useState<string>();
   const [doneOpen, setDoneOpen] = useState(false);
   const [inspector, setInspector] = useState<{ open: boolean; focusId?: string; tab?: StewardInspectorTab; confirmEnable?: boolean }>({ open: false });
 
@@ -102,8 +103,8 @@ export function WorkstreamsView({
   const counts = useMemo(() => countWorkstreams(list), [list]);
   const groups = useMemo(() => groupWorkstreams(list, filter), [list, filter]);
   const flatIds = useMemo(
-    () => groups.flatMap(group => (group.key === 'done' && !doneOpen ? [] : group.items.map(ws => ws.id))),
-    [groups, doneOpen]
+    () => groups.flatMap(group => (group.key === 'done' && !doneOpen && filter !== 'done' ? [] : group.items.map(ws => ws.id))),
+    [groups, doneOpen, filter]
   );
   const panelMode = panelModeFor(width, narrow, 960);
   const steward = snapshot?.steward;
@@ -165,6 +166,23 @@ export function WorkstreamsView({
       onSuccess: () => {
         setGuardId(undefined);
         toast.show(L(`「${ws.title}」已完结`, `"${ws.title}" closed`), { undo: () => hub.reopen.mutate(ws.id) });
+      },
+      onError: error => toast.show(error instanceof Error ? error.message : String(error), { tone: 'error' })
+    });
+  };
+
+  const reworkWorkstream = (ws: WorkstreamView, reason: string) => {
+    hub.rework.mutate({ id: ws.id, reason }, {
+      onSuccess: next => {
+        setReworkId(undefined);
+        const mode = next.reworked?.mode;
+        toast.show(
+          mode === 'assistant_task'
+            ? L(`已打回「${ws.title}」返工重看，侧边便签已续跑`, `Sent "${ws.title}" back for rework — side task resumed`)
+            : mode === 'regular_session'
+              ? L(`已打回「${ws.title}」重查，关联会话已派发返工指令`, `Sent "${ws.title}" back to linked session for rework`)
+              : L(`已打回「${ws.title}」重看，事项回到进行中`, `Reopened "${ws.title}" for rework`)
+        );
       },
       onError: error => toast.show(error instanceof Error ? error.message : String(error), { tone: 'error' })
     });
@@ -450,6 +468,8 @@ export function WorkstreamsView({
                   {statusSegment('unmerged', counts.unmerged, L('条分支未合入', ' unmerged branches'))}
                   <span aria-hidden="true" className="ui-ws-sep mx-2 text-zinc-300">·</span>
                   {statusSegment('ready', counts.ready, L('件可收尾', ' ready to close'))}
+                  <span aria-hidden="true" className="ui-ws-sep mx-2 text-zinc-300">·</span>
+                  {statusSegment('done', counts.done, L('件已完结', ' done'))}
                   {filter !== 'all' && (
                     <button type="button" onClick={() => setFilter('all')} className="ml-2.5 inline-flex items-center gap-0.5 text-[12px] text-zinc-400 hover:text-zinc-800">
                       <X size={11}/>{L('清除', 'Clear')}
@@ -485,24 +505,28 @@ export function WorkstreamsView({
                 {groups.length === 0 && (
                   <p className="px-3 py-6 text-[13px] text-zinc-400">{L('没有符合这个筛选的事项。', 'Nothing matches this filter.')}</p>
                 )}
-                {groups.map(group => (
+                {groups.map(group => {
+                  const isDoneExpanded = group.key !== 'done' || filter === 'done' || doneOpen;
+                  return (
                   <section key={group.key} className="mb-[18px]" data-testid={`ws-group-${group.key}`}>
-                    {group.key === 'done' ? (
+                    {group.key === 'done' && filter !== 'done' ? (
                       <button
                         type="button"
+                        data-testid="ws-done-toggle"
                         aria-expanded={doneOpen}
                         onClick={() => setDoneOpen(value => !value)}
                         className="flex w-full items-center gap-2 px-3 pb-1.5 text-left text-[12px] font-semibold tracking-wide text-zinc-500 hover:text-zinc-900"
                       >
                         <ChevronRight size={12} className={`text-zinc-400 transition-transform duration-200 ${doneOpen ? 'rotate-90' : ''}`}/>
                         {groupTitle(group.key)}<span className="font-medium tabular-nums text-zinc-400">{group.items.length}</span>
+                        <span className="ml-auto text-[11.5px] font-normal text-zinc-400">{L('可随时撤回或打回重看', 'Reopen or rework anytime')}</span>
                       </button>
                     ) : (
                       <h2 className="flex items-center gap-2 px-3 pb-1.5 text-[12px] font-semibold tracking-wide text-zinc-500">
                         {groupTitle(group.key)}<span className="font-medium tabular-nums text-zinc-400">{group.items.length}</span>
                       </h2>
                     )}
-                    {(group.key !== 'done' || doneOpen) && group.items.map(ws => (
+                    {isDoneExpanded && group.items.map(ws => (
                       <WorkstreamRow
                         key={ws.id}
                         ws={ws}
@@ -512,6 +536,7 @@ export function WorkstreamsView({
                         expanded={expanded.has(ws.id)}
                         renaming={renamingId === ws.id}
                         guard={guardId === ws.id}
+                        reworking={reworkId === ws.id}
                         onSelect={() => setSelectedId(ws.id)}
                         onToggle={() => { setSelectedId(ws.id); toggleExpanded(ws.id); }}
                         onStartRename={() => setRenamingId(ws.id)}
@@ -526,7 +551,10 @@ export function WorkstreamsView({
                         onForceClose={() => closeWorkstream(ws, true)}
                         onCancelGuard={() => setGuardId(undefined)}
                         onConfirmClose={() => closeWorkstream(ws)}
-                        onReopen={() => hub.reopen.mutate(ws.id, { onSuccess: () => toast.show(L('已重新打开', 'Reopened')) })}
+                        onStartRework={() => setReworkId(current => (current === ws.id ? undefined : ws.id))}
+                        onSubmitRework={reason => reworkWorkstream(ws, reason)}
+                        onCancelRework={() => setReworkId(undefined)}
+                        onReopen={() => hub.reopen.mutate(ws.id, { onSuccess: () => toast.show(L(`已撤回「${ws.title}」的完结状态`, `Reopened "${ws.title}"`), { undo: () => hub.close.mutate({ id: ws.id, force: true }) }) })}
                         onTogglePin={() => hub.update.mutate({ id: ws.id, patch: { pinned: !ws.pinned } })}
                         onOpenLogs={() => setInspector({ open: true, focusId: ws.id, tab: 'changes' })}
                         onOpenSession={onOpenSession}
@@ -534,7 +562,8 @@ export function WorkstreamsView({
                       />
                     ))}
                   </section>
-                ))}
+                  );
+                })}
                 <div className="flex flex-wrap gap-3.5 px-3 py-2 text-[11.5px] text-zinc-400 max-md:hidden">
                   <span>↑↓ {L('选择', 'select')}</span>
                   <span>↵ {L('展开', 'expand')}</span>
@@ -561,6 +590,7 @@ function WorkstreamRow({
   expanded,
   renaming,
   guard,
+  reworking,
   onSelect,
   onToggle,
   onStartRename,
@@ -572,6 +602,9 @@ function WorkstreamRow({
   onForceClose,
   onCancelGuard,
   onConfirmClose,
+  onStartRework,
+  onSubmitRework,
+  onCancelRework,
   onReopen,
   onTogglePin,
   onOpenLogs,
@@ -585,6 +618,7 @@ function WorkstreamRow({
   expanded: boolean;
   renaming: boolean;
   guard: boolean;
+  reworking: boolean;
   onSelect(): void;
   onToggle(): void;
   onStartRename(): void;
@@ -596,6 +630,9 @@ function WorkstreamRow({
   onForceClose(): void;
   onCancelGuard(): void;
   onConfirmClose(): void;
+  onStartRework(): void;
+  onSubmitRework(reason: string): void;
+  onCancelRework(): void;
   onReopen(): void;
   onTogglePin(): void;
   onOpenLogs(): void;
@@ -604,6 +641,11 @@ function WorkstreamRow({
 }) {
   const L = useBi();
   const locale = useLocale();
+  const [reworkDraft, setReworkDraft] = useState('');
+
+  useEffect(() => {
+    if (!reworking) setReworkDraft('');
+  }, [reworking]);
   const tone = ballTone(ws.ball);
   const group = groupOf(ws);
   const unmerged = unmergedOf(ws);
@@ -621,6 +663,18 @@ function WorkstreamRow({
 
   const stop = (event: { stopPropagation(): void }) => event.stopPropagation();
   const copy = (text: string) => { void copyText(text).then(() => onCopied()); };
+
+  const submitRework = () => {
+    const clean = reworkDraft.trim();
+    if (!clean || hub.rework.isPending) return;
+    onSubmitRework(clean);
+  };
+
+  const reworkPresets = [
+    L('请重新检查并补充验证证据', 'Recheck and add verification evidence'),
+    L('还有边缘场景未覆盖，请再完善', 'Handle remaining edge cases'),
+    L('体验与交互细节还不够顺手，再打磨一轮', 'Polish UX & interaction details')
+  ];
 
   return (
     <div
@@ -681,11 +735,11 @@ function WorkstreamRow({
           </HoverTooltip>
         )}
         <span className="ui-ws-r relative flex h-6 min-w-[56px] shrink-0 items-center justify-end">
-          <span className="whitespace-nowrap text-[12px] tabular-nums text-zinc-400 transition-opacity group-focus-within/ws:opacity-0 group-hover/ws:opacity-0 max-md:!opacity-100">{time}</span>
-          {canAskOrOpen && (
+          <span className={`whitespace-nowrap text-[12px] tabular-nums text-zinc-400 transition-opacity max-md:!opacity-100 ${canAskOrOpen && !reworking ? 'group-focus-within/ws:opacity-0 group-hover/ws:opacity-0' : ''}`}>{time}</span>
+          {canAskOrOpen && !reworking && (
             <span className="pointer-events-none absolute -right-1 top-0 flex opacity-0 transition-opacity group-focus-within/ws:pointer-events-auto group-focus-within/ws:opacity-100 group-hover/ws:pointer-events-auto group-hover/ws:opacity-100 max-md:hidden">
               <HoverTooltip content={hasMainSession ? L('带上下文追问主会话（@）', 'Ask the main session with context (@)') : L('打开关联会话继续', 'Open linked session')}>
-                <button type="button" data-testid="ws-ask" onClick={event => { stop(event); onAsk(); }} aria-label={hasMainSession ? L('追问主会话', 'Ask main session') : L('打开会话', 'Open session')} className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[12px] text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-900">
+                <button type="button" data-testid="ws-ask" onClick={event => { stop(event); onAsk(); }} aria-label={hasMainSession ? L('追问主会话', 'Ask main session') : L('打开会话', 'Open session')} className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[12px] text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-900">
                   {hasMainSession ? <><AtSign size={13}/>{L('追问', 'Ask')}</> : <><MessageSquare size={12}/>{L('打开', 'Open')}</>}
                 </button>
               </HoverTooltip>
@@ -711,17 +765,128 @@ function WorkstreamRow({
               </button>
             )}
             {ws.ball === 'ready_to_close' && (
+              <>
+                <button
+                  type="button"
+                  data-testid="ws-rework-trigger"
+                  onClick={event => { stop(event); onStartRework(); }}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-200 bg-canvas px-2.5 text-[12.5px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900"
+                >
+                  <CornerUpLeft size={12}/>{L('打回重看', 'Rework')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="ws-confirm-close"
+                  disabled={hub.close.isPending}
+                  onClick={event => { stop(event); onConfirmClose(); }}
+                  className="inline-flex h-7 items-center rounded-lg bg-accent px-3 text-[12.5px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  {L('确认完结', 'Close it')}
+                </button>
+              </>
+            )}
+            {isMine(ws) && (
               <button
                 type="button"
-                data-testid="ws-confirm-close"
-                disabled={hub.close.isPending}
-                onClick={event => { stop(event); onConfirmClose(); }}
-                className="inline-flex h-7 items-center rounded-lg bg-accent px-3 text-[12.5px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50"
+                data-testid="ws-rework-trigger"
+                onClick={event => { stop(event); onStartRework(); }}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-200 bg-canvas px-2.5 text-[12.5px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900"
               >
-                {L('确认完结', 'Close it')}
+                <CornerUpLeft size={12}/>{L('打回重看', 'Rework')}
               </button>
             )}
           </span>
+        </div>
+      )}
+      {group === 'done' && (
+        <div className="ml-[17px] mt-2 flex flex-wrap items-center gap-2 text-[12px] text-zinc-500">
+          <span>
+            {L(`完结于 ${time}`, `Closed ${time}`)}
+            {ws.tasks.length > 0 ? ` · ${L(`${ws.tasks.length} 个便签`, `${ws.tasks.length} task(s)`)}` : ''}
+            {ws.sessions.length > 0 ? ` · ${L(`${ws.sessions.length} 条会话`, `${ws.sessions.length} session(s)`)}` : ''}
+          </span>
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="ws-rework-trigger"
+              onClick={event => { stop(event); onStartRework(); }}
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-200 bg-canvas px-2.5 text-[12px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900"
+            >
+              <CornerUpLeft size={12}/>{L('打回重看', 'Rework')}
+            </button>
+            <button
+              type="button"
+              data-testid="ws-reopen"
+              disabled={hub.reopen.isPending}
+              onClick={event => { stop(event); onReopen(); }}
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-300 bg-canvas px-2.5 text-[12px] font-medium text-zinc-900 transition-colors hover:bg-zinc-100 disabled:opacity-45"
+            >
+              <RotateCcw size={12}/>{L('撤回完结', 'Reopen')}
+            </button>
+          </span>
+        </div>
+      )}
+      {reworking && (
+        <div
+          data-testid="ws-rework-box"
+          data-ws-detail=""
+          onClick={stop}
+          className="ml-[17px] mt-2.5 rounded-xl border border-zinc-200 bg-canvas p-3"
+        >
+          <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-zinc-700">
+            <span>{L('打回重看 / 返工意见', 'Send back for rework')}</span>
+            <span className="text-[11.5px] font-normal text-zinc-400">
+              {ws.tasks.length > 0
+                ? L('将把意见派回关联侧边便签续跑', 'Resumes linked side task with feedback')
+                : ws.sessions.length > 0
+                  ? L('将把意见派回关联普通会话重查', 'Dispatches feedback to linked session')
+                  : L('将重新打开事项并记入审计轨迹', 'Reopens workstream with audit note')}
+            </span>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {reworkPresets.map(preset => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setReworkDraft(preset)}
+                className="rounded-full border border-zinc-200 px-2.5 py-0.5 text-[11.5px] text-zinc-600 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900"
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+          <textarea
+            data-testid="ws-rework-input"
+            autoFocus
+            rows={2}
+            value={reworkDraft}
+            onChange={event => setReworkDraft(event.target.value)}
+            onKeyDown={event => {
+              event.stopPropagation();
+              if (event.key === 'Escape') { event.preventDefault(); onCancelRework(); }
+              else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); submitRework(); }
+            }}
+            placeholder={L('写明哪里需要重新看或补充修改（⌘↵ / Ctrl+↵ 提交）…', 'Describe what to recheck or fix (⌘↵ / Ctrl+↵ to send)…')}
+            className="mt-2 block w-full resize-none rounded-lg border border-zinc-200 bg-zinc-50/60 px-2.5 py-2 text-[13px] leading-[1.55] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-400"
+          />
+          <div className="mt-2 flex justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={onCancelRework}
+              className="h-7 rounded-lg px-2.5 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+            >
+              {L('取消', 'Cancel')}
+            </button>
+            <button
+              type="button"
+              data-testid="ws-rework-submit"
+              disabled={!reworkDraft.trim() || hub.rework.isPending}
+              onClick={submitRework}
+              className="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-3 text-[12px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-45"
+            >
+              <CornerUpLeft size={12}/>{hub.rework.isPending ? L('派发中…', 'Sending…') : L('提交打回重看', 'Send for rework')}
+            </button>
+          </div>
         </div>
       )}
       <div className="ui-hub-collapse" data-open={expanded}>
@@ -845,10 +1010,11 @@ function WorkstreamRow({
                     {hasMainSession ? <><AtSign size={13}/>{L('追问主会话', 'Ask main session')}</> : <><MessageSquare size={12}/>{L('打开关联会话', 'Open session')}</>}
                   </DetailAction>
                 )}
+                <DetailAction onClick={onStartRework}><CornerUpLeft size={12}/>{L('打回重看', 'Rework')}</DetailAction>
                 <DetailAction onClick={onOpenLogs}>{L('管家日志', 'Steward log')}</DetailAction>
                 <DetailAction onClick={onTogglePin}>{ws.pinned ? L('取消置顶', 'Unpin') : L('置顶', 'Pin')}</DetailAction>
                 {group === 'done'
-                  ? <DetailAction onClick={onReopen}>{L('重新打开', 'Reopen')}</DetailAction>
+                  ? <DetailAction onClick={onReopen}><RotateCcw size={12}/>{L('撤回完结', 'Reopen')}</DetailAction>
                   : ws.ball !== 'ready_to_close' && <DetailAction testId="ws-close-more" onClick={onRequestClose}>{L('完结…', 'Close…')}</DetailAction>}
               </div>
             </div>

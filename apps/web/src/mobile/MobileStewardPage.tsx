@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from 'react';
-import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Coins, Eye, Hand, Inbox, ListChecks, Pencil, RefreshCw, Repeat2, ShieldCheck, Square, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Coins, Eye, Hand, Inbox, ListChecks, Pencil, RefreshCw, Repeat2, ShieldCheck, Square, X } from 'lucide-react';
 import {
   isReversibleStewardLog,
   type StewardActionProposal,
@@ -10,6 +10,7 @@ import {
 } from '@agent-dock/agent-dock-shared';
 import { formatLocalizedRelativeTime, useBi, useLocale } from '../i18n';
 import type { WorkstreamsController } from '../copilot-hub/useWorkstreams';
+import { StewardComposer } from '../copilot-hub/StewardComposer';
 import { StewardProposalCard } from '../copilot-hub/StewardProposalCard';
 import { StewardSessionTrace } from '../copilot-hub/StewardSessionTrace';
 import { formatCompactTokens, logVerb, stewardModelLabel } from '../copilot-hub/workstream-model';
@@ -45,7 +46,6 @@ export const MobileStewardPage = memo(function MobileStewardPage({
   const L = useBi();
   const locale = useLocale();
   const { steward, prefs, logs, workstreams, proposals } = snapshot;
-  const [draft, setDraft] = useState('');
   const [selectedAgentId, setSelectedAgentId] = useState(
     steward.agentId ?? steward.availableAgents[0]?.id ?? ''
   );
@@ -204,31 +204,62 @@ export const MobileStewardPage = memo(function MobileStewardPage({
             </li>
           </ul>
 
-          {steward.availableAgents.length > 0 && (
-            <label className="block">
-              <span className="mb-1 block text-[12.5px] font-medium text-zinc-500">
-                {L('管家执行 Agent', 'Steward Agent')}
-              </span>
-              <div className="relative">
-                <select
-                  value={agentVal}
-                  onChange={event => {
-                    setAgentVal(event.target.value);
-                    localAgent = event.target.value;
-                    setSelectedAgentId(event.target.value);
-                  }}
-                  className="h-11 w-full appearance-none rounded-xl border border-zinc-200 bg-canvas pl-3.5 pr-9 text-[15px] text-zinc-900"
+          {steward.availableAgents.length > 0 && (() => {
+            const picked = steward.availableAgents.find(a => a.id === agentVal) ?? steward.availableAgents[0]!;
+            const openAgentPicker = () => {
+              useMobileSheetStore.getState().pushSheet({
+                id: 'steward-agent-picker',
+                title: L('选择管家执行 Agent', 'Select Steward Agent'),
+                testId: 'mobile-steward-agent-picker-sheet',
+                content: (
+                  <div className="divide-y divide-zinc-200/70">
+                    {steward.availableAgents.map(agent => {
+                      const active = agent.id === agentVal;
+                      return (
+                        <button
+                          key={agent.id}
+                          type="button"
+                          data-testid={`mobile-steward-agent-option-${agent.id}`}
+                          onClick={() => {
+                            setAgentVal(agent.id);
+                            localAgent = agent.id;
+                            setSelectedAgentId(agent.id);
+                            useMobileSheetStore.getState().popSheet();
+                          }}
+                          className="flex min-h-[52px] w-full items-center gap-3 py-2 text-left active:bg-zinc-100"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[15px] font-medium text-zinc-900">{agent.name}</div>
+                            {agent.model && <div className="truncate text-[12.5px] text-zinc-400">{agent.model}</div>}
+                          </div>
+                          {active && <Check size={17} className="shrink-0 text-zinc-900"/>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )
+              });
+            };
+            return (
+              <div>
+                <div className="mb-1 text-[12.5px] font-medium text-zinc-500">
+                  {L('管家执行 Agent', 'Steward Agent')}
+                </div>
+                <button
+                  type="button"
+                  data-testid="mobile-steward-agent-trigger"
+                  onClick={openAgentPicker}
+                  className="flex h-11 w-full items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-canvas px-3.5 text-left text-[15px] text-zinc-900 active:bg-zinc-100"
                 >
-                  {steward.availableAgents.map(agent => (
-                    <option key={agent.id} value={agent.id}>
-                      {agent.name}{agent.model ? ` · ${agent.model}` : ''}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown size={16} aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400"/>
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-medium">{picked.name}</span>
+                    {picked.model && <span className="ml-1.5 text-[13px] text-zinc-400">{picked.model}</span>}
+                  </span>
+                  <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-zinc-400"/>
+                </button>
               </div>
-            </label>
-          )}
+            );
+          })()}
 
           <label className="flex min-h-[44px] items-center gap-3 rounded-xl bg-zinc-100/80 px-3 py-2 text-[14px] text-zinc-800">
             <input
@@ -394,18 +425,6 @@ export const MobileStewardPage = memo(function MobileStewardPage({
           : L('已关闭普通会话纳管（历史无损保留）', 'Regular sessions tracking off (history preserved)'),
         () => hub.updateConfig.mutate({ includeRegularSessions: !nextVal })
       )
-    });
-  };
-
-  const handleSendInstruction = () => {
-    const text = draft.trim();
-    if (!text || !steward.enabled || hub.chat.isPending || steward.syncing) return;
-    hub.chat.mutate(text, {
-      onSuccess: () => {
-        setDraft('');
-        openTraceSheet();
-      },
-      onError: error => onToast(error instanceof Error ? error.message : String(error))
     });
   };
 
@@ -656,32 +675,15 @@ export const MobileStewardPage = memo(function MobileStewardPage({
 
             <div className="mt-5">
               <div className="mb-1.5 text-[13px] font-medium text-zinc-400">
-                {L('跟管家对话 / 纠偏', 'Instruct or correct Steward')}
+                {L('跟管家对话 / 纠偏（标准 Agent 输入框）', 'Instruct Steward (standard Agent Composer)')}
               </div>
-              <div className="flex items-center gap-2 rounded-2xl border border-zinc-200 bg-[rgb(var(--surface))] p-1.5 pl-3">
-                <input
-                  data-mobile-keyboard-trigger=""
-                  value={draft}
-                  onChange={event => setDraft(event.target.value)}
-                  onKeyDown={event => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      handleSendInstruction();
-                    }
-                  }}
-                  placeholder={L('例如：把已完成的调研类事项提议完结…', 'e.g. Propose closing completed research items…')}
-                  className="h-9 min-w-0 flex-1 border-0 bg-transparent text-[15px] text-zinc-900 outline-none placeholder:text-zinc-400"
-                />
-                <button
-                  type="button"
-                  disabled={!draft.trim() || hub.chat.isPending || steward.syncing}
-                  onClick={handleSendInstruction}
-                  aria-label={L('发送给管家', 'Send to Steward')}
-                  className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent text-accent-fg disabled:bg-zinc-200 disabled:text-zinc-400"
-                >
-                  <ArrowUp size={17}/>
-                </button>
-              </div>
+              <StewardComposer
+                steward={steward}
+                hub={hub}
+                onRequestEnable={openConfirmEnableSheet}
+                onSent={openTraceSheet}
+                onNotice={msg => onToast(msg)}
+              />
             </div>
 
             {prefs.length > 0 && (

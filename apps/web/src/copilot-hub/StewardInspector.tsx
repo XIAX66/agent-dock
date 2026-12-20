@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowUp, ChevronRight, PanelRightOpen, RefreshCw, ShieldAlert, Square, X } from 'lucide-react';
+import { ChevronRight, PanelRightOpen, RefreshCw, ShieldAlert, Square, X } from 'lucide-react';
 import {
   isReversibleStewardLog,
   type StewardActionProposal,
@@ -11,7 +11,8 @@ import {
 } from '@agent-dock/agent-dock-shared';
 import { formatLocalizedRelativeTime, useBi, useLocale } from '../i18n';
 import { HoverTooltip } from '../HoverTooltip';
-import { isMac } from '../useShortcuts';
+import { StewardComposer } from './StewardComposer';
+import { StewardSelect } from './StewardSelect';
 import { StewardSessionTrace } from './StewardSessionTrace';
 import { formatCompactTokens, logVerb, stewardModelLabel } from './workstream-model';
 import type { WorkstreamsController } from './useWorkstreams';
@@ -97,7 +98,6 @@ export function StewardInspector({
   const locale = useLocale();
   const panelRef = useRef<HTMLElement>(null);
   const [tab, setTab] = useState<StewardInspectorTab>(focusWorkstreamId ? 'changes' : initialTab);
-  const [draft, setDraft] = useState('');
   const [confirmMode, setConfirmMode] = useState<'none' | 'enable' | 'autotrack'>(
     initialConfirmEnable && !snapshot.steward.enabled ? 'enable' : 'none'
   );
@@ -116,7 +116,6 @@ export function StewardInspector({
   const visibleLogs = focusWorkstreamId ? logs.filter(entry => entry.workstreamId === focusWorkstreamId) : logs;
   const focusTitle = focusWorkstreamId ? titles.get(focusWorkstreamId) : undefined;
   const pendingProposalCount = useMemo(() => proposals.filter(item => item.status === 'pending').length, [proposals]);
-  const mod = isMac() ? '⌘' : 'Ctrl';
   const last = steward.lastSyncAt ? formatLocalizedRelativeTime(steward.lastSyncAt, Date.now(), locale) : '';
   const activeAgentLabel = steward.agentName ?? steward.agentId ?? stewardModelLabel(steward.model, steward.llm, L);
 
@@ -134,18 +133,6 @@ export function StewardInspector({
     const frame = requestAnimationFrame(() => panelRef.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(frame);
   }, []);
-
-  const sendMessage = () => {
-    const text = draft.trim();
-    if (!text || !steward.enabled || hub.chat.isPending || steward.syncing) return;
-    setTab('trace');
-    hub.chat.mutate(text, {
-      onSuccess: () => {
-        setDraft('');
-      },
-      onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error))
-    });
-  };
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.key === 'Escape') {
@@ -320,9 +307,10 @@ export function StewardInspector({
         </HoverTooltip>
       </header>
 
-      {/* 可逆开关矩阵 + 显式确认区 + 真实 Token 消耗条 */}
-      <div className="shrink-0 border-b border-zinc-200 px-5 pb-3">
-        <div className="space-y-2 py-1 text-[12.5px]">
+      {/* 单一主滚动区：开关矩阵 + Token 水位可自然上滚，双 Tab 吸顶，为实时 Trace 与提案卡留足阅读高度 */}
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5">
+        <div className="pb-3">
+          <div className="space-y-2 py-1 text-[12.5px]">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="font-medium text-zinc-900">{L('启用看板管家', 'Enable board steward')}</div>
@@ -392,21 +380,21 @@ export function StewardInspector({
               )}
             </p>
             {steward.availableAgents.length > 0 && (
-              <label className="mt-2 flex items-center justify-between gap-2 text-[12px] text-zinc-600">
+              <div className="mt-2 flex items-center justify-between gap-2 text-[12px] text-zinc-600">
                 <span>{L('管家 Agent', 'Steward agent')}</span>
-                <select
-                  data-testid="steward-agent-select"
+                <StewardSelect
+                  testId="steward-agent-select"
+                  ariaLabel={L('选择管家 Agent', 'Select steward agent')}
                   value={selectedAgentId}
-                  onChange={event => setSelectedAgentId(event.target.value)}
-                  className="max-w-[190px] rounded-[7px] border border-zinc-200 bg-canvas px-2 py-1 text-[12px] text-zinc-900 outline-none"
-                >
-                  {steward.availableAgents.map(agent => (
-                    <option key={agent.id} value={agent.id}>
-                      {agent.name}{agent.model ? ` (${agent.model})` : ''}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  onChange={setSelectedAgentId}
+                  className="max-w-[200px]"
+                  options={steward.availableAgents.map(agent => ({
+                    value: agent.id,
+                    label: agent.name,
+                    sublabel: agent.model || undefined
+                  }))}
+                />
+              </div>
             )}
             <label className="mt-2 flex cursor-pointer items-center gap-2 text-[12px] text-zinc-700">
               <input
@@ -450,19 +438,21 @@ export function StewardInspector({
                 'Milestone changes will trigger incremental steward turns and consume tokens. You can stop running turns or switch back to manual anytime.'
               )}
             </p>
-            <label className="mt-2 flex items-center justify-between gap-2 text-[12px] text-zinc-600">
+            <div className="mt-2 flex items-center justify-between gap-2 text-[12px] text-zinc-600">
               <span>{L('触发策略', 'Trigger policy')}</span>
-              <select
-                data-testid="steward-mode"
+              <StewardSelect
+                testId="steward-mode"
+                ariaLabel={L('选择后台触发策略', 'Select trigger policy')}
                 value={pendingTriggerMode}
-                onChange={event => setPendingTriggerMode(event.target.value as StewardTriggerMode)}
-                className="rounded-[7px] border border-zinc-200 bg-canvas px-2 py-1 text-[12px] text-zinc-900 outline-none"
-              >
-                <option value="hybrid">{L('混合（里程碑防抖 + 定期批处理）', 'Hybrid (debounce + batch)')}</option>
-                <option value="event_debounced">{L('仅事件防抖 8 秒', 'Event debounce 8s')}</option>
-                <option value="periodic_batch">{L('每 5 分钟批处理', 'Batch every 5 min')}</option>
-              </select>
-            </label>
+                onChange={next => setPendingTriggerMode(next as StewardTriggerMode)}
+                className="max-w-[216px]"
+                options={[
+                  { value: 'hybrid', label: L('混合（里程碑防抖 + 定期批处理）', 'Hybrid (debounce + batch)') },
+                  { value: 'event_debounced', label: L('仅事件防抖 8 秒', 'Event debounce 8s') },
+                  { value: 'periodic_batch', label: L('每 5 分钟批处理', 'Batch every 5 min') }
+                ]}
+              />
+            </div>
             <div className="mt-2.5 flex justify-end gap-1.5">
               <button
                 type="button"
@@ -541,8 +531,10 @@ export function StewardInspector({
           </div>
         </div>
 
-        {/* 双 Tab：实时会话与 Trace | 变更与偏好 */}
-        <div role="tablist" aria-label={L('管家视图', 'Steward views')} className="mt-3 flex gap-4 border-t border-zinc-200/70 pt-2 text-[12.5px]">
+        </div>
+
+        {/* 吸顶双 Tab：实时会话与 Trace | 变更与偏好 */}
+        <div role="tablist" aria-label={L('管家视图', 'Steward views')} className="sticky top-0 z-10 -mx-5 flex gap-4 border-y border-zinc-200 bg-canvas px-5 pb-2 pt-2.5 text-[12.5px]">
           <button
             type="button"
             role="tab"
@@ -570,10 +562,9 @@ export function StewardInspector({
             {visibleLogs.length > 0 && <span className="ml-1 text-[11.5px] tabular-nums text-zinc-400">{visibleLogs.length}</span>}
           </button>
         </div>
-      </div>
 
-      {/* 主体滚动区 */}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
+        {/* 主体内容区 */}
+        <div className="py-4">
         {tab === 'trace' ? (
           <StewardSessionTrace
             steward={steward}
@@ -669,43 +660,21 @@ export function StewardInspector({
             </details>
           </>
         )}
+        </div>
       </div>
 
-      {/* 吸底：与真实 ACP 管家会话直接对话 / 纠偏 */}
-      <footer className="shrink-0 border-t border-zinc-200 px-5 pb-3 pt-2" style={{ paddingBottom: mode === 'sheet' ? 'max(12px, env(safe-area-inset-bottom))' : undefined }}>
-        <div className="flex items-end gap-1.5">
-          <textarea
-            data-testid="steward-correction"
-            rows={1}
-            disabled={!steward.enabled}
-            value={draft}
-            onChange={event => {
-              setDraft(event.target.value);
-              event.target.style.height = 'auto';
-              event.target.style.height = `${Math.min(event.target.scrollHeight, 120)}px`;
-            }}
-            onKeyDown={event => {
-              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); sendMessage(); }
-            }}
-            placeholder={steward.enabled
-              ? L('告诉管家要梳理或处理什么…', 'Instruct or chat with the steward…')
-              : L('请先开启看板管家再发指令', 'Enable the steward first to chat…')}
-            aria-label={L('给看板管家发消息', 'Message board steward')}
-            className="min-h-[32px] flex-1 resize-none border-0 bg-transparent py-1.5 text-[13.5px] leading-[1.55] text-zinc-900 outline-none placeholder:text-zinc-400 disabled:opacity-50 max-md:text-[16px]"
-          />
-          <HoverTooltip content={L(`发送给管家  ${mod}↵`, `Send to steward  ${mod}↵`)}>
-            <button
-              type="button"
-              data-testid="steward-chat-send"
-              aria-label={L('发送给管家', 'Send to steward')}
-              disabled={!steward.enabled || !draft.trim() || hub.chat.isPending || steward.syncing}
-              onClick={sendMessage}
-              className="mb-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full bg-accent text-accent-fg transition-opacity hover:opacity-90 disabled:bg-zinc-200 disabled:text-zinc-400"
-            >
-              <ArrowUp size={15}/>
-            </button>
-          </HoverTooltip>
-        </div>
+      {/* 吸底：统一接入全站标准 Agent Composer（与正常对话一致：多行、模型/思考深度非原生选择、/ 命令、停止与发送） */}
+      <footer
+        className="shrink-0 border-t border-zinc-200 px-3 py-2.5"
+        style={{ paddingBottom: mode === 'sheet' ? 'max(10px, env(safe-area-inset-bottom))' : undefined }}
+      >
+        <StewardComposer
+          steward={steward}
+          hub={hub}
+          onRequestEnable={() => setConfirmMode('enable')}
+          onSent={() => setTab('trace')}
+          onNotice={msg => onUndoHint?.(msg)}
+        />
       </footer>
     </section>
   );

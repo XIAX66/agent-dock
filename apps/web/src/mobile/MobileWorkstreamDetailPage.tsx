@@ -1,5 +1,5 @@
 import { memo, useState } from 'react';
-import { AtSign, Check, ChevronLeft, Copy, FileText, FolderGit, GitBranch, GitPullRequest, Image as ImageIcon, MessageSquare, MoreHorizontal, Pencil } from 'lucide-react';
+import { AtSign, Check, ChevronLeft, Copy, CornerUpLeft, FileText, FolderGit, GitBranch, GitPullRequest, Image as ImageIcon, MessageSquare, MoreHorizontal, Pencil, RotateCcw } from 'lucide-react';
 import type { StewardLogEntry, WorkstreamDeliverable, WorkstreamView } from '@agent-dock/agent-dock-shared';
 import { formatLocalizedRelativeTime, useBi, useLocale } from '../i18n';
 import { copyText } from '../session-context-menu';
@@ -78,7 +78,10 @@ export const MobileWorkstreamDetailPage = memo(function MobileWorkstreamDetailPa
   const handleRequestClose = () => {
     if (isClosed) {
       hub.reopen.mutate(workstream.id, {
-        onSuccess: () => onToast(L('已重新打开事项', 'Workstream reopened'))
+        onSuccess: () => onToast(
+          L('已撤回完结状态，事项回到进行中', 'Workstream reopened'),
+          () => hub.close.mutate({ id: workstream.id, force: true })
+        )
       });
       return;
     }
@@ -87,6 +90,77 @@ export const MobileWorkstreamDetailPage = memo(function MobileWorkstreamDetailPa
       return;
     }
     handleClose(false);
+  };
+
+  const openReworkSheet = () => {
+    const ReworkSheetBody = () => {
+      const [reason, setReason] = useState('');
+      const presets = [
+        L('请重新核查并补充验证证据', 'Recheck and add evidence'),
+        L('边缘场景未覆盖，请再完善', 'Cover remaining edge cases'),
+        L('体验细节不够顺手，再打磨一轮', 'Polish UX details')
+      ];
+      const submit = () => {
+        const clean = reason.trim();
+        if (!clean || hub.rework.isPending) return;
+        hub.rework.mutate({ id: workstream.id, reason: clean }, {
+          onSuccess: () => {
+            useMobileSheetStore.getState().closeSheet();
+            onToast(L('已打回重看，事项回到 AI 推进中', 'Sent back for rework'));
+          },
+          onError: error => onToast(error instanceof Error ? error.message : String(error))
+        });
+      };
+      return (
+        <div data-testid="mobile-rework-sheet-body" className="space-y-3 pb-2">
+          <div className="flex flex-wrap gap-1.5">
+            {presets.map(preset => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setReason(preset)}
+                className="rounded-full border border-zinc-200 px-3 py-1 text-[12.5px] text-zinc-600 active:bg-zinc-100"
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+          <textarea
+            data-testid="mobile-rework-input"
+            data-mobile-keyboard-trigger=""
+            rows={3}
+            value={reason}
+            onChange={event => setReason(event.target.value)}
+            placeholder={L('写明打回重看 / 返工意见…', 'Describe what needs rework…')}
+            className="block w-full resize-none rounded-xl border border-zinc-200 bg-zinc-50/70 px-3 py-2.5 text-[16px] leading-[1.5] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-500"
+          />
+          <div className="flex gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => useMobileSheetStore.getState().closeSheet()}
+              className="h-[46px] flex-1 rounded-2xl bg-zinc-100 text-[15px] font-semibold text-zinc-800"
+            >
+              {L('取消', 'Cancel')}
+            </button>
+            <button
+              type="button"
+              data-testid="mobile-rework-submit"
+              disabled={!reason.trim() || hub.rework.isPending}
+              onClick={submit}
+              className="h-[46px] flex-1 rounded-2xl bg-accent text-[15px] font-semibold text-accent-fg disabled:opacity-45"
+            >
+              {hub.rework.isPending ? L('派发中…', 'Sending…') : L('提交打回重看', 'Send for rework')}
+            </button>
+          </div>
+        </div>
+      );
+    };
+    useMobileSheetStore.getState().openSheet({
+      id: `rework-${workstream.id}`,
+      title: L('打回重看', 'Send for rework'),
+      testId: 'mobile-rework-sheet',
+      content: <ReworkSheetBody/>
+    });
   };
 
   const commitRename = () => {
@@ -372,32 +446,44 @@ export const MobileWorkstreamDetailPage = memo(function MobileWorkstreamDetailPa
         )}
       </div>
 
-      <footer className="ui-phone-actionbar fixed inset-x-0 bottom-0 z-10 flex gap-2.5 border-t border-zinc-200 bg-canvas/95 px-4 pt-2.5">
+      <footer className="ui-phone-actionbar fixed inset-x-0 bottom-0 z-10 flex gap-2 border-t border-zinc-200 bg-canvas/95 px-4 pt-2.5">
+        <button
+          type="button"
+          data-testid="mobile-workstream-rework-btn"
+          onClick={openReworkSheet}
+          className="inline-flex h-[46px] flex-1 items-center justify-center gap-1.5 rounded-2xl border border-zinc-200 bg-canvas text-[14.5px] font-semibold text-zinc-800 active:bg-zinc-100"
+        >
+          <CornerUpLeft size={16}/>
+          <span>{L('打回重看', 'Rework')}</span>
+        </button>
         <button
           type="button"
           data-testid="mobile-workstream-ask-btn"
           onClick={() => onAsk(workstream)}
-          className="inline-flex h-[46px] flex-1 items-center justify-center gap-1.5 rounded-2xl bg-zinc-100 text-[15px] font-semibold text-zinc-900 active:bg-zinc-200"
+          className="inline-flex h-[46px] shrink-0 items-center justify-center gap-1 rounded-2xl bg-zinc-100 px-3.5 text-[14.5px] font-semibold text-zinc-900 active:bg-zinc-200"
         >
-          <AtSign size={17}/>
-          <span>{hasMainSession ? L('追问主会话', 'Ask main chat') : L('打开会话', 'Open session')}</span>
+          <AtSign size={16}/>
+          <span>{hasMainSession ? L('追问', 'Ask') : L('会话', 'Chat')}</span>
         </button>
         <button
           type="button"
           data-testid="mobile-workstream-close-btn"
           disabled={hub.close.isPending || hub.reopen.isPending}
           onClick={handleRequestClose}
-          className={`inline-flex h-[46px] flex-1 items-center justify-center rounded-2xl text-[15px] font-semibold active:opacity-85 disabled:opacity-45 ${
+          className={`inline-flex h-[46px] flex-1 items-center justify-center gap-1 rounded-2xl text-[14.5px] font-semibold active:opacity-85 disabled:opacity-45 ${
             group === 'ready'
               ? 'bg-accent text-accent-fg'
               : 'border border-zinc-300 bg-transparent text-zinc-900'
           }`}
         >
-          {isClosed
-            ? L('重新打开', 'Reopen')
-            : group === 'ready'
-              ? L('确认完结', 'Close now')
-              : L('完结…', 'Close…')}
+          {isClosed && <RotateCcw size={15}/>}
+          <span>
+            {isClosed
+              ? L('撤回完结', 'Reopen')
+              : group === 'ready'
+                ? L('确认完结', 'Close now')
+                : L('完结…', 'Close…')}
+          </span>
         </button>
       </footer>
     </div>

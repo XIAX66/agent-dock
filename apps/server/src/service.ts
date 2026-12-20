@@ -380,6 +380,20 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       listSessions: () => runtime.listSessions(),
       archiveSession: async sessionId => { await runtime.archive(sessionId); },
       unarchiveSession: async sessionId => { await runtime.unarchive(sessionId); },
+      reworkAssistantTask: async (taskId, reason) => {
+        if (!assistant) throw new Error('主会话助手未初始化，无法返工便签');
+        const updated = await assistant.appendTask(taskId, reason, 'queue');
+        return { taskId: updated.id, ...(updated.sessionId ? { sessionId: updated.sessionId } : {}) };
+      },
+      dispatchSessionMessage: async (sessionId, prompt) => {
+        const existing = await runtime.getSession(sessionId);
+        if (existing?.archivedAt) await runtime.unarchive(sessionId);
+        const current = await runtime.getSession(sessionId);
+        if (current && (current.state === 'stopped' || current.state === 'failed')) {
+          await runtime.restart(sessionId);
+        }
+        await runtime.dispatch(sessionId, prompt, 'queue');
+      },
       mainSessionId: () => assistant?.mainSessionId,
       defaultCwd: config.defaultCwd,
       acp: {
@@ -392,6 +406,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
             agentId: input.agentId,
             cwd: input.cwd,
             ...(input.model ? { model: input.model } : {}),
+            ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
             permissionMode: 'approve-reads',
             systemPrompt: input.systemPrompt,
             source: input.source,
@@ -412,6 +427,8 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
           };
         },
         interrupt: async sessionId => { await runtime.interrupt(sessionId); },
+        setModel: async (sessionId, model) => { await runtime.setModel(sessionId, model); },
+        setReasoningEffort: async (sessionId, effort) => { await runtime.setReasoningEffort(sessionId, effort); },
         stopSession: async sessionId => { await runtime.stop(sessionId); },
         archiveSession: async sessionId => { await runtime.archive(sessionId); },
         recordReceipt: async (sessionId, prompt, receiptText) => {
