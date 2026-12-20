@@ -11,6 +11,7 @@ export const SYSTEM_OPENERS_QUERY_KEY = ['system-openers'] as const;
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 const listeners = new Set<() => void>();
+let fallbackPreferredOpenerId: string | undefined;
 
 function notifyPreferredOpenerChange(): void {
   for (const listener of listeners) listener();
@@ -25,23 +26,63 @@ function defaultStorage(): StorageLike | undefined {
   }
 }
 
-export function loadPreferredOpenerId(storage: StorageLike | undefined = defaultStorage()): string | undefined {
-  if (!storage) return undefined;
+export function loadPreferredOpenerId(storage?: StorageLike): string | undefined {
+  if (storage !== undefined) {
+    try {
+      const raw = storage.getItem(PREFERRED_OPENER_STORAGE_KEY)?.trim();
+      return raw || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  const activeStorage = defaultStorage();
+  if (!activeStorage) return fallbackPreferredOpenerId;
   try {
-    const raw = storage.getItem(PREFERRED_OPENER_STORAGE_KEY)?.trim();
-    return raw || undefined;
-  } catch {
+    const raw = activeStorage.getItem(PREFERRED_OPENER_STORAGE_KEY)?.trim();
+    if (raw) {
+      fallbackPreferredOpenerId = raw;
+      return raw;
+    }
+    fallbackPreferredOpenerId = undefined;
     return undefined;
+  } catch {
+    return fallbackPreferredOpenerId;
   }
 }
 
-export function savePreferredOpenerId(appId: string, storage: StorageLike | undefined = defaultStorage()): void {
+export function savePreferredOpenerId(appId: string, storage?: StorageLike): void {
   const normalized = appId.trim();
-  if (!normalized || !storage) return;
-  try {
-    storage.setItem(PREFERRED_OPENER_STORAGE_KEY, normalized);
-  } catch {
-    // 隐私模式或存储受限时忽略持久化错误。
+  if (!normalized) return;
+  if (storage !== undefined) {
+    try {
+      storage.setItem(PREFERRED_OPENER_STORAGE_KEY, normalized);
+    } catch {
+      // 隐私模式或存储受限时忽略持久化错误。
+    }
+    notifyPreferredOpenerChange();
+    return;
+  }
+  fallbackPreferredOpenerId = normalized;
+  const activeStorage = defaultStorage();
+  if (activeStorage) {
+    try {
+      activeStorage.setItem(PREFERRED_OPENER_STORAGE_KEY, normalized);
+    } catch {
+      // 隐私模式或存储受限时退回当前会话内存记忆。
+    }
+  }
+  notifyPreferredOpenerChange();
+}
+
+export function resetPreferredOpenerForTest(): void {
+  fallbackPreferredOpenerId = undefined;
+  const activeStorage = defaultStorage();
+  if (activeStorage) {
+    try {
+      activeStorage.removeItem(PREFERRED_OPENER_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
   }
   notifyPreferredOpenerChange();
 }
@@ -51,7 +92,10 @@ export function usePreferredOpenerId(): string | undefined {
     onStoreChange => {
       listeners.add(onStoreChange);
       const onStorage = (event: StorageEvent) => {
-        if (event.key === null || event.key === PREFERRED_OPENER_STORAGE_KEY) onStoreChange();
+        if (event.key === null || event.key === PREFERRED_OPENER_STORAGE_KEY) {
+          fallbackPreferredOpenerId = event.newValue?.trim() || undefined;
+          onStoreChange();
+        }
       };
       if (typeof window !== 'undefined') window.addEventListener('storage', onStorage);
       return () => {
@@ -60,7 +104,7 @@ export function usePreferredOpenerId(): string | undefined {
       };
     },
     () => loadPreferredOpenerId(),
-    () => undefined
+    () => loadPreferredOpenerId()
   );
 }
 

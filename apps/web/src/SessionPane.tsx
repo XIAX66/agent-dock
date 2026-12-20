@@ -1,5 +1,5 @@
 import { ExitGate } from './ExitGate';
-import { PanelRight, AlarmClock, ArrowDown, BookOpen, Bot, Check, Code2, ExternalLink, FileDown, FolderOpen, ImageDown, ListChecks, Menu, MessageSquare, PawPrint, Puzzle, Search, Server, SlidersHorizontal, StickyNote, Sunset, Archive, Unlink, X, RefreshCw, RotateCcw, ScrollText, MoreHorizontal, Terminal, Zap } from 'lucide-react';
+import { PanelRight, AlarmClock, ArrowDown, BookOpen, Bot, Check, ExternalLink, FileDown, ImageDown, ListChecks, Menu, MessageSquare, PawPrint, Puzzle, Search, Server, SlidersHorizontal, StickyNote, Sunset, Archive, Unlink, X, RefreshCw, RotateCcw, ScrollText, MoreHorizontal, Terminal, Zap } from 'lucide-react';
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useDebounce } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -82,7 +82,7 @@ import { clearSessionDraft, getBrowserDraftStorage, loadSessionDraft, MAX_DRAFT_
 import { useSessionDraftWriter } from './use-session-draft';
 import { useElapsedNow } from './useElapsedNow';
 import { SelectionQuotePopover } from './SelectionQuotePopover';
-import { OpenWorkspaceButton } from './OpenWorkspaceButton';
+import { OpenWorkspaceButton, OpenerAppIcon } from './OpenWorkspaceButton';
 import { TimelinePathContextMenu } from './TimelinePathContextMenu';
 import { evaluateLocalOpenEligibility, formatOpenPathError, formatOpenWithAppLabel, resolvePreferredOpener, usePreferredOpenerId, useSystemOpeners } from './system-openers';
 import { resolveTimelineContextMenuTarget, type TimelinePathTarget } from './timeline-path-context';
@@ -2010,7 +2010,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     ...(activeLocalOpener && systemOpeners.data ? [{
       id: 'open-workspace-mobile',
       label: formatOpenWithAppLabel(activeLocalOpener, systemOpeners.data.platform, locale),
-      icon: activeLocalOpener.kind === 'file_manager' ? <FolderOpen size={16}/> : <Code2 size={16}/>,
+      icon: <OpenerAppIcon app={activeLocalOpener} size={16}/>,
       mobileOnly: true,
       onSelect: () => {
         void api.openPath({ path: session.cwd, appId: activeLocalOpener.id, mode: 'open' }).catch(error => {
