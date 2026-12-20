@@ -148,11 +148,13 @@ function SessionSuperagentControl({
   mode,
   disabled,
   switching,
+  compact = false,
   onSelect
 }: {
   mode: SessionOrchestratorMode;
   disabled?: boolean;
   switching?: boolean;
+  compact?: boolean;
   onSelect(mode: SessionOrchestratorMode): void;
 }) {
   const L = useBi();
@@ -215,7 +217,7 @@ function SessionSuperagentControl({
         aria-expanded={open}
         aria-label={tooltip}
         onClick={() => setOpen(current => !current)}
-        className={`ui-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 sm:px-2.5 ${
+        className={`ui-press inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${compact ? '2xl:px-2.5' : 'lg:px-2.5'} ${
           mode === 'on'
             ? 'border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:text-sky-300'
             : mode === 'once'
@@ -224,7 +226,7 @@ function SessionSuperagentControl({
         }`}
       >
         <Zap size={13} className={`shrink-0 ${mode === 'on' ? 'fill-current text-sky-600 dark:text-sky-400' : mode === 'once' ? 'text-amber-600' : 'text-zinc-400'}`}/>
-        <span className="hidden sm:inline">{label}</span>
+        <span className={compact ? 'hidden 2xl:inline' : 'hidden lg:inline'}>{label}</span>
         {active && <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${mode === 'on' ? 'bg-sky-500' : 'bg-amber-500'}`}/>}
       </button>
     </HoverTooltip>
@@ -2258,9 +2260,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   // h-full w-full：本组件既被当作并排的 flex 子项（主区），也被塞进 PaneHost 的
   // absolute inset-0 容器（右栏标签）。后者不是 flex 上下文，只写 flex-1 会撑不满，
   // 表现为右栏内容只占左上角一块。
-  return <div ref={paneRootRef} data-session-pane={pane} className={`flex h-full min-w-0 w-full ${secondary ? 'border-l border-zinc-200' : ''}`}>
-    <section className="flex min-w-0 flex-1 flex-col">
-      <header className="ui-session-topbar flex shrink-0 items-center gap-1.5 border-b border-zinc-200 bg-canvas px-2.5 sm:px-4">
+  return <div ref={paneRootRef} data-session-pane={pane} className={`flex h-full min-w-0 w-full overflow-hidden ${secondary ? 'border-l border-zinc-200' : ''}`}>
+    <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <header className="ui-session-topbar flex min-w-0 shrink-0 items-center gap-1.5 border-b border-zinc-200 bg-canvas px-2.5 sm:px-4">
         <span className="mr-0.5 md:hidden"><IconButton label={L("打开会话列表", "Open Session List")} onClick={onOpenSidebar}><Menu size={16}/></IconButton></span>
         {isMain ? <CompanionHeader agentId={session.agentId} agentName={agent?.name} agentSlot={agentUsageTrigger}/> : <div className="min-w-0 flex-1 overflow-hidden">
           <div className="flex min-w-0 items-center gap-1.5">
@@ -2408,6 +2410,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                 mode={orchestratorMode}
                 disabled={Boolean(session.archivedAt)}
                 switching={switchingOrchestrator}
+                compact={Boolean(paneOpen || secondary)}
                 onSelect={handleSetOrchestratorMode}
               />
             </div>
@@ -2440,10 +2443,10 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                 data-testid="session-adopt-trigger"
                 aria-label={L(`交给${adoptState.companionName}接管`, `Hand over to ${adoptState.companionName}`)}
                 onClick={() => openAppDialog('adopt-session', { sessionId: session.id })}
-                className="ui-press mr-0.5 hidden h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/80 text-[12px] font-medium text-amber-700 transition-colors hover:border-amber-300 hover:bg-amber-100 sm:inline-flex sm:w-auto sm:px-2.5"
+                className={`ui-press mr-0.5 hidden h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/80 text-[12px] font-medium text-amber-700 transition-colors hover:border-amber-300 hover:bg-amber-100 sm:inline-flex ${paneOpen || secondary ? '2xl:w-auto 2xl:px-2.5' : 'lg:w-auto lg:px-2.5'}`}
               >
                 <PawPrint size={14} className="shrink-0 text-amber-600"/>
-                <span className="hidden sm:inline">{L("小猫接管", "Adopt")}</span>
+                <span className={paneOpen || secondary ? 'hidden 2xl:inline' : 'hidden lg:inline'}>{L("小猫接管", "Adopt")}</span>
               </button>
             </HoverTooltip>
           )}

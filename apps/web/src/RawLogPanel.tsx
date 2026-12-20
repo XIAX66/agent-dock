@@ -113,12 +113,12 @@ export function RawLogPanel({ sessionId, active = true }: { sessionId: string; a
     setTimeout(() => URL.revokeObjectURL(url), 1_000);
   };
 
-  return <div className="flex h-full min-h-0 flex-col bg-white">
-    <div className="flex h-10 shrink-0 items-center gap-2 border-b border-zinc-200 px-3 text-[12px] text-zinc-500">
+  return <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-white">
+    <div className="no-scrollbar flex h-10 shrink-0 items-center gap-2 overflow-x-auto border-b border-zinc-200 px-3 text-[12px] text-zinc-500">
       <Segmented<typeof mode> size="small" aria-label={L("原始日志模式", "Raw log view mode")} className="shrink-0 text-[12px]" value={mode} onChange={next => { setMode(next); if (next !== 'events' && boxRef.current) boxRef.current.scrollTop = 0; }} options={[{ value: 'events', label: L("事件流", "Event Stream") }, { value: 'requests', label: L("实际请求", "Actual Requests") }, { value: 'record', label: L("完整记录", "Full Record") }]}/>
-      <span className="truncate font-mono text-[12px] text-zinc-400" title={sessionId}>{sessionId.slice(0, 16)}…</span>
+      <span className="hidden min-w-0 truncate font-mono text-[12px] text-zinc-400 xl:inline" title={sessionId}>{sessionId.slice(0, 16)}…</span>
       <span className="shrink-0 tabular-nums text-[12px] text-zinc-400">{mode === 'events' ? L(`${events.length} 条 · ${lines} 行`, `${events.length} events · ${lines} lines`) : record.data ? L(`${record.data.tasks.length} 任务 · ${record.data.events.length} 事件${record.data.eventsTruncated ? ` / 共 ${record.data.eventTotal ?? '?'}` : ''}`, `${record.data.tasks.length} tasks · ${record.data.events.length} events${record.data.eventsTruncated ? ` / ${record.data.eventTotal ?? '?'} total` : ''}`) : ''}</span>
-      <span className="ml-auto flex items-center gap-1">
+      <span className="ml-auto flex shrink-0 items-center gap-1">
         <HoverTooltip content={L("导出整个会话的完整执行 Trace（支持 Markdown / JSON 与脱敏控制）", "Export full session execution trace (Markdown / JSON with redaction controls)")}>
           <button
             type="button"

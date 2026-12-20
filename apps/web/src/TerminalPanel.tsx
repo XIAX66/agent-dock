@@ -206,8 +206,8 @@ export function TerminalPanel({
       ? L(`${remoteNodePrefix}ssh ${sshHost} · 会话工作目录`, `${remoteNodePrefix}ssh ${sshHost} · Session Workspace`)
       : L(`${remoteNodePrefix}$SHELL -l · 会话工作目录`, `${remoteNodePrefix}$SHELL -l · Session Workspace`);
 
-  return <div data-testid="terminal-panel" data-terminal-mode={effectiveMode} className="flex h-full min-h-0 flex-col bg-[#18181b]">
-    <div className="flex h-9 shrink-0 items-center gap-2 border-b border-[#27272a] px-3 text-[12px] text-[#a1a1aa]">
+  return <div data-testid="terminal-panel" data-terminal-mode={effectiveMode} className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-[#18181b]">
+    <div className="flex h-9 shrink-0 items-center gap-2 overflow-hidden border-b border-[#27272a] px-3 text-[12px] text-[#a1a1aa]">
       <TerminalIcon size={13} className="shrink-0 text-[#d4d4d8]"/>
       <span className="shrink-0 font-medium text-[#e4e4e7]">{L("终端", "Terminal")}</span>
       {supportsHerdrAgentPty && (
