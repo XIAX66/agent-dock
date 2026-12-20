@@ -199,7 +199,7 @@ export function BoardDetailDrawer({
         role="dialog"
         aria-label={L(`任务详情：${item.live.title}`, `Task Details: ${item.live.title}`)}
         style={{ ['--drawer-w' as string]: `${drawerWidth}px` }}
-        className="ui-board-drawer pointer-events-auto relative z-10 flex h-full w-full flex-col border-l border-zinc-200 bg-canvas shadow-[-16px_0_44px_rgba(15,23,42,.14)] md:w-[var(--drawer-w)]"
+        className="ui-board-drawer pointer-events-auto relative z-10 flex h-full w-full max-w-full flex-col overflow-hidden border-l border-zinc-200 bg-canvas shadow-[-16px_0_44px_rgba(15,23,42,.14)] md:w-[var(--drawer-w)] md:max-w-[calc(100vw-2rem)]"
       >
         {/* 桌面左侧拖拽调宽柄 */}
         <div

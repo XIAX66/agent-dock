@@ -1206,36 +1206,47 @@ export function BoardWorkspace({
             )}
           </div>
 
-          {/* 可选右侧并排主小猫实时对话抽屉 */}
+          {/* 可选右侧并排主小猫实时对话抽屉：xl 以上并排停靠，xl 以下（含 768/900/1080 立屏）叠加抽屉 + 遮罩可点关闭 */}
           <ExitGate open={Boolean(kittenChatOpen && companion.mainSession)} ms={200}>
             {kittenChatOpen && companion.mainSession && (
-              <aside className="ui-board-drawer fixed inset-0 z-40 flex flex-col border-l border-zinc-200 bg-canvas md:static md:z-auto md:w-[390px] md:shrink-0">
-                <div className="flex h-10 shrink-0 items-center justify-between border-b border-zinc-200 bg-white px-3">
-                  <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-zinc-800">
-                    <PawPrint size={13} className="text-amber-500"/>
-                    {companion.name}  {L("· 看板协作者", "· Board Collaborator")}
-                  </span>
-                  <HoverTooltip content={L("收起并排对话", "Close side chat")}>
-                    <button
-                      type="button"
-                      aria-label={L("收起并排对话", "Close side chat")}
-                      onClick={() => setKittenChatOpen(false)}
-                      className="ui-press grid h-7 w-7 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
-                    >
-                      <X size={14}/>
-                    </button>
-                  </HoverTooltip>
-                </div>
-                <div className="flex min-h-0 flex-1 flex-col">
-                  <SessionPane
-                    key={`board-kitten:${companion.mainSession.id}`}
-                    session={companion.mainSession}
-                    agent={agentsById.get(companion.mainSession.agentId)}
-                    pane="secondary"
-                    onOpenSidebar={onOpenSidebar}
-                  />
-                </div>
-              </aside>
+              <>
+                <button
+                  type="button"
+                  aria-label={L("收起并排对话", "Close side chat")}
+                  onClick={() => setKittenChatOpen(false)}
+                  className="fixed inset-0 z-[39] bg-scrim/25 xl:hidden"
+                />
+                <aside className="ui-board-drawer fixed inset-y-0 right-0 z-40 flex w-full max-w-[min(420px,100vw)] flex-col overflow-hidden border-l border-zinc-200 bg-canvas shadow-[-16px_0_44px_rgba(15,23,42,.16)] xl:static xl:z-auto xl:w-[390px] xl:max-w-none xl:shrink-0 xl:shadow-none">
+                  <div
+                    className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-b border-zinc-200 bg-white px-3"
+                    style={{ paddingTop: 'env(safe-area-inset-top)' }}
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-[12.5px] font-semibold text-zinc-800">
+                      <PawPrint size={13} className="shrink-0 text-amber-500"/>
+                      <span className="truncate">{companion.name}  {L("· 看板协作者", "· Board Collaborator")}</span>
+                    </span>
+                    <HoverTooltip content={L("收起并排对话", "Close side chat")}>
+                      <button
+                        type="button"
+                        aria-label={L("收起并排对话", "Close side chat")}
+                        onClick={() => setKittenChatOpen(false)}
+                        className="ui-press grid h-7 w-7 shrink-0 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                      >
+                        <X size={14}/>
+                      </button>
+                    </HoverTooltip>
+                  </div>
+                  <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                    <SessionPane
+                      key={`board-kitten:${companion.mainSession.id}`}
+                      session={companion.mainSession}
+                      agent={agentsById.get(companion.mainSession.agentId)}
+                      pane="secondary"
+                      onOpenSidebar={onOpenSidebar}
+                    />
+                  </div>
+                </aside>
+              </>
             )}
           </ExitGate>
         </div>

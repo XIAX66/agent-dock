@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronRight, Code2, Copy, FolderOpen } from 'lucide-react';
+import { ChevronRight, Copy } from 'lucide-react';
 import type { SystemOpenerApp, SystemOpenersResponse } from '@agent-dock/agent-dock-shared';
 import { api } from './api';
 import { useLocale, useT } from './i18n';
+import { OpenerAppIcon } from './OpenWorkspaceButton';
 import { copyText, placeContextMenu, type ContextMenuPoint } from './session-context-menu';
 import {
   formatOpenPathError,
@@ -12,6 +13,7 @@ import {
   localizeOpenerName,
   resolveFileManagerApp,
   resolvePreferredEditor,
+  savePreferredOpenerId,
   usePreferredOpenerId
 } from './system-openers';
 import { resolvePathForCopy, type TimelinePathTarget } from './timeline-path-context';
@@ -143,6 +145,9 @@ export function TimelinePathContextMenu({
   const collapsibleOtherEditors = otherEditors.length > 2 ? otherEditors : [];
 
   const handleOpen = async (mode: 'reveal' | 'open', app?: SystemOpenerApp) => {
+    if (mode === 'open' && app) {
+      savePreferredOpenerId(app.id);
+    }
     close();
     try {
       await api.openPath({
@@ -201,7 +206,7 @@ export function TimelinePathContextMenu({
             onClick={() => void handleOpen('reveal', fileManager)}
             className="ui-press flex h-[32px] w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-zinc-700 transition-colors hover:bg-zinc-100"
           >
-            <FolderOpen size={14} className="shrink-0 text-zinc-500"/>
+            <OpenerAppIcon app={fileManager ?? { id: 'file_manager', kind: 'file_manager' }} size={14} className="text-zinc-500"/>
             <span className="min-w-0 flex-1 truncate">
               {formatRevealInFileManagerLabel(openers.platform, target.isDirectory, locale)}
             </span>
@@ -217,7 +222,7 @@ export function TimelinePathContextMenu({
               onClick={() => void handleOpen('open', preferredEditor)}
               className="ui-press flex h-[32px] w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-zinc-700 transition-colors hover:bg-zinc-100"
             >
-              <Code2 size={14} className="shrink-0 text-zinc-500"/>
+              <OpenerAppIcon app={preferredEditor} size={14} className="text-zinc-500"/>
               <span className="min-w-0 flex-1 truncate">
                 {formatOpenWithAppLabel(preferredEditor, openers.platform, locale)}
               </span>
@@ -237,7 +242,7 @@ export function TimelinePathContextMenu({
               onClick={() => void handleOpen('open', editor)}
               className="ui-press flex h-[32px] w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-zinc-700 transition-colors hover:bg-zinc-100"
             >
-              <Code2 size={14} className="shrink-0 text-zinc-400"/>
+              <OpenerAppIcon app={editor} size={14} className="text-zinc-400"/>
               <span className="min-w-0 flex-1 truncate">
                 {formatOpenWithAppLabel(editor, openers.platform, locale)}
               </span>
@@ -270,7 +275,7 @@ export function TimelinePathContextMenu({
                       onClick={() => void handleOpen('open', editor)}
                       className="ui-press flex h-[30px] w-full items-center gap-2 rounded-lg px-2 text-left text-[12.5px] text-zinc-700 transition-colors hover:bg-zinc-100"
                     >
-                      <Code2 size={13} className="shrink-0 text-zinc-400"/>
+                      <OpenerAppIcon app={editor} size={13.5} className="text-zinc-400"/>
                       <span className="min-w-0 flex-1 truncate">
                         {localizeOpenerName(editor, openers.platform, locale)}
                       </span>

@@ -2,7 +2,15 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from './HoverTooltip';
-import { bindPaneResizeListeners, clampPaneWidth, PaneHost } from './PaneHost';
+import {
+  bindPaneResizeListeners,
+  clampPaneWidth,
+  clampSidebarWidthForViewport,
+  MIN_MAIN_WIDTH_FOR_SPLIT,
+  PaneHost,
+  PRIMARY_MIN_SPLIT_WIDTH,
+  resolvePaneLayout
+} from './PaneHost';
 import type { PaneTab } from './store';
 
 class FakeEventTarget {
@@ -30,7 +38,7 @@ class FakeEventTarget {
   }
 }
 
-function renderPaneHost(tabs: PaneTab[] = [], activeTabId?: string) {
+function renderPaneHost(tabs: PaneTab[] = [], activeTabId?: string, containerWidth?: number) {
   return renderToStaticMarkup(
     createElement(
       TooltipProvider,
@@ -40,6 +48,7 @@ function renderPaneHost(tabs: PaneTab[] = [], activeTabId?: string) {
         mountedTabs: tabs,
         activeTabId,
         visible: true,
+        containerWidth,
         shortcuts: [],
         onDropSession: () => {},
         onActivate: () => {},
@@ -147,5 +156,83 @@ describe('PaneHost desktop resize handle and positioning context (#39)', () => {
       expect(doc.listenerCount('pointercancel')).toBe(0);
       expect(win.listenerCount('blur')).toBe(0);
     }
+  });
+
+  it('switches to overlay drawer on portrait/narrow displays and clamps wide saved pane width so hide button never overflows off-screen', () => {
+    // 390px 手机端：全宽叠加抽屉
+    expect(resolvePaneLayout(900, 390)).toEqual({ mode: 'overlay', width: 'full', maxWidth: 390 });
+
+    // 768×1024 立屏（268px 侧栏后主区 500px）：主区内全宽叠加，不覆盖左栏
+    expect(resolvePaneLayout(900, 500)).toEqual({ mode: 'overlay', width: 'full', maxWidth: 500 });
+
+    // 900×1440 立屏（268px 侧栏后主区 632px）：右侧叠加抽屉并保留 48px 左侧遮罩缝隙
+    expect(resolvePaneLayout(480, 632)).toEqual({ mode: 'overlay', width: 480, maxWidth: 584 });
+    expect(resolvePaneLayout(900, 632)).toEqual({ mode: 'overlay', width: 584, maxWidth: 584 });
+
+    // 1080×1920 竖屏显示器（268px 侧栏后主区 812px < 860px）：自动叠加不挤碎主会话，900px 记忆宽度封顶至 764px
+    expect(resolvePaneLayout(480, 812)).toEqual({ mode: 'overlay', width: 480, maxWidth: 764 });
+    expect(resolvePaneLayout(900, 812)).toEqual({ mode: 'overlay', width: 764, maxWidth: 764 });
+
+    // 1080×1920 收起左栏到 44px 后（主区 1036px >= 860px）：恢复并排分栏并为主会话留足 PRIMARY_MIN_SPLIT_WIDTH
+    const portraitCollapsed = resolvePaneLayout(900, 1036);
+    expect(portraitCollapsed).toEqual({
+      mode: 'docked',
+      width: 1036 - PRIMARY_MIN_SPLIT_WIDTH,
+      maxWidth: 1036 - PRIMARY_MIN_SPLIT_WIDTH
+    });
+    expect(1036 - (portraitCollapsed.width as number)).toBeGreaterThanOrEqual(PRIMARY_MIN_SPLIT_WIDTH);
+
+    // 1280px 笔记本（主区 1012px）：并排且把大屏记忆的 900px 封顶到 532px（保主会话 >= 480px）
+    expect(resolvePaneLayout(900, 1012)).toEqual({ mode: 'docked', width: 532, maxWidth: 532 });
+    expect(resolvePaneLayout(480, MIN_MAIN_WIDTH_FOR_SPLIT)).toEqual({
+      mode: 'docked',
+      width: 380,
+      maxWidth: 380
+    });
+
+    // 1920px 桌面大屏（主区 1652px）：允许拉满 900px
+    expect(resolvePaneLayout(900, 1652)).toEqual({ mode: 'docked', width: 900, maxWidth: 900 });
+  });
+
+  it('renders overlay backdrop, always-accessible hide button, and respects dynamic maxWidth during drag resize', () => {
+    // 1080px 立屏主区 812px：渲染叠加态 + 可点遮罩 + 关闭按钮
+    const overlayHtml = renderPaneHost([], undefined, 812);
+    expect(overlayHtml).toContain('data-pane-mode="overlay"');
+    expect(overlayHtml).toContain('data-testid="pane-host-backdrop"');
+    expect(overlayHtml).toContain('data-testid="pane-host-hide-btn"');
+    expect(overlayHtml).toContain('overflow-hidden');
+    expect(overlayHtml).toContain('max-w-full');
+
+    // 1280px 宽屏主区 1012px：停靠态不渲染遮罩
+    const dockedHtml = renderPaneHost([], undefined, 1012);
+    expect(dockedHtml).toContain('data-pane-mode="docked"');
+    expect(dockedHtml).not.toContain('data-testid="pane-host-backdrop"');
+    expect(dockedHtml).toContain('data-testid="pane-host-hide-btn"');
+
+    // 动态 maxWidth 约束拖拽上限
+    const doc = new FakeEventTarget();
+    const win = new FakeEventTarget();
+    const widths: number[] = [];
+    const cleanup = bindPaneResizeListeners({
+      doc,
+      win,
+      startX: 900,
+      startWidth: 480,
+      maxWidth: 572,
+      onResize: next => widths.push(next),
+      onEnd: () => {}
+    });
+    doc.dispatch('pointermove', { clientX: 200 });
+    expect(widths).toEqual([572]);
+    cleanup();
+  });
+
+  it('caps wide remembered left sidebar width proportionally on narrow portrait viewports', () => {
+    expect(clampSidebarWidthForViewport(480, 768)).toBe(276);
+    expect(clampSidebarWidthForViewport(480, 900)).toBe(324);
+    expect(clampSidebarWidthForViewport(480, 1080)).toBe(388);
+    expect(clampSidebarWidthForViewport(480, 1440)).toBe(480);
+    expect(clampSidebarWidthForViewport(268, 768)).toBe(268);
+    expect(clampSidebarWidthForViewport(undefined, 1080)).toBe(268);
   });
 });

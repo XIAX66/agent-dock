@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { BarChart3, ChevronDown, ChevronRight, Zap } from 'lucide-react';
 import { computeCacheHitStats, formatCacheHitRate, type CacheHitStats } from '@agent-dock/agent-dock-shared';
 import type { EngineCapabilities, SessionUsageDetail } from './api';
-import { AgentIcon } from './AgentIcon';
+import { agentBrand, AgentIcon } from './AgentIcon';
 import { AgentQuotaSection } from './AgentUsagePanel';
 import { ExitGate } from './ExitGate';
 import { HoverTooltip } from './HoverTooltip';
@@ -44,7 +44,7 @@ function MiniContextRing({ percentage }: { percentage: number }) {
   const radius = 4.6;
   const circumference = 2 * Math.PI * radius;
   return (
-    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" className={`shrink-0 -rotate-90 ${ringStrokeToneClass[tone]}`}>
+    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" className={`block shrink-0 -rotate-90 ${ringStrokeToneClass[tone]}`}>
       <circle cx="6" cy="6" r={radius} fill="none" stroke="rgb(var(--zinc-200))" strokeWidth="1.5"/>
       <circle
         cx="6"
@@ -361,6 +361,7 @@ export function SessionAgentUsagePopover({
   const popoverRef = useRef<HTMLDivElement>(null);
 
   const displayName = agentName ?? agentId;
+  const hasBrandIcon = Boolean(agentBrand(agentId, agentName));
   const quotaTarget = resolveQuotaTarget(agentId, currentModel);
   // 关闭且未悬停态只读 5 分钟缓存（不发网络请求），悬停或打开时才按需拉取/刷新。
   const quotaPreview = useAgentUsage(quotaTarget, {
@@ -518,10 +519,10 @@ export function SessionAgentUsagePopover({
             if (!open) updatePosition();
             setOpen(value => !value);
           }}
-          className={`ui-press group/agent inline-flex h-[22px] min-w-0 max-w-full shrink items-center gap-1 rounded-md px-1.5 -ml-1.5 text-[12px] hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50 ${open ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-600'}`}
+          className={`ui-press group/agent inline-flex h-[22px] min-w-0 max-w-full ${hasBrandIcon ? 'shrink-0 sm:shrink' : 'shrink'} items-center gap-1 overflow-hidden rounded-md px-1 text-[12px] leading-none hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50 sm:px-1.5 ${open ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-600'}`}
         >
           <AgentIcon agentId={agentId} agentName={agentName} size={13}/>
-          <span className="min-w-0 max-w-[110px] truncate font-medium sm:max-w-[160px]">{displayName}</span>
+          <span className={hasBrandIcon ? 'hidden min-w-0 max-w-[160px] truncate font-medium sm:inline' : 'min-w-0 max-w-[78px] truncate font-medium sm:max-w-[160px]'}>{displayName}</span>
           {magpieMeta && (
             <>
               <span

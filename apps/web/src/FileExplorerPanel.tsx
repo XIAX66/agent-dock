@@ -275,8 +275,8 @@ export function FileExplorerPanel({
     setLightboxOpen(false);
   };
 
-  return <div className="flex h-full min-h-0 flex-col bg-white">
-    <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-zinc-200 px-2.5 text-[12px]">
+  return <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-white">
+    <div className="flex h-10 shrink-0 items-center gap-1.5 overflow-hidden border-b border-zinc-200 px-2.5 text-[12px]">
       {/* 移动端单栏返回栏：预览态返回会话，文件树态若有已选文件则返回预览 */}
       {onClose && (
         <button

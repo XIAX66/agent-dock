@@ -9,13 +9,13 @@ import { SettingsCenterDialog } from './settings/SettingsCenterDialog';
 import { QuickThemeToggleButton } from './ThemeToggle';
 import { SidebarPwaInstallButton } from './SidebarPwaInstallButton';
 import { triggerPwaInstall, usePwaInstall } from './pwa-install';
-import { Component, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from 'react';
+import { Component, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from 'react';
 import { useMount, useEventListener, useUpdateEffect, useLocalStorageState, useMemoizedFn } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Archive, BarChart3, ChevronRight, Columns3, Folder, FolderPlus, GripVertical, LoaderCircle, Menu, MonitorDown, MoreHorizontal, PanelLeftOpen, Pin, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, X, Zap } from 'lucide-react';
 import { api, WebAccessDeniedError, type Agent, type AssistantState, type AssistantTask, type Project, type Session } from './api';
 import { useDockStore, type PaneTab, type PaneTabKind } from './store';
-import { PaneHost } from './PaneHost';
+import { clampSidebarWidthForViewport, PaneHost } from './PaneHost';
 import { AgentIcon } from './AgentIcon';
 import { PaneTypeMenu } from './PaneTypeMenu';
 import { shortcutLabel, useShortcuts, type Shortcut } from './useShortcuts';
@@ -823,7 +823,28 @@ export default function App() {
   const [dragOverItem, setDragOverItem] = useState<{ scope: string; id: string }>();
   const [resizingSidebar, setResizingSidebar] = useState(false);
   const resizeStart = useRef({ x: 0, width: 268 });
-  const clampedSidebarWidth = Math.min(480, Math.max(200, sidebarWidth ?? 268));
+  const mainRef = useRef<HTMLElement>(null);
+  const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1440));
+  const [mainWidth, setMainWidth] = useState<number | undefined>(() => undefined);
+  useEventListener('resize', () => {
+    setViewportWidth(window.innerWidth);
+    const width = mainRef.current?.getBoundingClientRect().width;
+    if (width && width > 0) setMainWidth(Math.round(width));
+  }, { target: () => window });
+  useLayoutEffect(() => {
+    const el = mainRef.current;
+    if (!el) return;
+    const sync = () => {
+      const next = Math.round(el.getBoundingClientRect().width);
+      if (next > 0) setMainWidth(prev => (prev === next ? prev : next));
+    };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(sync);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [sidebarCollapsed, boardRoute.active, primarySessionId]);
+  const clampedSidebarWidth = clampSidebarWidthForViewport(sidebarWidth, viewportWidth);
   useEventListener('pointermove', (event: PointerEvent) => {
     if (!resizingSidebar) return;
     const next = Math.min(560, Math.max(140, resizeStart.current.width + (event.clientX - resizeStart.current.x)));
@@ -1339,7 +1360,7 @@ export default function App() {
         </span>
       </div>
     </aside>
-    <main className="flex min-w-0 flex-1 bg-canvas">
+    <main ref={mainRef} className="relative flex min-w-0 flex-1 overflow-hidden bg-canvas">
       {boardRoute.active ? (
         <div key="view-board" className="ui-view-enter flex min-w-0 flex-1">
           <BoardWorkspace
@@ -1359,9 +1380,9 @@ export default function App() {
           />
         </div>
       ) : primarySession ? <>
-        {/* lg 以下右栏全屏覆盖主区（小屏不并排）；lg 以上并排、宽度可拖拽（PaneHost 负责）。 */}
-        <div className={`flex min-w-0 flex-1 ${paneOpen ? 'max-lg:hidden' : ''}`}><SessionPane key={`primary:${primarySession.id}`} session={primarySession} agent={findAgentForSession(primarySession)} pane="primary" onOpenSidebar={() => setSidebarOpen(true)} paneOpen={paneOpen} onTogglePane={() => { setPaneMenuAnchor(undefined); togglePane(); }} onOpenTerminal={openTerminalPane} liveTerminalActive={primaryLiveTerminalActive} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/></div>
-        {(paneOpen || mountedTabs.length > 0) && <PaneHost tabs={tabs} mountedTabs={mountedTabs} activeTabId={activeTabId} visible={paneOpen} shortcuts={shortcuts} acceptsDrop={Boolean(dragItem?.sessionId)} onDropSession={() => { const dropped = dragItem?.sessionId; setDragItem(undefined); setDragOverItem(undefined); if (dropped) openSessionInPane(dropped); }} onActivate={activateTab} onClose={closeTab} onAdd={anchor => setPaneMenuAnchor(anchor)} onPick={openPaneKind} onHide={() => { setPaneMenuAnchor(undefined); togglePane(); }}>
+        {/* 宽主区（>=860px）下并排分栏并动态封顶副屏宽度；窄屏/立屏下副屏在 main 内自动切换为右侧叠加抽屉，主会话保持完整宽度不被挤碎。 */}
+        <div className="flex min-w-0 flex-1 overflow-hidden"><SessionPane key={`primary:${primarySession.id}`} session={primarySession} agent={findAgentForSession(primarySession)} pane="primary" onOpenSidebar={() => setSidebarOpen(true)} paneOpen={paneOpen} onTogglePane={() => { setPaneMenuAnchor(undefined); togglePane(); }} onOpenTerminal={openTerminalPane} liveTerminalActive={primaryLiveTerminalActive} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/></div>
+        {(paneOpen || mountedTabs.length > 0) && <PaneHost tabs={tabs} mountedTabs={mountedTabs} activeTabId={activeTabId} visible={paneOpen} containerWidth={mainWidth} shortcuts={shortcuts} acceptsDrop={Boolean(dragItem?.sessionId)} onDropSession={() => { const dropped = dragItem?.sessionId; setDragItem(undefined); setDragOverItem(undefined); if (dropped) openSessionInPane(dropped); }} onActivate={activateTab} onClose={closeTab} onAdd={anchor => setPaneMenuAnchor(anchor)} onPick={openPaneKind} onHide={() => { setPaneMenuAnchor(undefined); togglePane(); }}>
           {Object.fromEntries(mountedTabs.map(tab => [tab.id,
             // 终端与文件锚定主会话；会话类标签用自己的 sessionId。三者都是廉价组件
             // （终端/文件只读会话的 cwd，不启进程），所以可以全部常驻挂载。

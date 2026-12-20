@@ -237,6 +237,14 @@ html[data-theme="dark"] .ui-edge-pill { box-shadow: -8px 10px 30px rgba(0, 0, 0,
 /* 没认领时：一只小猫从屏幕边缘探出半个头。 */
 .ui-edge-peek { position: relative; display: grid; place-items: center; width: 46px; height: 46px; margin-right: -12px; border: 1px dashed rgb(var(--zinc-300)); border-right: 0; border-radius: 16px 0 0 16px; background: rgb(var(--surface) / .85); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); color: rgb(var(--zinc-700)); transform: translateX(14px) rotate(-8deg); transition: transform .5s var(--spring-bouncy), border-color .2s ease; }
 .ui-edge-peek:hover, .ui-edge-peek:focus-visible { transform: translateX(0) rotate(0); border-color: rgb(var(--zinc-400)); }
+@media (max-width: 639px) {
+  .ui-edge-pill { gap: 3px; padding: 5px 7px 5px 5px; border-radius: 14px 0 0 14px; transform: translateX(var(--edge-pull, 4px)); }
+  .ui-edge-btn { width: 32px; border-radius: 10px; }
+  .ui-edge-kitten { height: 34px; }
+  .ui-edge-notes { height: 38px; }
+  .ui-edge-stack { width: 19px; height: 17px; }
+  .ui-edge-count { min-width: 15px; height: 13px; padding: 0 3.5px; font-size: 9.5px; line-height: 13px; }
+}
 
 /* 对话气泡：从便签夹左边冒出来，尾巴指向小猫。 */
 .ui-edge-bubble { position: absolute; right: calc(100% + 6px); top: 50%; width: max-content; max-width: min(280px, calc(100vw - 90px)); translate: 0 -50%; transform-origin: 100% 50%; }

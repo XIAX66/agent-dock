@@ -47,7 +47,7 @@ import { useTimelineAutoScroll } from './useTimelineAutoScroll';
 import { useHealOnFocus } from './useHealOnFocus';
 import { useBufferedEventStream } from './useBufferedEventStream';
 import { healBoundary, mergeEventBatch, replaceEventTail } from './event-buffer';
-import { agentModelsQueryKey, clearCachedAgentModels, loadAgentModels, readInitialAgentModels, writeCachedAgentModels } from './model-cache';
+import { AGENT_MODELS_STALE_TIME_MS, agentModelsQueryKey, clearCachedAgentModels, loadAgentModels, readInitialAgentModelsEntry, readMemoryAgentModels, writeCachedAgentModels } from './model-cache';
 import { createSessionConfigSwitchLane } from './session-config-switch';
 import { sessionStateLabel, stateLabels, stateTone, busyStates } from './session-states';
 import { ConfirmDialog, IconButton } from './ui-controls';
@@ -82,9 +82,9 @@ import { clearSessionDraft, getBrowserDraftStorage, loadSessionDraft, MAX_DRAFT_
 import { useSessionDraftWriter } from './use-session-draft';
 import { useElapsedNow } from './useElapsedNow';
 import { SelectionQuotePopover } from './SelectionQuotePopover';
-import { OpenWorkspaceButton } from './OpenWorkspaceButton';
+import { OpenWorkspaceButton, OpenerAppIcon } from './OpenWorkspaceButton';
 import { TimelinePathContextMenu } from './TimelinePathContextMenu';
-import { evaluateLocalOpenEligibility, useSystemOpeners } from './system-openers';
+import { evaluateLocalOpenEligibility, formatOpenPathError, formatOpenWithAppLabel, resolvePreferredOpener, usePreferredOpenerId, useSystemOpeners } from './system-openers';
 import { resolveTimelineContextMenuTarget, type TimelinePathTarget } from './timeline-path-context';
 import type { ContextMenuPoint } from './session-context-menu';
 import { TurnNavRail } from './TurnNavRail';
@@ -148,11 +148,13 @@ function SessionSuperagentControl({
   mode,
   disabled,
   switching,
+  compact = false,
   onSelect
 }: {
   mode: SessionOrchestratorMode;
   disabled?: boolean;
   switching?: boolean;
+  compact?: boolean;
   onSelect(mode: SessionOrchestratorMode): void;
 }) {
   const L = useBi();
@@ -215,7 +217,7 @@ function SessionSuperagentControl({
         aria-expanded={open}
         aria-label={tooltip}
         onClick={() => setOpen(current => !current)}
-        className={`ui-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 sm:px-2.5 ${
+        className={`ui-press inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${compact ? '2xl:px-2.5' : 'lg:px-2.5'} ${
           mode === 'on'
             ? 'border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:text-sky-300'
             : mode === 'once'
@@ -224,7 +226,7 @@ function SessionSuperagentControl({
         }`}
       >
         <Zap size={13} className={`shrink-0 ${mode === 'on' ? 'fill-current text-sky-600 dark:text-sky-400' : mode === 'once' ? 'text-amber-600' : 'text-zinc-400'}`}/>
-        <span className="hidden sm:inline">{label}</span>
+        <span className={compact ? 'hidden 2xl:inline' : 'hidden lg:inline'}>{label}</span>
         {active && <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${mode === 'on' ? 'bg-sky-500' : 'bg-amber-500'}`}/>}
       </button>
     </HoverTooltip>
@@ -281,7 +283,7 @@ function PaneToggleButton({ open, onToggle }: { open: boolean; onToggle(): void 
   return <IconButton label={open ? L("隐藏副屏", "Hide Side Pane") : L("显示副屏", "Show Side Pane")} active={open} onClick={onToggle}><PanelRight size={15}/></IconButton>;
 }
 
-type SessionMenuItem = { id: string; label: string; icon: ReactNode; trailing?: ReactNode; danger?: boolean; disabled?: boolean; onSelect(): void };
+type SessionMenuItem = { id: string; label: string; icon: ReactNode; trailing?: ReactNode; danger?: boolean; disabled?: boolean; mobileOnly?: boolean; onSelect(): void };
 type SessionMenuGroup = { items: SessionMenuItem[] };
 type MenuIndicatorTone = 'alert' | 'warning' | 'active';
 
@@ -301,16 +303,18 @@ function SessionMenu({ groups, indicator, tooltip }: { groups: SessionMenuGroup[
   const menu = useRef<HTMLDivElement>(null);
   const close = () => setOpen(false);
   useDismissOnOutsidePointer(root, open, close);
+  const visibleMenuItems = () => [...(menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])]
+    .filter(item => item.offsetParent !== null);
   useEffect(() => {
     if (!open) return;
-    menu.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
+    visibleMenuItems()[0]?.focus();
   }, [open]);
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { event.preventDefault(); close(); trigger.current?.focus(); return; }
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-      const items = [...(menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])];
+      const items = visibleMenuItems();
       if (!items.length) return;
       event.preventDefault();
       const index = items.indexOf(document.activeElement as HTMLButtonElement);
@@ -329,14 +333,18 @@ function SessionMenu({ groups, indicator, tooltip }: { groups: SessionMenuGroup[
     </HoverTooltip>
     <ExitGate open={open} ms={150}>
       <div ref={menu} role="menu" aria-label={L("会话操作", "Session Actions")} data-placement="top-end" className="ui-popover absolute right-0 top-[calc(100%+6px)] z-50 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-zinc-200 bg-white p-1.5 shadow-[0_16px_48px_rgba(0,0,0,.16)]">
-        {groups.map((group, index) => <div key={index}>
-          {index > 0 && <div className="my-1 border-t border-zinc-100"/>}
-          {group.items.map(item => <button key={item.id} type="button" role="menuitem" data-testid={`session-menu-item-${item.id}`} disabled={item.disabled} onClick={() => { close(); item.onSelect(); }} className={`ui-press flex h-[34px] w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] disabled:cursor-not-allowed disabled:opacity-40 ${item.danger ? 'text-red-600 hover:bg-red-50' : 'text-zinc-700 hover:bg-zinc-100'}`}>
-            <span className={`shrink-0 ${item.danger ? 'text-red-500' : 'text-zinc-500'}`}>{item.icon}</span>
-            <span className="min-w-0 flex-1 truncate">{item.label}</span>
-            {item.trailing}
-          </button>)}
-        </div>)}
+        {groups.map((group, index) => {
+          const groupIsMobileOnly = group.items.every(item => item.mobileOnly);
+          const allPrecedingMobileOnly = index > 0 && groups.slice(0, index).every(prev => prev.items.every(item => item.mobileOnly));
+          return <div key={index} className={groupIsMobileOnly ? 'sm:hidden' : undefined}>
+            {index > 0 && <div className={`my-1 border-t border-zinc-100 ${allPrecedingMobileOnly ? 'sm:hidden' : ''}`}/>}
+            {group.items.map(item => <button key={item.id} type="button" role="menuitem" data-testid={`session-menu-item-${item.id}`} disabled={item.disabled} onClick={() => { close(); item.onSelect(); }} className={`ui-press h-[34px] w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] disabled:cursor-not-allowed disabled:opacity-40 ${item.mobileOnly ? 'flex sm:hidden' : 'flex'} ${item.danger ? 'text-red-600 hover:bg-red-50' : 'text-zinc-700 hover:bg-zinc-100'}`}>
+              <span className={`shrink-0 ${item.danger ? 'text-red-500' : 'text-zinc-500'}`}>{item.icon}</span>
+              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              {item.trailing}
+            </button>)}
+          </div>;
+        })}
       </div>
     </ExitGate>
   </div>;
@@ -574,6 +582,17 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   });
   const canQueryLocalOpeners = systemCapabilities.data !== undefined && systemCapabilities.data.accessKind !== 'session';
   const systemOpeners = useSystemOpeners(canQueryLocalOpeners);
+  const preferredOpenerId = usePreferredOpenerId();
+  const activeLocalOpener = useMemo(() => {
+    const workspaceEligibility = evaluateLocalOpenEligibility({
+      nodeId: session.nodeId,
+      sshHost: session.sshHost,
+      cwd: session.cwd,
+      accessKind: systemCapabilities.data?.accessKind
+    });
+    if (!workspaceEligibility.allowed || !systemOpeners.data) return undefined;
+    return resolvePreferredOpener(systemOpeners.data, preferredOpenerId);
+  }, [session.nodeId, session.sshHost, session.cwd, systemCapabilities.data?.accessKind, systemOpeners.data, preferredOpenerId]);
   const [timelinePathMenu, setTimelinePathMenu] = useState<{ target: TimelinePathTarget; point: ContextMenuPoint } | null>(null);
   useEffect(() => { setTimelinePathMenu(null); }, [session.id]);
   const syncToast = useToast();
@@ -634,12 +653,23 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   // 切换模型请求在途时先稳住目录查询 key，待服务端返回内联 discoveredModels 并写入 fresh 缓存后再切 key，
   // 避免 PATCH 与未命中的 GET /models 并发撞车触发多余 CLI 探测。
   const modelsQueryModel = pendingModel !== undefined ? modelSwitchLaneRef.current.rollbackValue : session.model;
+  // 进页与切会话优先命中 React Query 内存缓存（含远端/SSH）与 localStorage 持久化缓存，
+  // 并保留精确命中的真实 savedAt 供 SWR 新鲜度判定，避免一进页或切会话就立刻进入 loading / 重复慢探测。
+  const initialModelsSnapshot = useMemo(() => {
+    const fromMemory = readMemoryAgentModels(qc, session.agentId, modelsQueryModel, session.sshHost, effectiveEngine, session.nodeId);
+    if (fromMemory?.exact) return fromMemory;
+    const fromStorage = (session.sshHost || isRemoteSession)
+      ? undefined
+      : readInitialAgentModelsEntry(session.agentId, modelsQueryModel, undefined, Date.now(), effectiveEngine);
+    if (fromStorage?.exact) return fromStorage;
+    return fromMemory ?? fromStorage;
+  }, [qc, session.agentId, modelsQueryModel, session.sshHost, effectiveEngine, session.nodeId, isRemoteSession]);
   const models = useQuery({
     queryKey: agentModelsQueryKey(session.agentId, modelsQueryModel, session.sshHost, effectiveEngine, session.nodeId),
     queryFn: () => loadAgentModels(session.agentId, modelsQueryModel, false, session.sshHost, effectiveEngine, session.nodeId),
     enabled: !session.archivedAt && !isRemoteNodeOffline,
-    initialData: () => (session.sshHost || isRemoteSession) ? undefined : readInitialAgentModels(session.agentId, modelsQueryModel, undefined, Date.now(), effectiveEngine),
-    initialDataUpdatedAt: 0,
+    initialData: () => initialModelsSnapshot?.value,
+    initialDataUpdatedAt: () => (initialModelsSnapshot?.exact ? initialModelsSnapshot.savedAt : 0),
     // 同 Agent 切换模型时沿用上一份目录占位，下拉秒开、不闪回「模型加载中…」，后台 SWR 静默刷新新模型支持的思考深度。
     placeholderData: (previous, previousQuery) => (
       previousQuery?.queryKey?.[1] === session.agentId
@@ -648,8 +678,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
         ? previous
         : undefined
     ),
-    refetchOnMount: true,
-    staleTime: 60_000
+    staleTime: AGENT_MODELS_STALE_TIME_MS,
+    refetchOnWindowFocus: false,
+    retry: 1
   });
   // Skills are read from the target node's filesystem; remote federated nodes proxy transparently via session.nodeId.
   const skills = useQuery({
@@ -1397,7 +1428,14 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
 
   const switchingModel = pendingModel !== undefined;
   const switchingReasoningEffort = pendingReasoningEffort !== undefined;
-  const modelReadiness = getModelReadiness({ loaded: models.data !== undefined, loading: models.data === undefined && (models.isPending || models.isFetching || refreshModels.isPending), switching: switchingModel, failed: models.data === undefined && models.isError });
+  const resolvedCurrentModel = session.model ?? models.data?.defaultModel ?? agent?.model;
+  const hasKnownModel = Boolean((pendingModel ?? resolvedCurrentModel)?.trim());
+  const modelReadiness = getModelReadiness({
+    loaded: models.data !== undefined || hasKnownModel,
+    loading: models.data === undefined && !hasKnownModel && (models.isPending || models.isFetching || refreshModels.isPending),
+    switching: switchingModel,
+    failed: models.data === undefined && !hasKnownModel && models.isError
+  });
 
   useBufferedEventStream({
     sessionId: session.id,
@@ -1958,7 +1996,59 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       {larkTurnSyncEnabled ? L("已开启", "Enabled") : L("已关闭", "Disabled")}
     </span>
   ) : undefined;
+  const nextMobileSuperagentMode: SessionOrchestratorMode = orchestratorMode === 'off' ? 'on' : orchestratorMode === 'on' ? 'once' : 'off';
+  const mobileSuperagentTrailing = (
+    <span className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[11px] font-medium ${
+      orchestratorMode === 'on'
+        ? 'border-sky-200 bg-sky-50 text-sky-700 dark:text-sky-300'
+        : orchestratorMode === 'once'
+          ? 'border-amber-200 bg-amber-50 text-amber-700'
+          : 'border-zinc-200 bg-zinc-100 text-zinc-500'
+    }`}>
+      {orchestratorMode === 'on' ? L("常开", "On") : orchestratorMode === 'once' ? L("仅本轮", "Once") : L("关闭", "Off")}
+    </span>
+  );
+  const mobileHeaderOverflowItems: SessionMenuItem[] = [
+    ...(activeLocalOpener && systemOpeners.data ? [{
+      id: 'open-workspace-mobile',
+      label: formatOpenWithAppLabel(activeLocalOpener, systemOpeners.data.platform, locale),
+      icon: <OpenerAppIcon app={activeLocalOpener} size={16}/>,
+      mobileOnly: true,
+      onSelect: () => {
+        void api.openPath({ path: session.cwd, appId: activeLocalOpener.id, mode: 'open' }).catch(error => {
+          syncToastRef.current.show(formatOpenPathError(error, locale), 'error');
+        });
+      }
+    } satisfies SessionMenuItem] : []),
+    ...(effectiveCapabilities.liveTerminalAttach && !secondary && onOpenTerminal ? [{
+      id: 'open-live-terminal-mobile',
+      label: L("打开实时 Agent 终端", "Open Live Agent Terminal"),
+      icon: <Terminal size={16}/>,
+      mobileOnly: true,
+      onSelect: onOpenTerminal
+    } satisfies SessionMenuItem] : []),
+    ...(canToggleSuperagent ? [{
+      id: 'superagent-mode-mobile',
+      label: L("SuperAgent 编排模式", "SuperAgent Mode"),
+      icon: <Zap size={16} className={orchestratorMode === 'on' ? 'text-sky-600 dark:text-sky-400' : orchestratorMode === 'once' ? 'text-amber-600' : undefined}/>,
+      trailing: mobileSuperagentTrailing,
+      disabled: Boolean(session.archivedAt) || switchingOrchestrator,
+      mobileOnly: true,
+      onSelect: () => handleSetOrchestratorMode(nextMobileSuperagentMode)
+    } satisfies SessionMenuItem] : []),
+    ...(!isMain && (isSessionOrchestratorActive(session) || ownedTasks.length > 0) ? [{
+      id: 'session-local-notes-mobile',
+      label: L("本会话便签", "Session Sticky Notes"),
+      icon: <StickyNote size={16} className="text-sky-600 dark:text-sky-400"/>,
+      trailing: <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium tabular-nums ${ownedRunningCount > 0 ? 'bg-blue-500 text-white' : 'bg-zinc-100 text-zinc-600'}`}>{ownedTasks.length}</span>,
+      mobileOnly: true,
+      onSelect: () => useCompanionStore.getState().openDrawer({
+        scope: { kind: 'session', sessionId: session.id, title: sessionLabel(session, agent?.name) }
+      })
+    } satisfies SessionMenuItem] : [])
+  ];
   const regularMenuGroups: SessionMenuGroup[] = [
+    ...(mobileHeaderOverflowItems.length ? [{ items: mobileHeaderOverflowItems }] : []),
     { items: [
       ...(!session.archivedAt && totalPluginsCount > 0 ? [{
         id: 'session-output-plugins',
@@ -2159,7 +2249,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       sessionId={session.id}
       agentId={session.agentId}
       agentName={agent?.name}
-      currentModel={session.model ?? models.data?.defaultModel}
+      currentModel={resolvedCurrentModel}
       context={composerContext}
       sessionUsage={effectiveSessionUsage}
       liveTps={liveStreamTps}
@@ -2170,9 +2260,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   // h-full w-full：本组件既被当作并排的 flex 子项（主区），也被塞进 PaneHost 的
   // absolute inset-0 容器（右栏标签）。后者不是 flex 上下文，只写 flex-1 会撑不满，
   // 表现为右栏内容只占左上角一块。
-  return <div ref={paneRootRef} data-session-pane={pane} className={`flex h-full min-w-0 w-full ${secondary ? 'border-l border-zinc-200' : ''}`}>
-    <section className="flex min-w-0 flex-1 flex-col">
-      <header className="ui-session-topbar flex shrink-0 items-center gap-1.5 border-b border-zinc-200 bg-canvas px-3 sm:px-4">
+  return <div ref={paneRootRef} data-session-pane={pane} className={`flex h-full min-w-0 w-full overflow-hidden ${secondary ? 'border-l border-zinc-200' : ''}`}>
+    <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <header className="ui-session-topbar flex min-w-0 shrink-0 items-center gap-1.5 border-b border-zinc-200 bg-canvas px-2.5 sm:px-4">
         <span className="mr-0.5 md:hidden"><IconButton label={L("打开会话列表", "Open Session List")} onClick={onOpenSidebar}><Menu size={16}/></IconButton></span>
         {isMain ? <CompanionHeader agentId={session.agentId} agentName={agent?.name} agentSlot={agentUsageTrigger}/> : <div className="min-w-0 flex-1 overflow-hidden">
           <div className="flex min-w-0 items-center gap-1.5">
@@ -2237,6 +2327,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               ariaLabel={L("AI 生成会话标题", "Generate Title with AI")}
               tooltip={L("AI 根据会话内容生成标题（生成后可一键撤销）", "Generate a title from conversation context (one-click undo)")}
               testId="session-title-ai-assist"
+              className={editingHeaderTitle ? '' : 'max-sm:hidden'}
             />
             {adoptState.task && (() => {
               const taskOwnerId = adoptState.task.ownerSessionId;
@@ -2266,7 +2357,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                     }`}
                   >
                     {isNonMainTaskOwner ? <Zap size={10} className="shrink-0 text-sky-600 dark:text-sky-400"/> : <PawPrint size={10} className="shrink-0 text-amber-600"/>}
-                    <span className="max-[370px]:hidden">
+                    <span className="max-sm:hidden">
                       {isNonMainTaskOwner
                         ? L("SuperAgent 便签", "SuperAgent Note")
                         : (adoptState.task.adopted ? L("小猫已接管", "Adopted") : L("小猫便签", "Kitten Note"))}
@@ -2283,7 +2374,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               >
                 <span
                   data-testid="session-header-node-badge"
-                  className={`inline-flex h-[20px] max-w-[140px] shrink-0 items-center gap-1 rounded-full border px-1.5 text-[11px] font-medium leading-none ${
+                  className={`inline-flex h-[20px] max-w-[84px] shrink-0 items-center gap-1 rounded-full border px-1.5 text-[11px] font-medium leading-none sm:max-w-[140px] ${
                     isRemoteNodeOffline
                       ? 'border-zinc-200 bg-zinc-100/90 text-zinc-500'
                       : 'border-zinc-200/90 bg-zinc-50 text-zinc-600'
@@ -2297,16 +2388,16 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
             )}
             {session.sshHost && <HoverTooltip content={L(`通过 SSH 在 ${session.sshHost} 上运行`, `Running over SSH on ${session.sshHost}`)}><span className="shrink-0 rounded border border-sky-200 bg-sky-50 px-1 py-px text-[11px] font-medium leading-4 text-sky-700 max-sm:hidden">SSH · {session.sshHost}</span></HoverTooltip>}
           </div>
-          <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-zinc-500">
+          <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[12px] leading-4 text-zinc-500 sm:gap-1.5">
             {agentUsageTrigger}
             <span className="shrink-0 text-zinc-300">·</span>
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${stateTone[session.state] ?? 'bg-zinc-400'} ${sessionBusy ? 'ui-live-ring' : ''}`}/>
-            <span className="shrink-0">{herdrBlockedKind === 'login' ? L('等待登录', 'Sign-in Needed') : sessionStateLabel(session.state, session.interruptIntent)}</span>
-            {headerElapsed && <span className="hidden shrink-0 items-center gap-1.5 sm:inline-flex">
+            <span className="min-w-0 truncate sm:shrink-0">{herdrBlockedKind === 'login' ? L('等待登录', 'Sign-in Needed') : sessionStateLabel(session.state, session.interruptIntent)}</span>
+            {headerElapsed && <span className="hidden shrink-0 items-center gap-1.5 lg:inline-flex">
               <span className="text-zinc-300">·</span>
               <HoverTooltip content={L("本轮执行耗时；刷新或重连后按服务端时间重新计算", "Current turn duration; recalculated from server timestamps after refresh or reconnect")}><span className="tabular-nums">{headerElapsed}</span></HoverTooltip>
             </span>}
-            <span className="hidden min-w-0 items-center gap-1.5 md:inline-flex">
+            <span className="hidden min-w-0 items-center gap-1.5 xl:inline-flex">
               <span className="shrink-0 text-zinc-300">·</span>
               <HoverTooltipText content={session.cwd} className="min-w-0 truncate">{workspaceLabel(session.cwd)}</HoverTooltipText>
             </span>
@@ -2314,12 +2405,15 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
         </div>}
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {canToggleSuperagent && (
-            <SessionSuperagentControl
-              mode={orchestratorMode}
-              disabled={Boolean(session.archivedAt)}
-              switching={switchingOrchestrator}
-              onSelect={handleSetOrchestratorMode}
-            />
+            <div className="hidden sm:block">
+              <SessionSuperagentControl
+                mode={orchestratorMode}
+                disabled={Boolean(session.archivedAt)}
+                switching={switchingOrchestrator}
+                compact={Boolean(paneOpen || secondary)}
+                onSelect={handleSetOrchestratorMode}
+              />
+            </div>
           )}
           {!isMain && (isSessionOrchestratorActive(session) || ownedTasks.length > 0) && (
             <HoverTooltip content={L(`查看本会话派出的便签任务（共 ${ownedTasks.length} 条）`, `View sticky notes dispatched by this session (${ownedTasks.length})`)}>
@@ -2330,7 +2424,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                 onClick={() => useCompanionStore.getState().openDrawer({
                   scope: { kind: 'session', sessionId: session.id, title: sessionLabel(session, agent?.name) }
                 })}
-                className="ui-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900"
+                className="ui-press hidden h-8 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900 sm:inline-flex"
               >
                 <StickyNote size={13} className="shrink-0 text-sky-600 dark:text-sky-400"/>
                 <span className="hidden md:inline">{L("便签", "Notes")}</span>
@@ -2349,36 +2443,42 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                 data-testid="session-adopt-trigger"
                 aria-label={L(`交给${adoptState.companionName}接管`, `Hand over to ${adoptState.companionName}`)}
                 onClick={() => openAppDialog('adopt-session', { sessionId: session.id })}
-                className="ui-press mr-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/80 text-[12px] font-medium text-amber-700 transition-colors hover:border-amber-300 hover:bg-amber-100 sm:w-auto sm:px-2.5"
+                className={`ui-press mr-0.5 hidden h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/80 text-[12px] font-medium text-amber-700 transition-colors hover:border-amber-300 hover:bg-amber-100 sm:inline-flex ${paneOpen || secondary ? '2xl:w-auto 2xl:px-2.5' : 'lg:w-auto lg:px-2.5'}`}
               >
                 <PawPrint size={14} className="shrink-0 text-amber-600"/>
-                <span className="hidden sm:inline">{L("小猫接管", "Adopt")}</span>
+                <span className={paneOpen || secondary ? 'hidden 2xl:inline' : 'hidden lg:inline'}>{L("小猫接管", "Adopt")}</span>
               </button>
             </HoverTooltip>
           )}
-          <OpenWorkspaceButton
-            cwd={session.cwd}
-            nodeId={session.nodeId}
-            sshHost={session.sshHost}
-            accessKind={systemCapabilities.data?.accessKind}
-            openers={systemOpeners.data}
-            onError={message => syncToastRef.current.show(message, 'error')}
-          />
+          <div className="hidden sm:block">
+            <OpenWorkspaceButton
+              cwd={session.cwd}
+              nodeId={session.nodeId}
+              sshHost={session.sshHost}
+              accessKind={systemCapabilities.data?.accessKind}
+              openers={systemOpeners.data}
+              onError={message => syncToastRef.current.show(message, 'error')}
+            />
+          </div>
           {effectiveCapabilities.liveTerminalAttach && !secondary && onOpenTerminal && (
-            <IconButton label={L("打开实时 Agent 终端", "Open Live Agent Terminal")} onClick={onOpenTerminal}>
-              <Terminal size={15}/>
-            </IconButton>
+            <span className="hidden sm:contents">
+              <IconButton label={L("打开实时 Agent 终端", "Open Live Agent Terminal")} onClick={onOpenTerminal}>
+                <Terminal size={15}/>
+              </IconButton>
+            </span>
           )}
           <IconButton label={L(`搜索对话内容（${shortcutLabel('f')}）`, `Search conversation (${shortcutLabel('f')})`)} active={searchOpen} onClick={() => { if (searchOpen) closeTimelineSearch(); else openTimelineSearch(); }}><Search size={15}/></IconButton>
-          <IconButton
-            testId="session-export-image-btn"
-            label={shareSelectMode ? L("退出图片选择", "Exit Image Selection") : L("导出对话图片", "Export as Image")}
-            disabled={selectableShareItems.length === 0}
-            active={shareSelectMode || Boolean(imageExportState)}
-            onClick={() => { if (shareSelectMode) exitShareSelectMode(); else enterShareSelectMode(); }}
-          >
-            <ImageDown size={15}/>
-          </IconButton>
+          <span className="hidden sm:contents">
+            <IconButton
+              testId="session-export-image-btn"
+              label={shareSelectMode ? L("退出图片选择", "Exit Image Selection") : L("导出对话图片", "Export as Image")}
+              disabled={selectableShareItems.length === 0}
+              active={shareSelectMode || Boolean(imageExportState)}
+              onClick={() => { if (shareSelectMode) exitShareSelectMode(); else enterShareSelectMode(); }}
+            >
+              <ImageDown size={15}/>
+            </IconButton>
+          </span>
           {!secondary && onTogglePane && <PaneToggleButton open={Boolean(paneOpen)} onToggle={onTogglePane}/>}
           {isMain
             ? <MainSessionMoreMenu regularGroups={regularMenuGroups} dangerGroups={dangerMenuGroups} baseIndicator={baseMenuIndicator} baseTooltip={baseMenuTooltip}/>
@@ -2783,7 +2883,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               </button>
             </div>
             : <div className="border-t border-zinc-200 bg-white/75 px-4 py-3 text-center text-xs text-zinc-500">{L("该会话已归档，仅支持查看。", "This session is archived and read-only.")}</div>
-        : <Composer sessionId={session.id} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : (orchestratorMode === 'on' || orchestratorMode === 'once') ? { placeholder: <SuperagentPlaceholder mode={orchestratorMode}/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} quotedText={quotedText} onClearQuote={() => setQuotedText(undefined)} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={session.model ?? models.data?.defaultModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
+        : <Composer sessionId={session.id} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : (orchestratorMode === 'on' || orchestratorMode === 'once') ? { placeholder: <SuperagentPlaceholder mode={orchestratorMode}/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} quotedText={quotedText} onClearQuote={() => setQuotedText(undefined)} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={resolvedCurrentModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
         </div>
       </div>
     </section>
