@@ -569,7 +569,7 @@ function WorkstreamRow({
                             type="button"
                             aria-label={L('复制', 'Copy')}
                             onClick={() => copy(item.path && item.kind !== 'branch' ? item.path : item.label)}
-                            className="ml-auto grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-400 opacity-0 transition-opacity hover:bg-zinc-200/60 hover:text-zinc-800 focus-visible:opacity-100 group-hover/dv:opacity-100 [@media(hover:none)]:opacity-100"
+                            className="ml-auto grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-400 opacity-0 transition-opacity hover:bg-zinc-200/60 hover:text-zinc-800 focus-visible:opacity-100 group-focus-within/dv:opacity-100 group-hover/dv:opacity-100 [@media(hover:none)]:opacity-100"
                           >
                             <Copy size={13}/>
                           </button>

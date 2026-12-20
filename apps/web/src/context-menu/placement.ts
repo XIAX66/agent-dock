@@ -3,7 +3,7 @@ import type { ContextMenuPoint, ContextMenuSize, ContextMenuViewport } from './t
 export const CONTEXT_MENU_GAP = 8;
 export const SUBMENU_OVERLAP_X = 4;
 export const SUBMENU_PADDING_Y = 6;
-export const SUBMENU_CLOSE_DELAY_MS = 120;
+export const SUBMENU_CLOSE_DELAY_MS = 200;
 
 export type ContextMenuPlacement = {
   left: number;

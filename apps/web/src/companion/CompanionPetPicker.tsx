@@ -159,7 +159,7 @@ export function CompanionPetPicker({ activeFallback }: { activeFallback?: Assist
                 if (confirmRemove === pet.id) remove.mutate(pet.id);
                 else { setConfirmRemove(pet.id); window.setTimeout(() => setConfirmRemove(current => current === pet.id ? undefined : current), 4_000); }
               }}
-              className={`absolute right-1 top-1 grid h-8 min-w-[32px] place-items-center rounded-md px-2 text-[11px] sm:h-6 sm:min-w-0 sm:px-1.5 sm:text-[10.5px] ${confirmRemove === pet.id ? 'bg-red-50 text-red-700' : 'text-zinc-400 opacity-0 hover:bg-zinc-100 hover:text-zinc-700 group-hover/pet:opacity-100 max-sm:opacity-100'}`}
+              className={`absolute right-1 top-1 grid h-8 min-w-[32px] place-items-center rounded-md px-2 text-[11px] sm:h-6 sm:min-w-0 sm:px-1.5 sm:text-[10.5px] ${confirmRemove === pet.id ? 'bg-red-50 text-red-700' : 'text-zinc-400 opacity-0 hover:bg-zinc-100 hover:text-zinc-700 focus-visible:opacity-100 group-focus-within/pet:opacity-100 group-hover/pet:opacity-100 max-sm:opacity-100'}`}
             >
               {confirmRemove === pet.id ? L('确认删除', 'Confirm') : <Trash2 size={12}/>}
             </button>

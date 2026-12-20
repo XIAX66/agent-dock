@@ -146,7 +146,7 @@ export function PromptTemplates({ onUse }: { onUse(text: string): void }) {
               data-testid={`prompt-template-fill-${template.id}`}
               onClick={() => setDialog({ kind: 'fill', template })}
               aria-label={t('prompts.card.fillAria', { title: template.title })}
-              className={`absolute top-1.5 grid h-6 w-6 place-items-center rounded-md text-zinc-400 opacity-100 transition-opacity hover:bg-zinc-100 hover:text-zinc-700 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 ${template.builtin ? 'right-1.5' : 'right-8'}`}
+              className={`absolute top-1.5 grid h-6 w-6 place-items-center rounded-md text-zinc-400 opacity-100 transition-opacity hover:bg-zinc-100 hover:text-zinc-700 focus-visible:opacity-100 sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100 ${template.builtin ? 'right-1.5' : 'right-8'}`}
             >
               <SlidersHorizontal size={11}/>
             </button>
@@ -157,7 +157,7 @@ export function PromptTemplates({ onUse }: { onUse(text: string): void }) {
               data-testid={`prompt-template-edit-${template.id}`}
               onClick={() => setDialog({ kind: 'edit', template })}
               aria-label={t('prompts.card.editAria', { title: template.title })}
-              className="absolute right-1.5 top-1.5 grid h-6 w-6 place-items-center rounded-md text-zinc-400 opacity-100 transition-opacity hover:bg-zinc-100 hover:text-zinc-700 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+              className="absolute right-1.5 top-1.5 grid h-6 w-6 place-items-center rounded-md text-zinc-400 opacity-100 transition-opacity hover:bg-zinc-100 hover:text-zinc-700 focus-visible:opacity-100 sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100"
             >
               <Pencil size={11}/>
             </button>

@@ -166,7 +166,7 @@ export function StewardInspector({
                     type="button"
                     aria-label={L('删除这条偏好', 'Delete preference')}
                     onClick={() => hub.deletePref.mutate(pref.id)}
-                    className="-my-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-400 opacity-0 transition-opacity hover:bg-zinc-100 hover:text-zinc-800 focus-visible:opacity-100 group-hover/pref:opacity-100 [@media(hover:none)]:opacity-100"
+                    className="-my-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-400 opacity-0 transition-opacity hover:bg-zinc-100 hover:text-zinc-800 focus-visible:opacity-100 group-focus-within/pref:opacity-100 group-hover/pref:opacity-100 [@media(hover:none)]:opacity-100"
                   >
                     <X size={13}/>
                   </button>
@@ -205,7 +205,7 @@ export function StewardInspector({
                             data-testid="steward-log-toggle"
                             disabled={hub.toggleLog.isPending}
                             onClick={() => toggle(entry)}
-                            className={`-my-0.5 shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-zinc-500 transition-opacity hover:bg-zinc-100 hover:text-zinc-900 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 ${reverted ? 'opacity-100' : 'opacity-0 group-hover/log:opacity-100'}`}
+                            className={`-my-0.5 shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-zinc-500 transition-opacity hover:bg-zinc-100 hover:text-zinc-900 focus-visible:opacity-100 group-focus-within/log:opacity-100 [@media(hover:none)]:opacity-100 ${reverted ? 'opacity-100' : 'opacity-0 group-hover/log:opacity-100'}`}
                           >
                             {reverted ? L('恢复', 'Restore') : L('撤销', 'Undo')}
                           </button>

@@ -35,8 +35,8 @@ export function findQuotableBlock(target: Element | null): QuotableBlock | null 
   const pre = element.closest<HTMLElement>('pre');
   if (pre && root.contains(pre)) element = pre;
   else if (element.tagName.toLowerCase() === 'p') {
-    const li = element.closest<HTMLElement>('li');
-    if (li && root.contains(li)) element = li;
+    const ancestor = element.closest<HTMLElement>('li, blockquote');
+    if (ancestor && root.contains(ancestor)) element = ancestor;
   }
   const text = (element.innerText ?? element.textContent ?? '').replace(/\u00a0/g, ' ').trim();
   if (!text) return null;

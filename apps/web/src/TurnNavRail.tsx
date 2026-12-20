@@ -12,6 +12,7 @@ import {
 } from 'react';
 import type { OutputPluginRegistry } from '@agent-dock/agent-dock-shared';
 import { useBi, useLocale } from './i18n';
+import { HOVER_CLOSE_GRACE_MS } from './hover-bridge';
 import { formatUserMessageTime } from './send-time';
 import type { TimelineTurn } from './timeline';
 import {
@@ -647,7 +648,7 @@ export const TurnNavRail = memo(function TurnNavRail({
       hoverDismissTimerRef.current = null;
       setHoverState(null);
       setIsPointerInside(false);
-    }, 90);
+    }, HOVER_CLOSE_GRACE_MS);
   }, [cancelHoverDismiss, stopAutoScroll]);
 
   const openHoverForButton = useCallback(
@@ -1009,6 +1010,8 @@ export const TurnNavRail = memo(function TurnNavRail({
           onMouseEnter={handleRailMouseEnter}
           onMouseDown={cancelHoverDismiss}
           onMouseLeave={scheduleHoverDismiss}
+          onFocusCapture={handleRailMouseEnter}
+          onBlurCapture={scheduleHoverDismiss}
           onClick={() => {
             jumpToTurn(hoveredItem.turnId);
             if (hoverState.anchorKind === 'first') {
@@ -1019,6 +1022,8 @@ export const TurnNavRail = memo(function TurnNavRail({
           }}
           className="pointer-events-auto absolute left-11 z-20 w-[264px] cursor-pointer rounded-xl border border-zinc-200/90 bg-[rgb(var(--elevated))]/95 p-3 shadow-[0_14px_34px_-8px_rgba(0,0,0,.16),0_2px_8px_rgba(0,0,0,.06)] backdrop-blur-md transition-[top] duration-100 ease-out"
         >
+          {/* 零死区透明桥接带：无缝跨过 rail(left:10+w:28=38px) 与浮层(left:44px) 之间的 6px 间隙 */}
+          <span aria-hidden="true" data-turn-nav-bridge="" className="absolute -left-3 inset-y-0 w-3 bg-transparent"/>
           <div className="flex items-center justify-between gap-2 text-[11px] leading-4">
             <div className="flex min-w-0 items-center gap-1.5">
               <span
