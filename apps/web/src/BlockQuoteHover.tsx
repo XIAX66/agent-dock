@@ -12,6 +12,8 @@ import {
   type HoverRect
 } from './hover-bridge';
 import { findQuotableBlock, quotableBlockLabel, type QuotableBlockKind } from './quote-blocks';
+import { captureBlockAnchor } from './inline-annotations';
+import type { QuoteAnchor } from './multi-quote';
 
 interface HoverTarget {
   element: HTMLElement;
@@ -56,7 +58,7 @@ export function BlockQuoteHover({
   containerRef: RefObject<HTMLElement | null>;
   enabled: boolean;
   quotedExcerpts: ReadonlySet<string>;
-  onQuote(text: string, label: string): void;
+  onQuote(text: string, label: string, anchor?: QuoteAnchor): void;
 }) {
   const L = useBi();
   const locale = useLocale();
@@ -170,7 +172,7 @@ export function BlockQuoteHover({
   if (!target || typeof document === 'undefined') return null;
   const label = quotableBlockLabel(target.kind, locale);
   const quoted = quotedExcerpts.has(target.text.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim());
-  const tooltip = quoted ? L('已在引用里', 'Already quoted') : L(`引用此${label}`, `Quote this ${label.toLowerCase()}`);
+  const tooltip = quoted ? L('编辑此段批注', 'Edit annotation') : L(`批注此${label}`, `Annotate this ${label.toLowerCase()}`);
   const btnRect = targetButtonRect(target);
   const bridge = computeHoverBridgeRect(target.triggerRect, btnRect);
   const grace = graceRef.current!;
@@ -200,7 +202,8 @@ export function BlockQuoteHover({
           aria-label={tooltip}
           onMouseDown={event => event.preventDefault()}
           onClick={() => {
-            onQuote(target.text, label);
+            const anchor = captureBlockAnchor(target.element, target.text, 'block');
+            onQuote(target.text, label, anchor);
             setTarget(current => (current ? { ...current } : current));
           }}
           style={{

@@ -727,6 +727,132 @@ html[data-theme="dark"] .ui-kitten-reply-header {
   border-bottom-color: rgb(167 139 250 / .26);
 }
 
+/* ---------- 正文原地批注（低打扰锚点高亮 / 序号角标 / 原地卡片与预览卡） ---------- */
+::highlight(quote-annotation) {
+  background-color: rgba(245, 158, 11, 0.14);
+}
+::highlight(quote-annotation-active) {
+  background-color: rgba(245, 158, 11, 0.28);
+}
+html[data-theme="dark"] ::highlight(quote-annotation) {
+  background-color: rgba(251, 191, 36, 0.16);
+}
+html[data-theme="dark"] ::highlight(quote-annotation-active) {
+  background-color: rgba(251, 191, 36, 0.30);
+}
+
+.ui-annotation-highlight {
+  background-color: transparent;
+  border-bottom: 1.5px solid rgba(217, 119, 6, 0.42);
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+.ui-annotation-highlight-active {
+  border-bottom: 2px solid rgba(217, 119, 6, 0.88);
+}
+html[data-theme="dark"] .ui-annotation-highlight {
+  border-bottom-color: rgba(251, 191, 36, 0.48);
+}
+html[data-theme="dark"] .ui-annotation-highlight-active {
+  border-bottom-color: rgba(251, 191, 36, 0.92);
+}
+@supports not selector(::highlight(quote-annotation)) {
+  .ui-annotation-highlight {
+    background-color: rgba(245, 158, 11, 0.13);
+  }
+  .ui-annotation-highlight-active {
+    background-color: rgba(245, 158, 11, 0.25);
+  }
+  html[data-theme="dark"] .ui-annotation-highlight {
+    background-color: rgba(251, 191, 36, 0.15);
+  }
+  html[data-theme="dark"] .ui-annotation-highlight-active {
+    background-color: rgba(251, 191, 36, 0.28);
+  }
+}
+
+.ui-annotation-badge {
+  border: 1px solid rgba(217, 119, 6, 0.36);
+  background: rgb(var(--amber-50));
+  color: rgb(146 64 14);
+  box-shadow: 0 1px 3px rgba(24, 24, 27, 0.08), 0 0 0 1.5px rgb(var(--bg));
+}
+.ui-annotation-badge:hover {
+  border-color: rgba(217, 119, 6, 0.72);
+  background: rgb(var(--amber-100));
+  color: rgb(120 53 15);
+}
+.ui-annotation-badge-filled {
+  border-color: rgba(217, 119, 6, 0.52);
+  background: rgb(var(--amber-100));
+  color: rgb(120 53 15);
+}
+.ui-annotation-badge-active {
+  border-color: rgb(217 119 6);
+  background: rgb(217 119 6);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(217, 119, 6, 0.32), 0 0 0 2px rgb(var(--bg));
+}
+.ui-annotation-badge-active:hover {
+  border-color: rgb(180 83 9);
+  background: rgb(180 83 9);
+  color: #ffffff;
+}
+html[data-theme="dark"] .ui-annotation-badge {
+  border-color: rgba(251, 191, 36, 0.40);
+  background: rgb(var(--amber-50));
+  color: rgb(252 211 77);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.38), 0 0 0 1.5px rgb(var(--bg));
+}
+html[data-theme="dark"] .ui-annotation-badge:hover {
+  border-color: rgba(251, 191, 36, 0.75);
+  background: rgb(var(--amber-100));
+  color: rgb(254 243 199);
+}
+html[data-theme="dark"] .ui-annotation-badge-filled {
+  border-color: rgba(251, 191, 36, 0.56);
+  background: rgb(var(--amber-100));
+  color: rgb(253 230 138);
+}
+html[data-theme="dark"] .ui-annotation-badge-active {
+  border-color: rgb(245 158 11);
+  background: rgb(245 158 11);
+  color: rgb(23 23 23);
+  box-shadow: 0 2px 10px rgba(245, 158, 11, 0.35), 0 0 0 2px rgb(var(--bg));
+}
+html[data-theme="dark"] .ui-annotation-badge-active:hover {
+  border-color: rgb(251 191 36);
+  background: rgb(251 191 36);
+  color: rgb(23 23 23);
+}
+
+/* 触屏扩大不可见点击热区，视觉保持克制小巧 */
+@media (pointer: coarse), (max-width: 767px) {
+  .ui-annotation-badge::before {
+    content: "";
+    position: absolute;
+    inset: -8px;
+    border-radius: 9999px;
+  }
+}
+
+.ui-annotation-card {
+  animation: ui-popover-in-down var(--dur-base, 180ms) var(--ease-out-expo, ease) backwards;
+}
+html[data-theme="dark"] .ui-annotation-card,
+html[data-theme="dark"] .ui-annotation-preview {
+  border-color: rgb(var(--zinc-300) / 0.8);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.28);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-annotation-card,
+  .ui-annotation-badge,
+  .ui-annotation-highlight {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
 /* 隐藏滚动条但保留滚轮与编程平滑滚动（用于左侧轮次刻度轨道）。 */
 .ui-scrollbar-none {
   scrollbar-width: none;

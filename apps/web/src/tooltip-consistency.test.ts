@@ -74,6 +74,8 @@ const files = [
   'decision-inbox/DecisionInboxPanel.tsx',
   'MultiQuoteSlot.tsx',
   'BlockQuoteHover.tsx',
+  'InlineAnnotationLayer.tsx',
+  'InlineAnnotationEditor.tsx',
   'copilot-hub/WorkstreamsView.tsx',
   'copilot-hub/StewardInspector.tsx',
   'copilot-hub/StewardComposer.tsx',

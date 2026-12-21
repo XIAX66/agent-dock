@@ -269,6 +269,8 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
       'decision-inbox/DecisionInboxPanel.tsx',
       'MultiQuoteSlot.tsx',
       'BlockQuoteHover.tsx',
+      'InlineAnnotationLayer.tsx',
+      'InlineAnnotationEditor.tsx',
       'copilot-hub/WorkstreamsView.tsx',
       'copilot-hub/StewardInspector.tsx',
       'copilot-hub/StewardComposer.tsx',

@@ -84,7 +84,9 @@ import { useElapsedNow } from './useElapsedNow';
 import { SelectionQuotePopover } from './SelectionQuotePopover';
 import { BlockQuoteHover } from './BlockQuoteHover';
 import { MultiQuoteSlot } from './MultiQuoteSlot';
-import { isStewardProposalCard, type DecisionInboxCard } from '@agent-dock/agent-dock-shared';
+import { InlineAnnotationLayer } from './InlineAnnotationLayer';
+import { captureBlockAnchor, computeDocumentInsertIndex, resolveQuoteAnchorInDom } from './inline-annotations';
+import { isStewardProposalCard, type DecisionInboxCard, type WorkstreamsSnapshot } from '@agent-dock/agent-dock-shared';
 import { DecisionInboxCapsule, DecisionInboxPanel } from './decision-inbox/DecisionInboxPanel';
 import { useDecisionInbox } from './decision-inbox/useDecisionInbox';
 import { workstreamsQueryKey } from './copilot-hub/useWorkstreams';
@@ -92,7 +94,19 @@ import { cardKey as inboxCardKey, findTimelineCard } from './decision-inbox/inbo
 import { useHubStore } from './copilot-hub/hub-store';
 import { useHubToast } from './copilot-hub/HubToast';
 import { panelModeFor, useElementWidth, useNarrowViewport } from './copilot-hub/use-element-width';
-import { appendQuoteDraft, loadComposerContext, saveComposerContext, serializeComposerContext, type QuoteDraft, type WorkstreamMention } from './multi-quote';
+import {
+  addQuoteDraftReference,
+  insertQuoteDraft,
+  loadComposerContext,
+  removeQuoteDraft,
+  removeQuoteDraftReference,
+  saveComposerContext,
+  serializeComposerContext,
+  updateQuoteDraft,
+  type QuoteAnchor,
+  type QuoteDraft,
+  type WorkstreamMention
+} from './multi-quote';
 import { OpenWorkspaceButton, OpenerAppIcon } from './OpenWorkspaceButton';
 import { evaluateLocalOpenEligibility, formatOpenPathError, formatOpenWithAppLabel, resolvePreferredOpener, SYSTEM_OPENERS_QUERY_KEY, usePreferredOpenerId, useSystemOpeners } from './system-openers';
 import {
@@ -510,7 +524,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   const companion = useCompanion();
   const { setSession, closeTab } = useDockStore();
   const secondary = pane === 'secondary';
-  const [prompt, setPrompt] = useState(() => loadSessionDraft(getBrowserDraftStorage(), session.id)); const [composerReferences, setComposerReferences] = useState<ComposerReference[]>([]); const [quoteDrafts, setQuoteDrafts] = useState<QuoteDraft[]>(() => loadComposerContext(session.id).drafts); const [workstreamMentions, setWorkstreamMentions] = useState<WorkstreamMention[]>(() => loadComposerContext(session.id).mentions); const [quoteFlashId, setQuoteFlashId] = useState<string>(); const [paperQuote, setPaperQuote] = useState<PaperQuotePayload>(); const [sendMode, setSendMode] = useState<SendMode>('queue');
+  const [prompt, setPrompt] = useState(() => loadSessionDraft(getBrowserDraftStorage(), session.id)); const [composerReferences, setComposerReferences] = useState<ComposerReference[]>([]); const [quoteDrafts, setQuoteDrafts] = useState<QuoteDraft[]>(() => loadComposerContext(session.id).drafts); const [workstreamMentions, setWorkstreamMentions] = useState<WorkstreamMention[]>(() => loadComposerContext(session.id).mentions); const [quoteFlashId, setQuoteFlashId] = useState<string>(); const [activeAnnotationId, setActiveAnnotationId] = useState<string>(); const [focusQuoteRequest, setFocusQuoteRequest] = useState<{ id: string; nonce: number }>(); const hasManualQuoteOrderRef = useRef(false); const [paperQuote, setPaperQuote] = useState<PaperQuotePayload>(); const [sendMode, setSendMode] = useState<SendMode>('queue');
   const composerContextSessionRef = useRef(session.id);
   useEffect(() => {
     if (composerContextSessionRef.current === session.id) return;
@@ -518,8 +532,19 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     const stored = loadComposerContext(session.id);
     setQuoteDrafts(stored.drafts);
     setWorkstreamMentions(stored.mentions);
+    setActiveAnnotationId(undefined);
+    setFocusQuoteRequest(undefined);
+    hasManualQuoteOrderRef.current = false;
     setPaperQuote(undefined);
   }, [session.id]);
+  useEffect(() => {
+    if (activeAnnotationId && !quoteDrafts.some(item => item.id === activeAnnotationId)) {
+      setActiveAnnotationId(undefined);
+    }
+    if (quoteDrafts.length === 0) {
+      hasManualQuoteOrderRef.current = false;
+    }
+  }, [activeAnnotationId, quoteDrafts]);
   useEffect(() => { saveComposerContext(session.id, quoteDrafts, workstreamMentions); }, [session.id, quoteDrafts, workstreamMentions]);
   const quotedExcerpts = useMemo(() => new Set(quoteDrafts.map(item => item.excerpt)), [quoteDrafts]);
   const [optimisticMessages, setOptimisticMessages] = useState<OptimisticMessage[]>(() => [
@@ -1241,7 +1266,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       setOptimisticMessages(current => [...current, { id: variables.optimisticId, prompt: variables.message, createdAt: new Date().toISOString(), placement: variables.placement, ...(variables.mode === 'interrupt' ? { interrupting: true } : {}) }]);
       setPrompt('');
       setComposerReferences([]);
-      if (variables.context) { setQuoteDrafts([]); setWorkstreamMentions([]); }
+      if (variables.context) { setQuoteDrafts([]); setWorkstreamMentions([]); setActiveAnnotationId(undefined); }
       setSendMode('queue');
     },
     onSuccess: (result, variables) => {
@@ -1780,24 +1805,98 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     }
   });
 
-  const handleQuoteReply = (text: string, label?: string) => {
+  const handleQuoteReply = useCallback((text: string, label?: string, anchor?: QuoteAnchor) => {
     const normalized = normalizeQuotedText(text);
     if (!normalized) return;
-    // 累加不覆盖：每次引用都追加到多段引用构造器末尾，同文去重时闪烁提示已有条目。
+    // 累加不覆盖：默认按正文阅读顺序插入（若用户尚未手动拖拽改序），同锚点同文去重并重新展开原地批注。
     let duplicateId: string | undefined;
+    let openedId: string | undefined;
+    const contentEl = timelineScroll.contentRef.current;
+
     setQuoteDrafts(current => {
-      const result = appendQuoteDraft(current, normalized, label);
+      let insertIndex: number | undefined;
+      if (anchor && !hasManualQuoteOrderRef.current && contentEl && current.length > 0) {
+        const candidateAnchor = resolveQuoteAnchorInDom(contentEl, {
+          id: '__candidate__',
+          excerpt: normalized,
+          reply: '',
+          anchor
+        });
+        if (candidateAnchor) {
+          const existingPositions = current.map((item, idx) => {
+            const resolved = resolveQuoteAnchorInDom(contentEl, item);
+            return resolved
+              ? { documentOrderY: resolved.documentOrderY, documentOrderX: resolved.documentOrderX }
+              : { documentOrderY: Number.MAX_SAFE_INTEGER - (current.length - idx), documentOrderX: 0 };
+          });
+          insertIndex = computeDocumentInsertIndex(existingPositions, candidateAnchor);
+        }
+      }
+      const result = insertQuoteDraft(current, normalized, { label, anchor, insertIndex });
       duplicateId = result.duplicateId;
+      openedId = result.addedId ?? result.duplicateId;
       return result.drafts;
     });
+
     requestAnimationFrame(() => {
+      if (openedId) {
+        setActiveAnnotationId(openedId);
+      }
       if (duplicateId) {
         setQuoteFlashId(duplicateId);
-        hubToast.show(L('这段已经在引用里了', 'Already quoted'));
         setTimeout(() => setQuoteFlashId(current => current === duplicateId ? undefined : current), 900);
       }
     });
-  };
+  }, [timelineScroll]);
+
+  const handleUpdateQuoteDraft = useCallback((draftId: string, patch: Partial<QuoteDraft>) => {
+    setQuoteDrafts(current => updateQuoteDraft(current, draftId, patch));
+  }, []);
+
+  const handleAddQuoteReference = useCallback((draftId: string, reference: ComposerReference) => {
+    setQuoteDrafts(current => addQuoteDraftReference(current, draftId, reference));
+  }, []);
+
+  const handleRemoveQuoteReference = useCallback((draftId: string, referenceId: string) => {
+    setQuoteDrafts(current => removeQuoteDraftReference(current, draftId, referenceId));
+  }, []);
+
+  const handleDeleteQuoteDraft = useCallback((draftId: string) => {
+    setQuoteDrafts(current => removeQuoteDraft(current, draftId));
+    setActiveAnnotationId(current => (current === draftId ? undefined : current));
+  }, []);
+
+  const handleReorderQuoteDrafts = useCallback((next: QuoteDraft[]) => {
+    hasManualQuoteOrderRef.current = true;
+    setQuoteDrafts(next);
+  }, []);
+
+  const handleAddWorkstreamMention = useCallback((mention: WorkstreamMention) => {
+    setWorkstreamMentions(current => (
+      current.some(item => item.id === mention.id)
+        ? current.map(item => (item.id === mention.id ? mention : item))
+        : [...current, mention].slice(-4)
+    ));
+  }, []);
+
+  const handleJumpToQuoteInComposer = useCallback((draftId: string) => {
+    setFocusQuoteRequest(prev => ({ id: draftId, nonce: (prev?.nonce ?? 0) + 1 }));
+    setQuoteFlashId(draftId);
+    setTimeout(() => setQuoteFlashId(current => (current === draftId ? undefined : current)), 900);
+  }, []);
+
+  const handleLocateInlineAnnotation = useCallback((draftId: string) => {
+    const contentEl = timelineScroll.contentRef.current;
+    const containerEl = timelineScroll.containerRef.current;
+    const draft = quoteDrafts.find(item => item.id === draftId);
+    if (contentEl && containerEl && draft) {
+      const resolved = resolveQuoteAnchorInDom(contentEl, draft);
+      if (resolved?.range) {
+        scrollMatchIntoView(containerEl, resolved.range);
+      }
+    }
+    setActiveAnnotationId(draftId);
+  }, [quoteDrafts, timelineScroll]);
 
   const sessionContextMenuScopeRef = useRef<SessionContextMenuScope | null>(null);
   sessionContextMenuScopeRef.current = {
@@ -1864,7 +1963,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       get remoteOnlyReason() { return sessionContextMenuScopeRef.current!.remoteOnlyReason; },
       get openers() { return sessionContextMenuScopeRef.current!.openers; },
       onRefreshOpeners: () => sessionContextMenuScopeRef.current?.onRefreshOpeners?.(),
-      onQuoteReply: (text, label) => sessionContextMenuScopeRef.current?.onQuoteReply(text, label),
+      onQuoteReply: (text, label, anchor) => sessionContextMenuScopeRef.current?.onQuoteReply(text, label, anchor),
       onRefillInput: text => sessionContextMenuScopeRef.current?.onRefillInput(text),
       onSearchInSession: query => sessionContextMenuScopeRef.current?.onSearchInSession(query),
       onExportSelectionImage: payload => sessionContextMenuScopeRef.current?.onExportSelectionImage(payload),
@@ -2033,6 +2132,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
         setComposerReferences([]);
         setQuoteDrafts([]);
         setWorkstreamMentions([]);
+        setActiveAnnotationId(undefined);
         setActionError(undefined);
         draftWriter.cancel();
         clearSessionDraft(getBrowserDraftStorage(), session.id);
@@ -2638,11 +2738,8 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
           phoneCallbacks.onToast(L('已填入输入框', 'Filled into input'));
           return;
         }
-        handleQuoteReply(blockText, blockLabel);
-        phoneCallbacks.onToast(
-          L(`已加入引用 · 第 ${quoteDrafts.length + 1} 段`, `Added quote #${quoteDrafts.length + 1}`),
-          () => setQuoteDrafts(cur => cur.filter(item => item.excerpt !== blockText))
-        );
+        const anchor = captureBlockAnchor(block?.element ?? assistantEl, blockText, block ? 'block' : 'full');
+        handleQuoteReply(blockText, blockLabel, anchor);
       },
       onCopyPlain: () => {
         void copyText(plainText).then(() => phoneCallbacks.onToast(L('已复制纯文本', 'Copied plain text')));
@@ -2677,7 +2774,6 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     mainNeedsRestart,
     onSideChat,
     phoneCallbacks,
-    quoteDrafts.length,
     quotedExcerpts,
     selectableShareItems.length,
     session
@@ -2746,15 +2842,12 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       if (g.armed && phoneCallbacks) {
         const blockText = (g.blockEl.textContent ?? '').trim().slice(0, 600);
         if (blockText) {
-          handleQuoteReply(blockText, L('右滑引用', 'Swipe quote'));
-          phoneCallbacks.onToast(
-            L(`已加入引用 · 第 ${quoteDrafts.length + 1} 段`, `Added quote #${quoteDrafts.length + 1}`),
-            () => setQuoteDrafts(cur => cur.filter(item => item.excerpt !== blockText))
-          );
+          const anchor = captureBlockAnchor(g.blockEl, blockText, 'block');
+          handleQuoteReply(blockText, L('右滑引用', 'Swipe quote'), anchor);
         }
       }
     }
-  }, [L, handleQuoteReply, phoneCallbacks, quoteDrafts.length]);
+  }, [L, handleQuoteReply, phoneCallbacks]);
 
   const openPhoneMoreSheet = useCallback(() => {
     if (!phoneCallbacks) return;
@@ -3286,7 +3379,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       {actionError && <div className="flex items-center border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700"><span className="min-w-0 truncate">{actionError}</span><button className="ml-2 shrink-0" onClick={() => setActionError(undefined)} aria-label={L("关闭错误提示", "Dismiss error")}><X size={13}/></button></div>}
       <div className="relative flex min-h-0 flex-1 overflow-x-clip">
         <div className="flex min-w-0 flex-1 flex-col">
-      <div ref={timelineWrapperRef} className="relative min-h-0 flex-1"><div ref={timelineScroll.containerRef} onScroll={timelineScroll.onScroll} onPointerDown={isPhoneShell ? handleTimelinePointerDown : undefined} onPointerMove={isPhoneShell ? handleTimelinePointerMove : undefined} onPointerUp={isPhoneShell ? endTimelinePointer : undefined} onPointerCancel={isPhoneShell ? endTimelinePointer : undefined} onContextMenu={isPhoneShell ? event => { const target = event.target as Element | null; if (target && (target.closest('[data-assistant-output]') || target.closest('.ui-user-bubble')) && !target.closest('button, a, input, textarea, [data-confirm-card], [data-ask-card]')) { event.preventDefault(); event.stopPropagation(); triggerPhoneLongPress(target); } } : undefined} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('[data-timeline-disclosure]')) timelineScroll.pauseFollowing(); }} className="absolute inset-0 overscroll-contain overflow-y-auto [overflow-anchor:none]"><div ref={timelineScroll.contentRef} data-enter-static={enteredWhileEventsLoading ? '' : undefined} className={`${enteredWhileEventsLoading ? '' : 'ui-timeline-fade'} mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6 sm:py-8 ${shareSelectMode ? 'pb-24 sm:pb-24' : ''} ${!events.isPending && !timeline.length ? 'flex min-h-full flex-col justify-center' : ''}`}>
+      <div ref={timelineWrapperRef} className="relative min-h-0 flex-1"><div ref={timelineScroll.containerRef} onScroll={timelineScroll.onScroll} onPointerDown={isPhoneShell ? handleTimelinePointerDown : undefined} onPointerMove={isPhoneShell ? handleTimelinePointerMove : undefined} onPointerUp={isPhoneShell ? endTimelinePointer : undefined} onPointerCancel={isPhoneShell ? endTimelinePointer : undefined} onContextMenu={isPhoneShell ? event => { const target = event.target as Element | null; if (target && (target.closest('[data-assistant-output]') || target.closest('.ui-user-bubble')) && !target.closest('button, a, input, textarea, [data-confirm-card], [data-ask-card]')) { event.preventDefault(); event.stopPropagation(); triggerPhoneLongPress(target); } } : undefined} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('[data-timeline-disclosure]')) timelineScroll.pauseFollowing(); }} className="absolute inset-0 overscroll-contain overflow-y-auto [overflow-anchor:none]"><div ref={timelineScroll.contentRef} data-enter-static={enteredWhileEventsLoading ? '' : undefined} className={`relative ${enteredWhileEventsLoading ? '' : 'ui-timeline-fade'} mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6 sm:py-8 ${shareSelectMode ? 'pb-24 sm:pb-24' : ''} ${!events.isPending && !timeline.length ? 'flex min-h-full flex-col justify-center' : ''}`}>
         {shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length) ?<div className="space-y-5"><div className="h-4 w-3/4 ui-skeleton rounded bg-zinc-200"/><div className="h-4 w-1/2 ui-skeleton rounded bg-zinc-200"/><div className="h-20 ui-skeleton rounded-xl bg-zinc-100"/></div> : (timeline.length || visibleRecoveryCards.length > 0) ? <>{session.systemPrompt?.trim() && <div data-search-item-key={SYSTEM_PROMPT_SEARCH_KEY} data-search-active={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'true' : undefined} className={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'ui-search-active-item' : undefined}><SystemPromptBubble prompt={session.systemPrompt.trim()} forceOpen={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY}/></div>}{(() => {
           const matchedRecoveryIds = new Set<string>();
           const usageTurnByTaskId = new Map<string, NonNullable<typeof effectiveSessionUsage>['turns'][number]>();
@@ -3509,6 +3602,28 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
             {visibleRecoveryCards.filter(rec => !matchedRecoveryIds.has(rec.id)).map(renderRecoveryCard)}
           </>;
         })()}{showFirstOutputPlaceholder && <ActivityPanel groups={[]} sessionId={session.id} ongoing sessionState={session.state} modelLabel={outputLabel} startedAt={timeline[latestUserIndex]?.timestamp}/>}</> : isMain ? <CompanionWelcome onPick={text => { setPrompt(text); requestAnimationFrame(() => composerTextarea.current?.focus()); }}/> : <div className="ui-empty-state flex flex-col items-center justify-center text-center"><div className="grid h-12 w-12 place-items-center rounded-2xl border border-zinc-200/80 bg-white/80 text-zinc-600 shadow-[0_3px_12px_rgba(24,24,27,.05)]"><MessageSquare size={19}/></div><p className="mt-5 text-[12px] font-medium tracking-[.08em] text-zinc-400">{L("工作区已就绪", "Workspace Ready")}</p><h2 className="mt-1.5 text-[18px] font-semibold tracking-tight text-zinc-800">{L("从一个问题开始", "Start with a question")}</h2><p className="mt-2 max-w-xs leading-5 text-xs text-zinc-500">{L("让 Agent 检查代码、实现改动或讲解当前项目。", "Ask the Agent to inspect code, implement changes, or explain this project.")}</p><div className="mt-6 flex max-w-sm flex-wrap justify-center gap-2">{getSessionStarterPrompts(locale).map(suggestion => <button key={suggestion.id} type="button" onClick={() => { if (composerTextarea.current) composerTextarea.current.setValue(suggestion.prompt); else setPrompt(suggestion.prompt); requestAnimationFrame(() => composerTextarea.current?.focus()); }} className="rounded-full border border-zinc-200/90 bg-white/75 px-3 py-1.5 text-[12px] text-zinc-600 transition-colors hover:border-zinc-300 hover:bg-white hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50">{suggestion.label}</button>)}</div></div>}
+        <InlineAnnotationLayer
+          paneKey={`annotation:${searchPaneKey}`}
+          sessionId={session.id}
+          containerRef={timelineScroll.containerRef}
+          contentRef={timelineScroll.contentRef}
+          drafts={quoteDrafts}
+          activeDraftId={activeAnnotationId}
+          enabled={!shareSelectMode && !session.archivedAt && !mainNeedsRestart}
+          layoutSignature={`${timelineTurns.length}:${timeline.length}:${timeline.at(-1)?.data?.text?.length ?? 0}:${sessionBusy ? '1' : '0'}:${shareSelectMode ? '1' : '0'}`}
+          skills={skills.data ?? []}
+          advertisedCommands={advertisedCommands}
+          builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []}
+          workstreams={qc.getQueryData<WorkstreamsSnapshot>(workstreamsQueryKey)?.workstreams}
+          onActiveDraftChange={setActiveAnnotationId}
+          onUpdateDraft={handleUpdateQuoteDraft}
+          onAddReference={handleAddQuoteReference}
+          onRemoveReference={handleRemoveQuoteReference}
+          onAddWorkstreamMention={handleAddWorkstreamMention}
+          onDeleteDraft={handleDeleteQuoteDraft}
+          onJumpToComposer={handleJumpToQuoteInComposer}
+          onSubmitAll={() => submit(composerTextarea.current?.getValue() ?? prompt)}
+        />
         </div></div><ExitGate open={searchOpen} ms={150}><TimelineSearchBar inputRef={searchInputRef} query={searchQuery} hasQuery={Boolean(normalizeSearchQuery(searchQuery))} activeIndex={clampedSearchIndex} total={searchMatches.length} onQueryChange={next => { setSearchQuery(next); setSearchIndex(0); }} onNext={goToNextMatch} onPrev={goToPrevMatch} onClear={() => { setSearchQuery(''); setSearchIndex(0); }} onClose={closeTimelineSearch}/></ExitGate>
         <ExitGate open={shareSelectMode} ms={150}>
           <div
@@ -3629,7 +3744,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
             onPauseFollowing={timelineScroll.pauseFollowing}
           />
         )}
-        <ExitGate open={showScrollToBottom && !shareSelectMode} ms={150}><div className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center ${inboxCapsuleVisible ? 'bottom-[52px]' : 'bottom-3'}`}><button type="button" onClick={timelineScroll.scrollToBottom} className="ui-fab-in ui-press pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-zinc-200 bg-white text-zinc-600 shadow-[0_6px_18px_rgba(0,0,0,.13)] hover:-translate-y-0.5 hover:border-zinc-300 hover:text-zinc-900 active:scale-95" aria-label={L("回到最新消息", "Jump to latest")}><ArrowDown size={15}/></button></div></ExitGate><SelectionQuotePopover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode} canQuote={!session.archivedAt && !mainNeedsRestart} quoteCount={quoteDrafts.length} onQuote={text => handleQuoteReply(text, L('划词', 'Selection'))} onExportImage={payload => setSelectionExportPayload(payload)}/>{!isPhoneShell && <BlockQuoteHover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode && !session.archivedAt && !mainNeedsRestart} quotedExcerpts={quotedExcerpts} onQuote={(text, label) => handleQuoteReply(text, label)}/>}
+        <ExitGate open={showScrollToBottom && !shareSelectMode} ms={150}><div className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center ${inboxCapsuleVisible ? 'bottom-[52px]' : 'bottom-3'}`}><button type="button" onClick={timelineScroll.scrollToBottom} className="ui-fab-in ui-press pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-zinc-200 bg-white text-zinc-600 shadow-[0_6px_18px_rgba(0,0,0,.13)] hover:-translate-y-0.5 hover:border-zinc-300 hover:text-zinc-900 active:scale-95" aria-label={L("回到最新消息", "Jump to latest")}><ArrowDown size={15}/></button></div></ExitGate><SelectionQuotePopover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode} canQuote={!session.archivedAt && !mainNeedsRestart} quoteCount={quoteDrafts.length} onQuote={(text, anchor) => handleQuoteReply(text, L('划词', 'Selection'), anchor)} onExportImage={payload => setSelectionExportPayload(payload)}/>{!isPhoneShell && <BlockQuoteHover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode && !session.archivedAt && !mainNeedsRestart} quotedExcerpts={quotedExcerpts} onQuote={(text, label, anchor) => handleQuoteReply(text, label, anchor)}/>}
         </div>
       {!session.archivedAt && prompt.length > MAX_DRAFT_CHARS && <div role="status" className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-center text-[12px] text-amber-700">{L("草稿超过", "Draft exceeds ")} {MAX_DRAFT_CHARS.toLocaleString()}  {L("字符，超出部分不会保存，刷新后会丢失。", " chars; the excess will not be saved across refresh.")}</div>}
       {isRemoteNodeOffline ? (
@@ -3666,7 +3781,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               </button>
             </div>
             : <div className="border-t border-zinc-200 bg-white/75 px-4 py-3 text-center text-xs text-zinc-500">{L("该会话已归档，仅支持查看。", "This session is archived and read-only.")}</div>
-        : <Composer sessionId={session.id} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : (orchestratorMode === 'on' || orchestratorMode === 'once') ? { placeholder: <SuperagentPlaceholder mode={orchestratorMode}/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} hasContext={quoteDrafts.length > 0 || workstreamMentions.length > 0} phoneKeyboardOpen={Boolean(phoneCallbacks?.keyboardOpen)} aboveSlot={isPhoneShell ? phoneInboxCapsule : (inboxCapsuleVisible ? <DecisionInboxCapsule activeCount={decisionInbox.active.length} readyCount={decisionInbox.ready.length} sending={decisionInbox.batch.isPending} onOpen={() => setInboxOpen(true)} onSend={() => sendInboxCards(decisionInbox.ready)}/> : undefined)} contextSlot={<MultiQuoteSlot drafts={quoteDrafts} mentions={workstreamMentions} flashId={quoteFlashId} onChange={setQuoteDrafts} onMentionsChange={setWorkstreamMentions} onFocusEditor={() => composerTextarea.current?.focus()} onSubmit={() => submit(composerTextarea.current?.getValue() ?? prompt)} onCleared={previous => hubToast.show(L(`已清空 ${previous.length} 段引用`, `Cleared ${previous.length} quotes`), { undo: () => setQuoteDrafts(previous) })}/>} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={resolvedCurrentModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
+        : <Composer sessionId={session.id} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : (orchestratorMode === 'on' || orchestratorMode === 'once') ? { placeholder: <SuperagentPlaceholder mode={orchestratorMode}/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} hasContext={quoteDrafts.length > 0 || workstreamMentions.length > 0} phoneKeyboardOpen={Boolean(phoneCallbacks?.keyboardOpen)} aboveSlot={isPhoneShell ? phoneInboxCapsule : (inboxCapsuleVisible ? <DecisionInboxCapsule activeCount={decisionInbox.active.length} readyCount={decisionInbox.ready.length} sending={decisionInbox.batch.isPending} onOpen={() => setInboxOpen(true)} onSend={() => sendInboxCards(decisionInbox.ready)}/> : undefined)} contextSlot={<MultiQuoteSlot drafts={quoteDrafts} mentions={workstreamMentions} flashId={quoteFlashId} activeDraftId={activeAnnotationId} focusRequest={focusQuoteRequest} onChange={setQuoteDrafts} onReorder={handleReorderQuoteDrafts} onRemoveReference={handleRemoveQuoteReference} onLocateInline={handleLocateInlineAnnotation} onMentionsChange={setWorkstreamMentions} onFocusEditor={() => composerTextarea.current?.focus()} onSubmit={() => submit(composerTextarea.current?.getValue() ?? prompt)} onCleared={previous => { setActiveAnnotationId(undefined); hubToast.show(L(`已清空 ${previous.length} 段引用`, `Cleared ${previous.length} quotes`), { undo: () => setQuoteDrafts(previous) }); }}/>} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={resolvedCurrentModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
         </div>
         {!isPhoneShell && inboxEnabled && inboxOpen && (
           <DecisionInboxPanel
