@@ -87,7 +87,7 @@ describe('多段引用构造器', () => {
     const text = serializeComposerContext(quotes, [{ id: 'ws_1', title: '收件箱' }], '  总补充说明 ');
     expect(text).toBe([
       '@事项「收件箱」(ws_1)',
-      '> 第一行\n>\n> 第二行\n这里要改',
+      '> 第一行\n>\n> 第二行\n\n这里要改',
       '> 只引用不批注',
       '---\n总补充说明'
     ].join('\n\n'));

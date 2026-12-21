@@ -14,6 +14,7 @@ import {
 import { bi } from '../../i18n';
 import { copyText } from '../../session-context-menu';
 import { findMessageContextMeta } from '../dom-registries';
+import { captureBlockAnchor } from '../../inline-annotations';
 import { findQuotableBlock, quotableBlockLabel } from '../../quote-blocks';
 import type { ContextMenuEntry, ContextMenuEnvironment, ContextMenuPoint, ContextMenuSpec } from '../types';
 
@@ -102,22 +103,24 @@ export function resolveMessageTurnContextMenu(params: {
       if (block) {
         const zhLabel = quotableBlockLabel(block.kind, 'zh-CN');
         const enLabel = quotableBlockLabel(block.kind, 'en-US');
+        const blockAnchor = captureBlockAnchor(block.element, block.text, 'block');
         entries.push({
           kind: 'item',
           id: 'msg-quote-block',
           testId: 'cm-msg-quote-block',
-          label: bi(`引用此${zhLabel}`, `Quote This ${enLabel}`, locale),
+          label: bi(`批注此${zhLabel}`, `Annotate This ${enLabel}`, locale),
           icon: TextQuote,
-          onSelect: () => scope.onQuoteReply(block.text, bi(zhLabel, enLabel, locale))
+          onSelect: () => scope.onQuoteReply(block.text, bi(zhLabel, enLabel, locale), blockAnchor)
         });
       }
+      const fullAnchor = captureBlockAnchor(assistantEl ?? contentRoot, rawMarkdown, 'full');
       entries.push({
         kind: 'item',
         id: 'msg-quote-full',
         testId: 'cm-msg-quote-full',
         label: bi('引用整条回复', 'Quote Full Reply', locale),
         icon: CornerDownRight,
-        onSelect: () => scope.onQuoteReply(rawMarkdown)
+        onSelect: () => scope.onQuoteReply(rawMarkdown, undefined, fullAnchor)
       });
     }
   }

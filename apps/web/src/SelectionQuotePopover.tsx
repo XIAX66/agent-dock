@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { CornerDownRight, ImageDown } from 'lucide-react';
+import { ImageDown, MessageSquarePlus } from 'lucide-react';
 import {
   computeSelectionPopoverPosition,
   resolveAssistantSelection,
   type SelectionPopoverPosition,
   type SelectionQuoteTarget
 } from './selection-quote';
+import { captureSelectionAnchor } from './inline-annotations';
+import type { QuoteAnchor } from './multi-quote';
 import {
   extractSelectionMarkdown,
   type SelectionExportPayload
@@ -35,9 +37,9 @@ export function SelectionQuotePopover({
   containerRef: RefObject<HTMLElement | null>;
   enabled?: boolean;
   canQuote?: boolean;
-  /** 已累加的引用段数：> 0 时按钮提示「加入引用 · 第 N 段」，强化累加不覆盖的心智。 */
+  /** 已累加的引用段数：> 0 时按钮提示「添加批注 · #N」，强化累加不覆盖与原地批注心智。 */
   quoteCount?: number;
-  onQuote(text: string): void;
+  onQuote(text: string, anchor?: QuoteAnchor): void;
   onExportImage?(payload: SelectionExportPayload): void;
 }) {
   const L = useBi();
@@ -209,14 +211,15 @@ export function SelectionQuotePopover({
           onMouseDown={event => event.preventDefault()}
           onClick={() => {
             const quoted = target.text;
+            const anchor = captureSelectionAnchor(window.getSelection(), containerRef.current);
             dismiss();
             window.getSelection()?.removeAllRanges();
-            onQuote(quoted);
+            onQuote(quoted, anchor);
           }}
           className={`flex items-center gap-1.5 whitespace-nowrap rounded-full font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-900 active:scale-[0.98] ${isPhoneShell ? 'h-10 px-3.5 text-[13.5px]' : 'h-7 px-2.5 text-[12px]'}`}
         >
-          <CornerDownRight size={13} className="shrink-0 text-zinc-500" />
-          <span>{quoteCount > 0 ? L(`加入引用 · 第 ${quoteCount + 1} 段`, `Add quote · #${quoteCount + 1}`) : L("引用回复", "Quote Reply")}</span>
+          <MessageSquarePlus size={13} className="shrink-0 text-amber-600" />
+          <span>{quoteCount > 0 ? L(`添加批注 · #${quoteCount + 1}`, `Annotate · #${quoteCount + 1}`) : L("原地批注", "Annotate")}</span>
         </button>
       )}
       {canQuote && onExportImage && (

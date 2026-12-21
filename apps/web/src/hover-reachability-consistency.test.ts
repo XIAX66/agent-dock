@@ -53,6 +53,19 @@ describe('悬浮交互按钮防死区一致性守卫', () => {
     expect(src).toContain('onMouseLeave={scheduleHoverDismiss}');
   });
 
+  it('InlineAnnotationLayer 序号角标预览卡使用 hover-bridge 零死区桥接、标准宽限与成对 enter/leave/focus 处理', () => {
+    const src = readFileSync(join(sourceDir, 'InlineAnnotationLayer.tsx'), 'utf8');
+    expect(src).toContain('computeHoverBridgeRect');
+    expect(src).toContain('isPointInHoverCorridor');
+    expect(src).toContain('createHoverGraceController');
+    expect(src).toContain('HOVER_CLOSE_GRACE_MS');
+    expect(src).toContain('data-annotation-preview-bridge');
+    expect(src).toContain('onPointerEnter=');
+    expect(src).toContain('onPointerLeave=');
+    expect(src).toContain('onFocusCapture=');
+    expect(src).toContain('onBlurCapture=');
+  });
+
   it('全仓所有使用 createPortal 且绑定离开事件（onPointerLeave/onMouseLeave）的浮层必须成对绑定进入保活事件', () => {
     const offenders: string[] = [];
     for (const file of collectTsxFiles(sourceDir)) {

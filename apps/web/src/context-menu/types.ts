@@ -1,5 +1,6 @@
 import type { ComponentType, ReactNode } from 'react';
 import type { Locale, SystemOpenersResponse } from '@agent-dock/agent-dock-shared';
+import type { QuoteAnchor } from '../multi-quote';
 import type { SelectionExportPayload } from '../selection-image-export';
 import type { TraceDetailLevel, TraceImageScope } from '../trace-image-export-model';
 
@@ -93,7 +94,7 @@ export interface SessionContextMenuScope {
   remoteOnlyReason?: 'remote_node' | 'ssh';
   openers?: SystemOpenersResponse;
   onRefreshOpeners?(): void;
-  onQuoteReply(text: string, label?: string): void;
+  onQuoteReply(text: string, label?: string, anchor?: QuoteAnchor): void;
   onRefillInput(text: string): void;
   onSearchInSession(query: string): void;
   onExportSelectionImage(payload: SelectionExportPayload): void;

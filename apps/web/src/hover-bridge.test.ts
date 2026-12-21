@@ -32,6 +32,25 @@ describe('hover-bridge（悬浮交互防死区原语）', () => {
     expect(bridge.right).toBeGreaterThanOrEqual(popover.right);
   });
 
+  it('computeHoverBridgeRect 与 isPointInHoverCorridor 消除角标与上下预览卡之间的垂直间隙死区', () => {
+    const badge: HoverRect = { left: 520, right: 540, top: 300, bottom: 320 };
+    const cardAbove: HoverRect = { left: 370, right: 690, top: 140, bottom: 292 };
+    const bridgeAbove = computeHoverBridgeRect(badge, cardAbove, { overlapPx: 3, padX: 4, padY: 4 });
+    // 桥接层向下无缝贴合角标顶缘，彻底消除 8px 垂直死区
+    expect(bridgeAbove.bottom).toBeGreaterThanOrEqual(badge.top);
+    expect(bridgeAbove.top).toBeLessThanOrEqual(cardAbove.top);
+    // 鼠标从角标顶缘垂直与斜向滑向预览卡左右角全程不断链
+    expect(isPointInHoverCorridor({ x: 530, y: 296 }, { x: 530, y: 302 }, badge, cardAbove)).toBe(true);
+    expect(isPointInHoverCorridor({ x: 460, y: 295 }, { x: 530, y: 302 }, badge, cardAbove)).toBe(true);
+
+    const cardBelow: HoverRect = { left: 370, right: 690, top: 328, bottom: 480 };
+    const bridgeBelow = computeHoverBridgeRect(badge, cardBelow, { overlapPx: 3, padX: 4, padY: 4 });
+    expect(bridgeBelow.top).toBeLessThanOrEqual(badge.bottom);
+    expect(bridgeBelow.bottom).toBeGreaterThanOrEqual(cardBelow.bottom);
+    expect(isPointInHoverCorridor({ x: 530, y: 324 }, { x: 530, y: 318 }, badge, cardBelow)).toBe(true);
+    expect(isPointInHoverCorridor({ x: 600, y: 325 }, { x: 530, y: 318 }, badge, cardBelow)).toBe(true);
+  });
+
   it('isPointInHoverCorridor 沿水平直线与多行斜线轨迹移向按钮全程不断链', () => {
     // 路径 1：第一行水平左移跨过 6px gutter（x=318, 316, 314, 305）
     const horizontal: HoverPoint[] = [

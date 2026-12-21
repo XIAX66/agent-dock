@@ -54,10 +54,10 @@ export const MobileLongPressMenu = memo(function MobileLongPressMenu({
           id: 'quote',
           testId: 'mobile-lp-quote',
           label: payload.alreadyQuoted
-            ? L('已在引用中', 'Already quoted')
+            ? L('编辑此段批注', 'Edit annotation')
             : payload.role === 'user'
               ? L('重新填入输入框', 'Refill into input')
-              : L('引用此段', 'Quote this block'),
+              : L('原地批注此段', 'Annotate this block'),
           icon: <TextQuote size={18} className="text-zinc-500"/>,
           onSelect: () => { onClose(); payload.onQuote(); }
         }]

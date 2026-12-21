@@ -1,5 +1,6 @@
 import { Code2, Copy, CornerDownRight, Globe, ImageDown, Search } from 'lucide-react';
 import { bi } from '../../i18n';
+import { captureSelectionAnchor } from '../../inline-annotations';
 import { extractSelectionMarkdown } from '../../selection-image-export';
 import { copyText } from '../../session-context-menu';
 import { shortcutLabel } from '../../useShortcuts';
@@ -38,8 +39,9 @@ export function resolveSelectionContextMenu(params: {
     scope && (target.closest('[data-timeline-turn]') || commonEl?.closest('[data-timeline-turn]'))
   );
 
-  // 提前在菜单打开瞬间快照 Markdown 选区（防止点击动作期间选区改变）
+  // 提前在菜单打开瞬间快照 Markdown 选区与正文锚点（防止点击动作期间选区改变）
   const mdPayload = inMarkdownArea ? extractSelectionMarkdown(selection, rawText) : null;
+  const capturedAnchor = inTimeline ? captureSelectionAnchor(selection, null) : undefined;
   const singleLineSearchable = !trimmed.includes('\n') && trimmed.length <= 120;
 
   const entries: ContextMenuEntry[] = [];
@@ -50,11 +52,11 @@ export function resolveSelectionContextMenu(params: {
       kind: 'item',
       id: 'sel-quote',
       testId: 'cm-sel-quote',
-      label: bi('引用到输入框', 'Quote to Input', locale),
+      label: bi('原地批注引用', 'Annotate Selection', locale),
       icon: CornerDownRight,
       onSelect: () => {
         window.getSelection()?.removeAllRanges();
-        scope.onQuoteReply(trimmed);
+        scope.onQuoteReply(trimmed, bi('划词', 'Selection', locale), capturedAnchor);
       }
     });
   }

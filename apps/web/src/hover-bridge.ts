@@ -70,6 +70,26 @@ export function computeHoverBridgeRect(
     };
   }
 
+  // 目标在触发区上方（如正文序号角标上方的批注预览卡）：纵向向下无缝贴合角标顶缘，消除垂直间隙死区
+  if (targetRect.bottom <= triggerRect.top + overlap) {
+    return {
+      left: Math.floor(Math.min(targetRect.left - padX, triggerRect.left - padX)),
+      right: Math.ceil(Math.max(targetRect.right + padX, triggerRect.right + padX)),
+      top: Math.floor(targetRect.top - padY),
+      bottom: Math.ceil(Math.max(targetRect.bottom + padY, triggerRect.top + overlap))
+    };
+  }
+
+  // 目标在触发区下方（如正文序号角标下方的批注预览卡）：纵向向上无缝贴合角标底缘，消除垂直间隙死区
+  if (targetRect.top >= triggerRect.bottom - overlap) {
+    return {
+      left: Math.floor(Math.min(targetRect.left - padX, triggerRect.left - padX)),
+      right: Math.ceil(Math.max(targetRect.right + padX, triggerRect.right + padX)),
+      top: Math.floor(Math.min(targetRect.top - padY, triggerRect.bottom - overlap)),
+      bottom: Math.ceil(targetRect.bottom + padY)
+    };
+  }
+
   // 目标叠加在触发区内部（如窄屏右内侧回退态）
   return {
     left: Math.floor(targetRect.left - padX),
@@ -113,6 +133,8 @@ export function isPointInHoverCorridor(
 
   const targetOnLeft = targetRect.right <= triggerRect.left + 4;
   const targetOnRight = targetRect.left >= triggerRect.right - 4;
+  const targetAbove = targetRect.bottom <= triggerRect.top + 4;
+  const targetBelow = targetRect.top >= triggerRect.bottom - 4;
 
   if (targetOnLeft) {
     // 整个左侧 gutter 通道（从按钮左缘到段落左缘 + 6px，纵跨目标与段落并集）：从段落任意行先左再上也能稳稳接住
@@ -142,6 +164,36 @@ export function isPointInHoverCorridor(
     if (previousPoint && point.x >= previousPoint.x - 1 && point.x <= targetRect.right + 8 && point.x >= triggerRect.left - 8) {
       const cornerA: HoverPoint = { x: targetRect.right + 4, y: targetRect.top - padding };
       const cornerB: HoverPoint = { x: targetRect.left - 4, y: targetRect.bottom + padding };
+      if (isPointInTriangle(point, previousPoint, cornerA, cornerB)) return true;
+    }
+  } else if (targetAbove) {
+    // 垂直上方走廊 + 斜向安全三角：鼠标从角标斜向上滑向预览卡左右角不掉落
+    const verticalBand: HoverRect = {
+      left: Math.min(targetRect.left, triggerRect.left) - 6,
+      right: Math.max(targetRect.right, triggerRect.right) + 6,
+      top: targetRect.top - 8,
+      bottom: triggerRect.top + 8
+    };
+    if (isPointInRect(point, verticalBand)) return true;
+
+    if (previousPoint && point.y <= previousPoint.y + 1 && point.y >= targetRect.top - 8 && point.y <= triggerRect.bottom + 8) {
+      const cornerA: HoverPoint = { x: targetRect.left - padding, y: targetRect.bottom + 4 };
+      const cornerB: HoverPoint = { x: targetRect.right + padding, y: targetRect.bottom + 4 };
+      if (isPointInTriangle(point, previousPoint, cornerA, cornerB)) return true;
+    }
+  } else if (targetBelow) {
+    // 垂直下方走廊 + 斜向安全三角：鼠标从角标斜向下滑向预览卡左右角不掉落
+    const verticalBand: HoverRect = {
+      left: Math.min(targetRect.left, triggerRect.left) - 6,
+      right: Math.max(targetRect.right, triggerRect.right) + 6,
+      top: triggerRect.bottom - 8,
+      bottom: targetRect.bottom + 8
+    };
+    if (isPointInRect(point, verticalBand)) return true;
+
+    if (previousPoint && point.y >= previousPoint.y - 1 && point.y <= targetRect.bottom + 8 && point.y >= triggerRect.top - 8) {
+      const cornerA: HoverPoint = { x: targetRect.left - padding, y: targetRect.top - 4 };
+      const cornerB: HoverPoint = { x: targetRect.right + padding, y: targetRect.top - 4 };
       if (isPointInTriangle(point, previousPoint, cornerA, cornerB)) return true;
     }
   }

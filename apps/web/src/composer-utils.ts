@@ -209,6 +209,35 @@ export function replaceSlashQuery(value: string, replacement: string, caret = va
   return `${beforeCaret.slice(0, match.index)}${leadingWhitespace}${replacement}${value.slice(caret)}`;
 }
 
+/**
+ * 提取光标前的 `@引用` 查询词（用于工作区文件、事项等补全）。
+ * 跳过邮箱地址（`@` 前紧贴非空白字符）。
+ */
+export function mentionQuery(value: string, caret = value.length): string | undefined {
+  const beforeCaret = value.slice(0, caret);
+  const match = beforeCaret.match(/(?:^|\s)@([^\s@]*)$/);
+  return match ? match[1]! : undefined;
+}
+
+export function replaceMentionQuery(value: string, replacement: string, caret = value.length): string {
+  const beforeCaret = value.slice(0, caret);
+  const match = beforeCaret.match(/(?:^|\s)@([^\s@]*)$/);
+  if (!match || match.index === undefined) return value;
+  const leadingWhitespace = match[0].startsWith('@') ? '' : match[0][0]!;
+  return `${beforeCaret.slice(0, match.index)}${leadingWhitespace}${replacement}${value.slice(caret)}`;
+}
+
+/** 将一条 ComposerReference 格式化为惰性方括号标记行，供单条引用批注序列化复用。 */
+export function formatComposerReferenceLines(references: readonly ComposerReference[]): string[] {
+  return references.flatMap(reference => {
+    if (reference.kind === 'skill') return [`${SKILL_MARKER} ${reference.value}`];
+    if (reference.kind === 'image') {
+      return [`${IMAGE_MARKER} ${reference.value}`, `![${reference.label}](${reference.value})`];
+    }
+    return [`${FILE_MARKER} ${reference.value}`];
+  });
+}
+
 export function contextStatsFromEvents(events: DockEvent[] = []): ContextStats {
   let used: number | undefined;
   let size: number | undefined;
