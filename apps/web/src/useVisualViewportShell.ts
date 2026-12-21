@@ -131,6 +131,15 @@ function hasConnectedFocusedEditable(doc: Document): boolean {
   return isEditableElement(active) && active.isConnected;
 }
 
+/** 桌面纯键鼠环境无软键盘 overlay；稳态下跳过失焦/聚焦多阶段复核定时器与冗余布局读取。 */
+function isFinePointerDesktop(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  const fineHover = window.matchMedia('(pointer: fine) and (hover: hover)').matches;
+  if (!fineHover) return false;
+  const touchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0;
+  return !(touchPoints > 0 && 'ontouchstart' in window);
+}
+
 /**
  * 把根容器钉在「可视视口」上，返回需要挂到该容器上的 ref。
  *
@@ -250,14 +259,28 @@ export function useVisualViewportShell<T extends HTMLElement>(
       }
     };
 
+    const isDesktopSteadyState = () => {
+      if (!isFinePointerDesktop()) return false;
+      if (element.style.height !== '' || element.style.transform !== '') return false;
+      const scrollX = window.scrollX ?? window.pageXOffset ?? 0;
+      const scrollY = window.scrollY ?? window.pageYOffset ?? 0;
+      if (scrollX !== 0 || scrollY !== 0) return false;
+      if (!vv) return true;
+      return Math.abs(vv.scale - 1) <= SCALE_TOLERANCE
+        && vv.height >= window.innerHeight - HEIGHT_MATCH_EPSILON_PX
+        && vv.offsetTop <= OFFSET_TOP_EPSILON_PX;
+    };
+
     const onFocusIn = () => {
       if (hasConnectedFocusedEditable(document)) {
         clearRecoveryTimers();
       }
+      if (timers.size === 0 && isDesktopSteadyState()) return;
       applySync(false);
     };
 
     const onFocusOut = () => {
+      if (timers.size === 0 && isDesktopSteadyState()) return;
       scheduleSettledRecovery();
     };
 

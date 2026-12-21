@@ -275,6 +275,8 @@ const draftFromRow = (row: DraftRow): DraftRecord => ({
 
 export class AssistantStore {
   private readonly sqlite: ReturnType<typeof openDatabase>;
+  private tasksCache?: { dataVersion: number; items: AssistantTask[] };
+  private txDepth = 0;
 
   constructor(filename: string) {
     this.sqlite = openDatabase(filename);
@@ -332,12 +334,32 @@ export class AssistantStore {
     if (!handoffColumns.has('successor_config')) this.sqlite.exec('ALTER TABLE assistant_handoffs ADD COLUMN successor_config TEXT');
   }
 
-  /** 多步写入要么全成要么全不成（交接回滚、归档批次）。 */
-  transaction<T>(work: () => T): T {
-    return this.sqlite.transaction(work)();
+  /** SQLite 跨连接数据版本号：任意外部连接写入时递增，用于保证进程内只读缓存 100% 一致。 */
+  dataVersion(): number {
+    return this.sqlite.pragma('data_version', { simple: true }) as number;
   }
 
-  close() { this.sqlite.close(); }
+  private invalidateTasksCache() {
+    this.tasksCache = undefined;
+  }
+
+  /** 多步写入要么全成要么全不成（交接回滚、归档批次）。 */
+  transaction<T>(work: () => T): T {
+    this.txDepth += 1;
+    try {
+      return this.sqlite.transaction(work)();
+    } catch (error) {
+      this.invalidateTasksCache();
+      throw error;
+    } finally {
+      this.txDepth -= 1;
+    }
+  }
+
+  close() {
+    this.invalidateTasksCache();
+    this.sqlite.close();
+  }
 
   getSetting(key: string): string | undefined {
     const row = this.sqlite.prepare('SELECT value FROM assistant_settings WHERE key = ?').get(key) as { value: string } | undefined;
@@ -352,7 +374,21 @@ export class AssistantStore {
   deleteSetting(key: string) { this.sqlite.prepare('DELETE FROM assistant_settings WHERE key = ?').run(key); }
 
   listTasks(): AssistantTask[] {
-    return (this.sqlite.prepare('SELECT * FROM assistant_tasks ORDER BY created_at DESC').all() as TaskRow[]).map(taskFromRow);
+    if (this.txDepth > 0) {
+      return (this.sqlite.prepare('SELECT * FROM assistant_tasks ORDER BY created_at DESC').all() as TaskRow[]).map(taskFromRow);
+    }
+    const version = this.dataVersion();
+    if (!this.tasksCache || this.tasksCache.dataVersion !== version) {
+      const items = (this.sqlite.prepare('SELECT * FROM assistant_tasks ORDER BY created_at DESC').all() as TaskRow[]).map(taskFromRow);
+      this.tasksCache = { dataVersion: version, items };
+    }
+    // 返回隔离副本，防止调用方原地修改字段污染缓存，同时避免每 2.5s 全表扫描 + 数百次 JSON.parse。
+    return this.tasksCache.items.map(task => ({
+      ...task,
+      doneWhen: [...task.doneWhen],
+      ...(task.replyContext ? { replyContext: { ...task.replyContext } } : {}),
+      ...(task.supersededBy ? { supersededBy: { ...task.supersededBy } } : {})
+    }));
   }
 
   listTasksByOwner(ownerSessionId: string): AssistantTask[] {
@@ -362,14 +398,18 @@ export class AssistantStore {
   /** 将历史未填 owner_session_id 的老便签一次性回填为主会话（幂等，不改 updated_at）。 */
   backfillTaskOwners(ownerSessionId: string): number {
     if (!ownerSessionId.trim()) return 0;
-    return this.sqlite.prepare(
+    const changes = this.sqlite.prepare(
       "UPDATE assistant_tasks SET owner_session_id = ? WHERE owner_session_id IS NULL OR TRIM(owner_session_id) = ''"
     ).run(ownerSessionId.trim()).changes;
+    if (changes > 0) this.invalidateTasksCache();
+    return changes;
   }
 
   /** 更新事项归属会话（用于主会话交接/回滚，不改 updated_at 以免污染等待时长）。 */
   setTaskOwner(id: string, ownerSessionId: string): boolean {
-    return this.sqlite.prepare('UPDATE assistant_tasks SET owner_session_id = ? WHERE id = ?').run(ownerSessionId, id).changes > 0;
+    const changed = this.sqlite.prepare('UPDATE assistant_tasks SET owner_session_id = ? WHERE id = ?').run(ownerSessionId, id).changes > 0;
+    if (changed) this.invalidateTasksCache();
+    return changed;
   }
 
   getTask(id: string): AssistantTask | undefined {
@@ -492,21 +532,29 @@ export class AssistantStore {
       externalRef: task.externalRef ?? null,
       createdAt: task.createdAt, updatedAt: task.updatedAt, closedAt: task.closedAt ?? null
     });
+    this.invalidateTasksCache();
   }
 
   /** 记录一次性 stale 复查提醒时间；不改 updated_at，避免重置等待时长。 */
   setTaskStaleNotifiedAt(id: string, at: string | null): boolean {
-    return this.sqlite.prepare('UPDATE assistant_tasks SET stale_notified_at = ? WHERE id = ?').run(at, id).changes > 0;
+    const changed = this.sqlite.prepare('UPDATE assistant_tasks SET stale_notified_at = ? WHERE id = ?').run(at, id).changes > 0;
+    if (changed) this.invalidateTasksCache();
+    return changed;
   }
 
-  deleteTask(id: string) { this.sqlite.prepare('DELETE FROM assistant_tasks WHERE id = ?').run(id); }
+  deleteTask(id: string) {
+    this.sqlite.prepare('DELETE FROM assistant_tasks WHERE id = ?').run(id);
+    this.invalidateTasksCache();
+  }
 
   /** 解除接管时原子移除便签及其验收记录（绝不触碰原会话数据）。 */
   deleteTaskWithReviews(id: string): boolean {
-    return this.transaction(() => {
+    const deleted = this.transaction(() => {
       this.sqlite.prepare('DELETE FROM assistant_reviews WHERE task_id = ?').run(id);
       return this.sqlite.prepare('DELETE FROM assistant_tasks WHERE id = ?').run(id).changes > 0;
     });
+    if (deleted) this.invalidateTasksCache();
+    return deleted;
   }
 
   addReview(taskId: string, verdict: TaskReviewRecord['verdict'], checks: TaskCheck[], note?: string): TaskReviewRecord {
@@ -647,6 +695,7 @@ export class AssistantStore {
     const archived: string[] = [];
     const update = this.sqlite.prepare("UPDATE assistant_tasks SET archived_at = ?, archive_batch_id = ? WHERE id = ? AND state = 'closed' AND archived_at IS NULL");
     for (const id of new Set(taskIds)) if (update.run(at, batchId, id).changes > 0) archived.push(id);
+    if (archived.length > 0) this.invalidateTasksCache();
     return archived;
   }
 
@@ -655,6 +704,7 @@ export class AssistantStore {
     const restored: string[] = [];
     const update = this.sqlite.prepare('UPDATE assistant_tasks SET archived_at = NULL, archive_batch_id = NULL, restored_at = COALESCE(?, restored_at) WHERE id = ? AND archived_at IS NOT NULL');
     for (const id of new Set(taskIds)) if (update.run(restoredAt ?? null, id).changes > 0) restored.push(id);
+    if (restored.length > 0) this.invalidateTasksCache();
     return restored;
   }
 

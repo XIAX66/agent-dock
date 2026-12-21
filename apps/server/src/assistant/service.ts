@@ -646,9 +646,10 @@ export class AssistantService {
   }
 
   listTasksByOwner(ownerSessionId: string, nowMs = Date.now()): AssistantTask[] {
+    const staleAfterHours = this.lifecycle.getConfig().staleWaitingAfterHours;
     return this.store.listTasks()
       .filter(task => this.effectiveOwnerSessionId(task) === ownerSessionId)
-      .map(task => this.enrichTask(task, nowMs));
+      .map(task => this.enrichTask(task, nowMs, staleAfterHours));
   }
 
   /**
@@ -2686,9 +2687,12 @@ export class AssistantService {
 
   // ---- 事项 ----
 
-  private enrichTask(task: AssistantTask, nowMs = Date.now()): AssistantTask {
+  private enrichTask(
+    task: AssistantTask,
+    nowMs = Date.now(),
+    staleAfterHours = this.lifecycle.getConfig().staleWaitingAfterHours
+  ): AssistantTask {
     const { waitingSince: _ws, waitingForMs: _wfm, stale: _st, ...base } = task;
-    const staleAfterHours = this.lifecycle.getConfig().staleWaitingAfterHours;
     const waiting = computeTaskWaiting(base, { nowMs, staleAfterHours });
     if (!waiting) return base;
     return {
@@ -2708,7 +2712,8 @@ export class AssistantService {
   }
 
   listTasks(nowMs = Date.now()) {
-    return this.store.listTasks().map(task => this.enrichTask(task, nowMs));
+    const staleAfterHours = this.lifecycle.getConfig().staleWaitingAfterHours;
+    return this.store.listTasks().map(task => this.enrichTask(task, nowMs, staleAfterHours));
   }
 
   getTask(id: string, nowMs = Date.now()) {

@@ -1,7 +1,7 @@
 import { ExitGate } from './ExitGate';
 import { PanelRight, AlarmClock, ArrowDown, BookOpen, Bot, Check, ChevronDown, ChevronRight, ExternalLink, FileDown, FolderOpen, ImageDown, Inbox, ListChecks, ListOrdered, Menu, MessageSquare, Moon, PawPrint, Puzzle, Search, Server, SlidersHorizontal, Square, StickyNote, Sunset, Archive, Unlink, X, RefreshCw, RotateCcw, ScrollText, MoreHorizontal, Terminal, Zap } from 'lucide-react';
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { useDebounce } from 'ahooks';
+import { useDebounce, useMemoizedFn } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
@@ -25,10 +25,10 @@ import {
   type SessionOrchestratorMode,
   type TaskRecoveryRecord
 } from '@agent-dock/agent-dock-shared';
-import { api, type Agent, type AgentModelsResult, type AggregatedSessionsResponse, type AssistantState, type AssistantTask, type DockEvent, type EngineCapabilities, type ExecutionEngineId, type LlmAssistContext, type Session, type SessionEngineMeta, type Task } from './api';
+import { api, type Agent, type AgentModelsResult, type AggregatedSessionsResponse, type AssistantState, type AssistantTask, type DockEvent, type EngineCapabilities, type ExecutionEngineId, type LlmAssistContext, type Session, type SessionEngineMeta, type SkillReference, type Task } from './api';
 import { AiTextAssistControl, useAiFlash } from './AiTextAssist';
 import { awaitsFirstOutput, bindOptimisticTask, buildTimeline, buildTimelineSections, EMOJI_TRIGGER_ORIGIN, groupTimelineSections, hasLatestTurnOutput, isStreamingSection, isTurnOngoing, optimisticRowKeys, startsImmediately, timelineRowKey, turnTimeBadge, waitingQueuedTasks, type OptimisticMessage } from './timeline';
-import { buildOptimisticInteractionPreview, collectPluginInteractions, type OptimisticPluginInteraction, type PersistedPluginInteraction } from './queued-task-display';
+import { buildOptimisticInteractionPreview, collectPluginInteractions, samePluginInteractionsMap, type OptimisticPluginInteraction, type PersistedPluginInteraction } from './queued-task-display';
 import { ActivityPanel, SystemPromptBubble, TimelineItem } from './TimelineItems';
 import { extractTurnPaperRef } from './paper-reading/paper-utils';
 import { shouldRenderRecoveryCard, TaskRecoveryConfirmCard } from './TaskRecoveryTimeline';
@@ -69,7 +69,7 @@ import { createOptimisticMessageId } from './optimistic-message-id';
 import { createClientMessageId } from './client-message-id';
 import { mergePendingOptimisticMessages, shouldHoldTasksForEvents, shouldShowTimelineSkeleton, timelineTasksForRender } from './new-session-handoff';
 import { useToast } from './Toast';
-import { CompanionHeader, CompanionWelcome, useIsAncestorMainSession, useMainSessionId } from './companion/CompanionHeader';
+import { CompanionHeader, CompanionWelcome, useCompanionName, useIsAncestorMainSession, useMainSessionId } from './companion/CompanionHeader';
 import { ReleaseSessionDialog } from './companion/AdoptSessionDialog';
 import { useSessionAdoptState } from './companion/adopt-model';
 import { getNoteToneLabel, noteTone } from './companion/companion-model';
@@ -186,7 +186,7 @@ function MessageContextBoundary({
 /** 主会话输入框的占位：单独成组件，小猫改名或发送快捷键变更时只重渲染这一小块，不拖着整条时间线。 */
 function CompanionPlaceholder() {
   const L = useBi();
-  const { name } = useCompanion();
+  const name = useCompanionName();
   const sendShortcut = useComposerSendShortcut();
   const modKey = isMac() ? '⌘' : 'Ctrl';
   const sendHintZh = sendShortcut === 'mod-enter'
@@ -207,6 +207,8 @@ type SendMode = 'queue' | 'interrupt';
 const HIDDEN_QUEUE_ORIGINS: ReadonlySet<string> = new Set([EMOJI_TRIGGER_ORIGIN, 'maintenance', 'handoff', TASK_RECOVERY_ORIGIN]);
 
 const EMPTY_OWNED_TASKS: AssistantTask[] = [];
+const EMPTY_SKILLS: SkillReference[] = [];
+const EMPTY_BUILTIN_COMMANDS: Array<{ name: string; description: string }> = [];
 
 /** 开启 SuperAgent 编排模式的普通会话输入框提示占位。 */
 function SuperagentPlaceholder({ mode }: { mode: 'on' | 'once' }) {
@@ -522,8 +524,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   const qc = useQueryClient();
   const isPhoneShell = useActiveShellMode() === 'phone' && Boolean(phoneCallbacks);
   const resolvedTheme = useResolvedTheme();
-  const companion = useCompanion();
-  const { setSession, closeTab } = useDockStore();
+  const companionName = useCompanionName(session.customTitle);
+  const setSession = useDockStore(store => store.setSession);
+  const closeTab = useDockStore(store => store.closeTab);
   const secondary = pane === 'secondary';
   const [prompt, setPrompt] = useState(() => loadSessionDraft(getBrowserDraftStorage(), session.id)); const [composerReferences, setComposerReferences] = useState<ComposerReference[]>([]); const [quoteDrafts, setQuoteDrafts] = useState<QuoteDraft[]>(() => loadComposerContext(session.id).drafts); const [workstreamMentions, setWorkstreamMentions] = useState<WorkstreamMention[]>(() => loadComposerContext(session.id).mentions); const [quoteFlashId, setQuoteFlashId] = useState<string>(); const [activeAnnotationId, setActiveAnnotationId] = useState<string>(); const [focusQuoteRequest, setFocusQuoteRequest] = useState<{ id: string; nonce: number }>(); const hasManualQuoteOrderRef = useRef(false); const [paperQuote, setPaperQuote] = useState<PaperQuotePayload>(); const [sendMode, setSendMode] = useState<SendMode>('queue');
   const composerContextSessionRef = useRef(session.id);
@@ -920,16 +923,21 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       };
     });
   }, [qc, session.id]);
-  const pluginInteractionsByKey = useMemo(
-    () => collectPluginInteractions({
+  const prevPluginInteractionsRef = useRef<Map<string, unknown>>(new Map());
+  const pluginInteractionsByKey = useMemo(() => {
+    const next = collectPluginInteractions({
       timeline,
       tasks: tasks.data,
       persisted: sessionPluginInteractions.data?.items,
       optimistic: optimisticPluginInteractions,
       registry: outputPluginRegistry
-    }),
-    [timeline, tasks.data, sessionPluginInteractions.data?.items, optimisticPluginInteractions, outputPluginRegistry]
-  );
+    });
+    if (samePluginInteractionsMap(prevPluginInteractionsRef.current, next)) {
+      return prevPluginInteractionsRef.current;
+    }
+    prevPluginInteractionsRef.current = next;
+    return next;
+  }, [timeline, tasks.data, sessionPluginInteractions.data?.items, optimisticPluginInteractions, outputPluginRegistry]);
   const clearOptimisticInteractionForTask = useCallback((task: Task) => {
     const parsed = outputPluginRegistry.parseInteractionEvent(task.origin, task.prompt);
     if (!parsed) return;
@@ -1995,7 +2003,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     });
   }, []);
 
-  const handleInteractOutputPlugin = useCallback(async (
+  const handleInteractOutputPlugin = useMemoizedFn(async (
     plugin: OutputPluginMetadata,
     spec: unknown,
     input: unknown
@@ -2134,7 +2142,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     } finally {
       setSubmittingPluginKey(current => (current === key ? undefined : current));
     }
-  }, [events, outputPluginRegistry, qc, session.archivedAt, session.id, session.state, sessionPluginInteractions, tasks, timelineScroll, upsertPersistedPluginInteraction]);
+  });
 
   const submit = (submittedValue: string) => {
     if (modelReadiness.kind === 'blocked' || send.isPending || sendInFlight.current) return;
@@ -2204,7 +2212,8 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   };
 
   // 点击生成式交互视图（GenUI）里的透明明文跟进按钮：作为一条清晰可见的普通用户消息发给当前会话，绝不静默执行或伪造审批。
-  const handleGenUiFollowUp = useCallback((rawMessage: string) => {
+  // 使用 useMemoizedFn 保持回调引用恒定，避免 send/tasks 变动击穿全部历史 TimelineItem / ActivityPanel / MarkdownContent 的 React.memo。
+  const handleGenUiFollowUp = useMemoizedFn((rawMessage: string) => {
     const trimmed = rawMessage.trim();
     if (!trimmed || session.archivedAt || mainNeedsRestart || modelReadiness.kind === 'blocked') return;
     if (send.isPending || sendInFlight.current) return;
@@ -2222,7 +2231,17 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       optimisticId: createOptimisticMessageId(),
       clientMessageId: createClientMessageId()
     });
-  }, [mainNeedsRestart, modelReadiness.kind, send, sendMode, session.archivedAt, session.state, tasks.data, timelineScroll]);
+  });
+
+  const handleInlineAnnotationSubmitAll = useMemoizedFn(() => {
+    submit(composerTextarea.current?.getValue() ?? prompt);
+  });
+  const inlineAnnotationSkills = skills.data ?? EMPTY_SKILLS;
+  const inlineAnnotationBuiltinCommands = useMemo(() => {
+    if (!btwEnabled || !onSideChat) return EMPTY_BUILTIN_COMMANDS;
+    const cmd = sideChatBuiltinCommand(btwTriggerPrefix);
+    return cmd ? [cmd] : EMPTY_BUILTIN_COMMANDS;
+  }, [btwEnabled, btwTriggerPrefix, onSideChat]);
 
   // 阅读模式快捷交互：Ask 把选中段落挂到输入框引用条并聚焦；AI 总结等走 prompt 派发。
   useEffect(() => {
@@ -2638,7 +2657,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   const [resolvingHerderPermissionId, setResolvingHerderPermissionId] = useState<string>();
   useEffect(() => { setResolvingHerderPermissionId(undefined); }, [session.id]);
 
-  const handleResolveHerderPermission = useCallback(async (permissionId: string, approved: boolean) => {
+  const handleResolveHerderPermission = useMemoizedFn(async (permissionId: string, approved: boolean) => {
     if (session.archivedAt) return;
     setResolvingHerderPermissionId(permissionId);
     try {
@@ -2653,7 +2672,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     } finally {
       setResolvingHerderPermissionId(current => (current === permissionId ? undefined : current));
     }
-  }, [events, qc, session.archivedAt, session.id, t]);
+  });
 
   // 桌面端仅在 Tier B（login / unknown 等需真实终端的复杂交互）时自动滑开右侧实时 Agent PTY；
   // Tier A 常见弹窗（目录信任 / 版本更新 / 简单确认）留在时间线原位语义响应，绝不强弹黑框终端。
@@ -2951,7 +2970,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       });
     };
 
-    const title = isMain ? companion.name : sessionLabel(session, agent?.name);
+    const title = isMain ? companionName : sessionLabel(session, agent?.name);
     useMobileSheetStore.getState().openSheet({
       id: 'phone-chat-more',
       title,
@@ -3063,7 +3082,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     L,
     agent?.name,
     canToggleSuperagent,
-    companion.name,
+    companionName,
     enterShareSelectMode,
     handleSetOrchestratorMode,
     isMain,
@@ -3078,7 +3097,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   ]);
 
   const phoneHeader = isPhoneShell && phoneCallbacks ? (() => {
-    const title = isMain ? companion.name : sessionLabel(session, agent?.name);
+    const title = isMain ? companionName : sessionLabel(session, agent?.name);
     const pendingCount = decisionInbox.active.length;
     const modelShort = (models.data?.models?.find(m => m.id === resolvedCurrentModel)?.name ?? resolvedCurrentModel ?? '')
       .replace(/^Claude\s+/i, '')
@@ -3765,10 +3784,10 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
           drafts={quoteDrafts}
           activeDraftId={activeAnnotationId}
           enabled={!shareSelectMode && !session.archivedAt && !mainNeedsRestart}
-          layoutSignature={`${timelineTurns.length}:${timeline.length}:${timeline.at(-1)?.data?.text?.length ?? 0}:${sessionBusy ? '1' : '0'}:${shareSelectMode ? '1' : '0'}`}
-          skills={skills.data ?? []}
+          layoutSignature={quoteDrafts.length === 0 ? '' : `${timelineTurns.length}:${timeline.length}:${timeline.at(-1)?.data?.text?.length ?? 0}:${sessionBusy ? '1' : '0'}:${shareSelectMode ? '1' : '0'}`}
+          skills={inlineAnnotationSkills}
           advertisedCommands={advertisedCommands}
-          builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []}
+          builtinCommands={inlineAnnotationBuiltinCommands}
           workstreams={qc.getQueryData<WorkstreamsSnapshot>(workstreamsQueryKey)?.workstreams}
           onActiveDraftChange={setActiveAnnotationId}
           onUpdateDraft={handleUpdateQuoteDraft}
@@ -3777,7 +3796,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
           onAddWorkstreamMention={handleAddWorkstreamMention}
           onDeleteDraft={handleDeleteQuoteDraft}
           onJumpToComposer={handleJumpToQuoteInComposer}
-          onSubmitAll={() => submit(composerTextarea.current?.getValue() ?? prompt)}
+          onSubmitAll={handleInlineAnnotationSubmitAll}
         />
         </div></div><ExitGate open={searchOpen} ms={150}><TimelineSearchBar inputRef={searchInputRef} query={searchQuery} hasQuery={Boolean(normalizeSearchQuery(searchQuery))} activeIndex={clampedSearchIndex} total={searchMatches.length} onQueryChange={next => { setSearchQuery(next); setSearchIndex(0); }} onNext={goToNextMatch} onPrev={goToPrevMatch} onClear={() => { setSearchQuery(''); setSearchIndex(0); }} onClose={closeTimelineSearch}/></ExitGate>
         <ExitGate open={shareSelectMode} ms={150}>

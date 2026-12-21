@@ -260,6 +260,15 @@ export function createRepositories(filename: string, options: { nativeFallback?:
       askUserQuestionEnabled: askEnabled
     };
   };
+  const firstPromptCache = new Map<string, string | null>();
+  let firstPromptCacheDataVersion = sqlite.pragma('data_version', { simple: true }) as number;
+  const syncFirstPromptCacheVersion = () => {
+    const currentVersion = sqlite.pragma('data_version', { simple: true }) as number;
+    if (currentVersion !== firstPromptCacheDataVersion) {
+      firstPromptCache.clear();
+      firstPromptCacheDataVersion = currentVersion;
+    }
+  };
   return {
     agents: {
       async list() { return db.select().from(agentConfigs).all().map(r => JSON.parse(r.json)); },
@@ -388,7 +397,7 @@ export function createRepositories(filename: string, options: { nativeFallback?:
         db.update(sessions).set(updates).where(eq(sessions.id, id)).run();
       },
       async delete(id) {
-        return sqlite.transaction(() => {
+        const deleted = sqlite.transaction(() => {
           db.delete(events).where(eq(events.sessionId, id)).run();
           db.delete(tasks).where(eq(tasks.sessionId, id)).run();
           db.delete(toolCalls).where(eq(toolCalls.sessionId, id)).run();
@@ -399,31 +408,46 @@ export function createRepositories(filename: string, options: { nativeFallback?:
           db.delete(channelMappings).where(eq(channelMappings.sessionId, id)).run();
           return db.delete(sessions).where(eq(sessions.id, id)).run().changes > 0;
         })();
+        firstPromptCache.delete(id);
+        return deleted;
       }
     },
     tasks: {
-      async save(t) { db.insert(tasks).values(t).onConflictDoUpdate({ target: tasks.id, set: t }).run(); },
+      async save(t) {
+        db.insert(tasks).values(t).onConflictDoUpdate({ target: tasks.id, set: t }).run();
+        firstPromptCache.delete(t.sessionId);
+      },
       async listBySession(sessionId) { return db.select().from(tasks).where(eq(tasks.sessionId, sessionId)).all() as TaskRecord[]; },
       // 列表标题用：每个会话优先取最早一条用户发起 task 的 prompt（跳过 injected/maintenance/handoff/recovery 等系统注入轮次，
       // 仅当全部是系统轮次时退回最早一条）。普通 prompt 仍截前 512 字符控制堆占用（#26），
       // 仅当开头疑似带控制/协议块（`[` 或 `<`）时放宽到 4096 字符，避免协议前缀把真实用户请求挤出截断窗口（#65）。
-      // 走 tasks_session_created 索引 + 分批 SQLite 窗口函数，避免全表扫描与将数万行完整 prompt 拉入 JS 堆。
+      // 先按紧凑列排名再回表读获胜行 prompt，减少大 prompt 溢出页扫描；并结合进程内缓存 + PRAGMA data_version 校验，
+      // 让每 2s 轮询 GET /api/sessions 的稳态开销从数十毫秒降至亚毫秒级。
       async firstPromptBySessions(sessionIds) {
         const uniqueIds = [...new Set(sessionIds.filter(Boolean))];
         if (!uniqueIds.length) return {};
-        const CHUNK_SIZE = 200;
+        syncFirstPromptCacheVersion();
         const result: Record<string, string> = {};
-        for (let offset = 0; offset < uniqueIds.length; offset += CHUNK_SIZE) {
-          const chunk = uniqueIds.slice(offset, offset + CHUNK_SIZE);
+        const missingIds: string[] = [];
+        for (const id of uniqueIds) {
+          if (firstPromptCache.has(id)) {
+            const cached = firstPromptCache.get(id);
+            if (cached !== null && cached !== undefined) result[id] = cached;
+          } else {
+            missingIds.push(id);
+          }
+        }
+        if (!missingIds.length) return result;
+        if (firstPromptCache.size > 4096) firstPromptCache.clear();
+        const CHUNK_SIZE = 200;
+        for (let offset = 0; offset < missingIds.length; offset += CHUNK_SIZE) {
+          const chunk = missingIds.slice(offset, offset + CHUNK_SIZE);
           const placeholders = chunk.map(() => '?').join(', ');
           const rows = sqlite.prepare(
             `WITH ranked AS (
                SELECT
+                 id,
                  session_id,
-                 CASE
-                   WHEN ltrim(prompt) LIKE '[%' OR ltrim(prompt) LIKE '<%' THEN substr(prompt, 1, 4096)
-                   ELSE substr(prompt, 1, 512)
-                 END AS prompt,
                  ROW_NUMBER() OVER (
                    PARTITION BY session_id
                    ORDER BY
@@ -434,10 +458,26 @@ export function createRepositories(filename: string, options: { nativeFallback?:
                FROM tasks
                WHERE session_id IN (${placeholders})
              )
-             SELECT session_id, prompt FROM ranked WHERE rn = 1`
+             SELECT
+               t.session_id,
+               CASE
+                 WHEN ltrim(t.prompt) LIKE '[%' OR ltrim(t.prompt) LIKE '<%' THEN substr(t.prompt, 1, 4096)
+                 ELSE substr(t.prompt, 1, 512)
+               END AS prompt
+             FROM ranked r
+             JOIN tasks t ON t.id = r.id
+             WHERE r.rn = 1`
           ).all(...chunk) as Array<{ session_id: string; prompt: string }>;
+          const foundInChunk = new Set<string>();
           for (const row of rows) {
+            foundInChunk.add(row.session_id);
+            firstPromptCache.set(row.session_id, row.prompt);
             result[row.session_id] = row.prompt;
+          }
+          for (const id of chunk) {
+            if (!foundInChunk.has(id)) {
+              firstPromptCache.set(id, null);
+            }
           }
         }
         return result;
@@ -667,6 +707,6 @@ export function createRepositories(filename: string, options: { nativeFallback?:
     usage: createUsageRepository(sqlite),
     boards: createBoardRepository(sqlite),
     taskRecoveries: createTaskRecoveryRepository(sqlite),
-    close() { sqlite.close(); }
+    close() { firstPromptCache.clear(); sqlite.close(); }
   };
 }

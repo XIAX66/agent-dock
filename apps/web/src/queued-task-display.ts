@@ -321,6 +321,30 @@ export function collectPluginInteractions(params: {
   return map;
 }
 
+/**
+ * 比较两份交互卡片状态 Map 是否结构等价：流式输出每帧都会重建 `timeline`，
+ * 若已作答卡片集合无变化则复用上一份 Map 引用，避免击穿所有历史 TimelineItem 的 React.memo。
+ */
+export function samePluginInteractionsMap(
+  prev: ReadonlyMap<string, unknown>,
+  next: ReadonlyMap<string, unknown>
+): boolean {
+  if (prev === next) return true;
+  if (prev.size !== next.size) return false;
+  if (prev.size === 0) return true;
+  for (const [key, nextVal] of next) {
+    if (!prev.has(key)) return false;
+    const prevVal = prev.get(key);
+    if (Object.is(prevVal, nextVal)) continue;
+    try {
+      if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 export interface OptimisticInteractionPreviewInput {
   plugin: OutputPluginMetadata;
   registry: OutputPluginRegistry;

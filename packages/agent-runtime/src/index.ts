@@ -328,6 +328,8 @@ export class AgentDockRuntime {
   private readonly inFlightStartsByCwd = new Map<string, number>();
   private readonly hardInterrupts = new Set<string>();
   private readonly turnWaiters = new Map<string, Set<() => void>>();
+  // 会话列表标题缓存（按 sessionId 存签名 -> 已清洗标题结果），避免每 2s 轮询 listSessions 对数百条未变会话重复跑协议剥离正则。
+  private readonly sessionTitleCache = new Map<string, { sig: string; resolved: ReturnType<typeof resolveSessionTitle> }>();
   private readonly queues = new Map<string, TaskRecord[]>();
   private readonly queuedAgentPrompts = new Map<string, string>();
   private readonly queuedRiskPolicies = new Map<string, ToolRiskPolicy>();
@@ -1016,12 +1018,18 @@ export class AgentDockRuntime {
   // title 缺省（渲染层再退到 Agent 名 / agentId）。composeSessionTitle 是唯一的口径，
   // getSession / listSessions / 事件回调都走它，否则同一会话在不同接口里会显示成两个名字。
   private composeSessionTitle(session: Session, firstPrompt?: string | null) {
-    return resolveSessionTitle({
+    const sig = `${session.customTitle ?? ''}\0${session.agentTitle ?? ''}\0${firstPrompt ?? ''}\0${session.source ?? ''}`;
+    const cached = this.sessionTitleCache.get(session.id);
+    if (cached && cached.sig === sig) return cached.resolved;
+    const resolved = resolveSessionTitle({
       customTitle: session.customTitle,
       agentTitle: session.agentTitle,
       firstPrompt,
       source: session.source
     });
+    if (this.sessionTitleCache.size >= 4096) this.sessionTitleCache.clear();
+    this.sessionTitleCache.set(session.id, { sig, resolved });
+    return resolved;
   }
   async listSessions() {
     const list = await this.repos.sessions.list();

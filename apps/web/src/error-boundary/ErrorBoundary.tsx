@@ -12,6 +12,41 @@ import { ErrorFallbackView } from './ErrorFallbackView';
 
 export const ERROR_BOUNDARY_PROBE_EVENT = 'agentdock:test-error-boundary';
 
+type ProbeListener = (event: Event) => void;
+const probeListeners = new Set<ProbeListener>();
+let attachedProbeWindow: Window | null = null;
+
+function dispatchSharedProbeEvent(event: Event) {
+  for (const listener of probeListeners) {
+    listener(event);
+  }
+}
+
+/**
+ * 所有 ErrorBoundary（含数百个时间线 InlineErrorBoundary）复用同一枚 window 事件监听器，
+ * 避免长对话中挂载/卸载数百个独立全局 listener。
+ */
+function registerProbeListener(listener: ProbeListener) {
+  if (typeof window === 'undefined' || !isLoopbackHostname()) return;
+  probeListeners.add(listener);
+  if (attachedProbeWindow && attachedProbeWindow !== window) {
+    attachedProbeWindow.removeEventListener(ERROR_BOUNDARY_PROBE_EVENT, dispatchSharedProbeEvent);
+    attachedProbeWindow = null;
+  }
+  if (!attachedProbeWindow) {
+    window.addEventListener(ERROR_BOUNDARY_PROBE_EVENT, dispatchSharedProbeEvent);
+    attachedProbeWindow = window;
+  }
+}
+
+function unregisterProbeListener(listener: ProbeListener) {
+  probeListeners.delete(listener);
+  if (probeListeners.size === 0 && attachedProbeWindow) {
+    attachedProbeWindow.removeEventListener(ERROR_BOUNDARY_PROBE_EVENT, dispatchSharedProbeEvent);
+    attachedProbeWindow = null;
+  }
+}
+
 export interface ErrorBoundaryProps {
   variant?: ErrorBoundaryVariant;
   scope: string;
@@ -70,15 +105,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   componentDidMount() {
-    if (typeof window !== 'undefined' && isLoopbackHostname()) {
-      window.addEventListener(ERROR_BOUNDARY_PROBE_EVENT, this.handleProbeEvent);
-    }
+    registerProbeListener(this.handleProbeEvent);
   }
 
   componentWillUnmount() {
-    if (typeof window !== 'undefined') {
-      window.removeEventListener(ERROR_BOUNDARY_PROBE_EVENT, this.handleProbeEvent);
-    }
+    unregisterProbeListener(this.handleProbeEvent);
   }
 
   componentDidCatch(rawError: Error, info: ErrorInfo) {

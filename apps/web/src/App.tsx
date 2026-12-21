@@ -539,12 +539,32 @@ export default function App() {
   }, [urlApplied, boardRoute.active, currentAppRoute, routeMode, primarySessionId, mainSessionId, activeTab, paneOpen, assistantState.isPending]);
   // 默认按「最后一次对话时间」倒序。updatedAt 会被状态切换（工具、授权、归档）刷新，
   // 用它排会把「最近动过的」压过「最近聊过的」，所以改用 lastMessageAt，旧数据回退 updatedAt。
-  // 多节点态聚合远端会话，同时同步 sessionNodeRegistry 供代理层即时解析远端 nodeId。
-  const mergedSessions = useMemo(() => {
+  // 多节点态聚合远端会话；单独同步 sessionNodeRegistry，避免 assistantState.tasks 每 2.5s 轮询驱动整条会话列表管线重算。
+  useMemo(() => {
     syncSessionNodeRegistry(nodesSessions.data, assistantState.data?.tasks);
-    return mergeAggregatedSessions(sessions.data ?? [], nodesSessions.data);
-  }, [sessions.data, nodesSessions.data, assistantState.data?.tasks]);
+  }, [nodesSessions.data, assistantState.data?.tasks]);
+  const mergedSessions = useMemo(
+    () => mergeAggregatedSessions(sessions.data ?? [], nodesSessions.data),
+    [sessions.data, nodesSessions.data]
+  );
   const sortedSessions = useMemo(() => [...mergedSessions].sort((left, right) => sessionActivityTime(right).localeCompare(sessionActivityTime(left))), [mergedSessions]);
+  const sortedSessionsById = useMemo(
+    () => new Map(sortedSessions.map(session => [session.id, session])),
+    [sortedSessions]
+  );
+  const agentNameById = useMemo(
+    () => new Map((agents.data ?? []).map(agent => [agent.id, agent.name])),
+    [agents.data]
+  );
+  const larkBotNameByAppId = useMemo(
+    () => new Map((larkConfig.data?.bots ?? []).map(bot => [bot.appId, bot.name])),
+    [larkConfig.data?.bots]
+  );
+  const handleOpenSidebar = useMemoizedFn(() => setSidebarOpen(true));
+  const handleTogglePane = useMemoizedFn(() => {
+    setPaneMenuAnchor(undefined);
+    togglePane();
+  });
   // 看板管家托管 ACP 会话（source="steward"）严格从所有常规会话列表视图过滤隐藏，仅通过管家抽屉与副屏访问。
   const ordinarySortedSessions = useMemo(() => sortedSessions.filter(session => !isStewardSession(session)), [sortedSessions]);
   const nodeFilteredSessions = useMemo(() => (hasRemote ? filterSessionsByNode(ordinarySortedSessions, nodeFilter) : ordinarySortedSessions), [hasRemote, ordinarySortedSessions, nodeFilter]);
@@ -1230,7 +1250,7 @@ export default function App() {
   const renderSessionRow = (session: Session, drag?: ItemDrag, options?: { showAgentIcon?: boolean; inMainTasksSection?: boolean }) => {
     // 侧边会话的父标题在这儿查好再传下去，卡片自己不去翻会话列表（它只是展示层）。
     // 父会话被归档或不在当前筛选里就查不到，卡片会降级成不带出处。
-    const parent = session.sourceId ? sortedSessions.find(item => item.id === session.sourceId) : undefined;
+    const parent = session.sourceId ? sortedSessionsById.get(session.sourceId) : undefined;
     // 派出的便签与无损纳编的普通会话统一按 assistant_tasks 识别；支持主会话小猫与任意 SuperAgent 调度会话归属。
     const boundTask = taskBySessionId.get(session.id);
     const ancestorIds = assistantState.data?.lifecycle?.ancestorSessionIds;
@@ -1241,18 +1261,20 @@ export default function App() {
       )
     );
     const nonMainOwnerSession = boundTask && !isMainOwner && boundTask.ownerSessionId
-      ? sortedSessions.find(item => item.id === boundTask.ownerSessionId)
+      ? sortedSessionsById.get(boundTask.ownerSessionId)
       : undefined;
     const noteOf = boundTask
       ? (isMainOwner
           ? (assistantState.data?.companion?.name ?? L('小猫', 'Kitten'))
           : (nonMainOwnerSession
-              ? sessionLabel(nonMainOwnerSession, agents.data?.find(item => item.id === nonMainOwnerSession.agentId)?.name)
+              ? sessionLabel(nonMainOwnerSession, agentNameById.get(nonMainOwnerSession.agentId))
               : 'SuperAgent'))
       : (mainSessionId && !assistantState.isSuccess && isLineageSource(session.sourceId, mainSessionId, ancestorIds) && sideChatParentId(session)
           ? (assistantState.data?.companion?.name ?? L('小猫', 'Kitten'))
           : undefined);
-    return <SessionRow key={session.id} session={session} drag={drag} noteOf={noteOf} adopted={Boolean(boundTask?.adopted)} inMainTasksSection={Boolean(options?.inMainTasksSection)} showAgentIcon={options?.showAgentIcon ?? true} showNodeBadge={hasRemote} agent={findAgentForSession(session)} botName={larkConfig.data?.bots.find(bot => session.sourceId?.startsWith(`${bot.appId}:`))?.name} parentLabel={parent ? sessionLabel(parent, findAgentForSession(parent)?.name) : undefined} active={primarySessionId === session.id || tabs.some(tab => (tab.kind === 'session' || tab.kind === 'side-chat') && tab.sessionId === session.id)} unread={localNotifyPrefs.sidebarUnreadDot ? unreadBySession[session.id] : undefined} renameRequest={renameRequest?.sessionId === session.id ? renameRequest.nonce : undefined} onSelect={selectSession} onOpenContextMenu={handleSessionContextMenu}/>;
+    const larkSep = session.sourceId ? session.sourceId.indexOf(':') : -1;
+    const botName = larkSep > 0 ? larkBotNameByAppId.get(session.sourceId!.slice(0, larkSep)) : undefined;
+    return <SessionRow key={session.id} session={session} drag={drag} noteOf={noteOf} adopted={Boolean(boundTask?.adopted)} inMainTasksSection={Boolean(options?.inMainTasksSection)} showAgentIcon={options?.showAgentIcon ?? true} showNodeBadge={hasRemote} agent={findAgentForSession(session)} botName={botName} parentLabel={parent ? sessionLabel(parent, findAgentForSession(parent)?.name) : undefined} active={primarySessionId === session.id || tabs.some(tab => (tab.kind === 'session' || tab.kind === 'side-chat') && tab.sessionId === session.id)} unread={localNotifyPrefs.sidebarUnreadDot ? unreadBySession[session.id] : undefined} renameRequest={renameRequest?.sessionId === session.id ? renameRequest.nonce : undefined} onSelect={selectSession} onOpenContextMenu={handleSessionContextMenu}/>;
   };
   const phoneActiveTab: MobileRootTab = mobileTabRoute === 'inbox'
     ? 'inbox'
@@ -1817,13 +1839,13 @@ export default function App() {
           </SectionErrorBoundary>
         </div>
         {boardStewardPaneSessionId && (() => {
-          const stewardSession = sortedSessions.find(item => item.id === boardStewardPaneSessionId);
+          const stewardSession = sortedSessionsById.get(boardStewardPaneSessionId);
           const stewardTab: PaneTab = {
             id: `steward-pane:${boardStewardPaneSessionId}`,
             kind: 'session',
             sessionId: boardStewardPaneSessionId,
             title: stewardSession
-              ? sessionLabel(stewardSession, agents.data?.find(agent => agent.id === stewardSession.agentId)?.name)
+              ? sessionLabel(stewardSession, agentNameById.get(stewardSession.agentId))
               : L('看板管家', 'Board steward')
           };
           return (
@@ -1846,7 +1868,7 @@ export default function App() {
                 [stewardTab.id]: stewardSession
                   ? (
                     <SectionErrorBoundary scope="steward-pane" resetKey={stewardTab.id} onClose={() => setBoardStewardPaneSessionId(undefined)}>
-                      <SessionPane key={stewardTab.id} session={stewardSession} agent={findAgentForSession(stewardSession)} pane="secondary" onOpenSidebar={() => setSidebarOpen(true)} onOpenRawLog={openRawLog} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/>
+                      <SessionPane key={stewardTab.id} session={stewardSession} agent={findAgentForSession(stewardSession)} pane="secondary" onOpenSidebar={handleOpenSidebar} onOpenRawLog={openRawLog} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/>
                     </SectionErrorBoundary>
                   )
                   : <div className="grid h-full place-items-center text-[12px] text-zinc-400">{sessions.isFetching ? L('正在加载管家会话…', 'Loading steward session…') : L('会话已不存在。', 'Session no longer exists.')}</div>
@@ -1858,7 +1880,7 @@ export default function App() {
         {/* 宽主区（>=860px）下并排分栏并动态封顶副屏宽度；窄屏/立屏下副屏在 main 内自动切换为右侧叠加抽屉，主会话保持完整宽度不被挤碎。 */}
         <div className="flex min-w-0 flex-1 overflow-hidden">
           <SectionErrorBoundary scope="session-pane" resetKey={`primary:${primarySession.id}`}>
-            <SessionPane key={`primary:${primarySession.id}`} session={primarySession} agent={findAgentForSession(primarySession)} pane="primary" onOpenSidebar={() => setSidebarOpen(true)} paneOpen={paneOpen} onTogglePane={() => { setPaneMenuAnchor(undefined); togglePane(); }} onOpenTerminal={openTerminalPane} onOpenRawLog={openRawLog} liveTerminalActive={primaryLiveTerminalActive} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/>
+            <SessionPane key={`primary:${primarySession.id}`} session={primarySession} agent={findAgentForSession(primarySession)} pane="primary" onOpenSidebar={handleOpenSidebar} paneOpen={paneOpen} onTogglePane={handleTogglePane} onOpenTerminal={openTerminalPane} onOpenRawLog={openRawLog} liveTerminalActive={primaryLiveTerminalActive} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/>
           </SectionErrorBoundary>
         </div>
         {(paneOpen || mountedTabs.length > 0) && <PaneHost tabs={tabs} mountedTabs={mountedTabs} activeTabId={activeTabId} visible={paneOpen} containerWidth={mainWidth} shortcuts={shortcuts} acceptsDrop={Boolean(dragItem?.sessionId)} onDropSession={() => { const dropped = dragItem?.sessionId; setDragItem(undefined); setDragOverItem(undefined); if (dropped) openSessionInPane(dropped); }} onActivate={activateTab} onClose={closeTab} onAdd={anchor => setPaneMenuAnchor(anchor)} onPick={openPaneKind} onHide={() => { setPaneMenuAnchor(undefined); togglePane(); }}>
@@ -1866,55 +1888,61 @@ export default function App() {
             // 终端与文件锚定主会话；会话类标签用自己的 sessionId。三者都是廉价组件
             // （终端/文件只读会话的 cwd，不启进程），所以可以全部常驻挂载。
             tab.kind === 'terminal' ? (() => {
-              const target = sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession;
+              const target = (tab.anchorSessionId ? sortedSessionsById.get(tab.anchorSessionId) : undefined) ?? primarySession;
               return (
                 <SectionErrorBoundary key={tab.id} scope="pane-terminal" resetKey={`${tab.id}:${target.id}`} onClose={() => closeTab(tab.id)}>
                   <TerminalPanel sessionId={target.id} nodeId={target.nodeId} nodeName={target.nodeName} sshHost={target.sshHost} engine={target.engine} herdrPaneId={target.engineMeta?.paneId} active={paneOpen && tab.id === activeTabId} focusNonce={tab.terminalFocusNonce ?? 0}/>
                 </SectionErrorBoundary>
               );
             })()
-            : tab.kind === 'files' ? (
-              <SectionErrorBoundary key={tab.id} scope="pane-files" resetKey={`${tab.id}:${tab.filePath ?? ''}`} onClose={() => { setPaneMenuAnchor(undefined); togglePane(); }}>
-                <FileExplorerPanel sessionId={tab.anchorSessionId ?? primarySession.id} cwd={sortedSessions.find(item => item.id === tab.anchorSessionId)?.cwd ?? primarySession.cwd} initialPath={tab.filePath} targetLine={tab.fileLine} targetEndLine={tab.fileEndLine} previewNonce={tab.filePreviewNonce} onClose={() => { setPaneMenuAnchor(undefined); togglePane(); }} disabledReason={(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost ? L(`SSH 远端会话（${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}）暂不支持文件浏览；终端面板可以直接连到远端。`, `File explorer is not yet supported for SSH remote sessions (${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}); use the Terminal panel to connect directly.`) : undefined}/>
-              </SectionErrorBoundary>
-            )
-            : tab.kind === 'paper' ? (
-              <SectionErrorBoundary
-                key={tab.id}
-                scope="pane-paper"
-                resetKey={`${tab.id}:${tab.paperNonce ?? 0}:${tab.paperPath ?? ''}:${tab.paperId ?? ''}`}
-                title={L('阅读模式加载失败', 'Failed to load Reading Mode')}
-                closeLabel={L('关闭阅读器', 'Close reader')}
-                onClose={() => { setPaneMenuAnchor(undefined); togglePane(); }}
-              >
-                <Suspense fallback={<div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('正在加载阅读模式…', 'Loading Reading Mode…')}</div>}>
-                  <PaperReaderPanel
-                    tabId={tab.id}
-                    sessionId={tab.anchorSessionId ?? primarySession.id}
-                    chatSessionId={primarySession.id}
-                    initialPath={tab.paperPath}
-                    initialPaperId={tab.paperId}
-                    initialTitle={tab.paperTitle}
-                    targetPage={tab.paperPage}
-                    targetAnchorText={tab.paperAnchorText}
-                    openNonce={tab.paperNonce}
-                    autoResume={tab.paperAutoResume !== false}
-                    onClose={() => { setPaneMenuAnchor(undefined); togglePane(); }}
-                    disabledReason={(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost ? L(`SSH 远端会话（${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}）暂不支持本机阅读模式。`, `Reading Mode is not yet supported for SSH remote sessions (${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}).`) : undefined}
-                  />
-                </Suspense>
-              </SectionErrorBoundary>
-            )
+            : tab.kind === 'files' ? (() => {
+              const target = (tab.anchorSessionId ? sortedSessionsById.get(tab.anchorSessionId) : undefined) ?? primarySession;
+              return (
+                <SectionErrorBoundary key={tab.id} scope="pane-files" resetKey={`${tab.id}:${tab.filePath ?? ''}`} onClose={handleTogglePane}>
+                  <FileExplorerPanel sessionId={tab.anchorSessionId ?? primarySession.id} cwd={target.cwd} initialPath={tab.filePath} targetLine={tab.fileLine} targetEndLine={tab.fileEndLine} previewNonce={tab.filePreviewNonce} onClose={handleTogglePane} disabledReason={target.sshHost ? L(`SSH 远端会话（${target.sshHost}）暂不支持文件浏览；终端面板可以直接连到远端。`, `File explorer is not yet supported for SSH remote sessions (${target.sshHost}); use the Terminal panel to connect directly.`) : undefined}/>
+                </SectionErrorBoundary>
+              );
+            })()
+            : tab.kind === 'paper' ? (() => {
+              const target = (tab.anchorSessionId ? sortedSessionsById.get(tab.anchorSessionId) : undefined) ?? primarySession;
+              return (
+                <SectionErrorBoundary
+                  key={tab.id}
+                  scope="pane-paper"
+                  resetKey={`${tab.id}:${tab.paperNonce ?? 0}:${tab.paperPath ?? ''}:${tab.paperId ?? ''}`}
+                  title={L('阅读模式加载失败', 'Failed to load Reading Mode')}
+                  closeLabel={L('关闭阅读器', 'Close reader')}
+                  onClose={handleTogglePane}
+                >
+                  <Suspense fallback={<div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('正在加载阅读模式…', 'Loading Reading Mode…')}</div>}>
+                    <PaperReaderPanel
+                      tabId={tab.id}
+                      sessionId={tab.anchorSessionId ?? primarySession.id}
+                      chatSessionId={primarySession.id}
+                      initialPath={tab.paperPath}
+                      initialPaperId={tab.paperId}
+                      initialTitle={tab.paperTitle}
+                      targetPage={tab.paperPage}
+                      targetAnchorText={tab.paperAnchorText}
+                      openNonce={tab.paperNonce}
+                      autoResume={tab.paperAutoResume !== false}
+                      onClose={handleTogglePane}
+                      disabledReason={target.sshHost ? L(`SSH 远端会话（${target.sshHost}）暂不支持本机阅读模式。`, `Reading Mode is not yet supported for SSH remote sessions (${target.sshHost}).`) : undefined}
+                    />
+                  </Suspense>
+                </SectionErrorBoundary>
+              );
+            })()
             : tab.kind === 'raw' ? (
               <SectionErrorBoundary key={tab.id} scope="pane-raw" resetKey={`${tab.id}:${tab.anchorSessionId ?? primarySession.id}`} onClose={() => closeTab(tab.id)}>
                 <RawLogPanel sessionId={tab.anchorSessionId ?? primarySession.id} active={paneOpen && tab.id === activeTabId}/>
               </SectionErrorBoundary>
             )
             : (() => {
-                const session = sortedSessions.find(item => item.id === tab.sessionId);
+                const session = tab.sessionId ? sortedSessionsById.get(tab.sessionId) : undefined;
                 return session ? (
                   <SectionErrorBoundary key={tab.id} scope="pane-session" resetKey={`${tab.id}:${session.id}`} onClose={() => closeTab(tab.id)}>
-                    <SessionPane session={session} agent={findAgentForSession(session)} pane="secondary" onOpenSidebar={() => setSidebarOpen(true)} onOpenRawLog={openRawLog} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/>
+                    <SessionPane session={session} agent={findAgentForSession(session)} pane="secondary" onOpenSidebar={handleOpenSidebar} onOpenRawLog={openRawLog} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/>
                   </SectionErrorBoundary>
                 ) : <div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('会话已不存在。', 'Session no longer exists.')}</div>;
               })()
@@ -1945,7 +1973,7 @@ export default function App() {
     </main>
     <ExitGate open={Boolean(paneMenuAnchor)} ms={150}>{paneMenuAnchor && <PaneTypeMenu anchor={paneMenuAnchor} shortcuts={shortcuts} onPick={openPaneKind} onClose={() => setPaneMenuAnchor(undefined)}/>}</ExitGate>
     {sessionMenu && (() => {
-      const session = sortedSessions.find(item => item.id === sessionMenu.sessionId);
+      const session = sortedSessionsById.get(sessionMenu.sessionId);
       if (!session) return null;
       const adoptState = resolveSessionAdoptState({
         session,

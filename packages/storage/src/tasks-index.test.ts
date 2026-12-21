@@ -190,4 +190,60 @@ describe('tasks_session_created index and firstPromptBySessions (#26)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('caches firstPromptBySessions and invalidates on tasks.save, sessions.delete, and external DB writes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agentdock-prompt-cache-'));
+    const file = join(dir, 'agentdock.db');
+    try {
+      const repos = createRepositories(file);
+      try {
+        // Empty session caches negative hit, then invalidates immediately on tasks.save
+        expect(await repos.tasks.firstPromptBySessions(['ses_a'])).toEqual({});
+        await repos.tasks.save({
+          id: 't_a1',
+          sessionId: 'ses_a',
+          prompt: '初始任务标题',
+          status: 'completed',
+          createdAt: '2026-12-22T00:01:00.000Z',
+          updatedAt: '2026-12-22T00:01:00.000Z'
+        });
+        expect(await repos.tasks.firstPromptBySessions(['ses_a'])).toEqual({ ses_a: '初始任务标题' });
+
+        // Earlier task added later overrides cached first prompt
+        await repos.tasks.save({
+          id: 't_a0',
+          sessionId: 'ses_a',
+          prompt: '更早的用户问题',
+          status: 'completed',
+          createdAt: '2026-12-22T00:00:00.000Z',
+          updatedAt: '2026-12-22T00:00:00.000Z'
+        });
+        expect(await repos.tasks.firstPromptBySessions(['ses_a'])).toEqual({ ses_a: '更早的用户问题' });
+
+        // External SQLite connection mutation invalidates cache via PRAGMA data_version
+        const ext = new Database(file);
+        ext.prepare('UPDATE tasks SET prompt = ? WHERE id = ?').run('外部连接更新后的标题', 't_a0');
+        ext.close();
+        expect(await repos.tasks.firstPromptBySessions(['ses_a'])).toEqual({ ses_a: '外部连接更新后的标题' });
+
+        // sessions.delete invalidates cached entry
+        await repos.sessions.save({
+          id: 'ses_a',
+          agentId: 'codex',
+          state: 'idle',
+          cwd: '/repo',
+          permissionMode: 'full-trust',
+          runId: 'r_a',
+          createdAt: '2026-12-22T00:00:00.000Z',
+          updatedAt: '2026-12-22T00:00:00.000Z'
+        });
+        await repos.sessions.delete('ses_a');
+        expect(await repos.tasks.firstPromptBySessions(['ses_a'])).toEqual({});
+      } finally {
+        repos.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

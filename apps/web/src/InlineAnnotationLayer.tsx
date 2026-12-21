@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -49,6 +50,8 @@ import {
 
 const MOBILE_ANNOTATION_SHEET_ID = 'inline-annotation-editor';
 const ESTIMATED_PREVIEW_SIZE = { width: 320, height: 156 };
+/** 流式输出期间合并正文批注锚点 DOM 测量的节流窗口（ms），避免逐 token 同步触发 forced reflow。 */
+const STREAM_MEASURE_THROTTLE_MS = 120;
 
 interface HoverPreviewState {
   draftId: string;
@@ -90,7 +93,7 @@ export interface InlineAnnotationLayerProps {
  * 3. 桌面端角标 Hover 预览浮层（基于 hover-bridge.ts：零死区透明桥接 + >=150ms 宽限 + 安全走廊 + 成对 Enter/Leave/Focus/Blur）；
  * 4. 桌面端原地展开轻量批注输入卡；移动端（<768px）走 Mobile Shell v1 单例 SheetHost。
  */
-export function InlineAnnotationLayer({
+export const InlineAnnotationLayer = memo(function InlineAnnotationLayer({
   paneKey,
   sessionId,
   containerRef,
@@ -125,6 +128,9 @@ export function InlineAnnotationLayer({
   hoverPreviewRef.current = hoverPreview;
   const prevPointerRef = useRef<HoverPoint | null>(null);
   const graceRef = useRef<ReturnType<typeof createHoverGraceController> | null>(null);
+  const hadHighlightsRef = useRef(false);
+  const lastLayoutSignatureRef = useRef(layoutSignature);
+  const lastMeasuredAtRef = useRef(0);
 
   if (!graceRef.current) {
     graceRef.current = createHoverGraceController({
@@ -143,10 +149,14 @@ export function InlineAnnotationLayer({
     const contentEl = contentRef.current;
     if (!enabled || !contentEl || drafts.length === 0) {
       setResolvedMap(prev => (prev.size === 0 ? prev : new Map()));
-      clearAnnotationHighlights(paneKey);
+      if (hadHighlightsRef.current) {
+        clearAnnotationHighlights(paneKey);
+        hadHighlightsRef.current = false;
+      }
       return;
     }
 
+    lastMeasuredAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const width = contentEl.clientWidth || contentEl.getBoundingClientRect().width;
     setContentWidth(width);
 
@@ -166,17 +176,60 @@ export function InlineAnnotationLayer({
     }
 
     applyAnnotationHighlights(paneKey, restRanges, activeRanges);
+    hadHighlightsRef.current = restRanges.length > 0 || activeRanges.length > 0;
     setResolvedMap(nextMap);
   }, [activeDraftId, contentRef, drafts, enabled, paneKey]);
 
+  // 批注集合或激活项本身变化时立即同步测量，确保点击/新增角标无闪动延迟
   useLayoutEffect(() => {
+    lastLayoutSignatureRef.current = layoutSignature;
     measureAnchors();
-  }, [measureAnchors, layoutSignature]);
+  }, [measureAnchors]);
+
+  // 流式输出引起 layoutSignature 频繁变化时仅在存在批注时节流 + rAF 合并测量，绝不在主线程逐 token 触发强制重排
+  useEffect(() => {
+    if (lastLayoutSignatureRef.current === layoutSignature) return;
+    lastLayoutSignatureRef.current = layoutSignature;
+    if (!enabled || drafts.length === 0) return;
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const elapsed = nowMs - lastMeasuredAtRef.current;
+    let rafId: number | undefined;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+
+    const runInRaf = () => {
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(() => {
+          rafId = undefined;
+          measureAnchors();
+        });
+      } else {
+        measureAnchors();
+      }
+    };
+
+    if (elapsed >= STREAM_MEASURE_THROTTLE_MS) {
+      runInRaf();
+    } else {
+      timerId = setTimeout(() => {
+        timerId = undefined;
+        runInRaf();
+      }, STREAM_MEASURE_THROTTLE_MS - elapsed);
+    }
+
+    return () => {
+      if (timerId !== undefined) clearTimeout(timerId);
+      if (rafId !== undefined) cancelAnimationFrame(rafId);
+    };
+  }, [drafts.length, enabled, layoutSignature, measureAnchors]);
 
   // 高亮状态随 hover / active 切换实时刷新 CSS Custom Highlight
   useEffect(() => {
     if (!enabled || resolvedMap.size === 0) {
-      clearAnnotationHighlights(paneKey);
+      if (hadHighlightsRef.current) {
+        clearAnnotationHighlights(paneKey);
+        hadHighlightsRef.current = false;
+      }
       return;
     }
     const restRanges: Range[] = [];
@@ -188,11 +241,15 @@ export function InlineAnnotationLayer({
       else restRanges.push(anchor.range);
     }
     applyAnnotationHighlights(paneKey, restRanges, activeRanges);
+    hadHighlightsRef.current = restRanges.length > 0 || activeRanges.length > 0;
   }, [activeDraftId, enabled, hoverPreview?.draftId, paneKey, resolvedMap]);
 
   // 卸载时清理 CSS Highlights 与 hover 定时器
   useEffect(() => () => {
-    clearAnnotationHighlights(paneKey);
+    if (hadHighlightsRef.current) {
+      clearAnnotationHighlights(paneKey);
+      hadHighlightsRef.current = false;
+    }
     graceRef.current?.dispose();
   }, [paneKey]);
 
@@ -851,4 +908,4 @@ export function InlineAnnotationLayer({
       )}
     </div>
   );
-}
+});

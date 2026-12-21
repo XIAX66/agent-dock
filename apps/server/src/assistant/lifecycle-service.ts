@@ -84,6 +84,7 @@ export class AssistantLifecycle {
   private readonly log: LifecycleLogger;
   private readonly host: LifecycleHost;
   private metricsCache?: { sessionId: string; at: number; value: CollectedMetrics };
+  private configCache?: { dataVersion: number; value: LifecycleConfig };
   private execution?: Promise<void>;
   private executingHandoffId?: string;
   private unsubscribe?: () => void;
@@ -194,6 +195,7 @@ export class AssistantLifecycle {
     if (restoredEvents) config.thresholds.events = { ...DEFAULT_LIFECYCLE_CONFIG.thresholds.events };
     this.store.setSetting(CONFIG_KEY, serializeLifecycleConfig(config));
     this.store.setSetting(CONFIG_VERSION_KEY, String(LIFECYCLE_CONFIG_VERSION));
+    this.configCache = undefined;
     this.log.info(
       `生命周期配置迁移到 v${LIFECYCLE_CONFIG_VERSION}：compactions=${config.thresholds.compactions.tidy ?? '-'}/${config.thresholds.compactions.handoff ?? '-'}`
       + `，events=${config.thresholds.events.tidy ?? '-'}/${config.thresholds.events.handoff ?? '-'}`
@@ -202,8 +204,15 @@ export class AssistantLifecycle {
   }
 
   getConfig(): LifecycleConfig {
+    const version = this.store.dataVersion();
+    if (this.configCache && this.configCache.dataVersion === version) {
+      return this.configCache.value;
+    }
     const raw = this.store.getSetting(CONFIG_KEY);
-    try { return normalizeLifecycleConfig(raw ? JSON.parse(raw) : undefined); } catch { return normalizeLifecycleConfig(undefined); }
+    let value: LifecycleConfig;
+    try { value = normalizeLifecycleConfig(raw ? JSON.parse(raw) : undefined); } catch { value = normalizeLifecycleConfig(undefined); }
+    this.configCache = { dataVersion: version, value };
+    return value;
   }
 
   updateConfig(patch: LifecycleConfigPatch): LifecycleConfig {
@@ -211,6 +220,7 @@ export class AssistantLifecycle {
     try { next = applyLifecycleConfigPatch(this.getConfig(), patch); }
     catch (error) { throw new RuntimeError('INVALID_LIFECYCLE_CONFIG', errorMessage(error), 400); }
     this.store.setSetting(CONFIG_KEY, serializeLifecycleConfig(next));
+    this.configCache = undefined;
     this.metricsCache = undefined;
     return next;
   }
@@ -296,6 +306,27 @@ export class AssistantLifecycle {
     return this.store.listCats().filter(item => item.familyId === cat.familyId && item.generation < cat.generation).map(item => item.sessionId);
   }
 
+  /** 预计算全局主会话及其历代血缘前任 ID 集合，避免遍历数百条任务时循环查 assistant_lineage。 */
+  private mainOwnerSessionSet(cat?: CatRecord): Set<string> {
+    const owners = new Set<string>();
+    const mainId = this.host.mainSessionId();
+    if (mainId) owners.add(mainId);
+    const activeCat = cat ?? (mainId ? this.store.findCatBySession(mainId, ['active']) : undefined);
+    if (activeCat) {
+      owners.add(activeCat.sessionId);
+      for (const ancestorId of this.ancestorSessionIds(activeCat)) {
+        owners.add(ancestorId);
+      }
+    }
+    return owners;
+  }
+
+  private isMainOwnedWithSet(ownerSessionId: string | undefined, mainOwners: ReadonlySet<string>): boolean {
+    const owner = ownerSessionId?.trim();
+    if (!owner) return true;
+    return mainOwners.has(owner);
+  }
+
   /** 判断某事项/watch/草稿是否归属全局主会话（及其历代血缘前任），隔离普通会话按需开启 SuperAgent 派出的事项。 */
   private isMainOwned(ownerSessionId: string | undefined, cat?: CatRecord): boolean {
     const owner = ownerSessionId?.trim();
@@ -323,7 +354,8 @@ export class AssistantLifecycle {
       this.repos.events.countConversationSegments(mainId),
       this.repos.events.listRecent(mainId, 400)
     ]);
-    const notes = this.store.listTasks().filter(task => this.isMainOwned(task.ownerSessionId, cat));
+    const mainOwners = this.mainOwnerSessionSet(cat);
+    const notes = this.store.listTasks().filter(task => this.isMainOwnedWithSet(task.ownerSessionId, mainOwners));
     const metrics: LifecycleMetrics = {
       rounds: countRounds(tasks),
       compactions,
@@ -562,8 +594,9 @@ export class AssistantLifecycle {
     if (!collected) throw new RuntimeError('INVALID_ASSISTANT_INPUT', '主会话不存在', 400);
     const config = this.getConfig();
     const reasons = input.reasons ?? reasonsFor(collected.metrics, config, [...lifecycleMetricKeys]);
+    const mainOwners = this.mainOwnerSessionSet(collected.cat);
     const closedNotes = this.store.listTasks()
-      .filter(task => this.isMainOwned(task.ownerSessionId, collected.cat) && task.state === 'closed' && !task.archivedAt)
+      .filter(task => this.isMainOwnedWithSet(task.ownerSessionId, mainOwners) && task.state === 'closed' && !task.archivedAt)
       .map(task => ({ id: task.id, title: taskDisplayTitle(task), ...(task.closedAt ? { closedAt: task.closedAt } : {}), ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.cwd ? { cwd: task.cwd } : {}) }));
     const fileRefs = extractFileRefs(await this.repos.events.listRecent(mainId, 1_000));
     const stamp = now();
@@ -658,9 +691,10 @@ export class AssistantLifecycle {
     const cutoff = input.closedBeforeHours === undefined ? undefined : currentMs - input.closedBeforeHours * 3_600_000;
     // 撤销要算数：用户取出过的便签，整理轮次、交接与 TTL 都不再自动折叠；用户自己 notes archive 时照常折叠。
     const automatic = input.source !== 'manual';
+    const mainOwners = automatic && !input.taskIds?.length ? this.mainOwnerSessionSet() : undefined;
     const candidates = all.filter(task => {
       if (task.state !== 'closed' || task.archivedAt) return false;
-      if (automatic && !input.taskIds?.length && !this.isMainOwned(task.ownerSessionId)) return false;
+      if (mainOwners && !this.isMainOwnedWithSet(task.ownerSessionId, mainOwners)) return false;
       if (automatic && task.restoredAt) return false;
       if (input.taskIds?.length && !input.taskIds.includes(task.id)) return false;
       if (cutoff === undefined) return true;

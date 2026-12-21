@@ -7,12 +7,14 @@ import { HoverTooltip } from '../HoverTooltip';
 import { Kitten } from './Kitten';
 import { greeting, pickKittenName } from './companion-model';
 import { KITTEN_TRANSITION_NAME, useAnchor } from './effects';
-import { useCompanion } from './useCompanion';
+import { DEFAULT_KITTEN_NAME, useCompanion } from './useCompanion';
 import { useCompanionStore } from './companion-store';
 import { StageChip } from './LifecycleBadges';
 import { bi, useBi } from '../i18n';
 
 const selectMainId = (state: AssistantState) => state.mainSessionId;
+const selectCompanionName = (state: AssistantState) => state.companion?.name ?? null;
+const selectMainSessionCustomTitle = (state: AssistantState) => state.mainSession?.customTitle?.trim() || null;
 
 /**
  * 只关心「主会话是哪个」：SessionPane 用它判断自己是不是小猫。用 select 只订阅这一个字段，
@@ -20,6 +22,28 @@ const selectMainId = (state: AssistantState) => state.mainSessionId;
  */
 export function useMainSessionId(): string | undefined {
   return useQuery({ queryKey: ['assistant-state'], queryFn: api.assistantState, retry: false, staleTime: 5_000, select: selectMainId }).data ?? undefined;
+}
+
+/**
+ * 只订阅主会话小猫名称：避免 SessionPane / 输入框占位为了读取名字而整棵订阅 useCompanion()，
+ * 防止 2.5s 便签轮询（waitingForMs 跳动）拖拽整条对话时间线重渲染。
+ */
+export function useCompanionName(fallbackCustomTitle?: string | null): string {
+  const companionName = useQuery({
+    queryKey: ['assistant-state'],
+    queryFn: api.assistantState,
+    retry: false,
+    staleTime: 5_000,
+    select: selectCompanionName
+  }).data;
+  const mainCustomTitle = useQuery({
+    queryKey: ['assistant-state'],
+    queryFn: api.assistantState,
+    retry: false,
+    staleTime: 5_000,
+    select: selectMainSessionCustomTitle
+  }).data;
+  return companionName || fallbackCustomTitle?.trim() || mainCustomTitle || DEFAULT_KITTEN_NAME;
 }
 
 /** 判断某会话是否属于已退休的前任主会话（只订阅布尔值，避免轮询触发整条时间线重渲染）。 */
