@@ -381,7 +381,7 @@ export class ProjectSummaryService {
       const session = await this.options.runtime.getSession(sessionId);
       if (!session || session.source === SUMMARY_SESSION_SOURCE) return;
       const project = await this.options.repos.projects.getByCwd(session.cwd);
-      if (!project || project.autoSummarize === false) return;
+      if (!project || project.autoSummarize !== true) return;
       if (this.debounceTimers.has(project.id)) return;
       const timer = setTimeout(() => {
         this.debounceTimers.delete(project.id);
@@ -593,7 +593,7 @@ export class ProjectSummaryService {
       };
       await this.options.repos.projects.saveSummary?.(stored);
       // 首次打开且配了 LLM 端点且项目有活动时，后台异步拉一次 AI 提炼，不阻塞首屏打开。
-      if (llmConfigured && ctx.project.autoSummarize !== false && (ctx.stats.totalTasks > 0 || ctx.repoPulse.recentCommits.length > 0)) {
+      if (llmConfigured && ctx.project.autoSummarize === true && (ctx.stats.totalTasks > 0 || ctx.repoPulse.recentCommits.length > 0)) {
         void this.refresh(ctx.project.cwd, { force: true, mode: 'llm' }).catch(() => undefined);
       }
     } else if (stored.source === 'heuristic') {
@@ -629,6 +629,8 @@ export class ProjectSummaryService {
       model?: string;
       reasoningEffort?: string;
       saveAsDefault?: boolean;
+      /** 可选安全门禁钩子：在无独立 LLM 端点、即将启动本机 ACP Agent 前校验；抛错时阻止启动并向上抛出。 */
+      beforeAcpRun?: (input: { agentId: string; cwd: string }) => Promise<void> | void;
     } = {}
   ): Promise<ProjectSummaryRecord> {
     const ctx = await this.collectContext(cwd);
@@ -657,6 +659,7 @@ export class ProjectSummaryService {
       agentId?: string;
       model?: string;
       reasoningEffort?: string;
+      beforeAcpRun?: (input: { agentId: string; cwd: string }) => Promise<void> | void;
     }
   ): Promise<ProjectSummaryRecord> {
     const mode = options.mode ?? 'auto';
@@ -748,6 +751,20 @@ export class ProjectSummaryService {
           ?? agents.find(a => a.id === 'codex')
           ?? agents[0];
         if (preferred) {
+          if (options.beforeAcpRun) {
+            try {
+              await options.beforeAcpRun({ agentId: preferred.id, cwd: ctx.project.cwd });
+            } catch (gateError) {
+              const gateMessage = gateError instanceof Error ? gateError.message : String(gateError);
+              await this.options.repos.projects.saveSummary?.({
+                ...generatingRecord,
+                status: 'error',
+                error: gateMessage,
+                updatedAt: now()
+              });
+              throw gateError;
+            }
+          }
           try {
             const { systemPrompt, prompt } = buildSummarizerPrompt(ctx, existing, readmeSnippet);
             const runResult = await this.options.runtime.runOnce({

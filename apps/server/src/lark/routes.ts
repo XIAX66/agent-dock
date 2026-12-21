@@ -764,7 +764,8 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
     ? new LarkProjectBindingService(options.cardMappings, {
         listProjects: () => options.runtime!.listProjects(),
         registerProject: (rawPath, meta) => options.runtime!.registerProject(rawPath, meta),
-        updateProjectMeta: (cwd, patch) => options.runtime!.updateProjectMeta(cwd, patch)
+        updateProjectMeta: (cwd, patch) => options.runtime!.updateProjectMeta(cwd, patch),
+        removeProject: cwd => options.runtime!.removeProject(cwd)
       })
     : undefined;
   const projectContext: LarkProjectContext | undefined = projectBindings

@@ -909,14 +909,30 @@ describe('LarkMessageCoordinator /project integration', () => {
       expect(second.binding.projectName).toBe('proj-b');
       expect((await bindings.getBinding('cli_sqlite', 'oc_switch'))?.cwd).toBe(projectBDir);
 
-      // Concurrent unbind vs updateChatName / updateSyncWebTurns must NOT resurrect a deleted binding
+      // Concurrent rebind (same mapping id, changed extra) vs updateChatName must NOT clobber the new project's cwd
       const originalUpdateExtra = repos.channelMappings.updateExtra!.bind(repos.channelMappings);
-      const spyUpdate = vi.spyOn(repos.channelMappings, 'updateExtra').mockImplementationOnce(async (ch, ext, expectedId, extra) => {
+      const spyRebindRace = vi.spyOn(repos.channelMappings, 'updateExtra').mockImplementationOnce(async (ch, ext, expectedId, expectedExtra, extra) => {
+        await bindings.bindExistingPath({
+          appId: 'cli_sqlite',
+          chatId: 'oc_switch',
+          chatType: 'group',
+          cwd: projectADir,
+          allowArbitraryPath: true
+        });
+        return originalUpdateExtra(ch, ext, expectedId, expectedExtra, extra);
+      });
+      const clobbered = await bindings.updateChatName('cli_sqlite', 'oc_switch', 'Stale Name For B');
+      expect(spyRebindRace).toHaveBeenCalledTimes(1);
+      expect(clobbered).toBeUndefined();
+      expect((await bindings.getBinding('cli_sqlite', 'oc_switch'))?.cwd).toBe(projectADir);
+
+      // Concurrent unbind vs updateChatName / updateSyncWebTurns must NOT resurrect a deleted binding
+      const spyUnbindRace = vi.spyOn(repos.channelMappings, 'updateExtra').mockImplementationOnce(async (ch, ext, expectedId, expectedExtra, extra) => {
         await bindings.unbind('cli_sqlite', 'oc_switch');
-        return originalUpdateExtra(ch, ext, expectedId, extra);
+        return originalUpdateExtra(ch, ext, expectedId, expectedExtra, extra);
       });
       const updated = await bindings.updateChatName('cli_sqlite', 'oc_switch', 'Late Group Name');
-      expect(spyUpdate).toHaveBeenCalledTimes(1);
+      expect(spyUnbindRace).toHaveBeenCalledTimes(2);
       expect(updated).toBeUndefined();
       expect(await bindings.getBinding('cli_sqlite', 'oc_switch')).toBeUndefined();
     } finally {
@@ -1181,5 +1197,169 @@ describe('LarkMessageCoordinator /project integration', () => {
     }, config);
     await vi.waitFor(() => expect(startedInputs).toHaveLength(2));
     expect(startedInputs[1]).toEqual({ agentId: 'codex', cwd: undefined, model: 'o3-pro', reasoningEffort: 'high' });
+  });
+
+  it('does not overwrite shared project defaultAgentId when binding an already-registered project with an explicit agent', async () => {
+    const mappings = createMemoryMappings();
+    const { adapter } = makeProjectAdapter([
+      { cwd: projectADir, name: 'proj-a', isGitRepo: false, exists: true, autoSummarize: true, defaultAgentId: 'codex' }
+    ]);
+    const bindings = new LarkProjectBindingService(mappings, adapter);
+
+    // 1. Even when hardGateEnabled rejects binding with an unsupported agent, shared project metadata stays 'codex'
+    await expect(bindings.bindExistingPath({
+      appId: 'cli_shared_meta',
+      chatId: 'oc_sm_1',
+      chatType: 'group',
+      cwd: projectADir,
+      defaultAgentId: 'unsupported-agent',
+      allowArbitraryPath: true,
+      botConfig: { hardGateEnabled: true, defaultAgentId: 'codex' }
+    })).rejects.toMatchObject({ code: 'HARD_GATE_NOT_READY' });
+    expect((await adapter.listProjects())[0]?.defaultAgentId).toBe('codex');
+
+    // 2. Successful bind with explicit defaultAgentId scopes the override strictly to this chat binding
+    const ok = await bindings.bindExistingPath({
+      appId: 'cli_shared_meta',
+      chatId: 'oc_sm_2',
+      chatType: 'group',
+      cwd: projectADir,
+      defaultAgentId: 'claude',
+      allowArbitraryPath: true
+    });
+    expect(ok.binding.defaultAgentId).toBe('claude');
+    expect((await adapter.listProjects())[0]?.defaultAgentId).toBe('codex');
+  });
+
+  it('skips async summary card write-back if chat unbinds or rebinds while refresh is in flight', async () => {
+    const projectBDir = join(rootDir, 'proj-b-toctou');
+    await mkdir(projectBDir, { recursive: true });
+    const mappings = createMemoryMappings();
+    const { adapter } = makeProjectAdapter([
+      { cwd: projectADir, name: 'proj-a', isGitRepo: false, exists: true, autoSummarize: true },
+      { cwd: projectBDir, name: 'proj-b', isGitRepo: false, exists: true, autoSummarize: true }
+    ]);
+    const bindings = new LarkProjectBindingService(mappings, adapter);
+    await bindings.bindExistingPath({
+      appId: 'cli_toctou',
+      chatId: 'oc_toctou',
+      chatType: 'group',
+      cwd: projectADir,
+      allowArbitraryPath: true
+    });
+    const config = makeConfig({ appId: 'cli_toctou', workspace: '', projectOwnerOpenId: 'ou_owner' });
+    let resolveRefresh!: () => void;
+    const refresh = vi.fn(() => new Promise<void>(resolve => { resolveRefresh = resolve; }));
+    const getBoard = vi.fn(async () => ({ project: { cwd: projectADir, name: 'proj-a' } }));
+    const updateInteractiveCard = vi.fn(async () => ({ messageId: 'om_card_1' }));
+    const coordinator = new LarkMessageCoordinator(
+      {
+        async start() { throw new Error('unused'); },
+        async getSession() { return undefined; },
+        async listSessions() { return []; },
+        async listProjects() { return adapter.listProjects(); },
+        async send() { return {}; },
+        async interrupt() { return undefined; },
+        subscribe() { return () => undefined; }
+      },
+      { getBotOpenId: vi.fn(async () => 'ou_bot'), updateInteractiveCard } as unknown as LarkCardService,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      async () => false,
+      mappings,
+      createMemoryConfigRepo([config]),
+      undefined, undefined, undefined, undefined, 0, undefined, undefined, undefined, undefined, undefined, undefined,
+      { bindings, summaries: { getBoard, refresh } as any }
+    );
+
+    const actionRes = await coordinator.handleAction(
+      { action: 'project_summary_refresh', app_id: config.appId, chat_id: 'oc_toctou', cwd: projectADir },
+      'ou_owner',
+      { openChatId: 'oc_toctou', openMessageId: 'om_card_1' }
+    );
+    expect(actionRes.type).toBe('info');
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+
+    // Unbind while refresh is still in flight, then finish refresh
+    await bindings.unbind(config.appId, 'oc_toctou');
+    resolveRefresh();
+    await new Promise(resolve => setTimeout(resolve, 30));
+
+    expect(getBoard).not.toHaveBeenCalled();
+    expect(updateInteractiveCard).not.toHaveBeenCalled();
+  });
+
+  it('blocks Lark /project summary --refresh from launching ACP runOnce when hardGateEnabled hook is missing', async () => {
+    const mappings = createMemoryMappings();
+    const { adapter } = makeProjectAdapter([
+      { cwd: projectADir, name: 'proj-a', isGitRepo: false, exists: true, autoSummarize: true }
+    ]);
+    const bindings = new LarkProjectBindingService(mappings, adapter);
+    await bindings.bindExistingPath({
+      appId: 'cli_sum_hg',
+      chatId: 'oc_sum_hg',
+      chatType: 'p2p',
+      cwd: projectADir,
+      allowArbitraryPath: true
+    });
+    const config = makeConfig({
+      appId: 'cli_sum_hg',
+      workspace: '',
+      gateEnabled: true,
+      hardGateEnabled: true,
+      defaultAgentId: 'codex',
+      projectOwnerOpenId: 'ou_owner'
+    });
+    const runOnce = vi.fn();
+    const refresh = vi.fn(async (_cwd: string, opts?: { beforeAcpRun?: (input: { agentId: string; cwd: string }) => Promise<void> }) => {
+      if (opts?.beforeAcpRun) {
+        await opts.beforeAcpRun({ agentId: 'codex', cwd: projectADir });
+      }
+      await runOnce();
+    });
+    const sendCard = vi.fn(async () => ({ messageId: 'om_fail' }));
+    const coordinator = new LarkMessageCoordinator(
+      {
+        async start() { throw new Error('unused'); },
+        async getSession() { return undefined; },
+        async listSessions() { return []; },
+        async listProjects() { return adapter.listProjects(); },
+        async send() { return {}; },
+        async interrupt() { return undefined; },
+        subscribe() { return () => undefined; }
+      },
+      {
+        getBotOpenId: vi.fn(async () => 'ou_bot'),
+        addReaction: vi.fn(async () => ({ reactionId: 'r1' })),
+        deleteReaction: vi.fn(async () => undefined),
+        send: sendCard,
+        reply: sendCard,
+        replyInteractiveCard: sendCard,
+        update: vi.fn(async () => ({ messageId: 'om_fail' }))
+      } as unknown as LarkCardService,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      async () => false,
+      mappings,
+      createMemoryConfigRepo([config]),
+      undefined, undefined, undefined, undefined, 0, undefined, undefined, undefined, undefined, undefined, undefined,
+      { bindings, summaries: { getBoard: vi.fn(), refresh } as any }
+    );
+
+    await coordinator.handle({
+      messageId: 'om_sum_refresh',
+      chatId: 'oc_sum_hg',
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      messageType: 'text',
+      content: JSON.stringify({ text: '/project summary --refresh' }),
+      mentions: []
+    }, config);
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    // Hook is not installed in projectADir -> beforeAcpRun MUST throw and prevent runOnce from launching
+    expect(runOnce).not.toHaveBeenCalled();
   });
 });

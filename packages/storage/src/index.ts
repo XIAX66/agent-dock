@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { and, asc, desc, eq, gt, inArray, isNotNull, lt, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
@@ -157,7 +157,7 @@ export function createRepositories(filename: string, options: { nativeFallback?:
   if (!projectColumns.some(column => column.name === 'pinned_at')) sqlite.exec('ALTER TABLE projects ADD COLUMN pinned_at TEXT');
   if (!projectColumns.some(column => column.name === 'description')) sqlite.exec('ALTER TABLE projects ADD COLUMN description TEXT');
   if (!projectColumns.some(column => column.name === 'default_agent_id')) sqlite.exec('ALTER TABLE projects ADD COLUMN default_agent_id TEXT');
-  if (!projectColumns.some(column => column.name === 'auto_summarize')) sqlite.exec('ALTER TABLE projects ADD COLUMN auto_summarize INTEGER DEFAULT 1');
+  if (!projectColumns.some(column => column.name === 'auto_summarize')) sqlite.exec('ALTER TABLE projects ADD COLUMN auto_summarize INTEGER DEFAULT 0');
   const taskColumns = sqlite.pragma('table_info(tasks)') as Array<{ name: string }>;
   if (!taskColumns.some(column => column.name === 'sent_prompt')) sqlite.exec('ALTER TABLE tasks ADD COLUMN sent_prompt TEXT');
   // 本轮最终输出。runtime 每轮结尾本来就为了判成败算出了这段文本，落库后轨迹面板不必
@@ -576,10 +576,18 @@ export function createRepositories(filename: string, options: { nativeFallback?:
         ).all(`${escaped}%`) as Array<{ id: string; channel: string; externalId: string; sessionId: string; extra: string | null; createdAt: string }>;
       },
       async save(mapping) { db.insert(channelMappings).values(mapping).onConflictDoUpdate({ target: channelMappings.id, set: mapping }).run(); },
-      async updateExtra(channel, externalId, expectedId, extra) {
+      async updateExtra(channel, externalId, expectedId, expectedExtra, extra) {
+        const extraMatch = expectedExtra === null || expectedExtra === undefined
+          ? isNull(channelMappings.extra)
+          : eq(channelMappings.extra, expectedExtra);
         const result = db.update(channelMappings)
           .set({ extra })
-          .where(and(eq(channelMappings.id, expectedId), eq(channelMappings.channel, channel), eq(channelMappings.externalId, externalId)))
+          .where(and(
+            eq(channelMappings.id, expectedId),
+            eq(channelMappings.channel, channel),
+            eq(channelMappings.externalId, externalId),
+            extraMatch
+          ))
           .run();
         return result.changes === 1;
       },

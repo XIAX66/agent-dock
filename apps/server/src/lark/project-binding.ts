@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, realpath } from 'node:fs/promises';
+import { mkdir, realpath, rmdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
@@ -42,6 +42,7 @@ export interface LarkProjectRuntimeAdapter {
   listProjects(): Promise<ProjectRecord[]>;
   registerProject(rawPath: unknown, meta?: ProjectMetaPatch): Promise<{ project: ProjectRecord; created: boolean }>;
   updateProjectMeta?(cwd: string, patch: ProjectMetaPatch): Promise<ProjectRecord>;
+  removeProject?(cwd: string): Promise<unknown>;
 }
 
 const INVALID_FOLDER_NAME_RE = /[<>:"/\\|?*\x00-\x1f]/;
@@ -344,11 +345,12 @@ export class LarkProjectBindingService {
     updated: LarkChatProjectBinding
   ): Promise<boolean> {
     const serialized = JSON.stringify(updated);
+    const expectedExtra = existingMapping.extra ?? null;
     if (typeof this.mappings.updateExtra === 'function') {
-      return this.mappings.updateExtra(channel, cleanChatId, existingMapping.id, serialized);
+      return this.mappings.updateExtra(channel, cleanChatId, existingMapping.id, expectedExtra, serialized);
     }
     const latest = await this.mappings.get(channel, cleanChatId);
-    if (!latest || latest.id !== existingMapping.id) return false;
+    if (!latest || latest.id !== existingMapping.id || (latest.extra ?? null) !== expectedExtra) return false;
     await this.mappings.save({
       id: existingMapping.id,
       channel,
@@ -473,6 +475,28 @@ export class LarkProjectBindingService {
       );
     }
 
+    // 已登记项目：仅将 defaultAgentId 写入当前飞书会话绑定，绝不改写共享项目元数据；
+    // 未登记路径：先完成硬门禁校验，再登记项目并提交绑定，避免门禁拒绝后留下脏元数据。
+    if (alreadyRegistered) {
+      const effectiveAgentId = input.defaultAgentId?.trim() || alreadyRegistered.defaultAgentId?.trim() || input.botConfig?.defaultAgentId?.trim();
+      const hookNote = await this.ensureSecurityHookReady(alreadyRegistered.cwd, input.botConfig, effectiveAgentId);
+      const binding = await this.saveBinding({
+        appId: input.appId,
+        chatId: input.chatId,
+        chatType: input.chatType,
+        chatName: input.chatName,
+        project: alreadyRegistered,
+        defaultAgentId: input.defaultAgentId,
+        syncWebTurns: input.syncWebTurns,
+        autoCreated: false,
+        boundByOpenId: input.boundByOpenId
+      });
+      return { binding, project: alreadyRegistered, created: false, ...(hookNote ? { hookNote } : {}) };
+    }
+
+    const targetCwd = realCandidate ?? resolve(expanded);
+    const effectiveAgentId = input.defaultAgentId?.trim() || input.botConfig?.defaultAgentId?.trim();
+    const hookNote = await this.ensureSecurityHookReady(targetCwd, input.botConfig, effectiveAgentId);
     const metaPatch: ProjectMetaPatch | undefined =
       (input.description !== undefined || input.defaultAgentId !== undefined)
         ? {
@@ -482,8 +506,6 @@ export class LarkProjectBindingService {
           }
         : undefined;
     const { project, created } = await this.runtime.registerProject(expanded, metaPatch);
-    const effectiveAgentId = input.defaultAgentId?.trim() || project.defaultAgentId?.trim() || input.botConfig?.defaultAgentId?.trim();
-    const hookNote = await this.ensureSecurityHookReady(project.cwd, input.botConfig, effectiveAgentId);
     const binding = await this.saveBinding({
       appId: input.appId,
       chatId: input.chatId,
@@ -579,27 +601,50 @@ export class LarkProjectBindingService {
       }
     }
 
+    let realRootForCheck = absRoot;
+    if (existsSync(absRoot)) {
+      try { realRootForCheck = await realpath(absRoot); } catch { realRootForCheck = absRoot; }
+    }
+    const dirExistedBefore = existsSync(resolve(realRootForCheck, folderName));
     const createdDir = await createSafeProjectDirectory(rootDir, folderName);
+    const effectiveAgentId = input.defaultAgentId?.trim() || input.botConfig?.defaultAgentId?.trim();
+    let hookNote: string | undefined;
+    try {
+      hookNote = await this.ensureSecurityHookReady(createdDir, input.botConfig, effectiveAgentId);
+    } catch (error) {
+      if (!dirExistedBefore) {
+        await rmdir(createdDir).catch(() => undefined);
+      }
+      throw error;
+    }
     const { project, created } = await this.runtime.registerProject(createdDir, {
       name: folderName,
       ...(input.description?.trim() ? { description: input.description.trim() } : {}),
       ...(input.defaultAgentId?.trim() ? { defaultAgentId: input.defaultAgentId.trim() } : {}),
       autoSummarize: true
     });
-    const effectiveAgentId = input.defaultAgentId?.trim() || project.defaultAgentId?.trim() || input.botConfig?.defaultAgentId?.trim();
-    const hookNote = await this.ensureSecurityHookReady(project.cwd, input.botConfig, effectiveAgentId);
-    const binding = await this.saveBinding({
-      appId: input.appId,
-      chatId: input.chatId,
-      chatType: input.chatType,
-      chatName: input.chatName,
-      project,
-      defaultAgentId: input.defaultAgentId,
-      syncWebTurns: input.syncWebTurns,
-      autoCreated: created,
-      boundByOpenId: input.boundByOpenId
-    });
-    return { binding, project, created, ...(hookNote ? { hookNote } : {}) };
+    try {
+      const binding = await this.saveBinding({
+        appId: input.appId,
+        chatId: input.chatId,
+        chatType: input.chatType,
+        chatName: input.chatName,
+        project,
+        defaultAgentId: input.defaultAgentId,
+        syncWebTurns: input.syncWebTurns,
+        autoCreated: created,
+        boundByOpenId: input.boundByOpenId
+      });
+      return { binding, project, created, ...(hookNote ? { hookNote } : {}) };
+    } catch (error) {
+      if (created && this.runtime.removeProject) {
+        await this.runtime.removeProject(project.cwd).catch(() => undefined);
+      }
+      if (!dirExistedBefore) {
+        await rmdir(createdDir).catch(() => undefined);
+      }
+      throw error;
+    }
   }
 
   async bindByQuery(input: {

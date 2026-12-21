@@ -309,4 +309,54 @@ describe('ProjectSummaryService', () => {
       await app.close();
     }
   });
+
+  it('honors beforeAcpRun gate hook without invoking runOnce and does not auto-send legacy projects with autoSummarize=false to LLM', async () => {
+    const { project } = await runtime.registerProject(projectDir, { autoSummarize: false });
+    const llmRun = vi.fn(async () => ({ text: '{}', model: 'gpt-4.1-mini' }));
+    const acpRunOnce = vi.fn(async () => ({ status: 'completed' as const, text: '{}' }));
+    const mockRuntime = {
+      onTurnEvent: () => () => undefined,
+      listSessions: async () => [],
+      listAgents: async () => [{ id: 'codex', name: 'Codex' }],
+      getTasks: async () => [],
+      runOnce: acpRunOnce
+    } as any;
+
+    // 1. Legacy/opted-out project (autoSummarize=false) must NOT auto-trigger external LLM on getBoard
+    const serviceWithLlm = new ProjectSummaryService({
+      runtime: mockRuntime,
+      repos,
+      llm: {
+        endpoint: async () => ({ format: 'openai-chat', baseUrl: 'https://api.example.com/v1', apiKey: 'sk', model: 'gpt-4.1-mini' }),
+        run: llmRun as any
+      },
+      collectRepoPulse: async () => ({
+        isGitRepo: true,
+        branch: 'main',
+        headSha: 'abc1234',
+        dirtyCount: 0,
+        dirtyFiles: [],
+        recentCommits: [{ sha: 'abc1234', message: 'init' }]
+      })
+    });
+    await serviceWithLlm.getBoard(project.cwd);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(llmRun).not.toHaveBeenCalled();
+
+    // 2. beforeAcpRun rejection blocks runOnce and leaves summary non-generating
+    const serviceNoLlm = new ProjectSummaryService({
+      runtime: mockRuntime,
+      repos,
+      collectRepoPulse: async () => ({ isGitRepo: false, dirtyCount: 0, dirtyFiles: [], recentCommits: [] })
+    });
+    await expect(serviceNoLlm.refresh(project.cwd, {
+      force: true,
+      mode: 'auto',
+      beforeAcpRun: async () => { throw new Error('HARD_GATE_BLOCKED'); }
+    })).rejects.toThrow('HARD_GATE_BLOCKED');
+    expect(acpRunOnce).not.toHaveBeenCalled();
+    const stored = await repos.projects.getSummary?.(project.id);
+    expect(stored?.status).toBe('error');
+    expect(stored?.error).toContain('HARD_GATE_BLOCKED');
+  });
 });

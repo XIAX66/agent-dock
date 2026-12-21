@@ -3984,12 +3984,21 @@ export class LarkMessageCoordinator {
     }
 
     // project_summary_refresh：飞书回调 3s 超时，先立刻返回 toast，再异步刷新并回写卡片
-    const summaries = this.projectContext.summaries;
     const openMessageId = context?.openMessageId;
     void (async () => {
       try {
-        await summaries.refresh(targetCwd, { force: true });
-        const board = await summaries.getBoard(targetCwd);
+        await this.refreshLarkProjectSummary(config, targetCwd);
+        // 异步刷新期间会话可能已解绑或切换其他项目；回写前必须再次核对当前绑定授权。
+        const latestBinding = await bindings.getBinding(config.appId, chatId);
+        const latestAuthorizedCwd = latestBinding?.cwd || config.workspace;
+        if (latestAuthorizedCwd !== targetCwd) {
+          this.log.info(
+            { appId: config.appId, chatId, targetCwd, latestAuthorizedCwd },
+            '项目总结异步刷新完成时会话绑定已变更，放弃回写旧卡片'
+          );
+          return;
+        }
+        const board = await this.projectContext!.summaries!.getBoard(targetCwd);
         if (openMessageId) {
           const card = ensureLarkCardUpdateMulti(buildProjectSummaryLarkCard(board, { appId: config.appId, chatId }));
           await this.service.updateInteractiveCard({ messageId: openMessageId, card });
@@ -3999,6 +4008,31 @@ export class LarkMessageCoordinator {
       }
     })();
     return { type: 'info', content: '正在重新生成项目总结，稍后自动更新卡片…' };
+  }
+
+  /**
+   * 飞书侧触发项目总结刷新时继承机器人硬门禁（hardGateEnabled）：
+   * 若未配置独立 LLM 端点而需启动本机 ACP Agent，必须确认目标 Agent 在工作区已安装 PreToolUse 安全 Hook，否则拒绝启动。
+   */
+  private async refreshLarkProjectSummary(config: StoredLarkConfig, targetCwd: string): Promise<void> {
+    if (!this.projectContext?.summaries) {
+      throw new LarkServiceError('SUMMARY_UNAVAILABLE', '当前实例未启用项目总结看板服务', 404);
+    }
+    await this.projectContext.summaries.refresh(targetCwd, {
+      force: true,
+      ...(config.hardGateEnabled ? {
+        beforeAcpRun: async ({ agentId, cwd }) => {
+          const hook = await larkHookStatus(agentId, cwd);
+          if (!hook.supported || !hook.installed) {
+            throw new LarkServiceError(
+              'HARD_GATE_NOT_READY',
+              hook.reason ?? `已启用硬门禁，总结 Agent（${agentId}）在工作区 ${cwd} 尚未安装 PreToolUse 安全 Hook，已阻止启动本机 Agent 总结`,
+              409
+            );
+          }
+        }
+      } : {})
+    });
   }
 
   async handleAction(value: unknown, operatorOpenId?: string, context?: LarkCardActionContext): Promise<LarkCardActionResult> {
@@ -6305,7 +6339,7 @@ export class LarkMessageCoordinator {
             ...(this.projectContext.summaries ? {
               getProjectSummary: (cwd: string) => this.projectContext!.summaries!.getBoard(cwd),
               refreshProjectSummary: async (cwd: string) => {
-                await this.projectContext!.summaries!.refresh(cwd, { force: true });
+                await this.refreshLarkProjectSummary(config, cwd);
                 return this.projectContext!.summaries!.getBoard(cwd);
               }
             } : {})
