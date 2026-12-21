@@ -2,6 +2,8 @@ import type Database from 'better-sqlite3';
 import { basename } from 'node:path';
 import {
   computeCacheHitStats,
+  resolveSessionTitle,
+  summarizeFirstPromptTitle,
   type SessionUsageDetail,
   type SessionUsageTurn,
   type TurnUsageRecord,
@@ -202,9 +204,8 @@ export function initUsageSchema(sqlite: Database.Database) {
 }
 
 function summarizePrompt(prompt: string | null | undefined): string | undefined {
-  const line = prompt?.trim().split(/\r?\n/)[0]?.trim();
-  if (!line) return undefined;
-  return line.length > 60 ? `${line.slice(0, 60)}…` : line;
+  const cleaned = summarizeFirstPromptTitle(prompt, 60);
+  return cleaned || undefined;
 }
 
 function loadAgentNames(sqlite: Database.Database): Map<string, string> {
@@ -471,9 +472,15 @@ export function createUsageRepository(sqlite: Database.Database): UsageRepositor
       const titles = new Map<string, string>();
       if (sessionIds.length) {
         const placeholders = sessionIds.map(() => '?').join(',');
-        for (const s of sqlite.prepare(`SELECT id, custom_title, agent_title FROM sessions WHERE id IN (${placeholders})`).all(...sessionIds) as Array<{ id: string; custom_title: string | null; agent_title: string | null }>) {
-          const t = s.custom_title?.trim() || s.agent_title?.trim();
-          if (t) titles.set(s.id, t);
+        const sessionSources = new Map<string, string | null>();
+        for (const s of sqlite.prepare(`SELECT id, source, custom_title, agent_title FROM sessions WHERE id IN (${placeholders})`).all(...sessionIds) as Array<{ id: string; source: string | null; custom_title: string | null; agent_title: string | null }>) {
+          sessionSources.set(s.id, s.source);
+          const resolved = resolveSessionTitle({
+            customTitle: s.custom_title,
+            agentTitle: s.agent_title,
+            source: s.source
+          });
+          if (resolved) titles.set(s.id, resolved.title);
         }
         for (const t of sqlite.prepare(`
           SELECT session_id, prompt FROM tasks
@@ -481,7 +488,11 @@ export function createUsageRepository(sqlite: Database.Database): UsageRepositor
           ORDER BY created_at ASC
         `).all(...sessionIds) as Array<{ session_id: string; prompt: string }>) {
           if (!titles.has(t.session_id)) {
-            const summary = summarizePrompt(t.prompt);
+            const resolved = resolveSessionTitle({
+              firstPrompt: t.prompt,
+              source: sessionSources.get(t.session_id)
+            });
+            const summary = resolved?.title ? (resolved.title.length > 60 ? `${resolved.title.slice(0, 60)}…` : resolved.title) : summarizePrompt(t.prompt);
             if (summary) titles.set(t.session_id, summary);
           }
         }

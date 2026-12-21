@@ -10,7 +10,7 @@ import { HerdrSocketClient, resolveHerdrSocketPath } from '@agent-dock/agent-doc
 import { JsonlTransport, PipeTransport, probeAgent, PtyTransport, type ProbeMatrix } from '@agent-dock/agent-dock-transports';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { SESSION_TITLE_MAX_CHARS, resolveSessionTitle } from './session-title.js';
+import { SESSION_TITLE_MAX_CHARS, isPollutedAgentTitle, normalizeSessionTitle, resolveSessionTitle } from './session-title.js';
 import { StreamEventCoalescer, isCoalescableStreamDelta } from './stream-coalescer.js';
 import { AcpxExecutionEngine, createDefaultExecutionEngineRegistry, ExecutionEngineRegistry, HerdrExecutionEngine, type ExecutionEngine, type RuntimeDriverEvent } from './execution-engine.js';
 import { buildSessionContextBridge, isRecoverableTurnSessionError, prependContextBridge } from './session-context-bridge.js';
@@ -965,7 +965,12 @@ export class AgentDockRuntime {
   // title 缺省（渲染层再退到 Agent 名 / agentId）。composeSessionTitle 是唯一的口径，
   // getSession / listSessions / 事件回调都走它，否则同一会话在不同接口里会显示成两个名字。
   private composeSessionTitle(session: Session, firstPrompt?: string | null) {
-    return resolveSessionTitle({ customTitle: session.customTitle, agentTitle: session.agentTitle, firstPrompt });
+    return resolveSessionTitle({
+      customTitle: session.customTitle,
+      agentTitle: session.agentTitle,
+      firstPrompt,
+      source: session.source
+    });
   }
   async listSessions() {
     const list = await this.repos.sessions.list();
@@ -3036,13 +3041,24 @@ export class AgentDockRuntime {
    * 列表侧靠 2s 轮询拿到新名字，已经连上 SSE 的页面最多晚 2 秒，不值得为它污染轨迹。
    */
   async setAgentTitle(session: Session, title: string | undefined) {
-    const normalized = title ?? '';
-    if ((session.agentTitle ?? '') === normalized) return this.titledSession(session);
+    const raw = normalizeSessionTitle(title);
+    const firstPrompts = raw ? await this.repos.tasks.firstPromptBySessions([session.id]).catch(() => ({} as Record<string, string>)) : {};
+    const firstPrompt = firstPrompts[session.id];
+    if (raw && isPollutedAgentTitle(title, { firstPrompt })) {
+      // 被协议/飞书信封污染的标题不落库；若库里残留的是历史脏标题则一并清掉，避免继续污染回退链。
+      if (session.agentTitle && isPollutedAgentTitle(session.agentTitle, { firstPrompt })) {
+        await this.repos.sessions.saveTitles(session.id, { agentTitle: null });
+        session.agentTitle = null;
+      }
+      return this.withTitle(session, firstPrompt);
+    }
+    const normalized = raw;
+    if ((session.agentTitle ?? '') === normalized) return this.withTitle(session, firstPrompt);
     // 走 saveTitles 而不是 save：这里的 session 是 driver 注册时绑定的那份，
     // 本轮收尾的整行 save 用的是另一次 active() 读出来的新快照，用 save 会被覆盖回 null。
     await this.repos.sessions.saveTitles(session.id, { agentTitle: normalized || null });
     session.agentTitle = normalized || null;
-    return this.titledSession(session);
+    return this.withTitle(session, firstPrompt);
   }
   /**
    * 用户手动改名。空串/null 表示「恢复自动命名」（清掉 `customTitle`，回落到 Agent 名 / 首条 prompt），

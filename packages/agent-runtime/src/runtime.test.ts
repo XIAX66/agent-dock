@@ -1224,6 +1224,40 @@ describe('会话名的三级回退', () => {
     h.repos.close();
   });
 
+  it('Issue #146：Agent 上报的协议/飞书信封标题不落库，并回退到清洗后的首条 prompt；已存历史脏标题读时忽略并在再次上报污染标题时清理', async () => {
+    const h = harness(); await h.runtime.initialize([agent]);
+    const session = await h.runtime.start({ agentId: 'mock', source: 'lark-avatar' });
+    await h.runtime.send(session.id, '[当前飞书会话]\n名称：张三\n类型：私聊\nChat ID：oc_123\n\n[用户请求]\n帮我看下超时原因');
+
+    // 1. 直接通过 setAgentTitle 写入污染标题：不落库，展示回退为 [AI替身] + 真实内容
+    const afterPolluted = await h.runtime.setAgentTitle(
+      await h.runtime.getSession(session.id) as Session,
+      '[AgentDock 用户询问卡片协议] 【强制规则】只要本轮需要向用户提问…'
+    );
+    expect((await h.repos.sessions.get(session.id))?.agentTitle ?? null).toBeNull();
+    expect(afterPolluted.title).toBe('[AI替身] 帮我看下超时原因');
+    expect(afterPolluted.titleSource).toBe('prompt');
+
+    // 2. 模拟历史已落盘的脏 agentTitle：读时直接回退，再收到污染上报时一并清掉
+    await h.repos.sessions.saveTitles(session.id, { agentTitle: '[当前飞书会话] 名称：张三 类型：私聊 Chat ID：oc_123' });
+    expect((await h.runtime.getSessionWithTitle(session.id))?.title).toBe('[AI替身] 帮我看下超时原因');
+    expect((await h.runtime.getSessionWithTitle(session.id))?.titleSource).toBe('prompt');
+    await h.runtime.setAgentTitle(
+      await h.runtime.getSession(session.id) as Session,
+      '[AgentDock 操作确认卡片协议] 仅在高风险操作前附带'
+    );
+    expect((await h.repos.sessions.get(session.id))?.agentTitle ?? null).toBeNull();
+
+    // 3. 干净标题正常落库，再次收到污染上报时不会被覆盖
+    await h.runtime.setAgentTitle(await h.runtime.getSession(session.id) as Session, '超时原因排查');
+    expect((await h.repos.sessions.get(session.id))?.agentTitle).toBe('超时原因排查');
+    expect((await h.runtime.getSessionWithTitle(session.id))?.title).toBe('[AI替身] 超时原因排查');
+    await h.runtime.setAgentTitle(await h.runtime.getSession(session.id) as Session, '[AgentDock 用户询问卡片协议] 截断…');
+    expect((await h.repos.sessions.get(session.id))?.agentTitle).toBe('超时原因排查');
+
+    h.repos.close();
+  });
+
   it('onTurnEvent 发出 completed / waiting_approval / reconnect 失败 status 与 turn 事件', async () => {
     const turnEvents: Array<{ kind: string; sessionId: string; summary?: string; error?: string; durationMs?: number }> = [];
     const statuses: Array<{ sessionId: string; state: string; error?: string }> = [];

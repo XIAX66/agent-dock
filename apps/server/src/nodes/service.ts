@@ -8,6 +8,7 @@ import {
   normalizeNodeBaseUrl,
   now,
   RuntimeError,
+  sanitizeAgentTitle,
   type AggregatedSessionsResponse,
   type FederatedSessionItem,
   type NodeAccessTokenCreated,
@@ -155,7 +156,10 @@ function toAgentSummaries(agents: Array<{ id: string; name: string; model?: stri
 }
 
 function toSessionSummary(session: Session, nodeId: string, nodeName: string): NodeSessionSummary {
-  const title = session.title?.trim() || session.customTitle?.trim() || session.agentTitle?.trim() || undefined;
+  const title = session.customTitle?.trim()
+    || (session.titleSource === 'user' ? session.title?.trim() : sanitizeAgentTitle(session.title))
+    || sanitizeAgentTitle(session.agentTitle)
+    || undefined;
   return {
     id: session.id,
     nodeId,

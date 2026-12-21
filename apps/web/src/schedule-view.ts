@@ -1,4 +1,4 @@
-import { isMainSessionScheduleTarget, SCHEDULE_MAIN_SESSION_ID } from '@agent-dock/agent-dock-shared';
+import { isMainSessionScheduleTarget, sanitizeAgentTitle, SCHEDULE_MAIN_SESSION_ID } from '@agent-dock/agent-dock-shared';
 import type { Agent, CreateScheduleInput, Schedule, ScheduleDelivery, ScheduleRun, ScheduleTargetKind, ScheduleTargetLarkInfo, Session, UpdateScheduleInput } from './api';
 import { defaultRecurrence, describeCron, describeCronNatural, describeInterval, nextCronRuns, nextIntervalRuns, recurrenceToTrigger, toLocalInput, type Recurrence } from './recurrence';
 import { modelBadge, modelBadgeText } from './model-label';
@@ -449,7 +449,11 @@ export function resolveScheduleTargetView(
     : (liveSession?.cwd ?? serverTarget?.cwd ?? undefined);
   const cwdBase = pathBaseName(cwd);
 
-  const sessionTitle = liveSession?.title || liveSession?.customTitle || liveSession?.agentTitle || serverTarget?.sessionTitle || undefined;
+  const sessionTitle = liveSession?.customTitle?.trim()
+    || (liveSession?.titleSource === 'user' ? liveSession?.title?.trim() : sanitizeAgentTitle(liveSession?.title))
+    || sanitizeAgentTitle(liveSession?.agentTitle)
+    || sanitizeAgentTitle(serverTarget?.sessionTitle)
+    || undefined;
   const companionName = serverTarget?.companionName ?? undefined;
   const resolvedDisplayName = companionName && sessionTitle && !sessionTitle.includes(companionName)
     ? `${companionName} · ${sessionTitle}`

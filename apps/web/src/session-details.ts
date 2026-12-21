@@ -84,6 +84,8 @@ export function sessionActivityRow(session: Pick<Session, 'lastMessageAt' | 'upd
  */
 export function sessionSourceLabel(session: Pick<Session, 'source' | 'systemPrompt'>, labels: { botName?: string; parentLabel?: string } = {}, locale: Locale = getCurrentLocale()): string {
   if (session.source === 'lark') return labels.botName ? bi(`飞书 · ${labels.botName}`, `Lark · ${labels.botName}`, locale) : bi('飞书', 'Lark', locale);
+  if (session.source === 'lark-avatar') return bi('飞书替身', 'Lark Avatar', locale);
+  if (session.source === 'lark-avatar-reaction') return bi('飞书表情触发', 'Lark Reaction', locale);
   if (session.source === 'import') return bi('导入的外部会话', 'Imported session', locale);
   if (session.source === 'side-chat') {
     if (isScheduledSession(session)) return bi('定时任务', 'Scheduled task', locale);

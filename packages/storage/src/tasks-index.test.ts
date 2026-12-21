@@ -139,4 +139,55 @@ describe('tasks_session_created index and firstPromptBySessions (#26)', () => {
       repos.close();
     }
   });
+
+  it('migrates polluted legacy agent_title rows to NULL without touching custom_title or clean titles (#146)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agentdock-title-migration-'));
+    const file = join(dir, 'agentdock.db');
+    try {
+      const repos = createRepositories(file);
+      const now = '2026-12-21T00:00:00.000Z';
+      const saveRow = (id: string) => repos.sessions.save({
+        id,
+        agentId: 'codex',
+        state: 'idle',
+        cwd: '/repo',
+        permissionMode: 'full-trust',
+        runId: `r_${id}`,
+        createdAt: now,
+        updatedAt: now
+      });
+      await saveRow('ses_polluted_proto');
+      await repos.sessions.saveTitles('ses_polluted_proto', {
+        agentTitle: '[AgentDock 用户询问卡片协议] 【强制规则】只要本轮需要向用户提问…'
+      });
+      await saveRow('ses_polluted_feishu');
+      await repos.sessions.saveTitles('ses_polluted_feishu', {
+        agentTitle: '[当前飞书会话] 名称：张三 类型：私聊 Chat ID：oc_12345'
+      });
+      await saveRow('ses_polluted_with_custom');
+      await repos.sessions.saveTitles('ses_polluted_with_custom', {
+        customTitle: '[AgentDock 用户询问卡片协议] 我手改的',
+        agentTitle: '<agentdock-context> 你的名字：小橘'
+      });
+      await saveRow('ses_clean');
+      await repos.sessions.saveTitles('ses_clean', {
+        agentTitle: '延迟告警归因'
+      });
+      repos.close();
+
+      // Reopen triggers idempotent startup migration
+      const reopened = createRepositories(file);
+      try {
+        expect((await reopened.sessions.get('ses_polluted_proto'))?.agentTitle ?? null).toBeNull();
+        expect((await reopened.sessions.get('ses_polluted_feishu'))?.agentTitle ?? null).toBeNull();
+        expect((await reopened.sessions.get('ses_polluted_with_custom'))?.agentTitle ?? null).toBeNull();
+        expect((await reopened.sessions.get('ses_polluted_with_custom'))?.customTitle).toBe('[AgentDock 用户询问卡片协议] 我手改的');
+        expect((await reopened.sessions.get('ses_clean'))?.agentTitle).toBe('延迟告警归因');
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
