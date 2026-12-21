@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { resetLocaleForTest, setLocalePreference } from './i18n';
-import { buildPrompt, commandsFromEvents, composerSubmitValue, contextStatsFromEvents, filterAgentModels, filterWorkspaceOptions, getModelReadiness, isExplicitWorkspacePath, isHomeDirectory, parsePromptToDraft, queuedImageThumbnailUrl, replaceSlashQuery, resolveTopLeftPopoverPlacement, resolveWorkspaceEnterTarget, shouldDismissComposerPanel, slashQuery, workspaceBasename, workspaceLabel } from './composer-utils';
+import { buildPrompt, commandsFromEvents, composerSubmitValue, contextStatsFromEvents, estimateApproxTokenCount, filterAgentModels, filterWorkspaceOptions, formatApproxTokens, getModelReadiness, isExplicitWorkspacePath, isHomeDirectory, parsePromptToDraft, queuedImageThumbnailUrl, replaceSlashQuery, resolveTopLeftPopoverPlacement, resolveWorkspaceEnterTarget, shouldDismissComposerPanel, slashQuery, workspaceBasename, workspaceLabel } from './composer-utils';
 
 afterEach(() => {
   resetLocaleForTest('system', 'zh-CN');
@@ -374,5 +374,46 @@ describe('resolveTopLeftPopoverPlacement', () => {
       direction: 'up',
       maxHeight: 160
     });
+  });
+});
+
+describe('estimateApproxTokenCount & formatApproxTokens', () => {
+  it('returns 0 for empty or whitespace-only text and at least 1 for non-empty text', () => {
+    expect(estimateApproxTokenCount('')).toBe(0);
+    expect(estimateApproxTokenCount('   \n\t  ')).toBe(0);
+    expect(estimateApproxTokenCount('a')).toBe(1);
+    expect(formatApproxTokens('', 'zh-CN')).toBe('约 0 token');
+    expect(formatApproxTokens('', 'en-US')).toBe('~0 tokens');
+    expect(formatApproxTokens('a', 'en-US')).toBe('~1 token');
+  });
+
+  it('estimates CJK and ASCII/code text using the shared live-tps heuristic', () => {
+    // 12 ASCII chars -> 3 tokens
+    expect(estimateApproxTokenCount('hello world!')).toBe(3);
+    expect(formatApproxTokens('hello world!', 'zh-CN')).toBe('约 3 token');
+    expect(formatApproxTokens('hello world!', 'en-US')).toBe('~3 tokens');
+
+    // 6 CJK chars -> 4 tokens
+    expect(estimateApproxTokenCount('你好世界测试')).toBe(4);
+    expect(formatApproxTokens('你好世界测试', 'zh-CN')).toBe('约 4 token');
+    expect(formatApproxTokens('你好世界测试', 'en-US')).toBe('~4 tokens');
+  });
+
+  it('formats mixed Chinese and XML prompt injections clearly and scales large counts with k suffix', () => {
+    const mixed = '<agentdock-context>\n你的名字：小橘\n</agentdock-context>';
+    const mixedCount = estimateApproxTokenCount(mixed);
+    expect(mixedCount).toBeGreaterThan(10);
+    expect(formatApproxTokens(mixed, 'zh-CN')).toBe(`约 ${mixedCount} token`);
+    expect(formatApproxTokens(mixed, 'en-US')).toBe(`~${mixedCount} tokens`);
+
+    // 4800 ASCII chars -> 1200 tokens -> 1.2k
+    const largeAscii = 'abcd'.repeat(1200);
+    expect(estimateApproxTokenCount(largeAscii)).toBe(1200);
+    expect(formatApproxTokens(largeAscii, 'zh-CN')).toBe('约 1.2k token');
+    expect(formatApproxTokens(largeAscii, 'en-US')).toBe('~1.2k tokens');
+
+    // Follows global locale preference when locale argument is omitted
+    setLocalePreference('en-US');
+    expect(formatApproxTokens(largeAscii)).toBe('~1.2k tokens');
   });
 });

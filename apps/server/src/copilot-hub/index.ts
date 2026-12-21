@@ -1,0 +1,189 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { RuntimeError, type TaskRecord } from '@agent-dock/agent-dock-shared';
+import type { LlmEndpointService } from '../llm/service.js';
+import type { OutputPluginService } from '../output-plugins/index.js';
+import type { AssistantTask } from '../assistant/types.js';
+import { DecisionInboxService } from './decision-inbox.js';
+import { BoardStewardService, cardMatches, similarity, type GitProbe } from './steward.js';
+import { CopilotHubStore } from './store.js';
+
+export { CopilotHubStore } from './store.js';
+export { DecisionInboxService } from './decision-inbox.js';
+export { BoardStewardService, cardMatches, similarity, tokenize, defaultGitProbe, splitCardKey } from './steward.js';
+
+export interface CopilotHubServiceOptions {
+  databaseUrl: string;
+  outputPlugins: OutputPluginService;
+  listSessionTasks(sessionId: string): Promise<TaskRecord[]>;
+  listAssistantTasks(): AssistantTask[];
+  mainSessionId(): string | undefined;
+  llm?: LlmEndpointService;
+  git?: GitProbe;
+  log?: { warn(message: string): void };
+}
+
+/**
+ * Copilot Hub 门面：决策收件箱 + 看板管家 + Workstream 事项总览，共用一份 SQLite 真源。
+ */
+export class CopilotHubService {
+  readonly store: CopilotHubStore;
+  readonly inbox: DecisionInboxService;
+  readonly steward: BoardStewardService;
+  private version = 0;
+  private readonly listeners = new Set<(version: number) => void>();
+  private readonly taskStates = new Map<string, string>();
+
+  constructor(options: CopilotHubServiceOptions) {
+    this.store = new CopilotHubStore(options.databaseUrl === ':memory:' ? ':memory:' : `${options.databaseUrl}.copilot-hub.db`);
+    this.inbox = new DecisionInboxService({
+      store: this.store,
+      outputPlugins: options.outputPlugins,
+      listTasks: sessionId => options.listSessionTasks(sessionId),
+      isAssistantTaskClosed: taskId => options.listAssistantTasks().find(task => task.id === taskId)?.state === 'closed',
+      resolveWorkstream: card => {
+        const open = this.store.listWorkstreams().filter(ws => ws.status === 'open');
+        const direct = open.find(ws => ws.cardIds.includes(`${card.pluginId}:${card.instanceId}`));
+        if (direct) return { id: direct.id, title: direct.title };
+        let best: { id: string; title: string; score: number } | undefined;
+        for (const ws of open) {
+          if (!cardMatches(card.title, ws.title, 0.3)) continue;
+          const score = similarity(card.title, ws.title);
+          if (!best || score > best.score) best = { id: ws.id, title: ws.title, score };
+        }
+        return best ? { id: best.id, title: best.title } : undefined;
+      }
+    });
+    const llm = options.llm;
+    this.steward = new BoardStewardService({
+      store: this.store,
+      listTasks: () => options.listAssistantTasks(),
+      mainSessionId: () => options.mainSessionId(),
+      pendingCards: async sessionId => (await this.inbox.snapshot(sessionId)).active,
+      ...(llm ? {
+        llm: {
+          model: async () => {
+            const state = await llm.state();
+            return state.configured ? (state as { model?: string }).model ?? 'llm' : undefined;
+          },
+          run: input => llm.run(input)
+        }
+      } : {}),
+      ...(options.git ? { git: options.git } : {}),
+      onChanged: () => this.bump(),
+      ...(options.log ? { log: options.log } : {})
+    });
+  }
+
+  start() { this.steward.start(); }
+  stop() { this.steward.stop(); this.store.close(); }
+
+  /** 变更版本号：前端轻量轮询 / SSE 依据它判断是否需要刷新。 */
+  get changeVersion() { return this.version; }
+
+  onChange(listener: (version: number) => void) {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  bump() {
+    this.version += 1;
+    for (const listener of this.listeners) {
+      try { listener(this.version); } catch { /* ignore */ }
+    }
+  }
+
+  /**
+   * 便签状态跃迁（如受阻 → 运行中、运行中 → 待验收）会改变球权，按里程碑尽快重算；
+   * 同一状态下的进度刷新只进合并窗口，避免持续活动把梳理一直往后推。
+   */
+  notifyTaskMutated(task: { id: string; state: string }) {
+    const previous = this.taskStates.get(task.id);
+    if (task.state === 'closed') this.taskStates.delete(task.id);
+    else this.taskStates.set(task.id, task.state);
+    const milestone = previous !== task.state || task.state === 'review' || task.state === 'closed' || task.state === 'needs_user';
+    this.steward.notifyActivity(milestone);
+    this.bump();
+  }
+
+  notifyInteraction() {
+    this.steward.notifyActivity(true);
+    this.bump();
+  }
+}
+
+const dismissSchema = z.object({ title: z.string().trim().max(300).optional() });
+const prefSchema = z.object({ text: z.string().trim().min(1).max(400) });
+const modeSchema = z.object({ mode: z.enum(['hybrid', 'event_debounced', 'periodic_batch', 'manual_only']) });
+const patchSchema = z.object({ title: z.string().trim().min(1).max(80).optional(), pinned: z.boolean().optional() });
+const closeSchema = z.object({ force: z.boolean().optional() });
+
+function parse<T>(schema: z.ZodType<T>, body: unknown, label: string): T {
+  const parsed = schema.safeParse(body ?? {});
+  if (!parsed.success) {
+    throw new RuntimeError('INVALID_COPILOT_HUB_REQUEST', `${label}参数不合法：${parsed.error.issues.map(issue => `${issue.path.join('.') || 'body'} ${issue.message}`).join('；')}`, 400);
+  }
+  return parsed.data;
+}
+
+export function registerCopilotHubRoutes(app: FastifyInstance, hub: CopilotHubService): void {
+  app.get<{ Params: { id: string } }>('/api/sessions/:id/decision-inbox', async request => hub.inbox.snapshot(request.params.id));
+
+  app.post<{ Params: { id: string; pluginId: string; instanceId: string } }>(
+    '/api/sessions/:id/decision-inbox/:pluginId/:instanceId/dismiss',
+    async request => {
+      const body = parse(dismissSchema, request.body, '跳过');
+      const result = await hub.inbox.dismiss(request.params.id, decodeURIComponent(request.params.pluginId), decodeURIComponent(request.params.instanceId), body.title);
+      hub.bump();
+      return result;
+    }
+  );
+
+  app.post<{ Params: { id: string; pluginId: string; instanceId: string } }>(
+    '/api/sessions/:id/decision-inbox/:pluginId/:instanceId/restore',
+    async request => {
+      const result = await hub.inbox.restore(request.params.id, decodeURIComponent(request.params.pluginId), decodeURIComponent(request.params.instanceId));
+      hub.bump();
+      return result;
+    }
+  );
+
+  app.get('/api/copilot-hub/workstreams', async () => hub.steward.snapshotWithModel());
+  app.get('/api/copilot-hub/version', async () => ({ version: hub.changeVersion }));
+  app.post('/api/copilot-hub/steward/sync', async () => {
+    await hub.steward.sync('manual');
+    return hub.steward.snapshotWithModel();
+  });
+  app.post('/api/copilot-hub/steward/regenerate', async () => {
+    hub.steward.regenerate('manual');
+    return hub.steward.snapshotWithModel();
+  });
+  app.put('/api/copilot-hub/steward/mode', async request => {
+    hub.steward.setMode(parse(modeSchema, request.body, '触发方式').mode);
+    return hub.steward.snapshotWithModel();
+  });
+  app.post('/api/copilot-hub/steward/prefs', async request => {
+    hub.steward.addPreference(parse(prefSchema, request.body, '纠偏').text);
+    return hub.steward.snapshotWithModel();
+  });
+  app.delete<{ Params: { prefId: string } }>('/api/copilot-hub/steward/prefs/:prefId', async request => {
+    hub.steward.deletePreference(request.params.prefId);
+    return hub.steward.snapshotWithModel();
+  });
+  app.post<{ Params: { logId: string } }>('/api/copilot-hub/steward/logs/:logId/toggle', async request => {
+    hub.steward.toggleLog(request.params.logId);
+    return hub.steward.snapshotWithModel();
+  });
+  app.patch<{ Params: { wsId: string } }>('/api/copilot-hub/workstreams/:wsId', async request => {
+    hub.steward.update(request.params.wsId, parse(patchSchema, request.body, '事项'));
+    return hub.steward.snapshotWithModel();
+  });
+  app.post<{ Params: { wsId: string } }>('/api/copilot-hub/workstreams/:wsId/close', async request => {
+    hub.steward.close(request.params.wsId, parse(closeSchema, request.body, '完结').force ?? false);
+    return hub.steward.snapshotWithModel();
+  });
+  app.post<{ Params: { wsId: string } }>('/api/copilot-hub/workstreams/:wsId/reopen', async request => {
+    hub.steward.reopen(request.params.wsId);
+    return hub.steward.snapshotWithModel();
+  });
+}

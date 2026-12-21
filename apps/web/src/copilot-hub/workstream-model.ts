@@ -1,0 +1,146 @@
+import type { WorkstreamBall, WorkstreamDeliverable, WorkstreamView } from '@agent-dock/agent-dock-shared';
+import type { WorkstreamMention } from '../multi-quote';
+
+/** 「球在谁脚下」分组：轮到你 → AI 推进中 → 可以收尾 → 已完结（默认折叠）。 */
+export type WorkstreamGroupKey = 'mine' | 'ai' | 'ready' | 'done';
+export type WorkstreamFilter = 'all' | 'mine' | 'unmerged' | 'ready';
+
+const MINE_BALLS: ReadonlySet<WorkstreamBall> = new Set(['user_decision', 'user_review_merge', 'blocked']);
+
+export function isMine(ws: Pick<WorkstreamView, 'ball'>): boolean {
+  return MINE_BALLS.has(ws.ball);
+}
+
+export function groupOf(ws: Pick<WorkstreamView, 'ball' | 'status'>): WorkstreamGroupKey {
+  if (ws.status !== 'open' || ws.ball === 'done') return 'done';
+  if (MINE_BALLS.has(ws.ball)) return 'mine';
+  if (ws.ball === 'ready_to_close') return 'ready';
+  return 'ai';
+}
+
+/** 未合入默认分支的交付物（核心防遗漏信号）。 */
+export function unmergedOf(ws: Pick<WorkstreamView, 'deliverables'>): WorkstreamDeliverable | undefined {
+  return ws.deliverables.find(item => item.unmerged);
+}
+
+/**
+ * 球权 → 圆点视觉的唯一映射（禁止在组件里直接写颜色）：
+ * 琥珀 = 轮到你；红 = 阻塞；灰色呼吸涟漪 = AI 推进中；空心墨环 = 建议完结；浅灰实点 = 已完结。
+ */
+export function ballTone(ball: WorkstreamBall): 'attn' | 'danger' | 'ai' | 'ready' | 'done' {
+  if (ball === 'user_decision' || ball === 'user_review_merge') return 'attn';
+  if (ball === 'blocked') return 'danger';
+  if (ball === 'ready_to_close') return 'ready';
+  if (ball === 'done') return 'done';
+  return 'ai';
+}
+
+export function passesFilter(ws: WorkstreamView, filter: WorkstreamFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'mine') return groupOf(ws) === 'mine';
+  if (filter === 'ready') return groupOf(ws) === 'ready';
+  // 只统计「需要你处理」的未合入分支：AI 还在开发的分支只是灰色「开发中」。
+  return groupOf(ws) !== 'done' && ws.ball !== 'ai_working' && Boolean(unmergedOf(ws));
+}
+
+export interface WorkstreamCounts {
+  open: number;
+  mine: number;
+  unmerged: number;
+  ready: number;
+  done: number;
+}
+
+export function countWorkstreams(list: readonly WorkstreamView[]): WorkstreamCounts {
+  const counts: WorkstreamCounts = { open: 0, mine: 0, unmerged: 0, ready: 0, done: 0 };
+  for (const ws of list) {
+    const group = groupOf(ws);
+    if (group === 'done') { counts.done += 1; continue; }
+    counts.open += 1;
+    if (group === 'mine') counts.mine += 1;
+    if (group === 'ready') counts.ready += 1;
+    if (passesFilter(ws, 'unmerged')) counts.unmerged += 1;
+  }
+  return counts;
+}
+
+/** 组内排序：置顶优先，其次最近活跃。 */
+export function sortWithinGroup(list: readonly WorkstreamView[]): WorkstreamView[] {
+  return [...list].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.lastActivityAt.localeCompare(a.lastActivityAt));
+}
+
+export function groupWorkstreams(
+  list: readonly WorkstreamView[],
+  filter: WorkstreamFilter
+): Array<{ key: WorkstreamGroupKey; items: WorkstreamView[] }> {
+  const order: WorkstreamGroupKey[] = ['mine', 'ai', 'ready', 'done'];
+  const buckets = new Map<WorkstreamGroupKey, WorkstreamView[]>(order.map(key => [key, []]));
+  for (const ws of list) {
+    const group = groupOf(ws);
+    if (group === 'done' && filter !== 'all') continue;
+    if (!passesFilter(ws, filter)) continue;
+    buckets.get(group)!.push(ws);
+  }
+  return order
+    .map(key => ({ key, items: key === 'done'
+      ? [...buckets.get(key)!].sort((a, b) => (b.closedAt ?? b.updatedAt).localeCompare(a.closedAt ?? a.updatedAt))
+      : sortWithinGroup(buckets.get(key)!) }))
+    .filter(group => group.items.length > 0);
+}
+
+/** 事项 → 主会话输入框里的 @事项 胶囊（只带受控的精简上下文）。 */
+export function mentionFromWorkstream(ws: WorkstreamView): WorkstreamMention {
+  const unmerged = unmergedOf(ws);
+  const branch = unmerged?.label ?? ws.branch;
+  return {
+    id: ws.id,
+    title: ws.title,
+    ...(ws.stage ? { stage: ws.stage } : {}),
+    ...(branch ? { branch } : {}),
+    ...(unmerged ? { unmerged: true } : {}),
+    ...(ws.nextAction ? { nextAction: ws.nextAction } : {}),
+    ...(ws.tasks.length ? { taskIds: ws.tasks.slice(-4).map(task => task.id) } : {})
+  };
+}
+
+/** 执行便签的人话状态。danger = 执行受阻（出错 / 中断 / 超时），用红色而不是琥珀。 */
+export function taskStateLabel(
+  task: { state: string; outcome?: string; stopReason?: string },
+  L: (zh: string, en: string) => string
+): { text: string; attn: boolean; done: boolean; danger?: boolean } {
+  if (task.state === 'needs_user' && task.stopReason && task.stopReason !== 'user_stopped') {
+    const text = task.stopReason === 'timeout' ? L('超时了', 'Timed out') : task.stopReason === 'interrupted' ? L('被中断', 'Interrupted') : L('出错了', 'Failed');
+    return { text, attn: true, done: false, danger: true };
+  }
+  if (task.state === 'needs_user' && task.stopReason === 'user_stopped') return { text: L('已暂停', 'Paused'), attn: true, done: false };
+  if (task.state === 'closed') {
+    return task.outcome === 'accepted'
+      ? { text: L('已验收', 'Accepted'), attn: false, done: true }
+      : { text: L('已取消', 'Cancelled'), attn: false, done: true };
+  }
+  if (task.state === 'review') return { text: L('待你验收', 'Needs review'), attn: true, done: false };
+  if (task.state === 'needs_user') return { text: L('等你回复', 'Needs you'), attn: true, done: false };
+  return { text: L('运行中', 'Running'), attn: false, done: false };
+}
+
+/** 管家日志动作 → 一个动词标题。 */
+export function logVerb(action: string, L: (zh: string, en: string) => string): string {
+  switch (action) {
+    case 'create': return L('新建事项', 'New workstream');
+    case 'link_task': return L('归并便签', 'Merged a task');
+    case 'ignore_ephemeral': return L('忽略杂活', 'Ignored a one-off');
+    case 'propose_complete': return L('提议完结', 'Proposed closing');
+    case 'update': return L('更新进展', 'Updated progress');
+    case 'regenerate': return L('静默换代', 'Silent handoff');
+    case 'correction': return L('收到纠偏', 'Correction noted');
+    case 'close': return L('你确认完结', 'You closed it');
+    case 'reopen': return L('重新打开', 'Reopened');
+    case 'user_edit': return L('你改了事项', 'You edited it');
+    default: return action;
+  }
+}
+
+export function stewardModelLabel(model: string, llm: boolean, L: (zh: string, en: string) => string): string {
+  if (!llm || model === 'rules') return L('规则引擎', 'Rule engine');
+  return model;
+}

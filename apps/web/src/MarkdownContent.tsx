@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { QueryClientContext } from '@tanstack/react-query';
 import { usePaperReadingAllowed } from './paper-reading/paper-access';
 import { useThrottle, useTimeout } from 'ahooks';
@@ -15,6 +15,7 @@ import './paper-reading/paper-citation.css';
 import { useDockStore } from './store';
 import { HoverTooltip } from './HoverTooltip';
 import { useResolvedTheme } from './theme';
+import { registerImageLightboxTrigger } from './context-menu/dom-registries';
 import { useBi } from './i18n';
 import { buildSessionApiUrl } from './nodes/node-routing';
 import {
@@ -369,15 +370,25 @@ const CodeBlock = memo(function CodeBlock({
 
 function LightboxImage({ src, alt }: { src: string; alt?: string }) {
   // 只有点开过一次才挂载 lightbox：未交互的图片不触发动态 import。
+  const imgRef = useRef<HTMLImageElement>(null);
   const [opened, setOpened] = useState(false);
   const [open, setOpen] = useState(false);
+  const openViewer = useCallback(() => {
+    setOpened(true);
+    setOpen(true);
+  }, []);
+  useEffect(() => {
+    if (!imgRef.current) return;
+    return registerImageLightboxTrigger(imgRef.current, openViewer);
+  }, [openViewer]);
   return (
     <>
       <img
+        ref={imgRef}
         src={src}
         alt={alt ?? ''}
         loading="lazy"
-        onClick={() => { setOpened(true); setOpen(true); }}
+        onClick={openViewer}
         className="my-2 max-h-40 w-auto max-w-full cursor-zoom-in rounded-md border border-zinc-200/80 bg-zinc-50/50 object-contain transition-shadow hover:shadow-md"
       />
       {opened && (
@@ -423,6 +434,9 @@ function LinkedImageThumbnails({ images }: { images: LinkedImageItem[] }) {
                 </div>
               ) : (
                 <img
+                  ref={el => {
+                    if (el) registerImageLightboxTrigger(el, () => { setOpened(true); setActiveIndex(idx); });
+                  }}
                   src={item.src}
                   alt={item.alt}
                   loading="lazy"

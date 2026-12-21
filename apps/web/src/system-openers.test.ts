@@ -1,11 +1,14 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { SystemOpenersResponse } from '@agent-dock/agent-dock-shared';
 import { TooltipProvider } from './HoverTooltip';
 import { I18nProvider, resetLocaleForTest } from './i18n';
-import { OpenWorkspaceButton } from './OpenWorkspaceButton';
+import { OpenWorkspaceButton, OpenerAppIcon } from './OpenWorkspaceButton';
 import {
   evaluateLocalOpenEligibility,
   formatOpenPathError,
@@ -13,6 +16,7 @@ import {
   formatRevealInFileManagerLabel,
   loadPreferredOpenerId,
   PREFERRED_OPENER_STORAGE_KEY,
+  resetPreferredOpenerForTest,
   resolveFileManagerApp,
   resolvePreferredEditor,
   resolvePreferredOpener,
@@ -20,6 +24,20 @@ import {
 } from './system-openers';
 
 const CJK_RE = /[\u4e00-\u9fff]/;
+const here = dirname(fileURLToPath(import.meta.url));
+
+function stripButtonVisibleText(buttonInnerHtml: string): string {
+  return buttonInnerHtml
+    .replace(/<svg[\s\S]*?<\/svg>/g, '')
+    .replace(/<[^>]+>/g, '')
+    .trim();
+}
+
+function extractPrimaryButtonHtml(html: string): { openTag: string; innerHtml: string } {
+  const match = html.match(/<button([^>]*data-testid="open-workspace-primary-btn"[^>]*)>([\s\S]*?)<\/button>/);
+  expect(match, `Expected primary opener button in markup:\n${html}`).not.toBeNull();
+  return { openTag: match![1]!, innerHtml: match![2]! };
+}
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const data = new Map<string, string>(Object.entries(initial));
@@ -49,6 +67,7 @@ const winFallbackOpeners: SystemOpenersResponse = {
 };
 
 afterEach(() => {
+  resetPreferredOpenerForTest();
   resetLocaleForTest('system', 'zh-CN');
 });
 
@@ -150,6 +169,14 @@ describe('system-openers: preference memory, localization & remote node eligibil
     }, 'zh-CN');
     expect(zhHtml).toContain('data-testid="open-workspace-split"');
     expect(zhHtml).toContain('用 Cursor 打开');
+    expect(zhHtml).toContain('切换打开方式');
+    expect(zhHtml).not.toContain('border-zinc-200 bg-white');
+    expect(zhHtml).not.toMatch(/\btitle="/);
+    const zhPrimary = extractPrimaryButtonHtml(zhHtml);
+    expect(zhPrimary.openTag).toContain('data-opener-id="cursor"');
+    expect(zhPrimary.innerHtml).toContain('data-opener-icon="cursor"');
+    // 纯图标按钮内无常驻文字占用空间，完整文案仅由 hover tooltip 与 aria-label 承载
+    expect(stripButtonVisibleText(zhPrimary.innerHtml)).toBe('');
 
     const enHtml = renderBtn({
       cwd: '/Users/codeax/workspace/agent-dock',
@@ -158,7 +185,9 @@ describe('system-openers: preference memory, localization & remote node eligibil
       onError: () => undefined
     }, 'en-US');
     expect(enHtml).toContain('Open in Cursor');
+    expect(enHtml).toContain('Switch opener app');
     expect(CJK_RE.test(enHtml)).toBe(false);
+    expect(stripButtonVisibleText(extractPrimaryButtonHtml(enHtml).innerHtml)).toBe('');
 
     const winFallbackHtml = renderBtn({
       cwd: 'C:\\Users\\dev\\repo',
@@ -167,6 +196,8 @@ describe('system-openers: preference memory, localization & remote node eligibil
       onError: () => undefined
     }, 'zh-CN');
     expect(winFallbackHtml).toContain('用文件资源管理器打开');
+    expect(extractPrimaryButtonHtml(winFallbackHtml).innerHtml).toContain('data-opener-icon="explorer"');
+    expect(stripButtonVisibleText(extractPrimaryButtonHtml(winFallbackHtml).innerHtml)).toBe('');
 
     // Remote node, SSH, and session share link all render nothing
     expect(renderBtn({
@@ -189,5 +220,85 @@ describe('system-openers: preference memory, localization & remote node eligibil
       openers: macOpeners,
       onError: () => undefined
     })).toBe('');
+  });
+
+  it('updates OpenWorkspaceButton default icon & hover aria-label after switching preferred app and falls back when unavailable', () => {
+    const renderBtn = (openers: SystemOpenersResponse, locale: 'zh-CN' | 'en-US' = 'zh-CN') => {
+      const qc = new QueryClient();
+      return renderToStaticMarkup(
+        createElement(
+          QueryClientProvider,
+          { client: qc },
+          createElement(
+            I18nProvider,
+            { locale },
+            createElement(
+              TooltipProvider,
+              null,
+              createElement(OpenWorkspaceButton, {
+                cwd: '/Users/codeax/workspace/agent-dock',
+                accessKind: 'master',
+                openers,
+                onError: () => undefined
+              })
+            )
+          )
+        )
+      );
+    };
+
+    // 切换为 Antigravity 后，默认图标与文案即刻同步
+    savePreferredOpenerId('antigravity');
+    const agyHtml = renderBtn(macOpeners, 'zh-CN');
+    const agyPrimary = extractPrimaryButtonHtml(agyHtml);
+    expect(agyPrimary.openTag).toContain('data-opener-id="antigravity"');
+    expect(agyPrimary.openTag).toContain('aria-label="用 Antigravity 打开 · agent-dock"');
+    expect(agyPrimary.innerHtml).toContain('data-opener-icon="antigravity"');
+    expect(stripButtonVisibleText(agyPrimary.innerHtml)).toBe('');
+
+    // 切换为 Finder 后，图标与英文文案同样同步
+    savePreferredOpenerId('finder');
+    const finderEnHtml = renderBtn(macOpeners, 'en-US');
+    const finderPrimary = extractPrimaryButtonHtml(finderEnHtml);
+    expect(finderPrimary.openTag).toContain('data-opener-id="finder"');
+    expect(finderPrimary.openTag).toContain('aria-label="Open in Finder · agent-dock"');
+    expect(finderPrimary.innerHtml).toContain('data-opener-icon="finder"');
+    expect(CJK_RE.test(finderEnHtml)).toBe(false);
+
+    // 记住的应用在当前环境不可用时优雅回落到 defaultAppId（cursor）
+    savePreferredOpenerId('zed');
+    const fallbackHtml = renderBtn(macOpeners, 'zh-CN');
+    const fallbackPrimary = extractPrimaryButtonHtml(fallbackHtml);
+    expect(fallbackPrimary.openTag).toContain('data-opener-id="cursor"');
+    expect(fallbackPrimary.openTag).toContain('aria-label="用 Cursor 打开 · agent-dock"');
+    expect(fallbackPrimary.innerHtml).toContain('data-opener-icon="cursor"');
+  });
+
+  it('renders recognizable icons for major editors/file managers and persists preference across header & timeline context menu', () => {
+    for (const app of [
+      { id: 'cursor', kind: 'editor' as const },
+      { id: 'antigravity', kind: 'editor' as const },
+      { id: 'trae', kind: 'editor' as const },
+      { id: 'vscode', kind: 'editor' as const },
+      { id: 'vscode-insiders', kind: 'editor' as const },
+      { id: 'windsurf', kind: 'editor' as const },
+      { id: 'zed', kind: 'editor' as const },
+      { id: 'webstorm', kind: 'editor' as const },
+      { id: 'idea', kind: 'editor' as const },
+      { id: 'finder', kind: 'file_manager' as const },
+      { id: 'explorer', kind: 'file_manager' as const }
+    ]) {
+      const iconHtml = renderToStaticMarkup(createElement(OpenerAppIcon, { app }));
+      expect(iconHtml).toContain(`data-opener-icon="${app.id}"`);
+    }
+
+    // 源码守卫：时间线右键菜单打开客户端时也持久化偏好，移动端更多菜单同步使用 OpenerAppIcon
+    const contextMenuSrc = readFileSync(join(here, 'context-menu/resolvers/file-and-code.ts'), 'utf8');
+    expect(contextMenuSrc).toContain("rememberPreference && app && app.kind === 'editor'");
+    expect(contextMenuSrc).toContain('savePreferredOpenerId(app.id)');
+    expect(contextMenuSrc).toContain('createElement(OpenerAppIcon');
+
+    const sessionPaneSrc = readFileSync(join(here, 'SessionPane.tsx'), 'utf8');
+    expect(sessionPaneSrc).toContain('<OpenerAppIcon app={activeLocalOpener}');
   });
 });

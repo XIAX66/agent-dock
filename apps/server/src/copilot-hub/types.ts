@@ -1,0 +1,20 @@
+export type {
+  CopilotInboxCardState,
+  StewardLogDiff,
+  StewardLogEntry,
+  StewardPreference,
+  StewardState,
+  StewardTriggerMode,
+  WorkstreamBall,
+  WorkstreamDeliverable,
+  WorkstreamLink,
+  WorkstreamRecord,
+  WorkstreamStatus,
+  WorkstreamTaskView,
+  WorkstreamView,
+  WorkstreamsSnapshot,
+  DecisionInboxCard,
+  DecisionInboxSnapshot,
+  BatchInteractionItemInput,
+  BatchInteractionResult
+} from '@agent-dock/agent-dock-shared';

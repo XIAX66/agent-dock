@@ -1,5 +1,5 @@
 import { ExitGate } from './ExitGate';
-import { PanelRight, AlarmClock, ArrowDown, BookOpen, Bot, Check, ExternalLink, FileDown, ImageDown, ListChecks, Menu, MessageSquare, PawPrint, Puzzle, Search, Server, SlidersHorizontal, StickyNote, Sunset, Archive, Unlink, X, RefreshCw, RotateCcw, ScrollText, MoreHorizontal, Terminal, Zap } from 'lucide-react';
+import { PanelRight, AlarmClock, ArrowDown, BookOpen, Bot, Check, ExternalLink, FileDown, ImageDown, Inbox, ListChecks, Menu, MessageSquare, PawPrint, Puzzle, Search, Server, SlidersHorizontal, StickyNote, Sunset, Archive, Unlink, X, RefreshCw, RotateCcw, ScrollText, MoreHorizontal, Terminal, Zap } from 'lucide-react';
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useDebounce } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -47,7 +47,7 @@ import { useTimelineAutoScroll } from './useTimelineAutoScroll';
 import { useHealOnFocus } from './useHealOnFocus';
 import { useBufferedEventStream } from './useBufferedEventStream';
 import { healBoundary, mergeEventBatch, replaceEventTail } from './event-buffer';
-import { agentModelsQueryKey, clearCachedAgentModels, loadAgentModels, readInitialAgentModels, writeCachedAgentModels } from './model-cache';
+import { AGENT_MODELS_STALE_TIME_MS, agentModelsQueryKey, clearCachedAgentModels, loadAgentModels, readInitialAgentModelsEntry, readMemoryAgentModels, writeCachedAgentModels } from './model-cache';
 import { createSessionConfigSwitchLane } from './session-config-switch';
 import { sessionStateLabel, stateLabels, stateTone, busyStates } from './session-states';
 import { ConfirmDialog, IconButton } from './ui-controls';
@@ -82,11 +82,24 @@ import { clearSessionDraft, getBrowserDraftStorage, loadSessionDraft, MAX_DRAFT_
 import { useSessionDraftWriter } from './use-session-draft';
 import { useElapsedNow } from './useElapsedNow';
 import { SelectionQuotePopover } from './SelectionQuotePopover';
-import { OpenWorkspaceButton } from './OpenWorkspaceButton';
-import { TimelinePathContextMenu } from './TimelinePathContextMenu';
-import { evaluateLocalOpenEligibility, useSystemOpeners } from './system-openers';
-import { resolveTimelineContextMenuTarget, type TimelinePathTarget } from './timeline-path-context';
-import type { ContextMenuPoint } from './session-context-menu';
+import { BlockQuoteHover } from './BlockQuoteHover';
+import { MultiQuoteSlot } from './MultiQuoteSlot';
+import type { DecisionInboxCard } from '@agent-dock/agent-dock-shared';
+import { DecisionInboxCapsule, DecisionInboxPanel } from './decision-inbox/DecisionInboxPanel';
+import { useDecisionInbox } from './decision-inbox/useDecisionInbox';
+import { cardKey as inboxCardKey, findTimelineCard } from './decision-inbox/inbox-model';
+import { useHubStore } from './copilot-hub/hub-store';
+import { useHubToast } from './copilot-hub/HubToast';
+import { panelModeFor, useElementWidth, useNarrowViewport } from './copilot-hub/use-element-width';
+import { appendQuoteDraft, loadComposerContext, saveComposerContext, serializeComposerContext, type QuoteDraft, type WorkstreamMention } from './multi-quote';
+import { OpenWorkspaceButton, OpenerAppIcon } from './OpenWorkspaceButton';
+import { evaluateLocalOpenEligibility, formatOpenPathError, formatOpenWithAppLabel, resolvePreferredOpener, SYSTEM_OPENERS_QUERY_KEY, usePreferredOpenerId, useSystemOpeners } from './system-openers';
+import {
+  registerMessageContextMeta,
+  registerSessionContextMenuScope,
+  type SessionContextMenuScope
+} from './context-menu';
+import { usePaperReadingAllowed } from './paper-reading/paper-access';
 import { TurnNavRail } from './TurnNavRail';
 import { normalizeQuotedText } from './selection-quote';
 import type { SelectionExportPayload } from './selection-image-export';
@@ -111,6 +124,39 @@ import {
 
 const TraceImageExportDialog = lazy(() => import('./TraceImageExportDialog'));
 const SelectionImageExportDialog = lazy(() => import('./SelectionImageExportDialog'));
+
+/** 将消息的原始 Markdown / turnId / sectionId 注册到弱引用表，供全局右键菜单场景 2 直接读取，不写大体积 DOM 属性。 */
+function MessageContextBoundary({
+  role,
+  rawMarkdown,
+  turnId,
+  sectionId,
+  exportable,
+  children
+}: {
+  role: 'assistant' | 'user';
+  rawMarkdown: string;
+  turnId: string;
+  sectionId: string;
+  exportable: boolean;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const metaRef = useRef({ role, rawMarkdown, turnId, sectionId, exportable });
+  metaRef.current = { role, rawMarkdown, turnId, sectionId, exportable };
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    return registerMessageContextMeta(el, {
+      get role() { return metaRef.current.role; },
+      get rawMarkdown() { return metaRef.current.rawMarkdown; },
+      get turnId() { return metaRef.current.turnId; },
+      get sectionId() { return metaRef.current.sectionId; },
+      get exportable() { return metaRef.current.exportable; }
+    });
+  }, []);
+  return <div ref={ref} style={{ display: 'contents' }}>{children}</div>;
+}
 
 /** 主会话输入框的占位：单独成组件，小猫改名或发送快捷键变更时只重渲染这一小块，不拖着整条时间线。 */
 function CompanionPlaceholder() {
@@ -148,11 +194,13 @@ function SessionSuperagentControl({
   mode,
   disabled,
   switching,
+  compact = false,
   onSelect
 }: {
   mode: SessionOrchestratorMode;
   disabled?: boolean;
   switching?: boolean;
+  compact?: boolean;
   onSelect(mode: SessionOrchestratorMode): void;
 }) {
   const L = useBi();
@@ -215,7 +263,7 @@ function SessionSuperagentControl({
         aria-expanded={open}
         aria-label={tooltip}
         onClick={() => setOpen(current => !current)}
-        className={`ui-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 sm:px-2.5 ${
+        className={`ui-press inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${compact ? '2xl:px-2.5' : 'lg:px-2.5'} ${
           mode === 'on'
             ? 'border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:text-sky-300'
             : mode === 'once'
@@ -224,7 +272,7 @@ function SessionSuperagentControl({
         }`}
       >
         <Zap size={13} className={`shrink-0 ${mode === 'on' ? 'fill-current text-sky-600 dark:text-sky-400' : mode === 'once' ? 'text-amber-600' : 'text-zinc-400'}`}/>
-        <span className="hidden sm:inline">{label}</span>
+        <span className={compact ? 'hidden 2xl:inline' : 'hidden lg:inline'}>{label}</span>
         {active && <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${mode === 'on' ? 'bg-sky-500' : 'bg-amber-500'}`}/>}
       </button>
     </HoverTooltip>
@@ -281,7 +329,7 @@ function PaneToggleButton({ open, onToggle }: { open: boolean; onToggle(): void 
   return <IconButton label={open ? L("隐藏副屏", "Hide Side Pane") : L("显示副屏", "Show Side Pane")} active={open} onClick={onToggle}><PanelRight size={15}/></IconButton>;
 }
 
-type SessionMenuItem = { id: string; label: string; icon: ReactNode; trailing?: ReactNode; danger?: boolean; disabled?: boolean; onSelect(): void };
+type SessionMenuItem = { id: string; label: string; icon: ReactNode; trailing?: ReactNode; danger?: boolean; disabled?: boolean; mobileOnly?: boolean; onSelect(): void };
 type SessionMenuGroup = { items: SessionMenuItem[] };
 type MenuIndicatorTone = 'alert' | 'warning' | 'active';
 
@@ -301,16 +349,18 @@ function SessionMenu({ groups, indicator, tooltip }: { groups: SessionMenuGroup[
   const menu = useRef<HTMLDivElement>(null);
   const close = () => setOpen(false);
   useDismissOnOutsidePointer(root, open, close);
+  const visibleMenuItems = () => [...(menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])]
+    .filter(item => item.offsetParent !== null);
   useEffect(() => {
     if (!open) return;
-    menu.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
+    visibleMenuItems()[0]?.focus();
   }, [open]);
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { event.preventDefault(); close(); trigger.current?.focus(); return; }
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-      const items = [...(menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])];
+      const items = visibleMenuItems();
       if (!items.length) return;
       event.preventDefault();
       const index = items.indexOf(document.activeElement as HTMLButtonElement);
@@ -329,14 +379,18 @@ function SessionMenu({ groups, indicator, tooltip }: { groups: SessionMenuGroup[
     </HoverTooltip>
     <ExitGate open={open} ms={150}>
       <div ref={menu} role="menu" aria-label={L("会话操作", "Session Actions")} data-placement="top-end" className="ui-popover absolute right-0 top-[calc(100%+6px)] z-50 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-zinc-200 bg-white p-1.5 shadow-[0_16px_48px_rgba(0,0,0,.16)]">
-        {groups.map((group, index) => <div key={index}>
-          {index > 0 && <div className="my-1 border-t border-zinc-100"/>}
-          {group.items.map(item => <button key={item.id} type="button" role="menuitem" data-testid={`session-menu-item-${item.id}`} disabled={item.disabled} onClick={() => { close(); item.onSelect(); }} className={`ui-press flex h-[34px] w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] disabled:cursor-not-allowed disabled:opacity-40 ${item.danger ? 'text-red-600 hover:bg-red-50' : 'text-zinc-700 hover:bg-zinc-100'}`}>
-            <span className={`shrink-0 ${item.danger ? 'text-red-500' : 'text-zinc-500'}`}>{item.icon}</span>
-            <span className="min-w-0 flex-1 truncate">{item.label}</span>
-            {item.trailing}
-          </button>)}
-        </div>)}
+        {groups.map((group, index) => {
+          const groupIsMobileOnly = group.items.every(item => item.mobileOnly);
+          const allPrecedingMobileOnly = index > 0 && groups.slice(0, index).every(prev => prev.items.every(item => item.mobileOnly));
+          return <div key={index} className={groupIsMobileOnly ? 'sm:hidden' : undefined}>
+            {index > 0 && <div className={`my-1 border-t border-zinc-100 ${allPrecedingMobileOnly ? 'sm:hidden' : ''}`}/>}
+            {group.items.map(item => <button key={item.id} type="button" role="menuitem" data-testid={`session-menu-item-${item.id}`} disabled={item.disabled} onClick={() => { close(); item.onSelect(); }} className={`ui-press h-[34px] w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] disabled:cursor-not-allowed disabled:opacity-40 ${item.mobileOnly ? 'flex sm:hidden' : 'flex'} ${item.danger ? 'text-red-600 hover:bg-red-50' : 'text-zinc-700 hover:bg-zinc-100'}`}>
+              <span className={`shrink-0 ${item.danger ? 'text-red-500' : 'text-zinc-500'}`}>{item.icon}</span>
+              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              {item.trailing}
+            </button>)}
+          </div>;
+        })}
       </div>
     </ExitGate>
   </div>;
@@ -432,8 +486,18 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   const qc = useQueryClient();
   const { setSession, closeTab } = useDockStore();
   const secondary = pane === 'secondary';
-  const [prompt, setPrompt] = useState(() => loadSessionDraft(getBrowserDraftStorage(), session.id)); const [composerReferences, setComposerReferences] = useState<ComposerReference[]>([]); const [quotedText, setQuotedText] = useState<string>(); const [paperQuote, setPaperQuote] = useState<PaperQuotePayload>(); const [sendMode, setSendMode] = useState<SendMode>('queue');
-  useEffect(() => { setQuotedText(undefined); setPaperQuote(undefined); }, [session.id]);
+  const [prompt, setPrompt] = useState(() => loadSessionDraft(getBrowserDraftStorage(), session.id)); const [composerReferences, setComposerReferences] = useState<ComposerReference[]>([]); const [quoteDrafts, setQuoteDrafts] = useState<QuoteDraft[]>(() => loadComposerContext(session.id).drafts); const [workstreamMentions, setWorkstreamMentions] = useState<WorkstreamMention[]>(() => loadComposerContext(session.id).mentions); const [quoteFlashId, setQuoteFlashId] = useState<string>(); const [paperQuote, setPaperQuote] = useState<PaperQuotePayload>(); const [sendMode, setSendMode] = useState<SendMode>('queue');
+  const composerContextSessionRef = useRef(session.id);
+  useEffect(() => {
+    if (composerContextSessionRef.current === session.id) return;
+    composerContextSessionRef.current = session.id;
+    const stored = loadComposerContext(session.id);
+    setQuoteDrafts(stored.drafts);
+    setWorkstreamMentions(stored.mentions);
+    setPaperQuote(undefined);
+  }, [session.id]);
+  useEffect(() => { saveComposerContext(session.id, quoteDrafts, workstreamMentions); }, [session.id, quoteDrafts, workstreamMentions]);
+  const quotedExcerpts = useMemo(() => new Set(quoteDrafts.map(item => item.excerpt)), [quoteDrafts]);
   const [optimisticMessages, setOptimisticMessages] = useState<OptimisticMessage[]>(() => [
     ...(useDockStore.getState().pendingSessionMessages[session.id] ?? [])
   ]);
@@ -574,8 +638,18 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   });
   const canQueryLocalOpeners = systemCapabilities.data !== undefined && systemCapabilities.data.accessKind !== 'session';
   const systemOpeners = useSystemOpeners(canQueryLocalOpeners);
-  const [timelinePathMenu, setTimelinePathMenu] = useState<{ target: TimelinePathTarget; point: ContextMenuPoint } | null>(null);
-  useEffect(() => { setTimelinePathMenu(null); }, [session.id]);
+  const preferredOpenerId = usePreferredOpenerId();
+  const activeLocalOpener = useMemo(() => {
+    const workspaceEligibility = evaluateLocalOpenEligibility({
+      nodeId: session.nodeId,
+      sshHost: session.sshHost,
+      cwd: session.cwd,
+      accessKind: systemCapabilities.data?.accessKind
+    });
+    if (!workspaceEligibility.allowed || !systemOpeners.data) return undefined;
+    return resolvePreferredOpener(systemOpeners.data, preferredOpenerId);
+  }, [session.nodeId, session.sshHost, session.cwd, systemCapabilities.data?.accessKind, systemOpeners.data, preferredOpenerId]);
+  const paperReadingAllowed = usePaperReadingAllowed();
   const syncToast = useToast();
   const syncToastRef = useRef(syncToast);
   syncToastRef.current = syncToast;
@@ -634,12 +708,23 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   // 切换模型请求在途时先稳住目录查询 key，待服务端返回内联 discoveredModels 并写入 fresh 缓存后再切 key，
   // 避免 PATCH 与未命中的 GET /models 并发撞车触发多余 CLI 探测。
   const modelsQueryModel = pendingModel !== undefined ? modelSwitchLaneRef.current.rollbackValue : session.model;
+  // 进页与切会话优先命中 React Query 内存缓存（含远端/SSH）与 localStorage 持久化缓存，
+  // 并保留精确命中的真实 savedAt 供 SWR 新鲜度判定，避免一进页或切会话就立刻进入 loading / 重复慢探测。
+  const initialModelsSnapshot = useMemo(() => {
+    const fromMemory = readMemoryAgentModels(qc, session.agentId, modelsQueryModel, session.sshHost, effectiveEngine, session.nodeId);
+    if (fromMemory?.exact) return fromMemory;
+    const fromStorage = (session.sshHost || isRemoteSession)
+      ? undefined
+      : readInitialAgentModelsEntry(session.agentId, modelsQueryModel, undefined, Date.now(), effectiveEngine);
+    if (fromStorage?.exact) return fromStorage;
+    return fromMemory ?? fromStorage;
+  }, [qc, session.agentId, modelsQueryModel, session.sshHost, effectiveEngine, session.nodeId, isRemoteSession]);
   const models = useQuery({
     queryKey: agentModelsQueryKey(session.agentId, modelsQueryModel, session.sshHost, effectiveEngine, session.nodeId),
     queryFn: () => loadAgentModels(session.agentId, modelsQueryModel, false, session.sshHost, effectiveEngine, session.nodeId),
     enabled: !session.archivedAt && !isRemoteNodeOffline,
-    initialData: () => (session.sshHost || isRemoteSession) ? undefined : readInitialAgentModels(session.agentId, modelsQueryModel, undefined, Date.now(), effectiveEngine),
-    initialDataUpdatedAt: 0,
+    initialData: () => initialModelsSnapshot?.value,
+    initialDataUpdatedAt: () => (initialModelsSnapshot?.exact ? initialModelsSnapshot.savedAt : 0),
     // 同 Agent 切换模型时沿用上一份目录占位，下拉秒开、不闪回「模型加载中…」，后台 SWR 静默刷新新模型支持的思考深度。
     placeholderData: (previous, previousQuery) => (
       previousQuery?.queryKey?.[1] === session.agentId
@@ -648,8 +733,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
         ? previous
         : undefined
     ),
-    refetchOnMount: true,
-    staleTime: 60_000
+    staleTime: AGENT_MODELS_STALE_TIME_MS,
+    refetchOnWindowFocus: false,
+    retry: 1
   });
   // Skills are read from the target node's filesystem; remote federated nodes proxy transparently via session.nodeId.
   const skills = useQuery({
@@ -848,6 +934,127 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   // 对话流内搜索（Cmd/Ctrl+F 或顶栏/菜单按钮唤起）：按会话隔离，切会话自动重置。
   const paneRootRef = useRef<HTMLDivElement>(null);
   const timelineWrapperRef = useRef<HTMLDivElement>(null);
+
+  // 决策收件箱：只聚合本会话尚未作答的交互卡；宽屏停靠、中屏浅遮罩浮层、窄屏底部 Sheet。
+  const inboxEnabled = !session.archivedAt && !isRemoteNodeOffline && !mainNeedsRestart && !session.nodeId;
+  const answeredInteractionKeys = useMemo(() => new Set(pluginInteractionsByKey.keys()), [pluginInteractionsByKey]);
+  const decisionInbox = useDecisionInbox(session.id, {
+    enabled: inboxEnabled,
+    sessionState: session.state,
+    refreshKey: answeredInteractionKeys.size,
+    answeredKeys: answeredInteractionKeys
+  });
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [inboxFocusKey, setInboxFocusKey] = useState<string>();
+  const paneWidth = useElementWidth(paneRootRef);
+  const narrowViewport = useNarrowViewport();
+  const inboxMode = panelModeFor(paneWidth, narrowViewport, 960);
+  const hubToast = useHubToast(timelineWrapperRef);
+  const inboxPendingTotal = decisionInbox.active.length + decisionInbox.stale.length;
+  // 胶囊是面板收起时的唯一入口；面板展开后底栏已有进度与发送，避免两个发送入口并存。
+  const inboxCapsuleVisible = inboxEnabled && !inboxOpen && (decisionInbox.active.length > 0 || decisionInbox.ready.length > 0);
+  useEffect(() => { setInboxOpen(false); setInboxFocusKey(undefined); }, [session.id]);
+  // 面板展开时让出右侧：右缘浮动的小猫便签边条暂时退场（见 copilot-hub.css），避免压住卡片内容。
+  const inboxPanelShown = !secondary && inboxEnabled && inboxOpen;
+  useEffect(() => {
+    if (!inboxPanelShown) return;
+    const root = document.documentElement;
+    root.dataset.hubPanel = 'open';
+    return () => { delete root.dataset.hubPanel; };
+  }, [inboxPanelShown]);
+  useEffect(() => {
+    if (secondary || !inboxEnabled) return;
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'd') {
+        event.preventDefault();
+        setInboxOpen(open => !open);
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [secondary, inboxEnabled]);
+  // 事项总览「去拍板」/「@追问」→ 主会话：一次性消费跨视图请求。
+  const pendingInboxFocus = useHubStore(state => state.pendingInboxFocus);
+  const pendingMention = useHubStore(state => state.pendingMention);
+  useEffect(() => {
+    if (!isMain || secondary || !pendingInboxFocus) return;
+    useHubStore.getState().consumeInboxFocus(pendingInboxFocus.nonce);
+    setInboxFocusKey(pendingInboxFocus.cardKey);
+    setInboxOpen(true);
+  }, [isMain, secondary, pendingInboxFocus]);
+  useEffect(() => {
+    if (!isMain || secondary || !pendingMention) return;
+    useHubStore.getState().consumeMention(pendingMention.nonce);
+    const mention = pendingMention.mention;
+    setWorkstreamMentions(current => (current.some(item => item.id === mention.id)
+      ? current.map(item => (item.id === mention.id ? mention : item))
+      : [...current, mention].slice(-4)));
+    const focus = () => composerTextarea.current?.focus();
+    requestAnimationFrame(focus);
+    const timer = setTimeout(focus, 260);
+    return () => clearTimeout(timer);
+  }, [isMain, secondary, pendingMention]);
+  const sendInboxCards = (cards: DecisionInboxCard[], note?: string) => {
+    if (!cards.length || decisionInbox.batch.isPending) return;
+    decisionInbox.batch.mutate({ cards, ...(note?.trim() ? { note } : {}) }, {
+      onSuccess: result => {
+        const sent = result.submitted.length;
+        const already = result.alreadySubmitted.length;
+        hubToast.show(already
+          ? L(`${already} 张卡已在其他端处理，其余 ${sent} 张已发送`, `${already} already answered elsewhere; sent ${sent}`)
+          : L(`已发送 ${sent} 项 · 合并为 1 轮`, `Sent ${sent} · merged into 1 turn`));
+        if (inboxMode === 'sheet' && cards.length >= decisionInbox.active.length) setInboxOpen(false);
+        requestAnimationFrame(() => timelineScroll.scrollToBottom());
+      },
+      onError: error => hubToast.show(error instanceof Error ? error.message : String(error), { tone: 'error' })
+    });
+  };
+  const skipInboxCards = (cards: DecisionInboxCard[]) => {
+    if (!cards.length) return;
+    // 撤销要原样回来：连同已填的草稿一起还原。
+    const savedDrafts = cards.map(card => [card, decisionInbox.drafts[inboxCardKey(card)]] as const);
+    for (const card of cards) decisionInbox.dismiss.mutate(card);
+    hubToast.show(
+      cards.length === 1 ? L(`已跳过「${cards[0]!.title}」`, `Skipped "${cards[0]!.title}"`) : L(`已跳过 ${cards.length} 张`, `Skipped ${cards.length}`),
+      {
+        undo: () => {
+          for (const card of cards) decisionInbox.restore.mutate(card);
+          for (const [card, draft] of savedDrafts) if (draft) decisionInbox.setDraft(card, draft);
+        }
+      }
+    );
+  };
+  const locateInboxCard = (card: DecisionInboxCard) => {
+    const root = timelineScroll.containerRef.current;
+    const element = root ? findTimelineCard(root, card.instanceId) : null;
+    if (!root || !element) {
+      hubToast.show(L('原卡片不在已加载的对话里', 'The original card is not in the loaded conversation'));
+      return;
+    }
+    if (inboxMode !== 'docked') setInboxOpen(false);
+    timelineScroll.pauseFollowing();
+    // 远距离（超过 1.5 屏）直接跳到位，近距离平滑滚动；描边闪烁等卡片到位后再开始，否则闪完了人还没看到。
+    const rootRect = root.getBoundingClientRect();
+    const rect = element.getBoundingClientRect();
+    const far = Math.abs(rect.top + rect.height / 2 - (rootRect.top + root.clientHeight / 2)) > root.clientHeight * 1.5;
+    const instant = far || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    // 只滚时间线自己的容器（不用 scrollIntoView，避免连带滚动外层应用壳）。
+    root.scrollTo({ top: Math.max(0, root.scrollTop + rect.top - rootRect.top - (root.clientHeight - rect.height) / 2), behavior: instant ? 'auto' : 'smooth' });
+    let flashed = false;
+    const flash = () => {
+      if (flashed) return;
+      flashed = true;
+      element.classList.remove('ui-locate-flash');
+      void element.offsetWidth;
+      element.classList.add('ui-locate-flash');
+      window.setTimeout(() => element.classList.remove('ui-locate-flash'), 1_500);
+    };
+    if (instant) requestAnimationFrame(flash);
+    else {
+      root.addEventListener('scrollend', flash, { once: true });
+      window.setTimeout(flash, 650);
+    }
+  };
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -982,13 +1189,13 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   // 两次触发（Enter + 点击）；重复请求最终由服务端的 clientMessageId 兜底。
   const sendInFlight = useRef(false);
   const send = useMutation({
-    mutationFn: ({ message, mode, clientMessageId }: { message: string; mode: SendMode; placement: OptimisticMessage['placement']; draft: string; references: ComposerReference[]; quote?: string; optimisticId: string; clientMessageId: string }) => api.send(session.id, message, mode, undefined, clientMessageId),
+    mutationFn: ({ message, mode, clientMessageId }: { message: string; mode: SendMode; placement: OptimisticMessage['placement']; draft: string; references: ComposerReference[]; quote?: string; context?: { drafts: QuoteDraft[]; mentions: WorkstreamMention[] }; optimisticId: string; clientMessageId: string }) => api.send(session.id, message, mode, undefined, clientMessageId),
     onMutate: variables => {
       setActionError(undefined);
       setOptimisticMessages(current => [...current, { id: variables.optimisticId, prompt: variables.message, createdAt: new Date().toISOString(), placement: variables.placement, ...(variables.mode === 'interrupt' ? { interrupting: true } : {}) }]);
       setPrompt('');
       setComposerReferences([]);
-      setQuotedText(undefined);
+      if (variables.context) { setQuoteDrafts([]); setWorkstreamMentions([]); }
       setSendMode('queue');
     },
     onSuccess: (result, variables) => {
@@ -1025,7 +1232,11 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       } else {
         setPrompt(variables.draft);
         setComposerReferences(current => current.length ? current : variables.references);
-        setQuotedText(current => current ?? variables.quote);
+        if (variables.context) {
+          const sent = variables.context;
+          setQuoteDrafts(current => current.length ? current : sent.drafts);
+          setWorkstreamMentions(current => current.length ? current : sent.mentions);
+        }
         setSendMode(variables.mode);
       }
       setActionError(error.message);
@@ -1397,7 +1608,14 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
 
   const switchingModel = pendingModel !== undefined;
   const switchingReasoningEffort = pendingReasoningEffort !== undefined;
-  const modelReadiness = getModelReadiness({ loaded: models.data !== undefined, loading: models.data === undefined && (models.isPending || models.isFetching || refreshModels.isPending), switching: switchingModel, failed: models.data === undefined && models.isError });
+  const resolvedCurrentModel = session.model ?? models.data?.defaultModel ?? agent?.model;
+  const hasKnownModel = Boolean((pendingModel ?? resolvedCurrentModel)?.trim());
+  const modelReadiness = getModelReadiness({
+    loaded: models.data !== undefined || hasKnownModel,
+    loading: models.data === undefined && !hasKnownModel && (models.isPending || models.isFetching || refreshModels.isPending),
+    switching: switchingModel,
+    failed: models.data === undefined && !hasKnownModel && models.isError
+  });
 
   useBufferedEventStream({
     sessionId: session.id,
@@ -1516,12 +1734,103 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     }
   });
 
-  const handleQuoteReply = (text: string) => {
+  const handleQuoteReply = (text: string, label?: string) => {
     const normalized = normalizeQuotedText(text);
     if (!normalized) return;
-    setQuotedText(normalized);
-    requestAnimationFrame(() => composerTextarea.current?.focus());
+    // 累加不覆盖：每次引用都追加到多段引用构造器末尾，同文去重时闪烁提示已有条目。
+    let duplicateId: string | undefined;
+    setQuoteDrafts(current => {
+      const result = appendQuoteDraft(current, normalized, label);
+      duplicateId = result.duplicateId;
+      return result.drafts;
+    });
+    requestAnimationFrame(() => {
+      if (duplicateId) {
+        setQuoteFlashId(duplicateId);
+        hubToast.show(L('这段已经在引用里了', 'Already quoted'));
+        setTimeout(() => setQuoteFlashId(current => current === duplicateId ? undefined : current), 900);
+      }
+    });
   };
+
+  const sessionContextMenuScopeRef = useRef<SessionContextMenuScope | null>(null);
+  sessionContextMenuScopeRef.current = {
+    sessionId: session.id,
+    cwd: session.cwd,
+    isArchived: Boolean(session.archivedAt),
+    canQuote: !session.archivedAt && !mainNeedsRestart,
+    canOpenLocally: localOpenEligibility.allowed,
+    remoteOnlyReason: !localOpenEligibility.allowed && (localOpenEligibility.reason === 'remote_node' || localOpenEligibility.reason === 'ssh')
+      ? localOpenEligibility.reason
+      : undefined,
+    openers: systemOpeners.data,
+    onRefreshOpeners: () => { void qc.invalidateQueries({ queryKey: SYSTEM_OPENERS_QUERY_KEY }); },
+    onQuoteReply: handleQuoteReply,
+    onRefillInput: text => {
+      if (composerTextarea.current) {
+        composerTextarea.current.setValue(text);
+      } else {
+        setPrompt(text);
+      }
+      requestAnimationFrame(() => composerTextarea.current?.focus());
+    },
+    onSearchInSession: query => {
+      setSearchOpen(true);
+      setSearchQuery(query);
+      setSearchIndex(0);
+      requestAnimationFrame(() => {
+        const input = searchInputRef.current;
+        if (!input) return;
+        input.focus();
+        input.select();
+      });
+    },
+    onExportSelectionImage: payload => setSelectionExportPayload(payload),
+    onOpenShareImageStudio: options => openShareImageStudio(options),
+    onEnterShareSelectMode: initialIds => enterShareSelectMode(initialIds),
+    onExportTrace: () => openAppDialog('export-trace', { sessionId: session.id }),
+    onOpenRawLog: () => {
+      if (onOpenRawLog) {
+        onOpenRawLog(session.id);
+      } else {
+        useDockStore.getState().openTab({
+          id: `raw:${session.id}`,
+          kind: 'raw',
+          anchorSessionId: session.id,
+          title: L('原始日志', 'Raw Logs')
+        }, session.id);
+      }
+    },
+    onOpenFilePreview: opts => useDockStore.getState().openFilePreview({ sessionId: session.id, ...opts }),
+    onOpenPaperReader: opts => useDockStore.getState().openPaperReader({ sessionId: session.id, ...opts }),
+    paperReadingAllowed
+  };
+
+  useEffect(() => {
+    const el = paneRootRef.current;
+    if (!el) return;
+    return registerSessionContextMenuScope(el, {
+      get sessionId() { return sessionContextMenuScopeRef.current!.sessionId; },
+      get cwd() { return sessionContextMenuScopeRef.current!.cwd; },
+      get isArchived() { return sessionContextMenuScopeRef.current!.isArchived; },
+      get canQuote() { return sessionContextMenuScopeRef.current!.canQuote; },
+      get canOpenLocally() { return sessionContextMenuScopeRef.current!.canOpenLocally; },
+      get remoteOnlyReason() { return sessionContextMenuScopeRef.current!.remoteOnlyReason; },
+      get openers() { return sessionContextMenuScopeRef.current!.openers; },
+      onRefreshOpeners: () => sessionContextMenuScopeRef.current?.onRefreshOpeners?.(),
+      onQuoteReply: (text, label) => sessionContextMenuScopeRef.current?.onQuoteReply(text, label),
+      onRefillInput: text => sessionContextMenuScopeRef.current?.onRefillInput(text),
+      onSearchInSession: query => sessionContextMenuScopeRef.current?.onSearchInSession(query),
+      onExportSelectionImage: payload => sessionContextMenuScopeRef.current?.onExportSelectionImage(payload),
+      onOpenShareImageStudio: options => sessionContextMenuScopeRef.current?.onOpenShareImageStudio(options),
+      onEnterShareSelectMode: initialIds => sessionContextMenuScopeRef.current?.onEnterShareSelectMode(initialIds),
+      onExportTrace: () => sessionContextMenuScopeRef.current?.onExportTrace(),
+      onOpenRawLog: () => sessionContextMenuScopeRef.current?.onOpenRawLog(),
+      onOpenFilePreview: opts => sessionContextMenuScopeRef.current?.onOpenFilePreview(opts),
+      onOpenPaperReader: opts => sessionContextMenuScopeRef.current?.onOpenPaperReader?.(opts),
+      get paperReadingAllowed() { return sessionContextMenuScopeRef.current!.paperReadingAllowed; }
+    });
+  }, []);
 
   const handleInteractOutputPlugin = useCallback(async (
     plugin: OutputPluginMetadata,
@@ -1670,12 +1979,14 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       const btw = matchSideChatTrigger(submittedValue, btwTriggerPrefix);
       if (btw.matched) {
         const references = composerReferences;
-        const quote = quotedText;
-        const initialPrompt = buildPrompt(btw.prompt, references, [], quote) || undefined;
+        const contextDrafts = quoteDrafts;
+        const contextMentions = workstreamMentions;
+        const initialPrompt = serializeComposerContext(contextDrafts, contextMentions, buildPrompt(btw.prompt, references, [])) || undefined;
         composerTextarea.current?.setValue('');
         setPrompt('');
         setComposerReferences([]);
-        setQuotedText(undefined);
+        setQuoteDrafts([]);
+        setWorkstreamMentions([]);
         setActionError(undefined);
         draftWriter.cancel();
         clearSessionDraft(getBrowserDraftStorage(), session.id);
@@ -1684,7 +1995,8 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
           if (!liveDraft.trim()) {
             setPrompt(submittedValue);
             setComposerReferences(current => current.length ? current : references);
-            setQuotedText(current => current ?? quote);
+            setQuoteDrafts(current => current.length ? current : contextDrafts);
+            setWorkstreamMentions(current => current.length ? current : contextMentions);
           }
           setActionError(error instanceof Error ? error.message : String(error));
         });
@@ -1692,7 +2004,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       }
     }
     // 唯一来源是点击/回车那一刻编辑器的文档快照，而不是可能还停在上一拍的 prompt。
-    const quote = quotedText;
+    const contextDrafts = quoteDrafts;
+    const contextMentions = workstreamMentions;
+    const hasContext = contextDrafts.length > 0 || contextMentions.length > 0;
     const activePaperQuote = paperQuote;
     let message: string;
     if (activePaperQuote) {
@@ -1705,9 +2019,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
         quote: activePaperQuote.quote,
         ...(userQuestion ? { customQuestion: userQuestion } : {})
       });
-      message = buildPrompt(paperPrompt, composerReferences, advertisedCommands.map(command => command.name), quote);
+      message = serializeComposerContext(contextDrafts, contextMentions, buildPrompt(paperPrompt, composerReferences, advertisedCommands.map(command => command.name)));
     } else {
-      message = buildPrompt(submittedValue, composerReferences, advertisedCommands.map(command => command.name), quote);
+      message = serializeComposerContext(contextDrafts, contextMentions, buildPrompt(submittedValue, composerReferences, advertisedCommands.map(command => command.name)));
     }
     if (!message) return;
     const mode = busyStates.has(session.state) ? sendMode : 'queue';
@@ -1722,7 +2036,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     if (activePaperQuote) setPaperQuote(undefined);
     sendInFlight.current = true;
     // 每次提交一个 id；同一次提交被浏览器重放时请求体不变，服务端据此去重。
-    send.mutate({ message, mode, placement, draft: submittedValue, references: composerReferences, quote, optimisticId: createOptimisticMessageId(), clientMessageId: createClientMessageId() });
+    send.mutate({ message, mode, placement, draft: submittedValue, references: composerReferences, ...(hasContext ? { context: { drafts: contextDrafts, mentions: contextMentions } } : {}), optimisticId: createOptimisticMessageId(), clientMessageId: createClientMessageId() });
   };
 
   // 阅读模式快捷交互：Ask 把选中段落挂到输入框引用条并聚焦；AI 总结等走 prompt 派发。
@@ -1730,7 +2044,6 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     if (!paperDispatch) return;
     useDockStore.getState().clearPaperDispatch(session.id);
     if (paperDispatch.paperQuote) {
-      setQuotedText(undefined);
       setPaperQuote(paperDispatch.paperQuote);
       requestAnimationFrame(() => composerTextarea.current?.focus());
       return;
@@ -1958,7 +2271,59 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       {larkTurnSyncEnabled ? L("已开启", "Enabled") : L("已关闭", "Disabled")}
     </span>
   ) : undefined;
+  const nextMobileSuperagentMode: SessionOrchestratorMode = orchestratorMode === 'off' ? 'on' : orchestratorMode === 'on' ? 'once' : 'off';
+  const mobileSuperagentTrailing = (
+    <span className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[11px] font-medium ${
+      orchestratorMode === 'on'
+        ? 'border-sky-200 bg-sky-50 text-sky-700 dark:text-sky-300'
+        : orchestratorMode === 'once'
+          ? 'border-amber-200 bg-amber-50 text-amber-700'
+          : 'border-zinc-200 bg-zinc-100 text-zinc-500'
+    }`}>
+      {orchestratorMode === 'on' ? L("常开", "On") : orchestratorMode === 'once' ? L("仅本轮", "Once") : L("关闭", "Off")}
+    </span>
+  );
+  const mobileHeaderOverflowItems: SessionMenuItem[] = [
+    ...(activeLocalOpener && systemOpeners.data ? [{
+      id: 'open-workspace-mobile',
+      label: formatOpenWithAppLabel(activeLocalOpener, systemOpeners.data.platform, locale),
+      icon: <OpenerAppIcon app={activeLocalOpener} size={16}/>,
+      mobileOnly: true,
+      onSelect: () => {
+        void api.openPath({ path: session.cwd, appId: activeLocalOpener.id, mode: 'open' }).catch(error => {
+          syncToastRef.current.show(formatOpenPathError(error, locale), 'error');
+        });
+      }
+    } satisfies SessionMenuItem] : []),
+    ...(effectiveCapabilities.liveTerminalAttach && !secondary && onOpenTerminal ? [{
+      id: 'open-live-terminal-mobile',
+      label: L("打开实时 Agent 终端", "Open Live Agent Terminal"),
+      icon: <Terminal size={16}/>,
+      mobileOnly: true,
+      onSelect: onOpenTerminal
+    } satisfies SessionMenuItem] : []),
+    ...(canToggleSuperagent ? [{
+      id: 'superagent-mode-mobile',
+      label: L("SuperAgent 编排模式", "SuperAgent Mode"),
+      icon: <Zap size={16} className={orchestratorMode === 'on' ? 'text-sky-600 dark:text-sky-400' : orchestratorMode === 'once' ? 'text-amber-600' : undefined}/>,
+      trailing: mobileSuperagentTrailing,
+      disabled: Boolean(session.archivedAt) || switchingOrchestrator,
+      mobileOnly: true,
+      onSelect: () => handleSetOrchestratorMode(nextMobileSuperagentMode)
+    } satisfies SessionMenuItem] : []),
+    ...(!isMain && (isSessionOrchestratorActive(session) || ownedTasks.length > 0) ? [{
+      id: 'session-local-notes-mobile',
+      label: L("本会话便签", "Session Sticky Notes"),
+      icon: <StickyNote size={16} className="text-sky-600 dark:text-sky-400"/>,
+      trailing: <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium tabular-nums ${ownedRunningCount > 0 ? 'bg-blue-500 text-white' : 'bg-zinc-100 text-zinc-600'}`}>{ownedTasks.length}</span>,
+      mobileOnly: true,
+      onSelect: () => useCompanionStore.getState().openDrawer({
+        scope: { kind: 'session', sessionId: session.id, title: sessionLabel(session, agent?.name) }
+      })
+    } satisfies SessionMenuItem] : [])
+  ];
   const regularMenuGroups: SessionMenuGroup[] = [
+    ...(mobileHeaderOverflowItems.length ? [{ items: mobileHeaderOverflowItems }] : []),
     { items: [
       ...(!session.archivedAt && totalPluginsCount > 0 ? [{
         id: 'session-output-plugins',
@@ -2159,7 +2524,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       sessionId={session.id}
       agentId={session.agentId}
       agentName={agent?.name}
-      currentModel={session.model ?? models.data?.defaultModel}
+      currentModel={resolvedCurrentModel}
       context={composerContext}
       sessionUsage={effectiveSessionUsage}
       liveTps={liveStreamTps}
@@ -2170,9 +2535,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   // h-full w-full：本组件既被当作并排的 flex 子项（主区），也被塞进 PaneHost 的
   // absolute inset-0 容器（右栏标签）。后者不是 flex 上下文，只写 flex-1 会撑不满，
   // 表现为右栏内容只占左上角一块。
-  return <div ref={paneRootRef} data-session-pane={pane} className={`flex h-full min-w-0 w-full ${secondary ? 'border-l border-zinc-200' : ''}`}>
-    <section className="flex min-w-0 flex-1 flex-col">
-      <header className="ui-session-topbar flex shrink-0 items-center gap-1.5 border-b border-zinc-200 bg-canvas px-3 sm:px-4">
+  return <div ref={paneRootRef} data-session-pane={pane} className={`flex h-full min-w-0 w-full overflow-hidden ${secondary ? 'border-l border-zinc-200' : ''}`}>
+    <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <header className="ui-session-topbar flex min-w-0 shrink-0 items-center gap-1.5 border-b border-zinc-200 bg-canvas px-2.5 sm:px-4">
         <span className="mr-0.5 md:hidden"><IconButton label={L("打开会话列表", "Open Session List")} onClick={onOpenSidebar}><Menu size={16}/></IconButton></span>
         {isMain ? <CompanionHeader agentId={session.agentId} agentName={agent?.name} agentSlot={agentUsageTrigger}/> : <div className="min-w-0 flex-1 overflow-hidden">
           <div className="flex min-w-0 items-center gap-1.5">
@@ -2237,6 +2602,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               ariaLabel={L("AI 生成会话标题", "Generate Title with AI")}
               tooltip={L("AI 根据会话内容生成标题（生成后可一键撤销）", "Generate a title from conversation context (one-click undo)")}
               testId="session-title-ai-assist"
+              className={editingHeaderTitle ? '' : 'max-sm:hidden'}
             />
             {adoptState.task && (() => {
               const taskOwnerId = adoptState.task.ownerSessionId;
@@ -2266,7 +2632,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                     }`}
                   >
                     {isNonMainTaskOwner ? <Zap size={10} className="shrink-0 text-sky-600 dark:text-sky-400"/> : <PawPrint size={10} className="shrink-0 text-amber-600"/>}
-                    <span className="max-[370px]:hidden">
+                    <span className="max-sm:hidden">
                       {isNonMainTaskOwner
                         ? L("SuperAgent 便签", "SuperAgent Note")
                         : (adoptState.task.adopted ? L("小猫已接管", "Adopted") : L("小猫便签", "Kitten Note"))}
@@ -2283,7 +2649,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               >
                 <span
                   data-testid="session-header-node-badge"
-                  className={`inline-flex h-[20px] max-w-[140px] shrink-0 items-center gap-1 rounded-full border px-1.5 text-[11px] font-medium leading-none ${
+                  className={`inline-flex h-[20px] max-w-[84px] shrink-0 items-center gap-1 rounded-full border px-1.5 text-[11px] font-medium leading-none sm:max-w-[140px] ${
                     isRemoteNodeOffline
                       ? 'border-zinc-200 bg-zinc-100/90 text-zinc-500'
                       : 'border-zinc-200/90 bg-zinc-50 text-zinc-600'
@@ -2297,16 +2663,16 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
             )}
             {session.sshHost && <HoverTooltip content={L(`通过 SSH 在 ${session.sshHost} 上运行`, `Running over SSH on ${session.sshHost}`)}><span className="shrink-0 rounded border border-sky-200 bg-sky-50 px-1 py-px text-[11px] font-medium leading-4 text-sky-700 max-sm:hidden">SSH · {session.sshHost}</span></HoverTooltip>}
           </div>
-          <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-zinc-500">
+          <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[12px] leading-4 text-zinc-500 sm:gap-1.5">
             {agentUsageTrigger}
             <span className="shrink-0 text-zinc-300">·</span>
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${stateTone[session.state] ?? 'bg-zinc-400'} ${sessionBusy ? 'ui-live-ring' : ''}`}/>
-            <span className="shrink-0">{herdrBlockedKind === 'login' ? L('等待登录', 'Sign-in Needed') : sessionStateLabel(session.state, session.interruptIntent)}</span>
-            {headerElapsed && <span className="hidden shrink-0 items-center gap-1.5 sm:inline-flex">
+            <span className="min-w-0 truncate sm:shrink-0">{herdrBlockedKind === 'login' ? L('等待登录', 'Sign-in Needed') : sessionStateLabel(session.state, session.interruptIntent)}</span>
+            {headerElapsed && <span className="hidden shrink-0 items-center gap-1.5 lg:inline-flex">
               <span className="text-zinc-300">·</span>
               <HoverTooltip content={L("本轮执行耗时；刷新或重连后按服务端时间重新计算", "Current turn duration; recalculated from server timestamps after refresh or reconnect")}><span className="tabular-nums">{headerElapsed}</span></HoverTooltip>
             </span>}
-            <span className="hidden min-w-0 items-center gap-1.5 md:inline-flex">
+            <span className="hidden min-w-0 items-center gap-1.5 xl:inline-flex">
               <span className="shrink-0 text-zinc-300">·</span>
               <HoverTooltipText content={session.cwd} className="min-w-0 truncate">{workspaceLabel(session.cwd)}</HoverTooltipText>
             </span>
@@ -2314,12 +2680,15 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
         </div>}
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {canToggleSuperagent && (
-            <SessionSuperagentControl
-              mode={orchestratorMode}
-              disabled={Boolean(session.archivedAt)}
-              switching={switchingOrchestrator}
-              onSelect={handleSetOrchestratorMode}
-            />
+            <div className="hidden sm:block">
+              <SessionSuperagentControl
+                mode={orchestratorMode}
+                disabled={Boolean(session.archivedAt)}
+                switching={switchingOrchestrator}
+                compact={Boolean(paneOpen || secondary)}
+                onSelect={handleSetOrchestratorMode}
+              />
+            </div>
           )}
           {!isMain && (isSessionOrchestratorActive(session) || ownedTasks.length > 0) && (
             <HoverTooltip content={L(`查看本会话派出的便签任务（共 ${ownedTasks.length} 条）`, `View sticky notes dispatched by this session (${ownedTasks.length})`)}>
@@ -2330,7 +2699,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                 onClick={() => useCompanionStore.getState().openDrawer({
                   scope: { kind: 'session', sessionId: session.id, title: sessionLabel(session, agent?.name) }
                 })}
-                className="ui-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900"
+                className="ui-press hidden h-8 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900 sm:inline-flex"
               >
                 <StickyNote size={13} className="shrink-0 text-sky-600 dark:text-sky-400"/>
                 <span className="hidden md:inline">{L("便签", "Notes")}</span>
@@ -2349,36 +2718,57 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                 data-testid="session-adopt-trigger"
                 aria-label={L(`交给${adoptState.companionName}接管`, `Hand over to ${adoptState.companionName}`)}
                 onClick={() => openAppDialog('adopt-session', { sessionId: session.id })}
-                className="ui-press mr-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/80 text-[12px] font-medium text-amber-700 transition-colors hover:border-amber-300 hover:bg-amber-100 sm:w-auto sm:px-2.5"
+                className={`ui-press mr-0.5 hidden h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/80 text-[12px] font-medium text-amber-700 transition-colors hover:border-amber-300 hover:bg-amber-100 sm:inline-flex ${paneOpen || secondary ? '2xl:w-auto 2xl:px-2.5' : 'lg:w-auto lg:px-2.5'}`}
               >
                 <PawPrint size={14} className="shrink-0 text-amber-600"/>
-                <span className="hidden sm:inline">{L("小猫接管", "Adopt")}</span>
+                <span className={paneOpen || secondary ? 'hidden 2xl:inline' : 'hidden lg:inline'}>{L("小猫接管", "Adopt")}</span>
               </button>
             </HoverTooltip>
           )}
-          <OpenWorkspaceButton
-            cwd={session.cwd}
-            nodeId={session.nodeId}
-            sshHost={session.sshHost}
-            accessKind={systemCapabilities.data?.accessKind}
-            openers={systemOpeners.data}
-            onError={message => syncToastRef.current.show(message, 'error')}
-          />
+          <div className="hidden sm:block">
+            <OpenWorkspaceButton
+              cwd={session.cwd}
+              nodeId={session.nodeId}
+              sshHost={session.sshHost}
+              accessKind={systemCapabilities.data?.accessKind}
+              openers={systemOpeners.data}
+              onError={message => syncToastRef.current.show(message, 'error')}
+            />
+          </div>
           {effectiveCapabilities.liveTerminalAttach && !secondary && onOpenTerminal && (
-            <IconButton label={L("打开实时 Agent 终端", "Open Live Agent Terminal")} onClick={onOpenTerminal}>
-              <Terminal size={15}/>
+            <span className="hidden sm:contents">
+              <IconButton label={L("打开实时 Agent 终端", "Open Live Agent Terminal")} onClick={onOpenTerminal}>
+                <Terminal size={15}/>
+              </IconButton>
+            </span>
+          )}
+          {inboxEnabled && (inboxPendingTotal > 0 || inboxOpen) && (
+            <IconButton
+              testId="decision-inbox-trigger"
+              label={decisionInbox.active.length > 0
+                ? L(`${decisionInbox.active.length} 项待拍板（${shortcutLabel('d', true)}）`, `${decisionInbox.active.length} decisions waiting (${shortcutLabel('d', true)})`)
+                : L(`待拍板（${shortcutLabel('d', true)}）`, `Decisions (${shortcutLabel('d', true)})`)}
+              active={inboxOpen}
+              onClick={() => setInboxOpen(open => !open)}
+            >
+              <span className="relative grid place-items-center">
+                <Inbox size={15}/>
+                {decisionInbox.active.length > 0 && <i aria-hidden="true" className="ui-attn-dot absolute -right-[3px] -top-[2px] h-1.5 w-1.5 rounded-full"/>}
+              </span>
             </IconButton>
           )}
           <IconButton label={L(`搜索对话内容（${shortcutLabel('f')}）`, `Search conversation (${shortcutLabel('f')})`)} active={searchOpen} onClick={() => { if (searchOpen) closeTimelineSearch(); else openTimelineSearch(); }}><Search size={15}/></IconButton>
-          <IconButton
-            testId="session-export-image-btn"
-            label={shareSelectMode ? L("退出图片选择", "Exit Image Selection") : L("导出对话图片", "Export as Image")}
-            disabled={selectableShareItems.length === 0}
-            active={shareSelectMode || Boolean(imageExportState)}
-            onClick={() => { if (shareSelectMode) exitShareSelectMode(); else enterShareSelectMode(); }}
-          >
-            <ImageDown size={15}/>
-          </IconButton>
+          <span className="hidden sm:contents">
+            <IconButton
+              testId="session-export-image-btn"
+              label={shareSelectMode ? L("退出图片选择", "Exit Image Selection") : L("导出对话图片", "Export as Image")}
+              disabled={selectableShareItems.length === 0}
+              active={shareSelectMode || Boolean(imageExportState)}
+              onClick={() => { if (shareSelectMode) exitShareSelectMode(); else enterShareSelectMode(); }}
+            >
+              <ImageDown size={15}/>
+            </IconButton>
+          </span>
           {!secondary && onTogglePane && <PaneToggleButton open={Boolean(paneOpen)} onToggle={onTogglePane}/>}
           {isMain
             ? <MainSessionMoreMenu regularGroups={regularMenuGroups} dangerGroups={dangerMenuGroups} baseIndicator={baseMenuIndicator} baseTooltip={baseMenuTooltip}/>
@@ -2386,24 +2776,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
         </div>
       </header>
       {actionError && <div className="flex items-center border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700"><span className="min-w-0 truncate">{actionError}</span><button className="ml-2 shrink-0" onClick={() => setActionError(undefined)} aria-label={L("关闭错误提示", "Dismiss error")}><X size={13}/></button></div>}
-      <div className="flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1 overflow-x-clip">
         <div className="flex min-w-0 flex-1 flex-col">
-      <div ref={timelineWrapperRef} className="relative min-h-0 flex-1"><div ref={timelineScroll.containerRef} onScroll={timelineScroll.onScroll} onContextMenu={(event: ReactMouseEvent<HTMLDivElement>) => {
-        if (shareSelectMode) return;
-        const selectionText = typeof window !== 'undefined' ? window.getSelection()?.toString() : undefined;
-        const target = resolveTimelineContextMenuTarget({
-          target: event.target,
-          clientX: event.clientX,
-          clientY: event.clientY,
-          selectionText
-        });
-        if (!target) {
-          setTimelinePathMenu(null);
-          return;
-        }
-        event.preventDefault();
-        setTimelinePathMenu({ target, point: { x: event.clientX, y: event.clientY } });
-      }} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('[data-timeline-disclosure]')) timelineScroll.pauseFollowing(); }} className="absolute inset-0 overscroll-contain overflow-y-auto [overflow-anchor:none]"><div ref={timelineScroll.contentRef} data-enter-static={enteredWhileEventsLoading ? '' : undefined} className={`${enteredWhileEventsLoading ? '' : 'ui-timeline-fade'} mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6 sm:py-8 ${shareSelectMode ? 'pb-24 sm:pb-24' : ''} ${!events.isPending && !timeline.length ? 'flex min-h-full flex-col justify-center' : ''}`}>
+      <div ref={timelineWrapperRef} className="relative min-h-0 flex-1"><div ref={timelineScroll.containerRef} onScroll={timelineScroll.onScroll} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('[data-timeline-disclosure]')) timelineScroll.pauseFollowing(); }} className="absolute inset-0 overscroll-contain overflow-y-auto [overflow-anchor:none]"><div ref={timelineScroll.contentRef} data-enter-static={enteredWhileEventsLoading ? '' : undefined} className={`${enteredWhileEventsLoading ? '' : 'ui-timeline-fade'} mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6 sm:py-8 ${shareSelectMode ? 'pb-24 sm:pb-24' : ''} ${!events.isPending && !timeline.length ? 'flex min-h-full flex-col justify-center' : ''}`}>
         {shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length) ?<div className="space-y-5"><div className="h-4 w-3/4 ui-skeleton rounded bg-zinc-200"/><div className="h-4 w-1/2 ui-skeleton rounded bg-zinc-200"/><div className="h-20 ui-skeleton rounded-xl bg-zinc-100"/></div> : (timeline.length || visibleRecoveryCards.length > 0) ? <>{session.systemPrompt?.trim() && <div data-search-item-key={SYSTEM_PROMPT_SEARCH_KEY} data-search-active={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'true' : undefined} className={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'ui-search-active-item' : undefined}><SystemPromptBubble prompt={session.systemPrompt.trim()} forceOpen={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY}/></div>}{(() => {
           const matchedRecoveryIds = new Set<string>();
           const usageTurnByTaskId = new Map<string, NonNullable<typeof effectiveSessionUsage>['turns'][number]>();
@@ -2569,7 +2944,15 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                       const isSearchActive = activeSearchMatch?.itemKey === itemKey;
                       const taskId = typeof section.event.data.taskId === 'string' ? section.event.data.taskId : undefined;
                       const isUserLike = section.event.type === 'text' && section.event.data.role === 'user';
+                      const rawMessageText = typeof section.event.data.text === 'string' ? section.event.data.text : '';
                       const itemNode = (
+                        <MessageContextBoundary
+                          role={isUserLike ? 'user' : 'assistant'}
+                          rawMarkdown={rawMessageText}
+                          turnId={turn.turnId}
+                          sectionId={selectionId}
+                          exportable={exportable}
+                        >
                         <div data-search-item-key={itemKey} data-search-active={isSearchActive ? 'true' : undefined} className={isSearchActive ? 'ui-search-active-item' : undefined}>
                           <TimelineItem
                             event={section.event}
@@ -2599,6 +2982,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                             liveTerminalActive={!secondary && liveTerminalActive}
                           />
                         </div>
+                        </MessageContextBoundary>
                       );
                       return <div key={itemKey}>{renderSelectableSection(selectionId, exportable, itemNode, isUserLike ? '' : 'mt-1', isUserLike)}</div>;
                     }
@@ -2735,19 +3119,8 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
           hidden={shareSelectMode || shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length)}
           onPauseFollowing={timelineScroll.pauseFollowing}
         />
-        <ExitGate open={showScrollToBottom && !shareSelectMode} ms={150}><div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center"><button type="button" onClick={timelineScroll.scrollToBottom} className="ui-fab-in ui-press pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-zinc-200 bg-white text-zinc-600 shadow-[0_6px_18px_rgba(0,0,0,.13)] hover:-translate-y-0.5 hover:border-zinc-300 hover:text-zinc-900 active:scale-95" aria-label={L("回到最新消息", "Jump to latest")}><ArrowDown size={15}/></button></div></ExitGate><SelectionQuotePopover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode} canQuote={!session.archivedAt && !mainNeedsRestart} onQuote={handleQuoteReply} onExportImage={payload => setSelectionExportPayload(payload)}/>
-        {timelinePathMenu && (
-          <TimelinePathContextMenu
-            target={timelinePathMenu.target}
-            point={timelinePathMenu.point}
-            cwd={session.cwd}
-            canOpenLocally={localOpenEligibility.allowed}
-            remoteOnlyReason={!localOpenEligibility.allowed && (localOpenEligibility.reason === 'remote_node' || localOpenEligibility.reason === 'ssh') ? localOpenEligibility.reason : undefined}
-            openers={systemOpeners.data}
-            onClose={() => setTimelinePathMenu(null)}
-            onNotice={(text, tone) => syncToastRef.current.show(text, tone ?? 'info')}
-          />
-        )}</div>
+        <ExitGate open={showScrollToBottom && !shareSelectMode} ms={150}><div className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center ${inboxCapsuleVisible ? 'bottom-[52px]' : 'bottom-3'}`}><button type="button" onClick={timelineScroll.scrollToBottom} className="ui-fab-in ui-press pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-zinc-200 bg-white text-zinc-600 shadow-[0_6px_18px_rgba(0,0,0,.13)] hover:-translate-y-0.5 hover:border-zinc-300 hover:text-zinc-900 active:scale-95" aria-label={L("回到最新消息", "Jump to latest")}><ArrowDown size={15}/></button></div></ExitGate><SelectionQuotePopover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode} canQuote={!session.archivedAt && !mainNeedsRestart} quoteCount={quoteDrafts.length} onQuote={text => handleQuoteReply(text, L('划词', 'Selection'))} onExportImage={payload => setSelectionExportPayload(payload)}/><BlockQuoteHover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode && !session.archivedAt && !mainNeedsRestart} quotedExcerpts={quotedExcerpts} onQuote={(text, label) => handleQuoteReply(text, label)}/>
+        </div>
       {!session.archivedAt && prompt.length > MAX_DRAFT_CHARS && <div role="status" className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-center text-[12px] text-amber-700">{L("草稿超过", "Draft exceeds ")} {MAX_DRAFT_CHARS.toLocaleString()}  {L("字符，超出部分不会保存，刷新后会丢失。", " chars; the excess will not be saved across refresh.")}</div>}
       {isRemoteNodeOffline ? (
         <div data-testid="remote-node-offline-bar" className="flex flex-wrap items-center justify-center gap-2 border-t border-zinc-200 bg-zinc-50/90 px-4 py-3 text-center text-xs text-zinc-600">
@@ -2783,12 +3156,27 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               </button>
             </div>
             : <div className="border-t border-zinc-200 bg-white/75 px-4 py-3 text-center text-xs text-zinc-500">{L("该会话已归档，仅支持查看。", "This session is archived and read-only.")}</div>
-        : <Composer sessionId={session.id} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : (orchestratorMode === 'on' || orchestratorMode === 'once') ? { placeholder: <SuperagentPlaceholder mode={orchestratorMode}/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} quotedText={quotedText} onClearQuote={() => setQuotedText(undefined)} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={session.model ?? models.data?.defaultModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
+        : <Composer sessionId={session.id} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : (orchestratorMode === 'on' || orchestratorMode === 'once') ? { placeholder: <SuperagentPlaceholder mode={orchestratorMode}/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} hasContext={quoteDrafts.length > 0 || workstreamMentions.length > 0} aboveSlot={inboxCapsuleVisible ? <DecisionInboxCapsule activeCount={decisionInbox.active.length} readyCount={decisionInbox.ready.length} sending={decisionInbox.batch.isPending} onOpen={() => setInboxOpen(true)} onSend={() => sendInboxCards(decisionInbox.ready)}/> : undefined} contextSlot={<MultiQuoteSlot drafts={quoteDrafts} mentions={workstreamMentions} flashId={quoteFlashId} onChange={setQuoteDrafts} onMentionsChange={setWorkstreamMentions} onFocusEditor={() => composerTextarea.current?.focus()} onSubmit={() => submit(composerTextarea.current?.getValue() ?? prompt)} onCleared={previous => hubToast.show(L(`已清空 ${previous.length} 段引用`, `Cleared ${previous.length} quotes`), { undo: () => setQuoteDrafts(previous) })}/>} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={resolvedCurrentModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
         </div>
+        {inboxEnabled && inboxOpen && (
+          <DecisionInboxPanel
+            mode={inboxMode}
+            inbox={decisionInbox}
+            focusKey={inboxFocusKey}
+            onFocusKeyChange={setInboxFocusKey}
+            onClose={() => setInboxOpen(false)}
+            onLocate={locateInboxCard}
+            onSkip={card => skipInboxCards([card])}
+            onSkipAll={cards => skipInboxCards(cards)}
+            onSendOne={card => sendInboxCards([card])}
+            onSendBatch={note => sendInboxCards(decisionInbox.ready, note)}
+          />
+        )}
       </div>
     </section>
 
     {syncToast.toast}
+    {hubToast.node}
     <ConfirmDialog open={archiveConfirm} tone="danger" title={L("归档此会话？", "Archive this session?")} description={L("归档后会话将变为只读且无法恢复。历史消息和执行记录会保留在归档列表中。", "Archived sessions become read-only and cannot be unarchived. History remains in the Archive list.")} confirmLabel={L("确认归档", "Archive")} busy={archive.isPending} error={archive.error?.message} onCancel={() => { if (!archive.isPending) setArchiveConfirm(false); }} onConfirm={() => archive.mutate()}/>
     <ConfirmDialog open={mainArchiveBlocked} tone="warning" title={L("主会话不能直接归档", "Main Session Cannot Be Archived Directly")} description={L("主会话还在岗，归档后会停掉对话，也不能再发起交接。请先「退休并交接」：交接完成后旧主会话会自动归档，新主会话会收到完整交接包。如果只是想暂时停下，可以在设置里「让它休息」。", "The main session is active. Please use \"Retire & Hand Over\" first so the previous main session archives automatically once the new one receives the full handover package. To pause temporarily, use \"Put to rest\" in Settings.")}
       confirmLabel={L("去交接 / 退休", "Retire / Hand Over")}

@@ -386,11 +386,28 @@ export type SupervisionItem = { kind: string; title: string; detail: string; tas
  * 每条形如 `- [review] 标题：说明（atask_xxx）`。标题里也可能有全角冒号，
  * 所以优先用事项 id 回查真实标题，这里只做尽力而为的切分。
  */
+/** 督办信号允许出现的 kind 白名单（与 daemon `assistantSignalKinds` 对齐）；其余行一律视为正文噪音。 */
+export const SUPERVISION_SIGNAL_KINDS: ReadonlySet<string> = new Set([
+  'review', 'needs_you', 'failed', 'interrupted', 'user_stopped', 'adopted', 'stale_waiting'
+]);
+
+/**
+ * 解析督办注入文本为小卡列表：
+ * - 先剥离 `<agentdock-context>…</agentdock-context>` 等注入上下文块，避免其中的示例行被误识别成督办项；
+ * - 只接受白名单 kind，未知 `[xxx]` 行丢弃；
+ * - 同一 kind + 事项（taskId 优先，其次标题）只保留最后一条，杜绝重复小卡。
+ */
 export function parseSupervisionDetail(detail: string): SupervisionItem[] {
+  const cleaned = detail
+    .replace(/<agentdock-context\b[^>]*>[\s\S]*?<\/agentdock-context>/gi, '')
+    .replace(/<agentdock-context\b[^>]*>[\s\S]*$/i, '');
   const items: SupervisionItem[] = [];
-  for (const raw of detail.split('\n')) {
+  const indexByKey = new Map<string, number>();
+  for (const raw of cleaned.split('\n')) {
     const match = raw.trim().match(/^- \[([\w-]+)\]\s*(.+)$/);
     if (!match) continue;
+    const kind = match[1]!;
+    if (!SUPERVISION_SIGNAL_KINDS.has(kind)) continue;
     let body = match[2]!.trim();
     let taskId: string | undefined;
     const idMatch = body.match(/（(atask_[^）]+)）$/);
@@ -401,7 +418,15 @@ export function parseSupervisionDetail(detail: string): SupervisionItem[] {
     const colon = body.indexOf('：');
     const title = colon > 0 ? body.slice(0, colon).trim() : body;
     const rest = colon > 0 ? body.slice(colon + 1).trim() : '';
-    items.push({ kind: match[1]!, title, detail: rest, ...(taskId ? { taskId } : {}) });
+    const item: SupervisionItem = { kind, title, detail: rest, ...(taskId ? { taskId } : {}) };
+    const key = `${kind}:${taskId ?? title}`;
+    const existing = indexByKey.get(key);
+    if (existing !== undefined) {
+      items[existing] = item;
+      continue;
+    }
+    indexByKey.set(key, items.length);
+    items.push(item);
   }
   return items;
 }

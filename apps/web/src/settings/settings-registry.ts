@@ -476,6 +476,17 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     keywords: ['发送', '快捷键', '回车', '换行', '误触', '输入框', '仅点击', '鼠标', 'fasong', 'kuaijiejian', 'huiche', 'huanhang', 'wuchu', 'shurukuang', 'jindianji', 'fs', 'kjj', 'hc', 'wc', 'enter', 'cmd', 'ctrl', 'shift', 'send', 'shortcut', 'newline', 'click', 'button', 'composer', 'input']
   },
   {
+    id: 'custom-context-menu',
+    kind: 'field',
+    titleKey: 'settings.search.contextMenu.title',
+    descriptionKey: 'settings.search.contextMenu.desc',
+    breadcrumbBi: ['通用与习惯 › 输入与发送', 'General › Input & Sending'],
+    category: 'general',
+    section: 'input',
+    fieldAnchor: 'custom-context-menu',
+    keywords: ['右键', '右键菜单', '自定义右键', '上下文菜单', '原生菜单', 'youjian', 'youjiancaidan', 'zidingyiyoujian', 'yj', 'yjcd', 'context', 'menu', 'contextmenu', 'right', 'click', 'native']
+  },
+  {
     id: 'usage-dashboard',
     kind: 'action',
     titleKey: 'settings.search.usage.title',

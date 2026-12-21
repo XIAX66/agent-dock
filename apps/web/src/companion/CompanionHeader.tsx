@@ -61,7 +61,7 @@ export function CompanionHeader({ agentId, agentName, agentSlot }: { agentId: st
   };
   const celebrateNonce = useCompanionStore(store => store.celebrateNonce);
 
-  return <div className="flex min-w-0 flex-1 items-center gap-2.5">
+  return <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
     <HoverTooltip content={`${info.name} · ${info.moodMeta.label}：${info.moodMeta.hint}`} hoverOnly>
       <span ref={anchor} className="shrink-0">
         <Kitten variant="face" size={32} mood={info.mood} stage={info.stage} collar track celebrateKey={celebrateNonce} viewTransitionName={KITTEN_TRANSITION_NAME} label={`${info.name}：${info.status}`}/>
@@ -88,13 +88,13 @@ export function CompanionHeader({ agentId, agentName, agentSlot }: { agentId: st
             : <span className="rounded-full bg-zinc-100 px-1.5 text-[10.5px] font-medium leading-[17px] text-zinc-500">{L("主会话", "Main")}</span>}
         </span>
       </div>
-      <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-zinc-500">
+      <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[12px] leading-4 text-zinc-500 sm:gap-1.5">
         {agentSlot ?? <>
           <AgentIcon agentId={agentId} agentName={agentName} size={13}/>
           <span className="min-w-0 truncate max-sm:hidden">{agentName ?? agentId}</span>
         </>}
-        <span className="shrink-0 text-zinc-300">·</span>
-        <span className={`min-w-0 truncate ${info.busy ? 'ui-shimmer-text' : ''}`}>{info.status}</span>
+        <span className="shrink-0 text-zinc-300 max-sm:hidden">·</span>
+        <span className={`min-w-0 flex-1 truncate max-sm:hidden ${info.busy ? 'ui-shimmer-text' : ''}`}>{info.status}</span>
       </div>
       {rename.error && <div className="text-[11px] text-red-600">{rename.error.message}</div>}
     </div>

@@ -220,6 +220,23 @@ describe('helpers', () => {
     expect(supervisionNoticeMode(['review'])).toBe('supervision');
   });
 
+  it('strips injected agentdock-context blocks, drops unknown kinds and dedupes repeated signals', () => {
+    const detail = [
+      '📋 督办',
+      '<agentdock-context>',
+      '- [review] 示例：上下文里的示例行（atask_fake01）',
+      '</agentdock-context>',
+      '- [review] 修 CI：第一次汇报（atask_ci0001）',
+      '- [bogus] 噪音：不在白名单',
+      '- [review] 修 CI：第二次汇报（atask_ci0001）',
+      '- [needs_you] watch：条件满足'
+    ].join('\n');
+    expect(parseSupervisionDetail(detail)).toEqual([
+      { kind: 'review', title: '修 CI', detail: '第二次汇报', taskId: 'atask_ci0001' },
+      { kind: 'needs_you', title: 'watch', detail: '条件满足' }
+    ]);
+  });
+
   it('supports Issue #66 stageTitle display, waiting age formatting, safe external URLs, and stale_waiting signals', () => {
     expect(taskDisplayTitle({ title: '原始标题' })).toBe('原始标题');
     expect(taskDisplayTitle({ title: '原始标题', stageTitle: '验收收尾' })).toBe('验收收尾');

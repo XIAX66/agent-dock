@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { DesktopUpdateApi } from './desktop-update';
 import type { DesktopProjectsApi } from './desktop-projects';
 import type { DesktopNotificationsApi } from './notifications-local';
+import type { DesktopClipboardApi } from './context-menu/desktop-clipboard';
 
 /**
  * 桌面壳的局域网访问开关。
@@ -25,6 +26,7 @@ declare global {
       network?: DesktopNetworkApi;
       projects?: DesktopProjectsApi;
       notifications?: DesktopNotificationsApi;
+      clipboard?: DesktopClipboardApi;
     };
   }
 }

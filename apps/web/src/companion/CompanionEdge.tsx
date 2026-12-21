@@ -14,18 +14,73 @@ const POSITION_KEY = 'agentdock:companion-edge-y';
 const BUBBLE_MS = 4_600;
 /** 往左拉超过这么多像素就算「拉开便签」。 */
 const PULL_OPEN = 34;
+const MOBILE_BREAKPOINT = 640;
+/** 移动端软键盘弹出后可用视口高度骤降，隐藏边缘浮标避免遮挡输入框。 */
+const MOBILE_MIN_VIEWPORT_HEIGHT = 480;
+
+export function clampCompanionEdgeTop({
+  preferredTop,
+  viewportWidth,
+  viewportHeight,
+  pillHeight,
+  composerTop
+}: {
+  preferredTop: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  pillHeight: number;
+  composerTop?: number;
+}): number {
+  const minTop = 64;
+  const isMobile = viewportWidth < MOBILE_BREAKPOINT;
+  const fallbackBottomReserve = isMobile ? 280 : 110;
+  const fallbackMax = viewportHeight - pillHeight - fallbackBottomReserve;
+  const composerBound = isMobile && typeof composerTop === 'number' && Number.isFinite(composerTop)
+    ? composerTop - pillHeight - 14
+    : undefined;
+  const rawMax = composerBound !== undefined ? Math.min(fallbackMax, composerBound) : fallbackMax;
+  const maxTop = Math.max(minTop, rawMax);
+  return Math.min(Math.max(preferredTop, minTop), maxTop);
+}
 
 function readRatio() {
   try {
     const value = Number(window.localStorage.getItem(POSITION_KEY));
-    return Number.isFinite(value) && value > 0 && value < 1 ? value : 0.4;
-  } catch { return 0.4; }
+    return Number.isFinite(value) && value > 0 && value < 1 ? value : 0.36;
+  } catch { return 0.36; }
 }
 
-function useViewportHeight() {
-  const [height, setHeight] = useState(() => window.innerHeight);
-  useEventListener('resize', () => setHeight(window.innerHeight), { target: () => window });
-  return height;
+function readViewportSize() {
+  if (typeof window === 'undefined') return { width: 1024, height: 768 };
+  const visualHeight = window.visualViewport?.height;
+  return {
+    width: window.innerWidth,
+    height: Math.round(visualHeight && visualHeight > 0 ? Math.min(window.innerHeight, visualHeight) : window.innerHeight)
+  };
+}
+
+function useViewportSize() {
+  const [size, setSize] = useState(readViewportSize);
+  const sync = useMemoizedFn(() => {
+    const next = readViewportSize();
+    setSize(prev => (prev.width === next.width && prev.height === next.height ? prev : next));
+  });
+  useEventListener('resize', sync, { target: () => window });
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    vv.addEventListener('resize', sync);
+    return () => vv.removeEventListener('resize', sync);
+  }, [sync]);
+  return size;
+}
+
+function measureComposerTop(): number | undefined {
+  if (typeof document === 'undefined') return undefined;
+  const card = document.querySelector<HTMLElement>('[data-composer-card]');
+  if (!card) return undefined;
+  const rect = card.getBoundingClientRect();
+  return rect.height > 0 ? rect.top : undefined;
 }
 
 /** 可暂停的倒计时：鼠标悬停在气泡上时停表，移开后接着走。 */
@@ -78,8 +133,12 @@ export function CompanionEdge({ view }: { view: CompanionView }) {
   const drawerOpen = useCompanionStore(store => store.drawerOpen);
   const bubble = useCompanionStore(store => store.bubble);
   const inviteDismissed = useCompanionStore(store => store.inviteDismissed);
-  const viewportHeight = useViewportHeight();
+  const viewport = useViewportSize();
+  const viewportWidth = viewport.width;
+  const viewportHeight = viewport.height;
+  const isMobile = viewportWidth < MOBILE_BREAKPOINT;
   const [ratio, setRatio] = useState(readRatio);
+  const [composerTop, setComposerTop] = useState<number | undefined>(() => (isMobile ? measureComposerTop() : undefined));
   const [dragging, setDragging] = useState(false);
   const [pulled, setPulled] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -90,8 +149,25 @@ export function CompanionEdge({ view }: { view: CompanionView }) {
   const kittenAnchor = useAnchor<HTMLSpanElement>('kitten-edge');
   const pillAnchor = useAnchor<HTMLDivElement>('edge-pill');
 
-  const pillHeight = 140;
-  const clampTop = (value: number) => Math.min(Math.max(value, 64), Math.max(64, viewportHeight - pillHeight - 110));
+  useEffect(() => {
+    if (!isMobile) {
+      setComposerTop(undefined);
+      return;
+    }
+    const syncComposer = () => setComposerTop(measureComposerTop());
+    const raf = window.requestAnimationFrame(syncComposer);
+    return () => window.cancelAnimationFrame(raf);
+  }, [isMobile, view, viewportWidth, viewportHeight]);
+
+  const showKitten = view === 'session';
+  const pillHeight = showKitten ? (isMobile ? 96 : 140) : (isMobile ? 56 : 74);
+  const clampTop = (value: number) => clampCompanionEdgeTop({
+    preferredTop: value,
+    viewportWidth,
+    viewportHeight,
+    pillHeight,
+    composerTop: isMobile ? (measureComposerTop() ?? composerTop) : undefined
+  });
   const top = clampTop(ratio * viewportHeight);
 
   // 需要用户拍板的事项变多时，便签夹往外探一下。
@@ -157,6 +233,7 @@ export function CompanionEdge({ view }: { view: CompanionView }) {
   };
 
   if (!info.loaded || view === 'board') return null;
+  if (isMobile && viewportHeight < MOBILE_MIN_VIEWPORT_HEIGHT) return null;
 
   if (!info.adopted) {
     if (inviteDismissed || view === 'home') return null;
@@ -169,7 +246,6 @@ export function CompanionEdge({ view }: { view: CompanionView }) {
     </div>;
   }
 
-  const showKitten = view === 'session';
   const open = info.counts.open;
   const alertTone = needs > 0 ? 'needs' : info.pendingDrafts > 0 ? 'draft' : undefined;
   const planned = info.counts.planned;

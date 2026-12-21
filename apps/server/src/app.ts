@@ -61,6 +61,7 @@ import { registerNotificationRoutes } from './notifications/routes.js';
 import type { NotificationService } from './notifications/service.js';
 import { registerBoardRoutes } from './boards/routes.js';
 import type { BoardService } from './boards/service.js';
+import { registerCopilotHubRoutes, type CopilotHubService } from './copilot-hub/index.js';
 import { registerThemeRoutes } from './themes/routes.js';
 import type { ThemeService } from './themes/service.js';
 import { registerGlobalEventsStreamRoute } from './events-stream.js';
@@ -152,6 +153,8 @@ export interface BuildAppOptions {
   notifications?: NotificationService;
   /** 自由拖拽看板模式与全局多路复用看板 SSE；不传表示这套路由不挂。 */
   boards?: BoardService;
+  /** 决策收件箱 + 看板管家 + Workstream 事项总览；不传表示这套路由不挂。 */
+  copilotHub?: CopilotHubService;
   /** 自定义主题配色与 VS Code 主题导入（含 SSE 实时推送）；不传表示不挂。 */
   themes?: ThemeService;
   /** 本地 Web 访问凭证防护；不传（或 enabled=false）时不挂防护中间件。 */
@@ -1316,6 +1319,7 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
   if (options.askUserQuestion) registerAskUserQuestionRoutes(app, options.askUserQuestion);
   if (options.notifications) registerNotificationRoutes(app, options.notifications, streams);
   if (options.boards) registerBoardRoutes(app, options.boards, streams);
+  if (options.copilotHub) registerCopilotHubRoutes(app, options.copilotHub);
   if (options.themes) registerThemeRoutes(app, options.themes, streams);
   registerGlobalEventsStreamRoute(app, {
     notifications: options.notifications,

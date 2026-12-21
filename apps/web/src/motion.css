@@ -513,6 +513,14 @@ html[data-theme="dark"] .ant-message .ant-message-notice-content {
   box-shadow: 0 16px 42px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.05) !important;
 }
 
+/* 全局自定义右键菜单：亮/暗双阴影体系（暗色附 1px 微亮内边线提升层次感） */
+.ui-context-menu {
+  box-shadow: 0 12px 32px rgba(24, 24, 27, 0.14), 0 2px 6px rgba(24, 24, 27, 0.06);
+}
+html[data-theme="dark"] .ui-context-menu {
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
 /* ============================================================================
  * 4. 仅在 prefers-reduced-motion: no-preference 下激活全部动效
  * ============================================================================ */

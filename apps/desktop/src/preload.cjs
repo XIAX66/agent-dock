@@ -98,4 +98,10 @@ const notifications = {
   }
 };
 
-contextBridge.exposeInMainWorld('agentdockDesktop', { update, network, projects, notifications });
+const clipboard = {
+  paste: () => ipcRenderer.invoke('agentdock:desktop-clipboard:paste'),
+  pastePlainText: () => ipcRenderer.invoke('agentdock:desktop-clipboard:paste-plain-text'),
+  readText: () => ipcRenderer.invoke('agentdock:desktop-clipboard:read-text')
+};
+
+contextBridge.exposeInMainWorld('agentdockDesktop', { update, network, projects, notifications, clipboard });

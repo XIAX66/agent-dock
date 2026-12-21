@@ -70,7 +70,7 @@ export function TimelineSearchBar({
         aria-label={L("搜索当前对话", "Search conversation")}
         autoComplete="off"
         spellCheck={false}
-        className="min-w-0 flex-1 bg-transparent px-1 py-0.5 text-[13px] text-zinc-900 placeholder:text-zinc-400"
+        className="min-w-0 flex-1 bg-transparent px-1 py-0.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 max-sm:text-[16px]"
       />
       {query.length > 0 && (
         <HoverTooltip content={L("清空关键词", "Clear query")}>

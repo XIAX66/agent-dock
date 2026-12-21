@@ -1,0 +1,594 @@
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { Check, ChevronRight, ChevronUp, CornerUpLeft, X } from 'lucide-react';
+import type { DecisionInboxCard } from '@agent-dock/agent-dock-shared';
+import { useBi } from '../i18n';
+import { HoverTooltip } from '../HoverTooltip';
+import { isMac } from '../useShortcuts';
+import {
+  askSpec,
+  canAnswerInline,
+  cardKey,
+  confirmSpec,
+  declarativeSpec,
+  emptyDraft,
+  isDraftComplete,
+  keyQuestionId,
+  pickOption,
+  type InboxDraft
+} from './inbox-model';
+import type { DecisionInboxController } from './useDecisionInbox';
+
+export type InboxPanelMode = 'docked' | 'overlay' | 'sheet';
+
+/** 输入框上方的唯一计数入口：有已填草稿时直接给「发送 N 项」，不必打开抽屉。 */
+export function DecisionInboxCapsule({
+  activeCount,
+  readyCount,
+  sending,
+  onOpen,
+  onSend
+}: {
+  activeCount: number;
+  readyCount: number;
+  sending: boolean;
+  onOpen(): void;
+  onSend(): void;
+}) {
+  const L = useBi();
+  const shortcut = isMac() ? '⌘⇧D' : 'Ctrl+Shift+D';
+  if (!activeCount && !readyCount) return null;
+  return (
+    <div className="pointer-events-none flex justify-center pb-2">
+      <div data-testid="decision-inbox-capsule" className="ui-inbox-capsule pointer-events-auto inline-flex h-[34px] items-center gap-0.5 rounded-full px-1">
+        <HoverTooltip content={L(`打开待拍板（${shortcut}）`, `Open decisions (${shortcut})`)}>
+        <button
+          type="button"
+          data-testid="decision-inbox-capsule-open"
+          onClick={onOpen}
+          className="inline-flex h-7 items-center gap-2 rounded-full pl-2.5 pr-2 text-[13px] text-zinc-800 transition-colors hover:bg-zinc-100"
+        >
+          <span aria-hidden="true" className="ui-attn-dot h-1.5 w-1.5 rounded-full"/>
+          <span><b className="font-semibold tabular-nums">{activeCount}</b> {L('项待拍板', activeCount === 1 ? 'decision' : 'decisions')}</span>
+          {readyCount > 0
+            ? <span className="tabular-nums text-zinc-500">· {L(`已填 ${readyCount}`, `${readyCount} ready`)}</span>
+            : <ChevronUp size={14} className="text-zinc-400"/>}
+        </button>
+        </HoverTooltip>
+        {readyCount > 0 && (
+          <HoverTooltip content={L('一次发送，只触发 1 轮', 'Send together in one turn')}>
+          <button
+            type="button"
+            data-testid="decision-inbox-capsule-send"
+            disabled={sending}
+            onClick={onSend}
+            className="ui-pop-in h-[26px] rounded-full bg-accent px-3 text-[12.5px] font-medium tabular-nums text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            {L(`发送 ${readyCount} 项`, `Send ${readyCount}`)}
+          </button>
+          </HoverTooltip>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 决策收件箱面板：宽屏停靠在会话右侧（无模糊、不打断阅读），中屏浅遮罩浮层，窄屏底部 Sheet。
+ * 卡片之间只有一条发丝线；草稿态用一枚墨色对勾表达；键盘 ↑↓ 切换、1–9 作答、⌘↵ 聚合发送、Esc 关闭。
+ */
+export function DecisionInboxPanel({
+  mode,
+  inbox,
+  focusKey,
+  onFocusKeyChange,
+  onClose,
+  onLocate,
+  onSkip,
+  onSkipAll,
+  onSendOne,
+  onSendBatch
+}: {
+  mode: InboxPanelMode;
+  inbox: DecisionInboxController;
+  focusKey?: string;
+  onFocusKeyChange(key?: string): void;
+  onClose(): void;
+  onLocate(card: DecisionInboxCard): void;
+  /** 跳过 = 0 token；由父级给出 4 秒「撤销」。 */
+  onSkip(card: DecisionInboxCard): void;
+  onSkipAll(cards: DecisionInboxCard[]): void;
+  onSendOne(card: DecisionInboxCard): void;
+  onSendBatch(note?: string): void;
+}) {
+  const L = useBi();
+  const panelRef = useRef<HTMLElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [staleOpen, setStaleOpen] = useState(false);
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [note, setNote] = useState('');
+  const { active, stale, drafts, ready } = inbox;
+  const visible = useMemo(() => [...active, ...(staleOpen ? stale : [])], [active, stale, staleOpen]);
+  // 底栏进度只统计眼前看得到的卡：沉底的过时卡展开后才计入。
+  const visibleReady = visible.filter(card => isDraftComplete(card, drafts[cardKey(card)])).length;
+  const sending = inbox.batch.isPending;
+  const mod = isMac() ? '⌘' : 'Ctrl';
+
+  useEffect(() => {
+    if (focusKey && !visible.some(card => cardKey(card) === focusKey)) {
+      if (stale.some(card => cardKey(card) === focusKey)) setStaleOpen(true);
+      else onFocusKeyChange(active[0] ? cardKey(active[0]) : undefined);
+    } else if (!focusKey && active[0]) {
+      onFocusKeyChange(cardKey(active[0]));
+    }
+  }, [active, focusKey, onFocusKeyChange, stale, visible]);
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => panelRef.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
+  useEffect(() => {
+    // 只滚面板自己的列表：scrollIntoView 会连带滚动外层 overflow-hidden 的应用壳（滑入动画期间尤其明显，整个界面会被横向挤偏）。
+    const list = listRef.current;
+    const card = focusKey ? list?.querySelector<HTMLElement>(`[data-inbox-card="${CSS.escape(focusKey)}"]`) : null;
+    if (!list || !card) return;
+    const listRect = list.getBoundingClientRect();
+    const rect = card.getBoundingClientRect();
+    const delta = rect.top < listRect.top ? rect.top - listRect.top - 8 : rect.bottom > listRect.bottom ? Math.min(rect.bottom - listRect.bottom + 8, rect.top - listRect.top - 8) : 0;
+    if (delta) list.scrollBy({ top: delta, behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  }, [focusKey]);
+
+  useEffect(() => {
+    if (!staleOpen) return;
+    const frame = requestAnimationFrame(() => {
+      const list = listRef.current;
+      const box = list?.querySelector<HTMLElement>('.ui-inbox-stale');
+      if (!list || !box) return;
+      const listRect = list.getBoundingClientRect();
+      const boxRect = box.getBoundingClientRect();
+      const delta = boxRect.bottom > listRect.bottom ? Math.min(boxRect.bottom - listRect.bottom + 12, boxRect.top - listRect.top - 16) : 0;
+      if (delta > 0) list.scrollBy({ top: delta, behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [staleOpen]);
+
+  const sendBatch = () => {
+    if (!ready.length || sending) return;
+    onSendBatch(noteOpen ? note : undefined);
+    setNote('');
+    setNoteOpen(false);
+  };
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    const typing = event.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName);
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      if (typing) (event.target as HTMLElement).blur();
+      else onClose();
+      return;
+    }
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      sendBatch();
+      return;
+    }
+    if (typing) return;
+    const keys = visible.map(cardKey);
+    if (['ArrowDown', 'ArrowUp', 'j', 'k'].includes(event.key) && keys.length) {
+      event.preventDefault();
+      const index = focusKey ? keys.indexOf(focusKey) : -1;
+      const next = event.key === 'ArrowDown' || event.key === 'j' ? Math.min(keys.length - 1, index + 1) : Math.max(0, index - 1);
+      onFocusKeyChange(keys[next]);
+      return;
+    }
+    if (/^[1-9]$/.test(event.key) && focusKey) {
+      const card = visible.find(item => cardKey(item) === focusKey);
+      if (!card || !canAnswerInline(card)) return;
+      const draft = drafts[focusKey];
+      const index = Number(event.key) - 1;
+      event.preventDefault();
+      if (card.kind === 'confirm') {
+        if (index < 2) inbox.setDraft(card, { ...(draft ?? emptyDraft()), decision: index === 0 ? 'confirm' : 'cancel' });
+      } else if (card.kind === 'declarative') {
+        const action = declarativeSpec(card)?.actions[index];
+        if (action) inbox.setDraft(card, { ...(draft ?? emptyDraft()), action: action.value });
+      } else {
+        const qid = keyQuestionId(card, draft);
+        const option = askSpec(card)?.questions.find(q => q.id === qid)?.options[index];
+        if (qid && option) inbox.setDraft(card, pickOption(card, draft, qid, option.value));
+      }
+    }
+  };
+
+  const body = (
+    <section
+      ref={panelRef}
+      tabIndex={-1}
+      role="dialog"
+      aria-modal={mode !== 'docked'}
+      aria-label={L('待拍板', 'Decisions')}
+      data-testid="decision-inbox-panel"
+      data-mode={mode}
+      onKeyDown={onKeyDown}
+      className={
+        mode === 'docked'
+          ? 'ui-inbox-dock flex h-full w-[388px] xl:w-[400px] min-w-0 shrink-0 flex-col border-l border-zinc-200 bg-canvas outline-none'
+          : mode === 'overlay'
+            ? 'ui-inbox-overlay absolute inset-y-0 right-0 z-40 flex w-[400px] max-w-[92%] flex-col border-l border-zinc-200 bg-canvas outline-none'
+            : 'ui-inbox-sheet fixed inset-x-0 bottom-0 z-[70] flex h-[84dvh] flex-col rounded-t-[18px] bg-canvas outline-none'
+      }
+    >
+      {mode === 'sheet' && <div aria-hidden="true" className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-zinc-300"/>}
+      <header className="flex shrink-0 items-start gap-2 pb-2.5 pl-5 pr-3 pt-4">
+        <h2 className="flex items-baseline gap-2 text-[15px] font-semibold tracking-tight text-zinc-900">
+          {L('待拍板', 'Decisions')}
+          {active.length > 0 && <span className="text-[14px] font-medium tabular-nums text-zinc-400">{active.length}</span>}
+        </h2>
+        <span className="flex-1"/>
+        <HoverTooltip content={L('关闭  Esc', 'Close  Esc')}>
+          <button type="button" data-testid="decision-inbox-close" onClick={onClose} aria-label={L('关闭（Esc）', 'Close (Esc)')} className="grid h-8 w-8 place-items-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800">
+            <X size={17}/>
+          </button>
+        </HoverTooltip>
+      </header>
+      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        {active.length === 0 && (
+          <div className="px-6 pb-10 pt-14 text-center">
+            <div className="ui-pop-in mx-auto mb-3 grid h-9 w-9 place-items-center rounded-full border border-zinc-300 text-zinc-500"><Check size={17}/></div>
+            <div className="text-[14px] font-medium text-zinc-800">{L('都拍完了', 'All caught up')}</div>
+            <div className="mt-0.5 text-[12.5px] text-zinc-400">{L('新卡片出现时，输入框上方会轻轻提示', 'New cards show a quiet hint above the input')}</div>
+          </div>
+        )}
+        {active.map((card, index) => (
+          <InboxItem
+            key={cardKey(card)}
+            card={card}
+            first={index === 0}
+            focused={focusKey === cardKey(card)}
+            showFocusBar={mode !== 'sheet'}
+            draft={drafts[cardKey(card)]}
+            onFocus={() => onFocusKeyChange(cardKey(card))}
+            onDraft={next => inbox.setDraft(card, next)}
+            onLocate={() => onLocate(card)}
+            onSkip={() => onSkip(card)}
+            onSendOne={() => onSendOne(card)}
+            sending={sending}
+          />
+        ))}
+        {stale.length > 0 && (
+          <>
+            <button
+              type="button"
+              data-testid="decision-inbox-stale-toggle"
+              aria-expanded={staleOpen}
+              onClick={() => setStaleOpen(value => !value)}
+              className="flex w-full items-center gap-2 border-t border-zinc-200 px-5 py-3 text-left text-[12.5px] text-zinc-500 transition-colors hover:bg-zinc-50 hover:text-zinc-800"
+            >
+              <ChevronRight size={12} className={`text-zinc-400 transition-transform duration-200 ${staleOpen ? 'rotate-90' : ''}`}/>
+              <span>{L('可能过时', 'Possibly stale')}</span>
+              <span className="tabular-nums text-zinc-400">{stale.length}</span>
+              <span className="flex-1"/>
+              <span className="text-zinc-400">{L(`超过 ${inbox.snapshot?.staleAfterTurns ?? 6} 轮未答，已沉底`, `No reply for ${inbox.snapshot?.staleAfterTurns ?? 6}+ turns`)}</span>
+            </button>
+            {staleOpen && (
+              <div className="ui-inbox-stale">
+                {stale.map(card => (
+                  <InboxItem
+                    key={cardKey(card)}
+                    card={card}
+                    stale
+                    focused={focusKey === cardKey(card)}
+                    showFocusBar={mode !== 'sheet'}
+                    draft={drafts[cardKey(card)]}
+                    onFocus={() => onFocusKeyChange(cardKey(card))}
+                    onDraft={next => inbox.setDraft(card, next)}
+                    onLocate={() => onLocate(card)}
+                    onSkip={() => onSkip(card)}
+                    onSendOne={() => onSendOne(card)}
+                    sending={sending}
+                  />
+                ))}
+                <div className="px-5 pb-3.5">
+                  <button type="button" data-testid="decision-inbox-skip-all" onClick={() => onSkipAll(stale)} className="rounded-md px-1.5 py-1 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800">
+                    {L('全部跳过', 'Skip all')}
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+        {active.length > 0 && mode !== 'sheet' && (
+          <div className="flex flex-wrap gap-3.5 px-5 py-3 text-[11.5px] text-zinc-400">
+            <span>↑↓ {L('切换', 'move')}</span>
+            <span>1–9 {L('作答', 'answer')}</span>
+            <span>{mod}↵ {L('发送', 'send')}</span>
+            <span>Esc {L('关闭', 'close')}</span>
+          </div>
+        )}
+      </div>
+      {(visible.length > 0 || ready.length > 0) && (
+        <footer className="shrink-0 border-t border-zinc-200 bg-canvas px-4 pb-3 pt-2.5 sm:pl-5" style={{ paddingBottom: mode === 'sheet' ? 'max(12px, env(safe-area-inset-bottom))' : undefined }}>
+          {noteOpen && (
+            <textarea
+              autoFocus
+              rows={1}
+              value={note}
+              onChange={event => setNote(event.target.value)}
+              placeholder={L('给这批决定附一句说明（可选）', 'Add one note for this batch (optional)')}
+              className="ui-pop-in mb-2.5 block w-full resize-none border-0 border-b border-zinc-200 bg-transparent pb-2 pt-1 text-[13.5px] leading-[1.55] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-500 max-sm:text-[16px]"
+            />
+          )}
+          <div className="flex items-center gap-1.5">
+            <span className="mr-1.5 inline-flex items-center gap-1 text-[12.5px] text-zinc-500" aria-label={L(`已填 ${visibleReady} / ${visible.length}`, `${visibleReady} of ${visible.length} ready`)}>
+              {visible.slice(0, 10).map(card => (
+                <i key={cardKey(card)} className={`h-1.5 w-1.5 rounded-full transition-colors ${isDraftComplete(card, drafts[cardKey(card)]) ? 'bg-zinc-900' : 'bg-zinc-300'}`}/>
+              ))}
+              <span className="ml-1.5 tabular-nums">{L(`已填 ${visibleReady} / ${visible.length}`, `${visibleReady} / ${visible.length} ready`)}</span>
+            </span>
+            <span className="flex-1"/>
+            <button type="button" onClick={() => setNoteOpen(value => !value)} className="h-8 rounded-lg px-2 text-[12.5px] text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-800">
+              {noteOpen ? L('收起附言', 'Hide note') : L('附言', 'Note')}
+            </button>
+            <button
+              type="button"
+              data-testid="decision-inbox-send"
+              disabled={!ready.length || sending}
+              onClick={sendBatch}
+              className="inline-flex h-8 items-center gap-1.5 rounded-[9px] bg-accent px-3.5 text-[13px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-40"
+            >
+              {sending ? L('发送中…', 'Sending…') : ready.length ? L(`发送 ${ready.length} 项`, `Send ${ready.length}`) : L('发送', 'Send')}
+              {mode !== 'sheet' && <kbd className="font-sans text-[11px] opacity-55">{mod}↵</kbd>}
+            </button>
+          </div>
+        </footer>
+      )}
+    </section>
+  );
+
+  if (mode === 'docked') return body;
+  const scrim = (
+    <div
+      aria-hidden="true"
+      onClick={onClose}
+      className={mode === 'sheet' ? 'ui-overlay-in fixed inset-0 z-[69] bg-scrim/30' : 'ui-overlay-in absolute inset-0 z-30 bg-scrim/10'}
+    />
+  );
+  if (mode === 'sheet') return createPortal(<>{scrim}{body}</>, document.body);
+  return <>{scrim}{body}</>;
+}
+
+function InboxItem({
+  card,
+  first = false,
+  stale = false,
+  focused,
+  showFocusBar = true,
+  draft,
+  sending,
+  onFocus,
+  onDraft,
+  onLocate,
+  onSkip,
+  onSendOne
+}: {
+  card: DecisionInboxCard;
+  first?: boolean;
+  stale?: boolean;
+  focused: boolean;
+  showFocusBar?: boolean;
+  draft?: InboxDraft;
+  sending: boolean;
+  onFocus(): void;
+  onDraft(next: InboxDraft): void;
+  onLocate(): void;
+  onSkip(): void;
+  onSendOne(): void;
+}) {
+  const L = useBi();
+  const complete = isDraftComplete(card, draft);
+  const keyQid = focused ? keyQuestionId(card, draft) : undefined;
+  const base = draft ?? emptyDraft();
+  const risk = card.kind === 'confirm' ? confirmSpec(card)?.risk ?? card.risk : undefined;
+  return (
+    <article
+      data-inbox-card={cardKey(card)}
+      data-testid="decision-inbox-card"
+      onPointerDown={onFocus}
+      onFocusCapture={onFocus}
+      className={`group/card relative scroll-m-3 px-5 py-4 transition-opacity ${first ? 'pt-1.5' : 'border-t border-zinc-200'} ${stale && !focused ? 'opacity-60 hover:opacity-100 focus-within:opacity-100' : ''}`}
+    >
+      {focused && showFocusBar && <span aria-hidden="true" className={`absolute left-0 w-0.5 rounded-r bg-zinc-900 ${first ? 'bottom-3.5 top-1.5' : 'bottom-3.5 top-3.5'}`}/>}
+      <div className="flex min-h-5 min-w-0 items-center gap-1.5 text-[12px] text-zinc-400">
+        <span className="shrink-0 tabular-nums">
+          {stale
+            ? L(`第 ${Math.max(1, card.turnIndex)} 轮 · 已过 ${card.distance} 轮`, `Turn ${Math.max(1, card.turnIndex)} · ${card.distance} turns ago`)
+            : card.distance === 0
+              ? L(`第 ${Math.max(1, card.turnIndex)} 轮 · 最新`, `Turn ${Math.max(1, card.turnIndex)} · latest`)
+              : L(`第 ${Math.max(1, card.turnIndex)} 轮 · ${card.distance} 轮前`, `Turn ${Math.max(1, card.turnIndex)} · ${card.distance} ${card.distance === 1 ? 'turn' : 'turns'} ago`)}
+        </span>
+        {card.workstreamTitle && <><span className="shrink-0">·</span><span className="min-w-0 truncate">{card.workstreamTitle}</span></>}
+        {risk && risk !== 'low' && (
+          <span className={`inline-flex shrink-0 items-center gap-1 ${risk === 'high' ? 'text-red-600' : 'ui-attn-text'}`}>
+            <span className="shrink-0">·</span>
+            <i className={`h-1.5 w-1.5 rounded-full ${risk === 'high' ? 'bg-red-500' : 'ui-attn-dot'}`}/>
+            {risk === 'high' ? L('高风险', 'High risk') : L('中风险', 'Medium risk')}
+          </span>
+        )}
+        <span className="flex-1"/>
+        <span className="-mr-2 inline-flex shrink-0 opacity-0 transition-opacity group-hover/card:opacity-100 group-focus-within/card:opacity-100 max-sm:opacity-100" style={focused ? { opacity: 1 } : undefined}>
+          <HoverTooltip content={L('在对话中定位原卡片', 'Locate the original card')}>
+            <button type="button" data-testid="decision-inbox-locate" onClick={onLocate} className="inline-flex h-[22px] items-center gap-1 rounded-md px-1.5 text-[12px] text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800">
+              <CornerUpLeft size={12}/>{L('定位', 'Locate')}
+            </button>
+          </HoverTooltip>
+          <HoverTooltip content={L('跳过：不触发 AI、0 token', 'Skip: no AI turn, zero tokens')}>
+            <button type="button" data-testid="decision-inbox-skip" onClick={onSkip} className="inline-flex h-[22px] items-center rounded-md px-1.5 text-[12px] text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800">
+              {L('跳过', 'Skip')}
+            </button>
+          </HoverTooltip>
+        </span>
+      </div>
+      <h3 className="mb-0.5 mt-0.5 flex items-center gap-2 text-[15px] font-semibold tracking-tight text-zinc-900">
+        <span className="min-w-0">{card.title}</span>
+        {complete && <span className="ui-pop-in grid h-4 w-4 shrink-0 place-items-center rounded-full bg-zinc-900 text-white"><Check size={11} strokeWidth={2.6}/></span>}
+      </h3>
+      <CardBody card={card} draft={base} keyQid={keyQid} focused={focused} onDraft={onDraft} onLocate={onLocate}/>
+      {complete && (
+        <div className="-mb-1.5 -mr-2 mt-1.5 flex justify-end">
+          <button type="button" disabled={sending} onClick={onSendOne} className="rounded-md px-2 py-1 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40">
+            {L('单独发送这一项', 'Send just this one')}
+          </button>
+        </div>
+      )}
+    </article>
+  );
+}
+
+function CardBody({ card, draft, keyQid, focused, onDraft, onLocate }: {
+  card: DecisionInboxCard;
+  draft: InboxDraft;
+  keyQid?: string;
+  focused: boolean;
+  onDraft(next: InboxDraft): void;
+  onLocate(): void;
+}) {
+  const L = useBi();
+  if (card.kind === 'confirm') {
+    const spec = confirmSpec(card);
+    if (!spec) return null;
+    return (
+      <div>
+        {spec.summary && <p className="mb-2.5 mt-2 text-[13.5px] leading-[1.6] text-zinc-600">{spec.summary}</p>}
+        {spec.details.length > 0 && (
+          <dl className="mb-2.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3.5 gap-y-1 text-[13px]">
+            {spec.details.map(item => (
+              <div key={item.label} className="contents">
+                <dt className="text-zinc-400">{item.label}</dt>
+                <dd className="break-words text-zinc-800">{item.value}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+        {spec.command && <pre className="mb-3 whitespace-pre-wrap break-all rounded-lg border border-zinc-200 bg-[rgb(var(--code-bg))] px-3 py-2 font-mono text-[12px] leading-[1.6] text-zinc-600">{spec.command}</pre>}
+        <div className="flex flex-wrap items-center gap-3">
+          <div role="radiogroup" aria-label={L('决定', 'Decision')} className="inline-flex gap-0.5 rounded-[10px] bg-zinc-100 p-0.5">
+            {(['confirm', 'cancel'] as const).map((decision, index) => (
+              <button
+                key={decision}
+                type="button"
+                role="radio"
+                aria-checked={draft.decision === decision}
+                onClick={() => onDraft({ ...draft, decision })}
+                className={`h-7 rounded-lg px-3 text-[13px] transition-colors ${
+                  draft.decision === decision
+                    ? decision === 'confirm' ? 'bg-accent font-medium text-accent-fg' : 'bg-white font-medium text-zinc-900 shadow-[0_1px_2px_rgba(0,0,0,.08)] dark:bg-zinc-300/35'
+                    : 'text-zinc-600 hover:text-zinc-900'
+                }`}
+              >
+                {decision === 'confirm' ? spec.confirmLabel : spec.cancelLabel}
+                {focused && <kbd className="ml-1.5 font-sans text-[11px] opacity-50 max-sm:hidden">{index + 1}</kbd>}
+              </button>
+            ))}
+          </div>
+          {spec.allowComment && (
+            <input
+              value={draft.comment ?? ''}
+              onChange={event => onDraft({ ...draft, comment: event.target.value })}
+              placeholder={spec.commentPlaceholder || L('补充条件（可选）', 'Extra condition (optional)')}
+              className="min-w-0 flex-1 basis-full border-0 border-b border-zinc-200 bg-transparent py-1.5 text-[13.5px] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-500 max-sm:text-[16px]"
+            />
+          )}
+        </div>
+      </div>
+    );
+  }
+  if (card.kind === 'declarative') {
+    const spec = declarativeSpec(card);
+    if (!spec) return null;
+    if (!canAnswerInline(card)) {
+      return (
+        <div className="mt-1.5 text-[13px] text-zinc-500">
+          {spec.summary && <p className="mb-2 leading-[1.6] text-zinc-600">{spec.summary}</p>}
+          <button type="button" onClick={onLocate} className="rounded-md px-0 text-[12.5px] text-zinc-500 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-800">
+            {L('这张卡需要填写表单，去对话里作答', 'This card has a form — answer it in the conversation')}
+          </button>
+        </div>
+      );
+    }
+    return (
+      <div className="mt-1.5">
+        {spec.summary && <p className="mb-2.5 text-[13.5px] leading-[1.6] text-zinc-600">{spec.summary}</p>}
+        <div className="-mx-2.5 grid gap-px">
+          {spec.actions.map((action, index) => (
+            <OptionRow key={action.value} selected={draft.action === action.value} label={action.label} hint={focused ? String(index + 1) : undefined} onSelect={() => onDraft({ ...draft, action: action.value })}/>
+          ))}
+        </div>
+      </div>
+    );
+  }
+  const spec = askSpec(card);
+  if (!spec) return null;
+  return (
+    <div>
+      {spec.questions.map(question => (
+        <div key={question.id} className="mt-3">
+          <div className="mb-1 text-[13.5px] text-zinc-600">{question.prompt}</div>
+          <div role={question.multi ? 'group' : 'radiogroup'} className="-mx-2.5 grid gap-px">
+            {question.options.map((option, index) => (
+              <OptionRow
+                key={option.value}
+                multi={question.multi}
+                selected={(draft.answers[question.id] ?? []).includes(option.value)}
+                label={option.label}
+                description={option.description}
+                recommended={option.recommended}
+                hint={keyQid === question.id ? String(index + 1) : undefined}
+                onSelect={() => onDraft(pickOption(card, draft, question.id, option.value))}
+              />
+            ))}
+          </div>
+          {question.allowOther && (
+            <input
+              value={draft.other[question.id] ?? ''}
+              onChange={event => onDraft({ ...draft, other: { ...draft.other, [question.id]: event.target.value } })}
+              placeholder={question.otherPlaceholder || L('或写下你的想法…', 'Or write your own…')}
+              className="mt-1.5 block w-full border-0 border-b border-zinc-200 bg-transparent py-1.5 text-[13.5px] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-500 max-sm:text-[16px]"
+            />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function OptionRow({ selected, multi = false, label, description, recommended, hint, onSelect }: {
+  selected: boolean;
+  multi?: boolean;
+  label: string;
+  description?: string;
+  recommended?: boolean;
+  hint?: string;
+  onSelect(): void;
+}) {
+  const L = useBi();
+  return (
+    <button
+      type="button"
+      role={multi ? 'checkbox' : 'radio'}
+      aria-checked={selected}
+      onClick={onSelect}
+      className="flex w-full items-start gap-2.5 rounded-[9px] px-2.5 py-[7px] text-left transition-colors hover:bg-zinc-50"
+    >
+      <span className={`relative mt-[3px] h-[15px] w-[15px] shrink-0 border-[1.5px] transition-colors ${multi ? 'rounded' : 'rounded-full'} ${selected ? 'border-zinc-900' : 'border-zinc-400'}`}>
+        {selected && <span className={`ui-pop-in absolute inset-[2.5px] bg-zinc-900 ${multi ? 'rounded-[2px]' : 'rounded-full'}`}/>}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className={`text-[14px] text-zinc-900 ${selected ? 'font-medium' : ''}`}>{label}</span>
+        {recommended && <span className="ml-2 text-[11.5px] text-zinc-400">{L('推荐', 'Recommended')}</span>}
+        {description && <span className="mt-px block text-[12.5px] leading-[1.5] text-zinc-500">{description}</span>}
+      </span>
+      {hint && <kbd className="mt-0.5 grid h-[18px] w-[18px] shrink-0 place-items-center rounded-[5px] border border-zinc-200 font-sans text-[11px] text-zinc-400 max-sm:hidden">{hint}</kbd>}
+    </button>
+  );
+}

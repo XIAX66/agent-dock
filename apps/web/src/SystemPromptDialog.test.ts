@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { Session } from './api';
 import { TooltipProvider } from './HoverTooltip';
+import { formatApproxTokens } from './composer-utils';
+import { I18nProvider } from './i18n';
 import { SystemPromptDialog } from './SystemPromptDialog';
 
 function makeSession(systemPrompt?: string): Session {
@@ -42,7 +44,8 @@ describe('SystemPromptDialog 只读快照查看器', () => {
     expect(html).toContain('只读快照');
     expect(html).toContain('data-testid="system-prompt-readonly-content"');
     expect(html).toContain(prompt);
-    expect(html).toContain(`${prompt.length.toLocaleString()} 字 · 已创建会话的提示词不可修改`);
+    expect(html).toContain(`${formatApproxTokens(prompt, 'zh-CN')} · 已创建会话的提示词不可修改`);
+    expect(html).not.toContain(' 字 ·');
     expect(html).toContain('data-testid="system-prompt-copy-btn"');
     expect(html).toContain('复制提示词');
     expect(html).not.toContain('disabled=""');
@@ -63,6 +66,19 @@ describe('SystemPromptDialog 只读快照查看器', () => {
     expect(html).toContain('当前会话暂无系统提示词。');
     expect(html).toContain('data-testid="system-prompt-copy-btn"');
     expect(html).toContain('disabled=""');
+  });
+
+  it('英文模式下渲染估算 tokens 且无汉字泄漏', () => {
+    const prompt = 'You are a concise code review assistant.';
+    const html = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en-US' },
+        createElement(TooltipProvider, null, createElement(SystemPromptDialog, { session: makeSession(prompt), onClose: () => undefined }))
+      )
+    );
+    expect(html).toContain(`${formatApproxTokens(prompt, 'en-US')} · Prompt cannot be edited after creation`);
+    expect(html).not.toMatch(/[\u4e00-\u9fff]/);
   });
 
   it('源码不引入 AiTextAssist 且复用支持局域网回退的 copyText', () => {

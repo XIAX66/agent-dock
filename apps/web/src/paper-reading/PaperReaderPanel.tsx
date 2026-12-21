@@ -39,6 +39,7 @@ import {
 import { api } from '../api';
 import { uploadSessionFile } from '../composer-utils';
 import { HoverTooltip } from '../HoverTooltip';
+import { ContextMenuSurface, useContextMenu, type ContextMenuEntry } from '../context-menu';
 import { useBi } from '../i18n';
 import { useDockStore } from '../store';
 import { Spinner } from '../Loaders';
@@ -140,6 +141,7 @@ export function PaperReaderPanel({
 }) {
   const L = useBi();
   const qc = useQueryClient();
+  const { shouldBypassEvent, closeMenu: closeGlobalMenu } = useContextMenu();
   const dispatchPaperPrompt = useDockStore(state => state.dispatchPaperPrompt);
   const dispatchPaperQuote = useDockStore(state => state.dispatchPaperQuote);
   const syncPaperTab = useDockStore(state => state.syncPaperTab);
@@ -629,16 +631,18 @@ export function PaperReaderPanel({
   }, [captureSelectionSnapshot]);
 
   const handleViewportContextMenu = useCallback((event: React.MouseEvent) => {
+    if (shouldBypassEvent({ shiftKey: event.shiftKey, target: event.target })) return;
     const snap = captureSelectionSnapshot();
     if (!snap) return;
     event.preventDefault();
+    closeGlobalMenu();
     setSelection(snap);
     setContextMenu({
       x: event.clientX,
       y: event.clientY,
       selection: snap
     });
-  }, [captureSelectionSnapshot]);
+  }, [captureSelectionSnapshot, closeGlobalMenu, shouldBypassEvent]);
 
   const dismissInlineTranslation = useCallback(() => {
     translateAbortRef.current?.();
@@ -1863,124 +1867,120 @@ export function PaperReaderPanel({
         document.body
       )}
 
-      {/* Right-Click Context Menu (Portal) */}
-      {contextMenu && paper && createPortal(
-        (() => {
-          const width = 224;
-          const height = contextMenu.annotation ? 182 : 204;
-          const pos = clampPopover(contextMenu.x, contextMenu.y, width, height);
-          const sel = contextMenu.selection;
-          const ann = contextMenu.annotation;
-          return (
-            <div
-              data-paper-floating=""
-              data-testid="paper-context-menu"
-              role="menu"
-              style={{ left: pos.left, top: pos.top, width }}
-              className="fixed z-50 rounded-xl border border-zinc-200 bg-white p-1.5 text-[12px] shadow-[0_14px_36px_rgba(24,24,27,.18)]"
-            >
-              {/* Color Strip */}
-              <div className="mb-1 flex items-center justify-between rounded-lg bg-zinc-50 px-2 py-1.5">
-                <span className="text-[11px] font-medium text-zinc-500">
-                  {ann ? L('更换高亮颜色', 'Change color') : L('快速高亮', 'Highlight')}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  {PAPER_ANNOTATION_COLORS.map(color => {
-                    const meta = PAPER_COLOR_META[color];
-                    return (
-                      <button
-                        key={color}
-                        type="button"
-                        aria-label={meta.label()}
-                        onClick={() => {
-                          if (ann) {
-                            void updateAnnotationColor(ann.id, color);
-                            setContextMenu(null);
-                          } else if (sel) {
-                            void createHighlight(sel, { color });
-                          }
-                        }}
-                        className={`h-4 w-4 rounded-full border border-black/15 transition-transform hover:scale-125 ${meta.swatchClass}`}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
+      {/* Right-Click Context Menu (Unified ContextMenuSurface, z-[10020], monochrome tokens + 5-color custom slot) */}
+      {paper && (
+        <ContextMenuSurface
+          spec={contextMenu ? (() => {
+            const sel = contextMenu.selection;
+            const ann = contextMenu.annotation;
+            const entries: ContextMenuEntry[] = [
+              {
+                kind: 'custom',
+                id: 'paper-color-strip',
+                render: ({ close }) => (
+                  <div className="mb-1 flex items-center justify-between rounded-lg bg-zinc-50 px-2 py-1.5">
+                    <span className="text-[11px] font-medium text-zinc-500">
+                      {ann ? L('更换高亮颜色', 'Change color') : L('快速高亮', 'Highlight')}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {PAPER_ANNOTATION_COLORS.map(color => {
+                        const meta = PAPER_COLOR_META[color];
+                        return (
+                          <button
+                            key={color}
+                            type="button"
+                            aria-label={meta.label()}
+                            onMouseDown={event => event.preventDefault()}
+                            onClick={() => {
+                              if (ann) {
+                                void updateAnnotationColor(ann.id, color);
+                                close();
+                              } else if (sel) {
+                                void createHighlight(sel, { color });
+                                close();
+                              }
+                            }}
+                            className={`h-4 w-4 rounded-full border border-black/15 transition-transform hover:scale-125 ${meta.swatchClass}`}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                )
+              }
+            ];
 
-              {sel && (
-                <>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => startInlineTranslate(sel, sel.anchorRect)}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-700 hover:bg-blue-50 hover:text-blue-700"
-                  >
-                    <Languages size={13} className="shrink-0" />
-                    <span className="flex-1">{L('原地翻译', 'Quick Translate')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => quoteToLeftChat(sel)}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-700 hover:bg-blue-50 hover:text-blue-700"
-                  >
-                    <Sparkles size={13} className="shrink-0" />
-                    <span className="flex-1">{L('引用到左侧提问（Ask）', 'Ask in Chat')}</span>
-                  </button>
-                  <div className="my-1 h-px bg-zinc-100" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => void copyText(sel.text)}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-700 hover:bg-zinc-100"
-                  >
-                    <Copy size={13} className="shrink-0" />
-                    <span className="flex-1">{L('复制文本', 'Copy Text')}</span>
-                  </button>
-                </>
-              )}
+            if (sel) {
+              entries.push(
+                {
+                  kind: 'item',
+                  id: 'paper-sel-translate',
+                  label: L('原地翻译', 'Quick Translate'),
+                  icon: Languages,
+                  onSelect: () => startInlineTranslate(sel, sel.anchorRect)
+                },
+                {
+                  kind: 'item',
+                  id: 'paper-sel-ask',
+                  label: L('引用到左侧提问（Ask）', 'Ask in Chat'),
+                  icon: Sparkles,
+                  onSelect: () => quoteToLeftChat(sel)
+                },
+                { kind: 'separator' },
+                {
+                  kind: 'item',
+                  id: 'paper-sel-copy',
+                  label: L('复制文本', 'Copy Text'),
+                  icon: Copy,
+                  onSelect: () => { void copyText(sel.text); }
+                }
+              );
+            }
 
-              {ann && (
-                <>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() =>
-                      startInlineTranslate(
-                        { page: ann.page, text: ann.quote || ann.comment },
-                        new DOMRect(contextMenu.x, contextMenu.y, 1, 1)
-                      )
-                    }
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-700 hover:bg-blue-50 hover:text-blue-700"
-                  >
-                    <Languages size={13} className="shrink-0" />
-                    <span className="flex-1">{L('原地翻译', 'Quick Translate')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => quoteToLeftChat({ page: ann.page, text: ann.quote || ann.comment })}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-700 hover:bg-blue-50 hover:text-blue-700"
-                  >
-                    <Sparkles size={13} className="shrink-0" />
-                    <span className="flex-1">{L('引用到左侧提问（Ask）', 'Ask in Chat')}</span>
-                  </button>
-                  <div className="my-1 h-px bg-zinc-100" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => void removeAnnotation(ann.id)}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-50"
-                  >
-                    <Trash2 size={13} className="shrink-0" />
-                    <span className="flex-1">{L('删除这条高亮', 'Delete Highlight')}</span>
-                  </button>
-                </>
-              )}
-            </div>
-          );
-        })(),
-        document.body
+            if (ann) {
+              entries.push(
+                {
+                  kind: 'item',
+                  id: 'paper-ann-translate',
+                  label: L('原地翻译', 'Quick Translate'),
+                  icon: Languages,
+                  onSelect: () =>
+                    startInlineTranslate(
+                      { page: ann.page, text: ann.quote || ann.comment },
+                      new DOMRect(contextMenu.x, contextMenu.y, 1, 1)
+                    )
+                },
+                {
+                  kind: 'item',
+                  id: 'paper-ann-ask',
+                  label: L('引用到左侧提问（Ask）', 'Ask in Chat'),
+                  icon: Sparkles,
+                  onSelect: () => quoteToLeftChat({ page: ann.page, text: ann.quote || ann.comment })
+                },
+                { kind: 'separator' },
+                {
+                  kind: 'item',
+                  id: 'paper-ann-delete',
+                  label: L('删除这条高亮', 'Delete Highlight'),
+                  icon: Trash2,
+                  danger: true,
+                  onSelect: () => { void removeAnnotation(ann.id); }
+                }
+              );
+            }
+
+            return {
+              id: 'paper-context-menu',
+              ariaLabel: L('论文阅读操作', 'Paper Reading Actions'),
+              testId: 'paper-context-menu',
+              point: { x: contextMenu.x, y: contextMenu.y },
+              width: 236,
+              entries
+            };
+          })() : null}
+          onClose={() => setContextMenu(null)}
+          onNotify={() => undefined}
+        />
       )}
 
       {/* Compact Highlight Quick Popover (Portal) */}

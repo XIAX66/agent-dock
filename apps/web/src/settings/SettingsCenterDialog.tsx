@@ -12,6 +12,7 @@ import {
   type RefObject
 } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Switch } from 'antd';
 import { localizeThemeDisplay } from '@agent-dock/agent-dock-shared';
 import {
   AlarmClock,
@@ -71,6 +72,7 @@ import { AutoUpdateSettingsPanel } from '../AutoUpdateSettingsPanel';
 import { EditorModeSegmented } from '../EditorModeSegmented';
 import { SendShortcutSegmented } from '../SendShortcutSegmented';
 import { useComposerEditorMode, useComposerSendShortcut } from '../composer-prefs';
+import { setCustomContextMenuEnabled, useCustomContextMenuEnabled } from '../context-menu/prefs';
 import { isMac } from '../useShortcuts';
 import { SideChatConfigPanel } from '../SideChatConfigPanel';
 import { TaskRecoverySettingsDialog } from '../TaskRecoverySettingsDialog';
@@ -381,6 +383,7 @@ function GeneralFlatPanel({
   const localePreference = useLocalePreference();
   const editorMode = useComposerEditorMode();
   const sendShortcut = useComposerSendShortcut();
+  const customContextMenuEnabled = useCustomContextMenuEnabled();
   const modKey = isMac() ? '⌘' : 'Ctrl';
   const t = useT();
   const L = useBi();
@@ -636,6 +639,27 @@ function GeneralFlatPanel({
             <div className="w-full sm:w-[244px] sm:shrink-0">
               <SendShortcutSegmented/>
             </div>
+          </div>
+          <div
+            data-testid="settings-custom-context-menu-row"
+            data-settings-field="custom-context-menu"
+            className="flex scroll-mt-4 items-center justify-between gap-3 px-4 py-3.5"
+          >
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-zinc-900">{t('settings.general.input.contextMenuLabel')}</div>
+              <div className="mt-0.5 text-[12px] text-zinc-500">
+                {customContextMenuEnabled
+                  ? t('settings.general.input.contextMenuDescOn')
+                  : t('settings.general.input.contextMenuDescOff')}
+              </div>
+            </div>
+            <Switch
+              size="small"
+              className="shrink-0"
+              aria-label={t('settings.general.input.contextMenuLabel')}
+              checked={customContextMenuEnabled}
+              onChange={checked => setCustomContextMenuEnabled(checked)}
+            />
           </div>
         </SettingsCard>
       </SettingsFlatSection>
