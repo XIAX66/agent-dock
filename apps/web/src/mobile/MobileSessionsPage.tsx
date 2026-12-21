@@ -8,6 +8,7 @@ import { filterSessionsByNode, hasRemoteNodes, isRemoteNodeId } from '../nodes/n
 import { groupSessions, groupSessionsByTime, relativeTimeLabel, searchSessions, sessionActivityTime, sessionLabel } from '../session-groups';
 import { busyStates, sessionStateLabel } from '../session-states';
 import { isSessionPinned, splitPinned } from '../sidebar-pins';
+import { blurActiveEditableElement } from '../mobile-ui';
 import { MobileKittenIcon } from './MobileTabBar';
 import { SwipeRow } from './SwipeRow';
 import { useLongPress } from './gestures';
@@ -231,7 +232,7 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
           <button
             type="button"
             data-testid="mobile-session-search-cancel"
-            onClick={() => { setSearchActive(false); setSearchQuery(''); }}
+            onClick={() => { blurActiveEditableElement(); setSearchActive(false); setSearchQuery(''); }}
             className="h-11 shrink-0 px-2 text-[15.5px] font-medium text-zinc-700"
           >
             {L('取消', 'Cancel')}
@@ -248,6 +249,7 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
                 key={session.id}
                 type="button"
                 onClick={() => {
+                  blurActiveEditableElement();
                   setSearchActive(false);
                   setSearchQuery('');
                   onSelectSession(session.id);

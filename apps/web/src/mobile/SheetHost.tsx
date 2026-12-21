@@ -96,7 +96,7 @@ export const SheetHost = memo(function SheetHost() {
       data-testid="mobile-sheet-host"
       data-sheet-id={topFrame.id}
       data-sheet-depth={stack.length}
-      className="fixed inset-0 z-[70] flex flex-col justify-end"
+      className="absolute inset-0 z-[70] flex flex-col justify-end"
     >
       <div
         data-testid="mobile-sheet-scrim"

@@ -1,5 +1,14 @@
 import type { ReactNode } from 'react';
 import { create } from 'zustand';
+import { blurActiveEditableElement } from '../mobile-ui';
+
+function blurActiveEditableInsideSheet(): void {
+  if (typeof document === 'undefined') return;
+  const active = document.activeElement;
+  if (active && typeof active.closest === 'function' && active.closest('[data-testid="mobile-sheet-host"]')) {
+    blurActiveEditableElement(document);
+  }
+}
 
 export type MobileSheetDetent = 'auto' | 'half' | 'full';
 
@@ -53,12 +62,18 @@ export const useMobileSheetStore = create<MobileSheetStore>(set => ({
     next[next.length - 1] = { ...next[next.length - 1]!, ...patch };
     return { stack: next };
   }),
-  popSheet: () => set(state => {
-    if (state.stack.length <= 1) return { stack: [], detent: 'auto' };
-    const next = state.stack.slice(0, -1);
-    const top = next[next.length - 1]!;
-    return { stack: next, detent: top.detent ?? 'auto' };
-  }),
-  closeSheet: () => set({ stack: [], detent: 'auto' }),
+  popSheet: () => {
+    blurActiveEditableInsideSheet();
+    set(state => {
+      if (state.stack.length <= 1) return { stack: [], detent: 'auto' };
+      const next = state.stack.slice(0, -1);
+      const top = next[next.length - 1]!;
+      return { stack: next, detent: top.detent ?? 'auto' };
+    });
+  },
+  closeSheet: () => {
+    blurActiveEditableInsideSheet();
+    set({ stack: [], detent: 'auto' });
+  },
   setDetent: detent => set({ detent })
 }));

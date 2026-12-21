@@ -592,6 +592,12 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
   // 所以 / 查询只看光标前这段纯文本，替换动作也交给编辑器按文档位置做。
   const [beforeCaret, setBeforeCaret] = useState(value);
   const cardRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!isPhoneShell || phoneKeyboardOpen || !phoneFocused || typeof document === 'undefined') return;
+    if (!cardRef.current?.contains(document.activeElement)) {
+      setPhoneFocused(false);
+    }
+  }, [isPhoneShell, phoneFocused, phoneKeyboardOpen]);
   const popover = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const [pluginsPopoverPlacement, setPluginsPopoverPlacement] = useState<ComposerPopoverPlacement>({ direction: 'up' });
