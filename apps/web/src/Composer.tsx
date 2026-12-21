@@ -2106,95 +2106,117 @@ export function Composer({ sessionId, state, value, references, quotedText, onCl
             </div>
 
             {/* Contextual chip strip: Agent -> Model -> Reasoning (always visible when embedded steward requests it, or on-focus in chat) */}
-            {showPhoneChips && !lockedTarget && (
-              <div
-                data-testid="phone-composer-chips"
-                className="ui-phone-chips-scroll no-scrollbar flex items-center gap-1.5 overflow-x-auto pl-2.5 pr-6 pb-2.5 pt-0.5"
-              >
-                {showAgentControl && (
+            {showPhoneChips && !lockedTarget && (() => {
+              // 嵌入式 3 级联管家胶囊在 390px 窄屏采用紧凑换行布局（去掉右缘 fade 遮罩与冗余前置对勾），
+              // 确保 Agent（含长名如 Google Antigravity）/ 模型 / 思考深度三枚胶囊完整展示、零贴边裁切。
+              const compactCascadeChips = Boolean(alwaysShowPhoneChips);
+              const chipSizeClass = compactCascadeChips
+                ? 'h-[28px] max-w-full min-w-0 gap-1 px-2.5 text-[12.5px]'
+                : 'h-[30px] shrink-0 gap-1 px-3 text-[13px]';
+              // 嵌入式 3 级联管家胶囊仅展示 Agent / 模型 / 思考深度三枚核心控件，
+              // 命令与 Skill 通过输入 `/` 或 `+` 托盘触发，避免窄屏多出一行孤立的 `/ 指令` 胶囊。
+              const showCommandsChip = !compactCascadeChips;
+              return (
+                <div
+                  data-testid="phone-composer-chips"
+                  data-layout={compactCascadeChips ? 'wrap' : 'scroll'}
+                  className={
+                    compactCascadeChips
+                      ? 'flex flex-wrap items-center gap-1.5 px-2.5 pb-2.5 pt-0.5'
+                      : 'ui-phone-chips-scroll no-scrollbar flex items-center gap-1.5 overflow-x-auto pl-2.5 pr-6 pb-2.5 pt-0.5'
+                  }
+                >
+                  {showAgentControl && (
+                    <button
+                      type="button"
+                      data-testid="phone-chip-agent"
+                      data-state={agentChipState}
+                      disabled={draftSubmitting || switchingAgent}
+                      aria-busy={switchingAgent || undefined}
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={() => openPhoneAgentPicker(false)}
+                      className={`inline-flex items-center rounded-full bg-zinc-100 font-medium text-zinc-800 active:bg-zinc-200 disabled:opacity-45 ${chipSizeClass}`}
+                    >
+                      {switchingAgent
+                        ? <Spinner size={12} label={L('正在切换 Agent', 'Switching Agent')} className="shrink-0 text-sky-600"/>
+                        : !compactCascadeChips && agentJustSwitched
+                          ? <Check size={12} className="shrink-0 text-emerald-600"/>
+                          : <AgentIcon agentId={activeAgentId} agentName={currentAgent?.name} size={compactCascadeChips ? 13 : 14}/>}
+                      <span className={compactCascadeChips ? 'max-w-[148px] truncate' : 'max-w-[132px] truncate'}>{agentDisplay}</span>
+                      <ChevronDown size={compactCascadeChips ? 11 : 12} className="shrink-0 text-zinc-400"/>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    data-testid="phone-chip-agent"
-                    data-state={agentChipState}
-                    disabled={draftSubmitting || switchingAgent}
-                    aria-busy={switchingAgent || undefined}
+                    data-testid="phone-chip-model"
+                    data-state={liveModelSwitchDisabled ? 'locked' : modelChipState}
+                    disabled={liveModelSwitchDisabled || draftSubmitting}
+                    aria-busy={switchingModel || modelCatalogLoading || undefined}
                     onMouseDown={e => e.preventDefault()}
-                    onClick={() => openPhoneAgentPicker(false)}
-                    className="inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-full bg-zinc-100 px-3 text-[13px] font-medium text-zinc-800 active:bg-zinc-200 disabled:opacity-45"
+                    onClick={() => openPhoneModelPicker(false)}
+                    className={`inline-flex items-center rounded-full bg-zinc-100 text-zinc-700 active:bg-zinc-200 disabled:opacity-45 ${chipSizeClass}`}
                   >
-                    {switchingAgent
-                      ? <Spinner size={12} label={L('正在切换 Agent', 'Switching Agent')} className="shrink-0 text-sky-600"/>
-                      : agentJustSwitched
-                        ? <Check size={12} className="shrink-0 text-emerald-600"/>
-                        : <AgentIcon agentId={activeAgentId} agentName={currentAgent?.name} size={14}/>}
-                    <span className="max-w-[132px] truncate">{agentDisplay}</span>
-                    <ChevronDown size={12} className="shrink-0 text-zinc-400"/>
+                    {switchingModel
+                      ? <Spinner size={12} label={L('正在切换模型', 'Switching model')} className="shrink-0 text-sky-600"/>
+                      : modelCatalogLoading
+                        ? <Spinner size={12} label={L('正在读取模型列表', 'Loading models')} className="shrink-0 text-zinc-400"/>
+                        : !compactCascadeChips && modelJustSwitched
+                          ? <Check size={12} className="shrink-0 text-emerald-600"/>
+                          : !compactCascadeChips
+                            ? <Sparkles size={13} className="shrink-0 text-zinc-500"/>
+                            : null}
+                    <span className={compactCascadeChips ? 'max-w-[152px] truncate' : 'max-w-[140px] truncate'}>{modelCompactDisplay}</span>
+                    <ChevronDown size={compactCascadeChips ? 11 : 12} className="shrink-0 text-zinc-400"/>
                   </button>
-                )}
-                <button
-                  type="button"
-                  data-testid="phone-chip-model"
-                  data-state={liveModelSwitchDisabled ? 'locked' : modelChipState}
-                  disabled={liveModelSwitchDisabled || draftSubmitting}
-                  aria-busy={switchingModel || modelCatalogLoading || undefined}
-                  onMouseDown={e => e.preventDefault()}
-                  onClick={() => openPhoneModelPicker(false)}
-                  className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-full bg-zinc-100 px-3 text-[13px] text-zinc-700 active:bg-zinc-200 disabled:opacity-45"
-                >
-                  {switchingModel
-                    ? <Spinner size={12} label={L('正在切换模型', 'Switching model')} className="shrink-0 text-sky-600"/>
-                    : modelCatalogLoading
-                      ? <Spinner size={12} label={L('正在读取模型列表', 'Loading models')} className="shrink-0 text-zinc-400"/>
-                      : modelJustSwitched
-                        ? <Check size={12} className="shrink-0 text-emerald-600"/>
-                        : <Sparkles size={13} className="shrink-0 text-zinc-500"/>}
-                  <span className="max-w-[140px] truncate">{modelCompactDisplay}</span>
-                  <ChevronDown size={12} className="shrink-0 text-zinc-400"/>
-                </button>
-                <button
-                  type="button"
-                  data-testid="phone-chip-reasoning"
-                  data-state={liveReasoningSwitchDisabled ? 'locked' : reasoningChipState}
-                  disabled={liveReasoningSwitchDisabled || draftSubmitting}
-                  aria-busy={switchingReasoningEffort || reasoningCatalogLoading || undefined}
-                  onMouseDown={e => e.preventDefault()}
-                  onClick={() => openPhoneReasoningPicker(false)}
-                  className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-full bg-zinc-100 px-3 text-[13px] text-zinc-700 active:bg-zinc-200 disabled:opacity-45"
-                >
-                  {switchingReasoningEffort
-                    ? <Spinner size={12} label={L('正在切换思考深度', 'Switching reasoning effort')} className="shrink-0 text-sky-600"/>
-                    : reasoningCatalogLoading
-                      ? <Spinner size={12} label={L('正在读取思考深度', 'Loading reasoning effort')} className="shrink-0 text-zinc-400"/>
-                      : reasoningJustSwitched
-                        ? <Check size={12} className="shrink-0 text-emerald-600"/>
-                        : <BrainCircuit size={13} className="shrink-0 text-zinc-500"/>}
-                  <span>{reasoningTriggerDisplay}</span>
-                  <ChevronDown size={12} className="shrink-0 text-zinc-400"/>
-                </button>
-                {effectiveOutputPlugins.length > 0 && (
                   <button
                     type="button"
-                    data-testid="phone-chip-plugins"
+                    data-testid="phone-chip-reasoning"
+                    data-state={liveReasoningSwitchDisabled ? 'locked' : reasoningChipState}
+                    disabled={liveReasoningSwitchDisabled || draftSubmitting}
+                    aria-busy={switchingReasoningEffort || reasoningCatalogLoading || undefined}
                     onMouseDown={e => e.preventDefault()}
-                    onClick={() => openPhonePluginsPicker(false)}
-                    className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-full bg-zinc-100 px-3 text-[13px] text-zinc-700 active:bg-zinc-200"
+                    onClick={() => openPhoneReasoningPicker(false)}
+                    className={`inline-flex items-center rounded-full bg-zinc-100 text-zinc-700 active:bg-zinc-200 disabled:opacity-45 ${chipSizeClass}`}
                   >
-                    <Puzzle size={13} className="text-zinc-500"/>
-                    <span>{L(`插件 ${enabledPluginCount}`, `Plugins ${enabledPluginCount}`)}</span>
+                    {switchingReasoningEffort
+                      ? <Spinner size={12} label={L('正在切换思考深度', 'Switching reasoning effort')} className="shrink-0 text-sky-600"/>
+                      : reasoningCatalogLoading
+                        ? <Spinner size={12} label={L('正在读取思考深度', 'Loading reasoning effort')} className="shrink-0 text-zinc-400"/>
+                        : !compactCascadeChips && reasoningJustSwitched
+                          ? <Check size={12} className="shrink-0 text-emerald-600"/>
+                          : !compactCascadeChips
+                            ? <BrainCircuit size={13} className="shrink-0 text-zinc-500"/>
+                            : null}
+                    <span className={compactCascadeChips ? 'max-w-[104px] truncate' : undefined}>{reasoningTriggerDisplay}</span>
+                    <ChevronDown size={compactCascadeChips ? 11 : 12} className="shrink-0 text-zinc-400"/>
                   </button>
-                )}
-                <button
-                  type="button"
-                  data-testid="phone-chip-commands"
-                  onMouseDown={e => e.preventDefault()}
-                  onClick={() => openPhoneCommandsPicker(false)}
-                  className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-full bg-zinc-100 px-3 text-[13px] text-zinc-700 active:bg-zinc-200"
-                >
-                  <span className="font-mono text-zinc-500">/</span>
-                  <span>{L('指令', 'Commands')}</span>
-                </button>
-              </div>
-            )}
+                  {effectiveOutputPlugins.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="phone-chip-plugins"
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={() => openPhonePluginsPicker(false)}
+                      className={`inline-flex items-center rounded-full bg-zinc-100 text-zinc-700 active:bg-zinc-200 ${chipSizeClass}`}
+                    >
+                      <Puzzle size={13} className="text-zinc-500"/>
+                      <span>{L(`插件 ${enabledPluginCount}`, `Plugins ${enabledPluginCount}`)}</span>
+                    </button>
+                  )}
+                  {showCommandsChip && (
+                    <button
+                      type="button"
+                      data-testid="phone-chip-commands"
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={() => openPhoneCommandsPicker(false)}
+                      className={`inline-flex items-center rounded-full bg-zinc-100 text-zinc-700 active:bg-zinc-200 ${chipSizeClass}`}
+                    >
+                      <span className="font-mono text-zinc-500">/</span>
+                      <span>{L('指令', 'Commands')}</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
       </div>

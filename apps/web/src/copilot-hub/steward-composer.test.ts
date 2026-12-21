@@ -218,8 +218,14 @@ describe('StewardComposer Agent -> Model -> Reasoning cascade (Issue #133)', () 
     expect(html).toContain('Google Antigravity');
     expect(html).toContain('Gemini Neon');
     expect(html).toContain('High');
-    // 管家无输出插件时不展示冗余的「插件 0」胶囊
+    // 移动端 390px 窄屏采用紧凑 flex-wrap 无遮罩布局，防止 3 个级联胶囊贴边裁切
+    expect(html).toContain('data-testid="phone-composer-chips"');
+    expect(html).toContain('data-layout="wrap"');
+    expect(html).toContain('flex-wrap');
+    expect(html).not.toContain('ui-phone-chips-scroll');
+    // 管家无输出插件与命令时不展示冗余胶囊
     expect(html).not.toContain('phone-chip-plugins');
+    expect(html).not.toContain('phone-chip-commands');
     expect(html).not.toMatch(/<select(?:\s|>)/i);
   });
 });
