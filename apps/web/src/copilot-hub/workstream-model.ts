@@ -1,4 +1,4 @@
-import type { WorkstreamBall, WorkstreamDeliverable, WorkstreamView } from '@agent-dock/agent-dock-shared';
+import { sanitizeStewardModel, type StewardState, type WorkstreamBall, type WorkstreamDeliverable, type WorkstreamView } from '@agent-dock/agent-dock-shared';
 import type { WorkstreamMention } from '../multi-quote';
 
 /** 「球在谁脚下」分组：轮到你 → AI 推进中 → 可以收尾 → 已完结（默认折叠）。 */
@@ -169,6 +169,7 @@ export function logVerb(action: string, L: (zh: string, en: string) => string): 
     case 'auto_track_off': return L('关闭自动追踪', 'Auto-track disabled');
     case 'regular_sessions_on': return L('纳管普通会话', 'Tracking regular sessions');
     case 'regular_sessions_off': return L('停管普通会话', 'Stopped regular sessions');
+    case 'switch_agent': return L('切换 Agent', 'Switched agent');
     case 'stop': return L('手动停止', 'Stopped run');
     default: return action;
   }
@@ -185,6 +186,35 @@ export function formatCompactTokens(tokens: number): string {
 export function stewardModelLabel(model: string, llm: boolean, L: (zh: string, en: string) => string): string {
   if (!llm || model === 'rules') return L('规则引擎', 'Rule engine');
   return model;
+}
+
+/** 提取看板管家经安全清洗后的显式模型 ID（默认模型 / rules / Agent 名泄漏时返回 undefined）。 */
+export function stewardActiveModel(
+  steward: Pick<StewardState, 'model' | 'availableAgents' | 'llm'>,
+  validModelIds?: ReadonlySet<string>
+): string | undefined {
+  if (!steward.llm) return undefined;
+  return sanitizeStewardModel(steward.model, steward.availableAgents, validModelIds);
+}
+
+/** 统一生成副标题与状态胶囊的 Agent 展示名 + 模型展示文案（默认模型清晰标注「默认模型」，绝不重复展示 Agent 名）。 */
+export function stewardRuntimeSummary(
+  steward: Pick<StewardState, 'agentId' | 'agentName' | 'model' | 'availableAgents' | 'llm'>,
+  L: (zh: string, en: string) => string
+): { agentLabel: string; modelLabel?: string; explicitModel?: string } {
+  const matchedAgent = steward.agentId
+    ? steward.availableAgents.find(item => item.id === steward.agentId)
+    : undefined;
+  const explicitModel = stewardActiveModel(steward);
+  if (!steward.llm) {
+    return { agentLabel: L('规则引擎', 'Rule engine') };
+  }
+  const agentLabel = steward.agentName || matchedAgent?.name || steward.agentId || L('规则引擎', 'Rule engine');
+  return {
+    agentLabel,
+    ...(explicitModel ? { explicitModel } : {}),
+    modelLabel: explicitModel ?? L('默认模型', 'Default model')
+  };
 }
 
 /** 提取某事项下关联任务/普通会话所涉及的去重远端节点列表（单机本地事项返回空数组）。 */

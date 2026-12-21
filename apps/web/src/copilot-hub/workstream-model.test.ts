@@ -12,7 +12,9 @@ import {
   mentionFromWorkstream,
   passesFilter,
   sessionStateLabel,
+  stewardActiveModel,
   stewardModelLabel,
+  stewardRuntimeSummary,
   taskStateLabel,
   workstreamRemoteNodes
 } from './workstream-model';
@@ -130,9 +132,49 @@ describe('事项总览模型与管家 / 收件箱防回归守卫', () => {
     expect(logVerb('batch_close', zh)).toBe('确认批量完结');
     expect(logVerb('archive_sessions', zh)).toBe('归档关联会话');
     expect(logVerb('rework', zh)).toBe('打回重看');
+    expect(logVerb('switch_agent', zh)).toBe('切换 Agent');
     expect(logVerb('custom_action', zh)).toBe('custom_action');
     expect(stewardModelLabel('rules', false, zh)).toBe('规则引擎');
     expect(stewardModelLabel('gemini-flash', true, zh)).toBe('gemini-flash');
+
+    const antigravityAgents = [
+      { id: 'antigravity', name: 'Google Antigravity' },
+      { id: 'codex', name: 'Codex' }
+    ];
+    expect(stewardActiveModel({ model: 'rules', llm: true, availableAgents: antigravityAgents })).toBeUndefined();
+    expect(stewardActiveModel({ model: 'Google Antigravity', llm: true, availableAgents: antigravityAgents })).toBeUndefined();
+    expect(stewardActiveModel({ model: 'gemini-4-neon', llm: true, availableAgents: antigravityAgents })).toBe('gemini-4-neon');
+    expect(stewardRuntimeSummary({
+      agentId: 'antigravity',
+      agentName: 'Google Antigravity',
+      model: 'rules',
+      llm: true,
+      availableAgents: antigravityAgents
+    }, zh)).toEqual({
+      agentLabel: 'Google Antigravity',
+      modelLabel: '默认模型'
+    });
+    expect(stewardRuntimeSummary({
+      agentId: 'antigravity',
+      agentName: 'Google Antigravity',
+      model: 'Google Antigravity',
+      llm: true,
+      availableAgents: antigravityAgents
+    }, zh)).toEqual({
+      agentLabel: 'Google Antigravity',
+      modelLabel: '默认模型'
+    });
+    expect(stewardRuntimeSummary({
+      agentId: 'antigravity',
+      agentName: 'Google Antigravity',
+      model: 'gemini-4-neon',
+      llm: true,
+      availableAgents: antigravityAgents
+    }, zh)).toEqual({
+      agentLabel: 'Google Antigravity',
+      explicitModel: 'gemini-4-neon',
+      modelLabel: 'gemini-4-neon'
+    });
 
     expect(workstreamRemoteNodes(ws('r', {
       tasks: [
@@ -178,14 +220,23 @@ describe('事项总览模型与管家 / 收件箱防回归守卫', () => {
     expect(mobileInboxSrc).toContain('StewardProposalItemsList');
     expect(mobileInboxSrc).toContain('mobile-inbox-hold-confirm-');
 
-    // 统一标准 Agent Composer + 已完结筛选 / 撤回完结 / 打回重看防回归守卫
+    // 统一标准 Agent Composer（Agent -> 模型 -> 思考深度三级级联）+ 已完结筛选 / 撤回完结 / 打回重看防回归守卫
     const inspectorSrc = readFileSync(resolve(__dirname, './StewardInspector.tsx'), 'utf8');
     expect(inspectorSrc).toContain('StewardComposer');
     expect(inspectorSrc).toContain('StewardSelect');
+    expect(inspectorSrc).toContain('stewardRuntimeSummary');
+
+    const stewardComposerSrc = readFileSync(resolve(__dirname, './StewardComposer.tsx'), 'utf8');
+    expect(stewardComposerSrc).toContain('showAgentSelector');
+    expect(stewardComposerSrc).toContain('alwaysShowPhoneChips');
+    expect(stewardComposerSrc).toContain('allowCustomModel={false}');
+    expect(stewardComposerSrc).toContain('onAgentChange={handleAgentChange}');
+    expect(stewardComposerSrc).toContain('sanitizeStewardModel');
 
     const mobileStewardSrc = readFileSync(resolve(__dirname, '../mobile/MobileStewardPage.tsx'), 'utf8');
     expect(mobileStewardSrc).toContain('StewardComposer');
     expect(mobileStewardSrc).toContain('mobile-steward-agent-trigger');
+    expect(mobileStewardSrc).toContain('stewardRuntimeSummary');
 
     const workstreamsViewSrc = readFileSync(resolve(__dirname, './WorkstreamsView.tsx'), 'utf8');
     expect(workstreamsViewSrc).toContain("statusSegment('done'");

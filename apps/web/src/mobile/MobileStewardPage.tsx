@@ -13,7 +13,7 @@ import type { WorkstreamsController } from '../copilot-hub/useWorkstreams';
 import { StewardComposer } from '../copilot-hub/StewardComposer';
 import { StewardProposalCard } from '../copilot-hub/StewardProposalCard';
 import { StewardSessionTrace } from '../copilot-hub/StewardSessionTrace';
-import { formatCompactTokens, logVerb, stewardModelLabel } from '../copilot-hub/workstream-model';
+import { formatCompactTokens, logVerb, stewardRuntimeSummary } from '../copilot-hub/workstream-model';
 import { useMobileSheetStore } from './sheet-store';
 
 function clock(iso: string) {
@@ -51,8 +51,10 @@ export const MobileStewardPage = memo(function MobileStewardPage({
   );
 
   useEffect(() => {
-    if (!selectedAgentId && steward.availableAgents[0]?.id) {
-      setSelectedAgentId(steward.agentId ?? steward.availableAgents[0].id);
+    if (steward.agentId) {
+      setSelectedAgentId(steward.agentId);
+    } else if (!selectedAgentId && steward.availableAgents[0]?.id) {
+      setSelectedAgentId(steward.availableAgents[0].id);
     }
   }, [selectedAgentId, steward.agentId, steward.availableAgents]);
 
@@ -60,7 +62,7 @@ export const MobileStewardPage = memo(function MobileStewardPage({
   const lastSyncLabel = steward.lastSyncAt
     ? formatLocalizedRelativeTime(steward.lastSyncAt, Date.now(), locale)
     : L('尚未梳理', 'Never synced');
-  const activeAgentLabel = steward.agentName ?? steward.agentId ?? stewardModelLabel(steward.model, steward.llm, L);
+  const runtimeSummary = stewardRuntimeSummary(steward, L);
 
   const handleApplyProposal = (proposal: StewardActionProposal, input: StewardApplyProposalInput) => {
     hub.applyProposal.mutate({ id: proposal.id, ...input }, {
@@ -157,7 +159,7 @@ export const MobileStewardPage = memo(function MobileStewardPage({
   }, [steward.syncing, steward.generation, steward.usage.todayTotalTokens, proposals.length]);
 
   const openConfirmEnableSheet = () => {
-    let localAgent = selectedAgentId || steward.availableAgents[0]?.id || '';
+    let localAgent = steward.agentId || selectedAgentId || steward.availableAgents[0]?.id || '';
     let localIncludeRegular = steward.includeRegularSessions;
 
     const EnableConfirmBody = () => {
@@ -479,7 +481,10 @@ export const MobileStewardPage = memo(function MobileStewardPage({
               </p>
               <div className="mt-2.5 flex flex-wrap gap-3 text-[12.5px] tabular-nums text-zinc-500">
                 <span>{L('当前后台消耗：0 token', 'Background burn: 0 tokens')}</span>
-                <span>{L(`Agent：${activeAgentLabel}`, `Agent: ${activeAgentLabel}`)}</span>
+                <span>{L(`Agent：${runtimeSummary.agentLabel}`, `Agent: ${runtimeSummary.agentLabel}`)}</span>
+                {runtimeSummary.modelLabel && (
+                  <span>{L(`模型：${runtimeSummary.modelLabel}`, `Model: ${runtimeSummary.modelLabel}`)}</span>
+                )}
               </div>
               <button
                 type="button"
@@ -517,8 +522,10 @@ export const MobileStewardPage = memo(function MobileStewardPage({
                   <div className="text-[17px] font-semibold text-zinc-900">
                     {L('管家已开启', 'Steward active')}
                   </div>
-                  <div className="mt-0.5 text-[13px] text-zinc-500">
-                    {activeAgentLabel} · Gen {steward.generation} ·{' '}
+                  <div data-testid="mobile-steward-subtitle" className="mt-0.5 text-[13px] text-zinc-500">
+                    {runtimeSummary.agentLabel}
+                    {runtimeSummary.modelLabel ? ` · ${runtimeSummary.modelLabel}` : ''}
+                    {' · '}Gen {steward.generation} ·{' '}
                     {steward.syncing ? (
                       <span className="ui-hub-shimmer font-medium text-zinc-700">{L('梳理中', 'Syncing')}</span>
                     ) : lastSyncLabel}

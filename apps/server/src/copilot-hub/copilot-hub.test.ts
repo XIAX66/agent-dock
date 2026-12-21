@@ -956,6 +956,105 @@ describe('看板管家 BoardStewardService', () => {
     expect(mock.setReasoningEffort).toHaveBeenCalledWith(switched.steward.sessionId, 'high');
   });
 
+  it('Issue #133 回归：Agent 无默认 model 时绝不将展示名泄漏成 steward.model，自动清洗历史 SQLite 脏数据并支持优雅切换 Agent', async () => {
+    const tasks = [
+      assistantTask({ id: 'atask_i133', title: '看板管家模型级联修复', state: 'running' })
+    ];
+    const mock = mockAcpAdapter();
+    mock.adapter.listAgents = async () => [
+      { id: 'antigravity', name: 'Google Antigravity' },
+      { id: 'codex', name: 'Codex' },
+      { id: 'claude', name: 'Claude Code', model: 'claude-sonnet-4-5' }
+    ];
+    mock.adapter.getKnownModelIds = async agentId => (
+      agentId === 'antigravity'
+        ? ['gemini-4-neon', 'gemini-helium', 'claude-opus-5-5']
+        : agentId === 'codex'
+          ? ['gpt-5.4', 'gpt-5.4-mini']
+          : ['claude-sonnet-4-5', 'claude-opus-4-6']
+    );
+
+    const { store, steward } = stewardHarness(tasks, { acp: mock.adapter, enable: false });
+
+    // 1. 首次开启并选择无默认 model 字段的 Google Antigravity → steward.model 不得等于 agent.name
+    const enabled = await steward.updateConfig({ enabled: true, confirmed: true, agentId: 'antigravity' });
+    expect(enabled.steward.agentId).toBe('antigravity');
+    expect(enabled.steward.agentName).toBe('Google Antigravity');
+    expect(enabled.steward.model).toBe('rules');
+    expect(enabled.steward.model).not.toBe('Google Antigravity');
+    expect(enabled.steward.model).not.toBe('antigravity');
+
+    // 2. 服务端拒绝把 Agent 展示名或 Agent ID 保存成 model，也不调用 acp.setModel
+    await expect(steward.updateConfig({ model: 'Google Antigravity' })).rejects.toMatchObject({
+      code: 'INVALID_STEWARD_MODEL',
+      statusCode: 400
+    });
+    await expect(steward.updateConfig({ model: 'antigravity' })).rejects.toMatchObject({
+      code: 'INVALID_STEWARD_MODEL',
+      statusCode: 400
+    });
+    expect(mock.setModel).not.toHaveBeenCalled();
+
+    // 3. 兼容清洗历史版本已落盘进 SQLite 的脏 model（"Google Antigravity"）以及受污染的 liveSession.model
+    const rawState = store.getJson<Record<string, unknown>>('steward.state', {});
+    store.setJson('steward.state', { ...rawState, model: 'Google Antigravity' });
+    const cleanedSnap = await steward.snapshotWithModel();
+    expect(cleanedSnap.steward.model).toBe('rules');
+    expect(cleanedSnap.steward.agentName).toBe('Google Antigravity');
+    expect(store.getJson<Record<string, unknown>>('steward.state', {}).model).toBeUndefined();
+
+    // 若 SQLite 里是 agentId 脏值，在 ensureStewardSession 启动 ACP 会话前也会被自动清洗，绝不传给 startSession
+    const rawState2 = store.getJson<Record<string, unknown>>('steward.state', {});
+    store.setJson('steward.state', { ...rawState2, model: 'antigravity' });
+    const synced = await steward.sync('manual');
+    expect(mock.startSession).toHaveBeenCalledTimes(1);
+    expect(mock.startSession.mock.calls[0]![0]).toMatchObject({ agentId: 'antigravity' });
+    expect(mock.startSession.mock.calls[0]![0]).not.toHaveProperty('model');
+    const firstSessionId = synced.steward.sessionId!;
+    expect(firstSessionId).toBeTruthy();
+
+    // 即使旧托管会话对象本身曾被写入脏 model，snapshotWithModel 仍会拦截清洗
+    mock.sessions.set(firstSessionId, { ...mock.sessions.get(firstSessionId)!, model: 'Google Antigravity' });
+    expect((await steward.snapshotWithModel()).steward.model).toBe('rules');
+
+    // 4. 在 Antigravity 下设置合法模型与思考深度 → 持久化并热同步
+    const configured = await steward.updateConfig({ model: 'gemini-4-neon', reasoningEffort: 'xhigh' });
+    expect(configured.steward.model).toBe('gemini-4-neon');
+    expect(configured.steward.reasoningEffort).toBe('xhigh');
+    expect(mock.setModel).toHaveBeenCalledWith(firstSessionId, 'gemini-4-neon');
+    expect(mock.setReasoningEffort).toHaveBeenCalledWith(firstSessionId, 'xhigh');
+
+    // 5. 切换管家 Agent（antigravity -> codex）：
+    //    - 清空不兼容的旧模型（gemini-4-neon）与思考深度（xhigh）
+    //    - 归档旧托管会话并换代，绝不静默启动新会话或偷跑 Token
+    const startCallsBeforeSwitch = mock.startSession.mock.calls.length;
+    const sendCallsBeforeSwitch = mock.sendTurn.mock.calls.length;
+    const switchedAgent = await steward.updateConfig({ agentId: 'codex' });
+    expect(switchedAgent.steward.agentId).toBe('codex');
+    expect(switchedAgent.steward.agentName).toBe('Codex');
+    expect(switchedAgent.steward.model).toBe('rules');
+    expect(switchedAgent.steward.reasoningEffort).toBeUndefined();
+    expect(switchedAgent.steward.sessionId).toBeUndefined();
+    expect(switchedAgent.steward.ancestorSessionIds).toContain(firstSessionId);
+    expect(switchedAgent.steward.generation).toBe(2);
+    expect(mock.archiveSession).toHaveBeenCalledWith(firstSessionId);
+    expect(mock.startSession).toHaveBeenCalledTimes(startCallsBeforeSwitch);
+    expect(mock.sendTurn).toHaveBeenCalledTimes(sendCallsBeforeSwitch);
+    expect(switchedAgent.logs[0]?.action).toBe('switch_agent');
+
+    // 6. 切到带合法默认模型的 Agent（claude）→ 返回其合法默认模型，下一次显式对话惰性建新会话
+    const switchedClaude = await steward.updateConfig({ agentId: 'claude' });
+    expect(switchedClaude.steward.agentId).toBe('claude');
+    expect(switchedClaude.steward.agentName).toBe('Claude Code');
+    expect(switchedClaude.steward.model).toBe('claude-sonnet-4-5');
+
+    // 切换至不存在的 Agent 应拒绝
+    await expect(steward.updateConfig({ agentId: 'non-existent-agent' })).rejects.toMatchObject({
+      code: 'STEWARD_AGENT_NOT_FOUND',
+      statusCode: 400
+    });
+  });
+
   it('跨节点便签与普通会话正确透传 nodeId / nodeName 到事项总览，且跳过远端路径的本地 git 探测', async () => {
     const remoteTask = assistantTask({
       id: 'atask_remote_1',

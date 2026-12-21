@@ -14,7 +14,7 @@ import { HoverTooltip } from '../HoverTooltip';
 import { StewardComposer } from './StewardComposer';
 import { StewardSelect } from './StewardSelect';
 import { StewardSessionTrace } from './StewardSessionTrace';
-import { formatCompactTokens, logVerb, stewardModelLabel } from './workstream-model';
+import { formatCompactTokens, logVerb, stewardRuntimeSummary } from './workstream-model';
 import type { WorkstreamsController } from './useWorkstreams';
 
 export type HubPanelMode = 'docked' | 'overlay' | 'sheet';
@@ -117,17 +117,19 @@ export function StewardInspector({
   const focusTitle = focusWorkstreamId ? titles.get(focusWorkstreamId) : undefined;
   const pendingProposalCount = useMemo(() => proposals.filter(item => item.status === 'pending').length, [proposals]);
   const last = steward.lastSyncAt ? formatLocalizedRelativeTime(steward.lastSyncAt, Date.now(), locale) : '';
-  const activeAgentLabel = steward.agentName ?? steward.agentId ?? stewardModelLabel(steward.model, steward.llm, L);
+  const runtimeSummary = stewardRuntimeSummary(steward, L);
 
   useEffect(() => {
     if (focusWorkstreamId) setTab('changes');
   }, [focusWorkstreamId]);
 
   useEffect(() => {
-    if (!selectedAgentId && steward.availableAgents[0]?.id) {
+    if (steward.agentId && confirmMode !== 'enable') {
+      setSelectedAgentId(steward.agentId);
+    } else if (!selectedAgentId && steward.availableAgents[0]?.id) {
       setSelectedAgentId(steward.agentId ?? steward.availableAgents[0].id);
     }
-  }, [selectedAgentId, steward.agentId, steward.availableAgents]);
+  }, [confirmMode, selectedAgentId, steward.agentId, steward.availableAgents]);
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => panelRef.current?.focus({ preventScroll: true }));
@@ -156,6 +158,7 @@ export function StewardInspector({
         onSuccess: () => onUndoHint?.(L('看板管家已关闭（0 后台消耗，数据无损保留）', 'Steward turned off (0 background tokens, data preserved)'))
       });
     } else {
+      setSelectedAgentId(steward.agentId ?? steward.availableAgents[0]?.id ?? '');
       setEnableRegularWithMaster(steward.includeRegularSessions);
       setConfirmMode('enable');
     }
@@ -278,12 +281,13 @@ export function StewardInspector({
                     : L('仅手动', 'Manual')}
             </span>
           </div>
-          <div className="mt-0.5 truncate text-[12px] tabular-nums text-zinc-400">
+          <div data-testid="steward-inspector-subtitle" className="mt-0.5 truncate text-[12px] tabular-nums text-zinc-400">
             {[
               `Gen ${steward.generation}`,
-              activeAgentLabel,
+              runtimeSummary.agentLabel,
+              runtimeSummary.modelLabel,
               last ? L(`${last}梳理`, `synced ${last}`) : L('0 后台消耗', '0 background burn')
-            ].join(' · ')}
+            ].filter(Boolean).join(' · ')}
           </div>
         </div>
         <span className="flex-1"/>
