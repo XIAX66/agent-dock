@@ -2,7 +2,7 @@ import { delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:pat
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createAcpRuntime, createAgentRegistry, createRuntimeStore, type AcpPermissionDecision, type AcpRuntime, type AcpRuntimeEvent, type AcpRuntimeHandle, type AcpRuntimeTurn, type AcpSessionStore } from 'acpx/runtime';
-import { AGENTDOCK_GROUP_TOOLS_ENV_KEYS, AGENTDOCK_RUNTIME_ENV_KEYS, isAgentStreamErrorText, type AgentConfig, type EventType, type PermissionMode, type ToolRiskPolicy } from '@agent-dock/agent-dock-shared';
+import { AGENTDOCK_GROUP_TOOLS_ENV_KEYS, AGENTDOCK_RUNTIME_ENV_KEYS, isAgentStreamErrorText, sanitizeAgentTitle, type AgentConfig, type EventType, type PermissionMode, type ToolRiskPolicy } from '@agent-dock/agent-dock-shared';
 import { testRegexWithTimeout } from './regex-timeout.js';
 import { readCodexThreadName } from './codex-thread-name.js';
 import { computeAgentRuntimeFingerprint } from './gateway-fingerprint.js';
@@ -1650,9 +1650,12 @@ export class AcpxAdapter {
     catch { return; }
     // Codex 的名字不走 ACP，而是写在它自己的 session_index.jsonl 里；有就优先用（它是 Codex 生成的真标题）。
     const codexName = /codex/i.test([this.agent.id, this.agent.command, ...this.agent.args].join(' ')) ? await readCodexThreadName(threadId) : undefined;
-    const title = codexName ?? (typeof raw === 'string' && raw.trim() ? raw : undefined);
+    // 在适配层出口即剥离/拦截被协议或飞书信封污染的标题（#146 / #65 comment），防止脏标题进入上层事件流。
+    const cleanedCodex = sanitizeAgentTitle(codexName);
+    const cleanedRaw = typeof raw === 'string' ? sanitizeAgentTitle(raw) : '';
+    const title = (cleanedCodex || cleanedRaw) || undefined;
     // 不能每轮都推一条：Agent 每轮都可能重发同一个名字，去重后上层才不必反复落库。
-    if (title === this.reportedTitle) return;
+    if (!title || title === this.reportedTitle) return;
     this.reportedTitle = title;
     this.options.onEvent({ type: 'session_title', data: { title } });
   }

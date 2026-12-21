@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs';
 import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import type { EventType } from '@agent-dock/agent-dock-shared';
+import { sanitizeAgentTitle, type EventType } from '@agent-dock/agent-dock-shared';
 
 export interface TranscriptNormalizedEvent {
   type: EventType | 'session_title' | 'turn_usage';
@@ -364,8 +364,9 @@ function parseClaudeStyleLine(
   if (!obj) return [];
   const events: TranscriptNormalizedEvent[] = [];
 
-  if (obj.type === 'ai-title' && typeof obj.aiTitle === 'string' && obj.aiTitle.trim()) {
-    events.push({ type: 'session_title', data: { title: obj.aiTitle.trim() } });
+  if (obj.type === 'ai-title' && typeof obj.aiTitle === 'string') {
+    const cleaned = sanitizeAgentTitle(obj.aiTitle);
+    if (cleaned) events.push({ type: 'session_title', data: { title: cleaned } });
     return events;
   }
 
@@ -654,8 +655,9 @@ function parsePiStyleSessionLine(
   if (!obj) return [];
   const events: TranscriptNormalizedEvent[] = [];
 
-  if ((obj.type === 'title' || obj.type === 'title_change') && typeof obj.title === 'string' && obj.title.trim()) {
-    events.push({ type: 'session_title', data: { title: obj.title.trim() } });
+  if ((obj.type === 'title' || obj.type === 'title_change') && typeof obj.title === 'string') {
+    const cleaned = sanitizeAgentTitle(obj.title);
+    if (cleaned) events.push({ type: 'session_title', data: { title: cleaned } });
     return events;
   }
 
@@ -1695,8 +1697,9 @@ export const qwenTranscriptAdapter: TranscriptSidecarAdapter = {
         : typeof obj.title === 'string'
           ? obj.title
           : '';
-      if (title.trim()) {
-        events.push({ type: 'session_title', data: { title: title.trim() } });
+      const cleaned = sanitizeAgentTitle(title);
+      if (cleaned) {
+        events.push({ type: 'session_title', data: { title: cleaned } });
       }
       return events;
     }
@@ -2035,8 +2038,9 @@ export const droidTranscriptAdapter: TranscriptSidecarAdapter = {
     if (!obj) return [];
     const events: TranscriptNormalizedEvent[] = [];
 
-    if (obj.type === 'session_start' && typeof obj.title === 'string' && obj.title.trim()) {
-      events.push({ type: 'session_title', data: { title: obj.title.trim() } });
+    if (obj.type === 'session_start' && typeof obj.title === 'string') {
+      const cleaned = sanitizeAgentTitle(obj.title);
+      if (cleaned) events.push({ type: 'session_title', data: { title: cleaned } });
       return events;
     }
 
