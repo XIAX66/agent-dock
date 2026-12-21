@@ -21,7 +21,8 @@ describe('会话标题栏精简与聚合布局', () => {
     expect(source).not.toContain('CompanionHeaderNotes');
     expect(source).not.toContain('RetireButton');
     expect(source).not.toContain('<Square size={10} fill="currentColor"/>停止');
-    expect(composerSource).toContain('aria-label={L("中断当前任务", "Stop current task")}');
+    expect(composerSource).toContain('onClick={onInterrupt}');
+    expect(composerSource).toContain('L("中断当前任务", "Stop current task")');
     // 底部输入框不再重复占位旧 Token / Context meter，统一迁移到顶栏 Agent 聚合面板。
     expect(composerSource).not.toContain('SessionUsageMeter');
     expect(composerSource).not.toContain('ContextMeter');

@@ -858,14 +858,22 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     } finally {
       reply.raw.off('close', onPrematureClose);
       // 临界竞态兜底：若 handler 刚返回时客户端 socket 在响应写出前瞬间断开，异步安全回收 0 任务空壳会话。
+      // 注意：Fastify app.inject() (light-my-request) 会正常触发 finish 事件但不会将 writableFinished 置 true，
+      // 因此同时监听 finish 事件与检查 writableFinished，避免误回收正常返回的新建会话。
       if (createdSessionForCloseGuard && !idempotencyKey && typeof runtimeWithLifecycle.discardOrphanSession === 'function') {
         const sid = createdSessionForCloseGuard.id;
         const discard = runtimeWithLifecycle.discardOrphanSession.bind(runtimeWithLifecycle);
         if (reply.raw.destroyed && !reply.raw.writableFinished) {
           void discard(sid).catch(() => undefined);
         } else if (!reply.raw.writableFinished) {
+          let responseFinished = false;
+          const onFinish = () => {
+            responseFinished = true;
+          };
+          reply.raw.once('finish', onFinish);
           reply.raw.once('close', () => {
-            if (!reply.raw.writableFinished) {
+            reply.raw.off('finish', onFinish);
+            if (!responseFinished && !reply.raw.writableFinished) {
               void discard(sid).catch(() => undefined);
             }
           });
