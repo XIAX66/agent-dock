@@ -212,7 +212,7 @@ export function TerminalPanel({
   const subtitle = effectiveMode === 'agent'
     ? `${remoteNodePrefix}Herdr · Agent PTY (${herdrPaneId})`
     : sshHost
-      ? L(`${remoteNodePrefix}ssh ${sshHost} · 会话工作目录`, `${remoteNodePrefix}ssh ${sshHost} · Session Workspace`)
+      ? L(`${remoteNodePrefix}ssh ${sshHost} · 远端工作目录（支持 tmux 保活）`, `${remoteNodePrefix}ssh ${sshHost} · Remote Workspace (tmux keepalive)`)
       : L(`${remoteNodePrefix}$SHELL -l · 会话工作目录`, `${remoteNodePrefix}$SHELL -l · Session Workspace`);
 
   const handleTerminalContextMenu = useContextMenuTrigger(useCallback(point => {

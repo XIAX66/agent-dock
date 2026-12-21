@@ -28,8 +28,39 @@ export function supportsSshAgent(agent: Pick<AgentConfig, 'id'>): boolean {
  */
 export const REMOTE_PATH_PREFIX = 'PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; export PATH; for d in "$HOME"/.nvm/versions/node/*/bin "$HOME"/.volta/bin; do [ -d "$d" ] && PATH="$d:$PATH"; done; export PATH;';
 
-function shellQuote(value: string): string {
+export function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+export function isValidSshHostAlias(host: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._@:+-]*$/.test(host);
+}
+
+export function sshBaseArgs(host: string): string[] {
+  if (!isValidSshHostAlias(host)) throw new Error(`Invalid SSH host: ${host}`);
+  return [
+    '-T',
+    '-o', 'BatchMode=yes',
+    '-o', 'ConnectTimeout=10',
+    '-o', 'ServerAliveInterval=15',
+    '-o', 'ServerAliveCountMax=3',
+    '-o', 'LogLevel=ERROR',
+    host
+  ];
+}
+
+export function sanitizeRemoteHostId(sessionId: string): string {
+  const cleaned = sessionId.trim().replace(/[^A-Za-z0-9._-]/g, '_');
+  if (!cleaned) throw new Error(`Invalid remote host ID for session: ${sessionId}`);
+  return cleaned;
+}
+
+export interface SshAgentSpec {
+  host: string;
+  adapterPackage: string;
+  remoteCwd: string | undefined;
+  forwardedEnv: Record<string, string>;
+  localCwd: string;
 }
 
 /**
@@ -38,7 +69,7 @@ function shellQuote(value: string): string {
  * (`agentdock_database`, group-tools tokens) that must not leak to a remote
  * machine, and arbitrary env would also end up in the remote process list.
  */
-function forwardedEnv(agent: AgentConfig): Record<string, string> {
+export function forwardedSshEnv(agent: AgentConfig): Record<string, string> {
   const allowed = /^(ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL)|OPENAI_(API_KEY|BASE_URL)|agentdock_codex_model|CODEX_CONFIG)$/;
   const env: Record<string, string> = Object.fromEntries(
     Object.entries(agent.env ?? {}).filter(([key, value]) => allowed.test(key) && Boolean(value))
@@ -55,6 +86,24 @@ function forwardedEnv(agent: AgentConfig): Record<string, string> {
     delete env.agentdock_codex_model;
   }
   return env;
+}
+
+export function resolveSshAgentSpec(
+  agent: AgentConfig,
+  host: string,
+  remoteCwd: string | undefined,
+  options: SshAgentOptions = {}
+): SshAgentSpec {
+  if (!isValidSshHostAlias(host)) throw new Error(`Invalid SSH host: ${host}`);
+  const adapterPackage = REMOTE_ADAPTERS[agent.id];
+  if (!adapterPackage) throw new Error(`远端暂不支持 ${agent.name}（仅 Claude Code / Codex）`);
+  return {
+    host,
+    adapterPackage,
+    remoteCwd,
+    forwardedEnv: forwardedSshEnv(agent),
+    localCwd: options.localCwd ?? process.cwd()
+  };
 }
 
 export function remoteAgentCommand(packageName: string, remoteCwd: string | undefined, env: Record<string, string> = {}): string {
@@ -76,27 +125,19 @@ export interface SshAgentOptions {
  * Returns a new config; the persisted agent is untouched.
  */
 export function wrapAgentForSsh(agent: AgentConfig, host: string, remoteCwd: string | undefined, options: SshAgentOptions = {}): AgentConfig {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._@:+-]*$/.test(host)) throw new Error(`Invalid SSH host: ${host}`);
-  const adapter = REMOTE_ADAPTERS[agent.id];
-  if (!adapter) throw new Error(`远端暂不支持 ${agent.name}（仅 Claude Code / Codex）`);
-  const remoteCommand = remoteAgentCommand(adapter, remoteCwd, forwardedEnv(agent));
+  const spec = resolveSshAgentSpec(agent, host, remoteCwd, options);
+  const remoteCommand = remoteAgentCommand(spec.adapterPackage, spec.remoteCwd, spec.forwardedEnv);
   return {
     ...agent,
     command: 'ssh',
     args: [
-      '-T',
-      '-o', 'BatchMode=yes',
-      '-o', 'ConnectTimeout=10',
-      '-o', 'ServerAliveInterval=15',
-      '-o', 'ServerAliveCountMax=3',
-      '-o', 'LogLevel=ERROR',
-      host,
+      ...sshBaseArgs(spec.host),
       remoteCommand
     ],
     // Never pass local runtime env to the ssh child; the remote command embeds
     // the small allow-listed set explicitly.
     env: {},
-    cwd: options.localCwd ?? process.cwd(),
+    cwd: spec.localCwd,
     protocol: 'acp'
   };
 }

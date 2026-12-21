@@ -46,6 +46,19 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+/**
+ * 构造 SSH 远端会话的终端启动命令：
+ * - 远端已安装 `tmux` 时，使用独立 socket (`agentdock-term`) 按会话 ID 复用持久化 tmux 会话
+ *   (`new-session -A`)，本地 AgentDock 关停/重启时仅断开 SSH 客户端，远端终端现场与后台命令继续保活；
+ * - 远端未安装 `tmux` 时透明退化为普通登录 shell，不阻断连接。
+ */
+export function buildSshTerminalCommand(sessionId: string, cwd: string): string {
+  const safeName = `ad_${sessionId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48) || 'term'}`;
+  const quotedCwd = shellQuote(cwd);
+  const quotedName = shellQuote(safeName);
+  return `cd ${quotedCwd} || exit 1; if command -v tmux >/dev/null 2>&1; then exec tmux -L agentdock-term -f /dev/null new-session -A -s ${quotedName} \\; set-option -t ${quotedName} status off \\; set-option -t ${quotedName} history-limit 10000; else exec "\${SHELL:-/bin/sh}" -l; fi`;
+}
+
 export function resolveLoginShell(env: NodeJS.ProcessEnv = process.env): { file: string; args: string[] } {
   if (env.SHELL) return { file: env.SHELL, args: ['-l'] };
   if (process.platform === 'win32') return { file: env.ComSpec || 'cmd.exe', args: [] };
@@ -154,9 +167,19 @@ export class TerminalManager {
     let localCwd = cwd;
     if (sshHost) {
       // The session cwd is a remote path; the local pty must start somewhere
-      // that exists. `cd` happens on the remote side.
+      // that exists. `cd` happens on the remote side; when tmux is available
+      // on the remote host, detach survives local AgentDock restarts.
       file = 'ssh';
-      args = ['-tt', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'LogLevel=ERROR', sshHost, `cd ${shellQuote(cwd)} && exec $SHELL -l`];
+      args = [
+        '-tt',
+        '-o', 'BatchMode=yes',
+        '-o', 'ConnectTimeout=10',
+        '-o', 'ServerAliveInterval=15',
+        '-o', 'ServerAliveCountMax=3',
+        '-o', 'LogLevel=ERROR',
+        sshHost,
+        buildSshTerminalCommand(sessionId, cwd)
+      ];
       localCwd = process.cwd();
     } else {
       ({ file, args } = resolveLoginShell());

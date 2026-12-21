@@ -14,10 +14,12 @@ export function isExecutionEngineId(value: unknown): value is ExecutionEngineId 
 export type ExternalSessionImportMode = 'acp' | 'herder-pane' | 'none';
 export type SystemPromptChannel = 'native' | 'cli-flag' | 'first-turn-prefix';
 export type HerdrLaunchMode = 'herdr-native' | 'pane-shell';
+export type SshRemoteConnectionState = 'connected' | 'detached' | 'reconnecting' | 'unreachable';
 
 /**
  * Runtime metadata persisted per session for non-default or stateful execution engines
- * (e.g. Herdr workspace/pane binding, native CLI session ID, transcript sidecar source).
+ * (e.g. Herdr workspace/pane binding, native CLI session ID, transcript sidecar source,
+ * or detached SSH remote host daemon state).
  */
 export interface SessionEngineMeta {
   paneId?: string;
@@ -33,6 +35,22 @@ export interface SessionEngineMeta {
   transcriptPath?: string;
   blocked?: boolean;
   blockedReason?: string;
+  /** True when an SSH remote session is hosted by the detached remote session daemon. */
+  sshDetached?: boolean;
+  /** Stable per-session identifier for the remote host daemon directory/socket. */
+  remoteHostId?: string;
+  /** ACP session ID assigned on the remote host (used to transparently resume after daemon exit). */
+  remoteAcpSessionId?: string;
+  /** Local task ID currently active on the remote host (cleared once settled locally). */
+  remoteTurnId?: string;
+  /** Last remote event sequence durably applied into local AgentDock storage. */
+  remoteSeq?: number;
+  /** Current local↔remote bridge link state for SSH detached sessions. */
+  remoteConnectionState?: SshRemoteConnectionState;
+  /** ISO timestamp of the last confirmed heartbeat/event from the remote host. */
+  remoteLastSeenAt?: string;
+  /** Latest non-fatal reconnect/bridge diagnostic message. */
+  remoteError?: string;
 }
 
 export const sessionEngineMetaSchema = z.object({
@@ -48,7 +66,15 @@ export const sessionEngineMetaSchema = z.object({
   transcriptSource: z.string().optional(),
   transcriptPath: z.string().optional(),
   blocked: z.boolean().optional(),
-  blockedReason: z.string().optional()
+  blockedReason: z.string().optional(),
+  sshDetached: z.boolean().optional(),
+  remoteHostId: z.string().optional(),
+  remoteAcpSessionId: z.string().optional(),
+  remoteTurnId: z.string().optional(),
+  remoteSeq: z.number().int().nonnegative().optional(),
+  remoteConnectionState: z.enum(['connected', 'detached', 'reconnecting', 'unreachable']).optional(),
+  remoteLastSeenAt: z.string().optional(),
+  remoteError: z.string().optional()
 });
 
 /**
@@ -83,6 +109,8 @@ export interface EngineCapabilities {
   systemPromptChannel: SystemPromptChannel;
   /** True when a Herdr session is enhanced by a structured JSONL transcript sidecar. */
   transcriptSidecarActive: boolean;
+  /** True when the session survives local AgentDock shutdown/restart via detached remote hosting. */
+  detachedKeepalive?: boolean;
   /** Effective read-plane descriptor (e.g. 'acp', 'claude-jsonl', 'codex-jsonl', 'antigravity-jsonl', 'pty'). */
   effectiveReadMode: string;
 }
@@ -230,9 +258,10 @@ export function isStructuredTranscriptSource(source?: string | null): boolean {
 export function resolveEngineCapabilities(
   engine: ExecutionEngineId = DEFAULT_EXECUTION_ENGINE,
   meta?: SessionEngineMeta | null,
-  options?: { agentId?: string }
+  options?: { agentId?: string; sshHost?: string }
 ): EngineCapabilities {
   if (engine === 'acpx') {
+    const detachedKeepalive = Boolean(options?.sshHost || meta?.sshDetached);
     return {
       engine: 'acpx',
       structuredTools: true,
@@ -248,6 +277,7 @@ export function resolveEngineCapabilities(
       externalSessionImport: 'acp',
       systemPromptChannel: 'native',
       transcriptSidecarActive: false,
+      ...(detachedKeepalive ? { detachedKeepalive: true } : {}),
       effectiveReadMode: 'acp'
     };
   }

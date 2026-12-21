@@ -11,6 +11,7 @@ import { resolveAcpxAgentArgv } from './acpx-argv.js';
 export { resolveAcpxAgentArgv };
 export * from './external-sessions.js';
 export * from './ssh-agent.js';
+export * from './ssh-detached-driver.js';
 export * from './gateway-fingerprint.js';
 
 /**
@@ -19,7 +20,7 @@ export * from './gateway-fingerprint.js';
  * runtime 会拦截它、只落库不进时间线，所以它**不会**出现在 events 表或前端轨迹里，
  * 也就不该混进 `EventType`（那个联合是前端要逐个渲染的）。
  */
-export interface NormalizedDriverEvent { type: EventType | 'session_title' | 'turn_usage'; data: any; raw?: string }
+export interface NormalizedDriverEvent { type: EventType | 'session_title' | 'turn_usage' | 'engine_meta'; data: any; raw?: string; silent?: boolean }
 export interface AcpxBuiltinAgent { id: string; argv: string[] }
 
 export interface ResolveExecutableOptions {
