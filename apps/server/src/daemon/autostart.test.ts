@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AUTOSTART_LABEL, AutostartService, renderLaunchAgentPlist } from './autostart.js';
+import { AUTOSTART_LABEL, AUTOSTART_SYSTEMD_UNIT, AutostartService, renderLaunchAgentPlist, renderSystemdUserService } from './autostart.js';
 
 describe('LaunchAgent plist', () => {
   it('runs `agent-dock start` once at login without KeepAlive and escapes XML', () => {
@@ -75,15 +75,51 @@ describe('AutostartService', () => {
     expect(existsSync(autostart.plistPath)).toBe(false);
   });
 
-  it('is unsupported off macOS and inside an isolated sandbox HOME, and never touches launchctl there', async () => {
-    const linux = service({ platform: 'linux' });
-    expect(linux.service.status()).toMatchObject({ supported: false, enabled: false });
-    await expect(linux.service.enable()).rejects.toThrow(/macOS/);
+  it('supports Linux systemd --user unit enable and disable', async () => {
+    const systemctl = vi.fn(async (_args: string[]) => undefined);
+    const { service: autostart } = service({ platform: 'linux', systemctl });
+    expect(autostart.status()).toMatchObject({ supported: true, enabled: false, backend: 'systemd' });
+    const enabled = await autostart.enable();
+    expect(enabled).toMatchObject({ supported: true, enabled: true, backend: 'systemd', unitPath: autostart.unitPath, entrypoint });
+    const unitText = readFileSync(autostart.unitPath, 'utf8');
+    expect(unitText).toContain('Type=oneshot');
+    expect(unitText).toContain(`WorkingDirectory=${home}`);
+    expect(unitText).toContain(`ExecStart="/opt/node/bin/node" "${entrypoint}" "start"`);
+    expect(systemctl.mock.calls.map(call => call[0])).toEqual([
+      ['--user', 'daemon-reload'],
+      ['--user', 'enable', AUTOSTART_SYSTEMD_UNIT]
+    ]);
+
+    systemctl.mockClear();
+    const disabled = await autostart.disable();
+    expect(disabled).toMatchObject({ supported: true, enabled: false, backend: 'systemd' });
+    expect(existsSync(autostart.unitPath)).toBe(false);
+    expect(systemctl.mock.calls.map(call => call[0])).toEqual([
+      ['--user', 'disable', AUTOSTART_SYSTEMD_UNIT],
+      ['--user', 'daemon-reload']
+    ]);
+  });
+
+  it('renders systemd unit with escaped env values', () => {
+    const unit = renderSystemdUserService({
+      programArguments: ['/usr/bin/node', '/opt/cli.js', 'start'],
+      workingDirectory: '/home/dev/work',
+      logFile: '/home/dev/work/.agentdock/daemon/autostart.log',
+      env: { HOME: '/home/dev', PATH: '/usr/local/bin:/usr/bin' }
+    });
+    expect(unit).toContain('Environment="HOME=/home/dev"');
+    expect(unit).toContain('WantedBy=default.target');
+  });
+
+  it('is unsupported on Windows and inside an isolated sandbox HOME, and never touches launchctl/systemctl there', async () => {
+    const win = service({ platform: 'win32' });
+    expect(win.service.status()).toMatchObject({ supported: false, enabled: false });
+    await expect(win.service.enable()).rejects.toThrow(/macOS.*Linux/);
     const sandbox = service({ realHome: '/Users/someone-else' });
     expect(sandbox.service.status()).toMatchObject({ supported: false, reason: expect.stringContaining('沙箱') });
     await expect(sandbox.service.enable()).rejects.toThrow(/沙箱/);
     await expect(sandbox.service.disable()).rejects.toThrow(/沙箱/);
-    expect(linux.launchctl).not.toHaveBeenCalled();
+    expect(win.launchctl).not.toHaveBeenCalled();
     expect(sandbox.launchctl).not.toHaveBeenCalled();
     expect(existsSync(join(home, 'Library'))).toBe(false);
   });

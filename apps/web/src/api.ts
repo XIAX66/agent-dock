@@ -510,8 +510,21 @@ export type LarkReactionConfirmationConfigInput = {
   targetScope?: LarkReactionConfirmTargetScope;
   ackReply?: boolean;
 };
-export type LarkBotConfig = { configured: true; appId: string; authMode?: LarkAuthMode; hasAppSecret?: boolean; clientAssertion?: PublicLarkClientAssertionConfig; domain?: string; oauthBaseUrl?: string; name: string; tabLabel: string; setupComplete: boolean; avatarUrl?: string; workspace?: string; webBaseUrl?: string; defaultAgentId?: string; defaultModel?: string; defaultReasoningEffort?: string; preInjectPrompt: string; listening: boolean; activeListening: boolean; groupToolsEnabled: boolean; groupToolsAllowSend: boolean; groupSessionScope: LarkGroupSessionScope; sessionRoute?: LarkSessionRoute; mainRouteFallback?: LarkMainRouteFallback; pushIntervalMs: number; traceLimit?: number; hideTraceOnComplete: boolean; quietReply: boolean; reactionResponseEnabled?: boolean; reactionConfirmation?: LarkReactionConfirmationConfig; showQueuedCard?: boolean; mentionOnProgressCard?: boolean; queuedSteerMode?: LarkQueuedSteerMode; queuedSteerFallbackToInterrupt?: boolean; turnSync: LarkTurnSyncConfig; superagent?: LarkSuperagentConfig; allowedUsers: LarkAllowedUser[]; allowedUserNames?: string[]; allowedEmails: string[]; allowedBots: LarkAllowedUser[]; allowedBotNames?: string[]; peerBotsAllowed: boolean; highRiskAllowedUsers: LarkAllowedUser[]; highRiskAllowedUserNames?: string[]; highRiskAllowedEmails: string[]; highRiskPattern: string; gateEnabled: boolean; softGateEnabled: boolean; hardGateEnabled: boolean; hookTrustConfirmed: boolean };
+export type LarkBotConfig = { configured: true; appId: string; authMode?: LarkAuthMode; hasAppSecret?: boolean; clientAssertion?: PublicLarkClientAssertionConfig; domain?: string; oauthBaseUrl?: string; name: string; tabLabel: string; setupComplete: boolean; avatarUrl?: string; workspace?: string; projectRootDir?: string; projectOwnerOpenId?: string; webBaseUrl?: string; defaultAgentId?: string; defaultModel?: string; defaultReasoningEffort?: string; preInjectPrompt: string; listening: boolean; activeListening: boolean; groupToolsEnabled: boolean; groupToolsAllowSend: boolean; groupSessionScope: LarkGroupSessionScope; sessionRoute?: LarkSessionRoute; mainRouteFallback?: LarkMainRouteFallback; pushIntervalMs: number; traceLimit?: number; hideTraceOnComplete: boolean; quietReply: boolean; soloGroupAutoWake?: boolean; reactionResponseEnabled?: boolean; reactionConfirmation?: LarkReactionConfirmationConfig; showQueuedCard?: boolean; mentionOnProgressCard?: boolean; queuedSteerMode?: LarkQueuedSteerMode; queuedSteerFallbackToInterrupt?: boolean; turnSync: LarkTurnSyncConfig; superagent?: LarkSuperagentConfig; allowedUsers: LarkAllowedUser[]; allowedUserNames?: string[]; allowedEmails: string[]; allowedBots: LarkAllowedUser[]; allowedBotNames?: string[]; peerBotsAllowed: boolean; highRiskAllowedUsers: LarkAllowedUser[]; highRiskAllowedUserNames?: string[]; highRiskAllowedEmails: string[]; highRiskPattern: string; gateEnabled: boolean; softGateEnabled: boolean; hardGateEnabled: boolean; hookTrustConfirmed: boolean };
 export type LarkConfig = { configured: boolean; bots: LarkBotConfig[]; listeningDisabled: boolean };
+export type LarkChatProjectBinding = {
+  appId: string;
+  botName?: string;
+  chatId: string;
+  chatType: 'group' | 'p2p';
+  chatName?: string;
+  cwd: string;
+  projectName: string;
+  defaultAgentId?: string;
+  syncWebTurns?: boolean;
+  boundAt: string;
+  boundByOpenId?: string;
+};
 export type LarkHookStatus = { agentId?: string; supported: boolean; installed: boolean; writable: boolean; trustRequired: boolean; hooksPath?: string; reason?: string; trustInstructions?: string };
 export type LarkBotChatItem = { chatId: string; name: string; description?: string; avatar?: string; ownerId?: string; external?: boolean; chatMode?: string; chatStatus?: string };
 export type LarkRegexReplyMode = 'thread' | 'main';
@@ -906,7 +919,105 @@ export type LarkAvatarLoginSnapshot = { state: LarkAvatarLoginState; message: st
 export type LarkAvatarInboxItem = { id: string; threadKey: string; chatId: string; chatType: string; chatName?: string; chatAvatarUrl?: string; senderId?: string; senderName?: string; senderAvatarUrl?: string; title: string; summary?: string; tier: 'action' | 'fyi' | 'noise'; state: 'new' | 'handled'; occurredAt: string; receivedAt: string; payload?: Record<string, unknown> };
 export type LarkAvatarDraft = { id: string; itemId?: string; threadKey?: string; target: string; replyRootId?: string; replyQuote?: boolean; replyThreadChat?: boolean; body: string; state: 'pending' | 'sent' | 'failed' | 'discarded'; sentMessageId?: string; attempts: number; lastError?: string; createdAt: string; updatedAt: string; sentAt?: string };
 export type Session = { id: string; agentId: string; state: string; interruptIntent?: 'user' | 'agent_cancelled' | 'daemon_restart'; error?: string; cwd: string; model?: string; reasoningEffort?: string; permissionMode?: 'full-trust'; source?: string; sourceId?: string; sshHost?: string; archivedAt?: string; protocol?: Exclude<Protocol, 'auto'>; engine?: ExecutionEngineId; engineMeta?: SessionEngineMeta | null; engineCapabilities?: EngineCapabilities; runId: string; createdAt: string; updatedAt: string; /** 最后一次对话时间；旧数据为空，排序需回退 updatedAt。 */ lastMessageAt?: string | null; systemPrompt?: string; title?: string; titleSource?: 'user' | 'agent' | 'prompt'; customTitle?: string | null; agentTitle?: string | null; /** 非空即置顶；只影响「时间」视图。 */ pinnedAt?: string | null; /** 会话级 XML 询问卡片覆写：null/undefined = 跟随全局默认（向后兼容）。 */ askUserQuestionEnabled?: boolean | null; /** 会话级纯 XML 交互插件覆写映射：缺失或 null = 跟随全局默认。 */ outputPlugins?: Record<string, boolean | null>; /** 会话级 SuperAgent 编排开关（off/on/once）。 */ orchestratorMode?: SessionOrchestratorMode; /** 编排嵌套深度（0=普通/顶层，1=子工作会话）。 */ orchestrationDepth?: number; /** 最大允许派发子任务深度（默认 1）。 */ orchestratorMaxDepth?: number; /** 多节点联邦归属（本机会话缺省，远端会话带 nodeId / nodeName 及离线缓存标记）。 */ nodeId?: string; nodeName?: string; nodeStale?: boolean; nodeOffline?: boolean };
-export type Project = { id: string; machineId?: string | null; name: string; cwd: string; pinnedAt?: string | null; exists: boolean; createdAt: string; updatedAt: string };
+export type Project = {
+  id: string;
+  machineId?: string | null;
+  name: string;
+  cwd: string;
+  description?: string | null;
+  defaultAgentId?: string | null;
+  autoSummarize?: boolean | null;
+  pinnedAt?: string | null;
+  exists: boolean;
+  summaryStatus?: 'idle' | 'generating' | 'error';
+  summarySource?: 'llm' | 'acp' | 'heuristic';
+  summaryHeadline?: string;
+  summaryStage?: string;
+  summaryUpdatedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+export type ProjectSummaryWorkItem = { title: string; status: 'running' | 'waiting' | 'idle' | 'blocked'; agentId?: string; sessionId?: string; summary: string; updatedAt?: string };
+export type ProjectSummaryBlocker = { level: 'urgent' | 'warn'; title: string; reason: string; sessionId?: string; agentId?: string; suggestedAction?: string };
+export type ProjectSummaryCompletedItem = { title: string; outcome: string; sessionId?: string; agentId?: string; completedAt?: string };
+export type ProjectSummaryPayload = {
+  headline: string;
+  stage?: string;
+  activeWork: ProjectSummaryWorkItem[];
+  blockers: ProjectSummaryBlocker[];
+  recentCompleted: ProjectSummaryCompletedItem[];
+  keyDecisions: string[];
+  nextSteps: string[];
+};
+export type ProjectSummaryRecord = {
+  projectId: string;
+  cwd: string;
+  revision: number;
+  status: 'idle' | 'generating' | 'error';
+  source: 'llm' | 'acp' | 'heuristic';
+  modelUsed?: string | null;
+  watermarkTaskUpdatedAt?: string | null;
+  gitHeadSha?: string | null;
+  summary: ProjectSummaryPayload;
+  error?: string | null;
+  generatedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+export type ProjectRepoPulse = {
+  isGitRepo: boolean;
+  branch?: string;
+  headSha?: string;
+  dirtyCount: number;
+  dirtyFiles: string[];
+  recentCommits: Array<{ sha: string; message: string; date?: string }>;
+};
+export type ProjectSummaryBoardResponse = {
+  project: Project;
+  summary: ProjectSummaryRecord;
+  repoPulse: ProjectRepoPulse;
+  stats: {
+    totalSessions: number;
+    activeSessions: number;
+    runningSessions: number;
+    waitingPermissionSessions: number;
+    failedSessions: number;
+    totalTasks: number;
+    completedTasks: number;
+    agentBreakdown: Array<{ agentId: string; sessions: number; running: number }>;
+  };
+  usage: {
+    turns: number;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    thoughtTokens: number;
+    totalTokens: number;
+    costUsd: number;
+  };
+  liveAlerts: Array<{
+    level: 'urgent' | 'warn';
+    kind: 'permission' | 'failed' | 'interrupted';
+    sessionId: string;
+    sessionTitle: string;
+    agentId: string;
+    detail: string;
+    updatedAt: string;
+  }>;
+  llmConfigured: boolean;
+  summaryPref?: {
+    agentId?: string;
+    model?: string;
+    reasoningEffort?: string;
+  };
+};
+export type FsDirsResponse = {
+  path: string;
+  parent: string | null;
+  home: string;
+  entries: Array<{ name: string; path: string; isGitRepo: boolean }>;
+};
 export type RegisterProjectResult = { project: Project; created: boolean };
 export type RemoveProjectResult = { removed: boolean; cwd: string; archivedSessions: Session[] };
 export type AutostartStatus = { supported: boolean; enabled: boolean; reason?: string; plistPath?: string; entrypoint?: string };
@@ -1671,7 +1782,28 @@ export const api = {
     })();
     return () => controller.abort();
   },
-  agentModels: (id: string, model?: string, refresh = false, sshHost?: string, engine?: ExecutionEngineId, nodeId?: string) => json<AgentModelsResult>(agentModelsUrl(id, model, refresh, sshHost, engine, nodeId), { timeoutMs: 45_000 }), sessions: () => json<Session[]>('/api/sessions'), projects: () => json<Project[]>('/api/projects'), importProject: (path: string) => json<RegisterProjectResult>('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path }) }), setProjectPinned: (cwd: string, pinned: boolean) => json<Project>('/api/projects/pin', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, pinned }) }), removeProject: (cwd: string, archiveSessions = false) => json<RemoveProjectResult>('/api/projects', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, archiveSessions }) }), setSessionPinned: (id: string, pinned: boolean) => json<Session>(buildSessionApiUrl(id, '/pin'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pinned }) }), events: (id: string, after?: number) => json<DockEvent[]>(buildSessionApiUrl(id, `/events?compact=thinking${after ? `&after=${after}` : ''}`)), rawEvents: (id: string, before?: number) => json<DockEvent[]>(buildSessionApiUrl(id, `/events?limit=200${before ? `&before=${before}` : ''}`)), tasks: (id: string) => json<Task[]>(buildSessionApiUrl(id, '/tasks')), sessionRecord: (id: string) => json<SessionRecord>(buildSessionApiUrl(id, '/record')),
+  agentModels: (id: string, model?: string, refresh = false, sshHost?: string, engine?: ExecutionEngineId, nodeId?: string) => json<AgentModelsResult>(agentModelsUrl(id, model, refresh, sshHost, engine, nodeId), { timeoutMs: 45_000 }),
+  sessions: () => json<Session[]>('/api/sessions'),
+  projects: () => json<Project[]>('/api/projects'),
+  importProject: (path: string, meta?: { name?: string | null; description?: string | null; defaultAgentId?: string | null; autoSummarize?: boolean }) => json<RegisterProjectResult>('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path, ...meta }) }),
+  updateProjectMeta: (cwd: string, patch: { name?: string | null; description?: string | null; defaultAgentId?: string | null; autoSummarize?: boolean }) => json<Project>('/api/projects/meta', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, ...patch }) }),
+  projectSummary: (cwd: string) => json<ProjectSummaryBoardResponse>(`/api/projects/summary?cwd=${encodeURIComponent(cwd)}`),
+  refreshProjectSummary: (cwd: string, options?: { force?: boolean; mode?: 'auto' | 'llm' | 'acp' | 'heuristic'; agentId?: string; model?: string; reasoningEffort?: string; saveAsDefault?: boolean }) => json<ProjectSummaryBoardResponse>('/api/projects/summary/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, ...options }), timeoutMs: 120_000 }),
+  saveProjectSummaryPref: (body: { cwd: string; agentId?: string; model?: string; reasoningEffort?: string; scope?: 'project' | 'global' }) => json<{ summaryPref: { agentId?: string; model?: string; reasoningEffort?: string } }>('/api/projects/summary/prefs', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  listDirs: (path?: string, hidden = false) => {
+    const qs = new URLSearchParams();
+    if (path) qs.set('path', path);
+    if (hidden) qs.set('hidden', '1');
+    const query = qs.toString();
+    return json<FsDirsResponse>(`/api/fs/dirs${query ? `?${query}` : ''}`);
+  },
+  setProjectPinned: (cwd: string, pinned: boolean) => json<Project>('/api/projects/pin', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, pinned }) }),
+  removeProject: (cwd: string, archiveSessions = false) => json<RemoveProjectResult>('/api/projects', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, archiveSessions }) }),
+  setSessionPinned: (id: string, pinned: boolean) => json<Session>(buildSessionApiUrl(id, '/pin'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pinned }) }),
+  events: (id: string, after?: number) => json<DockEvent[]>(buildSessionApiUrl(id, `/events?compact=thinking${after ? `&after=${after}` : ''}`)),
+  rawEvents: (id: string, before?: number) => json<DockEvent[]>(buildSessionApiUrl(id, `/events?limit=200${before ? `&before=${before}` : ''}`)),
+  tasks: (id: string) => json<Task[]>(buildSessionApiUrl(id, '/tasks')),
+  sessionRecord: (id: string) => json<SessionRecord>(buildSessionApiUrl(id, '/record')),
   /** 轮次锚点图：只回边界与过程条数，不回事件体。面板整个生命周期只请求一次。 */
   sessionTurns: (id: string) => json<{ turns: TurnRange[] }>(buildSessionApiUrl(id, '/turns')),
   /** 单轮事件体（已合并分片）。带上 after/before 可以免掉服务端那一次锚点扫描。 */
@@ -1792,8 +1924,21 @@ export const api = {
   larkConfig: () => json<LarkConfig>('/api/lark/config'),
   inspectLarkBot: (body: { originalAppId?: string; appId: string; authMode?: LarkAuthMode; appSecret?: string; clientAssertion?: LarkClientAssertionConfigInput | null; domain?: string | null; oauthBaseUrl?: string | null }) => json<{ appName: string; openId: string; avatarUrl?: string; activateStatus?: number }>('/api/lark/bot/inspect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   syncLarkBotProfile: (appId: string) => json<{ botInfo: { appName: string; openId: string; avatarUrl?: string; activateStatus?: number }; config: LarkConfig }>('/api/lark/bot/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ appId }) }),
-  saveLarkConfig: (body: { stage: 'lark' | 'agent'; originalAppId?: string; appId?: string; authMode?: LarkAuthMode; appSecret?: string; clearAppSecret?: boolean; clientAssertion?: LarkClientAssertionConfigInput | null; domain?: string | null; oauthBaseUrl?: string | null; workspace?: string; webBaseUrl?: string; defaultAgentId?: string; defaultModel?: string; defaultReasoningEffort?: string; preInjectPrompt?: string; listening?: boolean; groupToolsEnabled?: boolean; groupToolsAllowSend?: boolean; groupSessionScope?: LarkGroupSessionScope; sessionRoute?: LarkSessionRoute; mainRouteFallback?: LarkMainRouteFallback; pushIntervalMs?: number; traceLimit?: number | null; quietReply?: boolean; reactionResponseEnabled?: boolean; reactionConfirmation?: LarkReactionConfirmationConfigInput; showQueuedCard?: boolean; mentionOnProgressCard?: boolean; queuedSteerMode?: LarkQueuedSteerMode; queuedSteerFallbackToInterrupt?: boolean; turnSync?: LarkTurnSyncConfigInput; superagent?: LarkSuperagentConfigInput; allowedUsers?: LarkAllowedUser[]; allowedUserNames?: string[]; allowedEmails?: string[]; allowedBots?: LarkAllowedUser[]; allowedBotNames?: string[]; peerBotsAllowed?: boolean; highRiskAllowedUsers?: LarkAllowedUser[]; highRiskAllowedUserNames?: string[]; highRiskAllowedEmails?: string[]; highRiskPattern?: string; gateEnabled?: boolean; softGateEnabled?: boolean; hardGateEnabled?: boolean; hookTrustConfirmed?: boolean }) => json<LarkConfig>('/api/lark/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  saveLarkConfig: (body: { stage: 'lark' | 'agent'; originalAppId?: string; appId?: string; authMode?: LarkAuthMode; appSecret?: string; clearAppSecret?: boolean; clientAssertion?: LarkClientAssertionConfigInput | null; domain?: string | null; oauthBaseUrl?: string | null; workspace?: string; projectRootDir?: string; projectOwnerOpenId?: string; webBaseUrl?: string; defaultAgentId?: string; defaultModel?: string; defaultReasoningEffort?: string; preInjectPrompt?: string; listening?: boolean; groupToolsEnabled?: boolean; groupToolsAllowSend?: boolean; groupSessionScope?: LarkGroupSessionScope; sessionRoute?: LarkSessionRoute; mainRouteFallback?: LarkMainRouteFallback; pushIntervalMs?: number; traceLimit?: number | null; quietReply?: boolean; soloGroupAutoWake?: boolean; reactionResponseEnabled?: boolean; reactionConfirmation?: LarkReactionConfirmationConfigInput; showQueuedCard?: boolean; mentionOnProgressCard?: boolean; queuedSteerMode?: LarkQueuedSteerMode; queuedSteerFallbackToInterrupt?: boolean; turnSync?: LarkTurnSyncConfigInput; superagent?: LarkSuperagentConfigInput; allowedUsers?: LarkAllowedUser[]; allowedUserNames?: string[]; allowedEmails?: string[]; allowedBots?: LarkAllowedUser[]; allowedBotNames?: string[]; peerBotsAllowed?: boolean; highRiskAllowedUsers?: LarkAllowedUser[]; highRiskAllowedUserNames?: string[]; highRiskAllowedEmails?: string[]; highRiskPattern?: string; gateEnabled?: boolean; softGateEnabled?: boolean; hardGateEnabled?: boolean; hookTrustConfirmed?: boolean }) => json<LarkConfig>('/api/lark/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   deleteLarkConfig: (appId: string) => json<LarkConfig>(`/api/lark/config/${encodeURIComponent(appId)}`, { method: 'DELETE' }),
+  larkProjectBindings: (params?: { appId?: string; cwd?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.appId) query.set('appId', params.appId);
+    if (params?.cwd) query.set('cwd', params.cwd);
+    const qs = query.toString();
+    return json<{ bindings: LarkChatProjectBinding[] }>(`/api/lark/project-bindings${qs ? `?${qs}` : ''}`);
+  },
+  bindLarkProject: (body: { appId: string; chatId: string; chatType?: 'group' | 'p2p'; chatName?: string; cwd?: string; projectName?: string; createIfMissing?: boolean; defaultAgentId?: string; syncWebTurns?: boolean; description?: string }) =>
+    json<{ binding: LarkChatProjectBinding; project: Project; created: boolean; hookNote?: string }>('/api/lark/project-bindings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  updateLarkProjectSyncWebTurns: (body: { appId: string; chatId: string; syncWebTurns: boolean | null }) =>
+    json<{ binding: LarkChatProjectBinding }>('/api/lark/project-bindings', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  unbindLarkProject: (appId: string, chatId: string) =>
+    json<{ removed: boolean }>(`/api/lark/project-bindings?appId=${encodeURIComponent(appId)}&chatId=${encodeURIComponent(chatId)}`, { method: 'DELETE' }),
   larkHookStatus: (appId: string) => json<LarkHookStatus>(`/api/lark/hooks/status?appId=${encodeURIComponent(appId)}`),
   installLarkHook: (appId: string, highRiskPattern: string) => json<LarkHookStatus>('/api/lark/hooks/install', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ appId, highRiskPattern }) }),
   larkAvatarStatus: () => json<LarkAvatarStatus>('/api/lark-avatar/status'),

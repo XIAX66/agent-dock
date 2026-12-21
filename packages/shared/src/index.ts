@@ -22,7 +22,9 @@ export * from './agent-extra-models.js';
 export * from './cache-hit-rate.js';
 export * from './nodes.js';
 export * from './system-openers.js';
+export * from './project-summary.js';
 import type { BoardRepository } from './boards.js';
+import type { ProjectMetaPatch, ProjectSummaryRecord } from './project-summary.js';
 import type { TaskRecoveryRepository } from './task-recovery.js';
 import { agentEnvRecordSchema } from './agent-env.js';
 import { agentExtraModelsSchema } from './agent-extra-models.js';
@@ -703,6 +705,12 @@ export interface ProjectRecord {
   machineId?: string | null;
   name: string;
   cwd: string;
+  /** 项目简介或阶段目标，自动注入项目总结看板上下文。 */
+  description?: string | null;
+  /** 可选默认 Agent ID（仅作为在该项目下新建会话时的预选项，不限制使用其他 Agent）。 */
+  defaultAgentId?: string | null;
+  /** 是否在该项目任务完成后自动防抖刷新项目总结看板（默认 true）。 */
+  autoSummarize?: boolean | null;
   /** 非空即置顶。只影响「项目」视图，与会话置顶互相独立。 */
   pinnedAt?: string | null;
   createdAt: string;
@@ -727,6 +735,10 @@ export interface ProjectRepository {
   save(project: ProjectRecord): Promise<void>;
   setPinned(id: string, pinnedAt: string | null): Promise<void>;
   delete(id: string): Promise<boolean>;
+  updateMeta?(id: string, patch: ProjectMetaPatch): Promise<ProjectRecord | undefined>;
+  getSummary?(projectId: string): Promise<ProjectSummaryRecord | undefined>;
+  saveSummary?(record: ProjectSummaryRecord): Promise<void>;
+  listSummaries?(): Promise<ProjectSummaryRecord[]>;
 }
 
 /** 单轮真实消耗记录，来自 Agent 自身上报的 ACP usage（或历史 acpx 记录回填）。 */

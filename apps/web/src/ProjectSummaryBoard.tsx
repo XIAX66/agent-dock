@@ -1,0 +1,1031 @@
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Activity,
+  AlertTriangle,
+  ArrowUpRight,
+  CheckCircle2,
+  Coins,
+  FolderGit2,
+  GitBranch,
+  GitCommitHorizontal,
+  Layers,
+  Link2,
+  ListChecks,
+  Menu,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  Unlink,
+  Zap
+} from 'lucide-react';
+import { api, type Agent, type Session } from './api';
+import { AgentIcon } from './AgentIcon';
+import { useBi } from './i18n';
+
+function formatTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
+}
+
+function formatCost(usd: number): string {
+  if (!usd) return '$0.00';
+  if (usd < 0.01) return `$${usd.toFixed(4)}`;
+  return `$${usd.toFixed(2)}`;
+}
+
+function relativeShortTime(iso?: string | null): string {
+  if (!iso) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+  if (diffSec < 60) return '刚刚';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  return `${Math.floor(diffSec / 86400)} 天前`;
+}
+
+export function ProjectSummaryBoard({
+  cwd,
+  agents,
+  sessions,
+  onOpenSession,
+  onCreateSession,
+  onOpenSidebar,
+  onOpenLlmSettings
+}: {
+  cwd: string;
+  agents: Agent[];
+  sessions: Session[];
+  onOpenSession(sessionId: string): void;
+  onCreateSession(input: { agentId: string; cwd: string }): void;
+  onOpenSidebar(): void;
+  onOpenLlmSettings?: () => void;
+}) {
+  const L = useBi();
+  const qc = useQueryClient();
+
+  const boardQuery = useQuery({
+    queryKey: ['project-summary', cwd],
+    queryFn: () => api.projectSummary(cwd),
+    refetchInterval: 30_000
+  });
+
+  const [editingMeta, setEditingMeta] = useState(false);
+  const [descDraft, setDescDraft] = useState('');
+  const [defaultAgentDraft, setDefaultAgentDraft] = useState('');
+  const [autoSummarizeDraft, setAutoSummarizeDraft] = useState(true);
+  const [addingLarkBinding, setAddingLarkBinding] = useState(false);
+  const [bindBotAppId, setBindBotAppId] = useState('');
+  const [bindChatId, setBindChatId] = useState('');
+  const [bindChatType, setBindChatType] = useState<'group' | 'p2p'>('group');
+  const [bindAgentId, setBindAgentId] = useState('');
+  const [bindError, setBindError] = useState<string | null>(null);
+
+  const larkConfigQuery = useQuery({
+    queryKey: ['lark-config'],
+    queryFn: api.larkConfig,
+    staleTime: 60_000
+  });
+  const larkBindingsQuery = useQuery({
+    queryKey: ['lark-project-bindings', cwd],
+    queryFn: () => api.larkProjectBindings({ cwd })
+  });
+  const availableBots = larkConfigQuery.data?.bots ?? [];
+  const effectiveBotAppId = bindBotAppId || availableBots[0]?.appId || '';
+  const botChatsQuery = useQuery({
+    queryKey: ['lark-bot-chats', effectiveBotAppId],
+    queryFn: () => api.larkBotChats(effectiveBotAppId, { all: true }),
+    enabled: addingLarkBinding && Boolean(effectiveBotAppId),
+    staleTime: 30_000
+  });
+  const bindLarkMutation = useMutation({
+    mutationFn: () => {
+      const selectedChat = botChatsQuery.data?.items.find(item => item.chatId === bindChatId.trim());
+      return api.bindLarkProject({
+        appId: effectiveBotAppId,
+        chatId: bindChatId.trim(),
+        chatType: bindChatType,
+        ...(selectedChat?.name ? { chatName: selectedChat.name } : {}),
+        cwd,
+        ...(bindAgentId ? { defaultAgentId: bindAgentId } : {})
+      });
+    },
+    onSuccess: () => {
+      setBindError(null);
+      setBindChatId('');
+      setBindAgentId('');
+      setAddingLarkBinding(false);
+      void qc.invalidateQueries({ queryKey: ['lark-project-bindings'] });
+    },
+    onError: error => {
+      setBindError(error instanceof Error ? error.message : String(error));
+    }
+  });
+  const unbindLarkMutation = useMutation({
+    mutationFn: ({ appId, chatId }: { appId: string; chatId: string }) => api.unbindLarkProject(appId, chatId),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['lark-project-bindings'] });
+    }
+  });
+  const toggleSyncWebMutation = useMutation({
+    mutationFn: (body: { appId: string; chatId: string; syncWebTurns: boolean | null }) =>
+      api.updateLarkProjectSyncWebTurns(body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['lark-project-bindings'] });
+    }
+  });
+  const [selectedNewAgentId, setSelectedNewAgentId] = useState('');
+  const [summaryAgentDraft, setSummaryAgentDraft] = useState('');
+  const [summaryModelDraft, setSummaryModelDraft] = useState('');
+  const [summaryEffortDraft, setSummaryEffortDraft] = useState('');
+  const [summaryConfigNotice, setSummaryConfigNotice] = useState(false);
+  const [hydratedProjectId, setHydratedProjectId] = useState('');
+
+  const data = boardQuery.data;
+  const savedSummaryPref = data?.summaryPref;
+  const activeModelsAgentId = editingMeta ? summaryAgentDraft : (savedSummaryPref?.agentId ?? '');
+  const activeModelsModelId = editingMeta ? summaryModelDraft : (savedSummaryPref?.model ?? '');
+
+  const summaryAgentModelsQuery = useQuery({
+    queryKey: ['agent-models', activeModelsAgentId, activeModelsModelId],
+    queryFn: () => api.agentModels(activeModelsAgentId, activeModelsModelId || undefined),
+    enabled: Boolean(activeModelsAgentId),
+    staleTime: 60_000
+  });
+  const availableModels = summaryAgentModelsQuery.data?.models ?? [];
+  const availableEfforts = summaryAgentModelsQuery.data?.reasoningEfforts ?? [];
+
+  const projectSessions = sessions
+    .filter(session => session.cwd === cwd && !session.archivedAt)
+    .sort((a, b) => (b.lastMessageAt ?? b.updatedAt).localeCompare(a.lastMessageAt ?? a.updatedAt));
+
+  useEffect(() => {
+    if (!data) return;
+    setDescDraft(data.project.description ?? '');
+    setDefaultAgentDraft(data.project.defaultAgentId ?? '');
+    setAutoSummarizeDraft(data.project.autoSummarize !== false);
+    if (hydratedProjectId !== data.project.id) {
+      const fallbackNewAgent = (data.project.defaultAgentId && agents.some(a => a.id === data.project.defaultAgentId) ? data.project.defaultAgentId : undefined)
+        || agents.find(a => a.id === 'claude')?.id
+        || agents.find(a => a.id === 'codex')?.id
+        || agents[0]?.id
+        || '';
+      setSelectedNewAgentId(fallbackNewAgent);
+      setSummaryAgentDraft(data.summaryPref?.agentId ?? '');
+      setSummaryModelDraft(data.summaryPref?.model ?? '');
+      setSummaryEffortDraft(data.summaryPref?.reasoningEffort ?? '');
+      setSummaryConfigNotice(false);
+      setHydratedProjectId(data.project.id);
+    }
+  }, [data?.project.id, data?.project.description, data?.project.defaultAgentId, data?.project.autoSummarize, data?.summaryPref?.agentId, data?.summaryPref?.model, data?.summaryPref?.reasoningEffort, agents, hydratedProjectId]);
+
+  const refreshMutation = useMutation({
+    mutationFn: (opts?: { mode?: 'auto' | 'llm' | 'acp' | 'heuristic'; agentId?: string; model?: string; reasoningEffort?: string }) => {
+      const targetAgent = opts?.agentId ?? savedSummaryPref?.agentId;
+      const targetModel = opts?.model !== undefined ? opts.model : savedSummaryPref?.model;
+      const targetEffort = opts?.reasoningEffort !== undefined ? opts.reasoningEffort : savedSummaryPref?.reasoningEffort;
+      return api.refreshProjectSummary(cwd, {
+        force: true,
+        mode: opts?.mode ?? 'auto',
+        ...(targetAgent ? { agentId: targetAgent } : {}),
+        ...(targetModel ? { model: targetModel } : {}),
+        ...(targetEffort ? { reasoningEffort: targetEffort } : {})
+      });
+    },
+    onSuccess: updated => {
+      qc.setQueryData(['project-summary', cwd], updated);
+      void qc.invalidateQueries({ queryKey: ['projects'] });
+    }
+  });
+
+  const updateSettingsMutation = useMutation({
+    mutationFn: async (input: {
+      description?: string | null;
+      defaultAgentId?: string | null;
+      autoSummarize?: boolean;
+      summaryAgentId: string;
+      summaryModel: string;
+      summaryEffort: string;
+      runSummaryAfter?: boolean;
+    }) => {
+      await api.updateProjectMeta(cwd, {
+        description: input.description,
+        defaultAgentId: input.defaultAgentId,
+        autoSummarize: input.autoSummarize
+      });
+      await api.saveProjectSummaryPref({
+        cwd,
+        agentId: input.summaryAgentId || '',
+        model: input.summaryModel || '',
+        reasoningEffort: input.summaryEffort || '',
+        scope: 'project'
+      });
+      return input;
+    },
+    onSuccess: async input => {
+      setSummaryConfigNotice(false);
+      setEditingMeta(false);
+      await qc.invalidateQueries({ queryKey: ['project-summary', cwd] });
+      void qc.invalidateQueries({ queryKey: ['projects'] });
+      if (input.runSummaryAfter && (input.summaryAgentId || data?.llmConfigured)) {
+        refreshMutation.mutate({
+          mode: 'auto',
+          agentId: input.summaryAgentId || undefined,
+          model: input.summaryModel || undefined,
+          reasoningEffort: input.summaryEffort || undefined
+        });
+      }
+    }
+  });
+
+  const agentName = (id?: string) => (id ? (agents.find(a => a.id === id)?.name ?? id) : 'Agent');
+
+  if (boardQuery.isLoading) {
+    return (
+      <div className="flex flex-1 flex-col bg-canvas p-6">
+        <div className="mx-auto w-full max-w-5xl space-y-4">
+          <div className="h-10 w-64 ui-skeleton rounded-lg bg-zinc-200/70"/>
+          <div className="h-24 w-full ui-skeleton rounded-xl bg-zinc-200/60"/>
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+            {[0, 1, 2, 3].map(idx => <div key={idx} className="h-20 ui-skeleton rounded-xl bg-zinc-200/50"/>)}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (boardQuery.isError || !data) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-canvas p-6 text-center">
+        <AlertTriangle size={24} className="text-amber-500"/>
+        <div className="text-[14px] font-medium text-zinc-800">{L('加载项目总结看板失败', 'Failed to load project summary board')}</div>
+        <div className="max-w-md text-[12px] text-zinc-500">{boardQuery.error instanceof Error ? boardQuery.error.message : cwd}</div>
+        <button type="button" onClick={() => void boardQuery.refetch()} className="h-8 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white hover:bg-zinc-800">{L('重试', 'Retry')}</button>
+      </div>
+    );
+  }
+
+  const { project, summary, repoPulse, stats, usage, liveAlerts, llmConfigured } = data;
+  const payload = summary.summary;
+  const hasSummaryModelConfigured = Boolean(savedSummaryPref?.agentId || llmConfigured);
+  const configuredSummaryModelLabel = (() => {
+    if (savedSummaryPref?.agentId) {
+      const matchedModel = availableModels.find(m => m.id === savedSummaryPref.model);
+      const matchedEffort = availableEfforts.find(e => e.id === savedSummaryPref.reasoningEffort);
+      const modelPart = matchedModel?.name || savedSummaryPref.model || agentName(savedSummaryPref.agentId);
+      const effortPart = matchedEffort?.name || savedSummaryPref.reasoningEffort;
+      return effortPart ? `${modelPart} · ${effortPart}` : modelPart;
+    }
+    if (llmConfigured) return L('独立 LLM', 'LLM Endpoint');
+    return '';
+  })();
+  const handleManualSummarizeClick = () => {
+    if (!hasSummaryModelConfigured) {
+      setSummaryAgentDraft(savedSummaryPref?.agentId || selectedNewAgentId || agents[0]?.id || '');
+      setSummaryModelDraft(savedSummaryPref?.model ?? '');
+      setSummaryEffortDraft(savedSummaryPref?.reasoningEffort ?? '');
+      setSummaryConfigNotice(true);
+      setEditingMeta(true);
+      return;
+    }
+    refreshMutation.mutate({ mode: 'auto' });
+  };
+  const openProjectSettings = () => {
+    if (!editingMeta) {
+      setSummaryAgentDraft(savedSummaryPref?.agentId ?? '');
+      setSummaryModelDraft(savedSummaryPref?.model ?? '');
+      setSummaryEffortDraft(savedSummaryPref?.reasoningEffort ?? '');
+      setSummaryConfigNotice(false);
+    }
+    setEditingMeta(prev => !prev);
+  };
+  const sourceLabel = summary.source === 'llm'
+    ? `LLM${summary.modelUsed ? ` · ${summary.modelUsed}` : ''}`
+    : summary.source === 'acp'
+      ? `ACP${summary.modelUsed ? ` · ${summary.modelUsed}` : ''}`
+      : L('实时聚合', 'Live Synthesis');
+
+  return (
+    <div data-testid="project-summary-board" className="flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
+      {/* 顶部栏 */}
+      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-200/80 bg-white/80 px-4 py-3 backdrop-blur-sm">
+        <button type="button" onClick={onOpenSidebar} aria-label={L('打开侧边栏', 'Open sidebar')} className="grid h-8 w-8 place-items-center rounded-lg text-zinc-600 hover:bg-zinc-100 md:hidden">
+          <Menu size={16}/>
+        </button>
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-zinc-900 text-white shadow-sm">
+            <FolderGit2 size={17}/>
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="truncate text-[16px] font-semibold text-zinc-900">{project.name}</h1>
+              {payload.stage && (
+                <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-700">{payload.stage}</span>
+              )}
+              {repoPulse.isGitRepo && repoPulse.branch && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-700">
+                  <GitBranch size={11}/>{repoPulse.branch}
+                  {repoPulse.dirtyCount > 0 && <span className="text-amber-600">· {repoPulse.dirtyCount}M</span>}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSummaryAgentDraft(savedSummaryPref?.agentId ?? '');
+                  setSummaryModelDraft(savedSummaryPref?.model ?? '');
+                  setSummaryEffortDraft(savedSummaryPref?.reasoningEffort ?? '');
+                  setSummaryConfigNotice(false);
+                  setEditingMeta(true);
+                }}
+                title={L('点击修改项目总结模型与档位', 'Click to configure summary model and reasoning effort')}
+                className="rounded-full bg-zinc-100/80 px-2 py-0.5 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-700"
+              >
+                {configuredSummaryModelLabel
+                  ? L(`总结：${configuredSummaryModelLabel}`, `Summary: ${configuredSummaryModelLabel}`)
+                  : L('总结模型未配置', 'Summary model unset')}
+              </button>
+              {!project.exists && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
+                  <AlertTriangle size={11}/>{L('目录不可用', 'Missing path')}
+                </span>
+              )}
+            </div>
+            <div className="truncate font-mono text-[11px] text-zinc-500">{project.cwd}</div>
+          </div>
+        </div>
+
+        {/* 右侧操作：切换 Agent 新建会话 + 立即总结 + 项目配置 */}
+        <div className="flex flex-wrap items-center gap-2">
+          {agents.length > 0 && (
+            <div className="flex items-center overflow-hidden rounded-lg border border-zinc-200 bg-white">
+              <select
+                value={selectedNewAgentId}
+                onChange={event => setSelectedNewAgentId(event.target.value)}
+                aria-label={L('选择新建会话 Agent', 'Select agent for new session')}
+                className="h-8 bg-transparent px-2 text-[12px] text-zinc-700 outline-none"
+              >
+                {agents.map(agent => (
+                  <option key={agent.id} value={agent.id}>{agent.name}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!selectedNewAgentId}
+                onClick={() => selectedNewAgentId && onCreateSession({ agentId: selectedNewAgentId, cwd: project.cwd })}
+                className="flex h-8 items-center gap-1 border-l border-zinc-200 bg-zinc-900 px-2.5 text-[12px] font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
+              >
+                <Plus size={13}/>{L('新建会话', 'New Session')}
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={refreshMutation.isPending}
+            onClick={handleManualSummarizeClick}
+            className="flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-60"
+          >
+            <RefreshCw size={12} className={refreshMutation.isPending ? 'animate-spin' : ''}/>
+            {refreshMutation.isPending ? L('总结提炼中…', 'Summarizing…') : L('立即总结', 'Refresh Summary')}
+          </button>
+
+          <button
+            type="button"
+            onClick={openProjectSettings}
+            className="h-8 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-600 hover:bg-zinc-50"
+          >
+            {L('项目配置', 'Settings')}
+          </button>
+        </div>
+      </header>
+
+      {/* 内容滚动区 */}
+      <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+        <div className="mx-auto max-w-5xl space-y-5">
+          {/* 项目配置折叠编辑区 */}
+          {editingMeta && (
+            <section className="rounded-xl border border-zinc-200 bg-white p-4 shadow-xs">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="text-[13px] font-semibold text-zinc-900">{L('项目设置与总结模型配置', 'Project Settings & Summary Model')}</h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSummaryConfigNotice(false);
+                    setEditingMeta(false);
+                  }}
+                  className="text-[12px] text-zinc-400 hover:text-zinc-700"
+                >
+                  {L('收起', 'Close')}
+                </button>
+              </div>
+              {summaryConfigNotice && (
+                <div className="mb-3 flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-800">
+                  <AlertTriangle size={14} className="shrink-0"/>
+                  <span>{L('尚未绑定项目总结模型，请先在下方选择用于总结的 Agent、模型与思考强度，点击「保存并立即总结」即可开始。', 'Please bind a summary agent, model, and reasoning effort below before running summary.')}</span>
+                </div>
+              )}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('项目简介 / 目标（会作为上下文注入自动总结）', 'Project Description / Goals')}</label>
+                  <textarea
+                    rows={2}
+                    value={descDraft}
+                    onChange={event => setDescDraft(event.target.value)}
+                    placeholder={L('说明该项目核心目标、约束或当前里程碑…', 'Describe goals, architecture notes, or current milestone…')}
+                    className="w-full rounded-lg border border-zinc-200 px-3 py-2 text-[12px] text-zinc-800 outline-none focus:border-zinc-400"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('默认会话 Agent（不限制使用其他 Agent）', 'Default Session Agent')}</label>
+                  <select
+                    value={defaultAgentDraft}
+                    onChange={event => setDefaultAgentDraft(event.target.value)}
+                    className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400"
+                  >
+                    <option value="">{L('不固定', 'None')}</option>
+                    {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                  </select>
+                </div>
+                <div className="flex items-end">
+                  <label className="flex h-9 cursor-pointer items-center gap-2 text-[12px] text-zinc-700">
+                    <input
+                      type="checkbox"
+                      checked={autoSummarizeDraft}
+                      onChange={event => setAutoSummarizeDraft(event.target.checked)}
+                      className="rounded border-zinc-300"
+                    />
+                    {L('任务完成后自动防抖刷新总结看板', 'Auto-refresh summary after tasks complete')}
+                  </label>
+                </div>
+
+                {/* 总结模型与思考强度收敛配置 */}
+                <div className="sm:col-span-2 rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-3">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[12px] font-medium text-zinc-800">{L('项目总结模型与思考强度', 'Project Summary Model & Effort')}</span>
+                    <span className="text-[11px] text-zinc-500">
+                      {L('仅在你点击「立即总结」或飞书刷新总结时调用，后台不会自动消耗本地额度', 'Used only on manual summary refresh; never invoked automatically in background')}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('总结 Agent', 'Summary Agent')}</label>
+                      <select
+                        value={summaryAgentDraft}
+                        onChange={event => {
+                          setSummaryAgentDraft(event.target.value);
+                          setSummaryModelDraft('');
+                          setSummaryEffortDraft('');
+                        }}
+                        className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400"
+                      >
+                        <option value="">{L('未配置', 'Not configured')}</option>
+                        {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('总结模型', 'Summary Model')}</label>
+                      <select
+                        value={summaryModelDraft}
+                        disabled={!summaryAgentDraft || availableModels.length === 0}
+                        onChange={event => {
+                          setSummaryModelDraft(event.target.value);
+                          setSummaryEffortDraft('');
+                        }}
+                        className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400 disabled:bg-zinc-100 disabled:text-zinc-400"
+                      >
+                        <option value="">{L('使用该 Agent 默认模型', 'Agent default model')}</option>
+                        {availableModels.map(model => (
+                          <option key={model.id} value={model.id}>{model.name || model.id}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('思考强度 / 档位', 'Reasoning Effort')}</label>
+                      <select
+                        value={summaryEffortDraft}
+                        disabled={!summaryAgentDraft || availableEfforts.length === 0}
+                        onChange={event => setSummaryEffortDraft(event.target.value)}
+                        className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400 disabled:bg-zinc-100 disabled:text-zinc-400"
+                      >
+                        <option value="">{L('默认档位', 'Default effort')}</option>
+                        {availableEfforts.map(effort => (
+                          <option key={effort.id} value={effort.id}>{effort.name || effort.id}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div className="mt-3 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSummaryConfigNotice(false);
+                    setEditingMeta(false);
+                  }}
+                  className="h-8 rounded-lg px-3 text-[12px] text-zinc-600 hover:bg-zinc-100"
+                >
+                  {L('取消', 'Cancel')}
+                </button>
+                {summaryConfigNotice && (
+                  <button
+                    type="button"
+                    disabled={updateSettingsMutation.isPending || (!summaryAgentDraft && !llmConfigured)}
+                    onClick={() => updateSettingsMutation.mutate({
+                      description: descDraft.trim() || null,
+                      defaultAgentId: defaultAgentDraft || null,
+                      autoSummarize: autoSummarizeDraft,
+                      summaryAgentId: summaryAgentDraft,
+                      summaryModel: summaryModelDraft,
+                      summaryEffort: summaryEffortDraft,
+                      runSummaryAfter: true
+                    })}
+                    className="h-8 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 text-[12px] font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                  >
+                    {updateSettingsMutation.isPending ? L('保存中…', 'Saving…') : L('保存并立即总结', 'Save & Summarize')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={updateSettingsMutation.isPending}
+                  onClick={() => updateSettingsMutation.mutate({
+                    description: descDraft.trim() || null,
+                    defaultAgentId: defaultAgentDraft || null,
+                    autoSummarize: autoSummarizeDraft,
+                    summaryAgentId: summaryAgentDraft,
+                    summaryModel: summaryModelDraft,
+                    summaryEffort: summaryEffortDraft
+                  })}
+                  className="h-8 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
+                >
+                  {updateSettingsMutation.isPending ? L('保存中…', 'Saving…') : L('保存设置', 'Save')}
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* 核心概览卡 */}
+          <section className="rounded-2xl border border-zinc-200/90 bg-white p-5 shadow-xs">
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700">
+                <Sparkles size={11}/>{sourceLabel}
+              </span>
+              {summary.generatedAt && (
+                <span className="text-[11px] text-zinc-400">
+                  {L(`更新于 ${relativeShortTime(summary.generatedAt)}`, `Updated ${relativeShortTime(summary.generatedAt)}`)}
+                </span>
+              )}
+              {!llmConfigured && (
+                <span className="ml-auto flex items-center gap-2 text-[11px] text-zinc-500">
+                  {L('未配置独立 LLM 端点，点击「立即总结」将由本地 ACP Agent 提炼', 'No LLM endpoint configured; manual refresh uses local ACP Agent')}
+                  {onOpenLlmSettings && (
+                    <button type="button" onClick={onOpenLlmSettings} className="font-medium text-indigo-600 hover:underline">{L('去配置', 'Configure')}</button>
+                  )}
+                </span>
+              )}
+            </div>
+            <p className="text-[15px] font-medium leading-6 text-zinc-900">{payload.headline}</p>
+            {project.description && (
+              <p className="mt-2 rounded-lg bg-zinc-50 px-3 py-2 text-[12px] leading-5 text-zinc-600">
+                <span className="font-medium text-zinc-700">{L('项目目标：', 'Goal: ')}</span>
+                {project.description}
+              </p>
+            )}
+            {summary.error && (
+              <div className="mt-2.5 flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[12px] text-amber-800">
+                <AlertTriangle size={13} className="shrink-0"/>
+                <span>{L(`上次 AI 总结异常（已展示实时聚合）：${summary.error}`, `AI summary error (showing live synthesis): ${summary.error}`)}</span>
+              </div>
+            )}
+          </section>
+
+          {/* 4 格 KPI 指标 */}
+          <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-xl border border-zinc-200/80 bg-white p-3.5">
+              <div className="flex items-center gap-1.5 text-[11px] text-zinc-500"><Layers size={12}/>{L('会话数（活跃/总计）', 'Sessions (Active/Total)')}</div>
+              <div className="mt-1.5 text-[20px] font-semibold tabular-nums text-zinc-900">{stats.activeSessions} <span className="text-[13px] font-normal text-zinc-400">/ {stats.totalSessions}</span></div>
+              <div className="mt-1 flex flex-wrap gap-1">
+                {stats.agentBreakdown.map(item => (
+                  <span key={item.agentId} className="inline-flex items-center gap-1 rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600">
+                    <AgentIcon agentId={item.agentId} agentName={agentName(item.agentId)} size={11}/>{item.sessions}
+                  </span>
+                ))}
+              </div>
+            </div>
+            <div className="rounded-xl border border-zinc-200/80 bg-white p-3.5">
+              <div className="flex items-center gap-1.5 text-[11px] text-zinc-500"><Activity size={12}/>{L('运行中 / 已完成轮次', 'Running / Completed')}</div>
+              <div className="mt-1.5 text-[20px] font-semibold tabular-nums text-zinc-900">
+                <span className={stats.runningSessions > 0 ? 'text-blue-600' : ''}>{stats.runningSessions}</span>
+                <span className="text-[13px] font-normal text-zinc-400"> / {stats.completedTasks}</span>
+              </div>
+              <div className="mt-1 text-[11px] text-zinc-500">{L(`共发起 ${stats.totalTasks} 轮任务`, `${stats.totalTasks} total turns`)}</div>
+            </div>
+            <div className="rounded-xl border border-zinc-200/80 bg-white p-3.5">
+              <div className="flex items-center gap-1.5 text-[11px] text-zinc-500"><ShieldAlert size={12}/>{L('待审批 / 异常告警', 'Approvals / Alerts')}</div>
+              <div className={`mt-1.5 text-[20px] font-semibold tabular-nums ${liveAlerts.length > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>{liveAlerts.length}</div>
+              <div className="mt-1 text-[11px] text-zinc-500">
+                {stats.waitingPermissionSessions > 0
+                  ? L(`${stats.waitingPermissionSessions} 项等待权限确认`, `${stats.waitingPermissionSessions} waiting approval`)
+                  : L('暂无阻塞告警', 'All clear')}
+              </div>
+            </div>
+            <div className="rounded-xl border border-zinc-200/80 bg-white p-3.5">
+              <div className="flex items-center gap-1.5 text-[11px] text-zinc-500"><Coins size={12}/>{L('Token 消耗与成本（含回填）', 'Tokens & Cost (Backfilled)')}</div>
+              <div className="mt-1.5 text-[20px] font-semibold tabular-nums text-zinc-900">{formatTokens(usage.totalTokens)}</div>
+              <div className="mt-1 text-[11px] text-zinc-500">{formatCost(usage.costUsd)} · {usage.turns} {L('轮记账', 'turns')}</div>
+            </div>
+          </section>
+
+          {/* 实时阻塞 / 待审批告警（最高优先级） */}
+          {(liveAlerts.length > 0 || payload.blockers.length > 0) && (
+            <section className="rounded-xl border border-rose-200/80 bg-rose-50/40 p-4">
+              <div className="mb-2.5 flex items-center gap-2 text-[13px] font-semibold text-rose-800">
+                <ShieldAlert size={15}/>{L('待我处理与风险阻塞', 'Action Needed & Blockers')}
+              </div>
+              <div className="space-y-2">
+                {liveAlerts.map(alert => (
+                  <button
+                    key={`live-${alert.sessionId}-${alert.kind}`}
+                    type="button"
+                    onClick={() => onOpenSession(alert.sessionId)}
+                    className="flex w-full items-start justify-between gap-3 rounded-lg border border-rose-200 bg-white p-3 text-left transition-colors hover:border-rose-300 hover:bg-rose-50/30"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${alert.level === 'urgent' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700'}`}>
+                          {alert.kind === 'permission' ? L('待审批', 'Approval') : alert.kind === 'failed' ? L('失败', 'Failed') : L('中断', 'Interrupted')}
+                        </span>
+                        <span className="truncate text-[13px] font-medium text-zinc-900">{alert.sessionTitle}</span>
+                        <span className="text-[11px] text-zinc-400">{agentName(alert.agentId)}</span>
+                      </div>
+                      <div className="mt-1 text-[12px] text-zinc-600">{alert.detail}</div>
+                    </div>
+                    <ArrowUpRight size={14} className="mt-1 shrink-0 text-zinc-400"/>
+                  </button>
+                ))}
+                {payload.blockers
+                  .filter(b => !liveAlerts.some(a => a.sessionId && a.sessionId === b.sessionId))
+                  .map((blocker, idx) => (
+                    <div key={`b-${idx}`} className="flex items-start justify-between gap-3 rounded-lg border border-amber-200 bg-white p-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-medium text-zinc-900">{blocker.title}</div>
+                        <div className="mt-0.5 text-[12px] text-zinc-600">{blocker.reason}</div>
+                        {blocker.suggestedAction && <div className="mt-1 text-[11px] text-amber-700">→ {blocker.suggestedAction}</div>}
+                      </div>
+                      {blocker.sessionId && (
+                        <button type="button" onClick={() => onOpenSession(blocker.sessionId!)} className="shrink-0 rounded-md border border-zinc-200 px-2 py-1 text-[11px] text-zinc-700 hover:bg-zinc-50">
+                          {L('查看会话', 'Open')}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+              </div>
+            </section>
+          )}
+
+          {/* 主体双列：进行中 + 近期完成 / 决策与下一步 */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {/* 左列：进行中事项 & 活跃会话 */}
+            <section className="rounded-xl border border-zinc-200/80 bg-white p-4">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="flex items-center gap-1.5 text-[13px] font-semibold text-zinc-900">
+                  <Zap size={14} className="text-blue-600"/>{L('进行中事项与活跃会话', 'Active Work & Sessions')}
+                </h2>
+                <span className="text-[11px] text-zinc-400">{projectSessions.length} {L('个活跃会话', 'active')}</span>
+              </div>
+              {payload.activeWork.length > 0 ? (
+                <div className="space-y-2">
+                  {payload.activeWork.map((item, idx) => (
+                    <div
+                      key={`${item.sessionId ?? 'w'}-${idx}`}
+                      onClick={() => item.sessionId && onOpenSession(item.sessionId)}
+                      className={`rounded-lg border border-zinc-100 bg-zinc-50/70 p-3 transition-colors ${item.sessionId ? 'cursor-pointer hover:border-zinc-300 hover:bg-white' : ''}`}
+                    >
+                      <div className="flex items-center gap-2">
+                        {item.agentId && <AgentIcon agentId={item.agentId} agentName={agentName(item.agentId)} size={14}/>}
+                        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-zinc-900">{item.title}</span>
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${item.status === 'running' ? 'bg-blue-50 text-blue-700' : item.status === 'waiting' ? 'bg-amber-50 text-amber-700' : item.status === 'blocked' ? 'bg-rose-50 text-rose-700' : 'bg-zinc-200/70 text-zinc-600'}`}>
+                          {item.status}
+                        </span>
+                      </div>
+                      {item.summary && <p className="mt-1 text-[12px] leading-5 text-zinc-600">{item.summary}</p>}
+                    </div>
+                  ))}
+                </div>
+              ) : projectSessions.length > 0 ? (
+                <div className="space-y-1.5">
+                  {projectSessions.slice(0, 6).map(session => (
+                    <button
+                      key={session.id}
+                      type="button"
+                      onClick={() => onOpenSession(session.id)}
+                      className="flex w-full items-center gap-2 rounded-lg border border-zinc-100 bg-zinc-50/60 px-3 py-2 text-left hover:border-zinc-300 hover:bg-white"
+                    >
+                      <AgentIcon agentId={session.agentId} agentName={agentName(session.agentId)} size={14}/>
+                      <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-800">{session.title || agentName(session.agentId)}</span>
+                      <span className="text-[11px] text-zinc-400">{relativeShortTime(session.lastMessageAt ?? session.updatedAt)}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="rounded-lg border border-dashed border-zinc-200 px-3 py-6 text-center text-[12px] text-zinc-400">
+                  {L('该项目还没有活跃会话，点击右上角「新建会话」开始协作。', 'No active sessions in this project yet.')}
+                </div>
+              )}
+            </section>
+
+            {/* 右列：近期已完成 */}
+            <section className="rounded-xl border border-zinc-200/80 bg-white p-4">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="flex items-center gap-1.5 text-[13px] font-semibold text-zinc-900">
+                  <CheckCircle2 size={14} className="text-emerald-600"/>{L('近期已完成产出', 'Recent Completed')}
+                </h2>
+                <span className="text-[11px] text-zinc-400">{payload.recentCompleted.length}</span>
+              </div>
+              {payload.recentCompleted.length > 0 ? (
+                <div className="space-y-2">
+                  {payload.recentCompleted.map((item, idx) => (
+                    <div
+                      key={`${item.sessionId ?? 'c'}-${idx}`}
+                      onClick={() => item.sessionId && onOpenSession(item.sessionId)}
+                      className={`rounded-lg border border-zinc-100 bg-zinc-50/70 p-3 transition-colors ${item.sessionId ? 'cursor-pointer hover:border-zinc-300 hover:bg-white' : ''}`}
+                    >
+                      <div className="flex items-center gap-2">
+                        {item.agentId && <AgentIcon agentId={item.agentId} agentName={agentName(item.agentId)} size={13}/>}
+                        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-zinc-900">{item.title}</span>
+                        {item.completedAt && <span className="shrink-0 text-[10px] text-zinc-400">{relativeShortTime(item.completedAt)}</span>}
+                      </div>
+                      {item.outcome && <p className="mt-1 text-[12px] leading-5 text-zinc-600">{item.outcome}</p>}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="rounded-lg border border-dashed border-zinc-200 px-3 py-6 text-center text-[12px] text-zinc-400">
+                  {L('暂无已完成任务记录。', 'No completed tasks yet.')}
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* 底部双列：关键决策与下一步 + Git 仓库脉搏 */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <section className="rounded-xl border border-zinc-200/80 bg-white p-4">
+              <h2 className="mb-3 flex items-center gap-1.5 text-[13px] font-semibold text-zinc-900">
+                <ListChecks size={14} className="text-indigo-600"/>{L('关键决策与建议下一步', 'Key Decisions & Next Steps')}
+              </h2>
+              {payload.nextSteps.length > 0 && (
+                <div className="mb-3">
+                  <div className="mb-1.5 text-[11px] font-medium text-zinc-500">{L('建议下一步', 'Next Steps')}</div>
+                  <ul className="space-y-1.5 text-[12px] text-zinc-700">
+                    {payload.nextSteps.map((step, idx) => (
+                      <li key={`ns-${idx}`} className="flex items-start gap-2">
+                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-500"/>
+                        <span>{step}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {payload.keyDecisions.length > 0 && (
+                <div>
+                  <div className="mb-1.5 text-[11px] font-medium text-zinc-500">{L('关键决策 / 重要变更', 'Key Decisions')}</div>
+                  <ul className="space-y-1.5 text-[12px] text-zinc-600">
+                    {payload.keyDecisions.map((decision, idx) => (
+                      <li key={`kd-${idx}`} className="flex items-start gap-2">
+                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-400"/>
+                        <span>{decision}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {payload.nextSteps.length === 0 && payload.keyDecisions.length === 0 && (
+                <div className="text-[12px] text-zinc-400">{L('完成几轮会话后会自动提炼关键决策与下一步建议。', 'Decisions and next steps will appear as work progresses.')}</div>
+              )}
+            </section>
+
+            <section className="rounded-xl border border-zinc-200/80 bg-white p-4">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="flex items-center gap-1.5 text-[13px] font-semibold text-zinc-900">
+                  <GitCommitHorizontal size={14} className="text-emerald-600"/>{L('Git 仓库动态', 'Git Repository Pulse')}
+                </h2>
+                {repoPulse.isGitRepo && repoPulse.dirtyCount > 0 && (
+                  <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-700">
+                    {repoPulse.dirtyCount} {L('个未提交文件', 'uncommitted')}
+                  </span>
+                )}
+              </div>
+              {repoPulse.isGitRepo ? (
+                <div className="space-y-2.5">
+                  {repoPulse.dirtyFiles.length > 0 && (
+                    <div className="rounded-lg bg-amber-50/60 px-2.5 py-2 font-mono text-[11px] text-amber-900">
+                      {repoPulse.dirtyFiles.slice(0, 6).join('  ·  ')}
+                      {repoPulse.dirtyCount > 6 && `  …+${repoPulse.dirtyCount - 6}`}
+                    </div>
+                  )}
+                  {repoPulse.recentCommits.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {repoPulse.recentCommits.slice(0, 6).map(commit => (
+                        <div key={commit.sha} className="flex items-baseline gap-2 text-[12px]">
+                          <code className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-zinc-600">{commit.sha}</code>
+                          <span className="min-w-0 flex-1 truncate text-zinc-800">{commit.message}</span>
+                          {commit.date && <span className="shrink-0 text-[10px] text-zinc-400">{relativeShortTime(commit.date)}</span>}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-[12px] text-zinc-400">{L('暂无提交记录。', 'No commits yet.')}</div>
+                  )}
+                </div>
+              ) : (
+                <div className="text-[12px] text-zinc-400">{L('当前目录未初始化 Git 仓库。', 'Not a Git repository.')}</div>
+              )}
+            </section>
+          </div>
+
+          {/* 关联飞书群 / 私聊绑定区 */}
+          <section className="rounded-xl border border-zinc-200/80 bg-white p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="flex items-center gap-1.5 text-[13px] font-semibold text-zinc-900">
+                  <MessageSquare size={14} className="text-sky-600"/>{L('关联飞书群 / 私聊', 'Linked Lark Chats')}
+                </h2>
+                <p className="mt-0.5 text-[11px] text-zinc-500">
+                  {L('绑定后，对应飞书群或私聊发给机器人的消息会自动进入本项目目录；也可直接在飞书发送 /project bind 或 /project new 管理。', 'Bound Lark chats route messages directly into this project workspace. You can also manage bindings in Lark via /project.')}
+                </p>
+              </div>
+              {availableBots.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBindError(null);
+                    setAddingLarkBinding(prev => !prev);
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50"
+                >
+                  <Link2 size={13}/>{addingLarkBinding ? L('收起', 'Close') : L('绑定飞书会话', 'Link Lark Chat')}
+                </button>
+              )}
+            </div>
+
+            {addingLarkBinding && availableBots.length > 0 && (
+              <div className="mb-3 rounded-lg border border-zinc-200 bg-zinc-50/70 p-3">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('飞书机器人', 'Lark Bot')}</label>
+                    <select
+                      value={effectiveBotAppId}
+                      onChange={event => {
+                        setBindBotAppId(event.target.value);
+                        setBindChatId('');
+                      }}
+                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400"
+                    >
+                      {availableBots.map(bot => (
+                        <option key={bot.appId} value={bot.appId}>{bot.name || bot.appId}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('会话类型', 'Chat Type')}</label>
+                    <select
+                      value={bindChatType}
+                      onChange={event => setBindChatType(event.target.value === 'p2p' ? 'p2p' : 'group')}
+                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400"
+                    >
+                      <option value="group">{L('群聊 (group)', 'Group Chat')}</option>
+                      <option value="p2p">{L('私聊 (p2p)', 'Direct Message')}</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('会话默认 Agent（可选）', 'Default Agent (optional)')}</label>
+                    <select
+                      value={bindAgentId}
+                      onChange={event => setBindAgentId(event.target.value)}
+                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400"
+                    >
+                      <option value="">{L('继承项目 / 机器人默认', 'Inherit Project / Bot Default')}</option>
+                      {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="mb-1 block text-[11px] font-medium text-zinc-600">
+                      {L('选择群聊或输入 chat_id', 'Select Group Chat or Enter chat_id')}
+                    </label>
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      {bindChatType === 'group' && (botChatsQuery.data?.items?.length ?? 0) > 0 && (
+                        <select
+                          value={botChatsQuery.data?.items.some(item => item.chatId === bindChatId) ? bindChatId : ''}
+                          onChange={event => {
+                            if (event.target.value) setBindChatId(event.target.value);
+                          }}
+                          className="h-9 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400 sm:w-64"
+                        >
+                          <option value="">{L('从机器人已加入的群选择…', 'Pick from bot groups…')}</option>
+                          {botChatsQuery.data!.items.map(chat => (
+                            <option key={chat.chatId} value={chat.chatId}>{chat.name || chat.chatId}</option>
+                          ))}
+                        </select>
+                      )}
+                      <input
+                        type="text"
+                        value={bindChatId}
+                        onChange={event => setBindChatId(event.target.value)}
+                        placeholder={L('输入飞书 chat_id（如 oc_xxxx）', 'Enter Lark chat_id (e.g. oc_xxxx)')}
+                        className="h-9 min-w-0 flex-1 rounded-lg border border-zinc-200 bg-white px-3 font-mono text-[12px] text-zinc-800 outline-none focus:border-zinc-400"
+                      />
+                      <button
+                        type="button"
+                        disabled={!effectiveBotAppId || !bindChatId.trim() || bindLarkMutation.isPending}
+                        onClick={() => bindLarkMutation.mutate()}
+                        className="h-9 shrink-0 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40"
+                      >
+                        {bindLarkMutation.isPending ? L('绑定中…', 'Linking…') : L('确认绑定', 'Link')}
+                      </button>
+                    </div>
+                    {bindError && <p className="mt-1.5 text-[11px] text-rose-600">{bindError}</p>}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {(larkBindingsQuery.data?.bindings?.length ?? 0) > 0 ? (
+              <div className="space-y-2">
+                {larkBindingsQuery.data!.bindings.map(binding => (
+                  <div
+                    key={`${binding.appId}:${binding.chatId}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-zinc-50/50 px-3 py-2 text-[12px]"
+                  >
+                    <div className="flex min-w-0 flex-1 items-start gap-2">
+                      <span className="mt-0.5 shrink-0 rounded bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-700">
+                        {binding.botName || binding.appId}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate font-medium text-zinc-900">
+                            {binding.chatName || (binding.chatType === 'p2p' ? L('私聊会话', 'Direct Message') : L('未命名群聊', 'Unnamed Group'))}
+                          </span>
+                          <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500">
+                            {binding.chatType === 'p2p' ? L('私聊', 'DM') : L('群聊', 'Group')}
+                          </span>
+                          {binding.defaultAgentId && (
+                            <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] text-indigo-700">
+                              Agent: {binding.defaultAgentId}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 truncate font-mono text-[10px] text-zinc-400">{binding.chatId}</div>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {(() => {
+                        const botTurnSync = availableBots.find(b => b.appId === binding.appId)?.turnSync;
+                        const botDefaultWebSync = botTurnSync ? (botTurnSync.enabled && botTurnSync.sources.web) : true;
+                        const effectiveOn = binding.syncWebTurns ?? botDefaultWebSync;
+                        return (
+                          <button
+                            type="button"
+                            disabled={toggleSyncWebMutation.isPending}
+                            title={L('点击切换：是否把网页端发起的问答同步到这个飞书群/私聊', 'Toggle syncing Web-initiated turns to this Lark chat')}
+                            onClick={() => toggleSyncWebMutation.mutate({
+                              appId: binding.appId,
+                              chatId: binding.chatId,
+                              syncWebTurns: !effectiveOn
+                            })}
+                            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] transition-colors disabled:opacity-40 ${
+                              effectiveOn
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                : 'border-zinc-200 bg-white text-zinc-500 hover:bg-zinc-100'
+                            }`}
+                          >
+                            {effectiveOn ? L('网页同步：开', 'Web Sync: On') : L('网页同步：关', 'Web Sync: Off')}
+                          </button>
+                        );
+                      })()}
+                      <button
+                        type="button"
+                        disabled={unbindLarkMutation.isPending}
+                        onClick={() => unbindLarkMutation.mutate({ appId: binding.appId, chatId: binding.chatId })}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[11px] text-zinc-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40"
+                      >
+                        <Unlink size={11}/>{L('解绑', 'Unlink')}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-[12px] text-zinc-400">
+                {availableBots.length === 0
+                  ? L('尚未配置飞书机器人；配置后可将飞书群或私聊绑定到此项目。', 'No Lark bot configured yet.')
+                  : L('暂未绑定飞书群或私聊。可在上方点击「绑定飞书会话」，或在飞书直接发送 /project bind 绑定。', 'No Lark chats linked yet. Click "Link Lark Chat" above or run /project bind in Lark.')}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}

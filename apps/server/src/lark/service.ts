@@ -1394,6 +1394,29 @@ export class LarkCardService {
   }
 
   /**
+   * 发送仅指定群成员可见的临时交互卡片（`POST /open-apis/ephemeral/v1/send`）。
+   * 仅群聊有效，其他群成员不可见；用于仅向机器人创建者展示本机项目切换/搜索面板，避免群内泄露隐私。
+   */
+  async sendEphemeralCard(input: {
+    chatId: string;
+    openId: string;
+    card: Record<string, unknown>;
+  }): Promise<{ messageId?: string }> {
+    const chatId = required(input.chatId, 'chatId');
+    const openId = required(input.openId, 'openId');
+    const payload = await this.request('/open-apis/ephemeral/v1/send', {
+      body: {
+        chat_id: chatId,
+        open_id: openId,
+        msg_type: 'interactive',
+        card: input.card
+      }
+    });
+    const messageId = payload.data?.message_id ? String(payload.data.message_id) : undefined;
+    return { ...(messageId ? { messageId } : {}) };
+  }
+
+  /**
    * 发送轻量终态通知卡片（支持私聊 open_id 或群聊 chat_id），用于「Agent 运行完成 / 失败 / 待审批」通知推送。
    * 带 config.summary 以便手机锁屏和飞书会话列表直接展示清晰摘要。
    */
