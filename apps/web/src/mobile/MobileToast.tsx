@@ -22,7 +22,7 @@ export const MobileToast = memo(function MobileToast({
       role="status"
       aria-live="polite"
       data-testid="mobile-toast"
-      className="pointer-events-none fixed inset-x-4 z-[90] flex justify-center"
+      className="pointer-events-none absolute inset-x-4 z-[90] flex justify-center"
       style={{ top: 'calc(var(--m-sat) + 52px)' }}
     >
       <div className="pointer-events-auto flex max-w-full items-center gap-2.5 rounded-2xl bg-accent px-3.5 py-2.5 text-[13.5px] font-medium text-accent-fg shadow-[0_8px_24px_rgba(0,0,0,0.2)]">

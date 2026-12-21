@@ -56,12 +56,15 @@ html[data-theme="dark"] .ui-phone-shell {
   padding-bottom: var(--m-sab);
   background: rgb(var(--bg) / 0.96);
   border-top: 1px solid rgb(var(--zinc-200) / 0.85);
-  transition: transform 280ms var(--m-ease);
+  transform: translate3d(0, 0, 0);
+  opacity: 1;
+  transition: transform 280ms var(--m-ease), opacity 200ms var(--m-ease);
 }
 
 .ui-phone-shell[data-kb-open="true"] .ui-phone-tabbar,
 .ui-phone-shell[data-pushed="true"] .ui-phone-tabbar {
   transform: translate3d(0, 110%, 0);
+  opacity: 0;
   pointer-events: none;
 }
 

@@ -21,6 +21,7 @@ import type { DecisionInboxController } from '../decision-inbox/useDecisionInbox
 import { useHoldToConfirm } from './gestures';
 import { SwipeRow } from './SwipeRow';
 import { useMobileSheetStore } from './sheet-store';
+import { blurActiveEditableElement } from '../mobile-ui';
 
 export interface RecentMobileDecision {
   key: string;
@@ -301,7 +302,10 @@ export const MobileDecisionsPage = memo(function MobileDecisionsPage({
             <span className="flex-1"/>
             <button
               type="button"
-              onClick={() => setNoteOpen(v => !v)}
+              onClick={() => {
+                if (noteOpen) blurActiveEditableElement();
+                setNoteOpen(v => !v);
+              }}
               className="h-11 rounded-xl px-2.5 text-[14px] text-zinc-500 active:bg-zinc-100"
             >
               {noteOpen ? L('收起', 'Hide') : L('附言', 'Note')}

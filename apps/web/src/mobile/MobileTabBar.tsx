@@ -110,7 +110,7 @@ export const MobileTabBar = memo(function MobileTabBar({
       role="tablist"
       aria-label={L('主导航', 'Main navigation')}
       data-testid="mobile-tabbar"
-      className="ui-phone-tabbar fixed inset-x-0 bottom-0 z-40 flex items-stretch"
+      className="ui-phone-tabbar absolute inset-x-0 bottom-0 z-40 flex items-stretch"
     >
       {items.map(item => {
         const active = activeTab === item.key;

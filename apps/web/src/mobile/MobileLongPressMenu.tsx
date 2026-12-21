@@ -114,7 +114,7 @@ export const MobileLongPressMenu = memo(function MobileLongPressMenu({
       role="dialog"
       aria-modal="true"
       aria-label={L('消息操作菜单', 'Message actions')}
-      className="fixed inset-0 z-[80] flex flex-col justify-center px-4 py-8"
+      className="absolute inset-0 z-[80] flex flex-col justify-center px-4 py-8"
     >
       <div
         data-testid="mobile-longpress-scrim"

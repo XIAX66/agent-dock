@@ -223,4 +223,17 @@ describe('Mobile Shell v1 — Performance, Isolation & Steward 2A Guards', () =>
     expect(workSrc).toContain('border-transparent bg-accent text-accent-fg');
     expect(workSrc).toContain("'text-current'");
   });
+
+  it('anchors MobileTabBar inside PhoneShell via absolute positioning and wires navigationKey + blur recovery (Issue #136 guard)', () => {
+    const tabBarSrc = readFileSync(join(mobileDir, 'MobileTabBar.tsx'), 'utf8');
+    expect(tabBarSrc).toContain('ui-phone-tabbar absolute inset-x-0 bottom-0 z-40');
+    expect(tabBarSrc).not.toContain('ui-phone-tabbar fixed');
+
+    const phoneSrc = readFileSync(join(mobileDir, 'PhoneShell.tsx'), 'utf8');
+    expect(phoneSrc).toContain('resetKey: navigationKey');
+    expect(phoneSrc).toContain('navigationKey');
+    expect(phoneSrc).toContain('blurActiveEditableElement');
+    expect(phoneSrc).toContain('ui-phone-push-page absolute inset-0');
+    expect(phoneSrc).not.toContain('ui-phone-push-page fixed');
+  });
 });

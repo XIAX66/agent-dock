@@ -21,6 +21,7 @@ import { HomeStage } from '../companion/HomeStage';
 import { AgentIcon } from '../AgentIcon';
 import { useBi, useLocale } from '../i18n';
 import { useVisualViewportShell } from '../useVisualViewportShell';
+import { blurActiveEditableElement } from '../mobile-ui';
 import { useWorkstreams } from '../copilot-hub/useWorkstreams';
 import { useHubStore } from '../copilot-hub/hub-store';
 import { countWorkstreams, mentionFromWorkstream } from '../copilot-hub/workstream-model';
@@ -149,10 +150,12 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
 
   const L = useBi();
   const locale = useLocale();
-  const shellRef = useVisualViewportShell<HTMLDivElement>();
-  const { keyboardOpen } = useKeyboardState(true);
-
+  const sheetDepth = useMobileSheetStore(state => state.stack.length);
   const [pushStack, setPushStack] = useState<MobilePushEntry[]>([]);
+  const navigationKey = `${activeTab}:${pushStack.length}:${primarySession?.id ?? ''}:${sheetDepth}`;
+  const shellRef = useVisualViewportShell<HTMLDivElement>({ resetKey: navigationKey });
+  const { keyboardOpen } = useKeyboardState(true, { navigationKey });
+
   const [longPressPayload, setLongPressPayload] = useState<MobileLongPressPayload | null>(null);
   const [toast, setToast] = useState<MobileToastState | null>(null);
   const [recentAnswered, setRecentAnswered] = useState<RecentMobileDecision[]>([]);
@@ -177,10 +180,17 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
     setToast(null);
   }, []);
 
-  useEffect(() => () => {
-    if (toastTimerRef.current !== undefined) clearTimeout(toastTimerRef.current);
-    useMobileSheetStore.getState().closeSheet();
-    useMobileCoverStore.getState().closeTableCover();
+  useEffect(() => {
+    const onPopState = () => {
+      blurActiveEditableElement();
+    };
+    window.addEventListener('popstate', onPopState, { passive: true });
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      if (toastTimerRef.current !== undefined) clearTimeout(toastTimerRef.current);
+      useMobileSheetStore.getState().closeSheet();
+      useMobileCoverStore.getState().closeTableCover();
+    };
   }, []);
 
   const hub = useWorkstreams();
@@ -198,6 +208,7 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
   });
 
   const pushPage = useCallback((entry: MobilePushEntry) => {
+    blurActiveEditableElement();
     useMobileSheetStore.getState().closeSheet();
     setLongPressPayload(null);
     closeAllSwipeRows();
@@ -205,16 +216,19 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
   }, []);
 
   const popPage = useCallback(() => {
+    blurActiveEditableElement();
     useMobileSheetStore.getState().closeSheet();
     setLongPressPayload(null);
     setPushStack(prev => prev.slice(0, -1));
   }, []);
 
   const clearPush = useCallback(() => {
+    blurActiveEditableElement();
     setPushStack([]);
   }, []);
 
   const handleSelectTab = useCallback((tab: MobileRootTab) => {
+    blurActiveEditableElement();
     useMobileSheetStore.getState().closeSheet();
     setLongPressPayload(null);
     closeAllSwipeRows();
@@ -232,12 +246,14 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
 
   // Strict layering: opening long-press menu always closes any open sheet first.
   const handleOpenLongPress = useCallback((payload: MobileLongPressPayload) => {
+    blurActiveEditableElement();
     useMobileSheetStore.getState().closeSheet();
     closeAllSwipeRows();
     setLongPressPayload(payload);
   }, []);
 
   const openSessionSwitcherSheet = useCallback(() => {
+    blurActiveEditableElement();
     const regularRecent = sessions
       .filter(s => !isStewardSession(s) && !s.archivedAt && s.id !== mainSessionId)
       .slice(0, 5);
@@ -644,7 +660,7 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
       {topPush && (
         <div
           key={`${topPush.kind}:${'workstreamId' in topPush ? topPush.workstreamId : 'sessionId' in topPush ? topPush.sessionId : 'root'}`}
-          className="ui-phone-push-page fixed inset-0 bg-canvas"
+          className="ui-phone-push-page absolute inset-0 bg-canvas"
           style={{ zIndex: 30 + pushStack.length }}
         >
           {topPush.kind === 'workstream-detail' && (() => {

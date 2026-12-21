@@ -1,60 +1,308 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefCallback } from 'react';
+import { isEditableElement } from './mobile-ui';
 
 /** scale≈1 的判定容差：聚焦缩放（iOS focus zoom，实测 ≈1.14）与手动双指缩放都会明显偏离 1。 */
 const SCALE_TOLERANCE = 0.01;
+/** visualViewport.height 与父容器（#root 100dvh）高度一致的像素容差，避免亚像素抖动锁死内联高度。 */
+const HEIGHT_MATCH_EPSILON_PX = 2;
+/** 忽略 <= 1px 的亚像素 offsetTop，避免空转 translateY(0px) 制造不必要的 fixed containing block。 */
+const OFFSET_TOP_EPSILON_PX = 1;
+/** 失焦 / 路由返回后等待 iOS Safari 键盘与底栏动画落稳的多阶段复核时刻（ms）。 */
+const SETTLED_RECOVERY_DELAYS_MS = [120, 320, 520] as const;
+
+export interface VisualViewportShellInput {
+  /** `window.visualViewport.height` */
+  visualHeight: number;
+  /** `window.visualViewport.offsetTop` */
+  visualOffsetTop: number;
+  /** `window.visualViewport.scale` */
+  visualScale: number;
+  /** 父容器高度（即 `#root` 的实时 `100dvh` 像素高度）。 */
+  containerHeight: number;
+  /** `window.innerHeight`（非布局环境兜底）。 */
+  innerHeight: number;
+  /** 当前是否存在已挂载且聚焦中的可编辑元素。 */
+  hasFocusedEditable: boolean;
+  /** 是否处于键盘收起/导航返回后的落稳复核阶段（此时任何残余 offsetTop 均视为陈旧偏移）。 */
+  settledDismissal?: boolean;
+}
+
+export interface VisualViewportShellLayout {
+  /** 根容器内联 `height`；空字符串表示交回 CSS `height: 100%`（实时跟随 `#root` 的 `100dvh`）。 */
+  height: string;
+  /** 根容器内联 `transform`；空字符串表示无位移（不写 `translateY(0px)`）。 */
+  transform: string;
+  /** 是否应复位文档残余滚动（`window.scrollY` / `scrollTop`）以清除 iOS 键盘留下的视口偏移。 */
+  shouldResetScroll: boolean;
+}
+
+export interface UseVisualViewportShellOptions {
+  /**
+   * 可选的导航/视图变更键（例如移动端 `activeTab:pushDepth:sessionId:sheetDepth`）。
+   * 变更时立即重算并触发多阶段落稳复核，避免切 Tab / 返回后残留陈旧视口高度或滚动偏移。
+   */
+  resetKey?: string | number;
+}
+
+/**
+ * 纯函数计算根容器在当前 `visualViewport` 下的内联布局：
+ * - 缩放态（scale≠1）：清空内联样式交回 CSS `100dvh`；
+ * - 未相对 `#root` 缩小（桌面、空闲态、WKWebView `resizes-content`、或 Safari 工具栏回弹后）：
+ *   清空 `height` 与 `transform`，实时贴合 `#root { height: 100dvh }`，绝不写死过期像素高度，
+ *   也不让残余 `offsetTop` 把底栏推出 `#root { overflow: hidden }` 裁切区之外；
+ * - 键盘弹出导致 `vv.height < containerHeight`（iOS Safari overlay 模式）：
+ *   将高度钉为 `vv.height`，并把 `translateY(offsetTop)` 严格钳制在 `[0, containerHeight - vv.height]`
+ *   以内，确保底边永不越过 `#root`；若无聚焦输入框且已进入落稳复核阶段，则清零 `transform` 并复位文档滚动。
+ */
+export function computeVisualViewportShellLayout(input: VisualViewportShellInput): VisualViewportShellLayout {
+  if (Math.abs(input.visualScale - 1) > SCALE_TOLERANCE) {
+    return { height: '', transform: '', shouldResetScroll: false };
+  }
+
+  if (!Number.isFinite(input.visualHeight) || input.visualHeight <= 0) {
+    return { height: '', transform: '', shouldResetScroll: !input.hasFocusedEditable };
+  }
+
+  const effectiveContainerHeight = input.containerHeight > 0 ? input.containerHeight : input.innerHeight;
+  const roundedVisualHeight = Math.round(input.visualHeight);
+  const rawOffsetTop = Number.isFinite(input.visualOffsetTop) ? input.visualOffsetTop : 0;
+
+  if (effectiveContainerHeight <= 0 || input.visualHeight >= effectiveContainerHeight - HEIGHT_MATCH_EPSILON_PX) {
+    return {
+      height: '',
+      transform: '',
+      shouldResetScroll: !input.hasFocusedEditable
+    };
+  }
+
+  const maxOffset = Math.max(0, effectiveContainerHeight - input.visualHeight);
+  const suppressStaleOffset = !input.hasFocusedEditable && Boolean(input.settledDismissal);
+  const clampedOffset = suppressStaleOffset
+    ? 0
+    : Math.round(Math.max(0, Math.min(rawOffsetTop, maxOffset)));
+
+  return {
+    height: `${roundedVisualHeight}px`,
+    transform: clampedOffset > OFFSET_TOP_EPSILON_PX ? `translateY(${clampedOffset}px)` : '',
+    shouldResetScroll: !input.hasFocusedEditable
+  };
+}
+
+/**
+ * 清除 iOS Safari 聚焦/收起软键盘后残留的根文档滚动与视觉视口偏移。
+ * 仅在存在非零滚动或显式 `force`（如残留 `visualViewport.offsetTop > 0`）时调用 `scrollTo(0, 0)`，
+ * 避免稳态下产生多余 scroll 事件。
+ */
+export function resetDocumentScroll(
+  win: Pick<Window, 'scrollX' | 'scrollY' | 'pageXOffset' | 'pageYOffset' | 'scrollTo'> | undefined = typeof window === 'undefined' ? undefined : window,
+  doc: Pick<Document, 'documentElement' | 'body'> | undefined = typeof document === 'undefined' ? undefined : document,
+  force = false
+): boolean {
+  let reset = false;
+  if (win) {
+    const scrollX = win.scrollX ?? win.pageXOffset ?? 0;
+    const scrollY = win.scrollY ?? win.pageYOffset ?? 0;
+    if (force || scrollX !== 0 || scrollY !== 0) {
+      reset = true;
+      try {
+        win.scrollTo(0, 0);
+      } catch {
+        // Ignore in synthetic environments (e.g. jsdom) where window.scrollTo is unimplemented.
+      }
+    }
+  }
+  const docEl = doc?.documentElement;
+  if (docEl && (docEl.scrollTop !== 0 || docEl.scrollLeft !== 0)) {
+    docEl.scrollTop = 0;
+    docEl.scrollLeft = 0;
+    reset = true;
+  }
+  const body = doc?.body;
+  if (body && (body.scrollTop !== 0 || body.scrollLeft !== 0)) {
+    body.scrollTop = 0;
+    body.scrollLeft = 0;
+    reset = true;
+  }
+  return reset;
+}
+
+function hasConnectedFocusedEditable(doc: Document): boolean {
+  const active = doc.activeElement;
+  return isEditableElement(active) && active.isConnected;
+}
 
 /**
  * 把根容器钉在「可视视口」上，返回需要挂到该容器上的 ref。
  *
  * 各容器对软键盘的处理分两类：
  * - overlay 模式（iOS Safari）：键盘浮在 layout viewport 之上，layout 不缩小（100dvh 仍是全高），
- *   但 visualViewport 变矮并整体上推（height 缩小、offsetTop > 0）。此时必须用 vv.height 锁根容器
- *   高度、translateY(offsetTop) 跟随上推，否则整页可橡皮筋滚动且 composer 与键盘之间空出一条。
- * - resize 模式（多数 App 内置 WebView，如飞书 WKWebView）：键盘弹起时容器自己把 layout viewport
- *   缩小，clientHeight 与 vv.height 一起变小、offsetTop 为 0，100dvh 已正确收缩。此时按规则写进去
- *   的 height 恰好就是 100dvh，transform 为 0，与不干预等价。
- *
- * 因此不需要（也刻意不做）「是否处于 overlay」的二选一判定：无键盘时两套来源数值本来就相等，
- * 键盘动画期间逐帧判定反而会在两套来源之间跳一帧，整页连顶栏一起抖。这里只保留 scale≈1 这道闸——
- * 缩放状态下 vv.height 是「缩放后的 layout px」，与 clientHeight 不同基准，写进去会整体错位，
- * 这时清掉内联样式交回 CSS 100dvh。
+ *   但 visualViewport 变矮并整体上推（height 缩小、offsetTop > 0）。此时用 vv.height 锁根容器高度、
+ *   钳制后的 translateY(offsetTop) 跟随上推，防止整页橡皮筋滚动或 composer 与键盘间留空。
+ * - resize 模式（多数 App 内置 WebView，如飞书 WKWebView）以及空闲 / 收起键盘态：
+ *   vv.height 与 `#root`（100dvh）一致，此时清空内联 `height` 与 `transform`，彻底交回 CSS `100dvh`，
+ *   避免写死过期像素高度或残留 `translateY(offsetTop)` / `window.scrollY` 把底部导航推出可视区。
  *
  * 写入方式必须是事件回调里的命令式 style 赋值，不能走 useState：
- * setState 会让整个 App 重渲染，而渲染由 Scheduler 调度（MessageChannel），
- * 会落在键盘动画的下一帧之后，根容器跟不上 OS 的动画，表现就是顶栏先滚出去再被拽回来。
- * 命令式赋值在同一帧内生效，且不触发任何 React 工作。
+ * setState 会让整个 App 重渲染，落在键盘动画下一帧之后；命令式赋值在同一帧内生效，零 React 开销。
  *
  * 调用方必须保证该容器不带受 React 管理的 style（否则重渲染会覆盖这里的赋值）。
- *
- * ahooks 的 useEventListener target 类型不覆盖 VisualViewport，这里直接手写订阅。
  */
-export function useVisualViewportShell<T extends HTMLElement>() {
-  const ref = useRef<T | null>(null);
+export function useVisualViewportShell<T extends HTMLElement>(
+  options?: UseVisualViewportShellOptions
+): RefCallback<T> {
+  const [element, setElement] = useState<T | null>(null);
+  const scheduleRecoveryRef = useRef<(() => void) | null>(null);
+
+  const ref = useCallback<RefCallback<T>>(node => {
+    setElement(node);
+  }, []);
 
   useEffect(() => {
-    const element = ref.current;
+    if (!element || typeof window === 'undefined' || typeof document === 'undefined') {
+      scheduleRecoveryRef.current = null;
+      return;
+    }
+
     const vv = window.visualViewport;
-    if (!element || !vv) return;
-    const sync = () => {
-      if (Math.abs(vv.scale - 1) > SCALE_TOLERANCE) {
-        element.style.height = '';
-        element.style.transform = '';
-        return;
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    let rafId: number | undefined;
+    let syncing = false;
+
+    const clearRecoveryTimers = () => {
+      if (rafId !== undefined) {
+        cancelAnimationFrame(rafId);
+        rafId = undefined;
       }
-      element.style.height = `${vv.height}px`;
-      element.style.transform = `translateY(${vv.offsetTop}px)`;
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
     };
-    sync();
-    // height 与 offsetTop 的变化分别伴随 resize / scroll 两个事件，都要订阅。
-    vv.addEventListener('resize', sync);
-    vv.addEventListener('scroll', sync);
+
+    const applySync = (settledDismissal: boolean) => {
+      if (syncing) return;
+      syncing = true;
+      try {
+        const focusedEditable = hasConnectedFocusedEditable(document);
+        if (!vv) {
+          if (element.style.height !== '') element.style.height = '';
+          if (element.style.transform !== '') element.style.transform = '';
+          if (!focusedEditable) resetDocumentScroll(window, document);
+          return;
+        }
+
+        const containerHeight = element.parentElement?.clientHeight || window.innerHeight;
+        const layout = computeVisualViewportShellLayout({
+          visualHeight: vv.height,
+          visualOffsetTop: vv.offsetTop,
+          visualScale: vv.scale,
+          containerHeight,
+          innerHeight: window.innerHeight,
+          hasFocusedEditable: focusedEditable,
+          settledDismissal
+        });
+
+        if (element.style.height !== layout.height) element.style.height = layout.height;
+        if (element.style.transform !== layout.transform) element.style.transform = layout.transform;
+
+        if (layout.shouldResetScroll) {
+          const hasResidualOffset = Number.isFinite(vv.offsetTop) && vv.offsetTop > OFFSET_TOP_EPSILON_PX;
+          resetDocumentScroll(window, document, hasResidualOffset);
+        }
+      } finally {
+        syncing = false;
+      }
+    };
+
+    const scheduleSettledRecovery = () => {
+      clearRecoveryTimers();
+      applySync(false);
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(() => {
+          rafId = undefined;
+          applySync(false);
+        });
+      }
+      for (let i = 0; i < SETTLED_RECOVERY_DELAYS_MS.length; i += 1) {
+        const delay = SETTLED_RECOVERY_DELAYS_MS[i]!;
+        const isSettledPass = i >= 1;
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          applySync(isSettledPass);
+        }, delay);
+        timers.add(timer);
+      }
+    };
+
+    scheduleRecoveryRef.current = scheduleSettledRecovery;
+
+    const onViewportEvent = () => {
+      applySync(false);
+      // 若此时已无聚焦输入框但 iOS 仍留有高度差或非零 offsetTop，安排一次落稳兜底复核。
+      if (vv && !hasConnectedFocusedEditable(document)) {
+        const containerHeight = element.parentElement?.clientHeight || window.innerHeight;
+        const hasResidual = vv.height < containerHeight - HEIGHT_MATCH_EPSILON_PX || vv.offsetTop > OFFSET_TOP_EPSILON_PX;
+        if (hasResidual && timers.size === 0) {
+          const timer = setTimeout(() => {
+            timers.delete(timer);
+            applySync(true);
+          }, SETTLED_RECOVERY_DELAYS_MS[1]);
+          timers.add(timer);
+        }
+      }
+    };
+
+    const onFocusIn = () => {
+      if (hasConnectedFocusedEditable(document)) {
+        clearRecoveryTimers();
+      }
+      applySync(false);
+    };
+
+    const onFocusOut = () => {
+      scheduleSettledRecovery();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        scheduleSettledRecovery();
+      }
+    };
+
+    applySync(false);
+    // height 与 offsetTop 的变化分别伴随 resize / scroll 两个事件；同时监听窗口、失焦与导航恢复事件。
+    vv?.addEventListener('resize', onViewportEvent, { passive: true });
+    vv?.addEventListener('scroll', onViewportEvent, { passive: true });
+    window.addEventListener('resize', onViewportEvent, { passive: true });
+    window.addEventListener('orientationchange', scheduleSettledRecovery, { passive: true });
+    window.addEventListener('pageshow', scheduleSettledRecovery, { passive: true });
+    window.addEventListener('popstate', scheduleSettledRecovery, { passive: true });
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('focusout', onFocusOut, true);
+
     return () => {
-      vv.removeEventListener('resize', sync);
-      vv.removeEventListener('scroll', sync);
+      scheduleRecoveryRef.current = null;
+      clearRecoveryTimers();
+      vv?.removeEventListener('resize', onViewportEvent);
+      vv?.removeEventListener('scroll', onViewportEvent);
+      window.removeEventListener('resize', onViewportEvent);
+      window.removeEventListener('orientationchange', scheduleSettledRecovery);
+      window.removeEventListener('pageshow', scheduleSettledRecovery);
+      window.removeEventListener('popstate', scheduleSettledRecovery);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      document.removeEventListener('focusin', onFocusIn, true);
+      document.removeEventListener('focusout', onFocusOut, true);
       element.style.height = '';
       element.style.transform = '';
     };
-  }, []);
+  }, [element]);
+
+  const resetKey = options?.resetKey;
+  const prevResetKeyRef = useRef(resetKey);
+  useEffect(() => {
+    if (prevResetKeyRef.current === resetKey) return;
+    prevResetKeyRef.current = resetKey;
+    scheduleRecoveryRef.current?.();
+  }, [resetKey]);
 
   return ref;
 }

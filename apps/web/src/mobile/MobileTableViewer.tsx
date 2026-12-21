@@ -49,7 +49,7 @@ export const MobileTableViewer = memo(function MobileTableViewer() {
       role="dialog"
       aria-modal="true"
       aria-label={L('全屏表格查看器', 'Fullscreen table viewer')}
-      className="ui-phone-cover fixed inset-0 z-[85] flex flex-col bg-canvas text-zinc-900"
+      className="ui-phone-cover absolute inset-0 z-[85] flex flex-col bg-canvas text-zinc-900"
     >
       <header className="ui-phone-topbar flex shrink-0 items-center justify-between border-b border-zinc-200 px-2">
         <button
