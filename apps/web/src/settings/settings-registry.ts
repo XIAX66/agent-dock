@@ -760,7 +760,7 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     category: 'capabilities',
     section: 'output-plugins',
     fieldAnchor: 'output-plugins-center',
-    keywords: ['交互插件', '输出插件', '插件中心', '询问卡', '确认卡', '富文本', '指标', '时间轴', 'xml', 'metrics', 'steps', 'kpi', 'rich-blocks', '插件', 'chajian', 'jiaohuchajian', 'chajianzhongxin', 'xunwenka', 'querenka', 'fuwenben', 'cj', 'jhcj', 'askuserquestion', 'confirm', 'plugin', 'plugins', 'output']
+    keywords: ['交互插件', '输出插件', '插件中心', '询问卡', '确认卡', '富文本', '生成式视图', '图表', '交互视图', '指标', '时间轴', 'xml', 'metrics', 'steps', 'kpi', 'rich-blocks', 'genui', 'gen-ui', 'openui', 'a2ui', 'echarts', 'chart', '插件', 'chajian', 'jiaohuchajian', 'chajianzhongxin', 'xunwenka', 'querenka', 'fuwenben', 'cj', 'jhcj', 'askuserquestion', 'confirm', 'plugin', 'plugins', 'output']
   },
   {
     id: 'output-plugins-reload',

@@ -25,6 +25,7 @@ import {
   declarativeInteractionFieldSchema,
   DEFAULT_ASK_USER_QUESTION_CONFIG,
   isAskUserQuestionSkipped,
+  isOutputPluginSupportedOnChannel,
   isSessionOrchestratorActive,
   normalizeGlobalOutputPluginsConfig,
   normalizeOutputPluginId,
@@ -35,6 +36,7 @@ import {
   parseConfirmActionInteraction,
   parseDeclarativeInteraction,
   resolveOutputPluginEnabled,
+  resolvePluginChannelUnsupportedNotice,
   resolvePluginDisabledNotice,
   resolvePluginPromptInstruction,
   RuntimeError,
@@ -49,6 +51,7 @@ import {
   type DeclarativeInteractionField,
   type DeclarativeOutputPluginInteractionPayload,
   type OutputPluginCatalogItem,
+  type OutputPluginChannel,
   type OutputPluginDefinition,
   type OutputPluginInteractionSource,
   type OutputPluginLoadWarning,
@@ -104,6 +107,12 @@ export interface OutputPluginServiceOptions {
   env?: NodeJS.ProcessEnv;
   /** 单测或嵌入场景可关闭启动自动扫描本机 `~/.agentdock/output-plugins`。 */
   disableLocalPlugins?: boolean;
+  /** 可选：解析当前会话/本轮的目标投递通道（如飞书入站触发跨端会话时返回 `'lark'`），用于按通道护栏跳过不支持的插件提示词。 */
+  resolveTurnChannel?: (
+    session: Pick<Session, 'id' | 'source'>,
+    origin?: string,
+    context?: { taskId?: string }
+  ) => OutputPluginChannel | undefined;
 }
 
 export interface OutputPluginsGlobalState {
@@ -302,7 +311,7 @@ function buildInteractivePluginsReminder(plugins: ReadonlyArray<OutputPluginDefi
 
 export class OutputPluginService {
   readonly registry: OutputPluginRegistry;
-  private readonly sessionPluginStates = new Map<string, Map<string, 'enabled' | 'disabled'>>();
+  private readonly sessionPluginStates = new Map<string, Map<string, 'enabled' | 'disabled' | 'channel_suppressed'>>();
   private readonly sessionContextUsage = new Map<string, { peakUsed: number; lastUsed: number; lastSeenSeq: number }>();
   private readonly sessionReminderState = new Map<string, { turnsSinceActivePrompt: number; baselineUsedTokens: number }>();
   private readonly inFlightInteractions = new Set<string>();
@@ -453,10 +462,23 @@ export class OutputPluginService {
     const stateMap = this.sessionPluginStates.get(sessionId);
     if (!stateMap) return;
     for (const [pluginId, state] of [...stateMap.entries()]) {
-      if (state === 'enabled') {
+      if (state === 'enabled' || state === 'channel_suppressed') {
         stateMap.delete(pluginId);
       }
     }
+  }
+
+  private resolveEffectiveChannel(
+    session: Pick<Session, 'id' | 'source'>,
+    origin?: string,
+    context?: { taskId?: string; channel?: OutputPluginChannel }
+  ): OutputPluginChannel {
+    if (context?.channel) return context.channel;
+    if (session.source === 'lark') return 'lark';
+    if (origin === 'lark' || origin === 'emoji') return 'lark';
+    const resolved = this.options.resolveTurnChannel?.(session, origin, context);
+    if (resolved) return resolved;
+    return 'web';
   }
 
   /**
@@ -526,13 +548,14 @@ export class OutputPluginService {
    */
   async initialSystemPromptForSession(
     session: Pick<Session, 'id' | 'source' | 'askUserQuestionEnabled' | 'outputPlugins'>,
-    options?: { markInjected?: boolean }
+    options?: { markInjected?: boolean; channel?: OutputPluginChannel }
   ): Promise<string | undefined> {
     if (session.source && NON_INTERACTIVE_SESSION_SOURCES.has(session.source)) return undefined;
     const globalState = await this.globalState();
     const plugins = this.registry.list();
     if (!plugins.length) return undefined;
 
+    const effectiveChannel = this.resolveEffectiveChannel(session, undefined, { channel: options?.channel });
     const markInjected = options?.markInjected !== false;
     let sessionMap = markInjected ? this.sessionPluginStates.get(session.id) : undefined;
     let markedInteractive = false;
@@ -545,6 +568,10 @@ export class OutputPluginService {
         legacySessionAskEnabled: session.askUserQuestionEnabled
       });
       if (!enabled) continue;
+      if (!isOutputPluginSupportedOnChannel(plugin, effectiveChannel)) {
+        // 通道不支持该插件（如飞书通道不支持 GenUI）：不向模型注入语法说明，避免输出无法渲染的裸 DSL。
+        continue;
+      }
       if (markInjected) {
         if (!sessionMap) sessionMap = this.ensureSessionStateMap(session.id);
         sessionMap.set(plugin.id, 'enabled');
@@ -560,13 +587,15 @@ export class OutputPluginService {
   }
 
   /**
-   * 按需向交互式会话注入所有已启用插件的纯 XML 协议指导（关闭的插件零 Token 消耗）。
+   * 按需向交互式会话注入所有已启用且受当前通道支持的插件协议指导（关闭或通道不支持的插件零语法 Token 消耗）。
+   * 若跨端会话此前在 Web 端注入过仅 Web 插件（如 GenUI），切到飞书轮次时自动下发一次性通道护栏提醒，阻止模型输出裸 DSL。
    * 仅作用于实际提交给 Agent 的文本，不改变用户时间线展示内容。
    */
   async promptForSession(
     session: Pick<Session, 'id' | 'source' | 'askUserQuestionEnabled' | 'outputPlugins'>,
     prompt: string,
-    origin?: string
+    origin?: string,
+    context?: { taskId?: string; channel?: OutputPluginChannel }
   ): Promise<string> {
     if (session.source && NON_INTERACTIVE_SESSION_SOURCES.has(session.source)) return prompt;
     if (origin && NON_INTERACTIVE_TURN_ORIGINS.has(origin)) return prompt;
@@ -577,6 +606,7 @@ export class OutputPluginService {
     const plugins = this.registry.list();
     if (!plugins.length) return prompt;
 
+    const effectiveChannel = this.resolveEffectiveChannel(session, origin, context);
     let sessionMap = this.sessionPluginStates.get(session.id);
     const prefixes: string[] = [];
     const enabledInteractivePlugins: OutputPluginDefinition[] = [];
@@ -589,9 +619,10 @@ export class OutputPluginService {
         sessionOverrides: session.outputPlugins,
         legacySessionAskEnabled: session.askUserQuestionEnabled
       });
+      const supportedOnChannel = isOutputPluginSupportedOnChannel(plugin, effectiveChannel);
       const previous = sessionMap?.get(plugin.id);
 
-      if (enabled) {
+      if (enabled && supportedOnChannel) {
         if (plugin.capabilities.interactive) {
           enabledInteractivePlugins.push(plugin);
         }
@@ -605,10 +636,22 @@ export class OutputPluginService {
           prefixes.push(guidance);
           if (plugin.capabilities.interactive) injectedFullInteractive = true;
         }
+      } else if (enabled && !supportedOnChannel) {
+        // 当前通道不支持该插件（如飞书通道不支持 GenUI）：
+        // - 若此前从未在 Web 注入过，保持静默零 Token 注入；
+        // - 若此前在 Web 端已注入过该插件语法，切到飞书时发一次性通道护栏提醒，避免模型继续输出裸代码块。
+        if (previous === 'enabled') {
+          if (!sessionMap) sessionMap = this.ensureSessionStateMap(session.id);
+          sessionMap.set(plugin.id, 'channel_suppressed');
+          const notice = resolvePluginChannelUnsupportedNotice(plugin, effectiveChannel).trim();
+          if (notice) prefixes.push(notice);
+        }
       } else if (previous === 'enabled') {
         sessionMap!.set(plugin.id, 'disabled');
         const notice = resolvePluginDisabledNotice(plugin).trim();
         if (notice) prefixes.push(notice);
+      } else if (previous === 'channel_suppressed') {
+        sessionMap!.set(plugin.id, 'disabled');
       }
     }
 
@@ -673,10 +716,10 @@ export class OutputPluginService {
     }
   }
 
-  private ensureSessionStateMap(sessionId: string): Map<string, 'enabled' | 'disabled'> {
+  private ensureSessionStateMap(sessionId: string): Map<string, 'enabled' | 'disabled' | 'channel_suppressed'> {
     const existing = this.sessionPluginStates.get(sessionId);
     if (existing) return existing;
-    const created = new Map<string, 'enabled' | 'disabled'>();
+    const created = new Map<string, 'enabled' | 'disabled' | 'channel_suppressed'>();
     this.sessionPluginStates.set(sessionId, created);
     if (this.sessionPluginStates.size > 5_000) {
       const oldest = this.sessionPluginStates.keys().next().value;

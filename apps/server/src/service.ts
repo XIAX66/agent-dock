@@ -172,10 +172,22 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       if (isStewardSession(session)) return prompt;
       const withTools = await agentTools.promptForSession(session, prompt);
       const withAssistant = assistant ? await assistant.composePrompt(session, withTools, origin, context) : withTools;
-      return outputPlugins ? outputPlugins.promptForSession(session, withAssistant, origin) : withAssistant;
+      return outputPlugins ? outputPlugins.promptForSession(session, withAssistant, origin, { taskId: context?.taskId }) : withAssistant;
     }
   });
-  outputPlugins = new OutputPluginService({ config: repos.config, channelMappings: repos.channelMappings, runtime, env });
+  outputPlugins = new OutputPluginService({
+    config: repos.config,
+    channelMappings: repos.channelMappings,
+    runtime,
+    env,
+    resolveTurnChannel: (session, origin, context) => {
+      if (session.source === 'lark' || origin === 'lark' || origin === 'emoji') return 'lark';
+      if (context?.taskId && larkTurnTracker.isLarkOwnedTask(context.taskId)) return 'lark';
+      if (larkTurnTracker.isLarkSendActive(session.id)) return 'lark';
+      if (larkTurnTracker.getActiveSessionReplyContext(session.id)?.channel === 'lark') return 'lark';
+      return undefined;
+    }
+  });
   askUserQuestion = new AskUserQuestionService({ config: repos.config, channelMappings: repos.channelMappings, runtime, outputPlugins });
   let app: Awaited<ReturnType<typeof buildApp>> | undefined;
   let schedules: ScheduleService | undefined;

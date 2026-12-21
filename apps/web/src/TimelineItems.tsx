@@ -3,6 +3,7 @@ import { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode 
 import { QueryClientContext } from '@tanstack/react-query';
 import {
   BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
+  BUILTIN_GEN_UI_PLUGIN_ID,
   BUILTIN_RICH_BLOCKS_PLUGIN_ID,
   defaultOutputPluginRegistry,
   isAssistantReplyOrigin,
@@ -379,11 +380,12 @@ function sameStringSet(a?: ReadonlySet<string>, b?: ReadonlySet<string>): boolea
   return true;
 }
 
-function ActivitySteps({ steps, ongoing, replay, sessionId, activeStepId, askUserQuestionXmlEnabled = true, outputPluginRegistry = defaultOutputPluginRegistry, enabledOutputPluginIds, reservePending = false, pending = false, pendingLabel, onOpenLiveTerminal }: { steps: ActivityStep[]; ongoing: boolean; replay: boolean; sessionId: string | undefined; activeStepId?: string; askUserQuestionXmlEnabled?: boolean; outputPluginRegistry?: OutputPluginRegistry; enabledOutputPluginIds?: ReadonlySet<string>; /** 留出「处理中」这一行的位置，即便此刻不显示。 */ reservePending?: boolean; pending?: boolean; pendingLabel?: string; onOpenLiveTerminal?(): void }) {
+function ActivitySteps({ steps, ongoing, replay, sessionId, activeStepId, askUserQuestionXmlEnabled = true, outputPluginRegistry = defaultOutputPluginRegistry, enabledOutputPluginIds, reservePending = false, pending = false, pendingLabel, onOpenLiveTerminal, genUiFollowUpDisabled = false, genUiFollowUpDisabledReason, onGenUiFollowUp }: { steps: ActivityStep[]; ongoing: boolean; replay: boolean; sessionId: string | undefined; activeStepId?: string; askUserQuestionXmlEnabled?: boolean; outputPluginRegistry?: OutputPluginRegistry; enabledOutputPluginIds?: ReadonlySet<string>; /** 留出「处理中」这一行的位置，即便此刻不显示。 */ reservePending?: boolean; pending?: boolean; pendingLabel?: string; onOpenLiveTerminal?(): void; genUiFollowUpDisabled?: boolean; genUiFollowUpDisabledReason?: string; onGenUiFollowUp?(message: string): void }) {
   const last = steps.at(-1);
   const slot = reservePending || pending;
   const effectiveEnabledIds = resolveEffectivePluginIds(enabledOutputPluginIds, askUserQuestionXmlEnabled);
   const enableRichBlocks = effectiveEnabledIds.has(BUILTIN_RICH_BLOCKS_PLUGIN_ID);
+  const enableGenUi = effectiveEnabledIds.has(BUILTIN_GEN_UI_PLUGIN_ID);
   return <div className="relative">
     {/* 留空的「处理中」行不画竖线，竖线照旧止于最后一步。 */}
     <span aria-hidden="true" className={`absolute left-2 top-2 w-px bg-zinc-200 ${slot && !pending ? 'bottom-11' : 'bottom-3'}`}/>
@@ -400,12 +402,12 @@ function ActivitySteps({ steps, ongoing, replay, sessionId, activeStepId, askUse
           const plugin = outputPluginRegistry.get(split.pluginId);
           const placeholderTitle = split.kind === 'pending' ? split.partialTitle : plugin?.getTitle?.(split.spec);
           return <div key={step.id} data-search-step-id={step.id} className="relative pl-6">
-            {split.proseText && <AssistantMarkdown text={split.proseText} active={false} replay={replay} sessionId={sessionId} enableRichBlocks={enableRichBlocks}/>}
+            {split.proseText && <AssistantMarkdown text={split.proseText} active={false} replay={replay} sessionId={sessionId} enableRichBlocks={enableRichBlocks} enableGenUi={enableGenUi} genUiFollowUpDisabled={genUiFollowUpDisabled} genUiFollowUpDisabledReason={genUiFollowUpDisabledReason} onGenUiFollowUp={onGenUiFollowUp}/>}
             {plugin && defaultWebOutputPluginRendererRegistry.renderStreamingPlaceholder(plugin, placeholderTitle)}
           </div>;
         }
       }
-      return <div key={step.id} data-search-step-id={step.id} className="relative pl-6"><AssistantMarkdown text={rawText} active={streaming} replay={replay || !streaming} sessionId={sessionId} enableRichBlocks={enableRichBlocks}/></div>;
+      return <div key={step.id} data-search-step-id={step.id} className="relative pl-6"><AssistantMarkdown text={rawText} active={streaming} replay={replay || !streaming} sessionId={sessionId} enableRichBlocks={enableRichBlocks} enableGenUi={enableGenUi} genUiFollowUpDisabled={genUiFollowUpDisabled} genUiFollowUpDisabledReason={genUiFollowUpDisabledReason} onGenUiFollowUp={onGenUiFollowUp}/></div>;
     })}
     {slot && <div aria-hidden={pending ? undefined : true} className="relative min-h-8 py-1 text-[13px] text-zinc-400">
       {pending && <div className="ui-timeline-item flex min-h-6 items-center pl-6">
@@ -416,7 +418,7 @@ function ActivitySteps({ steps, ongoing, replay, sessionId, activeStepId, askUse
   </div>;
 }
 
-export const ActivityPanel = memo(function ActivityPanel({ groups, ongoing, replay = false, sessionId, hasAnswer = false, taskStatus = 'running', sessionState, modelLabel, startedAt, completedAt, forceOpen = false, activeStepId, askUserQuestionXmlEnabled = true, outputPluginRegistry = defaultOutputPluginRegistry, enabledOutputPluginIds, onOpenLiveTerminal }: { groups: TimelineActivityGroup[]; ongoing: boolean; /** 首屏 payload 渲染出来的行：其中的流式文本不做重播动画。 */ replay?: boolean; sessionId: string | undefined; hasAnswer?: boolean; taskStatus?: string; sessionState?: string; modelLabel: string; startedAt?: string; completedAt?: string; forceOpen?: boolean; activeStepId?: string; askUserQuestionXmlEnabled?: boolean; outputPluginRegistry?: OutputPluginRegistry; enabledOutputPluginIds?: ReadonlySet<string>; onOpenLiveTerminal?(): void }) {
+export const ActivityPanel = memo(function ActivityPanel({ groups, ongoing, replay = false, sessionId, hasAnswer = false, taskStatus = 'running', sessionState, modelLabel, startedAt, completedAt, forceOpen = false, activeStepId, askUserQuestionXmlEnabled = true, outputPluginRegistry = defaultOutputPluginRegistry, enabledOutputPluginIds, onOpenLiveTerminal, genUiFollowUpDisabled = false, genUiFollowUpDisabledReason, onGenUiFollowUp }: { groups: TimelineActivityGroup[]; ongoing: boolean; /** 首屏 payload 渲染出来的行：其中的流式文本不做重播动画。 */ replay?: boolean; sessionId: string | undefined; hasAnswer?: boolean; taskStatus?: string; sessionState?: string; modelLabel: string; startedAt?: string; completedAt?: string; forceOpen?: boolean; activeStepId?: string; askUserQuestionXmlEnabled?: boolean; outputPluginRegistry?: OutputPluginRegistry; enabledOutputPluginIds?: ReadonlySet<string>; onOpenLiveTerminal?(): void; genUiFollowUpDisabled?: boolean; genUiFollowUpDisabledReason?: string; onGenUiFollowUp?(message: string): void }) {
   const L = useBi();
   const locale = useLocale();
   const steps = useMemo(() => buildActivitySteps(groups), [groups]);
@@ -447,7 +449,7 @@ export const ActivityPanel = memo(function ActivityPanel({ groups, ongoing, repl
   if (ongoing) return <section aria-live="polite" aria-label={L(`${modelLabel} 执行过程`, `${modelLabel} trace`)} className="my-3">
     {/* 当前有思考/工具/正文在跑时，「处理中」占位行不显示；耗时挪到过程区右上角，仍然每秒刷新。 */}
     {!idle && elapsed && <div className="mb-1 flex justify-end pr-1 text-[11px] tabular-nums text-zinc-400">{L("已用时", "Elapsed")} {elapsed}</div>}
-    <ActivitySteps steps={steps} ongoing replay={replay} sessionId={sessionId} activeStepId={activeStepId} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginRegistry={outputPluginRegistry} enabledOutputPluginIds={enabledOutputPluginIds} reservePending={reservePending} pending={idle} pendingLabel={resolveActivityPendingLabel(steps.length === 0 ? sessionState : undefined, elapsed, locale)} onOpenLiveTerminal={onOpenLiveTerminal}/>
+    <ActivitySteps steps={steps} ongoing replay={replay} sessionId={sessionId} activeStepId={activeStepId} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginRegistry={outputPluginRegistry} enabledOutputPluginIds={enabledOutputPluginIds} reservePending={reservePending} pending={idle} pendingLabel={resolveActivityPendingLabel(steps.length === 0 ? sessionState : undefined, elapsed, locale)} onOpenLiveTerminal={onOpenLiveTerminal} genUiFollowUpDisabled={genUiFollowUpDisabled} genUiFollowUpDisabledReason={genUiFollowUpDisabledReason} onGenUiFollowUp={onGenUiFollowUp}/>
   </section>;
 
   // 结束后：中间过程全部收进一行「已处理 xx」，只留最终输出；点开才看完整过程。
@@ -464,7 +466,7 @@ export const ActivityPanel = memo(function ActivityPanel({ groups, ongoing, repl
         {statusText && <span className={`text-[12px] ${statusTone}`}>{statusText}</span>}
         <ChevronRight size={13} className={`ml-auto shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${open ? 'rotate-90' : ''}`}/>
       </button>
-      <Disclosure open={open}><div className="pb-1 pt-1"><ActivitySteps steps={steps} ongoing={false} replay sessionId={sessionId} activeStepId={activeStepId} outputPluginRegistry={outputPluginRegistry} enabledOutputPluginIds={enabledOutputPluginIds} onOpenLiveTerminal={onOpenLiveTerminal}/></div></Disclosure>
+      <Disclosure open={open}><div className="pb-1 pt-1"><ActivitySteps steps={steps} ongoing={false} replay sessionId={sessionId} activeStepId={activeStepId} outputPluginRegistry={outputPluginRegistry} enabledOutputPluginIds={enabledOutputPluginIds} onOpenLiveTerminal={onOpenLiveTerminal} genUiFollowUpDisabled={genUiFollowUpDisabled} genUiFollowUpDisabledReason={genUiFollowUpDisabledReason} onGenUiFollowUp={onGenUiFollowUp}/></div></Disclosure>
     </div>}
     {steps.length === 0 && elapsed && <div className="ui-timeline-item my-3 flex min-h-8 items-center gap-2 text-[13px] text-zinc-500"><StatusIcon size={14} className={`shrink-0 ${statusTone}`}/><span className="whitespace-nowrap">{L("已处理", "Done")} {elapsed}</span>{statusText && <span className={`text-[12px] ${statusTone}`}>{statusText}</span>}</div>}
     {missingFinal && <div role="status" className="ui-timeline-item my-4 flex items-center gap-2 text-[13px] text-zinc-500">{failed ? <CircleX size={14} className="text-red-500"/> : interrupted ? <CircleStop size={14} className="text-zinc-400"/> : <MessageSquare size={14} className={incomplete ? 'text-amber-500' : 'text-zinc-400'}/>}<span>{missingFinalText}</span></div>}
@@ -476,6 +478,9 @@ export const ActivityPanel = memo(function ActivityPanel({ groups, ongoing, repl
   && prev.askUserQuestionXmlEnabled === next.askUserQuestionXmlEnabled
   && prev.outputPluginRegistry === next.outputPluginRegistry
   && prev.onOpenLiveTerminal === next.onOpenLiveTerminal
+  && prev.genUiFollowUpDisabled === next.genUiFollowUpDisabled
+  && prev.genUiFollowUpDisabledReason === next.genUiFollowUpDisabledReason
+  && prev.onGenUiFollowUp === next.onGenUiFollowUp
   && sameStringSet(prev.enabledOutputPluginIds, next.enabledOutputPluginIds)
   && prev.groups.length === next.groups.length
   && prev.groups.every((group, index) => group.id === next.groups[index]!.id && groupRenderSignature(group) === groupRenderSignature(next.groups[index]!)));
@@ -932,6 +937,7 @@ export const TimelineItem = memo(function TimelineItem({
   onSubmitAskAnswer,
   onSkipAskQuestion,
   onInteractOutputPlugin,
+  onGenUiFollowUp,
   sessionCwd,
   onOpenLiveTerminal,
   onResolveHerderPermission,
@@ -969,6 +975,7 @@ export const TimelineItem = memo(function TimelineItem({
   onSubmitAskAnswer?(spec: AskUserQuestionSpec, answers: AskUserQuestionAnswerItem[]): void | Promise<void>;
   onSkipAskQuestion?(spec: AskUserQuestionSpec): void | Promise<void>;
   onInteractOutputPlugin?(plugin: OutputPluginMetadata, spec: unknown, input: unknown): void | Promise<void>;
+  onGenUiFollowUp?(message: string): void;
   sessionCwd?: string;
   onOpenLiveTerminal?(): void;
   onResolveHerderPermission?(permissionId: string, approved: boolean): void | Promise<void>;
@@ -1212,13 +1219,14 @@ export const TimelineItem = memo(function TimelineItem({
   const turnPaperPath = turnPaperPathProp ?? fallbackPaperRef?.paperPath;
   const effectiveEnabledIds = resolveEffectivePluginIds(enabledOutputPluginIds, askUserQuestionXmlEnabled);
   const enableRichBlocks = effectiveEnabledIds.has(BUILTIN_RICH_BLOCKS_PLUGIN_ID);
+  const enableGenUi = effectiveEnabledIds.has(BUILTIN_GEN_UI_PLUGIN_ID);
   if (effectiveEnabledIds.size > 0 && (final || streaming)) {
     const split = outputPluginRegistry.splitStreamingOutput(rawAssistantText, streaming, effectiveEnabledIds);
     if (split.kind === 'pending') {
       const plugin = outputPluginRegistry.get(split.pluginId);
       if (plugin) {
         return <>
-          {split.proseText && <AssistantMarkdown text={split.proseText} active={false} replay={settled} final={final} animateEnter={replay} assistantLabel={assistantLabel} sessionId={sessionId} paperId={turnPaperId} paperTitle={turnPaperTitle} paperPath={turnPaperPath} enableRichBlocks={enableRichBlocks}/>}
+          {split.proseText && <AssistantMarkdown text={split.proseText} active={false} replay={settled} final={final} animateEnter={replay} assistantLabel={assistantLabel} sessionId={sessionId} paperId={turnPaperId} paperTitle={turnPaperTitle} paperPath={turnPaperPath} enableRichBlocks={enableRichBlocks} enableGenUi={enableGenUi} genUiFollowUpDisabled={askDisabled} genUiFollowUpDisabledReason={askDisabledReason} onGenUiFollowUp={onGenUiFollowUp}/>}
           {defaultWebOutputPluginRendererRegistry.renderStreamingPlaceholder(plugin, split.partialTitle)}
         </>;
       }
@@ -1244,7 +1252,7 @@ export const TimelineItem = memo(function TimelineItem({
               }
             : undefined;
         return <>
-          {split.proseText && <AssistantMarkdown text={split.proseText} active={false} replay={settled} final={final} animateEnter={replay} assistantLabel={assistantLabel} sessionId={sessionId} paperId={turnPaperId} paperTitle={turnPaperTitle} paperPath={turnPaperPath} enableRichBlocks={enableRichBlocks}/>}
+          {split.proseText && <AssistantMarkdown text={split.proseText} active={false} replay={settled} final={final} animateEnter={replay} assistantLabel={assistantLabel} sessionId={sessionId} paperId={turnPaperId} paperTitle={turnPaperTitle} paperPath={turnPaperPath} enableRichBlocks={enableRichBlocks} enableGenUi={enableGenUi} genUiFollowUpDisabled={askDisabled} genUiFollowUpDisabledReason={askDisabledReason} onGenUiFollowUp={onGenUiFollowUp}/>}
           {streaming && !final
             ? defaultWebOutputPluginRendererRegistry.renderStreamingPlaceholder(plugin, plugin.getTitle?.(split.spec))
             : defaultWebOutputPluginRendererRegistry.renderCard({
@@ -1264,8 +1272,8 @@ export const TimelineItem = memo(function TimelineItem({
   // 轮次结束时搬出来的 final 行，内容刚才已经在执行面板里显示过：不重播入场动画，否则回答会先消失再淡入。
   // 首屏历史（replay）照常和其它行一起淡入。
   const assistant = final
-    ? <AssistantMarkdown text={rawAssistantText} active={streaming} replay={settled} final animateEnter={replay} assistantLabel={assistantLabel} sessionId={sessionId} paperId={turnPaperId} paperTitle={turnPaperTitle} paperPath={turnPaperPath} enableRichBlocks={enableRichBlocks}/>
-    : <AssistantMarkdown text={rawAssistantText} active={streaming} replay={settled} assistantLabel={assistantLabel} sessionId={sessionId} paperId={turnPaperId} paperTitle={turnPaperTitle} paperPath={turnPaperPath} enableRichBlocks={enableRichBlocks}/>;
+    ? <AssistantMarkdown text={rawAssistantText} active={streaming} replay={settled} final animateEnter={replay} assistantLabel={assistantLabel} sessionId={sessionId} paperId={turnPaperId} paperTitle={turnPaperTitle} paperPath={turnPaperPath} enableRichBlocks={enableRichBlocks} enableGenUi={enableGenUi} genUiFollowUpDisabled={askDisabled} genUiFollowUpDisabledReason={askDisabledReason} onGenUiFollowUp={onGenUiFollowUp}/>
+    : <AssistantMarkdown text={rawAssistantText} active={streaming} replay={settled} assistantLabel={assistantLabel} sessionId={sessionId} paperId={turnPaperId} paperTitle={turnPaperTitle} paperPath={turnPaperPath} enableRichBlocks={enableRichBlocks} enableGenUi={enableGenUi} genUiFollowUpDisabled={askDisabled} genUiFollowUpDisabledReason={askDisabledReason} onGenUiFollowUp={onGenUiFollowUp}/>;
   return assistant;
 }, (prev, next) => prev.final === next.final && prev.streaming === next.streaming && prev.assistantLabel === next.assistantLabel && prev.sessionId === next.sessionId
   && prev.sentPrompt === next.sentPrompt
@@ -1287,6 +1295,7 @@ export const TimelineItem = memo(function TimelineItem({
   && prev.onSubmitAskAnswer === next.onSubmitAskAnswer
   && prev.onSkipAskQuestion === next.onSkipAskQuestion
   && prev.onInteractOutputPlugin === next.onInteractOutputPlugin
+  && prev.onGenUiFollowUp === next.onGenUiFollowUp
   && prev.sessionCwd === next.sessionCwd
   && prev.onOpenLiveTerminal === next.onOpenLiveTerminal
   && prev.onResolveHerderPermission === next.onResolveHerderPermission

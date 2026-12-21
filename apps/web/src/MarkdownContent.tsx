@@ -40,6 +40,14 @@ import {
 
 // 图片放大预览只在点开图片时才需要，动态加载以免把 lightbox 及其样式计入首屏。
 const ImageLightbox = lazy(() => import('./ImageLightbox'));
+// 生成式交互视图（GenUI · OpenUI / A2UI）仅在启用 builtin:gen-ui 且遇到对应围栏块时才按需加载，普通会话 0 KB。
+const LazyGenUIBlock = lazy(() => import('./genui/GenUIBlock'));
+
+function resolveGenUiLangFormat(lang: string): 'openui' | 'a2ui' | null {
+  if (lang === 'openui' || lang === 'openui-lang') return 'openui';
+  if (lang === 'a2ui' || lang === 'a2ui-jsonl' || lang === 'a2ui-express') return 'a2ui';
+  return null;
+}
 
 export const MAX_AUTO_IMAGE_THUMBNAILS = 4;
 
@@ -511,6 +519,10 @@ export const MarkdownContent = memo(function MarkdownContent({
   animateUnits = false,
   isStreaming = false,
   enableRichBlocks = false,
+  enableGenUi = false,
+  genUiFollowUpDisabled = false,
+  genUiFollowUpDisabledReason,
+  onGenUiFollowUp,
   highlightSlashCommands = false,
   showLinkedImageThumbnails = true,
   themeMode,
@@ -531,6 +543,14 @@ export const MarkdownContent = memo(function MarkdownContent({
   isStreaming?: boolean;
   /** 是否开启富文本排版块（```metrics / ```steps）；默认关闭，未开启时保留原始代码块。 */
   enableRichBlocks?: boolean;
+  /** 是否开启生成式交互视图（```openui / ```a2ui）；默认关闭，未开启时 0 KB 加载并保留原始代码块。 */
+  enableGenUi?: boolean;
+  /** GenUI 明文跟进按钮禁用态（如归档会话）。 */
+  genUiFollowUpDisabled?: boolean;
+  /** GenUI 明文跟进按钮禁用原因。 */
+  genUiFollowUpDisabledReason?: string;
+  /** 点击 GenUI 明文跟进按钮时回调，向当前会话发送透明可见的用户消息。 */
+  onGenUiFollowUp?: (message: string) => void;
   /** 用户消息：把开头的 /命令 渲染成彩色命令 chip。 */
   highlightSlashCommands?: boolean;
   /** 是否在消息下方自动附带图片/SVG 链接的紧凑缩略图。 */
@@ -748,6 +768,35 @@ export const MarkdownContent = memo(function MarkdownContent({
       const rawCode = String(codeChildren).replace(/\n$/, '');
       const unclosed = attrs['data-unclosed'] === 'true';
 
+      const genUiFormat = enableGenUi ? resolveGenUiLangFormat(rawLang) : null;
+      if (genUiFormat) {
+        return (
+          <Suspense
+            fallback={
+              <div
+                className="my-3 flex min-h-[72px] items-center justify-center rounded-xl border border-zinc-200 bg-[rgb(var(--surface))] px-4 text-[12px] text-zinc-400"
+                data-testid="genui-chunk-loading"
+                role="status"
+              >
+                {L('正在按需加载生成式视图…', 'Loading generative view…')}
+              </div>
+            }
+          >
+            <LazyGenUIBlock
+              code={rawCode}
+              format={genUiFormat}
+              sessionId={sessionId}
+              isStreaming={unclosed || isStreaming}
+              themeMode={themeMode}
+              staticExport={staticExport}
+              followUpDisabled={genUiFollowUpDisabled}
+              followUpDisabledReason={genUiFollowUpDisabledReason}
+              onFollowUp={onGenUiFollowUp}
+            />
+          </Suspense>
+        );
+      }
+
       const isRichBlockLang = enableRichBlocks && (rawLang === 'metrics' || rawLang === 'steps');
       if (rawLang === 'mermaid' || rawLang === 'svg' || isRichBlockLang) {
         // 未闭合围栏（流式输出中或半截中断）一律显示平稳轻量骨架，绝不每帧闪红报错或高度抽搐。
@@ -798,7 +847,7 @@ export const MarkdownContent = memo(function MarkdownContent({
       }
       return <LightboxImage src={resolved} alt={alt ?? ''} />;
     }
-  }), [L, qc, sessionId, paperId, paperTitle, paperPath, hasPaperTab, paperReadingAllowed, openDiagramLightbox, isStreaming, enableRichBlocks, themeMode, staticExport]);
+  }), [L, qc, sessionId, paperId, paperTitle, paperPath, hasPaperTab, paperReadingAllowed, openDiagramLightbox, isStreaming, enableRichBlocks, enableGenUi, genUiFollowUpDisabled, genUiFollowUpDisabledReason, onGenUiFollowUp, themeMode, staticExport]);
 
   // remark-breaks：单个换行按用户输入保留（输入框已改成 Enter 换行）。否则多行提示词会被
   // CommonMark 折叠成一整段，长命令 / 路径全挤在一起，既难读也难看。

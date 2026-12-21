@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useEventListener } from 'ahooks';
 import { AlertCircle, ArrowUp, BookOpen, Bot, BrainCircuit, Check, ChevronDown, CornerDownLeft, CornerDownRight, Cpu, File, FilePenLine, FileText, Folder, FolderOpen, Gauge, ImageIcon, ListEnd, Paperclip, Plus, Puzzle, RefreshCw, RotateCcw, Search, Settings2, ShieldAlert, Sparkles, Square, Terminal as TerminalIcon, Undo2, X, Zap } from 'lucide-react';
 import { Switch } from 'antd';
-import { ASK_USER_QUESTION_XML_TAG, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, defaultOutputPluginRegistry, isValidAgentExtraModelId, localizeOutputPluginDisplay, type OutputPluginRegistry } from '@agent-dock/agent-dock-shared';
+import { ASK_USER_QUESTION_XML_TAG, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, defaultOutputPluginRegistry, isOutputPluginSupportedOnChannel, isValidAgentExtraModelId, localizeOutputPluginDisplay, type OutputPluginCapabilities, type OutputPluginChannel, type OutputPluginRegistry } from '@agent-dock/agent-dock-shared';
 import { api, type Agent, type AgentModel, type EngineCapabilities, type ExecutionEngineId, type LlmAssistContext, type SessionUsageDetail, type SkillReference, type Task } from './api';
 import { usePaperReadingAllowed } from './paper-reading/paper-access';
 import type { QueuedTask } from './timeline';
@@ -49,6 +49,23 @@ export interface ComposerOutputPluginItem {
   globalEnabled: boolean;
   /** 本会话或草稿显式覆写（boolean = 覆写，null = 跟随全局默认）。 */
   override: boolean | null;
+  /** 可选通道能力声明，用于标注「仅 Web/桌面 · 飞书不支持」等通道边界。 */
+  capabilities?: OutputPluginCapabilities;
+  supportedChannels?: OutputPluginChannel[];
+  unsupportedChannels?: OutputPluginChannel[];
+}
+
+function pluginSupportsLarkChannel(plugin: ComposerOutputPluginItem): boolean {
+  if (plugin.unsupportedChannels?.includes('lark')) return false;
+  if (plugin.supportedChannels?.length) return plugin.supportedChannels.includes('lark');
+  if (plugin.capabilities) {
+    return isOutputPluginSupportedOnChannel({
+      capabilities: plugin.capabilities,
+      supportedChannels: plugin.supportedChannels,
+      unsupportedChannels: plugin.unsupportedChannels
+    }, 'lark');
+  }
+  return true;
 }
 
 type SendMode = 'queue' | 'interrupt';
@@ -431,7 +448,7 @@ export function ComposerModelPanel({
   );
 }
 
-export function Composer({ sessionId, sshHost, state, value, references, quotedText, onClearQuote, aboveSlot, contextSlot, hasContext = false, paperQuote, onClearPaperQuote, sending, sendingMode, sendingLabel, mode, queuedTasks, cancellingTaskId, steeringTaskId, editingTaskId, skills, models, reasoningEfforts, currentModel, currentReasoningEffort, advertisedCommands, builtinCommands = [], modelReadiness, switchingModel, switchingReasoningEffort, pendingModel, pendingReasoningEffort, modelJustSwitched = false, reasoningJustSwitched = false, refreshingModels, editorRef: externalEditorRef, draft, embedded = false, showAgentSelector = false, alwaysShowPhoneChips = false, placeholder, sendLabel: sendLabelOverride, lockedTarget, agents, currentAgentId, onAgentChange, switchingAgent = false, pendingAgentId, agentJustSwitched = false, engine, onEngineChange, herderAvailable = true, engineCapabilities, engineTranscriptSource, allowCustomModel = false, onSaveExtraModel, savingExtraModel = false, workspace, onWorkspaceChange, workspaceSuggestion, workspaceOptions, homeDirectory, directoryPickerAvailable, pickingDirectory, onPickDirectory, onAttachFile, aiContext, systemPrompt, onSystemPromptChange, outputPlugins, outputPluginRegistry = defaultOutputPluginRegistry, outputPluginsScope, outputPluginsScopeName, switchingOutputPluginId, outputPluginsJustSwitched = false, onSetOutputPlugin, onResetAllOutputPlugins, onOpenOutputPluginsCenter, askUserQuestionEnabled, askUserQuestionOverride, switchingAskUserQuestion = false, askUserQuestionJustSwitched = false, onToggleAskUserQuestion, phoneKeyboardOpen = false, onChange, onReferencesChange, onModeChange, onSubmit, onInterrupt, onCancelQueued, onSteerQueued, onEditQueued, onModelChange, onReasoningEffortChange, onRefreshModels }: {
+export function Composer({ sessionId, sshHost, state, value, references, quotedText, onClearQuote, aboveSlot, contextSlot, hasContext = false, paperQuote, onClearPaperQuote, sending, sendingMode, sendingLabel, mode, queuedTasks, cancellingTaskId, steeringTaskId, editingTaskId, skills, models, reasoningEfforts, currentModel, currentReasoningEffort, advertisedCommands, builtinCommands = [], modelReadiness, switchingModel, switchingReasoningEffort, pendingModel, pendingReasoningEffort, modelJustSwitched = false, reasoningJustSwitched = false, refreshingModels, editorRef: externalEditorRef, draft, embedded = false, showAgentSelector = false, alwaysShowPhoneChips = false, placeholder, sendLabel: sendLabelOverride, lockedTarget, agents, currentAgentId, onAgentChange, switchingAgent = false, pendingAgentId, agentJustSwitched = false, engine, onEngineChange, herderAvailable = true, engineCapabilities, engineTranscriptSource, allowCustomModel = false, onSaveExtraModel, savingExtraModel = false, workspace, onWorkspaceChange, workspaceSuggestion, workspaceOptions, homeDirectory, directoryPickerAvailable, pickingDirectory, onPickDirectory, onAttachFile, aiContext, systemPrompt, onSystemPromptChange, outputPlugins, outputPluginRegistry = defaultOutputPluginRegistry, outputPluginsScope, outputPluginsScopeName, larkBound = false, switchingOutputPluginId, outputPluginsJustSwitched = false, onSetOutputPlugin, onResetAllOutputPlugins, onOpenOutputPluginsCenter, askUserQuestionEnabled, askUserQuestionOverride, switchingAskUserQuestion = false, askUserQuestionJustSwitched = false, onToggleAskUserQuestion, phoneKeyboardOpen = false, onChange, onReferencesChange, onModeChange, onSubmit, onInterrupt, onCancelQueued, onSteerQueued, onEditQueued, onModelChange, onReasoningEffortChange, onRefreshModels }: {
   sessionId: string; sshHost?: string; state: string; value: string; references: ComposerReference[]; quotedText?: string; onClearQuote?(): void; /** 多段引用构造器 + @事项胶囊（结构化插槽）。 */ contextSlot?: ReactNode; /** 浮在输入框正上方的轻量入口（如决策收件箱胶囊），不占布局高度。 */ aboveSlot?: ReactNode; /** 结构化插槽里已有内容：允许正文为空直接发送。 */ hasContext?: boolean; paperQuote?: PaperQuotePayload; onClearPaperQuote?(): void; sending: boolean; sendingMode?: SendMode; /** 草稿态提交中的按钮文案（如「创建中…」「上传附件…」「发送中…」）。 */ sendingLabel?: string; mode: SendMode; queuedTasks: QueuedTask[]; cancellingTaskId?: string; steeringTaskId?: string; editingTaskId?: string;
   // 输入框由 CodeMirror 承载（Markdown 实时编辑）；光标位置由编辑器回报，用于 / 命令查询。
   skills: SkillReference[]; models: AgentModel[]; reasoningEfforts: AgentModel[]; currentModel?: string; currentReasoningEffort?: string; context?: ContextStats; sessionUsage?: SessionUsageDetail; liveTps?: LiveStreamTpsResult; advertisedCommands: Array<{ name: string; description: string }>; builtinCommands?: Array<{ name: string; description: string }>; modelReadiness: ModelReadiness; switchingModel: boolean; switchingReasoningEffort: boolean; pendingModel?: string; pendingReasoningEffort?: string; modelJustSwitched?: boolean; reasoningJustSwitched?: boolean; refreshingModels: boolean;
@@ -497,6 +514,8 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
   outputPluginsScope?: 'session' | 'draft' | 'companion';
   /** 可选作用域名称（如主会话小猫名）。 */
   outputPluginsScopeName?: string;
+  /** 当前会话是否已绑定飞书（来源为飞书、已托管或绑定飞书群/私聊），用于提示仅 Web 插件在飞书通道不可用。 */
+  larkBound?: boolean;
   switchingOutputPluginId?: string;
   outputPluginsJustSwitched?: boolean;
   /** 为单个插件设置本会话覆写（boolean = 显式覆写，null = 恢复跟随全局默认）。 */
@@ -1476,6 +1495,7 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
           <div className={`min-h-0 flex-1 divide-y divide-zinc-100 overflow-y-auto overscroll-contain ${useMobileSheet ? 'p-2.5' : 'max-h-72 p-1.5'}`}>
             {effectiveOutputPlugins.map(plugin => {
               const localizedPlugin = localizeOutputPluginDisplay(plugin, locale);
+              const larkSupported = pluginSupportsLarkChannel(plugin);
               const rowPending = switchingOutputPluginId === plugin.id
                 || (plugin.id === BUILTIN_ASK_USER_QUESTION_PLUGIN_ID && switchingAskUserQuestion);
               const isOverridden = plugin.override !== null;
@@ -1492,6 +1512,7 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
                   data-plugin-id={plugin.id}
                   data-state={plugin.enabled ? 'on' : 'off'}
                   data-override={isOverridden ? 'explicit' : 'inherit'}
+                  data-lark-supported={larkSupported ? 'true' : 'false'}
                   className={`flex items-center gap-2.5 rounded-xl transition-colors hover:bg-zinc-50 ${useMobileSheet ? 'min-h-[56px] px-2.5 py-2.5' : 'items-start rounded-lg px-2 py-2'}`}
                 >
                   <span className={`grid shrink-0 place-items-center rounded-lg border ${useMobileSheet ? 'h-9 w-9' : 'mt-0.5 h-7 w-7'} ${
@@ -1507,6 +1528,14 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
                       {!plugin.builtin && (
                         <span className="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-1.5 py-px text-[10px] font-medium text-amber-700 dark:text-amber-300">
                           {L("扩展", "Custom")}
+                        </span>
+                      )}
+                      {!larkSupported && (
+                        <span
+                          data-testid={`composer-plugin-channel-${plugin.id}`}
+                          className="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-1.5 py-px text-[10px] font-medium text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+                        >
+                          {L("仅 Web / 桌面 · 飞书不支持", "Web & Desktop only · No Feishu/Lark")}
                         </span>
                       )}
                       {isOverridden ? (
@@ -1532,6 +1561,17 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
                     <p className="mb-0 mt-0.5 line-clamp-2 text-[11.5px] leading-4 text-zinc-500 sm:line-clamp-1 sm:text-[11px]">
                       {localizedPlugin.description}
                     </p>
+                    {!larkSupported && larkBound && (
+                      <p
+                        data-testid={`composer-plugin-lark-notice-${plugin.id}`}
+                        className="mb-0 mt-1 rounded-md border border-amber-200/90 bg-amber-50/75 px-2 py-1 text-[11px] leading-4 text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+                      >
+                        {L(
+                          "当前会话已绑定飞书：飞书端不支持此交互渲染，仅在 Web / 桌面端可见；飞书侧将自动降级为文本摘要。",
+                          "Bound to Feishu/Lark: interactive UI is not supported in Feishu/Lark (Web & Desktop only); Feishu/Lark receives a plain-text summary."
+                        )}
+                      </p>
+                    )}
                   </div>
                   <Switch
                     size="small"
@@ -1768,14 +1808,42 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
           <div className="divide-y divide-zinc-200/70">
             {effectiveOutputPlugins.map(plugin => {
               const localized = localizeOutputPluginDisplay(plugin, locale);
+              const larkSupported = pluginSupportsLarkChannel(plugin);
               return (
-                <div key={plugin.id} className="flex min-h-[58px] items-center gap-3 py-2">
-                  <PluginIcon name={plugin.icon} size={18} className="shrink-0 text-zinc-500"/>
+                <div
+                  key={plugin.id}
+                  data-testid={`mobile-plugin-row-${plugin.id}`}
+                  data-lark-supported={larkSupported ? 'true' : 'false'}
+                  className="flex min-h-[58px] items-start gap-3 py-2.5"
+                >
+                  <PluginIcon name={plugin.icon} size={18} className="mt-1 shrink-0 text-zinc-500"/>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[15px] font-medium text-zinc-900">{localized.name}</div>
-                    <div className="truncate text-[12.5px] text-zinc-500">{localized.description}</div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-[15px] font-medium text-zinc-900">{localized.name}</span>
+                      {!larkSupported && (
+                        <span
+                          data-testid={`mobile-plugin-channel-${plugin.id}`}
+                          className="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-1.5 py-px text-[10.5px] font-medium text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+                        >
+                          {L('仅 Web / 桌面 · 飞书不支持', 'Web & Desktop only · No Feishu/Lark')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 line-clamp-2 text-[12.5px] leading-snug text-zinc-500">{localized.description}</div>
+                    {!larkSupported && larkBound && (
+                      <div
+                        data-testid={`mobile-plugin-lark-notice-${plugin.id}`}
+                        className="mt-1.5 rounded-lg border border-amber-200/90 bg-amber-50/75 px-2 py-1 text-[11.5px] leading-4 text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+                      >
+                        {L(
+                          '当前会话已绑定飞书：飞书通道不支持交互渲染，仅 Web / 桌面端可见，飞书侧自动降级为文本摘要。',
+                          'Bound to Feishu/Lark: interactive UI is not supported in Feishu/Lark (Web & Desktop only); Feishu/Lark receives a plain-text summary.'
+                        )}
+                      </div>
+                    )}
                   </div>
                   <Switch
+                    className="mt-0.5 shrink-0"
                     checked={plugin.enabled}
                     onChange={checked => handlePluginToggle(plugin, checked)}
                     aria-label={localized.name}

@@ -6,6 +6,7 @@ import {
   ASSISTANT_REPLY_ORIGIN,
   BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
   BUILTIN_CONFIRM_ACTION_PLUGIN_ID,
+  BUILTIN_GEN_UI_PLUGIN_ID,
   BUILTIN_RICH_BLOCKS_PLUGIN_ID,
   CONFIRM_ACTION_INTERACTION_ORIGIN,
   CONFIRM_ACTION_XML_TAG,
@@ -24,12 +25,14 @@ import {
   formatOutputPluginInteractionSourceLabel,
   getSessionOutputPluginOverride,
   isAssistantReplyOrigin,
+  isOutputPluginSupportedOnChannel,
   mergeSessionOutputPluginsPatch,
   normalizeGlobalOutputPluginsConfig,
   normalizeOutputPluginId,
   normalizeSessionOutputPlugins,
   parseAssistantReplyOrigin,
   parseConfirmActionInteraction,
+  resolveOutputPluginChannels,
   resolveOutputPluginEnabled,
   richBlocksOutputPlugin,
   serializeAskUserQuestionAnswer,
@@ -93,6 +96,7 @@ describe('output-plugins shared contract & registry', () => {
     expect(registry.list().map(p => p.id)).toEqual([
       BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
       BUILTIN_CONFIRM_ACTION_PLUGIN_ID,
+      BUILTIN_GEN_UI_PLUGIN_ID,
       BUILTIN_RICH_BLOCKS_PLUGIN_ID
     ]);
 
@@ -148,6 +152,34 @@ describe('output-plugins shared contract & registry', () => {
     expect(registry.splitStreamingOutput('正文\n<agentd', true, onlyRich)).toEqual({
       kind: 'none',
       proseText: '正文\n<agentd'
+    });
+
+    // Normalized channel capabilities metadata (GenUI is Web/Desktop only, Lark unsupported)
+    const metaById = new Map(registry.listMetadata().map(item => [item.id, item]));
+    const genUiMeta = metaById.get(BUILTIN_GEN_UI_PLUGIN_ID)!;
+    expect(genUiMeta.defaultEnabled).toBe(false);
+    expect(genUiMeta.capabilities.lark).toBe(false);
+    expect(genUiMeta.supportedChannels).toEqual(['web', 'desktop']);
+    expect(genUiMeta.unsupportedChannels).toEqual(['lark']);
+    expect(isOutputPluginSupportedOnChannel(genUiMeta, 'web')).toBe(true);
+    expect(isOutputPluginSupportedOnChannel(genUiMeta, 'desktop')).toBe(true);
+    expect(isOutputPluginSupportedOnChannel(genUiMeta, 'lark')).toBe(false);
+
+    const askMeta = metaById.get(BUILTIN_ASK_USER_QUESTION_PLUGIN_ID)!;
+    expect(askMeta.supportedChannels).toEqual(['web', 'desktop', 'lark']);
+    expect(askMeta.unsupportedChannels).toEqual([]);
+
+    // Custom declarative Web-only plugin reuses the same channel capability contract
+    const webOnlyCustom = createDeclarativeOutputPlugin({
+      ...releaseInfoManifest,
+      id: 'local:web-only-dashboard',
+      tagName: 'agentdock-web-only-dashboard',
+      unsupportedChannels: ['lark']
+    });
+    expect(webOnlyCustom.capabilities.lark).toBe(false);
+    expect(resolveOutputPluginChannels(webOnlyCustom)).toEqual({
+      supportedChannels: ['web', 'desktop'],
+      unsupportedChannels: ['lark']
     });
   });
 

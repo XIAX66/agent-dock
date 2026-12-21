@@ -319,6 +319,7 @@ export interface CliHandlers {
   nodeTokenCreate?(options: NodeTokenCreateCliOptions): void | Promise<void>;
   nodeTokenList?(options: NodeCliCommonOptions): void | Promise<void>;
   nodeTokenRevoke?(id: string, options: NodeCliCommonOptions): void | Promise<void>;
+  genuiGuide?(options: { compact?: boolean }): void | Promise<void>;
 }
 
 const collect = (value: string, previous: string[] = []) => [...previous, value];
@@ -1723,6 +1724,13 @@ Changes take effect immediately; no restart needed.`);
     .argument('<token-id>', '密钥 ID（ntok_*）')
     .option('--json', '输出 JSON')
     .action((id, options) => handlers.nodeTokenRevoke?.(id, options));
+
+  const genui = program.command('genui')
+    .description('生成式交互视图（GenUI · OpenUI Lang / A2UI）按需语法速查');
+  genui.command('guide')
+    .description('输出 GenUI（OpenUI Lang + A2UI v1.0）精简组件签名与范例')
+    .option('--compact', '输出轻量 8 核心组件精简版（适合小模型）')
+    .action(options => handlers.genuiGuide?.(options));
 
   program.command('api')
     .description('Call a local AgentDock daemon HTTP API using the active daemon login state')

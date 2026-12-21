@@ -10,6 +10,11 @@
       "types": "./dist/index.d.ts",
       "development": "./src/index.ts",
       "import": "./dist/index.js"
+    },
+    "./genui": {
+      "types": "./dist/genui/index.d.ts",
+      "development": "./src/genui/index.ts",
+      "import": "./dist/genui/index.js"
     }
   },
   "files": [
@@ -24,6 +29,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@openuidev/a2ui": "0.5.0",
+    "@openuidev/lang-core": "1.3.1",
     "safe-regex2": "5.1.2",
     "zod": "4.6.7"
   },

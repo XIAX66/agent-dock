@@ -6,6 +6,7 @@ import {
   declarativeOutputPluginManifestSchema,
   outputPluginAccentTones,
   outputPluginInteractionSources,
+  resolveOutputPluginChannels,
   type DeclarativeActionStyle,
   type DeclarativeFieldType,
   type DeclarativeOutputPluginManifest,
@@ -643,6 +644,14 @@ export function createDeclarativeOutputPlugin(
     return { kind: 'none', proseText: text };
   };
 
+  const channels = resolveOutputPluginChannels({
+    capabilities: { web: true, lark: true, interactive, streamingPlaceholder: true },
+    ...(manifest.supportedChannels ? { supportedChannels: manifest.supportedChannels } : {}),
+    ...(manifest.unsupportedChannels ? { unsupportedChannels: manifest.unsupportedChannels } : {})
+  });
+  const supportsLark = channels.supportedChannels.includes('lark');
+  const supportsWeb = channels.supportedChannels.includes('web') || channels.supportedChannels.includes('desktop');
+
   return {
     id: manifest.id,
     name: manifest.name,
@@ -654,11 +663,13 @@ export function createDeclarativeOutputPlugin(
     builtin: false,
     source: options.source ?? 'local',
     capabilities: {
-      web: true,
-      lark: true,
+      web: supportsWeb,
+      lark: supportsLark,
       interactive,
       streamingPlaceholder: true
     },
+    supportedChannels: channels.supportedChannels,
+    unsupportedChannels: channels.unsupportedChannels,
     protocolExample,
     ...(interactionOrigin ? { interactionOrigin } : {}),
     declarative: manifest,

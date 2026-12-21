@@ -10,7 +10,12 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { Switch } from 'antd';
-import type { OutputPluginCatalogItem } from '@agent-dock/agent-dock-shared';
+import {
+  BUILTIN_GEN_UI_PLUGIN_ID,
+  isOutputPluginSupportedOnChannel,
+  localizeOutputPluginDisplay,
+  type OutputPluginCatalogItem
+} from '@agent-dock/agent-dock-shared';
 import { api } from '../api';
 import { Disclosure } from '../Disclosure';
 import { HoverTooltip } from '../HoverTooltip';
@@ -19,7 +24,6 @@ import { ASK_USER_QUESTION_CONFIG_QUERY_KEY } from '../AskUserQuestionSettingsPa
 import { SettingsDisclosureSection } from '../settings/SettingsPrimitives';
 import { PluginIcon } from './PluginIcon';
 import { OUTPUT_PLUGINS_QUERY_KEY, useOutputPluginsCatalog } from './useOutputPlugins';
-import { localizeOutputPluginDisplay } from '@agent-dock/agent-dock-shared';
 import { bi, useBi, useLocale } from '../i18n';
 
 const getDeclarativeTemplateJson = () => bi("{\n  \"id\": \"local:release-signoff\",\n  \"name\": \"发版评审签核卡\",\n  \"description\": \"在正式发版或切换流量前，让负责人在 Web 或飞书一键签核并附加变更窗口说明。\",\n  \"icon\": \"check-square\",\n  \"tagName\": \"agentdock-release-signoff\",\n  \"version\": \"1.0.0\",\n  \"defaultEnabled\": false,\n  \"kind\": \"action-card\",\n  \"card\": {\n    \"accentTone\": \"sky\",\n    \"headerTitle\": \"发版评审签核\",\n    \"allowNote\": true,\n    \"notePlaceholder\": \"可选：补充灰度比例或发布窗口说明…\",\n    \"actions\": [\n      { \"value\": \"approve\", \"label\": \"签核放行\", \"style\": \"primary\" },\n      { \"value\": \"hold\", \"label\": \"暂缓发布\", \"style\": \"danger\" }\n    ]\n  }\n}", "{\n  \"id\": \"local:release-signoff\",\n  \"name\": \"Release Sign-Off Card\",\n  \"description\": \"Request one-click approval in Web or Lark before cutting a release or shifting traffic.\",\n  \"icon\": \"check-square\",\n  \"tagName\": \"agentdock-release-signoff\",\n  \"version\": \"1.0.0\",\n  \"defaultEnabled\": false,\n  \"kind\": \"action-card\",\n  \"card\": {\n    \"accentTone\": \"sky\",\n    \"headerTitle\": \"Release Sign-Off\",\n    \"allowNote\": true,\n    \"notePlaceholder\": \"Optional: rollout percentage or release window…\",\n    \"actions\": [\n      { \"value\": \"approve\", \"label\": \"Approve Release\", \"style\": \"primary\" },\n      { \"value\": \"hold\", \"label\": \"Hold Release\", \"style\": \"danger\" }\n    ]\n  }\n}");
@@ -63,6 +67,7 @@ function PluginCatalogCard({
   const locale = useLocale();
   const localized = localizeOutputPluginDisplay(plugin, locale);
   const isMarkdownBlocks = plugin.syntaxKind === 'markdown-blocks';
+  const larkSupported = isOutputPluginSupportedOnChannel(plugin, 'lark');
   const [expanded, setExpanded] = useState(false);
 
   return (
@@ -70,6 +75,7 @@ function PluginCatalogCard({
       data-testid={`plugin-center-card-${plugin.id}`}
       data-plugin-id={plugin.id}
       data-plugin-enabled={checked ? 'true' : 'false'}
+      data-lark-supported={larkSupported ? 'true' : 'false'}
       className="px-4 py-3.5 transition-colors"
     >
       <div className="flex items-start justify-between gap-4">
@@ -83,8 +89,16 @@ function PluginCatalogCard({
                 {localized.name}
               </h4>
               {!plugin.builtin && (
-                <span className="text-[11px] font-medium text-amber-700">
+                <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
                   {L("本地扩展", "Local")}
+                </span>
+              )}
+              {!larkSupported && (
+                <span
+                  data-testid={`plugin-channel-badge-${plugin.id}`}
+                  className="inline-flex shrink-0 items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-px text-[10.5px] font-medium text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+                >
+                  {L("仅支持 Web / 桌面端 · 飞书通道不支持", "Web & Desktop only · Not supported in Feishu/Lark")}
                 </span>
               )}
             </div>
@@ -115,9 +129,17 @@ function PluginCatalogCard({
         <div className="mt-3 space-y-2.5 border-t border-zinc-100 pt-3 pl-6">
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
             <code className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-zinc-700">
-              {isMarkdownBlocks ? '```metrics / ```steps' : `<${plugin.tagName}>`}
+              {isMarkdownBlocks
+                ? (plugin.id === BUILTIN_GEN_UI_PLUGIN_ID ? '```openui / ```a2ui' : '```metrics / ```steps')
+                : `<${plugin.tagName}>`}
             </code>
             <span>v{plugin.version}</span>
+            <span className="text-zinc-400">·</span>
+            <span>
+              {larkSupported
+                ? L("支持通道：Web / 桌面端 / 飞书", "Channels: Web / Desktop / Feishu & Lark")
+                : L("支持通道：Web / 桌面端（飞书通道不支持）", "Channels: Web & Desktop only (Not supported in Feishu/Lark)")}
+            </span>
             {plugin.sourcePath && (
               <span className="truncate font-mono text-[10.5px] text-zinc-400">{plugin.sourcePath}</span>
             )}

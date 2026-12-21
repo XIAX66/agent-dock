@@ -1,0 +1,338 @@
+/*
+ * AgentDock GenUI v2 minimal monochrome stylesheet.
+ * - Strictly consumes AgentDock 20-theme CSS variables (--bg, --surface, --elevated, --zinc-*, --accent, --theme-*).
+ * - Only amber highlights key emphasis/warnings; zero nested card shadows; zero will-change.
+ * - Mobile 390px ergonomics: 44px touch targets, inner horizontal scroll, zero page overflow.
+ */
+
+.ui-genui-root {
+  margin: 0.9rem 0;
+  border: 1px solid rgb(var(--zinc-200));
+  border-radius: 12px;
+  background: rgb(var(--surface));
+  color: rgb(var(--zinc-900));
+  overflow: hidden;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.ui-genui-root--fullscreen {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.ui-genui-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.75rem;
+  border-bottom: 1px solid rgb(var(--zinc-200) / 0.72);
+  background: rgb(var(--bg) / 0.55);
+  min-height: 36px;
+}
+
+.ui-genui-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: rgb(var(--zinc-500));
+}
+
+.ui-genui-protocol-tag {
+  border-radius: 5px;
+  border: 1px solid rgb(var(--zinc-200));
+  background: rgb(var(--surface));
+  padding: 0.06rem 0.35rem;
+  font-family: "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 500;
+  color: rgb(var(--zinc-500));
+}
+
+.ui-genui-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: rgb(var(--accent));
+  animation: ui-genui-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes ui-genui-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-genui-live-dot {
+    animation: none;
+    opacity: 0.85;
+  }
+}
+
+.ui-genui-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.ui-genui-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 26px;
+  padding: 0 0.45rem;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: rgb(var(--zinc-500));
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.ui-genui-tool-btn:hover {
+  background: rgb(var(--zinc-100));
+  color: rgb(var(--zinc-900));
+}
+
+.ui-genui-tool-btn[data-active="true"] {
+  background: rgb(var(--zinc-100));
+  border-color: rgb(var(--zinc-200));
+  color: rgb(var(--zinc-900));
+}
+
+.ui-genui-body {
+  padding: 0.9rem 1rem 1rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ui-genui-body--compact {
+  padding: 0.75rem 0.75rem 0.85rem;
+}
+
+/* Frameless section container inside GenUI (avoid card-in-card visual clutter) */
+.ui-genui-section {
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 10px;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid rgb(var(--zinc-200) / 0.8);
+  background: rgb(var(--bg) / 0.65);
+}
+
+.ui-genui-section--flat {
+  border: 0;
+  border-radius: 0;
+  padding: 0.35rem 0;
+  background: transparent;
+}
+
+/* Grid responsive collapse */
+.ui-genui-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--genui-cols, 2), minmax(0, 1fr));
+  gap: var(--genui-gap, 0.75rem);
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 639px) {
+  .ui-genui-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Tabs */
+.ui-genui-tablist {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 0.25rem;
+  border-bottom: 1px solid rgb(var(--zinc-200));
+  margin-bottom: 0.75rem;
+  scrollbar-width: none;
+}
+
+.ui-genui-tablist::-webkit-scrollbar {
+  display: none;
+}
+
+.ui-genui-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+  padding: 0.45rem 0.7rem;
+  font-size: 13px;
+  font-weight: 500;
+  color: rgb(var(--zinc-500));
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  transition: color 140ms ease, border-color 140ms ease;
+}
+
+.ui-genui-tab:hover {
+  color: rgb(var(--zinc-900));
+}
+
+.ui-genui-tab[aria-selected="true"] {
+  color: rgb(var(--zinc-900));
+  border-bottom-color: rgb(var(--accent));
+}
+
+/* Monochrome Slider */
+.ui-genui-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: 9999px;
+  background: rgb(var(--zinc-200));
+  outline: none;
+  cursor: pointer;
+}
+
+.ui-genui-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: rgb(var(--accent));
+  border: 2px solid rgb(var(--surface));
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+  transition: transform 120ms ease;
+}
+
+.ui-genui-range::-webkit-slider-thumb:hover {
+  transform: scale(1.08);
+}
+
+.ui-genui-range::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: rgb(var(--accent));
+  border: 2px solid rgb(var(--surface));
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+}
+
+/* Segmented control */
+.ui-genui-segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid rgb(var(--zinc-200));
+  background: rgb(var(--bg));
+  max-width: 100%;
+}
+
+.ui-genui-segment-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  padding: 0.3rem 0.7rem;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgb(var(--zinc-600));
+  background: transparent;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ui-genui-segment-btn:hover {
+  color: rgb(var(--zinc-900));
+}
+
+.ui-genui-segment-btn[aria-checked="true"] {
+  background: rgb(var(--accent));
+  color: rgb(var(--accent-fg));
+}
+
+/* Chart container */
+.ui-genui-chart-box {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.25rem 0;
+}
+
+.ui-genui-chart-title {
+  margin-bottom: 0.45rem;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgb(var(--zinc-700));
+}
+
+.ui-genui-chart-skeleton {
+  height: 220px;
+  border-radius: 8px;
+  border: 1px dashed rgb(var(--zinc-200));
+  background: rgb(var(--bg) / 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: rgb(var(--zinc-400));
+}
+
+/* Streaming forward-ref placeholder */
+.ui-genui-placeholder {
+  min-height: 30px;
+  border-radius: 8px;
+  background: rgb(var(--zinc-100) / 0.75);
+  border: 1px dashed rgb(var(--zinc-200));
+  display: flex;
+  align-items: center;
+  padding: 0 0.75rem;
+  font-size: 11.5px;
+  color: rgb(var(--zinc-400));
+}
+
+/* Mobile touch ergonomics (<768px) */
+@media (max-width: 767px) {
+  .ui-genui-tool-btn {
+    min-height: 34px;
+    padding: 0 0.55rem;
+  }
+  .ui-genui-tab {
+    min-height: 44px;
+  }
+  .ui-genui-segment-btn {
+    min-height: 38px;
+    padding: 0.35rem 0.75rem;
+  }
+  .ui-genui-range::-webkit-slider-thumb {
+    width: 24px;
+    height: 24px;
+  }
+  .ui-genui-range::-moz-range-thumb {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+html[data-theme="dark"] .ui-genui-root {
+  background: rgb(var(--surface));
+  border-color: rgb(var(--zinc-200));
+}
+
+html[data-theme="dark"] .ui-genui-topbar {
+  background: rgb(var(--bg) / 0.65);
+  border-bottom-color: rgb(var(--zinc-200));
+}
+
+html[data-theme="dark"] .ui-genui-section {
+  background: rgb(var(--bg) / 0.5);
+  border-color: rgb(var(--zinc-200));
+}

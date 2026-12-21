@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowRight,
@@ -16,6 +16,9 @@ import {
 import { Switch } from 'antd';
 import {
   BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
+  BUILTIN_GEN_UI_PLUGIN_ID,
+  isOutputPluginSupportedOnChannel,
+  localizeOutputPluginDisplay,
   mergeSessionOutputPluginsPatch,
   type OutputPluginCatalogItem,
   type OutputPluginsGlobalConfig
@@ -32,7 +35,6 @@ import {
   buildSessionOutputPluginItems,
   type ResolvedSessionOutputPluginItem
 } from './useOutputPlugins';
-import { localizeOutputPluginDisplay } from '@agent-dock/agent-dock-shared';
 import { useBi, useLocale } from '../i18n';
 
 export interface SessionOutputPluginsDialogProps {
@@ -41,6 +43,8 @@ export interface SessionOutputPluginsDialogProps {
   outputPluginItems?: OutputPluginCatalogItem[];
   outputPluginsGlobalConfig?: OutputPluginsGlobalConfig;
   askUserQuestionXmlEnabled?: boolean;
+  /** 可选：显式告知当前会话是否已绑定飞书（未传时自动基于 session.source 与 handover 绑定推导）。 */
+  larkBound?: boolean;
   onClose(): void;
   onOpenGlobalCenter?(): void;
 }
@@ -50,6 +54,7 @@ function SessionPluginItemCard({
   archived,
   pending,
   disabled,
+  larkBound,
   onToggle,
   onReset
 }: {
@@ -57,6 +62,7 @@ function SessionPluginItemCard({
   archived: boolean;
   pending: boolean;
   disabled: boolean;
+  larkBound: boolean;
   onToggle(next: boolean): void;
   onReset(): void;
 }) {
@@ -64,6 +70,7 @@ function SessionPluginItemCard({
   const locale = useLocale();
   const localized = localizeOutputPluginDisplay(plugin, locale);
   const isMarkdownBlocks = plugin.syntaxKind === 'markdown-blocks';
+  const larkSupported = isOutputPluginSupportedOnChannel(plugin, 'lark');
   const overrideState = plugin.override === null
     ? 'inherit'
     : plugin.override
@@ -123,7 +130,9 @@ function SessionPluginItemCard({
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
             <code className="max-w-full truncate rounded-md border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 font-mono text-[11px] text-zinc-600">
-              {isMarkdownBlocks ? '```metrics / ```steps' : `<${plugin.tagName}>`}
+              {isMarkdownBlocks
+                ? (plugin.id === BUILTIN_GEN_UI_PLUGIN_ID ? '```openui / ```a2ui' : '```metrics / ```steps')
+                : `<${plugin.tagName}>`}
             </code>
             <span className="inline-flex items-center rounded-md border border-zinc-200/80 bg-zinc-50/70 px-1.5 py-0.5 text-zinc-500">
               {L("全局默认：", "Global: ")}{plugin.globalEnabled ? L("开启", "On") : L("关闭", "Off")}
@@ -137,13 +146,21 @@ function SessionPluginItemCard({
             {plugin.capabilities.web && (
               <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200/80 bg-zinc-50/70 px-1.5 py-0.5 text-zinc-500">
                 <Sparkles size={10} className="text-sky-600 dark:text-sky-400"/>
-                {isMarkdownBlocks ? L("Web 富文本", "Web Rich") : 'Web'}
+                {isMarkdownBlocks ? L("Web / 桌面端", "Web & Desktop") : 'Web'}
               </span>
             )}
-            {plugin.capabilities.lark && (
+            {larkSupported ? (
               <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200/80 bg-zinc-50/70 px-1.5 py-0.5 text-zinc-500">
                 <Send size={10} className="text-blue-600 dark:text-blue-400"/>
                 {isMarkdownBlocks ? L("飞书降级", "Lark Fallback") : L("飞书", "Lark")}
+              </span>
+            ) : (
+              <span
+                data-testid={`session-plugin-channel-${plugin.id}`}
+                className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-medium text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+              >
+                <AlertTriangle size={10} className="shrink-0"/>
+                {L("仅支持 Web / 桌面端 · 飞书通道不支持", "Web & Desktop only · Not supported in Feishu/Lark")}
               </span>
             )}
             {plugin.override !== null && !archived && (
@@ -159,6 +176,20 @@ function SessionPluginItemCard({
               </button>
             )}
           </div>
+          {!larkSupported && larkBound && (
+            <div
+              data-testid={`session-plugin-lark-notice-${plugin.id}`}
+              className="mt-2 flex items-start gap-1.5 rounded-lg border border-amber-200/90 bg-amber-50/75 px-2.5 py-1.5 text-[11.5px] leading-4 text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+            >
+              <AlertTriangle size={12} className="mt-0.5 shrink-0"/>
+              <span>
+                {L(
+                  "当前会话已绑定飞书：飞书通道不支持交互渲染，仅在 Web / 桌面端可见；同步到飞书的内容将自动降级为纯文本摘要。",
+                  "This session is bound to Feishu/Lark: interactive rendering is not supported in Feishu/Lark (Web & Desktop only); synced Feishu/Lark replies will fall back to a plain-text summary."
+                )}
+              </span>
+            </div>
+          )}
         </div>
         <Switch
           size="small"
@@ -189,6 +220,7 @@ export function SessionOutputPluginsDialog({
   outputPluginItems,
   outputPluginsGlobalConfig,
   askUserQuestionXmlEnabled = true,
+  larkBound: larkBoundProp,
   onClose,
   onOpenGlobalCenter
 }: SessionOutputPluginsDialogProps) {
@@ -197,6 +229,16 @@ export function SessionOutputPluginsDialog({
   const qc = useQueryClient();
   const panelRef = useRef<HTMLDivElement>(null);
   useModalFocusTrap({ panel: panelRef, initial: panelRef, dismissible: true, onDismiss: onClose });
+  const handoverQuery = useQuery({
+    queryKey: ['session-handover', session.id],
+    queryFn: () => api.sessionHandover(session.id),
+    enabled: larkBoundProp === undefined && session.source !== 'lark',
+    staleTime: 30_000
+  });
+  const isLarkBound = Boolean(
+    larkBoundProp
+    ?? (session.source === 'lark' || handoverQuery.data?.larkBinding || handoverQuery.data?.handover)
+  );
 
   const switchVersionRef = useRef(0);
   const [pendingPluginId, setPendingPluginId] = useState<string>();
@@ -290,16 +332,22 @@ export function SessionOutputPluginsDialog({
 
   const handleTogglePlugin = useCallback((plugin: ResolvedSessionOutputPluginItem, nextEnabled: boolean) => {
     const pluginName = localizeOutputPluginDisplay(plugin, locale).name;
+    const larkUnsupported = !isOutputPluginSupportedOnChannel(plugin, 'lark');
     applySessionPatch(
       { [plugin.id]: nextEnabled },
       {
         activePluginId: plugin.id,
         successMessage: nextEnabled
-          ? L(`已仅在当前会话开启「${pluginName}」，不影响全局默认与其他会话。`, `Enabled "${pluginName}" for this session only.`)
+          ? (isLarkBound && larkUnsupported
+              ? L(
+                  `已仅在当前会话开启「${pluginName}」。注意：飞书通道不支持该插件交互渲染，仅在 Web / 桌面端可见。`,
+                  `Enabled "${pluginName}" for this session only. Note: Feishu/Lark does not support interactive rendering for this plugin (Web & Desktop only).`
+                )
+              : L(`已仅在当前会话开启「${pluginName}」，不影响全局默认与其他会话。`, `Enabled "${pluginName}" for this session only.`))
           : L(`已仅在当前会话关闭「${pluginName}」，不影响全局默认与其他会话。`, `Disabled "${pluginName}" for this session only.`)
       }
     );
-  }, [applySessionPatch, locale, L]);
+  }, [applySessionPatch, isLarkBound, locale, L]);
 
   const handleResetPlugin = useCallback((plugin: ResolvedSessionOutputPluginItem) => {
     const pluginName = localizeOutputPluginDisplay(plugin, locale).name;
@@ -411,6 +459,7 @@ export function SessionOutputPluginsDialog({
                   archived={archived}
                   pending={pendingPluginId === plugin.id}
                   disabled={resettingAll}
+                  larkBound={isLarkBound}
                   onToggle={next => handleTogglePlugin(plugin, next)}
                   onReset={() => handleResetPlugin(plugin)}
                 />

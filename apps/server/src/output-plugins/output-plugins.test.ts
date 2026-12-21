@@ -11,6 +11,7 @@ import {
   ASK_USER_QUESTION_XML_TAG,
   BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
   BUILTIN_CONFIRM_ACTION_PLUGIN_ID,
+  BUILTIN_GEN_UI_PLUGIN_ID,
   BUILTIN_RICH_BLOCKS_PLUGIN_ID,
   CONFIRM_ACTION_INTERACTION_ORIGIN,
   CONFIRM_ACTION_XML_TAG,
@@ -103,11 +104,13 @@ describe('OutputPluginService & local declarative plugin loader', () => {
       expect(catalog.plugins.map(p => p.id)).toEqual([
         BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
         BUILTIN_CONFIRM_ACTION_PLUGIN_ID,
+        BUILTIN_GEN_UI_PLUGIN_ID,
         BUILTIN_RICH_BLOCKS_PLUGIN_ID,
         'local:deploy-approval'
       ]);
       expect(catalog.plugins.find(p => p.id === BUILTIN_ASK_USER_QUESTION_PLUGIN_ID)?.globalEnabled).toBe(true);
       expect(catalog.plugins.find(p => p.id === BUILTIN_CONFIRM_ACTION_PLUGIN_ID)?.globalEnabled).toBe(true);
+      expect(catalog.plugins.find(p => p.id === BUILTIN_GEN_UI_PLUGIN_ID)?.globalEnabled).toBe(false);
       expect(catalog.plugins.find(p => p.id === BUILTIN_RICH_BLOCKS_PLUGIN_ID)?.globalEnabled).toBe(false);
       expect(catalog.plugins.find(p => p.id === 'local:deploy-approval')?.globalEnabled).toBe(false);
       expect(catalog.warnings).toHaveLength(2);
@@ -133,6 +136,7 @@ describe('OutputPluginService & local declarative plugin loader', () => {
       expect(reloaded.plugins.map(p => p.id)).toEqual([
         BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
         BUILTIN_CONFIRM_ACTION_PLUGIN_ID,
+        BUILTIN_GEN_UI_PLUGIN_ID,
         BUILTIN_RICH_BLOCKS_PLUGIN_ID,
         'local:deploy-approval',
         'local:release-info'
@@ -265,10 +269,20 @@ describe('OutputPluginService & local declarative plugin loader', () => {
         expect(listRes.json().plugins.map((p: any) => p.id)).toEqual([
           BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
           BUILTIN_CONFIRM_ACTION_PLUGIN_ID,
+          BUILTIN_GEN_UI_PLUGIN_ID,
           BUILTIN_RICH_BLOCKS_PLUGIN_ID,
           'local:deploy-approval'
         ]);
+        expect(listRes.json().config.plugins[BUILTIN_GEN_UI_PLUGIN_ID]).toBe(false);
         expect(listRes.json().config.plugins[BUILTIN_RICH_BLOCKS_PLUGIN_ID]).toBe(false);
+
+        // 非交互式内置插件（gen-ui / rich-blocks）调用 /interact 时应清晰返回 400，不触发审批/决策 dispatch
+        const genUiInteractRes = await app.inject({
+          method: 'POST',
+          url: '/api/sessions/ses_1/output-plugins/gen-ui/interact',
+          payload: { instanceId: 'gui_1' }
+        });
+        expect(genUiInteractRes.statusCode).toBe(400);
 
         // 非交互式内置插件（rich-blocks）调用 /interact 时应清晰返回 400，不触发 dispatch
         const richInteractRes = await app.inject({
@@ -589,15 +603,17 @@ describe('OutputPluginService & local declarative plugin loader', () => {
       }
     });
 
-    // 默认目录：3 个内置插件，2/3 开启，rich-blocks 默认关闭
+    // 默认目录：4 个内置插件，2/4 开启，rich-blocks 与 gen-ui 默认关闭
     const catalog = await service.catalog();
     expect(catalog.plugins.map(p => p.id)).toEqual([
       BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
       BUILTIN_CONFIRM_ACTION_PLUGIN_ID,
+      BUILTIN_GEN_UI_PLUGIN_ID,
       BUILTIN_RICH_BLOCKS_PLUGIN_ID
     ]);
     expect(catalog.plugins.filter(p => p.globalEnabled).length).toBe(2);
     expect(catalog.config.plugins[BUILTIN_RICH_BLOCKS_PLUGIN_ID]).toBe(false);
+    expect(catalog.config.plugins[BUILTIN_GEN_UI_PLUGIN_ID]).toBe(false);
 
     // 默认关闭时：零 rich-blocks 提示词注入（0 Token 开销）
     const defaultSession = makeSession({ id: 'ses_rich' });

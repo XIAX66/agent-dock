@@ -8,6 +8,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
   BUILTIN_CONFIRM_ACTION_PLUGIN_ID,
+  BUILTIN_GEN_UI_PLUGIN_ID,
   BUILTIN_RICH_BLOCKS_PLUGIN_ID,
   CONFIRM_ACTION_INTERACTION_ORIGIN,
   createDeclarativeOutputPlugin,
@@ -262,6 +263,9 @@ describe('Web Output Plugins system', () => {
     expect(html).toContain('询问卡片（AskUserQuestion）');
     expect(html).toContain('操作确认卡（ConfirmAction）');
     expect(html).toContain('富文本排版块（metrics / steps）');
+    expect(html).toContain('生成式交互视图（GenUI · OpenUI / A2UI）');
+    expect(html).toContain(`data-testid="plugin-channel-badge-${BUILTIN_GEN_UI_PLUGIN_ID}"`);
+    expect(html).toContain('仅支持 Web / 桌面端 · 飞书通道不支持');
     expect(html).toContain('默认关闭');
     expect(html).toContain('发布审批卡');
     expect(html).toContain('部署参数表');
@@ -294,9 +298,14 @@ describe('Web Output Plugins system', () => {
       )
     );
     expect(enHtml).toContain('Rich Blocks (metrics / steps)');
+    expect(enHtml).toContain('Generative UI (OpenUI / A2UI)');
+    expect(enHtml).toContain(`data-testid="plugin-channel-badge-${BUILTIN_GEN_UI_PLUGIN_ID}"`);
+    expect(enHtml).toContain('Web &amp; Desktop only · Not supported in Feishu/Lark');
     expect(enHtml).toContain('Off by default');
     expect(enHtml).toContain(`data-testid="plugin-center-card-${BUILTIN_RICH_BLOCKS_PLUGIN_ID}"`);
+    expect(enHtml).toContain(`data-testid="plugin-center-card-${BUILTIN_GEN_UI_PLUGIN_ID}"`);
     expect(enHtml).toContain('data-plugin-enabled="false"');
+    expect(enHtml).toContain('data-lark-supported="false"');
     expect(/[\u4e00-\u9fff]/.test(enHtml)).toBe(false);
   });
 
@@ -336,18 +345,19 @@ describe('Web Output Plugins system', () => {
         )
       );
 
-    // 1. 默认态（无覆写）：全部跟随全局（2/3 启用：AskUserQuestion 开、ConfirmAction 开、Rich Blocks 默认关闭）、不展示重置全部条
+    // 1. 默认态（无覆写）：全部跟随全局（2/4 启用：AskUserQuestion 开、ConfirmAction 开、Rich Blocks 与 GenUI 默认关闭）、不展示重置全部条
     const inheritHtml = renderDialog(baseSession);
     expect(inheritHtml).toContain('data-testid="session-output-plugins-dialog"');
     expect(inheritHtml).toContain('data-session-id="ses_a"');
     expect(inheritHtml).toContain('当前会话 · 交互插件');
     expect(inheritHtml).toContain('作用会话：会话 A');
     expect(inheritHtml).toContain('仅影响当前会话，不改动全局默认与其他会话');
-    expect(inheritHtml).toContain('2/3 启用');
+    expect(inheritHtml).toContain('2/4 启用');
     expect(inheritHtml).toContain('全部跟随全局默认');
     expect(inheritHtml).toContain('跟随全局');
     expect(inheritHtml).toContain('富文本排版块（metrics / steps）');
     expect(inheritHtml).toContain('```metrics / ```steps');
+    expect(inheritHtml).toContain('```openui / ```a2ui');
     expect(inheritHtml).toContain('前往全局插件中心管理默认开关与本地插件');
     expect(inheritHtml).not.toContain('data-testid="session-plugins-reset-all"');
     expect(inheritHtml).not.toContain('仅本会话关闭');
@@ -418,7 +428,45 @@ describe('Web Output Plugins system', () => {
     expect(archivedHtml).toContain('当前会话已归档，交互插件配置为只读状态');
     expect(archivedHtml).not.toContain('data-testid="session-plugins-reset-all"');
 
-    // 5. 源码守卫：会话级弹窗与底栏组件绝不调用全局 saveOutputPluginsConfig 接口
+    // 4.5 通道边界与飞书绑定提示：普通会话展示「仅支持 Web / 桌面端 · 飞书通道不支持」不展示绑定告警；飞书会话显式展示绑定提示（zh + en 零中文泄漏）
+    expect(inheritHtml).toContain(`data-testid="session-plugin-channel-${BUILTIN_GEN_UI_PLUGIN_ID}"`);
+    expect(inheritHtml).toContain('仅支持 Web / 桌面端 · 飞书通道不支持');
+    expect(inheritHtml).not.toContain(`data-testid="session-plugin-lark-notice-${BUILTIN_GEN_UI_PLUGIN_ID}"`);
+
+    const larkSession: Session = {
+      ...baseSession,
+      id: 'ses_lark_bound',
+      source: 'lark',
+      sourceId: 'cli_bot:oc_chat123:group',
+      title: '飞书测试群'
+    };
+    const larkZhHtml = renderDialog(larkSession, builtinCatalog, globalConfig);
+    expect(larkZhHtml).toContain(`data-testid="session-plugin-channel-${BUILTIN_GEN_UI_PLUGIN_ID}"`);
+    expect(larkZhHtml).toContain(`data-testid="session-plugin-lark-notice-${BUILTIN_GEN_UI_PLUGIN_ID}"`);
+    expect(larkZhHtml).toContain('当前会话已绑定飞书：飞书通道不支持交互渲染');
+
+    const larkEnHtml = renderToStaticMarkup(
+      createElement(I18nProvider, { locale: 'en-US' },
+        createElement(QueryClientProvider, { client: qc },
+          createElement(TooltipProvider, null,
+            createElement(SessionOutputPluginsDialog, {
+              session: { ...larkSession, title: 'Lark Group Session' },
+              outputPluginItems: builtinCatalog,
+              outputPluginsGlobalConfig: globalConfig,
+              onClose: () => undefined,
+              onOpenGlobalCenter: () => undefined
+            })
+          )
+        )
+      )
+    );
+    expect(larkEnHtml).toContain(`data-testid="session-plugin-channel-${BUILTIN_GEN_UI_PLUGIN_ID}"`);
+    expect(larkEnHtml).toContain('Web &amp; Desktop only · Not supported in Feishu/Lark');
+    expect(larkEnHtml).toContain(`data-testid="session-plugin-lark-notice-${BUILTIN_GEN_UI_PLUGIN_ID}"`);
+    expect(larkEnHtml).toContain('This session is bound to Feishu/Lark');
+    expect(/[\u4e00-\u9fff]/.test(larkEnHtml)).toBe(false);
+
+    // 5. 源码守卫：会话级弹窗与底栏组件绝不调用全局 saveOutputPluginsConfig 接口，且桌面/移动插件选择器均含飞书不支持提示
     const here = dirname(fileURLToPath(import.meta.url));
     const dialogSource = readFileSync(join(here, 'SessionOutputPluginsDialog.tsx'), 'utf8');
     const sessionPaneSource = readFileSync(join(here, '..', 'SessionPane.tsx'), 'utf8');
@@ -432,6 +480,11 @@ describe('Web Output Plugins system', () => {
     expect(composerSource).toContain('仅对当前会话生效，不影响全局默认与其他会话');
     expect(composerSource).toContain('仅对即将创建的会话生效，不影响全局默认与其他会话');
     expect(composerSource).toContain('全局插件中心');
+    expect(composerSource).toContain('composer-plugin-channel-');
+    expect(composerSource).toContain('composer-plugin-lark-notice-');
+    expect(composerSource).toContain('mobile-plugin-channel-');
+    expect(composerSource).toContain('mobile-plugin-lark-notice-');
+    expect(sessionPaneSource).toContain('larkBound={isLarkBoundSession}');
   });
 
   it('renders builtin ConfirmAction card (pending, confirmed, cancelled, streaming placeholder) and bespoke echo turn', () => {
