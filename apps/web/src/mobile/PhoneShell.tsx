@@ -46,6 +46,7 @@ import { useMobileSheetStore } from './sheet-store';
 import { closeAllSwipeRows } from './SwipeRow';
 import { useKeyboardState } from './useKeyboardState';
 import { useMobileCoverStore } from './shell-mode';
+import { SectionErrorBoundary } from '../error-boundary';
 import './mobile-shell.css';
 
 export type MobilePushEntry =
@@ -496,6 +497,10 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
     >
       {/* Root Tab Area (`z-10`) */}
       <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden">
+        <SectionErrorBoundary
+          scope={`phone-tab:${activeTab}`}
+          resetKey={`${activeTab}:${primarySession?.id ?? ''}`}
+        >
         {activeTab === 'chat' && (
           <div
             className="flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -638,6 +643,7 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
             onExportTrace={onExportTrace}
           />
         )}
+        </SectionErrorBoundary>
       </div>
 
       {/* Push Detail Stack (`z-30+`) */}
@@ -647,6 +653,12 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
           className="ui-phone-push-page fixed inset-0 bg-canvas"
           style={{ zIndex: 30 + pushStack.length }}
         >
+          <SectionErrorBoundary
+            scope={`phone-push:${topPush.kind}`}
+            resetKey={`${topPush.kind}:${'workstreamId' in topPush ? topPush.workstreamId : 'sessionId' in topPush ? topPush.sessionId : 'root'}`}
+            onClose={popPage}
+            closeLabel={L('返回', 'Back')}
+          >
           {topPush.kind === 'workstream-detail' && (() => {
             const ws = hub.snapshot?.workstreams.find(item => item.id === topPush.workstreamId);
             if (!ws) return null;
@@ -760,6 +772,7 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
               </div>
             );
           })()}
+          </SectionErrorBoundary>
         </div>
       )}
 

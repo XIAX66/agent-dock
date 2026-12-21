@@ -113,6 +113,7 @@ import {
   type SettingsSectionId,
   type SettingsSubTab
 } from './settings-registry';
+import { SectionErrorBoundary } from '../error-boundary';
 
 export interface SettingsCenterDialogProps {
   initialCategory?: SettingsCategoryId | LegacySettingsCategoryId | string;
@@ -2158,7 +2159,9 @@ function SettingsCenterDialogInner({
                 </SettingsScrollPane>
               ) : (
                 <div key={category} className="ui-view-fade flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                  {renderActivePanel()}
+                  <SectionErrorBoundary scope={`settings:${category}`} resetKey={category}>
+                    {renderActivePanel()}
+                  </SectionErrorBoundary>
                 </div>
               )}
             </div>

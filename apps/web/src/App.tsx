@@ -9,7 +9,7 @@ import { SettingsCenterDialog } from './settings/SettingsCenterDialog';
 import { QuickThemeToggleButton } from './ThemeToggle';
 import { SidebarPwaInstallButton } from './SidebarPwaInstallButton';
 import { triggerPwaInstall, usePwaInstall } from './pwa-install';
-import { Component, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from 'react';
 import { useMount, useEventListener, useUpdateEffect, useLocalStorageState, useMemoizedFn } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Archive, BarChart3, ChevronRight, Columns3, Folder, FolderPlus, GripVertical, LoaderCircle, Menu, MonitorDown, MoreHorizontal, PanelLeftOpen, Pin, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, X, Zap } from 'lucide-react';
@@ -125,60 +125,10 @@ import {
 } from './nodes/useNodes';
 import { ShellModeContext, useShellMode } from './mobile/shell-mode';
 import type { MobileRootTab } from './mobile/MobileTabBar';
+import { SectionErrorBoundary } from './error-boundary';
 
 const PaperReaderPanel = lazy(() => import('./paper-reading/PaperReaderPanel'));
 const PhoneShell = lazy(() => import('./mobile/PhoneShell'));
-
-class PaperReaderErrorBoundary extends Component<
-  {
-    resetKey: string;
-    title: string;
-    retryLabel: string;
-    closeLabel: string;
-    onClose(): void;
-    children: ReactNode;
-  },
-  { error: Error | null }
-> {
-  state: { error: Error | null } = { error: null };
-
-  static getDerivedStateFromError(error: Error) {
-    return { error };
-  }
-
-  componentDidUpdate(prevProps: { resetKey: string }) {
-    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
-      this.setState({ error: null });
-    }
-  }
-
-  render() {
-    if (!this.state.error) return this.props.children;
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-[13px] text-zinc-600">
-        <AlertTriangle size={22} className="text-amber-500"/>
-        <p className="font-medium text-zinc-900">{this.props.title}</p>
-        <p className="max-w-xs break-words text-[12px] text-zinc-500">{this.state.error.message}</p>
-        <div className="mt-1 flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => this.setState({ error: null })}
-            className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50"
-          >
-            {this.props.retryLabel}
-          </button>
-          <button
-            type="button"
-            onClick={this.props.onClose}
-            className="rounded-lg bg-zinc-900 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-zinc-800"
-          >
-            {this.props.closeLabel}
-          </button>
-        </div>
-      </div>
-    );
-  }
-}
 
 /** 工作区行「+」弹出的 agent 快速选择菜单；fixed 定位避免被列表的 overflow 裁切。 */
 function AgentPickerMenu({ cwd, top, left, agents, creatingPair, onSelect, onClose }: { cwd: string; top: number; left: number; agents: Agent[]; creatingPair?: { agentId: string; cwd: string }; onSelect(agentId: string): void; onClose(): void }) {
@@ -1129,6 +1079,29 @@ export default function App() {
     || (routeMode === 'session' && Boolean(primarySessionId) && !primarySession && (sessions.isPending || nodesOverview.isPending || (hasRemote && nodesSessions.isPending)))
   );
   const boardRunningCount = useMemo(() => visibleSessions.filter(s => busyStates.has(s.state)).length, [visibleSessions]);
+  // 所有 Hook 必须在 webDenied 早退之前无条件调用，防止 401/403 访问态与正常态切换时触发 React Error #300/#310 导致白屏。
+  const renameSessionMutation = useMutation({
+    mutationFn: ({ id, title }: { id: string; title: string }) => api.setSessionTitle(id, title),
+    onSuccess: result => {
+      qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === result.id ? result : item));
+      void qc.invalidateQueries({ queryKey: NODES_SESSIONS_QUERY_KEY });
+    }
+  });
+  const handlePhoneSelectTab = useMemoizedFn((tab: MobileRootTab) => {
+    if (tab === 'inbox' || tab === 'sessions') {
+      historyActionRef.current = 'push';
+      setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
+      setMobileTabRoute(tab);
+      return;
+    }
+    setMobileTabRoute(null);
+    if (tab === 'work') {
+      openBoard();
+      return;
+    }
+    historyActionRef.current = 'push';
+    setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
+  });
 
   if (webDenied) return <WebAccessDeniedPanel denied={webDenied}/>;
   /**
@@ -1218,28 +1191,6 @@ export default function App() {
           : undefined);
     return <SessionRow key={session.id} session={session} drag={drag} noteOf={noteOf} adopted={Boolean(boundTask?.adopted)} showAgentIcon={options?.showAgentIcon ?? true} showNodeBadge={hasRemote} agent={findAgentForSession(session)} botName={larkConfig.data?.bots.find(bot => session.sourceId?.startsWith(`${bot.appId}:`))?.name} parentLabel={parent ? sessionLabel(parent, findAgentForSession(parent)?.name) : undefined} active={primarySessionId === session.id || tabs.some(tab => (tab.kind === 'session' || tab.kind === 'side-chat') && tab.sessionId === session.id)} unread={localNotifyPrefs.sidebarUnreadDot ? unreadBySession[session.id] : undefined} renameRequest={renameRequest?.sessionId === session.id ? renameRequest.nonce : undefined} onSelect={selectSession} onOpenContextMenu={handleSessionContextMenu}/>;
   };
-  const renameSessionMutation = useMutation({
-    mutationFn: ({ id, title }: { id: string; title: string }) => api.setSessionTitle(id, title),
-    onSuccess: result => {
-      qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => item.id === result.id ? result : item));
-      void qc.invalidateQueries({ queryKey: NODES_SESSIONS_QUERY_KEY });
-    }
-  });
-  const handlePhoneSelectTab = useMemoizedFn((tab: MobileRootTab) => {
-    if (tab === 'inbox' || tab === 'sessions') {
-      historyActionRef.current = 'push';
-      setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
-      setMobileTabRoute(tab);
-      return;
-    }
-    setMobileTabRoute(null);
-    if (tab === 'work') {
-      openBoard();
-      return;
-    }
-    historyActionRef.current = 'push';
-    setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
-  });
   const phoneActiveTab: MobileRootTab = mobileTabRoute === 'inbox'
     ? 'inbox'
     : mobileTabRoute === 'sessions'
@@ -1394,47 +1345,49 @@ export default function App() {
         >
           <CompanionNavProvider value={companionNav}>
             <ShellModeContext.Provider value="phone">
-              <Suspense fallback={<div data-testid="phone-shell-loading" className="grid h-full place-items-center bg-canvas text-[13px] text-zinc-400">{L('加载移动端界面…', 'Loading mobile workspace…')}</div>}>
-                <PhoneShell
-                  activeTab={phoneActiveTab}
-                  onSelectTab={handlePhoneSelectTab}
-                  sessions={ordinarySortedSessions}
-                  agents={agents.data ?? []}
-                  findAgentForSession={findAgentForSession}
-                  primarySession={primarySession}
-                  mainSession={resolvedMainSession}
-                  mainSessionId={mainSessionId}
-                  companionName={assistantState.data?.companion?.name ?? L('团子', 'Kitten')}
-                  mainRouteResolving={mainRouteResolving}
-                  sidebarGroupingMode={sidebarGroupingMode}
-                  onSidebarGroupingChange={mode => setSidebarGrouping(mode)}
-                  onSelectSession={id => { setMobileTabRoute(null); selectSession(id); }}
-                  onOpenMain={id => { setMobileTabRoute(null); openMain(id); }}
-                  onNewChat={() => { setMobileTabRoute(null); startNewConversation(); }}
-                  onTogglePin={session => toggleSessionPin.mutate({ id: session.id, pinned: !session.pinnedAt })}
-                  onArchiveSession={session => quickArchiveController.open(session.id)}
-                  onRenameSession={(session, nextTitle) => renameSessionMutation.mutate({ id: session.id, title: nextTitle })}
-                  onAdoptSession={session => openAppDialog('adopt-session', { sessionId: session.id })}
-                  onExportTrace={session => openAppDialog('export-trace', { sessionId: session.id })}
-                  archivedCount={archivedSessions.length}
-                  larkConnected={Boolean(larkConfig.data?.bots?.length)}
-                  askUserQuestionXmlEnabled={askUserQuestionXmlEnabled}
-                  btwEnabled={sideChatConfig.btwEnabled}
-                  btwTriggerPrefix={sideChatConfig.triggerPrefix}
-                  outputPluginItems={outputPluginsCatalog.plugins}
-                  outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig}
-                  outputPluginRegistry={outputPluginsCatalog.registry}
-                  outputPluginsEnabledCount={outputPluginsCatalog.enabledCount}
-                  onSideChat={handleSessionSideChat}
-                  draftTextareaRef={draftTextareaRef}
-                  nodes={hasRemote ? allNodes : undefined}
-                  nodeFilter={nodeFilter}
-                  onNodeFilterChange={setNodeFilter}
-                  defaultNodeId={hasRemote && nodeFilter !== 'all' ? nodeFilter : undefined}
-                  onCreatedSession={session => { setMobileTabRoute(null); selectSession(session.id); }}
-                  dialogsSlot={sharedDialogs}
-                />
-              </Suspense>
+              <SectionErrorBoundary scope="phone-shell" resetKey={phoneActiveTab}>
+                <Suspense fallback={<div data-testid="phone-shell-loading" className="grid h-full place-items-center bg-canvas text-[13px] text-zinc-400">{L('加载移动端界面…', 'Loading mobile workspace…')}</div>}>
+                  <PhoneShell
+                    activeTab={phoneActiveTab}
+                    onSelectTab={handlePhoneSelectTab}
+                    sessions={ordinarySortedSessions}
+                    agents={agents.data ?? []}
+                    findAgentForSession={findAgentForSession}
+                    primarySession={primarySession}
+                    mainSession={resolvedMainSession}
+                    mainSessionId={mainSessionId}
+                    companionName={assistantState.data?.companion?.name ?? L('团子', 'Kitten')}
+                    mainRouteResolving={mainRouteResolving}
+                    sidebarGroupingMode={sidebarGroupingMode}
+                    onSidebarGroupingChange={mode => setSidebarGrouping(mode)}
+                    onSelectSession={id => { setMobileTabRoute(null); selectSession(id); }}
+                    onOpenMain={id => { setMobileTabRoute(null); openMain(id); }}
+                    onNewChat={() => { setMobileTabRoute(null); startNewConversation(); }}
+                    onTogglePin={session => toggleSessionPin.mutate({ id: session.id, pinned: !session.pinnedAt })}
+                    onArchiveSession={session => quickArchiveController.open(session.id)}
+                    onRenameSession={(session, nextTitle) => renameSessionMutation.mutate({ id: session.id, title: nextTitle })}
+                    onAdoptSession={session => openAppDialog('adopt-session', { sessionId: session.id })}
+                    onExportTrace={session => openAppDialog('export-trace', { sessionId: session.id })}
+                    archivedCount={archivedSessions.length}
+                    larkConnected={Boolean(larkConfig.data?.bots?.length)}
+                    askUserQuestionXmlEnabled={askUserQuestionXmlEnabled}
+                    btwEnabled={sideChatConfig.btwEnabled}
+                    btwTriggerPrefix={sideChatConfig.triggerPrefix}
+                    outputPluginItems={outputPluginsCatalog.plugins}
+                    outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig}
+                    outputPluginRegistry={outputPluginsCatalog.registry}
+                    outputPluginsEnabledCount={outputPluginsCatalog.enabledCount}
+                    onSideChat={handleSessionSideChat}
+                    draftTextareaRef={draftTextareaRef}
+                    nodes={hasRemote ? allNodes : undefined}
+                    nodeFilter={nodeFilter}
+                    onNodeFilterChange={setNodeFilter}
+                    defaultNodeId={hasRemote && nodeFilter !== 'all' ? nodeFilter : undefined}
+                    onCreatedSession={session => { setMobileTabRoute(null); selectSession(session.id); }}
+                    dialogsSlot={sharedDialogs}
+                  />
+                </Suspense>
+              </SectionErrorBoundary>
             </ShellModeContext.Provider>
           </CompanionNavProvider>
         </ContextMenuProvider>
@@ -1683,35 +1636,40 @@ export default function App() {
     <main ref={mainRef} className="relative flex min-w-0 flex-1 overflow-hidden bg-canvas">
       {boardRoute.active ? <>
         <div key={`view-board:${boardView}`} className="ui-view-enter flex min-w-0 flex-1">
-          {boardView === 'workstreams' ? (
-            <WorkstreamsView
+          <SectionErrorBoundary
+            scope={boardView === 'workstreams' ? 'workstreams' : 'board'}
+            resetKey={`${boardView}:${boardRoute.boardId ?? ''}`}
+          >
+            {boardView === 'workstreams' ? (
+              <WorkstreamsView
+                onOpenSidebar={() => setSidebarOpen(true)}
+                onAskMain={mention => { useHubStore.getState().requestMention(mention); openMain(); }}
+                onOpenInbox={cardKey => {
+                  useHubStore.getState().requestInboxFocus(cardKey);
+                  if (mainSessionId) openMain();
+                  else if (primarySession) selectSession(primarySession.id);
+                  else if (ordinarySortedSessions[0]) selectSession(ordinarySortedSessions[0].id);
+                }}
+                onOpenSession={selectSession}
+                onOpenStewardInPane={openStewardInPane}
+              />
+            ) : <BoardWorkspace
+              viewSwitcher={<BoardViewTabs/>}
+              routeBoardId={boardRoute.boardId}
+              agents={agents.data ?? []}
+              sessions={ordinarySortedSessions}
+              tasks={assistantState.data?.tasks ?? []}
+              draggingSidebarSessionId={dragItem?.sessionId}
+              onClearSidebarDrag={() => { setDragItem(undefined); setDragOverItem(undefined); }}
+              onBoardRouteChange={boardId => setBoardRoute(cur => {
+                if (cur.active && cur.boardId === boardId) return cur;
+                historyActionRef.current = cur.boardId ? 'push' : 'replace';
+                return { active: true, boardId };
+              })}
+              onOpenFullSession={selectSession}
               onOpenSidebar={() => setSidebarOpen(true)}
-              onAskMain={mention => { useHubStore.getState().requestMention(mention); openMain(); }}
-              onOpenInbox={cardKey => {
-                useHubStore.getState().requestInboxFocus(cardKey);
-                if (mainSessionId) openMain();
-                else if (primarySession) selectSession(primarySession.id);
-                else if (ordinarySortedSessions[0]) selectSession(ordinarySortedSessions[0].id);
-              }}
-              onOpenSession={selectSession}
-              onOpenStewardInPane={openStewardInPane}
-            />
-          ) : <BoardWorkspace
-            viewSwitcher={<BoardViewTabs/>}
-            routeBoardId={boardRoute.boardId}
-            agents={agents.data ?? []}
-            sessions={ordinarySortedSessions}
-            tasks={assistantState.data?.tasks ?? []}
-            draggingSidebarSessionId={dragItem?.sessionId}
-            onClearSidebarDrag={() => { setDragItem(undefined); setDragOverItem(undefined); }}
-            onBoardRouteChange={boardId => setBoardRoute(cur => {
-              if (cur.active && cur.boardId === boardId) return cur;
-              historyActionRef.current = cur.boardId ? 'push' : 'replace';
-              return { active: true, boardId };
-            })}
-            onOpenFullSession={selectSession}
-            onOpenSidebar={() => setSidebarOpen(true)}
-          />}
+            />}
+          </SectionErrorBoundary>
         </div>
         {boardStewardPaneSessionId && (() => {
           const stewardSession = sortedSessions.find(item => item.id === boardStewardPaneSessionId);
@@ -1741,7 +1699,11 @@ export default function App() {
             >
               {{
                 [stewardTab.id]: stewardSession
-                  ? <SessionPane key={stewardTab.id} session={stewardSession} agent={findAgentForSession(stewardSession)} pane="secondary" onOpenSidebar={() => setSidebarOpen(true)} onOpenRawLog={openRawLog} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/>
+                  ? (
+                    <SectionErrorBoundary scope="steward-pane" resetKey={stewardTab.id} onClose={() => setBoardStewardPaneSessionId(undefined)}>
+                      <SessionPane key={stewardTab.id} session={stewardSession} agent={findAgentForSession(stewardSession)} pane="secondary" onOpenSidebar={() => setSidebarOpen(true)} onOpenRawLog={openRawLog} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/>
+                    </SectionErrorBoundary>
+                  )
                   : <div className="grid h-full place-items-center text-[12px] text-zinc-400">{sessions.isFetching ? L('正在加载管家会话…', 'Loading steward session…') : L('会话已不存在。', 'Session no longer exists.')}</div>
               }}
             </PaneHost>
@@ -1749,22 +1711,34 @@ export default function App() {
         })()}
       </> : primarySession ? <>
         {/* 宽主区（>=860px）下并排分栏并动态封顶副屏宽度；窄屏/立屏下副屏在 main 内自动切换为右侧叠加抽屉，主会话保持完整宽度不被挤碎。 */}
-        <div className="flex min-w-0 flex-1 overflow-hidden"><SessionPane key={`primary:${primarySession.id}`} session={primarySession} agent={findAgentForSession(primarySession)} pane="primary" onOpenSidebar={() => setSidebarOpen(true)} paneOpen={paneOpen} onTogglePane={() => { setPaneMenuAnchor(undefined); togglePane(); }} onOpenTerminal={openTerminalPane} onOpenRawLog={openRawLog} liveTerminalActive={primaryLiveTerminalActive} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/></div>
+        <div className="flex min-w-0 flex-1 overflow-hidden">
+          <SectionErrorBoundary scope="session-pane" resetKey={`primary:${primarySession.id}`}>
+            <SessionPane key={`primary:${primarySession.id}`} session={primarySession} agent={findAgentForSession(primarySession)} pane="primary" onOpenSidebar={() => setSidebarOpen(true)} paneOpen={paneOpen} onTogglePane={() => { setPaneMenuAnchor(undefined); togglePane(); }} onOpenTerminal={openTerminalPane} onOpenRawLog={openRawLog} liveTerminalActive={primaryLiveTerminalActive} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/>
+          </SectionErrorBoundary>
+        </div>
         {(paneOpen || mountedTabs.length > 0) && <PaneHost tabs={tabs} mountedTabs={mountedTabs} activeTabId={activeTabId} visible={paneOpen} containerWidth={mainWidth} shortcuts={shortcuts} acceptsDrop={Boolean(dragItem?.sessionId)} onDropSession={() => { const dropped = dragItem?.sessionId; setDragItem(undefined); setDragOverItem(undefined); if (dropped) openSessionInPane(dropped); }} onActivate={activateTab} onClose={closeTab} onAdd={anchor => setPaneMenuAnchor(anchor)} onPick={openPaneKind} onHide={() => { setPaneMenuAnchor(undefined); togglePane(); }}>
           {Object.fromEntries(mountedTabs.map(tab => [tab.id,
             // 终端与文件锚定主会话；会话类标签用自己的 sessionId。三者都是廉价组件
             // （终端/文件只读会话的 cwd，不启进程），所以可以全部常驻挂载。
             tab.kind === 'terminal' ? (() => {
               const target = sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession;
-              return <TerminalPanel key={tab.id} sessionId={target.id} nodeId={target.nodeId} nodeName={target.nodeName} sshHost={target.sshHost} engine={target.engine} herdrPaneId={target.engineMeta?.paneId} active={paneOpen && tab.id === activeTabId} focusNonce={tab.terminalFocusNonce ?? 0}/>;
+              return (
+                <SectionErrorBoundary key={tab.id} scope="pane-terminal" resetKey={`${tab.id}:${target.id}`} onClose={() => closeTab(tab.id)}>
+                  <TerminalPanel sessionId={target.id} nodeId={target.nodeId} nodeName={target.nodeName} sshHost={target.sshHost} engine={target.engine} herdrPaneId={target.engineMeta?.paneId} active={paneOpen && tab.id === activeTabId} focusNonce={tab.terminalFocusNonce ?? 0}/>
+                </SectionErrorBoundary>
+              );
             })()
-            : tab.kind === 'files' ? <FileExplorerPanel key={tab.id} sessionId={tab.anchorSessionId ?? primarySession.id} cwd={sortedSessions.find(item => item.id === tab.anchorSessionId)?.cwd ?? primarySession.cwd} initialPath={tab.filePath} targetLine={tab.fileLine} targetEndLine={tab.fileEndLine} previewNonce={tab.filePreviewNonce} onClose={() => { setPaneMenuAnchor(undefined); togglePane(); }} disabledReason={(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost ? L(`SSH 远端会话（${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}）暂不支持文件浏览；终端面板可以直接连到远端。`, `File explorer is not yet supported for SSH remote sessions (${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}); use the Terminal panel to connect directly.`) : undefined}/>
+            : tab.kind === 'files' ? (
+              <SectionErrorBoundary key={tab.id} scope="pane-files" resetKey={`${tab.id}:${tab.filePath ?? ''}`} onClose={() => { setPaneMenuAnchor(undefined); togglePane(); }}>
+                <FileExplorerPanel sessionId={tab.anchorSessionId ?? primarySession.id} cwd={sortedSessions.find(item => item.id === tab.anchorSessionId)?.cwd ?? primarySession.cwd} initialPath={tab.filePath} targetLine={tab.fileLine} targetEndLine={tab.fileEndLine} previewNonce={tab.filePreviewNonce} onClose={() => { setPaneMenuAnchor(undefined); togglePane(); }} disabledReason={(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost ? L(`SSH 远端会话（${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}）暂不支持文件浏览；终端面板可以直接连到远端。`, `File explorer is not yet supported for SSH remote sessions (${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}); use the Terminal panel to connect directly.`) : undefined}/>
+              </SectionErrorBoundary>
+            )
             : tab.kind === 'paper' ? (
-              <PaperReaderErrorBoundary
+              <SectionErrorBoundary
                 key={tab.id}
+                scope="pane-paper"
                 resetKey={`${tab.id}:${tab.paperNonce ?? 0}:${tab.paperPath ?? ''}:${tab.paperId ?? ''}`}
                 title={L('阅读模式加载失败', 'Failed to load Reading Mode')}
-                retryLabel={L('重试', 'Retry')}
                 closeLabel={L('关闭阅读器', 'Close reader')}
                 onClose={() => { setPaneMenuAnchor(undefined); togglePane(); }}
               >
@@ -1784,10 +1758,21 @@ export default function App() {
                     disabledReason={(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost ? L(`SSH 远端会话（${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}）暂不支持本机阅读模式。`, `Reading Mode is not yet supported for SSH remote sessions (${(sortedSessions.find(item => item.id === tab.anchorSessionId) ?? primarySession).sshHost}).`) : undefined}
                   />
                 </Suspense>
-              </PaperReaderErrorBoundary>
+              </SectionErrorBoundary>
             )
-            : tab.kind === 'raw' ? <RawLogPanel key={tab.id} sessionId={tab.anchorSessionId ?? primarySession.id} active={paneOpen && tab.id === activeTabId}/>
-            : (() => { const session = sortedSessions.find(item => item.id === tab.sessionId); return session ? <SessionPane key={tab.id} session={session} agent={findAgentForSession(session)} pane="secondary" onOpenSidebar={() => setSidebarOpen(true)} onOpenRawLog={openRawLog} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/> : <div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('会话已不存在。', 'Session no longer exists.')}</div>; })()
+            : tab.kind === 'raw' ? (
+              <SectionErrorBoundary key={tab.id} scope="pane-raw" resetKey={`${tab.id}:${tab.anchorSessionId ?? primarySession.id}`} onClose={() => closeTab(tab.id)}>
+                <RawLogPanel sessionId={tab.anchorSessionId ?? primarySession.id} active={paneOpen && tab.id === activeTabId}/>
+              </SectionErrorBoundary>
+            )
+            : (() => {
+                const session = sortedSessions.find(item => item.id === tab.sessionId);
+                return session ? (
+                  <SectionErrorBoundary key={tab.id} scope="pane-session" resetKey={`${tab.id}:${session.id}`} onClose={() => closeTab(tab.id)}>
+                    <SessionPane session={session} agent={findAgentForSession(session)} pane="secondary" onOpenSidebar={() => setSidebarOpen(true)} onOpenRawLog={openRawLog} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/>
+                  </SectionErrorBoundary>
+                ) : <div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('会话已不存在。', 'Session no longer exists.')}</div>;
+              })()
           ]))}
         </PaneHost>}
         {/* 副屏整个收起时它带着 hidden、收不到 dragover，所以拖拽期间单独在右缘补一个落点。

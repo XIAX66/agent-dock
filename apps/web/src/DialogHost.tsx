@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { ExitGate } from './ExitGate';
-import { useActiveAppDialog, type AppDialogKind, type AppDialogState } from './dialog-store';
+import { closeAppDialog, useActiveAppDialog, type AppDialogKind, type AppDialogState } from './dialog-store';
+import { SectionErrorBoundary } from './error-boundary';
 import {
   resolveDialogKindToSettingsTarget,
   type SettingsNavigationTarget
@@ -37,7 +38,16 @@ export function DialogHost({
   return <>
     {settingsCenter && (
       <ExitGate key="__settings-center__" open={Boolean(settingsTarget)}>
-        {settingsTarget ? settingsCenter(settingsTarget) : null}
+        {settingsTarget ? (
+          <SectionErrorBoundary
+            modal
+            scope="settings-center"
+            resetKey={`${settingsTarget.category}:${settingsTarget.section ?? ''}`}
+            onClose={closeAppDialog}
+          >
+            {settingsCenter(settingsTarget)}
+          </SectionErrorBoundary>
+        ) : null}
       </ExitGate>
     )}
     {(Object.keys(dialogs) as AppDialogKind[]).map(kind => {
@@ -45,7 +55,20 @@ export function DialogHost({
       const slot = dialogs[kind];
       // 关闭中的弹窗由 ExitGate 保留上一帧的 children，所以这里只在 open 时求值。
       const content = open ? (typeof slot === 'function' ? slot(active.sessionId, active) : slot) : null;
-      return <ExitGate key={kind} open={open}>{content}</ExitGate>;
+      return (
+        <ExitGate key={kind} open={open}>
+          {content ? (
+            <SectionErrorBoundary
+              modal
+              scope={`dialog:${kind}`}
+              resetKey={`${kind}:${active?.sessionId ?? ''}`}
+              onClose={closeAppDialog}
+            >
+              {content}
+            </SectionErrorBoundary>
+          ) : null}
+        </ExitGate>
+      );
     })}
   </>;
 }

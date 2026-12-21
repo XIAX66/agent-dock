@@ -7,6 +7,18 @@ import { createRequire } from 'node:module';
 const apiTarget = process.env.AGENTDOCK_API_URL ?? 'http://127.0.0.1:4310';
 const localRequire = createRequire(import.meta.url);
 
+function readAppWebVersion(): string {
+  try {
+    const serverPkg = JSON.parse(readFileSync(resolve(__dirname, '../server/package.json'), 'utf8')) as { version?: string };
+    if (typeof serverPkg.version === 'string' && serverPkg.version.trim()) return serverPkg.version.trim();
+  } catch {
+    // ignore
+  }
+  return 'dev';
+}
+
+const appWebVersion = readAppWebVersion();
+
 export function pdfjsAssetContentType(fileName: string): string {
   const ext = extname(fileName).toLowerCase();
   if (ext === '.wasm') return 'application/wasm';
@@ -67,6 +79,9 @@ function pdfjsAssetsPlugin(): Plugin {
 }
 
 export default defineConfig({
+  define: {
+    __AGENTDOCK_WEB_VERSION__: JSON.stringify(appWebVersion)
+  },
   plugins: [react(), pdfjsAssetsPlugin()],
   server: { port: 4311, proxy: { '/api': { target: apiTarget, ws: true, changeOrigin: true } } },
   build: {

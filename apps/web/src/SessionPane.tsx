@@ -131,6 +131,7 @@ import {
   type TraceDetailLevel,
   type TraceImageScope
 } from './trace-image-export-model';
+import { InlineErrorBoundary, SectionErrorBoundary } from './error-boundary';
 
 const TraceImageExportDialog = lazy(() => import('./TraceImageExportDialog'));
 const SelectionImageExportDialog = lazy(() => import('./SelectionImageExportDialog'));
@@ -3462,33 +3463,35 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                           exportable={exportable}
                         >
                         <div data-search-item-key={itemKey} data-search-active={isSearchActive ? 'true' : undefined} className={isSearchActive ? 'ui-search-active-item' : undefined}>
-                          <TimelineItem
-                            event={section.event}
-                            sentPrompt={taskId ? sentPromptByTaskId.get(taskId) : undefined}
-                            turnPaperId={turnPaperRef?.paperId}
-                            turnPaperTitle={turnPaperRef?.paperTitle}
-                            turnPaperPath={turnPaperRef?.paperPath}
-                            recoveryRecord={taskId ? recoveryByRecoveryTaskId.get(taskId) : undefined}
-                            final={section.final}
-                            streaming={isStreamingSection(section, sessionBusy, section === timelineSections.at(-1))}
-                            replay={section.event.timestamp < mountedAt}
-                            assistantLabel={outputLabel}
-                            sessionId={session.id}
-                            askUserQuestionXmlEnabled={effectiveAskUserQuestionEnabled}
-                            outputPluginRegistry={outputPluginRegistry}
-                            enabledOutputPluginIds={enabledOutputPluginIds}
-                            pluginInteractionsByKey={pluginInteractionsByKey}
-                            submittingPluginKey={submittingPluginKey}
-                            pluginSubmitErrors={pluginSubmitErrors}
-                            askDisabled={Boolean(session.archivedAt) || mainNeedsRestart}
-                            askDisabledReason={session.archivedAt ? L("该会话已归档，无法提交操作", "This session is archived and cannot accept actions") : mainNeedsRestart ? L("请先恢复主会话后再操作", "Please restore the main session first") : undefined}
-                            onInteractOutputPlugin={handleInteractOutputPlugin}
-                            sessionCwd={session.cwd}
-                            onOpenLiveTerminal={!secondary ? onOpenTerminal : undefined}
-                            onResolveHerderPermission={!secondary && !session.archivedAt && !mainNeedsRestart ? handleResolveHerderPermission : undefined}
-                            resolvingHerderPermissionId={resolvingHerderPermissionId}
-                            liveTerminalActive={!secondary && liveTerminalActive}
-                          />
+                          <InlineErrorBoundary scope="timeline-item" resetKey={itemKey} rawFallbackText={rawMessageText}>
+                            <TimelineItem
+                              event={section.event}
+                              sentPrompt={taskId ? sentPromptByTaskId.get(taskId) : undefined}
+                              turnPaperId={turnPaperRef?.paperId}
+                              turnPaperTitle={turnPaperRef?.paperTitle}
+                              turnPaperPath={turnPaperRef?.paperPath}
+                              recoveryRecord={taskId ? recoveryByRecoveryTaskId.get(taskId) : undefined}
+                              final={section.final}
+                              streaming={isStreamingSection(section, sessionBusy, section === timelineSections.at(-1))}
+                              replay={section.event.timestamp < mountedAt}
+                              assistantLabel={outputLabel}
+                              sessionId={session.id}
+                              askUserQuestionXmlEnabled={effectiveAskUserQuestionEnabled}
+                              outputPluginRegistry={outputPluginRegistry}
+                              enabledOutputPluginIds={enabledOutputPluginIds}
+                              pluginInteractionsByKey={pluginInteractionsByKey}
+                              submittingPluginKey={submittingPluginKey}
+                              pluginSubmitErrors={pluginSubmitErrors}
+                              askDisabled={Boolean(session.archivedAt) || mainNeedsRestart}
+                              askDisabledReason={session.archivedAt ? L("该会话已归档，无法提交操作", "This session is archived and cannot accept actions") : mainNeedsRestart ? L("请先恢复主会话后再操作", "Please restore the main session first") : undefined}
+                              onInteractOutputPlugin={handleInteractOutputPlugin}
+                              sessionCwd={session.cwd}
+                              onOpenLiveTerminal={!secondary ? onOpenTerminal : undefined}
+                              onResolveHerderPermission={!secondary && !session.archivedAt && !mainNeedsRestart ? handleResolveHerderPermission : undefined}
+                              resolvingHerderPermissionId={resolvingHerderPermissionId}
+                              liveTerminalActive={!secondary && liveTerminalActive}
+                            />
+                          </InlineErrorBoundary>
                         </div>
                         </MessageContextBoundary>
                       );
@@ -3497,7 +3500,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                     const isSearchActive = activeSearchMatch?.itemKey === section.id;
                     const activityNode = (
                       <div data-search-item-key={section.id} data-search-active={isSearchActive ? 'true' : undefined} className={isSearchActive ? 'ui-search-active-item' : undefined}>
-                        <ActivityPanel groups={section.groups} replay={Boolean(section.startedAt && section.startedAt < mountedAt)} sessionId={session.id} hasAnswer={section.hasAnswer} taskStatus={section.taskStatus} ongoing={isTurnOngoing(section, sessionBusy)} modelLabel={outputLabel} startedAt={section.startedAt} completedAt={section.completedAt} forceOpen={isSearchActive} activeStepId={isSearchActive ? activeSearchMatch?.stepId : undefined} askUserQuestionXmlEnabled={effectiveAskUserQuestionEnabled} outputPluginRegistry={outputPluginRegistry} enabledOutputPluginIds={enabledOutputPluginIds} onOpenLiveTerminal={!secondary ? onOpenTerminal : undefined}/>
+                        <InlineErrorBoundary scope="activity-panel" resetKey={section.id}>
+                          <ActivityPanel groups={section.groups} replay={Boolean(section.startedAt && section.startedAt < mountedAt)} sessionId={session.id} hasAnswer={section.hasAnswer} taskStatus={section.taskStatus} ongoing={isTurnOngoing(section, sessionBusy)} modelLabel={outputLabel} startedAt={section.startedAt} completedAt={section.completedAt} forceOpen={isSearchActive} activeStepId={isSearchActive ? activeSearchMatch?.stepId : undefined} askUserQuestionXmlEnabled={effectiveAskUserQuestionEnabled} outputPluginRegistry={outputPluginRegistry} enabledOutputPluginIds={enabledOutputPluginIds} onOpenLiveTerminal={!secondary ? onOpenTerminal : undefined}/>
+                        </InlineErrorBoundary>
                       </div>
                     );
                     return <div key={section.id}>{renderSelectableSection(selectionId, exportable, activityNode, 'mt-3')}</div>;
@@ -3669,18 +3674,20 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
         : <Composer sessionId={session.id} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : (orchestratorMode === 'on' || orchestratorMode === 'once') ? { placeholder: <SuperagentPlaceholder mode={orchestratorMode}/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} hasContext={quoteDrafts.length > 0 || workstreamMentions.length > 0} phoneKeyboardOpen={Boolean(phoneCallbacks?.keyboardOpen)} aboveSlot={isPhoneShell ? phoneInboxCapsule : (inboxCapsuleVisible ? <DecisionInboxCapsule activeCount={decisionInbox.active.length} readyCount={decisionInbox.ready.length} sending={decisionInbox.batch.isPending} onOpen={() => setInboxOpen(true)} onSend={() => sendInboxCards(decisionInbox.ready)}/> : undefined)} contextSlot={<MultiQuoteSlot drafts={quoteDrafts} mentions={workstreamMentions} flashId={quoteFlashId} onChange={setQuoteDrafts} onMentionsChange={setWorkstreamMentions} onFocusEditor={() => composerTextarea.current?.focus()} onSubmit={() => submit(composerTextarea.current?.getValue() ?? prompt)} onCleared={previous => hubToast.show(L(`已清空 ${previous.length} 段引用`, `Cleared ${previous.length} quotes`), { undo: () => setQuoteDrafts(previous) })}/>} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={resolvedCurrentModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
         </div>
         {!isPhoneShell && inboxEnabled && inboxOpen && (
-          <DecisionInboxPanel
-            mode={inboxMode}
-            inbox={decisionInbox}
-            focusKey={inboxFocusKey}
-            onFocusKeyChange={setInboxFocusKey}
-            onClose={() => setInboxOpen(false)}
-            onLocate={locateInboxCard}
-            onSkip={card => skipInboxCards([card])}
-            onSkipAll={cards => skipInboxCards(cards)}
-            onSendOne={card => sendInboxCards([card])}
-            onSendBatch={note => sendInboxCards(decisionInbox.ready, note)}
-          />
+          <SectionErrorBoundary scope="decision-inbox" resetKey={session.id} onClose={() => setInboxOpen(false)}>
+            <DecisionInboxPanel
+              mode={inboxMode}
+              inbox={decisionInbox}
+              focusKey={inboxFocusKey}
+              onFocusKeyChange={setInboxFocusKey}
+              onClose={() => setInboxOpen(false)}
+              onLocate={locateInboxCard}
+              onSkip={card => skipInboxCards([card])}
+              onSkipAll={cards => skipInboxCards(cards)}
+              onSendOne={card => sendInboxCards([card])}
+              onSendBatch={note => sendInboxCards(decisionInbox.ready, note)}
+            />
+          </SectionErrorBoundary>
         )}
       </div>
     </section>
@@ -3701,38 +3708,42 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       onReleased={() => syncToast.show(L("已解除小猫接管，回归普通会话", "Released from companion — returned to normal session"), 'success')}
     />
     {imageExportState && (
-      <Suspense fallback={null}>
-        <TraceImageExportDialog
-          session={session}
-          agent={agent}
-          turns={timelineTurns}
-          sentPromptByTaskId={sentPromptByTaskId}
-          enableRichBlocks={enabledOutputPluginIds.has(BUILTIN_RICH_BLOCKS_PLUGIN_ID)}
-          initialScope={imageExportState.scope}
-          initialAnchorTurnId={imageExportState.anchorTurnId}
-          initialAnchorItemId={imageExportState.anchorItemId}
-          initialSelectedIds={imageExportState.initialSelectedIds}
-          initialTraceDetail={imageExportState.initialTraceDetail}
-          onPickOnTimeline={ids => enterShareSelectMode(ids)}
-          onExported={msg => syncToast.show(msg, 'success')}
-          onClose={() => setImageExportState(null)}
-        />
-      </Suspense>
+      <SectionErrorBoundary modal scope="trace-image-export" resetKey={session.id} onClose={() => setImageExportState(null)}>
+        <Suspense fallback={null}>
+          <TraceImageExportDialog
+            session={session}
+            agent={agent}
+            turns={timelineTurns}
+            sentPromptByTaskId={sentPromptByTaskId}
+            enableRichBlocks={enabledOutputPluginIds.has(BUILTIN_RICH_BLOCKS_PLUGIN_ID)}
+            initialScope={imageExportState.scope}
+            initialAnchorTurnId={imageExportState.anchorTurnId}
+            initialAnchorItemId={imageExportState.anchorItemId}
+            initialSelectedIds={imageExportState.initialSelectedIds}
+            initialTraceDetail={imageExportState.initialTraceDetail}
+            onPickOnTimeline={ids => enterShareSelectMode(ids)}
+            onExported={msg => syncToast.show(msg, 'success')}
+            onClose={() => setImageExportState(null)}
+          />
+        </Suspense>
+      </SectionErrorBoundary>
     )}
     {selectionExportPayload && (
-      <Suspense fallback={null}>
-        <SelectionImageExportDialog
-          sessionId={session.id}
-          sessionTitle={sessionLabel(session, agent?.name)}
-          agentId={session.agentId}
-          agentName={agent?.name}
-          modelLabel={session.model}
-          enableRichBlocks={enabledOutputPluginIds.has(BUILTIN_RICH_BLOCKS_PLUGIN_ID)}
-          payload={selectionExportPayload}
-          onExported={msg => syncToast.show(msg, 'success')}
-          onClose={() => setSelectionExportPayload(null)}
-        />
-      </Suspense>
+      <SectionErrorBoundary modal scope="selection-image-export" resetKey={session.id} onClose={() => setSelectionExportPayload(null)}>
+        <Suspense fallback={null}>
+          <SelectionImageExportDialog
+            sessionId={session.id}
+            sessionTitle={sessionLabel(session, agent?.name)}
+            agentId={session.agentId}
+            agentName={agent?.name}
+            modelLabel={session.model}
+            enableRichBlocks={enabledOutputPluginIds.has(BUILTIN_RICH_BLOCKS_PLUGIN_ID)}
+            payload={selectionExportPayload}
+            onExported={msg => syncToast.show(msg, 'success')}
+            onClose={() => setSelectionExportPayload(null)}
+          />
+        </Suspense>
+      </SectionErrorBoundary>
     )}
   </div>;
   // 会话数据更新（流式消息、任务轮询）会带着新的 props 渲染本组件。不在这里兜住的话，

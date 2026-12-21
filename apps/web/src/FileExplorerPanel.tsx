@@ -49,6 +49,7 @@ import {
 import { SYSTEM_OPENERS_QUERY_KEY, usePreferredOpenerId, useSystemOpeners } from './system-openers';
 
 const ImageLightbox = lazy(() => import('./ImageLightbox'));
+import { SectionErrorBoundary } from './error-boundary';
 
 function formatSize(size: number): string {
   if (size < 1024) return `${size} B`;
@@ -563,9 +564,11 @@ export function FileExplorerPanel({
               </div>
               <div className="font-mono text-[12px] text-zinc-500">{selected}</div>
               {lightboxOpen && rawUrl && (
-                <Suspense fallback={null}>
-                  <ImageLightbox src={rawUrl} alt={selectedName} open={lightboxOpen} onClose={() => setLightboxOpen(false)} />
-                </Suspense>
+                <SectionErrorBoundary modal scope="image-lightbox" resetKey={rawUrl} onClose={() => setLightboxOpen(false)}>
+                  <Suspense fallback={null}>
+                    <ImageLightbox src={rawUrl} alt={selectedName} open={lightboxOpen} onClose={() => setLightboxOpen(false)} />
+                  </Suspense>
+                </SectionErrorBoundary>
               )}
             </div>
           ) : selectedIsPdf ? (
