@@ -57,6 +57,8 @@ const toPet = (meta: PetMeta): CompanionPet => {
     ...(meta.hasPreview ? { previewUrl: `/api/assistant/companion/pets/${encodeURIComponent(meta.id)}/preview?v=${version}` } : {}),
     columns: meta.columns,
     rows: meta.rows,
+    ...(Number.isFinite(meta.cellWidth) && meta.cellWidth > 0 ? { cellWidth: meta.cellWidth } : {}),
+    ...(Number.isFinite(meta.cellHeight) && meta.cellHeight > 0 ? { cellHeight: meta.cellHeight } : {}),
     frameCounts: meta.frameCounts,
     importedAt: meta.importedAt,
   };

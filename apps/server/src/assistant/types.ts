@@ -204,6 +204,9 @@ export interface CompanionPet {
   previewUrl?: string;
   columns: number;
   rows: number;
+  /** 单帧宽高（像素）；由服务端从精灵图尺寸除网格列/行数得出。 */
+  cellWidth?: number;
+  cellHeight?: number;
   /** 每行实际帧数，对应 idle / run-right / run-left / wave / jump / failed / waiting / running / review。 */
   frameCounts: number[];
   importedAt?: string;
