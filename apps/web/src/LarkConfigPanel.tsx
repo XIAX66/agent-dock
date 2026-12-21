@@ -2044,6 +2044,15 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                     {groupToolsEnabled && <SettingRow inline title={L("允许 Agent 发消息与 @交接", "Allow Sending Messages & @Handovers")} description={L("关闭后仅保留 self、peers、messages 和 wait 只读能力。", "When off, restricts tools to read-only self, peers, messages, and wait.")}>
                       <Switch size="small" checked={groupToolsAllowSend} onChange={() => setGroupToolsAllowSend(value => !value)}/>
                     </SettingRow>}
+                    <div className="border-t border-zinc-100 bg-zinc-50/70 px-4 py-3 text-[12px] leading-5 text-zinc-600" data-testid="lark-group-tools-benefits">
+                      <p className="font-medium text-zinc-700">{L('开启群协作工具的好处', 'Why enable Group Collaboration Tools')}</p>
+                      <ul className="mt-1.5 list-disc space-y-1 pl-4 text-zinc-500">
+                        <li><span className="font-medium text-zinc-600">{L('读群上下文：', 'Read group context: ')}</span>{L('直接读取群内增量消息与话题上下文，不用手动转发、贴截图或复制长文；', 'read incremental group messages and topic context directly without manual forwarding, screenshots, or copy-pasting;')}</li>
+                        <li><span className="font-medium text-zinc-600">{L('多 Agent 协作：', 'Multi-Agent collaboration: ')}</span>{L('发现同群内已托管的其他 Agent，按专长 @ 交接、并行处理；', 'discover other managed Agents in the same chat and hand off tasks via @mentions in parallel;')}</li>
+                        <li><span className="font-medium text-zinc-600">{L('减少搬运：', 'Less context switching: ')}</span>{L('任务在群里自然流转，上下文和结论留在群内，不用在多个会话间来回倒；', 'keep tasks, context, and conclusions flowing inside the chat instead of bouncing across sessions;')}</li>
+                        <li><span className="font-medium text-zinc-600">{L('权限不变：', 'Permissions unchanged: ')}</span>{L('群协作只开放「读群 / 发现 peer / 协作发送」能力，谁能触发任务仍由机器人白名单与高危确认控制。', 'group tools only grant read/discover/collaborative-send capabilities; who can trigger tasks is still controlled by bot allowlists and high-risk confirmations.')}</li>
+                      </ul>
+                    </div>
                     <div className="flex items-start gap-1.5 border-t border-zinc-100 px-4 py-3 text-[12px] leading-5 text-zinc-500"><Info size={14} className="mt-0.5 shrink-0"/><span>{L("缺少群成员、消息或发消息权限时，Agent 会停止对应操作并给出管理员授权链接；不会索要 App Secret。", "If permissions are missing, the Agent halts and displays an admin auth link without asking for App Secret.")}</span></div>
                   </div>
 

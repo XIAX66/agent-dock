@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { defaultLarkGroupToolsAllowSend, defaultLarkGroupToolsEnabled } from '@agent-dock/agent-dock-shared';
 import type { LarkBotConfig } from './api';
 import {
   DEFAULT_LARK_AUTH_FORM,
@@ -8,6 +9,7 @@ import {
   buildLarkAuthPayload,
   canSaveHardGate,
   canToggleHardGate,
+  formatLarkGroupToolsMigrationNotice,
   hydrateLarkAuthForm,
   isLarkAuthFormReady,
   normalizeLarkSuperagentForm,
@@ -256,5 +258,27 @@ describe('Lark authMode & ClientAssertion form contract', () => {
       subtaskVisibility: 'milestones',
       threadCollapse: true
     });
+  });
+
+  it('aligns frontend group-tools defaults with shared backend constants (#145)', () => {
+    expect(DEFAULT_NEW_LARK_BOT_FORM.groupToolsEnabled).toBe(defaultLarkGroupToolsEnabled);
+    expect(DEFAULT_NEW_LARK_BOT_FORM.groupToolsAllowSend).toBe(defaultLarkGroupToolsAllowSend);
+    expect(DEFAULT_NEW_LARK_BOT_FORM.groupToolsEnabled).toBe(true);
+    expect(DEFAULT_NEW_LARK_BOT_FORM.groupToolsAllowSend).toBe(true);
+  });
+
+  it('formats group-tools migration notice with benefits and allowlist guarantee in zh and en without CJK leak (#145)', () => {
+    const notice = { migratedAppIds: ['cli_a', 'cli_b'], migratedNames: ['研发助手', '运维助手'] };
+    const zh = formatLarkGroupToolsMigrationNotice(notice, 'zh-CN');
+    expect(zh).toContain('Agent 群协作工具');
+    expect(zh).toContain('研发助手');
+    expect(zh).toContain('读取群内最新消息');
+    expect(zh).toContain('白名单');
+
+    const en = formatLarkGroupToolsMigrationNotice(notice, 'en-US');
+    expect(en).toContain('Group Collaboration Tools');
+    expect(en).toContain('incremental group messages');
+    expect(en).toContain('Allowlists');
+    expect(/[\u4e00-\u9fff]/.test(en.replace(/研发助手|运维助手/g, ''))).toBe(false);
   });
 });

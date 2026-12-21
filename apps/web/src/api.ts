@@ -514,7 +514,18 @@ export type LarkReactionConfirmationConfigInput = {
   ackReply?: boolean;
 };
 export type LarkBotConfig = { configured: true; appId: string; authMode?: LarkAuthMode; hasAppSecret?: boolean; clientAssertion?: PublicLarkClientAssertionConfig; domain?: string; oauthBaseUrl?: string; name: string; tabLabel: string; setupComplete: boolean; avatarUrl?: string; workspace?: string; webBaseUrl?: string; defaultAgentId?: string; defaultModel?: string; defaultReasoningEffort?: string; preInjectPrompt: string; listening: boolean; activeListening: boolean; groupToolsEnabled: boolean; groupToolsAllowSend: boolean; groupSessionScope: LarkGroupSessionScope; sessionRoute?: LarkSessionRoute; mainRouteFallback?: LarkMainRouteFallback; pushIntervalMs: number; traceLimit?: number; hideTraceOnComplete: boolean; quietReply: boolean; reactionResponseEnabled?: boolean; reactionConfirmation?: LarkReactionConfirmationConfig; showQueuedCard?: boolean; mentionOnProgressCard?: boolean; queuedSteerMode?: LarkQueuedSteerMode; queuedSteerFallbackToInterrupt?: boolean; turnSync: LarkTurnSyncConfig; superagent?: LarkSuperagentConfig; allowedUsers: LarkAllowedUser[]; allowedUserNames?: string[]; allowedEmails: string[]; allowedBots: LarkAllowedUser[]; allowedBotNames?: string[]; peerBotsAllowed: boolean; highRiskAllowedUsers: LarkAllowedUser[]; highRiskAllowedUserNames?: string[]; highRiskAllowedEmails: string[]; highRiskPattern: string; gateEnabled: boolean; softGateEnabled: boolean; hardGateEnabled: boolean; hookTrustConfirmed: boolean };
-export type LarkConfig = { configured: boolean; bots: LarkBotConfig[]; listeningDisabled: boolean };
+export type LarkGroupToolsMigrationNotice = {
+  id: string;
+  completedAt: string;
+  migratedAppIds: string[];
+  migratedNames: string[];
+};
+export type LarkConfig = {
+  configured: boolean;
+  bots: LarkBotConfig[];
+  listeningDisabled: boolean;
+  groupToolsMigrationNotice?: LarkGroupToolsMigrationNotice;
+};
 export type LarkHookStatus = { agentId?: string; supported: boolean; installed: boolean; writable: boolean; trustRequired: boolean; hooksPath?: string; reason?: string; trustInstructions?: string };
 export type LarkBotChatItem = { chatId: string; name: string; description?: string; avatar?: string; ownerId?: string; external?: boolean; chatMode?: string; chatStatus?: string };
 export type LarkRegexReplyMode = 'thread' | 'main';
@@ -1793,6 +1804,7 @@ export const api = {
       options ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(options) } : { method: 'POST' }
     ),
   larkConfig: () => json<LarkConfig>('/api/lark/config'),
+  ackLarkGroupToolsMigrationNotice: (id: string) => json<{ ok: boolean }>('/api/lark/config/group-tools-migration-notice/ack', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) }),
   inspectLarkBot: (body: { originalAppId?: string; appId: string; authMode?: LarkAuthMode; appSecret?: string; clientAssertion?: LarkClientAssertionConfigInput | null; domain?: string | null; oauthBaseUrl?: string | null }) => json<{ appName: string; openId: string; avatarUrl?: string; activateStatus?: number }>('/api/lark/bot/inspect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   syncLarkBotProfile: (appId: string) => json<{ botInfo: { appName: string; openId: string; avatarUrl?: string; activateStatus?: number }; config: LarkConfig }>('/api/lark/bot/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ appId }) }),
   saveLarkConfig: (body: { stage: 'lark' | 'agent'; originalAppId?: string; appId?: string; authMode?: LarkAuthMode; appSecret?: string; clearAppSecret?: boolean; clientAssertion?: LarkClientAssertionConfigInput | null; domain?: string | null; oauthBaseUrl?: string | null; workspace?: string; webBaseUrl?: string; defaultAgentId?: string; defaultModel?: string; defaultReasoningEffort?: string; preInjectPrompt?: string; listening?: boolean; groupToolsEnabled?: boolean; groupToolsAllowSend?: boolean; groupSessionScope?: LarkGroupSessionScope; sessionRoute?: LarkSessionRoute; mainRouteFallback?: LarkMainRouteFallback; pushIntervalMs?: number; traceLimit?: number | null; quietReply?: boolean; reactionResponseEnabled?: boolean; reactionConfirmation?: LarkReactionConfirmationConfigInput; showQueuedCard?: boolean; mentionOnProgressCard?: boolean; queuedSteerMode?: LarkQueuedSteerMode; queuedSteerFallbackToInterrupt?: boolean; turnSync?: LarkTurnSyncConfigInput; superagent?: LarkSuperagentConfigInput; allowedUsers?: LarkAllowedUser[]; allowedUserNames?: string[]; allowedEmails?: string[]; allowedBots?: LarkAllowedUser[]; allowedBotNames?: string[]; peerBotsAllowed?: boolean; highRiskAllowedUsers?: LarkAllowedUser[]; highRiskAllowedUserNames?: string[]; highRiskAllowedEmails?: string[]; highRiskPattern?: string; gateEnabled?: boolean; softGateEnabled?: boolean; hardGateEnabled?: boolean; hookTrustConfirmed?: boolean }) => json<LarkConfig>('/api/lark/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),

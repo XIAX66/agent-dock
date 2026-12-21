@@ -43,7 +43,23 @@ import {
   type LarkAuthMode,
   type LarkClientAssertionConfigInput
 } from './auth.js';
-import { defaultHighRiskPattern, deleteLarkConfig, normalizeLarkTurnSyncConfig, publicLarkConfigs, readLarkConfig, readLarkConfigs, saveLarkConfig, type LarkTurnSyncConfigInput, type SaveLarkConfigInput, type StoredLarkConfig } from './config.js';
+import {
+  ackLarkGroupToolsMigrationNotice,
+  defaultHighRiskPattern,
+  defaultLarkGroupToolsAllowSend,
+  defaultLarkGroupToolsEnabled,
+  deleteLarkConfig,
+  migrateLarkGroupToolsDefaultOn,
+  normalizeLarkTurnSyncConfig,
+  publicLarkConfigs,
+  readLarkConfig,
+  readLarkConfigs,
+  readLarkGroupToolsMigrationNotice,
+  saveLarkConfig,
+  type LarkTurnSyncConfigInput,
+  type SaveLarkConfigInput,
+  type StoredLarkConfig
+} from './config.js';
 import { DEFAULT_POST_CALLBACK_CARD_PATCH_DELAY_MS, LarkLongConnectionListenerPool, LarkMessageCoordinator, larkHandoverChannel, parseLarkReactionEvent, type LarkListenerPool, type LarkMessageEvent, type LarkReactionEvent } from './listener.js';
 import {
   buildBotMessageReactionConfirmationPrompts,
@@ -965,6 +981,13 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
   };
 
   const chatCache = new LarkBotChatCache(20_000);
+  const groupToolsMigration = await migrateLarkGroupToolsDefaultOn(options.config);
+  if (groupToolsMigration.migrated) {
+    app.log.info(
+      { migratedAppIds: groupToolsMigration.migratedAppIds },
+      '已一次性默认开启存量飞书机器人的 Agent 群协作工具'
+    );
+  }
   const initialConfigs = await readLarkConfigs(options.config);
   if (!listeningDisabled) await syncListeners(initialConfigs);
   const reactionSourceStatus = async (): Promise<LarkReactionSourceStatus> => {
@@ -1639,7 +1662,17 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
   await registerLarkAgentToolRoutes(app, options.agentTools);
 
   app.get('/api/lark/status', async () => ({ ...larkConfigurationStatus(env, await storedBot()), configuredBots: (await readLarkConfigs(options.config)).length, listening: listener.listening, activeAppIds: listener.activeAppIds, listeningDisabled }));
-  app.get('/api/lark/config', async () => publicLarkConfigs(await readLarkConfigs(options.config), { activeAppIds: listener.activeAppIds, listeningDisabled }));
+  app.get('/api/lark/config', async () => publicLarkConfigs(await readLarkConfigs(options.config), {
+    activeAppIds: listener.activeAppIds,
+    listeningDisabled,
+    groupToolsMigrationNotice: await readLarkGroupToolsMigrationNotice(options.config)
+  }));
+  app.post<{ Body: { id?: string } }>('/api/lark/config/group-tools-migration-notice/ack', async (request, reply) => {
+    const id = request.body?.id?.trim();
+    if (!id) return reply.code(400).send({ error: { code: 'INVALID_NOTICE_ID', message: 'id is required' } });
+    const ok = await ackLarkGroupToolsMigrationNotice(options.config, id);
+    return { ok };
+  });
   app.post<{
     Body: {
       originalAppId?: string;
@@ -1767,7 +1800,13 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       send('status', { status: 'saving' });
       // 凭证一旦收到就先持久化；名称查询失败、页面断开均不能丢失已创建的应用。
       let saved = await saveLarkConfig(options.config, options.agents, {
-        stage: 'lark', appId, appSecret, name: appId, listening: !listeningDisabled
+        stage: 'lark',
+        appId,
+        appSecret,
+        name: appId,
+        listening: !listeningDisabled,
+        groupToolsEnabled: defaultLarkGroupToolsEnabled,
+        groupToolsAllowSend: defaultLarkGroupToolsAllowSend
       });
       let appName = appId;
       let warning: string | undefined;

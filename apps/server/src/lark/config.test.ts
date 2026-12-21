@@ -2,7 +2,20 @@ import { generateKeyPairSync } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createRepositories } from '@agent-dock/agent-dock-storage';
 import type { RepositoryBundle } from '@agent-dock/agent-dock-shared';
-import { publicLarkConfigs, readLarkConfig, saveLarkConfig, type SaveLarkConfigInput } from './config.js';
+import {
+  ackLarkGroupToolsMigrationNotice,
+  defaultLarkGroupToolsAllowSend,
+  defaultLarkGroupToolsEnabled,
+  larkBotsConfigKey,
+  larkGroupToolsMigrationKey,
+  migrateLarkGroupToolsDefaultOn,
+  publicLarkConfigs,
+  readLarkConfig,
+  readLarkConfigs,
+  readLarkGroupToolsMigrationNotice,
+  saveLarkConfig,
+  type SaveLarkConfigInput
+} from './config.js';
 
 const bundles: RepositoryBundle[] = [];
 const repository = () => { const bundle = createRepositories(':memory:'); bundles.push(bundle); return bundle.config; };
@@ -499,5 +512,197 @@ describe('Lark bot unified session routing config (#104)', () => {
       originalAppId: 'cli_legacy_route',
       groupSessionScope: 'room' as any
     })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG', statusCode: 400 });
+  });
+});
+
+describe('Lark bot groupTools defaults & one-time upgrade migration (#145)', () => {
+  it('defaults newly created bots to enabled=true and allowSend=true matching shared constants', async () => {
+    const repo = repository();
+    const created = await configured(repo);
+    expect(defaultLarkGroupToolsEnabled).toBe(true);
+    expect(defaultLarkGroupToolsAllowSend).toBe(true);
+    expect(created.groupToolsEnabled).toBe(true);
+    expect(created.groupToolsAllowSend).toBe(true);
+  });
+
+  it('respects explicit false on create and preserves explicit false and read-only across unrelated updates', async () => {
+    const repo = repository();
+    await saveLarkConfig(repo, undefined, { appId: 'cli_off', appSecret: 'secret', groupToolsEnabled: false });
+    expect(await readLarkConfig(repo, 'cli_off')).toMatchObject({ groupToolsEnabled: false, groupToolsAllowSend: false });
+
+    await saveLarkConfig(repo, undefined, { originalAppId: 'cli_off', preInjectPrompt: 'keep off' });
+    expect(await readLarkConfig(repo, 'cli_off')).toMatchObject({ groupToolsEnabled: false, groupToolsAllowSend: false });
+
+    await saveLarkConfig(repo, undefined, { appId: 'cli_ro', appSecret: 'secret', groupToolsEnabled: true, groupToolsAllowSend: false });
+    expect(await readLarkConfig(repo, 'cli_ro')).toMatchObject({ groupToolsEnabled: true, groupToolsAllowSend: false });
+
+    await saveLarkConfig(repo, undefined, { originalAppId: 'cli_ro', preInjectPrompt: 'keep ro' });
+    expect(await readLarkConfig(repo, 'cli_ro')).toMatchObject({ groupToolsEnabled: true, groupToolsAllowSend: false });
+
+    await saveLarkConfig(repo, undefined, { originalAppId: 'cli_ro', groupToolsEnabled: true });
+    expect(await readLarkConfig(repo, 'cli_ro')).toMatchObject({ groupToolsEnabled: true, groupToolsAllowSend: false });
+  });
+
+  it('migrates legacy disabled/missing bots once without modifying security allowlists or already-enabled bots', async () => {
+    const repo = repository();
+    const legacyBots = [
+      {
+        appId: 'cli_legacy_off',
+        appSecret: 'sec_1',
+        name: '老机器人A',
+        revision: 'rev_old_a',
+        groupToolsEnabled: false,
+        groupToolsAllowSend: false,
+        allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }],
+        allowedBots: [{ openId: 'ou_bot_1', name: 'Bot1' }],
+        peerBotsAllowed: false,
+        highRiskAllowedUsers: [{ openId: 'ou_admin', name: 'Admin' }],
+        highRiskPattern: 'rm\\s+-rf',
+        gateEnabled: true,
+        softGateEnabled: true,
+        hardGateEnabled: false
+      },
+      {
+        appId: 'cli_legacy_missing',
+        appSecret: 'sec_2',
+        name: '老机器人B',
+        revision: 'rev_old_b'
+      },
+      {
+        appId: 'cli_already_ro',
+        appSecret: 'sec_3',
+        name: '已开只读机器人',
+        revision: 'rev_ro_keep',
+        groupToolsEnabled: true,
+        groupToolsAllowSend: false
+      }
+    ];
+    await repo.set(larkBotsConfigKey, JSON.stringify(legacyBots));
+
+    const first = await migrateLarkGroupToolsDefaultOn(repo, { now: () => '2026-12-21T10:00:00.000Z' });
+    expect(first.migrated).toBe(true);
+    expect(first.alreadyMigrated).toBe(false);
+    expect(first.migratedAppIds).toEqual(['cli_legacy_off', 'cli_legacy_missing']);
+    expect(first.notice).toMatchObject({
+      migratedAppIds: ['cli_legacy_off', 'cli_legacy_missing'],
+      migratedNames: ['老机器人A', '老机器人B'],
+      completedAt: '2026-12-21T10:00:00.000Z'
+    });
+
+    const configs = await readLarkConfigs(repo);
+    const botA = configs.find(item => item.appId === 'cli_legacy_off')!;
+    expect(botA).toMatchObject({
+      groupToolsEnabled: true,
+      groupToolsAllowSend: true,
+      groupToolsMigratedAt: '2026-12-21T10:00:00.000Z',
+      allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }],
+      allowedBots: [{ openId: 'ou_bot_1', name: 'Bot1' }],
+      peerBotsAllowed: false,
+      highRiskAllowedUsers: [{ openId: 'ou_admin', name: 'Admin' }],
+      highRiskPattern: 'rm\\s+-rf',
+      gateEnabled: true,
+      softGateEnabled: true,
+      hardGateEnabled: false
+    });
+    expect(botA.revision).not.toBe('rev_old_a');
+
+    const botB = configs.find(item => item.appId === 'cli_legacy_missing')!;
+    expect(botB).toMatchObject({
+      groupToolsEnabled: true,
+      groupToolsAllowSend: true,
+      groupToolsMigratedAt: '2026-12-21T10:00:00.000Z'
+    });
+
+    // Already-enabled read-only bot must remain untouched (no rewrite, not in notice)
+    const botRo = configs.find(item => item.appId === 'cli_already_ro')!;
+    expect(botRo).toMatchObject({
+      revision: 'rev_ro_keep',
+      groupToolsEnabled: true,
+      groupToolsAllowSend: false
+    });
+    expect(botRo.groupToolsMigratedAt).toBeUndefined();
+
+    // Subsequent manual disable survives restarts and re-running migration
+    await saveLarkConfig(repo, undefined, { originalAppId: 'cli_legacy_off', groupToolsEnabled: false });
+    expect((await readLarkConfig(repo, 'cli_legacy_off'))?.groupToolsMigratedAt).toBe('2026-12-21T10:00:00.000Z');
+    const second = await migrateLarkGroupToolsDefaultOn(repo, { now: () => '2026-12-22T10:00:00.000Z' });
+    expect(second).toEqual({ migrated: false, alreadyMigrated: true, migratedAppIds: [] });
+    expect((await readLarkConfig(repo, 'cli_legacy_off'))?.groupToolsEnabled).toBe(false);
+
+    // Even if the global migration flag were somehow removed, per-bot groupToolsMigratedAt still protects manual off
+    await repo.set(larkGroupToolsMigrationKey, '');
+    const third = await migrateLarkGroupToolsDefaultOn(repo, { now: () => '2026-12-23T10:00:00.000Z' });
+    expect(third.migrated).toBe(false);
+    expect((await readLarkConfig(repo, 'cli_legacy_off'))?.groupToolsEnabled).toBe(false);
+  });
+
+  it('does not rewrite or produce a notice when all bots already have groupToolsEnabled=true', async () => {
+    const repo = repository();
+    await repo.set(larkBotsConfigKey, JSON.stringify([
+      { appId: 'cli_on', appSecret: 'sec', revision: 'rev_keep', groupToolsEnabled: true, groupToolsAllowSend: true }
+    ]));
+    const result = await migrateLarkGroupToolsDefaultOn(repo);
+    expect(result).toEqual({ migrated: false, alreadyMigrated: false, migratedAppIds: [] });
+    expect(await readLarkGroupToolsMigrationNotice(repo)).toBeUndefined();
+    expect((await readLarkConfig(repo, 'cli_on'))?.revision).toBe('rev_keep');
+  });
+
+  it('retries cleanly on concurrent CAS updates and stays idempotent across concurrent callers', async () => {
+    const bundle = createRepositories(':memory:');
+    bundles.push(bundle);
+    const base = bundle.config;
+    await base.set(larkBotsConfigKey, JSON.stringify([
+      { appId: 'cli_race', appSecret: 'sec', name: '并发机器人', groupToolsEnabled: false, groupToolsAllowSend: false }
+    ]));
+    let injectedConflict = false;
+    const racingRepo = {
+      get: (key: string) => base.get(key),
+      set: (key: string, value: string) => base.set(key, value),
+      compareAndSet: async (key: string, expected: string | undefined, value: string) => {
+        if (key === larkBotsConfigKey && !injectedConflict) {
+          injectedConflict = true;
+          if (expected) {
+            const current = JSON.parse(expected);
+            current[0].preInjectPrompt = 'concurrent-edit';
+            await base.compareAndSet!(larkBotsConfigKey, expected, JSON.stringify(current));
+          }
+        }
+        return base.compareAndSet!(key, expected, value);
+      }
+    };
+    const retried = await migrateLarkGroupToolsDefaultOn(racingRepo);
+    expect(injectedConflict).toBe(true);
+    expect(retried.migrated).toBe(true);
+    const saved = await readLarkConfig(base, 'cli_race');
+    expect(saved?.groupToolsEnabled).toBe(true);
+    expect(saved?.groupToolsAllowSend).toBe(true);
+    expect(saved?.preInjectPrompt).toBe('concurrent-edit');
+
+    const bundle2 = createRepositories(':memory:');
+    bundles.push(bundle2);
+    const base2 = bundle2.config;
+    await base2.set(larkBotsConfigKey, JSON.stringify([
+      { appId: 'cli_dual', appSecret: 'sec', name: '双实例机器人', groupToolsEnabled: false, groupToolsAllowSend: false }
+    ]));
+    const [r1, r2] = await Promise.all([
+      migrateLarkGroupToolsDefaultOn(base2),
+      migrateLarkGroupToolsDefaultOn(base2)
+    ]);
+    expect([r1, r2].filter(item => item.migrated)).toHaveLength(1);
+    expect(await readLarkConfig(base2, 'cli_dual')).toMatchObject({ groupToolsEnabled: true, groupToolsAllowSend: true });
+  });
+
+  it('acknowledges pending migration notice idempotently', async () => {
+    const repo = repository();
+    await repo.set(larkBotsConfigKey, JSON.stringify([
+      { appId: 'cli_ack', appSecret: 'sec', name: '提示机器人', groupToolsEnabled: false }
+    ]));
+    const result = await migrateLarkGroupToolsDefaultOn(repo);
+    expect(result.notice?.id).toBeTruthy();
+    expect(await readLarkGroupToolsMigrationNotice(repo)).toMatchObject({ id: result.notice!.id });
+    expect(await ackLarkGroupToolsMigrationNotice(repo, 'wrong-id')).toBe(false);
+    expect(await ackLarkGroupToolsMigrationNotice(repo, result.notice!.id)).toBe(true);
+    expect(await ackLarkGroupToolsMigrationNotice(repo, result.notice!.id)).toBe(true);
+    expect(await readLarkGroupToolsMigrationNotice(repo)).toBeUndefined();
   });
 });

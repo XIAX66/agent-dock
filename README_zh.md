@@ -341,7 +341,7 @@ agent-dock group wait --after '<cursor>' --timeout-ms 15000
 
 `group send` 支持发送图片：在内容里用 `<img src="..."/>`（也接受 `<image>`）即可，既能只发一张独立图片，也能与文字混在一条 post 里（多条自动混排）。`src` 支持本地绝对路径、相对机器人服务工作区的路径、http(s) 图片 URL，以及 `data:image/png;base64,...` 数据 URI；服务端会自动上传为飞书 `image_key` 再发送。
 
-界面上是「启用协作」和「允许写入」两个开关（`groupToolsEnabled` / `groupToolsAllowSend`），**均默认关闭**，必须管理员显式启用。
+界面上是「启用协作」和「允许写入」两个开关（`groupToolsEnabled` / `groupToolsAllowSend`），**新建机器人与扫码一键接入均默认开启**；存量升级时会对历史未开启的机器人执行一次性默认开启迁移并给出提示，迁移后管理员手动关闭不会被再次强开。
 
 Capability 只含一个随机 Token，精确绑定到指定的 Session、机器人和群聊；App Secret 和访问令牌始终留在服务端。运行时变量 `agentdock_group_tools_url` 和 `agentdock_group_tools_token` 自动注入，不要手工配置（ACPX 持久化键名必须是 snake_case，写大写会触发 `Persisted key policy violation`）。
 
@@ -628,8 +628,8 @@ POST   /api/lark/update                用 messageId 原地覆盖已有卡片
   "defaultModel": "可选",
   "defaultReasoningEffort": "high",
   "preInjectPrompt": "每轮飞书请求前注入的约束",
-  "groupToolsEnabled": false,
-  "groupToolsAllowSend": false,
+  "groupToolsEnabled": true,
+  "groupToolsAllowSend": true,
   "highRiskAllowedUserNames": ["李四"],
   "highRiskPattern": "(?:sudo|rm|git\\s+push)\\b",
   "gateEnabled": true,

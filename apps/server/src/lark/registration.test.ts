@@ -37,9 +37,15 @@ describe('one-click registration HTTP flow', () => {
     const result = await registerLarkBot(new AbortController().signal, progress, f.clientFetch);
     expect(progress).toHaveBeenCalledWith(expect.objectContaining({ kind: 'waiting', url: expect.stringContaining('/scan') }));
     expect(progress).toHaveBeenCalledWith({ kind: 'saving' });
-    expect(result).toMatchObject({ appId: 'cli_created', appName: '扫码测试机器人', config: { bots: [expect.objectContaining({ setupComplete: false })] } });
+    expect(result).toMatchObject({
+      appId: 'cli_created',
+      appName: '扫码测试机器人',
+      config: { bots: [expect.objectContaining({ setupComplete: false, groupToolsEnabled: true, groupToolsAllowSend: true })] }
+    });
     expect(JSON.stringify(result)).not.toContain(credentials.client_secret);
-    expect(await readLarkConfigs(f.repos.config)).toEqual([expect.objectContaining({ appSecret: credentials.client_secret, listening: true })]);
+    expect(await readLarkConfigs(f.repos.config)).toEqual([
+      expect.objectContaining({ appSecret: credentials.client_secret, listening: true, groupToolsEnabled: true, groupToolsAllowSend: true })
+    ]);
     expect(f.listener.sync).toHaveBeenLastCalledWith([expect.objectContaining({ appId: 'cli_created' })]);
   });
 

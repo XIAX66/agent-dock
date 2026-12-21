@@ -92,6 +92,7 @@ import { countBoundActiveSchedules, projectRemoveConfirmCopy } from './project-c
 import { createQuickArchiveController, type QuickArchiveSnapshot } from './quick-archive';
 import { isContextMenuKeyboardEvent, shouldOpenSessionFromClick } from './session-context-menu';
 import { useToast } from './Toast';
+import { formatLarkGroupToolsMigrationNotice } from './lark-config-form';
 import { CompanionLayer } from './companion/CompanionLayer';
 import { CompanionCard, CompanionStripButton } from './companion/CompanionCard';
 import { AdoptSessionDialog, ReleaseSessionDialog } from './companion/AdoptSessionDialog';
@@ -966,6 +967,22 @@ export default function App() {
   // 右键菜单选中「重命名会话」后，用递增请求号让对应行进入就地编辑。
   const [renameRequest, setRenameRequest] = useState<{ sessionId: string; nonce: number }>();
   const copyToast = useToast(1_800);
+  const groupToolsToast = useToast(10_000);
+  const shownGroupToolsNoticeRef = useRef<string | undefined>(undefined);
+  const canManageLarkConfig = !webDenied && systemCapabilities.data !== undefined && systemCapabilities.data.accessKind !== 'session';
+  const groupToolsMigrationNotice = larkConfig.data?.groupToolsMigrationNotice;
+  useEffect(() => {
+    if (!canManageLarkConfig || !groupToolsMigrationNotice?.id) return;
+    if (shownGroupToolsNoticeRef.current === groupToolsMigrationNotice.id) return;
+    shownGroupToolsNoticeRef.current = groupToolsMigrationNotice.id;
+    groupToolsToast.show(formatLarkGroupToolsMigrationNotice(groupToolsMigrationNotice), 'info');
+    qc.setQueryData<typeof larkConfig.data>(['lark-config'], current => {
+      if (!current?.groupToolsMigrationNotice) return current;
+      const { groupToolsMigrationNotice: _removed, ...rest } = current;
+      return rest;
+    });
+    void api.ackLarkGroupToolsMigrationNotice(groupToolsMigrationNotice.id).catch(() => undefined);
+  }, [canManageLarkConfig, groupToolsMigrationNotice, groupToolsToast, qc]);
   const quickArchiveController = useMemo(() => createQuickArchiveController({
     archive: async id => {
       const archived = await api.archive(id);
@@ -1877,6 +1894,7 @@ export default function App() {
       />;
     })()}
     {copyToast.toast}
+    {groupToolsToast.toast}
     {actionError && <div className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-[12px] text-red-700 shadow-[0_12px_32px_rgba(24,24,27,.12)]"><button type="button" onClick={() => setActionError(undefined)} className="mr-2 font-medium underline">{t('common.close')}</button>{actionError}</div>}
     {sharedDialogs}
     {(() => {
