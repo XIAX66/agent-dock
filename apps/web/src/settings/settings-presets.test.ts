@@ -320,6 +320,14 @@ describe('settings-presets preview, apply & lossless rollback', () => {
     expect(blocked.canApply).toBe(false);
     expect(blocked.blockedAction?.target?.category).toBe('lark-avatar');
 
+    // 即使在飞书机器人域保存过表情触发导致 larkAvatarConfig 非空，未登录分身（configured: false）时仍应拦截
+    const blockedWithoutQr = previewSettingsPreset(
+      'personal-avatar',
+      { larkAvatarConfig: makeAvatar(), larkAvatarStatus: { configured: false, connected: false } },
+      'zh-CN'
+    );
+    expect(blockedWithoutQr.canApply).toBe(false);
+
     const storage = createMemoryStorage();
     const deps = makeMockDeps();
     const readyCtx: SettingsPresetContext = {
@@ -330,6 +338,8 @@ describe('settings-presets preview, apply & lossless rollback', () => {
     const preview = previewSettingsPreset('personal-avatar', readyCtx, 'zh-CN');
     expect(preview.canApply).toBe(true);
     expect(preview.notices.some(n => n.target?.category === 'lark')).toBe(true);
+    expect(preview.diffs.some(d => d.scope === '飞书机器人 · 表情触发' && d.fieldLabel === '表情触发任务')).toBe(true);
+    expect(preview.diffs.some(d => d.scope === 'AI 飞书分身' && d.fieldLabel === '回复转发模式')).toBe(true);
 
     const applied = await applySettingsPreset('personal-avatar', readyCtx, { deps, storage });
     expect(deps.saveLarkAvatarConfig).toHaveBeenCalledWith({

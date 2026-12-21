@@ -266,7 +266,7 @@ SSH 远端导入入口暂时从界面撤下，后端运行时先保留，后续�
 
 1. 创建企业自建应用，开启机器人能力。
 2. 开通消息发送 / 更新 / 接收和表情回复权限（含 `im:message.reactions:read` 与 `im:message.reactions:write_only`）；多 Agent 协作还需要「获取群组中其他机器人和用户 @ 当前机器人的消息」。
-3. 事件订阅选择**长连接**，订阅 `im.message.receive_v1` 和 `im.message.reaction.created_v1`（后者用于接收表情回应确认与 AI 替身表情触发）。
+3. 事件订阅选择**长连接**，订阅 `im.message.receive_v1` 和 `im.message.reaction.created_v1`（后者用于接收表情回应确认与飞书机器人「表情触发」任务）。
 4. 打开飞书卡片回调配置。
 5. 发布应用版本，把使用者加入可用范围。
 6. 群聊场景要先把机器人拉进目标群。

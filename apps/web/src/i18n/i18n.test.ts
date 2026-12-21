@@ -257,6 +257,7 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
       'SystemPromptDialog.tsx',
       'ThemeStudioDialog.tsx',
       'LarkConfigPanel.tsx',
+      'LarkReactionTriggerPanel.tsx',
       'NodesSettingsPanel.tsx',
       'settings/SettingsCenterDialog.tsx',
       'board/BoardWorkspace.tsx',

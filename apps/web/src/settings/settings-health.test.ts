@@ -193,8 +193,8 @@ describe('evaluateSettingsHealth (CHK-01 ~ CHK-08)', () => {
     const chk02 = report.blockers.find(i => i.id === 'CHK-02')!;
     expect(chk02.primaryAction.target?.category).toBe('lark');
     expect(chk02.secondaryAction?.target).toMatchObject({
-      category: 'lark-avatar',
-      subTab: 'settings',
+      category: 'lark',
+      subTab: 'reaction-trigger',
       expandAdvancedGroup: 'reaction-trigger-advanced'
     });
 
@@ -242,9 +242,8 @@ describe('evaluateSettingsHealth (CHK-01 ~ CHK-08)', () => {
 
     const chk05 = report.warnings.find(i => i.id === 'CHK-05')!;
     expect(chk05.primaryAction.target).toMatchObject({
-      category: 'lark-avatar',
-      subTab: 'settings',
-      expandAdvancedGroup: 'reaction-trigger-advanced',
+      category: 'lark',
+      subTab: 'reaction-trigger',
       fieldAnchor: 'reaction-reply-enabled'
     });
 
@@ -329,7 +328,11 @@ describe('evaluateSettingsHealth (CHK-01 ~ CHK-08)', () => {
       llm: { configured: true },
       locale: 'en-US'
     });
-    expect(missingBound.blockers.find(b => b.id === 'CHK-02')?.primaryAction.target?.fieldAnchor).toBe('reaction-trigger-bots');
+    expect(missingBound.blockers.find(b => b.id === 'CHK-02')?.primaryAction.target).toMatchObject({
+      category: 'lark',
+      subTab: 'reaction-trigger',
+      fieldAnchor: 'reaction-trigger-bots'
+    });
 
     // 2. 绑定 Bot 关闭表情回应 -> CHK-02 blocker
     const reactionOff = evaluateSettingsHealth({
@@ -342,7 +345,7 @@ describe('evaluateSettingsHealth (CHK-01 ~ CHK-08)', () => {
     });
     expect(reactionOff.blockers.find(b => b.id === 'CHK-02')?.primaryAction.target?.fieldAnchor).toBe('lark-reaction-confirmation');
 
-    // 3. 多个在线 Bot 未显式绑定 -> CHK-02 warn
+    // 3. 多个在线 Bot 未显式绑定 -> CHK-02 warn（指向飞书机器人 › 表情触发）
     const multiUnbound = evaluateSettingsHealth({
       agents: [makeAgent()],
       larkConfig: { bots: [makeBot({ appId: 'cli_a' }), makeBot({ appId: 'cli_b' })], listeningDisabled: false },
@@ -351,7 +354,52 @@ describe('evaluateSettingsHealth (CHK-01 ~ CHK-08)', () => {
       llm: { configured: true },
       locale: 'en-US'
     });
-    expect(multiUnbound.warnings.find(w => w.id === 'CHK-02')?.primaryAction.target?.fieldAnchor).toBe('reaction-trigger-bots');
+    expect(multiUnbound.warnings.find(w => w.id === 'CHK-02')?.primaryAction.target).toMatchObject({
+      category: 'lark',
+      subTab: 'reaction-trigger',
+      fieldAnchor: 'reaction-trigger-bots'
+    });
+
+    // 3b. 仅通过飞书机器人启用表情触发、未登录个人分身（configured=false, connected=false）时 CHK-02 应健康通过 (#143)
+    const botOnlyReactionHealthy = evaluateSettingsHealth({
+      agents: [makeAgent()],
+      larkConfig: { bots: [makeBot({ appId: 'cli_a' })], listeningDisabled: false },
+      larkAvatarConfig: makeAvatarConfig({ reactionTriggerEnabled: true, reactionTriggerBotAppIds: ['cli_a'], reactionReplyEnabled: true }),
+      larkAvatarStatus: { configured: false, connected: false },
+      mainSessionId: 'ses_main',
+      llm: { configured: true },
+      locale: 'en-US'
+    });
+    expect(botOnlyReactionHealthy.checks.find(c => c.id === 'CHK-02')?.status).toBe('ok');
+
+    // 3c. 监听开关被显式暂停时 CHK-02 告警并指向飞书机器人 › 表情触发
+    const listeningPausedWarn = evaluateSettingsHealth({
+      agents: [makeAgent()],
+      larkConfig: { bots: [makeBot({ appId: 'cli_a' })], listeningDisabled: false },
+      larkAvatarConfig: makeAvatarConfig({ reactionTriggerEnabled: true, reactionTriggerBotAppIds: ['cli_a'], listening: false, reactionReplyEnabled: true }),
+      mainSessionId: 'ses_main',
+      llm: { configured: true },
+      locale: 'en-US'
+    });
+    expect(listeningPausedWarn.warnings.find(w => w.id === 'CHK-02')?.primaryAction.target).toMatchObject({
+      category: 'lark',
+      subTab: 'reaction-trigger'
+    });
+
+    // 3d. 仅表情触发指向主会话且未认领主会话 -> CHK-03 次动作指向飞书机器人 › 表情触发路由
+    const reactionMainOnly = evaluateSettingsHealth({
+      agents: [makeAgent()],
+      larkConfig: { bots: [makeBot({ appId: 'cli_a' })], listeningDisabled: false },
+      larkAvatarConfig: makeAvatarConfig({ messageRoute: 'avatar', reactionTriggerEnabled: true, reactionTriggerRoute: 'main', reactionReplyEnabled: true }),
+      mainSessionId: null,
+      llm: { configured: true },
+      locale: 'en-US'
+    });
+    expect(reactionMainOnly.blockers.find(b => b.id === 'CHK-03')?.secondaryAction?.target).toMatchObject({
+      category: 'lark',
+      subTab: 'reaction-trigger',
+      expandAdvancedGroup: 'reaction-trigger-advanced'
+    });
 
     // 4. 飞书机器人配置 sessionRoute='main' 且无主会话：fallback='reject' 为 blocker，fallback='isolated' 为 warn
     const botMainReject = evaluateSettingsHealth({
@@ -375,7 +423,7 @@ describe('evaluateSettingsHealth (CHK-01 ~ CHK-08)', () => {
     expect(botMainFallback.warnings.find(w => w.id === 'CHK-03')?.primaryAction.kind).toBe('adopt-main');
 
     const CJK_RE = /[\u4e00-\u9fff]/;
-    for (const r of [missingBound, reactionOff, multiUnbound, botMainReject, botMainFallback]) {
+    for (const r of [missingBound, reactionOff, multiUnbound, botOnlyReactionHealthy, listeningPausedWarn, reactionMainOnly, botMainReject, botMainFallback]) {
       expect(r.totalCount).toBe(8);
       for (const issue of r.issues) {
         expect(CJK_RE.test(`${issue.title}${issue.description}${issue.primaryAction.label}${issue.secondaryAction?.label ?? ''}`)).toBe(false);

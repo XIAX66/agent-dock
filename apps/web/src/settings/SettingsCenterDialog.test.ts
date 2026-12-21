@@ -162,6 +162,7 @@ import {
 } from './SettingsPrimitives';
 import {
   getSettingsGroups,
+  normalizeSettingsDeepLink,
   normalizeSettingsTarget,
   resolveDialogKindToSettingsTarget,
   searchSettingsItems,
@@ -308,6 +309,45 @@ describe('settings-registry 5-group / 13-category IA, legacy mapping & field-lev
     expect(normalizeSettingsTarget('llm-endpoint')).toEqual({ category: 'models-engines', section: 'llm' });
     expect(normalizeSettingsTarget('ask-user-question')).toEqual({ category: 'capabilities', section: 'output-plugins' });
     expect(normalizeSettingsTarget('unknown-cat')).toEqual({ category: 'general' });
+    // Issue #143: 旧表情触发深链与 subTab 自动重定向至飞书机器人配置域
+    expect(normalizeSettingsTarget('lark', 'reaction-trigger')).toEqual({ category: 'lark', subTab: 'reaction-trigger' });
+    expect(normalizeSettingsTarget('lark-avatar', 'reaction-trigger')).toEqual({ category: 'lark', subTab: 'reaction-trigger' });
+    expect(normalizeSettingsTarget('reaction-trigger')).toEqual({ category: 'lark', subTab: 'reaction-trigger' });
+    expect(
+      normalizeSettingsDeepLink({
+        category: 'lark-avatar',
+        subTab: 'settings',
+        fieldAnchor: 'reaction-trigger-enabled'
+      })
+    ).toEqual({
+      category: 'lark',
+      subTab: 'reaction-trigger',
+      fieldAnchor: 'reaction-trigger-enabled'
+    });
+    expect(
+      normalizeSettingsDeepLink({
+        category: 'lark-avatar',
+        subTab: 'settings',
+        expandAdvancedGroup: 'reaction-trigger-advanced',
+        fieldAnchor: 'reaction-trigger-bots'
+      })
+    ).toEqual({
+      category: 'lark',
+      subTab: 'reaction-trigger',
+      expandAdvancedGroup: 'reaction-trigger-advanced',
+      fieldAnchor: 'reaction-trigger-bots'
+    });
+    expect(
+      normalizeSettingsDeepLink({
+        category: 'lark-avatar',
+        subTab: 'settings',
+        fieldAnchor: 'message-route'
+      })
+    ).toEqual({
+      category: 'lark-avatar',
+      subTab: 'settings',
+      fieldAnchor: 'message-route'
+    });
   });
 
   it('provides ~80 field/concept-level bilingual search entries with accurate deep-link anchors and advanced group IDs', () => {
@@ -315,13 +355,24 @@ describe('settings-registry 5-group / 13-category IA, legacy mapping & field-lev
     expect(searchSettingsItems('')).toEqual([]);
     expect(searchSettingsItems('   ')).toEqual([]);
 
-    // 区分表情触发 vs 表情已读回执（Issue #101）
+    // 区分表情触发（归属飞书机器人域 #143）vs 表情已读回执（AI 飞书分身，Issue #101）
     const emojiHits = searchSettingsItems('表情');
-    expect(emojiHits.some(item => item.id === 'avatar-reaction-trigger')).toBe(true);
+    const reactionTriggerHit = emojiHits.find(item => item.id === 'lark-reaction-trigger');
+    expect(reactionTriggerHit).toBeDefined();
+    expect(reactionTriggerHit?.category).toBe('lark');
+    expect(reactionTriggerHit?.subTab).toBe('reaction-trigger');
+    expect(reactionTriggerHit?.breadcrumb).toContain('飞书机器人');
     expect(emojiHits.some(item => item.id === 'avatar-emoji-receipt')).toBe(true);
     const receiptHit = emojiHits.find(item => item.id === 'avatar-emoji-receipt')!;
+    expect(receiptHit.category).toBe('lark-avatar');
     expect(receiptHit.expandAdvancedGroup).toBe('avatar-reply-advanced');
     expect(receiptHit.inAdvanced).toBe(true);
+
+    const enReactionHits = searchSettingsItems('reaction', { locale: 'en-US' });
+    const enTriggerHit = enReactionHits.find(item => item.id === 'lark-reaction-trigger');
+    expect(enTriggerHit?.category).toBe('lark');
+    expect(enTriggerHit?.subTab).toBe('reaction-trigger');
+    expect(enTriggerHit?.breadcrumb).toContain('Lark Bots');
 
     // Webhook 精准指向 notifications-webhooks 高级折叠区（BUG-03）
     const webhookHits = searchSettingsItems('webhook');
@@ -387,7 +438,8 @@ describe('settings-registry 5-group / 13-category IA, legacy mapping & field-lev
     expect(searchSettingsItems('tongzhi')[0]?.id).toBe('notifications');
     expect(searchSettingsItems('xiaomao')[0]?.id).toBe('assistant');
     expect(searchSettingsItems('kj')[0]?.id).toBe('autostart');
-    expect(searchSettingsItems('biaoqingchufa')[0]?.id).toBe('avatar-reaction-trigger');
+    expect(searchSettingsItems('biaoqingchufa')[0]?.id).toBe('lark-reaction-trigger');
+    expect(searchSettingsItems('biaoqingchufa')[0]?.category).toBe('lark');
     expect(searchSettingsItems('menjin')[0]?.id).toBe('lark-bot-gate');
   });
 });

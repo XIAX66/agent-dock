@@ -104,6 +104,7 @@ import {
   getSettingsCategoryMap,
   getSettingsGroups,
   getSuggestedSearchTags,
+  normalizeSettingsDeepLink,
   normalizeSettingsTarget,
   searchSettingsItems,
   type LegacySettingsCategoryId,
@@ -755,8 +756,13 @@ function SettingsCenterDialogInner({
 
   const [category, setCategory] = useState<SettingsCategoryId>(initialTarget.category);
   const [activeDeepLink, setActiveDeepLink] = useState<SettingsDeepLinkTarget | null>(
-    initialTarget.section
-      ? { category: initialTarget.category, section: initialTarget.section, nonce: 1 }
+    initialTarget.section || initialTarget.subTab
+      ? {
+          category: initialTarget.category,
+          ...(initialTarget.section ? { section: initialTarget.section } : {}),
+          ...(initialTarget.subTab ? { subTab: initialTarget.subTab } : {}),
+          nonce: 1
+        }
       : null
   );
   const [highlightedSection, setHighlightedSection] = useState<SettingsSectionId | null>(null);
@@ -957,11 +963,12 @@ function SettingsCenterDialogInner({
     });
     setCategory(next.category);
     setSearchQuery('');
-    if (next.section) {
+    if (next.section || next.subTab) {
       deepLinkNonceRef.current += 1;
       setActiveDeepLink({
         category: next.category,
-        section: next.section,
+        ...(next.section ? { section: next.section } : {}),
+        ...(next.subTab ? { subTab: next.subTab } : {}),
         nonce: deepLinkNonceRef.current
       });
     } else {
@@ -1117,7 +1124,8 @@ function SettingsCenterDialogInner({
     }
   });
 
-  const applyDeepLinkNow = useCallback((target: SettingsDeepLinkTarget) => {
+  const applyDeepLinkNow = useCallback((rawTarget: SettingsDeepLinkTarget) => {
+    const target = normalizeSettingsDeepLink(rawTarget);
     deepLinkNonceRef.current += 1;
     const stamped: SettingsDeepLinkTarget = {
       ...target,
@@ -1142,7 +1150,8 @@ function SettingsCenterDialogInner({
   }, []);
 
   const navigateDeep = useCallback(
-    (target: SettingsDeepLinkTarget) => {
+    (rawTarget: SettingsDeepLinkTarget) => {
+      const target = normalizeSettingsDeepLink(rawTarget);
       // 同分类页内跳转/展开折叠区不打断编辑；跨分类跳转走全站脏状态拦截
       if (target.category === category) {
         applyDeepLinkNow(target);
@@ -1269,8 +1278,14 @@ function SettingsCenterDialogInner({
     + (larkWatchQuery.data?.rules ?? []).filter(r => r.enabled).length;
   const enabledSchedulesCount = (schedulesQuery.data ?? []).filter(s => s.enabled).length;
   const effectiveRecoveryMode = taskRecoveryQuery.data?.config.mode ?? taskRecoveryMode;
+  const larkHasHealthWarning = healthReport.issues.some(
+    i =>
+      i.id === 'CHK-02' ||
+      i.id === 'CHK-05' ||
+      (i.id === 'CHK-03' && i.secondaryAction?.target?.category === 'lark')
+  );
   const avatarHasHealthWarning = healthReport.issues.some(
-    i => i.id === 'CHK-02' || i.id === 'CHK-03' || i.id === 'CHK-05'
+    i => i.id === 'CHK-03' && i.secondaryAction?.target?.category === 'lark-avatar'
   );
 
   const formatRecoveryNavBadge = (mode: TaskRecoveryMode) =>
@@ -1401,6 +1416,17 @@ function SettingsCenterDialogInner({
             {L('待完善', 'Setup')}
           </span>
         );
+      }
+      if (larkHasHealthWarning) {
+        if (enabledBots.length > 0) {
+          return (
+            <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] tabular-nums text-amber-700">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true"/>
+              <span>{enabledBots.length}</span>
+            </span>
+          );
+        }
+        return <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" aria-hidden="true"/>;
       }
       if (enabledBots.length > 0) {
         return (

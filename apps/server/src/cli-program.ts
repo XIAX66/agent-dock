@@ -473,7 +473,7 @@ Card callback boundary:
     .option('--json', '输出 JSON')
     .action(options => handlers.larkAvatarStatus?.(options));
 
-  const larkAvatarConfig = larkAvatar.command('config').description('查看或修改 AI 飞书替身配置（三档回复策略、保留上限、表情触发等）');
+  const larkAvatarConfig = larkAvatar.command('config').description('查看或修改 AI 飞书替身配置（三档回复策略、保留上限等；兼容 --reaction-* 全局表情触发参数）');
   larkAvatarConfig.command('show')
     .description('查看当前配置')
     .option('--json', '输出 JSON')
@@ -493,7 +493,7 @@ Card callback boundary:
     .option('--emoji-reactions', '开启自动表情回应')
     .option('--no-emoji-reactions', '关闭自动表情回应')
     .option('--message-route <route>', '消息路由：avatar（独立替身会话）或 main（主会话，忙时排队）')
-    .option('--reaction-trigger <on|off>', '开关表情触发 Agent 轮次')
+    .option('--reaction-trigger <on|off>', '开关全局表情触发 Agent 轮次（设置中心位于「飞书机器人 › 表情触发」）')
     .option('--reaction-emoji <emoji>', '触发用飞书 emoji_type，如 OK / THUMBSUP')
     .option('--reaction-route <route>', '表情触发路由：main / independent / ask')
     .option('--reaction-bots <appIds>', '绑定负责监听表情触发的本机机器人 appId（逗号分隔，auto 表示自动全部）')

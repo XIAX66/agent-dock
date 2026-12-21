@@ -287,7 +287,9 @@ export function previewSettingsPreset(
   const notices: SettingsPresetNotice[] = [];
 
   const avatarCfg = ctx.larkAvatarConfig?.config;
-  const avatarConfigured = Boolean(ctx.larkAvatarStatus?.configured || ctx.larkAvatarConfig);
+  const avatarConfigured = ctx.larkAvatarStatus != null
+    ? Boolean(ctx.larkAvatarStatus.configured)
+    : Boolean(ctx.larkAvatarConfig);
   const avatarConnected = Boolean(ctx.larkAvatarStatus?.connected || ctx.larkAvatarConfig?.state === 'connected');
   const notifCfg = ctx.notifications?.config ?? DEFAULT_SERVER_NOTIFICATION_CONFIG;
   const localPrefs = ctx.localNotifications ?? defaultLocalNotificationPrefs(false);
@@ -319,11 +321,12 @@ export function previewSettingsPreset(
     }
 
     if (canWriteAvatar && avatarCfg) {
-      const scope = L('AI 飞书分身', 'Lark Avatar');
-      pushDiff(diffs, scope, L('消息路由', 'Message route'), fmtRoute(avatarCfg.messageRoute, locale), fmtRoute('main', locale));
-      pushDiff(diffs, scope, L('表情触发路由', 'Reaction trigger route'), fmtRoute(avatarCfg.reactionTriggerRoute, locale), fmtRoute('main', locale));
-      pushDiff(diffs, scope, L('表情回复发回飞书', 'Reaction reply back'), fmtBool(Boolean(avatarCfg.reactionReplyEnabled), locale), fmtBool(true, locale));
-      pushDiff(diffs, scope, L('回复转发模式', 'Reply forward mode'), fmtForward(avatarCfg.replyForwardMode, locale), fmtForward('final_only', locale));
+      const avatarScope = L('AI 飞书分身', 'Lark Avatar');
+      const reactionScope = L('飞书机器人 · 表情触发', 'Lark Bots · Emoji Trigger');
+      pushDiff(diffs, avatarScope, L('消息路由', 'Message route'), fmtRoute(avatarCfg.messageRoute, locale), fmtRoute('main', locale));
+      pushDiff(diffs, reactionScope, L('表情触发路由', 'Reaction trigger route'), fmtRoute(avatarCfg.reactionTriggerRoute, locale), fmtRoute('main', locale));
+      pushDiff(diffs, reactionScope, L('表情回复发回飞书', 'Reaction reply back'), fmtBool(Boolean(avatarCfg.reactionReplyEnabled), locale), fmtBool(true, locale));
+      pushDiff(diffs, avatarScope, L('回复转发模式', 'Reply forward mode'), fmtForward(avatarCfg.replyForwardMode, locale), fmtForward('final_only', locale));
     }
 
     const notifScope = L('消息与打扰控制', 'Notifications');
@@ -423,6 +426,7 @@ export function previewSettingsPreset(
     }
 
     const scope = L('AI 飞书分身', 'Lark Avatar');
+    const reactionScope = L('飞书机器人 · 表情触发', 'Lark Bots · Emoji Trigger');
     pushDiff(diffs, scope, L('回复转发模式', 'Reply forward mode'), fmtForward(avatarCfg.replyForwardMode, locale), fmtForward('final_only', locale));
     pushDiff(diffs, scope, L('对话路由', 'Message route'), fmtRoute(avatarCfg.messageRoute, locale), fmtRoute('avatar', locale));
     pushDiff(
@@ -433,12 +437,12 @@ export function previewSettingsPreset(
       L('锚点记忆', 'Anchor')
     );
     pushDiff(diffs, scope, L('随机表情已读回执', 'Random emoji receipt'), fmtBool(Boolean(avatarCfg.emojiReactions), locale), fmtBool(false, locale));
-    pushDiff(diffs, scope, L('表情触发任务', 'Emoji trigger'), fmtBool(Boolean(avatarCfg.reactionTriggerEnabled), locale), fmtBool(true, locale));
-    pushDiff(diffs, scope, L('触发目标表情', 'Trigger emoji'), avatarCfg.reactionTriggerEmoji || 'OK', 'OK');
-    pushDiff(diffs, scope, L('表情回复发回飞书', 'Reaction reply back'), fmtBool(Boolean(avatarCfg.reactionReplyEnabled), locale), fmtBool(true, locale));
+    pushDiff(diffs, reactionScope, L('表情触发任务', 'Emoji trigger'), fmtBool(Boolean(avatarCfg.reactionTriggerEnabled), locale), fmtBool(true, locale));
+    pushDiff(diffs, reactionScope, L('触发目标表情', 'Trigger emoji'), avatarCfg.reactionTriggerEmoji || 'OK', 'OK');
+    pushDiff(diffs, reactionScope, L('表情回复发回飞书', 'Reaction reply back'), fmtBool(Boolean(avatarCfg.reactionReplyEnabled), locale), fmtBool(true, locale));
     pushDiff(
       diffs,
-      scope,
+      reactionScope,
       L('表情回复位置', 'Reaction reply mode'),
       avatarCfg.reactionReplyMode === 'thread' ? L('话题回复', 'Thread') : L('直接回复原消息', 'Reply directly'),
       L('直接回复原消息', 'Reply directly')

@@ -11,34 +11,18 @@ import type { Locale } from '@agent-dock/agent-dock-shared';
 import { CompactSelect } from './CompactSelect';
 import { ModelSelect } from './ModelSelect';
 import { AiFieldHeader, AiTextAssistControl, AiUndoCapsule, useAiFlash } from './AiTextAssist';
-import { HoverTooltip } from './HoverTooltip';
-import { ReactionEmojiPicker } from './ReactionEmojiPicker';
-import { reactionEmojiIsCustom, reactionEmojiPayload } from './lark-avatar-emoji';
-import { reactionOutcomeLabel, reactionSourceStatus, reactionStateLabel } from './lark-avatar-reaction-diagnostics';
 import { agentModelsQueryKey, loadAgentModels, readCachedAgentModels } from './model-cache';
 import { SuggestedValueInput } from './SuggestedValueInput';
 import { SlidingSegmented } from './ui-controls';
 import { useToast } from './Toast';
 import { useCompanion } from './companion/useCompanion';
 import {
-  DEFAULT_LARK_AVATAR_REACTION_MULTI_BOT_MODE,
-  DEFAULT_LARK_AVATAR_REACTION_SESSION_SCOPE,
-  DEFAULT_LARK_AVATAR_REACTION_TARGET_SCOPE,
-  DEFAULT_LARK_AVATAR_REACTION_TRIGGER_EMOJI,
   DEFAULT_LARK_AVATAR_REPLY_FORWARD_MODE,
   buildLarkAvatarAgentOptions,
   describeLarkAvatarReplyForwardMode,
-  getLarkAvatarReactionMultiBotOptions,
-  getLarkAvatarReactionRouteOptions,
-  getLarkAvatarReactionSessionScopeOptions,
-  getLarkAvatarReactionTargetScopeOptions,
   getLarkAvatarReplyForwardOptions,
   getLarkAvatarReplyForwardSummary,
   normalizeLarkAvatarReactionBotAppIds,
-  normalizeLarkAvatarReactionMultiBotMode,
-  normalizeLarkAvatarReactionRoute,
-  normalizeLarkAvatarReactionSessionScope,
-  normalizeLarkAvatarReactionTargetScope,
   normalizeLarkAvatarReplyForwardMode,
   resolveFallbackAgentId,
   resolveSaveAgentId
@@ -61,10 +45,6 @@ import {
   type LarkAvatarDraft,
   type LarkAvatarInboxItem,
   type LarkAvatarLoginSnapshot,
-  type LarkAvatarReactionMultiBotMode,
-  type LarkAvatarReactionRoute,
-  type LarkAvatarReactionSessionScope,
-  type LarkAvatarReactionTargetScope,
   type LarkAvatarRegion,
   type LarkAvatarReplyForwardMode,
   type LarkAvatarStatus
@@ -96,6 +76,16 @@ type Conversation = {
   latestText: string;
 };
 type ChatOption = LarkAvatarChatSummary & { avatarFallbackUrl?: string };
+
+const LEGACY_REACTION_ANCHORS = new Set([
+  'reaction-trigger-enabled',
+  'reaction-trigger-bots',
+  'reaction-trigger-emoji',
+  'reaction-reply-enabled',
+  'reaction-trigger-advanced',
+  'reaction-session-scope',
+  'reaction-multi-bot-direction'
+]);
 
 const input = 'mt-1.5 h-11 w-full rounded-xl border border-zinc-300 bg-white px-3 text-[16px] text-zinc-900 outline-none transition-colors placeholder:text-zinc-400 focus:border-zinc-500 sm:h-9 sm:rounded-lg sm:text-[12px]';
 const field = 'text-[12px] font-medium text-zinc-700';
@@ -184,7 +174,8 @@ function ConnectView({
   onStart,
   onRegion,
   onCancel,
-  onCookieImport
+  onCookieImport,
+  onOpenReactionTrigger
 }: {
   config?: LarkAvatarConfigRecord | null;
   status?: LarkAvatarStatus;
@@ -204,6 +195,7 @@ function ConnectView({
   onRegion(value: LarkAvatarRegion): void;
   onCancel(): void;
   onCookieImport(): void;
+  onOpenReactionTrigger?(): void;
 }) {
   const L = useBi();
   const [advanced, setAdvanced] = useState(false);
@@ -230,6 +222,20 @@ function ConnectView({
           {status?.lastError && <p className="mt-3 rounded-lg border border-red-200/80 bg-red-50/70 px-3 py-2 text-left text-[12px] text-red-700">{status.lastError}</p>}
           {config?.account && <p className="mt-3 text-[11.5px] text-zinc-400">{L("上次连接", "Last connected")}：{config.account.name}</p>}
           <Button type="primary" size="middle" className="mt-5 !h-10 !w-full !rounded-lg !bg-zinc-900 !px-5 !text-[13px] sm:!h-9 sm:!w-auto" onClick={onOpen}>{config?.account ? L("重新扫码连接", "Reconnect via QR") : L("扫码连接", "Connect via QR")}</Button>
+          {inSettingsCenter && onOpenReactionTrigger && (
+            <div data-testid="avatar-connect-reaction-moved" className="mt-5 flex flex-wrap items-center justify-center gap-1.5 border-t border-zinc-100 pt-4 text-[11.5px] text-zinc-500">
+              <span>{L("找「表情触发任务」？已归位至「飞书机器人」，无需扫码登录分身。", "Looking for Emoji Trigger? Moved to Lark Bots — no QR sign-in needed.")}</span>
+              <button
+                type="button"
+                data-testid="avatar-connect-jump-reaction-btn"
+                onClick={onOpenReactionTrigger}
+                className="inline-flex items-center gap-0.5 font-medium text-accent hover:underline"
+              >
+                <span>{L("前往配置", "Open")}</span>
+                <ChevronRight size={12}/>
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -317,6 +323,29 @@ function ConnectView({
             </div>
           )}
         </div>
+
+        {inSettingsCenter && onOpenReactionTrigger && (
+          <div data-testid="avatar-connect-reaction-moved" className="flex flex-col gap-2 rounded-xl border border-zinc-200/75 bg-zinc-50/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-start gap-2 text-[12px] leading-5 text-zinc-600">
+              <Sparkles size={14} className="mt-0.5 shrink-0 text-accent"/>
+              <span>
+                {L(
+                  "仅需使用「表情触发任务（贴 OK 等表情自动派活）」？该配置已归位至「飞书机器人 › 表情触发」，无需登录个人飞书分身。",
+                  "Only need Emoji Trigger? It now lives under Lark Bots › Emoji Trigger — personal Avatar QR sign-in is not required."
+                )}
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="avatar-connect-jump-reaction-btn"
+              onClick={onOpenReactionTrigger}
+              className="ui-press inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-800 hover:bg-zinc-50 sm:min-h-0 sm:h-8"
+            >
+              <span>{L("前往表情触发", "Open Emoji Trigger")}</span>
+              <ChevronRight size={12}/>
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -427,17 +456,6 @@ export function LarkAvatarPanel() {
   const [replyForwardMode, setReplyForwardMode] = useState<LarkAvatarReplyForwardMode>(DEFAULT_LARK_AVATAR_REPLY_FORWARD_MODE);
   const [emojiReactions, setEmojiReactions] = useState(false);
   const [messageRoute, setMessageRoute] = useState<'avatar' | 'main'>('avatar');
-  const [reactionTriggerEnabled, setReactionTriggerEnabled] = useState(false);
-  const [reactionTriggerEmoji, setReactionTriggerEmoji] = useState('');
-  const [reactionTriggerRoute, setReactionTriggerRoute] = useState<LarkAvatarReactionRoute>('main');
-  const [reactionTriggerIgnoreBots, setReactionTriggerIgnoreBots] = useState(true);
-  const [reactionTriggerBotAppIds, setReactionTriggerBotAppIds] = useState<string[]>([]);
-  const [reactionTriggerTargetScope, setReactionTriggerTargetScope] = useState<LarkAvatarReactionTargetScope>(DEFAULT_LARK_AVATAR_REACTION_TARGET_SCOPE);
-  const [reactionTriggerDirected, setReactionTriggerDirected] = useState(true);
-  const [reactionTriggerMultiBotMode, setReactionTriggerMultiBotMode] = useState<LarkAvatarReactionMultiBotMode>(DEFAULT_LARK_AVATAR_REACTION_MULTI_BOT_MODE);
-  const [reactionSessionScope, setReactionSessionScope] = useState<LarkAvatarReactionSessionScope>(DEFAULT_LARK_AVATAR_REACTION_SESSION_SCOPE);
-  const [reactionReplyEnabled, setReactionReplyEnabled] = useState(false);
-  const [reactionReplyMode, setReactionReplyMode] = useState<'reply' | 'thread'>('reply');
   const [replySignature, setReplySignature] = useState('');
   const [agentTimeoutSeconds, setAgentTimeoutSeconds] = useState(7_200);
   const [listenMode, setListenMode] = useState<'all' | 'selected'>('all');
@@ -461,8 +479,6 @@ export function LarkAvatarPanel() {
   const composerFlash = useAiFlash();
   const signatureFlash = useAiFlash();
   const [draftBodies, setDraftBodies] = useState<Record<string, string>>({});
-  const [refreshState, setRefreshState] = useState<'idle' | 'refreshing' | 'done' | 'failed'>('idle');
-  const refreshFeedbackTimer = useRef<number | null>(null);
   const toast = useToast();
   const messagesRef = useRef<HTMLDivElement>(null);
   const retentionSectionRef = useRef<HTMLDivElement>(null);
@@ -470,7 +486,6 @@ export function LarkAvatarPanel() {
   const autoOpened = useRef(false);
 
   // 控制折叠区展开态（便于内部定位与深链展开）
-  const [reactionAdvOpen, setReactionAdvOpen] = useState(false);
   const [replyAdvOpen, setReplyAdvOpen] = useState(false);
   const [runtimeAdvOpen, setRuntimeAdvOpen] = useState(false);
 
@@ -498,32 +513,6 @@ export function LarkAvatarPanel() {
     staleTime: 20_000,
     refetchOnMount: 'always'
   });
-  const reactionDiagnostics = useQuery({
-    queryKey: ['lark-avatar-reaction-diagnostics'],
-    queryFn: () => api.larkAvatarReactionDiagnostics(8),
-    enabled: sessionReady && tab === 'settings',
-    staleTime: 5_000,
-    refetchInterval: tab === 'settings' ? 10_000 : false,
-    retry: false
-  });
-  useEffect(() => () => {
-    if (refreshFeedbackTimer.current !== null) window.clearTimeout(refreshFeedbackTimer.current);
-  }, []);
-
-  const refreshDiagnostics = async () => {
-    if (refreshFeedbackTimer.current !== null) window.clearTimeout(refreshFeedbackTimer.current);
-    setRefreshState('refreshing');
-    try {
-      const result = await reactionDiagnostics.refetch();
-      setRefreshState(result.isError ? 'failed' : 'done');
-    } catch {
-      setRefreshState('failed');
-    }
-    refreshFeedbackTimer.current = window.setTimeout(() => {
-      refreshFeedbackTimer.current = null;
-      setRefreshState('idle');
-    }, 2_000);
-  };
 
   const serializeConfigForm = useCallback((s: {
     region: LarkAvatarRegion;
@@ -535,17 +524,6 @@ export function LarkAvatarPanel() {
     replyForwardMode: LarkAvatarReplyForwardMode;
     emojiReactions: boolean;
     messageRoute: 'avatar' | 'main';
-    reactionTriggerEnabled: boolean;
-    reactionTriggerEmoji: string;
-    reactionTriggerRoute: LarkAvatarReactionRoute;
-    reactionTriggerIgnoreBots: boolean;
-    reactionTriggerBotAppIdsKey: string;
-    reactionTriggerTargetScope: LarkAvatarReactionTargetScope;
-    reactionTriggerDirected: boolean;
-    reactionTriggerMultiBotMode: LarkAvatarReactionMultiBotMode;
-    reactionSessionScope: LarkAvatarReactionSessionScope;
-    reactionReplyEnabled: boolean;
-    reactionReplyMode: 'reply' | 'thread';
     replySignature: string;
     agentTimeoutSeconds: number;
     listenMode: 'all' | 'selected';
@@ -562,17 +540,6 @@ export function LarkAvatarPanel() {
     const cfg = record.config;
     const nextReplyForwardMode = normalizeLarkAvatarReplyForwardMode(cfg.replyForwardMode);
     const nextMessageRoute: 'avatar' | 'main' = cfg.messageRoute === 'main' ? 'main' : 'avatar';
-    const nextReactionTriggerEnabled = cfg.reactionTriggerEnabled ?? false;
-    const nextReactionTriggerEmoji = cfg.reactionTriggerEmoji ?? '';
-    const nextReactionTriggerRoute = normalizeLarkAvatarReactionRoute(cfg.reactionTriggerRoute);
-    const nextReactionTriggerIgnoreBots = cfg.reactionTriggerIgnoreBots ?? true;
-    const nextReactionTriggerBotAppIds = normalizeLarkAvatarReactionBotAppIds(cfg.reactionTriggerBotAppIds);
-    const nextReactionTriggerTargetScope = normalizeLarkAvatarReactionTargetScope(cfg.reactionTriggerTargetScope);
-    const nextReactionTriggerDirected = cfg.reactionTriggerDirected !== false;
-    const nextReactionTriggerMultiBotMode = normalizeLarkAvatarReactionMultiBotMode(cfg.reactionTriggerMultiBotMode);
-    const nextReactionSessionScope = normalizeLarkAvatarReactionSessionScope(cfg.reactionSessionScope);
-    const nextReactionReplyEnabled = cfg.reactionReplyEnabled ?? false;
-    const nextReactionReplyMode: 'reply' | 'thread' = cfg.reactionReplyMode === 'thread' ? 'thread' : 'reply';
     const nextListenMode: 'all' | 'selected' = cfg.listenChats.length ? 'selected' : 'all';
     const nextManualChatIds = cfg.listenChats.join(', ');
     const nextInboxMax = String(cfg.inboxMaxItems ?? DEFAULT_INBOX_MAX_ITEMS);
@@ -593,17 +560,6 @@ export function LarkAvatarPanel() {
     setReplyForwardMode(nextReplyForwardMode);
     setEmojiReactions(cfg.emojiReactions);
     setMessageRoute(nextMessageRoute);
-    setReactionTriggerEnabled(nextReactionTriggerEnabled);
-    setReactionTriggerEmoji(nextReactionTriggerEmoji);
-    setReactionTriggerRoute(nextReactionTriggerRoute);
-    setReactionTriggerIgnoreBots(nextReactionTriggerIgnoreBots);
-    setReactionTriggerBotAppIds(nextReactionTriggerBotAppIds);
-    setReactionTriggerTargetScope(nextReactionTriggerTargetScope);
-    setReactionTriggerDirected(nextReactionTriggerDirected);
-    setReactionTriggerMultiBotMode(nextReactionTriggerMultiBotMode);
-    setReactionSessionScope(nextReactionSessionScope);
-    setReactionReplyEnabled(nextReactionReplyEnabled);
-    setReactionReplyMode(nextReactionReplyMode);
     setReplySignature(cfg.replySignature);
     setAgentTimeoutSeconds(cfg.agentTimeoutSeconds);
     setListenChats(cfg.listenChats);
@@ -627,17 +583,6 @@ export function LarkAvatarPanel() {
       replyForwardMode: nextReplyForwardMode,
       emojiReactions: cfg.emojiReactions,
       messageRoute: nextMessageRoute,
-      reactionTriggerEnabled: nextReactionTriggerEnabled,
-      reactionTriggerEmoji: nextReactionTriggerEmoji,
-      reactionTriggerRoute: nextReactionTriggerRoute,
-      reactionTriggerIgnoreBots: nextReactionTriggerIgnoreBots,
-      reactionTriggerBotAppIdsKey: nextReactionTriggerBotAppIds.join(','),
-      reactionTriggerTargetScope: nextReactionTriggerTargetScope,
-      reactionTriggerDirected: nextReactionTriggerDirected,
-      reactionTriggerMultiBotMode: nextReactionTriggerMultiBotMode,
-      reactionSessionScope: nextReactionSessionScope,
-      reactionReplyEnabled: nextReactionReplyEnabled,
-      reactionReplyMode: nextReactionReplyMode,
       replySignature: cfg.replySignature,
       agentTimeoutSeconds: cfg.agentTimeoutSeconds,
       listenMode: nextListenMode,
@@ -662,17 +607,6 @@ export function LarkAvatarPanel() {
       replyForwardMode,
       emojiReactions,
       messageRoute,
-      reactionTriggerEnabled,
-      reactionTriggerEmoji,
-      reactionTriggerRoute,
-      reactionTriggerIgnoreBots,
-      reactionTriggerBotAppIdsKey: reactionTriggerBotAppIds.join(','),
-      reactionTriggerTargetScope,
-      reactionTriggerDirected,
-      reactionTriggerMultiBotMode,
-      reactionSessionScope,
-      reactionReplyEnabled,
-      reactionReplyMode,
       replySignature,
       agentTimeoutSeconds,
       listenMode,
@@ -695,17 +629,6 @@ export function LarkAvatarPanel() {
       replyForwardMode,
       emojiReactions,
       messageRoute,
-      reactionTriggerEnabled,
-      reactionTriggerEmoji,
-      reactionTriggerRoute,
-      reactionTriggerIgnoreBots,
-      reactionTriggerBotAppIds,
-      reactionTriggerTargetScope,
-      reactionTriggerDirected,
-      reactionTriggerMultiBotMode,
-      reactionSessionScope,
-      reactionReplyEnabled,
-      reactionReplyMode,
       replySignature,
       agentTimeoutSeconds,
       listenMode,
@@ -764,18 +687,30 @@ export function LarkAvatarPanel() {
     }
   }, [connected]);
 
-  // 响应配置中心深链：自动切换 subTab（如 'settings'）及展开折叠区
+  // 响应配置中心深链：自动切换 subTab（如 'settings'）及展开折叠区；旧表情触发深链自动重定向至飞书机器人域
   useEffect(() => {
     if (!deepLink) return;
+    if (
+      inSettingsCenter &&
+      (deepLink.expandAdvancedGroup === 'reaction-trigger-advanced' ||
+        deepLink.subTab === 'reaction-trigger' ||
+        (deepLink.fieldAnchor && LEGACY_REACTION_ANCHORS.has(deepLink.fieldAnchor)))
+    ) {
+      navigateDeep({
+        ...deepLink,
+        category: 'lark',
+        subTab: 'reaction-trigger'
+      });
+      return;
+    }
     if (deepLink.subTab === 'overview' || deepLink.subTab === 'chats' || deepLink.subTab === 'settings') {
       setTab(deepLink.subTab);
     } else if (deepLink.expandAdvancedGroup || deepLink.fieldAnchor) {
       setTab('settings');
     }
-    if (deepLink.expandAdvancedGroup === 'reaction-trigger-advanced') setReactionAdvOpen(true);
     if (deepLink.expandAdvancedGroup === 'avatar-reply-advanced') setReplyAdvOpen(true);
     if (deepLink.expandAdvancedGroup === 'avatar-runtime-advanced') setRuntimeAdvOpen(true);
-  }, [deepLink]);
+  }, [deepLink, inSettingsCenter, navigateDeep]);
 
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ['lark-avatar-status'] });
@@ -807,17 +742,6 @@ export function LarkAvatarPanel() {
         replyForwardMode,
         emojiReactions,
         messageRoute,
-        reactionTriggerEnabled,
-        ...reactionEmojiPayload(reactionTriggerEmoji),
-        reactionTriggerRoute,
-        reactionTriggerIgnoreBots,
-        reactionTriggerBotAppIds,
-        reactionTriggerTargetScope,
-        reactionTriggerDirected,
-        reactionTriggerMultiBotMode,
-        reactionSessionScope,
-        reactionReplyEnabled,
-        reactionReplyMode,
         replySignature,
         agentTimeoutSeconds,
         listenChats: listenMode === 'all' ? [] : splitList(manualChatIds),
@@ -1021,7 +945,6 @@ export function LarkAvatarPanel() {
   // BUG-02：locale-aware 选项与摘要（英文模式零中文）
   const replyForwardOptions = useMemo(() => getLarkAvatarReplyForwardOptions(locale), [locale]);
   const replyForwardSummary = useMemo(() => getLarkAvatarReplyForwardSummary(locale), [locale]);
-  const reactionRouteOptions = useMemo(() => getLarkAvatarReactionRouteOptions(locale), [locale]);
 
   const chatOptions = useMemo(() => {
     const map = new Map<string, ChatOption>();
@@ -1146,42 +1069,16 @@ export function LarkAvatarPanel() {
   };
   const inMobileChatDetail = tab === 'chats' && mobileChatView === 'detail' && Boolean(selected);
 
-  // 实时联动在线飞书 Bot 与主会话状态（#101/#102/#103/#104）
+  // 只读摘要：表情触发已归位到飞书机器人域，此处仅展示只读状态与跳转引导
   const larkBots = larkConfig.data?.bots ?? [];
-  const enabledLarkBots = larkBots.filter(b => b.listening);
-  const onlineLarkBots = enabledLarkBots.filter(b => b.activeListening);
-  const diagSource = reactionDiagnostics.data?.source;
-  const boundReactionBots = reactionTriggerBotAppIds.length > 0
-    ? larkBots.filter(b => reactionTriggerBotAppIds.includes(b.appId))
-    : enabledLarkBots;
-  const boundMissingIds = reactionTriggerBotAppIds.filter(id => !larkBots.some(b => b.appId === id));
-  const boundActiveBots = boundReactionBots.filter(b => b.listening && b.reactionResponseEnabled !== false);
-  const reactionBotMissing = reactionTriggerEnabled && (
-    diagSource
-      ? (
-          !diagSource.botConfigured
-          || diagSource.botEnabled === 0
-          || diagSource.listenerDisabled
-          || (reactionTriggerBotAppIds.length > 0 && boundActiveBots.length === 0)
-        )
-      : (!larkConfig.isPending && (enabledLarkBots.length === 0 || (reactionTriggerBotAppIds.length > 0 && boundActiveBots.length === 0)))
+  const savedReactionEnabled = Boolean(config.data?.config.reactionTriggerEnabled);
+  const savedReactionEmoji = config.data?.config.reactionTriggerEmoji?.trim() ?? '';
+  const savedReactionBotIds = normalizeLarkAvatarReactionBotAppIds(config.data?.config.reactionTriggerBotAppIds);
+  const savedReactionBoundNames = savedReactionBotIds.map(
+    id => larkBots.find(bot => bot.appId === id)?.name || id
   );
-  const reactionUnboundMultiBot = reactionTriggerEnabled
-    && reactionTriggerBotAppIds.length === 0
-    && enabledLarkBots.filter(b => b.reactionResponseEnabled !== false).length > 1;
-  const reactionTargetScopeOptions = useMemo(() => getLarkAvatarReactionTargetScopeOptions(locale), [locale]);
-  const reactionMultiBotOptions = useMemo(() => getLarkAvatarReactionMultiBotOptions(locale), [locale]);
-  const reactionSessionScopeOptions = useMemo(() => getLarkAvatarReactionSessionScopeOptions(locale), [locale]);
   const hasMainSession = Boolean(companion.adopted && companion.mainSession);
-  const routesToMain = messageRoute === 'main' || (reactionTriggerEnabled && reactionTriggerRoute === 'main');
-  const mainSessionMissing = routesToMain && !hasMainSession;
-  const toggleBoundReactionBot = (targetAppId: string) => {
-    setReactionTriggerBotAppIds(prev => (
-      prev.includes(targetAppId)
-        ? prev.filter(id => id !== targetAppId)
-        : [...prev, targetAppId]
-    ));
-  };
+  const mainSessionMissing = messageRoute === 'main' && !hasMainSession;
 
   const triggerAdoptMain = useCallback(() => {
     if (onAdopt) {
@@ -1196,24 +1093,14 @@ export function LarkAvatarPanel() {
       id: 'receive',
       role: 'receive' as const,
       label: L('谁来收', 'Receiver'),
-      value: reactionBotMissing
-        ? L('表情通道缺在线 Bot', 'Missing Lark Bot WS')
-        : listenMode === 'all'
-          ? L('个人分身 · 全部会话', 'Avatar · All Chats')
-          : L(`个人分身 · ${listenChats.length} 个会话`, `Avatar · ${listenChats.length} Chat(s)`),
-      status: (reactionBotMissing ? 'blocker' : !listening ? 'warn' : 'ok') as 'ok' | 'warn' | 'blocker',
-      hint: reactionBotMissing
-        ? L('表情触发依赖已启用的飞书 Bot 长连接 · 点击前往配置', 'Reaction trigger needs an enabled Lark Bot · Click to configure')
-        : reactionTriggerEnabled
-          ? reactionTriggerBotAppIds.length > 0
-            ? L(`表情触发绑定 ${boundActiveBots.map(b => b.name || b.appId).join(' / ') || reactionTriggerBotAppIds.join(', ')}`, `Reaction bound to ${boundActiveBots.map(b => b.name || b.appId).join(' / ') || reactionTriggerBotAppIds.join(', ')}`)
-            : L(`含表情触发（${onlineLarkBots.length || enabledLarkBots.length} 个 Bot 监听中）`, `With reaction trigger (${onlineLarkBots.length || enabledLarkBots.length} bot(s) enabled)`)
-          : !listening
-            ? L('分身监听已暂停', 'Avatar listener paused')
-            : L('WebSocket + 30s 补拉在线', 'WebSocket + 30s sync active'),
-      onClick: reactionBotMissing
-        ? () => navigateDeep({ category: 'lark', step: 1 })
-        : () => scrollToField('listening-scope')
+      value: listenMode === 'all'
+        ? L('个人分身 · 全部会话', 'Avatar · All Chats')
+        : L(`个人分身 · ${listenChats.length} 个会话`, `Avatar · ${listenChats.length} Chat(s)`),
+      status: (!listening ? 'warn' : 'ok') as 'ok' | 'warn',
+      hint: !listening
+        ? L('分身监听已暂停', 'Avatar listener paused')
+        : L('WebSocket + 30s 补拉在线', 'WebSocket + 30s sync active'),
+      onClick: () => scrollToField('listening-scope')
     },
     {
       id: 'route',
@@ -1237,46 +1124,25 @@ export function LarkAvatarPanel() {
       role: 'reply' as const,
       label: L('谁来回', 'Reply Delivery'),
       value: activeReplyForwardMeta.label,
-      status: (reactionTriggerEnabled && !reactionReplyEnabled ? 'warn' : 'ok') as 'ok' | 'warn',
-      hint: reactionTriggerEnabled && !reactionReplyEnabled
-        ? L('表情触发未开「回复发回飞书」· 点击定位开启', 'Reaction reply back to Lark is off · Click to enable')
-        : reactionTriggerEnabled
-          ? L(`表情触发结果${reactionReplyMode === 'thread' ? '开话题' : '引用'}发回飞书`, `Reaction reply via ${reactionReplyMode === 'thread' ? 'thread' : 'quote'}`)
-          : activeReplyForwardMeta.cardSummary,
-      onClick: reactionTriggerEnabled && !reactionReplyEnabled
-        ? () => scrollToField('reaction-reply-enabled')
-        : () => scrollToField('reply-forward-mode')
+      status: 'ok' as const,
+      hint: activeReplyForwardMeta.cardSummary,
+      onClick: () => scrollToField('reply-forward-mode')
     }
   ], [
     L,
-    reactionBotMissing,
     listenMode,
     listenChats.length,
     listening,
-    reactionTriggerEnabled,
-    reactionTriggerBotAppIds,
-    boundActiveBots,
-    onlineLarkBots.length,
-    enabledLarkBots.length,
     messageRoute,
     mainSessionMissing,
     companion.name,
     contextScope,
     activeReplyForwardMeta.label,
     activeReplyForwardMeta.cardSummary,
-    reactionReplyEnabled,
-    reactionReplyMode,
-    navigateDeep,
     scrollToField,
     triggerAdoptMain
   ]);
 
-  const reactionAdvCustomized = (reactionTriggerRoute !== 'main' ? 1 : 0)
-    + (!reactionTriggerIgnoreBots ? 1 : 0)
-    + (reactionTriggerTargetScope !== DEFAULT_LARK_AVATAR_REACTION_TARGET_SCOPE ? 1 : 0)
-    + (!reactionTriggerDirected ? 1 : 0)
-    + (reactionTriggerMultiBotMode !== DEFAULT_LARK_AVATAR_REACTION_MULTI_BOT_MODE ? 1 : 0)
-    + (reactionSessionScope !== DEFAULT_LARK_AVATAR_REACTION_SESSION_SCOPE ? 1 : 0);
   const replyAdvCustomized = (!replyInTopic ? 1 : 0)
     + (replyMode !== 'direct' ? 1 : 0)
     + (emojiReactions ? 1 : 0)
@@ -1314,6 +1180,7 @@ export function LarkAvatarPanel() {
       onRegion={value => { setRegion(value); startLogin.mutate(value); }}
       onCancel={() => cancelLogin.mutate()}
       onCookieImport={() => importCookie.mutate()}
+      onOpenReactionTrigger={() => navigateDeep({ category: 'lark', subTab: 'reaction-trigger', fieldAnchor: 'reaction-trigger-enabled' })}
     />;
   }
 
@@ -1614,7 +1481,7 @@ export function LarkAvatarPanel() {
                 <SettingsSectionHeader
                   icon={Bot}
                   title={L("执行大脑（Agent 与模型）", "Execution Brain (Agent & Model)")}
-                  description={L("选择响应分身对话与表情触发的默认 Agent 与模型；推理强度、目录与超时已收进下方运行高级区。", "Choose the Agent and model handling avatar & reaction turns. Effort, workspace, and timeout live in Runtime Advanced below.")}
+                  description={L("选择响应个人飞书分身对话的默认 Agent 与模型；推理强度、目录与超时已收进下方运行高级区。", "Choose the default Agent and model for personal Lark Avatar replies. Effort, workspace, and timeout live in Runtime Advanced below.")}
                 />
                 <div className="grid gap-4 sm:grid-cols-2">
                   <label className="flex flex-col"><span className={field}>Agent</span><CompactSelect options={agentOptions} value={agentId} placeholder={L("选择 Agent", "Select Agent")} disabledText={L("没有可用 Agent", "No available Agents")} popupWidth={380} onChange={value => { setAgentId(value); setModel(''); setReasoningEffort(''); }}/></label>
@@ -1763,511 +1630,52 @@ export function LarkAvatarPanel() {
                 </div>
               </SettingsCard>
 
-              {/* 核心 #5：表情触发快捷总开关卡片（与「目标表情」「回复发回飞书」强制同屏相邻 + 原地依赖告警） */}
-              <SettingsCard>
-                <SettingsSectionHeader
-                  icon={Sparkles}
-                  title={L("表情触发任务", "Reaction Trigger Tasks")}
-                  description={L("在任意飞书消息上贴指定表情即可派发 Agent 任务（依赖至少一个已开启监听的飞书机器人长连接）。", "React to any Lark message with the trigger emoji to dispatch an Agent turn (requires an enabled Lark Bot WebSocket).")}
-                  badge={<SettingsStatusPill tone={reactionTriggerEnabled ? (reactionBotMissing ? 'error' : 'ok') : 'neutral'} dot size="xs">{reactionTriggerEnabled ? (reactionBotMissing ? L("缺少在线 Bot", "No Bot WS") : L("已开启", "Enabled")) : L("未开启", "Off")}</SettingsStatusPill>}
-                />
-
-                <div className="space-y-3">
-                  {/* 原地依赖告警卡：缺少在线飞书 Bot 或绑定 Bot 不可用 */}
-                  {reactionBotMissing && (
-                    <div data-testid="avatar-reaction-bot-warning">
-                      <SettingsEmptyOrErrorCard
-                        kind="warning"
-                        compact
-                        title={boundMissingIds.length > 0 && boundReactionBots.length === 0
-                          ? L("绑定的监听机器人已被移除", "Bound listener bot no longer exists")
-                          : reactionTriggerBotAppIds.length > 0 && boundReactionBots.some(b => b.listening && b.reactionResponseEnabled === false)
-                            ? L("绑定的机器人关闭了「表情回应」", "Bound bot has Emoji Reactions turned off")
-                            : reactionTriggerBotAppIds.length > 0
-                              ? L("绑定的监听机器人尚未开启监听", "Bound listener bot is offline")
-                              : L("缺少已启用的飞书机器人长连接", "No enabled Lark Bot WebSocket listener")}
-                        description={L("表情事件（im.message.reaction.created_v1）只能由所选飞书机器人长连接接收，仅扫码登录个人分身收不到。请确保至少一个已绑定机器人在线、开启「表情回应」并已加入目标群聊。", "Reaction events are delivered exclusively via the selected Lark Bot WebSocket — personal QR sign-in alone cannot receive them. Ensure at least one bound bot is online with Emoji Reactions enabled and added to the target group.")}
-                        actionLabel={L("前往配置飞书机器人", "Configure Lark Bot")}
-                        onAction={() => navigateDeep({ category: 'lark', step: 1 })}
-                      />
+              {/* 表情触发已归位至「飞书机器人 › 表情触发」：此处仅提供只读状态与一键跳转，避免重复编辑器 */}
+              <SettingsCard variant="subtle" padding="sm" data-testid="avatar-reaction-moved-card">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex shrink-0 items-center justify-center text-accent" aria-hidden="true">
+                        <Sparkles size={15}/>
+                      </span>
+                      <h4 className="text-[13px] font-semibold text-zinc-900">
+                        {L("表情触发任务已归位至「飞书机器人」", "Emoji Trigger Moved to Lark Bots")}
+                      </h4>
+                      <SettingsStatusPill tone={savedReactionEnabled ? 'ok' : 'neutral'} dot={savedReactionEnabled} size="xs">
+                        {savedReactionEnabled
+                          ? L(`已开启${savedReactionEmoji ? ` · ${savedReactionEmoji}` : ''}`, `Enabled${savedReactionEmoji ? ` · ${savedReactionEmoji}` : ''}`)
+                          : L("未开启", "Off")}
+                      </SettingsStatusPill>
                     </div>
-                  )}
-
-                  <div className="rounded-xl border border-zinc-200 px-3.5 py-3" data-settings-field="reaction-trigger-enabled">
-                    <div className="flex items-center justify-between gap-4">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[13px] font-medium text-zinc-900">{L("启用表情触发", "Enable Reaction Trigger")}</p>
-                        <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("关闭时不因贴表情开轮次；与下方高级区的「随机表情已读回执」及飞书机器人的「表情确认 (#76)」相互独立。", "Starts an Agent turn when you react with the target emoji; independent from Random Emoji Ack and Bot Reaction Confirmation.")}</p>
-                      </div>
-                      <Switch
-                        size="small"
-                        className="shrink-0"
-                        aria-label={L("启用表情触发", "Enable Reaction Trigger")}
-                        checked={reactionTriggerEnabled}
-                        onChange={checked => {
-                          setReactionTriggerEnabled(checked);
-                          if (checked && !reactionTriggerEmoji.trim()) setReactionTriggerEmoji(DEFAULT_LARK_AVATAR_REACTION_TRIGGER_EMOJI);
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  {/* #103：显式绑定负责监听表情事件的本机飞书机器人 */}
-                  <div className="rounded-xl border border-zinc-200 px-3.5 py-3" data-settings-field="reaction-trigger-bots">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[13px] font-medium text-zinc-900">{L("绑定监听机器人", "Bound Listener Bot")}</p>
-                        <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">
-                          {L("表情触发通过所选飞书机器人接收事件，仅在所选机器人已加入的群聊中生效。指定单个机器人可彻底消除多机器人随机抢锁与身份漂移。", "Reaction triggers receive events through the selected Lark Bot(s) and only work in chats the bot has joined. Binding one bot eliminates multi-bot lock races and identity drift.")}
-                        </p>
-                      </div>
-                      {reactionTriggerBotAppIds.length > 0 && (
-                        <button
-                          type="button"
-                          data-testid="avatar-reaction-bots-reset-auto"
-                          onClick={() => setReactionTriggerBotAppIds([])}
-                          className="inline-flex min-h-[44px] shrink-0 items-center rounded-lg border border-zinc-200 bg-white px-2.5 text-[11.5px] font-medium text-zinc-600 hover:bg-zinc-50 sm:min-h-0 sm:h-7 sm:text-[11px]"
-                        >
-                          {L("恢复自动全部", "Reset to Auto All")}
-                        </button>
+                    <p className="mt-1 text-[11.5px] leading-5 text-zinc-500">
+                      {L(
+                        "给消息贴指定表情派发任务的事件接收、绑定机器人、路由与实时诊断均由飞书机器人长连接承接，已统一归位到「飞书机器人 › 表情触发」。",
+                        "Emoji Trigger receives events, binds listener bots, routes turns, and posts cards via Lark Bot WebSockets, so its full settings & diagnostics now live under Lark Bots › Emoji Trigger."
                       )}
-                    </div>
-
-                    {larkBots.length === 0 ? (
-                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-zinc-200 bg-zinc-50/70 px-3 py-2 text-[11.5px] text-zinc-500">
-                        <span>{L("尚未配置本机飞书机器人。", "No local Lark Bot configured yet.")}</span>
-                        <button
-                          type="button"
-                          onClick={() => navigateDeep({ category: 'lark', step: 1 })}
-                          className="inline-flex min-h-[44px] items-center gap-0.5 font-medium text-accent hover:underline sm:min-h-0"
-                        >
-                          <span>{L("去添加飞书机器人", "Add Lark Bot")}</span>
-                          <ChevronRight size={12}/>
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="mt-2.5 overflow-hidden rounded-xl border border-zinc-200 divide-y divide-zinc-100 bg-white">
-                        {larkBots.map(bot => {
-                          const selected = reactionTriggerBotAppIds.includes(bot.appId);
-                          const coverage = diagSource?.bots?.find(item => item.appId === bot.appId);
-                          const statusLabel = !bot.listening
-                            ? L("未开启监听", "Listener off")
-                            : bot.reactionResponseEnabled === false
-                              ? L("表情回应已关", "Reactions off")
-                              : bot.activeListening
-                                ? L("监听中", "Listening")
-                                : L("连接中", "Connecting");
-                          const chatCountLabel = typeof coverage?.chatCount === 'number'
-                            ? L(` · 已入 ${coverage.chatCount} 群`, ` · ${coverage.chatCount} chat(s)`)
-                            : '';
-                          return (
-                            <button
-                              key={bot.appId}
-                              type="button"
-                              data-testid={`avatar-reaction-bot-option-${bot.appId}`}
-                              aria-pressed={selected}
-                              onClick={() => toggleBoundReactionBot(bot.appId)}
-                              className={`flex min-h-[44px] w-full items-center justify-between gap-3 px-3 py-2 text-left transition-colors ${selected ? 'bg-accent/5' : 'hover:bg-zinc-50'}`}
-                            >
-                              <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                                <span className={`grid h-4 w-4 shrink-0 place-items-center rounded border ${selected ? 'border-accent bg-accent text-white' : 'border-zinc-300 bg-white'}`}>
-                                  {selected && <Check size={11}/>}
-                                </span>
-                                <div className="min-w-0 flex-1">
-                                  <div className="truncate text-[12.5px] font-medium text-zinc-900">{bot.name || bot.appId}</div>
-                                  <div className="truncate font-mono text-[10.5px] text-zinc-400">{bot.appId}</div>
-                                </div>
-                              </div>
-                              <span className={`shrink-0 text-[11px] ${!bot.listening || bot.reactionResponseEnabled === false ? 'text-amber-700' : bot.activeListening ? 'text-emerald-700' : 'text-zinc-500'}`}>
-                                {statusLabel}{chatCountLabel}
-                              </span>
-                            </button>
-                          );
-                        })}
-                        {boundMissingIds.map(missingId => (
-                          <div key={missingId} className="flex min-h-[44px] items-center justify-between gap-3 bg-amber-50/50 px-3 py-2 text-[12px]">
-                            <span className="truncate font-mono text-amber-900">{missingId} · {L("已移除", "Removed")}</span>
-                            <button
-                              type="button"
-                              onClick={() => toggleBoundReactionBot(missingId)}
-                              className="inline-flex min-h-[44px] shrink-0 items-center text-[11.5px] font-medium text-amber-800 hover:underline sm:min-h-0"
-                            >
-                              {L("解除绑定", "Unbind")}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {reactionTriggerBotAppIds.length === 0 && larkBots.length > 0 && (
-                      <p className={`mt-2 text-[11px] leading-4 ${reactionUnboundMultiBot ? 'rounded-lg border border-amber-200/80 bg-amber-50/70 px-2.5 py-1.5 text-amber-800' : 'text-zinc-500'}`}>
-                        {reactionUnboundMultiBot
-                          ? L(`当前未指定绑定（自动监听全部 ${enabledLarkBots.length} 个在线机器人）。建议勾选指定单个机器人；如需同时监听多个机器人，请在下方高级区确认多机器人定向与仲裁策略。`, `Auto-listening on all ${enabledLarkBots.length} active bots. Bind a specific bot for deterministic behavior, or tune multi-bot direction & arbitration below.`)
-                          : L("当前未勾选具体机器人，默认兼容旧行为：自动接收全部已启用机器人的表情事件。", "No specific bot pinned: automatically receives reaction events from all enabled local bots.")}
+                    </p>
+                    {savedReactionEnabled && (
+                      <p className="mt-1 text-[11px] text-zinc-400">
+                        {savedReactionBoundNames.length > 0
+                          ? L(`当前绑定：${savedReactionBoundNames.join(' / ')}`, `Bound bot(s): ${savedReactionBoundNames.join(' / ')}`)
+                          : L("当前监听模式：自动全部已启用机器人", "Listener mode: auto all enabled bots")}
                       </p>
                     )}
                   </div>
-
-                  <div className="rounded-xl border border-zinc-200 px-3.5 py-3">
-                    <span className="block text-[13px] font-medium text-zinc-900">{L("目标触发表情（Trigger Emoji）", "Target Trigger Emoji")}</span>
-                    <ReactionEmojiPicker value={reactionTriggerEmoji} onChange={setReactionTriggerEmoji}/>
-                    {reactionEmojiIsCustom(reactionTriggerEmoji) && <p className="mt-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] leading-4 text-amber-700">{L(`当前值 ${reactionTriggerEmoji.trim()} 不在常用集合里，保存会继续保留；也可以从列表里换一个。`, `Custom value "${reactionTriggerEmoji.trim()}" is preserved on save, or pick from common emojis.`)}</p>}
-                    {reactionTriggerEnabled && !reactionTriggerEmoji.trim() && <p className="mt-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] leading-4 text-amber-700">{L("还没有选触发 emoji，保存后也不会触发。", "No trigger emoji selected yet; will not fire until set.")}</p>}
-                  </div>
-
-                  {/* 强制同屏相邻：回复发回飞书 */}
-                  <div className="rounded-xl border border-zinc-200 px-3.5 py-3" data-settings-field="reaction-reply-enabled">
-                    <div className="flex items-center justify-between gap-4">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[13px] font-medium text-zinc-900">{L("将表情触发结果发回飞书", "Reply Back to Lark")}</p>
-                        <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("本轮完成后将 Agent 最终回答静默发回原消息（不含思考与工具过程）。关闭时结果只留在 AgentDock 本地。", "Quietly posts the final answer back to the reacted message when done. Off = keep results in AgentDock only.")}</p>
-                      </div>
-                      <Switch size="small" className="shrink-0" aria-label={L("回复发回飞书", "Reply Back to Lark")} checked={reactionReplyEnabled} onChange={setReactionReplyEnabled}/>
-                    </div>
-                    {reactionTriggerEnabled && !reactionReplyEnabled && (
-                      <p className="mt-2 rounded-lg border border-amber-200/80 bg-amber-50/70 px-2.5 py-1.5 text-[11px] leading-4 text-amber-800">
-                        {L("提示：已开启表情触发，但「发回飞书」当前关闭——触发后的回答只会保存在本地 AgentDock，不会自动回复到飞书群。", "Note: Reaction trigger is on while Reply Back to Lark is off — results will only appear locally in AgentDock.")}
-                      </p>
-                    )}
-                    {reactionReplyEnabled && (
-                      <div className="mt-3 border-t border-zinc-100 pt-3">
-                        <p className="mb-1.5 text-[12px] font-medium text-zinc-800">{L("发回方式", "Reply Placement")}</p>
-                        <Segmented<'reply' | 'thread'> ariaLabel={L("回复方式", "Reply mode")} value={reactionReplyMode} onChange={setReactionReplyMode} options={[{ value: 'reply', label: L("引用回复", "Quote reply") }, { value: 'thread', label: L("开话题", "Thread") }]}/>
-                        <p className="mt-1 text-[10.5px] leading-4 text-zinc-400">{L("引用回复：引用原消息回复（若原消息在话题内则留在原话题）；开话题：以原消息为根开启新话题。", "Quote reply stays in the original thread if any; Thread opens a new thread rooted at the original message.")}</p>
-                      </div>
-                    )}
-                  </div>
+                  {inSettingsCenter && (
+                    <button
+                      type="button"
+                      data-testid="avatar-jump-lark-reaction-btn"
+                      onClick={() => navigateDeep({ category: 'lark', subTab: 'reaction-trigger', fieldAnchor: 'reaction-trigger-enabled' })}
+                      className="ui-press inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border border-zinc-200 bg-white px-3.5 text-[12.5px] font-medium text-zinc-800 shadow-[0_1px_1px_rgba(24,24,27,.04)] transition-colors hover:bg-zinc-50 hover:text-zinc-950 sm:min-h-0 sm:h-8 sm:rounded-lg sm:px-3 sm:text-[12px]"
+                    >
+                      <span>{L("去飞书机器人配置", "Open in Lark Bots")}</span>
+                      <ChevronRight size={13}/>
+                    </button>
+                  )}
                 </div>
               </SettingsCard>
 
-              {/* 折叠高级区 #1：表情触发路由、多机器人定向、会话复用粒度与实时诊断 */}
-              <SettingsDisclosureSection
-                groupId="reaction-trigger-advanced"
-                icon={CircleAlert}
-                title={L('表情触发路由、多机器人定向与实时诊断', 'Reaction Routing, Multi-Bot Direction & Diagnostics')}
-                description={L('设置派发路由与独立会话复用粒度，配置多机器人隐式定向与仲裁策略，查看群覆盖与逐应用诊断。', 'Configure routing, independent session reuse scope, multi-bot direction/arbitration, group coverage & per-app diagnostics.')}
-                open={reactionAdvOpen}
-                onOpenChange={setReactionAdvOpen}
-                customizedCount={reactionAdvCustomized}
-                summaryChips={[
-                  reactionRouteOptions.find(o => o.value === reactionTriggerRoute)?.label ?? reactionTriggerRoute,
-                  ...(reactionTriggerRoute !== 'main'
-                    ? [reactionSessionScopeOptions.find(o => o.value === reactionSessionScope)?.label ?? reactionSessionScope]
-                    : []),
-                  reactionTriggerTargetScope === 'own_bot_messages'
-                    ? L('仅本机器人消息', 'Own bot messages')
-                    : reactionTriggerDirected
-                      ? L('多机隐式定向', 'Implicit direction')
-                      : L('全部消息', 'All messages')
-                ]}
-              >
-                <div className="space-y-3">
-                  <div className="rounded-xl border border-zinc-200 px-3.5 py-3">
-                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                      <div className="min-w-0">
-                        <p className="text-[13px] font-medium text-zinc-900">{L("表情触发默认路由", "Reaction Default Route")}</p>
-                        <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("主会话：派活到主会话；独立轮次：按下方粒度复用或新建会话；先询问：卡片确认。", "Main: dispatch to main session; Independent: reuse or isolate by scope below; Ask first: confirm card.")}</p>
-                      </div>
-                      <div className="w-full shrink-0 sm:w-[260px]">
-                        <Segmented<LarkAvatarReactionRoute> ariaLabel={L("表情触发默认路由", "Reaction trigger default route")} value={reactionTriggerRoute} onChange={setReactionTriggerRoute} options={reactionRouteOptions}/>
-                      </div>
-                    </div>
-
-                    {reactionTriggerRoute !== 'main' && (
-                      <div className="mt-3 border-t border-zinc-100 pt-3" data-settings-field="reaction-session-scope">
-                        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                          <div className="min-w-0">
-                            <p className="text-[12.5px] font-medium text-zinc-900">{L("独立会话复用粒度", "Independent Session Scope")}</p>
-                            <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">
-                              {reactionSessionScope === 'chat'
-                                ? L("同群共用一个表情触发会话（推荐默认），连续对不同消息贴表情也能保持上下文连贯。", "Shares one reaction session per chat (default) so consecutive reactions keep context.")
-                                : reactionSessionScope === 'thread'
-                                  ? L("话题内消息按话题复用，群主消息流按群复用。", "Reuses per thread inside threads, and per chat in the main chat stream.")
-                                  : L("兼容旧行为：每条消息单独新建一个独立会话。", "Legacy behavior: creates a separate session for every reacted message.")}
-                            </p>
-                          </div>
-                          <div className="w-full shrink-0 sm:w-[280px]">
-                            <Segmented<LarkAvatarReactionSessionScope>
-                              ariaLabel={L("独立会话复用粒度", "Independent Session Scope")}
-                              value={reactionSessionScope}
-                              onChange={setReactionSessionScope}
-                              options={reactionSessionScopeOptions}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* #102：多机器人目标消息定向与仲裁 */}
-                  <div className="rounded-xl border border-zinc-200 px-3.5 py-3 space-y-3" data-settings-field="reaction-multi-bot-direction">
-                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                      <div className="min-w-0">
-                        <p className="text-[13px] font-medium text-zinc-900">{L("目标消息范围", "Target Message Scope")}</p>
-                        <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">
-                          {reactionTriggerTargetScope === 'own_bot_messages'
-                            ? L("仅当被贴表情的消息由本机器人自己发出时触发，忽略人类成员和其他机器人的消息。", "Triggers only on messages sent by the bound bot itself; ignores human and other bots' messages.")
-                            : L("支持对人类消息和本机器人消息贴表情触发（默认）。", "Triggers on human messages and the bot's own messages (default).")}
-                        </p>
-                      </div>
-                      <div className="w-full shrink-0 sm:w-[260px]">
-                        <Segmented<LarkAvatarReactionTargetScope>
-                          ariaLabel={L("目标消息范围", "Target Message Scope")}
-                          value={reactionTriggerTargetScope}
-                          onChange={setReactionTriggerTargetScope}
-                          options={reactionTargetScopeOptions}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-4 border-t border-zinc-100 pt-3">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[12.5px] font-medium text-zinc-900">{L("多机器人隐式定向（推荐）", "Implicit Bot Direction (Recommended)")}</p>
-                        <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("被贴表情的消息由某个机器人发出时，仅对应发送方机器人响应，其余机器人按 target_not_self 忽略，避免多机器人群重复抢答。", "When reacting to a bot-authored message, only that sending bot responds; others ignore as target_not_self.")}</p>
-                      </div>
-                      <Switch
-                        size="small"
-                        className="shrink-0"
-                        aria-label={L("多机器人隐式定向", "Implicit Bot Direction")}
-                        checked={reactionTriggerDirected}
-                        onChange={setReactionTriggerDirected}
-                      />
-                    </div>
-
-                    {reactionTriggerBotAppIds.length !== 1 && (
-                      <div className="flex flex-col gap-2.5 border-t border-zinc-100 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                        <div className="min-w-0">
-                          <p className="text-[12.5px] font-medium text-zinc-900">{L("同群多机器人仲裁", "Same-Daemon Multi-Bot Arbitration")}</p>
-                          <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">
-                            {reactionTriggerMultiBotMode === 'ask'
-                              ? L("当本机多个机器人都在同一群且同时命中一条人类消息时，发一张轻量选择卡让你指定由哪个机器人处理。", "When multiple local bots match a human message in the same chat, sends one lightweight card to pick which bot runs.")
-                              : L("同群多机器人同时命中时，按绑定顺序/配置优先级由首位机器人自动承接，其余机器人忽略。", "Highest-priority bot handles the turn deterministically; other bots skip.")}
-                          </p>
-                        </div>
-                        <div className="w-full shrink-0 sm:w-[260px]">
-                          <Segmented<LarkAvatarReactionMultiBotMode>
-                            ariaLabel={L("同群多机器人仲裁", "Same-Daemon Multi-Bot Arbitration")}
-                            value={reactionTriggerMultiBotMode}
-                            onChange={setReactionTriggerMultiBotMode}
-                            options={reactionMultiBotOptions}
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="rounded-xl border border-zinc-200 px-3.5 py-3">
-                    <div className="flex items-center justify-between gap-4">
-                      <div className="min-w-0 flex-1"><p className="text-[13px] font-medium text-zinc-900">{L("忽略机器人添加的表情", "Ignore Bot Reactions")}</p><p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("其他机器人/应用加的表情不触发；替身自己加的反馈表情始终排除。", "Ignores reactions added by bots or apps.")}</p></div>
-                      <Switch size="small" className="shrink-0" aria-label={L("忽略机器人添加的表情", "Ignore Bot Reactions")} checked={reactionTriggerIgnoreBots} onChange={setReactionTriggerIgnoreBots}/>
-                    </div>
-                  </div>
-
-                  {/* 实时排障卡片（移除原生 title= 改 HoverTooltip + 异常一键修复按钮） */}
-                  <div className="rounded-xl border border-zinc-200 bg-zinc-50/40 p-3.5">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        <h4 className="text-[13px] font-semibold text-zinc-900">{L("表情触发实时诊断", "Reaction Trigger Diagnostics")}</h4>
-                        <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("查看事件通道与最近触发账本；异常项提供一键直达修复。", "Inspect event channel and recent triggers with one-click remediation.")}</p>
-                      </div>
-                      <HoverTooltip
-                        content={refreshState === 'failed'
-                          ? L(`刷新失败：${errorText(reactionDiagnostics.error) || '请稍后重试'}`, `Refresh failed: ${errorText(reactionDiagnostics.error) || 'Please try again'}`)
-                          : reactionDiagnostics.dataUpdatedAt
-                            ? L(`上次更新 ${fullTime(new Date(reactionDiagnostics.dataUpdatedAt).toISOString())}`, `Updated ${fullTime(new Date(reactionDiagnostics.dataUpdatedAt).toISOString())}`)
-                            : L("刷新排障数据", "Refresh diagnostics")}
-                      >
-                        <button
-                          type="button"
-                          data-testid="avatar-refresh-diagnostics-btn"
-                          onClick={() => void refreshDiagnostics()}
-                          disabled={refreshState === 'refreshing'}
-                          className={`inline-flex h-10 min-w-[88px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 text-[12px] transition-colors disabled:opacity-40 sm:h-8 sm:min-w-[84px] sm:rounded-lg sm:px-2.5 sm:text-[11px] ${refreshState === 'failed' ? 'text-red-600 hover:bg-red-50' : 'text-zinc-600 hover:bg-zinc-50'}`}
-                        >
-                          <RefreshCw size={12} className={refreshState === 'refreshing' ? 'animate-spin' : ''}/>
-                          <span>{refreshState === 'refreshing' ? L("刷新中", "Refreshing") : refreshState === 'failed' ? L("刷新失败", "Refresh failed") : refreshState === 'done' ? L("已刷新", "Refreshed") : L("刷新", "Refresh")}</span>
-                        </button>
-                      </HoverTooltip>
-                    </div>
-
-                    {reactionDiagnostics.isError && <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-[10.5px] leading-4 text-red-700">{L("排障数据读取失败：", "Diagnostics failed: ")}{errorText(reactionDiagnostics.error) || L("请稍后重试", "Please try again")}</p>}
-
-                    <div className="mt-3 space-y-2">
-                      {(() => {
-                        const rawSource = reactionDiagnostics.data?.source;
-                        const source = reactionSourceStatus(rawSource, locale);
-                        const tone = source.tone ?? (source.ok ? 'ok' : 'warn');
-                        const canFixBot = Boolean(rawSource && (!rawSource.botConfigured || rawSource.botEnabled === 0 || !rawSource.listenerActive || rawSource.bindingState === 'bound_offline' || rawSource.bindingState === 'bound_reaction_disabled') && !rawSource.listenerDisabled);
-                        return (
-                          <div className={`rounded-xl border px-3.5 py-2.5 ${tone === 'ok' ? 'border-emerald-200 bg-emerald-50/50' : tone === 'error' ? 'border-red-200 bg-red-50/50' : 'border-amber-200 bg-amber-50/50'}`}>
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className={`text-[11.5px] font-medium ${tone === 'ok' ? 'text-emerald-800' : tone === 'error' ? 'text-red-800' : 'text-amber-800'}`}>{source.label}</span>
-                              <div className="flex items-center gap-1.5">
-                                <span className={`rounded-full px-2 py-0.5 text-[10px] ${tone === 'ok' ? 'bg-emerald-100 text-emerald-700' : tone === 'error' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'}`}>{L("事件通道", "Event Channel")}</span>
-                                {canFixBot && (
-                                  <button
-                                    type="button"
-                                    data-testid="diag-fix-lark-bot-btn"
-                                    onClick={() => navigateDeep({ category: 'lark', step: 1 })}
-                                    className="inline-flex min-h-[44px] items-center gap-0.5 rounded-md border border-amber-300 bg-white px-2.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-50 sm:min-h-0 sm:h-6 sm:px-2 sm:text-[10.5px]"
-                                  >
-                                    <span>{L("去飞书机器人开启", "Open Lark Bots")}</span>
-                                    <ChevronRight size={11}/>
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                            <p className={`mt-1 break-all text-[10.5px] leading-4 ${tone === 'ok' ? 'text-emerald-700/80' : tone === 'error' ? 'text-red-700' : 'text-amber-700'}`}>{source.detail}</p>
-                            {(rawSource?.bots?.length ?? 0) > 0 && (
-                              <div className="mt-2 space-y-1 border-t border-black/5 pt-2" data-testid="diag-bot-coverage-list">
-                                {rawSource!.bots!.map(bot => (
-                                  <div key={bot.appId} className="flex flex-wrap items-center justify-between gap-1.5 text-[10.5px] leading-4 text-zinc-700">
-                                    <span className="truncate font-medium">
-                                      {bot.bound ? '● ' : '○ '}{bot.name || bot.appId}
-                                      <span className="ml-1 font-mono text-[10px] font-normal text-zinc-400">({bot.appId})</span>
-                                    </span>
-                                    <span className="text-zinc-500">
-                                      {bot.activeListening ? L('在线', 'Online') : bot.listening ? L('连接中', 'Connecting') : L('未监听', 'Off')}
-                                      {bot.reactionResponseEnabled === false ? L(' · 表情回应关', ' · Reactions off') : ''}
-                                      {typeof bot.chatCount === 'number'
-                                        ? L(` · 覆盖 ${bot.chatCount} 群`, ` · ${bot.chatCount} chat(s)`)
-                                        : bot.chatListError
-                                          ? L(' · 群列表受限', ' · Chat list unavailable')
-                                          : ''}
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
-
-                      <div className="rounded-xl border border-zinc-200/80 bg-white px-3.5 py-2 text-[10.5px] leading-4 text-zinc-500">
-                        {L(
-                          "语义边界：此处为「表情触发任务」（对任意消息贴表情拉起新轮次）；若仅对机器人消息/确认卡贴 👍/👎 快捷确认，属飞书机器人 › 表情确认（#76）；分身收到消息自动贴表情属下方「随机表情已读回执」。",
-                          "Boundary: Emoji Trigger starts a new turn on any message; quick 👍/👎 confirmation on bot messages/cards lives under Lark Bot › Emoji Confirmation; automatic read-receipt reactions live under Random Emoji Ack below."
-                        )}
-                      </div>
-
-                      {mainSessionMissing && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/60 px-3.5 py-2.5">
-                          <div className="min-w-0 flex-1">
-                            <div className="text-[11.5px] font-medium text-amber-900">{L("主会话未就绪", "Main Session Not Ready")}</div>
-                            <p className="mt-0.5 text-[10.5px] leading-4 text-amber-800">{L("路由已指向主会话，但当前尚未认领主会话。", "Routing points to Main Session, but no main session is adopted yet.")}</p>
-                          </div>
-                          <button
-                            type="button"
-                            data-testid="diag-fix-adopt-main-btn"
-                            onClick={triggerAdoptMain}
-                            className="inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md border border-amber-300 bg-white px-2.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-50"
-                          >
-                            <span>{L("去认领主会话", "Adopt Main Session")}</span>
-                            <ChevronRight size={11}/>
-                          </button>
-                        </div>
-                      )}
-
-                      {reactionDiagnostics.data?.lastOutboundReaction && (() => {
-                        const out = reactionDiagnostics.data.lastOutboundReaction!;
-                        const ok = out.failed.length === 0;
-                        return <div className={`rounded-xl border bg-white px-3.5 py-2.5 ${ok ? 'border-zinc-200' : 'border-red-200 bg-red-50/40'}`}>
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className={`text-[11px] font-medium ${ok ? 'text-zinc-700' : 'text-red-700'}`}>{L("随机表情回应：成功", "Random emoji ack: OK")} {out.succeeded.length}/{out.picked.length}</span>
-                            <span className="text-[10px] text-zinc-400">{fullTime(out.at)}</span>
-                          </div>
-                          <p className="mt-1 break-all font-mono text-[10px] leading-4 text-zinc-500">{out.messageId} · {out.picked.join(', ')}</p>
-                          {out.failed.length > 0 && <p className="mt-1 break-words text-[10px] leading-4 text-red-700">{out.failed.map(item => `${item.emoji}: ${item.error}`).join('；')}</p>}
-                        </div>;
-                      })()}
-
-                      {reactionDiagnostics.data?.lastEvent ? (() => {
-                        const event = reactionDiagnostics.data.lastEvent;
-                        const isNoMain = event.outcome === 'failed:no_main_session';
-                        const isDisabled = event.outcome === 'ignored:disabled';
-                        const isPaused = event.outcome === 'ignored:listening_paused';
-                        return <div className="rounded-xl border border-zinc-200 bg-white px-3.5 py-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-[12px] font-medium text-zinc-800">{reactionOutcomeLabel(event.outcome, locale)}</span>
-                            <div className="flex items-center gap-1.5">
-                              {isNoMain && (
-                                <button type="button" onClick={triggerAdoptMain} className="inline-flex h-6 items-center gap-0.5 rounded-md border border-zinc-200 bg-zinc-50 px-2 text-[10.5px] font-medium text-zinc-800 hover:bg-zinc-100">
-                                  <span>{L("去认领主会话", "Adopt Main")}</span>
-                                  <ChevronRight size={10}/>
-                                </button>
-                              )}
-                              {isDisabled && (
-                                <button type="button" onClick={() => scrollToField('reaction-trigger-enabled')} className="inline-flex h-6 items-center gap-0.5 rounded-md border border-zinc-200 bg-zinc-50 px-2 text-[10.5px] font-medium text-zinc-800 hover:bg-zinc-100">
-                                  <span>{L("定位开关", "Go to Toggle")}</span>
-                                  <ChevronRight size={10}/>
-                                </button>
-                              )}
-                              {isPaused && (
-                                <button type="button" onClick={() => setListening.mutate(true)} className="inline-flex h-6 items-center gap-0.5 rounded-md border border-zinc-200 bg-zinc-50 px-2 text-[10.5px] font-medium text-zinc-800 hover:bg-zinc-100">
-                                  <span>{L("恢复监听", "Resume")}</span>
-                                </button>
-                              )}
-                              <span className="text-[10px] text-zinc-400">{fullTime(event.at)}</span>
-                            </div>
-                          </div>
-                          <p className="mt-1 break-all font-mono text-[10px] leading-4 text-zinc-500">{event.emojiType} · {event.operatorType ?? 'unknown'}/{event.operatorId ?? '?'} · {event.messageId}{event.botName || event.appId ? ` · ${event.botName || event.appId}` : ''}</p>
-                          {event.detail && <p className="mt-1 break-words text-[10px] leading-4 text-amber-700">{L("原因：", "Reason: ")}{event.detail}</p>}
-                          {(event.sessionId || event.taskId) && <p className="mt-1 break-all font-mono text-[10px] leading-4 text-zinc-400">{event.sessionId ? `session=${event.sessionId}` : ''} {event.taskId ? `task=${event.taskId}` : ''}</p>}
-                          {(event.appAttempts?.length ?? 0) > 0 && (
-                            <div className="mt-2 space-y-1 border-t border-zinc-100 pt-2" data-testid="diag-app-attempts">
-                              <div className="text-[10px] font-medium text-zinc-500">{L("各机器人判定明细", "Per-Bot Evaluation")}</div>
-                              {event.appAttempts!.map(attempt => (
-                                <div key={`${attempt.appId}:${attempt.at}`} className="flex flex-wrap items-center justify-between gap-1 text-[10px] leading-4">
-                                  <span className="truncate font-mono text-zinc-600">{attempt.botName ? `${attempt.botName} (${attempt.appId})` : attempt.appId}</span>
-                                  <span className="text-zinc-500">{reactionOutcomeLabel(attempt.outcome, locale)}</span>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>;
-                      })() : <div className="rounded-xl border border-dashed border-zinc-200 bg-white px-3.5 py-3 text-[11px] leading-5 text-zinc-500">
-                        {(reactionDiagnostics.data?.triggers?.length ?? 0) > 0
-                          ? L("本次进程启动后还没有收到新的 reaction 事件；下面是之前持久化的触发账本。", "No new reaction events since startup; showing persisted ledger below.")
-                          : L("还没有收到 reaction 事件。", "No reaction events received yet.")}
-                        {' '}{L("若已在飞书加过表情：确认机器人已加入该会话、应用已订阅 ", "Verify the bot is in the chat, subscribed to ")}<code className="rounded bg-zinc-100 px-1 font-mono text-[10px]">im.message.reaction.created_v1</code>{L("、且替身监听没有暂停。", ", and the Avatar listener is active.")}
-                      </div>}
-
-                      {(reactionDiagnostics.data?.triggers?.length ?? 0) > 0 && <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white">
-                        <div className="overflow-x-auto">
-                          <table className="w-full border-collapse text-left text-[11px]">
-                            <thead>
-                              <tr className="border-b border-zinc-200/80 bg-zinc-50/80 text-[11px] font-medium text-zinc-500">
-                                <th className="whitespace-nowrap px-3 py-2 font-medium">{L("表情 · 路由", "Emoji · Route")}</th>
-                                <th className="px-3 py-2 font-medium">{L("消息与说明", "Message & Details")}</th>
-                                <th className="whitespace-nowrap px-3 py-2 text-right font-medium">{L("状态", "Status")}</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-zinc-100">
-                              {reactionDiagnostics.data!.triggers.slice(0, 5).map(trigger => (
-                                <tr key={trigger.key} className="transition-colors hover:bg-zinc-50/80">
-                                  <td className="whitespace-nowrap px-3 py-2 align-middle">
-                                    <div className="font-medium text-zinc-800">{trigger.emoji}</div>
-                                    <div className="text-[10px] text-zinc-400">{trigger.route} · {trigger.operatorType ?? 'unknown'}</div>
-                                  </td>
-                                  <td className="max-w-[320px] px-3 py-2 align-middle">
-                                    <div className="truncate font-mono text-[10px] text-zinc-600">{trigger.messageId}</div>
-                                    {trigger.reason && <div className="mt-0.5 truncate text-[10px] text-zinc-400">{trigger.reason}</div>}
-                                  </td>
-                                  <td className="whitespace-nowrap px-3 py-2 text-right align-middle">
-                                    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${trigger.state === 'dispatched' ? 'bg-emerald-50 text-emerald-700' : trigger.state === 'failed' ? 'bg-red-50 text-red-700' : trigger.state === 'ignored' ? 'bg-zinc-100 text-zinc-500' : 'bg-amber-50 text-amber-700'}`}>{reactionStateLabel(trigger.state, locale)}</span>
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>}
-                    </div>
-                  </div>
-                </div>
-              </SettingsDisclosureSection>
-
-              {/* 折叠高级区 #2：回复样式、触发前缀、已读表情回执与署名（消解 #101 冲突） */}
+              {/* 折叠高级区 #1：回复样式、触发前缀、已读表情回执与署名 */}
               <SettingsDisclosureSection
                 groupId="avatar-reply-advanced"
                 icon={SlidersHorizontal}
@@ -2324,7 +1732,7 @@ export function LarkAvatarPanel() {
                           <p className="text-[13px] font-medium text-zinc-900">{L("收到消息随机贴表情（已读回执）", "Random Emoji Ack (Read Receipt)")}</p>
                           <SettingsStatusPill tone="neutral" size="xs">{L("仅作已读回执，非表情触发任务", "Read receipt only · Not a trigger")}</SettingsStatusPill>
                         </div>
-                        <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("触发后由替身在原消息上加 2–3 个随机表情作为「已收到」反馈；这与上方「表情触发任务」完全无关。", "Reacts with 2–3 random emojis as an acknowledgement receipt after trigger; unrelated to Reaction Trigger Tasks.")}</p>
+                        <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("触发后由替身在原消息上加 2–3 个随机表情作为「已收到」反馈；这与「飞书机器人 › 表情触发」完全独立。", "Reacts with 2–3 random emojis as an acknowledgement receipt after trigger; completely independent from Lark Bots › Emoji Trigger.")}</p>
                       </div>
                       <Switch size="small" className="shrink-0" aria-label={L("随机表情回应", "Random Emoji Ack")} checked={emojiReactions} onChange={setEmojiReactions}/>
                     </div>

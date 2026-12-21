@@ -98,6 +98,7 @@ describe('AgentEnvEditor SSR rendering', () => {
       'ExecutionEnginePanel.tsx',
       'AgentConfigDialog.tsx',
       'LarkConfigPanel.tsx',
+      'LarkReactionTriggerPanel.tsx',
       'LarkAvatarPanel.tsx',
       'LarkRegexTriggerDialog.tsx',
       'AssistantSettingsDialog.tsx',

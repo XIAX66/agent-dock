@@ -127,7 +127,7 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
     });
   }
 
-  // CHK-02: 表情触发依赖至少一个已启用监听（且已绑定/开启表情回应）的飞书机器人长连接 + 分身就绪态 (Issues #101/#103)
+  // CHK-02: 表情触发依赖至少一个已启用监听（且已绑定/开启表情回应）的飞书机器人长连接 (Issues #101/#103/#143)
   const boundReactionBotIds = avatarCfg?.reactionTriggerBotAppIds ?? [];
   const allLarkBots = input.larkConfig?.bots ?? [];
   const boundLarkBots = boundReactionBotIds.length > 0
@@ -138,9 +138,7 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
     : enabledLarkBots;
   const boundReactionReadyBots = boundEnabledLarkBots.filter(bot => bot.reactionResponseEnabled !== false);
   const reactionOn = Boolean(avatarCfg?.reactionTriggerEnabled);
-  const avatarDisconnectedForReaction = reactionOn
-    && input.larkAvatarStatus != null
-    && !input.larkAvatarStatus.connected;
+  const avatarListeningPausedForReaction = reactionOn && avatarCfg?.listening === false;
   const boundMissing = reactionOn && boundReactionBotIds.length > 0 && boundLarkBots.length === 0;
   const boundOffline = reactionOn && boundReactionBotIds.length > 0 && boundLarkBots.length > 0 && boundEnabledLarkBots.length === 0;
   const boundReactionOff = reactionOn && boundEnabledLarkBots.length > 0 && boundReactionReadyBots.length === 0;
@@ -158,8 +156,8 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
           : L('飞书「表情触发」缺少在线机器人长连接', 'Emoji Trigger needs an active Lark Bot listener');
     const description = boundMissing
       ? L(
-          '飞书分身表情触发绑定的机器人已被移除，请在「AI 飞书分身 › 表情触发」重新选择监听机器人。',
-          'The Lark Bot bound to Emoji Trigger no longer exists. Re-select a listening bot in Lark Avatar › Emoji Trigger.'
+          '表情触发绑定的飞书机器人已被移除，请在「飞书机器人 › 表情触发」重新选择监听机器人。',
+          'The Lark Bot bound to Emoji Trigger no longer exists. Re-select a listening bot in Lark Bots › Emoji Trigger.'
         )
       : boundReactionOff
         ? L(
@@ -172,8 +170,8 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
               'The bound Lark Bot for Emoji Trigger does not have listening enabled, so reactions will not arrive.'
             )
           : L(
-              '你已开启飞书分身的「表情触发任务」，但本机目前没有已启用监听的飞书机器人来接收表情事件，贴表情将不会有响应。',
-              'Emoji Trigger is enabled on Lark Avatar, but no local Lark Bot long-connection is actively listening for reaction events, so reactions will silently fail.'
+              '你已开启飞书机器人的「表情触发任务」，但本机目前没有已启用监听的飞书机器人来接收表情事件，贴表情将不会有响应。',
+              'Emoji Trigger is enabled, but no local Lark Bot long-connection is actively listening for reaction events, so reactions will silently fail.'
             );
     issues.push({
       id: 'CHK-02',
@@ -185,8 +183,8 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
             label: L('重新绑定机器人', 'Rebind Listener Bot'),
             kind: 'navigate',
             target: {
-              category: 'lark-avatar',
-              subTab: 'settings',
+              category: 'lark',
+              subTab: 'reaction-trigger',
               fieldAnchor: 'reaction-trigger-bots'
             }
           }
@@ -216,8 +214,8 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
         label: L('前往表情触发设置', 'Open Emoji Trigger'),
         kind: 'navigate',
         target: {
-          category: 'lark-avatar',
-          subTab: 'settings',
+          category: 'lark',
+          subTab: 'reaction-trigger',
           expandAdvancedGroup: 'reaction-trigger-advanced',
           fieldAnchor: 'reaction-trigger-enabled'
         }
@@ -235,29 +233,29 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
             ? L('绑定机器人未开启监听', 'Bound bot offline')
             : L('已开启表情触发，但无在线机器人监听', 'Trigger on, but 0 active bots')
     });
-  } else if (avatarDisconnectedForReaction || unboundMultiBotWarn) {
+  } else if (avatarListeningPausedForReaction || unboundMultiBotWarn) {
     issues.push({
       id: 'CHK-02',
       severity: 'warn',
-      title: avatarDisconnectedForReaction
-        ? L('AI 飞书分身未连接，表情触发暂不可用', 'Lark Avatar is disconnected; Emoji Trigger is inactive')
+      title: avatarListeningPausedForReaction
+        ? L('表情触发事件接收已暂停', 'Emoji Trigger dispatch is paused')
         : L('本机多个机器人都在监听表情，建议绑定指定机器人', 'Multiple bots receive reactions — bind a specific bot'),
-      description: avatarDisconnectedForReaction
+      description: avatarListeningPausedForReaction
         ? L(
-            '你已开启表情触发，但个人飞书分身当前未连接或已断开，收到的表情事件可能无法正常派发。',
-            'Emoji Trigger is enabled, but your personal Lark Avatar is currently disconnected.'
+            '你已开启表情触发，但监听总开关当前处于暂停状态，收到的表情事件会被跳过。可在「飞书机器人 › 表情触发」一键恢复。',
+            'Emoji Trigger is enabled, but listening is currently paused so inbound reactions are skipped. Resume it in Lark Bots › Emoji Trigger.'
           )
         : L(
-            `当前有 ${boundReactionReadyBots.length} 个在线机器人同时接收表情事件。建议显式绑定单个监听 Bot，或确认多机器人定向/选择卡策略。`,
-            `${boundReactionReadyBots.length} active bots receive reaction events simultaneously. Bind a specific listener bot or verify multi-bot arbitration.`
+            `当前有 ${boundReactionReadyBots.length} 个在线机器人同时接收表情事件。建议在「飞书机器人 › 表情触发」显式绑定单个监听 Bot，或确认多机器人定向/选择卡策略。`,
+            `${boundReactionReadyBots.length} active bots receive reaction events simultaneously. Bind a specific listener bot or verify multi-bot arbitration in Lark Bots › Emoji Trigger.`
           ),
       primaryAction: {
-        label: avatarDisconnectedForReaction ? L('去连接飞书分身', 'Connect Avatar') : L('绑定监听机器人', 'Bind Listener Bot'),
+        label: avatarListeningPausedForReaction ? L('去恢复监听', 'Resume Listener') : L('绑定监听机器人', 'Bind Listener Bot'),
         kind: 'navigate',
         target: {
-          category: 'lark-avatar',
-          subTab: 'settings',
-          fieldAnchor: avatarDisconnectedForReaction ? 'avatar-connection' : 'reaction-trigger-bots'
+          category: 'lark',
+          subTab: 'reaction-trigger',
+          fieldAnchor: avatarListeningPausedForReaction ? 'reaction-trigger-enabled' : 'reaction-trigger-bots'
         }
       }
     });
@@ -265,8 +263,8 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
       id: 'CHK-02',
       label: L('表情触发事件通道', 'Emoji Trigger event channel'),
       status: 'warn',
-      summary: avatarDisconnectedForReaction
-        ? L('分身未连接', 'Avatar disconnected')
+      summary: avatarListeningPausedForReaction
+        ? L('监听已暂停', 'Listener paused')
         : L(`${boundReactionReadyBots.length} 个机器人未绑定（建议指定）`, `${boundReactionReadyBots.length} bots unbound`)
     });
   } else {
@@ -287,17 +285,17 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
     });
   }
 
-  // CHK-03: 飞书分身、表情触发或飞书机器人指向主会话，但当前尚未认领主会话 (Issue #104)
-  const avatarPointsToMain =
-    Boolean(avatarCfg) &&
-    (avatarCfg!.messageRoute === 'main' ||
-      (avatarCfg!.reactionTriggerEnabled !== false && avatarCfg!.reactionTriggerRoute === 'main'));
+  // CHK-03: 飞书分身、表情触发或飞书机器人指向主会话，但当前尚未认领主会话 (Issue #104/#143)
+  const avatarMessagePointsToMain = Boolean(avatarCfg) && avatarCfg!.messageRoute === 'main';
+  const reactionPointsToMain = Boolean(avatarCfg) && avatarCfg!.reactionTriggerEnabled === true && avatarCfg!.reactionTriggerRoute === 'main';
+  const avatarOrReactionPointsToMain = avatarMessagePointsToMain || reactionPointsToMain;
   const mainRoutedBot = enabledLarkBots.find(bot => bot.sessionRoute === 'main');
-  const chk03Fail = (avatarPointsToMain || Boolean(mainRoutedBot)) && !input.mainSessionId;
+  const chk03Fail = (avatarOrReactionPointsToMain || Boolean(mainRoutedBot)) && !input.mainSessionId;
   if (chk03Fail) {
-    const botOnly = !avatarPointsToMain && Boolean(mainRoutedBot);
+    const botOnly = !avatarOrReactionPointsToMain && Boolean(mainRoutedBot);
+    const reactionOnly = !avatarMessagePointsToMain && reactionPointsToMain;
     const botReject = botOnly && mainRoutedBot!.mainRouteFallback === 'reject';
-    const severity: SettingsHealthSeverity = avatarPointsToMain || botReject ? 'blocker' : 'warn';
+    const severity: SettingsHealthSeverity = avatarOrReactionPointsToMain || botReject ? 'blocker' : 'warn';
     issues.push({
       id: 'CHK-03',
       severity,
@@ -306,7 +304,9 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
             `飞书机器人「${mainRoutedBot!.name || mainRoutedBot!.appId}」指向主会话，但尚未认领主会话`,
             `Lark Bot "${mainRoutedBot!.name || mainRoutedBot!.appId}" routes to Main Session, which is not adopted yet`
           )
-        : L('飞书分身指向「汇入主会话」，但尚未认领主会话', 'Lark Avatar routes to Main Session, which is not adopted yet'),
+        : reactionOnly
+          ? L('飞书表情触发指向「汇入主会话」，但尚未认领主会话', 'Lark Emoji Trigger routes to Main Session, which is not adopted yet')
+          : L('飞书分身指向「汇入主会话」，但尚未认领主会话', 'Lark Avatar routes to Main Session, which is not adopted yet'),
       description: botOnly
         ? botReject
           ? L(
@@ -317,10 +317,15 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
               '该机器人配置了「发送给主会话」，当前未认领主会话时会自动回退到独立会话；认领主会话后即可汇入主会话。',
               'This bot routes to Main Session and currently falls back to isolated sessions until you adopt a Main Session.'
             )
-        : L(
-            '当前分身对话或表情触发已配置为汇入主会话，请先一键认领主会话，或改回独立分身会话。',
-            'Your Avatar messages or emoji triggers target the Main Session, but no Main Session is adopted yet. Adopt one now or switch back to an isolated Avatar session.'
-          ),
+        : reactionOnly
+          ? L(
+              '当前表情触发默认路由为汇入主会话，请先一键认领主会话，或到「飞书机器人 › 表情触发」改用独立轮次/先询问。',
+              'Emoji Trigger currently routes to Main Session, but no Main Session is adopted yet. Adopt one now or switch to Independent / Ask in Lark Bots › Emoji Trigger.'
+            )
+          : L(
+              '当前分身对话或表情触发已配置为汇入主会话，请先一键认领主会话，或改回独立分身会话。',
+              'Your Avatar messages or emoji triggers target the Main Session, but no Main Session is adopted yet. Adopt one now or switch back to an isolated Avatar session.'
+            ),
       primaryAction: {
         label: L('立即认领主会话', 'Adopt Main Session'),
         kind: 'adopt-main'
@@ -336,15 +341,26 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
               fieldAnchor: 'lark-session-route'
             }
           }
-        : {
-            label: L('改回独立会话', 'Switch to Avatar session'),
-            kind: 'navigate',
-            target: {
-              category: 'lark-avatar',
-              subTab: 'settings',
-              fieldAnchor: 'message-route'
+        : reactionOnly
+          ? {
+              label: L('调整表情触发路由', 'Edit Emoji Trigger Route'),
+              kind: 'navigate',
+              target: {
+                category: 'lark',
+                subTab: 'reaction-trigger',
+                expandAdvancedGroup: 'reaction-trigger-advanced',
+                fieldAnchor: 'reaction-trigger-advanced'
+              }
             }
-          }
+          : {
+              label: L('改回独立会话', 'Switch to Avatar session'),
+              kind: 'navigate',
+              target: {
+                category: 'lark-avatar',
+                subTab: 'settings',
+                fieldAnchor: 'message-route'
+              }
+            }
     });
     checks.push({
       id: 'CHK-03',
@@ -418,9 +434,8 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
         label: L('前往开启回发开关', 'Enable reply back'),
         kind: 'navigate',
         target: {
-          category: 'lark-avatar',
-          subTab: 'settings',
-          expandAdvancedGroup: 'reaction-trigger-advanced',
+          category: 'lark',
+          subTab: 'reaction-trigger',
           fieldAnchor: 'reaction-reply-enabled'
         }
       }

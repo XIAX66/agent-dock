@@ -1,4 +1,4 @@
-import { KeyboardEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { KeyboardEvent, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -18,6 +18,7 @@ import {
   Regex,
   Shield,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   Users,
   Wrench,
@@ -44,7 +45,13 @@ import { ConfirmDialog, IconButton, SettingRow, SlidingSegmented } from './ui-co
 import { useSyncFormFromRemote } from './useSyncFormFromRemote';
 import { WebBaseUrlInput } from './WebBaseUrlInput';
 import { useBi } from './i18n';
-import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
+import { LarkReactionTriggerPanel } from './LarkReactionTriggerPanel';
+import {
+  SettingsDirtyGuardContext,
+  useSettingsDeepLink,
+  useSettingsDirtyGuard,
+  type SettingsDeepLinkTarget
+} from './settings/settings-context';
 import {
   SettingsCard,
   SettingsDisclosureSection,
@@ -118,6 +125,23 @@ function MemberNameTagInput({ value, placeholder, onChange }: { value: string[];
 
 const STEP2_DISCLOSURE_GROUPS = new Set(['lark-agent-advanced', 'lark-gate-advanced']);
 const STEP1_DISCLOSURE_GROUPS = new Set(['lark-access-advanced', 'lark-display-advanced', 'lark-superagent-advanced', 'lark-auth-domain-advanced']);
+const REACTION_DEEP_LINK_ANCHORS = new Set([
+  'reaction-trigger-enabled',
+  'reaction-trigger-bots',
+  'reaction-trigger-emoji',
+  'reaction-reply-enabled',
+  'reaction-trigger-advanced',
+  'reaction-session-scope',
+  'reaction-multi-bot-direction'
+]);
+const isReactionDeepLink = (dl: SettingsDeepLinkTarget | null | undefined) =>
+  Boolean(
+    dl && (
+      dl.subTab === 'reaction-trigger'
+      || dl.expandAdvancedGroup === 'reaction-trigger-advanced'
+      || (dl.fieldAnchor && REACTION_DEEP_LINK_ANCHORS.has(dl.fieldAnchor))
+    )
+  );
 
 function compactWorkspaceHint(raw?: string): string {
   const trimmed = (raw ?? '').trim().replace(/[\\/]+$/, '');
@@ -138,6 +162,7 @@ export interface LarkConfigPanelProps {
 export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded = false }: LarkConfigPanelProps) {
   const L = useBi();
   const { deepLink, inSettingsCenter, navigateDeep, onAdopt } = useSettingsDeepLink('lark');
+  const dirtyGuardCtx = useContext(SettingsDirtyGuardContext);
   const companion = useCompanion();
   const hasMainSession = Boolean(companion.adopted && companion.mainSession);
   const triggerAdoptMain = useCallback(() => {
@@ -147,9 +172,13 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       navigateDeep({ category: 'automation', section: 'assistant', fieldAnchor: 'assistant-main-session' });
     }
   }, [onAdopt, inSettingsCenter, navigateDeep]);
+  const [activeView, setActiveView] = useState<'bot' | 'reaction-trigger'>(() =>
+    isReactionDeepLink(deepLink) ? 'reaction-trigger' : 'bot'
+  );
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const qc = useQueryClient();
   const config = useQuery({ queryKey: ['lark-config'], queryFn: api.larkConfig });
+  const reactionPolicyQuery = useQuery({ queryKey: ['lark-avatar-config'], queryFn: api.larkAvatarConfig });
   const capabilities = useQuery({ queryKey: ['system-capabilities'], queryFn: api.systemCapabilities });
   const [confirmation, setConfirmation] = useState<'incomplete' | 'discard' | 'delete'>();
   const [savedBanner, setSavedBanner] = useState<string>();
@@ -487,28 +516,82 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     hydrateFromBot(bot);
   });
 
-  // 响应配置中心深链：切换指定机器人 itemId、Step 1/2 以及折叠高级区
+  const lastHandledDeepLinkRef = useRef<SettingsDeepLinkTarget | null>(null);
+  const pendingDeepLinkItemIdRef = useRef<{ target: SettingsDeepLinkTarget; itemId: string } | null>(null);
+  const activeViewRef = useRef(activeView);
+  activeViewRef.current = activeView;
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  const selectedAppIdRef = useRef(selectedAppId);
+  selectedAppIdRef.current = selectedAppId;
+
+  // 响应配置中心深链：每个深链对象仅消费一次，防止用户随后切回机器人/新增机器人时被旧深链拉回
   useEffect(() => {
-    if (!deepLink) return;
-    if (deepLink.itemId && config.data?.bots.some(b => b.appId === deepLink.itemId) && selectedAppId !== deepLink.itemId && !dirty) {
+    if (!deepLink || lastHandledDeepLinkRef.current === deepLink) return;
+    lastHandledDeepLinkRef.current = deepLink;
+    pendingDeepLinkItemIdRef.current = null;
+
+    if (isReactionDeepLink(deepLink)) {
+      if (activeViewRef.current !== 'reaction-trigger') {
+        if (dirtyRef.current) {
+          dirtyGuardCtx.requestProceed(() => setActiveView('reaction-trigger'), { sourceId: 'lark-config' });
+        } else {
+          setActiveView('reaction-trigger');
+        }
+      }
+      return;
+    }
+
+    const applyBotDeepLink = () => {
+      setActiveView('bot');
+      if (deepLink.itemId) {
+        if (config.data?.bots.some(b => b.appId === deepLink.itemId)) {
+          if (selectedAppIdRef.current !== deepLink.itemId && !dirtyRef.current) {
+            hydratedSelection.current = null;
+            setSelectedAppId(deepLink.itemId);
+          }
+        } else if (!config.data) {
+          pendingDeepLinkItemIdRef.current = { target: deepLink, itemId: deepLink.itemId };
+        }
+      }
+      if (deepLink.step === 1 || deepLink.step === 2) {
+        setStep(deepLink.step);
+      } else if (deepLink.expandAdvancedGroup) {
+        if (STEP2_DISCLOSURE_GROUPS.has(deepLink.expandAdvancedGroup)) setStep(2);
+        else if (STEP1_DISCLOSURE_GROUPS.has(deepLink.expandAdvancedGroup)) setStep(1);
+      } else if (deepLink.fieldAnchor && ['lark-default-agent', 'lark-default-model', 'group-session-scope', 'pre-inject-prompt', 'lark-group-tools', 'lark-gate-overview', 'lark-high-risk-pattern', 'lark-session-route'].includes(deepLink.fieldAnchor)) {
+        setStep(2);
+      }
+      if (deepLink.expandAdvancedGroup === 'lark-access-advanced') setAccessOpen(true);
+      if (deepLink.expandAdvancedGroup === 'lark-display-advanced') setDisplayOpen(true);
+      if (deepLink.expandAdvancedGroup === 'lark-superagent-advanced') setSuperagentOpen(true);
+      if (deepLink.expandAdvancedGroup === 'lark-auth-domain-advanced') setAuthDomainOpen(true);
+      if (deepLink.expandAdvancedGroup === 'lark-agent-advanced') setAgentAdvOpen(true);
+      if (deepLink.expandAdvancedGroup === 'lark-gate-advanced') setGateAdvOpen(true);
+    };
+
+    if (activeViewRef.current === 'reaction-trigger') {
+      dirtyGuardCtx.requestProceed(applyBotDeepLink, { sourceId: 'lark-reaction-trigger' });
+    } else {
+      applyBotDeepLink();
+    }
+  }, [deepLink, config.data, dirtyGuardCtx]);
+
+  // 若深链到达时机器人列表尚未加载完毕，加载完成后补选一次目标 itemId
+  useEffect(() => {
+    const pending = pendingDeepLinkItemIdRef.current;
+    if (!pending || !config.data) return;
+    pendingDeepLinkItemIdRef.current = null;
+    if (
+      activeViewRef.current === 'bot' &&
+      !dirtyRef.current &&
+      config.data.bots.some(b => b.appId === pending.itemId) &&
+      selectedAppIdRef.current !== pending.itemId
+    ) {
       hydratedSelection.current = null;
-      setSelectedAppId(deepLink.itemId);
+      setSelectedAppId(pending.itemId);
     }
-    if (deepLink.step === 1 || deepLink.step === 2) {
-      setStep(deepLink.step);
-    } else if (deepLink.expandAdvancedGroup) {
-      if (STEP2_DISCLOSURE_GROUPS.has(deepLink.expandAdvancedGroup)) setStep(2);
-      else if (STEP1_DISCLOSURE_GROUPS.has(deepLink.expandAdvancedGroup)) setStep(1);
-    } else if (deepLink.fieldAnchor && ['lark-default-agent', 'lark-default-model', 'group-session-scope', 'pre-inject-prompt', 'lark-group-tools', 'lark-gate-overview', 'lark-high-risk-pattern'].includes(deepLink.fieldAnchor)) {
-      setStep(2);
-    }
-    if (deepLink.expandAdvancedGroup === 'lark-access-advanced') setAccessOpen(true);
-    if (deepLink.expandAdvancedGroup === 'lark-display-advanced') setDisplayOpen(true);
-    if (deepLink.expandAdvancedGroup === 'lark-superagent-advanced') setSuperagentOpen(true);
-    if (deepLink.expandAdvancedGroup === 'lark-auth-domain-advanced') setAuthDomainOpen(true);
-    if (deepLink.expandAdvancedGroup === 'lark-agent-advanced') setAgentAdvOpen(true);
-    if (deepLink.expandAdvancedGroup === 'lark-gate-advanced') setGateAdvOpen(true);
-  }, [deepLink, config.data?.bots, selectedAppId, dirty]);
+  }, [config.data]);
 
   const inspect = useMutation({
     mutationFn: () => {
@@ -793,23 +876,45 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   }, [hydrateFromBot, current]);
 
   const { confirmBeforeSwitch } = useSettingsDirtyGuard('lark-config', {
-    dirty,
+    dirty: activeView === 'bot' && dirty,
     saving: save.isPending,
     label: L('飞书机器人', 'Lark Bots'),
     onSave: advancesToAgentStep ? undefined : handleSaveForGuard,
     onDiscard: handleDiscard
   });
 
-  const selectBotGuarded = (targetAppId: string, targetStep: 1 | 2) => {
-    if (selectedAppId === targetAppId) return;
-    confirmBeforeSwitch(() => {
-      hydratedSelection.current = null;
-      setSelectedAppId(targetAppId);
+  const selectBotGuarded = useCallback((targetAppId: string, targetStep: 1 | 2, options?: { openDisplay?: boolean }) => {
+    const proceed = () => {
+      setActiveView('bot');
+      if (selectedAppId !== targetAppId) {
+        hydratedSelection.current = null;
+        setSelectedAppId(targetAppId);
+      }
       setStep(targetStep);
-    });
-  };
+      if (options?.openDisplay) setDisplayOpen(true);
+    };
+    if (activeView === 'reaction-trigger') {
+      dirtyGuardCtx.requestProceed(proceed, { sourceId: 'lark-reaction-trigger' });
+      return;
+    }
+    if (selectedAppId === targetAppId) {
+      setStep(targetStep);
+      if (options?.openDisplay) setDisplayOpen(true);
+      return;
+    }
+    confirmBeforeSwitch(proceed);
+  }, [activeView, selectedAppId, dirtyGuardCtx, confirmBeforeSwitch]);
+
+  const openReactionTriggerGuarded = useCallback(() => {
+    if (activeView === 'reaction-trigger') return;
+    confirmBeforeSwitch(() => setActiveView('reaction-trigger'));
+  }, [activeView, confirmBeforeSwitch]);
 
   const requestClose = () => {
+    if (activeView === 'reaction-trigger') {
+      dirtyGuardCtx.requestProceed(onClose, { sourceId: 'lark-reaction-trigger' });
+      return;
+    }
     const incompleteDraft = Boolean(current && !current.setupComplete);
     const unsavedNewBot = !current && selectedAppId === '' && Boolean(
       appId.trim()
@@ -823,6 +928,17 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     if (unsavedNewBot || dirty) { setConfirmation('discard'); return; }
     onClose();
   };
+
+  const reactionTabStatus = useMemo<'off' | 'ok' | 'warn'>(() => {
+    const cfg = reactionPolicyQuery.data?.config;
+    if (!cfg?.reactionTriggerEnabled) return 'off';
+    const bots = config.data?.bots ?? [];
+    if (config.data?.listeningDisabled) return 'warn';
+    const enabled = bots.filter(b => b.listening && b.reactionResponseEnabled !== false);
+    const bound = cfg.reactionTriggerBotAppIds ?? [];
+    const usable = bound.length > 0 ? enabled.filter(b => bound.includes(b.appId)) : enabled;
+    return usable.length > 0 ? 'ok' : 'warn';
+  }, [reactionPolicyQuery.data?.config, config.data?.bots, config.data?.listeningDisabled]);
 
   // 计算各折叠区已自定义项数
   const accessCustomizedCount = (restrictUsers ? 1 : 0) + (!peerBotsAllowed ? 1 : 0) + (workspace.trim() ? 1 : 0) + (webBaseUrl.trim() ? 1 : 0);
@@ -918,14 +1034,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   ], [L, name, appId, authReady, config.data?.listeningDisabled, listening, current, authForm.authMode, sessionRoute, mainRouteFallback, hasMainSession, companion.name, groupSessionScope, workspace, defaultWorkspace, selectedAgent?.name, defaultAgentId, defaultModel, quietReply, superagent.defaultMode, gateEnabled]);
 
   const formContent = (
-    <form
-      onSubmit={event => {
-        event.preventDefault();
-        if (!canSave) return;
-        setSavedBanner(undefined);
-        if (advancesToAgentStep) setStep(2);
-        else save.mutate();
-      }}
+    <div
       className={embedded
         ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
         : 'ui-dialog flex h-[100dvh] w-full max-w-none flex-col overflow-hidden rounded-none border-0 border-zinc-200 bg-white shadow-[0_20px_64px_rgba(24,24,27,.18)] sm:h-auto sm:max-h-[calc(100dvh-2rem)] sm:max-w-[680px] sm:rounded-[14px] sm:border'}
@@ -934,7 +1043,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-y-2 border-b border-zinc-100 px-3.5 py-2.5 sm:px-4 sm:py-3">
           <div className="min-w-0">
             <h2 className="text-[16px] font-semibold text-zinc-900">{L("飞书机器人", "Lark Bots")}</h2>
-            <p className="mt-0.5 truncate text-[12px] text-zinc-500">{L("每个机器人拥有独立工作区和会话", "Each bot has its own workspace and sessions")}</p>
+            <p className="mt-0.5 truncate text-[12px] text-zinc-500">{L("每个机器人拥有独立工作区和会话，并共享全局表情触发策略", "Each bot has its own workspace & sessions, plus shared Emoji Trigger policy")}</p>
           </div>
           <div className="col-span-2 row-start-2 flex min-w-0 flex-wrap items-center justify-start gap-1.5 sm:justify-end sm:gap-0.5">
             {onOpenRegexTriggers && <button type="button" onClick={onOpenRegexTriggers} className="flex h-10 items-center gap-1.5 whitespace-nowrap rounded-xl border border-zinc-200 bg-zinc-50 px-3 text-[12.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-900 sm:h-8 sm:rounded-lg sm:px-2.5 sm:text-[12px]"><Regex size={13}/>{L("智能值守 / 正则", "Smart Watch / Regex")}</button>}
@@ -946,24 +1055,67 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         </div>
       )}
 
-      {/* 单一紧凑机器人切换与快捷创建条（消除双层顶栏堆叠） */}
+      {/* 单一紧凑机器人切换、全局表情触发入口与快捷创建条（消除双层顶栏堆叠） */}
       <div data-testid="lark-bot-switcher" className="flex shrink-0 items-center gap-1.5 border-b border-zinc-100 bg-zinc-50/50 px-3.5 py-2 sm:px-6">
-        <div className="composer-toolbar-scroll flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pr-4 no-scrollbar sm:gap-1 sm:pr-0">
+        <div className="composer-toolbar-scroll flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pr-2 no-scrollbar sm:gap-1 sm:pr-0">
           {config.data?.bots.length
-            ? config.data.bots.map(bot => <button key={bot.appId} type="button" onClick={() => selectBotGuarded(bot.appId, bot.setupComplete ? 1 : 2)} className={`ui-press flex h-11 max-w-[230px] shrink-0 items-center gap-1.5 rounded-xl px-3 text-[13px] font-medium transition-colors touch-manipulation sm:h-8 sm:max-w-[250px] sm:rounded-lg sm:px-2.5 sm:text-[12px] ${selectedAppId === bot.appId ? 'bg-white text-zinc-900 shadow-sm ring-1 ring-zinc-200' : 'text-zinc-600 hover:bg-white/70 hover:text-zinc-800 sm:text-zinc-500'}`}>{bot.avatarUrl ? <BotAvatar url={bot.avatarUrl} size={15} className="h-[15px] w-[15px] shrink-0 rounded-sm object-cover sm:h-[13px] sm:w-[13px]"/> : <Bot size={14} className="shrink-0 sm:h-[13px] sm:w-[13px]"/>}<span title={bot.name} className="min-w-0 max-w-28 truncate sm:max-w-32">{bot.tabLabel}</span>{bot.setupComplete ? <span className="flex shrink-0 items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 sm:px-1 sm:text-[11px]"><Check size={10} className="sm:h-[9px] sm:w-[9px]"/><span className="hidden sm:inline">{L("已配置", "Configured")}</span></span> : <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] text-amber-700 sm:px-1 sm:text-[11px]">{L("待配置", "Setup")}</span>}{bot.activeListening && <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500 sm:h-1.5 sm:w-1.5"/>}</button>)
-            : !config.isLoading && <span className="truncate px-1 text-[12px] text-zinc-400">{L("填写下方凭证即可添加首个机器人", "Fill in credentials below to add your first bot")}</span>}
+            ? config.data.bots.map(bot => <button key={bot.appId} type="button" onClick={() => selectBotGuarded(bot.appId, bot.setupComplete ? 1 : 2)} className={`ui-press flex h-11 max-w-[230px] shrink-0 items-center gap-1.5 rounded-xl px-3 text-[13px] font-medium transition-colors touch-manipulation sm:h-8 sm:max-w-[250px] sm:rounded-lg sm:px-2.5 sm:text-[12px] ${activeView === 'bot' && selectedAppId === bot.appId ? 'bg-white text-zinc-900 shadow-sm ring-1 ring-zinc-200' : 'text-zinc-600 hover:bg-white/70 hover:text-zinc-800 sm:text-zinc-500'}`}>{bot.avatarUrl ? <BotAvatar url={bot.avatarUrl} size={15} className="h-[15px] w-[15px] shrink-0 rounded-sm object-cover sm:h-[13px] sm:w-[13px]"/> : <Bot size={14} className="shrink-0 sm:h-[13px] sm:w-[13px]"/>}<span title={bot.name} className="min-w-0 max-w-28 truncate sm:max-w-32">{bot.tabLabel}</span>{bot.setupComplete ? <span className="flex shrink-0 items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 sm:px-1 sm:text-[11px]"><Check size={10} className="sm:h-[9px] sm:w-[9px]"/><span className="hidden sm:inline">{L("已配置", "Configured")}</span></span> : <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] text-amber-700 sm:px-1 sm:text-[11px]">{L("待配置", "Setup")}</span>}{bot.activeListening && <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500 sm:h-1.5 sm:w-1.5"/>}</button>)
+            : !config.isLoading && <span className="truncate px-1 text-[12px] text-zinc-400">{activeView === 'reaction-trigger' ? L("尚未添加机器人", "No bots added yet") : L("填写下方凭证即可添加首个机器人", "Fill in credentials below to add your first bot")}</span>}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
+          <span aria-hidden="true" className="h-4 w-px shrink-0 bg-zinc-200/90"/>
+          <button
+            type="button"
+            data-testid="lark-reaction-trigger-tab"
+            aria-pressed={activeView === 'reaction-trigger'}
+            onClick={openReactionTriggerGuarded}
+            className={`ui-press flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-[13px] font-medium transition-colors touch-manipulation sm:h-8 sm:rounded-lg sm:px-2.5 sm:text-[12px] ${
+              activeView === 'reaction-trigger'
+                ? 'border-zinc-300 bg-white text-zinc-900 shadow-sm ring-1 ring-zinc-200/80'
+                : 'border-transparent bg-transparent text-zinc-600 hover:bg-white/80 hover:text-zinc-900'
+            }`}
+          >
+            <Sparkles size={13} className={activeView === 'reaction-trigger' ? 'text-accent' : 'text-zinc-400'}/>
+            <span className="sm:hidden">{L("表情触发", "Reactions")}</span>
+            <span className="hidden sm:inline">{L("表情触发", "Emoji Trigger")}</span>
+            {reactionTabStatus !== 'off' && (
+              <span
+                aria-hidden="true"
+                className={`h-2 w-2 shrink-0 rounded-full sm:h-1.5 sm:w-1.5 ${
+                  reactionTabStatus === 'ok' ? 'bg-emerald-500' : 'bg-amber-500'
+                }`}
+              />
+            )}
+          </button>
           {embedded && (
             <>
               <a href="https://open.larkoffice.com/app" target="_blank" rel="noreferrer" className="hidden h-8 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[12px] text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 lg:inline-flex">{L("开发者后台", "Console")}<ExternalLink size={11}/></a>
               <button type="button" onClick={() => setRegistrationOpen(true)} disabled={!config.data || save.isPending} className="ui-press hidden h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-40 sm:inline-flex">{L("扫码创建", "Scan QR")}</button>
             </>
           )}
-          <button type="button" data-testid="lark-add-bot-btn" onClick={() => selectBotGuarded('', 1)} className={`ui-press flex h-11 shrink-0 items-center gap-1 rounded-xl border px-3 text-[13px] font-medium transition-colors touch-manipulation sm:h-8 sm:rounded-lg sm:px-2.5 sm:text-[12px] ${selectedAppId === '' ? 'border-zinc-300 bg-white text-zinc-900 shadow-sm' : 'border-zinc-200/80 bg-white text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900'}`}><Plus size={14} className="sm:h-[13px] sm:w-[13px]"/><span className="sm:hidden">{L("新增", "Add")}</span><span className="hidden sm:inline">{L("新增机器人", "Add Bot")}</span></button>
+          <button type="button" data-testid="lark-add-bot-btn" onClick={() => selectBotGuarded('', 1)} className={`ui-press flex h-11 shrink-0 items-center gap-1 rounded-xl border px-3 text-[13px] font-medium transition-colors touch-manipulation sm:h-8 sm:rounded-lg sm:px-2.5 sm:text-[12px] ${activeView === 'bot' && selectedAppId === '' ? 'border-zinc-300 bg-white text-zinc-900 shadow-sm' : 'border-zinc-200/80 bg-white text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900'}`}><Plus size={14} className="sm:h-[13px] sm:w-[13px]"/><span className="sm:hidden">{L("新增", "Add")}</span><span className="hidden sm:inline">{L("新增机器人", "Add Bot")}</span></button>
         </div>
       </div>
 
+      {activeView === 'reaction-trigger' ? (
+        <LarkReactionTriggerPanel
+          larkConfig={config.data}
+          larkConfigPending={config.isPending}
+          embedded={embedded}
+          onClose={requestClose}
+          onOpenBot={(targetId, targetStep, options) => selectBotGuarded(targetId, targetStep, options)}
+        />
+      ) : (
+      <form
+        onSubmit={event => {
+          event.preventDefault();
+          if (!canSave) return;
+          setSavedBanner(undefined);
+          if (advancesToAgentStep) setStep(2);
+          else save.mutate();
+        }}
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5">
         <div className={embedded ? 'mx-auto max-w-3xl space-y-3.5' : 'space-y-3.5'}>
         <DeferredMount placeholder={<div className="min-h-[320px]"><DeferredSkeleton/></div>}>
@@ -1223,7 +1375,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                       <SettingRow
                         inline
                         title={L("表情回应与交互确认", "Emoji Reactions & Confirmation")}
-                        description={L("开启后，收到消息会贴确认表情，并接收该机器人的入站表情事件（供下方「表情确认」与「AI 飞书分身 › 表情触发」共用）。", "When on, adds arrival ack emojis and receives inbound reaction events for both confirmation below and Lark Avatar Emoji Triggers.")}
+                        description={L("开启后，收到消息会贴确认表情，并接收该机器人的入站表情事件（供下方「表情确认」与上方「表情触发」全局策略共用）。", "When on, adds arrival ack emojis and receives inbound reaction events for both confirmation below and the shared Emoji Trigger policy above.")}
                       >
                         <Switch size="small" aria-label={L("表情回应", "Emoji Reactions")} checked={reactionResponseEnabled} onChange={() => setReactionResponseEnabled(value => !value)}/>
                       </SettingRow>
@@ -1278,21 +1430,19 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 bg-zinc-50/60 px-3.5 py-2.5 text-[11.5px] leading-5 text-zinc-500 sm:px-4">
                         <span>
                           {L(
-                            "语义说明：此处「表情确认」仅作用于本机器人消息/确认卡；若要对群内任意成员消息贴表情触发新任务，请在「AI 飞书分身 › 表情触发」中配置并绑定监听机器人。",
-                            "Note: Confirmation here only acts on this bot's own messages/cards. To trigger a new Agent turn on any human message via emoji, configure Lark Avatar › Emoji Trigger and bind a listener bot."
+                            "语义说明：此处「表情确认」仅作用于本机器人消息/确认卡；若要对群内任意成员消息贴表情触发新任务，请切到上方「表情触发」全局策略区配置并绑定监听机器人。",
+                            "Note: Confirmation here only acts on this bot's own messages/cards. To trigger a new Agent turn on any message via emoji, switch to the shared Emoji Trigger tab above and bind a listener bot."
                           )}
                         </span>
-                        {inSettingsCenter && (
-                          <button
-                            type="button"
-                            data-testid="lark-jump-avatar-reaction-btn"
-                            onClick={() => navigateDeep({ category: 'lark-avatar', subTab: 'settings', fieldAnchor: 'reaction-trigger-enabled' })}
-                            className="inline-flex min-h-[44px] shrink-0 items-center gap-0.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 sm:min-h-0 sm:h-7 sm:px-2.5 sm:text-[11.5px]"
-                          >
-                            <span>{L("去配置表情触发", "Open Emoji Trigger")}</span>
-                            <ChevronRight size={12}/>
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          data-testid="lark-jump-reaction-trigger-btn"
+                          onClick={openReactionTriggerGuarded}
+                          className="inline-flex min-h-[44px] shrink-0 items-center gap-0.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 sm:min-h-0 sm:h-7 sm:px-2.5 sm:text-[11.5px]"
+                        >
+                          <span>{L("前往表情触发策略", "Open Emoji Trigger")}</span>
+                          <ChevronRight size={12}/>
+                        </button>
                       </div>
                     </div>
                     <SettingRow
@@ -2082,7 +2232,9 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         </div>
         </div>
       </div>
-    </form>
+      </form>
+      )}
+    </div>
   );
 
   return <>
