@@ -98,6 +98,7 @@ const agentsDir = resolve(serverRoot, 'dist/agents');
 mkdirSync(agentsDir, { recursive: true });
 cpSync(resolve(workspaceRoot, 'packages/acp-client/agents/claude-acp.mjs'), resolve(agentsDir, 'claude-acp.mjs'));
 cpSync(resolve(workspaceRoot, 'packages/acp-client/agents/codex-acp.mjs'), resolve(agentsDir, 'codex-acp.mjs'));
+cpSync(resolve(workspaceRoot, 'packages/acp-client/agents/ssh-session-host.mjs'), resolve(agentsDir, 'ssh-session-host.mjs'));
 const assetsDir = resolve(serverRoot, 'dist/assets');
 mkdirSync(assetsDir, { recursive: true });
 cpSync(resolve(serverRoot, 'src/lark/assets/agentdock-bouncing-ball.webp'), resolve(assetsDir, 'agentdock-bouncing-ball.webp'));

@@ -197,7 +197,10 @@ export function createRepositories(filename: string, options: { nativeFallback?:
       : null;
     const engine = isExecutionEngineId(row.engine) ? row.engine : DEFAULT_EXECUTION_ENGINE;
     const engineMeta = parseSessionEngineMetaColumn(row.engineMeta);
-    const engineCapabilities = resolveEngineCapabilities(engine, engineMeta, { agentId: row.agentId });
+    const engineCapabilities = resolveEngineCapabilities(engine, engineMeta, {
+      agentId: row.agentId,
+      ...(row.sshHost ? { sshHost: row.sshHost } : {})
+    });
     const {
       outputPlugins: _rawPlugins,
       engine: _rawEngine,

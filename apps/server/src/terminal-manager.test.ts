@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { parseTerminalFrame, encodeFrame, resolveLoginShell } from './terminal-manager.js';
+import { describe, expect, it, vi } from 'vitest';
+import { buildSshTerminalCommand, encodeFrame, parseTerminalFrame, resolveLoginShell, TerminalManager } from './terminal-manager.js';
 
 describe('parseTerminalFrame', () => {
   it('accepts input frames', () => {
@@ -56,5 +56,42 @@ describe('resolveLoginShell', () => {
     } finally {
       if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
     }
+  });
+});
+
+describe('buildSshTerminalCommand & SSH keepalive', () => {
+  it('wraps remote shell in an isolated tmux session with graceful login-shell fallback', () => {
+    const cmd = buildSshTerminalCommand('ses_abc-123/xyz', "/home/dev/my's repo");
+    expect(cmd).toContain(`cd '/home/dev/my'\\''s repo' || exit 1;`);
+    expect(cmd).toContain('command -v tmux >/dev/null 2>&1');
+    expect(cmd).toContain(`tmux -L agentdock-term -f /dev/null new-session -A -s 'ad_ses_abc-123_xyz'`);
+    expect(cmd).toContain('status off');
+    expect(cmd).toContain('exec "${SHELL:-/bin/sh}" -l');
+  });
+
+  it('spawns ssh -tt with keepalive options and detached tmux attach command for sshHost sessions', () => {
+    const fakePty = {
+      write: vi.fn(),
+      resize: vi.fn(),
+      kill: vi.fn(),
+      onData: vi.fn(),
+      onExit: vi.fn()
+    };
+    const spawnSpy = vi.fn(() => fakePty as any);
+    const manager = new TerminalManager({ spawn: spawnSpy });
+    manager.attach('ses_remote_1', '/srv/project', { send: vi.fn(), alive: true }, { sshHost: 'devbox' });
+
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    const [file, args] = spawnSpy.mock.calls[0] as unknown as [string, string[]];
+    expect(file).toBe('ssh');
+    expect(args).toContain('-tt');
+    expect(args).toContain('ServerAliveInterval=15');
+    expect(args).toContain('ServerAliveCountMax=3');
+    expect(args).toContain('devbox');
+    expect(args.at(-1)).toContain(`new-session -A -s 'ad_ses_remote_1'`);
+
+    // closeAll kills only the local ssh pty client (detaching tmux on remote without killing tmux session).
+    manager.closeAll();
+    expect(fakePty.kill).toHaveBeenCalledTimes(1);
   });
 });

@@ -5,7 +5,7 @@ import { basename } from 'node:path';
 import { resolveProjectPath } from './project-path.js';
 import { ACPX_DEFERRED_WAIT_CORRECTION_PROMPT, agentConfigSchema, areEnvRecordsEqual, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, DEFAULT_EXECUTION_ENGINE, DEFAULT_EXECUTION_ENGINE_SETTINGS, diffUserEnvFromEffective, EXECUTION_ENGINE_CONFIG_KEY, findUnrecoveredStatusFailure, formatTurnStatusFailureMessage, isAgentAuthErrorText, isDeferredAsyncWaitText, isDesktopIdeLauncherCommand, isExecutionEngineId, isSessionOrchestratorActive, isSessionOrchestratorMode, isValidAgentExtraModelId, makeId, MAX_ORCHESTRATION_MAX_DEPTH, mergeAgentEnv, mergeSessionOutputPluginsPatch, normalizeAgentExtraModels, normalizeExecutionEngineSettings, normalizeSessionOutputPlugins, now, pickFinalAssistantText, resolveEffectiveEngine, resolveEngineCapabilities, RuntimeError, TASK_RECOVERY_ORIGIN, unresolvedToolCallsAfterAnswer } from '@agent-dock/agent-dock-shared';
 export type { AgentConfig };
-import { AcpModelSwitchError, AcpxAdapter, computeAgentRuntimeFingerprint, describeAcpError, wrapAgentForSsh, type AcpSetModelResult, type AcpSteerResult, type NormalizedDriverEvent } from '@agent-dock/agent-dock-acp-client';
+import { AcpModelSwitchError, AcpxAdapter, cancelRemoteSshSession, computeAgentRuntimeFingerprint, describeAcpError, SshRemoteHostLostError, SshSessionDetachedError, terminateRemoteSshSession, type AcpSetModelResult, type AcpSteerResult, type NormalizedDriverEvent, type SshDetachedTransportOptions } from '@agent-dock/agent-dock-acp-client';
 import { HerdrSocketClient, resolveHerdrSocketPath } from '@agent-dock/agent-dock-herder-client';
 import { JsonlTransport, PipeTransport, probeAgent, PtyTransport, type ProbeMatrix } from '@agent-dock/agent-dock-transports';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -155,10 +155,16 @@ function sameToolRiskPolicy(a?: ToolRiskPolicy, b?: ToolRiskPolicy): boolean {
 
 export interface AgentDriver {
   start(): Promise<void>;
-  send(prompt: string): Promise<void>;
+  send(prompt: string, options?: { turnId?: string }): Promise<void>;
   interrupt(): Promise<void>;
   resume(): Promise<void>;
   stop(options?: { discardSession?: boolean }): Promise<void>;
+  /** Detach locally without cancelling/killing the remote execution (SSH detached keepalive). */
+  detach?(): Promise<void>;
+  /** Reattach to a remote turn after local AgentDock restart and replay missed events. */
+  attachTurn?(turnId: string, options?: { afterSeq?: number }): Promise<void>;
+  /** Nudge an active reconnect backoff loop immediately. */
+  reconnectNow?(): void;
   supportsMidTurnSteering?(): boolean | undefined;
   steerMidTurn?(prompt: string): Promise<AcpSteerResult>;
   steer?(prompt: string): Promise<boolean>;
@@ -196,6 +202,8 @@ export interface RuntimeOptions {
   getExecutionEngineSettings?: () => Promise<ExecutionEngineSettings> | ExecutionEngineSettings;
   driverIdleTimeoutMs?: number;
   cleanupIntervalMs?: number;
+  /** 可选：自定义 SSH 脱机托管传输配置（默认走本机 OpenSSH，测试可注入本地隔离传输）。 */
+  sshDetachedTransport?: SshDetachedTransportOptions;
   /** 写入侧流式分片合并阈值；测试可调小，生产默认见 stream-coalescer。 */
   streamCoalesce?: { maxBytes?: number; maxDelayMs?: number };
   sessionEnvironment?: (session: Session) => Record<string, string>;
@@ -372,6 +380,10 @@ export class AgentDockRuntime {
   private startupInterruptedTasks: DaemonRestartInterruptedCandidate[] = [];
   /** 正在执行 shutdown() 优雅停机：避免停机中打断的轮次被误标为 agent_cancelled/failed 或继续排空队列。 */
   private shuttingDown = false;
+  /** shutdown() 期间走脱机 detach（不取消远端任务、保留 running 状态供重启续接）的会话集合。 */
+  private readonly detachedOnShutdown = new Set<string>();
+  /** 重启后正在后台重连/回放的脱机 SSH 会话承诺。 */
+  private readonly backgroundReattaches = new Map<string, Promise<void>>();
 
   constructor(private readonly repos: RepositoryBundle, private readonly options: RuntimeOptions = {}) {
     this.streamCoalescer = new StreamEventCoalescer({
@@ -522,8 +534,8 @@ export class AgentDockRuntime {
     const engine: ExecutionEngineId = isExecutionEngineId(session.engine) ? session.engine : DEFAULT_EXECUTION_ENGINE;
     const engineImpl = this.engineRegistry.get(engine);
     const baseCapabilities: EngineCapabilities = engineImpl
-      ? engineImpl.resolveCapabilities(session.engineMeta, session.agentId)
-      : resolveEngineCapabilities(engine, session.engineMeta, { agentId: session.agentId });
+      ? engineImpl.resolveCapabilities(session.engineMeta, session.agentId, session.sshHost)
+      : resolveEngineCapabilities(engine, session.engineMeta, { agentId: session.agentId, ...(session.sshHost ? { sshHost: session.sshHost } : {}) });
     const liveMidTurnSteering = engine === 'herder'
       ? false
       : this.drivers.get(session.id)?.supportsMidTurnSteering?.();
@@ -567,7 +579,8 @@ export class AgentDockRuntime {
       onEvent: this.onDriverEvent(session),
       onExit,
       resumeSessionId: options?.resumeSessionId,
-      ...(options?.replaceSessionEnv ? { replaceSessionEnv: true } : {})
+      ...(options?.replaceSessionEnv ? { replaceSessionEnv: true } : {}),
+      ...(this.options.sshDetachedTransport ? { sshDetachedTransport: this.options.sshDetachedTransport } : {})
     });
   }
 
@@ -635,7 +648,7 @@ export class AgentDockRuntime {
     return { ok: true, keys: normalizedKeys };
   }
   private configureAgentForSession(agent: AgentConfig, session: Session): AgentConfig {
-    const configured: AgentConfig = {
+    return {
       ...agent,
       cwd: session.cwd,
       model: session.model,
@@ -645,10 +658,6 @@ export class AgentDockRuntime {
       permissionMode: session.permissionMode ?? agent.permissionMode,
       env: { ...agent.env, ...this.options.sessionEnvironment?.(session) }
     };
-    if (!session.sshHost) return configured;
-    // The session cwd is a remote absolute path and usually absent locally, so
-    // the ssh process itself runs from a local directory; the remote side cds.
-    return wrapAgentForSsh(configured, session.sshHost, session.cwd, { localCwd: process.cwd() });
   }
 
   getStartupInterruptedTasks(): DaemonRestartInterruptedCandidate[] {
@@ -690,6 +699,33 @@ export class AgentDockRuntime {
         .filter(task => task.status === 'running')
         .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
       const hasQueuedTasks = persistedTasks.some(task => task.status === 'queued');
+      const isDetachedSshSession = Boolean(session.sshHost && session.engineMeta?.sshDetached);
+      const queued = persistedTasks.filter(task => task.status === 'queued').sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+
+      if (isDetachedSshSession && orphaned.length) {
+        // SSH 脱机保活会话：本地重启不主动标为 interrupted，先保留 running 状态并在后台自动重连回放远端事件日志。
+        const runningTask = orphaned[orphaned.length - 1]!;
+        for (const staleTask of orphaned.slice(0, -1)) {
+          await this.saveTask(staleTask, 'interrupted');
+        }
+        const nextMeta: SessionEngineMeta = {
+          ...(session.engineMeta ?? {}),
+          sshDetached: true,
+          remoteTurnId: runningTask.id,
+          remoteConnectionState: 'reconnecting'
+        };
+        session.engineMeta = nextMeta;
+        await this.repos.sessions.saveEngineMeta?.(session.id, nextMeta, now());
+        if (!['thinking', 'running_tool', 'waiting_for_permission'].includes(session.state)) {
+          await this.saveState(session, 'thinking');
+        }
+        if (queued.length) {
+          this.queues.set(session.id, queued);
+        }
+        this.scheduleDetachedSshReattach(session, runningTask);
+        continue;
+      }
+
       if (orphaned.length) {
         const [latestEvent] = await this.repos.events.listRecent(session.id, 1);
         const detectedAt = now();
@@ -739,7 +775,15 @@ export class AgentDockRuntime {
           await this.saveState(session, 'interrupted', message, 'daemon_restart');
         }
       }
-      const queued = persistedTasks.filter(task => task.status === 'queued').sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+      if (isDetachedSshSession && !orphaned.length && session.engineMeta && (session.engineMeta.remoteConnectionState === 'connected' || session.engineMeta.remoteConnectionState === 'reconnecting' || session.engineMeta.remoteTurnId)) {
+        const cleanedMeta: SessionEngineMeta = {
+          ...session.engineMeta,
+          remoteConnectionState: 'detached'
+        };
+        delete cleanedMeta.remoteTurnId;
+        session.engineMeta = cleanedMeta;
+        await this.repos.sessions.saveEngineMeta?.(session.id, cleanedMeta, now());
+      }
       if (queued.length) {
         if (['stopped', 'failed'].includes(session.state)) {
           // 终态会话不会再排空队列：启动恢复时将残留 queued 标为 failed，避免任务永久挂在队列里。
@@ -1520,9 +1564,15 @@ export class AgentDockRuntime {
     if (event.type === 'engine_meta') {
       const incoming = (event.data && typeof event.data === 'object' ? event.data : {}) as SessionEngineMeta;
       const merged: SessionEngineMeta = { ...(session.engineMeta ?? {}), ...incoming };
+      for (const [key, value] of Object.entries(incoming)) {
+        if (value === undefined) delete (merged as Record<string, unknown>)[key];
+      }
       session.engineMeta = merged;
       const engineId: ExecutionEngineId = isExecutionEngineId(session.engine) ? session.engine : DEFAULT_EXECUTION_ENGINE;
-      session.engineCapabilities = resolveEngineCapabilities(engineId, merged, { agentId: session.agentId });
+      session.engineCapabilities = resolveEngineCapabilities(engineId, merged, {
+        agentId: session.agentId,
+        ...(session.sshHost ? { sshHost: session.sshHost } : {})
+      });
       await this.repos.sessions.saveEngineMeta?.(session.id, merged, now());
       if (merged.blocked && session.state === 'thinking') {
         await this.saveState(session, 'waiting_for_permission');
@@ -1539,6 +1589,9 @@ export class AgentDockRuntime {
         if (session.state === 'waiting_for_permission') {
           await this.saveState(session, this.activeTurns.has(session.id) ? 'thinking' : 'idle');
         }
+      }
+      if ((event as { silent?: boolean }).silent) {
+        return;
       }
       await this.emit(session.id, 'status', {
         state: session.state,
@@ -1915,7 +1968,7 @@ export class AgentDockRuntime {
       ...(typeof input.orchestratorMaxDepth === 'number' && Number.isInteger(input.orchestratorMaxDepth) && input.orchestratorMaxDepth >= 0 ? { orchestratorMaxDepth: input.orchestratorMaxDepth } : {}),
       protocol: capability.protocol,
       engine: resolvedEngineId,
-      engineCapabilities: engine.resolveCapabilities(undefined, agent.id),
+      engineCapabilities: engine.resolveCapabilities(undefined, agent.id, input.sshHost),
       runId: makeId('run'),
       createdAt: now(),
       updatedAt: now(),
@@ -2165,6 +2218,8 @@ export class AgentDockRuntime {
 
   private async applyRiskPolicy(session: Session, driver: AgentDriver | undefined, policy?: ToolRiskPolicy) {
     driver?.setRiskPolicy?.(policy);
+    // SSH 远端会话的 cwd 在远端主机上，不在本机创建安全配置文件；风控策略由远端托管守护进程直接执行。
+    if (session.sshHost) return;
     const directory = join(session.cwd, '.agentdock', 'security', 'sessions');
     await mkdir(directory, { recursive: true });
     await writeFile(join(directory, `${session.id}.json`), JSON.stringify(policy ?? { enabled: false }), { mode: 0o600 });
@@ -2205,10 +2260,172 @@ export class AgentDockRuntime {
 
   private async executeTurnAndResolve(id: string, session: Session, task: TaskRecord, driver: AgentDriver, prompt: string, afterSequence?: number) {
     this.driverStopReasons.delete(id);
-    await driver.send(prompt);
+    if (typeof driver.detach === 'function' || typeof driver.attachTurn === 'function') {
+      await driver.send(prompt, { turnId: task.id });
+    } else {
+      await driver.send(prompt);
+    }
     await this.flushDriverEvents(id);
     await this.flushStream(id);
     return this.resolveTaskOutcome(session, task, afterSequence);
+  }
+
+  /**
+   * 本地重启后重新附着到仍在远端运行（或断连期间刚跑完）的 SSH 脱机任务：
+   * - 同步占住 activeTurns / activeTasks，避免用户新发消息撞车或误判为空闲；
+   * - 按持久化游标 `remoteSeq` 回放所有断连期间事件并无缝接入实时流；
+   * - 若本地再次停机重启，则再次干净 detach，保留 running 状态。
+   */
+  private scheduleDetachedSshReattach(session: Session, task: TaskRecord) {
+    const id = session.id;
+    this.activeTurns.add(id);
+    this.activeTasks.set(id, task);
+    const startedAt = Date.parse(task.createdAt) || Date.now();
+    this.turnStartedAt.set(id, startedAt);
+    this.touch(id);
+
+    let run!: Promise<void>;
+    run = (async () => {
+      let driver: AgentDriver | undefined;
+      try {
+        const agent = await this.repos.agents.get(session.agentId);
+        if (!agent) {
+          throw new SshRemoteHostLostError(`Agent 配置不存在（${session.agentId}），无法重连远端任务`);
+        }
+        const engineSettings = await this.getExecutionEngineSettings();
+        const configured = this.configureAgentForSession(agent, session);
+        const resumeOpts = this.resumeOptions(session);
+        driver = this.createDriverForSession(
+          configured,
+          session,
+          session.protocol ?? 'acp',
+          engineSettings,
+          this.createExitHandler(session, () => driver),
+          resumeOpts
+        );
+        if (typeof driver.attachTurn !== 'function') {
+          throw new SshRemoteHostLostError('当前驱动不支持脱机 SSH 任务重连');
+        }
+        this.drivers.set(id, driver);
+        const anchorRange = await this.repos.events.turnRange(id, task.id).catch(() => undefined);
+        if (anchorRange) {
+          this.turnAnchors.set(task.id, anchorRange.startSequence);
+        }
+        this.driverStopReasons.delete(id);
+        await driver.attachTurn(task.id, { afterSeq: session.engineMeta?.remoteSeq ?? 0 });
+        await this.flushDriverEvents(id);
+        await this.flushStream(id);
+
+        const outcome = await this.resolveTaskOutcome(session, task, anchorRange?.startSequence);
+        const latestSession = (await this.repos.sessions.get(id)) ?? session;
+        if (latestSession.engineMeta) {
+          const settledMeta: SessionEngineMeta = { ...latestSession.engineMeta };
+          delete settledMeta.remoteTurnId;
+          delete settledMeta.remoteError;
+          latestSession.engineMeta = settledMeta;
+          session.engineMeta = settledMeta;
+          await this.repos.sessions.saveEngineMeta?.(id, settledMeta, now()).catch(() => undefined);
+        }
+        task.finalText = outcome.finalText;
+        if (shouldTouchLastMessageAt(task.origin)) {
+          latestSession.lastMessageAt = now();
+          session.lastMessageAt = latestSession.lastMessageAt;
+        }
+        const durationMs = Date.now() - startedAt;
+        if (outcome.status === 'interrupted') {
+          const intent: SessionInterruptIntent = this.interruptedTurns.has(id) ? 'user' : 'agent_cancelled';
+          await this.saveTask(task, 'interrupted');
+          await this.saveState(latestSession, 'interrupted', undefined, intent);
+          await this.emitTurnEvent(latestSession, { kind: 'interrupted', taskId: task.id, taskOrigin: task.origin ?? undefined, interruptIntent: intent, durationMs });
+        } else if (outcome.status === 'failed') {
+          const failureMessage = outcome.message ?? 'Agent 未正常完成本轮任务';
+          await this.saveTask(task, 'failed');
+          await this.repos.artifacts.saveError(id, failureMessage);
+          await this.emit(id, 'error', { message: failureMessage });
+          await this.recoverSessionAfterTask(latestSession, failureMessage);
+          await this.emitTurnEvent(latestSession, { kind: 'failed', taskId: task.id, taskOrigin: task.origin ?? undefined, durationMs, error: failureMessage, summary: outcome.finalText });
+        } else {
+          await this.saveTask(task, 'completed');
+          await this.saveState(latestSession, 'completed');
+          await this.emit(id, 'completed', {
+            stopReason: outcome.stopReason ?? 'end_turn',
+            ...(task.origin ? { origin: task.origin } : {})
+          });
+          await this.emitTurnEvent(latestSession, { kind: 'completed', taskId: task.id, taskOrigin: task.origin ?? undefined, durationMs, summary: outcome.finalText });
+        }
+      } catch (error) {
+        try { await this.flushDriverEvents(id); } catch { /* ignore */ }
+        try { await this.flushStream(id); } catch { /* ignore */ }
+        if (this.detachedOnShutdown.has(id) || error instanceof SshSessionDetachedError) {
+          const driverMeta = driver?.getEngineMeta?.();
+          const mergedMeta: SessionEngineMeta = {
+            ...(session.engineMeta ?? {}),
+            ...(driverMeta ?? {}),
+            sshDetached: true,
+            remoteTurnId: task.id,
+            remoteConnectionState: 'detached'
+          };
+          session.engineMeta = mergedMeta;
+          await this.repos.sessions.saveEngineMeta?.(id, mergedMeta, now()).catch(() => undefined);
+          return;
+        }
+        const durationMs = Date.now() - startedAt;
+        const latestSession = (await this.repos.sessions.get(id)) ?? session;
+        if (latestSession.engineMeta) {
+          const clearedMeta: SessionEngineMeta = { ...latestSession.engineMeta, remoteConnectionState: 'detached' };
+          delete clearedMeta.remoteTurnId;
+          latestSession.engineMeta = clearedMeta;
+          session.engineMeta = clearedMeta;
+          await this.repos.sessions.saveEngineMeta?.(id, clearedMeta, now()).catch(() => undefined);
+        }
+        if (this.interruptedTurns.has(id) || this.driverStopReasons.get(id) === 'cancelled' || this.hardInterrupts.has(id)) {
+          const intent: SessionInterruptIntent = this.interruptedTurns.has(id) || this.hardInterrupts.has(id) ? 'user' : 'agent_cancelled';
+          await this.saveTask(task, 'interrupted').catch(() => undefined);
+          if (!this.hardInterrupts.has(id) && latestSession.state !== 'stopped') {
+            await this.saveState(latestSession, 'interrupted', undefined, intent).catch(() => undefined);
+          }
+          await this.emitTurnEvent(latestSession, { kind: 'interrupted', taskId: task.id, taskOrigin: task.origin ?? undefined, interruptIntent: intent, durationMs }).catch(() => undefined);
+        } else if (error instanceof SshRemoteHostLostError) {
+          const message = error.message;
+          await this.saveTask(task, 'interrupted').catch(() => undefined);
+          await this.repos.artifacts.saveError(id, message).catch(() => undefined);
+          await this.emit(id, 'error', { message }).catch(() => undefined);
+          if (latestSession.state !== 'stopped') {
+            await this.saveState(latestSession, 'interrupted', message, 'daemon_restart').catch(() => undefined);
+          }
+          await this.emitTurnEvent(latestSession, { kind: 'interrupted', taskId: task.id, taskOrigin: task.origin ?? undefined, interruptIntent: 'daemon_restart', durationMs, error: message }).catch(() => undefined);
+        } else {
+          const message = error instanceof Error ? error.message : String(error);
+          await this.saveTask(task, 'failed').catch(() => undefined);
+          await this.repos.artifacts.saveError(id, message).catch(() => undefined);
+          await this.emit(id, 'error', { message }).catch(() => undefined);
+          await this.recoverSessionAfterTask(latestSession, message).catch(() => undefined);
+          await this.emitTurnEvent(latestSession, { kind: 'failed', taskId: task.id, taskOrigin: task.origin ?? undefined, durationMs, error: message }).catch(() => undefined);
+        }
+      } finally {
+        await this.flushStream(id).catch(() => undefined);
+        const hardInterrupted = this.hardInterrupts.has(id);
+        this.turnAnchors.delete(task.id);
+        this.driverStopReasons.delete(id);
+        this.interruptedTurns.delete(id);
+        this.activeTurns.delete(id);
+        this.activeTasks.delete(id);
+        this.activeRiskPolicies.delete(id);
+        this.turnStartedAt.delete(id);
+        this.touch(id);
+        for (const resolve of this.turnWaiters.get(id) ?? []) resolve();
+        this.turnWaiters.delete(id);
+        if (this.backgroundReattaches.get(id) === run) {
+          this.backgroundReattaches.delete(id);
+        }
+        if (!hardInterrupted && !this.shuttingDown) {
+          this.scheduleQueue(id);
+        }
+      }
+    })();
+
+    void run.catch(() => undefined);
+    this.backgroundReattaches.set(id, run);
   }
 
   private async runTask(id: string, task: TaskRecord, agentPrompt = task.prompt, riskPolicy?: ToolRiskPolicy) {
@@ -2440,6 +2657,22 @@ export class AgentDockRuntime {
         const durationMs = Date.now() - startedAt;
         try { await this.flushDriverEvents(id); }
         catch { /* Preserve the driver error while ensuring preceding events finish first. */ }
+        try { await this.flushStream(id); } catch { /* ignore */ }
+        if (this.detachedOnShutdown.has(id) || error instanceof SshSessionDetachedError) {
+          // 脱机保活的远端会话在本地停机/重启时仅 detach：保持 task=running 与会话运行态，
+          // 落盘最新 remoteSeq 供本地重启后无缝重连与增量回放。
+          const driverMeta = driver.getEngineMeta?.();
+          const mergedMeta: SessionEngineMeta = {
+            ...(session.engineMeta ?? {}),
+            ...(driverMeta ?? {}),
+            sshDetached: true,
+            remoteTurnId: task.id,
+            remoteConnectionState: 'detached'
+          };
+          session.engineMeta = mergedMeta;
+          await this.repos.sessions.saveEngineMeta?.(id, mergedMeta, now()).catch(() => undefined);
+          return task;
+        }
         if (this.shuttingDown || this.interruptedTurns.has(id) || this.driverStopReasons.get(id) === 'cancelled') {
           const intent: SessionInterruptIntent = this.shuttingDown
             ? 'daemon_restart'
@@ -2645,7 +2878,7 @@ export class AgentDockRuntime {
   }
 
   private scheduleQueue(id: string) {
-    if (this.queueRuns.has(id) || this.activeTurns.has(id) || this.hardInterrupts.has(id)) return;
+    if (this.shuttingDown || this.queueRuns.has(id) || this.activeTurns.has(id) || this.hardInterrupts.has(id)) return;
     if (!this.hasQueuedTasks(id)) return;
     const run = this.drainQueue(id);
     this.queueRuns.set(id, run);
@@ -2653,14 +2886,14 @@ export class AgentDockRuntime {
       if (this.queueRuns.get(id) === run) this.queueRuns.delete(id);
       // 消除 lost-wakeup 竞态：drainQueue 退出循环后、finally 删 queueRuns 之前若有新任务入队，
       // 那个时刻的 scheduleQueue 会被 queueRuns.has 挡住；这里删完立即补查一次。
-      if (!this.activeTurns.has(id) && !this.hardInterrupts.has(id) && this.hasQueuedTasks(id)) {
+      if (!this.shuttingDown && !this.activeTurns.has(id) && !this.hardInterrupts.has(id) && this.hasQueuedTasks(id)) {
         this.scheduleQueue(id);
       }
     });
   }
 
   private async drainQueue(id: string) {
-    while (!this.activeTurns.has(id) && !this.hardInterrupts.has(id)) {
+    while (!this.shuttingDown && !this.activeTurns.has(id) && !this.hardInterrupts.has(id)) {
       const queue = this.queues.get(id);
       const task = queue?.shift();
       if (!task) { this.queues.delete(id); return; }
@@ -2938,6 +3171,15 @@ export class AgentDockRuntime {
         return;
       }
       // 若会话无活跃驱动和轮次、却因异常/外部写入残留了忙碌状态，允许用户点停止将其归位并继续排空队列。
+      if (session.sshHost && session.engineMeta?.sshDetached && session.engineMeta.remoteTurnId) {
+        await cancelRemoteSshSession({
+          sshHost: session.sshHost,
+          sessionId: session.id,
+          remoteHostId: session.engineMeta.remoteHostId,
+          reason: 'AgentDock interrupt',
+          transport: this.options.sshDetachedTransport
+        });
+      }
       if (!this.activeTurns.has(id) && ['starting', 'thinking', 'running_tool', 'waiting_for_permission', 'interrupting'].includes(session.state)) {
         await this.saveState(session, 'interrupted', undefined, 'user');
         this.scheduleQueue(id);
@@ -3580,6 +3822,11 @@ export class AgentDockRuntime {
     const agent = await this.repos.agents.get(session.agentId);
     if (!agent?.capabilities.resume) throw new RuntimeError('UNSUPPORTED_CAPABILITY', `Agent ${agent?.name ?? session.agentId} does not support resume`, 422);
     let driver = this.drivers.get(id);
+    if (this.activeTurns.has(id) && driver?.reconnectNow) {
+      // 正在重连远端脱机任务时，resume() 立即触发一次重连尝试而不覆盖运行态。
+      driver.reconnectNow();
+      return;
+    }
     if (!driver) {
       const engineSettings = await this.getExecutionEngineSettings();
       const configured = this.configureAgentForSession(agent, session);
@@ -3608,13 +3855,34 @@ export class AgentDockRuntime {
     const stoppingSteers = [...this.inFlightSteers.values()].filter(entry => entry.sessionId === id);
     for (const entry of stoppingSteers) entry.cancelledByStop = true;
     try {
-      try { await (driver ?? pendingStart?.driver)?.stop(pendingStart && !driver ? { discardSession: true } : undefined); }
-      catch { /* 驱动可能已退出或记录已被回收，继续收尾队列与状态。 */ }
+      const targetDriver = driver ?? pendingStart?.driver;
+      if (targetDriver) {
+        try { await targetDriver.stop(pendingStart && !driver ? { discardSession: true } : undefined); }
+        catch { /* 驱动可能已退出或记录已被回收，继续收尾队列与状态。 */ }
+      } else if (session.sshHost && session.engineMeta?.sshDetached) {
+        // 即使本地当前未挂载驱动（例如脱机空闲或重启断连中），显式 stop/archive 也必须终止远端托管进程。
+        await terminateRemoteSshSession({
+          sshHost: session.sshHost,
+          sessionId: session.id,
+          remoteHostId: session.engineMeta.remoteHostId,
+          transport: this.options.sshDetachedTransport
+        }).catch(() => undefined);
+      }
       await this.waitForTurn(id);
       for (const entry of stoppingSteers) {
         await entry.cancel();
       }
       await this.cancelSessionQueue(id);
+      if (session.sshHost && session.engineMeta?.sshDetached) {
+        const cleanedMeta: SessionEngineMeta = {
+          ...session.engineMeta,
+          remoteConnectionState: 'detached'
+        };
+        delete cleanedMeta.remoteTurnId;
+        delete cleanedMeta.remoteError;
+        session.engineMeta = cleanedMeta;
+        await this.repos.sessions.saveEngineMeta?.(id, cleanedMeta, now()).catch(() => undefined);
+      }
     } finally {
       this.releaseSessionMemory(id);
     }
@@ -3907,7 +4175,10 @@ export class AgentDockRuntime {
       // "ACP session not found"：会话早已 close，记录文件被删，但 driver 仍留在内存 map 里。
       // 这属于「已经停了」，不是故障；旧代码用 try/finally 不吞异常，它会冒泡到
       // setInterval 回调的 void promise，变成 unhandledRejection 直接打挂整个进程。
-      try { await driver.stop(); }
+      try {
+        if (typeof driver.detach === 'function') await driver.detach();
+        else await driver.stop();
+      }
       catch { /* 记录文件已被回收即视为已停止，继续释放内存。 */ }
       finally {
         // stop 期间若已有新任务入队或启动了新驱动，绝不能清空队列与运行态内存。
@@ -3969,12 +4240,25 @@ export class AgentDockRuntime {
     const pendingStarts = [...this.pendingStarts.values()];
     this.pendingStarts.clear();
     for (const entry of pendingStarts) entry.aborted = true;
-    const drivers = [...this.drivers.values(), ...pendingStarts.map(entry => entry.driver)];
+    const liveEntries = [...this.drivers.entries()];
     this.drivers.clear();
-    await Promise.allSettled(drivers.map(driver => driver.stop()));
+    const teardownPromises: Array<Promise<unknown>> = [];
+    for (const [sessionId, driver] of liveEntries) {
+      if (typeof driver.detach === 'function') {
+        this.detachedOnShutdown.add(sessionId);
+        teardownPromises.push(driver.detach());
+      } else {
+        teardownPromises.push(driver.stop());
+      }
+    }
+    for (const entry of pendingStarts) {
+      teardownPromises.push(typeof entry.driver.detach === 'function' ? entry.driver.detach() : entry.driver.stop());
+    }
+    await Promise.allSettled(teardownPromises);
     const activeTurnWaits = [...this.activeTurns].map(sessionId => this.waitForTurn(sessionId));
+    const activeReattachWaits = [...this.backgroundReattaches.values()];
     const activeSteerWaits = shutdownSteers.map(entry => entry.promise);
-    const pendingShutdownWaits = [...activeTurnWaits, ...activeSteerWaits];
+    const pendingShutdownWaits = [...activeTurnWaits, ...activeReattachWaits, ...activeSteerWaits];
     if (pendingShutdownWaits.length) {
       let waitTimer: NodeJS.Timeout | undefined;
       try {
@@ -3991,6 +4275,8 @@ export class AgentDockRuntime {
     await Promise.allSettled(this.driverEventChains.values());
     await this.streamCoalescer.flushAll();
     await Promise.allSettled(this.persistChains.values());
+    this.detachedOnShutdown.clear();
+    this.backgroundReattaches.clear();
     this.sequences.clear(); this.permissions.clear(); this.lastActivity.clear(); this.activeTurns.clear(); this.activeTasks.clear(); this.activeRiskPolicies.clear(); this.inFlightSteers.clear(); this.turnStartedAt.clear(); this.interruptedTurns.clear(); this.hardInterrupts.clear(); this.driverEventChains.clear(); this.driverEventErrors.clear(); this.openToolCalls.clear(); this.pendingRuntimeConfigs.clear(); this.pendingContextBridge.clear(); this.recentlySwitchedSessions.clear(); this.replaceEnvSessions.clear(); this.recycleAfterTurn.clear(); this.driverFingerprints.clear(); this.lastModelSwitchRebuilt.clear();
     for (const waiters of this.turnWaiters.values()) for (const resolve of waiters) resolve();
     this.turnWaiters.clear(); this.queues.clear(); this.queuedAgentPrompts.clear(); this.queuedRiskPolicies.clear(); this.queueRuns.clear(); this.emitter.removeAllListeners();

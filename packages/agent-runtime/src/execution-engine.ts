@@ -10,7 +10,7 @@ import {
   type Session,
   type SessionEngineMeta
 } from '@agent-dock/agent-dock-shared';
-import { AcpxAdapter, type NormalizedDriverEvent } from '@agent-dock/agent-dock-acp-client';
+import { AcpxAdapter, SshDetachedAcpDriver, type NormalizedDriverEvent, type SshDetachedTransportOptions } from '@agent-dock/agent-dock-acp-client';
 import {
   defaultCommandExists,
   HerdrAgentDriver,
@@ -41,26 +41,28 @@ export interface ExecutionEngineCreateDriverContext {
   onExit(code: number | null): void;
   resumeSessionId?: string;
   replaceSessionEnv?: boolean;
+  sshDetachedTransport?: SshDetachedTransportOptions;
 }
 
 export interface ExecutionEngine {
   readonly id: ExecutionEngineId;
   readonly name: string;
-  resolveCapabilities(meta?: SessionEngineMeta | null, agentId?: string): EngineCapabilities;
+  resolveCapabilities(meta?: SessionEngineMeta | null, agentId?: string, sshHost?: string): EngineCapabilities;
   probe(agent: AgentConfig, ctx: ExecutionEngineProbeContext): AgentCapabilities;
   createDriver(ctx: ExecutionEngineCreateDriverContext): AgentDriver;
 }
 
 /**
  * Default ACPX execution engine: preserves 100% of existing ACP / JSONL / Pipe / PTY behavior
- * with zero regressions.
+ * with zero regressions, and uses detached remote hosting for SSH sessions so local restarts
+ * detach instead of cancelling remote turns.
  */
 export class AcpxExecutionEngine implements ExecutionEngine {
   readonly id: ExecutionEngineId = 'acpx';
   readonly name = 'ACPX (ACP Protocol)';
 
-  resolveCapabilities(meta?: SessionEngineMeta | null, agentId?: string): EngineCapabilities {
-    return resolveEngineCapabilities('acpx', meta, { agentId });
+  resolveCapabilities(meta?: SessionEngineMeta | null, agentId?: string, sshHost?: string): EngineCapabilities {
+    return resolveEngineCapabilities('acpx', meta, { agentId, ...(sshHost ? { sshHost } : {}) });
   }
 
   probe(agent: AgentConfig, ctx: ExecutionEngineProbeContext): AgentCapabilities {
@@ -71,8 +73,21 @@ export class AcpxExecutionEngine implements ExecutionEngine {
   }
 
   createDriver(ctx: ExecutionEngineCreateDriverContext): AgentDriver {
-    const { agent, session, protocol, onEvent, onExit, resumeSessionId, replaceSessionEnv } = ctx;
+    const { agent, session, protocol, onEvent, onExit, resumeSessionId, replaceSessionEnv, sshDetachedTransport } = ctx;
     if (protocol === 'acp') {
+      if (session.sshHost) {
+        return new SshDetachedAcpDriver(agent, {
+          sessionId: session.id,
+          sshHost: session.sshHost,
+          remoteCwd: session.cwd,
+          localCwd: process.cwd(),
+          initialMeta: session.engineMeta,
+          ...(resumeSessionId ? { resumeSessionId } : {}),
+          ...(sshDetachedTransport ? { transport: sshDetachedTransport } : {}),
+          onEvent,
+          onExit: code => onExit(code)
+        });
+      }
       return new AcpxAdapter(
         { ...agent, env: { ...agent.env, agentdock_session_id: session.id } },
         {

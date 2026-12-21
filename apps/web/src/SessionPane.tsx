@@ -1,5 +1,5 @@
 import { ExitGate } from './ExitGate';
-import { PanelRight, AlarmClock, ArrowDown, BookOpen, Bot, Check, ChevronDown, ChevronRight, ExternalLink, FileDown, FolderOpen, ImageDown, Inbox, ListChecks, ListOrdered, Menu, MessageSquare, Moon, PawPrint, Puzzle, Search, Server, SlidersHorizontal, StickyNote, Sunset, Archive, Unlink, X, RefreshCw, RotateCcw, ScrollText, MoreHorizontal, Terminal, Zap } from 'lucide-react';
+import { PanelRight, AlarmClock, ArrowDown, BookOpen, Bot, Check, ChevronDown, ChevronRight, ExternalLink, FileDown, FolderOpen, ImageDown, Inbox, ListChecks, ListOrdered, Menu, MessageSquare, Moon, PawPrint, Puzzle, Search, Server, SlidersHorizontal, Square, StickyNote, Sunset, Archive, Unlink, X, RefreshCw, RotateCcw, ScrollText, MoreHorizontal, Terminal, Zap } from 'lucide-react';
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { useDebounce } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -2534,13 +2534,29 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       } satisfies SessionMenuItem] : [])
     ] }] : [])
   ];
-  const dangerMenuGroups: SessionMenuGroup[] = !session.archivedAt ? [{ items: [{
-    id: 'archive',
-    // 主会话在岗时后端会硬拦；这里先把文案改掉，点开给解释和直达交接的入口。
-    label: isMain ? L("归档会话（主会话需先交接）", "Archive Session (Hand over main first)") : L("归档会话", "Archive Session"),
-    icon: <Archive size={16}/>, danger: !isMain, disabled: archive.isPending,
-    onSelect: () => { archive.reset(); if (isMain) setMainArchiveBlocked(true); else setArchiveConfirm(true); }
-  } satisfies SessionMenuItem] }] : [];
+  const sshConnectionState = session.sshHost ? session.engineMeta?.remoteConnectionState : undefined;
+  const sshRemoteError = session.sshHost ? session.engineMeta?.remoteError : undefined;
+  const showSshReconnectBanner = Boolean(
+    session.sshHost
+    && !session.archivedAt
+    && (sshConnectionState === 'reconnecting' || sshConnectionState === 'unreachable')
+  );
+  const dangerMenuGroups: SessionMenuGroup[] = !session.archivedAt ? [{ items: [
+    ...(session.sshHost && session.state !== 'stopped' ? [{
+      id: 'stop-remote-ssh',
+      label: L('终止远端进程', 'Stop Remote Process'),
+      icon: <Square size={14}/>,
+      danger: true,
+      onSelect: () => { void act('stop'); }
+    } satisfies SessionMenuItem] : []),
+    {
+      id: 'archive',
+      // 主会话在岗时后端会硬拦；这里先把文案改掉，点开给解释和直达交接的入口。
+      label: isMain ? L("归档会话（主会话需先交接）", "Archive Session (Hand over main first)") : L("归档会话", "Archive Session"),
+      icon: <Archive size={16}/>, danger: !isMain, disabled: archive.isPending,
+      onSelect: () => { archive.reset(); if (isMain) setMainArchiveBlocked(true); else setArchiveConfirm(true); }
+    } satisfies SessionMenuItem
+  ] }] : [];
   const menuGroups: SessionMenuGroup[] = [...regularMenuGroups, ...dangerMenuGroups];
   const baseMenuIndicator: MenuIndicatorTone | undefined = handoverInfo
     ? 'active'
@@ -3262,7 +3278,53 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                 </span>
               </HoverTooltip>
             )}
-            {session.sshHost && <HoverTooltip content={L(`通过 SSH 在 ${session.sshHost} 上运行`, `Running over SSH on ${session.sshHost}`)}><span className="shrink-0 rounded border border-sky-200 bg-sky-50 px-1 py-px text-[11px] font-medium leading-4 text-sky-700 max-sm:hidden">SSH · {session.sshHost}</span></HoverTooltip>}
+            {session.sshHost && (() => {
+              const badgeTone = sshConnectionState === 'unreachable'
+                ? 'border-red-200 bg-red-50 text-red-700'
+                : sshConnectionState === 'reconnecting'
+                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                  : 'border-sky-200 bg-sky-50 text-sky-700';
+              const dotTone = sshConnectionState === 'unreachable'
+                ? 'bg-red-500'
+                : sshConnectionState === 'reconnecting'
+                  ? 'bg-amber-500 animate-pulse'
+                  : sshConnectionState === 'connected'
+                    ? 'bg-emerald-500'
+                    : 'bg-sky-500';
+              const statusSuffix = sshConnectionState === 'unreachable'
+                ? L(' · 暂未连上', ' · Unreachable')
+                : sshConnectionState === 'reconnecting'
+                  ? L(' · 重连中', ' · Reconnecting')
+                  : session.engineMeta?.sshDetached || effectiveCapabilities.detachedKeepalive
+                    ? L(' · 脱机保活', ' · Keepalive')
+                    : '';
+              const tooltipText = sshConnectionState === 'unreachable'
+                ? L(
+                    `暂未连上远端主机 ${session.sshHost}${sshRemoteError ? `（${sshRemoteError}）` : ''}；远端任务若仍在运行会继续执行，网络恢复后自动重连同步。`,
+                    `Unable to reach ${session.sshHost}${sshRemoteError ? ` (${sshRemoteError})` : ''}; any running remote task continues and will sync once reconnected.`
+                  )
+                : sshConnectionState === 'reconnecting'
+                  ? L(
+                      `正在重连远端主机 ${session.sshHost} 并同步断连期间的输出，远端任务仍在运行。`,
+                      `Reconnecting to ${session.sshHost} and syncing missed output while the remote task continues.`
+                    )
+                  : L(
+                      `SSH 远端托管保活（${session.sshHost}）：关闭或重启本地 AgentDock 不会中断远端任务；点击「停止」或「归档」才会终止远端进程。`,
+                      `SSH detached keepalive (${session.sshHost}): Closing or restarting local AgentDock keeps the remote task running; click Stop or Archive to terminate it.`
+                    );
+              return (
+                <HoverTooltip content={tooltipText}>
+                  <span
+                    data-testid="ssh-session-badge"
+                    data-ssh-state={sshConnectionState ?? 'detached'}
+                    className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-px text-[11px] font-medium leading-4 max-sm:hidden ${badgeTone}`}
+                  >
+                    <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotTone}`}/>
+                    <span>SSH · {session.sshHost}{statusSuffix}</span>
+                  </span>
+                </HoverTooltip>
+              );
+            })()}
           </div>
           <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[12px] leading-4 text-zinc-500 sm:gap-1.5">
             {agentUsageTrigger}
@@ -3377,6 +3439,53 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
         </div>
       </header>}
       {actionError && <div className="flex items-center border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700"><span className="min-w-0 truncate">{actionError}</span><button className="ml-2 shrink-0" onClick={() => setActionError(undefined)} aria-label={L("关闭错误提示", "Dismiss error")}><X size={13}/></button></div>}
+      {showSshReconnectBanner && (
+        <div
+          role="status"
+          data-testid="ssh-reconnect-banner"
+          className={`flex flex-wrap items-center gap-2 border-b px-4 py-2 text-[12px] leading-4 ${
+            sshConnectionState === 'unreachable'
+              ? 'border-red-200 bg-red-50/90 text-red-800'
+              : 'border-amber-200 bg-amber-50/90 text-amber-900'
+          }`}
+        >
+          <span className="min-w-0 flex-1">
+            {sshConnectionState === 'unreachable'
+              ? L(
+                  `暂未连上远端主机「${session.sshHost}」${sshRemoteError ? `（${sshRemoteError}）` : ''}；远端任务会继续保活运行，网络恢复后可一键重连同步输出。`,
+                  `Unable to reach remote host "${session.sshHost}"${sshRemoteError ? ` (${sshRemoteError})` : ''}; the remote task stays alive and will replay output once reconnected.`
+                )
+              : L(
+                  `正在重连远端主机「${session.sshHost}」并回放断连期间的输出，远端任务仍在后台运行…`,
+                  `Reconnecting to remote host "${session.sshHost}" and replaying missed output — remote task is still running…`
+                )}
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="ssh-reconnect-now-btn"
+              onClick={() => void act('resume')}
+              className={`inline-flex h-6 items-center gap-1 rounded-md border bg-white px-2 text-[11.5px] font-medium transition-colors ${
+                sshConnectionState === 'unreachable'
+                  ? 'border-red-300 text-red-800 hover:bg-red-100'
+                  : 'border-amber-300 text-amber-900 hover:bg-amber-100'
+              }`}
+            >
+              <RefreshCw size={11} className={sshConnectionState === 'reconnecting' ? 'animate-spin' : ''}/>
+              <span>{L('立即重连', 'Reconnect')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="ssh-stop-remote-btn"
+              onClick={() => void act(sessionBusy ? 'interrupt' : 'stop')}
+              className="inline-flex h-6 items-center gap-1 rounded-md border border-red-300 bg-white px-2 text-[11.5px] font-medium text-red-700 transition-colors hover:bg-red-100"
+            >
+              <Square size={10} fill="currentColor"/>
+              <span>{L('停止远端任务', 'Stop Remote')}</span>
+            </button>
+          </div>
+        </div>
+      )}
       <div className="relative flex min-h-0 flex-1 overflow-x-clip">
         <div className="flex min-w-0 flex-1 flex-col">
       <div ref={timelineWrapperRef} className="relative min-h-0 flex-1"><div ref={timelineScroll.containerRef} onScroll={timelineScroll.onScroll} onPointerDown={isPhoneShell ? handleTimelinePointerDown : undefined} onPointerMove={isPhoneShell ? handleTimelinePointerMove : undefined} onPointerUp={isPhoneShell ? endTimelinePointer : undefined} onPointerCancel={isPhoneShell ? endTimelinePointer : undefined} onContextMenu={isPhoneShell ? event => { const target = event.target as Element | null; if (target && (target.closest('[data-assistant-output]') || target.closest('.ui-user-bubble')) && !target.closest('button, a, input, textarea, [data-confirm-card], [data-ask-card]')) { event.preventDefault(); event.stopPropagation(); triggerPhoneLongPress(target); } } : undefined} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('[data-timeline-disclosure]')) timelineScroll.pauseFollowing(); }} className="absolute inset-0 overscroll-contain overflow-y-auto [overflow-anchor:none]"><div ref={timelineScroll.contentRef} data-enter-static={enteredWhileEventsLoading ? '' : undefined} className={`relative ${enteredWhileEventsLoading ? '' : 'ui-timeline-fade'} mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6 sm:py-8 ${shareSelectMode ? 'pb-24 sm:pb-24' : ''} ${!events.isPending && !timeline.length ? 'flex min-h-full flex-col justify-center' : ''}`}>
@@ -3781,7 +3890,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               </button>
             </div>
             : <div className="border-t border-zinc-200 bg-white/75 px-4 py-3 text-center text-xs text-zinc-500">{L("该会话已归档，仅支持查看。", "This session is archived and read-only.")}</div>
-        : <Composer sessionId={session.id} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : (orchestratorMode === 'on' || orchestratorMode === 'once') ? { placeholder: <SuperagentPlaceholder mode={orchestratorMode}/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} hasContext={quoteDrafts.length > 0 || workstreamMentions.length > 0} phoneKeyboardOpen={Boolean(phoneCallbacks?.keyboardOpen)} aboveSlot={isPhoneShell ? phoneInboxCapsule : (inboxCapsuleVisible ? <DecisionInboxCapsule activeCount={decisionInbox.active.length} readyCount={decisionInbox.ready.length} sending={decisionInbox.batch.isPending} onOpen={() => setInboxOpen(true)} onSend={() => sendInboxCards(decisionInbox.ready)}/> : undefined)} contextSlot={<MultiQuoteSlot drafts={quoteDrafts} mentions={workstreamMentions} flashId={quoteFlashId} activeDraftId={activeAnnotationId} focusRequest={focusQuoteRequest} onChange={setQuoteDrafts} onReorder={handleReorderQuoteDrafts} onRemoveReference={handleRemoveQuoteReference} onLocateInline={handleLocateInlineAnnotation} onMentionsChange={setWorkstreamMentions} onFocusEditor={() => composerTextarea.current?.focus()} onSubmit={() => submit(composerTextarea.current?.getValue() ?? prompt)} onCleared={previous => { setActiveAnnotationId(undefined); hubToast.show(L(`已清空 ${previous.length} 段引用`, `Cleared ${previous.length} quotes`), { undo: () => setQuoteDrafts(previous) }); }}/>} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={resolvedCurrentModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
+        : <Composer sessionId={session.id} sshHost={session.sshHost} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : (orchestratorMode === 'on' || orchestratorMode === 'once') ? { placeholder: <SuperagentPlaceholder mode={orchestratorMode}/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} hasContext={quoteDrafts.length > 0 || workstreamMentions.length > 0} phoneKeyboardOpen={Boolean(phoneCallbacks?.keyboardOpen)} aboveSlot={isPhoneShell ? phoneInboxCapsule : (inboxCapsuleVisible ? <DecisionInboxCapsule activeCount={decisionInbox.active.length} readyCount={decisionInbox.ready.length} sending={decisionInbox.batch.isPending} onOpen={() => setInboxOpen(true)} onSend={() => sendInboxCards(decisionInbox.ready)}/> : undefined)} contextSlot={<MultiQuoteSlot drafts={quoteDrafts} mentions={workstreamMentions} flashId={quoteFlashId} activeDraftId={activeAnnotationId} focusRequest={focusQuoteRequest} onChange={setQuoteDrafts} onReorder={handleReorderQuoteDrafts} onRemoveReference={handleRemoveQuoteReference} onLocateInline={handleLocateInlineAnnotation} onMentionsChange={setWorkstreamMentions} onFocusEditor={() => composerTextarea.current?.focus()} onSubmit={() => submit(composerTextarea.current?.getValue() ?? prompt)} onCleared={previous => { setActiveAnnotationId(undefined); hubToast.show(L(`已清空 ${previous.length} 段引用`, `Cleared ${previous.length} quotes`), { undo: () => setQuoteDrafts(previous) }); }}/>} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={resolvedCurrentModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
         </div>
         {!isPhoneShell && inboxEnabled && inboxOpen && (
           <DecisionInboxPanel
@@ -3802,7 +3911,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
 
     {syncToast.toast}
     {hubToast.node}
-    <ConfirmDialog open={archiveConfirm} tone="danger" title={L("归档此会话？", "Archive this session?")} description={L("归档后会话将变为只读且无法恢复。历史消息和执行记录会保留在归档列表中。", "Archived sessions become read-only and cannot be unarchived. History remains in the Archive list.")} confirmLabel={L("确认归档", "Archive")} busy={archive.isPending} error={archive.error?.message} onCancel={() => { if (!archive.isPending) setArchiveConfirm(false); }} onConfirm={() => archive.mutate()}/>
+    <ConfirmDialog open={archiveConfirm} tone="danger" title={L("归档此会话？", "Archive this session?")} description={session.sshHost ? L(`归档将立即终止远端主机「${session.sshHost}」上的会话进程，会话变为只读且无法恢复。仅关闭或重启本地 AgentDock 不会中断远端任务。`, `Archiving will terminate the remote process on "${session.sshHost}" and make this session read-only. Simply closing or restarting local AgentDock keeps remote tasks running.`) : L("归档后会话将变为只读且无法恢复。历史消息和执行记录会保留在归档列表中。", "Archived sessions become read-only and cannot be unarchived. History remains in the Archive list.")} confirmLabel={L("确认归档", "Archive")} busy={archive.isPending} error={archive.error?.message} onCancel={() => { if (!archive.isPending) setArchiveConfirm(false); }} onConfirm={() => archive.mutate()}/>
     <ConfirmDialog open={mainArchiveBlocked} tone="warning" title={L("主会话不能直接归档", "Main Session Cannot Be Archived Directly")} description={L("主会话还在岗，归档后会停掉对话，也不能再发起交接。请先「退休并交接」：交接完成后旧主会话会自动归档，新主会话会收到完整交接包。如果只是想暂时停下，可以在设置里「让它休息」。", "The main session is active. Please use \"Retire & Hand Over\" first so the previous main session archives automatically once the new one receives the full handover package. To pause temporarily, use \"Put to rest\" in Settings.")}
       confirmLabel={L("去交接 / 退休", "Retire / Hand Over")}
       onCancel={() => setMainArchiveBlocked(false)}
