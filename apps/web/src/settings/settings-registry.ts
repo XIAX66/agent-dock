@@ -78,6 +78,8 @@ export interface SettingsNavigationTarget {
   category: SettingsCategoryId;
   /** 可选：自动平滑滚动并轻高亮对应的平铺区块。 */
   section?: SettingsSectionId;
+  /** 可选：目标分类内部的视图子页（如飞书机器人内的 `'reaction-trigger'`）。 */
+  subTab?: string;
 }
 
 export interface SettingsCategoryMeta {
@@ -1084,7 +1086,7 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     id: 'lark-bot-reaction-confirmation',
     kind: 'field',
     titleBi: ['飞书机器人表情回应与交互确认范围（#76）', 'Lark Bot Emoji Reactions & Confirmation Scope'],
-    descriptionBi: ['配置收到消息贴表情、机器人消息/交互卡表情确认范围与文字回执（与分身表情触发任务区分）', 'Configure ack reactions, confirmation scope on bot messages/cards, and confirmation replies'],
+    descriptionBi: ['配置收到消息贴表情、机器人消息/交互卡表情确认范围与文字回执（与全局表情触发任务区分）', 'Configure ack reactions, confirmation scope on bot messages/cards, and confirmation replies (separate from global Emoji Trigger)'],
     breadcrumbBi: ['飞书机器人 › 第 1 步 › 回复风格与过程同步', 'Lark Bots › Step 1 › Display & Reactions'],
     category: 'lark',
     step: 1,
@@ -1092,6 +1094,52 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     expandAdvancedGroup: 'lark-display-advanced',
     inAdvanced: true,
     keywords: ['表情回应', '表情确认', '交互卡确认', '待确认卡片', 'biaoqingqueren', 'biaoqinghuiying', 'reactionResponseEnabled', 'reactionConfirmation', 'pending_only', 'bot_messages', 'ackReply']
+  },
+  {
+    id: 'lark-reaction-trigger',
+    kind: 'field',
+    titleBi: ['表情触发任务（给消息贴 OK 等表情自动派活）', 'Emoji Reaction Trigger (Auto-Run Tasks on Emoji)'],
+    descriptionBi: ['在飞书机器人全局策略中开启表情触发，给任意飞书消息贴指定表情即可拉起 AI 处理', 'Enable Emoji Trigger in Lark Bots shared policy to dispatch AI turns on any reacted message'],
+    breadcrumbBi: ['飞书机器人 › 表情触发', 'Lark Bots › Emoji Trigger'],
+    category: 'lark',
+    subTab: 'reaction-trigger',
+    fieldAnchor: 'reaction-trigger-enabled',
+    keywords: ['表情', '表情触发', '贴表情', 'reaction', 'ok表情', '点赞触发', '派活', 'biaoqing', 'biaoqingchufa', 'tiebiaoqing', 'bq', 'bqcf', 'emoji', 'reactionTriggerEnabled', 'reactionTriggerEmoji', 'trigger', '飞书机器人表情']
+  },
+  {
+    id: 'lark-reaction-reply',
+    kind: 'field',
+    titleBi: ['表情触发结果发回飞书（回复发回飞书开关）', 'Send Reaction Trigger Replies Back to Lark'],
+    descriptionBi: ['控制表情触发执行完成后，是否由绑定机器人将 AI 回答直接回复回原飞书消息或话题', 'Control whether results from emoji-triggered tasks are posted back to the Lark message/thread via the bound bot'],
+    breadcrumbBi: ['飞书机器人 › 表情触发', 'Lark Bots › Emoji Trigger'],
+    category: 'lark',
+    subTab: 'reaction-trigger',
+    fieldAnchor: 'reaction-reply-enabled',
+    keywords: ['回复发回飞书', '表情回复', '发回飞书', '表情结果', 'fahui', 'huifufahui', 'reactionReplyEnabled', 'reactionReplyMode', 'reply back']
+  },
+  {
+    id: 'lark-reaction-bots',
+    kind: 'field',
+    titleBi: ['表情触发绑定监听机器人与多机器人定向仲裁', 'Emoji Trigger Listener Bot Binding & Multi-Bot Direction'],
+    descriptionBi: ['显式指定由哪个本机飞书机器人接收表情事件、是否隐式定向响应及同群多机器人选择卡仲裁', 'Bind which local Lark Bot listens for reactions, enable implicit bot direction, and configure multi-bot arbitration'],
+    breadcrumbBi: ['飞书机器人 › 表情触发 › 绑定监听机器人', 'Lark Bots › Emoji Trigger › Bound Listener Bot'],
+    category: 'lark',
+    subTab: 'reaction-trigger',
+    fieldAnchor: 'reaction-trigger-bots',
+    keywords: ['绑定机器人', '监听机器人', '多机器人', '定向', '隐式定向', '仲裁', '选机器人', 'bangdingjiqiren', 'duojiqiren', 'dingxiang', 'reactionTriggerBotAppIds', 'reactionTriggerTargetScope', 'reactionTriggerDirected', 'reactionTriggerMultiBotMode', 'own_bot_messages', 'all_messages']
+  },
+  {
+    id: 'lark-reaction-diagnostics',
+    kind: 'field',
+    titleBi: ['表情触发路由、会话复用粒度（按群/话题/消息）与实时诊断', 'Reaction Trigger Route, Session Scope & Live Diagnostics'],
+    descriptionBi: ['配置表情触发进主会话还是独立轮次、会话复用粒度、多机器人定向规则以及排查 Bot 群覆盖与逐应用诊断', 'Tune reaction route, session scope (chat/thread/message), multi-bot direction, and inspect group coverage & per-app diagnostics'],
+    breadcrumbBi: ['飞书机器人 › 表情触发 › 路由与诊断', 'Lark Bots › Emoji Trigger › Routing & Diagnostics'],
+    category: 'lark',
+    subTab: 'reaction-trigger',
+    fieldAnchor: 'reaction-trigger-advanced',
+    expandAdvancedGroup: 'reaction-trigger-advanced',
+    inAdvanced: true,
+    keywords: ['表情诊断', '表情路由', '话题隔离', '按群', '按话题', '按消息', '群覆盖', '多机器人定向', 'reactionSessionScope', 'reactionTriggerRoute', 'reactionTriggerTargetScope', 'diagnostics', 'biaoqingzhenduan']
   },
   {
     id: 'lark-bot-group-session-scope',
@@ -1173,52 +1221,6 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     subTab: 'settings',
     fieldAnchor: 'reply-forward-mode',
     keywords: ['仅发终稿', '回复转发', '谁来回', '不在飞书回复', '过程文本', '流式', 'zhonggao', 'huifuzhuanfa', 'replyForwardMode', 'final_only', 'forward']
-  },
-  {
-    id: 'avatar-reaction-trigger',
-    kind: 'field',
-    titleBi: ['表情触发任务（给消息贴 OK 等表情自动派活）', 'Emoji Reaction Trigger (Auto-Run Tasks on Emoji)'],
-    descriptionBi: ['给任意飞书消息贴指定表情即可拉起 AI 处理（需至少 1 个在线飞书 Bot 接收事件）', 'React to any Lark message with an emoji to trigger an AI task (requires an online Lark Bot)'],
-    breadcrumbBi: ['AI 飞书分身 › 设置 › 表情触发快捷卡', 'Lark Avatar › Settings › Emoji Trigger'],
-    category: 'lark-avatar',
-    subTab: 'settings',
-    fieldAnchor: 'reaction-trigger-enabled',
-    keywords: ['表情', '表情触发', '贴表情', 'reaction', 'ok表情', '点赞触发', '派活', 'biaoqing', 'biaoqingchufa', 'tiebiaoqing', 'bq', 'bqcf', 'emoji', 'reactionTriggerEnabled', 'reactionTriggerEmoji', 'trigger']
-  },
-  {
-    id: 'avatar-reaction-reply',
-    kind: 'field',
-    titleBi: ['表情触发结果发回飞书（回复发回飞书开关）', 'Send Reaction Trigger Replies Back to Lark'],
-    descriptionBi: ['控制表情触发执行完成后，是否将 AI 回答直接回复回原飞书消息或话题', 'Control whether results from emoji-triggered tasks are posted back to the Lark message/thread'],
-    breadcrumbBi: ['AI 飞书分身 › 设置 › 表情触发快捷卡', 'Lark Avatar › Settings › Emoji Trigger'],
-    category: 'lark-avatar',
-    subTab: 'settings',
-    fieldAnchor: 'reaction-reply-enabled',
-    keywords: ['回复发回飞书', '表情回复', '发回飞书', '表情结果', 'fahui', 'huifufahui', 'reactionReplyEnabled', 'reactionReplyMode', 'reply back']
-  },
-  {
-    id: 'avatar-reaction-bots',
-    kind: 'field',
-    titleBi: ['表情触发绑定监听机器人与多机器人定向仲裁', 'Emoji Trigger Listener Bot Binding & Multi-Bot Direction'],
-    descriptionBi: ['显式指定由哪个本机飞书机器人接收表情事件、是否隐式定向响应及同群多机器人选择卡仲裁', 'Bind which local Lark Bot listens for reactions, enable implicit bot direction, and configure multi-bot arbitration'],
-    breadcrumbBi: ['AI 飞书分身 › 设置 › 表情触发任务', 'Lark Avatar › Settings › Emoji Trigger'],
-    category: 'lark-avatar',
-    subTab: 'settings',
-    fieldAnchor: 'reaction-trigger-bots',
-    keywords: ['绑定机器人', '监听机器人', '多机器人', '定向', '隐式定向', '仲裁', '选机器人', 'bangdingjiqiren', 'duojiqiren', 'dingxiang', 'reactionTriggerBotAppIds', 'reactionTriggerTargetScope', 'reactionTriggerDirected', 'reactionTriggerMultiBotMode', 'own_bot_messages', 'all_messages']
-  },
-  {
-    id: 'avatar-reaction-diagnostics',
-    kind: 'field',
-    titleBi: ['表情触发路由、会话复用粒度（按群/话题/消息）与实时诊断', 'Reaction Trigger Route, Session Scope & Live Diagnostics'],
-    descriptionBi: ['配置表情触发进主会话还是独立轮次、会话复用粒度、多机器人定向规则以及排查 Bot 群覆盖与逐应用诊断', 'Tune reaction route, session scope (chat/thread/message), multi-bot direction, and inspect group coverage & per-app diagnostics'],
-    breadcrumbBi: ['AI 飞书分身 › 设置 › 表情触发路由与诊断', 'Lark Avatar › Settings › Reaction Diagnostics'],
-    category: 'lark-avatar',
-    subTab: 'settings',
-    fieldAnchor: 'reaction-trigger-advanced',
-    expandAdvancedGroup: 'reaction-trigger-advanced',
-    inAdvanced: true,
-    keywords: ['表情诊断', '表情路由', '话题隔离', '按群', '按话题', '按消息', '群覆盖', '多机器人定向', 'reactionSessionScope', 'reactionTriggerRoute', 'reactionTriggerTargetScope', 'diagnostics', 'biaoqingzhenduan']
   },
   {
     id: 'avatar-emoji-receipt',
@@ -1621,10 +1623,12 @@ const LEGACY_KEY_MAP: Readonly<Record<string, SettingsNavigationTarget>> = {
   assistant: { category: 'automation', section: 'assistant' },
   'task-recovery': { category: 'automation', section: 'task-recovery' },
 
-  // Old 'lark' 3 sub-tabs
+  // Old 'lark' sub-tabs & reaction trigger alias (#143)
   bots: { category: 'lark' },
   regex: { category: 'lark-regex' },
   avatar: { category: 'lark-avatar' },
+  'reaction-trigger': { category: 'lark', subTab: 'reaction-trigger' },
+  'emoji-trigger': { category: 'lark', subTab: 'reaction-trigger' },
 
   // Old Notification internal tabs
   rules: { category: 'notifications', section: 'notifications-rules' },
@@ -1661,6 +1665,7 @@ export function normalizeSettingsTarget(
         category === 'agent' ||
         category === 'automation' ||
         category === 'lark' ||
+        category === 'lark-avatar' ||
         category === 'notifications';
       if (isLegacyParent || mappedSub.category === category) {
         return mappedSub;
@@ -1690,6 +1695,45 @@ export function normalizeSettingsTarget(
   if (mappedCategory) return mappedCategory;
 
   return { category: 'general' };
+}
+
+const LEGACY_AVATAR_REACTION_ANCHORS = new Set([
+  'reaction-trigger-enabled',
+  'reaction-trigger-bots',
+  'reaction-trigger-emoji',
+  'reaction-reply-enabled',
+  'reaction-trigger-advanced',
+  'reaction-session-scope',
+  'reaction-multi-bot-direction'
+]);
+
+const LEGACY_REACTION_SUBTABS = new Set(['reaction-trigger', 'emoji-trigger']);
+
+/**
+ * 兼容旧版深链协议（Issue #143）：
+ * 凡是指向 `lark-avatar` 下的表情触发字段/折叠组，统一自动重定向到 `lark` 域的 `reaction-trigger` 视图，
+ * 保证历史深链、体检项与收藏入口升级后依然直达目标控件。
+ */
+export function normalizeSettingsDeepLink(target: SettingsDeepLinkTarget): SettingsDeepLinkTarget {
+  const isReactionTarget = Boolean(
+    (target.subTab && LEGACY_REACTION_SUBTABS.has(target.subTab))
+    || target.expandAdvancedGroup === 'reaction-trigger-advanced'
+    || (target.fieldAnchor && LEGACY_AVATAR_REACTION_ANCHORS.has(target.fieldAnchor))
+  );
+  if (target.category === 'lark-avatar' && isReactionTarget) {
+    return {
+      ...target,
+      category: 'lark',
+      subTab: 'reaction-trigger'
+    };
+  }
+  if (target.category === 'lark' && isReactionTarget && target.subTab !== 'reaction-trigger') {
+    return {
+      ...target,
+      subTab: 'reaction-trigger'
+    };
+  }
+  return target;
 }
 
 export function resolveDialogKindToSettingsTarget(

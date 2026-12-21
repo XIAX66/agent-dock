@@ -140,21 +140,28 @@ describe('lark avatar replyForwardMode options and hydration', () => {
 
     const dir = dirname(fileURLToPath(import.meta.url));
     const panelSource = readFileSync(join(dir, 'LarkAvatarPanel.tsx'), 'utf8');
+    const reactionPanelSource = readFileSync(join(dir, 'LarkReactionTriggerPanel.tsx'), 'utf8');
     // BUG-01 & BUG-02: dirty guard + remote stale banner + WS reconnect 不再踢回 overview
     expect(panelSource).toContain("useSettingsDirtyGuard('lark-avatar'");
     expect(panelSource).toContain('data-testid="lark-avatar-remote-stale-banner"');
     expect(panelSource).toContain('if (!forceNextHydrateRef.current && dirtyRef.current)');
     expect(panelSource).toContain('getLarkAvatarReplyForwardOptions(locale)');
-    expect(panelSource).toContain('getLarkAvatarReactionRouteOptions(locale)');
-    // BUG-03 & #101: 3 个折叠高级区 + 清晰区分已读回执与表情触发
-    expect(panelSource).toContain('groupId="reaction-trigger-advanced"');
+    // Issue #143: 表情触发完整编辑器与诊断已归位到 LarkReactionTriggerPanel；LarkAvatarPanel 仅保留分身高级区与只读跳转引导
+    expect(panelSource).not.toContain('groupId="reaction-trigger-advanced"');
+    expect(panelSource).not.toContain('<ReactionEmojiPicker');
+    expect(panelSource).toContain('data-testid="avatar-reaction-moved-card"');
+    expect(panelSource).toContain('data-testid="avatar-jump-lark-reaction-btn"');
     expect(panelSource).toContain('groupId="avatar-reply-advanced"');
     expect(panelSource).toContain('groupId="avatar-runtime-advanced"');
-    expect(panelSource).toContain('data-testid="avatar-reaction-bot-warning"');
-    // BUG-06: 诊断卡与链路条一键跳转修复
-    expect(panelSource).toContain('data-testid="diag-fix-lark-bot-btn"');
-    expect(panelSource).toContain('data-testid="diag-fix-adopt-main-btn"');
+    // 归位后的 LarkReactionTriggerPanel 保留完整脏状态守卫、诊断与一键修复
+    expect(reactionPanelSource).toContain("useSettingsDirtyGuard('lark-reaction-trigger'");
+    expect(reactionPanelSource).toContain('getLarkAvatarReactionRouteOptions(locale)');
+    expect(reactionPanelSource).toContain('groupId="reaction-trigger-advanced"');
+    expect(reactionPanelSource).toContain('data-testid="lark-reaction-bot-warning"');
+    expect(reactionPanelSource).toContain('data-testid="diag-fix-lark-bot-btn"');
+    expect(reactionPanelSource).toContain('data-testid="diag-fix-adopt-main-btn"');
     // BUG-10: 交互按钮零原生 title=
     expect(panelSource).not.toMatch(/<button[^>]*\btitle=/);
+    expect(reactionPanelSource).not.toMatch(/<button[^>]*\btitle=/);
   });
 });

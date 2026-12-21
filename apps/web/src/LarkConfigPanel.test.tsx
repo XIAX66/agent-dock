@@ -5,9 +5,12 @@ import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Agent, LarkConfig } from './api';
+import type { Agent, LarkAvatarConfigRecord, LarkConfig } from './api';
+import { TooltipProvider } from './HoverTooltip';
+import { I18nProvider } from './i18n';
 import { DEFAULT_LARK_TURN_SYNC } from './lark-config-form';
 import { BotAvatar } from './AgentIcon';
+import { SettingsDeepLinkProvider } from './settings/settings-context';
 import { searchSettingsItems } from './settings/settings-registry';
 
 const mockLarkConfig: LarkConfig = {
@@ -53,15 +56,79 @@ const mockLarkConfig: LarkConfig = {
   ]
 };
 
+const mockAvatarConfig: LarkAvatarConfigRecord = {
+  id: 'avatar_mock',
+  state: 'disconnected',
+  createdAt: '2026-01-01T00:00:00Z',
+  updatedAt: '2026-01-01T00:00:00Z',
+  config: {
+    region: 'feishu',
+    triggerPrefix: '/ai',
+    contextMessages: 10,
+    contextScope: 'anchor',
+    replyInTopic: true,
+    replyMode: 'direct',
+    replyForwardMode: 'final_only',
+    emojiReactions: false,
+    messageRoute: 'avatar',
+    reactionTriggerEnabled: true,
+    reactionTriggerEmoji: 'OK',
+    reactionTriggerRoute: 'main',
+    reactionTriggerIgnoreBots: true,
+    reactionTriggerBotAppIds: ['cli_sync_ui'],
+    reactionTriggerTargetScope: 'all_messages',
+    reactionTriggerDirected: true,
+    reactionTriggerMultiBotMode: 'ask',
+    reactionSessionScope: 'chat',
+    reactionReplyEnabled: true,
+    reactionReplyMode: 'reply',
+    replySignature: '',
+    agentTimeoutSeconds: 7200,
+    listening: true,
+    listenChats: [],
+    allowedSenders: [],
+    agentId: 'codex',
+    model: '',
+    reasoningEffort: '',
+    workspace: ''
+  }
+};
+
 vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>();
   return {
     ...actual,
     useQuery: (options: { queryKey: unknown[] }) => {
       const key = options.queryKey[0];
-      if (key === 'lark-config') return { data: mockLarkConfig, isLoading: false, isError: false, error: null };
-      if (key === 'system-capabilities') return { data: { workingDirectory: '/tmp', directoryPicker: false }, isLoading: false, isError: false, error: null };
-      return { data: undefined, isLoading: false, isError: false, error: null };
+      if (key === 'lark-config') return { data: mockLarkConfig, isLoading: false, isPending: false, isError: false, error: null };
+      if (key === 'lark-avatar-config') return { data: mockAvatarConfig, isLoading: false, isPending: false, isError: false, error: null };
+      if (key === 'lark-avatar-reaction-diagnostics') {
+        return {
+          data: {
+            triggers: [],
+            avatarReady: false,
+            avatarState: 'disconnected',
+            source: {
+              botConfigured: true,
+              botEnabled: 1,
+              botAppIds: ['cli_sync_ui'],
+              listenerActive: true,
+              activeAppIds: ['cli_sync_ui'],
+              listenerDisabled: false,
+              boundBotAppIds: ['cli_sync_ui'],
+              bindingState: 'bound_ready',
+              bots: [{ appId: 'cli_sync_ui', name: '小助手旧名', listening: true, activeListening: true, reactionResponseEnabled: true, bound: true, chatCount: 3 }]
+            }
+          },
+          isLoading: false,
+          isPending: false,
+          isError: false,
+          error: null,
+          refetch: vi.fn()
+        };
+      }
+      if (key === 'system-capabilities') return { data: { workingDirectory: '/tmp', directoryPicker: false }, isLoading: false, isPending: false, isError: false, error: null };
+      return { data: undefined, isLoading: false, isPending: false, isError: false, error: null };
     }
   };
 });
@@ -101,8 +168,10 @@ describe('LarkConfigPanel profile sync UI', () => {
     // 顶部链路条 + Step 1 渐进式披露折叠区 + 既有关键 data-testid 零回归
     expect(html).toContain('data-testid="settings-pipeline-strip"');
     expect(html).toContain('data-testid="lark-bot-switcher"');
+    expect(html).toContain('data-testid="lark-reaction-trigger-tab"');
     expect(html).toContain('data-testid="lark-add-bot-btn"');
     expect(html).toContain('data-testid="lark-config-footer"');
+    expect(html).not.toContain('data-testid="lark-reaction-footer"');
     expect(html).toContain('data-settings-disclosure="lark-access-advanced"');
     expect(html).toContain('data-settings-disclosure="lark-display-advanced"');
     expect(html).toContain('data-settings-disclosure="lark-superagent-advanced"');
@@ -138,9 +207,58 @@ describe('LarkConfigPanel profile sync UI', () => {
 
     expect(searchSettingsItems('sessionRoute').some(item => item.id === 'lark-bot-group-session-scope' && item.fieldAnchor === 'lark-session-route')).toBe(true);
     expect(searchSettingsItems('reactionConfirmation').some(item => item.id === 'lark-bot-reaction-confirmation' && item.expandAdvancedGroup === 'lark-display-advanced')).toBe(true);
-    expect(searchSettingsItems('reactionTriggerBotAppIds').some(item => item.id === 'avatar-reaction-bots' && item.fieldAnchor === 'reaction-trigger-bots')).toBe(true);
+    expect(
+      searchSettingsItems('reactionTriggerBotAppIds').some(
+        item =>
+          item.id === 'lark-reaction-bots' &&
+          item.category === 'lark' &&
+          item.subTab === 'reaction-trigger' &&
+          item.fieldAnchor === 'reaction-trigger-bots'
+      )
+    ).toBe(true);
     expect(source).toContain('data-settings-field="lark-session-route"');
     expect(source).toContain('data-settings-field="lark-reaction-confirmation"');
+    expect(source).toContain('data-testid="lark-jump-reaction-trigger-btn"');
+  });
+
+  it('renders the shared Emoji Trigger policy panel in Lark Bots domain without duplicate save bars and with zero CJK leaks in en-US (#143)', () => {
+    vi.stubGlobal('document', { body: {} });
+    const queryClient = new QueryClient();
+    const renderReactionView = (locale: 'zh-CN' | 'en-US') =>
+      renderToStaticMarkup(
+        <QueryClientProvider client={queryClient}>
+          <I18nProvider locale={locale}>
+            <TooltipProvider>
+              <SettingsDeepLinkProvider
+                activeCategory="lark"
+                deepLink={{ category: 'lark', subTab: 'reaction-trigger', fieldAnchor: 'reaction-trigger-enabled', nonce: 1 }}
+                navigateDeep={() => undefined}
+              >
+                <LarkConfigPanel agents={agents} onClose={() => undefined} embedded/>
+              </SettingsDeepLinkProvider>
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>
+      );
+
+    const zhHtml = renderReactionView('zh-CN');
+    expect(zhHtml).toContain('data-testid="lark-reaction-trigger-panel"');
+    expect(zhHtml).toContain('data-testid="lark-reaction-footer"');
+    expect(zhHtml).toContain('data-testid="lark-reaction-save-btn"');
+    expect(zhHtml).not.toContain('data-testid="lark-config-footer"');
+    expect(zhHtml).toContain('data-settings-field="reaction-trigger-enabled"');
+    expect(zhHtml).toContain('data-settings-field="reaction-trigger-bots"');
+    expect(zhHtml).toContain('data-settings-field="reaction-trigger-emoji"');
+    expect(zhHtml).toContain('data-settings-field="reaction-reply-enabled"');
+    expect(zhHtml).toContain('data-settings-disclosure="reaction-trigger-advanced"');
+    expect(zhHtml).toContain('全局共享策略');
+
+    const enHtml = renderReactionView('en-US');
+    expect(enHtml).toContain('data-testid="lark-reaction-trigger-panel"');
+    expect(enHtml).toContain('Shared Policy');
+    expect(enHtml).toContain('Save Policy');
+    const withoutMockBotName = enHtml.replaceAll('小助手旧名', '').replaceAll('小A同学', '');
+    expect(/[\u4e00-\u9fff]/.test(withoutMockBotName)).toBe(false);
   });
 
   it('renders BotAvatar img with the provided avatar url', () => {

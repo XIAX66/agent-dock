@@ -489,6 +489,27 @@ export function SettingsOverviewPanel({
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
+                <span className="text-zinc-500">{L('表情触发', 'Emoji Trigger')}</span>
+                <button
+                  type="button"
+                  data-testid="overview-reaction-trigger-link"
+                  onClick={() => onNavigateDeep({ category: 'lark', subTab: 'reaction-trigger', fieldAnchor: 'reaction-trigger-enabled' })}
+                  className={`truncate font-medium hover:text-accent ${
+                    avatarCfg?.reactionTriggerEnabled
+                      ? enabledBots.length > 0
+                        ? 'text-emerald-700'
+                        : 'text-amber-700'
+                      : 'text-zinc-500'
+                  }`}
+                >
+                  {avatarCfg?.reactionTriggerEnabled
+                    ? enabledBots.length > 0
+                      ? L(`已开启${avatarCfg.reactionTriggerEmoji ? ` · ${avatarCfg.reactionTriggerEmoji}` : ''}`, `On${avatarCfg.reactionTriggerEmoji ? ` · ${avatarCfg.reactionTriggerEmoji}` : ''}`)
+                      : L('已开启 · 缺在线 Bot', 'On · No active bot')
+                    : L('未开启', 'Off')}
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-zinc-500">{L('AI 飞书分身', 'Lark Avatar')}</span>
                 <button
                   type="button"

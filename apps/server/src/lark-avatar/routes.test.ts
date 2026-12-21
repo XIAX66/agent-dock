@@ -1205,4 +1205,98 @@ describe('Lark avatar routes', () => {
 
     await service.close();
   });
+
+  it('supports saving reaction trigger config from Lark Bots domain without Avatar QR login and isolates partial saves (#143)', async () => {
+    const { app } = await buildApp();
+
+    // 1. Fresh instance without Avatar QR sign-in saves ONLY reaction trigger fields
+    const savedReaction = await app.inject({
+      method: 'PUT',
+      url: '/api/lark-avatar/config',
+      payload: {
+        reactionTriggerEnabled: true,
+        reactionTriggerEmoji: 'OK',
+        reactionTriggerRoute: 'independent',
+        reactionTriggerBotAppIds: ['cli_bot_primary'],
+        reactionTriggerTargetScope: 'all_messages',
+        reactionTriggerDirected: true,
+        reactionTriggerMultiBotMode: 'first',
+        reactionSessionScope: 'thread',
+        reactionReplyEnabled: true,
+        reactionReplyMode: 'thread',
+        reactionTriggerIgnoreBots: true
+      }
+    });
+    expect(savedReaction.statusCode).toBe(200);
+    expect(savedReaction.json().config).toMatchObject({
+      reactionTriggerEnabled: true,
+      reactionTriggerEmoji: 'OK',
+      reactionTriggerRoute: 'independent',
+      reactionTriggerBotAppIds: ['cli_bot_primary'],
+      reactionTriggerMultiBotMode: 'first',
+      reactionSessionScope: 'thread',
+      reactionReplyEnabled: true,
+      reactionReplyMode: 'thread',
+      listening: true
+    });
+
+    // Status remains configured=false, connected=false so Avatar panel stays on QR connect view
+    const status = await app.inject({ method: 'GET', url: '/api/lark-avatar/status' });
+    expect(status.statusCode).toBe(200);
+    expect(status.json()).toMatchObject({ configured: false, connected: false, listening: true });
+
+    // Diagnostics endpoint works even without Avatar QR login
+    const diag = await app.inject({ method: 'GET', url: '/api/lark-avatar/reaction-diagnostics' });
+    expect(diag.statusCode).toBe(200);
+    expect(diag.json()).toMatchObject({ avatarReady: false, triggers: [] });
+
+    // 2. Saving personal Avatar fields (without reactionTrigger* fields) preserves reaction trigger config untouched
+    const savedAvatar = await app.inject({
+      method: 'PUT',
+      url: '/api/lark-avatar/config',
+      payload: {
+        triggerPrefix: '/bot',
+        replyForwardMode: 'all',
+        replySignature: '— AI Avatar',
+        messageRoute: 'main'
+      }
+    });
+    expect(savedAvatar.statusCode).toBe(200);
+    expect(savedAvatar.json().config).toMatchObject({
+      triggerPrefix: '/bot',
+      replyForwardMode: 'all',
+      replySignature: '— AI Avatar',
+      messageRoute: 'main',
+      reactionTriggerEnabled: true,
+      reactionTriggerEmoji: 'OK',
+      reactionTriggerRoute: 'independent',
+      reactionTriggerBotAppIds: ['cli_bot_primary'],
+      reactionTriggerMultiBotMode: 'first',
+      reactionSessionScope: 'thread',
+      reactionReplyEnabled: true,
+      reactionReplyMode: 'thread'
+    });
+
+    // 3. Updating reaction trigger fields again (including legacy empty botAppIds = auto all) preserves personal Avatar fields
+    const updatedReaction = await app.inject({
+      method: 'PUT',
+      url: '/api/lark-avatar/config',
+      payload: {
+        reactionTriggerEmoji: 'THUMBSUP',
+        reactionTriggerBotAppIds: []
+      }
+    });
+    expect(updatedReaction.statusCode).toBe(200);
+    expect(updatedReaction.json().config).toMatchObject({
+      triggerPrefix: '/bot',
+      replyForwardMode: 'all',
+      replySignature: '— AI Avatar',
+      messageRoute: 'main',
+      reactionTriggerEnabled: true,
+      reactionTriggerEmoji: 'THUMBSUP',
+      reactionTriggerBotAppIds: [],
+      reactionSessionScope: 'thread',
+      reactionReplyEnabled: true
+    });
+  });
 });
