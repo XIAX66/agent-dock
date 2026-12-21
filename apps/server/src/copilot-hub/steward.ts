@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process';
 import {
+  isAgentIdentityLeakAsModel,
   isReversibleStewardLog,
   isStewardProposalCard,
   isStewardSession,
   LOCAL_NODE_ID,
   now,
   RuntimeError,
+  sanitizeStewardModel,
   STEWARD_SESSION_SOURCE,
   type Session
 } from '@agent-dock/agent-dock-shared';
@@ -103,6 +105,8 @@ export type GitProbe = (cwd: string) => Promise<GitInfo | undefined>;
  */
 export interface StewardAcpAdapter {
   listAgents(): Promise<StewardAgentOption[]>;
+  /** 可选：非侵入读取指定 Agent 已缓存/配置的合法模型 ID 集合（不得触发子进程冷探测）。 */
+  getKnownModelIds?(agentId: string): Promise<readonly string[] | undefined>;
   getSession(sessionId: string): Promise<Session | undefined>;
   startSession(input: {
     agentId: string;
@@ -503,15 +507,38 @@ export class BoardStewardService {
     return Date.now() - Date.parse(createdAt) < EPHEMERAL_GRACE_MS;
   }
 
+  private async getKnownModelIdSet(agentId: string | undefined): Promise<ReadonlySet<string> | undefined> {
+    if (!agentId || !this.deps.acp?.getKnownModelIds) return undefined;
+    const ids = await this.deps.acp.getKnownModelIds(agentId).catch(() => undefined);
+    if (!ids?.length) return undefined;
+    const set = new Set(ids.map(item => item.trim()).filter(Boolean));
+    return set.size > 0 ? set : undefined;
+  }
+
+  /** 清洗持久化状态里的脏 model（如旧版本落盘的 Agent 展示名/ID 或 `'rules'`），返回是否发生清理。 */
+  private sanitizePersistedModel(
+    state: PersistedStewardState,
+    agents: readonly StewardAgentOption[],
+    validModelIds?: ReadonlySet<string>
+  ): boolean {
+    if (state.model === undefined) return false;
+    const cleaned = sanitizeStewardModel(state.model, agents, validModelIds);
+    if (cleaned === state.model) return false;
+    if (cleaned) state.model = cleaned;
+    else delete state.model;
+    return true;
+  }
+
   /**
    * 全可逆开关配置更新：
    * - 开启总开关或开启后台自动追踪必须带 `confirmed: true`；
-   * - 关闭总开关立即清零定时器并中断运行中的 ACP 轮次，同时无损保留所有事项快照、偏好与历史 Trace。
+   * - 关闭总开关立即清零定时器并中断运行中的 ACP 轮次，同时无损保留所有事项快照、偏好与历史 Trace；
+   * - 切换 Agent 时清理不兼容的旧模型/思考深度，安全归档旧托管会话，下一轮按新 Agent 惰性启动（不静默烧 Token）。
    */
   async updateConfig(patch: StewardConfigPatch): Promise<WorkstreamsSnapshot> {
-    const state = this.readState();
-    const enablingMaster = patch.enabled === true && !state.enabled;
-    const enablingAutoTrack = patch.autoTrack === true && !state.autoTrack;
+    const initial = this.readState();
+    const enablingMaster = patch.enabled === true && !initial.enabled;
+    const enablingAutoTrack = patch.autoTrack === true && !initial.autoTrack;
 
     if (enablingMaster && patch.confirmed !== true) {
       throw new RuntimeError('STEWARD_CONFIRMATION_REQUIRED', '开启看板管家需要用户明确确认（将使用所选 Agent 并消耗 Token）', 400);
@@ -520,16 +547,83 @@ export class BoardStewardService {
       throw new RuntimeError('STEWARD_CONFIRMATION_REQUIRED', '开启后台自动追踪需要用户明确确认（变更时会自动触发整理并消耗 Token）', 400);
     }
 
+    const needsAgentValidation = Boolean(
+      this.deps.acp
+      && (patch.agentId !== undefined || patch.model !== undefined || initial.model !== undefined)
+    );
+    const agents = needsAgentValidation
+      ? await this.deps.acp!.listAgents().catch(() => [] as StewardAgentOption[])
+      : [];
+    const existingSession = needsAgentValidation && initial.sessionId
+      ? await this.deps.acp!.getSession(initial.sessionId).catch(() => undefined)
+      : undefined;
+
+    // 若上方执行了异步查询，重新读取最新状态，防止并发 updateConfig 互相覆盖开关字段。
+    const state = needsAgentValidation ? this.readState() : initial;
     const turningOffMaster = patch.enabled === false && state.enabled;
     const turningOffAutoTrack = patch.autoTrack === false && state.autoTrack;
     const prevRegular = state.includeRegularSessions;
     const prevAgentId = state.agentId;
     const prevModel = state.model;
     const prevReasoningEffort = state.reasoningEffort;
+    const effectivePrevAgentId = prevAgentId ?? existingSession?.agentId ?? agents[0]?.id;
 
-    if (patch.agentId !== undefined) state.agentId = patch.agentId.trim() || undefined;
-    if (patch.model !== undefined) state.model = patch.model.trim() || undefined;
-    if (patch.reasoningEffort !== undefined) state.reasoningEffort = patch.reasoningEffort.trim() || undefined;
+    if (patch.agentId !== undefined) {
+      const nextAgentId = patch.agentId.trim() || undefined;
+      if (nextAgentId && agents.length > 0 && !agents.some(item => item.id === nextAgentId)) {
+        throw new RuntimeError('STEWARD_AGENT_NOT_FOUND', `未找到可用的 Agent：${nextAgentId}`, 400);
+      }
+      if (nextAgentId) state.agentId = nextAgentId;
+      else delete state.agentId;
+    }
+
+    const effectiveTargetAgentId = state.agentId ?? effectivePrevAgentId ?? agents[0]?.id;
+    const agentChanged = Boolean(
+      patch.agentId !== undefined
+      && effectivePrevAgentId
+      && state.agentId
+      && effectivePrevAgentId !== state.agentId
+    );
+    const knownModelIds = needsAgentValidation
+      ? await this.getKnownModelIdSet(effectiveTargetAgentId)
+      : undefined;
+
+    // 若再次经历了异步查询，同步合并最新并发开关字段，保持目标 agentId 一致。
+    if (knownModelIds !== undefined || needsAgentValidation) {
+      const latest = this.readState();
+      state.enabled = latest.enabled;
+      state.autoTrack = latest.autoTrack;
+      state.includeRegularSessions = latest.includeRegularSessions;
+      state.mode = latest.mode;
+      if (latest.confirmedAt) state.confirmedAt = latest.confirmedAt;
+    }
+
+    // 先清洗可能已落盘的历史脏 model，防止旧脏值在本次配置保存后继续残留。
+    this.sanitizePersistedModel(state, agents, knownModelIds);
+
+    if (patch.model !== undefined) {
+      const rawModel = patch.model.trim();
+      if (!rawModel || rawModel === 'rules') {
+        delete state.model;
+      } else if (isAgentIdentityLeakAsModel(rawModel, agents, knownModelIds)) {
+        throw new RuntimeError('INVALID_STEWARD_MODEL', '不能将 Agent 展示名或标识保存为模型 ID，请从该 Agent 的可用模型列表中选择', 400);
+      } else {
+        state.model = rawModel;
+      }
+    } else if (agentChanged) {
+      // 跨 Agent 切换且未同时指定目标模型时，清空旧 Agent 的模型，避免不兼容模型 ID 残留。
+      delete state.model;
+    }
+
+    if (patch.reasoningEffort !== undefined) {
+      const rawEffort = patch.reasoningEffort.trim();
+      if (rawEffort) state.reasoningEffort = rawEffort;
+      else delete state.reasoningEffort;
+    } else if (agentChanged) {
+      // 跨 Agent 切换且未同时指定思考深度时，清空旧 Agent 的思考深度。
+      delete state.reasoningEffort;
+    }
+
     if (patch.mode !== undefined) state.mode = patch.mode;
     if (patch.includeRegularSessions !== undefined) state.includeRegularSessions = patch.includeRegularSessions;
     if (patch.enabled !== undefined) state.enabled = patch.enabled;
@@ -539,17 +633,39 @@ export class BoardStewardService {
       delete state.lastError;
     }
 
-    // 更换 Agent 时安全归档旧托管会话，下一轮自动按新 Agent 启动；未换 Agent 时对在线会话热切模型/思考深度。
-    if (prevAgentId && state.agentId && prevAgentId !== state.agentId && state.sessionId) {
-      const oldSessionId = state.sessionId;
-      if (!state.ancestorSessionIds.includes(oldSessionId)) state.ancestorSessionIds.push(oldSessionId);
-      delete state.sessionId;
-      await this.deps.acp?.archiveSession(oldSessionId).catch(() => undefined);
+    // 更换 Agent 时优雅中断/归档旧托管会话并换代，下一轮自动按新 Agent 惰性启动（不静默偷跑 Token）；
+    // 未换 Agent 时对在线会话热切合法模型/思考深度。
+    if (agentChanged) {
+      this.lastAcpFingerprint = '';
+      delete state.lastError;
+      if (state.sessionId) {
+        const oldSessionId = state.sessionId;
+        if (this.syncing) {
+          this.abortRequested = true;
+          await this.deps.acp?.interrupt(oldSessionId).catch(() => undefined);
+          this.syncing = false;
+          this.currentTrigger = undefined;
+        }
+        if (!state.ancestorSessionIds.includes(oldSessionId)) state.ancestorSessionIds.push(oldSessionId);
+        delete state.sessionId;
+        state.generation += 1;
+        state.rounds = 0;
+        state.tokens = 0;
+        await this.deps.acp?.archiveSession(oldSessionId).catch(() => undefined);
+      }
     } else if (state.sessionId) {
-      if (patch.model !== undefined && state.model && state.model !== prevModel) {
-        await this.deps.acp?.setModel?.(state.sessionId, state.model).catch(error => {
-          this.deps.log?.warn(`热切管家模型失败：${error instanceof Error ? error.message : String(error)}`);
-        });
+      if (patch.model !== undefined) {
+        const resolvedAgentModel = sanitizeStewardModel(
+          agents.find(a => a.id === effectiveTargetAgentId)?.model,
+          agents,
+          knownModelIds
+        );
+        const liveTargetModel = state.model ?? resolvedAgentModel;
+        if (liveTargetModel && liveTargetModel !== prevModel) {
+          await this.deps.acp?.setModel?.(state.sessionId, liveTargetModel).catch(error => {
+            this.deps.log?.warn(`热切管家模型失败：${error instanceof Error ? error.message : String(error)}`);
+          });
+        }
       }
       if (patch.reasoningEffort !== undefined && state.reasoningEffort && state.reasoningEffort !== prevReasoningEffort) {
         await this.deps.acp?.setReasoningEffort?.(state.sessionId, state.reasoningEffort).catch(error => {
@@ -598,6 +714,16 @@ export class BoardStewardService {
         action: 'auto_track_on',
         actor: 'user',
         summary: '已开启后台自动会话追踪（可随时一键关闭）。'
+      });
+    }
+
+    if (agentChanged && !enablingMaster) {
+      const prevName = agents.find(item => item.id === effectivePrevAgentId)?.name ?? effectivePrevAgentId;
+      const nextName = agents.find(item => item.id === state.agentId)?.name ?? state.agentId;
+      this.log({
+        action: 'switch_agent',
+        actor: 'user',
+        summary: `已切换看板管家 Agent：${prevName} → ${nextName}（下一轮自动按新 Agent 启动，不静默消耗 Token）。`
       });
     }
 
@@ -750,10 +876,15 @@ export class BoardStewardService {
     if (!chosen) {
       throw new RuntimeError('STEWARD_NO_AGENT', '未找到可用的 Agent，请先在设置中启用至少一个 Agent', 409);
     }
+    const knownModelIds = await this.getKnownModelIdSet(chosen.id);
+    if (this.sanitizePersistedModel(state, agents, knownModelIds)) {
+      this.writeState(state);
+    }
+    const chosenDefaultModel = sanitizeStewardModel(chosen.model, agents, knownModelIds);
     const session = await this.deps.acp.startSession({
       agentId: chosen.id,
       cwd: this.deps.defaultCwd ?? process.cwd(),
-      ...(state.model ? { model: state.model } : chosen.model ? { model: chosen.model } : {}),
+      ...(state.model ? { model: state.model } : chosenDefaultModel ? { model: chosenDefaultModel } : {}),
       ...(state.reasoningEffort ? { reasoningEffort: state.reasoningEffort } : {}),
       systemPrompt: buildStewardSystemPrompt(),
       source: STEWARD_SESSION_SOURCE,
@@ -2111,6 +2242,20 @@ export class BoardStewardService {
     const resolvedAgent = (snap.steward.agentId ? agents.find(a => a.id === snap.steward.agentId) : undefined)
       ?? (liveSession ? agents.find(a => a.id === liveSession.agentId) : undefined)
       ?? agents[0];
+    const knownModelIds = await this.getKnownModelIdSet(resolvedAgent?.id);
+
+    // 兼容清洗 SQLite 中历史版本落盘的脏 steward.model（如 Agent 展示名 "Google Antigravity" 或 agentId），
+    // 并严禁将 resolvedAgent.name 回退成 model ID（展示名只写入 agentName）。
+    const persisted = this.readState();
+    if (this.sanitizePersistedModel(persisted, agents, knownModelIds)) {
+      this.writeState(persisted);
+    }
+    const liveMatchesAgent = Boolean(liveSession && (!resolvedAgent || liveSession.agentId === resolvedAgent.id));
+    const cleanedLiveModel = liveMatchesAgent ? sanitizeStewardModel(liveSession?.model, agents, knownModelIds) : undefined;
+    const cleanedPersistedModel = sanitizeStewardModel(persisted.model, agents, knownModelIds);
+    const cleanedAgentModel = sanitizeStewardModel(resolvedAgent?.model, agents, knownModelIds);
+    const resolvedModel = cleanedLiveModel ?? cleanedPersistedModel ?? cleanedAgentModel ?? 'rules';
+
     const sessionBusy = liveSession ? isSessionRunning(liveSession) : false;
 
     return {
@@ -2118,14 +2263,17 @@ export class BoardStewardService {
       steward: {
         ...snap.steward,
         ...(resolvedAgent ? { agentId: resolvedAgent.id, agentName: resolvedAgent.name } : {}),
-        model: liveSession?.model ?? (snap.steward.model !== 'rules' ? snap.steward.model : resolvedAgent?.model ?? resolvedAgent?.name ?? 'rules'),
-        ...(liveSession?.reasoningEffort ? { reasoningEffort: liveSession.reasoningEffort } : snap.steward.reasoningEffort ? { reasoningEffort: snap.steward.reasoningEffort } : {}),
+        model: resolvedModel,
+        ...(liveMatchesAgent && liveSession?.reasoningEffort ? { reasoningEffort: liveSession.reasoningEffort } : snap.steward.reasoningEffort ? { reasoningEffort: snap.steward.reasoningEffort } : {}),
         llm: Boolean(resolvedAgent),
         acp: true,
         syncing: snap.steward.syncing || sessionBusy,
         sessionState: !snap.steward.enabled ? 'off' : liveSession?.state ?? (snap.steward.syncing ? 'thinking' : 'idle'),
         usage,
-        availableAgents: agents
+        availableAgents: agents.map(agent => {
+          const cleanModel = sanitizeStewardModel(agent.model, agents);
+          return cleanModel ? { id: agent.id, name: agent.name, model: cleanModel } : { id: agent.id, name: agent.name };
+        })
       }
     };
   }

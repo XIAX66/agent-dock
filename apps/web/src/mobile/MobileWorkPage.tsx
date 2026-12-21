@@ -14,6 +14,7 @@ import {
   formatCompactTokens,
   groupOf,
   groupWorkstreams,
+  stewardRuntimeSummary,
   unmergedOf,
   workstreamRemoteNodes,
   type WorkstreamFilter,
@@ -69,6 +70,7 @@ export const MobileWorkPage = memo(function MobileWorkPage({
   const counts = useMemo(() => countWorkstreams(list), [list]);
   const groups = useMemo(() => groupWorkstreams(list, filter), [list, filter]);
   const todayTokens = steward?.usage.todayTotalTokens ?? 0;
+  const stewardSummary = steward ? stewardRuntimeSummary(steward, L) : undefined;
 
   const handleApplyProposal = (proposal: StewardActionProposal, input: StewardApplyProposalInput) => {
     hub.applyProposal.mutate({ id: proposal.id, ...input }, {
@@ -333,7 +335,7 @@ export const MobileWorkPage = memo(function MobileWorkPage({
               <i aria-hidden="true" className="ui-hub-breathe h-2 w-2 shrink-0 rounded-full bg-zinc-500"/>
               <span className="ui-hub-shimmer min-w-0 flex-1 truncate font-medium">
                 {L('管家梳理中', 'Steward syncing')}
-                {steward.agentName ? ` · ${steward.agentName}` : ''}
+                {stewardSummary ? ` · ${stewardSummary.agentLabel}${stewardSummary.modelLabel ? ` · ${stewardSummary.modelLabel}` : ''}` : ''}
               </span>
               {todayTokens > 0 && (
                 <span className="shrink-0 tabular-nums text-zinc-400">{formatCompactTokens(todayTokens)} tok</span>

@@ -20,6 +20,7 @@ import {
 } from './port-ownership.js';
 import { SelfUpdateService } from './self-update.js';
 import { buildApp } from './app.js';
+import { getCachedAgentModels } from './agent-models.js';
 import { createHandoverLookup, createLarkSessionBindingLookup } from './lark/handover-binding.js';
 import { getSessionReplyMode, LarkAgentToolCapabilityRegistry, LarkAgentToolsService, loadOrCreateGroupToolsSigningSecret, resolveActiveLarkReplyContextWithMode } from './lark/agent-tools.js';
 import { LarkTurnTracker } from './lark/turn-tracker.js';
@@ -471,6 +472,19 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
         listAgents: async () => (await repos.agents.list())
           .filter(agent => !agent.disabled)
           .map(agent => ({ id: agent.id, name: agent.name, ...(agent.model ? { model: agent.model } : {}) })),
+        getKnownModelIds: async agentId => {
+          const agent = (await repos.agents.list()).find(item => item.id === agentId);
+          if (!agent) return undefined;
+          const cached = getCachedAgentModels(agent);
+          const ids = new Set<string>();
+          for (const item of cached?.models ?? []) {
+            if (item.id) ids.add(item.id);
+          }
+          for (const extra of agent.extraModels ?? []) {
+            if (extra) ids.add(extra);
+          }
+          return ids.size > 0 ? [...ids] : undefined;
+        },
         getSession: sessionId => runtime.getSession(sessionId),
         startSession: async input => {
           const created = await runtime.start({

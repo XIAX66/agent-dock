@@ -13,7 +13,7 @@ import type { WorkstreamsController } from '../copilot-hub/useWorkstreams';
 import { StewardComposer } from '../copilot-hub/StewardComposer';
 import { StewardProposalCard } from '../copilot-hub/StewardProposalCard';
 import { StewardSessionTrace } from '../copilot-hub/StewardSessionTrace';
-import { formatCompactTokens, logVerb, stewardModelLabel } from '../copilot-hub/workstream-model';
+import { formatCompactTokens, logVerb, stewardRuntimeSummary } from '../copilot-hub/workstream-model';
 import { useMobileSheetStore } from './sheet-store';
 
 function clock(iso: string) {
@@ -51,8 +51,10 @@ export const MobileStewardPage = memo(function MobileStewardPage({
   );
 
   useEffect(() => {
-    if (!selectedAgentId && steward.availableAgents[0]?.id) {
-      setSelectedAgentId(steward.agentId ?? steward.availableAgents[0].id);
+    if (steward.agentId) {
+      setSelectedAgentId(steward.agentId);
+    } else if (!selectedAgentId && steward.availableAgents[0]?.id) {
+      setSelectedAgentId(steward.availableAgents[0].id);
     }
   }, [selectedAgentId, steward.agentId, steward.availableAgents]);
 
@@ -60,7 +62,7 @@ export const MobileStewardPage = memo(function MobileStewardPage({
   const lastSyncLabel = steward.lastSyncAt
     ? formatLocalizedRelativeTime(steward.lastSyncAt, Date.now(), locale)
     : L('尚未梳理', 'Never synced');
-  const activeAgentLabel = steward.agentName ?? steward.agentId ?? stewardModelLabel(steward.model, steward.llm, L);
+  const runtimeSummary = stewardRuntimeSummary(steward, L);
 
   const handleApplyProposal = (proposal: StewardActionProposal, input: StewardApplyProposalInput) => {
     hub.applyProposal.mutate({ id: proposal.id, ...input }, {
@@ -82,7 +84,8 @@ export const MobileStewardPage = memo(function MobileStewardPage({
 
   const handleDismissProposal = (proposal: StewardActionProposal) => {
     hub.dismissProposal.mutate({ id: proposal.id }, {
-      onSuccess: () => onToast(L('已暂不执行建议', 'Proposal dismissed'))
+      onSuccess: () => onToast(L('已暂不执行建议', 'Proposal dismissed')),
+      onError: error => onToast(error instanceof Error ? error.message : String(error))
     });
   };
 
@@ -104,7 +107,8 @@ export const MobileStewardPage = memo(function MobileStewardPage({
           onClick={() => {
             if (steward.syncing) {
               hub.stop.mutate(undefined, {
-                onSuccess: () => onToast(L('已停止本次管家运行', 'Stopped steward run'))
+                onSuccess: () => onToast(L('已停止本次管家运行', 'Stopped steward run')),
+                onError: error => onToast(error instanceof Error ? error.message : String(error))
               });
             } else {
               hub.sync.mutate(undefined, {
@@ -125,8 +129,12 @@ export const MobileStewardPage = memo(function MobileStewardPage({
             proposals={proposals}
             mobileHold
             onRequestEnable={() => openConfirmEnableSheet()}
-            onSyncNow={() => hub.sync.mutate()}
-            onStopRun={() => hub.stop.mutate()}
+            onSyncNow={() => hub.sync.mutate(undefined, {
+              onError: error => onToast(error instanceof Error ? error.message : String(error))
+            })}
+            onStopRun={() => hub.stop.mutate(undefined, {
+              onError: error => onToast(error instanceof Error ? error.message : String(error))
+            })}
             onApplyProposal={handleApplyProposal}
             onDismissProposal={handleDismissProposal}
             applyingProposalId={hub.applyProposal.isPending ? hub.applyProposal.variables?.id : undefined}
@@ -156,13 +164,15 @@ export const MobileStewardPage = memo(function MobileStewardPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [steward.syncing, steward.generation, steward.usage.todayTotalTokens, proposals.length]);
 
-  const openConfirmEnableSheet = () => {
-    let localAgent = selectedAgentId || steward.availableAgents[0]?.id || '';
+  const openConfirmEnableSheet = (options?: { autoTrack?: boolean }) => {
+    let localAgent = steward.agentId || selectedAgentId || steward.availableAgents[0]?.id || '';
     let localIncludeRegular = steward.includeRegularSessions;
+    const defaultAutoTrack = options?.autoTrack === true;
 
     const EnableConfirmBody = () => {
       const [agentVal, setAgentVal] = useState(localAgent);
       const [includeReg, setIncludeReg] = useState(localIncludeRegular);
+      const [enableAutoTrack, setEnableAutoTrack] = useState(defaultAutoTrack);
       return (
         <div data-testid="mobile-steward-confirm-body" className="space-y-4 pb-2">
           <ul className="m-0 list-none space-y-2.5 p-0 text-[14px] leading-[1.5] text-zinc-700">
@@ -274,6 +284,17 @@ export const MobileStewardPage = memo(function MobileStewardPage({
             <span>{L('同时纳管普通会话列表（独立于主会话模式）', 'Also track ordinary sessions (decoupled from main session)')}</span>
           </label>
 
+          <label className="flex min-h-[44px] items-center gap-3 rounded-xl bg-zinc-100/80 px-3 py-2 text-[14px] text-zinc-800">
+            <input
+              type="checkbox"
+              data-testid="mobile-steward-enable-autotrack-checkbox"
+              checked={enableAutoTrack}
+              onChange={event => setEnableAutoTrack(event.target.checked)}
+              className="h-4 w-4 accent-zinc-900"
+            />
+            <span>{L('同时开启后台自动会话追踪（变更时自动梳理）', 'Also enable background auto-tracking')}</span>
+          </label>
+
           <div className="flex gap-2.5 pt-1">
             <button
               type="button"
@@ -291,12 +312,15 @@ export const MobileStewardPage = memo(function MobileStewardPage({
                   enabled: true,
                   confirmed: true,
                   includeRegularSessions: includeReg,
+                  ...(enableAutoTrack ? { autoTrack: true, mode: 'hybrid' as const } : {}),
                   ...(agentVal ? { agentId: agentVal } : {})
                 }, {
                   onSuccess: () => {
                     useMobileSheetStore.getState().closeSheet();
                     onToast(
-                      L('管家已开启（默认仅手动，随时可关）', 'Steward enabled (manual only, reversible)'),
+                      enableAutoTrack
+                        ? L('管家与后台自动追踪已开启（随时可关）', 'Steward & auto-tracking enabled (reversible)')
+                        : L('管家已开启（默认仅手动，随时可关）', 'Steward enabled (manual only, reversible)'),
                       () => hub.updateConfig.mutate({ enabled: false })
                     );
                   },
@@ -305,7 +329,7 @@ export const MobileStewardPage = memo(function MobileStewardPage({
               }}
               className="h-[46px] flex-1 rounded-2xl bg-accent text-[15px] font-semibold text-accent-fg active:opacity-85 disabled:opacity-45"
             >
-              {L('确认开启', 'Confirm & Enable')}
+              {enableAutoTrack ? L('确认一并开启', 'Enable Both') : L('确认开启', 'Confirm & Enable')}
             </button>
           </div>
         </div>
@@ -372,7 +396,8 @@ export const MobileStewardPage = memo(function MobileStewardPage({
                       L('已开启后台自动追踪', 'Auto-tracking enabled'),
                       () => hub.updateConfig.mutate({ autoTrack: false })
                     );
-                  }
+                  },
+                  onError: error => onToast(error instanceof Error ? error.message : String(error))
                 });
               }}
               className="h-[46px] flex-1 rounded-2xl bg-accent text-[15px] font-semibold text-accent-fg"
@@ -398,7 +423,8 @@ export const MobileStewardPage = memo(function MobileStewardPage({
         onSuccess: () => onToast(
           L('管家已关闭 · 0 后台消耗', 'Steward off · 0 background burn'),
           () => openConfirmEnableSheet()
-        )
+        ),
+        onError: error => onToast(error instanceof Error ? error.message : String(error))
       });
     } else {
       openConfirmEnableSheet();
@@ -406,10 +432,14 @@ export const MobileStewardPage = memo(function MobileStewardPage({
   };
 
   const handleToggleAutoTrack = () => {
-    if (!steward.enabled) return;
+    if (!steward.enabled) {
+      openConfirmEnableSheet({ autoTrack: true });
+      return;
+    }
     if (steward.autoTrack) {
       hub.updateConfig.mutate({ autoTrack: false }, {
-        onSuccess: () => onToast(L('已切回仅手动触发', 'Switched back to manual only'))
+        onSuccess: () => onToast(L('已切回仅手动触发', 'Switched back to manual only')),
+        onError: error => onToast(error instanceof Error ? error.message : String(error))
       });
     } else {
       openConfirmAutoTrackSheet();
@@ -424,13 +454,15 @@ export const MobileStewardPage = memo(function MobileStewardPage({
           ? L('已开启普通会话纳管', 'Regular sessions tracking on')
           : L('已关闭普通会话纳管（历史无损保留）', 'Regular sessions tracking off (history preserved)'),
         () => hub.updateConfig.mutate({ includeRegularSessions: !nextVal })
-      )
+      ),
+      onError: error => onToast(error instanceof Error ? error.message : String(error))
     });
   };
 
   const toggleLog = (entry: StewardLogEntry) => {
     hub.toggleLog.mutate(entry.id, {
-      onSuccess: () => onToast(entry.revertedAt ? L('已恢复变更', 'Change restored') : L('已撤销此次改动', 'Change undone'))
+      onSuccess: () => onToast(entry.revertedAt ? L('已恢复变更', 'Change restored') : L('已撤销此次改动', 'Change undone')),
+      onError: error => onToast(error instanceof Error ? error.message : String(error))
     });
   };
 
@@ -451,7 +483,7 @@ export const MobileStewardPage = memo(function MobileStewardPage({
         <span className="pointer-events-none absolute inset-x-24 truncate text-center text-[15.5px] font-semibold text-zinc-900">
           {L('看板管家', 'Board Steward')}
         </span>
-        {steward.enabled && (
+        {(steward.enabled || Boolean(steward.sessionId)) && (
           <button
             type="button"
             data-testid="mobile-steward-open-trace-top"
@@ -479,16 +511,64 @@ export const MobileStewardPage = memo(function MobileStewardPage({
               </p>
               <div className="mt-2.5 flex flex-wrap gap-3 text-[12.5px] tabular-nums text-zinc-500">
                 <span>{L('当前后台消耗：0 token', 'Background burn: 0 tokens')}</span>
-                <span>{L(`Agent：${activeAgentLabel}`, `Agent: ${activeAgentLabel}`)}</span>
+                <span>{L(`Agent：${runtimeSummary.agentLabel}`, `Agent: ${runtimeSummary.agentLabel}`)}</span>
+                {runtimeSummary.modelLabel && (
+                  <span>{L(`模型：${runtimeSummary.modelLabel}`, `Model: ${runtimeSummary.modelLabel}`)}</span>
+                )}
               </div>
               <button
                 type="button"
                 data-testid="mobile-steward-enable-btn"
-                onClick={openConfirmEnableSheet}
+                onClick={() => openConfirmEnableSheet()}
                 className="mt-4 h-[46px] w-full rounded-2xl bg-accent text-[15.5px] font-semibold text-accent-fg active:opacity-85"
               >
                 {L('开启管家…', 'Enable Steward…')}
               </button>
+            </div>
+
+            <div className="mt-5 text-[13px] font-medium text-zinc-400">
+              {L('前置开关（开启管家后生效）', 'Requires enabling Steward')}
+            </div>
+            <div className="mt-1 divide-y divide-zinc-200/70">
+              <div className="flex min-h-[60px] items-center gap-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[14.5px] font-medium text-zinc-700">
+                    {L('后台自动会话追踪', 'Background auto-tracking')}
+                  </div>
+                  <div className="mt-0.5 text-[12.5px] leading-[1.4] text-zinc-400">
+                    {L('需先启用看板管家 · 点击可一步确认一并开启', 'Requires enabling Steward · tap to confirm enabling both')}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={false}
+                  aria-label={L('切换后台自动会话追踪（需先开启管家）', 'Toggle background auto-tracking (requires enabling Steward)')}
+                  data-testid="mobile-steward-off-autotrack-switch"
+                  onClick={() => openConfirmEnableSheet({ autoTrack: true })}
+                  className="ui-phone-switch opacity-75"
+                />
+              </div>
+              <div className="flex min-h-[60px] items-center gap-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[14.5px] font-medium text-zinc-800">
+                    {L('纳管普通会话列表', 'Track ordinary session list')}
+                  </div>
+                  <div className="mt-0.5 text-[12.5px] leading-[1.4] text-zinc-500">
+                    {L('解耦主会话模式，提前开启后启用管家即可直接整理普通会话', 'Decoupled from main-session mode; ready as soon as Steward is enabled')}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={steward.includeRegularSessions}
+                  aria-label={L('切换纳管普通会话列表', 'Toggle ordinary sessions tracking')}
+                  data-testid="mobile-steward-off-regular-switch"
+                  disabled={hub.updateConfig.isPending}
+                  onClick={handleToggleRegular}
+                  className="ui-phone-switch disabled:opacity-45"
+                />
+              </div>
             </div>
 
             <div className="mt-6 text-[13px] font-medium text-zinc-400">
@@ -517,8 +597,10 @@ export const MobileStewardPage = memo(function MobileStewardPage({
                   <div className="text-[17px] font-semibold text-zinc-900">
                     {L('管家已开启', 'Steward active')}
                   </div>
-                  <div className="mt-0.5 text-[13px] text-zinc-500">
-                    {activeAgentLabel} · Gen {steward.generation} ·{' '}
+                  <div data-testid="mobile-steward-subtitle" className="mt-0.5 text-[13px] text-zinc-500">
+                    {runtimeSummary.agentLabel}
+                    {runtimeSummary.modelLabel ? ` · ${runtimeSummary.modelLabel}` : ''}
+                    {' · '}Gen {steward.generation} ·{' '}
                     {steward.syncing ? (
                       <span className="ui-hub-shimmer font-medium text-zinc-700">{L('梳理中', 'Syncing')}</span>
                     ) : lastSyncLabel}
@@ -551,7 +633,8 @@ export const MobileStewardPage = memo(function MobileStewardPage({
                     data-testid="mobile-steward-stop-btn"
                     disabled={hub.stop.isPending}
                     onClick={() => hub.stop.mutate(undefined, {
-                      onSuccess: () => onToast(L('已停止本次梳理', 'Stopped steward run'))
+                      onSuccess: () => onToast(L('已停止本次梳理', 'Stopped steward run')),
+                      onError: error => onToast(error instanceof Error ? error.message : String(error))
                     })}
                     className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-red-300 bg-red-50 text-[13.5px] font-medium text-red-700 active:opacity-80 dark:border-red-500/40 dark:bg-red-500/15 dark:text-red-300"
                   >
@@ -577,7 +660,8 @@ export const MobileStewardPage = memo(function MobileStewardPage({
                   type="button"
                   disabled={hub.regenerate.isPending}
                   onClick={() => hub.regenerate.mutate(undefined, {
-                    onSuccess: () => onToast(L('已静默换代，偏好与事项完整保留', 'Rotated silently; state preserved'))
+                    onSuccess: () => onToast(L('已静默换代，偏好与事项完整保留', 'Rotated silently; state preserved')),
+                    onError: error => onToast(error instanceof Error ? error.message : String(error))
                   })}
                   className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-zinc-200 px-3 text-[13.5px] font-medium text-zinc-800 active:bg-zinc-100 disabled:opacity-45"
                 >
@@ -699,7 +783,8 @@ export const MobileStewardPage = memo(function MobileStewardPage({
                       <button
                         type="button"
                         onClick={() => hub.deletePref.mutate(pref.id, {
-                          onSuccess: () => onToast(L('已删除偏好', 'Preference removed'))
+                          onSuccess: () => onToast(L('已删除偏好', 'Preference removed')),
+                          onError: error => onToast(error instanceof Error ? error.message : String(error))
                         })}
                         aria-label={L('删除偏好', 'Delete preference')}
                         className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-zinc-400 active:bg-zinc-100"

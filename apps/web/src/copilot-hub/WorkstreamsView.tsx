@@ -26,6 +26,7 @@ import {
   isMine,
   mentionFromWorkstream,
   sessionStateLabel,
+  stewardRuntimeSummary,
   taskStateLabel,
   unmergedOf,
   workstreamRemoteNodes,
@@ -116,6 +117,7 @@ export function WorkstreamsView({
   );
   const pendingProposalCount = pendingProposals.length;
   const todayTokens = steward?.usage.todayTotalTokens ?? 0;
+  const stewardSummary = steward ? stewardRuntimeSummary(steward, L) : undefined;
 
   const handleApplyProposal = (proposal: StewardActionProposal, input: StewardApplyProposalInput) => {
     hub.applyProposal.mutate({ id: proposal.id, ...input }, {
@@ -321,7 +323,12 @@ export function WorkstreamsView({
                 {steward.syncing ? (
                   <span className="ui-hub-shimmer truncate whitespace-nowrap">
                     {L('管家运行中', 'Steward running')}
-                    {steward.model !== 'rules' && <span className="max-sm:hidden"> · {steward.model}</span>}
+                    {stewardSummary && (
+                      <span className="max-sm:hidden">
+                        {' · '}{stewardSummary.agentLabel}
+                        {stewardSummary.modelLabel ? ` · ${stewardSummary.modelLabel}` : ''}
+                      </span>
+                    )}
                     {todayTokens > 0 && <span className="tabular-nums max-sm:hidden"> · {formatCompactTokens(todayTokens)} tok</span>}
                   </span>
                 ) : !steward.enabled ? (
@@ -331,6 +338,12 @@ export function WorkstreamsView({
                 ) : (
                   <span className="truncate whitespace-nowrap">
                     {steward.autoTrack ? L('管家 · 自动', 'Steward · Auto') : L('管家 · 仅手动', 'Steward · Manual')}
+                    {stewardSummary && (
+                      <span className="text-zinc-400 max-lg:hidden">
+                        {' · '}{stewardSummary.agentLabel}
+                        {stewardSummary.modelLabel ? ` · ${stewardSummary.modelLabel}` : ''}
+                      </span>
+                    )}
                     {todayTokens > 0 && <span className="tabular-nums text-zinc-400 max-sm:hidden"> · {formatCompactTokens(todayTokens)} tok</span>}
                   </span>
                 )}

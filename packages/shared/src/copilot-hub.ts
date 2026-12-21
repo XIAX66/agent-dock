@@ -330,6 +330,42 @@ export interface StewardAgentOption {
   model?: string;
 }
 
+/**
+ * 判断看板管家的 model 候选值是否命中了某个 Agent 的展示名或 ID（如历史 bug 曾将
+ * `"Google Antigravity"` 或 `"antigravity"` 泄漏进 `steward.model`），且不在已确认的合法模型目录中。
+ */
+export function isAgentIdentityLeakAsModel(
+  model: string | null | undefined,
+  agents: readonly Pick<StewardAgentOption, 'id' | 'name'>[],
+  validModelIds?: ReadonlySet<string>
+): boolean {
+  const trimmed = model?.trim();
+  if (!trimmed || trimmed === 'rules') return false;
+  if (validModelIds && validModelIds.size > 0 && validModelIds.has(trimmed)) return false;
+  const lower = trimmed.toLowerCase();
+  return agents.some(agent => {
+    const id = agent.id.trim().toLowerCase();
+    const name = agent.name.trim().toLowerCase();
+    return (Boolean(id) && lower === id) || (Boolean(name) && lower === name);
+  });
+}
+
+/**
+ * 清洗看板管家模型标识：
+ * - 空字符串、`'rules'` 或命中 Agent 展示名/ID 的脏值统一回落为 `undefined`（交由该 Agent 的模型目录默认项决定）；
+ * - 合法模型 ID 保持原样（trim 后返回）。
+ */
+export function sanitizeStewardModel(
+  model: string | null | undefined,
+  agents: readonly Pick<StewardAgentOption, 'id' | 'name'>[],
+  validModelIds?: ReadonlySet<string>
+): string | undefined {
+  const trimmed = model?.trim();
+  if (!trimmed || trimmed === 'rules') return undefined;
+  if (isAgentIdentityLeakAsModel(trimmed, agents, validModelIds)) return undefined;
+  return trimmed;
+}
+
 export interface StewardConfig {
   /** 看板管家总开关：默认 false，严禁未确认静默启动或烧 Token。 */
   enabled: boolean;
