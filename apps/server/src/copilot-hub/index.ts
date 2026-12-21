@@ -22,11 +22,15 @@ export {
   BoardStewardService,
   buildStewardSystemPrompt,
   cardMatches,
+  normalizeWorkstreamFilter,
   parseStewardDirective,
   similarity,
   tokenize,
   defaultGitProbe,
   splitCardKey,
+  type ParsedStewardDirective,
+  type ParsedStewardProposal,
+  type StewardDirectiveDiagnostics,
   type StewardAcpAdapter,
   type StewardSessionRecord
 } from './steward.js';
@@ -172,12 +176,36 @@ const reworkSchema = z.object({
 });
 const applyProposalSchema = z.object({
   force: z.boolean().optional(),
-  workstreamIds: z.array(z.string().trim().min(1)).max(100).optional(),
-  sessionIds: z.array(z.string().trim().min(1)).max(100).optional(),
+  workstreamIds: z.array(z.string().trim().min(1)).max(5000).optional(),
+  sessionIds: z.array(z.string().trim().min(1)).max(5000).optional(),
   archiveLinkedSessions: z.boolean().optional(),
   comment: z.string().trim().max(500).optional()
 });
 const dismissProposalSchema = z.object({ comment: z.string().trim().max(500).optional() });
+const workstreamFilterSchema = z.object({
+  status: z.enum(['open', 'done', 'dismissed']).optional(),
+  balls: z.array(z.enum(['user_decision', 'user_review_merge', 'blocked', 'ai_working', 'ready_to_close', 'done'])).max(10).optional(),
+  minInactiveHours: z.number().min(0).max(24 * 3650).optional(),
+  maxInactiveHours: z.number().min(0).max(24 * 3650).optional(),
+  olderThanDays: z.number().min(0).max(3650).optional(),
+  excludeUnmerged: z.boolean().optional(),
+  unmergedOnly: z.boolean().optional(),
+  excludeActive: z.boolean().optional(),
+  excludePinned: z.boolean().optional(),
+  titleIncludes: z.array(z.string().trim().min(1).max(120)).max(20).optional(),
+  excludeTitleIncludes: z.array(z.string().trim().min(1).max(120)).max(20).optional(),
+  cwdIncludes: z.array(z.string().trim().min(1).max(120)).max(20).optional(),
+  excludeCwdIncludes: z.array(z.string().trim().min(1).max(120)).max(20).optional(),
+  limit: z.number().int().min(1).max(5000).optional(),
+  offset: z.number().int().min(0).max(50000).optional()
+});
+const proposeByFilterSchema = z.object({
+  kind: z.enum(['close_workstreams', 'reopen_workstreams']),
+  summary: z.string().trim().max(120).optional(),
+  reason: z.string().trim().max(200).optional(),
+  filter: workstreamFilterSchema,
+  archiveLinkedSessions: z.boolean().optional()
+});
 
 function parse<T>(schema: z.ZodType<T>, body: unknown, label: string): T {
   const parsed = schema.safeParse(body ?? {});
@@ -211,6 +239,53 @@ export function registerCopilotHubRoutes(app: FastifyInstance, hub: CopilotHubSe
   );
 
   app.get('/api/copilot-hub/workstreams', async () => hub.steward.snapshotWithModel());
+  app.get<{
+    Querystring: Record<string, string | string[] | undefined>;
+  }>('/api/copilot-hub/workstreams/query', async request => {
+    const q = request.query ?? {};
+    const splitList = (value: string | string[] | undefined) => {
+      if (!value) return undefined;
+      const arr = Array.isArray(value) ? value : [value];
+      const items = arr.flatMap(v => v.split(',')).map(v => v.trim()).filter(Boolean);
+      return items.length > 0 ? items : undefined;
+    };
+    const num = (value: string | string[] | undefined) => {
+      const raw = Array.isArray(value) ? value[0] : value;
+      if (!raw?.trim()) return undefined;
+      const n = Number(raw);
+      return Number.isFinite(n) && n >= 0 ? n : undefined;
+    };
+    const bool = (value: string | string[] | undefined) => {
+      const raw = Array.isArray(value) ? value[0] : value;
+      if (raw === 'true' || raw === '1') return true;
+      if (raw === 'false' || raw === '0') return false;
+      return undefined;
+    };
+    const olderThanDays = num(q.olderThanDays);
+    const minInactiveHours = num(q.minInactiveHours) ?? (olderThanDays !== undefined ? Math.round(olderThanDays * 24) : undefined);
+    const balls = splitList(q.balls ?? q.ball)?.filter(
+      (b): b is 'user_decision' | 'user_review_merge' | 'blocked' | 'ai_working' | 'ready_to_close' | 'done' =>
+        ['user_decision', 'user_review_merge', 'blocked', 'ai_working', 'ready_to_close', 'done'].includes(b)
+    );
+    const rawStatus = Array.isArray(q.status) ? q.status[0] : q.status;
+    const status = rawStatus === 'open' || rawStatus === 'done' || rawStatus === 'dismissed' ? rawStatus : undefined;
+    return hub.steward.queryWorkstreams({
+      ...(status ? { status } : {}),
+      ...(balls?.length ? { balls } : {}),
+      ...(minInactiveHours !== undefined ? { minInactiveHours } : {}),
+      ...(num(q.maxInactiveHours) !== undefined ? { maxInactiveHours: num(q.maxInactiveHours)! } : {}),
+      ...(bool(q.excludeUnmerged) !== undefined ? { excludeUnmerged: bool(q.excludeUnmerged)! } : {}),
+      ...(bool(q.unmergedOnly) !== undefined ? { unmergedOnly: bool(q.unmergedOnly)! } : {}),
+      ...(bool(q.excludeActive) !== undefined ? { excludeActive: bool(q.excludeActive)! } : {}),
+      ...(bool(q.excludePinned) !== undefined ? { excludePinned: bool(q.excludePinned)! } : {}),
+      ...(splitList(q.titleIncludes ?? q.query) ? { titleIncludes: splitList(q.titleIncludes ?? q.query)! } : {}),
+      ...(splitList(q.excludeTitleIncludes ?? q.excludeQuery) ? { excludeTitleIncludes: splitList(q.excludeTitleIncludes ?? q.excludeQuery)! } : {}),
+      ...(splitList(q.cwdIncludes) ? { cwdIncludes: splitList(q.cwdIncludes)! } : {}),
+      ...(splitList(q.excludeCwdIncludes) ? { excludeCwdIncludes: splitList(q.excludeCwdIncludes)! } : {}),
+      ...(num(q.limit) !== undefined ? { limit: num(q.limit)! } : {}),
+      ...(num(q.offset) !== undefined ? { offset: num(q.offset)! } : {})
+    });
+  });
   app.get('/api/copilot-hub/version', async () => ({ version: hub.changeVersion }));
   app.put('/api/copilot-hub/steward/config', async request => hub.steward.updateConfig(parse(configSchema, request.body, '管家配置')));
   app.post('/api/copilot-hub/steward/sync', async () => hub.steward.sync('manual'));
@@ -229,6 +304,21 @@ export function registerCopilotHubRoutes(app: FastifyInstance, hub: CopilotHubSe
     hub.steward.deletePreference(request.params.prefId);
     return hub.steward.snapshotWithModel();
   });
+  app.post('/api/copilot-hub/steward/proposals/by-filter', async request => {
+    const body = parse(proposeByFilterSchema, request.body, '按条件生成建议');
+    const { olderThanDays, ...restFilter } = body.filter;
+    const minInactiveHours = restFilter.minInactiveHours ?? (olderThanDays !== undefined ? Math.round(olderThanDays * 24) : undefined);
+    return hub.steward.proposeByFilter({
+      kind: body.kind,
+      ...(body.summary ? { summary: body.summary } : {}),
+      ...(body.reason ? { reason: body.reason } : {}),
+      ...(body.archiveLinkedSessions !== undefined ? { archiveLinkedSessions: body.archiveLinkedSessions } : {}),
+      filter: {
+        ...restFilter,
+        ...(minInactiveHours !== undefined ? { minInactiveHours } : {})
+      }
+    });
+  });
   app.post<{ Params: { proposalId: string } }>('/api/copilot-hub/steward/proposals/:proposalId/apply', async request => {
     const body = parse(applyProposalSchema, request.body, '执行建议');
     return hub.steward.applyProposal(request.params.proposalId, body);
@@ -236,6 +326,10 @@ export function registerCopilotHubRoutes(app: FastifyInstance, hub: CopilotHubSe
   app.post<{ Params: { proposalId: string } }>('/api/copilot-hub/steward/proposals/:proposalId/dismiss', async request => {
     const body = parse(dismissProposalSchema, request.body, '忽略建议');
     return hub.steward.dismissProposal(request.params.proposalId, body.comment);
+  });
+  app.post<{ Params: { proposalId: string } }>('/api/copilot-hub/steward/proposals/:proposalId/restore', async request => {
+    hub.steward.restoreProposal(request.params.proposalId);
+    return hub.steward.snapshotWithModel();
   });
   app.post<{ Params: { logId: string } }>('/api/copilot-hub/steward/logs/:logId/toggle', async request => {
     return hub.steward.toggleLog(request.params.logId);

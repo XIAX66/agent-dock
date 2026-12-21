@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronRight, PanelRightOpen, RefreshCw, ShieldAlert, Square, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronRight, GitBranch, Inbox, PanelRightOpen, RefreshCw, RotateCcw, ShieldAlert, Square, X } from 'lucide-react';
 import {
   isReversibleStewardLog,
+  STEWARD_PROPOSAL_PLUGIN_ID,
   type StewardActionProposal,
   type StewardApplyProposalInput,
   type StewardLogEntry,
   type StewardTriggerMode,
+  type WorkstreamView,
   type WorkstreamsSnapshot
 } from '@agent-dock/agent-dock-shared';
 import { formatLocalizedRelativeTime, useBi, useLocale } from '../i18n';
@@ -14,7 +16,14 @@ import { HoverTooltip } from '../HoverTooltip';
 import { StewardComposer } from './StewardComposer';
 import { StewardSelect } from './StewardSelect';
 import { StewardSessionTrace } from './StewardSessionTrace';
-import { formatCompactTokens, logVerb, stewardRuntimeSummary } from './workstream-model';
+import {
+  auditLogStatusLabel,
+  formatCompactTokens,
+  logVerb,
+  resolveAuditLogMeta,
+  stewardRuntimeSummary,
+  unmergedOf
+} from './workstream-model';
 import type { WorkstreamsController } from './useWorkstreams';
 
 export type HubPanelMode = 'docked' | 'overlay' | 'sheet';
@@ -87,6 +96,7 @@ export function StewardInspector({
   initialConfirmEnable = false,
   onClearFocus,
   onClose,
+  onOpenInbox,
   onOpenStewardInPane,
   onUndoHint
 }: {
@@ -98,6 +108,7 @@ export function StewardInspector({
   initialConfirmEnable?: boolean;
   onClearFocus(): void;
   onClose(): void;
+  onOpenInbox?(cardKey?: string): void;
   onOpenStewardInPane?(sessionId: string): void;
   onUndoHint?(text: string, undo?: () => void): void;
 }) {
@@ -107,6 +118,8 @@ export function StewardInspector({
   const confirmCardRef = useRef<HTMLDivElement>(null);
   const confirmSubmitRef = useRef<HTMLButtonElement>(null);
   const [tab, setTab] = useState<StewardInspectorTab>(focusWorkstreamId ? 'changes' : initialTab);
+  const [focusProposal, setFocusProposal] = useState<{ id: string; nonce: number }>();
+  const [guardLogId, setGuardLogId] = useState<string>();
   const [confirmMode, setConfirmMode] = useState<'none' | 'enable' | 'autotrack'>(
     initialConfirmEnable && !snapshot.steward.enabled ? 'enable' : 'none'
   );
@@ -125,10 +138,12 @@ export function StewardInspector({
   );
 
   const { steward, prefs, logs, workstreams, proposals } = snapshot;
+  const workstreamsById = useMemo(() => new Map(workstreams.map(ws => [ws.id, ws])), [workstreams]);
   const titles = useMemo(() => new Map(workstreams.map(ws => [ws.id, ws.title])), [workstreams]);
   const visibleLogs = focusWorkstreamId ? logs.filter(entry => entry.workstreamId === focusWorkstreamId) : logs;
   const focusTitle = focusWorkstreamId ? titles.get(focusWorkstreamId) : undefined;
-  const pendingProposalCount = useMemo(() => proposals.filter(item => item.status === 'pending').length, [proposals]);
+  const pendingProposals = useMemo(() => proposals.filter(item => item.status === 'pending'), [proposals]);
+  const pendingProposalCount = pendingProposals.length;
   const last = steward.lastSyncAt ? formatLocalizedRelativeTime(steward.lastSyncAt, Date.now(), locale) : '';
   const runtimeSummary = stewardRuntimeSummary(steward, L);
 
@@ -316,6 +331,43 @@ export function StewardInspector({
   const handleDismissProposal = (proposal: StewardActionProposal) => {
     hub.dismissProposal.mutate({ id: proposal.id }, {
       onSuccess: () => onUndoHint?.(L('已暂不执行该建议（未改动任何事项）', 'Proposal dismissed (no changes made)')),
+      onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error))
+    });
+  };
+
+  const handleRestoreProposal = (proposal: StewardActionProposal) => {
+    hub.restoreProposal.mutate(proposal.id, {
+      onSuccess: () => {
+        setTab('trace');
+        setFocusProposal({ id: proposal.id, nonce: Date.now() });
+        onUndoHint?.(L('已重新打开该待确认提案', 'Proposal restored to pending'));
+      },
+      onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error))
+    });
+  };
+
+  const handleJumpToProposal = (proposalId: string) => {
+    setTab('trace');
+    setFocusProposal({ id: proposalId, nonce: Date.now() });
+  };
+
+  const handleCloseFromLog = (ws: WorkstreamView, logId: string, force = false) => {
+    if (!force && unmergedOf(ws)) {
+      setGuardLogId(logId);
+      return;
+    }
+    hub.close.mutate({ id: ws.id, force }, {
+      onSuccess: () => {
+        setGuardLogId(undefined);
+        onUndoHint?.(L(`「${ws.title}」已完结`, `"${ws.title}" closed`), () => hub.reopen.mutate(ws.id));
+      },
+      onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error))
+    });
+  };
+
+  const handleReopenFromLog = (ws: WorkstreamView) => {
+    hub.reopen.mutate(ws.id, {
+      onSuccess: () => onUndoHint?.(L(`已撤回「${ws.title}」的完结状态`, `Reopened "${ws.title}"`), () => hub.close.mutate({ id: ws.id, force: true })),
       onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error))
     });
   };
@@ -726,15 +778,50 @@ export function StewardInspector({
           <StewardSessionTrace
             steward={steward}
             proposals={proposals}
+            {...(focusProposal ? { focusProposal } : {})}
             onRequestEnable={() => openConfirmEnable('master')}
             onSyncNow={handleSyncClick}
             onStopRun={() => hub.stop.mutate(undefined, { onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error)) })}
             onApplyProposal={handleApplyProposal}
             onDismissProposal={handleDismissProposal}
+            {...(onOpenInbox ? { onOpenInbox } : {})}
             applyingProposalId={hub.applyProposal.isPending ? hub.applyProposal.variables?.id : undefined}
           />
         ) : (
           <>
+            {pendingProposals.length > 0 && (
+              <div
+                data-testid="steward-changes-pending-banner"
+                className="ui-attn-soft mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-amber-300/60 px-3 py-2 text-[12px] text-zinc-800 dark:border-amber-500/30"
+              >
+                <span className="ui-attn-text min-w-0 flex-1 font-medium">
+                  {L(
+                    `有 ${pendingProposals.length} 条待确认提案等待拍板`,
+                    `${pendingProposals.length} pending proposal(s) awaiting confirmation`
+                  )}
+                </span>
+                <button
+                  type="button"
+                  data-testid="steward-changes-jump-proposals"
+                  onClick={() => handleJumpToProposal(pendingProposals[0]!.id)}
+                  className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-accent px-2 text-[11.5px] font-medium text-accent-fg transition-opacity hover:opacity-90"
+                >
+                  {L('查看提案', 'View proposals')}
+                  <ArrowUpRight size={11}/>
+                </button>
+                {onOpenInbox && (
+                  <button
+                    type="button"
+                    data-testid="steward-changes-open-inbox"
+                    onClick={() => onOpenInbox(`${STEWARD_PROPOSAL_PLUGIN_ID}:${pendingProposals[0]!.id}`)}
+                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-zinc-300/80 bg-canvas px-2 text-[11.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900"
+                  >
+                    <Inbox size={11}/>
+                    {L('待拍板', 'Inbox')}
+                  </button>
+                )}
+              </div>
+            )}
             <section className="mb-5">
               <h3 className="mb-1.5 flex gap-1.5 text-[11.5px] font-medium tracking-wide text-zinc-400">
                 {L('持久偏好', 'Standing preferences')} <span className="tabular-nums">{prefs.length}</span>
@@ -779,20 +866,44 @@ export function StewardInspector({
                     {visibleLogs.map(entry => {
                       const title = entry.workstreamId ? titles.get(entry.workstreamId) : undefined;
                       const reverted = Boolean(entry.revertedAt);
+                      const meta = resolveAuditLogMeta(entry, workstreamsById, proposals, logs);
+                      const statusInfo = meta.status ? auditLogStatusLabel(meta.status, L) : undefined;
+                      const unmergedBranch = meta.workstream ? unmergedOf(meta.workstream) : undefined;
+                      const showGuard = guardLogId === entry.id && Boolean(meta.workstream) && Boolean(unmergedBranch);
+                      const reversible = isReversibleStewardLog(entry);
+                      const alwaysShowUndo = reverted || entry.action === 'batch_close' || entry.action === 'close' || entry.action === 'archive_sessions';
+                      const statusClass = statusInfo?.tone === 'attn' || statusInfo?.tone === 'warn'
+                        ? 'ui-attn-soft ui-attn-text'
+                        : statusInfo?.tone === 'ok'
+                          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                          : 'bg-zinc-100 text-zinc-600';
+                      const hasInlineActions = meta.canDirectClose
+                        || meta.canReopenWorkstream
+                        || Boolean(meta.proposal && meta.proposal.status === 'pending')
+                        || Boolean(meta.appliedAuditLog && isReversibleStewardLog(meta.appliedAuditLog))
+                        || meta.canRestoreProposal;
                       return (
-                        <li key={entry.id} data-testid="steward-log" data-reverted={reverted || undefined} className="group/log relative pb-4">
+                        <li key={entry.id} data-testid="steward-log" data-action={entry.action} data-reverted={reverted || undefined} className="group/log relative pb-4">
                           <i aria-hidden="true" className={`absolute -left-[18px] top-1.5 h-[7px] w-[7px] rounded-full ${entry.actor === 'user' ? 'bg-zinc-900' : 'ui-steward-ring'}`}/>
-                          <div className="flex min-h-[22px] min-w-0 items-center gap-2">
+                          <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                             <span className={`shrink-0 whitespace-nowrap text-[13px] font-semibold ${reverted ? 'text-zinc-400 line-through decoration-zinc-400' : 'text-zinc-900'}`}>{logVerb(entry.action, L)}</span>
+                            {statusInfo && (
+                              <span
+                                data-testid={`steward-log-status-${meta.status}`}
+                                className={`inline-flex shrink-0 items-center rounded-md px-1.5 py-px text-[10.5px] font-medium ${statusClass}`}
+                              >
+                                {statusInfo.text}
+                              </span>
+                            )}
                             {title && <span className="min-w-0 truncate text-[12.5px] text-zinc-500">{title}</span>}
                             <span className="flex-1"/>
-                            {isReversibleStewardLog(entry) && (
+                            {reversible && (
                               <button
                                 type="button"
                                 data-testid="steward-log-toggle"
                                 disabled={hub.toggleLog.isPending}
                                 onClick={() => toggle(entry)}
-                                className={`-my-0.5 shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-zinc-500 transition-opacity hover:bg-zinc-100 hover:text-zinc-900 focus-visible:opacity-100 group-focus-within/log:opacity-100 [@media(hover:none)]:opacity-100 ${reverted ? 'opacity-100' : 'opacity-0 group-hover/log:opacity-100'}`}
+                                className={`-my-0.5 shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-zinc-500 transition-opacity hover:bg-zinc-100 hover:text-zinc-900 focus-visible:opacity-100 group-focus-within/log:opacity-100 [@media(hover:none)]:opacity-100 ${alwaysShowUndo ? 'opacity-100' : 'opacity-0 group-hover/log:opacity-100'}`}
                               >
                                 {reverted ? L('恢复', 'Restore') : L('撤销', 'Undo')}
                               </button>
@@ -800,6 +911,140 @@ export function StewardInspector({
                             <span className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-zinc-400">{clock(entry.createdAt)}</span>
                           </div>
                           <p className={`mt-0.5 break-words text-[13px] leading-[1.6] ${reverted ? 'text-zinc-400 line-through decoration-zinc-400' : 'text-zinc-700'}`}>{entry.summary}</p>
+                          {hasInlineActions && (
+                            <div data-testid="steward-log-actions" className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                              {meta.canDirectClose && meta.workstream && (
+                                <button
+                                  type="button"
+                                  data-testid={`steward-log-confirm-close-${meta.workstream.id}`}
+                                  disabled={hub.close.isPending}
+                                  onClick={() => handleCloseFromLog(meta.workstream!, entry.id)}
+                                  className="inline-flex h-6 items-center gap-1 rounded-md bg-accent px-2 text-[11.5px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-45"
+                                >
+                                  <Check size={11}/>
+                                  {L('确认完结', 'Confirm close')}
+                                </button>
+                              )}
+                              {meta.proposal && meta.proposal.status === 'pending' && (
+                                <>
+                                  {meta.canDirectApplyProposal && (
+                                    <button
+                                      type="button"
+                                      data-testid={`steward-log-apply-proposal-${meta.proposal.id}`}
+                                      disabled={hub.applyProposal.isPending}
+                                      onClick={() => handleApplyProposal(meta.proposal!, { force: false })}
+                                      className="inline-flex h-6 items-center gap-1 rounded-md bg-accent px-2 text-[11.5px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-45"
+                                    >
+                                      <Check size={11}/>
+                                      {L('直接确认', 'Confirm')}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    data-testid={`steward-log-view-proposal-${meta.proposal.id}`}
+                                    onClick={() => handleJumpToProposal(meta.proposal!.id)}
+                                    className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11.5px] font-medium transition-colors ${
+                                      meta.hasUnmergedRisk && !meta.canDirectApplyProposal
+                                        ? 'border-red-300 text-red-600 hover:bg-red-50 dark:border-red-500/40 dark:text-red-400 dark:hover:bg-red-950/30'
+                                        : 'border-zinc-200 bg-canvas text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900'
+                                    }`}
+                                  >
+                                    {meta.hasUnmergedRisk && !meta.canDirectApplyProposal
+                                      ? L('审阅风险并确认', 'Review risk & confirm')
+                                      : L('查看提案', 'View proposal')}
+                                    <ArrowUpRight size={11}/>
+                                  </button>
+                                  {meta.canDismissProposal && (
+                                    <button
+                                      type="button"
+                                      data-testid={`steward-log-dismiss-proposal-${meta.proposal.id}`}
+                                      disabled={hub.dismissProposal.isPending}
+                                      onClick={() => handleDismissProposal(meta.proposal!)}
+                                      className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-45"
+                                    >
+                                      <X size={11}/>
+                                      {L('驳回', 'Dismiss')}
+                                    </button>
+                                  )}
+                                  {onOpenInbox && (
+                                    <button
+                                      type="button"
+                                      data-testid={`steward-log-open-inbox-${meta.proposal.id}`}
+                                      onClick={() => onOpenInbox(`${STEWARD_PROPOSAL_PLUGIN_ID}:${meta.proposal!.id}`)}
+                                      className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+                                    >
+                                      <Inbox size={11}/>
+                                      {L('待拍板', 'Inbox')}
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                              {meta.canReopenWorkstream && meta.workstream && (
+                                <button
+                                  type="button"
+                                  data-testid={`steward-log-reopen-${meta.workstream.id}`}
+                                  disabled={hub.reopen.isPending}
+                                  onClick={() => handleReopenFromLog(meta.workstream!)}
+                                  className="inline-flex h-6 items-center gap-1 rounded-md border border-zinc-200 bg-canvas px-2 text-[11.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-45"
+                                >
+                                  <RotateCcw size={11}/>
+                                  {L('撤回完结', 'Reopen')}
+                                </button>
+                              )}
+                              {meta.appliedAuditLog && isReversibleStewardLog(meta.appliedAuditLog) && (
+                                <button
+                                  type="button"
+                                  data-testid={`steward-log-undo-applied-${meta.appliedAuditLog.id}`}
+                                  disabled={hub.toggleLog.isPending}
+                                  onClick={() => toggle(meta.appliedAuditLog!)}
+                                  className="inline-flex h-6 items-center gap-1 rounded-md border border-zinc-200 bg-canvas px-2 text-[11.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-45"
+                                >
+                                  <RotateCcw size={11}/>
+                                  {meta.appliedAuditLog.revertedAt ? L('恢复执行', 'Redo') : L('撤销执行', 'Undo')}
+                                </button>
+                              )}
+                              {meta.canRestoreProposal && meta.proposal && (
+                                <button
+                                  type="button"
+                                  data-testid={`steward-log-restore-proposal-${meta.proposal.id}`}
+                                  disabled={hub.restoreProposal.isPending}
+                                  onClick={() => handleRestoreProposal(meta.proposal!)}
+                                  className="inline-flex h-6 items-center gap-1 rounded-md border border-zinc-200 bg-canvas px-2 text-[11.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-45"
+                                >
+                                  <RotateCcw size={11}/>
+                                  {L('重新打开提案', 'Restore proposal')}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                          {showGuard && meta.workstream && unmergedBranch && (
+                            <div
+                              data-testid="steward-log-close-guard"
+                              className="ui-attn-soft mt-2 flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-2 text-[12px] text-zinc-900"
+                            >
+                              <GitBranch size={13} className="ui-attn-text shrink-0"/>
+                              <span className="min-w-0 flex-1">
+                                <code className="font-mono text-[11.5px]">{unmergedBranch.label}</code>
+                                {L(' 尚未合入，确定现在完结？', ' is unmerged — close anyway?')}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setGuardLogId(undefined)}
+                                className="h-6 rounded-md px-2 text-[11.5px] text-zinc-600 hover:bg-zinc-200/60 hover:text-zinc-900"
+                              >
+                                {L('取消', 'Cancel')}
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="steward-log-force-close"
+                                disabled={hub.close.isPending}
+                                onClick={() => handleCloseFromLog(meta.workstream!, entry.id, true)}
+                                className="h-6 rounded-md border border-zinc-300 bg-canvas px-2 text-[11.5px] font-medium text-zinc-900 hover:bg-zinc-50"
+                              >
+                                {L('仍然完结', 'Close anyway')}
+                              </button>
+                            </div>
+                          )}
                         </li>
                       );
                     })}

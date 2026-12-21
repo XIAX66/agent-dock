@@ -1,4 +1,12 @@
-import { sanitizeStewardModel, type StewardState, type WorkstreamBall, type WorkstreamDeliverable, type WorkstreamView } from '@agent-dock/agent-dock-shared';
+import {
+  sanitizeStewardModel,
+  type StewardActionProposal,
+  type StewardLogEntry,
+  type StewardState,
+  type WorkstreamBall,
+  type WorkstreamDeliverable,
+  type WorkstreamView
+} from '@agent-dock/agent-dock-shared';
 import type { WorkstreamMention } from '../multi-quote';
 
 /** 「球在谁脚下」分组：轮到你 → AI 推进中 → 可以收尾 → 已完结（默认折叠）。 */
@@ -154,6 +162,7 @@ export function logVerb(action: string, L: (zh: string, en: string) => string): 
     case 'ignore_ephemeral': return L('忽略杂活', 'Ignored a one-off');
     case 'propose_complete': return L('提议完结', 'Proposed closing');
     case 'propose_action': return L('提出建议', 'Proposed action');
+    case 'directive_warning': return L('指令解析提醒', 'Directive warning');
     case 'update': return L('更新进展', 'Updated progress');
     case 'regenerate': return L('静默换代', 'Silent handoff');
     case 'correction': return L('收到纠偏', 'Correction noted');
@@ -231,4 +240,185 @@ export function workstreamRemoteNodes(ws: Pick<WorkstreamView, 'tasks' | 'sessio
     }
   }
   return Array.from(seen.entries()).map(([nodeId, nodeName]) => ({ nodeId, nodeName }));
+}
+
+export type AuditLogStatusKey =
+  | 'pending_proposal'
+  | 'awaiting_confirm'
+  | 'back_in_progress'
+  | 'closed'
+  | 'applied'
+  | 'dismissed'
+  | 'reverted'
+  | 'warning';
+
+export interface AuditLogActionMeta {
+  kind: 'propose_complete' | 'propose_action' | 'directive_warning' | 'default';
+  status?: AuditLogStatusKey;
+  workstream?: WorkstreamView;
+  proposal?: StewardActionProposal;
+  /** 当 propose_action 对应提案已执行时，定位到它产生的可撤销审计日志（batch_close / archive_sessions）。 */
+  appliedAuditLog?: StewardLogEntry;
+  canDirectClose: boolean;
+  canReopenWorkstream: boolean;
+  hasUnmergedRisk: boolean;
+  canDirectApplyProposal: boolean;
+  canDismissProposal: boolean;
+  canRestoreProposal: boolean;
+}
+
+function extractProposalIdFromLog(entry: StewardLogEntry): string | undefined {
+  if (!entry.diff) return undefined;
+  if (entry.diff.type === 'proposal' || entry.diff.type === 'batch_close' || entry.diff.type === 'archive_sessions') {
+    return entry.diff.proposalId;
+  }
+  return undefined;
+}
+
+/**
+ * 解析「变更与偏好」审计日志条目的实时状态与可执行操作入口（桌面 StewardInspector 与移动 MobileStewardPage 共用）：
+ * - 对 `propose_complete` 实时关联事项状态与待确认提案，区分「自动提示待确认」「待确认提案」「已完结」「已恢复进行中」；
+ * - 对 `propose_action` 关联真实提案对象与执行后的可撤销审计日志，消除「日志里写着等你确认，却找不到确认按钮」死胡同。
+ */
+export function resolveAuditLogMeta(
+  entry: StewardLogEntry,
+  workstreamsById: ReadonlyMap<string, WorkstreamView>,
+  proposals: readonly StewardActionProposal[],
+  allLogs: readonly StewardLogEntry[]
+): AuditLogActionMeta {
+  const base: AuditLogActionMeta = {
+    kind: 'default',
+    canDirectClose: false,
+    canReopenWorkstream: false,
+    hasUnmergedRisk: false,
+    canDirectApplyProposal: false,
+    canDismissProposal: false,
+    canRestoreProposal: false
+  };
+
+  if (entry.action === 'directive_warning') {
+    return { ...base, kind: 'directive_warning', status: 'warning' };
+  }
+
+  if (entry.action === 'propose_complete') {
+    const ws = entry.workstreamId ? workstreamsById.get(entry.workstreamId) : undefined;
+    const pendingProposal = entry.workstreamId
+      ? proposals.find(p => p.status === 'pending' && p.kind === 'close_workstreams' && (p.workstreamIds?.includes(entry.workstreamId!) ?? false))
+      : undefined;
+    const hasUnmergedRisk = Boolean(ws && unmergedOf(ws));
+    if (!ws) {
+      return { ...base, kind: 'propose_complete' };
+    }
+    if (ws.status === 'done') {
+      return {
+        ...base,
+        kind: 'propose_complete',
+        status: 'closed',
+        workstream: ws,
+        canReopenWorkstream: true
+      };
+    }
+    if (ws.status !== 'open') {
+      return { ...base, kind: 'propose_complete', workstream: ws };
+    }
+    if (pendingProposal) {
+      return {
+        ...base,
+        kind: 'propose_complete',
+        status: 'pending_proposal',
+        workstream: ws,
+        proposal: pendingProposal,
+        canDirectClose: ws.ball === 'ready_to_close',
+        hasUnmergedRisk
+      };
+    }
+    if (ws.ball === 'ready_to_close' || ws.completionProposed) {
+      return {
+        ...base,
+        kind: 'propose_complete',
+        status: 'awaiting_confirm',
+        workstream: ws,
+        canDirectClose: true,
+        hasUnmergedRisk
+      };
+    }
+    return {
+      ...base,
+      kind: 'propose_complete',
+      status: 'back_in_progress',
+      workstream: ws
+    };
+  }
+
+  if (entry.action === 'propose_action') {
+    const explicitId = extractProposalIdFromLog(entry);
+    let proposal = explicitId ? proposals.find(item => item.id === explicitId) : undefined;
+    if (!proposal) {
+      const quoted = /「([^」]+)」/.exec(entry.summary)?.[1]?.trim();
+      if (quoted) {
+        proposal = proposals.find(item => item.summary === quoted);
+      }
+    }
+    if (!proposal) {
+      return { ...base, kind: 'propose_action' };
+    }
+    if (proposal.status === 'pending') {
+      const hasHighRisk = proposal.risk === 'high';
+      return {
+        ...base,
+        kind: 'propose_action',
+        status: 'pending_proposal',
+        proposal,
+        hasUnmergedRisk: hasHighRisk,
+        canDirectApplyProposal: !hasHighRisk,
+        canDismissProposal: true
+      };
+    }
+    if (proposal.status === 'applied') {
+      const appliedAuditLog = allLogs.find(log =>
+        (log.action === 'batch_close' || log.action === 'archive_sessions')
+        && extractProposalIdFromLog(log) === proposal!.id
+      );
+      return {
+        ...base,
+        kind: 'propose_action',
+        status: appliedAuditLog?.revertedAt ? 'reverted' : 'applied',
+        proposal,
+        ...(appliedAuditLog ? { appliedAuditLog } : {})
+      };
+    }
+    const hasApplicableTargets = proposal.kind === 'close_workstreams'
+      ? (proposal.workstreamIds ?? []).some(id => workstreamsById.get(id)?.status === 'open')
+      : proposal.kind === 'reopen_workstreams'
+        ? (proposal.workstreamIds ?? []).some(id => workstreamsById.get(id)?.status === 'done')
+        : true;
+    return {
+      ...base,
+      kind: 'propose_action',
+      status: 'dismissed',
+      proposal,
+      canRestoreProposal: hasApplicableTargets
+    };
+  }
+
+  if (entry.revertedAt) {
+    return { ...base, status: 'reverted' };
+  }
+  return base;
+}
+
+export function auditLogStatusLabel(
+  status: AuditLogStatusKey,
+  L: (zh: string, en: string) => string
+): { text: string; tone: 'attn' | 'ok' | 'muted' | 'warn' } {
+  switch (status) {
+    case 'pending_proposal': return { text: L('待确认提案', 'Pending proposal'), tone: 'attn' };
+    case 'awaiting_confirm': return { text: L('自动提示 · 待确认', 'Auto hint · awaiting confirm'), tone: 'attn' };
+    case 'back_in_progress': return { text: L('已恢复进行中', 'Back in progress'), tone: 'muted' };
+    case 'closed': return { text: L('已完结', 'Closed'), tone: 'ok' };
+    case 'applied': return { text: L('已确认执行', 'Applied'), tone: 'ok' };
+    case 'dismissed': return { text: L('已驳回', 'Dismissed'), tone: 'muted' };
+    case 'reverted': return { text: L('已撤销', 'Undone'), tone: 'muted' };
+    case 'warning': return { text: L('解析提醒', 'Parse notice'), tone: 'warn' };
+  }
 }

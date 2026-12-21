@@ -330,7 +330,22 @@ export class CopilotHubStore {
   }
 
   getLog(id: string): StewardLogEntry | undefined {
-    return this.listLogs(500).find(entry => entry.id === id);
+    const row = this.sqlite.prepare('SELECT * FROM hub_steward_logs WHERE id = ?').get(id) as {
+      id: string; generation: number; workstream_id: string | null; action: string; summary: string; actor: string;
+      diff: string | null; reverted_at: string | null; created_at: string;
+    } | undefined;
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      generation: row.generation,
+      ...(row.workstream_id ? { workstreamId: row.workstream_id } : {}),
+      action: row.action,
+      summary: row.summary,
+      actor: row.actor as StewardLogEntry['actor'],
+      ...(row.diff ? { diff: parseJson<StewardLogDiff | undefined>(row.diff, undefined) } : {}),
+      ...(row.reverted_at ? { revertedAt: row.reverted_at } : {}),
+      createdAt: row.created_at
+    };
   }
 
   addLog(entry: Omit<StewardLogEntry, 'id' | 'createdAt'> & { createdAt?: string }): StewardLogEntry {
@@ -371,7 +386,26 @@ export class CopilotHubStore {
   }
 
   getProposal(id: string): StewardActionProposal | undefined {
-    return this.listProposals(200).find(item => item.id === id);
+    const row = this.sqlite.prepare('SELECT * FROM hub_steward_proposals WHERE id = ?').get(id) as {
+      id: string; kind: string; summary: string; reason: string | null;
+      workstream_ids: string | null; session_ids: string | null; target_title: string | null;
+      archive_linked_sessions?: number | null;
+      status: string; created_at: string; resolved_at: string | null;
+    } | undefined;
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      kind: row.kind as StewardProposalKind,
+      summary: row.summary,
+      ...(row.reason ? { reason: row.reason } : {}),
+      ...(row.workstream_ids ? { workstreamIds: parseJson<string[]>(row.workstream_ids, []) } : {}),
+      ...(row.session_ids ? { sessionIds: parseJson<string[]>(row.session_ids, []) } : {}),
+      ...(row.target_title ? { targetTitle: row.target_title } : {}),
+      ...(row.archive_linked_sessions === 1 ? { archiveLinkedSessions: true } : {}),
+      status: row.status as StewardActionProposal['status'],
+      createdAt: row.created_at,
+      ...(row.resolved_at ? { resolvedAt: row.resolved_at } : {})
+    };
   }
 
   addProposal(input: Omit<StewardActionProposal, 'id' | 'status' | 'createdAt' | 'resolvedAt' | 'risk' | 'items'>): StewardActionProposal {

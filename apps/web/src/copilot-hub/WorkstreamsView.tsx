@@ -1,7 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AtSign, Check, ChevronRight, Copy, CornerUpLeft, FileText, FolderGit, GitBranch, GitPullRequest, Image as ImageIcon, Inbox, Menu, MessageSquare, Pin, RefreshCw, RotateCcw, ShieldAlert, Square, X } from 'lucide-react';
-import { GLOBAL_DECISION_INBOX_SESSION_ID, type StewardActionProposal, type StewardApplyProposalInput, type WorkstreamDeliverable, type WorkstreamView } from '@agent-dock/agent-dock-shared';
+import {
+  GLOBAL_DECISION_INBOX_SESSION_ID,
+  STEWARD_PROPOSAL_PLUGIN_ID,
+  type StewardActionProposal,
+  type StewardApplyProposalInput,
+  type WorkstreamDeliverable,
+  type WorkstreamView
+} from '@agent-dock/agent-dock-shared';
 import { api } from '../api';
 import { formatLocalizedRelativeTime, useBi, useLocale } from '../i18n';
 import { HoverTooltip } from '../HoverTooltip';
@@ -264,6 +271,7 @@ export function WorkstreamsView({
       {...(inspector.confirmEnable ? { initialConfirmEnable: true } : {})}
       onClearFocus={() => setInspector({ open: true, tab: 'changes' })}
       onClose={() => setInspector({ open: false })}
+      {...((mainSessionId || inboxCount > 0) ? { onOpenInbox: cardKey => onOpenInbox(cardKey) } : {})}
       {...(onOpenStewardInPane ? { onOpenStewardInPane: sessionId => { setInspector({ open: false }); onOpenStewardInPane(sessionId); } } : {})}
       onUndoHint={(text, undo) => toast.show(text, undo ? { undo } : undefined)}
     />
@@ -523,7 +531,7 @@ export function WorkstreamsView({
                         busy={hub.applyProposal.isPending && hub.applyProposal.variables?.id === proposal.id}
                         onApply={handleApplyProposal}
                         onDismiss={handleDismissProposal}
-                        {...(mainSessionId ? { onOpenInbox: () => onOpenInbox() } : {})}
+                        {...((mainSessionId || inboxCount > 0) ? { onOpenInbox: () => onOpenInbox(`${STEWARD_PROPOSAL_PLUGIN_ID}:${proposal.id}`) } : {})}
                       />
                     ))}
                   </section>
@@ -550,6 +558,33 @@ export function WorkstreamsView({
                     ) : (
                       <h2 className="flex items-center gap-2 px-3 pb-1.5 text-[12px] font-semibold tracking-wide text-zinc-500">
                         {groupTitle(group.key)}<span className="font-medium tabular-nums text-zinc-400">{group.items.length}</span>
+                        {group.key === 'ready' && group.items.length >= 2 && (
+                          <button
+                            type="button"
+                            data-testid="ws-ready-batch-propose"
+                            disabled={hub.proposeByFilter.isPending}
+                            onClick={() => {
+                              const hasSafe = group.items.some(item => !unmergedOf(item));
+                              hub.proposeByFilter.mutate(
+                                {
+                                  kind: 'close_workstreams',
+                                  filter: {
+                                    balls: ['ready_to_close'],
+                                    excludeActive: true,
+                                    ...(hasSafe ? { excludeUnmerged: true } : {})
+                                  }
+                                },
+                                {
+                                  onSuccess: () => toast.show(L('已生成批量收尾提案，请确认后执行（0 Token）', 'Batch close proposal drafted for your review (0 tokens)')),
+                                  onError: error => toast.show(error instanceof Error ? error.message : String(error), { tone: 'error' })
+                                }
+                              );
+                            }}
+                            className="ml-auto rounded-md px-2 py-0.5 text-[11.5px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-45"
+                          >
+                            {L('生成批量收尾提案', 'Draft batch close')}
+                          </button>
+                        )}
                       </h2>
                     )}
                     {isDoneExpanded && group.items.map(ws => (

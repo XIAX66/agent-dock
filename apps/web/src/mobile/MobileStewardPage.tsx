@@ -1,11 +1,12 @@
-import { memo, useEffect, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Coins, Eye, Hand, Inbox, ListChecks, Pencil, RefreshCw, Repeat2, ShieldCheck, Square, X } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ArrowUpRight, Check, ChevronLeft, ChevronRight, Coins, Eye, GitBranch, Hand, Inbox, ListChecks, Pencil, RefreshCw, Repeat2, RotateCcw, ShieldCheck, Square, X } from 'lucide-react';
 import {
   isReversibleStewardLog,
   type StewardActionProposal,
   type StewardApplyProposalInput,
   type StewardLogEntry,
   type StewardTriggerMode,
+  type WorkstreamView,
   type WorkstreamsSnapshot
 } from '@agent-dock/agent-dock-shared';
 import { formatLocalizedRelativeTime, useBi, useLocale } from '../i18n';
@@ -13,7 +14,14 @@ import type { WorkstreamsController } from '../copilot-hub/useWorkstreams';
 import { StewardComposer } from '../copilot-hub/StewardComposer';
 import { StewardProposalCard } from '../copilot-hub/StewardProposalCard';
 import { StewardSessionTrace } from '../copilot-hub/StewardSessionTrace';
-import { formatCompactTokens, logVerb, stewardRuntimeSummary } from '../copilot-hub/workstream-model';
+import {
+  auditLogStatusLabel,
+  formatCompactTokens,
+  logVerb,
+  resolveAuditLogMeta,
+  stewardRuntimeSummary,
+  unmergedOf
+} from '../copilot-hub/workstream-model';
 import { useMobileSheetStore } from './sheet-store';
 
 function clock(iso: string) {
@@ -35,20 +43,26 @@ export const MobileStewardPage = memo(function MobileStewardPage({
   hub,
   initialOpenTrace = false,
   onBack,
+  onOpenInbox,
   onToast
 }: {
   snapshot: WorkstreamsSnapshot;
   hub: WorkstreamsController;
   initialOpenTrace?: boolean;
   onBack(): void;
+  onOpenInbox?(): void;
   onToast(text: string, undo?: () => void): void;
 }) {
   const L = useBi();
   const locale = useLocale();
   const { steward, prefs, logs, workstreams, proposals } = snapshot;
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [selectedAgentId, setSelectedAgentId] = useState(
     steward.agentId ?? steward.availableAgents[0]?.id ?? ''
   );
+  const [highlightedProposalId, setHighlightedProposalId] = useState<string>();
+  const [guardLogId, setGuardLogId] = useState<string>();
+  const [visibleLogsCount, setVisibleLogsCount] = useState(15);
 
   useEffect(() => {
     if (steward.agentId) {
@@ -58,7 +72,8 @@ export const MobileStewardPage = memo(function MobileStewardPage({
     }
   }, [selectedAgentId, steward.agentId, steward.availableAgents]);
 
-  const titles = new Map(workstreams.map(ws => [ws.id, ws.title]));
+  const workstreamsById = useMemo(() => new Map(workstreams.map(ws => [ws.id, ws])), [workstreams]);
+  const titles = useMemo(() => new Map(workstreams.map(ws => [ws.id, ws.title])), [workstreams]);
   const lastSyncLabel = steward.lastSyncAt
     ? formatLocalizedRelativeTime(steward.lastSyncAt, Date.now(), locale)
     : L('尚未梳理', 'Never synced');
@@ -85,6 +100,49 @@ export const MobileStewardPage = memo(function MobileStewardPage({
   const handleDismissProposal = (proposal: StewardActionProposal) => {
     hub.dismissProposal.mutate({ id: proposal.id }, {
       onSuccess: () => onToast(L('已暂不执行建议', 'Proposal dismissed')),
+      onError: error => onToast(error instanceof Error ? error.message : String(error))
+    });
+  };
+
+  const handleRestoreProposal = (proposal: StewardActionProposal) => {
+    hub.restoreProposal.mutate(proposal.id, {
+      onSuccess: () => {
+        onToast(L('已重新打开提案', 'Proposal restored'));
+        scrollToProposal(proposal.id);
+      },
+      onError: error => onToast(error instanceof Error ? error.message : String(error))
+    });
+  };
+
+  const scrollToProposal = (proposalId: string) => {
+    setHighlightedProposalId(proposalId);
+    requestAnimationFrame(() => {
+      const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(proposalId) : proposalId.replace(/"/g, '\\"');
+      scrollContainerRef.current?.querySelector<HTMLElement>(`[data-proposal-id="${escaped}"]`)?.scrollIntoView({
+        block: 'center',
+        behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+      });
+    });
+    setTimeout(() => setHighlightedProposalId(current => (current === proposalId ? undefined : current)), 1_500);
+  };
+
+  const handleCloseFromLog = (ws: WorkstreamView, logId: string, force = false) => {
+    if (!force && unmergedOf(ws)) {
+      setGuardLogId(logId);
+      return;
+    }
+    hub.close.mutate({ id: ws.id, force }, {
+      onSuccess: () => {
+        setGuardLogId(undefined);
+        onToast(L(`「${ws.title}」已完结`, `"${ws.title}" closed`), () => hub.reopen.mutate(ws.id));
+      },
+      onError: error => onToast(error instanceof Error ? error.message : String(error))
+    });
+  };
+
+  const handleReopenFromLog = (ws: WorkstreamView) => {
+    hub.reopen.mutate(ws.id, {
+      onSuccess: () => onToast(L(`已撤回「${ws.title}」的完结状态`, `Reopened "${ws.title}"`), () => hub.close.mutate({ id: ws.id, force: true })),
       onError: error => onToast(error instanceof Error ? error.message : String(error))
     });
   };
@@ -137,6 +195,12 @@ export const MobileStewardPage = memo(function MobileStewardPage({
             })}
             onApplyProposal={handleApplyProposal}
             onDismissProposal={handleDismissProposal}
+            {...(onOpenInbox ? {
+              onOpenInbox: () => {
+                useMobileSheetStore.getState().closeSheet();
+                onOpenInbox();
+              }
+            } : {})}
             applyingProposalId={hub.applyProposal.isPending ? hub.applyProposal.variables?.id : undefined}
           />
           <p className="mt-3 text-[12px] text-zinc-400">
@@ -162,7 +226,7 @@ export const MobileStewardPage = memo(function MobileStewardPage({
       openTraceSheet();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [steward.syncing, steward.generation, steward.usage.todayTotalTokens, proposals.length]);
+  }, [steward.syncing, steward.generation, steward.usage.todayTotalTokens, steward.lastDirectiveWarning, proposals.length]);
 
   const openConfirmEnableSheet = (options?: { autoTrack?: boolean }) => {
     let localAgent = steward.agentId || selectedAgentId || steward.availableAgents[0]?.id || '';
@@ -496,7 +560,7 @@ export const MobileStewardPage = memo(function MobileStewardPage({
         )}
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-12 pt-3">
+      <div ref={scrollContainerRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-12 pt-3">
         {!steward.enabled ? (
           <>
             <div data-testid="mobile-steward-off-card" className="rounded-2xl bg-zinc-100/85 p-4">
@@ -689,6 +753,21 @@ export const MobileStewardPage = memo(function MobileStewardPage({
               <ChevronRight size={16} className="text-zinc-400"/>
             </button>
 
+            {steward.lastDirectiveWarning && (
+              <div
+                data-testid="mobile-steward-directive-warning"
+                className="ui-attn-soft mt-4 flex items-start gap-2 rounded-2xl border border-amber-300/60 px-3.5 py-2.5 text-[13px] leading-[1.5] text-zinc-800 dark:border-amber-500/30"
+              >
+                <AlertTriangle size={15} className="ui-attn-text mt-0.5 shrink-0"/>
+                <div className="min-w-0 flex-1 break-words">
+                  <div className="ui-attn-text font-semibold">
+                    {L('指令解析提醒', 'Directive parse notice')}
+                  </div>
+                  <div className="mt-0.5 text-zinc-700">{steward.lastDirectiveWarning}</div>
+                </div>
+              </div>
+            )}
+
             {pendingProposals.length > 0 && (
               <div data-testid="mobile-steward-pending-proposals" className="mt-5 space-y-2.5">
                 <div className="text-[13px] font-medium text-zinc-400">
@@ -700,8 +779,10 @@ export const MobileStewardPage = memo(function MobileStewardPage({
                     proposal={proposal}
                     busy={hub.applyProposal.isPending && hub.applyProposal.variables?.id === proposal.id}
                     mobileHold
+                    highlighted={highlightedProposalId === proposal.id}
                     onApply={handleApplyProposal}
                     onDismiss={handleDismissProposal}
+                    {...(onOpenInbox ? { onOpenInbox } : {})}
                   />
                 ))}
               </div>
@@ -798,26 +879,50 @@ export const MobileStewardPage = memo(function MobileStewardPage({
             )}
 
             {logs.length > 0 && (
-              <div className="mt-6">
-                <div className="mb-2 text-[13px] font-medium text-zinc-400">{L('变更动态', 'Activity')}</div>
-                <div className="relative space-y-2 pl-5 before:absolute before:bottom-2 before:left-[4px] before:top-2 before:w-px before:bg-zinc-200">
-                  {logs.slice(0, 15).map(entry => {
+              <div className="mt-6" data-testid="mobile-steward-logs">
+                <div className="mb-2 text-[13px] font-medium text-zinc-400">
+                  {L(`变更动态 · ${logs.length}`, `Activity · ${logs.length}`)}
+                </div>
+                <div className="relative space-y-2.5 pl-5 before:absolute before:bottom-2 before:left-[4px] before:top-2 before:w-px before:bg-zinc-200">
+                  {logs.slice(0, visibleLogsCount).map(entry => {
                     const isUser = entry.actor === 'user';
                     const reversible = isReversibleStewardLog(entry);
                     const undone = Boolean(entry.revertedAt);
                     const title = entry.workstreamId ? titles.get(entry.workstreamId) : undefined;
+                    const meta = resolveAuditLogMeta(entry, workstreamsById, proposals, logs);
+                    const statusInfo = meta.status ? auditLogStatusLabel(meta.status, L) : undefined;
+                    const unmergedBranch = meta.workstream ? unmergedOf(meta.workstream) : undefined;
+                    const showGuard = guardLogId === entry.id && Boolean(meta.workstream) && Boolean(unmergedBranch);
+                    const statusClass = statusInfo?.tone === 'attn' || statusInfo?.tone === 'warn'
+                      ? 'ui-attn-soft ui-attn-text'
+                      : statusInfo?.tone === 'ok'
+                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                        : 'bg-zinc-100 text-zinc-600';
+                    const hasInlineActions = meta.canDirectClose
+                      || meta.canReopenWorkstream
+                      || Boolean(meta.proposal && meta.proposal.status === 'pending')
+                      || Boolean(meta.appliedAuditLog && isReversibleStewardLog(meta.appliedAuditLog))
+                      || meta.canRestoreProposal;
                     return (
-                      <div key={entry.id} className="relative border-b border-zinc-200/70 pb-2.5 last:border-b-0">
+                      <div key={entry.id} data-testid="mobile-steward-log" data-action={entry.action} className="relative border-b border-zinc-200/70 pb-3 last:border-b-0">
                         <span
                           aria-hidden="true"
                           className={`absolute -left-[19.5px] top-1.5 h-2 w-2 rounded-full border ${
                             isUser ? 'border-zinc-900 bg-zinc-900' : 'border-zinc-400 bg-canvas'
                           }`}
                         />
-                        <div className="flex items-center gap-2 text-[14px]">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px]">
                           <b className={`font-semibold text-zinc-900 ${undone ? 'line-through opacity-55' : ''}`}>
                             {logVerb(entry.action, L)}
                           </b>
+                          {statusInfo && (
+                            <span
+                              data-testid={`mobile-steward-log-status-${meta.status}`}
+                              className={`inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium ${statusClass}`}
+                            >
+                              {statusInfo.text}
+                            </span>
+                          )}
                           {title && (
                             <span className={`min-w-0 flex-1 truncate text-[13px] text-zinc-500 ${undone ? 'line-through opacity-55' : ''}`}>
                               {title}
@@ -826,23 +931,172 @@ export const MobileStewardPage = memo(function MobileStewardPage({
                           {reversible && (
                             <button
                               type="button"
+                              data-testid="mobile-steward-log-toggle"
                               onClick={() => toggleLog(entry)}
                               className="h-8 shrink-0 rounded-lg bg-zinc-100 px-2.5 text-[12.5px] font-medium text-zinc-700 active:bg-zinc-200"
                             >
                               {undone ? L('恢复', 'Redo') : L('撤销', 'Undo')}
                             </button>
                           )}
-                          <span className="shrink-0 text-[12px] tabular-nums text-zinc-400">{clock(entry.createdAt)}</span>
+                          <span className="ml-auto shrink-0 text-[12px] tabular-nums text-zinc-400">{clock(entry.createdAt)}</span>
                         </div>
                         {entry.summary && (
                           <div className={`mt-0.5 text-[13px] leading-[1.45] text-zinc-500 ${undone ? 'line-through opacity-55' : ''}`}>
                             {entry.summary}
                           </div>
                         )}
+                        {hasInlineActions && (
+                          <div data-testid="mobile-steward-log-actions" className="mt-2 flex flex-wrap items-center gap-2">
+                            {meta.canDirectClose && meta.workstream && (
+                              <button
+                                type="button"
+                                data-testid={`mobile-steward-log-confirm-close-${meta.workstream.id}`}
+                                disabled={hub.close.isPending}
+                                onClick={() => handleCloseFromLog(meta.workstream!, entry.id)}
+                                className="inline-flex h-9 items-center gap-1 rounded-xl bg-accent px-3 text-[13px] font-medium text-accent-fg active:opacity-85 disabled:opacity-45"
+                              >
+                                <Check size={13}/>
+                                {L('确认完结', 'Confirm close')}
+                              </button>
+                            )}
+                            {meta.proposal && meta.proposal.status === 'pending' && (
+                              <>
+                                {meta.canDirectApplyProposal && (
+                                  <button
+                                    type="button"
+                                    data-testid={`mobile-steward-log-apply-proposal-${meta.proposal.id}`}
+                                    disabled={hub.applyProposal.isPending}
+                                    onClick={() => handleApplyProposal(meta.proposal!, { force: false })}
+                                    className="inline-flex h-9 items-center gap-1 rounded-xl bg-accent px-3 text-[13px] font-medium text-accent-fg active:opacity-85 disabled:opacity-45"
+                                  >
+                                    <Check size={13}/>
+                                    {L('直接确认', 'Confirm')}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  data-testid={`mobile-steward-log-view-proposal-${meta.proposal.id}`}
+                                  onClick={() => scrollToProposal(meta.proposal!.id)}
+                                  className={`inline-flex h-9 items-center gap-1 rounded-xl border px-3 text-[13px] font-medium active:bg-zinc-100 ${
+                                    meta.hasUnmergedRisk && !meta.canDirectApplyProposal
+                                      ? 'border-red-300 text-red-600 dark:border-red-500/40 dark:text-red-400'
+                                      : 'border-zinc-200 bg-canvas text-zinc-800'
+                                  }`}
+                                >
+                                  {meta.hasUnmergedRisk && !meta.canDirectApplyProposal
+                                    ? L('审阅风险并确认', 'Review risk')
+                                    : L('查看提案', 'View proposal')}
+                                  <ArrowUpRight size={13}/>
+                                </button>
+                                {meta.canDismissProposal && (
+                                  <button
+                                    type="button"
+                                    data-testid={`mobile-steward-log-dismiss-proposal-${meta.proposal.id}`}
+                                    disabled={hub.dismissProposal.isPending}
+                                    onClick={() => handleDismissProposal(meta.proposal!)}
+                                    className="inline-flex h-9 items-center gap-1 rounded-xl border border-zinc-200 px-3 text-[13px] text-zinc-600 active:bg-zinc-100 disabled:opacity-45"
+                                  >
+                                    <X size={13}/>
+                                    {L('驳回', 'Dismiss')}
+                                  </button>
+                                )}
+                                {onOpenInbox && (
+                                  <button
+                                    type="button"
+                                    data-testid={`mobile-steward-log-open-inbox-${meta.proposal.id}`}
+                                    onClick={onOpenInbox}
+                                    className="inline-flex h-9 items-center gap-1 rounded-xl px-2.5 text-[13px] text-zinc-600 active:bg-zinc-100"
+                                  >
+                                    <Inbox size={13}/>
+                                    {L('待拍板', 'Inbox')}
+                                  </button>
+                                )}
+                              </>
+                            )}
+                            {meta.canReopenWorkstream && meta.workstream && (
+                              <button
+                                type="button"
+                                data-testid={`mobile-steward-log-reopen-${meta.workstream.id}`}
+                                disabled={hub.reopen.isPending}
+                                onClick={() => handleReopenFromLog(meta.workstream!)}
+                                className="inline-flex h-9 items-center gap-1 rounded-xl border border-zinc-200 bg-canvas px-3 text-[13px] font-medium text-zinc-800 active:bg-zinc-100 disabled:opacity-45"
+                              >
+                                <RotateCcw size={13}/>
+                                {L('撤回完结', 'Reopen')}
+                              </button>
+                            )}
+                            {meta.appliedAuditLog && isReversibleStewardLog(meta.appliedAuditLog) && (
+                              <button
+                                type="button"
+                                data-testid={`mobile-steward-log-undo-applied-${meta.appliedAuditLog.id}`}
+                                disabled={hub.toggleLog.isPending}
+                                onClick={() => toggleLog(meta.appliedAuditLog!)}
+                                className="inline-flex h-9 items-center gap-1 rounded-xl border border-zinc-200 bg-canvas px-3 text-[13px] font-medium text-zinc-800 active:bg-zinc-100 disabled:opacity-45"
+                              >
+                                <RotateCcw size={13}/>
+                                {meta.appliedAuditLog.revertedAt ? L('恢复执行', 'Redo') : L('撤销执行', 'Undo')}
+                              </button>
+                            )}
+                            {meta.canRestoreProposal && meta.proposal && (
+                              <button
+                                type="button"
+                                data-testid={`mobile-steward-log-restore-proposal-${meta.proposal.id}`}
+                                disabled={hub.restoreProposal.isPending}
+                                onClick={() => handleRestoreProposal(meta.proposal!)}
+                                className="inline-flex h-9 items-center gap-1 rounded-xl border border-zinc-200 bg-canvas px-3 text-[13px] font-medium text-zinc-800 active:bg-zinc-100 disabled:opacity-45"
+                              >
+                                <RotateCcw size={13}/>
+                                {L('重新打开提案', 'Restore proposal')}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {showGuard && meta.workstream && unmergedBranch && (
+                          <div
+                            data-testid="mobile-steward-log-close-guard"
+                            className="ui-attn-soft mt-2 space-y-2 rounded-xl p-2.5 text-[13px] text-zinc-900"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <GitBranch size={14} className="ui-attn-text shrink-0"/>
+                              <span>
+                                <code className="font-mono text-[12px]">{unmergedBranch.label}</code>
+                                {L(' 尚未合入，确定现在完结？', ' is unmerged — close anyway?')}
+                              </span>
+                            </div>
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setGuardLogId(undefined)}
+                                className="h-9 flex-1 rounded-xl bg-zinc-100 text-[13px] font-medium text-zinc-700"
+                              >
+                                {L('取消', 'Cancel')}
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="mobile-steward-log-force-close"
+                                disabled={hub.close.isPending}
+                                onClick={() => handleCloseFromLog(meta.workstream!, entry.id, true)}
+                                className="h-9 flex-1 rounded-xl border border-zinc-300 bg-canvas text-[13px] font-semibold text-zinc-900"
+                              >
+                                {L('仍然完结', 'Close anyway')}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
                 </div>
+                {logs.length > visibleLogsCount && (
+                  <button
+                    type="button"
+                    data-testid="mobile-steward-logs-more"
+                    onClick={() => setVisibleLogsCount(count => count + 20)}
+                    className="mt-2 flex h-10 w-full items-center justify-center rounded-xl border border-zinc-200 text-[13.5px] font-medium text-zinc-600 active:bg-zinc-100"
+                  >
+                    {L(`查看更多动态（还有 ${logs.length - visibleLogsCount} 条）`, `Show more activity (${logs.length - visibleLogsCount} left)`)}
+                  </button>
+                )}
               </div>
             )}
           </>

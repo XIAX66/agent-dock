@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Check, GitBranch, Inbox, X } from 'lucide-react';
+import { AlertTriangle, Check, GitBranch, Inbox, Search, X } from 'lucide-react';
 import type { StewardActionProposal, StewardApplyProposalInput } from '@agent-dock/agent-dock-shared';
 import { useBi } from '../i18n';
 import {
@@ -41,15 +41,43 @@ export function StewardProposalItemsList({
   const L = useBi();
   const items = proposal.items ?? [];
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const [query, setQuery] = useState('');
+  const PAGE_SIZE = 40;
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const archivableCount = useMemo(
     () => archivableSessionCountForSelection(proposal, selectedIds),
     [proposal, selectedIds]
   );
 
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+    setQuery('');
+  }, [proposal.id]);
+
+  const riskyCount = useMemo(
+    () => items.filter(item => item.unmerged || item.activeTaskCount > 0 || item.activeSessionCount > 0).length,
+    [items]
+  );
+
+  const filteredItems = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(item =>
+      item.title.toLowerCase().includes(q)
+      || (item.branch?.toLowerCase().includes(q) ?? false)
+      || (item.stage?.toLowerCase().includes(q) ?? false)
+    );
+  }, [items, query]);
+
   if (proposal.kind !== 'close_workstreams' && proposal.kind !== 'reopen_workstreams') {
     return null;
   }
   if (items.length === 0) return null;
+
+  const isLargeBatch = items.length > 6;
+  const showSearch = items.length >= 12;
+  const renderedItems = isLargeBatch ? filteredItems.slice(0, visibleCount) : filteredItems;
+  const remainingCount = Math.max(0, filteredItems.length - renderedItems.length);
 
   const toggleItem = (id: string) => {
     if (selectedSet.has(id)) {
@@ -59,10 +87,83 @@ export function StewardProposalItemsList({
     }
   };
 
+  const selectAll = () => onSelectedIdsChange(items.map(item => item.id));
+  const selectNone = () => onSelectedIdsChange([]);
+  const selectSafeOnly = () => onSelectedIdsChange(
+    items.filter(item => !item.unmerged && item.activeTaskCount === 0 && item.activeSessionCount === 0).map(item => item.id)
+  );
+
   return (
     <div data-testid="steward-proposal-items" className={compact ? 'mt-2' : 'mt-2.5'}>
-      <div className="divide-y divide-zinc-200/70 border-y border-zinc-200/70">
-        {items.map(item => {
+      {isLargeBatch && (
+        <div data-testid="steward-proposal-batch-toolbar" className="mb-1.5 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-zinc-500">
+            <span className="tabular-nums font-medium text-zinc-700">
+              {L(`已选 ${selectedIds.length} / ${items.length} 项`, `${selectedIds.length} / ${items.length} selected`)}
+            </span>
+            <span className="flex-1"/>
+            <button
+              type="button"
+              data-testid="steward-proposal-select-all"
+              onClick={selectAll}
+              className="rounded-md px-1.5 py-0.5 text-zinc-600 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900"
+            >
+              {L('全选', 'All')}
+            </button>
+            <button
+              type="button"
+              data-testid="steward-proposal-select-none"
+              onClick={selectNone}
+              className="rounded-md px-1.5 py-0.5 text-zinc-600 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900"
+            >
+              {L('全不选', 'None')}
+            </button>
+            {riskyCount > 0 && (
+              <button
+                type="button"
+                data-testid="steward-proposal-select-safe"
+                onClick={selectSafeOnly}
+                className="rounded-md px-1.5 py-0.5 text-red-600 transition-colors hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/30"
+              >
+                {L(`剔除 ${riskyCount} 风险项`, `Exclude ${riskyCount} risky`)}
+              </button>
+            )}
+          </div>
+          {showSearch && (
+            <div className="relative">
+              <Search size={12} aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400"/>
+              <input
+                type="text"
+                data-testid="steward-proposal-search"
+                value={query}
+                onChange={event => { setQuery(event.target.value); setVisibleCount(PAGE_SIZE); }}
+                placeholder={L(`在 ${items.length} 个事项中搜索标题或分支…`, `Filter ${items.length} workstreams by title or branch…`)}
+                aria-label={L('搜索提案内的事项', 'Filter workstreams in proposal')}
+                className={`w-full rounded-lg border border-zinc-200 bg-canvas pl-7 pr-7 text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-400 ${
+                  touch ? 'h-9 text-[13.5px]' : 'h-7 text-[12px]'
+                }`}
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  aria-label={L('清除搜索', 'Clear search')}
+                  className="absolute right-1.5 top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+                >
+                  <X size={11}/>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      <div className={`divide-y divide-zinc-200/70 border-y border-zinc-200/70 ${isLargeBatch ? (touch ? 'max-h-[260px] overflow-y-auto overscroll-contain' : 'max-h-[230px] overflow-y-auto overscroll-contain') : ''}`}>
+        {renderedItems.length === 0 && (
+          <div className="py-3 text-center text-[12px] text-zinc-400">
+            {L('没有匹配的事项', 'No matching workstreams')}
+          </div>
+        )}
+        {renderedItems.map(item => {
           const checked = selectedSet.has(item.id);
           const idleLabel = formatInactiveLabel(item.inactiveHours, L);
           const hasRisk = item.unmerged || item.activeTaskCount > 0 || item.activeSessionCount > 0;
@@ -116,6 +217,26 @@ export function StewardProposalItemsList({
         })}
       </div>
 
+      {remainingCount > 0 && (
+        <div className="mt-1.5 flex items-center justify-between gap-2 text-[11.5px] text-zinc-500">
+          <button
+            type="button"
+            data-testid="steward-proposal-show-more"
+            onClick={() => setVisibleCount(count => count + PAGE_SIZE)}
+            className="rounded-md px-1.5 py-0.5 font-medium text-zinc-700 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900"
+          >
+            {L(`再显示 ${Math.min(PAGE_SIZE, remainingCount)} 项（还有 ${remainingCount} 项）`, `Show ${Math.min(PAGE_SIZE, remainingCount)} more (${remainingCount} left)`)}
+          </button>
+          <button
+            type="button"
+            onClick={() => setVisibleCount(filteredItems.length)}
+            className="rounded-md px-1.5 py-0.5 text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900"
+          >
+            {L('展开全部', 'Show all')}
+          </button>
+        </div>
+      )}
+
       {proposal.kind === 'close_workstreams' && archivableCount > 0 && (
         <label
           data-testid="steward-proposal-archive-linked"
@@ -151,6 +272,7 @@ export function StewardProposalCard({
   busy = false,
   compact = false,
   mobileHold = false,
+  highlighted = false,
   onApply,
   onDismiss,
   onOpenInbox
@@ -159,6 +281,7 @@ export function StewardProposalCard({
   busy?: boolean;
   compact?: boolean;
   mobileHold?: boolean;
+  highlighted?: boolean;
   onApply(proposal: StewardActionProposal, input: StewardApplyProposalInput): void;
   onDismiss(proposal: StewardActionProposal): void;
   onOpenInbox?(): void;
@@ -220,7 +343,7 @@ export function StewardProposalCard({
         highRisk
           ? 'border-red-200/80 bg-red-50/40 dark:border-red-500/30 dark:bg-red-950/20'
           : 'border-zinc-200 bg-zinc-50/70'
-      }`}
+      } ${highlighted ? 'ui-locate-flash' : ''}`}
     >
       <div className="flex items-start gap-2">
         <span className="mt-1 shrink-0">
