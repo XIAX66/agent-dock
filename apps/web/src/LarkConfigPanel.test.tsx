@@ -178,4 +178,17 @@ describe('LarkConfigPanel profile sync UI', () => {
     expect(setName).toHaveBeenCalledWith('Bot A Synced Name');
     expect(setSavedBanner).toHaveBeenCalledWith('Synced Bot A');
   });
+
+  it('documents group collaboration tool benefits and unchanged allowlist permissions next to the toggles (#145)', () => {
+    const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'LarkConfigPanel.tsx'), 'utf8');
+    expect(source).toContain('data-testid="lark-group-tools-benefits"');
+    expect(source).toContain('读群上下文');
+    expect(source).toContain('多 Agent 协作');
+    expect(source).toContain('减少搬运');
+    expect(source).toContain('权限不变');
+    expect(source).toContain('Read group context');
+    expect(source).toContain('Multi-Agent collaboration');
+    expect(source).toContain('Less context switching');
+    expect(source).toContain('Permissions unchanged');
+  });
 });

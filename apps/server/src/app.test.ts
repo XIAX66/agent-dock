@@ -165,9 +165,9 @@ describe('HTTP API boundary', () => {
     const app = await buildApp({} as any, { lark: { env: {}, config: repos.config, agents: repos.agents, fetcher: fetcher as typeof fetch } }); apps.push(app);
     const saved = await app.inject({ method: 'PUT', url: '/api/lark/config', payload: { appId: 'cli_saved', appSecret: 'secret_saved', defaultAgentId: 'codex', defaultModel: 'model-a', defaultReasoningEffort: 'high' } });
     expect(saved.statusCode).toBe(200);
-    expect(saved.json()).toMatchObject({ configured: true, bots: [{ configured: true, appId: 'cli_saved', name: 'cli_saved', tabLabel: 'cli_saved', setupComplete: true, defaultAgentId: 'codex', defaultModel: 'model-a', defaultReasoningEffort: 'high', listening: false, activeListening: false, groupToolsEnabled: false, groupToolsAllowSend: false, pushIntervalMs: 1000, traceLimit: 50, hideTraceOnComplete: true, allowedEmails: [], highRiskAllowedEmails: [], gateEnabled: false, softGateEnabled: false, hardGateEnabled: false, hookTrustConfirmed: false }], listeningDisabled: false });
+    expect(saved.json()).toMatchObject({ configured: true, bots: [{ configured: true, appId: 'cli_saved', name: 'cli_saved', tabLabel: 'cli_saved', setupComplete: true, defaultAgentId: 'codex', defaultModel: 'model-a', defaultReasoningEffort: 'high', listening: false, activeListening: false, groupToolsEnabled: true, groupToolsAllowSend: true, pushIntervalMs: 1000, traceLimit: 50, hideTraceOnComplete: true, allowedEmails: [], highRiskAllowedEmails: [], gateEnabled: false, softGateEnabled: false, hardGateEnabled: false, hookTrustConfirmed: false }], listeningDisabled: false });
     expect(saved.body).not.toContain('secret_saved');
-    expect(JSON.parse((await repos.config.get(larkBotsConfigKey))!)[0]).toMatchObject({ appId: 'cli_saved', appSecret: 'secret_saved', defaultAgentId: 'codex', defaultModel: 'model-a', defaultReasoningEffort: 'high', listening: false, groupToolsEnabled: false, groupToolsAllowSend: false, pushIntervalMs: 1000, traceLimit: 50, hideTraceOnComplete: true, allowedEmails: [], highRiskAllowedEmails: [], gateEnabled: false, softGateEnabled: false, hardGateEnabled: false, hookTrustConfirmed: false });
+    expect(JSON.parse((await repos.config.get(larkBotsConfigKey))!)[0]).toMatchObject({ appId: 'cli_saved', appSecret: 'secret_saved', defaultAgentId: 'codex', defaultModel: 'model-a', defaultReasoningEffort: 'high', listening: false, groupToolsEnabled: true, groupToolsAllowSend: true, pushIntervalMs: 1000, traceLimit: 50, hideTraceOnComplete: true, allowedEmails: [], highRiskAllowedEmails: [], gateEnabled: false, softGateEnabled: false, hardGateEnabled: false, hookTrustConfirmed: false });
     const loaded = await app.inject({ method: 'GET', url: '/api/lark/config' });
     expect(loaded.json()).toEqual(saved.json());
     expect(loaded.body).not.toContain('secret_saved');
@@ -506,7 +506,10 @@ describe('HTTP API boundary', () => {
     const listener = listenerPool();
     const app = await buildApp({} as any, { lark: { env: {}, config: repos.config, listener } }); apps.push(app);
     expect(listener.sync).toHaveBeenCalledWith([expect.objectContaining({ listening: true, pushIntervalMs: 1000, traceLimit: 50 })]);
-    expect((await app.inject({ method: 'GET', url: '/api/lark/config' })).json()).toMatchObject({ bots: [expect.objectContaining({ listening: true, activeListening: true, groupToolsEnabled: false, groupToolsAllowSend: false, traceLimit: 50 })] });
+    expect((await app.inject({ method: 'GET', url: '/api/lark/config' })).json()).toMatchObject({
+      bots: [expect.objectContaining({ listening: true, activeListening: true, groupToolsEnabled: true, groupToolsAllowSend: true, traceLimit: 50 })],
+      groupToolsMigrationNotice: expect.objectContaining({ migratedAppIds: ['cli_saved'] })
+    });
   });
 
   it('validates and persists Lark delivery policy', async () => {
@@ -544,10 +547,35 @@ describe('HTTP API boundary', () => {
     const repos = createRepositories(':memory:'); repositories.push(repos);
     await repos.agents.save({ id: 'codex', name: 'Codex', command: 'codex', args: [], protocol: 'acp', cwd: '/tmp', env: {}, permissionMode: 'ask', timeout: 600, capabilities: { pause: false, resume: true }, builtin: true });
     const app = await buildApp({} as any, { lark: { env: {}, config: repos.config, agents: repos.agents } }); apps.push(app);
-    await app.inject({ method: 'PUT', url: '/api/lark/config', payload: { appId: 'cli_saved', appSecret: 'secret_saved', defaultAgentId: 'codex' } });
+    const created = await app.inject({ method: 'PUT', url: '/api/lark/config', payload: { appId: 'cli_saved', appSecret: 'secret_saved', defaultAgentId: 'codex' } });
+    expect(created.json().bots[0]).toMatchObject({ groupToolsEnabled: true, groupToolsAllowSend: true });
     const saved = await app.inject({ method: 'PUT', url: '/api/lark/config', payload: { stage: 'agent', originalAppId: 'cli_saved', groupToolsEnabled: true, groupToolsAllowSend: false } });
     expect(saved.json().bots[0]).toMatchObject({ groupToolsEnabled: true, groupToolsAllowSend: false });
     expect(JSON.parse((await repos.config.get(larkBotsConfigKey))!)[0]).toMatchObject({ groupToolsEnabled: true, groupToolsAllowSend: false });
+    // Unrelated save preserves explicit read-only allowSend=false
+    const afterPrompt = await app.inject({ method: 'PUT', url: '/api/lark/config', payload: { stage: 'agent', originalAppId: 'cli_saved', preInjectPrompt: 'hi' } });
+    expect(afterPrompt.json().bots[0]).toMatchObject({ groupToolsEnabled: true, groupToolsAllowSend: false });
+    // Explicit disable stays disabled across unrelated saves
+    const disabled = await app.inject({ method: 'PUT', url: '/api/lark/config', payload: { stage: 'agent', originalAppId: 'cli_saved', groupToolsEnabled: false } });
+    expect(disabled.json().bots[0]).toMatchObject({ groupToolsEnabled: false, groupToolsAllowSend: false });
+    const afterDisabledPrompt = await app.inject({ method: 'PUT', url: '/api/lark/config', payload: { stage: 'agent', originalAppId: 'cli_saved', preInjectPrompt: 'still off' } });
+    expect(afterDisabledPrompt.json().bots[0]).toMatchObject({ groupToolsEnabled: false, groupToolsAllowSend: false });
+  });
+
+  it('acks the one-time group-tools migration notice via HTTP route', async () => {
+    const repos = createRepositories(':memory:'); repositories.push(repos);
+    await repos.config.set(larkBotsConfigKey, JSON.stringify([{ appId: 'cli_old', appSecret: 'secret_old', name: '旧机器人', groupToolsEnabled: false, groupToolsAllowSend: false }]));
+    const app = await buildApp({} as any, { lark: { env: {}, config: repos.config } }); apps.push(app);
+    const loaded = (await app.inject({ method: 'GET', url: '/api/lark/config' })).json();
+    expect(loaded.bots[0]).toMatchObject({ groupToolsEnabled: true, groupToolsAllowSend: true });
+    expect(loaded.groupToolsMigrationNotice).toMatchObject({ migratedAppIds: ['cli_old'], migratedNames: ['旧机器人'] });
+    const bad = await app.inject({ method: 'POST', url: '/api/lark/config/group-tools-migration-notice/ack', payload: {} });
+    expect(bad.statusCode).toBe(400);
+    const acked = await app.inject({ method: 'POST', url: '/api/lark/config/group-tools-migration-notice/ack', payload: { id: loaded.groupToolsMigrationNotice.id } });
+    expect(acked.statusCode).toBe(200);
+    expect(acked.json()).toEqual({ ok: true });
+    const afterAck = (await app.inject({ method: 'GET', url: '/api/lark/config' })).json();
+    expect(afterAck.groupToolsMigrationNotice).toBeUndefined();
   });
 
   it('keeps one unique panel per bot and persists each workspace independently', async () => {

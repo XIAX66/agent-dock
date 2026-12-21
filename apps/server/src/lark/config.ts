@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
   DEFAULT_LARK_SUPERAGENT_CONFIG,
+  defaultLarkGroupToolsAllowSend,
+  defaultLarkGroupToolsEnabled,
   defaultLarkMentionOnProgressCard,
   defaultLarkTraceLimit,
   normalizeLarkSuperagentConfig,
@@ -60,6 +62,30 @@ export const defaultLarkShowQueuedCard = true;
 
 export const larkBotsConfigKey = 'lark.bots';
 export const larkCredentialsConfigKey = 'lark.credentials';
+export const larkGroupToolsMigrationKey = 'lark.bots.group_tools_migration';
+
+export interface LarkGroupToolsMigrationNotice {
+  id: string;
+  completedAt: string;
+  migratedAppIds: string[];
+  migratedNames: string[];
+}
+
+interface StoredLarkGroupToolsMigrationState {
+  version: 1;
+  completedAt: string;
+  migratedAppIds: string[];
+  migratedNames: string[];
+  noticeId?: string;
+  dismissedAt?: string;
+}
+
+export interface LarkGroupToolsMigrationResult {
+  migrated: boolean;
+  alreadyMigrated: boolean;
+  migratedAppIds: string[];
+  notice?: LarkGroupToolsMigrationNotice;
+}
 
 export interface LarkAllowedUser {
   openId: string;
@@ -172,6 +198,8 @@ export interface StoredLarkConfig {
   listening: boolean;
   groupToolsEnabled: boolean;
   groupToolsAllowSend: boolean;
+  /** 一次性默认开启群协作工具升级迁移时间（ISO）；存在时后续即使手动关闭也不会再次强开。 */
+  groupToolsMigratedAt?: string;
   /** 群聊主流消息（非话题内）的 Session 隔离策略：user=按发送人隔离，chat=全群共享，per_turn=每次新开。话题内消息始终按 thread_id 隔离（除非 per_turn）。 */
   groupSessionScope: LarkGroupSessionScope;
   /** 会话路由目标：isolated（独立会话，默认）或 main（发送给主会话，仅限白名单/应用所有者）（#104）。 */
@@ -335,6 +363,7 @@ export interface PublicLarkConfigCollection {
   configured: boolean;
   bots: PublicLarkConfig[];
   listeningDisabled: boolean;
+  groupToolsMigrationNotice?: LarkGroupToolsMigrationNotice;
 }
 
 export const defaultLarkPushIntervalMs = 1_000;
@@ -342,7 +371,12 @@ export const defaultLarkPushIntervalMs = 1_000;
 export const defaultLarkGroupSessionScope: LarkGroupSessionScope = 'chat';
 export const defaultLarkSessionRoute: LarkSessionRoute = 'isolated';
 export const defaultLarkMainRouteFallback: LarkMainRouteFallback = 'isolated';
-export { defaultLarkMentionOnProgressCard, defaultLarkTraceLimit } from '@agent-dock/agent-dock-shared';
+export {
+  defaultLarkGroupToolsAllowSend,
+  defaultLarkGroupToolsEnabled,
+  defaultLarkMentionOnProgressCard,
+  defaultLarkTraceLimit
+} from '@agent-dock/agent-dock-shared';
 export const defaultHighRiskPattern = String.raw`(?:^|[\s;&|])(?:sudo|rm|shred|dd|mkfs|diskutil|launchctl|kill|pkill|lark-?cli|larkcli|ssh|scp|rsync|osascript)\b|\bgit\s+(?:push|reset|clean|checkout)\b|\b(?:npm|pnpm|yarn)\s+(?:publish|unpublish)\b|\bcurl\b[^\n]*(?:-X|--request)\s*(?:POST|PUT|PATCH|DELETE)\b`;
 
 const normalizeNames = (value: unknown): string[] => {
@@ -420,6 +454,9 @@ function normalizeStoredConfig(parsed: Partial<StoredLarkConfig>): StoredLarkCon
     listening: parsed.listening === true,
     groupToolsEnabled: parsed.groupToolsEnabled === true,
     groupToolsAllowSend: parsed.groupToolsEnabled === true && parsed.groupToolsAllowSend === true,
+    ...(typeof parsed.groupToolsMigratedAt === 'string' && parsed.groupToolsMigratedAt.trim()
+      ? { groupToolsMigratedAt: parsed.groupToolsMigratedAt.trim() }
+      : {}),
     groupSessionScope: parsed.groupSessionScope === 'chat'
       ? 'chat'
       : parsed.groupSessionScope === 'per_turn'
@@ -479,11 +516,139 @@ export async function readLarkConfigs(repository?: ConfigRepository): Promise<St
 }
 
 /** CAS 保护后台身份绑定和管理员保存，避免互相覆盖。旧存储仍可保存普通配置。 */
-async function writeConfigState(repository: ConfigRepository, raw: string | undefined, configs: StoredLarkConfig[]) {
-  const value = JSON.stringify(configs);
-  if (repository.compareAndSet) return repository.compareAndSet(larkBotsConfigKey, raw, value);
-  await repository.set(larkBotsConfigKey, value);
+async function writeConfigKey(repository: ConfigRepository, key: string, raw: string | undefined, value: string) {
+  if (repository.compareAndSet) return repository.compareAndSet(key, raw, value);
+  await repository.set(key, value);
   return true;
+}
+
+async function writeConfigState(repository: ConfigRepository, raw: string | undefined, configs: StoredLarkConfig[]) {
+  return writeConfigKey(repository, larkBotsConfigKey, raw, JSON.stringify(configs));
+}
+
+function parseGroupToolsMigrationState(raw: string | undefined): StoredLarkGroupToolsMigrationState | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredLarkGroupToolsMigrationState>;
+    if (parsed?.version !== 1 || typeof parsed.completedAt !== 'string' || !parsed.completedAt.trim()) return undefined;
+    const migratedAppIds = Array.isArray(parsed.migratedAppIds)
+      ? parsed.migratedAppIds.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+      : [];
+    const migratedNames = Array.isArray(parsed.migratedNames)
+      ? parsed.migratedNames.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+      : [];
+    return {
+      version: 1,
+      completedAt: parsed.completedAt.trim(),
+      migratedAppIds,
+      migratedNames,
+      ...(typeof parsed.noticeId === 'string' && parsed.noticeId.trim() ? { noticeId: parsed.noticeId.trim() } : {}),
+      ...(typeof parsed.dismissedAt === 'string' && parsed.dismissedAt.trim() ? { dismissedAt: parsed.dismissedAt.trim() } : {})
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function toPendingMigrationNotice(state: StoredLarkGroupToolsMigrationState | undefined): LarkGroupToolsMigrationNotice | undefined {
+  if (!state || !state.noticeId || state.dismissedAt || state.migratedAppIds.length === 0) return undefined;
+  return {
+    id: state.noticeId,
+    completedAt: state.completedAt,
+    migratedAppIds: state.migratedAppIds,
+    migratedNames: state.migratedNames.length === state.migratedAppIds.length
+      ? state.migratedNames
+      : state.migratedAppIds
+  };
+}
+
+export async function readLarkGroupToolsMigrationNotice(repository?: ConfigRepository): Promise<LarkGroupToolsMigrationNotice | undefined> {
+  if (!repository) return undefined;
+  return toPendingMigrationNotice(parseGroupToolsMigrationState(await repository.get(larkGroupToolsMigrationKey)));
+}
+
+export async function ackLarkGroupToolsMigrationNotice(repository: ConfigRepository | undefined, noticeId: string): Promise<boolean> {
+  const id = noticeId.trim();
+  if (!repository || !id) return false;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const raw = await repository.get(larkGroupToolsMigrationKey);
+    const state = parseGroupToolsMigrationState(raw);
+    if (!state || state.noticeId !== id) return false;
+    if (state.dismissedAt) return true;
+    const next: StoredLarkGroupToolsMigrationState = { ...state, dismissedAt: new Date().toISOString() };
+    if (await writeConfigKey(repository, larkGroupToolsMigrationKey, raw, JSON.stringify(next))) return true;
+  }
+  return false;
+}
+
+/**
+ * 一次性升级迁移（Issue #145）：将存量 `groupToolsEnabled !== true` 且未迁移过的机器人
+ * 置为 `groupToolsEnabled: true, groupToolsAllowSend: true`，并写入全局与单机器人迁移标记。
+ * 迁移完成后即使管理员再手动关闭，后续启动也不会再次强开；已有显式 `true` 的机器人不被改写。
+ */
+export async function migrateLarkGroupToolsDefaultOn(
+  repository?: ConfigRepository,
+  options: { now?: () => string; maxAttempts?: number } = {}
+): Promise<LarkGroupToolsMigrationResult> {
+  if (!repository) return { migrated: false, alreadyMigrated: false, migratedAppIds: [] };
+  const maxAttempts = options.maxAttempts ?? 5;
+  const completedAt = (options.now ?? (() => new Date().toISOString()))();
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const rawFlag = await repository.get(larkGroupToolsMigrationKey);
+    if (parseGroupToolsMigrationState(rawFlag)) {
+      return { migrated: false, alreadyMigrated: true, migratedAppIds: [] };
+    }
+    const { raw, configs } = await readLarkConfigState(repository);
+    const targets = configs.filter(config => config.groupToolsEnabled !== true && !config.groupToolsMigratedAt);
+    if (targets.length === 0) {
+      const doneState: StoredLarkGroupToolsMigrationState = {
+        version: 1,
+        completedAt,
+        migratedAppIds: [],
+        migratedNames: []
+      };
+      if (await writeConfigKey(repository, larkGroupToolsMigrationKey, rawFlag, JSON.stringify(doneState))) {
+        return { migrated: false, alreadyMigrated: false, migratedAppIds: [] };
+      }
+      continue;
+    }
+    const targetIds = new Set(targets.map(config => config.appId));
+    const nextConfigs = configs.map(config => (
+      targetIds.has(config.appId)
+        ? {
+            ...config,
+            revision: randomUUID(),
+            groupToolsEnabled: true,
+            groupToolsAllowSend: true,
+            groupToolsMigratedAt: completedAt
+          }
+        : config
+    ));
+    if (!await writeConfigState(repository, raw, nextConfigs)) {
+      continue;
+    }
+    const migratedAppIds = targets.map(config => config.appId);
+    const migratedNames = targets.map(config => config.name?.trim() || config.appId);
+    const noticeId = randomUUID();
+    const doneState: StoredLarkGroupToolsMigrationState = {
+      version: 1,
+      completedAt,
+      migratedAppIds,
+      migratedNames,
+      noticeId
+    };
+    const recorded = await writeConfigKey(repository, larkGroupToolsMigrationKey, rawFlag, JSON.stringify(doneState));
+    if (!recorded) {
+      return { migrated: false, alreadyMigrated: true, migratedAppIds: [] };
+    }
+    return {
+      migrated: true,
+      alreadyMigrated: false,
+      migratedAppIds,
+      notice: toPendingMigrationNotice(doneState)
+    };
+  }
+  return { migrated: false, alreadyMigrated: false, migratedAppIds: [] };
 }
 
 export async function readLarkConfig(repository?: ConfigRepository, appId?: string): Promise<StoredLarkConfig | undefined> {
@@ -548,7 +713,14 @@ export const publicLarkConfig = (config: StoredLarkConfig, activeAppIds: Readonl
   };
 };
 
-export const publicLarkConfigs = (configs: StoredLarkConfig[], runtime: { activeAppIds?: readonly string[]; listeningDisabled?: boolean } = {}): PublicLarkConfigCollection => {
+export const publicLarkConfigs = (
+  configs: StoredLarkConfig[],
+  runtime: {
+    activeAppIds?: readonly string[];
+    listeningDisabled?: boolean;
+    groupToolsMigrationNotice?: LarkGroupToolsMigrationNotice;
+  } = {}
+): PublicLarkConfigCollection => {
   const active = new Set(runtime.activeAppIds ?? []);
   const counts = new Map<string, number>();
   for (const config of configs) {
@@ -559,7 +731,8 @@ export const publicLarkConfigs = (configs: StoredLarkConfig[], runtime: { active
   return {
     configured: configs.length > 0,
     bots: configs.map(config => publicLarkConfig(config, active, duplicateNames)),
-    listeningDisabled: runtime.listeningDisabled === true
+    listeningDisabled: runtime.listeningDisabled === true,
+    ...(runtime.groupToolsMigrationNotice ? { groupToolsMigrationNotice: runtime.groupToolsMigrationNotice } : {})
   };
 };
 
@@ -613,8 +786,8 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
   const webBaseUrl = input.webBaseUrl === undefined ? current?.webBaseUrl : normalizeWebBaseUrl(input.webBaseUrl);
   const defaultAgentId = input.defaultAgentId?.trim() || current?.defaultAgentId;
   const listening = input.listening ?? current?.listening ?? false;
-  const groupToolsEnabled = input.groupToolsEnabled ?? current?.groupToolsEnabled ?? false;
-  const groupToolsAllowSend = groupToolsEnabled && (input.groupToolsAllowSend ?? current?.groupToolsAllowSend ?? false);
+  const groupToolsEnabled = input.groupToolsEnabled ?? current?.groupToolsEnabled ?? defaultLarkGroupToolsEnabled;
+  const groupToolsAllowSend = groupToolsEnabled && (input.groupToolsAllowSend ?? current?.groupToolsAllowSend ?? defaultLarkGroupToolsAllowSend);
   if (input.groupSessionScope !== undefined && !(larkGroupSessionScopes as readonly string[]).includes(input.groupSessionScope)) {
     throw new LarkServiceError('INVALID_LARK_CONFIG', `Unsupported groupSessionScope: ${String(input.groupSessionScope)}`, 400);
   }
@@ -702,6 +875,7 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
     listening,
     groupToolsEnabled,
     groupToolsAllowSend,
+    ...(current?.groupToolsMigratedAt ? { groupToolsMigratedAt: current.groupToolsMigratedAt } : {}),
     groupSessionScope,
     sessionRoute,
     mainRouteFallback,

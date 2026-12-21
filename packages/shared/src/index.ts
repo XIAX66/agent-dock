@@ -898,6 +898,12 @@ export const defaultLarkTraceLimit = 50;
 /** 飞书过程流式卡片（queued / running）默认是否 @ 提及用户：默认关闭，仅终态或需确认卡片才 @，避免执行期间反复打扰。 */
 export const defaultLarkMentionOnProgressCard = false;
 
+/** 飞书机器人新建时默认开启 Agent 群协作工具（读群增量消息 / 发现 peer Agent）。 */
+export const defaultLarkGroupToolsEnabled = true;
+
+/** 飞书机器人新建时默认允许 Agent 群协作发消息与 @ 交接（仅在群协作工具开启时生效）。 */
+export const defaultLarkGroupToolsAllowSend = true;
+
 const DESKTOP_IDE_LAUNCHER_RULES: Record<string, { basename: string; bundlePattern: RegExp }> = {
   cursor: { basename: 'cursor', bundlePattern: /cursor\.app(?:[\\/]|$)/i },
   kiro: { basename: 'kiro', bundlePattern: /kiro\.app(?:[\\/]|$)/i }

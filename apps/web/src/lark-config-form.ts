@@ -1,5 +1,7 @@
 import {
   DEFAULT_LARK_SUPERAGENT_CONFIG,
+  defaultLarkGroupToolsAllowSend,
+  defaultLarkGroupToolsEnabled,
   defaultLarkMentionOnProgressCard,
   normalizeLarkSuperagentConfig,
   type Locale
@@ -10,6 +12,7 @@ import type {
   LarkBotConfig,
   LarkClientAssertionConfigInput,
   LarkGroupSessionScope,
+  LarkGroupToolsMigrationNotice,
   LarkJwtAlgorithm,
   LarkMainRouteFallback,
   LarkReactionConfirmationConfig,
@@ -118,8 +121,8 @@ export function normalizeLarkMainRouteFallback(value: unknown): LarkMainRouteFal
 
 export const DEFAULT_NEW_LARK_BOT_FORM = {
   listening: true,
-  groupToolsEnabled: true,
-  groupToolsAllowSend: true,
+  groupToolsEnabled: defaultLarkGroupToolsEnabled,
+  groupToolsAllowSend: defaultLarkGroupToolsAllowSend,
   groupSessionScope: 'chat' as LarkGroupSessionScope,
   sessionRoute: 'isolated' as LarkSessionRoute,
   mainRouteFallback: 'isolated' as LarkMainRouteFallback,
@@ -136,6 +139,22 @@ export const DEFAULT_NEW_LARK_BOT_FORM = {
   turnSync: DEFAULT_LARK_TURN_SYNC,
   superagent: DEFAULT_LARK_SUPERAGENT
 } as const;
+
+export function formatLarkGroupToolsMigrationNotice(
+  notice: Pick<LarkGroupToolsMigrationNotice, 'migratedAppIds' | 'migratedNames'>,
+  locale: Locale = getCurrentLocale()
+): string {
+  const count = notice.migratedAppIds.length;
+  const names = notice.migratedNames.length > 0 ? notice.migratedNames.join('、') : notice.migratedAppIds.join('、');
+  const namesEn = notice.migratedNames.length > 0 ? notice.migratedNames.join(', ') : notice.migratedAppIds.join(', ');
+  const suffixZh = count === 1 ? `（${names}）` : `（共 ${count} 个机器人：${names}）`;
+  const suffixEn = count === 1 ? ` (${namesEn})` : ` (${count} bots: ${namesEn})`;
+  return bi(
+    `已为你开启「Agent 群协作工具」${suffixZh}。开启后，Agent 可以直接读取群内最新消息与上下文、发现同群的其他 Agent 并 @ 交接任务，无需手动转发或复制粘贴；谁能指挥机器人仍由白名单决定，不会因为开启群协作而放宽。`,
+    `Enabled Group Collaboration Tools${suffixEn}. Agents can now read incremental group messages and context, discover peer Agents in the same chat, and hand off tasks via @mentions without manual copy-paste. Allowlists and high-risk confirmations remain unchanged.`,
+    locale
+  );
+}
 
 export type HardGateFormState = {
   enabled: boolean;
