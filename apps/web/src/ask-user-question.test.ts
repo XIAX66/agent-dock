@@ -17,6 +17,10 @@ import {
 import { DraftComposer } from './DraftComposer';
 import { TooltipProvider } from './HoverTooltip';
 import { I18nProvider } from './i18n';
+import { ShellModeContext } from './mobile/shell-mode';
+import { DecisionInboxPanel } from './decision-inbox/DecisionInboxPanel';
+import { emptyDraft } from './decision-inbox/inbox-model';
+import type { DecisionInboxController } from './decision-inbox/useDecisionInbox';
 import { ActivityPanel, TimelineItem } from './TimelineItems';
 import { detectInjectionTags } from './bubble-injection';
 import {
@@ -578,5 +582,114 @@ describe('AskUserQuestion frontend rendering', () => {
     expect(isAskOptionActivationKey('Enter')).toBe(true);
     expect(isAskOptionActivationKey('Tab')).toBe(false);
     expect(isAskOptionActivationKey('Escape')).toBe(false);
+  });
+
+  it('renders localized Enter / Shift+Enter placeholders on desktop and omits Shift+Enter on phone shell across card and DecisionInbox', () => {
+    const freeSpec = {
+      id: 'ask_free_input',
+      title: '补充需求',
+      questions: [{
+        id: 'q_free',
+        prompt: '请输入你的补充需求',
+        multi: false,
+        allowOther: true,
+        options: []
+      }]
+    };
+
+    const desktopZhCard = renderToStaticMarkup(createElement(AskUserQuestionCard, {
+      spec: freeSpec,
+      onSubmit: () => undefined
+    }));
+    expect(desktopZhCard).toContain('data-ask-other-input="q_free"');
+    expect(desktopZhCard).toContain('placeholder="输入自定义回答（Enter 发送，Shift+Enter 换行）"');
+
+    const desktopEnCard = renderToStaticMarkup(
+      createElement(I18nProvider, { locale: 'en-US' }, createElement(AskUserQuestionCard, {
+        spec: {
+          id: 'ask_free_en',
+          title: 'Details',
+          questions: [{ id: 'q_free', prompt: 'Enter details', multi: false, allowOther: true, options: [] }]
+        },
+        onSubmit: () => undefined
+      }))
+    );
+    expect(desktopEnCard).toContain('placeholder="Enter custom answer (Enter to send, Shift+Enter for newline)"');
+    expect(/[\u4e00-\u9fff]/.test(desktopEnCard)).toBe(false);
+
+    const phoneZhCard = renderToStaticMarkup(
+      createElement(ShellModeContext.Provider, { value: 'phone' }, createElement(AskUserQuestionCard, {
+        spec: freeSpec,
+        onSubmit: () => undefined
+      }))
+    );
+    expect(phoneZhCard).toContain('placeholder="输入自定义回答…"');
+    expect(phoneZhCard).not.toContain('Shift+Enter');
+
+    const inboxAskCard = {
+      pluginId: 'builtin:ask-user-question',
+      instanceId: 'ask_inbox_1',
+      kind: 'ask' as const,
+      title: 'Choice',
+      taskId: 'task_1',
+      turnIndex: 1,
+      distance: 0,
+      staleAfter: 6,
+      createdAt: '2026-12-21T00:00:00.000Z',
+      spec: {
+        id: 'ask_inbox_1',
+        questions: [{
+          id: 'q1',
+          prompt: 'Pick one',
+          multi: false,
+          allowOther: true,
+          options: [{ value: 'a', label: 'Option A' }]
+        }]
+      }
+    };
+    const inboxStub = {
+      active: [inboxAskCard],
+      stale: [],
+      drafts: { 'builtin:ask-user-question:ask_inbox_1': emptyDraft() },
+      ready: [],
+      snapshot: { active: [inboxAskCard], stale: [], invalidated: [], staleAfterTurns: 6 },
+      query: { isFetching: false },
+      batch: { isPending: false },
+      setDraft: () => undefined,
+      refresh: () => undefined
+    } as unknown as DecisionInboxController;
+
+    const inboxDesktopZh = renderToStaticMarkup(
+      createElement(TooltipProvider, null, createElement(DecisionInboxPanel, {
+        mode: 'docked',
+        inbox: inboxStub,
+        onFocusKeyChange: () => undefined,
+        onClose: () => undefined,
+        onLocate: () => undefined,
+        onSkip: () => undefined,
+        onSkipAll: () => undefined,
+        onSendOne: () => undefined,
+        onSendBatch: () => undefined
+      }))
+    );
+    expect(inboxDesktopZh).toContain('<textarea');
+    expect(inboxDesktopZh).toContain('data-ask-other-input="q1"');
+    expect(inboxDesktopZh).toContain('placeholder="或写下你的想法（Enter 发送，Shift+Enter 换行）"');
+
+    const inboxDesktopEn = renderToStaticMarkup(
+      createElement(I18nProvider, { locale: 'en-US' }, createElement(TooltipProvider, null, createElement(DecisionInboxPanel, {
+        mode: 'docked',
+        inbox: inboxStub,
+        onFocusKeyChange: () => undefined,
+        onClose: () => undefined,
+        onLocate: () => undefined,
+        onSkip: () => undefined,
+        onSkipAll: () => undefined,
+        onSendOne: () => undefined,
+        onSendBatch: () => undefined
+      })))
+    );
+    expect(inboxDesktopEn).toContain('placeholder="Or type your own answer (Enter to send, Shift+Enter for newline)"');
+    expect(/[\u4e00-\u9fff]/.test(inboxDesktopEn)).toBe(false);
   });
 });

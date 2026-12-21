@@ -1,7 +1,8 @@
 import { memo, useMemo, useState } from 'react';
 import { Check, CheckCircle2, ChevronRight, MoreHorizontal, RefreshCw, X } from 'lucide-react';
 import type { DecisionInboxCard, StewardApplyProposalInput } from '@agent-dock/agent-dock-shared';
-import { useBi } from '../i18n';
+import { useBi, useLocale } from '../i18n';
+import { resolveAskOtherPlaceholder } from '../ask-user-question-input';
 import { StewardProposalItemsList } from '../copilot-hub/StewardProposalCard';
 import {
   askSpec,
@@ -348,6 +349,7 @@ const MobileInboxCardRow = memo(function MobileInboxCardRow({
   onDirectApplySteward(input: StewardApplyProposalInput): void;
 }) {
   const L = useBi();
+  const locale = useLocale();
   const key = cardKey(card);
   const complete = isDraftComplete(card, draft);
   const base = draft ?? emptyDraft();
@@ -572,7 +574,12 @@ const MobileInboxCardRow = memo(function MobileInboxCardRow({
                         ...base,
                         other: { ...base.other, [question.id]: event.target.value }
                       })}
-                      placeholder={question.otherPlaceholder || L('或写下你的想法…', 'Or type your own answer…')}
+                      placeholder={resolveAskOtherPlaceholder({
+                        customPlaceholder: question.otherPlaceholder,
+                        isOtherOnly: question.options.length === 0 && question.allowOther,
+                        isMobile: true,
+                        locale
+                      })}
                       aria-label={L('补充想法', 'Custom answer')}
                       className="mt-1 h-[46px] w-full border-0 border-b border-zinc-200 bg-transparent px-0.5 text-[16px] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-500"
                     />
