@@ -1,4 +1,4 @@
-import { memo, useId, useMemo, useState, type ReactNode } from 'react';
+import { memo, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -21,8 +21,16 @@ import { Disclosure } from './Disclosure';
 import { Spinner } from './Loaders';
 import { UserMessageTime } from './SendTimeHint';
 import { InteractionSourceBadge } from './output-plugins/InteractionSourceBadge';
-import { useBi } from './i18n';
+import { useBi, useLocale } from './i18n';
 import { useActiveShellMode } from './mobile/shell-mode';
+import { useIsTouchOrMobile } from './mobile-ui';
+import { createCompositionGuard, type CompositionGuard } from './composer-keyboard';
+import {
+  classifyAskOtherKeyDown,
+  focusAskQuestionControl,
+  formatAskIncompleteHint,
+  resolveAskOtherPlaceholder
+} from './ask-user-question-input';
 import {
   buildAnsweredQuestionViews,
   shouldCollapseAskAnswerCard,
@@ -321,9 +329,23 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
   onSkip?(): void | Promise<void>;
 }) {
   const L = useBi();
+  const locale = useLocale();
   const isPhoneShell = useActiveShellMode() === 'phone';
+  const isTouchOrMobile = useIsTouchOrMobile();
+  const isMobileInput = isPhoneShell || isTouchOrMobile;
+  const sectionRef = useRef<HTMLElement>(null);
+  const imeGuardsRef = useRef<Map<string, CompositionGuard>>(new Map());
+  const getImeGuard = (questionId: string): CompositionGuard => {
+    let guard = imeGuardsRef.current.get(questionId);
+    if (!guard) {
+      guard = createCompositionGuard();
+      imeGuardsRef.current.set(questionId, guard);
+    }
+    return guard;
+  };
   const [drafts, setDrafts] = useState<DraftMap>(() => initialDrafts(spec));
   const [pendingAction, setPendingAction] = useState<'submit' | 'skip' | null>(null);
+  const [incompleteHint, setIncompleteHint] = useState<string | null>(null);
   const [showOriginal, setShowOriginal] = useState(false);
   const [originalExpanded, setOriginalExpanded] = useState(false);
   const originalDetailId = useId();
@@ -524,6 +546,7 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
 
   const toggleOption = (question: AskUserQuestionItem, value: string) => {
     if (disabled || submitting) return;
+    if (incompleteHint) setIncompleteHint(null);
     setDrafts(current => {
       const prev = current[question.id] ?? { selectedValues: [], otherSelected: false, otherText: '' };
       if (question.multi) {
@@ -546,6 +569,7 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
 
   const toggleOther = (question: AskUserQuestionItem) => {
     if (disabled || submitting || !question.allowOther) return;
+    if (incompleteHint) setIncompleteHint(null);
     setDrafts(current => {
       const prev = current[question.id] ?? { selectedValues: [], otherSelected: false, otherText: '' };
       if (question.multi) {
@@ -564,6 +588,7 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
   };
 
   const setOtherText = (question: AskUserQuestionItem, text: string) => {
+    if (incompleteHint) setIncompleteHint(null);
     setDrafts(current => {
       const prev = current[question.id] ?? { selectedValues: [], otherSelected: true, otherText: '' };
       return {
@@ -580,20 +605,35 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
 
   const handleSubmit = () => {
     if (disabled || submitting || !allAnswered || !onSubmit) return;
+    if (incompleteHint) setIncompleteHint(null);
     setPendingAction('submit');
     void onSubmit(buildSubmittedAnswers(spec, drafts));
   };
 
   const handleSkip = () => {
     if (disabled || submitting || !onSkip) return;
+    if (incompleteHint) setIncompleteHint(null);
     setPendingAction('skip');
     void onSkip();
+  };
+
+  const handleIncompleteEnter = (currentQuestionId: string) => {
+    if (disabled || submitting || !onSubmit) return;
+    const remaining = spec.questions.length - answeredCount;
+    setIncompleteHint(formatAskIncompleteHint({ remaining, multiQuestion, locale }));
+    if (multiQuestion) {
+      const nextUnanswered = spec.questions.find(q => !isQuestionAnswered(q, drafts[q.id]));
+      if (nextUnanswered && nextUnanswered.id !== currentQuestionId) {
+        focusAskQuestionControl(sectionRef.current, nextUnanswered.id, 'data-ask-question');
+      }
+    }
   };
 
   const isInteractionDisabled = disabled || submitting;
 
   return (
     <section
+      ref={sectionRef}
       aria-label={spec.title || L("需要你的确认", "Your Input Needed")}
       data-ask-card=""
       data-ask-card-id={spec.id}
@@ -627,7 +667,7 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
           const isOtherOnly = question.options.length === 0 && question.allowOther;
 
           return (
-            <div key={question.id} className="space-y-2.5 px-4 py-3.5">
+            <div key={question.id} data-ask-question={question.id} className="space-y-2.5 px-4 py-3.5">
               <div className="flex items-start gap-2">
                 {multiQuestion && (
                   <span className="mt-0.5 inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-zinc-100 px-1 font-mono text-[11px] font-semibold text-zinc-600">
@@ -778,17 +818,50 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
                     <div className={isOtherOnly ? '' : 'pt-2'}>
                       <textarea
                         rows={2}
+                        data-ask-other-input={question.id}
                         disabled={disabled || submitting}
                         value={draft.otherText}
                         onChange={event => setOtherText(question, event.target.value)}
+                        onCompositionStart={() => getImeGuard(question.id).start()}
+                        onCompositionEnd={() => getImeGuard(question.id).end()}
                         onKeyDown={event => {
-                          if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                          const action = classifyAskOtherKeyDown(
+                            {
+                              key: event.key,
+                              shiftKey: event.shiftKey,
+                              metaKey: event.metaKey,
+                              ctrlKey: event.ctrlKey,
+                              altKey: event.altKey,
+                              isComposing: event.nativeEvent.isComposing,
+                              keyCode: event.keyCode
+                            },
+                            {
+                              guard: getImeGuard(question.id),
+                              isMobile: isMobileInput,
+                              canSubmit: !disabled && !submitting && allAnswered && Boolean(onSubmit)
+                            }
+                          );
+                          if (action.type === 'ignore') {
+                            if (action.preventDefault) event.preventDefault();
+                            return;
+                          }
+                          if (action.type === 'submit') {
                             event.preventDefault();
                             handleSubmit();
+                            return;
+                          }
+                          if (action.type === 'incomplete') {
+                            event.preventDefault();
+                            handleIncompleteEnter(question.id);
                           }
                         }}
                         aria-label={L(`${question.prompt} - 自定义回答`, `${question.prompt} - Custom answer`)}
-                        placeholder={question.otherPlaceholder || (isPhoneShell ? L("或写下你的想法…", "Or type your own answer…") : L("请输入你的自定义回答（⌘/Ctrl + Enter 提交）…", "Enter your custom answer (⌘/Ctrl + Enter to submit)…"))}
+                        placeholder={resolveAskOtherPlaceholder({
+                          customPlaceholder: question.otherPlaceholder,
+                          isOtherOnly,
+                          isMobile: isMobileInput,
+                          locale
+                        })}
                         className="ui-field w-full resize-y rounded-xl border border-zinc-200 bg-[rgb(var(--bg))] px-3 py-2 text-[13.5px] leading-5 text-zinc-900 placeholder:text-zinc-400 disabled:opacity-60"
                       />
                     </div>
@@ -811,14 +884,21 @@ export const AskUserQuestionCard = memo(function AskUserQuestionCard({
       )}
 
       <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200/80 bg-zinc-50/55 px-4 py-2.5">
-        <span className="min-w-0 text-[12px] text-zinc-500">
+        <span
+          role={incompleteHint ? 'status' : undefined}
+          aria-live={incompleteHint ? 'polite' : undefined}
+          data-ask-incomplete-hint={incompleteHint ? '' : undefined}
+          className={`min-w-0 text-[12px] ${incompleteHint ? 'font-medium text-amber-700 dark:text-amber-300' : 'text-zinc-500'}`}
+        >
           {disabledReason
             ? disabledReason
-            : multiQuestion
-              ? L(`已完成 ${answeredCount} / ${spec.questions.length} 题`, `Answered ${answeredCount} / ${spec.questions.length}`)
-              : allAnswered
-                ? L("已选择，点击提交继续对话", "Selected — click submit to continue")
-                : L("请选择或填写后提交", "Select or type an answer to submit")}
+            : incompleteHint
+              ? incompleteHint
+              : multiQuestion
+                ? L(`已完成 ${answeredCount} / ${spec.questions.length} 题`, `Answered ${answeredCount} / ${spec.questions.length}`)
+                : allAnswered
+                  ? L("已选择，点击提交继续对话", "Selected — click submit to continue")
+                  : L("请选择或填写后提交", "Select or type an answer to submit")}
         </span>
         <div className={isPhoneShell ? 'flex w-full items-center gap-2' : 'ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2'}>
           {onSkip && (

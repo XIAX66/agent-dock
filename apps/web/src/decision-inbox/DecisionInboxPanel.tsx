@@ -2,9 +2,17 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboa
 import { createPortal } from 'react-dom';
 import { Check, ChevronRight, ChevronUp, CornerUpLeft, RefreshCw, X } from 'lucide-react';
 import { isStewardProposalCard, type DecisionInboxCard } from '@agent-dock/agent-dock-shared';
-import { useBi } from '../i18n';
+import { useBi, useLocale } from '../i18n';
 import { HoverTooltip } from '../HoverTooltip';
 import { isMac } from '../useShortcuts';
+import { useIsTouchOrMobile } from '../mobile-ui';
+import { createCompositionGuard, type CompositionGuard } from '../composer-keyboard';
+import {
+  classifyAskOtherKeyDown,
+  focusAskQuestionControl,
+  formatAskIncompleteHint,
+  resolveAskOtherPlaceholder
+} from '../ask-user-question-input';
 import { StewardProposalItemsList } from '../copilot-hub/StewardProposalCard';
 import {
   askSpec,
@@ -165,6 +173,7 @@ export function DecisionInboxPanel({
   };
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const typing = event.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName);
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -482,7 +491,17 @@ function InboxItem({
         <span className="min-w-0">{card.title}</span>
         {complete && <span className="ui-pop-in grid h-4 w-4 shrink-0 place-items-center rounded-full bg-zinc-900 text-white"><Check size={11} strokeWidth={2.6}/></span>}
       </h3>
-      <CardBody card={card} draft={base} keyQid={keyQid} focused={focused} onDraft={onDraft} onLocate={onLocate}/>
+      <CardBody
+        card={card}
+        draft={base}
+        keyQid={keyQid}
+        focused={focused}
+        isMobilePanel={!showFocusBar}
+        sending={sending}
+        onDraft={onDraft}
+        onLocate={onLocate}
+        onSendOne={onSendOne}
+      />
       {complete && (
         <div className="-mb-1.5 -mr-2 mt-1.5 flex justify-end">
           <button type="button" data-testid="decision-inbox-send-one" disabled={sending} onClick={onSendOne} className="rounded-md px-2 py-1 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40">
@@ -494,15 +513,32 @@ function InboxItem({
   );
 }
 
-function CardBody({ card, draft, keyQid, focused, onDraft, onLocate }: {
+function CardBody({ card, draft, keyQid, focused, isMobilePanel, sending, onDraft, onLocate, onSendOne }: {
   card: DecisionInboxCard;
   draft: InboxDraft;
   keyQid?: string;
   focused: boolean;
+  isMobilePanel: boolean;
+  sending: boolean;
   onDraft(next: InboxDraft): void;
   onLocate(): void;
+  onSendOne(): void;
 }) {
   const L = useBi();
+  const locale = useLocale();
+  const isTouchOrMobile = useIsTouchOrMobile();
+  const isMobileInput = isMobilePanel || isTouchOrMobile;
+  const askBodyRef = useRef<HTMLDivElement>(null);
+  const imeGuardsRef = useRef<Map<string, CompositionGuard>>(new Map());
+  const getImeGuard = (questionId: string): CompositionGuard => {
+    let guard = imeGuardsRef.current.get(questionId);
+    if (!guard) {
+      guard = createCompositionGuard();
+      imeGuardsRef.current.set(questionId, guard);
+    }
+    return guard;
+  };
+  const [incompleteHint, setIncompleteHint] = useState<string | null>(null);
   if (card.kind === 'confirm') {
     const spec = confirmSpec(card);
     if (!spec) return null;
@@ -608,35 +644,123 @@ function CardBody({ card, draft, keyQid, focused, onDraft, onLocate }: {
   }
   const spec = askSpec(card);
   if (!spec) return null;
+  const complete = isDraftComplete(card, draft);
+  const multiQuestion = spec.questions.length > 1;
+  const answeredCount = spec.questions.filter(q => (draft.answers[q.id]?.length ?? 0) > 0 || Boolean(draft.other[q.id]?.trim())).length;
+  const updateDraft = (next: InboxDraft) => {
+    if (incompleteHint) setIncompleteHint(null);
+    onDraft(next);
+  };
+  const handleIncompleteEnter = (currentQuestionId: string) => {
+    if (sending) return;
+    setIncompleteHint(formatAskIncompleteHint({
+      remaining: spec.questions.length - answeredCount,
+      multiQuestion,
+      locale
+    }));
+    if (multiQuestion) {
+      const nextUnanswered = spec.questions.find(q => !((draft.answers[q.id]?.length ?? 0) > 0 || Boolean(draft.other[q.id]?.trim())));
+      if (nextUnanswered && nextUnanswered.id !== currentQuestionId) {
+        focusAskQuestionControl(askBodyRef.current, nextUnanswered.id, 'data-inbox-question');
+      }
+    }
+  };
   return (
-    <div>
-      {spec.questions.map(question => (
-        <div key={question.id} className="mt-3">
-          <div className="mb-1 text-[13.5px] text-zinc-600">{question.prompt}</div>
-          <div role={question.multi ? 'group' : 'radiogroup'} className="-mx-2.5 grid gap-px">
-            {question.options.map((option, index) => (
-              <OptionRow
-                key={option.value}
-                multi={question.multi}
-                selected={(draft.answers[question.id] ?? []).includes(option.value)}
-                label={option.label}
-                description={option.description}
-                recommended={option.recommended}
-                hint={keyQid === question.id ? String(index + 1) : undefined}
-                onSelect={() => onDraft(pickOption(card, draft, question.id, option.value))}
+    <div ref={askBodyRef}>
+      {spec.questions.map(question => {
+        const isOtherOnly = question.options.length === 0 && question.allowOther;
+        return (
+          <div key={question.id} data-inbox-question={question.id} className="mt-3">
+            <div className="mb-1 text-[13.5px] text-zinc-600">{question.prompt}</div>
+            {question.options.length > 0 && (
+              <div role={question.multi ? 'group' : 'radiogroup'} className="-mx-2.5 grid gap-px">
+                {question.options.map((option, index) => (
+                  <OptionRow
+                    key={option.value}
+                    multi={question.multi}
+                    selected={(draft.answers[question.id] ?? []).includes(option.value)}
+                    label={option.label}
+                    description={option.description}
+                    recommended={option.recommended}
+                    hint={keyQid === question.id ? String(index + 1) : undefined}
+                    onSelect={() => updateDraft(pickOption(card, draft, question.id, option.value))}
+                  />
+                ))}
+              </div>
+            )}
+            {question.allowOther && (
+              <textarea
+                rows={isMobileInput ? 1 : 2}
+                data-ask-other-input={question.id}
+                value={draft.other[question.id] ?? ''}
+                onChange={event => {
+                  const el = event.currentTarget;
+                  el.style.height = 'auto';
+                  el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
+                  updateDraft({ ...draft, other: { ...draft.other, [question.id]: el.value } });
+                }}
+                onCompositionStart={() => getImeGuard(question.id).start()}
+                onCompositionEnd={() => getImeGuard(question.id).end()}
+                onKeyDown={event => {
+                  const action = classifyAskOtherKeyDown(
+                    {
+                      key: event.key,
+                      shiftKey: event.shiftKey,
+                      metaKey: event.metaKey,
+                      ctrlKey: event.ctrlKey,
+                      altKey: event.altKey,
+                      isComposing: event.nativeEvent.isComposing,
+                      keyCode: event.keyCode
+                    },
+                    {
+                      guard: getImeGuard(question.id),
+                      isMobile: isMobileInput,
+                      canSubmit: !sending && complete,
+                      modEnterAction: 'bubble'
+                    }
+                  );
+                  if (action.type === 'ignore') {
+                    if (action.preventDefault) event.preventDefault();
+                    event.stopPropagation();
+                    return;
+                  }
+                  if (action.type === 'mod-enter-bubble') return;
+                  if (action.type === 'submit') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (incompleteHint) setIncompleteHint(null);
+                    onSendOne();
+                    return;
+                  }
+                  if (action.type === 'incomplete') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    handleIncompleteEnter(question.id);
+                  }
+                }}
+                aria-label={L(`${question.prompt} - 自定义回答`, `${question.prompt} - Custom answer`)}
+                placeholder={resolveAskOtherPlaceholder({
+                  customPlaceholder: question.otherPlaceholder,
+                  isOtherOnly,
+                  isMobile: isMobileInput,
+                  locale
+                })}
+                className="mt-1.5 block max-h-36 w-full resize-none border-0 border-b border-zinc-200 bg-transparent py-1.5 text-[13px] leading-[1.45] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-500 max-sm:text-[16px]"
               />
-            ))}
+            )}
           </div>
-          {question.allowOther && (
-            <input
-              value={draft.other[question.id] ?? ''}
-              onChange={event => onDraft({ ...draft, other: { ...draft.other, [question.id]: event.target.value } })}
-              placeholder={question.otherPlaceholder || L('或写下你的想法…', 'Or write your own…')}
-              className="mt-1.5 block w-full border-0 border-b border-zinc-200 bg-transparent py-1.5 text-[13.5px] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-500 max-sm:text-[16px]"
-            />
-          )}
+        );
+      })}
+      {incompleteHint && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-ask-incomplete-hint=""
+          className="mt-2 text-[12px] font-medium text-amber-700 dark:text-amber-300"
+        >
+          {incompleteHint}
         </div>
-      ))}
+      )}
     </div>
   );
 }
