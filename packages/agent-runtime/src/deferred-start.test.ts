@@ -217,4 +217,81 @@ describe('AgentDockRuntime deferred startup (deferStart)', () => {
       repos.close();
     }
   });
+
+  it('aborts synchronous slow driver.start() via signal, stops driver with discardSession, and removes orphan row even on late resolve', async () => {
+    const repos = createRepositories(':memory:');
+    await repos.agents.save(mockAgent);
+    const startGate = deferred<void>();
+    const stopMock = vi.fn(async () => undefined);
+
+    const runtime = new AgentDockRuntime(repos, {
+      probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }),
+      driverFactory: () => ({
+        start: async () => { await startGate.promise; },
+        send: async () => undefined,
+        interrupt: async () => undefined,
+        resume: async () => undefined,
+        stop: stopMock
+      })
+    });
+
+    try {
+      const ac = new AbortController();
+      const startPromise = runtime.startWithSignal({ agentId: 'mock', title: '慢启动取消测试', idempotencyKey: 'abort-key-1' }, ac.signal);
+      await waitFor(async () => (await repos.sessions.list()).length === 1);
+      ac.abort();
+      await expect(startPromise).rejects.toMatchObject({ code: 'START_ABORTED', statusCode: 409 });
+
+      // Even after slow driver.start() finishes late, no orphan session may remain and driver.stop({ discardSession: true }) must be invoked.
+      startGate.resolve();
+      await new Promise(resolve => setTimeout(resolve, 30));
+      expect(stopMock).toHaveBeenCalledWith({ discardSession: true });
+      expect(await repos.sessions.list()).toEqual([]);
+    } finally {
+      await runtime.shutdown();
+      repos.close();
+    }
+  });
+
+  it('deduplicates idempotencyKey creations, supports discardOrphanSessionByIdempotencyKey, and refuses discarding non-orphan sessions', async () => {
+    const repos = createRepositories(':memory:');
+    await repos.agents.save(mockAgent);
+    let startCalls = 0;
+
+    const runtime = new AgentDockRuntime(repos, {
+      probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }),
+      driverFactory: (_agent, _protocol, onEvent) => ({
+        start: async () => { startCalls += 1; },
+        send: async () => {
+          onEvent({ type: 'text', data: { text: 'done' } });
+          onEvent({ type: 'completed', data: { reason: 'end_turn' } });
+        },
+        interrupt: async () => undefined,
+        resume: async () => undefined,
+        stop: async () => undefined
+      })
+    });
+
+    try {
+      const first = await runtime.start({ agentId: 'mock', title: '幂等会话', idempotencyKey: 'idem-rt-1' });
+      const second = await runtime.start({ agentId: 'mock', title: '幂等会话', idempotencyKey: 'idem-rt-1' });
+      expect(second.id).toBe(first.id);
+      expect(first.customTitle).toBe('幂等会话');
+      expect(startCalls).toBe(1);
+
+      const discarded = await runtime.discardOrphanSessionByIdempotencyKey('idem-rt-1');
+      expect(discarded).toEqual({ discarded: true, sessionId: first.id });
+      expect(await repos.sessions.list()).toEqual([]);
+
+      // Re-creating after discard starts fresh cleanly, and once a task is dispatched discardOrphanSession refuses with 409.
+      const third = await runtime.start({ agentId: 'mock', idempotencyKey: 'idem-rt-1' });
+      expect(third.id).not.toBe(first.id);
+      await runtime.dispatch(third.id, 'real message');
+      await waitFor(async () => (await runtime.getTasks(third.id))[0]?.status === 'completed');
+      await expect(runtime.discardOrphanSession(third.id)).rejects.toMatchObject({ code: 'SESSION_NOT_ORPHAN', statusCode: 409 });
+    } finally {
+      await runtime.shutdown();
+      repos.close();
+    }
+  });
 });

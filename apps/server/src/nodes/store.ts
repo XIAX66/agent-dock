@@ -654,6 +654,10 @@ export class NodeStore {
     };
   }
 
+  deleteRemoteTaskBinding(sessionId: string): boolean {
+    return this.sqlite.prepare('DELETE FROM remote_task_bindings WHERE session_id = ?').run(sessionId).changes > 0;
+  }
+
   addRemoteTaskReport(input: {
     sessionId: string;
     taskId: string;

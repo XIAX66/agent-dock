@@ -26,7 +26,7 @@ import {
   type SessionOrchestratorMode,
   type TaskRecord
 } from '@agent-dock/agent-dock-shared';
-import { agentConfigs, channelMappings, configs, errors, events, machines, permissionRequests, projects, scheduleRuns, schedules, sessions, tasks, toolCalls } from './schema.js';
+import { agentConfigs, channelMappings, configs, errors, events, machines, permissionRequests, projects, scheduleRuns, schedules, sessions, taskRecoveries, tasks, toolCalls, turnUsage } from './schema.js';
 export * from './native.js';
 export * from './schema.js';
 export { computeTps, normalizeUsageDateBound } from './usage.js';
@@ -369,6 +369,19 @@ export function createRepositories(filename: string, options: { nativeFallback?:
             : null;
         }
         db.update(sessions).set(updates).where(eq(sessions.id, id)).run();
+      },
+      async delete(id) {
+        return sqlite.transaction(() => {
+          db.delete(events).where(eq(events.sessionId, id)).run();
+          db.delete(tasks).where(eq(tasks.sessionId, id)).run();
+          db.delete(toolCalls).where(eq(toolCalls.sessionId, id)).run();
+          db.delete(permissionRequests).where(eq(permissionRequests.sessionId, id)).run();
+          db.delete(errors).where(eq(errors.sessionId, id)).run();
+          db.delete(turnUsage).where(eq(turnUsage.sessionId, id)).run();
+          db.delete(taskRecoveries).where(eq(taskRecoveries.sessionId, id)).run();
+          db.delete(channelMappings).where(eq(channelMappings.sessionId, id)).run();
+          return db.delete(sessions).where(eq(sessions.id, id)).run().changes > 0;
+        })();
       }
     },
     tasks: {

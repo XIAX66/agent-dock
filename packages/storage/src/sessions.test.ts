@@ -212,4 +212,37 @@ describe('session last_message_at', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('atomically deletes an orphan session and its startup-only child records without affecting other sessions', async () => {
+    const repos = createRepositories(':memory:');
+    try {
+      await repos.sessions.save(session({ id: 'ses_orphan' }));
+      await repos.sessions.save(session({ id: 'ses_keep' }));
+      await repos.events.append({
+        id: 'evt_orphan_1',
+        sessionId: 'ses_orphan',
+        sequence: 1,
+        type: 'status',
+        timestamp: '2026-09-23T00:00:00.000Z',
+        data: { state: 'starting' }
+      });
+      await repos.events.append({
+        id: 'evt_keep_1',
+        sessionId: 'ses_keep',
+        sequence: 1,
+        type: 'text',
+        timestamp: '2026-09-23T00:00:00.000Z',
+        data: { role: 'user', text: 'hello' }
+      });
+
+      expect(await repos.sessions.delete?.('ses_orphan')).toBe(true);
+      expect(await repos.sessions.delete?.('ses_orphan')).toBe(false);
+      expect(await repos.sessions.get('ses_orphan')).toBeUndefined();
+      expect(await repos.events.list('ses_orphan')).toHaveLength(0);
+      expect(await repos.sessions.get('ses_keep')).toBeDefined();
+      expect(await repos.events.list('ses_keep')).toHaveLength(1);
+    } finally {
+      repos.close();
+    }
+  });
 });

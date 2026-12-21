@@ -44,7 +44,24 @@ type TaskBody = {
   title?: string; notes?: string; doneWhen?: string[]; expectMinutes?: number;
   profileId?: string;
   agentId?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string; nodeId?: string; node?: string; plan?: boolean;
+  idempotencyKey?: string;
 };
+
+function attachClientDisconnectAbort(reply: { raw: { writableEnded: boolean; once(event: 'close', listener: () => void): unknown; off(event: 'close', listener: () => void): unknown } }) {
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!reply.raw.writableEnded) {
+      controller.abort(new Error('Client disconnected'));
+    }
+  };
+  reply.raw.once('close', onClose);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      reply.raw.off('close', onClose);
+    }
+  };
+}
 
 const bad = (message: string) => new RuntimeError('INVALID_ASSISTANT_INPUT', message, 400);
 const badPet = (error: unknown) => error instanceof CodexPetPackageError
@@ -229,7 +246,7 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
     };
   });
 
-  app.post<{ Body: TaskBody & { from?: string } }>('/api/assistant/tasks', async request => {
+  app.post<{ Body: TaskBody & { from?: string } }>('/api/assistant/tasks', async (request, reply) => {
     const { ownerId } = await assistant.resolveDispatchOwner(request.body?.from);
     await assistant.lifecycle.assertNoSystemRound(request.body?.from, request.body?.plan === true ? '记计划卡' : '派活');
     const body = request.body ?? {};
@@ -238,6 +255,9 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
     const doneWhen = (body.doneWhen ?? []).map(item => item.trim()).filter(Boolean);
     if (!doneWhen.length) throw bad('至少写一条验收标准');
     const targetNode = (body.nodeId ?? body.node)?.trim();
+    const idempotencyKey = typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()
+      ? body.idempotencyKey.trim().slice(0, 200)
+      : undefined;
     const input = {
       title,
       ...(body.notes?.trim() ? { notes: body.notes.trim() } : {}),
@@ -250,6 +270,7 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
       ...(body.model?.trim() ? { model: body.model.trim() } : {}),
       ...(body.reasoningEffort?.trim() ? { reasoningEffort: body.reasoningEffort.trim() } : {}),
       ...(targetNode ? { nodeId: targetNode } : {}),
+      ...(idempotencyKey ? { idempotencyKey } : {}),
       ownerSessionId: ownerId
     };
     if (body.plan === true) {
@@ -259,11 +280,16 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
         : undefined;
       return { task, ...(mismatch ? { warnings: [mismatch] } : {}) };
     }
-    const task = await assistant.startTask(input);
-    const mismatch = !task.nodeId
-      ? await assistant.inspectTaskCwdMismatch({ title: task.title, notes: task.notes, cwd: task.cwd })
-      : undefined;
-    return { task, ...(mismatch ? { warnings: [mismatch] } : {}) };
+    const disconnect = attachClientDisconnectAbort(reply);
+    try {
+      const task = await assistant.startTask(input, { signal: disconnect.signal });
+      const mismatch = !task.nodeId
+        ? await assistant.inspectTaskCwdMismatch({ title: task.title, notes: task.notes, cwd: task.cwd })
+        : undefined;
+      return { task, ...(mismatch ? { warnings: [mismatch] } : {}) };
+    } finally {
+      disconnect.cleanup();
+    }
   });
 
   app.post<{ Body: { sessionId?: string; title?: string; notes?: string; doneWhen?: string[]; expectMinutes?: number; from?: string } }>('/api/assistant/tasks/adopt', async request => {
@@ -294,25 +320,34 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
     return await assistant.releaseTask(request.params.id);
   });
 
-  app.post<{ Params: { id: string }; Body: { from?: string; profileId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string; nodeId?: string; node?: string } }>('/api/assistant/tasks/:id/start', async request => {
+  app.post<{ Params: { id: string }; Body: { from?: string; profileId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string; nodeId?: string; node?: string; idempotencyKey?: string } }>('/api/assistant/tasks/:id/start', async (request, reply) => {
     assistant.assertTaskOwnership(request.params.id, request.body?.from);
     await assistant.lifecycle.assertNoSystemRound(request.body?.from, '让计划卡开工');
     const body = request.body ?? {};
     const targetNode = (body.nodeId ?? body.node)?.trim();
-    const task = await assistant.startPlannedTask(request.params.id, {
-      ...(body.profileId?.trim() ? { profileId: body.profileId.trim() } : {}),
-      ...(body.agentId?.trim() ? { agentId: body.agentId.trim() } : {}),
-      ...(body.cwd?.trim() ? { cwd: body.cwd.trim() } : {}),
-      ...(body.inheritCwd === true ? { inheritCwd: true } : {}),
-      ...(body.model?.trim() ? { model: body.model.trim() } : {}),
-      ...(body.reasoningEffort?.trim() ? { reasoningEffort: body.reasoningEffort.trim() } : {}),
-      ...(targetNode ? { nodeId: targetNode } : {}),
-      ...(body.from?.trim() ? { from: body.from.trim() } : {})
-    });
-    const mismatch = !task.nodeId
-      ? await assistant.inspectTaskCwdMismatch({ title: task.title, notes: task.notes, cwd: task.cwd })
+    const idempotencyKey = typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()
+      ? body.idempotencyKey.trim().slice(0, 200)
       : undefined;
-    return { task, ...(mismatch ? { warnings: [mismatch] } : {}) };
+    const disconnect = attachClientDisconnectAbort(reply);
+    try {
+      const task = await assistant.startPlannedTask(request.params.id, {
+        ...(body.profileId?.trim() ? { profileId: body.profileId.trim() } : {}),
+        ...(body.agentId?.trim() ? { agentId: body.agentId.trim() } : {}),
+        ...(body.cwd?.trim() ? { cwd: body.cwd.trim() } : {}),
+        ...(body.inheritCwd === true ? { inheritCwd: true } : {}),
+        ...(body.model?.trim() ? { model: body.model.trim() } : {}),
+        ...(body.reasoningEffort?.trim() ? { reasoningEffort: body.reasoningEffort.trim() } : {}),
+        ...(targetNode ? { nodeId: targetNode } : {}),
+        ...(body.from?.trim() ? { from: body.from.trim() } : {}),
+        ...(idempotencyKey ? { idempotencyKey } : {})
+      }, { signal: disconnect.signal });
+      const mismatch = !task.nodeId
+        ? await assistant.inspectTaskCwdMismatch({ title: task.title, notes: task.notes, cwd: task.cwd })
+        : undefined;
+      return { task, ...(mismatch ? { warnings: [mismatch] } : {}) };
+    } finally {
+      disconnect.cleanup();
+    }
   });
 
   app.post<{ Params: { id: string }; Body: { verdict?: string; checks?: TaskCheck[]; note?: string; from?: string } & ClosureSupersessionInput }>('/api/assistant/tasks/:id/review', async request => {

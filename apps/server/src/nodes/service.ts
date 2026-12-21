@@ -1383,6 +1383,19 @@ export class NodeService {
     this.store.saveRemoteTaskBinding(input);
   }
 
+  getRemoteTaskBinding(sessionId: string) {
+    return this.store.getRemoteTaskBinding(sessionId);
+  }
+
+  removeRemoteTaskBinding(sessionId: string, expectedHubTaskId?: string): boolean {
+    const existing = this.store.getRemoteTaskBinding(sessionId);
+    if (!existing) return false;
+    if (expectedHubTaskId && existing.hubTaskId !== expectedHubTaskId) {
+      throw new RuntimeError('SESSION_BOUND_TO_TASK', `会话 ${sessionId} 已绑定到其他跨节点任务（${existing.hubTaskId}），不能解除绑定`, 409);
+    }
+    return this.store.deleteRemoteTaskBinding(sessionId);
+  }
+
   /**
    * 侧边会话在远端执行节点上调用 `agent-dock task report` 时，若本机 AssistantStore 没有该便签，
    * 检查是否为 Hub 跨节点派发的任务：落盘 `remote_task_reports` 并优先经活跃隧道实时推回 Hub。

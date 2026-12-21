@@ -456,6 +456,10 @@ export interface StartSessionInput {
    * 默认 false（保持既有同步启动语义）。
    */
   deferStart?: boolean;
+  /** 可选初始自定义标题（创建会话时原子写入，避免跨节点派活或慢启动期间出现无标题空窗）。 */
+  title?: string;
+  /** 可选建会话幂等键：相同键在有效窗口内重试会复用已有会话，防止超时重试泄漏多个空会话。 */
+  idempotencyKey?: string;
 }
 export interface SendInput { prompt: string }
 export const steerQueuedModes = ['interrupt', 'mid-turn'] as const;
@@ -525,6 +529,8 @@ export interface SessionRepository {
     patch: { orchestratorMode?: SessionOrchestratorMode | null; orchestratorMaxDepth?: number | null },
     updatedAt?: string
   ): Promise<void>;
+  /** 原子删除空壳孤儿会话及其关联空记录（仅用于建联/派发失败回滚清理，返回是否删除成功）。 */
+  delete?(id: string): Promise<boolean>;
 }
 export interface TaskRecord { id: string; sessionId: string; prompt: string; /** 实际提交给 ACP Agent 的本轮文本；旧任务或未执行任务为空。 */ sentPrompt?: string | null; /** 本轮最终输出（该轮最后一条 assistant 文本）；未跑完判定流程的轮次为空。 */ finalText?: string | null; status: string; /** 任务来源；`injected` 表示 daemon 注入的督办消息，网页不渲染成用户气泡。 */ origin?: string | null; createdAt: string; updatedAt: string }
 export interface TaskRepository { save(task: TaskRecord): Promise<void>; listBySession(sessionId: string): Promise<TaskRecord[]>; firstPromptBySessions(sessionIds: string[]): Promise<Record<string, string>> }

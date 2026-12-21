@@ -15,6 +15,7 @@ import {
   type TaskRecord
 } from '@agent-dock/agent-dock-shared';
 import { AssistantStore } from './assistant/store.js';
+import { resolveRemoteTaskTimeouts } from './assistant/remote-nodes.js';
 import { isInternalSession } from './boards/rules.js';
 import { isDaemonRunning, readDaemonStatus, resolveDaemonDir } from './daemon/daemon.js';
 import { formatSessionList, formatTranscript, sessionHeader, writeTranscript } from './session-cli-format.js';
@@ -261,6 +262,8 @@ export interface DaemonRawResponse {
   text: string;
 }
 
+export const DEFAULT_DAEMON_CALL_TIMEOUT_MS = 15_000;
+
 /** 用 daemon 状态里的本地地址与访问凭证调用 HTTP API，返回原始响应体；非 2xx 时把服务端错误信息抛出来。 */
 export async function callDaemonRaw(
   state: { webConsoleUrl?: string; address?: string },
@@ -276,15 +279,29 @@ export async function callDaemonRaw(
   const token = base.searchParams.get('t');
   const url = new URL(path, base.origin);
   const hasBody = body !== undefined;
-  const response = await fetch(url, {
-    method,
-    headers: {
-      ...(token ? { cookie: `agentdock_web=${encodeURIComponent(token)}` } : {}),
-      ...(hasBody ? { 'content-type': 'application/json' } : {})
-    },
-    ...(hasBody ? { body: JSON.stringify(body) } : {}),
-    signal: AbortSignal.timeout(options.timeoutMs ?? 15_000)
-  });
+  const timeoutMs = options.timeoutMs ?? DEFAULT_DAEMON_CALL_TIMEOUT_MS;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method,
+      headers: {
+        ...(token ? { cookie: `agentdock_web=${encodeURIComponent(token)}` } : {}),
+        ...(hasBody ? { 'content-type': 'application/json' } : {})
+      },
+      ...(hasBody ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch (error) {
+    const errName = error instanceof Error ? error.name : '';
+    const errMsg = error instanceof Error ? error.message : String(error);
+    if (errName === 'TimeoutError' || errName === 'AbortError' || /aborted due to timeout/i.test(errMsg)) {
+      const seconds = Math.max(1, Math.round(timeoutMs / 1_000));
+      throw new Error(
+        `请求本地 daemon 超时（${method} ${path}，超时预算 ${seconds}s）：${errMsg}。如涉及慢冷启动或跨节点操作，可先运行 agent-dock task list 确认任务状态后再重试。`
+      );
+    }
+    throw error;
+  }
   const text = await response.text();
   if (!response.ok) {
     let parsedError: (Record<string, unknown> & { message?: string; code?: string }) | undefined;
@@ -425,7 +442,7 @@ export async function runSessionSend(targetId: string, message: string, options:
     prompt,
     mode: options.mode ?? 'queue',
     origin
-  });
+  }, remoteNodeId ? { timeoutMs: resolveRemoteTaskTimeouts().cliTaskControlTimeoutMs } : undefined);
   return JSON.stringify({ ok: true, from: fromId, to: targetId, ...(remoteNodeId ? { nodeId: remoteNodeId } : {}), ...result }) + '\n';
 }
 

@@ -733,8 +733,8 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
   });
   // 只透传白名单字段：resumeSessionId / importTurns 只能由 /api/sessions/import 生成，
   // import、lark 来源由各自入口建会话，不能被普通建会话请求冒充。
-  app.post<{ Body: { agentId: string; cwd?: string; engine?: string; model?: string; reasoningEffort?: string; systemPrompt?: string; source?: string; sourceId?: string; askUserQuestionEnabled?: boolean | null; outputPlugins?: Record<string, boolean | null>; deferStart?: boolean; initialPrompt?: string; clientMessageId?: string } }>('/api/sessions', async request => {
-    const { agentId, cwd, engine, model, reasoningEffort, systemPrompt, source, sourceId, askUserQuestionEnabled, outputPlugins, deferStart, initialPrompt, clientMessageId: rawClientMessageId } = request.body ?? {};
+  app.post<{ Body: { agentId: string; cwd?: string; engine?: string; model?: string; reasoningEffort?: string; systemPrompt?: string; source?: string; sourceId?: string; askUserQuestionEnabled?: boolean | null; outputPlugins?: Record<string, boolean | null>; deferStart?: boolean; initialPrompt?: string; clientMessageId?: string; title?: string; idempotencyKey?: string } }>('/api/sessions', async (request, reply) => {
+    const { agentId, cwd, engine, model, reasoningEffort, systemPrompt, source, sourceId, askUserQuestionEnabled, outputPlugins, deferStart, initialPrompt, clientMessageId: rawClientMessageId, title: rawTitle, idempotencyKey: rawIdempotencyKey } = request.body ?? {};
     if (source === 'import' || source === 'lark') throw new RuntimeError('INVALID_SOURCE', `source=${source} 只能由对应入口创建`, 400);
     if (engine !== undefined && !isExecutionEngineId(engine)) {
       throw new RuntimeError('INVALID_EXECUTION_ENGINE', `不支持的执行引擎：${String(engine)}（仅支持 acpx 或 herder）`, 400);
@@ -748,6 +748,12 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     if (initialPrompt !== undefined && typeof initialPrompt !== 'string') {
       throw new RuntimeError('INVALID_PROMPT', 'initialPrompt 必须是字符串', 400);
     }
+    if (rawTitle !== undefined && rawTitle !== null && typeof rawTitle !== 'string') {
+      throw new RuntimeError('INVALID_TITLE', 'title 必须是字符串', 400);
+    }
+    if (rawIdempotencyKey !== undefined && typeof rawIdempotencyKey !== 'string') {
+      throw new RuntimeError('INVALID_IDEMPOTENCY_KEY', 'idempotencyKey 必须是字符串', 400);
+    }
     if (outputPlugins !== undefined) {
       if (!outputPlugins || typeof outputPlugins !== 'object' || Array.isArray(outputPlugins)) {
         throw new RuntimeError('INVALID_OUTPUT_PLUGINS', 'outputPlugins 必须是插件 ID 到布尔值/null 的映射对象', 400);
@@ -759,6 +765,12 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
       }
     }
     const trimmedInitialPrompt = initialPrompt?.trim();
+    const normalizedTitle = typeof rawTitle === 'string' && rawTitle.trim()
+      ? rawTitle.replace(/\s+/g, ' ').trim().slice(0, 120)
+      : undefined;
+    const idempotencyKey = typeof rawIdempotencyKey === 'string' && rawIdempotencyKey.trim().length > 0 && rawIdempotencyKey.trim().length <= 200
+      ? rawIdempotencyKey.trim()
+      : undefined;
     const clientMessageId = typeof rawClientMessageId === 'string' && rawClientMessageId.trim().length > 0 && rawClientMessageId.trim().length <= 200
       ? rawClientMessageId.trim()
       : undefined;
@@ -769,7 +781,16 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     if (trimmedInitialPrompt) {
       expandedInitial = await expandPaperReadingAgentPrompt(paperReadingStore, 'preflight', 'master', trimmedInitialPrompt);
     }
-    const session = await runtime.start({
+    // 监听客户端在响应写出前提前断连/超时（仅挂在 reply.raw 且检查 !writableEnded，不误伤 POST 请求体 EOF）：
+    // 透传 AbortSignal 到 runtime.start，及时终止慢冷启动 ACP 子进程并回收空壳孤儿会话。
+    const disconnectController = new AbortController();
+    const onPrematureClose = () => {
+      if (!reply.raw.writableEnded) {
+        disconnectController.abort(new Error('Client disconnected during session creation'));
+      }
+    };
+    reply.raw.once('close', onPrematureClose);
+    const startInput = {
       agentId,
       cwd,
       ...(engine !== undefined ? { engine } : {}),
@@ -780,32 +801,77 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
       sourceId,
       ...(askUserQuestionEnabled !== undefined ? { askUserQuestionEnabled } : {}),
       ...(outputPlugins !== undefined ? { outputPlugins } : {}),
-      ...(deferStart !== undefined ? { deferStart } : {})
-    });
-    if (!trimmedInitialPrompt) return session;
-    try {
-      if (session.sshHost && hasPaperReadingTag(trimmedInitialPrompt)) {
-        throw new RuntimeError('REMOTE_SESSION_UNSUPPORTED', `SSH 远端会话（${session.sshHost}）暂不支持本机文献引用`, 400);
-      }
-      // 分享角色需按真实 sessionId 再校验归属；master 复用预检展开，避免二次展开窗口丢文献。
-      if (createRole === 'session') {
-        expandedInitial = await expandPaperReadingAgentPrompt(paperReadingStore, session.id, 'session', trimmedInitialPrompt);
-      }
-    } catch (error) {
-      await runtime.stop(session.id).catch(() => undefined);
-      throw error;
-    }
-    const initialTask = clientMessageId || expandedInitial
-      ? await runtime.dispatch(session.id, trimmedInitialPrompt, 'queue', expandedInitial ?? trimmedInitialPrompt, undefined, undefined, clientMessageId)
-      : await runtime.dispatch(session.id, trimmedInitialPrompt, 'queue');
-    const titled = typeof runtime.getSessionWithTitle === 'function'
-      ? ((await runtime.getSessionWithTitle(session.id).catch(() => undefined)) ?? session)
-      : session;
-    const shareCreate = isSessionShareRequest(request as { webClaim?: { kind?: string } | null });
-    return {
-      ...titled,
-      initialTask: shareCreate ? redactTaskForShare(initialTask) : initialTask
+      ...(deferStart !== undefined ? { deferStart } : {}),
+      ...(normalizedTitle ? { title: normalizedTitle } : {}),
+      ...(idempotencyKey ? { idempotencyKey } : {})
     };
+    const runtimeWithLifecycle = runtime as AgentDockRuntime & {
+      startWithSignal?: (input: typeof startInput, signal: AbortSignal) => Promise<Session>;
+      discardOrphanSession?: (id: string) => Promise<{ discarded: boolean; sessionId: string; reason?: string }>;
+    };
+    let createdSessionForCloseGuard: Session | undefined;
+    try {
+      const session = typeof runtimeWithLifecycle.startWithSignal === 'function'
+        ? await runtimeWithLifecycle.startWithSignal(startInput, disconnectController.signal)
+        : await runtime.start(startInput);
+      // 兜底：若底层 runtime 未实现 startWithSignal 且客户端在建会话完成前已断连，且非幂等重放，则立即回收空壳。
+      if (disconnectController.signal.aborted && typeof runtimeWithLifecycle.startWithSignal !== 'function' && !idempotencyKey) {
+        if (typeof runtimeWithLifecycle.discardOrphanSession === 'function') {
+          await runtimeWithLifecycle.discardOrphanSession(session.id).catch(() => undefined);
+        } else {
+          await runtime.stop?.(session.id)?.catch?.(() => undefined);
+          await runtime.archive?.(session.id)?.catch?.(() => undefined);
+        }
+        throw new RuntimeError('START_ABORTED', 'Session startup was cancelled', 409);
+      }
+      if (!trimmedInitialPrompt) {
+        createdSessionForCloseGuard = session;
+        return session;
+      }
+      try {
+        if (session.sshHost && hasPaperReadingTag(trimmedInitialPrompt)) {
+          throw new RuntimeError('REMOTE_SESSION_UNSUPPORTED', `SSH 远端会话（${session.sshHost}）暂不支持本机文献引用`, 400);
+        }
+        // 分享角色需按真实 sessionId 再校验归属；master 复用预检展开，避免二次展开窗口丢文献。
+        if (createRole === 'session') {
+          expandedInitial = await expandPaperReadingAgentPrompt(paperReadingStore, session.id, 'session', trimmedInitialPrompt);
+        }
+      } catch (error) {
+        if (typeof runtimeWithLifecycle.discardOrphanSession === 'function') {
+          await runtimeWithLifecycle.discardOrphanSession(session.id).catch(() => undefined);
+        } else {
+          await runtime.stop(session.id).catch(() => undefined);
+        }
+        throw error;
+      }
+      const initialTask = clientMessageId || expandedInitial
+        ? await runtime.dispatch(session.id, trimmedInitialPrompt, 'queue', expandedInitial ?? trimmedInitialPrompt, undefined, undefined, clientMessageId)
+        : await runtime.dispatch(session.id, trimmedInitialPrompt, 'queue');
+      const titled = typeof runtime.getSessionWithTitle === 'function'
+        ? ((await runtime.getSessionWithTitle(session.id).catch(() => undefined)) ?? session)
+        : session;
+      const shareCreate = isSessionShareRequest(request as { webClaim?: { kind?: string } | null });
+      return {
+        ...titled,
+        initialTask: shareCreate ? redactTaskForShare(initialTask) : initialTask
+      };
+    } finally {
+      reply.raw.off('close', onPrematureClose);
+      // 临界竞态兜底：若 handler 刚返回时客户端 socket 在响应写出前瞬间断开，异步安全回收 0 任务空壳会话。
+      if (createdSessionForCloseGuard && !idempotencyKey && typeof runtimeWithLifecycle.discardOrphanSession === 'function') {
+        const sid = createdSessionForCloseGuard.id;
+        const discard = runtimeWithLifecycle.discardOrphanSession.bind(runtimeWithLifecycle);
+        if (reply.raw.destroyed && !reply.raw.writableFinished) {
+          void discard(sid).catch(() => undefined);
+        } else if (!reply.raw.writableFinished) {
+          reply.raw.once('close', () => {
+            if (!reply.raw.writableFinished) {
+              void discard(sid).catch(() => undefined);
+            }
+          });
+        }
+      }
+    }
   });
   // 导入一个外部 ACP 会话：接管上下文 +（可选）把外部历史回填成 AgentDock 轮次。
   // 与 /api/sessions 分开，是因为 full 模式要先读一次外部转录再建会话，失败要做成明确的导入错误。
@@ -1128,6 +1194,51 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     return runtime.archive(request.params.id, assertArchivable ? { assertArchivable } : undefined);
   });
   app.post<{ Params: { id: string } }>('/api/sessions/:id/unarchive', async request => runtime.unarchive(request.params.id));
+  // 按幂等键回收尚未交付 sessionId 即超时/中止的远端孤儿会话（防临界毫秒竞态遗留空壳）。
+  app.delete<{ Querystring: { idempotencyKey?: string } }>('/api/sessions/orphan', async request => {
+    const key = request.query?.idempotencyKey?.trim();
+    if (!key) throw new RuntimeError('INVALID_IDEMPOTENCY_KEY', 'idempotencyKey 必填', 400);
+    const runtimeWithOrphan = runtime as AgentDockRuntime & {
+      discardOrphanSessionByIdempotencyKey?: (idempotencyKey: string) => Promise<{ discarded: boolean; sessionId?: string; reason?: string }>;
+    };
+    if (typeof runtimeWithOrphan.discardOrphanSessionByIdempotencyKey !== 'function') {
+      return { discarded: false, reason: 'unsupported' };
+    }
+    const result = await runtimeWithOrphan.discardOrphanSessionByIdempotencyKey(key);
+    if (result.discarded && result.sessionId) {
+      options.nodes?.removeRemoteTaskBinding(result.sessionId);
+    }
+    return result;
+  });
+  // 跨节点派发超时/中止回滚专用：仅回收 0 任务、0 对话事件的空壳孤儿会话（非空或绑定其他任务时 409 拒绝）。
+  app.delete<{ Params: { id: string }; Querystring: { hubTaskId?: string } }>('/api/sessions/:id/orphan', async request => {
+    const sessionId = request.params.id;
+    const expectedHubTaskId = request.query?.hubTaskId?.trim() || undefined;
+    if (options.assistant) {
+      await options.assistant.assertSessionArchivable(sessionId);
+    }
+    const binding = options.nodes?.getRemoteTaskBinding(sessionId);
+    if (binding && (!expectedHubTaskId || binding.hubTaskId !== expectedHubTaskId)) {
+      throw new RuntimeError('SESSION_BOUND_TO_TASK', `会话 ${sessionId} 已绑定跨节点任务（${binding.hubTaskId}），不能按孤儿会话回收`, 409);
+    }
+    const runtimeWithOrphan = runtime as AgentDockRuntime & {
+      discardOrphanSession?: (id: string) => Promise<{ discarded: boolean; sessionId: string; reason?: string }>;
+    };
+    let result: { discarded: boolean; sessionId: string; reason?: string };
+    if (typeof runtimeWithOrphan.discardOrphanSession === 'function') {
+      result = await runtimeWithOrphan.discardOrphanSession(sessionId);
+    } else {
+      await runtime.stop(sessionId).catch(() => undefined);
+      if (typeof runtime.archive === 'function') {
+        await runtime.archive(sessionId).catch(() => undefined);
+      }
+      result = { discarded: true, sessionId };
+    }
+    if (binding && expectedHubTaskId && binding.hubTaskId === expectedHubTaskId) {
+      options.nodes?.removeRemoteTaskBinding(sessionId, expectedHubTaskId);
+    }
+    return result;
+  });
   app.post<{ Params: { id: string; permissionId: string }; Body: { approved: boolean } }>('/api/sessions/:id/permissions/:permissionId', async request => runtime.resolvePermission(request.params.id, request.params.permissionId, request.body.approved));
   app.get<{ Params: { id: string }; Querystring: { after?: string; before?: string; compact?: string; limit?: string } }>('/api/sessions/:id/events', async (request, reply) => {
     if (request.query.limit !== undefined) {
