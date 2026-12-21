@@ -7,7 +7,7 @@ import {
   kittenSpriteWebp,
   type KittenMood,
 } from './kitten-moods';
-import { petFrame, useActiveCompanionPet } from './companion-pet';
+import { petFrameLayout, petViewportSizing, useActiveCompanionPet } from './companion-pet';
 import type { AssistantCompanionPet } from '../api';
 import type { LifeStage } from '../api';
 import './companion.css';
@@ -54,6 +54,8 @@ export type KittenProps = {
   onClick?: (event: MouseEvent<HTMLElement>) => void;
   /** 指定要画的形象（设置页预览别的形象）；不传时跟当前选中的主会话形象。 */
   pet?: AssistantCompanionPet | null;
+  /** 是否播放 Codex Pets 帧动画；false 时固定显示当前行的第 0 帧。 */
+  animate?: boolean;
 };
 
 export type KittenHandle = { element: HTMLDivElement | null; hop(): void; twitch(): void };
@@ -65,7 +67,8 @@ const isEditable = (target: EventTarget | null) =>
 
 export const Kitten = forwardRef<KittenHandle, KittenProps>(function Kitten({
   size = 96, variant = 'full', mood = 'idle', stage, retired = false, track = false, typingAware = false,
-  interactive = true, celebrateKey, viewTransitionName, label, className = '', style, onClick, pet: petOverride
+  interactive = true, celebrateKey, viewTransitionName, label, className = '', style, onClick, pet: petOverride,
+  animate = true,
 }, ref) {
   const L = useBi();
   const root = useRef<HTMLDivElement>(null);
@@ -75,6 +78,7 @@ export const Kitten = forwardRef<KittenHandle, KittenProps>(function Kitten({
   const pet = petOverride === undefined ? activePet : petOverride;
   const customSprite = pet?.source === 'custom' && pet.spriteUrl ? pet.spriteUrl : undefined;
   const [brokenSprite, setBrokenSprite] = useState<string | null>(null);
+  const [measuredCell, setMeasuredCell] = useState<{ url: string; width: number; height: number } | null>(null);
   const toggles = useRef({ twitch: false, hop: false });
   const twitchClearTimer = useRef<number | undefined>(undefined);
 
@@ -91,15 +95,6 @@ export const Kitten = forwardRef<KittenHandle, KittenProps>(function Kitten({
   };
   useEffect(() => () => window.clearTimeout(twitchClearTimer.current), []);
 
-  // 精灵图是 CSS background，<img> 的 onError 兜不住；先预载，失败就回退内置小猫。
-  useEffect(() => {
-    if (!customSprite || typeof Image === 'undefined') return;
-    let cancelled = false;
-    const image = new Image();
-    image.onerror = () => { if (!cancelled) setBrokenSprite(customSprite); };
-    image.src = customSprite;
-    return () => { cancelled = true; };
-  }, [customSprite]);
   const hop = () => {
     const el = root.current;
     if (!el || prefersReducedMotion()) return;
@@ -197,17 +192,68 @@ export const Kitten = forwardRef<KittenHandle, KittenProps>(function Kitten({
   const spriteWebp = kittenSpriteWebp(mood, sparkling);
   const useFallback = fallbackFor === spritePng;
   const custom = customSprite && brokenSprite !== customSprite ? pet : undefined;
-  const frame = custom ? petFrame(custom, sparkling ? 'celebrating' : mood) : undefined;
-  const artwork = custom && frame
-    ? <span key={`${custom.id}-${frame.row}-${frame.frames}-${spriteKey}`} className="ui-cat-sprite-box ui-cat-sprite-swap">
-      <span
-        className={`ui-cat-pet-sprite ui-cat-pet-frames-${frame.frames}`}
-        style={{
-          backgroundImage: `url("${custom.spriteUrl}")`,
-          '--pet-row': String(frame.row),
-        } as CSSProperties}
-        aria-hidden="true"
-      />
+  const layout = custom ? petFrameLayout(custom, sparkling ? 'celebrating' : mood) : undefined;
+  const measured = custom && measuredCell?.url === custom.spriteUrl ? measuredCell : undefined;
+  const cellWidth = custom
+    ? ((custom.cellWidth && custom.cellWidth > 0) ? custom.cellWidth : measured?.width)
+    : undefined;
+  const cellHeight = custom
+    ? ((custom.cellHeight && custom.cellHeight > 0) ? custom.cellHeight : measured?.height)
+    : undefined;
+  const shouldAnimate = Boolean(layout && animate && layout.frames > 1);
+  const atlasClass = !layout
+    ? ''
+    : !shouldAnimate
+      ? 'ui-cat-pet-atlas ui-cat-pet-frames-1'
+      : layout.usePresetKeyframes
+        ? `ui-cat-pet-atlas ui-cat-pet-frames-${layout.frames}`
+        : 'ui-cat-pet-atlas ui-cat-pet-frames-custom';
+  const atlasStyle: CSSProperties | undefined = layout ? {
+    '--pet-row': String(layout.row),
+    '--pet-cols': String(layout.columns),
+    '--pet-rows': String(layout.rows),
+    top: `${layout.rowTopPercent}%`,
+    width: `${layout.columns * 100}%`,
+    height: `${layout.rows * 100}%`,
+    ...(shouldAnimate && !layout.usePresetKeyframes ? {
+      '--pet-shift-end': `${layout.shiftEndPercent}%`,
+      animationDuration: `${layout.durationSec}s`,
+      animationTimingFunction: `steps(${layout.frames}, end)`,
+    } : {}),
+  } as CSSProperties : undefined;
+  const viewportStyle: CSSProperties | undefined = custom ? petViewportSizing(cellWidth, cellHeight, size) : undefined;
+  const artwork = custom && layout
+    ? <span key={`${custom.id}-${layout.row}-${layout.frames}-${shouldAnimate ? 'play' : 'still'}-${spriteKey}`} className="ui-cat-sprite-box ui-cat-sprite-swap">
+      <span className="ui-cat-pet-sprite" aria-hidden="true">
+        <span className="ui-cat-pet-viewport" style={viewportStyle}>
+          <img
+            className={atlasClass}
+            src={custom.spriteUrl}
+            alt=""
+            draggable={false}
+            decoding="async"
+            data-pet-row={layout.row}
+            data-pet-frames={layout.frames}
+            data-pet-animated={shouldAnimate ? 'true' : 'false'}
+            style={atlasStyle}
+            onLoad={event => {
+              const img = event.currentTarget;
+              if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                const cw = img.naturalWidth / layout.columns;
+                const ch = img.naturalHeight / layout.rows;
+                if (cw > 0 && ch > 0 && (custom.cellWidth !== cw || custom.cellHeight !== ch)) {
+                  setMeasuredCell(prev => prev && prev.url === custom.spriteUrl && prev.width === cw && prev.height === ch
+                    ? prev
+                    : { url: custom.spriteUrl!, width: cw, height: ch });
+                }
+              }
+            }}
+            onError={() => {
+              if (custom.spriteUrl) setBrokenSprite(custom.spriteUrl);
+            }}
+          />
+        </span>
+      </span>
     </span>
     : <span key={spriteKey} className="ui-cat-sprite-box ui-cat-sprite-swap">
     <picture>

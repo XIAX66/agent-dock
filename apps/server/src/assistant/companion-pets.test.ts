@@ -93,7 +93,7 @@ describe('CompanionPetStore', () => {
     const store = new CompanionPetStore(root, settings);
 
     const imported = await store.importZip(sampleZip());
-    expect(imported.pet).toMatchObject({ id: 'pixel-coder', source: 'custom' });
+    expect(imported.pet).toMatchObject({ id: 'pixel-coder', source: 'custom', cellWidth: 192, cellHeight: 208, columns: 8, rows: 9, frameCounts: [6, 8, 8, 4, 5, 8, 6, 6, 6] });
     expect(imported.pet.spriteUrl).toContain('/api/assistant/companion/pets/pixel-coder/spritesheet');
     expect(settings.values.size).toBe(0);
 
@@ -117,7 +117,7 @@ describe('CompanionPetStore', () => {
     });
 
     const imported = await store.importZip(zip);
-    expect(imported.pet).toMatchObject({ id: 'dimo', columns: 8, rows: 9 });
+    expect(imported.pet).toMatchObject({ id: 'dimo', columns: 8, rows: 9, cellWidth: 192, cellHeight: 208 });
     const asset = await store.asset('dimo', 'spritesheet');
     expect(asset?.mime).toBe('image/webp');
     expect(asset?.data.subarray(8, 12).toString('ascii')).toBe('WEBP');

@@ -23,6 +23,8 @@ export function CompanionPetPicker({ activeFallback }: { activeFallback?: Assist
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
   const [confirmRemove, setConfirmRemove] = useState<string>();
+  const [hoveredPetId, setHoveredPetId] = useState<string>();
+  const [brokenPreviews, setBrokenPreviews] = useState<Record<string, boolean>>({});
 
   const petsQuery = useQuery({
     queryKey: ['companion-pets'],
@@ -131,16 +133,35 @@ export function CompanionPetPicker({ activeFallback }: { activeFallback?: Assist
     <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-3">
       {pets.map(pet => {
         const selected = pet.id === active.id;
-        return <div key={pet.id} className={`group/pet relative overflow-hidden rounded-xl border ${selected ? 'border-zinc-900 bg-zinc-50' : 'border-zinc-200 bg-white hover:border-zinc-300'}`}>
+        const hovered = hoveredPetId === pet.id;
+        const playPreview = selected || hovered;
+        const showStaticPreview = pet.source === 'custom' && Boolean(pet.previewUrl) && !brokenPreviews[pet.id] && !playPreview;
+        return <div
+          key={pet.id}
+          onMouseEnter={() => setHoveredPetId(pet.id)}
+          onMouseLeave={() => setHoveredPetId(current => current === pet.id ? undefined : current)}
+          className={`group/pet relative overflow-hidden rounded-xl border ${selected ? 'border-zinc-900 bg-zinc-50' : 'border-zinc-200 bg-white hover:border-zinc-300'}`}
+        >
           <button
             type="button"
             disabled={activate.isPending || selected}
             onClick={() => activate.mutate(pet.id === 'builtin' ? null : pet.id)}
+            onFocus={() => setHoveredPetId(pet.id)}
+            onBlur={() => setHoveredPetId(current => current === pet.id ? undefined : current)}
             aria-pressed={selected}
             className="flex w-full items-center gap-2 px-2 py-2 text-left disabled:cursor-default"
           >
             <span className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-lg bg-white ring-1 ring-zinc-200/80">
-              <Kitten pet={pet} variant="face" size={36} mood="idle" interactive={false}/>
+              {showStaticPreview
+                ? <img
+                    src={pet.previewUrl}
+                    alt=""
+                    draggable={false}
+                    decoding="async"
+                    className="h-9 w-9 object-contain"
+                    onError={() => setBrokenPreviews(prev => prev[pet.id] ? prev : { ...prev, [pet.id]: true })}
+                  />
+                : <Kitten pet={pet} variant="face" size={36} mood="idle" interactive={false} animate={playPreview}/>}
             </span>
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-1">

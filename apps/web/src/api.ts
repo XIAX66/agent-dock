@@ -1047,6 +1047,8 @@ export type AssistantCompanionPet = {
   previewUrl?: string;
   columns: number;
   rows: number;
+  cellWidth?: number;
+  cellHeight?: number;
   frameCounts: number[];
   importedAt?: string;
 };
