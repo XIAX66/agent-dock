@@ -9,8 +9,8 @@ export function registerProjectSummaryRoutes(
   service: ProjectSummaryService
 ): void {
   app.get<{ Querystring: { cwd?: string } }>('/api/projects/summary', async request => {
-    const cwd = typeof request.query?.cwd === 'string' ? request.query.cwd.trim() : '';
-    if (!cwd) throw new RuntimeError('PROJECT_PATH_REQUIRED', '缺少项目路径 cwd 参数', 400);
+    const cwd = typeof request.query?.cwd === 'string' ? request.query.cwd : '';
+    if (!cwd.trim()) throw new RuntimeError('PROJECT_PATH_REQUIRED', '缺少项目路径 cwd 参数', 400);
     return service.getBoard(cwd);
   });
 
@@ -25,8 +25,8 @@ export function registerProjectSummaryRoutes(
       saveAsDefault?: boolean;
     };
   }>('/api/projects/summary/refresh', async request => {
-    const cwd = typeof request.body?.cwd === 'string' ? request.body.cwd.trim() : '';
-    if (!cwd) throw new RuntimeError('PROJECT_PATH_REQUIRED', '缺少项目路径 cwd 参数', 400);
+    const cwd = typeof request.body?.cwd === 'string' ? request.body.cwd : '';
+    if (!cwd.trim()) throw new RuntimeError('PROJECT_PATH_REQUIRED', '缺少项目路径 cwd 参数', 400);
     const mode = request.body?.mode;
     if (mode !== undefined && !['auto', 'llm', 'acp', 'heuristic'].includes(mode)) {
       throw new RuntimeError('INVALID_MODE', `不支持的总结模式：${String(mode)}`, 400);
@@ -48,8 +48,8 @@ export function registerProjectSummaryRoutes(
   app.patch<{
     Body: { cwd?: string; agentId?: string; model?: string; reasoningEffort?: string; scope?: 'project' | 'global' };
   }>('/api/projects/summary/prefs', async request => {
-    const cwd = typeof request.body?.cwd === 'string' ? request.body.cwd.trim() : '';
-    if (!cwd && request.body?.scope !== 'global') {
+    const cwd = typeof request.body?.cwd === 'string' ? request.body.cwd : '';
+    if (!cwd.trim() && request.body?.scope !== 'global') {
       throw new RuntimeError('PROJECT_PATH_REQUIRED', '缺少项目路径 cwd 参数', 400);
     }
     const summaryPref = await service.saveSummaryPref(
@@ -65,8 +65,8 @@ export function registerProjectSummaryRoutes(
   });
 
   app.patch<{ Body: { cwd?: string; name?: string | null; description?: string | null; defaultAgentId?: string | null; autoSummarize?: boolean } }>('/api/projects/meta', async request => {
-    const cwd = typeof request.body?.cwd === 'string' ? request.body.cwd.trim() : '';
-    if (!cwd) throw new RuntimeError('PROJECT_PATH_REQUIRED', '缺少项目路径 cwd 参数', 400);
+    const cwd = typeof request.body?.cwd === 'string' ? request.body.cwd : '';
+    if (!cwd.trim()) throw new RuntimeError('PROJECT_PATH_REQUIRED', '缺少项目路径 cwd 参数', 400);
     const parsed = projectMetaPatchSchema.safeParse({
       name: request.body?.name,
       description: request.body?.description,

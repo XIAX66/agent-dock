@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { createRepositories } from '@agent-dock/agent-dock-storage';
 import type {
   ChannelMapping,
   ChannelMappingRepository,
@@ -23,10 +24,12 @@ import {
 import {
   buildProjectOwnerPanelCard,
   buildProjectPickerCard,
+  executeLarkProjectCommand,
   formatProjectDisplayLabel,
   parseLarkProjectCommand,
   projectOptionKey
 } from './project-command.js';
+import { larkHookStatus } from './security-hooks.js';
 import type { LarkCardService } from './service.js';
 
 function createMemoryMappings(): ChannelMappingRepository {
@@ -605,14 +608,14 @@ describe('LarkMessageCoordinator /project integration', () => {
     expect(bobDeniedUnbind.type).toBe('warning');
 
     const bobSummaryOk = await coordinator.handleAction(
-      { action: 'project_summary', app_id: config.appId, chat_id: 'oc_proj_chat', cwd: projectADir },
+      { action: 'project_summary', app_id: config.appId, chat_id: 'oc_proj_chat', cwd: createdBinding!.cwd },
       'ou_bob',
       { openChatId: 'oc_proj_chat' }
     );
     expect(bobSummaryOk.type).toBe('success');
 
     const strangerSummaryDenied = await coordinator.handleAction(
-      { action: 'project_summary', app_id: config.appId, chat_id: 'oc_proj_chat', cwd: projectADir },
+      { action: 'project_summary', app_id: config.appId, chat_id: 'oc_proj_chat', cwd: createdBinding!.cwd },
       'ou_stranger',
       { openChatId: 'oc_proj_chat' }
     );
@@ -873,5 +876,310 @@ describe('LarkMessageCoordinator /project integration', () => {
     });
     expect(projectOptionKey(betaProjectDir).length).toBeLessThanOrEqual(20);
     expect(JSON.stringify(ownerPanel)).toContain(projectOptionKey(betaProjectDir));
+  });
+
+  it('rebinds across projects cleanly on real SQLite without UNIQUE violation and prevents unbind resurrection', async () => {
+    const projectBDir = join(rootDir, 'proj-b');
+    await mkdir(projectBDir, { recursive: true });
+    const repos = createRepositories(':memory:');
+    try {
+      const { adapter } = makeProjectAdapter([
+        { cwd: projectADir, name: 'proj-a', isGitRepo: false, exists: true, autoSummarize: true },
+        { cwd: projectBDir, name: 'proj-b', isGitRepo: false, exists: true, autoSummarize: true }
+      ]);
+      const bindings = new LarkProjectBindingService(repos.channelMappings, adapter);
+
+      const first = await bindings.bindExistingPath({
+        appId: 'cli_sqlite',
+        chatId: 'oc_switch',
+        chatType: 'group',
+        cwd: projectADir,
+        allowArbitraryPath: true
+      });
+      expect(first.binding.projectName).toBe('proj-a');
+
+      // Rebinding the same chat to Project B must reuse mapping id and succeed under SQLite UNIQUE(channel, external_id)
+      const second = await bindings.bindExistingPath({
+        appId: 'cli_sqlite',
+        chatId: 'oc_switch',
+        chatType: 'group',
+        cwd: projectBDir,
+        allowArbitraryPath: true
+      });
+      expect(second.binding.projectName).toBe('proj-b');
+      expect((await bindings.getBinding('cli_sqlite', 'oc_switch'))?.cwd).toBe(projectBDir);
+
+      // Concurrent unbind vs updateChatName / updateSyncWebTurns must NOT resurrect a deleted binding
+      const originalUpdateExtra = repos.channelMappings.updateExtra!.bind(repos.channelMappings);
+      const spyUpdate = vi.spyOn(repos.channelMappings, 'updateExtra').mockImplementationOnce(async (ch, ext, expectedId, extra) => {
+        await bindings.unbind('cli_sqlite', 'oc_switch');
+        return originalUpdateExtra(ch, ext, expectedId, extra);
+      });
+      const updated = await bindings.updateChatName('cli_sqlite', 'oc_switch', 'Late Group Name');
+      expect(spyUpdate).toHaveBeenCalledTimes(1);
+      expect(updated).toBeUndefined();
+      expect(await bindings.getBinding('cli_sqlite', 'oc_switch')).toBeUndefined();
+    } finally {
+      repos.close();
+    }
+  });
+
+  it('enforces hardGateEnabled readiness before committing a project binding', async () => {
+    const projectBDir = join(rootDir, 'proj-b-hg');
+    await mkdir(projectBDir, { recursive: true });
+    const mappings = createMemoryMappings();
+    const { adapter } = makeProjectAdapter([
+      { cwd: projectADir, name: 'proj-a', isGitRepo: false, exists: true, autoSummarize: true, defaultAgentId: 'unsupported-agent' },
+      { cwd: projectBDir, name: 'proj-b', isGitRepo: false, exists: true, autoSummarize: true, defaultAgentId: 'codex' }
+    ]);
+    const bindings = new LarkProjectBindingService(mappings, adapter);
+    const botConfig = { hardGateEnabled: true, defaultAgentId: 'codex' };
+
+    // Project A's own defaultAgentId does not support workspace PreToolUse hooks -> binding must be rejected before saving
+    await expect(bindings.bindExistingPath({
+      appId: 'cli_hardgate',
+      chatId: 'oc_hg',
+      chatType: 'group',
+      cwd: projectADir,
+      allowArbitraryPath: true,
+      botConfig
+    })).rejects.toMatchObject({ code: 'HARD_GATE_NOT_READY', statusCode: 409 });
+    expect(await bindings.getBinding('cli_hardgate', 'oc_hg')).toBeUndefined();
+
+    // Project B uses supported codex agent -> hook is installed and binding succeeds
+    const ok = await bindings.bindExistingPath({
+      appId: 'cli_hardgate',
+      chatId: 'oc_hg',
+      chatType: 'group',
+      cwd: projectBDir,
+      allowArbitraryPath: true,
+      botConfig
+    });
+    expect(ok.binding.projectName).toBe('proj-b');
+    expect((await larkHookStatus('codex', projectBDir)).installed).toBe(true);
+  });
+
+  it('routes group conflict and ambiguous cards through ownerPanelCard + ephemeralOnly without leaking candidate names publicly', async () => {
+    const mappings = createMemoryMappings();
+    const alpha1 = join(rootDir, 'alpha-secret-one');
+    const alpha2 = join(rootDir, 'alpha-secret-two');
+    await mkdir(alpha1, { recursive: true });
+    await mkdir(alpha2, { recursive: true });
+    const { adapter } = makeProjectAdapter([
+      { cwd: projectADir, name: 'proj-a', isGitRepo: false, exists: true, autoSummarize: true },
+      { cwd: alpha1, name: 'alpha-secret-one', isGitRepo: false, exists: true, autoSummarize: true },
+      { cwd: alpha2, name: 'alpha-secret-two', isGitRepo: false, exists: true, autoSummarize: true }
+    ]);
+    const bindings = new LarkProjectBindingService(mappings, adapter);
+    const config = makeConfig({ appId: 'cli_priv_err', projectRootDir: rootDir });
+
+    const conflictRes = await executeLarkProjectCommand({
+      command: { kind: 'new', name: 'proj-a' },
+      config,
+      chatId: 'oc_grp_priv',
+      chatType: 'group',
+      operatorOpenId: 'ou_owner',
+      isProjectOwner: true,
+      allowArbitraryPath: true,
+      bindings,
+      listProjects: () => adapter.listProjects()
+    });
+    expect(conflictRes.ephemeralOnly).toBe(true);
+    expect(conflictRes.ownerPanelCard).toBeDefined();
+    expect(JSON.stringify(conflictRes.card)).not.toContain('alpha-secret-one');
+    expect(JSON.stringify(conflictRes.card)).not.toContain(projectADir);
+
+    const ambigRes = await executeLarkProjectCommand({
+      command: { kind: 'bind', target: 'alpha' },
+      config,
+      chatId: 'oc_grp_priv',
+      chatType: 'group',
+      operatorOpenId: 'ou_owner',
+      isProjectOwner: true,
+      allowArbitraryPath: true,
+      bindings,
+      listProjects: () => adapter.listProjects()
+    });
+    expect(ambigRes.ephemeralOnly).toBe(true);
+    expect(ambigRes.ownerPanelCard).toBeDefined();
+    expect(JSON.stringify(ambigRes.card)).not.toContain('alpha-secret-one');
+    expect(JSON.stringify(ambigRes.card)).not.toContain('alpha-secret-two');
+  });
+
+  it('rejects stale project_summary card actions after unbind or rebind', async () => {
+    const projectBDir = join(rootDir, 'proj-b-stale');
+    await mkdir(projectBDir, { recursive: true });
+    const mappings = createMemoryMappings();
+    const { adapter } = makeProjectAdapter([
+      { cwd: projectADir, name: 'proj-a', isGitRepo: false, exists: true, autoSummarize: true },
+      { cwd: projectBDir, name: 'proj-b', isGitRepo: false, exists: true, autoSummarize: true }
+    ]);
+    const bindings = new LarkProjectBindingService(mappings, adapter);
+    await bindings.bindExistingPath({
+      appId: 'cli_stale',
+      chatId: 'oc_stale',
+      chatType: 'group',
+      cwd: projectBDir,
+      allowArbitraryPath: true
+    });
+    const config = makeConfig({ appId: 'cli_stale', workspace: '', projectOwnerOpenId: 'ou_owner' });
+    const configRepo = createMemoryConfigRepo([config]);
+    const getBoard = vi.fn();
+    const coordinator = new LarkMessageCoordinator(
+      {
+        async start() { throw new Error('unused'); },
+        async getSession() { return undefined; },
+        async listSessions() { return []; },
+        async listProjects() { return adapter.listProjects(); },
+        async send() { return {}; },
+        async interrupt() { return undefined; },
+        subscribe() { return () => undefined; }
+      },
+      { getBotOpenId: vi.fn(async () => 'ou_bot') } as unknown as LarkCardService,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      async () => false,
+      mappings,
+      configRepo,
+      undefined, undefined, undefined, undefined, 0, undefined, undefined, undefined, undefined, undefined, undefined,
+      { bindings, summaries: { getBoard, refresh: vi.fn() } as any }
+    );
+
+    // Card still points to projectADir while chat is now bound to projectBDir -> must be rejected
+    const staleRebound = await coordinator.handleAction(
+      { action: 'project_summary', app_id: config.appId, chat_id: 'oc_stale', cwd: projectADir },
+      'ou_owner',
+      { openChatId: 'oc_stale' }
+    );
+    expect(staleRebound.type).toBe('warning');
+    expect(getBoard).not.toHaveBeenCalled();
+
+    // After unbind (and empty bot workspace), old card must also be rejected
+    await bindings.unbind(config.appId, 'oc_stale');
+    const staleUnbound = await coordinator.handleAction(
+      { action: 'project_summary', app_id: config.appId, chat_id: 'oc_stale', cwd: projectBDir },
+      'ou_owner',
+      { openChatId: 'oc_stale' }
+    );
+    expect(staleUnbound.type).toBe('warning');
+    expect(getBoard).not.toHaveBeenCalled();
+  });
+
+  it('does not leak bot defaultModel across switched project agents and does not reuse old bound project session when unbound with empty workspace', async () => {
+    const mappings = createMemoryMappings();
+    const { adapter } = makeProjectAdapter([
+      { cwd: projectADir, name: 'proj-a', isGitRepo: false, exists: true, autoSummarize: true, defaultAgentId: 'claude' }
+    ]);
+    const bindings = new LarkProjectBindingService(mappings, adapter);
+    await bindings.bindExistingPath({
+      appId: 'cli_agent_model',
+      chatId: 'oc_am',
+      chatType: 'group',
+      cwd: projectADir,
+      allowArbitraryPath: true
+    });
+
+    const config = makeConfig({
+      appId: 'cli_agent_model',
+      workspace: '',
+      defaultAgentId: 'codex',
+      defaultModel: 'o3-pro',
+      defaultReasoningEffort: 'high'
+    });
+    const startedInputs: Array<{ agentId: string; cwd?: string; model?: string; reasoningEffort?: string }> = [];
+    const oldProjectSession: Session = {
+      id: 'ses_old_proj',
+      agentId: 'codex',
+      state: 'idle',
+      cwd: projectADir,
+      source: 'lark',
+      sourceId: 'cli_agent_model:oc_am:group:chat',
+      permissionMode: 'full-trust',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    const runtime: LarkRuntime = {
+      async start(input) {
+        startedInputs.push({ agentId: input.agentId, cwd: input.cwd, model: input.model, reasoningEffort: input.reasoningEffort });
+        return {
+          id: `ses_${startedInputs.length}`,
+          agentId: input.agentId,
+          state: 'idle',
+          cwd: input.cwd ?? defaultWorkspace,
+          source: input.source,
+          sourceId: input.sourceId,
+          permissionMode: 'full-trust',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        };
+      },
+      async getSession() { return undefined; },
+      async listSessions() { return [oldProjectSession]; },
+      async listProjects() { return adapter.listProjects(); },
+      async listAgents() { return [{ id: 'codex', name: 'Codex', command: 'codex', args: [], cwd: defaultWorkspace }]; },
+      async send() { return {}; },
+      async interrupt() { return undefined; },
+      subscribe() { return () => undefined; }
+    };
+    const service = {
+      getBotOpenId: vi.fn(async () => 'ou_bot'),
+      addReaction: vi.fn(async () => ({ reactionId: 'r1' })),
+      deleteReaction: vi.fn(async () => undefined),
+      send: vi.fn(async () => ({ messageId: 'om_1' })),
+      update: vi.fn(async () => ({ messageId: 'om_1' })),
+      reply: vi.fn(async () => ({ messageId: 'om_1' }))
+    } as unknown as LarkCardService;
+    const coordinator = new LarkMessageCoordinator(
+      runtime,
+      service,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      async () => false,
+      mappings,
+      createMemoryConfigRepo([config]),
+      undefined, undefined, undefined, undefined, 0, undefined, undefined, undefined, undefined, undefined, undefined,
+      { bindings }
+    );
+
+    // 1. Bound to projectADir with project.defaultAgentId='claude' -> must NOT pass codex's o3-pro / high
+    await coordinator.handle({
+      messageId: 'om_m1',
+      chatId: 'oc_am',
+      chatType: 'group',
+      senderOpenId: 'ou_u1',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 检查代码' }),
+      mentions: [{ key: '@bot', name: 'bot', openId: 'ou_bot' }]
+    }, config);
+    await vi.waitFor(() => expect(startedInputs).toHaveLength(1));
+    expect(startedInputs[0]).toEqual({ agentId: 'claude', cwd: projectADir, model: undefined, reasoningEffort: undefined });
+
+    // 2. Unbind + fresh coordinator (simulating daemon restart) with empty bot workspace -> must NOT reuse oldProjectSession (cwd=projectADir)
+    await bindings.unbind(config.appId, 'oc_am');
+    const restartedCoordinator = new LarkMessageCoordinator(
+      runtime,
+      service,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      async () => false,
+      mappings,
+      createMemoryConfigRepo([config]),
+      undefined, undefined, undefined, undefined, 0, undefined, undefined, undefined, undefined, undefined, undefined,
+      { bindings }
+    );
+    await restartedCoordinator.handle({
+      messageId: 'om_m2',
+      chatId: 'oc_am',
+      chatType: 'group',
+      senderOpenId: 'ou_u1',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 回到默认目录' }),
+      mentions: [{ key: '@bot', name: 'bot', openId: 'ou_bot' }]
+    }, config);
+    await vi.waitFor(() => expect(startedInputs).toHaveLength(2));
+    expect(startedInputs[1]).toEqual({ agentId: 'codex', cwd: undefined, model: 'o3-pro', reasoningEffort: 'high' });
   });
 });

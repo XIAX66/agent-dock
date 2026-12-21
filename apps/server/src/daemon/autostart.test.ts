@@ -83,6 +83,8 @@ describe('AutostartService', () => {
     expect(enabled).toMatchObject({ supported: true, enabled: true, backend: 'systemd', unitPath: autostart.unitPath, entrypoint });
     const unitText = readFileSync(autostart.unitPath, 'utf8');
     expect(unitText).toContain('Type=oneshot');
+    expect(unitText).toContain('RemainAfterExit=yes');
+    expect(unitText).toContain('KillMode=process');
     expect(unitText).toContain(`WorkingDirectory=${home}`);
     expect(unitText).toContain(`ExecStart="/opt/node/bin/node" "${entrypoint}" "start"`);
     expect(systemctl.mock.calls.map(call => call[0])).toEqual([
@@ -108,7 +110,19 @@ describe('AutostartService', () => {
       env: { HOME: '/home/dev', PATH: '/usr/local/bin:/usr/bin' }
     });
     expect(unit).toContain('Environment="HOME=/home/dev"');
+    expect(unit).toContain('RemainAfterExit=yes');
+    expect(unit).toContain('KillMode=process');
     expect(unit).toContain('WantedBy=default.target');
+  });
+
+  it('rolls back newly written systemd unit file when systemctl enable fails', async () => {
+    const systemctl = vi.fn(async (args: string[]) => {
+      if (args.includes('enable')) throw new Error('Failed to connect to bus');
+    });
+    const { service: autostart } = service({ platform: 'linux', systemctl });
+    await expect(autostart.enable()).rejects.toThrow(/已回滚单元文件.*Failed to connect to bus/);
+    expect(existsSync(autostart.unitPath)).toBe(false);
+    expect(autostart.status().enabled).toBe(false);
   });
 
   it('is unsupported on Windows and inside an isolated sandbox HOME, and never touches launchctl/systemctl there', async () => {

@@ -77,6 +77,27 @@ export interface ProjectSummaryServiceOptions {
 const RUNNING_STATES = new Set<Session['state']>(['starting', 'thinking', 'running_tool', 'interrupting']);
 const SUMMARY_SESSION_SOURCE = 'project-summary';
 
+/**
+ * 统一识别“当前处于失败/上一轮失败后回到 idle”的会话：
+ * runtime 在普通轮次失败后会把会话状态重置回 `idle` 并保留 `session.error` / 末轮 `failed` 任务；
+ * 一旦后续出现新的 `completed` 任务，则不再将历史错误视为当前阻塞。
+ */
+function getSessionFailureDetail(session: Session, tasks: readonly TaskRecord[]): string | undefined {
+  const latestTask = tasks[tasks.length - 1];
+  if (session.state === 'failed') {
+    return clip(session.error || latestTask?.finalText, 180) || '上一轮执行失败';
+  }
+  if (session.state === 'idle') {
+    if (latestTask?.status === 'failed') {
+      return clip(session.error || latestTask.finalText, 180) || '上一轮执行失败';
+    }
+    if ((!latestTask || latestTask.status !== 'completed') && session.error?.trim()) {
+      return clip(session.error, 180);
+    }
+  }
+  return undefined;
+}
+
 function clip(text: string | null | undefined, max = 260): string {
   const normalized = (text ?? '').replace(/\s+/g, ' ').trim();
   if (!normalized) return '';
@@ -186,7 +207,7 @@ function buildHeuristicSummary(ctx: ProjectSnapshotContext): ProjectSummaryPaylo
     const title = session.title || clip(latestTask?.prompt, 60) || `${session.agentId} 会话`;
     const isRunning = RUNNING_STATES.has(session.state);
     const isWaiting = session.state === 'waiting_for_permission';
-    const isFailed = session.state === 'failed';
+    const isFailed = Boolean(getSessionFailureDetail(session, tasks));
 
     if (isRunning || isWaiting || isFailed || activeWork.length < 6) {
       const status: ProjectSummaryWorkItem['status'] = isWaiting
@@ -411,11 +432,13 @@ export class ProjectSummaryService {
     const liveAlerts: ProjectLiveAlert[] = [];
 
     for (const session of sessions) {
+      const tasks = sessionTasks.get(session.id) ?? [];
+      const failureDetail = getSessionFailureDetail(session, tasks);
       const isRunning = RUNNING_STATES.has(session.state);
       if (!session.archivedAt) activeSessions += 1;
       if (isRunning) runningSessions += 1;
       if (session.state === 'waiting_for_permission') waitingPermissionSessions += 1;
-      if (session.state === 'failed') failedSessions += 1;
+      if (failureDetail) failedSessions += 1;
 
       const entry = agentMap.get(session.agentId) ?? { agentId: session.agentId, sessions: 0, running: 0 };
       entry.sessions += 1;
@@ -433,14 +456,14 @@ export class ProjectSummaryService {
           detail: 'Agent 正在等待你的权限确认',
           updatedAt: session.updatedAt
         });
-      } else if (session.state === 'failed') {
+      } else if (failureDetail) {
         liveAlerts.push({
           level: 'urgent',
           kind: 'failed',
           sessionId: session.id,
           sessionTitle: title,
           agentId: session.agentId,
-          detail: clip(session.error, 180) || '上一轮执行失败',
+          detail: failureDetail,
           updatedAt: session.updatedAt
         });
       } else if (session.state === 'interrupted' && session.interruptIntent === 'daemon_restart') {
@@ -514,11 +537,10 @@ export class ProjectSummaryService {
 
   async getSummaryPref(cwd: string): Promise<ProjectSummaryModelPref> {
     const prefs = await this.readSummaryPrefs();
-    const projectPref = prefs.byProject?.[cwd];
-    const effective = projectPref && (projectPref.agentId || projectPref.model || projectPref.reasoningEffort)
-      ? projectPref
-      : prefs.default;
-    return normalizeSummaryPref(effective);
+    if (prefs.byProject && Object.prototype.hasOwnProperty.call(prefs.byProject, cwd)) {
+      return normalizeSummaryPref(prefs.byProject[cwd]);
+    }
+    return normalizeSummaryPref(prefs.default);
   }
 
   async saveSummaryPref(
@@ -533,14 +555,8 @@ export class ProjectSummaryService {
     if (options.scope === 'global') {
       nextDefault = normalized;
     } else {
-      if (normalized.agentId || normalized.model || normalized.reasoningEffort) {
-        nextByProject[cwd] = normalized;
-      } else {
-        delete nextByProject[cwd];
-      }
-      if (!nextDefault && (normalized.agentId || normalized.model || normalized.reasoningEffort)) {
-        nextDefault = normalized;
-      }
+      // 显式写入项目级槽位（即便清空为 `{}` 也不删键），避免回退到全局默认且绝不向其他项目泄漏。
+      nextByProject[cwd] = normalized;
     }
     await this.options.repos.config?.set(
       PROJECT_SUMMARY_PREFS_CONFIG_KEY,

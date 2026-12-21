@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Fastify from 'fastify';
 import { createRepositories } from '@agent-dock/agent-dock-storage';
 import { AgentDockRuntime } from '@agent-dock/agent-dock-runtime';
+import { registerProjectSummaryRoutes } from './routes.js';
 import { ProjectSummaryService } from './service.js';
 
 describe('ProjectSummaryService', () => {
@@ -192,5 +194,119 @@ describe('ProjectSummaryService', () => {
       model: 'gemini-4-neon',
       reasoningEffort: 'low'
     });
+  });
+
+  it('isolates per-project summary preferences and keeps explicitly cleared project unconfigured even with a global default', async () => {
+    const projectBDir = join(tempDir, 'project-b');
+    mkdirSync(projectBDir, { recursive: true });
+    const { project: projectA } = await runtime.registerProject(projectDir);
+    const { project: projectB } = await runtime.registerProject(projectBDir);
+
+    const service = new ProjectSummaryService({
+      runtime,
+      repos,
+      collectRepoPulse: async () => ({ isGitRepo: false, dirtyCount: 0, dirtyFiles: [], recentCommits: [] })
+    });
+
+    // 保存项目 A 的偏好绝不能泄漏为项目 B 的默认配置
+    await service.saveSummaryPref(projectA.cwd, { agentId: 'codex', model: 'o3', reasoningEffort: 'high' });
+    expect(await service.getSummaryPref(projectA.cwd)).toEqual({ agentId: 'codex', model: 'o3', reasoningEffort: 'high' });
+    expect(await service.getSummaryPref(projectB.cwd)).toEqual({});
+
+    // 设置全局默认后，未单独配置的项目 B 继承全局默认；显式清空项目 A 后，项目 A 保持为空而非回退全局默认
+    await service.saveSummaryPref('', { agentId: 'claude', model: 'sonnet' }, { scope: 'global' });
+    expect(await service.getSummaryPref(projectB.cwd)).toEqual({ agentId: 'claude', model: 'sonnet' });
+    await service.saveSummaryPref(projectA.cwd, {}, { scope: 'project' });
+    expect(await service.getSummaryPref(projectA.cwd)).toEqual({});
+  });
+
+  it('detects idle-after-failure sessions in failedSessions, liveAlerts, and heuristic blockers and clears after next success', async () => {
+    const { project } = await runtime.registerProject(projectDir);
+    const createdAt = new Date().toISOString();
+    let tasks: Array<{ id: string; sessionId: string; prompt: string; finalText: string; status: string; createdAt: string; updatedAt: string }> = [
+      { id: 't_fail', sessionId: 'ses_idle_err', prompt: '跑测试', finalText: '', status: 'failed', createdAt, updatedAt: createdAt }
+    ];
+    const mockRuntime = {
+      onTurnEvent: () => () => undefined,
+      listSessions: async () => [
+        {
+          id: 'ses_idle_err',
+          agentId: 'codex',
+          state: 'idle' as const,
+          cwd: project.cwd,
+          title: '单测排查',
+          error: 'AssertionError: expected 1 to be 2',
+          createdAt,
+          updatedAt: createdAt
+        }
+      ],
+      getTasks: async () => tasks
+    } as any;
+
+    const service = new ProjectSummaryService({
+      runtime: mockRuntime,
+      repos,
+      collectRepoPulse: async () => ({ isGitRepo: false, dirtyCount: 0, dirtyFiles: [], recentCommits: [] })
+    });
+
+    const boardFailed = await service.getBoard(project.cwd);
+    expect(boardFailed.stats.failedSessions).toBe(1);
+    expect(boardFailed.liveAlerts).toEqual([
+      expect.objectContaining({
+        kind: 'failed',
+        sessionId: 'ses_idle_err',
+        detail: expect.stringContaining('AssertionError')
+      })
+    ]);
+    expect(boardFailed.summary.summary.blockers).toEqual([
+      expect.objectContaining({ sessionId: 'ses_idle_err', title: expect.stringContaining('执行失败') })
+    ]);
+
+    // 后续任务成功后不再将历史错误视为失败阻塞
+    tasks = [
+      ...tasks,
+      { id: 't_ok', sessionId: 'ses_idle_err', prompt: '重试测试', finalText: '全部通过', status: 'completed', createdAt, updatedAt: new Date(Date.now() + 1000).toISOString() }
+    ];
+    const boardRecovered = await service.getBoard(project.cwd);
+    expect(boardRecovered.stats.failedSessions).toBe(0);
+    expect(boardRecovered.liveAlerts).toHaveLength(0);
+  });
+
+  it('preserves trailing whitespace in cwd across project summary routes', async () => {
+    const plainDir = join(tempDir, 'demo');
+    const spacedDir = join(tempDir, 'demo ');
+    mkdirSync(plainDir, { recursive: true });
+    mkdirSync(spacedDir, { recursive: true });
+    const { project: plainProject } = await runtime.registerProject(plainDir, { name: 'plain-demo' });
+    const { project: spacedProject } = await runtime.registerProject(spacedDir, { name: 'spaced-demo' });
+    expect(spacedProject.cwd.endsWith(' ')).toBe(true);
+
+    const service = new ProjectSummaryService({
+      runtime,
+      repos,
+      collectRepoPulse: async () => ({ isGitRepo: false, dirtyCount: 0, dirtyFiles: [], recentCommits: [] })
+    });
+    const app = Fastify();
+    registerProjectSummaryRoutes(app, runtime, service);
+    try {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/projects/summary?cwd=${encodeURIComponent(spacedProject.cwd)}`
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().project.cwd).toBe(spacedProject.cwd);
+      expect(res.json().project.name).toBe('spaced-demo');
+
+      const prefRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/projects/summary/prefs',
+        payload: { cwd: spacedProject.cwd, agentId: 'codex', model: 'o4-mini' }
+      });
+      expect(prefRes.statusCode).toBe(200);
+      expect(await service.getSummaryPref(spacedProject.cwd)).toEqual({ agentId: 'codex', model: 'o4-mini' });
+      expect(await service.getSummaryPref(plainProject.cwd)).toEqual({});
+    } finally {
+      await app.close();
+    }
   });
 });

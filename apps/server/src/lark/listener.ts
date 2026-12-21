@@ -111,6 +111,7 @@ import {
   resolveProjectRootDir,
   type LarkProjectBindingService
 } from './project-binding.js';
+import { installLarkHook, larkHookStatus } from './security-hooks.js';
 import {
   buildProjectConflictCard,
   buildProjectOwnerPanelCard,
@@ -2831,6 +2832,9 @@ export class LarkMessageCoordinator {
       if (existing && !existing.archivedAt && !['failed', 'stopped'].includes(existing.state)) return existing;
     }
     const parentSession = await this.findParentSessionForSideChat(config, event, sideChat.parentGroupKey, sideChat.parentSourceId);
+    const projectBinding = this.projectContext
+      ? await this.projectContext.bindings.getBinding(config.appId, event.chatId).catch(() => undefined)
+      : undefined;
     const sideConfig = sideChat.config;
 
     let agentId: string | undefined;
@@ -2849,13 +2853,29 @@ export class LarkMessageCoordinator {
     }
 
     if (!agentId) {
-      agentId = parentSession?.agentId ?? config.defaultAgentId;
-      model = parentSession ? parentSession.model : config.defaultModel;
-      reasoningEffort = parentSession ? parentSession.reasoningEffort : config.defaultReasoningEffort;
+      if (parentSession && (!projectBinding || parentSession.cwd === projectBinding.cwd)) {
+        agentId = parentSession.agentId;
+        model = parentSession.model;
+        reasoningEffort = parentSession.reasoningEffort;
+      } else if (projectBinding) {
+        let boundProjectDefaultAgentId: string | undefined;
+        if (!projectBinding.defaultAgentId && this.runtime.listProjects) {
+          const projects = await this.runtime.listProjects().catch(() => []);
+          boundProjectDefaultAgentId = projects.find(p => p.cwd === projectBinding.cwd)?.defaultAgentId ?? undefined;
+        }
+        agentId = projectBinding.defaultAgentId?.trim() || boundProjectDefaultAgentId?.trim() || config.defaultAgentId;
+        const agentIsBotDefault = !config.defaultAgentId || agentId === config.defaultAgentId;
+        model = agentIsBotDefault ? config.defaultModel : undefined;
+        reasoningEffort = agentIsBotDefault ? config.defaultReasoningEffort : undefined;
+      } else {
+        agentId = parentSession?.agentId ?? config.defaultAgentId;
+        model = parentSession ? parentSession.model : config.defaultModel;
+        reasoningEffort = parentSession ? parentSession.reasoningEffort : config.defaultReasoningEffort;
+      }
     }
     if (!agentId) throw new Error('尚未配置默认 Agent，请先在设置中配置飞书默认 Agent 或侧边对话目标 Agent');
 
-    const cwd = parentSession?.cwd ?? config.workspace;
+    const cwd = projectBinding?.cwd ?? parentSession?.cwd ?? config.workspace;
     const session = await this.runtime.start({
       agentId,
       ...(cwd ? { cwd } : {}),
@@ -3874,7 +3894,7 @@ export class LarkMessageCoordinator {
       } catch (error) {
         if (error instanceof LarkProjectNameConflictError) {
           const projects = await listProjects();
-          const card = ensureLarkCardUpdateMulti(buildProjectConflictCard({
+          const conflictCard = buildProjectConflictCard({
             appId: config.appId,
             chatId,
             chatType,
@@ -3882,8 +3902,26 @@ export class LarkMessageCoordinator {
             allProjects: projects,
             defaultAgentId,
             description
-          }));
-          return { type: 'warning', content: error.message, card };
+          });
+          if (chatType === 'group' && !isEphemeralCard) {
+            if (operatorOpenId?.startsWith('ou_') && typeof this.service.sendEphemeralCard === 'function') {
+              try {
+                await this.service.sendEphemeralCard({ chatId, openId: operatorOpenId, card: conflictCard });
+                return { type: 'warning', content: '项目名称冲突，已在「仅你可见」面板中展示处理选项' };
+              } catch (ephemeralError) {
+                this.log.warn({ error: ephemeralError, appId: config.appId, chatId, operatorOpenId }, '发送冲突临时面板失败');
+              }
+            }
+            return {
+              type: 'warning',
+              content: `项目名称「${error.conflict.requestedName}」冲突，请改用 ${error.conflict.suggestedName} 或前往私聊/Web 控制台处理`
+            };
+          }
+          return {
+            type: 'warning',
+            content: error.message,
+            card: isEphemeralCard ? conflictCard : ensureLarkCardUpdateMulti(conflictCard)
+          };
         }
         return { type: 'error', content: error instanceof Error ? error.message : String(error) };
       }
@@ -3922,12 +3960,16 @@ export class LarkMessageCoordinator {
       return { type: 'success', content: removed ? '已解除项目绑定' : '当前未绑定项目', card };
     }
 
-    const targetCwd = String(payload.cwd ?? '').trim()
-      || (await bindings.getBinding(config.appId, chatId))?.cwd
-      || config.workspace;
-    if (!targetCwd) {
-      return { type: 'warning', content: '未找到目标项目路径' };
+    const currentBinding = await bindings.getBinding(config.appId, chatId);
+    const authorizedCwd = currentBinding?.cwd || config.workspace;
+    if (!authorizedCwd) {
+      return { type: 'warning', content: '当前会话尚未绑定项目，且机器人未配置默认工作区' };
     }
+    const requestedCwd = typeof payload.cwd === 'string' && payload.cwd.trim() ? payload.cwd : undefined;
+    if (requestedCwd && requestedCwd !== authorizedCwd) {
+      return { type: 'warning', content: '当前会话的项目绑定已变更，旧卡片已失效，请重新发送 /project summary' };
+    }
+    const targetCwd = authorizedCwd;
     if (!this.projectContext.summaries) {
       return { type: 'warning', content: '当前实例未启用项目总结看板服务' };
     }
@@ -5860,9 +5902,34 @@ export class LarkMessageCoordinator {
       || projectBinding?.defaultAgentId?.trim()
       || boundProjectDefaultAgentId?.trim()
       || config.defaultAgentId;
-    const effectiveModel = options.overrideTarget ? options.overrideTarget.model : config.defaultModel;
-    const effectiveEffort = options.overrideTarget ? options.overrideTarget.reasoningEffort : config.defaultReasoningEffort;
+    const agentIsBotDefault = !config.defaultAgentId || effectiveAgentId === config.defaultAgentId;
+    const effectiveModel = options.overrideTarget
+      ? options.overrideTarget.model
+      : (agentIsBotDefault ? config.defaultModel : undefined);
+    const effectiveEffort = options.overrideTarget
+      ? options.overrideTarget.reasoningEffort
+      : (agentIsBotDefault ? config.defaultReasoningEffort : undefined);
     if (!effectiveAgentId) throw new LarkServiceError('LARK_AGENT_CONFIG_REQUIRED', '机器人尚未配置默认 Agent，请在 AgentDock 飞书设置的“Agent 与门禁”中完成配置。', 409);
+    if (projectBinding && config.hardGateEnabled && effectiveWorkspace) {
+      const hookStatus = await larkHookStatus(effectiveAgentId, effectiveWorkspace);
+      if (!hookStatus.supported) {
+        throw new LarkServiceError(
+          'HARD_GATE_NOT_READY',
+          hookStatus.reason ?? `已启用硬门禁，但当前绑定项目的 Agent（${effectiveAgentId}）不支持工作区 PreToolUse 安全 Hook，已拒绝启动会话`,
+          409
+        );
+      }
+      if (!hookStatus.installed) {
+        if (!hookStatus.writable) {
+          throw new LarkServiceError(
+            'HARD_GATE_NOT_READY',
+            hookStatus.reason ?? `已启用硬门禁，但项目工作区不可写，无法安装 PreToolUse 安全 Hook（${hookStatus.hooksPath ?? effectiveWorkspace}）`,
+            409
+          );
+        }
+        await installLarkHook(effectiveAgentId, effectiveWorkspace);
+      }
+    }
     const projectSuffix = projectBinding ? `|project:${projectBinding.cwd}:${effectiveAgentId}` : '';
     const configKey = options.overrideTarget
       ? `${larkSessionConfigKey(config)}${projectSuffix}|override:${effectiveAgentId}:${effectiveModel ?? ''}:${effectiveEffort ?? ''}`
@@ -5884,13 +5951,18 @@ export class LarkMessageCoordinator {
       group.sessionConfigKey = undefined;
     }
     if (!isPerTurn && this.runtime.listSessions) {
+      let expectedCwd = effectiveWorkspace;
+      if (!expectedCwd) {
+        const agents = this.runtime.listAgents ? await this.runtime.listAgents().catch(() => []) : [];
+        expectedCwd = agents.find(agent => agent.id === effectiveAgentId)?.cwd ?? process.cwd();
+      }
       const sessions = await this.runtime.listSessions();
       const existing = [...sessions].reverse().find(item => item.source === 'lark'
         && item.sourceId === sourceId
         && item.agentId === effectiveAgentId
         && !item.archivedAt
         && !['failed', 'stopped'].includes(item.state)
-        && (!effectiveWorkspace || item.cwd === effectiveWorkspace));
+        && item.cwd === expectedCwd);
       if (existing) {
         group.sessionId = existing.id;
         group.sessionConfigKey = configKey;

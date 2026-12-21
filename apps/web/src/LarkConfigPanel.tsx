@@ -1275,23 +1275,33 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                               </div>
                               <div className="flex shrink-0 items-center gap-1.5">
                                 {(() => {
-                                  const effectiveOn = binding.syncWebTurns ?? (turnSync.enabled && turnSync.sources.web);
+                                  const botMasterEnabled = turnSync.enabled;
+                                  const effectiveOn = botMasterEnabled && (binding.syncWebTurns ?? turnSync.sources.web);
                                   return (
                                     <button
                                       type="button"
-                                      disabled={toggleBotProjectSyncWeb.isPending}
+                                      disabled={toggleBotProjectSyncWeb.isPending || !botMasterEnabled}
+                                      title={
+                                        botMasterEnabled
+                                          ? L('点击切换：是否把网页端发起的问答同步到这个飞书群/私聊', 'Toggle syncing Web-initiated turns to this Lark chat')
+                                          : L('机器人「同步非飞书触发轮次」总开关已关闭，请先开启上方总开关', 'Master turn-sync switch is off; enable it above first')
+                                      }
                                       onClick={() => toggleBotProjectSyncWeb.mutate({
                                         appId: binding.appId,
                                         chatId: binding.chatId,
                                         syncWebTurns: !effectiveOn
                                       })}
-                                      className={`rounded border px-2 py-0.5 text-[11px] ${
+                                      className={`rounded border px-2 py-0.5 text-[11px] disabled:cursor-not-allowed disabled:opacity-45 ${
                                         effectiveOn
                                           ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                                           : 'border-zinc-200 bg-white text-zinc-500 hover:bg-zinc-100'
                                       }`}
                                     >
-                                      {effectiveOn ? L("网页同步：开", "Web Sync: On") : L("网页同步：关", "Web Sync: Off")}
+                                      {!botMasterEnabled
+                                        ? L("网页同步：关（总开关已关）", "Web Sync: Off (Master Off)")
+                                        : effectiveOn
+                                          ? L("网页同步：开", "Web Sync: On")
+                                          : L("网页同步：关", "Web Sync: Off")}
                                     </button>
                                   );
                                 })()}

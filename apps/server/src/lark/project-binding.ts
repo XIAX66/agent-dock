@@ -298,26 +298,66 @@ export class LarkProjectBindingService {
     return true;
   }
 
-  private async ensureSecurityHookNote(
+  private async ensureSecurityHookReady(
     cwd: string,
     botConfig?: Pick<StoredLarkConfig, 'hardGateEnabled' | 'defaultAgentId'>,
-    defaultAgentId?: string
+    effectiveAgentId?: string
   ): Promise<string | undefined> {
     if (!botConfig?.hardGateEnabled) return undefined;
-    const agentId = defaultAgentId || botConfig.defaultAgentId;
-    if (!agentId) return undefined;
-    try {
-      const status = await larkHookStatus(agentId, cwd);
-      if (!status.supported) return undefined;
-      if (status.installed) return `已确认新项目工作区安全 Hook 已就绪（${status.hooksPath}）`;
-      if (status.writable) {
-        await installLarkHook(agentId, cwd);
-        return `已自动在新项目工作区安装 PreToolUse 安全 Hook（${status.hooksPath}）`;
-      }
-      return '新项目工作区不可写，无法自动安装 PreToolUse 安全 Hook，请留意门禁状态';
-    } catch {
-      return '新项目工作区安全 Hook 检查失败，请在设置页确认门禁状态';
+    const agentId = effectiveAgentId?.trim() || botConfig.defaultAgentId?.trim();
+    if (!agentId) {
+      throw new LarkServiceError('HARD_GATE_NOT_READY', '已启用硬门禁，但目标项目未确定可用的默认 Agent，无法验证安全 Hook', 409);
     }
+    const status = await larkHookStatus(agentId, cwd);
+    if (!status.supported) {
+      throw new LarkServiceError(
+        'HARD_GATE_NOT_READY',
+        status.reason ?? `已启用硬门禁，但 Agent（${agentId}）不支持工作区 PreToolUse 安全 Hook，已拒绝绑定`,
+        409
+      );
+    }
+    if (status.installed) return `已确认新项目工作区安全 Hook 已就绪（${status.hooksPath}）`;
+    if (!status.writable) {
+      throw new LarkServiceError(
+        'HARD_GATE_NOT_READY',
+        status.reason ?? `已启用硬门禁，但项目工作区不可写，无法安装 PreToolUse 安全 Hook（${status.hooksPath ?? cwd}）`,
+        409
+      );
+    }
+    try {
+      await installLarkHook(agentId, cwd);
+    } catch (error) {
+      if (error instanceof LarkServiceError) throw error;
+      throw new LarkServiceError(
+        'HARD_GATE_NOT_READY',
+        `已启用硬门禁，在目标工作区安装 PreToolUse 安全 Hook 失败：${error instanceof Error ? error.message : String(error)}`,
+        409
+      );
+    }
+    return `已自动在新项目工作区安装 PreToolUse 安全 Hook（${status.hooksPath}）`;
+  }
+
+  private async persistExtraUpdate(
+    channel: string,
+    cleanChatId: string,
+    existingMapping: ChannelMapping,
+    updated: LarkChatProjectBinding
+  ): Promise<boolean> {
+    const serialized = JSON.stringify(updated);
+    if (typeof this.mappings.updateExtra === 'function') {
+      return this.mappings.updateExtra(channel, cleanChatId, existingMapping.id, serialized);
+    }
+    const latest = await this.mappings.get(channel, cleanChatId);
+    if (!latest || latest.id !== existingMapping.id) return false;
+    await this.mappings.save({
+      id: existingMapping.id,
+      channel,
+      externalId: cleanChatId,
+      sessionId: existingMapping.sessionId,
+      extra: serialized,
+      createdAt: existingMapping.createdAt
+    });
+    return true;
   }
 
   async updateSyncWebTurns(appId: string, chatId: string, syncWebTurns: boolean | null): Promise<LarkChatProjectBinding | undefined> {
@@ -336,15 +376,8 @@ export class LarkProjectBindingService {
     } else {
       updated.syncWebTurns = syncWebTurns;
     }
-    await this.mappings.save({
-      id: existingMapping.id,
-      channel,
-      externalId: cleanChatId,
-      sessionId: existingMapping.sessionId,
-      extra: JSON.stringify(updated),
-      createdAt: existingMapping.createdAt
-    });
-    return updated;
+    const ok = await this.persistExtraUpdate(channel, cleanChatId, existingMapping, updated);
+    return ok ? updated : undefined;
   }
 
   async updateChatName(appId: string, chatId: string, chatName: string): Promise<LarkChatProjectBinding | undefined> {
@@ -360,15 +393,8 @@ export class LarkProjectBindingService {
       ...current,
       chatName: cleanName
     };
-    await this.mappings.save({
-      id: existingMapping.id,
-      channel,
-      externalId: cleanChatId,
-      sessionId: existingMapping.sessionId,
-      extra: JSON.stringify(updated),
-      createdAt: existingMapping.createdAt
-    });
-    return updated;
+    const ok = await this.persistExtraUpdate(channel, cleanChatId, existingMapping, updated);
+    return ok ? updated : undefined;
   }
 
   private async saveBinding(input: {
@@ -384,7 +410,8 @@ export class LarkProjectBindingService {
   }): Promise<LarkChatProjectBinding> {
     const channel = larkChatProjectChannel(input.appId.trim());
     const chatId = input.chatId.trim();
-    const prev = await this.getBinding(input.appId, chatId);
+    const existingMapping = await this.mappings.get(channel, chatId);
+    const prev = existingMapping ? parseBinding(existingMapping) : undefined;
     const effectiveSyncWebTurns = input.syncWebTurns !== undefined ? input.syncWebTurns : prev?.syncWebTurns;
     const timestamp = now();
     const binding: LarkChatProjectBinding = {
@@ -392,7 +419,7 @@ export class LarkProjectBindingService {
       chatId,
       chatType: input.chatType,
       ...(input.chatName?.trim() ? { chatName: input.chatName.trim() } : prev?.chatName ? { chatName: prev.chatName } : {}),
-      projectId: input.project.id,
+      projectId: input.project.id || `local:${input.project.cwd}`,
       projectName: input.project.name,
       cwd: input.project.cwd,
       ...(input.defaultAgentId?.trim() ? { defaultAgentId: input.defaultAgentId.trim() } : {}),
@@ -403,12 +430,12 @@ export class LarkProjectBindingService {
       updatedAt: timestamp
     };
     await this.mappings.save({
-      id: makeId('lcp'),
+      id: existingMapping?.id ?? makeId('lcp'),
       channel,
       externalId: chatId,
-      sessionId: input.project.id,
+      sessionId: binding.projectId,
       extra: JSON.stringify(binding),
-      createdAt: prev?.boundAt ?? timestamp
+      createdAt: existingMapping?.createdAt ?? prev?.boundAt ?? timestamp
     });
     return binding;
   }
@@ -455,6 +482,8 @@ export class LarkProjectBindingService {
           }
         : undefined;
     const { project, created } = await this.runtime.registerProject(expanded, metaPatch);
+    const effectiveAgentId = input.defaultAgentId?.trim() || project.defaultAgentId?.trim() || input.botConfig?.defaultAgentId?.trim();
+    const hookNote = await this.ensureSecurityHookReady(project.cwd, input.botConfig, effectiveAgentId);
     const binding = await this.saveBinding({
       appId: input.appId,
       chatId: input.chatId,
@@ -466,7 +495,6 @@ export class LarkProjectBindingService {
       autoCreated: false,
       boundByOpenId: input.boundByOpenId
     });
-    const hookNote = await this.ensureSecurityHookNote(project.cwd, input.botConfig, input.defaultAgentId);
     return { binding, project, created, ...(hookNote ? { hookNote } : {}) };
   }
 
@@ -536,6 +564,21 @@ export class LarkProjectBindingService {
       }
     }
 
+    if (input.botConfig?.hardGateEnabled) {
+      const precheckAgentId = input.defaultAgentId?.trim() || input.botConfig.defaultAgentId?.trim();
+      if (!precheckAgentId) {
+        throw new LarkServiceError('HARD_GATE_NOT_READY', '已启用硬门禁，但目标项目未确定可用的默认 Agent，无法验证安全 Hook', 409);
+      }
+      const agentCheck = await larkHookStatus(precheckAgentId, absRoot);
+      if (!agentCheck.supported) {
+        throw new LarkServiceError(
+          'HARD_GATE_NOT_READY',
+          agentCheck.reason ?? `已启用硬门禁，但 Agent（${precheckAgentId}）不支持工作区 PreToolUse 安全 Hook，已拒绝创建并绑定`,
+          409
+        );
+      }
+    }
+
     const createdDir = await createSafeProjectDirectory(rootDir, folderName);
     const { project, created } = await this.runtime.registerProject(createdDir, {
       name: folderName,
@@ -543,6 +586,8 @@ export class LarkProjectBindingService {
       ...(input.defaultAgentId?.trim() ? { defaultAgentId: input.defaultAgentId.trim() } : {}),
       autoSummarize: true
     });
+    const effectiveAgentId = input.defaultAgentId?.trim() || project.defaultAgentId?.trim() || input.botConfig?.defaultAgentId?.trim();
+    const hookNote = await this.ensureSecurityHookReady(project.cwd, input.botConfig, effectiveAgentId);
     const binding = await this.saveBinding({
       appId: input.appId,
       chatId: input.chatId,
@@ -554,7 +599,6 @@ export class LarkProjectBindingService {
       autoCreated: created,
       boundByOpenId: input.boundByOpenId
     });
-    const hookNote = await this.ensureSecurityHookNote(project.cwd, input.botConfig, input.defaultAgentId);
     return { binding, project, created, ...(hookNote ? { hookNote } : {}) };
   }
 

@@ -982,25 +982,34 @@ export function ProjectSummaryBoard({
                     <div className="flex shrink-0 items-center gap-1.5">
                       {(() => {
                         const botTurnSync = availableBots.find(b => b.appId === binding.appId)?.turnSync;
+                        const botMasterEnabled = botTurnSync ? botTurnSync.enabled : true;
                         const botDefaultWebSync = botTurnSync ? (botTurnSync.enabled && botTurnSync.sources.web) : true;
-                        const effectiveOn = binding.syncWebTurns ?? botDefaultWebSync;
+                        const effectiveOn = botMasterEnabled && (binding.syncWebTurns ?? botDefaultWebSync);
                         return (
                           <button
                             type="button"
-                            disabled={toggleSyncWebMutation.isPending}
-                            title={L('点击切换：是否把网页端发起的问答同步到这个飞书群/私聊', 'Toggle syncing Web-initiated turns to this Lark chat')}
+                            disabled={toggleSyncWebMutation.isPending || !botMasterEnabled}
+                            title={
+                              botMasterEnabled
+                                ? L('点击切换：是否把网页端发起的问答同步到这个飞书群/私聊', 'Toggle syncing Web-initiated turns to this Lark chat')
+                                : L('机器人「同步非飞书触发轮次」总开关已关闭，请先在飞书设置中开启总开关', 'Bot master turn-sync switch is off; enable it in Lark settings first')
+                            }
                             onClick={() => toggleSyncWebMutation.mutate({
                               appId: binding.appId,
                               chatId: binding.chatId,
                               syncWebTurns: !effectiveOn
                             })}
-                            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] transition-colors disabled:opacity-40 ${
+                            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                               effectiveOn
                                 ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                                 : 'border-zinc-200 bg-white text-zinc-500 hover:bg-zinc-100'
                             }`}
                           >
-                            {effectiveOn ? L('网页同步：开', 'Web Sync: On') : L('网页同步：关', 'Web Sync: Off')}
+                            {!botMasterEnabled
+                              ? L('网页同步：关（总开关已关）', 'Web Sync: Off (Master Off)')
+                              : effectiveOn
+                                ? L('网页同步：开', 'Web Sync: On')
+                                : L('网页同步：关', 'Web Sync: Off')}
                           </button>
                         );
                       })()}

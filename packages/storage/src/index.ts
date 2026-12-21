@@ -576,6 +576,13 @@ export function createRepositories(filename: string, options: { nativeFallback?:
         ).all(`${escaped}%`) as Array<{ id: string; channel: string; externalId: string; sessionId: string; extra: string | null; createdAt: string }>;
       },
       async save(mapping) { db.insert(channelMappings).values(mapping).onConflictDoUpdate({ target: channelMappings.id, set: mapping }).run(); },
+      async updateExtra(channel, externalId, expectedId, extra) {
+        const result = db.update(channelMappings)
+          .set({ extra })
+          .where(and(eq(channelMappings.id, expectedId), eq(channelMappings.channel, channel), eq(channelMappings.externalId, externalId)))
+          .run();
+        return result.changes === 1;
+      },
       async saveMany(items) {
         if (!items.length) return;
         sqlite.transaction(() => {

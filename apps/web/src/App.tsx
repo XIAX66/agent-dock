@@ -435,6 +435,7 @@ export default function App() {
   // 地址栏 → store：首次挂载读一次；浏览器前进/后退再读一次。
   const applyUrlToStore = useMemoizedFn(() => {
     historyActionRef.current = 'none';
+    setActiveProjectBoardCwd(undefined);
     const parsed = parseAppRoute(window.location.pathname);
     if (parsed.kind === 'inbox') {
       pendingMainRightRef.current = undefined;
@@ -624,6 +625,7 @@ export default function App() {
         return ordered ? { ...group, agents: ordered.agents } : group;
       });
   }, [workspaceGroups, orderedGroups, projects.data, order.workspaces]);
+  const registeredLocalProjectCwds = useMemo(() => new Set((projects.data ?? []).map(project => project.cwd)), [projects.data]);
   const orderedProjectGroups = useMemo(() => pinnedFirst(baseProjectGroups, isProjectPinned), [baseProjectGroups]);
   // 手动排序是否真的在生效：比较渲染结果，陈旧 id 不算数（否则按钮会一直挂着）。
   const manualOrder = useMemo(() => !sameSessionTree(workspaceGroups, orderedGroups), [workspaceGroups, orderedGroups]);
@@ -753,10 +755,11 @@ export default function App() {
     window.addEventListener(CONTEXT_MENU_OPEN_EVENT, onGlobalMenuOpen);
     return () => window.removeEventListener(CONTEXT_MENU_OPEN_EVENT, onGlobalMenuOpen);
   }, []);
+  const sessionViewOccluded = boardRoute.active || Boolean(activeProjectBoardCwd);
   useNotificationCenter({
     enabled: !webDenied,
-    primarySessionId: boardRoute.active ? undefined : primarySessionId,
-    secondaryActiveSessionId: !boardRoute.active && paneOpen ? activeTab?.sessionId : undefined,
+    primarySessionId: sessionViewOccluded ? undefined : primarySessionId,
+    secondaryActiveSessionId: !sessionViewOccluded && paneOpen ? activeTab?.sessionId : undefined,
     activeSessionIds,
     onNavigateSession: id => selectSession(id)
   });
@@ -1068,6 +1071,7 @@ export default function App() {
     useCompanionStore.getState().requestAdoption();
     pendingMainRightRef.current = undefined;
     historyActionRef.current = 'push';
+    setActiveProjectBoardCwd(undefined);
     setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
     if (mainSessionId) setHome(); else setRoot();
     setSidebarOpen(false);
@@ -1086,12 +1090,13 @@ export default function App() {
         : current);
       void qc.invalidateQueries({ queryKey: ['assistant-state'] });
     }
-    if (!boardRoute.active && routeMode === 'main' && primarySessionId === id) { setSidebarOpen(false); return; }
+    if (!boardRoute.active && !activeProjectBoardCwd && routeMode === 'main' && primarySessionId === id) { setSidebarOpen(false); return; }
     const needsPush = boardRoute.active || routeMode !== 'main';
     // 首页 / 侧栏的小猫形变到主会话标题栏的头像位，地址栏固定保持 `/main`。
     withViewTransition(() => {
       pendingMainRightRef.current = undefined;
       historyActionRef.current = needsPush ? 'push' : 'replace';
+      setActiveProjectBoardCwd(undefined);
       setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
       setMainSession(id);
       setSidebarOpen(false);
@@ -1105,6 +1110,7 @@ export default function App() {
     }
     pendingMainRightRef.current = undefined;
     historyActionRef.current = 'push';
+    setActiveProjectBoardCwd(undefined);
     setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
     setRoot();
     setSidebarOpen(false);
@@ -1635,28 +1641,31 @@ export default function App() {
                   const collapsed = collapsedWorkspaces.has(workspace.cwd);
                   const workspaceDrag = itemDrag('workspaces', workspace.cwd, reorderWorkspaces);
                   const busyCount = workspace.agents.reduce((count, group) => count + group.sessions.filter(session => busyStates.has(session.state)).length, 0);
+                  const isLocalWorkspace = registeredLocalProjectCwds.has(workspace.cwd) || workspace.agents.some(group => group.sessions.some(session => !isRemoteNodeId(session.nodeId)));
                   return <div key={workspace.cwd} className="mb-0.5">
                     <div role="button" tabIndex={0} {...workspaceDrag.props} onClick={() => toggleWorkspace(workspace.cwd)} onContextMenu={event => { if (shouldBypassCustomContextMenu({ enabled: customContextMenuEnabled, shiftKey: event.shiftKey, target: event.target, lastPointerType: null, isElectron: isElectronDesktop(), isSecureContext: window.isSecureContext })) return; event.preventDefault(); handleProjectContextMenu(workspace.cwd, { x: event.clientX, y: event.clientY }, event.currentTarget); }} onKeyDown={event => { if (isContextMenuKeyboardEvent(event)) { event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); handleProjectContextMenu(workspace.cwd, { x: rect.left + 12, y: rect.bottom + 4 }, event.currentTarget); return; } if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleWorkspace(workspace.cwd); } }} title={L(`${workspace.cwd}（右键更多操作，拖拽可换位）`, `${workspace.cwd} (Right-click for actions, drag to reorder)`)} className={`group sticky top-0 z-[1] flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg bg-rail pl-2 pr-1 text-left transition-[background-color,opacity] duration-150 hover:bg-zinc-100/70 ${workspaceDrag.dragging ? 'opacity-40' : ''} ${workspaceDrag.over ? 'ring-1 ring-zinc-300' : ''}`}>
                       <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${collapsed ? '' : 'rotate-90'}`}/>
                       <Folder size={12} className="shrink-0 text-zinc-400"/>
                       <HoverTooltipText content={workspace.cwd} className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-600">{workspace.label}</HoverTooltipText>
                       {workspace.missing && <HoverTooltip content={L('路径不可用（可能已被删除或移动）', 'Path unavailable (may have been moved or deleted)')} side="top"><span aria-label={L('项目路径不可用', 'Project path unavailable')} className="inline-flex shrink-0"><AlertTriangle size={11} className="shrink-0 text-amber-500"/></span></HoverTooltip>}
-                      <HoverTooltip content={L('打开项目总结看板', 'Open Project Summary Board')} side="top">
-                        <button
-                          type="button"
-                          aria-label={L('打开项目总结看板', 'Open Project Summary Board')}
-                          aria-pressed={activeProjectBoardCwd === workspace.cwd}
-                          onClick={event => {
-                            event.stopPropagation();
-                            setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
-                            setActiveProjectBoardCwd(workspace.cwd);
-                            setSidebarOpen(false);
-                          }}
-                          className={`ui-press grid h-5 w-5 shrink-0 place-items-center rounded transition-colors hover:bg-zinc-200 hover:text-zinc-900 focus:opacity-100 max-md:opacity-100 ${activeProjectBoardCwd === workspace.cwd ? 'bg-zinc-900 text-white opacity-100 hover:bg-zinc-800 hover:text-white' : 'text-zinc-400 opacity-75 group-hover:opacity-100'}`}
-                        >
-                          <LayoutDashboard size={11}/>
-                        </button>
-                      </HoverTooltip>
+                      {isLocalWorkspace && (
+                        <HoverTooltip content={L('打开项目总结看板', 'Open Project Summary Board')} side="top">
+                          <button
+                            type="button"
+                            aria-label={L('打开项目总结看板', 'Open Project Summary Board')}
+                            aria-pressed={activeProjectBoardCwd === workspace.cwd}
+                            onClick={event => {
+                              event.stopPropagation();
+                              setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
+                              setActiveProjectBoardCwd(workspace.cwd);
+                              setSidebarOpen(false);
+                            }}
+                            className={`ui-press grid h-5 w-5 shrink-0 place-items-center rounded transition-colors hover:bg-zinc-200 hover:text-zinc-900 focus:opacity-100 max-md:opacity-100 ${activeProjectBoardCwd === workspace.cwd ? 'bg-zinc-900 text-white opacity-100 hover:bg-zinc-800 hover:text-white' : 'text-zinc-400 opacity-75 group-hover:opacity-100'}`}
+                          >
+                            <LayoutDashboard size={11}/>
+                          </button>
+                        </HoverTooltip>
+                      )}
                       <HoverTooltip content={workspace.pinnedAt ? L('取消置顶项目', 'Unpin project') : L('置顶项目', 'Pin project')} side="top">
                         <button type="button" aria-label={workspace.pinnedAt ? L('取消置顶项目', 'Unpin project') : L('置顶项目', 'Pin project')} aria-pressed={Boolean(workspace.pinnedAt)} onClick={event => { event.stopPropagation(); toggleProjectPin.mutate({ cwd: workspace.cwd, pinned: !workspace.pinnedAt }); }} className={`ui-press grid h-5 w-5 shrink-0 place-items-center rounded hover:bg-zinc-200 hover:text-zinc-800 focus:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 ${workspace.pinnedAt ? 'text-amber-500 opacity-100' : 'text-zinc-400 opacity-0 group-hover:opacity-100'}`}><Pin key={workspace.pinnedAt ? 'pinned' : 'unpinned'} size={11} className={workspace.pinnedAt ? 'ui-icon-pop fill-current' : ''}/></button>
                       </HoverTooltip>

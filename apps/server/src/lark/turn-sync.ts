@@ -1282,12 +1282,6 @@ export class LarkTurnSyncService {
         if (mapping?.extra) {
           const parsed = JSON.parse(mapping.extra) as { syncWebTurns?: unknown };
           if (typeof parsed.syncWebTurns === 'boolean') {
-            if (parsed.syncWebTurns && !botSync.enabled) {
-              return normalizeLarkTurnSyncConfig({
-                enabled: true,
-                sources: { supervision: false, web: true, schedule: false, maintenance: false }
-              }, botSync);
-            }
             return normalizeLarkTurnSyncConfig({ sources: { web: parsed.syncWebTurns } }, botSync);
           }
         }

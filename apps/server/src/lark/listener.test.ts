@@ -331,12 +331,21 @@ describe('Lark message coordinator', () => {
     const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const coordinator = new LarkMessageCoordinator(runtime as any, service as any, log, () => 0, 'ou_bot');
 
-    // 单人群不 @ 也能自动响应
+    const soloConfig: StoredLarkConfig = { ...config, soloGroupAutoWake: true };
+    // 默认关闭 soloGroupAutoWake 时，单人群不 @ 不触发
+    await coordinator.handle({
+      messageId: 'om_solo_off', chatId: 'oc_solo', chatType: 'group', messageType: 'text',
+      content: JSON.stringify({ text: '未开启免@开关' }), senderOpenId: 'ou_user', senderType: 'user',
+      mentions: []
+    }, config);
+    expect(runtime.send).not.toHaveBeenCalled();
+
+    // 开启 soloGroupAutoWake 后，单人群不 @ 能自动响应
     await coordinator.handle({
       messageId: 'om_solo_1', chatId: 'oc_solo', chatType: 'group', messageType: 'text',
       content: JSON.stringify({ text: '看看有什么codex任务在跑' }), senderOpenId: 'ou_user', senderType: 'user',
       mentions: []
-    }, config);
+    }, soloConfig);
     await vi.waitFor(() => expect(runtime.send).toHaveBeenCalledTimes(1));
     expect(runtime.send).toHaveBeenCalledWith('ses_1', '看看有什么codex任务在跑', expect.any(String));
 
@@ -345,7 +354,7 @@ describe('Lark message coordinator', () => {
       messageId: 'om_multi_1', chatId: 'oc_multi', chatType: 'group', messageType: 'text',
       content: JSON.stringify({ text: '大家好' }), senderOpenId: 'ou_user', senderType: 'user',
       mentions: []
-    }, config);
+    }, soloConfig);
     expect(runtime.send).toHaveBeenCalledTimes(1);
 
     // 单人群但 @ 了别的机器人/人，不劫持
@@ -353,7 +362,7 @@ describe('Lark message coordinator', () => {
       messageId: 'om_solo_other_mention', chatId: 'oc_solo', chatType: 'group', messageType: 'text',
       content: JSON.stringify({ text: '@_user_1 你好' }), senderOpenId: 'ou_user', senderType: 'user',
       mentions: [{ key: '@_user_1', name: 'Other Bot', appId: 'cli_other' }]
-    }, config);
+    }, soloConfig);
     expect(runtime.send).toHaveBeenCalledTimes(1);
 
     // 单人群但发送者是机器人（app），不自动响应避免循环
@@ -361,7 +370,7 @@ describe('Lark message coordinator', () => {
       messageId: 'om_solo_bot', chatId: 'oc_solo', chatType: 'group', messageType: 'text',
       content: JSON.stringify({ text: 'bot message' }), senderOpenId: 'ou_other_bot', senderType: 'app',
       mentions: []
-    }, config);
+    }, soloConfig);
     expect(runtime.send).toHaveBeenCalledTimes(1);
 
     coordinator.stop();
@@ -379,7 +388,7 @@ describe('Lark message coordinator', () => {
       messageId: 'om_solo_err', chatId: 'oc_err', chatType: 'group', messageType: 'text',
       content: JSON.stringify({ text: '测试' }), senderOpenId: 'ou_user', senderType: 'user',
       mentions: []
-    }, config);
+    }, { ...config, soloGroupAutoWake: true });
     expect(runtime.start).not.toHaveBeenCalled();
     expect(runtime.send).not.toHaveBeenCalled();
     expect(log.warn).toHaveBeenCalled();

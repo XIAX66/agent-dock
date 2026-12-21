@@ -589,6 +589,8 @@ export interface ChannelMappingRepository {
   /** 按通道前缀列出映射（如 `lark-handover:` 覆盖所有机器人）。 */
   listByChannelPrefix?(prefix: string): Promise<ChannelMapping[]>;
   save(mapping: ChannelMapping): Promise<void>;
+  /** 仅当指定 id + channel + externalId 仍存在时更新 extra，避免与并发 delete 产生复活竞态。 */
+  updateExtra?(channel: string, externalId: string, expectedId: string, extra: string | null): Promise<boolean>;
   /** 在单事务内原子写入多条映射（用于交接迁移与回滚）。 */
   saveMany?(mappings: ChannelMapping[]): Promise<void>;
   /** 删除指定通道映射（用于回滚新建的辅助映射）。 */

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -37,7 +37,8 @@ const systemdQuote = (value: string) => `"${value.replace(/\\/g, '\\\\').replace
 
 /**
  * Linux `systemd --user` 单元：登录后执行一次 `agent-dock start`（Type=oneshot），
- * 不由 systemd 接管主进程生命周期，避免与 `stop / restart / update` 冲突。
+ * 必须配合 `RemainAfterExit=yes` 与 `KillMode=process`，避免启动器退出后 systemd 清理 cgroup 时把已脱离的 daemon 杀掉；
+ * 同时也避免由 systemd 接管重启策略，与 `stop / restart / update` 冲突。
  */
 export function renderSystemdUserService(input: Omit<LaunchAgentInput, 'label'>): string {
   const envLines = Object.entries(input.env).map(([key, value]) => `Environment=${systemdQuote(`${key}=${value}`)}`);
@@ -48,7 +49,8 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-RemainAfterExit=no
+RemainAfterExit=yes
+KillMode=process
 WorkingDirectory=${input.workingDirectory}
 ${envLines.join('\n')}
 ExecStart=${execStart}
@@ -178,6 +180,8 @@ export class AutostartService {
 
     if (this.platform === 'linux') {
       mkdirSync(dirname(this.unitPath), { recursive: true });
+      const hadExistingUnit = existsSync(this.unitPath);
+      const previousUnitContent = hadExistingUnit ? readFileSync(this.unitPath, 'utf8') : undefined;
       writeFileSync(this.unitPath, renderSystemdUserService({
         programArguments,
         workingDirectory: root,
@@ -189,8 +193,17 @@ export class AutostartService {
         await systemctl(['--user', 'daemon-reload']);
         await systemctl(['--user', 'enable', AUTOSTART_SYSTEMD_UNIT]);
       } catch (error) {
+        try {
+          if (hadExistingUnit && previousUnitContent !== undefined) {
+            writeFileSync(this.unitPath, previousUnitContent, { mode: 0o644 });
+          } else {
+            rmSync(this.unitPath, { force: true });
+          }
+        } catch {
+          // 尽力回滚，不掩盖原始 systemctl 错误
+        }
         throw new Error(
-          `已写入 ${this.unitPath}，但 systemctl --user 启用失败（可手动运行 systemctl --user daemon-reload && systemctl --user enable ${AUTOSTART_SYSTEMD_UNIT}，无图形登录会话时建议同时执行 loginctl enable-linger $USER）：${error instanceof Error ? error.message : String(error)}`
+          `systemctl --user 启用失败，已回滚单元文件 ${this.unitPath}（请确认 systemd --user 会话可用，无图形登录会话时建议同时执行 loginctl enable-linger $USER）：${error instanceof Error ? error.message : String(error)}`
         );
       }
       return this.status();

@@ -914,18 +914,31 @@ export async function executeLarkProjectCommand(input: {
     } catch (error) {
       if (error instanceof LarkProjectNameConflictError) {
         const projects = await input.listProjects();
-        return {
-          ok: true,
-          card: buildProjectConflictCard({
-            appId: config.appId,
-            chatId,
-            chatType,
-            conflict: error.conflict,
-            allProjects: projects,
-            defaultAgentId: command.agentId,
-            description: command.description
-          })
-        };
+        const conflictCard = buildProjectConflictCard({
+          appId: config.appId,
+          chatId,
+          chatType,
+          conflict: error.conflict,
+          allProjects: projects,
+          defaultAgentId: command.agentId,
+          description: command.description
+        });
+        if (chatType === 'group') {
+          return {
+            ok: true,
+            card: buildRawProjectCard({
+              title: '⚠️ 项目名称冲突',
+              template: 'orange',
+              markdown: [
+                `目标项目名 \`${error.conflict.requestedName}\` 已存在冲突。`,
+                `为保护本地项目隐私，详细候选项仅在「仅本人可见」面板中展示；若当前群不支持临时卡片，可改用 \`/project new ${error.conflict.suggestedName}\` 或前往私聊/Web 控制台处理。`
+              ].join('\n\n')
+            }),
+            ownerPanelCard: conflictCard,
+            ephemeralOnly: true
+          };
+        }
+        return { ok: true, card: conflictCard };
       }
       throw error;
     }
@@ -967,32 +980,58 @@ export async function executeLarkProjectCommand(input: {
   } catch (error) {
     if (error instanceof LarkProjectAmbiguousError) {
       const projects = await input.listProjects();
-      return {
-        ok: true,
-        card: buildProjectAmbiguousCard({
-          appId: config.appId,
-          chatId,
-          chatType,
-          query: error.query,
-          matches: error.matches,
-          allProjects: projects,
-          defaultAgentId: command.agentId
-        })
-      };
+      const ambiguousCard = buildProjectAmbiguousCard({
+        appId: config.appId,
+        chatId,
+        chatType,
+        query: error.query,
+        matches: error.matches,
+        allProjects: projects,
+        defaultAgentId: command.agentId
+      });
+      if (chatType === 'group') {
+        return {
+          ok: true,
+          card: buildRawProjectCard({
+            title: '🔎 匹配到多个候选项目',
+            template: 'orange',
+            markdown: [
+              `关键词 \`${error.query}\` 匹配到多个项目。`,
+              '为保护本地项目隐私，候选项目列表仅在「仅本人可见」面板中展示；若当前群不支持临时卡片，请私聊机器人执行 `/project bind` 或前往 Web 控制台绑定。'
+            ].join('\n\n')
+          }),
+          ownerPanelCard: ambiguousCard,
+          ephemeralOnly: true
+        };
+      }
+      return { ok: true, card: ambiguousCard };
     }
     if (error instanceof LarkProjectNameConflictError) {
       const projects = await input.listProjects();
-      return {
-        ok: true,
-        card: buildProjectConflictCard({
-          appId: config.appId,
-          chatId,
-          chatType,
-          conflict: error.conflict,
-          allProjects: projects,
-          defaultAgentId: command.agentId
-        })
-      };
+      const conflictCard = buildProjectConflictCard({
+        appId: config.appId,
+        chatId,
+        chatType,
+        conflict: error.conflict,
+        allProjects: projects,
+        defaultAgentId: command.agentId
+      });
+      if (chatType === 'group') {
+        return {
+          ok: true,
+          card: buildRawProjectCard({
+            title: '⚠️ 项目名称冲突',
+            template: 'orange',
+            markdown: [
+              `目标项目名 \`${error.conflict.requestedName}\` 已存在冲突。`,
+              `为保护本地项目隐私，详细候选项仅在「仅本人可见」面板中展示；若当前群不支持临时卡片，可改用 \`/project new ${error.conflict.suggestedName}\` 或前往私聊/Web 控制台处理。`
+            ].join('\n\n')
+          }),
+          ownerPanelCard: conflictCard,
+          ephemeralOnly: true
+        };
+      }
+      return { ok: true, card: conflictCard };
     }
     throw error;
   }

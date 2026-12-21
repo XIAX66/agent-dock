@@ -1795,7 +1795,8 @@ export const api = {
     if (path) qs.set('path', path);
     if (hidden) qs.set('hidden', '1');
     const query = qs.toString();
-    return json<FsDirsResponse>(`/api/fs/dirs${query ? `?${query}` : ''}`);
+    // quietDenied=true：敏感目录拦截会返回 403，应在目录选择器内联展示错误，不能把整页打成「访问被拒」。
+    return json<FsDirsResponse>(`/api/fs/dirs${query ? `?${query}` : ''}`, undefined, true);
   },
   setProjectPinned: (cwd: string, pinned: boolean) => json<Project>('/api/projects/pin', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, pinned }) }),
   removeProject: (cwd: string, archiveSessions = false) => json<RemoveProjectResult>('/api/projects', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, archiveSessions }) }),
