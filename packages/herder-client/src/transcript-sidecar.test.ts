@@ -792,4 +792,38 @@ describe('TranscriptReaderRegistry multi-agent JSONL sidecars & PTY fallback', (
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('drops polluted protocol/Feishu session_title entries from transcript sidecars (#146)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'herdr-title-filter-'));
+    try {
+      const file = join(dir, 'claude.jsonl');
+      writeFileSync(file, [
+        JSON.stringify({ type: 'ai-title', aiTitle: '[AgentDock 用户询问卡片协议] 【强制规则】只要本轮需要向用户提问…' }),
+        JSON.stringify({ type: 'ai-title', aiTitle: '  排查   登录态超时  ' }),
+        ''
+      ].join('\n'));
+      const claudeEvents = await new TranscriptFileTailer(file, claudeCodeTranscriptAdapter).poll();
+      expect(claudeEvents).toEqual([{ type: 'session_title', data: { title: '排查 登录态超时' } }]);
+
+      const qwenFile = join(dir, 'qwen.jsonl');
+      writeFileSync(qwenFile, [
+        JSON.stringify({ type: 'system', subtype: 'custom_title', systemPayload: { title: '[当前飞书会话] 名称：张三 类型：私聊 Chat ID：oc_12345' } }),
+        JSON.stringify({ type: 'system', subtype: 'custom_title', systemPayload: { title: '修复看板排序' } }),
+        ''
+      ].join('\n'));
+      const qwenEvents = await new TranscriptFileTailer(qwenFile, qwenTranscriptAdapter).poll();
+      expect(qwenEvents).toEqual([{ type: 'session_title', data: { title: '修复看板排序' } }]);
+
+      const droidFile = join(dir, 'droid.jsonl');
+      writeFileSync(droidFile, [
+        JSON.stringify({ type: 'session_start', title: '<agentdock-context> 你的名字：小橘' }),
+        JSON.stringify({ type: 'session_start', title: '延迟告警归因' }),
+        ''
+      ].join('\n'));
+      const droidEvents = await new TranscriptFileTailer(droidFile, droidTranscriptAdapter).poll();
+      expect(droidEvents).toEqual([{ type: 'session_title', data: { title: '延迟告警归因' } }]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

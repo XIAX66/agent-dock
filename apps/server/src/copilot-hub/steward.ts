@@ -7,6 +7,7 @@ import {
   LOCAL_NODE_ID,
   now,
   RuntimeError,
+  sanitizeAgentTitle,
   sanitizeStewardModel,
   STEWARD_SESSION_SOURCE,
   type Session
@@ -224,7 +225,7 @@ function taskTitle(task: Pick<AssistantTask, 'title' | 'stageTitle'>) {
 }
 
 function sessionTitle(session: Pick<Session, 'id' | 'title' | 'customTitle' | 'agentTitle'>) {
-  return (session.customTitle?.trim() || session.title?.trim() || session.agentTitle?.trim() || session.id);
+  return (session.customTitle?.trim() || sanitizeAgentTitle(session.title) || sanitizeAgentTitle(session.agentTitle) || session.id);
 }
 
 function shortTitle(text: string, max = 28) {

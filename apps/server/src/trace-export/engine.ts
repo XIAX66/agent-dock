@@ -1,5 +1,7 @@
 import {
+  resolveSessionTitle,
   RuntimeError,
+  sanitizeAgentTitle,
   type AgentEvent,
   type Session,
   type SessionUsageDetail,
@@ -283,10 +285,13 @@ function buildSessionSnapshot(
   redactor: TraceRedactor,
   options: { allowPromptFallbackTitle: boolean }
 ): TraceExportSessionSnapshot {
-  const explicitTitle = session.customTitle?.trim() || session.agentTitle?.trim();
+  const explicitTitle = session.customTitle?.trim() || sanitizeAgentTitle(session.agentTitle) || undefined;
   const rawTitle = explicitTitle
     || (options.allowPromptFallbackTitle ? session.title?.trim() : (session.titleSource !== 'prompt' ? session.title?.trim() : undefined));
-  const title = rawTitle ? redactor.redactString(rawTitle) : undefined;
+  const safeTitle = rawTitle && session.titleSource !== 'user' && !session.customTitle?.trim()
+    ? (resolveSessionTitle({ agentTitle: rawTitle, source: session.source })?.title ?? rawTitle)
+    : rawTitle;
+  const title = safeTitle ? redactor.redactString(safeTitle) : undefined;
   const sourceId = session.sourceId ? redactor.redactString(session.sourceId) : undefined;
   const error = session.error ? redactor.redactString(session.error) : undefined;
   const systemPrompt = session.systemPrompt ? redactor.redactString(session.systemPrompt) : undefined;

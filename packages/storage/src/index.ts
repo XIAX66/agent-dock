@@ -11,6 +11,7 @@ import {
   BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
   DEFAULT_EXECUTION_ENGINE,
   isExecutionEngineId,
+  isPollutedAgentTitle,
   isSessionOrchestratorMode,
   mergeSessionOutputPluginsPatch,
   normalizeSessionOutputPlugins,
@@ -173,6 +174,19 @@ export function createRepositories(filename: string, options: { nativeFallback?:
   if (!scheduleColumns.some(column => column.name === 'interval_minutes')) sqlite.exec('ALTER TABLE schedules ADD COLUMN interval_minutes INTEGER');
   const channelMappingColumns = sqlite.pragma('table_info(channel_mappings)') as Array<{ name: string }>;
   if (!channelMappingColumns.some(column => column.name === 'extra')) sqlite.exec('ALTER TABLE channel_mappings ADD COLUMN extra TEXT');
+  // 幂等存量迁移（#146）：清空被协议/飞书信封污染的 agent_title，绝不触碰 custom_title 与正常标题。
+  const candidateAgentTitles = sqlite
+    .prepare("SELECT id, agent_title FROM sessions WHERE agent_title IS NOT NULL AND trim(agent_title) != ''")
+    .all() as Array<{ id: string; agent_title: string }>;
+  const pollutedIds = candidateAgentTitles
+    .filter(row => isPollutedAgentTitle(row.agent_title))
+    .map(row => row.id);
+  if (pollutedIds.length > 0) {
+    const clearAgentTitle = sqlite.prepare('UPDATE sessions SET agent_title = NULL WHERE id = ?');
+    sqlite.transaction((ids: string[]) => {
+      for (const id of ids) clearAgentTitle.run(id);
+    })(pollutedIds);
+  }
   const db = drizzle(sqlite);
   const parseSessionOutputPluginsColumn = (raw: string | null | undefined, legacyAsk: boolean | null | undefined): Record<string, boolean> => {
     let parsed: unknown;

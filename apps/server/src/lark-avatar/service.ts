@@ -3072,7 +3072,7 @@ export class LarkAvatarService {
       : [];
 
     return [
-      '[当前飞书会话]',
+      '[AI替身]',
       `名称：${chatLabel}`,
       `类型：${typeName}`,
       `Chat ID：${input.item.chatId}`,
@@ -4605,7 +4605,8 @@ export class LarkAvatarService {
         ? this.armReactionReply({ sessionId, message: input.message, reply, port: input.port })
         : undefined;
       try {
-        const task = await this.runtime.dispatch(sessionId, agentPrompt, 'queue', agentPrompt, undefined, undefined, input.triggerKey);
+        const prompt = `飞书表情触发（${input.emoji}）：${reactionSummary(input.message, 80)}`;
+        const task = await this.runtime.dispatch(sessionId, prompt, 'queue', agentPrompt, undefined, undefined, input.triggerKey);
         watcher?.bind(task);
         return { sessionId, taskId: task.id, ...(reply ? { reply } : {}) };
       } catch (error) {

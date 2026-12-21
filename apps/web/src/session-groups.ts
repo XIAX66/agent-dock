@@ -1,4 +1,4 @@
-import { TASK_RECOVERY_ORIGIN, type Locale } from '@agent-dock/agent-dock-shared';
+import { isPollutedAgentTitle, TASK_RECOVERY_ORIGIN, type Locale } from '@agent-dock/agent-dock-shared';
 import type { Agent, Session } from './api';
 import { getCurrentLocale } from './i18n';
 import { groupSideChats } from './side-chat-link';
@@ -56,8 +56,10 @@ const sessionTime = sessionActivityTime;
  * 侧栏行、搜索命中、副屏标签名都走这一个口径：三处各写一遍必然漂移
  * （出现过副屏标签显示会话 id 的情况）。
  */
-export function sessionLabel(session: Pick<Session, 'title' | 'agentId'>, agentName?: string): string {
-  return session.title || agentName || session.agentId;
+export function sessionLabel(session: Pick<Session, 'title' | 'titleSource' | 'agentId'>, agentName?: string): string {
+  const title = session.title?.trim();
+  if (title && (session.titleSource === 'user' || !isPollutedAgentTitle(title))) return title;
+  return agentName || session.agentId;
 }
 
 /** 取路径最后一段作为工作区显示名；/ 的兜底为根路径本身。 */

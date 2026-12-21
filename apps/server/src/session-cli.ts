@@ -6,6 +6,7 @@ import {
   isSessionOrchestratorActive,
   isSessionOrchestratorMode,
   LOCAL_NODE_ID,
+  resolveSessionTitle,
   RuntimeError,
   type AgentEvent,
   type AggregatedSessionsResponse,
@@ -537,11 +538,12 @@ export async function runSessionList(options: SessionCliOptions = {}): Promise<s
       const adopted = Boolean(task);
       const isOrchestrator = isSessionOrchestratorActive(session) || assistantLinks.ownedOpenTaskSessions.has(session.id);
       const adoptable = !isMain && !session.archivedAt && !isInternalSession(session) && !adopted && !isOrchestrator;
-      const title = session.customTitle?.trim()
-        || session.agentTitle?.trim()
-        || session.title?.trim()
-        || firstPrompts[session.id]?.replace(/\s+/g, ' ').trim()
-        || undefined;
+      const title = resolveSessionTitle({
+        customTitle: session.customTitle,
+        agentTitle: session.agentTitle,
+        firstPrompt: firstPrompts[session.id],
+        source: session.source
+      })?.title ?? (session.title?.trim() || undefined);
       return {
         ...session,
         ...(title ? { title } : {}),

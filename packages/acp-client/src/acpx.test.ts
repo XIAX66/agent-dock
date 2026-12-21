@@ -653,6 +653,14 @@ describe('会话名采集', () => {
     expect(titles()).toEqual([]);
     await adapter.stop();
   });
+
+  it('Issue #146：session_info_update.title 为协议/飞书信封原文时不向上层派发 session_title', async () => {
+    const { adapter, titles } = await bootAdapter('title-polluted', '[AgentDock 用户询问卡片协议] 【强制规则】只要本轮需要向用户提问…');
+    await adapter.start();
+    await adapter.send('[AgentDock 用户询问卡片协议]\n规则\n\n修复登录态');
+    expect(titles()).toEqual([]);
+    await adapter.stop();
+  });
 });
 
 describe('TPS 计时与用量归一化', () => {

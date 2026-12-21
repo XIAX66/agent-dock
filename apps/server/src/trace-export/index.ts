@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import type { AgentDockRuntime } from '@agent-dock/agent-dock-runtime';
-import type { AgentConfig, ConfigRepository, RepositoryBundle } from '@agent-dock/agent-dock-shared';
+import {
+  resolveSessionTitle,
+  type AgentConfig,
+  type ConfigRepository,
+  type RepositoryBundle
+} from '@agent-dock/agent-dock-shared';
 import { platformLocaleConfigKey } from '../locale-service.js';
 import { isSensitiveKeyName } from './redact.js';
 import { normalizeTraceExportLang, type TraceExportAgentMeta, type TraceExportDataSource, type TraceExportLang } from './types.js';
@@ -99,18 +104,14 @@ export function createReposTraceDataSource(
     getSession: async sessionId => {
       const session = await repos.sessions.get(sessionId);
       if (!session) return undefined;
-      const normalize = (value?: string | null) => {
-        const flat = (value ?? '').replace(/\s+/g, ' ').trim();
-        if (!flat) return '';
-        return flat.length > 120 ? `${flat.slice(0, 120)}…` : flat;
-      };
-      const custom = normalize(session.customTitle);
-      if (custom) return { ...session, title: custom, titleSource: 'user' };
-      const agentTitle = normalize(session.agentTitle);
-      if (agentTitle) return { ...session, title: agentTitle, titleSource: 'agent' };
       const firstPrompts = await repos.tasks.firstPromptBySessions([sessionId]).catch(() => ({} as Record<string, string>));
-      const promptTitle = normalize(firstPrompts[sessionId]);
-      return promptTitle ? { ...session, title: promptTitle, titleSource: 'prompt' } : session;
+      const resolved = resolveSessionTitle({
+        customTitle: session.customTitle,
+        agentTitle: session.agentTitle,
+        firstPrompt: firstPrompts[sessionId],
+        source: session.source
+      });
+      return resolved ? { ...session, title: resolved.title, titleSource: resolved.source } : session;
     },
     getAgent: async agentId => toAgentMeta((await loadAgents()).find(item => item.id === agentId)),
     getTasks: sessionId => repos.tasks.listBySession(sessionId),

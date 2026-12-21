@@ -848,7 +848,7 @@ describe('Lark avatar service', () => {
 
     await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
     const prompt = runtime.dispatched[0]?.agentPrompt ?? '';
-    expect(prompt).toContain('[当前飞书会话]');
+    expect(prompt).toContain('[AI替身]');
     expect(prompt).toContain('名称：测试群');
     expect(prompt).toContain('类型：群聊');
     expect(prompt).toContain('Chat ID：oc_group');

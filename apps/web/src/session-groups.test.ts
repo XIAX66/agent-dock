@@ -26,6 +26,12 @@ describe('sessionLabel', () => {
     expect(sessionLabel({ agentId: 'codex' })).toBe('codex');
     expect(sessionLabel({ title: '', agentId: 'codex' }, '')).toBe('codex');
   });
+
+  it('过滤旧缓存的污染型非 user 标题，但保留用户手改标题 (#146)', () => {
+    expect(sessionLabel({ title: '[AgentDock 用户询问卡片协议] 【强制规则】', titleSource: 'agent', agentId: 'codex' }, 'Codex')).toBe('Codex');
+    expect(sessionLabel({ title: '[当前飞书会话] 名称：张三 类型：私聊 Chat ID: oc_123', titleSource: 'prompt', agentId: 'codex' }, 'Codex')).toBe('Codex');
+    expect(sessionLabel({ title: '[AgentDock 用户询问卡片协议] 调试会话', titleSource: 'user', agentId: 'codex' }, 'Codex')).toBe('[AgentDock 用户询问卡片协议] 调试会话');
+  });
 });
 
 describe('groupSessions', () => {

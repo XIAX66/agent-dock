@@ -309,6 +309,15 @@ const SessionRow = memo(function SessionRow({ session, agent, botName, parentLab
     <SessionRowLeadingIcons session={session} agent={agent} noteOf={noteOf} adopted={adopted} showAgentIcon={showAgentIcon} active={active}/>
     {/* 行内不再放任何操作图标：重命名和归档都收进右键/长按菜单，避免 hover 时堆一排按钮。 */}
     <SessionTitleEditor session={session} label={primary} nameClassName="min-w-0 flex-1 truncate text-[14px]" editRequest={renameRequest}/>
+    {(session.source === 'lark' || session.source === 'lark-avatar-reaction') && (
+      <span
+        data-testid={`session-source-badge-${session.id}`}
+        title={session.source === 'lark' ? (botName ? L(`飞书 · ${botName}`, `Lark · ${botName}`) : L('飞书', 'Lark')) : L('飞书表情触发', 'Lark Reaction')}
+        className="max-w-[64px] shrink-0 truncate rounded border border-sky-200/80 bg-sky-50/80 px-1 py-px text-[10px] font-medium leading-[14px] text-sky-700 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300"
+      >
+        {session.source === 'lark' ? (botName || L('飞书', 'Lark')) : L('表情', 'Reaction')}
+      </span>
+    )}
     {showNodeBadge && isRemote && (
       <span
         data-testid={`session-node-badge-${session.id}`}

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { sanitizeAgentTitle } from '@agent-dock/agent-dock-shared';
 
 /**
  * 读 Codex 自己给会话起的名字。
@@ -21,7 +22,10 @@ export async function readCodexThreadName(threadId: string | undefined, codexHom
     if (!line || !line.includes(threadId)) continue;
     try {
       const entry = JSON.parse(line) as { id?: unknown; thread_name?: unknown };
-      if (entry.id === threadId && typeof entry.thread_name === 'string' && entry.thread_name.trim()) return entry.thread_name.trim();
+      if (entry.id === threadId && typeof entry.thread_name === 'string') {
+        const cleaned = sanitizeAgentTitle(entry.thread_name);
+        return cleaned || undefined;
+      }
     } catch { /* 损坏的行跳过 */ }
   }
 }

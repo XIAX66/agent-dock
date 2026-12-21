@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { AutoComplete, Button, Checkbox, DatePicker, Input, InputNumber, Select, Space, Switch, TimePicker } from 'antd';
 import dayjs from 'dayjs';
+import { sanitizeAgentTitle } from '@agent-dock/agent-dock-shared';
 import { api, type Agent, type Schedule, type ScheduleRun, type Session, type UpdateScheduleInput } from './api';
 import { withSavedOption } from './lark-config-form';
 import { resolveEffectiveReasoningEffort } from './last-used-prefs';
@@ -220,7 +221,9 @@ function RunTimelineItem({
 }) {
   const L = useBi();
   const linkedSession = run.sessionId ? sessionLookup.get(run.sessionId) : undefined;
-  const sessionTitle = linkedSession?.title || linkedSession?.customTitle || linkedSession?.agentTitle;
+  const sessionTitle = linkedSession?.customTitle?.trim()
+    || (linkedSession?.titleSource === 'user' ? linkedSession?.title?.trim() : sanitizeAgentTitle(linkedSession?.title))
+    || sanitizeAgentTitle(linkedSession?.agentTitle);
   return (
     <div className="relative flex min-w-0 items-start gap-2.5 py-2.5 first:pt-1 last:pb-1">
       {!last && (

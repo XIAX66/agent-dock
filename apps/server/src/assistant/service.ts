@@ -30,8 +30,10 @@ import {
   renderRoutingPolicyPrompt,
   renderRoutingPolicyReminder,
   resolveEffectiveQuotaPolicy,
+  resolveSessionTitle,
   ROUTING_POLICY_DISABLED_NOTICE,
   RuntimeError,
+  sanitizeAgentTitle,
   type AgentConfig,
   type AgentEvent,
   type AssistantCwdPolicy,
@@ -3908,13 +3910,16 @@ export class AssistantService {
   }
 
   private async resolveAdoptedSessionTitle(session: Session): Promise<string> {
-    const direct = session.customTitle?.trim() || session.agentTitle?.trim() || session.title?.trim();
+    const direct = session.customTitle?.trim()
+      || sanitizeAgentTitle(session.agentTitle)
+      || (session.titleSource === 'user' ? session.title?.trim() : sanitizeAgentTitle(session.title));
     if (direct) return direct;
     const tasks = await this.repos.tasks.listBySession(session.id).catch(() => []);
-    const firstPrompt = tasks.find(item => item.prompt?.trim())?.prompt.replace(/\s+/g, ' ').trim();
-    if (firstPrompt) {
-      const chars = [...firstPrompt];
-      return chars.length <= 48 ? firstPrompt : `${chars.slice(0, 48).join('').trimEnd()}…`;
+    const firstPrompt = tasks.find(item => item.prompt?.trim())?.prompt;
+    const resolved = resolveSessionTitle({ firstPrompt, source: session.source })?.title;
+    if (resolved) {
+      const chars = [...resolved];
+      return chars.length <= 48 ? resolved : `${chars.slice(0, 48).join('').trimEnd()}…`;
     }
     return `${session.agentId} 会话`;
   }
@@ -4140,7 +4145,11 @@ export class AssistantService {
       defaultResponderName = companion?.name ?? DEFAULT_COMPANION_NAME;
     } else {
       const ownerSession = await this.repos.sessions.get(ownerId);
-      defaultResponderName = normalizeCompanionName(ownerSession?.customTitle || ownerSession?.agentTitle || ownerSession?.title) ?? 'SuperAgent';
+      defaultResponderName = normalizeCompanionName(
+        ownerSession?.customTitle
+        || sanitizeAgentTitle(ownerSession?.agentTitle)
+        || (ownerSession?.titleSource === 'user' ? ownerSession?.title : sanitizeAgentTitle(ownerSession?.title))
+      ) ?? 'SuperAgent';
     }
     const responderName = normalizeCompanionName(input.responderName) ?? defaultResponderName;
     const responderSessionId = ownerId;

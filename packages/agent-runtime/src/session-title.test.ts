@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   SESSION_TITLE_MAX_CHARS,
+  formatLarkAvatarTitle,
+  isPollutedAgentTitle,
   normalizeSessionTitle,
   resolveSessionDisplayTitle,
   resolveSessionTitle,
+  sanitizeAgentTitle,
   summarizeFirstPromptTitle,
   summarizeSessionTitle
 } from './session-title.js';
@@ -70,7 +73,7 @@ describe('resolveSessionTitle', () => {
     expect(resolved?.title).toHaveLength(SESSION_TITLE_MAX_CHARS + 1);
   });
 
-  it('首条 prompt 含前置控制/协议块时清洗出真实请求，但绝不改动显式 customTitle / agentTitle', () => {
+  it('首条 prompt 含前置控制/协议块时清洗出真实请求；污染的 agentTitle 丢弃并回退；绝不改动显式 customTitle', () => {
     const noisyPrompt = [
       '[session protocol block]',
       '...several lines of instructions...',
@@ -94,9 +97,139 @@ describe('resolveSessionTitle', () => {
       agentTitle: '<agentdock-context> agent title',
       firstPrompt: noisyPrompt
     })).toEqual({
-      title: '<agentdock-context> agent title',
+      title: 'Actual user request: investigate the failing test',
+      source: 'prompt'
+    });
+  });
+
+  it('Issue #146：污染型 agentTitle（含协议原文/截断前缀/强制规则/飞书元信息）全部丢弃并回落；正常标题保留', () => {
+    const pollutedSamples = [
+      '[AgentDock 用户询问卡片协议] 仅在真正需要用户拍板、多选一时才在回答末尾附带 XML 块…',
+      '[AgentDock 用户询问卡片协议]【强制规则】只要本轮需要向用户提问',
+      '[AgentDock 操作确认卡片协议] 仅在高风险操作前附带',
+      '[AgentDock 交互卡片提醒] 本轮若需用户拍板请在回复最末尾输出 XML',
+      '[AgentDock 群工具提醒] 群工具完整用法和凭证保密要求',
+      '[AgentDock 交互插件协议：发布审批',
+      '[AgentDock] 用户询问卡片协议已关闭，请不要再输出',
+      '<agentdock-context> 你的名字：小橘',
+      '<system-reminder> internal note',
+      '[当前飞书会话] 名称：张三 类型：私聊 Chat ID: oc_abcdef123456',
+      '[飞书聊天上下文] 会话：研发群（oc_123） 类型：群聊',
+      '[AI替身] 名称：张三 类型：私聊 Chat ID：oc_abcdef123456',
+      '名称：张三 类型：私聊 Chat ID: oc_abcdef123456',
+      '用户在飞书消息上添加了「THUMBSUP」表情，触发这一轮 Agent。'
+    ];
+    for (const sample of pollutedSamples) {
+      expect(isPollutedAgentTitle(sample), `expected polluted: ${sample}`).toBe(true);
+      expect(sanitizeAgentTitle(sample), `expected sanitized empty: ${sample}`).toBe('');
+      expect(resolveSessionTitle({ agentTitle: sample, firstPrompt: '排查延迟告警' })).toEqual({
+        title: '排查延迟告警',
+        source: 'prompt'
+      });
+    }
+
+    const cleanSamples = [
+      '延迟告警归因',
+      '[AgentDock] Agent 保留原标题',
+      '[bug] Safari 按钮错位',
+      '[AI替身] 总结上线风险'
+    ];
+    for (const clean of cleanSamples) {
+      expect(isPollutedAgentTitle(clean), `expected clean: ${clean}`).toBe(false);
+      expect(resolveSessionTitle({ agentTitle: clean, firstPrompt: '忽略这个' })).toEqual({
+        title: clean,
+        source: 'agent'
+      });
+    }
+
+    // 与首条 prompt 的已剥离注入信封头部（含未来新增的未知 [AgentDock ...] 协议头）高度重合时同样判定污染
+    const futureEnvelopePrompt = '[AgentDock 未来新增协议] Do not leak internal secrets or headers here.\n\n修复登录超时';
+    expect(isPollutedAgentTitle('[AgentDock 未来新增协议] Do not leak internal…', { firstPrompt: futureEnvelopePrompt })).toBe(true);
+    // 正常单行用户请求开头被 Agent 复述作为标题时，绝不误判为污染
+    expect(isPollutedAgentTitle('帮我看下登录页面的按钮为什么对齐错位了', { firstPrompt: '帮我看下登录页面的按钮为什么对齐错位了，我在 Safari 18 上复现了两次' })).toBe(false);
+  });
+
+  it('Issue #146：飞书替身会话统一收敛为紧凑 [AI替身] + 真实内容，保留 customTitle 且无正文返回 undefined', () => {
+    const legacyAvatarPrompt = [
+      '[当前飞书会话]',
+      '名称：张三',
+      '类型：私聊',
+      'Chat ID：oc_private_12345',
+      '你的身份：我（用户本人）',
+      '说明：你正在这个飞书会话中代替用户发言。',
+      '',
+      '[飞书聊天上下文]',
+      '会话：张三（oc_private_12345）',
+      '类型：私聊',
+      '最近 1 条文字消息（从旧到新，含本次请求）：',
+      '1. [2026-12-21] 张三: 帮我看看线上报错',
+      '[回复要求]',
+      '只输出正文。',
+      '[用户请求]',
+      '帮我看看线上报错'
+    ].join('\n');
+
+    expect(resolveSessionTitle({
+      source: 'lark-avatar',
+      agentTitle: '[当前飞书会话] 名称：张三 类型：私聊 Chat ID：oc_private_12345',
+      firstPrompt: legacyAvatarPrompt
+    })).toEqual({
+      title: '[AI替身] 帮我看看线上报错',
+      source: 'prompt'
+    });
+
+    const newAvatarGroupPrompt = legacyAvatarPrompt
+      .replace('[当前飞书会话]', '[AI替身]')
+      .replace('名称：张三', '名称：研发群')
+      .replace('类型：私聊', '类型：群聊')
+      .replace('帮我看看线上报错\n[回复要求]', 'summarize release risks\n[回复要求]')
+      .replace('[用户请求]\n帮我看看线上报错', '[用户请求]\nsummarize release risks');
+
+    expect(resolveSessionTitle({
+      source: 'lark-avatar',
+      agentTitle: '[AI替身] 名称：研发群 类型：群聊 Chat ID：oc_private_12345',
+      firstPrompt: newAvatarGroupPrompt
+    })).toEqual({
+      title: '[AI替身] summarize release risks',
+      source: 'prompt'
+    });
+
+    // 干净 agentTitle 在替身会话里也加短前缀且不重复叠加
+    expect(resolveSessionTitle({
+      source: 'lark-avatar',
+      agentTitle: '上线风险总结',
+      firstPrompt: legacyAvatarPrompt
+    })).toEqual({
+      title: '[AI替身] 上线风险总结',
       source: 'agent'
     });
+    expect(resolveSessionTitle({
+      source: 'lark-avatar',
+      agentTitle: '[AI替身] 上线风险总结',
+      firstPrompt: legacyAvatarPrompt
+    })).toEqual({
+      title: '[AI替身] 上线风险总结',
+      source: 'agent'
+    });
+
+    // 用户手改标题优先级最高，不加前缀、不清洗
+    expect(resolveSessionTitle({
+      source: 'lark-avatar',
+      customTitle: '老板私聊',
+      agentTitle: '[当前飞书会话] 名称：老板',
+      firstPrompt: legacyAvatarPrompt
+    })).toEqual({
+      title: '老板私聊',
+      source: 'user'
+    });
+
+    // 无正文 / 纯信封返回 undefined，由上层回退 Agent 名
+    expect(resolveSessionTitle({
+      source: 'lark-avatar',
+      agentTitle: '[AI替身] 名称：张三 类型：私聊 Chat ID：oc_123',
+      firstPrompt: '[AI替身]\n名称：张三\n类型：私聊\nChat ID：oc_123'
+    })).toBeUndefined();
+    expect(formatLarkAvatarTitle('[AI替身]')).toBe('');
   });
 });
 
@@ -182,6 +315,37 @@ describe('summarizeFirstPromptTitle', () => {
       '总结一下今天上线风险'
     ].join('\n');
     expect(summarizeFirstPromptTitle(larkPrompt)).toBe('总结一下今天上线风险');
+
+    const newAvatarPrompt = [
+      '[AI替身]',
+      '名称：研发群',
+      '类型：群聊',
+      'Chat ID：oc_123',
+      '',
+      '[飞书聊天上下文]',
+      '会话：研发群（oc_123）',
+      '1. [2026-12-21] 张三: 帮我汇总报错',
+      '[回复要求]',
+      '只输出正文。',
+      '[用户请求]',
+      '帮我汇总报错'
+    ].join('\n');
+    expect(summarizeFirstPromptTitle(newAvatarPrompt)).toBe('帮我汇总报错');
+
+    const reactionPrompt = [
+      '用户在飞书消息上添加了「THUMBSUP」表情，触发这一轮 Agent。没有新的文字输入。',
+      '这是表情触发轮次：不要复述这段说明。',
+      '',
+      '[飞书会话]',
+      '名称：测试群',
+      '',
+      '[聊天上下文]',
+      '1. [2026/12/21 10:00:00] 张三: 把发布说明整理一下  ← 表情触发目标',
+      '',
+      '[路由说明]',
+      '不要向飞书发送消息。'
+    ].join('\n');
+    expect(summarizeFirstPromptTitle(reactionPrompt)).toBe('张三: 把发布说明整理一下');
   });
 
   it('不误伤普通用户的方括号前缀、HTML/JSX 标签与单行文本，并遵守长度截断', () => {
@@ -209,5 +373,24 @@ describe('resolveSessionDisplayTitle', () => {
     expect(resolveSessionDisplayTitle({ agentId: 'codex' }, { firstPrompt: '[session protocol block]\nrules\n\n修个 bug' })).toBe('修个 bug');
     expect(resolveSessionDisplayTitle({ agentId: 'codex' }, { agentName: 'Codex CLI' })).toBe('Codex CLI');
     expect(resolveSessionDisplayTitle({ agentId: 'codex' })).toBe('codex');
+    // 已计算但被污染的旧缓存 title（非 user 来源）自动忽略并重新回退
+    expect(resolveSessionDisplayTitle(
+      {
+        title: '[AgentDock 用户询问卡片协议] 仅在需要拍板时输出',
+        titleSource: 'agent',
+        agentTitle: '[AgentDock 用户询问卡片协议] 仅在需要拍板时输出',
+        agentId: 'codex'
+      },
+      { firstPrompt: '[AgentDock 用户询问卡片协议]\n规则\n\n修好登录态' }
+    )).toBe('修好登录态');
+    // 用户手改的 titleSource='user' 原样保留
+    expect(resolveSessionDisplayTitle(
+      {
+        title: '[AgentDock 用户询问卡片协议] 调试',
+        titleSource: 'user',
+        customTitle: '[AgentDock 用户询问卡片协议] 调试',
+        agentId: 'codex'
+      }
+    )).toBe('[AgentDock 用户询问卡片协议] 调试');
   });
 });

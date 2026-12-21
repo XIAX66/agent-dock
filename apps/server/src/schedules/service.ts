@@ -1,4 +1,4 @@
-import { isMainSessionScheduleTarget, makeId, RuntimeError, SCHEDULE_MAIN_SESSION_ID, type HydratedScheduleRecord, type ScheduleDelivery, type ScheduleRecord, type ScheduleRepository, type ScheduleRunRecord, type ScheduleSessionTemplate, type ScheduleTargetKind, type ScheduleTargetLarkInfo, type ScheduleTargetSummary, type Session, type SessionRepository, type StartSessionInput, type TaskRecord } from '@agent-dock/agent-dock-shared';
+import { isMainSessionScheduleTarget, makeId, RuntimeError, sanitizeAgentTitle, SCHEDULE_MAIN_SESSION_ID, type HydratedScheduleRecord, type ScheduleDelivery, type ScheduleRecord, type ScheduleRepository, type ScheduleRunRecord, type ScheduleSessionTemplate, type ScheduleTargetKind, type ScheduleTargetLarkInfo, type ScheduleTargetSummary, type Session, type SessionRepository, type StartSessionInput, type TaskRecord } from '@agent-dock/agent-dock-shared';
 import { assertValidTimezone, busySessionStates, followingRun, initialNextRun, isRecurring, localTimezone, schedulePrompt, unfinishedTaskStatuses } from './rules.js';
 
 /** 调度器用到的 runtime 能力；单测里可以直接给假实现。 */
@@ -210,8 +210,8 @@ export class ScheduleService {
         if (binding) {
           const chatName = binding.name?.trim()
             || resolved.customTitle?.trim()
-            || resolved.title?.trim()
-            || resolved.agentTitle?.trim()
+            || sanitizeAgentTitle(resolved.title)
+            || sanitizeAgentTitle(resolved.agentTitle)
             || undefined;
           larkMap.set(id, {
             kind: binding.kind,
@@ -254,7 +254,10 @@ export class ScheduleService {
         ? (template?.cwd ?? targetSession?.cwd ?? null)
         : (targetSession?.cwd ?? null);
       const agentName = agentId ? (agentMap.get(agentId)?.name ?? agentId) : null;
-      const sessionTitle = targetSession?.title || targetSession?.customTitle || targetSession?.agentTitle || null;
+      const sessionTitle = targetSession?.customTitle?.trim()
+        || sanitizeAgentTitle(targetSession?.title)
+        || sanitizeAgentTitle(targetSession?.agentTitle)
+        || null;
 
       const resolvedTarget: ScheduleTargetSummary = {
         kind,
