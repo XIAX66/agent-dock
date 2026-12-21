@@ -7,6 +7,7 @@ import {
   resolveSessionDisplayTitle,
   resolveSessionTitle,
   sanitizeAgentTitle,
+  stripLeadingFixedTitlePrefix,
   summarizeFirstPromptTitle,
   summarizeSessionTitle
 } from './session-title.js';
@@ -132,7 +133,7 @@ describe('resolveSessionTitle', () => {
       '延迟告警归因',
       '[AgentDock] Agent 保留原标题',
       '[bug] Safari 按钮错位',
-      '[AI替身] 总结上线风险'
+      '【P0告警】核心鉴权节点异常'
     ];
     for (const clean of cleanSamples) {
       expect(isPollutedAgentTitle(clean), `expected clean: ${clean}`).toBe(false);
@@ -141,6 +142,12 @@ describe('resolveSessionTitle', () => {
         source: 'agent'
       });
     }
+    // 带固定式来源前缀的历史 agentTitle 不判为污染，但会剥离前导前缀、只留核心主题（#147）
+    expect(isPollutedAgentTitle('[AI替身] 总结上线风险')).toBe(false);
+    expect(resolveSessionTitle({ agentTitle: '[AI替身] 总结上线风险', firstPrompt: '忽略这个' })).toEqual({
+      title: '总结上线风险',
+      source: 'agent'
+    });
 
     // 与首条 prompt 的已剥离注入信封头部（含未来新增的未知 [AgentDock ...] 协议头）高度重合时同样判定污染
     const futureEnvelopePrompt = '[AgentDock 未来新增协议] Do not leak internal secrets or headers here.\n\n修复登录超时';
@@ -149,7 +156,7 @@ describe('resolveSessionTitle', () => {
     expect(isPollutedAgentTitle('帮我看下登录页面的按钮为什么对齐错位了', { firstPrompt: '帮我看下登录页面的按钮为什么对齐错位了，我在 Safari 18 上复现了两次' })).toBe(false);
   });
 
-  it('Issue #146：飞书替身会话统一收敛为紧凑 [AI替身] + 真实内容，保留 customTitle 且无正文返回 undefined', () => {
+  it('Issue #146/#147：剥离固定式前缀（含 [AI替身]/[飞书群]/[定时]/[告警]/[侧聊]），核心信息前置并保留 customTitle', () => {
     const legacyAvatarPrompt = [
       '[当前飞书会话]',
       '名称：张三',
@@ -174,7 +181,7 @@ describe('resolveSessionTitle', () => {
       agentTitle: '[当前飞书会话] 名称：张三 类型：私聊 Chat ID：oc_private_12345',
       firstPrompt: legacyAvatarPrompt
     })).toEqual({
-      title: '[AI替身] 帮我看看线上报错',
+      title: '帮我看看线上报错',
       source: 'prompt'
     });
 
@@ -190,17 +197,17 @@ describe('resolveSessionTitle', () => {
       agentTitle: '[AI替身] 名称：研发群 类型：群聊 Chat ID：oc_private_12345',
       firstPrompt: newAvatarGroupPrompt
     })).toEqual({
-      title: '[AI替身] summarize release risks',
+      title: 'summarize release risks',
       source: 'prompt'
     });
 
-    // 干净 agentTitle 在替身会话里也加短前缀且不重复叠加
+    // 干净 agentTitle 与历史带 [AI替身] 前缀的标题均统一输出纯核心内容，来源由列表尾标承载
     expect(resolveSessionTitle({
       source: 'lark-avatar',
       agentTitle: '上线风险总结',
       firstPrompt: legacyAvatarPrompt
     })).toEqual({
-      title: '[AI替身] 上线风险总结',
+      title: '上线风险总结',
       source: 'agent'
     });
     expect(resolveSessionTitle({
@@ -208,9 +215,21 @@ describe('resolveSessionTitle', () => {
       agentTitle: '[AI替身] 上线风险总结',
       firstPrompt: legacyAvatarPrompt
     })).toEqual({
-      title: '[AI替身] 上线风险总结',
+      title: '上线风险总结',
       source: 'agent'
     });
+
+    // 各类常见固定式前缀一律剥离，返回核心内容与命中的前缀类型
+    expect(stripLeadingFixedTitlePrefix('[AI替身] 帮复架构评审纪要')).toEqual({ title: '帮复架构评审纪要', prefixKind: 'lark-avatar' });
+    expect(stripLeadingFixedTitlePrefix('[飞书群] 灰度回滚演练清单')).toEqual({ title: '灰度回滚演练清单', prefixKind: 'lark-group' });
+    expect(stripLeadingFixedTitlePrefix('[飞书私聊] 查下新加坡发版窗口')).toEqual({ title: '查下新加坡发版窗口', prefixKind: 'lark-dm' });
+    expect(stripLeadingFixedTitlePrefix('[定时] 每日新加坡核心链路巡检')).toEqual({ title: '每日新加坡核心链路巡检', prefixKind: 'schedule' });
+    expect(stripLeadingFixedTitlePrefix('[告警] 网关 P99 延迟抖动')).toEqual({ title: '网关 P99 延迟抖动', prefixKind: 'alert' });
+    expect(stripLeadingFixedTitlePrefix('[表情触发] 总结会议行动项')).toEqual({ title: '总结会议行动项', prefixKind: 'reaction' });
+    expect(stripLeadingFixedTitlePrefix('侧聊：验证 Redis pipeline 超时')).toEqual({ title: '验证 Redis pipeline 超时', prefixKind: 'side-chat' });
+    // 不误伤普通业务前缀与带告警级别的真实正文
+    expect(stripLeadingFixedTitlePrefix('[bug] Safari 按钮错位')).toEqual({ title: '[bug] Safari 按钮错位' });
+    expect(stripLeadingFixedTitlePrefix('【P0告警】核心鉴权节点异常')).toEqual({ title: '【P0告警】核心鉴权节点异常' });
 
     // 用户手改标题优先级最高，不加前缀、不清洗
     expect(resolveSessionTitle({
@@ -230,6 +249,7 @@ describe('resolveSessionTitle', () => {
       firstPrompt: '[AI替身]\n名称：张三\n类型：私聊\nChat ID：oc_123'
     })).toBeUndefined();
     expect(formatLarkAvatarTitle('[AI替身]')).toBe('');
+    expect(formatLarkAvatarTitle('[AI替身] 线上超时排查')).toBe('线上超时排查');
   });
 });
 

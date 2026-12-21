@@ -8,7 +8,9 @@ export {
   resolveSessionTitle,
   sanitizeAgentTitle,
   stripLeadingControlEnvelopes,
+  stripLeadingFixedTitlePrefix,
   summarizeFirstPromptTitle,
   summarizeSessionTitle,
+  type FixedSessionTitlePrefixKind,
   type SessionTitleSource
 } from '@agent-dock/agent-dock-shared';

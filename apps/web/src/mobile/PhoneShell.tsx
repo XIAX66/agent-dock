@@ -11,7 +11,8 @@ import {
   type StewardApplyProposalInput,
   type WorkstreamView
 } from '@agent-dock/agent-dock-shared';
-import type { Agent, NodeDescriptor, Session } from '../api';
+import type { Agent, LarkBotConfig, NodeDescriptor, Session } from '../api';
+import type { SidebarListSectionKey, SidebarSectionCollapseState } from '../session-list-sections';
 import type { ComposerEditorHandle } from '../ComposerEditor';
 import { SessionPane } from '../SessionPane';
 import { TerminalPanel } from '../TerminalPanel';
@@ -66,6 +67,11 @@ export interface PhoneShellProps {
   primarySession?: Session;
   mainSession?: Session;
   mainSessionId?: string;
+  ancestorSessionIds?: readonly string[];
+  mainTaskSessionIds?: ReadonlySet<string>;
+  larkBots?: readonly LarkBotConfig[];
+  sectionCollapsed?: SidebarSectionCollapseState;
+  onToggleSection?(key: SidebarListSectionKey): void;
   companionName: string;
   mainRouteResolving: boolean;
   sidebarGroupingMode: 'time' | 'project';
@@ -116,6 +122,11 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
     primarySession,
     mainSession,
     mainSessionId,
+    ancestorSessionIds,
+    mainTaskSessionIds,
+    larkBots,
+    sectionCollapsed,
+    onToggleSection,
     companionName,
     mainRouteResolving,
     sidebarGroupingMode,
@@ -609,6 +620,11 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
             agents={agents}
             mainSession={mainSession}
             mainSessionId={mainSessionId}
+            ancestorSessionIds={ancestorSessionIds}
+            mainTaskSessionIds={mainTaskSessionIds}
+            larkBots={larkBots}
+            sectionCollapsed={sectionCollapsed}
+            onToggleSection={onToggleSection}
             companionName={companionName}
             pendingDecisionCount={inbox.active.length}
             activeWorkstreamCount={workstreamCounts.open}
