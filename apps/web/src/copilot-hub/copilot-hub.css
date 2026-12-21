@@ -77,6 +77,43 @@ html[data-theme="dark"] .ui-hub-toast { box-shadow: 0 0 0 1px rgb(255 255 255 / 
 /* 时间线里被定位的原卡片：一次柔和描边脉冲（outline 不受卡片自身 overflow-hidden 裁剪，也不触发重排） */
 .ui-locate-flash { outline: 2px solid transparent; outline-offset: 4px; }
 
+/* 管家确认卡滚入视口时的轻柔聚焦脉冲（亮/暗主题均清晰可见） */
+.ui-steward-confirm-flash { outline: 2px solid transparent; outline-offset: 2px; }
+
+/* 管家 Trace 窄抽屉 / 移动 Sheet 专用紧凑 Markdown 排版（复全站 .markdown 主题变量，严防横向溢出） */
+.ui-steward-markdown { max-width: 100%; overflow-wrap: anywhere; }
+.ui-steward-markdown > :first-child { margin-top: 0; }
+.ui-steward-markdown > :last-child { margin-bottom: 0; }
+.ui-steward-markdown p { margin: .45em 0; }
+.ui-steward-markdown h1, .ui-steward-markdown h2, .ui-steward-markdown h3, .ui-steward-markdown h4 {
+  margin: .8em 0 .35em;
+  color: rgb(var(--zinc-900));
+  font-weight: 600;
+  letter-spacing: -.015em;
+  line-height: 1.4;
+}
+.ui-steward-markdown h1 { font-size: .96rem; }
+.ui-steward-markdown h2 { font-size: .9rem; }
+.ui-steward-markdown h3 { font-size: .85rem; }
+.ui-steward-markdown h4 { font-size: .8125rem; }
+.ui-steward-markdown strong { color: rgb(var(--zinc-900)); font-weight: 600; }
+.ui-steward-markdown ul, .ui-steward-markdown ol { margin: .45em 0; padding-left: 1.25rem; }
+.ui-steward-markdown ul.contains-task-list { list-style: none; padding-left: .25rem; }
+.ui-steward-markdown li { margin: .2em 0; }
+.ui-steward-markdown blockquote {
+  margin: .5em 0;
+  padding-left: .75rem;
+  border-left: 2px solid rgb(var(--zinc-300));
+  color: rgb(var(--zinc-600));
+}
+.ui-steward-markdown pre,
+.ui-steward-markdown .markdown-table-scroll { max-width: 100%; }
+.ui-steward-markdown .markdown-table-scroll table { font-size: .78rem; line-height: 1.45; }
+.ui-steward-thinking-md { font-size: 12px; line-height: 1.55; color: rgb(var(--zinc-600)); }
+.ui-steward-thinking-md strong { color: rgb(var(--zinc-800)); }
+.ui-steward-prompt-md { font-size: 12.5px; line-height: 1.5; color: rgb(var(--zinc-900)); }
+.ui-steward-prompt-md p { margin: .2em 0; }
+
 /* 收件箱面板展开时，右缘浮动的小猫便签边条让位（面板自带关闭，关掉即恢复） */
 html[data-hub-panel="open"] .ui-edge { opacity: 0; pointer-events: none; visibility: hidden; }
 
@@ -122,6 +159,7 @@ html[data-hub-panel="open"] .ui-edge { opacity: 0; pointer-events: none; visibil
   .ui-ws-dot-ai::after { animation: ui-hub-ripple 2.4s cubic-bezier(.2, 0, 0, 1) infinite; }
   .ui-hub-breathe { animation: ui-hub-breathe 1s ease-in-out infinite; }
   .ui-locate-flash { animation: ui-hub-locate 1400ms cubic-bezier(.2, 0, 0, 1); }
+  .ui-steward-confirm-flash { animation: ui-hub-locate 1100ms cubic-bezier(.2, 0, 0, 1); }
   .ui-steward-meter { transition: transform 600ms cubic-bezier(.16, 1, .3, 1); }
   .ui-hub-shimmer {
     background: linear-gradient(90deg, rgb(var(--zinc-400)) 0%, rgb(var(--zinc-900)) 50%, rgb(var(--zinc-400)) 100%);
@@ -134,6 +172,7 @@ html[data-hub-panel="open"] .ui-edge { opacity: 0; pointer-events: none; visibil
 @media (prefers-reduced-motion: reduce) {
   .ui-ws-dot-ai::after, .ui-hub-breathe, .ui-hub-shimmer { animation: none; }
   .ui-locate-flash { outline-color: rgb(var(--zinc-500)); }
+  .ui-steward-confirm-flash { outline-color: rgb(var(--zinc-500)); }
   .ui-hub-collapse, .ui-steward-meter { transition: none; }
 }
 

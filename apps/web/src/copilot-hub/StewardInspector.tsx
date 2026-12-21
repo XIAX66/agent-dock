@@ -32,27 +32,33 @@ function clock(iso: string) {
 function SwitchControl({
   checked,
   disabled,
+  softGated,
+  tooltip,
   testId,
   label,
   onToggle
 }: {
   checked: boolean;
   disabled?: boolean;
+  /** 前置依赖尚未开启（例如总开关关闭时的「后台自动追踪」）：保持可点以弹出引导确认卡，仅视觉呈现柔和引导态。 */
+  softGated?: boolean;
+  tooltip?: string;
   testId: string;
   label: string;
   onToggle(): void;
 }) {
-  return (
+  const button = (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
       aria-label={label}
       data-testid={testId}
+      data-gated={softGated ? 'true' : undefined}
       disabled={disabled}
       onClick={onToggle}
       className={`relative inline-flex h-[20px] w-[34px] shrink-0 items-center rounded-full transition-colors disabled:opacity-40 ${
-        checked ? 'bg-accent' : 'bg-zinc-300'
+        checked ? 'bg-accent' : softGated ? 'bg-zinc-300/75 hover:bg-zinc-300' : 'bg-zinc-300'
       }`}
     >
       <span
@@ -63,6 +69,7 @@ function SwitchControl({
       />
     </button>
   );
+  return tooltip ? <HoverTooltip content={tooltip} side="left">{button}</HoverTooltip> : button;
 }
 
 /**
@@ -97,16 +104,22 @@ export function StewardInspector({
   const L = useBi();
   const locale = useLocale();
   const panelRef = useRef<HTMLElement>(null);
+  const confirmCardRef = useRef<HTMLDivElement>(null);
+  const confirmSubmitRef = useRef<HTMLButtonElement>(null);
   const [tab, setTab] = useState<StewardInspectorTab>(focusWorkstreamId ? 'changes' : initialTab);
   const [confirmMode, setConfirmMode] = useState<'none' | 'enable' | 'autotrack'>(
     initialConfirmEnable && !snapshot.steward.enabled ? 'enable' : 'none'
   );
+  const [enableIntent, setEnableIntent] = useState<'master' | 'autotrack' | 'sync'>('master');
+  const [confirmNonce, setConfirmNonce] = useState<number>(initialConfirmEnable && !snapshot.steward.enabled ? 1 : 0);
+  const [confirmFlash, setConfirmFlash] = useState<boolean>(false);
   const [selectedAgentId, setSelectedAgentId] = useState<string>(
     snapshot.steward.agentId ?? snapshot.steward.availableAgents[0]?.id ?? ''
   );
   const [enableRegularWithMaster, setEnableRegularWithMaster] = useState<boolean>(
     snapshot.steward.includeRegularSessions
   );
+  const [enableAutoTrackWithMaster, setEnableAutoTrackWithMaster] = useState<boolean>(false);
   const [pendingTriggerMode, setPendingTriggerMode] = useState<StewardTriggerMode>(
     snapshot.steward.mode === 'manual_only' ? 'hybrid' : snapshot.steward.mode
   );
@@ -124,6 +137,12 @@ export function StewardInspector({
   }, [focusWorkstreamId]);
 
   useEffect(() => {
+    if (steward.enabled && confirmMode === 'enable') {
+      setConfirmMode('none');
+    }
+  }, [confirmMode, steward.enabled]);
+
+  useEffect(() => {
     if (steward.agentId && confirmMode !== 'enable') {
       setSelectedAgentId(steward.agentId);
     } else if (!selectedAgentId && steward.availableAgents[0]?.id) {
@@ -136,6 +155,36 @@ export function StewardInspector({
     return () => cancelAnimationFrame(frame);
   }, []);
 
+  // Issue #134：确认卡展开或再次被底部/Trace/前置开关触发时，必须平滑滚入可视区并高亮聚焦，
+  // 杜绝抽屉已下滚后确认卡展开在视口外、用户感知为「点了没反应」。
+  useEffect(() => {
+    if (confirmMode === 'none' || confirmNonce === 0) return;
+    setConfirmFlash(true);
+    const frame = requestAnimationFrame(() => {
+      confirmCardRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      (confirmSubmitRef.current ?? confirmCardRef.current)?.focus?.({ preventScroll: true });
+    });
+    const timer = window.setTimeout(() => setConfirmFlash(false), 1_150);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [confirmMode, confirmNonce]);
+
+  const openConfirmEnable = (intent: 'master' | 'autotrack' | 'sync' = 'master') => {
+    setSelectedAgentId(steward.agentId ?? steward.availableAgents[0]?.id ?? '');
+    setEnableRegularWithMaster(steward.includeRegularSessions);
+    setEnableAutoTrackWithMaster(intent === 'autotrack');
+    setEnableIntent(intent);
+    setConfirmMode('enable');
+    setConfirmNonce(n => n + 1);
+  };
+
+  const openConfirmAutoTrack = () => {
+    setConfirmMode('autotrack');
+    setConfirmNonce(n => n + 1);
+  };
+
   const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.key === 'Escape') {
       const typing = event.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName);
@@ -147,7 +196,8 @@ export function StewardInspector({
 
   const toggle = (entry: StewardLogEntry) => {
     hub.toggleLog.mutate(entry.id, {
-      onSuccess: () => onUndoHint?.(entry.revertedAt ? L('已恢复这条变更', 'Change restored') : L('已撤销，事项同步回滚', 'Undone — workstream rolled back'))
+      onSuccess: () => onUndoHint?.(entry.revertedAt ? L('已恢复这条变更', 'Change restored') : L('已撤销，事项同步回滚', 'Undone — workstream rolled back')),
+      onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error))
     });
   };
 
@@ -155,40 +205,69 @@ export function StewardInspector({
     if (steward.enabled) {
       setConfirmMode('none');
       hub.updateConfig.mutate({ enabled: false }, {
-        onSuccess: () => onUndoHint?.(L('看板管家已关闭（0 后台消耗，数据无损保留）', 'Steward turned off (0 background tokens, data preserved)'))
+        onSuccess: () => onUndoHint?.(L('看板管家已关闭（0 后台消耗，数据无损保留）', 'Steward turned off (0 background tokens, data preserved)')),
+        onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error))
       });
     } else {
-      setSelectedAgentId(steward.agentId ?? steward.availableAgents[0]?.id ?? '');
-      setEnableRegularWithMaster(steward.includeRegularSessions);
-      setConfirmMode('enable');
+      openConfirmEnable('master');
     }
   };
 
   const handleConfirmEnable = () => {
+    const shouldSyncAfter = enableIntent === 'sync';
     hub.updateConfig.mutate({
       enabled: true,
       confirmed: true,
       includeRegularSessions: enableRegularWithMaster,
+      ...(enableAutoTrackWithMaster ? { autoTrack: true, mode: pendingTriggerMode } : {}),
       ...(selectedAgentId ? { agentId: selectedAgentId } : {})
     }, {
       onSuccess: () => {
         setConfirmMode('none');
-        onUndoHint?.(L('已开启看板管家（默认仅手动触发，可随时无损关闭）', 'Steward enabled (manual only by default, reversible anytime)'));
+        setEnableAutoTrackWithMaster(false);
+        setEnableIntent('master');
+        if (shouldSyncAfter) {
+          onUndoHint?.(L('已开启看板管家并开始首次梳理', 'Steward enabled — starting sync'));
+          setTab('trace');
+          hub.sync.mutate(undefined, {
+            onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error))
+          });
+        } else {
+          onUndoHint?.(
+            enableAutoTrackWithMaster
+              ? L('已开启看板管家与后台自动追踪（可随时无损关闭）', 'Steward & background auto-tracking enabled (reversible anytime)')
+              : L('已开启看板管家（默认仅手动触发，可随时无损关闭）', 'Steward enabled (manual only by default, reversible anytime)')
+          );
+        }
       },
       onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error))
     });
   };
 
   const handleAutoTrackSwitch = () => {
-    if (!steward.enabled) return;
+    if (!steward.enabled) {
+      openConfirmEnable('autotrack');
+      return;
+    }
     if (steward.autoTrack) {
       setConfirmMode('none');
       hub.updateConfig.mutate({ autoTrack: false }, {
-        onSuccess: () => onUndoHint?.(L('已关闭后台自动追踪，切回仅手动触发', 'Background auto-tracking turned off (manual only)'))
+        onSuccess: () => onUndoHint?.(L('已关闭后台自动追踪，切回仅手动触发', 'Background auto-tracking turned off (manual only)')),
+        onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error))
       });
     } else {
-      setConfirmMode('autotrack');
+      openConfirmAutoTrack();
     }
+  };
+
+  const handleSyncClick = () => {
+    if (!steward.enabled) {
+      openConfirmEnable('sync');
+      return;
+    }
+    hub.sync.mutate(undefined, {
+      onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error))
+    });
   };
 
   const handleConfirmAutoTrack = () => {
@@ -211,7 +290,8 @@ export function StewardInspector({
         next.steward.includeRegularSessions
           ? L('已开启普通会话列表纳管', 'Regular session list tracking enabled')
           : L('已停止追踪新普通会话，已有快照无损保留', 'Stopped tracking regular sessions; existing snapshots preserved')
-      )
+      ),
+      onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error))
     });
   };
 
@@ -235,7 +315,8 @@ export function StewardInspector({
 
   const handleDismissProposal = (proposal: StewardActionProposal) => {
     hub.dismissProposal.mutate({ id: proposal.id }, {
-      onSuccess: () => onUndoHint?.(L('已暂不执行该建议（未改动任何事项）', 'Proposal dismissed (no changes made)'))
+      onSuccess: () => onUndoHint?.(L('已暂不执行该建议（未改动任何事项）', 'Proposal dismissed (no changes made)')),
+      onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error))
     });
   };
 
@@ -335,18 +416,22 @@ export function StewardInspector({
 
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className={`font-medium ${steward.enabled ? 'text-zinc-800' : 'text-zinc-400'}`}>
+              <div className={`font-medium ${steward.enabled ? 'text-zinc-800' : 'text-zinc-600'}`}>
                 {L('后台自动会话追踪', 'Auto background tracking')}
               </div>
               <div className="text-[11.5px] text-zinc-400">
-                {steward.autoTrack
-                  ? L('变更时自动增量梳理（可随时切回仅手动）', 'Auto-syncs on updates (switch back to manual anytime)')
-                  : L('默认关闭（仅手动触发，0 后台 Token 偷跑）', 'Off by default (manual only, zero background burn)')}
+                {!steward.enabled
+                  ? L('需先开启看板管家 · 点击可一并确认开启', 'Requires enabling steward · click to enable together')
+                  : steward.autoTrack
+                    ? L('变更时自动增量梳理（可随时切回仅手动）', 'Auto-syncs on updates (switch back to manual anytime)')
+                    : L('默认关闭（仅手动触发，0 后台 Token 偷跑）', 'Off by default (manual only, zero background burn)')}
               </div>
             </div>
             <SwitchControl
               checked={steward.enabled && steward.autoTrack}
-              disabled={!steward.enabled || hub.updateConfig.isPending}
+              disabled={hub.updateConfig.isPending}
+              softGated={!steward.enabled}
+              tooltip={!steward.enabled ? L('需先启用看板管家，点击将打开确认卡并预选一并开启', 'Requires enabling Board Steward first — click to open confirmation') : undefined}
               testId="steward-autotrack-toggle"
               label={L('后台自动会话追踪', 'Auto background tracking')}
               onToggle={handleAutoTrackSwitch}
@@ -372,16 +457,37 @@ export function StewardInspector({
 
         {/* 显式开启确认卡（总开关 / 后台自动追踪） */}
         {confirmMode === 'enable' && (
-          <div data-testid="steward-confirm-enable" className="mt-2.5 rounded-[10px] border border-zinc-200 bg-zinc-50 p-3 text-[12.5px]">
+          <div
+            ref={confirmCardRef}
+            tabIndex={-1}
+            data-testid="steward-confirm-enable"
+            data-intent={enableIntent}
+            data-highlighted={confirmFlash ? 'true' : undefined}
+            className={`mt-2.5 rounded-[10px] border border-zinc-200 bg-zinc-50 p-3 text-[12.5px] outline-none ${confirmFlash ? 'ui-steward-confirm-flash' : ''}`}
+          >
             <div className="flex items-center gap-1.5 font-semibold text-zinc-900">
               <ShieldAlert size={14} className="ui-attn-text shrink-0"/>
-              {L('确认开启看板管家', 'Confirm enabling board steward')}
+              {enableIntent === 'autotrack'
+                ? L('先启用看板管家，并开启后台自动追踪', 'Enable steward & background auto-tracking')
+                : enableIntent === 'sync'
+                  ? L('先启用看板管家，再执行立即梳理', 'Enable steward before syncing')
+                  : L('确认开启看板管家', 'Confirm enabling board steward')}
             </div>
             <p className="mt-1 text-[12px] leading-[1.6] text-zinc-600">
-              {L(
-                '开启后将按需创建一条独立托管的真实 ACP 会话（不进入左侧会话列表）。每次梳理或对话都会消耗所选 Agent/模型的 Token；默认保持「仅手动触发」，且所有开关随时可 100% 无损关闭。',
-                'Creates a managed ACP steward session (hidden from the sidebar). Each sync or chat turn uses tokens on the selected agent/model. Stays manual-only by default and can be turned off losslessly anytime.'
-              )}
+              {enableIntent === 'autotrack'
+                ? L(
+                    '后台自动追踪依赖看板管家总开关。确认后将按需创建独立托管 ACP 会话，并在事项变更或定时窗口自动增量整理（随时可分别无损关闭）。',
+                    'Background auto-tracking requires Board Steward to be enabled. Confirm to create a managed ACP session and enable auto-sync (both switches stay 100% reversible anytime).'
+                  )
+                : enableIntent === 'sync'
+                  ? L(
+                      '立即梳理依赖看板管家总开关。确认开启后将创建独立托管 ACP 会话并立即执行一次梳理（默认保持仅手动触发，随时可无损关闭）。',
+                      'Manual sync requires Board Steward to be enabled. Confirm to enable the managed ACP session and run your first sync (stays manual-only and reversible anytime).'
+                    )
+                  : L(
+                      '开启后将按需创建一条独立托管的真实 ACP 会话（不进入左侧会话列表）。每次梳理或对话都会消耗所选 Agent/模型的 Token；默认保持「仅手动触发」，且所有开关随时可 100% 无损关闭。',
+                      'Creates a managed ACP steward session (hidden from the sidebar). Each sync or chat turn uses tokens on the selected agent/model. Stays manual-only by default and can be turned off losslessly anytime.'
+                    )}
             </p>
             {steward.availableAgents.length > 0 && (
               <div className="mt-2 flex items-center justify-between gap-2 text-[12px] text-zinc-600">
@@ -409,6 +515,33 @@ export function StewardInspector({
               />
               <span>{L('同时纳管普通会话列表（不用主会话模式也可用）', 'Also organize regular sessions (works without main session)')}</span>
             </label>
+            <label className="mt-1.5 flex cursor-pointer items-center gap-2 text-[12px] text-zinc-700">
+              <input
+                type="checkbox"
+                data-testid="steward-confirm-enable-autotrack-checkbox"
+                checked={enableAutoTrackWithMaster}
+                onChange={event => setEnableAutoTrackWithMaster(event.target.checked)}
+                className="h-3.5 w-3.5 rounded border-zinc-300 accent-zinc-900"
+              />
+              <span>{L('同时开启后台自动会话追踪（会产生后台梳理 Token 消耗）', 'Also enable background auto-tracking (uses tokens on changes)')}</span>
+            </label>
+            {enableAutoTrackWithMaster && (
+              <div className="mt-2 flex items-center justify-between gap-2 text-[12px] text-zinc-600">
+                <span>{L('触发策略', 'Trigger policy')}</span>
+                <StewardSelect
+                  testId="steward-enable-mode"
+                  ariaLabel={L('选择后台触发策略', 'Select trigger policy')}
+                  value={pendingTriggerMode}
+                  onChange={next => setPendingTriggerMode(next as StewardTriggerMode)}
+                  className="max-w-[216px]"
+                  options={[
+                    { value: 'hybrid', label: L('混合（里程碑防抖 + 定期批处理）', 'Hybrid (debounce + batch)') },
+                    { value: 'event_debounced', label: L('仅事件防抖 8 秒', 'Event debounce 8s') },
+                    { value: 'periodic_batch', label: L('每 5 分钟批处理', 'Batch every 5 min') }
+                  ]}
+                />
+              </div>
+            )}
             <div className="mt-2.5 flex justify-end gap-1.5">
               <button
                 type="button"
@@ -418,20 +551,31 @@ export function StewardInspector({
                 {L('先不了', 'Cancel')}
               </button>
               <button
+                ref={confirmSubmitRef}
                 type="button"
                 data-testid="steward-confirm-enable-submit"
                 disabled={hub.updateConfig.isPending}
                 onClick={handleConfirmEnable}
                 className="h-7 rounded-lg bg-accent px-3 text-[12px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50"
               >
-                {L('确认开启', 'Confirm & enable')}
+                {enableIntent === 'sync'
+                  ? L('确认开启并梳理', 'Confirm & sync')
+                  : enableAutoTrackWithMaster
+                    ? L('确认一并开启', 'Confirm & enable both')
+                    : L('确认开启', 'Confirm & enable')}
               </button>
             </div>
           </div>
         )}
 
         {confirmMode === 'autotrack' && (
-          <div data-testid="steward-confirm-autotrack" className="mt-2.5 rounded-[10px] border border-zinc-200 bg-zinc-50 p-3 text-[12.5px]">
+          <div
+            ref={confirmCardRef}
+            tabIndex={-1}
+            data-testid="steward-confirm-autotrack"
+            data-highlighted={confirmFlash ? 'true' : undefined}
+            className={`mt-2.5 rounded-[10px] border border-zinc-200 bg-zinc-50 p-3 text-[12.5px] outline-none ${confirmFlash ? 'ui-steward-confirm-flash' : ''}`}
+          >
             <div className="flex items-center gap-1.5 font-semibold text-zinc-900">
               <ShieldAlert size={14} className="ui-attn-text shrink-0"/>
               {L('确认开启后台自动追踪', 'Confirm background auto-tracking')}
@@ -466,6 +610,7 @@ export function StewardInspector({
                 {L('取消', 'Cancel')}
               </button>
               <button
+                ref={confirmSubmitRef}
                 type="button"
                 data-testid="steward-confirm-autotrack-submit"
                 disabled={hub.updateConfig.isPending}
@@ -495,28 +640,36 @@ export function StewardInspector({
                 type="button"
                 data-testid="steward-stop"
                 disabled={hub.stop.isPending}
-                onClick={() => hub.stop.mutate()}
+                onClick={() => hub.stop.mutate(undefined, { onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error)) })}
                 className="inline-flex h-7 items-center gap-1.5 rounded-[8px] border border-red-300 px-2.5 text-[12px] font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50 dark:border-red-500/40 dark:text-red-400 dark:hover:bg-red-950/30"
               >
                 <Square size={10} className="fill-current"/>{L('立即停止', 'Stop now')}
               </button>
             ) : (
-              <button
-                type="button"
-                data-testid="steward-sync"
-                disabled={!steward.enabled || hub.sync.isPending}
-                onClick={() => hub.sync.mutate(undefined, { onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error)) })}
-                className="inline-flex h-7 items-center gap-1.5 rounded-[8px] border border-zinc-200 px-2.5 text-[12px] font-medium text-zinc-800 transition-colors hover:bg-zinc-50 disabled:opacity-40"
-              >
-                <RefreshCw size={12}/>{L('立即梳理', 'Sync now')}
-              </button>
+              <HoverTooltip content={!steward.enabled ? L('需先启用看板管家，点击打开开启确认卡', 'Enable Board Steward first — click to open confirmation') : undefined}>
+                <button
+                  type="button"
+                  data-testid="steward-sync"
+                  data-gated={!steward.enabled ? 'true' : undefined}
+                  disabled={hub.sync.isPending}
+                  onClick={handleSyncClick}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-[8px] border border-zinc-200 px-2.5 text-[12px] font-medium transition-colors hover:bg-zinc-50 disabled:opacity-40 ${
+                    steward.enabled ? 'text-zinc-800' : 'text-zinc-500 hover:text-zinc-800'
+                  }`}
+                >
+                  <RefreshCw size={12}/>{L('立即梳理', 'Sync now')}
+                </button>
+              </HoverTooltip>
             )}
             <HoverTooltip content={L('归档旧代管家会话并从 SQLite 重载事项与偏好，零失忆', 'Archive old steward session and reload state from SQLite with zero memory loss')}>
               <button
                 type="button"
                 data-testid="steward-regenerate"
                 disabled={hub.regenerate.isPending || steward.syncing}
-                onClick={() => hub.regenerate.mutate()}
+                onClick={() => hub.regenerate.mutate(undefined, {
+                  onSuccess: next => onUndoHint?.(L(`已静默换代至 Gen ${next.steward.generation}，事项与偏好完整保留`, `Rotated silently to Gen ${next.steward.generation}; state preserved`)),
+                  onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error))
+                })}
                 className="inline-flex h-7 items-center rounded-[8px] border border-zinc-200 px-2.5 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-40"
               >
                 {L('静默换代', 'Silent handoff')}
@@ -573,9 +726,9 @@ export function StewardInspector({
           <StewardSessionTrace
             steward={steward}
             proposals={proposals}
-            onRequestEnable={() => setConfirmMode('enable')}
-            onSyncNow={() => hub.sync.mutate()}
-            onStopRun={() => hub.stop.mutate()}
+            onRequestEnable={() => openConfirmEnable('master')}
+            onSyncNow={handleSyncClick}
+            onStopRun={() => hub.stop.mutate(undefined, { onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error)) })}
             onApplyProposal={handleApplyProposal}
             onDismissProposal={handleDismissProposal}
             applyingProposalId={hub.applyProposal.isPending ? hub.applyProposal.variables?.id : undefined}
@@ -596,7 +749,10 @@ export function StewardInspector({
                       <button
                         type="button"
                         aria-label={L('删除这条偏好', 'Delete preference')}
-                        onClick={() => hub.deletePref.mutate(pref.id)}
+                        onClick={() => hub.deletePref.mutate(pref.id, {
+                          onSuccess: () => onUndoHint?.(L('已删除该条偏好', 'Preference removed')),
+                          onError: error => onUndoHint?.(error instanceof Error ? error.message : String(error))
+                        })}
                         className="-my-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-400 opacity-0 transition-opacity hover:bg-zinc-100 hover:text-zinc-800 focus-visible:opacity-100 group-focus-within/pref:opacity-100 group-hover/pref:opacity-100 [@media(hover:none)]:opacity-100"
                       >
                         <X size={13}/>
@@ -675,7 +831,7 @@ export function StewardInspector({
         <StewardComposer
           steward={steward}
           hub={hub}
-          onRequestEnable={() => setConfirmMode('enable')}
+          onRequestEnable={() => openConfirmEnable('master')}
           onSent={() => setTab('trace')}
           onNotice={msg => onUndoHint?.(msg)}
         />
