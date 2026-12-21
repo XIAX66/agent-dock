@@ -746,6 +746,7 @@ export class NodeService {
           }
         },
         onSync: info => {
+          if (this.closed) return;
           const latest = this.store.getNode(record.id);
           if (!latest || latest.revokedAt) return;
           const sessions = info.sessions?.map(item => ({

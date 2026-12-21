@@ -231,6 +231,11 @@ describe('TaskRecoveryService — cold-start audit, guardrails, auto & confirm m
     const resumedSessions = new Set((await service.listRecords({ status: 'resumed' })).map(r => r.sessionId));
     expect(resumedSessions).toEqual(new Set(['ses_web', 'ses_lark_group', 'ses_schedule']));
 
+    // runtime.dispatch queues driver.send asynchronously; wait for all 3 dispatched turns to reach the driver.
+    await vi.waitFor(() => {
+      expect(sentPrompts).toHaveLength(3);
+    });
+
     // Verify excluded tasks were never dispatched
     expect(sentPrompts.map(item => item.sessionId).sort()).toEqual(['ses_lark_group', 'ses_schedule', 'ses_web']);
 
