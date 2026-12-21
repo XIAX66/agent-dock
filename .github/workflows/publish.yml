@@ -63,6 +63,8 @@ jobs:
         run: pnpm lint
 
       - name: Build workspace
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
         run: pnpm build
 
       - name: Typecheck

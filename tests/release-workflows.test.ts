@@ -55,4 +55,13 @@ describe('release workflows (publish.yml -> desktop.yml)', () => {
     expect(DESKTOP_YML).toContain('tag_name: ${{ steps.version.outputs.tag }}');
     expect(DESKTOP_YML).toContain("prerelease: ${{ contains(steps.version.outputs.tag, '-') }}");
   });
+
+  it('raises the Node V8 heap limit for workspace builds so macOS desktop runners do not OOM in vite build', () => {
+    expect(DESKTOP_YML).toMatch(
+      /- name: Build workspace\n(?:        .*\n)*?          NODE_OPTIONS: --max-old-space-size=4096\n        run: pnpm build/
+    );
+    expect(PUBLISH_YML).toMatch(
+      /- name: Build workspace\n(?:        .*\n)*?          NODE_OPTIONS: --max-old-space-size=4096\n        run: pnpm build/
+    );
+  });
 });
