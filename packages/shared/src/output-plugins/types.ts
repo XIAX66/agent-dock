@@ -52,6 +52,10 @@ export type OutputPluginIconName = (typeof outputPluginIconNames)[number] | (str
 export const outputPluginInteractionSources = ['web', 'lark', 'assistant'] as const;
 export type OutputPluginInteractionSource = (typeof outputPluginInteractionSources)[number];
 
+/** 输出插件目标呈现通道（统一声明支持/不支持范围，供 Web/桌面/移动 UI 与服务端通道护栏共用）。 */
+export const outputPluginChannels = ['web', 'desktop', 'lark'] as const;
+export type OutputPluginChannel = (typeof outputPluginChannels)[number];
+
 /** 主会话小猫向侧边会话发送自然语言回复/指示/返工轮次的 task/event origin。 */
 export const ASSISTANT_REPLY_ORIGIN = 'assistant_reply';
 /** 主会话小猫向侧边会话代答/拍板轮次的兼容 origin 别名。 */
@@ -150,6 +154,8 @@ export const declarativeOutputPluginManifestSchema = z.object({
   disabledNotice: z.string().trim().min(1).max(600).optional(),
   protocolExample: z.string().trim().min(1).max(3_000).optional(),
   responseTemplate: z.string().trim().min(1).max(2_000).optional(),
+  supportedChannels: z.array(z.enum(outputPluginChannels)).max(outputPluginChannels.length).optional(),
+  unsupportedChannels: z.array(z.enum(outputPluginChannels)).max(outputPluginChannels.length).optional(),
   card: declarativePluginCardDefaultsSchema.optional()
 });
 
@@ -176,6 +182,10 @@ export interface OutputPluginMetadata {
   builtin: boolean;
   source: OutputPluginSource;
   capabilities: OutputPluginCapabilities;
+  /** 显式声明支持的通道集合（缺省时由 `capabilities` 自动推导，如 `['web', 'desktop', 'lark']` 或 `['web', 'desktop']`）。 */
+  supportedChannels?: OutputPluginChannel[];
+  /** 显式声明不支持的通道集合（缺省时由 `capabilities` 自动推导，如 `['lark']`）。 */
+  unsupportedChannels?: OutputPluginChannel[];
   protocolExample?: string;
   interactionOrigin?: string;
   declarative?: DeclarativeOutputPluginManifest;
@@ -208,6 +218,8 @@ export interface OutputPluginDefinition<TSpec = unknown, TInteraction = unknown>
   promptInstruction: string | (() => string);
   /** 活跃会话中途关闭该插件时下发的一次性短提醒。 */
   disabledNotice?: string | (() => string);
+  /** 当会话/本轮投递到该插件不支持的通道（如飞书）时，向模型下发的通道护栏提醒。 */
+  channelUnsupportedNotice?: string | ((channel: OutputPluginChannel) => string | undefined);
   /** 严格提取回答末尾裸 XML 块（自动代码围栏免疫）。 */
   parseOutput(text: string | null | undefined, precomputedMasked?: string): OutputPluginParseResult<TSpec> | null;
   /** 流式/终态通用拆分器（支持未闭合流式占位）。 */
@@ -280,6 +292,57 @@ export function resolvePluginDisabledNotice(plugin: Pick<OutputPluginDefinition,
       : plugin.disabledNotice;
   }
   return `[AgentDock] 交互插件「${plugin.name}」已关闭，请不要再输出 <${plugin.tagName}> XML 块。`;
+}
+
+/** 归一化插件的通道支持声明（支持显式 `supportedChannels`/`unsupportedChannels` 或回退到 `capabilities`）。 */
+export function resolveOutputPluginChannels(
+  plugin: Pick<OutputPluginMetadata, 'capabilities' | 'supportedChannels' | 'unsupportedChannels'>
+): { supportedChannels: OutputPluginChannel[]; unsupportedChannels: OutputPluginChannel[] } {
+  const explicitUnsupported = new Set<OutputPluginChannel>(plugin.unsupportedChannels ?? []);
+  const explicitSupported = plugin.supportedChannels?.length ? new Set<OutputPluginChannel>(plugin.supportedChannels) : null;
+
+  const supportedChannels: OutputPluginChannel[] = [];
+  const unsupportedChannels: OutputPluginChannel[] = [];
+
+  for (const channel of outputPluginChannels) {
+    const supported = explicitUnsupported.has(channel)
+      ? false
+      : explicitSupported
+        ? explicitSupported.has(channel)
+        : channel === 'lark'
+          ? Boolean(plugin.capabilities?.lark)
+          : Boolean(plugin.capabilities?.web);
+    if (supported) supportedChannels.push(channel);
+    else unsupportedChannels.push(channel);
+  }
+
+  return { supportedChannels, unsupportedChannels };
+}
+
+/** 判断插件是否支持指定通道（如 `'lark'` / `'web'` / `'desktop'`）。 */
+export function isOutputPluginSupportedOnChannel(
+  plugin: Pick<OutputPluginMetadata, 'capabilities' | 'supportedChannels' | 'unsupportedChannels'>,
+  channel: OutputPluginChannel
+): boolean {
+  return resolveOutputPluginChannels(plugin).supportedChannels.includes(channel);
+}
+
+/** 生成某插件在不支持通道（如飞书）上向模型下发的通道护栏提醒。 */
+export function resolvePluginChannelUnsupportedNotice(
+  plugin: Pick<OutputPluginDefinition, 'channelUnsupportedNotice' | 'name' | 'tagName' | 'syntaxKind'>,
+  channel: OutputPluginChannel
+): string {
+  if (plugin.channelUnsupportedNotice) {
+    const custom = typeof plugin.channelUnsupportedNotice === 'function'
+      ? plugin.channelUnsupportedNotice(channel)
+      : plugin.channelUnsupportedNotice;
+    if (custom?.trim()) return custom.trim();
+  }
+  const channelLabel = channel === 'lark' ? '飞书' : channel === 'desktop' ? '桌面端' : 'Web 端';
+  if (plugin.syntaxKind === 'markdown-blocks') {
+    return `[AgentDock 通道提示] 当前对话通道为${channelLabel}，${channelLabel}不支持插件「${plugin.name}」的交互渲染，请改用标准 Markdown 回复。`;
+  }
+  return `[AgentDock 通道提示] 当前对话通道为${channelLabel}，${channelLabel}不支持插件「${plugin.name}」（<${plugin.tagName}>），请直接用常规 Markdown 回复。`;
 }
 
 export function defaultGlobalOutputPluginsConfig(): OutputPluginsGlobalConfig {

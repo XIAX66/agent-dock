@@ -3,6 +3,7 @@ import {
   buildGenUiDisabledNotice,
   buildGenUiL1Prompt,
   buildGenUiL2Guide,
+  buildGenUiLarkUnsupportedNotice,
   createAgentDockA2UIClient,
   degradeGenUiBlocksInMarkdown,
   degradeGenUiSourceToLark,
@@ -330,6 +331,7 @@ describe('GenUI Lark graceful degradation', () => {
     expect(degradedZh).toContain('**方案 B 月估**');
     expect(degradedZh).toContain('$220');
     expect(degradedZh).toContain('📊 **月度成本曲线**');
+    expect(degradedZh).toContain('飞书通道暂不支持 GenUI 交互渲染，已降级为文本摘要，可在 Web / 桌面端查看完整交互');
     expect(degradedZh).toContain('const keep = "normal code fence";');
     expect(degradedZh).not.toContain('```openui');
     expect(degradedZh).not.toContain('MetricGrid(');
@@ -338,19 +340,25 @@ describe('GenUI Lark graceful degradation', () => {
     // Strictly idempotent
     expect(degradeGenUiBlocksInMarkdown(degradedZh, 'zh-CN')).toBe(degradedZh);
 
-    // Broken DSL never dumps raw syntax to Lark
+    // Broken DSL never dumps raw syntax to Lark and includes clear en-US notice with zero CJK
     const broken = degradeGenUiSourceToLark('!!! invalid openui {{{', 'openui', 'en-US');
-    expect(broken).toContain('Interactive View');
+    expect(broken).toContain('Generative UI Summary');
+    expect(broken).toContain('not supported in Feishu/Lark');
     expect(broken).not.toContain('{{{');
+    expect(/[\u4e00-\u9fff]/.test(broken)).toBe(false);
   });
 });
 
 describe('builtin:gen-ui OutputPlugin registration & progressive L1/L2 prompt', () => {
-  it('registers builtin:gen-ui disabled by default with lean L1 prompt and on-demand L2 guide', () => {
+  it('registers builtin:gen-ui disabled by default with Web/Desktop-only channel scope and lean L1/L2 guide', () => {
     const registry = createDefaultOutputPluginRegistry();
     expect(registry.get(BUILTIN_GEN_UI_PLUGIN_ID)).toBe(genUiOutputPlugin);
     expect(genUiOutputPlugin.defaultEnabled).toBe(false);
     expect(genUiOutputPlugin.syntaxKind).toBe('markdown-blocks');
+    expect(genUiOutputPlugin.capabilities.web).toBe(true);
+    expect(genUiOutputPlugin.capabilities.lark).toBe(false);
+    expect(genUiOutputPlugin.supportedChannels).toEqual(['web', 'desktop']);
+    expect(genUiOutputPlugin.unsupportedChannels).toEqual(['lark']);
     expect(normalizeOutputPluginId('gen-ui')).toBe(BUILTIN_GEN_UI_PLUGIN_ID);
     expect(defaultGlobalOutputPluginsConfig().plugins[BUILTIN_GEN_UI_PLUGIN_ID]).toBe(false);
     expect(resolveOutputPluginEnabled(BUILTIN_GEN_UI_PLUGIN_ID)).toBe(false);
@@ -358,16 +366,19 @@ describe('builtin:gen-ui OutputPlugin registration & progressive L1/L2 prompt', 
     expect(getSessionOutputPluginOverride(BUILTIN_GEN_UI_PLUGIN_ID, { 'gen-ui': true })).toBe(true);
 
     const l1 = buildGenUiL1Prompt();
-    expect(l1.length).toBeLessThan(650);
+    expect(l1.length).toBeLessThan(700);
     expect(l1).toContain('agent-dock genui guide');
+    expect(l1).toContain('飞书通道不支持');
     expect(l1).toContain('<agentdock-confirm-action>');
     expect(l1).toContain('<agentdock-ask-user-question>');
 
     const l2Full = buildGenUiL2Guide();
     expect(l2Full).toContain('BarChart');
     expect(l2Full).toContain('ActionButton');
+    expect(l2Full).toContain('not supported in Feishu/Lark');
     const l2Compact = buildGenUiL2Guide({ compact: true });
     expect(l2Compact.length).toBeLessThan(l2Full.length);
     expect(buildGenUiDisabledNotice()).toContain('builtin:gen-ui');
+    expect(buildGenUiLarkUnsupportedNotice()).toContain('飞书端不支持生成式交互视图');
   });
 });

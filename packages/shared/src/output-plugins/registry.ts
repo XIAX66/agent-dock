@@ -4,6 +4,7 @@ import { genUiOutputPlugin } from './gen-ui-plugin.js';
 import { richBlocksOutputPlugin } from './rich-blocks-plugin.js';
 import {
   normalizeOutputPluginId,
+  resolveOutputPluginChannels,
   resolvePluginPromptInstruction,
   type OutputPluginDefinition,
   type OutputPluginMetadata,
@@ -133,24 +134,29 @@ export class OutputPluginRegistry {
   }
 
   listMetadata(): Array<OutputPluginMetadata & { promptInstruction: string }> {
-    return this.list().map(plugin => ({
-      id: plugin.id,
-      name: plugin.name,
-      description: plugin.description,
-      icon: plugin.icon,
-      tagName: plugin.tagName,
-      ...(plugin.syntaxKind ? { syntaxKind: plugin.syntaxKind } : {}),
-      defaultEnabled: plugin.defaultEnabled,
-      version: plugin.version,
-      builtin: plugin.builtin,
-      source: plugin.source,
-      capabilities: { ...plugin.capabilities },
-      ...(plugin.protocolExample ? { protocolExample: plugin.protocolExample } : {}),
-      ...(plugin.interactionOrigin ? { interactionOrigin: plugin.interactionOrigin } : {}),
-      ...(plugin.declarative ? { declarative: plugin.declarative } : {}),
-      ...(plugin.sourcePath ? { sourcePath: plugin.sourcePath } : {}),
-      promptInstruction: resolvePluginPromptInstruction(plugin)
-    }));
+    return this.list().map(plugin => {
+      const channels = resolveOutputPluginChannels(plugin);
+      return {
+        id: plugin.id,
+        name: plugin.name,
+        description: plugin.description,
+        icon: plugin.icon,
+        tagName: plugin.tagName,
+        ...(plugin.syntaxKind ? { syntaxKind: plugin.syntaxKind } : {}),
+        defaultEnabled: plugin.defaultEnabled,
+        version: plugin.version,
+        builtin: plugin.builtin,
+        source: plugin.source,
+        capabilities: { ...plugin.capabilities },
+        supportedChannels: channels.supportedChannels,
+        unsupportedChannels: channels.unsupportedChannels,
+        ...(plugin.protocolExample ? { protocolExample: plugin.protocolExample } : {}),
+        ...(plugin.interactionOrigin ? { interactionOrigin: plugin.interactionOrigin } : {}),
+        ...(plugin.declarative ? { declarative: plugin.declarative } : {}),
+        ...(plugin.sourcePath ? { sourcePath: plugin.sourcePath } : {}),
+        promptInstruction: resolvePluginPromptInstruction(plugin)
+      };
+    });
   }
 
   private resolveCandidates(enabledPluginIds?: ReadonlySet<string>): OutputPluginDefinition[] {

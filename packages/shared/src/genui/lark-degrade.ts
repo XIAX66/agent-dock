@@ -300,8 +300,15 @@ function renderNodeToLark(node: GenUINode, ctx: DegradeCollector): void {
   }
 }
 
+const LARK_GENUI_UNSUPPORTED_NOTICE_ZH =
+  '> ℹ️ 飞书通道暂不支持 GenUI 交互渲染，已降级为文本摘要，可在 Web / 桌面端查看完整交互。';
+const LARK_GENUI_UNSUPPORTED_NOTICE_EN =
+  '> ℹ️ GenUI interactive views are not supported in Feishu/Lark; degraded to a plain-text summary. Open in Web / Desktop for full interactivity.';
+
 /**
  * Compiles a parsed `GenUISurfaceIR` into clean, readable Lark Markdown.
+ * Always includes a restrained, explicit one-line notice stating that Feishu/Lark
+ * does not support GenUI interactive rendering and has degraded it to a text summary.
  * Never outputs raw OpenUI / A2UI DSL syntax.
  */
 export function degradeGenUiSurfaceToLark(
@@ -309,10 +316,11 @@ export function degradeGenUiSurfaceToLark(
   locale: Locale = 'zh-CN'
 ): string {
   const isEn = locale === 'en-US';
+  const noticeLine = isEn ? LARK_GENUI_UNSUPPORTED_NOTICE_EN : LARK_GENUI_UNSUPPORTED_NOTICE_ZH;
   if (!ir.root) {
     return isEn
-      ? '✨ **[Interactive View]** *(Open in AgentDock Web to view the full interactive UI)*'
-      : '✨ **[生成式交互视图]**（请在 AgentDock 网页端查看完整交互界面）';
+      ? `✨ **[Generative UI Summary]**\n${noticeLine}`
+      : `✨ **[生成式视图摘要]**\n${noticeLine}`;
   }
 
   const ctx: DegradeCollector = {
@@ -324,17 +332,11 @@ export function degradeGenUiSurfaceToLark(
 
   if (ctx.lines.length === 0) {
     return isEn
-      ? '✨ **[Interactive View]** *(Open in AgentDock Web to view the full interactive UI)*'
-      : '✨ **[生成式交互视图]**（请在 AgentDock 网页端查看完整交互界面）';
+      ? `✨ **[Generative UI Summary]**\n${noticeLine}`
+      : `✨ **[生成式视图摘要]**\n${noticeLine}`;
   }
 
-  if (ctx.hasInteractiveOrVisual) {
-    ctx.lines.push(
-      isEn
-        ? '*(Open in AgentDock Web for interactive controls and full charts)*'
-        : '（可在 AgentDock 网页端体验完整交互控件与图表）'
-    );
-  }
+  ctx.lines.push(noticeLine);
 
   return ctx.lines.join('\n');
 }

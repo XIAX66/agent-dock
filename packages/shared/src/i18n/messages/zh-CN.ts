@@ -377,7 +377,7 @@ export const sharedZhCN = {
   'plugin.richBlocks.name': '富文本排版块（metrics / steps）',
   'plugin.richBlocks.description': '默认关闭：不注入提示词（零 Token 开销）且保留原始代码块；开启后向模型提供按需语法指引，并将 ```metrics 与 ```steps 渲染为无框 KPI 指标条与步进时间轴（飞书自动降级为清晰列表）。标准 Markdown（Mermaid、SVG、KaTeX、Callout、表格）始终默认可用。',
   'plugin.genUi.name': '生成式交互视图（GenUI · OpenUI / A2UI）',
-  'plugin.genUi.description': '默认关闭：零 Token 注入且零额外加载；开启后按需注入极简索引，将 ```openui 与 ```a2ui 围栏块流式渲染为本地可交互滑块估算器、对比面板与按需懒加载 ECharts 图表，支持明文跟进按钮与飞书优雅降级。',
+  'plugin.genUi.description': '默认关闭（0 Token 注入、0 KB 加载），仅支持 Web / 桌面端，飞书通道不支持；开启后按需注入极简索引，将 ```openui 与 ```a2ui 围栏块流式渲染为本地可交互滑块估算器、对比面板与按需懒加载 ECharts 图表，支持明文跟进按钮；同步到飞书的内容将自动降级为纯文本摘要。',
 
   // Built-in themes (all 20)
   'theme.builtin-light.name': '默认浅色',

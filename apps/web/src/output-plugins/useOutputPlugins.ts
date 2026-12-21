@@ -6,8 +6,10 @@ import {
   createDefaultOutputPluginRegistry,
   defaultOutputPluginRegistry,
   getSessionOutputPluginOverride,
+  resolveOutputPluginChannels,
   resolveOutputPluginEnabled,
   type OutputPluginCatalogItem,
+  type OutputPluginChannel,
   type OutputPluginRegistry,
   type OutputPluginsGlobalConfig,
   type SessionOutputPluginsMap
@@ -33,6 +35,8 @@ export interface ResolvedSessionOutputPluginItem {
   /** 本会话或草稿显式覆写（boolean = 覆写，null = 跟随全局默认）。 */
   override: boolean | null;
   capabilities: OutputPluginCatalogItem['capabilities'];
+  supportedChannels?: OutputPluginChannel[];
+  unsupportedChannels?: OutputPluginChannel[];
   sourcePath?: string;
 }
 
@@ -73,6 +77,7 @@ export function buildSessionOutputPluginItems(
       sessionOverrides,
       legacySessionAskEnabled
     });
+    const channels = resolveOutputPluginChannels(plugin);
     return {
       id: plugin.id,
       name: plugin.name,
@@ -87,6 +92,8 @@ export function buildSessionOutputPluginItems(
       globalEnabled,
       override,
       capabilities: plugin.capabilities,
+      supportedChannels: channels.supportedChannels,
+      unsupportedChannels: channels.unsupportedChannels,
       ...(plugin.sourcePath ? { sourcePath: plugin.sourcePath } : {})
     };
   });

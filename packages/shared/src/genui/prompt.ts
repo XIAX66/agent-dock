@@ -21,7 +21,7 @@ export const GENUI_PROTOCOL_EXAMPLE = [
  */
 export function buildGenUiL1Prompt(): string {
   return `[AgentDock 生成式交互视图（GenUI）索引]
-当前会话已开启 \`\`\`openui（亦兼容 \`\`\`a2ui）。仅在多方案对比、交互图表、参数模拟估算、多 Tab/过滤看板等纯文字难以表达的场景下克制使用；日常问答请保持标准 Markdown，勿复述本指引。
+当前会话已开启 \`\`\`openui（亦兼容 \`\`\`a2ui），**仅支持 Web / 桌面端交互渲染，飞书通道不支持**。仅在多方案对比、交互图表、参数模拟估算、多 Tab/过滤看板等纯文字难以表达的场景下克制使用；日常问答或面向飞书回复请保持标准 Markdown，勿复述本指引。
 - 语法：每行 \`id = Component(args...)\`，以 \`root = Stack([...])\` 为入口；本地交互状态用 \`$var = 初始值\` + \`Slider\`/\`Toggle\`/\`SegmentedControl\`（0 轮次本地计算）；\`ActionButton\` 仅用于本地重置或发送透明明文跟进问题。
 - 完整 22 组件签名与范例：按需运行 \`agent-dock genui guide\`（轻量模型用 \`--compact\`）。
 - 安全红线：高风险操作确认与多选拍板**必须继续使用** \`<agentdock-confirm-action>\` / \`<agentdock-ask-user-question>\`，严禁在 GenUI 中仿造审批卡。`;
@@ -29,6 +29,10 @@ export function buildGenUiL1Prompt(): string {
 
 export function buildGenUiDisabledNotice(): string {
   return '[AgentDock] 生成式交互视图插件（builtin:gen-ui）已关闭，请不要再输出 ```openui 或 ```a2ui 围栏块，使用常规 Markdown 即可。';
+}
+
+export function buildGenUiLarkUnsupportedNotice(): string {
+  return '[AgentDock 通道提示] 当前回复通道为飞书，飞书端不支持生成式交互视图（GenUI · ```openui / ```a2ui），请直接用标准 Markdown 文本、列表或表格回复，不要输出 ```openui 或 ```a2ui 代码块。';
 }
 
 /**
@@ -67,6 +71,7 @@ chart = BarChart(["SG-1", "SG-2", "SG-3"], [Series("QPS", [2400, 2100, 1900])], 
   return `# AgentDock GenUI Guide (OpenUI Lang + A2UI v1.0)
 
 Wrap interactive views in \`\`\`openui (preferred, 55%+ fewer tokens) or \`\`\`a2ui (A2UI v1.0 JSONL / Express).
+Channel scope: Web & Desktop only — **not supported in Feishu/Lark** (use standard Markdown when replying in Feishu/Lark).
 
 ## 4 Syntax Rules
 1. Line-oriented assignment: \`id = Component(positionalArgs...)\` with \`root = Stack([...])\` as root.
