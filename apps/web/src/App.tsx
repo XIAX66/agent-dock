@@ -1264,6 +1264,7 @@ export default function App() {
           outputPluginsTotalCount={outputPluginsCatalog.totalCount}
           taskRecoveryMode={taskRecoveryConfigQuery.data?.config.mode}
           onClose={closeAppDialog}
+          onNewConversation={() => { closeAppDialog(); setMobileTabRoute(null); startNewConversation(); }}
           onOpenSession={id => { closeAppDialog(); setMobileTabRoute(null); selectSession(id); }}
           onOpenMain={() => { closeAppDialog(); setMobileTabRoute(null); openMain(); }}
           onAdopt={() => { closeAppDialog(); setMobileTabRoute(null); goAdopt(); }}
@@ -1427,6 +1428,8 @@ export default function App() {
                   onSideChat={handleSessionSideChat}
                   draftTextareaRef={draftTextareaRef}
                   nodes={hasRemote ? allNodes : undefined}
+                  nodeFilter={nodeFilter}
+                  onNodeFilterChange={setNodeFilter}
                   defaultNodeId={hasRemote && nodeFilter !== 'all' ? nodeFilter : undefined}
                   onCreatedSession={session => { setMobileTabRoute(null); selectSession(session.id); }}
                   dialogsSlot={sharedDialogs}
@@ -1533,7 +1536,7 @@ export default function App() {
             onClick={() => setNodeFilter('all')}
             className={`ui-press inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition-colors ${
               nodeFilter === 'all'
-                ? 'bg-zinc-900 text-white'
+                ? 'bg-accent text-accent-fg'
                 : 'bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-900'
             }`}
           >
@@ -1560,7 +1563,7 @@ export default function App() {
                 onClick={() => setNodeFilter(node.id)}
                 className={`ui-press inline-flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-[11.5px] font-medium transition-colors ${
                   active
-                    ? 'bg-zinc-900 text-white'
+                    ? 'bg-accent text-accent-fg'
                     : offline
                       ? 'bg-zinc-100/60 text-zinc-400 hover:bg-zinc-200/60 hover:text-zinc-700'
                       : 'bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-900'

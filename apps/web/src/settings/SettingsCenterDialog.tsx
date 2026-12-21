@@ -130,6 +130,7 @@ export interface SettingsCenterDialogProps {
   outputPluginsTotalCount?: number;
   taskRecoveryMode?: TaskRecoveryMode;
   onClose(): void;
+  onNewConversation?(): void;
   onOpenSession(sessionId: string): void;
   onOpenMain(): void;
   onAdopt(): void;
@@ -724,6 +725,7 @@ function SettingsCenterDialogInner({
   outputPluginsTotalCount,
   taskRecoveryMode,
   onClose,
+  onNewConversation,
   onOpenSession,
   onOpenMain,
   onAdopt,
@@ -1503,7 +1505,13 @@ function SettingsCenterDialogInner({
     }
 
     if (category === 'nodes') {
-      return renderFlatScrollPane(<NodesSettingsPanel webDenied={webDenied} flat/>);
+      return renderFlatScrollPane(
+        <NodesSettingsPanel
+          webDenied={webDenied}
+          flat
+          {...(onNewConversation ? { onQuickStartNewChat: onNewConversation } : {})}
+        />
+      );
     }
 
     if (category === 'models-engines') {

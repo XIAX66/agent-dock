@@ -912,10 +912,10 @@ export function DraftComposer({ agents, sessions, nodes, defaultNodeId, onCreate
                 setSelectedEngineOverride(undefined);
                 setError(undefined);
               }}
-              className={`ui-press inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+              className={`ui-press inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 sm:h-7 ${
                 selected
-                  ? 'border-zinc-900 bg-zinc-900 text-white'
-                  : 'border-zinc-200/90 bg-white text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50'
+                  ? 'border-accent bg-accent text-accent-fg'
+                  : 'border-zinc-200/90 bg-canvas text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50'
               }`}
             >
               <span

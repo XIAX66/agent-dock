@@ -100,6 +100,15 @@ export interface SpokeHubLinkStatus {
   createdAt: string;
 }
 
+export interface NodeLanAddressCandidate {
+  address: string;
+  interfaceName: string;
+  /** 可直接填入直连或 Hub 配对的完整 HTTP 地址（如 http://192.168.1.24:4310）。 */
+  url: string;
+  /** lan: 私有局域网 IPv4；vpn: Tailscale/CGNAT 等虚拟组网；public: 公网 IPv4。 */
+  kind: 'lan' | 'vpn' | 'public';
+}
+
 export interface NodeSelfIdentity {
   instanceId: string;
   name: string;
@@ -109,6 +118,12 @@ export interface NodeSelfIdentity {
   version?: string;
   defaultCwd?: string;
   homeDirectory?: string;
+  /** 本机当前监听端口（供构造直连/配对推荐地址）。 */
+  listenPort?: number;
+  /** 本机非回环局域网/组网/公网 IPv4 候选列表（按局域网优先排序）。 */
+  lanAddresses?: NodeLanAddressCandidate[];
+  /** 首选推荐直连地址（通常为第一条局域网 IPv4 URL）。 */
+  recommendedDirectUrl?: string;
   agents: NodeAgentSummary[];
   larkConfigured: boolean;
   larkBots: NodeLarkBotSummary[];
@@ -170,6 +185,10 @@ export interface NodeAccessTokenRecord {
 export interface NodeAccessTokenCreated extends NodeAccessTokenRecord {
   /** 独立直连访问密钥，仅生成时返回一次，数据库仅存 SHA-256 哈希。 */
   token: string;
+  /** 推荐用于另一台控制端直连本机的地址（优先局域网 IPv4）。 */
+  recommendedUrl?: string;
+  /** 仅签发瞬间返回的一键复制 CLI 命令：`agent-dock node add <url> --token <token>`。 */
+  addCommand?: string;
 }
 
 export interface FederatedSessionItem extends NodeSessionSummary {
@@ -509,4 +528,60 @@ export function toNodeTunnelWsUrl(hubBaseUrl: string): string {
   parsed.protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
   parsed.pathname = `${parsed.pathname.replace(/\/+$/, '')}/api/nodes/tunnel`;
   return parsed.toString();
+}
+
+/**
+ * 判断 URL 主机名是否指向本机回环地址（localhost / 127.x / ::1 / 0.0.0.0）：
+ * 跨机器接入时，这类地址放到另一台设备只会连到对方自己，前端需高亮告警并建议替换。
+ */
+export function isLoopbackNodeUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  let hostnameValue = '';
+  try {
+    hostnameValue = new URL(trimmed).hostname.toLowerCase();
+  } catch {
+    try {
+      hostnameValue = new URL(`http://${trimmed}`).hostname.toLowerCase();
+    } catch {
+      return false;
+    }
+  }
+  const bare = hostnameValue.replace(/^\[|\]$/g, '');
+  return (
+    bare === 'localhost'
+    || bare.endsWith('.localhost')
+    || bare === '::1'
+    || bare === '0.0.0.0'
+    || bare === '127.0.0.1'
+    || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare)
+  );
+}
+
+function shellArg(value: string): string {
+  return /^[a-zA-Z0-9._:/@%+=,-]+$/.test(value)
+    ? value
+    : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** 构造在主控机上添加本机为直连节点的一键 CLI 命令。 */
+export function buildDirectNodeAddCommand(url: string, token: string, name?: string): string {
+  const cleanUrl = url.trim().replace(/\/+$/, '');
+  const parts = ['agent-dock', 'node', 'add', shellArg(cleanUrl), '--token', shellArg(token.trim())];
+  const trimmedName = name?.trim();
+  if (trimmedName) {
+    parts.push('--name', shellArg(trimmedName));
+  }
+  return parts.join(' ');
+}
+
+/** 构造在远端被控机上以反向隧道加入当前 Hub 的一键 CLI 命令。 */
+export function buildReverseNodeJoinCommand(hubUrl: string, pairToken: string, name?: string): string {
+  const cleanUrl = hubUrl.trim().replace(/\/+$/, '');
+  const parts = ['agent-dock', 'node', 'join', shellArg(cleanUrl), '--token', shellArg(pairToken.trim())];
+  const trimmedName = name?.trim();
+  if (trimmedName) {
+    parts.push('--name', shellArg(trimmedName));
+  }
+  return parts.join(' ');
 }

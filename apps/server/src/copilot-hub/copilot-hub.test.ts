@@ -956,6 +956,50 @@ describe('看板管家 BoardStewardService', () => {
     expect(mock.setReasoningEffort).toHaveBeenCalledWith(switched.steward.sessionId, 'high');
   });
 
+  it('跨节点便签与普通会话正确透传 nodeId / nodeName 到事项总览，且跳过远端路径的本地 git 探测', async () => {
+    const remoteTask = assistantTask({
+      id: 'atask_remote_1',
+      title: 'NAS 备份脚本优化',
+      cwd: '/volume1/scripts/backup',
+      state: 'running',
+      sessionId: 'ses_remote_task_1',
+      nodeId: 'node_nas',
+      nodeName: 'nas-q4'
+    });
+    const remoteSession = {
+      id: 'ses_remote_reg_1',
+      agentId: 'codex',
+      state: 'completed' as const,
+      cwd: '/srv/sg-vps/app',
+      title: '新加坡 VPS 监控面板排查',
+      runId: 'remote:node_vps:ses_remote_reg_1',
+      createdAt: '2026-12-10T00:00:00.000Z',
+      updatedAt: '2026-12-10T00:05:00.000Z',
+      nodeId: 'node_vps',
+      nodeName: 'sg-vps'
+    };
+    const gitProbe = vi.fn(async () => wtGit('feat/should-not-run', 3));
+    const store = new CopilotHubStore(':memory:');
+    const steward = new BoardStewardService({
+      store,
+      listTasks: () => [remoteTask],
+      listSessions: () => [remoteSession],
+      resolveNodeName: id => (id === 'node_nas' ? 'nas-q4' : id === 'node_vps' ? 'sg-vps' : undefined),
+      mainSessionId: () => undefined,
+      pendingCards: async () => [],
+      git: gitProbe
+    });
+    cleanups.push(() => { steward.stop(); store.close(); });
+    await steward.updateConfig({ enabled: true, confirmed: true, includeRegularSessions: true });
+    const snap = await steward.sync('manual');
+
+    expect(gitProbe).not.toHaveBeenCalled();
+    const nasWs = snap.workstreams.find(ws => ws.tasks.some(t => t.id === 'atask_remote_1'))!;
+    const vpsWs = snap.workstreams.find(ws => ws.sessions.some(s => s.id === 'ses_remote_reg_1'))!;
+    expect(nasWs.tasks[0]).toMatchObject({ id: 'atask_remote_1', nodeId: 'node_nas', nodeName: 'nas-q4' });
+    expect(vpsWs.sessions[0]).toMatchObject({ id: 'ses_remote_reg_1', nodeId: 'node_vps', nodeName: 'sg-vps' });
+  });
+
   it('parseStewardDirective 容错解析结构化指令与普通文本', () => {
     expect(parseStewardDirective('纯文本回复')).toEqual({ workstreams: [], proposals: [], preferences: [] });
     const parsed = parseStewardDirective('说明\n```json steward-update\n{"workstreams":[{"id":"ws_1","progress":"推进中"}],"proposals":[{"kind":"close_workstreams","summary":"收尾","workstreamIds":["ws_1"]}],"preferences":["中文回复"]}\n```');

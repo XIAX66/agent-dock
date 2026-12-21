@@ -81,7 +81,9 @@ const files = [
   'copilot-hub/StewardSessionTrace.tsx',
   'copilot-hub/StewardProposalCard.tsx',
   'copilot-hub/HubToast.tsx',
-  'copilot-hub/BoardViewTabs.tsx'
+  'copilot-hub/BoardViewTabs.tsx',
+  'NodesSettingsPanel.tsx',
+  'mobile/MobileNodesPage.tsx'
 ];
 
 const read = (name: string) => readFileSync(join(sourceDir, name), 'utf8');

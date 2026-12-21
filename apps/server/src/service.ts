@@ -4,7 +4,7 @@ import { acquireDatabaseServerLock } from './daemon/db-lock.js';
 import { KeepAwakeService } from './daemon/keep-awake.js';
 import { isDesktopRuntime, resolveDesktopDaemonDir } from './desktop-bridge.js';
 import { AgentDockRuntime } from '@agent-dock/agent-dock-runtime';
-import { isStewardSession } from '@agent-dock/agent-dock-shared';
+import { isStewardSession, LOCAL_NODE_ID } from '@agent-dock/agent-dock-shared';
 import { builtinAgents, loadConfig, type AppConfig } from '@agent-dock/agent-dock-config';
 import { createRepositories } from '@agent-dock/agent-dock-storage';
 import { randomUUID } from 'node:crypto';
@@ -32,7 +32,7 @@ import { AskUserQuestionService } from './ask-user-question.js';
 import { OutputPluginService } from './output-plugins/index.js';
 import { NotificationService } from './notifications/service.js';
 import { BoardService } from './boards/service.js';
-import { CopilotHubService } from './copilot-hub/index.js';
+import { CopilotHubService, type StewardSessionRecord } from './copilot-hub/index.js';
 import { ThemeService } from './themes/service.js';
 import { LarkAvatarService } from './lark-avatar/service.js';
 import { createLarkAvatarCardBridge } from './lark-avatar/card.js';
@@ -371,21 +371,92 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     });
     await assistant.initialize();
     boards = new BoardService({ repos, runtime, assistant });
-    // Copilot Hub：决策收件箱 + 看板管家（方案 2A：默认关闭、显式确认开启、受控真实 ACP 会话 + 双源统一）。
+    // Copilot Hub：决策收件箱 + 看板管家（方案 2A：默认关闭、显式确认开启、受控真实 ACP 会话 + 双源统一 + 跨节点感知）。
+    const remoteSessionNodeIds = new Map<string, string>();
+    const findRemoteNodeForSession = (sessionId: string): string | undefined => remoteSessionNodeIds.get(sessionId);
     copilotHub = new CopilotHubService({
       databaseUrl: config.databaseUrl,
       outputPlugins,
       listSessionTasks: sessionId => repos.tasks.listBySession(sessionId),
       listAssistantTasks: () => assistant?.listTasks() ?? [],
-      listSessions: () => runtime.listSessions(),
-      archiveSession: async sessionId => { await runtime.archive(sessionId); },
-      unarchiveSession: async sessionId => { await runtime.unarchive(sessionId); },
+      resolveNodeName: nodeId => nodes?.listRemoteNodes().find(node => node.id === nodeId)?.name,
+      listSessions: async () => {
+        const localSessions = await runtime.listSessions();
+        const remoteNodes = nodes?.listRemoteNodes() ?? [];
+        if (!nodes || remoteNodes.length === 0) return localSessions;
+        const aggregated = await nodes.getAggregatedSessions({ includeArchived: false }).catch(() => undefined);
+        if (!aggregated) return localSessions;
+        const localIds = new Set(localSessions.map(s => s.id));
+        const merged: StewardSessionRecord[] = [...localSessions];
+        for (const item of aggregated.sessions) {
+          if (!item.nodeId || item.nodeId === LOCAL_NODE_ID || localIds.has(item.id)) continue;
+          remoteSessionNodeIds.set(item.id, item.nodeId);
+          merged.push({
+            id: item.id,
+            agentId: item.agentId,
+            state: item.state,
+            ...(item.interruptIntent ? { interruptIntent: item.interruptIntent } : {}),
+            cwd: item.cwd,
+            ...(item.model ? { model: item.model } : {}),
+            ...(item.title ? { title: item.title } : {}),
+            ...(item.source ? { source: item.source } : {}),
+            ...(item.sourceId ? { sourceId: item.sourceId } : {}),
+            ...(item.archivedAt ? { archivedAt: item.archivedAt } : {}),
+            ...(item.pinnedAt !== undefined ? { pinnedAt: item.pinnedAt } : {}),
+            runId: `remote:${item.nodeId}:${item.id}`,
+            createdAt: item.createdAt,
+            updatedAt: item.updatedAt,
+            ...(item.lastMessageAt !== undefined ? { lastMessageAt: item.lastMessageAt } : {}),
+            ...(item.error ? { error: item.error } : {}),
+            nodeId: item.nodeId,
+            nodeName: item.nodeName || item.nodeId
+          });
+        }
+        return merged;
+      },
+      archiveSession: async sessionId => {
+        const remoteNodeId = findRemoteNodeForSession(sessionId);
+        if (remoteNodeId && nodes) {
+          await nodes.getTransport(remoteNodeId).requestJson({
+            method: 'POST',
+            path: `/api/sessions/${encodeURIComponent(sessionId)}/archive`,
+            headers: { 'content-type': 'application/json' },
+            body: '{}'
+          });
+          return;
+        }
+        await runtime.archive(sessionId);
+      },
+      unarchiveSession: async sessionId => {
+        const remoteNodeId = findRemoteNodeForSession(sessionId);
+        if (remoteNodeId && nodes) {
+          await nodes.getTransport(remoteNodeId).requestJson({
+            method: 'POST',
+            path: `/api/sessions/${encodeURIComponent(sessionId)}/unarchive`,
+            headers: { 'content-type': 'application/json' },
+            body: '{}'
+          });
+          return;
+        }
+        await runtime.unarchive(sessionId);
+      },
       reworkAssistantTask: async (taskId, reason) => {
         if (!assistant) throw new Error('主会话助手未初始化，无法返工便签');
         const updated = await assistant.appendTask(taskId, reason, 'queue');
         return { taskId: updated.id, ...(updated.sessionId ? { sessionId: updated.sessionId } : {}) };
       },
       dispatchSessionMessage: async (sessionId, prompt) => {
+        const remoteNodeId = findRemoteNodeForSession(sessionId);
+        if (remoteNodeId && nodes) {
+          const transport = nodes.getTransport(remoteNodeId);
+          await transport.requestJson({
+            method: 'POST',
+            path: `/api/sessions/${encodeURIComponent(sessionId)}/send`,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ prompt, mode: 'queue' })
+          });
+          return;
+        }
         const existing = await runtime.getSession(sessionId);
         if (existing?.archivedAt) await runtime.unarchive(sessionId);
         const current = await runtime.getSession(sessionId);

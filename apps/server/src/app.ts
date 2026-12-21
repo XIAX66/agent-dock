@@ -1127,6 +1127,7 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     if (assertArchivable) await assertArchivable(request.params.id);
     return runtime.archive(request.params.id, assertArchivable ? { assertArchivable } : undefined);
   });
+  app.post<{ Params: { id: string } }>('/api/sessions/:id/unarchive', async request => runtime.unarchive(request.params.id));
   app.post<{ Params: { id: string; permissionId: string }; Body: { approved: boolean } }>('/api/sessions/:id/permissions/:permissionId', async request => runtime.resolvePermission(request.params.id, request.params.permissionId, request.body.approved));
   app.get<{ Params: { id: string }; Querystring: { after?: string; before?: string; compact?: string; limit?: string } }>('/api/sessions/:id/events', async (request, reply) => {
     if (request.query.limit !== undefined) {

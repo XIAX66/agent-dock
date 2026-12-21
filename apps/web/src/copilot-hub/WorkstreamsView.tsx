@@ -9,6 +9,7 @@ import { copyText } from '../session-context-menu';
 import { useMainSessionId } from '../companion/CompanionHeader';
 import { decisionInboxQueryKey } from '../decision-inbox/useDecisionInbox';
 import type { WorkstreamMention } from '../multi-quote';
+import { registerSessionNode } from '../nodes/node-routing';
 import { BoardViewTabs } from './BoardViewTabs';
 import { useHubStore } from './hub-store';
 import { useHubToast } from './HubToast';
@@ -27,6 +28,7 @@ import {
   sessionStateLabel,
   taskStateLabel,
   unmergedOf,
+  workstreamRemoteNodes,
   type WorkstreamFilter,
   type WorkstreamGroupKey
 } from './workstream-model';
@@ -157,8 +159,19 @@ export function WorkstreamsView({
       onAskMain(mentionFromWorkstream(ws));
       return;
     }
-    const targetSessionId = ws.sessions[0]?.id ?? ws.tasks.find(t => t.sessionId)?.sessionId;
-    if (targetSessionId) onOpenSession(targetSessionId);
+    const firstSession = ws.sessions[0];
+    const firstTaskWithSession = ws.tasks.find(t => t.sessionId);
+    if (firstSession) {
+      if (firstSession.nodeId && firstSession.nodeId !== 'local') {
+        registerSessionNode(firstSession.id, { nodeId: firstSession.nodeId, nodeName: firstSession.nodeName || firstSession.nodeId });
+      }
+      onOpenSession(firstSession.id);
+    } else if (firstTaskWithSession?.sessionId) {
+      if (firstTaskWithSession.nodeId && firstTaskWithSession.nodeId !== 'local') {
+        registerSessionNode(firstTaskWithSession.sessionId, { nodeId: firstTaskWithSession.nodeId, nodeName: firstTaskWithSession.nodeName || firstTaskWithSession.nodeId });
+      }
+      onOpenSession(firstTaskWithSession.sessionId);
+    }
   };
 
   const closeWorkstream = (ws: WorkstreamView, force = false) => {
@@ -649,6 +662,7 @@ function WorkstreamRow({
   const tone = ballTone(ws.ball);
   const group = groupOf(ws);
   const unmerged = unmergedOf(ws);
+  const remoteNodes = workstreamRemoteNodes(ws);
   const stalled = stalledDays(ws.stalledSince);
   const pendingCount = ws.pendingCards.length;
   const showNext = (isMine(ws) || ws.ball === 'ready_to_close') && Boolean(ws.nextAction);
@@ -723,6 +737,14 @@ function WorkstreamRow({
         )}
         {ws.pinned && <Pin aria-label={L('已置顶', 'Pinned')} size={12} className="ui-ws-pin -ml-1 shrink-0 text-zinc-400"/>}
         {ws.stage && <span className="ui-ws-stage shrink-0 whitespace-nowrap text-[13px] text-zinc-500">{ws.stage}</span>}
+        {remoteNodes.length > 0 && (
+          <span
+            data-testid="ws-node-badge"
+            className="inline-flex shrink-0 items-center rounded-md bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600"
+          >
+            @{remoteNodes[0]!.nodeName}{remoteNodes.length > 1 ? ` +${remoteNodes.length - 1}` : ''}
+          </span>
+        )}
         <span className="ui-ws-spacer flex-1"/>
         {stalled > 0 && group === 'mine' && (
           <span className="ui-ws-flag shrink-0 whitespace-nowrap text-[12px] text-zinc-500">{L(`停滞 ${stalled} 天`, `Stalled ${stalled}d`)}</span>
@@ -942,10 +964,21 @@ function WorkstreamRow({
                         key={task.id}
                         type="button"
                         disabled={!sessionId}
-                        onClick={() => { if (sessionId) onOpenSession(sessionId); }}
+                        onClick={() => {
+                          if (!sessionId) return;
+                          if (task.nodeId && task.nodeId !== 'local') {
+                            registerSessionNode(sessionId, { nodeId: task.nodeId, nodeName: task.nodeName || task.nodeId });
+                          }
+                          onOpenSession(sessionId);
+                        }}
                         className="-mx-2 flex min-h-[30px] w-[calc(100%+16px)] min-w-0 items-center gap-2.5 rounded-lg px-2 py-[3px] text-left text-[13px] hover:bg-zinc-50 disabled:cursor-default disabled:hover:bg-transparent"
                       >
                         <span className="min-w-0 truncate text-zinc-700">{task.title}</span>
+                        {task.nodeId && task.nodeId !== 'local' && (
+                          <span className="shrink-0 whitespace-nowrap rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-500">
+                            @{task.nodeName || task.nodeId}
+                          </span>
+                        )}
                         {task.agentId && <span className="shrink-0 whitespace-nowrap text-[12px] text-zinc-400">{task.agentId}</span>}
                         <span className={`ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[12px] ${state.danger ? 'text-red-600' : state.attn ? 'ui-attn-text' : 'text-zinc-500'}`}>
                           {state.done && <Check size={12}/>}{state.text}
@@ -964,11 +997,21 @@ function WorkstreamRow({
                         key={session.id}
                         type="button"
                         data-testid="ws-session-link"
-                        onClick={() => onOpenSession(session.id)}
+                        onClick={() => {
+                          if (session.nodeId && session.nodeId !== 'local') {
+                            registerSessionNode(session.id, { nodeId: session.nodeId, nodeName: session.nodeName || session.nodeId });
+                          }
+                          onOpenSession(session.id);
+                        }}
                         className="-mx-2 flex min-h-[30px] w-[calc(100%+16px)] min-w-0 items-center gap-2.5 rounded-lg px-2 py-[3px] text-left text-[13px] hover:bg-zinc-50"
                       >
                         <MessageSquare size={12} className="shrink-0 text-zinc-400"/>
                         <span className="min-w-0 truncate text-zinc-700">{session.title}</span>
+                        {session.nodeId && session.nodeId !== 'local' && (
+                          <span className="shrink-0 whitespace-nowrap rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-500">
+                            @{session.nodeName || session.nodeId}
+                          </span>
+                        )}
                         <span className="shrink-0 whitespace-nowrap text-[12px] text-zinc-400">{session.agentId}</span>
                         <span className={`ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[12px] ${state.danger ? 'text-red-600' : state.attn ? 'ui-attn-text' : 'text-zinc-500'}`}>
                           {state.done && <Check size={12}/>}{state.text}

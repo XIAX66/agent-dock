@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { Archive, BarChart3, Bell, ChevronLeft, ChevronRight, Globe, Moon, Palette, Puzzle, Send, Smartphone, Sparkles } from 'lucide-react';
+import { Archive, BarChart3, Bell, ChevronLeft, ChevronRight, Globe, Moon, Palette, Puzzle, Send, Server, Smartphone, Sparkles } from 'lucide-react';
 import { setLocalePreference, useBi, useLocale } from '../i18n';
 import { setThemeMode, useThemeMode, type ThemeMode } from '../theme';
 import { openAppDialog } from '../dialog-store';
@@ -13,11 +13,17 @@ export const MobileSettingsPage = memo(function MobileSettingsPage({
   archivedCount,
   outputPluginsEnabledCount,
   larkConnected,
+  remoteNodeCount = 0,
+  onlineRemoteNodeCount = 0,
+  onOpenNodes,
   onBack
 }: {
   archivedCount: number;
   outputPluginsEnabledCount: number;
   larkConnected: boolean;
+  remoteNodeCount?: number;
+  onlineRemoteNodeCount?: number;
+  onOpenNodes(): void;
   onBack(): void;
 }) {
   const L = useBi();
@@ -125,6 +131,15 @@ export const MobileSettingsPage = memo(function MobileSettingsPage({
 
         <div className="mt-6 text-[13px] text-zinc-400">{L('协作与设备', 'Collaboration & Mobile')}</div>
         <div className="mt-1.5 divide-y divide-zinc-200/70 overflow-hidden rounded-2xl bg-zinc-100/80">
+          {row(
+            <Server size={15}/>,
+            L('节点互联', 'Multi-Node Federation'),
+            remoteNodeCount > 0
+              ? L(`${onlineRemoteNodeCount}/${remoteNodeCount} 在线`, `${onlineRemoteNodeCount}/${remoteNodeCount} online`)
+              : L('仅本机', 'Local only'),
+            onOpenNodes,
+            'mobile-settings-nodes-row'
+          )}
           {row(<Send size={15}/>, L('飞书机器人', 'Lark Bots'), larkConnected ? L('已连接', 'Connected') : undefined, () => openAppDialog('lark'))}
           {row(<Bell size={15}/>, L('通知与主会话', 'Notifications & Main'), undefined, () => openAppDialog('assistant'))}
           {row(<Smartphone size={15}/>, L('手机扫码 · 安装到主屏幕', 'Mobile QR & PWA'), undefined, () => openAppDialog('share'))}

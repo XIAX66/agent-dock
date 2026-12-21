@@ -3,6 +3,7 @@ import {
   isReversibleStewardLog,
   isStewardProposalCard,
   isStewardSession,
+  LOCAL_NODE_ID,
   now,
   RuntimeError,
   STEWARD_SESSION_SOURCE,
@@ -128,11 +129,18 @@ export interface StewardAcpAdapter {
   recordReceipt?(sessionId: string, prompt: string, receiptText: string): Promise<void>;
 }
 
+export type StewardSessionRecord = Session & {
+  nodeId?: string;
+  nodeName?: string;
+};
+
 export interface BoardStewardDeps {
   store: CopilotHubStore;
   listTasks(): AssistantTask[];
-  /** 解耦主会话模式后：读取普通会话列表（自动过滤 source="steward" 与主会话）。 */
-  listSessions?(): Promise<Session[]> | Session[];
+  /** 解耦主会话模式后：读取普通会话列表（自动过滤 source="steward" 与主会话，可含远端节点会话）。 */
+  listSessions?(): Promise<StewardSessionRecord[]> | StewardSessionRecord[];
+  /** 可选：根据远端 nodeId 解析友好节点名称（供事项总览展示 `@节点名`）。 */
+  resolveNodeName?(nodeId: string): string | undefined;
   /** 可选归档普通会话（用于用户确认执行管家的「归档冗余会话」或「联动归档」建议卡）。 */
   archiveSession?(sessionId: string): Promise<void>;
   /** 可选取消归档普通会话（用于一键撤销已归档的关联会话）。 */
@@ -365,7 +373,7 @@ export class BoardStewardService {
   private stopped = false;
   private readonly git: GitProbe;
   private lastAcpFingerprint = '';
-  private cachedSessions = new Map<string, Session>();
+  private cachedSessions = new Map<string, StewardSessionRecord>();
 
   constructor(private readonly deps: BoardStewardDeps) {
     this.git = deps.git ?? defaultGitProbe;
@@ -1044,7 +1052,7 @@ export class BoardStewardService {
     for (const task of tasks) {
       if (linkedTaskIds.has(task.id) || ignoredTasks.has(task.id)) continue;
       considered += 1;
-      const git = await probe(task.cwd);
+      const git = (!task.nodeId || task.nodeId === LOCAL_NODE_ID) ? await probe(task.cwd) : undefined;
       const rawTitle = `${task.title} ${task.stageTitle ?? ''}`;
       if (this.shouldDeferTitle(rawTitle, task.state === 'closed', task.createdAt, git)) continue;
       if (this.isEphemeralTitle(rawTitle, task.state === 'closed', git)) {
@@ -1094,7 +1102,7 @@ export class BoardStewardService {
       for (const session of regularSessions) {
         if (linkedSessionIds.has(session.id) || ignoredSessions.has(session.id)) continue;
         considered += 1;
-        const git = await probe(session.cwd);
+        const git = (!session.nodeId || session.nodeId === LOCAL_NODE_ID) ? await probe(session.cwd) : undefined;
         const title = sessionTitle(session);
         const closedLike = session.state === 'completed' || session.state === 'idle' || session.state === 'stopped';
         if (this.shouldDeferTitle(title, closedLike, session.createdAt, git)) continue;
@@ -1157,9 +1165,13 @@ export class BoardStewardService {
       const wsSessions = links
         .filter(link => link.entityKind === 'session')
         .map(link => this.cachedSessions.get(link.entityId))
-        .filter((session): session is Session => session !== undefined && !session.archivedAt && !isStewardSession(session) && !wsTaskSessionIds.has(session.id));
+        .filter((session): session is StewardSessionRecord => session !== undefined && !session.archivedAt && !isStewardSession(session) && !wsTaskSessionIds.has(session.id));
 
-      const cwdSource = wsTasks.find(task => task.cwd)?.cwd ?? wsSessions.find(s => s.cwd)?.cwd ?? ws.cwd;
+      const isRemoteNode = (nodeId?: string) => Boolean(nodeId && nodeId !== LOCAL_NODE_ID);
+      const localCwdSource = wsTasks.find(task => task.cwd && !isRemoteNode(task.nodeId))?.cwd
+        ?? wsSessions.find(s => s.cwd && !isRemoteNode(s.nodeId))?.cwd
+        ?? (wsTasks.every(t => !isRemoteNode(t.nodeId)) && wsSessions.every(s => !isRemoteNode(s.nodeId)) ? ws.cwd : undefined);
+      const cwdSource = localCwdSource;
       const git = cwdSource ? await probe(cwdSource) : undefined;
       const onBranch = Boolean(git && git.branch !== git.defaultBranch);
       const unmerged = Boolean(onBranch && git && git.ahead > 0);
@@ -1772,7 +1784,7 @@ export class BoardStewardService {
     const linkedSessions = links
       .filter(l => l.entityKind === 'session')
       .map(l => this.cachedSessions.get(l.entityId))
-      .filter((s): s is Session => Boolean(s) && !isStewardSession(s))
+      .filter((s): s is StewardSessionRecord => Boolean(s) && !isStewardSession(s))
       .sort((a, b) => (b.lastMessageAt ?? b.updatedAt).localeCompare(a.lastMessageAt ?? a.updatedAt));
 
     const targetTask = (input.targetTaskId ? linkedTasks.find(t => t.id === input.targetTaskId) : undefined) ?? linkedTasks[0];
@@ -1992,33 +2004,43 @@ export class BoardStewardService {
           .filter(link => link.entityKind === 'task')
           .map(link => tasks.get(link.entityId))
           .filter((task): task is AssistantTask => Boolean(task))
-          .map(task => ({
-            id: task.id,
-            title: taskTitle(task),
-            state: task.state,
-            ...(task.outcome ? { outcome: task.outcome } : {}),
-            ...(task.state === 'needs_user' && task.lastStopReason ? { stopReason: task.lastStopReason } : {}),
-            ...(task.agentId ? { agentId: task.agentId } : {}),
-            ...(task.sessionId ? { sessionId: task.sessionId } : {}),
-            updatedAt: task.updatedAt
-          }));
+          .map(task => {
+            const remoteNodeId = task.nodeId && task.nodeId !== LOCAL_NODE_ID ? task.nodeId : undefined;
+            const remoteNodeName = remoteNodeId ? (task.nodeName || this.deps.resolveNodeName?.(remoteNodeId) || remoteNodeId) : undefined;
+            return {
+              id: task.id,
+              title: taskTitle(task),
+              state: task.state,
+              ...(task.outcome ? { outcome: task.outcome } : {}),
+              ...(task.state === 'needs_user' && task.lastStopReason ? { stopReason: task.lastStopReason } : {}),
+              ...(task.agentId ? { agentId: task.agentId } : {}),
+              ...(task.sessionId ? { sessionId: task.sessionId } : {}),
+              ...(remoteNodeId ? { nodeId: remoteNodeId, nodeName: remoteNodeName } : {}),
+              updatedAt: task.updatedAt
+            };
+          });
         const boundSessionIds = new Set(wsTasks.map(task => task.sessionId).filter((id): id is string => Boolean(id)));
         const wsSessions: WorkstreamSessionView[] = wsLinks
           .filter(link => link.entityKind === 'session')
           .map(link => this.cachedSessions.get(link.entityId))
-          .filter((session): session is Session => session !== undefined && !isStewardSession(session) && !boundSessionIds.has(session.id))
-          .map(session => ({
-            id: session.id,
-            title: sessionTitle(session),
-            state: session.state,
-            ...(session.interruptIntent ? { interruptIntent: session.interruptIntent } : {}),
-            agentId: session.agentId,
-            cwd: session.cwd,
-            ...(session.model ? { model: session.model } : {}),
-            ...(session.source ? { source: session.source } : {}),
-            updatedAt: session.updatedAt,
-            ...(session.lastMessageAt ? { lastMessageAt: session.lastMessageAt } : {})
-          }));
+          .filter((session): session is StewardSessionRecord => session !== undefined && !isStewardSession(session) && !boundSessionIds.has(session.id))
+          .map(session => {
+            const remoteNodeId = session.nodeId && session.nodeId !== LOCAL_NODE_ID ? session.nodeId : undefined;
+            const remoteNodeName = remoteNodeId ? (session.nodeName || this.deps.resolveNodeName?.(remoteNodeId) || remoteNodeId) : undefined;
+            return {
+              id: session.id,
+              title: sessionTitle(session),
+              state: session.state,
+              ...(session.interruptIntent ? { interruptIntent: session.interruptIntent } : {}),
+              agentId: session.agentId,
+              cwd: session.cwd,
+              ...(session.model ? { model: session.model } : {}),
+              ...(session.source ? { source: session.source } : {}),
+              ...(remoteNodeId ? { nodeId: remoteNodeId, nodeName: remoteNodeName } : {}),
+              updatedAt: session.updatedAt,
+              ...(session.lastMessageAt ? { lastMessageAt: session.lastMessageAt } : {})
+            };
+          });
         return {
           ...ws,
           tasks: wsTasks,

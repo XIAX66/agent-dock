@@ -109,6 +109,9 @@ export interface WorkstreamTaskView {
   stopReason?: 'user_stopped' | 'failed' | 'interrupted' | 'timeout';
   agentId?: string;
   sessionId?: string;
+  /** 跨节点派活任务的来源远端节点标识与展示名（本机任务省略）。 */
+  nodeId?: string;
+  nodeName?: string;
   updatedAt: string;
 }
 
@@ -122,6 +125,9 @@ export interface WorkstreamSessionView {
   cwd: string;
   model?: string;
   source?: string;
+  /** 跨节点普通会话的来源远端节点标识与展示名（本机省略）。 */
+  nodeId?: string;
+  nodeName?: string;
   updatedAt: string;
   lastMessageAt?: string;
 }

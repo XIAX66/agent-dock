@@ -13,7 +13,8 @@ import {
   passesFilter,
   sessionStateLabel,
   stewardModelLabel,
-  taskStateLabel
+  taskStateLabel,
+  workstreamRemoteNodes
 } from './workstream-model';
 
 const zh = (text: string) => text;
@@ -132,6 +133,20 @@ describe('事项总览模型与管家 / 收件箱防回归守卫', () => {
     expect(logVerb('custom_action', zh)).toBe('custom_action');
     expect(stewardModelLabel('rules', false, zh)).toBe('规则引擎');
     expect(stewardModelLabel('gemini-flash', true, zh)).toBe('gemini-flash');
+
+    expect(workstreamRemoteNodes(ws('r', {
+      tasks: [
+        { id: 't1', title: 'local', state: 'running', updatedAt: '2026-12-10T00:00:00.000Z' },
+        { id: 't2', title: 'nas', state: 'running', nodeId: 'node_nas', nodeName: 'nas-q4', updatedAt: '2026-12-10T00:00:00.000Z' }
+      ],
+      sessions: [
+        { id: 's1', title: 'nas dup', state: 'completed', agentId: 'codex', cwd: '/v', nodeId: 'node_nas', nodeName: 'nas-q4', updatedAt: '2026-12-10T00:00:00.000Z' },
+        { id: 's2', title: 'vps', state: 'completed', agentId: 'codex', cwd: '/srv', nodeId: 'node_vps', nodeName: 'sg-vps', updatedAt: '2026-12-10T00:00:00.000Z' }
+      ]
+    }))).toEqual([
+      { nodeId: 'node_nas', nodeName: 'nas-q4' },
+      { nodeId: 'node_vps', nodeName: 'sg-vps' }
+    ]);
   });
 
   it('静态守卫：App.tsx 严格过滤管家会话；SessionPane 0 卡片常驻收件箱入口；DecisionInboxPanel 含空态与刷新', () => {
@@ -183,11 +198,14 @@ describe('事项总览模型与管家 / 收件箱防回归守卫', () => {
     expect(mobileWorkSrc).toContain('mobile-work-reopen-');
   });
 
-  it('静态守卫：copilot-hub / decision-inbox / mobile 全目录零浏览器原生 <select>', () => {
+  it('静态守卫：copilot-hub / decision-inbox / mobile / NodesSettingsPanel 全范围零浏览器原生 <select>', () => {
     const dirs = [
       resolve(__dirname, '.'),
       resolve(__dirname, '../decision-inbox'),
       resolve(__dirname, '../mobile')
+    ];
+    const extraFiles = [
+      resolve(__dirname, '../NodesSettingsPanel.tsx')
     ];
     const collectTsx = (dir: string): string[] => {
       const out: string[] = [];
@@ -199,16 +217,14 @@ describe('事项总览模型与管家 / 收件箱防回归守卫', () => {
       return out;
     };
     const offenders: string[] = [];
-    for (const dir of dirs) {
-      for (const file of collectTsx(dir)) {
-        const stripped = readFileSync(file, 'utf8')
-          .replace(/\/\*[\s\S]*?\*\//g, '')
-          .replace(/\/\/.*$/gm, '');
-        if (/<select(?:\s|>|\/)/i.test(stripped)) {
-          offenders.push(file);
-        }
+    for (const file of [...dirs.flatMap(collectTsx), ...extraFiles]) {
+      const stripped = readFileSync(file, 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\/\/.*$/gm, '');
+      if (/<select(?:\s|>|\/)/i.test(stripped)) {
+        offenders.push(file);
       }
     }
-    expect(offenders, `禁止在看板管家/收件箱/移动端使用浏览器原生 <select>：${offenders.join(', ')}`).toEqual([]);
+    expect(offenders, `禁止在看板管家/收件箱/移动端/节点互联面板使用浏览器原生 <select>：${offenders.join(', ')}`).toEqual([]);
   });
 });

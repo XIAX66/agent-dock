@@ -186,3 +186,19 @@ export function stewardModelLabel(model: string, llm: boolean, L: (zh: string, e
   if (!llm || model === 'rules') return L('规则引擎', 'Rule engine');
   return model;
 }
+
+/** 提取某事项下关联任务/普通会话所涉及的去重远端节点列表（单机本地事项返回空数组）。 */
+export function workstreamRemoteNodes(ws: Pick<WorkstreamView, 'tasks' | 'sessions'>): Array<{ nodeId: string; nodeName: string }> {
+  const seen = new Map<string, string>();
+  for (const task of ws.tasks) {
+    if (task.nodeId && task.nodeId !== 'local' && !seen.has(task.nodeId)) {
+      seen.set(task.nodeId, task.nodeName || task.nodeId);
+    }
+  }
+  for (const session of ws.sessions ?? []) {
+    if (session.nodeId && session.nodeId !== 'local' && !seen.has(session.nodeId)) {
+      seen.set(session.nodeId, session.nodeName || session.nodeId);
+    }
+  }
+  return Array.from(seen.entries()).map(([nodeId, nodeName]) => ({ nodeId, nodeName }));
+}

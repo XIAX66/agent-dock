@@ -11,7 +11,8 @@ import {
   parseStewardDirective,
   similarity,
   type GitProbe,
-  type StewardAcpAdapter
+  type StewardAcpAdapter,
+  type StewardSessionRecord
 } from './steward.js';
 import { CopilotHubStore } from './store.js';
 
@@ -26,7 +27,8 @@ export {
   tokenize,
   defaultGitProbe,
   splitCardKey,
-  type StewardAcpAdapter
+  type StewardAcpAdapter,
+  type StewardSessionRecord
 } from './steward.js';
 
 export interface CopilotHubServiceOptions {
@@ -34,8 +36,10 @@ export interface CopilotHubServiceOptions {
   outputPlugins: OutputPluginService;
   listSessionTasks(sessionId: string): Promise<TaskRecord[]>;
   listAssistantTasks(): AssistantTask[];
-  /** 解耦主会话：提供全量会话列表，管家按可逆开关决定是否纳管普通会话。 */
-  listSessions?(): Promise<Session[]> | Session[];
+  /** 解耦主会话：提供全量会话列表（可含跨节点远端会话），管家按可逆开关决定是否纳管普通会话。 */
+  listSessions?(): Promise<StewardSessionRecord[]> | StewardSessionRecord[];
+  /** 可选：根据远端 nodeId 解析友好节点名，供事项总览展示 `@节点名`。 */
+  resolveNodeName?(nodeId: string): string | undefined;
   archiveSession?(sessionId: string): Promise<void>;
   unarchiveSession?(sessionId: string): Promise<void>;
   reworkAssistantTask?(taskId: string, reason: string): Promise<{ taskId: string; sessionId?: string }>;
@@ -85,6 +89,7 @@ export class CopilotHubService {
       store: this.store,
       listTasks: () => options.listAssistantTasks(),
       ...(options.listSessions ? { listSessions: options.listSessions } : {}),
+      ...(options.resolveNodeName ? { resolveNodeName: options.resolveNodeName } : {}),
       ...(options.archiveSession ? { archiveSession: options.archiveSession } : {}),
       ...(options.unarchiveSession ? { unarchiveSession: options.unarchiveSession } : {}),
       ...(options.reworkAssistantTask ? { reworkAssistantTask: options.reworkAssistantTask } : {}),

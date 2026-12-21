@@ -1,7 +1,8 @@
-import { hostname, homedir } from 'node:os';
+import { hostname, homedir, networkInterfaces, type NetworkInterfaceInfo } from 'node:os';
 import type { WebSocket } from 'ws';
 import type { AgentDockRuntime } from '@agent-dock/agent-dock-runtime';
 import {
+  buildDirectNodeAddCommand,
   LOCAL_NODE_ID,
   makeId,
   normalizeNodeBaseUrl,
@@ -14,6 +15,7 @@ import {
   type NodeAgentSummary,
   type NodeCapabilities,
   type NodeDescriptor,
+  type NodeLanAddressCandidate,
   type NodeLarkBotSummary,
   type NodePairingInfo,
   type NodePairingRecord,
@@ -72,6 +74,72 @@ export interface NodeServiceOptions {
 interface NodeLiveState {
   status: NodeStatus;
   latencyMs: number | null;
+}
+
+function classifyIpv4Kind(address: string): 'lan' | 'vpn' | 'public' {
+  const parts = address.split('.').map(Number);
+  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return 'public';
+  const [a, b] = parts;
+  if (a === 192 && b === 168) return 'lan';
+  if (a === 10) return 'lan';
+  if (a === 172 && b! >= 16 && b! <= 31) return 'lan';
+  if (a === 100 && b! >= 64 && b! <= 127) return 'vpn';
+  return 'public';
+}
+
+function interfaceRank(name: string): number {
+  const lower = name.toLowerCase();
+  if (/^(en0|eth0|wlan0|wi-fi|ethernet)$/.test(lower)) return 0;
+  if (/^(en\d+|eth\d+|wlan\d+|wlp|enp)/.test(lower)) return 1;
+  if (/^(tailscale|utun|wg\d+|zt)/.test(lower)) return 2;
+  if (/(docker|veth|br-|bridge|virbr|vbox|vmnet|awdl|llw|anpi)/.test(lower)) return 5;
+  return 3;
+}
+
+/**
+ * 采集本机非回环 IPv4 候选地址列表（按局域网物理网卡 -> VPN/Tailscale -> 公网优先级排序），
+ * 用于节点互联向导一键替换 `localhost` 与直连密钥一键生成 `agent-dock node add` 命令。
+ */
+export function collectLanIpv4Candidates(
+  port: number,
+  interfaces: NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces()
+): NodeLanAddressCandidate[] {
+  const resolvedPort = Number.isInteger(port) && port > 0 && port <= 65535 ? port : 4310;
+  const seen = new Set<string>();
+  const scored: Array<{ candidate: NodeLanAddressCandidate; kindRank: number; ifaceRank: number }> = [];
+
+  for (const [ifaceName, entries] of Object.entries(interfaces)) {
+    if (!entries) continue;
+    for (const info of entries) {
+      const family = String(info.family);
+      if ((family !== 'IPv4' && family !== '4') || info.internal) continue;
+      const address = info.address?.trim();
+      if (!address || address === '0.0.0.0' || address.startsWith('127.') || address.startsWith('169.254.')) continue;
+      if (seen.has(address)) continue;
+      seen.add(address);
+
+      const kind = classifyIpv4Kind(address);
+      const kindRank = kind === 'lan' ? 0 : kind === 'vpn' ? 1 : 2;
+      const hostPort = resolvedPort === 80 ? address : `${address}:${resolvedPort}`;
+      scored.push({
+        candidate: {
+          address,
+          interfaceName: ifaceName,
+          url: `http://${hostPort}`,
+          kind
+        },
+        kindRank,
+        ifaceRank: interfaceRank(ifaceName)
+      });
+    }
+  }
+
+  scored.sort((left, right) => (
+    left.kindRank - right.kindRank
+    || left.ifaceRank - right.ifaceRank
+    || left.candidate.address.localeCompare(right.candidate.address)
+  ));
+  return scored.map(item => item.candidate);
 }
 
 function toAgentSummaries(agents: Array<{ id: string; name: string; model?: string; disabled?: boolean; version?: string; protocol?: string }>): NodeAgentSummary[] {
@@ -355,9 +423,29 @@ export class NodeService {
     return sessions.map(session => toSessionSummary(session, nodeId, nodeName));
   }
 
+  private getListenPort(): number {
+    try {
+      const parsed = new URL(this.localApiBaseUrl());
+      if (parsed.port) {
+        const numeric = Number(parsed.port);
+        if (Number.isInteger(numeric) && numeric > 0 && numeric <= 65535) return numeric;
+      }
+      return parsed.protocol === 'https:' ? 443 : 80;
+    } catch {
+      return 4310;
+    }
+  }
+
+  getLanIpv4Candidates(): NodeLanAddressCandidate[] {
+    return collectLanIpv4Candidates(this.getListenPort());
+  }
+
   async getSelfIdentity(): Promise<NodeSelfIdentity> {
     const capabilities = await this.collectLocalCapabilities();
     const activeTokens = this.store.listAccessTokens().filter(token => !token.revokedAt);
+    const listenPort = this.getListenPort();
+    const lanAddresses = collectLanIpv4Candidates(listenPort);
+    const recommendedDirectUrl = lanAddresses[0]?.url;
     return {
       instanceId: this.localNodeInstanceId,
       name: this.localNodeName,
@@ -367,6 +455,9 @@ export class NodeService {
       ...(capabilities.version ? { version: capabilities.version } : {}),
       ...(capabilities.defaultCwd ? { defaultCwd: capabilities.defaultCwd } : {}),
       ...(capabilities.homeDirectory ? { homeDirectory: capabilities.homeDirectory } : {}),
+      listenPort,
+      lanAddresses,
+      ...(recommendedDirectUrl ? { recommendedDirectUrl } : {}),
       agents: capabilities.agents,
       larkConfigured: Boolean(capabilities.larkConfigured),
       larkBots: capabilities.larkBots ?? [],
@@ -956,8 +1047,12 @@ export class NodeService {
       tokenHash: hashNodeSecret(token),
       tokenPrefix: tokenPrefixOf(token)
     });
+    const listenPort = this.getListenPort();
+    const lanAddresses = collectLanIpv4Candidates(listenPort);
+    const recommendedUrl = lanAddresses[0]?.url ?? `http://<LAN-IP>:${listenPort}`;
+    const addCommand = buildDirectNodeAddCommand(recommendedUrl, token, this.localNodeName);
     const { tokenHash: _hash, ...pub } = record;
-    return { ...pub, token };
+    return { ...pub, token, recommendedUrl, addCommand };
   }
 
   listAccessTokens(): NodeAccessTokenRecord[] {

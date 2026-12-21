@@ -164,23 +164,29 @@ describe('NodesSettingsPanel bilingual SSR, search registry, and mobile/progress
     expect(zhHtml).toContain('max-w-3xl');
     expect(zhHtml).toContain('worker-mac');
     expect(zhHtml).toContain('18ms');
-    expect(zhHtml).toContain('反向隧道');
-    expect(zhHtml).toContain('正向直连');
+    expect(zhHtml).toContain('反向穿透');
+    expect(zhHtml).toContain('直连');
     expect(zhHtml).toContain('data-testid="node-test-node_mac"');
     expect(zhHtml).toContain('data-testid="node-revoke-node_mac"');
     expect(zhHtml).toContain('data-testid="node-remove-node_mac"');
-    expect(zhHtml).toContain('data-testid="nodes-generate-pair-btn"');
-    expect(zhHtml).toContain('data-settings-disclosure="nodes-credentials-outbound"');
-    expect(zhHtml).toContain('data-open="false"');
+    expect(zhHtml).toContain('data-testid="nodes-quickstart-bar"');
+    expect(zhHtml).toContain('data-testid="nodes-scenario-lan_direct"');
+    expect(zhHtml).toContain('data-testid="nodes-scenario-remote_tunnel"');
+    expect(zhHtml).toContain('data-testid="nodes-scenario-expose_self"');
+    expect(zhHtml).toContain('data-testid="nodes-direct-submit-btn"');
+    // Zero native <select> elements
+    expect(zhHtml).not.toMatch(/<select[\s>]/i);
     // Mobile 16px input guard against iOS auto-zoom
     expect(zhHtml).toContain('text-[16px]');
 
     const enHtml = renderPanel('en-US');
     expect(enHtml).toContain('Connected Nodes');
-    expect(enHtml).toContain('Reverse Tunnel');
-    expect(enHtml).toContain('Direct HTTP');
-    expect(enHtml).toContain('Generate Join Command');
-    expect(enHtml).toContain('Local Credentials &amp; Outbound Hub Tunnels');
+    expect(enHtml).toContain('Choose Your Setup Scenario');
+    expect(enHtml).toContain('LAN / Public Direct');
+    expect(enHtml).toContain('Cross-Net Reverse Tunnel');
+    expect(enHtml).toContain('Let Others Control This Host');
+    expect(enHtml).toContain('Test &amp; Add');
+    expect(enHtml).not.toMatch(/<select[\s>]/i);
     expect(CJK_RE.test(enHtml), 'en-US NodesSettingsPanel must have zero CJK characters').toBe(false);
   });
 });

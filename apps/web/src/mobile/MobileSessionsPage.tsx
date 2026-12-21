@@ -1,9 +1,10 @@
 import { memo, useMemo, useState } from 'react';
 import { Archive, ChevronRight, Folder, MessageSquarePlus, PawPrint, Pencil, Pin, Search, Settings, Share2, X } from 'lucide-react';
 import { isStewardSession } from '@agent-dock/agent-dock-shared';
-import type { Agent, Session } from '../api';
+import type { Agent, NodeDescriptor, Session } from '../api';
 import { useBi, useLocale } from '../i18n';
 import { AgentIcon } from '../AgentIcon';
+import { filterSessionsByNode, hasRemoteNodes, isRemoteNodeId } from '../nodes/node-routing';
 import { groupSessions, groupSessionsByTime, relativeTimeLabel, searchSessions, sessionActivityTime, sessionLabel } from '../session-groups';
 import { busyStates, sessionStateLabel } from '../session-states';
 import { isSessionPinned, splitPinned } from '../sidebar-pins';
@@ -32,6 +33,9 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
   activeSessionId,
   grouping,
   onGroupingChange,
+  nodes,
+  nodeFilter = 'all',
+  onNodeFilterChange,
   onSelectSession,
   onOpenMain,
   onNewChat,
@@ -52,6 +56,9 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
   activeSessionId?: string;
   grouping: 'time' | 'project';
   onGroupingChange(mode: 'time' | 'project'): void;
+  nodes?: readonly NodeDescriptor[];
+  nodeFilter?: string;
+  onNodeFilterChange?(next: string): void;
   onSelectSession(sessionId: string): void;
   onOpenMain(): void;
   onNewChat(): void;
@@ -67,11 +74,13 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
   const [searchActive, setSearchActive] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
+  const showNodeFilter = useMemo(() => hasRemoteNodes(nodes), [nodes]);
+
   // Hard invariant: Steward managed ACP sessions NEVER appear in the regular Sessions list.
-  const regularSessions = useMemo(
-    () => sessions.filter(s => !isStewardSession(s) && !s.archivedAt && s.id !== mainSessionId),
-    [mainSessionId, sessions]
-  );
+  const regularSessions = useMemo(() => {
+    const base = sessions.filter(s => !isStewardSession(s) && !s.archivedAt && s.id !== mainSessionId);
+    return showNodeFilter ? filterSessionsByNode(base, nodeFilter) : base;
+  }, [mainSessionId, nodeFilter, sessions, showNodeFilter]);
 
   const agentById = useMemo(() => new Map(agents.map(a => [a.id, a])), [agents]);
   const { pinned, rest } = useMemo(() => splitPinned(regularSessions, isSessionPinned), [regularSessions]);
@@ -252,8 +261,13 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
                   <span className="block truncate text-[15.5px] font-medium text-zinc-900">
                     {sessionLabel(session, agentName)}
                   </span>
-                  <span className="mt-0.5 block truncate font-mono text-[12.5px] text-zinc-400">
-                    {agentName} · {session.cwd}
+                  <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[12.5px] text-zinc-400">
+                    {isRemoteNodeId(session.nodeId) && (
+                      <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 font-sans text-[11px] font-medium text-zinc-600">
+                        @{session.nodeName || session.nodeId}
+                      </span>
+                    )}
+                    <span className="min-w-0 truncate">{agentName} · {session.cwd}</span>
                   </span>
                 </span>
               </button>
@@ -331,6 +345,58 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
             {L('按项目', 'By Project')}
           </button>
         </div>
+
+        {showNodeFilter && nodes && onNodeFilterChange && (
+          <div
+            role="tablist"
+            aria-label={L('按节点筛选会话', 'Filter sessions by node')}
+            data-testid="mobile-sessions-node-filter"
+            className="no-scrollbar mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={nodeFilter === 'all'}
+              data-testid="mobile-sessions-node-all"
+              onClick={() => onNodeFilterChange('all')}
+              className={`inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-full border px-3 text-[12.5px] font-medium transition-colors ${
+                nodeFilter === 'all'
+                  ? 'border-transparent bg-accent text-accent-fg'
+                  : 'border-zinc-200 bg-transparent text-zinc-600'
+              }`}
+            >
+              {L('全部', 'All')}
+            </button>
+            {nodes.map(node => {
+              const active = nodeFilter === node.id;
+              const dotClass = node.isLocal || node.status === 'online'
+                ? 'bg-emerald-500'
+                : node.status === 'connecting'
+                  ? 'ui-attn-dot'
+                  : node.status === 'revoked'
+                    ? 'bg-red-500'
+                    : 'bg-zinc-400';
+              return (
+                <button
+                  key={node.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`mobile-sessions-node-${node.id}`}
+                  onClick={() => onNodeFilterChange(node.id)}
+                  className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[12.5px] font-medium transition-colors ${
+                    active
+                      ? 'border-transparent bg-accent text-accent-fg'
+                      : 'border-zinc-200 bg-transparent text-zinc-600'
+                  }`}
+                >
+                  <i aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`}/>
+                  <span className="max-w-[110px] truncate">{node.isLocal ? L('本机', 'Local') : node.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </header>
 
       <div
@@ -527,7 +593,7 @@ const MobileSessionListRow = memo(function MobileSessionListRow({
         }}
         className={`relative flex min-h-[68px] w-full items-center gap-3 px-4 py-2.5 text-left active:bg-zinc-100 ${
           active ? 'bg-zinc-100/70' : 'bg-canvas'
-        }`}
+        } ${session.nodeOffline ? 'opacity-65' : ''}`}
       >
         <span className="relative grid h-[42px] w-[42px] shrink-0 place-items-center rounded-full bg-zinc-100 text-[15px] font-semibold text-zinc-700">
           <AgentIcon agentId={session.agentId} agentName={agent?.name} size={20}/>
@@ -550,6 +616,14 @@ const MobileSessionListRow = memo(function MobileSessionListRow({
             <span className="shrink-0 text-[12.5px] tabular-nums text-zinc-400">{rel}</span>
           </span>
           <span className="mt-0.5 flex items-center gap-1.5">
+            {isRemoteNodeId(session.nodeId) && (
+              <span
+                data-testid="mobile-session-node-badge"
+                className="shrink-0 rounded-md bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600"
+              >
+                @{session.nodeName || session.nodeId}
+              </span>
+            )}
             <span
               className={`min-w-0 flex-1 truncate text-[14px] ${
                 waiting ? 'ui-attn-text font-medium' : failed ? 'text-red-600 dark:text-red-400' : 'text-zinc-500'

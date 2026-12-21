@@ -15,6 +15,7 @@ import {
   groupOf,
   groupWorkstreams,
   unmergedOf,
+  workstreamRemoteNodes,
   type WorkstreamFilter,
   type WorkstreamGroupKey
 } from '../copilot-hub/workstream-model';
@@ -299,20 +300,24 @@ export const MobileWorkPage = memo(function MobileWorkPage({
                   data-testid={`mobile-work-filter-${chip.key}`}
                   aria-pressed={active}
                   onClick={() => setFilter(cur => (cur === chip.key && chip.key !== 'all' ? 'all' : chip.key))}
-                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-[13.5px] transition-colors ${
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-[13.5px] font-medium transition-colors ${
                     active
-                      ? 'bg-accent text-accent-fg'
-                      : 'border border-zinc-200 bg-transparent text-zinc-700'
+                      ? 'border-transparent bg-accent text-accent-fg'
+                      : 'border-zinc-200 bg-transparent text-zinc-700'
                   }`}
                 >
                   <span>{chip.label}</span>
-                  <b
-                    className={`font-semibold tabular-nums ${
-                      active ? 'text-accent-fg' : chip.amber && chip.count > 0 ? 'ui-attn-text' : 'text-zinc-900'
+                  <span
+                    className={`font-semibold tabular-nums transition-colors ${
+                      active
+                        ? 'text-current'
+                        : chip.amber && chip.count > 0
+                          ? 'ui-attn-text'
+                          : 'text-zinc-900'
                     }`}
                   >
                     {chip.count}
-                  </b>
+                  </span>
                 </button>
               );
             })}
@@ -587,6 +592,7 @@ const MobileWorkstreamRow = memo(function MobileWorkstreamRow({
   const tone = ballTone(workstream.ball);
   const group = groupOf(workstream);
   const unmerged = unmergedOf(workstream);
+  const remoteNodes = workstreamRemoteNodes(workstream);
   const rel = formatLocalizedRelativeTime(workstream.updatedAt, Date.now(), locale);
 
   return (
@@ -650,6 +656,14 @@ const MobileWorkstreamRow = memo(function MobileWorkstreamRow({
 
         <div className="mt-1 flex items-center gap-1.5 pl-3.5 text-[13.5px] text-zinc-500">
           <span className="truncate">{workstream.stage}</span>
+          {remoteNodes.length > 0 && (
+            <span
+              data-testid="mobile-ws-node-badge"
+              className="inline-flex shrink-0 items-center rounded-md bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600"
+            >
+              @{remoteNodes[0]!.nodeName}{remoteNodes.length > 1 ? ` +${remoteNodes.length - 1}` : ''}
+            </span>
+          )}
           {unmerged && (
             <>
               <span>·</span>

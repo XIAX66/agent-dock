@@ -2,6 +2,7 @@ import { memo, useState } from 'react';
 import { AtSign, Check, ChevronLeft, Copy, CornerUpLeft, FileText, FolderGit, GitBranch, GitPullRequest, Image as ImageIcon, MessageSquare, MoreHorizontal, Pencil, RotateCcw } from 'lucide-react';
 import type { StewardLogEntry, WorkstreamDeliverable, WorkstreamView } from '@agent-dock/agent-dock-shared';
 import { formatLocalizedRelativeTime, useBi, useLocale } from '../i18n';
+import { registerSessionNode } from '../nodes/node-routing';
 import { copyText } from '../session-context-menu';
 import type { WorkstreamsController } from '../copilot-hub/useWorkstreams';
 import { ballTone, groupOf, logVerb, sessionStateLabel, taskStateLabel, unmergedOf } from '../copilot-hub/workstream-model';
@@ -352,10 +353,21 @@ export const MobileWorkstreamDetailPage = memo(function MobileWorkstreamDetailPa
                   key={task.id}
                   type="button"
                   disabled={!task.sessionId}
-                  onClick={() => task.sessionId && onOpenSession(task.sessionId)}
+                  onClick={() => {
+                    if (!task.sessionId) return;
+                    if (task.nodeId && task.nodeId !== 'local') {
+                      registerSessionNode(task.sessionId, { nodeId: task.nodeId, nodeName: task.nodeName || task.nodeId });
+                    }
+                    onOpenSession(task.sessionId);
+                  }}
                   className="flex min-h-[48px] w-full items-center gap-2.5 py-2 text-left text-[14.5px] text-zinc-800 active:bg-zinc-100 disabled:opacity-75"
                 >
                   <span className="min-w-0 flex-1 truncate">{task.title}</span>
+                  {task.nodeId && task.nodeId !== 'local' && (
+                    <span className="shrink-0 rounded-md bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600">
+                      @{task.nodeName || task.nodeId}
+                    </span>
+                  )}
                   <span className="inline-flex shrink-0 items-center gap-1 text-[12.5px] text-zinc-400">
                     {task.outcome === 'accepted' && <Check size={13}/>}
                     {taskStateLabel(task, L).text}
@@ -376,11 +388,21 @@ export const MobileWorkstreamDetailPage = memo(function MobileWorkstreamDetailPa
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => onOpenSession(item.id)}
+                  onClick={() => {
+                    if (item.nodeId && item.nodeId !== 'local') {
+                      registerSessionNode(item.id, { nodeId: item.nodeId, nodeName: item.nodeName || item.nodeId });
+                    }
+                    onOpenSession(item.id);
+                  }}
                   className="flex min-h-[48px] w-full items-center gap-2.5 py-2 text-left text-[14.5px] text-zinc-800 active:bg-zinc-100"
                 >
                   <MessageSquare size={15} className="shrink-0 text-zinc-400"/>
                   <span className="min-w-0 flex-1 truncate">{item.title}</span>
+                  {item.nodeId && item.nodeId !== 'local' && (
+                    <span className="shrink-0 rounded-md bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600">
+                      @{item.nodeName || item.nodeId}
+                    </span>
+                  )}
                   <span className="shrink-0 text-[12.5px] text-zinc-400">{sessionStateLabel(item, L).text}</span>
                 </button>
               ))}

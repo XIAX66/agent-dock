@@ -198,4 +198,29 @@ describe('Mobile Shell v1 — Performance, Isolation & Steward 2A Guards', () =>
     }
     expect(offenders).toEqual([]);
   });
+
+  it('integrates Multi-Node Federation cleanly into Mobile Shell (MobileNodesPage push, conditional session filter, dark active chip count contrast)', () => {
+    const settingsSrc = readFileSync(join(mobileDir, 'MobileSettingsPage.tsx'), 'utf8');
+    expect(settingsSrc).toContain('mobile-settings-nodes-row');
+    expect(settingsSrc).toContain('onOpenNodes');
+
+    const phoneSrc = readFileSync(join(mobileDir, 'PhoneShell.tsx'), 'utf8');
+    expect(phoneSrc).toContain("kind: 'nodes'");
+    expect(phoneSrc).toContain('MobileNodesPage');
+
+    const sessionsSrc = readFileSync(join(mobileDir, 'MobileSessionsPage.tsx'), 'utf8');
+    expect(sessionsSrc).toContain('hasRemoteNodes');
+    expect(sessionsSrc).toContain('mobile-sessions-node-filter');
+    expect(sessionsSrc).toContain('mobile-session-node-badge');
+
+    const nodesSrc = readFileSync(join(mobileDir, 'MobileNodesPage.tsx'), 'utf8');
+    expect(nodesSrc).toContain('mobile-nodes-loopback-warning');
+    expect(nodesSrc).toContain('mobile-nodes-copy-add-cmd');
+    expect(nodesSrc).not.toMatch(/<select[\s>]/i);
+
+    // Dark-mode active filter chip count contrast guard (inherits --accent-fg in lockstep via text-current)
+    const workSrc = readFileSync(join(mobileDir, 'MobileWorkPage.tsx'), 'utf8');
+    expect(workSrc).toContain('border-transparent bg-accent text-accent-fg');
+    expect(workSrc).toContain("'text-current'");
+  });
 });

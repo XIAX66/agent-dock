@@ -3,7 +3,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '@agent-dock/agent-dock-storage';
+import {
+  buildDirectNodeAddCommand,
+  isLoopbackNodeUrl
+} from '@agent-dock/agent-dock-shared';
 import { createCliProgram } from '../cli-program.js';
+import { collectLanIpv4Candidates, NodeService } from './service.js';
 import {
   extractNodeAuthToken,
   generateNodeToken,
@@ -241,5 +246,84 @@ describe('CLI program wiring for node federation and cross-node tasks', () => {
 
     await run(['session', 'show', 'ses_remote_1', '--node', 'mac-studio']);
     expect(handlers.sessionShow).toHaveBeenCalledWith('ses_remote_1', expect.objectContaining({ node: 'mac-studio' }));
+  });
+});
+
+describe('Multi-Node v2 LAN IPv4 discovery, loopback guard, and direct add command', () => {
+  it('detects loopback URLs accurately and accepts LAN/VPN/tcf public URLs', () => {
+    expect(isLoopbackNodeUrl('http://localhost:4310')).toBe(true);
+    expect(isLoopbackNodeUrl('http://127.0.0.1:4310')).toBe(true);
+    expect(isLoopbackNodeUrl('http://127.0.1.1:4310')).toBe(true);
+    expect(isLoopbackNodeUrl('http://[::1]:4310')).toBe(true);
+    expect(isLoopbackNodeUrl('http://0.0.0.0:4310')).toBe(true);
+    expect(isLoopbackNodeUrl('http://sub.localhost:4310')).toBe(true);
+
+    expect(isLoopbackNodeUrl('http://192.168.1.24:4310')).toBe(false);
+    expect(isLoopbackNodeUrl('http://100.88.12.5:4310')).toBe(false);
+    expect(isLoopbackNodeUrl('https://cool-cat.trycloudflare.com')).toBe(false);
+    expect(isLoopbackNodeUrl('https://sg-vps.example.com')).toBe(false);
+    expect(isLoopbackNodeUrl('')).toBe(false);
+  });
+
+  it('collects and ranks LAN IPv4 candidates (LAN > VPN > public, physical NIC > docker/virtual, excludes loopback & link-local)', () => {
+    const mockIfaces = {
+      lo0: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4' as const, mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' }],
+      docker0: [{ address: '172.17.0.1', netmask: '255.255.0.0', family: 'IPv4' as const, mac: '02:42:ac:11:00:01', internal: false, cidr: '172.17.0.1/16' }],
+      utun4: [{ address: '100.96.10.2', netmask: '255.192.0.0', family: 'IPv4' as const, mac: '00:00:00:00:00:00', internal: false, cidr: '100.96.10.2/10' }],
+      en0: [
+        { address: 'fe80::1', netmask: 'ffff::', family: 'IPv6' as const, mac: 'aa:bb:cc:dd:ee:ff', internal: false, cidr: 'fe80::1/64', scopeid: 4 },
+        { address: '169.254.12.34', netmask: '255.255.0.0', family: 'IPv4' as const, mac: 'aa:bb:cc:dd:ee:ff', internal: false, cidr: '169.254.12.34/16' },
+        { address: '192.168.1.24', netmask: '255.255.255.0', family: 'IPv4' as const, mac: 'aa:bb:cc:dd:ee:ff', internal: false, cidr: '192.168.1.24/24' }
+      ],
+      eth1: [{ address: '203.0.113.9', netmask: '255.255.255.0', family: 'IPv4' as const, mac: '11:22:33:44:55:66', internal: false, cidr: '203.0.113.9/24' }]
+    };
+
+    const candidates = collectLanIpv4Candidates(4310, mockIfaces);
+    expect(candidates.map(c => [c.address, c.kind, c.url])).toEqual([
+      ['192.168.1.24', 'lan', 'http://192.168.1.24:4310'],
+      ['172.17.0.1', 'lan', 'http://172.17.0.1:4310'],
+      ['100.96.10.2', 'vpn', 'http://100.96.10.2:4310'],
+      ['203.0.113.9', 'public', 'http://203.0.113.9:4310']
+    ]);
+  });
+
+  it('builds shell-safe direct node add commands and returns one-time addCommand from NodeService.createAccessToken without storing plaintext', async () => {
+    expect(buildDirectNodeAddCommand('http://192.168.1.111:4310/', 'adn_secret_demo', 'nas-q4')).toBe(
+      'agent-dock node add http://192.168.1.111:4310 --token adn_secret_demo --name nas-q4'
+    );
+    expect(buildDirectNodeAddCommand('http://192.168.1.111:4310', 'adn_secret_demo', 'my home mac')).toBe(
+      "agent-dock node add http://192.168.1.111:4310 --token adn_secret_demo --name 'my home mac'"
+    );
+
+    const dbPath = createTempDbPath();
+    const service = new NodeService({
+      databaseUrl: dbPath,
+      runtime: {
+        listAgents: async () => [],
+        listSessions: async () => [],
+        onStatus: () => () => undefined
+      },
+      localApiBaseUrl: () => 'http://127.0.0.1:4408'
+    });
+    try {
+      const identity = await service.getSelfIdentity();
+      expect(identity.listenPort).toBe(4408);
+      expect(Array.isArray(identity.lanAddresses)).toBe(true);
+
+      const created = service.createAccessToken('mac-hub');
+      expect(created.token.startsWith('adn_')).toBe(true);
+      expect(created.recommendedUrl).toContain(':4408');
+      expect(created.addCommand).toContain('agent-dock node add ');
+      expect(created.addCommand).toContain(`--token ${created.token}`);
+
+      // 列表态严禁泄露明文密钥或完整命令
+      const listed = service.listAccessTokens();
+      expect(listed).toHaveLength(1);
+      expect(listed[0]!.tokenPrefix).toBe(created.tokenPrefix);
+      expect('token' in listed[0]!).toBe(false);
+      expect('addCommand' in listed[0]!).toBe(false);
+    } finally {
+      service.close();
+    }
   });
 });

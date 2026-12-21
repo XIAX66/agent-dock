@@ -35,7 +35,10 @@ import { MobileWorkstreamDetailPage } from './MobileWorkstreamDetailPage';
 import { MobileStewardPage } from './MobileStewardPage';
 import { MobileSessionsPage } from './MobileSessionsPage';
 import { MobileSettingsPage } from './MobileSettingsPage';
+import { MobileNodesPage } from './MobileNodesPage';
 import { MobileLongPressMenu, type MobileLongPressPayload } from './MobileLongPressMenu';
+import { isRemoteNodeId } from '../nodes/node-routing';
+import { summarizeRemoteNodes } from '../nodes/node-onboarding';
 import { MobileTableViewer } from './MobileTableViewer';
 import { MobileToast, type MobileToastState } from './MobileToast';
 import { SheetHost } from './SheetHost';
@@ -49,6 +52,7 @@ export type MobilePushEntry =
   | { kind: 'workstream-detail'; workstreamId: string }
   | { kind: 'steward'; openTrace?: boolean }
   | { kind: 'settings' }
+  | { kind: 'nodes' }
   | { kind: 'terminal'; sessionId: string }
   | { kind: 'files'; sessionId: string }
   | { kind: 'raw'; sessionId: string };
@@ -86,6 +90,8 @@ export interface PhoneShellProps {
   onSideChat(source: Session, options?: { initialPrompt?: string; fromBtw?: boolean }): Promise<void> | void;
   draftTextareaRef: RefObject<ComposerEditorHandle | null>;
   nodes?: NodeDescriptor[];
+  nodeFilter?: string;
+  onNodeFilterChange?(next: string): void;
   defaultNodeId?: string;
   onCreatedSession(session: Session): void;
   dialogsSlot: ReactNode;
@@ -134,6 +140,8 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
     onSideChat,
     draftTextareaRef,
     nodes,
+    nodeFilter = 'all',
+    onNodeFilterChange,
     defaultNodeId,
     onCreatedSession,
     dialogsSlot
@@ -307,7 +315,14 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
                   <AgentIcon agentId={session.agentId} agentName={agent?.name} size={18}/>
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[15.5px] font-medium text-zinc-900">{title}</span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="min-w-0 truncate text-[15.5px] font-medium text-zinc-900">{title}</span>
+                    {isRemoteNodeId(session.nodeId) && (
+                      <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-600">
+                        @{session.nodeName || session.nodeId}
+                      </span>
+                    )}
+                  </span>
                   <span className={`block truncate text-[12.5px] ${waiting ? 'ui-attn-text font-medium' : 'text-zinc-500'}`}>
                     {sub}
                   </span>
@@ -600,6 +615,9 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
             activeSessionId={primarySession?.id}
             grouping={sidebarGroupingMode}
             onGroupingChange={onSidebarGroupingChange}
+            nodes={nodes}
+            nodeFilter={nodeFilter}
+            onNodeFilterChange={onNodeFilterChange}
             onSelectSession={sessionId => {
               onSelectSession(sessionId);
               onSelectTab('chat');
@@ -660,12 +678,30 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
             />
           )}
 
-          {topPush.kind === 'settings' && (
-            <MobileSettingsPage
-              archivedCount={archivedCount}
-              outputPluginsEnabledCount={outputPluginsEnabledCount}
-              larkConnected={larkConnected}
+          {topPush.kind === 'settings' && (() => {
+            const nodeSummary = summarizeRemoteNodes(nodes ?? []);
+            return (
+              <MobileSettingsPage
+                archivedCount={archivedCount}
+                outputPluginsEnabledCount={outputPluginsEnabledCount}
+                larkConnected={larkConnected}
+                remoteNodeCount={nodeSummary.remote.length}
+                onlineRemoteNodeCount={nodeSummary.onlineCount}
+                onOpenNodes={() => pushPage({ kind: 'nodes' })}
+                onBack={popPage}
+              />
+            );
+          })()}
+
+          {topPush.kind === 'nodes' && (
+            <MobileNodesPage
               onBack={popPage}
+              onQuickStartNewChat={() => {
+                clearPush();
+                onNewChat();
+                onSelectTab('chat');
+              }}
+              onToast={showToast}
             />
           )}
 

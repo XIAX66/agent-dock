@@ -280,7 +280,10 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
       'mobile/MobileStewardPage.tsx',
       'mobile/MobileWorkPage.tsx',
       'mobile/MobileWorkstreamDetailPage.tsx',
-      'mobile/MobileDecisionsPage.tsx'
+      'mobile/MobileDecisionsPage.tsx',
+      'mobile/MobileNodesPage.tsx',
+      'mobile/MobileSettingsPage.tsx',
+      'mobile/MobileSessionsPage.tsx'
     ];
     const webSrc = resolve(__dirname, '..');
     const violations: string[] = [];
