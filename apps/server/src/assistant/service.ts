@@ -17,6 +17,7 @@ import {
   isRoutingPolicyActive,
   isSessionOrchestratorActive,
   LOCAL_NODE_ID,
+  makeId,
   MAX_ORCHESTRATION_MAX_DEPTH,
   normalizeCwdPolicy,
   normalizeRoutingPolicy,
@@ -138,6 +139,8 @@ import {
 import {
   bindRemoteTaskOnNode,
   buildRemoteNaturalReviewDetail,
+  cleanupRemoteOrphanByIdempotencyKey,
+  cleanupRemoteOrphanSession,
   createRemoteSideSession,
   dispatchRemoteSessionPrompt,
   fetchRemoteSessionEventsAndTasks,
@@ -147,9 +150,11 @@ import {
   inspectRemoteSideSessionUserState,
   resolveRemoteAgentId,
   resolveRemoteNodeTarget,
+  resolveRemoteTaskTimeouts,
   restartRemoteSession,
   stopRemoteSession,
   submitRemoteInteractionAnswer,
+  type RemoteTaskTimeoutBudgets,
   type ResolvedRemoteNodeTarget
 } from './remote-nodes.js';
 
@@ -314,6 +319,10 @@ export interface AssistantServiceOptions {
   boardSnapshot?: () => Promise<string>;
   /** 多节点双向互联服务：支持 --node 跨节点派活、透明路由验收/续跑/代答/取消，以及远端完成回传。 */
   nodes?: NodeService;
+  /** 可选：覆写跨节点派发三层超时预算（默认从 env / 全局预算单一真源解析，便于测试与调优）。 */
+  remoteTaskTimeouts?: Partial<RemoteTaskTimeoutBudgets>;
+  /** 可选：跨节点建会话是否启用 deferStart 异步冷启动（默认 true；设 false 可验证同步冷启动兼容路径）。 */
+  remoteSessionDeferStart?: boolean;
   /** 可选远端节点摘要提供者（缺省取 nodes.snapshotForMainSession()；无远端节点时返回空串，零 token 膨胀）。 */
   nodesSnapshot?: () => Promise<string>;
   /** 事项状态变化回调：实时通知看板 SSE 刷新卡片。 */
@@ -370,6 +379,8 @@ export interface StartTaskInput {
   ownerSessionId?: string;
   /** 可选：外部渠道异步回复上下文（缺省自动通过 `resolveActiveReplyContext` 捕获）。 */
   replyContext?: ChannelReplyContext;
+  /** 可选：建会话幂等键（重试复用同一远端会话，避免超时重试堆积空会话）。 */
+  idempotencyKey?: string;
 }
 
 export interface PlanTaskInput extends StartTaskInput {}
@@ -429,6 +440,8 @@ export class AssistantService {
   private readonly postGithubComment: NonNullable<AssistantServiceOptions['postGithubComment']>;
   private readonly boardSnapshotProvider?: AssistantServiceOptions['boardSnapshot'];
   private readonly nodes?: NodeService;
+  private readonly remoteTaskTimeoutOverrides?: Partial<RemoteTaskTimeoutBudgets>;
+  private readonly remoteSessionDeferStart: boolean;
   private readonly nodesSnapshotProvider?: AssistantServiceOptions['nodesSnapshot'];
   private readonly onTaskMutated?: AssistantServiceOptions['onTaskMutated'];
   private readonly onTaskReleased?: AssistantServiceOptions['onTaskReleased'];
@@ -452,6 +465,10 @@ export class AssistantService {
   private remoteSyncTimer?: NodeJS.Timeout;
   private flushTimer?: NodeJS.Timeout;
   private readonly seenRemoteReportIds = new Set<string>();
+  /** 正在执行跨节点 create -> bind -> send 握手的远端会话 ID，防止握手间隙的初始 idle 状态误翻 review。 */
+  private readonly inFlightRemoteDispatches = new Set<string>();
+  /** 立即清理失败（如节点瞬断）的远端孤儿会话待回收队列，在节点重连/下次同步时自动补清。 */
+  private readonly pendingRemoteOrphanCleanups = new Map<string, { nodeId: string; sessionId?: string; idempotencyKey?: string; hubTaskId?: string; attempts: number }>();
   /** 远端侧边会话在当前轮内主动调用 `task report --kind done` 后，等待该轮自然归于 idle/completed，避免收尾期的 thinking/running_tool 把 review 误翻回 running。 */
   /**
    * 侧边会话（本地与远端）已 `task report --kind done` 但本轮尚未真正空闲的事项：
@@ -486,6 +503,8 @@ export class AssistantService {
     this.postGithubComment = options.postGithubComment ?? defaultPostGithubComment;
     this.boardSnapshotProvider = options.boardSnapshot;
     this.nodes = options.nodes;
+    this.remoteTaskTimeoutOverrides = options.remoteTaskTimeouts;
+    this.remoteSessionDeferStart = options.remoteSessionDeferStart ?? true;
     this.nodesSnapshotProvider = options.nodesSnapshot ?? (options.nodes ? () => options.nodes!.snapshotForMainSession() : undefined);
     this.onTaskMutated = options.onTaskMutated;
     this.onTaskReleased = options.onTaskReleased;
@@ -821,9 +840,9 @@ export class AssistantService {
       this.unsubscribeNodeReconnect = this.nodes.onNodeReconnected(nodeId => {
         void this.syncRemoteTasks(nodeId);
       });
-      // 仅在存在活跃跨节点任务时才发网络探测（零单机开销），兼顾 Direct 模式与隧道断线重连补拉。
+      // 仅在存在活跃跨节点任务或待回收孤儿队列时才发网络探测（零单机开销），兼顾 Direct 模式与隧道断线重连补拉。
       this.remoteSyncTimer = setInterval(() => {
-        if (this.hasOpenRemoteTasks()) void this.syncRemoteTasks();
+        if (this.hasOpenRemoteTasks() || this.pendingRemoteOrphanCleanups.size > 0) void this.syncRemoteTasks();
       }, 4_000);
       this.remoteSyncTimer.unref();
     }
@@ -2249,6 +2268,7 @@ export class AssistantService {
   /** 处理远端节点通过反向隧道推送或轮询发现的侧边会话状态迁移。 */
   async handleRemoteSessionStatus(nodeId: string, event: NodeRemoteSessionStatusPayload): Promise<void> {
     if (this.stopped || !this.nodes) return;
+    if (this.inFlightRemoteDispatches.has(event.sessionId)) return;
     const task = this.store.findOpenRemoteTask(nodeId, event.sessionId);
     if (!task) return;
     const nodeLabel = task.nodeName ?? nodeId;
@@ -2338,6 +2358,8 @@ export class AssistantService {
       }));
       if (this.stopped) return;
       if (remoteData.tasks.some(item => item.status === 'queued' || item.status === 'running')) return;
+      // deferStart 刚冷启动完成变为 idle 但首条指令尚未写入轮次时（0 任务且 0 事件），绝不误判为待验收。
+      if (event.state === 'idle' && remoteData.tasks.length === 0 && remoteData.events.length === 0) return;
       const latest = this.store.getTask(task.id);
       if (!latest || latest.state !== 'running') return;
       latest.state = 'review';
@@ -2396,9 +2418,53 @@ export class AssistantService {
     }
   }
 
+  private enqueuePendingRemoteOrphanCleanup(input: { nodeId: string; sessionId?: string; idempotencyKey?: string; hubTaskId?: string }): void {
+    const key = `${input.nodeId}:${input.sessionId ?? input.idempotencyKey ?? ''}`;
+    const existing = this.pendingRemoteOrphanCleanups.get(key);
+    if (!existing && this.pendingRemoteOrphanCleanups.size >= 100) {
+      const oldestKey = this.pendingRemoteOrphanCleanups.keys().next().value;
+      if (oldestKey) this.pendingRemoteOrphanCleanups.delete(oldestKey);
+    }
+    this.pendingRemoteOrphanCleanups.set(key, {
+      nodeId: input.nodeId,
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+      ...(input.hubTaskId ? { hubTaskId: input.hubTaskId } : {}),
+      attempts: (existing?.attempts ?? 0) + 1
+    });
+  }
+
+  private async drainPendingRemoteOrphanCleanups(filterNodeId?: string): Promise<void> {
+    if (this.stopped || !this.nodes || this.pendingRemoteOrphanCleanups.size === 0) return;
+    const budgets = resolveRemoteTaskTimeouts(process.env, this.remoteTaskTimeoutOverrides);
+    for (const [key, item] of [...this.pendingRemoteOrphanCleanups.entries()]) {
+      if (this.stopped) break;
+      if (filterNodeId && item.nodeId !== filterNodeId) continue;
+      try {
+        if (item.sessionId) {
+          await cleanupRemoteOrphanSession(this.nodes, item.nodeId, item.sessionId, {
+            ...(item.hubTaskId ? { hubTaskId: item.hubTaskId } : {}),
+            timeoutMs: budgets.cleanupTimeoutMs
+          });
+        } else if (item.idempotencyKey) {
+          await cleanupRemoteOrphanByIdempotencyKey(this.nodes, item.nodeId, item.idempotencyKey, {
+            timeoutMs: budgets.cleanupTimeoutMs
+          });
+        }
+        this.pendingRemoteOrphanCleanups.delete(key);
+      } catch {
+        item.attempts += 1;
+        if (item.attempts >= 5) {
+          this.pendingRemoteOrphanCleanups.delete(key);
+        }
+      }
+    }
+  }
+
   /** 主动同步远端节点的任务汇报与状态（支撑 Direct 模式与隧道断线重连后的状态补齐）。 */
   async syncRemoteTasks(filterNodeId?: string): Promise<void> {
     if (this.stopped || !this.nodes) return;
+    await this.drainPendingRemoteOrphanCleanups(filterNodeId);
     const remoteTasks = this.store.listTasks().filter(task =>
       task.state !== 'closed'
       && Boolean(task.nodeId)
@@ -3156,9 +3222,14 @@ export class AssistantService {
       expectMinutes?: number;
       replyContext?: ChannelReplyContext;
     };
+    signal?: AbortSignal;
+    idempotencyKey?: string;
   }): Promise<AssistantTask> {
     const nodes = this.nodes!;
     const { target, ownerId, ownerSession, isMain, existingTask, createTaskInput } = options;
+    if (options.signal?.aborted) {
+      throw new RuntimeError('REMOTE_TASK_DISPATCH_ABORTED', `向远端节点 ${target.nodeName} 派发任务已取消`, 499);
+    }
     // 先校验目标节点当前在线可用（离线立即返回 503 NODE_OFFLINE，不留脏便签）
     nodes.getTransport(target.nodeId);
 
@@ -3173,79 +3244,271 @@ export class AssistantService {
     const reasoningEffort = options.reasoningEffort?.trim() || undefined;
     const displayTitle = existingTask ? taskDisplayTitle(existingTask) : createTaskInput!.title;
 
-    const remoteSession = await createRemoteSideSession(nodes, {
-      nodeId: target.nodeId,
-      agentId,
-      ...(cwd ? { cwd } : {}),
-      ...(model ? { model } : {}),
-      ...(reasoningEffort ? { reasoningEffort } : {}),
-      ownerSessionId: ownerId,
-      title: displayTitle
-    });
+    const budgets = resolveRemoteTaskTimeouts(process.env, this.remoteTaskTimeoutOverrides);
+    const dispatchController = new AbortController();
+    let timedOutByBudget = false;
+    let abortedByCaller = false;
+    const deadlineMs = Date.now() + budgets.daemonDispatchTimeoutMs;
+    const deadlineTimer = setTimeout(() => {
+      timedOutByBudget = true;
+      dispatchController.abort(new RuntimeError(
+        'REMOTE_TASK_DISPATCH_TIMEOUT',
+        `向远端节点 ${target.nodeName}（${target.nodeId}）派发任务超时（总预算 ${budgets.daemonDispatchTimeoutMs}ms）`,
+        504
+      ));
+    }, budgets.daemonDispatchTimeoutMs);
+    deadlineTimer.unref();
 
-    let task = existingTask;
-    if (!task) {
-      task = this.store.createTask({
-        title: createTaskInput!.title,
-        ...(createTaskInput!.notes ? { notes: createTaskInput!.notes } : {}),
-        doneWhen: createTaskInput!.doneWhen,
-        ...(createTaskInput!.expectMinutes === undefined ? {} : { expectMinutes: createTaskInput!.expectMinutes }),
-        state: 'running',
-        ownerSessionId: ownerId,
-        ...(createTaskInput!.replyContext ? { replyContext: createTaskInput!.replyContext } : {}),
-        sessionId: remoteSession.id,
-        nodeId: target.nodeId,
-        nodeName: target.nodeName,
-        agentId: remoteSession.agentId || agentId,
-        ...(remoteSession.cwd ? { cwd: remoteSession.cwd } : cwd ? { cwd } : {}),
-        ...(model ? { model } : {}),
-        ...(reasoningEffort ? { reasoningEffort } : {})
-      });
-    } else {
-      task.ownerSessionId = ownerId;
-      task.sessionId = remoteSession.id;
-      task.nodeId = target.nodeId;
-      task.nodeName = target.nodeName;
-      task.agentId = remoteSession.agentId || agentId;
-      task.cwd = remoteSession.cwd || cwd;
-      task.model = model;
-      task.reasoningEffort = reasoningEffort;
-      task.plan = false;
-      task.state = 'running';
-      task.staleNotifiedAt = undefined;
-      this.recentSignals.delete(`stale_waiting:${task.id}`);
-      beginTaskRun(task);
-      this.store.saveTask(task);
+    const onCallerAbort = () => {
+      abortedByCaller = true;
+      dispatchController.abort(new RuntimeError(
+        'REMOTE_TASK_DISPATCH_ABORTED',
+        `向远端节点 ${target.nodeName}（${target.nodeId}）派发任务已取消`,
+        499
+      ));
+    };
+    if (options.signal) {
+      if (options.signal.aborted) {
+        clearTimeout(deadlineTimer);
+        throw new RuntimeError('REMOTE_TASK_DISPATCH_ABORTED', `向远端节点 ${target.nodeName} 派发任务已取消`, 499);
+      }
+      options.signal.addEventListener('abort', onCallerAbort, { once: true });
     }
 
-    await bindRemoteTaskOnNode(nodes, {
-      nodeId: target.nodeId,
-      sessionId: remoteSession.id,
-      hubTaskId: task.id
-    });
+    const remainingTimeout = (stepBudgetMs: number, stageLabel: string): number => {
+      if (abortedByCaller || options.signal?.aborted) {
+        throw new RuntimeError('REMOTE_TASK_DISPATCH_ABORTED', `向远端节点 ${target.nodeName} 派发任务在「${stageLabel}」阶段已取消`, 499);
+      }
+      const remaining = deadlineMs - Date.now();
+      if (timedOutByBudget || remaining <= 0) {
+        throw new RuntimeError(
+          'REMOTE_TASK_DISPATCH_TIMEOUT',
+          `向远端节点 ${target.nodeName}（${target.nodeId}）派发任务在「${stageLabel}」阶段超时（总预算 ${budgets.daemonDispatchTimeoutMs}ms）`,
+          504
+        );
+      }
+      return Math.min(stepBudgetMs, remaining);
+    };
+
+    // 预分配稳定的 hubTaskId 并构造草稿 task，仅在远端 create -> bind -> send 全部成功后才落库提交，
+    // 确保任何中途失败/超时/中止都不会污染本地任务列表或破坏未开工计划卡。
+    const hubTaskId = existingTask ? existingTask.id : makeId('atask');
+    const draftStamp = now();
+    const draftTask: AssistantTask = existingTask
+      ? {
+          ...existingTask,
+          ownerSessionId: ownerId,
+          nodeId: target.nodeId,
+          nodeName: target.nodeName,
+          agentId,
+          ...(cwd ? { cwd } : {}),
+          ...(model ? { model } : {}),
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+          plan: false,
+          state: 'running'
+        }
+      : {
+          id: hubTaskId,
+          title: createTaskInput!.title,
+          notes: createTaskInput!.notes ?? '',
+          doneWhen: createTaskInput!.doneWhen,
+          ...(createTaskInput!.expectMinutes === undefined ? {} : { expectMinutes: createTaskInput!.expectMinutes }),
+          state: 'running',
+          round: 0,
+          ownerSessionId: ownerId,
+          ...(createTaskInput!.replyContext ? { replyContext: createTaskInput!.replyContext } : {}),
+          nodeId: target.nodeId,
+          nodeName: target.nodeName,
+          agentId,
+          ...(cwd ? { cwd } : {}),
+          ...(model ? { model } : {}),
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+          plan: false,
+          stopCount: 0,
+          createdAt: draftStamp,
+          updatedAt: draftStamp
+        };
+
+    const explicitIdempotency = options.idempotencyKey?.trim();
+    const sessionIdempotencyKey = explicitIdempotency
+      ? `remote-task:${explicitIdempotency}`
+      : `remote-task:${hubTaskId}`;
+
+    let remoteSession: Session | undefined;
+    let remoteTaskBound = false;
+    let promptDispatched = false;
+    let currentStage: 'create_session' | 'bind_task' | 'dispatch_prompt' = 'create_session';
 
     try {
+      const createTimeoutMs = remainingTimeout(budgets.createSessionTimeoutMs, '创建远端会话');
+      const titleTimeoutMs = Math.min(budgets.titleTimeoutMs, Math.max(1, deadlineMs - Date.now()));
+      remoteSession = await createRemoteSideSession(nodes, {
+        nodeId: target.nodeId,
+        agentId,
+        ...(cwd ? { cwd } : {}),
+        ...(model ? { model } : {}),
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ownerSessionId: ownerId,
+        title: displayTitle,
+        deferStart: this.remoteSessionDeferStart,
+        idempotencyKey: sessionIdempotencyKey,
+        onSessionCreated: created => {
+          remoteSession = created;
+          this.inFlightRemoteDispatches.add(created.id);
+        },
+        signal: dispatchController.signal,
+        timeoutMs: createTimeoutMs,
+        titleTimeoutMs
+      });
+      this.inFlightRemoteDispatches.add(remoteSession.id);
+
+      // 使用远端回传的真实 agentId / cwd 更新提示词草稿，确保首条提示词与远端上下文完全一致。
+      draftTask.sessionId = remoteSession.id;
+      draftTask.agentId = remoteSession.agentId || agentId;
+      if (remoteSession.cwd) draftTask.cwd = remoteSession.cwd;
+
+      currentStage = 'bind_task';
+      await bindRemoteTaskOnNode(nodes, {
+        nodeId: target.nodeId,
+        sessionId: remoteSession.id,
+        hubTaskId,
+        signal: dispatchController.signal,
+        timeoutMs: remainingTimeout(budgets.bindTaskTimeoutMs, '绑定远端任务')
+      });
+      remoteTaskBound = true;
+
+      currentStage = 'dispatch_prompt';
       await dispatchRemoteSessionPrompt(nodes, {
         nodeId: target.nodeId,
         sessionId: remoteSession.id,
-        prompt: buildTaskPrompt(task, { isMain }),
-        mode: 'queue'
+        prompt: buildTaskPrompt(draftTask, { isMain }),
+        mode: 'queue',
+        clientMessageId: `remote-task-init:${hubTaskId}:${draftTask.round}`,
+        signal: dispatchController.signal,
+        timeoutMs: remainingTimeout(budgets.sendPromptTimeoutMs, '下发初始指令')
       });
-    } catch (error) {
-      task.state = 'needs_user';
-      task.staleNotifiedAt = undefined;
-      finishTaskRun(task);
-      this.store.saveTask(task);
-      this.onTaskMutated?.(this.enrichTask(task));
-      throw error;
-    }
+      promptDispatched = true;
 
-    const enriched = this.enrichTask(task);
-    this.onTaskMutated?.(enriched);
-    return enriched;
+      let task = existingTask;
+      if (!task) {
+        task = this.store.createTask({
+          id: hubTaskId,
+          title: createTaskInput!.title,
+          ...(createTaskInput!.notes ? { notes: createTaskInput!.notes } : {}),
+          doneWhen: createTaskInput!.doneWhen,
+          ...(createTaskInput!.expectMinutes === undefined ? {} : { expectMinutes: createTaskInput!.expectMinutes }),
+          state: 'running',
+          ownerSessionId: ownerId,
+          ...(createTaskInput!.replyContext ? { replyContext: createTaskInput!.replyContext } : {}),
+          sessionId: remoteSession.id,
+          nodeId: target.nodeId,
+          nodeName: target.nodeName,
+          agentId: remoteSession.agentId || agentId,
+          ...(remoteSession.cwd ? { cwd: remoteSession.cwd } : cwd ? { cwd } : {}),
+          ...(model ? { model } : {}),
+          ...(reasoningEffort ? { reasoningEffort } : {})
+        });
+      } else {
+        task.ownerSessionId = ownerId;
+        task.sessionId = remoteSession.id;
+        task.nodeId = target.nodeId;
+        task.nodeName = target.nodeName;
+        task.agentId = remoteSession.agentId || agentId;
+        task.cwd = remoteSession.cwd || cwd;
+        task.model = model;
+        task.reasoningEffort = reasoningEffort;
+        task.plan = false;
+        task.state = 'running';
+        task.staleNotifiedAt = undefined;
+        this.recentSignals.delete(`stale_waiting:${task.id}`);
+        beginTaskRun(task);
+        this.store.saveTask(task);
+      }
+
+      const enriched = this.enrichTask(task);
+      this.onTaskMutated?.(enriched);
+      return enriched;
+    } catch (error) {
+      let orphanCleanupNote = '';
+      if (remoteSession && !promptDispatched) {
+        try {
+          const cleanupResult = await cleanupRemoteOrphanSession(nodes, target.nodeId, remoteSession.id, {
+            ...(remoteTaskBound ? { hubTaskId } : {}),
+            timeoutMs: budgets.cleanupTimeoutMs
+          });
+          if (cleanupResult.cleaned) {
+            orphanCleanupNote = `（已自动回收远端空会话 ${remoteSession.id}）`;
+          }
+        } catch (cleanupErr) {
+          this.enqueuePendingRemoteOrphanCleanup({
+            nodeId: target.nodeId,
+            sessionId: remoteSession.id,
+            ...(remoteTaskBound ? { hubTaskId } : {})
+          });
+          const cleanupMsg = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
+          this.log.warn(`跨节点派活回滚时回收远端空会话 ${remoteSession.id} 暂未送达，已加入重连补清队列：${cleanupMsg}`);
+          orphanCleanupNote = `（远端空会话 ${remoteSession.id} 已加入断线补清队列）`;
+        }
+      } else if (!remoteSession && !promptDispatched) {
+        // Hub 尚未收到 sessionId 即超时/中止：按建会话幂等键兜底通知远端中止或回收临界竞态产生的空壳会话。
+        try {
+          const byKeyResult = await cleanupRemoteOrphanByIdempotencyKey(nodes, target.nodeId, sessionIdempotencyKey, {
+            timeoutMs: budgets.cleanupTimeoutMs
+          });
+          if (byKeyResult.cleaned && byKeyResult.method === 'orphan_delete') {
+            orphanCleanupNote = '（已按幂等键回收远端空会话）';
+          }
+        } catch {
+          this.enqueuePendingRemoteOrphanCleanup({
+            nodeId: target.nodeId,
+            idempotencyKey: sessionIdempotencyKey
+          });
+        }
+      }
+
+      const stageName = currentStage === 'create_session'
+        ? '创建远端会话'
+        : currentStage === 'bind_task'
+          ? '绑定远端任务'
+          : '下发初始指令';
+
+      if (abortedByCaller || options.signal?.aborted) {
+        throw new RuntimeError(
+          'REMOTE_TASK_DISPATCH_ABORTED',
+          `向远端节点 ${target.nodeName}（${target.nodeId}）派发任务在「${stageName}」阶段已取消${orphanCleanupNote}`,
+          499
+        );
+      }
+      if (timedOutByBudget || (error instanceof RuntimeError && (error.code === 'NODE_TIMEOUT' || error.code === 'REMOTE_TASK_DISPATCH_TIMEOUT'))) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new RuntimeError(
+          'REMOTE_TASK_DISPATCH_TIMEOUT',
+          `向远端节点 ${target.nodeName}（${target.nodeId}）派发任务在「${stageName}」阶段超时：${detail}${orphanCleanupNote}`,
+          504
+        );
+      }
+      if (error instanceof RuntimeError) {
+        if (orphanCleanupNote && !error.message.includes(remoteSession?.id ?? '__none__')) {
+          throw new RuntimeError(error.code, `${error.message}${orphanCleanupNote}`, error.statusCode);
+        }
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      throw new RuntimeError(
+        'REMOTE_TASK_DISPATCH_FAILED',
+        `向远端节点 ${target.nodeName}（${target.nodeId}）派发任务在「${stageName}」阶段失败：${message}${orphanCleanupNote}`,
+        502
+      );
+    } finally {
+      clearTimeout(deadlineTimer);
+      options.signal?.removeEventListener('abort', onCallerAbort);
+      if (remoteSession) {
+        this.inFlightRemoteDispatches.delete(remoteSession.id);
+      }
+    }
   }
 
-  async startTask(input: StartTaskInput): Promise<AssistantTask> {
+  async startTask(input: StartTaskInput, options: { signal?: AbortSignal } = {}): Promise<AssistantTask> {
     const { ownerId, ownerSession, isMain } = await this.resolveDispatchOwner(input.ownerSessionId);
     const { nextDepth } = this.assertDispatchQuotaAndDepth(ownerId, ownerSession);
     const stopped = this.findStoppedTask(input.title, ownerId);
@@ -3267,6 +3530,8 @@ export class AssistantService {
         ...(input.cwd?.trim() ? { cwd: input.cwd.trim() } : {}),
         ...(input.model ? { model: input.model } : {}),
         ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(input.idempotencyKey?.trim() ? { idempotencyKey: input.idempotencyKey.trim() } : {}),
         createTaskInput: {
           title: input.title,
           ...(input.notes ? { notes: input.notes } : {}),
@@ -3338,7 +3603,8 @@ export class AssistantService {
 
   async startPlannedTask(
     id: string,
-    overrides: { profileId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string; nodeId?: string; from?: string } = {}
+    overrides: { profileId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean; model?: string; reasoningEffort?: string; nodeId?: string; from?: string; idempotencyKey?: string } = {},
+    options: { signal?: AbortSignal } = {}
   ): Promise<AssistantTask> {
     const task = this.store.getTask(id);
     if (!task) throw new Error(`事项不存在：${id}`);
@@ -3366,7 +3632,9 @@ export class AssistantService {
         cwd: overrides.cwd?.trim() || task.cwd,
         model: overrides.model?.trim() || task.model,
         reasoningEffort: overrides.reasoningEffort?.trim() || task.reasoningEffort,
-        existingTask: task
+        existingTask: task,
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(overrides.idempotencyKey?.trim() ? { idempotencyKey: overrides.idempotencyKey.trim() } : {})
       });
     }
     // 计划卡里的目录也可能在建卡后消失；开工前再校验一次。显式覆盖（--cwd 或 --inherit-cwd）优先于计划卡记录。
@@ -4072,6 +4340,7 @@ export class AssistantService {
         const ownerSession = await this.repos.sessions.get(ownerId);
         const agentId = resolveRemoteAgentId(remoteTarget.capabilities, task.agentId, ownerSession?.agentId, this.defaultAgentId());
         const cwd = task.cwd || remoteTarget.capabilities?.defaultCwd;
+        const budgets = resolveRemoteTaskTimeouts(process.env, this.remoteTaskTimeoutOverrides);
         remoteSession = await createRemoteSideSession(this.nodes, {
           nodeId: remoteTarget.nodeId,
           agentId,
@@ -4079,26 +4348,56 @@ export class AssistantService {
           ...(task.model ? { model: task.model } : {}),
           ...(task.reasoningEffort ? { reasoningEffort: task.reasoningEffort } : {}),
           ownerSessionId: ownerId,
-          title: taskDisplayTitle(task)
+          title: taskDisplayTitle(task),
+          deferStart: this.remoteSessionDeferStart,
+          timeoutMs: budgets.createSessionTimeoutMs,
+          titleTimeoutMs: budgets.titleTimeoutMs
         });
-        task.ownerSessionId = ownerId;
-        task.sessionId = remoteSession.id;
-        task.agentId = remoteSession.agentId || agentId;
-        if (remoteSession.cwd) task.cwd = remoteSession.cwd;
-        await bindRemoteTaskOnNode(this.nodes, {
-          nodeId: remoteTarget.nodeId,
-          sessionId: remoteSession.id,
-          hubTaskId: task.id
-        });
-        this.store.saveTask(task);
-        this.onTaskMutated?.(this.enrichTask(task));
-        await dispatchRemoteSessionPrompt(this.nodes, {
-          nodeId: remoteTarget.nodeId,
-          sessionId: remoteSession.id,
-          prompt: `${buildTaskPrompt(task, { isMain })}\n\n${message}`,
-          mode,
-          origin: ASSISTANT_REPLY_ORIGIN
-        });
+        this.inFlightRemoteDispatches.add(remoteSession.id);
+        let boundNewSession = false;
+        try {
+          await bindRemoteTaskOnNode(this.nodes, {
+            nodeId: remoteTarget.nodeId,
+            sessionId: remoteSession.id,
+            hubTaskId: task.id,
+            timeoutMs: budgets.bindTaskTimeoutMs
+          });
+          boundNewSession = true;
+          await dispatchRemoteSessionPrompt(this.nodes, {
+            nodeId: remoteTarget.nodeId,
+            sessionId: remoteSession.id,
+            prompt: `${buildTaskPrompt(task, { isMain })}\n\n${message}`,
+            mode,
+            origin: ASSISTANT_REPLY_ORIGIN,
+            timeoutMs: budgets.sendPromptTimeoutMs
+          });
+          task.ownerSessionId = ownerId;
+          task.sessionId = remoteSession.id;
+          task.agentId = remoteSession.agentId || agentId;
+          if (remoteSession.cwd) task.cwd = remoteSession.cwd;
+          this.store.saveTask(task);
+          this.onTaskMutated?.(this.enrichTask(task));
+        } catch (error) {
+          try {
+            await cleanupRemoteOrphanSession(this.nodes, remoteTarget.nodeId, remoteSession.id, {
+              ...(boundNewSession ? { hubTaskId: task.id } : {}),
+              timeoutMs: budgets.cleanupTimeoutMs
+            });
+          } catch {
+            this.enqueuePendingRemoteOrphanCleanup({
+              nodeId: remoteTarget.nodeId,
+              sessionId: remoteSession.id,
+              ...(boundNewSession ? { hubTaskId: task.id } : {})
+            });
+          }
+          task.state = 'needs_user';
+          finishTaskRun(task);
+          this.store.saveTask(task);
+          this.onTaskMutated?.(this.enrichTask(task));
+          throw error;
+        } finally {
+          this.inFlightRemoteDispatches.delete(remoteSession.id);
+        }
       } else {
         this.store.saveTask(task);
         this.onTaskMutated?.(this.enrichTask(task));

@@ -302,6 +302,13 @@ export class AgentDockRuntime {
   // `deferStart: true` 新建会话时在途的后台 driver.start() 承诺；
   // reconnect / runTask / interrupt / stop / setModel 统一复用或取消同一份启动流程，绝不重复拉起进程。
   private readonly pendingStarts = new Map<string, { driver: AgentDriver; promise: Promise<AgentDriver>; aborted: boolean }>();
+  // 建会话幂等缓存（idempotencyKey -> 在途承诺/取消器或已创建 sessionId），防止超时/重试重复建出多个空会话。
+  private readonly recentSessionCreates = new Map<string, {
+    at: number;
+    pending?: Promise<Session>;
+    abortController?: AbortController;
+    sessionId?: string;
+  }>();
   private readonly activeTurns = new Set<string>();
   private readonly activeTasks = new Map<string, TaskRecord>();
   private readonly activeRiskPolicies = new Map<string, ToolRiskPolicy | undefined>();
@@ -1728,7 +1735,141 @@ export class AgentDockRuntime {
     };
   }
 
-  async start(input: StartSessionInput): Promise<Session> {
+  private pruneRecentSessionCreates(ttlMs = 5 * 60_000): void {
+    const cutoff = Date.now() - ttlMs;
+    for (const [key, entry] of this.recentSessionCreates) {
+      if (!entry.pending && entry.at < cutoff) this.recentSessionCreates.delete(key);
+    }
+  }
+
+  private removeRecentSessionCreateBySessionId(sessionId: string): void {
+    for (const [key, entry] of this.recentSessionCreates) {
+      if (entry.sessionId === sessionId) this.recentSessionCreates.delete(key);
+    }
+  }
+
+  private async startDriverWithSignal(sessionId: string, driver: AgentDriver, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) {
+      throw new RuntimeError('START_ABORTED', 'Session startup was cancelled', 409);
+    }
+    const startPromise = driver.start();
+    let aborted = false;
+    // 确保中止后迟到的 driver.start() 无论成功或失败都不会遗留活进程或未处理 rejection。
+    void startPromise.then(
+      () => {
+        if (aborted) {
+          if (this.drivers.get(sessionId) === driver) this.drivers.delete(sessionId);
+          void driver.stop({ discardSession: true }).catch(() => undefined);
+        }
+      },
+      () => { /* 正常路径由下方监听接管；已中止时静默吸收迟到错误 */ }
+    );
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        aborted = true;
+        this.hardInterrupts.add(sessionId);
+        if (this.drivers.get(sessionId) === driver) this.drivers.delete(sessionId);
+        void driver.stop({ discardSession: true }).catch(() => undefined);
+        reject(new RuntimeError('START_ABORTED', 'Session startup was cancelled', 409));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      startPromise.then(
+        () => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        },
+        error => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          reject(error);
+        }
+      );
+    });
+  }
+
+  /** 带客户端断连 / 超时取消信号的建会话入口，供 HTTP 路由在不破坏单参 mock 的前提下透传取消。 */
+  async startWithSignal(input: StartSessionInput, signal: AbortSignal): Promise<Session> {
+    return this.start(input, { signal });
+  }
+
+  async start(input: StartSessionInput, options?: { signal?: AbortSignal }): Promise<Session> {
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      throw new RuntimeError('START_ABORTED', 'Session startup was cancelled', 409);
+    }
+    const idempotencyKey = input.idempotencyKey?.trim() || undefined;
+    if (idempotencyKey) {
+      this.pruneRecentSessionCreates();
+      const seen = this.recentSessionCreates.get(idempotencyKey);
+      if (seen?.pending) {
+        if (!signal) return await seen.pending;
+        return await new Promise<Session>((resolve, reject) => {
+          let settled = false;
+          const onAbort = () => {
+            if (settled) return;
+            settled = true;
+            reject(new RuntimeError('START_ABORTED', 'Session startup was cancelled', 409));
+          };
+          if (signal.aborted) { onAbort(); return; }
+          signal.addEventListener('abort', onAbort, { once: true });
+          seen.pending!.then(
+            res => { if (!settled) { settled = true; signal.removeEventListener('abort', onAbort); resolve(res); } },
+            err => { if (!settled) { settled = true; signal.removeEventListener('abort', onAbort); reject(err); } }
+          );
+        });
+      }
+      if (seen?.sessionId) {
+        const existing = await this.repos.sessions.get(seen.sessionId);
+        if (existing && !existing.archivedAt && existing.state !== 'stopped' && existing.state !== 'failed') {
+          const titled = await this.getSessionWithTitle(existing.id).catch(() => existing);
+          return this.enrichSessionCapabilities(titled ?? existing);
+        }
+        this.recentSessionCreates.delete(idempotencyKey);
+      }
+      const keyAbortController = new AbortController();
+      const onCallerAbort = () => keyAbortController.abort(signal?.reason);
+      if (signal) {
+        if (signal.aborted) {
+          throw new RuntimeError('START_ABORTED', 'Session startup was cancelled', 409);
+        }
+        signal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+      const pending = this.startSessionInternal(input, keyAbortController.signal);
+      const entry = { at: Date.now(), pending, abortController: keyAbortController, sessionId: undefined as string | undefined };
+      this.recentSessionCreates.set(idempotencyKey, entry);
+      try {
+        const created = await pending;
+        if (keyAbortController.signal.aborted) {
+          await this.discardOrphanSession(created.id).catch(() => undefined);
+          if (this.recentSessionCreates.get(idempotencyKey) === entry) {
+            this.recentSessionCreates.delete(idempotencyKey);
+          }
+          throw new RuntimeError('START_ABORTED', 'Session startup was cancelled', 409);
+        }
+        this.recentSessionCreates.set(idempotencyKey, { at: Date.now(), sessionId: created.id });
+        return created;
+      } catch (error) {
+        if (this.recentSessionCreates.get(idempotencyKey) === entry) {
+          this.recentSessionCreates.delete(idempotencyKey);
+        }
+        throw error;
+      } finally {
+        signal?.removeEventListener('abort', onCallerAbort);
+      }
+    }
+    return this.startSessionInternal(input, signal);
+  }
+
+  private async startSessionInternal(input: StartSessionInput, signal?: AbortSignal): Promise<Session> {
+    if (signal?.aborted) {
+      throw new RuntimeError('START_ABORTED', 'Session startup was cancelled', 409);
+    }
     const agent = await this.repos.agents.get(input.agentId);
     if (!agent) throw new RuntimeError('AGENT_NOT_FOUND', `Unknown agent: ${input.agentId}`, 404);
     if (agent.disabled) throw new RuntimeError('AGENT_DISABLED', `Agent 已停用：${input.agentId}`, 409);
@@ -1793,9 +1934,20 @@ export class AgentDockRuntime {
       }
       await this.repos.projects.ensure(session.cwd);
       await this.repos.sessions.save(session);
+      const normalizedTitle = input.title?.replace(/\s+/g, ' ').trim().slice(0, 120) || undefined;
+      if (normalizedTitle) {
+        await this.repos.sessions.saveTitles(session.id, { customTitle: normalizedTitle, updatedAt: session.updatedAt });
+        session.customTitle = normalizedTitle;
+        session.title = normalizedTitle;
+        session.titleSource = 'user';
+      }
       // 导入历史必须先于任何状态事件落库：时间线按 sequence 排序，先写历史才能让「过去」
       // 出现在「正在启动」之前。这里不 emit status，交给下面正常的启动流程。
       if (input.importTurns?.length) await this.seedImportedTurns(session, input.importTurns);
+      if (signal?.aborted) {
+        await this.discardOrphanSession(session.id).catch(() => { this.releaseSessionMemory(session.id); });
+        throw new RuntimeError('START_ABORTED', 'Session startup was cancelled', 409);
+      }
       await this.saveState(session, 'starting');
       const configuredForSession = this.configureAgentForSession(configured, session);
       let driver: AgentDriver | undefined;
@@ -1868,13 +2020,21 @@ export class AgentDockRuntime {
         void promise.catch(() => undefined);
         entry.promise = promise;
         this.pendingStarts.set(session.id, entry);
+        if (signal?.aborted) {
+          await this.discardOrphanSession(session.id).catch(() => { this.releaseSessionMemory(session.id); });
+          throw new RuntimeError('START_ABORTED', 'Session startup was cancelled', 409);
+        }
         return this.enrichSessionCapabilities(session);
       }
       this.drivers.set(session.id, driver);
       try {
-        await driver.start();
+        if (signal) {
+          await this.startDriverWithSignal(session.id, driver, signal);
+        } else {
+          await driver.start();
+        }
         const latestAfterStart = await this.repos.sessions.get(session.id);
-        if (this.hardInterrupts.has(session.id) || this.inFlightArchives.has(session.id) || latestAfterStart?.archivedAt || this.shuttingDown) {
+        if (signal?.aborted || this.hardInterrupts.has(session.id) || this.inFlightArchives.has(session.id) || latestAfterStart?.archivedAt || this.shuttingDown) {
           if (this.drivers.get(session.id) === driver) this.drivers.delete(session.id);
           try { await driver.stop({ discardSession: true }); } catch { /* ignore */ }
           throw new RuntimeError('START_ABORTED', 'Session startup was cancelled', 409);
@@ -1885,11 +2045,21 @@ export class AgentDockRuntime {
         if (session.state !== 'waiting_for_permission') {
           await this.saveState(session, 'idle');
         }
+        if (signal?.aborted) {
+          throw new RuntimeError('START_ABORTED', 'Session startup was cancelled', 409);
+        }
         return this.enrichSessionCapabilities(session);
       }
       catch (error) {
         if (error instanceof RuntimeError && error.code === 'START_ABORTED') {
-          this.releaseSessionMemory(session.id);
+          if (signal?.aborted) {
+            // 客户端断连/超时取消了尚未交付的建会话请求：彻底回收空壳会话，防止远端遗留无标题 idle 孤儿。
+            await this.discardOrphanSession(session.id).catch(() => {
+              this.releaseSessionMemory(session.id);
+            });
+          } else {
+            this.releaseSessionMemory(session.id);
+          }
           throw error;
         }
         const message = error instanceof Error ? error.message : String(error);
@@ -3449,6 +3619,87 @@ export class AgentDockRuntime {
       this.releaseSessionMemory(id);
     }
     await this.saveState(session, 'stopped');
+  }
+  /**
+   * 回收尚未进入任何对话轮次的空壳孤儿会话（0 task、0 对话事件）：
+   * 用于跨节点派活超时/中止或建会话断连后的确定性回滚清理；若会话已有真实任务或对话事件则 409 拒绝。
+   */
+  async discardOrphanSession(id: string): Promise<{ discarded: boolean; sessionId: string; reason?: string }> {
+    const session = await this.repos.sessions.get(id);
+    if (!session) {
+      this.removeRecentSessionCreateBySessionId(id);
+      return { discarded: false, sessionId: id, reason: 'not_found' };
+    }
+    const existingTasks = await this.repos.tasks.listBySession(id);
+    if (existingTasks.length > 0 || this.activeTurns.has(id) || this.hasQueuedTasks(id)) {
+      throw new RuntimeError('SESSION_NOT_ORPHAN', `会话 ${id} 已有任务记录，不能按空孤儿会话回收`, 409);
+    }
+    const existingEvents = await this.repos.events.list(id);
+    const hasConversationEvents = existingEvents.some(evt => evt.type !== 'status' && evt.type !== 'error');
+    if (hasConversationEvents) {
+      throw new RuntimeError('SESSION_NOT_ORPHAN', `会话 ${id} 已有对话事件，不能按空孤儿会话回收`, 409);
+    }
+
+    const pendingStart = this.pendingStarts.get(id);
+    if (pendingStart) {
+      pendingStart.aborted = true;
+      this.pendingStarts.delete(id);
+    }
+    const liveDriver = this.drivers.get(id);
+    this.hardInterrupts.add(id);
+    try {
+      await (liveDriver ?? pendingStart?.driver)?.stop({ discardSession: true });
+    } catch { /* 驱动可能尚未启动完成或已退出，继续清理记录 */ }
+    this.releaseSessionMemory(id);
+    this.removeRecentSessionCreateBySessionId(id);
+
+    // 停驱动期间再次复核，杜绝并发 dispatch 竞态误删真实会话。
+    const tasksAfterStop = await this.repos.tasks.listBySession(id);
+    if (tasksAfterStop.length > 0) {
+      throw new RuntimeError('SESSION_NOT_ORPHAN', `会话 ${id} 已有任务记录，不能按空孤儿会话回收`, 409);
+    }
+    if (typeof this.repos.sessions.delete === 'function') {
+      const deleted = await this.repos.sessions.delete(id);
+      return { discarded: deleted, sessionId: id };
+    }
+    const latest = (await this.repos.sessions.get(id)) ?? session;
+    latest.archivedAt = now();
+    latest.state = 'stopped';
+    latest.updatedAt = latest.archivedAt;
+    await this.repos.sessions.save(latest);
+    return { discarded: true, sessionId: id };
+  }
+  /**
+   * 按建会话幂等键回收孤儿会话：覆盖 Hub 在收到 `sessionId` 前即超时/取消、但远端恰在临界毫秒完成建会话的竞态。
+   * 若对应键仍在启动中，立即中止并触发回收；若已建出空壳会话，走同样的非空安全校验后删除。
+   */
+  async discardOrphanSessionByIdempotencyKey(rawKey: string): Promise<{ discarded: boolean; sessionId?: string; reason?: string }> {
+    const key = rawKey.trim();
+    if (!key) return { discarded: false, reason: 'invalid_key' };
+    this.pruneRecentSessionCreates();
+    const entry = this.recentSessionCreates.get(key);
+    if (!entry) return { discarded: false, reason: 'not_found' };
+    if (entry.pending) {
+      entry.abortController?.abort(new Error('Discarded by idempotencyKey'));
+      const settled = await entry.pending.catch(() => undefined);
+      const afterEntry = this.recentSessionCreates.get(key);
+      const targetId = settled?.id ?? afterEntry?.sessionId;
+      if (targetId) {
+        const exists = await this.repos.sessions.get(targetId);
+        if (exists) {
+          return await this.discardOrphanSession(targetId);
+        }
+        this.recentSessionCreates.delete(key);
+        return { discarded: true, sessionId: targetId };
+      }
+      this.recentSessionCreates.delete(key);
+      return { discarded: true };
+    }
+    if (entry.sessionId) {
+      return await this.discardOrphanSession(entry.sessionId);
+    }
+    this.recentSessionCreates.delete(key);
+    return { discarded: false, reason: 'not_found' };
   }
   async archive(id: string, options?: { assertArchivable?: (sessionId: string) => Promise<void> | void }): Promise<Session> {
     const existingFlight = this.inFlightArchives.get(id);

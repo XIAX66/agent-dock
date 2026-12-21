@@ -393,6 +393,7 @@ export class AssistantStore {
   }
 
   createTask(input: {
+    id?: string;
     title: string; notes?: string; doneWhen?: string[]; expectMinutes?: number;
     state?: AssistantTaskState; ownerSessionId?: string; replyContext?: ChannelReplyContext;
     sessionId?: string; nodeId?: string; nodeName?: string; agentId?: string; cwd?: string; inheritCwd?: boolean;
@@ -401,7 +402,7 @@ export class AssistantStore {
     const stamp = now();
     const state = input.state ?? 'running';
     const task: AssistantTask = {
-      id: makeId('atask'), title: input.title, notes: input.notes ?? '',
+      id: input.id?.trim() || makeId('atask'), title: input.title, notes: input.notes ?? '',
       doneWhen: input.doneWhen ?? [],
       ...(input.expectMinutes === undefined ? {} : { expectMinutes: input.expectMinutes }),
       state, round: 0,

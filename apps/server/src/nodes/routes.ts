@@ -19,6 +19,7 @@ import {
   type TaskRecord
 } from '@agent-dock/agent-dock-shared';
 import { openSseStream } from '../sse-stream.js';
+import { resolveRemoteTaskTimeouts } from '../assistant/remote-nodes.js';
 import { firstHeaderValue, sanitizeProxyRequestHeaders } from './security.js';
 import type { NodeService } from './service.js';
 
@@ -269,6 +270,13 @@ export function registerNodeRoutes(
     if (isGetOrHead) request.raw.once('close', onEarlyClose);
     reply.raw.once('close', onEarlyClose);
 
+    const targetPathname = targetPath.split('?')[0] ?? targetPath;
+    const isSlowSessionLifecycle = request.method === 'POST'
+      && (targetPathname === '/api/sessions' || /^\/api\/sessions\/[^/]+\/restart$/.test(targetPathname));
+    const proxyTimeoutMs = isSlowSessionLifecycle
+      ? resolveRemoteTaskTimeouts().createSessionTimeoutMs
+      : undefined;
+
     let upstream;
     try {
       upstream = await transport.request({
@@ -277,6 +285,7 @@ export function registerNodeRoutes(
         headers: forwardHeaders,
         body: bodyBuf,
         signal: controller.signal,
+        ...(proxyTimeoutMs ? { timeoutMs: proxyTimeoutMs } : {}),
         hop: parsedHop.hop
       });
     } finally {

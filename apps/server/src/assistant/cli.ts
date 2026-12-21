@@ -3,6 +3,7 @@ import { callDaemon, requireDaemon, sourceSessionId } from '../session-cli.js';
 import type { TaskCheck } from './types.js';
 import { formatWaitingDurationZh } from './timing.js';
 import { resolveCwdArgument } from './cwd.js';
+import { resolveRemoteTaskTimeouts } from './remote-nodes.js';
 
 export interface AssistantCliOptions { json?: boolean; from?: string }
 export interface TaskListCliOptions extends AssistantCliOptions { owner?: string; all?: boolean }
@@ -269,8 +270,10 @@ export async function runTaskStart(taskId: string | undefined, options: TaskStar
   const cwd = options.cwd ? (isRemoteNode ? options.cwd.trim() : resolveCwdArgument(options.cwd)) : undefined;
   const inheritCwd = options.inheritCwd === true;
   const profileId = options.profile?.trim() || undefined;
+  const timeouts = resolveRemoteTaskTimeouts();
   if (taskId) {
     // 计划卡开工时也允许显式覆盖执行配置（含 --profile / --cwd / --inherit-cwd / --node）；不传则沿用登记时的值。
+    // 计划卡本身可能已绑定远端节点（即使未重复传 --node），统一给足高于 daemon 远端建联总预算的 CLI 超时。
     const result = await callDaemon(daemon(), `/api/assistant/tasks/${encodeURIComponent(taskId)}/start`, 'POST', {
       ...(profileId ? { profileId } : {}),
       ...(options.agent ? { agentId: options.agent } : {}),
@@ -280,7 +283,7 @@ export async function runTaskStart(taskId: string | undefined, options: TaskStar
       ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
       ...(nodeId ? { nodeId } : {}),
       ...fromFields(options.from)
-    });
+    }, { timeoutMs: timeouts.cliTaskStartTimeoutMs });
     return print(result, options.json);
   }
   const title = options.title?.trim();
@@ -288,6 +291,7 @@ export async function runTaskStart(taskId: string | undefined, options: TaskStar
   const doneWhen = (options.doneWhen ?? []).map(item => item.trim()).filter(Boolean);
   if (!doneWhen.length) throw new Error('至少用 --done-when 写一条验收标准');
   const notes = readNotesOption(options.notes, options.notesFile);
+  const isPlan = options.plan === true;
   const result = await callDaemon(daemon(), '/api/assistant/tasks', 'POST', {
     title, ...(notes ? { notes } : {}), doneWhen,
     ...(options.expectMinutes ? { expectMinutes: Number(options.expectMinutes) } : {}),
@@ -298,9 +302,9 @@ export async function runTaskStart(taskId: string | undefined, options: TaskStar
     ...(options.model ? { model: options.model } : {}),
     ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
     ...(nodeId ? { nodeId } : {}),
-    plan: options.plan === true,
+    plan: isPlan,
     ...fromFields(options.from)
-  });
+  }, isPlan ? undefined : { timeoutMs: timeouts.cliTaskStartTimeoutMs });
   return print(result, options.json);
 }
 
@@ -370,12 +374,13 @@ export async function runTaskReview(id: string, options: TaskReviewCliOptions): 
     throw new Error('--verdict 必须是 accepted / rework / needs_user / cancelled');
   }
   const checks = (options.check ?? []).map(parseCheck);
+  const timeouts = resolveRemoteTaskTimeouts();
   const result = await callDaemon(daemon(), `/api/assistant/tasks/${encodeURIComponent(id)}/review`, 'POST', {
     verdict, checks, ...(options.note ? { note: options.note } : {}),
     ...(options.supersededBy !== undefined ? { supersededBy: options.supersededBy } : {}),
     ...(options.externalRef !== undefined ? { externalRef: options.externalRef } : {}),
     ...fromFields(options.from)
-  });
+  }, { timeoutMs: timeouts.cliTaskControlTimeoutMs });
   return print(result, options.json);
 }
 
@@ -384,11 +389,12 @@ export async function runTaskAppend(id: string, options: TaskAppendCliOptions): 
   if (!text) throw new Error('--text 必填');
   const mode = options.mode ?? 'queue';
   if (mode !== 'queue' && mode !== 'interrupt') throw new Error('--mode 必须是 queue / interrupt');
+  const timeouts = resolveRemoteTaskTimeouts();
   const result = await callDaemon(daemon(), `/api/assistant/tasks/${encodeURIComponent(id)}/append`, 'POST', {
     text, mode,
     ...(options.stage !== undefined ? { stageTitle: options.stage } : {}),
     ...fromFields(options.from)
-  });
+  }, { timeoutMs: timeouts.cliTaskStartTimeoutMs });
   return print(result, options.json);
 }
 
@@ -438,6 +444,7 @@ export async function runTaskAnswer(id: string, options: TaskAnswerCliOptions): 
   if (!hasPayload) {
     throw new Error('请至少提供 --answer、--other、--answers-json、--decision 或 --action 中的一项');
   }
+  const timeouts = resolveRemoteTaskTimeouts();
   const result = await callDaemon(daemon(), `/api/assistant/tasks/${encodeURIComponent(id)}/answer`, 'POST', {
     ...(options.widget?.trim() ? { widgetId: options.widget.trim() } : {}),
     ...(options.plugin?.trim() ? { pluginId: options.plugin.trim() } : {}),
@@ -453,7 +460,7 @@ export async function runTaskAnswer(id: string, options: TaskAnswerCliOptions): 
     ...(options.responder?.trim() ? { responderName: options.responder.trim() } : {}),
     mode,
     ...fromFields(options.from)
-  });
+  }, { timeoutMs: timeouts.cliTaskStartTimeoutMs });
   return print(result, options.json);
 }
 

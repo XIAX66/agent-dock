@@ -22,6 +22,112 @@ import {
 } from './user-pause.js';
 import type { AssistantTask } from './types.js';
 
+/**
+ * 跨节点派活三层超时预算（单一真源）：
+ *   Tier 3（远端单步操作）< Tier 2（本机 daemon 派发总预算）< Tier 1（CLI 外层请求超时）。
+ *
+ * 历史根因（#138）：CLI 默认 15s < daemon 串行 4 步最坏 80s，且单步 POST /api/sessions 仅 30s，
+ * 遇到 Claude Code 等慢冷启动 ACP Agent（31s+）会出现 15s/30s 二次误杀并遗留远端空壳孤儿会话。
+ */
+export const REMOTE_SESSION_CREATE_TIMEOUT_MS = 90_000;
+export const REMOTE_SESSION_RESTART_TIMEOUT_MS = 90_000;
+export const REMOTE_SESSION_TITLE_TIMEOUT_MS = 10_000;
+export const REMOTE_TASK_BIND_TIMEOUT_MS = 10_000;
+export const REMOTE_SESSION_SEND_TIMEOUT_MS = 30_000;
+export const REMOTE_SESSION_CLEANUP_TIMEOUT_MS = 10_000;
+
+/** Tier 2：本机 daemon 跨节点派发全链路预算（create + title + bind + send）。 */
+export const REMOTE_TASK_DISPATCH_TIMEOUT_MS =
+  REMOTE_SESSION_CREATE_TIMEOUT_MS
+  + REMOTE_SESSION_TITLE_TIMEOUT_MS
+  + REMOTE_TASK_BIND_TIMEOUT_MS
+  + REMOTE_SESSION_SEND_TIMEOUT_MS;
+
+/** Tier 1 与 Tier 2 之间的安全余量，确保本机 daemon 先于 CLI 收口并返回清晰错误或完成回滚。 */
+export const CLI_TASK_TIMEOUT_MARGIN_MS = 15_000;
+
+/** Tier 1：CLI `task start` / `task append` / `task answer` 请求本地 daemon 的外层超时预算。 */
+export const TASK_START_CLI_TIMEOUT_MS = REMOTE_TASK_DISPATCH_TIMEOUT_MS + CLI_TASK_TIMEOUT_MARGIN_MS;
+
+/** Tier 1：CLI `task review` 与跨节点 `session send` 等单步控制操作的外层超时预算。 */
+export const TASK_CONTROL_CLI_TIMEOUT_MS = REMOTE_SESSION_SEND_TIMEOUT_MS + CLI_TASK_TIMEOUT_MARGIN_MS;
+
+export const REMOTE_TASK_TIMEOUT_ENV_KEYS = {
+  createSessionMs: 'AGENTDOCK_REMOTE_SESSION_CREATE_TIMEOUT_MS',
+  sendPromptMs: 'AGENTDOCK_REMOTE_SESSION_SEND_TIMEOUT_MS',
+  daemonDispatchMs: 'AGENTDOCK_REMOTE_TASK_DISPATCH_TIMEOUT_MS',
+  cliTaskStartMs: 'AGENTDOCK_TASK_START_CLI_TIMEOUT_MS'
+} as const;
+
+export interface RemoteTaskTimeoutBudgets {
+  createSessionTimeoutMs: number;
+  restartSessionTimeoutMs: number;
+  titleTimeoutMs: number;
+  bindTaskTimeoutMs: number;
+  sendPromptTimeoutMs: number;
+  cleanupTimeoutMs: number;
+  daemonDispatchTimeoutMs: number;
+  cliTaskStartTimeoutMs: number;
+  cliTaskControlTimeoutMs: number;
+}
+
+function parsePositiveMs(raw: string | undefined): number | undefined {
+  if (!raw?.trim()) return undefined;
+  const parsed = Number(raw.trim());
+  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
+  return Math.floor(parsed);
+}
+
+/**
+ * 解析三层超时预算并强制维持层级单调不变量：
+ *   cliTaskStartTimeoutMs > daemonDispatchTimeoutMs >= create + title + bind + send。
+ */
+export function resolveRemoteTaskTimeouts(
+  env: Record<string, string | undefined> = process.env,
+  overrides: Partial<RemoteTaskTimeoutBudgets> = {}
+): RemoteTaskTimeoutBudgets {
+  const createSessionTimeoutMs = overrides.createSessionTimeoutMs
+    ?? parsePositiveMs(env[REMOTE_TASK_TIMEOUT_ENV_KEYS.createSessionMs])
+    ?? REMOTE_SESSION_CREATE_TIMEOUT_MS;
+  const restartSessionTimeoutMs = overrides.restartSessionTimeoutMs
+    ?? Math.max(REMOTE_SESSION_RESTART_TIMEOUT_MS, createSessionTimeoutMs);
+  const titleTimeoutMs = overrides.titleTimeoutMs ?? REMOTE_SESSION_TITLE_TIMEOUT_MS;
+  const bindTaskTimeoutMs = overrides.bindTaskTimeoutMs ?? REMOTE_TASK_BIND_TIMEOUT_MS;
+  const sendPromptTimeoutMs = overrides.sendPromptTimeoutMs
+    ?? parsePositiveMs(env[REMOTE_TASK_TIMEOUT_ENV_KEYS.sendPromptMs])
+    ?? REMOTE_SESSION_SEND_TIMEOUT_MS;
+  const cleanupTimeoutMs = overrides.cleanupTimeoutMs ?? REMOTE_SESSION_CLEANUP_TIMEOUT_MS;
+
+  const serialStepsBudget = createSessionTimeoutMs + titleTimeoutMs + bindTaskTimeoutMs + sendPromptTimeoutMs;
+  const requestedDaemonMs = overrides.daemonDispatchTimeoutMs
+    ?? parsePositiveMs(env[REMOTE_TASK_TIMEOUT_ENV_KEYS.daemonDispatchMs]);
+  const daemonDispatchTimeoutMs = requestedDaemonMs !== undefined
+    ? Math.max(requestedDaemonMs, serialStepsBudget)
+    : serialStepsBudget;
+
+  const minCliTaskStartMs = daemonDispatchTimeoutMs + CLI_TASK_TIMEOUT_MARGIN_MS;
+  const requestedCliStartMs = overrides.cliTaskStartTimeoutMs
+    ?? parsePositiveMs(env[REMOTE_TASK_TIMEOUT_ENV_KEYS.cliTaskStartMs]);
+  const cliTaskStartTimeoutMs = requestedCliStartMs !== undefined
+    ? Math.max(requestedCliStartMs, minCliTaskStartMs)
+    : minCliTaskStartMs;
+
+  const cliTaskControlTimeoutMs = overrides.cliTaskControlTimeoutMs
+    ?? (sendPromptTimeoutMs + CLI_TASK_TIMEOUT_MARGIN_MS);
+
+  return {
+    createSessionTimeoutMs,
+    restartSessionTimeoutMs,
+    titleTimeoutMs,
+    bindTaskTimeoutMs,
+    sendPromptTimeoutMs,
+    cleanupTimeoutMs,
+    daemonDispatchTimeoutMs,
+    cliTaskStartTimeoutMs,
+    cliTaskControlTimeoutMs
+  };
+}
+
 export interface ResolvedRemoteNodeTarget {
   nodeId: string;
   nodeName: string;
@@ -75,8 +181,20 @@ export async function createRemoteSideSession(
     reasoningEffort?: string;
     ownerSessionId: string;
     title: string;
+    /** 默认 true：在远端异步冷启动 ACP driver，毫秒级返回 sessionId；旧版远端节点会透明忽略并走同步冷启动。 */
+    deferStart?: boolean;
+    /** 可选幂等键，防止超时重试在远端重复建出多个空会话。 */
+    idempotencyKey?: string;
+    /** `POST /api/sessions` 刚返回即刻通知调用方，确保后续改名若被取消也能精准回收该 sessionId。 */
+    onSessionCreated?: (session: Session) => void;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    titleTimeoutMs?: number;
   }
 ): Promise<Session> {
+  const budgets = resolveRemoteTaskTimeouts();
+  const normalizedTitle = input.title.replace(/\s+/g, ' ').trim().slice(0, 120);
+  const deferStart = input.deferStart ?? true;
   const transport = nodes.getTransport(input.nodeId);
   const session = await transport.requestJson<Session>({
     method: 'POST',
@@ -88,27 +206,54 @@ export async function createRemoteSideSession(
       ...(input.model ? { model: input.model } : {}),
       ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
       source: 'side-chat',
-      sourceId: input.ownerSessionId
+      sourceId: input.ownerSessionId,
+      ...(normalizedTitle ? { title: normalizedTitle } : {}),
+      ...(deferStart ? { deferStart: true } : {}),
+      ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {})
     }),
-    timeoutMs: 30_000
+    timeoutMs: input.timeoutMs ?? budgets.createSessionTimeoutMs,
+    ...(input.signal ? { signal: input.signal } : {})
   });
-  const normalizedTitle = input.title.replace(/\s+/g, ' ').trim().slice(0, 120);
-  if (normalizedTitle) {
-    await transport.requestJson({
-      method: 'PATCH',
-      path: `/api/sessions/${encodeURIComponent(session.id)}/title`,
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ title: normalizedTitle }),
-      timeoutMs: 10_000
-    }).catch(() => undefined);
+  input.onSessionCreated?.(session);
+  // 新版远端节点已在 POST /api/sessions 原子写入 customTitle；旧版节点未返回标题时再补一次 PATCH。
+  const alreadyTitled = Boolean(
+    normalizedTitle
+    && (session.customTitle === normalizedTitle || session.title === normalizedTitle)
+  );
+  if (normalizedTitle && !alreadyTitled) {
+    if (input.signal?.aborted) {
+      throw new RuntimeError('NODE_REQUEST_ABORTED', '跨节点创建会话已取消', 499);
+    }
+    try {
+      await transport.requestJson({
+        method: 'PATCH',
+        path: `/api/sessions/${encodeURIComponent(session.id)}/title`,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ title: normalizedTitle }),
+        timeoutMs: input.titleTimeoutMs ?? budgets.titleTimeoutMs,
+        ...(input.signal ? { signal: input.signal } : {})
+      });
+    } catch (error) {
+      if (input.signal?.aborted || (error instanceof RuntimeError && error.code === 'NODE_REQUEST_ABORTED')) {
+        throw error;
+      }
+      // 非取消类改名失败不阻断派活，沿用 session 并在上层继续绑定与下发。
+    }
   }
   return session;
 }
 
 export async function bindRemoteTaskOnNode(
   nodes: NodeService,
-  input: { nodeId: string; sessionId: string; hubTaskId: string }
+  input: {
+    nodeId: string;
+    sessionId: string;
+    hubTaskId: string;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  }
 ): Promise<void> {
+  const budgets = resolveRemoteTaskTimeouts();
   const transport = nodes.getTransport(input.nodeId);
   await transport.requestJson({
     method: 'POST',
@@ -120,7 +265,8 @@ export async function bindRemoteTaskOnNode(
       hubInstanceId: nodes.localNodeInstanceId,
       hubNodeId: input.nodeId
     }),
-    timeoutMs: 10_000
+    timeoutMs: input.timeoutMs ?? budgets.bindTaskTimeoutMs,
+    ...(input.signal ? { signal: input.signal } : {})
   });
 }
 
@@ -132,8 +278,12 @@ export async function dispatchRemoteSessionPrompt(
     prompt: string;
     mode?: 'queue' | 'interrupt';
     origin?: string;
+    clientMessageId?: string;
+    signal?: AbortSignal;
+    timeoutMs?: number;
   }
 ): Promise<unknown> {
+  const budgets = resolveRemoteTaskTimeouts();
   const transport = nodes.getTransport(input.nodeId);
   return await transport.requestJson({
     method: 'POST',
@@ -142,10 +292,114 @@ export async function dispatchRemoteSessionPrompt(
     body: JSON.stringify({
       prompt: input.prompt,
       mode: input.mode ?? 'queue',
-      ...(input.origin ? { origin: input.origin } : {})
+      ...(input.origin ? { origin: input.origin } : {}),
+      ...(input.clientMessageId ? { clientMessageId: input.clientMessageId } : {})
     }),
-    timeoutMs: 30_000
+    timeoutMs: input.timeoutMs ?? budgets.sendPromptTimeoutMs,
+    ...(input.signal ? { signal: input.signal } : {})
   });
+}
+
+export interface RemoteOrphanCleanupResult {
+  cleaned: boolean;
+  method: 'orphan_delete' | 'archive' | 'stop' | 'already_gone' | 'protected_non_orphan';
+}
+
+/**
+ * 确定性回收远端尚未投入执行的空壳孤儿会话（0 任务、0 对话事件）：
+ * - 优先调用新版 `DELETE /api/sessions/:id/orphan`（含服务端非空保护与绑定联动解绑）；
+ * - 兼容旧版远端节点（404/405/501）时优雅降级为 `POST /archive` → `POST /stop`；
+ * - 遇到 409（会话已有真实对话或绑定了其他任务）时绝不强删。
+ */
+export async function cleanupRemoteOrphanSession(
+  nodes: NodeService,
+  nodeId: string,
+  sessionId: string,
+  options: { hubTaskId?: string; timeoutMs?: number } = {}
+): Promise<RemoteOrphanCleanupResult> {
+  const budgets = resolveRemoteTaskTimeouts();
+  const timeoutMs = options.timeoutMs ?? budgets.cleanupTimeoutMs;
+  const transport = nodes.getTransport(nodeId);
+  const query = options.hubTaskId ? `?hubTaskId=${encodeURIComponent(options.hubTaskId)}` : '';
+  try {
+    const res = await transport.requestJson<{ discarded?: boolean; reason?: string }>({
+      method: 'DELETE',
+      path: `/api/sessions/${encodeURIComponent(sessionId)}/orphan${query}`,
+      timeoutMs
+    });
+    if (res?.discarded === false && res?.reason === 'not_found') {
+      return { cleaned: true, method: 'already_gone' };
+    }
+    return { cleaned: true, method: 'orphan_delete' };
+  } catch (error) {
+    if (error instanceof RuntimeError) {
+      if (error.statusCode === 409) {
+        return { cleaned: false, method: 'protected_non_orphan' };
+      }
+      if (error.statusCode === 404 && error.code === 'SESSION_NOT_FOUND') {
+        return { cleaned: true, method: 'already_gone' };
+      }
+      // 仅对旧版远端（不支持 /orphan 路由）降级为 archive / stop
+      if (error.statusCode === 404 || error.statusCode === 405 || error.statusCode === 501) {
+        try {
+          await transport.requestJson({
+            method: 'POST',
+            path: `/api/sessions/${encodeURIComponent(sessionId)}/archive`,
+            timeoutMs
+          });
+          return { cleaned: true, method: 'archive' };
+        } catch (archiveErr) {
+          if (archiveErr instanceof RuntimeError && archiveErr.statusCode === 404) {
+            return { cleaned: true, method: 'already_gone' };
+          }
+          await transport.requestJson({
+            method: 'POST',
+            path: `/api/sessions/${encodeURIComponent(sessionId)}/stop`,
+            timeoutMs
+          });
+          return { cleaned: true, method: 'stop' };
+        }
+      }
+    }
+    throw error;
+  }
+}
+
+/**
+ * 当 Hub 在收到远端 `sessionId` 前即发生超时或中止时，按建会话幂等键兜底通知远端中止/回收：
+ * 彻底消除「远端恰在超时临界毫秒完成建会话，Hub 未知 sessionId」导致的孤儿空会话泄漏。
+ */
+export async function cleanupRemoteOrphanByIdempotencyKey(
+  nodes: NodeService,
+  nodeId: string,
+  idempotencyKey: string,
+  options: { timeoutMs?: number } = {}
+): Promise<RemoteOrphanCleanupResult> {
+  const key = idempotencyKey.trim();
+  if (!key) return { cleaned: false, method: 'already_gone' };
+  const budgets = resolveRemoteTaskTimeouts();
+  const timeoutMs = options.timeoutMs ?? budgets.cleanupTimeoutMs;
+  const transport = nodes.getTransport(nodeId);
+  try {
+    const res = await transport.requestJson<{ discarded?: boolean; reason?: string }>({
+      method: 'DELETE',
+      path: `/api/sessions/orphan?idempotencyKey=${encodeURIComponent(key)}`,
+      timeoutMs
+    });
+    if (res?.discarded) return { cleaned: true, method: 'orphan_delete' };
+    return { cleaned: true, method: 'already_gone' };
+  } catch (error) {
+    if (error instanceof RuntimeError) {
+      if (error.statusCode === 409) {
+        return { cleaned: false, method: 'protected_non_orphan' };
+      }
+      // 旧版远端无该路由时安全忽略（依赖客户端断连取消与更高超时预算）。
+      if (error.statusCode === 404 || error.statusCode === 405 || error.statusCode === 501) {
+        return { cleaned: false, method: 'already_gone' };
+      }
+    }
+    throw error;
+  }
 }
 
 export async function stopRemoteSession(nodes: NodeService, nodeId: string, sessionId: string): Promise<void> {
@@ -157,12 +411,19 @@ export async function stopRemoteSession(nodes: NodeService, nodeId: string, sess
   });
 }
 
-export async function restartRemoteSession(nodes: NodeService, nodeId: string, sessionId: string): Promise<Session> {
+export async function restartRemoteSession(
+  nodes: NodeService,
+  nodeId: string,
+  sessionId: string,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {}
+): Promise<Session> {
+  const budgets = resolveRemoteTaskTimeouts();
   const transport = nodes.getTransport(nodeId);
   return await transport.requestJson<Session>({
     method: 'POST',
     path: `/api/sessions/${encodeURIComponent(sessionId)}/restart`,
-    timeoutMs: 30_000
+    timeoutMs: options.timeoutMs ?? budgets.restartSessionTimeoutMs,
+    ...(options.signal ? { signal: options.signal } : {})
   });
 }
 
