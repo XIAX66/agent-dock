@@ -2085,6 +2085,27 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     send.mutate({ message, mode, placement, draft: submittedValue, references: composerReferences, ...(hasContext ? { context: { drafts: contextDrafts, mentions: contextMentions } } : {}), optimisticId: createOptimisticMessageId(), clientMessageId: createClientMessageId() });
   };
 
+  // 点击生成式交互视图（GenUI）里的透明明文跟进按钮：作为一条清晰可见的普通用户消息发给当前会话，绝不静默执行或伪造审批。
+  const handleGenUiFollowUp = useCallback((rawMessage: string) => {
+    const trimmed = rawMessage.trim();
+    if (!trimmed || session.archivedAt || mainNeedsRestart || modelReadiness.kind === 'blocked') return;
+    if (send.isPending || sendInFlight.current) return;
+    const mode = busyStates.has(session.state) ? sendMode : 'queue';
+    const placement = startsImmediately(session.state, mode, tasks.data) ? 'timeline' : 'queue';
+    if (placement === 'timeline') timelineScroll.scrollToBottom();
+    sendInFlight.current = true;
+    send.mutate({
+      message: trimmed,
+      mode,
+      placement,
+      draft: trimmed,
+      references: [],
+      quote: undefined,
+      optimisticId: createOptimisticMessageId(),
+      clientMessageId: createClientMessageId()
+    });
+  }, [mainNeedsRestart, modelReadiness.kind, send, sendMode, session.archivedAt, session.state, tasks.data, timelineScroll]);
+
   // 阅读模式快捷交互：Ask 把选中段落挂到输入框引用条并聚焦；AI 总结等走 prompt 派发。
   useEffect(() => {
     if (!paperDispatch) return;
@@ -3483,6 +3504,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                             askDisabled={Boolean(session.archivedAt) || mainNeedsRestart}
                             askDisabledReason={session.archivedAt ? L("该会话已归档，无法提交操作", "This session is archived and cannot accept actions") : mainNeedsRestart ? L("请先恢复主会话后再操作", "Please restore the main session first") : undefined}
                             onInteractOutputPlugin={handleInteractOutputPlugin}
+                            onGenUiFollowUp={handleGenUiFollowUp}
                             sessionCwd={session.cwd}
                             onOpenLiveTerminal={!secondary ? onOpenTerminal : undefined}
                             onResolveHerderPermission={!secondary && !session.archivedAt && !mainNeedsRestart ? handleResolveHerderPermission : undefined}
@@ -3497,7 +3519,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                     const isSearchActive = activeSearchMatch?.itemKey === section.id;
                     const activityNode = (
                       <div data-search-item-key={section.id} data-search-active={isSearchActive ? 'true' : undefined} className={isSearchActive ? 'ui-search-active-item' : undefined}>
-                        <ActivityPanel groups={section.groups} replay={Boolean(section.startedAt && section.startedAt < mountedAt)} sessionId={session.id} hasAnswer={section.hasAnswer} taskStatus={section.taskStatus} ongoing={isTurnOngoing(section, sessionBusy)} modelLabel={outputLabel} startedAt={section.startedAt} completedAt={section.completedAt} forceOpen={isSearchActive} activeStepId={isSearchActive ? activeSearchMatch?.stepId : undefined} askUserQuestionXmlEnabled={effectiveAskUserQuestionEnabled} outputPluginRegistry={outputPluginRegistry} enabledOutputPluginIds={enabledOutputPluginIds} onOpenLiveTerminal={!secondary ? onOpenTerminal : undefined}/>
+                        <ActivityPanel groups={section.groups} replay={Boolean(section.startedAt && section.startedAt < mountedAt)} sessionId={session.id} hasAnswer={section.hasAnswer} taskStatus={section.taskStatus} ongoing={isTurnOngoing(section, sessionBusy)} modelLabel={outputLabel} startedAt={section.startedAt} completedAt={section.completedAt} forceOpen={isSearchActive} activeStepId={isSearchActive ? activeSearchMatch?.stepId : undefined} askUserQuestionXmlEnabled={effectiveAskUserQuestionEnabled} outputPluginRegistry={outputPluginRegistry} enabledOutputPluginIds={enabledOutputPluginIds} onOpenLiveTerminal={!secondary ? onOpenTerminal : undefined} genUiFollowUpDisabled={Boolean(session.archivedAt) || mainNeedsRestart} genUiFollowUpDisabledReason={session.archivedAt ? L("该会话已归档，无法提交操作", "This session is archived and cannot accept actions") : mainNeedsRestart ? L("请先恢复主会话后再操作", "Please restore the main session first") : undefined} onGenUiFollowUp={handleGenUiFollowUp}/>
                       </div>
                     );
                     return <div key={section.id}>{renderSelectableSection(selectionId, exportable, activityNode, 'mt-3')}</div>;

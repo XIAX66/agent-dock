@@ -10,7 +10,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { Switch } from 'antd';
-import type { OutputPluginCatalogItem } from '@agent-dock/agent-dock-shared';
+import { BUILTIN_GEN_UI_PLUGIN_ID, type OutputPluginCatalogItem } from '@agent-dock/agent-dock-shared';
 import { api } from '../api';
 import { Disclosure } from '../Disclosure';
 import { HoverTooltip } from '../HoverTooltip';
@@ -115,7 +115,9 @@ function PluginCatalogCard({
         <div className="mt-3 space-y-2.5 border-t border-zinc-100 pt-3 pl-6">
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
             <code className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-zinc-700">
-              {isMarkdownBlocks ? '```metrics / ```steps' : `<${plugin.tagName}>`}
+              {isMarkdownBlocks
+                ? (plugin.id === BUILTIN_GEN_UI_PLUGIN_ID ? '```openui / ```a2ui' : '```metrics / ```steps')
+                : `<${plugin.tagName}>`}
             </code>
             <span>v{plugin.version}</span>
             {plugin.sourcePath && (

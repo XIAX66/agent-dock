@@ -378,6 +378,8 @@ export const sharedEnUS: Readonly<Record<SharedMessageKey, string>> = {
   'plugin.confirmAction.description': 'Displays a risk-rated confirmation card before high-risk or irreversible operations (deployments, releases, destructive changes). Supports one-click confirm, cancel, and comments with real-time Web & Lark lock sync.',
   'plugin.richBlocks.name': 'Rich Blocks (metrics / steps)',
   'plugin.richBlocks.description': 'Off by default: injects zero prompt tokens and keeps raw code blocks intact. When enabled, provides on-demand syntax guidance and renders ```metrics and ```steps blocks as frameless KPI bars and stepper timelines (with clean Lark fallback). Standard Markdown (Mermaid, SVG, KaTeX, Callouts, tables) stays enabled by default.',
+  'plugin.genUi.name': 'Generative UI (OpenUI / A2UI)',
+  'plugin.genUi.description': 'Off by default (0 tokens, 0 KB loaded). When enabled, injects a lean on-demand index and streams ```openui and ```a2ui blocks into interactive local-state panels, tables, and lazy-loaded ECharts charts with plain-text follow-up actions and Lark Markdown fallback.',
 
   // Built-in themes (all 20)
   'theme.builtin-light.name': 'Default Light',

@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { loadEnvFile } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { configureNativeFallback } from '@agent-dock/agent-dock-storage';
+import { buildGenUiL2Guide } from '@agent-dock/agent-dock-shared/genui';
 import { createCliProgram, environmentFromCli, type CliOptions } from './cli-program.js';
 import { packagedNativeFallback } from './native-compat.js';
 import { startLocalServer } from './service.js';
@@ -466,7 +467,8 @@ async function main() {
     nodeRemove: async (idOrName, options) => { process.stdout.write(await runNodeRemove(idOrName, options)); },
     nodeTokenCreate: async options => { process.stdout.write(await runNodeTokenCreate(options)); },
     nodeTokenList: async options => { process.stdout.write(await runNodeTokenList(options)); },
-    nodeTokenRevoke: async (id, options) => { process.stdout.write(await runNodeTokenRevoke(id, options)); }
+    nodeTokenRevoke: async (id, options) => { process.stdout.write(await runNodeTokenRevoke(id, options)); },
+    genuiGuide: options => { process.stdout.write(`${buildGenUiL2Guide({ compact: Boolean(options.compact) })}\n`); }
   });
   await program.parseAsync();
 }

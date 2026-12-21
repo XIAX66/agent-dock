@@ -1,6 +1,7 @@
 import {
   BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
   BUILTIN_CONFIRM_ACTION_PLUGIN_ID,
+  BUILTIN_GEN_UI_PLUGIN_ID,
   BUILTIN_RICH_BLOCKS_PLUGIN_ID,
   normalizeOutputPluginId
 } from '../output-plugins/types.js';
@@ -67,6 +68,12 @@ export function localizeOutputPluginDisplay(
     return {
       name: tShared(locale, 'plugin.richBlocks.name'),
       description: tShared(locale, 'plugin.richBlocks.description')
+    };
+  }
+  if (canonical === BUILTIN_GEN_UI_PLUGIN_ID) {
+    return {
+      name: tShared(locale, 'plugin.genUi.name'),
+      description: tShared(locale, 'plugin.genUi.description')
     };
   }
   return { name: plugin.name, description: plugin.description };

@@ -9,6 +9,7 @@ export default defineConfig({
       '@agent-dock/agent-dock-runtime': fileURLToPath(new URL('./packages/agent-runtime/src/index.ts', import.meta.url)),
       '@agent-dock/agent-dock-config': fileURLToPath(new URL('./packages/config/src/index.ts', import.meta.url)),
       '@agent-dock/agent-dock-renderer': fileURLToPath(new URL('./packages/renderer/src/index.ts', import.meta.url)),
+      '@agent-dock/agent-dock-shared/genui': fileURLToPath(new URL('./packages/shared/src/genui/index.ts', import.meta.url)),
       '@agent-dock/agent-dock-shared': fileURLToPath(new URL('./packages/shared/src/index.ts', import.meta.url)),
       '@agent-dock/agent-dock-storage': fileURLToPath(new URL('./packages/storage/src/index.ts', import.meta.url)),
       '@agent-dock/agent-dock-transports': fileURLToPath(new URL('./packages/transports/src/index.ts', import.meta.url))

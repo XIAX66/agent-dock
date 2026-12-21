@@ -376,6 +376,8 @@ export const sharedZhCN = {
   'plugin.confirmAction.description': '当 Agent 即将执行高风险或不可逆操作（部署、发版、删库/清理数据等）时，在回复末尾弹出风险等级确认卡；支持一键确认、取消与附带补充意见，Web 与飞书双端实时锁定同步。',
   'plugin.richBlocks.name': '富文本排版块（metrics / steps）',
   'plugin.richBlocks.description': '默认关闭：不注入提示词（零 Token 开销）且保留原始代码块；开启后向模型提供按需语法指引，并将 ```metrics 与 ```steps 渲染为无框 KPI 指标条与步进时间轴（飞书自动降级为清晰列表）。标准 Markdown（Mermaid、SVG、KaTeX、Callout、表格）始终默认可用。',
+  'plugin.genUi.name': '生成式交互视图（GenUI · OpenUI / A2UI）',
+  'plugin.genUi.description': '默认关闭：零 Token 注入且零额外加载；开启后按需注入极简索引，将 ```openui 与 ```a2ui 围栏块流式渲染为本地可交互滑块估算器、对比面板与按需懒加载 ECharts 图表，支持明文跟进按钮与飞书优雅降级。',
 
   // Built-in themes (all 20)
   'theme.builtin-light.name': '默认浅色',

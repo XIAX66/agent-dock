@@ -30,6 +30,7 @@ const aliases = new Map([
   ['@agent-dock/agent-dock-herder-client', 'packages/herder-client/src/index.ts'],
   ['@agent-dock/agent-dock-config', 'packages/config/src/index.ts'],
   ['@agent-dock/agent-dock-runtime', 'packages/agent-runtime/src/index.ts'],
+  ['@agent-dock/agent-dock-shared/genui', 'packages/shared/src/genui/index.ts'],
   ['@agent-dock/agent-dock-shared', 'packages/shared/src/index.ts'],
   ['@agent-dock/agent-dock-storage', 'packages/storage/src/index.ts'],
   ['@agent-dock/agent-dock-transports', 'packages/transports/src/index.ts']

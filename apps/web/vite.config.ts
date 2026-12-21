@@ -80,6 +80,7 @@ export default defineConfig({
           if (id.includes('/prism-react-renderer/')) return 'syntax-highlighter';
           if (id.includes('/pdfjs-dist/')) return 'pdfjs';
           if (id.includes('/gpt-tokenizer/')) return 'tokenizer-o200k';
+          if (id.includes('/node_modules/echarts/') || id.includes('/node_modules/zrender/')) return 'genui-charts';
         }
       }
     }

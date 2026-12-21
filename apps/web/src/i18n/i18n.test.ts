@@ -226,6 +226,7 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
     const askEn = localizeOutputPluginDisplay({ id: 'builtin:ask-user-question', name: '询问卡片', description: '中文描述' }, 'en-US');
     const confirmEn = localizeOutputPluginDisplay({ id: 'builtin:confirm-action', name: '操作确认卡', description: '中文描述' }, 'en-US');
     const richBlocksEn = localizeOutputPluginDisplay({ id: 'builtin:rich-blocks', name: '富文本排版块', description: '中文描述' }, 'en-US');
+    const genUiEn = localizeOutputPluginDisplay({ id: 'builtin:gen-ui', name: '生成式交互视图', description: '中文描述' }, 'en-US');
     expect(CJK_RE.test(askEn.name)).toBe(false);
     expect(CJK_RE.test(askEn.description ?? '')).toBe(false);
     expect(CJK_RE.test(confirmEn.name)).toBe(false);
@@ -233,6 +234,9 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
     expect(richBlocksEn.name).toBe('Rich Blocks (metrics / steps)');
     expect(CJK_RE.test(richBlocksEn.name)).toBe(false);
     expect(CJK_RE.test(richBlocksEn.description ?? '')).toBe(false);
+    expect(genUiEn.name).toBe('Generative UI (OpenUI / A2UI)');
+    expect(CJK_RE.test(genUiEn.name)).toBe(false);
+    expect(CJK_RE.test(genUiEn.description ?? '')).toBe(false);
   });
 
   it('guards core UI entry files against raw untranslated JSX Chinese regressions', () => {
@@ -266,6 +270,9 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
       'output-plugins/SessionOutputPluginsDialog.tsx',
       'rich-markdown/RichBlocks.tsx',
       'rich-markdown/MathRenderer.tsx',
+      'genui/GenUIBlock.tsx',
+      'genui/GenUICatalog.tsx',
+      'genui/charts/GenUIChart.tsx',
       'decision-inbox/DecisionInboxPanel.tsx',
       'MultiQuoteSlot.tsx',
       'BlockQuoteHover.tsx',

@@ -16,6 +16,7 @@ import {
 import { Switch } from 'antd';
 import {
   BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
+  BUILTIN_GEN_UI_PLUGIN_ID,
   mergeSessionOutputPluginsPatch,
   type OutputPluginCatalogItem,
   type OutputPluginsGlobalConfig
@@ -123,7 +124,9 @@ function SessionPluginItemCard({
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
             <code className="max-w-full truncate rounded-md border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 font-mono text-[11px] text-zinc-600">
-              {isMarkdownBlocks ? '```metrics / ```steps' : `<${plugin.tagName}>`}
+              {isMarkdownBlocks
+                ? (plugin.id === BUILTIN_GEN_UI_PLUGIN_ID ? '```openui / ```a2ui' : '```metrics / ```steps')
+                : `<${plugin.tagName}>`}
             </code>
             <span className="inline-flex items-center rounded-md border border-zinc-200/80 bg-zinc-50/70 px-1.5 py-0.5 text-zinc-500">
               {L("全局默认：", "Global: ")}{plugin.globalEnabled ? L("开启", "On") : L("关闭", "Off")}

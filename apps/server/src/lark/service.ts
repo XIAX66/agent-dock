@@ -1,6 +1,7 @@
 import { abortable } from '../abortable.js';
 import { readFile } from 'node:fs/promises';
-import { degradeRichMarkdownForLark, formatInteractionSourceBadge, tShared, type Locale } from '@agent-dock/agent-dock-shared';
+import { formatInteractionSourceBadge, tShared, type Locale } from '@agent-dock/agent-dock-shared';
+import { degradeMarkdownForLark } from './output-plugins/gen-ui-degrade.js';
 import { sleep } from '../daemon/time.js';
 import { getActiveServerLocale } from '../locale-service.js';
 import { webAccessSessionToken } from '../web-access.js';
@@ -914,11 +915,11 @@ export function buildLarkCard(input: LarkCardInput = {}) {
       }]
     });
   }
-  const normalizedContent = degradeRichMarkdownForLark(content, locale);
+  const normalizedContent = degradeMarkdownForLark(content, locale);
   const sourceMainElements = input.elements?.length
     ? input.elements.map(element =>
         element.tag === 'markdown' && typeof element.content === 'string'
-          ? { ...element, content: degradeRichMarkdownForLark(element.content, locale) }
+          ? { ...element, content: degradeMarkdownForLark(element.content, locale) }
           : element
       )
     : [{ tag: 'markdown', content: normalizedContent, text_align: 'left', text_size: 'normal_v2', margin: '0px' }];
@@ -1428,7 +1429,7 @@ export class LarkCardService {
     const elements: Array<Record<string, unknown>> = [
       ...(badgeEl ? [badgeEl] : []),
       ...(mentionEl ? [mentionEl] : []),
-      { tag: 'markdown', content: degradeRichMarkdownForLark(input.markdown, locale), text_align: 'left', text_size: 'normal_v2', margin: badgeEl || mentionEl ? '2px 0px 0px 0px' : '0px' },
+      { tag: 'markdown', content: degradeMarkdownForLark(input.markdown, locale), text_align: 'left', text_size: 'normal_v2', margin: badgeEl || mentionEl ? '2px 0px 0px 0px' : '0px' },
       ...(runningTasksEl ? [runningTasksEl] : [])
     ];
     if (input.actionUrl) {

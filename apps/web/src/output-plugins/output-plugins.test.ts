@@ -336,18 +336,19 @@ describe('Web Output Plugins system', () => {
         )
       );
 
-    // 1. 默认态（无覆写）：全部跟随全局（2/3 启用：AskUserQuestion 开、ConfirmAction 开、Rich Blocks 默认关闭）、不展示重置全部条
+    // 1. 默认态（无覆写）：全部跟随全局（2/4 启用：AskUserQuestion 开、ConfirmAction 开、Rich Blocks 与 GenUI 默认关闭）、不展示重置全部条
     const inheritHtml = renderDialog(baseSession);
     expect(inheritHtml).toContain('data-testid="session-output-plugins-dialog"');
     expect(inheritHtml).toContain('data-session-id="ses_a"');
     expect(inheritHtml).toContain('当前会话 · 交互插件');
     expect(inheritHtml).toContain('作用会话：会话 A');
     expect(inheritHtml).toContain('仅影响当前会话，不改动全局默认与其他会话');
-    expect(inheritHtml).toContain('2/3 启用');
+    expect(inheritHtml).toContain('2/4 启用');
     expect(inheritHtml).toContain('全部跟随全局默认');
     expect(inheritHtml).toContain('跟随全局');
     expect(inheritHtml).toContain('富文本排版块（metrics / steps）');
     expect(inheritHtml).toContain('```metrics / ```steps');
+    expect(inheritHtml).toContain('```openui / ```a2ui');
     expect(inheritHtml).toContain('前往全局插件中心管理默认开关与本地插件');
     expect(inheritHtml).not.toContain('data-testid="session-plugins-reset-all"');
     expect(inheritHtml).not.toContain('仅本会话关闭');

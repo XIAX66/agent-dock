@@ -12,7 +12,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { AgentConfig, AgentEvent, AskUserQuestionAnswerItem, AskUserQuestionAnswerPayload, AskUserQuestionSpec, ChannelReplyContext, ConfirmActionInteractionPayload, ConfirmActionSpec, ConfigRepository, ChannelMappingRepository, Locale, PermissionMode, RouteFallbackEntry, Session, SessionOrchestratorMode, TaskRecord, ToolRiskPolicy } from '@agent-dock/agent-dock-shared';
-import { degradeRichMarkdownForLark, isSessionOrchestratorActive, summarizeHerderBlockedPrompt, tShared } from '@agent-dock/agent-dock-shared';
+import { isSessionOrchestratorActive, summarizeHerderBlockedPrompt, tShared } from '@agent-dock/agent-dock-shared';
+import { degradeMarkdownForLark } from './output-plugins/gen-ui-degrade.js';
 import type { WatchCaseRoutingResolution } from '../assistant/service.js';
 import { classifyQuotaOrRateLimitError, formatRoutingTargetLabel, routingTargetKey } from '../assistant/routing-quota.js';
 import { getActiveServerLocale } from '../locale-service.js';
@@ -1758,12 +1759,12 @@ export function renderLarkCardElements(
         ?? adapter?.trailingHintMarkdown
         ?? `<font color='grey'>${tShared(locale, 'lark.ask.trailingHint')}</font>`;
       finalText = extracted.proseText
-        ? `${safeTruncateLarkMarkdown(degradeRichMarkdownForLark(extracted.proseText, locale), 5_800, '\n…（内容过长，已截断）')}\n\n${hintMd}`
+        ? `${safeTruncateLarkMarkdown(degradeMarkdownForLark(extracted.proseText, locale), 5_800, '\n…（内容过长，已截断）')}\n\n${hintMd}`
         : plugin?.capabilities.interactive === false
           ? tShared(locale, 'lark.declarative.trailingInfoFallback', { name: plugin.name })
           : tShared(locale, 'lark.ask.trailingFallback');
     } else {
-      finalText = safeTruncateLarkMarkdown(degradeRichMarkdownForLark(rawText, locale), 6_000, '\n…（内容过长，已截断）');
+      finalText = safeTruncateLarkMarkdown(degradeMarkdownForLark(rawText, locale), 6_000, '\n…（内容过长，已截断）');
     }
   }
   let activityEntries = finalMessage ? entries.filter(entry => entry !== finalMessage) : entries;
@@ -1873,7 +1874,7 @@ export function renderLarkTrace(events: AgentEvent[], config: Pick<StoredLarkCon
   if (!entries.length) return tShared(locale, 'lark.card.thinkingPlaceholder');
   return entries.map(entry => {
     const data = entry.data;
-    if (entry.type === 'text') return `**Agent**\n\n${degradeRichMarkdownForLark(String(data.text ?? ''), locale)}`;
+    if (entry.type === 'text') return `**Agent**\n\n${degradeMarkdownForLark(String(data.text ?? ''), locale)}`;
     if (entry.type === 'thinking') return `**${tShared(locale, 'lark.card.thinkingShort')}**\n\n> ${String(data.text ?? '').replaceAll('\n', '\n> ')}`;
     if (entry.type === 'tool_call' || entry.type === 'tool_result') return `**工具 · ${data.name ?? 'tool'}** · ${data.status ?? (entry.type === 'tool_result' ? 'completed' : 'running')}${fenced(data.output ?? data.input)}`;
     if (entry.type === 'permission_request') {

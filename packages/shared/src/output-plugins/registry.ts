@@ -1,5 +1,6 @@
 import { askUserQuestionOutputPlugin } from './ask-user-question-plugin.js';
 import { confirmActionOutputPlugin } from './confirm-action-plugin.js';
+import { genUiOutputPlugin } from './gen-ui-plugin.js';
 import { richBlocksOutputPlugin } from './rich-blocks-plugin.js';
 import {
   normalizeOutputPluginId,
@@ -283,7 +284,8 @@ export class OutputPluginRegistry {
 export const BUILTIN_OUTPUT_PLUGINS: ReadonlyArray<OutputPluginDefinition<any, any>> = [
   askUserQuestionOutputPlugin,
   confirmActionOutputPlugin,
-  richBlocksOutputPlugin
+  richBlocksOutputPlugin,
+  genUiOutputPlugin
 ];
 
 export function createDefaultOutputPluginRegistry(): OutputPluginRegistry {

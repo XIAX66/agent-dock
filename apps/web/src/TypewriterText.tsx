@@ -28,7 +28,7 @@ function useAnimatedText(text: string, active: boolean, replay: boolean) {
 }
 
 /** 助手正文。只有正在流式输出时挂光标，历史/最终态与收尾 drain 都不挂。 */
-export const AssistantMarkdown = memo(function AssistantMarkdown({ text, active, replay = false, final = false, animateEnter = true, assistantLabel = 'Agent', sessionId, paperId, paperTitle, paperPath, enableRichBlocks = false }: {
+export const AssistantMarkdown = memo(function AssistantMarkdown({ text, active, replay = false, final = false, animateEnter = true, assistantLabel = 'Agent', sessionId, paperId, paperTitle, paperPath, enableRichBlocks = false, enableGenUi = false, genUiFollowUpDisabled = false, genUiFollowUpDisabledReason, onGenUiFollowUp }: {
   text: string;
   active: boolean;
   /** 首屏 payload 渲染出来的行：已经显示过的文本不重播。 */
@@ -43,6 +43,11 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({ text, active,
   paperPath?: string;
   /** 是否开启 ```metrics / ```steps 结构化渲染（由 `builtin:rich-blocks` 插件开关控制，默认关闭）。 */
   enableRichBlocks?: boolean;
+  /** 是否开启 ```openui / ```a2ui 生成式交互视图（由 `builtin:gen-ui` 插件开关控制，默认关闭）。 */
+  enableGenUi?: boolean;
+  genUiFollowUpDisabled?: boolean;
+  genUiFollowUpDisabledReason?: string;
+  onGenUiFollowUp?: (message: string) => void;
 }) {
   const L = useBi();
   const { revealed, caret, animating, animateUnits } = useAnimatedText(text, active, replay);
@@ -53,9 +58,9 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({ text, active,
     aria-label={final ? L(`${assistantLabel} 最终输出`, `${assistantLabel} final output`) : undefined}
     className={`assistant-output markdown ${animateEnter ? 'ui-timeline-item' : ''} ${final ? 'mb-6 mt-2' : 'mb-4 mt-2'} ${active ? 'min-h-[1.7em]' : ''} max-w-[78ch] text-[15px] leading-[1.7] text-zinc-800 ${caret ? 'ui-typewriter-caret' : ''}`}
   >
-    <MarkdownContent sessionId={sessionId} paperId={paperId} paperTitle={paperTitle} paperPath={paperPath} animateUnits={animateUnits} isStreaming={animating} enableRichBlocks={enableRichBlocks}>{revealed}</MarkdownContent>
+    <MarkdownContent sessionId={sessionId} paperId={paperId} paperTitle={paperTitle} paperPath={paperPath} animateUnits={animateUnits} isStreaming={animating} enableRichBlocks={enableRichBlocks} enableGenUi={enableGenUi} genUiFollowUpDisabled={genUiFollowUpDisabled} genUiFollowUpDisabledReason={genUiFollowUpDisabledReason} onGenUiFollowUp={onGenUiFollowUp}>{revealed}</MarkdownContent>
   </article>;
-}, (prev, next) => prev.text === next.text && prev.active === next.active && prev.replay === next.replay && prev.final === next.final && prev.animateEnter === next.animateEnter && prev.assistantLabel === next.assistantLabel && prev.sessionId === next.sessionId && prev.paperId === next.paperId && prev.paperTitle === next.paperTitle && prev.paperPath === next.paperPath && prev.enableRichBlocks === next.enableRichBlocks);
+}, (prev, next) => prev.text === next.text && prev.active === next.active && prev.replay === next.replay && prev.final === next.final && prev.animateEnter === next.animateEnter && prev.assistantLabel === next.assistantLabel && prev.sessionId === next.sessionId && prev.paperId === next.paperId && prev.paperTitle === next.paperTitle && prev.paperPath === next.paperPath && prev.enableRichBlocks === next.enableRichBlocks && prev.enableGenUi === next.enableGenUi && prev.genUiFollowUpDisabled === next.genUiFollowUpDisabled && prev.genUiFollowUpDisabledReason === next.genUiFollowUpDisabledReason && prev.onGenUiFollowUp === next.onGenUiFollowUp);
 
 /** 思考过程。折叠体里同样走逐字，只在 live 时挂光标。 */
 export const ThinkingMarkdown = memo(function ThinkingMarkdown({ text, active, replay = false, sessionId }: { text: string; active: boolean; replay?: boolean; sessionId: string | undefined }) {
