@@ -674,6 +674,10 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
               hub={hub}
               initialOpenTrace={Boolean(topPush.openTrace)}
               onBack={popPage}
+              onOpenInbox={() => {
+                clearPush();
+                onSelectTab('inbox');
+              }}
               onToast={showToast}
             />
           )}

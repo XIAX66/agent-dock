@@ -147,7 +147,10 @@ import type {
   DecisionInboxSnapshot,
   StewardApplyProposalInput,
   StewardConfigPatch,
+  StewardProposalByFilterInput,
   StewardTriggerMode,
+  StewardWorkstreamFilter,
+  StewardWorkstreamsQueryResult,
   WorkstreamReworkInput,
   WorkstreamsSnapshot
 } from '@agent-dock/agent-dock-shared';
@@ -1955,6 +1958,25 @@ export const api = {
   batchInteract: (sessionId: string, body: { items: BatchInteractionItemInput[]; note?: string; mode?: 'queue' | 'interrupt'; clientMessageId?: string }) =>
     json<BatchInteractionResult>(buildSessionApiUrl(sessionId, '/output-plugins/batch-interact'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   workstreams: () => json<WorkstreamsSnapshot>('/api/copilot-hub/workstreams'),
+  stewardQueryWorkstreams: (filter: StewardWorkstreamFilter = {}) => {
+    const params = new URLSearchParams();
+    if (filter.status) params.set('status', filter.status);
+    if (filter.balls?.length) params.set('balls', filter.balls.join(','));
+    if (filter.minInactiveHours !== undefined) params.set('minInactiveHours', String(filter.minInactiveHours));
+    if (filter.maxInactiveHours !== undefined) params.set('maxInactiveHours', String(filter.maxInactiveHours));
+    if (filter.excludeUnmerged !== undefined) params.set('excludeUnmerged', String(filter.excludeUnmerged));
+    if (filter.unmergedOnly !== undefined) params.set('unmergedOnly', String(filter.unmergedOnly));
+    if (filter.excludeActive !== undefined) params.set('excludeActive', String(filter.excludeActive));
+    if (filter.excludePinned !== undefined) params.set('excludePinned', String(filter.excludePinned));
+    if (filter.titleIncludes?.length) params.set('titleIncludes', filter.titleIncludes.join(','));
+    if (filter.excludeTitleIncludes?.length) params.set('excludeTitleIncludes', filter.excludeTitleIncludes.join(','));
+    if (filter.cwdIncludes?.length) params.set('cwdIncludes', filter.cwdIncludes.join(','));
+    if (filter.excludeCwdIncludes?.length) params.set('excludeCwdIncludes', filter.excludeCwdIncludes.join(','));
+    if (filter.limit !== undefined) params.set('limit', String(filter.limit));
+    if (filter.offset !== undefined) params.set('offset', String(filter.offset));
+    const qs = params.toString();
+    return json<StewardWorkstreamsQueryResult>(`/api/copilot-hub/workstreams/query${qs ? `?${qs}` : ''}`);
+  },
   stewardUpdateConfig: (patch: StewardConfigPatch) => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }),
   stewardSync: () => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/sync', { method: 'POST', timeoutMs: 120_000 }),
   stewardStop: () => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/stop', { method: 'POST' }),
@@ -1963,6 +1985,14 @@ export const api = {
   stewardSetMode: (mode: StewardTriggerMode) => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/mode', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode }) }),
   stewardAddPref: (text: string) => json<WorkstreamsSnapshot>('/api/copilot-hub/steward/prefs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) }),
   stewardDeletePref: (prefId: string) => json<WorkstreamsSnapshot>(`/api/copilot-hub/steward/prefs/${encodeURIComponent(prefId)}`, { method: 'DELETE' }),
+  stewardProposeByFilter: (input: StewardProposalByFilterInput) => json<WorkstreamsSnapshot>(
+    '/api/copilot-hub/steward/proposals/by-filter',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input)
+    }
+  ),
   stewardApplyProposal: (proposalId: string, input: boolean | StewardApplyProposalInput = false) => {
     const body: StewardApplyProposalInput = typeof input === 'boolean' ? { force: input } : input;
     return json<WorkstreamsSnapshot>(`/api/copilot-hub/steward/proposals/${encodeURIComponent(proposalId)}/apply`, {
@@ -1978,6 +2008,10 @@ export const api = {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(comment?.trim() ? { comment: comment.trim() } : {})
     }
+  ),
+  stewardRestoreProposal: (proposalId: string) => json<WorkstreamsSnapshot>(
+    `/api/copilot-hub/steward/proposals/${encodeURIComponent(proposalId)}/restore`,
+    { method: 'POST' }
   ),
   stewardToggleLog: (logId: string) => json<WorkstreamsSnapshot>(`/api/copilot-hub/steward/logs/${encodeURIComponent(logId)}/toggle`, { method: 'POST' }),
   updateWorkstream: (wsId: string, patch: { title?: string; pinned?: boolean }) => json<WorkstreamsSnapshot>(`/api/copilot-hub/workstreams/${encodeURIComponent(wsId)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }),

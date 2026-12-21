@@ -199,6 +199,11 @@ export type StewardLogDiff =
       type: 'archive_sessions';
       proposalId?: string;
       sessionIds: string[];
+    }
+  | {
+      type: 'proposal';
+      proposalId: string;
+      kind: StewardProposalKind;
     };
 
 export interface StewardLogEntry {
@@ -237,6 +242,92 @@ export function isReversibleStewardLog(entry: Pick<StewardLogEntry, 'action' | '
 export type StewardTriggerMode = 'hybrid' | 'event_debounced' | 'periodic_batch' | 'manual_only';
 
 export type StewardProposalKind = 'close_workstreams' | 'reopen_workstreams' | 'rename_workstream' | 'archive_sessions';
+
+/** 服务端确定性筛选条件（供管家批量提案规则展开、分页查询与 0 Token 批量收尾使用）。 */
+export interface StewardWorkstreamFilter {
+  /** 限定状态；在 close_workstreams 提案中默认 'open'，reopen_workstreams 中默认 'done'。 */
+  status?: WorkstreamStatus;
+  /** 限定球权集合（例如 ['ready_to_close']）。 */
+  balls?: WorkstreamBall[];
+  /** 静置时长下限（小时），例如 7 天 = 168。 */
+  minInactiveHours?: number;
+  /** 静置时长上限（小时）。 */
+  maxInactiveHours?: number;
+  /** 排除存在未合入分支的事项。 */
+  excludeUnmerged?: boolean;
+  /** 仅匹配存在未合入分支的事项。 */
+  unmergedOnly?: boolean;
+  /** 排除存在进行中/待处理便签或活跃会话的事项。 */
+  excludeActive?: boolean;
+  /** 排除置顶事项（批量关单筛选默认排除，除非显式传 false）。 */
+  excludePinned?: boolean;
+  /** 标题 / 路径 / 分支需包含其中任一关键词（大小写不敏感）。 */
+  titleIncludes?: string[];
+  /** 标题 / 路径 / 分支不得包含其中任一关键词（大小写不敏感）。 */
+  excludeTitleIncludes?: string[];
+  /** 工作区目录（cwd / title / branch）需包含其中任一关键词。 */
+  cwdIncludes?: string[];
+  /** 工作区目录（cwd / title / branch）需排除其中任一关键词（如「agent-dock 以外」）。 */
+  excludeCwdIncludes?: string[];
+  /** 可选分页上限。 */
+  limit?: number;
+  /** 可选分页偏移。 */
+  offset?: number;
+}
+
+export interface StewardBucketCounts {
+  open: number;
+  readyToClose: number;
+  safeReadyToClose: number;
+  unmerged: number;
+}
+
+export interface StewardWorkspaceSummary extends StewardBucketCounts {
+  workspace: string;
+  olderThan7d: number;
+}
+
+/** 覆盖全量事项的轻量聚合视图（零截断），确保管家在数百条事项下也能掌握全局事实。 */
+export interface StewardCorpusSummary {
+  totalWorkstreams: number;
+  totalOpen: number;
+  totalDone: number;
+  totalMine: number;
+  totalAiWorking: number;
+  totalReadyToClose: number;
+  totalSafeReadyToClose: number;
+  totalUnmerged: number;
+  inactiveBuckets: {
+    olderThan30d: StewardBucketCounts;
+    days7To30: StewardBucketCounts;
+    days2To7: StewardBucketCounts;
+    within48h: StewardBucketCounts;
+  };
+  olderThan: {
+    days3: StewardBucketCounts;
+    days7: StewardBucketCounts;
+    days14: StewardBucketCounts;
+    days30: StewardBucketCounts;
+  };
+  byWorkspace: StewardWorkspaceSummary[];
+}
+
+export interface StewardWorkstreamsQueryResult {
+  total: number;
+  offset: number;
+  limit: number;
+  hasMore: boolean;
+  items: WorkstreamView[];
+  summary: StewardCorpusSummary;
+}
+
+export interface StewardProposalByFilterInput {
+  kind: 'close_workstreams' | 'reopen_workstreams';
+  summary?: string;
+  reason?: string;
+  filter: StewardWorkstreamFilter;
+  archiveLinkedSessions?: boolean;
+}
 
 /** 管家待确认完结/重开/改名提案里，单个目标事项的实时风险与关联元数据。 */
 export interface StewardProposalWorkstreamItem {
@@ -393,6 +484,8 @@ export interface StewardState {
   syncing: boolean;
   lastSyncAt?: string;
   lastError?: string;
+  /** 最近一轮管家结构化指令解析或校验出现异常/丢弃时的非静默诊断提醒（下一轮干净解析后自动清空）。 */
+  lastDirectiveWarning?: string;
   usage: StewardUsageSummary;
   availableAgents: StewardAgentOption[];
 }

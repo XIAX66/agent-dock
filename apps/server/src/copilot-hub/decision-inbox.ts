@@ -43,9 +43,13 @@ function projectStewardProposalCard(proposal: StewardActionProposal, currentTurn
   if (proposal.kind === 'close_workstreams') {
     details.push({ label: '目标事项', value: `${items.length || (proposal.workstreamIds?.length ?? 0)} 项` });
     if (unmergedItems.length > 0) {
+      const preview = unmergedItems
+        .slice(0, 5)
+        .map(item => `${item.title} (${item.branch ?? 'branch'}${item.aheadCount ? ` +${item.aheadCount}` : ''})`)
+        .join('、');
       details.push({
         label: '未合入风险',
-        value: unmergedItems.map(item => `${item.title} (${item.branch ?? 'branch'}${item.aheadCount ? ` +${item.aheadCount}` : ''})`).join('、')
+        value: unmergedItems.length > 5 ? `${preview} 等 ${unmergedItems.length} 项` : preview
       });
     }
     if (activeItems.length > 0) {

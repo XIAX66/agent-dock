@@ -17,20 +17,27 @@ import type {
   StewardAgentOption,
   StewardApplyProposalInput,
   StewardApplyProposalOutcome,
+  StewardBucketCounts,
   StewardConfigPatch,
+  StewardCorpusSummary,
   StewardLogDiff,
   StewardLogEntry,
+  StewardProposalByFilterInput,
   StewardProposalKind,
   StewardProposalWorkstreamItem,
   StewardState,
   StewardTriggerMode,
   StewardUsageSummary,
+  StewardWorkspaceSummary,
+  StewardWorkstreamFilter,
+  StewardWorkstreamsQueryResult,
   WorkstreamBall,
   WorkstreamDeliverable,
   WorkstreamRecord,
   WorkstreamReworkInput,
   WorkstreamReworkOutcome,
   WorkstreamSessionView,
+  WorkstreamStatus,
   WorkstreamTaskView,
   WorkstreamView,
   WorkstreamsSnapshot
@@ -84,6 +91,7 @@ interface PersistedStewardState {
   callsDay: string;
   lastSyncAt?: string;
   lastError?: string;
+  lastDirectiveWarning?: string;
   mode: StewardTriggerMode;
 }
 
@@ -270,65 +278,437 @@ function applyFields(ws: WorkstreamRecord, fields: Partial<WorkstreamRecord>): W
   return next as unknown as WorkstreamRecord;
 }
 
-export interface ParsedStewardDirective {
-  workstreams: Array<{ id: string; progress?: string; next?: string }>;
-  proposals: Array<{
-    kind: StewardProposalKind;
-    summary: string;
-    reason?: string;
-    workstreamIds?: string[];
-    sessionIds?: string[];
-    targetTitle?: string;
-    archiveLinkedSessions?: boolean;
-  }>;
-  preferences: string[];
+export interface StewardDirectiveDiagnostics {
+  hasBlock: boolean;
+  parseError?: string;
+  droppedProposals: Array<{ index: number; reason: string; rawPreview?: string }>;
+  droppedWorkstreams: Array<{ index: number; reason: string }>;
+  warnings: string[];
 }
 
-const VALID_PROPOSAL_KINDS = new Set<StewardProposalKind>([
-  'close_workstreams',
-  'reopen_workstreams',
-  'rename_workstream',
-  'archive_sessions'
+export interface ParsedStewardProposal {
+  kind: StewardProposalKind;
+  summary: string;
+  /** 标记 summary 是否由解析器自动补全（便于规则展开后补充精确数量）。 */
+  summarySynthesized?: boolean;
+  reason?: string;
+  workstreamIds?: string[];
+  sessionIds?: string[];
+  targetTitle?: string;
+  archiveLinkedSessions?: boolean;
+  filter?: StewardWorkstreamFilter;
+}
+
+export interface ParsedStewardDirective {
+  workstreams: Array<{ id: string; progress?: string; next?: string }>;
+  proposals: ParsedStewardProposal[];
+  preferences: string[];
+  /** 仅当存在解析失败、字段告警或条目被丢弃时附带，便于服务端打 log.warn 与 UI 轻提示。 */
+  diagnostics?: StewardDirectiveDiagnostics;
+}
+
+const VALID_WORKSTREAM_BALLS = new Set<WorkstreamBall>([
+  'user_decision',
+  'user_review_merge',
+  'blocked',
+  'ai_working',
+  'ready_to_close',
+  'done'
 ]);
 
-/** 从管家 ACP 回复里提取结构化 `steward-update` 指令块（解析容错，绝不因普通对话抛错）。 */
+const VALID_WORKSTREAM_STATUSES = new Set<WorkstreamStatus>(['open', 'done', 'dismissed']);
+
+const PROPOSAL_KIND_ALIASES: Record<string, StewardProposalKind> = {
+  close_workstreams: 'close_workstreams',
+  close_workstream: 'close_workstreams',
+  batch_close: 'close_workstreams',
+  batch_close_workstreams: 'close_workstreams',
+  close: 'close_workstreams',
+  reopen_workstreams: 'reopen_workstreams',
+  reopen_workstream: 'reopen_workstreams',
+  batch_reopen: 'reopen_workstreams',
+  reopen: 'reopen_workstreams',
+  rename_workstream: 'rename_workstream',
+  rename_workstreams: 'rename_workstream',
+  rename: 'rename_workstream',
+  archive_sessions: 'archive_sessions',
+  archive_session: 'archive_sessions',
+  batch_archive: 'archive_sessions',
+  batch_archive_sessions: 'archive_sessions'
+};
+
+function firstNonEmptyString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+function normalizeProposalKind(raw: unknown): StewardProposalKind | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const key = raw
+    .trim()
+    .replace(/([a-z])([A-Z])/g, '$1_$2')
+    .replace(/[-\s]+/g, '_')
+    .toLowerCase();
+  return PROPOSAL_KIND_ALIASES[key];
+}
+
+function extractIdList(...sources: unknown[]): string[] | undefined {
+  const collected: string[] = [];
+  let sawAny = false;
+  for (const source of sources) {
+    if (source === undefined || source === null) continue;
+    if (typeof source === 'string' && source.trim()) {
+      sawAny = true;
+      collected.push(source.trim());
+      continue;
+    }
+    if (Array.isArray(source)) {
+      sawAny = true;
+      for (const entry of source) {
+        if (typeof entry === 'string' && entry.trim()) {
+          collected.push(entry.trim());
+        } else if (entry && typeof entry === 'object') {
+          const obj = entry as Record<string, unknown>;
+          const id = firstNonEmptyString(obj.id, obj.workstreamId, obj.workstream_id, obj.sessionId, obj.session_id);
+          if (id) collected.push(id);
+        }
+      }
+    }
+  }
+  if (!sawAny) return undefined;
+  return [...new Set(collected)];
+}
+
+function extractStringArray(...sources: unknown[]): string[] | undefined {
+  const out: string[] = [];
+  for (const source of sources) {
+    if (typeof source === 'string' && source.trim()) {
+      out.push(source.trim());
+    } else if (Array.isArray(source)) {
+      for (const item of source) {
+        if (typeof item === 'string' && item.trim()) out.push(item.trim());
+      }
+    }
+  }
+  return out.length > 0 ? [...new Set(out)] : undefined;
+}
+
+function parseOptionalNumber(...values: unknown[]): number | undefined {
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+    if (typeof value === 'string' && value.trim()) {
+      const n = Number(value.trim());
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+  }
+  return undefined;
+}
+
+function parseOptionalBool(...values: unknown[]): boolean | undefined {
+  for (const value of values) {
+    if (typeof value === 'boolean') return value;
+    if (value === 'true') return true;
+    if (value === 'false') return false;
+  }
+  return undefined;
+}
+
+export function normalizeWorkstreamFilter(raw: unknown): StewardWorkstreamFilter | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const filter: StewardWorkstreamFilter = {};
+
+  const status = firstNonEmptyString(obj.status)?.toLowerCase() as WorkstreamStatus | undefined;
+  if (status && VALID_WORKSTREAM_STATUSES.has(status)) filter.status = status;
+
+  const rawBalls = extractStringArray(obj.balls, obj.ball);
+  if (rawBalls) {
+    const balls = rawBalls
+      .map(b => b.replace(/[-\s]+/g, '_').toLowerCase() as WorkstreamBall)
+      .filter(b => VALID_WORKSTREAM_BALLS.has(b));
+    if (balls.length > 0) filter.balls = [...new Set(balls)];
+  }
+
+  const minHours = parseOptionalNumber(obj.minInactiveHours, obj.min_inactive_hours, obj.olderThanHours, obj.older_than_hours, obj.inactiveHoursGte);
+  const minDays = parseOptionalNumber(obj.olderThanDays, obj.older_than_days, obj.minInactiveDays, obj.min_inactive_days, obj.inactiveDaysGte, obj.inactiveDays);
+  if (minHours !== undefined) filter.minInactiveHours = minHours;
+  else if (minDays !== undefined) filter.minInactiveHours = Math.round(minDays * 24);
+
+  const maxHours = parseOptionalNumber(obj.maxInactiveHours, obj.max_inactive_hours, obj.newerThanHours, obj.newer_than_hours);
+  const maxDays = parseOptionalNumber(obj.maxInactiveDays, obj.max_inactive_days, obj.newerThanDays, obj.newer_than_days);
+  if (maxHours !== undefined) filter.maxInactiveHours = maxHours;
+  else if (maxDays !== undefined) filter.maxInactiveHours = Math.round(maxDays * 24);
+
+  const safeOnly = parseOptionalBool(obj.safeOnly, obj.safe_only);
+  const unmergedRaw = parseOptionalBool(obj.unmerged);
+  const excludeUnmerged = parseOptionalBool(obj.excludeUnmerged, obj.exclude_unmerged, obj.noUnmerged, obj.no_unmerged);
+  const unmergedOnly = parseOptionalBool(obj.unmergedOnly, obj.unmerged_only);
+  if (excludeUnmerged === true || unmergedRaw === false || safeOnly === true) filter.excludeUnmerged = true;
+  if (unmergedOnly === true || unmergedRaw === true) filter.unmergedOnly = true;
+
+  const excludeActive = parseOptionalBool(obj.excludeActive, obj.exclude_active, obj.noActive, obj.no_active);
+  if (excludeActive === true || safeOnly === true) filter.excludeActive = true;
+
+  const excludePinned = parseOptionalBool(obj.excludePinned, obj.exclude_pinned);
+  if (excludePinned !== undefined) filter.excludePinned = excludePinned;
+
+  const titleIncludes = extractStringArray(obj.titleIncludes, obj.title_includes, obj.includeKeywords, obj.include_keywords, obj.keywords);
+  if (titleIncludes) filter.titleIncludes = titleIncludes;
+  const excludeTitleIncludes = extractStringArray(obj.excludeTitleIncludes, obj.exclude_title_includes, obj.excludeKeywords, obj.exclude_keywords);
+  if (excludeTitleIncludes) filter.excludeTitleIncludes = excludeTitleIncludes;
+
+  const cwdIncludes = extractStringArray(obj.cwdIncludes, obj.cwd_includes, obj.workspaceIncludes, obj.workspace_includes, obj.projectIncludes, obj.project_includes, obj.projects);
+  if (cwdIncludes) filter.cwdIncludes = cwdIncludes;
+  const excludeCwdIncludes = extractStringArray(
+    obj.excludeCwdIncludes,
+    obj.exclude_cwd_includes,
+    obj.excludeWorkspaceIncludes,
+    obj.exclude_workspace_includes,
+    obj.excludeProjectIncludes,
+    obj.exclude_project_includes,
+    obj.excludeProjects,
+    obj.exclude_projects
+  );
+  if (excludeCwdIncludes) filter.excludeCwdIncludes = excludeCwdIncludes;
+
+  const limit = parseOptionalNumber(obj.limit);
+  if (limit !== undefined && limit > 0) filter.limit = Math.min(5000, Math.floor(limit));
+  const offset = parseOptionalNumber(obj.offset);
+  if (offset !== undefined && offset >= 0) filter.offset = Math.floor(offset);
+
+  return Object.keys(filter).length > 0 ? filter : undefined;
+}
+
+function parseLenientJson(raw: string): { value?: unknown; error?: string; recovered?: boolean } {
+  const cleaned = raw.replace(/^\uFEFF/, '').trim();
+  try {
+    return { value: JSON.parse(cleaned) };
+  } catch (firstError) {
+    // 宽容恢复常见模型尾逗号错误（如 `[1, 2,]` / `{"a": 1,}`）
+    const withoutTrailingCommas = cleaned.replace(/,\s*([}\]])/g, '$1');
+    if (withoutTrailingCommas !== cleaned) {
+      try {
+        return { value: JSON.parse(withoutTrailingCommas), recovered: true };
+      } catch {
+        // fall through to original error
+      }
+    }
+    return { error: firstError instanceof Error ? firstError.message : String(firstError) };
+  }
+}
+
+function synthesizeProposalSummary(
+  kind: StewardProposalKind,
+  opts: { workstreamIds?: string[]; sessionIds?: string[]; targetTitle?: string; filter?: StewardWorkstreamFilter }
+): string {
+  if (kind === 'close_workstreams') {
+    if (opts.workstreamIds?.length) return `建议完结 ${opts.workstreamIds.length} 个事项`;
+    if (opts.filter?.minInactiveHours && opts.filter.minInactiveHours >= 24) {
+      const days = Math.round(opts.filter.minInactiveHours / 24);
+      return `按规则批量完结超过 ${days} 天未动的事项`;
+    }
+    return opts.filter ? '按筛选规则批量完结事项' : '建议完结事项';
+  }
+  if (kind === 'reopen_workstreams') {
+    if (opts.workstreamIds?.length) return `建议重新打开 ${opts.workstreamIds.length} 个事项`;
+    return opts.filter ? '按筛选规则重新打开事项' : '建议重新打开事项';
+  }
+  if (kind === 'rename_workstream') {
+    return opts.targetTitle ? `建议重命名为「${shortTitle(opts.targetTitle, 40)}」` : '建议重命名事项';
+  }
+  return opts.sessionIds?.length ? `建议归档 ${opts.sessionIds.length} 条会话` : '建议归档关联会话';
+}
+
+function extractDirectiveRawBlock(text: string): { raw?: string; explicit: boolean } {
+  const matches = [...text.matchAll(/```([^\n`]*)\r?\n([\s\S]*?)```/g)];
+  if (matches.length === 0) return { explicit: false };
+
+  // 1. 优先取最后一个显式标记为 steward-update 的代码块（避免模型在前文引用示例块）
+  const explicitBlocks = matches.filter(m => /steward-update/i.test(m[1] ?? ''));
+  if (explicitBlocks.length > 0) {
+    const chosen = explicitBlocks[explicitBlocks.length - 1]!;
+    return { raw: chosen[2]?.trim(), explicit: true };
+  }
+
+  // 2. 回退到普通 ```json 代码块：倒序寻找包含管家协议字段的 JSON 块
+  const jsonBlocks = matches.filter(m => {
+    const info = (m[1] ?? '').trim();
+    return info === '' || /^json\b/i.test(info);
+  });
+  for (let i = jsonBlocks.length - 1; i >= 0; i--) {
+    const body = jsonBlocks[i]![2]?.trim();
+    if (!body) continue;
+    const attempt = parseLenientJson(body);
+    if (attempt.value && typeof attempt.value === 'object' && !Array.isArray(attempt.value)) {
+      const obj = attempt.value as Record<string, unknown>;
+      if ('workstreams' in obj || 'proposals' in obj || 'preferences' in obj || 'actions' in obj) {
+        return { raw: body, explicit: false };
+      }
+    }
+  }
+
+  // 3. 若普通 json 块语法损坏但文本明显包含管家协议关键词，也视为指令块以便暴露诊断错误而非静默吞掉
+  for (let i = jsonBlocks.length - 1; i >= 0; i--) {
+    const body = jsonBlocks[i]![2]?.trim();
+    if (body && /"(?:proposals|close_workstreams|reopen_workstreams|rename_workstream|archive_sessions|workstreamIds|workstream_ids)"/.test(body)) {
+      return { raw: body, explicit: true };
+    }
+  }
+
+  return { explicit: false };
+}
+
+/** 从管家 ACP 回复里提取结构化 `steward-update` 指令块（宽容字段归一化 + 非静默诊断）。 */
 export function parseStewardDirective(text: string): ParsedStewardDirective {
   const empty: ParsedStewardDirective = { workstreams: [], proposals: [], preferences: [] };
   if (!text?.trim()) return empty;
-  const fenced = /```(?:json\s+steward-update|steward-update|json)\s*\n([\s\S]*?)\n```/i.exec(text);
-  const raw = fenced?.[1]?.trim();
+
+  const { raw, explicit } = extractDirectiveRawBlock(text);
   if (!raw) return empty;
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const workstreams = Array.isArray(parsed.workstreams)
-      ? parsed.workstreams
-          .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && typeof (item as Record<string, unknown>).id === 'string')
-          .map(item => ({
-            id: String(item.id),
-            ...(typeof item.progress === 'string' && item.progress.trim() ? { progress: shortTitle(item.progress, 90) } : {}),
-            ...(typeof item.next === 'string' && item.next.trim() ? { next: shortTitle(item.next, 70) } : {})
-          }))
-      : [];
-    const proposals = Array.isArray(parsed.proposals)
-      ? parsed.proposals
-          .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && VALID_PROPOSAL_KINDS.has(item.kind as StewardProposalKind) && typeof item.summary === 'string' && Boolean(item.summary.trim()))
-          .map(item => ({
-            kind: item.kind as StewardProposalKind,
-            summary: shortTitle(String(item.summary), 120),
-            ...(typeof item.reason === 'string' && item.reason.trim() ? { reason: shortTitle(item.reason, 200) } : {}),
-            ...(Array.isArray(item.workstreamIds) ? { workstreamIds: item.workstreamIds.filter((id): id is string => typeof id === 'string') } : {}),
-            ...(Array.isArray(item.sessionIds) ? { sessionIds: item.sessionIds.filter((id): id is string => typeof id === 'string') } : {}),
-            ...(typeof item.targetTitle === 'string' && item.targetTitle.trim() ? { targetTitle: shortTitle(item.targetTitle, 80) } : {}),
-            ...(item.archiveLinkedSessions === true ? { archiveLinkedSessions: true } : {})
-          }))
-      : [];
-    const preferences = Array.isArray(parsed.preferences)
-      ? parsed.preferences.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())).map(item => item.trim().slice(0, 400))
-      : [];
-    return { workstreams, proposals, preferences };
-  } catch {
+
+  const diagnostics: StewardDirectiveDiagnostics = {
+    hasBlock: true,
+    droppedProposals: [],
+    droppedWorkstreams: [],
+    warnings: []
+  };
+
+  const jsonResult = parseLenientJson(raw);
+  if (jsonResult.error !== undefined || jsonResult.value === undefined) {
+    diagnostics.parseError = jsonResult.error ?? 'Invalid JSON';
+    diagnostics.warnings.push(`steward-update JSON 解析失败：${shortTitle(diagnostics.parseError, 120)}`);
+    return { ...empty, diagnostics };
+  }
+
+  let parsed: Record<string, unknown>;
+  if (Array.isArray(jsonResult.value)) {
+    // 兼容模型偶尔直接输出提案数组的情况
+    parsed = { proposals: jsonResult.value };
+  } else if (jsonResult.value && typeof jsonResult.value === 'object') {
+    parsed = jsonResult.value as Record<string, unknown>;
+  } else {
+    if (explicit) {
+      diagnostics.parseError = 'steward-update 顶层不是 JSON 对象';
+      diagnostics.warnings.push(diagnostics.parseError);
+      return { ...empty, diagnostics };
+    }
     return empty;
   }
+
+  const rawWorkstreams = Array.isArray(parsed.workstreams)
+    ? parsed.workstreams
+    : Array.isArray(parsed.updates)
+      ? parsed.updates
+      : [];
+  const workstreams: ParsedStewardDirective['workstreams'] = [];
+  rawWorkstreams.forEach((rawItem, index) => {
+    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+      diagnostics.droppedWorkstreams.push({ index, reason: '条目不是对象' });
+      diagnostics.warnings.push(`第 ${index + 1} 条 workstream 更新格式无效，已跳过`);
+      return;
+    }
+    const item = rawItem as Record<string, unknown>;
+    const id = firstNonEmptyString(item.id, item.workstreamId, item.workstream_id);
+    if (!id) {
+      diagnostics.droppedWorkstreams.push({ index, reason: '缺少有效 id' });
+      diagnostics.warnings.push(`第 ${index + 1} 条 workstream 更新缺少 id，已跳过`);
+      return;
+    }
+    const progress = firstNonEmptyString(item.progress, item.statusText, item.status_text);
+    const next = firstNonEmptyString(item.next, item.nextAction, item.next_action);
+    workstreams.push({
+      id,
+      ...(progress ? { progress: shortTitle(progress, 90) } : {}),
+      ...(next ? { next: shortTitle(next, 70) } : {})
+    });
+  });
+
+  const rawProposals = Array.isArray(parsed.proposals)
+    ? parsed.proposals
+    : Array.isArray(parsed.actions)
+      ? parsed.actions
+      : [];
+  const proposals: ParsedStewardProposal[] = [];
+  rawProposals.forEach((rawItem, index) => {
+    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+      diagnostics.droppedProposals.push({ index, reason: '条目不是对象' });
+      diagnostics.warnings.push(`第 ${index + 1} 条提案格式无效，已跳过`);
+      return;
+    }
+    const item = rawItem as Record<string, unknown>;
+    const rawKind = item.kind ?? item.type ?? item.action;
+    const kind = normalizeProposalKind(rawKind);
+    if (!kind) {
+      const preview = shortTitle(JSON.stringify(item), 100);
+      diagnostics.droppedProposals.push({
+        index,
+        reason: `无法识别的提案类型 kind=${String(rawKind ?? '')}`,
+        rawPreview: preview
+      });
+      diagnostics.warnings.push(`第 ${index + 1} 条提案类型「${String(rawKind ?? '空')}」无法识别，已跳过`);
+      return;
+    }
+
+    const workstreamIds = extractIdList(
+      item.workstreamIds,
+      item.workstream_ids,
+      item.ids,
+      item.targets,
+      item.items,
+      item.workstreamId,
+      item.workstream_id
+    );
+    const sessionIds = extractIdList(
+      item.sessionIds,
+      item.session_ids,
+      item.sessionId,
+      item.session_id
+    );
+    const filter = normalizeWorkstreamFilter(item.filter ?? item.selector ?? item.criteria ?? item.where);
+    const targetTitle = firstNonEmptyString(item.targetTitle, item.target_title, item.newTitle, item.new_title);
+    const reason = firstNonEmptyString(item.reason, item.description, item.rationale, item.details, item.note);
+    const archiveLinkedSessions = parseOptionalBool(item.archiveLinkedSessions, item.archive_linked_sessions) === true;
+    const explicitSummary = firstNonEmptyString(item.summary, item.title, item.label, item.name, item.headline);
+    const summary = explicitSummary ?? synthesizeProposalSummary(kind, {
+      ...(workstreamIds ? { workstreamIds } : {}),
+      ...(sessionIds ? { sessionIds } : {}),
+      ...(targetTitle ? { targetTitle } : {}),
+      ...(filter ? { filter } : {})
+    });
+
+    proposals.push({
+      kind,
+      summary: shortTitle(summary, 120),
+      ...(!explicitSummary ? { summarySynthesized: true } : {}),
+      ...(reason ? { reason: shortTitle(reason, 200) } : {}),
+      ...(workstreamIds?.length ? { workstreamIds } : {}),
+      ...(sessionIds?.length ? { sessionIds } : {}),
+      ...(targetTitle ? { targetTitle: shortTitle(targetTitle, 80) } : {}),
+      ...(archiveLinkedSessions ? { archiveLinkedSessions: true } : {}),
+      ...(filter ? { filter } : {})
+    });
+  });
+
+  const preferences = Array.isArray(parsed.preferences)
+    ? parsed.preferences
+        .map(item => (typeof item === 'string' ? item.trim() : item && typeof item === 'object' ? firstNonEmptyString((item as Record<string, unknown>).text, (item as Record<string, unknown>).rule) : undefined))
+        .filter((item): item is string => Boolean(item))
+        .map(item => item.slice(0, 400))
+    : [];
+
+  const hasIssues = Boolean(diagnostics.parseError)
+    || diagnostics.droppedProposals.length > 0
+    || diagnostics.droppedWorkstreams.length > 0
+    || diagnostics.warnings.length > 0;
+
+  return {
+    workstreams,
+    proposals,
+    preferences,
+    ...(hasIssues ? { diagnostics } : {})
+  };
 }
 
 export function buildStewardSystemPrompt(): string {
@@ -336,21 +716,32 @@ export function buildStewardSystemPrompt(): string {
     '你是 AgentDock 的独立「看板管家」（Board Steward），运行在受控的托管 ACP 会话中。',
     '',
     '【职责与红线】',
-    '1. 你负责梳理事项总览（Workstreams）、解释每个事项的真实进展与下一步建议、并主动识别可收尾事项或执行用户的自然语言筛选/批量收尾指令（例如「帮我完结掉 agent-dock 以外的事项」「把已合入且超过 2 天没动的事项都收尾」）。',
+    '1. 你负责梳理事项总览（Workstreams）、解释每个事项的真实进展与下一步建议、并主动识别可收尾事项或执行用户的自然语言筛选/批量收尾指令（例如「帮我完结掉 agent-dock 以外的事项」「所有 7 天以前的都可以关掉」「把已合入且超过 2 天没动的事项都收尾」）。',
     '2. 严禁修改任何业务代码、严禁执行 git 写操作（commit/checkout/merge/push 等）、严禁派发侧边会话、严禁代答用户询问卡。',
     '3. Agentic 完结与默认确认原则：完结是你可以主动发起的 Agentic 动作，但默认必须经用户确认放行（绝不可静默直接完结或声称已关闭）。通过 `proposals` 产出结构化待确认卡片后，它会自动同步进入「管家抽屉」「事项总览」与「待拍板（决策收件箱）」；用户确认后由服务端真正执行完结、记录可一键撤销的审计日志，并把执行回执写回本会话。',
     '4. 风险透明：筛选目标时务必逐项检查 `unmerged`（未合入分支）、`aheadCount`、`activeTaskCount`、`activeSessionCount` 与 `inactiveHours`，把风险明确写入中文说明和提案 `reason`。',
-    '5. 你的思考过程与回复都会实时展示给用户：请保持透明、简洁、有理有据，不要照抄冗长日志。',
+    '5. 大规模事项全量处理（防截断）：当快照里 `truncated: true` 或进行中事项较多，且用户要求按时间、状态或目录批量清理（如「所有 7 天以前的都可以关掉」「全部可收尾事项收尾」「完结 agent-dock 以外的事项」）时，**务必在 `proposals` 条目中使用 `filter` 规则字段**，由服务端在全部 `totalOpen` 个事项上确定性全量筛选并生成提案，切勿只列出快照里展开的前几十条 ID。',
+    '6. 你的思考过程与回复都会实时展示给用户：请保持透明、简洁、有理有据，不要照抄冗长日志。',
     '',
-    '【可选结构化输出协议】',
+    '【可选结构化输出协议（字段名请严格对齐示例：`summary` / `next` / `workstreamIds` / `filter`）】',
     '在面向用户的简明中文说明之后，如需更新事项人话进展或发起待用户确认的 Agentic 动作，请附带一个 ```json steward-update 代码块：',
     '```json steward-update',
     '{',
     '  "workstreams": [{ "id": "ws_xxx", "progress": "不超过70字的人话进展", "next": "不超过50字的下一步建议（AI推进中时留空）" }],',
-    '  "proposals": [{ "kind": "close_workstreams|reopen_workstreams|rename_workstream|archive_sessions", "summary": "一句清晰的建议标题", "reason": "筛选依据与风险提示", "workstreamIds": ["ws_xxx"], "sessionIds": ["ses_xxx"], "targetTitle": "可选新标题", "archiveLinkedSessions": false }],',
+    '  "proposals": [{',
+    '    "kind": "close_workstreams|reopen_workstreams|rename_workstream|archive_sessions",',
+    '    "summary": "一句清晰的建议标题（必填，请用 summary 字段）",',
+    '    "reason": "筛选依据与风险提示",',
+    '    "workstreamIds": ["ws_xxx"],',
+    '    "filter": { "balls": ["ready_to_close"], "olderThanDays": 7, "excludeUnmerged": true, "excludeActive": true, "excludeCwdIncludes": ["agent-dock"] },',
+    '    "sessionIds": ["ses_xxx"],',
+    '    "targetTitle": "可选新标题",',
+    '    "archiveLinkedSessions": false',
+    '  }],',
     '  "preferences": ["可选：用户新提出的长期整理偏好"]',
     '}',
-    '```'
+    '```',
+    '说明：`filter` 为可选字段，支持 `balls`、`olderThanDays`（或 `minInactiveHours`）、`maxInactiveDays`、`excludeUnmerged`、`unmergedOnly`、`excludeActive`、`excludePinned`、`titleIncludes`、`excludeTitleIncludes`、`cwdIncludes`、`excludeCwdIncludes`。服务端会将 `filter` 与 `workstreamIds` 合并去重后在全量 SQLite 事项上展开。'
   ].join('\n');
 }
 
@@ -434,6 +825,7 @@ export class BoardStewardService {
       callsDay: today(),
       ...(stored.lastSyncAt ? { lastSyncAt: stored.lastSyncAt } : {}),
       ...(stored.lastError ? { lastError: stored.lastError } : {}),
+      ...(stored.lastDirectiveWarning ? { lastDirectiveWarning: stored.lastDirectiveWarning } : {}),
       mode: stored.mode ?? 'hybrid'
     };
   }
@@ -537,6 +929,7 @@ export class BoardStewardService {
     if (enablingMaster || enablingAutoTrack) {
       state.confirmedAt = state.confirmedAt ?? now();
       delete state.lastError;
+      delete state.lastDirectiveWarning;
     }
 
     // 更换 Agent 时安全归档旧托管会话，下一轮自动按新 Agent 启动；未换 Agent 时对在线会话热切模型/思考深度。
@@ -822,15 +1215,228 @@ export class BoardStewardService {
     }
   }
 
-  private buildPromptWorkstreamFacts(ws: WorkstreamView) {
+  private workstreamMetrics(ws: WorkstreamView) {
     const unmergedDeliverable = ws.deliverables.find(d => d.unmerged);
     const activeTaskCount = ws.tasks.filter(t => t.state === 'running' || t.state === 'review' || t.state === 'needs_user').length;
     const activeSessionCount = ws.sessions.filter(s =>
       s.state === 'starting' || s.state === 'thinking' || s.state === 'running_tool' || s.state === 'interrupting' || s.state === 'waiting_for_permission'
     ).length;
-    const archivableSessionCount = this.archivableSessionsOf(ws).length;
     const inactiveMs = Date.now() - Date.parse(ws.lastActivityAt);
     const inactiveHours = Number.isFinite(inactiveMs) ? Math.max(0, Math.round(inactiveMs / 3_600_000)) : 0;
+    const unmerged = Boolean(unmergedDeliverable);
+    const isSafeReadyToClose = ws.status === 'open'
+      && ws.ball === 'ready_to_close'
+      && !unmerged
+      && activeTaskCount === 0
+      && activeSessionCount === 0
+      && !ws.pinned;
+    const cleanCwd = ws.cwd?.replace(/[/\\]+$/, '') ?? '';
+    const workspace = cleanCwd ? (cleanCwd.split(/[/\\]/).filter(Boolean).pop() ?? cleanCwd) : '未指定工作区';
+    return {
+      unmergedDeliverable,
+      unmerged,
+      aheadCount: unmergedDeliverable?.aheadCount ?? 0,
+      activeTaskCount,
+      activeSessionCount,
+      inactiveHours,
+      inactiveDays: Math.floor(inactiveHours / 24),
+      isSafeReadyToClose,
+      workspace
+    };
+  }
+
+  private emptyBucketCounts(): StewardBucketCounts {
+    return { open: 0, readyToClose: 0, safeReadyToClose: 0, unmerged: 0 };
+  }
+
+  private addToBucket(bucket: StewardBucketCounts, ws: WorkstreamView, m: ReturnType<BoardStewardService['workstreamMetrics']>) {
+    bucket.open += 1;
+    if (ws.ball === 'ready_to_close') bucket.readyToClose += 1;
+    if (m.isSafeReadyToClose) bucket.safeReadyToClose += 1;
+    if (m.unmerged) bucket.unmerged += 1;
+  }
+
+  /** 覆盖全量 SQLite 事项的轻量聚合统计（零截断），为管家梳理与大规模批量收尾提供全局事实。 */
+  buildCorpusSummary(views: readonly WorkstreamView[]): StewardCorpusSummary {
+    const inactiveBuckets = {
+      olderThan30d: this.emptyBucketCounts(),
+      days7To30: this.emptyBucketCounts(),
+      days2To7: this.emptyBucketCounts(),
+      within48h: this.emptyBucketCounts()
+    };
+    const olderThan = {
+      days3: this.emptyBucketCounts(),
+      days7: this.emptyBucketCounts(),
+      days14: this.emptyBucketCounts(),
+      days30: this.emptyBucketCounts()
+    };
+    const workspaceMap = new Map<string, StewardWorkspaceSummary>();
+    let totalOpen = 0;
+    let totalDone = 0;
+    let totalMine = 0;
+    let totalAiWorking = 0;
+    let totalReadyToClose = 0;
+    let totalSafeReadyToClose = 0;
+    let totalUnmerged = 0;
+
+    for (const ws of views) {
+      if (ws.status !== 'open') {
+        if (ws.status === 'done') totalDone += 1;
+        continue;
+      }
+      totalOpen += 1;
+      const m = this.workstreamMetrics(ws);
+      if (ws.ball === 'user_decision' || ws.ball === 'user_review_merge' || ws.ball === 'blocked') totalMine += 1;
+      else if (ws.ball === 'ai_working') totalAiWorking += 1;
+      else if (ws.ball === 'ready_to_close') totalReadyToClose += 1;
+      if (m.isSafeReadyToClose) totalSafeReadyToClose += 1;
+      if (m.unmerged) totalUnmerged += 1;
+
+      if (m.inactiveHours >= 30 * 24) this.addToBucket(inactiveBuckets.olderThan30d, ws, m);
+      else if (m.inactiveHours >= 7 * 24) this.addToBucket(inactiveBuckets.days7To30, ws, m);
+      else if (m.inactiveHours >= 2 * 24) this.addToBucket(inactiveBuckets.days2To7, ws, m);
+      else this.addToBucket(inactiveBuckets.within48h, ws, m);
+
+      if (m.inactiveHours >= 3 * 24) this.addToBucket(olderThan.days3, ws, m);
+      if (m.inactiveHours >= 7 * 24) this.addToBucket(olderThan.days7, ws, m);
+      if (m.inactiveHours >= 14 * 24) this.addToBucket(olderThan.days14, ws, m);
+      if (m.inactiveHours >= 30 * 24) this.addToBucket(olderThan.days30, ws, m);
+
+      let entry = workspaceMap.get(m.workspace);
+      if (!entry) {
+        entry = { workspace: m.workspace, ...this.emptyBucketCounts(), olderThan7d: 0 };
+        workspaceMap.set(m.workspace, entry);
+      }
+      this.addToBucket(entry, ws, m);
+      if (m.inactiveHours >= 7 * 24) entry.olderThan7d += 1;
+    }
+
+    const byWorkspace = [...workspaceMap.values()]
+      .sort((a, b) => b.open - a.open || a.workspace.localeCompare(b.workspace))
+      .slice(0, 15);
+
+    return {
+      totalWorkstreams: views.length,
+      totalOpen,
+      totalDone,
+      totalMine,
+      totalAiWorking,
+      totalReadyToClose,
+      totalSafeReadyToClose,
+      totalUnmerged,
+      inactiveBuckets,
+      olderThan,
+      byWorkspace
+    };
+  }
+
+  /** 服务端确定性筛选引擎：在全量事项上按球权 / 静置时长 / 未合入分支 / 活跃态 / 目录与关键词精确筛选（无 25/35 截断）。 */
+  matchWorkstreamsByFilter(
+    views: readonly WorkstreamView[],
+    filter: StewardWorkstreamFilter,
+    defaultStatus?: WorkstreamStatus
+  ): WorkstreamView[] {
+    const targetStatus = filter.status ?? defaultStatus;
+    const ballSet = filter.balls?.length ? new Set(filter.balls) : undefined;
+    const titleInc = filter.titleIncludes?.map(s => s.toLowerCase()).filter(Boolean);
+    const titleExc = filter.excludeTitleIncludes?.map(s => s.toLowerCase()).filter(Boolean);
+    const cwdInc = filter.cwdIncludes?.map(s => s.toLowerCase()).filter(Boolean);
+    const cwdExc = filter.excludeCwdIncludes?.map(s => s.toLowerCase()).filter(Boolean);
+
+    const matched = views.filter(ws => {
+      if (targetStatus && ws.status !== targetStatus) return false;
+      if (ballSet && !ballSet.has(ws.ball)) return false;
+      if (filter.excludePinned && ws.pinned) return false;
+      const m = this.workstreamMetrics(ws);
+      if (filter.minInactiveHours !== undefined && m.inactiveHours < filter.minInactiveHours) return false;
+      if (filter.maxInactiveHours !== undefined && m.inactiveHours > filter.maxInactiveHours) return false;
+      if (filter.excludeUnmerged && m.unmerged) return false;
+      if (filter.unmergedOnly && !m.unmerged) return false;
+      if (filter.excludeActive && (m.activeTaskCount > 0 || m.activeSessionCount > 0)) return false;
+      const haystack = `${ws.title} ${ws.cwd ?? ''} ${ws.branch ?? ''}`.toLowerCase();
+      if (titleInc?.length && !titleInc.some(kw => haystack.includes(kw))) return false;
+      if (titleExc?.length && titleExc.some(kw => haystack.includes(kw))) return false;
+      if (cwdInc?.length && !cwdInc.some(kw => haystack.includes(kw))) return false;
+      if (cwdExc?.length && cwdExc.some(kw => haystack.includes(kw))) return false;
+      return true;
+    });
+
+    // 若按静置时长清理，优先最陈旧项；否则置顶优先、最近活跃优先
+    matched.sort((a, b) => (
+      filter.minInactiveHours !== undefined
+        ? a.lastActivityAt.localeCompare(b.lastActivityAt)
+        : Number(b.pinned) - Number(a.pinned) || b.lastActivityAt.localeCompare(a.lastActivityAt)
+    ));
+    return matched;
+  }
+
+  /** 分页条件查询接口（0 Token）：供前端或外部工具查询数百条历史事项及全局汇总。 */
+  queryWorkstreams(filter: StewardWorkstreamFilter = {}): StewardWorkstreamsQueryResult {
+    const snap = this.snapshot();
+    const summary = this.buildCorpusSummary(snap.workstreams);
+    const allMatched = this.matchWorkstreamsByFilter(snap.workstreams, filter);
+    const offset = Math.max(0, Math.floor(filter.offset ?? 0));
+    const limit = Math.min(500, Math.max(1, Math.floor(filter.limit ?? 50)));
+    const items = allMatched.slice(offset, offset + limit);
+    return {
+      total: allMatched.length,
+      offset,
+      limit,
+      hasMore: offset + items.length < allMatched.length,
+      items,
+      summary
+    };
+  }
+
+  /** 0 Token 服务端确定性规则提案：绝不自动关闭，而是生成完整可逐项勾选确认的待确认提案（同步进「待拍板」）。 */
+  async proposeByFilter(input: StewardProposalByFilterInput): Promise<WorkstreamsSnapshot> {
+    if (this.deps.listSessions) {
+      const sessions = await Promise.resolve(this.deps.listSessions()).catch(() => []);
+      this.cachedSessions = new Map(sessions.map(session => [session.id, session]));
+    }
+    const snap = this.snapshot();
+    const defaultStatus: WorkstreamStatus = input.kind === 'reopen_workstreams' ? 'done' : 'open';
+    const matched = this.matchWorkstreamsByFilter(snap.workstreams, input.filter, defaultStatus);
+    const limited = input.filter.limit ? matched.slice(0, input.filter.limit) : matched;
+    if (limited.length === 0) {
+      throw new RuntimeError('STEWARD_FILTER_NO_MATCH', '当前筛选条件未匹配到任何可操作事项', 400);
+    }
+    const validWsIds = limited.map(ws => ws.id);
+    const summary = input.summary?.trim()
+      ? shortTitle(input.summary.trim(), 120)
+      : input.kind === 'reopen_workstreams'
+        ? `按筛选规则重新打开 ${validWsIds.length} 个事项`
+        : input.filter.minInactiveHours && input.filter.minInactiveHours >= 24
+          ? `批量完结 ${validWsIds.length} 个超过 ${Math.round(input.filter.minInactiveHours / 24)} 天未动的事项`
+          : `批量完结 ${validWsIds.length} 个符合条件的可收尾事项`;
+
+    const existingPending = this.deps.store.listProposals(50).filter(item => item.status === 'pending');
+    const targetKey = `${input.kind}:${[...validWsIds].sort().join(',')}:`;
+    const alreadyPending = existingPending.some(item =>
+      `${item.kind}:${[...(item.workstreamIds ?? [])].sort().join(',')}:${[...(item.sessionIds ?? [])].sort().join(',')}` === targetKey
+    );
+    if (!alreadyPending) {
+      const added = this.deps.store.addProposal({
+        kind: input.kind,
+        summary,
+        ...(input.reason?.trim() ? { reason: shortTitle(input.reason.trim(), 200) } : { reason: `服务端已按条件在全部 ${snap.workstreams.length} 个事项中精确筛选出 ${validWsIds.length} 项，请逐项核查后确认执行。` }),
+        workstreamIds: validWsIds,
+        ...(input.archiveLinkedSessions ? { archiveLinkedSessions: true } : {})
+      });
+      this.log({
+        action: 'propose_action',
+        summary: `提出待确认建议：「${summary}」`,
+        actor: 'steward',
+        diff: { type: 'proposal', proposalId: added.id, kind: added.kind }
+      });
+      this.changed();
+    }
+    return this.snapshotWithModel();
+  }
+
+  private buildPromptWorkstreamFacts(ws: WorkstreamView) {
+    const m = this.workstreamMetrics(ws);
+    const archivableSessionCount = this.archivableSessionsOf(ws).length;
     return {
       id: ws.id,
       title: ws.title,
@@ -839,17 +1445,61 @@ export class BoardStewardService {
       stage: ws.stage,
       cwd: ws.cwd ?? '',
       branch: ws.branch ?? '',
-      unmerged: Boolean(unmergedDeliverable),
-      aheadCount: unmergedDeliverable?.aheadCount ?? 0,
-      activeTaskCount,
-      activeSessionCount,
+      unmerged: m.unmerged,
+      aheadCount: m.aheadCount,
+      activeTaskCount: m.activeTaskCount,
+      activeSessionCount: m.activeSessionCount,
       archivableSessionCount,
       lastActivityAt: ws.lastActivityAt,
-      inactiveHours,
+      inactiveHours: m.inactiveHours,
       tasks: ws.tasks.map(t => ({ id: t.id, title: t.title, state: t.state, outcome: t.outcome ?? '' })),
       sessions: ws.sessions.map(s => ({ id: s.id, title: s.title, state: s.state, cwd: s.cwd })),
       pendingCards: ws.pendingCards.map(c => c.title)
     };
+  }
+
+  private buildCompactWorkstreamIndexItem(ws: WorkstreamView) {
+    const m = this.workstreamMetrics(ws);
+    return {
+      id: ws.id,
+      title: shortTitle(ws.title, 36),
+      ball: ws.ball,
+      inactiveDays: m.inactiveDays,
+      unmerged: m.unmerged,
+      ...(m.activeTaskCount + m.activeSessionCount > 0 ? { active: true } : {}),
+      workspace: m.workspace
+    };
+  }
+
+  /** 对进行中事项做优先级排序：高优先（轮到你/未合入/活跃/近期）+ 匹配用户提问关键词的项排在详情窗口靠前位置。 */
+  private prioritizeOpenViews(openViews: readonly WorkstreamView[], userQuery?: string): WorkstreamView[] {
+    const queryTokens = userQuery ? tokenize(userQuery) : undefined;
+    const mentionsOld = Boolean(userQuery && /(天前|天以前|以前|过期|陈旧|久|stale|older|days?)/i.test(userQuery));
+    const mentionsReady = Boolean(userQuery && /(收尾|完结|关掉|关闭|清理|close|ready|clean)/i.test(userQuery));
+    const ballPriority = (ball: WorkstreamBall) => {
+      if (ball === 'blocked') return 5;
+      if (ball === 'user_decision' || ball === 'user_review_merge') return 4;
+      if (ball === 'ai_working') return 3;
+      if (ball === 'ready_to_close') return mentionsReady ? 6 : 2;
+      return 1;
+    };
+    return [...openViews].sort((a, b) => {
+      const ma = this.workstreamMetrics(a);
+      const mb = this.workstreamMetrics(b);
+      const score = (ws: WorkstreamView, m: ReturnType<BoardStewardService['workstreamMetrics']>) => {
+        let s = ballPriority(ws.ball) * 10;
+        if (ws.pinned) s += 15;
+        if (m.unmerged) s += 8;
+        if (mentionsOld && m.inactiveHours >= 7 * 24) s += 25;
+        if (queryTokens && queryTokens.size > 0) {
+          const hay = `${ws.title} ${ws.cwd ?? ''} ${ws.branch ?? ''}`;
+          const sim = overlap(hay, userQuery!).shared;
+          s += sim * 12;
+        }
+        return s;
+      };
+      return score(b, mb) - score(a, ma) || b.lastActivityAt.localeCompare(a.lastActivityAt);
+    });
   }
 
   private buildSyncPrompt(trigger: string, openWorkstreams: WorkstreamRecord[]): string {
@@ -860,50 +1510,113 @@ export class BoardStewardService {
         .filter(item => item.status === 'pending' && item.kind === 'close_workstreams')
         .flatMap(item => item.workstreamIds ?? [])
     );
-    const items = openWorkstreams.slice(0, 25).map(ws => {
-      const view = snap.workstreams.find(item => item.id === ws.id);
-      return view ? this.buildPromptWorkstreamFacts(view) : {
-        id: ws.id,
-        title: ws.title,
-        status: ws.status,
-        ball: ws.ball,
-        stage: ws.stage,
-        cwd: ws.cwd ?? '',
-        branch: ws.branch ?? '',
-        unmerged: ws.deliverables.some(d => d.unmerged),
-        lastActivityAt: ws.lastActivityAt
-      };
-    });
+    const summary = this.buildCorpusSummary(snap.workstreams);
+    const viewById = new Map(snap.workstreams.map(item => [item.id, item]));
+    const openViews = openWorkstreams
+      .map(ws => viewById.get(ws.id))
+      .filter((view): view is WorkstreamView => Boolean(view));
+    const ordered = this.prioritizeOpenViews(openViews);
+    const DETAILED_LIMIT = 25;
+    const COMPACT_INDEX_LIMIT = 100;
+    const detailed = ordered.slice(0, DETAILED_LIMIT).map(ws => this.buildPromptWorkstreamFacts(ws));
+    const compactIndex = ordered.slice(DETAILED_LIMIT, DETAILED_LIMIT + COMPACT_INDEX_LIMIT).map(ws => this.buildCompactWorkstreamIndexItem(ws));
+    const omittedCount = Math.max(0, ordered.length - detailed.length - compactIndex.length);
+    const truncated = omittedCount > 0;
+
     return [
       `请基于以下最新双源快照执行一次看板梳理（触发源：${trigger}）。`,
+      `当前共有 ${summary.totalOpen} 个进行中事项（其中 ${summary.totalReadyToClose} 个可收尾，${summary.totalSafeReadyToClose} 个安全可收尾且无未合入分支，${summary.totalUnmerged} 个含未合入分支）。`,
       '1) 简要列出你发现的关键进展、阻塞或需关注事项；',
-      '2) 若需优化人话进展或下一步建议，请输出 ```json steward-update 代码块；无需修改的事项可省略。',
+      '2) 若需优化人话进展或下一步建议，请输出 ```json steward-update 代码块（`workstreams` 用 `id`/`progress`/`next`，`proposals` 用 `kind`/`summary`/`reason`/`workstreamIds`/`filter`）；无需修改的事项可省略。',
       '3) 若发现 `ball === "ready_to_close"` 且无未合入分支、也尚未在 `已有待确认完结提案的事项ID` 中的可收尾事项（或符合用户持久偏好的收尾目标），请主动放入 `proposals`（`kind: "close_workstreams"`）等待用户一键确认执行，严禁静默自行完结。',
+      ...(truncated || summary.totalSafeReadyToClose > DETAILED_LIMIT
+        ? ['4) 注意：当前事项数量超过单屏详情上限（已附全量聚合统计 `overview` 与轻量索引）。如需对全部可收尾/陈旧事项发起批量收尾，请在提案中使用 `filter` 规则（例如 `{ "balls": ["ready_to_close"], "excludeUnmerged": true, "excludeActive": true }`），服务端将在全部进行中事项上确定性全量展开，切勿遗漏。']
+        : []),
       '',
       '当前快照（JSON）：',
-      JSON.stringify({ 持久偏好: prefs, 已有待确认完结提案的事项ID: [...pendingProposedIds], 进行中事项: items }, null, 2)
+      JSON.stringify({
+        totalOpen: summary.totalOpen,
+        totalReadyToClose: summary.totalReadyToClose,
+        totalSafeReadyToClose: summary.totalSafeReadyToClose,
+        totalUnmerged: summary.totalUnmerged,
+        truncated,
+        shownDetailedCount: detailed.length,
+        shownCompactIndexCount: compactIndex.length,
+        omittedCount,
+        overview: summary,
+        持久偏好: prefs,
+        已有待确认完结提案的事项ID: [...pendingProposedIds].slice(0, 60),
+        已有待确认完结提案的事项总数: pendingProposedIds.size,
+        进行中事项详情: detailed,
+        ...(compactIndex.length > 0 ? { 其余进行中事项索引: compactIndex } : {})
+      }, null, 2)
     ].join('\n');
   }
 
   private buildChatContextPrompt(userMessage: string): string {
     const snap = this.snapshot();
     const prefs = snap.prefs.slice(0, 15).map(pref => pref.text);
-    const items = snap.workstreams.slice(0, 35).map(ws => this.buildPromptWorkstreamFacts(ws));
+    const summary = this.buildCorpusSummary(snap.workstreams);
+    const openViews = snap.workstreams.filter(ws => ws.status === 'open');
+    const doneViews = snap.workstreams.filter(ws => ws.status === 'done');
+    const orderedOpen = this.prioritizeOpenViews(openViews, userMessage);
+    const DETAILED_LIMIT = 35;
+    const COMPACT_INDEX_LIMIT = 120;
+    const detailedOpen = orderedOpen.slice(0, DETAILED_LIMIT).map(ws => this.buildPromptWorkstreamFacts(ws));
+    const compactIndex = orderedOpen.slice(DETAILED_LIMIT, DETAILED_LIMIT + COMPACT_INDEX_LIMIT).map(ws => this.buildCompactWorkstreamIndexItem(ws));
+    const omittedCount = Math.max(0, orderedOpen.length - detailedOpen.length - compactIndex.length);
+    const truncated = omittedCount > 0;
+    const mentionsDone = /(重开|恢复|已完结|已关闭|reopen|done|closed)/i.test(userMessage);
+    const recentDone = mentionsDone
+      ? [...doneViews]
+          .sort((a, b) => (b.closedAt ?? b.updatedAt).localeCompare(a.closedAt ?? a.updatedAt))
+          .slice(0, 25)
+          .map(ws => this.buildPromptWorkstreamFacts(ws))
+      : [];
+    const pendingProposals = snap.proposals
+      .filter(item => item.status === 'pending')
+      .map(item => ({ id: item.id, kind: item.kind, summary: item.summary, count: item.workstreamIds?.length ?? item.sessionIds?.length ?? 0 }));
+
     return [
       `用户对看板管家下达指令：「${userMessage}」`,
+      `全量统计：共 ${summary.totalOpen} 件进行中（${summary.totalReadyToClose} 件可收尾 / ${summary.totalSafeReadyToClose} 件安全可收尾 / ${summary.totalUnmerged} 件未合入分支 / ${summary.olderThan.days7.open} 件超过 7 天未动），另有 ${summary.totalDone} 件已完结。`,
       '',
-      '请先向用户说明你的筛选逻辑、逐项核查结果（明确指出每个候选事项的未合入分支/进行中任务/静置时长风险）与匹配到的具体事项/会话；',
-      '如果用户要求完结、批量收尾、重开、改名或归档会话，请务必在 ```json steward-update 代码块的 `proposals` 字段中给出精确的 `workstreamIds`（只包含符合条件的未完结事项）或 `sessionIds`，由用户在管家抽屉或「待拍板」一键勾选确认后由服务端自动执行（严禁声称已直接关闭）。',
+      '请先向用户说明你的筛选逻辑、全量核查结果（明确指出总数、未合入分支/进行中任务/静置时长风险）与候选范围；',
+      '如果用户要求完结、批量收尾、重开、改名或归档会话，请务必在 ```json steward-update 代码块的 `proposals` 字段中使用标准键名 `kind`、`summary`、`reason`、`workstreamIds`（和/或 `filter`）或 `sessionIds`，由用户在管家抽屉或「待拍板」一键勾选确认后由服务端自动执行（严禁声称已直接关闭）。',
+      ...(truncated || openViews.length > DETAILED_LIMIT
+        ? [
+            `重要：当前共有 ${summary.totalOpen} 件进行中事项，快照详情仅展示前 ${detailedOpen.length} 条${compactIndex.length ? ` + ${compactIndex.length} 条轻量索引` : ''}${truncated ? `（仍有 ${omittedCount} 条未展开，` + '`truncated: true`' + '）' : ''}。`,
+            '若用户要求按时间、状态或目录批量清理（例如「所有 7 天以前的都可以关掉」「全部可收尾事项都收尾」「完结 agent-dock 以外的事项」），请务必在 `proposals` 中传入 `filter` 规则（如 `{ "olderThanDays": 7, "balls": ["ready_to_close"], "excludeUnmerged": true }`），服务端会在全量 SQLite 事项上确定性筛选并生成完整提案，绝不会漏掉未展开的历史事项！'
+          ]
+        : []),
       '如果用户明确要求顺手归档/清理关联普通会话，可在提案中设置 `"archiveLinkedSessions": true`。',
       '如果用户的指令包含长期整理规则，也可写入 `preferences`。',
       '',
       '当前事项与偏好快照（JSON）：',
-      JSON.stringify({ 持久偏好: prefs, 全部事项: items }, null, 2)
+      JSON.stringify({
+        totalOpen: summary.totalOpen,
+        totalDone: summary.totalDone,
+        totalReadyToClose: summary.totalReadyToClose,
+        totalSafeReadyToClose: summary.totalSafeReadyToClose,
+        totalUnmerged: summary.totalUnmerged,
+        truncated,
+        shownDetailedCount: detailedOpen.length,
+        shownCompactIndexCount: compactIndex.length,
+        omittedCount,
+        overview: summary,
+        持久偏好: prefs,
+        已有待确认提案: pendingProposals,
+        进行中事项详情: detailedOpen,
+        ...(compactIndex.length > 0 ? { 其余进行中事项索引: compactIndex } : {}),
+        ...(recentDone.length > 0 ? { 最近已完结事项: recentDone } : {})
+      }, null, 2)
     ].join('\n');
   }
 
   private applyDirective(directive: ParsedStewardDirective) {
     const store = this.deps.store;
+    const warnings: string[] = [...(directive.diagnostics?.warnings ?? [])];
+
     for (const item of directive.workstreams) {
       const ws = store.getWorkstream(item.id);
       if (!ws || ws.status !== 'open') continue;
@@ -917,10 +1630,19 @@ export class BoardStewardService {
       store.saveWorkstream(next);
     }
 
+    const snapViews = directive.proposals.some(p => Boolean(p.filter)) ? this.snapshot().workstreams : [];
     const existingPending = store.listProposals(50).filter(item => item.status === 'pending');
     for (const proposal of directive.proposals) {
+      let combinedWsIds = proposal.workstreamIds ? [...proposal.workstreamIds] : [];
+      if (proposal.filter && (proposal.kind === 'close_workstreams' || proposal.kind === 'reopen_workstreams')) {
+        const defaultStatus: WorkstreamStatus = proposal.kind === 'reopen_workstreams' ? 'done' : 'open';
+        const matched = this.matchWorkstreamsByFilter(snapViews, proposal.filter, defaultStatus);
+        const limited = proposal.filter.limit ? matched.slice(0, proposal.filter.limit) : matched;
+        combinedWsIds = [...combinedWsIds, ...limited.map(ws => ws.id)];
+      }
+
       // 过滤有效 ID，避免空提案或把已完结事项重复塞进完结提案
-      const dedupedWsIds = proposal.workstreamIds ? [...new Set(proposal.workstreamIds)] : undefined;
+      const dedupedWsIds = combinedWsIds.length > 0 ? [...new Set(combinedWsIds)] : undefined;
       const validWsIds = dedupedWsIds?.filter(id => {
         const ws = store.getWorkstream(id);
         if (!ws) return false;
@@ -933,9 +1655,26 @@ export class BoardStewardService {
         (proposal.kind === 'close_workstreams' || proposal.kind === 'reopen_workstreams' || proposal.kind === 'rename_workstream')
         && (!validWsIds || validWsIds.length === 0)
       ) {
+        warnings.push(`提案「${proposal.summary}」未匹配到任何可操作的目标事项，已跳过`);
         continue;
       }
-      if (proposal.kind === 'archive_sessions' && (!validSessionIds || validSessionIds.length === 0)) continue;
+      if (proposal.kind === 'rename_workstream' && !proposal.targetTitle) {
+        warnings.push(`改名提案「${proposal.summary}」缺少新标题 targetTitle，已跳过`);
+        continue;
+      }
+      if (proposal.kind === 'archive_sessions' && (!validSessionIds || validSessionIds.length === 0)) {
+        warnings.push(`归档会话提案「${proposal.summary}」未包含有效会话 ID，已跳过`);
+        continue;
+      }
+
+      // 若 summary 是解析器自动补全且 filter 展开了具体数量，补齐精确数量便于用户审阅
+      const finalSummary = proposal.summarySynthesized && validWsIds?.length
+        ? proposal.kind === 'close_workstreams'
+          ? `建议完结 ${validWsIds.length} 个事项`
+          : proposal.kind === 'reopen_workstreams'
+            ? `建议重新打开 ${validWsIds.length} 个事项`
+            : proposal.summary
+        : proposal.summary;
 
       // 去重：同类型且完全相同目标集合的 pending 提案不重复堆叠
       const targetKey = `${proposal.kind}:${[...(validWsIds ?? [])].sort().join(',')}:${[...(validSessionIds ?? [])].sort().join(',')}`;
@@ -946,7 +1685,7 @@ export class BoardStewardService {
 
       const added = store.addProposal({
         kind: proposal.kind,
-        summary: proposal.summary,
+        summary: finalSummary,
         ...(proposal.reason ? { reason: proposal.reason } : {}),
         ...(validWsIds?.length ? { workstreamIds: validWsIds } : {}),
         ...(validSessionIds?.length ? { sessionIds: validSessionIds } : {}),
@@ -956,8 +1695,9 @@ export class BoardStewardService {
       existingPending.push(added);
       this.log({
         action: 'propose_action',
-        summary: `提出待确认建议：「${proposal.summary}」`,
-        actor: 'steward'
+        summary: `提出待确认建议：「${finalSummary}」`,
+        actor: 'steward',
+        diff: { type: 'proposal', proposalId: added.id, kind: added.kind }
       });
     }
 
@@ -967,6 +1707,22 @@ export class BoardStewardService {
       store.addPref(prefText);
       existingPrefs.add(prefText);
       this.log({ action: 'correction', summary: `「${prefText}」已写入持久偏好，换代后继续遵守。`, actor: 'steward' });
+    }
+
+    const state = this.readState();
+    if (warnings.length > 0) {
+      const compactWarning = warnings.slice(0, 3).join('；') + (warnings.length > 3 ? `（另有 ${warnings.length - 3} 条）` : '');
+      state.lastDirectiveWarning = compactWarning;
+      this.writeState(state);
+      this.deps.log?.warn(`看板管家指令解析/校验提醒：${warnings.join(' | ')}`);
+      this.log({
+        action: 'directive_warning',
+        summary: compactWarning,
+        actor: 'steward'
+      });
+    } else if (state.lastDirectiveWarning) {
+      delete state.lastDirectiveWarning;
+      this.writeState(state);
     }
   }
 
@@ -1314,7 +2070,7 @@ export class BoardStewardService {
         || (unmerged && !ws.deliverables.some(item => item.unmerged));
       if (milestone) {
         const summary = next.completionProposed && !ws.completionProposed
-          ? '关联便签与会话都已结束，提议完结——完结要等你确认。'
+          ? '关联便签与会话都已结束（自动状态提示）：可在此直接确认完结，或在待确认提案中批量收尾。'
           : unmerged && !ws.deliverables.some(item => item.unmerged)
             ? `发现 ${git!.branch} 还有 ${git!.ahead} 个提交未合入 ${git!.defaultBranch}。`
             : `阶段更新为「${stage}」${userTurn ? '，球在你这边' : ''}。`;
@@ -1558,32 +2314,35 @@ export class BoardStewardService {
       const sessionsToArchive = new Set<string>();
       const shouldArchiveLinked = opts.archiveLinkedSessions ?? proposal.archiveLinkedSessions ?? false;
 
-      for (const wsId of targetIds) {
-        const ws = this.deps.store.getWorkstream(wsId);
-        if (!ws || ws.status !== 'open') continue;
-        const before = pick(ws, TRACKED_FIELDS);
-        const next: WorkstreamRecord = {
-          ...ws,
-          status: 'done',
-          ball: 'done',
-          stage: '已完结',
-          nextAction: '',
-          completionProposed: false,
-          closedAt: now(),
-          closedBy: 'user'
-        };
-        delete next.stalledSince;
-        this.deps.store.saveWorkstream(next);
-        diffs.push({ workstreamId: ws.id, before, after: pick(next, TRACKED_FIELDS) });
-        closedWorkstreamIds.push(ws.id);
-        closedTitles.push(ws.title);
-        if (shouldArchiveLinked) {
-          const view = viewById.get(ws.id);
-          if (view) {
-            for (const sid of this.archivableSessionsOf(view)) sessionsToArchive.add(sid);
+      const closedAt = now();
+      this.deps.store.transaction(() => {
+        for (const wsId of targetIds) {
+          const ws = this.deps.store.getWorkstream(wsId);
+          if (!ws || ws.status !== 'open') continue;
+          const before = pick(ws, TRACKED_FIELDS);
+          const next: WorkstreamRecord = {
+            ...ws,
+            status: 'done',
+            ball: 'done',
+            stage: '已完结',
+            nextAction: '',
+            completionProposed: false,
+            closedAt,
+            closedBy: 'user'
+          };
+          delete next.stalledSince;
+          this.deps.store.saveWorkstream(next);
+          diffs.push({ workstreamId: ws.id, before, after: pick(next, TRACKED_FIELDS) });
+          closedWorkstreamIds.push(ws.id);
+          closedTitles.push(ws.title);
+          if (shouldArchiveLinked) {
+            const view = viewById.get(ws.id);
+            if (view) {
+              for (const sid of this.archivableSessionsOf(view)) sessionsToArchive.add(sid);
+            }
           }
         }
-      }
+      });
 
       if (shouldArchiveLinked && this.deps.archiveSession && sessionsToArchive.size > 0) {
         for (const sid of sessionsToArchive) {
@@ -1614,12 +2373,14 @@ export class BoardStewardService {
       });
       auditLogId = entry.id;
 
+      const previewTitles = closedTitles.slice(0, 20);
       const receiptLines = [
-        `已按你的确认完成 Agentic 完结（提案：${proposal.summary}）：`,
-        ...closedTitles.map(title => `- 已完结：${title}`),
+        `已按你的确认完成 Agentic 完结（提案：${proposal.summary}，共 ${closedTitles.length} 项）：`,
+        ...previewTitles.map(title => `- 已完结：${title}`),
+        ...(closedTitles.length > previewTitles.length ? [`- …以及其余 ${closedTitles.length - previewTitles.length} 个事项`] : []),
         ...(skippedWorkstreamIds.length > 0 ? [`- 未勾选保留（仍保持进行中）：${skippedWorkstreamIds.length} 项`] : []),
         ...(archivedSessionIds.length > 0 ? [`- 联动归档已结束普通会话：${archivedSessionIds.length} 条`] : []),
-        ...(unmergedTargets.length > 0 ? [`- 风险确认：已显式放行未合入分支（${unmergedTargets.map(u => u.branch).join('、')}）`] : []),
+        ...(unmergedTargets.length > 0 ? [`- 风险确认：已显式放行未合入分支（${unmergedTargets.slice(0, 10).map(u => u.branch).join('、')}${unmergedTargets.length > 10 ? ` 等 ${unmergedTargets.length} 条` : ''}）`] : []),
         ...(opts.comment?.trim() ? [`- 你的附言：${opts.comment.trim()}`] : []),
         '全部变更已写入可撤销审计记录，随时可在「变更记录」一键恢复。'
       ];
@@ -1913,11 +2674,13 @@ export class BoardStewardService {
       const ws = this.requireWorkstream(diff.workstreamId);
       store.saveWorkstream(applyFields(ws, undo ? diff.before : diff.after));
     } else if (diff.type === 'batch_close') {
-      for (const item of diff.workstreams) {
-        const ws = store.getWorkstream(item.workstreamId);
-        if (!ws) continue;
-        store.saveWorkstream(applyFields(ws, undo ? item.before : item.after));
-      }
+      store.transaction(() => {
+        for (const item of diff.workstreams) {
+          const ws = store.getWorkstream(item.workstreamId);
+          if (!ws) continue;
+          store.saveWorkstream(applyFields(ws, undo ? item.before : item.after));
+        }
+      });
       for (const sid of diff.archivedSessionIds ?? []) {
         if (undo) {
           await this.deps.unarchiveSession?.(sid).catch(() => undefined);
@@ -2048,7 +2811,7 @@ export class BoardStewardService {
           pendingCards: ws.cardIds.map(key => ({ ...splitCardKey(key), title: cardTitles[key] ?? '' }))
         };
       });
-    const logs = store.listLogs(60).map(entry => (entry.diff?.type === 'ignore' && restore[entry.id]
+    const logs = store.listLogs(80).map(entry => (entry.diff?.type === 'ignore' && restore[entry.id]
       ? { ...entry, diff: { ...entry.diff, workstreamId: restore[entry.id] } }
       : entry));
     const steward: StewardState = {
@@ -2074,11 +2837,12 @@ export class BoardStewardService {
       syncing: this.syncing,
       ...(state.lastSyncAt ? { lastSyncAt: state.lastSyncAt } : {}),
       ...(state.lastError ? { lastError: state.lastError } : {}),
+      ...(state.lastDirectiveWarning ? { lastDirectiveWarning: state.lastDirectiveWarning } : {}),
       usage: EMPTY_USAGE,
       availableAgents: []
     };
     const workstreamsById = new Map(workstreams.map(ws => [ws.id, ws]));
-    const proposals = store.listProposals(20).map(item => this.enrichProposal(item, workstreamsById));
+    const proposals = store.listProposals(50).map(item => this.enrichProposal(item, workstreamsById));
     return {
       workstreams,
       steward,

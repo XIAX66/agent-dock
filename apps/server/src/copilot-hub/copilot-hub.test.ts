@@ -1006,6 +1006,306 @@ describe('看板管家 BoardStewardService', () => {
     expect(parsed.workstreams).toEqual([{ id: 'ws_1', progress: '推进中' }]);
     expect(parsed.proposals).toHaveLength(1);
     expect(parsed.preferences).toEqual(['中文回复']);
+    expect(parsed.diagnostics).toBeUndefined();
+  });
+
+  it('Issue #139：parseStewardDirective 宽容兼容 title/nextAction/蛇形字段与缺省 summary，且不静默吞掉异常块', () => {
+    // 1. 兼容 title、nextAction、workstream_ids、close_workstream 单数别名、尾逗号及多代码块取最后一个 steward-update
+    const reply = [
+      '先看一个普通示例：',
+      '```json',
+      '{"note": "ignore me"}',
+      '```',
+      '以下是真正指令：',
+      '```json steward-update',
+      '{',
+      '  "workstreams": [{"workstream_id": "ws_1", "progress": "已验证", "nextAction": "合入 main",}],',
+      '  "proposals": [',
+      '    {"kind": "close_workstream", "title": "完结 7 天前的旧事项", "description": "全部已结束", "workstream_ids": ["ws_1", {"id": "ws_2"}], "archive_linked_sessions": true},',
+      '    {"type": "closeWorkstreams", "filter": {"ball": "ready_to_close", "olderThanDays": 7, "excludeUnmerged": true, "excludeProjects": ["agent-dock"]},}',
+      '  ],',
+      '  "preferences": [{"text": "7天前无分支事项优先收尾"}]',
+      '}',
+      '```'
+    ].join('\n');
+    const parsed = parseStewardDirective(reply);
+    expect(parsed.diagnostics).toBeUndefined();
+    expect(parsed.workstreams).toEqual([{ id: 'ws_1', progress: '已验证', next: '合入 main' }]);
+    expect(parsed.proposals).toHaveLength(2);
+    expect(parsed.proposals[0]).toMatchObject({
+      kind: 'close_workstreams',
+      summary: '完结 7 天前的旧事项',
+      reason: '全部已结束',
+      workstreamIds: ['ws_1', 'ws_2'],
+      archiveLinkedSessions: true
+    });
+    expect(parsed.proposals[1]).toMatchObject({
+      kind: 'close_workstreams',
+      summarySynthesized: true,
+      filter: {
+        balls: ['ready_to_close'],
+        minInactiveHours: 168,
+        excludeUnmerged: true,
+        excludeCwdIncludes: ['agent-dock']
+      }
+    });
+    expect(parsed.preferences).toEqual(['7天前无分支事项优先收尾']);
+
+    // 2. JSON 损坏时保留可观测 diagnostics，不静默返回空
+    const broken = parseStewardDirective('说明\n```json steward-update\n{"proposals": [{"kind": "close_workstreams"\n```');
+    expect(broken.proposals).toEqual([]);
+    expect(broken.diagnostics?.hasBlock).toBe(true);
+    expect(broken.diagnostics?.parseError).toBeTruthy();
+    expect(broken.diagnostics?.warnings.length).toBeGreaterThan(0);
+
+    // 3. 未知提案 kind 与缺 id 的 workstream 记录在 dropped 诊断中，同批次合法提案仍保留
+    const mixed = parseStewardDirective([
+      '```json steward-update',
+      JSON.stringify({
+        workstreams: [{ progress: '缺少 id' }, { id: 'ws_ok', nextAction: '下一步' }],
+        proposals: [
+          { kind: 'destroy_world', title: '无效动作' },
+          { kind: 'close_workstreams', title: '合法提案', workstreamIds: ['ws_ok'] }
+        ]
+      }),
+      '```'
+    ].join('\n'));
+    expect(mixed.workstreams).toEqual([{ id: 'ws_ok', next: '下一步' }]);
+    expect(mixed.proposals).toHaveLength(1);
+    expect(mixed.proposals[0]!.summary).toBe('合法提案');
+    expect(mixed.diagnostics?.droppedProposals).toHaveLength(1);
+    expect(mixed.diagnostics?.droppedWorkstreams).toHaveLength(1);
+  });
+
+  it('Issue #139：模型输出 title 字段的 close_workstreams 提案稳定入库并联动待拍板；异常指令留痕 warn 与 UI 提醒', async () => {
+    const tasks = [
+      assistantTask({ id: 'atask_alias_1', title: '历史巡检脚本整理', state: 'closed', outcome: 'accepted' })
+    ];
+    let targetWsId = '';
+    const warn = vi.fn();
+    const mock = mockAcpAdapter();
+    let mode: 'alias' | 'broken' | 'clean' = 'alias';
+    mock.sendTurn.mockImplementation(async () => {
+      if (mode === 'broken') {
+        return { taskId: 't_broken', status: 'completed', text: '处理中\n```json steward-update\n{"proposals":[{"kind":"close_workstreams",\n```' };
+      }
+      if (mode === 'alias') {
+        return {
+          taskId: 't_alias',
+          status: 'completed',
+          text: `已整理完成。\n\n\`\`\`json steward-update\n${JSON.stringify({
+            workstreams: [{ id: targetWsId, nextAction: '确认即可完结' }],
+            proposals: [{ kind: 'close_workstreams', title: '收尾 1 个历史巡检事项', workstream_ids: [targetWsId] }]
+          })}\n\`\`\``
+        };
+      }
+      return { taskId: 't_clean', status: 'completed', text: '一切正常。' };
+    });
+
+    const { outputPlugins } = harness([]);
+    const hub = new CopilotHubService({
+      databaseUrl: ':memory:',
+      outputPlugins,
+      listSessionTasks: async () => [],
+      listAssistantTasks: () => tasks,
+      mainSessionId: () => undefined,
+      acp: mock.adapter,
+      log: { warn }
+    });
+    cleanups.push(() => hub.stop());
+    await hub.steward.updateConfig({ enabled: true, confirmed: true });
+
+    // 首次同步只建事项（使用 clean 响应）
+    mode = 'clean';
+    const first = await hub.steward.sync('manual');
+    targetWsId = first.workstreams[0]!.id;
+
+    // 1. 模型用 title + workstream_ids + nextAction → 不再静默丢弃，稳定进 proposals、待拍板与关联 proposalId 的审计日志
+    mode = 'alias';
+    const chatted = await hub.steward.chat('把历史巡检收尾');
+    expect(chatted.proposals).toHaveLength(1);
+    const prop = chatted.proposals[0]!;
+    expect(prop).toMatchObject({ kind: 'close_workstreams', status: 'pending', summary: '收尾 1 个历史巡检事项', workstreamIds: [targetWsId] });
+    expect(chatted.workstreams[0]!.nextAction).toBe('确认即可完结');
+    const actionLog = chatted.logs.find(l => l.action === 'propose_action');
+    expect(actionLog?.diff).toEqual({ type: 'proposal', proposalId: prop.id, kind: 'close_workstreams' });
+    const inboxSnap = await hub.inbox.snapshot(GLOBAL_DECISION_INBOX_SESSION_ID);
+    expect(inboxSnap.active.some(card => card.instanceId === prop.id && card.pluginId === STEWARD_PROPOSAL_PLUGIN_ID)).toBe(true);
+
+    // 2. JSON 损坏时：记 log.warn + 写 directive_warning 审计日志 + 暴露 lastDirectiveWarning
+    mode = 'broken';
+    const afterBroken = await hub.steward.chat('再来一次');
+    expect(warn).toHaveBeenCalled();
+    expect(afterBroken.steward.lastDirectiveWarning).toContain('JSON 解析失败');
+    expect(afterBroken.logs.some(l => l.action === 'directive_warning')).toBe(true);
+
+    // 3. 下一轮干净解析后自动清除 lastDirectiveWarning
+    mode = 'clean';
+    const afterClean = await hub.steward.chat('确认状态');
+    expect(afterClean.steward.lastDirectiveWarning).toBeUndefined();
+  });
+
+  it('Issue #139：突破 25/35 硬截断，支持 300+ 历史事项全量统计、按条件批量提案、一键确认与原子撤销', async () => {
+    const store = new CopilotHubStore(':memory:');
+    const nowMs = Date.now();
+    const oldIso = new Date(nowMs - 14 * 86_400_000).toISOString();
+    const recentIso = new Date(nowMs - 12 * 3_600_000).toISOString();
+    const liveTasks: AssistantTask[] = [];
+
+    // 预置 40 条早期已完结事项（验证不会被早期的 done 事项挤占快照窗口）
+    for (let i = 0; i < 40; i++) {
+      store.createWorkstream({
+        id: `ws_done_${i}`,
+        title: `早期已完结事项 ${i}`,
+        status: 'done',
+        ball: 'done',
+        stage: '已完结',
+        createdAt: new Date(nowMs - (60 - i * 0.1) * 86_400_000).toISOString(),
+        lastActivityAt: oldIso,
+        closedAt: oldIso,
+        closedBy: 'user'
+      });
+    }
+    // 预置 160 条超过 7 天未动的安全可收尾事项（跨越 25 / 35 / 100 阈值）
+    for (let i = 0; i < 160; i++) {
+      store.createWorkstream({
+        id: `ws_old_safe_${i}`,
+        title: `陈旧历史任务 ${i}`,
+        status: 'open',
+        ball: 'ready_to_close',
+        stage: '建议完结',
+        cwd: i % 2 === 0 ? '/workspace/side-notes' : '/workspace/legacy-tools',
+        completionProposed: true,
+        lastActivityAt: oldIso
+      });
+    }
+    // 预置 8 条超过 7 天但有未合入分支的风险事项（通过 git probe 保持真实未合入分支事实）
+    const gitMap: Record<string, GitInfo> = {};
+    for (let i = 0; i < 8; i++) {
+      const cwd = `/workspace/unmerged-old-${i}`;
+      gitMap[cwd] = wtGit(`feat/old-${i}`, 2);
+      store.createWorkstream({
+        id: `ws_old_unmerged_${i}`,
+        title: `未合入旧分支 ${i}`,
+        status: 'open',
+        ball: 'user_review_merge',
+        stage: '合入 main',
+        cwd,
+        branch: `feat/old-${i}`,
+        deliverables: [{ kind: 'branch', label: `feat/old-${i}`, unmerged: true, aheadCount: 2 }],
+        lastActivityAt: oldIso
+      });
+    }
+    // 预置 12 条最近活跃的 agent-dock 事项（前 6 条绑定运行中便签，后 6 条可收尾）
+    for (let i = 0; i < 12; i++) {
+      const wsId = `ws_recent_${i}`;
+      store.createWorkstream({
+        id: wsId,
+        title: `agent-dock 新需求 ${i}`,
+        status: 'open',
+        ball: i < 6 ? 'ai_working' : 'ready_to_close',
+        stage: i < 6 ? '执行' : '建议完结',
+        cwd: '/workspace/agent-dock',
+        lastActivityAt: recentIso
+      });
+      if (i < 6) {
+        const taskId = `atask_recent_${i}`;
+        liveTasks.push(assistantTask({ id: taskId, title: `agent-dock 新需求 ${i}`, state: 'running', updatedAt: recentIso }));
+        store.addLink({ workstreamId: wsId, entityKind: 'task', entityId: taskId, role: 'primary', linkedBy: 'steward' });
+      }
+    }
+
+    // 验证大量日志（> 520 条）下 getLog / getProposal 直查不被 500 上限截断
+    const earlyLog = store.addLog({ generation: 1, action: 'create', summary: '最早日志', actor: 'steward' });
+    for (let i = 0; i < 520; i++) {
+      store.addLog({ generation: 1, action: 'update', summary: `日志 ${i}`, actor: 'steward' });
+    }
+    expect(store.getLog(earlyLog.id)?.id).toBe(earlyLog.id);
+
+    const mock = mockAcpAdapter();
+    mock.sendTurn.mockImplementation(async () => ({
+      taskId: 'task_bulk_filter',
+      status: 'completed',
+      text: `已按全量统计筛查出 160 个 7 天前且无未合入分支的可收尾事项。\n\n\`\`\`json steward-update\n${JSON.stringify({
+        proposals: [{
+          kind: 'close_workstreams',
+          title: '批量完结 7 天前安全可收尾事项',
+          reason: '超过 7 天未动且排除了 8 个含未合入分支事项',
+          filter: { balls: ['ready_to_close'], olderThanDays: 7, excludeUnmerged: true }
+        }]
+      })}\n\`\`\``
+    }));
+
+    const { outputPlugins } = harness([]);
+    const steward = new BoardStewardService({
+      store,
+      listTasks: () => liveTasks,
+      mainSessionId: () => undefined,
+      pendingCards: async () => [],
+      git: async cwd => gitMap[cwd],
+      acp: mock.adapter
+    });
+    const inbox = new DecisionInboxService({
+      store,
+      outputPlugins,
+      listTasks: async () => [],
+      listPendingStewardProposals: () => steward.listPendingProposals(),
+      dismissStewardProposal: (id, comment) => steward.dismissProposal(id, comment),
+      restoreStewardProposal: id => steward.restoreProposal(id)
+    });
+    cleanups.push(() => { steward.stop(); store.close(); });
+    await steward.updateConfig({ enabled: true, confirmed: true });
+
+    // 1. 分页查询接口：全量统计准确 + 分页无截断
+    const page1 = steward.queryWorkstreams({ status: 'open', balls: ['ready_to_close'], minInactiveHours: 7 * 24, excludeUnmerged: true, limit: 50, offset: 0 });
+    expect(page1.total).toBe(160);
+    expect(page1.items).toHaveLength(50);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.summary.totalOpen).toBe(180);
+    expect(page1.summary.totalDone).toBe(40);
+    expect(page1.summary.totalReadyToClose).toBe(166);
+    expect(page1.summary.totalSafeReadyToClose).toBe(166);
+    expect(page1.summary.totalUnmerged).toBe(8);
+    expect(page1.summary.olderThan.days7.safeReadyToClose).toBe(160);
+
+    // 2. 对话 Prompt 注入了 totalOpen / totalReadyToClose / truncated 标记，并展开了全部 160 条规则命中项
+    const chatted = await steward.chat('所有 7 天以前的都可以关掉');
+    const sentPrompt = String(mock.sendTurn.mock.calls[0]![2]);
+    expect(sentPrompt).toContain('"totalOpen": 180');
+    expect(sentPrompt).toContain('"totalReadyToClose": 166');
+    expect(sentPrompt).toContain('"totalUnmerged": 8');
+    expect(sentPrompt).toContain('"truncated": true');
+    expect(sentPrompt).not.toContain('ws_done_0');
+
+    expect(chatted.proposals).toHaveLength(1);
+    const bulkProposal = chatted.proposals[0]!;
+    expect(bulkProposal.workstreamIds).toHaveLength(160);
+    expect(bulkProposal.items).toHaveLength(160);
+    expect(bulkProposal.risk).toBe('medium');
+
+    // 3. 决策收件箱「待拍板」同步可见全部 160 项
+    const inboxSnap = await inbox.snapshot(GLOBAL_DECISION_INBOX_SESSION_ID);
+    expect(inboxSnap.active).toHaveLength(1);
+    expect(inboxSnap.active[0]!.stewardProposal?.items).toHaveLength(160);
+
+    // 4. 一键确认批量完结全部 160 项（事务写入）+ 原子一键撤销全部恢复为 open
+    const applied = await steward.applyProposal(bulkProposal.id, { workstreamIds: bulkProposal.workstreamIds });
+    expect(applied.applied?.closedWorkstreamIds).toHaveLength(160);
+    expect(applied.workstreams.filter(w => w.status === 'open')).toHaveLength(20);
+    expect(applied.workstreams.filter(w => w.id.startsWith('ws_old_unmerged_') && w.status === 'open')).toHaveLength(8);
+    expect(mock.recordReceipt.mock.calls[0]![2]).toContain('其余 140 个事项');
+
+    const undone = await steward.toggleLog(applied.applied!.auditLogId!);
+    expect(undone.workstreams.filter(w => w.status === 'open')).toHaveLength(180);
+
+    // 5. 0 Token 确定性按规则生成提案（proposeByFilter）同样不自动关闭、支持按目录排除 agent-dock
+    const byFilterSnap = await steward.proposeByFilter({
+      kind: 'close_workstreams',
+      filter: { balls: ['ready_to_close'], excludeCwdIncludes: ['agent-dock'], excludeUnmerged: true }
+    });
+    const pendingFilterProposal = byFilterSnap.proposals.find(p => p.status === 'pending')!;
+    expect(pendingFilterProposal.workstreamIds).toHaveLength(160);
+    expect(byFilterSnap.workstreams.filter(w => w.status === 'open')).toHaveLength(180);
   });
 
   it('卡片只在共享至少 2 个词元时才按相似度挂到事项', () => {

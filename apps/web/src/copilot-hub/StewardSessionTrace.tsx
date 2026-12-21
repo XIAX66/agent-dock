@@ -1,7 +1,7 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Brain, ChevronRight, Loader2, Play, Square, Wrench } from 'lucide-react';
-import type { StewardActionProposal, StewardApplyProposalInput, StewardState } from '@agent-dock/agent-dock-shared';
+import { AlertCircle, AlertTriangle, Brain, ChevronRight, Loader2, Play, Square, Wrench } from 'lucide-react';
+import { STEWARD_PROPOSAL_PLUGIN_ID, type StewardActionProposal, type StewardApplyProposalInput, type StewardState } from '@agent-dock/agent-dock-shared';
 import { api, type DockEvent, type Task } from '../api';
 import { useBi } from '../i18n';
 import { useBufferedEventStream } from '../useBufferedEventStream';
@@ -204,6 +204,7 @@ export function StewardSessionTrace({
   steward,
   proposals,
   mobileHold = false,
+  focusProposal,
   onRequestEnable,
   onSyncNow,
   onStopRun,
@@ -215,17 +216,37 @@ export function StewardSessionTrace({
   steward: StewardState;
   proposals: readonly StewardActionProposal[];
   mobileHold?: boolean;
+  focusProposal?: { id: string; nonce: number };
   onRequestEnable(): void;
   onSyncNow(): void;
   onStopRun(): void;
   onApplyProposal(proposal: StewardActionProposal, input: StewardApplyProposalInput): void;
   onDismissProposal(proposal: StewardActionProposal): void;
-  onOpenInbox?(): void;
+  onOpenInbox?(cardKey?: string): void;
   applyingProposalId?: string;
 }) {
   const L = useBi();
   const qc = useQueryClient();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [highlightedProposalId, setHighlightedProposalId] = useState<string>();
   const sessionId = steward.sessionId;
+
+  useEffect(() => {
+    if (!focusProposal?.id) return;
+    setHighlightedProposalId(focusProposal.id);
+    const frame = requestAnimationFrame(() => {
+      const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(focusProposal.id) : focusProposal.id.replace(/"/g, '\\"');
+      rootRef.current?.querySelector<HTMLElement>(`[data-proposal-id="${escaped}"]`)?.scrollIntoView({
+        block: 'nearest',
+        behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+      });
+    });
+    const timer = setTimeout(() => setHighlightedProposalId(current => (current === focusProposal.id ? undefined : current)), 1_500);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, [focusProposal]);
 
   const eventsQuery = useQuery({
     queryKey: ['events', sessionId],
@@ -291,7 +312,7 @@ export function StewardSessionTrace({
   );
 
   return (
-    <div data-testid="steward-session-trace" className="space-y-4">
+    <div ref={rootRef} data-testid="steward-session-trace" className="space-y-4">
       {!steward.enabled && sessionId && (
         <div data-testid="steward-off-preserved-banner" className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-[12px] leading-[1.55] text-zinc-600">
           {L('看板管家当前已关闭（0 后台 Token 消耗）。以下历史执行 Trace 已无损保留，随时可重新开启。', 'Steward is currently off (0 background tokens). Historical execution traces are preserved losslessly.')}
@@ -302,6 +323,21 @@ export function StewardSessionTrace({
         <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50/70 px-3 py-2 text-[12.5px] leading-[1.5] text-red-700 dark:border-red-500/30 dark:bg-red-950/30 dark:text-red-300">
           <AlertCircle size={14} className="mt-0.5 shrink-0"/>
           <span className="min-w-0 flex-1 break-words">{steward.lastError}</span>
+        </div>
+      )}
+
+      {steward.lastDirectiveWarning && (
+        <div
+          data-testid="steward-directive-warning"
+          className="ui-attn-soft flex items-start gap-2 rounded-lg border border-amber-300/60 px-3 py-2 text-[12px] leading-[1.55] text-zinc-800 dark:border-amber-500/30"
+        >
+          <AlertTriangle size={14} className="ui-attn-text mt-0.5 shrink-0"/>
+          <div className="min-w-0 flex-1 break-words">
+            <div className="ui-attn-text font-medium">
+              {L('指令解析提醒（部分字段异常或已跳过）', 'Directive parse notice (some items skipped or malformed)')}
+            </div>
+            <div className="mt-0.5 text-zinc-700">{steward.lastDirectiveWarning}</div>
+          </div>
         </div>
       )}
 
@@ -318,9 +354,10 @@ export function StewardSessionTrace({
               busy={applyingProposalId === proposal.id}
               compact={!mobileHold}
               mobileHold={mobileHold}
+              highlighted={highlightedProposalId === proposal.id}
               onApply={onApplyProposal}
               onDismiss={onDismissProposal}
-              {...(onOpenInbox ? { onOpenInbox } : {})}
+              {...(onOpenInbox ? { onOpenInbox: () => onOpenInbox(`${STEWARD_PROPOSAL_PLUGIN_ID}:${proposal.id}`) } : {})}
             />
           ))}
         </section>

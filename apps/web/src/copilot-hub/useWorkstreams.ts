@@ -1,5 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { StewardApplyProposalInput, StewardConfigPatch, StewardTriggerMode, WorkstreamReworkInput, WorkstreamsSnapshot } from '@agent-dock/agent-dock-shared';
+import type {
+  StewardApplyProposalInput,
+  StewardConfigPatch,
+  StewardProposalByFilterInput,
+  StewardTriggerMode,
+  WorkstreamReworkInput,
+  WorkstreamsSnapshot
+} from '@agent-dock/agent-dock-shared';
 import { api } from '../api';
 
 export const workstreamsQueryKey = ['copilot-hub', 'workstreams'] as const;
@@ -62,6 +69,11 @@ export function useWorkstreams(options: { enabled?: boolean } = {}) {
   const setMode = useMutation({ mutationFn: (mode: StewardTriggerMode) => api.stewardSetMode(mode), onSuccess: write, onError });
   const addPref = useMutation({ mutationFn: (text: string) => api.stewardAddPref(text), onSuccess: write, onError });
   const deletePref = useMutation({ mutationFn: (prefId: string) => api.stewardDeletePref(prefId), onSuccess: write, onError });
+  const proposeByFilter = useMutation({
+    mutationFn: (input: StewardProposalByFilterInput) => api.stewardProposeByFilter(input),
+    onSuccess: write,
+    onError
+  });
   const applyProposal = useMutation({
     mutationFn: ({ id, ...input }: { id: string } & StewardApplyProposalInput) => api.stewardApplyProposal(id, input),
     onSuccess: write,
@@ -73,6 +85,11 @@ export function useWorkstreams(options: { enabled?: boolean } = {}) {
         ? api.stewardDismissProposal(input)
         : api.stewardDismissProposal(input.id, input.comment)
     ),
+    onSuccess: write,
+    onError
+  });
+  const restoreProposal = useMutation({
+    mutationFn: (proposalId: string) => api.stewardRestoreProposal(proposalId),
     onSuccess: write,
     onError
   });
@@ -105,8 +122,10 @@ export function useWorkstreams(options: { enabled?: boolean } = {}) {
     setMode,
     addPref,
     deletePref,
+    proposeByFilter,
     applyProposal,
     dismissProposal,
+    restoreProposal,
     toggleLog,
     update,
     close,
