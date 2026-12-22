@@ -210,18 +210,32 @@ export function PaneTypeMenu({
       >
         <span className={`shrink-0 ${statusMeta.hint ? 'mt-0.5' : ''} ${isActive ? 'text-emerald-600' : isOpen ? 'text-zinc-600' : 'text-zinc-500'}`}>{icon(option.kind)}</span>
         <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-1.5">
-            <span className={`min-w-0 flex-1 truncate ${isActive ? 'font-medium text-zinc-900' : isOpen ? 'text-zinc-800' : ''}`}>{option.label}</span>
-            {statusMeta.badge && (
+          <span className="flex items-center justify-between gap-3">
+            <span className="flex min-w-0 flex-1 items-center gap-2">
               <span
-                data-testid={`pane-option-badge-${option.kind}`}
-                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] font-medium leading-none ${isActive ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-zinc-200 bg-zinc-100 text-zinc-600'}`}
+                data-testid={`pane-option-label-${option.kind}`}
+                className={`min-w-0 truncate ${isActive ? 'font-medium text-zinc-900' : isOpen ? 'text-zinc-800' : ''}`}
               >
-                {isActive && <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-emerald-500"/>}
-                {statusMeta.badge}
+                {option.label}
+              </span>
+              {statusMeta.badge && (
+                <span
+                  data-testid={`pane-option-badge-${option.kind}`}
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none ${isActive ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-zinc-200 bg-zinc-100 text-zinc-600'}`}
+                >
+                  {isActive && <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"/>}
+                  <span>{statusMeta.badge}</span>
+                </span>
+              )}
+            </span>
+            {option.shortcut && (
+              <span
+                data-testid={`pane-option-shortcut-${option.kind}`}
+                className="shrink-0 whitespace-nowrap pl-1 font-mono text-[11px] leading-none text-zinc-400"
+              >
+                {option.shortcut.label}
               </span>
             )}
-            {option.shortcut && <span className="shrink-0 font-mono text-[11px] text-zinc-400">{option.shortcut.label}</span>}
           </span>
           {statusMeta.hint && <span className="mt-0.5 block truncate text-[11px] leading-4 text-zinc-500">{statusMeta.hint}</span>}
         </span>

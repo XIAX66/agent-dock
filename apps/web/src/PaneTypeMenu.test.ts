@@ -135,6 +135,8 @@ describe('PaneTypeMenu singleton status & Web shortcut visibility (#157)', () =>
     );
     expect(activeHtml).toContain('data-testid="pane-option-badge-terminal"');
     expect(activeHtml).toContain('data-testid="pane-option-badge-files"');
+    expect(activeHtml).toContain('data-testid="pane-option-shortcut-files"');
+    expect(activeHtml).toContain('justify-between gap-3');
     expect(activeHtml).not.toContain('data-testid="pane-option-badge-side-chat"');
     expect(activeHtml).toContain('已打开');
     expect(activeHtml).toContain('点击聚焦已有终端');
