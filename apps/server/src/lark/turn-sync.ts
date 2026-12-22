@@ -41,6 +41,7 @@ import {
   parseLarkSessionSourceBinding,
   type LarkSessionBindingKind
 } from './handover-binding.js';
+import { larkChatProjectChannel } from './project-binding.js';
 import type { HandoverCatLike } from './kitten-handover.js';
 import {
   eventsForRuntimeTask,
@@ -1270,6 +1271,27 @@ export class LarkTurnSyncService {
     }
   }
 
+  private async resolveEffectiveSyncConfig(target: ResolvedSyncTarget, botConfig: StoredLarkConfig): Promise<LarkTurnSyncConfig> {
+    const botSync = normalizeLarkTurnSyncConfig(botConfig.turnSync);
+    if (target.turnSyncOverride) {
+      return normalizeLarkTurnSyncConfig(target.turnSyncOverride, botSync);
+    }
+    if (this.options.cardMappings && target.appId && target.chatId) {
+      try {
+        const mapping = await this.options.cardMappings.get(larkChatProjectChannel(target.appId), target.chatId);
+        if (mapping?.extra) {
+          const parsed = JSON.parse(mapping.extra) as { syncWebTurns?: unknown };
+          if (typeof parsed.syncWebTurns === 'boolean') {
+            return normalizeLarkTurnSyncConfig({ sources: { web: parsed.syncWebTurns } }, botSync);
+          }
+        }
+      } catch {
+        // 读取群项目绑定同步覆写失败时回退到机器人默认配置
+      }
+    }
+    return botSync;
+  }
+
   private recipientFor(target: Pick<ResolvedSyncTarget, 'chatId' | 'receiveIdType'>): { chatId: string } | { receiveId: string; receiveIdType: 'open_id' } {
     if (target.receiveIdType === 'open_id') {
       return { receiveId: target.chatId, receiveIdType: 'open_id' };
@@ -1978,7 +2000,7 @@ export class LarkTurnSyncService {
     const botConfig = await readLarkConfig(this.options.configRepository, target.appId);
     if (!botConfig) return { tracked: false, reason: 'bot_not_found' };
 
-    const syncConfig = normalizeLarkTurnSyncConfig(target.turnSyncOverride, normalizeLarkTurnSyncConfig(botConfig.turnSync));
+    const syncConfig = await this.resolveEffectiveSyncConfig(target, botConfig);
     const source = this.refineSourceForTarget(
       classifyTurnSource({ taskOrigin: event.taskOrigin, prompt: event.prompt }),
       target,
@@ -2138,7 +2160,7 @@ export class LarkTurnSyncService {
       const botConfig = await readLarkConfig(this.options.configRepository, target.appId);
       if (!botConfig) return { action: 'skipped', reason: 'bot_not_found' };
 
-      const syncConfig = normalizeLarkTurnSyncConfig(target.turnSyncOverride, normalizeLarkTurnSyncConfig(botConfig.turnSync));
+      const syncConfig = await this.resolveEffectiveSyncConfig(target, botConfig);
       const prompt = taskRecord?.prompt ?? '';
       const sentPrompt = taskRecord?.sentPrompt ?? '';
       const taskOrigin = event.taskOrigin ?? taskRecord?.origin ?? undefined;

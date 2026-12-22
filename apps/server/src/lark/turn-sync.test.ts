@@ -22,6 +22,7 @@ import {
 import type { HandoverCatLike } from './kitten-handover.js';
 import { LARK_ASK_CARD_CHANNEL } from './ask-user-question-card.js';
 import { LARK_OUTPUT_PLUGIN_CARD_CHANNEL } from './output-plugins/index.js';
+import { larkChatProjectChannel } from './project-binding.js';
 import { LarkMessageCoordinator } from './listener.js';
 import { registerLarkRoutes } from './routes.js';
 import { buildLarkCard, createLarkCardService, LarkServiceError, type LarkChatMessage } from './service.js';
@@ -3270,5 +3271,87 @@ describe('LarkTurnSyncService', () => {
     const sentText = String((cardService.sendText as any).mock.calls[0]?.[0]?.text ?? '');
     expect(sentText).toContain('WritableIterable is closed');
     expect(sentText).not.toContain('我先查一下日志。');
+  });
+
+  it('respects bot master turnSync.enabled=false even when chat project binding sets syncWebTurns=true', async () => {
+    const repos = createTestRepos();
+    await seedBot(repos, {
+      appId: 'cli_web_sync_master',
+      turnSync: { enabled: false, sources: { supervision: true, web: true, schedule: true, maintenance: true } }
+    });
+    await repos.channelMappings.save({
+      id: 'lcp_master_off',
+      channel: larkChatProjectChannel('cli_web_sync_master'),
+      externalId: 'oc_master_off',
+      sessionId: 'proj_1',
+      extra: JSON.stringify({ cwd: '/tmp/proj-1', syncWebTurns: true }),
+      createdAt: new Date().toISOString()
+    });
+
+    const runtime = new FakeSyncRuntime();
+    runtime.addSession({
+      id: 'ses_master_off',
+      source: 'lark',
+      sourceId: 'cli_web_sync_master:oc_master_off:group:chat',
+      cwd: '/tmp/proj-1'
+    });
+    runtime.addTask({
+      id: 'task_master_off',
+      sessionId: 'ses_master_off',
+      prompt: '从网页发的问题',
+      finalText: '回答内容',
+      status: 'completed',
+      origin: 'user',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:05Z'
+    });
+    const cardService = fakeCardService();
+    const syncService = new LarkTurnSyncService({
+      runtime,
+      configRepository: repos.config,
+      cardMappings: repos.channelMappings,
+      turnTracker: new LarkTurnTracker(),
+      resolveService: async () => cardService,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+    });
+    cleanups.push(() => syncService.close());
+
+    const resOff = await syncService.handleTurnEvent({
+      id: 'tevt_master_off',
+      kind: 'completed',
+      sessionId: 'ses_master_off',
+      taskId: 'task_master_off',
+      agentId: 'codex',
+      summary: '回答内容',
+      timestamp: new Date().toISOString()
+    });
+    expect(resOff).toEqual({ action: 'skipped', reason: 'category_disabled:web' });
+    expect(cardService.send).not.toHaveBeenCalled();
+
+    // 当机器人总开关开启但群级 syncWebTurns=false 时，仍应拦截 web 来源轮次
+    await seedBot(repos, {
+      originalAppId: 'cli_web_sync_master',
+      appId: 'cli_web_sync_master',
+      turnSync: { enabled: true, sources: { supervision: true, web: true, schedule: true, maintenance: true } }
+    });
+    await repos.channelMappings.save({
+      id: 'lcp_master_off',
+      channel: larkChatProjectChannel('cli_web_sync_master'),
+      externalId: 'oc_master_off',
+      sessionId: 'proj_1',
+      extra: JSON.stringify({ cwd: '/tmp/proj-1', syncWebTurns: false }),
+      createdAt: new Date().toISOString()
+    });
+    const resSuppressed = await syncService.handleTurnEvent({
+      id: 'tevt_web_off',
+      kind: 'completed',
+      sessionId: 'ses_master_off',
+      taskId: 'task_master_off',
+      agentId: 'codex',
+      summary: '回答内容',
+      timestamp: new Date().toISOString()
+    });
+    expect(resSuppressed).toEqual({ action: 'skipped', reason: 'category_disabled:web' });
+    expect(cardService.send).not.toHaveBeenCalled();
   });
 });

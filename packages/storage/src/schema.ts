@@ -3,7 +3,21 @@ import { integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 const timestamps = { createdAt: text('created_at').notNull(), updatedAt: text('updated_at').notNull() };
 export const agentConfigs = sqliteTable('agent_configs', { id: text('id').primaryKey(), json: text('json').notNull(), ...timestamps });
 export const machines = sqliteTable('machines', { id: text('id').primaryKey(), name: text('name').notNull(), metadata: text('metadata'), ...timestamps });
-export const projects = sqliteTable('projects', { id: text('id').primaryKey(), machineId: text('machine_id'), name: text('name').notNull(), cwd: text('cwd').notNull(), pinnedAt: text('pinned_at'), ...timestamps });
+export const projects = sqliteTable('projects', { id: text('id').primaryKey(), machineId: text('machine_id'), name: text('name').notNull(), cwd: text('cwd').notNull(), description: text('description'), defaultAgentId: text('default_agent_id'), autoSummarize: integer('auto_summarize', { mode: 'boolean' }), pinnedAt: text('pinned_at'), ...timestamps });
+export const projectSummaries = sqliteTable('project_summaries', {
+  projectId: text('project_id').primaryKey(),
+  cwd: text('cwd').notNull(),
+  revision: integer('revision').notNull().default(1),
+  status: text('status').notNull().default('idle'),
+  source: text('source').notNull().default('heuristic'),
+  modelUsed: text('model_used'),
+  watermarkTaskUpdatedAt: text('watermark_task_updated_at'),
+  gitHeadSha: text('git_head_sha'),
+  summaryJson: text('summary_json').notNull(),
+  error: text('error'),
+  generatedAt: text('generated_at'),
+  ...timestamps
+});
 export const sessions = sqliteTable('sessions', { id: text('id').primaryKey(), agentId: text('agent_id').notNull(), state: text('state').notNull(), interruptIntent: text('interrupt_intent'), cwd: text('cwd').notNull(), model: text('model'), reasoningEffort: text('reasoning_effort'), fastMode: integer('fast_mode', { mode: 'boolean' }), systemPrompt: text('system_prompt'), permissionMode: text('permission_mode').default('full-trust'), source: text('source'), sourceId: text('source_id'), sshHost: text('ssh_host'), archivedAt: text('archived_at'), protocol: text('protocol'), engine: text('engine').default('acpx'), engineMeta: text('engine_meta'), lastMessageAt: text('last_message_at'), customTitle: text('custom_title'), agentTitle: text('agent_title'), pinnedAt: text('pinned_at'), askUserQuestionEnabled: integer('ask_user_question_enabled', { mode: 'boolean' }), outputPlugins: text('output_plugins'), orchestratorMode: text('orchestrator_mode'), orchestrationDepth: integer('orchestration_depth').default(0), orchestratorMaxDepth: integer('orchestrator_max_depth'), runId: text('run_id').notNull(), error: text('error'), ...timestamps });
 export const tasks = sqliteTable('tasks', { id: text('id').primaryKey(), sessionId: text('session_id').notNull(), prompt: text('prompt').notNull(), sentPrompt: text('sent_prompt'), finalText: text('final_text'), status: text('status').notNull(), origin: text('origin'), ...timestamps });
 export const events = sqliteTable('events', { id: text('id').primaryKey(), sessionId: text('session_id').notNull(), sequence: integer('sequence').notNull(), type: text('type').notNull(), timestamp: text('timestamp').notNull(), data: text('data').notNull(), raw: text('raw') });

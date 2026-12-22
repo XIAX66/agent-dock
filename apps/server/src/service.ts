@@ -34,6 +34,7 @@ import { OutputPluginService } from './output-plugins/index.js';
 import { NotificationService } from './notifications/service.js';
 import { BoardService } from './boards/service.js';
 import { CopilotHubService, type StewardSessionRecord } from './copilot-hub/index.js';
+import { ProjectSummaryService } from './project-summary/service.js';
 import { ThemeService } from './themes/service.js';
 import { LarkAvatarService } from './lark-avatar/service.js';
 import { createLarkAvatarCardBridge } from './lark-avatar/card.js';
@@ -194,6 +195,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
   let notifications: NotificationService | undefined;
   let boards: BoardService | undefined;
   let copilotHub: CopilotHubService | undefined;
+  let projectSummaries: ProjectSummaryService | undefined;
   let themes: ThemeService | undefined;
   let larkAvatar: LarkAvatarService | undefined;
   let keepAwake: KeepAwakeService | undefined;
@@ -216,6 +218,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     }
     const webRoot = options.webRoot ?? fileURLToPath(new URL('../public', import.meta.url));
     const llm = new LlmEndpointService({ config: repos.config });
+    projectSummaries = new ProjectSummaryService({ runtime, repos, llm });
     themes = new ThemeService({ config: repos.config, llm });
     const sideChatConfig = new SideChatConfigService({ config: repos.config, listAgents: () => runtime.listAgents() });
     const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { name: string; version: string };
@@ -631,7 +634,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
         return false;
       }
     });
-    app = await buildApp(runtime, { webRoot, webAuth, shareLinks, schedules, instanceId, config: repos.config, discoverBuiltinAgents: () => builtinAgents(config.defaultCwd, { refresh: true }), ...(assistant ? { assistant } : {}), ...(selfUpdate ? { selfUpdate } : {}), system: { keepAwake, locale: localeService, ...(autostart ? { autostart } : {}) }, executionEngine, nodes, llm: { service: llm }, sideChatConfig, outputPlugins, askUserQuestion, notifications, boards, copilotHub, themes, taskRecovery, lark: { env, config: repos.config, agents: repos.agents, cardMappings: repos.channelMappings, runtime, agentTools, turnTracker: larkTurnTracker, listeningDisabled: env.AGENTDOCK_DISABLE_LARK_LISTENER === 'true', onHandoverCacheSyncReady: sync => { larkHandoverRuntimeSync = sync; }, onTaskMutatedHandlerReady: handler => { larkTaskMutatedHook = handler; } }, larkAvatar });
+    app = await buildApp(runtime, { webRoot, webAuth, shareLinks, schedules, instanceId, config: repos.config, discoverBuiltinAgents: () => builtinAgents(config.defaultCwd, { refresh: true }), ...(assistant ? { assistant } : {}), ...(selfUpdate ? { selfUpdate } : {}), system: { keepAwake, locale: localeService, ...(autostart ? { autostart } : {}) }, executionEngine, nodes, llm: { service: llm }, sideChatConfig, outputPlugins, askUserQuestion, notifications, boards, copilotHub, projectSummaries, themes, taskRecovery, lark: { env, config: repos.config, agents: repos.agents, cardMappings: repos.channelMappings, runtime, agentTools, turnTracker: larkTurnTracker, listeningDisabled: env.AGENTDOCK_DISABLE_LARK_LISTENER === 'true', onHandoverCacheSyncReady: sync => { larkHandoverRuntimeSync = sync; }, onTaskMutatedHandlerReady: handler => { larkTaskMutatedHook = handler; } }, larkAvatar });
     // 先静默 Fastify 在 listen 回调里自动打印的 "Server listening at ..."，
     // 待回环 /health 实例归属自检真正通过后再恢复日志并输出，杜绝任何假成功日志。
     const previousLogLevel = typeof app.log.level === 'string' ? app.log.level : undefined;
@@ -668,6 +671,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     nodes.start();
     notifications.start();
     boards.start();
+    projectSummaries.start();
     schedules.start();
     assistant?.start();
     larkAvatar.start();
@@ -677,6 +681,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     keepAwake?.close();
     localeService?.close();
     boards?.close();
+    projectSummaries?.close();
     themes?.close();
     const results = await Promise.allSettled([
       selfUpdate?.close() ?? Promise.resolve(),
@@ -713,6 +718,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       localeService?.close();
       boards?.close();
       copilotHub?.stop();
+      projectSummaries?.close();
       themes?.close();
       await selfUpdate?.close();
       await nodes?.close();

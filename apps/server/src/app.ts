@@ -62,6 +62,8 @@ import type { NotificationService } from './notifications/service.js';
 import { registerBoardRoutes } from './boards/routes.js';
 import type { BoardService } from './boards/service.js';
 import { registerCopilotHubRoutes, type CopilotHubService } from './copilot-hub/index.js';
+import { registerProjectSummaryRoutes } from './project-summary/routes.js';
+import type { ProjectSummaryService } from './project-summary/service.js';
 import { registerThemeRoutes } from './themes/routes.js';
 import type { ThemeService } from './themes/service.js';
 import { registerGlobalEventsStreamRoute } from './events-stream.js';
@@ -155,6 +157,8 @@ export interface BuildAppOptions {
   boards?: BoardService;
   /** 决策收件箱 + 看板管家 + Workstream 事项总览；不传表示这套路由不挂。 */
   copilotHub?: CopilotHubService;
+  /** 项目维度自动总结看板服务；不传表示这套路由不挂。 */
+  projectSummaries?: ProjectSummaryService;
   /** 自定义主题配色与 VS Code 主题导入（含 SSE 实时推送）；不传表示不挂。 */
   themes?: ThemeService;
   /** 本地 Web 访问凭证防护；不传（或 enabled=false）时不挂防护中间件。 */
@@ -511,7 +515,7 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
         && process.env.AGENTDOCK_ALLOW_MESSAGE_TEST === 'true'
     });
   }
-  await registerLarkRoutes(app, { ...options.lark, allowReactionTest: options.lark?.allowReactionTest ?? (process.env.AGENTDOCK_DEV_SANDBOX === 'true' && process.env.AGENTDOCK_ALLOW_REACTION_TEST === 'true'), streams, assistant: options.lark?.assistant ?? options.assistant, runtime: options.lark?.runtime ?? runtime, ...(options.llm?.service ? { llmService: options.lark?.llmService ?? options.llm.service } : {}), ...(options.outputPlugins ? { outputPlugins: options.lark?.outputPlugins ?? options.outputPlugins } : {}), ...(options.askUserQuestion ? { askUserQuestion: options.lark?.askUserQuestion ?? options.askUserQuestion } : {}), ...(options.larkAvatar ? { larkAvatar: options.larkAvatar } : {}), ...(options.taskRecovery ? { taskRecovery: options.lark?.taskRecovery ?? options.taskRecovery } : {}) });
+  await registerLarkRoutes(app, { ...options.lark, allowReactionTest: options.lark?.allowReactionTest ?? (process.env.AGENTDOCK_DEV_SANDBOX === 'true' && process.env.AGENTDOCK_ALLOW_REACTION_TEST === 'true'), streams, assistant: options.lark?.assistant ?? options.assistant, runtime: options.lark?.runtime ?? runtime, ...(options.projectSummaries ? { projectSummaries: options.lark?.projectSummaries ?? options.projectSummaries } : {}), ...(options.llm?.service ? { llmService: options.lark?.llmService ?? options.llm.service } : {}), ...(options.outputPlugins ? { outputPlugins: options.lark?.outputPlugins ?? options.outputPlugins } : {}), ...(options.askUserQuestion ? { askUserQuestion: options.lark?.askUserQuestion ?? options.askUserQuestion } : {}), ...(options.larkAvatar ? { larkAvatar: options.larkAvatar } : {}), ...(options.taskRecovery ? { taskRecovery: options.lark?.taskRecovery ?? options.taskRecovery } : {}) });
   app.get('/api/agents', async request => {
     // 停用的内置 agent 与环境变量仅在管理面板展示，仅 master token / 本机所有者可见；
     // 会话分享令牌拿到的列表不含停用项，且剥离 env（可能包含 API Key / 代理凭据等敏感值）。
@@ -700,12 +704,40 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
    * 置顶项仍然留在列表里并带警告，而不是静默消失。会话启动时也会 ensure，
    * 所以历史工作目录即使没导入过也在这里。
    */
-  app.get('/api/projects', async () => Promise.all((await runtime.listProjects()).map(async project => ({
-    ...project,
-    exists: await stat(project.cwd).then(info => info.isDirectory()).catch(() => false)
-  }))));
+  app.get('/api/projects', async () => {
+    const [projectList, summaryMap] = await Promise.all([
+      runtime.listProjects(),
+      options.projectSummaries?.listSummaryMap() ?? Promise.resolve(new Map())
+    ]);
+    return Promise.all(projectList.map(async project => {
+      const summary = summaryMap.get(project.id);
+      return {
+        ...project,
+        exists: await stat(project.cwd).then(info => info.isDirectory()).catch(() => false),
+        ...(summary ? {
+          summaryStatus: summary.status,
+          summarySource: summary.source,
+          summaryHeadline: summary.summary.headline,
+          summaryStage: summary.summary.stage,
+          summaryUpdatedAt: summary.generatedAt ?? summary.updatedAt
+        } : {})
+      };
+    }));
+  });
   // 只登记项目路径，不执行命令；路径校验（绝对路径 / 存在 / 是目录 / 读写权限）在 runtime 内。
-  app.post<{ Body: { path?: string } }>('/api/projects', async request => runtime.registerProject(request.body?.path));
+  app.post<{ Body: { path?: string; name?: string | null; description?: string | null; defaultAgentId?: string | null; autoSummarize?: boolean } }>('/api/projects', async request => {
+    const body = request.body ?? {};
+    const hasMeta = body.name !== undefined || body.description !== undefined || body.defaultAgentId !== undefined || body.autoSummarize !== undefined;
+    return runtime.registerProject(body.path, hasMeta ? {
+      name: body.name,
+      description: body.description,
+      defaultAgentId: body.defaultAgentId,
+      autoSummarize: body.autoSummarize
+    } : undefined);
+  });
+  if (options.projectSummaries) {
+    registerProjectSummaryRoutes(app, runtime, options.projectSummaries);
+  }
   // 项目 id 含绝对路径，不适合放在 URL 里，统一用 body 传 cwd。保留原始 cwd（仅判空不做 trim）。
   app.patch<{ Body: { cwd?: string; pinned?: boolean } }>('/api/projects/pin', async request => {
     const rawCwd = typeof request.body?.cwd === 'string' ? request.body.cwd : '';

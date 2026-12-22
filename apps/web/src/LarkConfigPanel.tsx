@@ -188,6 +188,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const [step, setStep] = useState<1 | 2>(1);
   const [name, setName] = useState('');
   const [workspace, setWorkspace] = useState('');
+  const [projectRootDir, setProjectRootDir] = useState('');
+  const [projectOwnerOpenId, setProjectOwnerOpenId] = useState('');
   const [webBaseUrl, setWebBaseUrl] = useState('');
   const [appId, setAppId] = useState('');
   const [authForm, setAuthForm] = useState<LarkAuthFormState>(DEFAULT_LARK_AUTH_FORM);
@@ -215,6 +217,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const [pushIntervalMs, setPushIntervalMs] = useState<number>(DEFAULT_NEW_LARK_BOT_FORM.pushIntervalMs);
   const [traceLimit, setTraceLimit] = useState(String(defaultLarkTraceLimit));
   const [quietReply, setQuietReply] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.quietReply);
+  const [soloGroupAutoWake, setSoloGroupAutoWake] = useState<boolean>(false);
   const [reactionResponseEnabled, setReactionResponseEnabled] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled);
   const [reactionConfirmation, setReactionConfirmation] = useState<LarkReactionConfirmationConfig>(DEFAULT_LARK_REACTION_CONFIRMATION);
   const [showQueuedCard, setShowQueuedCard] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.showQueuedCard);
@@ -269,6 +272,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     (s: {
       appId: string;
       workspace: string;
+      projectRootDir: string;
+      projectOwnerOpenId: string;
       webBaseUrl: string;
       authForm: LarkAuthFormState;
       restrictUsers: boolean;
@@ -293,6 +298,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       pushIntervalMs: number;
       traceLimit: string;
       quietReply: boolean;
+      soloGroupAutoWake: boolean;
       reactionResponseEnabled: boolean;
       reactionConfirmation: LarkReactionConfirmationConfig;
       showQueuedCard: boolean;
@@ -309,6 +315,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     const nextAuth = hydrateLarkAuthForm(bot);
     const nextName = bot?.name ?? '';
     const nextWorkspace = bot?.workspace ?? '';
+    const nextProjectRootDir = bot?.projectRootDir ?? '';
+    const nextProjectOwnerOpenId = bot?.projectOwnerOpenId ?? '';
     const nextWebBaseUrl = bot?.webBaseUrl ?? '';
     const nextAppId = bot?.appId ?? '';
     const nextRestrictUsers = Boolean(bot?.allowedUsers.length || bot?.allowedEmails.length || bot?.allowedUserNames?.length);
@@ -322,6 +330,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     const nextPushIntervalMs = bot?.pushIntervalMs ?? DEFAULT_NEW_LARK_BOT_FORM.pushIntervalMs;
     const nextTraceLimit = (bot?.traceLimit ?? defaultLarkTraceLimit).toString();
     const nextQuietReply = bot ? bot.quietReply : DEFAULT_NEW_LARK_BOT_FORM.quietReply;
+    const nextSoloGroupAutoWake = bot ? bot.soloGroupAutoWake === true : false;
     const nextReactionResponseEnabled = bot ? bot.reactionResponseEnabled !== false : DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled;
     const nextReactionConfirmation = bot?.reactionConfirmation ? normalizeLarkReactionConfirmationForm(bot.reactionConfirmation) : DEFAULT_LARK_REACTION_CONFIRMATION;
     const nextShowQueuedCard = bot ? bot.showQueuedCard !== false : DEFAULT_NEW_LARK_BOT_FORM.showQueuedCard;
@@ -344,6 +353,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
 
     setName(nextName);
     setWorkspace(nextWorkspace);
+    setProjectRootDir(nextProjectRootDir);
+    setProjectOwnerOpenId(nextProjectOwnerOpenId);
     setWebBaseUrl(nextWebBaseUrl);
     setAppId(nextAppId);
     setAuthForm(nextAuth);
@@ -358,6 +369,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     setPushIntervalMs(nextPushIntervalMs);
     setTraceLimit(nextTraceLimit);
     setQuietReply(nextQuietReply);
+    setSoloGroupAutoWake(nextSoloGroupAutoWake);
     setReactionResponseEnabled(nextReactionResponseEnabled);
     setReactionConfirmation(nextReactionConfirmation);
     setShowQueuedCard(nextShowQueuedCard);
@@ -381,6 +393,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     setBaselineSnapshot(serializeForm({
       appId: nextAppId,
       workspace: nextWorkspace,
+      projectRootDir: nextProjectRootDir,
+      projectOwnerOpenId: nextProjectOwnerOpenId,
       webBaseUrl: nextWebBaseUrl,
       authForm: nextAuth,
       restrictUsers: nextRestrictUsers,
@@ -405,6 +419,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       pushIntervalMs: nextPushIntervalMs,
       traceLimit: nextTraceLimit,
       quietReply: nextQuietReply,
+      soloGroupAutoWake: nextSoloGroupAutoWake,
       reactionResponseEnabled: nextReactionResponseEnabled,
       reactionConfirmation: nextReactionConfirmation,
       showQueuedCard: nextShowQueuedCard,
@@ -420,6 +435,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     () => serializeForm({
       appId,
       workspace,
+      projectRootDir,
+      projectOwnerOpenId,
       webBaseUrl,
       authForm,
       restrictUsers,
@@ -444,6 +461,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       pushIntervalMs,
       traceLimit,
       quietReply,
+      soloGroupAutoWake,
       reactionResponseEnabled,
       reactionConfirmation,
       showQueuedCard,
@@ -457,6 +475,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       serializeForm,
       appId,
       workspace,
+      projectRootDir,
+      projectOwnerOpenId,
       webBaseUrl,
       authForm,
       restrictUsers,
@@ -481,6 +501,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       pushIntervalMs,
       traceLimit,
       quietReply,
+      soloGroupAutoWake,
       reactionResponseEnabled,
       reactionConfirmation,
       showQueuedCard,
@@ -635,6 +656,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         stage: 'lark',
         ...authPayload,
         workspace: workspace.trim(),
+        projectRootDir: projectRootDir.trim(),
+        projectOwnerOpenId: projectOwnerOpenId.trim(),
         webBaseUrl: webBaseUrl.trim(),
         allowedUserNames: restrictUsers ? allowedUserNames : [],
         allowedEmails: [],
@@ -644,6 +667,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         pushIntervalMs,
         traceLimit: Number(traceLimit),
         quietReply,
+        soloGroupAutoWake,
         reactionResponseEnabled,
         reactionConfirmation,
         showQueuedCard,
@@ -731,6 +755,25 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   });
 
   const pickWorkspace = useMutation({ mutationFn: api.selectDirectory, onSuccess: result => setWorkspace(result.path) });
+  const pickProjectRootDir = useMutation({ mutationFn: api.selectDirectory, onSuccess: result => setProjectRootDir(result.path) });
+  const botProjectBindings = useQuery({
+    queryKey: ['lark-project-bindings', 'bot', current?.appId ?? ''],
+    queryFn: () => api.larkProjectBindings({ appId: current!.appId }),
+    enabled: Boolean(current?.appId)
+  });
+  const unbindBotProject = useMutation({
+    mutationFn: ({ appId: targetAppId, chatId }: { appId: string; chatId: string }) => api.unbindLarkProject(targetAppId, chatId),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['lark-project-bindings'] });
+    }
+  });
+  const toggleBotProjectSyncWeb = useMutation({
+    mutationFn: (body: { appId: string; chatId: string; syncWebTurns: boolean | null }) =>
+      api.updateLarkProjectSyncWebTurns(body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['lark-project-bindings'] });
+    }
+  });
 
   // BUG-05：显式校验 traceLimit 为 1–200 正整数 + 逐 Step 汇总错误列表
   const traceLimitNumeric = traceLimit.trim() === '' ? Number.NaN : Number(traceLimit);
@@ -946,6 +989,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const displayCustomizedCount = useMemo(() => {
     let n = 0;
     if (quietReply !== DEFAULT_NEW_LARK_BOT_FORM.quietReply) n++;
+    if (soloGroupAutoWake) n++;
     if (reactionResponseEnabled !== DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled) n++;
     if (
       reactionConfirmation.enabled !== DEFAULT_LARK_REACTION_CONFIRMATION.enabled
@@ -960,7 +1004,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     if (queuedSteerFallbackToInterrupt !== DEFAULT_NEW_LARK_BOT_FORM.queuedSteerFallbackToInterrupt) n++;
     if (JSON.stringify(turnSync) !== JSON.stringify(DEFAULT_LARK_TURN_SYNC)) n++;
     return n;
-  }, [quietReply, reactionResponseEnabled, reactionConfirmation, showQueuedCard, mentionOnProgressCard, pushIntervalMs, traceLimit, queuedSteerMode, queuedSteerFallbackToInterrupt, turnSync]);
+  }, [quietReply, soloGroupAutoWake, reactionResponseEnabled, reactionConfirmation, showQueuedCard, mentionOnProgressCard, pushIntervalMs, traceLimit, queuedSteerMode, queuedSteerFallbackToInterrupt, turnSync]);
   const superagentCustomizedCount = useMemo(() => {
     let n = 0;
     if (superagent.defaultMode !== DEFAULT_LARK_SUPERAGENT.defaultMode) n++;
@@ -1342,6 +1386,94 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                     <p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("留空时使用所选 Agent 的默认工作目录；如需在第 2 步安装本地硬门禁 Hook，请先在此填写明确路径。", "Uses the Agent's default directory if empty; required when configuring the local Hard Gate Hook in Step 2.")}</p>
                   </div>
 
+                  <div data-settings-field="lark-project-root-dir">
+                    <span className="text-[12px] font-medium text-zinc-700">{L("自动新建项目根目录", "Auto-Create Project Root Dir")} <span className="font-normal text-zinc-400">{L("可选（/project new 或绑定不存在项目时生效）", "Optional (used by /project new)")}</span></span>
+                    <div className="flex items-start gap-2">
+                      <div className="min-w-0 flex-1">
+                        <SuggestedValueInput value={projectRootDir} onChange={setProjectRootDir} label={L("自动新建项目根目录", "Project Root Dir")} placeholder={L("留空默认 ~/workspace（或默认工作区的上级目录）", "Defaults to ~/workspace or parent of workspace")} suggestion={workspace.trim() || defaultWorkspace} suggestionLabel={L("使用当前工作区目录", "Use current workspace")}/>
+                      </div>
+                      <button type="button" disabled={!capabilities.data?.directoryPicker || pickProjectRootDir.isPending} onClick={() => pickProjectRootDir.mutate()} className="mt-1.5 flex h-11 shrink-0 items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40 sm:h-10 sm:rounded-lg sm:text-[12px]"><FolderOpen size={14} className="sm:h-[13px] sm:w-[13px]"/>{capabilities.data?.directoryPicker ? L("选择", "Browse") : L("仅支持 Mac", "macOS only")}</button>
+                    </div>
+                    <p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("在飞书群/私聊发送 /project bind <项目名>（不存在时自动建）或 /project new <项目名> 时，目录将严格创建在此根目录下。", "Projects created via /project new or /project bind are strictly contained under this root directory.")}</p>
+                    <div className="mt-3" data-settings-field="lark-project-owner-open-id">
+                      <span className="text-[12px] font-medium text-zinc-700">{L("项目绑定管理员 open_id", "Project Binding Owner open_id")} <span className="font-normal text-zinc-400">{L("可选（留空自动识别飞书应用创建者）", "Optional (auto-detects app owner if blank)")}</span></span>
+                      <input
+                        type="text"
+                        value={projectOwnerOpenId}
+                        onChange={event => setProjectOwnerOpenId(event.target.value)}
+                        placeholder={L("留空自动获取应用创建者；如需指定请填 ou_xxxx", "Auto-detect app owner, or enter ou_xxxx")}
+                        className="mt-1.5 h-10 w-full rounded-lg border border-zinc-300 bg-white px-3 font-mono text-[12px] text-zinc-800 outline-none focus:border-zinc-500"
+                      />
+                      <p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("仅本人（应用创建者或此处指定的 open_id）可执行 /project bind、/project new、/project unbind 及卡片绑定/解绑按钮；查看与刷新总结按白名单放行。", "Only the app owner (or specified open_id) can bind, switch, create, or unbind projects; summary view/refresh follows the allowlist.")}</p>
+                    </div>
+                    {current?.appId && (botProjectBindings.data?.bindings?.length ?? 0) > 0 && (
+                      <div className="mt-2.5 rounded-xl border border-zinc-200 bg-zinc-50/60 p-3">
+                        <div className="mb-2 text-[11.5px] font-medium text-zinc-700">
+                          {L(`当前已绑定的飞书群 / 私聊（${botProjectBindings.data!.bindings.length}）`, `Bound Lark Chats (${botProjectBindings.data!.bindings.length})`)}
+                        </div>
+                        <div className="space-y-1.5">
+                          {botProjectBindings.data!.bindings.map(binding => (
+                            <div key={`${binding.appId}:${binding.chatId}`} className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-white px-2.5 py-1.5 text-[11.5px]">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 truncate font-medium text-zinc-800">
+                                  <span className="truncate">
+                                    {binding.chatName || (binding.chatType === 'p2p' ? L('私聊会话', 'Direct Message') : L('未命名群聊', 'Unnamed Group'))}
+                                  </span>
+                                  <span className="shrink-0 text-zinc-400">→</span>
+                                  <span className="truncate">{binding.projectName}</span>
+                                </div>
+                                <div className="mt-0.5 truncate font-mono text-[10.5px] text-zinc-400">
+                                  {binding.chatId} · {binding.cwd}
+                                </div>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                {(() => {
+                                  const botMasterEnabled = turnSync.enabled;
+                                  const effectiveOn = botMasterEnabled && (binding.syncWebTurns ?? turnSync.sources.web);
+                                  return (
+                                    <button
+                                      type="button"
+                                      disabled={toggleBotProjectSyncWeb.isPending || !botMasterEnabled}
+                                      title={
+                                        botMasterEnabled
+                                          ? L('点击切换：是否把网页端发起的问答同步到这个飞书群/私聊', 'Toggle syncing Web-initiated turns to this Lark chat')
+                                          : L('机器人「同步非飞书触发轮次」总开关已关闭，请先开启上方总开关', 'Master turn-sync switch is off; enable it above first')
+                                      }
+                                      onClick={() => toggleBotProjectSyncWeb.mutate({
+                                        appId: binding.appId,
+                                        chatId: binding.chatId,
+                                        syncWebTurns: !effectiveOn
+                                      })}
+                                      className={`rounded border px-2 py-0.5 text-[11px] disabled:cursor-not-allowed disabled:opacity-45 ${
+                                        effectiveOn
+                                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                          : 'border-zinc-200 bg-white text-zinc-500 hover:bg-zinc-100'
+                                      }`}
+                                    >
+                                      {!botMasterEnabled
+                                        ? L("网页同步：关（总开关已关）", "Web Sync: Off (Master Off)")
+                                        : effectiveOn
+                                          ? L("网页同步：开", "Web Sync: On")
+                                          : L("网页同步：关", "Web Sync: Off")}
+                                    </button>
+                                  );
+                                })()}
+                                <button
+                                  type="button"
+                                  disabled={unbindBotProject.isPending}
+                                  onClick={() => unbindBotProject.mutate({ appId: binding.appId, chatId: binding.chatId })}
+                                  className="shrink-0 rounded border border-zinc-200 px-2 py-0.5 text-[11px] text-zinc-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                                >
+                                  {L("解绑", "Unlink")}
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   <div className="block" data-settings-field="lark-web-base-url">
                     <span className="text-[12px] font-medium text-zinc-700">{L("Web 访问地址", "Web Base URL")} <span className="font-normal text-zinc-400">{L("可选", "Optional")}</span></span>
                     <WebBaseUrlInput value={webBaseUrl} onChange={setWebBaseUrl}/>
@@ -1370,6 +1502,11 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                     <div data-settings-field="lark-quiet-reply" className="scroll-mt-4">
                     <SettingRow inline title={L("静默回复（不显示 trace 卡片）", "Quiet Reply (hide trace cards)")} description={L("不发送 trace 卡片，任务结束时由服务自动把最终回复以文本发送到会话；Agent 会被提示如何在本模式下 @ 他人。", "Skips live trace cards and sends only the final plain reply when done.")}>
                       <Switch size="small" checked={quietReply} onChange={() => setQuietReply(value => !value)}/>
+                    </SettingRow>
+                    </div>
+                    <div data-settings-field="lark-solo-group-auto-wake" className="scroll-mt-4">
+                    <SettingRow inline title={L("单人群聊免 @ 自动唤醒", "Auto-wake in 1-person groups without @mention")} description={L("默认关闭（群聊均需 @ 机器人唤醒）。开启后，群内仅 1 名人类成员且消息未 @ 他人时自动响应。", "Off by default (groups always require @mention). When enabled, auto-responds in groups with only 1 human member.")}>
+                      <Switch size="small" checked={soloGroupAutoWake} onChange={() => setSoloGroupAutoWake(value => !value)}/>
                     </SettingRow>
                     </div>
                     <div data-settings-field="lark-reaction-confirmation" className="scroll-mt-4">

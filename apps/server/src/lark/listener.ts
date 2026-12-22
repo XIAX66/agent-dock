@@ -11,7 +11,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import type { AgentConfig, AgentEvent, AskUserQuestionAnswerItem, AskUserQuestionAnswerPayload, AskUserQuestionSpec, ChannelReplyContext, ConfirmActionInteractionPayload, ConfirmActionSpec, ConfigRepository, ChannelMappingRepository, Locale, PermissionMode, RouteFallbackEntry, Session, SessionOrchestratorMode, TaskRecord, ToolRiskPolicy } from '@agent-dock/agent-dock-shared';
+import type { AgentConfig, AgentEvent, AskUserQuestionAnswerItem, AskUserQuestionAnswerPayload, AskUserQuestionSpec, ChannelReplyContext, ConfirmActionInteractionPayload, ConfirmActionSpec, ConfigRepository, ChannelMappingRepository, Locale, PermissionMode, ProjectRecord, RouteFallbackEntry, Session, SessionOrchestratorMode, TaskRecord, ToolRiskPolicy } from '@agent-dock/agent-dock-shared';
 import { isSessionOrchestratorActive, summarizeHerderBlockedPrompt, tShared } from '@agent-dock/agent-dock-shared';
 import { degradeMarkdownForLark } from './output-plugins/gen-ui-degrade.js';
 import type { WatchCaseRoutingResolution } from '../assistant/service.js';
@@ -105,6 +105,27 @@ import {
   executeSuperagentCommand,
   parseSuperagentCommand
 } from './superagent-command.js';
+import type { ProjectSummaryService } from '../project-summary/service.js';
+import {
+  isInsideProjectRootDir,
+  LarkProjectNameConflictError,
+  resolveProjectRootDir,
+  type LarkProjectBindingService
+} from './project-binding.js';
+import { installLarkHook, larkHookStatus } from './security-hooks.js';
+import {
+  buildProjectConflictCard,
+  buildProjectOwnerPanelCard,
+  buildProjectPickerCard,
+  buildProjectSummaryLarkCard,
+  executeLarkProjectCommand,
+  findProjectByOptionKey,
+  isLarkProjectCardAction,
+  isLarkProjectMutationCardAction,
+  isLarkProjectMutationCommand,
+  parseLarkProjectCommand,
+  type LarkProjectCardAction
+} from './project-command.js';
 import {
   ASK_USER_QUESTION_ANSWER_ORIGIN,
   BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
@@ -141,10 +162,16 @@ type ListenerLog = {
   error(details: unknown, message?: string): void;
 };
 
+export interface LarkProjectContext {
+  bindings: LarkProjectBindingService;
+  summaries?: ProjectSummaryService;
+}
+
 export interface LarkRuntime {
   start(input: { agentId: string; cwd?: string; model?: string; reasoningEffort?: string; systemPrompt?: string; permissionMode?: PermissionMode; source?: string; sourceId?: string; orchestratorMode?: SessionOrchestratorMode }): Promise<Session>;
   listAgents?(): Promise<AgentConfig[]>;
   listSessions?(): Promise<Session[]>;
+  listProjects?(): Promise<ProjectRecord[]>;
   getSession(id: string): Promise<Session | undefined>;
   stop?(id: string): Promise<unknown>;
   restart?(id: string): Promise<Session>;
@@ -1953,7 +1980,8 @@ export class LarkMessageCoordinator {
     private readonly validateOrchestrator?: (sessionId: string, mode: SessionOrchestratorMode) => Promise<unknown>,
     private readonly watchService?: LarkWatchService,
     private readonly resolveMainSession?: () => Promise<Session | undefined>,
-    private readonly watchRouting?: LarkWatchRoutingHooks
+    private readonly watchRouting?: LarkWatchRoutingHooks,
+    private readonly projectContext?: LarkProjectContext
   ) {}
 
   private async runningTasksFor(sessionId?: string, sessionSource?: string): Promise<readonly LarkRunningTask[]> {
@@ -2306,6 +2334,37 @@ export class LarkMessageCoordinator {
       this.log.warn({ error, appId: config.appId, chatId: event.chatId }, '查询当前群信息失败，退回群列表解析群名');
     }
     return (await this.resolveChatNames(config))?.get(event.chatId);
+  }
+
+  private async resolveProjectBindingChatName(
+    config: StoredLarkConfig,
+    chatId: string,
+    chatType: 'group' | 'p2p',
+    operatorOpenId?: string
+  ): Promise<string | undefined> {
+    if (chatType === 'p2p') {
+      if (operatorOpenId?.startsWith('ou_') && typeof this.service.getUserName === 'function') {
+        try {
+          const userName = (await this.service.getUserName(operatorOpenId))?.trim();
+          if (userName) return `${userName} 的私聊`;
+        } catch {
+          // 取不到用户名时静默降级
+        }
+      }
+      return undefined;
+    }
+    try {
+      const name = await this.resolveCurrentChatName(config, {
+        chatId,
+        chatType: 'group',
+        messageId: '',
+        text: '',
+        mentions: []
+      } as unknown as LarkMessageEvent);
+      return name?.trim() || undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private rememberChatUserCount(chatId: string, count: number | undefined) {
@@ -2774,6 +2833,9 @@ export class LarkMessageCoordinator {
       if (existing && !existing.archivedAt && !['failed', 'stopped'].includes(existing.state)) return existing;
     }
     const parentSession = await this.findParentSessionForSideChat(config, event, sideChat.parentGroupKey, sideChat.parentSourceId);
+    const projectBinding = this.projectContext
+      ? await this.projectContext.bindings.getBinding(config.appId, event.chatId).catch(() => undefined)
+      : undefined;
     const sideConfig = sideChat.config;
 
     let agentId: string | undefined;
@@ -2792,13 +2854,29 @@ export class LarkMessageCoordinator {
     }
 
     if (!agentId) {
-      agentId = parentSession?.agentId ?? config.defaultAgentId;
-      model = parentSession ? parentSession.model : config.defaultModel;
-      reasoningEffort = parentSession ? parentSession.reasoningEffort : config.defaultReasoningEffort;
+      if (parentSession && (!projectBinding || parentSession.cwd === projectBinding.cwd)) {
+        agentId = parentSession.agentId;
+        model = parentSession.model;
+        reasoningEffort = parentSession.reasoningEffort;
+      } else if (projectBinding) {
+        let boundProjectDefaultAgentId: string | undefined;
+        if (!projectBinding.defaultAgentId && this.runtime.listProjects) {
+          const projects = await this.runtime.listProjects().catch(() => []);
+          boundProjectDefaultAgentId = projects.find(p => p.cwd === projectBinding.cwd)?.defaultAgentId ?? undefined;
+        }
+        agentId = projectBinding.defaultAgentId?.trim() || boundProjectDefaultAgentId?.trim() || config.defaultAgentId;
+        const agentIsBotDefault = !config.defaultAgentId || agentId === config.defaultAgentId;
+        model = agentIsBotDefault ? config.defaultModel : undefined;
+        reasoningEffort = agentIsBotDefault ? config.defaultReasoningEffort : undefined;
+      } else {
+        agentId = parentSession?.agentId ?? config.defaultAgentId;
+        model = parentSession ? parentSession.model : config.defaultModel;
+        reasoningEffort = parentSession ? parentSession.reasoningEffort : config.defaultReasoningEffort;
+      }
     }
     if (!agentId) throw new Error('尚未配置默认 Agent，请先在设置中配置飞书默认 Agent 或侧边对话目标 Agent');
 
-    const cwd = parentSession?.cwd ?? config.workspace;
+    const cwd = projectBinding?.cwd ?? parentSession?.cwd ?? config.workspace;
     const session = await this.runtime.start({
       agentId,
       ...(cwd ? { cwd } : {}),
@@ -2978,9 +3056,10 @@ export class LarkMessageCoordinator {
       }
     }
 
-    // 单人群聊（群内只有 1 名人类成员，不含机器人）且未 @ 别人时，免 @ 自动响应；群内超过 1 人自动关闭。
+    // 单人群聊（群内只有 1 名人类成员，不含机器人）且未 @ 别人时，仅在显式开启 `soloGroupAutoWake` 后免 @ 自动响应；群内超过 1 人自动关闭。
     if (
       !shouldWake
+      && config.soloGroupAutoWake === true
       && !this.stopped
       && !this.handledMessages.has(event.messageId)
       && event.chatType === 'group'
@@ -3578,6 +3657,385 @@ export class LarkMessageCoordinator {
     this.postCallbackTimers.add(timer);
   }
 
+  private async handleProjectCardAction(
+    action: LarkProjectCardAction,
+    payload: Record<string, unknown>,
+    operatorOpenId?: string,
+    context?: LarkCardActionContext
+  ): Promise<LarkCardActionResult> {
+    const locale = getActiveServerLocale();
+    if (!this.projectContext?.bindings) {
+      return { type: 'warning', content: '当前实例未启用飞书项目绑定服务' };
+    }
+    const appId = String(payload.app_id ?? payload.appId ?? '').trim();
+    const chatId = String(payload.chat_id ?? payload.chatId ?? context?.openChatId ?? '').trim();
+    if (!chatId) {
+      return { type: 'warning', content: tShared(locale, 'lark.action.error.unknownCard') };
+    }
+    if (context?.openChatId && context.openChatId !== chatId) {
+      return { type: 'warning', content: tShared(locale, 'lark.action.warning.cardMismatch') };
+    }
+    let config: StoredLarkConfig | undefined;
+    if (this.configRepository && appId) {
+      config = await readLarkConfig(this.configRepository, appId).catch(() => undefined);
+    }
+    if (!config && this.reconcileConfig && (!appId || this.reconcileConfig.appId === appId)) {
+      config = this.reconcileConfig;
+    }
+    if (!config) {
+      return { type: 'warning', content: '未找到对应飞书机器人配置，请刷新后重试' };
+    }
+    const allowed = await this.isOperatorAllowed(config, operatorOpenId, chatId);
+    if (!allowed) {
+      return { type: 'warning', content: tShared(locale, 'lark.action.warning.notAllowed') };
+    }
+    if (isLarkProjectMutationCardAction(action)) {
+      const ownerCheck = await this.verifyProjectMutationOwner(config, operatorOpenId, false);
+      if (!ownerCheck.ok) {
+        return { type: 'warning', content: ownerCheck.reason };
+      }
+    }
+
+    const chatType: 'group' | 'p2p' = String(payload.chat_type ?? '') === 'p2p' ? 'p2p' : 'group';
+    const isEphemeralCard = payload.ephemeral === true || payload.ephemeral === 'true';
+    const bindings = this.projectContext.bindings;
+    const listProjects = () => this.runtime.listProjects?.() ?? Promise.resolve([]);
+
+    if (action === 'project_manage') {
+      const [binding, projects] = await Promise.all([
+        bindings.getBinding(config.appId, chatId),
+        listProjects()
+      ]);
+      if (chatType === 'p2p') {
+        const card = ensureLarkCardUpdateMulti(buildProjectOwnerPanelCard({
+          appId: config.appId,
+          chatId,
+          chatType,
+          binding,
+          projects,
+          config,
+          ephemeral: false
+        }));
+        return { type: 'info', content: '已展开项目管理面板', card };
+      }
+      if (!operatorOpenId?.startsWith('ou_') || typeof this.service.sendEphemeralCard !== 'function') {
+        return { type: 'warning', content: '请私聊机器人发送 /project list 或在 Web 控制台管理绑定' };
+      }
+      const ownerPanel = buildProjectOwnerPanelCard({
+        appId: config.appId,
+        chatId,
+        chatType,
+        binding,
+        projects,
+        config,
+        ephemeral: true
+      });
+      try {
+        await this.service.sendEphemeralCard({ chatId, openId: operatorOpenId, card: ownerPanel });
+        return { type: 'success', content: '已向你发送「仅你可见」的项目管理卡片' };
+      } catch (error) {
+        this.log.warn({ error, appId: config.appId, chatId, operatorOpenId }, '发送仅创建者可见的项目管理临时卡片失败');
+        return { type: 'warning', content: '当前群暂不支持仅本人可见临时卡片（如话题群），请私聊机器人发送 /project list 或在 Web 控制台切换项目' };
+      }
+    }
+
+    if (action === 'project_filter') {
+      const formKeyword = typeof context?.formValue?.keyword === 'string' ? context.formValue.keyword : undefined;
+      const explicitFilter = typeof payload.filter === 'string' ? payload.filter : undefined;
+      const filterQuery = (explicitFilter !== undefined ? explicitFilter : (formKeyword ?? context?.inputValue ?? '')).trim();
+      const [binding, projects] = await Promise.all([
+        bindings.getBinding(config.appId, chatId),
+        listProjects()
+      ]);
+      const card = buildProjectOwnerPanelCard({
+        appId: config.appId,
+        chatId,
+        chatType,
+        binding,
+        projects,
+        config,
+        filterQuery,
+        ephemeral: isEphemeralCard
+      });
+      const finalCard = isEphemeralCard ? card : ensureLarkCardUpdateMulti(card);
+      return {
+        type: 'info',
+        content: filterQuery ? `已按「${filterQuery}」筛选项目` : '已清空筛选条件',
+        card: finalCard
+      };
+    }
+
+    if (action === 'project_bind_select') {
+      const selectedKey = String(context?.formValue?.project_key ?? context?.option ?? '').trim();
+      if (!selectedKey) {
+        return { type: 'warning', content: '请先在下拉框中选择要绑定的项目' };
+      }
+      const existingProjects = await listProjects();
+      const targetProject = findProjectByOptionKey(existingProjects, selectedKey);
+      if (!targetProject) {
+        return { type: 'warning', content: '未找到所选项目，请重新筛选后重试' };
+      }
+      try {
+        const chatName = await this.resolveProjectBindingChatName(config, chatId, chatType, operatorOpenId);
+        const result = await bindings.bindExistingPath({
+          appId: config.appId,
+          chatId,
+          chatType,
+          ...(chatName ? { chatName } : {}),
+          cwd: targetProject.cwd,
+          ...(operatorOpenId ? { boundByOpenId: operatorOpenId } : {}),
+          allowArbitraryPath: true,
+          botConfig: config
+        });
+        const projects = await listProjects();
+        const notice = [
+          `✅ 已将当前会话绑定到项目 \`${result.project.name}\`！`,
+          ...(result.hookNote ? [`🛡️ ${result.hookNote}`] : [])
+        ].join('\n');
+        const panelCard = buildProjectOwnerPanelCard({
+          appId: config.appId,
+          chatId,
+          chatType,
+          binding: result.binding,
+          projects,
+          config,
+          notice,
+          ephemeral: isEphemeralCard
+        });
+        return {
+          type: 'success',
+          content: `已绑定项目：${result.project.name}`,
+          card: isEphemeralCard ? panelCard : ensureLarkCardUpdateMulti(panelCard)
+        };
+      } catch (error) {
+        return { type: 'error', content: error instanceof Error ? error.message : String(error) };
+      }
+    }
+
+    if (action === 'project_bind') {
+      const cwd = String(payload.cwd ?? '').trim();
+      const defaultAgentId = String(payload.default_agent_id ?? '').trim() || undefined;
+      if (!cwd) return { type: 'warning', content: '缺少目标项目路径' };
+      const existingProjects = await listProjects();
+      const isRegistered = existingProjects.some(p => p.cwd === cwd);
+      const isSafeRootChild = !isRegistered && await isInsideProjectRootDir(cwd, resolveProjectRootDir(config));
+      if (!isRegistered && !isSafeRootChild) {
+        return { type: 'warning', content: '目标项目不存在或不在受控项目目录下' };
+      }
+      try {
+        const chatName = await this.resolveProjectBindingChatName(config, chatId, chatType, operatorOpenId);
+        const result = await bindings.bindExistingPath({
+          appId: config.appId,
+          chatId,
+          chatType,
+          ...(chatName ? { chatName } : {}),
+          cwd,
+          ...(defaultAgentId ? { defaultAgentId } : {}),
+          ...(operatorOpenId ? { boundByOpenId: operatorOpenId } : {}),
+          allowArbitraryPath: isRegistered || isSafeRootChild,
+          botConfig: config
+        });
+        const showCandidateProjects = chatType === 'p2p';
+        const projects = showCandidateProjects ? await listProjects() : [];
+        const notice = [
+          `✅ 已将当前会话绑定到项目 \`${result.project.name}\`！`,
+          ...(result.hookNote ? [`🛡️ ${result.hookNote}`] : [])
+        ].join('\n');
+        const card = ensureLarkCardUpdateMulti(buildProjectPickerCard({
+          appId: config.appId,
+          chatId,
+          chatType,
+          binding: result.binding,
+          projects,
+          config,
+          showCandidateProjects,
+          notice
+        }));
+        return { type: 'success', content: `已绑定项目：${result.project.name}`, card };
+      } catch (error) {
+        return { type: 'error', content: error instanceof Error ? error.message : String(error) };
+      }
+    }
+
+    if (action === 'project_create_and_bind') {
+      const projectName = String(payload.project_name ?? '').trim();
+      const defaultAgentId = String(payload.default_agent_id ?? '').trim() || undefined;
+      const description = String(payload.description ?? '').trim() || undefined;
+      if (!projectName) return { type: 'warning', content: '缺少要新建的项目名称' };
+      try {
+        const chatName = await this.resolveProjectBindingChatName(config, chatId, chatType, operatorOpenId);
+        const result = await bindings.createAndBind({
+          appId: config.appId,
+          chatId,
+          chatType,
+          ...(chatName ? { chatName } : {}),
+          projectName,
+          ...(defaultAgentId ? { defaultAgentId } : {}),
+          ...(description ? { description } : {}),
+          ...(operatorOpenId ? { boundByOpenId: operatorOpenId } : {}),
+          botConfig: config
+        });
+        const showCandidateProjects = chatType === 'p2p';
+        const projects = showCandidateProjects ? await listProjects() : [];
+        const notice = [
+          `✅ 已新建项目 \`${result.project.name}\` 并绑定到当前会话！`,
+          ...(result.hookNote ? [`🛡️ ${result.hookNote}`] : [])
+        ].join('\n');
+        const card = ensureLarkCardUpdateMulti(buildProjectPickerCard({
+          appId: config.appId,
+          chatId,
+          chatType,
+          binding: result.binding,
+          projects,
+          config,
+          showCandidateProjects,
+          notice
+        }));
+        return { type: 'success', content: `已新建并绑定项目：${result.project.name}`, card };
+      } catch (error) {
+        if (error instanceof LarkProjectNameConflictError) {
+          const projects = await listProjects();
+          const conflictCard = buildProjectConflictCard({
+            appId: config.appId,
+            chatId,
+            chatType,
+            conflict: error.conflict,
+            allProjects: projects,
+            defaultAgentId,
+            description
+          });
+          if (chatType === 'group' && !isEphemeralCard) {
+            if (operatorOpenId?.startsWith('ou_') && typeof this.service.sendEphemeralCard === 'function') {
+              try {
+                await this.service.sendEphemeralCard({ chatId, openId: operatorOpenId, card: conflictCard });
+                return { type: 'warning', content: '项目名称冲突，已在「仅你可见」面板中展示处理选项' };
+              } catch (ephemeralError) {
+                this.log.warn({ error: ephemeralError, appId: config.appId, chatId, operatorOpenId }, '发送冲突临时面板失败');
+              }
+            }
+            return {
+              type: 'warning',
+              content: `项目名称「${error.conflict.requestedName}」冲突，请改用 ${error.conflict.suggestedName} 或前往私聊/Web 控制台处理`
+            };
+          }
+          return {
+            type: 'warning',
+            content: error.message,
+            card: isEphemeralCard ? conflictCard : ensureLarkCardUpdateMulti(conflictCard)
+          };
+        }
+        return { type: 'error', content: error instanceof Error ? error.message : String(error) };
+      }
+    }
+
+    if (action === 'project_unbind') {
+      const removed = await bindings.unbind(config.appId, chatId);
+      const notice = removed
+        ? '✅ 已解除项目绑定，后续消息将沿用机器人默认工作区。'
+        : 'ℹ️ 当前会话本来就没有绑定专属项目。';
+      if (isEphemeralCard || chatType === 'p2p') {
+        const projects = await listProjects();
+        const panelCard = buildProjectOwnerPanelCard({
+          appId: config.appId,
+          chatId,
+          chatType,
+          projects,
+          config,
+          notice,
+          ephemeral: isEphemeralCard
+        });
+        return {
+          type: 'success',
+          content: removed ? '已解除项目绑定' : '当前未绑定项目',
+          card: isEphemeralCard ? panelCard : ensureLarkCardUpdateMulti(panelCard)
+        };
+      }
+      const card = ensureLarkCardUpdateMulti(buildProjectPickerCard({
+        appId: config.appId,
+        chatId,
+        chatType,
+        projects: [],
+        config,
+        notice
+      }));
+      return { type: 'success', content: removed ? '已解除项目绑定' : '当前未绑定项目', card };
+    }
+
+    const currentBinding = await bindings.getBinding(config.appId, chatId);
+    const authorizedCwd = currentBinding?.cwd || config.workspace;
+    if (!authorizedCwd) {
+      return { type: 'warning', content: '当前会话尚未绑定项目，且机器人未配置默认工作区' };
+    }
+    const requestedCwd = typeof payload.cwd === 'string' && payload.cwd.trim() ? payload.cwd : undefined;
+    if (requestedCwd && requestedCwd !== authorizedCwd) {
+      return { type: 'warning', content: '当前会话的项目绑定已变更，旧卡片已失效，请重新发送 /project summary' };
+    }
+    const targetCwd = authorizedCwd;
+    if (!this.projectContext.summaries) {
+      return { type: 'warning', content: '当前实例未启用项目总结看板服务' };
+    }
+    if (action === 'project_summary') {
+      try {
+        const board = await this.projectContext.summaries.getBoard(targetCwd);
+        const card = ensureLarkCardUpdateMulti(buildProjectSummaryLarkCard(board, { appId: config.appId, chatId }));
+        return { type: 'success', content: '已加载项目总结', card };
+      } catch (error) {
+        return { type: 'error', content: error instanceof Error ? error.message : String(error) };
+      }
+    }
+
+    // project_summary_refresh：飞书回调 3s 超时，先立刻返回 toast，再异步刷新并回写卡片
+    const openMessageId = context?.openMessageId;
+    void (async () => {
+      try {
+        await this.refreshLarkProjectSummary(config, targetCwd);
+        // 异步刷新期间会话可能已解绑或切换其他项目；回写前必须再次核对当前绑定授权。
+        const latestBinding = await bindings.getBinding(config.appId, chatId);
+        const latestAuthorizedCwd = latestBinding?.cwd || config.workspace;
+        if (latestAuthorizedCwd !== targetCwd) {
+          this.log.info(
+            { appId: config.appId, chatId, targetCwd, latestAuthorizedCwd },
+            '项目总结异步刷新完成时会话绑定已变更，放弃回写旧卡片'
+          );
+          return;
+        }
+        const board = await this.projectContext!.summaries!.getBoard(targetCwd);
+        if (openMessageId) {
+          const card = ensureLarkCardUpdateMulti(buildProjectSummaryLarkCard(board, { appId: config.appId, chatId }));
+          await this.service.updateInteractiveCard({ messageId: openMessageId, card });
+        }
+      } catch (error) {
+        this.log.warn({ error, appId: config.appId, chatId, cwd: targetCwd }, '异步刷新飞书项目总结卡片失败');
+      }
+    })();
+    return { type: 'info', content: '正在重新生成项目总结，稍后自动更新卡片…' };
+  }
+
+  /**
+   * 飞书侧触发项目总结刷新时继承机器人硬门禁（hardGateEnabled）：
+   * 若未配置独立 LLM 端点而需启动本机 ACP Agent，必须确认目标 Agent 在工作区已安装 PreToolUse 安全 Hook，否则拒绝启动。
+   */
+  private async refreshLarkProjectSummary(config: StoredLarkConfig, targetCwd: string): Promise<void> {
+    if (!this.projectContext?.summaries) {
+      throw new LarkServiceError('SUMMARY_UNAVAILABLE', '当前实例未启用项目总结看板服务', 404);
+    }
+    await this.projectContext.summaries.refresh(targetCwd, {
+      force: true,
+      ...(config.hardGateEnabled ? {
+        beforeAcpRun: async ({ agentId, cwd }) => {
+          const hook = await larkHookStatus(agentId, cwd);
+          if (!hook.supported || !hook.installed) {
+            throw new LarkServiceError(
+              'HARD_GATE_NOT_READY',
+              hook.reason ?? `已启用硬门禁，总结 Agent（${agentId}）在工作区 ${cwd} 尚未安装 PreToolUse 安全 Hook，已阻止启动本机 Agent 总结`,
+              409
+            );
+          }
+        }
+      } : {})
+    });
+  }
+
   async handleAction(value: unknown, operatorOpenId?: string, context?: LarkCardActionContext): Promise<LarkCardActionResult> {
     const locale = getActiveServerLocale();
     let parsed = value;
@@ -3586,6 +4044,9 @@ export class LarkMessageCoordinator {
     }
     if (!parsed || typeof parsed !== 'object') return { type: 'error', content: tShared(locale, 'lark.action.error.unknownCard') };
     const action = String((parsed as any).action ?? '');
+    if (isLarkProjectCardAction(action)) {
+      return this.handleProjectCardAction(action, parsed as Record<string, unknown>, operatorOpenId, context);
+    }
     if (this.larkPluginAdapters.isPluginCardAction(action, parsed as Record<string, unknown>)) {
       return this.handleOutputPluginAction(action, parsed as Record<string, unknown>, operatorOpenId, context);
     }
@@ -5316,8 +5777,8 @@ export class LarkMessageCoordinator {
     this.resolvedHerderPermissions.clear();
   }
 
-  private async resolveAppOwnerOpenId(): Promise<string | undefined> {
-    if (this.cachedAppOwnerOpenId !== undefined) {
+  private async resolveAppOwnerOpenId(retryOnMissing = false): Promise<string | undefined> {
+    if (this.cachedAppOwnerOpenId !== undefined && (!retryOnMissing || this.cachedAppOwnerOpenId !== null)) {
       return this.cachedAppOwnerOpenId ?? undefined;
     }
     if (typeof this.service.getAppOwner !== 'function') {
@@ -5330,10 +5791,40 @@ export class LarkMessageCoordinator {
       this.cachedAppOwnerOpenId = openId && openId.startsWith('ou_') ? openId : null;
       return this.cachedAppOwnerOpenId ?? undefined;
     } catch (error) {
-      this.log.warn({ error }, '读取飞书应用创建者失败，主会话直通将按安全策略回退独立会话');
+      this.log.warn({ error }, '读取飞书应用创建者失败，将按安全策略 fail-closed 处理');
       this.cachedAppOwnerOpenId = null;
       return undefined;
     }
+  }
+
+  /**
+   * 项目变更类操作（绑定 / 切换 / 新建 / 解绑）安全校验：
+   * 仅允许机器人创建者本人（优先使用显式配置的 `projectOwnerOpenId`，否则通过飞书 OpenAPI 自动解析应用创建者 open_id）操作；
+   * 无法识别创建者时严格 fail-closed，防止多人大群中他人随意篡改绑定目录。
+   */
+  private async verifyProjectMutationOwner(
+    config: StoredLarkConfig,
+    operatorOpenId: string | undefined,
+    botSender: boolean
+  ): Promise<{ ok: true; ownerOpenId: string } | { ok: false; reason: string }> {
+    const cleanOperator = operatorOpenId?.trim();
+    if (botSender || !cleanOperator || !cleanOperator.startsWith('ou_')) {
+      return { ok: false, reason: '仅机器人创建者本人可执行项目绑定、切换、新建或解绑操作。' };
+    }
+    const configuredOwner = config.projectOwnerOpenId?.trim();
+    const expectedOwner = configuredOwner && configuredOwner.startsWith('ou_')
+      ? configuredOwner
+      : await this.resolveAppOwnerOpenId(true);
+    if (!expectedOwner) {
+      return {
+        ok: false,
+        reason: '无法识别飞书应用创建者身份（请确认应用已开通 application:application:self_manage 权限，或在 Web 飞书设置中填写「项目管理员 open_id」），已按安全策略拦截此变更操作。'
+      };
+    }
+    if (cleanOperator !== expectedOwner) {
+      return { ok: false, reason: '仅机器人创建者本人可执行项目绑定、切换、新建或解绑操作。' };
+    }
+    return { ok: true, ownerOpenId: expectedOwner };
   }
 
   private async sessionFor(
@@ -5410,9 +5901,13 @@ export class LarkMessageCoordinator {
       group.boundSessionId = undefined;
     }
 
-    // 统一会话路由（#104）：当机器人配置 sessionRoute='main' 且发送人通过安全护栏时，直接汇入当前活跃主会话；
-    // 绝不把主会话 ID 写入 group.sessionId（避免配置变动误 stop 主会话），也绝不覆盖主会话的 orchestratorMode（#119 共存）。
-    if (options.allowMainRoute && config.sessionRoute === 'main') {
+    const projectBinding = this.projectContext?.bindings
+      ? await this.projectContext.bindings.getBinding(config.appId, chatId).catch(() => undefined)
+      : undefined;
+
+    // 统一会话路由（#104）：当机器人配置 sessionRoute='main' 且发送人通过安全护栏，且当前群/私聊未绑定专属项目时，
+    // 直接汇入当前活跃主会话；绝不把主会话 ID 写入 group.sessionId（避免配置变动误 stop 主会话），也绝不覆盖主会话的 orchestratorMode（#119 共存）。
+    if (options.allowMainRoute && config.sessionRoute === 'main' && !projectBinding) {
       const main = await this.resolveMainSession?.().catch(() => undefined);
       const mainUsable = Boolean(main && !main.archivedAt && !['failed', 'stopped'].includes(main.state));
       if (main && mainUsable) {
@@ -5432,13 +5927,48 @@ export class LarkMessageCoordinator {
       this.log.info({ appId: config.appId, chatId }, '当前无活跃主会话，已按回退策略自动切换至独立会话处理');
     }
 
-    const effectiveAgentId = options.overrideTarget?.agentId?.trim() || config.defaultAgentId;
-    const effectiveModel = options.overrideTarget ? options.overrideTarget.model : config.defaultModel;
-    const effectiveEffort = options.overrideTarget ? options.overrideTarget.reasoningEffort : config.defaultReasoningEffort;
+    const effectiveWorkspace = projectBinding?.cwd || config.workspace;
+    let boundProjectDefaultAgentId: string | undefined;
+    if (projectBinding && !projectBinding.defaultAgentId && this.runtime.listProjects) {
+      const projects = await this.runtime.listProjects().catch(() => []);
+      boundProjectDefaultAgentId = projects.find(p => p.cwd === projectBinding.cwd)?.defaultAgentId ?? undefined;
+    }
+    const effectiveAgentId = options.overrideTarget?.agentId?.trim()
+      || projectBinding?.defaultAgentId?.trim()
+      || boundProjectDefaultAgentId?.trim()
+      || config.defaultAgentId;
+    const agentIsBotDefault = !config.defaultAgentId || effectiveAgentId === config.defaultAgentId;
+    const effectiveModel = options.overrideTarget
+      ? options.overrideTarget.model
+      : (agentIsBotDefault ? config.defaultModel : undefined);
+    const effectiveEffort = options.overrideTarget
+      ? options.overrideTarget.reasoningEffort
+      : (agentIsBotDefault ? config.defaultReasoningEffort : undefined);
     if (!effectiveAgentId) throw new LarkServiceError('LARK_AGENT_CONFIG_REQUIRED', '机器人尚未配置默认 Agent，请在 AgentDock 飞书设置的“Agent 与门禁”中完成配置。', 409);
+    if (projectBinding && config.hardGateEnabled && effectiveWorkspace) {
+      const hookStatus = await larkHookStatus(effectiveAgentId, effectiveWorkspace);
+      if (!hookStatus.supported) {
+        throw new LarkServiceError(
+          'HARD_GATE_NOT_READY',
+          hookStatus.reason ?? `已启用硬门禁，但当前绑定项目的 Agent（${effectiveAgentId}）不支持工作区 PreToolUse 安全 Hook，已拒绝启动会话`,
+          409
+        );
+      }
+      if (!hookStatus.installed) {
+        if (!hookStatus.writable) {
+          throw new LarkServiceError(
+            'HARD_GATE_NOT_READY',
+            hookStatus.reason ?? `已启用硬门禁，但项目工作区不可写，无法安装 PreToolUse 安全 Hook（${hookStatus.hooksPath ?? effectiveWorkspace}）`,
+            409
+          );
+        }
+        await installLarkHook(effectiveAgentId, effectiveWorkspace);
+      }
+    }
+    const projectSuffix = projectBinding ? `|project:${projectBinding.cwd}:${effectiveAgentId}` : '';
     const configKey = options.overrideTarget
-      ? `${larkSessionConfigKey(config)}|override:${effectiveAgentId}:${effectiveModel ?? ''}:${effectiveEffort ?? ''}`
-      : larkSessionConfigKey(config);
+      ? `${larkSessionConfigKey(config)}${projectSuffix}|override:${effectiveAgentId}:${effectiveModel ?? ''}:${effectiveEffort ?? ''}`
+      : `${larkSessionConfigKey(config)}${projectSuffix}`;
     const sourceId = larkSourceId(config, chatId, chatType, scopeId);
     const isPerTurn = scopeId.startsWith('turn:');
     if (!isPerTurn && group.sessionId) {
@@ -5449,20 +5979,25 @@ export class LarkMessageCoordinator {
         return existing;
       }
       if (reusable && group.sessionConfigKey !== configKey) {
-        this.log.info({ sessionId: existing.id, appId: config.appId, chatId }, '飞书 Agent 配置已变更，停止旧 Session 并应用新配置');
+        this.log.info({ sessionId: existing.id, appId: config.appId, chatId }, '飞书 Agent 或绑定项目配置已变更，停止旧 Session 并应用新配置');
         await this.runtime.stop?.(existing.id);
       }
       group.sessionId = undefined;
       group.sessionConfigKey = undefined;
     }
     if (!isPerTurn && this.runtime.listSessions) {
+      let expectedCwd = effectiveWorkspace;
+      if (!expectedCwd) {
+        const agents = this.runtime.listAgents ? await this.runtime.listAgents().catch(() => []) : [];
+        expectedCwd = agents.find(agent => agent.id === effectiveAgentId)?.cwd ?? process.cwd();
+      }
       const sessions = await this.runtime.listSessions();
       const existing = [...sessions].reverse().find(item => item.source === 'lark'
         && item.sourceId === sourceId
         && item.agentId === effectiveAgentId
         && !item.archivedAt
         && !['failed', 'stopped'].includes(item.state)
-        && (!config.workspace || item.cwd === config.workspace));
+        && item.cwd === expectedCwd);
       if (existing) {
         group.sessionId = existing.id;
         group.sessionConfigKey = configKey;
@@ -5476,7 +6011,7 @@ export class LarkMessageCoordinator {
       : undefined;
     const session = await this.runtime.start({
       agentId: effectiveAgentId,
-      ...(config.workspace ? { cwd: config.workspace } : {}),
+      ...(effectiveWorkspace ? { cwd: effectiveWorkspace } : {}),
       ...(effectiveModel ? { model: effectiveModel } : {}),
       ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
       ...(defaultOrchestratorMode ? { orchestratorMode: defaultOrchestratorMode } : {}),
@@ -5732,6 +6267,137 @@ export class LarkMessageCoordinator {
           },
           '飞书值守 Case 会话按额度/429熔断策略自动切换至热备目标'
         );
+      }
+    }
+
+    // 飞书群/私聊绑定项目命令（`/project ...`）：必须在启动 ACP Session 之前拦截，
+    // 这样新建/切换/解绑项目时不会在旧目录冷启动多余的 Agent 进程。
+    if (!task.sideChat && !task.regexTrigger && !task.watchTrigger && !task.origin) {
+      const projectCmd = parseLarkProjectCommand(task.rawUserText ?? prompt);
+      if (projectCmd) {
+        task.startedAt = Date.now();
+        if (!this.projectContext?.bindings) {
+          task.state = 'failed';
+          task.failureReason = '当前服务未启用项目绑定能力';
+          const card = await deliverTaskFailure(this.service, event, config, {
+            state: 'failed',
+            retryable: false,
+            sourceBadge: larkSourceBadge(),
+            ...mentionOpt(),
+            taskId: task.id,
+            taskName: '项目绑定未启用',
+            markdown: '当前 AgentDock 实例未初始化飞书项目绑定服务。',
+            ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}),
+            ...replyDeliveryOpt
+          }, this.log);
+          if (card.messageId) task.cardMessageId = card.messageId;
+          if (reactionId && !config.quietReply) await this.service.deleteReaction(event.messageId, reactionId).catch(() => undefined);
+          return;
+        }
+        try {
+          let isProjectOwner = false;
+          if (isLarkProjectMutationCommand(projectCmd)) {
+            const ownerCheck = await this.verifyProjectMutationOwner(config, event.senderOpenId, botSender);
+            if (!ownerCheck.ok) {
+              task.state = 'failed';
+              task.retryable = false;
+              task.failureReason = ownerCheck.reason;
+              const card = await deliverTaskFailure(this.service, event, config, {
+                state: 'failed',
+                retryable: false,
+                sourceBadge: larkSourceBadge(),
+                ...mentionOpt(),
+                taskId: task.id,
+                taskName: '无权修改项目绑定',
+                markdown: `**无权执行该操作**\n\n${ownerCheck.reason}\n\n你可以使用 \`/project status\` 查看当前绑定项目，或使用 \`/project summary\` 查看项目总结看板。`,
+                ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}),
+                ...replyDeliveryOpt
+              }, this.log);
+              if (card.messageId) task.cardMessageId = card.messageId;
+              return;
+            }
+            isProjectOwner = true;
+          } else if (projectCmd.kind === 'status' || projectCmd.kind === 'list') {
+            const ownerCheck = await this.verifyProjectMutationOwner(config, event.senderOpenId, botSender);
+            isProjectOwner = ownerCheck.ok;
+          }
+          const allowArbitraryPath = !gateEnabled || highRiskAuthorized;
+          const normalizedChatType: 'group' | 'p2p' = event.chatType === 'p2p' ? 'p2p' : 'group';
+          const resolvedChatName = (projectCmd.kind === 'new' || projectCmd.kind === 'bind')
+            ? await this.resolveProjectBindingChatName(config, event.chatId, normalizedChatType, event.senderOpenId)
+            : undefined;
+          const cmdResult = await executeLarkProjectCommand({
+            command: projectCmd,
+            config,
+            chatId: event.chatId,
+            chatType: normalizedChatType,
+            ...(resolvedChatName ? { chatName: resolvedChatName } : {}),
+            ...(event.senderOpenId ? { operatorOpenId: event.senderOpenId } : {}),
+            isProjectOwner,
+            allowArbitraryPath,
+            bindings: this.projectContext.bindings,
+            listProjects: () => this.runtime.listProjects?.() ?? Promise.resolve([]),
+            ...(this.projectContext.summaries ? {
+              getProjectSummary: (cwd: string) => this.projectContext!.summaries!.getBoard(cwd),
+              refreshProjectSummary: async (cwd: string) => {
+                await this.refreshLarkProjectSummary(config, cwd);
+                return this.projectContext!.summaries!.getBoard(cwd);
+              }
+            } : {})
+          });
+          task.state = cmdResult.ok ? 'completed' : 'failed';
+          let sentEphemeral = false;
+          if (
+            cmdResult.ownerPanelCard
+            && normalizedChatType === 'group'
+            && isProjectOwner
+            && event.senderOpenId?.startsWith('ou_')
+            && typeof this.service.sendEphemeralCard === 'function'
+          ) {
+            try {
+              const eph = await this.service.sendEphemeralCard({
+                chatId: event.chatId,
+                openId: event.senderOpenId,
+                card: cmdResult.ownerPanelCard
+              });
+              sentEphemeral = true;
+              if (eph.messageId && cmdResult.ephemeralOnly) task.cardMessageId = eph.messageId;
+            } catch (ephemeralError) {
+              this.log.warn(
+                { error: ephemeralError, appId: config.appId, chatId: event.chatId, senderOpenId: event.senderOpenId },
+                '发送仅创建者可见的项目管理临时卡片失败，降级为无项目列表的公开卡片'
+              );
+            }
+          }
+          if (!(cmdResult.ephemeralOnly && sentEphemeral)) {
+            const sent = await this.service.replyInteractiveCard({
+              messageId: event.messageId,
+              card: ensureLarkCardUpdateMulti(cmdResult.card),
+              sourceBadge: larkSourceBadge(),
+              ...mentionOpt(),
+              ...(replyDeliveryOpt.replyInThread ? { replyInThread: true } : {})
+            });
+            if (sent.messageId) task.cardMessageId = sent.messageId;
+          }
+        } catch (error) {
+          task.state = 'failed';
+          task.failureReason = error instanceof Error ? error.message : String(error);
+          const card = await deliverTaskFailure(this.service, event, config, {
+            state: 'failed',
+            retryable: false,
+            sourceBadge: larkSourceBadge(),
+            ...mentionOpt(),
+            taskId: task.id,
+            taskName: '项目命令执行失败',
+            markdown: `**项目操作失败**\n\n${task.failureReason}`,
+            ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}),
+            ...replyDeliveryOpt
+          }, this.log);
+          if (card.messageId) task.cardMessageId = card.messageId;
+        } finally {
+          if (reactionId && !config.quietReply) await this.service.deleteReaction(event.messageId, reactionId).catch(() => undefined);
+        }
+        return;
       }
     }
 
@@ -6837,6 +7503,8 @@ export interface LarkLongConnectionListenerOptions {
   watchRouting?: LarkWatchRoutingHooks;
   /** 可选主会话解析器：当机器人配置 sessionRoute='main' 时获取当前活跃主会话（#104）。 */
   resolveMainSession?: () => Promise<Session | undefined>;
+  /** 可选项目上下文：支持群/私聊绑定项目（/project）与飞书卡片查看/刷新项目总结看板。 */
+  projectContext?: LarkProjectContext;
   env?: NodeJS.ProcessEnv;
   fetcher?: typeof globalThis.fetch;
   /** 覆盖飞书 OpenAPI 域名（Lark 国际版或私有网关）。 */
@@ -6937,7 +7605,8 @@ export class LarkLongConnectionListener implements LarkListener {
       this.options.validateOrchestrator,
       this.options.watchService,
       this.options.resolveMainSession,
-      this.options.watchRouting
+      this.options.watchRouting,
+      this.options.projectContext
     ) : undefined;
     try { await coordinator?.startReconciliation(config); }
     catch (error) { this.log.warn({ error, appId: config.appId }, '飞书卡片终态对账启动失败，继续建立消息监听'); }

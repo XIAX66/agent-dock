@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import type { AgentConfig, AgentEvent, DaemonRestartInterruptedCandidate, EngineCapabilities, EventType, ExecutionEngineId, ExecutionEngineSettings, ImportedTurn, PermissionMode, PermissionRequestData, ProjectRecord, RemoveProjectResult, RepositoryBundle, RuntimeActivityEvent, RuntimeTurnEvent, RuntimeTurnStartedEvent, Session, SessionEngineMeta, SessionFastModeStatus, SessionInterruptIntent, SessionOrchestratorMode, SessionUsageDetail, StartSessionInput, SteerQueuedOptions, SteerQueuedOutcome, TaskRecord, ToolCallData, ToolRiskPolicy, TurnEventKind, TurnUsageRecord, UsageBreakdown, UsageBreakdownGroup, UsageQueryFilter, UsageSummary } from '@agent-dock/agent-dock-shared';
+import type { AgentConfig, AgentEvent, DaemonRestartInterruptedCandidate, EngineCapabilities, EventType, ExecutionEngineId, ExecutionEngineSettings, ImportedTurn, PermissionMode, PermissionRequestData, ProjectMetaPatch, ProjectRecord, RemoveProjectResult, RepositoryBundle, RuntimeActivityEvent, RuntimeTurnEvent, RuntimeTurnStartedEvent, Session, SessionEngineMeta, SessionFastModeStatus, SessionInterruptIntent, SessionOrchestratorMode, SessionUsageDetail, StartSessionInput, SteerQueuedOptions, SteerQueuedOutcome, TaskRecord, ToolCallData, ToolRiskPolicy, TurnEventKind, TurnUsageRecord, UsageBreakdown, UsageBreakdownGroup, UsageQueryFilter, UsageSummary } from '@agent-dock/agent-dock-shared';
 import { basename } from 'node:path';
 import { resolveProjectPath } from './project-path.js';
 import { ACPX_DEFERRED_WAIT_CORRECTION_PROMPT, agentConfigSchema, areEnvRecordsEqual, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, DEFAULT_EXECUTION_ENGINE, DEFAULT_EXECUTION_ENGINE_SETTINGS, diffUserEnvFromEffective, EXECUTION_ENGINE_CONFIG_KEY, findUnrecoveredStatusFailure, formatTurnStatusFailureMessage, isAgentAuthErrorText, isDeferredAsyncWaitText, isDesktopIdeLauncherCommand, isExecutionEngineId, isSessionOrchestratorActive, isSessionOrchestratorMode, isValidAgentExtraModelId, makeId, MAX_ORCHESTRATION_MAX_DEPTH, mergeAgentEnv, mergeSessionOutputPluginsPatch, normalizeAgentExtraModels, normalizeExecutionEngineSettings, normalizeSessionOutputPlugins, now, pickFinalAssistantText, resolveEffectiveEngine, resolveEngineCapabilities, RuntimeError, TASK_RECOVERY_ORIGIN, unresolvedToolCallsAfterAnswer } from '@agent-dock/agent-dock-shared';
@@ -1078,22 +1078,57 @@ export class AgentDockRuntime {
    * 登记用户导入的项目。路径统一 realpath（`~` 展开、相对路径拒绝、macOS /private 别名归一），
    * 已存在则原样返回并标记 created=false，前端可据此提示「已存在」而不是造出第二条。
    */
-  async registerProject(rawPath: unknown): Promise<{ project: ProjectRecord; created: boolean }> {
+  async registerProject(rawPath: unknown, meta?: ProjectMetaPatch): Promise<{ project: ProjectRecord; created: boolean }> {
     const cwd = await resolveProjectPath(rawPath);
     const existing = await this.repos.projects.getByCwd(cwd);
-    if (existing) return { project: existing, created: false };
+    if (existing) {
+      if (meta && this.repos.projects.updateMeta) {
+        const updated = await this.repos.projects.updateMeta(existing.id, meta);
+        return { project: updated ?? existing, created: false };
+      }
+      return { project: existing, created: false };
+    }
     const time = now();
     const project: ProjectRecord = {
       id: `local:${cwd}`,
       machineId: 'local',
-      name: basename(cwd) || cwd,
+      name: meta?.name?.trim() || basename(cwd) || cwd,
       cwd,
+      description: meta?.description?.trim() || null,
+      defaultAgentId: meta?.defaultAgentId?.trim() || null,
+      autoSummarize: meta?.autoSummarize ?? true,
       pinnedAt: null,
       createdAt: time,
       updatedAt: time
     };
     await this.repos.projects.save(project);
     return { project, created: true };
+  }
+  async updateProjectMeta(cwd: string, patch: ProjectMetaPatch): Promise<ProjectRecord> {
+    let project = await this.repos.projects.getByCwd(cwd);
+    if (!project) {
+      try {
+        const normalized = await resolveProjectPath(cwd);
+        project = await this.repos.projects.getByCwd(normalized);
+      } catch {
+        // 目录可能已移除，保留原查无结果报错
+      }
+    }
+    if (!project) throw new RuntimeError('PROJECT_NOT_FOUND', `项目不存在：${cwd}`, 404);
+    if (this.repos.projects.updateMeta) {
+      const updated = await this.repos.projects.updateMeta(project.id, patch);
+      if (updated) return updated;
+    }
+    const next: ProjectRecord = {
+      ...project,
+      ...(patch.name !== undefined ? { name: patch.name?.trim() || basename(project.cwd) || project.cwd } : {}),
+      ...(patch.description !== undefined ? { description: patch.description?.trim() || null } : {}),
+      ...(patch.defaultAgentId !== undefined ? { defaultAgentId: patch.defaultAgentId?.trim() || null } : {}),
+      ...(patch.autoSummarize !== undefined ? { autoSummarize: patch.autoSummarize } : {}),
+      updatedAt: now()
+    };
+    await this.repos.projects.save(next);
+    return next;
   }
   /**
    * 项目置顶。先按原样查，查不到再归一化——即使目录已被删除/移走，用户仍能取消置顶，

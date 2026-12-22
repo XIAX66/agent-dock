@@ -60,7 +60,9 @@ import {
   type SaveLarkConfigInput,
   type StoredLarkConfig
 } from './config.js';
-import { DEFAULT_POST_CALLBACK_CARD_PATCH_DELAY_MS, LarkLongConnectionListenerPool, LarkMessageCoordinator, larkHandoverChannel, parseLarkReactionEvent, type LarkListenerPool, type LarkMessageEvent, type LarkReactionEvent } from './listener.js';
+import { DEFAULT_POST_CALLBACK_CARD_PATCH_DELAY_MS, LarkLongConnectionListenerPool, LarkMessageCoordinator, larkHandoverChannel, parseLarkReactionEvent, type LarkListenerPool, type LarkMessageEvent, type LarkProjectContext, type LarkReactionEvent } from './listener.js';
+import { LarkProjectBindingService } from './project-binding.js';
+import type { ProjectSummaryService } from '../project-summary/service.js';
 import {
   buildBotMessageReactionConfirmationPrompts,
   evaluateReactionConfirmationPreflight,
@@ -234,6 +236,8 @@ export interface LarkRoutesOptions {
   llmService?: Pick<LlmEndpointService, 'endpoint' | 'run'>;
   /** 可选注入：飞书智能值守服务实例（便于单测替换）。 */
   watchService?: LarkWatchService;
+  /** 可选项目总结看板服务：支持飞书 `/project summary` 及卡片刷新直接读取/刷新项目总结。 */
+  projectSummaries?: ProjectSummaryService;
 }
 
 type ReactionChatInfo = { webChatId?: string; name?: string; type?: 'p2p' | 'group' | 'topic' | 'unknown' };
@@ -772,6 +776,20 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
         return options.runtime.getSession(mainId).catch(() => undefined);
       }
     : undefined;
+  const projectBindings = options.cardMappings && options.runtime
+    ? new LarkProjectBindingService(options.cardMappings, {
+        listProjects: () => options.runtime!.listProjects(),
+        registerProject: (rawPath, meta) => options.runtime!.registerProject(rawPath, meta),
+        updateProjectMeta: (cwd, patch) => options.runtime!.updateProjectMeta(cwd, patch),
+        removeProject: cwd => options.runtime!.removeProject(cwd)
+      })
+    : undefined;
+  const projectContext: LarkProjectContext | undefined = projectBindings
+    ? {
+        bindings: projectBindings,
+        ...(options.projectSummaries ? { summaries: options.projectSummaries } : {})
+      }
+    : undefined;
   const listener = options.listener ?? new LarkLongConnectionListenerPool(app.log, {
     runtime: options.runtime,
     cardMappings: options.cardMappings,
@@ -792,6 +810,7 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       }
     } : {}),
     ...(resolveMainSession ? { resolveMainSession } : {}),
+    ...(projectContext ? { projectContext } : {}),
     env,
     fetcher,
     peerBotAuthorized: (appId, chatId, senderOpenId) => options.agentTools?.isConfiguredPeer(appId, chatId, senderOpenId) ?? Promise.resolve(false),
@@ -1894,7 +1913,9 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
               ? (sessionId, mode) => options.assistant!.assertCanEnableOrchestrator(sessionId, { orchestratorMode: mode })
               : undefined,
             watchService,
-            resolveMainSession
+            resolveMainSession,
+            undefined,
+            projectContext
           );
           fallbackCoordinators.set(botConfig.appId, coordinator);
         }
@@ -2162,6 +2183,179 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       throw error;
     }
   });
+  const bindingChatNameMisses = new Map<string, number>();
+  const resolveBindingChatName = async (
+    appId: string,
+    chatId: string,
+    chatType: 'group' | 'p2p',
+    boundByOpenId?: string
+  ): Promise<string | undefined> => {
+    const cacheKey = `${appId}:${chatId}`;
+    const missedUntil = bindingChatNameMisses.get(cacheKey);
+    if (missedUntil && missedUntil > Date.now()) return undefined;
+    try {
+      const botService = await resolveService(undefined, appId);
+      const lookup = (async () => {
+        if (chatType === 'p2p') {
+          if (boundByOpenId?.startsWith('ou_') && typeof botService.getUserName === 'function') {
+            const userName = (await botService.getUserName(boundByOpenId))?.trim();
+            return userName ? `${userName} 的私聊` : undefined;
+          }
+          return undefined;
+        }
+        if (chatId.startsWith('oc_') && typeof botService.getChat === 'function') {
+          const chat = await botService.getChat(chatId);
+          return chat?.name?.trim() || undefined;
+        }
+        return undefined;
+      })();
+      const name = await Promise.race([
+        lookup,
+        new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 2_500))
+      ]);
+      if (name) {
+        bindingChatNameMisses.delete(cacheKey);
+        return name;
+      }
+      bindingChatNameMisses.set(cacheKey, Date.now() + 60_000);
+      return undefined;
+    } catch {
+      bindingChatNameMisses.set(cacheKey, Date.now() + 60_000);
+      return undefined;
+    }
+  };
+
+  app.get<{ Querystring: { appId?: string; cwd?: string } }>('/api/lark/project-bindings', async request => {
+    if (!projectBindings) return { bindings: [] };
+    const appId = request.query?.appId?.trim();
+    const cwd = request.query?.cwd?.trim();
+    const configs = await readLarkConfigs(options.config).catch(() => []);
+    const botNames = new Map(configs.map(item => [item.appId, item.name ?? item.appId]));
+    const appIds = appId ? [appId] : configs.map(item => item.appId);
+    const items = cwd
+      ? (await projectBindings.listBindingsByCwd(cwd)).filter(item => !appId || item.appId === appId)
+      : (await Promise.all(appIds.map(id => projectBindings.listBindings(id)))).flat()
+          .sort((a, b) => b.boundAt.localeCompare(a.boundAt));
+    const hydrated = await Promise.all(items.map(async item => {
+      if (item.chatName?.trim()) return item;
+      const resolvedName = await resolveBindingChatName(item.appId, item.chatId, item.chatType, item.boundByOpenId);
+      if (!resolvedName) return item;
+      const persisted = await projectBindings.updateChatName(item.appId, item.chatId, resolvedName).catch(() => undefined);
+      return persisted ?? { ...item, chatName: resolvedName };
+    }));
+    return {
+      bindings: hydrated.map(item => ({
+        ...item,
+        botName: botNames.get(item.appId) ?? item.appId
+      }))
+    };
+  });
+
+  app.put<{
+    Body: {
+      appId?: string;
+      chatId?: string;
+      chatType?: 'group' | 'p2p';
+      chatName?: string;
+      cwd?: string;
+      projectName?: string;
+      createIfMissing?: boolean;
+      defaultAgentId?: string;
+      syncWebTurns?: boolean;
+      description?: string;
+    };
+  }>('/api/lark/project-bindings', async (request, reply) => {
+    if (!projectBindings) {
+      return reply.code(503).send({ error: { code: 'LARK_PROJECT_BINDING_UNAVAILABLE', message: '项目绑定服务不可用' } });
+    }
+    const body = request.body ?? {};
+    const appId = body.appId?.trim();
+    const chatId = body.chatId?.trim();
+    if (!appId || !chatId) {
+      return reply.code(400).send({ error: { code: 'INVALID_REQUEST', message: '请提供 appId 和 chatId' } });
+    }
+    const botConfig = await readLarkConfig(options.config, appId);
+    if (!botConfig) {
+      return reply.code(404).send({ error: { code: 'LARK_BOT_NOT_FOUND', message: `未找到飞书机器人：${appId}` } });
+    }
+    const chatType: 'group' | 'p2p' = body.chatType === 'p2p' ? 'p2p' : 'group';
+    const resolvedChatName = body.chatName?.trim() || await resolveBindingChatName(appId, chatId, chatType);
+    try {
+      if (body.createIfMissing || (body.projectName?.trim() && !body.cwd?.trim())) {
+        const name = body.projectName?.trim();
+        if (!name) {
+          return reply.code(400).send({ error: { code: 'INVALID_REQUEST', message: '新建项目时请提供 projectName' } });
+        }
+        return await projectBindings.createAndBind({
+          appId,
+          chatId,
+          chatType,
+          ...(resolvedChatName ? { chatName: resolvedChatName } : {}),
+          projectName: name,
+          ...(body.defaultAgentId?.trim() ? { defaultAgentId: body.defaultAgentId.trim() } : {}),
+          ...(typeof body.syncWebTurns === 'boolean' ? { syncWebTurns: body.syncWebTurns } : {}),
+          ...(body.description?.trim() ? { description: body.description.trim() } : {}),
+          botConfig
+        });
+      }
+      const cwd = body.cwd?.trim();
+      if (!cwd) {
+        return reply.code(400).send({ error: { code: 'INVALID_REQUEST', message: '请提供要绑定的项目路径 cwd，或提供 projectName 以新建项目' } });
+      }
+      return await projectBindings.bindExistingPath({
+        appId,
+        chatId,
+        chatType,
+        ...(resolvedChatName ? { chatName: resolvedChatName } : {}),
+        cwd,
+        ...(body.defaultAgentId?.trim() ? { defaultAgentId: body.defaultAgentId.trim() } : {}),
+        ...(typeof body.syncWebTurns === 'boolean' ? { syncWebTurns: body.syncWebTurns } : {}),
+        allowArbitraryPath: true,
+        botConfig
+      });
+    } catch (error) {
+      if (error instanceof LarkServiceError) {
+        return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } });
+      }
+      return reply.code(400).send({ error: { code: 'LARK_PROJECT_BIND_FAILED', message: error instanceof Error ? error.message : String(error) } });
+    }
+  });
+
+  app.patch<{
+    Body: { appId?: string; chatId?: string; syncWebTurns?: boolean | null };
+  }>('/api/lark/project-bindings', async (request, reply) => {
+    if (!projectBindings) {
+      return reply.code(503).send({ error: { code: 'LARK_PROJECT_BINDING_UNAVAILABLE', message: '项目绑定服务不可用' } });
+    }
+    const appId = request.body?.appId?.trim();
+    const chatId = request.body?.chatId?.trim();
+    const syncWebTurns = request.body?.syncWebTurns;
+    if (!appId || !chatId || (typeof syncWebTurns !== 'boolean' && syncWebTurns !== null)) {
+      return reply.code(400).send({ error: { code: 'INVALID_REQUEST', message: '请提供 appId、chatId 和 syncWebTurns（true/false/null）' } });
+    }
+    const updated = await projectBindings.updateSyncWebTurns(appId, chatId, syncWebTurns);
+    if (!updated) {
+      return reply.code(404).send({ error: { code: 'LARK_PROJECT_BINDING_NOT_FOUND', message: '未找到对应的飞书项目绑定' } });
+    }
+    return { binding: updated };
+  });
+
+  app.delete<{
+    Querystring: { appId?: string; chatId?: string };
+    Body?: { appId?: string; chatId?: string };
+  }>('/api/lark/project-bindings', async (request, reply) => {
+    if (!projectBindings) {
+      return reply.code(503).send({ error: { code: 'LARK_PROJECT_BINDING_UNAVAILABLE', message: '项目绑定服务不可用' } });
+    }
+    const appId = (request.body?.appId ?? request.query?.appId ?? '').trim();
+    const chatId = (request.body?.chatId ?? request.query?.chatId ?? '').trim();
+    if (!appId || !chatId) {
+      return reply.code(400).send({ error: { code: 'INVALID_REQUEST', message: '请提供 appId 和 chatId' } });
+    }
+    const removed = await projectBindings.unbind(appId, chatId);
+    return { removed };
+  });
+
   app.post<{ Body: LarkUpdateRequest }>('/api/lark/update', async (request, reply) => {
     const { bot, botAppId, ...input } = request.body ?? ({} as LarkUpdateRequest);
     const runningTasks = input.runningTasks ?? (input.sessionId ? await resolveRunningTasksSafely(resolveRunningTasks, input.sessionId) : []);

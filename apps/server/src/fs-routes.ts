@@ -351,4 +351,75 @@ export async function registerFsRoutes(app: FastifyInstance, runtime: AgentDockR
     }
     return { kind: 'file' as const, cwd: session.cwd, path: resolved.relative, size: info.size, content: buffer.toString('utf8') };
   });
+
+  /**
+   * 本机目录选择器接口（Linux / 浏览器端导入项目时可视化浏览目录）：
+   * 仅限 master 会话调用，严禁 session 分享链接访问；屏蔽敏感目录并标注是否为 Git 仓库。
+   */
+  app.get<{ Querystring: { path?: string; hidden?: string } }>('/api/fs/dirs', async request => {
+    const claim = (request as unknown as { webClaim?: { kind: 'master' | 'session' } }).webClaim;
+    if (claim?.kind === 'session') {
+      throw new RuntimeError('FORBIDDEN', '会话分享链接无权浏览本机目录', 403);
+    }
+    const homeDir = options.homeDir ?? homedir();
+    const rawPath = (request.query.path ?? '').trim();
+    const targetInput = !rawPath || rawPath === '~'
+      ? homeDir
+      : (rawPath.startsWith('~/') || rawPath.startsWith('~\\'))
+        ? join(homeDir, rawPath.slice(2))
+        : rawPath;
+    if (!isAbsolute(targetInput)) {
+      throw new RuntimeError('INVALID_PATH', '目录路径必须为绝对路径或以 ~ 开头', 400);
+    }
+    if (isSensitivePath(targetInput)) {
+      throw new RuntimeError('SENSITIVE_FILE_BLOCKED', '禁止浏览敏感目录', 403);
+    }
+    let realTarget: string;
+    try { realTarget = realpathSync(targetInput); }
+    catch (error) { badPath(error); }
+    if (isSensitivePath(realTarget)) {
+      throw new RuntimeError('SENSITIVE_FILE_BLOCKED', '禁止浏览敏感目录', 403);
+    }
+    let info;
+    try { info = await stat(realTarget); }
+    catch (error) { badPath(error); }
+    if (!info.isDirectory()) {
+      throw new RuntimeError('NOT_A_DIRECTORY', '目标路径不是目录', 400);
+    }
+
+    const includeHidden = request.query.hidden === '1' || request.query.hidden === 'true';
+    let dirents;
+    try { dirents = await readdir(realTarget, { withFileTypes: true }); }
+    catch (error) { badPath(error); }
+
+    const entries: Array<{ name: string; path: string; isGitRepo: boolean }> = [];
+    const maxEntries = options.maxDirEntries ?? DEFAULT_MAX_DIR_ENTRIES;
+    for (const dirent of dirents) {
+      if (!includeHidden && dirent.name.startsWith('.')) continue;
+      if (dirent.name === 'node_modules') continue;
+      const childPath = join(realTarget, dirent.name);
+      if (isSensitivePath(childPath)) continue;
+      let isDir = dirent.isDirectory();
+      if (!isDir && dirent.isSymbolicLink()) {
+        try { isDir = (await stat(childPath)).isDirectory(); } catch { isDir = false; }
+      }
+      if (!isDir) continue;
+      let isGitRepo = false;
+      try {
+        await stat(join(childPath, '.git'));
+        isGitRepo = true;
+      } catch { /* not a git repo */ }
+      entries.push({ name: dirent.name, path: childPath, isGitRepo });
+      if (entries.length >= maxEntries) break;
+    }
+    entries.sort((a, b) => compareEntryName(a.name, b.name));
+
+    const parent = dirname(realTarget);
+    return {
+      path: realTarget,
+      parent: parent !== realTarget ? parent : null,
+      home: homeDir,
+      entries
+    };
+  });
 }

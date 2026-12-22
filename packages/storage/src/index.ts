@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { and, asc, desc, eq, gt, inArray, isNotNull, lt, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
@@ -19,6 +19,7 @@ import {
   type AgentConfig,
   type AgentEvent,
   type ProjectRecord,
+  type ProjectSummaryRecord,
   type RepositoryBundle,
   type ScheduleRecord,
   type ScheduleRunRecord,
@@ -27,7 +28,7 @@ import {
   type SessionOrchestratorMode,
   type TaskRecord
 } from '@agent-dock/agent-dock-shared';
-import { agentConfigs, channelMappings, configs, errors, events, machines, permissionRequests, projects, scheduleRuns, schedules, sessions, taskRecoveries, tasks, toolCalls, turnUsage } from './schema.js';
+import { agentConfigs, channelMappings, configs, errors, events, machines, permissionRequests, projects, projectSummaries, scheduleRuns, schedules, sessions, taskRecoveries, tasks, toolCalls, turnUsage } from './schema.js';
 export * from './native.js';
 export * from './schema.js';
 export { computeTps, normalizeUsageDateBound } from './usage.js';
@@ -102,7 +103,8 @@ export function createRepositories(filename: string, options: { nativeFallback?:
   sqlite.exec(`
     CREATE TABLE IF NOT EXISTS agent_configs (id TEXT PRIMARY KEY, json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS machines (id TEXT PRIMARY KEY, name TEXT NOT NULL, metadata TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, machine_id TEXT, name TEXT NOT NULL, cwd TEXT NOT NULL, pinned_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, machine_id TEXT, name TEXT NOT NULL, cwd TEXT NOT NULL, description TEXT, default_agent_id TEXT, auto_summarize INTEGER DEFAULT 1, pinned_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS project_summaries (project_id TEXT PRIMARY KEY, cwd TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'idle', source TEXT NOT NULL DEFAULT 'heuristic', model_used TEXT, watermark_task_updated_at TEXT, git_head_sha TEXT, summary_json TEXT NOT NULL, error TEXT, generated_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, state TEXT NOT NULL, interrupt_intent TEXT, cwd TEXT NOT NULL, model TEXT, reasoning_effort TEXT, fast_mode INTEGER, system_prompt TEXT, permission_mode TEXT DEFAULT 'full-trust', source TEXT, source_id TEXT, ssh_host TEXT, archived_at TEXT, protocol TEXT, engine TEXT DEFAULT 'acpx', engine_meta TEXT, last_message_at TEXT, custom_title TEXT, agent_title TEXT, pinned_at TEXT, ask_user_question_enabled INTEGER, output_plugins TEXT, orchestrator_mode TEXT, orchestration_depth INTEGER NOT NULL DEFAULT 0, orchestrator_max_depth INTEGER, run_id TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, prompt TEXT NOT NULL, sent_prompt TEXT, final_text TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS tasks_session_created ON tasks(session_id, created_at);
@@ -154,6 +156,9 @@ export function createRepositories(filename: string, options: { nativeFallback?:
   if (!sessionColumns.some(column => column.name === 'orchestrator_max_depth')) sqlite.exec('ALTER TABLE sessions ADD COLUMN orchestrator_max_depth INTEGER');
   const projectColumns = sqlite.pragma('table_info(projects)') as Array<{ name: string }>;
   if (!projectColumns.some(column => column.name === 'pinned_at')) sqlite.exec('ALTER TABLE projects ADD COLUMN pinned_at TEXT');
+  if (!projectColumns.some(column => column.name === 'description')) sqlite.exec('ALTER TABLE projects ADD COLUMN description TEXT');
+  if (!projectColumns.some(column => column.name === 'default_agent_id')) sqlite.exec('ALTER TABLE projects ADD COLUMN default_agent_id TEXT');
+  if (!projectColumns.some(column => column.name === 'auto_summarize')) sqlite.exec('ALTER TABLE projects ADD COLUMN auto_summarize INTEGER DEFAULT 0');
   const taskColumns = sqlite.pragma('table_info(tasks)') as Array<{ name: string }>;
   if (!taskColumns.some(column => column.name === 'sent_prompt')) sqlite.exec('ALTER TABLE tasks ADD COLUMN sent_prompt TEXT');
   // 本轮最终输出。runtime 每轮结尾本来就为了判成败算出了这段文本，落库后轨迹面板不必
@@ -641,6 +646,21 @@ export function createRepositories(filename: string, options: { nativeFallback?:
         ).all(`${escaped}%`) as Array<{ id: string; channel: string; externalId: string; sessionId: string; extra: string | null; createdAt: string }>;
       },
       async save(mapping) { db.insert(channelMappings).values(mapping).onConflictDoUpdate({ target: channelMappings.id, set: mapping }).run(); },
+      async updateExtra(channel, externalId, expectedId, expectedExtra, extra) {
+        const extraMatch = expectedExtra === null || expectedExtra === undefined
+          ? isNull(channelMappings.extra)
+          : eq(channelMappings.extra, expectedExtra);
+        const result = db.update(channelMappings)
+          .set({ extra })
+          .where(and(
+            eq(channelMappings.id, expectedId),
+            eq(channelMappings.channel, channel),
+            eq(channelMappings.externalId, externalId),
+            extraMatch
+          ))
+          .run();
+        return result.changes === 1;
+      },
       async saveMany(items) {
         if (!items.length) return;
         sqlite.transaction(() => {
@@ -702,7 +722,87 @@ export function createRepositories(filename: string, options: { nativeFallback?:
       },
       async save(project) { db.insert(projects).values(project).onConflictDoUpdate({ target: projects.id, set: project }).run(); },
       async setPinned(id, pinnedAt) { db.update(projects).set({ pinnedAt, updatedAt: new Date().toISOString() }).where(eq(projects.id, id)).run(); },
-      async delete(id) { return db.delete(projects).where(eq(projects.id, id)).run().changes > 0; }
+      async delete(id) {
+        db.delete(projectSummaries).where(eq(projectSummaries.projectId, id)).run();
+        return db.delete(projects).where(eq(projects.id, id)).run().changes > 0;
+      },
+      async updateMeta(id, patch) {
+        const existing = db.select().from(projects).where(eq(projects.id, id)).get() as ProjectRecord | undefined;
+        if (!existing) return undefined;
+        const updates: Record<string, unknown> = { updatedAt: new Date().toISOString() };
+        if (patch.name !== undefined) {
+          const trimmed = patch.name?.trim();
+          updates.name = trimmed || basename(existing.cwd) || existing.cwd;
+        }
+        if (patch.description !== undefined) updates.description = patch.description?.trim() || null;
+        if (patch.defaultAgentId !== undefined) updates.defaultAgentId = patch.defaultAgentId?.trim() || null;
+        if (patch.autoSummarize !== undefined) updates.autoSummarize = patch.autoSummarize;
+        db.update(projects).set(updates).where(eq(projects.id, id)).run();
+        return db.select().from(projects).where(eq(projects.id, id)).get() as ProjectRecord | undefined;
+      },
+      async getSummary(projectId) {
+        const row = db.select().from(projectSummaries).where(eq(projectSummaries.projectId, projectId)).get();
+        if (!row) return undefined;
+        let parsedSummary;
+        try { parsedSummary = JSON.parse(row.summaryJson); }
+        catch { parsedSummary = { headline: '', activeWork: [], blockers: [], recentCompleted: [], keyDecisions: [], nextSteps: [] }; }
+        return {
+          projectId: row.projectId,
+          cwd: row.cwd,
+          revision: row.revision,
+          status: row.status as ProjectSummaryRecord['status'],
+          source: row.source as ProjectSummaryRecord['source'],
+          modelUsed: row.modelUsed,
+          watermarkTaskUpdatedAt: row.watermarkTaskUpdatedAt,
+          gitHeadSha: row.gitHeadSha,
+          summary: parsedSummary,
+          error: row.error,
+          generatedAt: row.generatedAt,
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt
+        };
+      },
+      async saveSummary(record) {
+        const values = {
+          projectId: record.projectId,
+          cwd: record.cwd,
+          revision: record.revision,
+          status: record.status,
+          source: record.source,
+          modelUsed: record.modelUsed ?? null,
+          watermarkTaskUpdatedAt: record.watermarkTaskUpdatedAt ?? null,
+          gitHeadSha: record.gitHeadSha ?? null,
+          summaryJson: JSON.stringify(record.summary),
+          error: record.error ?? null,
+          generatedAt: record.generatedAt ?? null,
+          createdAt: record.createdAt,
+          updatedAt: record.updatedAt
+        };
+        db.insert(projectSummaries).values(values).onConflictDoUpdate({ target: projectSummaries.projectId, set: values }).run();
+      },
+      async listSummaries() {
+        const rows = db.select().from(projectSummaries).all();
+        return rows.map(row => {
+          let parsedSummary;
+          try { parsedSummary = JSON.parse(row.summaryJson); }
+          catch { parsedSummary = { headline: '', activeWork: [], blockers: [], recentCompleted: [], keyDecisions: [], nextSteps: [] }; }
+          return {
+            projectId: row.projectId,
+            cwd: row.cwd,
+            revision: row.revision,
+            status: row.status as ProjectSummaryRecord['status'],
+            source: row.source as ProjectSummaryRecord['source'],
+            modelUsed: row.modelUsed,
+            watermarkTaskUpdatedAt: row.watermarkTaskUpdatedAt,
+            gitHeadSha: row.gitHeadSha,
+            summary: parsedSummary,
+            error: row.error,
+            generatedAt: row.generatedAt,
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt
+          };
+        });
+      }
     },
     usage: createUsageRepository(sqlite),
     boards: createBoardRepository(sqlite),

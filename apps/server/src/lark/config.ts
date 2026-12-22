@@ -190,6 +190,10 @@ export interface StoredLarkConfig {
    */
   avatarUrl?: string;
   workspace?: string;
+  /** 飞书内 `/project new` 或自动建项目时使用的受控根目录（留空时回退到 workspace 或 ~/workspace）。 */
+  projectRootDir?: string;
+  /** 可选：显式指定允许执行项目绑定/切换/新建/解绑的管理员 open_id（ou_xxx）；留空时自动识别飞书应用创建者。 */
+  projectOwnerOpenId?: string;
   webBaseUrl?: string;
   defaultAgentId?: string;
   defaultModel?: string;
@@ -211,6 +215,8 @@ export interface StoredLarkConfig {
   hideTraceOnComplete: boolean;
   /** 静默模式：不展示 trace 卡片，最终回复由服务自动以文本消息发送到会话。 */
   quietReply: boolean;
+  /** 是否开启单人群聊免 @ 自动唤醒（默认 false）：开启后，群里只有 1 名人类成员且未 @ 任何人时免 @ 自动响应。 */
+  soloGroupAutoWake?: boolean;
   /** 是否回应表情（默认 true）：关闭后不再处理用户入站表情事件（确认与触发），也不再给消息贴 ack 表情。 */
   reactionResponseEnabled?: boolean;
   /** 是否显示排队信息卡片（默认 true）：关闭后排队阶段不发送卡片/排队数提示（含静默模式排队文本），待进入 running 时再建卡。 */
@@ -257,6 +263,10 @@ export interface SaveLarkConfigInput {
   name?: string;
   avatarUrl?: string;
   workspace?: string;
+  /** 飞书内 `/project new` 或自动建项目时使用的受控根目录（留空时回退到 workspace 或 ~/workspace）。 */
+  projectRootDir?: string;
+  /** 可选：显式指定允许执行项目绑定/切换/新建/解绑的管理员 open_id（ou_xxx）；留空时自动识别飞书应用创建者。 */
+  projectOwnerOpenId?: string;
   webBaseUrl?: string;
   defaultAgentId?: string;
   defaultModel?: string;
@@ -272,6 +282,7 @@ export interface SaveLarkConfigInput {
   traceLimit?: number | null;
   hideTraceOnComplete?: boolean;
   quietReply?: boolean;
+  soloGroupAutoWake?: boolean;
   reactionResponseEnabled?: boolean;
   showQueuedCard?: boolean;
   mentionOnProgressCard?: boolean;
@@ -310,6 +321,10 @@ export interface PublicLarkConfig {
   /** 飞书应用头像直链；尚未取到过时缺省，前端回退为通用机器人图标。 */
   avatarUrl?: string;
   workspace?: string;
+  /** 飞书内 `/project new` 或自动建项目时使用的受控根目录（留空时回退到 workspace 或 ~/workspace）。 */
+  projectRootDir?: string;
+  /** 可选：显式指定允许执行项目绑定/切换/新建/解绑的管理员 open_id（ou_xxx）；留空时自动识别飞书应用创建者。 */
+  projectOwnerOpenId?: string;
   webBaseUrl?: string;
   defaultAgentId?: string;
   defaultModel?: string;
@@ -327,6 +342,8 @@ export interface PublicLarkConfig {
   hideTraceOnComplete: boolean;
   /** 静默模式：不展示 trace 卡片，最终回复由服务自动以文本消息发送到会话。 */
   quietReply: boolean;
+  /** 是否开启单人群聊免 @ 自动唤醒（默认 false）：开启后，群里只有 1 名人类成员且未 @ 任何人时免 @ 自动响应。 */
+  soloGroupAutoWake: boolean;
   /** 是否回应表情（默认 true）：关闭后不再处理用户入站表情事件（确认与触发），也不再给消息贴 ack 表情。 */
   reactionResponseEnabled: boolean;
   /** 是否显示排队信息卡片（默认 true）：关闭后排队阶段不发送卡片/排队数提示（含静默模式排队文本），待进入 running 时再建卡。 */
@@ -446,6 +463,8 @@ function normalizeStoredConfig(parsed: Partial<StoredLarkConfig>): StoredLarkCon
     // 必须显式列出：本函数是逐字段重建的字面量，未列出的字段每次读取都会被静默丢弃。
     ...(parsed.avatarUrl?.trim() ? { avatarUrl: parsed.avatarUrl.trim() } : {}),
     ...(parsed.workspace?.trim() ? { workspace: parsed.workspace.trim() } : {}),
+    ...(parsed.projectRootDir?.trim() ? { projectRootDir: parsed.projectRootDir.trim() } : {}),
+    ...(parsed.projectOwnerOpenId?.trim() ? { projectOwnerOpenId: parsed.projectOwnerOpenId.trim() } : {}),
     ...(normalizeWebBaseUrl(parsed.webBaseUrl) ? { webBaseUrl: normalizeWebBaseUrl(parsed.webBaseUrl) } : {}),
     ...(parsed.defaultAgentId ? { defaultAgentId: parsed.defaultAgentId } : {}),
     ...(parsed.defaultModel ? { defaultModel: parsed.defaultModel } : {}),
@@ -468,6 +487,7 @@ function normalizeStoredConfig(parsed: Partial<StoredLarkConfig>): StoredLarkCon
     traceLimit,
     hideTraceOnComplete: parsed.hideTraceOnComplete !== false,
     quietReply: parsed.quietReply === true,
+    soloGroupAutoWake: parsed.soloGroupAutoWake === true,
     reactionResponseEnabled: parsed.reactionResponseEnabled !== false,
     showQueuedCard: parsed.showQueuedCard !== false,
     mentionOnProgressCard: parsed.mentionOnProgressCard === true,
@@ -672,6 +692,8 @@ export const publicLarkConfig = (config: StoredLarkConfig, activeAppIds: Readonl
     setupComplete: Boolean(config.defaultAgentId),
     ...(config.avatarUrl ? { avatarUrl: config.avatarUrl } : {}),
     ...(config.workspace ? { workspace: config.workspace } : {}),
+    ...(config.projectRootDir ? { projectRootDir: config.projectRootDir } : {}),
+    ...(config.projectOwnerOpenId ? { projectOwnerOpenId: config.projectOwnerOpenId } : {}),
     ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}),
     ...(config.defaultAgentId ? { defaultAgentId: config.defaultAgentId } : {}),
     ...(config.defaultModel ? { defaultModel: config.defaultModel } : {}),
@@ -688,6 +710,7 @@ export const publicLarkConfig = (config: StoredLarkConfig, activeAppIds: Readonl
     traceLimit: config.traceLimit ?? defaultLarkTraceLimit,
     hideTraceOnComplete: config.hideTraceOnComplete,
     quietReply: config.quietReply === true,
+    soloGroupAutoWake: config.soloGroupAutoWake === true,
     reactionResponseEnabled: config.reactionResponseEnabled !== false,
     showQueuedCard: config.showQueuedCard !== false,
     mentionOnProgressCard: config.mentionOnProgressCard === true,
@@ -783,6 +806,8 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
   // 未提供时保留当前值：头像只在 stage: 'lark' 的保存里带上，其余保存不能把它抹掉。
   const avatarUrl = input.avatarUrl === undefined ? current?.avatarUrl : input.avatarUrl.trim() || undefined;
   const workspace = input.workspace === undefined ? current?.workspace : input.workspace.trim() || undefined;
+  const projectRootDir = input.projectRootDir === undefined ? current?.projectRootDir : input.projectRootDir.trim() || undefined;
+  const projectOwnerOpenId = input.projectOwnerOpenId === undefined ? current?.projectOwnerOpenId : input.projectOwnerOpenId.trim() || undefined;
   const webBaseUrl = input.webBaseUrl === undefined ? current?.webBaseUrl : normalizeWebBaseUrl(input.webBaseUrl);
   const defaultAgentId = input.defaultAgentId?.trim() || current?.defaultAgentId;
   const listening = input.listening ?? current?.listening ?? false;
@@ -810,6 +835,7 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
   const traceLimit = input.traceLimit === undefined ? current?.traceLimit ?? defaultLarkTraceLimit : input.traceLimit ?? defaultLarkTraceLimit;
   const hideTraceOnComplete = input.hideTraceOnComplete ?? current?.hideTraceOnComplete ?? true;
   const quietReply = input.quietReply ?? current?.quietReply ?? false;
+  const soloGroupAutoWake = input.soloGroupAutoWake ?? current?.soloGroupAutoWake ?? false;
   const reactionResponseEnabled = input.reactionResponseEnabled ?? current?.reactionResponseEnabled ?? defaultLarkReactionResponseEnabled;
   const showQueuedCard = input.showQueuedCard ?? current?.showQueuedCard ?? defaultLarkShowQueuedCard;
   const mentionOnProgressCard = input.mentionOnProgressCard ?? current?.mentionOnProgressCard ?? defaultLarkMentionOnProgressCard;
@@ -849,11 +875,20 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
   if (input.stage === 'agent' && !defaultAgentId) throw new LarkServiceError('INVALID_LARK_CONFIG', 'Default Agent is required', 400);
   if (current?.hardGateEnabled && defaultAgentId !== current.defaultAgentId) throw new LarkServiceError('HARD_GATE_AGENT_LOCKED', 'Disable and save the hard gate before changing the default Agent', 409);
   if (workspace && !isAbsolute(workspace)) throw new LarkServiceError('INVALID_LARK_CONFIG', 'Workspace must be an absolute path', 400);
+  if (projectRootDir && !isAbsolute(projectRootDir) && !projectRootDir.startsWith('~/') && projectRootDir !== '~') {
+    throw new LarkServiceError('INVALID_LARK_CONFIG', 'Project root directory must be an absolute path or start with ~/', 400);
+  }
+  if (projectOwnerOpenId && !projectOwnerOpenId.startsWith('ou_')) {
+    throw new LarkServiceError('INVALID_LARK_CONFIG', 'Project owner open_id must start with ou_', 400);
+  }
   if (!Number.isInteger(pushIntervalMs) || pushIntervalMs < 500 || pushIntervalMs > 20_000) throw new LarkServiceError('INVALID_LARK_CONFIG', 'Push interval must be an integer between 500 and 20000 milliseconds', 400);
   if (!Number.isInteger(traceLimit) || traceLimit < 1) throw new LarkServiceError('INVALID_LARK_CONFIG', 'Trace limit must be a positive integer', 400);
   const patternValidation = validateHighRiskPattern(highRiskPattern);
   if (!patternValidation.valid) throw new LarkServiceError('INVALID_HIGH_RISK_PATTERN', patternValidation.error, 400);
-  if (agents && defaultAgentId && !(await agents.get(defaultAgentId))) throw new LarkServiceError('INVALID_LARK_CONFIG', `Unknown default Agent: ${defaultAgentId}`, 400);
+  const validatingDefaultAgent = input.defaultAgentId !== undefined || input.stage !== 'lark';
+  if (validatingDefaultAgent && agents && defaultAgentId && !(await agents.get(defaultAgentId))) {
+    throw new LarkServiceError('INVALID_LARK_CONFIG', `Unknown default Agent: ${defaultAgentId}`, 400);
+  }
   const duplicate = configs.find((config, configIndex) => config.appId === appId && configIndex !== index);
   if (duplicate) throw new LarkServiceError('LARK_BOT_ALREADY_CONFIGURED', `Lark bot ${appId} already has a configuration panel`, 409);
   const config: StoredLarkConfig = {
@@ -867,6 +902,8 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
     ...(name ? { name } : {}),
     ...(avatarUrl ? { avatarUrl } : {}),
     ...(workspace ? { workspace } : {}),
+    ...(projectRootDir ? { projectRootDir } : {}),
+    ...(projectOwnerOpenId ? { projectOwnerOpenId } : {}),
     ...(webBaseUrl ? { webBaseUrl } : {}),
     ...(defaultAgentId ? { defaultAgentId } : {}),
     ...(defaultModel ? { defaultModel } : {}),
@@ -883,6 +920,7 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
     traceLimit,
     hideTraceOnComplete,
     quietReply,
+    soloGroupAutoWake,
     reactionResponseEnabled,
     showQueuedCard,
     mentionOnProgressCard,

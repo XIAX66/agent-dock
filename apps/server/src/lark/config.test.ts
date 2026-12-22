@@ -513,6 +513,60 @@ describe('Lark bot unified session routing config (#104)', () => {
       groupSessionScope: 'room' as any
     })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG', statusCode: 400 });
   });
+
+  it('allows stage=lark save to proceed even when previously saved defaultAgentId is no longer installed', async () => {
+    const repo = repository();
+    await saveLarkConfig(repo, undefined, {
+      appId: 'cli_stale_agent',
+      appSecret: 'sec_stale',
+      defaultAgentId: 'opencode'
+    });
+    const fakeAgents = {
+      async get(id: string) {
+        return id === 'antigravity' ? { id: 'antigravity', name: 'Antigravity' } : undefined;
+      }
+    } as any;
+
+    await expect(saveLarkConfig(repo, fakeAgents, {
+      stage: 'lark',
+      originalAppId: 'cli_stale_agent',
+      workspace: '/tmp/ws'
+    })).resolves.toBeDefined();
+
+    await expect(saveLarkConfig(repo, fakeAgents, {
+      stage: 'agent',
+      originalAppId: 'cli_stale_agent',
+      defaultAgentId: 'opencode'
+    })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG', statusCode: 400 });
+
+    await expect(saveLarkConfig(repo, fakeAgents, {
+      stage: 'agent',
+      originalAppId: 'cli_stale_agent',
+      defaultAgentId: 'antigravity'
+    })).resolves.toBeDefined();
+  });
+
+  it('defaults soloGroupAutoWake to false and persists explicit toggles', async () => {
+    const repo = repository();
+    const [created] = await saveLarkConfig(repo, undefined, { appId: 'cli_solo_opt', appSecret: 'sec_solo' });
+    expect(created?.soloGroupAutoWake).toBe(false);
+    expect(publicLarkConfigs([created!]).bots[0]?.soloGroupAutoWake).toBe(false);
+
+    const [enabled] = await saveLarkConfig(repo, undefined, {
+      stage: 'lark',
+      originalAppId: 'cli_solo_opt',
+      soloGroupAutoWake: true
+    });
+    expect(enabled?.soloGroupAutoWake).toBe(true);
+    expect(publicLarkConfigs([enabled!]).bots[0]?.soloGroupAutoWake).toBe(true);
+
+    const [preserved] = await saveLarkConfig(repo, undefined, {
+      stage: 'agent',
+      originalAppId: 'cli_solo_opt',
+      defaultAgentId: 'codex'
+    });
+    expect(preserved?.soloGroupAutoWake).toBe(true);
+  });
 });
 
 describe('Lark bot groupTools defaults & one-time upgrade migration (#145)', () => {

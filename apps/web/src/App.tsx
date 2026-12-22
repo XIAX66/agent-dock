@@ -12,7 +12,7 @@ import { triggerPwaInstall, usePwaInstall } from './pwa-install';
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from 'react';
 import { useMount, useEventListener, useUpdateEffect, useLocalStorageState, useMemoizedFn } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Archive, BarChart3, Bot, ChevronRight, Columns3, Folder, FolderPlus, GripVertical, LoaderCircle, Menu, MessageSquare, MonitorDown, MoreHorizontal, PanelLeftOpen, Pin, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, X, Zap } from 'lucide-react';
+import { AlertTriangle, Archive, BarChart3, Bot, ChevronRight, Columns3, Folder, FolderPlus, GripVertical, LayoutDashboard, LoaderCircle, Menu, MessageSquare, MonitorDown, MoreHorizontal, PanelLeftOpen, Pin, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, X, Zap } from 'lucide-react';
 import { isStewardSession } from '@agent-dock/agent-dock-shared';
 import { api, WebAccessDeniedError, type Agent, type AssistantState, type AssistantTask, type Project, type Session } from './api';
 import { useDockStore, type PaneTab, type PaneTabKind } from './store';
@@ -63,7 +63,7 @@ import { groupSessions, groupSessionsByTime, relativeTimeLabel, sameSessionTree,
 import { mergeProjectGroups } from './project-groups';
 import { isProjectPinned, isSessionPinned, pinnedFirst, splitPinned } from './sidebar-pins';
 import { sessionPaneTab } from './pane-tab';
-import { useDocumentTitle } from './useDocumentTitle';
+import { resolveInstanceBadge, useDocumentTitle } from './useDocumentTitle';
 import { EMPTY_ITEM_ORDER, applyOrder, moveInList, normalizeItemOrder, pruneWorkspaceFromOrder, type SidebarItemOrder } from './sidebar-order';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { WebAccessDeniedPanel, shouldCancelOnAccessDenied } from './WebAccessDeniedPanel';
@@ -73,6 +73,7 @@ import { collectActiveSessionIds, useLocalNotificationPrefs, useUnreadNotificati
 import { HandoverDialog } from './HandoverDialog';
 import { ImportSessionDialog } from './ImportSessionDialog';
 import { ImportProjectDialog } from './ImportProjectDialog';
+import { ProjectSummaryBoard } from './ProjectSummaryBoard';
 import { SystemPromptDialog } from './SystemPromptDialog';
 import { TraceExportDialog } from './TraceExportDialog';
 import { ShareAppDialog } from './ShareAppDialog';
@@ -411,6 +412,7 @@ export default function App() {
   // 地址栏 → store：首次挂载读一次；浏览器前进/后退再读一次。
   const applyUrlToStore = useMemoizedFn(() => {
     historyActionRef.current = 'none';
+    setActiveProjectBoardCwd(undefined);
     const parsed = parseAppRoute(window.location.pathname);
     if (parsed.kind === 'inbox') {
       pendingMainRightRef.current = undefined;
@@ -640,13 +642,16 @@ export default function App() {
         return ordered ? { ...group, agents: ordered.agents } : group;
       });
   }, [workspaceGroups, orderedGroups, projects.data, order.workspaces]);
+  const registeredLocalProjectCwds = useMemo(() => new Set((projects.data ?? []).map(project => project.cwd)), [projects.data]);
   const orderedProjectGroups = useMemo(() => pinnedFirst(baseProjectGroups, isProjectPinned), [baseProjectGroups]);
   // 手动排序是否真的在生效：比较渲染结果，陈旧 id 不算数（否则按钮会一直挂着）。
   const manualOrder = useMemo(() => !sameSessionTree(workspaceGroups, orderedGroups), [workspaceGroups, orderedGroups]);
-  // 侧栏默认按时间分组；「项目」视图复用 groupSessions 的工作区树。选择持久化。
+  // 侧栏默认按时间分组；「项目」视图复用 groupSessions 的工作区树，并支持打开每个项目的总结看板。选择持久化。
   const [sidebarGrouping, setSidebarGrouping] = useLocalStorageState<'time' | 'project'>('agentdock:sidebar-grouping', { defaultValue: 'time' });
   // localStorage 可能残留旧值，未知值一律回到时间分组，而不是渲染出空白列表。
   const sidebarGroupingMode = sidebarGrouping === 'project' ? 'project' : 'time';
+  /** 当前打开的项目总结看板工作目录（非空时主区展示该项目专属总结看板）。 */
+  const [activeProjectBoardCwd, setActiveProjectBoardCwd] = useState<string | undefined>(undefined);
   // 新建对话：回到空态首页，由 DraftComposer 在提交时才创建 Session；不再弹选择框。
   // 输入框可能本帧才挂载，放到下一帧再聚焦。
   const draftTextareaRef = useRef<ComposerEditorHandle | null>(null);
@@ -656,6 +661,7 @@ export default function App() {
     pendingMainRightRef.current = undefined;
     historyActionRef.current = 'push';
     setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
+    setActiveProjectBoardCwd(undefined);
     setHome(); setSidebarCollapsed(false); setSidebarOpen(false); setPaneMenuAnchor(undefined);
     requestAnimationFrame(() => draftTextareaRef.current?.focus());
   });
@@ -663,6 +669,7 @@ export default function App() {
     useCompanionStore.getState().closeDrawer();
     historyActionRef.current = 'push';
     setBoardRoute(cur => ({ active: true, ...(boardId ? { boardId } : cur.boardId ? { boardId: cur.boardId } : {}) }));
+    setActiveProjectBoardCwd(undefined);
     setSidebarOpen(false);
     setPaneMenuAnchor(undefined);
   });
@@ -719,13 +726,15 @@ export default function App() {
     () => collectActiveSessionIds(sessions.data, assistantState.data?.mainSession),
     [sessions.data, assistantState.data?.mainSession]
   );
+  const instanceBadge = useMemo(() => resolveInstanceBadge(), []);
   const tabTitleAlertCount = Object.keys(tabTitleAlerts).length;
   // 标签页标题跟主会话走；仅在后台收到未确认提醒时静态显示 `(N)` 角标，不再定时器闪烁。
   useDocumentTitle(
     primarySession ? sessionLabel(primarySession, agents.data?.find(agent => agent.id === primarySession.agentId)?.name) : undefined,
     {
       unreadCount: tabTitleAlertCount,
-      badgeEnabled: localNotifyPrefs.tabTitleBadge
+      badgeEnabled: localNotifyPrefs.tabTitleBadge,
+      instanceLabel: instanceBadge.label
     }
   );
   const selectSession = useMemoizedFn((id: string) => {
@@ -733,6 +742,7 @@ export default function App() {
     pendingMainRightRef.current = undefined;
     historyActionRef.current = 'push';
     setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
+    setActiveProjectBoardCwd(undefined);
     // 若选中的正是当前活跃主会话（例如搜索、通知或任务卡片），进入固定主路由 `/main`。
     if (mainSessionId && id === mainSessionId) {
       setMainSession(id);
@@ -762,10 +772,11 @@ export default function App() {
     window.addEventListener(CONTEXT_MENU_OPEN_EVENT, onGlobalMenuOpen);
     return () => window.removeEventListener(CONTEXT_MENU_OPEN_EVENT, onGlobalMenuOpen);
   }, []);
+  const sessionViewOccluded = boardRoute.active || Boolean(activeProjectBoardCwd);
   useNotificationCenter({
     enabled: !webDenied,
-    primarySessionId: boardRoute.active ? undefined : primarySessionId,
-    secondaryActiveSessionId: !boardRoute.active && paneOpen ? activeTab?.sessionId : undefined,
+    primarySessionId: sessionViewOccluded ? undefined : primarySessionId,
+    secondaryActiveSessionId: !sessionViewOccluded && paneOpen ? activeTab?.sessionId : undefined,
     activeSessionIds,
     onNavigateSession: id => selectSession(id)
   });
@@ -1070,6 +1081,7 @@ export default function App() {
         return changed ? next : current;
       });
       setItemOrder(current => pruneWorkspaceFromOrder(current, result.cwd));
+      setActiveProjectBoardCwd(current => (current === result.cwd ? undefined : current));
       setRemoveProjectTarget(undefined);
       const count = result.archivedSessions.length;
       copyToast.show(
@@ -1092,6 +1104,7 @@ export default function App() {
     useCompanionStore.getState().requestAdoption();
     pendingMainRightRef.current = undefined;
     historyActionRef.current = 'push';
+    setActiveProjectBoardCwd(undefined);
     setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
     if (mainSessionId) setHome(); else setRoot();
     setSidebarOpen(false);
@@ -1110,12 +1123,13 @@ export default function App() {
         : current);
       void qc.invalidateQueries({ queryKey: ['assistant-state'] });
     }
-    if (!boardRoute.active && routeMode === 'main' && primarySessionId === id) { setSidebarOpen(false); return; }
+    if (!boardRoute.active && !activeProjectBoardCwd && routeMode === 'main' && primarySessionId === id) { setSidebarOpen(false); return; }
     const needsPush = boardRoute.active || routeMode !== 'main';
     // 首页 / 侧栏的小猫形变到主会话标题栏的头像位，地址栏固定保持 `/main`。
     withViewTransition(() => {
       pendingMainRightRef.current = undefined;
       historyActionRef.current = needsPush ? 'push' : 'replace';
+      setActiveProjectBoardCwd(undefined);
       setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
       setMainSession(id);
       setSidebarOpen(false);
@@ -1129,6 +1143,7 @@ export default function App() {
     }
     pendingMainRightRef.current = undefined;
     historyActionRef.current = 'push';
+    setActiveProjectBoardCwd(undefined);
     setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
     setRoot();
     setSidebarOpen(false);
@@ -1368,12 +1383,14 @@ export default function App() {
         share: <ShareAppDialog onClose={closeAppDialog}/>,
         archived: <ArchivedSessionsDialog sessions={archivedSessions} agents={agents.data ?? []} mainSessionId={mainSessionId} onClose={closeAppDialog} onOpenSession={id => { closeAppDialog(); setMobileTabRoute(null); selectSession(id); }}/>,
         import: <ImportSessionDialog agents={agents.data ?? []} onClose={closeAppDialog} onImported={session => { setMobileTabRoute(null); selectSession(session.id); }}/>,
-        'project-import': <ImportProjectDialog onClose={closeAppDialog} onImported={(project, duplicate) => {
+        'project-import': <ImportProjectDialog agents={agents.data ?? []} onClose={closeAppDialog} onImported={(project, duplicate) => {
           closeAppDialog();
           setSidebarGrouping('project');
           setSidebarCollapsed(false);
           setSidebarOpen(false);
-          if (duplicate) copyToast.show(L(`项目已存在：${project.cwd}`, `Project already exists: ${project.cwd}`), 'info');
+          setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
+          setActiveProjectBoardCwd(project.cwd);
+          if (duplicate) copyToast.show(L(`项目已存在，已打开项目看板：${project.cwd}`, `Project exists — opened board: ${project.cwd}`), 'info');
         }}/>,
         search: <SessionSearchDialog agents={agents.data ?? []} sessions={ordinarySortedSessions} onClose={closeAppDialog} onOpen={session => { closeAppDialog(); setMobileTabRoute(null); selectSession(session.id); }}/>
       }}
@@ -1508,8 +1525,31 @@ export default function App() {
       {!sidebarCollapsed && <div onPointerDown={event => { event.preventDefault(); resizeStart.current = { x: event.clientX, width: clampedSidebarWidth }; setResizingSidebar(true); }} title={L('拖拽调整宽度，拖到最窄可收起', 'Drag to resize; drag narrowest to collapse')} className="absolute inset-y-0 right-0 z-20 hidden w-1.5 cursor-col-resize touch-none bg-transparent hover:bg-blue-400/30 md:block"/>}
       <div className={`flex h-full w-full min-w-0 flex-col ${sidebarCollapsed ? 'md:hidden' : ''}`}>
       <div className="flex h-14 w-full min-w-[200px] items-center gap-1 pl-2 pr-2.5">
-        <HoverTooltip content={mainSessionId ? L('回到主会话', 'Back to Main Session') : L('回到首页', 'Back to Home')} side="bottom" align="start" hoverOnly>
-          <button type="button" onClick={goBrandHome} aria-label={mainSessionId ? L('回到主会话', 'Back to Main Session') : L('回到首页', 'Back to Home')} className="ui-press flex h-10 min-w-0 flex-1 items-center rounded-lg px-2 text-left hover:bg-zinc-100/70 active:bg-zinc-200/60"><BrandLogo iconSize={28} wordmarkHeight={14}/></button>
+        <HoverTooltip
+          content={
+            instanceBadge.label
+              ? (mainSessionId ? L(`回到主会话（${instanceBadge.host}）`, `Back to Main Session (${instanceBadge.host})`) : L(`回到首页（${instanceBadge.host}）`, `Back to Home (${instanceBadge.host})`))
+              : (mainSessionId ? L('回到主会话', 'Back to Main Session') : L('回到首页', 'Back to Home'))
+          }
+          side="bottom"
+          align="start"
+          hoverOnly
+        >
+          <button type="button" onClick={goBrandHome} aria-label={mainSessionId ? L('回到主会话', 'Back to Main Session') : L('回到首页', 'Back to Home')} className="ui-press flex h-10 min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left hover:bg-zinc-100/70 active:bg-zinc-200/60">
+            <BrandLogo iconSize={28} wordmarkHeight={14}/>
+            {instanceBadge.label && (
+              <span
+                title={instanceBadge.host}
+                className={`ml-0.5 inline-flex max-w-[84px] shrink-0 items-center truncate rounded-md border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide ${
+                  instanceBadge.isRemote
+                    ? 'border-sky-300/70 bg-sky-500/15 text-sky-600 dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300'
+                    : 'border-emerald-300/70 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/15 dark:text-emerald-300'
+                }`}
+              >
+                {instanceBadge.label}
+              </span>
+            )}
+          </button>
         </HoverTooltip>
         <SidebarPwaInstallButton pwa={pwa}/>
       </div>
@@ -1721,12 +1761,31 @@ export default function App() {
                   const collapsed = collapsedWorkspaces.has(workspace.cwd);
                   const workspaceDrag = itemDrag('workspaces', workspace.cwd, reorderWorkspaces);
                   const busyCount = workspace.agents.reduce((count, group) => count + group.sessions.filter(session => busyStates.has(session.state)).length, 0);
+                  const isLocalWorkspace = registeredLocalProjectCwds.has(workspace.cwd) || workspace.agents.some(group => group.sessions.some(session => !isRemoteNodeId(session.nodeId)));
                   return <div key={workspace.cwd} className="mb-0.5">
                     <div role="button" tabIndex={0} {...workspaceDrag.props} onClick={() => toggleWorkspace(workspace.cwd)} onContextMenu={event => { if (shouldBypassCustomContextMenu({ enabled: customContextMenuEnabled, shiftKey: event.shiftKey, target: event.target, lastPointerType: null, isElectron: isElectronDesktop(), isSecureContext: window.isSecureContext })) return; event.preventDefault(); handleProjectContextMenu(workspace.cwd, { x: event.clientX, y: event.clientY }, event.currentTarget); }} onKeyDown={event => { if (isContextMenuKeyboardEvent(event)) { event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); handleProjectContextMenu(workspace.cwd, { x: rect.left + 12, y: rect.bottom + 4 }, event.currentTarget); return; } if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleWorkspace(workspace.cwd); } }} title={L(`${workspace.cwd}（右键更多操作，拖拽可换位）`, `${workspace.cwd} (Right-click for actions, drag to reorder)`)} className={`group sticky top-0 z-[1] flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg bg-rail pl-2 pr-1 text-left transition-[background-color,opacity] duration-150 hover:bg-zinc-100/70 ${workspaceDrag.dragging ? 'opacity-40' : ''} ${workspaceDrag.over ? 'ring-1 ring-zinc-300' : ''}`}>
                       <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${collapsed ? '' : 'rotate-90'}`}/>
                       <Folder size={12} className="shrink-0 text-zinc-400"/>
                       <HoverTooltipText content={workspace.cwd} className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-600">{workspace.label}</HoverTooltipText>
                       {workspace.missing && <HoverTooltip content={L('路径不可用（可能已被删除或移动）', 'Path unavailable (may have been moved or deleted)')} side="top"><span aria-label={L('项目路径不可用', 'Project path unavailable')} className="inline-flex shrink-0"><AlertTriangle size={11} className="shrink-0 text-amber-500"/></span></HoverTooltip>}
+                      {isLocalWorkspace && (
+                        <HoverTooltip content={L('打开项目总结看板', 'Open Project Summary Board')} side="top">
+                          <button
+                            type="button"
+                            aria-label={L('打开项目总结看板', 'Open Project Summary Board')}
+                            aria-pressed={activeProjectBoardCwd === workspace.cwd}
+                            onClick={event => {
+                              event.stopPropagation();
+                              setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
+                              setActiveProjectBoardCwd(workspace.cwd);
+                              setSidebarOpen(false);
+                            }}
+                            className={`ui-press grid h-5 w-5 shrink-0 place-items-center rounded transition-colors hover:bg-zinc-200 hover:text-zinc-900 focus:opacity-100 max-md:opacity-100 ${activeProjectBoardCwd === workspace.cwd ? 'bg-zinc-900 text-white opacity-100 hover:bg-zinc-800 hover:text-white' : 'text-zinc-400 opacity-75 group-hover:opacity-100'}`}
+                          >
+                            <LayoutDashboard size={11}/>
+                          </button>
+                        </HoverTooltip>
+                      )}
                       <HoverTooltip content={workspace.pinnedAt ? L('取消置顶项目', 'Unpin project') : L('置顶项目', 'Pin project')} side="top">
                         <button type="button" aria-label={workspace.pinnedAt ? L('取消置顶项目', 'Unpin project') : L('置顶项目', 'Pin project')} aria-pressed={Boolean(workspace.pinnedAt)} onClick={event => { event.stopPropagation(); toggleProjectPin.mutate({ cwd: workspace.cwd, pinned: !workspace.pinnedAt }); }} className={`ui-press grid h-5 w-5 shrink-0 place-items-center rounded hover:bg-zinc-200 hover:text-zinc-800 focus:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 ${workspace.pinnedAt ? 'text-amber-500 opacity-100' : 'text-zinc-400 opacity-0 group-hover:opacity-100'}`}><Pin key={workspace.pinnedAt ? 'pinned' : 'unpinned'} size={11} className={workspace.pinnedAt ? 'ui-icon-pop fill-current' : ''}/></button>
                       </HoverTooltip>
@@ -1876,7 +1935,22 @@ export default function App() {
             </PaneHost>
           );
         })()}
-      </> : primarySession ? <>
+      </> : activeProjectBoardCwd ? (
+        <div key={`view-project-summary-${activeProjectBoardCwd}`} className="ui-view-enter flex min-w-0 flex-1">
+          <ProjectSummaryBoard
+            cwd={activeProjectBoardCwd}
+            agents={agents.data ?? []}
+            sessions={sortedSessions}
+            onOpenSession={selectSession}
+            onCreateSession={({ agentId, cwd }) => {
+              setActiveProjectBoardCwd(undefined);
+              quickCreate.mutate({ agentId, cwd });
+            }}
+            onOpenSidebar={() => setSidebarOpen(true)}
+            onOpenLlmSettings={() => openAppDialog('settings')}
+          />
+        </div>
+      ) : primarySession ? <>
         {/* 宽主区（>=860px）下并排分栏并动态封顶副屏宽度；窄屏/立屏下副屏在 main 内自动切换为右侧叠加抽屉，主会话保持完整宽度不被挤碎。 */}
         <div className="flex min-w-0 flex-1 overflow-hidden">
           <SectionErrorBoundary scope="session-pane" resetKey={`primary:${primarySession.id}`}>

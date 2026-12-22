@@ -61,7 +61,17 @@ index 8196d32573b247aaf3d8b66c6e9cc7df3fcdddc5..cc4f6b78b9f9cc2bf22eff2f0940af3f
                  this.logger.debug('[ws]', `get connect config success, ws url: ${URL}`);
                  return { ok: true };
              }
-@@ -95149,16 +95194,22 @@ class WSClient {
+@@ -95016,6 +95061,9 @@ class WSClient {
+                 timer = setTimeout(() => {
+                     this.logger.error('[ws]', `handshake timeout after ${this.handshakeTimeoutMs}ms`);
+                     wsInstance.removeAllListeners();
++                    // [agent-dock patch] ws.terminate() while CONNECTING emits an async 'error' event
++                    // on nextTick; re-attach a no-op handler so it cannot crash the daemon.
++                    wsInstance.on('error', () => { /* swallow expected abortHandshake error */ });
+                     try {
+                         wsInstance.terminate();
+                     }
+@@ -95149,16 +95197,22 @@ class WSClient {
                              return;
                          }
                          this.logger.info('ws', `unable to connect to the server after trying ${count} times")`);
@@ -87,7 +97,7 @@ index 8196d32573b247aaf3d8b66c6e9cc7df3fcdddc5..cc4f6b78b9f9cc2bf22eff2f0940af3f
                      });
                  }).bind(this)(0);
              }), reconnectNonceTime);
-@@ -95227,6 +95278,8 @@ class WSClient {
+@@ -95227,6 +95281,8 @@ class WSClient {
                      reconnectInterval: ReconnectInterval * 1000,
                      reconnectNonce: ReconnectNonce * 1000,
                  });
@@ -96,6 +106,15 @@ index 8196d32573b247aaf3d8b66c6e9cc7df3fcdddc5..cc4f6b78b9f9cc2bf22eff2f0940af3f
                  this.logger.trace('[ws]', 'update wsConfig with pong data');
              }
          });
+@@ -95336,6 +95392,8 @@ class WSClient {
+         const wsInstance = this.wsConfig.getWSInstance();
+         if (wsInstance) {
+             wsInstance.removeAllListeners();
++            // [agent-dock patch] keep a no-op error handler before terminate/close to avoid unhandled 'error'.
++            wsInstance.on('error', () => { /* swallow expected close/terminate error */ });
+             if (force) {
+                 wsInstance.terminate();
+             }
 diff --git a/lib/index.js b/lib/index.js
 index 07f416d716e7d773a0202306d66de41a616cdd8f..f43a827fb1c201acd7ad64aa774e59902880a0e9 100644
 --- a/lib/index.js
@@ -159,7 +178,17 @@ index 07f416d716e7d773a0202306d66de41a616cdd8f..f43a827fb1c201acd7ad64aa774e5990
                  this.logger.debug('[ws]', `get connect config success, ws url: ${URL}`);
                  return { ok: true };
              }
-@@ -95167,16 +95212,22 @@ class WSClient {
+@@ -95034,6 +95079,9 @@ class WSClient {
+                 timer = setTimeout(() => {
+                     this.logger.error('[ws]', `handshake timeout after ${this.handshakeTimeoutMs}ms`);
+                     wsInstance.removeAllListeners();
++                    // [agent-dock patch] ws.terminate() while CONNECTING emits an async 'error' event
++                    // on nextTick; re-attach a no-op handler so it cannot crash the daemon.
++                    wsInstance.on('error', () => { /* swallow expected abortHandshake error */ });
+                     try {
+                         wsInstance.terminate();
+                     }
+@@ -95167,16 +95215,22 @@ class WSClient {
                              return;
                          }
                          this.logger.info('ws', `unable to connect to the server after trying ${count} times")`);
@@ -185,7 +214,7 @@ index 07f416d716e7d773a0202306d66de41a616cdd8f..f43a827fb1c201acd7ad64aa774e5990
                      });
                  }).bind(this)(0);
              }), reconnectNonceTime);
-@@ -95245,6 +95296,8 @@ class WSClient {
+@@ -95245,6 +95299,8 @@ class WSClient {
                      reconnectInterval: ReconnectInterval * 1000,
                      reconnectNonce: ReconnectNonce * 1000,
                  });
@@ -194,6 +223,15 @@ index 07f416d716e7d773a0202306d66de41a616cdd8f..f43a827fb1c201acd7ad64aa774e5990
                  this.logger.trace('[ws]', 'update wsConfig with pong data');
              }
          });
+@@ -95354,6 +95410,8 @@ class WSClient {
+         const wsInstance = this.wsConfig.getWSInstance();
+         if (wsInstance) {
+             wsInstance.removeAllListeners();
++            // [agent-dock patch] keep a no-op error handler before terminate/close to avoid unhandled 'error'.
++            wsInstance.on('error', () => { /* swallow expected close/terminate error */ });
+             if (force) {
+                 wsInstance.terminate();
+             }
 diff --git a/types/index.d.ts b/types/index.d.ts
 index 28fb275dc1d0141b561fd044913364de04cc2da8..4e0269d8a4191e38744b462ecddf956cabd1350a 100644
 --- a/types/index.d.ts

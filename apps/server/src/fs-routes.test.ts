@@ -343,4 +343,41 @@ describe('session file preview security & formats', () => {
       await app.close();
     }
   });
+
+  it('lists subdirectories via /api/fs/dirs with git detection and blocks session role', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'agentdock-dirpicker-'));
+    directories.push(root);
+    const homeDir = join(root, 'home');
+    const tempDir = join(root, 'tmp');
+    const workspace = join(root, 'workspace');
+    const repoA = join(homeDir, 'repo-a');
+    const folderB = join(homeDir, 'folder-b');
+    await mkdir(join(repoA, '.git'), { recursive: true });
+    await mkdir(folderB, { recursive: true });
+    await mkdir(join(homeDir, '.ssh'), { recursive: true });
+    await mkdir(workspace, { recursive: true });
+    await mkdir(tempDir, { recursive: true });
+    await writeFile(join(homeDir, 'plain.txt'), 'not a dir');
+
+    const app = await buildApp({ cwd: workspace, homeDir, tempDir });
+    try {
+      const res = await app.inject({ url: '/api/fs/dirs' });
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.entries).toEqual([
+        { name: 'folder-b', path: expect.stringContaining('folder-b'), isGitRepo: false },
+        { name: 'repo-a', path: expect.stringContaining('repo-a'), isGitRepo: true }
+      ]);
+
+      // session share link cannot browse host directories
+      const forbidden = await app.inject({ url: '/api/fs/dirs', headers: { 'x-test-claim': 'session' } });
+      expect(forbidden.statusCode).toBe(403);
+
+      // sensitive dir blocked
+      const sshRes = await app.inject({ url: `/api/fs/dirs?path=${encodeURIComponent('~/.ssh')}` });
+      expect(sshRes.statusCode).toBe(403);
+    } finally {
+      await app.close();
+    }
+  });
 });
