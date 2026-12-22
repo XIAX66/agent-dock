@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useTimeout } from 'ahooks';
 import { Highlight, Prism, themes } from 'prism-react-renderer';
 import {
@@ -13,6 +13,8 @@ import {
   Maximize2,
   MessageSquareWarning,
   OctagonAlert,
+  Pin,
+  PinOff,
   Table2
 } from 'lucide-react';
 import { getDefaultThemeForMode, type CalloutKind, type CustomThemeMode, type MetricItem, type StepItem } from '@agent-dock/agent-dock-shared';
@@ -25,6 +27,17 @@ import { useActiveShellMode, useMobileCoverStore } from '../mobile/shell-mode';
 import { copyTextToClipboard, downloadSvgMarkup } from './export-utils';
 import { getCachedMermaidSvg, renderMermaidSvg } from './mermaid-theme';
 import { sanitizeSvgMarkup } from './svg-sanitize';
+import {
+  computeStickyFirstColMaxWidth,
+  INITIAL_TABLE_SCROLL_METRICS,
+  measureTableScrollMetrics,
+  resolveTablePinTooltipKey,
+  resolveTableStickyState,
+  sameTableScrollMetrics,
+  shouldWrapStickyFirstCol,
+  updateTableScrollOffsets,
+  type TableScrollMetrics
+} from './table-sticky';
 
 export interface DiagramLightboxRequest {
   svgMarkup: string;
@@ -242,7 +255,7 @@ function serializeTableElementToMarkdown(tableEl: HTMLTableElement | null): stri
   return [header, sep, ...body].join('\n');
 }
 
-/** 无框紧凑表格：极简细横线 + 右上角轻量化「复制表格」「MD / 表格」切换，窄屏横向滚动零溢出。 */
+/** 无框紧凑表格：极简细横线 + 溢出自适应首列/表头钉住 + 右上角轻量化「钉住 / 复制表格 / MD」切换，窄屏零溢出。 */
 export const RichTableBlock = memo(function RichTableBlock({
   rawMarkdown,
   staticExport = false,
@@ -260,8 +273,9 @@ export const RichTableBlock = memo(function RichTableBlock({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [colCount, setColCount] = useState(0);
-  const [atScrollEnd, setAtScrollEnd] = useState(true);
+  const [pinned, setPinned] = useState(true);
+  const [metrics, setMetrics] = useState<TableScrollMetrics>(INITIAL_TABLE_SCROLL_METRICS);
+  const wrappedAtWidthRef = useRef<number | null>(null);
   const showSourceRef = useRef(showSource);
   showSourceRef.current = showSource;
   const rawMarkdownRef = useRef(rawMarkdown);
@@ -269,21 +283,32 @@ export const RichTableBlock = memo(function RichTableBlock({
   useTimeout(() => setCopied(false), copied ? 1_500 : undefined);
 
   useEffect(() => {
-    if (!isPhoneShell || staticExport) return;
-    const tbl = tableRef.current;
-    if (tbl) {
-      const firstRow = tbl.querySelector('tr');
-      const count = firstRow ? firstRow.querySelectorAll('th, td').length : 0;
-      setColCount(count);
-    }
+    if (staticExport || showSource) return;
     const sc = scrollRef.current;
     if (!sc) return;
-    const syncEnd = () => {
-      setAtScrollEnd(sc.scrollLeft + sc.clientWidth >= sc.scrollWidth - 2);
+
+    const syncLayout = () => {
+      const next = measureTableScrollMetrics(sc, tableRef.current);
+      setMetrics(prev => (sameTableScrollMetrics(prev, next) ? prev : next));
     };
-    syncEnd();
-    sc.addEventListener('scroll', syncEnd, { passive: true });
-    return () => sc.removeEventListener('scroll', syncEnd);
+    const syncScroll = () => {
+      setMetrics(prev => updateTableScrollOffsets(prev, sc));
+    };
+
+    syncLayout();
+    sc.addEventListener('scroll', syncScroll, { passive: true });
+
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(syncLayout);
+      ro.observe(sc);
+      if (tableRef.current) ro.observe(tableRef.current);
+    }
+
+    return () => {
+      sc.removeEventListener('scroll', syncScroll);
+      ro?.disconnect();
+    };
   }, [isPhoneShell, showSource, staticExport]);
 
   useEffect(() => {
@@ -304,6 +329,33 @@ export const RichTableBlock = memo(function RichTableBlock({
       </div>
     );
   }
+
+  const stickyColMaxPx = computeStickyFirstColMaxWidth(metrics.containerWidth, isPhoneShell);
+  const wrapDecision = shouldWrapStickyFirstCol({
+    hasOverflowX: metrics.hasOverflowX,
+    colCount: metrics.colCount,
+    firstColWidth: metrics.firstColWidth,
+    maxColWidth: stickyColMaxPx,
+    prevWrappedAtWidth: wrappedAtWidthRef.current,
+    containerWidth: metrics.containerWidth,
+    pinned,
+    staticExport
+  });
+  wrappedAtWidthRef.current = wrapDecision.wrappedAtWidth;
+
+  const stickyState = resolveTableStickyState(metrics, pinned, staticExport);
+  const pinTooltip = t(resolveTablePinTooltipKey(stickyState, pinned));
+  const stickyWrapStyle = { '--ui-table-sticky-col-max': `${stickyColMaxPx}px` } as CSSProperties;
+  const stickyDataAttrs = showSource
+    ? {}
+    : {
+        'data-sticky-cap': 'true',
+        'data-sticky-col': stickyState.stickyCol ? 'true' : undefined,
+        'data-sticky-head': stickyState.stickyHead ? 'true' : undefined,
+        'data-sticky-col-wrap': wrapDecision.wrap ? 'true' : undefined,
+        'data-scrolled-x': stickyState.showColShadow ? 'true' : undefined,
+        'data-scrolled-y': stickyState.showHeadShadow ? 'true' : undefined
+      };
 
   const resolveMarkdown = () => rawMarkdown?.trim() || serializeTableElementToMarkdown(tableRef.current);
 
@@ -330,15 +382,40 @@ export const RichTableBlock = memo(function RichTableBlock({
   };
 
   if (isPhoneShell) {
+    const phoneMeta = metrics.colCount > 0
+      ? (metrics.hasOverflowX
+        ? L(`表格 · ${metrics.colCount} 列 · 左右滑动`, `Table · ${metrics.colCount} cols · swipe`)
+        : L(`表格 · ${metrics.colCount} 列`, `Table · ${metrics.colCount} cols`))
+      : L('表格 · 左右滑动', 'Table · swipe');
+
     return (
-      <div ref={wrapRef} className="ui-rich-table-wrap my-3" data-testid="rich-table" data-phone-table="true">
-        <div className="mb-1 flex items-center justify-between text-[12px] text-zinc-400">
-          <span className="tabular-nums">
-            {colCount > 0
-              ? L(`表格 · ${colCount} 列 · 左右滑动`, `Table · ${colCount} cols · swipe`)
-              : L('表格 · 左右滑动', 'Table · swipe')}
-          </span>
-          <div className="flex items-center gap-1">
+      <div
+        ref={wrapRef}
+        className="ui-rich-table-wrap my-3"
+        data-testid="rich-table"
+        data-phone-table="true"
+        style={stickyWrapStyle}
+        {...stickyDataAttrs}
+      >
+        <div
+          className="mb-1 flex items-center justify-between gap-2 text-[12px] text-zinc-400"
+          data-block-quote-ignore=""
+        >
+          <span className="min-w-0 truncate tabular-nums">{phoneMeta}</span>
+          <div className="flex shrink-0 items-center gap-0.5">
+            {stickyState.canPin && (
+              <button
+                type="button"
+                data-testid="rich-table-toggle-pin"
+                aria-pressed={pinned}
+                aria-label={pinTooltip}
+                onClick={() => setPinned(prev => !prev)}
+                className={`inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[12.5px] active:bg-zinc-100 ${pinned ? 'bg-zinc-100/90 font-medium text-zinc-900' : 'text-zinc-500'}`}
+              >
+                {pinned ? <Pin size={13} /> : <PinOff size={13} />}
+                <span>{pinned ? t('markdown.table.pinned') : t('markdown.table.pin')}</span>
+              </button>
+            )}
             <button
               type="button"
               data-testid="rich-table-copy"
@@ -359,7 +436,7 @@ export const RichTableBlock = memo(function RichTableBlock({
             </button>
           </div>
         </div>
-        <div className="ui-phone-table-fade relative" data-at-end={atScrollEnd ? 'true' : undefined}>
+        <div className="ui-phone-table-fade relative" data-at-end={metrics.atScrollEndX ? 'true' : undefined}>
           <div ref={scrollRef} className="markdown-table-scroll !my-0">
             <table ref={tableRef}>{children}</table>
           </div>
@@ -369,8 +446,29 @@ export const RichTableBlock = memo(function RichTableBlock({
   }
 
   return (
-    <div ref={wrapRef} className="ui-rich-table-wrap" data-testid="rich-table">
-      <div className="ui-rich-table-actions">
+    <div
+      ref={wrapRef}
+      className="ui-rich-table-wrap"
+      data-testid="rich-table"
+      style={stickyWrapStyle}
+      {...stickyDataAttrs}
+    >
+      <div className="ui-rich-table-actions" data-block-quote-ignore="">
+        {!showSource && stickyState.canPin && (
+          <HoverTooltip content={pinTooltip}>
+            <button
+              type="button"
+              onClick={() => setPinned(prev => !prev)}
+              className={`ui-rich-action-btn ${pinned ? 'is-active' : ''}`}
+              aria-pressed={pinned}
+              aria-label={pinTooltip}
+              data-testid="rich-table-toggle-pin"
+            >
+              {pinned ? <Pin size={12} /> : <PinOff size={12} />}
+              <span>{pinned ? t('markdown.table.pinned') : t('markdown.table.pin')}</span>
+            </button>
+          </HoverTooltip>
+        )}
         <HoverTooltip content={copied ? t('markdown.table.copied') : t('markdown.table.copyTooltip')}>
           <button
             type="button"
@@ -402,7 +500,7 @@ export const RichTableBlock = memo(function RichTableBlock({
       {showSource ? (
         <FramelessSourceBlock code={mdText || rawMarkdown || ''} language="markdown" />
       ) : (
-        <div className="markdown-table-scroll">
+        <div ref={scrollRef} className="markdown-table-scroll">
           <table ref={tableRef}>{children}</table>
         </div>
       )}
