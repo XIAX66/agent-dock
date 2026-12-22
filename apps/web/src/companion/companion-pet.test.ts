@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { Kitten } from './Kitten';
 import {
   BUILTIN_COMPANION_PET,
+  DEFAULT_BRAND_LOGO_PET,
+  normalizeBrandLogoPet,
   petFrame,
   petFrameLayout,
   petFrameTranslateX,
@@ -181,5 +183,21 @@ describe('Codex Pet rendering', () => {
     expect(useCompanionPetStore.getState().active.frameCounts[0]).toBe(4);
     store.setActive(null);
     expect(useCompanionPetStore.getState().active.id).toBe('builtin');
+  });
+
+  it('normalizes and persists brand logo pet preferences in store with safe default fallback', () => {
+    const store = useCompanionPetStore.getState();
+    expect(normalizeBrandLogoPet(undefined)).toEqual(DEFAULT_BRAND_LOGO_PET);
+    expect(normalizeBrandLogoPet({ mode: 'pet', petId: 'pixel-coder', pet: null })).toEqual(DEFAULT_BRAND_LOGO_PET);
+    expect(normalizeBrandLogoPet({ mode: 'follow', pet: BUILTIN_COMPANION_PET })).toEqual({ mode: 'follow', pet: null });
+
+    store.setBrandLogo({ mode: 'follow', pet });
+    expect(useCompanionPetStore.getState().brandLogo).toEqual({ mode: 'follow', pet });
+
+    store.setBrandLogo({ mode: 'pet', petId: 'pixel-coder', pet });
+    expect(useCompanionPetStore.getState().brandLogo).toEqual({ mode: 'pet', petId: 'pixel-coder', pet });
+
+    store.setBrandLogo(null);
+    expect(useCompanionPetStore.getState().brandLogo).toEqual(DEFAULT_BRAND_LOGO_PET);
   });
 });

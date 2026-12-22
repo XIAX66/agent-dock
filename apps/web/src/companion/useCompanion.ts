@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, type AssistantCompanion, type AssistantLifecycle, type AssistantLifecycleLight, type AssistantState, type AssistantTask, type LifeStage, type Session } from '../api';
+import { api, type AssistantBrandLogoPet, type AssistantCompanion, type AssistantLifecycle, type AssistantLifecycleLight, type AssistantState, type AssistantTask, type LifeStage, type Session } from '../api';
 import type { AssistantCompanionPet } from '../api';
 import {
   LATE_NIGHT_END_HOUR, LATE_NIGHT_START_HOUR, RECENT_WINDOW_MS, companionStatus, countNotes, deriveMood,
@@ -39,7 +39,7 @@ export function useLifecycleOverview(enabled = true) {
  * session 级访问令牌（飞书卡片链接）没有 /api/assistant 权限，api 层对它静默拒绝，不会整页报错。
  */
 export function useAssistantState(enabled = true) {
-  return useQuery({
+  const query = useQuery({
     queryKey: ['assistant-state'],
     queryFn: api.assistantState,
     enabled,
@@ -53,6 +53,16 @@ export function useAssistantState(enabled = true) {
       return busy ? 2_500 : 5_000;
     }
   });
+  const hasData = query.data !== undefined;
+  const pet = query.data?.pet;
+  const brandLogo = query.data?.brandLogo;
+  useEffect(() => {
+    if (!hasData) return;
+    const store = useCompanionPetStore.getState();
+    store.setActive(pet);
+    store.setBrandLogo(brandLogo);
+  }, [hasData, pet, brandLogo]);
+  return query;
 }
 
 /** 计算下一次昼夜切换边界（23:00 进入深夜陪伴，05:00 回到日间）。 */
@@ -131,6 +141,8 @@ export type CompanionInfo = {
   companion?: AssistantCompanion;
   /** 当前主会话形象（旧服务端没有时为空，Kitten 会回退内置小猫）。 */
   pet?: AssistantCompanionPet;
+  /** 侧栏左上角品牌 Logo 配置（旧服务端没有时为空，回退官方 KittenMark）。 */
+  brandLogo?: AssistantBrandLogoPet;
   name: string;
   /** 仅主会话（及历代前任）归属的未归档便签：驱动小猫心情、计数和气泡。 */
   tasks: AssistantTask[];
@@ -156,7 +168,7 @@ export function useCompanion(): CompanionInfo {
   const state = useAssistantState();
   const data = state.data;
   const pet = data?.pet ?? undefined;
-  useEffect(() => { useCompanionPetStore.getState().setActive(pet); }, [pet]);
+  const brandLogo = data?.brandLogo ?? undefined;
   const mainId = data?.mainSessionId ?? undefined;
   // 主会话的实时状态以会话列表为准（2 秒轮询 + 打开时 SSE 直写），比 assistant-state 更快。
   const select = useCallback((sessions: Session[]) => sessions.find(session => session.id === mainId), [mainId]);
@@ -225,6 +237,7 @@ export function useCompanion(): CompanionInfo {
       mainSession,
       companion,
       ...(pet ? { pet } : {}),
+      ...(brandLogo ? { brandLogo } : {}),
       name,
       tasks,
       allTasks,
@@ -248,7 +261,7 @@ export function useCompanion(): CompanionInfo {
       ...(lifecycle ? { lifecycle } : {}),
       ...(lifecycle?.cat ? { stage: lifecycle.cat.lifeStage, generation: lifecycle.cat.generation } : {})
     };
-  }, [state.isSuccess, mainId, mainSession, companion, pet, tasks, allTasks, archivedTasks, lifecycle, pendingDrafts, maintenanceRunning, mainState, mainError, archived, mood, recent]);
+  }, [state.isSuccess, mainId, mainSession, companion, pet, brandLogo, tasks, allTasks, archivedTasks, lifecycle, pendingDrafts, maintenanceRunning, mainState, mainError, archived, mood, recent]);
 }
 
 /* ---------- 导航：小猫的各处入口都要能「去主会话 / 打开便签对应的会话 / 去认领」 ---------- */

@@ -1163,6 +1163,12 @@ export type AssistantCompanionPet = {
   frameCounts: number[];
   importedAt?: string;
 };
+export type AssistantBrandLogoMode = 'default' | 'follow' | 'pet';
+export type AssistantBrandLogoPet = {
+  mode: AssistantBrandLogoMode;
+  petId?: string;
+  pet: AssistantCompanionPet | null;
+};
 export type AssistantReview = {
   id: string; taskId: string; verdict: 'accepted' | 'rework' | 'needs_user' | 'cancelled';
   checks: Array<{ criterion: string; met: boolean; evidence?: string }>; note?: string; createdAt: string;
@@ -1171,6 +1177,8 @@ export type AssistantState = {
   mainSessionId: string | null; mainSession: Session | null; companion?: AssistantCompanion | null;
   /** 当前主会话形象；旧服务端没有该字段时回退内置小猫。 */
   pet?: AssistantCompanionPet | null;
+  /** 侧栏左上角品牌 Logo 图形偏好；旧服务端或默认态回退官方 KittenMark。 */
+  brandLogo?: AssistantBrandLogoPet | null;
   tasks: AssistantTask[]; watches: AssistantWatch[]; drafts: AssistantDraft[];
   /** 小猫的一生（代数、阶段、交接提议、整理轮次）。旧服务端没有这个字段。 */
   lifecycle?: AssistantLifecycleLight | null;
@@ -1991,18 +1999,23 @@ export const api = {
   assistantState: () => json<AssistantState>('/api/assistant/state', undefined, true),
   assistantSetMain: (body: { sessionId?: string; agentId?: string; cwd?: string; model?: string; reasoningEffort?: string; name?: string }) => json<{ session: Session; companion?: AssistantCompanion | null }>('/api/assistant/main', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   assistantRenameCompanion: (name: string) => json<{ companion: AssistantCompanion }>('/api/assistant/companion', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) }),
-  assistantCompanionPets: () => json<{ active: AssistantCompanionPet; pets: AssistantCompanionPet[] }>('/api/assistant/companion/pets'),
-  assistantImportCompanionPet: (file: Blob) => json<{ active: AssistantCompanionPet; pet: AssistantCompanionPet; warnings: string[] }>('/api/assistant/companion/pets', {
+  assistantCompanionPets: () => json<{ active: AssistantCompanionPet; pets: AssistantCompanionPet[]; brandLogo?: AssistantBrandLogoPet | null }>('/api/assistant/companion/pets'),
+  assistantImportCompanionPet: (file: Blob) => json<{ active: AssistantCompanionPet; pet: AssistantCompanionPet; warnings: string[]; brandLogo?: AssistantBrandLogoPet | null }>('/api/assistant/companion/pets', {
     method: 'POST',
     headers: { 'content-type': 'application/zip', 'x-upload-filename': encodeURIComponent((file as File).name || 'pet.zip') },
     body: file
   }),
-  assistantActivateCompanionPet: (id: string | null) => json<{ active: AssistantCompanionPet; pets: AssistantCompanionPet[] }>('/api/assistant/companion/pets/active', {
+  assistantActivateCompanionPet: (id: string | null) => json<{ active: AssistantCompanionPet; pets: AssistantCompanionPet[]; brandLogo?: AssistantBrandLogoPet | null }>('/api/assistant/companion/pets/active', {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ id })
   }),
-  assistantRemoveCompanionPet: (id: string) => json<{ active: AssistantCompanionPet; pets: AssistantCompanionPet[]; removed: boolean }>(`/api/assistant/companion/pets/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  assistantSetBrandLogoPet: (body: { mode?: AssistantBrandLogoMode; id?: string | null }) => json<{ active: AssistantCompanionPet; pets: AssistantCompanionPet[]; brandLogo: AssistantBrandLogoPet }>('/api/assistant/companion/pets/brand-logo', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body)
+  }),
+  assistantRemoveCompanionPet: (id: string) => json<{ active: AssistantCompanionPet; pets: AssistantCompanionPet[]; brandLogo?: AssistantBrandLogoPet | null; removed: boolean }>(`/api/assistant/companion/pets/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   assistantTask: (id: string) => json<{
     task: AssistantTask;
     reviews?: AssistantReview[];

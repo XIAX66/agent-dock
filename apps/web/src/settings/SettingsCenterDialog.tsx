@@ -200,6 +200,7 @@ function searchItemIcon(item: SettingsSearchItem): SettingsIconComponent {
     case 'schedule-advanced': return AlarmClock;
     case 'assistant':
     case 'assistant-pet-picker':
+    case 'assistant-brand-logo-pet':
     case 'assistant-adopt-rename':
     case 'cat-lifecycle-thresholds':
     case 'cat-history-logs':

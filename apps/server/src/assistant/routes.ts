@@ -131,6 +131,7 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
     mainSession: (await assistant.getMainSession()) ?? null,
     companion: (await assistant.getCompanion()) ?? null,
     pet: await assistant.getCompanionPet(),
+    brandLogo: await assistant.getBrandLogoPet(),
     tasks: assistant.listTasks(),
     watches: assistant.listWatches(),
     drafts: assistant.listDrafts(),
@@ -181,6 +182,17 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
   app.put<{ Body: { id?: string | null } }>('/api/assistant/companion/pets/active', async request => {
     try {
       return await assistant.activateCompanionPet(request.body?.id ?? null);
+    } catch (error) {
+      throw badPet(error);
+    }
+  });
+
+  app.put<{ Body: { mode?: string | null; id?: string | null } }>('/api/assistant/companion/pets/brand-logo', async request => {
+    try {
+      return await assistant.setBrandLogoPet({
+        mode: request.body?.mode ?? null,
+        id: request.body?.id ?? null
+      });
     } catch (error) {
       throw badPet(error);
     }

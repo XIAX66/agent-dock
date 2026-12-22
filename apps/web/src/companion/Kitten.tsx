@@ -56,6 +56,8 @@ export type KittenProps = {
   pet?: AssistantCompanionPet | null;
   /** 是否播放 Codex Pets 帧动画；false 时固定显示当前行的第 0 帧。 */
   animate?: boolean;
+  /** 自定义 Codex Pet 精灵图加载失败时触发（如 BrandLogo 需平滑回退至官方 KittenMark）。 */
+  onSpriteError?: () => void;
 };
 
 export type KittenHandle = { element: HTMLDivElement | null; hop(): void; twitch(): void };
@@ -68,7 +70,7 @@ const isEditable = (target: EventTarget | null) =>
 export const Kitten = forwardRef<KittenHandle, KittenProps>(function Kitten({
   size = 96, variant = 'full', mood = 'idle', stage, retired = false, track = false, typingAware = false,
   interactive = true, celebrateKey, viewTransitionName, label, className = '', style, onClick, pet: petOverride,
-  animate = true,
+  animate = true, onSpriteError,
 }, ref) {
   const L = useBi();
   const root = useRef<HTMLDivElement>(null);
@@ -250,6 +252,7 @@ export const Kitten = forwardRef<KittenHandle, KittenProps>(function Kitten({
             }}
             onError={() => {
               if (custom.spriteUrl) setBrokenSprite(custom.spriteUrl);
+              onSpriteError?.();
             }}
           />
         </span>
