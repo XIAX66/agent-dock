@@ -4,9 +4,10 @@ import { BookOpen, ChevronRight, Folder, PanelRight, ScrollText, Terminal as Ter
 import { HoverTooltip } from './HoverTooltip';
 import { KittenGlyph } from './KittenGlyph';
 import { paneTypeOptions } from './PaneTypeMenu';
-import type { PaneTab } from './store';
+import type { PaneTab, PaneTabAttention } from './store';
 import type { Shortcut } from './useShortcuts';
-import { bi, useBi } from './i18n';
+import type { Locale } from '@agent-dock/agent-dock-shared';
+import { bi, useBi, useLocale } from './i18n';
 
 export const PANE_MIN_WIDTH = 320;
 export const PANE_MAX_WIDTH = 900;
@@ -137,14 +138,16 @@ export function bindPaneResizeListeners({
   };
 }
 
-const paneDescriptions: Record<PaneTab['kind'], string> = {
-  get session() { return bi("查看会话内容", "View session content"); },
-  get terminal() { return bi("在当前工作目录运行命令", "Run commands in the workspace directory"); },
-  get 'side-chat'() { return bi("新建对话，与主会话并排协作", "Open a side chat alongside this session"); },
-  get paper() { return bi("阅读 PDF 文档，划词翻译/解释并自动保存 Zotero 风格批注", "Read PDFs with hover translate/explain and Zotero-style notes"); },
-  get files() { return bi("浏览和预览工作目录里的文件", "Browse and preview workspace files"); },
-  get raw() { return bi("查看完整输出与运行细节", "Inspect full output and raw execution logs"); },
+const paneDescription = (kind: PaneTab['kind'], locale?: Locale): string => {
+  if (kind === 'session') return bi("查看会话内容", "View session content", locale);
+  if (kind === 'terminal') return bi("在当前工作目录运行命令", "Run commands in the workspace directory", locale);
+  if (kind === 'side-chat') return bi("新建对话，与主会话并排协作", "Open a side chat alongside this session", locale);
+  if (kind === 'paper') return bi("阅读 PDF 文档，划词翻译/解释并自动保存 Zotero 风格批注", "Read PDFs with hover translate/explain and Zotero-style notes", locale);
+  if (kind === 'files') return bi("浏览和预览工作目录里的文件", "Browse and preview workspace files", locale);
+  return bi("查看完整输出与运行细节", "Inspect full output and raw execution logs", locale);
 };
+
+export const PANE_ATTENTION_DURATION_MS = 950;
 
 export const paneTabIcon = (kind: PaneTab['kind'], size = 12): ReactNode => {
   if (kind === 'terminal') return <TerminalIcon size={size}/>;
@@ -165,10 +168,13 @@ export const paneTabIcon = (kind: PaneTab['kind'], size = 12): ReactNode => {
  *
  * 标签按主会话显示；其他会话的标签保持挂载，切回时恢复现场。
  */
-export function PaneHost({ tabs, mountedTabs, activeTabId, visible, containerWidth, shortcuts, acceptsDrop = false, onDropSession, onActivate, onClose, onAdd, onPick, onHide, children }: {
+export function PaneHost({ tabs, mountedTabs, activeTabId, attentionTab, onClearAttention, visible, containerWidth, shortcuts, acceptsDrop = false, onDropSession, onActivate, onClose, onAdd, onPick, onHide, children }: {
   tabs: PaneTab[];
   mountedTabs: PaneTab[];
   activeTabId?: string;
+  /** 单例标签已激活时被再次触发的短暂视觉高亮信号。 */
+  attentionTab?: PaneTabAttention;
+  onClearAttention?(nonce: number): void;
   visible: boolean;
   /** 主区域（main）实测可用宽度，用于动态决定停靠分栏或叠加抽屉，并封顶安全宽度。 */
   containerWidth?: number;
@@ -184,9 +190,11 @@ export function PaneHost({ tabs, mountedTabs, activeTabId, visible, containerWid
   children: Record<string, ReactNode>;
 }) {
   const L = useBi();
+  const locale = useLocale();
   const [width, setWidth] = useLocalStorageState<number>(widthStorageKey, { defaultValue: DEFAULT_WIDTH });
   const [dragging, setDragging] = useState(false);
   const addButtonRef = useRef<HTMLButtonElement>(null);
+  const tabRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const startX = useRef(0);
   const startWidth = useRef(0);
 
@@ -199,6 +207,18 @@ export function PaneHost({ tabs, mountedTabs, activeTabId, visible, containerWid
   useEffect(() => {
     if ((!visible || isFullOverlay) && dragging) setDragging(false);
   }, [visible, isFullOverlay, dragging]);
+
+  // 单例面板在已打开且激活态被再次触发时：滚入对应标签，并在短暂反馈窗结束后自动清零，避免重开副屏误回放。
+  useEffect(() => {
+    if (!attentionTab) return;
+    if (visible) {
+      tabRefs.current[attentionTab.tabId]?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+    const timer = window.setTimeout(() => {
+      onClearAttention?.(attentionTab.nonce);
+    }, PANE_ATTENTION_DURATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [attentionTab, visible, onClearAttention]);
 
   useEffect(() => {
     if (!activeDragging) return;
@@ -278,15 +298,36 @@ export function PaneHost({ tabs, mountedTabs, activeTabId, visible, containerWid
       >
         <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
           {tabs.length === 0 && <span className="truncate pl-2 text-[12px] font-medium text-zinc-500">{L("副屏", "Side Pane")}</span>}
-          {tabs.map(tab => <div key={tab.id} className={`group flex h-7 min-w-0 max-w-[180px] shrink-0 items-center rounded-md pl-2 pr-0.5 text-[12px] font-medium transition-colors ${activeTabId === tab.id ? 'bg-zinc-900 text-white' : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900'}`}>
-            <button type="button" onClick={() => onActivate(tab.id)} title={tab.title} className="flex min-w-0 flex-1 items-center gap-1.5">
-              {paneTabIcon(tab.kind)}
-              <span className="min-w-0 truncate">{tab.title}</span>
-            </button>
-            <HoverTooltip content={L(`关闭 ${tab.title ?? '面板'}`, `Close ${tab.title ?? 'Panel'}`)}><button type="button" onClick={() => onClose(tab.id)} aria-label={L(`关闭 ${tab.title ?? '面板'}`, `Close ${tab.title ?? 'Panel'}`)} className={`grid h-5 w-5 shrink-0 place-items-center rounded transition-opacity ${activeTabId === tab.id ? 'text-white/60 hover:bg-white/15 hover:text-white' : 'text-zinc-400 opacity-0 hover:bg-zinc-200 hover:text-zinc-800 focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100'}`}><X size={11}/></button></HoverTooltip>
-          </div>)}
+          {tabs.map(tab => {
+            const isTabAttention = visible && attentionTab?.tabId === tab.id;
+            return <div
+              key={tab.id}
+              ref={el => {
+                if (el) tabRefs.current[tab.id] = el;
+                else delete tabRefs.current[tab.id];
+              }}
+              data-pane-tab-id={tab.id}
+              data-pane-tab-kind={tab.kind}
+              data-pane-tab-attention={isTabAttention ? 'true' : undefined}
+              className={`group relative flex h-7 min-w-0 max-w-[180px] shrink-0 items-center rounded-md pl-2 pr-0.5 text-[12px] font-medium transition-colors ${activeTabId === tab.id ? 'bg-zinc-900 text-white' : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900'}`}
+            >
+              <button type="button" onClick={() => onActivate(tab.id)} title={tab.title} className="flex min-w-0 flex-1 items-center gap-1.5">
+                {paneTabIcon(tab.kind)}
+                <span className="min-w-0 truncate">{tab.title}</span>
+              </button>
+              <HoverTooltip content={L(`关闭 ${tab.title ?? '面板'}`, `Close ${tab.title ?? 'Panel'}`)}><button type="button" onClick={() => onClose(tab.id)} aria-label={L(`关闭 ${tab.title ?? '面板'}`, `Close ${tab.title ?? 'Panel'}`)} className={`grid h-5 w-5 shrink-0 place-items-center rounded transition-opacity ${activeTabId === tab.id ? 'text-white/60 hover:bg-white/15 hover:text-white' : 'text-zinc-400 opacity-0 hover:bg-zinc-200 hover:text-zinc-800 focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100'}`}><X size={11}/></button></HoverTooltip>
+              {isTabAttention && (
+                <span
+                  key={attentionTab.nonce}
+                  aria-hidden="true"
+                  data-testid="pane-tab-attention-ring"
+                  className="ui-pane-tab-attention pointer-events-none absolute inset-0 rounded-md"
+                />
+              )}
+            </div>;
+          })}
         </div>
-        {tabs.length > 0 && <HoverTooltip content={L("新建面板（终端 / 侧边聊天 / 阅读模式 / 文件 / 原始日志）", "New panel (Terminal / Side Chat / Reading Mode / Files / Raw Logs)")}><button ref={addButtonRef} type="button" onClick={() => onAdd(addButtonRef.current ?? undefined)} aria-label={L("新建面板", "New Panel")} className="ml-auto grid h-8 w-8 shrink-0 place-items-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 md:h-7 md:w-7"><PlusGlyph/></button></HoverTooltip>}
+        {tabs.length > 0 && <HoverTooltip content={L("新建面板（终端 / 侧边聊天 / 阅读模式 / 文件 / 原始日志）", "New panel (Terminal / Side Chat / Reading Mode / Files / Raw Logs)")}><button ref={addButtonRef} type="button" data-testid="pane-host-add-btn" onClick={() => onAdd(addButtonRef.current ?? undefined)} aria-label={L("新建面板", "New Panel")} className="ml-auto grid h-8 w-8 shrink-0 place-items-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 md:h-7 md:w-7"><PlusGlyph/></button></HoverTooltip>}
         <HoverTooltip content={isOverlay ? L("隐藏副屏（Esc）", "Hide Side Pane (Esc)") : L("隐藏副屏", "Hide Side Pane")}><button type="button" data-testid="pane-host-hide-btn" onClick={onHide} aria-label={L("隐藏副屏", "Hide Side Pane")} className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 md:h-7 md:w-7"><X size={14}/></button></HoverTooltip>
       </div>
 
@@ -304,9 +345,9 @@ export function PaneHost({ tabs, mountedTabs, activeTabId, visible, containerWid
             ]).map((group, groupIndex) => <section key={group.id} className={groupIndex === 0 ? '' : 'mt-6'}>
               <h3 className="mb-2 px-1 text-[12px] font-semibold tracking-[.12em] text-zinc-400">{group.title}</h3>
               <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-[0_2px_8px_rgba(24,24,27,.03)]">
-                {paneTypeOptions(shortcuts).filter(option => option.group === group.id).map((option, index) => <button key={option.kind} type="button" onClick={() => onPick(option.kind)} className={`group flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-zinc-50 focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 ${index > 0 ? 'border-t border-zinc-100' : ''}`}>
+                {paneTypeOptions(shortcuts, { locale }).filter(option => option.group === group.id).map((option, index) => <button key={option.kind} type="button" onClick={() => onPick(option.kind)} className={`group flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-zinc-50 focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 ${index > 0 ? 'border-t border-zinc-100' : ''}`}>
                   <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-zinc-100 bg-zinc-50 text-zinc-600">{paneTabIcon(option.kind, 17)}</span>
-                  <span className="min-w-0 flex-1"><span className="block text-[12px] font-medium text-zinc-800">{option.label}</span><span className="mt-0.5 block text-[12px] leading-4 text-zinc-400">{paneDescriptions[option.kind]}</span></span>
+                  <span className="min-w-0 flex-1"><span className="block text-[12px] font-medium text-zinc-800">{option.label}</span><span className="mt-0.5 block text-[12px] leading-4 text-zinc-400">{paneDescription(option.kind, locale)}</span></span>
                   {option.shortcut && <span className="shrink-0 font-mono text-[12px] text-zinc-400">{option.shortcut.label}</span>}
                   <ChevronRight size={13} className="shrink-0 text-zinc-300 transition-colors group-hover:text-zinc-500"/>
                 </button>)}
@@ -315,7 +356,21 @@ export function PaneHost({ tabs, mountedTabs, activeTabId, visible, containerWid
           </div>
         </div>}
         {/* 常驻挂载 + hidden 切换：终端靠这条活着，不能改成条件渲染。 */}
-        {mountedTabs.map(tab => <div key={tab.id} className={`absolute inset-0 min-w-0 overflow-hidden ${tabs.includes(tab) && activeTabId === tab.id ? '' : 'hidden'}`}>{children[tab.id]}</div>)}
+        {mountedTabs.map(tab => {
+          const isVisibleTab = tabs.includes(tab) && activeTabId === tab.id;
+          const isBodyAttention = visible && isVisibleTab && attentionTab?.tabId === tab.id;
+          return <div key={tab.id} className={`absolute inset-0 min-w-0 overflow-hidden ${isVisibleTab ? '' : 'hidden'}`}>
+            {children[tab.id]}
+            {isBodyAttention && (
+              <span
+                key={attentionTab.nonce}
+                aria-hidden="true"
+                data-testid="pane-body-attention-ring"
+                className="ui-pane-body-attention pointer-events-none absolute inset-0 z-10"
+              />
+            )}
+          </div>;
+        })}
         {/* 落点铺在内容区之上（不是整个面板）：拖拽时标签栏仍可点。onDragOver 必须 preventDefault 才收得到 drop。 */}
         {acceptsDrop && <div onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); onDropSession(); }} className="absolute inset-0 z-20 grid place-items-center border-2 border-dashed border-zinc-400 bg-zinc-900/5">
           <span className="rounded-lg bg-white px-3 py-1.5 text-[12px] font-medium text-zinc-700 shadow-[0_2px_8px_rgba(24,24,27,.08)]">{L("放到这里，在副屏打开", "Drop here to open in Side Pane")}</span>

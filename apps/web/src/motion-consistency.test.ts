@@ -84,6 +84,12 @@ describe('unified motion design system', () => {
 
     // Running status rings use pseudo-element transform/opacity instead of box-shadow repaint
     expect(extractKeyframesBlock(motionCss, 'ui-live-ring-pulse')).not.toContain('box-shadow');
+    expect(extractKeyframesBlock(motionCss, 'ui-pane-tab-attention-pulse')).not.toContain('box-shadow');
+    expect(extractKeyframesBlock(motionCss, 'ui-pane-tab-attention-pulse')).not.toContain('background-color');
+    expect(extractKeyframesBlock(motionCss, 'ui-pane-body-attention-pulse')).not.toContain('box-shadow');
+    expect(extractKeyframesBlock(motionCss, 'ui-pane-body-attention-pulse')).not.toContain('background-color');
+    expect(motionCss).toMatch(/\.ui-pane-tab-attention\s*\{\s*animation:\s*none;/);
+    expect(motionCss).toMatch(/\.ui-pane-body-attention\s*\{\s*animation:\s*none;/);
     expect(extractKeyframesBlock(companionCss, 'ui-edge-ring')).not.toContain('box-shadow');
     expect(extractKeyframesBlock(companionCss, 'ui-edge-ring-red')).not.toContain('box-shadow');
 

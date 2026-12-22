@@ -242,6 +242,8 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
   it('guards core UI entry files against raw untranslated JSX Chinese regressions', () => {
     const coreFiles = [
       'App.tsx',
+      'PaneHost.tsx',
+      'PaneTypeMenu.tsx',
       'SettingsMenu.tsx',
       'ThemeToggle.tsx',
       'KeepAwakeToggle.tsx',

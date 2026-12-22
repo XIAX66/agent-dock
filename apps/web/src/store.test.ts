@@ -7,7 +7,7 @@ const tab = (id: string, kind: PaneTab['kind'] = 'session', sessionId = id): Pan
 const state = () => useDockStore.getState();
 
 beforeEach(() => {
-  useDockStore.setState({ routeMode: 'session', primarySessionId: 'main', tabs: [], paneViews: {}, activeTabId: undefined, paneOpen: false });
+  useDockStore.setState({ routeMode: 'session', primarySessionId: 'main', tabs: [], paneViews: {}, activeTabId: undefined, paneOpen: false, tabAttention: undefined });
 });
 
 describe('openTab', () => {
@@ -30,6 +30,61 @@ describe('openTab', () => {
     state().openTab(tab('session:t1', 'session', 'ses_a'));
     state().openTab({ id: 'terminal:t1', kind: 'terminal', anchorSessionId: 'ses_a' });
     expect(state().tabs).toHaveLength(2);
+  });
+
+  it('单例终端与文件标签在已打开且激活时再次触发会递增 tabAttention，切回后台或重开隐藏副屏不误触发 (#157)', () => {
+    // 1. 首次打开终端：新建 tab，不触发重复聚焦高亮
+    state().openLiveTerminal('main', 'main');
+    expect(state().tabs.map(item => item.id)).toEqual(['terminal:main']);
+    expect(state().activeTabId).toBe('terminal:main');
+    expect(state().paneOpen).toBe(true);
+    expect(state().tabs[0]?.terminalFocusNonce).toBe(1);
+    expect(state().tabAttention).toBeUndefined();
+
+    // 2. 终端已打开且当前激活时再次点击「+ → 终端」/ ⌘T：递增 focusNonce 与 tabAttention，不新建第二个 tab
+    state().openLiveTerminal('main', 'main');
+    expect(state().tabs.map(item => item.id)).toEqual(['terminal:main']);
+    expect(state().tabs[0]?.terminalFocusNonce).toBe(2);
+    expect(state().tabAttention).toEqual({ tabId: 'terminal:main', nonce: 1 });
+
+    // 3. 连续再次触发：nonce 递增确保动画可重播
+    state().openLiveTerminal('main', 'main');
+    expect(state().tabs[0]?.terminalFocusNonce).toBe(3);
+    expect(state().tabAttention).toEqual({ tabId: 'terminal:main', nonce: 2 });
+
+    // 4. clearTabAttention 只清理匹配的 nonce，忽略过期定时器的旧 nonce
+    state().clearTabAttention(1);
+    expect(state().tabAttention).toEqual({ tabId: 'terminal:main', nonce: 2 });
+    state().clearTabAttention(2);
+    expect(state().tabAttention).toBeUndefined();
+
+    // 5. 切到文件标签后再切回终端：发生可见切换，不触发重复聚焦高亮
+    state().openTab({ id: 'files:main', kind: 'files', anchorSessionId: 'main', title: '文件' });
+    expect(state().activeTabId).toBe('files:main');
+    expect(state().tabAttention).toBeUndefined();
+
+    // 文件标签本身在激活态再次触发也会发出 tabAttention
+    state().openTab({ id: 'files:main', kind: 'files', anchorSessionId: 'main', title: '文件' });
+    expect(state().tabAttention).toEqual({ tabId: 'files:main', nonce: 1 });
+    state().clearTabAttention();
+    expect(state().tabAttention).toBeUndefined();
+
+    state().openLiveTerminal('main', 'main');
+    expect(state().activeTabId).toBe('terminal:main');
+    expect(state().tabAttention).toBeUndefined();
+
+    // 6. 隐藏副屏后重新打开终端：恢复显示本身已有明显动效，不触发 tabAttention
+    state().togglePane();
+    expect(state().paneOpen).toBe(false);
+    state().openLiveTerminal('main', 'main');
+    expect(state().paneOpen).toBe(true);
+    expect(state().tabAttention).toBeUndefined();
+
+    // 7. 激活态触发高亮后关闭该标签，自动清空 tabAttention
+    state().openLiveTerminal('main', 'main');
+    expect(state().tabAttention).toEqual({ tabId: 'terminal:main', nonce: 1 });
+    state().closeTab('terminal:main');
+    expect(state().tabAttention).toBeUndefined();
   });
 });
 

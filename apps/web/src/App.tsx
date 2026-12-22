@@ -18,7 +18,7 @@ import { api, WebAccessDeniedError, type Agent, type AssistantState, type Assist
 import { useDockStore, type PaneTab, type PaneTabKind } from './store';
 import { clampSidebarWidthForViewport, PaneHost } from './PaneHost';
 import { AgentIcon } from './AgentIcon';
-import { PaneTypeMenu } from './PaneTypeMenu';
+import { PaneTypeMenu, paneAlreadyOpenFeedback, resolvePaneOptionAvailability } from './PaneTypeMenu';
 import { shortcutLabel, useShortcuts, type Shortcut } from './useShortcuts';
 import { useOutputPluginsCatalog } from './output-plugins/useOutputPlugins';
 import { SessionOutputPluginsDialog } from './output-plugins/SessionOutputPluginsDialog';
@@ -327,12 +327,13 @@ export default function App() {
   const t = useT();
   const L = useBi();
   const qc = useQueryClient();
-  const { routeMode, primarySessionId, setSession, setMainSession, promoteCurrentToMain, setHome, setRoot, openTab, openLiveTerminal, closeTab, activateTab, renameTab, restoreFromUrl, togglePane } = useDockStore();
+  const { routeMode, primarySessionId, setSession, setMainSession, promoteCurrentToMain, setHome, setRoot, openTab, openLiveTerminal, closeTab, activateTab, renameTab, clearTabAttention, restoreFromUrl, togglePane } = useDockStore();
   const mountedTabs = useDockStore(state => state.tabs);
   const terminalModes = useDockStore(state => state.terminalModes);
   const tabs = useMemo(() => mountedTabs.filter(tab => tab.ownerSessionId === primarySessionId), [mountedTabs, primarySessionId]);
   const paneOpen = useDockStore(state => state.paneOpen);
   const activeTabId = useDockStore(state => state.activeTabId);
+  const tabAttention = useDockStore(state => state.tabAttention);
   const activeTab = tabs.find(tab => tab.id === activeTabId);
   const [webDenied, setWebDenied] = useState<WebAccessDeniedError>();
   // 看板/事项视图下点击「副屏展开」时在右侧 PaneHost 对照展示托管 ACP 管家会话（独立于普通会话副屏态）。
@@ -827,22 +828,41 @@ export default function App() {
   const openPaneKind = useMemoizedFn((kind: PaneTabKind) => {
     setPaneMenuAnchor(undefined);
     if (!primarySessionId) return;
+    const store = useDockStore.getState();
+    const currentTabs = store.tabs.filter(tab => tab.ownerSessionId === primarySessionId);
+    const availability = resolvePaneOptionAvailability(kind, {
+      tabs: currentTabs,
+      activeTabId: store.activeTabId,
+      paneOpen: store.paneOpen,
+      primarySessionId
+    });
     if (kind === 'raw') {
-      const active = tabs.find(tab => tab.id === activeTabId);
+      const active = currentTabs.find(tab => tab.id === store.activeTabId);
       openRawLog(active?.sessionId ?? active?.anchorSessionId ?? primarySessionId);
+      if (availability.status === 'active') {
+        const notice = paneAlreadyOpenFeedback('raw', locale);
+        if (notice) paneFeedbackToast.show(notice, 'info');
+      }
       return;
     }
     if (kind === 'terminal') {
       openLiveTerminal(primarySessionId, primarySessionId);
+      if (availability.status === 'active') {
+        const notice = paneAlreadyOpenFeedback('terminal', locale);
+        if (notice) paneFeedbackToast.show(notice, 'info');
+      }
       return;
     }
     if (kind === 'files') {
       openTab({ id: `${kind}:${primarySessionId}`, kind, anchorSessionId: primarySessionId, title: L('文件', 'Files') });
+      if (availability.status === 'active') {
+        const notice = paneAlreadyOpenFeedback('files', locale);
+        if (notice) paneFeedbackToast.show(notice, 'info');
+      }
       return;
     }
     if (kind === 'paper') {
       if (!isPaperReadingAllowed(systemCapabilities.data)) return;
-      const store = useDockStore.getState();
       const hasPaperTab = store.tabs.some(item => item.kind === 'paper' && item.ownerSessionId === primarySessionId);
       store.openPaperReader({ sessionId: primarySessionId, newTab: hasPaperTab });
       return;
@@ -918,7 +938,7 @@ export default function App() {
 
   const paperReadingAllowed = isPaperReadingAllowed(systemCapabilities.data);
   const shortcuts: Shortcut[] = [
-    { key: 't', label: shortcutLabel('t'), description: L('终端', 'Terminal'), run: () => openPaneKind('terminal') },
+    { key: 't', label: shortcutLabel('t'), description: L('终端', 'Terminal'), desktopOnly: true, run: () => openPaneKind('terminal') },
     { key: 's', shift: true, label: shortcutLabel('s', true), description: L('侧边聊天', 'Side Chat'), run: () => openPaneKind('side-chat') },
     ...(paperReadingAllowed
       ? [{ key: 'r', shift: true, label: shortcutLabel('r', true), description: L('阅读模式', 'Reading Mode'), run: () => openPaneKind('paper') } satisfies Shortcut]
@@ -994,6 +1014,7 @@ export default function App() {
   // 右键菜单选中「重命名会话」后，用递增请求号让对应行进入就地编辑。
   const [renameRequest, setRenameRequest] = useState<{ sessionId: string; nonce: number }>();
   const copyToast = useToast(1_800);
+  const paneFeedbackToast = useToast(2_200);
   const groupToolsToast = useToast(10_000);
   const shownGroupToolsNoticeRef = useRef<string | undefined>(undefined);
   const canManageLarkConfig = !webDenied && systemCapabilities.data !== undefined && systemCapabilities.data.accessKind !== 'session';
@@ -1957,7 +1978,7 @@ export default function App() {
             <SessionPane key={`primary:${primarySession.id}`} session={primarySession} agent={findAgentForSession(primarySession)} pane="primary" onOpenSidebar={handleOpenSidebar} paneOpen={paneOpen} onTogglePane={handleTogglePane} onOpenTerminal={openTerminalPane} onOpenRawLog={openRawLog} liveTerminalActive={primaryLiveTerminalActive} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/>
           </SectionErrorBoundary>
         </div>
-        {(paneOpen || mountedTabs.length > 0) && <PaneHost tabs={tabs} mountedTabs={mountedTabs} activeTabId={activeTabId} visible={paneOpen} containerWidth={mainWidth} shortcuts={shortcuts} acceptsDrop={Boolean(dragItem?.sessionId)} onDropSession={() => { const dropped = dragItem?.sessionId; setDragItem(undefined); setDragOverItem(undefined); if (dropped) openSessionInPane(dropped); }} onActivate={activateTab} onClose={closeTab} onAdd={anchor => setPaneMenuAnchor(anchor)} onPick={openPaneKind} onHide={() => { setPaneMenuAnchor(undefined); togglePane(); }}>
+        {(paneOpen || mountedTabs.length > 0) && <PaneHost tabs={tabs} mountedTabs={mountedTabs} activeTabId={activeTabId} attentionTab={tabAttention} onClearAttention={clearTabAttention} visible={paneOpen} containerWidth={mainWidth} shortcuts={shortcuts} acceptsDrop={Boolean(dragItem?.sessionId)} onDropSession={() => { const dropped = dragItem?.sessionId; setDragItem(undefined); setDragOverItem(undefined); if (dropped) openSessionInPane(dropped); }} onActivate={activateTab} onClose={closeTab} onAdd={anchor => setPaneMenuAnchor(anchor)} onPick={openPaneKind} onHide={() => { setPaneMenuAnchor(undefined); togglePane(); }}>
           {Object.fromEntries(mountedTabs.map(tab => [tab.id,
             // 终端与文件锚定主会话；会话类标签用自己的 sessionId。三者都是廉价组件
             // （终端/文件只读会话的 cwd，不启进程），所以可以全部常驻挂载。
@@ -2045,7 +2066,7 @@ export default function App() {
         </div>
       ) : <div className="ui-page relative flex flex-1 justify-center overflow-y-auto px-4 pt-[calc(3.25rem+env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-8 md:py-6"><span className="absolute left-[max(0.75rem,env(safe-area-inset-left))] top-[max(0.75rem,env(safe-area-inset-top))] z-10 md:hidden"><IconButton label={L('打开会话列表', 'Open sidebar')} onClick={() => setSidebarOpen(true)}><Menu size={17}/></IconButton></span><HomeStage editorRef={draftTextareaRef} agents={agents.data ?? []} sessions={ordinarySortedSessions} nodes={hasRemote ? allNodes : undefined} defaultNodeId={hasRemote && nodeFilter !== 'all' ? nodeFilter : undefined} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} onCreated={session => selectSession(session.id)}/></div>}
     </main>
-    <ExitGate open={Boolean(paneMenuAnchor)} ms={150}>{paneMenuAnchor && <PaneTypeMenu anchor={paneMenuAnchor} shortcuts={shortcuts} onPick={openPaneKind} onClose={() => setPaneMenuAnchor(undefined)}/>}</ExitGate>
+    <ExitGate open={Boolean(paneMenuAnchor)} ms={150}>{paneMenuAnchor && <PaneTypeMenu anchor={paneMenuAnchor} shortcuts={shortcuts} tabs={tabs} activeTabId={activeTabId} paneOpen={paneOpen} primarySessionId={primarySessionId} onPick={openPaneKind} onClose={() => setPaneMenuAnchor(undefined)}/>}</ExitGate>
     {sessionMenu && (() => {
       const session = sortedSessionsById.get(sessionMenu.sessionId);
       if (!session) return null;
@@ -2109,6 +2130,7 @@ export default function App() {
       />;
     })()}
     {copyToast.toast}
+    {paneFeedbackToast.toast}
     {groupToolsToast.toast}
     {actionError && <div className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-[12px] text-red-700 shadow-[0_12px_32px_rgba(24,24,27,.12)]"><button type="button" onClick={() => setActionError(undefined)} className="mr-2 font-medium underline">{t('common.close')}</button>{actionError}</div>}
     {sharedDialogs}

@@ -69,6 +69,11 @@ export interface PaperChatDispatch {
   paperQuote?: PaperQuotePayload;
 }
 
+export interface PaneTabAttention {
+  tabId: string;
+  nonce: number;
+}
+
 export type TerminalTargetMode = 'agent' | 'shell';
 
 interface PaneView {
@@ -129,6 +134,8 @@ type Store = {
   /** 副屏显示状态与标签生命周期分离：隐藏时保留终端等已挂载内容。 */
   paneOpen: boolean;
   activeTabId?: string;
+  /** 单例标签在已打开且激活态被再次触发时递增，驱动 PaneHost 播放一次短暂高亮反馈。 */
+  tabAttention?: PaneTabAttention;
   /** 一次性会话草稿：打开新标签前写入，SessionPane 挂载时取出并聚焦。 */
   sessionDrafts: Record<string, string>;
   /** 跨页交接的首条乐观消息：DraftComposer 提交后写入，SessionPane 首帧直接渲染避免切换空白。 */
@@ -177,6 +184,7 @@ type Store = {
    */
   renameTab(id: string, title: string): void;
   closeAllTabs(): void;
+  clearTabAttention(nonce?: number): void;
   togglePane(): void;
   /** 地址栏导航只覆盖目标会话的显示状态，不清空其他会话的标签。 */
   restoreFromUrl(id?: string, tab?: PaneTab, mode?: RouteMode): void;
@@ -189,6 +197,7 @@ export const useDockStore = create<Store>(set => ({
   paneViews: {},
   paneOpen: false,
   activeTabId: undefined,
+  tabAttention: undefined,
   sessionDrafts: {},
   pendingSessionMessages: {},
   terminalModes: {},
@@ -259,15 +268,29 @@ export const useDockStore = create<Store>(set => ({
     const owner = ownerSessionId ?? tab.ownerSessionId ?? state.primarySessionId;
     const key = paneKey(owner);
     const ownedTab = { ...tab, ownerSessionId: owner };
-    const tabs = state.tabs.some(item => item.id === tab.id) ? state.tabs : [...state.tabs, ownedTab];
+    const exists = state.tabs.some(item => item.id === tab.id);
+    const tabs = exists ? state.tabs : [...state.tabs, ownedTab];
+    const wasAlreadyActive = exists
+      && owner === state.primarySessionId
+      && state.paneOpen
+      && state.activeTabId === tab.id;
     const view: PaneView = { paneOpen: true, activeTabId: tab.id };
-    return { tabs, paneViews: { ...state.paneViews, [key]: view }, ...(owner === state.primarySessionId ? view : {}) };
+    return {
+      tabs,
+      paneViews: { ...state.paneViews, [key]: view },
+      ...(owner === state.primarySessionId ? view : {}),
+      ...(wasAlreadyActive ? { tabAttention: { tabId: tab.id, nonce: (state.tabAttention?.nonce ?? 0) + 1 } } : {})
+    };
   }),
   openLiveTerminal: (sessionId, ownerSessionId) => set(state => {
     const owner = ownerSessionId ?? state.primarySessionId ?? sessionId;
     const key = paneKey(owner);
     const tabId = `terminal:${owner}`;
     const existingIndex = state.tabs.findIndex(item => item.id === tabId);
+    const wasAlreadyActive = existingIndex >= 0
+      && owner === state.primarySessionId
+      && state.paneOpen
+      && state.activeTabId === tabId;
     let tabs: PaneTab[];
     if (existingIndex >= 0) {
       const existing = state.tabs[existingIndex]!;
@@ -289,7 +312,12 @@ export const useDockStore = create<Store>(set => ({
       }];
     }
     const view: PaneView = { paneOpen: true, activeTabId: tabId };
-    return { tabs, paneViews: { ...state.paneViews, [key]: view }, ...(owner === state.primarySessionId ? view : {}) };
+    return {
+      tabs,
+      paneViews: { ...state.paneViews, [key]: view },
+      ...(owner === state.primarySessionId ? view : {}),
+      ...(wasAlreadyActive ? { tabAttention: { tabId, nonce: (state.tabAttention?.nonce ?? 0) + 1 } } : {})
+    };
   }),
   openFilePreview: input => set(state => {
     const owner = state.primarySessionId ?? input.sessionId;
@@ -648,7 +676,12 @@ export const useDockStore = create<Store>(set => ({
     if (tab.kind === 'paper' && owner && !siblings.some(item => item.kind === 'paper')) {
       saveSessionReadingState(owner, { open: false });
     }
-    return { tabs, paneViews: { ...state.paneViews, [paneKey(owner)]: view }, ...(owner === state.primarySessionId ? view : {}) };
+    return {
+      tabs,
+      paneViews: { ...state.paneViews, [paneKey(owner)]: view },
+      ...(owner === state.primarySessionId ? view : {}),
+      ...(state.tabAttention?.tabId === id ? { tabAttention: undefined } : {})
+    };
   }),
   activateTab: id => set(state => {
     if (!state.tabs.some(tab => tab.id === id && tab.ownerSessionId === state.primarySessionId)) return {};
@@ -666,7 +699,12 @@ export const useDockStore = create<Store>(set => ({
   closeAllTabs: () => set(state => {
     const view = emptyPane;
     if (state.primarySessionId) saveSessionReadingState(state.primarySessionId, { open: false });
-    return { tabs: state.tabs.filter(tab => tab.ownerSessionId !== state.primarySessionId), ...view, activeTabId: undefined, paneViews: { ...state.paneViews, [paneKey(state.primarySessionId)]: view } };
+    return { tabs: state.tabs.filter(tab => tab.ownerSessionId !== state.primarySessionId), ...view, activeTabId: undefined, tabAttention: undefined, paneViews: { ...state.paneViews, [paneKey(state.primarySessionId)]: view } };
+  }),
+  clearTabAttention: nonce => set(state => {
+    if (!state.tabAttention) return {};
+    if (nonce !== undefined && state.tabAttention.nonce !== nonce) return {};
+    return { tabAttention: undefined };
   }),
   togglePane: () => set(state => {
     const view = { ...(state.paneViews[paneKey(state.primarySessionId)] ?? emptyPane), paneOpen: !state.paneOpen };
