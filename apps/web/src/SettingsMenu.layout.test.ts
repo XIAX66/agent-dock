@@ -65,9 +65,15 @@ vi.mock('./Toast', () => ({ useToast: () => ({ toast: null, show: () => undefine
 
 import { AutostartToggle } from './AutostartToggle';
 import { TooltipProvider } from './HoverTooltip';
+import { I18nProvider } from './i18n';
 import { KeepAwakeMenuButton, KeepAwakeToggle, summarizeKeepAwakeState } from './KeepAwakeToggle';
 import { LarkQuickTriggerButton, summarizeLarkQuickEntry } from './LarkIcon';
-import { SettingsMenu, settingsCenterTooltipLabel } from './SettingsMenu';
+import {
+  resolveSidebarFooterLayoutMode,
+  SettingsMenu,
+  settingsCenterTooltipLabel,
+  SIDEBAR_FOOTER_BREAKPOINTS
+} from './SettingsMenu';
 import { QuickThemeToggleButton, quickThemeTooltipLabel, ThemeSegmented } from './ThemeToggle';
 import { resolveDialogKindToSettingsTarget } from './settings/settings-registry';
 import { setThemeMode } from './theme';
@@ -313,5 +319,173 @@ describe('SettingsMenu, Lark quick shortcut & Tooltip alignment', () => {
     expect(summarizeKeepAwakeState({ enabled: true, isError: true }).state).toBe('error');
 
     queryValues.set('keep-awake', { supported: true, enabled: true, keepDisplay: false });
+  });
+
+  it('decouples update pill from Settings button and keeps container-query breakpoints aligned across 200–480px in zh-CN and en-US (Issue #155)', () => {
+    const css = readFileSync(join(sourceDir, 'index.css'), 'utf8');
+    expect(css).toContain('container-name: settings-footer;');
+    expect(css).toContain(`@container settings-footer (max-width: ${SIDEBAR_FOOTER_BREAKPOINTS.zh.iconOnlyMaxWidth}px)`);
+    expect(css).toContain(`@container settings-footer (max-width: ${SIDEBAR_FOOTER_BREAKPOINTS.zh.stackUpdateMaxWidth}px)`);
+    expect(css).toContain(`@container settings-footer (min-width: ${SIDEBAR_FOOTER_BREAKPOINTS.zh.stackUpdateMaxWidth + 1}px)`);
+    expect(css).toContain(`@container settings-footer (max-width: ${SIDEBAR_FOOTER_BREAKPOINTS.en.iconOnlyMaxWidth}px)`);
+    expect(css).toContain(`@container settings-footer (max-width: ${SIDEBAR_FOOTER_BREAKPOINTS.en.stackUpdateMaxWidth}px)`);
+    expect(css).toContain(`@container settings-footer (min-width: ${SIDEBAR_FOOTER_BREAKPOINTS.en.stackUpdateMaxWidth + 1}px)`);
+    expect(css).toContain(`@container settings-footer (max-width: ${SIDEBAR_FOOTER_BREAKPOINTS.hideUpdateVersionMaxWidth}px)`);
+
+    // 200px 最小侧栏（容器宽 199px）：中英均收口为 5 枚对称图标 + 独立更新顶条（隐藏次要版本号）
+    expect(resolveSidebarFooterLayoutMode(199, 'zh-CN', 'available')).toEqual({
+      localeBucket: 'zh',
+      iconOnlySettings: true,
+      stackUpdateBanner: true,
+      showInlineVersion: false,
+      showBannerVersion: false
+    });
+    expect(resolveSidebarFooterLayoutMode(199, 'en-US', 'available')).toEqual({
+      localeBucket: 'en',
+      iconOnlySettings: true,
+      stackUpdateBanner: true,
+      showInlineVersion: false,
+      showBannerVersion: false
+    });
+
+    // 240px 窄侧栏（容器宽 239px）：中文完整展示「设置」，英文收口为图标不半字裁切；更新条展示版本号
+    expect(resolveSidebarFooterLayoutMode(239, 'zh-CN', 'available')).toEqual({
+      localeBucket: 'zh',
+      iconOnlySettings: false,
+      stackUpdateBanner: true,
+      showInlineVersion: false,
+      showBannerVersion: true
+    });
+    expect(resolveSidebarFooterLayoutMode(239, 'en-US', 'available')).toEqual({
+      localeBucket: 'en',
+      iconOnlySettings: true,
+      stackUpdateBanner: true,
+      showInlineVersion: false,
+      showBannerVersion: true
+    });
+
+    // 268px 默认侧栏（容器宽 267px）：中英均完整展示「设置 / Settings」，更新提示独立成顶条不抢行宽
+    expect(resolveSidebarFooterLayoutMode(267, 'zh-CN', 'available')).toEqual({
+      localeBucket: 'zh',
+      iconOnlySettings: false,
+      stackUpdateBanner: true,
+      showInlineVersion: false,
+      showBannerVersion: true
+    });
+    expect(resolveSidebarFooterLayoutMode(267, 'en-US', 'available')).toEqual({
+      localeBucket: 'en',
+      iconOnlySettings: false,
+      stackUpdateBanner: true,
+      showInlineVersion: false,
+      showBannerVersion: true
+    });
+
+    // 320px 侧栏（容器宽 319px）：中文单行容纳胶囊/版本号；英文保留顶条以免 Settings + Updating… 挤压
+    expect(resolveSidebarFooterLayoutMode(319, 'zh-CN', 'available').stackUpdateBanner).toBe(false);
+    expect(resolveSidebarFooterLayoutMode(319, 'zh-CN', 'none').showInlineVersion).toBe(true);
+    expect(resolveSidebarFooterLayoutMode(319, 'en-US', 'available').stackUpdateBanner).toBe(true);
+    expect(resolveSidebarFooterLayoutMode(319, 'en-US', 'none').showInlineVersion).toBe(false);
+
+    // 360px / 480px 宽侧栏：中英均单行紧凑呈现，无更新时展示版本号
+    expect(resolveSidebarFooterLayoutMode(359, 'en-US', 'available').stackUpdateBanner).toBe(false);
+    expect(resolveSidebarFooterLayoutMode(359, 'en-US', 'none').showInlineVersion).toBe(true);
+    expect(resolveSidebarFooterLayoutMode(479, 'zh-CN', 'updating').stackUpdateBanner).toBe(false);
+    expect(resolveSidebarFooterLayoutMode(479, 'en-US', 'updating').stackUpdateBanner).toBe(false);
+
+    // 验证渲染结构：更新胶囊已移出 settings-center-trigger 成为独立按钮，中英双语零中文泄漏，无原生 title 与 viewport xl:inline
+    try {
+      queryValues.set('self-update', {
+        currentVersion: '0.4.40',
+        distTag: 'latest',
+        latestVersion: '0.4.41',
+        updateAvailable: true,
+        canUpdate: true,
+        updating: false,
+        runtime: 'daemon'
+      });
+
+      const zhAvailHtml = render(
+        createElement(
+          I18nProvider,
+          { locale: 'zh-CN' },
+          createElement(SettingsMenu, {
+            webDenied: false,
+            larkConfig: { bots: [fakeBot()], listeningDisabled: false },
+            onOpenSettings: noop,
+            onOpenLark: noop,
+            onShare: noop
+          })
+        )
+      );
+      expect(zhAvailHtml).toContain('ui-settings-footer');
+      expect(zhAvailHtml).toContain('overflow-hidden');
+      expect(zhAvailHtml).toContain('data-footer-locale="zh"');
+      expect(zhAvailHtml).toContain('data-has-update="true"');
+      expect(zhAvailHtml).toContain('data-testid="settings-update-trigger"');
+      expect(zhAvailHtml).toContain('data-update-state="available"');
+      expect(zhAvailHtml).toContain('aria-label="设置"');
+      expect(zhAvailHtml).toContain('有新版本');
+      expect(zhAvailHtml).toContain('v0.4.41');
+      expect(zhAvailHtml).not.toContain('title=');
+      expect(zhAvailHtml).not.toContain('xl:inline');
+      const zhSettingsBtn = zhAvailHtml.match(/<button[^>]*data-testid="settings-center-trigger"[\s\S]*?<\/button>/)?.[0] ?? '';
+      expect(zhSettingsBtn).toContain('设置');
+      expect(zhSettingsBtn).not.toContain('有新版本');
+
+      const enAvailHtml = render(
+        createElement(
+          I18nProvider,
+          { locale: 'en-US' },
+          createElement(SettingsMenu, {
+            webDenied: false,
+            larkConfig: { bots: [fakeBot()], listeningDisabled: false },
+            onOpenSettings: noop,
+            onOpenLark: noop,
+            onShare: noop
+          })
+        )
+      );
+      expect(enAvailHtml).toContain('data-footer-locale="en"');
+      expect(enAvailHtml).toContain('data-has-update="true"');
+      expect(enAvailHtml).toContain('aria-label="Settings"');
+      expect(enAvailHtml).toContain('data-testid="settings-update-trigger"');
+      expect(enAvailHtml).toContain('Update');
+      expect(enAvailHtml).toContain('v0.4.41');
+      expect(/[\u4e00-\u9fff]/.test(enAvailHtml)).toBe(false);
+      const enSettingsBtn = enAvailHtml.match(/<button[^>]*data-testid="settings-center-trigger"[\s\S]*?<\/button>/)?.[0] ?? '';
+      expect(enSettingsBtn).toContain('Settings');
+      expect(enSettingsBtn).not.toContain('Update');
+
+      // 无更新状态：渲染容器查询控制的版本号节点，不渲染更新按钮
+      queryValues.set('self-update', {
+        currentVersion: '0.4.40',
+        distTag: 'latest',
+        latestVersion: '0.4.40',
+        updateAvailable: false,
+        canUpdate: false,
+        updating: false,
+        runtime: 'daemon'
+      });
+      const idleHtml = render(
+        createElement(
+          I18nProvider,
+          { locale: 'zh-CN' },
+          createElement(SettingsMenu, {
+            webDenied: false,
+            larkConfig: { bots: [fakeBot()], listeningDisabled: false },
+            onOpenSettings: noop,
+            onOpenLark: noop,
+            onShare: noop
+          })
+        )
+      );
+      expect(idleHtml).toContain('data-has-update="false"');
+      expect(idleHtml).toContain('data-testid="settings-version-pill"');
+      expect(idleHtml).toContain('ui-settings-version');
+      expect(idleHtml).toContain('v0.4.40');
+      expect(idleHtml).not.toContain('data-testid="settings-update-trigger"');
+    } finally {
+      queryValues.delete('self-update');
+    }
   });
 });

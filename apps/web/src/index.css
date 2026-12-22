@@ -423,6 +423,142 @@ html[data-theme="dark"] .ui-slash-command {
   }
 }
 
+/* 侧栏底部状态栏（SettingsMenu / Issue #155）：
+   按侧栏实际容器宽度（而非视口宽度）逐级优雅降级，彻底消除窄宽下「设置 / Settings」半字硬裁切、
+   更新胶囊溢出或压到右侧固定图标上的问题。断点数值与 SettingsMenu.tsx 的 SIDEBAR_FOOTER_BREAKPOINTS 严格对齐。 */
+.ui-settings-footer {
+  container-type: inline-size;
+  container-name: settings-footer;
+}
+.ui-settings-version {
+  display: none;
+}
+.ui-settings-update-pill {
+  height: 1.5rem;
+  border-radius: 9999px;
+  padding-inline: 0.5rem;
+  font-size: 10.5px;
+  line-height: 1;
+}
+.ui-settings-update-meta,
+.ui-settings-update-version,
+.ui-settings-update-chevron {
+  display: none;
+}
+
+/* 宽侧栏（中文 >= 316px，英文 >= 358px）：无更新时才在设置按钮内展示短版本号，绝不在窄栏里抢宽度。 */
+@container settings-footer (min-width: 316px) {
+  .ui-settings-footer-row[data-footer-locale="zh"] .ui-settings-version {
+    display: inline;
+  }
+}
+@container settings-footer (min-width: 358px) {
+  .ui-settings-footer-row[data-footer-locale="en"] .ui-settings-version {
+    display: inline;
+  }
+}
+
+/* 默认及中窄侧栏（中文 <= 315px，英文 <= 357px）：有新版本 / 正在更新时将更新按钮提升为底栏顶部独立全宽轻提示条，
+   避免和「设置 / Settings」及右侧 4 枚固定图标争抢同一行水平预算。 */
+@container settings-footer (max-width: 315px) {
+  .ui-settings-footer-row[data-footer-locale="zh"][data-has-update="true"] {
+    flex-wrap: wrap;
+    row-gap: 0.375rem;
+  }
+  .ui-settings-footer-row[data-footer-locale="zh"][data-has-update="true"] > .ui-settings-update-pill {
+    order: -1;
+    flex: 0 0 100%;
+    width: 100%;
+    height: 1.75rem;
+    border-radius: 0.5rem;
+    padding-inline: 0.625rem;
+    justify-content: space-between;
+    font-size: 11px;
+  }
+  .ui-settings-footer-row[data-footer-locale="zh"][data-has-update="true"] > .ui-settings-update-pill .ui-settings-update-meta {
+    display: inline-flex;
+  }
+  .ui-settings-footer-row[data-footer-locale="zh"][data-has-update="true"] > .ui-settings-update-pill .ui-settings-update-version {
+    display: inline;
+  }
+  .ui-settings-footer-row[data-footer-locale="zh"][data-has-update="true"] > .ui-settings-update-pill .ui-settings-update-chevron {
+    display: inline-block;
+  }
+}
+@container settings-footer (max-width: 357px) {
+  .ui-settings-footer-row[data-footer-locale="en"][data-has-update="true"] {
+    flex-wrap: wrap;
+    row-gap: 0.375rem;
+  }
+  .ui-settings-footer-row[data-footer-locale="en"][data-has-update="true"] > .ui-settings-update-pill {
+    order: -1;
+    flex: 0 0 100%;
+    width: 100%;
+    height: 1.75rem;
+    border-radius: 0.5rem;
+    padding-inline: 0.625rem;
+    justify-content: space-between;
+    font-size: 11px;
+  }
+  .ui-settings-footer-row[data-footer-locale="en"][data-has-update="true"] > .ui-settings-update-pill .ui-settings-update-meta {
+    display: inline-flex;
+  }
+  .ui-settings-footer-row[data-footer-locale="en"][data-has-update="true"] > .ui-settings-update-pill .ui-settings-update-version {
+    display: inline;
+  }
+  .ui-settings-footer-row[data-footer-locale="en"][data-has-update="true"] > .ui-settings-update-pill .ui-settings-update-chevron {
+    display: inline-block;
+  }
+}
+
+/* 极窄侧栏（<= 231px）：隐藏顶部更新条中的次要版本号，保证长预发布版本号也不截断。 */
+@container settings-footer (max-width: 231px) {
+  .ui-settings-footer-row[data-footer-locale][data-has-update="true"] > .ui-settings-update-pill .ui-settings-update-version {
+    display: none;
+  }
+}
+
+/* 极窄侧栏（中文 <= 227px，英文 <= 261px）：隐藏「设置 / Settings」文字，收口为 5 枚等宽对称图标按钮；
+   无障碍名称与悬浮提示继续由 aria-label 与 HoverTooltip 完整承接。 */
+@container settings-footer (max-width: 227px) {
+  .ui-settings-footer-row[data-footer-locale="zh"] {
+    justify-content: space-between;
+  }
+  .ui-settings-footer-row[data-footer-locale="zh"] .ui-settings-label {
+    display: none;
+  }
+  .ui-settings-footer-row[data-footer-locale="zh"] .ui-settings-trigger {
+    flex: 0 0 auto;
+    width: 2.25rem;
+    padding-inline: 0;
+    justify-content: center;
+  }
+  @media (min-width: 768px) {
+    .ui-settings-footer-row[data-footer-locale="zh"] .ui-settings-trigger {
+      width: 2rem;
+    }
+  }
+}
+@container settings-footer (max-width: 261px) {
+  .ui-settings-footer-row[data-footer-locale="en"] {
+    justify-content: space-between;
+  }
+  .ui-settings-footer-row[data-footer-locale="en"] .ui-settings-label {
+    display: none;
+  }
+  .ui-settings-footer-row[data-footer-locale="en"] .ui-settings-trigger {
+    flex: 0 0 auto;
+    width: 2.25rem;
+    padding-inline: 0;
+    justify-content: center;
+  }
+  @media (min-width: 768px) {
+    .ui-settings-footer-row[data-footer-locale="en"] .ui-settings-trigger {
+      width: 2rem;
+    }
+  }
+}
+
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; } }
 
 /* 主题切换瞬间抑制各控件 150ms transition-colors 残留，避免浅↔暗切换时输入框/卡片短暂闪白 */
