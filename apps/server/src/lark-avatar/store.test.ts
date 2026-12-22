@@ -11,6 +11,7 @@ import {
   MAX_DRAFT_ITEMS,
   MAX_INBOX_ITEMS
 } from './store.js';
+import { legacyReactionTriggerKey, reactionTriggerKey } from './reaction-trigger.js';
 import type { LarkAvatarDraft, LarkAvatarInboxItem, LarkAvatarReactionTrigger, LarkAvatarState } from './types.js';
 
 const stores: LarkAvatarStore[] = [];
@@ -162,10 +163,11 @@ describe('Lark avatar store', () => {
       key: string,
       updatedAt: string,
       actionTime = '1000',
-      state: LarkAvatarReactionTrigger['state'] = 'pending'
+      state: LarkAvatarReactionTrigger['state'] = 'pending',
+      messageId = key.split('\u0000')[0] || 'om_test'
     ): LarkAvatarReactionTrigger => ({
       key,
-      messageId: 'om_test',
+      messageId,
       emoji: 'THUMBSUP',
       route: 'main',
       operatorId: 'ou_me',
@@ -479,5 +481,134 @@ describe('Lark avatar store', () => {
     expect(reopened.pruneCardSends(1)).toBe(1);
     expect(reopened.cardSend('card-key-1')).toBeUndefined();
     expect(reopened.cardSend('card-key-2')?.forwardedMessageId).toBe('7400002');
+  });
+
+  it('migrates legacy single reactionTriggerEmoji on read and persists multi-select reactionTriggerEmojis (#148)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'avatar-multi-emoji-'));
+    tempDirs.push(dir);
+    const file = join(dir, 'avatar.db');
+
+    const store = new LarkAvatarStore(file);
+    store.saveState(sampleState({ reactionTriggerEnabled: true, reactionTriggerEmoji: 'DONE' }));
+    store.close();
+
+    // 模拟升级前旧库 JSON 仅有单值 reactionTriggerEmoji、没有 reactionTriggerEmojis
+    const rawDb = openDatabase(file);
+    const existingRow = rawDb.prepare('SELECT id, config FROM avatar_state LIMIT 1').get() as { id: string; config: string };
+    const legacyConfig = JSON.parse(existingRow.config) as Record<string, unknown>;
+    delete legacyConfig.reactionTriggerEmojis;
+    legacyConfig.reactionTriggerEmoji = 'DONE';
+    rawDb.prepare('UPDATE avatar_state SET config = ? WHERE id = ?').run(JSON.stringify(legacyConfig), existingRow.id);
+    rawDb.close();
+
+    const migrated = new LarkAvatarStore(file);
+    stores.push(migrated);
+    expect(migrated.getState()?.config).toMatchObject({
+      reactionTriggerEmoji: 'DONE',
+      reactionTriggerEmojis: ['DONE']
+    });
+
+    migrated.saveState(sampleState({
+      reactionTriggerEnabled: true,
+      reactionTriggerEmoji: 'OK',
+      reactionTriggerEmojis: ['OK', 'DONE']
+    }));
+    migrated.close();
+
+    const reopened = new LarkAvatarStore(file);
+    stores.push(reopened);
+    expect(reopened.getState()?.config).toMatchObject({
+      reactionTriggerEmoji: 'OK',
+      reactionTriggerEmojis: ['OK', 'DONE']
+    });
+
+    reopened.saveState(sampleState({
+      reactionTriggerEnabled: true,
+      reactionTriggerEmoji: '',
+      reactionTriggerEmojis: []
+    }));
+    expect(reopened.getState()?.config).toMatchObject({
+      reactionTriggerEmoji: '',
+      reactionTriggerEmojis: []
+    });
+  });
+
+  it('deduplicates cross-emoji triggers and remains compatible with legacy emoji-scoped ledger rows (#148)', () => {
+    const store = new LarkAvatarStore(':memory:');
+    stores.push(store);
+    const now = new Date().toISOString();
+
+    // 1. 升级前旧账本写入一条含 emoji 的 dispatched 记录
+    const legacyKey = legacyReactionTriggerKey({ messageId: 'om_legacy', operatorId: 'ou_me', emoji: 'OK' });
+    const newKey = reactionTriggerKey({ messageId: 'om_legacy', operatorId: 'ou_me' });
+    expect(legacyKey).not.toBe(newKey);
+    expect(store.claimReactionTrigger({
+      key: legacyKey,
+      messageId: 'om_legacy',
+      operatorId: 'ou_me',
+      operatorType: 'user',
+      emoji: 'OK',
+      route: 'main',
+      state: 'dispatched',
+      actionTime: '1000',
+      payload: {},
+      createdAt: now,
+      updatedAt: now
+    })).toBe('claimed');
+
+    // 升级后用户再点 DONE（或飞书重投 OK）：新 key 查重仍命中旧记录并返回 duplicate
+    expect(store.findReactionTriggerForDedup(newKey, 'om_legacy', 'ou_me')).toMatchObject({
+      key: legacyKey,
+      emoji: 'OK',
+      state: 'dispatched'
+    });
+    expect(store.claimReactionTrigger({
+      key: newKey,
+      messageId: 'om_legacy',
+      operatorId: 'ou_me',
+      operatorType: 'user',
+      emoji: 'DONE',
+      route: 'main',
+      state: 'pending',
+      actionTime: '2000',
+      payload: {},
+      createdAt: now,
+      updatedAt: now
+    })).toBe('duplicate');
+
+    // 2. 失败记录在用户换另一个已配置表情重试（新 actionTime）时更新 emoji 并放行
+    const retryKey = reactionTriggerKey({ messageId: 'om_retry_cross', operatorId: 'ou_me' });
+    expect(store.claimReactionTrigger({
+      key: retryKey,
+      messageId: 'om_retry_cross',
+      operatorId: 'ou_me',
+      operatorType: 'user',
+      emoji: 'OK',
+      route: 'main',
+      state: 'failed',
+      reason: 'permission_denied',
+      actionTime: '1000',
+      payload: {},
+      createdAt: now,
+      updatedAt: now
+    })).toBe('claimed');
+    expect(store.claimReactionTrigger({
+      key: retryKey,
+      messageId: 'om_retry_cross',
+      operatorId: 'ou_me',
+      operatorType: 'user',
+      emoji: 'DONE',
+      route: 'main',
+      state: 'pending',
+      actionTime: '2000',
+      payload: {},
+      createdAt: now,
+      updatedAt: now
+    })).toBe('claimed');
+    expect(store.reactionTrigger(retryKey)).toMatchObject({
+      emoji: 'DONE',
+      state: 'pending',
+      actionTime: '2000'
+    });
   });
 });

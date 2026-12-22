@@ -2,7 +2,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { pickFinalAssistantText, RuntimeError, type AgentEvent, type SessionFastModeStatus } from '@agent-dock/agent-dock-shared';
+import {
+  MAX_LARK_REACTION_TRIGGER_EMOJIS,
+  pickFinalAssistantText,
+  resolveLarkReactionTriggerEmojis,
+  RuntimeError,
+  validateLarkReactionEmojiList,
+  type AgentEvent,
+  type SessionFastModeStatus
+} from '@agent-dock/agent-dock-shared';
 import { executeFastModeCommand, parseFastModeCommand } from '../lark/fast-mode-command.js';
 import {
   DEFAULT_INBOX_CLEANUP_WARN_THRESHOLD,
@@ -59,6 +67,7 @@ import {
   evaluateReactionTrigger,
   isBotBoundForReaction,
   isReactionTriggerId,
+  matchReactionTriggerEmoji,
   multiBotModeFromUnknown,
   normalizeReactionEmoji,
   reactionSessionSourceId,
@@ -486,19 +495,23 @@ const parseInboxRetentionCount = (
 
 const normalizeOptionalText = (value: string | undefined): string => value?.trim() ?? '';
 
-const reactionSettings = (config: LarkAvatarConfig): LarkReactionTriggerSettings => ({
-  enabled: config.reactionTriggerEnabled === true,
-  emoji: normalizeReactionEmoji(config.reactionTriggerEmoji) ?? '',
-  route: routeFromUnknown(config.reactionTriggerRoute) ?? 'main',
-  ignoreBots: config.reactionTriggerIgnoreBots !== false,
-  botAppIds: Array.isArray(config.reactionTriggerBotAppIds)
-    ? [...new Set(config.reactionTriggerBotAppIds.map(id => id.trim()).filter(Boolean))]
-    : [],
-  targetScope: targetScopeFromUnknown(config.reactionTriggerTargetScope) ?? 'all_messages',
-  directed: config.reactionTriggerDirected !== false,
-  multiBotMode: multiBotModeFromUnknown(config.reactionTriggerMultiBotMode) ?? 'ask',
-  sessionScope: sessionScopeFromUnknown(config.reactionSessionScope) ?? 'chat'
-});
+const reactionSettings = (config: LarkAvatarConfig): LarkReactionTriggerSettings => {
+  const emojis = resolveLarkReactionTriggerEmojis(config);
+  return {
+    enabled: config.reactionTriggerEnabled === true,
+    emoji: emojis[0] ?? '',
+    emojis,
+    route: routeFromUnknown(config.reactionTriggerRoute) ?? 'main',
+    ignoreBots: config.reactionTriggerIgnoreBots !== false,
+    botAppIds: Array.isArray(config.reactionTriggerBotAppIds)
+      ? [...new Set(config.reactionTriggerBotAppIds.map(id => id.trim()).filter(Boolean))]
+      : [],
+    targetScope: targetScopeFromUnknown(config.reactionTriggerTargetScope) ?? 'all_messages',
+    directed: config.reactionTriggerDirected !== false,
+    multiBotMode: multiBotModeFromUnknown(config.reactionTriggerMultiBotMode) ?? 'ask',
+    sessionScope: sessionScopeFromUnknown(config.reactionSessionScope) ?? 'chat'
+  };
+};
 
 interface ReactionArbitrationCandidate {
   appId: string;
@@ -834,6 +847,7 @@ export class LarkAvatarService {
 
   publicState(state = this.store.getState()): PublicLarkAvatarState | undefined {
     if (!state) return undefined;
+    const reactionTriggerEmojis = resolveLarkReactionTriggerEmojis(state.config);
     return {
       id: state.id,
       config: {
@@ -847,7 +861,8 @@ export class LarkAvatarService {
         emojiReactions: state.config.emojiReactions,
         messageRoute: state.config.messageRoute,
         reactionTriggerEnabled: state.config.reactionTriggerEnabled,
-        reactionTriggerEmoji: state.config.reactionTriggerEmoji,
+        reactionTriggerEmoji: reactionTriggerEmojis[0] ?? '',
+        reactionTriggerEmojis,
         reactionTriggerRoute: state.config.reactionTriggerRoute,
         reactionTriggerIgnoreBots: state.config.reactionTriggerIgnoreBots,
         reactionTriggerBotAppIds: Array.isArray(state.config.reactionTriggerBotAppIds)
@@ -1724,6 +1739,33 @@ export class LarkAvatarService {
       ? input.region
       : current?.config.region ?? this.credentials?.region ?? 'feishu';
     const regionChanged = Boolean(this.credentials && this.credentials.region !== requestedRegion);
+    const resolvedReactionTriggerEmojis = (() => {
+      if (input.reactionTriggerEmojis !== undefined) {
+        const checked = validateLarkReactionEmojiList(input.reactionTriggerEmojis, MAX_LARK_REACTION_TRIGGER_EMOJIS);
+        if (!checked.ok) {
+          if (checked.reason === 'not_array') {
+            throw new RuntimeError('INVALID_REACTION_EMOJI', '触发 emoji 列表必须是字符串数组', 400);
+          }
+          if (checked.reason === 'too_many') {
+            throw new RuntimeError('INVALID_REACTION_EMOJI', `触发 emoji 最多配置 ${MAX_LARK_REACTION_TRIGGER_EMOJIS} 个`, 400);
+          }
+          throw new RuntimeError(
+            'INVALID_REACTION_EMOJI',
+            '触发 emoji 必须是飞书表情代码（如 OK / DONE / THUMBSUP）或常见 emoji',
+            400
+          );
+        }
+        return checked.emojis;
+      }
+      if (input.reactionTriggerEmoji !== undefined) {
+        const normalized = normalizeReactionEmoji(input.reactionTriggerEmoji);
+        if (normalized === undefined) {
+          throw new RuntimeError('INVALID_REACTION_EMOJI', '触发 emoji 必须是单个飞书表情代码（如 THUMBSUP）或常见 emoji', 400);
+        }
+        return normalized ? [normalized] : [];
+      }
+      return resolveLarkReactionTriggerEmojis(current?.config);
+    })();
     const config: LarkAvatarConfig = {
       region: requestedRegion,
       triggerPrefix: normalizeTriggerPrefix(input.triggerPrefix ?? current?.config.triggerPrefix),
@@ -1751,14 +1793,8 @@ export class LarkAvatarService {
       reactionTriggerEnabled: typeof input.reactionTriggerEnabled === 'boolean'
         ? input.reactionTriggerEnabled
         : current?.config.reactionTriggerEnabled ?? false,
-      reactionTriggerEmoji: (() => {
-        if (input.reactionTriggerEmoji === undefined) return current?.config.reactionTriggerEmoji ?? '';
-        const normalized = normalizeReactionEmoji(input.reactionTriggerEmoji);
-        if (normalized === undefined) {
-          throw new RuntimeError('INVALID_REACTION_EMOJI', '触发 emoji 必须是单个飞书表情代码（如 THUMBSUP）或常见 emoji', 400);
-        }
-        return normalized;
-      })(),
+      reactionTriggerEmoji: resolvedReactionTriggerEmojis[0] ?? '',
+      reactionTriggerEmojis: resolvedReactionTriggerEmojis,
       reactionTriggerRoute: (() => {
         if (input.reactionTriggerRoute === undefined) return current?.config.reactionTriggerRoute ?? 'main';
         // 兼容升级期间旧前端缓存可能提交的已下线路由值 private_chat，平滑降级为 main。
@@ -2082,6 +2118,7 @@ export class LarkAvatarService {
       messageRoute: 'avatar',
       reactionTriggerEnabled: false,
       reactionTriggerEmoji: '',
+      reactionTriggerEmojis: [],
       reactionTriggerRoute: 'main',
       reactionTriggerIgnoreBots: true,
       reactionTriggerBotAppIds: [],
@@ -3643,7 +3680,7 @@ export class LarkAvatarService {
 
     // 「暂停监听」对所有飞书触发生效：既没有 WebSocket，也不应该由机器人事件绕过。
     if (state.config.listening === false) {
-      this.recordIgnoredReaction(event, settings, normalizeReactionEmoji(event.emojiType) ?? '', 'listening_paused');
+      this.recordIgnoredReaction(event, settings, matchReactionTriggerEmoji(event.emojiType, settings) ?? '', 'listening_paused');
       return finish({ ok: false, action: 'ignore', reason: 'listening_paused' }, 'ignored:listening_paused');
     }
     const decision = evaluateReactionTrigger({
@@ -3655,9 +3692,8 @@ export class LarkAvatarService {
     });
     if (decision.action === 'ignore') {
       if (decision.reason === 'self_reaction' || decision.reason === 'bot_reaction') {
-        this.recordIgnoredReaction(event, settings, decision.reason === 'self_reaction'
-          ? normalizeReactionEmoji(event.emojiType) ?? ''
-          : settings.emoji, decision.reason);
+        const matchedEmoji = matchReactionTriggerEmoji(event.emojiType, settings) ?? '';
+        this.recordIgnoredReaction(event, settings, matchedEmoji, decision.reason);
       }
       return finish(
         { ok: false, action: 'ignore', reason: decision.reason, ...(decision.detail ? { detail: decision.detail } : {}) },
@@ -3696,8 +3732,8 @@ export class LarkAvatarService {
       }
     }
 
-    // 预检账本幂等状态：已成功/等待选路/活跃执行中或同 actionTime 失败的重复事件，直接返回，不再重复拉取消息。
-    const existing = this.store.reactionTrigger(decision.key);
+    // 预检账本幂等状态：已成功/等待选路/活跃执行中或同 actionTime 失败的重复事件（含跨表情与升级前旧键记录），直接返回，不再重复拉取消息。
+    const existing = this.store.findReactionTriggerForDedup(decision.key, event.messageId, event.operatorId);
     if (existing) {
       const stale = Date.now() - Date.parse(existing.updatedAt) > 2 * 60_000;
       if (existing.state === 'dispatching' && stale) {
@@ -3726,7 +3762,14 @@ export class LarkAvatarService {
           && event.actionTime !== existing.actionTime);
       if (!canRetry) {
         this.notifyArbitrationSkip(bucketKey, appId);
-        return finish({ ok: false, action: 'ignore', reason: 'duplicate' }, 'ignored:duplicate', { route: decision.route });
+        const crossEmojiDetail = existing.emoji && existing.emoji.toLowerCase() !== decision.emoji.toLowerCase()
+          ? `同消息已由「${existing.emoji}」触发，跨表情去重跳过`
+          : undefined;
+        return finish(
+          { ok: false, action: 'ignore', reason: 'duplicate', ...(crossEmojiDetail ? { detail: crossEmojiDetail } : {}) },
+          'ignored:duplicate',
+          { route: decision.route, ...(crossEmojiDetail ? { detail: crossEmojiDetail } : {}) }
+        );
       }
     }
 
@@ -4527,13 +4570,14 @@ export class LarkAvatarService {
     emoji: string,
     reason: ReactionIgnoreReason
   ): void {
-    // 只在“功能已启用且 emoji 命中”时落跳过记录，避免暂停期间把每个无关表情都写进账本。
-    if (!emoji || !settings.enabled || !settings.emoji || emoji !== settings.emoji) return;
+    // 只在“功能已启用且 emoji 命中已配置列表”时落跳过记录，避免暂停期间把每个无关表情都写进账本。
+    const matched = matchReactionTriggerEmoji(emoji, settings);
+    if (!settings.enabled || !matched) return;
     const now = this.clock().toISOString();
     this.store.recordReactionTrigger({
-      key: reactionTriggerKey({ messageId: event.messageId, operatorId: event.operatorId, emoji }),
+      key: reactionTriggerKey({ messageId: event.messageId, operatorId: event.operatorId }),
       messageId: event.messageId,
-      emoji,
+      emoji: matched,
       route: settings.route,
       ...(event.operatorId ? { operatorId: event.operatorId } : {}),
       ...(event.operatorType ? { operatorType: event.operatorType } : {}),

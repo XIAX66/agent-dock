@@ -37,6 +37,7 @@ import {
   parseRetentionInput,
   resolveQuickKeepLatest
 } from './lark-avatar-retention';
+import { resolveReactionTriggerEmojis } from './lark-avatar-emoji';
 import { withSavedOption } from './lark-config-form';
 import {
   api,
@@ -1072,7 +1073,7 @@ export function LarkAvatarPanel() {
   // 只读摘要：表情触发已归位到飞书机器人域，此处仅展示只读状态与跳转引导
   const larkBots = larkConfig.data?.bots ?? [];
   const savedReactionEnabled = Boolean(config.data?.config.reactionTriggerEnabled);
-  const savedReactionEmoji = config.data?.config.reactionTriggerEmoji?.trim() ?? '';
+  const savedReactionEmoji = resolveReactionTriggerEmojis(config.data?.config).join(', ');
   const savedReactionBotIds = normalizeLarkAvatarReactionBotAppIds(config.data?.config.reactionTriggerBotAppIds);
   const savedReactionBoundNames = savedReactionBotIds.map(
     id => larkBots.find(bot => bot.appId === id)?.name || id

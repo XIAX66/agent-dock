@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LarkAvatarService, type LarkAvatarMainSession, type LarkAvatarRuntime, type LarkReactionPort } from './service.js';
+import { legacyReactionTriggerKey } from './reaction-trigger.js';
 import { LarkAvatarStore } from './store.js';
 import type { LarkAvatarConfig, LarkAvatarCredentials } from './types.js';
 import type { LarkProtocolClientHandlers, LarkProtocolClientLike } from './protocol/client.js';
@@ -1221,5 +1222,145 @@ describe('Lark avatar multi-bot binding, direction & arbitration (#102/#103)', (
     expect(cancelled).toMatchObject({ type: 'success', content: '已取消' });
     expect(cancelCase.store.reactionTrigger(cancelKey)).toMatchObject({ state: 'ignored', reason: 'cancelled_by_user' });
     expect(cancelCase.mainDispatches).toHaveLength(0);
+  });
+
+  it('triggers on any configured emoji and deduplicates cross-emoji reactions per user + message (#148)', async () => {
+    const { service, mainDispatches, store } = harness({
+      config: { reactionTriggerEmoji: 'OK', reactionTriggerEmojis: ['OK', 'DONE'] },
+      mainSessionId: 'ses_main'
+    });
+
+    // 1. 同一用户对同一条消息依次点 OK 与 DONE：只派发一次，第二次跨表情去重
+    await expect(service.handleReaction(
+      { messageId: 'om_target', emojiType: '👌', operatorId: 'ou_me', operatorType: 'user', actionTime: '1000' },
+      port()
+    )).resolves.toMatchObject({ ok: true, action: 'trigger', sessionId: 'ses_main' });
+    expect(mainDispatches).toHaveLength(1);
+    expect(store.listReactionTriggers()[0]).toMatchObject({ emoji: 'OK', state: 'dispatched' });
+
+    const second = await service.handleReaction(
+      { messageId: 'om_target', emojiType: 'done', operatorId: 'ou_me', operatorType: 'user', actionTime: '2000' },
+      port()
+    );
+    expect(second).toMatchObject({ ok: false, action: 'ignore', reason: 'duplicate' });
+    expect(second.detail).toContain('OK');
+    expect(mainDispatches).toHaveLength(1);
+
+    // 2. 另一位操作者对同一条消息点 DONE：独立触发
+    await expect(service.handleReaction(
+      { messageId: 'om_target', emojiType: '✅', operatorId: 'ou_other', operatorType: 'user', actionTime: '3000' },
+      port()
+    )).resolves.toMatchObject({ ok: true, action: 'trigger', sessionId: 'ses_main' });
+    expect(mainDispatches).toHaveLength(2);
+    expect(store.listReactionTriggers()[0]).toMatchObject({ emoji: 'DONE', operatorId: 'ou_other', state: 'dispatched' });
+
+    // 3. 未配置的表情返回 emoji_mismatch
+    await expect(service.handleReaction(
+      { messageId: 'om_target', emojiType: 'SMILE', operatorId: 'ou_third', operatorType: 'user', actionTime: '4000' },
+      port()
+    )).resolves.toMatchObject({ ok: false, action: 'ignore', reason: 'emoji_mismatch' });
+    expect(mainDispatches).toHaveLength(2);
+
+    // 4. 机器人添加列表中的第 2 个表情（DONE）时，账本记录实际表情 DONE 而非首项 OK
+    await expect(service.handleReaction(
+      { messageId: 'om_bot_done', emojiType: 'DONE', operatorId: 'cli_bot', operatorType: 'bot', actionTime: '5000' },
+      port()
+    )).resolves.toMatchObject({ ok: false, action: 'ignore', reason: 'bot_reaction' });
+    expect(store.listReactionTriggers()[0]).toMatchObject({
+      messageId: 'om_bot_done',
+      emoji: 'DONE',
+      state: 'ignored',
+      reason: 'bot_reaction'
+    });
+  });
+
+  it('allows retrying with another configured emoji after a failed trigger and respects legacy upgrade ledger rows (#148)', async () => {
+    const { service, mainDispatches, store } = harness({
+      config: { reactionTriggerEmoji: 'OK', reactionTriggerEmojis: ['OK', 'DONE'] },
+      mainSessionId: 'ses_main'
+    });
+
+    // 首次点 OK 因权限失败
+    const denied = port({
+      getMessage: vi.fn(async () => {
+        throw Object.assign(new Error('403 Forbidden'), { code: 'LARK_PERMISSION_DENIED' });
+      })
+    });
+    await expect(service.handleReaction(
+      { messageId: 'om_retry_multi', emojiType: 'OK', operatorId: 'ou_me', operatorType: 'user', actionTime: '1000' },
+      denied
+    )).resolves.toMatchObject({ ok: false, action: 'failed', reason: 'permission_denied' });
+
+    // 用户补点 DONE（新 actionTime）：允许重试并成功，账本记录最新命中的 DONE
+    await expect(service.handleReaction(
+      { messageId: 'om_retry_multi', emojiType: 'DONE', operatorId: 'ou_me', operatorType: 'user', actionTime: '2000' },
+      port({ getMessage: vi.fn(async () => ({ ...message, messageId: 'om_retry_multi' })) })
+    )).resolves.toMatchObject({ ok: true, action: 'trigger' });
+    expect(mainDispatches).toHaveLength(1);
+    expect(store.listReactionTriggers()[0]).toMatchObject({ messageId: 'om_retry_multi', emoji: 'DONE', state: 'dispatched' });
+
+    // 升级兼容：旧版含 emoji 的 dispatched 记录同样拦住升级后的同消息跨表情重复派发
+    const legacyKey = legacyReactionTriggerKey({ messageId: 'om_pre_upgrade', operatorId: 'ou_me', emoji: 'OK' });
+    store.claimReactionTrigger({
+      key: legacyKey,
+      messageId: 'om_pre_upgrade',
+      operatorId: 'ou_me',
+      operatorType: 'user',
+      emoji: 'OK',
+      route: 'main',
+      state: 'dispatched',
+      actionTime: '900',
+      payload: {},
+      createdAt: now().toISOString(),
+      updatedAt: now().toISOString()
+    });
+    await expect(service.handleReaction(
+      { messageId: 'om_pre_upgrade', emojiType: 'DONE', operatorId: 'ou_me', operatorType: 'user', actionTime: '3000' },
+      port({ getMessage: vi.fn(async () => ({ ...message, messageId: 'om_pre_upgrade' })) })
+    )).resolves.toMatchObject({ ok: false, action: 'ignore', reason: 'duplicate' });
+    expect(mainDispatches).toHaveLength(1);
+  });
+
+  it('saves, normalizes, validates and backward-compatibly migrates multi-emoji configs (#148)', async () => {
+    const { service } = harness({ config: { reactionTriggerEnabled: false, reactionTriggerEmoji: '' } });
+
+    // 1. 数组写入：归一化、大小写去重、保序并回填 reactionTriggerEmoji
+    const savedMulti = await service.saveConfig({
+      reactionTriggerEnabled: true,
+      reactionTriggerEmojis: [':ok:', '✅', 'OK', 'done', 'fire']
+    });
+    expect(savedMulti.config).toMatchObject({
+      reactionTriggerEnabled: true,
+      reactionTriggerEmoji: 'OK',
+      reactionTriggerEmojis: ['OK', 'DONE', 'Fire']
+    });
+
+    // 2. 兼容老单值写入：同步更新数组
+    const savedLegacy = await service.saveConfig({ reactionTriggerEmoji: '👍' });
+    expect(savedLegacy.config).toMatchObject({
+      reactionTriggerEmoji: 'THUMBSUP',
+      reactionTriggerEmojis: ['THUMBSUP']
+    });
+
+    // 3. 局部更新其他字段不丢失多选列表
+    await service.saveConfig({ reactionTriggerEmojis: ['OK', 'DONE'] });
+    const partial = await service.saveConfig({ reactionTriggerRoute: 'independent' });
+    expect(partial.config).toMatchObject({
+      reactionTriggerEmoji: 'OK',
+      reactionTriggerEmojis: ['OK', 'DONE'],
+      reactionTriggerRoute: 'independent'
+    });
+
+    // 4. 清空列表同时清空兼容单值
+    const cleared = await service.saveConfig({ reactionTriggerEmojis: [] });
+    expect(cleared.config).toMatchObject({
+      reactionTriggerEmoji: '',
+      reactionTriggerEmojis: []
+    });
+
+    // 5. 非法项与超上限校验
+    await expect(service.saveConfig({ reactionTriggerEmojis: ['OK', '两个表情'] })).rejects.toThrow('触发 emoji');
+    const eleven = Array.from({ length: 11 }, (_, idx) => `Custom_${idx}`);
+    await expect(service.saveConfig({ reactionTriggerEmojis: eleven })).rejects.toThrow('最多配置 10 个');
   });
 });

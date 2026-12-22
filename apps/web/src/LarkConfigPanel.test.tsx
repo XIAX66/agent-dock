@@ -73,6 +73,7 @@ const mockAvatarConfig: LarkAvatarConfigRecord = {
     messageRoute: 'avatar',
     reactionTriggerEnabled: true,
     reactionTriggerEmoji: 'OK',
+    reactionTriggerEmojis: ['OK', 'DONE'],
     reactionTriggerRoute: 'main',
     reactionTriggerIgnoreBots: true,
     reactionTriggerBotAppIds: ['cli_sync_ui'],
@@ -139,6 +140,7 @@ vi.mock('./DeferredMount', () => ({
 }));
 
 import { applySyncedBotProfileResult, LarkConfigPanel } from './LarkConfigPanel';
+import { buildLarkReactionTriggerSavePayload } from './LarkReactionTriggerPanel';
 
 const agents: Agent[] = [
   { id: 'codex', name: 'Codex', command: 'codex', args: [], protocol: 'acp', cwd: '/tmp', env: {}, permissionMode: 'ask', timeout: 600, capabilities: { pause: false, resume: true }, builtin: true, version: 'test' }
@@ -249,16 +251,56 @@ describe('LarkConfigPanel profile sync UI', () => {
     expect(zhHtml).toContain('data-settings-field="reaction-trigger-enabled"');
     expect(zhHtml).toContain('data-settings-field="reaction-trigger-bots"');
     expect(zhHtml).toContain('data-settings-field="reaction-trigger-emoji"');
+    expect(zhHtml).toContain('data-testid="reaction-emoji-multi-picker"');
+    expect(zhHtml).toContain('data-testid="reaction-emoji-chip-OK"');
+    expect(zhHtml).toContain('data-testid="reaction-emoji-chip-DONE"');
     expect(zhHtml).toContain('data-settings-field="reaction-reply-enabled"');
     expect(zhHtml).toContain('data-settings-disclosure="reaction-trigger-advanced"');
     expect(zhHtml).toContain('全局共享策略');
 
     const enHtml = renderReactionView('en-US');
     expect(enHtml).toContain('data-testid="lark-reaction-trigger-panel"');
+    expect(enHtml).toContain('data-testid="reaction-emoji-chip-OK"');
+    expect(enHtml).toContain('data-testid="reaction-emoji-chip-DONE"');
     expect(enHtml).toContain('Shared Policy');
     expect(enHtml).toContain('Save Policy');
     const withoutMockBotName = enHtml.replaceAll('小助手旧名', '').replaceAll('小A同学', '');
     expect(/[\u4e00-\u9fff]/.test(withoutMockBotName)).toBe(false);
+  });
+
+  it('builds lossless multi-select save payload with legacy reactionTriggerEmoji compatibility in LarkReactionTriggerPanel (#143 + #148)', () => {
+    const payload = buildLarkReactionTriggerSavePayload({
+      reactionTriggerEnabled: true,
+      reactionTriggerEmojis: ['👌', ':done:', 'OK', 'Legacy_Custom'],
+      reactionTriggerRoute: 'independent',
+      reactionTriggerIgnoreBots: true,
+      reactionTriggerBotAppIds: ['cli_sync_ui'],
+      reactionTriggerTargetScope: 'all_messages',
+      reactionTriggerDirected: true,
+      reactionTriggerMultiBotMode: 'ask',
+      reactionSessionScope: 'chat',
+      reactionReplyEnabled: true,
+      reactionReplyMode: 'reply'
+    });
+    expect(payload.reactionTriggerEmojis).toEqual(['OK', 'DONE', 'Legacy_Custom']);
+    expect(payload.reactionTriggerEmoji).toBe('OK');
+    expect(payload.reactionTriggerBotAppIds).toEqual(['cli_sync_ui']);
+
+    const emptyPayload = buildLarkReactionTriggerSavePayload({
+      reactionTriggerEnabled: false,
+      reactionTriggerEmojis: [],
+      reactionTriggerRoute: 'main',
+      reactionTriggerIgnoreBots: true,
+      reactionTriggerBotAppIds: [],
+      reactionTriggerTargetScope: 'all_messages',
+      reactionTriggerDirected: true,
+      reactionTriggerMultiBotMode: 'ask',
+      reactionSessionScope: 'chat',
+      reactionReplyEnabled: false,
+      reactionReplyMode: 'reply'
+    });
+    expect(emptyPayload.reactionTriggerEmojis).toEqual([]);
+    expect(emptyPayload.reactionTriggerEmoji).toBe('');
   });
 
   it('renders BotAvatar img with the provided avatar url', () => {

@@ -1104,7 +1104,7 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     category: 'lark',
     subTab: 'reaction-trigger',
     fieldAnchor: 'reaction-trigger-enabled',
-    keywords: ['表情', '表情触发', '贴表情', 'reaction', 'ok表情', '点赞触发', '派活', 'biaoqing', 'biaoqingchufa', 'tiebiaoqing', 'bq', 'bqcf', 'emoji', 'reactionTriggerEnabled', 'reactionTriggerEmoji', 'trigger', '飞书机器人表情']
+    keywords: ['表情', '表情触发', '贴表情', 'reaction', 'ok表情', '点赞触发', '派活', 'biaoqing', 'biaoqingchufa', 'tiebiaoqing', 'bq', 'bqcf', 'emoji', 'reactionTriggerEnabled', 'reactionTriggerEmoji', 'reactionTriggerEmojis', 'trigger', '飞书机器人表情']
   },
   {
     id: 'lark-reaction-reply',

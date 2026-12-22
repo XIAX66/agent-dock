@@ -1,4 +1,9 @@
-import type { Locale, TaskRecoveryConfig, TaskRecoveryConfigInput } from '@agent-dock/agent-dock-shared';
+import {
+  resolveLarkReactionTriggerEmojis,
+  type Locale,
+  type TaskRecoveryConfig,
+  type TaskRecoveryConfigInput
+} from '@agent-dock/agent-dock-shared';
 import {
   api,
   type LarkAvatarConfigRecord,
@@ -438,7 +443,8 @@ export function previewSettingsPreset(
     );
     pushDiff(diffs, scope, L('随机表情已读回执', 'Random emoji receipt'), fmtBool(Boolean(avatarCfg.emojiReactions), locale), fmtBool(false, locale));
     pushDiff(diffs, reactionScope, L('表情触发任务', 'Emoji trigger'), fmtBool(Boolean(avatarCfg.reactionTriggerEnabled), locale), fmtBool(true, locale));
-    pushDiff(diffs, reactionScope, L('触发目标表情', 'Trigger emoji'), avatarCfg.reactionTriggerEmoji || 'OK', 'OK');
+    const currentTriggerEmojis = resolveLarkReactionTriggerEmojis(avatarCfg);
+    pushDiff(diffs, reactionScope, L('触发目标表情', 'Trigger emoji'), currentTriggerEmojis.join(', ') || 'OK', 'OK');
     pushDiff(diffs, reactionScope, L('表情回复发回飞书', 'Reaction reply back'), fmtBool(Boolean(avatarCfg.reactionReplyEnabled), locale), fmtBool(true, locale));
     pushDiff(
       diffs,
@@ -664,6 +670,7 @@ export async function applySettingsPreset(
     );
     appliedScopes.push('notifications');
   } else if (presetId === 'personal-avatar' && avatarCfg) {
+    const prevTriggerEmojis = resolveLarkReactionTriggerEmojis(avatarCfg);
     previous.larkAvatar = {
       replyForwardMode: avatarCfg.replyForwardMode ?? 'final_only',
       messageRoute: avatarCfg.messageRoute ?? 'avatar',
@@ -671,6 +678,9 @@ export async function applySettingsPreset(
       emojiReactions: Boolean(avatarCfg.emojiReactions),
       reactionTriggerEnabled: Boolean(avatarCfg.reactionTriggerEnabled),
       reactionTriggerEmoji: avatarCfg.reactionTriggerEmoji,
+      ...(prevTriggerEmojis.length > 0 || Array.isArray(avatarCfg.reactionTriggerEmojis)
+        ? { reactionTriggerEmojis: prevTriggerEmojis }
+        : {}),
       reactionReplyEnabled: Boolean(avatarCfg.reactionReplyEnabled),
       reactionReplyMode: avatarCfg.reactionReplyMode ?? 'reply'
     };

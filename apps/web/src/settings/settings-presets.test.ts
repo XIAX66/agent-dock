@@ -361,5 +361,22 @@ describe('settings-presets preview, apply & lossless rollback', () => {
         reactionReplyEnabled: false
       })
     );
+
+    // 多选触发表情在预览与撤销时保持无损
+    const multiCtx: SettingsPresetContext = {
+      larkConfig: { bots: [], listeningDisabled: false },
+      larkAvatarConfig: makeAvatar({ reactionTriggerEmoji: 'OK', reactionTriggerEmojis: ['OK', 'DONE'] }),
+      larkAvatarStatus: { configured: true, connected: true }
+    };
+    const multiPreview = previewSettingsPreset('personal-avatar', multiCtx, 'zh-CN');
+    expect(multiPreview.diffs.find(d => d.fieldLabel === '触发目标表情')?.fromValue).toBe('OK, DONE');
+    const multiApplied = await applySettingsPreset('personal-avatar', multiCtx, { deps, storage });
+    await undoSettingsPreset(multiApplied.undoRecord, { deps, storage });
+    expect(deps.saveLarkAvatarConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        reactionTriggerEmoji: 'OK',
+        reactionTriggerEmojis: ['OK', 'DONE']
+      })
+    );
   });
 });

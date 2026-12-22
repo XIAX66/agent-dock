@@ -14,6 +14,8 @@ describe('reaction diagnostics labels', () => {
 
   it('explains skip and failure reasons instead of showing a bare code', () => {
     expect(reactionOutcomeLabel('ignored:listening_paused')).toBe('替身监听已暂停');
+    expect(reactionOutcomeLabel('ignored:emoji_mismatch')).toBe('不在已配置的触发表情列表内');
+    expect(reactionOutcomeLabel('ignored:emoji_mismatch', 'en-US')).toBe('Emoji is not in configured trigger list');
     expect(reactionOutcomeLabel('ignored:duplicate')).toBe('重复事件，已触发过');
     expect(reactionOutcomeLabel('ignored:bot_reaction')).toBe('机器人/应用添加的表情');
     expect(reactionOutcomeLabel('ignored:bot_not_bound')).toContain('非绑定');

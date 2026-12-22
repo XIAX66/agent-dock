@@ -146,14 +146,16 @@ describe('lark avatar replyForwardMode options and hydration', () => {
     expect(panelSource).toContain('data-testid="lark-avatar-remote-stale-banner"');
     expect(panelSource).toContain('if (!forceNextHydrateRef.current && dirtyRef.current)');
     expect(panelSource).toContain('getLarkAvatarReplyForwardOptions(locale)');
-    // Issue #143: 表情触发完整编辑器与诊断已归位到 LarkReactionTriggerPanel；LarkAvatarPanel 仅保留分身高级区与只读跳转引导
+    // Issue #143 + #148: 表情触发完整编辑器与诊断已归位到 LarkReactionTriggerPanel（支持多选）；LarkAvatarPanel 仅保留分身高级区与只读跳转引导
     expect(panelSource).not.toContain('groupId="reaction-trigger-advanced"');
     expect(panelSource).not.toContain('<ReactionEmojiPicker');
+    expect(panelSource).not.toContain('<ReactionTriggerEmojiCard');
     expect(panelSource).toContain('data-testid="avatar-reaction-moved-card"');
     expect(panelSource).toContain('data-testid="avatar-jump-lark-reaction-btn"');
     expect(panelSource).toContain('groupId="avatar-reply-advanced"');
     expect(panelSource).toContain('groupId="avatar-runtime-advanced"');
-    // 归位后的 LarkReactionTriggerPanel 保留完整脏状态守卫、诊断与一键修复
+    // 归位后的 LarkReactionTriggerPanel 保留完整脏状态守卫、多选表情卡片、诊断与一键修复
+    expect(reactionPanelSource).toContain('<ReactionTriggerEmojiCard');
     expect(reactionPanelSource).toContain("useSettingsDirtyGuard('lark-reaction-trigger'");
     expect(reactionPanelSource).toContain('getLarkAvatarReactionRouteOptions(locale)');
     expect(reactionPanelSource).toContain('groupId="reaction-trigger-advanced"');

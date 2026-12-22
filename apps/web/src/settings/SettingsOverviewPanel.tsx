@@ -1,3 +1,4 @@
+import { resolveLarkReactionTriggerEmojis } from '@agent-dock/agent-dock-shared';
 import { useMemo, useState } from 'react';
 import {
   AlertCircle,
@@ -502,11 +503,12 @@ export function SettingsOverviewPanel({
                       : 'text-zinc-500'
                   }`}
                 >
-                  {avatarCfg?.reactionTriggerEnabled
-                    ? enabledBots.length > 0
-                      ? L(`已开启${avatarCfg.reactionTriggerEmoji ? ` · ${avatarCfg.reactionTriggerEmoji}` : ''}`, `On${avatarCfg.reactionTriggerEmoji ? ` · ${avatarCfg.reactionTriggerEmoji}` : ''}`)
-                      : L('已开启 · 缺在线 Bot', 'On · No active bot')
-                    : L('未开启', 'Off')}
+                  {(() => {
+                    if (!avatarCfg?.reactionTriggerEnabled) return L('未开启', 'Off');
+                    if (enabledBots.length === 0) return L('已开启 · 缺在线 Bot', 'On · No active bot');
+                    const emojisText = resolveLarkReactionTriggerEmojis(avatarCfg).join(', ');
+                    return L(`已开启${emojisText ? ` · ${emojisText}` : ''}`, `On${emojisText ? ` · ${emojisText}` : ''}`);
+                  })()}
                 </button>
               </div>
               <div className="flex items-center justify-between gap-2">

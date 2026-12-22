@@ -88,8 +88,10 @@ export interface LarkAvatarConfig {
   messageRoute: LarkAvatarMessageRoute;
   /** 用飞书 reaction 触发 Agent 轮次（与 emojiReactions 的出站反馈是两件事）。 */
   reactionTriggerEnabled: boolean;
-  /** 触发用的单个飞书 emoji_type，例如 THUMBSUP。 */
+  /** 兼容视图：首个触发用的飞书 emoji_type（如 OK）；空串表示未配置。 */
   reactionTriggerEmoji: string;
+  /** 多选触发表情列表（规范化飞书 emoji_type，去重保序，命中任一即触发）（#148）。 */
+  reactionTriggerEmojis?: string[];
   /** 命中后的默认路由：发到主会话、独立轮次或先询问。 */
   reactionTriggerRoute: LarkReactionRoute;
   /** 忽略机器人/应用添加的表情，默认 true。 */
@@ -153,6 +155,7 @@ export interface PublicLarkAvatarConfig {
   messageRoute: LarkAvatarMessageRoute;
   reactionTriggerEnabled: boolean;
   reactionTriggerEmoji: string;
+  reactionTriggerEmojis: string[];
   reactionTriggerRoute: LarkReactionRoute;
   reactionTriggerIgnoreBots: boolean;
   reactionTriggerBotAppIds: string[];
@@ -238,7 +241,7 @@ export interface LarkAvatarDraft {
 export const reactionTriggerStates = ['pending', 'dispatching', 'awaiting_route', 'dispatched', 'ignored', 'failed'] as const;
 export type LarkAvatarReactionTriggerState = (typeof reactionTriggerStates)[number];
 
-/** 表情触发账本：同一 key（消息+操作人+emoji）只允许一条，失败原因也留在这里。 */
+/** 表情触发账本：同一 key（消息+操作人，跨表情去重）只允许触发一次；emoji 记录实际触发的表情代码，失败原因也留在这里。 */
 export interface LarkAvatarReactionTrigger {
   key: string;
   messageId: string;

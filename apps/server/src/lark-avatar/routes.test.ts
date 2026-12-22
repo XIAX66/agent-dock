@@ -1299,4 +1299,88 @@ describe('Lark avatar routes', () => {
       reactionReplyEnabled: true
     });
   });
+
+  it('persists multi-select reactionTriggerEmojis, keeps legacy reactionTriggerEmoji compatibility, and deduplicates cross-emoji sandbox events (#148)', async () => {
+    const { app, service } = await buildApp(makeClient().client, { allowReactionTest: true });
+
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/lark-avatar/config',
+      payload: {
+        reactionTriggerEnabled: true,
+        reactionTriggerEmojis: ['👌', ':done:', 'OK'],
+        reactionTriggerRoute: 'independent',
+        listening: true
+      }
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().config).toMatchObject({
+      reactionTriggerEnabled: true,
+      reactionTriggerEmoji: 'OK',
+      reactionTriggerEmojis: ['OK', 'DONE']
+    });
+
+    const invalidList = await app.inject({
+      method: 'PUT',
+      url: '/api/lark-avatar/config',
+      payload: { reactionTriggerEmojis: ['OK', '两个表情'] }
+    });
+    expect(invalidList.statusCode).toBe(400);
+    expect(invalidList.json().error.code).toBe('INVALID_REACTION_EMOJI');
+
+    const tooMany = await app.inject({
+      method: 'PUT',
+      url: '/api/lark-avatar/config',
+      payload: { reactionTriggerEmojis: Array.from({ length: 11 }, (_, i) => `E_${i}`) }
+    });
+    expect(tooMany.statusCode).toBe(400);
+    expect(tooMany.json().error.code).toBe('INVALID_REACTION_EMOJI');
+
+    // 同一操作者对同一条消息依次点 OK 与 DONE：首次触发，第二次跨表情去重
+    const first = await app.inject({
+      method: 'POST',
+      url: '/api/lark-avatar/reaction-test',
+      payload: {
+        messageId: 'om_multi_1',
+        emojiType: 'OK',
+        operatorId: 'ou_me',
+        operatorType: 'user',
+        actionTime: '1000',
+        chatId: 'oc_test',
+        content: '多选表情触发测试'
+      }
+    });
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toMatchObject({ ok: true, action: 'trigger' });
+
+    const second = await app.inject({
+      method: 'POST',
+      url: '/api/lark-avatar/reaction-test',
+      payload: {
+        messageId: 'om_multi_1',
+        emojiType: 'DONE',
+        operatorId: 'ou_me',
+        operatorType: 'user',
+        actionTime: '2000',
+        chatId: 'oc_test',
+        content: '多选表情触发测试'
+      }
+    });
+    expect(second.statusCode).toBe(200);
+    expect(second.json()).toMatchObject({ ok: false, action: 'ignore', reason: 'duplicate' });
+
+    // 旧单值写入仍然兼容
+    const legacySingle = await app.inject({
+      method: 'PUT',
+      url: '/api/lark-avatar/config',
+      payload: { reactionTriggerEmoji: '👍' }
+    });
+    expect(legacySingle.statusCode).toBe(200);
+    expect(legacySingle.json().config).toMatchObject({
+      reactionTriggerEmoji: 'THUMBSUP',
+      reactionTriggerEmojis: ['THUMBSUP']
+    });
+
+    await service.close();
+  });
 });
