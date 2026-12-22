@@ -37,6 +37,7 @@ import {
   SvgDiagramBlock,
   type DiagramLightboxRequest
 } from './rich-markdown/RichBlocks';
+import { SectionErrorBoundary } from './error-boundary';
 
 // 图片放大预览只在点开图片时才需要，动态加载以免把 lightbox 及其样式计入首屏。
 const ImageLightbox = lazy(() => import('./ImageLightbox'));
@@ -416,9 +417,12 @@ function LightboxImage({ src, alt }: { src: string; alt?: string }) {
       />
       {opened && (
         // fallback 为 null：chunk 通常瞬时加载完，插一个 loading 遮罩反而闪一下。
-        <Suspense fallback={null}>
-          <ImageLightbox src={src} alt={alt} open={open} onClose={() => setOpen(false)} />
-        </Suspense>
+        // 用 SectionErrorBoundary 包裹：即使升级后旧 hash 分包 404 且自愈刷新已冷却，也不炸穿整页。
+        <SectionErrorBoundary modal scope="image-lightbox" resetKey={src} onClose={() => { setOpen(false); setOpened(false); }}>
+          <Suspense fallback={null}>
+            <ImageLightbox src={src} alt={alt} open={open} onClose={() => setOpen(false)} />
+          </Suspense>
+        </SectionErrorBoundary>
       )}
     </>
   );
@@ -495,9 +499,11 @@ function LinkedImageThumbnails({ images }: { images: LinkedImageItem[] }) {
         </button>
       )}
       {opened && activeIndex !== null && (
-        <Suspense fallback={null}>
-          <ImageLightbox slides={slides} index={activeIndex} open={activeIndex !== null} onClose={() => setActiveIndex(null)} />
-        </Suspense>
+        <SectionErrorBoundary modal scope="image-lightbox" resetKey={`${activeIndex}:${slides[activeIndex]?.src ?? ''}`} onClose={() => { setActiveIndex(null); setOpened(false); }}>
+          <Suspense fallback={null}>
+            <ImageLightbox slides={slides} index={activeIndex} open={activeIndex !== null} onClose={() => setActiveIndex(null)} />
+          </Suspense>
+        </SectionErrorBoundary>
       )}
     </div>
   );
@@ -862,16 +868,18 @@ export const MarkdownContent = memo(function MarkdownContent({
     </ReactMarkdown>
     {linkedImages.length > 0 && <LinkedImageThumbnails images={linkedImages} />}
     {diagramLightboxOpened && (
-      <Suspense fallback={null}>
-        <ImageLightbox
-          svgMarkup={diagramLightbox?.svgMarkup}
-          alt={diagramLightbox?.alt}
-          downloadName={diagramLightbox?.downloadName}
-          kind={diagramLightbox?.kind}
-          open={diagramLightbox !== null}
-          onClose={() => setDiagramLightbox(null)}
-        />
-      </Suspense>
+      <SectionErrorBoundary modal scope="image-lightbox" resetKey={diagramLightbox?.downloadName ?? 'diagram'} onClose={() => { setDiagramLightbox(null); setDiagramLightboxOpened(false); }}>
+        <Suspense fallback={null}>
+          <ImageLightbox
+            svgMarkup={diagramLightbox?.svgMarkup}
+            alt={diagramLightbox?.alt}
+            downloadName={diagramLightbox?.downloadName}
+            kind={diagramLightbox?.kind}
+            open={diagramLightbox !== null}
+            onClose={() => setDiagramLightbox(null)}
+          />
+        </Suspense>
+      </SectionErrorBoundary>
     )}
   </>;
 });

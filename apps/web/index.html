@@ -1,1 +1,193 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover,interactive-widget=resizes-content"/><meta name="theme-color" content="#ffffff"/><meta name="apple-mobile-web-app-capable" content="yes"/><meta name="apple-mobile-web-app-title" content="AgentDock"/><link rel="manifest" href="/manifest.webmanifest"/><link rel="preload" href="/fonts/FiraCode-VF.woff2" as="font" type="font/woff2" crossorigin/><link rel="icon" type="image/svg+xml" href="/brand/kitten-mark.svg?v=3"/><link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png"/><link rel="apple-touch-icon" href="/apple-touch-icon.png"/><title>AgentDock</title><script>try{var r=document.documentElement;var c=JSON.parse(localStorage.getItem("agentdock:theme-cache")||"null");var m=localStorage.getItem("agentdock:theme");var d=c&&(c.mode==="dark"||c.mode==="light")?(c.modePreference==="system"?matchMedia("(prefers-color-scheme: dark)").matches:c.mode==="dark"):(m==="dark"||(m!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches));r.dataset.theme=d?"dark":"light";if(c&&c.vars&&typeof c.vars==="object"&&((d&&c.mode==="dark")||(!d&&c.mode==="light"))){if(c.themeId)r.dataset.themeId=c.themeId;for(var k in c.vars){if(Object.prototype.hasOwnProperty.call(c.vars,k))r.style.setProperty(k,c.vars[k]);}}var tc=document.querySelector('meta[name="theme-color"]');if(tc)tc.setAttribute("content",(c&&c.bgCanvas&&((d&&c.mode==="dark")||(!d&&c.mode==="light")))?c.bgCanvas:(d?"#212121":"#ffffff"));localStorage.removeItem("agentdock:accent");localStorage.removeItem("agentdock:background");var lp=localStorage.getItem("agentdock:locale");var lr=lp==="zh-CN"||lp==="en-US"?lp:(localStorage.getItem("agentdock:locale-resolved")||(navigator.language&&navigator.language.toLowerCase().indexOf("zh")===0?"zh-CN":"en-US"));r.lang=lr==="en-US"?"en-US":"zh-CN"}catch(e){}</script></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover,interactive-widget=resizes-content"/>
+  <meta name="theme-color" content="#ffffff"/>
+  <meta name="apple-mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-title" content="AgentDock"/>
+  <link rel="manifest" href="/manifest.webmanifest"/>
+  <link rel="preload" href="/fonts/FiraCode-VF.woff2" as="font" type="font/woff2" crossorigin/>
+  <link rel="icon" type="image/svg+xml" href="/brand/kitten-mark.svg?v=3"/>
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png"/>
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
+  <title>AgentDock</title>
+  <script>
+    try {
+      var r = document.documentElement;
+      var c = JSON.parse(localStorage.getItem("agentdock:theme-cache") || "null");
+      var m = localStorage.getItem("agentdock:theme");
+      var d = c && (c.mode === "dark" || c.mode === "light")
+        ? (c.modePreference === "system" ? matchMedia("(prefers-color-scheme: dark)").matches : c.mode === "dark")
+        : (m === "dark" || (m !== "light" && matchMedia("(prefers-color-scheme: dark)").matches));
+      r.dataset.theme = d ? "dark" : "light";
+      if (c && c.vars && typeof c.vars === "object" && ((d && c.mode === "dark") || (!d && c.mode === "light"))) {
+        if (c.themeId) r.dataset.themeId = c.themeId;
+        for (var k in c.vars) {
+          if (Object.prototype.hasOwnProperty.call(c.vars, k)) r.style.setProperty(k, c.vars[k]);
+        }
+      }
+      var tc = document.querySelector('meta[name="theme-color"]');
+      if (tc) tc.setAttribute("content", (c && c.bgCanvas && ((d && c.mode === "dark") || (!d && c.mode === "light"))) ? c.bgCanvas : (d ? "#212121" : "#ffffff"));
+      localStorage.removeItem("agentdock:accent");
+      localStorage.removeItem("agentdock:background");
+      var lp = localStorage.getItem("agentdock:locale");
+      var lr = lp === "zh-CN" || lp === "en-US" ? lp : (localStorage.getItem("agentdock:locale-resolved") || (navigator.language && navigator.language.toLowerCase().indexOf("zh") === 0 ? "zh-CN" : "en-US"));
+      r.lang = lr === "en-US" ? "en-US" : "zh-CN";
+    } catch (e) {}
+    (function () {
+      var GUARD_KEY = "agentdock:chunk-reload-guard";
+      var COOLDOWN_MS = 60000;
+      var boot = {
+        mounted: false,
+        markMounted: function () { boot.mounted = true; }
+      };
+      function redact(text) {
+        return String(text || "")
+          .replace(/([?&#])(t|token|access_token|auth|api[_-]?key|key|secret|password|pwd|sig|signature|session[_-]?token|code|jwt)=([^&#\s"'<>)]*)/gi, "$1$2=[REDACTED]")
+          .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi, "$1[REDACTED]")
+          .replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9._-]{6,}/g, "[REDACTED_TOKEN]");
+      }
+      function isChunkMsg(msg) {
+        return /ChunkLoadError|Loading (?:CSS )?chunk|Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Unable to preload CSS|Failed to load module script/i.test(String(msg || ""));
+      }
+      function tryAutoReload(reason) {
+        try {
+          var now = Date.now();
+          var prev = JSON.parse(sessionStorage.getItem(GUARD_KEY) || "null");
+          if (prev && typeof prev.at === "number" && now - prev.at >= 0 && now - prev.at < COOLDOWN_MS) return false;
+          sessionStorage.setItem(GUARD_KEY, JSON.stringify({ at: now, reason: redact(reason).slice(0, 200), route: redact(location.pathname + location.search) }));
+          location.reload();
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }
+      function showDomFallback(rawErr, isChunk) {
+        if (boot.mounted) return;
+        var render = function () {
+          if (boot.mounted) return;
+          var root = document.getElementById("root") || document.body;
+          if (!root) return;
+          var dark = document.documentElement.dataset.theme === "dark";
+          var en = (document.documentElement.lang || "").toLowerCase().indexOf("en") === 0;
+          var msg = redact(rawErr && rawErr.message ? rawErr.message : String(rawErr || "Unknown bootstrap error"));
+          var stack = redact(rawErr && rawErr.stack ? rawErr.stack : "");
+          var route = redact(location.pathname + location.search + location.hash);
+          var report = [
+            "AgentDock Diagnostic Report",
+            "Time: " + new Date().toISOString(),
+            "Scope: bootstrap",
+            "Category: " + (isChunk ? "chunk-mismatch" : "bootstrap-error"),
+            "Route: " + route,
+            "Error: " + msg
+          ].concat(stack ? ["", "Stack Trace:", stack] : []).join("\n");
+          var bg = dark ? "#212121" : "#ffffff";
+          var cardBg = dark ? "#2a2a2a" : "#ffffff";
+          var border = dark ? "#383838" : "#e5e5e5";
+          var text = dark ? "#ececec" : "#0d0d0d";
+          var muted = dark ? "#9b9b9b" : "#6b6b6b";
+          var pBg = dark ? "#ececec" : "#0d0d0d";
+          var pFg = dark ? "#171717" : "#ffffff";
+          var aDot = dark ? "#eea43c" : "#d97706";
+          var aBg = dark ? "rgba(238,164,60,0.14)" : "rgba(217,119,6,0.10)";
+          var aFg = dark ? "#f2b65e" : "#b45309";
+          root.innerHTML = "";
+          var wrap = document.createElement("div");
+          wrap.setAttribute("role", "alert");
+          wrap.setAttribute("data-testid", "bootstrap-error-fallback");
+          wrap.style.cssText = "position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;overflow-y:auto;padding:16px;background:" + bg + ";color:" + text + ";font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Segoe UI',sans-serif;box-sizing:border-box";
+          var card = document.createElement("div");
+          card.style.cssText = "width:100%;max-width:460px;min-width:0;border-radius:16px;border:1px solid " + border + ";background:" + cardBg + ";padding:24px;box-sizing:border-box";
+          var badge = document.createElement("div");
+          badge.style.cssText = "display:inline-flex;align-items:center;gap:8px;border-radius:9999px;background:" + aBg + ";color:" + aFg + ";padding:4px 10px;font-size:12px;font-weight:600";
+          var dot = document.createElement("span");
+          dot.style.cssText = "width:7px;height:7px;border-radius:9999px;background:" + aDot;
+          badge.appendChild(dot);
+          badge.appendChild(document.createTextNode("AgentDock · " + (isChunk ? (en ? "Resources Updated" : "资源已更新") : (en ? "Startup Error" : "启动异常"))));
+          var h1 = document.createElement("h1");
+          h1.textContent = isChunk ? (en ? "App resources updated — please reload" : "页面资源已更新，请刷新加载最新版本") : (en ? "AgentDock failed to start" : "页面启动遇到了意外问题");
+          h1.style.cssText = "margin:14px 0 0;font-size:18px;font-weight:600;line-height:1.35;color:" + text;
+          var p = document.createElement("p");
+          p.textContent = isChunk ? (en ? "A newer version was deployed and this tab tried to load an outdated script. Reload to continue." : "服务端已更新，当前标签页加载旧脚本失败。刷新页面即可恢复，你的会话安全保存在服务端。") : (en ? "Entry script failed before the UI could mount. Reload the page, return home, or copy sanitized diagnostics." : "入口脚本在应用挂载前发生异常，已阻止白屏。你可以刷新页面、回到首页，或复制脱敏诊断信息。");
+          p.style.cssText = "margin:8px 0 0;font-size:13.5px;line-height:1.6;color:" + muted;
+          var row = document.createElement("div");
+          row.style.cssText = "margin-top:20px;display:flex;flex-wrap:wrap;gap:8px";
+          function mkBtn(label, primary, fn) {
+            var b = document.createElement("button");
+            b.type = "button";
+            b.textContent = label;
+            b.style.cssText = "min-height:36px;padding:0 14px;border-radius:10px;font-size:13px;font-weight:500;cursor:pointer;" + (primary ? "border:1px solid transparent;background:" + pBg + ";color:" + pFg : "border:1px solid " + border + ";background:transparent;color:" + text);
+            b.onclick = fn;
+            return b;
+          }
+          row.appendChild(mkBtn(en ? "Reload Page" : "刷新页面", true, function () { location.reload(); }));
+          row.appendChild(mkBtn(en ? "Back to Home" : "回到首页", false, function () { try { localStorage.removeItem("agentdock:last-route"); } catch (e) {} location.assign("/"); }));
+          var cBtn = mkBtn(en ? "Copy Diagnostics" : "复制诊断信息", false, function () {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(report).then(function () {
+                cBtn.textContent = en ? "Copied" : "已复制诊断";
+              }).catch(function () {});
+            }
+          });
+          row.appendChild(cBtn);
+          var det = document.createElement("details");
+          det.style.cssText = "margin-top:16px;border-top:1px solid " + border + ";padding-top:12px";
+          var sum = document.createElement("summary");
+          sum.textContent = en ? "Technical details (sanitized)" : "技术详情（已自动脱敏）";
+          sum.style.cssText = "cursor:pointer;font-size:12px;color:" + muted;
+          var pre = document.createElement("pre");
+          pre.textContent = report;
+          pre.style.cssText = "margin:10px 0 0;max-height:180px;overflow:auto;border-radius:10px;border:1px solid " + border + ";padding:10px 12px;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;line-height:1.5;color:" + muted + ";white-space:pre-wrap;overflow-wrap:anywhere";
+          det.appendChild(sum);
+          det.appendChild(pre);
+          card.appendChild(badge);
+          card.appendChild(h1);
+          card.appendChild(p);
+          card.appendChild(row);
+          card.appendChild(det);
+          wrap.appendChild(card);
+          root.appendChild(wrap);
+        };
+        if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", render, { once: true });
+        else render();
+      }
+      boot.showFallback = function (err, cat) { showDomFallback(err, cat === "chunk-mismatch"); };
+      window.__agentdockBoot = boot;
+      window.addEventListener("vite:preloadError", function (ev) {
+        if (boot.mounted) return;
+        if (ev && ev.preventDefault) ev.preventDefault();
+        var err = (ev && (ev.payload || ev.detail)) || new Error("Preload error");
+        if (!tryAutoReload(err.message || err)) showDomFallback(err, true);
+      });
+      window.addEventListener("error", function (ev) {
+        if (boot.mounted) return;
+        var t = ev && ev.target;
+        if (t && (t.tagName === "SCRIPT" || t.tagName === "LINK")) {
+          var url = t.src || t.href || "";
+          if (/\/assets\/|\/src\/main/.test(url)) {
+            var assetErr = new Error("Failed to load script/style: " + redact(url));
+            if (!tryAutoReload(assetErr.message)) showDomFallback(assetErr, true);
+          }
+          return;
+        }
+        var err = (ev && (ev.error || ev.message)) || "Bootstrap error";
+        var chunk = isChunkMsg(err && err.message ? err.message : err);
+        if (chunk && tryAutoReload(err && err.message ? err.message : err)) return;
+        showDomFallback(err, chunk);
+      }, true);
+      window.addEventListener("unhandledrejection", function (ev) {
+        if (boot.mounted) return;
+        var reason = ev && ev.reason;
+        var chunk = isChunkMsg(reason && reason.message ? reason.message : reason);
+        if (chunk && tryAutoReload(reason && reason.message ? reason.message : reason)) return;
+        showDomFallback(reason || "Unhandled promise rejection during startup", chunk);
+      });
+    })();
+  </script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

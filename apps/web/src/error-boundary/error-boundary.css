@@ -1,0 +1,334 @@
+/*
+ * AgentDock Error Boundary & Recovery Surfaces
+ *
+ * Follows AgentDock v2 monochrome + amber-attention design language with safe
+ * literal color fallbacks so the UI remains legible and theme-accurate even
+ * when CSS theme variables fail to load or context providers are unmounted.
+ */
+
+.ui-eb-root {
+  --eb-bg: rgb(var(--bg, 255 255 255));
+  --eb-surface: rgb(var(--surface, 255 255 255));
+  --eb-subtle: rgb(var(--zinc-50, 250 250 250));
+  --eb-border: rgb(var(--zinc-200, 236 236 236));
+  --eb-border-strong: rgb(var(--zinc-300, 212 212 212));
+  --eb-text: rgb(var(--zinc-900, 13 13 13));
+  --eb-text-secondary: rgb(var(--zinc-600, 82 82 82));
+  --eb-text-muted: rgb(var(--zinc-500, 107 107 107));
+  --eb-primary-bg: rgb(var(--accent, 13 13 13));
+  --eb-primary-fg: rgb(var(--accent-fg, 255 255 255));
+  --eb-btn-hover: rgb(var(--zinc-100, 236 236 236));
+  --eb-amber-dot: #d97706;
+  --eb-amber-bg: rgba(217, 119, 6, 0.1);
+  --eb-amber-fg: #b45309;
+  --eb-shadow: 0 18px 48px -28px rgba(0, 0, 0, 0.16), 0 1px 2px rgba(0, 0, 0, 0.04);
+  background: var(--eb-bg);
+  color: var(--eb-text);
+}
+
+html[data-theme="dark"] .ui-eb-root {
+  --eb-bg: rgb(var(--bg, 33 33 33));
+  --eb-surface: rgb(var(--surface, 42 42 42));
+  --eb-subtle: rgb(var(--zinc-50, 36 36 36));
+  --eb-border: rgb(var(--zinc-200, 56 56 56));
+  --eb-border-strong: rgb(var(--zinc-300, 74 74 74));
+  --eb-text: rgb(var(--zinc-900, 236 236 236));
+  --eb-text-secondary: rgb(var(--zinc-600, 180 180 180));
+  --eb-text-muted: rgb(var(--zinc-500, 155 155 155));
+  --eb-primary-bg: rgb(var(--accent, 236 236 236));
+  --eb-primary-fg: rgb(var(--accent-fg, 23 23 23));
+  --eb-btn-hover: rgb(var(--zinc-100, 51 51 51));
+  --eb-amber-dot: #eea43c;
+  --eb-amber-bg: rgba(238, 164, 60, 0.14);
+  --eb-amber-fg: #f2b65e;
+  --eb-shadow: 0 22px 54px -26px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) .ui-eb-root {
+    --eb-bg: rgb(var(--bg, 33 33 33));
+    --eb-surface: rgb(var(--surface, 42 42 42));
+    --eb-subtle: rgb(var(--zinc-50, 36 36 36));
+    --eb-border: rgb(var(--zinc-200, 56 56 56));
+    --eb-border-strong: rgb(var(--zinc-300, 74 74 74));
+    --eb-text: rgb(var(--zinc-900, 236 236 236));
+    --eb-text-secondary: rgb(var(--zinc-600, 180 180 180));
+    --eb-text-muted: rgb(var(--zinc-500, 155 155 155));
+    --eb-primary-bg: rgb(var(--accent, 236 236 236));
+    --eb-primary-fg: rgb(var(--accent-fg, 23 23 23));
+    --eb-btn-hover: rgb(var(--zinc-100, 51 51 51));
+    --eb-amber-dot: #eea43c;
+    --eb-amber-bg: rgba(238, 164, 60, 0.14);
+    --eb-amber-fg: #f2b65e;
+    --eb-shadow: 0 22px 54px -26px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  }
+}
+
+.ui-eb-page {
+  display: flex;
+  min-height: 100%;
+  height: 100%;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+}
+
+.ui-eb-section-wrap {
+  display: flex;
+  min-height: 180px;
+  height: 100%;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 16px;
+}
+
+.ui-eb-modal-wrap {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+  background: rgb(var(--scrim, 0 0 0) / 0.36);
+}
+
+.ui-eb-card {
+  width: 100%;
+  max-width: 468px;
+  min-width: 0;
+  border-radius: 16px;
+  border: 1px solid var(--eb-border);
+  background: var(--eb-surface);
+  box-shadow: var(--eb-shadow);
+  padding: 24px;
+}
+
+.ui-eb-card-section {
+  max-width: 420px;
+  padding: 20px;
+}
+
+.ui-eb-badge {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 8px;
+  border-radius: 9999px;
+  background: var(--eb-amber-bg);
+  color: var(--eb-amber-fg);
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.ui-eb-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--eb-amber-dot);
+  flex-shrink: 0;
+}
+
+html[data-theme="dark"] .ui-eb-dot {
+  box-shadow: 0 0 0 3px rgba(238, 164, 60, 0.16);
+}
+
+.ui-eb-title {
+  margin: 14px 0 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.38;
+  letter-spacing: -0.015em;
+  color: var(--eb-text);
+  overflow-wrap: anywhere;
+}
+
+.ui-eb-card-section .ui-eb-title {
+  margin-top: 12px;
+  font-size: 15.5px;
+}
+
+.ui-eb-desc {
+  margin: 8px 0 0;
+  font-size: 13.5px;
+  line-height: 1.62;
+  color: var(--eb-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.ui-eb-actions {
+  margin-top: 18px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ui-eb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  max-width: 100%;
+  border-radius: 10px;
+  padding: 0 13px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+
+.ui-eb-btn-primary {
+  border: 1px solid transparent;
+  background: var(--eb-primary-bg);
+  color: var(--eb-primary-fg);
+}
+
+.ui-eb-btn-primary:hover {
+  opacity: 0.9;
+}
+
+.ui-eb-btn-secondary {
+  border: 1px solid var(--eb-border);
+  background: var(--eb-surface);
+  color: var(--eb-text);
+}
+
+.ui-eb-btn-secondary:hover {
+  border-color: var(--eb-border-strong);
+  background: var(--eb-btn-hover);
+}
+
+.ui-eb-btn-ghost {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--eb-text-secondary);
+  padding: 0 10px;
+}
+
+.ui-eb-btn-ghost:hover {
+  background: var(--eb-btn-hover);
+  color: var(--eb-text);
+}
+
+.ui-eb-details {
+  margin-top: 16px;
+  border-top: 1px solid var(--eb-border);
+  padding-top: 12px;
+}
+
+.ui-eb-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--eb-text-muted);
+  user-select: none;
+}
+
+.ui-eb-summary::-webkit-details-marker {
+  display: none;
+}
+
+.ui-eb-summary:hover {
+  color: var(--eb-text);
+}
+
+.ui-eb-pre {
+  margin: 10px 0 0;
+  max-height: 200px;
+  overflow: auto;
+  border-radius: 10px;
+  border: 1px solid var(--eb-border);
+  background: var(--eb-subtle);
+  padding: 10px 12px;
+  font-family: "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--eb-text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Inline compact fallback (for a single broken timeline message / card / lightbox) */
+.ui-eb-inline {
+  margin: 8px 0;
+  width: 100%;
+  min-width: 0;
+  border-radius: 12px;
+  border: 1px solid var(--eb-border);
+  background: var(--eb-subtle);
+  padding: 12px 14px;
+}
+
+.ui-eb-inline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ui-eb-inline-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--eb-text);
+}
+
+.ui-eb-inline-msg {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--eb-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.ui-eb-inline-actions {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ui-eb-btn-sm {
+  min-height: 28px;
+  border-radius: 8px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+@media (max-width: 480px) {
+  .ui-eb-card {
+    padding: 18px;
+    border-radius: 14px;
+  }
+  .ui-eb-btn {
+    min-height: 40px;
+  }
+  .ui-eb-btn-sm {
+    min-height: 32px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-eb-btn {
+    transition: none;
+  }
+}

@@ -59,6 +59,7 @@ import {
   SettingsStatusPill
 } from './settings/SettingsPrimitives';
 
+import { InlineErrorBoundary } from './error-boundary';
 const PromptEditor = lazy(() => import('./PromptEditor'));
 
 const parseMemberNames = (value: string) => [...new Set(value.split(/[\n,，]/).map(item => item.trim()).filter(Boolean))];
@@ -2058,9 +2059,11 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
 
                   <div data-settings-field="lark-pre-inject-prompt">
                     <span className="text-[12px] font-medium text-zinc-700">{L("预注入 Prompt", "Pre-injected Prompt")} <span className="font-normal text-zinc-400">{L("可选，Markdown", "Optional, Markdown")}</span></span>
-                    <Suspense fallback={<div className="mt-1.5 rounded-md border border-zinc-200 bg-zinc-50 p-3 text-[12px] text-zinc-400">{L("正在加载编辑器…", "Loading editor…")}</div>}>
-                      <PromptEditor value={preInjectPrompt} onChange={setPreInjectPrompt} aiContext={promptAiContext} resetKey={selectedAppId ?? ''}/>
-                    </Suspense>
+                    <InlineErrorBoundary scope="prompt-editor" resetKey={selectedAppId ?? ''}>
+                      <Suspense fallback={<div className="mt-1.5 rounded-md border border-zinc-200 bg-zinc-50 p-3 text-[12px] text-zinc-400">{L("正在加载编辑器…", "Loading editor…")}</div>}>
+                        <PromptEditor value={preInjectPrompt} onChange={setPreInjectPrompt} aiContext={promptAiContext} resetKey={selectedAppId ?? ''}/>
+                      </Suspense>
+                    </InlineErrorBoundary>
                     <p className="mt-1 text-[12px] leading-5 text-zinc-400">{L("每轮飞书对话都会在用户请求前隐式注入，不会在 Agent 聊天记录中重复显示为用户消息。", "Implicitly prepended to every Lark turn without duplicating in user chat history.")}</p>
                   </div>
                 </div>

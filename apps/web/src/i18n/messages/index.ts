@@ -572,7 +572,28 @@ export const webZhCN = {
   'opener.error.unavailable': '未检测到可用的本地客户端',
   'opener.error.forbidden': '当前访问权限不支持拉起本机客户端',
   'opener.error.remote': '仅支持在对应本机打开',
-  'opener.error.failed': '无法打开路径：{message}'
+  'opener.error.failed': '无法打开路径：{message}',
+
+  // Error boundaries & whitescreen recovery
+  'errorBoundary.badge.root': '页面异常',
+  'errorBoundary.badge.section': '局部降级',
+  'errorBoundary.badge.chunk': '资源已更新',
+  'errorBoundary.title.root': '界面渲染遇到了意外问题',
+  'errorBoundary.title.section': '当前视图渲染异常',
+  'errorBoundary.title.inline': '该内容渲染异常',
+  'errorBoundary.title.chunk': '页面资源已更新，请刷新加载最新版本',
+  'errorBoundary.desc.root': '已拦截本次渲染异常以避免白屏。你可以重试渲染、刷新页面或回到首页；会话与历史记录未受影响。',
+  'errorBoundary.desc.section': '异常已隔离在当前区域，不影响侧栏与其他会话。你可以点击重试，或切换到其他页面继续工作。',
+  'errorBoundary.desc.chunk': 'AgentDock 已升级到新版本，当前标签页加载旧分包失败。刷新页面即可恢复，你的会话与记录安全保存在服务端。',
+  'errorBoundary.desc.inlineChunk': '资源分包已更新，请刷新页面加载最新版本。',
+  'errorBoundary.action.retry': '重试渲染',
+  'errorBoundary.action.reload': '刷新页面',
+  'errorBoundary.action.home': '回到首页',
+  'errorBoundary.action.copy': '复制诊断信息',
+  'errorBoundary.action.copied': '已复制诊断',
+  'errorBoundary.details.toggle': '技术详情（已自动脱敏）',
+  'errorBoundary.raw.show': '查看原文',
+  'errorBoundary.raw.hide': '收起原文'
 } as const;
 
 export type WebMessageKey = keyof typeof webZhCN;
@@ -1149,7 +1170,28 @@ export const webEnUS: Readonly<Record<WebMessageKey, string>> = {
   'opener.error.unavailable': 'Selected local app is unavailable',
   'opener.error.forbidden': 'Current access level cannot launch local apps',
   'opener.error.remote': 'Only supported on the host machine',
-  'opener.error.failed': 'Failed to open path: {message}'
+  'opener.error.failed': 'Failed to open path: {message}',
+
+  // Error boundaries & whitescreen recovery
+  'errorBoundary.badge.root': 'Unexpected Error',
+  'errorBoundary.badge.section': 'Isolated Error',
+  'errorBoundary.badge.chunk': 'Resources Updated',
+  'errorBoundary.title.root': 'Something went wrong while rendering',
+  'errorBoundary.title.section': 'This view ran into an error',
+  'errorBoundary.title.inline': 'Unable to render this item',
+  'errorBoundary.title.chunk': 'App resources updated — reload to continue',
+  'errorBoundary.desc.root': 'This render error was caught to prevent a blank screen. You can retry, reload, or return home — your sessions and history remain safe.',
+  'errorBoundary.desc.section': 'This error is isolated to this panel so the rest of AgentDock stays usable. Retry here or switch to another view.',
+  'errorBoundary.desc.chunk': 'AgentDock has been updated and an older lazy bundle is no longer available. Reload to continue — your sessions and history are safe on the server.',
+  'errorBoundary.desc.inlineChunk': 'Bundle assets were updated. Reload to load the latest version.',
+  'errorBoundary.action.retry': 'Retry',
+  'errorBoundary.action.reload': 'Reload Page',
+  'errorBoundary.action.home': 'Back to Home',
+  'errorBoundary.action.copy': 'Copy Diagnostics',
+  'errorBoundary.action.copied': 'Copied',
+  'errorBoundary.details.toggle': 'Technical details (sanitized)',
+  'errorBoundary.raw.show': 'View raw text',
+  'errorBoundary.raw.hide': 'Hide raw text'
 };
 
 export const webMessages: LocaleCatalog<WebMessageKey> = {

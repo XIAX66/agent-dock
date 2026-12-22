@@ -6,10 +6,28 @@ import { AntdScope } from './AntdScope';
 import { I18nProvider } from './i18n';
 import { WebAccessDeniedError } from './api';
 import { initPwaInstall, registerPwaServiceWorker } from './pwa-install';
+import {
+  AppErrorBoundary,
+  installChunkRecoveryListeners,
+  markAppMounted,
+  renderBootstrapFallback
+} from './error-boundary';
 import './index.css';
 import './motion.css';
 import './copilot-hub/copilot-hub.css';
 import './rich-markdown/rich-markdown.css';
+
+// 在入口尽早挂载分包失配自愈监听（vite:preloadError / 动态 import rejection / 静态资源 404）：
+// 服务端升级导致旧 hash chunk 失效时自动无感刷新一次；若冷却窗内再次失败，渲染零依赖兜底页，绝不白屏。
+installChunkRecoveryListeners({
+  onFallback: error => {
+    renderBootstrapFallback({
+      error,
+      category: 'chunk-mismatch',
+      scope: 'chunk-load'
+    });
+  }
+});
 
 initPwaInstall();
 registerPwaServiceWorker();
@@ -41,7 +59,45 @@ client.setQueryDefaults(['events'], {
 });
 // 跟随鼠标的聚光已移除：全站只保留克制的边框 / 底色反馈，不再有装饰性光效。
 
-createRoot(document.getElementById('root')!).render(<StrictMode><QueryClientProvider client={client}><I18nProvider><AntdScope><App/></AntdScope></I18nProvider></QueryClientProvider></StrictMode>);
+const rootEl = document.getElementById('root');
+if (!rootEl) {
+  renderBootstrapFallback({
+    error: new Error('Missing #root mount container'),
+    category: 'bootstrap-error',
+    scope: 'bootstrap'
+  });
+} else {
+  try {
+    createRoot(rootEl, {
+      onUncaughtError: error => {
+        renderBootstrapFallback({
+          error,
+          category: 'render-error',
+          scope: 'react-uncaught'
+        });
+      }
+    }).render(
+      <StrictMode>
+        <AppErrorBoundary>
+          <QueryClientProvider client={client}>
+            <I18nProvider>
+              <AntdScope>
+                <App/>
+              </AntdScope>
+            </I18nProvider>
+          </QueryClientProvider>
+        </AppErrorBoundary>
+      </StrictMode>
+    );
+    markAppMounted();
+  } catch (error) {
+    renderBootstrapFallback({
+      error,
+      category: 'bootstrap-error',
+      scope: 'bootstrap'
+    });
+  }
+}
 
 // 临时调试：?vvdebug=1 时在页面左上角显示 viewport 实测数值，用于定位移动端软键盘问题。
 // 挂在 body 根级，独立于 #root，避免根容器的 height/transform 影响自身定位。

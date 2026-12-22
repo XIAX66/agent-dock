@@ -79,6 +79,7 @@ import {
   rasterizeShareCardToBlob
 } from './trace-image-rasterize';
 
+import { SectionErrorBoundary } from './error-boundary';
 const ImageLightbox = lazy(() => import('./ImageLightbox'));
 
 export const SELECTABLE_LIST_ROW_HEIGHT = 48;
@@ -1620,15 +1621,17 @@ export function TraceImageExportDialog({
 
       {/* Fullscreen Zoomable Lightbox for Rendered PNG */}
       {lightboxOpen && renderedPreview && (
-        <Suspense fallback={null}>
-          <ImageLightbox
-            src={renderedPreview.url}
-            alt={L(`${title} · 对话图片`, `${title} · Conversation Image`)}
-            downloadName={formatTraceImageFilename(title || session.id)}
-            open={lightboxOpen}
-            onClose={() => setLightboxOpen(false)}
-          />
-        </Suspense>
+        <SectionErrorBoundary modal scope="image-lightbox" resetKey={renderedPreview.url} onClose={() => setLightboxOpen(false)}>
+          <Suspense fallback={null}>
+            <ImageLightbox
+              src={renderedPreview.url}
+              alt={L(`${title} · 对话图片`, `${title} · Conversation Image`)}
+              downloadName={formatTraceImageFilename(title || session.id)}
+              open={lightboxOpen}
+              onClose={() => setLightboxOpen(false)}
+            />
+          </Suspense>
+        </SectionErrorBoundary>
       )}
     </div>
   );
