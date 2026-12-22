@@ -14,6 +14,7 @@ import {
   KeyRound,
   MessageSquareText,
   Plus,
+  Radio,
   RefreshCw,
   Regex,
   Shield,
@@ -35,7 +36,7 @@ import { ModelSelect } from './ModelSelect';
 import { DeferredMount, DeferredSkeleton } from './DeferredMount';
 import { ExitGate } from './ExitGate';
 import { HoverTooltip } from './HoverTooltip';
-import { DEFAULT_LARK_AUTH_FORM, DEFAULT_LARK_REACTION_CONFIRMATION, DEFAULT_LARK_SUPERAGENT, DEFAULT_LARK_TURN_SYNC, DEFAULT_NEW_LARK_BOT_FORM, buildLarkAuthPayload, canSaveHardGate, canToggleHardGate, hasSavedAppSecret, hasSavedPrivateKeyPem, hydrateLarkAuthForm, isLarkAuthFormReady, normalizeLarkGroupSessionScope, normalizeLarkMainRouteFallback, normalizeLarkReactionConfirmationForm, normalizeLarkSessionRoute, normalizeLarkSuperagentForm, normalizeLarkTurnSyncForm, resolveReasoningEffort, withSavedOption, type LarkAuthFormState } from './lark-config-form';
+import { DEFAULT_LARK_AUTH_FORM, DEFAULT_LARK_REACTION_CONFIRMATION, DEFAULT_LARK_SUPERAGENT, DEFAULT_LARK_TURN_SYNC, DEFAULT_NEW_LARK_BOT_FORM, buildLarkAuthPayload, canSaveHardGate, canToggleHardGate, hasSavedAppSecret, hasSavedPrivateKeyPem, hydrateLarkAuthForm, isLarkAuthFormReady, normalizeLarkGroupSessionScope, normalizeLarkMainRouteFallback, normalizeLarkReactionConfirmationForm, normalizeLarkSessionRoute, normalizeLarkSuperagentForm, normalizeLarkTurnSyncForm, resolveBotReactionTriggerConfig, resolveReasoningEffort, withSavedOption, type LarkAuthFormState } from './lark-config-form';
 import { useCompanion } from './companion/useCompanion';
 import { LarkRegistrationDialog } from './LarkRegistrationDialog';
 import { LarkTurnSyncControls, summarizeLarkTurnSync } from './LarkTurnSyncControls';
@@ -46,6 +47,7 @@ import { useSyncFormFromRemote } from './useSyncFormFromRemote';
 import { WebBaseUrlInput } from './WebBaseUrlInput';
 import { useBi } from './i18n';
 import { LarkReactionTriggerPanel } from './LarkReactionTriggerPanel';
+import { LarkListenerPipelinePanel } from './LarkListenerPipelinePanel';
 import {
   SettingsDirtyGuardContext,
   useSettingsDeepLink,
@@ -130,14 +132,26 @@ const REACTION_DEEP_LINK_ANCHORS = new Set([
   'reaction-trigger-enabled',
   'reaction-trigger-bots',
   'reaction-trigger-emoji',
+  'reaction-trigger-route',
   'reaction-reply-enabled',
   'reaction-trigger-advanced',
   'reaction-session-scope',
   'reaction-multi-bot-direction'
 ]);
-const isReactionDeepLink = (dl: SettingsDeepLinkTarget | null | undefined) =>
+const LISTENER_PIPELINE_ANCHORS = new Set([
+  'lark-listener-pipeline',
+  'lark-reaction-diagnostics'
+]);
+const isListenerPipelineDeepLink = (dl: SettingsDeepLinkTarget | null | undefined) =>
   Boolean(
     dl && (
+      dl.subTab === 'listener-pipeline'
+      || (dl.fieldAnchor && LISTENER_PIPELINE_ANCHORS.has(dl.fieldAnchor))
+    )
+  );
+const isReactionDeepLink = (dl: SettingsDeepLinkTarget | null | undefined) =>
+  Boolean(
+    dl && !isListenerPipelineDeepLink(dl) && (
       dl.subTab === 'reaction-trigger'
       || dl.expandAdvancedGroup === 'reaction-trigger-advanced'
       || (dl.fieldAnchor && REACTION_DEEP_LINK_ANCHORS.has(dl.fieldAnchor))
@@ -173,9 +187,14 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       navigateDeep({ category: 'automation', section: 'assistant', fieldAnchor: 'assistant-main-session' });
     }
   }, [onAdopt, inSettingsCenter, navigateDeep]);
-  const [activeView, setActiveView] = useState<'bot' | 'reaction-trigger'>(() =>
-    isReactionDeepLink(deepLink) ? 'reaction-trigger' : 'bot'
+  const [activeView, setActiveView] = useState<'bot' | 'reaction-trigger' | 'listener-pipeline'>(() =>
+    isListenerPipelineDeepLink(deepLink)
+      ? 'listener-pipeline'
+      : isReactionDeepLink(deepLink)
+        ? 'reaction-trigger'
+        : 'bot'
   );
+  const [reactionTargetAppId, setReactionTargetAppId] = useState<string | null>(() => deepLink?.itemId ?? null);
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const qc = useQueryClient();
   const config = useQuery({ queryKey: ['lark-config'], queryFn: api.larkConfig });
@@ -553,13 +572,31 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     lastHandledDeepLinkRef.current = deepLink;
     pendingDeepLinkItemIdRef.current = null;
 
+    if (isListenerPipelineDeepLink(deepLink)) {
+      const proceedPipeline = () => setActiveView('listener-pipeline');
+      if (activeViewRef.current === 'reaction-trigger') {
+        dirtyGuardCtx.requestProceed(proceedPipeline, { sourceId: 'lark-reaction-trigger' });
+      } else if (activeViewRef.current === 'bot' && dirtyRef.current) {
+        dirtyGuardCtx.requestProceed(proceedPipeline, { sourceId: 'lark-config' });
+      } else {
+        proceedPipeline();
+      }
+      return;
+    }
+
     if (isReactionDeepLink(deepLink)) {
+      const proceedReaction = () => {
+        if (deepLink.itemId) setReactionTargetAppId(deepLink.itemId);
+        setActiveView('reaction-trigger');
+      };
       if (activeViewRef.current !== 'reaction-trigger') {
-        if (dirtyRef.current) {
-          dirtyGuardCtx.requestProceed(() => setActiveView('reaction-trigger'), { sourceId: 'lark-config' });
+        if (activeViewRef.current === 'bot' && dirtyRef.current) {
+          dirtyGuardCtx.requestProceed(proceedReaction, { sourceId: 'lark-config' });
         } else {
-          setActiveView('reaction-trigger');
+          proceedReaction();
         }
+      } else if (deepLink.itemId) {
+        setReactionTargetAppId(deepLink.itemId);
       }
       return;
     }
@@ -949,14 +986,39 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     confirmBeforeSwitch(proceed);
   }, [activeView, selectedAppId, dirtyGuardCtx, confirmBeforeSwitch]);
 
-  const openReactionTriggerGuarded = useCallback(() => {
-    if (activeView === 'reaction-trigger') return;
-    confirmBeforeSwitch(() => setActiveView('reaction-trigger'));
-  }, [activeView, confirmBeforeSwitch]);
+  const openReactionTriggerGuarded = useCallback((targetAppId?: string) => {
+    const target = targetAppId ?? (selectedAppId || null);
+    const proceed = () => {
+      if (target) setReactionTargetAppId(target);
+      setActiveView('reaction-trigger');
+    };
+    if (activeView === 'reaction-trigger') {
+      if (target) setReactionTargetAppId(target);
+      return;
+    }
+    if (activeView === 'listener-pipeline') {
+      proceed();
+      return;
+    }
+    confirmBeforeSwitch(proceed);
+  }, [activeView, selectedAppId, confirmBeforeSwitch]);
+
+  const openListenerPipelineGuarded = useCallback(() => {
+    if (activeView === 'listener-pipeline') return;
+    if (activeView === 'reaction-trigger') {
+      dirtyGuardCtx.requestProceed(() => setActiveView('listener-pipeline'), { sourceId: 'lark-reaction-trigger' });
+      return;
+    }
+    confirmBeforeSwitch(() => setActiveView('listener-pipeline'));
+  }, [activeView, dirtyGuardCtx, confirmBeforeSwitch]);
 
   const requestClose = () => {
     if (activeView === 'reaction-trigger') {
       dirtyGuardCtx.requestProceed(onClose, { sourceId: 'lark-reaction-trigger' });
+      return;
+    }
+    if (activeView === 'listener-pipeline') {
+      onClose();
       return;
     }
     const incompleteDraft = Boolean(current && !current.setupComplete);
@@ -974,15 +1036,23 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   };
 
   const reactionTabStatus = useMemo<'off' | 'ok' | 'warn'>(() => {
-    const cfg = reactionPolicyQuery.data?.config;
-    if (!cfg?.reactionTriggerEnabled) return 'off';
     const bots = config.data?.bots ?? [];
+    const legacyCfg = reactionPolicyQuery.data?.config;
+    const enabledBots = bots.filter(bot => resolveBotReactionTriggerConfig(bot, legacyCfg).enabled);
+    if (enabledBots.length === 0) return 'off';
     if (config.data?.listeningDisabled) return 'warn';
-    const enabled = bots.filter(b => b.listening && b.reactionResponseEnabled !== false);
-    const bound = cfg.reactionTriggerBotAppIds ?? [];
-    const usable = bound.length > 0 ? enabled.filter(b => bound.includes(b.appId)) : enabled;
-    return usable.length > 0 ? 'ok' : 'warn';
+    const allHealthy = enabledBots.every(bot => bot.listening && bot.reactionResponseEnabled !== false);
+    return allHealthy ? 'ok' : 'warn';
   }, [reactionPolicyQuery.data?.config, config.data?.bots, config.data?.listeningDisabled]);
+
+  const listenerTabStatus = useMemo<'off' | 'ok' | 'warn'>(() => {
+    const bots = config.data?.bots ?? [];
+    if (bots.length === 0) return 'off';
+    if (config.data?.listeningDisabled) return 'warn';
+    const listeningBots = bots.filter(bot => bot.listening);
+    if (listeningBots.length === 0) return 'warn';
+    return listeningBots.every(bot => bot.activeListening) ? 'ok' : 'warn';
+  }, [config.data?.bots, config.data?.listeningDisabled]);
 
   // 计算各折叠区已自定义项数
   const accessCustomizedCount = (restrictUsers ? 1 : 0) + (!peerBotsAllowed ? 1 : 0) + (workspace.trim() ? 1 : 0) + (webBaseUrl.trim() ? 1 : 0);
@@ -1088,7 +1158,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-y-2 border-b border-zinc-100 px-3.5 py-2.5 sm:px-4 sm:py-3">
           <div className="min-w-0">
             <h2 className="text-[16px] font-semibold text-zinc-900">{L("飞书机器人", "Lark Bots")}</h2>
-            <p className="mt-0.5 truncate text-[12px] text-zinc-500">{L("每个机器人拥有独立工作区和会话，并共享全局表情触发策略", "Each bot has its own workspace & sessions, plus shared Emoji Trigger policy")}</p>
+            <p className="mt-0.5 truncate text-[12px] text-zinc-500">{L("每个机器人拥有独立工作区、会话与表情触发规则", "Each bot has its own workspace, sessions, and emoji trigger rules")}</p>
           </div>
           <div className="col-span-2 row-start-2 flex min-w-0 flex-wrap items-center justify-start gap-1.5 sm:justify-end sm:gap-0.5">
             {onOpenRegexTriggers && <button type="button" onClick={onOpenRegexTriggers} className="flex h-10 items-center gap-1.5 whitespace-nowrap rounded-xl border border-zinc-200 bg-zinc-50 px-3 text-[12.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-900 sm:h-8 sm:rounded-lg sm:px-2.5 sm:text-[12px]"><Regex size={13}/>{L("智能值守 / 正则", "Smart Watch / Regex")}</button>}
@@ -1105,7 +1175,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         <div className="composer-toolbar-scroll flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pr-2 no-scrollbar sm:gap-1 sm:pr-0">
           {config.data?.bots.length
             ? config.data.bots.map(bot => <button key={bot.appId} type="button" onClick={() => selectBotGuarded(bot.appId, bot.setupComplete ? 1 : 2)} className={`ui-press flex h-11 max-w-[230px] shrink-0 items-center gap-1.5 rounded-xl px-3 text-[13px] font-medium transition-colors touch-manipulation sm:h-8 sm:max-w-[250px] sm:rounded-lg sm:px-2.5 sm:text-[12px] ${activeView === 'bot' && selectedAppId === bot.appId ? 'bg-white text-zinc-900 shadow-sm ring-1 ring-zinc-200' : 'text-zinc-600 hover:bg-white/70 hover:text-zinc-800 sm:text-zinc-500'}`}>{bot.avatarUrl ? <BotAvatar url={bot.avatarUrl} size={15} className="h-[15px] w-[15px] shrink-0 rounded-sm object-cover sm:h-[13px] sm:w-[13px]"/> : <Bot size={14} className="shrink-0 sm:h-[13px] sm:w-[13px]"/>}<span title={bot.name} className="min-w-0 max-w-28 truncate sm:max-w-32">{bot.tabLabel}</span>{bot.setupComplete ? <span className="flex shrink-0 items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 sm:px-1 sm:text-[11px]"><Check size={10} className="sm:h-[9px] sm:w-[9px]"/><span className="hidden sm:inline">{L("已配置", "Configured")}</span></span> : <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] text-amber-700 sm:px-1 sm:text-[11px]">{L("待配置", "Setup")}</span>}{bot.activeListening && <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500 sm:h-1.5 sm:w-1.5"/>}</button>)
-            : !config.isLoading && <span className="truncate px-1 text-[12px] text-zinc-400">{activeView === 'reaction-trigger' ? L("尚未添加机器人", "No bots added yet") : L("填写下方凭证即可添加首个机器人", "Fill in credentials below to add your first bot")}</span>}
+            : !config.isLoading && <span className="truncate px-1 text-[12px] text-zinc-400">{activeView !== 'bot' ? L("尚未添加机器人", "No bots added yet") : L("填写下方凭证即可添加首个机器人", "Fill in credentials below to add your first bot")}</span>}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           <span aria-hidden="true" className="h-4 w-px shrink-0 bg-zinc-200/90"/>
@@ -1113,7 +1183,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
             type="button"
             data-testid="lark-reaction-trigger-tab"
             aria-pressed={activeView === 'reaction-trigger'}
-            onClick={openReactionTriggerGuarded}
+            onClick={() => openReactionTriggerGuarded()}
             className={`ui-press flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-[13px] font-medium transition-colors touch-manipulation sm:h-8 sm:rounded-lg sm:px-2.5 sm:text-[12px] ${
               activeView === 'reaction-trigger'
                 ? 'border-zinc-300 bg-white text-zinc-900 shadow-sm ring-1 ring-zinc-200/80'
@@ -1132,6 +1202,29 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
               />
             )}
           </button>
+          <button
+            type="button"
+            data-testid="lark-listener-pipeline-tab"
+            aria-pressed={activeView === 'listener-pipeline'}
+            onClick={openListenerPipelineGuarded}
+            className={`ui-press flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-[13px] font-medium transition-colors touch-manipulation sm:h-8 sm:rounded-lg sm:px-2.5 sm:text-[12px] ${
+              activeView === 'listener-pipeline'
+                ? 'border-zinc-300 bg-white text-zinc-900 shadow-sm ring-1 ring-zinc-200/80'
+                : 'border-transparent bg-transparent text-zinc-600 hover:bg-white/80 hover:text-zinc-900'
+            }`}
+          >
+            <Radio size={13} className={activeView === 'listener-pipeline' ? 'text-accent' : 'text-zinc-400'}/>
+            <span className="sm:hidden">{L("链路", "Links")}</span>
+            <span className="hidden sm:inline">{L("监听链路", "Listener Links")}</span>
+            {listenerTabStatus !== 'off' && (
+              <span
+                aria-hidden="true"
+                className={`h-2 w-2 shrink-0 rounded-full sm:h-1.5 sm:w-1.5 ${
+                  listenerTabStatus === 'ok' ? 'bg-emerald-500' : 'bg-amber-500'
+                }`}
+              />
+            )}
+          </button>
           {embedded && (
             <>
               <a href="https://open.larkoffice.com/app" target="_blank" rel="noreferrer" className="hidden h-8 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[12px] text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 lg:inline-flex">{L("开发者后台", "Console")}<ExternalLink size={11}/></a>
@@ -1146,9 +1239,19 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         <LarkReactionTriggerPanel
           larkConfig={config.data}
           larkConfigPending={config.isPending}
+          initialAppId={reactionTargetAppId ?? selectedAppId}
           embedded={embedded}
           onClose={requestClose}
           onOpenBot={(targetId, targetStep, options) => selectBotGuarded(targetId, targetStep, options)}
+          onOpenListenerPipeline={openListenerPipelineGuarded}
+        />
+      ) : activeView === 'listener-pipeline' ? (
+        <LarkListenerPipelinePanel
+          larkConfig={config.data}
+          larkConfigPending={config.isPending}
+          embedded={embedded}
+          onOpenBot={(targetId, targetStep, options) => selectBotGuarded(targetId, targetStep, options)}
+          onOpenReactionTrigger={targetId => openReactionTriggerGuarded(targetId)}
         />
       ) : (
       <form
@@ -1513,7 +1616,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                       <SettingRow
                         inline
                         title={L("表情回应与交互确认", "Emoji Reactions & Confirmation")}
-                        description={L("开启后，收到消息会贴确认表情，并接收该机器人的入站表情事件（供下方「表情确认」与上方「表情触发」全局策略共用）。", "When on, adds arrival ack emojis and receives inbound reaction events for both confirmation below and the shared Emoji Trigger policy above.")}
+                        description={L("开启后，收到消息会贴确认表情，并接收该机器人的入站表情事件（供下方「表情确认」与该机器人独立的「表情触发」规则共用）。", "When on, adds arrival ack emojis and receives inbound reaction events for both confirmation below and this bot's own Emoji Trigger rules.")}
                       >
                         <Switch size="small" aria-label={L("表情回应", "Emoji Reactions")} checked={reactionResponseEnabled} onChange={() => setReactionResponseEnabled(value => !value)}/>
                       </SettingRow>
@@ -1566,19 +1669,24 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                         </>
                       )}
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 bg-zinc-50/60 px-3.5 py-2.5 text-[11.5px] leading-5 text-zinc-500 sm:px-4">
-                        <span>
-                          {L(
-                            "语义说明：此处「表情确认」仅作用于本机器人消息/确认卡；若要对群内任意成员消息贴表情触发新任务，请切到上方「表情触发」全局策略区配置并绑定监听机器人。",
-                            "Note: Confirmation here only acts on this bot's own messages/cards. To trigger a new Agent turn on any message via emoji, switch to the shared Emoji Trigger tab above and bind a listener bot."
-                          )}
+                        <span className="min-w-0 flex-1">
+                          {(() => {
+                            const botTrigger = current
+                              ? resolveBotReactionTriggerConfig(current, reactionPolicyQuery.data?.config)
+                              : undefined;
+                            return L(
+                              `语义说明：此处「表情确认」仅作用于本机器人消息/确认卡；本机器人的「表情触发任务」${botTrigger?.enabled ? `（已开启${botTrigger.emojis.length ? ` · ${botTrigger.emojis.join(', ')}` : ''}）` : '（当前未开启）'}按机器人独立配置，并支持在飞书内发 /reaction 快捷调整。`,
+                              `Note: Confirmation here only acts on this bot's own messages/cards. This bot's independent Emoji Trigger (${botTrigger?.enabled ? `On${botTrigger.emojis.length ? ` · ${botTrigger.emojis.join(', ')}` : ''}` : 'Off'}) can also be adjusted in Lark via /reaction.`
+                            );
+                          })()}
                         </span>
                         <button
                           type="button"
                           data-testid="lark-jump-reaction-trigger-btn"
-                          onClick={openReactionTriggerGuarded}
+                          onClick={() => openReactionTriggerGuarded(current?.appId)}
                           className="inline-flex min-h-[44px] shrink-0 items-center gap-0.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 sm:min-h-0 sm:h-7 sm:px-2.5 sm:text-[11.5px]"
                         >
-                          <span>{L("前往表情触发策略", "Open Emoji Trigger")}</span>
+                          <span>{L("配置本机器人表情触发", "Configure Bot Emoji Trigger")}</span>
                           <ChevronRight size={12}/>
                         </button>
                       </div>

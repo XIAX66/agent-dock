@@ -9,7 +9,10 @@ import {
 import type {
   LarkAssertionProviderType,
   LarkAuthMode,
+  LarkAvatarConfigRecord,
   LarkBotConfig,
+  LarkBotReactionTriggerConfig,
+  LarkBotReactionTriggerConfigInput,
   LarkClientAssertionConfigInput,
   LarkGroupSessionScope,
   LarkGroupToolsMigrationNotice,
@@ -23,6 +26,7 @@ import type {
   LarkTurnSyncConfig,
   LarkTurnSyncConfigInput
 } from './api';
+import { resolveLarkReactionTriggerEmojis } from '@agent-dock/agent-dock-shared';
 import { bi, getCurrentLocale } from './i18n';
 
 export const DEFAULT_LARK_SUPERAGENT: LarkSuperagentConfig = {
@@ -105,6 +109,85 @@ export function normalizeLarkReactionConfirmationForm(
     targetScope: input?.targetScope === 'pending_only' ? 'pending_only' : input?.targetScope === 'bot_messages' ? 'bot_messages' : fallback.targetScope,
     ackReply: typeof input?.ackReply === 'boolean' ? input.ackReply : fallback.ackReply
   };
+}
+
+export const DEFAULT_LARK_BOT_REACTION_TRIGGER: LarkBotReactionTriggerConfig = {
+  enabled: false,
+  emojis: [],
+  route: 'main',
+  replyEnabled: false,
+  replyMode: 'reply',
+  ignoreBots: true,
+  targetScope: 'all_messages',
+  directed: true,
+  multiBotMode: 'ask',
+  sessionScope: 'chat'
+};
+
+export function normalizeLarkBotReactionTriggerForm(
+  input?: LarkBotReactionTriggerConfigInput | null,
+  fallback: LarkBotReactionTriggerConfig = DEFAULT_LARK_BOT_REACTION_TRIGGER
+): LarkBotReactionTriggerConfig {
+  const emojis = input?.emojis !== undefined
+    ? resolveLarkReactionTriggerEmojis({ reactionTriggerEmojis: input.emojis })
+    : input?.emoji !== undefined
+      ? resolveLarkReactionTriggerEmojis({ reactionTriggerEmoji: input.emoji })
+      : [...fallback.emojis];
+  return {
+    enabled: typeof input?.enabled === 'boolean' ? input.enabled : fallback.enabled,
+    emojis,
+    route: input?.route === 'ask' || input?.route === 'independent' || input?.route === 'main' ? input.route : fallback.route,
+    replyEnabled: typeof input?.replyEnabled === 'boolean' ? input.replyEnabled : fallback.replyEnabled,
+    replyMode: input?.replyMode === 'thread' ? 'thread' : input?.replyMode === 'reply' ? 'reply' : fallback.replyMode,
+    ignoreBots: typeof input?.ignoreBots === 'boolean' ? input.ignoreBots : fallback.ignoreBots,
+    targetScope: input?.targetScope === 'own_bot_messages'
+      ? 'own_bot_messages'
+      : input?.targetScope === 'all_messages'
+        ? 'all_messages'
+        : fallback.targetScope,
+    directed: typeof input?.directed === 'boolean' ? input.directed : fallback.directed,
+    multiBotMode: input?.multiBotMode === 'first'
+      ? 'first'
+      : input?.multiBotMode === 'ask'
+        ? 'ask'
+        : fallback.multiBotMode,
+    sessionScope: input?.sessionScope === 'thread' || input?.sessionScope === 'message' || input?.sessionScope === 'chat'
+      ? input.sessionScope
+      : fallback.sessionScope
+  };
+}
+
+/**
+ * 读取某个飞书机器人最终生效的表情触发配置：
+ * 优先采用服务端返回的机器人维度 `bot.reactionTrigger`；仅在旧版测试夹具/未迁移快照缺少该字段时回退旧全局 `avatarConfig`。
+ */
+export function resolveBotReactionTriggerConfig(
+  bot: Pick<LarkBotConfig, 'appId' | 'listening' | 'reactionTrigger'> | undefined,
+  legacyAvatarConfig?: LarkAvatarConfigRecord['config'] | null
+): LarkBotReactionTriggerConfig {
+  if (!bot) return { ...DEFAULT_LARK_BOT_REACTION_TRIGGER, emojis: [] };
+  if (bot.reactionTrigger) {
+    return normalizeLarkBotReactionTriggerForm(bot.reactionTrigger);
+  }
+  if (legacyAvatarConfig?.reactionTriggerEnabled) {
+    const bound = legacyAvatarConfig.reactionTriggerBotAppIds ?? [];
+    const applies = bound.length > 0 ? bound.includes(bot.appId) : bot.listening;
+    if (applies) {
+      return normalizeLarkBotReactionTriggerForm({
+        enabled: true,
+        emojis: resolveLarkReactionTriggerEmojis(legacyAvatarConfig),
+        route: legacyAvatarConfig.reactionTriggerRoute,
+        replyEnabled: legacyAvatarConfig.reactionReplyEnabled ?? false,
+        replyMode: legacyAvatarConfig.reactionReplyMode ?? 'reply',
+        ignoreBots: legacyAvatarConfig.reactionTriggerIgnoreBots ?? true,
+        targetScope: legacyAvatarConfig.reactionTriggerTargetScope ?? 'all_messages',
+        directed: legacyAvatarConfig.reactionTriggerDirected !== false,
+        multiBotMode: legacyAvatarConfig.reactionTriggerMultiBotMode ?? 'ask',
+        sessionScope: legacyAvatarConfig.reactionSessionScope ?? 'chat'
+      });
+    }
+  }
+  return { ...DEFAULT_LARK_BOT_REACTION_TRIGGER, emojis: [] };
 }
 
 export function normalizeLarkGroupSessionScope(value: unknown, fallback: LarkGroupSessionScope = 'chat'): LarkGroupSessionScope {

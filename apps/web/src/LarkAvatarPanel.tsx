@@ -1070,14 +1070,26 @@ export function LarkAvatarPanel() {
   };
   const inMobileChatDetail = tab === 'chats' && mobileChatView === 'detail' && Boolean(selected);
 
-  // 只读摘要：表情触发已归位到飞书机器人域，此处仅展示只读状态与跳转引导
+  // 只读摘要：表情触发已下沉为飞书机器人独立维度配置（#159），此处仅展示只读汇总与跳转引导
   const larkBots = larkConfig.data?.bots ?? [];
-  const savedReactionEnabled = Boolean(config.data?.config.reactionTriggerEnabled);
-  const savedReactionEmoji = resolveReactionTriggerEmojis(config.data?.config).join(', ');
-  const savedReactionBotIds = normalizeLarkAvatarReactionBotAppIds(config.data?.config.reactionTriggerBotAppIds);
-  const savedReactionBoundNames = savedReactionBotIds.map(
-    id => larkBots.find(bot => bot.appId === id)?.name || id
-  );
+  const botEnabledReactions = larkBots
+    .map(bot => ({ bot, cfg: bot.reactionTrigger }))
+    .filter(item => item.cfg?.enabled === true);
+  const hasExplicitBotReactions = larkBots.some(bot => bot.reactionTrigger !== undefined);
+  const savedReactionEnabled = hasExplicitBotReactions
+    ? botEnabledReactions.length > 0
+    : Boolean(config.data?.config.reactionTriggerEnabled);
+  const savedReactionEmoji = hasExplicitBotReactions
+    ? [...new Set(botEnabledReactions.flatMap(item => item.cfg?.emojis ?? []))].join(', ')
+    : resolveReactionTriggerEmojis(config.data?.config).join(', ');
+  const savedReactionBotIds = hasExplicitBotReactions
+    ? botEnabledReactions.map(item => item.bot.appId)
+    : normalizeLarkAvatarReactionBotAppIds(config.data?.config.reactionTriggerBotAppIds);
+  const savedReactionBoundNames = hasExplicitBotReactions
+    ? botEnabledReactions.map(item => item.bot.name || item.bot.appId)
+    : savedReactionBotIds.map(
+        id => larkBots.find(bot => bot.appId === id)?.name || id
+      );
   const hasMainSession = Boolean(companion.adopted && companion.mainSession);
   const mainSessionMissing = messageRoute === 'main' && !hasMainSession;
 
@@ -1650,15 +1662,15 @@ export function LarkAvatarPanel() {
                     </div>
                     <p className="mt-1 text-[11.5px] leading-5 text-zinc-500">
                       {L(
-                        "给消息贴指定表情派发任务的事件接收、绑定机器人、路由与实时诊断均由飞书机器人长连接承接，已统一归位到「飞书机器人 › 表情触发」。",
-                        "Emoji Trigger receives events, binds listener bots, routes turns, and posts cards via Lark Bot WebSockets, so its full settings & diagnostics now live under Lark Bots › Emoji Trigger."
+                        "表情触发已改为每个飞书机器人独立配置（并支持在飞书内发 /reaction 快捷调整），监听链路与事件诊断也拆分为独立面板。",
+                        "Emoji Trigger is now configured per Lark Bot (also editable inside Lark via /reaction), with a dedicated Listener Pipeline panel."
                       )}
                     </p>
                     {savedReactionEnabled && (
                       <p className="mt-1 text-[11px] text-zinc-400">
                         {savedReactionBoundNames.length > 0
-                          ? L(`当前绑定：${savedReactionBoundNames.join(' / ')}`, `Bound bot(s): ${savedReactionBoundNames.join(' / ')}`)
-                          : L("当前监听模式：自动全部已启用机器人", "Listener mode: auto all enabled bots")}
+                          ? L(`已开启机器人：${savedReactionBoundNames.join(' / ')}`, `Active bot(s): ${savedReactionBoundNames.join(' / ')}`)
+                          : L("已开启（按机器人独立生效）", "Enabled (per-bot rules)")}
                       </p>
                     )}
                   </div>

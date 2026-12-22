@@ -127,6 +127,11 @@ import {
   type LarkProjectCardAction
 } from './project-command.js';
 import {
+  executeLarkReactionTriggerCommand,
+  parseLarkReactionTriggerCommand
+} from './reaction-trigger-command.js';
+import type { LegacyAvatarReactionConfigLike } from './config.js';
+import {
   ASK_USER_QUESTION_ANSWER_ORIGIN,
   BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
   BUILTIN_CONFIRM_ACTION_PLUGIN_ID,
@@ -1981,7 +1986,11 @@ export class LarkMessageCoordinator {
     private readonly watchService?: LarkWatchService,
     private readonly resolveMainSession?: () => Promise<Session | undefined>,
     private readonly watchRouting?: LarkWatchRoutingHooks,
-    private readonly projectContext?: LarkProjectContext
+    private readonly projectContext?: LarkProjectContext,
+    private readonly reactionTriggerContext?: {
+      getLegacyAvatarConfig?: () => LegacyAvatarReactionConfigLike | undefined;
+      onConfigsUpdated?: (configs: StoredLarkConfig[]) => void | Promise<void>;
+    }
   ) {}
 
   private async runningTasksFor(sessionId?: string, sessionSource?: string): Promise<readonly LarkRunningTask[]> {
@@ -6464,6 +6473,60 @@ export class LarkMessageCoordinator {
         }
         return;
       }
+
+      // 飞书内轻量表情触发配置命令（`/reaction` / `/emoji-trigger` / `/表情触发`，Issue #159）：
+      // 同样在冷启动 ACP Session 之前拦截；仅管理员可变更配置，普通成员只读查看或被拒绝。
+      const reactionCmd = parseLarkReactionTriggerCommand(task.rawUserText ?? prompt);
+      if (reactionCmd) {
+        task.startedAt = Date.now();
+        try {
+          const latestConfig = (this.configRepository
+            ? await readLarkConfig(this.configRepository, config.appId).catch(() => undefined)
+            : undefined) ?? config;
+          const cmdResult = await executeLarkReactionTriggerCommand({
+            command: reactionCmd,
+            config: latestConfig,
+            chatId: event.chatId,
+            ...(event.senderOpenId ? { operatorOpenId: event.senderOpenId } : {}),
+            botSender,
+            repository: this.configRepository,
+            legacyAvatarConfig: this.reactionTriggerContext?.getLegacyAvatarConfig?.(),
+            service: this.service,
+            resolveAppOwnerOpenId: () => this.resolveAppOwnerOpenId(true),
+            log: this.log
+          });
+          if (cmdResult.mutated && cmdResult.updatedConfigs) {
+            await this.reactionTriggerContext?.onConfigsUpdated?.(cmdResult.updatedConfigs);
+          }
+          task.state = cmdResult.ok ? 'completed' : 'failed';
+          const sent = await this.service.replyInteractiveCard({
+            messageId: event.messageId,
+            card: ensureLarkCardUpdateMulti(cmdResult.card),
+            sourceBadge: larkSourceBadge(),
+            ...mentionOpt(),
+            ...(replyDeliveryOpt.replyInThread ? { replyInThread: true } : {})
+          });
+          if (sent.messageId) task.cardMessageId = sent.messageId;
+        } catch (error) {
+          task.state = 'failed';
+          task.failureReason = error instanceof Error ? error.message : String(error);
+          const card = await deliverTaskFailure(this.service, event, config, {
+            state: 'failed',
+            retryable: false,
+            sourceBadge: larkSourceBadge(),
+            ...mentionOpt(),
+            taskId: task.id,
+            taskName: '表情触发命令执行失败',
+            markdown: `**表情触发配置操作失败**\n\n${task.failureReason}`,
+            ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}),
+            ...replyDeliveryOpt
+          }, this.log);
+          if (card.messageId) task.cardMessageId = card.messageId;
+        } finally {
+          if (reactionId && !config.quietReply) await this.service.deleteReaction(event.messageId, reactionId).catch(() => undefined);
+        }
+        return;
+      }
     }
 
     let session: Session;
@@ -7570,6 +7633,11 @@ export interface LarkLongConnectionListenerOptions {
   resolveMainSession?: () => Promise<Session | undefined>;
   /** 可选项目上下文：支持群/私聊绑定项目（/project）与飞书卡片查看/刷新项目总结看板。 */
   projectContext?: LarkProjectContext;
+  /** 可选表情触发命令上下文（Issue #159）：支持 `/reaction` 飞书内快捷配置与热刷新。 */
+  reactionTriggerContext?: {
+    getLegacyAvatarConfig?: () => LegacyAvatarReactionConfigLike | undefined;
+    onConfigsUpdated?: (configs: StoredLarkConfig[]) => void | Promise<void>;
+  };
   env?: NodeJS.ProcessEnv;
   fetcher?: typeof globalThis.fetch;
   /** 覆盖飞书 OpenAPI 域名（Lark 国际版或私有网关）。 */
@@ -7671,7 +7739,8 @@ export class LarkLongConnectionListener implements LarkListener {
       this.options.watchService,
       this.options.resolveMainSession,
       this.options.watchRouting,
-      this.options.projectContext
+      this.options.projectContext,
+      this.options.reactionTriggerContext
     ) : undefined;
     try { await coordinator?.startReconciliation(config); }
     catch (error) { this.log.warn({ error, appId: config.appId }, '飞书卡片终态对账启动失败，继续建立消息监听'); }

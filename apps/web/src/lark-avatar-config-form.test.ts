@@ -141,12 +141,13 @@ describe('lark avatar replyForwardMode options and hydration', () => {
     const dir = dirname(fileURLToPath(import.meta.url));
     const panelSource = readFileSync(join(dir, 'LarkAvatarPanel.tsx'), 'utf8');
     const reactionPanelSource = readFileSync(join(dir, 'LarkReactionTriggerPanel.tsx'), 'utf8');
+    const pipelinePanelSource = readFileSync(join(dir, 'LarkListenerPipelinePanel.tsx'), 'utf8');
     // BUG-01 & BUG-02: dirty guard + remote stale banner + WS reconnect 不再踢回 overview
     expect(panelSource).toContain("useSettingsDirtyGuard('lark-avatar'");
     expect(panelSource).toContain('data-testid="lark-avatar-remote-stale-banner"');
     expect(panelSource).toContain('if (!forceNextHydrateRef.current && dirtyRef.current)');
     expect(panelSource).toContain('getLarkAvatarReplyForwardOptions(locale)');
-    // Issue #143 + #148: 表情触发完整编辑器与诊断已归位到 LarkReactionTriggerPanel（支持多选）；LarkAvatarPanel 仅保留分身高级区与只读跳转引导
+    // Issue #143 + #148 + #159: 表情触发按机器人维度归位到 LarkReactionTriggerPanel，监听链路拆独立面板 LarkListenerPipelinePanel
     expect(panelSource).not.toContain('groupId="reaction-trigger-advanced"');
     expect(panelSource).not.toContain('<ReactionEmojiPicker');
     expect(panelSource).not.toContain('<ReactionTriggerEmojiCard');
@@ -154,16 +155,24 @@ describe('lark avatar replyForwardMode options and hydration', () => {
     expect(panelSource).toContain('data-testid="avatar-jump-lark-reaction-btn"');
     expect(panelSource).toContain('groupId="avatar-reply-advanced"');
     expect(panelSource).toContain('groupId="avatar-runtime-advanced"');
-    // 归位后的 LarkReactionTriggerPanel 保留完整脏状态守卫、多选表情卡片、诊断与一键修复
+    // 机器人维度 LarkReactionTriggerPanel 保留完整脏状态守卫、多选表情卡片与高级区
     expect(reactionPanelSource).toContain('<ReactionTriggerEmojiCard');
     expect(reactionPanelSource).toContain("useSettingsDirtyGuard('lark-reaction-trigger'");
     expect(reactionPanelSource).toContain('getLarkAvatarReactionRouteOptions(locale)');
     expect(reactionPanelSource).toContain('groupId="reaction-trigger-advanced"');
     expect(reactionPanelSource).toContain('data-testid="lark-reaction-bot-warning"');
-    expect(reactionPanelSource).toContain('data-testid="diag-fix-lark-bot-btn"');
+    expect(reactionPanelSource).toContain('data-testid="lark-reaction-open-pipeline-btn"');
     expect(reactionPanelSource).toContain('data-testid="diag-fix-adopt-main-btn"');
-    // BUG-10: 交互按钮零原生 title=
+    // 独立监听链路面板 LarkListenerPipelinePanel 承载逐机器人长连接、权限、一键恢复与诊断
+    expect(pipelinePanelSource).toContain('data-testid="lark-listener-pipeline-panel"');
+    expect(pipelinePanelSource).toContain('data-testid="diag-bot-coverage-list"');
+    expect(pipelinePanelSource).toContain('data-testid="diag-fix-adopt-main-btn"');
+    expect(pipelinePanelSource).toContain('data-testid={`lark-listener-recover-${bot.appId}`}');
+    // BUG-10: 交互按钮零原生 title= 且零原生 <select>
     expect(panelSource).not.toMatch(/<button[^>]*\btitle=/);
     expect(reactionPanelSource).not.toMatch(/<button[^>]*\btitle=/);
+    expect(pipelinePanelSource).not.toMatch(/<button[^>]*\btitle=/);
+    expect(reactionPanelSource).not.toMatch(/<select\b/);
+    expect(pipelinePanelSource).not.toMatch(/<select\b/);
   });
 });

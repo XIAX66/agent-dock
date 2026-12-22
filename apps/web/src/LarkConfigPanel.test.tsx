@@ -51,7 +51,67 @@ const mockLarkConfig: LarkConfig = {
       gateEnabled: false,
       softGateEnabled: false,
       hardGateEnabled: false,
-      hookTrustConfirmed: false
+      hookTrustConfirmed: false,
+      reactionTrigger: {
+        enabled: true,
+        emojis: ['OK', 'DONE'],
+        route: 'main',
+        replyEnabled: true,
+        replyMode: 'reply',
+        ignoreBots: true,
+        targetScope: 'all_messages',
+        directed: true,
+        multiBotMode: 'ask',
+        sessionScope: 'chat'
+      }
+    },
+    {
+      configured: true,
+      appId: 'cli_second_bot',
+      authMode: 'app_secret',
+      hasAppSecret: true,
+      name: '研发助手',
+      tabLabel: '研发助手',
+      setupComplete: true,
+      defaultAgentId: 'codex',
+      preInjectPrompt: '',
+      listening: false,
+      activeListening: false,
+      reactionResponseEnabled: false,
+      groupToolsEnabled: false,
+      groupToolsAllowSend: false,
+      groupSessionScope: 'chat',
+      pushIntervalMs: 1000,
+      traceLimit: 50,
+      hideTraceOnComplete: true,
+      quietReply: false,
+      mentionOnProgressCard: false,
+      queuedSteerMode: 'interrupt',
+      queuedSteerFallbackToInterrupt: false,
+      turnSync: DEFAULT_LARK_TURN_SYNC,
+      allowedUsers: [],
+      allowedEmails: [],
+      allowedBots: [],
+      peerBotsAllowed: true,
+      highRiskAllowedUsers: [],
+      highRiskAllowedEmails: [],
+      highRiskPattern: '',
+      gateEnabled: false,
+      softGateEnabled: false,
+      hardGateEnabled: false,
+      hookTrustConfirmed: false,
+      reactionTrigger: {
+        enabled: false,
+        emojis: ['HEART'],
+        route: 'independent',
+        replyEnabled: false,
+        replyMode: 'thread',
+        ignoreBots: true,
+        targetScope: 'own_bot_messages',
+        directed: true,
+        multiBotMode: 'first',
+        sessionScope: 'thread'
+      }
     }
   ]
 };
@@ -118,7 +178,38 @@ vi.mock('@tanstack/react-query', async importOriginal => {
               listenerDisabled: false,
               boundBotAppIds: ['cli_sync_ui'],
               bindingState: 'bound_ready',
-              bots: [{ appId: 'cli_sync_ui', name: '小助手旧名', listening: true, activeListening: true, reactionResponseEnabled: true, bound: true, chatCount: 3 }]
+              bots: [
+                {
+                  appId: 'cli_sync_ui',
+                  name: '小助手旧名',
+                  listening: true,
+                  activeListening: true,
+                  reactionResponseEnabled: true,
+                  bound: true,
+                  chatCount: 3,
+                  wsState: 'online',
+                  permissionState: 'ready',
+                  reactionTriggerEnabled: true,
+                  reactionTriggerEmojis: ['OK', 'DONE'],
+                  reactionTriggerRoute: 'main',
+                  reactionReplyEnabled: true
+                },
+                {
+                  appId: 'cli_second_bot',
+                  name: '研发助手',
+                  listening: false,
+                  activeListening: false,
+                  reactionResponseEnabled: false,
+                  bound: false,
+                  chatCount: 0,
+                  wsState: 'offline',
+                  permissionState: 'unknown',
+                  reactionTriggerEnabled: false,
+                  reactionTriggerEmojis: ['HEART'],
+                  reactionTriggerRoute: 'independent',
+                  reactionReplyEnabled: false
+                }
+              ]
             }
           },
           isLoading: false,
@@ -140,7 +231,7 @@ vi.mock('./DeferredMount', () => ({
 }));
 
 import { applySyncedBotProfileResult, LarkConfigPanel } from './LarkConfigPanel';
-import { buildLarkReactionTriggerSavePayload } from './LarkReactionTriggerPanel';
+import { buildLarkBotReactionTriggerPayload, buildLarkReactionTriggerSavePayload } from './LarkReactionTriggerPanel';
 
 const agents: Agent[] = [
   { id: 'codex', name: 'Codex', command: 'codex', args: [], protocol: 'acp', cwd: '/tmp', env: {}, permissionMode: 'ask', timeout: 600, capabilities: { pause: false, resume: true }, builtin: true, version: 'test' }
@@ -223,7 +314,7 @@ describe('LarkConfigPanel profile sync UI', () => {
     expect(source).toContain('data-testid="lark-jump-reaction-trigger-btn"');
   });
 
-  it('renders the shared Emoji Trigger policy panel in Lark Bots domain without duplicate save bars and with zero CJK leaks in en-US (#143)', () => {
+  it('renders the bot-dimension Emoji Trigger panel without shared policy copy, with Feishu /reaction tip, Apply All, and zero CJK leaks in en-US (#159)', () => {
     vi.stubGlobal('document', { body: {} });
     const queryClient = new QueryClient();
     const renderReactionView = (locale: 'zh-CN' | 'en-US') =>
@@ -245,27 +336,119 @@ describe('LarkConfigPanel profile sync UI', () => {
 
     const zhHtml = renderReactionView('zh-CN');
     expect(zhHtml).toContain('data-testid="lark-reaction-trigger-panel"');
+    expect(zhHtml).toContain('data-testid="lark-listener-pipeline-tab"');
+    expect(zhHtml).toContain('data-testid="lark-reaction-bot-selector"');
+    expect(zhHtml).toContain('data-testid="lark-reaction-bot-tab-cli_sync_ui"');
+    expect(zhHtml).toContain('data-testid="lark-reaction-bot-tab-cli_second_bot"');
+    expect(zhHtml).toContain('data-testid="lark-reaction-core-card"');
     expect(zhHtml).toContain('data-testid="lark-reaction-footer"');
     expect(zhHtml).toContain('data-testid="lark-reaction-save-btn"');
+    expect(zhHtml).toContain('data-testid="lark-reaction-apply-all-btn"');
+    expect(zhHtml).toContain('data-testid="lark-reaction-feishu-command-tip"');
+    expect(zhHtml).toContain('/reaction');
     expect(zhHtml).not.toContain('data-testid="lark-config-footer"');
     expect(zhHtml).toContain('data-settings-field="reaction-trigger-enabled"');
-    expect(zhHtml).toContain('data-settings-field="reaction-trigger-bots"');
     expect(zhHtml).toContain('data-settings-field="reaction-trigger-emoji"');
+    expect(zhHtml).toContain('data-settings-field="reaction-trigger-route"');
     expect(zhHtml).toContain('data-testid="reaction-emoji-multi-picker"');
     expect(zhHtml).toContain('data-testid="reaction-emoji-chip-OK"');
     expect(zhHtml).toContain('data-testid="reaction-emoji-chip-DONE"');
     expect(zhHtml).toContain('data-settings-field="reaction-reply-enabled"');
     expect(zhHtml).toContain('data-settings-disclosure="reaction-trigger-advanced"');
-    expect(zhHtml).toContain('全局共享策略');
+    expect(zhHtml).toContain('机器人独立规则');
+    expect(zhHtml).not.toContain('全局共享策略');
+    expect(zhHtml).not.toContain('绑定监听机器人');
+    expect(zhHtml).not.toContain('<select');
 
     const enHtml = renderReactionView('en-US');
     expect(enHtml).toContain('data-testid="lark-reaction-trigger-panel"');
+    expect(enHtml).toContain('data-testid="lark-reaction-bot-selector"');
     expect(enHtml).toContain('data-testid="reaction-emoji-chip-OK"');
     expect(enHtml).toContain('data-testid="reaction-emoji-chip-DONE"');
-    expect(enHtml).toContain('Shared Policy');
-    expect(enHtml).toContain('Save Policy');
-    const withoutMockBotName = enHtml.replaceAll('小助手旧名', '').replaceAll('小A同学', '');
+    expect(enHtml).toContain('Per-Bot Rule');
+    expect(enHtml).toContain('Save Rules');
+    expect(enHtml).toContain('Apply to All Bots');
+    expect(enHtml).toContain('/emoji-trigger');
+    expect(enHtml).not.toContain('Shared Policy');
+    expect(enHtml).not.toContain('<select');
+    const withoutMockBotName = enHtml
+      .replaceAll('小助手旧名', '')
+      .replaceAll('研发助手', '')
+      .replaceAll('小A同学', '');
     expect(/[\u4e00-\u9fff]/.test(withoutMockBotName)).toBe(false);
+  });
+
+  it('renders the dedicated Listener Pipeline panel per bot with WS state, permissions, recover button, zero native select, and zero CJK in en-US (#159)', () => {
+    vi.stubGlobal('document', { body: {} });
+    const queryClient = new QueryClient();
+    const renderPipelineView = (locale: 'zh-CN' | 'en-US') =>
+      renderToStaticMarkup(
+        <QueryClientProvider client={queryClient}>
+          <I18nProvider locale={locale}>
+            <TooltipProvider>
+              <SettingsDeepLinkProvider
+                activeCategory="lark"
+                deepLink={{ category: 'lark', subTab: 'listener-pipeline', fieldAnchor: 'lark-listener-pipeline', nonce: 2 }}
+                navigateDeep={() => undefined}
+              >
+                <LarkConfigPanel agents={agents} onClose={() => undefined} embedded/>
+              </SettingsDeepLinkProvider>
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>
+      );
+
+    const zhHtml = renderPipelineView('zh-CN');
+    expect(zhHtml).toContain('data-testid="lark-listener-pipeline-panel"');
+    expect(zhHtml).toContain('data-testid="lark-listener-bot-card-cli_sync_ui"');
+    expect(zhHtml).toContain('data-testid="lark-listener-bot-card-cli_second_bot"');
+    expect(zhHtml).toContain('data-testid="lark-listener-recover-cli_second_bot"');
+    expect(zhHtml).toContain('data-testid="lark-listener-open-rules-cli_sync_ui"');
+    expect(zhHtml).toContain('data-testid="lark-listener-reauth-cli_sync_ui"');
+    expect(zhHtml).toContain('data-testid="lark-listener-recent-events"');
+    expect(zhHtml).toContain('WS 在线');
+    expect(zhHtml).toContain('未监听');
+    expect(zhHtml).toContain('一键恢复监听与表情回应');
+    expect(zhHtml).not.toContain('data-testid="lark-config-footer"');
+    expect(zhHtml).not.toContain('<select');
+
+    const enHtml = renderPipelineView('en-US');
+    expect(enHtml).toContain('data-testid="lark-listener-pipeline-panel"');
+    expect(enHtml).toContain('WS Online');
+    expect(enHtml).toContain('Restore Listener');
+    expect(enHtml).not.toContain('<select');
+    const withoutMockBotName = enHtml
+      .replaceAll('小助手旧名', '')
+      .replaceAll('研发助手', '')
+      .replaceAll('小A同学', '');
+    expect(/[\u4e00-\u9fff]/.test(withoutMockBotName)).toBe(false);
+  });
+
+  it('builds lossless per-bot reaction trigger payload (#159)', () => {
+    const payload = buildLarkBotReactionTriggerPayload({
+      enabled: true,
+      emojis: ['❤️', 'OK', 'HEART', 'Custom_Emoji'],
+      route: 'ask',
+      replyEnabled: true,
+      replyMode: 'thread',
+      ignoreBots: false,
+      targetScope: 'own_bot_messages',
+      directed: false,
+      multiBotMode: 'first',
+      sessionScope: 'message'
+    });
+    expect(payload).toEqual({
+      enabled: true,
+      emojis: ['HEART', 'OK', 'Custom_Emoji'],
+      route: 'ask',
+      replyEnabled: true,
+      replyMode: 'thread',
+      ignoreBots: false,
+      targetScope: 'own_bot_messages',
+      directed: false,
+      multiBotMode: 'first',
+      sessionScope: 'message'
+    });
   });
 
   it('builds lossless multi-select save payload with legacy reactionTriggerEmoji compatibility in LarkReactionTriggerPanel (#143 + #148)', () => {

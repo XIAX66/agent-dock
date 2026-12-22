@@ -309,10 +309,14 @@ describe('settings-registry 5-group / 13-category IA, legacy mapping & field-lev
     expect(normalizeSettingsTarget('llm-endpoint')).toEqual({ category: 'models-engines', section: 'llm' });
     expect(normalizeSettingsTarget('ask-user-question')).toEqual({ category: 'capabilities', section: 'output-plugins' });
     expect(normalizeSettingsTarget('unknown-cat')).toEqual({ category: 'general' });
-    // Issue #143: 旧表情触发深链与 subTab 自动重定向至飞书机器人配置域
+    // Issue #143 / #159: 旧表情触发深链与独立监听链路 subTab 自动归一化至飞书机器人配置域
     expect(normalizeSettingsTarget('lark', 'reaction-trigger')).toEqual({ category: 'lark', subTab: 'reaction-trigger' });
+    expect(normalizeSettingsTarget('lark', 'listener-pipeline')).toEqual({ category: 'lark', subTab: 'listener-pipeline' });
     expect(normalizeSettingsTarget('lark-avatar', 'reaction-trigger')).toEqual({ category: 'lark', subTab: 'reaction-trigger' });
     expect(normalizeSettingsTarget('reaction-trigger')).toEqual({ category: 'lark', subTab: 'reaction-trigger' });
+    expect(normalizeSettingsTarget('listener-pipeline')).toEqual({ category: 'lark', subTab: 'listener-pipeline' });
+    expect(searchSettingsItems('监听链路').some(item => item.id === 'lark-listener-pipeline' && item.subTab === 'listener-pipeline')).toBe(true);
+    expect(searchSettingsItems('listener pipeline', { locale: 'en-US' }).some(item => item.id === 'lark-listener-pipeline')).toBe(true);
     expect(
       normalizeSettingsDeepLink({
         category: 'lark-avatar',

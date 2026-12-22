@@ -36,6 +36,25 @@ import {
   type LarkReactionConfirmationConfigInput,
   type LarkReactionConfirmationTargetScope
 } from './reaction-confirmation.js';
+import {
+  defaultLarkBotReactionTriggerConfig,
+  larkReactionTriggerAuditKey,
+  larkReactionTriggerMigrationKey,
+  migrateLarkReactionTriggerToBots,
+  normalizeLarkBotReactionTriggerConfig,
+  readLarkReactionTriggerMigrationState,
+  readReactionTriggerAuditLog,
+  recordReactionTriggerAudit,
+  resolveEffectiveBotReactionTriggerConfig,
+  toReactionTriggerSettings,
+  validateLarkBotReactionTriggerConfigInput,
+  type LarkBotReactionTriggerConfig,
+  type LarkBotReactionTriggerConfigInput,
+  type LarkReactionTriggerAuditEntry,
+  type LarkReactionTriggerMigrationResult,
+  type LegacyAvatarReactionConfigLike,
+  type StoredLarkReactionTriggerMigrationState
+} from './reaction-trigger-config.js';
 
 export {
   DEFAULT_LARK_SUPERAGENT_CONFIG,
@@ -51,7 +70,23 @@ export {
   normalizeLarkReactionConfirmationConfig,
   type LarkReactionConfirmationConfig,
   type LarkReactionConfirmationConfigInput,
-  type LarkReactionConfirmationTargetScope
+  type LarkReactionConfirmationTargetScope,
+  defaultLarkBotReactionTriggerConfig,
+  larkReactionTriggerAuditKey,
+  larkReactionTriggerMigrationKey,
+  normalizeLarkBotReactionTriggerConfig,
+  readLarkReactionTriggerMigrationState,
+  readReactionTriggerAuditLog,
+  recordReactionTriggerAudit,
+  resolveEffectiveBotReactionTriggerConfig,
+  toReactionTriggerSettings,
+  validateLarkBotReactionTriggerConfigInput,
+  type LarkBotReactionTriggerConfig,
+  type LarkBotReactionTriggerConfigInput,
+  type LarkReactionTriggerAuditEntry,
+  type LarkReactionTriggerMigrationResult,
+  type LegacyAvatarReactionConfigLike,
+  type StoredLarkReactionTriggerMigrationState
 };
 
 export type LarkQueuedSteerMode = SteerQueuedMode;
@@ -233,6 +268,10 @@ export interface StoredLarkConfig {
   superagent?: LarkSuperagentConfig;
   /** 飞书消息表情回应确认配置（`im.message.reaction.created_v1`）。 */
   reactionConfirmation?: LarkReactionConfirmationConfig;
+  /** 飞书机器人级表情触发任务配置（Issue #159，事实来源下沉至机器人维度）。 */
+  reactionTrigger?: LarkBotReactionTriggerConfig;
+  /** 一次性从旧版分身全局策略迁移至机器人维度的时间（ISO）。 */
+  reactionTriggerMigratedAt?: string;
   allowedUsers: LarkAllowedUser[];
   allowedUserNames?: string[];
   allowedEmails: string[];
@@ -291,6 +330,7 @@ export interface SaveLarkConfigInput {
   turnSync?: LarkTurnSyncConfigInput;
   superagent?: LarkSuperagentConfigInput;
   reactionConfirmation?: LarkReactionConfirmationConfigInput;
+  reactionTrigger?: LarkBotReactionTriggerConfigInput;
   allowedUsers?: LarkAllowedUser[];
   allowedUserNames?: string[];
   allowedEmails?: string[];
@@ -360,6 +400,12 @@ export interface PublicLarkConfig {
   superagent: LarkSuperagentConfig;
   /** 飞书消息表情回应确认配置（`im.message.reaction.created_v1`）。 */
   reactionConfirmation: LarkReactionConfirmationConfig;
+  /** 飞书机器人级表情触发任务配置（Issue #159）。 */
+  reactionTrigger: LarkBotReactionTriggerConfig;
+  /** 是否已在机器人维度持久化表情触发配置（false 时可能回退旧全局或默认值）。 */
+  reactionTriggerConfigured?: boolean;
+  /** 表情触发配置生效来源：bot（机器人独立配置）| legacy_fallback（单版本旧全局兼容回退）| default。 */
+  reactionTriggerSource?: 'bot' | 'legacy_fallback' | 'default';
   allowedUsers: LarkAllowedUser[];
   allowedUserNames?: string[];
   allowedEmails: string[];
@@ -496,6 +542,12 @@ function normalizeStoredConfig(parsed: Partial<StoredLarkConfig>): StoredLarkCon
     turnSync: normalizeLarkTurnSyncConfig(parsed.turnSync),
     superagent: normalizeLarkSuperagentConfig(parsed.superagent),
     reactionConfirmation: normalizeLarkReactionConfirmationConfig(parsed.reactionConfirmation),
+    ...(parsed.reactionTrigger !== undefined
+      ? { reactionTrigger: normalizeLarkBotReactionTriggerConfig(parsed.reactionTrigger) }
+      : {}),
+    ...(typeof parsed.reactionTriggerMigratedAt === 'string' && parsed.reactionTriggerMigratedAt.trim()
+      ? { reactionTriggerMigratedAt: parsed.reactionTriggerMigratedAt.trim() }
+      : {}),
     allowedUsers: normalizeAllowedUsers(parsed.allowedUsers),
     allowedUserNames: normalizeNames(parsed.allowedUserNames),
     allowedEmails: normalizeEmails(parsed.allowedEmails),
@@ -676,9 +728,22 @@ export async function readLarkConfig(repository?: ConfigRepository, appId?: stri
   return appId ? configs.find(config => config.appId === appId) : configs[0];
 }
 
-export const publicLarkConfig = (config: StoredLarkConfig, activeAppIds: ReadonlySet<string> = new Set(), duplicateNames: ReadonlySet<string> = new Set()): PublicLarkConfig => {
+export const publicLarkConfig = (
+  config: StoredLarkConfig,
+  activeAppIds: ReadonlySet<string> = new Set(),
+  duplicateNames: ReadonlySet<string> = new Set(),
+  reactionFallback?: {
+    legacyAvatarConfig?: LegacyAvatarReactionConfigLike | null;
+    migrationCompleted?: boolean;
+  }
+): PublicLarkConfig => {
   const authMode = resolveLarkAuthMode(config.authMode);
   const clientAssertion = publicLarkClientAssertion(config.clientAssertion);
+  const effectiveReactionTrigger = resolveEffectiveBotReactionTriggerConfig(
+    config,
+    reactionFallback?.legacyAvatarConfig,
+    { migrationCompleted: reactionFallback?.migrationCompleted === true }
+  );
   return {
     configured: true,
     appId: config.appId,
@@ -719,6 +784,9 @@ export const publicLarkConfig = (config: StoredLarkConfig, activeAppIds: Readonl
     turnSync: normalizeLarkTurnSyncConfig(config.turnSync),
     superagent: normalizeLarkSuperagentConfig(config.superagent),
     reactionConfirmation: normalizeLarkReactionConfirmationConfig(config.reactionConfirmation),
+    reactionTrigger: effectiveReactionTrigger.config,
+    reactionTriggerConfigured: config.reactionTrigger !== undefined,
+    reactionTriggerSource: effectiveReactionTrigger.source,
     allowedUsers: config.allowedUsers,
     allowedUserNames: config.allowedUserNames ?? [],
     allowedEmails: config.allowedEmails,
@@ -742,6 +810,8 @@ export const publicLarkConfigs = (
     activeAppIds?: readonly string[];
     listeningDisabled?: boolean;
     groupToolsMigrationNotice?: LarkGroupToolsMigrationNotice;
+    legacyAvatarReactionConfig?: LegacyAvatarReactionConfigLike | null;
+    reactionTriggerMigrationCompleted?: boolean;
   } = {}
 ): PublicLarkConfigCollection => {
   const active = new Set(runtime.activeAppIds ?? []);
@@ -751,9 +821,13 @@ export const publicLarkConfigs = (
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const duplicateNames = new Set([...counts].filter(([, count]) => count > 1).map(([name]) => name));
+  const reactionFallback = {
+    legacyAvatarConfig: runtime.legacyAvatarReactionConfig,
+    migrationCompleted: runtime.reactionTriggerMigrationCompleted === true
+  };
   return {
     configured: configs.length > 0,
-    bots: configs.map(config => publicLarkConfig(config, active, duplicateNames)),
+    bots: configs.map(config => publicLarkConfig(config, active, duplicateNames, reactionFallback)),
     listeningDisabled: runtime.listeningDisabled === true,
     ...(runtime.groupToolsMigrationNotice ? { groupToolsMigrationNotice: runtime.groupToolsMigrationNotice } : {})
   };
@@ -850,6 +924,12 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
     input.reactionConfirmation,
     normalizeLarkReactionConfirmationConfig(current?.reactionConfirmation)
   );
+  const reactionTrigger = input.reactionTrigger !== undefined
+    ? validateLarkBotReactionTriggerConfigInput(
+        input.reactionTrigger,
+        normalizeLarkBotReactionTriggerConfig(current?.reactionTrigger)
+      )
+    : current?.reactionTrigger;
   const defaultModel = input.defaultModel === undefined ? current?.defaultModel : input.defaultModel.trim() || undefined;
   const defaultReasoningEffort = input.defaultReasoningEffort === undefined ? current?.defaultReasoningEffort : input.defaultReasoningEffort.trim() || undefined;
   const preInjectPrompt = input.preInjectPrompt === undefined ? current?.preInjectPrompt ?? '' : input.preInjectPrompt.trim();
@@ -929,6 +1009,8 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
     turnSync,
     superagent,
     reactionConfirmation,
+    ...(reactionTrigger !== undefined ? { reactionTrigger } : {}),
+    ...(current?.reactionTriggerMigratedAt ? { reactionTriggerMigratedAt: current.reactionTriggerMigratedAt } : {}),
     allowedUsers,
     allowedUserNames,
     allowedEmails,
@@ -958,4 +1040,119 @@ export async function deleteLarkConfig(repository: ConfigRepository | undefined,
     if (await writeConfigState(repository, raw, next)) return next;
   }
   throw new LarkServiceError('LARK_CONFIG_CONFLICT', '配置正在被并发更新，请重试删除', 409);
+}
+
+/** 一次性幂等 CAS 迁移：将旧版 AI 飞书分身全局表情触发策略迁入对应飞书机器人配置（Issue #159）。 */
+export async function migrateLarkReactionTriggerConfig(
+  repository: ConfigRepository | undefined,
+  legacyAvatarConfig: LegacyAvatarReactionConfigLike | null | undefined,
+  options: { now?: () => string; maxAttempts?: number } = {}
+): Promise<LarkReactionTriggerMigrationResult> {
+  return migrateLarkReactionTriggerToBots(
+    repository,
+    legacyAvatarConfig,
+    {
+      readState: repo => readLarkConfigState(repo),
+      writeState: (repo, raw, configs) => writeConfigState(repo, raw, configs)
+    },
+    options
+  );
+}
+
+/** 原子 CAS 更新单个飞书机器人的表情触发配置（供 Web 设置页与飞书内指令/卡片共用）。 */
+export async function updateBotReactionTrigger(
+  repository: ConfigRepository | undefined,
+  appId: string,
+  input: LarkBotReactionTriggerConfigInput,
+  options: {
+    legacyAvatarConfig?: LegacyAvatarReactionConfigLike | null;
+    migrationCompleted?: boolean;
+  } = {}
+): Promise<{
+  configs: StoredLarkConfig[];
+  bot: StoredLarkConfig;
+  before: LarkBotReactionTriggerConfig;
+  after: LarkBotReactionTriggerConfig;
+}> {
+  if (!repository) throw new LarkServiceError('LARK_CONFIG_STORAGE_UNAVAILABLE', 'Lark configuration storage is unavailable', 503);
+  const targetAppId = appId.trim();
+  if (!targetAppId) throw new LarkServiceError('INVALID_LARK_CONFIG', 'appId is required', 400);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const { raw, configs } = await readLarkConfigState(repository);
+    const index = configs.findIndex(item => item.appId === targetAppId);
+    if (index < 0) throw new LarkServiceError('LARK_BOT_NOT_FOUND', `Unknown Lark bot: ${targetAppId}`, 404);
+    const current = configs[index]!;
+    const before = resolveEffectiveBotReactionTriggerConfig(current, options.legacyAvatarConfig, {
+      migrationCompleted: options.migrationCompleted === true
+    }).config;
+    const after = validateLarkBotReactionTriggerConfigInput(input, before);
+    const updatedBot: StoredLarkConfig = {
+      ...current,
+      revision: randomUUID(),
+      reactionTrigger: after
+    };
+    const nextConfigs = configs.map((item, idx) => (idx === index ? updatedBot : item));
+    if (await writeConfigState(repository, raw, nextConfigs)) {
+      return { configs: nextConfigs, bot: updatedBot, before, after };
+    }
+  }
+  throw new LarkServiceError('LARK_CONFIG_CONFLICT', '表情触发配置正在被并发更新，请重试', 409);
+}
+
+/** 原子 CAS 批量动作：将某个机器人（或指定规则）的表情触发设置复制/应用到全部或指定机器人（Issue #159）。 */
+export async function applyReactionTriggerToBots(
+  repository: ConfigRepository | undefined,
+  input: {
+    sourceAppId?: string;
+    reactionTrigger?: LarkBotReactionTriggerConfigInput;
+    targetAppIds?: string[];
+    legacyAvatarConfig?: LegacyAvatarReactionConfigLike | null;
+    migrationCompleted?: boolean;
+  }
+): Promise<{
+  configs: StoredLarkConfig[];
+  updatedAppIds: string[];
+  appliedConfig: LarkBotReactionTriggerConfig;
+}> {
+  if (!repository) throw new LarkServiceError('LARK_CONFIG_STORAGE_UNAVAILABLE', 'Lark configuration storage is unavailable', 503);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const { raw, configs } = await readLarkConfigState(repository);
+    if (configs.length === 0) {
+      throw new LarkServiceError('LARK_BOT_NOT_FOUND', '尚未配置任何飞书机器人', 404);
+    }
+    const sourceAppId = input.sourceAppId?.trim();
+    const sourceBot = sourceAppId ? configs.find(item => item.appId === sourceAppId) : undefined;
+    if (sourceAppId && !sourceBot) {
+      throw new LarkServiceError('LARK_BOT_NOT_FOUND', `Unknown source Lark bot: ${sourceAppId}`, 404);
+    }
+    const sourceBase = sourceBot
+      ? resolveEffectiveBotReactionTriggerConfig(sourceBot, input.legacyAvatarConfig, {
+          migrationCompleted: input.migrationCompleted === true
+        }).config
+      : defaultLarkBotReactionTriggerConfig;
+    const appliedConfig = input.reactionTrigger !== undefined
+      ? validateLarkBotReactionTriggerConfigInput(input.reactionTrigger, sourceBase)
+      : normalizeLarkBotReactionTriggerConfig(sourceBase);
+
+    const requestedTargets = Array.isArray(input.targetAppIds) && input.targetAppIds.length > 0
+      ? new Set(input.targetAppIds.map(id => id.trim()).filter(Boolean))
+      : undefined;
+    const updatedAppIds: string[] = [];
+    const nextConfigs = configs.map(bot => {
+      if (requestedTargets && !requestedTargets.has(bot.appId)) return bot;
+      updatedAppIds.push(bot.appId);
+      return {
+        ...bot,
+        revision: randomUUID(),
+        reactionTrigger: { ...appliedConfig, emojis: [...appliedConfig.emojis] }
+      };
+    });
+    if (updatedAppIds.length === 0) {
+      throw new LarkServiceError('LARK_BOT_NOT_FOUND', '未找到可应用的目标飞书机器人', 404);
+    }
+    if (await writeConfigState(repository, raw, nextConfigs)) {
+      return { configs: nextConfigs, updatedAppIds, appliedConfig };
+    }
+  }
+  throw new LarkServiceError('LARK_CONFIG_CONFLICT', '表情触发配置正在被并发更新，请重试', 409);
 }

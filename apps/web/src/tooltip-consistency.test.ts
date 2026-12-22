@@ -56,6 +56,7 @@ const files = [
   'AutoUpdateSettingsPanel.tsx',
   'LarkConfigPanel.tsx',
   'LarkReactionTriggerPanel.tsx',
+  'LarkListenerPipelinePanel.tsx',
   'LarkWatchWizard.tsx',
   'LarkWatchDialog.tsx',
   'LarkWatchTestPanel.tsx',

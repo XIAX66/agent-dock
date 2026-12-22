@@ -359,10 +359,44 @@ export interface LarkReactionBotCoverage {
   listening: boolean;
   activeListening: boolean;
   reactionResponseEnabled: boolean;
+  /** 本机器人是否开启表情触发任务（#159 机器人维度）。 */
+  reactionTriggerEnabled?: boolean;
+  /** 本机器人已配置的触发表情列表（#159）。 */
+  reactionTriggerEmojis?: string[];
+  /** 本机器人配置的触发路由（#159）。 */
+  reactionTriggerRoute?: LarkReactionRoute;
+  /** 本机器人是否开启结果回发飞书（#159）。 */
+  reactionReplyEnabled?: boolean;
+  /** 本机器人表情触发配置来源：bot | legacy_fallback | default。 */
+  reactionTriggerSource?: 'bot' | 'legacy_fallback' | 'default';
+  /** WS 长连接当前状态：online | connecting | offline | disabled。 */
+  wsState?: 'online' | 'connecting' | 'offline' | 'disabled';
+  /** 事件订阅与读消息权限研判：ready | permission_denied | unknown。 */
+  permissionState?: 'ready' | 'permission_denied' | 'unknown';
+  /** 该机器人最近一次表情事件摘要（含忽略/失败原因）。 */
+  lastEvent?: {
+    at: string;
+    messageId: string;
+    emojiType: string;
+    outcome: string;
+    detail?: string;
+  };
   bound: boolean;
   chatCount?: number;
   chats?: Array<{ chatId: string; name?: string }>;
   chatListError?: string;
+}
+
+export interface LarkReactionBotRuntimeContext {
+  appId?: string;
+  agentId?: string;
+  workspace?: string;
+  model?: string;
+  reasoningEffort?: string;
+  replyEnabled?: boolean;
+  replyMode?: LarkReactionReplyMode;
+  sessionScope?: LarkReactionSessionScope;
+  sourceMode?: 'bot' | 'legacy';
 }
 
 export interface LarkReactionSourceStatus {
@@ -518,6 +552,9 @@ interface ReactionArbitrationCandidate {
   botName?: string;
   port: LarkReactionPort;
   message: LarkReactionMessage;
+  decision: { key: string; emoji: string; route: LarkReactionRoute };
+  multiBotMode: LarkReactionMultiBotMode;
+  botContext?: LarkReactionBotRuntimeContext;
   resolve: (result: LarkReactionHandleResult) => void;
 }
 
@@ -3651,6 +3688,12 @@ export class LarkAvatarService {
       botPriorityOrder?: string[];
       /** 本机已知全部机器人 ID（appId + botOpenId）集合，辅助识别机器人消息。 */
       knownBotIds?: ReadonlySet<string>;
+      /** 机器人维度表情触发配置（#159）：传入后以该机器人自身配置为最高事实来源，不依赖个人分身状态。 */
+      botSettings?: LarkReactionTriggerSettings & { replyEnabled?: boolean; replyMode?: LarkReactionReplyMode };
+      /** 机器人维度独立会话与回复运行时参数（#159）。 */
+      botRuntime?: Omit<LarkReactionBotRuntimeContext, 'appId' | 'replyEnabled' | 'replyMode' | 'sessionScope' | 'sourceMode'>;
+      /** 显式标明配置来源：bot（机器人独立配置）或 legacy（旧分身全局兼容回退）。 */
+      sourceMode?: 'bot' | 'legacy';
     } = {}
   ): Promise<LarkReactionHandleResult> {
     const at = this.clock().toISOString();
@@ -3666,11 +3709,29 @@ export class LarkAvatarService {
     };
 
     const state = this.store.getState();
-    if (!state) return finish({ ok: false, action: 'ignore', reason: 'not_connected' }, 'ignored:not_connected');
-    const settings = reactionSettings(state.config);
+    const isBotDimension = Boolean(options.botSettings && options.sourceMode !== 'legacy');
+    if (!state && !options.botSettings) {
+      return finish({ ok: false, action: 'ignore', reason: 'not_connected' }, 'ignored:not_connected');
+    }
+    const settings: LarkReactionTriggerSettings = options.botSettings
+      ? options.botSettings
+      : reactionSettings(state!.config);
+    const botContext: LarkReactionBotRuntimeContext | undefined = options.botSettings
+      ? {
+          ...(appId ? { appId } : {}),
+          ...(options.botRuntime?.agentId ? { agentId: options.botRuntime.agentId } : {}),
+          ...(options.botRuntime?.workspace ? { workspace: options.botRuntime.workspace } : {}),
+          ...(options.botRuntime?.model ? { model: options.botRuntime.model } : {}),
+          ...(options.botRuntime?.reasoningEffort ? { reasoningEffort: options.botRuntime.reasoningEffort } : {}),
+          replyEnabled: options.botSettings.replyEnabled === true,
+          replyMode: options.botSettings.replyMode === 'thread' ? 'thread' : 'reply',
+          sessionScope: sessionScopeFromUnknown(options.botSettings.sessionScope) ?? 'chat',
+          sourceMode: isBotDimension ? 'bot' : 'legacy'
+        }
+      : undefined;
 
-    // 显式绑定监听机器人过滤（#103）：非绑定 Bot 在抢锁前直接跳过，避免身份漂移与随机抢锁。
-    if (appId && !isBotBoundForReaction(appId, settings.botAppIds)) {
+    // 显式绑定监听机器人过滤（#103 兼容路径）：仅在旧全局绑定策略存在 botAppIds 时生效。
+    if (!isBotDimension && appId && !isBotBoundForReaction(appId, settings.botAppIds)) {
       return finish(
         { ok: false, action: 'ignore', reason: 'bot_not_bound', detail: `bound:${settings.botAppIds?.join(',') ?? ''}` },
         'ignored:bot_not_bound',
@@ -3678,8 +3739,8 @@ export class LarkAvatarService {
       );
     }
 
-    // 「暂停监听」对所有飞书触发生效：既没有 WebSocket，也不应该由机器人事件绕过。
-    if (state.config.listening === false) {
+    // 「暂停监听」在旧版分身全局模式下阻断；机器人维度模式由各机器人自身 `listening` 开关独立控制。
+    if (!isBotDimension && state?.config.listening === false) {
       this.recordIgnoredReaction(event, settings, matchReactionTriggerEmoji(event.emojiType, settings) ?? '', 'listening_paused');
       return finish({ ok: false, action: 'ignore', reason: 'listening_paused' }, 'ignored:listening_paused');
     }
@@ -3858,9 +3919,9 @@ export class LarkAvatarService {
       );
     }
 
-    // OpenAPI 事件给的是 oc_* chat_id；设置页白名单用网页网关的数字 id。
+    // OpenAPI 事件给的是 oc_* chat_id；旧版分身白名单仅在非机器人维度回退模式下生效。
     const listenChatIds = [message.chatId, message.webChatId].filter((id): id is string => Boolean(id));
-    if (state.config.listenChats.length && !listenChatIds.some(id => state.config.listenChats.includes(id))) {
+    if (!isBotDimension && state?.config.listenChats.length && !listenChatIds.some(id => state.config.listenChats.includes(id))) {
       this.notifyArbitrationSkip(bucketKey, appId);
       this.recordIgnoredReaction(event, settings, decision.emoji, 'chat_not_listened');
       return finish({ ok: false, action: 'ignore', reason: 'chat_not_listened' }, 'ignored:chat_not_listened', {
@@ -3878,6 +3939,7 @@ export class LarkAvatarService {
         port,
         appId,
         botName,
+        botContext,
         at
       });
     }
@@ -3894,7 +3956,10 @@ export class LarkAvatarService {
         appId: appId!,
         ...(botName ? { botName } : {}),
         port,
-        message
+        message,
+        decision,
+        multiBotMode: multiBotModeFromUnknown(settings.multiBotMode) ?? 'ask',
+        ...(botContext ? { botContext } : {})
       }
     });
   }
@@ -3924,7 +3989,7 @@ export class LarkAvatarService {
     bucketKey: string;
     expectedAppIds: string[];
     priorityOrder: string[];
-    state: LarkAvatarState;
+    state: LarkAvatarState | undefined;
     event: LarkReactionEvent;
     decision: { key: string; emoji: string; route: LarkReactionRoute };
     candidate?: Omit<ReactionArbitrationCandidate, 'resolve'>;
@@ -3977,7 +4042,7 @@ export class LarkAvatarService {
 
   private async settleReactionArbitration(
     bucket: ReactionArbitrationBucket,
-    state: LarkAvatarState,
+    state: LarkAvatarState | undefined,
     event: LarkReactionEvent,
     decision: { key: string; emoji: string; route: LarkReactionRoute }
   ): Promise<void> {
@@ -4034,31 +4099,36 @@ export class LarkAvatarService {
       const result = await this.executeQualifiedReaction({
         state,
         event,
-        decision,
+        decision: sole.decision,
         message: sole.message,
         port: sole.port,
         appId: sole.appId,
         botName: sole.botName,
+        botContext: sole.botContext,
         at
       });
       sole.resolve(result);
       return;
     }
 
-    const multiBotMode = multiBotModeFromUnknown(state.config.reactionTriggerMultiBotMode) ?? 'ask';
     const winner = candidates[0]!;
     const losers = candidates.slice(1);
+    const multiBotMode = winner.multiBotMode
+      ?? multiBotModeFromUnknown(state?.config.reactionTriggerMultiBotMode)
+      ?? 'ask';
+    const winnerDecision = winner.decision;
 
     if (multiBotMode === 'first') {
       const winnerLabel = winner.botName || winner.appId;
       const result = await this.executeQualifiedReaction({
         state,
         event,
-        decision,
+        decision: winnerDecision,
         message: winner.message,
         port: winner.port,
         appId: winner.appId,
         botName: winner.botName,
+        botContext: winner.botContext,
         at
       });
       winner.resolve(result);
@@ -4071,7 +4141,7 @@ export class LarkAvatarService {
         };
         this.recordReactionDiagnostic(event, loser.appId, loser.botName, at, 'ignored:arbitrated_other_bot', {
           chatId: loser.message.chatId,
-          route: decision.route,
+          route: loser.decision.route,
           detail: `已由「${winnerLabel}」按优先级承接`
         });
         loser.resolve(loserResult);
@@ -4080,7 +4150,7 @@ export class LarkAvatarService {
     }
 
     // multiBotMode === 'ask'：由首位候选发送一张轻量机器人选择卡，避免多个机器人同时抢答。
-    const claimed = this.claimTriggerForExecution(decision, event, winner.appId);
+    const claimed = this.claimTriggerForExecution(winnerDecision, event, winner.appId);
     if (claimed !== 'claimed') {
       const result: LarkReactionHandleResult = claimed === 'dispatch_uncertain'
         ? { ok: false, action: 'failed', reason: 'dispatch_uncertain' }
@@ -4089,26 +4159,26 @@ export class LarkAvatarService {
       for (const candidate of candidates) {
         this.recordReactionDiagnostic(event, candidate.appId, candidate.botName, at, outcome, {
           chatId: candidate.message.chatId,
-          route: decision.route
+          route: candidate.decision.route
         });
         candidate.resolve(result);
       }
       return;
     }
 
-    const { context, contextWarning } = await this.loadReactionContext(winner.port, winner.message, state.config.contextMessages);
+    const { context, contextWarning } = await this.loadReactionContext(winner.port, winner.message, state?.config.contextMessages ?? 10);
     if (!winner.port.sendAskCard) {
-      const failed = this.failReaction(decision.key, 'ask_card_failed', '事件来源不支持发送机器人选择卡片');
+      const failed = this.failReaction(winnerDecision.key, 'ask_card_failed', '事件来源不支持发送机器人选择卡片');
       this.recordReactionDiagnostic(event, winner.appId, winner.botName, at, 'failed:ask_card_failed', {
         detail: failed.detail,
         chatId: winner.message.chatId,
-        route: decision.route
+        route: winnerDecision.route
       });
       winner.resolve(failed);
       for (const loser of losers) {
         this.recordReactionDiagnostic(event, loser.appId, loser.botName, at, 'ignored:arbitrated_other_bot', {
           chatId: loser.message.chatId,
-          route: decision.route
+          route: loser.decision.route
         });
         loser.resolve({ ok: false, action: 'ignore', reason: 'arbitrated_other_bot' });
       }
@@ -4122,18 +4192,24 @@ export class LarkAvatarService {
       appId: item.appId,
       ...(item.botName ? { name: item.botName } : {})
     }));
+    const candidateContexts: Record<string, LarkReactionBotRuntimeContext> = {};
+    for (const item of candidates) {
+      if (item.botContext) candidateContexts[item.appId] = item.botContext;
+    }
+    const allSameNonAskRoute = candidates.every(item => item.decision.route === winnerDecision.route && item.decision.route !== 'ask');
+    const cardDefaultRoute: LarkReactionRoute = allSameNonAskRoute ? winnerDecision.route : 'ask';
     try {
       const card = await winner.port.sendAskCard({
         chatId: winner.message.chatId,
         replyTo: winner.message.messageId,
-        triggerId: decision.key,
-        emoji: decision.emoji,
+        triggerId: winnerDecision.key,
+        emoji: winnerDecision.emoji,
         summary: reactionSummary(winner.message),
         ...(mentionOpenId ? { mentionOpenId } : {}),
         candidates: candidateBots,
-        defaultRoute: decision.route
+        defaultRoute: cardDefaultRoute
       });
-      this.store.updateReactionTrigger(decision.key, {
+      this.store.updateReactionTrigger(winnerDecision.key, {
         state: 'awaiting_route',
         payload: {
           message: winner.message,
@@ -4142,7 +4218,8 @@ export class LarkAvatarService {
           askCardAppId: winner.appId,
           appId: winner.appId,
           candidateBots,
-          defaultRoute: decision.route,
+          ...(Object.keys(candidateContexts).length ? { candidateContexts } : {}),
+          defaultRoute: cardDefaultRoute,
           ...(mentionOpenId ? { mentionOpenId } : {}),
           ...(contextWarning ? { contextWarning } : {})
         },
@@ -4150,31 +4227,31 @@ export class LarkAvatarService {
       });
       this.recordReactionDiagnostic(event, winner.appId, winner.botName, at, 'awaiting_route:bot_select', {
         chatId: winner.message.chatId,
-        route: decision.route,
+        route: cardDefaultRoute,
         detail: `等待在 ${candidateBots.length} 个机器人中选择`
       });
       winner.resolve({ ok: true, action: 'awaiting_route' });
       for (const loser of losers) {
         this.recordReactionDiagnostic(event, loser.appId, loser.botName, at, 'ignored:arbitrated_other_bot', {
           chatId: loser.message.chatId,
-          route: decision.route,
+          route: loser.decision.route,
           detail: '等待机器人选择卡片确认'
         });
         loser.resolve({ ok: false, action: 'ignore', reason: 'arbitrated_other_bot', detail: 'awaiting_bot_selection' });
       }
     } catch (error) {
       const detail = errorText(error);
-      const failed = this.failReaction(decision.key, 'ask_card_failed', detail);
+      const failed = this.failReaction(winnerDecision.key, 'ask_card_failed', detail);
       this.recordReactionDiagnostic(event, winner.appId, winner.botName, at, 'failed:ask_card_failed', {
         detail,
         chatId: winner.message.chatId,
-        route: decision.route
+        route: winnerDecision.route
       });
       winner.resolve(failed);
       for (const loser of losers) {
         this.recordReactionDiagnostic(event, loser.appId, loser.botName, at, 'ignored:arbitrated_other_bot', {
           chatId: loser.message.chatId,
-          route: decision.route
+          route: loser.decision.route
         });
         loser.resolve({ ok: false, action: 'ignore', reason: 'arbitrated_other_bot' });
       }
@@ -4205,16 +4282,17 @@ export class LarkAvatarService {
   }
 
   private async executeQualifiedReaction(input: {
-    state: LarkAvatarState;
+    state: LarkAvatarState | undefined;
     event: LarkReactionEvent;
     decision: { key: string; emoji: string; route: LarkReactionRoute };
     message: LarkReactionMessage;
     port: LarkReactionPort;
     appId?: string;
     botName?: string;
+    botContext?: LarkReactionBotRuntimeContext;
     at: string;
   }): Promise<LarkReactionHandleResult> {
-    const { state, event, decision, message, port, appId, botName, at } = input;
+    const { state, event, decision, message, port, appId, botName, botContext, at } = input;
     const finish = (
       result: LarkReactionHandleResult,
       outcome: string,
@@ -4239,7 +4317,7 @@ export class LarkAvatarService {
       });
     }
 
-    const { context, contextWarning } = await this.loadReactionContext(port, message, state.config.contextMessages);
+    const { context, contextWarning } = await this.loadReactionContext(port, message, state?.config.contextMessages ?? 10);
 
     if (decision.route === 'ask') {
       if (!port.sendAskCard) {
@@ -4267,6 +4345,7 @@ export class LarkAvatarService {
             askCardMessageId: card.messageId,
             ...(mentionOpenId ? { mentionOpenId } : {}),
             ...(appId ? { appId, askCardAppId: appId } : {}),
+            ...(botContext ? { botContext } : {}),
             ...(contextWarning ? { contextWarning } : {})
           },
           updatedAt: this.clock().toISOString()
@@ -4294,7 +4373,8 @@ export class LarkAvatarService {
         message,
         context,
         triggerKey: decision.key,
-        port
+        port,
+        botContext
       });
       this.store.updateReactionTrigger(decision.key, {
         state: 'dispatched',
@@ -4336,6 +4416,8 @@ export class LarkAvatarService {
     port?: LarkReactionPort;
     /** 重启后按指定 appId 重建反应端口的回调。 */
     resolvePort?(appId: string): Promise<LarkReactionPort | undefined>;
+    /** 按目标机器人 appId 读取最新机器人维度运行时参数（回复开关、会话粒度与默认 Agent）。 */
+    resolveBotContext?(appId: string): Promise<LarkReactionBotRuntimeContext | undefined>;
   }): Promise<{ type: 'success' | 'warning' | 'error'; content: string } | undefined> {
     let parsed = input.value;
     if (typeof parsed === 'string') {
@@ -4433,6 +4515,18 @@ export class LarkAvatarService {
       this.reactionPorts.set(dispatchAppId, dispatchPort);
     }
 
+    const candidateContexts = trigger.payload.candidateContexts && typeof trigger.payload.candidateContexts === 'object'
+      ? trigger.payload.candidateContexts as Record<string, LarkReactionBotRuntimeContext>
+      : undefined;
+    const storedBotContext = (dispatchAppId ? candidateContexts?.[dispatchAppId] : undefined)
+      ?? (trigger.payload.botContext && typeof trigger.payload.botContext === 'object'
+        ? trigger.payload.botContext as LarkReactionBotRuntimeContext
+        : undefined);
+    const liveBotContext = dispatchAppId && input.resolveBotContext
+      ? await input.resolveBotContext(dispatchAppId).catch(() => undefined)
+      : undefined;
+    const effectiveBotContext = liveBotContext ?? storedBotContext;
+
     try {
       const dispatched = await this.dispatchReaction({
         route: route!,
@@ -4440,7 +4534,8 @@ export class LarkAvatarService {
         message: message!,
         context,
         triggerKey: triggerId,
-        port: dispatchPort
+        port: dispatchPort,
+        botContext: effectiveBotContext
       });
       this.store.updateReactionTrigger(triggerId, {
         state: 'dispatched',
@@ -4523,6 +4618,40 @@ export class LarkAvatarService {
     return trimmed ? this.sentReplyMessages.get(trimmed) : undefined;
   }
 
+  /** 查找某个机器人最近一次收到的表情诊断事件（供独立监听链路面板按 bot 展示）。 */
+  lastReactionEventForBot(appId: string): {
+    at: string;
+    messageId: string;
+    emojiType: string;
+    outcome: string;
+    detail?: string;
+  } | undefined {
+    const clean = appId.trim();
+    if (!clean) return undefined;
+    for (const item of this.recentReactionEvents) {
+      const attempt = item.appAttempts?.find(entry => entry.appId === clean);
+      if (attempt) {
+        return {
+          at: attempt.at || item.at,
+          messageId: item.messageId,
+          emojiType: item.emojiType,
+          outcome: attempt.outcome,
+          ...(attempt.detail ? { detail: attempt.detail } : {})
+        };
+      }
+      if (item.appId === clean) {
+        return {
+          at: item.at,
+          messageId: item.messageId,
+          emojiType: item.emojiType,
+          outcome: item.outcome,
+          ...(item.detail ? { detail: item.detail } : {})
+        };
+      }
+    }
+    return undefined;
+  }
+
   /** 设置页/CLI 的排障入口：最近一次事件（含跳过原因与各应用明细）+ 最近账本。 */
   reactionDiagnostics(limit = 10): LarkReactionDiagnostics {
     // 账本 payload 里存了消息正文和最近上下文：诊断接口是给排障卡用的，
@@ -4598,13 +4727,20 @@ export class LarkAvatarService {
     /** 稳定幂等键：崩溃后重投也不会重复派发同一轮。 */
     triggerKey?: string;
     port?: LarkReactionPort;
+    botContext?: LarkReactionBotRuntimeContext;
   }): Promise<{ sessionId?: string; taskId?: string; reply?: LarkReactionReplyMode }> {
     const state = this.store.getState();
+    const replyEnabled = input.botContext?.replyEnabled !== undefined
+      ? input.botContext.replyEnabled
+      : Boolean(state?.config.reactionReplyEnabled);
+    const replyMode: LarkReactionReplyMode = input.botContext?.replyMode
+      ?? state?.config.reactionReplyMode
+      ?? 'reply';
     // 派发时定下是否回复和回复方式：同步确认具备发送端口与订阅能力，保证 prompt 承诺与实际交付一致。
     let reply: LarkReactionReplyMode | undefined;
-    if (state?.config.reactionReplyEnabled) {
+    if (replyEnabled) {
       if (input.port?.replyText && this.runtime.subscribe) {
-        reply = state.config.reactionReplyMode;
+        reply = replyMode;
       } else {
         this.log.warn(
           `飞书表情触发已开启「回复发回飞书」，但当前无可用发送端口或运行时订阅，已降级为不自动回复（messageId=${input.message.messageId}）`
@@ -4644,7 +4780,7 @@ export class LarkAvatarService {
       }
     }
     if (input.route === 'independent') {
-      const sessionId = await this.reactionSessionFor(input.message);
+      const sessionId = await this.reactionSessionFor(input.message, input.botContext);
       const watcher = reply && input.port
         ? this.armReactionReply({ sessionId, message: input.message, reply, port: input.port })
         : undefined;
@@ -4752,13 +4888,19 @@ export class LarkAvatarService {
     };
   }
 
-  private async reactionSessionFor(message: LarkReactionMessage): Promise<string> {
+  private async reactionSessionFor(
+    message: LarkReactionMessage,
+    botContext?: LarkReactionBotRuntimeContext
+  ): Promise<string> {
     const state = this.store.getState();
     const config = state?.config;
-    const agentId = config?.agentId || this.agentId;
-    const cwd = config?.workspace || this.workspace;
-    const scope = sessionScopeFromUnknown(config?.reactionSessionScope) ?? 'chat';
-    const sourceId = reactionSessionSourceId(message, scope, isTopicMessage(message, message.chatType));
+    const agentId = botContext?.agentId || config?.agentId || this.agentId;
+    const cwd = botContext?.workspace || config?.workspace || this.workspace;
+    const model = botContext?.model || config?.model || '';
+    const reasoningEffort = botContext?.reasoningEffort || config?.reasoningEffort || '';
+    const scope = sessionScopeFromUnknown(botContext?.sessionScope ?? config?.reactionSessionScope) ?? 'chat';
+    const scopeAppId = botContext?.sourceMode === 'bot' ? botContext.appId : undefined;
+    const sourceId = reactionSessionSourceId(message, scope, isTopicMessage(message, message.chatType), scopeAppId);
     if (this.runtime.listSessions) {
       const sessions = await this.runtime.listSessions();
       const existing = [...sessions].reverse().find(session =>
@@ -4772,8 +4914,8 @@ export class LarkAvatarService {
     const created = await this.runtime.start({
       agentId,
       cwd,
-      ...(config?.model ? { model: config.model } : {}),
-      ...(config?.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
+      ...(model ? { model } : {}),
+      ...(reasoningEffort ? { reasoningEffort } : {}),
       source: 'lark-avatar-reaction',
       sourceId,
       systemPrompt: [
