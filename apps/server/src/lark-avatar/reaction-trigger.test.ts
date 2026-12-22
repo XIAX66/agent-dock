@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { larkReactionEmojiOptions } from '@agent-dock/agent-dock-shared';
 import {
   buildReactionPrompt,
+  configuredReactionEmojis,
   evaluateReactionMessageTarget,
   evaluateReactionTrigger,
   isBotAuthoredMessage,
   isBotBoundForReaction,
   isMessageFromBot,
   isReactionTriggerId,
+  legacyReactionTriggerKey,
+  matchReactionTriggerEmoji,
   normalizeReactionEmoji,
   reactionSessionSourceId,
   reactionSummary,
@@ -89,20 +92,57 @@ describe('evaluateReactionTrigger', () => {
     })).toMatchObject({ action: 'trigger' });
   });
 
-  it('returns the configured route and a stable dedupe key', () => {
+  it('returns the configured route and a stable cross-emoji dedupe key (#148)', () => {
     const decision = evaluateReactionTrigger({ settings: { ...settings, route: 'main' }, event });
     expect(decision).toMatchObject({ action: 'trigger', route: 'main', emoji: 'THUMBSUP' });
     if (decision.action !== 'trigger') throw new Error('expected trigger');
-    expect(decision.key).toBe(reactionTriggerKey({ messageId: 'om_1', operatorId: 'ou_me', emoji: 'THUMBSUP' }));
+    expect(decision.key).toBe(reactionTriggerKey({ messageId: 'om_1', operatorId: 'ou_me' }));
     // 卡片 uuid / trigger_id 直接用这个 key：必须短、无 NUL、可安全放进 50 字符的飞书限制。
     expect(decision.key).toMatch(/^[A-Za-z0-9_-]{24}$/);
     expect(decision.key).not.toContain('\u0000');
     expect(decision.key.length).toBeLessThanOrEqual(32);
     expect(isReactionTriggerId(decision.key)).toBe(true);
-    // 同一输入稳定，不同 emoji/操作人必须不同。
+    // 同一消息+同一操作人跨表情复用同一个去重 key；不同操作人或不同消息必须不同。
     expect(reactionTriggerKey({ messageId: 'om_1', operatorId: 'ou_me', emoji: 'THUMBSUP' })).toBe(decision.key);
-    expect(reactionTriggerKey({ messageId: 'om_1', operatorId: 'ou_me', emoji: 'OK' })).not.toBe(decision.key);
+    expect(reactionTriggerKey({ messageId: 'om_1', operatorId: 'ou_me', emoji: 'OK' })).toBe(decision.key);
     expect(reactionTriggerKey({ messageId: 'om_1', operatorId: 'ou_other', emoji: 'THUMBSUP' })).not.toBe(decision.key);
+    expect(reactionTriggerKey({ messageId: 'om_2', operatorId: 'ou_me', emoji: 'THUMBSUP' })).not.toBe(decision.key);
+    // 旧版带 emoji 键与新版键可区分（用于升级兼容逻辑）。
+    expect(legacyReactionTriggerKey({ messageId: 'om_1', operatorId: 'ou_me', emoji: 'THUMBSUP' })).not.toBe(decision.key);
+  });
+
+  it('matches any configured emoji in multi-select mode and respects explicit empty lists (#148)', () => {
+    const multiSettings = {
+      enabled: true,
+      emoji: 'DONE',
+      emojis: ['DONE', 'OK', 'Legacy_Code'],
+      route: 'main' as const,
+      ignoreBots: true
+    };
+    expect(configuredReactionEmojis(multiSettings)).toEqual(['DONE', 'OK', 'Legacy_Code']);
+    expect(configuredReactionEmojis({ emoji: 'THUMBSUP' })).toEqual(['THUMBSUP']);
+    expect(configuredReactionEmojis({ emoji: 'THUMBSUP', emojis: [] })).toEqual([]);
+    expect(matchReactionTriggerEmoji('👌', multiSettings)).toBe('OK');
+
+    const okHit = evaluateReactionTrigger({ settings: multiSettings, event: { ...event, emojiType: 'OK' } });
+    const colonOkHit = evaluateReactionTrigger({ settings: multiSettings, event: { ...event, emojiType: ':ok:' } });
+    const unicodeOkHit = evaluateReactionTrigger({ settings: multiSettings, event: { ...event, emojiType: '👌' } });
+    const doneHit = evaluateReactionTrigger({ settings: multiSettings, event: { ...event, emojiType: 'done' } });
+    const customHit = evaluateReactionTrigger({ settings: multiSettings, event: { ...event, emojiType: 'legacy_code' } });
+
+    expect(okHit).toMatchObject({ action: 'trigger', emoji: 'OK', route: 'main' });
+    expect(colonOkHit).toMatchObject({ action: 'trigger', emoji: 'OK', route: 'main' });
+    expect(unicodeOkHit).toMatchObject({ action: 'trigger', emoji: 'OK', route: 'main' });
+    expect(doneHit).toMatchObject({ action: 'trigger', emoji: 'DONE', route: 'main' });
+    expect(customHit).toMatchObject({ action: 'trigger', emoji: 'Legacy_Code', route: 'main' });
+    // 同一人同一消息不同命中表情产出同一去重键。
+    if (okHit.action !== 'trigger' || doneHit.action !== 'trigger') throw new Error('expected triggers');
+    expect(okHit.key).toBe(doneHit.key);
+
+    expect(evaluateReactionTrigger({ settings: multiSettings, event: { ...event, emojiType: 'SMILE' } }))
+      .toMatchObject({ action: 'ignore', reason: 'emoji_mismatch' });
+    expect(evaluateReactionTrigger({ settings: { ...multiSettings, emojis: [] }, event: { ...event, emojiType: 'DONE' } }))
+      .toMatchObject({ action: 'ignore', reason: 'emoji_not_configured' });
   });
 });
 

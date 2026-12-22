@@ -6,7 +6,7 @@ function getIgnoredLabels(locale: Locale): Record<string, string> {
   return {
     disabled: bi('表情触发未启用', 'Reaction trigger disabled', locale),
     emoji_not_configured: bi('未配置触发 emoji', 'Trigger emoji not configured', locale),
-    emoji_mismatch: bi('emoji 与配置不匹配', 'Emoji does not match configured trigger', locale),
+    emoji_mismatch: bi('不在已配置的触发表情列表内', 'Emoji is not in configured trigger list', locale),
     self_reaction: bi('替身自己加的反馈表情', 'Feedback reaction added by avatar itself', locale),
     bot_reaction: bi('机器人/应用添加的表情', 'Reaction added by a bot/app', locale),
     bot_not_bound: bi('非绑定监听机器人，已忽略', 'Ignored: bot is not bound for reaction trigger', locale),

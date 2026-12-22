@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
+import { resolveLarkReactionTriggerEmojis } from '@agent-dock/agent-dock-shared';
 import { callDaemon, DaemonCallError, requireDaemon } from '../session-cli.js';
 import {
   LarkAvatarCardError,
@@ -540,7 +541,7 @@ export interface LarkAvatarConfigSetCliOptions extends LarkAvatarCommonCliOption
   noEmojiReactions?: boolean;
   messageRoute?: string;
   reactionTrigger?: string;
-  reactionEmoji?: string;
+  reactionEmoji?: string | string[];
   reactionRoute?: string;
   reactionIgnoreBots?: boolean;
   noReactionIgnoreBots?: boolean;
@@ -610,11 +611,26 @@ export async function runLarkAvatarStatus(options: LarkAvatarCommonCliOptions = 
   return `${lines.join('\n')}\n`;
 }
 
-export async function runLarkAvatarConfigShow(options: LarkAvatarCommonCliOptions = {}): Promise<string> {
-  const record = await callDaemon<Record<string, unknown> | null>(requireDaemon(options.daemonDir), '/api/lark-avatar/config', 'GET');
-  if (options.json) return `${JSON.stringify({ ok: true, state: record }, null, 2)}\n`;
+export function parseReactionEmojiCliOption(input: string | string[]): string[] {
+  const rawItems = Array.isArray(input) ? input : [input];
+  const emojis: string[] = [];
+  for (const item of rawItems) {
+    for (const part of item.split(/[,，]/)) {
+      const trimmed = part.trim();
+      if (trimmed) emojis.push(trimmed);
+    }
+  }
+  return emojis;
+}
+
+export function formatLarkAvatarConfigSummary(record: Record<string, unknown> | null): string {
   if (!record) return '尚未配置 AI 飞书替身。\n';
   const cfg = (record.config ?? {}) as Record<string, unknown>;
+  const reactionEmojis = resolveLarkReactionTriggerEmojis({
+    reactionTriggerEmojis: cfg.reactionTriggerEmojis,
+    reactionTriggerEmoji: cfg.reactionTriggerEmoji
+  });
+  const emojiSummary = reactionEmojis.length ? reactionEmojis.join(', ') : '未设置';
   const lines = [
     `区域：${String(cfg.region ?? 'feishu')}  状态：${String(record.state ?? 'disconnected')}  监听：${cfg.listening ? '开启' : '暂停'}`,
     `回复转发策略：${REPLY_FORWARD_LABELS[String(cfg.replyForwardMode ?? 'final_only')] ?? String(cfg.replyForwardMode)}`,
@@ -622,10 +638,16 @@ export async function runLarkAvatarConfigShow(options: LarkAvatarCommonCliOption
     `消息路由：${cfg.messageRoute === 'main' ? '主会话' : '独立替身会话'}`,
     `上下文：最近 ${String(cfg.contextMessages ?? 12)} 条（范围=${String(cfg.contextScope ?? 'anchor')}）`,
     `记录保留：上限 ${Number(cfg.inboxMaxItems ?? 60) === 0 ? '不限制' : `${String(cfg.inboxMaxItems)} 条`} · 提醒阈值 ${Number(cfg.inboxCleanupWarnThreshold ?? 200) === 0 ? '关闭' : `${String(cfg.inboxCleanupWarnThreshold)} 条`}`,
-    `表情触发：${cfg.reactionTriggerEnabled ? `开启（emoji=${String(cfg.reactionTriggerEmoji ?? 'OK')} · 路由=${String(cfg.reactionTriggerRoute ?? 'main')} · 复用=${String(cfg.reactionSessionScope ?? 'chat')} · 绑定Bot=${Array.isArray(cfg.reactionTriggerBotAppIds) && cfg.reactionTriggerBotAppIds.length ? cfg.reactionTriggerBotAppIds.join(',') : '自动全部'} · 范围=${String(cfg.reactionTriggerTargetScope ?? 'all_messages')} · 隐式定向=${cfg.reactionTriggerDirected === false ? '关' : '开'} · 多机仲裁=${String(cfg.reactionTriggerMultiBotMode ?? 'ask')}）` : '关闭'}`,
+    `表情触发：${cfg.reactionTriggerEnabled ? `开启（emoji=${emojiSummary} · 路由=${String(cfg.reactionTriggerRoute ?? 'main')} · 复用=${String(cfg.reactionSessionScope ?? 'chat')} · 绑定Bot=${Array.isArray(cfg.reactionTriggerBotAppIds) && cfg.reactionTriggerBotAppIds.length ? cfg.reactionTriggerBotAppIds.join(',') : '自动全部'} · 范围=${String(cfg.reactionTriggerTargetScope ?? 'all_messages')} · 隐式定向=${cfg.reactionTriggerDirected === false ? '关' : '开'} · 多机仲裁=${String(cfg.reactionTriggerMultiBotMode ?? 'ask')}）` : '关闭'}`,
     `执行器：Agent=${String(cfg.agentId || '默认')}  Model=${String(cfg.model || '默认')}  Workspace=${String(cfg.workspace || '默认')}`
   ];
   return `${lines.join('\n')}\n`;
+}
+
+export async function runLarkAvatarConfigShow(options: LarkAvatarCommonCliOptions = {}): Promise<string> {
+  const record = await callDaemon<Record<string, unknown> | null>(requireDaemon(options.daemonDir), '/api/lark-avatar/config', 'GET');
+  if (options.json) return `${JSON.stringify({ ok: true, state: record }, null, 2)}\n`;
+  return formatLarkAvatarConfigSummary(record);
 }
 
 export async function runLarkAvatarConfigSet(options: LarkAvatarConfigSetCliOptions = {}): Promise<string> {
@@ -663,7 +685,11 @@ export async function runLarkAvatarConfigSet(options: LarkAvatarConfigSetCliOpti
     if (v !== 'on' && v !== 'off' && v !== 'true' && v !== 'false') throw new Error('--reaction-trigger 必须是 on 或 off');
     patch.reactionTriggerEnabled = v === 'on' || v === 'true';
   }
-  if (options.reactionEmoji !== undefined) patch.reactionTriggerEmoji = options.reactionEmoji.trim();
+  if (options.reactionEmoji !== undefined) {
+    const emojis = parseReactionEmojiCliOption(options.reactionEmoji);
+    patch.reactionTriggerEmojis = emojis;
+    patch.reactionTriggerEmoji = emojis[0] ?? '';
+  }
   if (options.reactionRoute !== undefined) {
     if (!['main', 'independent', 'ask'].includes(options.reactionRoute)) throw new Error('--reaction-route 必须是 main / independent / ask');
     patch.reactionTriggerRoute = options.reactionRoute;

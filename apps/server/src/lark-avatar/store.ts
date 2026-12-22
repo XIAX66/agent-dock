@@ -1,4 +1,5 @@
 import { openDatabase } from '@agent-dock/agent-dock-storage';
+import { resolveLarkReactionTriggerEmojis } from '@agent-dock/agent-dock-shared';
 import type {
   LarkAvatarCardSendRecord,
   LarkAvatarCredentials,
@@ -11,7 +12,6 @@ import type {
 } from './types.js';
 import {
   multiBotModeFromUnknown,
-  normalizeReactionEmoji,
   routeFromUnknown,
   sessionScopeFromUnknown,
   targetScopeFromUnknown
@@ -81,6 +81,7 @@ export const AVATAR_SCHEMA = `
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS avatar_reaction_triggers_seen ON avatar_reaction_triggers(created_at);
+  CREATE INDEX IF NOT EXISTS avatar_reaction_triggers_msg_op ON avatar_reaction_triggers(message_id, operator_id);
   CREATE TABLE IF NOT EXISTS avatar_card_sends (
     idempotency_key TEXT PRIMARY KEY, card_hash TEXT NOT NULL,
     target_chat_id TEXT NOT NULL, target_thread_id TEXT,
@@ -120,6 +121,10 @@ const stateFromRow = (row: StateRow): LarkAvatarState => {
         ...(rawAccount.email ? { email: String(rawAccount.email) } : {})
       }
     : undefined;
+  const reactionTriggerEmojis = resolveLarkReactionTriggerEmojis({
+    reactionTriggerEmojis: parsed.reactionTriggerEmojis,
+    reactionTriggerEmoji: parsed.reactionTriggerEmoji
+  });
   return {
     id: String(row.id),
     config: {
@@ -139,7 +144,8 @@ const stateFromRow = (row: StateRow): LarkAvatarState => {
       emojiReactions: parsed.emojiReactions === true,
       messageRoute: parsed.messageRoute === 'main' ? 'main' : 'avatar',
       reactionTriggerEnabled: parsed.reactionTriggerEnabled === true,
-      reactionTriggerEmoji: normalizeReactionEmoji(parsed.reactionTriggerEmoji) ?? '',
+      reactionTriggerEmoji: reactionTriggerEmojis[0] ?? '',
+      reactionTriggerEmojis,
       // 历史配置可能残留已下线的 private_chat 等路由，读库时平滑降级为安全的 main。
       reactionTriggerRoute: routeFromUnknown(parsed.reactionTriggerRoute) ?? 'main',
       reactionTriggerIgnoreBots: parsed.reactionTriggerIgnoreBots !== false,
@@ -514,76 +520,144 @@ export class LarkAvatarStore {
   }
 
   /**
-   * 领取一次表情触发权：key 已存在时返回 false（同一用户+消息+emoji 只触发一次）。
+   * 领取一次表情触发权：同一用户+消息（跨表情去重）只允许触发一次；
+   * 同时兼容升级前写入的旧版（含 emoji）账本记录，避免升级窗口内重投或补点不同表情重复派发。
    * 去重和失败原因都落在同一张表里，重启后仍然有效。
    */
   recordReactionTrigger(trigger: LarkAvatarReactionTrigger): boolean {
     return this.claimReactionTrigger(trigger) === 'claimed';
   }
 
+  private findLegacyReactionTrigger(messageId: string, operatorId?: string): LarkAvatarReactionTrigger | undefined {
+    const normalizedOp = operatorId?.trim() || '';
+    const row = normalizedOp
+      ? this.sqlite.prepare(`
+          SELECT * FROM avatar_reaction_triggers
+          WHERE message_id = ? AND operator_id = ?
+          ORDER BY
+            CASE state
+              WHEN 'dispatched' THEN 0
+              WHEN 'dispatching' THEN 1
+              WHEN 'awaiting_route' THEN 2
+              WHEN 'pending' THEN 3
+              ELSE 4
+            END ASC,
+            updated_at DESC,
+            rowid DESC
+          LIMIT 1
+        `).get(messageId, normalizedOp) as StateRow | undefined
+      : this.sqlite.prepare(`
+          SELECT * FROM avatar_reaction_triggers
+          WHERE message_id = ? AND (operator_id IS NULL OR operator_id = '')
+          ORDER BY
+            CASE state
+              WHEN 'dispatched' THEN 0
+              WHEN 'dispatching' THEN 1
+              WHEN 'awaiting_route' THEN 2
+              WHEN 'pending' THEN 3
+              ELSE 4
+            END ASC,
+            updated_at DESC,
+            rowid DESC
+          LIMIT 1
+        `).get(messageId) as StateRow | undefined;
+    return row ? reactionTriggerFromRow(row) : undefined;
+  }
+
+  /** 按跨表情主键查账本；未命中时回退查询旧版（含 emoji 键）同消息+同操作人记录，保障升级无重复触发。 */
+  findReactionTriggerForDedup(key: string, messageId: string, operatorId?: string): LarkAvatarReactionTrigger | undefined {
+    return this.reactionTrigger(key) ?? this.findLegacyReactionTrigger(messageId, operatorId);
+  }
+
   /**
    * 领取结果：
    * - claimed：本次调用拿到处理权；
-   * - duplicate：同一事件已处理/正在处理；
+   * - duplicate：同一事件或同消息+同操作人的跨表情事件已处理/正在处理；
    * - dispatch_uncertain：上次已经进入派发但进程失联，无法判断 Agent 轮次是否已开始。
    *   这时**不能**自动重派（runtime 的 clientMessageId 去重只有 30 秒内存窗口），
    *   只把记录标成失败，等用户重新加表情（新 action_time）再试。
    */
   claimReactionTrigger(trigger: LarkAvatarReactionTrigger): 'claimed' | 'duplicate' | 'dispatch_uncertain' {
-    const result = this.sqlite.prepare(`INSERT OR IGNORE INTO avatar_reaction_triggers
-      (key, message_id, chat_id, operator_id, operator_type, emoji, route, state,
-       reason, session_id, task_id, payload, action_time, created_at, updated_at)
-      VALUES (@key, @message_id, @chat_id, @operator_id, @operator_type, @emoji, @route, @state,
-       @reason, @session_id, @task_id, @payload, @action_time, @created_at, @updated_at)`).run({
-      key: trigger.key,
-      message_id: trigger.messageId,
-      chat_id: trigger.chatId ?? null,
-      operator_id: trigger.operatorId ?? null,
-      operator_type: trigger.operatorType ?? null,
-      emoji: trigger.emoji,
-      route: trigger.route,
-      state: trigger.state,
-      reason: trigger.reason ?? null,
-      session_id: trigger.sessionId ?? null,
-      task_id: trigger.taskId ?? null,
-      payload: JSON.stringify(trigger.payload),
-      action_time: trigger.actionTime ?? null,
-      created_at: trigger.createdAt,
-      updated_at: trigger.updatedAt
-    });
-    this.pruneReactionTriggers();
-    if (result.changes > 0) return 'claimed';
+    const run = this.sqlite.transaction((): 'claimed' | 'duplicate' | 'dispatch_uncertain' => {
+      const insertTrigger = () => {
+        this.sqlite.prepare(`INSERT INTO avatar_reaction_triggers
+          (key, message_id, chat_id, operator_id, operator_type, emoji, route, state,
+           reason, session_id, task_id, payload, action_time, created_at, updated_at)
+          VALUES (@key, @message_id, @chat_id, @operator_id, @operator_type, @emoji, @route, @state,
+           @reason, @session_id, @task_id, @payload, @action_time, @created_at, @updated_at)`).run({
+          key: trigger.key,
+          message_id: trigger.messageId,
+          chat_id: trigger.chatId ?? null,
+          operator_id: trigger.operatorId ?? null,
+          operator_type: trigger.operatorType ?? null,
+          emoji: trigger.emoji,
+          route: trigger.route,
+          state: trigger.state,
+          reason: trigger.reason ?? null,
+          session_id: trigger.sessionId ?? null,
+          task_id: trigger.taskId ?? null,
+          payload: JSON.stringify(trigger.payload),
+          action_time: trigger.actionTime ?? null,
+          created_at: trigger.createdAt,
+          updated_at: trigger.updatedAt
+        });
+        this.pruneReactionTriggers();
+      };
 
-    // 同一 key 已存在：成功/排队中的记录保持“只触发一次”；
-    // 失败或跳过的记录，如果用户重新加了一次表情（action_time 变化），允许再试。
-    // 进程在落账后、派发前崩溃会留下 pending；超过 2 分钟的 pending 视为中断，
-    // 允许飞书重投的同一事件（action_time 不变）重新领取，否则这条表情会被永久吞掉。
-    // dispatching 则不同：派发可能已经发生，自动重领会真的跑第二轮。
-    const existing = this.reactionTrigger(trigger.key);
-    if (!existing) return 'duplicate';
-    const stale = Date.now() - Date.parse(existing.updatedAt) > 2 * 60_000;
-    if (existing.state === 'dispatching' && stale) {
-      this.sqlite.prepare(`UPDATE avatar_reaction_triggers SET state = 'failed', reason = ?, updated_at = ? WHERE key = ?`)
-        .run(
-          `dispatch_uncertain: 上次派发后进程中断，无法确认 Agent 轮次是否已开始；请重新添加表情再试（${existing.updatedAt}）`,
-          trigger.updatedAt,
-          trigger.key
-        );
-      return 'dispatch_uncertain';
-    }
-    const stalePending = existing.state === 'pending' && stale;
-    if (stalePending) {
-      this.sqlite.prepare(`UPDATE avatar_reaction_triggers SET state = 'pending', route = ?, reason = NULL,
-        session_id = NULL, task_id = NULL, action_time = ?, updated_at = ? WHERE key = ?`)
-        .run(trigger.route, trigger.actionTime ?? existing.actionTime ?? null, trigger.updatedAt, trigger.key);
+      const existing = this.reactionTrigger(trigger.key) ?? this.findLegacyReactionTrigger(trigger.messageId, trigger.operatorId);
+      if (!existing) {
+        insertTrigger();
+        return 'claimed';
+      }
+
+      // 同一 (messageId, operatorId) 已存在：成功/排队中的记录保持「跨表情只触发一次」；
+      // 失败或跳过的记录，如果用户重新加了一次表情（action_time 变化），允许再试。
+      // 进程在落账后、派发前崩溃会留下 pending；超过 2 分钟的 pending 视为中断，
+      // 允许飞书重投的同一事件（action_time 不变）重新领取，否则这条表情会被永久吞掉。
+      // dispatching 则不同：派发可能已经发生，自动重领会真的跑第二轮。
+      const stale = Date.now() - Date.parse(existing.updatedAt) > 2 * 60_000;
+      if (existing.state === 'dispatching' && stale) {
+        this.sqlite.prepare(`UPDATE avatar_reaction_triggers SET state = 'failed', reason = ?, updated_at = ? WHERE key = ?`)
+          .run(
+            `dispatch_uncertain: 上次派发后进程中断，无法确认 Agent 轮次是否已开始；请重新添加表情再试（${existing.updatedAt}）`,
+            trigger.updatedAt,
+            existing.key
+          );
+        return 'dispatch_uncertain';
+      }
+      const stalePending = existing.state === 'pending' && stale;
+      if (stalePending) {
+        if (existing.key === trigger.key) {
+          this.sqlite.prepare(`UPDATE avatar_reaction_triggers SET emoji = ?, state = ?, route = ?, reason = ?,
+            session_id = NULL, task_id = NULL, action_time = ?, updated_at = ? WHERE key = ?`)
+            .run(
+              trigger.emoji,
+              trigger.state,
+              trigger.route,
+              trigger.reason ?? null,
+              trigger.actionTime ?? existing.actionTime ?? null,
+              trigger.updatedAt,
+              trigger.key
+            );
+        } else {
+          this.sqlite.prepare(`UPDATE avatar_reaction_triggers SET state = 'ignored', reason = 'superseded', updated_at = ? WHERE key = ?`)
+            .run(trigger.updatedAt, existing.key);
+          insertTrigger();
+        }
+        return 'claimed';
+      }
+      const retryable = existing.state === 'failed' || existing.state === 'ignored';
+      if (!retryable || !trigger.actionTime || trigger.actionTime === existing.actionTime) return 'duplicate';
+      if (existing.key === trigger.key) {
+        this.sqlite.prepare(`UPDATE avatar_reaction_triggers SET emoji = ?, state = ?, route = ?, reason = ?,
+          session_id = NULL, task_id = NULL, action_time = ?, updated_at = ? WHERE key = ?`)
+          .run(trigger.emoji, trigger.state, trigger.route, trigger.reason ?? null, trigger.actionTime, trigger.updatedAt, trigger.key);
+      } else {
+        insertTrigger();
+      }
       return 'claimed';
-    }
-    const retryable = existing.state === 'failed' || existing.state === 'ignored';
-    if (!retryable || !trigger.actionTime || trigger.actionTime === existing.actionTime) return 'duplicate';
-    this.sqlite.prepare(`UPDATE avatar_reaction_triggers SET state = 'pending', route = ?, reason = NULL,
-      session_id = NULL, task_id = NULL, action_time = ?, updated_at = ? WHERE key = ?`)
-      .run(trigger.route, trigger.actionTime, trigger.updatedAt, trigger.key);
-    return 'claimed';
+    });
+    return run();
   }
 
   /**

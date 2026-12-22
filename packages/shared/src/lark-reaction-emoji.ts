@@ -79,6 +79,8 @@ const extraEmojiAliases: Record<string, string> = {
   '☑️': 'CheckMark'
 };
 
+export const MAX_LARK_REACTION_TRIGGER_EMOJIS = 10;
+
 export function findLarkReactionEmoji(code: string): LarkReactionEmojiOption | undefined {
   return byCode.get(code.trim());
 }
@@ -109,4 +111,94 @@ export function normalizeLarkReactionEmoji(input: unknown): string | undefined {
 
   // 飞书还有 `2022` 这类纯数字代码；历史自定义值也允许是普通代码形态。
   return /^[A-Za-z0-9][A-Za-z0-9_]*$/.test(stripped) ? stripped : undefined;
+}
+
+/**
+ * 严格规范化多选触发表情数组（用于写入校验）：
+ * - 必须是字符串数组；
+ * - 每项空串忽略，非空项必须能通过 `normalizeLarkReactionEmoji`；
+ * - 大小写不敏感去重并保持首次出现顺序；
+ * - 超出上限或含非法项时返回 `undefined`（可由调用方细化报错或用 `validateLarkReactionEmojiList` 获取原因）。
+ */
+export type LarkReactionEmojiListValidation =
+  | { ok: true; emojis: string[] }
+  | { ok: false; reason: 'not_array' | 'invalid_item' | 'too_many'; invalidValue?: unknown; max?: number };
+
+export function validateLarkReactionEmojiList(
+  input: unknown,
+  max = MAX_LARK_REACTION_TRIGGER_EMOJIS
+): LarkReactionEmojiListValidation {
+  if (!Array.isArray(input)) {
+    return { ok: false, reason: 'not_array' };
+  }
+  const seen = new Set<string>();
+  const emojis: string[] = [];
+  for (const item of input) {
+    if (typeof item !== 'string') {
+      return { ok: false, reason: 'invalid_item', invalidValue: item };
+    }
+    const normalized = normalizeLarkReactionEmoji(item);
+    if (normalized === undefined) {
+      return { ok: false, reason: 'invalid_item', invalidValue: item };
+    }
+    if (!normalized) continue;
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    emojis.push(normalized);
+    if (emojis.length > max) {
+      return { ok: false, reason: 'too_many', max };
+    }
+  }
+  return { ok: true, emojis };
+}
+
+export function normalizeLarkReactionEmojiList(
+  input: unknown,
+  max = MAX_LARK_REACTION_TRIGGER_EMOJIS
+): string[] | undefined {
+  const result = validateLarkReactionEmojiList(input, max);
+  return result.ok ? result.emojis : undefined;
+}
+
+/**
+ * 容错读取配置中的目标触发表情列表（用于读库/前端回显/老配置平滑迁移）：
+ * - 优先使用 `reactionTriggerEmojis`（跳过空值/无效项，大小写不敏感去重、保序、截断至上限）；
+ * - 若新字段为空或缺失，自动从历史单值 `reactionTriggerEmoji` 迁移成单元素数组。
+ */
+export function resolveLarkReactionTriggerEmojis(
+  input: { reactionTriggerEmojis?: unknown; reactionTriggerEmoji?: unknown } | null | undefined,
+  max = MAX_LARK_REACTION_TRIGGER_EMOJIS
+): string[] {
+  if (!input) return [];
+  if (Array.isArray(input.reactionTriggerEmojis)) {
+    const seen = new Set<string>();
+    const emojis: string[] = [];
+    for (const item of input.reactionTriggerEmojis) {
+      const normalized = normalizeLarkReactionEmoji(item);
+      if (!normalized) continue;
+      const key = normalized.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      emojis.push(normalized);
+      if (emojis.length >= max) break;
+    }
+    if (emojis.length > 0) return emojis;
+  }
+  const legacy = normalizeLarkReactionEmoji(input.reactionTriggerEmoji);
+  return legacy ? [legacy] : [];
+}
+
+/**
+ * 判断事件 emoji 是否命中配置列表中的任一项（大小写不敏感，支持 `:ok:` / `👌` 等等价写法）。
+ * 命中时返回配置列表中的规范化代码，未命中返回 `undefined`。
+ */
+export function matchesLarkReactionEmoji(
+  emojiType: unknown,
+  configured: readonly string[]
+): string | undefined {
+  const normalized = normalizeLarkReactionEmoji(emojiType);
+  if (!normalized) return undefined;
+  const target = normalized.toLowerCase();
+  return configured.find(code => code.toLowerCase() === target);
 }

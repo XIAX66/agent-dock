@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto';
-import { normalizeLarkReactionEmoji } from '@agent-dock/agent-dock-shared';
+import {
+  MAX_LARK_REACTION_TRIGGER_EMOJIS,
+  matchesLarkReactionEmoji,
+  normalizeLarkReactionEmoji
+} from '@agent-dock/agent-dock-shared';
 
 /**
  * 飞书 reaction 触发的纯逻辑：配置判定、去重 key、prompt 组装。
@@ -26,8 +30,10 @@ export type LarkReactionSessionScope = (typeof reactionSessionScopes)[number];
 export interface LarkReactionTriggerSettings {
   /** 关闭时不接收任何 reaction 触发。 */
   enabled: boolean;
-  /** 规范化的飞书 emoji_type（如 THUMBSUP）；空串表示尚未选择。 */
-  emoji: string;
+  /** 兼容单值：首个规范化的飞书 emoji_type（如 THUMBSUP）；空串表示尚未选择。 */
+  emoji?: string;
+  /** 多选规范化飞书 emoji_type 列表（命中任一即触发）；未传时自动从 emoji 回退（#148）。 */
+  emojis?: string[];
   /** 命中后的默认路由：先询问、发到主会话、或起独立轮次。 */
   route: LarkReactionRoute;
   /** 机器人/应用添加的表情是否忽略，默认忽略。 */
@@ -119,14 +125,59 @@ export type LarkReactionDecision =
 export const normalizeReactionEmoji = normalizeLarkReactionEmoji;
 
 /**
- * 同一用户 + 同一消息 + 同一 emoji 只触发一次。
+ * 解析当前生效的目标触发表情列表：
+ * - 若显式传入 `emojis` 数组，以其规范化去重后的列表为准（支持显式传空数组表示未配置）；
+ * - 否则兼容历史单值 `emoji`。
+ */
+export function configuredReactionEmojis(
+  settings: Pick<LarkReactionTriggerSettings, 'emoji' | 'emojis'>,
+  max = MAX_LARK_REACTION_TRIGGER_EMOJIS
+): string[] {
+  if (Array.isArray(settings.emojis)) {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const item of settings.emojis) {
+      const normalized = normalizeReactionEmoji(item);
+      if (!normalized) continue;
+      const key = normalized.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push(normalized);
+      if (list.length >= max) break;
+    }
+    return list;
+  }
+  const single = normalizeReactionEmoji(settings.emoji);
+  return single ? [single] : [];
+}
+
+/** 判断事件 emojiType 是否命中配置中的任一目标触发表情，命中则返回规范化代码。 */
+export function matchReactionTriggerEmoji(
+  emojiType: unknown,
+  settings: Pick<LarkReactionTriggerSettings, 'emoji' | 'emojis'>
+): string | undefined {
+  const configured = configuredReactionEmojis(settings);
+  if (configured.length === 0) return undefined;
+  return matchesLarkReactionEmoji(emojiType, configured);
+}
+
+/**
+ * 同一用户 + 同一消息只触发一次（跨表情去重，#148）：
+ * 不再把 emoji 放进去重主键，避免同一操作者对同一消息先后点 OK 与 DONE 触发两轮 Agent；
+ * 具体命中的 emoji 仍记录在触发账本的 `emoji` 字段用于展示与审计。
  *
  * 返回值同时用作飞书卡片的 `trigger_id` 和消息 `uuid`，因此必须是短、稳定、无控制字符的 id：
  * 飞书的 `uuid` 最多 50 字符，早期用 `messageId\0operatorId\0emoji` 直接拼接过 100 字符、
  * 还带 NUL，导致默认 `ask` 路由的卡片请求必然被拒。这里用 sha256 的前 24 个 base64url 字符
  * （约 144 bit），既有足够低的碰撞概率，也能直接放进 `avatar-reaction-ask:` 前缀。
  */
-export function reactionTriggerKey(input: { messageId: string; operatorId?: string; emoji: string }): string {
+export function reactionTriggerKey(input: { messageId: string; operatorId?: string; emoji?: string }): string {
+  const raw = `${input.messageId}\u0000${input.operatorId?.trim() || 'unknown'}`;
+  return createHash('sha256').update(raw, 'utf8').digest('base64url').slice(0, 24);
+}
+
+/** 旧版本（#148 之前）含 emoji 的去重键计算函数，供升级兼容与单测使用。 */
+export function legacyReactionTriggerKey(input: { messageId: string; operatorId?: string; emoji: string }): string {
   const raw = `${input.messageId}\u0000${input.operatorId?.trim() || 'unknown'}\u0000${input.emoji}`;
   return createHash('sha256').update(raw, 'utf8').digest('base64url').slice(0, 24);
 }
@@ -144,9 +195,10 @@ export function evaluateReactionTrigger(input: {
 }): LarkReactionDecision {
   const { settings, event } = input;
   if (!settings.enabled) return { action: 'ignore', reason: 'disabled' };
-  if (!settings.emoji) return { action: 'ignore', reason: 'emoji_not_configured' };
-  const emoji = normalizeReactionEmoji(event.emojiType) ?? '';
-  if (!emoji || emoji !== settings.emoji) {
+  const configured = configuredReactionEmojis(settings);
+  if (configured.length === 0) return { action: 'ignore', reason: 'emoji_not_configured' };
+  const emoji = matchesLarkReactionEmoji(event.emojiType, configured);
+  if (!emoji) {
     return { action: 'ignore', reason: 'emoji_mismatch', detail: event.emojiType };
   }
   if (settings.ignoreBots && (event.operatorType === 'bot' || event.operatorType === 'app')) {
@@ -158,7 +210,7 @@ export function evaluateReactionTrigger(input: {
     action: 'trigger',
     emoji,
     route: settings.route,
-    key: reactionTriggerKey({ messageId: event.messageId, operatorId: event.operatorId, emoji })
+    key: reactionTriggerKey({ messageId: event.messageId, operatorId: event.operatorId })
   };
 }
 

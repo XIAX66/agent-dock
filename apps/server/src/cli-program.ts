@@ -494,7 +494,7 @@ Card callback boundary:
     .option('--no-emoji-reactions', '关闭自动表情回应')
     .option('--message-route <route>', '消息路由：avatar（独立替身会话）或 main（主会话，忙时排队）')
     .option('--reaction-trigger <on|off>', '开关表情触发 Agent 轮次')
-    .option('--reaction-emoji <emoji>', '触发用飞书 emoji_type，如 OK / THUMBSUP')
+    .option('--reaction-emoji <emoji>', '触发用飞书 emoji_type（支持逗号分隔或重复传入，如 OK,DONE；传空串清空）', collect)
     .option('--reaction-route <route>', '表情触发路由：main / independent / ask')
     .option('--reaction-bots <appIds>', '绑定负责监听表情触发的本机机器人 appId（逗号分隔，auto 表示自动全部）')
     .option('--reaction-target-scope <scope>', '表情触发目标消息范围：all_messages / own_bot_messages')

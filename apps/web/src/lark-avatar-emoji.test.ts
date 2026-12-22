@@ -2,12 +2,21 @@ import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { larkReactionEmojiOptions, normalizeLarkReactionEmoji } from '@agent-dock/agent-dock-shared';
-import { ReactionEmojiOptionList } from './ReactionEmojiPicker';
+import { I18nProvider } from './i18n';
+import { ReactionEmojiOptionList, ReactionEmojiPicker, ReactionTriggerEmojiCard } from './ReactionEmojiPicker';
 import {
+  filterReactionEmojiRows,
+  reactionEmojiCustomValues,
   reactionEmojiIsCustom,
+  reactionEmojiListPayload,
+  reactionEmojiListRows,
   reactionEmojiPayload,
   reactionEmojiRows,
-  reactionEmojiSelection
+  reactionEmojiSelection,
+  reactionEmojiSelections,
+  removeReactionEmojiValue,
+  resolveReactionTriggerEmojis,
+  toggleReactionEmojiValue
 } from './lark-avatar-emoji';
 
 describe('reaction emoji options', () => {
@@ -73,5 +82,127 @@ describe('reaction emoji options', () => {
     expect(reactionEmojiPayload('Fire')).toEqual({ reactionTriggerEmoji: 'Fire' });
     expect(reactionEmojiPayload(' Legacy_Code ')).toEqual({ reactionTriggerEmoji: 'Legacy_Code' });
     expect(reactionEmojiPayload('')).toEqual({ reactionTriggerEmoji: '' });
+  });
+
+  it('supports multi-select helpers, legacy migration, custom pinning, search and max limits (#148)', () => {
+    expect(resolveReactionTriggerEmojis({ reactionTriggerEmoji: 'DONE' })).toEqual(['DONE']);
+    expect(resolveReactionTriggerEmojis({ reactionTriggerEmojis: ['OK', 'DONE'], reactionTriggerEmoji: 'OK' })).toEqual(['OK', 'DONE']);
+    expect(resolveReactionTriggerEmojis({ reactionTriggerEmojis: [], reactionTriggerEmoji: '' })).toEqual([]);
+
+    expect(toggleReactionEmojiValue(['OK'], 'DONE')).toEqual(['OK', 'DONE']);
+    expect(toggleReactionEmojiValue(['OK', 'DONE'], 'ok')).toEqual(['DONE']);
+    expect(toggleReactionEmojiValue(['OK', 'DONE'], 'Fire', 2)).toEqual(['OK', 'DONE']);
+    expect(removeReactionEmojiValue(['OK', 'DONE', 'Fire'], 'done')).toEqual(['OK', 'Fire']);
+
+    expect(reactionEmojiSelections(['OK', 'DONE', 'Legacy_Code'])).toEqual([
+      { code: 'OK', emoji: '👌', label: '好的', custom: false },
+      { code: 'DONE', emoji: '✅', label: '完成', custom: false },
+      { code: 'Legacy_Code', emoji: '•', label: '当前值', custom: true }
+    ]);
+    expect(reactionEmojiCustomValues(['OK', 'Legacy_Code', 'legacy_code', 'DONE'])).toEqual(['Legacy_Code']);
+
+    const listRows = reactionEmojiListRows(['Legacy_Code', 'OK']);
+    expect(listRows[0]).toMatchObject({ code: 'Legacy_Code', custom: true });
+    expect(filterReactionEmojiRows(listRows, 'done').map(r => r.code)).toContain('DONE');
+    expect(filterReactionEmojiRows(listRows, '完成').map(r => r.code)).toContain('DONE');
+    expect(filterReactionEmojiRows(listRows, '👌').map(r => r.code)).toContain('OK');
+
+    expect(reactionEmojiListPayload([':ok:', '✅', 'OK', 'Legacy_Code'])).toEqual({
+      reactionTriggerEmojis: ['OK', 'DONE', 'Legacy_Code'],
+      reactionTriggerEmoji: 'OK'
+    });
+    expect(reactionEmojiListPayload([])).toEqual({
+      reactionTriggerEmojis: [],
+      reactionTriggerEmoji: ''
+    });
+  });
+
+  it('renders multi-select chips, option list and card cleanly in zh-CN and en-US with zero CJK leakage (#148)', () => {
+    const CJK_RE = /[\u4e00-\u9fff]/;
+
+    const zhCard = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'zh-CN' },
+        createElement(ReactionTriggerEmojiCard, {
+          values: ['OK', 'DONE', 'Legacy_Code'],
+          onChange: () => undefined,
+          enabled: true
+        })
+      )
+    );
+    expect(zhCard).toContain('reaction-emoji-chip-OK');
+    expect(zhCard).toContain('reaction-emoji-chip-DONE');
+    expect(zhCard).toContain('reaction-emoji-chip-Legacy_Code');
+    expect(zhCard).toContain('reaction-emoji-remove-OK');
+    expect(zhCard).toContain('可选择多个，命中任意一个即触发');
+    expect(zhCard).toContain('Legacy_Code');
+
+    const zhEmptyEnabled = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'zh-CN' },
+        createElement(ReactionTriggerEmojiCard, {
+          values: [],
+          onChange: () => undefined,
+          enabled: true
+        })
+      )
+    );
+    expect(zhEmptyEnabled).toContain('还没有选触发 emoji');
+
+    const enCard = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en-US' },
+        createElement(ReactionTriggerEmojiCard, {
+          values: ['OK', 'DONE', 'Legacy_Code'],
+          onChange: () => undefined,
+          enabled: true
+        })
+      )
+    );
+    expect(enCard).toContain('Target Trigger Emojis');
+    expect(enCard).toContain('reaction-emoji-chip-OK');
+    expect(enCard).toContain('reaction-emoji-chip-DONE');
+    expect(CJK_RE.test(enCard)).toBe(false);
+
+    const enList = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en-US' },
+        createElement(ReactionEmojiOptionList, {
+          multiple: true,
+          values: ['OK', 'DONE'],
+          max: 2,
+          searchQuery: '',
+          onSearchChange: () => undefined,
+          onToggle: () => undefined,
+          onClear: () => undefined,
+          onDone: () => undefined
+        })
+      )
+    );
+    expect(enList).toContain('aria-multiselectable="true"');
+    expect(enList).toContain('reaction-emoji-limit-notice');
+    expect(enList).toContain('reaction-emoji-quick-OK');
+    expect(enList).toContain('reaction-emoji-quick-DONE');
+    expect(enList).toContain('2 / 2 selected');
+    expect(CJK_RE.test(enList)).toBe(false);
+
+    const picker = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en-US' },
+        createElement(ReactionEmojiPicker, {
+          multiple: true,
+          values: ['OK', 'DONE'],
+          onChange: () => undefined
+        })
+      )
+    );
+    expect(picker).toContain('reaction-emoji-multi-picker');
+    expect(picker).toContain('2/10');
+    expect(CJK_RE.test(picker)).toBe(false);
   });
 });

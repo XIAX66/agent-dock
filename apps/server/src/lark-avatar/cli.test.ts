@@ -4,10 +4,12 @@ import {
   buildLarkAvatarDownloadImageInput,
   buildLarkAvatarReactionInput,
   buildLarkAvatarSendInput,
+  formatLarkAvatarConfigSummary,
   formatLarkAvatarDiagnostics,
   formatLarkAvatarDownloadImageResult,
   formatLarkAvatarSendResult,
   LarkAvatarCliError,
+  parseReactionEmojiCliOption,
   reactionDiagnosticsLimit,
   runLarkAvatarDownloadImage
 } from './cli.js';
@@ -366,5 +368,51 @@ describe('lark avatar send CLI', () => {
       && error.error.code === 'LARK_MEDIA_DOWNLOAD_AUTH'
       && error.error.message.includes('鉴权失败')
     );
+  });
+
+  it('parses comma-separated and repeated --reaction-emoji CLI flags and prints all configured emojis (#148)', () => {
+    expect(parseReactionEmojiCliOption('OK,DONE')).toEqual(['OK', 'DONE']);
+    expect(parseReactionEmojiCliOption('OK，DONE')).toEqual(['OK', 'DONE']);
+    expect(parseReactionEmojiCliOption(['OK', 'DONE,Fire'])).toEqual(['OK', 'DONE', 'Fire']);
+    expect(parseReactionEmojiCliOption('')).toEqual([]);
+    expect(parseReactionEmojiCliOption(['  '])).toEqual([]);
+
+    const multiSummary = formatLarkAvatarConfigSummary({
+      state: 'connected',
+      config: {
+        region: 'feishu',
+        listening: true,
+        reactionTriggerEnabled: true,
+        reactionTriggerEmoji: 'OK',
+        reactionTriggerEmojis: ['OK', 'DONE'],
+        reactionTriggerRoute: 'main'
+      }
+    });
+    expect(multiSummary).toContain('emoji=OK, DONE');
+
+    const legacySummary = formatLarkAvatarConfigSummary({
+      state: 'connected',
+      config: {
+        region: 'feishu',
+        listening: true,
+        reactionTriggerEnabled: true,
+        reactionTriggerEmoji: 'THUMBSUP',
+        reactionTriggerRoute: 'main'
+      }
+    });
+    expect(legacySummary).toContain('emoji=THUMBSUP');
+
+    const emptySummary = formatLarkAvatarConfigSummary({
+      state: 'connected',
+      config: {
+        region: 'feishu',
+        listening: true,
+        reactionTriggerEnabled: true,
+        reactionTriggerEmoji: '',
+        reactionTriggerEmojis: [],
+        reactionTriggerRoute: 'main'
+      }
+    });
+    expect(emptySummary).toContain('emoji=未设置');
   });
 });

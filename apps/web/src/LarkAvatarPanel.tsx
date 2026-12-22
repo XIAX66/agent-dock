@@ -12,8 +12,8 @@ import { CompactSelect } from './CompactSelect';
 import { ModelSelect } from './ModelSelect';
 import { AiFieldHeader, AiTextAssistControl, AiUndoCapsule, useAiFlash } from './AiTextAssist';
 import { HoverTooltip } from './HoverTooltip';
-import { ReactionEmojiPicker } from './ReactionEmojiPicker';
-import { reactionEmojiIsCustom, reactionEmojiPayload } from './lark-avatar-emoji';
+import { ReactionTriggerEmojiCard } from './ReactionEmojiPicker';
+import { reactionEmojiListPayload, resolveReactionTriggerEmojis } from './lark-avatar-emoji';
 import { reactionOutcomeLabel, reactionSourceStatus, reactionStateLabel } from './lark-avatar-reaction-diagnostics';
 import { agentModelsQueryKey, loadAgentModels, readCachedAgentModels } from './model-cache';
 import { SuggestedValueInput } from './SuggestedValueInput';
@@ -428,7 +428,7 @@ export function LarkAvatarPanel() {
   const [emojiReactions, setEmojiReactions] = useState(false);
   const [messageRoute, setMessageRoute] = useState<'avatar' | 'main'>('avatar');
   const [reactionTriggerEnabled, setReactionTriggerEnabled] = useState(false);
-  const [reactionTriggerEmoji, setReactionTriggerEmoji] = useState('');
+  const [reactionTriggerEmojis, setReactionTriggerEmojis] = useState<string[]>([]);
   const [reactionTriggerRoute, setReactionTriggerRoute] = useState<LarkAvatarReactionRoute>('main');
   const [reactionTriggerIgnoreBots, setReactionTriggerIgnoreBots] = useState(true);
   const [reactionTriggerBotAppIds, setReactionTriggerBotAppIds] = useState<string[]>([]);
@@ -536,7 +536,7 @@ export function LarkAvatarPanel() {
     emojiReactions: boolean;
     messageRoute: 'avatar' | 'main';
     reactionTriggerEnabled: boolean;
-    reactionTriggerEmoji: string;
+    reactionTriggerEmojisKey: string;
     reactionTriggerRoute: LarkAvatarReactionRoute;
     reactionTriggerIgnoreBots: boolean;
     reactionTriggerBotAppIdsKey: string;
@@ -563,7 +563,7 @@ export function LarkAvatarPanel() {
     const nextReplyForwardMode = normalizeLarkAvatarReplyForwardMode(cfg.replyForwardMode);
     const nextMessageRoute: 'avatar' | 'main' = cfg.messageRoute === 'main' ? 'main' : 'avatar';
     const nextReactionTriggerEnabled = cfg.reactionTriggerEnabled ?? false;
-    const nextReactionTriggerEmoji = cfg.reactionTriggerEmoji ?? '';
+    const nextReactionTriggerEmojis = resolveReactionTriggerEmojis(cfg);
     const nextReactionTriggerRoute = normalizeLarkAvatarReactionRoute(cfg.reactionTriggerRoute);
     const nextReactionTriggerIgnoreBots = cfg.reactionTriggerIgnoreBots ?? true;
     const nextReactionTriggerBotAppIds = normalizeLarkAvatarReactionBotAppIds(cfg.reactionTriggerBotAppIds);
@@ -594,7 +594,7 @@ export function LarkAvatarPanel() {
     setEmojiReactions(cfg.emojiReactions);
     setMessageRoute(nextMessageRoute);
     setReactionTriggerEnabled(nextReactionTriggerEnabled);
-    setReactionTriggerEmoji(nextReactionTriggerEmoji);
+    setReactionTriggerEmojis(nextReactionTriggerEmojis);
     setReactionTriggerRoute(nextReactionTriggerRoute);
     setReactionTriggerIgnoreBots(nextReactionTriggerIgnoreBots);
     setReactionTriggerBotAppIds(nextReactionTriggerBotAppIds);
@@ -628,7 +628,7 @@ export function LarkAvatarPanel() {
       emojiReactions: cfg.emojiReactions,
       messageRoute: nextMessageRoute,
       reactionTriggerEnabled: nextReactionTriggerEnabled,
-      reactionTriggerEmoji: nextReactionTriggerEmoji,
+      reactionTriggerEmojisKey: nextReactionTriggerEmojis.join(','),
       reactionTriggerRoute: nextReactionTriggerRoute,
       reactionTriggerIgnoreBots: nextReactionTriggerIgnoreBots,
       reactionTriggerBotAppIdsKey: nextReactionTriggerBotAppIds.join(','),
@@ -663,7 +663,7 @@ export function LarkAvatarPanel() {
       emojiReactions,
       messageRoute,
       reactionTriggerEnabled,
-      reactionTriggerEmoji,
+      reactionTriggerEmojisKey: reactionTriggerEmojis.join(','),
       reactionTriggerRoute,
       reactionTriggerIgnoreBots,
       reactionTriggerBotAppIdsKey: reactionTriggerBotAppIds.join(','),
@@ -696,7 +696,7 @@ export function LarkAvatarPanel() {
       emojiReactions,
       messageRoute,
       reactionTriggerEnabled,
-      reactionTriggerEmoji,
+      reactionTriggerEmojis,
       reactionTriggerRoute,
       reactionTriggerIgnoreBots,
       reactionTriggerBotAppIds,
@@ -808,7 +808,7 @@ export function LarkAvatarPanel() {
         emojiReactions,
         messageRoute,
         reactionTriggerEnabled,
-        ...reactionEmojiPayload(reactionTriggerEmoji),
+        ...reactionEmojiListPayload(reactionTriggerEmojis),
         reactionTriggerRoute,
         reactionTriggerIgnoreBots,
         reactionTriggerBotAppIds,
@@ -1806,7 +1806,9 @@ export function LarkAvatarPanel() {
                         checked={reactionTriggerEnabled}
                         onChange={checked => {
                           setReactionTriggerEnabled(checked);
-                          if (checked && !reactionTriggerEmoji.trim()) setReactionTriggerEmoji(DEFAULT_LARK_AVATAR_REACTION_TRIGGER_EMOJI);
+                          if (checked && reactionTriggerEmojis.length === 0) {
+                            setReactionTriggerEmojis([DEFAULT_LARK_AVATAR_REACTION_TRIGGER_EMOJI]);
+                          }
                         }}
                       />
                     </div>
@@ -1908,12 +1910,11 @@ export function LarkAvatarPanel() {
                     )}
                   </div>
 
-                  <div className="rounded-xl border border-zinc-200 px-3.5 py-3">
-                    <span className="block text-[13px] font-medium text-zinc-900">{L("目标触发表情（Trigger Emoji）", "Target Trigger Emoji")}</span>
-                    <ReactionEmojiPicker value={reactionTriggerEmoji} onChange={setReactionTriggerEmoji}/>
-                    {reactionEmojiIsCustom(reactionTriggerEmoji) && <p className="mt-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] leading-4 text-amber-700">{L(`当前值 ${reactionTriggerEmoji.trim()} 不在常用集合里，保存会继续保留；也可以从列表里换一个。`, `Custom value "${reactionTriggerEmoji.trim()}" is preserved on save, or pick from common emojis.`)}</p>}
-                    {reactionTriggerEnabled && !reactionTriggerEmoji.trim() && <p className="mt-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] leading-4 text-amber-700">{L("还没有选触发 emoji，保存后也不会触发。", "No trigger emoji selected yet; will not fire until set.")}</p>}
-                  </div>
+                  <ReactionTriggerEmojiCard
+                    values={reactionTriggerEmojis}
+                    onChange={setReactionTriggerEmojis}
+                    enabled={reactionTriggerEnabled}
+                  />
 
                   {/* 强制同屏相邻：回复发回飞书 */}
                   <div className="rounded-xl border border-zinc-200 px-3.5 py-3" data-settings-field="reaction-reply-enabled">
