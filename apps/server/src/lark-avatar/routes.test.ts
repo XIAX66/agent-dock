@@ -1383,4 +1383,127 @@ describe('Lark avatar routes', () => {
 
     await service.close();
   });
+
+  it('exposes real live status and POST /api/lark-avatar/reconnect, and recovers via Fastify onListen fallback when embedded host skips start() (#156)', async () => {
+    const store = new LarkAvatarStore(':memory:');
+    let clientCreates = 0;
+    const makeLiveClient = (): LarkProtocolClientLike => {
+      let running = false;
+      let connState: 'stopped' | 'connecting' | 'connected' | 'reconnecting' | 'expired' = 'stopped';
+      return {
+        start(handlers) {
+          running = true;
+          connState = 'connected';
+          handlers.onStatus({ state: 'connected' });
+        },
+        stop() {
+          running = false;
+          connState = 'stopped';
+        },
+        reconnect() {},
+        isRunning: () => running,
+        connectionState: () => connState,
+        async sendText() { return { messageId: 'om_route_156' }; },
+        async syncRecent() { return 0; }
+      };
+    };
+
+    const minimalRuntime = {
+      async getSession() { return undefined; },
+      async start() { return { id: 'ses_test' }; },
+      async dispatch(id: string) { return { id, status: 'queued' }; }
+    };
+
+    // 预置已登录且持久化 state=connected 的 store，模拟进程重启
+    const seed = new LarkAvatarService({
+      databaseUrl: ':memory:',
+      runtime: minimalRuntime,
+      store,
+      fetcher: fetcher as unknown as typeof fetch,
+      clientFactory: () => makeLiveClient(),
+      watchdogIntervalMs: 0
+    });
+    await seed.connectWithCookie('session=session-156; passport_web_did=device-156', 'feishu');
+    await seed.close();
+
+    // 1) 未调用 start() 时，GET /api/lark-avatar/status 绝不能假在线；POST /api/lark-avatar/reconnect 可一键拉起
+    const service = new LarkAvatarService({
+      databaseUrl: ':memory:',
+      runtime: minimalRuntime,
+      store,
+      fetcher: fetcher as unknown as typeof fetch,
+      clientFactory: () => {
+        clientCreates += 1;
+        return makeLiveClient();
+      },
+      watchdogIntervalMs: 0
+    });
+    const app = Fastify({ logger: false });
+    registerLarkAvatarRoutes(app, service, { listenStartFallbackMs: 0 });
+    try {
+      const before = await app.inject({ method: 'GET', url: '/api/lark-avatar/status' });
+      expect(before.statusCode).toBe(200);
+      expect(before.json()).toMatchObject({
+        configured: true,
+        connected: false,
+        live: false,
+        listening: true,
+        state: 'disconnected',
+        connectionState: 'disconnected',
+        syncLoopActive: false
+      });
+
+      const reconnected = await app.inject({ method: 'POST', url: '/api/lark-avatar/reconnect' });
+      expect(reconnected.statusCode).toBe(200);
+      expect(reconnected.json()).toMatchObject({
+        configured: true,
+        connected: true,
+        live: true,
+        state: 'connected',
+        connectionState: 'connected',
+        syncLoopActive: true
+      });
+      expect(clientCreates).toBe(1);
+
+      // 暂停监听后，reconnect 必须返回 409 LARK_LISTENING_PAUSED，不能越权强拉
+      await app.inject({ method: 'PUT', url: '/api/lark-avatar/listening', payload: { enabled: false } });
+      const pausedReconnect = await app.inject({ method: 'POST', url: '/api/lark-avatar/reconnect' });
+      expect(pausedReconnect.statusCode).toBe(409);
+      expect(pausedReconnect.json().error.code).toBe('LARK_LISTENING_PAUSED');
+      await app.inject({ method: 'PUT', url: '/api/lark-avatar/listening', payload: { enabled: true } });
+    } finally {
+      await app.close();
+      await service.close();
+    }
+
+    // 2) 内嵌宿主通过 Fastify listen() 装配路由但跳过 service.start()：onListen 兜底自动恢复建连
+    let embeddedCreates = 0;
+    const embeddedService = new LarkAvatarService({
+      databaseUrl: ':memory:',
+      runtime: minimalRuntime,
+      store,
+      fetcher: fetcher as unknown as typeof fetch,
+      clientFactory: () => {
+        embeddedCreates += 1;
+        return makeLiveClient();
+      },
+      watchdogIntervalMs: 0
+    });
+    const embeddedApp = Fastify({ logger: false });
+    registerLarkAvatarRoutes(embeddedApp, embeddedService, { listenStartFallbackMs: 25 });
+    try {
+      await embeddedApp.listen({ host: '127.0.0.1', port: 0 });
+      await vi.waitFor(() => expect(embeddedCreates).toBe(1), { timeout: 2_000 });
+      expect(embeddedService.status()).toMatchObject({
+        connected: true,
+        live: true,
+        state: 'connected',
+        syncLoopActive: true
+      });
+    } finally {
+      await embeddedApp.close();
+      await embeddedService.close();
+      store.close();
+    }
+  });
 });

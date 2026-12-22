@@ -8,6 +8,7 @@ import {
   formatLarkAvatarDiagnostics,
   formatLarkAvatarDownloadImageResult,
   formatLarkAvatarSendResult,
+  formatLarkAvatarStatus,
   LarkAvatarCliError,
   parseReactionEmojiCliOption,
   reactionDiagnosticsLimit,
@@ -414,5 +415,58 @@ describe('lark avatar send CLI', () => {
       }
     });
     expect(emptySummary).toContain('emoji=未设置');
+  });
+
+  it('formats real live link and sync loop states in lark avatar status output (#156)', () => {
+    const unconnected = formatLarkAvatarStatus({
+      configured: true,
+      connected: false,
+      live: false,
+      listening: true,
+      state: 'disconnected',
+      connectionState: 'disconnected',
+      syncLoopActive: false,
+      account: { name: 'AX' }
+    });
+    expect(unconnected).toContain('连接状态：disconnected（AX）');
+    expect(unconnected).toContain('实时长连接：未建立');
+    expect(unconnected).toContain('定时补收：未启动');
+
+    const running = formatLarkAvatarStatus({
+      configured: true,
+      connected: true,
+      live: true,
+      listening: true,
+      state: 'connected',
+      connectionState: 'connected',
+      syncLoopActive: true,
+      account: { name: 'AX' }
+    });
+    expect(running).toContain('实时长连接：在线');
+    expect(running).toContain('定时补收：运行中');
+
+    const disabled = formatLarkAvatarStatus({
+      configured: true,
+      connected: false,
+      live: false,
+      listening: true,
+      listeningDisabled: true,
+      state: 'disconnected',
+      connectionState: 'disconnected',
+      syncLoopActive: false
+    });
+    expect(disabled).toContain('实时长连接：已禁听 (--no-lark-listen)');
+
+    const reconnecting = formatLarkAvatarStatus({
+      configured: true,
+      connected: false,
+      live: true,
+      listening: true,
+      listeningDisabled: true,
+      state: 'connecting',
+      connectionState: 'reconnecting',
+      syncLoopActive: false
+    });
+    expect(reconnecting).toContain('实时长连接：重连中');
   });
 });

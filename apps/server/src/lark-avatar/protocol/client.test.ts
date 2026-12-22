@@ -851,4 +851,52 @@ describe('LarkProtocolClient websocket auth', () => {
       size: gifBytes.byteLength
     });
   });
+
+  it('reports accurate isRunning() and connectionState() across stopped, connecting, expired, and stop() transitions (#156)', async () => {
+    const credentials: LarkAvatarCredentials = {
+      region: 'feishu',
+      cookies: { session: 'session-1' },
+      savedAt: 0,
+      deviceId: 'local-device',
+      appKey: 'app-key',
+      userId: 'user-1',
+      csrfToken: 'csrf',
+      webAppId: '161471'
+    };
+    let resolveTicket!: (res: Response) => void;
+    const fetcher = (() => new Promise<Response>(resolve => { resolveTicket = resolve; })) as unknown as typeof fetch;
+    const client = new LarkProtocolClient({ credentials, fetcher });
+
+    expect(client.isRunning()).toBe(false);
+    expect(client.connectionState()).toBe('stopped');
+
+    const statuses: Array<{ state: string; error?: string }> = [];
+    client.start({
+      onMessage: () => undefined,
+      onStatus: status => statuses.push(status)
+    });
+    expect(client.isRunning()).toBe(true);
+    expect(client.connectionState()).toBe('connecting');
+
+    // stop() 立即退出运行态，connectionState 回到 stopped，且不阻塞退出
+    client.stop();
+    expect(client.isRunning()).toBe(false);
+    expect(client.connectionState()).toBe('stopped');
+    resolveTicket(new Response(JSON.stringify({ message: 'expired' }), { status: 401 }));
+
+    // ticket 失效时标记为 expired 且退出 running 循环
+    const expiredClient = new LarkProtocolClient({
+      credentials,
+      fetcher: (async () => new Response(JSON.stringify({ message: 'cookie invalid' }), { status: 401 })) as unknown as typeof fetch
+    });
+    const expiredStatuses: Array<{ state: string; error?: string }> = [];
+    expiredClient.start({
+      onMessage: () => undefined,
+      onStatus: status => expiredStatuses.push(status)
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(expiredClient.isRunning()).toBe(false);
+    expect(expiredClient.connectionState()).toBe('expired');
+    expect(expiredStatuses[0]?.state).toBe('expired');
+  });
 });

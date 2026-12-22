@@ -592,6 +592,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     larkAvatar = new LarkAvatarService({
       databaseUrl: config.databaseUrl, runtime, llm,
       workspace: config.defaultCwd,
+      listeningDisabled: env.AGENTDOCK_DISABLE_LARK_LISTENER === 'true',
       log: { info: message => console.info(String(message)), warn: message => console.warn(String(message)) },
       openChatLookup,
       cardBridge: createLarkAvatarCardBridge({ config: repos.config, env, fetcher: globalThis.fetch }),

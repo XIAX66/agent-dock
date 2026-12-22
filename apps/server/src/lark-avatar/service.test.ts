@@ -352,14 +352,40 @@ describe('Lark avatar service', () => {
     expect(JSON.stringify(service.status())).not.toContain('app-key');
   });
 
-  it('persists credentials across a service restart', async () => {
+  it('persists credentials across a service restart and reflects real live client status before/after start()', async () => {
     const store = new LarkAvatarStore(':memory:');
     stores.push(store);
     const service = createService({ existingStore: store, client: fakeClient().client });
     await service.connectWithCookie('session=session-1; passport_web_did=device-1', 'feishu');
-    const restarted = createService({ existingStore: store, client: fakeClient().client });
-    expect(restarted.status()).toMatchObject({ configured: true, connected: true, account: { userId: '42' } });
+    await service.close();
+
+    const restartedClient = fakeClient();
+    const restarted = createService({ existingStore: store, client: restartedClient.client });
+    // 启动恢复（start）尚未调用时，内存中没有存活 WebSocket 客户端，绝不能仅凭持久化 state=connected 假在线。
+    expect(restarted.status()).toMatchObject({
+      configured: true,
+      connected: false,
+      live: false,
+      listening: true,
+      state: 'disconnected',
+      connectionState: 'disconnected',
+      syncLoopActive: false,
+      account: { userId: '42' }
+    });
+    expect(restarted.publicState()?.state).toBe('disconnected');
+
     restarted.start();
+    expect(restarted.status()).toMatchObject({
+      configured: true,
+      connected: true,
+      live: true,
+      listening: true,
+      state: 'connected',
+      connectionState: 'connected',
+      syncLoopActive: true,
+      account: { userId: '42' }
+    });
+    expect(restarted.publicState()?.state).toBe('connected');
   });
 
   it('lists recent Feishu chats so the UI does not require Chat IDs', async () => {
@@ -2798,6 +2824,446 @@ describe('Lark avatar service', () => {
       expect(prompt).toContain('imageKey=v3_0037_sticker_1');
       expect(prompt).toContain('agent-dock lark avatar download-image --chat 900001 --message om_stk_ok --image-key v3_0037_sticker_1');
       expect(prompt).toContain('unsupported / permission_denied');
+    });
+  });
+
+  describe('Issue #156: live connection state alignment, startup recovery & self-healing watchdog', () => {
+    const createTrackedClient = (options: { autoConnect?: boolean } = {}) => {
+      const autoConnect = options.autoConnect ?? true;
+      let handlers: LarkProtocolClientHandlers | undefined;
+      let running = false;
+      let connState: 'stopped' | 'connecting' | 'connected' | 'reconnecting' | 'expired' = 'stopped';
+      let startCalls = 0;
+      let stopCalls = 0;
+      let reconnectCalls = 0;
+      const synced: Array<{ sinceMs: number; backfill?: boolean }> = [];
+      const client: LarkProtocolClientLike = {
+        start(next) {
+          startCalls += 1;
+          handlers = next;
+          running = true;
+          connState = 'connecting';
+          if (autoConnect) {
+            connState = 'connected';
+            next.onStatus({ state: 'connected' });
+          }
+        },
+        stop() {
+          stopCalls += 1;
+          running = false;
+          connState = 'stopped';
+        },
+        reconnect() {
+          reconnectCalls += 1;
+          if (!running) return;
+          connState = 'reconnecting';
+          handlers?.onStatus({ state: 'reconnecting', error: 'manual reconnect' });
+        },
+        isRunning() {
+          return running;
+        },
+        connectionState() {
+          return connState;
+        },
+        async sendText() {
+          return { messageId: 'om_sent_tracked' };
+        },
+        async syncRecent(sinceMs, opts) {
+          synced.push({ sinceMs, ...(opts?.backfill !== undefined ? { backfill: opts.backfill } : {}) });
+          return 1;
+        }
+      };
+      return {
+        client,
+        synced,
+        get startCalls() { return startCalls; },
+        get stopCalls() { return stopCalls; },
+        get reconnectCalls() { return reconnectCalls; },
+        emitStatus(status: { state: 'connected' | 'reconnecting' | 'expired'; error?: string }) {
+          if (status.state === 'expired') running = false;
+          connState = status.state;
+          handlers?.onStatus(status);
+        },
+        async emitMessage(input: Partial<LarkIncomingMessage>) {
+          await handlers?.onMessage(message(input));
+        }
+      };
+    };
+
+    const seedConnectedStore = async (overrides?: { listening?: boolean; state?: 'connected' | 'connecting' | 'disconnected' | 'expired'; dropCredentials?: boolean }) => {
+      const store = new LarkAvatarStore(':memory:');
+      stores.push(store);
+      const initial = createService({ existingStore: store, client: createTrackedClient().client });
+      await initial.connectWithCookie('session=session-156; passport_web_did=device-156', 'feishu');
+      await initial.close();
+
+      const saved = store.getState()!;
+      store.saveState({
+        ...saved,
+        config: {
+          ...saved.config,
+          ...(overrides?.listening !== undefined ? { listening: overrides.listening } : {})
+        },
+        ...(overrides?.state ? { state: overrides.state } : {})
+      });
+      if (overrides?.dropCredentials) {
+        store.saveCredentials(undefined);
+      }
+      return store;
+    };
+
+    it('never reports fake online when persisted state is connected but start() was skipped, and heals on reconcileListening()', async () => {
+      const store = await seedConnectedStore();
+      const createdClients: ReturnType<typeof createTrackedClient>[] = [];
+      const service = new LarkAvatarService({
+        databaseUrl: ':memory:',
+        runtime: fakeRuntime().runtime,
+        store,
+        watchdogIntervalMs: 0,
+        clientFactory: () => {
+          const tracked = createTrackedClient();
+          createdClients.push(tracked);
+          return tracked.client;
+        },
+        clock: () => new Date('2026-01-01T00:00:00.000Z')
+      });
+      services.push(service);
+
+      // 不调用 start()：持久化为 connected，但内存中无 client、无补收定时器
+      expect(createdClients).toHaveLength(0);
+      expect(service.status()).toMatchObject({
+        configured: true,
+        connected: false,
+        live: false,
+        listening: true,
+        state: 'disconnected',
+        connectionState: 'disconnected',
+        syncLoopActive: false
+      });
+      expect(service.publicState()?.state).toBe('disconnected');
+      expect(service.reactionDiagnostics()).toMatchObject({
+        avatarReady: false,
+        avatarState: 'disconnected'
+      });
+
+      // 显式执行对账恢复：自动拉起 client、激活 30s 补收循环并触发首轮补收
+      const result = service.reconcileListening('manual');
+      expect(result).toEqual({ action: 'started' });
+      expect(createdClients).toHaveLength(1);
+      expect(createdClients[0]!.startCalls).toBe(1);
+      expect(service.status()).toMatchObject({
+        configured: true,
+        connected: true,
+        live: true,
+        listening: true,
+        state: 'connected',
+        connectionState: 'connected',
+        syncLoopActive: true
+      });
+      expect(service.reactionDiagnostics()).toMatchObject({
+        avatarReady: true,
+        avatarState: 'connected'
+      });
+      await vi.waitFor(() => expect(createdClients[0]!.synced.some(item => item.backfill === true)).toBe(true));
+
+      // 幂等防重入：再次 reconcile 或 start 不会重复建连
+      expect(service.reconcileListening('manual')).toEqual({ action: 'noop', reason: 'already_live' });
+      service.start();
+      expect(createdClients).toHaveLength(1);
+    });
+
+    it('reports connecting/reconnecting accurately before WS opens and while reconnecting', async () => {
+      const store = await seedConnectedStore();
+      const tracked = createTrackedClient({ autoConnect: false });
+      const service = new LarkAvatarService({
+        databaseUrl: ':memory:',
+        runtime: fakeRuntime().runtime,
+        store,
+        watchdogIntervalMs: 0,
+        clientFactory: () => tracked.client,
+        clock: () => new Date('2026-01-01T00:00:00.000Z')
+      });
+      services.push(service);
+
+      service.start();
+      expect(service.status()).toMatchObject({
+        configured: true,
+        connected: false,
+        live: true,
+        state: 'connecting',
+        connectionState: 'connecting',
+        syncLoopActive: false
+      });
+
+      tracked.emitStatus({ state: 'reconnecting', error: 'WebSocket 已断开' });
+      expect(service.status()).toMatchObject({
+        configured: true,
+        connected: false,
+        live: true,
+        state: 'connecting',
+        connectionState: 'reconnecting',
+        lastError: 'WebSocket 已断开'
+      });
+
+      tracked.emitStatus({ state: 'connected' });
+      expect(service.status()).toMatchObject({
+        configured: true,
+        connected: true,
+        live: true,
+        state: 'connected',
+        connectionState: 'connected',
+        syncLoopActive: true,
+        lastError: undefined
+      });
+    });
+
+    it('watchdog automatically heals a skipped start() and rebuilds a client after unexpected client.stop()', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+        const store = await seedConnectedStore();
+        const createdClients: ReturnType<typeof createTrackedClient>[] = [];
+        const service = new LarkAvatarService({
+          databaseUrl: ':memory:',
+          runtime: fakeRuntime().runtime,
+          store,
+          watchdogIntervalMs: 5_000,
+          clientFactory: () => {
+            const tracked = createTrackedClient();
+            createdClients.push(tracked);
+            return tracked.client;
+          },
+          clock: () => new Date()
+        });
+        services.push(service);
+
+        // 模拟宿主漏掉 start()：构造瞬间未创建 client，status 诚实上报未连接
+        expect(createdClients).toHaveLength(0);
+        expect(service.status()).toMatchObject({ connected: false, live: false, state: 'disconnected' });
+
+        // 推进一个看门狗周期：自动拉起 client、建连并补收
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(createdClients).toHaveLength(1);
+        expect(service.status()).toMatchObject({ connected: true, live: true, state: 'connected', syncLoopActive: true });
+
+        // 模拟运行中 client 被意外 stop()：status 立刻反映非在线
+        const firstClient = createdClients[0]!;
+        firstClient.client.stop();
+        expect(service.status()).toMatchObject({
+          connected: false,
+          live: false,
+          state: 'disconnected',
+          connectionState: 'disconnected'
+        });
+
+        // 下一个看门狗周期自动重建新 client 并恢复在线
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(createdClients).toHaveLength(2);
+        expect(service.status()).toMatchObject({
+          connected: true,
+          live: true,
+          state: 'connected',
+          syncLoopActive: true
+        });
+
+        // 旧客户端的延迟回调被严格忽略，不会污染新客户端状态
+        firstClient.emitStatus({ state: 'expired', error: 'stale client' });
+        expect(service.status()).toMatchObject({ connected: true, live: true, state: 'connected' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not auto-rebuild when listening is paused, credentials are missing, session is expired, or --no-lark-listen is active', async () => {
+      vi.useFakeTimers();
+      try {
+        const pausedStore = await seedConnectedStore({ listening: false });
+        const noCredStore = await seedConnectedStore({ dropCredentials: true });
+        const expiredStore = await seedConnectedStore({ state: 'expired' });
+        const disconnectedStore = await seedConnectedStore({ state: 'disconnected' });
+        const disabledStore = await seedConnectedStore({ listening: true, state: 'connected' });
+
+        const pausedFactory = vi.fn(() => createTrackedClient().client);
+        const noCredFactory = vi.fn(() => createTrackedClient().client);
+        const expiredFactory = vi.fn(() => createTrackedClient().client);
+        const disconnectedFactory = vi.fn(() => createTrackedClient().client);
+        const disabledFactory = vi.fn(() => createTrackedClient().client);
+
+        const pausedSvc = new LarkAvatarService({ databaseUrl: ':memory:', runtime: fakeRuntime().runtime, store: pausedStore, watchdogIntervalMs: 1_000, clientFactory: pausedFactory });
+        const noCredSvc = new LarkAvatarService({ databaseUrl: ':memory:', runtime: fakeRuntime().runtime, store: noCredStore, watchdogIntervalMs: 1_000, clientFactory: noCredFactory });
+        const expiredSvc = new LarkAvatarService({ databaseUrl: ':memory:', runtime: fakeRuntime().runtime, store: expiredStore, watchdogIntervalMs: 1_000, clientFactory: expiredFactory });
+        const disconnectedSvc = new LarkAvatarService({ databaseUrl: ':memory:', runtime: fakeRuntime().runtime, store: disconnectedStore, watchdogIntervalMs: 1_000, clientFactory: disconnectedFactory });
+        const disabledSvc = new LarkAvatarService({ databaseUrl: ':memory:', runtime: fakeRuntime().runtime, store: disabledStore, watchdogIntervalMs: 1_000, listeningDisabled: true, clientFactory: disabledFactory });
+        services.push(pausedSvc, noCredSvc, expiredSvc, disconnectedSvc, disabledSvc);
+
+        expect(pausedSvc.reconcileListening('manual')).toEqual({ action: 'noop', reason: 'listening_paused' });
+        expect(noCredSvc.reconcileListening('manual')).toEqual({ action: 'noop', reason: 'not_configured' });
+        expect(expiredSvc.reconcileListening('manual')).toEqual({ action: 'noop', reason: 'session_expired' });
+        expect(disconnectedSvc.reconcileListening('manual')).toEqual({ action: 'noop', reason: 'disconnected' });
+        expect(disabledSvc.reconcileListening('manual')).toEqual({ action: 'noop', reason: 'listening_disabled' });
+
+        disabledSvc.start();
+        expect(disabledSvc.status()).toMatchObject({
+          configured: true,
+          connected: false,
+          live: false,
+          listening: true,
+          listeningDisabled: true,
+          state: 'disconnected',
+          syncLoopActive: false
+        });
+        expect(() => disabledSvc.setListening(true)).toThrow(/--no-lark-listen/);
+        expect(() => disabledSvc.reconnect()).toThrow(/--no-lark-listen/);
+
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(pausedFactory).not.toHaveBeenCalled();
+        expect(noCredFactory).not.toHaveBeenCalled();
+        expect(expiredFactory).not.toHaveBeenCalled();
+        expect(disconnectedFactory).not.toHaveBeenCalled();
+        expect(disabledFactory).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('backs off on transient client startup errors, heals when healthy, and prevents re-entrant duplicate clients', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+        const store = await seedConnectedStore();
+        let attempts = 0;
+        let reentrantResult: ReturnType<LarkAvatarService['reconcileListening']> | undefined;
+        let svcRef: LarkAvatarService | undefined;
+
+        const service = new LarkAvatarService({
+          databaseUrl: ':memory:',
+          runtime: fakeRuntime().runtime,
+          store,
+          watchdogIntervalMs: 1_000,
+          reconcileBackoffMs: [2_000, 5_000],
+          clock: () => new Date(),
+          clientFactory: () => {
+            attempts += 1;
+            if (attempts <= 2) {
+              throw new Error(`transient startup boom #${attempts}`);
+            }
+            const tracked = createTrackedClient();
+            const rawStart = tracked.client.start.bind(tracked.client);
+            tracked.client.start = handlers => {
+              // 模拟 start() 内部触发重入 reconcileListening，防重入锁应直接拦截
+              reentrantResult = svcRef?.reconcileListening('manual');
+              rawStart(handlers);
+            };
+            return tracked.client;
+          }
+        });
+        svcRef = service;
+        services.push(service);
+
+        const first = service.reconcileListening('start', { force: true });
+        expect(first).toMatchObject({ action: 'failed', reason: 'error', error: 'transient startup boom #1' });
+        expect(attempts).toBe(1);
+        expect(service.status()).toMatchObject({
+          configured: true,
+          connected: false,
+          live: false,
+          state: 'connecting',
+          lastError: 'transient startup boom #1'
+        });
+
+        // 在 2s 退避窗口内，1s 一次的看门狗不得绕过退避强拉
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(attempts).toBe(1);
+        expect(service.reconcileListening('watchdog')).toMatchObject({ action: 'noop', reason: 'backoff' });
+
+        // 满 2s 触发第 2 次尝试（仍瞬态失败，进入 5s 退避）
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(attempts).toBe(2);
+        expect(service.status().lastError).toBe('transient startup boom #2');
+
+        // 4s 内仍处于第 2 档 5s 退避窗内
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(attempts).toBe(2);
+
+        // 满 5s 触发第 3 次尝试：成功自愈并清零退避
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(attempts).toBe(3);
+        expect(reentrantResult).toEqual({ action: 'noop', reason: 'reconciling' });
+        expect(service.status()).toMatchObject({
+          connected: true,
+          live: true,
+          state: 'connected',
+          syncLoopActive: true,
+          lastError: undefined
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('clears all watchdog, backoff retry, and sync timers cleanly on close() with zero residual triggers', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+        const store = await seedConnectedStore();
+        const factory = vi.fn(() => {
+          throw new Error('temporary failure');
+        });
+        const service = new LarkAvatarService({
+          databaseUrl: ':memory:',
+          runtime: fakeRuntime().runtime,
+          store,
+          watchdogIntervalMs: 1_000,
+          reconcileBackoffMs: [2_000],
+          clock: () => new Date(),
+          clientFactory: factory
+        });
+        services.push(service);
+
+        service.start();
+        expect(factory).toHaveBeenCalledTimes(1);
+
+        await service.close();
+        expect(service.reconcileListening('manual', { force: true })).toEqual({ action: 'noop', reason: 'closed' });
+
+        // 关闭后无论推进多久，所有看门狗与退避定时器都已清理，不会再触发任何回调
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(factory).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('pollNow() and reconnect() self-heal a missing live client when eligible', async () => {
+      const store = await seedConnectedStore();
+      const createdClients: ReturnType<typeof createTrackedClient>[] = [];
+      const service = new LarkAvatarService({
+        databaseUrl: ':memory:',
+        runtime: fakeRuntime().runtime,
+        store,
+        watchdogIntervalMs: 0,
+        clientFactory: () => {
+          const tracked = createTrackedClient();
+          createdClients.push(tracked);
+          return tracked.client;
+        },
+        clock: () => new Date('2026-01-01T00:00:00.000Z')
+      });
+      services.push(service);
+
+      // 未调用 start()，直接调用 pollNow() 自动拉起 client 并补收
+      const polled = await service.pollNow();
+      expect(polled.created).toBeGreaterThanOrEqual(0);
+      expect(createdClients).toHaveLength(1);
+      expect(service.status()).toMatchObject({ connected: true, live: true, syncLoopActive: true });
+
+      // 停掉 client 后，手动调用 reconnect() 立即恢复
+      createdClients[0]!.client.stop();
+      expect(service.status().connected).toBe(false);
+      const afterReconnect = service.reconnect();
+      expect(afterReconnect).toMatchObject({ connected: true, live: true, state: 'connected' });
+      expect(createdClients).toHaveLength(2);
     });
   });
 });

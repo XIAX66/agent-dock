@@ -38,6 +38,7 @@ import {
   resolveQuickKeepLatest
 } from './lark-avatar-retention';
 import { resolveReactionTriggerEmojis } from './lark-avatar-emoji';
+import { describeLarkAvatarConnection } from './lark-avatar-status';
 import { withSavedOption } from './lark-config-form';
 import {
   api,
@@ -140,15 +141,17 @@ function Segmented<T extends string>({ value, onChange, options, className = '',
   );
 }
 
-function StatusPill({ connected, state, listening = true }: { connected?: boolean; state?: string; listening?: boolean }) {
-  const L = useBi();
-  const paused = !listening && state !== 'expired';
-  const expired = state === 'expired';
-  const connecting = state === 'connecting';
+function StatusPill({ status }: { status?: LarkAvatarStatus }) {
+  const locale = useLocale();
+  const meta = describeLarkAvatarConnection(status, locale);
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${paused ? 'bg-amber-50 text-amber-700' : connected ? 'bg-emerald-50 text-emerald-700' : expired ? 'bg-amber-50 text-amber-700' : connecting ? 'bg-sky-50 text-sky-700' : 'bg-zinc-100 text-zinc-500'}`}>
-      <span className={`h-1.5 w-1.5 rounded-full ${paused ? 'bg-amber-500' : connected ? 'bg-emerald-500' : expired ? 'bg-amber-500' : connecting ? 'bg-sky-500 animate-pulse' : 'bg-zinc-400'}`}/>
-      {paused ? L("已暂停", "Paused") : connected ? L("运行中", "Running") : expired ? L("会话已失效", "Session Expired") : connecting ? L("正在重连", "Reconnecting") : L("未连接", "Disconnected")}
+    <span
+      data-testid="lark-avatar-status-pill"
+      data-connection-kind={meta.kind}
+      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${meta.pillClass}`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}${meta.pulse ? ' animate-pulse' : ''}`}/>
+      {meta.pillLabel}
     </span>
   );
 }
@@ -257,7 +260,7 @@ function ConnectView({
               <h2 className="text-[16px] font-semibold text-zinc-900">{status?.connected ? L("重新连接账号", "Reconnect Account") : L("扫码连接飞书账号", "Scan QR to Connect Lark")}</h2>
               <p className="mt-0.5 text-[12px] text-zinc-500">{L("无需 App ID / App Secret，凭证仅保存在本机 SQLite。", "No App ID/Secret needed; credentials stay in local SQLite.")}</p>
             </div>
-            <StatusPill connected={status?.connected} state={status?.state} listening={status?.listening}/>
+            <StatusPill status={status}/>
           </div>
         )}
 
@@ -265,7 +268,7 @@ function ConnectView({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 px-4 py-3">
             <div className="flex items-center gap-2">
               <h3 className="text-[13.5px] font-semibold text-zinc-900">{L("手机扫码登录", "Mobile QR Sign-in")}</h3>
-              {inSettingsCenter && <StatusPill connected={status?.connected} state={status?.state} listening={status?.listening}/>}
+              {inSettingsCenter && <StatusPill status={status}/>}
             </div>
             <div className="flex rounded-lg bg-zinc-100 p-0.5">
               {(['feishu', 'lark'] as const).map(value => (
@@ -817,6 +820,13 @@ export function LarkAvatarPanel() {
   });
   const disconnect = useMutation({ mutationFn: api.disconnectLarkAvatar, onSuccess: () => { setShowConnect(false); invalidate(); } });
   const poll = useMutation({ mutationFn: api.pollLarkAvatar, onSuccess: invalidate });
+  const reconnect = useMutation({
+    mutationFn: api.reconnectLarkAvatar,
+    onSuccess: () => {
+      toast.show(L('已触发重连，正在恢复长连接与补收', 'Reconnecting WebSocket and catch-up sync'), 'info');
+      invalidate();
+    }
+  });
   const setListening = useMutation({
     mutationFn: (enabled: boolean) => api.setLarkAvatarListening(enabled),
     onSuccess: invalidate
@@ -1010,6 +1020,10 @@ export function LarkAvatarPanel() {
   }, [selectedKey, selected?.items.length, selected?.drafts.length]);
 
   const listening = status.data?.listening !== false;
+  const connectionMeta = useMemo(
+    () => describeLarkAvatarConnection(status.data, locale),
+    [status.data, locale]
+  );
   const activeReplyForwardMeta = describeLarkAvatarReplyForwardMode(replyForwardMode, locale);
   const savedReplyForwardMeta = describeLarkAvatarReplyForwardMode(
     normalizeLarkAvatarReplyForwardMode(config.data?.config.replyForwardMode),
@@ -1048,7 +1062,7 @@ export function LarkAvatarPanel() {
     });
   };
 
-  const actionError = [saveConfig.error, cleanupInbox.error, disconnect.error, poll.error, setListening.error, sendDraft.error, discardDraft.error, manualSend.error, importCookie.error, pickWorkspace.error].map(errorText).find(Boolean);
+  const actionError = [saveConfig.error, cleanupInbox.error, disconnect.error, poll.error, reconnect.error, setListening.error, sendDraft.error, discardDraft.error, manualSend.error, importCookie.error, pickWorkspace.error].map(errorText).find(Boolean);
 
   const openTab = (next: Tab) => {
     if (next === tab) return;
@@ -1097,11 +1111,9 @@ export function LarkAvatarPanel() {
       value: listenMode === 'all'
         ? L('个人分身 · 全部会话', 'Avatar · All Chats')
         : L(`个人分身 · ${listenChats.length} 个会话`, `Avatar · ${listenChats.length} Chat(s)`),
-      status: (!listening ? 'warn' : 'ok') as 'ok' | 'warn',
-      hint: !listening
-        ? L('分身监听已暂停', 'Avatar listener paused')
-        : L('WebSocket + 30s 补拉在线', 'WebSocket + 30s sync active'),
-      onClick: () => scrollToField('listening-scope')
+      status: connectionMeta.pipelineStatus,
+      hint: connectionMeta.pipelineHint,
+      onClick: () => scrollToField(connectionMeta.pipelineStatus === 'ok' ? 'listening-scope' : 'avatar-connection')
     },
     {
       id: 'route',
@@ -1133,7 +1145,8 @@ export function LarkAvatarPanel() {
     L,
     listenMode,
     listenChats.length,
-    listening,
+    connectionMeta.pipelineStatus,
+    connectionMeta.pipelineHint,
     messageRoute,
     mainSessionMissing,
     companion.name,
@@ -1192,13 +1205,26 @@ export function LarkAvatarPanel() {
           <div className="flex min-w-0 items-center gap-3">
             <Avatar name={status.data?.account?.name} src={status.data?.account?.avatarUrl} size={38}/>
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2"><h3 className="truncate text-[14px] font-semibold text-zinc-900">{status.data?.account?.name || L("飞书账号", "Lark Account")}</h3><StatusPill connected={status.data?.connected} state={status.data?.state} listening={status.data?.listening}/></div>
+              <div className="flex flex-wrap items-center gap-2"><h3 className="truncate text-[14px] font-semibold text-zinc-900">{status.data?.account?.name || L("飞书账号", "Lark Account")}</h3><StatusPill status={status.data}/></div>
               <p className="mt-0.5 truncate text-[11px] text-zinc-500">{status.data?.account?.email || status.data?.account?.userId || L(`${status.data?.region === 'lark' ? 'Lark' : '飞书'} WebSocket`, `${status.data?.region === 'lark' ? 'Lark' : 'Feishu'} WebSocket`)}</p>
             </div>
           </div>
           <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:gap-2">
-            <Button size="small" className="!h-10 flex-1 sm:!h-auto sm:flex-none" icon={<RefreshCw size={12}/>} loading={poll.isPending} disabled={!listening} onClick={() => poll.mutate()}>{L("立即同步", "Sync")}</Button>
-            <Button size="small" className="!h-10 flex-1 sm:!h-auto sm:flex-none" icon={listening ? <Pause size={12}/> : <Play size={12}/>} loading={setListening.isPending} onClick={() => setListening.mutate(!listening)}>{listening ? L("暂停监听", "Pause") : L("恢复监听", "Resume")}</Button>
+            {connectionMeta.canReconnect && (
+              <Button
+                size="small"
+                type="primary"
+                data-testid="lark-avatar-reconnect-btn"
+                className="!h-10 flex-1 !bg-zinc-900 sm:!h-auto sm:flex-none"
+                icon={<Wifi size={12}/>}
+                loading={reconnect.isPending}
+                onClick={() => reconnect.mutate()}
+              >
+                {L("立即重连", "Reconnect")}
+              </Button>
+            )}
+            <Button size="small" className="!h-10 flex-1 sm:!h-auto sm:flex-none" icon={<RefreshCw size={12}/>} loading={poll.isPending} disabled={!listening || connectionMeta.kind === 'disabled'} onClick={() => poll.mutate()}>{L("立即同步", "Sync")}</Button>
+            <Button size="small" className="!h-10 flex-1 sm:!h-auto sm:flex-none" icon={listening ? <Pause size={12}/> : <Play size={12}/>} loading={setListening.isPending} disabled={connectionMeta.kind === 'disabled' && !listening} onClick={() => setListening.mutate(!listening)}>{listening ? L("暂停监听", "Pause") : L("恢复监听", "Resume")}</Button>
             <Button size="small" className="!h-10 flex-1 sm:!h-auto sm:flex-none" onClick={() => openTab('settings')}>{L("设置", "Settings")}</Button>
           </div>
         </div>
@@ -1212,8 +1238,43 @@ export function LarkAvatarPanel() {
       </div>
 
       {actionError && <p className="shrink-0 border-b border-red-100 bg-red-50 px-3.5 py-2 text-[12px] text-red-700 sm:px-5">{actionError}</p>}
-      {!listening && !inMobileChatDetail && <div className="flex shrink-0 items-start gap-2 border-b border-amber-100 bg-amber-50 px-3.5 py-2 text-[12px] text-amber-800 sm:items-center sm:px-5"><Pause size={13} className="mt-0.5 shrink-0 sm:mt-0"/><span>{L("监听已暂停，不会接收新消息或触发 Agent；登录凭证仍保留，可随时恢复。", "Listener is paused — no new messages or Agent triggers. Credentials are preserved.")}</span></div>}
-      {listening && !inMobileChatDetail && status.data?.state === 'connecting' && <p className="shrink-0 border-b border-amber-100 bg-amber-50 px-3.5 py-2 text-[12px] text-amber-800 sm:px-5">{L("WebSocket 正在重连", "Reconnecting WebSocket")}{status.data.lastError ? `：${status.data.lastError}` : '…'}</p>}
+      {connectionMeta.kind === 'paused' && !inMobileChatDetail && <div className="flex shrink-0 items-start gap-2 border-b border-amber-100 bg-amber-50 px-3.5 py-2 text-[12px] text-amber-800 sm:items-center sm:px-5"><Pause size={13} className="mt-0.5 shrink-0 sm:mt-0"/><span>{connectionMeta.bannerText}</span></div>}
+      {connectionMeta.kind === 'disabled' && !inMobileChatDetail && (
+        <div
+          role="status"
+          data-testid="lark-avatar-disabled-banner"
+          className="flex shrink-0 items-start gap-2 border-b border-amber-100 bg-amber-50 px-3.5 py-2 text-[12px] text-amber-800 sm:items-center sm:px-5"
+        >
+          <AlertTriangle size={13} className="mt-0.5 shrink-0 sm:mt-0"/>
+          <span>{connectionMeta.bannerText}</span>
+        </div>
+      )}
+      {(connectionMeta.kind === 'reconnecting' || connectionMeta.kind === 'unconnected') && !inMobileChatDetail && (
+        <div
+          role="status"
+          data-testid="lark-avatar-connection-banner"
+          className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2 text-[12px] sm:px-5 ${
+            connectionMeta.kind === 'reconnecting'
+              ? 'border-sky-100 bg-sky-50 text-sky-900'
+              : 'border-amber-200 bg-amber-50 text-amber-900'
+          }`}
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
+            {connectionMeta.kind === 'reconnecting'
+              ? <LoaderCircle size={13} className="mt-0.5 shrink-0 animate-spin text-sky-600 sm:mt-0"/>
+              : <AlertTriangle size={13} className="mt-0.5 shrink-0 text-amber-600 sm:mt-0"/>}
+            <span className="min-w-0">{connectionMeta.bannerText}</span>
+          </div>
+          <Button
+            size="small"
+            data-testid="lark-avatar-banner-reconnect-btn"
+            loading={reconnect.isPending}
+            onClick={() => reconnect.mutate()}
+          >
+            {L("立即重连", "Reconnect Now")}
+          </Button>
+        </div>
+      )}
       {cleanupReminder.shouldShow && tab !== 'settings' && !inMobileChatDetail && (
         <div
           role="status"
@@ -1297,8 +1358,8 @@ export function LarkAvatarPanel() {
           {!listening && <div className="mb-3.5 flex items-start gap-2.5 rounded-xl border border-amber-200/70 bg-amber-50/70 px-3.5 py-3 text-[12px] leading-5 text-amber-900 sm:mb-4 sm:px-4"><Pause size={15} className="mt-0.5 shrink-0"/><div><p className="font-medium">{L("当前处于暂停状态", "Currently Paused")}</p><p className="mt-0.5 text-amber-800">{L("新的飞书消息不会被读取，也不会触发 Agent。点击上方「恢复监听」后会重新连接 WebSocket 并继续定时补拉。", "New Lark messages won't be read or trigger Agents. Click \"Resume\" above to reconnect.")}</p></div></div>}
           <div className="mb-3.5 rounded-xl border border-sky-100 bg-sky-50/60 px-3.5 py-3 text-[12px] leading-5 text-sky-900 sm:mb-4 sm:px-4">
             {L(
-              `在飞书聊天里发送「${triggerPrefix} 你的问题」会自动带上最近 ${contextMessages} 条聊天记录发起 Agent 轮次；当前转发策略为「${savedReplyForwardMeta.label}」（${savedReplyForwardMeta.shortHint}），后台每 ${status.data?.syncIntervalSeconds ?? 30} 秒补拉一次群聊。`,
-              `Send "${triggerPrefix} your question" in Lark to run the Agent with the latest ${contextMessages} messages as context. Current reply mode: "${savedReplyForwardMeta.label}" (${savedReplyForwardMeta.shortHint}). Background sync every ${status.data?.syncIntervalSeconds ?? 30}s.`
+              `在飞书聊天里发送「${triggerPrefix} 你的问题」会自动带上最近 ${contextMessages} 条聊天记录发起 Agent 轮次；当前转发策略为「${savedReplyForwardMeta.label}」（${savedReplyForwardMeta.shortHint}），同步状态：${connectionMeta.syncStatusLabel}。`,
+              `Send "${triggerPrefix} your question" in Lark to run the Agent with the latest ${contextMessages} messages as context. Current reply mode: "${savedReplyForwardMeta.label}" (${savedReplyForwardMeta.shortHint}). Sync status: ${connectionMeta.syncStatusLabel}.`
             )}
           </div>
           <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
@@ -1460,17 +1521,20 @@ export function LarkAvatarPanel() {
                 <SettingsSectionHeader
                   icon={Settings2}
                   title={L("账号与连接", "Account & Connection")}
-                  description={listening ? L("本人身份常驻在线，WebSocket 接收消息并定时补拉群聊。", "Always online as your account via WebSocket + periodic group sync.") : L("监听已暂停，WebSocket 和定时补拉均已停止；登录凭证仍保留在本机。", "Listener paused; WebSocket and polling stopped while credentials remain stored.")}
-                  badge={<StatusPill connected={status.data?.connected} state={status.data?.state} listening={status.data?.listening}/>}
+                  description={connectionMeta.cardDescription}
+                  badge={<StatusPill status={status.data}/>}
                 />
                 <div className="grid gap-x-6 gap-y-3 rounded-xl bg-zinc-50/80 px-4 py-3 sm:grid-cols-2">
                   <div><span className={field}>{L("当前账号", "Account")}</span><p className="mt-1 text-[12px] font-medium text-zinc-800">{status.data?.account?.name || L("飞书账号", "Lark Account")}</p></div>
                   <div><span className={field}>{L("用户 ID", "User ID")}</span><p className="mt-1 truncate font-mono text-[11px] text-zinc-600">{status.data?.account?.userId || '—'}</p></div>
-                  <div><span className={field}>{L("区域", "Region")}</span><p className="mt-1 text-[12px] text-zinc-700">{status.data?.region === 'lark' ? L("Lark 国际版", "Lark International") : L("飞书中国版", "Feishu China")}</p></div>
-                  <div><span className={field}>{L("同步", "Sync")}</span><p className="mt-1 text-[12px] text-zinc-700">{L(`每 ${status.data?.syncIntervalSeconds ?? 30} 秒补拉`, `Every ${status.data?.syncIntervalSeconds ?? 30}s`)}</p><p className="mt-0.5 text-[10px] text-zinc-400">{status.data?.lastSyncedAt ? L(`最近 ${fullTime(status.data.lastSyncedAt)}`, `Synced ${fullTime(status.data.lastSyncedAt)}`) : L("等待首次同步", "Waiting for first sync")}</p></div>
+                  <div><span className={field}>{L("实时长连接", "Live Link")}</span><p className="mt-1 text-[12px] font-medium text-zinc-700">{connectionMeta.liveLinkLabel}</p><p className="mt-0.5 text-[10px] text-zinc-400">{status.data?.region === 'lark' ? L("Lark 国际版", "Lark International") : L("飞书中国版", "Feishu China")}</p></div>
+                  <div><span className={field}>{L("同步", "Sync")}</span><p className="mt-1 text-[12px] text-zinc-700">{connectionMeta.syncStatusLabel}</p><p className="mt-0.5 text-[10px] text-zinc-400">{status.data?.lastSyncedAt ? L(`最近 ${fullTime(status.data.lastSyncedAt)}`, `Synced ${fullTime(status.data.lastSyncedAt)}`) : L("等待首次同步", "Waiting for first sync")}</p></div>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <Button size="small" icon={listening ? <Pause size={12}/> : <Play size={12}/>} loading={setListening.isPending} onClick={() => setListening.mutate(!listening)}>{listening ? L("暂停监听", "Pause") : L("恢复监听", "Resume")}</Button>
+                  {connectionMeta.canReconnect && (
+                    <Button size="small" type="primary" className="!bg-zinc-900" icon={<Wifi size={12}/>} loading={reconnect.isPending} onClick={() => reconnect.mutate()}>{L("立即重连", "Reconnect")}</Button>
+                  )}
+                  <Button size="small" icon={listening ? <Pause size={12}/> : <Play size={12}/>} loading={setListening.isPending} disabled={connectionMeta.kind === 'disabled' && !listening} onClick={() => setListening.mutate(!listening)}>{listening ? L("暂停监听", "Pause") : L("恢复监听", "Resume")}</Button>
                   <Button size="small" onClick={() => { setShowConnect(true); startLogin.mutate(region); }}>{L("重新扫码", "Re-scan QR")}</Button>
                   <Button size="small" danger loading={disconnect.isPending} onClick={() => disconnect.mutate()}>{L("断开账号", "Disconnect")}</Button>
                   <span className="ml-auto text-[10.5px] text-zinc-400">{L("凭证仅保存在本机 SQLite", "Credentials stored locally in SQLite only")}</span>

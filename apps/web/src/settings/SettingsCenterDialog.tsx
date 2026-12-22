@@ -56,6 +56,7 @@ import { AutostartToggle } from '../AutostartToggle';
 import { HoverTooltip } from '../HoverTooltip';
 import { LanguageSegmented, useBi, useLocale, useLocalePreference, useT } from '../i18n';
 import { KeepAwakeToggle } from '../KeepAwakeToggle';
+import { describeLarkAvatarConnection } from '../lark-avatar-status';
 import { LarkAvatarPanel } from '../LarkAvatarPanel';
 import { LarkConfigPanel } from '../LarkConfigPanel';
 import { LarkIcon } from '../LarkIcon';
@@ -1441,10 +1442,14 @@ function SettingsCenterDialogInner({
     }
 
     if (id === 'lark-avatar') {
-      if (avatarHasHealthWarning) {
+      const avatarConn = describeLarkAvatarConnection(larkAvatarStatusQuery.data, locale);
+      if (avatarHasHealthWarning || avatarConn.kind === 'unconnected' || avatarConn.kind === 'expired' || avatarConn.kind === 'disabled') {
         return <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" aria-hidden="true"/>;
       }
-      if (larkAvatarStatusQuery.data?.connected) {
+      if (avatarConn.kind === 'reconnecting') {
+        return <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-sky-500" aria-hidden="true"/>;
+      }
+      if (avatarConn.isLiveConnected) {
         return <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden="true"/>;
       }
       return null;

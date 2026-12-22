@@ -28,6 +28,7 @@ import type {
 } from '../api';
 import { Disclosure } from '../Disclosure';
 import { useBi, useLocale } from '../i18n';
+import { describeLarkAvatarConnection } from '../lark-avatar-status';
 import { LarkIcon } from '../LarkIcon';
 import { Spinner } from '../Loaders';
 import { useLocalNotificationPrefs } from '../notifications-local';
@@ -206,7 +207,8 @@ export function SettingsOverviewPanel({
 
   const enabledBots = getEnabledLarkBots(larkConfig);
   const totalBots = larkConfig?.bots.length ?? 0;
-  const avatarConnected = Boolean(larkAvatarStatus?.connected);
+  const avatarConn = describeLarkAvatarConnection(larkAvatarStatus, locale);
+  const avatarConnected = avatarConn.isLiveConnected;
   const avatarCfg = larkAvatarConfig?.config;
   const avatarRouteText = avatarCfg
     ? avatarCfg.messageRoute === 'main'
@@ -516,11 +518,11 @@ export function SettingsOverviewPanel({
                 <button
                   type="button"
                   onClick={() => onNavigateDeep({ category: 'lark-avatar', subTab: 'settings' })}
-                  className="truncate font-medium text-zinc-800 hover:text-accent"
+                  className={`truncate font-medium hover:text-accent ${avatarConnected ? 'text-zinc-800' : avatarConn.overviewClass}`}
                 >
                   {avatarConnected
                     ? `${avatarRouteText} → ${avatarForwardText}`
-                    : L('未连接', 'Disconnected')}
+                    : avatarConn.overviewLabel}
                 </button>
               </div>
               <div className="flex items-center justify-between gap-2">

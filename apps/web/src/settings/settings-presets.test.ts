@@ -328,6 +328,18 @@ describe('settings-presets preview, apply & lossless rollback', () => {
     );
     expect(blockedWithoutQr.canApply).toBe(false);
 
+    // 当 larkAvatarStatus 明确上报 connected: false（如重启后尚未建立实时长连接）时，不得凭持久化 config.state='connected' 误判在线
+    const disconnectedLive = previewSettingsPreset(
+      'personal-avatar',
+      {
+        larkConfig: { bots: [], listeningDisabled: false },
+        larkAvatarConfig: makeAvatar(),
+        larkAvatarStatus: { configured: true, connected: false }
+      },
+      'zh-CN'
+    );
+    expect(disconnectedLive.canApply).toBe(true);
+
     const storage = createMemoryStorage();
     const deps = makeMockDeps();
     const readyCtx: SettingsPresetContext = {
