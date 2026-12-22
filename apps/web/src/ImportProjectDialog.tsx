@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ArrowUp, Folder, FolderOpen, FolderPlus, GitBranch, Home, RefreshCw, X } from 'lucide-react';
 import { api, type Agent, type Project } from './api';
+import { CustomSelect } from './CustomSelect';
 import { hasMacDirectoryPicker, desktopProjectPicker } from './desktop-projects';
 import { useModalFocusTrap } from './useModalFocusTrap';
 import { useBi } from './i18n';
@@ -195,17 +196,17 @@ export function ImportProjectDialog({
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('默认 Agent（可选）', 'Default Agent (optional)')}</label>
-            <select
+            <span className="mb-1 block text-[11px] font-medium text-zinc-600">{L('默认 Agent（可选）', 'Default Agent (optional)')}</span>
+            <CustomSelect
+              ariaLabel={L('默认 Agent（可选）', 'Default Agent (optional)')}
               value={defaultAgentId}
-              onChange={event => setDefaultAgentId(event.target.value)}
-              className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400"
-            >
-              <option value="">{L('不固定（每次新建会话时选择）', 'Any (choose per session)')}</option>
-              {agents.map(agent => (
-                <option key={agent.id} value={agent.id}>{agent.name}</option>
-              ))}
-            </select>
+              onChange={setDefaultAgentId}
+              options={[
+                { value: '', label: L('不固定（每次新建会话时选择）', 'Any (choose per session)') },
+                ...agents.map(agent => ({ value: agent.id, label: agent.name }))
+              ]}
+              className="h-9 w-full text-[12px] text-zinc-800"
+            />
           </div>
           <div>
             <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('项目简介 / 目标（可选）', 'Project Goal / Notes (optional)')}</label>

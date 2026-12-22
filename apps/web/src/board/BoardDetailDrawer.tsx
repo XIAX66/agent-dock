@@ -26,6 +26,7 @@ import {
   type Session
 } from '../api';
 import { AgentIcon } from '../AgentIcon';
+import { CustomSelect } from '../CustomSelect';
 import { AiFieldHeader, AiTextAssistControl, useAiFlash } from '../AiTextAssist';
 import { HoverTooltip } from '../HoverTooltip';
 import { ReleaseSessionDialog } from '../companion/AdoptSessionDialog';
@@ -233,16 +234,14 @@ export function BoardDetailDrawer({
                 {stateMeta.label}
               </span>
               {elapsed && <span className="font-mono tabular-nums">{elapsed}</span>}
-              <select
-                aria-label={L("切换卡片所属列", "Change card column")}
+              <CustomSelect
+                ariaLabel={L("切换卡片所属列", "Change card column")}
                 value={item.columnId}
-                onChange={e => moveColMutation.mutate(e.target.value)}
-                className="h-5 rounded border border-zinc-200 bg-zinc-50 px-1.5 text-[11px] text-zinc-700"
-              >
-                {columns.map(col => (
-                  <option key={col.id} value={col.id}>{localizeBoardColumnName(col.name, locale)}</option>
-                ))}
-              </select>
+                onChange={colId => moveColMutation.mutate(colId)}
+                options={columns.map(col => ({ value: col.id, label: localizeBoardColumnName(col.name, locale) }))}
+                popupMinWidth={156}
+                className="h-6 min-w-[88px] max-w-[160px] rounded bg-zinc-50 px-2 text-[11px] text-zinc-700"
+              />
             </div>
           </div>
 

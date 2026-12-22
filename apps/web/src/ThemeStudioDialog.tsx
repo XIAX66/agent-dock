@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { ColorPicker } from 'antd';
 import {
   AlertCircle,
   Check,
@@ -1596,15 +1597,20 @@ export function ThemeStudioDialog({
                         const invalid = draftVal !== currentHex && normalizeHexColor(draftVal) === null;
                         return (
                           <div key={key} className="flex items-center gap-2 rounded-lg px-1 py-1 hover:bg-zinc-50 sm:py-0.5">
-                            <label className="relative h-10 w-10 shrink-0 cursor-pointer overflow-hidden rounded-lg border border-zinc-300 shadow-inner sm:h-7 sm:w-7">
-                              <input
-                                type="color"
-                                value={currentHex}
+                            <ColorPicker
+                              value={currentHex}
+                              disabledAlpha
+                              format="hex"
+                              onChange={color => updateEditorToken(key, color.toHexString())}
+                            >
+                              <button
+                                type="button"
                                 aria-label={L(`选择${label}颜色`, `Pick ${label} color`)}
-                                onChange={event => updateEditorToken(key, event.target.value)}
-                                className="absolute -inset-2 h-14 w-14 cursor-pointer border-0 bg-transparent p-0 sm:h-12 sm:w-12"
+                                data-testid={`theme-color-swatch-${key}`}
+                                className="h-10 w-10 shrink-0 cursor-pointer rounded-lg border border-zinc-300 shadow-inner transition-transform hover:scale-[1.03] sm:h-7 sm:w-7"
+                                style={{ backgroundColor: currentHex }}
                               />
-                            </label>
+                            </ColorPicker>
                             <div className="min-w-0 flex-1">
                               <div className="truncate text-[12.5px] font-medium text-zinc-800">{label}</div>
                               <div className="truncate font-mono text-[10.5px] text-zinc-400">{key}</div>

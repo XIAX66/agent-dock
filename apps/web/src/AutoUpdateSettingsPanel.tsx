@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Switch } from 'antd';
+import { Switch, TimePicker } from 'antd';
+import dayjs from 'dayjs';
 import { AlertTriangle, ChevronDown, Clock, RefreshCw, ShieldCheck } from 'lucide-react';
 import {
   DEFAULT_AUTO_UPDATE_POLICY,
@@ -14,9 +15,11 @@ import {
   type AutoUpdatePolicyInput,
   type SelfUpdateStatus
 } from './api';
+import { CustomSelect } from './CustomSelect';
 import { desktopUpdateApi } from './desktop-update';
 import { Disclosure } from './Disclosure';
 import { formatLocalizedRelativeTime, getCurrentLocale, tWeb, useLocale, useT } from './i18n';
+import { useIsTouchOrMobile } from './mobile-ui';
 import {
   SELF_UPDATE_QUERY_KEY,
   SELF_UPDATE_REFETCH_INTERVAL_MS,
@@ -157,6 +160,7 @@ export function AutoUpdateSettingsPanel({ enabled }: { enabled: boolean }) {
 function ServerAutoUpdateSettingsPanel({ enabled }: { enabled: boolean }) {
   const t = useT();
   const locale = useLocale();
+  const isTouchOrMobile = useIsTouchOrMobile();
   const toast = useToast(6_000);
   const qc = useQueryClient();
 
@@ -307,18 +311,19 @@ function ServerAutoUpdateSettingsPanel({ enabled }: { enabled: boolean }) {
               <label htmlFor="auto-update-interval" className="text-[12px] text-zinc-700">
                 {t('settings.autoUpdate.intervalLabel')}
               </label>
-              <select
+              <CustomSelect
                 id="auto-update-interval"
-                data-testid="auto-update-interval-select"
-                value={policy.checkIntervalMinutes}
+                testId="auto-update-interval-select"
+                ariaLabel={t('settings.autoUpdate.intervalLabel')}
+                value={String(policy.checkIntervalMinutes)}
                 disabled={busy}
-                onChange={event => saveMutation.mutate({ checkIntervalMinutes: Number(event.target.value) })}
-                className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 focus:border-zinc-400 focus:outline-none sm:h-7 sm:w-auto"
-              >
-                {CHECK_INTERVAL_OPTIONS.map(minutes => (
-                  <option key={minutes} value={minutes}>{formatIntervalLabel(minutes, locale)}</option>
-                ))}
-              </select>
+                onChange={val => saveMutation.mutate({ checkIntervalMinutes: Number(val) })}
+                options={CHECK_INTERVAL_OPTIONS.map(minutes => ({
+                  value: String(minutes),
+                  label: formatIntervalLabel(minutes, locale)
+                }))}
+                className="h-9 w-full text-[12px] text-zinc-800 sm:h-7 sm:w-auto sm:min-w-[140px]"
+              />
             </div>
 
             <div className="flex min-h-[36px] items-center justify-between gap-3 sm:min-h-0">
@@ -382,22 +387,21 @@ function ServerAutoUpdateSettingsPanel({ enabled }: { enabled: boolean }) {
                 <label htmlFor="auto-update-idle-minutes" className="text-[12px] text-zinc-700">
                   {t('settings.autoUpdate.idleMinutesLabel')}
                 </label>
-                <select
+                <CustomSelect
                   id="auto-update-idle-minutes"
-                  data-testid="auto-update-idle-select"
-                  value={policy.idleMinutes}
+                  testId="auto-update-idle-select"
+                  ariaLabel={t('settings.autoUpdate.idleMinutesLabel')}
+                  value={String(policy.idleMinutes)}
                   disabled={busy}
-                  onChange={event => saveMutation.mutate({ idleMinutes: Number(event.target.value) })}
-                  className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 focus:border-zinc-400 focus:outline-none sm:h-7 sm:w-auto"
-                >
-                  {IDLE_MINUTE_OPTIONS.map(minutes => (
-                    <option key={minutes} value={minutes}>
-                      {minutes === 0
-                        ? t('settings.autoUpdate.idleImmediate')
-                        : t('settings.autoUpdate.idleMinutes', { minutes })}
-                    </option>
-                  ))}
-                </select>
+                  onChange={val => saveMutation.mutate({ idleMinutes: Number(val) })}
+                  options={IDLE_MINUTE_OPTIONS.map(minutes => ({
+                    value: String(minutes),
+                    label: minutes === 0
+                      ? t('settings.autoUpdate.idleImmediate')
+                      : t('settings.autoUpdate.idleMinutes', { minutes })
+                  }))}
+                  className="h-9 w-full text-[12px] text-zinc-800 sm:h-7 sm:w-auto sm:min-w-[140px]"
+                />
               </div>
             )}
 
@@ -433,30 +437,46 @@ function ServerAutoUpdateSettingsPanel({ enabled }: { enabled: boolean }) {
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <div className="flex items-center gap-1.5">
                     <Clock size={13} className="shrink-0 text-zinc-400"/>
-                    <input
-                      type="time"
+                    <TimePicker
                       data-testid="auto-update-window-start"
                       aria-label={t('settings.autoUpdate.windowStartAria')}
-                      value={windowStartDraft}
-                      onChange={event => {
-                        const value = event.target.value;
+                      format="HH:mm"
+                      minuteStep={5}
+                      needConfirm={false}
+                      allowClear={false}
+                      showNow={false}
+                      size="small"
+                      disabled={busy}
+                      inputReadOnly={isTouchOrMobile}
+                      placeholder="00:00"
+                      value={windowStartDraft ? dayjs(windowStartDraft, 'HH:mm') : null}
+                      onChange={val => {
+                        const value = val ? val.format('HH:mm') : '';
                         setWindowStartDraft(value);
                         commitWindowTime(value, windowEndDraft);
                       }}
-                      className="h-9 rounded-lg border border-zinc-200 bg-white px-2 font-mono text-[12px] text-zinc-800 focus:border-zinc-400 focus:outline-none sm:h-7"
+                      className="h-9 w-[108px] font-mono sm:h-7 sm:w-[96px]"
                     />
                     <span className="text-zinc-400">–</span>
-                    <input
-                      type="time"
+                    <TimePicker
                       data-testid="auto-update-window-end"
                       aria-label={t('settings.autoUpdate.windowEndAria')}
-                      value={windowEndDraft}
-                      onChange={event => {
-                        const value = event.target.value;
+                      format="HH:mm"
+                      minuteStep={5}
+                      needConfirm={false}
+                      allowClear={false}
+                      showNow={false}
+                      size="small"
+                      disabled={busy}
+                      inputReadOnly={isTouchOrMobile}
+                      placeholder="06:00"
+                      value={windowEndDraft ? dayjs(windowEndDraft, 'HH:mm') : null}
+                      onChange={val => {
+                        const value = val ? val.format('HH:mm') : '';
                         setWindowEndDraft(value);
                         commitWindowTime(windowStartDraft, value);
                       }}
-                      className="h-9 rounded-lg border border-zinc-200 bg-white px-2 font-mono text-[12px] text-zinc-800 focus:border-zinc-400 focus:outline-none sm:h-7"
+                      className="h-9 w-[108px] font-mono sm:h-7 sm:w-[96px]"
                     />
                   </div>
                   <span className="text-[11px] text-zinc-500">
@@ -490,22 +510,21 @@ function ServerAutoUpdateSettingsPanel({ enabled }: { enabled: boolean }) {
                 </label>
                 <div className="text-[11px] leading-4 text-zinc-500">{t('settings.autoUpdate.maxDeferDesc')}</div>
               </div>
-              <select
+              <CustomSelect
                 id="auto-update-max-defer"
-                data-testid="auto-update-max-defer-select"
-                value={policy.maxDeferMinutes}
+                testId="auto-update-max-defer-select"
+                ariaLabel={t('settings.autoUpdate.maxDeferLabel')}
+                value={String(policy.maxDeferMinutes)}
                 disabled={busy}
-                onChange={event => saveMutation.mutate({ maxDeferMinutes: Number(event.target.value) })}
-                className="h-9 w-full shrink-0 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 focus:border-zinc-400 focus:outline-none sm:h-7 sm:w-auto"
-              >
-                {MAX_DEFER_OPTIONS.map(minutes => (
-                  <option key={minutes} value={minutes}>
-                    {minutes === 0
-                      ? t('settings.autoUpdate.maxDeferUnlimited')
-                      : formatDurationLabel(minutes, locale)}
-                  </option>
-                ))}
-              </select>
+                onChange={val => saveMutation.mutate({ maxDeferMinutes: Number(val) })}
+                options={MAX_DEFER_OPTIONS.map(minutes => ({
+                  value: String(minutes),
+                  label: minutes === 0
+                    ? t('settings.autoUpdate.maxDeferUnlimited')
+                    : formatDurationLabel(minutes, locale)
+                }))}
+                className="h-9 w-full shrink-0 text-[12px] text-zinc-800 sm:h-7 sm:w-auto sm:min-w-[140px]"
+              />
             </div>
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">

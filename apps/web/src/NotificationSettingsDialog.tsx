@@ -28,7 +28,7 @@ import {
   X,
   XCircle
 } from 'lucide-react';
-import { Input, InputNumber, Select, Switch } from 'antd';
+import { Input, InputNumber, Select, Slider, Switch } from 'antd';
 import {
   api,
   type LarkNotifyTargetMode,
@@ -1215,15 +1215,16 @@ export function NotificationSettingsDialog({
                             <div className="flex flex-col gap-2.5 rounded-xl border border-zinc-200/80 bg-zinc-50/70 px-3.5 py-2.5 sm:flex-row sm:items-center sm:gap-3">
                               <div className="flex flex-1 items-center gap-3">
                                 <span className="shrink-0 text-[12px] font-medium text-zinc-600">{L("音量", "Volume")}</span>
-                                <input
-                                  type="range"
+                                <Slider
                                   min={0.1}
                                   max={1}
                                   step={0.05}
-                                  aria-label={L("提示音音量", "Chime volume")}
+                                  disabled={!localPrefs.soundEnabled}
+                                  ariaLabelForHandle={L("提示音音量", "Chime volume")}
+                                  tooltip={{ formatter: val => `${Math.round((val ?? 0) * 100)}%` }}
                                   value={localPrefs.soundVolume}
-                                  onChange={event => patchLocalPrefs({ soundVolume: Number(event.target.value) })}
-                                  className="h-1.5 min-w-[96px] flex-1 cursor-pointer accent-zinc-900 disabled:cursor-not-allowed"
+                                  onChange={val => patchLocalPrefs({ soundVolume: val })}
+                                  className="my-0 min-w-[96px] flex-1"
                                 />
                                 <span className="w-9 shrink-0 text-right font-mono text-[12px] tabular-nums text-zinc-500">
                                   {Math.round(localPrefs.soundVolume * 100)}%

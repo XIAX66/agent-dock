@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { api, type Agent, type Session } from './api';
 import { AgentIcon } from './AgentIcon';
+import { CustomSelect } from './CustomSelect';
 import { useBi } from './i18n';
 
 function formatTokens(n: number): string {
@@ -360,16 +361,14 @@ export function ProjectSummaryBoard({
         <div className="flex flex-wrap items-center gap-2">
           {agents.length > 0 && (
             <div className="flex items-center overflow-hidden rounded-lg border border-zinc-200 bg-white">
-              <select
+              <CustomSelect
                 value={selectedNewAgentId}
-                onChange={event => setSelectedNewAgentId(event.target.value)}
-                aria-label={L('选择新建会话 Agent', 'Select agent for new session')}
-                className="h-8 bg-transparent px-2 text-[12px] text-zinc-700 outline-none"
-              >
-                {agents.map(agent => (
-                  <option key={agent.id} value={agent.id}>{agent.name}</option>
-                ))}
-              </select>
+                onChange={setSelectedNewAgentId}
+                ariaLabel={L('选择新建会话 Agent', 'Select agent for new session')}
+                options={agents.map(agent => ({ value: agent.id, label: agent.name }))}
+                popupMinWidth={168}
+                className="h-8 min-w-[110px] max-w-[180px] rounded-none border-0 bg-transparent px-2 text-[12px] text-zinc-700 hover:bg-zinc-50"
+              />
               <button
                 type="button"
                 disabled={!selectedNewAgentId}
@@ -438,15 +437,17 @@ export function ProjectSummaryBoard({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('默认会话 Agent（不限制使用其他 Agent）', 'Default Session Agent')}</label>
-                  <select
+                  <span className="mb-1 block text-[11px] font-medium text-zinc-600">{L('默认会话 Agent（不限制使用其他 Agent）', 'Default Session Agent')}</span>
+                  <CustomSelect
+                    ariaLabel={L('默认会话 Agent', 'Default Session Agent')}
                     value={defaultAgentDraft}
-                    onChange={event => setDefaultAgentDraft(event.target.value)}
-                    className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400"
-                  >
-                    <option value="">{L('不固定', 'None')}</option>
-                    {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-                  </select>
+                    onChange={setDefaultAgentDraft}
+                    options={[
+                      { value: '', label: L('不固定', 'None') },
+                      ...agents.map(agent => ({ value: agent.id, label: agent.name }))
+                    ]}
+                    className="h-9 w-full text-[12px] text-zinc-800"
+                  />
                 </div>
                 <div className="flex items-end">
                   <label className="flex h-9 cursor-pointer items-center gap-2 text-[12px] text-zinc-700">
@@ -470,50 +471,58 @@ export function ProjectSummaryBoard({
                   </div>
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                     <div>
-                      <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('总结 Agent', 'Summary Agent')}</label>
-                      <select
+                      <span className="mb-1 block text-[11px] font-medium text-zinc-600">{L('总结 Agent', 'Summary Agent')}</span>
+                      <CustomSelect
+                        ariaLabel={L('总结 Agent', 'Summary Agent')}
                         value={summaryAgentDraft}
-                        onChange={event => {
-                          setSummaryAgentDraft(event.target.value);
+                        onChange={val => {
+                          setSummaryAgentDraft(val);
                           setSummaryModelDraft('');
                           setSummaryEffortDraft('');
                         }}
-                        className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400"
-                      >
-                        <option value="">{L('未配置', 'Not configured')}</option>
-                        {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-                      </select>
+                        options={[
+                          { value: '', label: L('未配置', 'Not configured') },
+                          ...agents.map(agent => ({ value: agent.id, label: agent.name }))
+                        ]}
+                        className="h-9 w-full text-[12px] text-zinc-800"
+                      />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('总结模型', 'Summary Model')}</label>
-                      <select
+                      <span className="mb-1 block text-[11px] font-medium text-zinc-600">{L('总结模型', 'Summary Model')}</span>
+                      <CustomSelect
+                        ariaLabel={L('总结模型', 'Summary Model')}
+                        searchable={availableModels.length > 6}
                         value={summaryModelDraft}
                         disabled={!summaryAgentDraft || availableModels.length === 0}
-                        onChange={event => {
-                          setSummaryModelDraft(event.target.value);
+                        onChange={val => {
+                          setSummaryModelDraft(val);
                           setSummaryEffortDraft('');
                         }}
-                        className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400 disabled:bg-zinc-100 disabled:text-zinc-400"
-                      >
-                        <option value="">{L('使用该 Agent 默认模型', 'Agent default model')}</option>
-                        {availableModels.map(model => (
-                          <option key={model.id} value={model.id}>{model.name || model.id}</option>
-                        ))}
-                      </select>
+                        options={[
+                          { value: '', label: L('使用该 Agent 默认模型', 'Agent default model') },
+                          ...availableModels.map(model => ({
+                            value: model.id,
+                            label: model.name || model.id,
+                            sublabel: model.name && model.name !== model.id ? model.id : undefined,
+                            keywords: model.id
+                          }))
+                        ]}
+                        className="h-9 w-full text-[12px] text-zinc-800"
+                      />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('思考强度 / 档位', 'Reasoning Effort')}</label>
-                      <select
+                      <span className="mb-1 block text-[11px] font-medium text-zinc-600">{L('思考强度 / 档位', 'Reasoning Effort')}</span>
+                      <CustomSelect
+                        ariaLabel={L('思考强度 / 档位', 'Reasoning Effort')}
                         value={summaryEffortDraft}
                         disabled={!summaryAgentDraft || availableEfforts.length === 0}
-                        onChange={event => setSummaryEffortDraft(event.target.value)}
-                        className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400 disabled:bg-zinc-100 disabled:text-zinc-400"
-                      >
-                        <option value="">{L('默认档位', 'Default effort')}</option>
-                        {availableEfforts.map(effort => (
-                          <option key={effort.id} value={effort.id}>{effort.name || effort.id}</option>
-                        ))}
-                      </select>
+                        onChange={setSummaryEffortDraft}
+                        options={[
+                          { value: '', label: L('默认档位', 'Default effort') },
+                          ...availableEfforts.map(effort => ({ value: effort.id, label: effort.name || effort.id }))
+                        ]}
+                        className="h-9 w-full text-[12px] text-zinc-800"
+                      />
                     </div>
                   </div>
                 </div>
@@ -874,41 +883,49 @@ export function ProjectSummaryBoard({
               <div className="mb-3 rounded-lg border border-zinc-200 bg-zinc-50/70 p-3">
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                   <div>
-                    <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('飞书机器人', 'Lark Bot')}</label>
-                    <select
+                    <span className="mb-1 block text-[11px] font-medium text-zinc-600">{L('飞书机器人', 'Lark Bot')}</span>
+                    <CustomSelect
+                      ariaLabel={L('飞书机器人', 'Lark Bot')}
+                      searchable={availableBots.length > 5}
                       value={effectiveBotAppId}
-                      onChange={event => {
-                        setBindBotAppId(event.target.value);
+                      onChange={val => {
+                        setBindBotAppId(val);
                         setBindChatId('');
                       }}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400"
-                    >
-                      {availableBots.map(bot => (
-                        <option key={bot.appId} value={bot.appId}>{bot.name || bot.appId}</option>
-                      ))}
-                    </select>
+                      options={availableBots.map(bot => ({
+                        value: bot.appId,
+                        label: bot.name || bot.appId,
+                        sublabel: bot.name ? bot.appId : undefined,
+                        keywords: bot.appId
+                      }))}
+                      className="h-9 w-full text-[12px] text-zinc-800"
+                    />
                   </div>
                   <div>
-                    <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('会话类型', 'Chat Type')}</label>
-                    <select
+                    <span className="mb-1 block text-[11px] font-medium text-zinc-600">{L('会话类型', 'Chat Type')}</span>
+                    <CustomSelect
+                      ariaLabel={L('会话类型', 'Chat Type')}
                       value={bindChatType}
-                      onChange={event => setBindChatType(event.target.value === 'p2p' ? 'p2p' : 'group')}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400"
-                    >
-                      <option value="group">{L('群聊 (group)', 'Group Chat')}</option>
-                      <option value="p2p">{L('私聊 (p2p)', 'Direct Message')}</option>
-                    </select>
+                      onChange={val => setBindChatType(val === 'p2p' ? 'p2p' : 'group')}
+                      options={[
+                        { value: 'group', label: L('群聊 (group)', 'Group Chat') },
+                        { value: 'p2p', label: L('私聊 (p2p)', 'Direct Message') }
+                      ]}
+                      className="h-9 w-full text-[12px] text-zinc-800"
+                    />
                   </div>
                   <div>
-                    <label className="mb-1 block text-[11px] font-medium text-zinc-600">{L('会话默认 Agent（可选）', 'Default Agent (optional)')}</label>
-                    <select
+                    <span className="mb-1 block text-[11px] font-medium text-zinc-600">{L('会话默认 Agent（可选）', 'Default Agent (optional)')}</span>
+                    <CustomSelect
+                      ariaLabel={L('会话默认 Agent（可选）', 'Default Agent (optional)')}
                       value={bindAgentId}
-                      onChange={event => setBindAgentId(event.target.value)}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400"
-                    >
-                      <option value="">{L('继承项目 / 机器人默认', 'Inherit Project / Bot Default')}</option>
-                      {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-                    </select>
+                      onChange={setBindAgentId}
+                      options={[
+                        { value: '', label: L('继承项目 / 机器人默认', 'Inherit Project / Bot Default') },
+                        ...agents.map(agent => ({ value: agent.id, label: agent.name }))
+                      ]}
+                      className="h-9 w-full text-[12px] text-zinc-800"
+                    />
                   </div>
                   <div className="sm:col-span-3">
                     <label className="mb-1 block text-[11px] font-medium text-zinc-600">
@@ -916,18 +933,25 @@ export function ProjectSummaryBoard({
                     </label>
                     <div className="flex flex-col gap-2 sm:flex-row">
                       {bindChatType === 'group' && (botChatsQuery.data?.items?.length ?? 0) > 0 && (
-                        <select
+                        <CustomSelect
+                          ariaLabel={L('从机器人已加入的群选择', 'Pick from bot groups')}
+                          searchable
+                          searchPlaceholder={L('搜索群聊名称或 oc_ 群 ID…', 'Search group name or oc_ ID…')}
+                          placeholder={L('从机器人已加入的群选择…', 'Pick from bot groups…')}
                           value={botChatsQuery.data?.items.some(item => item.chatId === bindChatId) ? bindChatId : ''}
-                          onChange={event => {
-                            if (event.target.value) setBindChatId(event.target.value);
+                          onChange={val => {
+                            if (val) setBindChatId(val);
                           }}
-                          className="h-9 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-800 outline-none focus:border-zinc-400 sm:w-64"
-                        >
-                          <option value="">{L('从机器人已加入的群选择…', 'Pick from bot groups…')}</option>
-                          {botChatsQuery.data!.items.map(chat => (
-                            <option key={chat.chatId} value={chat.chatId}>{chat.name || chat.chatId}</option>
-                          ))}
-                        </select>
+                          options={botChatsQuery.data!.items.map(chat => ({
+                            value: chat.chatId,
+                            label: chat.name || chat.chatId,
+                            sublabel: chat.name ? chat.chatId : undefined,
+                            keywords: chat.chatId
+                          }))}
+                          popupMinWidth={280}
+                          popupMaxWidth={420}
+                          className="h-9 w-full text-[12px] text-zinc-800 sm:w-64"
+                        />
                       )}
                       <input
                         type="text"

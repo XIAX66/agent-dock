@@ -28,6 +28,7 @@ import type {
   Session
 } from '../api';
 import { AgentIcon } from '../AgentIcon';
+import { CustomSelect } from '../CustomSelect';
 import { AiFieldHeader, AiTextAssistControl, useAiFlash } from '../AiTextAssist';
 import { ExitGate } from '../ExitGate';
 import { SlidingSegmented } from '../ui-controls';
@@ -579,17 +580,19 @@ export function ColumnEditorModal({
           </div>
 
           <div>
-            <label className="block text-[12px] font-medium text-zinc-600">{L("拖入此列时联动动作", "Action on Card Drop")}</label>
-            <select
+            <span className="block text-[12px] font-medium text-zinc-600">{L("拖入此列时联动动作", "Action on Card Drop")}</span>
+            <CustomSelect
+              ariaLabel={L("拖入此列时联动动作", "Action on Card Drop")}
               value={onDropAction}
-              onChange={e => setOnDropAction(e.target.value as BoardDropAction)}
-              className="ui-field mt-1 h-9 w-full rounded-xl border border-zinc-200 bg-white px-3 text-[12.5px] text-zinc-800"
-            >
-              <option value="none">{L("无副作用（纯视觉归类，最安全）", "None (visual grouping only, safest)")}</option>
-              <option value="start_plan">{L("拖入计划中便签时自动开始执行", "Auto-start planned notes dropped here")}</option>
-              <option value="prompt_kitten">{L("通知主小猫关注此列的新卡片", "Notify companion about new cards here")}</option>
-              <option value="archive_session">{L("拖入普通会话时同步归档", "Archive regular sessions dropped here")}</option>
-            </select>
+              onChange={val => setOnDropAction(val as BoardDropAction)}
+              options={[
+                { value: 'none', label: L("无副作用（纯视觉归类，最安全）", "None (visual grouping only, safest)") },
+                { value: 'start_plan', label: L("拖入计划中便签时自动开始执行", "Auto-start planned notes dropped here") },
+                { value: 'prompt_kitten', label: L("通知主小猫关注此列的新卡片", "Notify companion about new cards here") },
+                { value: 'archive_session', label: L("拖入普通会话时同步归档", "Archive regular sessions dropped here") }
+              ]}
+              className="ui-field mt-1 h-9 w-full rounded-xl px-3 text-[12.5px] text-zinc-800"
+            />
           </div>
         </div>
 

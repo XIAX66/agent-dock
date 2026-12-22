@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Switch } from 'antd';
+import { Slider, Switch } from 'antd';
 import {
   AlertTriangle,
   Clock,
@@ -23,6 +23,7 @@ import {
   type WatchRuleSpec,
   type WatchRuleWithStats
 } from './api';
+import { CustomSelect } from './CustomSelect';
 import { HoverTooltip } from './HoverTooltip';
 import { useBi } from './i18n';
 import { useToast } from './Toast';
@@ -378,19 +379,21 @@ export function LarkWatchDialog({
                       className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9"
                     />
                   </label>
-                  <label className="block space-y-1">
-                    <span className="text-[12px] font-medium text-zinc-700">{L('飞书机器人 ID', 'Lark Bot ID')}</span>
+                  <div className="space-y-1">
+                    <span className="block text-[12px] font-medium text-zinc-700">{L('飞书机器人 ID', 'Lark Bot ID')}</span>
                     {bots.length > 0 ? (
-                      <select
+                      <CustomSelect
+                        ariaLabel={L('飞书机器人 ID', 'Lark Bot ID')}
+                        placeholder={L('请选择机器人', 'Select bot')}
+                        searchable={bots.length > 5}
                         value={spec.botId}
-                        onChange={e => setSpec({ ...spec, botId: e.target.value })}
-                        className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9"
-                      >
-                        <option value="">{L('请选择机器人', 'Select bot')}</option>
-                        {bots.map(b => (
-                          <option key={b.appId} value={b.appId}>{b.name || b.appId}</option>
-                        ))}
-                      </select>
+                        onChange={val => setSpec({ ...spec, botId: val })}
+                        options={[
+                          { value: '', label: L('请选择机器人', 'Select bot') },
+                          ...bots.map(b => ({ value: b.appId, label: b.name || b.appId, sublabel: b.name ? b.appId : undefined, keywords: b.appId }))
+                        ]}
+                        className="h-10 w-full px-3 text-[12.5px] sm:h-9"
+                      />
                     ) : (
                       <input
                         type="text"
@@ -400,7 +403,7 @@ export function LarkWatchDialog({
                         className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono text-[12.5px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9"
                       />
                     )}
-                  </label>
+                  </div>
                   <label className="block space-y-1">
                     <span className="text-[12px] font-medium text-zinc-700">{L('目标群 ID (oc_*)', 'Target Chat ID (oc_*)')}</span>
                     <input
@@ -542,20 +545,21 @@ export function LarkWatchDialog({
                           className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-[12px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9"
                         />
                       </label>
-                      <label className="block space-y-1">
-                        <span className="text-[11.5px] font-medium tabular-nums text-zinc-600">
+                      <div className="space-y-1">
+                        <span className="block text-[11.5px] font-medium tabular-nums text-zinc-600">
                           {L(`阈值 ${Math.round(matchFields.llmThreshold * 100)}%`, `Threshold ${Math.round(matchFields.llmThreshold * 100)}%`)}
                         </span>
-                        <input
-                          type="range"
+                        <Slider
                           min={0.5}
                           max={0.95}
                           step={0.05}
                           value={matchFields.llmThreshold}
-                          onChange={e => updateMatchFields({ llmThreshold: Number(e.target.value) })}
-                          className="mt-2.5 w-full accent-zinc-900"
+                          tooltip={{ formatter: val => `${Math.round((val ?? 0) * 100)}%` }}
+                          ariaLabelForHandle={L('LLM 判定阈值', 'LLM judge threshold')}
+                          onChange={val => updateMatchFields({ llmThreshold: val })}
+                          className="my-2"
                         />
-                      </label>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -566,33 +570,37 @@ export function LarkWatchDialog({
             {advancedTab === 'delivery' && (
               <div data-testid="lark-watch-panel-delivery" className="space-y-4 rounded-xl border border-zinc-200/80 bg-white p-4">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <label className="block space-y-1">
-                    <span className="text-[12px] font-medium text-zinc-700">{L('交付方式', 'Reply Policy')}</span>
-                    <select
+                  <div className="space-y-1">
+                    <span className="block text-[12px] font-medium text-zinc-700">{L('交付方式', 'Reply Policy')}</span>
+                    <CustomSelect
+                      ariaLabel={L('交付方式', 'Reply Policy')}
                       value={spec.reply}
-                      onChange={e => setSpec({ ...spec, reply: e.target.value as WatchReplyPolicy })}
-                      className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9"
-                    >
-                      <option value="thread">{L('话题内答复（推荐）', 'Reply in thread')}</option>
-                      <option value="quiet">{L('安静文本 / 摘要', 'Quiet summary')}</option>
-                      <option value="none">{L('只记录不回复', 'Record only (silent)')}</option>
-                    </select>
-                  </label>
+                      onChange={val => setSpec({ ...spec, reply: val as WatchReplyPolicy })}
+                      options={[
+                        { value: 'thread', label: L('话题内答复（推荐）', 'Reply in thread') },
+                        { value: 'quiet', label: L('安静文本 / 摘要', 'Quiet summary') },
+                        { value: 'none', label: L('只记录不回复', 'Record only (silent)') }
+                      ]}
+                      className="h-10 w-full px-3 text-[12.5px] sm:h-9"
+                    />
+                  </div>
 
-                  <label className="block space-y-1">
-                    <span className="text-[12px] font-medium text-zinc-700">{L('会话聚合策略', 'Session Correlation')}</span>
-                    <select
+                  <div className="space-y-1">
+                    <span className="block text-[12px] font-medium text-zinc-700">{L('会话聚合策略', 'Session Correlation')}</span>
+                    <CustomSelect
+                      ariaLabel={L('会话聚合策略', 'Session Correlation')}
                       value={spec.correlation}
-                      onChange={e => setSpec({ ...spec, correlation: e.target.value as WatchCorrelationMode })}
-                      className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9"
-                    >
-                      <option value="per_thread">{L('按话题聚合（per_thread）', 'Per thread')}</option>
-                      <option value="per_message">{L('每条消息独立（per_message）', 'Per message')}</option>
-                      <option value="per_sender">{L('按发送人聚合（per_sender）', 'Per sender')}</option>
-                      <option value="template">{L('自定义模板键（template）', 'Template key')}</option>
-                      <option value="fixed_session">{L('固定会话（fixed_session）', 'Fixed session')}</option>
-                    </select>
-                  </label>
+                      onChange={val => setSpec({ ...spec, correlation: val as WatchCorrelationMode })}
+                      options={[
+                        { value: 'per_thread', label: L('按话题聚合（per_thread）', 'Per thread') },
+                        { value: 'per_message', label: L('每条消息独立（per_message）', 'Per message') },
+                        { value: 'per_sender', label: L('按发送人聚合（per_sender）', 'Per sender') },
+                        { value: 'template', label: L('自定义模板键（template）', 'Template key') },
+                        { value: 'fixed_session', label: L('固定会话（fixed_session）', 'Fixed session') }
+                      ]}
+                      className="h-10 w-full px-3 text-[12.5px] sm:h-9"
+                    />
+                  </div>
 
                   <label className="block space-y-1">
                     <span className="text-[12px] font-medium text-zinc-700">{L('命中确认表情（可选）', 'Ack Emoji (Optional)')}</span>

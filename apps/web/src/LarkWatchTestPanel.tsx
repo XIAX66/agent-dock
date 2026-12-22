@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Slider } from 'antd';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -256,20 +257,21 @@ export function LarkWatchTestPanel({
                   className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-900 outline-none focus:border-zinc-400"
                 />
               </label>
-              <label className="block space-y-1">
-                <span className="text-[11px] font-medium tabular-nums text-zinc-600">
+              <div className="space-y-1">
+                <span className="block text-[11px] font-medium tabular-nums text-zinc-600">
                   {L(`置信阈值 ${Math.round(editableFields.llmThreshold * 100)}%`, `Threshold ${Math.round(editableFields.llmThreshold * 100)}%`)}
                 </span>
-                <input
-                  type="range"
+                <Slider
                   min={0.5}
                   max={0.95}
                   step={0.05}
                   value={editableFields.llmThreshold}
-                  onChange={e => handleQuickPatch({ llmThreshold: Number(e.target.value) })}
-                  className="mt-2 w-full accent-zinc-900"
+                  tooltip={{ formatter: val => `${Math.round((val ?? 0) * 100)}%` }}
+                  ariaLabelForHandle={L('置信阈值', 'Confidence threshold')}
+                  onChange={val => handleQuickPatch({ llmThreshold: val })}
+                  className="my-2"
                 />
-              </label>
+              </div>
             </div>
           )}
           <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
