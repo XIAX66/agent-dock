@@ -129,6 +129,7 @@ import {
   nodeAgentSummaryToFallbackAgent,
   syncSessionNodeRegistry
 } from './nodes/node-routing';
+import { summarizeNodeConnections } from './nodes/node-onboarding';
 import {
   NODES_SESSIONS_QUERY_KEY,
   useNodesAgents,
@@ -373,8 +374,10 @@ export default function App() {
   const taskRecoveryConfigQuery = useQuery({ queryKey: ['task-recovery-config'], queryFn: api.taskRecoveryConfig, enabled: !webDenied, staleTime: 30_000, refetchOnWindowFocus: false });
   const nodesOverview = useNodesOverview(!webDenied);
   const allNodes = nodesOverview.data?.nodes;
+  const nodesSelf = nodesOverview.data?.self;
+  const nodeConnections = useMemo(() => summarizeNodeConnections(allNodes ?? [], nodesSelf), [allNodes, nodesSelf]);
   const hasRemote = useMemo(() => hasRemoteNodes(allNodes), [allNodes]);
-  useNodesStream(!webDenied && hasRemote);
+  useNodesStream(!webDenied && nodeConnections.hasAnyFederation);
   const nodesSessions = useNodesSessions(!webDenied && hasRemote);
   const nodesAgents = useNodesAgents(!webDenied && hasRemote);
   useEffect(() => {
@@ -1487,6 +1490,7 @@ export default function App() {
                     onSideChat={handleSessionSideChat}
                     draftTextareaRef={draftTextareaRef}
                     nodes={hasRemote ? allNodes : undefined}
+                    nodesSelf={nodesSelf}
                     nodeFilter={nodeFilter}
                     onNodeFilterChange={setNodeFilter}
                     defaultNodeId={hasRemote && nodeFilter !== 'all' ? nodeFilter : undefined}
@@ -1643,6 +1647,7 @@ export default function App() {
                 aria-selected={active}
                 data-testid={`sidebar-node-pill-${node.id}`}
                 data-node-status={node.status}
+                data-node-bidirectional={node.bidirectional ? 'true' : undefined}
                 onClick={() => setNodeFilter(node.id)}
                 className={`ui-press inline-flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-[11.5px] font-medium transition-colors ${
                   active
@@ -1657,6 +1662,27 @@ export default function App() {
               </button>
             );
           })}
+        </div>
+      )}
+      {!hasRemote && nodeConnections.inboundControllerCount > 0 && (
+        <div data-testid="sidebar-inbound-hub-bar" className="mt-1.5 flex min-w-0 items-center px-2.5 pb-0.5">
+          <button
+            type="button"
+            data-testid="sidebar-inbound-hub-btn"
+            onClick={() => openAppDialog('settings', { settingsCategory: 'nodes' })}
+            className="ui-press inline-flex h-6 max-w-full items-center gap-1.5 rounded-full border border-zinc-200/85 bg-zinc-100/80 px-2.5 text-[11.5px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-200/60 hover:text-zinc-900"
+          >
+            <span
+              aria-hidden="true"
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${nodeConnections.onlineInboundControllerCount > 0 ? 'bg-emerald-500' : 'bg-zinc-400'}`}
+            />
+            <span className="truncate">
+              {L(
+                `已接入控制端 ${nodeConnections.onlineInboundControllerCount}/${nodeConnections.inboundControllerCount}`,
+                `Hub connected ${nodeConnections.onlineInboundControllerCount}/${nodeConnections.inboundControllerCount}`
+              )}
+            </span>
+          </button>
         </div>
       )}
       {sidebarGroupingMode === 'project' && <div className="ui-view-fade mt-1 min-w-0 px-2">

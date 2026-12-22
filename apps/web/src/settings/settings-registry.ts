@@ -303,7 +303,7 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     breadcrumbBi: ['基础设置 › 节点互联', 'Basics › Nodes'],
     category: 'nodes',
     fieldAnchor: 'nodes-list',
-    keywords: ['节点', '互联', '多节点', '服务器', '隧道', '反向隧道', '直连', '配对', '跨节点', '远端', '内网', 'nas', 'jiedian', 'hulian', 'suidao', 'fuwuqi', 'duojiedian', 'peidui', 'jd', 'hl', 'sd', 'node', 'nodes', 'remote', 'tunnel', 'federation', 'direct', 'pair', 'spoke', 'hub', 'cluster', 'multi-node']
+    keywords: ['节点', '互联', '多节点', '服务器', '隧道', '反向隧道', '直连', '配对', '跨节点', '远端', '内网', 'nas', '双向', '入站', '控制端', '互连', 'jiedian', 'hulian', 'suidao', 'fuwuqi', 'duojiedian', 'peidui', 'shuangxiang', 'ruzhan', 'kongzhiduan', 'jd', 'hl', 'sd', 'sx', 'node', 'nodes', 'remote', 'tunnel', 'federation', 'direct', 'pair', 'spoke', 'hub', 'cluster', 'multi-node', 'bidirectional', 'mutual', 'inbound']
   },
   {
     id: 'nodes-add-entry',

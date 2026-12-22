@@ -1670,6 +1670,7 @@ Changes take effect immediately; no restart needed.`);
     .option('--name <name>', '建议的节点显示名')
     .option('--ttl <minutes>', '有效期（分钟，1-1440，默认 15）')
     .option('--hub-url <url>', '填入建议 join 命令的 Hub 访问地址')
+    .option('--bidirectional', '允许被配对的 Spoke 复用同一条 WSS 隧道反向查看并向本 Hub 派活（默认关闭）')
     .option('--json', '输出 JSON')
     .action(options => handlers.nodePair?.(options));
   node.command('add')
@@ -1678,6 +1679,8 @@ Changes take effect immediately; no restart needed.`);
     .requiredOption('--token <node-token>', '目标节点签发的独立节点访问密钥（adn_*）')
     .option('--name <name>', '节点显示名称')
     .option('--tag <tag>', '节点标签，可重复', collect, [])
+    .option('--mutual', '同步自动签发独立密钥并将本机反向注册到对端，实现一次操作双向互通')
+    .option('--self-url <url>', '配合 --mutual 指定本机可被对端访问的地址（缺省自动取本机推荐局域网地址）')
     .option('--json', '输出 JSON')
     .action((url, options) => handlers.nodeAdd?.(url, options));
   node.command('join')
@@ -1685,6 +1688,7 @@ Changes take effect immediately; no restart needed.`);
     .argument('<hub-url>', 'Hub 地址（http:// 或 https://）')
     .requiredOption('--token <pair-token>', 'Hub 通过 `agent-dock node pair` 生成的一次性配对码（adp_*）')
     .option('--name <name>', '本节点在 Hub 中展示的名称')
+    .option('--bidirectional', '请求开启双向 WSS 隧道互通（需 Hub 配对码同步开启 --bidirectional 授权）')
     .option('--json', '输出 JSON')
     .action((hubUrl, options) => handlers.nodeJoin?.(hubUrl, options));
   node.command('leave')

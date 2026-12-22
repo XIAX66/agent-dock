@@ -1,16 +1,9 @@
-import http from 'node:http';
-import https from 'node:https';
 import { WebSocket } from 'ws';
 import {
-  isAllowedNodeProxyPath,
-  isAllowedNodeProxyWsPath,
   makeId,
-  MAX_NODE_PROXY_HOPS,
   NODE_AUTH_HEADER,
-  NODE_HOP_HEADER,
   NODE_ID_HEADER,
   NODE_PROTOCOL_VERSION,
-  parseNodeProxyHop,
   toNodeTunnelWsUrl,
   type NodeCapabilities,
   type NodeSessionSummary,
@@ -18,13 +11,32 @@ import {
   type SpokeLinkStatus,
   type TunnelFrame
 } from '@agent-dock/agent-dock-shared';
-import {
-  INTERNAL_SPOKE_AUTH_HEADER,
-  redactNodeSecrets,
-  sanitizeProxyRequestHeaders,
-  sanitizeProxyResponseHeaders
-} from './security.js';
+import { redactNodeSecrets } from './security.js';
 import type { StoredHubLinkRecord } from './store.js';
+import type {
+  NodePingResult,
+  NodeProxyRequest,
+  NodeProxyResponse,
+  NodeTransport,
+  NodeWsBridge,
+  NodeWsOpenOptions
+} from './transport.js';
+import { TunnelInboundExecutor, TunnelOutboundMux } from './tunnel-mux.js';
+
+export interface SpokeWelcomeInfo {
+  hubInstanceId: string;
+  hubName?: string;
+  bidirectional: boolean;
+  hubCapabilities?: NodeCapabilities;
+  hubSessions?: NodeSessionSummary[];
+}
+
+export interface SpokeHubSyncInfo {
+  hubName?: string;
+  bidirectional?: boolean;
+  capabilities?: NodeCapabilities;
+  sessions?: NodeSessionSummary[];
+}
 
 export interface SpokeTunnelClientOptions {
   link: StoredHubLinkRecord;
@@ -35,43 +47,53 @@ export interface SpokeTunnelClientOptions {
   collectSessionSummaries: () => Promise<NodeSessionSummary[]>;
   onRevoked?: (linkId: string, reason?: string) => void;
   onStatusChanged?: (status: SpokeHubLinkStatus) => void;
+  onWelcome?: (linkId: string, info: SpokeWelcomeInfo) => void;
+  onHubSync?: (linkId: string, info: SpokeHubSyncInfo) => void;
+  onHubEvent?: (linkId: string, event: { kind: 'session_status' | 'task_report' | 'session_updated'; payload: Record<string, unknown> }) => void;
   /** 仅测试覆盖：重连退避初始/最大毫秒数与同步间隔。 */
   initialReconnectMs?: number;
   maxReconnectMs?: number;
   syncIntervalMs?: number;
 }
 
-interface ActiveLocalHttpStream {
-  req: http.ClientRequest;
-  res?: http.IncomingMessage;
-  destroyed: boolean;
-}
-
 /**
- * Spoke 侧反向出站隧道客户端：
+ * Spoke 侧全双工反向出站隧道客户端：
  * - 主动拨号 Hub `/api/nodes/tunnel`，NAT / 防火墙后免公网 IP、免 frp；
  * - 自动指数退避 + 抖动重连，重连期间本机正在运行的 Agent 会话不受任何影响；
  * - 收到 Hub `revoke` 或关闭码 4003 时永久停止重连并落库标记 revoked；
- * - 在本机回环执行 Hub 透传的受控 HTTP / SSE / Terminal WS 请求，严格校验白名单与跳数。
+ * - 接收 Hub 下发的受控 HTTP / SSE / Terminal WS 代理请求（`h2s_*` / 兼容旧 `thttp_*`/`tws_*`）；
+ * - 当且仅当 Hub 显式授予双向权限（`bidirectional === true`）时，复用同一条 WSS 暴露
+ *   `asReverseTransport()` 支持 Spoke → Hub 反向查看与派活（独立 `s2h_*` 流命名空间）。
  */
 export class SpokeTunnelClient {
   readonly linkId: string;
   private readonly link: StoredHubLinkRecord;
   private readonly localNodeInstanceId: string;
-  private readonly localApiBaseUrl: () => string;
-  private readonly internalSpokeSecret: string;
   private readonly collectCapabilities: () => Promise<NodeCapabilities>;
   private readonly collectSessionSummaries: () => Promise<NodeSessionSummary[]>;
   private readonly onRevoked?: (linkId: string, reason?: string) => void;
   private readonly onStatusChanged?: (status: SpokeHubLinkStatus) => void;
+  private readonly onWelcome?: (linkId: string, info: SpokeWelcomeInfo) => void;
+  private readonly onHubSync?: (linkId: string, info: SpokeHubSyncInfo) => void;
+  private readonly onHubEvent?: (linkId: string, event: { kind: 'session_status' | 'task_report' | 'session_updated'; payload: Record<string, unknown> }) => void;
   private readonly initialReconnectMs: number;
   private readonly maxReconnectMs: number;
   private readonly syncIntervalMs: number;
 
+  private readonly inboundExecutor: TunnelInboundExecutor;
+  private readonly outboundMux: TunnelOutboundMux;
+  private readonly reverseTransportAdapter: NodeTransport;
+
   private ws?: WebSocket;
   private status: SpokeLinkStatus = 'disconnected';
+  private hubName: string | null;
+  private hubInstanceId: string | null;
+  private hubCapabilities: NodeCapabilities | null;
+  private bidirectionalValue: boolean;
+  private welcomed = false;
   private connectedAt: string | null = null;
   private lastHeartbeatAt: string | null = null;
+  private lastSeenAt: string | null;
   private latencyMs: number | null = null;
   private reconnectAttempt = 0;
   private lastError: string | null = null;
@@ -81,37 +103,104 @@ export class SpokeTunnelClient {
   private reconnectTimer?: NodeJS.Timeout;
   private syncTimer?: NodeJS.Timeout;
   private pingTimer?: NodeJS.Timeout;
-  private readonly pendingPings = new Map<string, number>();
-  private readonly activeHttp = new Map<string, ActiveLocalHttpStream>();
-  private readonly activeWs = new Map<string, WebSocket>();
+  private readonly pendingPings = new Map<string, { sentAt: number; resolve?: (result: NodePingResult) => void; timer?: NodeJS.Timeout }>();
 
   constructor(options: SpokeTunnelClientOptions) {
     this.linkId = options.link.id;
     this.link = options.link;
     this.localNodeInstanceId = options.localNodeInstanceId;
-    this.localApiBaseUrl = options.localApiBaseUrl;
-    this.internalSpokeSecret = options.internalSpokeSecret;
     this.collectCapabilities = options.collectCapabilities;
     this.collectSessionSummaries = options.collectSessionSummaries;
     this.onRevoked = options.onRevoked;
     this.onStatusChanged = options.onStatusChanged;
+    this.onWelcome = options.onWelcome;
+    this.onHubSync = options.onHubSync;
+    this.onHubEvent = options.onHubEvent;
     this.initialReconnectMs = options.initialReconnectMs ?? 1_000;
     this.maxReconnectMs = options.maxReconnectMs ?? 30_000;
     this.syncIntervalMs = options.syncIntervalMs ?? 30_000;
+
+    this.hubName = options.link.hubName ?? null;
+    this.hubInstanceId = options.link.hubInstanceId ?? null;
+    this.hubCapabilities = options.link.hubCapabilities ?? null;
+    this.bidirectionalValue = options.link.bidirectional === true;
+    this.lastSeenAt = options.link.lastSeenAt ?? null;
     this.revokedAt = options.link.revokedAt ?? null;
     if (this.revokedAt) this.status = 'revoked';
+
+    this.inboundExecutor = new TunnelInboundExecutor({
+      localNodeInstanceId: this.localNodeInstanceId,
+      localApiBaseUrl: options.localApiBaseUrl,
+      internalSpokeSecret: options.internalSpokeSecret,
+      // 兼容新全双工前缀 h2s_* 与历史单向 Hub 前缀 thttp_* / tws_*
+      acceptedHttpPrefixes: ['h2s_http_', 'thttp_'],
+      acceptedWsPrefixes: ['h2s_ws_', 'tws_'],
+      isAuthorized: () => !this.stopped && !this.revokedAt,
+      unauthorizedMessage: '本机隧道已停止或被吊销',
+      sendFrame: frame => this.sendFrame(frame)
+    });
+
+    this.outboundMux = new TunnelOutboundMux({
+      httpStreamPrefix: 's2h_http',
+      wsStreamPrefix: 's2h_ws',
+      originInstanceId: this.localNodeInstanceId,
+      checkReady: () => {
+        if (this.revokedAt) {
+          return { ok: false, code: 'NODE_REVOKED', message: 'Hub 隧道已被吊销', statusCode: 403 };
+        }
+        if (!this.bidirectionalValue) {
+          return { ok: false, code: 'NODE_REVERSE_PROXY_DENIED', message: '该 Hub 隧道未开启双向互通授权', statusCode: 403 };
+        }
+        if (!this.isConnected()) {
+          return { ok: false, code: 'NODE_OFFLINE', message: '远端 Hub 隧道当前离线', statusCode: 503 };
+        }
+        return { ok: true };
+      },
+      sendFrame: frame => this.sendFrame(frame)
+    });
+
+    const client = this;
+    this.reverseTransportAdapter = {
+      mode: 'tunnel',
+      nodeId: this.link.id,
+      isConnected: () => client.isConnected() && client.bidirectionalValue && !client.revokedAt,
+      request: (req: NodeProxyRequest): Promise<NodeProxyResponse> => client.outboundMux.request(req),
+      requestJson: <T = unknown>(req: NodeProxyRequest): Promise<T> => client.outboundMux.requestJson<T>(req),
+      openWebSocket: (opts: NodeWsOpenOptions): Promise<NodeWsBridge> => client.outboundMux.openWebSocket(opts),
+      ping: (timeoutMs?: number): Promise<NodePingResult> => client.pingHub(timeoutMs),
+      close: () => {
+        // 反向传输视图与底层出站隧道共享生命周期，仅由 leaveHub / stop 关闭物理连接
+      }
+    };
+  }
+
+  get bidirectional(): boolean {
+    return this.bidirectionalValue;
+  }
+
+  hasWelcomed(): boolean {
+    return this.welcomed;
+  }
+
+  /** 返回复用当前 WSS 隧道的 Spoke → Hub 反向传输实例（仅在 bidirectional 授权生效时可发起请求）。 */
+  asReverseTransport(): NodeTransport {
+    return this.reverseTransportAdapter;
   }
 
   getStatus(): SpokeHubLinkStatus {
     return {
       id: this.link.id,
       hubUrl: this.link.hubUrl,
+      hubName: this.hubName,
       nodeId: this.link.nodeId,
       nodeName: this.link.nodeName,
-      hubInstanceId: this.link.hubInstanceId ?? null,
+      hubInstanceId: this.hubInstanceId,
+      bidirectional: this.bidirectionalValue,
+      hubCapabilities: this.hubCapabilities,
       status: this.status,
       connectedAt: this.connectedAt,
       lastHeartbeatAt: this.lastHeartbeatAt,
+      lastSeenAt: this.lastSeenAt,
       latencyMs: this.latencyMs,
       reconnectAttempt: this.reconnectAttempt,
       lastError: this.lastError,
@@ -131,8 +220,9 @@ export class SpokeTunnelClient {
 
   stop(): void {
     this.stopped = true;
-    this.clearTimers();
-    this.cleanupActiveStreams();
+    this.welcomed = false;
+    this.clearTimers('spoke_stopped');
+    this.cleanupActiveStreams('spoke_stopped');
     if (this.ws) {
       const current = this.ws;
       this.ws = undefined;
@@ -143,6 +233,28 @@ export class SpokeTunnelClient {
     if (this.status !== 'revoked') {
       this.setStatus('disconnected');
     }
+  }
+
+  /** 主动经现有 WSS 隧道探测 Hub 往返延迟。 */
+  async pingHub(timeoutMs = 5_000): Promise<NodePingResult> {
+    if (!this.isConnected()) {
+      return { ok: false, latencyMs: 0, error: '远端 Hub 隧道当前离线' };
+    }
+    const id = makeId('sping');
+    const sentAt = Date.now();
+    return await new Promise<NodePingResult>(resolve => {
+      const timer = setTimeout(() => {
+        this.pendingPings.delete(id);
+        resolve({ ok: false, latencyMs: Math.max(0, Date.now() - sentAt), error: `Hub 心跳超时（${timeoutMs}ms）` });
+      }, timeoutMs);
+      timer.unref();
+      this.pendingPings.set(id, { sentAt, resolve, timer });
+      if (!this.sendFrame({ type: 'ping', id, ts: sentAt })) {
+        clearTimeout(timer);
+        this.pendingPings.delete(id);
+        resolve({ ok: false, latencyMs: 0, error: '隧道发送心跳失败' });
+      }
+    });
   }
 
   /** 向 Hub 推送实时事件（如跨节点任务的 session_status / task_report），隧道离线时安全返回 false。 */
@@ -180,26 +292,20 @@ export class SpokeTunnelClient {
     }
   }
 
-  private clearTimers(): void {
+  private clearTimers(reason = 'tunnel_disconnected'): void {
     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = undefined; }
     if (this.syncTimer) { clearInterval(this.syncTimer); this.syncTimer = undefined; }
     if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = undefined; }
-    this.pendingPings.clear();
+    for (const [id, pending] of this.pendingPings) {
+      if (pending.timer) clearTimeout(pending.timer);
+      pending.resolve?.({ ok: false, latencyMs: Math.max(0, Date.now() - pending.sentAt), error: reason });
+      this.pendingPings.delete(id);
+    }
   }
 
-  private cleanupActiveStreams(): void {
-    for (const active of this.activeHttp.values()) {
-      active.destroyed = true;
-      try { active.res?.destroy(); } catch { /* ignore */ }
-      try { active.req.destroy(); } catch { /* ignore */ }
-    }
-    this.activeHttp.clear();
-    for (const localWs of this.activeWs.values()) {
-      try { localWs.close(1011, 'tunnel_disconnected'); } catch {
-        try { localWs.terminate(); } catch { /* ignore */ }
-      }
-    }
-    this.activeWs.clear();
+  private cleanupActiveStreams(reason = 'tunnel_disconnected'): void {
+    this.inboundExecutor.cleanup(reason);
+    this.outboundMux.teardown(reason);
   }
 
   private connect(): void {
@@ -208,6 +314,7 @@ export class SpokeTunnelClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = undefined;
     }
+    this.welcomed = false;
     this.setStatus(this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
 
     let wsUrl: string;
@@ -235,7 +342,9 @@ export class SpokeTunnelClient {
       }
       this.reconnectAttempt = 0;
       this.lastError = null;
-      this.connectedAt = new Date().toISOString();
+      const nowIso = new Date().toISOString();
+      this.connectedAt = nowIso;
+      this.lastSeenAt = nowIso;
       this.setStatus('connected');
       void this.sendHello();
       this.startPeriodicTasks();
@@ -273,9 +382,10 @@ export class SpokeTunnelClient {
     ws.on('close', (code, reasonBuf) => {
       if (this.ws !== ws) return;
       this.ws = undefined;
-      this.clearTimers();
-      this.cleanupActiveStreams();
+      this.welcomed = false;
       const reason = reasonBuf.toString('utf8');
+      this.clearTimers(reason || `code=${code}`);
+      this.cleanupActiveStreams(reason || `code=${code}`);
       if (code === 4003) {
         this.handleRevoked(reason || '节点已被 Hub 吊销');
         return;
@@ -294,8 +404,10 @@ export class SpokeTunnelClient {
   private handleRevoked(reason?: string): void {
     this.revokedAt = new Date().toISOString();
     this.lastError = reason ?? '节点已被吊销';
-    this.clearTimers();
-    this.cleanupActiveStreams();
+    this.welcomed = false;
+    this.bidirectionalValue = false;
+    this.clearTimers(this.lastError);
+    this.cleanupActiveStreams(this.lastError);
     if (this.ws) {
       const current = this.ws;
       this.ws = undefined;
@@ -309,7 +421,6 @@ export class SpokeTunnelClient {
     if (this.stopped || this.revokedAt) return;
     this.reconnectAttempt += 1;
     const base = Math.min(this.maxReconnectMs, this.initialReconnectMs * (2 ** Math.min(this.reconnectAttempt - 1, 8)));
-    // 加入 0~25% 随机抖动，避免多节点同时重连惊群
     const jitter = Math.floor(Math.random() * Math.max(10, Math.floor(base * 0.25)));
     const delayMs = Math.min(this.maxReconnectMs, base + jitter);
     this.setStatus('reconnecting');
@@ -333,7 +444,8 @@ export class SpokeTunnelClient {
         instanceId: this.localNodeInstanceId,
         name: this.link.nodeName,
         capabilities,
-        sessions
+        sessions,
+        bidirectionalRequested: this.bidirectionalValue
       });
     } catch {
       /* ignore */
@@ -350,7 +462,7 @@ export class SpokeTunnelClient {
     this.pingTimer = setInterval(() => {
       if (!this.isConnected()) return;
       const id = makeId('sping');
-      this.pendingPings.set(id, Date.now());
+      this.pendingPings.set(id, { sentAt: Date.now() });
       this.sendFrame({ type: 'ping', id, ts: Date.now() });
     }, 25_000);
     this.pingTimer.unref();
@@ -359,8 +471,52 @@ export class SpokeTunnelClient {
   private handleFrame(frame: TunnelFrame): void {
     switch (frame.type) {
       case 'welcome': {
-        this.lastHeartbeatAt = new Date().toISOString();
+        const nowIso = new Date().toISOString();
+        this.welcomed = true;
+        this.lastHeartbeatAt = nowIso;
+        this.lastSeenAt = nowIso;
+        this.hubInstanceId = frame.hubInstanceId || this.hubInstanceId;
+        if (frame.hubName?.trim()) this.hubName = frame.hubName.trim();
+        if (frame.hubCapabilities) this.hubCapabilities = frame.hubCapabilities;
+        const effectiveBidirectional = frame.bidirectional === true;
+        if (!effectiveBidirectional && this.bidirectionalValue) {
+          this.outboundMux.teardown('Hub 未开启双向授权', 'NODE_REVERSE_PROXY_DENIED', 403);
+        }
+        this.bidirectionalValue = effectiveBidirectional;
+        this.onWelcome?.(this.link.id, {
+          hubInstanceId: frame.hubInstanceId,
+          ...(frame.hubName ? { hubName: frame.hubName } : {}),
+          bidirectional: effectiveBidirectional,
+          ...(frame.hubCapabilities ? { hubCapabilities: frame.hubCapabilities } : {}),
+          ...(frame.hubSessions ? { hubSessions: frame.hubSessions } : {})
+        });
         this.onStatusChanged?.(this.getStatus());
+        return;
+      }
+      case 'sync': {
+        const nowIso = new Date().toISOString();
+        this.lastSeenAt = nowIso;
+        if (frame.nodeName?.trim()) this.hubName = frame.nodeName.trim();
+        if (frame.capabilities) this.hubCapabilities = frame.capabilities;
+        if (frame.bidirectional !== undefined) {
+          const next = frame.bidirectional === true;
+          if (!next && this.bidirectionalValue) {
+            this.outboundMux.teardown('Hub 已关闭双向互通授权', 'NODE_REVERSE_PROXY_DENIED', 403);
+          }
+          this.bidirectionalValue = next;
+        }
+        this.onHubSync?.(this.link.id, {
+          ...(frame.nodeName ? { hubName: frame.nodeName } : {}),
+          ...(frame.bidirectional !== undefined ? { bidirectional: frame.bidirectional } : {}),
+          ...(frame.capabilities ? { capabilities: frame.capabilities } : {}),
+          ...(frame.sessions ? { sessions: frame.sessions } : {})
+        });
+        this.onStatusChanged?.(this.getStatus());
+        return;
+      }
+      case 'event': {
+        if (!this.bidirectionalValue) return;
+        this.onHubEvent?.(this.link.id, { kind: frame.kind, payload: frame.payload });
         return;
       }
       case 'revoke': {
@@ -368,279 +524,31 @@ export class SpokeTunnelClient {
         return;
       }
       case 'ping': {
-        this.lastHeartbeatAt = new Date().toISOString();
+        const nowIso = new Date().toISOString();
+        this.lastHeartbeatAt = nowIso;
+        this.lastSeenAt = nowIso;
         this.sendFrame({ type: 'pong', id: frame.id, ts: frame.ts });
         return;
       }
       case 'pong': {
-        const sentAt = this.pendingPings.get(frame.id);
+        const pending = this.pendingPings.get(frame.id);
         this.pendingPings.delete(frame.id);
-        this.lastHeartbeatAt = new Date().toISOString();
-        if (sentAt !== undefined) {
-          this.latencyMs = Math.max(0, Date.now() - sentAt);
+        const nowIso = new Date().toISOString();
+        this.lastHeartbeatAt = nowIso;
+        this.lastSeenAt = nowIso;
+        if (pending) {
+          if (pending.timer) clearTimeout(pending.timer);
+          const latencyMs = Math.max(0, Date.now() - pending.sentAt);
+          this.latencyMs = latencyMs;
+          pending.resolve?.({ ok: true, latencyMs });
         }
         return;
       }
-      case 'http_req': {
-        this.handleHttpReq(frame);
-        return;
-      }
-      case 'http_req_chunk': {
-        const active = this.activeHttp.get(frame.streamId);
-        if (!active || active.destroyed) return;
-        const buf = Buffer.from(frame.data, frame.encoding === 'base64' ? 'base64' : 'utf8');
-        if (buf.length > 0) active.req.write(buf);
-        return;
-      }
-      case 'http_req_end': {
-        const active = this.activeHttp.get(frame.streamId);
-        if (!active || active.destroyed) return;
-        if (!active.req.writableEnded) active.req.end();
-        return;
-      }
-      case 'http_cancel': {
-        const active = this.activeHttp.get(frame.streamId);
-        if (!active) return;
-        active.destroyed = true;
-        this.activeHttp.delete(frame.streamId);
-        try { active.res?.destroy(); } catch { /* ignore */ }
-        try { active.req.destroy(); } catch { /* ignore */ }
-        return;
-      }
-      case 'http_pause': {
-        const active = this.activeHttp.get(frame.streamId);
-        if (active?.res && !active.res.destroyed) active.res.pause();
-        return;
-      }
-      case 'http_resume': {
-        const active = this.activeHttp.get(frame.streamId);
-        if (active?.res && !active.res.destroyed) active.res.resume();
-        return;
-      }
-      case 'ws_open': {
-        this.handleWsOpen(frame);
-        return;
-      }
-      case 'ws_data': {
-        const localWs = this.activeWs.get(frame.streamId);
-        if (!localWs || localWs.readyState !== WebSocket.OPEN) return;
-        const buf = Buffer.from(frame.data, frame.encoding === 'base64' ? 'base64' : 'utf8');
-        localWs.send(buf, { binary: Boolean(frame.binary) });
-        return;
-      }
-      case 'ws_close': {
-        const localWs = this.activeWs.get(frame.streamId);
-        if (!localWs) return;
-        this.activeWs.delete(frame.streamId);
-        try { localWs.close(frame.code ?? 1000, frame.reason ?? ''); } catch {
-          try { localWs.terminate(); } catch { /* ignore */ }
-        }
-        return;
+      default: {
+        // 先匹配 Spoke 发起流（s2h_*）的响应帧，未命中再交给接收执行器处理 Hub 下发请求（h2s_* / thttp_* / tws_*）
+        if (this.outboundMux.handleFrame(frame)) return;
+        this.inboundExecutor.handleFrame(frame);
       }
     }
-  }
-
-  private handleHttpReq(frame: Extract<TunnelFrame, { type: 'http_req' }>): void {
-    // 防御纵深：Spoke 侧再次校验白名单与跳数，防止恶意或误配 Hub 发起 SSRF / 链式循环代理
-    if (!isAllowedNodeProxyPath(frame.path)) {
-      this.sendFrame({
-        type: 'http_res_error',
-        streamId: frame.streamId,
-        status: 403,
-        code: 'NODE_PROXY_PATH_DENIED',
-        message: `禁止代理该路径：${frame.path}`
-      });
-      return;
-    }
-    const parsedHop = parseNodeProxyHop(frame.headers[NODE_HOP_HEADER]);
-    if (!parsedHop.valid || parsedHop.hop > MAX_NODE_PROXY_HOPS) {
-      this.sendFrame({
-        type: 'http_res_error',
-        streamId: frame.streamId,
-        status: 508,
-        code: 'NODE_PROXY_HOP_LIMIT',
-        message: '跨节点代理跳数超限'
-      });
-      return;
-    }
-
-    const baseUrl = this.localApiBaseUrl();
-    const targetUrl = new URL(frame.path, `${baseUrl.replace(/\/+$/, '')}/`);
-    const isHttps = targetUrl.protocol === 'https:';
-    const requester = isHttps ? https : http;
-    const headers: Record<string, string> = {
-      ...sanitizeProxyRequestHeaders(frame.headers),
-      [INTERNAL_SPOKE_AUTH_HEADER]: this.internalSpokeSecret,
-      [NODE_HOP_HEADER]: String(Math.max(1, parsedHop.hop))
-    };
-
-    const localReq = requester.request(targetUrl, {
-      method: frame.method.toUpperCase(),
-      headers
-    });
-    const active: ActiveLocalHttpStream = { req: localReq, destroyed: false };
-    this.activeHttp.set(frame.streamId, active);
-
-    localReq.on('response', localRes => {
-      if (active.destroyed) {
-        localRes.destroy();
-        return;
-      }
-      active.res = localRes;
-      const sanitizedHeaders = sanitizeProxyResponseHeaders(localRes.headers);
-      const contentType = (sanitizedHeaders['content-type'] ?? '').toLowerCase();
-      const isTextStream = contentType.startsWith('text/')
-        || contentType.startsWith('application/json')
-        || contentType.startsWith('application/javascript');
-
-      this.sendFrame({
-        type: 'http_res_start',
-        streamId: frame.streamId,
-        status: localRes.statusCode ?? 500,
-        headers: sanitizedHeaders
-      });
-
-      localRes.on('data', chunk => {
-        if (active.destroyed) return;
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        if (!buf.length) return;
-        this.sendFrame({
-          type: 'http_res_chunk',
-          streamId: frame.streamId,
-          data: isTextStream ? buf.toString('utf8') : buf.toString('base64'),
-          encoding: isTextStream ? 'utf8' : 'base64'
-        });
-      });
-
-      localRes.on('end', () => {
-        if (active.destroyed) return;
-        active.destroyed = true;
-        this.activeHttp.delete(frame.streamId);
-        this.sendFrame({ type: 'http_res_end', streamId: frame.streamId });
-      });
-
-      localRes.on('error', error => {
-        if (active.destroyed) return;
-        active.destroyed = true;
-        this.activeHttp.delete(frame.streamId);
-        this.sendFrame({
-          type: 'http_res_error',
-          streamId: frame.streamId,
-          status: 502,
-          code: 'SPOKE_RESPONSE_ERROR',
-          message: redactNodeSecrets(error.message)
-        });
-      });
-    });
-
-    localReq.on('error', error => {
-      if (active.destroyed) return;
-      active.destroyed = true;
-      this.activeHttp.delete(frame.streamId);
-      this.sendFrame({
-        type: 'http_res_error',
-        streamId: frame.streamId,
-        status: 502,
-        code: 'SPOKE_LOCAL_ERROR',
-        message: redactNodeSecrets(error.message)
-      });
-    });
-
-    if (!frame.hasBody) {
-      localReq.end();
-    }
-  }
-
-  private handleWsOpen(frame: Extract<TunnelFrame, { type: 'ws_open' }>): void {
-    if (!isAllowedNodeProxyWsPath(frame.path)) {
-      this.sendFrame({
-        type: 'ws_error',
-        streamId: frame.streamId,
-        status: 403,
-        message: `禁止代理该 WebSocket 路径：${frame.path}`
-      });
-      return;
-    }
-    const parsedHop = parseNodeProxyHop(frame.headers?.[NODE_HOP_HEADER]);
-    if (!parsedHop.valid || parsedHop.hop > MAX_NODE_PROXY_HOPS) {
-      this.sendFrame({
-        type: 'ws_error',
-        streamId: frame.streamId,
-        status: 508,
-        message: '跨节点代理跳数超限'
-      });
-      return;
-    }
-
-    const targetUrl = new URL(frame.path, `${this.localApiBaseUrl().replace(/\/+$/, '')}/`);
-    targetUrl.protocol = targetUrl.protocol === 'https:' ? 'wss:' : 'ws:';
-
-    const localWs = new WebSocket(targetUrl.toString(), {
-      headers: {
-        ...sanitizeProxyRequestHeaders(frame.headers),
-        [INTERNAL_SPOKE_AUTH_HEADER]: this.internalSpokeSecret,
-        [NODE_HOP_HEADER]: String(Math.max(1, parsedHop.hop))
-      },
-      handshakeTimeout: 10_000
-    });
-    this.activeWs.set(frame.streamId, localWs);
-
-    localWs.once('open', () => {
-      if (this.activeWs.get(frame.streamId) !== localWs) {
-        localWs.close();
-        return;
-      }
-      this.sendFrame({ type: 'ws_opened', streamId: frame.streamId });
-    });
-
-    localWs.on('unexpected-response', (_req, res) => {
-      const status = res.statusCode ?? 502;
-      res.resume();
-      this.activeWs.delete(frame.streamId);
-      this.sendFrame({
-        type: 'ws_error',
-        streamId: frame.streamId,
-        status,
-        message: `本机终端握手失败（HTTP ${status}）`
-      });
-    });
-
-    localWs.on('message', (raw, isBinary) => {
-      if (this.activeWs.get(frame.streamId) !== localWs) return;
-      const buf = Buffer.isBuffer(raw)
-        ? raw
-        : Array.isArray(raw)
-          ? Buffer.concat(raw)
-          : Buffer.from(raw);
-      this.sendFrame({
-        type: 'ws_data',
-        streamId: frame.streamId,
-        data: isBinary ? buf.toString('base64') : buf.toString('utf8'),
-        encoding: isBinary ? 'base64' : 'utf8',
-        binary: isBinary
-      });
-    });
-
-    localWs.on('close', (code, reasonBuf) => {
-      if (this.activeWs.get(frame.streamId) !== localWs) return;
-      this.activeWs.delete(frame.streamId);
-      this.sendFrame({
-        type: 'ws_close',
-        streamId: frame.streamId,
-        code,
-        reason: reasonBuf.toString('utf8')
-      });
-    });
-
-    localWs.on('error', error => {
-      if (this.activeWs.get(frame.streamId) !== localWs) return;
-      this.activeWs.delete(frame.streamId);
-      this.sendFrame({
-        type: 'ws_error',
-        streamId: frame.streamId,
-        status: 502,
-        message: redactNodeSecrets(error.message)
-      });
-    });
   }
 }

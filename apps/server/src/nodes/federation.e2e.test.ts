@@ -9,9 +9,14 @@ import {
   makeId,
   NODE_AUTH_HEADER,
   NODE_HOP_HEADER,
+  NODE_MUTUAL_REGISTER_PATH,
+  NODE_ORIGIN_HEADER,
   now,
   type AgentConfig,
   type AgentEvent,
+  type NodeDescriptor,
+  type NodeInboundPeer,
+  type NodeSelfIdentity,
   type RepositoryBundle,
   type Session,
   type SessionState,
@@ -744,5 +749,331 @@ describe('Multi-node federation dual-instance E2E', () => {
     expect(cancelled.state).toBe('closed');
     expect(cancelled.outcome).toBe('cancelled');
     expect((await directServer.repos.sessions.get(directSid))?.state).toBe('stopped');
+  });
+
+  it('Issue #162: tracks Direct inbound peer visibility, injects main-session context, supports Mutual Direct registration, and links revocation cleanly', async () => {
+    const nodeA = await startTestNode({ name: 'node-a-hub' });
+    const nodeB = await startTestNode({ name: 'node-b-nas' });
+
+    const bMain = await nodeB.runtime.start({ agentId: 'codex', cwd: nodeB.dir, source: 'assistant-main' });
+    await nodeB.assistant.setMainSession(bMain.id);
+
+    // 1. 单机初始态：B 无入站控制端，主会话不注入节点摘要
+    const standalonePrompt = await nodeB.assistant.composePrompt(bMain, '查看状态');
+    expect(standalonePrompt).not.toContain('入站控制端');
+    expect(standalonePrompt).not.toContain('远端节点');
+
+    // 2. B 签发独立直连密钥，A 普通正向直连（非 mutual）接入 B
+    const bToken = nodeB.nodes.createAccessToken('for-node-a');
+    const addOneWayRes = await fetch(`${nodeA.baseUrl}/api/nodes/direct`, {
+      method: 'POST',
+      headers: authedHeaders(nodeA, { 'content-type': 'application/json' }),
+      body: JSON.stringify({ url: nodeB.baseUrl, token: bToken.token, name: 'node-b-nas' })
+    });
+    expect(addOneWayRes.status).toBe(201);
+    const { node: bOnA } = await addOneWayRes.json() as { node: NodeDescriptor };
+
+    // B 端立即通过 /api/nodes、/api/nodes/inbound-peers 和主会话上下文感知到在线的 A（且绝不回显明文 token）
+    const bNodesRes = await fetch(`${nodeB.baseUrl}/api/nodes`, { headers: authedHeaders(nodeB) });
+    expect(bNodesRes.status).toBe(200);
+    const bNodesJson = await bNodesRes.json() as { self: NodeSelfIdentity; nodes: NodeDescriptor[] };
+    expect(JSON.stringify(bNodesJson)).not.toContain(bToken.token);
+    expect(bNodesJson.self.inboundPeers).toHaveLength(1);
+    expect(bNodesJson.self.inboundPeers![0]).toMatchObject({
+      instanceId: nodeA.nodes.localNodeInstanceId,
+      name: 'node-a-hub',
+      transport: 'direct',
+      status: 'online',
+      accessTokenId: bToken.id,
+      accessTokenName: 'for-node-a',
+      accessTokenPrefix: bToken.tokenPrefix
+    });
+
+    const inboundPeersRes = await fetch(`${nodeB.baseUrl}/api/nodes/inbound-peers`, { headers: authedHeaders(nodeB) });
+    expect(inboundPeersRes.status).toBe(200);
+    const inboundPeersJson = await inboundPeersRes.json() as { peers: NodeInboundPeer[] };
+    expect(inboundPeersJson.peers).toHaveLength(1);
+    expect(inboundPeersJson.peers[0]!.name).toBe('node-a-hub');
+
+    const bPromptOneWay = await nodeB.assistant.composePrompt(bMain, '谁在连我？');
+    expect(bPromptOneWay).toContain('已连接的入站控制端（Direct');
+    expect(bPromptOneWay).toContain('node-a-hub');
+
+    // 安全守卫：mutual-register 严禁经跨节点 proxy 转发（403），也禁止未鉴权直接调用（401），禁止冒名 origin（400）
+    const proxyMutualDenied = await fetch(`${nodeA.baseUrl}/api/nodes/${bOnA.id}/proxy${NODE_MUTUAL_REGISTER_PATH}`, {
+      method: 'POST',
+      headers: authedHeaders(nodeA, { 'content-type': 'application/json' }),
+      body: JSON.stringify({ name: 'spoof', url: nodeA.baseUrl, token: 'adn_fake_12345', instanceId: nodeA.nodes.localNodeInstanceId })
+    });
+    expect(proxyMutualDenied.status).toBe(403);
+
+    const unauthMutualDenied = await fetch(`${nodeB.baseUrl}${NODE_MUTUAL_REGISTER_PATH}`, {
+      method: 'POST',
+      headers: authedHeaders(nodeB, { 'content-type': 'application/json' }),
+      body: JSON.stringify({ name: 'spoof', url: nodeA.baseUrl, token: 'adn_fake_12345', instanceId: nodeA.nodes.localNodeInstanceId })
+    });
+    expect(unauthMutualDenied.status).toBe(401);
+
+    const spoofOriginDenied = await fetch(`${nodeB.baseUrl}${NODE_MUTUAL_REGISTER_PATH}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [NODE_AUTH_HEADER]: bToken.token,
+        [NODE_HOP_HEADER]: '1',
+        [NODE_ORIGIN_HEADER]: 'ninst_other_origin'
+      },
+      body: JSON.stringify({ name: 'spoof', url: nodeA.baseUrl, token: 'adn_fake_12345', instanceId: nodeA.nodes.localNodeInstanceId })
+    });
+    expect(spoofOriginDenied.status).toBe(400);
+
+    // 自环来源实例 ID 直打节点也必须被 508 NODE_SELF_LOOP 拦截
+    const selfLoopDirect = await fetch(`${nodeB.baseUrl}/api/nodes/identity`, {
+      headers: {
+        [NODE_AUTH_HEADER]: bToken.token,
+        [NODE_HOP_HEADER]: '1',
+        [NODE_ORIGIN_HEADER]: nodeB.nodes.localNodeInstanceId
+      }
+    });
+    expect(selfLoopDirect.status).toBe(508);
+
+    // 清理单向记录，改测一步 Mutual Direct 双向直连
+    nodeA.nodes.removeNode(bOnA.id);
+    const mutualAddRes = await fetch(`${nodeA.baseUrl}/api/nodes/direct`, {
+      method: 'POST',
+      headers: authedHeaders(nodeA, { 'content-type': 'application/json' }),
+      body: JSON.stringify({
+        url: nodeB.baseUrl,
+        token: bToken.token,
+        name: 'node-b-nas',
+        mutual: true,
+        selfUrl: nodeA.baseUrl
+      })
+    });
+    expect(mutualAddRes.status).toBe(201);
+    const mutualJson = await mutualAddRes.json() as {
+      node: NodeDescriptor;
+      mutual?: { requested: boolean; registered: boolean; remoteNodeId?: string; accessTokenId?: string };
+    };
+    expect(mutualJson.mutual?.requested).toBe(true);
+    expect(mutualJson.mutual?.registered).toBe(true);
+    expect(mutualJson.mutual?.remoteNodeId).toBeDefined();
+    expect(JSON.stringify(mutualJson)).not.toContain('adn_');
+
+    // 验证 B 端自动拥有指向 A 的远端节点且可反向代理创建会话
+    const aOnB = nodeB.nodes.listRemoteNodes().find(n => n.remoteInstanceId === nodeA.nodes.localNodeInstanceId);
+    expect(aOnB).toBeDefined();
+    expect(aOnB!.status).toBe('online');
+    expect(aOnB!.tags).toContain('mutual');
+
+    const reverseCreateRes = await fetch(`${nodeB.baseUrl}/api/nodes/${aOnB!.id}/proxy/api/sessions`, {
+      method: 'POST',
+      headers: authedHeaders(nodeB, { 'content-type': 'application/json' }),
+      body: JSON.stringify({ agentId: 'codex', cwd: nodeA.dir })
+    });
+    expect(reverseCreateRes.status).toBe(200);
+    const createdOnA = await reverseCreateRes.json() as Session;
+    expect(await nodeA.repos.sessions.get(createdOnA.id)).toBeDefined();
+    expect(await nodeB.repos.sessions.get(createdOnA.id)).toBeUndefined();
+
+    // 验证联动吊销：B 端吊销 bToken -> 立即清零 B 的入站控制端并联动吊销 B 侧反向配对的 A 节点，同时 A->B 立即 401
+    const revokeBTokenRes = await fetch(`${nodeB.baseUrl}/api/nodes/access-tokens/${bToken.id}`, {
+      method: 'DELETE',
+      headers: authedHeaders(nodeB)
+    });
+    expect(revokeBTokenRes.status).toBe(200);
+    expect(nodeB.nodes.listInboundPeers()).toEqual([]);
+    expect(nodeB.nodes.listRemoteNodes().find(n => n.id === aOnB!.id)?.status).toBe('revoked');
+
+    const aToBAfterRevoke = await fetch(`${nodeA.baseUrl}/api/nodes/${mutualJson.node.id}/proxy/api/sessions`, {
+      headers: authedHeaders(nodeA)
+    });
+    expect(aToBAfterRevoke.status).toBe(401);
+
+    // 验证另一侧联动吊销：A 端吊销/移除节点时自动吊销其签发的 mutualAccessTokenId
+    const bToken2 = nodeB.nodes.createAccessToken('for-node-a-2');
+    const mutual2 = await nodeA.nodes.addDirectNodeWithMutual({
+      url: nodeB.baseUrl,
+      token: bToken2.token,
+      name: 'node-b-nas-2',
+      mutual: true,
+      selfUrl: nodeA.baseUrl
+    });
+    expect(mutual2.mutual?.registered).toBe(true);
+    const aOnB2 = nodeB.nodes.listRemoteNodes().find(n => n.remoteInstanceId === nodeA.nodes.localNodeInstanceId && n.status === 'online')!;
+    expect(aOnB2).toBeDefined();
+
+    // A 吊销节点 -> B 再调 A 必须立即 401
+    nodeA.nodes.revokeNode(mutual2.node.id);
+    const bToAAfterARevoke = await fetch(`${nodeB.baseUrl}/api/nodes/${aOnB2.id}/proxy/api/sessions`, {
+      headers: authedHeaders(nodeB)
+    });
+    expect(bToAAfterARevoke.status).toBe(401);
+  });
+
+  it('Issue #162: enforces least-privilege one-way tunnel by default, upgrades to full-duplex bidirectional WSS reuse (HTTP/SSE/WS/SuperAgent), guards loops, and converges on disable/revoke', async () => {
+    const hub = await startTestNode({ name: 'hub-sg-bi' });
+    const spoke = await startTestNode({ name: 'spoke-mac-nat' });
+
+    const spokeMain = await spoke.runtime.start({ agentId: 'codex', cwd: spoke.dir, source: 'assistant-main' });
+    await spoke.assistant.setMainSession(spokeMain.id);
+
+    // 1. 默认配对码不授权双向：Spoke 若单方面传 bidirectional: true 必须被 403 安全拒绝
+    const oneWayPair = hub.nodes.createPairing({ name: 'spoke-mac-nat', hubUrl: hub.baseUrl });
+    expect(oneWayPair.bidirectional).toBe(false);
+    await expect(
+      spoke.nodes.joinHub({ hubUrl: hub.baseUrl, pairToken: oneWayPair.pairToken, name: 'spoke-mac-nat', bidirectional: true })
+    ).rejects.toThrow(/未开启双向互通授权/);
+
+    // 配对码被拒绝后未被误消费：Spoke 正常以单向模式入网成功
+    const oneWayLink = await spoke.nodes.joinHub({ hubUrl: hub.baseUrl, pairToken: oneWayPair.pairToken, name: 'spoke-mac-nat' });
+    expect(oneWayLink.status).toBe('connected');
+    expect(oneWayLink.bidirectional).toBe(false);
+    expect(oneWayLink.hubName).toBe('hub-sg-bi');
+
+    // 单向模式下：Spoke node list 不暴露 Hub，反向代理必须 403，但主会话能感知已接入单向上游 Hub
+    expect(spoke.nodes.listRemoteNodes()).toHaveLength(0);
+    const blockedReverse = await fetch(`${spoke.baseUrl}/api/nodes/${oneWayLink.id}/proxy/api/sessions`, {
+      headers: authedHeaders(spoke)
+    });
+    expect(blockedReverse.status).toBe(403);
+
+    const spokePromptOneWay = await spoke.assistant.composePrompt(spokeMain, '检查当前连接');
+    expect(spokePromptOneWay).toContain('已接入的上游控制端（Tunnel，仅单向被控');
+    expect(spokePromptOneWay).toContain('hub-sg-bi');
+
+    // 2. Hub 在线开启双向授权（PATCH /api/nodes/:id { bidirectional: true }）-> 复用同一条 WSS，Spoke 自动浮现 Hub
+    const enableBiRes = await fetch(`${hub.baseUrl}/api/nodes/${oneWayLink.nodeId}`, {
+      method: 'PATCH',
+      headers: authedHeaders(hub, { 'content-type': 'application/json' }),
+      body: JSON.stringify({ bidirectional: true })
+    });
+    expect(enableBiRes.status).toBe(200);
+    await waitForCondition(() => spoke.nodes.listRemoteNodes().some(n => n.id === oneWayLink.id && n.status === 'online' && n.bidirectional === true), 5_000);
+
+    const spokePromptBi = await spoke.assistant.composePrompt(spokeMain, '查看可派活节点');
+    expect(spokePromptBi).toContain('远端节点（可跨节点派活');
+    expect(spokePromptBi).toContain('hub-sg-bi');
+    expect(spokePromptBi).toContain('双向Hub');
+
+    // 3. Spoke 复用同一条 WSS 隧道向 Hub 发起 HTTP + SSE + 终端 WS 代理
+    const revCreateRes = await fetch(`${spoke.baseUrl}/api/nodes/${oneWayLink.id}/proxy/api/sessions`, {
+      method: 'POST',
+      headers: authedHeaders(spoke, { 'content-type': 'application/json' }),
+      body: JSON.stringify({ agentId: 'codex', cwd: hub.dir })
+    });
+    expect(revCreateRes.status).toBe(200);
+    const hubSession = await revCreateRes.json() as Session;
+    expect(await hub.repos.sessions.get(hubSession.id)).toBeDefined();
+    expect(await spoke.repos.sessions.get(hubSession.id)).toBeUndefined();
+
+    // 反向 SSE 流式透传
+    const revSseAbort = new AbortController();
+    const revSseRes = await fetch(`${spoke.baseUrl}/api/nodes/${oneWayLink.id}/proxy/api/sessions/${hubSession.id}/stream?after=0`, {
+      headers: authedHeaders(spoke),
+      signal: revSseAbort.signal
+    });
+    expect(revSseRes.status).toBe(200);
+    const revReader = revSseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    await hub.runtime.emitLiveEvent(hubSession.id, 'text', { role: 'assistant', text: 'reverse-tunnel-sse-ok' });
+    let revBuf = '';
+    const revDeadline = Date.now() + 4_000;
+    while (!revBuf.includes('reverse-tunnel-sse-ok') && Date.now() < revDeadline) {
+      const { value, done } = await revReader.read();
+      if (done) break;
+      revBuf += decoder.decode(value, { stream: true });
+    }
+    expect(revBuf).toContain('reverse-tunnel-sse-ok');
+
+    // 反向终端 WS 透传
+    const revTermWs = new WebSocket(`ws://127.0.0.1:${spoke.port}/api/nodes/${oneWayLink.id}/proxy/api/sessions/${hubSession.id}/terminal`, {
+      headers: { cookie: spoke.masterCookie, 'x-forwarded-for': '203.0.113.50' }
+    });
+    const revTermFrame = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Reverse terminal WS over tunnel timed out')), 5_000);
+      revTermWs.once('message', data => { clearTimeout(timer); resolve(data.toString('utf8')); });
+      revTermWs.once('error', err => { clearTimeout(timer); reject(err); });
+    });
+    expect(revTermFrame).toContain('"type":"output"');
+    revTermWs.close();
+
+    // 4. Spoke 端反向跨节点 SuperAgent 派活到 Hub + Hub 侧 report 实时经同一条 WSS 推回 Spoke
+    const reverseTask = await spoke.assistant.startTask({
+      title: '反向在 hub-sg-bi 上执行巡检',
+      doneWhen: ['返回巡检结论'],
+      nodeId: 'hub-sg-bi',
+      cwd: hub.dir
+    });
+    expect(reverseTask.nodeId).toBe(oneWayLink.id);
+    expect(reverseTask.nodeName).toBe('hub-sg-bi');
+    const hubTaskSid = reverseTask.sessionId!;
+    expect(await hub.repos.sessions.get(hubTaskSid)).toBeDefined();
+
+    const hubReportRes = await fetch(`${hub.baseUrl}/api/assistant/report`, {
+      method: 'POST',
+      headers: authedHeaders(hub, { 'content-type': 'application/json' }),
+      body: JSON.stringify({
+        from: hubTaskSid,
+        kind: 'done',
+        text: 'hub-sg-bi 巡检全部绿灯',
+        evidence: 'health ok'
+      })
+    });
+    expect(hubReportRes.status).toBe(200);
+    await waitForCondition(() => spoke.assistant.getTask(reverseTask.id)?.state === 'review', 5_000);
+
+    // 5. 双向隧道防死循环与路径白名单守卫
+    const revHopBlocked = await fetch(`${spoke.baseUrl}/api/nodes/${oneWayLink.id}/proxy/api/sessions`, {
+      headers: authedHeaders(spoke, { [NODE_HOP_HEADER]: '1' })
+    });
+    expect(revHopBlocked.status).toBe(508);
+
+    for (const forbidden of ['/api/auth/login', '/api/nodes/pair', '/api/nodes/inbound-peers', NODE_MUTUAL_REGISTER_PATH, `/api/nodes/${oneWayLink.nodeId}/proxy/api/sessions`]) {
+      const denied = await fetch(`${spoke.baseUrl}/api/nodes/${oneWayLink.id}/proxy${forbidden}`, {
+        headers: authedHeaders(spoke)
+      });
+      expect(denied.status).toBe(403);
+    }
+
+    // 6. Hub 在线收回双向授权：立即切断在途反向 SSE 流、Spoke 节点列表移除 Hub（零幽灵节点），但正向 Hub -> Spoke 仍正常
+    const disableBiRes = await fetch(`${hub.baseUrl}/api/nodes/${oneWayLink.nodeId}`, {
+      method: 'PATCH',
+      headers: authedHeaders(hub, { 'content-type': 'application/json' }),
+      body: JSON.stringify({ bidirectional: false })
+    });
+    expect(disableBiRes.status).toBe(200);
+    await waitForCondition(() => spoke.nodes.listRemoteNodes().length === 0, 5_000);
+    revSseAbort.abort();
+    await revReader.cancel().catch(() => undefined);
+
+    const revAfterDisable = await fetch(`${spoke.baseUrl}/api/nodes/${oneWayLink.id}/proxy/api/sessions`, {
+      headers: authedHeaders(spoke)
+    });
+    expect(revAfterDisable.status).toBe(403);
+
+    const fwdStillWorks = await fetch(`${hub.baseUrl}/api/nodes/${oneWayLink.nodeId}/proxy/api/sessions`, {
+      headers: authedHeaders(hub)
+    });
+    expect(fwdStillWorks.status).toBe(200);
+
+    // 7. 带 --bidirectional 配对码一步双向入网 + 吊销后双端状态彻底收敛
+    const biPair = hub.nodes.createPairing({ name: 'spoke-bi-2', hubUrl: hub.baseUrl, bidirectional: true });
+    expect(biPair.bidirectional).toBe(true);
+    expect(biPair.joinCommand).toContain('--bidirectional');
+
+    const spoke2 = await startTestNode({ name: 'spoke-bi-2' });
+    const biLink = await spoke2.nodes.joinHub({ hubUrl: hub.baseUrl, pairToken: biPair.pairToken, name: 'spoke-bi-2', bidirectional: true });
+    expect(biLink.status).toBe('connected');
+    expect(biLink.bidirectional).toBe(true);
+    await waitForCondition(() => spoke2.nodes.listRemoteNodes().some(n => n.id === biLink.id && n.status === 'online'), 5_000);
+
+    // Hub 吊销 spoke2 -> Spoke2 立即标记 revoked 且 listRemoteNodes 清零，不留幽灵 Hub
+    hub.nodes.revokeNode(biLink.nodeId);
+    await waitForCondition(() => spoke2.nodes.listHubLinks().some(l => l.id === biLink.id && l.status === 'revoked'), 5_000);
+    expect(spoke2.nodes.listRemoteNodes()).toHaveLength(0);
+    const revAfterRevoke = await fetch(`${spoke2.baseUrl}/api/nodes/${biLink.id}/proxy/api/sessions`, {
+      headers: authedHeaders(spoke2)
+    });
+    expect(revAfterRevoke.status).toBe(403);
   });
 });

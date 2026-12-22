@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import type { NodeAccessTokenCreated, NodeDescriptor, NodeSelfIdentity } from '@agent-dock/agent-dock-shared';
+import type {
+  NodeAccessTokenCreated,
+  NodeDescriptor,
+  NodeSelfIdentity,
+  SpokeHubLinkStatus
+} from '@agent-dock/agent-dock-shared';
 import {
   buildDirectNodeAddCommand,
   formatLanCandidateTag,
+  formatNodeHeartbeatTime,
   formatNodeLatency,
   formatPlatformLabel,
   getLanCandidates,
   isLoopbackNodeUrl,
   resolveDirectAddCommand,
+  summarizeNodeConnections,
   summarizeRemoteNodes
 } from './node-onboarding';
 
@@ -87,5 +94,93 @@ describe('Multi-Node v2 onboarding helpers (loopback guard, LAN IPv4 selection, 
     const lan = { address: '192.168.1.10', interfaceName: 'en0', url: 'http://192.168.1.10:4310', kind: 'lan' as const };
     expect(formatLanCandidateTag(lan, zh)).toBe('局域网 · en0');
     expect(formatLanCandidateTag(lan, en)).toBe('LAN · en0');
+  });
+
+  it('summarizes inbound Direct peers and Tunnel hubLinks so remote hosts never falsely report standalone', () => {
+    const localOnly: NodeDescriptor[] = [
+      { id: 'local', name: 'nas-q4', isLocal: true, transport: 'local', status: 'online', cachedSessionCount: 0, tags: [], createdAt: '', updatedAt: '' }
+    ];
+    const empty = summarizeNodeConnections(localOnly, undefined);
+    expect(empty.hasAnyFederation).toBe(false);
+    expect(empty.inboundControllerCount).toBe(0);
+
+    const selfWithInbound: NodeSelfIdentity = {
+      instanceId: 'ninst_nas',
+      name: 'nas-q4',
+      platform: 'linux',
+      arch: 'x64',
+      hostname: 'nas-q4',
+      agents: [],
+      larkConfigured: false,
+      larkBots: [],
+      inboundPeers: [
+        {
+          id: 'direct:ninst_mac',
+          instanceId: 'ninst_mac',
+          name: 'work-mac',
+          transport: 'direct',
+          status: 'online',
+          platform: 'darwin',
+          accessTokenId: 'ntok_1',
+          accessTokenName: 'mac-key',
+          accessTokenPrefix: 'adn_123456…',
+          firstSeenAt: '2026-12-22T00:00:00.000Z',
+          lastSeenAt: '2026-12-22T00:05:00.000Z'
+        }
+      ],
+      hubLinks: [
+        {
+          id: 'hlink_1',
+          hubUrl: 'https://hub.example.com',
+          hubName: 'hub-sg',
+          nodeId: 'node_1',
+          nodeName: 'nas-q4',
+          bidirectional: false,
+          status: 'connected',
+          reconnectAttempt: 0,
+          createdAt: '2026-12-22T00:00:00.000Z'
+        }
+      ],
+      issuedDirectTokensCount: 1
+    };
+
+    const summary = summarizeNodeConnections(localOnly, selfWithInbound);
+    expect(summary.hasAnyFederation).toBe(true);
+    expect(summary.remote).toHaveLength(0);
+    expect(summary.inboundPeers).toHaveLength(1);
+    expect(summary.onlineInboundPeerCount).toBe(1);
+    expect(summary.hubLinks).toHaveLength(1);
+    expect(summary.connectedHubLinkCount).toBe(1);
+    expect(summary.inboundControllerCount).toBe(2);
+    expect(summary.onlineInboundControllerCount).toBe(2);
+
+    const explicitLinks: SpokeHubLinkStatus[] = [
+      {
+        id: 'hlink_1',
+        hubUrl: 'https://hub.example.com',
+        hubName: 'hub-sg',
+        nodeId: 'node_1',
+        nodeName: 'nas-q4',
+        bidirectional: true,
+        status: 'reconnecting',
+        reconnectAttempt: 2,
+        createdAt: '2026-12-22T00:00:00.000Z'
+      }
+    ];
+    const overridden = summarizeNodeConnections(localOnly, selfWithInbound, explicitLinks);
+    expect(overridden.connectedHubLinkCount).toBe(0);
+    expect(overridden.onlineInboundControllerCount).toBe(1);
+
+    const base = Date.parse('2026-12-22T12:00:00.000Z');
+    expect(formatNodeHeartbeatTime(null, zh, base)).toBe('尚无心跳');
+    expect(formatNodeHeartbeatTime(null, en, base)).toBe('No heartbeat yet');
+    expect(formatNodeHeartbeatTime('2026-12-22T11:59:55.000Z', zh, base)).toBe('刚刚');
+    expect(formatNodeHeartbeatTime('2026-12-22T11:59:55.000Z', en, base)).toBe('Just now');
+    expect(formatNodeHeartbeatTime('2026-12-22T11:59:20.000Z', zh, base)).toBe('40 秒前');
+    expect(formatNodeHeartbeatTime('2026-12-22T11:59:20.000Z', en, base)).toBe('40s ago');
+    expect(formatNodeHeartbeatTime('2026-12-22T11:45:00.000Z', zh, base)).toBe('15 分钟前');
+    expect(formatNodeHeartbeatTime('2026-12-22T11:45:00.000Z', en, base)).toBe('15m ago');
+    expect(formatNodeHeartbeatTime('2026-12-22T09:00:00.000Z', zh, base)).toBe('3 小时前');
+    expect(formatNodeHeartbeatTime('2026-12-22T09:00:00.000Z', en, base)).toBe('3h ago');
   });
 });

@@ -7,6 +7,10 @@ import {
   NODE_AUTH_HEADER,
   NODE_HOP_HEADER,
   NODE_ORIGIN_HEADER,
+  NODE_PEER_NAME_HEADER,
+  NODE_PEER_PLATFORM_HEADER,
+  NODE_PEER_URL_HEADER,
+  NODE_PEER_VERSION_HEADER,
   normalizeNodeBaseUrl,
   RuntimeError,
   type NodeSelfIdentity
@@ -24,11 +28,20 @@ import {
   type NodeWsOpenOptions
 } from './transport.js';
 
+export interface DirectPeerIdentityMeta {
+  instanceId: string;
+  name: string;
+  platform: string;
+  version?: string;
+  reachableUrl?: string;
+}
+
 export interface DirectHttpTransportOptions {
   nodeId: string;
   baseUrl: string;
   outboundToken: string;
   localNodeInstanceId: string;
+  getLocalPeerMeta?: () => DirectPeerIdentityMeta;
   defaultTimeoutMs?: number;
 }
 
@@ -38,6 +51,7 @@ export class DirectHttpTransport implements NodeTransport {
   private readonly baseUrl: string;
   private readonly outboundToken: string;
   private readonly localNodeInstanceId: string;
+  private readonly getLocalPeerMeta?: () => DirectPeerIdentityMeta;
   private readonly defaultTimeoutMs: number;
   private closed = false;
   private reachable = true;
@@ -49,7 +63,32 @@ export class DirectHttpTransport implements NodeTransport {
     this.baseUrl = normalizeNodeBaseUrl(options.baseUrl);
     this.outboundToken = options.outboundToken;
     this.localNodeInstanceId = options.localNodeInstanceId;
+    this.getLocalPeerMeta = options.getLocalPeerMeta;
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? 30_000;
+  }
+
+  private buildOriginIdentityHeaders(): Record<string, string> {
+    const meta = this.getLocalPeerMeta?.();
+    const result: Record<string, string> = {
+      [NODE_ORIGIN_HEADER]: meta?.instanceId || this.localNodeInstanceId
+    };
+    if (meta?.name?.trim()) {
+      result[NODE_PEER_NAME_HEADER] = encodeURIComponent(meta.name.trim().slice(0, 120));
+    }
+    if (meta?.platform?.trim()) {
+      result[NODE_PEER_PLATFORM_HEADER] = meta.platform.trim().slice(0, 60);
+    }
+    if (meta?.version?.trim()) {
+      result[NODE_PEER_VERSION_HEADER] = meta.version.trim().slice(0, 80);
+    }
+    if (meta?.reachableUrl?.trim()) {
+      try {
+        result[NODE_PEER_URL_HEADER] = normalizeNodeBaseUrl(meta.reachableUrl);
+      } catch {
+        /* ignore invalid optional reachableUrl */
+      }
+    }
+    return result;
   }
 
   isConnected(): boolean {
@@ -77,7 +116,7 @@ export class DirectHttpTransport implements NodeTransport {
       ...sanitizeProxyRequestHeaders(req.headers),
       [NODE_AUTH_HEADER]: this.outboundToken,
       [NODE_HOP_HEADER]: String(hop + 1),
-      [NODE_ORIGIN_HEADER]: this.localNodeInstanceId
+      ...this.buildOriginIdentityHeaders()
     };
     if (bodyBuf && bodyBuf.length > 0) {
       headers['content-length'] = String(bodyBuf.length);
@@ -226,7 +265,7 @@ export class DirectHttpTransport implements NodeTransport {
       ...sanitizeProxyRequestHeaders(options.headers),
       [NODE_AUTH_HEADER]: this.outboundToken,
       [NODE_HOP_HEADER]: String(hop + 1),
-      [NODE_ORIGIN_HEADER]: this.localNodeInstanceId
+      ...this.buildOriginIdentityHeaders()
     };
 
     return await new Promise<NodeWsBridge>((resolve, reject) => {

@@ -144,17 +144,17 @@ export function resolveRemoteNodeTarget(
   if (!nodes) {
     throw new RuntimeError('NODES_UNAVAILABLE', '当前服务未启用多节点联邦功能，无法跨节点派活', 400);
   }
-  const record = nodes.resolveRemoteNode(key);
-  if (!record) {
+  const target = nodes.resolveNodeTarget(key);
+  if (!target) {
     throw new RuntimeError('NODE_NOT_FOUND', `未找到远端节点：${key}。请运行 agent-dock node list 查看可用节点。`, 404);
   }
-  if (record.revokedAt) {
-    throw new RuntimeError('NODE_REVOKED', `节点 ${record.name}（${record.id}）已被吊销，无法派发任务。`, 403);
+  if (target.revokedAt) {
+    throw new RuntimeError('NODE_REVOKED', `节点 ${target.name}（${target.id}）已被吊销，无法派发任务。`, 403);
   }
   return {
-    nodeId: record.id,
-    nodeName: record.name,
-    capabilities: record.capabilities
+    nodeId: target.id,
+    nodeName: target.name,
+    capabilities: target.capabilities
   };
 }
 

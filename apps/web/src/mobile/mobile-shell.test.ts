@@ -216,7 +216,15 @@ describe('Mobile Shell v1 — Performance, Isolation & Steward 2A Guards', () =>
     const nodesSrc = readFileSync(join(mobileDir, 'MobileNodesPage.tsx'), 'utf8');
     expect(nodesSrc).toContain('mobile-nodes-loopback-warning');
     expect(nodesSrc).toContain('mobile-nodes-copy-add-cmd');
+    expect(nodesSrc).toContain('mobile-nodes-inbound-section');
+    expect(nodesSrc).toContain('mobile-nodes-direct-mutual-switch');
+    expect(nodesSrc).toContain('mobile-nodes-pair-bidirectional-switch');
+    expect(nodesSrc).toContain('mobile-node-bidirectional-switch');
     expect(nodesSrc).not.toMatch(/<select[\s>]/i);
+    expect(nodesSrc).not.toMatch(/type="checkbox"/i);
+
+    expect(phoneSrc).toContain('inboundControllerCount');
+    expect(phoneSrc).toContain('onlineInboundControllerCount');
 
     // Dark-mode active filter chip count contrast guard (inherits --accent-fg in lockstep via text-current)
     const workSrc = readFileSync(join(mobileDir, 'MobileWorkPage.tsx'), 'utf8');

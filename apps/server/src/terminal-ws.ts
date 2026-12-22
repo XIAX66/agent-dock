@@ -3,9 +3,9 @@ import type { Duplex } from 'node:stream';
 import { WebSocketServer } from 'ws';
 import type { AgentDockRuntime } from '@agent-dock/agent-dock-runtime';
 import { attachHerdrTerminal } from '@agent-dock/agent-dock-herder-client';
-import { MAX_NODE_PROXY_HOPS, NODE_HOP_HEADER, parseNodeProxyHop } from '@agent-dock/agent-dock-shared';
+import { MAX_NODE_PROXY_HOPS, NODE_HOP_HEADER, NODE_ORIGIN_HEADER, parseNodeProxyHop } from '@agent-dock/agent-dock-shared';
 import { isLocalOwnerRequest, issueMasterToken, sessionTokenAllows, verifyWebToken, verifyWebTokenFromCookies } from './web-access.js';
-import { extractNodeAuthToken, firstHeaderValue, INTERNAL_SPOKE_AUTH_HEADER } from './nodes/security.js';
+import { extractInboundPeerMeta, extractNodeAuthToken, firstHeaderValue, INTERNAL_SPOKE_AUTH_HEADER } from './nodes/security.js';
 import type { NodeService } from './nodes/service.js';
 import { TerminalManager, encodeFrame, parseTerminalFrame, type TerminalFrame } from './terminal-manager.js';
 
@@ -19,7 +19,7 @@ export interface TerminalWsOptions {
 }
 
 function reject(socket: Duplex, status: number, message: string): void {
-  const statusText: Record<number, string> = { 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 500: 'Internal Server Error' };
+  const statusText: Record<number, string> = { 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 500: 'Internal Server Error', 508: 'Loop Detected' };
   socket.write(`HTTP/1.1 ${status} ${statusText[status] ?? 'Error'}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(message)}\r\n\r\n${message}`);
   socket.destroy();
 }
@@ -53,16 +53,25 @@ export function registerTerminalWebSockets(server: Server, runtime: AgentDockRun
         }
         const hopCheck = parseNodeProxyHop(request.headers[NODE_HOP_HEADER]);
         if (!hopCheck.valid || hopCheck.hop > MAX_NODE_PROXY_HOPS) {
-          return reject(socket, 403, '{"error":{"code":"NODE_PROXY_HOP_LIMIT","message":"跨节点代理跳数超限"}}');
+          return reject(socket, 508, '{"error":{"code":"NODE_PROXY_HOP_LIMIT","message":"跨节点代理跳数超限"}}');
+        }
+        const originNode = firstHeaderValue(request.headers, NODE_ORIGIN_HEADER);
+        if (originNode && options.nodes && originNode === options.nodes.localNodeInstanceId) {
+          return reject(socket, 508, '{"error":{"code":"NODE_SELF_LOOP","message":"检测到跨节点终端自环，已拒绝"}}');
         }
         nodeAuthorized = true;
       } else if (presentedNodeToken !== undefined) {
-        if (!options.nodes?.verifyInboundDirectToken(presentedNodeToken)) {
+        const peerMeta = extractInboundPeerMeta(request.headers);
+        if (!options.nodes?.verifyInboundDirectToken(presentedNodeToken, peerMeta)) {
           return reject(socket, 401, '{"error":{"code":"INVALID_NODE_TOKEN","message":"节点访问密钥无效或已吊销"}}');
         }
         const hopCheck = parseNodeProxyHop(request.headers[NODE_HOP_HEADER]);
         if (!hopCheck.valid || hopCheck.hop > MAX_NODE_PROXY_HOPS) {
-          return reject(socket, 403, '{"error":{"code":"NODE_PROXY_HOP_LIMIT","message":"跨节点代理跳数超限"}}');
+          return reject(socket, 508, '{"error":{"code":"NODE_PROXY_HOP_LIMIT","message":"跨节点代理跳数超限"}}');
+        }
+        const originNode = firstHeaderValue(request.headers, NODE_ORIGIN_HEADER);
+        if (originNode && options.nodes && originNode === options.nodes.localNodeInstanceId) {
+          return reject(socket, 508, '{"error":{"code":"NODE_SELF_LOOP","message":"检测到跨节点终端自环，已拒绝"}}');
         }
         nodeAuthorized = true;
       }

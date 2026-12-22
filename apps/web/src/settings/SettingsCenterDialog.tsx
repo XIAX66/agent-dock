@@ -64,6 +64,7 @@ import { LlmEndpointPanel } from '../LlmEndpointPanel';
 import { Spinner } from '../Loaders';
 import { NotificationSettingsDialog } from '../NotificationSettingsDialog';
 import { NodesSettingsPanel } from '../NodesSettingsPanel';
+import { summarizeNodeConnections } from '../nodes/node-onboarding';
 import { useLocalNotificationPrefs } from '../notifications-local';
 import { OutputPluginsCenterPanel } from '../output-plugins/OutputPluginsCenterPanel';
 import { ScheduleDialog } from '../ScheduleDialog';
@@ -1399,13 +1400,22 @@ function SettingsCenterDialogInner({
     }
 
     if (id === 'nodes') {
-      const remoteNodes = (nodesQuery.data?.nodes ?? []).filter(node => !node.isLocal);
-      if (remoteNodes.length === 0) return null;
-      const online = remoteNodes.filter(node => node.status === 'online').length;
+      const summary = summarizeNodeConnections(nodesQuery.data?.nodes ?? [], nodesQuery.data?.self);
+      if (!summary.hasAnyFederation) return null;
+      if (summary.remote.length > 0) {
+        const online = summary.onlineRemoteCount;
+        return (
+          <span className={`inline-flex shrink-0 items-center gap-1 text-[10.5px] tabular-nums ${online > 0 ? 'text-emerald-700' : 'text-zinc-500'}`}>
+            <span className={`h-1.5 w-1.5 rounded-full ${online > 0 ? 'bg-emerald-500' : 'bg-zinc-400'}`} aria-hidden="true"/>
+            <span>{online}/{summary.remote.length}</span>
+          </span>
+        );
+      }
+      const inboundOnline = summary.onlineInboundControllerCount;
       return (
-        <span className={`inline-flex shrink-0 items-center gap-1 text-[10.5px] tabular-nums ${online > 0 ? 'text-emerald-700' : 'text-zinc-500'}`}>
-          <span className={`h-1.5 w-1.5 rounded-full ${online > 0 ? 'bg-emerald-500' : 'bg-zinc-400'}`} aria-hidden="true"/>
-          <span>{online}/{remoteNodes.length}</span>
+        <span className={`inline-flex shrink-0 items-center gap-1 text-[10.5px] tabular-nums ${inboundOnline > 0 ? 'text-emerald-700' : 'text-zinc-500'}`}>
+          <span className={`h-1.5 w-1.5 rounded-full ${inboundOnline > 0 ? 'bg-emerald-500' : 'bg-zinc-400'}`} aria-hidden="true"/>
+          <span>{L(`${inboundOnline}/${summary.inboundControllerCount} 入站`, `${inboundOnline}/${summary.inboundControllerCount} in`)}</span>
         </span>
       );
     }

@@ -19,6 +19,15 @@ export const NODE_HOP_HEADER = 'x-agentdock-hop';
 /** 防自环来源实例标识头（携带发起代理节点的稳定 nodeInstanceId）。 */
 export const NODE_ORIGIN_HEADER = 'x-agentdock-origin-node';
 
+/** Direct 入站对端轻量身份头（名称经 encodeURIComponent 编码以兼容非 ASCII 字符）。 */
+export const NODE_PEER_NAME_HEADER = 'x-agentdock-origin-name';
+export const NODE_PEER_PLATFORM_HEADER = 'x-agentdock-origin-platform';
+export const NODE_PEER_VERSION_HEADER = 'x-agentdock-origin-version';
+export const NODE_PEER_URL_HEADER = 'x-agentdock-origin-url';
+
+/** Mutual Direct 反向注册专用路径（严格禁止经跨节点 proxy 转发，仅允许直连 token 鉴权调用）。 */
+export const NODE_MUTUAL_REGISTER_PATH = '/api/nodes/mutual-register';
+
 /** 最大允许跨节点代理跳数（只允许 1 跳，禁止链式转发与自环）。 */
 export const MAX_NODE_PROXY_HOPS = 1;
 
@@ -84,15 +93,46 @@ export interface NodeSessionSummary {
   stale?: boolean;
 }
 
+export interface NodeInboundPeer {
+  /** 稳定入站控制端键（如 `direct:<instanceId>`）。 */
+  id: string;
+  instanceId: string;
+  name: string;
+  transport: 'direct';
+  status: 'online' | 'offline';
+  platform?: string;
+  version?: string;
+  reachableUrl?: string;
+  accessTokenId: string;
+  accessTokenName?: string;
+  accessTokenPrefix?: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
+export interface NodeMutualDirectResult {
+  requested: boolean;
+  registered: boolean;
+  selfUrl?: string;
+  accessTokenId?: string;
+  remoteNodeId?: string;
+  error?: string;
+}
+
 export interface SpokeHubLinkStatus {
   id: string;
   hubUrl: string;
+  hubName?: string | null;
   nodeId: string;
   nodeName: string;
   hubInstanceId?: string | null;
+  /** 是否获得 Hub 显式双向授权（开启后 Spoke 可复用同一条 WSS 隧道反向查看与向 Hub 派活）。 */
+  bidirectional?: boolean;
+  hubCapabilities?: NodeCapabilities | null;
   status: SpokeLinkStatus;
   connectedAt?: string | null;
   lastHeartbeatAt?: string | null;
+  lastSeenAt?: string | null;
   latencyMs?: number | null;
   reconnectAttempt: number;
   lastError?: string | null;
@@ -128,6 +168,8 @@ export interface NodeSelfIdentity {
   larkConfigured: boolean;
   larkBots: NodeLarkBotSummary[];
   hubLinks: SpokeHubLinkStatus[];
+  /** 当前或近期通过 Direct 密钥连接本机的入站控制端摘要（严格脱敏，绝不含明文密钥）。 */
+  inboundPeers?: NodeInboundPeer[];
   issuedDirectTokensCount: number;
 }
 
@@ -137,7 +179,11 @@ export interface NodeDescriptor {
   isLocal?: boolean;
   transport: NodeTransportMode | 'local';
   status: NodeStatus;
-  /** 正向直连节点的基础 URL（已剥离任何 query/hash）；反向隧道节点省略。 */
+  /** 反向隧道节点是否已开启双向互通（Hub 侧表示允许 Spoke 反向调用；Spoke 侧表示经双向隧道暴露的 Hub）。 */
+  bidirectional?: boolean;
+  /** Spoke 侧经双向隧道自动投影出的 Hub 节点对应的本地 hubLink ID。 */
+  hubLinkId?: string;
+  /** 正向直连节点的基础 URL（已剥离任何 query/hash）；反向隧道节点省略或展示 Hub URL。 */
   url?: string;
   /** 远端节点稳定实例 ID（用于防自环）。 */
   remoteInstanceId?: string | null;
@@ -156,6 +202,7 @@ export interface NodeDescriptor {
 export interface NodePairingRecord {
   id: string;
   suggestedName?: string | null;
+  bidirectional?: boolean;
   expiresAt: string;
   usedAt?: string | null;
   usedByNodeId?: string | null;
@@ -170,6 +217,7 @@ export interface NodePairingInfo {
   expiresAt: string;
   suggestedName?: string;
   hubUrl?: string;
+  bidirectional?: boolean;
   joinCommand: string;
 }
 
@@ -223,7 +271,7 @@ export interface NodeRemoteSessionStatusPayload {
   timestamp: string;
 }
 
-/** 反向 WSS 隧道多路复用控制与数据帧协议（单条 WSS 复用控制信令 + HTTP/SSE + 子 WS 终端）。 */
+/** 反向 WSS 隧道多路复用控制与数据帧协议（单条 WSS 全双工复用控制信令 + 双向 HTTP/SSE + 子 WS 终端）。 */
 export type TunnelFrame =
   | {
     type: 'hello';
@@ -233,11 +281,16 @@ export type TunnelFrame =
     name?: string;
     capabilities: NodeCapabilities;
     sessions?: NodeSessionSummary[];
+    bidirectionalRequested?: boolean;
   }
   | {
     type: 'welcome';
     protocolVersion: number;
     hubInstanceId: string;
+    hubName?: string;
+    hubCapabilities?: NodeCapabilities;
+    hubSessions?: NodeSessionSummary[];
+    bidirectional?: boolean;
     nodeId: string;
     nodeName: string;
     heartbeatIntervalMs: number;
@@ -246,6 +299,8 @@ export type TunnelFrame =
   | { type: 'pong'; id: string; ts: number }
   | {
     type: 'sync';
+    nodeName?: string;
+    bidirectional?: boolean;
     capabilities?: NodeCapabilities;
     sessions?: NodeSessionSummary[];
   }
@@ -337,32 +392,45 @@ export const nodeCapabilitiesSchema = z.object({
 export const nodePairRequestSchema = z.object({
   name: z.string().trim().min(1).max(80).optional(),
   ttlMinutes: z.number().int().min(1).max(24 * 60).optional(),
-  hubUrl: z.string().trim().min(1).max(512).optional()
+  hubUrl: z.string().trim().min(1).max(512).optional(),
+  bidirectional: z.boolean().optional()
 });
 
 export const nodeJoinRequestSchema = z.object({
   pairToken: z.string().trim().min(8).max(256),
   name: z.string().trim().min(1).max(80).optional(),
   instanceId: z.string().trim().min(4).max(128),
-  capabilities: nodeCapabilitiesSchema.optional()
+  capabilities: nodeCapabilitiesSchema.optional(),
+  bidirectional: z.boolean().optional()
 });
 
 export const nodeDirectAddRequestSchema = z.object({
   name: z.string().trim().min(1).max(80).optional(),
   url: z.string().trim().min(1).max(512),
   token: z.string().trim().min(8).max(256),
-  tags: z.array(z.string().trim().min(1).max(40)).max(16).optional()
+  tags: z.array(z.string().trim().min(1).max(40)).max(16).optional(),
+  mutual: z.boolean().optional(),
+  selfUrl: z.string().trim().min(1).max(512).optional()
+});
+
+export const nodeMutualRegisterRequestSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  url: z.string().trim().min(1).max(512),
+  token: z.string().trim().min(8).max(256),
+  instanceId: z.string().trim().min(4).max(128)
 });
 
 export const nodeUpdateRequestSchema = z.object({
   name: z.string().trim().min(1).max(80).optional(),
-  tags: z.array(z.string().trim().min(1).max(40)).max(16).optional()
+  tags: z.array(z.string().trim().min(1).max(40)).max(16).optional(),
+  bidirectional: z.boolean().optional()
 });
 
 export const nodeHubLinkJoinRequestSchema = z.object({
   hubUrl: z.string().trim().min(1).max(512),
   pairToken: z.string().trim().min(8).max(256),
-  name: z.string().trim().min(1).max(80).optional()
+  name: z.string().trim().min(1).max(80).optional(),
+  bidirectional: z.boolean().optional()
 });
 
 export const nodeAccessTokenCreateSchema = z.object({
@@ -379,9 +447,11 @@ const DENIED_NODE_PROXY_PREFIXES = [
   '/api/nodes/pairings',
   '/api/nodes/join',
   '/api/nodes/direct',
+  '/api/nodes/mutual-register',
   '/api/nodes/tunnel',
   '/api/nodes/access-tokens',
   '/api/nodes/hub-links',
+  '/api/nodes/inbound-peers',
   '/api/share'
 ] as const;
 
@@ -565,23 +635,43 @@ function shellArg(value: string): string {
 }
 
 /** 构造在主控机上添加本机为直连节点的一键 CLI 命令。 */
-export function buildDirectNodeAddCommand(url: string, token: string, name?: string): string {
+export function buildDirectNodeAddCommand(
+  url: string,
+  token: string,
+  name?: string,
+  options?: { mutual?: boolean; selfUrl?: string }
+): string {
   const cleanUrl = url.trim().replace(/\/+$/, '');
   const parts = ['agent-dock', 'node', 'add', shellArg(cleanUrl), '--token', shellArg(token.trim())];
   const trimmedName = name?.trim();
   if (trimmedName) {
     parts.push('--name', shellArg(trimmedName));
   }
+  if (options?.mutual) {
+    parts.push('--mutual');
+    const selfUrl = options.selfUrl?.trim().replace(/\/+$/, '');
+    if (selfUrl) {
+      parts.push('--self-url', shellArg(selfUrl));
+    }
+  }
   return parts.join(' ');
 }
 
 /** 构造在远端被控机上以反向隧道加入当前 Hub 的一键 CLI 命令。 */
-export function buildReverseNodeJoinCommand(hubUrl: string, pairToken: string, name?: string): string {
+export function buildReverseNodeJoinCommand(
+  hubUrl: string,
+  pairToken: string,
+  name?: string,
+  options?: { bidirectional?: boolean }
+): string {
   const cleanUrl = hubUrl.trim().replace(/\/+$/, '');
   const parts = ['agent-dock', 'node', 'join', shellArg(cleanUrl), '--token', shellArg(pairToken.trim())];
   const trimmedName = name?.trim();
   if (trimmedName) {
     parts.push('--name', shellArg(trimmedName));
+  }
+  if (options?.bidirectional) {
+    parts.push('--bidirectional');
   }
   return parts.join(' ');
 }

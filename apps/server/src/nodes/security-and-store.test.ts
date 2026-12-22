@@ -10,6 +10,7 @@ import {
 import { createCliProgram } from '../cli-program.js';
 import { collectLanIpv4Candidates, NodeService } from './service.js';
 import {
+  extractInboundPeerMeta,
   extractNodeAuthToken,
   generateNodeToken,
   generatePairToken,
@@ -76,12 +77,39 @@ describe('node federation security helpers', () => {
       'sec-fetch-site': 'cross-site',
       'x-agentdock-node-token': token,
       'x-agentdock-spoke-internal': 'internal-secret',
+      'x-agentdock-origin-node': 'ninst_spoof',
+      'x-agentdock-origin-name': 'spoof-hub',
+      'x-agentdock-origin-platform': 'darwin',
+      'x-agentdock-origin-version': '0.5.0',
+      'x-agentdock-origin-url': 'http://10.0.0.1:4310',
       host: 'hub.local:4310'
     });
     expect(reqHeaders).toEqual({
       accept: 'text/event-stream',
       'content-type': 'application/json'
     });
+
+    const peerMeta = extractInboundPeerMeta({
+      'x-agentdock-origin-node': 'ninst_hub_a',
+      'x-agentdock-origin-name': encodeURIComponent('狮城主机 Hub\r\nInjected'),
+      'x-agentdock-origin-platform': 'darwin',
+      'x-agentdock-origin-version': '0.4.40',
+      'x-agentdock-origin-url': 'http://192.168.1.24:4310/'
+    });
+    expect(peerMeta).toEqual({
+      instanceId: 'ninst_hub_a',
+      name: '狮城主机 Hub Injected',
+      platform: 'darwin',
+      version: '0.4.40',
+      reachableUrl: 'http://192.168.1.24:4310'
+    });
+
+    // 携带 ?t= 凭证的非法 origin-url 必须被丢弃
+    const badUrlMeta = extractInboundPeerMeta({
+      'x-agentdock-origin-node': 'ninst_hub_b',
+      'x-agentdock-origin-url': 'http://192.168.1.24:4310/?t=master_leak'
+    });
+    expect(badUrlMeta.reachableUrl).toBeUndefined();
 
     const resHeaders = sanitizeProxyResponseHeaders({
       'content-type': 'application/json; charset=utf-8',
@@ -202,24 +230,28 @@ describe('CLI program wiring for node federation and cross-node tasks', () => {
     await run(['node', 'list', '--json']);
     expect(handlers.nodeList).toHaveBeenCalledWith(expect.objectContaining({ json: true }));
 
-    await run(['node', 'pair', '--name', 'mac-studio', '--ttl', '30', '--hub-url', 'https://hub.example.com']);
+    await run(['node', 'pair', '--name', 'mac-studio', '--ttl', '30', '--hub-url', 'https://hub.example.com', '--bidirectional']);
     expect(handlers.nodePair).toHaveBeenCalledWith(expect.objectContaining({
       name: 'mac-studio',
       ttl: '30',
-      hubUrl: 'https://hub.example.com'
+      hubUrl: 'https://hub.example.com',
+      bidirectional: true
     }));
 
-    await run(['node', 'add', 'http://10.0.0.9:4310', '--token', 'adn_secret1234', '--name', 'gpu-box', '--tag', 'gpu']);
+    await run(['node', 'add', 'http://10.0.0.9:4310', '--token', 'adn_secret1234', '--name', 'gpu-box', '--tag', 'gpu', '--mutual', '--self-url', 'http://10.0.0.2:4310']);
     expect(handlers.nodeAdd).toHaveBeenCalledWith('http://10.0.0.9:4310', expect.objectContaining({
       token: 'adn_secret1234',
       name: 'gpu-box',
-      tag: ['gpu']
+      tag: ['gpu'],
+      mutual: true,
+      selfUrl: 'http://10.0.0.2:4310'
     }));
 
-    await run(['node', 'join', 'https://hub.example.com', '--token', 'adp_pair1234', '--name', 'nas']);
+    await run(['node', 'join', 'https://hub.example.com', '--token', 'adp_pair1234', '--name', 'nas', '--bidirectional']);
     expect(handlers.nodeJoin).toHaveBeenCalledWith('https://hub.example.com', expect.objectContaining({
       token: 'adp_pair1234',
-      name: 'nas'
+      name: 'nas',
+      bidirectional: true
     }));
 
     await run(['node', 'leave', '--all']);
@@ -324,6 +356,66 @@ describe('Multi-Node v2 LAN IPv4 discovery, loopback guard, and direct add comma
       expect('addCommand' in listed[0]!).toBe(false);
     } finally {
       service.close();
+    }
+  });
+
+  it('tracks Direct inbound peers with online/offline/expire TTL lifecycle and purges immediately on token revocation', async () => {
+    const dbPath = createTempDbPath();
+    const service = new NodeService({
+      databaseUrl: dbPath,
+      runtime: {
+        listAgents: async () => [],
+        listSessions: async () => [],
+        onStatus: () => () => undefined
+      },
+      localApiBaseUrl: () => 'http://127.0.0.1:4429',
+      inboundPeerOnlineTtlMs: 2_000,
+      inboundPeerExpireMs: 5_000
+    });
+    try {
+      const created = service.createAccessToken('sg-hub-token');
+      const auth = service.authenticateInboundDirectToken(created.token, {
+        instanceId: 'ninst_sg_hub',
+        name: 'sg-hub',
+        platform: 'darwin',
+        version: '0.4.40',
+        reachableUrl: 'http://192.168.1.24:4310'
+      });
+      expect(auth?.id).toBe(created.id);
+
+      const t0 = Date.now();
+      const onlinePeers = service.listInboundPeers(t0 + 500);
+      expect(onlinePeers).toHaveLength(1);
+      expect(onlinePeers[0]).toMatchObject({
+        id: 'direct:ninst_sg_hub',
+        name: 'sg-hub',
+        transport: 'direct',
+        status: 'online',
+        platform: 'darwin',
+        version: '0.4.40',
+        accessTokenId: created.id,
+        accessTokenName: 'sg-hub-token',
+        accessTokenPrefix: created.tokenPrefix
+      });
+      // 严禁在入站对端对象中回显明文密钥
+      expect(JSON.stringify(onlinePeers)).not.toContain(created.token);
+
+      // 超过 online TTL 自动转为 offline
+      const offlinePeers = service.listInboundPeers(t0 + 3_000);
+      expect(offlinePeers).toHaveLength(1);
+      expect(offlinePeers[0]!.status).toBe('offline');
+
+      // 超过 expire TTL 自动彻底清理，不留幽灵节点
+      const expiredPeers = service.listInboundPeers(t0 + 6_000);
+      expect(expiredPeers).toEqual([]);
+
+      // 重新心跳上线后吊销密钥 -> 立即清零
+      service.authenticateInboundDirectToken(created.token, { instanceId: 'ninst_sg_hub', name: 'sg-hub' });
+      expect(service.listInboundPeers()).toHaveLength(1);
+      service.revokeAccessToken(created.id);
+      expect(service.listInboundPeers()).toEqual([]);
+    } finally {
+      await service.close();
     }
   });
 });
