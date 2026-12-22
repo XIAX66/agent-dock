@@ -160,12 +160,6 @@ function makeSession(overrides: Partial<Session> = {}): Session {
   };
 }
 
-async function flushAsync() {
-  for (let i = 0; i < 12; i += 1) {
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
-}
-
 describe('validateProjectFolderName', () => {
   it('accepts safe ASCII and CJK project names', () => {
     expect(validateProjectFolderName('billing-service')).toBe('billing-service');
@@ -563,13 +557,13 @@ describe('LarkMessageCoordinator /project integration', () => {
 
     // 1. Unbound chat falls back to default workspace
     await sendMsg('om_1', 'oc_unbound', 'hello default');
-    await flushAsync();
+    await vi.waitFor(() => expect(started).toHaveLength(1));
     expect(started).toHaveLength(1);
     expect(started[0]?.cwd).toBe(defaultWorkspace);
 
     // 2. /project new creates & binds a new project without starting a session
     await sendMsg('om_2', 'oc_proj_chat', '/project new fresh-proj --agent claude');
-    await flushAsync();
+    await vi.waitFor(() => expect(interactiveCards).toHaveLength(1));
     expect(started).toHaveLength(1);
     expect(interactiveCards).toHaveLength(1);
     const createdBinding = await bindings.getBinding(config.appId, 'oc_proj_chat');
@@ -578,18 +572,21 @@ describe('LarkMessageCoordinator /project integration', () => {
 
     // 3. Normal message in bound chat routes to new project's cwd & agent
     await sendMsg('om_3', 'oc_proj_chat', 'build feature');
-    await flushAsync();
+    await vi.waitFor(() => expect(started).toHaveLength(2));
     expect(started).toHaveLength(2);
     expect(started[1]).toEqual({ agentId: 'claude', cwd: createdBinding?.cwd });
 
     // 4. Non-owner allowlisted user (Bob) is blocked from mutating project bindings via command & card,
     //    but IS allowed to view status & view/refresh summary; stranger is blocked from summary too.
     await sendMsg('om_bob_new', 'oc_proj_chat', '/project new bob-hijack', 'ou_bob');
-    await flushAsync();
+    await vi.waitFor(() => expect(service.sendText).toHaveBeenCalledWith({
+      chatId: 'oc_proj_chat',
+      text: expect.stringContaining('仅机器人创建者本人')
+    }));
     expect((await bindings.getBinding(config.appId, 'oc_proj_chat'))?.projectName).toBe('fresh-proj');
 
     await sendMsg('om_bob_status', 'oc_proj_chat', '/project status', 'ou_bob');
-    await flushAsync();
+    await vi.waitFor(() => expect(interactiveCards).toHaveLength(2));
     expect(interactiveCards).toHaveLength(2);
 
     const bobDeniedCard = await coordinator.handleAction(
@@ -632,7 +629,7 @@ describe('LarkMessageCoordinator /project integration', () => {
 
     // 5. Next message stops old session and creates isolated session in proj-a
     await sendMsg('om_4', 'oc_proj_chat', 'inspect proj-a');
-    await flushAsync();
+    await vi.waitFor(() => expect(started).toHaveLength(3));
     expect(stopped).toContain('ses_2');
     expect(started).toHaveLength(3);
     expect(started[2]).toEqual({ agentId: 'codex', cwd: projectADir });
