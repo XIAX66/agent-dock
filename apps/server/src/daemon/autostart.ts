@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { resolveDaemonDir } from './daemon.js';
 
@@ -33,7 +33,16 @@ export interface LaunchAgentInput {
 }
 
 const xmlEscape = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const systemdQuote = (value: string) => `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
+const systemdEscapeValue = (value: string) => value.replace(/[\r\n]+/g, ' ').replace(/%/g, '%%');
+const systemdQuote = (value: string) => `"${value.replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
+
+function hasExecutableInPath(binary: string, pathEnv: string | undefined): boolean {
+  const dirs = (pathEnv ?? '').split(':').filter(Boolean);
+  for (const dir of dirs) {
+    if (existsSync(join(dir, binary))) return true;
+  }
+  return existsSync(`/usr/bin/${binary}`) || existsSync(`/bin/${binary}`);
+}
 
 /**
  * Linux `systemd --user` 单元：登录后执行一次 `agent-dock start`（Type=oneshot），
@@ -51,11 +60,11 @@ After=network-online.target
 Type=oneshot
 RemainAfterExit=yes
 KillMode=process
-WorkingDirectory=${input.workingDirectory}
+WorkingDirectory=${systemdEscapeValue(input.workingDirectory)}
 ${envLines.join('\n')}
 ExecStart=${execStart}
-StandardOutput=append:${input.logFile}
-StandardError=append:${input.logFile}
+StandardOutput=append:${systemdEscapeValue(input.logFile)}
+StandardError=append:${systemdEscapeValue(input.logFile)}
 
 [Install]
 WantedBy=default.target
@@ -134,6 +143,9 @@ export class AutostartService {
   private unsupportedReason(): string | undefined {
     if (this.platform !== 'darwin' && this.platform !== 'linux') return '目前只支持 macOS（launchd）与 Linux（systemd --user）';
     if (this.home !== this.realHome) return '当前是隔离沙箱，不能修改系统的开机启动项';
+    if (this.platform === 'linux' && !this.options.systemctl && !hasExecutableInPath('systemctl', this.env.PATH)) {
+      return '当前 Linux 环境未检测到 systemctl（如容器或无 systemd 环境），暂不支持自动配置开机自启';
+    }
     return undefined;
   }
 
@@ -141,7 +153,8 @@ export class AutostartService {
 
   get unitPath() {
     const xdgConfig = this.env.XDG_CONFIG_HOME?.trim();
-    const configRoot = xdgConfig || join(this.home, '.config');
+    // 按 XDG Base Directory 规范，非绝对路径的 XDG_CONFIG_HOME 必须忽略并回退 ~/.config。
+    const configRoot = xdgConfig && isAbsolute(xdgConfig) ? xdgConfig : join(this.home, '.config');
     return join(configRoot, 'systemd', 'user', AUTOSTART_SYSTEMD_UNIT);
   }
 

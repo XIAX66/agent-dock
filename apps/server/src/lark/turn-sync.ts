@@ -1285,8 +1285,13 @@ export class LarkTurnSyncService {
             return normalizeLarkTurnSyncConfig({ sources: { web: parsed.syncWebTurns } }, botSync);
           }
         }
-      } catch {
-        // 读取群项目绑定同步覆写失败时回退到机器人默认配置
+      } catch (error) {
+        // 无法确认该群是否已显式关闭网页同步时按 fail-closed 停发 web 轮次，避免向已停发聊天的误投递。
+        this.options.log.warn(
+          { error, appId: target.appId, chatId: target.chatId },
+          '读取群项目绑定网页同步覆写失败，按 fail-closed 策略跳过本次 Web 轮次同步'
+        );
+        return normalizeLarkTurnSyncConfig({ sources: { web: false } }, botSync);
       }
     }
     return botSync;
@@ -1985,6 +1990,7 @@ export class LarkTurnSyncService {
   async handleTurnStart(event: RuntimeTurnStartedEvent): Promise<{ tracked: boolean; reason?: string }> {
     if (this.stopped) return { tracked: false, reason: 'stopped' };
     if (this.activeTurns.has(event.taskId)) return { tracked: true };
+    const startedAt = this.nowMs();
 
     await this.options.turnTracker.waitForPendingLarkDispatch(event.sessionId);
     if (this.options.turnTracker.isLarkOwnedTask(event.taskId) || this.options.turnTracker.isLarkSendActive(event.sessionId)) {
@@ -2014,7 +2020,6 @@ export class LarkTurnSyncService {
     const secrets = this.secretsFor(botConfig);
     const taskName = formatSyncedTaskName(event.prompt, source, this.pluginRegistry, event.taskOrigin, secrets);
     const maxBufferedEvents = Math.max((botConfig.traceLimit ?? defaultLarkTraceLimit) * 20, 200);
-    const startedAt = this.nowMs();
 
     const turn: ActiveSyncedTurn = {
       sessionId: event.sessionId,

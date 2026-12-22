@@ -3353,5 +3353,26 @@ describe('LarkTurnSyncService', () => {
     });
     expect(resSuppressed).toEqual({ action: 'skipped', reason: 'category_disabled:web' });
     expect(cardService.send).not.toHaveBeenCalled();
+
+    // 若读取或解析群绑定覆写失败，应按 fail-closed 跳过 Web 轮次同步并记录告警，绝不误发到已停发聊天的群
+    await repos.channelMappings.save({
+      id: 'lcp_master_off',
+      channel: larkChatProjectChannel('cli_web_sync_master'),
+      externalId: 'oc_master_off',
+      sessionId: 'proj_1',
+      extra: '{not-valid-json',
+      createdAt: new Date().toISOString()
+    });
+    const resCorrupt = await syncService.handleTurnEvent({
+      id: 'tevt_web_corrupt',
+      kind: 'completed',
+      sessionId: 'ses_master_off',
+      taskId: 'task_master_off',
+      agentId: 'codex',
+      summary: '回答内容',
+      timestamp: new Date().toISOString()
+    });
+    expect(resCorrupt).toEqual({ action: 'skipped', reason: 'category_disabled:web' });
+    expect(cardService.send).not.toHaveBeenCalled();
   });
 });

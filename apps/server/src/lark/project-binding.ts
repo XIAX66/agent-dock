@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, realpath, rmdir } from 'node:fs/promises';
+import { mkdir, realpath, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
@@ -119,7 +119,20 @@ export function resolveProjectRootDir(
   return resolve(expandTildePath(raw, home));
 }
 
-export async function createSafeProjectDirectory(rootDir: string, rawName: string): Promise<string> {
+export interface CreateSafeProjectDirectoryResult {
+  path: string;
+  realRoot: string;
+  /** true 表示本次调用通过原子非递归 mkdir 独占创建了目标目录，并发竞态下绝不会出现两个请求同时为 true。 */
+  created: boolean;
+  /** exclusive=true 且目录在原子 mkdir 时已存在（含并发竞态落败）时置为 true。 */
+  alreadyExists?: boolean;
+}
+
+export async function createSafeProjectDirectoryDetailed(
+  rootDir: string,
+  rawName: string,
+  options: { exclusive?: boolean } = {}
+): Promise<CreateSafeProjectDirectoryResult> {
   const folderName = validateProjectFolderName(rawName);
   const absRoot = resolve(expandTildePath(rootDir));
   if (isForbiddenProjectDirectory(absRoot)) {
@@ -138,12 +151,36 @@ export async function createSafeProjectDirectory(rootDir: string, rawName: strin
   if (isForbiddenProjectDirectory(candidate)) {
     throw new LarkServiceError('SENSITIVE_PATH_BLOCKED', '目标路径属于敏感目录，已拒绝创建', 403);
   }
-  await mkdir(candidate, { recursive: true });
+  let created = false;
+  try {
+    // 非递归 mkdir 由内核保证原子性：并发创建同名目录时只有一个调用方能成功，其余立即得到 EEXIST。
+    await mkdir(candidate);
+    created = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
+    if (options.exclusive) {
+      let existingReal = candidate;
+      try { existingReal = await realpath(candidate); } catch { existingReal = candidate; }
+      return { path: existingReal, realRoot, created: false, alreadyExists: true };
+    }
+    const existingStat = await stat(candidate);
+    if (!existingStat.isDirectory()) {
+      throw new LarkServiceError('INVALID_PROJECT_NAME', `目标路径已存在且不是目录：${candidate}`, 409);
+    }
+  }
   const realTarget = await realpath(candidate);
   if (realTarget !== realRoot && !realTarget.startsWith(`${realRoot}${sep}`)) {
     throw new LarkServiceError('INVALID_PROJECT_NAME', '目标目录解析后越出受控项目根目录', 403);
   }
-  return realTarget;
+  if (isForbiddenProjectDirectory(realTarget)) {
+    throw new LarkServiceError('SENSITIVE_PATH_BLOCKED', '目标路径属于敏感目录，已拒绝创建', 403);
+  }
+  return { path: realTarget, realRoot, created };
+}
+
+export async function createSafeProjectDirectory(rootDir: string, rawName: string): Promise<string> {
+  const result = await createSafeProjectDirectoryDetailed(rootDir, rawName, { exclusive: false });
+  return result.path;
 }
 
 function parseBinding(mapping: ChannelMapping): LarkChatProjectBinding | undefined {
@@ -431,14 +468,19 @@ export class LarkProjectBindingService {
       boundAt: prev?.boundAt ?? timestamp,
       updatedAt: timestamp
     };
-    await this.mappings.save({
+    const record: ChannelMapping = {
       id: existingMapping?.id ?? makeId('lcp'),
       channel,
       externalId: chatId,
       sessionId: binding.projectId,
       extra: JSON.stringify(binding),
       createdAt: existingMapping?.createdAt ?? prev?.boundAt ?? timestamp
-    });
+    };
+    if (typeof this.mappings.upsertByExternal === 'function') {
+      await this.mappings.upsertByExternal(record);
+    } else {
+      await this.mappings.save(record);
+    }
     return binding;
   }
 
@@ -501,23 +543,29 @@ export class LarkProjectBindingService {
       (input.description !== undefined || input.defaultAgentId !== undefined)
         ? {
             ...(input.description !== undefined ? { description: input.description } : {}),
-            ...(input.defaultAgentId !== undefined ? { defaultAgentId: input.defaultAgentId } : {}),
-            autoSummarize: true
+            ...(input.defaultAgentId !== undefined ? { defaultAgentId: input.defaultAgentId } : {})
           }
         : undefined;
     const { project, created } = await this.runtime.registerProject(expanded, metaPatch);
-    const binding = await this.saveBinding({
-      appId: input.appId,
-      chatId: input.chatId,
-      chatType: input.chatType,
-      chatName: input.chatName,
-      project,
-      defaultAgentId: input.defaultAgentId,
-      syncWebTurns: input.syncWebTurns,
-      autoCreated: false,
-      boundByOpenId: input.boundByOpenId
-    });
-    return { binding, project, created, ...(hookNote ? { hookNote } : {}) };
+    try {
+      const binding = await this.saveBinding({
+        appId: input.appId,
+        chatId: input.chatId,
+        chatType: input.chatType,
+        chatName: input.chatName,
+        project,
+        defaultAgentId: input.defaultAgentId,
+        syncWebTurns: input.syncWebTurns,
+        autoCreated: false,
+        boundByOpenId: input.boundByOpenId
+      });
+      return { binding, project, created, ...(hookNote ? { hookNote } : {}) };
+    } catch (error) {
+      if (created && this.runtime.removeProject) {
+        await this.runtime.removeProject(project.cwd).catch(() => undefined);
+      }
+      throw error;
+    }
   }
 
   async createAndBind(input: {
@@ -540,14 +588,14 @@ export class LarkProjectBindingService {
       throw new LarkServiceError('SENSITIVE_PATH_BLOCKED', '项目根目录指向敏感目录，已拒绝创建', 403);
     }
 
-    if (!input.allowExisting) {
+    const buildConflictDetails = async (forceDirExists = false): Promise<ProjectNameConflictDetails | undefined> => {
       const existingProjects = await this.runtime.listProjects();
       let realRoot = absRoot;
       if (existsSync(absRoot)) {
         try { realRoot = await realpath(absRoot); } catch { realRoot = absRoot; }
       }
       const targetPath = resolve(realRoot, folderName);
-      const dirExists = existsSync(targetPath);
+      const dirExists = forceDirExists || existsSync(targetPath);
       let realTargetPath = targetPath;
       if (dirExists) {
         try { realTargetPath = await realpath(targetPath); } catch { realTargetPath = targetPath; }
@@ -557,32 +605,38 @@ export class LarkProjectBindingService {
       const sameNameProjects = existingProjects.filter(
         p => p.name.toLowerCase() === lower || p.cwd === targetPath || p.cwd === realTargetPath
       );
-      if (dirExists || sameNameProjects.length > 0) {
-        const checkCwds = new Set<string>([
-          ...(dirExists ? [realTargetPath, targetPath] : []),
-          ...(samePathProject ? [samePathProject.cwd] : []),
-          ...sameNameProjects.map(p => p.cwd)
-        ]);
-        const boundLists = await Promise.all([...checkCwds].map(cwd => this.listBindingsByCwd(cwd)));
-        const boundSeen = new Set<string>();
-        const boundChats: LarkChatProjectBinding[] = [];
-        for (const list of boundLists) {
-          for (const item of list) {
-            const key = `${item.appId}:${item.chatId}`;
-            if (boundSeen.has(key)) continue;
-            boundSeen.add(key);
-            boundChats.push(item);
-          }
+      if (!dirExists && sameNameProjects.length === 0) return undefined;
+      const checkCwds = new Set<string>([
+        ...(dirExists ? [realTargetPath, targetPath] : []),
+        ...(samePathProject ? [samePathProject.cwd] : []),
+        ...sameNameProjects.map(p => p.cwd)
+      ]);
+      const boundLists = await Promise.all([...checkCwds].map(cwd => this.listBindingsByCwd(cwd)));
+      const boundSeen = new Set<string>();
+      const boundChats: LarkChatProjectBinding[] = [];
+      for (const list of boundLists) {
+        for (const item of list) {
+          const key = `${item.appId}:${item.chatId}`;
+          if (boundSeen.has(key)) continue;
+          boundSeen.add(key);
+          boundChats.push(item);
         }
-        const suggestedName = suggestAvailableProjectName(realRoot, folderName, existingProjects);
-        throw new LarkProjectNameConflictError({
-          requestedName: folderName,
-          targetPath: realTargetPath,
-          dirExists,
-          sameNameProjects,
-          boundChats,
-          suggestedName
-        });
+      }
+      const suggestedName = suggestAvailableProjectName(realRoot, folderName, existingProjects);
+      return {
+        requestedName: folderName,
+        targetPath: realTargetPath,
+        dirExists,
+        sameNameProjects,
+        boundChats,
+        suggestedName
+      };
+    };
+
+    if (!input.allowExisting) {
+      const conflict = await buildConflictDetails(false);
+      if (conflict) {
+        throw new LarkProjectNameConflictError(conflict);
       }
     }
 
@@ -601,29 +655,30 @@ export class LarkProjectBindingService {
       }
     }
 
-    let realRootForCheck = absRoot;
-    if (existsSync(absRoot)) {
-      try { realRootForCheck = await realpath(absRoot); } catch { realRootForCheck = absRoot; }
+    const dirResult = await createSafeProjectDirectoryDetailed(rootDir, folderName, { exclusive: !input.allowExisting });
+    if (!input.allowExisting && dirResult.alreadyExists) {
+      const conflict = await buildConflictDetails(true);
+      throw new LarkProjectNameConflictError(conflict ?? {
+        requestedName: folderName,
+        targetPath: dirResult.path,
+        dirExists: true,
+        sameNameProjects: [],
+        boundChats: [],
+        suggestedName: suggestAvailableProjectName(dirResult.realRoot, folderName, [])
+      });
     }
-    const dirExistedBefore = existsSync(resolve(realRootForCheck, folderName));
-    const createdDir = await createSafeProjectDirectory(rootDir, folderName);
+    const createdDir = dirResult.path;
+    const createdByUs = dirResult.created;
     const effectiveAgentId = input.defaultAgentId?.trim() || input.botConfig?.defaultAgentId?.trim();
-    let hookNote: string | undefined;
+    let registeredNewProjectCwd: string | undefined;
     try {
-      hookNote = await this.ensureSecurityHookReady(createdDir, input.botConfig, effectiveAgentId);
-    } catch (error) {
-      if (!dirExistedBefore) {
-        await rmdir(createdDir).catch(() => undefined);
-      }
-      throw error;
-    }
-    const { project, created } = await this.runtime.registerProject(createdDir, {
-      name: folderName,
-      ...(input.description?.trim() ? { description: input.description.trim() } : {}),
-      ...(input.defaultAgentId?.trim() ? { defaultAgentId: input.defaultAgentId.trim() } : {}),
-      autoSummarize: true
-    });
-    try {
+      const hookNote = await this.ensureSecurityHookReady(createdDir, input.botConfig, effectiveAgentId);
+      const { project, created } = await this.runtime.registerProject(createdDir, {
+        name: folderName,
+        ...(input.description?.trim() ? { description: input.description.trim() } : {}),
+        ...(input.defaultAgentId?.trim() ? { defaultAgentId: input.defaultAgentId.trim() } : {})
+      });
+      if (created) registeredNewProjectCwd = project.cwd;
       const binding = await this.saveBinding({
         appId: input.appId,
         chatId: input.chatId,
@@ -637,11 +692,12 @@ export class LarkProjectBindingService {
       });
       return { binding, project, created, ...(hookNote ? { hookNote } : {}) };
     } catch (error) {
-      if (created && this.runtime.removeProject) {
-        await this.runtime.removeProject(project.cwd).catch(() => undefined);
+      if (registeredNewProjectCwd && this.runtime.removeProject) {
+        await this.runtime.removeProject(registeredNewProjectCwd).catch(() => undefined);
       }
-      if (!dirExistedBefore) {
-        await rmdir(createdDir).catch(() => undefined);
+      // 仅当本次调用通过非递归 mkdir 独占创建了目标目录时才清理（含可能已安装的 Hook 文件），绝不误删并发获胜者或既有目录。
+      if (createdByUs && createdDir.startsWith(`${dirResult.realRoot}${sep}`)) {
+        await rm(createdDir, { recursive: true, force: true }).catch(() => undefined);
       }
       throw error;
     }

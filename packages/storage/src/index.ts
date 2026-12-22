@@ -103,7 +103,7 @@ export function createRepositories(filename: string, options: { nativeFallback?:
   sqlite.exec(`
     CREATE TABLE IF NOT EXISTS agent_configs (id TEXT PRIMARY KEY, json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS machines (id TEXT PRIMARY KEY, name TEXT NOT NULL, metadata TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, machine_id TEXT, name TEXT NOT NULL, cwd TEXT NOT NULL, description TEXT, default_agent_id TEXT, auto_summarize INTEGER DEFAULT 1, pinned_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, machine_id TEXT, name TEXT NOT NULL, cwd TEXT NOT NULL, description TEXT, default_agent_id TEXT, auto_summarize INTEGER DEFAULT 0, pinned_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS project_summaries (project_id TEXT PRIMARY KEY, cwd TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'idle', source TEXT NOT NULL DEFAULT 'heuristic', model_used TEXT, watermark_task_updated_at TEXT, git_head_sha TEXT, summary_json TEXT NOT NULL, error TEXT, generated_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, state TEXT NOT NULL, interrupt_intent TEXT, cwd TEXT NOT NULL, model TEXT, reasoning_effort TEXT, fast_mode INTEGER, system_prompt TEXT, permission_mode TEXT DEFAULT 'full-trust', source TEXT, source_id TEXT, ssh_host TEXT, archived_at TEXT, protocol TEXT, engine TEXT DEFAULT 'acpx', engine_meta TEXT, last_message_at TEXT, custom_title TEXT, agent_title TEXT, pinned_at TEXT, ask_user_question_enabled INTEGER, output_plugins TEXT, orchestrator_mode TEXT, orchestration_depth INTEGER NOT NULL DEFAULT 0, orchestrator_max_depth INTEGER, run_id TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, prompt TEXT NOT NULL, sent_prompt TEXT, final_text TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -646,6 +646,23 @@ export function createRepositories(filename: string, options: { nativeFallback?:
         ).all(`${escaped}%`) as Array<{ id: string; channel: string; externalId: string; sessionId: string; extra: string | null; createdAt: string }>;
       },
       async save(mapping) { db.insert(channelMappings).values(mapping).onConflictDoUpdate({ target: channelMappings.id, set: mapping }).run(); },
+      async upsertByExternal(mapping) {
+        return sqlite.transaction(() => {
+          const existing = db.select().from(channelMappings)
+            .where(and(eq(channelMappings.channel, mapping.channel), eq(channelMappings.externalId, mapping.externalId)))
+            .get();
+          if (existing) {
+            const updated = { ...existing, sessionId: mapping.sessionId, extra: mapping.extra ?? null };
+            db.update(channelMappings)
+              .set({ sessionId: updated.sessionId, extra: updated.extra })
+              .where(eq(channelMappings.id, existing.id))
+              .run();
+            return updated;
+          }
+          db.insert(channelMappings).values(mapping).run();
+          return mapping;
+        })();
+      },
       async updateExtra(channel, externalId, expectedId, expectedExtra, extra) {
         const extraMatch = expectedExtra === null || expectedExtra === undefined
           ? isNull(channelMappings.extra)

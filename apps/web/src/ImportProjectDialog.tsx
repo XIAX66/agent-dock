@@ -50,8 +50,7 @@ export function ImportProjectDialog({
     mutationFn: (input: { path: string; description?: string; defaultAgentId?: string }) =>
       api.importProject(input.path, {
         ...(input.description?.trim() ? { description: input.description.trim() } : {}),
-        ...(input.defaultAgentId?.trim() ? { defaultAgentId: input.defaultAgentId.trim() } : {}),
-        autoSummarize: true
+        ...(input.defaultAgentId?.trim() ? { defaultAgentId: input.defaultAgentId.trim() } : {})
       }),
     onSuccess: result => {
       void qc.invalidateQueries({ queryKey: ['projects'] });

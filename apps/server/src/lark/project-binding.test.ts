@@ -1362,4 +1362,322 @@ describe('LarkMessageCoordinator /project integration', () => {
     // Hook is not installed in projectADir -> beforeAcpRun MUST throw and prevent runOnce from launching
     expect(runOnce).not.toHaveBeenCalled();
   });
+
+  it('passes non-authorized execution riskPolicy for summary refresh even when PreToolUse hook is already installed', async () => {
+    const mappings = createMemoryMappings();
+    const { adapter } = makeProjectAdapter([
+      { cwd: projectADir, name: 'proj-a', isGitRepo: false, exists: true, autoSummarize: false }
+    ]);
+    const bindings = new LarkProjectBindingService(mappings, adapter);
+    await bindings.bindExistingPath({
+      appId: 'cli_sum_policy',
+      chatId: 'oc_sum_policy',
+      chatType: 'group',
+      cwd: projectADir,
+      allowArbitraryPath: true
+    });
+    const config = makeConfig({
+      appId: 'cli_sum_policy',
+      workspace: '',
+      gateEnabled: true,
+      hardGateEnabled: true,
+      allowedUsers: [{ openId: 'ou_restricted', name: 'Member' }],
+      highRiskAllowedUsers: [{ openId: 'ou_admin', name: 'Admin' }],
+      highRiskPattern: 'rm\\s+-rf|git\\s+push',
+      defaultAgentId: 'codex',
+      projectOwnerOpenId: 'ou_admin'
+    });
+    const refreshCalls: Array<{ cwd: string; opts?: Record<string, unknown> }> = [];
+    const refresh = vi.fn(async (cwd: string, opts?: Record<string, unknown>) => {
+      refreshCalls.push({ cwd, opts });
+    });
+    const getBoard = vi.fn(async () => ({
+      project: { id: `local:${projectADir}`, name: 'proj-a', cwd: projectADir, exists: true, createdAt: '', updatedAt: '' },
+      summary: { projectId: `local:${projectADir}`, cwd: projectADir, revision: 1, status: 'idle', source: 'acp', summary: { headline: 'ok', activeWork: [], blockers: [], recentCompleted: [], keyDecisions: [], nextSteps: [] }, createdAt: '', updatedAt: '' },
+      repoPulse: { isGitRepo: false, dirtyCount: 0, dirtyFiles: [], recentCommits: [] },
+      stats: { totalSessions: 0, activeSessions: 0, runningSessions: 0, waitingPermissionSessions: 0, failedSessions: 0, totalTasks: 0, completedTasks: 0, agentBreakdown: [] },
+      usage: { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, totalTokens: 0, costUsd: 0 },
+      liveAlerts: [],
+      llmConfigured: false
+    }));
+    const sendCard = vi.fn(async () => ({ messageId: 'om_sum_ok' }));
+    const updateInteractiveCard = vi.fn(async () => ({ messageId: 'om_sum_ok' }));
+    const coordinator = new LarkMessageCoordinator(
+      {
+        async start() { throw new Error('unused'); },
+        async getSession() { return undefined; },
+        async listSessions() { return []; },
+        async listProjects() { return adapter.listProjects(); },
+        async send() { return {}; },
+        async interrupt() { return undefined; },
+        subscribe() { return () => undefined; }
+      },
+      {
+        getBotOpenId: vi.fn(async () => 'ou_bot'),
+        addReaction: vi.fn(async () => ({ reactionId: 'r1' })),
+        deleteReaction: vi.fn(async () => undefined),
+        send: sendCard,
+        reply: sendCard,
+        replyInteractiveCard: sendCard,
+        update: vi.fn(async () => ({ messageId: 'om_sum_ok' })),
+        updateInteractiveCard
+      } as unknown as LarkCardService,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      async () => false,
+      mappings,
+      createMemoryConfigRepo([config]),
+      undefined, undefined, undefined, undefined, 0, undefined, undefined, undefined, undefined, undefined, undefined,
+      { bindings, summaries: { getBoard, refresh } as any }
+    );
+
+    // 1. Slash command /project summary --refresh by restricted member passes riskPolicy(enabled=true, authorized=false)
+    await coordinator.handle({
+      messageId: 'om_sum_restricted_cmd',
+      chatId: 'oc_sum_policy',
+      chatType: 'group',
+      senderOpenId: 'ou_restricted',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot /project summary --refresh' }),
+      mentions: [{ key: '@bot', name: 'bot', openId: 'ou_bot' }]
+    }, config);
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(refreshCalls[0]?.opts?.riskPolicy).toMatchObject({
+      enabled: true,
+      authorized: false,
+      pattern: 'rm\\s+-rf|git\\s+push'
+    });
+
+    // 2. Card button project_summary_refresh by restricted member also passes riskPolicy(enabled=true, authorized=false)
+    await coordinator.handleAction(
+      { action: 'project_summary_refresh', app_id: config.appId, chat_id: 'oc_sum_policy', cwd: projectADir },
+      'ou_restricted',
+      { openChatId: 'oc_sum_policy', openMessageId: 'om_sum_ok' }
+    );
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+    expect(refreshCalls[1]?.opts?.riskPolicy).toMatchObject({
+      enabled: true,
+      authorized: false,
+      pattern: 'rm\\s+-rf|git\\s+push'
+    });
+  });
+
+  it('rejects /project summary --refresh output and late getBoard write-back when chat unbinds or rebinds mid-flight (TOCTOU)', async () => {
+    const projectBDir = join(rootDir, 'proj-b-toctou2');
+    await mkdir(projectBDir, { recursive: true });
+    const mappings = createMemoryMappings();
+    const { adapter } = makeProjectAdapter([
+      { cwd: projectADir, name: 'proj-a', isGitRepo: false, exists: true, autoSummarize: false },
+      { cwd: projectBDir, name: 'proj-b', isGitRepo: false, exists: true, autoSummarize: false }
+    ]);
+    const bindings = new LarkProjectBindingService(mappings, adapter);
+    const config = makeConfig({ appId: 'cli_toctou2', workspace: '', projectOwnerOpenId: 'ou_owner' });
+    await bindings.bindExistingPath({
+      appId: config.appId,
+      chatId: 'oc_cmd_toctou',
+      chatType: 'group',
+      cwd: projectADir,
+      allowArbitraryPath: true
+    });
+
+    // 1. Slash command /project summary --refresh: unbind during refresh -> must NOT return old project's summary card
+    const cmdResult = await executeLarkProjectCommand({
+      command: { kind: 'summary', refresh: true },
+      config,
+      chatId: 'oc_cmd_toctou',
+      chatType: 'group',
+      operatorOpenId: 'ou_owner',
+      isProjectOwner: true,
+      allowArbitraryPath: true,
+      bindings,
+      listProjects: () => adapter.listProjects(),
+      getProjectSummary: vi.fn(),
+      refreshProjectSummary: async () => {
+        await bindings.unbind(config.appId, 'oc_cmd_toctou');
+        return { project: { name: 'proj-a', cwd: projectADir } } as any;
+      }
+    });
+    expect(cmdResult.ok).toBe(false);
+    expect(JSON.stringify(cmdResult.card)).toContain('项目绑定已变更');
+    expect(JSON.stringify(cmdResult.card)).not.toContain(projectADir);
+
+    // 2. Card button project_summary_refresh: unbind DURING getBoard() (after refresh passed) -> must NOT updateInteractiveCard
+    await bindings.bindExistingPath({
+      appId: config.appId,
+      chatId: 'oc_board_toctou',
+      chatType: 'group',
+      cwd: projectADir,
+      allowArbitraryPath: true
+    });
+    let resolveBoard!: (val: any) => void;
+    const getBoard = vi.fn(() => new Promise(resolve => { resolveBoard = resolve; }));
+    const updateInteractiveCard = vi.fn(async () => ({ messageId: 'om_card_2' }));
+    const coordinator = new LarkMessageCoordinator(
+      {
+        async start() { throw new Error('unused'); },
+        async getSession() { return undefined; },
+        async listSessions() { return []; },
+        async listProjects() { return adapter.listProjects(); },
+        async send() { return {}; },
+        async interrupt() { return undefined; },
+        subscribe() { return () => undefined; }
+      },
+      { getBotOpenId: vi.fn(async () => 'ou_bot'), updateInteractiveCard } as unknown as LarkCardService,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      async () => false,
+      mappings,
+      createMemoryConfigRepo([config]),
+      undefined, undefined, undefined, undefined, 0, undefined, undefined, undefined, undefined, undefined, undefined,
+      { bindings, summaries: { getBoard, refresh: vi.fn(async () => undefined) } as any }
+    );
+    await coordinator.handleAction(
+      { action: 'project_summary_refresh', app_id: config.appId, chat_id: 'oc_board_toctou', cwd: projectADir },
+      'ou_owner',
+      { openChatId: 'oc_board_toctou', openMessageId: 'om_card_2' }
+    );
+    await vi.waitFor(() => expect(getBoard).toHaveBeenCalledTimes(1));
+    await bindings.unbind(config.appId, 'oc_board_toctou');
+    resolveBoard({ project: { name: 'proj-a', cwd: projectADir }, summary: { summary: { headline: 'stale', activeWork: [], blockers: [], recentCompleted: [], keyDecisions: [], nextSteps: [] } }, repoPulse: { isGitRepo: false, dirtyCount: 0, dirtyFiles: [], recentCommits: [] }, stats: { activeSessions: 0, completedTasks: 0 }, usage: { totalTokens: 0, costUsd: 0 }, liveAlerts: [] });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(updateInteractiveCard).not.toHaveBeenCalled();
+  });
+
+  it('prevents concurrent createAndBind from deleting winner directory, rolls back registerProject/saveBinding failures cleanly, and supports atomic SQLite upsertByExternal', async () => {
+    const repos = createRepositories(':memory:');
+    try {
+      const registered = new Map<string, ProjectRecord>();
+      const adapter: LarkProjectRuntimeAdapter = {
+        async listProjects() { return [...registered.values()]; },
+        async registerProject(rawPath, meta) {
+          const cwd = String(rawPath);
+          const existing = registered.get(cwd);
+          if (existing) return { project: existing, created: false };
+          const rec: ProjectRecord = {
+            id: `local:${cwd}`,
+            machineId: 'local',
+            name: meta?.name ?? basename(cwd),
+            cwd,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          };
+          registered.set(cwd, rec);
+          return { project: rec, created: true };
+        },
+        async removeProject(cwd) {
+          registered.delete(cwd);
+        }
+      };
+      const bindings = new LarkProjectBindingService(repos.channelMappings, adapter);
+      const botConfig = { projectRootDir: rootDir, hardGateEnabled: false, defaultAgentId: 'codex' };
+
+      // 1. Concurrent createAndBind with same projectName: one wins, loser throws conflict without deleting winner's dir
+      const results = await Promise.allSettled([
+        bindings.createAndBind({ appId: 'cli_race', chatId: 'oc_race_1', chatType: 'group', projectName: 'race-proj', botConfig }),
+        bindings.createAndBind({ appId: 'cli_race', chatId: 'oc_race_2', chatType: 'group', projectName: 'race-proj', botConfig })
+      ]);
+      const fulfilled = results.filter(r => r.status === 'fulfilled');
+      const rejected = results.filter(r => r.status === 'rejected');
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(LarkProjectNameConflictError);
+      const winnerDir = (fulfilled[0] as PromiseFulfilledResult<any>).value.project.cwd;
+      expect(existsSync(winnerDir)).toBe(true);
+
+      // 2. When saveBinding fails after hardGate installed hooks + registerProject, directory (with hooks) & project record are rolled back
+      const failingMappings = {
+        ...repos.channelMappings,
+        upsertByExternal: async () => { throw new Error('DB_WRITE_FAIL'); },
+        save: async () => { throw new Error('DB_WRITE_FAIL'); }
+      };
+      const rollbackBindings = new LarkProjectBindingService(failingMappings, adapter);
+      await expect(rollbackBindings.createAndBind({
+        appId: 'cli_rb',
+        chatId: 'oc_rb',
+        chatType: 'group',
+        projectName: 'rollback-hook-proj',
+        botConfig: { projectRootDir: rootDir, hardGateEnabled: true, defaultAgentId: 'codex' }
+      })).rejects.toThrow('DB_WRITE_FAIL');
+      expect(existsSync(join(rootDir, 'rollback-hook-proj'))).toBe(false);
+      expect([...registered.keys()].some(p => p.endsWith('rollback-hook-proj'))).toBe(false);
+
+      // 3. bindExistingPath rolls back newly registered project if saveBinding throws
+      const unregDir = join(rootDir, 'unreg-rollback');
+      await mkdir(unregDir, { recursive: true });
+      await expect(rollbackBindings.bindExistingPath({
+        appId: 'cli_rb',
+        chatId: 'oc_rb_existing',
+        chatType: 'group',
+        cwd: unregDir,
+        allowArbitraryPath: true
+      })).rejects.toThrow('DB_WRITE_FAIL');
+      expect(registered.has(unregDir)).toBe(false);
+
+      // 4. Concurrent first-time saveBinding on same (appId, chatId) succeeds atomically via upsertByExternal
+      await Promise.all([
+        bindings.bindExistingPath({ appId: 'cli_upsert', chatId: 'oc_same', chatType: 'group', cwd: projectADir, allowArbitraryPath: true }),
+        bindings.bindExistingPath({ appId: 'cli_upsert', chatId: 'oc_same', chatType: 'group', cwd: unregDir, allowArbitraryPath: true })
+      ]);
+      expect(await bindings.getBinding('cli_upsert', 'oc_same')).toBeDefined();
+    } finally {
+      repos.close();
+    }
+  });
+
+  it('enforces hardGateEnabled PreToolUse hook check in sideChatSessionFor on bound project', async () => {
+    const mappings = createMemoryMappings();
+    const { adapter } = makeProjectAdapter([
+      { cwd: projectADir, name: 'proj-a', isGitRepo: false, exists: true, autoSummarize: false, defaultAgentId: 'unsupported-agent' }
+    ]);
+    const bindings = new LarkProjectBindingService(mappings, adapter);
+    await bindings.bindExistingPath({
+      appId: 'cli_side_hg',
+      chatId: 'oc_side_hg',
+      chatType: 'group',
+      cwd: projectADir,
+      allowArbitraryPath: true
+    });
+    const config = makeConfig({
+      appId: 'cli_side_hg',
+      workspace: '',
+      gateEnabled: true,
+      hardGateEnabled: true,
+      defaultAgentId: 'codex'
+    });
+    const startMock = vi.fn();
+    const coordinator = new LarkMessageCoordinator(
+      {
+        start: startMock,
+        async getSession() { return undefined; },
+        async listSessions() { return []; },
+        async listProjects() { return adapter.listProjects(); },
+        async send() { return {}; },
+        async interrupt() { return undefined; },
+        subscribe() { return () => undefined; }
+      },
+      { getBotOpenId: vi.fn(async () => 'ou_bot') } as unknown as LarkCardService,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      async () => false,
+      mappings,
+      createMemoryConfigRepo([config]),
+      undefined, undefined, undefined, undefined, 0, undefined, undefined, undefined, undefined, undefined, undefined,
+      { bindings }
+    );
+    await expect((coordinator as any).sideChatSessionFor({
+      group: {},
+      event: { chatId: 'oc_side_hg', chatType: 'group', messageId: 'om_side_1', text: '/btw check', mentions: [] },
+      config,
+      sideChat: {
+        parentGroupKey: 'cli_side_hg:oc_side_hg:chat',
+        parentSourceId: 'cli_side_hg:oc_side_hg:group:chat',
+        triggerRootId: 'om_side_1',
+        config: { btwEnabled: true, triggerPrefix: '/btw', targetMode: 'follow_parent' }
+      }
+    })).rejects.toMatchObject({ code: 'HARD_GATE_NOT_READY', statusCode: 409 });
+    expect(startMock).not.toHaveBeenCalled();
+  });
 });

@@ -215,7 +215,7 @@ export interface StoredLarkConfig {
   hideTraceOnComplete: boolean;
   /** 静默模式：不展示 trace 卡片，最终回复由服务自动以文本消息发送到会话。 */
   quietReply: boolean;
-  /** 是否开启单人群聊免 @ 自动唤醒（默认 false）：开启后，群里只有 1 名人类成员且未 @ 任何人时免 @ 自动响应。 */
+  /** 是否开启单人群聊免 @ 自动唤醒（默认 true）：开启后，群里只有 1 名人类成员且未 @ 任何人时免 @ 自动响应；关闭后均需 @。 */
   soloGroupAutoWake?: boolean;
   /** 是否回应表情（默认 true）：关闭后不再处理用户入站表情事件（确认与触发），也不再给消息贴 ack 表情。 */
   reactionResponseEnabled?: boolean;
@@ -342,7 +342,7 @@ export interface PublicLarkConfig {
   hideTraceOnComplete: boolean;
   /** 静默模式：不展示 trace 卡片，最终回复由服务自动以文本消息发送到会话。 */
   quietReply: boolean;
-  /** 是否开启单人群聊免 @ 自动唤醒（默认 false）：开启后，群里只有 1 名人类成员且未 @ 任何人时免 @ 自动响应。 */
+  /** 是否开启单人群聊免 @ 自动唤醒（默认 true）：开启后，群里只有 1 名人类成员且未 @ 任何人时免 @ 自动响应；关闭后均需 @。 */
   soloGroupAutoWake: boolean;
   /** 是否回应表情（默认 true）：关闭后不再处理用户入站表情事件（确认与触发），也不再给消息贴 ack 表情。 */
   reactionResponseEnabled: boolean;
@@ -487,7 +487,7 @@ function normalizeStoredConfig(parsed: Partial<StoredLarkConfig>): StoredLarkCon
     traceLimit,
     hideTraceOnComplete: parsed.hideTraceOnComplete !== false,
     quietReply: parsed.quietReply === true,
-    soloGroupAutoWake: parsed.soloGroupAutoWake === true,
+    soloGroupAutoWake: parsed.soloGroupAutoWake !== false,
     reactionResponseEnabled: parsed.reactionResponseEnabled !== false,
     showQueuedCard: parsed.showQueuedCard !== false,
     mentionOnProgressCard: parsed.mentionOnProgressCard === true,
@@ -710,7 +710,7 @@ export const publicLarkConfig = (config: StoredLarkConfig, activeAppIds: Readonl
     traceLimit: config.traceLimit ?? defaultLarkTraceLimit,
     hideTraceOnComplete: config.hideTraceOnComplete,
     quietReply: config.quietReply === true,
-    soloGroupAutoWake: config.soloGroupAutoWake === true,
+    soloGroupAutoWake: config.soloGroupAutoWake !== false,
     reactionResponseEnabled: config.reactionResponseEnabled !== false,
     showQueuedCard: config.showQueuedCard !== false,
     mentionOnProgressCard: config.mentionOnProgressCard === true,
@@ -835,7 +835,7 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
   const traceLimit = input.traceLimit === undefined ? current?.traceLimit ?? defaultLarkTraceLimit : input.traceLimit ?? defaultLarkTraceLimit;
   const hideTraceOnComplete = input.hideTraceOnComplete ?? current?.hideTraceOnComplete ?? true;
   const quietReply = input.quietReply ?? current?.quietReply ?? false;
-  const soloGroupAutoWake = input.soloGroupAutoWake ?? current?.soloGroupAutoWake ?? false;
+  const soloGroupAutoWake = input.soloGroupAutoWake ?? current?.soloGroupAutoWake ?? true;
   const reactionResponseEnabled = input.reactionResponseEnabled ?? current?.reactionResponseEnabled ?? defaultLarkReactionResponseEnabled;
   const showQueuedCard = input.showQueuedCard ?? current?.showQueuedCard ?? defaultLarkShowQueuedCard;
   const mentionOnProgressCard = input.mentionOnProgressCard ?? current?.mentionOnProgressCard ?? defaultLarkMentionOnProgressCard;

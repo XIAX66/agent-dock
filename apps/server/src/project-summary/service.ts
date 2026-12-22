@@ -20,7 +20,8 @@ import {
   type ProjectUsageSnapshot,
   type RepositoryBundle,
   type Session,
-  type TaskRecord
+  type TaskRecord,
+  type ToolRiskPolicy
 } from '@agent-dock/agent-dock-shared';
 import type { LlmEndpointService } from '../llm/service.js';
 import { createUsageBackfiller } from '../usage-backfill.js';
@@ -386,7 +387,8 @@ export class ProjectSummaryService {
       const timer = setTimeout(() => {
         this.debounceTimers.delete(project.id);
         if (this.closed) return;
-        void this.refresh(project.cwd, { force: false, mode: 'auto' }).catch(() => undefined);
+        // 后台防抖刷新始终仅执行本地规则聚合，绝不在未经人工显式触发时外发模型或消耗额度。
+        void this.refresh(project.cwd, { force: false, mode: 'heuristic' }).catch(() => undefined);
       }, this.debounceMs);
       timer.unref?.();
       this.debounceTimers.set(project.id, timer);
@@ -592,10 +594,7 @@ export class ProjectSummaryService {
         updatedAt: time
       };
       await this.options.repos.projects.saveSummary?.(stored);
-      // 首次打开且配了 LLM 端点且项目有活动时，后台异步拉一次 AI 提炼，不阻塞首屏打开。
-      if (llmConfigured && ctx.project.autoSummarize === true && (ctx.stats.totalTasks > 0 || ctx.repoPulse.recentCommits.length > 0)) {
-        void this.refresh(ctx.project.cwd, { force: true, mode: 'llm' }).catch(() => undefined);
-      }
+      // 首次打开看板仅落本地启发式快照，绝不隐式调用外部 LLM 或本机 ACP；模型提炼仅由人工点击或显式 refresh 触发。
     } else if (stored.source === 'heuristic') {
       // 启发式快照实时刷新，确保页面看到最新状态
       stored = {
@@ -631,6 +630,8 @@ export class ProjectSummaryService {
       saveAsDefault?: boolean;
       /** 可选安全门禁钩子：在无独立 LLM 端点、即将启动本机 ACP Agent 前校验；抛错时阻止启动并向上抛出。 */
       beforeAcpRun?: (input: { agentId: string; cwd: string }) => Promise<void> | void;
+      /** 可选执行期工具风控策略：在启动本机 ACP Agent 总结时透传给 runtime.runOnce，供 PreToolUse Hook 强制执行。 */
+      riskPolicy?: ToolRiskPolicy;
     } = {}
   ): Promise<ProjectSummaryRecord> {
     const ctx = await this.collectContext(cwd);
@@ -641,13 +642,26 @@ export class ProjectSummaryService {
         reasoningEffort: options.reasoningEffort
       });
     }
-    const existingInFlight = this.inFlight.get(ctx.project.id);
+    const mode = options.mode ?? 'auto';
+    const policySig = options.riskPolicy
+      ? `${options.riskPolicy.enabled ? '1' : '0'}:${options.riskPolicy.authorized ? '1' : '0'}:${options.riskPolicy.pattern ?? ''}`
+      : 'none';
+    const inFlightKey = [
+      ctx.project.id,
+      mode,
+      options.agentId?.trim() || '',
+      options.model?.trim() || '',
+      options.reasoningEffort?.trim() || '',
+      options.beforeAcpRun ? 'gated' : 'open',
+      policySig
+    ].join('\0');
+    const existingInFlight = this.inFlight.get(inFlightKey);
     if (existingInFlight) return existingInFlight;
 
     const task = this.runRefresh(ctx, options).finally(() => {
-      this.inFlight.delete(ctx.project.id);
+      this.inFlight.delete(inFlightKey);
     });
-    this.inFlight.set(ctx.project.id, task);
+    this.inFlight.set(inFlightKey, task);
     return task;
   }
 
@@ -660,6 +674,7 @@ export class ProjectSummaryService {
       model?: string;
       reasoningEffort?: string;
       beforeAcpRun?: (input: { agentId: string; cwd: string }) => Promise<void> | void;
+      riskPolicy?: ToolRiskPolicy;
     }
   ): Promise<ProjectSummaryRecord> {
     const mode = options.mode ?? 'auto';
@@ -704,11 +719,10 @@ export class ProjectSummaryService {
     if (mode !== 'heuristic') {
       const llmEndpoint = await this.options.llm?.endpoint();
       const savedPref = await this.getSummaryPref(ctx.project.cwd);
-      const requestedAgentId = options.agentId?.trim() || savedPref.agentId;
-      const requestedModel = options.model?.trim() || savedPref.model;
-      const requestedEffort = options.reasoningEffort?.trim() || savedPref.reasoningEffort;
+      const explicitAgentId = options.agentId?.trim() || undefined;
+      const requestedAgentId = explicitAgentId || savedPref.agentId;
       const explicitAcpSelection = Boolean(
-        options.agentId?.trim()
+        explicitAgentId
         || options.model?.trim()
         || options.reasoningEffort?.trim()
       );
@@ -751,6 +765,13 @@ export class ProjectSummaryService {
           ?? agents.find(a => a.id === 'codex')
           ?? agents[0];
         if (preferred) {
+          // 仅当最终选中的 Agent 与保存偏好或显式参数对应同一个 Agent 时才继承其模型与思考档位，避免跨 Agent 透传不兼容模型。
+          const inheritSavedPref = Boolean(savedPref.agentId && preferred.id === savedPref.agentId);
+          const useExplicitOverrides = !explicitAgentId || preferred.id === explicitAgentId;
+          const effectiveModel = (useExplicitOverrides ? options.model?.trim() : undefined)
+            || (inheritSavedPref ? savedPref.model : undefined);
+          const effectiveEffort = (useExplicitOverrides ? options.reasoningEffort?.trim() : undefined)
+            || (inheritSavedPref ? savedPref.reasoningEffort : undefined);
           if (options.beforeAcpRun) {
             try {
               await options.beforeAcpRun({ agentId: preferred.id, cwd: ctx.project.cwd });
@@ -769,13 +790,14 @@ export class ProjectSummaryService {
             const { systemPrompt, prompt } = buildSummarizerPrompt(ctx, existing, readmeSnippet);
             const runResult = await this.options.runtime.runOnce({
               agentId: preferred.id,
-              ...(requestedModel ? { model: requestedModel } : {}),
-              ...(requestedEffort ? { reasoningEffort: requestedEffort } : {}),
+              ...(effectiveModel ? { model: effectiveModel } : {}),
+              ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
               cwd: ctx.project.cwd,
               prompt: `${systemPrompt}\n\n${prompt}`,
               timeoutMs: 90_000,
               source: SUMMARY_SESSION_SOURCE,
               sourceId: ctx.project.id,
+              ...(options.riskPolicy ? { riskPolicy: options.riskPolicy } : {}),
               archiveWhenDone: true
             });
             if (runResult.status !== 'completed' || !runResult.text.trim()) {
@@ -785,10 +807,10 @@ export class ProjectSummaryService {
             if (!parsed.success) throw new Error('ACP Agent 返回的看板 JSON 字段不合法');
             payload = parsed.data;
             source = 'acp';
-            const usedModel = requestedModel ?? preferred.model;
+            const usedModel = effectiveModel ?? preferred.model;
             const modelTag = usedModel
-              ? `${usedModel}${requestedEffort ? ` · ${requestedEffort}` : ''}`
-              : (requestedEffort ?? '');
+              ? `${usedModel}${effectiveEffort ? ` · ${effectiveEffort}` : ''}`
+              : (effectiveEffort ?? '');
             modelUsed = `${preferred.name}${modelTag ? ` (${modelTag})` : ''}`;
             lastError = null;
           } catch (error) {

@@ -231,6 +231,8 @@ export interface RunOnceInput {
   timeoutMs?: number;
   source?: string;
   sourceId?: string;
+  /** 可选执行期高危工具拦截策略；传入后会透传给 runTask 并写入会话策略文件供 PreToolUse Hook 校验。 */
+  riskPolicy?: ToolRiskPolicy;
   /** 结束后是否归档会话，默认 true。 */
   archiveWhenDone?: boolean;
 }
@@ -1096,7 +1098,7 @@ export class AgentDockRuntime {
       cwd,
       description: meta?.description?.trim() || null,
       defaultAgentId: meta?.defaultAgentId?.trim() || null,
-      autoSummarize: meta?.autoSummarize ?? true,
+      autoSummarize: meta?.autoSummarize ?? false,
       pinnedAt: null,
       createdAt: time,
       updatedAt: time
@@ -2801,7 +2803,7 @@ export class AgentDockRuntime {
     try {
       // runTask 在 driver 级错误时会抛。等待中的这一支必须自己接住 reject，否则超时把它
       // 抛在 race 之外时会变成 unhandledRejection，直接崩掉进程。
-      const turn = this.runTask(session.id, task, input.agentPrompt ?? input.prompt)
+      const turn = this.runTask(session.id, task, input.agentPrompt ?? input.prompt, input.riskPolicy)
         .then(() => undefined, (thrown: unknown) => { turnError = thrown; });
       const timedOut = await this.raceTimeout(turn, input.timeoutMs);
       if (timedOut) {

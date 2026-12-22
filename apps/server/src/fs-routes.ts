@@ -392,32 +392,43 @@ export async function registerFsRoutes(app: FastifyInstance, runtime: AgentDockR
     try { dirents = await readdir(realTarget, { withFileTypes: true }); }
     catch (error) { badPath(error); }
 
+    // 先按名称排序再截断，保证大目录下返回确定性前 N 个子目录，避免受底层文件系统 readdir 顺序影响。
+    const sortedDirents = [...dirents].sort((a, b) => compareEntryName(a.name, b.name));
     const entries: Array<{ name: string; path: string; isGitRepo: boolean }> = [];
     const maxEntries = options.maxDirEntries ?? DEFAULT_MAX_DIR_ENTRIES;
-    for (const dirent of dirents) {
+    for (const dirent of sortedDirents) {
       if (!includeHidden && dirent.name.startsWith('.')) continue;
       if (dirent.name === 'node_modules') continue;
       const childPath = join(realTarget, dirent.name);
       if (isSensitivePath(childPath)) continue;
       let isDir = dirent.isDirectory();
+      let gitCheckRoot = childPath;
       if (!isDir && dirent.isSymbolicLink()) {
-        try { isDir = (await stat(childPath)).isDirectory(); } catch { isDir = false; }
+        // 符号链接必须 realpath 后再复核敏感目录黑名单，防止软链指向 ~/.ssh / ~/.gnupg 等目录被枚举或探测 .git。
+        try {
+          const realChild = realpathSync(childPath);
+          if (isSensitivePath(realChild)) continue;
+          isDir = (await stat(realChild)).isDirectory();
+          gitCheckRoot = realChild;
+        } catch {
+          isDir = false;
+        }
       }
       if (!isDir) continue;
       let isGitRepo = false;
       try {
-        await stat(join(childPath, '.git'));
+        await stat(join(gitCheckRoot, '.git'));
         isGitRepo = true;
       } catch { /* not a git repo */ }
       entries.push({ name: dirent.name, path: childPath, isGitRepo });
       if (entries.length >= maxEntries) break;
     }
-    entries.sort((a, b) => compareEntryName(a.name, b.name));
 
-    const parent = dirname(realTarget);
+    const parentCandidate = dirname(realTarget);
+    const parent = parentCandidate !== realTarget && !isSensitivePath(parentCandidate) ? parentCandidate : null;
     return {
       path: realTarget,
-      parent: parent !== realTarget ? parent : null,
+      parent,
       home: homeDir,
       entries
     };

@@ -102,17 +102,45 @@ describe('AutostartService', () => {
     ]);
   });
 
-  it('renders systemd unit with escaped env values', () => {
+  it('renders systemd unit with escaped env values and % specifiers in paths', () => {
     const unit = renderSystemdUserService({
       programArguments: ['/usr/bin/node', '/opt/cli.js', 'start'],
-      workingDirectory: '/home/dev/work',
-      logFile: '/home/dev/work/.agentdock/daemon/autostart.log',
+      workingDirectory: '/home/dev/work%h',
+      logFile: '/home/dev/work%h/.agentdock/daemon/autostart.log',
       env: { HOME: '/home/dev', PATH: '/usr/local/bin:/usr/bin' }
     });
     expect(unit).toContain('Environment="HOME=/home/dev"');
+    expect(unit).toContain('WorkingDirectory=/home/dev/work%%h');
+    expect(unit).toContain('StandardOutput=append:/home/dev/work%%h/.agentdock/daemon/autostart.log');
     expect(unit).toContain('RemainAfterExit=yes');
     expect(unit).toContain('KillMode=process');
     expect(unit).toContain('WantedBy=default.target');
+  });
+
+  it('ignores relative XDG_CONFIG_HOME and reports unsupported when Linux has no systemctl binary', () => {
+    const systemctl = vi.fn(async (_args: string[]) => undefined);
+    const { service: relXdg } = service({
+      platform: 'linux',
+      env: { HOME: home, PATH: '/usr/bin', XDG_CONFIG_HOME: 'relative/config' },
+      systemctl
+    });
+    expect(relXdg.unitPath).toBe(join(home, '.config', 'systemd', 'user', AUTOSTART_SYSTEMD_UNIT));
+
+    const { service: absXdg } = service({
+      platform: 'linux',
+      env: { HOME: home, PATH: '/usr/bin', XDG_CONFIG_HOME: join(home, 'custom-xdg') },
+      systemctl
+    });
+    expect(absXdg.unitPath).toBe(join(home, 'custom-xdg', 'systemd', 'user', AUTOSTART_SYSTEMD_UNIT));
+
+    const { service: noSystemd } = service({
+      platform: 'linux',
+      env: { HOME: home, PATH: join(home, 'empty-bin') },
+      systemctl: undefined
+    });
+    if (!existsSync('/usr/bin/systemctl') && !existsSync('/bin/systemctl')) {
+      expect(noSystemd.status()).toMatchObject({ supported: false, enabled: false });
+    }
   });
 
   it('rolls back newly written systemd unit file when systemctl enable fails', async () => {

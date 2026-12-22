@@ -2877,6 +2877,9 @@ export class LarkMessageCoordinator {
     if (!agentId) throw new Error('尚未配置默认 Agent，请先在设置中配置飞书默认 Agent 或侧边对话目标 Agent');
 
     const cwd = projectBinding?.cwd ?? parentSession?.cwd ?? config.workspace;
+    if (projectBinding && config.hardGateEnabled && cwd) {
+      await this.ensureProjectHardGateHookReady(agentId, cwd);
+    }
     const session = await this.runtime.start({
       agentId,
       ...(cwd ? { cwd } : {}),
@@ -3056,10 +3059,10 @@ export class LarkMessageCoordinator {
       }
     }
 
-    // 单人群聊（群内只有 1 名人类成员，不含机器人）且未 @ 别人时，仅在显式开启 `soloGroupAutoWake` 后免 @ 自动响应；群内超过 1 人自动关闭。
+    // 单人群聊（群内只有 1 名人类成员，不含机器人）且未 @ 别人时，默认免 @ 自动响应（可通过 `soloGroupAutoWake: false` 关闭）；群内超过 1 人自动关闭。
     if (
       !shouldWake
-      && config.soloGroupAutoWake === true
+      && config.soloGroupAutoWake !== false
       && !this.stopped
       && !this.handledMessages.has(event.messageId)
       && event.chatType === 'group'
@@ -3974,10 +3977,32 @@ export class LarkMessageCoordinator {
     if (!this.projectContext.summaries) {
       return { type: 'warning', content: '当前实例未启用项目总结看板服务' };
     }
+    const readLatestBotConfig = async (): Promise<StoredLarkConfig> => {
+      if (this.configRepository) {
+        const latest = await readLarkConfig(this.configRepository, config.appId).catch(() => undefined);
+        if (latest) return latest;
+      }
+      return config;
+    };
+    const isTargetStillAuthorized = async (): Promise<{ authorized: boolean; latestAuthorizedCwd?: string }> => {
+      const latestConfig = await readLatestBotConfig();
+      const latestBinding = await bindings.getBinding(latestConfig.appId, chatId);
+      const latestAuthorizedCwd = latestBinding?.cwd || latestConfig.workspace;
+      return { authorized: latestAuthorizedCwd === targetCwd, latestAuthorizedCwd };
+    };
     if (action === 'project_summary') {
       try {
         const board = await this.projectContext.summaries.getBoard(targetCwd);
-        const card = ensureLarkCardUpdateMulti(buildProjectSummaryLarkCard(board, { appId: config.appId, chatId }));
+        const recheck = await isTargetStillAuthorized();
+        if (!recheck.authorized) {
+          return { type: 'warning', content: '当前会话的项目绑定已变更，旧卡片已失效，请重新发送 /project summary' };
+        }
+        const summaryCard = buildProjectSummaryLarkCard(board, {
+          appId: config.appId,
+          chatId,
+          ...(isEphemeralCard ? { ephemeral: true } : {})
+        });
+        const card = isEphemeralCard ? summaryCard : ensureLarkCardUpdateMulti(summaryCard);
         return { type: 'success', content: '已加载项目总结', card };
       } catch (error) {
         return { type: 'error', content: error instanceof Error ? error.message : String(error) };
@@ -3989,19 +4014,31 @@ export class LarkMessageCoordinator {
     void (async () => {
       try {
         await this.refreshLarkProjectSummary(config, targetCwd);
-        // 异步刷新期间会话可能已解绑或切换其他项目；回写前必须再次核对当前绑定授权。
-        const latestBinding = await bindings.getBinding(config.appId, chatId);
-        const latestAuthorizedCwd = latestBinding?.cwd || config.workspace;
-        if (latestAuthorizedCwd !== targetCwd) {
+        // 异步刷新期间会话可能已解绑或切换其他项目；先快速复核避免无谓拉取看板，再在回写前做最终复核收紧 TOCTOU 窗口。
+        const preBoardCheck = await isTargetStillAuthorized();
+        if (!preBoardCheck.authorized) {
           this.log.info(
-            { appId: config.appId, chatId, targetCwd, latestAuthorizedCwd },
+            { appId: config.appId, chatId, targetCwd, latestAuthorizedCwd: preBoardCheck.latestAuthorizedCwd },
             '项目总结异步刷新完成时会话绑定已变更，放弃回写旧卡片'
           );
           return;
         }
         const board = await this.projectContext!.summaries!.getBoard(targetCwd);
+        const preWriteCheck = await isTargetStillAuthorized();
+        if (!preWriteCheck.authorized) {
+          this.log.info(
+            { appId: config.appId, chatId, targetCwd, latestAuthorizedCwd: preWriteCheck.latestAuthorizedCwd },
+            '项目总结看板组装完成时会话绑定已变更，放弃回写旧卡片'
+          );
+          return;
+        }
         if (openMessageId) {
-          const card = ensureLarkCardUpdateMulti(buildProjectSummaryLarkCard(board, { appId: config.appId, chatId }));
+          const summaryCard = buildProjectSummaryLarkCard(board, {
+            appId: config.appId,
+            chatId,
+            ...(isEphemeralCard ? { ephemeral: true } : {})
+          });
+          const card = isEphemeralCard ? summaryCard : ensureLarkCardUpdateMulti(summaryCard);
           await this.service.updateInteractiveCard({ messageId: openMessageId, card });
         }
       } catch (error) {
@@ -4012,16 +4049,58 @@ export class LarkMessageCoordinator {
   }
 
   /**
-   * 飞书侧触发项目总结刷新时继承机器人硬门禁（hardGateEnabled）：
-   * 若未配置独立 LLM 端点而需启动本机 ACP Agent，必须确认目标 Agent 在工作区已安装 PreToolUse 安全 Hook，否则拒绝启动。
+   * 绑定项目启用硬门禁时的工作区 PreToolUse Hook 就绪校验（普通会话与 /btw 侧边会话共用）。
    */
-  private async refreshLarkProjectSummary(config: StoredLarkConfig, targetCwd: string): Promise<void> {
+  private async ensureProjectHardGateHookReady(effectiveAgentId: string, effectiveWorkspace: string): Promise<void> {
+    const hookStatus = await larkHookStatus(effectiveAgentId, effectiveWorkspace);
+    if (!hookStatus.supported) {
+      throw new LarkServiceError(
+        'HARD_GATE_NOT_READY',
+        hookStatus.reason ?? `已启用硬门禁，但当前绑定项目的 Agent（${effectiveAgentId}）不支持工作区 PreToolUse 安全 Hook，已拒绝启动会话`,
+        409
+      );
+    }
+    if (!hookStatus.installed) {
+      if (!hookStatus.writable) {
+        throw new LarkServiceError(
+          'HARD_GATE_NOT_READY',
+          hookStatus.reason ?? `已启用硬门禁，但项目工作区不可写，无法安装 PreToolUse 安全 Hook（${hookStatus.hooksPath ?? effectiveWorkspace}）`,
+          409
+        );
+      }
+      await installLarkHook(effectiveAgentId, effectiveWorkspace);
+    }
+  }
+
+  /**
+   * 飞书侧触发项目总结刷新时继承机器人硬门禁（hardGateEnabled）：
+   * 1. 若未配置独立 LLM 端点而需启动本机 ACP Agent，必须确认目标 Agent 在工作区已安装 PreToolUse 安全 Hook；
+   * 2. 同时向 runtime.runOnce 透传执行期风控策略（authorized=false），确保 PreToolUse Hook 写出会话策略文件并强制拦截高危工具，
+   *    避免受限飞书成员或历史文本 Prompt Injection 绕过执行期门禁。
+   */
+  private async refreshLarkProjectSummary(
+    config: StoredLarkConfig,
+    targetCwd: string,
+    options?: { riskPolicy?: ToolRiskPolicy }
+  ): Promise<void> {
     if (!this.projectContext?.summaries) {
       throw new LarkServiceError('SUMMARY_UNAVAILABLE', '当前实例未启用项目总结看板服务', 404);
     }
+    const hardGateActive = config.hardGateEnabled === true || options?.riskPolicy?.enabled === true;
+    const summaryRiskPolicy: ToolRiskPolicy | undefined = hardGateActive
+      ? {
+          enabled: true,
+          // 项目总结任务仅用于提炼只读上下文，严禁借机执行高危工具操作。
+          authorized: false,
+          pattern: options?.riskPolicy?.pattern || config.highRiskPattern || defaultHighRiskPattern,
+          ...(options?.riskPolicy?.actorEmail ? { actorEmail: options.riskPolicy.actorEmail } : {}),
+          reason: options?.riskPolicy?.reason || '当前飞书项目总结任务禁止执行高危操作'
+        }
+      : undefined;
     await this.projectContext.summaries.refresh(targetCwd, {
       force: true,
-      ...(config.hardGateEnabled ? {
+      ...(summaryRiskPolicy ? { riskPolicy: summaryRiskPolicy } : {}),
+      ...(hardGateActive ? {
         beforeAcpRun: async ({ agentId, cwd }) => {
           const hook = await larkHookStatus(agentId, cwd);
           if (!hook.supported || !hook.installed) {
@@ -5946,24 +6025,7 @@ export class LarkMessageCoordinator {
       : (agentIsBotDefault ? config.defaultReasoningEffort : undefined);
     if (!effectiveAgentId) throw new LarkServiceError('LARK_AGENT_CONFIG_REQUIRED', '机器人尚未配置默认 Agent，请在 AgentDock 飞书设置的“Agent 与门禁”中完成配置。', 409);
     if (projectBinding && config.hardGateEnabled && effectiveWorkspace) {
-      const hookStatus = await larkHookStatus(effectiveAgentId, effectiveWorkspace);
-      if (!hookStatus.supported) {
-        throw new LarkServiceError(
-          'HARD_GATE_NOT_READY',
-          hookStatus.reason ?? `已启用硬门禁，但当前绑定项目的 Agent（${effectiveAgentId}）不支持工作区 PreToolUse 安全 Hook，已拒绝启动会话`,
-          409
-        );
-      }
-      if (!hookStatus.installed) {
-        if (!hookStatus.writable) {
-          throw new LarkServiceError(
-            'HARD_GATE_NOT_READY',
-            hookStatus.reason ?? `已启用硬门禁，但项目工作区不可写，无法安装 PreToolUse 安全 Hook（${hookStatus.hooksPath ?? effectiveWorkspace}）`,
-            409
-          );
-        }
-        await installLarkHook(effectiveAgentId, effectiveWorkspace);
-      }
+      await this.ensureProjectHardGateHookReady(effectiveAgentId, effectiveWorkspace);
     }
     const projectSuffix = projectBinding ? `|project:${projectBinding.cwd}:${effectiveAgentId}` : '';
     const configKey = options.overrideTarget
@@ -6337,10 +6399,13 @@ export class LarkMessageCoordinator {
             allowArbitraryPath,
             bindings: this.projectContext.bindings,
             listProjects: () => this.runtime.listProjects?.() ?? Promise.resolve([]),
+            getLatestConfig: async () => (this.configRepository
+              ? await readLarkConfig(this.configRepository, config.appId).catch(() => undefined)
+              : undefined) ?? config,
             ...(this.projectContext.summaries ? {
               getProjectSummary: (cwd: string) => this.projectContext!.summaries!.getBoard(cwd),
               refreshProjectSummary: async (cwd: string) => {
-                await this.refreshLarkProjectSummary(config, cwd);
+                await this.refreshLarkProjectSummary(config, cwd, { riskPolicy });
                 return this.projectContext!.summaries!.getBoard(cwd);
               }
             } : {})

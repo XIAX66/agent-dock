@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createRepositories } from '@agent-dock/agent-dock-storage';
 import type { AgentConfig, Session } from '@agent-dock/agent-dock-shared';
 import { AgentDockRuntime, type AgentDriver, type RuntimeOptions } from './index.js';
@@ -1048,6 +1051,31 @@ describe('borrowed agent runs (runOnce)', () => {
     expect(session?.archivedAt).toBeTruthy();
     expect((await h.runtime.getTasks(result.sessionId)).map(task => task.status)).toEqual(['completed']);
     await h.runtime.shutdown(); h.repos.close();
+  });
+
+  it('forwards riskPolicy from runOnce to runTask and persists the session policy file for PreToolUse hooks', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'agentdock-runonce-policy-'));
+    const h = harness({ onSend: emit => emit({ type: 'text', data: { text: '{"ok":true}' } }) });
+    h.driver.setRiskPolicy = vi.fn();
+    try {
+      await h.runtime.initialize([agent]);
+      const policy = { enabled: true, authorized: false, pattern: 'rm\\s+-rf', reason: 'summary read-only' };
+      const result = await h.runtime.runOnce({
+        agentId: 'mock',
+        cwd: workDir,
+        prompt: '总结项目',
+        source: 'project-summary',
+        riskPolicy: policy
+      });
+      expect(result.status).toBe('completed');
+      expect(h.driver.setRiskPolicy).toHaveBeenCalledWith(policy);
+      const saved = JSON.parse(readFileSync(join(workDir, '.agentdock', 'security', 'sessions', `${result.sessionId}.json`), 'utf8'));
+      expect(saved).toEqual(policy);
+    } finally {
+      await h.runtime.shutdown();
+      h.repos.close();
+      rmSync(workDir, { recursive: true, force: true });
+    }
   });
 
   it('joins the chunked answer ACP actually streams, and drops the agent warning', async () => {

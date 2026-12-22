@@ -150,6 +150,7 @@ function buildRawProjectCard(input: {
   markdown: string;
   buttons?: Array<{ label: string; type?: 'primary' | 'default' | 'danger'; value: Record<string, unknown> }>;
   note?: string;
+  ephemeral?: boolean;
 }): Record<string, unknown> {
   const elements: Array<Record<string, unknown>> = [
     { tag: 'markdown', content: input.markdown }
@@ -180,7 +181,7 @@ function buildRawProjectCard(input: {
   }
   return {
     schema: '2.0',
-    config: { wide_screen_mode: true, update_multi: true },
+    config: { wide_screen_mode: true, ...(!input.ephemeral ? { update_multi: true } : {}) },
     header: {
       template: input.template,
       title: { tag: 'plain_text', content: input.title }
@@ -487,7 +488,13 @@ export function buildProjectOwnerPanelCard(input: {
       size: 'small',
       behaviors: [{
         type: 'callback',
-        value: { action: 'project_summary', app_id: input.appId, chat_id: input.chatId, cwd: input.binding.cwd }
+        value: {
+          action: 'project_summary',
+          app_id: input.appId,
+          chat_id: input.chatId,
+          cwd: input.binding.cwd,
+          ...(input.ephemeral ? { ephemeral: true } : {})
+        }
       }]
     });
     footerButtons.push({
@@ -676,7 +683,7 @@ function formatCompactTokens(tokens: number): string {
 
 export function buildProjectSummaryLarkCard(
   board: ProjectSummaryBoardResponse,
-  context: { appId: string; chatId: string }
+  context: { appId: string; chatId: string; ephemeral?: boolean }
 ): Record<string, unknown> {
   const { project, summary, repoPulse, stats, usage, liveAlerts } = board;
   const payload = summary.summary;
@@ -736,10 +743,17 @@ export function buildProjectSummaryLarkCard(
       {
         label: '🔄 刷新总结',
         type: 'primary',
-        value: { action: 'project_summary_refresh', app_id: context.appId, chat_id: context.chatId, cwd: project.cwd }
+        value: {
+          action: 'project_summary_refresh',
+          app_id: context.appId,
+          chat_id: context.chatId,
+          cwd: project.cwd,
+          ...(context.ephemeral ? { ephemeral: true } : {})
+        }
       }
     ],
-    note: `目录：${project.cwd} · 来源：${sourceTag}`
+    note: `目录：${project.cwd} · 来源：${sourceTag}`,
+    ...(context.ephemeral ? { ephemeral: true } : {})
   });
 }
 
@@ -763,6 +777,7 @@ export async function executeLarkProjectCommand(input: {
   allowArbitraryPath: boolean;
   bindings: LarkProjectBindingService;
   listProjects: () => Promise<ProjectRecord[]>;
+  getLatestConfig?: () => Promise<StoredLarkConfig | undefined>;
   getProjectSummary?: (cwd: string) => Promise<ProjectSummaryBoardResponse>;
   refreshProjectSummary?: (cwd: string) => Promise<ProjectSummaryBoardResponse>;
 }): Promise<ExecuteLarkProjectCommandResult> {
@@ -872,6 +887,20 @@ export async function executeLarkProjectCommand(input: {
     const board = command.refresh && input.refreshProjectSummary
       ? await input.refreshProjectSummary(targetCwd)
       : await input.getProjectSummary(targetCwd);
+    // 摘要生成/刷新期间当前会话可能已被解绑或切换其他项目；发卡前必须再次核验最新绑定授权，防止 TOCTOU 泄露原项目摘要。
+    const latestConfig = (await input.getLatestConfig?.().catch(() => undefined)) ?? config;
+    const latestBinding = await bindings.getBinding(latestConfig.appId, chatId);
+    const latestAuthorizedCwd = latestBinding?.cwd || latestConfig.workspace;
+    if (latestAuthorizedCwd !== targetCwd) {
+      return {
+        ok: false,
+        card: buildRawProjectCard({
+          title: '📊 项目绑定已变更',
+          template: 'orange',
+          markdown: '在生成项目总结期间，当前会话的项目绑定已变更或解除，已放弃展示原项目总结。请重新发送 `/project summary`。'
+        })
+      };
+    }
     return {
       ok: true,
       card: buildProjectSummaryLarkCard(board, { appId: config.appId, chatId })

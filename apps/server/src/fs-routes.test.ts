@@ -380,4 +380,31 @@ describe('session file preview security & formats', () => {
       await app.close();
     }
   });
+
+  it('filters symlinked sensitive subdirectories in /api/fs/dirs and sorts deterministically before maxDirEntries truncation', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'agentdock-dirpicker-sec-'));
+    directories.push(root);
+    const homeDir = join(root, 'home');
+    const tempDir = join(root, 'tmp');
+    const workspace = join(root, 'workspace');
+    const sshDir = join(homeDir, '.ssh');
+    await mkdir(join(sshDir, '.git'), { recursive: true });
+    await mkdir(join(homeDir, 'zeta'), { recursive: true });
+    await mkdir(join(homeDir, 'alpha'), { recursive: true });
+    await mkdir(join(homeDir, 'beta'), { recursive: true });
+    await mkdir(workspace, { recursive: true });
+    await mkdir(tempDir, { recursive: true });
+    // Symlink with benign name pointing to ~/.ssh must be filtered out via realpath + isSensitivePath
+    await symlink(sshDir, join(homeDir, 'a-secret-link'));
+
+    const app = await buildApp({ cwd: workspace, homeDir, tempDir, maxDirEntries: 2 });
+    try {
+      const res = await app.inject({ url: '/api/fs/dirs' });
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.entries.map((entry: { name: string }) => entry.name)).toEqual(['alpha', 'beta']);
+    } finally {
+      await app.close();
+    }
+  });
 });

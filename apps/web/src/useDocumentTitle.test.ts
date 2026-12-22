@@ -65,7 +65,7 @@ vi.mock('react', async importOriginal => {
   };
 });
 
-import { BASE_DOCUMENT_TITLE, formatDocumentTitle, useDocumentTitle } from './useDocumentTitle';
+import { BASE_DOCUMENT_TITLE, formatDocumentTitle, resolveInstanceBadge, useDocumentTitle } from './useDocumentTitle';
 
 function createTrackedDocument(initialTitle = BASE_DOCUMENT_TITLE) {
   let currentTitle = initialTitle;
@@ -188,5 +188,45 @@ describe('useDocumentTitle: 静态标题角标与无闪回防抖动', () => {
       '(3) 会话 B - AgentDock',
       '会话 B - AgentDock'
     ]);
+  });
+
+  it('resolveInstanceBadge 与 formatDocumentTitle 正确处理本机、远端主机与 ?appLabel= 参数', () => {
+    const store = new Map<string, string>();
+    const sessionStorageMock = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value); }
+    };
+
+    // 1. 本机默认不显示角标
+    vi.stubGlobal('window', {
+      location: { hostname: '127.0.0.1', host: '127.0.0.1:4310', search: '' },
+      sessionStorage: sessionStorageMock
+    });
+    expect(resolveInstanceBadge()).toEqual({ label: '', isRemote: false, host: '127.0.0.1:4310' });
+
+    // 2. 显式 ?appLabel= 写入 sessionStorage 并截断至 24 字符
+    vi.stubGlobal('window', {
+      location: { hostname: 'localhost', host: 'localhost:4310', search: '?appLabel=Staging-SG-Node-0123456789' },
+      sessionStorage: sessionStorageMock
+    });
+    const fromQuery = resolveInstanceBadge();
+    expect(fromQuery).toEqual({ label: 'Staging-SG-Node-01234567', isRemote: false, host: 'localhost:4310' });
+
+    // 3. 后续无 query 刷新仍复用 sessionStorage 标签
+    vi.stubGlobal('window', {
+      location: { hostname: 'localhost', host: 'localhost:4310', search: '' },
+      sessionStorage: sessionStorageMock
+    });
+    expect(resolveInstanceBadge().label).toBe('Staging-SG-Node-01234567');
+
+    // 4. 远端主机无 sessionStorage 时自动展示 hostname
+    store.clear();
+    vi.stubGlobal('window', {
+      location: { hostname: 'dev-sg.example.com', host: 'dev-sg.example.com:4310', search: '' },
+      sessionStorage: sessionStorageMock
+    });
+    expect(resolveInstanceBadge()).toEqual({ label: 'dev-sg.example.com', isRemote: true, host: 'dev-sg.example.com:4310' });
+    expect(formatDocumentTitle('部署排查', { instanceLabel: 'SG-Prod', unreadCount: 2, badgeEnabled: true })).toBe('(2) 部署排查 - AgentDock [SG-Prod]');
+    expect(formatDocumentTitle(undefined, { instanceLabel: 'SG-Prod' })).toBe('AgentDock [SG-Prod]');
   });
 });

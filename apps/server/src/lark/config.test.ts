@@ -546,26 +546,26 @@ describe('Lark bot unified session routing config (#104)', () => {
     })).resolves.toBeDefined();
   });
 
-  it('defaults soloGroupAutoWake to false and persists explicit toggles', async () => {
+  it('defaults soloGroupAutoWake to true for backward compatibility and persists explicit opt-out toggles', async () => {
     const repo = repository();
     const [created] = await saveLarkConfig(repo, undefined, { appId: 'cli_solo_opt', appSecret: 'sec_solo' });
-    expect(created?.soloGroupAutoWake).toBe(false);
-    expect(publicLarkConfigs([created!]).bots[0]?.soloGroupAutoWake).toBe(false);
+    expect(created?.soloGroupAutoWake).toBe(true);
+    expect(publicLarkConfigs([created!]).bots[0]?.soloGroupAutoWake).toBe(true);
 
-    const [enabled] = await saveLarkConfig(repo, undefined, {
+    const [disabled] = await saveLarkConfig(repo, undefined, {
       stage: 'lark',
       originalAppId: 'cli_solo_opt',
-      soloGroupAutoWake: true
+      soloGroupAutoWake: false
     });
-    expect(enabled?.soloGroupAutoWake).toBe(true);
-    expect(publicLarkConfigs([enabled!]).bots[0]?.soloGroupAutoWake).toBe(true);
+    expect(disabled?.soloGroupAutoWake).toBe(false);
+    expect(publicLarkConfigs([disabled!]).bots[0]?.soloGroupAutoWake).toBe(false);
 
     const [preserved] = await saveLarkConfig(repo, undefined, {
       stage: 'agent',
       originalAppId: 'cli_solo_opt',
       defaultAgentId: 'codex'
     });
-    expect(preserved?.soloGroupAutoWake).toBe(true);
+    expect(preserved?.soloGroupAutoWake).toBe(false);
   });
 });
 

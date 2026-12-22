@@ -359,4 +359,131 @@ describe('ProjectSummaryService', () => {
     expect(stored?.status).toBe('error');
     expect(stored?.error).toContain('HARD_GATE_BLOCKED');
   });
+
+  it('defaults newly registered projects to autoSummarize=false and keeps getBoard and background debounce strictly local even when autoSummarize=true with LLM configured', async () => {
+    const { project: defaultProject } = await runtime.registerProject(projectDir);
+    expect(defaultProject.autoSummarize).toBe(false);
+
+    const optedInDir = join(tempDir, 'opted-in-proj');
+    mkdirSync(optedInDir, { recursive: true });
+    writeFileSync(join(optedInDir, 'README.md'), '# Secret Internal Repo');
+    const { project } = await runtime.registerProject(optedInDir, { autoSummarize: true });
+    expect(project.autoSummarize).toBe(true);
+
+    const llmRun = vi.fn(async () => ({
+      text: JSON.stringify({
+        headline: '手动 LLM 总结',
+        stage: '开发中',
+        activeWork: [],
+        blockers: [],
+        recentCompleted: [],
+        keyDecisions: [],
+        nextSteps: []
+      }),
+      model: 'gpt-4.1-mini'
+    }));
+    let turnListener: ((event: any) => void) | undefined;
+    const mockRuntime = {
+      onTurnEvent: (listener: (event: any) => void) => {
+        turnListener = listener;
+        return () => { turnListener = undefined; };
+      },
+      getSession: async () => ({ id: 'ses_bg_1', cwd: project.cwd, source: 'web', agentId: 'codex', state: 'idle', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }),
+      listSessions: async () => [],
+      listAgents: async () => [{ id: 'codex', name: 'Codex' }],
+      getTasks: async () => [],
+      runOnce: vi.fn()
+    } as any;
+
+    const service = new ProjectSummaryService({
+      runtime: mockRuntime,
+      repos,
+      debounceMs: 10,
+      llm: {
+        endpoint: async () => ({ format: 'openai-chat', baseUrl: 'https://api.example.com/v1', apiKey: 'sk', model: 'gpt-4.1-mini' }),
+        run: llmRun as any
+      },
+      collectRepoPulse: async () => ({
+        isGitRepo: true,
+        branch: 'main',
+        headSha: 'abc1234',
+        dirtyCount: 0,
+        dirtyFiles: [],
+        recentCommits: [{ sha: 'abc1234', message: 'init' }]
+      })
+    });
+    service.start();
+    try {
+      // 1. Opening the board MUST NOT send context to LLM even when autoSummarize=true
+      const board = await service.getBoard(project.cwd);
+      expect(board.summary.source).toBe('heuristic');
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(llmRun).not.toHaveBeenCalled();
+
+      // 2. Background debounced refresh after turn completion MUST stay local heuristic
+      turnListener?.({ kind: 'completed', sessionId: 'ses_bg_1', sessionSource: 'web' });
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(llmRun).not.toHaveBeenCalled();
+
+      // 3. Explicit manual refresh still invokes LLM as requested
+      const manual = await service.refresh(project.cwd, { force: true, mode: 'llm' });
+      expect(manual.source).toBe('llm');
+      expect(llmRun).toHaveBeenCalledTimes(1);
+    } finally {
+      service.close();
+    }
+  });
+
+  it('forwards riskPolicy to runtime.runOnce, prevents cross-agent model leak, and isolates concurrent gated vs ungated refreshes', async () => {
+    const { project } = await runtime.registerProject(projectDir);
+    const runOnce = vi.fn(async () => ({
+      status: 'completed' as const,
+      text: JSON.stringify({
+        headline: '隔离刷新完成',
+        stage: '开发中',
+        activeWork: [],
+        blockers: [],
+        recentCompleted: [],
+        keyDecisions: [],
+        nextSteps: []
+      })
+    }));
+    const mockRuntime = {
+      onTurnEvent: () => () => undefined,
+      listSessions: async () => [],
+      listAgents: async () => [
+        { id: 'claude', name: 'Claude' },
+        { id: 'codex', name: 'Codex' }
+      ],
+      getTasks: async () => [],
+      runOnce
+    } as any;
+    const service = new ProjectSummaryService({
+      runtime: mockRuntime,
+      repos,
+      collectRepoPulse: async () => ({ isGitRepo: false, dirtyCount: 0, dirtyFiles: [], recentCommits: [] })
+    });
+
+    // Save preference for claude/sonnet/high, then manually refresh using codex without explicit model
+    await service.saveSummaryPref(project.cwd, { agentId: 'claude', model: 'claude-sonnet-4-5', reasoningEffort: 'high' });
+    const policy = { enabled: true, authorized: false, pattern: 'rm\\s+-rf', reason: 'summary read-only' };
+    await service.refresh(project.cwd, { force: true, mode: 'acp', agentId: 'codex', riskPolicy: policy });
+    expect(runOnce).toHaveBeenCalledTimes(1);
+    const callArg = (runOnce.mock.calls as any[][])[0]?.[0];
+    expect(callArg).toMatchObject({ agentId: 'codex', riskPolicy: policy });
+    expect(callArg.model).toBeUndefined();
+    expect(callArg.reasoningEffort).toBeUndefined();
+
+    // Concurrent gated rejection must NOT fail an ungated refresh on the same project
+    let rejectGate!: (err: Error) => void;
+    const gatedPromise = service.refresh(project.cwd, {
+      force: true,
+      mode: 'acp',
+      beforeAcpRun: () => new Promise<void>((_, reject) => { rejectGate = reject; })
+    });
+    const ungatedPromise = service.refresh(project.cwd, { force: true, mode: 'heuristic' });
+    await expect(ungatedPromise).resolves.toMatchObject({ source: 'heuristic' });
+    rejectGate(new Error('HARD_GATE_BLOCKED'));
+    await expect(gatedPromise).rejects.toThrow('HARD_GATE_BLOCKED');
+  });
 });

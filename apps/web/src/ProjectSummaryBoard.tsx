@@ -75,7 +75,7 @@ export function ProjectSummaryBoard({
   const [editingMeta, setEditingMeta] = useState(false);
   const [descDraft, setDescDraft] = useState('');
   const [defaultAgentDraft, setDefaultAgentDraft] = useState('');
-  const [autoSummarizeDraft, setAutoSummarizeDraft] = useState(true);
+  const [autoSummarizeDraft, setAutoSummarizeDraft] = useState(false);
   const [addingLarkBinding, setAddingLarkBinding] = useState(false);
   const [bindBotAppId, setBindBotAppId] = useState('');
   const [bindChatId, setBindChatId] = useState('');
@@ -165,7 +165,7 @@ export function ProjectSummaryBoard({
     if (!data) return;
     setDescDraft(data.project.description ?? '');
     setDefaultAgentDraft(data.project.defaultAgentId ?? '');
-    setAutoSummarizeDraft(data.project.autoSummarize !== false);
+    setAutoSummarizeDraft(data.project.autoSummarize === true);
     if (hydratedProjectId !== data.project.id) {
       const fallbackNewAgent = (data.project.defaultAgentId && agents.some(a => a.id === data.project.defaultAgentId) ? data.project.defaultAgentId : undefined)
         || agents.find(a => a.id === 'claude')?.id
@@ -542,7 +542,7 @@ export function ProjectSummaryBoard({
                       summaryEffort: summaryEffortDraft,
                       runSummaryAfter: true
                     })}
-                    className="h-8 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 text-[12px] font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                    className="h-8 rounded-lg border border-blue-200 bg-blue-50 px-3.5 text-[12px] font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
                   >
                     {updateSettingsMutation.isPending ? L('保存中…', 'Saving…') : L('保存并立即总结', 'Save & Summarize')}
                   </button>
@@ -569,7 +569,7 @@ export function ProjectSummaryBoard({
           {/* 核心概览卡 */}
           <section className="rounded-2xl border border-zinc-200/90 bg-white p-5 shadow-xs">
             <div className="mb-2 flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700">
+              <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-medium text-blue-700">
                 <Sparkles size={11}/>{sourceLabel}
               </span>
               {summary.generatedAt && (
@@ -581,7 +581,7 @@ export function ProjectSummaryBoard({
                 <span className="ml-auto flex items-center gap-2 text-[11px] text-zinc-500">
                   {L('未配置独立 LLM 端点，点击「立即总结」将由本地 ACP Agent 提炼', 'No LLM endpoint configured; manual refresh uses local ACP Agent')}
                   {onOpenLlmSettings && (
-                    <button type="button" onClick={onOpenLlmSettings} className="font-medium text-indigo-600 hover:underline">{L('去配置', 'Configure')}</button>
+                    <button type="button" onClick={onOpenLlmSettings} className="font-medium text-blue-600 hover:underline">{L('去配置', 'Configure')}</button>
                   )}
                 </span>
               )}
@@ -624,7 +624,7 @@ export function ProjectSummaryBoard({
             </div>
             <div className="rounded-xl border border-zinc-200/80 bg-white p-3.5">
               <div className="flex items-center gap-1.5 text-[11px] text-zinc-500"><ShieldAlert size={12}/>{L('待审批 / 异常告警', 'Approvals / Alerts')}</div>
-              <div className={`mt-1.5 text-[20px] font-semibold tabular-nums ${liveAlerts.length > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>{liveAlerts.length}</div>
+              <div className={`mt-1.5 text-[20px] font-semibold tabular-nums ${liveAlerts.length > 0 ? 'text-red-600' : 'text-emerald-600'}`}>{liveAlerts.length}</div>
               <div className="mt-1 text-[11px] text-zinc-500">
                 {stats.waitingPermissionSessions > 0
                   ? L(`${stats.waitingPermissionSessions} 项等待权限确认`, `${stats.waitingPermissionSessions} waiting approval`)
@@ -640,8 +640,8 @@ export function ProjectSummaryBoard({
 
           {/* 实时阻塞 / 待审批告警（最高优先级） */}
           {(liveAlerts.length > 0 || payload.blockers.length > 0) && (
-            <section className="rounded-xl border border-rose-200/80 bg-rose-50/40 p-4">
-              <div className="mb-2.5 flex items-center gap-2 text-[13px] font-semibold text-rose-800">
+            <section className="rounded-xl border border-red-200/80 bg-red-50/40 p-4">
+              <div className="mb-2.5 flex items-center gap-2 text-[13px] font-semibold text-red-800">
                 <ShieldAlert size={15}/>{L('待我处理与风险阻塞', 'Action Needed & Blockers')}
               </div>
               <div className="space-y-2">
@@ -650,11 +650,11 @@ export function ProjectSummaryBoard({
                     key={`live-${alert.sessionId}-${alert.kind}`}
                     type="button"
                     onClick={() => onOpenSession(alert.sessionId)}
-                    className="flex w-full items-start justify-between gap-3 rounded-lg border border-rose-200 bg-white p-3 text-left transition-colors hover:border-rose-300 hover:bg-rose-50/30"
+                    className="flex w-full items-start justify-between gap-3 rounded-lg border border-red-200 bg-white p-3 text-left transition-colors hover:border-red-300 hover:bg-red-50/30"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${alert.level === 'urgent' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700'}`}>
+                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${alert.level === 'urgent' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'}`}>
                           {alert.kind === 'permission' ? L('待审批', 'Approval') : alert.kind === 'failed' ? L('失败', 'Failed') : L('中断', 'Interrupted')}
                         </span>
                         <span className="truncate text-[13px] font-medium text-zinc-900">{alert.sessionTitle}</span>
@@ -706,7 +706,7 @@ export function ProjectSummaryBoard({
                       <div className="flex items-center gap-2">
                         {item.agentId && <AgentIcon agentId={item.agentId} agentName={agentName(item.agentId)} size={14}/>}
                         <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-zinc-900">{item.title}</span>
-                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${item.status === 'running' ? 'bg-blue-50 text-blue-700' : item.status === 'waiting' ? 'bg-amber-50 text-amber-700' : item.status === 'blocked' ? 'bg-rose-50 text-rose-700' : 'bg-zinc-200/70 text-zinc-600'}`}>
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${item.status === 'running' ? 'bg-blue-50 text-blue-700' : item.status === 'waiting' ? 'bg-amber-50 text-amber-700' : item.status === 'blocked' ? 'bg-red-50 text-red-700' : 'bg-zinc-200/70 text-zinc-600'}`}>
                           {item.status}
                         </span>
                       </div>
@@ -773,7 +773,7 @@ export function ProjectSummaryBoard({
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <section className="rounded-xl border border-zinc-200/80 bg-white p-4">
               <h2 className="mb-3 flex items-center gap-1.5 text-[13px] font-semibold text-zinc-900">
-                <ListChecks size={14} className="text-indigo-600"/>{L('关键决策与建议下一步', 'Key Decisions & Next Steps')}
+                <ListChecks size={14} className="text-blue-600"/>{L('关键决策与建议下一步', 'Key Decisions & Next Steps')}
               </h2>
               {payload.nextSteps.length > 0 && (
                 <div className="mb-3">
@@ -781,7 +781,7 @@ export function ProjectSummaryBoard({
                   <ul className="space-y-1.5 text-[12px] text-zinc-700">
                     {payload.nextSteps.map((step, idx) => (
                       <li key={`ns-${idx}`} className="flex items-start gap-2">
-                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-500"/>
+                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>
                         <span>{step}</span>
                       </li>
                     ))}
@@ -945,7 +945,7 @@ export function ProjectSummaryBoard({
                         {bindLarkMutation.isPending ? L('绑定中…', 'Linking…') : L('确认绑定', 'Link')}
                       </button>
                     </div>
-                    {bindError && <p className="mt-1.5 text-[11px] text-rose-600">{bindError}</p>}
+                    {bindError && <p className="mt-1.5 text-[11px] text-red-600">{bindError}</p>}
                   </div>
                 </div>
               </div>
@@ -971,7 +971,7 @@ export function ProjectSummaryBoard({
                             {binding.chatType === 'p2p' ? L('私聊', 'DM') : L('群聊', 'Group')}
                           </span>
                           {binding.defaultAgentId && (
-                            <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] text-indigo-700">
+                            <span className="shrink-0 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] text-blue-700">
                               Agent: {binding.defaultAgentId}
                             </span>
                           )}
@@ -981,18 +981,24 @@ export function ProjectSummaryBoard({
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       {(() => {
+                        const botConfigLoaded = !larkConfigQuery.isLoading;
                         const botTurnSync = availableBots.find(b => b.appId === binding.appId)?.turnSync;
-                        const botMasterEnabled = botTurnSync ? botTurnSync.enabled : true;
-                        const botDefaultWebSync = botTurnSync ? (botTurnSync.enabled && botTurnSync.sources.web) : true;
-                        const effectiveOn = botMasterEnabled && (binding.syncWebTurns ?? botDefaultWebSync);
+                        const botMasterEnabled = botTurnSync ? botTurnSync.enabled : false;
+                        const botDefaultWebSync = botTurnSync ? (botTurnSync.enabled && botTurnSync.sources.web) : false;
+                        const effectiveOn = botConfigLoaded && botMasterEnabled && (binding.syncWebTurns ?? botDefaultWebSync);
+                        const switchDisabled = toggleSyncWebMutation.isPending || !botConfigLoaded || !botTurnSync || !botMasterEnabled;
                         return (
                           <button
                             type="button"
-                            disabled={toggleSyncWebMutation.isPending || !botMasterEnabled}
+                            disabled={switchDisabled}
                             title={
-                              botMasterEnabled
-                                ? L('点击切换：是否把网页端发起的问答同步到这个飞书群/私聊', 'Toggle syncing Web-initiated turns to this Lark chat')
-                                : L('机器人「同步非飞书触发轮次」总开关已关闭，请先在飞书设置中开启总开关', 'Bot master turn-sync switch is off; enable it in Lark settings first')
+                              !botConfigLoaded
+                                ? L('正在读取机器人配置…', 'Loading bot settings…')
+                                : !botTurnSync
+                                  ? L('未找到对应飞书机器人配置', 'Bot configuration unavailable')
+                                  : botMasterEnabled
+                                    ? L('点击切换：是否把网页端发起的问答同步到这个飞书群/私聊', 'Toggle syncing Web-initiated turns to this Lark chat')
+                                    : L('机器人「同步非飞书触发轮次」总开关已关闭，请先在飞书设置中开启总开关', 'Bot master turn-sync switch is off; enable it in Lark settings first')
                             }
                             onClick={() => toggleSyncWebMutation.mutate({
                               appId: binding.appId,
@@ -1005,11 +1011,13 @@ export function ProjectSummaryBoard({
                                 : 'border-zinc-200 bg-white text-zinc-500 hover:bg-zinc-100'
                             }`}
                           >
-                            {!botMasterEnabled
-                              ? L('网页同步：关（总开关已关）', 'Web Sync: Off (Master Off)')
-                              : effectiveOn
-                                ? L('网页同步：开', 'Web Sync: On')
-                                : L('网页同步：关', 'Web Sync: Off')}
+                            {!botConfigLoaded
+                              ? L('网页同步：读取中…', 'Web Sync: Loading…')
+                              : !botMasterEnabled
+                                ? L('网页同步：关（总开关已关）', 'Web Sync: Off (Master Off)')
+                                : effectiveOn
+                                  ? L('网页同步：开', 'Web Sync: On')
+                                  : L('网页同步：关', 'Web Sync: Off')}
                           </button>
                         );
                       })()}
@@ -1017,7 +1025,7 @@ export function ProjectSummaryBoard({
                         type="button"
                         disabled={unbindLarkMutation.isPending}
                         onClick={() => unbindLarkMutation.mutate({ appId: binding.appId, chatId: binding.chatId })}
-                        className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[11px] text-zinc-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40"
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[11px] text-zinc-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700 disabled:opacity-40"
                       >
                         <Unlink size={11}/>{L('解绑', 'Unlink')}
                       </button>

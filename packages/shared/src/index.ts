@@ -596,6 +596,8 @@ export interface ChannelMappingRepository {
   /** 按通道前缀列出映射（如 `lark-handover:` 覆盖所有机器人）。 */
   listByChannelPrefix?(prefix: string): Promise<ChannelMapping[]>;
   save(mapping: ChannelMapping): Promise<void>;
+  /** 基于 (channel, externalId) 原子写入或更新映射，保留既有 id 与 createdAt，避免并发首绑触发唯一索引冲突。 */
+  upsertByExternal?(mapping: ChannelMapping): Promise<ChannelMapping>;
   /** 仅当指定 id + channel + externalId + expectedExtra 仍匹配时原子更新 extra，避免与并发 delete / 重绑定产生竞态。 */
   updateExtra?(channel: string, externalId: string, expectedId: string, expectedExtra: string | null | undefined, extra: string | null): Promise<boolean>;
   /** 在单事务内原子写入多条映射（用于交接迁移与回滚）。 */
@@ -718,7 +720,7 @@ export interface ProjectRecord {
   description?: string | null;
   /** 可选默认 Agent ID（仅作为在该项目下新建会话时的预选项，不限制使用其他 Agent）。 */
   defaultAgentId?: string | null;
-  /** 是否在该项目任务完成后自动防抖刷新项目总结看板（默认 true）。 */
+  /** 是否在该项目任务完成后自动防抖刷新本地项目总结快照（默认 false；后台刷新与打开看板均仅本地聚合，绝不隐式外发模型）。 */
   autoSummarize?: boolean | null;
   /** 非空即置顶。只影响「项目」视图，与会话置顶互相独立。 */
   pinnedAt?: string | null;

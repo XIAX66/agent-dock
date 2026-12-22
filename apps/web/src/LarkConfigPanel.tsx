@@ -217,7 +217,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const [pushIntervalMs, setPushIntervalMs] = useState<number>(DEFAULT_NEW_LARK_BOT_FORM.pushIntervalMs);
   const [traceLimit, setTraceLimit] = useState(String(defaultLarkTraceLimit));
   const [quietReply, setQuietReply] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.quietReply);
-  const [soloGroupAutoWake, setSoloGroupAutoWake] = useState<boolean>(false);
+  const [soloGroupAutoWake, setSoloGroupAutoWake] = useState<boolean>(true);
   const [reactionResponseEnabled, setReactionResponseEnabled] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled);
   const [reactionConfirmation, setReactionConfirmation] = useState<LarkReactionConfirmationConfig>(DEFAULT_LARK_REACTION_CONFIRMATION);
   const [showQueuedCard, setShowQueuedCard] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.showQueuedCard);
@@ -330,7 +330,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     const nextPushIntervalMs = bot?.pushIntervalMs ?? DEFAULT_NEW_LARK_BOT_FORM.pushIntervalMs;
     const nextTraceLimit = (bot?.traceLimit ?? defaultLarkTraceLimit).toString();
     const nextQuietReply = bot ? bot.quietReply : DEFAULT_NEW_LARK_BOT_FORM.quietReply;
-    const nextSoloGroupAutoWake = bot ? bot.soloGroupAutoWake === true : false;
+    const nextSoloGroupAutoWake = bot ? bot.soloGroupAutoWake !== false : true;
     const nextReactionResponseEnabled = bot ? bot.reactionResponseEnabled !== false : DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled;
     const nextReactionConfirmation = bot?.reactionConfirmation ? normalizeLarkReactionConfirmationForm(bot.reactionConfirmation) : DEFAULT_LARK_REACTION_CONFIRMATION;
     const nextShowQueuedCard = bot ? bot.showQueuedCard !== false : DEFAULT_NEW_LARK_BOT_FORM.showQueuedCard;
@@ -989,7 +989,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const displayCustomizedCount = useMemo(() => {
     let n = 0;
     if (quietReply !== DEFAULT_NEW_LARK_BOT_FORM.quietReply) n++;
-    if (soloGroupAutoWake) n++;
+    if (!soloGroupAutoWake) n++;
     if (reactionResponseEnabled !== DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled) n++;
     if (
       reactionConfirmation.enabled !== DEFAULT_LARK_REACTION_CONFIRMATION.enabled
@@ -1462,7 +1462,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                                   type="button"
                                   disabled={unbindBotProject.isPending}
                                   onClick={() => unbindBotProject.mutate({ appId: binding.appId, chatId: binding.chatId })}
-                                  className="shrink-0 rounded border border-zinc-200 px-2 py-0.5 text-[11px] text-zinc-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                                  className="shrink-0 rounded border border-zinc-200 px-2 py-0.5 text-[11px] text-zinc-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700"
                                 >
                                   {L("解绑", "Unlink")}
                                 </button>
@@ -1505,7 +1505,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                     </SettingRow>
                     </div>
                     <div data-settings-field="lark-solo-group-auto-wake" className="scroll-mt-4">
-                    <SettingRow inline title={L("单人群聊免 @ 自动唤醒", "Auto-wake in 1-person groups without @mention")} description={L("默认关闭（群聊均需 @ 机器人唤醒）。开启后，群内仅 1 名人类成员且消息未 @ 他人时自动响应。", "Off by default (groups always require @mention). When enabled, auto-responds in groups with only 1 human member.")}>
+                    <SettingRow inline title={L("单人群聊免 @ 自动唤醒", "Auto-wake in 1-person groups without @mention")} description={L("默认开启（群内仅 1 名人类成员且消息未 @ 他人时免 @ 自动响应）。关闭后所有群聊均需 @ 机器人唤醒。", "On by default (auto-responds in groups with only 1 human member when nobody else is @mentioned). Turn off to require @mention in all groups.")}>
                       <Switch size="small" checked={soloGroupAutoWake} onChange={() => setSoloGroupAutoWake(value => !value)}/>
                     </SettingRow>
                     </div>
