@@ -1,4 +1,4 @@
-import { isPollutedAgentTitle, TASK_RECOVERY_ORIGIN, type Locale } from '@agent-dock/agent-dock-shared';
+import { isPollutedAgentTitle, stripLeadingFixedTitlePrefix, TASK_RECOVERY_ORIGIN, type Locale } from '@agent-dock/agent-dock-shared';
 import type { Agent, Session } from './api';
 import { getCurrentLocale } from './i18n';
 import { groupSideChats } from './side-chat-link';
@@ -58,7 +58,13 @@ const sessionTime = sessionActivityTime;
  */
 export function sessionLabel(session: Pick<Session, 'title' | 'titleSource' | 'agentId'>, agentName?: string): string {
   const title = session.title?.trim();
-  if (title && (session.titleSource === 'user' || !isPollutedAgentTitle(title))) return title;
+  if (title) {
+    if (session.titleSource === 'user') return title;
+    if (!isPollutedAgentTitle(title)) {
+      const core = stripLeadingFixedTitlePrefix(title).title;
+      if (core) return core;
+    }
+  }
   return agentName || session.agentId;
 }
 

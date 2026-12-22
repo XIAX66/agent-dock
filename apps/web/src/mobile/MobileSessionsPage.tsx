@@ -1,11 +1,20 @@
 import { memo, useMemo, useState } from 'react';
-import { Archive, ChevronRight, Folder, MessageSquarePlus, PawPrint, Pencil, Pin, Search, Settings, Share2, X } from 'lucide-react';
+import { Archive, Bot, ChevronRight, Folder, MessageSquare, MessageSquarePlus, PawPrint, Pencil, Pin, Search, Settings, Share2, X } from 'lucide-react';
 import { isStewardSession } from '@agent-dock/agent-dock-shared';
-import type { Agent, NodeDescriptor, Session } from '../api';
+import type { Agent, LarkBotConfig, NodeDescriptor, Session } from '../api';
 import { useBi, useLocale } from '../i18n';
 import { AgentIcon } from '../AgentIcon';
 import { filterSessionsByNode, hasRemoteNodes, isRemoteNodeId } from '../nodes/node-routing';
 import { groupSessions, groupSessionsByTime, relativeTimeLabel, searchSessions, sessionActivityTime, sessionLabel } from '../session-groups';
+import {
+  DEFAULT_SIDEBAR_SECTION_COLLAPSED,
+  normalizeSidebarSectionCollapsed,
+  partitionTimeViewSections,
+  resolveSessionSuffixTag,
+  toggleSidebarSectionCollapsed,
+  type SidebarListSectionKey,
+  type SidebarSectionCollapseState
+} from '../session-list-sections';
 import { busyStates, sessionStateLabel } from '../session-states';
 import { isSessionPinned, splitPinned } from '../sidebar-pins';
 import { blurActiveEditableElement } from '../mobile-ui';
@@ -28,6 +37,11 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
   agents,
   mainSession,
   mainSessionId,
+  ancestorSessionIds,
+  mainTaskSessionIds,
+  larkBots,
+  sectionCollapsed: externalSectionCollapsed,
+  onToggleSection,
   companionName,
   pendingDecisionCount,
   activeWorkstreamCount,
@@ -51,6 +65,11 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
   agents: readonly Agent[];
   mainSession?: Session;
   mainSessionId?: string;
+  ancestorSessionIds?: readonly string[];
+  mainTaskSessionIds?: ReadonlySet<string>;
+  larkBots?: readonly LarkBotConfig[];
+  sectionCollapsed?: SidebarSectionCollapseState;
+  onToggleSection?(key: SidebarListSectionKey): void;
   companionName: string;
   pendingDecisionCount: number;
   activeWorkstreamCount: number;
@@ -74,6 +93,18 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
   const locale = useLocale();
   const [searchActive, setSearchActive] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [localSectionCollapsed, setLocalSectionCollapsed] = useState<SidebarSectionCollapseState>(DEFAULT_SIDEBAR_SECTION_COLLAPSED);
+  const sectionCollapsed = externalSectionCollapsed
+    ? normalizeSidebarSectionCollapsed(externalSectionCollapsed)
+    : localSectionCollapsed;
+  const handleToggleSection = (key: SidebarListSectionKey) => {
+    if (onToggleSection) {
+      onToggleSection(key);
+    } else {
+      setLocalSectionCollapsed(current => toggleSidebarSectionCollapsed(current, key));
+    }
+  };
+  const botNameFor = (session: Session) => larkBots?.find(bot => session.sourceId?.startsWith(`${bot.appId}:`))?.name;
 
   const showNodeFilter = useMemo(() => hasRemoteNodes(nodes), [nodes]);
 
@@ -85,7 +116,14 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
 
   const agentById = useMemo(() => new Map(agents.map(a => [a.id, a])), [agents]);
   const { pinned, rest } = useMemo(() => splitPinned(regularSessions, isSessionPinned), [regularSessions]);
-  const timeGroups = useMemo(() => groupSessionsByTime(rest, new Date(), locale), [locale, rest]);
+  const timeViewSections = useMemo(
+    () => partitionTimeViewSections(rest, { mainSessionId, ancestorSessionIds, mainTaskSessionIds }),
+    [rest, mainSessionId, ancestorSessionIds, mainTaskSessionIds]
+  );
+  const regularTimeGroups = useMemo(
+    () => groupSessionsByTime(timeViewSections.regular, new Date(), locale),
+    [locale, timeViewSections.regular]
+  );
   const projectGroups = useMemo(() => groupSessions(regularSessions, [...agents]), [agents, regularSessions]);
 
   const searchHits = useMemo(() => {
@@ -444,7 +482,7 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
           <>
             {pinned.length > 0 && (
               <div>
-                <div className="flex items-center gap-1 px-4 pb-1 pt-4 text-[13px] font-medium text-zinc-500">
+                <div className="flex items-center gap-1 px-4 pb-1 pt-4 text-[13px] font-medium text-amber-600">
                   <Pin size={12} className="fill-current"/>
                   <span>{L('置顶', 'Pinned')}</span>
                 </div>
@@ -453,6 +491,7 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
                     key={session.id}
                     session={session}
                     agent={agentById.get(session.agentId)}
+                    botName={botNameFor(session)}
                     active={activeSessionId === session.id}
                     locale={locale}
                     onSelect={() => onSelectSession(session.id)}
@@ -463,14 +502,71 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
                 ))}
               </div>
             )}
-            {timeGroups.map(group => (
-              <div key={group.key}>
-                <div className="px-4 pb-1 pt-4 text-[13px] font-medium text-zinc-400">{group.label}</div>
-                {group.sessions.map(session => (
+
+            {timeViewSections.regular.length > 0 && (
+              <section data-testid="mobile-section-regular" className="pt-3">
+                <button
+                  type="button"
+                  data-testid="mobile-section-regular-toggle"
+                  aria-expanded={!sectionCollapsed.regular}
+                  onClick={() => handleToggleSection('regular')}
+                  className="flex min-h-[40px] w-full items-center gap-2 px-4 text-left text-[13.5px] font-medium text-zinc-600 active:bg-zinc-100"
+                >
+                  <ChevronRight size={14} className={`shrink-0 text-zinc-400 transition-transform duration-200 ${sectionCollapsed.regular ? '' : 'rotate-90'}`}/>
+                  <MessageSquare size={14} className="shrink-0 text-zinc-400"/>
+                  <span className="min-w-0 flex-1 truncate">{L('新建会话', 'Conversations')}</span>
+                  <span className="shrink-0 rounded-full bg-zinc-100 px-2 py-0.5 text-[12px] tabular-nums text-zinc-500">
+                    {timeViewSections.regular.length}
+                  </span>
+                </button>
+                {!sectionCollapsed.regular && regularTimeGroups.map(group => (
+                  <div key={group.key}>
+                    <div className="px-4 pb-1 pt-2.5 text-[12.5px] font-medium text-zinc-400">{group.label}</div>
+                    {group.sessions.map(session => (
+                      <MobileSessionListRow
+                        key={session.id}
+                        session={session}
+                        agent={agentById.get(session.agentId)}
+                        botName={botNameFor(session)}
+                        active={activeSessionId === session.id}
+                        locale={locale}
+                        onSelect={() => onSelectSession(session.id)}
+                        onPin={() => onTogglePin(session)}
+                        onArchive={() => onArchiveSession(session)}
+                        onLongPress={() => openSessionActionSheet(session)}
+                      />
+                    ))}
+                  </div>
+                ))}
+              </section>
+            )}
+
+            {timeViewSections.mainTasks.length > 0 && (
+              <section data-testid="mobile-section-mainTasks" className="pt-3">
+                <button
+                  type="button"
+                  data-testid="mobile-section-mainTasks-toggle"
+                  aria-expanded={!sectionCollapsed.mainTasks}
+                  onClick={() => handleToggleSection('mainTasks')}
+                  className="flex min-h-[40px] w-full items-center gap-2 px-4 text-left text-[13.5px] font-medium text-zinc-700 active:bg-zinc-100"
+                >
+                  <ChevronRight size={14} className={`shrink-0 text-zinc-400 transition-transform duration-200 ${sectionCollapsed.mainTasks ? '' : 'rotate-90'}`}/>
+                  <PawPrint size={14} className="shrink-0 text-amber-600"/>
+                  <span className="min-w-0 flex-1 truncate">{L('主会话任务', 'Main Tasks')}</span>
+                  {timeViewSections.mainTasks.some(s => busyStates.has(s.state)) && (
+                    <i aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"/>
+                  )}
+                  <span className="shrink-0 rounded-full bg-zinc-100 px-2 py-0.5 text-[12px] tabular-nums text-zinc-500">
+                    {timeViewSections.mainTasks.length}
+                  </span>
+                </button>
+                {!sectionCollapsed.mainTasks && timeViewSections.mainTasks.map(session => (
                   <MobileSessionListRow
                     key={session.id}
                     session={session}
                     agent={agentById.get(session.agentId)}
+                    botName={botNameFor(session)}
+                    inMainTasksSection
                     active={activeSessionId === session.id}
                     locale={locale}
                     onSelect={() => onSelectSession(session.id)}
@@ -479,8 +575,44 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
                     onLongPress={() => openSessionActionSheet(session)}
                   />
                 ))}
-              </div>
-            ))}
+              </section>
+            )}
+
+            {timeViewSections.machine.length > 0 && (
+              <section data-testid="mobile-section-machine" className="mt-3 border-t border-zinc-200/70 pt-2">
+                <button
+                  type="button"
+                  data-testid="mobile-section-machine-toggle"
+                  aria-expanded={!sectionCollapsed.machine}
+                  onClick={() => handleToggleSection('machine')}
+                  className="flex min-h-[44px] w-full items-center gap-2 px-4 text-left text-[13.5px] font-medium text-zinc-500 active:bg-zinc-100"
+                >
+                  <ChevronRight size={14} className={`shrink-0 text-zinc-400 transition-transform duration-200 ${sectionCollapsed.machine ? '' : 'rotate-90'}`}/>
+                  <Bot size={14} className="shrink-0 text-zinc-400"/>
+                  <span className="min-w-0 flex-1 truncate">{L('自动 / 机器会话', 'Automated')}</span>
+                  {timeViewSections.machine.some(s => busyStates.has(s.state)) && (
+                    <i aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>
+                  )}
+                  <span className="shrink-0 rounded-full bg-zinc-100 px-2 py-0.5 text-[12px] tabular-nums text-zinc-500">
+                    {timeViewSections.machine.length}
+                  </span>
+                </button>
+                {!sectionCollapsed.machine && timeViewSections.machine.map(session => (
+                  <MobileSessionListRow
+                    key={session.id}
+                    session={session}
+                    agent={agentById.get(session.agentId)}
+                    botName={botNameFor(session)}
+                    active={activeSessionId === session.id}
+                    locale={locale}
+                    onSelect={() => onSelectSession(session.id)}
+                    onPin={() => onTogglePin(session)}
+                    onArchive={() => onArchiveSession(session)}
+                    onLongPress={() => openSessionActionSheet(session)}
+                  />
+                ))}
+              </section>
+            )}
           </>
         ) : (
           projectGroups.map(workspace => (
@@ -494,6 +626,7 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
                   key={session.id}
                   session={session}
                   agent={agentById.get(session.agentId)}
+                  botName={botNameFor(session)}
                   active={activeSessionId === session.id}
                   locale={locale}
                   onSelect={() => onSelectSession(session.id)}
@@ -523,6 +656,8 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
 const MobileSessionListRow = memo(function MobileSessionListRow({
   session,
   agent,
+  botName,
+  inMainTasksSection = false,
   active,
   locale,
   onSelect,
@@ -532,6 +667,8 @@ const MobileSessionListRow = memo(function MobileSessionListRow({
 }: {
   session: Session;
   agent?: Agent;
+  botName?: string;
+  inMainTasksSection?: boolean;
   active: boolean;
   locale: 'zh-CN' | 'en-US';
   onSelect(): void;
@@ -541,6 +678,7 @@ const MobileSessionListRow = memo(function MobileSessionListRow({
 }) {
   const L = useBi();
   const title = sessionLabel(session, agent?.name);
+  const suffixTag = resolveSessionSuffixTag(session, { botName, locale, inMainTasksSection });
   const rel = relativeTimeLabel(sessionActivityTime(session), Date.now(), locale);
   const waiting = session.state === 'waiting_for_permission';
   const failed = session.state === 'failed';
@@ -633,7 +771,20 @@ const MobileSessionListRow = memo(function MobileSessionListRow({
             >
               {preview}
             </span>
-            {session.pinnedAt && <Pin size={12} className="shrink-0 fill-current text-zinc-400"/>}
+            {suffixTag && (
+              <span
+                data-testid={`mobile-session-source-badge-${session.id}`}
+                data-suffix-kind={suffixTag.kind}
+                className={`max-w-[78px] shrink-0 truncate rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
+                  suffixTag.tone === 'amber'
+                    ? 'border border-amber-200/80 bg-amber-50/90 text-amber-700 dark:border-amber-700/50 dark:bg-amber-950/50 dark:text-amber-300'
+                    : 'border border-zinc-200/80 bg-zinc-100/80 text-zinc-500'
+                }`}
+              >
+                {suffixTag.label}
+              </span>
+            )}
+            {session.pinnedAt && <Pin size={12} className="shrink-0 fill-current text-amber-500"/>}
           </span>
         </span>
       </button>

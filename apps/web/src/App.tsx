@@ -12,7 +12,7 @@ import { triggerPwaInstall, usePwaInstall } from './pwa-install';
 import { Component, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from 'react';
 import { useMount, useEventListener, useUpdateEffect, useLocalStorageState, useMemoizedFn } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Archive, BarChart3, ChevronRight, Columns3, Folder, FolderPlus, GripVertical, LoaderCircle, Menu, MonitorDown, MoreHorizontal, PanelLeftOpen, Pin, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, X, Zap } from 'lucide-react';
+import { AlertTriangle, Archive, BarChart3, Bot, ChevronRight, Columns3, Folder, FolderPlus, GripVertical, LoaderCircle, Menu, MessageSquare, MonitorDown, MoreHorizontal, PanelLeftOpen, Pin, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, X, Zap } from 'lucide-react';
 import { isStewardSession } from '@agent-dock/agent-dock-shared';
 import { api, WebAccessDeniedError, type Agent, type AssistantState, type AssistantTask, type Project, type Session } from './api';
 import { useDockStore, type PaneTab, type PaneTabKind } from './store';
@@ -27,6 +27,17 @@ import { createClientMessageId } from './client-message-id';
 import { sideChatParentId } from './side-chat-link';
 import { ScheduleDialog } from './ScheduleDialog';
 import { SessionRowLeadingIcons, shouldShowSessionRowAgentIcon } from './sidebar-session-icon';
+import { KittenGlyph } from './KittenGlyph';
+import {
+  DEFAULT_SIDEBAR_SECTION_COLLAPSED,
+  SIDEBAR_SECTION_COLLAPSE_KEY,
+  normalizeSidebarSectionCollapsed,
+  partitionTimeViewSections,
+  resolveSessionSuffixTag,
+  toggleSidebarSectionCollapsed,
+  type SidebarListSectionKey,
+  type SidebarSectionCollapseState
+} from './session-list-sections';
 import { ArchivedSessionsDialog } from './ArchivedSessionsDialog';
 import {
   appRouteUrl,
@@ -212,7 +223,7 @@ function SessionStateIndicator({ session, size = 12 }: { session: Session; size?
   return <span aria-label={sessionStateLabel(session.state, session.interruptIntent, locale)} className={`h-1.5 w-1.5 shrink-0 rounded-full ${stateTone[session.state] ?? 'bg-zinc-400'}`}/>;
 }
 
-const SessionRow = memo(function SessionRow({ session, agent, botName, parentLabel, active, unread, drag, noteOf, adopted = false, showAgentIcon = true, showNodeBadge = false, renameRequest, onSelect, onOpenContextMenu }: { session: Session; agent?: Agent; botName?: string; /** 侧边会话的父会话显示名，供 hover 卡片点出来处。 */ parentLabel?: string; active: boolean; /** 有未查看的新完成/待审批通知时展示柔和轻提示点，点击会话后自动清除。 */ unread?: UnreadSessionNotification; /** 传入即表示这一行可拖拽：项目树里用于排序，时间列表里只用于拖到副屏。 */ drag?: ItemDrag; /** 小猫（主会话）派出或接管的便签会话：行首叠放便签微角标。 */ noteOf?: string; /** 是否由普通会话经小猫接管（纳编）绑定。 */ adopted?: boolean; /** 是否在行首展示 Agent 图标（时间视图展示，项目视图同组会话由分组头承载）。 */ showAgentIcon?: boolean; /** 多节点聚合视图下在远端会话旁展示克制的节点小标。 */ showNodeBadge?: boolean; /** 右键菜单发起改名的请求号。 */ renameRequest?: number; onSelect(sessionId: string): void; onOpenContextMenu(sessionId: string, point: { x: number; y: number }, anchor: HTMLElement): void }) {
+const SessionRow = memo(function SessionRow({ session, agent, botName, parentLabel, active, unread, drag, noteOf, adopted = false, inMainTasksSection = false, showAgentIcon = true, showNodeBadge = false, renameRequest, onSelect, onOpenContextMenu }: { session: Session; agent?: Agent; botName?: string; /** 侧边会话的父会话显示名，供 hover 卡片点出来处。 */ parentLabel?: string; active: boolean; /** 有未查看的新完成/待审批通知时展示柔和轻提示点，点击会话后自动清除。 */ unread?: UnreadSessionNotification; /** 传入即表示这一行可拖拽：项目树里用于排序，时间列表里只用于拖到副屏。 */ drag?: ItemDrag; /** 小猫（主会话）派出或接管的便签会话：行首叠放便签微角标。 */ noteOf?: string; /** 是否由普通会话经小猫接管（纳编）绑定。 */ adopted?: boolean; /** 是否位于「主会话任务」类目内（省略冗余的「侧聊」尾标）。 */ inMainTasksSection?: boolean; /** 是否在行首展示 Agent 图标（时间视图展示，项目视图同组会话由分组头承载）。 */ showAgentIcon?: boolean; /** 多节点聚合视图下在远端会话旁展示克制的节点小标。 */ showNodeBadge?: boolean; /** 右键菜单发起改名的请求号。 */ renameRequest?: number; onSelect(sessionId: string): void; onOpenContextMenu(sessionId: string, point: { x: number; y: number }, anchor: HTMLElement): void }) {
   const locale = useLocale();
   const L = useBi();
   const { shouldBypassEvent } = useContextMenu();
@@ -220,6 +231,7 @@ const SessionRow = memo(function SessionRow({ session, agent, botName, parentLab
   const isOffline = Boolean(isRemote && (session.nodeOffline || session.nodeStale));
   const agentName = agent?.name ?? session.agentId;
   const primary = sessionLabel(session, agent?.name);
+  const suffixTag = resolveSessionSuffixTag(session, { botName, locale, inMainTasksSection });
   const hoverCard = <SessionHoverCard session={session} agentName={agentName} botName={botName} parentLabel={parentLabel} now={new Date()}/>;
   const attention = !isOffline && (busyStates.has(session.state) || session.state === 'failed');
   const unreadDotTone = unread?.kind === 'waiting_approval'
@@ -309,13 +321,17 @@ const SessionRow = memo(function SessionRow({ session, agent, botName, parentLab
     <SessionRowLeadingIcons session={session} agent={agent} noteOf={noteOf} adopted={adopted} showAgentIcon={showAgentIcon} active={active}/>
     {/* 行内不再放任何操作图标：重命名和归档都收进右键/长按菜单，避免 hover 时堆一排按钮。 */}
     <SessionTitleEditor session={session} label={primary} nameClassName="min-w-0 flex-1 truncate text-[14px]" editRequest={renameRequest}/>
-    {(session.source === 'lark' || session.source === 'lark-avatar-reaction') && (
+    {suffixTag && (
       <span
         data-testid={`session-source-badge-${session.id}`}
-        title={session.source === 'lark' ? (botName ? L(`飞书 · ${botName}`, `Lark · ${botName}`) : L('飞书', 'Lark')) : L('飞书表情触发', 'Lark Reaction')}
-        className="max-w-[64px] shrink-0 truncate rounded border border-sky-200/80 bg-sky-50/80 px-1 py-px text-[10px] font-medium leading-[14px] text-sky-700 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300"
+        data-suffix-kind={suffixTag.kind}
+        className={`max-w-[60px] shrink-0 truncate rounded px-1 py-px text-[10px] font-medium leading-[14px] ${
+          suffixTag.tone === 'amber'
+            ? 'border border-amber-200/80 bg-amber-50/90 text-amber-700 dark:border-amber-700/50 dark:bg-amber-950/50 dark:text-amber-300'
+            : 'border border-zinc-200/80 bg-zinc-100/80 text-zinc-500'
+        }`}
       >
-        {session.source === 'lark' ? (botName || L('飞书', 'Lark')) : L('表情', 'Reaction')}
+        {suffixTag.label}
       </span>
     )}
     {showNodeBadge && isRemote && (
@@ -347,6 +363,7 @@ const SessionRow = memo(function SessionRow({ session, agent, botName, parentLab
   && prev.unread === next.unread
   && prev.noteOf === next.noteOf
   && prev.adopted === next.adopted
+  && prev.inMainTasksSection === next.inMainTasksSection
   && prev.showAgentIcon === next.showAgentIcon
   && prev.showNodeBadge === next.showNodeBadge
   && prev.renameRequest === next.renameRequest
@@ -586,6 +603,26 @@ export default function App() {
   const archivedSessionIdSet = useMemo(() => new Set(archivedSessions.map(session => session.id)), [archivedSessions]);
   const workspaceGroups = useMemo(() => groupSessions(visibleSessions, agents.data ?? []), [visibleSessions, agents.data]);
   const { pinned: pinnedSessions, rest: unpinnedSessions } = useMemo(() => splitPinned(visibleSessions, isSessionPinned), [visibleSessions]);
+  const ancestorSessionIds = assistantState.data?.lifecycle?.ancestorSessionIds;
+  // 与 SessionRow 便签归属一致：汇总所有由主会话（或其历代祖先）派出/纳编的任务会话 ID，用于时间视图独立成类目。
+  const mainTaskSessionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const [sessionId, task] of taskBySessionId) {
+      const ownedByMain = !task.ownerSessionId
+        || Boolean(mainSessionId && (task.ownerSessionId === mainSessionId || ancestorSessionIds?.includes(task.ownerSessionId)));
+      if (ownedByMain) ids.add(sessionId);
+    }
+    return ids;
+  }, [taskBySessionId, mainSessionId, ancestorSessionIds]);
+  const timeViewSections = useMemo(
+    () => partitionTimeViewSections(unpinnedSessions, { mainSessionId, ancestorSessionIds, mainTaskSessionIds }),
+    [unpinnedSessions, mainSessionId, ancestorSessionIds, mainTaskSessionIds]
+  );
+  const [rawSectionCollapsed, setRawSectionCollapsed] = useLocalStorageState<SidebarSectionCollapseState>(SIDEBAR_SECTION_COLLAPSE_KEY, { defaultValue: DEFAULT_SIDEBAR_SECTION_COLLAPSED });
+  const sectionCollapsed = useMemo(() => normalizeSidebarSectionCollapsed(rawSectionCollapsed), [rawSectionCollapsed]);
+  const toggleSidebarSection = useMemoizedFn((key: SidebarListSectionKey) => {
+    setRawSectionCollapsed(current => toggleSidebarSectionCollapsed(current, key));
+  });
   // 语义化持久化上次路由：主会话始终记为 `{ kind: 'main' }`，同时自愈任何残留的旧代主会话 / 归档会话记录。
   useEffect(() => {
     if (!urlApplied || !assistantState.isSuccess) return;
@@ -1217,7 +1254,7 @@ export default function App() {
     const normalized = normalizeItemOrder(current);
     return { ...normalized, sessions: { ...normalized.sessions, [key]: moveInList(ids, from, to) } };
   });
-  const renderSessionRow = (session: Session, drag?: ItemDrag, options?: { showAgentIcon?: boolean }) => {
+  const renderSessionRow = (session: Session, drag?: ItemDrag, options?: { showAgentIcon?: boolean; inMainTasksSection?: boolean }) => {
     // 侧边会话的父标题在这儿查好再传下去，卡片自己不去翻会话列表（它只是展示层）。
     // 父会话被归档或不在当前筛选里就查不到，卡片会降级成不带出处。
     const parent = session.sourceId ? sortedSessions.find(item => item.id === session.sourceId) : undefined;
@@ -1242,7 +1279,7 @@ export default function App() {
       : (mainSessionId && !assistantState.isSuccess && isLineageSource(session.sourceId, mainSessionId, ancestorIds) && sideChatParentId(session)
           ? (assistantState.data?.companion?.name ?? L('小猫', 'Kitten'))
           : undefined);
-    return <SessionRow key={session.id} session={session} drag={drag} noteOf={noteOf} adopted={Boolean(boundTask?.adopted)} showAgentIcon={options?.showAgentIcon ?? true} showNodeBadge={hasRemote} agent={findAgentForSession(session)} botName={larkConfig.data?.bots.find(bot => session.sourceId?.startsWith(`${bot.appId}:`))?.name} parentLabel={parent ? sessionLabel(parent, findAgentForSession(parent)?.name) : undefined} active={primarySessionId === session.id || tabs.some(tab => (tab.kind === 'session' || tab.kind === 'side-chat') && tab.sessionId === session.id)} unread={localNotifyPrefs.sidebarUnreadDot ? unreadBySession[session.id] : undefined} renameRequest={renameRequest?.sessionId === session.id ? renameRequest.nonce : undefined} onSelect={selectSession} onOpenContextMenu={handleSessionContextMenu}/>;
+    return <SessionRow key={session.id} session={session} drag={drag} noteOf={noteOf} adopted={Boolean(boundTask?.adopted)} inMainTasksSection={Boolean(options?.inMainTasksSection)} showAgentIcon={options?.showAgentIcon ?? true} showNodeBadge={hasRemote} agent={findAgentForSession(session)} botName={larkConfig.data?.bots.find(bot => session.sourceId?.startsWith(`${bot.appId}:`))?.name} parentLabel={parent ? sessionLabel(parent, findAgentForSession(parent)?.name) : undefined} active={primarySessionId === session.id || tabs.some(tab => (tab.kind === 'session' || tab.kind === 'side-chat') && tab.sessionId === session.id)} unread={localNotifyPrefs.sidebarUnreadDot ? unreadBySession[session.id] : undefined} renameRequest={renameRequest?.sessionId === session.id ? renameRequest.nonce : undefined} onSelect={selectSession} onOpenContextMenu={handleSessionContextMenu}/>;
   };
   const renameSessionMutation = useMutation({
     mutationFn: ({ id, title }: { id: string; title: string }) => api.setSessionTitle(id, title),
@@ -1430,6 +1467,11 @@ export default function App() {
                   primarySession={primarySession}
                   mainSession={resolvedMainSession}
                   mainSessionId={mainSessionId}
+                  ancestorSessionIds={ancestorSessionIds}
+                  mainTaskSessionIds={mainTaskSessionIds}
+                  larkBots={larkConfig.data?.bots}
+                  sectionCollapsed={sectionCollapsed}
+                  onToggleSection={toggleSidebarSection}
                   companionName={assistantState.data?.companion?.name ?? L('团子', 'Kitten')}
                   mainRouteResolving={mainRouteResolving}
                   sidebarGroupingMode={sidebarGroupingMode}
@@ -1618,10 +1660,87 @@ export default function App() {
                       <div className="flex h-7 items-center gap-1 px-2 text-[12px] font-medium text-amber-600"><Pin size={11} className="fill-current"/>{L('置顶', 'Pinned')}</div>
                       {pinnedSessions.map(session => renderSessionRow(session, sessionDrag(session.id)))}
                     </section>}
-                    {groupSessionsByTime(unpinnedSessions, new Date(), locale).map(group => <section key={group.key} className="mb-2">
-                      <div className="flex h-7 items-center px-2 text-[12px] font-medium text-zinc-400">{group.label}</div>
-                      {group.sessions.map(session => renderSessionRow(session, sessionDrag(session.id)))}
-                    </section>)}
+                    {timeViewSections.regular.length > 0 && (() => {
+                      const collapsed = sectionCollapsed.regular;
+                      const busyCount = timeViewSections.regular.filter(s => busyStates.has(s.state)).length;
+                      return (
+                        <section data-testid="sidebar-section-regular" className="mb-2">
+                          <button
+                            type="button"
+                            data-testid="sidebar-section-regular-toggle"
+                            aria-expanded={!collapsed}
+                            onClick={() => toggleSidebarSection('regular')}
+                            className="flex h-7 w-full items-center gap-1.5 rounded-lg px-2 text-left text-[12px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100/70 hover:text-zinc-800"
+                          >
+                            <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${collapsed ? '' : 'rotate-90'}`}/>
+                            <MessageSquare size={12} className="shrink-0 text-zinc-400"/>
+                            <span className="min-w-0 flex-1 truncate">{L('新建会话', 'Conversations')}</span>
+                            {busyCount > 0 && collapsed && <span className="ui-status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>}
+                            <span className="shrink-0 rounded-full bg-zinc-100 px-1.5 py-px text-[11px] tabular-nums text-zinc-500">{timeViewSections.regular.length}</span>
+                          </button>
+                          <Disclosure open={!collapsed}>
+                            <div className="pt-0.5">
+                              {groupSessionsByTime(timeViewSections.regular, new Date(), locale).map(group => <div key={group.key} className="mb-1.5">
+                                <div className="flex h-6 items-center px-2 text-[11.5px] font-medium text-zinc-400">{group.label}</div>
+                                {group.sessions.map(session => renderSessionRow(session, sessionDrag(session.id)))}
+                              </div>)}
+                            </div>
+                          </Disclosure>
+                        </section>
+                      );
+                    })()}
+                    {timeViewSections.mainTasks.length > 0 && (() => {
+                      const collapsed = sectionCollapsed.mainTasks;
+                      const busyCount = timeViewSections.mainTasks.filter(s => busyStates.has(s.state)).length;
+                      return (
+                        <section data-testid="sidebar-section-mainTasks" className="mb-2">
+                          <button
+                            type="button"
+                            data-testid="sidebar-section-mainTasks-toggle"
+                            aria-expanded={!collapsed}
+                            onClick={() => toggleSidebarSection('mainTasks')}
+                            className="flex h-7 w-full items-center gap-1.5 rounded-lg px-2 text-left text-[12px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100/70 hover:text-zinc-900"
+                          >
+                            <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${collapsed ? '' : 'rotate-90'}`}/>
+                            <KittenGlyph size={12} label={L('主会话任务', 'Main Tasks')} className="shrink-0 text-amber-600"/>
+                            <span className="min-w-0 flex-1 truncate">{L('主会话任务', 'Main Tasks')}</span>
+                            {busyCount > 0 && <span className="ui-status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"/>}
+                            <span className="shrink-0 rounded-full bg-zinc-100 px-1.5 py-px text-[11px] tabular-nums text-zinc-500">{timeViewSections.mainTasks.length}</span>
+                          </button>
+                          <Disclosure open={!collapsed}>
+                            <div className="pt-0.5">
+                              {timeViewSections.mainTasks.map(session => renderSessionRow(session, sessionDrag(session.id), { inMainTasksSection: true }))}
+                            </div>
+                          </Disclosure>
+                        </section>
+                      );
+                    })()}
+                    {timeViewSections.machine.length > 0 && (() => {
+                      const collapsed = sectionCollapsed.machine;
+                      const busyCount = timeViewSections.machine.filter(s => busyStates.has(s.state)).length;
+                      return (
+                        <section data-testid="sidebar-section-machine" className="mt-2 border-t border-zinc-200/70 pt-2">
+                          <button
+                            type="button"
+                            data-testid="sidebar-section-machine-toggle"
+                            aria-expanded={!collapsed}
+                            onClick={() => toggleSidebarSection('machine')}
+                            className="flex h-7 w-full items-center gap-1.5 rounded-lg px-2 text-left text-[12px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100/70 hover:text-zinc-800"
+                          >
+                            <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${collapsed ? '' : 'rotate-90'}`}/>
+                            <Bot size={12} className="shrink-0 text-zinc-400"/>
+                            <span className="min-w-0 flex-1 truncate">{L('自动 / 机器会话', 'Automated')}</span>
+                            {busyCount > 0 && <span className="ui-status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>}
+                            <span className="shrink-0 rounded-full bg-zinc-100 px-1.5 py-px text-[11px] tabular-nums text-zinc-500">{timeViewSections.machine.length}</span>
+                          </button>
+                          <Disclosure open={!collapsed}>
+                            <div className="pt-0.5">
+                              {timeViewSections.machine.map(session => renderSessionRow(session, sessionDrag(session.id)))}
+                            </div>
+                          </Disclosure>
+                        </section>
+                      );
+                    })()}
                   </>
                 : orderedProjectGroups.map(workspace => {
                   const collapsed = collapsedWorkspaces.has(workspace.cwd);

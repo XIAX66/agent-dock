@@ -1,8 +1,61 @@
 /** 会话列表标题的最大字符数（按 JS code unit 计，足够中文场景）。 */
 export const SESSION_TITLE_MAX_CHARS = 120;
 
-/** 飞书替身会话的统一短前缀（#146）：取代冗长同质化的 `[当前飞书会话] 名称：xx 类型：私聊 Chat ID: oc_...`。 */
+/**
+ * 飞书替身会话历史短前缀标记（兼容旧导出；#147 起标题主体不再拼前置固定标签，
+ * 来源标识改由列表尾标胶囊承载，让核心内容始终排在最前面）。
+ */
 export const LARK_AVATAR_TITLE_PREFIX = '[AI替身]';
+
+/** 可识别并从标题开头剥离的固定式来源/类型前缀种类。 */
+export type FixedSessionTitlePrefixKind =
+  | 'lark-avatar'
+  | 'lark-group'
+  | 'lark-dm'
+  | 'lark'
+  | 'schedule'
+  | 'alert'
+  | 'reaction'
+  | 'side-chat';
+
+const LEADING_FIXED_TITLE_PREFIX_PATTERNS: ReadonlyArray<{ kind: FixedSessionTitlePrefixKind; pattern: RegExp }> = [
+  { kind: 'lark-avatar', pattern: /^(?:\[(?:AI\s*替身|飞书替身|Lark\s+Avatar)\]|【(?:AI\s*替身|飞书替身)】|(?:AI\s*替身|飞书替身)[：:])\s*/i },
+  { kind: 'lark-group', pattern: /^(?:\[(?:飞书群聊?|Lark\s+Group)\]|【飞书群聊?】|飞书群聊?[：:])\s*/i },
+  { kind: 'lark-dm', pattern: /^(?:\[(?:飞书私聊|Lark\s+DM)\]|【飞书私聊】|飞书私聊[：:])\s*/i },
+  { kind: 'alert', pattern: /^(?:\[(?:飞书告警|正则告警|告警|Lark\s+Alert|Alert)\]|【(?:飞书告警|正则告警|告警)】|(?:飞书告警|正则告警|告警)[：:])\s*/i },
+  { kind: 'lark', pattern: /^(?:\[(?:飞书机器人|飞书|Lark)\]|【(?:飞书机器人|飞书)】)\s*/i },
+  { kind: 'schedule', pattern: /^(?:\[(?:定时任务|定时|Scheduled|Schedule)\]|【(?:定时任务|定时)】|定时任务[：:])\s*/i },
+  { kind: 'reaction', pattern: /^(?:\[(?:表情触发|飞书表情|表情|Lark\s+Reaction|Reaction)\]|【(?:表情触发|飞书表情)】|表情触发[：:])\s*/i },
+  { kind: 'side-chat', pattern: /^(?:\[(?:侧边会话|侧聊|Side\s+Chat|Side\s+Session)\]|【(?:侧边会话|侧聊)】|(?:侧边会话|侧聊)[：:])\s*/i }
+];
+
+/**
+ * 剥离标题开头可能存在的固定式来源/类型前缀（如 `[AI替身]`、`[飞书群]`、`[飞书私聊]`、
+ * `[定时]`、`[告警]`、`[表情触发]`、`[侧聊]`、`侧聊：` 等），仅保留核心主题内容；
+ * 同时返回命中的首个固定前缀种类，便于 UI 作为弱化尾标补展示。
+ * 绝不误伤普通业务前缀（如 `[bug]`、`[AgentDock]`、`【P0告警】`）。
+ */
+export function stripLeadingFixedTitlePrefix(
+  value: string | null | undefined
+): { title: string; prefixKind?: FixedSessionTitlePrefixKind } {
+  let text = (value ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) return { title: '' };
+  let firstKind: FixedSessionTitlePrefixKind | undefined;
+  for (let iter = 0; iter < 4 && text; iter += 1) {
+    let matched = false;
+    for (const entry of LEADING_FIXED_TITLE_PREFIX_PATTERNS) {
+      const m = entry.pattern.exec(text);
+      if (m) {
+        if (!firstKind) firstKind = entry.kind;
+        text = text.slice(m[0].length).trimStart();
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) break;
+  }
+  return firstKind ? { title: text, prefixKind: firstKind } : { title: text };
+}
 
 /**
  * 把一段文本压成一行标题：
@@ -334,7 +387,8 @@ export function isPollutedAgentTitle(
 /**
  * 清洗 Agent 上报的 `agentTitle`：
  * - 先折叠空白并按 `maxChars` 截断；
- * - 若命中注入信封污染特征（含截断协议头与历史脏数据），返回空串以便调用方丢弃并回退到清洗后的首条 prompt。
+ * - 若命中注入信封污染特征（含截断协议头与历史脏数据），返回空串以便调用方丢弃并回退到清洗后的首条 prompt；
+ * - 剥离前导固定式来源/类型前缀（如 `[AI替身]`、`[定时]`、`[飞书群]`、`[侧聊]`），确保核心主题前置。
  */
 export function sanitizeAgentTitle(
   value: string | null | undefined,
@@ -344,13 +398,13 @@ export function sanitizeAgentTitle(
   const flat = summarizeSessionTitle(value, maxChars);
   if (!flat) return '';
   if (isPollutedAgentTitle(value, options)) return '';
-  return flat;
+  const stripped = stripLeadingFixedTitlePrefix(flat).title;
+  return summarizeSessionTitle(stripped, maxChars);
 }
 
 /**
- * 格式化飞书替身会话标题为紧凑的 `[AI替身] + 真实内容`：
- * - 去掉可能重复的 `[AI替身]` 前缀；
- * - 无正文时返回空串（由上层回退到 Agent 名称）。
+ * 清洗飞书替身会话标题（#147）：剥离前导 `[AI替身]` 等固定前缀，只保留干净的核心主题正文；
+ * 来源身份由列表右侧弱化尾标胶囊展示，无正文时返回空串（由上层回退到 Agent 名称）。
  */
 export function formatLarkAvatarTitle(
   content: string | null | undefined,
@@ -358,21 +412,22 @@ export function formatLarkAvatarTitle(
 ): string {
   const flat = (content ?? '').replace(/\s+/g, ' ').trim();
   if (!flat) return '';
-  const body = flat.replace(LEADING_LARK_AVATAR_TAG_RE, '').trim();
+  const body = stripLeadingFixedTitlePrefix(flat).title;
   if (!body) return '';
-  return summarizeSessionTitle(`${LARK_AVATAR_TITLE_PREFIX} ${body}`, maxChars);
+  return summarizeSessionTitle(body, maxChars);
 }
 
 /**
  * 专门把会话首条存储 prompt 清洗并压缩成可读的一行列表/看板标题：
  * - 先剥离已知的前置控制/协议块（如 `[AgentDock 用户询问卡片协议]`、`<agentdock-context>`、`[当前飞书会话]`、`[AI替身]` 等）；
- * - 再折叠空白并按 `maxChars` 截断；
+ * - 再剥离前导固定式来源/类型前缀，折叠空白并按 `maxChars` 截断；
  * - 不会影响显式 `customTitle`（它走 `normalizeSessionTitle`）。
  */
 export function summarizeFirstPromptTitle(prompt: string | null | undefined, maxChars = SESSION_TITLE_MAX_CHARS): string {
   if (!prompt) return '';
   const cleaned = stripLeadingControlEnvelopes(prompt);
-  return summarizeSessionTitle(cleaned, maxChars);
+  const core = stripLeadingFixedTitlePrefix(cleaned).title;
+  return summarizeSessionTitle(core, maxChars);
 }
 
 /**
@@ -392,9 +447,9 @@ export type SessionTitleSource = 'user' | 'agent' | 'prompt';
 /**
  * 按「用户手改的 > 清洗后的 Agent 上报标题 > 首条 prompt 清洗摘要」算出一个会话的展示名。
  *
- * - `customTitle` 永远优先、原样保留，不被污染规则或飞书替身前缀改写；
+ * - `customTitle` 永远优先、原样保留，不被污染规则或固定前缀清洗改写；
  * - `agentTitle` 若被注入信封污染（含历史脏数据与截断协议前缀），自动丢弃并回落到清洗后的 `firstPrompt`；
- * - `source === 'lark-avatar'` 的自动标题统一收敛为 `[AI替身] + 真实内容`（无正文则返回 `undefined`）。
+ * - 所有非用户手改标题统一剥离前导固定前缀（含 `[AI替身]`、`[飞书群]`、`[定时]`、`[侧聊]` 等），核心内容始终前置（无正文则返回 `undefined`）。
  */
 export function resolveSessionTitle(input: {
   customTitle?: string | null;
@@ -404,24 +459,17 @@ export function resolveSessionTitle(input: {
 }): { title: string; source: SessionTitleSource } | undefined {
   const custom = normalizeSessionTitle(input.customTitle);
   if (custom) return { title: custom, source: 'user' };
-  const isLarkAvatar = input.source === 'lark-avatar';
   const agent = sanitizeAgentTitle(input.agentTitle, { firstPrompt: input.firstPrompt });
-  if (agent) {
-    const title = isLarkAvatar ? formatLarkAvatarTitle(agent) : agent;
-    if (title) return { title, source: 'agent' };
-  }
+  if (agent) return { title: agent, source: 'agent' };
   const prompt = summarizeFirstPromptTitle(input.firstPrompt);
-  if (prompt) {
-    const title = isLarkAvatar ? formatLarkAvatarTitle(prompt) : prompt;
-    if (title) return { title, source: 'prompt' };
-  }
+  if (prompt) return { title: prompt, source: 'prompt' };
   return undefined;
 }
 
 /**
  * 统一解析会话在列表、看板等展示面的最终显示标题：
  * - 优先使用 `runtime.listSessions()` / `getSessionWithTitle()` 已算好的非污染 `session.title`；
- * - 若调用方手里只有裸 Session（或携带旧节点缓存的污染 `session.title`），再回退到同一套 `resolveSessionTitle()` 口径；
+ * - 若调用方手里只有裸 Session（或携带旧节点缓存的污染/带固定前缀 `session.title`），自动剥离固定前缀并回退 `resolveSessionTitle()`；
  * - 全部为空时与前端 `sessionLabel()` 对齐，回退到 Agent 名称或 `agentId`。
  */
 export function resolveSessionDisplayTitle(
@@ -436,11 +484,12 @@ export function resolveSessionDisplayTitle(
   options?: { agentName?: string | null; firstPrompt?: string | null }
 ): string {
   const precomputed = normalizeSessionTitle(session.title);
-  if (
-    precomputed
-    && (session.titleSource === 'user' || !isPollutedAgentTitle(precomputed, { firstPrompt: options?.firstPrompt }))
-  ) {
-    return precomputed;
+  if (precomputed) {
+    if (session.titleSource === 'user') return precomputed;
+    if (!isPollutedAgentTitle(precomputed, { firstPrompt: options?.firstPrompt })) {
+      const stripped = stripLeadingFixedTitlePrefix(precomputed).title;
+      if (stripped) return stripped;
+    }
   }
   const resolved = resolveSessionTitle({
     customTitle: session.customTitle,
