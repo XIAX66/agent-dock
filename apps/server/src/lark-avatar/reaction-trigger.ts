@@ -311,18 +311,20 @@ export function evaluateReactionMessageTarget(input: {
 }
 
 /**
- * 计算表情触发独立会话的 sourceId（#104）：
- * - chat（默认）：同群共用 `lark-reaction:${chatId}`
+ * 计算表情触发独立会话的 sourceId（#104 / #159）：
+ * - chat（默认）：同群共用 `lark-reaction:${chatId}`（机器人维度隔离时带 `appId` 前缀）
  * - thread：真话题内按话题复用 `lark-reaction:${chatId}:${threadAnchor}`，主消息流按群复用 `lark-reaction:${chatId}`
  * - message：兼容旧行为 `lark-reaction:${chatId}:${threadId || messageId}`
  */
 export function reactionSessionSourceId(
   message: Pick<LarkReactionMessage, 'chatId' | 'messageId' | 'threadId' | 'rootId' | 'position' | 'chatType'>,
   scope: LarkReactionSessionScope = 'chat',
-  isRealThread?: boolean
+  isRealThread?: boolean,
+  botAppId?: string
 ): string {
+  const prefix = botAppId?.trim() ? `lark-reaction:${botAppId.trim()}:` : 'lark-reaction:';
   if (scope === 'chat') {
-    return `lark-reaction:${message.chatId}`;
+    return `${prefix}${message.chatId}`;
   }
   if (scope === 'thread') {
     const tid = message.threadId?.trim() ?? '';
@@ -333,12 +335,12 @@ export function reactionSessionSourceId(
     );
     if (inThread) {
       const anchor = (distinctThread ? tid : '') || message.rootId?.trim() || message.messageId;
-      return `lark-reaction:${message.chatId}:${anchor}`;
+      return `${prefix}${message.chatId}:${anchor}`;
     }
-    return `lark-reaction:${message.chatId}`;
+    return `${prefix}${message.chatId}`;
   }
   const scopeId = message.threadId || message.messageId;
-  return `lark-reaction:${message.chatId}:${scopeId}`;
+  return `${prefix}${message.chatId}:${scopeId}`;
 }
 
 const clip = (value: string, limit: number): string =>

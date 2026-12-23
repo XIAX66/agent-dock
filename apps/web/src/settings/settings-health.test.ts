@@ -433,4 +433,104 @@ describe('evaluateSettingsHealth (CHK-01 ~ CHK-08)', () => {
       }
     }
   });
+
+  it('evaluates per-bot reactionTrigger health (CHK-02/CHK-03/CHK-05) with listener-pipeline links and zero CJK in en-US (#159)', () => {
+    const botBaseTrigger = {
+      enabled: true,
+      emojis: ['HEART'],
+      route: 'independent' as const,
+      replyEnabled: true,
+      replyMode: 'reply' as const,
+      ignoreBots: true,
+      targetScope: 'all_messages' as const,
+      directed: true,
+      multiBotMode: 'ask' as const,
+      sessionScope: 'chat' as const
+    };
+
+    // 1. Healthy per-bot reactionTrigger (even when legacy avatar config is absent)
+    const healthy = evaluateSettingsHealth({
+      agents: [makeAgent()],
+      larkConfig: {
+        bots: [makeBot({ appId: 'cli_a', name: 'Bot A', listening: true, reactionTrigger: botBaseTrigger })],
+        listeningDisabled: false
+      },
+      larkAvatarConfig: null,
+      mainSessionId: 'ses_main',
+      llm: { configured: true },
+      locale: 'en-US'
+    });
+    expect(healthy.checks.find(c => c.id === 'CHK-02')?.status).toBe('ok');
+    expect(healthy.checks.find(c => c.id === 'CHK-05')?.status).toBe('ok');
+
+    // 2. Offline bot with reactionTrigger enabled -> CHK-02 blocker pointing to listener-pipeline
+    const offline = evaluateSettingsHealth({
+      agents: [makeAgent()],
+      larkConfig: {
+        bots: [makeBot({ appId: 'cli_offline', name: 'Offline Bot', listening: false, reactionTrigger: botBaseTrigger })],
+        listeningDisabled: false
+      },
+      larkAvatarConfig: null,
+      mainSessionId: 'ses_main',
+      llm: { configured: true },
+      locale: 'en-US'
+    });
+    const offlineChk02 = offline.blockers.find(b => b.id === 'CHK-02');
+    expect(offlineChk02?.primaryAction.target).toMatchObject({
+      category: 'lark',
+      subTab: 'listener-pipeline',
+      fieldAnchor: 'lark-listener-pipeline'
+    });
+
+    // 3. Bot with reactionTrigger enabled but reactionResponseEnabled=false -> CHK-02 blocker
+    const reactionOff = evaluateSettingsHealth({
+      agents: [makeAgent()],
+      larkConfig: {
+        bots: [makeBot({ appId: 'cli_no_rx', name: 'NoRx Bot', listening: true, reactionResponseEnabled: false, reactionTrigger: botBaseTrigger })],
+        listeningDisabled: false
+      },
+      larkAvatarConfig: null,
+      mainSessionId: 'ses_main',
+      llm: { configured: true },
+      locale: 'en-US'
+    });
+    expect(reactionOff.blockers.find(b => b.id === 'CHK-02')?.primaryAction.target?.fieldAnchor).toBe('lark-reaction-confirmation');
+
+    // 4. Bot with reactionTrigger route='main' and no mainSessionId -> CHK-03 blocker, replyEnabled=false -> CHK-05 warn
+    const mainAndReply = evaluateSettingsHealth({
+      agents: [makeAgent()],
+      larkConfig: {
+        bots: [
+          makeBot({
+            appId: 'cli_main_rx',
+            name: 'MainRx Bot',
+            listening: true,
+            reactionTrigger: { ...botBaseTrigger, route: 'main', replyEnabled: false }
+          })
+        ],
+        listeningDisabled: false
+      },
+      larkAvatarConfig: null,
+      mainSessionId: null,
+      llm: { configured: true },
+      locale: 'en-US'
+    });
+    expect(mainAndReply.blockers.find(b => b.id === 'CHK-03')).toBeDefined();
+    expect(mainAndReply.warnings.find(w => w.id === 'CHK-05')?.primaryAction.target).toMatchObject({
+      category: 'lark',
+      subTab: 'reaction-trigger',
+      itemId: 'cli_main_rx',
+      fieldAnchor: 'reaction-reply-enabled'
+    });
+
+    const CJK_RE = /[\u4e00-\u9fff]/;
+    for (const r of [healthy, offline, reactionOff, mainAndReply]) {
+      for (const issue of r.issues) {
+        expect(CJK_RE.test(`${issue.title}${issue.description}${issue.primaryAction.label}${issue.secondaryAction?.label ?? ''}`)).toBe(false);
+      }
+      for (const check of r.checks) {
+        expect(CJK_RE.test(`${check.label}${check.summary}`)).toBe(false);
+      }
+    }
+  });
 });

@@ -45,21 +45,33 @@ import {
 } from './auth.js';
 import {
   ackLarkGroupToolsMigrationNotice,
+  applyReactionTriggerToBots,
   defaultHighRiskPattern,
   defaultLarkGroupToolsAllowSend,
   defaultLarkGroupToolsEnabled,
   deleteLarkConfig,
   migrateLarkGroupToolsDefaultOn,
+  migrateLarkReactionTriggerConfig,
   normalizeLarkTurnSyncConfig,
   publicLarkConfigs,
   readLarkConfig,
   readLarkConfigs,
   readLarkGroupToolsMigrationNotice,
+  readLarkReactionTriggerMigrationState,
+  readReactionTriggerAuditLog,
+  recordReactionTriggerAudit,
+  resolveEffectiveBotReactionTriggerConfig,
   saveLarkConfig,
+  toReactionTriggerSettings,
+  updateBotReactionTrigger,
+  type LarkBotReactionTriggerConfigInput,
   type LarkTurnSyncConfigInput,
   type SaveLarkConfigInput,
   type StoredLarkConfig
 } from './config.js';
+import { reactionTriggerAuditSummary } from './reaction-trigger-config.js';
+import { handleLarkReactionTriggerCardAction, isLarkReactionTriggerCardAction } from './reaction-trigger-command.js';
+import { matchReactionTriggerEmoji } from '../lark-avatar/reaction-trigger.js';
 import { DEFAULT_POST_CALLBACK_CARD_PATCH_DELAY_MS, LarkLongConnectionListenerPool, LarkMessageCoordinator, larkHandoverChannel, parseLarkReactionEvent, type LarkListenerPool, type LarkMessageEvent, type LarkProjectContext, type LarkReactionEvent } from './listener.js';
 import { LarkProjectBindingService } from './project-binding.js';
 import type { ProjectSummaryService } from '../project-summary/service.js';
@@ -103,6 +115,7 @@ import type {
   LarkAvatarService,
   LarkReactionBindingState,
   LarkReactionBotCoverage,
+  LarkReactionBotRuntimeContext,
   LarkReactionPort,
   LarkReactionSourceStatus
 } from '../lark-avatar/service.js';
@@ -790,6 +803,26 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
         ...(options.projectSummaries ? { summaries: options.projectSummaries } : {})
       }
     : undefined;
+  const legacyAvatarReactionConfig = () => options.larkAvatar?.publicState()?.config;
+  const isReactionTriggerMigrationCompleted = async () =>
+    Boolean(await readLarkReactionTriggerMigrationState(options.config).catch(() => undefined));
+  const buildBotReactionRuntimeContext = async (targetConfig: StoredLarkConfig): Promise<LarkReactionBotRuntimeContext> => {
+    const migrationCompleted = await isReactionTriggerMigrationCompleted();
+    const resolved = resolveEffectiveBotReactionTriggerConfig(targetConfig, legacyAvatarReactionConfig(), {
+      migrationCompleted
+    });
+    return {
+      appId: targetConfig.appId,
+      ...(targetConfig.defaultAgentId ? { agentId: targetConfig.defaultAgentId } : {}),
+      ...(targetConfig.workspace ? { workspace: targetConfig.workspace } : {}),
+      ...(targetConfig.defaultModel ? { model: targetConfig.defaultModel } : {}),
+      ...(targetConfig.defaultReasoningEffort ? { reasoningEffort: targetConfig.defaultReasoningEffort } : {}),
+      replyEnabled: resolved.config.replyEnabled,
+      replyMode: resolved.config.replyMode,
+      sessionScope: resolved.config.sessionScope,
+      sourceMode: resolved.source === 'legacy_fallback' ? 'legacy' : 'bot'
+    };
+  };
   const listener = options.listener ?? new LarkLongConnectionListenerPool(app.log, {
     runtime: options.runtime,
     cardMappings: options.cardMappings,
@@ -811,6 +844,13 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
     } : {}),
     ...(resolveMainSession ? { resolveMainSession } : {}),
     ...(projectContext ? { projectContext } : {}),
+    reactionTriggerContext: {
+      getLegacyAvatarConfig: legacyAvatarReactionConfig,
+      onConfigsUpdated: async updatedConfigs => {
+        if (!listeningDisabled) await syncListeners(updatedConfigs);
+        await options.larkAvatar?.refreshReactionSourceStatus();
+      }
+    },
     env,
     fetcher,
     peerBotAuthorized: (appId, chatId, senderOpenId) => options.agentTools?.isConfiguredPeer(appId, chatId, senderOpenId) ?? Promise.resolve(false),
@@ -819,43 +859,62 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       if (!options.larkAvatar) return;
       try {
         const allConfigs = await readLarkConfigs(options.config).catch(() => [config]);
-        const boundBotAppIds = options.larkAvatar.publicState()?.config.reactionTriggerBotAppIds ?? [];
+        const latestCurrent = allConfigs.find(item => item.appId === config.appId) ?? config;
+        const legacyConfig = legacyAvatarReactionConfig();
+        const migrationCompleted = await isReactionTriggerMigrationCompleted();
+        const currentResolved = resolveEffectiveBotReactionTriggerConfig(latestCurrent, legacyConfig, {
+          migrationCompleted
+        });
+        const currentSettings = toReactionTriggerSettings(currentResolved.config);
         const activeSet = new Set(listener.activeAppIds);
         const activeConfigs = allConfigs.filter(item =>
           (activeSet.size === 0 ? item.listening : activeSet.has(item.appId))
           && item.reactionResponseEnabled !== false
         );
-        const eligibleConfigs = boundBotAppIds.length > 0
-          ? activeConfigs.filter(item => boundBotAppIds.includes(item.appId))
-          : activeConfigs;
+        // 仅将「自身已开启表情触发且触发表情列表命中本次 emojiType」的在线机器人纳入候选仲裁集合，
+        // 不同机器人配置不同触发表情时互不阻塞、零仲裁延迟（Issue #159）。
+        const eligibleConfigs = activeConfigs.filter(item => {
+          const itemResolved = resolveEffectiveBotReactionTriggerConfig(item, legacyConfig, {
+            migrationCompleted
+          });
+          if (!itemResolved.config.enabled) return false;
+          const itemSettings = toReactionTriggerSettings(itemResolved.config);
+          return Boolean(matchReactionTriggerEmoji(event.emojiType, itemSettings));
+        });
         const eligibleBotAppIds = [...new Set(eligibleConfigs.map(item => item.appId))];
-        const botPriorityOrder = boundBotAppIds.length > 0
-          ? [...boundBotAppIds, ...allConfigs.map(item => item.appId)]
-          : allConfigs.map(item => item.appId);
+        const botPriorityOrder = allConfigs.map(item => item.appId);
         const knownBotIds = new Set<string>();
         for (const item of allConfigs) {
           knownBotIds.add(item.appId);
           const openId = listener.botOpenIdFor?.(item.appId);
           if (openId) knownBotIds.add(openId);
         }
-        const botOpenId = listener.botOpenIdFor?.(config.appId);
-        const avatarService = await resolveService(undefined, config.appId);
+        const botOpenId = listener.botOpenIdFor?.(latestCurrent.appId);
+        const avatarService = await resolveService(undefined, latestCurrent.appId);
         const port = avatarReactionPort(
           avatarService,
           options.larkAvatar,
           app.log,
-          options.config ? async () => Boolean(await readLarkConfig(options.config, config.appId)) : undefined
+          options.config ? async () => Boolean(await readLarkConfig(options.config, latestCurrent.appId)) : undefined
         );
         await options.larkAvatar.handleReaction(event, port, {
-          appId: config.appId,
-          botName: config.name ?? config.appId,
+          appId: latestCurrent.appId,
+          botName: latestCurrent.name ?? latestCurrent.appId,
           ...(botOpenId ? { botOpenId } : {}),
           eligibleBotAppIds,
           botPriorityOrder,
           knownBotIds,
+          botSettings: currentSettings,
+          botRuntime: {
+            ...(latestCurrent.defaultAgentId ? { agentId: latestCurrent.defaultAgentId } : {}),
+            ...(latestCurrent.workspace ? { workspace: latestCurrent.workspace } : {}),
+            ...(latestCurrent.defaultModel ? { model: latestCurrent.defaultModel } : {}),
+            ...(latestCurrent.defaultReasoningEffort ? { reasoningEffort: latestCurrent.defaultReasoningEffort } : {})
+          },
+          sourceMode: currentResolved.source === 'legacy_fallback' ? 'legacy' : 'bot',
           // reaction 与消息入口共用同一套机器人白名单；未授权时只落一条 ignored 账本，不派发。
           authorizeOperator: (operatorId, operatorType, operatorIdentity) => isLarkOperatorAllowed({
-            config,
+            config: latestCurrent,
             ...(operatorId ? { operatorOpenId: operatorId } : {}),
             ...(operatorType ? { operatorType } : {}),
             ...(operatorIdentity ? { operatorIdentity } : {}),
@@ -868,7 +927,7 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
         app.log.warn({ error, messageId: event.messageId, appId: config.appId }, 'AI 替身处理飞书表情事件失败');
       }
     },
-    onCardAction: async (value, operatorOpenId, config) => {
+    onCardAction: async (value, operatorOpenId, config, context) => {
       if (options.taskRecovery && isTaskRecoveryCardAction(value)) {
         const botService = await resolveService(undefined, config.appId);
         const allowed = await authorizeCardOperator({
@@ -890,6 +949,44 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
           ...(operatorName ? { operatorName } : {}),
           ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {})
         });
+      }
+      // 飞书内轻量表情触发快捷设置卡片回调（Issue #159）：先判 action 再查库，不影响其他卡片回调
+      {
+        let rawActionValue: unknown = value;
+        if (typeof rawActionValue === 'string') {
+          try { rawActionValue = JSON.parse(rawActionValue); } catch { rawActionValue = undefined; }
+        }
+        const actionName = rawActionValue && typeof rawActionValue === 'object'
+          ? (rawActionValue as Record<string, unknown>).action
+          : undefined;
+        if (isLarkReactionTriggerCardAction(actionName)) {
+          const latestBotConfig = (options.config
+            ? await readLarkConfig(options.config, config.appId).catch(() => undefined)
+            : undefined) ?? config;
+          const botService = await resolveService(undefined, latestBotConfig.appId).catch(() => undefined);
+          const reactionCardResult = await handleLarkReactionTriggerCardAction({
+            value: rawActionValue,
+            ...(operatorOpenId ? { operatorOpenId } : {}),
+            config: latestBotConfig,
+            ...(context?.formValue ? { formValue: context.formValue } : {}),
+            ...(context?.openChatId ? { chatId: context.openChatId } : {}),
+            repository: options.config,
+            legacyAvatarConfig: legacyAvatarReactionConfig(),
+            service: botService,
+            log: app.log
+          });
+          if (reactionCardResult) {
+            if (reactionCardResult.updatedConfigs) {
+              if (!listeningDisabled) await syncListeners(reactionCardResult.updatedConfigs);
+              await options.larkAvatar?.refreshReactionSourceStatus();
+            }
+            return {
+              type: reactionCardResult.type,
+              content: reactionCardResult.content,
+              ...(reactionCardResult.card ? { card: ensureLarkCardUpdateMulti(reactionCardResult.card) } : {})
+            };
+          }
+        }
       }
       if (!options.larkAvatar) return undefined;
       const avatarService = await resolveService(undefined, config.appId);
@@ -914,6 +1011,11 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
             app.log,
             options.config ? async () => Boolean(await readLarkConfig(options.config, targetAppId)) : undefined
           );
+        },
+        resolveBotContext: async targetAppId => {
+          const targetConfig = await readLarkConfig(options.config, targetAppId);
+          if (!targetConfig) return undefined;
+          return buildBotReactionRuntimeContext(targetConfig);
         },
         authorize: () => authorizeCardOperator({
           config,
@@ -1007,6 +1109,16 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       '已一次性默认开启存量飞书机器人的 Agent 群协作工具'
     );
   }
+  const reactionTriggerMigration = await migrateLarkReactionTriggerConfig(
+    options.config,
+    legacyAvatarReactionConfig()
+  );
+  if (reactionTriggerMigration.migrated) {
+    app.log.info(
+      { migratedAppIds: reactionTriggerMigration.migratedAppIds, migratedNames: reactionTriggerMigration.migratedNames },
+      '已一次性将旧版全局表情触发策略迁移至对应飞书机器人维度'
+    );
+  }
   const initialConfigs = await readLarkConfigs(options.config);
   if (!listeningDisabled) await syncListeners(initialConfigs);
   const reactionSourceStatus = async (): Promise<LarkReactionSourceStatus> => {
@@ -1014,23 +1126,46 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
     const activeAppIds = listener.activeAppIds;
     const activeSet = new Set(activeAppIds);
     const avatarState = options.larkAvatar?.publicState();
-    const boundBotAppIds = avatarState?.config.reactionTriggerBotAppIds ?? [];
-    const boundSet = new Set(boundBotAppIds);
-    const shouldInspectCoverage = Boolean(avatarState?.config.reactionTriggerEnabled && !listeningDisabled);
+    const legacyConfig = avatarState?.config;
+    const migrationCompleted = await isReactionTriggerMigrationCompleted();
+    const resolvedByAppId = new Map(
+      configs.map(config => [
+        config.appId,
+        resolveEffectiveBotReactionTriggerConfig(config, legacyConfig, { migrationCompleted })
+      ])
+    );
+    const hasAnyTriggerEnabled = configs.some(config => resolvedByAppId.get(config.appId)?.config.enabled === true);
+    const shouldInspectCoverage = Boolean(!listeningDisabled && (hasAnyTriggerEnabled || configs.some(config => config.listening)));
 
     const bots: LarkReactionBotCoverage[] = await Promise.all(configs.map(async config => {
-      const bound = boundSet.size > 0 ? boundSet.has(config.appId) : config.listening;
+      const resolved = resolvedByAppId.get(config.appId)!;
+      const triggerCfg = resolved.config;
       const activeListening = activeSet.has(config.appId);
       const reactionResponseEnabled = config.reactionResponseEnabled !== false;
+      const wsState: LarkReactionBotCoverage['wsState'] = listeningDisabled
+        ? 'disabled'
+        : activeListening
+          ? 'online'
+          : config.listening
+            ? 'connecting'
+            : 'offline';
+      const botLastEvent = options.larkAvatar?.lastReactionEventForBot?.(config.appId);
       const entry: LarkReactionBotCoverage = {
         appId: config.appId,
         name: config.name ?? config.appId,
         listening: config.listening,
         activeListening,
         reactionResponseEnabled,
-        bound
+        reactionTriggerEnabled: triggerCfg.enabled,
+        reactionTriggerEmojis: [...triggerCfg.emojis],
+        reactionTriggerRoute: triggerCfg.route,
+        reactionReplyEnabled: triggerCfg.replyEnabled,
+        reactionTriggerSource: resolved.source,
+        wsState,
+        ...(botLastEvent ? { lastEvent: botLastEvent } : {}),
+        bound: triggerCfg.enabled && config.listening
       };
-      if (shouldInspectCoverage && (bound || activeListening)) {
+      if (shouldInspectCoverage && (triggerCfg.enabled || config.listening || activeListening)) {
         try {
           const botService = await resolveService(undefined, config.appId);
           const listed = await chatCache.list(config.appId, botService, { all: true });
@@ -1043,19 +1178,28 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
           entry.chatListError = error instanceof Error ? error.message : String(error);
         }
       }
+      const permissionDenied = Boolean(
+        (entry.chatListError && /permission|forbidden|403|99991672|99991663|no_permission/i.test(entry.chatListError))
+        || botLastEvent?.outcome === 'failed:permission_denied'
+      );
+      entry.permissionState = permissionDenied
+        ? 'permission_denied'
+        : (activeListening && reactionResponseEnabled && typeof entry.chatCount === 'number'
+            ? 'ready'
+            : 'unknown');
       return entry;
     }));
+
+    const triggerEnabledBots = bots.filter(bot => bot.reactionTriggerEnabled === true);
+    const boundBotAppIds = triggerEnabledBots.map(bot => bot.appId);
 
     let bindingState: LarkReactionBindingState;
     if (configs.length === 0) {
       bindingState = 'no_bot';
-    } else if (boundBotAppIds.length > 0) {
-      const matched = bots.filter(bot => boundSet.has(bot.appId));
-      if (matched.length === 0) {
-        bindingState = 'bound_missing';
-      } else if (matched.some(bot => bot.activeListening && bot.reactionResponseEnabled)) {
+    } else if (triggerEnabledBots.length > 0) {
+      if (triggerEnabledBots.some(bot => bot.activeListening && bot.reactionResponseEnabled)) {
         bindingState = 'bound_ready';
-      } else if (matched.some(bot => bot.activeListening && !bot.reactionResponseEnabled)) {
+      } else if (triggerEnabledBots.some(bot => bot.activeListening && !bot.reactionResponseEnabled)) {
         bindingState = 'bound_reaction_disabled';
       } else {
         bindingState = 'bound_offline';
@@ -1068,31 +1212,6 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       else bindingState = 'bound_offline';
     }
 
-    const listenChats = avatarState?.config.listenChats ?? [];
-    const effectiveBots = bots.filter(bot =>
-      (boundSet.size > 0 ? boundSet.has(bot.appId) : bot.activeListening)
-      && bot.chatCount !== undefined
-    );
-    let uncoveredListenChats: Array<{ chatId: string; name?: string }> | undefined;
-    if (listenChats.length > 0 && effectiveBots.length > 0) {
-      const coveredOpenChatIds = new Set<string>();
-      for (const bot of effectiveBots) {
-        for (const chat of bot.chats ?? []) coveredOpenChatIds.add(chat.chatId);
-      }
-      const totalChats = effectiveBots.reduce((sum, bot) => sum + (bot.chatCount ?? 0), 0);
-      const missing: Array<{ chatId: string; name?: string }> = [];
-      for (const rawId of listenChats) {
-        const chatId = rawId.trim();
-        if (!chatId) continue;
-        if (chatId.startsWith('oc_')) {
-          if (!coveredOpenChatIds.has(chatId)) missing.push({ chatId });
-        } else if (totalChats === 0) {
-          missing.push({ chatId });
-        }
-      }
-      if (missing.length > 0) uncoveredListenChats = missing;
-    }
-
     return {
       botConfigured: configs.length > 0,
       botEnabled: configs.filter(config => config.listening).length,
@@ -1100,22 +1219,27 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       listenerActive: listener.listening,
       activeAppIds,
       listenerDisabled: listeningDisabled,
-      boundBotAppIds: [...boundBotAppIds],
+      boundBotAppIds,
       bindingState,
-      bots,
-      ...(uncoveredListenChats ? { uncoveredListenChats } : {})
+      bots
     };
   };
   options.larkAvatar?.setReactionSourceStatusProvider(reactionSourceStatus);
-  if (options.larkAvatar?.publicState()?.config.reactionTriggerEnabled) {
+  const initialMigrationCompleted = await isReactionTriggerMigrationCompleted();
+  const anyInitialReactionEnabled = initialConfigs.some(config =>
+    resolveEffectiveBotReactionTriggerConfig(config, legacyAvatarReactionConfig(), {
+      migrationCompleted: initialMigrationCompleted
+    }).config.enabled
+  );
+  if (anyInitialReactionEnabled || options.larkAvatar?.publicState()?.config.reactionTriggerEnabled) {
     const source = await reactionSourceStatus();
-    options.larkAvatar.setReactionSourceStatus(source);
+    options.larkAvatar?.setReactionSourceStatus(source);
     if (source.listenerDisabled || !source.botConfigured) {
       app.log.warn({
         listenerDisabled: source.listenerDisabled,
         botConfigured: source.botConfigured,
         activeAppIds: source.activeAppIds
-      }, 'AI 替身已启用表情触发，但飞书机器人 reaction 事件通道未就绪');
+      }, '已启用飞书表情触发，但飞书机器人 reaction 事件通道未就绪');
     }
   }
   const fallbackCoordinators = new Map<string, LarkMessageCoordinator>();
@@ -1680,12 +1804,109 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
 
   await registerLarkAgentToolRoutes(app, options.agentTools);
 
-  app.get('/api/lark/status', async () => ({ ...larkConfigurationStatus(env, await storedBot()), configuredBots: (await readLarkConfigs(options.config)).length, listening: listener.listening, activeAppIds: listener.activeAppIds, listeningDisabled }));
-  app.get('/api/lark/config', async () => publicLarkConfigs(await readLarkConfigs(options.config), {
+  const buildPublicLarkConfigs = async (
+    configs: StoredLarkConfig[],
+    extras: { includeGroupToolsNotice?: boolean } = {}
+  ) => publicLarkConfigs(configs, {
     activeAppIds: listener.activeAppIds,
     listeningDisabled,
-    groupToolsMigrationNotice: await readLarkGroupToolsMigrationNotice(options.config)
+    ...(extras.includeGroupToolsNotice ? { groupToolsMigrationNotice: await readLarkGroupToolsMigrationNotice(options.config) } : {}),
+    legacyAvatarReactionConfig: legacyAvatarReactionConfig(),
+    reactionTriggerMigrationCompleted: await isReactionTriggerMigrationCompleted()
+  });
+
+  app.get('/api/lark/status', async () => ({ ...larkConfigurationStatus(env, await storedBot()), configuredBots: (await readLarkConfigs(options.config)).length, listening: listener.listening, activeAppIds: listener.activeAppIds, listeningDisabled }));
+  app.get('/api/lark/config', async () => buildPublicLarkConfigs(await readLarkConfigs(options.config), { includeGroupToolsNotice: true }));
+
+  /** 机器人维度表情触发配置保存入口（Issue #159）：只更新指定机器人，不影响其他机器人。 */
+  app.put<{ Params: { appId: string }; Body: LarkBotReactionTriggerConfigInput }>('/api/lark/bots/:appId/reaction-trigger', larkErrors(async request => {
+    const appId = request.params.appId?.trim();
+    if (!appId) throw new LarkServiceError('INVALID_LARK_CONFIG', 'appId is required', 400);
+    const migrationCompleted = await isReactionTriggerMigrationCompleted();
+    const updated = await updateBotReactionTrigger(options.config, appId, request.body ?? {}, {
+      legacyAvatarConfig: legacyAvatarReactionConfig(),
+      migrationCompleted
+    });
+    await recordReactionTriggerAudit(options.config, {
+      appId,
+      botName: updated.bot.name ?? appId,
+      adminRole: 'web',
+      channel: 'web_api',
+      action: 'web_update',
+      outcome: 'applied',
+      before: reactionTriggerAuditSummary(updated.before),
+      after: reactionTriggerAuditSummary(updated.after)
+    });
+    if (!listeningDisabled) await syncListeners(updated.configs);
+    await options.larkAvatar?.refreshReactionSourceStatus();
+    const collection = await buildPublicLarkConfigs(updated.configs);
+    const bot = collection.bots.find(item => item.appId === appId);
+    return { ok: true, bot, config: collection };
   }));
+
+  /** 批量动作：将当前机器人（或显式配置）的表情触发设置复制应用到全部或指定机器人（Issue #159）。 */
+  app.post<{ Body: { sourceAppId?: string; reactionTrigger?: LarkBotReactionTriggerConfigInput; targetAppIds?: string[] } }>('/api/lark/reaction-trigger/apply-all', larkErrors(async request => {
+    const body = request.body ?? {};
+    const migrationCompleted = await isReactionTriggerMigrationCompleted();
+    const applied = await applyReactionTriggerToBots(options.config, {
+      ...(body.sourceAppId?.trim() ? { sourceAppId: body.sourceAppId.trim() } : {}),
+      ...(body.reactionTrigger !== undefined ? { reactionTrigger: body.reactionTrigger } : {}),
+      ...(Array.isArray(body.targetAppIds) ? { targetAppIds: body.targetAppIds } : {}),
+      legacyAvatarConfig: legacyAvatarReactionConfig(),
+      migrationCompleted
+    });
+    await recordReactionTriggerAudit(options.config, {
+      appId: body.sourceAppId?.trim() || applied.updatedAppIds[0] || 'all',
+      adminRole: 'web',
+      channel: 'web_api',
+      action: 'web_apply_all',
+      outcome: 'applied',
+      detail: `updated=${applied.updatedAppIds.join(',')}`,
+      after: reactionTriggerAuditSummary(applied.appliedConfig)
+    });
+    if (!listeningDisabled) await syncListeners(applied.configs);
+    await options.larkAvatar?.refreshReactionSourceStatus();
+    const collection = await buildPublicLarkConfigs(applied.configs);
+    return { ok: true, updatedAppIds: applied.updatedAppIds, appliedConfig: applied.appliedConfig, config: collection };
+  }));
+
+  /** 独立监听链路面板一键恢复监听/开启表情回应/刷新群覆盖（Issue #159）。 */
+  app.post<{ Params: { appId: string }; Body: { enableListening?: boolean; enableReactionResponse?: boolean; listening?: boolean } }>('/api/lark/bots/:appId/listener/recover', larkErrors(async request => {
+    const appId = request.params.appId?.trim();
+    if (!appId) throw new LarkServiceError('INVALID_LARK_CONFIG', 'appId is required', 400);
+    if (listeningDisabled) {
+      throw new LarkServiceError('LARK_LISTENING_DISABLED', '当前实例启用了 AGENTDOCK_DISABLE_LARK_LISTENER，无法恢复机器人监听', 409);
+    }
+    const existing = await readLarkConfig(options.config, appId);
+    if (!existing) throw new LarkServiceError('LARK_BOT_NOT_FOUND', `Unknown Lark bot: ${appId}`, 404);
+    const body = request.body ?? {};
+    const desiredListening = typeof body.listening === 'boolean'
+      ? body.listening
+      : body.enableListening !== false;
+    const enableReactionResponse = body.enableReactionResponse === true;
+    const needsSave = existing.listening !== desiredListening
+      || (enableReactionResponse && existing.reactionResponseEnabled === false);
+    const configs = needsSave
+      ? await saveLarkConfig(options.config, options.agents, {
+          originalAppId: existing.appId,
+          listening: desiredListening,
+          ...(enableReactionResponse ? { reactionResponseEnabled: true } : {})
+        })
+      : await readLarkConfigs(options.config);
+    chatCache.invalidate(appId);
+    await syncListeners(configs);
+    const source = await reactionSourceStatus();
+    options.larkAvatar?.setReactionSourceStatus(source);
+    const collection = await buildPublicLarkConfigs(configs);
+    return { ok: true, appId, config: collection, source };
+  }));
+
+  /** 读取表情触发配置变更审计记录（用于排障与审计核验）。 */
+  app.get<{ Querystring: { limit?: string } }>('/api/lark/reaction-trigger/audit', async request => {
+    const requested = Number(request.query.limit);
+    const limit = Number.isFinite(requested) ? Math.min(100, Math.max(1, Math.floor(requested))) : 30;
+    return { entries: await readReactionTriggerAuditLog(options.config, limit) };
+  });
   app.post<{ Body: { id?: string } }>('/api/lark/config/group-tools-migration-notice/ack', async (request, reply) => {
     const id = request.body?.id?.trim();
     if (!id) return reply.code(400).send({ error: { code: 'INVALID_NOTICE_ID', message: 'id is required' } });
@@ -2130,7 +2351,8 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       clearFallbackCoordinator(input.originalAppId || input.appId);
       if (!listeningDisabled) await syncListeners(saved);
       if (!options.service) service = undefined;
-      return publicLarkConfigs(saved, { activeAppIds: listener.activeAppIds, listeningDisabled });
+      await options.larkAvatar?.refreshReactionSourceStatus();
+      return buildPublicLarkConfigs(saved);
     } catch (error) {
       if (error instanceof LarkServiceError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } });
       throw error;
@@ -2143,7 +2365,8 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       clearFallbackCoordinator(request.params.appId);
       if (!listeningDisabled) await syncListeners(saved);
       if (!options.service) service = undefined;
-      return publicLarkConfigs(saved, { activeAppIds: listener.activeAppIds, listeningDisabled });
+      await options.larkAvatar?.refreshReactionSourceStatus();
+      return buildPublicLarkConfigs(saved);
     } catch (error) {
       if (error instanceof LarkServiceError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } });
       throw error;

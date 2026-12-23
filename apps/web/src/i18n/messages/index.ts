@@ -166,7 +166,7 @@ export const webZhCN = {
 
   'settings.cat.lark.label': '飞书机器人',
   'settings.cat.lark.mobile': '飞书机器人',
-  'settings.cat.lark.desc': '配置飞书自建应用、长连接监听、白名单、门禁与全局表情触发任务',
+  'settings.cat.lark.desc': '配置飞书自建应用、长连接监听、白名单、门禁、机器人表情触发与监听链路',
   'settings.cat.lark-avatar.label': 'AI 飞书分身',
   'settings.cat.lark-avatar.mobile': '飞书分身',
   'settings.cat.lark-avatar.desc': '用个人飞书扫码收发消息、草稿审核与本人身份回复转发',
@@ -772,7 +772,7 @@ export const webEnUS: Readonly<Record<WebMessageKey, string>> = {
 
   'settings.cat.lark.label': 'Lark Bots',
   'settings.cat.lark.mobile': 'Lark',
-  'settings.cat.lark.desc': 'Configure Lark app bots, long-connections, gates & global emoji triggers',
+  'settings.cat.lark.desc': 'Configure Lark app bots, long-connections, gates, per-bot emoji triggers & listener links',
   'settings.cat.lark-avatar.label': 'Lark Avatar',
   'settings.cat.lark-avatar.mobile': 'Avatar',
   'settings.cat.lark-avatar.desc': 'Personal Lark account QR sync, drafts & reply forwarding',

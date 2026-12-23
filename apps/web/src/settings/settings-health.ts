@@ -127,9 +127,103 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
     });
   }
 
-  // CHK-02: 表情触发依赖至少一个已启用监听（且已绑定/开启表情回应）的飞书机器人长连接 (Issues #101/#103/#143)
-  const boundReactionBotIds = avatarCfg?.reactionTriggerBotAppIds ?? [];
+  // CHK-02: 表情触发依赖机器人自身 WS 长连接与表情回应开启（#159 机器人维度，兼容旧全局回退 #101/#103/#143）
   const allLarkBots = input.larkConfig?.bots ?? [];
+  const hasPerBotReactionConfig = allLarkBots.some(bot => bot.reactionTrigger !== undefined);
+  const perBotEnabledReactions = hasPerBotReactionConfig
+    ? allLarkBots.filter(bot => bot.reactionTrigger?.enabled === true)
+    : [];
+
+  if (hasPerBotReactionConfig) {
+    const offlineReactionBots = perBotEnabledReactions.filter(
+      bot => input.larkConfig?.listeningDisabled || !bot.listening
+    );
+    const reactionOffBots = perBotEnabledReactions.filter(
+      bot => !input.larkConfig?.listeningDisabled && bot.listening && bot.reactionResponseEnabled === false
+    );
+    const readyReactionBots = perBotEnabledReactions.filter(
+      bot => !input.larkConfig?.listeningDisabled && bot.listening && bot.reactionResponseEnabled !== false
+    );
+
+    if (offlineReactionBots.length > 0 || reactionOffBots.length > 0) {
+      const targetBot = reactionOffBots[0] ?? offlineReactionBots[0]!;
+      const isReactionOff = reactionOffBots.length > 0;
+      issues.push({
+        id: 'CHK-02',
+        severity: 'blocker',
+        title: isReactionOff
+          ? L(
+              `机器人「${targetBot.name || targetBot.appId}」开启了表情触发，但关闭了「表情回应」`,
+              `Bot "${targetBot.name || targetBot.appId}" has Emoji Trigger on, but Emoji Reactions off`
+            )
+          : L(
+              `机器人「${targetBot.name || targetBot.appId}」开启了表情触发，但未开启监听`,
+              `Bot "${targetBot.name || targetBot.appId}" has Emoji Trigger on, but listener is offline`
+            ),
+        description: isReactionOff
+          ? L(
+              '该机器人关闭了「表情回应」，入站表情事件会被直接忽略。请到监听链路面板一键开启或进入机器人设置恢复。',
+              'Inbound reactions are ignored while Emoji Reactions is off. Restore it in Listener Links or Bot Settings.'
+            )
+          : L(
+              '该机器人已开启表情触发，但长连接监听未开启或实例已禁用监听，贴表情将无法收到事件。',
+              'Emoji Trigger is enabled on this bot, but its WebSocket listener is offline or disabled.'
+            ),
+        primaryAction: isReactionOff
+          ? {
+              label: L('去开启表情回应', 'Enable Emoji Reactions'),
+              kind: 'navigate',
+              target: {
+                category: 'lark',
+                itemId: targetBot.appId,
+                step: 1,
+                expandAdvancedGroup: 'lark-display-advanced',
+                fieldAnchor: 'lark-reaction-confirmation'
+              }
+            }
+          : {
+              label: L('去监听链路恢复', 'Open Listener Links'),
+              kind: 'navigate',
+              target: {
+                category: 'lark',
+                subTab: 'listener-pipeline',
+                fieldAnchor: 'lark-listener-pipeline'
+              }
+            },
+        secondaryAction: {
+          label: L('调整表情触发规则', 'Edit Emoji Trigger'),
+          kind: 'navigate',
+          target: {
+            category: 'lark',
+            subTab: 'reaction-trigger',
+            itemId: targetBot.appId,
+            fieldAnchor: 'reaction-trigger-enabled'
+          }
+        }
+      });
+      checks.push({
+        id: 'CHK-02',
+        label: L('表情触发事件通道', 'Emoji Trigger event channel'),
+        status: 'blocker',
+        summary: isReactionOff
+          ? L('机器人表情回应已关', 'Bot reactions off')
+          : L('已启触发机器人未在线监听', 'Trigger bot listener offline')
+      });
+    } else {
+      checks.push({
+        id: 'CHK-02',
+        label: L('表情触发事件通道', 'Emoji Trigger event channel'),
+        status: 'ok',
+        summary: perBotEnabledReactions.length > 0
+          ? L(
+              `${readyReactionBots.length} 个机器人已启表情触发且在线`,
+              `${readyReactionBots.length} bot(s) active with Emoji Trigger`
+            )
+          : L('未开启或通道正常', 'Off or channel ready')
+      });
+    }
+  } else {
+  const boundReactionBotIds = avatarCfg?.reactionTriggerBotAppIds ?? [];
   const boundLarkBots = boundReactionBotIds.length > 0
     ? allLarkBots.filter(bot => boundReactionBotIds.includes(bot.appId))
     : enabledLarkBots;
@@ -284,10 +378,13 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
         : L('未开启或通道正常', 'Off or channel ready')
     });
   }
+  }
 
-  // CHK-03: 飞书分身、表情触发或飞书机器人指向主会话，但当前尚未认领主会话 (Issue #104/#143)
+  // CHK-03: 飞书分身、表情触发或飞书机器人指向主会话，但当前尚未认领主会话 (Issue #104/#143/#159)
   const avatarMessagePointsToMain = Boolean(avatarCfg) && avatarCfg!.messageRoute === 'main';
-  const reactionPointsToMain = Boolean(avatarCfg) && avatarCfg!.reactionTriggerEnabled === true && avatarCfg!.reactionTriggerRoute === 'main';
+  const reactionPointsToMain = hasPerBotReactionConfig
+    ? perBotEnabledReactions.some(bot => bot.reactionTrigger?.route === 'main')
+    : Boolean(avatarCfg) && avatarCfg!.reactionTriggerEnabled === true && avatarCfg!.reactionTriggerRoute === 'main';
   const avatarOrReactionPointsToMain = avatarMessagePointsToMain || reactionPointsToMain;
   const mainRoutedBot = enabledLarkBots.find(bot => bot.sessionRoute === 'main');
   const chk03Fail = (avatarOrReactionPointsToMain || Boolean(mainRoutedBot)) && !input.mainSessionId;
@@ -419,8 +516,16 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
     });
   }
 
-  // CHK-05: 表情触发已开启，但「将结果发回飞书」未开启 (Issue #101/#105)
-  const chk05Warn = Boolean(avatarCfg?.reactionTriggerEnabled) && !avatarCfg?.reactionReplyEnabled;
+  // CHK-05: 表情触发已开启，但「将结果发回飞书」未开启 (Issue #101/#105/#159)
+  const perBotNoReply = hasPerBotReactionConfig
+    ? perBotEnabledReactions.find(bot => !bot.reactionTrigger?.replyEnabled)
+    : undefined;
+  const anyReactionTriggerActive = hasPerBotReactionConfig
+    ? perBotEnabledReactions.length > 0
+    : Boolean(avatarCfg?.reactionTriggerEnabled);
+  const chk05Warn = hasPerBotReactionConfig
+    ? Boolean(perBotNoReply)
+    : Boolean(avatarCfg?.reactionTriggerEnabled) && !avatarCfg?.reactionReplyEnabled;
   if (chk05Warn) {
     issues.push({
       id: 'CHK-05',
@@ -436,6 +541,7 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
         target: {
           category: 'lark',
           subTab: 'reaction-trigger',
+          ...(perBotNoReply ? { itemId: perBotNoReply.appId } : {}),
           fieldAnchor: 'reaction-reply-enabled'
         }
       }
@@ -451,7 +557,7 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
       id: 'CHK-05',
       label: L('表情触发回复回传', 'Emoji Trigger reply forwarding'),
       status: 'ok',
-      summary: avatarCfg?.reactionTriggerEnabled
+      summary: anyReactionTriggerActive
         ? L('已开启发回飞书', 'Replies post back to Lark')
         : L('未开启表情触发', 'Emoji Trigger off')
     });

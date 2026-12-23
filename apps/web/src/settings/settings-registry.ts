@@ -1097,7 +1097,7 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     id: 'lark-bot-reaction-confirmation',
     kind: 'field',
     titleBi: ['飞书机器人表情回应与交互确认范围（#76）', 'Lark Bot Emoji Reactions & Confirmation Scope'],
-    descriptionBi: ['配置收到消息贴表情、机器人消息/交互卡表情确认范围与文字回执（与全局表情触发任务区分）', 'Configure ack reactions, confirmation scope on bot messages/cards, and confirmation replies (separate from global Emoji Trigger)'],
+    descriptionBi: ['配置收到消息贴表情、机器人消息/交互卡表情确认范围与文字回执（与按机器人表情触发任务区分）', 'Configure ack reactions, confirmation scope on bot messages/cards, and confirmation replies (separate from per-bot Emoji Trigger)'],
     breadcrumbBi: ['飞书机器人 › 第 1 步 › 回复风格与过程同步', 'Lark Bots › Step 1 › Display & Reactions'],
     category: 'lark',
     step: 1,
@@ -1109,19 +1109,19 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
   {
     id: 'lark-reaction-trigger',
     kind: 'field',
-    titleBi: ['表情触发任务（给消息贴 OK 等表情自动派活）', 'Emoji Reaction Trigger (Auto-Run Tasks on Emoji)'],
-    descriptionBi: ['在飞书机器人全局策略中开启表情触发，给任意飞书消息贴指定表情即可拉起 AI 处理', 'Enable Emoji Trigger in Lark Bots shared policy to dispatch AI turns on any reacted message'],
+    titleBi: ['表情触发任务（按机器人独立配置，支持飞书内 /reaction 修改）', 'Emoji Reaction Trigger (Per-Bot Rules & In-Lark /reaction)'],
+    descriptionBi: ['按每个飞书机器人独立开启表情触发，配置触发表情、命中路由与结果回发；管理员也可在飞书内发 /reaction 快捷修改', 'Configure per-bot Emoji Trigger rules (toggle, emojis, route, reply back); admins can also edit via /reaction in Lark'],
     breadcrumbBi: ['飞书机器人 › 表情触发', 'Lark Bots › Emoji Trigger'],
     category: 'lark',
     subTab: 'reaction-trigger',
     fieldAnchor: 'reaction-trigger-enabled',
-    keywords: ['表情', '表情触发', '贴表情', 'reaction', 'ok表情', '点赞触发', '派活', 'biaoqing', 'biaoqingchufa', 'tiebiaoqing', 'bq', 'bqcf', 'emoji', 'reactionTriggerEnabled', 'reactionTriggerEmoji', 'reactionTriggerEmojis', 'trigger', '飞书机器人表情']
+    keywords: ['表情', '表情触发', '贴表情', 'reaction', 'ok表情', '点赞触发', '派活', 'biaoqing', 'biaoqingchufa', 'tiebiaoqing', 'bq', 'bqcf', 'emoji', 'reactionTriggerEnabled', 'reactionTriggerEmoji', 'reactionTriggerEmojis', 'reactionTrigger', 'trigger', '飞书机器人表情', '/reaction']
   },
   {
     id: 'lark-reaction-reply',
     kind: 'field',
     titleBi: ['表情触发结果发回飞书（回复发回飞书开关）', 'Send Reaction Trigger Replies Back to Lark'],
-    descriptionBi: ['控制表情触发执行完成后，是否由绑定机器人将 AI 回答直接回复回原飞书消息或话题', 'Control whether results from emoji-triggered tasks are posted back to the Lark message/thread via the bound bot'],
+    descriptionBi: ['控制该机器人表情触发执行完成后，是否将 AI 最终回答静默回复回原飞书消息或话题', 'Control whether results from this bot\'s emoji-triggered tasks are posted back to the Lark message or thread'],
     breadcrumbBi: ['飞书机器人 › 表情触发', 'Lark Bots › Emoji Trigger'],
     category: 'lark',
     subTab: 'reaction-trigger',
@@ -1131,20 +1131,32 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
   {
     id: 'lark-reaction-bots',
     kind: 'field',
-    titleBi: ['表情触发绑定监听机器人与多机器人定向仲裁', 'Emoji Trigger Listener Bot Binding & Multi-Bot Direction'],
-    descriptionBi: ['显式指定由哪个本机飞书机器人接收表情事件、是否隐式定向响应及同群多机器人选择卡仲裁', 'Bind which local Lark Bot listens for reactions, enable implicit bot direction, and configure multi-bot arbitration'],
-    breadcrumbBi: ['飞书机器人 › 表情触发 › 绑定监听机器人', 'Lark Bots › Emoji Trigger › Bound Listener Bot'],
+    titleBi: ['多机器人表情触发定向与同群仲裁（按机器人维度）', 'Multi-Bot Reaction Direction & Arbitration (Per-Bot)'],
+    descriptionBi: ['配置目标消息范围、隐式定向响应、同群多机器人选择卡仲裁以及一键应用规则到全部机器人', 'Configure target message scope, implicit bot direction, multi-bot arbitration, and batch apply to all bots'],
+    breadcrumbBi: ['飞书机器人 › 表情触发 › 高级规则', 'Lark Bots › Emoji Trigger › Advanced'],
     category: 'lark',
     subTab: 'reaction-trigger',
     fieldAnchor: 'reaction-trigger-bots',
+    expandAdvancedGroup: 'reaction-trigger-advanced',
     keywords: ['绑定机器人', '监听机器人', '多机器人', '定向', '隐式定向', '仲裁', '选机器人', 'bangdingjiqiren', 'duojiqiren', 'dingxiang', 'reactionTriggerBotAppIds', 'reactionTriggerTargetScope', 'reactionTriggerDirected', 'reactionTriggerMultiBotMode', 'own_bot_messages', 'all_messages']
+  },
+  {
+    id: 'lark-listener-pipeline',
+    kind: 'field',
+    titleBi: ['飞书监听链路独立面板（WS 长连接 / 订阅权限 / 覆盖群 / 一键恢复）', 'Lark Listener Pipeline Panel (WS / Permissions / Chats / Recover)'],
+    descriptionBi: ['按机器人独立查看 WS 长连接、im.message.reaction.created_v1 权限、已入群数与最近事件忽略原因，支持一键恢复监听', 'Monitor per-bot WebSocket links, reaction permissions, joined chat coverage, and recent events with one-click recovery'],
+    breadcrumbBi: ['飞书机器人 › 监听链路', 'Lark Bots › Listener Links'],
+    category: 'lark',
+    subTab: 'listener-pipeline',
+    fieldAnchor: 'lark-listener-pipeline',
+    keywords: ['监听链路', '长连接', 'WS', '入群覆盖', '重连', '恢复监听', 'listener', 'pipeline', 'jiantinglianlu', 'changlianjie', 'reaction-diagnostics']
   },
   {
     id: 'lark-reaction-diagnostics',
     kind: 'field',
     titleBi: ['表情触发路由、会话复用粒度（按群/话题/消息）与实时诊断', 'Reaction Trigger Route, Session Scope & Live Diagnostics'],
-    descriptionBi: ['配置表情触发进主会话还是独立轮次、会话复用粒度、多机器人定向规则以及排查 Bot 群覆盖与逐应用诊断', 'Tune reaction route, session scope (chat/thread/message), multi-bot direction, and inspect group coverage & per-app diagnostics'],
-    breadcrumbBi: ['飞书机器人 › 表情触发 › 路由与诊断', 'Lark Bots › Emoji Trigger › Routing & Diagnostics'],
+    descriptionBi: ['配置表情触发独立会话复用粒度、多机器人定向规则，并在监听链路面板排查群覆盖与逐应用诊断', 'Tune independent session scope and multi-bot direction, or inspect per-bot diagnostics in Listener Links'],
+    breadcrumbBi: ['飞书机器人 › 表情触发 › 高级规则', 'Lark Bots › Emoji Trigger › Advanced'],
     category: 'lark',
     subTab: 'reaction-trigger',
     fieldAnchor: 'reaction-trigger-advanced',
@@ -1640,6 +1652,7 @@ const LEGACY_KEY_MAP: Readonly<Record<string, SettingsNavigationTarget>> = {
   avatar: { category: 'lark-avatar' },
   'reaction-trigger': { category: 'lark', subTab: 'reaction-trigger' },
   'emoji-trigger': { category: 'lark', subTab: 'reaction-trigger' },
+  'listener-pipeline': { category: 'lark', subTab: 'listener-pipeline' },
 
   // Old Notification internal tabs
   rules: { category: 'notifications', section: 'notifications-rules' },

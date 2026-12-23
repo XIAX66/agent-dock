@@ -497,15 +497,35 @@ export function SettingsOverviewPanel({
                   type="button"
                   data-testid="overview-reaction-trigger-link"
                   onClick={() => onNavigateDeep({ category: 'lark', subTab: 'reaction-trigger', fieldAnchor: 'reaction-trigger-enabled' })}
-                  className={`truncate font-medium hover:text-accent ${
-                    avatarCfg?.reactionTriggerEnabled
-                      ? enabledBots.length > 0
-                        ? 'text-emerald-700'
-                        : 'text-amber-700'
-                      : 'text-zinc-500'
-                  }`}
+                  className={`truncate font-medium hover:text-accent ${(() => {
+                    const bots = larkConfig?.bots ?? [];
+                    const hasPerBot = bots.some(b => b.reactionTrigger !== undefined);
+                    const activeTriggerBots = hasPerBot
+                      ? bots.filter(b => b.reactionTrigger?.enabled)
+                      : avatarCfg?.reactionTriggerEnabled
+                        ? enabledBots
+                        : [];
+                    if (hasPerBot ? activeTriggerBots.length === 0 : !avatarCfg?.reactionTriggerEnabled) {
+                      return 'text-zinc-500';
+                    }
+                    const readyCount = activeTriggerBots.filter(b => b.listening && !larkConfig?.listeningDisabled && b.reactionResponseEnabled !== false).length;
+                    return readyCount > 0 ? 'text-emerald-700' : 'text-amber-700';
+                  })()}`}
                 >
                   {(() => {
+                    const bots = larkConfig?.bots ?? [];
+                    const hasPerBot = bots.some(b => b.reactionTrigger !== undefined);
+                    if (hasPerBot) {
+                      const activeTriggerBots = bots.filter(b => b.reactionTrigger?.enabled);
+                      if (activeTriggerBots.length === 0) return L('未开启', 'Off');
+                      const readyBots = activeTriggerBots.filter(b => b.listening && !larkConfig?.listeningDisabled && b.reactionResponseEnabled !== false);
+                      if (readyBots.length === 0) return L('已开启 · 链路待恢复', 'On · Link offline');
+                      const emojisText = [...new Set(activeTriggerBots.flatMap(b => b.reactionTrigger?.emojis ?? []))].slice(0, 3).join(', ');
+                      return L(
+                        `${activeTriggerBots.length} 个机器人${emojisText ? ` · ${emojisText}` : ''}`,
+                        `${activeTriggerBots.length} bot(s)${emojisText ? ` · ${emojisText}` : ''}`
+                      );
+                    }
                     if (!avatarCfg?.reactionTriggerEnabled) return L('未开启', 'Off');
                     if (enabledBots.length === 0) return L('已开启 · 缺在线 Bot', 'On · No active bot');
                     const emojisText = resolveLarkReactionTriggerEmojis(avatarCfg).join(', ');
