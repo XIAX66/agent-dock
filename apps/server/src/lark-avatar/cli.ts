@@ -596,19 +596,35 @@ function parseNonNegInt(raw: string, flag: string): number {
   return n;
 }
 
-export async function runLarkAvatarStatus(options: LarkAvatarCommonCliOptions = {}): Promise<string> {
-  const status = await callDaemon<Record<string, unknown>>(requireDaemon(options.daemonDir), '/api/lark-avatar/status', 'GET');
-  if (options.json) return `${JSON.stringify({ ok: true, ...status }, null, 2)}\n`;
+export function formatLarkAvatarStatus(status: Record<string, unknown>): string {
   const account = status.account as Record<string, unknown> | undefined;
   const retention = status.retention as Record<string, unknown> | undefined;
+  const liveLabel = status.listeningDisabled === true && status.live !== true && status.connected !== true
+    ? '已禁听 (--no-lark-listen)'
+    : status.connected === true
+      ? '在线'
+      : status.state === 'expired' || status.connectionState === 'expired'
+        ? '会话已失效'
+        : status.listening === false
+          ? '已暂停'
+          : status.connectionState === 'reconnecting' || status.connectionState === 'connecting' || status.state === 'connecting'
+            ? '重连中'
+            : '未建立';
+  const syncLabel = status.syncLoopActive === true ? '运行中' : '未启动';
   const lines = [
-    `连接状态：${String(status.state ?? 'disconnected')}${account?.name ? `（${String(account.name)}）` : ''}`,
+    `连接状态：${String(status.state ?? 'disconnected')}${account?.name ? `（${String(account.name)}）` : ''} · 实时长连接：${liveLabel} · 定时补收：${syncLabel}`,
     `监听中：${status.listening ? '是' : '否'}${status.lastError ? ` · 最近错误：${String(status.lastError)}` : ''}`,
     ...(retention ? [
       `消息记录：当前 ${String(retention.inboxCount ?? 0)} 条 · 上限 ${Number(retention.inboxMaxItems ?? 60) === 0 ? '不限制' : `${String(retention.inboxMaxItems)} 条`} · 清理提醒阈值 ${Number(retention.inboxCleanupWarnThreshold ?? 200) === 0 ? '关闭' : `${String(retention.inboxCleanupWarnThreshold)} 条`}${retention.shouldWarnCleanup ? ' [建议清理]' : ''}`
     ] : [])
   ];
   return `${lines.join('\n')}\n`;
+}
+
+export async function runLarkAvatarStatus(options: LarkAvatarCommonCliOptions = {}): Promise<string> {
+  const status = await callDaemon<Record<string, unknown>>(requireDaemon(options.daemonDir), '/api/lark-avatar/status', 'GET');
+  if (options.json) return `${JSON.stringify({ ok: true, ...status }, null, 2)}\n`;
+  return formatLarkAvatarStatus(status);
 }
 
 export function parseReactionEmojiCliOption(input: string | string[]): string[] {

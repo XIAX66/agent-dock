@@ -22,9 +22,43 @@ export interface LarkAvatarRouteOptions {
   allowReactionTest?: boolean;
   /** 仅隔离沙箱开启：注入 mock 协议客户端和模拟飞书推送，验证消息路由链路。 */
   allowMessageTest?: boolean;
+  /**
+   * 内嵌宿主兜底：Fastify 完成 listen 后若宿主忘记调用 `larkAvatar.start()`，
+   * 延迟该毫秒数后自动调用 `ensureStarted()`（默认 2000ms；传 0 关闭兜底）。
+   * 仅在 `onListen` 触发（`app.inject()` 单测不触发），并在 `preClose` 清理定时器。
+   */
+  listenStartFallbackMs?: number;
 }
 
+const DEFAULT_LISTEN_START_FALLBACK_MS = 2_000;
+
 export function registerLarkAvatarRoutes(app: FastifyInstance, service: LarkAvatarService, options: LarkAvatarRouteOptions = {}) {
+  const fallbackDelayMs = typeof options.listenStartFallbackMs === 'number'
+    && Number.isFinite(options.listenStartFallbackMs)
+    && options.listenStartFallbackMs >= 0
+    ? Math.floor(options.listenStartFallbackMs)
+    : DEFAULT_LISTEN_START_FALLBACK_MS;
+  let listenFallbackTimer: NodeJS.Timeout | undefined;
+  const clearListenFallback = () => {
+    if (listenFallbackTimer) {
+      clearTimeout(listenFallbackTimer);
+      listenFallbackTimer = undefined;
+    }
+  };
+  if (fallbackDelayMs > 0) {
+    app.addHook('onListen', () => {
+      if (service.isStarted()) return;
+      clearListenFallback();
+      listenFallbackTimer = setTimeout(() => {
+        listenFallbackTimer = undefined;
+        service.ensureStarted();
+      }, fallbackDelayMs);
+      listenFallbackTimer.unref?.();
+    });
+    app.addHook('preClose', async () => {
+      clearListenFallback();
+    });
+  }
   const handleError = (reply: { code(code: number): { send(value: unknown): unknown } }, error: unknown) => {
     if (error instanceof RuntimeError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } });
     if (error instanceof LarkAvatarResolutionError) {
@@ -104,6 +138,10 @@ export function registerLarkAvatarRoutes(app: FastifyInstance, service: LarkAvat
   });
   app.post('/api/lark-avatar/poll', async (request, reply) => {
     try { return await service.pollNow(); }
+    catch (error) { return handleError(reply, error); }
+  });
+  app.post('/api/lark-avatar/reconnect', async (_request, reply) => {
+    try { return service.reconnect(); }
     catch (error) { return handleError(reply, error); }
   });
   app.post<{
@@ -353,6 +391,8 @@ export function registerLarkAvatarRoutes(app: FastifyInstance, service: LarkAvat
       testSelfName?: string;
       testSelfEmail?: string;
       attachOnly?: boolean;
+      connectionState?: 'connected' | 'reconnecting';
+      lastError?: string;
       cardBridgeMode?: 'ok' | 'mismatch' | 'unconfigured' | 'forward_fail_once';
     };
   }>('/api/lark-avatar/message-test', async (request, reply) => {
@@ -465,7 +505,14 @@ export function registerLarkAvatarRoutes(app: FastifyInstance, service: LarkAvat
         }];
       }
     };
-    service.attachTestClient(client, { userId: selfId, name: selfName, email: selfEmail });
+    service.attachTestClient(
+      client,
+      { userId: selfId, name: selfName, email: selfEmail },
+      {
+        ...(body.connectionState ? { connectionState: body.connectionState } : {}),
+        ...(body.lastError ? { lastError: body.lastError } : {})
+      }
+    );
     if (body.cardBridgeMode === 'unconfigured') {
       service.attachTestCardBridge(undefined);
     } else if (body.cardBridgeMode === 'mismatch') {

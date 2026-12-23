@@ -86,6 +86,7 @@ import {
   type ReactionIgnoreReason
 } from './reaction-trigger.js';
 import type {
+  AvatarState,
   DraftState,
   LarkReactionReplyMode,
   LarkAvatarAccount,
@@ -234,6 +235,33 @@ export interface LarkAvatarOptions {
   cardMaxBytes?: number;
   /** 同机多机器人表情触发仲裁合并窗口（毫秒，默认 250；主要用于单测注入）。 */
   reactionArbitrationWindowMs?: number;
+  /** 本进程显式禁用飞书监听（对应 --no-lark-listen / AGENTDOCK_DISABLE_LARK_LISTENER=true），不修改持久化偏好。 */
+  listeningDisabled?: boolean;
+  /** 低频看门狗周期（毫秒，默认 60000；传 0 关闭看门狗定时器，主要用于单测控制）。 */
+  watchdogIntervalMs?: number;
+  /** 瞬态建连失败时的退避序列（毫秒，默认 [2000, 5000, 15000, 30000, 60000]）。 */
+  reconcileBackoffMs?: readonly number[];
+}
+
+export type LarkAvatarConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'expired';
+
+export type LarkAvatarReconcileTrigger = 'start' | 'watchdog' | 'backoff' | 'login' | 'poll' | 'manual';
+
+export interface LarkAvatarReconcileResult {
+  action: 'started' | 'restarted_sync_loop' | 'noop' | 'failed';
+  reason?:
+    | 'closed'
+    | 'listening_disabled'
+    | 'not_configured'
+    | 'listening_paused'
+    | 'session_expired'
+    | 'disconnected'
+    | 'reconciling'
+    | 'already_live'
+    | 'backoff'
+    | 'error';
+  error?: string;
+  nextRetryAt?: string;
 }
 
 export interface LarkReactionAskCandidate {
@@ -434,6 +462,8 @@ const textFlushMs = 800;
 const syncIntervalMs = 30_000;
 const syncLookbackMs = 5 * 60_000;
 const initialSyncLookbackMs = 24 * 60 * 60_000;
+const defaultWatchdogIntervalMs = 60_000;
+const defaultReconcileBackoffMs = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
 
 /**
  * 飞书官方表情代码。只选正向、常见的回应，避免在正式会话里显得突兀。
@@ -733,9 +763,20 @@ export class LarkAvatarService {
   private readonly cardStageLookup?: { maxAttempts?: number; initialDelayMs?: number; maxDelayMs?: number };
   private readonly cardMaxBytes?: number;
   private readonly reactionArbitrationWindowMs: number;
+  private readonly listeningDisabled: boolean;
+  private readonly watchdogIntervalMs: number;
+  private readonly reconcileBackoffMs: readonly number[];
   private readonly stagedCardWaiters = new Set<(message: LarkIncomingMessage) => void>();
   private credentials?: LarkAvatarCredentials;
   private client?: LarkProtocolClientLike;
+  private clientLiveState: LarkAvatarConnectionState = 'disconnected';
+  private clientLastError?: string;
+  private started = false;
+  private reconciling = false;
+  private reconcileFailures = 0;
+  private nextReconcileAllowedAt = 0;
+  private watchdogTimer?: NodeJS.Timeout;
+  private reconcileRetryTimer?: NodeJS.Timeout;
   private login?: QrLoginSession;
   private loginSnapshot: LarkAvatarLoginSnapshot = { state: 'idle', message: '尚未开始扫码登录', region: 'feishu', attempt: 0 };
   private loginAttempt = 0;
@@ -801,6 +842,14 @@ export class LarkAvatarService {
       && options.reactionArbitrationWindowMs >= 0
       ? Math.floor(options.reactionArbitrationWindowMs)
       : 250;
+    this.listeningDisabled = options.listeningDisabled === true;
+    this.watchdogIntervalMs = typeof options.watchdogIntervalMs === 'number'
+      && Number.isFinite(options.watchdogIntervalMs)
+      && options.watchdogIntervalMs >= 0
+      ? Math.floor(options.watchdogIntervalMs)
+      : defaultWatchdogIntervalMs;
+    const customBackoff = options.reconcileBackoffMs?.filter(ms => Number.isFinite(ms) && ms > 0).map(ms => Math.floor(ms));
+    this.reconcileBackoffMs = customBackoff && customBackoff.length > 0 ? customBackoff : defaultReconcileBackoffMs;
     this.idResolver = new LarkAvatarIdResolver({
       client: () => this.client,
       isLoggedIn: () => Boolean(this.credentials?.cookies.session),
@@ -812,23 +861,80 @@ export class LarkAvatarService {
     this.credentials = this.store.getCredentials();
     const region = this.store.getState()?.config.region;
     if (region) this.loginSnapshot = { ...this.loginSnapshot, region };
+    // 即便宿主装配时漏掉 start()，低频看门狗仍会在后台按期望态自愈拉起（unref 不阻塞退出；禁听时不启动）。
+    if (!this.listeningDisabled && this.watchdogIntervalMs > 0) {
+      this.ensureWatchdog();
+    }
+  }
+
+  private isClientAlive(client = this.client): boolean {
+    if (!client) return false;
+    if (typeof client.isRunning === 'function' && !client.isRunning()) return false;
+    if (typeof client.connectionState === 'function') {
+      const state = client.connectionState();
+      if (state === 'stopped' || state === 'expired') return false;
+    }
+    return true;
+  }
+
+  private resolveConnectionState(
+    configured: boolean,
+    persistedState: AvatarState,
+    hasLiveClient: boolean
+  ): LarkAvatarConnectionState {
+    if (!configured) return 'disconnected';
+    if (persistedState === 'expired' || this.clientLiveState === 'expired') return 'expired';
+    if (!hasLiveClient) return 'disconnected';
+    if (typeof this.client?.connectionState === 'function') {
+      const state = this.client.connectionState();
+      return state === 'stopped' ? 'disconnected' : state;
+    }
+    return this.clientLiveState;
+  }
+
+  private resolveEffectiveState(
+    configured: boolean,
+    listening: boolean,
+    persistedState: AvatarState,
+    connectionState: LarkAvatarConnectionState
+  ): AvatarState {
+    if (!configured) return 'disconnected';
+    if (persistedState === 'expired' || connectionState === 'expired') return 'expired';
+    if (!listening) return 'disconnected';
+    if (connectionState === 'connected') return 'connected';
+    if (connectionState === 'connecting' || connectionState === 'reconnecting') return 'connecting';
+    if (this.reconcileRetryTimer) return 'connecting';
+    return 'disconnected';
   }
 
   status() {
     const state = this.store.getState();
+    const configured = Boolean(this.credentials?.cookies.session);
     const listening = state?.config.listening !== false;
+    const persistedState = state?.state ?? 'disconnected';
+    const hasLiveClient = this.isClientAlive(this.client);
+    const connectionState = this.resolveConnectionState(configured, persistedState, hasLiveClient);
+    const live = configured && hasLiveClient && connectionState !== 'disconnected' && connectionState !== 'expired';
+    const effectiveState = this.resolveEffectiveState(configured, listening, persistedState, connectionState);
+    const connected = configured && listening && live && connectionState === 'connected';
+    const syncLoopActive = Boolean(this.syncTimer);
     const counts = this.store.statusCounts();
     const inboxMaxItems = state?.config.inboxMaxItems ?? DEFAULT_INBOX_MAX_ITEMS;
     const inboxCleanupWarnThreshold = state?.config.inboxCleanupWarnThreshold ?? DEFAULT_INBOX_CLEANUP_WARN_THRESHOLD;
+    const lastError = this.clientLastError ?? state?.lastError;
     return {
-      configured: Boolean(this.credentials?.cookies.session),
-      connected: state?.state === 'connected' && Boolean(this.credentials?.cookies.session) && listening,
+      configured,
+      connected,
+      live,
       listening,
-      state: state?.state ?? 'disconnected',
+      ...(this.listeningDisabled ? { listeningDisabled: true } : {}),
+      state: effectiveState,
+      connectionState,
+      syncLoopActive,
       account: state?.account,
       region: state?.config.region ?? this.credentials?.region ?? 'feishu',
       listenChats: state?.config.listenChats ?? [],
-      lastError: state?.lastError,
+      lastError,
       ...(this.lastSyncedAt ? { lastSyncedAt: this.lastSyncedAt } : {}),
       syncIntervalSeconds: syncIntervalMs / 1000,
       counts,
@@ -848,6 +954,11 @@ export class LarkAvatarService {
   publicState(state = this.store.getState()): PublicLarkAvatarState | undefined {
     if (!state) return undefined;
     const reactionTriggerEmojis = resolveLarkReactionTriggerEmojis(state.config);
+    const configured = Boolean(this.credentials?.cookies.session);
+    const listening = state.config.listening !== false;
+    const hasLiveClient = this.isClientAlive(this.client);
+    const connectionState = this.resolveConnectionState(configured, state.state, hasLiveClient);
+    const effectiveState = this.resolveEffectiveState(configured, listening, state.state, connectionState);
     return {
       id: state.id,
       config: {
@@ -887,7 +998,7 @@ export class LarkAvatarService {
         workspace: state.config.workspace
       },
       ...(state.account ? { account: state.account } : {}),
-      state: state.state,
+      state: effectiveState,
       ...(state.lastError ? { lastError: state.lastError } : {}),
       createdAt: state.createdAt,
       updatedAt: state.updatedAt
@@ -1902,8 +2013,25 @@ export class LarkAvatarService {
     };
     this.store.saveState(state);
     if (config.inboxMaxItems > 0) this.store.pruneInbox(config.inboxMaxItems);
-    if (regionChanged) this.clearCredentials(state);
-    return this.publicState(state)!;
+    if (regionChanged) {
+      this.clearCredentials(state);
+    } else if (typeof input.listening === 'boolean') {
+      if (!input.listening) {
+        this.stopSyncLoop();
+        this.resetReconcileBackoff();
+        const client = this.client;
+        this.client = undefined;
+        this.clientLiveState = 'disconnected';
+        this.clientLastError = undefined;
+        if (client) {
+          try { client.stop(); } catch { /* ignore */ }
+        }
+      } else if (!this.listeningDisabled && this.credentials?.cookies.session && state.state !== 'expired') {
+        this.ensureWatchdog();
+        this.reconcileListening('manual', { force: true });
+      }
+    }
+    return this.publicState(this.store.getState() ?? state)!;
   }
 
   async startQrLogin(region?: LarkRegionName): Promise<LarkAvatarLoginSnapshot> {
@@ -2037,9 +2165,14 @@ export class LarkAvatarService {
    * 仅隔离沙箱：安装内存 mock 协议客户端并伪造本人身份，
    * 让 message-test 走完整的 inbound → 触发 → 路由链路，同时不访问飞书网络。
    */
-  attachTestClient(client: LarkProtocolClientLike, account: LarkAvatarAccount): void {
+  attachTestClient(
+    client: LarkProtocolClientLike,
+    account: LarkAvatarAccount,
+    options: { connectionState?: 'connected' | 'reconnecting'; lastError?: string } = {}
+  ): void {
     const state = this.store.getState();
     const now = this.clock().toISOString();
+    const mode = options.connectionState === 'reconnecting' ? 'reconnecting' : 'connected';
     this.credentials = {
       region: 'feishu',
       cookies: { session: 'sandbox-message-test' },
@@ -2051,11 +2184,14 @@ export class LarkAvatarService {
       webAppId: ''
     };
     this.client = client;
+    this.clientLiveState = mode;
+    this.clientLastError = options.lastError;
     this.store.saveState({
       id: state?.id ?? `avatar_${randomUUID()}`,
       config: state?.config ?? this.defaultConfig('feishu'),
       account,
-      state: 'connected',
+      state: mode === 'connected' ? 'connected' : 'connecting',
+      ...(options.lastError ? { lastError: options.lastError } : {}),
       createdAt: state?.createdAt ?? now,
       updatedAt: now
     });
@@ -2085,16 +2221,21 @@ export class LarkAvatarService {
 
   private adoptCredentials(credentials: LarkAvatarCredentials, account: LarkAvatarAccount): void {
     this.credentials = credentials;
+    this.resetReconcileBackoff();
+    this.clientLiveState = 'disconnected';
+    this.clientLastError = undefined;
     const current = this.store.getState();
     const now = this.clock().toISOString();
     const config: LarkAvatarConfig = current?.config
       ? { ...current.config, region: credentials.region }
       : this.defaultConfig(credentials.region);
+    const shouldListen = config.listening !== false;
     this.store.saveState({
       id: current?.id ?? `avatar_${randomUUID()}`,
       config,
       account,
-      state: 'connected',
+      state: shouldListen ? 'connecting' : 'disconnected',
+      lastError: undefined,
       updatedAt: now,
       createdAt: current?.createdAt ?? now
     });
@@ -2102,7 +2243,10 @@ export class LarkAvatarService {
     this.chatCache.clear();
     this.chatterCache.clear();
     this.idResolver.clear();
-    if (config.listening !== false) this.startClient(credentials);
+    if (shouldListen && !this.listeningDisabled) {
+      this.ensureWatchdog();
+      this.reconcileListening('login', { force: true });
+    }
   }
 
   private defaultConfig(region: LarkRegionName): LarkAvatarConfig {
@@ -2165,9 +2309,14 @@ export class LarkAvatarService {
     const updatedAt = this.clock().toISOString();
     if (!enabled) {
       this.stopSyncLoop();
+      this.resetReconcileBackoff();
       const client = this.client;
       this.client = undefined;
-      client?.stop();
+      this.clientLiveState = 'disconnected';
+      this.clientLastError = undefined;
+      if (client) {
+        try { client.stop(); } catch { /* ignore */ }
+      }
       this.initialSyncDone = false;
       this.lastSyncedAt = undefined;
       this.store.saveState({
@@ -2179,6 +2328,9 @@ export class LarkAvatarService {
     }
     if (!this.credentials) throw new RuntimeError('LARK_NOT_CONNECTED', '飞书替身未连接，请先扫码登录', 409);
     if (current.state === 'expired') throw new RuntimeError('LARK_SESSION_EXPIRED', '飞书会话已失效，请重新扫码登录', 409);
+    if (this.listeningDisabled) {
+      throw new RuntimeError('LARK_LISTENING_DISABLED', '当前进程已通过 --no-lark-listen 禁用飞书监听，保存配置不受影响', 409);
+    }
     const next: LarkAvatarState = {
       ...current,
       config: { ...current.config, listening: true },
@@ -2186,16 +2338,79 @@ export class LarkAvatarService {
       lastError: undefined,
       updatedAt
     };
+    const previous = this.client;
+    this.client = undefined;
+    this.stopSyncLoop();
+    if (previous) {
+      try { previous.stop(); } catch { /* ignore */ }
+    }
     this.store.saveState(next);
-    this.startClient(this.credentials);
+    this.resetReconcileBackoff();
+    this.ensureWatchdog();
+    const result = this.reconcileListening('manual', { force: true });
+    if (result.action === 'failed' && result.reason === 'session_expired') {
+      throw new RuntimeError('LARK_SESSION_EXPIRED', result.error || '飞书会话已失效，请重新扫码登录', 409);
+    }
     return { ok: true, listening: true };
+  }
+
+  reconnect() {
+    if (this.closed) throw new RuntimeError('SERVICE_CLOSED', '飞书替身服务已关闭', 503);
+    const current = this.store.getState();
+    if (!current || !this.credentials?.cookies.session) {
+      throw new RuntimeError('LARK_NOT_CONNECTED', '飞书替身未连接，请先扫码登录', 409);
+    }
+    if (current.state === 'expired' || this.clientLiveState === 'expired') {
+      throw new RuntimeError('LARK_SESSION_EXPIRED', '飞书会话已失效，请重新扫码登录', 409);
+    }
+    if (current.config.listening === false) {
+      throw new RuntimeError('LARK_LISTENING_PAUSED', '监听已暂停，请先恢复监听', 409);
+    }
+    if (this.listeningDisabled) {
+      throw new RuntimeError('LARK_LISTENING_DISABLED', '当前进程已通过 --no-lark-listen 禁用飞书监听，无法建立长连接', 409);
+    }
+    this.ensureWatchdog();
+    if (this.isClientAlive(this.client)) {
+      const client = this.client!;
+      this.resetReconcileBackoff();
+      this.clientLastError = undefined;
+      client.reconnect();
+      if (this.getClientReportedState(client) !== 'connected') {
+        this.clientLiveState = 'reconnecting';
+      }
+      return this.status();
+    }
+    // 持久化 state 若意外落回 disconnected 但凭据有效且监听未暂停，允许用户显式手动重连恢复。
+    if (current.state === 'disconnected') {
+      this.store.saveState({
+        ...current,
+        state: 'connecting',
+        lastError: undefined,
+        updatedAt: this.clock().toISOString()
+      });
+    }
+    this.reconcileListening('manual', { force: true });
+    return this.status();
+  }
+
+  private getClientReportedState(client: LarkProtocolClientLike): LarkAvatarConnectionState {
+    if (typeof client.connectionState === 'function') {
+      const cs = client.connectionState();
+      return cs === 'stopped' ? 'disconnected' : cs;
+    }
+    return this.clientLiveState;
   }
 
   private clearCredentials(state?: LarkAvatarState): void {
     this.stopSyncLoop();
+    this.resetReconcileBackoff();
     const client = this.client;
     this.client = undefined;
-    client?.stop();
+    this.clientLiveState = 'disconnected';
+    this.clientLastError = undefined;
+    if (client) {
+      try { client.stop(); } catch { /* ignore */ }
+    }
     this.credentials = undefined;
     this.initialSyncDone = false;
     this.lastSyncedAt = undefined;
@@ -2220,23 +2435,42 @@ export class LarkAvatarService {
   private startClient(credentials: LarkAvatarCredentials): void {
     const previous = this.client;
     this.client = undefined;
-    previous?.stop();
+    this.stopSyncLoop();
+    if (previous) {
+      try { previous.stop(); } catch { /* ignore stop errors from stale client */ }
+    }
     const client = this.clientFactory(credentials);
     this.client = client;
-    client.start({
-      onMessage: (message, meta) => {
-        void this.handleIncomingMessage(message, meta?.backfill === true);
-      },
-      onStatus: status => this.handleProtocolStatus(status)
-    });
+    this.clientLiveState = 'connecting';
+    this.clientLastError = undefined;
+    try {
+      client.start({
+        onMessage: (message, meta) => {
+          if (this.client !== client || this.closed) return;
+          void this.handleIncomingMessage(message, meta?.backfill === true);
+        },
+        onStatus: status => this.handleProtocolStatus(client, status)
+      });
+    } catch (error) {
+      if (this.client === client) {
+        this.client = undefined;
+        this.clientLiveState = 'disconnected';
+      }
+      try { client.stop(); } catch { /* ignore cleanup error */ }
+      throw error;
+    }
   }
 
-  private handleProtocolStatus(status: LarkProtocolStatus): void {
+  private handleProtocolStatus(client: LarkProtocolClientLike, status: LarkProtocolStatus): void {
+    if (this.closed || this.client !== client) return;
     if (!this.credentials) return;
     const current = this.store.getState();
     if (!current) return;
     if (current.config.listening === false) return;
     if (status.state === 'connected') {
+      this.resetReconcileBackoff();
+      this.clientLiveState = 'connected';
+      this.clientLastError = undefined;
       this.store.saveState({
         ...current,
         state: 'connected',
@@ -2244,18 +2478,29 @@ export class LarkAvatarService {
         updatedAt: this.clock().toISOString()
       });
       this.startSyncLoop();
+      const lastSyncedMs = this.lastSyncedAt ? Date.parse(this.lastSyncedAt) : NaN;
+      const gapSinceMs = Number.isFinite(lastSyncedMs)
+        ? Math.min(initialSyncLookbackMs, Math.max(syncLookbackMs, this.clock().getTime() - lastSyncedMs + 60_000))
+        : syncLookbackMs;
       void this.syncRecent({
         backfill: !this.initialSyncDone,
-        sinceMs: this.initialSyncDone ? syncLookbackMs : initialSyncLookbackMs,
+        sinceMs: this.initialSyncDone ? gapSinceMs : initialSyncLookbackMs,
         force: true
       });
       return;
     }
     if (status.state === 'expired') {
+      this.resetReconcileBackoff();
       this.stopSyncLoop();
+      this.clientLiveState = 'expired';
+      this.clientLastError = status.error;
+      this.client = undefined;
+      try { client.stop(); } catch { /* ignore */ }
       this.setFailure('LARK_SESSION_EXPIRED', status.error);
       return;
     }
+    this.clientLiveState = 'reconnecting';
+    this.clientLastError = status.error;
     this.store.saveState({
       ...current,
       state: 'connecting',
@@ -2265,8 +2510,17 @@ export class LarkAvatarService {
   }
 
   private startSyncLoop(): void {
-    if (this.syncTimer) return;
+    if (this.syncTimer || this.closed) return;
     this.syncTimer = setInterval(() => {
+      if (this.closed) {
+        this.stopSyncLoop();
+        return;
+      }
+      if (!this.isClientAlive(this.client)) {
+        this.stopSyncLoop();
+        this.reconcileListening('watchdog');
+        return;
+      }
       void this.syncRecent({ backfill: false, sinceMs: syncLookbackMs });
     }, syncIntervalMs);
     this.syncTimer.unref?.();
@@ -2275,6 +2529,50 @@ export class LarkAvatarService {
   private stopSyncLoop(): void {
     if (this.syncTimer) clearInterval(this.syncTimer);
     this.syncTimer = undefined;
+  }
+
+  private ensureWatchdog(): void {
+    if (this.closed || this.listeningDisabled || this.watchdogIntervalMs <= 0 || this.watchdogTimer) return;
+    this.watchdogTimer = setInterval(() => {
+      if (this.closed) {
+        this.stopWatchdog();
+        return;
+      }
+      this.reconcileListening('watchdog');
+    }, this.watchdogIntervalMs);
+    this.watchdogTimer.unref?.();
+  }
+
+  private stopWatchdog(): void {
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    this.watchdogTimer = undefined;
+  }
+
+  private clearReconcileRetryTimer(): void {
+    if (this.reconcileRetryTimer) clearTimeout(this.reconcileRetryTimer);
+    this.reconcileRetryTimer = undefined;
+  }
+
+  private resetReconcileBackoff(): void {
+    this.reconcileFailures = 0;
+    this.nextReconcileAllowedAt = 0;
+    this.clearReconcileRetryTimer();
+  }
+
+  private scheduleReconcileRetry(nowMs: number): string {
+    this.clearReconcileRetryTimer();
+    const index = Math.min(Math.max(0, this.reconcileFailures - 1), this.reconcileBackoffMs.length - 1);
+    const delayMs = this.reconcileBackoffMs[index] ?? defaultReconcileBackoffMs[defaultReconcileBackoffMs.length - 1]!;
+    this.nextReconcileAllowedAt = nowMs + delayMs;
+    const nextRetryAt = new Date(this.nextReconcileAllowedAt).toISOString();
+    if (!this.closed && !this.listeningDisabled) {
+      this.reconcileRetryTimer = setTimeout(() => {
+        this.reconcileRetryTimer = undefined;
+        this.reconcileListening('backoff');
+      }, delayMs);
+      this.reconcileRetryTimer.unref?.();
+    }
+    return nextRetryAt;
   }
 
   private async syncRecent(options: { backfill?: boolean; sinceMs?: number; force?: boolean } = {}): Promise<number> {
@@ -4527,9 +4825,9 @@ export class LarkAvatarService {
   reactionDiagnostics(limit = 10): LarkReactionDiagnostics {
     // 账本 payload 里存了消息正文和最近上下文：诊断接口是给排障卡用的，
     // 不应每 10 秒把聊天正文再传一遍，这里只返回摘要。
-    const state = this.store.getState();
-    const avatarState = state?.state ?? 'disconnected';
-    const avatarReady = Boolean(state && state.state === 'connected');
+    const currentStatus = this.status();
+    const avatarState = currentStatus.state;
+    const avatarReady = currentStatus.connected;
     return {
       ...(this.lastReactionEvent ? { lastEvent: this.lastReactionEvent } : {}),
       ...(this.recentReactionEvents.length ? { recentEvents: this.recentReactionEvents.slice(0, Math.max(1, limit)) } : {}),
@@ -4960,26 +5258,140 @@ export class LarkAvatarService {
   }
 
   async pollNow(): Promise<{ created: number; dispatched: number }> {
-    if (this.store.getState()?.config.listening === false) {
+    const state = this.store.getState();
+    if (state?.config.listening === false) {
       throw new RuntimeError('LARK_LISTENING_PAUSED', '监听已暂停，请先恢复监听', 409);
     }
-    if (!this.client || !this.credentials) {
+    if (this.listeningDisabled && !this.isClientAlive(this.client)) {
+      throw new RuntimeError('LARK_LISTENING_DISABLED', '当前进程已通过 --no-lark-listen 禁用飞书监听', 409);
+    }
+    if (!this.credentials) {
+      throw new RuntimeError('LARK_NOT_CONNECTED', '飞书替身未连接，请先扫码登录', 409);
+    }
+    if (state?.state === 'expired' || this.clientLiveState === 'expired') {
+      throw new RuntimeError('LARK_SESSION_EXPIRED', '飞书会话已失效，请重新扫码登录', 409);
+    }
+    if (!this.isClientAlive(this.client)) {
+      this.reconcileListening('poll', { force: true });
+    }
+    if (!this.client || !this.isClientAlive(this.client)) {
       throw new RuntimeError('LARK_NOT_CONNECTED', '飞书替身未连接，请先扫码登录', 409);
     }
     const created = await this.syncRecent({ backfill: false, sinceMs: syncLookbackMs, force: true });
     return { created, dispatched: 0 };
   }
 
-  start(): void {
+  /**
+   * 期望态与真实活性对账：当持久化配置已登录、监听开启且 state 为 connected/connecting，
+   * 但内存中无存活 WebSocket 客户端（或补收定时器缺失）时，按防重入与退避策略自动拉起恢复。
+   */
+  reconcileListening(
+    trigger: LarkAvatarReconcileTrigger = 'manual',
+    options: { force?: boolean } = {}
+  ): LarkAvatarReconcileResult {
+    if (this.closed) return { action: 'noop', reason: 'closed' };
+    if (this.listeningDisabled) return { action: 'noop', reason: 'listening_disabled' };
+    if (this.reconciling) return { action: 'noop', reason: 'reconciling' };
+
+    const credentials = this.credentials;
     const state = this.store.getState();
-    if ((state?.state === 'connected' || state?.state === 'connecting') && this.credentials && state.config.listening !== false) {
-      this.startClient(this.credentials);
+    if (!credentials?.cookies.session || !state) {
+      return { action: 'noop', reason: 'not_configured' };
     }
+    if (state.config.listening === false) {
+      return { action: 'noop', reason: 'listening_paused' };
+    }
+    if (state.state === 'expired' || this.clientLiveState === 'expired') {
+      return { action: 'noop', reason: 'session_expired' };
+    }
+    if (state.state !== 'connected' && state.state !== 'connecting') {
+      return { action: 'noop', reason: 'disconnected' };
+    }
+
+    if (this.isClientAlive(this.client)) {
+      const connState = this.resolveConnectionState(true, state.state, true);
+      if (connState === 'connected' && !this.syncTimer) {
+        this.startSyncLoop();
+        return { action: 'restarted_sync_loop' };
+      }
+      return { action: 'noop', reason: 'already_live' };
+    }
+
+    const nowMs = this.clock().getTime();
+    if (!options.force && this.nextReconcileAllowedAt > nowMs) {
+      return {
+        action: 'noop',
+        reason: 'backoff',
+        nextRetryAt: new Date(this.nextReconcileAllowedAt).toISOString()
+      };
+    }
+
+    this.reconciling = true;
+    try {
+      if (options.force) {
+        this.clearReconcileRetryTimer();
+        this.nextReconcileAllowedAt = 0;
+      }
+      // 清理已死亡但尚未置空的旧客户端句柄，防止残留事件或句柄泄漏。
+      if (this.client) {
+        const dead = this.client;
+        this.client = undefined;
+        this.stopSyncLoop();
+        try { dead.stop(); } catch { /* ignore */ }
+      }
+      this.log.info(`飞书替身对账恢复长连接（触发源：${trigger}）`);
+      this.startClient(credentials);
+      return { action: 'started' };
+    } catch (error) {
+      const message = errorText(error);
+      this.stopSyncLoop();
+      this.client = undefined;
+      if (error instanceof LarkProtocolError && error.code === 'LARK_TICKET_FAILED') {
+        this.resetReconcileBackoff();
+        this.clientLiveState = 'expired';
+        this.clientLastError = message;
+        this.setFailure('LARK_SESSION_EXPIRED', message);
+        this.log.warn(`飞书替身自愈中止（会话已失效）：${message}`);
+        return { action: 'failed', reason: 'session_expired', error: message };
+      }
+      this.reconcileFailures += 1;
+      this.clientLiveState = 'disconnected';
+      this.clientLastError = message;
+      this.store.saveState({
+        ...state,
+        state: 'connecting',
+        lastError: message,
+        updatedAt: this.clock().toISOString()
+      });
+      const nextRetryAt = this.scheduleReconcileRetry(nowMs);
+      this.log.warn(`飞书替身长连接拉起失败（第 ${this.reconcileFailures} 次，下次重试 ${nextRetryAt}）：${message}`);
+      return { action: 'failed', reason: 'error', error: message, nextRetryAt };
+    } finally {
+      this.reconciling = false;
+    }
+  }
+
+  isStarted(): boolean {
+    return this.started;
+  }
+
+  ensureStarted(): void {
+    if (this.started || this.closed) return;
+    this.start();
+  }
+
+  start(): void {
+    if (this.closed) return;
+    this.started = true;
+    this.ensureWatchdog();
+    this.reconcileListening('start', { force: true });
   }
 
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.stopWatchdog();
+    this.resetReconcileBackoff();
     for (const unsub of [...this.pendingReactionReplyUnsubs]) {
       try { unsub(); } catch {}
     }
@@ -5000,7 +5412,10 @@ export class LarkAvatarService {
     this.stopSyncLoop();
     const client = this.client;
     this.client = undefined;
-    client?.stop();
+    this.clientLiveState = 'disconnected';
+    if (client) {
+      try { client.stop(); } catch { /* ignore */ }
+    }
     const activeTurns = [...this.turnQueues.values()];
     if (activeTurns.length) {
       await Promise.race([

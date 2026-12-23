@@ -52,6 +52,8 @@ export interface LarkProtocolStatus {
   error?: string;
 }
 
+export type LarkProtocolConnectionState = 'stopped' | 'connecting' | 'connected' | 'reconnecting' | 'expired';
+
 export interface LarkProtocolLookup {
   chats: Map<string, LarkChatInfo>;
   chatters: Map<string, LarkChatterInfo>;
@@ -89,6 +91,10 @@ export interface LarkProtocolClientLike {
   start(handlers: LarkProtocolClientHandlers): void;
   stop(): void | Promise<void>;
   reconnect(): void;
+  /** 返回客户端长连接循环是否仍在运行（未 stop 且未因凭据失效中止）。 */
+  isRunning?(): boolean;
+  /** 返回实时 WebSocket 协议连接状态，供服务层对账真实活性。 */
+  connectionState?(): LarkProtocolConnectionState;
   sendText(input: {
     chatId: string;
     text: string;
@@ -269,7 +275,10 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
   private handlers?: LarkProtocolClientHandlers;
   private ws?: WebSocket;
   private heartbeat?: NodeJS.Timeout;
+  private sleepTimer?: NodeJS.Timeout;
+  private sleepWake?: () => void;
   private running = false;
+  private protocolState: LarkProtocolConnectionState = 'stopped';
   private retryDelay = 2_000;
   private lastStatus?: string;
 
@@ -299,12 +308,16 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     if (this.running) return;
     this.handlers = handlers;
     this.running = true;
+    this.lastStatus = undefined;
+    this.protocolState = 'connecting';
     void this.runLoop();
   }
 
   stop(): void {
     this.running = false;
+    this.protocolState = 'stopped';
     this.clearHeartbeat();
+    this.wakeSleep();
     const ws = this.ws;
     this.ws = undefined;
     if (ws) {
@@ -313,8 +326,23 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     }
   }
 
+  isRunning(): boolean {
+    return this.running;
+  }
+
+  connectionState(): LarkProtocolConnectionState {
+    if (!this.running) {
+      return this.protocolState === 'expired' ? 'expired' : 'stopped';
+    }
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      return 'connected';
+    }
+    return this.protocolState === 'reconnecting' ? 'reconnecting' : 'connecting';
+  }
+
   reconnect(): void {
     this.retryDelay = 2_000;
+    this.wakeSleep();
     const ws = this.ws;
     if (ws) {
       try { ws.close(); } catch { /* already closed */ }
@@ -322,6 +350,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
   }
 
   private status(state: LarkProtocolStatus['state'], error?: string): void {
+    this.protocolState = state;
     const signature = `${state}:${error ?? ''}`;
     if (signature === this.lastStatus) return;
     this.lastStatus = signature;
@@ -382,6 +411,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
         });
         ws.on('close', () => {
           if (this.ws === ws) this.ws = undefined;
+          if (this.running) this.protocolState = 'reconnecting';
           this.clearHeartbeat();
         });
         this.startHeartbeat(ws);
@@ -400,10 +430,30 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
   }
 
   private async sleep(ms: number): Promise<void> {
-    const deadline = Date.now() + ms;
-    while (this.running && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, Math.min(250, deadline - Date.now())));
+    if (!this.running || ms <= 0) return;
+    await new Promise<void>(resolve => {
+      const done = () => {
+        if (this.sleepTimer) {
+          clearTimeout(this.sleepTimer);
+          this.sleepTimer = undefined;
+        }
+        if (this.sleepWake === done) this.sleepWake = undefined;
+        resolve();
+      };
+      this.sleepWake = done;
+      this.sleepTimer = setTimeout(done, ms);
+      this.sleepTimer.unref?.();
+    });
+  }
+
+  private wakeSleep(): void {
+    const wake = this.sleepWake;
+    this.sleepWake = undefined;
+    if (this.sleepTimer) {
+      clearTimeout(this.sleepTimer);
+      this.sleepTimer = undefined;
     }
+    wake?.();
   }
 
   private startHeartbeat(ws: WebSocket): void {

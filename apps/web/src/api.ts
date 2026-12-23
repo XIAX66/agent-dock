@@ -905,7 +905,8 @@ export type LarkAvatarRegion = 'feishu' | 'lark';
 export type LarkAvatarAccount = { userId: string; name: string; avatarUrl?: string; email?: string };
 export type LarkAvatarRetentionStatus = { inboxMaxItems: number; inboxCleanupWarnThreshold: number; inboxCount: number; shouldWarnCleanup: boolean };
 export type LarkAvatarCleanupResult = { ok: true; deleted: number; remaining: number; keepLatest: number };
-export type LarkAvatarStatus = { configured: boolean; connected: boolean; listening: boolean; state: 'disconnected' | 'connecting' | 'connected' | 'expired'; account?: LarkAvatarAccount; region: LarkAvatarRegion; listenChats: string[]; lastError?: string; lastSyncedAt?: string; syncIntervalSeconds: number; counts: { inbox: number; action: number; pendingDrafts: number }; retention?: LarkAvatarRetentionStatus };
+export type LarkAvatarConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'expired';
+export type LarkAvatarStatus = { configured: boolean; connected: boolean; live?: boolean; listening: boolean; listeningDisabled?: boolean; state: 'disconnected' | 'connecting' | 'connected' | 'expired'; connectionState?: LarkAvatarConnectionState; syncLoopActive?: boolean; account?: LarkAvatarAccount; region: LarkAvatarRegion; listenChats: string[]; lastError?: string; lastSyncedAt?: string; syncIntervalSeconds: number; counts: { inbox: number; action: number; pendingDrafts: number }; retention?: LarkAvatarRetentionStatus };
 export type LarkAvatarReactionRoute = 'ask' | 'main' | 'independent';
 export type LarkAvatarReactionTargetScope = 'all_messages' | 'own_bot_messages';
 export type LarkAvatarReactionMultiBotMode = 'ask' | 'first';
@@ -1972,6 +1973,7 @@ export const api = {
   importLarkAvatarCookie: (body: { cookie: string; region: LarkAvatarRegion }) => json<{ connected: boolean; account?: LarkAvatarAccount }>('/api/lark-avatar/login/cookie', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   disconnectLarkAvatar: () => json<{ ok: boolean }>('/api/lark-avatar/disconnect', { method: 'POST' }),
   pollLarkAvatar: () => json<{ created: number; dispatched: number }>('/api/lark-avatar/poll', { method: 'POST' }),
+  reconnectLarkAvatar: () => json<LarkAvatarStatus>('/api/lark-avatar/reconnect', { method: 'POST' }),
   setLarkAvatarListening: (enabled: boolean) => json<{ ok: boolean; listening: boolean }>('/api/lark-avatar/listening', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled }) }),
   larkAvatarInbox: (query: { state?: string; tier?: string; limit?: number } = {}) => {
     const search = new URLSearchParams();

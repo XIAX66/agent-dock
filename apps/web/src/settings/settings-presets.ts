@@ -295,7 +295,9 @@ export function previewSettingsPreset(
   const avatarConfigured = ctx.larkAvatarStatus != null
     ? Boolean(ctx.larkAvatarStatus.configured)
     : Boolean(ctx.larkAvatarConfig);
-  const avatarConnected = Boolean(ctx.larkAvatarStatus?.connected || ctx.larkAvatarConfig?.state === 'connected');
+  const avatarConnected = ctx.larkAvatarStatus != null
+    ? Boolean(ctx.larkAvatarStatus.connected)
+    : ctx.larkAvatarConfig?.state === 'connected';
   const notifCfg = ctx.notifications?.config ?? DEFAULT_SERVER_NOTIFICATION_CONFIG;
   const localPrefs = ctx.localNotifications ?? defaultLocalNotificationPrefs(false);
   const recoveryCfg = ctx.taskRecovery ?? DEFAULT_TASK_RECOVERY;
