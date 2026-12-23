@@ -125,6 +125,30 @@ html[data-hub-panel="open"] .ui-edge { opacity: 0; pointer-events: none; visibil
 .ui-hub-collapse[data-open="true"] { grid-template-rows: 1fr; }
 .ui-hub-collapse > * { min-height: 0; overflow: hidden; }
 
+/* 决策收件箱卡片提交中折体与完成后平滑收起（仅驱动 grid-template-rows 与 opacity） */
+.ui-inbox-card-shell {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.ui-inbox-card-shell > * { min-height: 0; overflow: hidden; }
+.ui-inbox-card-shell[data-collapsing="true"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+.ui-inbox-card-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.ui-inbox-card-body > * { min-height: 0; overflow: hidden; }
+.ui-inbox-card-body[data-folded="true"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* 窄屏（<768px）：事项行改两行布局（标题 + 时间 / 阶段 · 标记），触屏常驻次要动作 */
 @media (max-width: 767px) {
   .ui-ws-row { padding: 12px 10px; margin: 0 -4px; }
@@ -167,13 +191,15 @@ html[data-hub-panel="open"] .ui-edge { opacity: 0; pointer-events: none; visibil
     animation: ui-hub-shimmer 1.4s linear infinite;
   }
   .ui-hub-collapse { transition: grid-template-rows 260ms cubic-bezier(.16, 1, .3, 1); }
+  .ui-inbox-card-shell { transition: grid-template-rows 180ms cubic-bezier(.16, 1, .3, 1), opacity 150ms ease-out; }
+  .ui-inbox-card-body { transition: grid-template-rows 180ms cubic-bezier(.16, 1, .3, 1), opacity 130ms ease-out; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .ui-ws-dot-ai::after, .ui-hub-breathe, .ui-hub-shimmer { animation: none; }
   .ui-locate-flash { outline-color: rgb(var(--zinc-500)); }
   .ui-steward-confirm-flash { outline-color: rgb(var(--zinc-500)); }
-  .ui-hub-collapse, .ui-steward-meter { transition: none; }
+  .ui-hub-collapse, .ui-steward-meter, .ui-inbox-card-shell, .ui-inbox-card-body { transition: none; }
 }
 
 @keyframes ui-hub-dock-in { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: none; } }

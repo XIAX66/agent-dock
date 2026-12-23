@@ -88,7 +88,12 @@ import { InlineAnnotationLayer } from './InlineAnnotationLayer';
 import { captureBlockAnchor, computeDocumentInsertIndex, resolveQuoteAnchorInDom } from './inline-annotations';
 import { isStewardProposalCard, type DecisionInboxCard, type WorkstreamsSnapshot } from '@agent-dock/agent-dock-shared';
 import { DecisionInboxCapsule, DecisionInboxPanel } from './decision-inbox/DecisionInboxPanel';
-import { useDecisionInbox } from './decision-inbox/useDecisionInbox';
+import {
+  formatDecisionBatchProgressLabel,
+  formatPartialFailureToast,
+  useDecisionInbox
+} from './decision-inbox/useDecisionInbox';
+import { Spinner } from './Loaders';
 import { workstreamsQueryKey } from './copilot-hub/useWorkstreams';
 import { cardKey as inboxCardKey, findTimelineCard } from './decision-inbox/inbox-model';
 import { useHubStore } from './copilot-hub/hub-store';
@@ -1521,7 +1526,8 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   const inboxMode = panelModeFor(paneWidth, narrowViewport, 960);
   const hubToast = useHubToast(timelineWrapperRef);
   // 胶囊是面板收起时的唯一入口；面板展开后底栏已有进度与发送，避免两个发送入口并存。
-  const inboxCapsuleVisible = inboxEnabled && !inboxOpen && (decisionInbox.active.length > 0 || decisionInbox.ready.length > 0);
+  const inboxSending = decisionInbox.batch.isPending || Boolean(decisionInbox.batchProgress);
+  const inboxCapsuleVisible = inboxEnabled && !inboxOpen && (decisionInbox.active.length > 0 || decisionInbox.ready.length > 0 || inboxSending);
   useEffect(() => { setInboxOpen(false); setInboxFocusKey(undefined); }, [session.id]);
   // 面板展开时让出右侧：右缘浮动的小猫便签边条暂时退场（见 copilot-hub.css），避免压住卡片内容。
   const inboxPanelShown = !secondary && inboxEnabled && inboxOpen;
@@ -1564,8 +1570,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     const timer = setTimeout(focus, 260);
     return () => clearTimeout(timer);
   }, [isMain, secondary, pendingMention]);
-  const sendInboxCards = (cards: DecisionInboxCard[], note?: string) => {
-    if (!cards.length || decisionInbox.batch.isPending) return;
+  const sendInboxCards = (cards: DecisionInboxCard[], note?: string, options?: { onAllSucceeded?: () => void }) => {
+    if (!cards.length || inboxSending) return;
+    const activeCountBefore = decisionInbox.active.length;
     decisionInbox.batch.mutate({ cards, ...(note?.trim() ? { note } : {}) }, {
       onSuccess: result => {
         const sent = result.submitted.length;
@@ -1582,18 +1589,29 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               });
             }
           : undefined;
+        if (result.failed.length > 0) {
+          hubToast.show(
+            formatPartialFailureToast(result.succeededCards.length, result.failed, L),
+            { tone: 'error', durationMs: 5_000, ...(undo ? { undo } : {}) }
+          );
+          if (result.task) requestAnimationFrame(() => timelineScroll.scrollToBottom());
+          return;
+        }
+        options?.onAllSucceeded?.();
         const message = already
-          ? L(`${already} 张卡已在其他端处理，其余 ${sent} 张已发送`, `${already} already answered elsewhere; sent ${sent}`)
+          ? sent > 0
+            ? L(`${already} 张卡已在其他端处理，其余 ${sent} 张已发送`, `${already} already answered elsewhere; sent ${sent}`)
+            : L(`${already} 张卡已在其他端处理`, `${already} already answered elsewhere`)
           : totalClosed > 0 && result.stewardApplied.length === sent
             ? L(`已按确认完结 ${totalClosed} 个事项`, `Closed ${totalClosed} workstream(s)`)
             : totalClosed > 0
               ? L(`已处理 ${sent} 项（含完结 ${totalClosed} 个事项）`, `Processed ${sent} item(s) (${totalClosed} closed)`)
               : L(`已发送 ${sent} 项 · 合并为 1 轮`, `Sent ${sent} · merged into 1 turn`);
         hubToast.show(message, undo ? { undo } : undefined);
-        if (inboxMode === 'sheet' && cards.length >= decisionInbox.active.length) setInboxOpen(false);
+        if (inboxMode === 'sheet' && cards.length >= activeCountBefore) setInboxOpen(false);
         if (result.task) requestAnimationFrame(() => timelineScroll.scrollToBottom());
       },
-      onError: error => hubToast.show(error instanceof Error ? error.message : String(error), { tone: 'error' })
+      onError: error => hubToast.show(error instanceof Error ? error.message : String(error), { tone: 'error', durationMs: 4_500 })
     });
   };
   const skipInboxCards = (cards: DecisionInboxCard[]) => {
@@ -3758,20 +3776,26 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
         <span className="truncate">
           <b className="font-semibold tabular-nums text-zinc-900">{decisionInbox.active.length}</b>{' '}
           {L('项待拍板', decisionInbox.active.length === 1 ? 'decision' : 'decisions')}
-          {decisionInbox.ready.length > 0 && (
+          {!inboxSending && decisionInbox.ready.length > 0 && (
             <span className="tabular-nums text-zinc-500"> · {L(`已填 ${decisionInbox.ready.length}`, `${decisionInbox.ready.length} ready`)}</span>
           )}
         </span>
       </button>
-      {decisionInbox.ready.length > 0 ? (
+      {decisionInbox.ready.length > 0 || inboxSending ? (
         <button
           type="button"
           data-testid="phone-inbox-capsule-send"
-          disabled={decisionInbox.batch.isPending}
+          disabled={inboxSending}
+          aria-busy={inboxSending || undefined}
           onClick={() => sendInboxCards(decisionInbox.ready)}
-          className="h-7 shrink-0 rounded-lg bg-accent px-2.5 text-[12.5px] font-semibold tabular-nums text-accent-fg active:opacity-85 disabled:opacity-45"
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-[12.5px] font-semibold tabular-nums text-accent-fg active:opacity-85 disabled:opacity-65"
         >
-          {L(`发送 ${decisionInbox.ready.length} 项`, `Send ${decisionInbox.ready.length}`)}
+          {inboxSending && <Spinner size={12} className="text-current opacity-85" label={L('正在发送', 'Sending')}/>}
+          <span>
+            {inboxSending
+              ? formatDecisionBatchProgressLabel(decisionInbox.batchProgress, L)
+              : L(`发送 ${decisionInbox.ready.length} 项`, `Send ${decisionInbox.ready.length}`)}
+          </span>
         </button>
       ) : (
         <button
@@ -4365,7 +4389,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               </button>
             </div>
             : <div className="border-t border-zinc-200 bg-white/75 px-4 py-3 text-center text-xs text-zinc-500">{L("该会话已归档，仅支持查看。", "This session is archived and read-only.")}</div>
-        : <Composer sessionId={session.id} sshHost={session.sshHost} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : (orchestratorMode === 'on' || orchestratorMode === 'once') ? { placeholder: <SuperagentPlaceholder mode={orchestratorMode}/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} hasContext={hasComposerContext(quoteDrafts, workstreamMentions)} phoneKeyboardOpen={Boolean(phoneCallbacks?.keyboardOpen)} aboveSlot={isPhoneShell ? phoneInboxCapsule : (inboxCapsuleVisible ? <DecisionInboxCapsule activeCount={decisionInbox.active.length} readyCount={decisionInbox.ready.length} sending={decisionInbox.batch.isPending} onOpen={() => setInboxOpen(true)} onSend={() => sendInboxCards(decisionInbox.ready)}/> : undefined)} contextSlot={<MultiQuoteSlot drafts={quoteDrafts} mentions={workstreamMentions} flashId={quoteFlashId} activeDraftId={activeAnnotationId} focusRequest={focusQuoteRequest} onChange={setQuoteDrafts} onReorder={handleReorderQuoteDrafts} onRemoveReference={handleRemoveQuoteReference} onLocateInline={handleLocateInlineAnnotation} onMentionsChange={setWorkstreamMentions} onFocusEditor={() => composerTextarea.current?.focus()} onSubmit={() => submit(composerTextarea.current?.getValue() ?? prompt)} onCleared={previous => { setActiveAnnotationId(undefined); hubToast.show(L(`已清空 ${previous.length} 段引用`, `Cleared ${previous.length} quotes`), { undo: () => setQuoteDrafts(previous) }); }}/>} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={resolvedCurrentModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" larkBound={isLarkBoundSession} switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
+        : <Composer sessionId={session.id} sshHost={session.sshHost} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : (orchestratorMode === 'on' || orchestratorMode === 'once') ? { placeholder: <SuperagentPlaceholder mode={orchestratorMode}/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} hasContext={hasComposerContext(quoteDrafts, workstreamMentions)} phoneKeyboardOpen={Boolean(phoneCallbacks?.keyboardOpen)} aboveSlot={isPhoneShell ? phoneInboxCapsule : (inboxCapsuleVisible ? <DecisionInboxCapsule activeCount={decisionInbox.active.length} readyCount={decisionInbox.ready.length} sending={inboxSending} batchProgress={decisionInbox.batchProgress} onOpen={() => setInboxOpen(true)} onSend={() => sendInboxCards(decisionInbox.ready)}/> : undefined)} contextSlot={<MultiQuoteSlot drafts={quoteDrafts} mentions={workstreamMentions} flashId={quoteFlashId} activeDraftId={activeAnnotationId} focusRequest={focusQuoteRequest} onChange={setQuoteDrafts} onReorder={handleReorderQuoteDrafts} onRemoveReference={handleRemoveQuoteReference} onLocateInline={handleLocateInlineAnnotation} onMentionsChange={setWorkstreamMentions} onFocusEditor={() => composerTextarea.current?.focus()} onSubmit={() => submit(composerTextarea.current?.getValue() ?? prompt)} onCleared={previous => { setActiveAnnotationId(undefined); hubToast.show(L(`已清空 ${previous.length} 段引用`, `Cleared ${previous.length} quotes`), { undo: () => setQuoteDrafts(previous) }); }}/>} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={resolvedCurrentModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" larkBound={isLarkBoundSession} switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
         </div>
         {!isPhoneShell && inboxEnabled && inboxOpen && (
           <SectionErrorBoundary scope="decision-inbox" resetKey={session.id} onClose={() => setInboxOpen(false)}>
@@ -4379,7 +4403,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               onSkip={card => skipInboxCards([card])}
               onSkipAll={cards => skipInboxCards(cards)}
               onSendOne={card => sendInboxCards([card])}
-              onSendBatch={note => sendInboxCards(decisionInbox.ready, note)}
+              onSendBatch={(note, options) => sendInboxCards(decisionInbox.ready, note, options)}
             />
           </SectionErrorBoundary>
         )}
