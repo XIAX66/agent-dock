@@ -1038,6 +1038,14 @@ export class AgentDockRuntime {
     const firstPrompts = await this.repos.tasks.firstPromptBySessions(list.map(session => session.id));
     return list.map(session => this.withTitle(session, firstPrompts[session.id]));
   }
+  /** 轻量会话列表版本号（用于 HTTP ETag / 序列化缓存），未实现时返回 undefined（自动退回无缓存）。 */
+  getSessionsVersion(): string | undefined {
+    return this.repos.sessions.version?.();
+  }
+  /** 轻量单会话任务列表版本号（用于 `/api/sessions/:id/tasks` HTTP ETag / 304）。 */
+  getTasksVersion(sessionId: string): string | undefined {
+    return this.repos.tasks.version?.(sessionId);
+  }
   /**
    * `getSession()` 以前只返回裸行、不带标题，于是 `GET /api/sessions/:id` 和列表页
    * 对不上（同一个会话，列表有名字、详情没有）。现在两条路都补上标题，只是详情

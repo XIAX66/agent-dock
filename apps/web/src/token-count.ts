@@ -166,12 +166,17 @@ export interface ApproxTokensResult {
  * React Hook：首帧零闪烁渲染估算 token，浏览器挂载后自动懒加载 `gpt-tokenizer`（`o200k_base`）
  * 并无缝校正为权威精确值；大文本使用 `useDeferredValue` 避免阻塞输入交互。
  */
-export function useApproxTokens(text: string, localeOverride?: Locale): ApproxTokensResult {
+export function useApproxTokens(
+  text: string,
+  localeOverride?: Locale,
+  options?: { /** 是否主动触发 2MB o200k_base 分词器懒加载（默认 true；折叠态摘要传 false 延后到展开再加载）。 */ loadTokenizer?: boolean }
+): ApproxTokensResult {
   const contextLocale = useLocale();
   const locale = localeOverride ?? contextLocale;
   const version = useSyncExternalStore(subscribe, getVersionSnapshot, getServerVersionSnapshot);
   const deferredText = useDeferredValue(text);
-  const needsLoad = Boolean(deferredText && deferredText.trim()) && !loadedCounter;
+  const shouldLoadTokenizer = options?.loadTokenizer ?? true;
+  const needsLoad = shouldLoadTokenizer && Boolean(deferredText && deferredText.trim()) && !loadedCounter;
 
   useEffect(() => {
     if (!needsLoad) return;

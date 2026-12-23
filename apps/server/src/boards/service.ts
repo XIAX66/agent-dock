@@ -1085,15 +1085,10 @@ export class BoardService {
       return resolveSessionDisplayTitle(ownerSession, { agentName: agentNames.get(ownerSession.agentId) });
     };
 
-    // 批量查最近验收记录与累计 token（内存轻聚合，避免重 IO）
-    const latestReviewByTask = new Map<string, TaskReviewRecord>();
-    if (this.assistant) {
-      for (const task of tasks) {
-        if (task.archivedAt) continue;
-        const reviews = this.assistant.listReviews(task.id);
-        if (reviews.length) latestReviewByTask.set(task.id, reviews.at(-1)!);
-      }
-    }
+    // 批量查最近验收记录（单条窗口查询，消除按任务循环 N+1）
+    const latestReviewByTask = this.assistant
+      ? this.assistant.listLatestReviews()
+      : new Map<string, TaskReviewRecord>();
 
     const buildLiveDigest = (
       entityKind: BoardEntityKind,

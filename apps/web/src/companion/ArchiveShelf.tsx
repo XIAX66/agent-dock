@@ -21,7 +21,7 @@ export function ArchiveShelf() {
   const nav = useCompanionNav();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
-  const count = info.archivedTasks.length;
+  const count = info.archivedTaskCount;
   const archive = useQuery({ queryKey: ['assistant-notes-archive', count], queryFn: api.assistantNotesArchive, enabled: open && count > 0, retry: false });
   const restore = useMutation({
     mutationFn: (batch: ArchiveBatch) => api.assistantUnarchiveNotes({ batchId: batch.id }),
@@ -32,15 +32,16 @@ export function ArchiveShelf() {
     }
   });
 
-  // 按批次分组：同一次整理/交接折叠的放一起；找不到批次的（旧数据）归到「其他」。
+  // 按批次分组：优先使用按需拉取的 archive.data.tasks（slim 轮询下 info.archivedTasks 为空）；找不到批次的（旧数据）归到「其他」。
   const groups = useMemo(() => {
-    const byId = new Map(info.archivedTasks.map(task => [task.id, task]));
+    const sourceTasks = archive.data?.tasks ?? info.archivedTasks;
+    const byId = new Map(sourceTasks.map(task => [task.id, task]));
     const batches = (archive.data?.batches ?? []).filter(batch => !batch.undoneAt)
       .map(batch => ({ batch, tasks: batch.taskIds.map(id => byId.get(id)).filter((task): task is AssistantTask => Boolean(task?.archivedAt && task.archiveBatchId === batch.id)) }))
       .filter(group => group.tasks.length)
       .sort((a, b) => b.batch.createdAt.localeCompare(a.batch.createdAt));
     const grouped = new Set(batches.flatMap(group => group.tasks.map(task => task.id)));
-    const rest = info.archivedTasks.filter(task => !grouped.has(task.id));
+    const rest = sourceTasks.filter(task => !grouped.has(task.id));
     return { batches, rest };
   }, [archive.data, info.archivedTasks]);
 

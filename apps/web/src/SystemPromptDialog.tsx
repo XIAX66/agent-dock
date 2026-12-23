@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Check, Copy, X } from 'lucide-react';
-import type { Session } from './api';
+import { api, type Session } from './api';
 import { copyText } from './session-context-menu';
 import { useApproxTokens } from './token-count';
 import { IconButton } from './ui-controls';
@@ -13,7 +14,13 @@ import { useBi } from './i18n';
  */
 export function SystemPromptDialog({ session, onClose }: { session: Session; onClose(): void }) {
   const L = useBi();
-  const prompt = session.systemPrompt ?? '';
+  const fullSession = useQuery({
+    queryKey: ['session-detail', session.id],
+    queryFn: () => api.session(session.id),
+    enabled: Boolean(session.systemPromptTruncated),
+    staleTime: 60_000
+  });
+  const prompt = fullSession.data?.systemPrompt ?? session.systemPrompt ?? '';
   const approxTokens = useApproxTokens(prompt);
   const hasPrompt = Boolean(prompt.trim());
   const [copied, setCopied] = useState(false);

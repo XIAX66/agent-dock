@@ -46,7 +46,8 @@ import { daemonRestart, daemonStart, daemonStatus, daemonStop, type DaemonReadyI
 import { formatAccessUrls, formatDaemonCommandResult, formatDaemonStatus } from './daemon/command-format.js';
 import { accessUrls } from './access-urls.js';
 import { sleep } from './daemon/time.js';
-import { DAEMON_DIR_ENV, isDaemonRunning, readDaemonStatus, resolveDaemonDir } from './daemon/daemon.js';
+import { DAEMON_DIR_ENV, daemonPaths, isDaemonChild, isDaemonRunning, readDaemonStatus, resolveDaemonDir } from './daemon/daemon.js';
+import { installProcessLogRedirect, parseLogRotationConfig, RotatingLogWriter } from './daemon/log-rotation.js';
 import {
   DESKTOP_CLI_COMMAND_ENV,
   DESKTOP_LOG_FILE_ENV,
@@ -119,12 +120,35 @@ async function serve(options: CliOptions, onReady?: (info?: DaemonReadyInfo) => 
       [DESKTOP_CLI_COMMAND_ENV]: desktopBridge.boundCliCommand
     };
   }
+  let logWriter: RotatingLogWriter | undefined;
+  let restoreProcessLogs: (() => void) | undefined;
+  if (isDaemonChild(effectiveEnv) && !managedByDesktop) {
+    const daemonDir = effectiveEnv[DAEMON_DIR_ENV]?.trim() || resolveDaemonDir(effectiveEnv.AGENTDOCK_DEFAULT_CWD ?? process.cwd(), effectiveEnv.HOME);
+    const rotationConfig = parseLogRotationConfig(effectiveEnv);
+    logWriter = new RotatingLogWriter(daemonPaths(daemonDir).logFile, rotationConfig);
+    restoreProcessLogs = installProcessLogRedirect(logWriter);
+  }
   const groupToolsCommand = agentDockGroupToolsCommand(entrypoint, process.execPath, undefined, {
     env: effectiveEnv,
     ...(desktopBridge ? { shimCommand: desktopBridge.boundCliCommand } : {}),
     useElectronRunAsNode: isElectronExecutable(process.execPath)
   });
-  const service = await startLocalServer({ env: effectiveEnv, groupToolsCommand, cliEntrypoint: entrypoint });
+  let service: Awaited<ReturnType<typeof startLocalServer>>;
+  try {
+    service = await startLocalServer({
+      env: effectiveEnv,
+      groupToolsCommand,
+      cliEntrypoint: entrypoint,
+      ...(logWriter ? { loggerStream: logWriter } : {})
+    });
+  } catch (error) {
+    if (logWriter) {
+      await logWriter.flush().catch(() => undefined);
+      restoreProcessLogs?.();
+      await logWriter.close().catch(() => undefined);
+    }
+    throw error;
+  }
   // 监听行不带凭证（这一行会进日志文件）；凭证只出现在下面分条的控制台块里。
   const bare = accessUrls({ host: service.config.host, port: service.config.port });
   process.stdout.write(`AgentDock UI and API listening on ${bare.map(entry => entry.url).join('  ')}\n`);
@@ -161,6 +185,7 @@ async function serve(options: CliOptions, onReady?: (info?: DaemonReadyInfo) => 
     cleanupDesktopState = published.cleanup;
     process.once('exit', cleanupDesktopState);
   }
+  if (logWriter) await logWriter.flush();
   onReady?.({
     host: service.config.host,
     port: service.config.port,
@@ -187,11 +212,21 @@ async function serve(options: CliOptions, onReady?: (info?: DaemonReadyInfo) => 
     }, 5_000);
     try {
       await service.close();
+      if (logWriter) {
+        await logWriter.flush();
+        restoreProcessLogs?.();
+        await logWriter.close();
+      }
       clearTimeout(hardStop);
       process.exit(0);
     } catch (error) {
       clearTimeout(hardStop);
       process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+      if (logWriter) {
+        await logWriter.flush().catch(() => undefined);
+        restoreProcessLogs?.();
+        await logWriter.close().catch(() => undefined);
+      }
       process.exit(1);
     }
   };

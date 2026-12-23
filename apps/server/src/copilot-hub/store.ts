@@ -1,4 +1,4 @@
-import { openDatabase } from '@agent-dock/agent-dock-storage';
+import { configureWalDatabase, openDatabase } from '@agent-dock/agent-dock-storage';
 import { makeId, now } from '@agent-dock/agent-dock-shared';
 import type {
   CopilotInboxCardState,
@@ -113,7 +113,7 @@ export class CopilotHubStore {
 
   constructor(filename: string) {
     this.sqlite = openDatabase(filename);
-    if (filename !== ':memory:') this.sqlite.pragma('journal_mode = WAL');
+    configureWalDatabase(this.sqlite, filename);
     this.sqlite.exec(COPILOT_HUB_SCHEMA);
     // 兼容既有数据库升级：补齐 archive_linked_sessions 列。
     const proposalCols = this.sqlite.prepare('PRAGMA table_info(hub_steward_proposals)').all() as Array<{ name: string }>;
@@ -143,14 +143,35 @@ export class CopilotHubStore {
 
   // ---------------------------------------------------------------- inbox cards
 
-  listInboxStates(sessionId: string): Map<string, { state: CopilotInboxCardState; reason?: string }> {
-    const rows = this.sqlite.prepare('SELECT plugin_id, instance_id, state, reason FROM hub_inbox_cards WHERE session_id = ?')
-      .all(sessionId) as Array<{ plugin_id: string; instance_id: string; state: string; reason: string | null }>;
-    const map = new Map<string, { state: CopilotInboxCardState; reason?: string }>();
+  listInboxStates(sessionId: string): Map<string, { state: CopilotInboxCardState; reason?: string; taskId?: string; turnIndex: number; title?: string; risk?: string }> {
+    const rows = this.sqlite.prepare('SELECT plugin_id, instance_id, task_id, turn_index, title, risk, state, reason FROM hub_inbox_cards WHERE session_id = ?')
+      .all(sessionId) as Array<{
+        plugin_id: string; instance_id: string; task_id: string | null; turn_index: number;
+        title: string | null; risk: string | null; state: string; reason: string | null;
+      }>;
+    const map = new Map<string, { state: CopilotInboxCardState; reason?: string; taskId?: string; turnIndex: number; title?: string; risk?: string }>();
     for (const row of rows) {
-      map.set(`${row.plugin_id}:${row.instance_id}`, { state: row.state as CopilotInboxCardState, ...(row.reason ? { reason: row.reason } : {}) });
+      map.set(`${row.plugin_id}:${row.instance_id}`, {
+        state: row.state as CopilotInboxCardState,
+        turnIndex: row.turn_index,
+        ...(row.task_id ? { taskId: row.task_id } : {}),
+        ...(row.title ? { title: row.title } : {}),
+        ...(row.risk ? { risk: row.risk } : {}),
+        ...(row.reason ? { reason: row.reason } : {})
+      });
     }
     return map;
+  }
+
+  /** 在单事务内批量同步变更的收件箱卡片状态，避免逐卡开启隐式写事务。 */
+  upsertInboxCardsBatch(inputs: Array<{
+    sessionId: string; pluginId: string; instanceId: string; taskId?: string; turnIndex: number;
+    title?: string; risk?: string; state?: CopilotInboxCardState; reason?: string;
+  }>) {
+    if (!inputs.length) return;
+    this.sqlite.transaction(() => {
+      for (const item of inputs) this.upsertInboxCard(item);
+    })();
   }
 
   upsertInboxCard(input: {
@@ -281,7 +302,20 @@ export class CopilotHubStore {
   }
 
   findLinkByEntity(entityKind: WorkstreamLink['entityKind'], entityId: string): WorkstreamLink | undefined {
-    return this.listLinks().find(link => link.entityKind === entityKind && link.entityId === entityId);
+    const row = this.sqlite.prepare(
+      'SELECT * FROM hub_workstream_links WHERE entity_kind = ? AND entity_id = ? ORDER BY created_at ASC LIMIT 1'
+    ).get(entityKind, entityId) as {
+      workstream_id: string; entity_kind: string; entity_id: string; role: string; linked_by: string; created_at: string;
+    } | undefined;
+    if (!row) return undefined;
+    return {
+      workstreamId: row.workstream_id,
+      entityKind: row.entity_kind as WorkstreamLink['entityKind'],
+      entityId: row.entity_id,
+      role: row.role,
+      linkedBy: row.linked_by as WorkstreamLink['linkedBy'],
+      createdAt: row.created_at
+    };
   }
 
   addLink(link: Omit<WorkstreamLink, 'createdAt'> & { createdAt?: string }) {

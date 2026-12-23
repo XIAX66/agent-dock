@@ -82,4 +82,51 @@ describe('Frontend render stability & performance guards', () => {
     expect(vvSrc).toContain('function isFinePointerDesktop()');
     expect(vvSrc).toContain('isDesktopSteadyState()');
   });
+
+  it('isolates 1s SessionPane timers, memoizes per-turn timeline rendering, and relaxes idle/archived tasks polling', () => {
+    const sessionPaneSrc = readFileSync(join(sourceDir, 'SessionPane.tsx'), 'utf8');
+    const bodyStart = sessionPaneSrc.indexOf('export const SessionPane = memo(');
+    expect(bodyStart).toBeGreaterThan(0);
+    const sessionPaneBody = sessionPaneSrc.slice(bodyStart);
+
+    // 1-second timers MUST live in isolated leaf components, NEVER inside SessionPane root body
+    expect(sessionPaneSrc).toContain('const SessionHeaderElapsed = memo(');
+    expect(sessionPaneSrc).toContain('const SessionLiveUsagePopover = memo(');
+    expect(sessionPaneBody).not.toContain('useElapsedNow(');
+
+    // Timeline turns must be rendered via MemoizedTimelineTurn
+    expect(sessionPaneSrc).toContain('const MemoizedTimelineTurn = memo(');
+    expect(sessionPaneBody).toContain('<MemoizedTimelineTurn');
+
+    // Tasks polling stops on archived sessions and relaxes to 15s when idle
+    expect(sessionPaneBody).toContain('sessionBusy ? 2_000 : 15_000');
+  });
+
+  it('stabilizes MarkdownContent plugins/components, removes JSON.stringify from TimelineItem memo, and defers 2MB tokenizer chunk', () => {
+    const mdSrc = readFileSync(join(sourceDir, 'MarkdownContent.tsx'), 'utf8');
+    expect(mdSrc).toContain('const EMPTY_REHYPE_PLUGINS');
+    expect(mdSrc).toContain('const markdownUrlTransform');
+    expect(mdSrc).toContain('const dynamicRef = useRef(');
+    expect(mdSrc).not.toMatch(/rehypePlugins=\{animateUnits \? \[rehypeTextUnits\] : \[\]\}/);
+
+    const tlSrc = readFileSync(join(sourceDir, 'TimelineItems.tsx'), 'utf8');
+    expect(tlSrc).not.toContain('JSON.stringify(prev.event.data.status');
+    expect(tlSrc).toContain('sameEventStatus(prev.event.data.status, next.event.data.status)');
+    expect(tlSrc).toContain('{ loadTokenizer: open }');
+
+    const composerSrc = readFileSync(join(sourceDir, 'Composer.tsx'), 'utf8');
+    expect(composerSrc).toContain("loadTokenizer: panel === 'systemPrompt'");
+  });
+
+  it('lazy-loads heavy secondary views/dialogs in App.tsx and uses conditional ETag + slim/summary views in api.ts', () => {
+    const appSrc = readFileSync(join(sourceDir, 'App.tsx'), 'utf8');
+    for (const name of ['SettingsCenterDialog', 'ScheduleDialog', 'TerminalPanel', 'BoardWorkspace', 'WorkstreamsView']) {
+      expect(appSrc).toMatch(new RegExp(`const ${name} = lazy\\(`));
+    }
+
+    const apiSrc = readFileSync(join(sourceDir, 'api.ts'), 'utf8');
+    expect(apiSrc).toContain("jsonWithEtag<Session[]>('/api/sessions?view=summary')");
+    expect(apiSrc).toContain("jsonWithEtag<AssistantState>('/api/assistant/state?view=slim'");
+    expect(apiSrc).toContain("jsonWithEtag<Task[]>(buildSessionApiUrl(id, '/tasks'))");
+  });
 });

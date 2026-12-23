@@ -932,7 +932,7 @@ export type LarkAvatarLoginState = 'idle' | 'starting' | 'waiting' | 'scanned' |
 export type LarkAvatarLoginSnapshot = { state: LarkAvatarLoginState; message: string; region: LarkAvatarRegion; qrContent?: string; attempt: number; expiresAt?: string };
 export type LarkAvatarInboxItem = { id: string; threadKey: string; chatId: string; chatType: string; chatName?: string; chatAvatarUrl?: string; senderId?: string; senderName?: string; senderAvatarUrl?: string; title: string; summary?: string; tier: 'action' | 'fyi' | 'noise'; state: 'new' | 'handled'; occurredAt: string; receivedAt: string; payload?: Record<string, unknown> };
 export type LarkAvatarDraft = { id: string; itemId?: string; threadKey?: string; target: string; replyRootId?: string; replyQuote?: boolean; replyThreadChat?: boolean; body: string; state: 'pending' | 'sent' | 'failed' | 'discarded'; sentMessageId?: string; attempts: number; lastError?: string; createdAt: string; updatedAt: string; sentAt?: string };
-export type Session = { id: string; agentId: string; state: string; interruptIntent?: 'user' | 'agent_cancelled' | 'daemon_restart'; error?: string; cwd: string; model?: string; reasoningEffort?: string; permissionMode?: 'full-trust'; source?: string; sourceId?: string; sshHost?: string; archivedAt?: string; protocol?: Exclude<Protocol, 'auto'>; engine?: ExecutionEngineId; engineMeta?: SessionEngineMeta | null; engineCapabilities?: EngineCapabilities; runId: string; createdAt: string; updatedAt: string; /** 最后一次对话时间；旧数据为空，排序需回退 updatedAt。 */ lastMessageAt?: string | null; systemPrompt?: string; title?: string; titleSource?: 'user' | 'agent' | 'prompt'; customTitle?: string | null; agentTitle?: string | null; /** 非空即置顶；只影响「时间」视图。 */ pinnedAt?: string | null; /** 会话级 XML 询问卡片覆写：null/undefined = 跟随全局默认（向后兼容）。 */ askUserQuestionEnabled?: boolean | null; /** 会话级纯 XML 交互插件覆写映射：缺失或 null = 跟随全局默认。 */ outputPlugins?: Record<string, boolean | null>; /** 会话级 SuperAgent 编排开关（off/on/once）。 */ orchestratorMode?: SessionOrchestratorMode; /** 编排嵌套深度（0=普通/顶层，1=子工作会话）。 */ orchestrationDepth?: number; /** 最大允许派发子任务深度（默认 1）。 */ orchestratorMaxDepth?: number; /** 多节点联邦归属（本机会话缺省，远端会话带 nodeId / nodeName 及离线缓存标记）。 */ nodeId?: string; nodeName?: string; nodeStale?: boolean; nodeOffline?: boolean };
+export type Session = { id: string; agentId: string; state: string; interruptIntent?: 'user' | 'agent_cancelled' | 'daemon_restart'; error?: string; cwd: string; model?: string; reasoningEffort?: string; permissionMode?: 'full-trust'; source?: string; sourceId?: string; sshHost?: string; archivedAt?: string; protocol?: Exclude<Protocol, 'auto'>; engine?: ExecutionEngineId; engineMeta?: SessionEngineMeta | null; engineCapabilities?: EngineCapabilities; runId: string; createdAt: string; updatedAt: string; /** 最后一次对话时间；旧数据为空，排序需回退 updatedAt。 */ lastMessageAt?: string | null; systemPrompt?: string; /** 列表摘要模式下 systemPrompt 仅保留前缀；详情与弹窗按需拉取完整会话。 */ systemPromptTruncated?: boolean; title?: string; titleSource?: 'user' | 'agent' | 'prompt'; customTitle?: string | null; agentTitle?: string | null; /** 非空即置顶；只影响「时间」视图。 */ pinnedAt?: string | null; /** 会话级 XML 询问卡片覆写：null/undefined = 跟随全局默认（向后兼容）。 */ askUserQuestionEnabled?: boolean | null; /** 会话级纯 XML 交互插件覆写映射：缺失或 null = 跟随全局默认。 */ outputPlugins?: Record<string, boolean | null>; /** 会话级 SuperAgent 编排开关（off/on/once）。 */ orchestratorMode?: SessionOrchestratorMode; /** 编排嵌套深度（0=普通/顶层，1=子工作会话）。 */ orchestrationDepth?: number; /** 最大允许派发子任务深度（默认 1）。 */ orchestratorMaxDepth?: number; /** 多节点联邦归属（本机会话缺省，远端会话带 nodeId / nodeName 及离线缓存标记）。 */ nodeId?: string; nodeName?: string; nodeStale?: boolean; nodeOffline?: boolean };
 export type Project = {
   id: string;
   machineId?: string | null;
@@ -1109,7 +1109,7 @@ export type FsReadResult = FsReadFileResult | FsReadDirectoryResult;
 export type Task = { id: string; sessionId: string; prompt: string; sentPrompt?: string | null; finalText?: string | null; status: string; origin?: string | null; createdAt: string; updatedAt: string };
 export type AssistantTaskState = 'running' | 'review' | 'needs_user' | 'closed';
 export type AssistantTask = {
-  id: string; title: string; stageTitle?: string; notes: string; doneWhen: string[]; expectMinutes?: number;
+  id: string; title: string; stageTitle?: string; notes: string; /** slim 态下长备注按需截断，展开便签时由详情接口补全。 */ notesTruncated?: boolean; doneWhen: string[]; expectMinutes?: number;
   state: AssistantTaskState; round: number; sessionId?: string; agentId?: string; cwd?: string; inheritCwd?: boolean;
   model?: string; reasoningEffort?: string;
   plan: boolean; adopted?: boolean; adoptedAt?: string; outcome?: 'accepted' | 'cancelled'; createdAt: string; updatedAt: string; closedAt?: string;
@@ -1172,6 +1172,9 @@ export type AssistantState = {
   /** 当前主会话形象；旧服务端没有该字段时回退内置小猫。 */
   pet?: AssistantCompanionPet | null;
   tasks: AssistantTask[]; watches: AssistantWatch[]; drafts: AssistantDraft[];
+  /** slim 模式下直接返回已归档便签总数与关联会话 ID，避免每 2.5s 下发数百条历史归档全量数据。 */
+  archivedTaskCount?: number;
+  archivedTaskSessionIds?: string[];
   /** 小猫的一生（代数、阶段、交接提议、整理轮次）。旧服务端没有这个字段。 */
   lifecycle?: AssistantLifecycleLight | null;
 };
@@ -1408,6 +1411,89 @@ export const json = async <T,>(url: string, init?: ApiRequestInit, quietDenied =
     });
   }
   return data;
+};
+
+const ETAG_CACHE_MAX_ENTRIES = 64;
+const etagResponseCache = new Map<string, { etag: string; data: unknown }>();
+
+function setEtagCache(url: string, etag: string, data: unknown) {
+  if (etagResponseCache.has(url)) {
+    etagResponseCache.delete(url);
+  } else if (etagResponseCache.size >= ETAG_CACHE_MAX_ENTRIES) {
+    const oldest = etagResponseCache.keys().next().value;
+    if (oldest !== undefined) etagResponseCache.delete(oldest);
+  }
+  etagResponseCache.set(url, { etag, data });
+}
+
+/**
+ * 带条件请求（If-None-Match / 304）的 JSON GET 封装：
+ * 命中 304 时直接复用上次解析后的对象引用（0 传输字节、0 JSON.parse、0 React Query 深比较）。
+ */
+export const jsonWithEtag = async <T,>(url: string, init?: ApiRequestInit, quietDenied = false): Promise<T> => {
+  const { timeoutMs = DEFAULT_API_TIMEOUT_MS, signal: callerSignal, headers: callerHeaders, ...restInit } = init ?? {};
+  const cached = etagResponseCache.get(url);
+  const headers = new Headers(callerHeaders);
+  if (cached?.etag) headers.set('If-None-Match', cached.etag);
+
+  let controller: AbortController | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  let onCallerAbort: (() => void) | undefined;
+
+  if (timeoutMs > 0 && typeof AbortController !== 'undefined') {
+    controller = new AbortController();
+    if (callerSignal) {
+      if (callerSignal.aborted) {
+        controller.abort(callerSignal.reason);
+      } else {
+        onCallerAbort = () => controller?.abort(callerSignal.reason);
+        callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+    }
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller?.abort();
+    }, timeoutMs);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...restInit,
+      headers,
+      ...(controller ? { signal: controller.signal } : callerSignal ? { signal: callerSignal } : {})
+    });
+  } catch (error) {
+    if (timedOut) throw new ApiRequestTimeoutError(timeoutMs, url);
+    throw error;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (callerSignal && onCallerAbort) callerSignal.removeEventListener('abort', onCallerAbort);
+  }
+
+  if (response.status === 304 && cached) {
+    return cached.data as T;
+  }
+  if (response.status === 401 || response.status === 403) {
+    etagResponseCache.delete(url);
+    const data = await response.json().catch(() => ({})) as { error?: { message?: string } };
+    const denied = new WebAccessDeniedError(response.status, data.error?.message ?? response.statusText);
+    if (!quietDenied && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('agentdock:web-access-denied', { detail: denied }));
+    throw denied;
+  }
+  const data = await response.json();
+  if (!response.ok) {
+    etagResponseCache.delete(url);
+    throw Object.assign(new Error(data.error?.message ?? response.statusText), {
+      status: response.status,
+      ...(typeof data.error?.code === 'string' ? { code: data.error.code } : {}),
+      ...(data.discoveredModels ? { discoveredModels: data.discoveredModels as AgentModelsResult } : {})
+    });
+  }
+  const nextEtag = response.headers.get('etag');
+  if (nextEtag) setEtagCache(url, nextEtag, data);
+  return data as T;
 };
 /**
  * 读一条 SSE 响应体。按事件块缓冲——一个 chunk 可能落在事件块中间，
@@ -1799,7 +1885,8 @@ export const api = {
     return () => controller.abort();
   },
   agentModels: (id: string, model?: string, refresh = false, sshHost?: string, engine?: ExecutionEngineId, nodeId?: string) => json<AgentModelsResult>(agentModelsUrl(id, model, refresh, sshHost, engine, nodeId), { timeoutMs: 45_000 }),
-  sessions: () => json<Session[]>('/api/sessions'),
+  sessions: () => jsonWithEtag<Session[]>('/api/sessions?view=summary'),
+  session: (id: string) => json<Session>(buildSessionApiUrl(id, '')),
   projects: () => json<Project[]>('/api/projects'),
   importProject: (path: string, meta?: { name?: string | null; description?: string | null; defaultAgentId?: string | null; autoSummarize?: boolean }) => json<RegisterProjectResult>('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path, ...meta }) }),
   updateProjectMeta: (cwd: string, patch: { name?: string | null; description?: string | null; defaultAgentId?: string | null; autoSummarize?: boolean }) => json<Project>('/api/projects/meta', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, ...patch }) }),
@@ -1819,7 +1906,7 @@ export const api = {
   setSessionPinned: (id: string, pinned: boolean) => json<Session>(buildSessionApiUrl(id, '/pin'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pinned }) }),
   events: (id: string, after?: number) => json<DockEvent[]>(buildSessionApiUrl(id, `/events?compact=thinking${after ? `&after=${after}` : ''}`)),
   rawEvents: (id: string, before?: number) => json<DockEvent[]>(buildSessionApiUrl(id, `/events?limit=200${before ? `&before=${before}` : ''}`)),
-  tasks: (id: string) => json<Task[]>(buildSessionApiUrl(id, '/tasks')),
+  tasks: (id: string) => jsonWithEtag<Task[]>(buildSessionApiUrl(id, '/tasks')),
   sessionRecord: (id: string) => json<SessionRecord>(buildSessionApiUrl(id, '/record')),
   /** 轮次锚点图：只回边界与过程条数，不回事件体。面板整个生命周期只请求一次。 */
   sessionTurns: (id: string) => json<{ turns: TurnRange[] }>(buildSessionApiUrl(id, '/turns')),
@@ -1988,7 +2075,7 @@ export const api = {
   sendLarkAvatarDraft: (id: string, body?: string) => json<LarkAvatarDraft>(`/api/lark-avatar/drafts/${encodeURIComponent(id)}/send`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body === undefined ? {} : { body }) }),
   discardLarkAvatarDraft: (id: string) => json<LarkAvatarDraft>(`/api/lark-avatar/drafts/${encodeURIComponent(id)}/discard`, { method: 'POST' }),
   // quietDenied：飞书卡片打开的会话级令牌没有主会话权限，查不到就不显示小猫，不能把整页打成「访问被拒」。
-  assistantState: () => json<AssistantState>('/api/assistant/state', undefined, true),
+  assistantState: () => jsonWithEtag<AssistantState>('/api/assistant/state?view=slim', undefined, true),
   assistantSetMain: (body: { sessionId?: string; agentId?: string; cwd?: string; model?: string; reasoningEffort?: string; name?: string }) => json<{ session: Session; companion?: AssistantCompanion | null }>('/api/assistant/main', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   assistantRenameCompanion: (name: string) => json<{ companion: AssistantCompanion }>('/api/assistant/companion', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) }),
   assistantCompanionPets: () => json<{ active: AssistantCompanionPet; pets: AssistantCompanionPet[] }>('/api/assistant/companion/pets'),

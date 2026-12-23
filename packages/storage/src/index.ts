@@ -3,7 +3,7 @@ import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte } from 'dri
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import { openDatabase, type NativeBindingFallback } from './native.js';
+import { configureWalDatabase, openDatabase, type NativeBindingFallback } from './native.js';
 import { createUsageRepository } from './usage.js';
 import { createBoardRepository } from './boards.js';
 import { createTaskRecoveryRepository } from './task-recoveries.js';
@@ -99,7 +99,7 @@ function mergeStreamingSegments(rows: Iterable<EventRow>, mergeText: boolean, ma
 export function createRepositories(filename: string, options: { nativeFallback?: NativeBindingFallback } = {}): RepositoryBundle {
   if (filename !== ':memory:') mkdirSync(dirname(filename), { recursive: true });
   const sqlite = openDatabase(filename, options.nativeFallback ? { fallback: options.nativeFallback } : {});
-  sqlite.pragma('journal_mode = WAL');
+  configureWalDatabase(sqlite, filename);
   sqlite.exec(`
     CREATE TABLE IF NOT EXISTS agent_configs (id TEXT PRIMARY KEY, json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS machines (id TEXT PRIMARY KEY, name TEXT NOT NULL, metadata TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -110,11 +110,16 @@ export function createRepositories(filename: string, options: { nativeFallback?:
     CREATE INDEX IF NOT EXISTS tasks_session_created ON tasks(session_id, created_at);
     CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, sequence INTEGER NOT NULL, type TEXT NOT NULL, timestamp TEXT NOT NULL, data TEXT NOT NULL, raw TEXT);
     CREATE UNIQUE INDEX IF NOT EXISTS events_session_seq ON events(session_id, sequence);
+    CREATE INDEX IF NOT EXISTS events_session_type_seq ON events(session_id, type, sequence);
     CREATE TABLE IF NOT EXISTS tool_calls (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS tool_calls_session ON tool_calls(session_id);
     CREATE TABLE IF NOT EXISTS permission_requests (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS permission_requests_session ON permission_requests(session_id);
     CREATE TABLE IF NOT EXISTS errors (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, message TEXT NOT NULL, details TEXT, created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS errors_session ON errors(session_id);
     CREATE TABLE IF NOT EXISTS channel_mappings (id TEXT PRIMARY KEY, channel TEXT NOT NULL, external_id TEXT NOT NULL, session_id TEXT NOT NULL, extra TEXT, created_at TEXT NOT NULL);
     CREATE UNIQUE INDEX IF NOT EXISTS channel_external ON channel_mappings(channel, external_id);
+    CREATE INDEX IF NOT EXISTS channel_mappings_session ON channel_mappings(session_id);
     CREATE TABLE IF NOT EXISTS configs (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, name TEXT NOT NULL, session_id TEXT, delivery TEXT NOT NULL, session_template TEXT, cron TEXT, run_at TEXT, timezone TEXT NOT NULL, prompt TEXT NOT NULL, enabled INTEGER NOT NULL, next_run_at TEXT, last_run_at TEXT, last_status TEXT, run_count INTEGER NOT NULL DEFAULT 0, created_by_session_id TEXT, extra TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS schedules_due ON schedules(enabled, next_run_at);
@@ -267,8 +272,18 @@ export function createRepositories(filename: string, options: { nativeFallback?:
   };
   const firstPromptCache = new Map<string, string | null>();
   let firstPromptCacheDataVersion = sqlite.pragma('data_version', { simple: true }) as number;
+  let sessionsMutationSeq = 0;
+  let tasksMutationSeq = 0;
+  const sessionTasksMutationSeq = new Map<string, number>();
+  const bumpSessionsVersion = () => { sessionsMutationSeq += 1; };
+  const bumpTasksVersion = (sessionId: string) => {
+    tasksMutationSeq += 1;
+    sessionTasksMutationSeq.set(sessionId, (sessionTasksMutationSeq.get(sessionId) ?? 0) + 1);
+    if (sessionTasksMutationSeq.size > 4096) sessionTasksMutationSeq.clear();
+  };
+  const currentDataVersion = () => sqlite.pragma('data_version', { simple: true }) as number;
   const syncFirstPromptCacheVersion = () => {
-    const currentVersion = sqlite.pragma('data_version', { simple: true }) as number;
+    const currentVersion = currentDataVersion();
     if (currentVersion !== firstPromptCacheDataVersion) {
       firstPromptCache.clear();
       firstPromptCacheDataVersion = currentVersion;
@@ -343,6 +358,7 @@ export function createRepositories(filename: string, options: { nativeFallback?:
           orchestratorMaxDepth: normalizedMaxDepth
         };
         db.insert(sessions).values(inserted).onConflictDoUpdate({ target: sessions.id, set: persisted }).run();
+        bumpSessionsVersion();
       },
       /**
        * 会话名的唯一写入口，按列定向更新，不受整行 save 的快照新鲜度影响。
@@ -350,9 +366,11 @@ export function createRepositories(filename: string, options: { nativeFallback?:
        */
       async saveTitles(id, patch) {
         db.update(sessions).set({ ...patch, updatedAt: patch.updatedAt ?? new Date().toISOString() }).where(eq(sessions.id, id)).run();
+        bumpSessionsVersion();
       },
       async savePinned(id, pinnedAt) {
         db.update(sessions).set({ pinnedAt }).where(eq(sessions.id, id)).run();
+        bumpSessionsVersion();
       },
       async saveAskUserQuestionEnabled(id, enabled, updatedAt) {
         const existing = db.select({
@@ -367,6 +385,7 @@ export function createRepositories(filename: string, options: { nativeFallback?:
           outputPlugins: pluginColumns.outputPluginsJson,
           updatedAt: updatedAt ?? new Date().toISOString()
         }).where(eq(sessions.id, id)).run();
+        bumpSessionsVersion();
       },
       async saveOutputPlugins(id, overrides, updatedAt) {
         const pluginColumns = serializeSessionPluginColumns(overrides);
@@ -375,6 +394,7 @@ export function createRepositories(filename: string, options: { nativeFallback?:
           outputPlugins: pluginColumns.outputPluginsJson,
           updatedAt: updatedAt ?? new Date().toISOString()
         }).where(eq(sessions.id, id)).run();
+        bumpSessionsVersion();
       },
       async saveEngineMeta(id, engineMeta, updatedAt) {
         const serialized = engineMeta && typeof engineMeta === 'object' ? JSON.stringify(engineMeta) : null;
@@ -382,6 +402,7 @@ export function createRepositories(filename: string, options: { nativeFallback?:
           engineMeta: serialized,
           updatedAt: updatedAt ?? new Date().toISOString()
         }).where(eq(sessions.id, id)).run();
+        bumpSessionsVersion();
       },
       async saveOrchestratorConfig(id, patch, updatedAt) {
         const updates: Record<string, unknown> = {
@@ -400,6 +421,7 @@ export function createRepositories(filename: string, options: { nativeFallback?:
             : null;
         }
         db.update(sessions).set(updates).where(eq(sessions.id, id)).run();
+        bumpSessionsVersion();
       },
       async delete(id) {
         const deleted = sqlite.transaction(() => {
@@ -414,13 +436,26 @@ export function createRepositories(filename: string, options: { nativeFallback?:
           return db.delete(sessions).where(eq(sessions.id, id)).run().changes > 0;
         })();
         firstPromptCache.delete(id);
+        if (deleted) {
+          bumpSessionsVersion();
+          bumpTasksVersion(id);
+        }
         return deleted;
+      },
+      version() {
+        return `${currentDataVersion()}:${sessionsMutationSeq}:${tasksMutationSeq}`;
       }
     },
     tasks: {
       async save(t) {
         db.insert(tasks).values(t).onConflictDoUpdate({ target: tasks.id, set: t }).run();
         firstPromptCache.delete(t.sessionId);
+        bumpTasksVersion(t.sessionId);
+      },
+      version(sessionId) {
+        const dv = currentDataVersion();
+        if (!sessionId) return `${dv}:${tasksMutationSeq}`;
+        return `${dv}:${sessionTasksMutationSeq.get(sessionId) ?? 0}`;
       },
       async listBySession(sessionId) { return db.select().from(tasks).where(eq(tasks.sessionId, sessionId)).all() as TaskRecord[]; },
       // 列表标题用：每个会话优先取最早一条用户发起 task 的 prompt（跳过 injected/maintenance/handoff/recovery 等系统注入轮次，

@@ -1,4 +1,4 @@
-import { openDatabase } from '@agent-dock/agent-dock-storage';
+import { configureWalDatabase, openDatabase } from '@agent-dock/agent-dock-storage';
 import { makeId, now } from '@agent-dock/agent-dock-shared';
 import type {
   AssistantTask, AssistantTaskOutcome, AssistantTaskState, ChannelReplyContext, DraftRecord, DraftState,
@@ -280,7 +280,7 @@ export class AssistantStore {
 
   constructor(filename: string) {
     this.sqlite = openDatabase(filename);
-    this.sqlite.pragma('journal_mode = WAL');
+    configureWalDatabase(this.sqlite, filename);
     this.sqlite.exec(ASSISTANT_SCHEMA);
     // 老库升级：派活配置是后加的，缺列时补上，已有事项开工时继续继承主会话。
     const columns = new Set((this.sqlite.prepare('PRAGMA table_info(assistant_tasks)').all() as Array<{ name: string }>).map(column => column.name));
@@ -337,6 +337,16 @@ export class AssistantStore {
   /** SQLite 跨连接数据版本号：任意外部连接写入时递增，用于保证进程内只读缓存 100% 一致。 */
   dataVersion(): number {
     return this.sqlite.pragma('data_version', { simple: true }) as number;
+  }
+
+  /**
+   * 进程内写计数 + 跨连接 data_version 组合版本号（~0.005ms）：
+   * 任意表增删改（含事务内写入或外部 CLI 进程写入）均立即变化，供 /api/assistant/state 缓存与 ETag 使用。
+   */
+  stateVersion(): string {
+    const dv = this.dataVersion();
+    const changes = (this.sqlite.prepare('SELECT total_changes() AS n').get() as { n: number }).n;
+    return `${dv}:${changes}`;
   }
 
   private invalidateTasksCache() {
@@ -574,6 +584,34 @@ export class AssistantStore {
       id: row.id, taskId: row.task_id, verdict: row.verdict as TaskReviewRecord['verdict'],
       checks: parseJson<TaskCheck[]>(row.checks, []), ...(row.note ? { note: row.note } : {}), createdAt: row.created_at
     }));
+  }
+
+  /** 单次窗口查询获取每个任务的最新一条验收记录，消除看板水合 N+1 查询。 */
+  listLatestReviews(): Map<string, TaskReviewRecord> {
+    const rows = this.sqlite.prepare(`
+      WITH ranked AS (
+        SELECT id, task_id, verdict, checks, note, created_at,
+               ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY created_at DESC, rowid DESC) AS rn
+        FROM assistant_reviews
+      )
+      SELECT id, task_id, verdict, checks, note, created_at
+      FROM ranked
+      WHERE rn = 1
+    `).all() as Array<{
+      id: string; task_id: string; verdict: string; checks: string; note: string | null; created_at: string;
+    }>;
+    const latest = new Map<string, TaskReviewRecord>();
+    for (const row of rows) {
+      latest.set(row.task_id, {
+        id: row.id,
+        taskId: row.task_id,
+        verdict: row.verdict as TaskReviewRecord['verdict'],
+        checks: parseJson<TaskCheck[]>(row.checks, []),
+        ...(row.note ? { note: row.note } : {}),
+        createdAt: row.created_at
+      });
+    }
+    return latest;
   }
 
   listWatches(): WatchRecord[] {

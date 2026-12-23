@@ -25,8 +25,12 @@ export interface DecisionInboxDeps {
   listTasks(sessionId: string): Promise<TaskRecord[]>;
   /** 卡片正文里提到的侧边便签是否已关闭（关联事件自动失效）。 */
   isAssistantTaskClosed?(taskId: string): boolean;
+  /** 可选批量提供当前侧边便签状态，避免 snapshot 循环内重复克隆全量任务列表。 */
+  listAssistantTaskStates?(): ReadonlyMap<string, string>;
   /** 可选：把卡片挂到看板管家的 Workstream 上用于展示。 */
   resolveWorkstream?(card: { pluginId: string; instanceId: string; title: string; text: string }): { id: string; title: string } | undefined;
+  /** 可选：每次 snapshot 仅准备一次批量解析器，避免循环内重复全表扫 workstreams。 */
+  createWorkstreamResolver?(): (card: { pluginId: string; instanceId: string; title: string; text: string }) => { id: string; title: string } | undefined;
   /** 原生聚合看板管家待确认 Agentic 提案到「待拍板」。 */
   listPendingStewardProposals?(): StewardActionProposal[];
   dismissStewardProposal?(proposalId: string, comment?: string): Promise<unknown> | unknown;
@@ -143,7 +147,9 @@ export class DecisionInboxService {
           (await this.deps.outputPlugins.listSessionInteractions(trimmed).catch(() => []))
             .map(item => `${normalizeOutputPluginId(item.pluginId)}:${item.instanceId}`)
         );
-    const states = isGlobal ? new Map<string, { state: string; reason?: string }>() : this.deps.store.listInboxStates(trimmed);
+    const states = isGlobal
+      ? new Map<string, { state: string; reason?: string; taskId?: string; turnIndex: number; title?: string; risk?: string }>()
+      : this.deps.store.listInboxStates(trimmed);
 
     let turn = 0;
     const found: Array<DecisionInboxCard & { text: string }> = [];
@@ -185,6 +191,26 @@ export class DecisionInboxService {
     const active: DecisionInboxCard[] = [];
     const possiblyStale: DecisionInboxCard[] = [];
     const invalidated: DecisionInboxSnapshot['invalidated'] = [];
+    // 每次 snapshot 至多预索引一次便签状态与开放工作流，消除循环内 N+1 扫描与克隆。
+    let assistantTaskStates: ReadonlyMap<string, string> | undefined;
+    const isTaskClosed = (taskId: string): boolean => {
+      if (this.deps.listAssistantTaskStates) {
+        if (!assistantTaskStates) assistantTaskStates = this.deps.listAssistantTaskStates();
+        return assistantTaskStates.get(taskId) === 'closed';
+      }
+      return this.deps.isAssistantTaskClosed?.(taskId) ?? false;
+    };
+    const hasTaskClosedCheck = Boolean(this.deps.listAssistantTaskStates || this.deps.isAssistantTaskClosed);
+    let resolveWorkstreamFn: ((card: { pluginId: string; instanceId: string; title: string; text: string }) => { id: string; title: string } | undefined) | undefined;
+    const resolveCardWorkstream = (card: { pluginId: string; instanceId: string; title: string; text: string }) => {
+      if (this.deps.createWorkstreamResolver) {
+        if (!resolveWorkstreamFn) resolveWorkstreamFn = this.deps.createWorkstreamResolver();
+        return resolveWorkstreamFn(card);
+      }
+      return this.deps.resolveWorkstream?.(card);
+    };
+    const pendingUpserts: Parameters<CopilotHubStore['upsertInboxCard']>[0][] = [];
+
     for (let index = 0; index < found.length; index++) {
       const card = found[index]!;
       const key = `${card.pluginId}:${card.instanceId}`;
@@ -198,26 +224,36 @@ export class DecisionInboxService {
         if (newer) {
           state = 'auto_invalidated';
           reason = `已被第 ${newer.turnIndex} 轮的同名新卡片取代`;
-        } else if (this.deps.isAssistantTaskClosed) {
+        } else if (hasTaskClosedCheck) {
           const mentioned = [...new Set(`${card.title}\n${card.text}\n${JSON.stringify(card.spec)}`.match(/atask_[\w-]{6,}/g) ?? [])];
-          const closed = mentioned.length > 0 && mentioned.every(id => this.deps.isAssistantTaskClosed!(id));
+          const closed = mentioned.length > 0 && mentioned.every(id => isTaskClosed(id));
           if (closed) {
             state = 'auto_invalidated';
             reason = '关联的侧边便签已关闭';
           }
         }
       }
-      this.deps.store.upsertInboxCard({
-        sessionId: trimmed,
-        pluginId: card.pluginId,
-        instanceId: card.instanceId,
-        taskId: card.taskId,
-        turnIndex: card.turnIndex,
-        title: card.title,
-        ...(card.risk ? { risk: card.risk } : {}),
-        state: state as 'pending',
-        ...(reason ? { reason } : {})
-      });
+      // 仅当卡片首次发现或持久化字段实际变化时落库，消除只读 GET 路径上的无意义 SQLite 写放大。
+      const needsPersist = !stored
+        || stored.state !== state
+        || (stored.reason ?? undefined) !== (reason ?? undefined)
+        || stored.turnIndex !== card.turnIndex
+        || (card.taskId && stored.taskId !== card.taskId)
+        || (card.title && stored.title !== card.title)
+        || (card.risk && stored.risk !== card.risk);
+      if (needsPersist) {
+        pendingUpserts.push({
+          sessionId: trimmed,
+          pluginId: card.pluginId,
+          instanceId: card.instanceId,
+          taskId: card.taskId,
+          turnIndex: card.turnIndex,
+          title: card.title,
+          ...(card.risk ? { risk: card.risk } : {}),
+          state: state as 'pending',
+          ...(reason ? { reason } : {})
+        });
+      }
       if (state === 'auto_invalidated') {
         invalidated.push({ pluginId: card.pluginId, instanceId: card.instanceId, title: card.title, reason: reason ?? '' });
         continue;
@@ -225,7 +261,7 @@ export class DecisionInboxService {
       if (state !== 'pending') continue;
       const distance = Math.max(0, currentTurn - card.turnIndex);
       const staleAfter = staleThreshold(card);
-      const workstream = this.deps.resolveWorkstream?.({ pluginId: card.pluginId, instanceId: card.instanceId, title: card.title, text: card.text });
+      const workstream = resolveCardWorkstream({ pluginId: card.pluginId, instanceId: card.instanceId, title: card.title, text: card.text });
       const { text: _text, ...rest } = card;
       const view: DecisionInboxCard = {
         ...rest,
@@ -235,6 +271,9 @@ export class DecisionInboxService {
       };
       if (distance >= staleAfter) possiblyStale.push(view);
       else active.push(view);
+    }
+    if (pendingUpserts.length > 0) {
+      this.deps.store.upsertInboxCardsBatch(pendingUpserts);
     }
     // 原生聚合看板管家待确认 Agentic 提案（无论是否开启主会话模式均可统一在「待拍板」审阅与放行）。
     const pendingStewardProposals = this.deps.listPendingStewardProposals?.() ?? [];

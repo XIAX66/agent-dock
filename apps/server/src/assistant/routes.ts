@@ -12,6 +12,7 @@ import type { ClosureSupersessionInput } from './supersession.js';
 import type { DraftRecord, TaskCheck } from './types.js';
 import { registerLifecycleRoutes } from './lifecycle-routes.js';
 import { CodexPetPackageError } from './codex-pet-package.js';
+import { computeWeakEtag, sendCachedJson } from '../http-cache.js';
 
 const assistantQuickAnswerSchema = z.object({
   questionId: z.string().trim().min(1).max(120).optional(),
@@ -76,7 +77,22 @@ function assertMain(assistant: AssistantService, from?: string) {
   return main;
 }
 
-export function registerAssistantRoutes(app: FastifyInstance, assistant: AssistantService) {
+export interface RegisterAssistantRoutesOptions {
+  /** 可选：读取主库 sessions 变更版本号，供 `/api/assistant/state?view=slim` 进程内缓存一致性校验。 */
+  getSessionsVersion?: () => string | undefined;
+}
+
+const SLIM_TASK_NOTES_LIMIT = 512;
+const SLIM_MAIN_SYSTEM_PROMPT_LIMIT = 200;
+const SLIM_MAIN_SYSTEM_PROMPT_PREVIEW = 160;
+
+export function registerAssistantRoutes(
+  app: FastifyInstance,
+  assistant: AssistantService,
+  options: RegisterAssistantRoutesOptions = {}
+) {
+  let petMutationSeq = 0;
+  let slimStateCache: { cacheKey: string; serialized: string; etag: string } | undefined;
   app.get('/api/assistant/main', async () => ({
     sessionId: assistant.mainSessionId ?? null,
     session: (await assistant.getMainSession()) ?? null
@@ -126,17 +142,88 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
     return { ok: true };
   });
 
-  app.get('/api/assistant/state', async () => ({
-    mainSessionId: assistant.mainSessionId ?? null,
-    mainSession: (await assistant.getMainSession()) ?? null,
-    companion: (await assistant.getCompanion()) ?? null,
-    pet: await assistant.getCompanionPet(),
-    tasks: assistant.listTasks(),
-    watches: assistant.listWatches(),
-    drafts: assistant.listDrafts(),
-    // 小猫的代数、阶段、交接提议、进行中的整理：网页不用再多轮询一个接口。
-    lifecycle: await assistant.lifecycle.light()
-  }));
+  app.get<{ Querystring: { view?: string } }>('/api/assistant/state', async (request, reply) => {
+    const slim = request.query?.view === 'slim';
+    if (slim) {
+      const sessionsVersion = options.getSessionsVersion?.();
+      const assistantVersion = typeof assistant.stateVersion === 'function' ? assistant.stateVersion() : undefined;
+      const nowMs = Date.now();
+      const lifecycleBucket = Math.floor(nowMs / 30_000);
+      const cacheKey = sessionsVersion !== undefined && assistantVersion !== undefined
+        ? `${assistantVersion}|${sessionsVersion}|${petMutationSeq}|${lifecycleBucket}`
+        : undefined;
+      if (cacheKey && slimStateCache && slimStateCache.cacheKey === cacheKey) {
+        return sendCachedJson(request, reply, slimStateCache.serialized, slimStateCache.etag);
+      }
+      // 按分钟量化 waitingForMs，避免每 2.5s 毫秒级跳动击穿 ETag/304（前端 companion-model 优先按 waitingSince 本地计时）。
+      const minuteNowMs = Math.floor(nowMs / 60_000) * 60_000;
+      const [rawMainSession, companion, pet, lifecycle] = await Promise.all([
+        assistant.getMainSession(),
+        assistant.getCompanion(),
+        assistant.getCompanionPet(),
+        assistant.lifecycle.light()
+      ]);
+      const mainSessionId = assistant.mainSessionId ?? null;
+      const mainSession = rawMainSession && typeof rawMainSession.systemPrompt === 'string' && rawMainSession.systemPrompt.length > SLIM_MAIN_SYSTEM_PROMPT_LIMIT
+        ? { ...rawMainSession, systemPrompt: rawMainSession.systemPrompt.slice(0, SLIM_MAIN_SYSTEM_PROMPT_PREVIEW), systemPromptTruncated: true }
+        : (rawMainSession ?? null);
+      const ancestorSet = new Set<string>(lifecycle.ancestorSessionIds ?? []);
+      const allTasks = assistant.listTasks(minuteNowMs);
+      const activeTasks: Array<ReturnType<AssistantService['listTasks']>[number] & { notesTruncated?: boolean }> = [];
+      let archivedTaskCount = 0;
+      const archivedSessionIdSet = new Set<string>();
+      for (const task of allTasks) {
+        if (task.archivedAt) {
+          const belongsToMain = Boolean(mainSessionId)
+            && (!task.ownerSessionId || task.ownerSessionId === mainSessionId || ancestorSet.has(task.ownerSessionId));
+          if (belongsToMain) {
+            archivedTaskCount += 1;
+            if (task.sessionId) archivedSessionIdSet.add(task.sessionId);
+          }
+          continue;
+        }
+        if (task.notes.length > SLIM_TASK_NOTES_LIMIT) {
+          activeTasks.push({ ...task, notes: task.notes.slice(0, SLIM_TASK_NOTES_LIMIT), notesTruncated: true });
+        } else {
+          activeTasks.push(task);
+        }
+      }
+      const pendingDrafts = assistant.listDrafts().filter(draft => draft.state === 'pending');
+      const payload = {
+        mainSessionId,
+        mainSession,
+        companion: companion ?? null,
+        pet,
+        tasks: activeTasks,
+        archivedTaskCount,
+        archivedTaskSessionIds: [...archivedSessionIdSet],
+        watches: [],
+        drafts: pendingDrafts,
+        lifecycle
+      };
+      const serialized = JSON.stringify(payload);
+      const etag = computeWeakEtag(serialized);
+      if (cacheKey) {
+        slimStateCache = { cacheKey, serialized, etag };
+      }
+      return sendCachedJson(request, reply, serialized, etag);
+    }
+
+    const payload = {
+      mainSessionId: assistant.mainSessionId ?? null,
+      mainSession: (await assistant.getMainSession()) ?? null,
+      companion: (await assistant.getCompanion()) ?? null,
+      pet: await assistant.getCompanionPet(),
+      tasks: assistant.listTasks(),
+      watches: assistant.listWatches(),
+      drafts: assistant.listDrafts(),
+      // 小猫的代数、阶段、交接提议、进行中的整理：网页不用再多轮询一个接口。
+      lifecycle: await assistant.lifecycle.light()
+    };
+    const serialized = JSON.stringify(payload);
+    const etag = computeWeakEtag(serialized);
+    return sendCachedJson(request, reply, serialized, etag);
+  });
 
   // 侧边任务模型路由策略（Issue #69 / #126）：GET 附带实时注入预览、每路由额度/熔断状态与健康告警，PUT/DELETE 立即触发下一轮热注入。
   app.get<{ Querystring: { refresh?: string } }>('/api/assistant/routing-policy', async request => {
@@ -172,6 +259,8 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
     try { originalFilename = rawName ? decodeURIComponent(rawName) : undefined; } catch { originalFilename = rawName; }
     try {
       const result = await assistant.importCompanionPet(buffer, originalFilename);
+      petMutationSeq += 1;
+      slimStateCache = undefined;
       return reply.code(201).send(result);
     } catch (error) {
       throw badPet(error);
@@ -180,7 +269,10 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
 
   app.put<{ Body: { id?: string | null } }>('/api/assistant/companion/pets/active', async request => {
     try {
-      return await assistant.activateCompanionPet(request.body?.id ?? null);
+      const result = await assistant.activateCompanionPet(request.body?.id ?? null);
+      petMutationSeq += 1;
+      slimStateCache = undefined;
+      return result;
     } catch (error) {
       throw badPet(error);
     }
@@ -189,7 +281,10 @@ export function registerAssistantRoutes(app: FastifyInstance, assistant: Assista
   app.delete<{ Params: { id: string } }>('/api/assistant/companion/pets/:id', async request => {
     if (request.params.id === 'builtin') throw bad('内置小猫不能删除');
     try {
-      return await assistant.removeCompanionPet(request.params.id);
+      const result = await assistant.removeCompanionPet(request.params.id);
+      petMutationSeq += 1;
+      slimStateCache = undefined;
+      return result;
     } catch (error) {
       throw badPet(error);
     }

@@ -2728,6 +2728,11 @@ export class AssistantService {
 
   listReviews(taskId: string) { return this.store.listReviews(taskId); }
 
+  listLatestReviews() { return this.store.listLatestReviews(); }
+
+  /** 返回 assistant.db 的轻量变更版本号（data_version + total_changes）。 */
+  stateVersion() { return this.store.stateVersion(); }
+
   private findStoppedTask(title?: string, ownerSessionId?: string) {
     const needle = title?.trim();
     return this.store.listTasks().find(task =>

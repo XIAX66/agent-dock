@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { closeSync, openSync, readSync, statSync } from 'node:fs';
 import {
   childMeta,
   clearState,
@@ -171,17 +171,36 @@ export async function daemonStart(options: CliOptions, handlers: DaemonCommandHa
   });
 }
 
-/** 读取日志文件从 startOffset 起的新增内容，封顶 STARTUP_LOG_MAX_BYTES。 */
+/**
+ * 读取日志文件从 startOffset 起的新增内容，封顶 STARTUP_LOG_MAX_BYTES。
+ * 使用 statSync + 定点定位 readSync，O(maxBytes) 内存上限，即使历史日志达数 GB 也绝不 OOM / 截断错位。
+ */
 export function readStartupLog(logFile: string, startOffset: number, maxBytes = STARTUP_LOG_MAX_BYTES): string {
   let size = 0;
   try {
-    size = readFileSync(logFile).length;
+    size = statSync(logFile).size;
   } catch {
     return '';
   }
-  const begin = Math.max(0, startOffset, size - maxBytes);
-  const buf = readFileSync(logFile, { encoding: 'utf8' });
-  return buf.slice(begin).trim();
+  if (size <= 0 || maxBytes <= 0) return '';
+  // 若启动期间发生日志轮转/截断导致 startOffset > size，则回退读新文件尾部（最多 maxBytes）。
+  const effectiveOffset = startOffset > size ? 0 : Math.max(0, startOffset);
+  const begin = Math.max(effectiveOffset, size - maxBytes);
+  const length = size - begin;
+  if (length <= 0) return '';
+  let fd: number | undefined;
+  try {
+    fd = openSync(logFile, 'r');
+    const buf = Buffer.allocUnsafe(length);
+    const bytesRead = readSync(fd, buf, 0, length, begin);
+    return buf.toString('utf8', 0, bytesRead).trim();
+  } catch {
+    return '';
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+  }
 }
 
 function extractStartupErrorLine(startupLog: string): string | undefined {

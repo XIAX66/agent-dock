@@ -68,6 +68,19 @@ export function openDatabase(filename: string, options: OpenDatabaseOptions = {}
   }
 }
 
+/**
+ * 为文件型 SQLite 数据库统一配置 WAL 并发性能参数：
+ * - `journal_mode = WAL`：读写并发不阻塞；
+ * - `busy_timeout = 5000`：CLI / daemon 并发写时最多等待 5s，避免瞬间 SQLITE_BUSY 报错或重试抖动；
+ * - `synchronous = NORMAL`：SQLite 官方 WAL 推荐档位，兼顾进程崩溃安全与大幅降低每次写事务 fsync 延迟。
+ */
+export function configureWalDatabase(sqlite: Database.Database, filename: string): void {
+  if (filename === ':memory:') return;
+  sqlite.pragma('journal_mode = WAL');
+  sqlite.pragma('busy_timeout = 5000');
+  sqlite.pragma('synchronous = NORMAL');
+}
+
 function errorCode(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException | null)?.code ?? undefined;
 }

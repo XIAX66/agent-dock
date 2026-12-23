@@ -240,6 +240,10 @@ function remarkPaperPageCitations() {
 }
 
 // 顺序关键：remarkCallouts 与 remarkSafeMath 必须在 remarkBreaks 之前运行，确保多行 Callout 首行与 $$ 块公式完整解析。
+const EMPTY_REHYPE_PLUGINS: never[] = [];
+const ANIMATE_REHYPE_PLUGINS = [rehypeTextUnits];
+const markdownUrlTransform = (url: string) => (/^file:/i.test(url) ? url : defaultUrlTransform(url));
+
 const baseRemarkPlugins = [
   remarkGfm,
   remarkCallouts,
@@ -592,9 +596,35 @@ export const MarkdownContent = memo(function MarkdownContent({
     Boolean(sessionId && state.tabs.some(tab => tab.kind === 'paper' && (tab.ownerSessionId === sessionId || tab.anchorSessionId === sessionId)))
   );
 
+  // 把易变展示/交互 props 收到 ref 中，避免流式结束（isStreaming true->false）或无关状态抖动时
+  // 重建 ReactMarkdown 的 components 映射导致内部 CodeBlock / Mermaid / SVG / LightboxImage 卸载重挂。
+  const dynamicRef = useRef({
+    L,
+    paperId,
+    paperTitle,
+    paperPath,
+    hasPaperTab,
+    isStreaming,
+    genUiFollowUpDisabled,
+    genUiFollowUpDisabledReason,
+    onGenUiFollowUp
+  });
+  dynamicRef.current = {
+    L,
+    paperId,
+    paperTitle,
+    paperPath,
+    hasPaperTab,
+    isStreaming,
+    genUiFollowUpDisabled,
+    genUiFollowUpDisabledReason,
+    onGenUiFollowUp
+  };
+
   const components = useMemo<Components>(() => ({
     // 跳链默认新开标签页：Agent 输出的链接若在同页打开会直接踢走当前会话时间线，很迷。
     a({ href, children: linkChildren }) {
+      const dyn = dynamicRef.current;
       if (staticExport) {
         return <span className="font-medium text-link underline decoration-link/40 underline-offset-2">{linkChildren}</span>;
       }
@@ -610,16 +640,17 @@ export const MarkdownContent = memo(function MarkdownContent({
           citedTitle = params.get('paper')?.trim() || undefined;
           citationIdx = params.get('idx')?.trim() || undefined;
         }
-        if (paperReadingAllowed && sessionId && (hasPaperTab || paperId || paperPath) && Number.isFinite(pageNum) && pageNum >= 1) {
+        if (paperReadingAllowed && sessionId && (dyn.hasPaperTab || dyn.paperId || dyn.paperPath) && Number.isFinite(pageNum) && pageNum >= 1) {
           const handleJump = () => {
-            let targetPaperId = paperId;
-            let targetPaperTitle = paperTitle;
-            let targetPaperPath = paperPath;
+            const latest = dynamicRef.current;
+            let targetPaperId = latest.paperId;
+            let targetPaperTitle = latest.paperTitle;
+            let targetPaperPath = latest.paperPath;
             if (citedTitle) {
               // 引文显式指定了《文档标题》：精确命中本轮标题才复用本轮 paperId/path；
               // 否则先查已打开标签的精确标题（文库可能尚未返回），再文库「精确/唯一包含」，
               // 最后才允许短引文被本轮长标题包含的回退，避免《MapReduce》误落到 Revisited。
-              const matchesTurn = paperTitleExactMatch(citedTitle, paperTitle);
+              const matchesTurn = paperTitleExactMatch(citedTitle, latest.paperTitle);
               if (!matchesTurn) {
                 targetPaperId = undefined;
                 targetPaperPath = undefined;
@@ -650,10 +681,10 @@ export const MarkdownContent = memo(function MarkdownContent({
                     targetPaperId = hit.paperId;
                     targetPaperPath = hit.paperId ? undefined : hit.path;
                     targetPaperTitle = hit.title || citedTitle;
-                  } else if (paperTitleContainedIn(citedTitle, paperTitle)) {
-                    targetPaperId = paperId;
-                    targetPaperPath = paperId ? undefined : paperPath;
-                    targetPaperTitle = paperTitle;
+                  } else if (paperTitleContainedIn(citedTitle, latest.paperTitle)) {
+                    targetPaperId = latest.paperId;
+                    targetPaperPath = latest.paperId ? undefined : latest.paperPath;
+                    targetPaperTitle = latest.paperTitle;
                   }
                 }
               }
@@ -668,12 +699,12 @@ export const MarkdownContent = memo(function MarkdownContent({
               citedTitle
             );
           };
-          const displayTitle = citedTitle || paperTitle;
+          const displayTitle = citedTitle || dyn.paperTitle;
           const badgeLabel = citationIdx || String(pageNum);
           const btn = <button
             type="button"
             data-testid={`paper-citation-p${pageNum}`}
-            aria-label={L(`引用 [${badgeLabel}]：第 ${pageNum} 页`, `Citation [${badgeLabel}]: p.${pageNum}`)}
+            aria-label={dyn.L(`引用 [${badgeLabel}]：第 ${pageNum} 页`, `Citation [${badgeLabel}]: p.${pageNum}`)}
             onClick={handleJump}
             className="pr-page-citation"
           ><FileText size={10.5} strokeWidth={2.2} aria-hidden="true" className="pr-page-citation-icon"/><span>{badgeLabel}</span></button>;
@@ -681,10 +712,10 @@ export const MarkdownContent = memo(function MarkdownContent({
             <div className="pr-citation-tip">
               <div className="pr-citation-tip-meta">
                 {displayTitle ? <span className="pr-citation-tip-title">{displayTitle}</span> : null}
-                <span>{L(`第 ${pageNum} 页`, `p.${pageNum}`)}</span>
+                <span>{dyn.L(`第 ${pageNum} 页`, `p.${pageNum}`)}</span>
               </div>
               {anchorText ? <div className="pr-citation-tip-quote">“{anchorText}”</div> : null}
-              <div className="pr-citation-tip-hint">{L('点击跳转定位', 'Click to jump')}</div>
+              <div className="pr-citation-tip-hint">{dyn.L('点击跳转定位', 'Click to jump')}</div>
             </div>
           );
           return <HoverTooltip content={tooltipContent} side="top" hoverOnly>{btn}</HoverTooltip>;
@@ -700,7 +731,7 @@ export const MarkdownContent = memo(function MarkdownContent({
           ...(parsed.column !== undefined ? { 'data-file-col': String(parsed.column) } : {})
         };
         if (isPdf && !paperReadingAllowed) {
-          return <span {...fileDataAttrs} title={L('分享链接不支持打开 PDF', 'Share links cannot open PDFs')} className="inline-flex max-w-full items-baseline gap-1 rounded px-1 py-0.5 text-left align-baseline font-medium text-zinc-500"><FileText size={12} className="relative top-[1px] shrink-0 opacity-70"/><span className="min-w-0 [overflow-wrap:anywhere]">{linkChildren}</span></span>;
+          return <span {...fileDataAttrs} title={dyn.L('分享链接不支持打开 PDF', 'Share links cannot open PDFs')} className="inline-flex max-w-full items-baseline gap-1 rounded px-1 py-0.5 text-left align-baseline font-medium text-zinc-500"><FileText size={12} className="relative top-[1px] shrink-0 opacity-70"/><span className="min-w-0 [overflow-wrap:anywhere]">{linkChildren}</span></span>;
         }
         return <button
           type="button"
@@ -776,6 +807,7 @@ export const MarkdownContent = memo(function MarkdownContent({
 
       const genUiFormat = enableGenUi ? resolveGenUiLangFormat(rawLang) : null;
       if (genUiFormat) {
+        const dyn = dynamicRef.current;
         return (
           <Suspense
             fallback={
@@ -784,7 +816,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                 data-testid="genui-chunk-loading"
                 role="status"
               >
-                {L('正在按需加载生成式视图…', 'Loading generative view…')}
+                {dyn.L('正在按需加载生成式视图…', 'Loading generative view…')}
               </div>
             }
           >
@@ -792,12 +824,12 @@ export const MarkdownContent = memo(function MarkdownContent({
               code={rawCode}
               format={genUiFormat}
               sessionId={sessionId}
-              isStreaming={unclosed || isStreaming}
+              isStreaming={unclosed || dyn.isStreaming}
               themeMode={themeMode}
               staticExport={staticExport}
-              followUpDisabled={genUiFollowUpDisabled}
-              followUpDisabledReason={genUiFollowUpDisabledReason}
-              onFollowUp={onGenUiFollowUp}
+              followUpDisabled={dyn.genUiFollowUpDisabled}
+              followUpDisabledReason={dyn.genUiFollowUpDisabledReason}
+              onFollowUp={dyn.onGenUiFollowUp}
             />
           </Suspense>
         );
@@ -853,15 +885,15 @@ export const MarkdownContent = memo(function MarkdownContent({
       }
       return <LightboxImage src={resolved} alt={alt ?? ''} />;
     }
-  }), [L, qc, sessionId, paperId, paperTitle, paperPath, hasPaperTab, paperReadingAllowed, openDiagramLightbox, isStreaming, enableRichBlocks, enableGenUi, genUiFollowUpDisabled, genUiFollowUpDisabledReason, onGenUiFollowUp, themeMode, staticExport]);
+  }), [qc, sessionId, paperReadingAllowed, openDiagramLightbox, enableRichBlocks, enableGenUi, themeMode, staticExport]);
 
   // remark-breaks：单个换行按用户输入保留（输入框已改成 Enter 换行）。否则多行提示词会被
   // CommonMark 折叠成一整段，长命令 / 路径全挤在一起，既难读也难看。
   return <>
     <ReactMarkdown
       remarkPlugins={highlightSlashCommands ? userCommandRemarkPlugins : baseRemarkPlugins}
-      rehypePlugins={animateUnits ? [rehypeTextUnits] : []}
-      urlTransform={url => /^file:/i.test(url) ? url : defaultUrlTransform(url)}
+      rehypePlugins={animateUnits ? ANIMATE_REHYPE_PLUGINS : EMPTY_REHYPE_PLUGINS}
+      urlTransform={markdownUrlTransform}
       components={components}
     >
       {markdown}
