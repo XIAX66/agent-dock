@@ -1,5 +1,6 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,11 +25,16 @@ function makeSession(systemPrompt?: string): Session {
 }
 
 function renderDialog(session: Session) {
+  const qc = new QueryClient();
   return renderToStaticMarkup(
     createElement(
-      TooltipProvider,
-      null,
-      createElement(SystemPromptDialog, { session, onClose: () => undefined })
+      QueryClientProvider,
+      { client: qc },
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(SystemPromptDialog, { session, onClose: () => undefined })
+      )
     )
   );
 }
@@ -70,11 +76,16 @@ describe('SystemPromptDialog 只读快照查看器', () => {
 
   it('英文模式下渲染估算 tokens 且无汉字泄漏', () => {
     const prompt = 'You are a concise code review assistant.';
+    const qc = new QueryClient();
     const html = renderToStaticMarkup(
       createElement(
-        I18nProvider,
-        { locale: 'en-US' },
-        createElement(TooltipProvider, null, createElement(SystemPromptDialog, { session: makeSession(prompt), onClose: () => undefined }))
+        QueryClientProvider,
+        { client: qc },
+        createElement(
+          I18nProvider,
+          { locale: 'en-US' },
+          createElement(TooltipProvider, null, createElement(SystemPromptDialog, { session: makeSession(prompt), onClose: () => undefined }))
+        )
       )
     );
     expect(html).toContain(`${formatApproxTokens(prompt, 'en-US')} · Prompt cannot be edited after creation`);

@@ -170,10 +170,12 @@ describe('Web GenUI rendering, anti-snap-back state, and security guards', () =>
       expect(src).not.toMatch(/<select[\s>]/i);
     }
 
-    // Regression guards: MarkdownContent must react live to enableGenUi toggles,
+    // Regression guards: MarkdownContent must react live to enableGenUi toggles
+    // and forward genUiFollowUpDisabled cleanly (directly or via dynamicRef),
     // and vite.config.ts must keep GenUI & ECharts strictly off index.html modulepreload.
     const mdSrc = readFileSync(resolve(dir, '../MarkdownContent.tsx'), 'utf8');
-    expect(mdSrc).toMatch(/enableRichBlocks,\s*enableGenUi,\s*genUiFollowUpDisabled/);
+    expect(mdSrc).toMatch(/enableRichBlocks,\s*enableGenUi/);
+    expect(mdSrc).toMatch(/followUpDisabled=\{(?:dyn\.)?genUiFollowUpDisabled\}/);
 
     const viteCfg = readFileSync(resolve(dir, '../../vite.config.ts'), 'utf8');
     expect(viteCfg).toContain("'/node_modules/echarts/'");

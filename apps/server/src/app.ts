@@ -566,7 +566,7 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
   if (options.shareLinks) registerShareLinkRoutes(app, options.shareLinks, runtime);
   if (options.selfUpdate) registerSelfUpdateRoutes(app, options.selfUpdate);
   if (options.schedules) registerScheduleRoutes(app, options.schedules);
-  if (options.assistant) registerAssistantRoutes(app, options.assistant, { getSessionsVersion: () => runtime.getSessionsVersion() });
+  if (options.assistant) registerAssistantRoutes(app, options.assistant, { getSessionsVersion: () => (typeof runtime.getSessionsVersion === 'function' ? runtime.getSessionsVersion() : undefined) });
   if (options.taskRecovery) registerTaskRecoveryRoutes(app, options.taskRecovery);
   if (options.sourcesRouter) registerSourceRouterRoutes(app, options.sourcesRouter);
   if (options.larkAvatar) {
@@ -766,7 +766,7 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
   const sessionsResponseCache = new Map<'full' | 'summary', { version: string; serialized: string; etag: string }>();
   app.get<{ Querystring: { view?: string } }>('/api/sessions', async (request, reply) => {
     const view: 'full' | 'summary' = request.query?.view === 'summary' ? 'summary' : 'full';
-    const version = runtime.getSessionsVersion();
+    const version = typeof runtime.getSessionsVersion === 'function' ? runtime.getSessionsVersion() : undefined;
     if (version !== undefined) {
       const cached = sessionsResponseCache.get(view);
       if (cached && cached.version === version) {
@@ -1419,7 +1419,7 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     const sessionId = request.params.id;
     const isShare = isSessionShareRequest(request as { webClaim?: { kind?: string } | null });
     const cacheKey = `${sessionId}:${isShare ? 'share' : 'full'}`;
-    const version = runtime.getTasksVersion(sessionId);
+    const version = typeof runtime.getTasksVersion === 'function' ? runtime.getTasksVersion(sessionId) : undefined;
     if (version !== undefined) {
       const cached = sessionTasksResponseCache.get(cacheKey);
       if (cached && cached.version === version) {
