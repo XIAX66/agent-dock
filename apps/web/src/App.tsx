@@ -5,7 +5,6 @@ import { closeAppDialog, openAppDialog } from './dialog-store';
 import { SettingsMenu } from './SettingsMenu';
 import { KeepAwakeMenuButton } from './KeepAwakeToggle';
 import { LarkQuickTriggerButton } from './LarkIcon';
-import { SettingsCenterDialog } from './settings/SettingsCenterDialog';
 import { QuickThemeToggleButton } from './ThemeToggle';
 import { SidebarPwaInstallButton } from './SidebarPwaInstallButton';
 import { triggerPwaInstall, usePwaInstall } from './pwa-install';
@@ -21,11 +20,9 @@ import { AgentIcon } from './AgentIcon';
 import { PaneTypeMenu, paneAlreadyOpenFeedback, resolvePaneOptionAvailability } from './PaneTypeMenu';
 import { shortcutLabel, useShortcuts, type Shortcut } from './useShortcuts';
 import { useOutputPluginsCatalog } from './output-plugins/useOutputPlugins';
-import { SessionOutputPluginsDialog } from './output-plugins/SessionOutputPluginsDialog';
 import { DEFAULT_SIDE_CHAT_CONFIG, findReusableSideChatSession, resolveSideChatStartOptions } from './side-chat-config';
 import { createClientMessageId } from './client-message-id';
 import { sideChatParentId } from './side-chat-link';
-import { ScheduleDialog } from './ScheduleDialog';
 import { SessionRowLeadingIcons, shouldShowSessionRowAgentIcon } from './sidebar-session-icon';
 import { KittenGlyph } from './KittenGlyph';
 import {
@@ -38,7 +35,6 @@ import {
   type SidebarListSectionKey,
   type SidebarSectionCollapseState
 } from './session-list-sections';
-import { ArchivedSessionsDialog } from './ArchivedSessionsDialog';
 import {
   appRouteUrl,
   parseAppRoute,
@@ -65,24 +61,12 @@ import { isProjectPinned, isSessionPinned, pinnedFirst, splitPinned } from './si
 import { sessionPaneTab } from './pane-tab';
 import { resolveInstanceBadge, useDocumentTitle } from './useDocumentTitle';
 import { EMPTY_ITEM_ORDER, applyOrder, moveInList, normalizeItemOrder, pruneWorkspaceFromOrder, type SidebarItemOrder } from './sidebar-order';
-import { SessionSearchDialog } from './SessionSearchDialog';
 import { WebAccessDeniedPanel, shouldCancelOnAccessDenied } from './WebAccessDeniedPanel';
-import { UsageDashboardDialog } from './UsageDashboardDialog';
 import { useNotificationCenter } from './useNotificationCenter';
 import { collectActiveSessionIds, useLocalNotificationPrefs, useUnreadNotificationsStore } from './notifications-local';
-import { HandoverDialog } from './HandoverDialog';
-import { ImportSessionDialog } from './ImportSessionDialog';
-import { ImportProjectDialog } from './ImportProjectDialog';
-import { ProjectSummaryBoard } from './ProjectSummaryBoard';
-import { SystemPromptDialog } from './SystemPromptDialog';
-import { TraceExportDialog } from './TraceExportDialog';
-import { ShareAppDialog } from './ShareAppDialog';
 import { useThemeSync } from './themes';
 import { useBi, useLocale, useLocaleSync, useT } from './i18n';
 import { SessionPane } from './SessionPane';
-import { TerminalPanel } from './TerminalPanel';
-import { FileExplorerPanel } from './FileExplorerPanel';
-import { RawLogPanel } from './RawLogPanel';
 import { busyStates, sessionStateLabel, stateTextTone, stateTone } from './session-states';
 import { ConfirmDialog, IconButton, SlidingSegmented } from './ui-controls';
 import { ExitGate } from './ExitGate';
@@ -130,7 +114,6 @@ import { useToast } from './Toast';
 import { formatLarkGroupToolsMigrationNotice } from './lark-config-form';
 import { CompanionLayer } from './companion/CompanionLayer';
 import { CompanionCard, CompanionStripButton } from './companion/CompanionCard';
-import { AdoptSessionDialog, ReleaseSessionDialog } from './companion/AdoptSessionDialog';
 import { indexTasksBySession, resolveSessionAdoptState } from './companion/adopt-model';
 import { HomeStage } from './companion/HomeStage';
 import { CompanionNavProvider, useAssistantState, type CompanionNav } from './companion/useCompanion';
@@ -138,10 +121,8 @@ import { useCompanionStore } from './companion/companion-store';
 import { isLineageSource } from './companion/lifecycle-model';
 import { withViewTransition } from './companion/effects';
 import { BrandLogo } from './BrandLogo';
-import { BoardWorkspace } from './board/BoardWorkspace';
 import { BoardViewTabs } from './copilot-hub/BoardViewTabs';
 import { useHubStore } from './copilot-hub/hub-store';
-import { WorkstreamsView } from './copilot-hub/WorkstreamsView';
 import { upsertSessionSnapshot } from './new-session-handoff';
 import {
   filterSessionsByNode,
@@ -165,6 +146,29 @@ import type { MobileRootTab } from './mobile/MobileTabBar';
 import { SectionErrorBoundary } from './error-boundary';
 
 const PaperReaderPanel = lazy(() => import('./paper-reading/PaperReaderPanel'));
+// 按需分包懒加载重型次级弹窗与工作台视图（Settings / AntD Schedule / Xterm / DnD Board / Workstreams / Explorer / Dialogs），
+// 显著压缩首屏聊天主包体积与解析耗时；均外包 SectionErrorBoundary + Suspense。
+const SettingsCenterDialog = lazy(() => import('./settings/SettingsCenterDialog').then(m => ({ default: m.SettingsCenterDialog })));
+const SessionOutputPluginsDialog = lazy(() => import('./output-plugins/SessionOutputPluginsDialog').then(m => ({ default: m.SessionOutputPluginsDialog })));
+const ScheduleDialog = lazy(() => import('./ScheduleDialog').then(m => ({ default: m.ScheduleDialog })));
+const ArchivedSessionsDialog = lazy(() => import('./ArchivedSessionsDialog').then(m => ({ default: m.ArchivedSessionsDialog })));
+const SessionSearchDialog = lazy(() => import('./SessionSearchDialog').then(m => ({ default: m.SessionSearchDialog })));
+const UsageDashboardDialog = lazy(() => import('./UsageDashboardDialog').then(m => ({ default: m.UsageDashboardDialog })));
+const HandoverDialog = lazy(() => import('./HandoverDialog').then(m => ({ default: m.HandoverDialog })));
+const ImportSessionDialog = lazy(() => import('./ImportSessionDialog').then(m => ({ default: m.ImportSessionDialog })));
+const ImportProjectDialog = lazy(() => import('./ImportProjectDialog').then(m => ({ default: m.ImportProjectDialog })));
+const ProjectSummaryBoard = lazy(() => import('./ProjectSummaryBoard').then(m => ({ default: m.ProjectSummaryBoard })));
+const SystemPromptDialog = lazy(() => import('./SystemPromptDialog').then(m => ({ default: m.SystemPromptDialog })));
+const TraceExportDialog = lazy(() => import('./TraceExportDialog').then(m => ({ default: m.TraceExportDialog })));
+const ShareAppDialog = lazy(() => import('./ShareAppDialog').then(m => ({ default: m.ShareAppDialog })));
+const TerminalPanel = lazy(() => import('./TerminalPanel').then(m => ({ default: m.TerminalPanel })));
+const FileExplorerPanel = lazy(() => import('./FileExplorerPanel').then(m => ({ default: m.FileExplorerPanel })));
+const RawLogPanel = lazy(() => import('./RawLogPanel').then(m => ({ default: m.RawLogPanel })));
+const AdoptSessionDialog = lazy(() => import('./companion/AdoptSessionDialog').then(m => ({ default: m.AdoptSessionDialog })));
+const ReleaseSessionDialog = lazy(() => import('./companion/AdoptSessionDialog').then(m => ({ default: m.ReleaseSessionDialog })));
+const BoardWorkspace = lazy(() => import('./board/BoardWorkspace').then(m => ({ default: m.BoardWorkspace })));
+const WorkstreamsView = lazy(() => import('./copilot-hub/WorkstreamsView').then(m => ({ default: m.WorkstreamsView })));
+
 const PhoneShell = lazy(() => import('./mobile/PhoneShell'));
 
 /** 工作区行「+」弹出的 agent 快速选择菜单；fixed 定位避免被列表的 overflow 裁切。 */
@@ -635,16 +639,17 @@ export default function App() {
   const workspaceGroups = useMemo(() => groupSessions(visibleSessions, agents.data ?? []), [visibleSessions, agents.data]);
   const { pinned: pinnedSessions, rest: unpinnedSessions } = useMemo(() => splitPinned(visibleSessions, isSessionPinned), [visibleSessions]);
   const ancestorSessionIds = assistantState.data?.lifecycle?.ancestorSessionIds;
+  const archivedTaskSessionIds = assistantState.data?.archivedTaskSessionIds;
   // 与 SessionRow 便签归属一致：汇总所有由主会话（或其历代祖先）派出/纳编的任务会话 ID，用于时间视图独立成类目。
   const mainTaskSessionIds = useMemo(() => {
-    const ids = new Set<string>();
+    const ids = new Set<string>(archivedTaskSessionIds);
     for (const [sessionId, task] of taskBySessionId) {
       const ownedByMain = !task.ownerSessionId
         || Boolean(mainSessionId && (task.ownerSessionId === mainSessionId || ancestorSessionIds?.includes(task.ownerSessionId)));
       if (ownedByMain) ids.add(sessionId);
     }
     return ids;
-  }, [taskBySessionId, mainSessionId, ancestorSessionIds]);
+  }, [taskBySessionId, archivedTaskSessionIds, mainSessionId, ancestorSessionIds]);
   const timeViewSections = useMemo(
     () => partitionTimeViewSections(unpinnedSessions, { mainSessionId, ancestorSessionIds, mainTaskSessionIds }),
     [unpinnedSessions, mainSessionId, ancestorSessionIds, mainTaskSessionIds]
@@ -1775,14 +1780,16 @@ export default function App() {
       const task = target ? taskBySessionId.get(target.id) : undefined;
       const targetName = target ? sessionLabel(target, agents.data?.find(agent => agent.id === target.agentId)?.name) : L('该会话', 'this session');
       return (
-        <ReleaseSessionDialog
-          open={Boolean(releaseTarget && task)}
-          task={task}
-          sessionTitle={targetName}
-          companionName={assistantState.data?.companion?.name ?? L('小猫', 'Companion')}
-          onClose={() => setReleaseTarget(undefined)}
-          onReleased={() => copyToast.show(L('已解除小猫接管，回归普通会话', 'Released from companion — returned to normal session'), 'success')}
-        />
+        <Suspense fallback={null}>
+          <ReleaseSessionDialog
+            open={Boolean(releaseTarget && task)}
+            task={task}
+            sessionTitle={targetName}
+            companionName={assistantState.data?.companion?.name ?? L('小猫', 'Companion')}
+            onClose={() => setReleaseTarget(undefined)}
+            onReleased={() => copyToast.show(L('已解除小猫接管，回归普通会话', 'Released from companion — returned to normal session'), 'success')}
+          />
+        </Suspense>
       );
     })()}
   </>;
@@ -2397,6 +2404,7 @@ export default function App() {
             scope={boardView === 'workstreams' ? 'workstreams' : 'board'}
             resetKey={`${boardView}:${boardRoute.boardId ?? ''}`}
           >
+            <Suspense fallback={<div className="grid h-full w-full place-items-center text-[12px] text-zinc-400">{L('正在加载看板工作台…', 'Loading board workspace…')}</div>}>
             {boardView === 'workstreams' ? (
               <WorkstreamsView
                 onOpenSidebar={() => setSidebarOpen(true)}
@@ -2426,6 +2434,7 @@ export default function App() {
               onOpenFullSession={selectSession}
               onOpenSidebar={() => setSidebarOpen(true)}
             />}
+            </Suspense>
           </SectionErrorBoundary>
         </div>
         {boardStewardPaneSessionId && (() => {
@@ -2468,6 +2477,7 @@ export default function App() {
         })()}
       </> : activeProjectBoardCwd ? (
         <div key={`view-project-summary-${activeProjectBoardCwd}`} className="ui-view-enter flex min-w-0 flex-1">
+          <Suspense fallback={<div className="grid h-full w-full place-items-center text-[12px] text-zinc-400">{L('正在加载项目看板…', 'Loading project board…')}</div>}>
           <ProjectSummaryBoard
             cwd={activeProjectBoardCwd}
             agents={agents.data ?? []}
@@ -2480,6 +2490,7 @@ export default function App() {
             onOpenSidebar={() => setSidebarOpen(true)}
             onOpenLlmSettings={() => openAppDialog('settings')}
           />
+          </Suspense>
         </div>
       ) : primarySession ? <>
         {/* 宽主区（>=860px）下并排分栏并动态封顶副屏宽度；窄屏/立屏下副屏在 main 内自动切换为右侧叠加抽屉，主会话保持完整宽度不被挤碎。 */}
@@ -2496,7 +2507,9 @@ export default function App() {
               const target = (tab.anchorSessionId ? sortedSessionsById.get(tab.anchorSessionId) : undefined) ?? primarySession;
               return (
                 <SectionErrorBoundary key={tab.id} scope="pane-terminal" resetKey={`${tab.id}:${target.id}`} onClose={() => closeTab(tab.id)}>
-                  <TerminalPanel sessionId={target.id} nodeId={target.nodeId} nodeName={target.nodeName} sshHost={target.sshHost} engine={target.engine} herdrPaneId={target.engineMeta?.paneId} active={paneOpen && tab.id === activeTabId} focusNonce={tab.terminalFocusNonce ?? 0}/>
+                  <Suspense fallback={<div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('正在加载终端…', 'Loading terminal…')}</div>}>
+                    <TerminalPanel sessionId={target.id} nodeId={target.nodeId} nodeName={target.nodeName} sshHost={target.sshHost} engine={target.engine} herdrPaneId={target.engineMeta?.paneId} active={paneOpen && tab.id === activeTabId} focusNonce={tab.terminalFocusNonce ?? 0}/>
+                  </Suspense>
                 </SectionErrorBoundary>
               );
             })()
@@ -2504,7 +2517,9 @@ export default function App() {
               const target = (tab.anchorSessionId ? sortedSessionsById.get(tab.anchorSessionId) : undefined) ?? primarySession;
               return (
                 <SectionErrorBoundary key={tab.id} scope="pane-files" resetKey={`${tab.id}:${tab.filePath ?? ''}`} onClose={handleTogglePane}>
-                  <FileExplorerPanel sessionId={tab.anchorSessionId ?? primarySession.id} cwd={target.cwd} initialPath={tab.filePath} targetLine={tab.fileLine} targetEndLine={tab.fileEndLine} previewNonce={tab.filePreviewNonce} onClose={handleTogglePane} disabledReason={target.sshHost ? L(`SSH 远端会话（${target.sshHost}）暂不支持文件浏览；终端面板可以直接连到远端。`, `File explorer is not yet supported for SSH remote sessions (${target.sshHost}); use the Terminal panel to connect directly.`) : undefined}/>
+                  <Suspense fallback={<div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('正在加载文件浏览器…', 'Loading file explorer…')}</div>}>
+                    <FileExplorerPanel sessionId={tab.anchorSessionId ?? primarySession.id} cwd={target.cwd} initialPath={tab.filePath} targetLine={tab.fileLine} targetEndLine={tab.fileEndLine} previewNonce={tab.filePreviewNonce} onClose={handleTogglePane} disabledReason={target.sshHost ? L(`SSH 远端会话（${target.sshHost}）暂不支持文件浏览；终端面板可以直接连到远端。`, `File explorer is not yet supported for SSH remote sessions (${target.sshHost}); use the Terminal panel to connect directly.`) : undefined}/>
+                  </Suspense>
                 </SectionErrorBoundary>
               );
             })()
@@ -2540,7 +2555,9 @@ export default function App() {
             })()
             : tab.kind === 'raw' ? (
               <SectionErrorBoundary key={tab.id} scope="pane-raw" resetKey={`${tab.id}:${tab.anchorSessionId ?? primarySession.id}`} onClose={() => closeTab(tab.id)}>
-                <RawLogPanel sessionId={tab.anchorSessionId ?? primarySession.id} active={paneOpen && tab.id === activeTabId}/>
+                <Suspense fallback={<div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('正在加载原始日志…', 'Loading raw logs…')}</div>}>
+                  <RawLogPanel sessionId={tab.anchorSessionId ?? primarySession.id} active={paneOpen && tab.id === activeTabId}/>
+                </Suspense>
               </SectionErrorBoundary>
             )
             : (() => {

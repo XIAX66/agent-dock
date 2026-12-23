@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { openDatabase } from '@agent-dock/agent-dock-storage';
+import { configureWalDatabase, openDatabase } from '@agent-dock/agent-dock-storage';
 import {
   makeId,
   now,
@@ -334,7 +334,7 @@ export class NodeStore {
       mkdirSync(dirname(filename), { recursive: true });
     }
     this.sqlite = openDatabase(filename);
-    this.sqlite.pragma('journal_mode = WAL');
+    configureWalDatabase(this.sqlite, filename);
     this.sqlite.exec(NODES_SCHEMA);
     this.migrateColumns();
     if (filename !== ':memory:' && process.platform !== 'win32' && existsSync(filename)) {

@@ -72,18 +72,30 @@ export class CopilotHubService {
       store: this.store,
       outputPlugins: options.outputPlugins,
       listTasks: sessionId => options.listSessionTasks(sessionId),
-      isAssistantTaskClosed: taskId => options.listAssistantTasks().find(task => task.id === taskId)?.state === 'closed',
-      resolveWorkstream: card => {
+      listAssistantTaskStates: () => {
+        const map = new Map<string, string>();
+        for (const task of options.listAssistantTasks()) map.set(task.id, task.state);
+        return map;
+      },
+      createWorkstreamResolver: () => {
         const open = this.store.listWorkstreams().filter(ws => ws.status === 'open');
-        const direct = open.find(ws => ws.cardIds.includes(`${card.pluginId}:${card.instanceId}`));
-        if (direct) return { id: direct.id, title: direct.title };
-        let best: { id: string; title: string; score: number } | undefined;
+        const directByCard = new Map<string, { id: string; title: string }>();
         for (const ws of open) {
-          if (!cardMatches(card.title, ws.title, 0.3)) continue;
-          const score = similarity(card.title, ws.title);
-          if (!best || score > best.score) best = { id: ws.id, title: ws.title, score };
+          for (const cardId of ws.cardIds) {
+            if (!directByCard.has(cardId)) directByCard.set(cardId, { id: ws.id, title: ws.title });
+          }
         }
-        return best ? { id: best.id, title: best.title } : undefined;
+        return card => {
+          const direct = directByCard.get(`${card.pluginId}:${card.instanceId}`);
+          if (direct) return direct;
+          let best: { id: string; title: string; score: number } | undefined;
+          for (const ws of open) {
+            if (!cardMatches(card.title, ws.title, 0.3)) continue;
+            const score = similarity(card.title, ws.title);
+            if (!best || score > best.score) best = { id: ws.id, title: ws.title, score };
+          }
+          return best ? { id: best.id, title: best.title } : undefined;
+        };
       },
       listPendingStewardProposals: () => this.steward.listPendingProposals(),
       dismissStewardProposal: (proposalId, comment) => this.steward.dismissProposal(proposalId, comment),

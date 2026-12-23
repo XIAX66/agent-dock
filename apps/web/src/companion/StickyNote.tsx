@@ -477,7 +477,7 @@ export const StickyNote = memo(function StickyNote({ task, index, expanded, high
                 {supersededBy?.note && <span className="text-zinc-500">· {supersededBy.note}</span>}
               </div>
             )}
-            {task.notes.trim() && <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-[12.5px] leading-5 text-zinc-700">{task.notes.trim()}</p>}
+            {((detail.data?.task?.notes ?? task.notes).trim()) && <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-[12.5px] leading-5 text-zinc-700">{(detail.data?.task?.notes ?? task.notes).trim()}</p>}
             {task.doneWhen.length > 0 && <div>
               <div className="mb-1.5 text-[11px] font-semibold tracking-[.04em] text-zinc-500">{L("完成标准", "Acceptance Criteria")}{latestReview ? ` · ${verdictLabel[latestReview.verdict]}` : ''}</div>
               <ul className="space-y-1">

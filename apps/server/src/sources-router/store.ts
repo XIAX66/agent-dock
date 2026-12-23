@@ -1,4 +1,4 @@
-import { openDatabase } from '@agent-dock/agent-dock-storage';
+import { configureWalDatabase, openDatabase } from '@agent-dock/agent-dock-storage';
 import type {
   ActionStatus, CaseEventRecord, CaseRecord, CaseSessionRecord, CaseWatchRecord,
   InboxStatus, RouterAuditRecord, RouterInboxRecord, RouterStateRecord, SourceActionRecord, SourceEventRecord,
@@ -114,7 +114,7 @@ export class SourceRouterStore {
 
   constructor(filename: string) {
     this.sqlite = openDatabase(filename);
-    this.sqlite.pragma('journal_mode = WAL');
+    configureWalDatabase(this.sqlite, filename);
     this.sqlite.exec(SOURCE_ROUTER_SCHEMA);
   }
 

@@ -538,9 +538,9 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
   const locale = useLocale();
   const isPhoneShell = useActiveShellMode() === 'phone';
   const [phoneFocused, setPhoneFocused] = useState(false);
-  const systemPromptTokens = useApproxTokens(systemPrompt ?? '', locale);
-  const paperReadingAllowed = usePaperReadingAllowed();
   const [panel, setPanel] = useState<ComposerPanel>();
+  const systemPromptTokens = useApproxTokens(systemPrompt ?? '', locale, { loadTokenizer: panel === 'systemPrompt' });
+  const paperReadingAllowed = usePaperReadingAllowed();
   const [modelQuery, setModelQuery] = useState('');
   const [uploadError, setUploadError] = useState<string>();
   const [uploading, setUploading] = useState<string[]>([]);

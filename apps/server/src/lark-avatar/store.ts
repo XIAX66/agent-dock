@@ -1,4 +1,4 @@
-import { openDatabase } from '@agent-dock/agent-dock-storage';
+import { configureWalDatabase, openDatabase } from '@agent-dock/agent-dock-storage';
 import { resolveLarkReactionTriggerEmojis } from '@agent-dock/agent-dock-shared';
 import type {
   LarkAvatarCardSendRecord,
@@ -266,7 +266,7 @@ export class LarkAvatarStore {
 
   constructor(filename: string) {
     this.sqlite = openDatabase(filename);
-    this.sqlite.pragma('journal_mode = WAL');
+    configureWalDatabase(this.sqlite, filename);
     this.sqlite.exec(AVATAR_SCHEMA);
     const columns = this.sqlite.pragma('table_info(avatar_state)') as Array<{ name: string }>;
     if (!columns.some(column => column.name === 'tokens')) this.sqlite.exec('ALTER TABLE avatar_state ADD COLUMN tokens TEXT');

@@ -157,6 +157,8 @@ export type CompanionInfo = {
   busy: boolean;
   /** 已折叠进归档区的便签：不上墙、不计数，归档区里只读可取出。 */
   archivedTasks: AssistantTask[];
+  /** 已折叠进归档区的便签总数（slim 轮询下无需下发全量归档条目即可展示角标）。 */
+  archivedTaskCount: number;
   /** 小猫的一生：代数、阶段、交接提议、整理轮次。旧服务端为空。 */
   lifecycle?: AssistantLifecycleLight;
   stage?: LifeStage;
@@ -197,6 +199,9 @@ export function useCompanion(): CompanionInfo {
       return !task.ownerSessionId || task.ownerSessionId === mainId || Boolean(ancestorIds?.includes(task.ownerSessionId));
     });
   }, [rawTasks, mainId, ancestorIds]);
+  const archivedTaskCount = typeof data?.archivedTaskCount === 'number'
+    ? data.archivedTaskCount
+    : archivedTasks.length;
   const stage = lifecycle?.cat?.lifeStage;
   const recent = useCompanionStore(store => store.recent);
   const lastActiveAt = useCompanionStore(store => store.lastActiveAt);
@@ -258,10 +263,11 @@ export function useCompanion(): CompanionInfo {
       }),
       busy: isMainBusy(mainState) || maintenanceRunning,
       archivedTasks,
+      archivedTaskCount,
       ...(lifecycle ? { lifecycle } : {}),
       ...(lifecycle?.cat ? { stage: lifecycle.cat.lifeStage, generation: lifecycle.cat.generation } : {})
     };
-  }, [state.isSuccess, mainId, mainSession, companion, pet, brandLogo, tasks, allTasks, archivedTasks, lifecycle, pendingDrafts, maintenanceRunning, mainState, mainError, archived, mood, recent]);
+  }, [state.isSuccess, mainId, mainSession, companion, pet, brandLogo, tasks, allTasks, archivedTasks, archivedTaskCount, lifecycle, pendingDrafts, maintenanceRunning, mainState, mainError, archived, mood, recent]);
 }
 
 /* ---------- 导航：小猫的各处入口都要能「去主会话 / 打开便签对应的会话 / 去认领」 ---------- */

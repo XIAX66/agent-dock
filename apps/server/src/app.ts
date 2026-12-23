@@ -1,7 +1,7 @@
-import Fastify from 'fastify';
+import Fastify, { LogController } from 'fastify';
 import cors from '@fastify/cors';
 import { readFile, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { Readable } from 'node:stream';
+import { Readable, type Writable } from 'node:stream';
 import { extname, isAbsolute, join, posix, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -71,6 +71,7 @@ import { closeAllSseStreams, openSseStream } from './sse-stream.js';
 import { registerTaskRecoveryRoutes } from './task-recovery/routes.js';
 import type { TaskRecoveryService } from './task-recovery/service.js';
 import { registerJsonCompression } from './json-compression.js';
+import { computeWeakEtag, sendCachedJson } from './http-cache.js';
 import { LoginRateLimiter, readWebPasswordHash, verifyWebPassword, webPasswordPath } from './web-password.js';
 import { isLocalOwnerRequest, issueMasterToken, sessionTokenAllows, verifyWebToken, verifyWebTokenFromCookies, webAccessCookieNameFor, type VerifiedWebToken } from './web-access.js';
 
@@ -187,6 +188,43 @@ export interface BuildAppOptions {
   config?: ConfigRepository;
   /** 热重扫内置 CLI Agent 的发现回调；不传则按当前进程 cwd 与 PATH 现场扫描。 */
   discoverBuiltinAgents?: () => AgentConfig[] | Promise<AgentConfig[]>;
+  /** 可选：daemon 模式下传入的异步轮转日志流，直接接管 Fastify / pino 日志输出。 */
+  loggerStream?: Writable;
+}
+
+const QUIET_POLL_PATTERNS = [
+  /^\/health$/,
+  /^\/api\/sessions$/,
+  /^\/api\/sessions\/[^/]+\/tasks$/,
+  /^\/api\/sessions\/[^/]+\/decision-inbox$/,
+  /^\/api\/assistant\/state$/,
+  /^\/api\/lark\/config$/,
+  /^\/api\/copilot-hub\/version$/,
+  /^\/api\/nodes$/,
+  /^\/api\/notifications\/presence$/,
+  /^\/api\/boards\/[^/]+$/,
+  /^\/assets\//
+];
+
+function isQuietPollRequest(method: string, rawUrl: string): boolean {
+  if (method !== 'GET' && method !== 'HEAD') return false;
+  const qIdx = rawUrl.indexOf('?');
+  const pathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
+  return QUIET_POLL_PATTERNS.some(pattern => pattern.test(pathname));
+}
+
+const SESSION_SUMMARY_PROMPT_LIMIT = 200;
+const SESSION_SUMMARY_PROMPT_PREVIEW = 160;
+
+function toSummarySession(session: Session): Session & { systemPromptTruncated?: boolean } {
+  if (typeof session.systemPrompt !== 'string' || session.systemPrompt.length <= SESSION_SUMMARY_PROMPT_LIMIT) {
+    return session;
+  }
+  return {
+    ...session,
+    systemPrompt: session.systemPrompt.slice(0, SESSION_SUMMARY_PROMPT_PREVIEW),
+    systemPromptTruncated: true
+  };
 }
 
 // 上传路由接受任意 content-type（浏览器会为 .md/.heic/.zip 等发出五花八门的类型），
@@ -268,7 +306,25 @@ function jsonArrayStream(events: AsyncIterable<unknown>): Readable {
 }
 
 export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptions = {}) {
-  const app = Fastify({ logger: process.env.NODE_ENV !== 'test', bodyLimit: 52 * 1024 * 1024 });
+  const loggingEnabled = process.env.NODE_ENV !== 'test';
+  const app = Fastify({
+    logger: loggingEnabled ? (options.loggerStream ? { stream: options.loggerStream } : true) : false,
+    logController: new LogController({ disableRequestLogging: true }),
+    bodyLimit: 52 * 1024 * 1024
+  });
+  if (loggingEnabled) {
+    // 静默高频 2xx/3xx 只读轮询日志（防 agentdock.log 膨胀至 GB 级），保留全部写请求、异常响应（>=400）与慢请求（>=1s）。
+    app.addHook('onResponse', async (request, reply) => {
+      const elapsedMs = reply.elapsedTime;
+      if (reply.statusCode < 400 && elapsedMs < 1_000 && isQuietPollRequest(request.method, request.url)) {
+        return;
+      }
+      request.log.info(
+        { req: { method: request.method, url: request.url }, res: { statusCode: reply.statusCode }, responseTime: elapsedMs },
+        'request completed'
+      );
+    });
+  }
   const streams = new Set<import('node:http').ServerResponse>();
   const paperReadingStore = new PaperReadingStore(join(homedir(), '.agentdock', 'paper-reading'));
   const startedAtMs = Date.now();
@@ -510,7 +566,7 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
   if (options.shareLinks) registerShareLinkRoutes(app, options.shareLinks, runtime);
   if (options.selfUpdate) registerSelfUpdateRoutes(app, options.selfUpdate);
   if (options.schedules) registerScheduleRoutes(app, options.schedules);
-  if (options.assistant) registerAssistantRoutes(app, options.assistant);
+  if (options.assistant) registerAssistantRoutes(app, options.assistant, { getSessionsVersion: () => runtime.getSessionsVersion() });
   if (options.taskRecovery) registerTaskRecoveryRoutes(app, options.taskRecovery);
   if (options.sourcesRouter) registerSourceRouterRoutes(app, options.sourcesRouter);
   if (options.larkAvatar) {
@@ -707,7 +763,25 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     });
     return { agentId: agent.id, agentName: agent.name, ...result };
   });
-  app.get('/api/sessions', async () => runtime.listSessions());
+  const sessionsResponseCache = new Map<'full' | 'summary', { version: string; serialized: string; etag: string }>();
+  app.get<{ Querystring: { view?: string } }>('/api/sessions', async (request, reply) => {
+    const view: 'full' | 'summary' = request.query?.view === 'summary' ? 'summary' : 'full';
+    const version = runtime.getSessionsVersion();
+    if (version !== undefined) {
+      const cached = sessionsResponseCache.get(view);
+      if (cached && cached.version === version) {
+        return sendCachedJson(request, reply, cached.serialized, cached.etag);
+      }
+    }
+    const list = await runtime.listSessions();
+    const payload = view === 'summary' ? list.map(toSummarySession) : list;
+    const serialized = JSON.stringify(payload);
+    const etag = computeWeakEtag(serialized);
+    if (version !== undefined) {
+      sessionsResponseCache.set(view, { version, serialized, etag });
+    }
+    return sendCachedJson(request, reply, serialized, etag);
+  });
   /**
    * 项目视图的持久化列表。`exists` 是展示层信息：导入过的目录可能被删除或移动，
    * 置顶项仍然留在列表里并带警告，而不是静默消失。会话启动时也会 ensure，
@@ -1340,11 +1414,30 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
       throw new RuntimeError('SYNC_FAILED', `同步外部会话失败：${detail}`, 502);
     }
   });
-  app.get<{ Params: { id: string } }>('/api/sessions/:id/tasks', async request => {
-    const tasks = await runtime.getTasks(request.params.id);
-    return isSessionShareRequest(request as { webClaim?: { kind?: string } | null })
-      ? tasks.map(redactTaskForShare)
-      : tasks;
+  const sessionTasksResponseCache = new Map<string, { version: string; serialized: string; etag: string }>();
+  app.get<{ Params: { id: string } }>('/api/sessions/:id/tasks', async (request, reply) => {
+    const sessionId = request.params.id;
+    const isShare = isSessionShareRequest(request as { webClaim?: { kind?: string } | null });
+    const cacheKey = `${sessionId}:${isShare ? 'share' : 'full'}`;
+    const version = runtime.getTasksVersion(sessionId);
+    if (version !== undefined) {
+      const cached = sessionTasksResponseCache.get(cacheKey);
+      if (cached && cached.version === version) {
+        return sendCachedJson(request, reply, cached.serialized, cached.etag);
+      }
+    }
+    const tasks = await runtime.getTasks(sessionId);
+    const payload = isShare ? tasks.map(redactTaskForShare) : tasks;
+    const serialized = JSON.stringify(payload);
+    const etag = computeWeakEtag(serialized);
+    if (version !== undefined) {
+      if (sessionTasksResponseCache.size >= 32 && !sessionTasksResponseCache.has(cacheKey)) {
+        const oldest = sessionTasksResponseCache.keys().next().value;
+        if (oldest !== undefined) sessionTasksResponseCache.delete(oldest);
+      }
+      sessionTasksResponseCache.set(cacheKey, { version, serialized, etag });
+    }
+    return sendCachedJson(request, reply, serialized, etag);
   });
   // 轮次锚点图：只回每轮的边界与过程条数，不回事件体。轨迹面板整个生命周期只请求一次——
   // 锚点扫描要读该会话的全部 text 事件，重会话实测 184 ms，不能按轮算。

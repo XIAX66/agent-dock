@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { Suspense, type ReactNode } from 'react';
 import { ExitGate } from './ExitGate';
 import { closeAppDialog, useActiveAppDialog, type AppDialogKind, type AppDialogState } from './dialog-store';
 import { SectionErrorBoundary } from './error-boundary';
@@ -45,7 +45,9 @@ export function DialogHost({
             resetKey={`${settingsTarget.category}:${settingsTarget.section ?? ''}`}
             onClose={closeAppDialog}
           >
-            {settingsCenter(settingsTarget)}
+            <Suspense fallback={null}>
+              {settingsCenter(settingsTarget)}
+            </Suspense>
           </SectionErrorBoundary>
         ) : null}
       </ExitGate>
@@ -64,7 +66,9 @@ export function DialogHost({
               resetKey={`${kind}:${active?.sessionId ?? ''}`}
               onClose={closeAppDialog}
             >
-              {content}
+              <Suspense fallback={null}>
+                {content}
+              </Suspense>
             </SectionErrorBoundary>
           ) : null}
         </ExitGate>

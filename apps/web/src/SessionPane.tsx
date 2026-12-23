@@ -1,6 +1,6 @@
 import { ExitGate } from './ExitGate';
 import { PanelRight, AlarmClock, ArrowDown, BookOpen, Bot, Check, ChevronDown, ChevronRight, ExternalLink, FileDown, FolderOpen, ImageDown, Inbox, ListChecks, ListOrdered, Menu, MessageSquare, Moon, PawPrint, Puzzle, Search, Server, SlidersHorizontal, Square, StickyNote, Sunset, Archive, Unlink, X, RefreshCw, RotateCcw, ScrollText, MoreHorizontal, Terminal, Zap } from 'lucide-react';
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { useDebounce, useMemoizedFn } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -22,12 +22,13 @@ import {
   type OutputPluginMetadata,
   type OutputPluginRegistry,
   type OutputPluginsGlobalConfig,
+  type Locale,
   type SessionOrchestratorMode,
   type TaskRecoveryRecord
 } from '@agent-dock/agent-dock-shared';
-import { api, type Agent, type AgentModelsResult, type AggregatedSessionsResponse, type AssistantState, type AssistantTask, type DockEvent, type EngineCapabilities, type ExecutionEngineId, type LlmAssistContext, type Session, type SessionEngineMeta, type SkillReference, type Task } from './api';
+import { api, type Agent, type AgentModelsResult, type AggregatedSessionsResponse, type AssistantState, type AssistantTask, type DockEvent, type EngineCapabilities, type ExecutionEngineId, type LlmAssistContext, type Session, type SessionEngineMeta, type SessionUsageTurn, type SkillReference, type Task } from './api';
 import { AiTextAssistControl, useAiFlash } from './AiTextAssist';
-import { awaitsFirstOutput, bindOptimisticTask, buildTimeline, buildTimelineSections, EMOJI_TRIGGER_ORIGIN, groupTimelineSections, hasLatestTurnOutput, isStreamingSection, isTurnOngoing, optimisticRowKeys, startsImmediately, timelineRowKey, turnTimeBadge, waitingQueuedTasks, type OptimisticMessage } from './timeline';
+import { awaitsFirstOutput, bindOptimisticTask, buildTimeline, buildTimelineSections, EMOJI_TRIGGER_ORIGIN, groupTimelineSections, hasLatestTurnOutput, isStreamingSection, isTurnOngoing, optimisticRowKeys, startsImmediately, timelineRowKey, turnTimeBadge, waitingQueuedTasks, type OptimisticMessage, type TimelineSection, type TimelineTurn as TimelineTurnGroup } from './timeline';
 import { buildOptimisticInteractionPreview, collectPluginInteractions, samePluginInteractionsMap, type OptimisticPluginInteraction, type PersistedPluginInteraction } from './queued-task-display';
 import { ActivityPanel, SystemPromptBubble, TimelineItem } from './TimelineItems';
 import { extractTurnPaperRef } from './paper-reading/paper-utils';
@@ -41,7 +42,7 @@ import {
 } from './output-plugins/useOutputPlugins';
 import type { ComposerEditorHandle } from './ComposerEditor';
 import { elapsedText, resolveElapsed } from './elapsed';
-import { buildPrompt, commandsFromEvents, contextStatsFromEvents, getModelReadiness, parsePromptToDraft, queuedImageThumbnailUrl, resolveActiveSteeringTaskId, type ComposerReference } from './composer-utils';
+import { buildPrompt, commandsFromEvents, getModelReadiness, parsePromptToDraft, queuedImageThumbnailUrl, resolveActiveSteeringTaskId, type ComposerReference, type ContextStats } from './composer-utils';
 import { computeLiveStreamTps, latestTurnUsageEventTps } from './live-tps';
 import { useTimelineAutoScroll } from './useTimelineAutoScroll';
 import { useHealOnFocus } from './useHealOnFocus';
@@ -57,7 +58,7 @@ import { getActiveAppDialog, openAppDialog } from './dialog-store';
 import { isMac, shortcutLabel } from './useShortcuts';
 import { useComposerSendShortcut } from './composer-prefs';
 import { TimelineSearchBar } from './TimelineSearchBar';
-import { isTimelineFindShortcut, normalizeSearchQuery, searchTimeline, shouldHandleTimelineFindShortcut, stepSearchIndex, SYSTEM_PROMPT_SEARCH_KEY } from './timeline-search';
+import { isTimelineFindShortcut, normalizeSearchQuery, searchTimeline, shouldHandleTimelineFindShortcut, stepSearchIndex, SYSTEM_PROMPT_SEARCH_KEY, type TimelineSearchMatch } from './timeline-search';
 import { applyTimelineSearchHighlights, clearTimelineSearchHighlights, findTextRangesInElement, scrollMatchIntoView } from './timeline-search-highlight';
 import { larkSessionAppLink } from './lark-session-link';
 import { fetchTaskSnapshot, mergeTaskSnapshots, upsertTask } from './task-snapshots';
@@ -70,7 +71,6 @@ import { createClientMessageId } from './client-message-id';
 import { mergePendingOptimisticMessages, shouldHoldTasksForEvents, shouldShowTimelineSkeleton, timelineTasksForRender } from './new-session-handoff';
 import { useToast } from './Toast';
 import { CompanionHeader, CompanionWelcome, useCompanionName, useIsAncestorMainSession, useMainSessionId } from './companion/CompanionHeader';
-import { ReleaseSessionDialog } from './companion/AdoptSessionDialog';
 import { useSessionAdoptState } from './companion/adopt-model';
 import { getNoteToneLabel, noteTone } from './companion/companion-model';
 import { useCompanion, useCompanionNav } from './companion/useCompanion';
@@ -143,6 +143,7 @@ import {
   toggleSelectionId,
   toggleTurnSelection,
   turnHasExportableContent,
+  type SelectableTraceItem,
   type TraceDetailLevel,
   type TraceImageScope
 } from './trace-image-export-model';
@@ -150,6 +151,7 @@ import { InlineErrorBoundary, SectionErrorBoundary } from './error-boundary';
 
 const TraceImageExportDialog = lazy(() => import('./TraceImageExportDialog'));
 const SelectionImageExportDialog = lazy(() => import('./SelectionImageExportDialog'));
+const ReleaseSessionDialog = lazy(() => import('./companion/AdoptSessionDialog').then(m => ({ default: m.ReleaseSessionDialog })));
 
 /** 将消息的原始 Markdown / turnId / sectionId 注册到弱引用表，供全局右键菜单场景 2 直接读取，不写大体积 DOM 属性。 */
 function MessageContextBoundary({
@@ -500,6 +502,463 @@ export interface PhoneSessionCallbacks {
   onToast(text: string, undo?: () => void): void;
 }
 
+const EMPTY_RECOVERIES: TaskRecoveryRecord[] = [];
+const EMPTY_SELECTABLE_ITEMS: SelectableTraceItem[] = [];
+
+/** 隔离本轮耗时 1s/30s 定时器到单节点叶子组件，避免每秒拖拽整棵 120 轮时间线重渲染。 */
+const SessionHeaderElapsed = memo(function SessionHeaderElapsed({ task }: { task?: Task }) {
+  const L = useBi();
+  const tick = useElapsedNow(
+    task?.status === 'running' || task?.status === 'queued',
+    task?.status === 'running' ? 1_000 : 30_000
+  );
+  if (!task) return null;
+  const text = elapsedText(resolveElapsed({
+    state: task.status,
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt
+  }, tick));
+  if (!text) return null;
+  return (
+    <span className="hidden shrink-0 items-center gap-1.5 lg:inline-flex">
+      <span className="text-zinc-300">·</span>
+      <HoverTooltip content={L("本轮执行耗时；刷新或重连后按服务端时间重新计算", "Current turn duration; recalculated from server timestamps after refresh or reconnect")}>
+        <span className="tabular-nums">{text}</span>
+      </HoverTooltip>
+    </span>
+  );
+});
+
+/** 隔离流式实时 TPS 的 1s 定时器到用量弹层叶子组件，流式期间不再每秒触发 SessionPane 全树重渲染。 */
+const SessionLiveUsagePopover = memo(function SessionLiveUsagePopover({
+  events,
+  sessionBusy,
+  ...rest
+}: Omit<ComponentProps<typeof SessionAgentUsagePopover>, 'liveTps'> & {
+  events?: DockEvent[];
+  sessionBusy: boolean;
+}) {
+  const liveTpsTick = useElapsedNow(sessionBusy, 1_000);
+  const liveStreamTps = useMemo(() => computeLiveStreamTps(events, liveTpsTick, sessionBusy), [events, liveTpsTick, sessionBusy]);
+  return <SessionAgentUsagePopover {...rest} liveTps={liveStreamTps}/>;
+});
+
+function sameTimelineSectionShallow(a: TimelineSection, b: TimelineSection): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'event' && b.kind === 'event') {
+    if (a.final !== b.final) return false;
+    const ae = a.event;
+    const be = b.event;
+    if (ae === be) return true;
+    if (ae.id !== be.id || ae.sequence !== be.sequence || ae.type !== be.type || ae.timestamp !== be.timestamp) return false;
+    const aText = typeof ae.data.text === 'string' ? ae.data.text.length : -1;
+    const bText = typeof be.data.text === 'string' ? be.data.text.length : -1;
+    if (aText !== bText) return false;
+    if (ae.data.status !== be.data.status || ae.data.message !== be.data.message || ae.data.resolvedVia !== be.data.resolvedVia) return false;
+    return true;
+  }
+  if (a.kind === 'activity' && b.kind === 'activity') {
+    if (
+      a.id !== b.id
+      || a.hasAnswer !== b.hasAnswer
+      || a.taskStatus !== b.taskStatus
+      || a.startedAt !== b.startedAt
+      || a.completedAt !== b.completedAt
+      || a.groups.length !== b.groups.length
+    ) {
+      return false;
+    }
+    const aLast = a.groups.at(-1);
+    const bLast = b.groups.at(-1);
+    if (aLast !== bLast) {
+      if (!aLast || !bLast) return false;
+      if (
+        aLast.id !== bLast.id
+        || aLast.completedAt !== bLast.completedAt
+        || aLast.events.length !== bLast.events.length
+      ) {
+        return false;
+      }
+      const aEvt = aLast.events.at(-1);
+      const bEvt = bLast.events.at(-1);
+      if (aEvt !== bEvt) {
+        if (!aEvt || !bEvt) return false;
+        if (aEvt.id !== bEvt.id || aEvt.sequence !== bEvt.sequence || aEvt.data?.status !== bEvt.data?.status) return false;
+        const aLen = typeof aEvt.data?.text === 'string' ? aEvt.data.text.length : -1;
+        const bLen = typeof bEvt.data?.text === 'string' ? bEvt.data.text.length : -1;
+        if (aLen !== bLen) return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+function sameTimelineTurnShallow(a: TimelineTurnGroup, b: TimelineTurnGroup): boolean {
+  if (a === b) return true;
+  if (a.turnId !== b.turnId || a.terminal !== b.terminal || a.sentAt !== b.sentAt || a.completedAt !== b.completedAt) return false;
+  if (a.sections.length !== b.sections.length) return false;
+  for (let i = 0; i < a.sections.length; i += 1) {
+    if (!sameTimelineSectionShallow(a.sections[i]!, b.sections[i]!)) return false;
+  }
+  return true;
+}
+
+function sameRecoveryList(a: readonly TaskRecoveryRecord[], b: readonly TaskRecoveryRecord[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+interface MemoizedTimelineTurnProps {
+  turn: TimelineTurnGroup;
+  isLastTurn: boolean;
+  sessionBusy: boolean;
+  mountedAt: string;
+  rowKeys: Map<string, string>;
+  sentPromptByTaskId: Map<string, string>;
+  recoveryByRecoveryTaskId: Map<string, TaskRecoveryRecord>;
+  turnRecoveries: TaskRecoveryRecord[];
+  usageTurn?: SessionUsageTurn;
+  sessionId: string;
+  sessionCwd: string;
+  sessionModel?: string;
+  sessionReasoningEffort?: string;
+  modelsData?: AgentModelsResult;
+  locale: Locale;
+  outputLabel: string;
+  secondary: boolean;
+  liveTerminalActive: boolean;
+  askDisabled: boolean;
+  askDisabledReason?: string;
+  recoveryDisabledReason?: string;
+  effectiveAskUserQuestionEnabled: boolean;
+  outputPluginRegistry: OutputPluginRegistry;
+  enabledOutputPluginIds: ReadonlySet<string>;
+  pluginInteractionsByKey: Map<string, unknown>;
+  submittingPluginKey?: string;
+  pluginSubmitErrors: Record<string, string>;
+  resolvingHerderPermissionId?: string;
+  submittingRecovery: { id: string; decision: 'resume' | 'dismiss' } | null;
+  recoveryErrors: Record<string, string>;
+  activeSearchMatch?: TimelineSearchMatch;
+  shareSelectMode: boolean;
+  turnSelectableItems: SelectableTraceItem[];
+  selectedShareIds: Set<string>;
+  selectedShareTotal: number;
+  onToggleShareItem(sectionId: string): void;
+  onToggleShareTurn(items: SelectableTraceItem[]): void;
+  onInteractOutputPlugin: ComponentProps<typeof TimelineItem>['onInteractOutputPlugin'];
+  onGenUiFollowUp: ComponentProps<typeof TimelineItem>['onGenUiFollowUp'];
+  onOpenTerminal?: () => void;
+  onResolveHerderPermission?: ComponentProps<typeof TimelineItem>['onResolveHerderPermission'];
+  onDecideRecovery(recoveryId: string, decision: 'resume' | 'dismiss'): void;
+}
+
+/** 按轮次粒度 memo 化的时间线单元：流式输出仅更新末轮，120+ 历史轮次 O(1) 跳过 React 协调与派生计算。 */
+const MemoizedTimelineTurn = memo(function MemoizedTimelineTurn({
+  turn,
+  isLastTurn,
+  sessionBusy,
+  mountedAt,
+  rowKeys,
+  sentPromptByTaskId,
+  recoveryByRecoveryTaskId,
+  turnRecoveries,
+  usageTurn,
+  sessionId,
+  sessionCwd,
+  sessionModel,
+  sessionReasoningEffort,
+  modelsData,
+  locale,
+  outputLabel,
+  secondary,
+  liveTerminalActive,
+  askDisabled,
+  askDisabledReason,
+  recoveryDisabledReason,
+  effectiveAskUserQuestionEnabled,
+  outputPluginRegistry,
+  enabledOutputPluginIds,
+  pluginInteractionsByKey,
+  submittingPluginKey,
+  pluginSubmitErrors,
+  resolvingHerderPermissionId,
+  submittingRecovery,
+  recoveryErrors,
+  activeSearchMatch,
+  shareSelectMode,
+  turnSelectableItems,
+  selectedShareIds,
+  selectedShareTotal,
+  onToggleShareItem,
+  onToggleShareTurn,
+  onInteractOutputPlugin,
+  onGenUiFollowUp,
+  onOpenTerminal,
+  onResolveHerderPermission,
+  onDecideRecovery
+}: MemoizedTimelineTurnProps) {
+  const L = useBi();
+  const time = turnTimeBadge(turn);
+  let turnUserText: string | undefined;
+  let turnFirstTaskId: string | undefined;
+  for (const section of turn.sections) {
+    if (section.kind === 'event') {
+      if (!turnFirstTaskId && typeof section.event.data?.taskId === 'string') {
+        turnFirstTaskId = section.event.data.taskId;
+      }
+      if (!turnUserText && section.event.type === 'text' && section.event.data?.role === 'user' && typeof section.event.data.text === 'string') {
+        turnUserText = section.event.data.text;
+      }
+      if (turnFirstTaskId && turnUserText) break;
+    }
+  }
+  const turnSentPrompt = turnFirstTaskId ? sentPromptByTaskId.get(turnFirstTaskId) : undefined;
+  const turnPaperRef = extractTurnPaperRef(turnUserText) ?? extractTurnPaperRef(turnSentPrompt);
+
+  const turnExportable = turnSelectableItems.length > 0;
+  const turnAllSelected = shareSelectMode && turnExportable && turnSelectableItems.every(item => selectedShareIds.has(item.id));
+  const turnSelectedCount = shareSelectMode && turnExportable
+    ? turnSelectableItems.filter(item => selectedShareIds.has(item.id)).length
+    : 0;
+
+  const turnModel = (usageTurn?.model?.trim() || undefined)
+    ?? (sessionModel?.trim() || undefined)
+    ?? (modelsData?.defaultModel?.trim() || undefined);
+  const modelChangedFromSession = Boolean(usageTurn?.model?.trim() && sessionModel?.trim() && usageTurn.model.trim() !== sessionModel.trim());
+  const turnReasoningEffort = modelChangedFromSession
+    ? undefined
+    : (sessionReasoningEffort?.trim() || undefined) ?? (modelsData?.defaultReasoningEffort?.trim() || undefined);
+  const turnExecutionMeta = time
+    ? formatTurnExecutionMeta({
+        model: turnModel,
+        reasoningEffort: turnReasoningEffort,
+        models: modelsData?.models,
+        reasoningEfforts: modelsData?.reasoningEfforts,
+        locale
+      })
+    : undefined;
+
+  const renderSelectableSection = (
+    sectionId: string,
+    exportable: boolean,
+    content: ReactNode,
+    checkboxAlignClass = 'mt-1.5',
+    centerCheckbox = false
+  ) => {
+    if (!shareSelectMode || !exportable) return content;
+    const checked = selectedShareIds.has(sectionId);
+    const dimmed = selectedShareTotal > 0 && !checked;
+    return (
+      <div
+        data-testid={`timeline-selectable-row-${sectionId}`}
+        data-selected={checked ? 'true' : 'false'}
+        onClick={event => {
+          if (event.target instanceof Element && event.target.closest('button, a, input, textarea, summary, [data-timeline-disclosure]')) {
+            return;
+          }
+          if (window.getSelection()?.toString()) return;
+          onToggleShareItem(sectionId);
+        }}
+        className={`group/select relative my-0.5 -mx-3 flex cursor-pointer ${centerCheckbox ? 'items-center' : 'items-start'} gap-3 rounded-xl px-3 py-1.5 transition-[background-color,opacity] duration-150 ${
+          checked
+            ? 'bg-zinc-900/[0.028] hover:bg-zinc-900/[0.045]'
+            : dimmed
+              ? 'opacity-55 hover:bg-zinc-900/[0.02] hover:opacity-95'
+              : 'hover:bg-zinc-900/[0.025]'
+        }`}
+      >
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={checked}
+          aria-label={checked ? L('取消勾选此项', 'Deselect item') : L('勾选此项加入图片导出', 'Select item to export as image')}
+          data-testid={`timeline-select-checkbox-${sectionId}`}
+          onClick={event => {
+            event.stopPropagation();
+            onToggleShareItem(sectionId);
+          }}
+          className={`${centerCheckbox ? '' : checkboxAlignClass} grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full border-[1.5px] transition-all duration-150 ${
+            checked
+              ? 'border-accent bg-accent text-accent-fg shadow-[0_1px_2px_rgba(0,0,0,.14)]'
+              : 'border-zinc-300 bg-[rgb(var(--bg))] text-transparent group-hover/select:border-zinc-500'
+          }`}
+        >
+          <Check size={10.5} strokeWidth={3}/>
+        </button>
+        <div className="min-w-0 flex-1">{content}</div>
+      </div>
+    );
+  };
+
+  const lastSection = turn.sections.at(-1);
+
+  return (
+    <div>
+      {shareSelectMode && turnSelectableItems.length > 1 && (
+        <div className="mb-1 -mx-3 mt-1 flex items-center gap-2.5 px-3">
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={turnAllSelected}
+            data-testid={`timeline-select-turn-${turn.turnId}`}
+            onClick={() => onToggleShareTurn(turnSelectableItems)}
+            className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
+              turnAllSelected
+                ? 'bg-zinc-900/[0.055] text-zinc-700 hover:bg-zinc-900/[0.09]'
+                : turnSelectedCount > 0
+                  ? 'bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70'
+                  : 'text-zinc-400 hover:bg-zinc-100/80 hover:text-zinc-700'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`grid h-3.5 w-3.5 place-items-center rounded-full border transition-colors ${
+                turnAllSelected
+                  ? 'border-accent bg-accent text-accent-fg'
+                  : turnSelectedCount > 0
+                    ? 'border-accent/60 bg-accent/15 text-accent'
+                    : 'border-zinc-300 bg-[rgb(var(--bg))] text-transparent'
+              }`}
+            >
+              <Check size={9} strokeWidth={3}/>
+            </span>
+            <span className="tabular-nums">
+              {turnAllSelected
+                ? L(`已选本轮 (${turnSelectedCount}/${turnSelectableItems.length})`, `Turn selected (${turnSelectedCount}/${turnSelectableItems.length})`)
+                : turnSelectedCount > 0
+                  ? L(`本轮已选 ${turnSelectedCount}/${turnSelectableItems.length}`, `${turnSelectedCount}/${turnSelectableItems.length} in turn`)
+                  : L('选择本轮', 'Select turn')}
+            </span>
+          </button>
+          <span aria-hidden="true" className="h-px flex-1 bg-zinc-200/60"/>
+        </div>
+      )}
+      <TimelineTurn turnId={turn.turnId} time={time} executionMeta={turnExecutionMeta}>
+        {turn.sections.map(section => {
+          const selectionId = sectionSelectionId(section);
+          const exportable = isExportableSection(section);
+          if (section.kind === 'event') {
+            const itemKey = timelineRowKey(section.event, rowKeys);
+            const isSearchActive = activeSearchMatch?.itemKey === itemKey;
+            const taskId = typeof section.event.data.taskId === 'string' ? section.event.data.taskId : undefined;
+            const isUserLike = section.event.type === 'text' && section.event.data.role === 'user';
+            const rawMessageText = typeof section.event.data.text === 'string' ? section.event.data.text : '';
+            const itemNode = (
+              <MessageContextBoundary
+                role={isUserLike ? 'user' : 'assistant'}
+                rawMarkdown={rawMessageText}
+                turnId={turn.turnId}
+                sectionId={selectionId}
+                exportable={exportable}
+              >
+                <div data-search-item-key={itemKey} data-search-active={isSearchActive ? 'true' : undefined} className={isSearchActive ? 'ui-search-active-item' : undefined}>
+                  <InlineErrorBoundary scope="timeline-item" resetKey={itemKey} rawFallbackText={rawMessageText}>
+                    <TimelineItem
+                      event={section.event}
+                      sentPrompt={taskId ? sentPromptByTaskId.get(taskId) : undefined}
+                      turnPaperId={turnPaperRef?.paperId}
+                      turnPaperTitle={turnPaperRef?.paperTitle}
+                      turnPaperPath={turnPaperRef?.paperPath}
+                      recoveryRecord={taskId ? recoveryByRecoveryTaskId.get(taskId) : undefined}
+                      final={section.final}
+                      streaming={isStreamingSection(section, sessionBusy, isLastTurn && section === lastSection)}
+                      replay={section.event.timestamp < mountedAt}
+                      assistantLabel={outputLabel}
+                      sessionId={sessionId}
+                      askUserQuestionXmlEnabled={effectiveAskUserQuestionEnabled}
+                      outputPluginRegistry={outputPluginRegistry}
+                      enabledOutputPluginIds={enabledOutputPluginIds}
+                      pluginInteractionsByKey={pluginInteractionsByKey}
+                      submittingPluginKey={submittingPluginKey}
+                      pluginSubmitErrors={pluginSubmitErrors}
+                      askDisabled={askDisabled}
+                      askDisabledReason={askDisabledReason}
+                      onInteractOutputPlugin={onInteractOutputPlugin}
+                      onGenUiFollowUp={onGenUiFollowUp}
+                      sessionCwd={sessionCwd}
+                      onOpenLiveTerminal={!secondary ? onOpenTerminal : undefined}
+                      onResolveHerderPermission={!secondary && !askDisabled ? onResolveHerderPermission : undefined}
+                      resolvingHerderPermissionId={resolvingHerderPermissionId}
+                      liveTerminalActive={!secondary && liveTerminalActive}
+                    />
+                  </InlineErrorBoundary>
+                </div>
+              </MessageContextBoundary>
+            );
+            return <div key={itemKey}>{renderSelectableSection(selectionId, exportable, itemNode, isUserLike ? '' : 'mt-1', isUserLike)}</div>;
+          }
+          const isSearchActive = activeSearchMatch?.itemKey === section.id;
+          const activityNode = (
+            <div data-search-item-key={section.id} data-search-active={isSearchActive ? 'true' : undefined} className={isSearchActive ? 'ui-search-active-item' : undefined}>
+              <InlineErrorBoundary scope="activity-panel" resetKey={section.id}>
+                <ActivityPanel groups={section.groups} replay={Boolean(section.startedAt && section.startedAt < mountedAt)} sessionId={sessionId} hasAnswer={section.hasAnswer} taskStatus={section.taskStatus} ongoing={isTurnOngoing(section, sessionBusy)} modelLabel={outputLabel} startedAt={section.startedAt} completedAt={section.completedAt} forceOpen={isSearchActive} activeStepId={isSearchActive ? activeSearchMatch?.stepId : undefined} askUserQuestionXmlEnabled={effectiveAskUserQuestionEnabled} outputPluginRegistry={outputPluginRegistry} enabledOutputPluginIds={enabledOutputPluginIds} onOpenLiveTerminal={!secondary ? onOpenTerminal : undefined} genUiFollowUpDisabled={askDisabled} genUiFollowUpDisabledReason={askDisabledReason} onGenUiFollowUp={onGenUiFollowUp}/>
+              </InlineErrorBoundary>
+            </div>
+          );
+          return <div key={section.id}>{renderSelectableSection(selectionId, exportable, activityNode, 'mt-3')}</div>;
+        })}
+      </TimelineTurn>
+      {turnRecoveries.map(rec => (
+        <TaskRecoveryConfirmCard
+          key={rec.id}
+          record={rec}
+          disabled={askDisabled}
+          disabledReason={recoveryDisabledReason}
+          submittingDecision={submittingRecovery?.id === rec.id ? submittingRecovery.decision : null}
+          error={recoveryErrors[rec.id]}
+          onDecide={onDecideRecovery}
+        />
+      ))}
+    </div>
+  );
+}, (prev, next) => {
+  if (!sameTimelineTurnShallow(prev.turn, next.turn)) return false;
+  if (prev.isLastTurn !== next.isLastTurn) return false;
+  if ((prev.isLastTurn || next.isLastTurn) && prev.sessionBusy !== next.sessionBusy) return false;
+  if (prev.activeSearchMatch !== next.activeSearchMatch) return false;
+  if (prev.shareSelectMode !== next.shareSelectMode) return false;
+  if (next.shareSelectMode) {
+    if (prev.selectedShareIds !== next.selectedShareIds || prev.selectedShareTotal !== next.selectedShareTotal || prev.turnSelectableItems !== next.turnSelectableItems) {
+      return false;
+    }
+  }
+  if (!sameRecoveryList(prev.turnRecoveries, next.turnRecoveries)) return false;
+  if (next.turnRecoveries.length > 0 && (prev.submittingRecovery !== next.submittingRecovery || prev.recoveryErrors !== next.recoveryErrors)) {
+    return false;
+  }
+  return prev.mountedAt === next.mountedAt
+    && prev.rowKeys === next.rowKeys
+    && prev.sentPromptByTaskId === next.sentPromptByTaskId
+    && prev.recoveryByRecoveryTaskId === next.recoveryByRecoveryTaskId
+    && prev.usageTurn === next.usageTurn
+    && prev.sessionId === next.sessionId
+    && prev.sessionCwd === next.sessionCwd
+    && prev.sessionModel === next.sessionModel
+    && prev.sessionReasoningEffort === next.sessionReasoningEffort
+    && prev.modelsData === next.modelsData
+    && prev.locale === next.locale
+    && prev.outputLabel === next.outputLabel
+    && prev.secondary === next.secondary
+    && prev.liveTerminalActive === next.liveTerminalActive
+    && prev.askDisabled === next.askDisabled
+    && prev.askDisabledReason === next.askDisabledReason
+    && prev.effectiveAskUserQuestionEnabled === next.effectiveAskUserQuestionEnabled
+    && prev.outputPluginRegistry === next.outputPluginRegistry
+    && prev.enabledOutputPluginIds === next.enabledOutputPluginIds
+    && prev.pluginInteractionsByKey === next.pluginInteractionsByKey
+    && prev.submittingPluginKey === next.submittingPluginKey
+    && prev.pluginSubmitErrors === next.pluginSubmitErrors
+    && prev.resolvingHerderPermissionId === next.resolvingHerderPermissionId
+    && prev.onOpenTerminal === next.onOpenTerminal;
+});
+
 export const SessionPane = memo(function SessionPane({ session, agent, pane, onOpenSidebar, paneOpen, onTogglePane, onOpenTerminal, liveTerminalActive = false, onOpenRawLog, btwEnabled = false, btwTriggerPrefix = DEFAULT_SIDE_CHAT_TRIGGER_PREFIX, askUserQuestionXmlEnabled = true, outputPluginItems, outputPluginsGlobalConfig, outputPluginRegistry = defaultOutputPluginRegistry, onSideChat, phoneCallbacks }: {
   session: Session;
   agent?: Agent;
@@ -611,7 +1070,10 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   const isWorkerSession = !isMain && ((session.orchestrationDepth ?? 0) >= 1 || Boolean(adoptState.task));
   const canToggleSuperagent = !isMain && !session.archivedAt && !adoptState.isInternal && !adoptState.isAncestorMain && !isWorkerSession;
   const selectOwnedTasks = useCallback(
-    (state: AssistantState) => state.tasks.filter(task => !task.archivedAt && task.ownerSessionId === session.id),
+    (state: AssistantState) => {
+      const matched = state.tasks.filter(task => !task.archivedAt && task.ownerSessionId === session.id);
+      return matched.length ? matched : EMPTY_OWNED_TASKS;
+    },
     [session.id]
   );
   const ownedTasks = useQuery({
@@ -674,13 +1136,24 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   // 看起来就是加载结束后的「闪一下」。这里记录挂载时的加载态，后续渲染沿用静态样式。
   // 用 isPending（还没有任何 events 数据），与骨架屏判定保持一致；离线 paused 时 isLoading 为 false。
   const enteredWhileEventsLoading = useRef(events.isPending).current;
+  const sessionBusy = busyStates.has(session.state);
+  // 列表接口为瘦身仅带 systemPrompt 前缀；仅当截断标记为真时，为当前打开的单个会话按需补全完整 systemPrompt。
+  const fullSessionDetail = useQuery({
+    queryKey: ['session-detail', session.id],
+    queryFn: () => api.session(session.id),
+    enabled: Boolean(session.systemPromptTruncated) && !isRemoteNodeOffline,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false
+  });
+  const effectiveSystemPrompt = fullSessionDetail.data?.systemPrompt ?? session.systemPrompt;
   // 轮询请求可能先发出、后返回，把已经切成 running 的任务又写回 queued（见 task-snapshots.ts）。
+  // 归档会话已只读停止轮询；空闲会话放宽至 15s（运行中 2s，且服务端支持 ETag/304 零字节返回 + SSE 实时推进）。
   const tasks = useQuery({
     queryKey: ['tasks', session.id],
     queryFn: () => fetchTaskSnapshot(() => qc.getQueryData<Task[]>(['tasks', session.id]), () => api.tasks(session.id)),
     enabled: !isRemoteNodeOffline,
-    refetchInterval: isRemoteNodeOffline ? false : 2_000,
-    refetchIntervalInBackground: !isRemoteNodeOffline
+    refetchInterval: (isRemoteNodeOffline || Boolean(session.archivedAt)) ? false : (sessionBusy ? 2_000 : 15_000),
+    refetchIntervalInBackground: !isRemoteNodeOffline && !session.archivedAt && sessionBusy
   });
   const systemCapabilities = useQuery({ queryKey: ['system-capabilities'], queryFn: api.systemCapabilities, staleTime: 300_000 });
   const localOpenEligibility = evaluateLocalOpenEligibility({
@@ -798,16 +1271,60 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     enabled: !session.archivedAt && !session.sshHost && !isRemoteNodeOffline,
     staleTime: 60_000
   });
-  const composerContext = useMemo(() => contextStatsFromEvents(events.data), [events.data]);
+  // 增量扫描上下文统计与 turn_usage 计数：流式每帧追加事件只扫新增尾部（O(delta)），且数值未变时保持对象引用稳定。
+  const eventMetricsRef = useRef<{
+    firstId?: string;
+    length: number;
+    used?: number;
+    size?: number;
+    compacted: number;
+    hasUsage: boolean;
+    turnUsageCount: number;
+    context: ContextStats;
+  }>({ length: 0, compacted: 0, hasUsage: false, turnUsageCount: 0, context: {} });
+  const { composerContext, turnUsageEvents } = useMemo(() => {
+    const list = events.data ?? [];
+    const prev = eventMetricsRef.current;
+    const firstId = list[0]?.id;
+    const monotonic = list.length >= prev.length && (prev.length === 0 || prev.firstId === firstId);
+    let used = monotonic ? prev.used : undefined;
+    let size = monotonic ? prev.size : undefined;
+    let compacted = monotonic ? prev.compacted : 0;
+    let hasUsage = monotonic ? prev.hasUsage : false;
+    let turnUsageCount = monotonic ? prev.turnUsageCount : 0;
+    const startIdx = monotonic ? prev.length : 0;
+    for (let i = startIdx; i < list.length; i += 1) {
+      const event = list[i]!;
+      if (event.type !== 'status') continue;
+      if (event.data?.state === 'turn_usage') {
+        turnUsageCount += 1;
+        continue;
+      }
+      if (event.data?.state !== 'usage') continue;
+      const rawUsed = Number.isFinite(event.data.used) ? Number(event.data.used) : Number.isFinite(event.data.breakdown?.totalTokens) ? Number(event.data.breakdown.totalTokens) : undefined;
+      if (rawUsed === undefined || rawUsed <= 0) continue;
+      hasUsage = true;
+      const nextSize = Number.isFinite(event.data.size) ? Number(event.data.size) : undefined;
+      if (used !== undefined && rawUsed < used) compacted += used - rawUsed;
+      used = rawUsed;
+      if (nextSize !== undefined) size = nextSize;
+    }
+    const percentage = used !== undefined && size ? Math.min(100, (used / size) * 100) : undefined;
+    const prevCtx = prev.context;
+    const nextCtx: ContextStats = prevCtx.used === used
+      && prevCtx.size === size
+      && prevCtx.compacted === (hasUsage ? compacted : undefined)
+      && prevCtx.percentage === percentage
+      ? prevCtx
+      : { used, size, ...(hasUsage ? { compacted } : {}), ...(percentage !== undefined ? { percentage } : {}) };
+    eventMetricsRef.current = { firstId, length: list.length, used, size, compacted, hasUsage, turnUsageCount, context: nextCtx };
+    return { composerContext: nextCtx, turnUsageEvents: turnUsageCount };
+  }, [events.data]);
   const advertisedCommands = useMemo(() => commandsFromEvents(events.data), [events.data]);
   const sessionUsage = useQuery({ queryKey: ['session-usage', session.id], queryFn: () => api.sessionUsage(session.id), enabled: !isRemoteNodeOffline, staleTime: 10_000, refetchOnWindowFocus: false });
-  const turnUsageEvents = useMemo(() => (events.data ?? []).filter(item => item.type === 'status' && item.data?.state === 'turn_usage').length, [events.data]);
   useEffect(() => {
     if (turnUsageEvents > 0) void qc.invalidateQueries({ queryKey: ['session-usage', session.id] });
   }, [qc, session.id, turnUsageEvents]);
-  const sessionBusy = busyStates.has(session.state);
-  const liveTpsTick = useElapsedNow(sessionBusy, 1_000);
-  const liveStreamTps = useMemo(() => computeLiveStreamTps(events.data, liveTpsTick, sessionBusy), [events.data, liveTpsTick, sessionBusy]);
   const latestEventTps = useMemo(() => latestTurnUsageEventTps(events.data), [events.data]);
   const effectiveSessionUsage = useMemo(() => {
     if (!sessionUsage.data) return undefined;
@@ -817,22 +1334,16 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       totals: { ...sessionUsage.data.totals, lastTps: latestEventTps }
     };
   }, [sessionUsage.data, latestEventTps]);
-  // 会话头部一直显示「本轮」耗时：任务完成后仍按最后一次运行时间定格。
-  // 旧记录没有 startedAt 时由 elapsed.ts 退化到 createdAt，并标「约」。
-  const latestRuntimeTask = useMemo(() => [...(tasks.data ?? [])]
-    .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
-    .at(-1), [tasks.data]);
-  const headerElapsedTick = useElapsedNow(
-    latestRuntimeTask?.status === 'running' || latestRuntimeTask?.status === 'queued',
-    latestRuntimeTask?.status === 'running' ? 1_000 : 30_000
-  );
-  const headerElapsed = latestRuntimeTask
-    ? elapsedText(resolveElapsed({
-        state: latestRuntimeTask.status,
-        createdAt: latestRuntimeTask.createdAt,
-        updatedAt: latestRuntimeTask.updatedAt
-      }, headerElapsedTick))
-    : undefined;
+  // 会话头部一直显示「本轮」耗时：任务完成后仍按最后一次运行时间定格（定时器已隔离至 SessionHeaderElapsed 叶子组件）。
+  const latestRuntimeTask = useMemo(() => {
+    const list = tasks.data;
+    if (!list?.length) return undefined;
+    let latest = list[0]!;
+    for (let i = 1; i < list.length; i += 1) {
+      if (list[i]!.createdAt.localeCompare(latest.createdAt) >= 0) latest = list[i]!;
+    }
+    return latest;
+  }, [tasks.data]);
   // 标题栏时钟上的高亮：只算启用中的。和弹窗共用同一个缓存键，弹窗里的增删改会自动刷新这里。
   const schedules = useQuery({ queryKey: ['schedules', session.id], queryFn: () => api.schedules(session.id), enabled: !session.archivedAt && !isRemoteSession, staleTime: 30_000 });
   const activeSchedules = schedules.data?.filter(item => item.enabled).length ?? 0;
@@ -1144,8 +1655,8 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   const searchPaneKey = `${pane}:${session.id}`;
   const effectiveSearchQuery = searchOpen ? normalizeSearchQuery(debouncedSearchQuery) : '';
   const searchMatches = useMemo(
-    () => (effectiveSearchQuery ? searchTimeline({ turns: timelineTurns, rowKeys, systemPrompt: session.systemPrompt, query: effectiveSearchQuery, outputPluginRegistry }) : []),
-    [effectiveSearchQuery, timelineTurns, rowKeys, session.systemPrompt, outputPluginRegistry]
+    () => (effectiveSearchQuery ? searchTimeline({ turns: timelineTurns, rowKeys, systemPrompt: effectiveSystemPrompt, query: effectiveSearchQuery, outputPluginRegistry }) : []),
+    [effectiveSearchQuery, timelineTurns, rowKeys, effectiveSystemPrompt, outputPluginRegistry]
   );
   const clampedSearchIndex = searchMatches.length ? Math.min(searchIndex, searchMatches.length - 1) : -1;
   const activeSearchMatch = clampedSearchIndex >= 0 ? searchMatches[clampedSearchIndex] : undefined;
@@ -2347,9 +2858,9 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       cwd: session.cwd,
       ...(session.model ? { model: session.model } : {}),
       ...(recentMessages.length ? { recentMessages } : {}),
-      ...(session.systemPrompt?.trim() ? { extra: L(`会话 System Prompt 摘要：${session.systemPrompt.trim().slice(0, 260)}`, `Session System Prompt: ${session.systemPrompt.trim().slice(0, 260)}`) } : {})
+      ...(effectiveSystemPrompt?.trim() ? { extra: L(`会话 System Prompt 摘要：${effectiveSystemPrompt.trim().slice(0, 260)}`, `Session System Prompt: ${effectiveSystemPrompt.trim().slice(0, 260)}`) } : {})
     };
-  }, [timeline, session, agent?.name]);
+  }, [timeline, session, agent?.name, effectiveSystemPrompt]);
 
   const buildTitleAiContext = useCallback((): LlmAssistContext => ({
     ...buildSessionAiContext(),
@@ -2743,17 +3254,82 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   );
 
   const agentUsageTrigger = (
-    <SessionAgentUsagePopover
+    <SessionLiveUsagePopover
+      events={events.data}
+      sessionBusy={sessionBusy}
       sessionId={session.id}
       agentId={session.agentId}
       agentName={agent?.name}
       currentModel={resolvedCurrentModel}
       context={composerContext}
       sessionUsage={effectiveSessionUsage}
-      liveTps={liveStreamTps}
       engineCapabilities={effectiveCapabilities}
     />
   );
+
+  // 预索引每轮用量、任务恢复卡与当前搜索命中所属轮次，使 MemoizedTimelineTurn 在流式/搜索时精准跳过无关轮次。
+  const usageTurnByTaskId = useMemo(() => {
+    const map = new Map<string, SessionUsageTurn>();
+    for (const usageTurn of effectiveSessionUsage?.turns ?? []) {
+      if (usageTurn.taskId) map.set(usageTurn.taskId, usageTurn);
+    }
+    return map;
+  }, [effectiveSessionUsage?.turns]);
+
+  const turnFirstTaskIdByTurnId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const turn of timelineTurns) {
+      for (const section of turn.sections) {
+        if (section.kind === 'event' && typeof section.event.data?.taskId === 'string') {
+          map.set(turn.turnId, section.event.data.taskId);
+          break;
+        }
+      }
+    }
+    return map;
+  }, [timelineTurns]);
+
+  const { recoveriesByTurnId, unmatchedRecoveries } = useMemo(() => {
+    if (!visibleRecoveryCards.length) {
+      return { recoveriesByTurnId: new Map<string, TaskRecoveryRecord[]>(), unmatchedRecoveries: EMPTY_RECOVERIES };
+    }
+    const byTurn = new Map<string, TaskRecoveryRecord[]>();
+    const matchedIds = new Set<string>();
+    for (const turn of timelineTurns) {
+      const taskIds = new Set<string>();
+      for (const section of turn.sections) {
+        if (section.kind === 'event' && typeof section.event.data?.taskId === 'string') {
+          taskIds.add(section.event.data.taskId);
+        }
+      }
+      if (!taskIds.size) continue;
+      const list = visibleRecoveryCards.filter(rec => taskIds.has(rec.interruptedTaskId));
+      if (list.length) {
+        byTurn.set(turn.turnId, list);
+        for (const rec of list) matchedIds.add(rec.id);
+      }
+    }
+    const unmatched = visibleRecoveryCards.filter(rec => !matchedIds.has(rec.id));
+    return { recoveriesByTurnId: byTurn, unmatchedRecoveries: unmatched.length ? unmatched : EMPTY_RECOVERIES };
+  }, [timelineTurns, visibleRecoveryCards]);
+
+  const activeSearchTurnId = useMemo(() => {
+    if (!activeSearchMatch || activeSearchMatch.itemKey === SYSTEM_PROMPT_SEARCH_KEY) return undefined;
+    for (const turn of timelineTurns) {
+      for (const section of turn.sections) {
+        const key = section.kind === 'event' ? timelineRowKey(section.event, rowKeys) : section.id;
+        if (key === activeSearchMatch.itemKey) return turn.turnId;
+      }
+    }
+    return undefined;
+  }, [activeSearchMatch, timelineTurns, rowKeys]);
+
+  const handleToggleShareItem = useMemoizedFn((sectionId: string) => {
+    setSelectedShareIds(prev => toggleSelectionId(prev, sectionId));
+  });
+  const handleToggleShareTurn = useMemoizedFn((items: SelectableTraceItem[]) => {
+    setSelectedShareIds(prev => toggleTurnSelection(prev, items));
+  });
 
   // Phone double-tap Chat tab -> smoothly jump to bottom of conversation.
   const phoneScrollBottomNonce = phoneCallbacks?.scrollBottomNonce ?? 0;
@@ -3392,10 +3968,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
             <span className="shrink-0 text-zinc-300">·</span>
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${stateTone[session.state] ?? 'bg-zinc-400'} ${sessionBusy ? 'ui-live-ring' : ''}`}/>
             <span className="min-w-0 truncate sm:shrink-0">{herdrBlockedKind === 'login' ? L('等待登录', 'Sign-in Needed') : sessionStateLabel(session.state, session.interruptIntent)}</span>
-            {headerElapsed && <span className="hidden shrink-0 items-center gap-1.5 lg:inline-flex">
-              <span className="text-zinc-300">·</span>
-              <HoverTooltip content={L("本轮执行耗时；刷新或重连后按服务端时间重新计算", "Current turn duration; recalculated from server timestamps after refresh or reconnect")}><span className="tabular-nums">{headerElapsed}</span></HoverTooltip>
-            </span>}
+            <SessionHeaderElapsed task={latestRuntimeTask}/>
             <span className="hidden min-w-0 items-center gap-1.5 xl:inline-flex">
               <span className="shrink-0 text-zinc-300">·</span>
               <HoverTooltipText content={session.cwd} className="min-w-0 truncate">{workspaceLabel(session.cwd)}</HoverTooltipText>
@@ -3550,13 +4123,58 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       <div className="relative flex min-h-0 flex-1 overflow-x-clip">
         <div className="flex min-w-0 flex-1 flex-col">
       <div ref={timelineWrapperRef} className="relative min-h-0 flex-1"><div ref={timelineScroll.containerRef} onScroll={timelineScroll.onScroll} onPointerDown={isPhoneShell ? handleTimelinePointerDown : undefined} onPointerMove={isPhoneShell ? handleTimelinePointerMove : undefined} onPointerUp={isPhoneShell ? endTimelinePointer : undefined} onPointerCancel={isPhoneShell ? endTimelinePointer : undefined} onContextMenu={isPhoneShell ? event => { const target = event.target as Element | null; if (target && (target.closest('[data-assistant-output]') || target.closest('.ui-user-bubble')) && !target.closest('button, a, input, textarea, [data-confirm-card], [data-ask-card]')) { event.preventDefault(); event.stopPropagation(); triggerPhoneLongPress(target); } } : undefined} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('[data-timeline-disclosure]')) timelineScroll.pauseFollowing(); }} className="absolute inset-0 overscroll-contain overflow-y-auto [overflow-anchor:none]"><div ref={timelineScroll.contentRef} data-enter-static={enteredWhileEventsLoading ? '' : undefined} className={`relative ${enteredWhileEventsLoading ? '' : 'ui-timeline-fade'} mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6 sm:py-8 ${shareSelectMode ? 'pb-24 sm:pb-24' : ''} ${!events.isPending && !timeline.length ? 'flex min-h-full flex-col justify-center' : ''}`}>
-        {shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length) ?<div className="space-y-5"><div className="h-4 w-3/4 ui-skeleton rounded bg-zinc-200"/><div className="h-4 w-1/2 ui-skeleton rounded bg-zinc-200"/><div className="h-20 ui-skeleton rounded-xl bg-zinc-100"/></div> : (timeline.length || visibleRecoveryCards.length > 0) ? <>{session.systemPrompt?.trim() && <div data-search-item-key={SYSTEM_PROMPT_SEARCH_KEY} data-search-active={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'true' : undefined} className={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'ui-search-active-item' : undefined}><SystemPromptBubble prompt={session.systemPrompt.trim()} forceOpen={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY}/></div>}{(() => {
-          const matchedRecoveryIds = new Set<string>();
-          const usageTurnByTaskId = new Map<string, NonNullable<typeof effectiveSessionUsage>['turns'][number]>();
-          for (const usageTurn of effectiveSessionUsage?.turns ?? []) {
-            if (usageTurn.taskId) usageTurnByTaskId.set(usageTurn.taskId, usageTurn);
-          }
-          const renderRecoveryCard = (rec: TaskRecoveryRecord) => (
+        {shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length) ?<div className="space-y-5"><div className="h-4 w-3/4 ui-skeleton rounded bg-zinc-200"/><div className="h-4 w-1/2 ui-skeleton rounded bg-zinc-200"/><div className="h-20 ui-skeleton rounded-xl bg-zinc-100"/></div> : (timeline.length || visibleRecoveryCards.length > 0) ? <>{effectiveSystemPrompt?.trim() && <div data-search-item-key={SYSTEM_PROMPT_SEARCH_KEY} data-search-active={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'true' : undefined} className={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'ui-search-active-item' : undefined}><SystemPromptBubble prompt={effectiveSystemPrompt.trim()} forceOpen={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY}/></div>}<>
+          {timelineTurns.map((turn, turnIndex) => {
+            const firstTaskId = turnFirstTaskIdByTurnId.get(turn.turnId);
+            return (
+              <MemoizedTimelineTurn
+                key={turn.turnId}
+                turn={turn}
+                isLastTurn={turnIndex === timelineTurns.length - 1}
+                sessionBusy={sessionBusy}
+                mountedAt={mountedAt}
+                rowKeys={rowKeys}
+                sentPromptByTaskId={sentPromptByTaskId}
+                recoveryByRecoveryTaskId={recoveryByRecoveryTaskId}
+                turnRecoveries={recoveriesByTurnId.get(turn.turnId) ?? EMPTY_RECOVERIES}
+                usageTurn={firstTaskId ? usageTurnByTaskId.get(firstTaskId) : undefined}
+                sessionId={session.id}
+                sessionCwd={session.cwd}
+                sessionModel={session.model}
+                sessionReasoningEffort={session.reasoningEffort}
+                modelsData={models.data}
+                locale={locale}
+                outputLabel={outputLabel}
+                secondary={secondary}
+                liveTerminalActive={liveTerminalActive}
+                askDisabled={Boolean(session.archivedAt) || mainNeedsRestart}
+                askDisabledReason={session.archivedAt ? L("该会话已归档，无法提交操作", "This session is archived and cannot accept actions") : mainNeedsRestart ? L("请先恢复主会话后再操作", "Please restore the main session first") : undefined}
+                recoveryDisabledReason={session.archivedAt ? L("该会话已归档，无法操作", "This session is archived and read-only") : mainNeedsRestart ? L("请先恢复主会话后再操作", "Please restore the main session first") : undefined}
+                effectiveAskUserQuestionEnabled={effectiveAskUserQuestionEnabled}
+                outputPluginRegistry={outputPluginRegistry}
+                enabledOutputPluginIds={enabledOutputPluginIds}
+                pluginInteractionsByKey={pluginInteractionsByKey}
+                submittingPluginKey={submittingPluginKey}
+                pluginSubmitErrors={pluginSubmitErrors}
+                resolvingHerderPermissionId={resolvingHerderPermissionId}
+                submittingRecovery={submittingRecovery}
+                recoveryErrors={recoveryErrors}
+                activeSearchMatch={activeSearchTurnId === turn.turnId ? activeSearchMatch : undefined}
+                shareSelectMode={shareSelectMode}
+                turnSelectableItems={selectableShareItemsByTurn.get(turn.turnId) ?? EMPTY_SELECTABLE_ITEMS}
+                selectedShareIds={selectedShareIds}
+                selectedShareTotal={selectedShareCounts.total}
+                onToggleShareItem={handleToggleShareItem}
+                onToggleShareTurn={handleToggleShareTurn}
+                onInteractOutputPlugin={handleInteractOutputPlugin}
+                onGenUiFollowUp={handleGenUiFollowUp}
+                onOpenTerminal={onOpenTerminal}
+                onResolveHerderPermission={handleResolveHerderPermission}
+                onDecideRecovery={handleDecideRecovery}
+              />
+            );
+          })}
+          {unmatchedRecoveries.map(rec => (
             <TaskRecoveryConfirmCard
               key={rec.id}
               record={rec}
@@ -3566,217 +4184,8 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               error={recoveryErrors[rec.id]}
               onDecide={handleDecideRecovery}
             />
-          );
-          return <>
-            {timelineTurns.map(turn => {
-              const time = turnTimeBadge(turn);
-              const turnTaskIds = new Set<string>();
-              let turnUserText: string | undefined;
-              let turnFirstTaskId: string | undefined;
-              for (const section of turn.sections) {
-                if (section.kind === 'event') {
-                  if (typeof section.event.data?.taskId === 'string') {
-                    turnTaskIds.add(section.event.data.taskId);
-                    if (!turnFirstTaskId) turnFirstTaskId = section.event.data.taskId;
-                  }
-                  if (section.event.type === 'text' && section.event.data?.role === 'user' && typeof section.event.data.text === 'string' && !turnUserText) {
-                    turnUserText = section.event.data.text;
-                  }
-                }
-              }
-              const turnSentPrompt = turnFirstTaskId ? sentPromptByTaskId.get(turnFirstTaskId) : undefined;
-              const turnPaperRef = extractTurnPaperRef(turnUserText) ?? extractTurnPaperRef(turnSentPrompt);
-              const turnRecoveries = visibleRecoveryCards.filter(rec => turnTaskIds.has(rec.interruptedTaskId));
-              for (const rec of turnRecoveries) matchedRecoveryIds.add(rec.id);
-
-              const turnSelectableItems = selectableShareItemsByTurn.get(turn.turnId) ?? [];
-              const turnExportable = turnSelectableItems.length > 0;
-              const turnAllSelected = turnExportable && turnSelectableItems.every(item => selectedShareIds.has(item.id));
-              const turnSelectedCount = turnExportable
-                ? turnSelectableItems.filter(item => selectedShareIds.has(item.id)).length
-                : 0;
-
-              const usageTurn = turnFirstTaskId ? usageTurnByTaskId.get(turnFirstTaskId) : undefined;
-              const turnModel = (usageTurn?.model?.trim() || undefined)
-                ?? (session.model?.trim() || undefined)
-                ?? (models.data?.defaultModel?.trim() || undefined);
-              const modelChangedFromSession = Boolean(usageTurn?.model?.trim() && session.model?.trim() && usageTurn.model.trim() !== session.model.trim());
-              const turnReasoningEffort = modelChangedFromSession
-                ? undefined
-                : (session.reasoningEffort?.trim() || undefined) ?? (models.data?.defaultReasoningEffort?.trim() || undefined);
-              const turnExecutionMeta = time
-                ? formatTurnExecutionMeta({
-                    model: turnModel,
-                    reasoningEffort: turnReasoningEffort,
-                    models: models.data?.models,
-                    reasoningEfforts: models.data?.reasoningEfforts,
-                    locale
-                  })
-                : undefined;
-
-              const renderSelectableSection = (
-                sectionId: string,
-                exportable: boolean,
-                content: ReactNode,
-                checkboxAlignClass = 'mt-1.5',
-                centerCheckbox = false
-              ) => {
-                if (!shareSelectMode || !exportable) return content;
-                const checked = selectedShareIds.has(sectionId);
-                const dimmed = selectedShareCounts.total > 0 && !checked;
-                return (
-                  <div
-                    data-testid={`timeline-selectable-row-${sectionId}`}
-                    data-selected={checked ? 'true' : 'false'}
-                    onClick={event => {
-                      if (event.target instanceof Element && event.target.closest('button, a, input, textarea, summary, [data-timeline-disclosure]')) {
-                        return;
-                      }
-                      if (window.getSelection()?.toString()) return;
-                      setSelectedShareIds(prev => toggleSelectionId(prev, sectionId));
-                    }}
-                    className={`group/select relative my-0.5 -mx-3 flex cursor-pointer ${centerCheckbox ? 'items-center' : 'items-start'} gap-3 rounded-xl px-3 py-1.5 transition-[background-color,opacity] duration-150 ${
-                      checked
-                        ? 'bg-zinc-900/[0.028] hover:bg-zinc-900/[0.045]'
-                        : dimmed
-                          ? 'opacity-55 hover:bg-zinc-900/[0.02] hover:opacity-95'
-                          : 'hover:bg-zinc-900/[0.025]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      role="checkbox"
-                      aria-checked={checked}
-                      aria-label={checked ? L('取消勾选此项', 'Deselect item') : L('勾选此项加入图片导出', 'Select item to export as image')}
-                      data-testid={`timeline-select-checkbox-${sectionId}`}
-                      onClick={event => {
-                        event.stopPropagation();
-                        setSelectedShareIds(prev => toggleSelectionId(prev, sectionId));
-                      }}
-                      className={`${centerCheckbox ? '' : checkboxAlignClass} grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full border-[1.5px] transition-all duration-150 ${
-                        checked
-                          ? 'border-accent bg-accent text-accent-fg shadow-[0_1px_2px_rgba(0,0,0,.14)]'
-                          : 'border-zinc-300 bg-[rgb(var(--bg))] text-transparent group-hover/select:border-zinc-500'
-                      }`}
-                    >
-                      <Check size={10.5} strokeWidth={3}/>
-                    </button>
-                    <div className="min-w-0 flex-1">{content}</div>
-                  </div>
-                );
-              };
-
-              return <div key={turn.turnId}>
-                {shareSelectMode && turnSelectableItems.length > 1 && (
-                  <div className="mb-1 -mx-3 mt-1 flex items-center gap-2.5 px-3">
-                    <button
-                      type="button"
-                      role="checkbox"
-                      aria-checked={turnAllSelected}
-                      data-testid={`timeline-select-turn-${turn.turnId}`}
-                      onClick={() => setSelectedShareIds(prev => toggleTurnSelection(prev, turnSelectableItems))}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                        turnAllSelected
-                          ? 'bg-zinc-900/[0.055] text-zinc-700 hover:bg-zinc-900/[0.09]'
-                          : turnSelectedCount > 0
-                            ? 'bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70'
-                            : 'text-zinc-400 hover:bg-zinc-100/80 hover:text-zinc-700'
-                      }`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={`grid h-3.5 w-3.5 place-items-center rounded-full border transition-colors ${
-                          turnAllSelected
-                            ? 'border-accent bg-accent text-accent-fg'
-                            : turnSelectedCount > 0
-                              ? 'border-accent/60 bg-accent/15 text-accent'
-                              : 'border-zinc-300 bg-[rgb(var(--bg))] text-transparent'
-                        }`}
-                      >
-                        <Check size={9} strokeWidth={3}/>
-                      </span>
-                      <span className="tabular-nums">
-                        {turnAllSelected
-                          ? L(`已选本轮 (${turnSelectedCount}/${turnSelectableItems.length})`, `Turn selected (${turnSelectedCount}/${turnSelectableItems.length})`)
-                          : turnSelectedCount > 0
-                            ? L(`本轮已选 ${turnSelectedCount}/${turnSelectableItems.length}`, `${turnSelectedCount}/${turnSelectableItems.length} in turn`)
-                            : L('选择本轮', 'Select turn')}
-                      </span>
-                    </button>
-                    <span aria-hidden="true" className="h-px flex-1 bg-zinc-200/60"/>
-                  </div>
-                )}
-                <TimelineTurn turnId={turn.turnId} time={time} executionMeta={turnExecutionMeta}>
-                  {turn.sections.map(section => {
-                    const selectionId = sectionSelectionId(section);
-                    const exportable = isExportableSection(section);
-                    if (section.kind === 'event') {
-                      const itemKey = timelineRowKey(section.event, rowKeys);
-                      const isSearchActive = activeSearchMatch?.itemKey === itemKey;
-                      const taskId = typeof section.event.data.taskId === 'string' ? section.event.data.taskId : undefined;
-                      const isUserLike = section.event.type === 'text' && section.event.data.role === 'user';
-                      const rawMessageText = typeof section.event.data.text === 'string' ? section.event.data.text : '';
-                      const itemNode = (
-                        <MessageContextBoundary
-                          role={isUserLike ? 'user' : 'assistant'}
-                          rawMarkdown={rawMessageText}
-                          turnId={turn.turnId}
-                          sectionId={selectionId}
-                          exportable={exportable}
-                        >
-                        <div data-search-item-key={itemKey} data-search-active={isSearchActive ? 'true' : undefined} className={isSearchActive ? 'ui-search-active-item' : undefined}>
-                          <InlineErrorBoundary scope="timeline-item" resetKey={itemKey} rawFallbackText={rawMessageText}>
-                            <TimelineItem
-                              event={section.event}
-                              sentPrompt={taskId ? sentPromptByTaskId.get(taskId) : undefined}
-                              turnPaperId={turnPaperRef?.paperId}
-                              turnPaperTitle={turnPaperRef?.paperTitle}
-                              turnPaperPath={turnPaperRef?.paperPath}
-                              recoveryRecord={taskId ? recoveryByRecoveryTaskId.get(taskId) : undefined}
-                              final={section.final}
-                              streaming={isStreamingSection(section, sessionBusy, section === timelineSections.at(-1))}
-                              replay={section.event.timestamp < mountedAt}
-                              assistantLabel={outputLabel}
-                              sessionId={session.id}
-                              askUserQuestionXmlEnabled={effectiveAskUserQuestionEnabled}
-                              outputPluginRegistry={outputPluginRegistry}
-                              enabledOutputPluginIds={enabledOutputPluginIds}
-                              pluginInteractionsByKey={pluginInteractionsByKey}
-                              submittingPluginKey={submittingPluginKey}
-                              pluginSubmitErrors={pluginSubmitErrors}
-                              askDisabled={Boolean(session.archivedAt) || mainNeedsRestart}
-                              askDisabledReason={session.archivedAt ? L("该会话已归档，无法提交操作", "This session is archived and cannot accept actions") : mainNeedsRestart ? L("请先恢复主会话后再操作", "Please restore the main session first") : undefined}
-                              onInteractOutputPlugin={handleInteractOutputPlugin}
-                              onGenUiFollowUp={handleGenUiFollowUp}
-                              sessionCwd={session.cwd}
-                              onOpenLiveTerminal={!secondary ? onOpenTerminal : undefined}
-                              onResolveHerderPermission={!secondary && !session.archivedAt && !mainNeedsRestart ? handleResolveHerderPermission : undefined}
-                              resolvingHerderPermissionId={resolvingHerderPermissionId}
-                              liveTerminalActive={!secondary && liveTerminalActive}
-                            />
-                          </InlineErrorBoundary>
-                        </div>
-                        </MessageContextBoundary>
-                      );
-                      return <div key={itemKey}>{renderSelectableSection(selectionId, exportable, itemNode, isUserLike ? '' : 'mt-1', isUserLike)}</div>;
-                    }
-                    const isSearchActive = activeSearchMatch?.itemKey === section.id;
-                    const activityNode = (
-                      <div data-search-item-key={section.id} data-search-active={isSearchActive ? 'true' : undefined} className={isSearchActive ? 'ui-search-active-item' : undefined}>
-                        <InlineErrorBoundary scope="activity-panel" resetKey={section.id}>
-                          <ActivityPanel groups={section.groups} replay={Boolean(section.startedAt && section.startedAt < mountedAt)} sessionId={session.id} hasAnswer={section.hasAnswer} taskStatus={section.taskStatus} ongoing={isTurnOngoing(section, sessionBusy)} modelLabel={outputLabel} startedAt={section.startedAt} completedAt={section.completedAt} forceOpen={isSearchActive} activeStepId={isSearchActive ? activeSearchMatch?.stepId : undefined} askUserQuestionXmlEnabled={effectiveAskUserQuestionEnabled} outputPluginRegistry={outputPluginRegistry} enabledOutputPluginIds={enabledOutputPluginIds} onOpenLiveTerminal={!secondary ? onOpenTerminal : undefined} genUiFollowUpDisabled={Boolean(session.archivedAt) || mainNeedsRestart} genUiFollowUpDisabledReason={session.archivedAt ? L("该会话已归档，无法提交操作", "This session is archived and cannot accept actions") : mainNeedsRestart ? L("请先恢复主会话后再操作", "Please restore the main session first") : undefined} onGenUiFollowUp={handleGenUiFollowUp}/>
-                        </InlineErrorBoundary>
-                      </div>
-                    );
-                    return <div key={section.id}>{renderSelectableSection(selectionId, exportable, activityNode, 'mt-3')}</div>;
-                  })}
-                </TimelineTurn>
-                {turnRecoveries.map(renderRecoveryCard)}
-              </div>;
-            })}
-            {visibleRecoveryCards.filter(rec => !matchedRecoveryIds.has(rec.id)).map(renderRecoveryCard)}
-          </>;
-        })()}{showFirstOutputPlaceholder && <ActivityPanel groups={[]} sessionId={session.id} ongoing sessionState={session.state} modelLabel={outputLabel} startedAt={timeline[latestUserIndex]?.timestamp}/>}</> : isMain ? <CompanionWelcome onPick={text => { setPrompt(text); requestAnimationFrame(() => composerTextarea.current?.focus()); }}/> : <div className="ui-empty-state flex flex-col items-center justify-center text-center"><div className="grid h-12 w-12 place-items-center rounded-2xl border border-zinc-200/80 bg-white/80 text-zinc-600 shadow-[0_3px_12px_rgba(24,24,27,.05)]"><MessageSquare size={19}/></div><p className="mt-5 text-[12px] font-medium tracking-[.08em] text-zinc-400">{L("工作区已就绪", "Workspace Ready")}</p><h2 className="mt-1.5 text-[18px] font-semibold tracking-tight text-zinc-800">{L("从一个问题开始", "Start with a question")}</h2><p className="mt-2 max-w-xs leading-5 text-xs text-zinc-500">{L("让 Agent 检查代码、实现改动或讲解当前项目。", "Ask the Agent to inspect code, implement changes, or explain this project.")}</p><div className="mt-6 flex max-w-sm flex-wrap justify-center gap-2">{getSessionStarterPrompts(locale).map(suggestion => <button key={suggestion.id} type="button" onClick={() => { if (composerTextarea.current) composerTextarea.current.setValue(suggestion.prompt); else setPrompt(suggestion.prompt); requestAnimationFrame(() => composerTextarea.current?.focus()); }} className="rounded-full border border-zinc-200/90 bg-white/75 px-3 py-1.5 text-[12px] text-zinc-600 transition-colors hover:border-zinc-300 hover:bg-white hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50">{suggestion.label}</button>)}</div></div>}
+          ))}
+        </>{showFirstOutputPlaceholder && <ActivityPanel groups={[]} sessionId={session.id} ongoing sessionState={session.state} modelLabel={outputLabel} startedAt={timeline[latestUserIndex]?.timestamp}/>}</> : isMain ? <CompanionWelcome onPick={text => { setPrompt(text); requestAnimationFrame(() => composerTextarea.current?.focus()); }}/> : <div className="ui-empty-state flex flex-col items-center justify-center text-center"><div className="grid h-12 w-12 place-items-center rounded-2xl border border-zinc-200/80 bg-white/80 text-zinc-600 shadow-[0_3px_12px_rgba(24,24,27,.05)]"><MessageSquare size={19}/></div><p className="mt-5 text-[12px] font-medium tracking-[.08em] text-zinc-400">{L("工作区已就绪", "Workspace Ready")}</p><h2 className="mt-1.5 text-[18px] font-semibold tracking-tight text-zinc-800">{L("从一个问题开始", "Start with a question")}</h2><p className="mt-2 max-w-xs leading-5 text-xs text-zinc-500">{L("让 Agent 检查代码、实现改动或讲解当前项目。", "Ask the Agent to inspect code, implement changes, or explain this project.")}</p><div className="mt-6 flex max-w-sm flex-wrap justify-center gap-2">{getSessionStarterPrompts(locale).map(suggestion => <button key={suggestion.id} type="button" onClick={() => { if (composerTextarea.current) composerTextarea.current.setValue(suggestion.prompt); else setPrompt(suggestion.prompt); requestAnimationFrame(() => composerTextarea.current?.focus()); }} className="rounded-full border border-zinc-200/90 bg-white/75 px-3 py-1.5 text-[12px] text-zinc-600 transition-colors hover:border-zinc-300 hover:bg-white hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50">{suggestion.label}</button>)}</div></div>}
         <InlineAnnotationLayer
           paneKey={`annotation:${searchPaneKey}`}
           sessionId={session.id}
@@ -3984,14 +4393,18 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       confirmLabel={L("去交接 / 退休", "Retire / Hand Over")}
       onCancel={() => setMainArchiveBlocked(false)}
       onConfirm={() => { setMainArchiveBlocked(false); useCompanionStore.getState().openCeremony(); }}/>
-    <ReleaseSessionDialog
-      open={releaseConfirm}
-      task={adoptState.task}
-      sessionTitle={sessionLabel(session, agent?.name)}
-      companionName={adoptState.companionName}
-      onClose={() => setReleaseConfirm(false)}
-      onReleased={() => syncToast.show(L("已解除小猫接管，回归普通会话", "Released from companion — returned to normal session"), 'success')}
-    />
+    {releaseConfirm && (
+      <Suspense fallback={null}>
+        <ReleaseSessionDialog
+          open={releaseConfirm}
+          task={adoptState.task}
+          sessionTitle={sessionLabel(session, agent?.name)}
+          companionName={adoptState.companionName}
+          onClose={() => setReleaseConfirm(false)}
+          onReleased={() => syncToast.show(L("已解除小猫接管，回归普通会话", "Released from companion — returned to normal session"), 'success')}
+        />
+      </Suspense>
+    )}
     {imageExportState && (
       <SectionErrorBoundary modal scope="trace-image-export" resetKey={session.id} onClose={() => setImageExportState(null)}>
         <Suspense fallback={null}>

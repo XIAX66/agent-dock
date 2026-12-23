@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { AccessUrl } from '../access-urls.js';
+import { parseLogRotationConfig, rotateLogFileIfNeeded } from './log-rotation.js';
 
 /**
  * Self-managed background daemon for the AgentDock local session server.
@@ -316,6 +317,7 @@ export function daemonize(options: DaemonizeOptions = {}): DaemonizeResult {
   const cwd = options.cwd ?? process.cwd();
   const daemonDir = cwd ? join(cwd, '.agentdock', 'daemon') : defaultDaemonDir();
   const logFile = daemonPaths(daemonDir).logFile;
+  rotateLogFileIfNeeded(logFile, parseLogRotationConfig(options.env ?? process.env));
   const startOffset = fileSizeOrZero(logFile);
   const fd = openLogFd(logFile);
 

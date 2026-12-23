@@ -801,8 +801,8 @@ const PermissionCard = memo(function PermissionCard({
 function BubbleInjectionBlock({ injection, labelOverride }: { injection: BubbleInjection; labelOverride?: string }) {
   const L = useBi();
   const locale = useLocale();
-  const approxTokens = useApproxTokens(injection.text, locale);
   const [open, setOpen] = useState(false);
+  const approxTokens = useApproxTokens(injection.text, locale, { loadTokenizer: open });
   const label = labelOverride ?? (injection.kind === 'prefix' ? L("注入", "Injected") : L("实际发送", "Actual prompt"));
   const summary = injection.tags.length ? injection.tags.join(' · ') : L("系统注入", "System Injection");
   return <div className="mb-2 overflow-hidden rounded-xl border border-zinc-200/90 bg-white/75 text-left">
@@ -891,8 +891,8 @@ const AssistantReplyBubble = memo(function AssistantReplyBubble({
 export const SystemPromptBubble = memo(function SystemPromptBubble({ prompt, forceOpen = false }: { prompt: string; forceOpen?: boolean }) {
   const L = useBi();
   const locale = useLocale();
-  const approxTokens = useApproxTokens(prompt, locale);
   const [open, setOpen] = useState(forceOpen);
+  const approxTokens = useApproxTokens(prompt, locale, { loadTokenizer: open });
   useEffect(() => {
     if (forceOpen) setOpen(true);
   }, [forceOpen]);
@@ -1305,11 +1305,33 @@ export const TimelineItem = memo(function TimelineItem({
   && eventRenderSignature(prev.event) === eventRenderSignature(next.event)
   // error/warning/permission 卡片的 payload 变化也要刷新；text 长度已在签名内。
   && (prev.event.data.origin ?? '') === (next.event.data.origin ?? '')
-  && JSON.stringify(prev.event.data.status ?? '') === JSON.stringify(next.event.data.status ?? '')
+  && sameEventStatus(prev.event.data.status, next.event.data.status)
   && (prev.event.data.message ?? '') === (next.event.data.message ?? '')
   && (prev.event.data.title ?? '') === (next.event.data.title ?? '')
   && (prev.event.data.preview ?? '') === (next.event.data.preview ?? '')
   && (prev.event.data.resolvedVia ?? '') === (next.event.data.resolvedVia ?? ''));
+
+function sameEventStatus(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if ((a ?? '') === (b ?? '')) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+  const aRec = a as Record<string, unknown>;
+  const bRec = b as Record<string, unknown>;
+  const aKeys = Object.keys(aRec);
+  const bKeys = Object.keys(bRec);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (aRec[key] !== bRec[key]) return false;
+  }
+  return true;
+}
 
 const imageExtensions = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg']);
 function stripImageReferenceLines(text: string): string {
