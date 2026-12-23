@@ -476,11 +476,17 @@ describe('ProjectSummaryService', () => {
 
     // Concurrent gated rejection must NOT fail an ungated refresh on the same project
     let rejectGate!: (err: Error) => void;
+    let markGateEntered!: () => void;
+    const gateEntered = new Promise<void>(resolve => { markGateEntered = resolve; });
     const gatedPromise = service.refresh(project.cwd, {
       force: true,
       mode: 'acp',
-      beforeAcpRun: () => new Promise<void>((_, reject) => { rejectGate = reject; })
+      beforeAcpRun: () => new Promise<void>((_, reject) => {
+        rejectGate = reject;
+        markGateEntered();
+      })
     });
+    await gateEntered;
     const ungatedPromise = service.refresh(project.cwd, { force: true, mode: 'heuristic' });
     await expect(ungatedPromise).resolves.toMatchObject({ source: 'heuristic' });
     rejectGate(new Error('HARD_GATE_BLOCKED'));
