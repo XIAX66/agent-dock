@@ -180,6 +180,20 @@
   58% { opacity: 0.62; transform: scale(1); }
   100% { opacity: 0; transform: scale(1); }
 }
+/* 副屏单例标签/面板重聚焦脉冲：纯合成层 opacity + transform，全 20 套主题统一走 --link 强调色 */
+@keyframes ui-pane-tab-attention-pulse {
+  0% { opacity: 0; transform: scale(0.95); }
+  16% { opacity: 1; transform: scale(1.03); }
+  44% { opacity: 0.68; transform: scale(1); }
+  70% { opacity: 0.92; transform: scale(1.015); }
+  100% { opacity: 0; transform: scale(1); }
+}
+@keyframes ui-pane-body-attention-pulse {
+  0% { opacity: 0; }
+  16% { opacity: 1; }
+  56% { opacity: 0.5; }
+  100% { opacity: 0; }
+}
 @keyframes ui-thinking-caret {
   0%, 45% { opacity: 1; }
   46%, 100% { opacity: 0; }
@@ -386,6 +400,18 @@ html[data-theme="dark"] .ui-settings-scrollbar-thumb {
   border-radius: inherit;
   border: 2px solid rgb(var(--accent));
   pointer-events: none;
+  opacity: 0;
+}
+
+/* 副屏单例标签/面板重聚焦高亮层（inset:0 不受横向滚动 tab 栏裁切，纯 GPU 合成层驱动） */
+.ui-pane-tab-attention {
+  border: 2px solid rgb(var(--link));
+  background: rgb(var(--link) / 0.22);
+  opacity: 0;
+}
+.ui-pane-body-attention {
+  border: 2px solid rgb(var(--link) / 0.88);
+  background: linear-gradient(180deg, rgb(var(--link) / 0.16) 0%, transparent 18%);
   opacity: 0;
 }
 
@@ -669,6 +695,12 @@ html[data-theme="dark"] .ui-context-menu {
   [data-settings-flash="true"]::after {
     animation: ui-settings-flash-pulse 1.4s var(--ease-out-expo) backwards;
   }
+  .ui-pane-tab-attention {
+    animation: ui-pane-tab-attention-pulse 900ms var(--ease-out-expo) backwards;
+  }
+  .ui-pane-body-attention {
+    animation: ui-pane-body-attention-pulse 900ms var(--ease-out-expo) backwards;
+  }
   .ui-chip-loading::after {
     opacity: 1;
     animation: ui-chip-shimmer 1.25s ease-in-out infinite;
@@ -762,5 +794,14 @@ html[data-theme="dark"] .ui-context-menu {
     animation: none;
     opacity: 0.72;
     transform: none;
+  }
+  .ui-pane-tab-attention {
+    animation: none;
+    opacity: 0.88;
+    transform: none;
+  }
+  .ui-pane-body-attention {
+    animation: none;
+    opacity: 0.72;
   }
 }

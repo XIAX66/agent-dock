@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from './HoverTooltip';
+import { I18nProvider } from './i18n';
 import {
   bindPaneResizeListeners,
   clampPaneWidth,
@@ -11,7 +12,7 @@ import {
   PRIMARY_MIN_SPLIT_WIDTH,
   resolvePaneLayout
 } from './PaneHost';
-import type { PaneTab } from './store';
+import type { PaneTab, PaneTabAttention } from './store';
 
 class FakeEventTarget {
   private listeners = new Map<string, Set<(event: any) => void>>();
@@ -38,27 +39,31 @@ class FakeEventTarget {
   }
 }
 
-function renderPaneHost(tabs: PaneTab[] = [], activeTabId?: string, containerWidth?: number) {
+function renderPaneHost(
+  tabs: PaneTab[] = [],
+  activeTabId?: string,
+  containerWidth?: number,
+  options?: { visible?: boolean; attentionTab?: PaneTabAttention; locale?: 'zh-CN' | 'en-US' }
+) {
+  const pane = createElement(PaneHost, {
+    tabs,
+    mountedTabs: tabs,
+    activeTabId,
+    attentionTab: options?.attentionTab,
+    visible: options?.visible ?? true,
+    containerWidth,
+    shortcuts: [],
+    onDropSession: () => {},
+    onActivate: () => {},
+    onClose: () => {},
+    onAdd: () => {},
+    onPick: () => {},
+    onHide: () => {},
+    children: Object.fromEntries(tabs.map(tab => [tab.id, createElement('div', null, tab.title)]))
+  });
+  const content = createElement(TooltipProvider, null, pane);
   return renderToStaticMarkup(
-    createElement(
-      TooltipProvider,
-      null,
-      createElement(PaneHost, {
-        tabs,
-        mountedTabs: tabs,
-        activeTabId,
-        visible: true,
-        containerWidth,
-        shortcuts: [],
-        onDropSession: () => {},
-        onActivate: () => {},
-        onClose: () => {},
-        onAdd: () => {},
-        onPick: () => {},
-        onHide: () => {},
-        children: Object.fromEntries(tabs.map(tab => [tab.id, createElement('div', null, tab.title)]))
-      })
-    )
+    options?.locale ? createElement(I18nProvider, { locale: options.locale }, content) : content
   );
 }
 
@@ -234,5 +239,38 @@ describe('PaneHost desktop resize handle and positioning context (#39)', () => {
     expect(clampSidebarWidthForViewport(480, 1440)).toBe(480);
     expect(clampSidebarWidthForViewport(268, 768)).toBe(268);
     expect(clampSidebarWidthForViewport(undefined, 1080)).toBe(268);
+  });
+
+  it('renders tab & panel attention rings only for the active matching tab when visible (#157)', () => {
+    const termTab: PaneTab = { id: 'terminal:ses-1', kind: 'terminal', title: '终端', ownerSessionId: 'ses-1', anchorSessionId: 'ses-1' };
+    const filesTab: PaneTab = { id: 'files:ses-1', kind: 'files', title: '文件', ownerSessionId: 'ses-1', anchorSessionId: 'ses-1' };
+
+    const plainHtml = renderPaneHost([termTab, filesTab], termTab.id, 1012);
+    expect(plainHtml).toContain('data-testid="pane-host-add-btn"');
+    expect(plainHtml).not.toContain('data-testid="pane-tab-attention-ring"');
+    expect(plainHtml).not.toContain('data-testid="pane-body-attention-ring"');
+
+    const attentionHtml = renderPaneHost([termTab, filesTab], termTab.id, 1012, {
+      attentionTab: { tabId: termTab.id, nonce: 1 }
+    });
+    expect(attentionHtml).toContain('data-pane-tab-attention="true"');
+    expect(attentionHtml).toContain('data-testid="pane-tab-attention-ring"');
+    expect(attentionHtml).toContain('ui-pane-tab-attention');
+    expect(attentionHtml).toContain('data-testid="pane-body-attention-ring"');
+    expect(attentionHtml).toContain('ui-pane-body-attention');
+
+    // Hidden pane suppresses attention rings
+    const hiddenHtml = renderPaneHost([termTab], termTab.id, 1012, {
+      visible: false,
+      attentionTab: { tabId: termTab.id, nonce: 1 }
+    });
+    expect(hiddenHtml).not.toContain('data-testid="pane-tab-attention-ring"');
+    expect(hiddenHtml).not.toContain('data-testid="pane-body-attention-ring"');
+
+    // English empty-state picker has zero CJK leakage
+    const enEmptyHtml = renderPaneHost([], undefined, 1012, { locale: 'en-US' });
+    expect(enEmptyHtml).toContain('Keep tools side by side');
+    expect(enEmptyHtml).toContain('Terminal');
+    expect(/[\u4e00-\u9fff]/.test(enEmptyHtml)).toBe(false);
   });
 });

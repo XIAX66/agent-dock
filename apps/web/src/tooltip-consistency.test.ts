@@ -20,6 +20,7 @@ const files = [
   'App.tsx',
   'SidebarPwaInstallButton.tsx',
   'PaneHost.tsx',
+  'PaneTypeMenu.tsx',
   'SessionPane.tsx',
   'OpenWorkspaceButton.tsx',
   'TimelinePathContextMenu.tsx',

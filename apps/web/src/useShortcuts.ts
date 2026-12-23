@@ -18,6 +18,11 @@ export interface Shortcut {
   /** 展示文案，例如 ⌘T。 */
   label: string;
   description: string;
+  /**
+   * 仅在 Electron 桌面客户端的菜单里展示快捷键提示（例如 ⌘T / Ctrl+T 在普通浏览器中被「新建标签页」保留，
+   * 网页无法拦截，展示会误导用户；仍保留 keydown 监听供桌面端与合成事件触发）。
+   */
+  desktopOnly?: boolean;
   run(): void;
 }
 

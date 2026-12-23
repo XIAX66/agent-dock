@@ -243,6 +243,8 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
     const coreFiles = [
       'App.tsx',
       'CustomSelect.tsx',
+      'PaneHost.tsx',
+      'PaneTypeMenu.tsx',
       'SettingsMenu.tsx',
       'ThemeToggle.tsx',
       'KeepAwakeToggle.tsx',
