@@ -1,4 +1,5 @@
 import {
+  isStewardSession,
   LOCAL_NODE_ID,
   type AggregatedSessionsResponse,
   type FederatedSessionItem,
@@ -267,8 +268,9 @@ export function filterSessionsByNode(
 
 /** 判断侧边栏节点筛选值当前是否指向特定远端节点（'all' 与 'local' 均不是远端筛选）。 */
 export function isRemoteNodeFilter(nodeFilter?: string | null): boolean {
-  if (!nodeFilter || nodeFilter === 'all') return false;
-  return isRemoteNodeId(nodeFilter);
+  const normalized = nodeFilter?.trim();
+  if (!normalized || normalized === 'all') return false;
+  return isRemoteNodeId(normalized);
 }
 
 /** 判断某工作区在当前节点筛选下是否允许打开本机项目总结看板。 */
@@ -281,6 +283,21 @@ export function isLocalProjectBoardAvailable(input: {
   if (isRemoteNodeFilter(input.nodeFilter)) return false;
   return input.registeredLocalProjectCwds.has(input.cwd)
     || input.sessions.some(session => !isRemoteNodeId(session.nodeId));
+}
+
+/**
+ * 筛选用于本机项目总结看板的本机普通会话：
+ * 排除远端节点会话、看板管家会话（`source="steward"`）及项目总结内部会话（`source="project-summary"`），
+ * 确保多节点同 `cwd` 场景下前端活跃会话计数与兜底列表与本机 `GET /api/projects/summary` KPI 严格同口径。
+ */
+export function filterLocalProjectBoardSessions<T extends Pick<Session, 'nodeId' | 'source'>>(
+  sessions: readonly T[]
+): T[] {
+  return sessions.filter(
+    session => !isRemoteNodeId(session.nodeId)
+      && !isStewardSession(session)
+      && session.source !== 'project-summary'
+  );
 }
 
 /** 判断某会话所属远端节点当前是否离线或已吊销。 */

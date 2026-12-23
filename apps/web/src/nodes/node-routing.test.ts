@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AggregatedSessionsResponse, NodeDescriptor } from '@agent-dock/agent-dock-shared';
+import { STEWARD_SESSION_SOURCE, type AggregatedSessionsResponse, type NodeDescriptor } from '@agent-dock/agent-dock-shared';
 import type { AssistantTask, Session } from '../api';
 import { agentModelsQueryKey } from '../model-cache';
 import {
@@ -9,6 +9,7 @@ import {
   buildSessionStreamUrl,
   buildSessionTerminalWsUrl,
   clearSessionNodeRegistry,
+  filterLocalProjectBoardSessions,
   filterSessionsByNode,
   getSessionNodeBinding,
   getSessionNodeId,
@@ -213,9 +214,15 @@ describe('multi-node frontend routing & aggregation', () => {
 
   it('distinguishes remote node filters from "all" and gates local project summary board accurately', () => {
     expect(isRemoteNodeFilter(undefined)).toBe(false);
+    expect(isRemoteNodeFilter(null)).toBe(false);
+    expect(isRemoteNodeFilter('')).toBe(false);
+    expect(isRemoteNodeFilter('   ')).toBe(false);
     expect(isRemoteNodeFilter('all')).toBe(false);
+    expect(isRemoteNodeFilter(' all ')).toBe(false);
     expect(isRemoteNodeFilter(LOCAL_NODE_ID)).toBe(false);
+    expect(isRemoteNodeFilter(` ${LOCAL_NODE_ID} `)).toBe(false);
     expect(isRemoteNodeFilter('node_mac')).toBe(true);
+    expect(isRemoteNodeFilter(' node_mac ')).toBe(true);
 
     const localRegistered = new Set(['/work/local-only', '/work/shared-path']);
     const localSession = { nodeId: undefined };
@@ -224,6 +231,12 @@ describe('multi-node frontend routing & aggregation', () => {
     // Default 'all' filter: local projects (imported or with local sessions) MUST show the board button
     expect(isLocalProjectBoardAvailable({
       nodeFilter: 'all',
+      cwd: '/work/local-only',
+      registeredLocalProjectCwds: localRegistered,
+      sessions: []
+    })).toBe(true);
+    expect(isLocalProjectBoardAvailable({
+      nodeFilter: ' all ',
       cwd: '/work/local-only',
       registeredLocalProjectCwds: localRegistered,
       sessions: []
@@ -266,5 +279,29 @@ describe('multi-node frontend routing & aggregation', () => {
       registeredLocalProjectCwds: localRegistered,
       sessions: [remoteSession]
     })).toBe(false);
+  });
+
+  it('filters local project board sessions to ordinary local sessions even with same-cwd remote, steward, and project-summary sessions', () => {
+    const sharedCwd = '/work/shared-path';
+    const mixedSessions: Session[] = [
+      makeLocalSession({ id: 'ses_local_default', cwd: sharedCwd }),
+      makeLocalSession({ id: 'ses_local_explicit', cwd: sharedCwd, nodeId: LOCAL_NODE_ID, source: 'lark' }),
+      makeLocalSession({ id: 'ses_remote_same_cwd', cwd: sharedCwd, nodeId: 'node_mac', nodeName: 'worker-mac' }),
+      makeLocalSession({ id: 'ses_local_steward', cwd: sharedCwd, source: STEWARD_SESSION_SOURCE }),
+      makeLocalSession({ id: 'ses_local_summary', cwd: sharedCwd, source: 'project-summary' }),
+      makeLocalSession({ id: 'ses_remote_summary', cwd: sharedCwd, nodeId: 'node_mac', source: 'project-summary' }),
+      makeLocalSession({ id: 'ses_other_local', cwd: '/work/other-local' })
+    ];
+
+    const boardSessions = filterLocalProjectBoardSessions(mixedSessions);
+    expect(boardSessions.map(s => s.id)).toEqual([
+      'ses_local_default',
+      'ses_local_explicit',
+      'ses_other_local'
+    ]);
+    expect(boardSessions.filter(s => s.cwd === sharedCwd).map(s => s.id)).toEqual([
+      'ses_local_default',
+      'ses_local_explicit'
+    ]);
   });
 });

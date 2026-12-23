@@ -125,6 +125,7 @@ import { BoardViewTabs } from './copilot-hub/BoardViewTabs';
 import { useHubStore } from './copilot-hub/hub-store';
 import { upsertSessionSnapshot } from './new-session-handoff';
 import {
+  filterLocalProjectBoardSessions,
   filterSessionsByNode,
   hasRemoteNodes,
   isLocalProjectBoardAvailable,
@@ -633,6 +634,8 @@ export default function App() {
   });
   // 看板管家托管 ACP 会话（source="steward"）严格从所有常规会话列表视图过滤隐藏，仅通过管家抽屉与副屏访问。
   const ordinarySortedSessions = useMemo(() => sortedSessions.filter(session => !isStewardSession(session)), [sortedSessions]);
+  // 本机项目总结看板严格仅保留本机普通会话（排除远端节点与 project-summary 内部会话），与本机 GET /api/projects/summary KPI 同口径。
+  const localProjectBoardSessions = useMemo(() => filterLocalProjectBoardSessions(ordinarySortedSessions), [ordinarySortedSessions]);
   const nodeFilteredSessions = useMemo(() => (hasRemote ? filterSessionsByNode(ordinarySortedSessions, nodeFilter) : ordinarySortedSessions), [hasRemote, ordinarySortedSessions, nodeFilter]);
   const visibleSessions = useMemo(() => nodeFilteredSessions.filter(session => session.id !== assistantState.data?.mainSessionId && !session.archivedAt && (sessionFilter === 'all' || sessionFilter === 'local' ? sessionFilter === 'all' || session.source !== 'lark' : session.source === 'lark' && session.sourceId?.startsWith(`${sessionFilter}:`))), [nodeFilteredSessions, sessionFilter, assistantState.data?.mainSessionId]);
   const archivedSessions = useMemo(() => ordinarySortedSessions.filter(session => session.archivedAt), [ordinarySortedSessions]);
@@ -2487,7 +2490,7 @@ export default function App() {
           <ProjectSummaryBoard
             cwd={activeProjectBoardCwd}
             agents={agents.data ?? []}
-            sessions={sortedSessions}
+            sessions={localProjectBoardSessions}
             onOpenSession={selectSession}
             onCreateSession={({ agentId, cwd }) => {
               setActiveProjectBoardCwd(undefined);
