@@ -1,4 +1,5 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMemoizedFn } from 'ahooks';
 import { Archive, Bot, ChevronRight, Folder, MessageSquare, MessageSquarePlus, PawPrint, Pencil, Pin, Search, Settings, Share2, X } from 'lucide-react';
 import { isStewardSession } from '@agent-dock/agent-dock-shared';
 import type { Agent, LarkBotConfig, NodeDescriptor, Session } from '../api';
@@ -7,30 +8,39 @@ import { AgentIcon } from '../AgentIcon';
 import { filterSessionsByNode, hasRemoteNodes, isRemoteNodeId } from '../nodes/node-routing';
 import { groupSessions, groupSessionsByTime, relativeTimeLabel, searchSessions, sessionActivityTime, sessionLabel } from '../session-groups';
 import {
-  DEFAULT_SIDEBAR_SECTION_COLLAPSED,
-  normalizeSidebarSectionCollapsed,
   partitionTimeViewSections,
   resolveSessionSuffixTag,
-  toggleSidebarSectionCollapsed,
   type SidebarListSectionKey,
   type SidebarSectionCollapseState
 } from '../session-list-sections';
 import { busyStates, sessionStateLabel } from '../session-states';
 import { isSessionPinned, splitPinned } from '../sidebar-pins';
 import { blurActiveEditableElement } from '../mobile-ui';
+import { VirtualScrollArea, type VirtualScrollAreaHandle } from '../VirtualScrollArea';
+import {
+  buildMobileProjectRows,
+  buildMobileSearchRows,
+  buildMobileTimeRows,
+  mobileSessionVirtualKey,
+  type MobileSearchVirtualRow,
+  type MobileSessionVirtualRow
+} from '../session-virtual-rows';
+import { resolveMobileTimeSectionTab } from '../sidebar-split-layout';
 import { MobileKittenIcon } from './MobileTabBar';
-import { SwipeRow } from './SwipeRow';
+import { closeAllSwipeRows, SwipeRow } from './SwipeRow';
 import { useLongPress } from './gestures';
 import { useMobileSheetStore } from './sheet-store';
 
 /**
  * Mobile Sessions Tab Page (`会话`):
  * - iOS Large Header + Settings gear + New Chat compose button
- * - Inline Search bar that switches to top-aligned full-screen search above keyboard (fixes F1)
+ * - Inline Search bar that switches to top-aligned full-screen virtualized search above keyboard (fixes F1)
  * - `[按时间 | 按项目]` segmented toggle
- * - Pinned Main Kitten card (or Adopt invite card when not yet adopted)
- * - 68px session rows with 42px avatar + corner status dot, relative time, left-swipe Pin/Archive,
- *   and long-press Action Sheet. STRICTLY filters out `isStewardSession()` so Steward ACP sessions never pollute!
+ * - `#152` mobile adaptation: persistent section switcher pills (`新建会话` / `主会话任务` / `自动`) inside
+ *   the non-scrolling header — zero nested vertical scrolling, instant 1-tap switching between sections!
+ * - `#151` virtualization: single `VirtualScrollArea` mounts only viewport + overscan 68px session rows,
+ *   keeping 600–1000+ session lists smooth on phones.
+ * - STRICTLY filters out `isStewardSession()` so Steward ACP sessions never pollute!
  */
 export const MobileSessionsPage = memo(function MobileSessionsPage({
   sessions,
@@ -40,8 +50,6 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
   ancestorSessionIds,
   mainTaskSessionIds,
   larkBots,
-  sectionCollapsed: externalSectionCollapsed,
-  onToggleSection,
   companionName,
   pendingDecisionCount,
   activeWorkstreamCount,
@@ -93,18 +101,17 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
   const locale = useLocale();
   const [searchActive, setSearchActive] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [localSectionCollapsed, setLocalSectionCollapsed] = useState<SidebarSectionCollapseState>(DEFAULT_SIDEBAR_SECTION_COLLAPSED);
-  const sectionCollapsed = externalSectionCollapsed
-    ? normalizeSidebarSectionCollapsed(externalSectionCollapsed)
-    : localSectionCollapsed;
-  const handleToggleSection = (key: SidebarListSectionKey) => {
-    if (onToggleSection) {
-      onToggleSection(key);
-    } else {
-      setLocalSectionCollapsed(current => toggleSidebarSectionCollapsed(current, key));
-    }
-  };
-  const botNameFor = (session: Session) => larkBots?.find(bot => session.sourceId?.startsWith(`${bot.appId}:`))?.name;
+  const [requestedSectionTab, setRequestedSectionTab] = useState<SidebarListSectionKey>('regular');
+  const mainListRef = useRef<VirtualScrollAreaHandle>(null);
+
+  const botNameByAppId = useMemo(
+    () => new Map((larkBots ?? []).map(bot => [bot.appId, bot.name])),
+    [larkBots]
+  );
+  const botNameFor = useCallback((session: Session) => {
+    const sep = session.sourceId ? session.sourceId.indexOf(':') : -1;
+    return sep > 0 ? botNameByAppId.get(session.sourceId!.slice(0, sep)) : undefined;
+  }, [botNameByAppId]);
 
   const showNodeFilter = useMemo(() => hasRemoteNodes(nodes), [nodes]);
 
@@ -126,13 +133,84 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
   );
   const projectGroups = useMemo(() => groupSessions(regularSessions, [...agents]), [agents, regularSessions]);
 
+  const activeTimeTab = useMemo(
+    () => resolveMobileTimeSectionTab(requestedSectionTab, {
+      regular: timeViewSections.regular.length,
+      pinned: pinned.length,
+      mainTasks: timeViewSections.mainTasks.length,
+      machine: timeViewSections.machine.length
+    }),
+    [requestedSectionTab, timeViewSections.regular.length, pinned.length, timeViewSections.mainTasks.length, timeViewSections.machine.length]
+  );
+
+  const regularTabCount = pinned.length + timeViewSections.regular.length;
+  const showTimeSectionTabs = grouping === 'time'
+    && (timeViewSections.mainTasks.length > 0 || timeViewSections.machine.length > 0);
+  const regularTabBusy = useMemo(
+    () => pinned.some(s => busyStates.has(s.state)) || timeViewSections.regular.some(s => busyStates.has(s.state)),
+    [pinned, timeViewSections.regular]
+  );
+  const mainTasksTabBusy = useMemo(
+    () => timeViewSections.mainTasks.some(s => busyStates.has(s.state)),
+    [timeViewSections.mainTasks]
+  );
+  const machineTabBusy = useMemo(
+    () => timeViewSections.machine.some(s => busyStates.has(s.state)),
+    [timeViewSections.machine]
+  );
+
+  const virtualRows = useMemo(
+    () => (grouping === 'time'
+      ? buildMobileTimeRows({
+          activeTab: activeTimeTab,
+          pinned,
+          regularGroups: regularTimeGroups,
+          mainTasks: timeViewSections.mainTasks,
+          machine: timeViewSections.machine,
+          hasAnyOrdinarySession: regularSessions.length > 0
+        })
+      : buildMobileProjectRows({
+          projectGroups,
+          hasAnyOrdinarySession: regularSessions.length > 0
+        })),
+    [
+      grouping,
+      activeTimeTab,
+      pinned,
+      regularTimeGroups,
+      timeViewSections.mainTasks,
+      timeViewSections.machine,
+      regularSessions.length,
+      projectGroups
+    ]
+  );
+
   const searchHits = useMemo(() => {
     if (!searchActive) return [];
     const pool = mainSession && !isStewardSession(mainSession) ? [mainSession, ...regularSessions] : regularSessions;
     return searchSessions(pool, [...agents], searchQuery);
   }, [agents, mainSession, regularSessions, searchActive, searchQuery]);
 
-  const openSessionActionSheet = (session: Session) => {
+  const searchVirtualRows = useMemo(() => buildMobileSearchRows(searchHits), [searchHits]);
+
+  // 选中态会话自动滚入可视窗口（仅在目标会话变更时触发，不打断用户手势滚动）。
+  const lastAutoScrolledRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (searchActive || !activeSessionId) return;
+    const token = `${grouping}:${activeTimeTab}:${activeSessionId}`;
+    if (lastAutoScrolledRef.current === token) return;
+    lastAutoScrolledRef.current = token;
+    mainListRef.current?.scrollToKey(mobileSessionVirtualKey(activeSessionId), { align: 'auto' });
+  }, [activeSessionId, activeTimeTab, grouping, searchActive]);
+
+  const handleSelectSession = useMemoizedFn((sessionId: string) => {
+    closeAllSwipeRows();
+    onSelectSession(sessionId);
+  });
+  const handleTogglePin = useMemoizedFn((session: Session) => onTogglePin(session));
+  const handleArchiveSession = useMemoizedFn((session: Session) => onArchiveSession(session));
+
+  const openSessionActionSheet = useMemoizedFn((session: Session) => {
     const agent = agentById.get(session.agentId);
     const title = sessionLabel(session, agent?.name);
     const isPinned = Boolean(session.pinnedAt);
@@ -240,7 +318,44 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
         </div>
       )
     });
-  };
+  });
+
+  const handleScrollActivity = useMemoizedFn(() => {
+    closeAllSwipeRows();
+  });
+
+  const renderSearchRow = useCallback((row: MobileSearchVirtualRow) => {
+    const { session, agentName } = row.hit;
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          blurActiveEditableElement();
+          setSearchActive(false);
+          setSearchQuery('');
+          handleSelectSession(session.id);
+        }}
+        className="flex h-[64px] w-full items-center gap-3 border-b border-zinc-200/70 px-4 py-2 text-left active:bg-zinc-100"
+      >
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-zinc-100">
+          <AgentIcon agentId={session.agentId} agentName={agentName} size={18}/>
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[15.5px] font-medium text-zinc-900">
+            {sessionLabel(session, agentName)}
+          </span>
+          <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[12.5px] text-zinc-400">
+            {isRemoteNodeId(session.nodeId) && (
+              <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 font-sans text-[11px] font-medium text-zinc-600">
+                @{session.nodeName || session.nodeId}
+              </span>
+            )}
+            <span className="min-w-0 truncate">{agentName} · {session.cwd}</span>
+          </span>
+        </span>
+      </button>
+    );
+  }, [handleSelectSession]);
 
   if (searchActive) {
     return (
@@ -276,49 +391,119 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
             {L('取消', 'Cancel')}
           </button>
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-8">
-          {searchHits.length === 0 ? (
-            <div className="px-6 py-14 text-center text-[14px] text-zinc-400">
-              {L('没有匹配的会话', 'No matching sessions')}
-            </div>
-          ) : (
-            searchHits.map(({ session, agentName }) => (
-              <button
-                key={session.id}
-                type="button"
-                onClick={() => {
-                  blurActiveEditableElement();
-                  setSearchActive(false);
-                  setSearchQuery('');
-                  onSelectSession(session.id);
-                }}
-                className="flex min-h-[64px] w-full items-center gap-3 border-b border-zinc-200/70 px-4 py-2.5 text-left active:bg-zinc-100"
-              >
-                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-zinc-100">
-                  <AgentIcon agentId={session.agentId} agentName={agentName} size={18}/>
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[15.5px] font-medium text-zinc-900">
-                    {sessionLabel(session, agentName)}
-                  </span>
-                  <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[12.5px] text-zinc-400">
-                    {isRemoteNodeId(session.nodeId) && (
-                      <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 font-sans text-[11px] font-medium text-zinc-600">
-                        @{session.nodeName || session.nodeId}
-                      </span>
-                    )}
-                    <span className="min-w-0 truncate">{agentName} · {session.cwd}</span>
-                  </span>
-                </span>
-              </button>
-            ))
-          )}
-        </div>
+        {searchVirtualRows.length === 0 ? (
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-14 text-center text-[14px] text-zinc-400">
+            {L('没有匹配的会话', 'No matching sessions')}
+          </div>
+        ) : (
+          <VirtualScrollArea
+            listId="mobile-search"
+            testId="mobile-session-search-virtual-list"
+            items={searchVirtualRows}
+            renderItem={renderSearchRow}
+            resetScrollKey={searchQuery}
+            defaultViewportHeight={560}
+            overscan={6}
+            contentPaddingBottom="32px"
+            className="min-h-0 flex-1"
+          />
+        )}
       </section>
     );
   }
 
   const mainBusy = Boolean(mainSession && busyStates.has(mainSession.state));
+
+  const renderMainRow = (row: MobileSessionVirtualRow) => {
+    switch (row.kind) {
+      case 'kitten-card':
+        return (
+          <div className="flex h-full items-end px-4 pb-1 pt-2.5">
+            <button
+              type="button"
+              data-testid="mobile-kitten-pinned-card"
+              onClick={onOpenMain}
+              className="flex h-[68px] w-full items-center gap-3 rounded-2xl bg-zinc-100/90 px-3.5 py-2.5 text-left active:bg-zinc-200/70"
+            >
+              <span className={`relative grid h-11 w-11 shrink-0 place-items-center rounded-full bg-canvas text-zinc-800 ${mainBusy ? 'ui-phone-breathe-ring' : ''}`}>
+                <MobileKittenIcon size={26}/>
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[16px] font-semibold text-zinc-900">
+                  {mainSessionId
+                    ? `${companionName} · ${L('主会话', 'Main')}`
+                    : L('认领主会话小猫', 'Adopt Companion')}
+                </span>
+                <span className="mt-0.5 flex items-center gap-1.5 text-[13px] text-zinc-500">
+                  {pendingDecisionCount > 0 && (
+                    <>
+                      <i aria-hidden="true" className="ui-attn-dot h-1.5 w-1.5 rounded-full"/>
+                      <span className="ui-attn-text font-medium tabular-nums">
+                        {L(`${pendingDecisionCount} 项待拍板`, `${pendingDecisionCount} pending`)}
+                      </span>
+                      <span>·</span>
+                    </>
+                  )}
+                  <span className="truncate tabular-nums">
+                    {mainSessionId
+                      ? L(`${activeWorkstreamCount} 个事项进行中`, `${activeWorkstreamCount} active workstreams`)
+                      : L('一键开启贴身督办与派单', 'Set up your main copilot')}
+                  </span>
+                </span>
+              </span>
+              <ChevronRight size={17} className="shrink-0 text-zinc-400"/>
+            </button>
+          </div>
+        );
+      case 'pinned-header':
+        return (
+          <div className="flex h-full items-end gap-1 px-4 pb-1 text-[13px] font-medium text-amber-600">
+            <Pin size={12} className="fill-current"/>
+            <span>{L('置顶', 'Pinned')}</span>
+          </div>
+        );
+      case 'time-header':
+        return (
+          <div className="flex h-full items-end px-4 pb-1 text-[12.5px] font-medium text-zinc-400">
+            {row.label}
+          </div>
+        );
+      case 'workspace-header':
+        return (
+          <div className="flex h-full items-end gap-1.5 px-4 pb-1 text-[13px] font-medium text-zinc-500">
+            <Folder size={13} className="shrink-0 text-zinc-400"/>
+            <span className="truncate">{row.label}</span>
+          </div>
+        );
+      case 'session':
+        return (
+          <MobileSessionListRow
+            session={row.session}
+            agent={agentById.get(row.session.agentId)}
+            botName={botNameFor(row.session)}
+            inMainTasksSection={row.inMainTasksSection}
+            active={activeSessionId === row.session.id}
+            locale={locale}
+            onSelect={handleSelectSession}
+            onPin={handleTogglePin}
+            onArchive={handleArchiveSession}
+            onLongPress={openSessionActionSheet}
+          />
+        );
+      case 'empty-state':
+        return (
+          <div className="flex h-full items-center justify-center px-6 text-center text-[14px] text-zinc-400">
+            {L('暂无普通会话，点右上角新建一个对话', 'No ordinary sessions yet — tap compose to start one')}
+          </div>
+        );
+      case 'footer-hint':
+        return (
+          <p className="m-0 flex h-full items-center justify-center px-4 text-center text-[12.5px] text-zinc-400">
+            {L('左滑置顶 / 归档 · 长按更多操作', 'Swipe left to pin/archive · Long-press for more')}
+          </p>
+        );
+    }
+  };
 
   return (
     <section data-testid="mobile-sessions-page" className="flex h-full min-h-0 flex-col bg-canvas text-zinc-900">
@@ -366,7 +551,10 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
             type="button"
             role="tab"
             aria-selected={grouping === 'time'}
-            onClick={() => onGroupingChange('time')}
+            onClick={() => {
+              closeAllSwipeRows();
+              onGroupingChange('time');
+            }}
             className={`flex-1 rounded-[9px] text-[14px] font-medium transition-colors ${
               grouping === 'time' ? 'bg-canvas text-zinc-900 shadow-sm' : 'text-zinc-500'
             }`}
@@ -377,7 +565,10 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
             type="button"
             role="tab"
             aria-selected={grouping === 'project'}
-            onClick={() => onGroupingChange('project')}
+            onClick={() => {
+              closeAllSwipeRows();
+              onGroupingChange('project');
+            }}
             className={`flex-1 rounded-[9px] text-[14px] font-medium transition-colors ${
               grouping === 'project' ? 'bg-canvas text-zinc-900 shadow-sm' : 'text-zinc-500'
             }`}
@@ -385,6 +576,84 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
             {L('按项目', 'By Project')}
           </button>
         </div>
+
+        {/* #152 移动端降级：用顶部常驻分区切换条替代双层嵌套滚动，1 次点击即可在新建会话 / 主会话任务 / 自动间直达。 */}
+        {showTimeSectionTabs && (
+          <div
+            role="tablist"
+            aria-label={L('会话分区切换', 'Switch session section')}
+            data-testid="mobile-time-section-tabs"
+            className="no-scrollbar mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5"
+          >
+            {regularTabCount > 0 && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTimeTab === 'regular'}
+                data-testid="mobile-section-regular-toggle"
+                onClick={() => {
+                  closeAllSwipeRows();
+                  setRequestedSectionTab('regular');
+                }}
+                className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[12.5px] font-medium transition-colors ${
+                  activeTimeTab === 'regular'
+                    ? 'border-transparent bg-accent text-accent-fg'
+                    : 'border-zinc-200 bg-transparent text-zinc-600'
+                }`}
+              >
+                <MessageSquare size={12} className="shrink-0"/>
+                <span>{L('新建会话', 'Chats')}</span>
+                {regularTabBusy && <i aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>}
+                <span className="text-[11.5px] tabular-nums text-current opacity-75">{regularTabCount}</span>
+              </button>
+            )}
+            {timeViewSections.mainTasks.length > 0 && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTimeTab === 'mainTasks'}
+                data-testid="mobile-section-mainTasks-toggle"
+                onClick={() => {
+                  closeAllSwipeRows();
+                  setRequestedSectionTab('mainTasks');
+                }}
+                className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[12.5px] font-medium transition-colors ${
+                  activeTimeTab === 'mainTasks'
+                    ? 'border-transparent bg-accent text-accent-fg'
+                    : 'border-zinc-200 bg-transparent text-zinc-600'
+                }`}
+              >
+                <PawPrint size={12} className={activeTimeTab === 'mainTasks' ? 'shrink-0 text-current' : 'shrink-0 text-amber-600'}/>
+                <span>{L('主会话任务', 'Main Tasks')}</span>
+                {mainTasksTabBusy && <i aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"/>}
+                <span className="text-[11.5px] tabular-nums text-current opacity-75">{timeViewSections.mainTasks.length}</span>
+              </button>
+            )}
+            {timeViewSections.machine.length > 0 && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTimeTab === 'machine'}
+                aria-label={L('自动 / 机器会话', 'Automated')}
+                data-testid="mobile-section-machine-toggle"
+                onClick={() => {
+                  closeAllSwipeRows();
+                  setRequestedSectionTab('machine');
+                }}
+                className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[12.5px] font-medium transition-colors ${
+                  activeTimeTab === 'machine'
+                    ? 'border-transparent bg-accent text-accent-fg'
+                    : 'border-zinc-200 bg-transparent text-zinc-600'
+                }`}
+              >
+                <Bot size={12} className="shrink-0"/>
+                <span>{L('自动', 'Auto')}</span>
+                {machineTabBusy && <i aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>}
+                <span className="text-[11.5px] tabular-nums text-current opacity-75">{timeViewSections.machine.length}</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {showNodeFilter && nodes && onNodeFilterChange && (
           <div
@@ -439,216 +708,19 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
         )}
       </header>
 
-      <div
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
-        style={{ paddingBottom: 'calc(var(--m-tab) + var(--m-sab) + 16px)' }}
-      >
-        <button
-          type="button"
-          data-testid="mobile-kitten-pinned-card"
-          onClick={onOpenMain}
-          className="mx-4 mt-2.5 flex w-[calc(100%-32px)] items-center gap-3 rounded-2xl bg-zinc-100/90 px-3.5 py-3 text-left active:bg-zinc-200/70"
-        >
-          <span className={`relative grid h-11 w-11 shrink-0 place-items-center rounded-full bg-canvas text-zinc-800 ${mainBusy ? 'ui-phone-breathe-ring' : ''}`}>
-            <MobileKittenIcon size={26}/>
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[16px] font-semibold text-zinc-900">
-              {mainSessionId
-                ? `${companionName} · ${L('主会话', 'Main')}`
-                : L('认领主会话小猫', 'Adopt Companion')}
-            </span>
-            <span className="mt-0.5 flex items-center gap-1.5 text-[13px] text-zinc-500">
-              {pendingDecisionCount > 0 && (
-                <>
-                  <i aria-hidden="true" className="ui-attn-dot h-1.5 w-1.5 rounded-full"/>
-                  <span className="ui-attn-text font-medium tabular-nums">
-                    {L(`${pendingDecisionCount} 项待拍板`, `${pendingDecisionCount} pending`)}
-                  </span>
-                  <span>·</span>
-                </>
-              )}
-              <span className="truncate tabular-nums">
-                {mainSessionId
-                  ? L(`${activeWorkstreamCount} 个事项进行中`, `${activeWorkstreamCount} active workstreams`)
-                  : L('一键开启贴身督办与派单', 'Set up your main copilot')}
-              </span>
-            </span>
-          </span>
-          <ChevronRight size={17} className="shrink-0 text-zinc-400"/>
-        </button>
-
-        {grouping === 'time' ? (
-          <>
-            {pinned.length > 0 && (
-              <div>
-                <div className="flex items-center gap-1 px-4 pb-1 pt-4 text-[13px] font-medium text-amber-600">
-                  <Pin size={12} className="fill-current"/>
-                  <span>{L('置顶', 'Pinned')}</span>
-                </div>
-                {pinned.map(session => (
-                  <MobileSessionListRow
-                    key={session.id}
-                    session={session}
-                    agent={agentById.get(session.agentId)}
-                    botName={botNameFor(session)}
-                    active={activeSessionId === session.id}
-                    locale={locale}
-                    onSelect={() => onSelectSession(session.id)}
-                    onPin={() => onTogglePin(session)}
-                    onArchive={() => onArchiveSession(session)}
-                    onLongPress={() => openSessionActionSheet(session)}
-                  />
-                ))}
-              </div>
-            )}
-
-            {timeViewSections.regular.length > 0 && (
-              <section data-testid="mobile-section-regular" className="pt-3">
-                <button
-                  type="button"
-                  data-testid="mobile-section-regular-toggle"
-                  aria-expanded={!sectionCollapsed.regular}
-                  onClick={() => handleToggleSection('regular')}
-                  className="flex min-h-[40px] w-full items-center gap-2 px-4 text-left text-[13.5px] font-medium text-zinc-600 active:bg-zinc-100"
-                >
-                  <ChevronRight size={14} className={`shrink-0 text-zinc-400 transition-transform duration-200 ${sectionCollapsed.regular ? '' : 'rotate-90'}`}/>
-                  <MessageSquare size={14} className="shrink-0 text-zinc-400"/>
-                  <span className="min-w-0 flex-1 truncate">{L('新建会话', 'Conversations')}</span>
-                  <span className="shrink-0 rounded-full bg-zinc-100 px-2 py-0.5 text-[12px] tabular-nums text-zinc-500">
-                    {timeViewSections.regular.length}
-                  </span>
-                </button>
-                {!sectionCollapsed.regular && regularTimeGroups.map(group => (
-                  <div key={group.key}>
-                    <div className="px-4 pb-1 pt-2.5 text-[12.5px] font-medium text-zinc-400">{group.label}</div>
-                    {group.sessions.map(session => (
-                      <MobileSessionListRow
-                        key={session.id}
-                        session={session}
-                        agent={agentById.get(session.agentId)}
-                        botName={botNameFor(session)}
-                        active={activeSessionId === session.id}
-                        locale={locale}
-                        onSelect={() => onSelectSession(session.id)}
-                        onPin={() => onTogglePin(session)}
-                        onArchive={() => onArchiveSession(session)}
-                        onLongPress={() => openSessionActionSheet(session)}
-                      />
-                    ))}
-                  </div>
-                ))}
-              </section>
-            )}
-
-            {timeViewSections.mainTasks.length > 0 && (
-              <section data-testid="mobile-section-mainTasks" className="pt-3">
-                <button
-                  type="button"
-                  data-testid="mobile-section-mainTasks-toggle"
-                  aria-expanded={!sectionCollapsed.mainTasks}
-                  onClick={() => handleToggleSection('mainTasks')}
-                  className="flex min-h-[40px] w-full items-center gap-2 px-4 text-left text-[13.5px] font-medium text-zinc-700 active:bg-zinc-100"
-                >
-                  <ChevronRight size={14} className={`shrink-0 text-zinc-400 transition-transform duration-200 ${sectionCollapsed.mainTasks ? '' : 'rotate-90'}`}/>
-                  <PawPrint size={14} className="shrink-0 text-amber-600"/>
-                  <span className="min-w-0 flex-1 truncate">{L('主会话任务', 'Main Tasks')}</span>
-                  {timeViewSections.mainTasks.some(s => busyStates.has(s.state)) && (
-                    <i aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"/>
-                  )}
-                  <span className="shrink-0 rounded-full bg-zinc-100 px-2 py-0.5 text-[12px] tabular-nums text-zinc-500">
-                    {timeViewSections.mainTasks.length}
-                  </span>
-                </button>
-                {!sectionCollapsed.mainTasks && timeViewSections.mainTasks.map(session => (
-                  <MobileSessionListRow
-                    key={session.id}
-                    session={session}
-                    agent={agentById.get(session.agentId)}
-                    botName={botNameFor(session)}
-                    inMainTasksSection
-                    active={activeSessionId === session.id}
-                    locale={locale}
-                    onSelect={() => onSelectSession(session.id)}
-                    onPin={() => onTogglePin(session)}
-                    onArchive={() => onArchiveSession(session)}
-                    onLongPress={() => openSessionActionSheet(session)}
-                  />
-                ))}
-              </section>
-            )}
-
-            {timeViewSections.machine.length > 0 && (
-              <section data-testid="mobile-section-machine" className="mt-3 border-t border-zinc-200/70 pt-2">
-                <button
-                  type="button"
-                  data-testid="mobile-section-machine-toggle"
-                  aria-expanded={!sectionCollapsed.machine}
-                  onClick={() => handleToggleSection('machine')}
-                  className="flex min-h-[44px] w-full items-center gap-2 px-4 text-left text-[13.5px] font-medium text-zinc-500 active:bg-zinc-100"
-                >
-                  <ChevronRight size={14} className={`shrink-0 text-zinc-400 transition-transform duration-200 ${sectionCollapsed.machine ? '' : 'rotate-90'}`}/>
-                  <Bot size={14} className="shrink-0 text-zinc-400"/>
-                  <span className="min-w-0 flex-1 truncate">{L('自动 / 机器会话', 'Automated')}</span>
-                  {timeViewSections.machine.some(s => busyStates.has(s.state)) && (
-                    <i aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>
-                  )}
-                  <span className="shrink-0 rounded-full bg-zinc-100 px-2 py-0.5 text-[12px] tabular-nums text-zinc-500">
-                    {timeViewSections.machine.length}
-                  </span>
-                </button>
-                {!sectionCollapsed.machine && timeViewSections.machine.map(session => (
-                  <MobileSessionListRow
-                    key={session.id}
-                    session={session}
-                    agent={agentById.get(session.agentId)}
-                    botName={botNameFor(session)}
-                    active={activeSessionId === session.id}
-                    locale={locale}
-                    onSelect={() => onSelectSession(session.id)}
-                    onPin={() => onTogglePin(session)}
-                    onArchive={() => onArchiveSession(session)}
-                    onLongPress={() => openSessionActionSheet(session)}
-                  />
-                ))}
-              </section>
-            )}
-          </>
-        ) : (
-          projectGroups.map(workspace => (
-            <div key={workspace.cwd}>
-              <div className="flex items-center gap-1.5 px-4 pb-1 pt-4 text-[13px] font-medium text-zinc-500">
-                <Folder size={13} className="shrink-0 text-zinc-400"/>
-                <span className="truncate">{workspace.label}</span>
-              </div>
-              {workspace.agents.flatMap(group => group.sessions).map(session => (
-                <MobileSessionListRow
-                  key={session.id}
-                  session={session}
-                  agent={agentById.get(session.agentId)}
-                  botName={botNameFor(session)}
-                  active={activeSessionId === session.id}
-                  locale={locale}
-                  onSelect={() => onSelectSession(session.id)}
-                  onPin={() => onTogglePin(session)}
-                  onArchive={() => onArchiveSession(session)}
-                  onLongPress={() => openSessionActionSheet(session)}
-                />
-              ))}
-            </div>
-          ))
-        )}
-
-        {regularSessions.length === 0 ? (
-          <div className="px-6 py-12 text-center text-[14px] text-zinc-400">
-            {L('暂无普通会话，点右上角新建一个对话', 'No ordinary sessions yet — tap compose to start one')}
-          </div>
-        ) : (
-          <p className="px-4 py-4 text-center text-[12.5px] text-zinc-400">
-            {L('左滑置顶 / 归档 · 长按更多操作', 'Swipe left to pin/archive · Long-press for more')}
-          </p>
-        )}
-      </div>
+      <VirtualScrollArea
+        ref={mainListRef}
+        listId={grouping === 'time' ? `mobile-${activeTimeTab}` : 'mobile-project'}
+        testId="mobile-sessions-virtual-list"
+        items={virtualRows}
+        renderItem={renderMainRow}
+        resetScrollKey={`${grouping}:${activeTimeTab}:${nodeFilter}`}
+        defaultViewportHeight={620}
+        overscan={5}
+        contentPaddingBottom="calc(var(--m-tab) + var(--m-sab) + 16px)"
+        onScrollActivity={handleScrollActivity}
+        className="min-h-0 flex-1"
+      />
     </section>
   );
 });
@@ -671,10 +743,10 @@ const MobileSessionListRow = memo(function MobileSessionListRow({
   inMainTasksSection?: boolean;
   active: boolean;
   locale: 'zh-CN' | 'en-US';
-  onSelect(): void;
-  onPin(): void;
-  onArchive(): void;
-  onLongPress(): void;
+  onSelect(sessionId: string): void;
+  onPin(session: Session): void;
+  onArchive(session: Session): void;
+  onLongPress(session: Session): void;
 }) {
   const L = useBi();
   const title = sessionLabel(session, agent?.name);
@@ -692,31 +764,34 @@ const MobileSessionListRow = memo(function MobileSessionListRow({
         : (agent?.name ?? session.agentId);
 
   const lp = useLongPress({
-    onTrigger: () => onLongPress()
+    onTrigger: () => onLongPress(session)
   });
+
+  const actions = useMemo(() => [
+    {
+      id: 'pin',
+      label: session.pinnedAt ? L('取消置顶', 'Unpin') : L('置顶', 'Pin'),
+      icon: <Pin size={18}/>,
+      tone: 'ink' as const,
+      onSelect: () => onPin(session)
+    },
+    {
+      id: 'archive',
+      label: L('归档', 'Archive'),
+      icon: <Archive size={18}/>,
+      tone: 'muted' as const,
+      onSelect: () => onArchive(session)
+    }
+  ], [L, onArchive, onPin, session]);
 
   return (
     <SwipeRow
       rowId={`sess:${session.id}`}
-      actions={[
-        {
-          id: 'pin',
-          label: session.pinnedAt ? L('取消置顶', 'Unpin') : L('置顶', 'Pin'),
-          icon: <Pin size={18}/>,
-          tone: 'ink',
-          onSelect: onPin
-        },
-        {
-          id: 'archive',
-          label: L('归档', 'Archive'),
-          icon: <Archive size={18}/>,
-          tone: 'muted',
-          onSelect: onArchive
-        }
-      ]}
+      actions={actions}
     >
       <button
         type="button"
+        data-session-row="true"
         data-testid={`mobile-session-row-${session.id}`}
         data-session-id={session.id}
         {...lp.handlers}
@@ -725,13 +800,13 @@ const MobileSessionListRow = memo(function MobileSessionListRow({
             event.preventDefault();
             return;
           }
-          onSelect();
+          onSelect(session.id);
         }}
         onContextMenu={event => {
           event.preventDefault();
-          onLongPress();
+          onLongPress(session);
         }}
-        className={`relative flex min-h-[68px] w-full items-center gap-3 px-4 py-2.5 text-left active:bg-zinc-100 ${
+        className={`relative flex h-[68px] w-full items-center gap-3 overflow-hidden px-4 py-2 text-left active:bg-zinc-100 ${
           active ? 'bg-zinc-100/70' : 'bg-canvas'
         } ${session.nodeOffline ? 'opacity-65' : ''}`}
       >

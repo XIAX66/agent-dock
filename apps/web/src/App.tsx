@@ -12,7 +12,7 @@ import { triggerPwaInstall, usePwaInstall } from './pwa-install';
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from 'react';
 import { useMount, useEventListener, useUpdateEffect, useLocalStorageState, useMemoizedFn } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Archive, BarChart3, Bot, ChevronRight, Columns3, Folder, FolderPlus, GripVertical, LayoutDashboard, LoaderCircle, Menu, MessageSquare, MonitorDown, MoreHorizontal, PanelLeftOpen, Pin, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, X, Zap } from 'lucide-react';
+import { AlertTriangle, Archive, BarChart3, Bot, ChevronRight, Columns3, Folder, FolderPlus, GripVertical, LayoutDashboard, LoaderCircle, Maximize2, Menu, MessageSquare, Minimize2, MonitorDown, MoreHorizontal, PanelLeftOpen, Pin, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, X, Zap } from 'lucide-react';
 import { isStewardSession } from '@agent-dock/agent-dock-shared';
 import { api, WebAccessDeniedError, type Agent, type AssistantState, type AssistantTask, type Project, type Session } from './api';
 import { useDockStore, type PaneTab, type PaneTabKind } from './store';
@@ -69,7 +69,7 @@ import { SessionSearchDialog } from './SessionSearchDialog';
 import { WebAccessDeniedPanel, shouldCancelOnAccessDenied } from './WebAccessDeniedPanel';
 import { UsageDashboardDialog } from './UsageDashboardDialog';
 import { useNotificationCenter } from './useNotificationCenter';
-import { collectActiveSessionIds, useLocalNotificationPrefs, useUnreadNotificationsStore, type UnreadSessionNotification } from './notifications-local';
+import { collectActiveSessionIds, useLocalNotificationPrefs, useUnreadNotificationsStore } from './notifications-local';
 import { HandoverDialog } from './HandoverDialog';
 import { ImportSessionDialog } from './ImportSessionDialog';
 import { ImportProjectDialog } from './ImportProjectDialog';
@@ -85,10 +85,33 @@ import { FileExplorerPanel } from './FileExplorerPanel';
 import { RawLogPanel } from './RawLogPanel';
 import { busyStates, sessionStateLabel, stateTextTone, stateTone } from './session-states';
 import { ConfirmDialog, IconButton, SlidingSegmented } from './ui-controls';
-import { Disclosure } from './Disclosure';
 import { ExitGate } from './ExitGate';
 import { HoverTooltip, HoverTooltipText, TooltipProvider } from './HoverTooltip';
-import { SessionHoverCard } from './SessionHoverCard';
+import { SidebarSessionHoverOverlay, useSidebarSessionHoverStore } from './SidebarSessionHoverOverlay';
+import { VirtualScrollArea, type VirtualScrollAreaHandle } from './VirtualScrollArea';
+import {
+  buildDesktopFlatSessionRows,
+  buildDesktopProjectRows,
+  buildDesktopRegularRows,
+  desktopProjectSessionVirtualKey,
+  desktopSessionVirtualKey,
+  type DesktopFlatSessionVirtualRow,
+  type DesktopProjectVirtualRow,
+  type DesktopRegularVirtualRow
+} from './session-virtual-rows';
+import {
+  clampSidebarSplitRatio,
+  computeSidebarTimeViewPaneLayout,
+  computeSplitRatioFromPointer,
+  DEFAULT_SIDEBAR_TIME_SPLIT_RATIO,
+  DESKTOP_MACHINE_MAX_HEIGHT_PX,
+  DESKTOP_MACHINE_MIN_HEIGHT_PX,
+  getSidebarFocusToggleMeta,
+  MIN_SPLIT_PANE_HEIGHT_PX,
+  nudgeSidebarSplitRatio,
+  SIDEBAR_TIME_SPLIT_RATIO_KEY,
+  toggleSidebarFocusSection
+} from './sidebar-split-layout';
 import { SessionContextMenu } from './SessionContextMenu';
 import { ProjectContextMenu } from './ProjectContextMenu';
 import {
@@ -174,16 +197,34 @@ function SessionStateIndicator({ session, size = 12 }: { session: Session; size?
   return <span aria-label={sessionStateLabel(session.state, session.interruptIntent, locale)} className={`h-1.5 w-1.5 shrink-0 rounded-full ${stateTone[session.state] ?? 'bg-zinc-400'}`}/>;
 }
 
-const SessionRow = memo(function SessionRow({ session, agent, botName, parentLabel, active, unread, drag, noteOf, adopted = false, inMainTasksSection = false, showAgentIcon = true, showNodeBadge = false, renameRequest, onSelect, onOpenContextMenu }: { session: Session; agent?: Agent; botName?: string; /** 侧边会话的父会话显示名，供 hover 卡片点出来处。 */ parentLabel?: string; active: boolean; /** 有未查看的新完成/待审批通知时展示柔和轻提示点，点击会话后自动清除。 */ unread?: UnreadSessionNotification; /** 传入即表示这一行可拖拽：项目树里用于排序，时间列表里只用于拖到副屏。 */ drag?: ItemDrag; /** 小猫（主会话）派出或接管的便签会话：行首叠放便签微角标。 */ noteOf?: string; /** 是否由普通会话经小猫接管（纳编）绑定。 */ adopted?: boolean; /** 是否位于「主会话任务」类目内（省略冗余的「侧聊」尾标）。 */ inMainTasksSection?: boolean; /** 是否在行首展示 Agent 图标（时间视图展示，项目视图同组会话由分组头承载）。 */ showAgentIcon?: boolean; /** 多节点聚合视图下在远端会话旁展示克制的节点小标。 */ showNodeBadge?: boolean; /** 右键菜单发起改名的请求号。 */ renameRequest?: number; onSelect(sessionId: string): void; onOpenContextMenu(sessionId: string, point: { x: number; y: number }, anchor: HTMLElement): void }) {
+/** 收起态分区头上的聚合未读轻提示点：仅订阅自身分区会话的未读存在性，避免 App 订阅整张 unreadBySession。 */
+const SectionHeaderUnreadDot = memo(function SectionHeaderUnreadDot({
+  sessions,
+  enabled
+}: {
+  sessions: readonly Session[];
+  enabled: boolean;
+}) {
+  const hasUnread = useUnreadNotificationsStore(state => {
+    if (!enabled) return false;
+    for (let i = 0; i < sessions.length; i++) {
+      if (state.unreadBySession[sessions[i]!.id]) return true;
+    }
+    return false;
+  });
+  if (!hasUnread) return null;
+  return <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"/>;
+});
+
+const SessionRow = memo(function SessionRow({ session, agent, botName, active, unreadDotEnabled = true, drag, noteOf, adopted = false, inMainTasksSection = false, showAgentIcon = true, showNodeBadge = false, renameRequest, onSelect, onOpenContextMenu }: { session: Session; agent?: Agent; botName?: string; active: boolean; /** 是否启用侧栏未读红点（由本行直接精细订阅，避免单个会话未读变化重渲染整棵侧栏树）。 */ unreadDotEnabled?: boolean; /** 传入即表示这一行可拖拽：项目树里用于排序，时间列表里只用于拖到副屏。 */ drag?: ItemDrag; /** 小猫（主会话）派出或接管的便签会话：行首叠放便签微角标。 */ noteOf?: string; /** 是否由普通会话经小猫接管（纳编）绑定。 */ adopted?: boolean; /** 是否位于「主会话任务」类目内（省略冗余的「侧聊」尾标）。 */ inMainTasksSection?: boolean; /** 是否在行首展示 Agent 图标（时间视图展示，项目视图同组会话由分组头承载）。 */ showAgentIcon?: boolean; /** 多节点聚合视图下在远端会话旁展示克制的节点小标。 */ showNodeBadge?: boolean; /** 右键菜单发起改名的请求号。 */ renameRequest?: number; onSelect(sessionId: string): void; onOpenContextMenu(sessionId: string, point: { x: number; y: number }, anchor: HTMLElement): void }) {
   const locale = useLocale();
   const L = useBi();
   const { shouldBypassEvent } = useContextMenu();
+  const unread = useUnreadNotificationsStore(state => (unreadDotEnabled ? state.unreadBySession[session.id] : undefined));
   const isRemote = isRemoteNodeId(session.nodeId);
   const isOffline = Boolean(isRemote && (session.nodeOffline || session.nodeStale));
-  const agentName = agent?.name ?? session.agentId;
   const primary = sessionLabel(session, agent?.name);
   const suffixTag = resolveSessionSuffixTag(session, { botName, locale, inMainTasksSection });
-  const hoverCard = <SessionHoverCard session={session} agentName={agentName} botName={botName} parentLabel={parentLabel} now={new Date()}/>;
   const attention = !isOffline && (busyStates.has(session.state) || session.state === 'failed');
   const unreadDotTone = unread?.kind === 'waiting_approval'
     ? 'bg-orange-500 ui-live-dot'
@@ -216,8 +257,12 @@ const SessionRow = memo(function SessionRow({ session, agent, botName, parentLab
     if (longPress.current.timer) clearTimeout(longPress.current.timer);
     longPress.current = {};
   };
-  useEffect(() => () => clearLongPress(), []);
+  useEffect(() => () => {
+    clearLongPress();
+    useSidebarSessionHoverStore.getState().leaveRow(session.id);
+  }, [session.id]);
   const openContextMenu = (point: { x: number; y: number }) => {
+    useSidebarSessionHoverStore.getState().dismiss();
     if (rowRef.current) onOpenContextMenu(session.id, point, rowRef.current);
   };
   const finishPointer = () => {
@@ -226,13 +271,24 @@ const SessionRow = memo(function SessionRow({ session, agent, botName, parentLab
     longPressed.current = false;
     clearLongPress();
   };
-  const row = <div
+  const dragProps = drag?.props;
+  return <div
     ref={rowRef}
-    onClick={() => { if (shouldOpenSessionFromClick(suppressClickUntil.current, Date.now())) onSelect(session.id); }}
+    onClick={() => {
+      useSidebarSessionHoverStore.getState().dismiss();
+      if (shouldOpenSessionFromClick(suppressClickUntil.current, Date.now())) onSelect(session.id);
+    }}
     onContextMenu={event => {
       if (shouldBypassEvent({ shiftKey: event.shiftKey, target: event.target })) return;
       event.preventDefault();
       openContextMenu({ x: event.clientX, y: event.clientY });
+    }}
+    onPointerEnter={event => {
+      if (event.pointerType === 'touch') return;
+      if (rowRef.current) useSidebarSessionHoverStore.getState().enterRow(session.id, rowRef.current);
+    }}
+    onPointerLeave={() => {
+      useSidebarSessionHoverStore.getState().leaveRow(session.id);
     }}
     onPointerDown={event => {
       if (event.pointerType === 'mouse') return;
@@ -263,7 +319,12 @@ const SessionRow = memo(function SessionRow({ session, agent, botName, parentLab
       }
       if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(session.id); }
     }}
-    {...(drag?.props ?? {})}
+    {...(dragProps ?? {})}
+    onDragStart={event => {
+      useSidebarSessionHoverStore.getState().dismiss();
+      dragProps?.onDragStart?.(event);
+    }}
+    data-session-row="true"
     data-session-id={session.id}
     data-node-id={session.nodeId ?? LOCAL_NODE_ID}
     data-node-offline={isOffline ? 'true' : undefined}
@@ -300,18 +361,12 @@ const SessionRow = memo(function SessionRow({ session, agent, botName, parentLab
     {session.pinnedAt && <Pin key="pinned" size={11} aria-label={L('已置顶', 'Pinned')} className="ui-icon-pop shrink-0 fill-current text-amber-500"/>}
     <span className="flex shrink-0 items-center justify-end">{trailing}</span>
   </div>;
-  // 信息卡一律往右弹：锚点是**整行**（宽度铺满侧栏），而卡片有 320px 宽、十来行高，
-  // 往上弹会盖住侧栏顶部（第一行的卡片实测压住 AgentDock 的 logo），往下弹又会压住
-  // 它下面的会话行。往右正好落进主内容区的空白，侧栏一个字都不挡。
-  // `align="start"` 让卡片顶边对齐行顶边，滚动到任意位置都不会有半个卡片飘在视口外。
-  return <HoverTooltip content={hoverCard} side="right" align="start" hoverOnly>{row}</HoverTooltip>;
 }, (prev, next) =>
   prev.session === next.session
   && prev.agent === next.agent
   && prev.botName === next.botName
-  && prev.parentLabel === next.parentLabel
   && prev.active === next.active
-  && prev.unread === next.unread
+  && prev.unreadDotEnabled === next.unreadDotEnabled
   && prev.noteOf === next.noteOf
   && prev.adopted === next.adopted
   && prev.inMainTasksSection === next.inMainTasksSection
@@ -590,10 +645,104 @@ export default function App() {
     () => partitionTimeViewSections(unpinnedSessions, { mainSessionId, ancestorSessionIds, mainTaskSessionIds }),
     [unpinnedSessions, mainSessionId, ancestorSessionIds, mainTaskSessionIds]
   );
+  const regularTimeGroups = useMemo(
+    () => groupSessionsByTime(timeViewSections.regular, new Date(), locale),
+    [timeViewSections.regular, locale]
+  );
   const [rawSectionCollapsed, setRawSectionCollapsed] = useLocalStorageState<SidebarSectionCollapseState>(SIDEBAR_SECTION_COLLAPSE_KEY, { defaultValue: DEFAULT_SIDEBAR_SECTION_COLLAPSED });
   const sectionCollapsed = useMemo(() => normalizeSidebarSectionCollapsed(rawSectionCollapsed), [rawSectionCollapsed]);
   const toggleSidebarSection = useMemoizedFn((key: SidebarListSectionKey) => {
     setRawSectionCollapsed(current => toggleSidebarSectionCollapsed(current, key));
+  });
+  const focusSidebarSection = useMemoizedFn((target: 'regular' | 'mainTasks') => {
+    setRawSectionCollapsed(current => toggleSidebarFocusSection(current, target));
+  });
+  // Issue #152：普通会话与主会话任务双区固定高度比例，支持拖拽与键盘微调并持久化。
+  const [rawTimeSplitRatio, setRawTimeSplitRatio] = useLocalStorageState<number>(SIDEBAR_TIME_SPLIT_RATIO_KEY, {
+    defaultValue: DEFAULT_SIDEBAR_TIME_SPLIT_RATIO
+  });
+  const timeSplitRatio = clampSidebarSplitRatio(rawTimeSplitRatio);
+  const timeSplitContainerRef = useRef<HTMLDivElement>(null);
+  const [resizingTimeSplit, setResizingTimeSplit] = useState(false);
+  useEventListener('pointermove', (event: PointerEvent) => {
+    if (!resizingTimeSplit || !timeSplitContainerRef.current) return;
+    const rect = timeSplitContainerRef.current.getBoundingClientRect();
+    setRawTimeSplitRatio(computeSplitRatioFromPointer({
+      pointerY: event.clientY,
+      containerTop: rect.top,
+      containerHeight: rect.height
+    }));
+  }, { target: () => document, enable: resizingTimeSplit });
+  useEventListener('pointerup', () => {
+    if (resizingTimeSplit) setResizingTimeSplit(false);
+  }, { target: () => document, enable: resizingTimeSplit });
+  useEventListener('pointercancel', () => {
+    if (resizingTimeSplit) setResizingTimeSplit(false);
+  }, { target: () => document, enable: resizingTimeSplit });
+
+  // Issue #151：按独立滚动区分别生成扁平虚拟行模型，仅挂载视口窗口 + 合理 overscan。
+  const pinnedVirtualRows = useMemo(() => buildDesktopFlatSessionRows(pinnedSessions), [pinnedSessions]);
+  const regularVirtualRows = useMemo(() => buildDesktopRegularRows(regularTimeGroups), [regularTimeGroups]);
+  const mainTasksVirtualRows = useMemo(
+    () => buildDesktopFlatSessionRows(timeViewSections.mainTasks, { inMainTasksSection: true }),
+    [timeViewSections.mainTasks]
+  );
+  const machineVirtualRows = useMemo(() => buildDesktopFlatSessionRows(timeViewSections.machine), [timeViewSections.machine]);
+  const regularBusyCount = useMemo(
+    () => timeViewSections.regular.reduce((acc, s) => acc + (busyStates.has(s.state) ? 1 : 0), 0),
+    [timeViewSections.regular]
+  );
+  const mainTasksBusyCount = useMemo(
+    () => timeViewSections.mainTasks.reduce((acc, s) => acc + (busyStates.has(s.state) ? 1 : 0), 0),
+    [timeViewSections.mainTasks]
+  );
+  const machineBusyCount = useMemo(
+    () => timeViewSections.machine.reduce((acc, s) => acc + (busyStates.has(s.state) ? 1 : 0), 0),
+    [timeViewSections.machine]
+  );
+  const regularContentHeightPx = useMemo(
+    () => regularVirtualRows.reduce((sum, row) => sum + row.height, 0),
+    [regularVirtualRows]
+  );
+  const mainTasksContentHeightPx = useMemo(
+    () => mainTasksVirtualRows.reduce((sum, row) => sum + row.height, 0),
+    [mainTasksVirtualRows]
+  );
+  const machineContentHeightPx = useMemo(
+    () => machineVirtualRows.reduce((sum, row) => sum + row.height, 0),
+    [machineVirtualRows]
+  );
+  const timePaneLayout = useMemo(
+    () => computeSidebarTimeViewPaneLayout({
+      pinnedCount: pinnedSessions.length,
+      regularCount: timeViewSections.regular.length,
+      mainTasksCount: timeViewSections.mainTasks.length,
+      machineCount: timeViewSections.machine.length,
+      regularContentHeightPx,
+      mainTasksContentHeightPx,
+      machineContentHeightPx,
+      sectionCollapsed,
+      splitRatio: timeSplitRatio
+    }),
+    [
+      pinnedSessions.length,
+      timeViewSections.regular.length,
+      timeViewSections.mainTasks.length,
+      timeViewSections.machine.length,
+      regularContentHeightPx,
+      mainTasksContentHeightPx,
+      machineContentHeightPx,
+      sectionCollapsed,
+      timeSplitRatio
+    ]
+  );
+  const pinnedListRef = useRef<VirtualScrollAreaHandle>(null);
+  const regularListRef = useRef<VirtualScrollAreaHandle>(null);
+  const mainTasksListRef = useRef<VirtualScrollAreaHandle>(null);
+  const machineListRef = useRef<VirtualScrollAreaHandle>(null);
+  const projectListRef = useRef<VirtualScrollAreaHandle>(null);
+  const dismissSidebarHover = useMemoizedFn(() => {
+    useSidebarSessionHoverStore.getState().dismiss();
   });
   // 语义化持久化上次路由：主会话始终记为 `{ kind: 'main' }`，同时自愈任何残留的旧代主会话 / 归档会话记录。
   useEffect(() => {
@@ -719,7 +868,14 @@ export default function App() {
     return sortedSessions.find(session => session.id === primarySessionId)
       ?? (assistantState.data?.mainSession?.id === primarySessionId ? assistantState.data.mainSession : undefined);
   }, [primarySessionId, sortedSessions, assistantState.data?.mainSession]);
-  const unreadBySession = useUnreadNotificationsStore(state => state.unreadBySession);
+  const activeSessionIdSet = useMemo(() => {
+    const set = new Set<string>();
+    if (primarySessionId) set.add(primarySessionId);
+    for (const tab of tabs) {
+      if ((tab.kind === 'session' || tab.kind === 'side-chat') && tab.sessionId) set.add(tab.sessionId);
+    }
+    return set;
+  }, [primarySessionId, tabs]);
   const tabTitleAlerts = useUnreadNotificationsStore(state => state.tabTitleAlerts);
   const [localNotifyPrefs] = useLocalNotificationPrefs();
   const activeSessionIds = useMemo(
@@ -1201,6 +1357,91 @@ export default function App() {
     setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
   });
 
+  const projectVirtualRows = useMemo(
+    () => buildDesktopProjectRows({
+      workspaces: orderedProjectGroups,
+      collapsedWorkspaces,
+      collapsedAgentGroups,
+      isBusy: state => busyStates.has(state)
+    }),
+    [orderedProjectGroups, collapsedWorkspaces, collapsedAgentGroups]
+  );
+  const timeForceMountKeys = useMemo(() => {
+    const keys: string[] = [];
+    if (dragItem?.sessionId) keys.push(desktopSessionVirtualKey(dragItem.sessionId));
+    if (renameRequest?.sessionId) keys.push(desktopSessionVirtualKey(renameRequest.sessionId));
+    return keys;
+  }, [dragItem?.sessionId, renameRequest?.sessionId]);
+  const projectForceMountKeys = useMemo(() => {
+    const keys: string[] = [];
+    if (dragItem) {
+      if (dragItem.scope === 'workspaces') keys.push(`ws:${dragItem.id}`);
+      else if (dragItem.scope.startsWith('agents:')) keys.push(`ag:${dragItem.scope.slice('agents:'.length)}\0${dragItem.id}`);
+      else if (dragItem.sessionId) keys.push(desktopProjectSessionVirtualKey(dragItem.sessionId));
+    }
+    if (renameRequest?.sessionId) keys.push(desktopProjectSessionVirtualKey(renameRequest.sessionId));
+    return keys;
+  }, [dragItem, renameRequest?.sessionId]);
+
+  // 虚拟化场景下拖拽源若滚出视口，全局 dragend 兜底清理拖拽态避免残留。
+  useEventListener('dragend', () => {
+    setDragItem(undefined);
+    setDragOverItem(undefined);
+  }, { target: () => window, enable: Boolean(dragItem) });
+
+  // 切换选中会话或视图模式时，将目标会话自动滚入对应虚拟化视口（不干扰用户手动滚动）。
+  const lastAutoScrolledTargetRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!primarySessionId || shellMode === 'phone') return;
+    const token = `${sidebarGroupingMode}:${primarySessionId}:${sectionCollapsed.regular ? '1' : '0'}:${sectionCollapsed.mainTasks ? '1' : '0'}:${sectionCollapsed.machine ? '1' : '0'}`;
+    if (lastAutoScrolledTargetRef.current === token) return;
+    lastAutoScrolledTargetRef.current = token;
+    if (sidebarGroupingMode === 'project') {
+      projectListRef.current?.scrollToKey(desktopProjectSessionVirtualKey(primarySessionId), { align: 'auto' });
+      return;
+    }
+    const key = desktopSessionVirtualKey(primarySessionId);
+    if (pinnedListRef.current?.scrollToKey(key, { align: 'auto' })) return;
+    if (!sectionCollapsed.regular && regularListRef.current?.scrollToKey(key, { align: 'auto' })) return;
+    if (!sectionCollapsed.mainTasks && mainTasksListRef.current?.scrollToKey(key, { align: 'auto' })) return;
+    if (!sectionCollapsed.machine) machineListRef.current?.scrollToKey(key, { align: 'auto' });
+  }, [
+    primarySessionId,
+    shellMode,
+    sidebarGroupingMode,
+    sectionCollapsed.regular,
+    sectionCollapsed.mainTasks,
+    sectionCollapsed.machine
+  ]);
+
+  // 就地重命名触发时，确保目标会话在可视窗口内并保持挂载。
+  useEffect(() => {
+    if (!renameRequest?.sessionId || shellMode === 'phone') return;
+    if (sidebarGroupingMode === 'project') {
+      projectListRef.current?.scrollToKey(desktopProjectSessionVirtualKey(renameRequest.sessionId), { align: 'auto' });
+      return;
+    }
+    const key = desktopSessionVirtualKey(renameRequest.sessionId);
+    if (pinnedListRef.current?.scrollToKey(key, { align: 'auto' })) return;
+    if (regularListRef.current?.scrollToKey(key, { align: 'auto' })) return;
+    if (mainTasksListRef.current?.scrollToKey(key, { align: 'auto' })) return;
+    machineListRef.current?.scrollToKey(key, { align: 'auto' });
+  }, [renameRequest, shellMode, sidebarGroupingMode]);
+
+  const resolveHoverMeta = useMemoizedFn((sessionId: string) => {
+    const session = sortedSessionsById.get(sessionId);
+    if (!session) return undefined;
+    const parent = session.sourceId ? sortedSessionsById.get(session.sourceId) : undefined;
+    const larkSep = session.sourceId ? session.sourceId.indexOf(':') : -1;
+    const botName = larkSep > 0 ? larkBotNameByAppId.get(session.sourceId!.slice(0, larkSep)) : undefined;
+    return {
+      session,
+      agent: findAgentForSession(session),
+      botName,
+      parentLabel: parent ? sessionLabel(parent, findAgentForSession(parent)?.name) : undefined
+    };
+  });
+
   if (webDenied) return <WebAccessDeniedPanel denied={webDenied}/>;
   /**
    * 工作区 / Agent / 会话三层共用的拖拽。scope 隔离层级：只有同一层的元素能互相落点，
@@ -1263,9 +1504,6 @@ export default function App() {
     return { ...normalized, sessions: { ...normalized.sessions, [key]: moveInList(ids, from, to) } };
   });
   const renderSessionRow = (session: Session, drag?: ItemDrag, options?: { showAgentIcon?: boolean; inMainTasksSection?: boolean }) => {
-    // 侧边会话的父标题在这儿查好再传下去，卡片自己不去翻会话列表（它只是展示层）。
-    // 父会话被归档或不在当前筛选里就查不到，卡片会降级成不带出处。
-    const parent = session.sourceId ? sortedSessionsById.get(session.sourceId) : undefined;
     // 派出的便签与无损纳编的普通会话统一按 assistant_tasks 识别；支持主会话小猫与任意 SuperAgent 调度会话归属。
     const boundTask = taskBySessionId.get(session.id);
     const ancestorIds = assistantState.data?.lifecycle?.ancestorSessionIds;
@@ -1289,7 +1527,102 @@ export default function App() {
           : undefined);
     const larkSep = session.sourceId ? session.sourceId.indexOf(':') : -1;
     const botName = larkSep > 0 ? larkBotNameByAppId.get(session.sourceId!.slice(0, larkSep)) : undefined;
-    return <SessionRow key={session.id} session={session} drag={drag} noteOf={noteOf} adopted={Boolean(boundTask?.adopted)} inMainTasksSection={Boolean(options?.inMainTasksSection)} showAgentIcon={options?.showAgentIcon ?? true} showNodeBadge={hasRemote} agent={findAgentForSession(session)} botName={botName} parentLabel={parent ? sessionLabel(parent, findAgentForSession(parent)?.name) : undefined} active={primarySessionId === session.id || tabs.some(tab => (tab.kind === 'session' || tab.kind === 'side-chat') && tab.sessionId === session.id)} unread={localNotifyPrefs.sidebarUnreadDot ? unreadBySession[session.id] : undefined} renameRequest={renameRequest?.sessionId === session.id ? renameRequest.nonce : undefined} onSelect={selectSession} onOpenContextMenu={handleSessionContextMenu}/>;
+    return <SessionRow key={session.id} session={session} drag={drag} noteOf={noteOf} adopted={Boolean(boundTask?.adopted)} inMainTasksSection={Boolean(options?.inMainTasksSection)} showAgentIcon={options?.showAgentIcon ?? true} showNodeBadge={hasRemote} agent={findAgentForSession(session)} botName={botName} active={activeSessionIdSet.has(session.id)} unreadDotEnabled={localNotifyPrefs.sidebarUnreadDot} renameRequest={renameRequest?.sessionId === session.id ? renameRequest.nonce : undefined} onSelect={selectSession} onOpenContextMenu={handleSessionContextMenu}/>;
+  };
+  const renderDesktopRegularRow = (row: DesktopRegularVirtualRow) => {
+    if (row.kind === 'time-header') {
+      return (
+        <div className={`flex h-full items-end px-2 pb-1 text-[11.5px] font-medium text-zinc-400 ${row.isFirst ? '' : 'pt-1.5'}`}>
+          {row.label}
+        </div>
+      );
+    }
+    return renderSessionRow(row.session, sessionDrag(row.session.id));
+  };
+  const renderDesktopFlatSessionRow = (row: DesktopFlatSessionVirtualRow) =>
+    renderSessionRow(row.session, sessionDrag(row.session.id), { inMainTasksSection: row.inMainTasksSection });
+  const renderDesktopProjectRow = (row: DesktopProjectVirtualRow) => {
+    if (row.kind === 'workspace-header') {
+      const { workspace, collapsed, totalSessionCount, busyCount } = row;
+      const workspaceDrag = itemDrag('workspaces', workspace.cwd, reorderWorkspaces);
+      const isLocalWorkspace = !isRemoteNodeId(nodeFilter) && (registeredLocalProjectCwds.has(workspace.cwd) || workspace.agents.some(group => group.sessions.some(session => !isRemoteNodeId(session.nodeId))));
+      return (
+        <div className="flex h-full items-center pb-0.5">
+          <div role="button" tabIndex={0} {...workspaceDrag.props} onClick={() => toggleWorkspace(workspace.cwd)} onContextMenu={event => { if (shouldBypassCustomContextMenu({ enabled: customContextMenuEnabled, shiftKey: event.shiftKey, target: event.target, lastPointerType: null, isElectron: isElectronDesktop(), isSecureContext: window.isSecureContext })) return; event.preventDefault(); handleProjectContextMenu(workspace.cwd, { x: event.clientX, y: event.clientY }, event.currentTarget); }} onKeyDown={event => { if (isContextMenuKeyboardEvent(event)) { event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); handleProjectContextMenu(workspace.cwd, { x: rect.left + 12, y: rect.bottom + 4 }, event.currentTarget); return; } if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleWorkspace(workspace.cwd); } }} title={L(`${workspace.cwd}（右键更多操作，拖拽可换位）`, `${workspace.cwd} (Right-click for actions, drag to reorder)`)} className={`group flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg bg-rail pl-2 pr-1 text-left transition-[background-color,opacity] duration-150 hover:bg-zinc-100/70 ${workspaceDrag.dragging ? 'opacity-40' : ''} ${workspaceDrag.over ? 'ring-1 ring-zinc-300' : ''}`}>
+            <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${collapsed ? '' : 'rotate-90'}`}/>
+            <Folder size={12} className="shrink-0 text-zinc-400"/>
+            <HoverTooltipText content={workspace.cwd} className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-600">{workspace.label}</HoverTooltipText>
+            {workspace.missing && <HoverTooltip content={L('路径不可用（可能已被删除或移动）', 'Path unavailable (may have been moved or deleted)')} side="top"><span aria-label={L('项目路径不可用', 'Project path unavailable')} className="inline-flex shrink-0"><AlertTriangle size={11} className="shrink-0 text-amber-500"/></span></HoverTooltip>}
+            {isLocalWorkspace && (
+              <HoverTooltip content={L('打开项目总结看板', 'Open Project Summary Board')} side="top">
+                <button
+                  type="button"
+                  aria-label={L('打开项目总结看板', 'Open Project Summary Board')}
+                  aria-pressed={activeProjectBoardCwd === workspace.cwd}
+                  onClick={event => {
+                    event.stopPropagation();
+                    setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
+                    setActiveProjectBoardCwd(workspace.cwd);
+                    setSidebarOpen(false);
+                  }}
+                  className={`ui-press grid h-5 w-5 shrink-0 place-items-center rounded transition-colors hover:bg-zinc-200 hover:text-zinc-900 focus:opacity-100 max-md:opacity-100 ${activeProjectBoardCwd === workspace.cwd ? 'bg-zinc-900 text-white opacity-100 hover:bg-zinc-800 hover:text-white' : 'text-zinc-400 opacity-75 group-hover:opacity-100'}`}
+                >
+                  <LayoutDashboard size={11}/>
+                </button>
+              </HoverTooltip>
+            )}
+            <HoverTooltip content={workspace.pinnedAt ? L('取消置顶项目', 'Unpin project') : L('置顶项目', 'Pin project')} side="top">
+              <button type="button" aria-label={workspace.pinnedAt ? L('取消置顶项目', 'Unpin project') : L('置顶项目', 'Pin project')} aria-pressed={Boolean(workspace.pinnedAt)} onClick={event => { event.stopPropagation(); toggleProjectPin.mutate({ cwd: workspace.cwd, pinned: !workspace.pinnedAt }); }} className={`ui-press grid h-5 w-5 shrink-0 place-items-center rounded hover:bg-zinc-200 hover:text-zinc-800 focus:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 ${workspace.pinnedAt ? 'text-amber-500 opacity-100' : 'text-zinc-400 opacity-0 group-hover:opacity-100'}`}><Pin key={workspace.pinnedAt ? 'pinned' : 'unpinned'} size={11} className={workspace.pinnedAt ? 'ui-icon-pop fill-current' : ''}/></button>
+            </HoverTooltip>
+            {busyCount > 0 && <span className="ui-status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>}
+            <HoverTooltip content={L('在此工作区新建会话', 'New session in workspace')} side="top">
+              <span role="button" tabIndex={-1} aria-label={L('在此工作区新建会话', 'New session in workspace')} onClick={event => { event.stopPropagation(); const rect = (event.currentTarget as HTMLElement).getBoundingClientRect(); setAgentPicker({ cwd: workspace.cwd, top: rect.bottom + 4, left: Math.min(rect.left, window.innerWidth - 224) }); }} className="ui-press grid h-5 w-5 shrink-0 place-items-center rounded text-zinc-400 opacity-0 hover:bg-zinc-200 hover:text-zinc-800 focus:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 max-md:opacity-100"><Plus size={12}/></span>
+            </HoverTooltip>
+            <button type="button" aria-label={L(`${workspace.label} 的项目操作`, `Project actions for ${workspace.label}`)} onClick={event => { event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); handleProjectContextMenu(workspace.cwd, { x: rect.left, y: rect.bottom + 4 }, event.currentTarget); }} className="ui-press hidden h-5 w-5 shrink-0 place-items-center rounded text-zinc-400 hover:bg-zinc-200 hover:text-zinc-800 max-md:grid"><MoreHorizontal size={12}/></button>
+            <GripVertical size={11} className="shrink-0 cursor-grab text-zinc-300 opacity-0 transition-opacity group-hover:opacity-100"/>
+            <span className="shrink-0 text-[12px] tabular-nums text-zinc-400">{totalSessionCount}</span>
+          </div>
+        </div>
+      );
+    }
+    if (row.kind === 'workspace-empty') {
+      return (
+        <div className="ml-1.5 flex h-full items-center border-l border-zinc-200 pl-3 text-[12px] text-zinc-400">
+          {L('还没有会话，点上面的 + 新建', 'No sessions yet — click + above to create one')}
+        </div>
+      );
+    }
+    if (row.kind === 'agent-header') {
+      const { workspace, group, groupKey, collapsed: agentCollapsed } = row;
+      const agentDrag = itemDrag(`agents:${workspace.cwd}`, group.agentId, (from, to) => reorderAgents(workspace.cwd, from, to));
+      const agentBusy = group.sessions.some(session => busyStates.has(session.state));
+      return (
+        <div className="group/agent ml-1.5 h-full border-l border-zinc-200 pl-1">
+          <div role="button" tabIndex={0} {...agentDrag.props} onClick={() => toggleAgentGroup(groupKey)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleAgentGroup(groupKey); } }} title={agentCollapsed ? L(`展开 ${group.agentName}（拖拽可换位）`, `Expand ${group.agentName} (Drag to reorder)`) : L(`收起 ${group.agentName}（拖拽可换位）`, `Collapse ${group.agentName} (Drag to reorder)`)} className={`flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg px-2 text-left text-[12px] text-zinc-500 transition-[background-color,color,opacity] duration-150 hover:bg-zinc-100/70 hover:text-zinc-700 ${agentDrag.dragging ? 'opacity-40' : ''} ${agentDrag.over ? 'ring-1 ring-zinc-300' : ''}`}>
+            <ChevronRight size={11} className={`shrink-0 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${agentCollapsed ? '' : 'rotate-90'}`}/>
+            <AgentIcon agentId={group.agentId} agentName={group.agentName} size={14}/>
+            <span className="min-w-0 flex-1 truncate">{group.agentName}</span>
+            {agentBusy && !agentCollapsed && <span className="ui-status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>}
+            <HoverTooltip content={L(`用 ${group.agentName} 在此工作区新建会话`, `New ${group.agentName} session in workspace`)} side="top">
+              <button type="button" aria-label={L(`用 ${group.agentName} 在此工作区新建会话`, `New ${group.agentName} session in workspace`)} disabled={Boolean(creatingPair)} onClick={event => { event.stopPropagation(); quickCreate.mutate({ agentId: group.agentId, cwd: workspace.cwd }); }} className="ui-press grid h-4 w-4 shrink-0 place-items-center rounded opacity-0 hover:bg-zinc-200 hover:text-zinc-800 focus:opacity-100 group-focus-within/agent:opacity-100 group-hover/agent:opacity-100 max-md:opacity-100 disabled:opacity-50">{creatingPair?.agentId === group.agentId && creatingPair.cwd === workspace.cwd ? <RefreshCw size={10} className="animate-spin"/> : <Plus size={10}/>}</button>
+            </HoverTooltip>
+            <GripVertical size={10} className="shrink-0 cursor-grab text-zinc-300 opacity-0 transition-opacity group-hover/agent:opacity-100"/>
+            <span className="shrink-0 tabular-nums">{group.sessions.length}</span>
+          </div>
+        </div>
+      );
+    }
+    const { group, groupKey, session, isSideChat } = row;
+    const drag = isSideChat
+      ? sessionDrag(session.id)
+      : itemDrag(`sessions:${groupKey}`, session.id, (from, to) => reorderSessions(groupKey, from, to), session.id);
+    return (
+      <div className="ml-1.5 h-full border-l border-zinc-200 pl-1">
+        <div className="ml-1.5 h-full border-l border-zinc-200 pl-1">
+          {renderSessionRow(session, drag, { showAgentIcon: shouldShowSessionRowAgentIcon('project', session.agentId, group.agentId) })}
+        </div>
+      </div>
+    );
   };
   const phoneActiveTab: MobileRootTab = mobileTabRoute === 'inbox'
     ? 'inbox'
@@ -1664,166 +1997,317 @@ export default function App() {
       </div>}
       {/* 来源筛选从一张大卡片收成搜索框右侧的图标 + 一行「来源：… ✕」标签；不选时不占地方。 */}
       {sessionFilter !== 'all' && <div className="ui-status-banner-in mt-1 flex min-w-0 items-center gap-1.5 px-3.5"><div className="flex h-6 min-w-0 flex-1 items-center gap-1 rounded-md bg-zinc-100 px-2 text-[12px] text-zinc-600"><span className="min-w-0 flex-1 truncate">{L('来源：', 'Source: ')}{sessionFilter === 'local' ? L('本地', 'Local') : `${L('飞书', 'Lark')} · ${larkConfig.data?.bots.find(bot => bot.appId === sessionFilter)?.name ?? L('机器人', 'Bot')}`}</span><HoverTooltip content={L('清除来源筛选', 'Clear source filter')} side="top"><button type="button" aria-label={L('清除来源筛选', 'Clear source filter')} onClick={() => setSessionFilter('all')} className="ui-press grid h-4 w-4 shrink-0 place-items-center rounded text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700"><X size={12}/></button></HoverTooltip></div></div>}
-      <div className="mt-1 flex min-h-0 min-w-0 flex-1 flex-col px-2">
+      <div className="mt-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-2">
         {sessions.isLoading
           ? <div className="space-y-1 px-2 pt-1"><div className="h-[34px] ui-skeleton rounded-lg bg-zinc-200/70"/><div className="h-[34px] ui-skeleton rounded-lg bg-zinc-200/50"/><div className="h-[34px] ui-skeleton rounded-lg bg-zinc-200/40"/></div>
           : (sidebarGroupingMode === 'project' ? orderedProjectGroups.length > 0 : visibleSessions.length > 0)
-            ? <div key={sidebarGroupingMode} className="ui-view-fade min-h-0 flex-1 overflow-y-auto pb-2">
-              {sidebarGroupingMode === 'time'
-                ? <>
-                    {pinnedSessions.length > 0 && <section className="mb-2">
-                      <div className="flex h-7 items-center gap-1 px-2 text-[12px] font-medium text-amber-600"><Pin size={11} className="fill-current"/>{L('置顶', 'Pinned')}</div>
-                      {pinnedSessions.map(session => renderSessionRow(session, sessionDrag(session.id)))}
-                    </section>}
-                    {timeViewSections.regular.length > 0 && (() => {
+            ? (sidebarGroupingMode === 'time'
+              ? <div key="time" data-testid="sidebar-time-split-shell" className="ui-view-fade flex min-h-0 flex-1 flex-col overflow-hidden pb-1">
+                  {timePaneLayout.showPinned && (
+                    <section data-testid="sidebar-section-pinned" className="mb-1 flex shrink-0 flex-col border-b border-zinc-200/70 pb-1">
+                      <div className="flex h-7 shrink-0 items-center gap-1 px-2 text-[12px] font-medium text-amber-600">
+                        <Pin size={11} className="fill-current"/>
+                        <span className="min-w-0 flex-1 truncate">{L('置顶', 'Pinned')}</span>
+                        <span className="shrink-0 rounded-full bg-zinc-100 px-1.5 py-px text-[11px] tabular-nums text-zinc-500">{pinnedSessions.length}</span>
+                      </div>
+                      <VirtualScrollArea
+                        ref={pinnedListRef}
+                        listId="desktop-pinned"
+                        testId="sidebar-virtual-pinned"
+                        items={pinnedVirtualRows}
+                        renderItem={renderDesktopFlatSessionRow}
+                        style={{ height: `${timePaneLayout.pinnedListHeightPx}px` }}
+                        defaultViewportHeight={timePaneLayout.pinnedListHeightPx}
+                        overscan={4}
+                        forceMountKeys={timeForceMountKeys}
+                        isItemFocusable={() => true}
+                        onScrollActivity={dismissSidebarHover}
+                        className="pr-0.5"
+                      />
+                    </section>
+                  )}
+
+                  {/* 中部主双区容器（#152）：普通会话与主会话任务各占固定局部区域、常驻分区头、独立虚拟化滚动，支持拖拽调比与一键聚焦。 */}
+                  {(() => {
+                    const upperExpanded = timePaneLayout.regularMode === 'split'
+                      || timePaneLayout.regularMode === 'fill'
+                      || timePaneLayout.mainTasksMode === 'split'
+                      || timePaneLayout.mainTasksMode === 'fill';
+                    const splitContainerClass = !upperExpanded
+                      ? 'flex shrink-0 flex-col'
+                      : timePaneLayout.machineMode === 'bounded'
+                        ? 'flex min-h-0 flex-col overflow-hidden'
+                        : 'flex min-h-0 flex-1 flex-col overflow-hidden';
+                    const splitContainerStyle = upperExpanded && timePaneLayout.machineMode === 'bounded'
+                      ? { flexGrow: 72, flexShrink: 1, flexBasis: 0, minHeight: `${timePaneLayout.showSplitResizer ? MIN_SPLIT_PANE_HEIGHT_PX * 2 + 10 : MIN_SPLIT_PANE_HEIGHT_PX}px` }
+                      : undefined;
+                    return (
+                  <div ref={timeSplitContainerRef} style={splitContainerStyle} className={splitContainerClass}>
+                    {timePaneLayout.regularMode !== 'hidden' && (() => {
                       const collapsed = sectionCollapsed.regular;
-                      const busyCount = timeViewSections.regular.filter(s => busyStates.has(s.state)).length;
+                      const showFocusBtn = timeViewSections.mainTasks.length > 0;
+                      const focusMeta = getSidebarFocusToggleMeta(sectionCollapsed, 'regular');
+                      const paneStyle = timePaneLayout.regularMode === 'split'
+                        ? {
+                            flexGrow: timePaneLayout.regularFlexGrow,
+                            flexShrink: 1,
+                            flexBasis: 0,
+                            minHeight: `${Math.min(MIN_SPLIT_PANE_HEIGHT_PX, timePaneLayout.regularMaxHeightPx ?? MIN_SPLIT_PANE_HEIGHT_PX)}px`,
+                            ...(timePaneLayout.regularMaxHeightPx !== undefined ? { maxHeight: `${timePaneLayout.regularMaxHeightPx}px` } : {})
+                          }
+                        : undefined;
+                      const paneClass = timePaneLayout.regularMode === 'fill'
+                        ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
+                        : timePaneLayout.regularMode === 'split'
+                          ? 'flex min-h-0 flex-col overflow-hidden'
+                          : 'flex shrink-0 flex-col';
                       return (
-                        <section data-testid="sidebar-section-regular" className="mb-2">
-                          <button
-                            type="button"
-                            data-testid="sidebar-section-regular-toggle"
-                            aria-expanded={!collapsed}
-                            onClick={() => toggleSidebarSection('regular')}
-                            className="flex h-7 w-full items-center gap-1.5 rounded-lg px-2 text-left text-[12px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100/70 hover:text-zinc-800"
-                          >
-                            <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${collapsed ? '' : 'rotate-90'}`}/>
-                            <MessageSquare size={12} className="shrink-0 text-zinc-400"/>
-                            <span className="min-w-0 flex-1 truncate">{L('新建会话', 'Conversations')}</span>
-                            {busyCount > 0 && collapsed && <span className="ui-status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>}
-                            <span className="shrink-0 rounded-full bg-zinc-100 px-1.5 py-px text-[11px] tabular-nums text-zinc-500">{timeViewSections.regular.length}</span>
-                          </button>
-                          <Disclosure open={!collapsed}>
-                            <div className="pt-0.5">
-                              {groupSessionsByTime(timeViewSections.regular, new Date(), locale).map(group => <div key={group.key} className="mb-1.5">
-                                <div className="flex h-6 items-center px-2 text-[11.5px] font-medium text-zinc-400">{group.label}</div>
-                                {group.sessions.map(session => renderSessionRow(session, sessionDrag(session.id)))}
-                              </div>)}
-                            </div>
-                          </Disclosure>
+                        <section
+                          data-testid="sidebar-section-regular"
+                          data-pane-mode={timePaneLayout.regularMode}
+                          style={paneStyle}
+                          className={paneClass}
+                        >
+                          <div className="flex h-7 shrink-0 items-center gap-0.5">
+                            <button
+                              type="button"
+                              data-testid="sidebar-section-regular-toggle"
+                              aria-expanded={!collapsed}
+                              onClick={() => toggleSidebarSection('regular')}
+                              className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left text-[12px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100/70 hover:text-zinc-800"
+                            >
+                              <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${collapsed ? '' : 'rotate-90'}`}/>
+                              <MessageSquare size={12} className="shrink-0 text-zinc-400"/>
+                              <span className="min-w-0 flex-1 truncate">{L('新建会话', 'Conversations')}</span>
+                              {regularBusyCount > 0 && collapsed && <span className="ui-status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>}
+                              {collapsed && <SectionHeaderUnreadDot sessions={timeViewSections.regular} enabled={localNotifyPrefs.sidebarUnreadDot}/>}
+                              <span className="shrink-0 rounded-full bg-zinc-100 px-1.5 py-px text-[11px] tabular-nums text-zinc-500">{timeViewSections.regular.length}</span>
+                            </button>
+                            {showFocusBtn && (
+                              <HoverTooltip
+                                content={focusMeta.isFocusedSolo ? L('恢复双区同屏', 'Show both sections') : L('仅看新建会话', 'Focus Conversations')}
+                                side="top"
+                              >
+                                <button
+                                  type="button"
+                                  data-testid="sidebar-section-regular-focus"
+                                  aria-label={focusMeta.isFocusedSolo ? L('恢复双区同屏', 'Show both sections') : L('仅看新建会话', 'Focus Conversations')}
+                                  aria-pressed={focusMeta.isFocusedSolo}
+                                  onClick={() => focusSidebarSection('regular')}
+                                  className={`ui-press grid h-6 w-6 shrink-0 place-items-center rounded-md transition-colors ${focusMeta.isFocusedSolo ? 'bg-zinc-200/80 text-zinc-900' : 'text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700'}`}
+                                >
+                                  {focusMeta.isFocusedSolo ? <Minimize2 size={11}/> : <Maximize2 size={11}/>}
+                                </button>
+                              </HoverTooltip>
+                            )}
+                          </div>
+                          {!collapsed && (
+                            <VirtualScrollArea
+                              ref={regularListRef}
+                              listId="desktop-regular"
+                              testId="sidebar-virtual-regular"
+                              items={regularVirtualRows}
+                              renderItem={renderDesktopRegularRow}
+                              defaultViewportHeight={320}
+                              overscan={6}
+                              forceMountKeys={timeForceMountKeys}
+                              isItemFocusable={row => row.kind === 'session'}
+                              onScrollActivity={dismissSidebarHover}
+                              className="min-h-0 flex-1 pb-1 pr-0.5 pt-0.5"
+                            />
+                          )}
                         </section>
                       );
                     })()}
-                    {timeViewSections.mainTasks.length > 0 && (() => {
+
+                    {timePaneLayout.showSplitResizer && (
+                      <div
+                        role="separator"
+                        aria-orientation="horizontal"
+                        aria-label={L('调整新建会话与主会话任务高度比例（双击重置）', 'Resize Conversations and Main Tasks split (double-click to reset)')}
+                        aria-valuemin={22}
+                        aria-valuemax={78}
+                        aria-valuenow={Math.round(timeSplitRatio * 100)}
+                        tabIndex={0}
+                        data-testid="sidebar-split-resizer"
+                        data-resizing={resizingTimeSplit ? 'true' : undefined}
+                        onPointerDown={event => {
+                          event.preventDefault();
+                          dismissSidebarHover();
+                          setResizingTimeSplit(true);
+                        }}
+                        onDoubleClick={() => setRawTimeSplitRatio(DEFAULT_SIDEBAR_TIME_SPLIT_RATIO)}
+                        onKeyDown={event => {
+                          if (event.key === 'ArrowUp') {
+                            event.preventDefault();
+                            setRawTimeSplitRatio(current => nudgeSidebarSplitRatio(clampSidebarSplitRatio(current), -0.05));
+                          } else if (event.key === 'ArrowDown') {
+                            event.preventDefault();
+                            setRawTimeSplitRatio(current => nudgeSidebarSplitRatio(clampSidebarSplitRatio(current), 0.05));
+                          } else if (event.key === 'Home' || event.key === 'End') {
+                            event.preventDefault();
+                            setRawTimeSplitRatio(DEFAULT_SIDEBAR_TIME_SPLIT_RATIO);
+                          }
+                        }}
+                        className="group/split relative flex h-2.5 shrink-0 cursor-row-resize touch-none select-none items-center justify-center focus-visible:outline-none"
+                      >
+                        <span aria-hidden="true" className={`h-px w-full transition-colors ${resizingTimeSplit ? 'bg-blue-500' : 'bg-zinc-200/80 group-hover/split:bg-zinc-300 group-focus-visible/split:bg-blue-500'}`}/>
+                        <span aria-hidden="true" className={`absolute h-[3px] w-8 rounded-full transition-colors ${resizingTimeSplit ? 'bg-blue-500' : 'bg-zinc-300/90 group-hover/split:bg-zinc-500/80 group-focus-visible/split:bg-blue-500'}`}/>
+                      </div>
+                    )}
+
+                    {timePaneLayout.mainTasksMode !== 'hidden' && (() => {
                       const collapsed = sectionCollapsed.mainTasks;
-                      const busyCount = timeViewSections.mainTasks.filter(s => busyStates.has(s.state)).length;
+                      const showFocusBtn = timeViewSections.regular.length > 0;
+                      const focusMeta = getSidebarFocusToggleMeta(sectionCollapsed, 'mainTasks');
+                      const paneStyle = timePaneLayout.mainTasksMode === 'split'
+                        ? {
+                            flexGrow: timePaneLayout.mainTasksFlexGrow,
+                            flexShrink: 1,
+                            flexBasis: 0,
+                            minHeight: `${Math.min(MIN_SPLIT_PANE_HEIGHT_PX, timePaneLayout.mainTasksMaxHeightPx ?? MIN_SPLIT_PANE_HEIGHT_PX)}px`,
+                            ...(timePaneLayout.mainTasksMaxHeightPx !== undefined ? { maxHeight: `${timePaneLayout.mainTasksMaxHeightPx}px` } : {})
+                          }
+                        : undefined;
+                      const paneClass = timePaneLayout.mainTasksMode === 'fill'
+                        ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
+                        : timePaneLayout.mainTasksMode === 'split'
+                          ? 'flex min-h-0 flex-col overflow-hidden'
+                          : 'flex shrink-0 flex-col border-t border-zinc-200/70 pt-1';
                       return (
-                        <section data-testid="sidebar-section-mainTasks" className="mb-2">
-                          <button
-                            type="button"
-                            data-testid="sidebar-section-mainTasks-toggle"
-                            aria-expanded={!collapsed}
-                            onClick={() => toggleSidebarSection('mainTasks')}
-                            className="flex h-7 w-full items-center gap-1.5 rounded-lg px-2 text-left text-[12px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100/70 hover:text-zinc-900"
-                          >
-                            <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${collapsed ? '' : 'rotate-90'}`}/>
-                            <KittenGlyph size={12} label={L('主会话任务', 'Main Tasks')} className="shrink-0 text-amber-600"/>
-                            <span className="min-w-0 flex-1 truncate">{L('主会话任务', 'Main Tasks')}</span>
-                            {busyCount > 0 && <span className="ui-status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"/>}
-                            <span className="shrink-0 rounded-full bg-zinc-100 px-1.5 py-px text-[11px] tabular-nums text-zinc-500">{timeViewSections.mainTasks.length}</span>
-                          </button>
-                          <Disclosure open={!collapsed}>
-                            <div className="pt-0.5">
-                              {timeViewSections.mainTasks.map(session => renderSessionRow(session, sessionDrag(session.id), { inMainTasksSection: true }))}
-                            </div>
-                          </Disclosure>
+                        <section
+                          data-testid="sidebar-section-mainTasks"
+                          data-pane-mode={timePaneLayout.mainTasksMode}
+                          style={paneStyle}
+                          className={paneClass}
+                        >
+                          <div className="flex h-7 shrink-0 items-center gap-0.5">
+                            <button
+                              type="button"
+                              data-testid="sidebar-section-mainTasks-toggle"
+                              aria-expanded={!collapsed}
+                              onClick={() => toggleSidebarSection('mainTasks')}
+                              className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left text-[12px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100/70 hover:text-zinc-900"
+                            >
+                              <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${collapsed ? '' : 'rotate-90'}`}/>
+                              <KittenGlyph size={12} label={L('主会话任务', 'Main Tasks')} className="shrink-0 text-amber-600"/>
+                              <span className="min-w-0 flex-1 truncate">{L('主会话任务', 'Main Tasks')}</span>
+                              {mainTasksBusyCount > 0 && <span className="ui-status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"/>}
+                              {collapsed && <SectionHeaderUnreadDot sessions={timeViewSections.mainTasks} enabled={localNotifyPrefs.sidebarUnreadDot}/>}
+                              <span className="shrink-0 rounded-full bg-zinc-100 px-1.5 py-px text-[11px] tabular-nums text-zinc-500">{timeViewSections.mainTasks.length}</span>
+                            </button>
+                            {showFocusBtn && (
+                              <HoverTooltip
+                                content={focusMeta.isFocusedSolo ? L('恢复双区同屏', 'Show both sections') : L('仅看主会话任务', 'Focus Main Tasks')}
+                                side="top"
+                              >
+                                <button
+                                  type="button"
+                                  data-testid="sidebar-section-mainTasks-focus"
+                                  aria-label={focusMeta.isFocusedSolo ? L('恢复双区同屏', 'Show both sections') : L('仅看主会话任务', 'Focus Main Tasks')}
+                                  aria-pressed={focusMeta.isFocusedSolo}
+                                  onClick={() => focusSidebarSection('mainTasks')}
+                                  className={`ui-press grid h-6 w-6 shrink-0 place-items-center rounded-md transition-colors ${focusMeta.isFocusedSolo ? 'bg-zinc-200/80 text-zinc-900' : 'text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700'}`}
+                                >
+                                  {focusMeta.isFocusedSolo ? <Minimize2 size={11}/> : <Maximize2 size={11}/>}
+                                </button>
+                              </HoverTooltip>
+                            )}
+                          </div>
+                          {!collapsed && (
+                            <VirtualScrollArea
+                              ref={mainTasksListRef}
+                              listId="desktop-mainTasks"
+                              testId="sidebar-virtual-mainTasks"
+                              items={mainTasksVirtualRows}
+                              renderItem={renderDesktopFlatSessionRow}
+                              defaultViewportHeight={240}
+                              overscan={6}
+                              forceMountKeys={timeForceMountKeys}
+                              isItemFocusable={() => true}
+                              onScrollActivity={dismissSidebarHover}
+                              className="min-h-0 flex-1 pb-1 pr-0.5 pt-0.5"
+                            />
+                          )}
                         </section>
                       );
                     })()}
-                    {timeViewSections.machine.length > 0 && (() => {
-                      const collapsed = sectionCollapsed.machine;
-                      const busyCount = timeViewSections.machine.filter(s => busyStates.has(s.state)).length;
-                      return (
-                        <section data-testid="sidebar-section-machine" className="mt-2 border-t border-zinc-200/70 pt-2">
-                          <button
-                            type="button"
-                            data-testid="sidebar-section-machine-toggle"
-                            aria-expanded={!collapsed}
-                            onClick={() => toggleSidebarSection('machine')}
-                            className="flex h-7 w-full items-center gap-1.5 rounded-lg px-2 text-left text-[12px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100/70 hover:text-zinc-800"
-                          >
-                            <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${collapsed ? '' : 'rotate-90'}`}/>
-                            <Bot size={12} className="shrink-0 text-zinc-400"/>
-                            <span className="min-w-0 flex-1 truncate">{L('自动 / 机器会话', 'Automated')}</span>
-                            {busyCount > 0 && <span className="ui-status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>}
-                            <span className="shrink-0 rounded-full bg-zinc-100 px-1.5 py-px text-[11px] tabular-nums text-zinc-500">{timeViewSections.machine.length}</span>
-                          </button>
-                          <Disclosure open={!collapsed}>
-                            <div className="pt-0.5">
-                              {timeViewSections.machine.map(session => renderSessionRow(session, sessionDrag(session.id)))}
-                            </div>
-                          </Disclosure>
-                        </section>
-                      );
-                    })()}
-                  </>
-                : orderedProjectGroups.map(workspace => {
-                  const collapsed = collapsedWorkspaces.has(workspace.cwd);
-                  const workspaceDrag = itemDrag('workspaces', workspace.cwd, reorderWorkspaces);
-                  const busyCount = workspace.agents.reduce((count, group) => count + group.sessions.filter(session => busyStates.has(session.state)).length, 0);
-                  const isLocalWorkspace = !isRemoteNodeId(nodeFilter) && (registeredLocalProjectCwds.has(workspace.cwd) || workspace.agents.some(group => group.sessions.some(session => !isRemoteNodeId(session.nodeId))));
-                  return <div key={workspace.cwd} className="mb-0.5">
-                    <div role="button" tabIndex={0} {...workspaceDrag.props} onClick={() => toggleWorkspace(workspace.cwd)} onContextMenu={event => { if (shouldBypassCustomContextMenu({ enabled: customContextMenuEnabled, shiftKey: event.shiftKey, target: event.target, lastPointerType: null, isElectron: isElectronDesktop(), isSecureContext: window.isSecureContext })) return; event.preventDefault(); handleProjectContextMenu(workspace.cwd, { x: event.clientX, y: event.clientY }, event.currentTarget); }} onKeyDown={event => { if (isContextMenuKeyboardEvent(event)) { event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); handleProjectContextMenu(workspace.cwd, { x: rect.left + 12, y: rect.bottom + 4 }, event.currentTarget); return; } if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleWorkspace(workspace.cwd); } }} title={L(`${workspace.cwd}（右键更多操作，拖拽可换位）`, `${workspace.cwd} (Right-click for actions, drag to reorder)`)} className={`group sticky top-0 z-[1] flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg bg-rail pl-2 pr-1 text-left transition-[background-color,opacity] duration-150 hover:bg-zinc-100/70 ${workspaceDrag.dragging ? 'opacity-40' : ''} ${workspaceDrag.over ? 'ring-1 ring-zinc-300' : ''}`}>
-                      <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${collapsed ? '' : 'rotate-90'}`}/>
-                      <Folder size={12} className="shrink-0 text-zinc-400"/>
-                      <HoverTooltipText content={workspace.cwd} className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-600">{workspace.label}</HoverTooltipText>
-                      {workspace.missing && <HoverTooltip content={L('路径不可用（可能已被删除或移动）', 'Path unavailable (may have been moved or deleted)')} side="top"><span aria-label={L('项目路径不可用', 'Project path unavailable')} className="inline-flex shrink-0"><AlertTriangle size={11} className="shrink-0 text-amber-500"/></span></HoverTooltip>}
-                      {isLocalWorkspace && (
-                        <HoverTooltip content={L('打开项目总结看板', 'Open Project Summary Board')} side="top">
-                          <button
-                            type="button"
-                            aria-label={L('打开项目总结看板', 'Open Project Summary Board')}
-                            aria-pressed={activeProjectBoardCwd === workspace.cwd}
-                            onClick={event => {
-                              event.stopPropagation();
-                              setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
-                              setActiveProjectBoardCwd(workspace.cwd);
-                              setSidebarOpen(false);
-                            }}
-                            className={`ui-press grid h-5 w-5 shrink-0 place-items-center rounded transition-colors hover:bg-zinc-200 hover:text-zinc-900 focus:opacity-100 max-md:opacity-100 ${activeProjectBoardCwd === workspace.cwd ? 'bg-zinc-900 text-white opacity-100 hover:bg-zinc-800 hover:text-white' : 'text-zinc-400 opacity-75 group-hover:opacity-100'}`}
-                          >
-                            <LayoutDashboard size={11}/>
-                          </button>
-                        </HoverTooltip>
-                      )}
-                      <HoverTooltip content={workspace.pinnedAt ? L('取消置顶项目', 'Unpin project') : L('置顶项目', 'Pin project')} side="top">
-                        <button type="button" aria-label={workspace.pinnedAt ? L('取消置顶项目', 'Unpin project') : L('置顶项目', 'Pin project')} aria-pressed={Boolean(workspace.pinnedAt)} onClick={event => { event.stopPropagation(); toggleProjectPin.mutate({ cwd: workspace.cwd, pinned: !workspace.pinnedAt }); }} className={`ui-press grid h-5 w-5 shrink-0 place-items-center rounded hover:bg-zinc-200 hover:text-zinc-800 focus:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 ${workspace.pinnedAt ? 'text-amber-500 opacity-100' : 'text-zinc-400 opacity-0 group-hover:opacity-100'}`}><Pin key={workspace.pinnedAt ? 'pinned' : 'unpinned'} size={11} className={workspace.pinnedAt ? 'ui-icon-pop fill-current' : ''}/></button>
-                      </HoverTooltip>
-                      {busyCount > 0 && <span className="ui-status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>}
-                      <HoverTooltip content={L('在此工作区新建会话', 'New session in workspace')} side="top">
-                        <span role="button" tabIndex={-1} aria-label={L('在此工作区新建会话', 'New session in workspace')} onClick={event => { event.stopPropagation(); const rect = (event.currentTarget as HTMLElement).getBoundingClientRect(); setAgentPicker({ cwd: workspace.cwd, top: rect.bottom + 4, left: Math.min(rect.left, window.innerWidth - 224) }); }} className="ui-press grid h-5 w-5 shrink-0 place-items-center rounded text-zinc-400 opacity-0 hover:bg-zinc-200 hover:text-zinc-800 focus:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 max-md:opacity-100"><Plus size={12}/></span>
-                      </HoverTooltip>
-                      <button type="button" aria-label={L(`${workspace.label} 的项目操作`, `Project actions for ${workspace.label}`)} onClick={event => { event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); handleProjectContextMenu(workspace.cwd, { x: rect.left, y: rect.bottom + 4 }, event.currentTarget); }} className="ui-press hidden h-5 w-5 shrink-0 place-items-center rounded text-zinc-400 hover:bg-zinc-200 hover:text-zinc-800 max-md:grid"><MoreHorizontal size={12}/></button>
-                      <GripVertical size={11} className="shrink-0 cursor-grab text-zinc-300 opacity-0 transition-opacity group-hover:opacity-100"/>
-                      <span className="shrink-0 text-[12px] tabular-nums text-zinc-400">{workspace.agents.reduce((count, group) => count + group.sessions.length, 0)}</span>
-                    </div>
-                    <Disclosure open={!collapsed}><div className="ml-1.5 border-l border-zinc-200 pl-1">{workspace.agents.length ? workspace.agents.map(group => {
-                      const groupKey = `${workspace.cwd}\0${group.agentId}`;
-                      const agentCollapsed = collapsedAgentGroups.has(groupKey);
-                      const agentDrag = itemDrag(`agents:${workspace.cwd}`, group.agentId, (from, to) => reorderAgents(workspace.cwd, from, to));
-                      const agentBusy = group.sessions.some(session => busyStates.has(session.state));
-                      return <div key={`${workspace.cwd}:${group.agentId}`} className="group/agent">
-                        <div role="button" tabIndex={0} {...agentDrag.props} onClick={() => toggleAgentGroup(groupKey)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleAgentGroup(groupKey); } }} title={agentCollapsed ? L(`展开 ${group.agentName}（拖拽可换位）`, `Expand ${group.agentName} (Drag to reorder)`) : L(`收起 ${group.agentName}（拖拽可换位）`, `Collapse ${group.agentName} (Drag to reorder)`)} className={`flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg px-2 text-left text-[12px] text-zinc-500 transition-[background-color,color,opacity] duration-150 hover:bg-zinc-100/70 hover:text-zinc-700 ${agentDrag.dragging ? 'opacity-40' : ''} ${agentDrag.over ? 'ring-1 ring-zinc-300' : ''}`}>
-                          <ChevronRight size={11} className={`shrink-0 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${agentCollapsed ? '' : 'rotate-90'}`}/>
-                          <AgentIcon agentId={group.agentId} agentName={group.agentName} size={14}/>
-                          <span className="min-w-0 flex-1 truncate">{group.agentName}</span>
-                          {agentBusy && !agentCollapsed && <span className="ui-status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>}
-                          <HoverTooltip content={L(`用 ${group.agentName} 在此工作区新建会话`, `New ${group.agentName} session in workspace`)} side="top">
-                            <button type="button" aria-label={L(`用 ${group.agentName} 在此工作区新建会话`, `New ${group.agentName} session in workspace`)} disabled={Boolean(creatingPair)} onClick={event => { event.stopPropagation(); quickCreate.mutate({ agentId: group.agentId, cwd: workspace.cwd }); }} className="ui-press grid h-4 w-4 shrink-0 place-items-center rounded opacity-0 hover:bg-zinc-200 hover:text-zinc-800 focus:opacity-100 group-focus-within/agent:opacity-100 group-hover/agent:opacity-100 max-md:opacity-100 disabled:opacity-50">{creatingPair?.agentId === group.agentId && creatingPair.cwd === workspace.cwd ? <RefreshCw size={10} className="animate-spin"/> : <Plus size={10}/>}</button>
-                          </HoverTooltip>
-                          <GripVertical size={10} className="shrink-0 cursor-grab text-zinc-300 opacity-0 transition-opacity group-hover/agent:opacity-100"/>
-                          <span className="shrink-0 tabular-nums">{group.sessions.length}</span>
-                        </div>
-                        <Disclosure open={!agentCollapsed}><div className="ml-1.5 border-l border-zinc-200 pl-1">{group.sessions.map(session => <div key={session.id}>
-                          {renderSessionRow(session, itemDrag(`sessions:${groupKey}`, session.id, (from, to) => reorderSessions(groupKey, from, to), session.id), { showAgentIcon: shouldShowSessionRowAgentIcon('project', session.agentId, group.agentId) })}
-                          {/* 侧边会话只出现一次：项目视图里跟在父会话下面，时间视图里按活跃时间平铺并带前缀图标。 */}
-                          {(group.sideChats.get(session.id) ?? []).map(child => renderSessionRow(child, sessionDrag(child.id), { showAgentIcon: shouldShowSessionRowAgentIcon('project', child.agentId, group.agentId) }))}
-                        </div>)}</div></Disclosure>
-                      </div>;
-                    }) : <div className="px-2 py-1.5 text-[12px] text-zinc-400">{L('还没有会话，点上面的 + 新建', 'No sessions yet — click + above to create one')}</div>}</div></Disclosure>
-                  </div>;
-                })}
-            </div>
+                  </div>
+                    );
+                  })()}
+
+                  {/* 底部常驻「自动 / 机器会话」折叠条（#147 默认收起；展开时按比例弹性分配独立虚拟滚动区，绝不遮挡或裁切上两区）。 */}
+                  {timePaneLayout.machineMode !== 'hidden' && (() => {
+                    const collapsed = sectionCollapsed.machine;
+                    const machineCapPx = Math.min(timePaneLayout.machineNaturalHeightPx, DESKTOP_MACHINE_MAX_HEIGHT_PX);
+                    const machineClass = timePaneLayout.machineMode === 'fill'
+                      ? 'mt-1 flex min-h-0 flex-1 flex-col overflow-hidden border-t border-zinc-200/70 pt-1'
+                      : timePaneLayout.machineMode === 'bounded'
+                        ? 'mt-1 flex min-h-0 flex-col overflow-hidden border-t border-zinc-200/70 pt-1'
+                        : 'mt-1 flex shrink-0 flex-col overflow-hidden border-t border-zinc-200/70 pt-1';
+                    const machineStyle = timePaneLayout.machineMode === 'bounded'
+                      ? {
+                          flexGrow: 28,
+                          flexShrink: 1,
+                          flexBasis: 0,
+                          minHeight: `${Math.min(DESKTOP_MACHINE_MIN_HEIGHT_PX, machineCapPx)}px`,
+                          maxHeight: `${machineCapPx}px`
+                        }
+                      : undefined;
+                    return (
+                      <section
+                        data-testid="sidebar-section-machine"
+                        data-pane-mode={timePaneLayout.machineMode}
+                        style={machineStyle}
+                        className={machineClass}
+                      >
+                        <button
+                          type="button"
+                          data-testid="sidebar-section-machine-toggle"
+                          aria-expanded={!collapsed}
+                          onClick={() => toggleSidebarSection('machine')}
+                          className="flex h-7 w-full shrink-0 items-center gap-1.5 rounded-lg px-2 text-left text-[12px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100/70 hover:text-zinc-800"
+                        >
+                          <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${collapsed ? '' : 'rotate-90'}`}/>
+                          <Bot size={12} className="shrink-0 text-zinc-400"/>
+                          <span className="min-w-0 flex-1 truncate">{L('自动 / 机器会话', 'Automated')}</span>
+                          {machineBusyCount > 0 && <span className="ui-status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>}
+                          {collapsed && <SectionHeaderUnreadDot sessions={timeViewSections.machine} enabled={localNotifyPrefs.sidebarUnreadDot}/>}
+                          <span className="shrink-0 rounded-full bg-zinc-100 px-1.5 py-px text-[11px] tabular-nums text-zinc-500">{timeViewSections.machine.length}</span>
+                        </button>
+                        {!collapsed && (
+                          <VirtualScrollArea
+                            ref={machineListRef}
+                            listId="desktop-machine"
+                            testId="sidebar-virtual-machine"
+                            items={machineVirtualRows}
+                            renderItem={renderDesktopFlatSessionRow}
+                            defaultViewportHeight={180}
+                            overscan={5}
+                            forceMountKeys={timeForceMountKeys}
+                            isItemFocusable={() => true}
+                            onScrollActivity={dismissSidebarHover}
+                            className="min-h-0 flex-1 pb-1 pr-0.5 pt-0.5"
+                          />
+                        )}
+                      </section>
+                    );
+                  })()}
+                </div>
+              : <VirtualScrollArea
+                  key="project"
+                  ref={projectListRef}
+                  listId="desktop-project"
+                  testId="sidebar-virtual-project"
+                  items={projectVirtualRows}
+                  renderItem={renderDesktopProjectRow}
+                  defaultViewportHeight={480}
+                  overscan={8}
+                  forceMountKeys={projectForceMountKeys}
+                  isItemFocusable={row => row.kind !== 'workspace-empty'}
+                  onScrollActivity={dismissSidebarHover}
+                  className="ui-view-fade min-h-0 flex-1 pb-2 pr-0.5"
+                />)
             : <div className="px-3 py-6 text-xs leading-5 text-zinc-500">
                 {sidebarGroupingMode === 'project'
                   ? <div className="space-y-2"><p>{L('还没有导入项目。', 'No imported projects yet.')}</p><button type="button" onClick={() => openAppDialog('project-import')} className="inline-flex h-7 items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50"><FolderPlus size={12}/>{L('导入项目', 'Import Project')}</button></div>
@@ -2151,6 +2635,7 @@ export default function App() {
       />;
     })()}
     <ExitGate open={Boolean(agentPicker)} ms={150}>{agentPicker && <AgentPickerMenu cwd={agentPicker.cwd} top={agentPicker.top} left={agentPicker.left} agents={agents.data ?? []} creatingPair={creatingPair} onSelect={agentId => quickCreate.mutate({ agentId, cwd: agentPicker.cwd })} onClose={() => setAgentPicker(null)}/>}</ExitGate>
+    <SidebarSessionHoverOverlay resolveMeta={resolveHoverMeta}/>
     <CompanionLayer view={companionView}/>
   </div></CompanionNavProvider></ContextMenuProvider></TooltipProvider>;
 }
