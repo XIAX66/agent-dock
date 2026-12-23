@@ -4,7 +4,7 @@ import { acquireDatabaseServerLock } from './daemon/db-lock.js';
 import { KeepAwakeService } from './daemon/keep-awake.js';
 import { isDesktopRuntime, resolveDesktopDaemonDir } from './desktop-bridge.js';
 import { AgentDockRuntime } from '@agent-dock/agent-dock-runtime';
-import { isStewardSession, LOCAL_NODE_ID } from '@agent-dock/agent-dock-shared';
+import { isStewardSession, LOCAL_NODE_ID, resolveEffectiveEngine } from '@agent-dock/agent-dock-shared';
 import { builtinAgents, loadConfig, type AppConfig } from '@agent-dock/agent-dock-config';
 import { createRepositories } from '@agent-dock/agent-dock-storage';
 import { randomUUID } from 'node:crypto';
@@ -21,7 +21,7 @@ import {
 } from './port-ownership.js';
 import { SelfUpdateService } from './self-update.js';
 import { buildApp } from './app.js';
-import { getCachedAgentModels } from './agent-models.js';
+import { getCachedAgentModels, getVerifiedCachedAgentModelIds, invalidateAgentModelsCache } from './agent-models.js';
 import { createHandoverLookup, createLarkSessionBindingLookup } from './lark/handover-binding.js';
 import { getSessionReplyMode, LarkAgentToolCapabilityRegistry, LarkAgentToolsService, loadOrCreateGroupToolsSigningSecret, resolveActiveLarkReplyContextWithMode } from './lark/agent-tools.js';
 import { LarkTurnTracker } from './lark/turn-tracker.js';
@@ -154,6 +154,17 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
   const runtime = new AgentDockRuntime(repos, {
     acpxCommand: config.acpxCommand,
     getExecutionEngineSettings: () => executionEngine.getSettings(),
+    getVerifiedAgentModels: async agent => {
+      const settings = await executionEngine.getSettings().catch(() => undefined);
+      const effectiveEngine = resolveEffectiveEngine({
+        agentEngine: agent.engine,
+        defaultEngine: settings?.defaultEngine
+      });
+      return getVerifiedCachedAgentModelIds(agent, effectiveEngine);
+    },
+    onAgentConfigChanged: agentId => {
+      invalidateAgentModelsCache(agentId);
+    },
     driverIdleTimeoutMs: config.driverIdleTimeoutMs,
     cleanupIntervalMs: config.cleanupIntervalMs,
     // agentdock_database：告诉 Agent 自己跑在哪个 daemon 上，CLI 的自杀保护靠它区分「重启自己」和「操作沙箱」；

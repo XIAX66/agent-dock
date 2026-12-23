@@ -831,6 +831,105 @@ export function resolveModelSelectionFromConfigOptions(
   return resolveModelAgainstAvailable(requestedModel, availableModels, availableEfforts);
 }
 
+const NON_MODEL_GATEWAY_ERROR_PATTERNS: readonly RegExp[] = [
+  // Auth / invalid API key / OAuth grant / expired credentials (note: must NOT match "not available for this API key")
+  /\b401\b|\bunauthorized\b|\binvalid[_\s-]?grant\b|invalid[_\s-]?api[_\s-]?key|invalid\s+x-api-key|authentication[_\s-]?(?:error|failed|required)|not\s+authenticated|unauthenticated|expired\s+(?:api\s*)?(?:token|key|credential)|invalid\s+(?:bearer|auth|access)?\s*token|api\s*key\s+(?:is\s+)?(?:invalid|expired|revoked|missing|disabled)/i,
+  // Quota / billing / rate limit
+  /\b(?:402|429)\b|insufficient[_\s-]?quota|quota[_\s-]?(?:exceeded|exhausted)|rate[_\s-]?limit|too\s+many\s+requests|credit\s+balance|out\s+of\s+credits|\bbilling\b|payment\s+required|budget\s+exceeded/i,
+  // Geographic / country / region / location / account / org restrictions
+  /country,\s*region,\s*or\s*territory|unsupported[_\s-]?(?:country|region|location|territory)|(?:user\s+)?location\s+(?:is\s+)?not\s+supported|country\s+(?:is\s+)?not\s+supported|not\s+available\s+in\s+your\s+(?:country|region|location|area)|geo(?:graphic)?[_\s-]?(?:block|restrict)|region[_\s-]?(?:block|restrict|not\s+supported)|account\s+(?:is\s+|has\s+been\s+)?(?:suspended|disabled|banned|blocked|deactivated|terminated)|organization\s+(?:is\s+|has\s+been\s+)?(?:suspended|disabled|blocked)/i,
+  // Transport / network / timeout
+  /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN)\b|fetch\s+failed|network\s+error|timed?\s*out/i
+];
+
+const UNADVERTISED_OR_CONFIG_MODEL_PATTERNS: readonly RegExp[] = [
+  /did not advertise (?:that model|model support)/i,
+  /cannot (?:replay saved model|apply --model)\b/i,
+  /invalid value for config option ['"]?model['"]?/i
+];
+
+const GATEWAY_MODEL_UNAVAILABLE_PATTERNS: readonly RegExp[] = [
+  /(?:the\s+)?(?:requested\s+)?model\s+(?:['"`][^'"`\n]+['"`]|[^\s'"`,;:]+)\s+(?:is\s+)?(?:not\s+available|unavailable|not\s+found|does\s+not\s+exist|is\s+not\s+supported|not\s+supported|not\s+allowed|not\s+permitted|is\s+deprecated|has\s+been\s+deprecated|no\s+longer\s+(?:available|supported))/i,
+  /\bmodel\s+(?:is\s+)?(?:not\s+(?:available|found|supported|allowed|permitted)|unavailable|does\s+not\s+exist|deprecated|has\s+been\s+deprecated|no\s+longer\s+(?:available|supported))\b/i,
+  /(?:key|token|user|team|virtual\s+key)\s+(?:is\s+)?not\s+(?:allowed|authorized|permitted)\s+to\s+access\s+model\b/i,
+  /(?:access\s+to\s+)?model\s+(?:['"`][^'"`\n]+['"`]|[^\s'"`,;:]+)\s+(?:is\s+)?(?:denied|forbidden|disallowed|restricted)\b/i,
+  /\b(?:model_not_found|model_not_available|model_not_allowed|unsupported_model|invalid_model)\b/i,
+  /(?:invalid|unknown|unsupported|unrecognized|unavailable)\s+model(?:\s+name|\s+id)?\b/i,
+  /model\s+name\s+is\s+invalid\b/i,
+  /(?:do|does)\s+not\s+have\s+access\s+to\s+(?:the\s+)?model\b/i,
+  /not\s+authorized\s+to\s+(?:use|access)\s+(?:the\s+)?model\b/i,
+  /no\s+channel\s+(?:available|found)\s+for\s+model\b/i,
+  /not_found_error:\s*model\b/i
+];
+
+function collectErrorTextChain(error: unknown): string[] {
+  const texts: string[] = [];
+  const pushDataText = (value: unknown) => {
+    if (typeof value === 'string') {
+      if (value.trim()) texts.push(value);
+      return;
+    }
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const dataRec = value as { details?: unknown; message?: unknown; error?: unknown };
+      if (typeof dataRec.details === 'string' && dataRec.details.trim()) texts.push(dataRec.details);
+      if (typeof dataRec.message === 'string' && dataRec.message.trim()) texts.push(dataRec.message);
+      if (typeof dataRec.error === 'string' && dataRec.error.trim()) texts.push(dataRec.error);
+    }
+  };
+  for (let current: unknown = error, depth = 0; current && depth < 5; depth++) {
+    if (typeof current === 'string') {
+      if (current.trim()) texts.push(current);
+      break;
+    }
+    if (current instanceof Error && current.message.trim()) {
+      texts.push(current.message);
+    }
+    if (typeof current === 'object' && current !== null) {
+      const rec = current as {
+        message?: unknown;
+        data?: unknown;
+        acp?: { message?: unknown; data?: unknown };
+      };
+      if (!(current instanceof Error) && typeof rec.message === 'string' && rec.message.trim()) {
+        texts.push(rec.message);
+      }
+      pushDataText(rec.data);
+      if (typeof rec.acp?.message === 'string' && rec.acp.message.trim()) texts.push(rec.acp.message);
+      pushDataText(rec.acp?.data);
+    }
+    current = current instanceof Error ? current.cause : undefined;
+  }
+  return texts;
+}
+
+/**
+ * 判断错误是否明确指向「所选模型不被当前 Agent / 网关支持或允许访问」：
+ * - 涵盖 ACP 未声明模型、config option model 非法值，以及 LiteLLM / Anthropic / OpenAI 网关的 403/404 模型不可用错误；
+ * - 严格排除 401 鉴权失败、402/429 额度/限流、地区/账号封禁与网络超时错误，绝不把账号或环境故障误判成模型错误。
+ */
+export function isModelUnavailableError(error: unknown): boolean {
+  for (let current: unknown = error, depth = 0; current && depth < 5; depth++) {
+    if (typeof current === 'object' && current !== null) {
+      const record = current as { reason?: unknown; code?: unknown };
+      if (record.reason === 'unadvertised-model' || record.reason === 'missing-capability') return true;
+      if (record.code === 'ACP_MODEL_UNSUPPORTED' || record.code === 'MODEL_UNAVAILABLE_ON_GATEWAY') return true;
+    }
+    current = current instanceof Error ? current.cause : undefined;
+  }
+
+  const texts = collectErrorTextChain(error);
+  if (texts.length === 0) return false;
+  const combined = texts.join('\n');
+
+  if (UNADVERTISED_OR_CONFIG_MODEL_PATTERNS.some(pattern => pattern.test(combined))) {
+    return true;
+  }
+  if (NON_MODEL_GATEWAY_ERROR_PATTERNS.some(pattern => pattern.test(combined))) {
+    return false;
+  }
+  return GATEWAY_MODEL_UNAVAILABLE_PATTERNS.some(pattern => pattern.test(combined));
+}
+
 export interface UnadvertisedModelFallback {
   rejectedModel?: string;
   availableModels: string[];
@@ -839,40 +938,67 @@ export interface UnadvertisedModelFallback {
 }
 
 /**
- * 解析 acpx 抛出的未声明模型错误（如 `Cannot replay saved model "sonnet[1m]"...` 或 `Cannot apply --model "gemini-helium-xhigh"...`）：
+ * 解析 acpx / 网关抛出的模型不可用错误（含未声明模型、`Invalid value for config option model`、网关 403 模型受限等）：
  * - 若被拒模型带 `[...]` 或 `-<effort>` / `:<effort>` 后缀且基础名仍在可用列表中，优先归一化回退到基础名（并提取思考深度）；
- * - 否则回退为 `undefined`（交由 Agent 默认模型处理）。
+ * - 若网关明确声明当前虚拟 Key 仅允许单一可用模型（如 LiteLLM `can only access models=['...']`），直接回退到该唯一允许模型；
+ * - 否则回退为 `undefined`（交由 Agent 运行时默认模型处理）。
  */
 export function parseUnadvertisedModelFallback(error: unknown, requestedModel?: string): UnadvertisedModelFallback {
   let rejectedModel = requestedModel?.trim() || undefined;
   const availableModels: string[] = [];
   const seen = new Set<string>();
-  for (let current: unknown = error, depth = 0; current && depth < 5; depth++) {
-    const message = current instanceof Error ? current.message : String(current);
+  let fromKeyAllowlist = false;
+  const addAvailable = (rawToken: string) => {
+    const trimmed = rawToken.trim().replace(/^['"`]+|['"`]+$/g, '').trim();
+    if (!trimmed || /^none advertised$/i.test(trimmed) || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    availableModels.push(trimmed);
+  };
+
+  for (const message of collectErrorTextChain(error)) {
     if (!rejectedModel) {
-      const match = message.match(/Cannot (?:replay saved model|apply --model)\s+"([^"]+)"/i);
-      if (match?.[1]?.trim()) rejectedModel = match[1].trim();
+      const patterns = [
+        /Cannot (?:replay saved model|apply --model)\s+"([^"]+)"/i,
+        /Failed session\/set_config_option for model\s+"([^"]+)"/i,
+        /Invalid value for config option ['"]?model['"]?:\s*([^\s.,;'"()]+)/i,
+        /(?:The\s+)?requested\s+model\s+['"]([^'"]+)['"]/i,
+        /Tried to access\s+([^\s.,;'"]+)/i
+      ];
+      for (const pattern of patterns) {
+        const match = message.match(pattern);
+        if (match?.[1]?.trim()) {
+          rejectedModel = match[1].trim();
+          break;
+        }
+      }
     }
     const availMatch = message.match(/Available models:\s*([^\n.]+)/i);
     if (availMatch?.[1]) {
       for (const token of availMatch[1].split(',')) {
-        const trimmed = token.trim();
-        if (!trimmed || /^none advertised$/i.test(trimmed) || seen.has(trimmed)) continue;
-        seen.add(trimmed);
-        availableModels.push(trimmed);
+        addAvailable(token);
       }
     }
-    current = current instanceof Error ? current.cause : undefined;
+    const allowlistMatch = message.match(/can only access models=\[([^\]]+)\]/i);
+    if (allowlistMatch?.[1]) {
+      fromKeyAllowlist = true;
+      for (const token of allowlistMatch[1].split(',')) {
+        addAvailable(token);
+      }
+    }
   }
 
   let fallbackModel: string | undefined;
   let extractedReasoningEffort: string | undefined;
   if (rejectedModel && availableModels.length > 0) {
     const resolved = resolveModelAgainstAvailable(rejectedModel, availableModels);
-    if (resolved) {
+    if (resolved && resolved.model !== rejectedModel) {
       fallbackModel = resolved.model;
       extractedReasoningEffort = resolved.reasoningEffort;
+    } else if (fromKeyAllowlist && availableModels.length === 1 && availableModels[0] !== rejectedModel) {
+      fallbackModel = availableModels[0];
     }
+  } else if (!rejectedModel && fromKeyAllowlist && availableModels.length === 1) {
+    fallbackModel = availableModels[0];
   }
   return {
     rejectedModel,
@@ -1267,16 +1393,7 @@ export class AcpxAdapter {
     }
   }
   private isUnadvertisedModelError(error: unknown): boolean {
-    for (let current: unknown = error, depth = 0; current && depth < 5; depth++) {
-      const record = current as { reason?: unknown; code?: unknown };
-      if (record.reason === 'unadvertised-model' || record.reason === 'missing-capability') return true;
-      if (record.code === 'ACP_MODEL_UNSUPPORTED') return true;
-      const message = current instanceof Error ? current.message : String(current);
-      if (/did not advertise (that model|model support)/i.test(message)) return true;
-      if (/cannot replay saved model\b/i.test(message)) return true;
-      current = current instanceof Error ? current.cause : undefined;
-    }
-    return false;
+    return isModelUnavailableError(error);
   }
   private isSavedModelReplayError(error: unknown): boolean {
     for (let current: unknown = error, depth = 0; current && depth < 5; depth++) {
@@ -1293,7 +1410,10 @@ export class AcpxAdapter {
     // 仅在全新建 Codex 会话显式传入不支持的 --model 时仍按既有约定直接报错。
     if (this.isSavedModelReplayError(error)) return true;
     if (isCodexAgent(this.agent)) return this.hadExistingRecordOnStart || phase === 'send';
-    return phase === 'send' || Boolean(this.agent.model);
+    if (phase === 'start') return Boolean(this.agent.model);
+    return Boolean(this.agent.model)
+      || this.hadExistingRecordOnStart
+      || Boolean(parseUnadvertisedModelFallback(error, this.agent.model).fallbackModel);
   }
   private async scrubPersistedModel(fallbackModel?: string) {
     const record = await this.sessionStore.load(this.sessionKey);
@@ -1371,11 +1491,18 @@ export class AcpxAdapter {
   private async ensureSessionWithModelRecovery() {
     try { this.handle = await this.runtime.ensureSession(this.sessionInput()); }
     catch (error) {
-      // 配置或历史会话里存了一个该 Agent 并不支持/已被 CLI 升级移除的模型时，
+      // 配置或历史会话里存了一个该 Agent / 网关不再支持的模型（含 403 模型不可用）时，
       // acpx 会直接拒绝建会话或重放，用户会被锁死在无法发送也改不了配置的状态。
       if (!this.canRecoverUnadvertisedModel(error, 'start')) throw error;
       await this.recoverUnadvertisedModel(error);
-      this.handle = await this.runtime.ensureSession(this.sessionInput());
+      try {
+        this.handle = await this.runtime.ensureSession(this.sessionInput());
+      } catch (retryError) {
+        // 若首次回退给出了候选模型但仍被网关拒绝，彻底清空模型覆写改用运行时默认再重试一次。
+        if (!this.agent.model || !this.isUnadvertisedModelError(retryError)) throw retryError;
+        await this.recoverUnadvertisedModel(retryError);
+        this.handle = await this.runtime.ensureSession(this.sessionInput());
+      }
     }
   }
   private async applyPermissionMode() {
@@ -1791,6 +1918,7 @@ export class AcpxAdapter {
       } catch (error) {
         if (!recoveredModel && this.canRecoverUnadvertisedModel(error, 'send')) {
           recoveredModel = true;
+          await this.stop().catch(() => undefined);
           await this.recoverUnadvertisedModel(error);
           continue;
         }
@@ -1960,15 +2088,26 @@ export class AcpxAdapter {
     const safeModel = previousModel && (availableModels.length === 0 || availableModels.includes(previousModel))
       ? previousModel
       : undefined;
-    this.agent.model = safeModel;
-    try {
+    const attemptRefresh = async (candidateModel: string | undefined) => {
+      this.agent.model = candidateModel;
       await this.stop({ discardSession: true }).catch(() => undefined);
       await this.resetPersistentState();
       this.handle = await this.runtime.ensureSession(this.sessionInput());
       await this.applyPermissionMode().catch(() => undefined);
       await this.loadConfigOptions(true).catch(() => undefined);
       this.startedConfigFingerprint = await computeAgentRuntimeFingerprint(this.agent).catch(() => undefined);
-    } catch {
+    };
+    try {
+      await attemptRefresh(safeModel);
+    } catch (error) {
+      if (safeModel && this.isUnadvertisedModelError(error)) {
+        try {
+          await attemptRefresh(undefined);
+          return;
+        } catch {
+          // fall through to restore previousModel
+        }
+      }
       this.agent.model = previousModel;
     }
   }

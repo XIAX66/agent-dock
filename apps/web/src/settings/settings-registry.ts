@@ -686,6 +686,16 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     keywords: ['环境变量', '额外环境变量', '.env', '代理', 'http_proxy', 'https_proxy', 'no_proxy', 'huanjingbianliang', 'hjbl', 'daili', 'env', 'environment', 'proxy', 'secret']
   },
   {
+    id: 'agent-default-model',
+    kind: 'field',
+    titleBi: ['Agent 默认模型配置与失效清理', 'Agent Default Model & Stale Cleanup'],
+    descriptionBi: ['查看、修改或清空 Agent 持久化的默认模型 ID，并在模型不可用时一键恢复运行时默认', 'View, edit, or clear an agent default model ID and reset unavailable models to runtime default'],
+    breadcrumbBi: ['AI 助手 › 默认模型', 'Agents › Default Model'],
+    category: 'agents',
+    fieldAnchor: 'agent-default-model',
+    keywords: ['默认模型', '模型', '清空模型', '失效模型', '403', 'model', 'default model', 'morenmoxing', 'shixiaomoxing', 'clear model']
+  },
+  {
     id: 'agent-extra-models',
     kind: 'field',
     titleBi: ['Agent 额外可选模型与网关模型列表', 'Agent Extra & Gateway Models'],

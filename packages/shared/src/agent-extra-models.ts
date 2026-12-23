@@ -47,6 +47,27 @@ export function areAgentExtraModelsEqual(a?: ReadonlyArray<string>, b?: Readonly
 }
 
 /**
+ * Agent 默认 `model` Schema：
+ * - 允许传 `null`、空串或纯空白显式清空（归一化为 `undefined`，恢复运行时默认）；
+ * - 拒绝含控制字符的模型 ID；非空值自动 trim。
+ */
+export const agentModelSchema = z.string().nullable().superRefine((raw, ctx) => {
+  if (raw == null) return;
+  const trimmed = raw.trim();
+  if (!trimmed) return;
+  if (hasControlChar(trimmed)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: '默认模型 ID 不能包含控制字符'
+    });
+  }
+}).transform(raw => {
+  if (raw == null) return undefined;
+  const trimmed = raw.trim();
+  return trimmed || undefined;
+});
+
+/**
  * Agent `extraModels` Schema：
  * - 拒绝含控制字符的模型 ID；
  * - 自动 trim、忽略空白项并保序去重。

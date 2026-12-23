@@ -28,7 +28,7 @@ import type { BoardRepository } from './boards.js';
 import type { ProjectMetaPatch, ProjectSummaryRecord } from './project-summary.js';
 import type { TaskRecoveryRepository } from './task-recovery.js';
 import { agentEnvRecordSchema } from './agent-env.js';
-import { agentExtraModelsSchema } from './agent-extra-models.js';
+import { agentExtraModelsSchema, agentModelSchema } from './agent-extra-models.js';
 import { executionEngines, type EngineCapabilities, type ExecutionEngineId, type SessionEngineMeta } from './execution-engine.js';
 import { tShared, type Locale } from './i18n/index.js';
 
@@ -128,7 +128,7 @@ export const agentConfigSchema = z.object({
   protocol: z.enum(protocols).default('auto'),
   /** 可选 Agent 级执行引擎覆写（缺省时继承全局默认引擎）。 */
   engine: z.enum(executionEngines).optional(),
-  model: z.string().optional(),
+  model: agentModelSchema.optional(),
   extraModels: agentExtraModelsSchema.optional(),
   reasoningEffort: z.string().optional(),
   fastMode: z.boolean().optional(),

@@ -90,6 +90,7 @@ const files = [
   'copilot-hub/HubToast.tsx',
   'copilot-hub/BoardViewTabs.tsx',
   'NodesSettingsPanel.tsx',
+  'AgentDefaultModelField.tsx',
   'mobile/MobileNodesPage.tsx'
 ];
 

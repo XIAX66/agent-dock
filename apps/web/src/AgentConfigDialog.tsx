@@ -12,6 +12,7 @@ import {
   canSave,
   detectKnownCliLaunchHint,
   draftToPayload,
+  evaluateAgentModelAvailability,
   newAgentDraft,
   uniqueAgentId,
   updateAgentPayload,
@@ -21,6 +22,7 @@ import {
   type FormError,
   type KnownCliLaunchHint
 } from './agent-config-form';
+import { AgentDefaultModelField } from './AgentDefaultModelField';
 import { AgentEnvEditor } from './AgentEnvEditor';
 import { AgentExtraModelsEditor } from './AgentExtraModelsEditor';
 import { LlmEndpointPanel } from './LlmEndpointPanel';
@@ -29,7 +31,14 @@ import { OutputPluginsCenterPanel } from './output-plugins/OutputPluginsCenterPa
 import { DeferredMount, DeferredSkeleton } from './DeferredMount';
 import { AgentIcon } from './AgentIcon';
 import { AgentUsagePanel } from './AgentUsagePanel';
-import { clearCachedAgentModels } from './model-cache';
+import {
+  AGENT_MODELS_STALE_TIME_MS,
+  agentModelsQueryKey,
+  clearCachedAgentModels,
+  loadAgentModels,
+  readInitialAgentModels,
+  writeCachedAgentModels
+} from './model-cache';
 import { useBi } from './i18n';
 import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
 import {
@@ -209,6 +218,18 @@ export function AgentsManagePanel({
   }, [agents.data]);
   const selected: Agent | undefined = selectedId ? sorted.find(agent => agent.id === selectedId) : undefined;
   const isBuiltin = Boolean(selected?.builtin) && !isNew;
+  const globalEngineId = enginesQuery.data?.settings.defaultEngine ?? 'acpx';
+  const selectedEffectiveEngine = selected?.engine ?? globalEngineId;
+  const selectedModelsQuery = useQuery({
+    queryKey: agentModelsQueryKey(selected?.id, undefined, undefined, selectedEffectiveEngine),
+    queryFn: () => loadAgentModels(selected!.id, undefined, false, undefined, selectedEffectiveEngine),
+    enabled: Boolean(!isNew && selected),
+    staleTime: AGENT_MODELS_STALE_TIME_MS,
+    refetchOnWindowFocus: false,
+    initialData: () => selected
+      ? readInitialAgentModels(selected.id, undefined, undefined, Date.now(), selectedEffectiveEngine)
+      : undefined
+  });
 
   // 默认选中第一个可用 Agent，避免首屏空白并确保搜索直达折叠区时节点已挂载
   useEffect(() => {
@@ -252,12 +273,21 @@ export function AgentsManagePanel({
     [draft.envEntries]
   );
   const extraModelsCount = (draft.extraModels ?? []).length;
+  const modelAvailability = useMemo(
+    () => evaluateAgentModelAvailability({
+      configuredModel: draft.model,
+      discovered: isNew ? undefined : selectedModelsQuery.data,
+      extraModels: draft.extraModels
+    }),
+    [draft.model, draft.extraModels, isNew, selectedModelsQuery.data]
+  );
 
   const patch = (partial: Partial<AgentFormDraft>) => {
     setDraft(current => ({ ...current, ...partial }));
     setDirty(true);
     setSaveMessage(undefined);
     setProbeResult(undefined);
+    if (save.isError) save.reset();
   };
   const resolveNewId = () => uniqueAgentId(draft.name, (agents.data ?? []).map(agent => agent.id));
 
@@ -302,11 +332,11 @@ export function AgentsManagePanel({
   const probe = useMutation({
     mutationFn: async () => {
       if (!dirty && !isNew && selected) {
-        const models = await api.agentModels(selected.id, undefined, true);
+        const models = await api.agentModels(selected.id, undefined, true, undefined, selectedEffectiveEngine);
         return { saved: selected, models, didSave: false };
       }
       const saved = await submitDraft();
-      const models = await api.agentModels(saved.id, undefined, true);
+      const models = await api.agentModels(saved.id, undefined, true, undefined, saved.engine ?? globalEngineId);
       return { saved, models, didSave: true };
     },
     onSuccess: ({ saved, models, didSave }) => {
@@ -334,7 +364,16 @@ export function AgentsManagePanel({
             `${prefixEn}this Agent reported no models${models.warning ? `; ${models.warning}` : '. It can still launch normally.'}`
           ));
       clearCachedAgentModels(saved.id);
-      void queryClient.invalidateQueries({ queryKey: ['agent-models', saved.id] });
+      const savedEffectiveEngine = saved.engine ?? globalEngineId;
+      if (!models.warning) {
+        writeCachedAgentModels(saved.id, undefined, models, undefined, Date.now(), savedEffectiveEngine);
+      }
+      const exactKey = agentModelsQueryKey(saved.id, undefined, undefined, savedEffectiveEngine);
+      queryClient.setQueryData(exactKey, models);
+      void queryClient.invalidateQueries({
+        queryKey: ['agent-models', saved.id],
+        refetchType: 'none'
+      });
     },
     onError: error => { setProbeOk(false); setProbeResult(error instanceof Error ? error.message : String(error)); }
   });
@@ -432,7 +471,6 @@ export function AgentsManagePanel({
   const builtins = sorted.filter(agent => agent.builtin);
   const customs = sorted.filter(agent => !agent.builtin);
   const envResetKey = `${isNew ? 'new' : selectedId ?? 'none'}:${resetSeq}`;
-  const globalEngineId = enginesQuery.data?.settings.defaultEngine ?? 'acpx';
   const globalEngineLabel = globalEngineId === 'herder' ? 'Herdr (Direct CLI)' : 'ACPX';
   const isCleanExisting = !dirty && !isNew && Boolean(selected);
 
@@ -498,6 +536,14 @@ export function AgentsManagePanel({
                     <ReadOnlyField label={L("工作目录", "Workspace")} value={selected!.cwd} mono hint={L("跟随会话", "Follow Session")}/>
                   </div>
                 </div>
+
+                <AgentDefaultModelField
+                  value={draft.model ?? ''}
+                  availability={modelAvailability}
+                  loading={selectedModelsQuery.isFetching}
+                  error={errorByField.get('model')}
+                  onChange={model => patch({ model })}
+                />
               </SettingsCard>
 
               {/* 执行引擎继承关系提示条 */}
@@ -592,6 +638,13 @@ export function AgentsManagePanel({
                 <div><span className={labelClass}>{L("启动参数（可选）", "Launch Args (Optional)")}</span><Input size="large" className="mt-1 font-mono text-[16px] sm:text-[12px]" value={draft.args ?? ''} placeholder={L("例如 acp 或 --acp（留空则不传参数）", "e.g., acp or --acp (optional)")} onChange={event => patch({ args: event.target.value })}/></div>
                 <KnownCliHintBanner hint={cliLaunchHint} rescanning={rescan.isPending} onRescan={() => rescan.mutate()} onApplySuggestion={next => patch(next)}/>
                 <div data-settings-field="agent-workspace"><span className={labelClass}>{L("工作目录（可选）", "Workspace (Optional)")}</span><Input size="large" className="mt-1 font-mono text-[16px] sm:text-[12px]" value={draft.cwd} placeholder={L("留空跟随会话", "Leave blank to follow session")} onChange={event => patch({ cwd: event.target.value })}/></div>
+                <AgentDefaultModelField
+                  value={draft.model ?? ''}
+                  availability={modelAvailability}
+                  loading={!isNew && selectedModelsQuery.isFetching}
+                  error={errorByField.get('model')}
+                  onChange={model => patch({ model })}
+                />
               </SettingsCard>
 
               {!isNew && selected && (
