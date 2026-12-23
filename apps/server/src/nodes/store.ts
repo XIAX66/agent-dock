@@ -26,6 +26,9 @@ export const NODES_SCHEMA = `
     token_hash TEXT,
     outbound_token TEXT,
     remote_instance_id TEXT,
+    bidirectional INTEGER NOT NULL DEFAULT 0,
+    mutual_access_token_id TEXT,
+    paired_by_access_token_id TEXT,
     capabilities_json TEXT,
     cached_sessions_json TEXT,
     tags_json TEXT NOT NULL DEFAULT '[]',
@@ -42,6 +45,7 @@ export const NODES_SCHEMA = `
     id TEXT PRIMARY KEY,
     token_hash TEXT NOT NULL UNIQUE,
     suggested_name TEXT,
+    bidirectional INTEGER NOT NULL DEFAULT 0,
     expires_at TEXT NOT NULL,
     used_at TEXT,
     used_by_node_id TEXT,
@@ -61,10 +65,15 @@ export const NODES_SCHEMA = `
   CREATE TABLE IF NOT EXISTS node_hub_links (
     id TEXT PRIMARY KEY,
     hub_url TEXT NOT NULL,
+    hub_name TEXT,
     node_id TEXT NOT NULL,
     node_name TEXT NOT NULL,
     node_token TEXT NOT NULL,
     hub_instance_id TEXT,
+    bidirectional INTEGER NOT NULL DEFAULT 0,
+    hub_capabilities_json TEXT,
+    hub_cached_sessions_json TEXT,
+    last_seen_at TEXT,
     revoked_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -97,6 +106,9 @@ export interface StoredNodeRecord {
   tokenHash?: string;
   outboundToken?: string;
   remoteInstanceId?: string;
+  bidirectional?: boolean;
+  mutualAccessTokenId?: string;
+  pairedByAccessTokenId?: string;
   capabilities?: NodeCapabilities;
   cachedSessions: NodeSessionSummary[];
   tags: string[];
@@ -110,6 +122,7 @@ export interface StoredNodeRecord {
 
 export interface StoredPairingRecord extends NodePairingRecord {
   tokenHash: string;
+  bidirectional: boolean;
 }
 
 export interface StoredAccessTokenRecord extends NodeAccessTokenRecord {
@@ -119,10 +132,15 @@ export interface StoredAccessTokenRecord extends NodeAccessTokenRecord {
 export interface StoredHubLinkRecord {
   id: string;
   hubUrl: string;
+  hubName?: string;
   nodeId: string;
   nodeName: string;
   nodeToken: string;
   hubInstanceId?: string;
+  bidirectional: boolean;
+  hubCapabilities?: NodeCapabilities;
+  hubCachedSessions: NodeSessionSummary[];
+  lastSeenAt?: string;
   revokedAt?: string;
   createdAt: string;
   updatedAt: string;
@@ -158,6 +176,9 @@ type RawNodeRow = {
   token_hash: string | null;
   outbound_token: string | null;
   remote_instance_id: string | null;
+  bidirectional?: number | null;
+  mutual_access_token_id?: string | null;
+  paired_by_access_token_id?: string | null;
   capabilities_json: string | null;
   cached_sessions_json: string | null;
   tags_json: string | null;
@@ -173,6 +194,7 @@ type RawPairingRow = {
   id: string;
   token_hash: string;
   suggested_name: string | null;
+  bidirectional?: number | null;
   expires_at: string;
   used_at: string | null;
   used_by_node_id: string | null;
@@ -193,10 +215,15 @@ type RawAccessTokenRow = {
 type RawHubLinkRow = {
   id: string;
   hub_url: string;
+  hub_name?: string | null;
   node_id: string;
   node_name: string;
   node_token: string;
   hub_instance_id: string | null;
+  bidirectional?: number | null;
+  hub_capabilities_json?: string | null;
+  hub_cached_sessions_json?: string | null;
+  last_seen_at?: string | null;
   revoked_at: string | null;
   created_at: string;
   updated_at: string;
@@ -233,6 +260,9 @@ function nodeFromRow(row: RawNodeRow): StoredNodeRecord {
     ...(row.token_hash ? { tokenHash: row.token_hash } : {}),
     ...(row.outbound_token ? { outboundToken: row.outbound_token } : {}),
     ...(row.remote_instance_id ? { remoteInstanceId: row.remote_instance_id } : {}),
+    ...(row.bidirectional === 1 ? { bidirectional: true } : {}),
+    ...(row.mutual_access_token_id ? { mutualAccessTokenId: row.mutual_access_token_id } : {}),
+    ...(row.paired_by_access_token_id ? { pairedByAccessTokenId: row.paired_by_access_token_id } : {}),
     ...(capabilities ? { capabilities } : {}),
     cachedSessions: Array.isArray(cachedSessions) ? cachedSessions : [],
     tags: Array.isArray(tags) ? tags : [],
@@ -250,6 +280,7 @@ function pairingFromRow(row: RawPairingRow): StoredPairingRecord {
     id: row.id,
     tokenHash: row.token_hash,
     suggestedName: row.suggested_name,
+    bidirectional: row.bidirectional === 1,
     expiresAt: row.expires_at,
     usedAt: row.used_at,
     usedByNodeId: row.used_by_node_id,
@@ -271,13 +302,20 @@ function accessTokenFromRow(row: RawAccessTokenRow): StoredAccessTokenRecord {
 }
 
 function hubLinkFromRow(row: RawHubLinkRow): StoredHubLinkRecord {
+  const hubCapabilities = parseJson<NodeCapabilities | undefined>(row.hub_capabilities_json, undefined);
+  const hubCachedSessions = parseJson<NodeSessionSummary[]>(row.hub_cached_sessions_json, []);
   return {
     id: row.id,
     hubUrl: row.hub_url,
+    ...(row.hub_name ? { hubName: row.hub_name } : {}),
     nodeId: row.node_id,
     nodeName: row.node_name,
     nodeToken: row.node_token,
     ...(row.hub_instance_id ? { hubInstanceId: row.hub_instance_id } : {}),
+    bidirectional: row.bidirectional === 1,
+    ...(hubCapabilities ? { hubCapabilities } : {}),
+    hubCachedSessions: Array.isArray(hubCachedSessions) ? hubCachedSessions : [],
+    ...(row.last_seen_at ? { lastSeenAt: row.last_seen_at } : {}),
     ...(row.revoked_at ? { revokedAt: row.revoked_at } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at
@@ -298,6 +336,7 @@ export class NodeStore {
     this.sqlite = openDatabase(filename);
     this.sqlite.pragma('journal_mode = WAL');
     this.sqlite.exec(NODES_SCHEMA);
+    this.migrateColumns();
     if (filename !== ':memory:' && process.platform !== 'win32' && existsSync(filename)) {
       try {
         chmodSync(filename, 0o600);
@@ -305,6 +344,25 @@ export class NodeStore {
         /* best-effort file permission hardening */
       }
     }
+  }
+
+  private ensureColumn(table: string, column: string, definition: string): void {
+    const cols = this.sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!cols.some(item => item.name === column)) {
+      this.sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  }
+
+  private migrateColumns(): void {
+    this.ensureColumn('nodes', 'bidirectional', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('nodes', 'mutual_access_token_id', 'TEXT');
+    this.ensureColumn('nodes', 'paired_by_access_token_id', 'TEXT');
+    this.ensureColumn('node_pairings', 'bidirectional', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('node_hub_links', 'hub_name', 'TEXT');
+    this.ensureColumn('node_hub_links', 'bidirectional', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('node_hub_links', 'hub_capabilities_json', 'TEXT');
+    this.ensureColumn('node_hub_links', 'hub_cached_sessions_json', 'TEXT');
+    this.ensureColumn('node_hub_links', 'last_seen_at', 'TEXT');
   }
 
   close(): void {
@@ -359,6 +417,9 @@ export class NodeStore {
     tokenHash?: string;
     outboundToken?: string;
     remoteInstanceId?: string;
+    bidirectional?: boolean;
+    mutualAccessTokenId?: string;
+    pairedByAccessTokenId?: string;
     capabilities?: NodeCapabilities;
     cachedSessions?: NodeSessionSummary[];
     tags?: string[];
@@ -374,6 +435,9 @@ export class NodeStore {
       ...(input.tokenHash ? { tokenHash: input.tokenHash } : {}),
       ...(input.outboundToken ? { outboundToken: input.outboundToken } : {}),
       ...(input.remoteInstanceId ? { remoteInstanceId: input.remoteInstanceId } : {}),
+      ...(input.bidirectional ? { bidirectional: true } : {}),
+      ...(input.mutualAccessTokenId ? { mutualAccessTokenId: input.mutualAccessTokenId } : {}),
+      ...(input.pairedByAccessTokenId ? { pairedByAccessTokenId: input.pairedByAccessTokenId } : {}),
       ...(input.capabilities ? { capabilities: input.capabilities } : {}),
       cachedSessions: input.cachedSessions ?? [],
       tags: input.tags ?? [],
@@ -391,10 +455,12 @@ export class NodeStore {
     this.sqlite.prepare(`
       INSERT INTO nodes (
         id, name, transport, url, token_hash, outbound_token, remote_instance_id,
+        bidirectional, mutual_access_token_id, paired_by_access_token_id,
         capabilities_json, cached_sessions_json, tags_json,
         last_seen_at, connected_at, last_error, revoked_at, created_at, updated_at
       ) VALUES (
         @id, @name, @transport, @url, @tokenHash, @outboundToken, @remoteInstanceId,
+        @bidirectional, @mutualAccessTokenId, @pairedByAccessTokenId,
         @capabilitiesJson, @cachedSessionsJson, @tagsJson,
         @lastSeenAt, @connectedAt, @lastError, @revokedAt, @createdAt, @updatedAt
       )
@@ -405,6 +471,9 @@ export class NodeStore {
         token_hash = excluded.token_hash,
         outbound_token = excluded.outbound_token,
         remote_instance_id = excluded.remote_instance_id,
+        bidirectional = excluded.bidirectional,
+        mutual_access_token_id = excluded.mutual_access_token_id,
+        paired_by_access_token_id = excluded.paired_by_access_token_id,
         capabilities_json = excluded.capabilities_json,
         cached_sessions_json = excluded.cached_sessions_json,
         tags_json = excluded.tags_json,
@@ -421,6 +490,9 @@ export class NodeStore {
       tokenHash: node.tokenHash ?? null,
       outboundToken: node.outboundToken ?? null,
       remoteInstanceId: node.remoteInstanceId ?? null,
+      bidirectional: node.bidirectional ? 1 : 0,
+      mutualAccessTokenId: node.mutualAccessTokenId ?? null,
+      pairedByAccessTokenId: node.pairedByAccessTokenId ?? null,
       capabilitiesJson: node.capabilities ? JSON.stringify(node.capabilities) : null,
       cachedSessionsJson: JSON.stringify(node.cachedSessions ?? []),
       tagsJson: JSON.stringify(node.tags ?? []),
@@ -431,6 +503,19 @@ export class NodeStore {
       createdAt: node.createdAt,
       updatedAt: node.updatedAt
     });
+  }
+
+  findNodesByPairedAccessTokenId(accessTokenId: string): StoredNodeRecord[] {
+    return (this.sqlite.prepare('SELECT * FROM nodes WHERE paired_by_access_token_id = ?').all(accessTokenId) as RawNodeRow[]).map(nodeFromRow);
+  }
+
+  findNodeByRemoteInstanceId(instanceId: string, transport?: NodeTransportMode): StoredNodeRecord | undefined {
+    const key = instanceId.trim();
+    if (!key) return undefined;
+    const row = transport
+      ? this.sqlite.prepare('SELECT * FROM nodes WHERE remote_instance_id = ? AND transport = ? AND revoked_at IS NULL LIMIT 1').get(key, transport) as RawNodeRow | undefined
+      : this.sqlite.prepare('SELECT * FROM nodes WHERE remote_instance_id = ? AND revoked_at IS NULL LIMIT 1').get(key) as RawNodeRow | undefined;
+    return row ? nodeFromRow(row) : undefined;
   }
 
   updateNodeMetadata(id: string, patch: {
@@ -469,11 +554,12 @@ export class NodeStore {
 
   // ---- pairings ----
 
-  createPairing(input: { tokenHash: string; suggestedName?: string; expiresAt: string }): StoredPairingRecord {
+  createPairing(input: { tokenHash: string; suggestedName?: string; bidirectional?: boolean; expiresAt: string }): StoredPairingRecord {
     const record: StoredPairingRecord = {
       id: makeId('pair'),
       tokenHash: input.tokenHash,
       suggestedName: input.suggestedName ?? null,
+      bidirectional: input.bidirectional === true,
       expiresAt: input.expiresAt,
       usedAt: null,
       usedByNodeId: null,
@@ -481,9 +567,9 @@ export class NodeStore {
       createdAt: now()
     };
     this.sqlite.prepare(`
-      INSERT INTO node_pairings (id, token_hash, suggested_name, expires_at, used_at, used_by_node_id, revoked_at, created_at)
-      VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?)
-    `).run(record.id, record.tokenHash, record.suggestedName, record.expiresAt, record.createdAt);
+      INSERT INTO node_pairings (id, token_hash, suggested_name, bidirectional, expires_at, used_at, used_by_node_id, revoked_at, created_at)
+      VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?)
+    `).run(record.id, record.tokenHash, record.suggestedName, record.bidirectional ? 1 : 0, record.expiresAt, record.createdAt);
     return record;
   }
 
@@ -572,10 +658,15 @@ export class NodeStore {
   saveHubLink(input: {
     id?: string;
     hubUrl: string;
+    hubName?: string;
     nodeId: string;
     nodeName: string;
     nodeToken: string;
     hubInstanceId?: string;
+    bidirectional?: boolean;
+    hubCapabilities?: NodeCapabilities;
+    hubCachedSessions?: NodeSessionSummary[];
+    lastSeenAt?: string;
   }): StoredHubLinkRecord {
     const stamp = now();
     // 同一 hubUrl 重复 join 时平滑替换旧连接，避免留下僵尸配置
@@ -585,26 +676,88 @@ export class NodeStore {
     const record: StoredHubLinkRecord = {
       id: existing?.id ?? input.id ?? makeId('hlink'),
       hubUrl: input.hubUrl,
+      ...(input.hubName ?? existing?.hubName ? { hubName: input.hubName ?? existing?.hubName } : {}),
       nodeId: input.nodeId,
       nodeName: input.nodeName,
       nodeToken: input.nodeToken,
       ...(input.hubInstanceId ? { hubInstanceId: input.hubInstanceId } : {}),
+      bidirectional: input.bidirectional === true,
+      ...(input.hubCapabilities ?? existing?.hubCapabilities ? { hubCapabilities: input.hubCapabilities ?? existing?.hubCapabilities } : {}),
+      hubCachedSessions: input.hubCachedSessions ?? existing?.hubCachedSessions ?? [],
+      ...(input.lastSeenAt ? { lastSeenAt: input.lastSeenAt } : existing?.lastSeenAt ? { lastSeenAt: existing.lastSeenAt } : {}),
       createdAt: existing?.createdAt ?? stamp,
       updatedAt: stamp
     };
     this.sqlite.prepare(`
-      INSERT INTO node_hub_links (id, hub_url, node_id, node_name, node_token, hub_instance_id, revoked_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
+      INSERT INTO node_hub_links (
+        id, hub_url, hub_name, node_id, node_name, node_token, hub_instance_id,
+        bidirectional, hub_capabilities_json, hub_cached_sessions_json, last_seen_at,
+        revoked_at, created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         hub_url = excluded.hub_url,
+        hub_name = excluded.hub_name,
         node_id = excluded.node_id,
         node_name = excluded.node_name,
         node_token = excluded.node_token,
         hub_instance_id = excluded.hub_instance_id,
+        bidirectional = excluded.bidirectional,
+        hub_capabilities_json = excluded.hub_capabilities_json,
+        hub_cached_sessions_json = excluded.hub_cached_sessions_json,
+        last_seen_at = excluded.last_seen_at,
         revoked_at = NULL,
         updated_at = excluded.updated_at
-    `).run(record.id, record.hubUrl, record.nodeId, record.nodeName, record.nodeToken, record.hubInstanceId ?? null, record.createdAt, record.updatedAt);
+    `).run(
+      record.id,
+      record.hubUrl,
+      record.hubName ?? null,
+      record.nodeId,
+      record.nodeName,
+      record.nodeToken,
+      record.hubInstanceId ?? null,
+      record.bidirectional ? 1 : 0,
+      record.hubCapabilities ? JSON.stringify(record.hubCapabilities) : null,
+      JSON.stringify(record.hubCachedSessions ?? []),
+      record.lastSeenAt ?? null,
+      record.createdAt,
+      record.updatedAt
+    );
     return record;
+  }
+
+  updateHubLinkMetadata(id: string, patch: {
+    hubName?: string;
+    hubInstanceId?: string;
+    bidirectional?: boolean;
+    hubCapabilities?: NodeCapabilities;
+    hubCachedSessions?: NodeSessionSummary[];
+    lastSeenAt?: string;
+  }): StoredHubLinkRecord | undefined {
+    const existing = this.getHubLink(id);
+    if (!existing) return undefined;
+    const stamp = now();
+    const hubName = patch.hubName !== undefined ? patch.hubName : existing.hubName;
+    const hubInstanceId = patch.hubInstanceId !== undefined ? patch.hubInstanceId : existing.hubInstanceId;
+    const bidirectional = patch.bidirectional !== undefined ? patch.bidirectional : existing.bidirectional;
+    const hubCapabilities = patch.hubCapabilities !== undefined ? patch.hubCapabilities : existing.hubCapabilities;
+    const hubCachedSessions = patch.hubCachedSessions !== undefined ? patch.hubCachedSessions : existing.hubCachedSessions;
+    const lastSeenAt = patch.lastSeenAt !== undefined ? patch.lastSeenAt : existing.lastSeenAt;
+    this.sqlite.prepare(`
+      UPDATE node_hub_links
+      SET hub_name = ?, hub_instance_id = ?, bidirectional = ?, hub_capabilities_json = ?, hub_cached_sessions_json = ?, last_seen_at = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      hubName ?? null,
+      hubInstanceId ?? null,
+      bidirectional ? 1 : 0,
+      hubCapabilities ? JSON.stringify(hubCapabilities) : null,
+      JSON.stringify(hubCachedSessions ?? []),
+      lastSeenAt ?? null,
+      stamp,
+      id
+    );
+    return this.getHubLink(id);
   }
 
   markHubLinkRevoked(id: string): void {

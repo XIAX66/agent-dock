@@ -124,7 +124,9 @@ import type {
   NodeAgentSummary,
   NodeCapabilities,
   NodeDescriptor,
+  NodeInboundPeer,
   NodeLanAddressCandidate,
+  NodeMutualDirectResult,
   NodePairingInfo,
   NodePairingRecord,
   NodeSelfIdentity,
@@ -265,7 +267,9 @@ export type {
   NodeAgentSummary,
   NodeCapabilities,
   NodeDescriptor,
+  NodeInboundPeer,
   NodeLanAddressCandidate,
+  NodeMutualDirectResult,
   NodePairingInfo,
   NodePairingRecord,
   NodeSelfIdentity,
@@ -2607,14 +2611,14 @@ export const api = {
     return json<AggregatedSessionsResponse>(`/api/nodes/sessions${suffix ? `?${suffix}` : ''}`, undefined, true);
   },
   nodesAgents: () => json<{ nodes: NodeAgentsEntry[] }>('/api/nodes/agents', undefined, true),
-  createNodePairing: (body: { name?: string; ttlMinutes?: number; hubUrl?: string } = {}) =>
+  createNodePairing: (body: { name?: string; ttlMinutes?: number; hubUrl?: string; bidirectional?: boolean } = {}) =>
     json<NodePairingInfo>('/api/nodes/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   nodePairings: () => json<{ pairings: NodePairingRecord[] }>('/api/nodes/pairings', undefined, true),
   revokeNodePairing: (pairId: string) =>
     json<{ revoked: boolean; pairId: string }>(`/api/nodes/pairings/${encodeURIComponent(pairId)}`, { method: 'DELETE' }),
-  addDirectNode: (body: { url: string; token: string; name?: string; tags?: string[] }) =>
-    json<{ node: NodeDescriptor }>('/api/nodes/direct', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
-  updateNode: (nodeId: string, body: { name?: string; tags?: string[] }) =>
+  addDirectNode: (body: { url: string; token: string; name?: string; tags?: string[]; mutual?: boolean; selfUrl?: string }) =>
+    json<{ node: NodeDescriptor; mutual?: NodeMutualDirectResult }>('/api/nodes/direct', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  updateNode: (nodeId: string, body: { name?: string; tags?: string[]; bidirectional?: boolean }) =>
     json<{ node: NodeDescriptor }>(`/api/nodes/${encodeURIComponent(nodeId)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   testNode: (nodeId: string) =>
     json<NodeTestResult>(`/api/nodes/${encodeURIComponent(nodeId)}/test`, { method: 'POST' }),
@@ -2622,13 +2626,14 @@ export const api = {
     json<{ ok: boolean; node: NodeDescriptor }>(`/api/nodes/${encodeURIComponent(nodeId)}/revoke`, { method: 'POST' }),
   removeNode: (nodeId: string) =>
     json<{ removed: boolean; id: string }>(`/api/nodes/${encodeURIComponent(nodeId)}`, { method: 'DELETE' }),
+  nodeInboundPeers: () => json<{ peers: NodeInboundPeer[] }>('/api/nodes/inbound-peers', undefined, true),
   nodeAccessTokens: () => json<{ tokens: NodeAccessTokenRecord[] }>('/api/nodes/access-tokens', undefined, true),
   createNodeAccessToken: (body: { name?: string } = {}) =>
     json<NodeAccessTokenCreated>('/api/nodes/access-tokens', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   revokeNodeAccessToken: (id: string) =>
     json<{ revoked: boolean; id: string }>(`/api/nodes/access-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   nodeHubLinks: () => json<{ links: SpokeHubLinkStatus[] }>('/api/nodes/hub-links', undefined, true),
-  joinNodeHub: (body: { hubUrl: string; pairToken: string; name?: string }) =>
+  joinNodeHub: (body: { hubUrl: string; pairToken: string; name?: string; bidirectional?: boolean }) =>
     json<{ link: SpokeHubLinkStatus }>('/api/nodes/hub-links/join', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   leaveNodeHub: (body: { target?: string; all?: boolean } = {}) =>
     json<{ removed: number; links: SpokeHubLinkStatus[] }>('/api/nodes/hub-links/leave', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })

@@ -11,7 +11,7 @@ import {
   type StewardApplyProposalInput,
   type WorkstreamView
 } from '@agent-dock/agent-dock-shared';
-import type { Agent, LarkBotConfig, NodeDescriptor, Session } from '../api';
+import type { Agent, LarkBotConfig, NodeDescriptor, NodeSelfIdentity, Session } from '../api';
 import type { SidebarListSectionKey, SidebarSectionCollapseState } from '../session-list-sections';
 import type { ComposerEditorHandle } from '../ComposerEditor';
 import { SessionPane } from '../SessionPane';
@@ -40,7 +40,7 @@ import { MobileSettingsPage } from './MobileSettingsPage';
 import { MobileNodesPage } from './MobileNodesPage';
 import { MobileLongPressMenu, type MobileLongPressPayload } from './MobileLongPressMenu';
 import { isRemoteNodeId } from '../nodes/node-routing';
-import { summarizeRemoteNodes } from '../nodes/node-onboarding';
+import { summarizeNodeConnections } from '../nodes/node-onboarding';
 import { MobileTableViewer } from './MobileTableViewer';
 import { MobileToast, type MobileToastState } from './MobileToast';
 import { SheetHost } from './SheetHost';
@@ -98,6 +98,7 @@ export interface PhoneShellProps {
   onSideChat(source: Session, options?: { initialPrompt?: string; fromBtw?: boolean }): Promise<void> | void;
   draftTextareaRef: RefObject<ComposerEditorHandle | null>;
   nodes?: NodeDescriptor[];
+  nodesSelf?: NodeSelfIdentity;
   nodeFilter?: string;
   onNodeFilterChange?(next: string): void;
   defaultNodeId?: string;
@@ -153,6 +154,7 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
     onSideChat,
     draftTextareaRef,
     nodes,
+    nodesSelf,
     nodeFilter = 'all',
     onNodeFilterChange,
     defaultNodeId,
@@ -727,14 +729,16 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
           )}
 
           {topPush.kind === 'settings' && (() => {
-            const nodeSummary = summarizeRemoteNodes(nodes ?? []);
+            const nodeSummary = summarizeNodeConnections(nodes ?? [], nodesSelf);
             return (
               <MobileSettingsPage
                 archivedCount={archivedCount}
                 outputPluginsEnabledCount={outputPluginsEnabledCount}
                 larkConnected={larkConnected}
                 remoteNodeCount={nodeSummary.remote.length}
-                onlineRemoteNodeCount={nodeSummary.onlineCount}
+                onlineRemoteNodeCount={nodeSummary.onlineRemoteCount}
+                inboundControllerCount={nodeSummary.inboundControllerCount}
+                onlineInboundControllerCount={nodeSummary.onlineInboundControllerCount}
                 onOpenNodes={() => pushPage({ kind: 'nodes' })}
                 onBack={popPage}
               />

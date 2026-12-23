@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Switch } from 'antd';
 import {
   Activity,
   AlertTriangle,
+  ArrowLeftRight,
   ArrowUpRight,
   Ban,
   Check,
@@ -14,6 +16,7 @@ import {
   Link2,
   Network,
   Plus,
+  Radio,
   RefreshCw,
   Sparkles,
   Trash2,
@@ -34,13 +37,14 @@ import { useBi, useLocale } from './i18n';
 import { Spinner } from './Loaders';
 import {
   formatLanCandidateTag,
+  formatNodeHeartbeatTime,
   formatNodeLatency,
   formatPlatformLabel,
   getLanCandidates,
   isLoopbackNodeUrl,
   readOnboardingDismissed,
   resolveDirectAddCommand,
-  summarizeRemoteNodes,
+  summarizeNodeConnections,
   writeOnboardingDismissed,
   type NodeWizardScenario
 } from './nodes/node-onboarding';
@@ -107,12 +111,15 @@ export function NodesSettingsPanel({
   const [scenario, setScenario] = useState<NodeWizardScenario>('lan_direct');
   const [pairName, setPairName] = useState('');
   const [pairHubUrl, setPairHubUrl] = useState(() => (typeof window !== 'undefined' ? window.location.origin : ''));
+  const [pairBidirectional, setPairBidirectional] = useState(false);
   const [latestPairing, setLatestPairing] = useState<NodePairingInfo | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [directUrl, setDirectUrl] = useState('');
   const [directToken, setDirectToken] = useState('');
   const [directName, setDirectName] = useState('');
+  const [directMutual, setDirectMutual] = useState(false);
+  const [directSelfUrl, setDirectSelfUrl] = useState('');
   const [showDirectToken, setShowDirectToken] = useState(false);
 
   const [tokenLabel, setTokenLabel] = useState('');
@@ -122,9 +129,11 @@ export function NodesSettingsPanel({
   const [joinHubUrl, setJoinHubUrl] = useState('');
   const [joinPairToken, setJoinPairToken] = useState('');
   const [joinName, setJoinName] = useState('');
+  const [joinBidirectional, setJoinBidirectional] = useState(false);
 
-  const [confirmAction, setConfirmAction] = useState<{ kind: 'revoke' | 'remove'; nodeId: string } | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{ kind: 'revoke' | 'remove' | 'leave-hub' | 'revoke-token'; nodeId: string } | null>(null);
   const [testingNodeId, setTestingNodeId] = useState<string | null>(null);
+  const [togglingBiNodeId, setTogglingBiNodeId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const [guideDismissed, setGuideDismissed] = useState<boolean>(() => readOnboardingDismissed());
 
@@ -177,7 +186,8 @@ export function NodesSettingsPanel({
   const createPairMutation = useMutation({
     mutationFn: () => api.createNodePairing({
       ...(pairName.trim() ? { name: pairName.trim() } : {}),
-      ...(pairHubUrl.trim() ? { hubUrl: pairHubUrl.trim() } : {})
+      ...(pairHubUrl.trim() ? { hubUrl: pairHubUrl.trim() } : {}),
+      ...(pairBidirectional ? { bidirectional: true } : {})
     }),
     onSuccess: info => {
       setLatestPairing(info);
@@ -200,19 +210,55 @@ export function NodesSettingsPanel({
     mutationFn: () => api.addDirectNode({
       url: directUrl.trim(),
       token: directToken.trim(),
-      ...(directName.trim() ? { name: directName.trim() } : {})
+      ...(directName.trim() ? { name: directName.trim() } : {}),
+      ...(directMutual ? { mutual: true } : {}),
+      ...(directMutual && directSelfUrl.trim() ? { selfUrl: directSelfUrl.trim() } : {})
     }),
-    onSuccess: ({ node }) => {
+    onSuccess: ({ node, mutual }) => {
       setDirectUrl('');
       setDirectToken('');
       setDirectName('');
-      setFeedback({
-        tone: 'ok',
-        text: L(`已添加直连节点「${node.name}」`, `Added direct node "${node.name}"`)
-      });
+      setDirectSelfUrl('');
+      if (mutual?.requested) {
+        setFeedback({
+          tone: mutual.registered ? 'ok' : 'error',
+          text: mutual.registered
+            ? L(`已添加双向直连节点「${node.name}」，对端已同步反向注册`, `Added mutual direct node "${node.name}"; peer registered back`)
+            : L(
+              `已添加直连节点「${node.name}」，但反向注册未完成：${mutual.error ?? '对端无法回连本机'}`,
+              `Added direct node "${node.name}", but reverse registration failed: ${mutual.error ?? 'peer could not reach this host'}`
+            )
+        });
+      } else {
+        setFeedback({
+          tone: 'ok',
+          text: L(`已添加直连节点「${node.name}」`, `Added direct node "${node.name}"`)
+        });
+      }
       invalidateAll();
     },
     onError: error => setFeedback({ tone: 'error', text: error instanceof Error ? error.message : String(error) })
+  });
+
+  const toggleBidirectionalMutation = useMutation({
+    mutationFn: async ({ nodeId, bidirectional }: { nodeId: string; bidirectional: boolean }) => {
+      setTogglingBiNodeId(nodeId);
+      return await api.updateNode(nodeId, { bidirectional });
+    },
+    onSuccess: ({ node }) => {
+      setTogglingBiNodeId(null);
+      setFeedback({
+        tone: 'ok',
+        text: node.bidirectional
+          ? L(`已为「${node.name}」开启双向隧道互通，对端可反向查看并派活`, `Enabled bidirectional tunnel for "${node.name}"`)
+          : L(`已关闭「${node.name}」的双向互通授权并终止在途反向流`, `Disabled bidirectional access for "${node.name}" and closed reverse streams`)
+      });
+      invalidateAll();
+    },
+    onError: error => {
+      setTogglingBiNodeId(null);
+      setFeedback({ tone: 'error', text: error instanceof Error ? error.message : String(error) });
+    }
   });
 
   const testNodeMutation = useMutation({
@@ -284,7 +330,11 @@ export function NodesSettingsPanel({
 
   const revokeAccessTokenMutation = useMutation({
     mutationFn: (id: string) => api.revokeNodeAccessToken(id),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: NODE_ACCESS_TOKENS_QUERY_KEY }),
+    onSuccess: () => {
+      setConfirmAction(null);
+      setFeedback({ tone: 'ok', text: L('已吊销直连访问密钥并清理关联入站连接', 'Revoked access token and cleared associated inbound peer') });
+      invalidateAll();
+    },
     onError: error => setFeedback({ tone: 'error', text: error instanceof Error ? error.message : String(error) })
   });
 
@@ -292,15 +342,22 @@ export function NodesSettingsPanel({
     mutationFn: () => api.joinNodeHub({
       hubUrl: joinHubUrl.trim(),
       pairToken: joinPairToken.trim(),
-      ...(joinName.trim() ? { name: joinName.trim() } : {})
+      ...(joinName.trim() ? { name: joinName.trim() } : {}),
+      ...(joinBidirectional ? { bidirectional: true } : {})
     }),
     onSuccess: ({ link }) => {
       setJoinHubUrl('');
       setJoinPairToken('');
       setJoinName('');
+      setJoinBidirectional(false);
       setFeedback({
         tone: 'ok',
-        text: L(`已连入 Hub（${link.hubUrl}），daemon 重启后会自动重连`, `Joined Hub (${link.hubUrl}); auto-reconnects after daemon restart`)
+        text: link.bidirectional
+          ? L(
+            `已双向连入 Hub（${link.hubName ?? link.hubUrl}），现已在节点清单可见并支持反向派活`,
+            `Joined Hub (${link.hubName ?? link.hubUrl}) with bidirectional access enabled`
+          )
+          : L(`已连入 Hub（${link.hubUrl}），daemon 重启后会自动重连`, `Joined Hub (${link.hubUrl}); auto-reconnects after daemon restart`)
       });
       invalidateAll();
     },
@@ -310,6 +367,7 @@ export function NodesSettingsPanel({
   const leaveHubMutation = useMutation({
     mutationFn: (target: string) => api.leaveNodeHub({ target }),
     onSuccess: () => {
+      setConfirmAction(null);
       setFeedback({ tone: 'ok', text: L('已退出 Hub 隧道并清理本地凭据', 'Left Hub tunnel and removed saved credentials') });
       invalidateAll();
     },
@@ -318,7 +376,18 @@ export function NodesSettingsPanel({
 
   const self = nodesQuery.data?.self;
   const nodes = nodesQuery.data?.nodes ?? [];
-  const { remote: remoteNodes, onlineCount: onlineRemoteCount } = useMemo(() => summarizeRemoteNodes(nodes), [nodes]);
+  const hubLinks = hubLinksQuery.data?.links ?? self?.hubLinks ?? [];
+  const connectionSummary = useMemo(
+    () => summarizeNodeConnections(nodes, self, hubLinksQuery.data?.links),
+    [hubLinksQuery.data?.links, nodes, self]
+  );
+  const remoteNodes = connectionSummary.remote;
+  const onlineRemoteCount = connectionSummary.onlineRemoteCount;
+  const inboundPeers = connectionSummary.inboundPeers;
+  const remoteInstanceIds = useMemo(
+    () => new Set(remoteNodes.map(n => n.remoteInstanceId).filter((id): id is string => Boolean(id))),
+    [remoteNodes]
+  );
   const lanCandidates = useMemo(() => getLanCandidates(self), [self]);
   const activeSelfUrl = selectedSelfUrl || self?.recommendedDirectUrl || lanCandidates[0]?.url || '';
   const pairUrlIsLoopback = useMemo(() => isLoopbackNodeUrl(pairHubUrl), [pairHubUrl]);
@@ -330,7 +399,6 @@ export function NodesSettingsPanel({
   );
   const accessTokens = tokensQuery.data?.tokens ?? [];
   const activeTokenCount = accessTokens.filter(item => !item.revokedAt).length;
-  const hubLinks = hubLinksQuery.data?.links ?? [];
 
   const createdDirectSummary = useMemo(() => {
     if (!latestAccessToken) return null;
@@ -362,6 +430,8 @@ export function NodesSettingsPanel({
     const parts: string[] = [];
     if (node.isLocal) {
       parts.push(L('当前主机', 'This host'));
+    } else if (node.hubLinkId) {
+      parts.push(L('双向隧道 Hub', 'Bidirectional Hub Tunnel'));
     } else {
       parts.push(node.transport === 'tunnel' ? L('反向穿透', 'Reverse Tunnel') : L('直连', 'Direct'));
     }
@@ -448,14 +518,28 @@ export function NodesSettingsPanel({
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-0.5 text-[11.5px] font-medium tabular-nums text-zinc-600">
+            <span
+              data-testid="nodes-summary-pill"
+              className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-0.5 text-[11.5px] font-medium tabular-nums text-zinc-600"
+            >
               <i
                 aria-hidden="true"
-                className={`h-1.5 w-1.5 rounded-full ${onlineRemoteCount > 0 ? 'bg-emerald-500' : 'bg-zinc-400'}`}
+                className={`h-1.5 w-1.5 rounded-full ${
+                  remoteNodes.length > 0
+                    ? (onlineRemoteCount > 0 ? 'bg-emerald-500' : 'bg-zinc-400')
+                    : connectionSummary.onlineInboundControllerCount > 0
+                      ? 'bg-emerald-500'
+                      : 'bg-zinc-400'
+                }`}
               />
-              {remoteNodes.length === 0
-                ? L('仅本机', 'Local only')
-                : L(`远端 ${onlineRemoteCount}/${remoteNodes.length} 在线`, `${onlineRemoteCount}/${remoteNodes.length} remote online`)}
+              {remoteNodes.length > 0
+                ? L(`远端 ${onlineRemoteCount}/${remoteNodes.length} 在线`, `${onlineRemoteCount}/${remoteNodes.length} remote online`)
+                : connectionSummary.inboundControllerCount > 0
+                  ? L(
+                    `控制端 ${connectionSummary.onlineInboundControllerCount}/${connectionSummary.inboundControllerCount} 在线`,
+                    `${connectionSummary.onlineInboundControllerCount}/${connectionSummary.inboundControllerCount} hubs online`
+                  )
+                  : L('仅本机', 'Local only')}
             </span>
             <HoverTooltip content={L('刷新节点状态', 'Refresh node status')}>
               <button
@@ -481,8 +565,11 @@ export function NodesSettingsPanel({
           ) : (
             nodes.map(node => {
               const isTesting = testingNodeId === node.id;
+              const isProjectedHub = Boolean(node.hubLinkId);
+              const isHubTunnelSpoke = !node.isLocal && node.transport === 'tunnel' && !isProjectedHub;
               const confirmingRevoke = confirmAction?.kind === 'revoke' && confirmAction.nodeId === node.id;
               const confirmingRemove = confirmAction?.kind === 'remove' && confirmAction.nodeId === node.id;
+              const confirmingLeave = confirmAction?.kind === 'leave-hub' && confirmAction.nodeId === node.id;
               const dotClass = node.isLocal || node.status === 'online'
                 ? 'bg-emerald-500'
                 : node.status === 'connecting'
@@ -496,6 +583,7 @@ export function NodesSettingsPanel({
                   key={node.id}
                   data-testid={`node-row-${node.id}`}
                   data-node-status={node.status}
+                  data-node-bidirectional={node.bidirectional ? 'true' : undefined}
                   className="flex flex-col gap-2.5 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
                 >
                   <div className="min-w-0 flex-1">
@@ -505,6 +593,24 @@ export function NodesSettingsPanel({
                       <span className="rounded-md bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600">
                         {node.isLocal ? L('本机', 'Local') : statusLabel(node.status)}
                       </span>
+                      {isProjectedHub && (
+                        <SettingsStatusPill tone="accent" size="xs">
+                          <ArrowLeftRight size={10} aria-hidden="true"/>
+                          <span>{L('双向 Hub', 'Bidirectional Hub')}</span>
+                        </SettingsStatusPill>
+                      )}
+                      {isHubTunnelSpoke && node.bidirectional && (
+                        <SettingsStatusPill tone="info" size="xs">
+                          <ArrowLeftRight size={10} aria-hidden="true"/>
+                          <span>{L('双向互通', 'Bidirectional')}</span>
+                        </SettingsStatusPill>
+                      )}
+                      {!node.isLocal && node.transport === 'direct' && node.tags?.includes('mutual') && (
+                        <SettingsStatusPill tone="neutral" size="xs">
+                          <ArrowLeftRight size={10} aria-hidden="true"/>
+                          <span>{L('双向直连', 'Mutual Direct')}</span>
+                        </SettingsStatusPill>
+                      )}
                       {node.isLocal && self?.recommendedDirectUrl && (
                         <span className="truncate font-mono text-[11px] text-zinc-400">
                           {self.recommendedDirectUrl}
@@ -524,6 +630,27 @@ export function NodesSettingsPanel({
 
                   {!node.isLocal && (
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5 pl-4 sm:pl-0">
+                      {isHubTunnelSpoke && node.status !== 'revoked' && (
+                        <HoverTooltip
+                          content={L(
+                            '开启后该 Spoke 可复用同一条 WSS 隧道反向查看并向本机派活；关闭后立即切断所有在途反向流',
+                            'Allow this Spoke to reuse the same WSS tunnel for reverse queries and dispatch; disabling immediately terminates reverse streams'
+                          )}
+                        >
+                          <div className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-zinc-200 bg-canvas px-2 text-[11.5px] text-zinc-600">
+                            <span>{L('双向', '2-way')}</span>
+                            <Switch
+                              size="small"
+                              data-testid={`node-bidirectional-switch-${node.id}`}
+                              checked={Boolean(node.bidirectional)}
+                              loading={togglingBiNodeId === node.id}
+                              aria-label={L(`切换节点「${node.name}」双向互通授权`, `Toggle bidirectional access for ${node.name}`)}
+                              onChange={checked => toggleBidirectionalMutation.mutate({ nodeId: node.id, bidirectional: checked })}
+                            />
+                          </div>
+                        </HoverTooltip>
+                      )}
+
                       <button
                         type="button"
                         data-testid={`node-test-${node.id}`}
@@ -549,43 +676,65 @@ export function NodesSettingsPanel({
                         </HoverTooltip>
                       )}
 
-                      {node.status !== 'revoked' && (
+                      {isProjectedHub ? (
                         <button
                           type="button"
-                          data-testid={`node-revoke-${node.id}`}
-                          disabled={revokeNodeMutation.isPending}
+                          data-testid={`node-leave-hub-${node.id}`}
+                          disabled={leaveHubMutation.isPending}
                           onClick={() => {
-                            if (confirmingRevoke) revokeNodeMutation.mutate(node.id);
-                            else setConfirmAction({ kind: 'revoke', nodeId: node.id });
+                            if (confirmingLeave) leaveHubMutation.mutate(node.hubLinkId!);
+                            else setConfirmAction({ kind: 'leave-hub', nodeId: node.id });
                           }}
                           className={`ui-press inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[12px] font-medium transition-colors disabled:opacity-45 ${
-                            confirmingRevoke
-                              ? 'ui-attn-soft ui-attn-text border-amber-300'
-                              : 'border-zinc-200 bg-canvas text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
+                            confirmingLeave
+                              ? 'border-red-300 bg-red-50 text-red-700'
+                              : 'border-zinc-200 bg-canvas text-zinc-600 hover:border-red-200 hover:bg-red-50/50 hover:text-red-700'
                           }`}
                         >
-                          <Ban size={12}/>
-                          <span>{confirmingRevoke ? L('确认吊销？', 'Confirm?') : L('吊销', 'Revoke')}</span>
+                          <Unlink size={12}/>
+                          <span>{confirmingLeave ? L('确认退出？', 'Confirm?') : L('退出隧道', 'Leave')}</span>
                         </button>
-                      )}
+                      ) : (
+                        <>
+                          {node.status !== 'revoked' && (
+                            <button
+                              type="button"
+                              data-testid={`node-revoke-${node.id}`}
+                              disabled={revokeNodeMutation.isPending}
+                              onClick={() => {
+                                if (confirmingRevoke) revokeNodeMutation.mutate(node.id);
+                                else setConfirmAction({ kind: 'revoke', nodeId: node.id });
+                              }}
+                              className={`ui-press inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[12px] font-medium transition-colors disabled:opacity-45 ${
+                                confirmingRevoke
+                                  ? 'ui-attn-soft ui-attn-text border-amber-300'
+                                  : 'border-zinc-200 bg-canvas text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
+                              }`}
+                            >
+                              <Ban size={12}/>
+                              <span>{confirmingRevoke ? L('确认吊销？', 'Confirm?') : L('吊销', 'Revoke')}</span>
+                            </button>
+                          )}
 
-                      <button
-                        type="button"
-                        data-testid={`node-remove-${node.id}`}
-                        disabled={removeNodeMutation.isPending}
-                        onClick={() => {
-                          if (confirmingRemove) removeNodeMutation.mutate(node.id);
-                          else setConfirmAction({ kind: 'remove', nodeId: node.id });
-                        }}
-                        className={`ui-press inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[12px] font-medium transition-colors disabled:opacity-45 ${
-                          confirmingRemove
-                            ? 'border-red-300 bg-red-50 text-red-700'
-                            : 'border-zinc-200 bg-canvas text-zinc-500 hover:border-red-200 hover:bg-red-50/50 hover:text-red-700'
-                        }`}
-                      >
-                        <Trash2 size={12}/>
-                        <span>{confirmingRemove ? L('确认移除？', 'Confirm?') : L('移除', 'Remove')}</span>
-                      </button>
+                          <button
+                            type="button"
+                            data-testid={`node-remove-${node.id}`}
+                            disabled={removeNodeMutation.isPending}
+                            onClick={() => {
+                              if (confirmingRemove) removeNodeMutation.mutate(node.id);
+                              else setConfirmAction({ kind: 'remove', nodeId: node.id });
+                            }}
+                            className={`ui-press inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[12px] font-medium transition-colors disabled:opacity-45 ${
+                              confirmingRemove
+                                ? 'border-red-300 bg-red-50 text-red-700'
+                                : 'border-zinc-200 bg-canvas text-zinc-500 hover:border-red-200 hover:bg-red-50/50 hover:text-red-700'
+                            }`}
+                          >
+                            <Trash2 size={12}/>
+                            <span>{confirmingRemove ? L('确认移除？', 'Confirm?') : L('移除', 'Remove')}</span>
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -650,6 +799,164 @@ export function NodesSettingsPanel({
           </div>
         )}
       </section>
+
+      {/* ==================== 1b. 已连接本机的控制端（Inbound Hubs：Direct 入站 + Tunnel 上游） ==================== */}
+      {connectionSummary.inboundControllerCount > 0 && (
+        <section data-testid="nodes-inbound-controllers-section" data-settings-field="nodes-inbound-hubs">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h3 className="flex items-center gap-1.5 text-[14px] font-semibold tracking-tight text-zinc-900">
+                <Radio size={14} className="shrink-0 text-zinc-500" aria-hidden="true"/>
+                <span>{L('已连接本机的控制端（Inbound Hubs）', 'Connected Controllers (Inbound Hubs)')}</span>
+              </h3>
+              <p className="mt-0.5 text-[12px] text-zinc-500">
+                {L(
+                  '展示当前通过直连密钥或反向 WSS 隧道接入本机的控制端；未显式授权双向互通时默认仅单向被控。',
+                  'Shows controllers connected to this host via Direct token or reverse WSS tunnel. Reverse dispatch stays disabled unless explicitly authorized.'
+                )}
+              </p>
+            </div>
+            <SettingsStatusPill
+              tone={connectionSummary.onlineInboundControllerCount > 0 ? 'ok' : 'neutral'}
+              dot
+              size="sm"
+            >
+              {L(
+                `在线 ${connectionSummary.onlineInboundControllerCount}/${connectionSummary.inboundControllerCount}`,
+                `${connectionSummary.onlineInboundControllerCount}/${connectionSummary.inboundControllerCount} online`
+              )}
+            </SettingsStatusPill>
+          </div>
+
+          <div className="divide-y divide-zinc-200/80 border-y border-zinc-200/80">
+            {inboundPeers.map(peer => {
+              const online = peer.status === 'online';
+              const hasReverse = remoteInstanceIds.has(peer.instanceId);
+              const confirmingRevokeTok = confirmAction?.kind === 'revoke-token' && confirmAction.nodeId === peer.accessTokenId;
+              const platformLabel = formatPlatformLabel(peer.platform);
+              const metaParts = [
+                platformLabel,
+                peer.version ? `v${peer.version}` : '',
+                `${L('最近心跳', 'Heartbeat')}: ${formatNodeHeartbeatTime(peer.lastSeenAt, L)}`,
+                `${L('密钥', 'Token')}: ${peer.accessTokenName ? `${peer.accessTokenName} (${peer.accessTokenPrefix ?? peer.accessTokenId})` : (peer.accessTokenPrefix ?? peer.accessTokenId)}`
+              ].filter(Boolean);
+
+              return (
+                <div
+                  key={peer.id}
+                  data-testid={`inbound-peer-row-${peer.id}`}
+                  data-peer-status={peer.status}
+                  className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <i aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${online ? 'bg-emerald-500' : 'bg-zinc-400'}`}/>
+                      <span className="truncate text-[13.5px] font-semibold text-zinc-900">{peer.name}</span>
+                      <SettingsStatusPill tone={online ? 'ok' : 'neutral'} size="xs">
+                        {online ? L('在线', 'Online') : L('离线', 'Offline')}
+                      </SettingsStatusPill>
+                      <SettingsStatusPill tone="neutral" size="xs">
+                        {L('Direct 入站', 'Direct Inbound')}
+                      </SettingsStatusPill>
+                      <SettingsStatusPill tone={hasReverse ? 'accent' : 'neutral'} size="xs">
+                        {hasReverse ? L('已双向互通', 'Bidirectional') : L('仅入站可见', 'Inbound Only')}
+                      </SettingsStatusPill>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-[12px] text-zinc-500">
+                      <span className="truncate tabular-nums">{metaParts.join(' · ')}</span>
+                      {peer.reachableUrl && (
+                        <span className="truncate font-mono text-[11px] text-zinc-400">{peer.reachableUrl}</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5 pl-4 sm:pl-0">
+                    <button
+                      type="button"
+                      data-testid={`inbound-peer-revoke-${peer.accessTokenId}`}
+                      disabled={revokeAccessTokenMutation.isPending}
+                      onClick={() => {
+                        if (confirmingRevokeTok) revokeAccessTokenMutation.mutate(peer.accessTokenId);
+                        else setConfirmAction({ kind: 'revoke-token', nodeId: peer.accessTokenId });
+                      }}
+                      className={`ui-press inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[12px] font-medium transition-colors disabled:opacity-45 ${
+                        confirmingRevokeTok
+                          ? 'border-red-300 bg-red-50 text-red-700'
+                          : 'border-zinc-200 bg-canvas text-zinc-600 hover:border-red-200 hover:bg-red-50/50 hover:text-red-700'
+                      }`}
+                    >
+                      <Ban size={12}/>
+                      <span>{confirmingRevokeTok ? L('确认吊销密钥？', 'Confirm?') : L('吊销密钥', 'Revoke Token')}</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {hubLinks.map(link => {
+              const dotClass = link.status === 'connected'
+                ? 'bg-emerald-500'
+                : link.status === 'connecting' || link.status === 'reconnecting'
+                  ? 'ui-attn-dot'
+                  : link.status === 'revoked'
+                    ? 'bg-red-500'
+                    : 'bg-zinc-400';
+              const displayName = link.hubName || link.hubUrl;
+              const latency = link.status === 'connected' ? formatNodeLatency(link.latencyMs) : '';
+              const heartbeat = formatNodeHeartbeatTime(link.lastHeartbeatAt ?? link.lastSeenAt, L);
+              const metaParts = [
+                `${L('本机别名', 'As')}: ${link.nodeName}`,
+                latency,
+                `${L('最近心跳', 'Heartbeat')}: ${heartbeat}`
+              ].filter(Boolean);
+
+              return (
+                <div
+                  key={`inbound-hub-${link.id}`}
+                  data-testid={`inbound-hub-link-row-${link.id}`}
+                  data-link-status={link.status}
+                  data-link-bidirectional={link.bidirectional ? 'true' : 'false'}
+                  className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <i aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`}/>
+                      <span className="truncate text-[13.5px] font-semibold text-zinc-900">{displayName}</span>
+                      <SettingsStatusPill tone={spokeLinkTone(link.status)} size="xs">
+                        {spokeStatusLabel(link.status)}
+                      </SettingsStatusPill>
+                      <SettingsStatusPill tone="neutral" size="xs">
+                        {L('Tunnel 隧道', 'Tunnel')}
+                      </SettingsStatusPill>
+                      <SettingsStatusPill tone={link.bidirectional ? 'accent' : 'neutral'} size="xs">
+                        {link.bidirectional ? L('已授权双向', 'Bidirectional') : L('仅单向被控', 'One-way')}
+                      </SettingsStatusPill>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-[12px] text-zinc-500">
+                      <span className="truncate tabular-nums">{metaParts.join(' · ')}</span>
+                      <span className="truncate font-mono text-[11px] text-zinc-400">{link.hubUrl}</span>
+                    </div>
+                    {link.lastError && link.status !== 'connected' && (
+                      <p className="ui-attn-text mt-1 break-words pl-4 text-[11.5px]">{link.lastError}</p>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5 pl-4 sm:pl-0">
+                    <button
+                      type="button"
+                      data-testid={`inbound-hub-leave-${link.id}`}
+                      disabled={leaveHubMutation.isPending}
+                      onClick={() => leaveHubMutation.mutate(link.id)}
+                      className="ui-press inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-200 bg-canvas px-2 text-[12px] font-medium text-zinc-600 transition-colors hover:border-red-200 hover:bg-red-50/50 hover:text-red-700 disabled:opacity-45"
+                    >
+                      <Unlink size={12}/>
+                      <span>{L('退出', 'Leave')}</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* ==================== 2. 场景化「3 选 1 接入向导」 ==================== */}
       <section data-testid="nodes-wizard-section" data-settings-field="nodes-add" className="space-y-4">
@@ -807,6 +1114,67 @@ export function NodesSettingsPanel({
               </label>
             </div>
 
+            <div className="space-y-2.5 rounded-lg border border-zinc-200/80 bg-zinc-50/60 px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[12.5px] font-medium text-zinc-800">
+                    {L('同时开启双向直连（Mutual Direct）', 'Enable Mutual Direct (Bidirectional)')}
+                  </div>
+                  <div className="mt-0.5 text-[11.5px] leading-4 text-zinc-500">
+                    {L(
+                      '自动签发独立直连密钥并将本机反向注册到对端，一次操作即可双向互通；吊销任意一端密钥即联动断开。',
+                      'Automatically mints a dedicated token and registers this host back on the peer so both sides communicate in one step.'
+                    )}
+                  </div>
+                </div>
+                <Switch
+                  size="small"
+                  data-testid="nodes-direct-mutual-switch"
+                  checked={directMutual}
+                  aria-label={L('同时开启双向直连', 'Enable Mutual Direct')}
+                  onChange={checked => setDirectMutual(checked)}
+                />
+              </div>
+
+              {directMutual && (
+                <div className="space-y-1.5 border-t border-zinc-200/70 pt-2">
+                  <label className="block min-w-0 space-y-1">
+                    <span className="block text-[11.5px] font-medium text-zinc-600">
+                      {L('本机可达地址（可选，缺省自动取首选局域网地址）', 'This Host Reachable URL (optional; defaults to primary LAN IP)')}
+                    </span>
+                    <input
+                      type="url"
+                      data-testid="nodes-direct-self-url-input"
+                      value={directSelfUrl}
+                      onChange={event => setDirectSelfUrl(event.target.value)}
+                      placeholder={self?.recommendedDirectUrl || 'http://192.168.1.x:4310'}
+                      spellCheck={false}
+                      className="ui-field h-9 w-full min-w-0 rounded-lg border border-zinc-200 bg-canvas px-3 font-mono text-[16px] text-zinc-900 placeholder:font-sans placeholder:text-zinc-400 sm:h-8 sm:text-[12px]"
+                    />
+                  </label>
+                  {lanCandidates.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500">
+                      <span>{L('快捷填入：', 'Quick fill:')}</span>
+                      {lanCandidates.slice(0, 3).map(item => (
+                        <button
+                          key={`mutual-self-${item.address}`}
+                          type="button"
+                          onClick={() => setDirectSelfUrl(item.url)}
+                          className={`ui-press inline-flex h-6 items-center rounded-full border px-2 font-mono text-[11px] transition-colors ${
+                            directSelfUrl.trim().replace(/\/+$/, '') === item.url
+                              ? 'border-accent bg-accent text-accent-fg'
+                              : 'border-zinc-200 bg-canvas text-zinc-700 hover:border-zinc-300'
+                          }`}
+                        >
+                          {item.url}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
               <button
                 type="submit"
@@ -926,6 +1294,27 @@ export function NodesSettingsPanel({
               </div>
             )}
 
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200/80 bg-zinc-50/60 px-3 py-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="text-[12.5px] font-medium text-zinc-800">
+                  {L('授权双向互通（复用同一条 WSS 隧道）', 'Authorize Bidirectional Tunnel (Reuse WSS)')}
+                </div>
+                <div className="mt-0.5 text-[11.5px] leading-4 text-zinc-500">
+                  {L(
+                    '默认关闭（仅本机控制对端）。开启后对端无需公网 IP 也能直接看到本机并反向查看/派活，随时可在节点列表关闭。',
+                    'Off by default (least privilege). When enabled, the remote Spoke sees this Hub and can query or dispatch back over the same WSS tunnel.'
+                  )}
+                </div>
+              </div>
+              <Switch
+                size="small"
+                data-testid="nodes-pair-bidirectional-switch"
+                checked={pairBidirectional}
+                aria-label={L('授权双向互通', 'Authorize bidirectional tunnel')}
+                onChange={checked => setPairBidirectional(checked)}
+              />
+            </div>
+
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -945,9 +1334,14 @@ export function NodesSettingsPanel({
                 className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50/80 p-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[12px] font-medium text-zinc-800">
-                    {L('在目标机器运行以下命令（一次性有效，仅展示一次）：', 'Run on the target machine (one-time token, shown once):')}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[12px] font-medium text-zinc-800">
+                      {L('在目标机器运行以下命令（一次性有效，仅展示一次）：', 'Run on the target machine (one-time token, shown once):')}
+                    </span>
+                    <SettingsStatusPill tone={latestPairing.bidirectional ? 'accent' : 'neutral'} size="xs">
+                      {latestPairing.bidirectional ? L('双向互通', 'Bidirectional') : L('仅单向被控', 'One-way')}
+                    </SettingsStatusPill>
+                  </div>
                   <button
                     type="button"
                     data-testid="nodes-copy-join-cmd"
@@ -990,6 +1384,7 @@ export function NodesSettingsPanel({
                       <span className="min-w-0 truncate">
                         <code className="font-mono text-[11.5px] text-zinc-500">{item.id}</code>
                         {item.suggestedName ? ` · ${item.suggestedName}` : ''}
+                        {item.bidirectional ? ` · ${L('双向', 'Bidirectional')}` : ''}
                       </span>
                       <button
                         type="button"
@@ -1204,6 +1599,26 @@ export function NodesSettingsPanel({
                     {joinHubMutation.isPending ? <Spinner size={11}/> : <Globe size={12}/>}
                     <span>{L('加入', 'Join')}</span>
                   </button>
+                </div>
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200/80 bg-zinc-50/60 px-3 py-2 sm:col-span-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12px] font-medium text-zinc-800">
+                      {L('严格要求双向互通（--bidirectional）', 'Require Bidirectional Access (--bidirectional)')}
+                    </div>
+                    <div className="mt-0.5 text-[11px] leading-4 text-zinc-500">
+                      {L(
+                        '若 Hub 生成配对码时已授权双向，默认自动启用；开启此项则在 Hub 未授权双向时拒绝加入。',
+                        'Automatically enabled when authorized by the Hub pairing code; enable to reject joining if the Hub did not authorize bidirectional mode.'
+                      )}
+                    </div>
+                  </div>
+                  <Switch
+                    size="small"
+                    data-testid="nodes-join-bidirectional-switch"
+                    checked={joinBidirectional}
+                    aria-label={L('严格要求双向互通', 'Require bidirectional access')}
+                    onChange={checked => setJoinBidirectional(checked)}
+                  />
                 </div>
               </form>
 

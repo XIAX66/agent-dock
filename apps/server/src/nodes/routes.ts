@@ -5,11 +5,13 @@ import {
   LOCAL_NODE_ID,
   MAX_NODE_PROXY_HOPS,
   NODE_HOP_HEADER,
+  NODE_MUTUAL_REGISTER_PATH,
   NODE_ORIGIN_HEADER,
   nodeAccessTokenCreateSchema,
   nodeDirectAddRequestSchema,
   nodeHubLinkJoinRequestSchema,
   nodeJoinRequestSchema,
+  nodeMutualRegisterRequestSchema,
   nodePairRequestSchema,
   nodeUpdateRequestSchema,
   parseNodeProxyHop,
@@ -137,13 +139,32 @@ export function registerNodeRoutes(
     return reply.code(201).send(result);
   });
 
-  // 9. Hub 添加正向直连节点
+  // 9. Hub 添加正向直连节点（可选 --mutual 双向直连注册）
   app.post('/api/nodes/direct', async (request, reply) => {
     const parsed = nodeDirectAddRequestSchema.safeParse(request.body ?? {});
     if (!parsed.success) throw badInput(`直连节点参数不合法：${formatZodIssues(parsed.error.issues)}`);
-    const node = await nodes.addDirectNode(parsed.data);
+    const result = await nodes.addDirectNodeWithMutual(parsed.data);
+    return reply.code(201).send(result);
+  });
+
+  // 9b. 接收已通过 Direct 密钥鉴权的对端发起的 Mutual Direct 反向注册（禁止经 proxy 转发）
+  app.post(NODE_MUTUAL_REGISTER_PATH, async (request, reply) => {
+    const authReq = request as unknown as { nodeAuth?: 'internal' | 'direct'; inboundDirectTokenId?: string };
+    if (authReq.nodeAuth !== 'direct' || !authReq.inboundDirectTokenId) {
+      throw new RuntimeError('INVALID_NODE_TOKEN', '双向直连反向注册必须使用有效的直连节点访问密钥鉴权', 401);
+    }
+    const parsed = nodeMutualRegisterRequestSchema.safeParse(request.body ?? {});
+    if (!parsed.success) throw badInput(`双向直连注册参数不合法：${formatZodIssues(parsed.error.issues)}`);
+    const originHeader = firstHeaderValue(request.headers, NODE_ORIGIN_HEADER);
+    if (originHeader && originHeader !== parsed.data.instanceId.trim()) {
+      throw new RuntimeError('MUTUAL_IDENTITY_MISMATCH', '请求来源节点实例 ID 与声明不一致，已拒绝双向注册', 400);
+    }
+    const node = await nodes.acceptMutualDirectRegistration(parsed.data, authReq.inboundDirectTokenId);
     return reply.code(201).send({ node });
   });
+
+  // 9c. 查询当前连接到本机的 Direct 入站控制端列表（仅含脱敏元数据）
+  app.get('/api/nodes/inbound-peers', async () => ({ peers: nodes.listInboundPeers() }));
 
   // 10. 本机作为被直连方签发/吊销独立访问密钥（绝不复用 master ?t=）
   app.get('/api/nodes/access-tokens', async () => ({ tokens: nodes.listAccessTokens() }));

@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { INSTANCE_HEADER } from './port-ownership.js';
-import { isAllowedNodeProxyPath, isExecutionEngineId, isSessionOrchestratorMode, MAX_NODE_PROXY_HOPS, MAX_ORCHESTRATION_MAX_DEPTH, NODE_HOP_HEADER, parseNodeProxyHop, resolveEffectiveEngine, RuntimeError, steerQueuedModes, type AgentConfig, type ConfigRepository, type ExecutionEngineId, type Session, type SessionOrchestratorMode, type SteerQueuedMode, type SteerQueuedOptions } from '@agent-dock/agent-dock-shared';
+import { isAllowedNodeProxyPath, isExecutionEngineId, isSessionOrchestratorMode, MAX_NODE_PROXY_HOPS, MAX_ORCHESTRATION_MAX_DEPTH, NODE_HOP_HEADER, NODE_MUTUAL_REGISTER_PATH, NODE_ORIGIN_HEADER, parseNodeProxyHop, resolveEffectiveEngine, RuntimeError, steerQueuedModes, type AgentConfig, type ConfigRepository, type ExecutionEngineId, type Session, type SessionOrchestratorMode, type SteerQueuedMode, type SteerQueuedOptions } from '@agent-dock/agent-dock-shared';
 import type { AgentDockRuntime } from '@agent-dock/agent-dock-runtime';
 import { builtinAgents } from '@agent-dock/agent-dock-config';
 import { getActiveServerLocale } from './locale-service.js';
@@ -45,7 +45,7 @@ import { isSourceIngressRequest } from './sources-router/constants.js';
 import { registerSourceRouterRoutes } from './sources-router/routes.js';
 import type { SourceRouterService } from './sources-router/service.js';
 import { registerTerminalWebSockets } from './terminal-ws.js';
-import { extractNodeAuthToken, firstHeaderValue, INTERNAL_SPOKE_AUTH_HEADER } from './nodes/security.js';
+import { extractInboundPeerMeta, extractNodeAuthToken, firstHeaderValue, INTERNAL_SPOKE_AUTH_HEADER } from './nodes/security.js';
 import { registerNodeRoutes } from './nodes/routes.js';
 import type { NodeService } from './nodes/service.js';
 import { registerNodeWebSockets } from './nodes/tunnel-ws.js';
@@ -315,6 +315,10 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     if (!hopCheck.valid || hopCheck.hop > MAX_NODE_PROXY_HOPS) {
       return reply.code(508).send({ error: { code: 'NODE_PROXY_HOP_LIMIT', message: `跨节点代理跳数超限（最多允许 ${MAX_NODE_PROXY_HOPS} 跳）` } });
     }
+    const originNode = firstHeaderValue(request.headers, NODE_ORIGIN_HEADER);
+    if (originNode && options.nodes && originNode === options.nodes.localNodeInstanceId) {
+      return reply.code(508).send({ error: { code: 'NODE_SELF_LOOP', message: '检测到跨节点请求自环，已拒绝' } });
+    }
 
     if (internalSpokeHeader !== undefined) {
       if (!options.nodes?.verifyInternalSpokeSecret(internalSpokeHeader)) {
@@ -328,13 +332,18 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     }
 
     if (presentedNodeToken !== undefined) {
-      if (!options.nodes?.verifyInboundDirectToken(presentedNodeToken)) {
+      const peerMeta = extractInboundPeerMeta(request.headers);
+      const tokenRecord = options.nodes?.authenticateInboundDirectToken(presentedNodeToken, peerMeta);
+      if (!tokenRecord) {
         return reply.code(401).send({ error: { code: 'INVALID_NODE_TOKEN', message: '节点访问密钥无效或已吊销' } });
       }
-      if (!isAllowedNodeProxyPath(url.pathname)) {
+      const isMutualRegister = request.method === 'POST' && url.pathname === NODE_MUTUAL_REGISTER_PATH;
+      if (!isMutualRegister && !isAllowedNodeProxyPath(url.pathname)) {
         return reply.code(403).send({ error: { code: 'NODE_PROXY_PATH_DENIED', message: `禁止跨节点访问该路径：${url.pathname}` } });
       }
-      (request as unknown as { nodeAuth?: 'internal' | 'direct' }).nodeAuth = 'direct';
+      const authReq = request as unknown as { nodeAuth?: 'internal' | 'direct'; inboundDirectTokenId?: string };
+      authReq.nodeAuth = 'direct';
+      authReq.inboundDirectTokenId = tokenRecord.id;
     }
   });
 

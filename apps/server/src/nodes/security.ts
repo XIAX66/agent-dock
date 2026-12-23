@@ -6,8 +6,62 @@ import {
   NODE_HOP_HEADER,
   NODE_ID_HEADER,
   NODE_ORIGIN_HEADER,
-  NODE_PAIR_TOKEN_PREFIX
+  NODE_PAIR_TOKEN_PREFIX,
+  NODE_PEER_NAME_HEADER,
+  NODE_PEER_PLATFORM_HEADER,
+  NODE_PEER_URL_HEADER,
+  NODE_PEER_VERSION_HEADER,
+  normalizeNodeBaseUrl
 } from '@agent-dock/agent-dock-shared';
+
+/** Direct 入站请求头携带的轻量控制端身份信息（严格清洗与长度限幅，绝不含凭证）。 */
+export interface InboundDirectPeerMeta {
+  instanceId?: string;
+  name?: string;
+  platform?: string;
+  version?: string;
+  reachableUrl?: string;
+}
+
+function safeDecodePeerHeader(raw: string | undefined, maxLen: number): string | undefined {
+  if (!raw) return undefined;
+  let value = raw.trim();
+  if (!value) return undefined;
+  try {
+    value = decodeURIComponent(value);
+  } catch {
+    /* keep raw header if not percent-encoded */
+  }
+  const cleaned = value.replace(/[\r\n\0]+/g, ' ').trim();
+  if (!cleaned) return undefined;
+  return cleaned.slice(0, maxLen);
+}
+
+/** 从入站 Direct HTTP/WS 请求头提取经清洗的来源控制端轻量元数据。 */
+export function extractInboundPeerMeta(
+  headers: IncomingHttpHeaders | Record<string, string | string[] | undefined>
+): InboundDirectPeerMeta {
+  const instanceId = safeDecodePeerHeader(firstHeaderValue(headers, NODE_ORIGIN_HEADER), 128);
+  const name = safeDecodePeerHeader(firstHeaderValue(headers, NODE_PEER_NAME_HEADER), 120);
+  const platform = safeDecodePeerHeader(firstHeaderValue(headers, NODE_PEER_PLATFORM_HEADER), 60);
+  const version = safeDecodePeerHeader(firstHeaderValue(headers, NODE_PEER_VERSION_HEADER), 80);
+  let reachableUrl: string | undefined;
+  const rawUrl = safeDecodePeerHeader(firstHeaderValue(headers, NODE_PEER_URL_HEADER), 512);
+  if (rawUrl) {
+    try {
+      reachableUrl = normalizeNodeBaseUrl(rawUrl);
+    } catch {
+      reachableUrl = undefined;
+    }
+  }
+  return {
+    ...(instanceId ? { instanceId } : {}),
+    ...(name ? { name } : {}),
+    ...(platform ? { platform } : {}),
+    ...(version ? { version } : {}),
+    ...(reachableUrl ? { reachableUrl } : {})
+  };
+}
 
 /** Spoke 进程内回环自调用鉴权头（仅在本进程回环内存传递，绝不跨越网络或落盘）。 */
 export const INTERNAL_SPOKE_AUTH_HEADER = 'x-agentdock-spoke-internal';
@@ -107,6 +161,10 @@ const STRIPPED_REQUEST_HEADERS = new Set([
   NODE_ID_HEADER,
   NODE_HOP_HEADER,
   NODE_ORIGIN_HEADER,
+  NODE_PEER_NAME_HEADER,
+  NODE_PEER_PLATFORM_HEADER,
+  NODE_PEER_VERSION_HEADER,
+  NODE_PEER_URL_HEADER,
   INTERNAL_SPOKE_AUTH_HEADER
 ]);
 

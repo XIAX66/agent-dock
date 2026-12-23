@@ -15,6 +15,8 @@ export const MobileSettingsPage = memo(function MobileSettingsPage({
   larkConnected,
   remoteNodeCount = 0,
   onlineRemoteNodeCount = 0,
+  inboundControllerCount = 0,
+  onlineInboundControllerCount = 0,
   onOpenNodes,
   onBack
 }: {
@@ -23,6 +25,8 @@ export const MobileSettingsPage = memo(function MobileSettingsPage({
   larkConnected: boolean;
   remoteNodeCount?: number;
   onlineRemoteNodeCount?: number;
+  inboundControllerCount?: number;
+  onlineInboundControllerCount?: number;
   onOpenNodes(): void;
   onBack(): void;
 }) {
@@ -136,7 +140,9 @@ export const MobileSettingsPage = memo(function MobileSettingsPage({
             L('节点互联', 'Multi-Node Federation'),
             remoteNodeCount > 0
               ? L(`${onlineRemoteNodeCount}/${remoteNodeCount} 在线`, `${onlineRemoteNodeCount}/${remoteNodeCount} online`)
-              : L('仅本机', 'Local only'),
+              : inboundControllerCount > 0
+                ? L(`${onlineInboundControllerCount}/${inboundControllerCount} 控制端`, `${onlineInboundControllerCount}/${inboundControllerCount} hubs`)
+                : L('仅本机', 'Local only'),
             onOpenNodes,
             'mobile-settings-nodes-row'
           )}

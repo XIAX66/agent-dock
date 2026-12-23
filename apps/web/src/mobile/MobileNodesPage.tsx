@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   AlertTriangle,
+  ArrowLeftRight,
   ArrowUpRight,
   Ban,
   ChevronLeft,
@@ -15,6 +16,7 @@ import {
   Link2,
   Network,
   Plus,
+  Radio,
   RefreshCw,
   Server,
   Sparkles,
@@ -36,13 +38,14 @@ import { useBi } from '../i18n';
 import { Spinner } from '../Loaders';
 import {
   formatLanCandidateTag,
+  formatNodeHeartbeatTime,
   formatNodeLatency,
   formatPlatformLabel,
   getLanCandidates,
   isLoopbackNodeUrl,
   readOnboardingDismissed,
   resolveDirectAddCommand,
-  summarizeRemoteNodes,
+  summarizeNodeConnections,
   writeOnboardingDismissed
 } from '../nodes/node-onboarding';
 import {
@@ -147,11 +150,25 @@ export const MobileNodesPage = memo(function MobileNodesPage({
     onError: error => onToast(error instanceof Error ? error.message : String(error))
   });
 
+  const toggleBidirectionalMutation = useMutation({
+    mutationFn: ({ nodeId, bidirectional }: { nodeId: string; bidirectional: boolean }) =>
+      api.updateNode(nodeId, { bidirectional }),
+    onSuccess: ({ node }) => {
+      invalidateAll();
+      onToast(
+        node.bidirectional
+          ? L(`已开启「${node.name}」双向互通`, `Bidirectional enabled for "${node.name}"`)
+          : L(`已关闭「${node.name}」双向互通`, `Bidirectional disabled for "${node.name}"`)
+      );
+    },
+    onError: error => onToast(error instanceof Error ? error.message : String(error))
+  });
+
   const revokeTokenMutation = useMutation({
     mutationFn: (id: string) => api.revokeNodeAccessToken(id),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: NODE_ACCESS_TOKENS_QUERY_KEY });
-      onToast(L('已吊销密钥', 'Token revoked'));
+      invalidateAll();
+      onToast(L('已吊销密钥并清理入站连接', 'Token revoked and inbound peer cleared'));
     },
     onError: error => onToast(error instanceof Error ? error.message : String(error))
   });
@@ -167,11 +184,21 @@ export const MobileNodesPage = memo(function MobileNodesPage({
 
   const self = nodesQuery.data?.self;
   const nodes = nodesQuery.data?.nodes ?? [];
-  const { remote: remoteNodes, onlineCount: onlineRemoteCount } = useMemo(() => summarizeRemoteNodes(nodes), [nodes]);
+  const hubLinks = hubLinksQuery.data?.links ?? self?.hubLinks ?? [];
+  const connectionSummary = useMemo(
+    () => summarizeNodeConnections(nodes, self, hubLinksQuery.data?.links),
+    [hubLinksQuery.data?.links, nodes, self]
+  );
+  const remoteNodes = connectionSummary.remote;
+  const onlineRemoteCount = connectionSummary.onlineRemoteCount;
+  const inboundPeers = connectionSummary.inboundPeers;
+  const remoteInstanceIds = useMemo(
+    () => new Set(remoteNodes.map(n => n.remoteInstanceId).filter((id): id is string => Boolean(id))),
+    [remoteNodes]
+  );
   const lanCandidates = useMemo(() => getLanCandidates(self), [self]);
   const accessTokens = tokensQuery.data?.tokens ?? [];
   const activeTokens = accessTokens.filter(t => !t.revokedAt);
-  const hubLinks = hubLinksQuery.data?.links ?? [];
 
   const statusText = (status: NodeStatus) => (
     status === 'online'
@@ -186,12 +213,19 @@ export const MobileNodesPage = memo(function MobileNodesPage({
   // ---- Singleton Sheet 1: 远端节点操作表 ----
   const openNodeActionSheet = (node: NodeDescriptor) => {
     const NodeActionBody = () => {
-      const [confirmKind, setConfirmKind] = useState<'revoke' | 'remove' | null>(null);
+      const [confirmKind, setConfirmKind] = useState<'revoke' | 'remove' | 'leave' | null>(null);
+      const [biChecked, setBiChecked] = useState(Boolean(node.bidirectional));
+      const isProjectedHub = Boolean(node.hubLinkId);
+      const isHubTunnelSpoke = node.transport === 'tunnel' && !isProjectedHub;
       return (
         <div className="divide-y divide-zinc-200/70 pb-2">
           <div className="pb-3 text-[13px] text-zinc-500">
             <div>
-              {node.transport === 'tunnel' ? L('反向穿透隧道', 'Reverse Tunnel') : L('直连服务器', 'Direct Server')}
+              {isProjectedHub
+                ? L('双向隧道 Hub', 'Bidirectional Hub Tunnel')
+                : node.transport === 'tunnel'
+                  ? L('反向穿透隧道', 'Reverse Tunnel')
+                  : L('直连服务器', 'Direct Server')}
               {node.status === 'online' && formatNodeLatency(node.latencyMs) ? ` · ${formatNodeLatency(node.latencyMs)}` : ''}
               {formatPlatformLabel(node.capabilities?.platform) ? ` · ${formatPlatformLabel(node.capabilities?.platform)}` : ''}
             </div>
@@ -200,6 +234,30 @@ export const MobileNodesPage = memo(function MobileNodesPage({
               <div className="ui-attn-text mt-1 text-[12.5px]">{node.lastError}</div>
             )}
           </div>
+
+          {isHubTunnelSpoke && node.status !== 'revoked' && (
+            <div className="flex min-h-[60px] items-center gap-3 py-2">
+              <div className="min-w-0 flex-1">
+                <div className="text-[15px] font-medium text-zinc-900">{L('允许双向互通', 'Allow Bidirectional')}</div>
+                <div className="mt-0.5 text-[12.5px] leading-[1.4] text-zinc-500">
+                  {L('复用同一条 WSS 隧道允许对端反向查看并向本机派活', 'Allow peer to query and dispatch back over this WSS tunnel')}
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={biChecked}
+                aria-label={L('切换双向互通授权', 'Toggle bidirectional access')}
+                data-testid="mobile-node-bidirectional-switch"
+                onClick={() => {
+                  const next = !biChecked;
+                  setBiChecked(next);
+                  toggleBidirectionalMutation.mutate({ nodeId: node.id, bidirectional: next });
+                }}
+                className="ui-phone-switch"
+              />
+            </div>
+          )}
 
           <button
             type="button"
@@ -228,41 +286,61 @@ export const MobileNodesPage = memo(function MobileNodesPage({
             </button>
           )}
 
-          {node.status !== 'revoked' && (
+          {isProjectedHub ? (
             <button
               type="button"
               onClick={() => {
-                if (confirmKind === 'revoke') {
+                if (confirmKind === 'leave') {
                   useMobileSheetStore.getState().closeSheet();
-                  revokeNodeMutation.mutate(node.id);
+                  leaveHubMutation.mutate(node.hubLinkId!);
                 } else {
-                  setConfirmKind('revoke');
+                  setConfirmKind('leave');
                 }
               }}
-              className={`flex min-h-[52px] w-full items-center gap-3 text-left text-[15.5px] active:bg-zinc-100 ${
-                confirmKind === 'revoke' ? 'ui-attn-text font-semibold' : 'text-zinc-800'
-              }`}
+              className="flex min-h-[52px] w-full items-center gap-3 text-left text-[15.5px] text-red-600 active:bg-red-50 dark:text-red-400"
             >
-              <Ban size={18}/>
-              <span>{confirmKind === 'revoke' ? L('再次点击确认吊销', 'Tap again to confirm revoke') : L('吊销节点凭证', 'Revoke node')}</span>
+              <Unlink size={18}/>
+              <span>{confirmKind === 'leave' ? L('再次点击确认退出隧道', 'Tap again to leave Hub') : L('退出 Hub 隧道', 'Leave Hub Tunnel')}</span>
             </button>
-          )}
+          ) : (
+            <>
+              {node.status !== 'revoked' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirmKind === 'revoke') {
+                      useMobileSheetStore.getState().closeSheet();
+                      revokeNodeMutation.mutate(node.id);
+                    } else {
+                      setConfirmKind('revoke');
+                    }
+                  }}
+                  className={`flex min-h-[52px] w-full items-center gap-3 text-left text-[15.5px] active:bg-zinc-100 ${
+                    confirmKind === 'revoke' ? 'ui-attn-text font-semibold' : 'text-zinc-800'
+                  }`}
+                >
+                  <Ban size={18}/>
+                  <span>{confirmKind === 'revoke' ? L('再次点击确认吊销', 'Tap again to confirm revoke') : L('吊销节点凭证', 'Revoke node')}</span>
+                </button>
+              )}
 
-          <button
-            type="button"
-            onClick={() => {
-              if (confirmKind === 'remove') {
-                useMobileSheetStore.getState().closeSheet();
-                removeNodeMutation.mutate(node.id);
-              } else {
-                setConfirmKind('remove');
-              }
-            }}
-            className="flex min-h-[52px] w-full items-center gap-3 text-left text-[15.5px] text-red-600 active:bg-red-50 dark:text-red-400"
-          >
-            <Trash2 size={18}/>
-            <span>{confirmKind === 'remove' ? L('再次点击确认移除', 'Tap again to confirm remove') : L('移除节点', 'Remove node')}</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (confirmKind === 'remove') {
+                    useMobileSheetStore.getState().closeSheet();
+                    removeNodeMutation.mutate(node.id);
+                  } else {
+                    setConfirmKind('remove');
+                  }
+                }}
+                className="flex min-h-[52px] w-full items-center gap-3 text-left text-[15.5px] text-red-600 active:bg-red-50 dark:text-red-400"
+              >
+                <Trash2 size={18}/>
+                <span>{confirmKind === 'remove' ? L('再次点击确认移除', 'Tap again to confirm remove') : L('移除节点', 'Remove node')}</span>
+              </button>
+            </>
+          )}
         </div>
       );
     };
@@ -281,6 +359,8 @@ export const MobileNodesPage = memo(function MobileNodesPage({
       const [url, setUrl] = useState('');
       const [token, setToken] = useState('');
       const [name, setName] = useState('');
+      const [mutual, setMutual] = useState(false);
+      const [selfUrl, setSelfUrl] = useState('');
       const [showToken, setShowToken] = useState(false);
       const [err, setErr] = useState<string | null>(null);
       const [submitting, setSubmitting] = useState(false);
@@ -291,14 +371,24 @@ export const MobileNodesPage = memo(function MobileNodesPage({
         setSubmitting(true);
         setErr(null);
         try {
-          const { node } = await api.addDirectNode({
+          const { node, mutual: mutualRes } = await api.addDirectNode({
             url: url.trim(),
             token: token.trim(),
-            ...(name.trim() ? { name: name.trim() } : {})
+            ...(name.trim() ? { name: name.trim() } : {}),
+            ...(mutual ? { mutual: true } : {}),
+            ...(mutual && selfUrl.trim() ? { selfUrl: selfUrl.trim() } : {})
           });
           invalidateAll();
           useMobileSheetStore.getState().closeSheet();
-          onToast(L(`已接入直连节点「${node.name}」`, `Added "${node.name}"`));
+          if (mutualRes?.requested) {
+            onToast(
+              mutualRes.registered
+                ? L(`已双向接入「${node.name}」`, `Added mutual node "${node.name}"`)
+                : L(`已添加「${node.name}」（反向注册失败）`, `Added "${node.name}" (reverse failed)`)
+            );
+          } else {
+            onToast(L(`已接入直连节点「${node.name}」`, `Added "${node.name}"`));
+          }
         } catch (error) {
           setErr(error instanceof Error ? error.message : String(error));
         } finally {
@@ -368,6 +458,36 @@ export const MobileNodesPage = memo(function MobileNodesPage({
               className="h-11 w-full rounded-xl border border-zinc-200 bg-canvas px-3 text-[16px] text-zinc-900 outline-none focus:border-zinc-400"
             />
           </label>
+          <div className="space-y-2.5 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-[14px] font-medium text-zinc-900">{L('同时开启双向直连', 'Enable Mutual Direct')}</div>
+                <div className="mt-0.5 text-[12px] leading-[1.4] text-zinc-500">
+                  {L('自动签发密钥并反向注册本机，一次操作双向互通', 'Mints a token and registers this host back on the peer')}
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={mutual}
+                aria-label={L('同时开启双向直连', 'Enable Mutual Direct')}
+                data-testid="mobile-nodes-direct-mutual-switch"
+                onClick={() => setMutual(v => !v)}
+                className="ui-phone-switch"
+              />
+            </div>
+            {mutual && (
+              <input
+                type="url"
+                data-testid="mobile-nodes-direct-self-url"
+                value={selfUrl}
+                onChange={e => setSelfUrl(e.target.value)}
+                placeholder={self?.recommendedDirectUrl || L('本机可达地址（可选）', 'This host URL (optional)')}
+                spellCheck={false}
+                className="h-11 w-full rounded-xl border border-zinc-200 bg-canvas px-3 font-mono text-[16px] text-zinc-900 outline-none focus:border-zinc-400"
+              />
+            )}
+          </div>
           <button
             type="button"
             data-testid="mobile-nodes-direct-submit"
@@ -396,6 +516,7 @@ export const MobileNodesPage = memo(function MobileNodesPage({
     const TunnelSheetBody = ({ candidates }: { candidates: NodeLanAddressCandidate[] }) => {
       const [name, setName] = useState('');
       const [hubUrl, setHubUrl] = useState(() => (typeof window !== 'undefined' ? window.location.origin : ''));
+      const [bidirectional, setBidirectional] = useState(false);
       const [pairing, setPairing] = useState<NodePairingInfo | null>(null);
       const [busy, setBusy] = useState(false);
       const [err, setErr] = useState<string | null>(null);
@@ -408,7 +529,8 @@ export const MobileNodesPage = memo(function MobileNodesPage({
         try {
           const info = await api.createNodePairing({
             ...(name.trim() ? { name: name.trim() } : {}),
-            ...(hubUrl.trim() ? { hubUrl: hubUrl.trim() } : {})
+            ...(hubUrl.trim() ? { hubUrl: hubUrl.trim() } : {}),
+            ...(bidirectional ? { bidirectional: true } : {})
           });
           setPairing(info);
           void qc.invalidateQueries({ queryKey: NODE_PAIRINGS_QUERY_KEY });
@@ -487,6 +609,24 @@ export const MobileNodesPage = memo(function MobileNodesPage({
             </div>
           )}
 
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5">
+            <div className="min-w-0 flex-1">
+              <div className="text-[14px] font-medium text-zinc-900">{L('授权双向互通', 'Authorize Bidirectional')}</div>
+              <div className="mt-0.5 text-[12px] leading-[1.4] text-zinc-500">
+                {L('允许对端复用同一条 WSS 隧道反向查看并向本机派活', 'Let Spoke view and dispatch back over this WSS tunnel')}
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={bidirectional}
+              aria-label={L('授权双向互通', 'Authorize Bidirectional')}
+              data-testid="mobile-nodes-pair-bidirectional-switch"
+              onClick={() => setBidirectional(v => !v)}
+              className="ui-phone-switch"
+            />
+          </div>
+
           <button
             type="button"
             data-testid="mobile-nodes-generate-pair"
@@ -551,6 +691,7 @@ export const MobileNodesPage = memo(function MobileNodesPage({
       const [joinHubUrl, setJoinHubUrl] = useState('');
       const [joinToken, setJoinToken] = useState('');
       const [joinName, setJoinName] = useState('');
+      const [joinBidirectional, setJoinBidirectional] = useState(false);
 
       const summary = created ? resolveDirectAddCommand(created, { selectedUrl, self: currentSelf }) : null;
 
@@ -578,11 +719,16 @@ export const MobileNodesPage = memo(function MobileNodesPage({
           const { link } = await api.joinNodeHub({
             hubUrl: joinHubUrl.trim(),
             pairToken: joinToken.trim(),
-            ...(joinName.trim() ? { name: joinName.trim() } : {})
+            ...(joinName.trim() ? { name: joinName.trim() } : {}),
+            ...(joinBidirectional ? { bidirectional: true } : {})
           });
           invalidateAll();
           useMobileSheetStore.getState().closeSheet();
-          onToast(L(`已连入 Hub (${link.hubUrl})`, `Joined Hub (${link.hubUrl})`));
+          onToast(
+            link.bidirectional
+              ? L(`已双向连入 Hub (${link.hubName ?? link.hubUrl})`, `Joined Hub (${link.hubName ?? link.hubUrl}) bidirectionally`)
+              : L(`已连入 Hub (${link.hubUrl})`, `Joined Hub (${link.hubUrl})`)
+          );
         } catch (error) {
           setErr(error instanceof Error ? error.message : String(error));
         } finally {
@@ -715,6 +861,23 @@ export const MobileNodesPage = memo(function MobileNodesPage({
                 placeholder={L('本机显示名（可选）', 'Name (optional)')}
                 className="h-11 w-full rounded-xl border border-zinc-200 bg-canvas px-3 text-[16px] text-zinc-900 outline-none focus:border-zinc-400"
               />
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[14px] font-medium text-zinc-900">{L('严格要求双向互通', 'Require Bidirectional')}</div>
+                  <div className="mt-0.5 text-[12px] leading-[1.4] text-zinc-500">
+                    {L('Hub 未授权双向时拒绝加入', 'Fail closed if Hub did not authorize bidirectional mode')}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={joinBidirectional}
+                  aria-label={L('严格要求双向互通', 'Require Bidirectional')}
+                  data-testid="mobile-nodes-join-bidirectional-switch"
+                  onClick={() => setJoinBidirectional(v => !v)}
+                  className="ui-phone-switch"
+                />
+              </div>
               <button
                 type="button"
                 disabled={busy || !joinHubUrl.trim() || !joinToken.trim()}
@@ -769,10 +932,15 @@ export const MobileNodesPage = memo(function MobileNodesPage({
         {/* 已连接节点 */}
         <div className="flex items-center justify-between text-[13px] text-zinc-400">
           <span>{L('节点清单', 'Connected Nodes')}</span>
-          <span className="tabular-nums">
-            {remoteNodes.length === 0
-              ? L('仅本机', 'Local only')
-              : L(`远端 ${onlineRemoteCount}/${remoteNodes.length} 在线`, `${onlineRemoteCount}/${remoteNodes.length} online`)}
+          <span data-testid="mobile-nodes-summary-text" className="tabular-nums">
+            {remoteNodes.length > 0
+              ? L(`远端 ${onlineRemoteCount}/${remoteNodes.length} 在线`, `${onlineRemoteCount}/${remoteNodes.length} online`)
+              : connectionSummary.inboundControllerCount > 0
+                ? L(
+                  `控制端 ${connectionSummary.onlineInboundControllerCount}/${connectionSummary.inboundControllerCount} 在线`,
+                  `${connectionSummary.onlineInboundControllerCount}/${connectionSummary.inboundControllerCount} hubs online`
+                )
+                : L('仅本机', 'Local only')}
           </span>
         </div>
 
@@ -792,7 +960,13 @@ export const MobileNodesPage = memo(function MobileNodesPage({
                     ? 'bg-red-500'
                     : 'bg-zinc-400';
               const meta = [
-                node.isLocal ? L('本机', 'Local') : node.transport === 'tunnel' ? L('反向穿透', 'Tunnel') : L('直连', 'Direct'),
+                node.isLocal
+                  ? L('本机', 'Local')
+                  : node.hubLinkId
+                    ? L('双向 Hub', 'Bidirectional Hub')
+                    : node.transport === 'tunnel'
+                      ? (node.bidirectional ? L('双向穿透', '2-way Tunnel') : L('反向穿透', 'Tunnel'))
+                      : (node.tags?.includes('mutual') ? L('双向直连', 'Mutual Direct') : L('直连', 'Direct')),
                 !node.isLocal && node.status === 'online' ? formatNodeLatency(node.latencyMs) : '',
                 formatPlatformLabel(node.capabilities?.platform)
               ].filter(Boolean).join(' · ');
@@ -807,7 +981,7 @@ export const MobileNodesPage = memo(function MobileNodesPage({
                   className="flex min-h-[60px] w-full items-center gap-3 px-3.5 py-2.5 text-left active:bg-zinc-200/60 disabled:active:bg-transparent"
                 >
                   <span className="relative grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-canvas text-zinc-600">
-                    <Server size={17}/>
+                    {node.bidirectional ? <ArrowLeftRight size={16}/> : <Server size={17}/>}
                     <i aria-hidden="true" className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[rgb(var(--bg))] ${dotClass}`}/>
                   </span>
                   <span className="min-w-0 flex-1">
@@ -831,6 +1005,97 @@ export const MobileNodesPage = memo(function MobileNodesPage({
             })
           )}
         </div>
+
+        {/* 已连接本机的控制端（Inbound Hubs：Direct 入站 + Tunnel 上游） */}
+        {connectionSummary.inboundControllerCount > 0 && (
+          <div data-testid="mobile-nodes-inbound-section" className="mt-5">
+            <div className="flex items-center justify-between text-[13px] text-zinc-400">
+              <span className="inline-flex items-center gap-1">
+                <Radio size={12} aria-hidden="true"/>
+                <span>{L('已连接本机的控制端', 'Connected Controllers')}</span>
+              </span>
+              <span className="tabular-nums">
+                {L(
+                  `${connectionSummary.onlineInboundControllerCount}/${connectionSummary.inboundControllerCount} 在线`,
+                  `${connectionSummary.onlineInboundControllerCount}/${connectionSummary.inboundControllerCount} online`
+                )}
+              </span>
+            </div>
+            <div className="mt-1.5 divide-y divide-zinc-200/70 overflow-hidden rounded-2xl bg-zinc-100/80">
+              {inboundPeers.map(peer => {
+                const online = peer.status === 'online';
+                const hasReverse = remoteInstanceIds.has(peer.instanceId);
+                return (
+                  <div
+                    key={peer.id}
+                    data-testid={`mobile-inbound-peer-${peer.id}`}
+                    className="flex min-h-[60px] items-center gap-2.5 px-3.5 py-2.5"
+                  >
+                    <span className="relative grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-canvas text-zinc-600">
+                      <Wifi size={15}/>
+                      <i aria-hidden="true" className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[rgb(var(--bg))] ${online ? 'bg-emerald-500' : 'bg-zinc-400'}`}/>
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[14.5px] font-medium text-zinc-900">{peer.name}</span>
+                      <span className="mt-0.5 block truncate text-[12px] text-zinc-500">
+                        {L('Direct 入站', 'Direct')} · {hasReverse ? L('双向', '2-way') : L('仅入站', 'Inbound')} · {formatNodeHeartbeatTime(peer.lastSeenAt, L)}
+                      </span>
+                      <span className="block truncate font-mono text-[11px] text-zinc-400">
+                        {peer.accessTokenName ? `${peer.accessTokenName} · ` : ''}{peer.accessTokenPrefix ?? peer.accessTokenId}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => revokeTokenMutation.mutate(peer.accessTokenId)}
+                      className="h-8 shrink-0 rounded-lg border border-zinc-200 bg-canvas px-2.5 text-[12.5px] text-red-600 active:bg-red-50 dark:text-red-400"
+                    >
+                      {L('吊销', 'Revoke')}
+                    </button>
+                  </div>
+                );
+              })}
+
+              {hubLinks.map(link => {
+                const dotClass = link.status === 'connected'
+                  ? 'bg-emerald-500'
+                  : link.status === 'connecting' || link.status === 'reconnecting'
+                    ? 'ui-attn-dot'
+                    : link.status === 'revoked'
+                      ? 'bg-red-500'
+                      : 'bg-zinc-400';
+                return (
+                  <div
+                    key={link.id}
+                    data-testid={`mobile-inbound-hub-${link.id}`}
+                    className="flex min-h-[60px] items-center gap-2.5 px-3.5 py-2.5"
+                  >
+                    <span className="relative grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-canvas text-zinc-600">
+                      <Network size={15}/>
+                      <i aria-hidden="true" className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[rgb(var(--bg))] ${dotClass}`}/>
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[14.5px] font-medium text-zinc-900">
+                        {link.hubName || link.hubUrl}
+                      </span>
+                      <span className="mt-0.5 block truncate text-[12px] text-zinc-500">
+                        {L('Tunnel', 'Tunnel')} · {link.bidirectional ? L('双向', '2-way') : L('单向', '1-way')} · {formatNodeHeartbeatTime(link.lastHeartbeatAt ?? link.lastSeenAt, L)}
+                      </span>
+                      <span className="block truncate font-mono text-[11px] text-zinc-400">{link.hubUrl}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => leaveHubMutation.mutate(link.id)}
+                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-canvas px-2.5 text-[12.5px] text-zinc-600 active:bg-red-50 active:text-red-700"
+                    >
+                      <Unlink size={12}/>
+                      <span>{L('退出', 'Leave')}</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* >=1 远端节点时的快速上手引导 */}
         {remoteNodes.length > 0 && !guideDismissed && (
@@ -942,33 +1207,6 @@ export const MobileNodesPage = memo(function MobileNodesPage({
                     className="h-8 shrink-0 rounded-lg px-2.5 text-[13px] text-red-600 active:bg-red-50 dark:text-red-400"
                   >
                     {L('吊销', 'Revoke')}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </>
-        )}
-
-        {/* 活跃出站 Hub 隧道 */}
-        {hubLinks.length > 0 && (
-          <>
-            <div className="mt-6 text-[13px] text-zinc-400">
-              {L(`出站 Hub 隧道 · ${hubLinks.length}`, `Outbound Hub Tunnels · ${hubLinks.length}`)}
-            </div>
-            <div className="mt-1.5 divide-y divide-zinc-200/70 overflow-hidden rounded-2xl bg-zinc-100/80">
-              {hubLinks.map(link => (
-                <div key={link.id} className="flex min-h-[52px] items-center gap-2.5 px-3.5 py-2">
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-mono text-[13px] text-zinc-800">{link.hubUrl}</span>
-                    <span className="block text-[12px] text-zinc-500">{link.nodeName} · {link.status}</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => leaveHubMutation.mutate(link.id)}
-                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-canvas px-2.5 text-[12.5px] text-zinc-600 active:bg-red-50 active:text-red-700"
-                  >
-                    <Unlink size={12}/>
-                    <span>{L('退出', 'Leave')}</span>
                   </button>
                 </div>
               ))}

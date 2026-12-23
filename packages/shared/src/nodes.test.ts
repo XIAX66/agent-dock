@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildDirectNodeAddCommand,
+  buildReverseNodeJoinCommand,
   isAllowedNodeProxyPath,
   isAllowedNodeProxyWsPath,
+  NODE_MUTUAL_REGISTER_PATH,
   normalizeNodeBaseUrl,
   parseNodeProxyHop,
   toNodeTunnelWsUrl
@@ -26,6 +29,8 @@ describe('shared node federation protocol guards', () => {
     expect(isAllowedNodeProxyPath('/api/nodes/pair')).toBe(false);
     expect(isAllowedNodeProxyPath('/api/nodes/join')).toBe(false);
     expect(isAllowedNodeProxyPath('/api/nodes/access-tokens')).toBe(false);
+    expect(isAllowedNodeProxyPath(NODE_MUTUAL_REGISTER_PATH)).toBe(false);
+    expect(isAllowedNodeProxyPath('/api/nodes/inbound-peers')).toBe(false);
     expect(isAllowedNodeProxyPath('/api/nodes/node_1/proxy/api/sessions')).toBe(false);
     expect(isAllowedNodeProxyPath('/api/nodes/tunnel')).toBe(false);
     expect(isAllowedNodeProxyPath('/api/lark/agent-tools/send')).toBe(false);
@@ -68,5 +73,20 @@ describe('shared node federation protocol guards', () => {
     expect(() => normalizeNodeBaseUrl('http://10.0.0.5:4310/?t=master_secret')).toThrow();
     expect(() => normalizeNodeBaseUrl('http://user:pass@10.0.0.5:4310')).toThrow();
     expect(() => normalizeNodeBaseUrl('file:///etc/passwd')).toThrow();
+  });
+
+  it('builds mutual direct add and bidirectional reverse join CLI commands cleanly', () => {
+    expect(buildDirectNodeAddCommand('http://192.168.1.50:4310/', 'adn_demo_1234', 'nas-q4', {
+      mutual: true,
+      selfUrl: 'http://192.168.1.10:4310/'
+    })).toBe('agent-dock node add http://192.168.1.50:4310 --token adn_demo_1234 --name nas-q4 --mutual --self-url http://192.168.1.10:4310');
+
+    expect(buildReverseNodeJoinCommand('https://hub.example.com/', 'adp_pair_1234', 'worker-sg', {
+      bidirectional: true
+    })).toBe('agent-dock node join https://hub.example.com --token adp_pair_1234 --name worker-sg --bidirectional');
+
+    expect(buildReverseNodeJoinCommand('https://hub.example.com', 'adp_pair_1234')).toBe(
+      'agent-dock node join https://hub.example.com --token adp_pair_1234'
+    );
   });
 });

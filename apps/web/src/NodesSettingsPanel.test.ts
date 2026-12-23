@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Locale, NodeDescriptor, NodeSelfIdentity } from '@agent-dock/agent-dock-shared';
+import type { Locale, NodeDescriptor, NodeInboundPeer, NodeSelfIdentity } from '@agent-dock/agent-dock-shared';
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 
@@ -20,13 +20,14 @@ const mockState = {
       larkConfigured: false,
       larkBots: [],
       hubLinks: [],
+      inboundPeers: [] as NodeInboundPeer[],
       issuedDirectTokensCount: 0
     } as NodeSelfIdentity,
     nodes: [] as NodeDescriptor[]
   },
-  pairings: [] as Array<{ id: string; suggestedName?: string | null; expiresAt: string; createdAt: string }>,
+  pairings: [] as Array<{ id: string; suggestedName?: string | null; bidirectional?: boolean; expiresAt: string; createdAt: string }>,
   tokens: [] as Array<{ id: string; name: string; tokenPrefix: string; createdAt: string; revokedAt?: string }>,
-  hubLinks: [] as Array<{ id: string; hubUrl: string; nodeId: string; nodeName: string; status: 'connected' | 'reconnecting'; reconnectAttempt: number; createdAt: string }>
+  hubLinks: [] as Array<{ id: string; hubUrl: string; hubName?: string | null; nodeId: string; nodeName: string; bidirectional?: boolean; status: 'connected' | 'reconnecting'; lastHeartbeatAt?: string | null; latencyMs?: number | null; reconnectAttempt: number; createdAt: string }>
 };
 
 vi.mock('@tanstack/react-query', async importOriginal => ({
@@ -79,6 +80,8 @@ const nowIso = '2026-12-18T10:00:00.000Z';
 afterEach(() => {
   resetLocaleForTest('system', 'zh-CN');
   mockState.nodesResponse.nodes = [];
+  mockState.nodesResponse.self.inboundPeers = [];
+  mockState.nodesResponse.self.hubLinks = [];
   mockState.pairings = [];
   mockState.tokens = [];
   mockState.hubLinks = [];
@@ -188,5 +191,115 @@ describe('NodesSettingsPanel bilingual SSR, search registry, and mobile/progress
     expect(enHtml).toContain('Test &amp; Add');
     expect(enHtml).not.toMatch(/<select[\s>]/i);
     expect(CJK_RE.test(enHtml), 'en-US NodesSettingsPanel must have zero CJK characters').toBe(false);
+  });
+
+  it('Issue #162: renders Inbound Hubs (Direct & Tunnel) on controlled hosts, bidirectional controls, masked prefixes only, zero native controls, and zero CJK in en-US', () => {
+    mockState.nodesResponse.self.inboundPeers = [
+      {
+        id: 'direct:ninst_ctrl_a',
+        instanceId: 'ninst_ctrl_a',
+        name: 'sg-macbook-hub',
+        transport: 'direct',
+        status: 'online',
+        platform: 'darwin',
+        version: '0.4.40',
+        reachableUrl: 'http://192.168.1.24:4310',
+        accessTokenId: 'ntok_inbound_1',
+        accessTokenName: 'mac-ctrl',
+        accessTokenPrefix: 'adn_masked12…',
+        firstSeenAt: nowIso,
+        lastSeenAt: nowIso
+      }
+    ];
+    mockState.hubLinks = [
+      {
+        id: 'hlink_sg',
+        hubUrl: 'https://hub-sg.example.com',
+        hubName: 'hub-sg',
+        nodeId: 'node_on_hub',
+        nodeName: 'nas-q4',
+        bidirectional: false,
+        status: 'connected',
+        lastHeartbeatAt: nowIso,
+        latencyMs: 12,
+        reconnectAttempt: 0,
+        createdAt: nowIso
+      }
+    ];
+    mockState.nodesResponse.nodes = [
+      {
+        id: 'local',
+        name: 'nas-q4',
+        transport: 'local',
+        status: 'online',
+        isLocal: true,
+        cachedSessionCount: 0,
+        tags: [],
+        createdAt: nowIso,
+        updatedAt: nowIso
+      }
+    ];
+
+    // 被连端无主动远端节点时，头部胶囊绝不能误显「仅本机 / Local only」，必须展示入站控制端
+    const zhControlled = renderPanel('zh-CN');
+    expect(zhControlled).toContain('data-testid="nodes-summary-pill"');
+    expect(zhControlled).toContain('控制端 2/2 在线');
+    expect(zhControlled).not.toContain('>仅本机<');
+    expect(zhControlled).toContain('data-testid="nodes-inbound-controllers-section"');
+    expect(zhControlled).toContain('sg-macbook-hub');
+    expect(zhControlled).toContain('adn_masked12…');
+    expect(zhControlled).toContain('hub-sg');
+    expect(zhControlled).toContain('data-testid="nodes-direct-mutual-switch"');
+    expect(zhControlled).not.toMatch(/<select[\s>]/i);
+    expect(zhControlled).not.toMatch(/type="checkbox"/i);
+
+    const enControlled = renderPanel('en-US');
+    expect(enControlled).toContain('2/2 hubs online');
+    expect(enControlled).toContain('Connected Controllers (Inbound Hubs)');
+    expect(enControlled).toContain('Direct Inbound');
+    expect(enControlled).toContain('One-way');
+    expect(enControlled).not.toMatch(/<select[\s>]/i);
+    expect(enControlled).not.toMatch(/type="checkbox"/i);
+    expect(CJK_RE.test(enControlled), 'en-US controlled-host NodesSettingsPanel must have zero CJK characters').toBe(false);
+
+    // 双向隧道节点（Hub 侧带双向开关，Spoke 侧带双向 Hub 标识与退出按钮）
+    mockState.nodesResponse.nodes.push(
+      {
+        id: 'node_spoke_bi',
+        name: 'worker-mac',
+        transport: 'tunnel',
+        bidirectional: true,
+        status: 'online',
+        latencyMs: 14,
+        cachedSessionCount: 2,
+        tags: [],
+        createdAt: nowIso,
+        updatedAt: nowIso
+      },
+      {
+        id: 'hlink_hub_bi',
+        hubLinkId: 'hlink_hub_bi',
+        name: 'hub-main',
+        transport: 'tunnel',
+        bidirectional: true,
+        url: 'https://hub-main.example.com',
+        status: 'online',
+        latencyMs: 9,
+        cachedSessionCount: 4,
+        tags: ['hub', 'bidirectional'],
+        createdAt: nowIso,
+        updatedAt: nowIso
+      }
+    );
+    const zhBi = renderPanel('zh-CN');
+    expect(zhBi).toContain('data-testid="node-bidirectional-switch-node_spoke_bi"');
+    expect(zhBi).toContain('双向互通');
+    expect(zhBi).toContain('双向 Hub');
+    expect(zhBi).toContain('data-testid="node-leave-hub-hlink_hub_bi"');
+
+    const enBi = renderPanel('en-US');
+    expect(enBi).toContain('Bidirectional Hub');
+    expect(enBi).toContain('Bidirectional');
+    expect(CJK_RE.test(enBi), 'en-US bidirectional NodesSettingsPanel must have zero CJK characters').toBe(false);
   });
 });
