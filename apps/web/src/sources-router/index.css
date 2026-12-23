@@ -22,9 +22,9 @@
 .sr-panel-header h2 { margin: 0; font-size: 14px; }
 .sr-panel-header > div { display: flex; flex-wrap: wrap; gap: 6px; }
 .sr-panel-body { padding: 14px; }
-.sr-app button, .sr-app input, .sr-app select { border: 1px solid rgb(var(--zinc-300)); border-radius: 8px; background: rgb(var(--bg)); color: rgb(var(--zinc-900)); padding: 7px 10px; font-size: 12px; }
+.sr-app button:not([role="combobox"]), .sr-app input { border: 1px solid rgb(var(--zinc-300)); border-radius: 8px; background: rgb(var(--bg)); color: rgb(var(--zinc-900)); padding: 7px 10px; font-size: 12px; }
 .sr-app button:disabled { opacity: .5; cursor: not-allowed; }
-.sr-app button:hover:not(:disabled), .sr-app select:hover { border-color: rgb(var(--zinc-500)); }
+.sr-app button:not([role="combobox"]):hover:not(:disabled) { border-color: rgb(var(--zinc-500)); }
 .sr-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; margin-bottom: 12px; }
 .sr-list { display: grid; gap: 8px; max-height: 390px; overflow-y: auto; }
 .sr-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px; border: 1px solid rgb(var(--zinc-200)); border-radius: 10px; }

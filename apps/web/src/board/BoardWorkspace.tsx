@@ -47,6 +47,7 @@ import {
   Trash2,
   X
 } from 'lucide-react';
+import { CustomSelect } from '../CustomSelect';
 import {
   api,
   type Agent,
@@ -944,44 +945,47 @@ export function BoardWorkspace({
               </button>
             )}
           </div>
-          <select
-            aria-label={L("按状态筛选", "Filter by status")}
+          <CustomSelect
+            ariaLabel={L("按状态筛选", "Filter by status")}
             value={filter.visualState}
-            onChange={e => setFilter(f => ({ ...f, visualState: e.target.value as BoardVisualState | 'all' }))}
-            className="h-8 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-700"
-          >
-            <option value="all">{L("全部状态", "All Statuses")}</option>
-            <option value="running">{L("进行中", "Running")}</option>
-            <option value="thinking">{L("思考中", "Thinking")}</option>
-            <option value="needs_user">{L("需要你", "Needs You")}</option>
-            <option value="waiting_approval">{L("待授权", "Approval")}</option>
-            <option value="review">{L("待验收", "Review")}</option>
-            <option value="plan">{L("计划中", "Planned")}</option>
-            <option value="done">{L("已完成", "Done")}</option>
-            <option value="failed">{L("出错", "Error")}</option>
-            <option value="note">{L("纯文字卡", "Text Note")}</option>
-          </select>
-          <select
-            aria-label={L("按 Agent 筛选", "Filter by Agent")}
+            onChange={val => setFilter(f => ({ ...f, visualState: val as BoardVisualState | 'all' }))}
+            options={[
+              { value: 'all', label: L("全部状态", "All Statuses") },
+              { value: 'running', label: L("进行中", "Running") },
+              { value: 'thinking', label: L("思考中", "Thinking") },
+              { value: 'needs_user', label: L("需要你", "Needs You") },
+              { value: 'waiting_approval', label: L("待授权", "Approval") },
+              { value: 'review', label: L("待验收", "Review") },
+              { value: 'plan', label: L("计划中", "Planned") },
+              { value: 'done', label: L("已完成", "Done") },
+              { value: 'failed', label: L("出错", "Error") },
+              { value: 'note', label: L("纯文字卡", "Text Note") }
+            ]}
+            searchable={false}
+            className="h-8 min-w-[116px] text-[12px] text-zinc-700"
+          />
+          <CustomSelect
+            ariaLabel={L("按 Agent 筛选", "Filter by Agent")}
             value={filter.agentId}
-            onChange={e => setFilter(f => ({ ...f, agentId: e.target.value }))}
-            className="h-8 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-700"
-          >
-            <option value="all">{L("全部 Agent", "All Agents")}</option>
-            {agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-          </select>
-          <select
-            data-testid="board-filter-owner"
-            aria-label={L("按调度会话筛选", "Filter by orchestrator session")}
-            value={filter.ownerSessionId}
-            onChange={e => setFilter(f => ({ ...f, ownerSessionId: e.target.value }))}
-            className="h-8 max-w-[200px] rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-700"
-          >
-            <option value="all">{L("全部调度会话", "All Orchestrators")}</option>
-            {ownerFilterOptions.map(opt => (
-              <option key={opt.id} value={opt.id}>{opt.label}</option>
-            ))}
-          </select>
+            onChange={val => setFilter(f => ({ ...f, agentId: val }))}
+            options={[
+              { value: 'all', label: L("全部 Agent", "All Agents") },
+              ...agents.map(a => ({ value: a.id, label: a.name }))
+            ]}
+            className="h-8 min-w-[120px] text-[12px] text-zinc-700"
+          />
+          <CustomSelect
+            testId="board-filter-owner"
+            ariaLabel={L("按调度会话筛选", "Filter by orchestrator session")}
+            searchable={ownerFilterOptions.length > 6}
+            value={filter.ownerSessionId ?? 'all'}
+            onChange={val => setFilter(f => ({ ...f, ownerSessionId: val }))}
+            options={[
+              { value: 'all', label: L("全部调度会话", "All Orchestrators") },
+              ...ownerFilterOptions.map(opt => ({ value: opt.id, label: opt.label }))
+            ]}
+            className="h-8 min-w-[136px] max-w-[200px] text-[12px] text-zinc-700"
+          />
           {isFilterActive(filter) && (
             <button
               type="button"
@@ -1016,19 +1020,16 @@ export function BoardWorkspace({
             
             {L("全部喂给", "Send all to ")}{companion.name}
           </button>
-          <select
-            aria-label={L("批量移动到列", "Move selected to column")}
-            defaultValue=""
-            onChange={e => {
-              const colId = e.target.value;
+          <CustomSelect
+            ariaLabel={L("批量移动到列", "Move selected to column")}
+            value=""
+            placeholder={L("批量移到列…", "Move to column…")}
+            onChange={colId => {
               if (colId) batchMoveMutation.mutate({ itemIds: selectedCardIds, toColumnId: colId });
-              e.target.value = '';
             }}
-            className="h-7 rounded-lg border border-blue-200 bg-white px-2 text-[12px] text-zinc-700"
-          >
-            <option value="" disabled>{L("批量移到列…", "Move to column…")}</option>
-            {rawColumns.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
+            options={rawColumns.map(c => ({ value: c.id, label: c.name }))}
+            className="h-7 min-w-[132px] border-blue-200 px-2 text-[12px] text-zinc-700"
+          />
           <button
             type="button"
             onClick={clearSelectedCards}

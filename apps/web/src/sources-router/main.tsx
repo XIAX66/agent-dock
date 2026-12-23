@@ -2,6 +2,7 @@ import { StrictMode, useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { sourcesRouterApi, type CaseDetail, type RouterCase, type RouterStatus, type Source } from './api';
 import { BrandLogo } from '../BrandLogo';
+import { CustomSelect } from '../CustomSelect';
 import '../../src/index.css';
 import './index.css';
 import { useBi } from '../i18n';
@@ -111,8 +112,28 @@ function App() {
           </div>
         </Panel>
         <Panel title="Cases" actions={<>
-          <select aria-label={L("按消息源筛选", "Filter by source")} value={sourceFilter} onChange={event => setSourceFilter(event.target.value)}><option value="">{L("全部消息源", "All Sources")}</option>{sources.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
-          <select aria-label={L("按状态筛选", "Filter by status")} value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="">{L("全部状态", "All Statuses")}</option><option value="open">open</option><option value="waiting">waiting</option><option value="closed">closed</option></select>
+          <CustomSelect
+            ariaLabel={L("按消息源筛选", "Filter by source")}
+            value={sourceFilter}
+            onChange={setSourceFilter}
+            options={[
+              { value: '', label: L("全部消息源", "All Sources") },
+              ...sources.map(item => ({ value: item.id, label: item.name }))
+            ]}
+            className="h-8 min-w-[132px] text-[12px]"
+          />
+          <CustomSelect
+            ariaLabel={L("按状态筛选", "Filter by status")}
+            value={statusFilter}
+            onChange={setStatusFilter}
+            options={[
+              { value: '', label: L("全部状态", "All Statuses") },
+              { value: 'open', label: 'open' },
+              { value: 'waiting', label: 'waiting' },
+              { value: 'closed', label: 'closed' }
+            ]}
+            className="h-8 min-w-[116px] text-[12px]"
+          />
         </>}>
           <div className="sr-list">
             {cases.map(item => <button key={item.id} className={`sr-case ${selectedId === item.id ? 'selected' : ''}`} onClick={() => void sourcesRouterApi.caseDetail(item.id).then(detail => { setSelected(detail); setSelectedId(item.id); }).catch(reason => setError(String(reason)))}>

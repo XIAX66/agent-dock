@@ -1,11 +1,15 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { DatePicker } from 'antd';
+import dayjs from 'dayjs';
 import { BarChart3, Bot, Cpu, Folder, MessageSquare, RefreshCw, X, Zap } from 'lucide-react';
 import { computeCacheHitStats, formatCacheHitRate, type CacheHitStats } from '@agent-dock/agent-dock-shared';
 import { api, type Agent, type UsageBreakdownGroup, type UsageQueryParams } from './api';
 import { formatTokens } from './composer-utils';
+import { CustomSelect } from './CustomSelect';
 import { HoverTooltip } from './HoverTooltip';
 import { bi, useBi } from './i18n';
+import { useIsTouchOrMobile } from './mobile-ui';
 
 type RangePreset = 'today' | '7d' | '30d' | 'all' | 'custom';
 
@@ -73,6 +77,7 @@ export function UsageDashboardDialog({
   onOpenSession(sessionId: string): void;
 }) {
   const L = useBi();
+  const isTouchOrMobile = useIsTouchOrMobile();
   const [preset, setPreset] = useState<RangePreset>('7d');
   const initial7d = useMemo(() => presetDates('7d'), []);
   const [from, setFrom] = useState(initial7d.from ?? '');
@@ -194,34 +199,53 @@ export function UsageDashboardDialog({
           </div>
 
           <div className="flex w-full items-center gap-1.5 sm:w-auto">
-            <input
-              type="date"
+            <DatePicker
               aria-label={L("开始日期", "Start date")}
-              value={from}
-              onChange={e => { setPreset('custom'); setFrom(e.target.value); }}
-              className="h-8 min-w-0 flex-1 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] text-zinc-700 outline-none focus:border-zinc-400 sm:h-7 sm:flex-none"
+              data-testid="usage-date-from"
+              format="YYYY-MM-DD"
+              allowClear={false}
+              size="small"
+              inputReadOnly={isTouchOrMobile}
+              placeholder={L("开始日期", "Start date")}
+              value={from ? dayjs(from, 'YYYY-MM-DD') : null}
+              onChange={val => {
+                if (!val) return;
+                setPreset('custom');
+                setFrom(val.format('YYYY-MM-DD'));
+              }}
+              className="h-8 min-w-0 flex-1 sm:h-7 sm:w-[132px] sm:flex-none"
             />
             <span className="shrink-0 text-zinc-400">{L("至", "to")}</span>
-            <input
-              type="date"
+            <DatePicker
               aria-label={L("结束日期", "End date")}
-              value={to}
-              onChange={e => { setPreset('custom'); setTo(e.target.value); }}
-              className="h-8 min-w-0 flex-1 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] text-zinc-700 outline-none focus:border-zinc-400 sm:h-7 sm:flex-none"
+              data-testid="usage-date-to"
+              format="YYYY-MM-DD"
+              allowClear={false}
+              size="small"
+              inputReadOnly={isTouchOrMobile}
+              placeholder={L("结束日期", "End date")}
+              value={to ? dayjs(to, 'YYYY-MM-DD') : null}
+              onChange={val => {
+                if (!val) return;
+                setPreset('custom');
+                setTo(val.format('YYYY-MM-DD'));
+              }}
+              className="h-8 min-w-0 flex-1 sm:h-7 sm:w-[132px] sm:flex-none"
             />
           </div>
 
-          <select
-            aria-label={L("按 Agent 筛选", "Filter by Agent")}
+          <CustomSelect
+            testId="usage-agent-filter"
+            ariaLabel={L("按 Agent 筛选", "Filter by Agent")}
             value={agentFilter}
-            onChange={e => setAgentFilter(e.target.value)}
-            className="h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-700 outline-none focus:border-zinc-400 sm:ml-auto sm:h-7 sm:w-auto"
-          >
-            <option value="">{L("全部 Agent", "All Agents")}</option>
-            {agents.map(a => (
-              <option key={a.id} value={a.id}>{a.name}</option>
-            ))}
-          </select>
+            onChange={setAgentFilter}
+            popupMinWidth={200}
+            options={[
+              { value: '', label: L("全部 Agent", "All Agents") },
+              ...agents.map(a => ({ value: a.id, label: a.name }))
+            ]}
+            className="h-8 w-full text-[12px] text-zinc-700 sm:ml-auto sm:h-7 sm:w-auto sm:min-w-[144px]"
+          />
         </div>
 
         {/* Body */}

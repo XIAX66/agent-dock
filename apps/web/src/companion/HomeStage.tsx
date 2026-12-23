@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AutoComplete, Input } from 'antd';
 import { Dices, FolderOpen, LoaderCircle, MessageSquarePlus, PawPrint, RefreshCw } from 'lucide-react';
 import type { OutputPluginCatalogItem, OutputPluginsGlobalConfig } from '@agent-dock/agent-dock-shared';
 import { api, type Agent, type AssistantState, type NodeDescriptor, type Session } from '../api';
@@ -302,7 +303,32 @@ export function HomeStage({ agents, sessions, nodes, defaultNodeId, editorRef, o
               )}
             </div>
             <div className="mt-2 flex min-w-0 max-w-full items-center gap-1.5">
-              <input list="adopt-workspaces" value={cwd} disabled={phase === 'adopting'} onChange={event => setCwd(event.target.value)} placeholder={defaultWorkspace ?? L("绝对路径，例如 /Users/you/project 或 D:\\code", "Absolute path, e.g., /Users/you/project or D:\\code")} aria-label={L("常驻目录", "Default Workspace")} title={cwd.trim() || defaultWorkspace || undefined} spellCheck={false} className="ui-field h-9 w-0 min-w-0 max-w-full flex-1 truncate rounded-xl border border-zinc-300 bg-white px-3 font-mono text-[12.5px] text-zinc-800 outline-none placeholder:font-sans placeholder:text-zinc-400 disabled:opacity-60"/>
+              <AutoComplete
+                className="min-w-0 flex-1"
+                value={cwd}
+                disabled={phase === 'adopting'}
+                onChange={value => setCwd(value)}
+                options={workspaceOptions.map(path => ({
+                  value: path,
+                  label: (
+                    <span className="flex min-w-0 flex-col py-0.5">
+                      <span className="truncate text-[12px] font-medium text-zinc-800">{workspaceLabel(path, homeDirectory)}</span>
+                      <span className="truncate font-mono text-[11px] text-zinc-400">{path}</span>
+                    </span>
+                  )
+                }))}
+                filterOption={(input, option) =>
+                  String(option?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+                }
+                popupMatchSelectWidth
+              >
+                <Input
+                  aria-label={L("常驻目录", "Default Workspace")}
+                  placeholder={defaultWorkspace ?? L("绝对路径，例如 /Users/you/project 或 D:\\code", "Absolute path, e.g., /Users/you/project or D:\\code")}
+                  spellCheck={false}
+                  className="!h-9 rounded-xl font-mono text-[12.5px]"
+                />
+              </AutoComplete>
               {capabilities.data?.directoryPicker && (
                 <HoverTooltip content={pickDirectory.isPending ? L("选择中…", "Selecting…") : L("选择目录", "Browse")} side="top">
                   <button type="button" disabled={phase === 'adopting' || pickDirectory.isPending} onClick={() => pickDirectory.mutate()} aria-label={L("选择目录", "Browse")} className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-zinc-200 text-zinc-500 transition-colors hover:border-zinc-300 hover:text-zinc-900 disabled:opacity-50">{pickDirectory.isPending ? <RefreshCw size={14} className="animate-spin"/> : <FolderOpen size={14}/>}</button>
@@ -310,7 +336,6 @@ export function HomeStage({ agents, sessions, nodes, defaultNodeId, editorRef, o
               )}
             </div>
             {cwd.trim() && <p className="mt-1.5 break-all font-mono text-[11.5px] leading-4 text-zinc-400" title={cwd.trim()}>{cwd.trim()}</p>}
-            <datalist id="adopt-workspaces">{workspaceOptions.map(path => <option key={path} value={path}>{workspaceLabel(path, homeDirectory)}</option>)}</datalist>
             <p className="mt-1.5 text-[11.5px] leading-4 text-zinc-400">{L("可以直接粘贴任意绝对路径，或从最近用过的目录里挑；留空就用 Agent 自己的默认目录。", "Paste any absolute path or pick a recent folder; leave blank for the Agent's default directory.")}</p>
             <p className="mt-4 rounded-xl bg-zinc-50 px-3 py-2.5 text-[12px] leading-5 text-zinc-500">{L("它会成为你的", "It becomes your ")}<b className="font-medium text-zinc-700">{L("主会话", "Main Session")}</b>{L("：听你说要做什么，派侧边会话去干、盯进度、验收结果。派出去的每件事都是一张便签，贴在屏幕右边，随时划出来看。", ": tell it what you need, and it dispatches side sessions, tracks progress, and reviews results as sticky notes on the right.")}</p>
             {error && <p role="alert" className="mt-3 break-words text-[12px] text-red-600 [overflow-wrap:anywhere]">{error}</p>}

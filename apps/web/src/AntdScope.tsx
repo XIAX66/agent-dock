@@ -69,13 +69,16 @@ export function AntdScope({ children }: { children: ReactNode }) {
         Segmented: { itemSelectedColor: t.textPrimary, itemSelectedBg: t.bgSurface, trackBg: t.bgSurfaceHover },
         DatePicker: { cellActiveWithRangeBg: t.accentSoft, activeBorderColor: t.accent, hoverBorderColor: t.borderStrong },
         Input: { activeBorderColor: t.accent, hoverBorderColor: t.borderStrong },
-        Select: { optionSelectedBg: t.accentSoft, optionSelectedFontWeight: 500, activeBorderColor: t.accent, hoverBorderColor: t.borderStrong }
+        Select: { optionSelectedBg: t.accentSoft, optionSelectedFontWeight: 500, activeBorderColor: t.accent, hoverBorderColor: t.borderStrong },
+        Slider: { trackBg: t.accent, trackHoverBg: primaryHover, handleColor: t.accent, handleActiveColor: t.accent, railBg: t.borderSubtle, railHoverBg: t.borderStrong }
       }
     }}>{children}</ConfigProvider>
   </StyleProvider>;
 }
 
-/** antd 浮层（下拉、日期面板）是否正开着：此时 Esc 只该关浮层，不该关外层弹窗。 */
+/** antd 或自定义下拉浮层是否正开着：此时 Esc 只该关浮层，不该关外层弹窗。 */
 export function antdPopupOpen() {
-  return Boolean(document.querySelector('.ant-picker-dropdown:not(.ant-picker-dropdown-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden)'));
+  return Boolean(document.querySelector(
+    '.ant-picker-dropdown:not(.ant-picker-dropdown-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-popover:not(.ant-popover-hidden), [data-custom-select-listbox="true"], [data-testid$="-listbox"][role="listbox"]'
+  ));
 }

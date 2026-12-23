@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path';
 const sourceDir = dirname(fileURLToPath(import.meta.url));
 const files = [
   'ui-controls.tsx',
+  'CustomSelect.tsx',
   'App.tsx',
   'SidebarPwaInstallButton.tsx',
   'PaneHost.tsx',

@@ -33,6 +33,7 @@ import {
   type WatchWizardTemplateId,
   type WatchWizardTemplateMeta
 } from './api';
+import { CustomSelect } from './CustomSelect';
 import { useBi } from './i18n';
 import { SettingsStatusPill } from './settings/SettingsPrimitives';
 import { LarkWatchTestPanel } from './LarkWatchTestPanel';
@@ -338,27 +339,33 @@ export function LarkWatchWizard({
           )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="block space-y-1">
-              <span className="text-[12px] font-medium text-zinc-700">{L('飞书机器人', 'Lark Bot')}</span>
+            <div className="space-y-1">
+              <label htmlFor="lark-watch-bot-select" className="block text-[12px] font-medium text-zinc-700">{L('飞书机器人', 'Lark Bot')}</label>
               {bots.length > 0 ? (
-                <select
+                <CustomSelect
+                  id="lark-watch-bot-select"
+                  testId="lark-watch-bot-select"
+                  ariaLabel={L('飞书机器人', 'Lark Bot')}
+                  searchable={bots.length > 5}
+                  searchPlaceholder={L('搜索机器人名称或 App ID…', 'Search bot name or App ID…')}
                   value={botId}
-                  onChange={e => {
-                    setBotId(e.target.value);
+                  onChange={nextBotId => {
+                    setBotId(nextBotId);
                     setChatId('');
                     setChatName('');
                   }}
-                  data-testid="lark-watch-bot-select"
-                  className="h-11 w-full rounded-lg border border-zinc-200 bg-white px-3 text-[13px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9 sm:text-[12.5px]"
-                >
-                  {bots.map(bot => (
-                    <option key={bot.appId} value={bot.appId}>
-                      {bot.name || bot.appId}{bot.listening ? '' : L('（未开启监听）', ' (listener off)')}
-                    </option>
-                  ))}
-                </select>
+                  options={bots.map(bot => ({
+                    value: bot.appId,
+                    label: `${bot.name || bot.appId}${bot.listening ? '' : L('（未开启监听）', ' (listener off)')}`,
+                    sublabel: bot.name ? bot.appId : undefined,
+                    keywords: bot.appId
+                  }))}
+                  popupMaxWidth={420}
+                  className="h-11 w-full px-3 text-[13px] sm:h-9 sm:text-[12.5px]"
+                />
               ) : (
                 <input
+                  id="lark-watch-bot-select"
                   type="text"
                   value={botId}
                   onChange={e => setBotId(e.target.value)}
@@ -367,7 +374,7 @@ export function LarkWatchWizard({
                   className="h-11 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono text-[13px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9 sm:text-[12.5px]"
                 />
               )}
-            </label>
+            </div>
 
             <div className="space-y-1">
               <div className="flex items-center justify-between gap-2">
@@ -383,25 +390,32 @@ export function LarkWatchWizard({
                 )}
               </div>
               {!manualChatInput && bots.length > 0 ? (
-                <select
+                <CustomSelect
+                  id="lark-watch-chat-select"
+                  testId="lark-watch-chat-select"
+                  ariaLabel={L('目标群聊', 'Target Group')}
+                  searchable
+                  searchPlaceholder={L('搜索群聊名称或 oc_ 群 ID…', 'Search group name or oc_ ID…')}
+                  loading={chatsQuery.isLoading}
+                  loadingText={L('正在加载机器人所在群聊…', 'Loading group chats…')}
+                  placeholder={chats.length
+                    ? L('请选择目标飞书群', 'Select a Lark group')
+                    : L('未读取到群列表，可切手动输入 oc_ ID', 'No chats fetched — enter oc_ ID manually')}
+                  emptyText={chats.length
+                    ? L('未找到匹配的飞书群聊', 'No matching Lark groups')
+                    : L('暂未读取到群列表，可点右上角手动输入 oc_ ID', 'No chats fetched yet — switch to manual oc_ ID input')}
                   value={chatId}
-                  onChange={e => handleSelectChat(e.target.value)}
-                  data-testid="lark-watch-chat-select"
-                  className="h-11 w-full rounded-lg border border-zinc-200 bg-white px-3 text-[13px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9 sm:text-[12.5px]"
-                >
-                  <option value="">
-                    {chatsQuery.isLoading
-                      ? L('正在加载机器人所在群聊…', 'Loading group chats…')
-                      : chats.length
-                        ? L('请选择目标飞书群', 'Select a Lark group')
-                        : L('未读取到群列表，可切手动输入 oc_ ID', 'No chats fetched — enter oc_ ID manually')}
-                  </option>
-                  {chats.map(chat => (
-                    <option key={chat.chatId} value={chat.chatId}>
-                      {chat.name || chat.chatId}
-                    </option>
-                  ))}
-                </select>
+                  onChange={handleSelectChat}
+                  options={chats.map(chat => ({
+                    value: chat.chatId,
+                    label: chat.name || chat.chatId,
+                    sublabel: chat.name ? chat.chatId : undefined,
+                    keywords: chat.chatId
+                  }))}
+                  popupMinWidth={300}
+                  popupMaxWidth={420}
+                  className="h-11 w-full px-3 text-[13px] sm:h-9 sm:text-[12.5px]"
+                />
               ) : (
                 <input
                   type="text"

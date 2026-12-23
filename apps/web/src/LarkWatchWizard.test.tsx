@@ -177,6 +177,31 @@ describe('LarkWatchWizard utils & dual-cap presets', () => {
 });
 
 describe('LarkWatchWizard component & mandatory dry-run guard', () => {
+  it('renders Step 1 bot & target group selectors with CustomSelect (zero native <select>) and preserves testids', () => {
+    const html = renderWithProviders(
+      createElement(LarkWatchWizard, {
+        bots: [
+          {
+            appId: 'cli_demo_bot',
+            name: '研发值班助手',
+            tabLabel: '值班',
+            listening: true,
+            setupComplete: true
+          } as never
+        ],
+        llmConfigured: true,
+        initialStep: 1,
+        onOpenLarkSettings: noop,
+        onOpenAdvancedEdit: noop,
+        onSavedRule: noop
+      })
+    );
+    expect(html).toContain('data-testid="lark-watch-bot-select"');
+    expect(html).toContain('data-testid="lark-watch-chat-select"');
+    expect(html).toContain('role="combobox"');
+    expect(html).not.toMatch(/<select(?:\s|>)/i);
+  });
+
   it('renders Step 2 with all 4 scenario templates, safe defaults (5 msgs / 10m), and graceful unconfigured-LLM hint', () => {
     const html = renderWithProviders(
       createElement(LarkWatchWizard, {

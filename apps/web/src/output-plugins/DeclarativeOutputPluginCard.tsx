@@ -12,6 +12,7 @@ import type {
   OutputPluginAccentTone,
   OutputPluginMetadata
 } from '@agent-dock/agent-dock-shared';
+import { CustomSelect } from '../CustomSelect';
 import { Spinner } from '../Loaders';
 import { UserMessageTime } from '../SendTimeHint';
 import { InteractionSourceBadge } from './InteractionSourceBadge';
@@ -311,17 +312,16 @@ export const DeclarativeOutputPluginCard = memo(function DeclarativeOutputPlugin
                   {field.required && <span className="ml-1 text-red-500">*</span>}
                 </label>
                 {field.type === 'select' && field.options.length > 0 ? (
-                  <select
+                  <CustomSelect
+                    ariaLabel={field.label}
                     disabled={disabled || submitting}
                     value={formValues[field.name] ?? ''}
-                    onChange={event => setFormValues(prev => ({ ...prev, [field.name]: event.target.value }))}
-                    className="ui-field h-9 w-full rounded-xl border border-zinc-200 bg-[rgb(var(--bg))] px-3 text-[13px] text-zinc-900 disabled:opacity-60"
-                  >
-                    <option value="">{field.placeholder || L(`请选择${field.label}`, `Select ${field.label}`)}</option>
-                    {field.options.map(opt => (
-                      <option key={opt.value} value={opt.value}>{opt.label}</option>
-                    ))}
-                  </select>
+                    placeholder={field.placeholder || L(`请选择${field.label}`, `Select ${field.label}`)}
+                    searchable={field.options.length > 8}
+                    onChange={val => setFormValues(prev => ({ ...prev, [field.name]: val }))}
+                    options={field.options.map(opt => ({ value: opt.value, label: opt.label }))}
+                    className="ui-field h-9 w-full rounded-xl bg-[rgb(var(--bg))] px-3 text-[13px] text-zinc-900"
+                  />
                 ) : field.type === 'textarea' ? (
                   <textarea
                     rows={3}

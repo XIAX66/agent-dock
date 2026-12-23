@@ -30,7 +30,9 @@ const NATIVE_EXEMPT_SELECTORS = [
   'iframe',
   '.ant-select-dropdown',
   '.ant-picker-dropdown',
-  '.ant-dropdown'
+  '.ant-dropdown',
+  '.ant-popover',
+  '[data-custom-select-listbox="true"]'
 ].join(', ');
 
 export function elementFromEventTarget(target: EventTarget | null): Element | null {
@@ -67,7 +69,7 @@ export function evaluateContextMenuBypass(input: EscapeHatchInput): BypassReason
   if (el.closest('[data-context-menu="native"]')) return 'native-attr';
   if (isPasswordOrCredentialInput(el)) return 'password-or-credential';
   if (el.closest('video, audio, iframe')) return 'media-or-iframe';
-  if (el.closest('.ant-select-dropdown, .ant-picker-dropdown, .ant-dropdown')) return 'antd-popup';
+  if (el.closest('.ant-select-dropdown, .ant-picker-dropdown, .ant-dropdown, .ant-popover, [data-custom-select-listbox="true"]')) return 'antd-popup';
   // 安全网覆盖组合选择器
   if (el.closest(NATIVE_EXEMPT_SELECTORS)) return 'native-attr';
 

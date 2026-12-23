@@ -1,4 +1,5 @@
 import { lazy, memo, Suspense, useMemo, useState } from 'react';
+import { Slider } from 'antd';
 import {
   ArrowDown,
   ArrowUp,
@@ -933,9 +934,9 @@ export const GenUINodeView = memo(function GenUINodeView({
           data-state-key={stateKey}
         >
           <div className="flex items-center justify-between gap-2 text-[12.5px]">
-            <label htmlFor={`genui-slider-${node.id}`} className="font-medium text-zinc-700">
+            <span className="font-medium text-zinc-700">
               {label}
-            </label>
+            </span>
             <span
               data-testid="genui-slider-value"
               className="rounded-md bg-zinc-100 px-2 py-0.5 font-mono text-[12px] font-semibold tabular-nums text-zinc-900"
@@ -943,17 +944,16 @@ export const GenUINodeView = memo(function GenUINodeView({
               {currentVal.toLocaleString('en-US')}{unit ? ` ${unit}` : ''}
             </span>
           </div>
-          <input
-            id={`genui-slider-${node.id}`}
-            type="range"
+          <Slider
             min={min}
             max={max}
             step={step}
             value={currentVal}
             disabled={ctx.staticExport}
-            onChange={e => setGenUiStateValue(ctx.surfaceKey, stateKey, Number(e.target.value))}
-            className="ui-genui-range"
-            aria-label={label}
+            tooltip={{ formatter: null }}
+            ariaLabelForHandle={label}
+            onChange={val => setGenUiStateValue(ctx.surfaceKey, stateKey, val)}
+            className="my-1"
           />
           <div className="flex items-center justify-between font-mono text-[10.5px] tabular-nums text-zinc-400">
             <span>{min.toLocaleString('en-US')}{unit ? ` ${unit}` : ''}</span>
