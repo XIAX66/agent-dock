@@ -276,11 +276,14 @@ type TimelineCacheEntry = TimelineBuildState & {
   tasks: Task[] | undefined;
   optimistic: OptimisticMessage[] | undefined;
   showRawTerminal: boolean;
+  omitHistoricalTasksBefore: string | undefined;
 };
 
 export type BuildTimelineOptions = {
   /** 是否在时间线活动流中展示 Herdr 等终端直驱引擎的 raw_terminal 输出。 */
   showRawTerminal?: boolean;
+  /** 尾部分页尚未拉全时，早于此时间戳的已终态历史任务不合成 task-event 兜底行。 */
+  omitHistoricalTasksBefore?: string;
 };
 
 /**
@@ -543,9 +546,9 @@ function applyTimelineEvent(state: TimelineBuildState, event: DockEvent, showRaw
   timeline.push(current);
 }
 
-function rememberTimeline(events: DockEvent[], tasks: Task[] | undefined, optimistic: OptimisticMessage[] | undefined, showRawTerminal: boolean, state: TimelineBuildState) {
+function rememberTimeline(events: DockEvent[], tasks: Task[] | undefined, optimistic: OptimisticMessage[] | undefined, showRawTerminal: boolean, omitHistoricalTasksBefore: string | undefined, state: TimelineBuildState) {
   if (!events.length) return;
-  timelineCache.set(events[0]!, { events, tasks, optimistic, showRawTerminal, ...state });
+  timelineCache.set(events[0]!, { events, tasks, optimistic, showRawTerminal, omitHistoricalTasksBefore, ...state });
 }
 
 /**
@@ -605,15 +608,23 @@ function hasTaskRowFrom(timeline: TimelineEvent[], from: number) {
 
 export function buildTimeline(events: DockEvent[] = [], tasks: Task[] = EMPTY_TASKS, optimisticMessages: OptimisticMessage[] = EMPTY_OPTIMISTIC, options?: BuildTimelineOptions): TimelineEvent[] {
   const showRawTerminal = Boolean(options?.showRawTerminal);
+  const omitHistoricalTasksBefore = options?.omitHistoricalTasksBefore;
   const cached = events.length ? timelineCache.get(events[0]!) : undefined;
-  if (cached && cached.tasks === tasks && cached.optimistic === optimisticMessages && cached.showRawTerminal === showRawTerminal && events.length >= cached.events.length) {
+  if (cached && cached.tasks === tasks && cached.optimistic === optimisticMessages && cached.showRawTerminal === showRawTerminal && cached.omitHistoricalTasksBefore === omitHistoricalTasksBefore && events.length >= cached.events.length) {
     const unchanged = events.length === cached.events.length
       && cached.events.every((event, index) => event === events[index]);
     if (unchanged) return cached.timeline;
     const start = incrementalCheckpoint(cached, events);
     if (start !== undefined) {
       const checkpoint = events[start]!;
-      const checkpointIndex = cached.timeline.findIndex(item => item.id === checkpoint.id);
+      // 流式输出时检查点位于尾部最后一轮，反向扫描只需 O(1) 步即可命中。
+      let checkpointIndex = -1;
+      for (let idx = cached.timeline.length - 1; idx >= 0; idx--) {
+        if (cached.timeline[idx]!.id === checkpoint.id) {
+          checkpointIndex = idx;
+          break;
+        }
+      }
       const previous = checkpointIndex > 0 ? cached.timeline[checkpointIndex - 1] : undefined;
       // 检查点前一条如果还能和本轮第一条用户消息合并，说明截断点在合并链中间，全量更安全。
       // 检查点之后有 tasks 补出来的行也走全量：比如任务刚开始、它的用户事件还没到，上一轮收尾的
@@ -628,7 +639,7 @@ export function buildTimeline(events: DockEvent[] = [], tasks: Task[] = EMPTY_TA
         for (let index = start; index < events.length; index++) applyTimelineEvent(state, events[index]!, showRawTerminal);
         // 乐观气泡在末尾、检查点之后，上面截掉了，接回去。
         for (const row of pendingOptimisticRows(events, tasks, optimisticMessages)) applyTimelineEvent(state, row, showRawTerminal);
-        rememberTimeline(events, tasks, optimisticMessages, showRawTerminal, state);
+        rememberTimeline(events, tasks, optimisticMessages, showRawTerminal, omitHistoricalTasksBefore, state);
         return state.timeline;
       }
     }
@@ -645,6 +656,7 @@ export function buildTimeline(events: DockEvent[] = [], tasks: Task[] = EMPTY_TA
   const taskEvents: DockEvent[] = [];
   for (const task of tasks) {
     if (task.status === 'queued' || task.status === 'cancelled' || task.status === 'steered') continue;
+    if (omitHistoricalTasksBefore && task.status !== 'running' && task.createdAt < omitHistoricalTasksBefore) continue;
     if (eventTaskIds.has(task.id)) continue;
     const legacyCount = legacyPrompts.get(task.prompt) ?? 0;
     if (legacyCount > 0) { legacyPrompts.set(task.prompt, legacyCount - 1); continue; }
@@ -657,7 +669,7 @@ export function buildTimeline(events: DockEvent[] = [], tasks: Task[] = EMPTY_TA
   const source = sortByTimestampThenSequence([...events, ...taskEvents]);
   for (const event of source) applyTimelineEvent(state, event, showRawTerminal);
   for (const row of pendingOptimisticRows(events, tasks, optimisticMessages)) applyTimelineEvent(state, row, showRawTerminal);
-  rememberTimeline(events, tasks, optimisticMessages, showRawTerminal, state);
+  rememberTimeline(events, tasks, optimisticMessages, showRawTerminal, omitHistoricalTasksBefore, state);
   return state.timeline;
 }
 
@@ -858,14 +870,17 @@ export function buildTimelineSections(timeline: TimelineEvent[], tasks: Task[] =
     turns[0]!.splice(1, 0, ...leadingBlocked);
   }
 
+  const tasksById = new Map<string, Task>();
+  for (const item of tasks) tasksById.set(item.id, item);
+
   return turns.flatMap((turn, turnIndex) => {
     const userMessage = turn.find(event => event.type === 'text' && event.data.role === 'user');
     const messageTaskId = userMessage?.data.taskId ?? userMessage?.data.steeredTaskId;
-    const task = tasks.find(item => item.id === messageTaskId);
+    const task = typeof messageTaskId === 'string' ? tasksById.get(messageTaskId) : undefined;
     // 轮中不中断引导（mid-turn steering）落库状态立即为终态 `steered`，但它附属于正在运行的 targetTask：
     // 在宿主轮次结束前该段回复仍在持续流式输出，终态判定必须跟随宿主 targetTask。
     const targetTask = userMessage?.data.steered && typeof userMessage.data.targetTaskId === 'string'
-      ? tasks.find(item => item.id === userMessage.data.targetTaskId)
+      ? tasksById.get(userMessage.data.targetTaskId)
       : undefined;
     const effectiveTask = targetTask ?? task;
     const terminal = effectiveTask ? terminalTaskStatuses.has(effectiveTask.status) : turnIndex < turns.length - 1;

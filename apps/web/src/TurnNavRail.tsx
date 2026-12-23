@@ -8,39 +8,64 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type RefObject
 } from 'react';
-import type { OutputPluginRegistry } from '@agent-dock/agent-dock-shared';
+import type { OutputPluginRegistry, SessionTurnPreview, SessionTurnsIndex } from '@agent-dock/agent-dock-shared';
+import { MAX_TURN_PREVIEW_BATCH } from '@agent-dock/agent-dock-shared';
 import { useBi, useLocale } from './i18n';
 import { HOVER_CLOSE_GRACE_MS } from './hover-bridge';
 import { formatUserMessageTime } from './send-time';
 import type { TimelineTurn } from './timeline';
 import {
+  buildCompressedTurnNavTicks,
+  buildFullTurnNavItems,
   buildTurnNavItems,
   clampPopoverTop,
   computeCenteredTrackScrollTop,
   MAX_VISIBLE_TICKS,
   MIN_CONTAINER_WIDTH_FOR_NAV,
   MIN_TURNS_FOR_NAV,
+  POPOVER_BUCKET_ROW_HEIGHT_PX,
+  resolveActiveTurnIdFromOffsets,
   resolveActiveTurnIdFromViewport,
   resolveMaxVisibleTicksForHeight,
+  resolveTurnIndexFromTrackPointer,
   resolveTurnJumpScrollPlan,
+  resolveVisibleBucketTurnIds,
+  sliceBucketTurnsWindow,
   TICK_ROW_HEIGHT_PX,
+  type TurnContentOffset,
   type TurnNavItem,
+  type TurnNavTickBucket,
   type TurnViewportRect
 } from './turn-nav-model';
 
 type HoverState = {
   /** 仅存 turnId，展示时从实时 items 派生，避免流式输出或语言切换时浮层内容陈旧。 */
   turnId: string;
+  /** 压缩刻度模式下记录所属桶 ID，用于在浮层展示精确区间与桶内各轮直选。 */
+  bucketId?: string;
   anchorKind: 'tick' | 'first' | 'last';
   /** 触发按钮中心点相对于 wrapper 顶部的 Y 坐标（px）。 */
   anchorCenterY: number;
 };
 
+export interface TurnNavJumpTarget {
+  turnId: string;
+  startSequence?: number;
+  inLoadedWindow: boolean;
+}
+
 export interface TurnNavRailProps {
   sessionId: string;
   turns: readonly TimelineTurn[];
+  /** 可选服务端全量轻量轮次索引；传入后刻度条一次展示全量轮次，缺省时自动降级回 v1（仅展示已加载轮次）。 */
+  turnsIndex?: SessionTurnsIndex | null;
+  /** 是否正处于独立历史跳窗（detached window）中。 */
+  detachedActive?: boolean;
+  /** 独立跳窗当前定位的目标轮次 ID。 */
+  detachedAnchorTurnId?: string;
   containerRef: RefObject<HTMLDivElement | null>;
   wrapperRef: RefObject<HTMLDivElement | null>;
   sessionBusy: boolean;
@@ -49,6 +74,12 @@ export interface TurnNavRailProps {
   outputPluginRegistry?: OutputPluginRegistry;
   /** 多选导出模式或骨架屏加载态下暂时隐藏导航条。 */
   hidden?: boolean;
+  /** 目标轮次位于渐进渲染窗口之上尚未挂载时，触发按需展开后再滚动定位（v1 降级路径）。 */
+  onEnsureTurnVisible?(turnId: string): boolean | Promise<boolean>;
+  /** 点击任意轮次（含尚未加载进当前窗口的早期轮次）时的统一跳转回调。 */
+  onJumpToTurn?(target: TurnNavJumpTarget): boolean | Promise<boolean>;
+  /** hover 尚未加载的刻度时按需批量拉取目标及相邻预览摘要。 */
+  onLoadTurnPreviews?(turnIds: string[]): Promise<SessionTurnPreview[]>;
   onPauseFollowing(options?: { lockUntilUserScroll?: boolean }): void;
 }
 
@@ -96,14 +127,19 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-/** 计算每条横杠在默认态、活跃态与悬停波浪态下的视觉宽度（px）和样式类。 */
-function resolveTickVisual(input: {
+/**
+ * 计算每条横杠在默认态、首尾锚点态、活跃态与悬停波浪态下的视觉宽度（px）和样式类。
+ * 全部严格使用 AgentDock 主题 CSS 变量映射的 Tailwind token（zinc-* / accent），
+ * 零硬编码色值，自动适配浅色、深色及所有自定义主题。
+ */
+export function resolveTickVisual(input: {
   isActive: boolean;
   isOngoing: boolean;
+  isEndpoint?: boolean;
   itemIndex: number;
   hoveredItemIndex: number | null;
 }): { widthPx: number; heightClass: string; colorClass: string } {
-  const { isActive, isOngoing, itemIndex, hoveredItemIndex } = input;
+  const { isActive, isOngoing, isEndpoint = false, itemIndex, hoveredItemIndex } = input;
   const distance =
     hoveredItemIndex === null ? Infinity : Math.abs(itemIndex - hoveredItemIndex);
 
@@ -111,46 +147,66 @@ function resolveTickVisual(input: {
     return {
       widthPx: 18,
       heightClass: 'h-[2.5px]',
-      colorClass: 'bg-zinc-900'
+      colorClass: 'bg-accent'
     };
   }
   if (distance === 1) {
     return {
       widthPx: isActive ? 16 : 13,
       heightClass: isActive ? 'h-[2.5px]' : 'h-[2px]',
-      colorClass: isActive ? 'bg-zinc-800' : 'bg-zinc-500'
+      colorClass: isActive ? 'bg-accent/85' : isEndpoint ? 'bg-accent/65' : 'bg-accent/55'
     };
   }
   if (distance === 2) {
     return {
-      widthPx: isActive ? 15 : 10,
+      widthPx: isActive ? 15 : isEndpoint ? 11 : 10,
       heightClass: isActive ? 'h-[2.5px]' : 'h-[2px]',
-      colorClass: isActive ? 'bg-zinc-800' : 'bg-zinc-400'
+      colorClass: isActive ? 'bg-accent/85' : isEndpoint ? 'bg-zinc-500' : 'bg-zinc-400'
     };
   }
   if (isActive) {
     return {
       widthPx: 15,
       heightClass: 'h-[2.5px]',
-      colorClass: isOngoing ? 'bg-emerald-600' : 'bg-zinc-800'
+      colorClass: isOngoing ? 'bg-accent animate-pulse' : 'bg-accent'
+    };
+  }
+  if (isOngoing) {
+    return {
+      widthPx: isEndpoint ? 11 : 10,
+      heightClass: 'h-[2px]',
+      colorClass: 'bg-accent/70 animate-pulse'
+    };
+  }
+  if (isEndpoint) {
+    return {
+      widthPx: 11,
+      heightClass: 'h-[2px]',
+      colorClass: 'bg-zinc-500/80'
     };
   }
   return {
     widthPx: 8,
     heightClass: 'h-[2px]',
-    colorClass: isOngoing ? 'bg-emerald-500/75' : 'bg-zinc-300'
+    colorClass: 'bg-zinc-300'
   };
 }
 
 export const TurnNavRail = memo(function TurnNavRail({
   sessionId,
   turns,
+  turnsIndex,
+  detachedActive = false,
+  detachedAnchorTurnId,
   containerRef,
   wrapperRef,
   sessionBusy,
   isFollowing = false,
   outputPluginRegistry,
   hidden = false,
+  onEnsureTurnVisible,
+  onJumpToTurn,
+  onLoadTurnPreviews,
   onPauseFollowing
 }: TurnNavRailProps) {
   const L = useBi();
@@ -171,9 +227,19 @@ export const TurnNavRail = memo(function TurnNavRail({
     canScrollDown: false
   });
   const [autoScrollDir, setAutoScrollDir] = useState<'up' | 'down' | null>(null);
+  const [previewCacheVersion, setPreviewCacheVersion] = useState(0);
+  const previewCacheRef = useRef<Map<string, SessionTurnPreview>>(new Map());
+  const previewSettledRef = useRef<Set<string>>(new Set());
+  const previewInFlightRef = useRef<Set<string>>(new Set());
+  const previewThrottleTimerRef = useRef<number | null>(null);
+  const previewPendingSeedsRef = useRef<string[]>([]);
+  const previewSessionRef = useRef(sessionId);
+  previewSessionRef.current = sessionId;
 
   const trackRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const bucketListRef = useRef<HTMLDivElement>(null);
+  const hoverSourceRef = useRef<'rail' | 'popover'>('rail');
   const tickButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const hoverDismissTimerRef = useRef<number | null>(null);
   const scrollFadeTimerRef = useRef<number | null>(null);
@@ -190,6 +256,9 @@ export const TurnNavRail = memo(function TurnNavRail({
   /** 点击落点钉住保护：目标轮次很短时防止落稳后被视口 28% 参考线误判为下一轮，用户主动滚动后即释放。 */
   const pinnedJumpRef = useRef<{ turnId: string; targetScrollTop: number } | null>(null);
   const prevIsFollowingRef = useRef(isFollowing);
+  /** 缓存各轮次在滚动内容坐标系下的偏移（top/bottom），仅在布局/轮次变化时重建，滚动帧 O(log N) 零回流读取。 */
+  const turnOffsetsRef = useRef<TurnContentOffset[]>([]);
+  const turnOffsetsDirtyRef = useRef(true);
 
   const cancelHoverDismiss = useCallback(() => {
     if (hoverDismissTimerRef.current !== null) {
@@ -244,6 +313,17 @@ export const TurnNavRail = memo(function TurnNavRail({
     hasCenteredTrackRef.current = false;
     jumpLockRef.current = null;
     pinnedJumpRef.current = null;
+    turnOffsetsRef.current = [];
+    turnOffsetsDirtyRef.current = true;
+    previewCacheRef.current.clear();
+    previewSettledRef.current.clear();
+    previewInFlightRef.current.clear();
+    if (previewThrottleTimerRef.current !== null) {
+      window.clearTimeout(previewThrottleTimerRef.current);
+      previewThrottleTimerRef.current = null;
+    }
+    previewPendingSeedsRef.current = [];
+    setPreviewCacheVersion(v => v + 1);
   }, [
     sessionId,
     cancelHoverDismiss,
@@ -276,23 +356,94 @@ export const TurnNavRail = memo(function TurnNavRail({
 
   // 隐藏态或窄容器下推迟条目构建，避免不可见时在流式更新期间浪费提取开销
   const canBuildItems = !hidden && wrapperSize.width >= MIN_CONTAINER_WIDTH_FOR_NAV;
-  const items = useMemo(
-    () =>
-      canBuildItems
-        ? buildTurnNavItems(turns, {
-            sessionBusy,
-            locale,
-            registry: outputPluginRegistry
-          })
-        : [],
-    [canBuildItems, turns, sessionBusy, locale, outputPluginRegistry]
+  const loadedTurnIds = useMemo(() => new Set(turns.map(turn => turn.turnId)), [turns]);
+  const items = useMemo(() => {
+    if (!canBuildItems) return [];
+    if (turnsIndex && turnsIndex.turns.length > 0) {
+      return buildFullTurnNavItems({
+        turnsIndex,
+        loadedTurns: turns,
+        previewsByTurnId: previewCacheRef.current,
+        loadingTurnIds: previewInFlightRef.current,
+        sessionBusy,
+        locale,
+        registry: outputPluginRegistry
+      });
+    }
+    return buildTurnNavItems(turns, {
+      sessionBusy,
+      locale,
+      registry: outputPluginRegistry
+    });
+    // previewCacheVersion 驱动懒拉摘要到达后的重算
+  }, [canBuildItems, turnsIndex, turns, sessionBusy, locale, outputPluginRegistry, previewCacheVersion]);
+
+  const requestPreviewsForTurns = useCallback(
+    (seedTurnIds: readonly string[]) => {
+      if (!onLoadTurnPreviews || !turnsIndex || turnsIndex.turns.length === 0 || !seedTurnIds.length) return;
+      const missing: string[] = [];
+      const pushed = new Set<string>();
+      const tryPush = (candidate: TurnNavItem | undefined) => {
+        if (!candidate || missing.length >= MAX_TURN_PREVIEW_BATCH) return;
+        if (
+          candidate.previewLoaded
+          || pushed.has(candidate.turnId)
+          || previewCacheRef.current.has(candidate.turnId)
+          || previewSettledRef.current.has(candidate.turnId)
+          || previewInFlightRef.current.has(candidate.turnId)
+        ) {
+          return;
+        }
+        pushed.add(candidate.turnId);
+        missing.push(candidate.turnId);
+      };
+
+      const itemIndexById = new Map<string, number>();
+      for (let i = 0; i < items.length; i++) itemIndexById.set(items[i]!.turnId, i);
+
+      // 优先拉取目标桶内全部未加载轮次，再用剩余预算预取相邻轮次。
+      let primaryIdx = -1;
+      for (const id of seedTurnIds) {
+        const idx = itemIndexById.get(id);
+        if (idx === undefined) continue;
+        if (primaryIdx < 0) primaryIdx = idx;
+        tryPush(items[idx]);
+      }
+      if (primaryIdx >= 0 && missing.length < MAX_TURN_PREVIEW_BATCH) {
+        const NEIGHBORS = 4;
+        const start = Math.max(0, primaryIdx - NEIGHBORS);
+        const end = Math.min(items.length - 1, primaryIdx + NEIGHBORS);
+        for (let i = start; i <= end; i++) {
+          tryPush(items[i]);
+        }
+      }
+      if (!missing.length) return;
+
+      const reqSessionId = sessionId;
+      for (const id of missing) previewInFlightRef.current.add(id);
+      setPreviewCacheVersion(v => v + 1);
+      void onLoadTurnPreviews(missing)
+        .then(previews => {
+          if (previewSessionRef.current !== reqSessionId) return;
+          for (const id of missing) {
+            previewInFlightRef.current.delete(id);
+            previewSettledRef.current.add(id);
+          }
+          for (const preview of previews) {
+            previewCacheRef.current.set(preview.turnId, preview);
+          }
+          setPreviewCacheVersion(v => v + 1);
+        })
+        .catch(() => {
+          if (previewSessionRef.current !== reqSessionId) return;
+          for (const id of missing) previewInFlightRef.current.delete(id);
+          setPreviewCacheVersion(v => v + 1);
+        });
+    },
+    [items, onLoadTurnPreviews, sessionId, turnsIndex]
   );
 
   const isVisible = canBuildItems && items.length >= MIN_TURNS_FOR_NAV;
-
-  const maxVisible = resolveMaxVisibleTicksForHeight(wrapperSize.height, MAX_VISIBLE_TICKS);
-  const isScrollable = items.length > maxVisible;
-  const trackHeightPx = maxVisible * TICK_ROW_HEIGHT_PX;
 
   const resolvedActiveIndex = useMemo(() => {
     if (items.length === 0) return 0;
@@ -300,6 +451,45 @@ export const TurnNavRail = memo(function TurnNavRail({
     const idx = items.findIndex(item => item.turnId === activeTurnId);
     return idx >= 0 ? idx : items.length - 1;
   }, [items, activeTurnId]);
+
+  const effectiveActiveTurnId = items[resolvedActiveIndex]?.turnId;
+
+  // 全量索引保留在 `items` 中，右侧视觉刻度按总轮数与视口高度自适应稀疏采样（上限严格 <= 30 条），
+  // 一屏容纳且无需内部滚动条，配合连续指针映射与浮窗邻域直选实现任意轮精准直跳。
+  const compressedPlan = useMemo(
+    () => buildCompressedTurnNavTicks(items, effectiveActiveTurnId, { containerHeight: wrapperSize.height || undefined }),
+    [items, effectiveActiveTurnId, wrapperSize.height]
+  );
+  const buckets = compressedPlan.buckets;
+  const resolvedActiveBucketIndex = compressedPlan.activeBucketIndex;
+
+  const maxVisible = resolveMaxVisibleTicksForHeight(wrapperSize.height, MAX_VISIBLE_TICKS);
+  const isScrollable = !compressedPlan.compressed && buckets.length > maxVisible;
+  const showEndpointAnchors = isScrollable || compressedPlan.compressed;
+  const trackHeightPx = maxVisible * TICK_ROW_HEIGHT_PX;
+
+  const scheduleThrottledPreviews = useCallback(
+    (seedTurnIds: readonly string[], immediate = false) => {
+      if (immediate) {
+        if (previewThrottleTimerRef.current !== null) {
+          window.clearTimeout(previewThrottleTimerRef.current);
+          previewThrottleTimerRef.current = null;
+        }
+        previewPendingSeedsRef.current = [];
+        requestPreviewsForTurns(seedTurnIds);
+        return;
+      }
+      previewPendingSeedsRef.current = [...seedTurnIds];
+      if (previewThrottleTimerRef.current !== null) return;
+      previewThrottleTimerRef.current = window.setTimeout(() => {
+        previewThrottleTimerRef.current = null;
+        const nextSeeds = previewPendingSeedsRef.current;
+        previewPendingSeedsRef.current = [];
+        if (nextSeeds.length) requestPreviewsForTurns(nextSeeds);
+      }, 75);
+    },
+    [requestPreviewsForTurns]
+  );
 
   const syncTrackEdges = useCallback(() => {
     const track = trackRef.current;
@@ -321,7 +511,7 @@ export const TurnNavRail = memo(function TurnNavRail({
       const viewportHeightPx = track.clientHeight || trackHeightPx;
       const targetTop = computeCenteredTrackScrollTop({
         activeIndex: index,
-        totalCount: items.length,
+        totalCount: buckets.length,
         viewportHeightPx,
         tickHeightPx: TICK_ROW_HEIGHT_PX
       });
@@ -335,7 +525,7 @@ export const TurnNavRail = memo(function TurnNavRail({
         syncTrackEdges();
       }
     },
-    [isScrollable, items.length, trackHeightPx, syncTrackEdges]
+    [isScrollable, buckets.length, trackHeightPx, syncTrackEdges]
   );
 
   // 不可见或退出可滚动态时重置首帧居中标记、及时收起悬停态与自动滚动
@@ -358,15 +548,15 @@ export const TurnNavRail = memo(function TurnNavRail({
     const track = trackRef.current;
     if (!track) return;
     const targetTop = computeCenteredTrackScrollTop({
-      activeIndex: resolvedActiveIndex,
-      totalCount: items.length,
+      activeIndex: resolvedActiveBucketIndex,
+      totalCount: buckets.length,
       viewportHeightPx: track.clientHeight || trackHeightPx,
       tickHeightPx: TICK_ROW_HEIGHT_PX
     });
     track.scrollTop = targetTop;
     hasCenteredTrackRef.current = true;
     syncTrackEdges();
-  }, [isVisible, isScrollable, resolvedActiveIndex, items.length, trackHeightPx, syncTrackEdges]);
+  }, [isVisible, isScrollable, resolvedActiveBucketIndex, buckets.length, trackHeightPx, syncTrackEdges]);
 
   // 鼠标移开导航区域、或非悬停态下活跃轮次/高度变化时，将当前活跃轮次平滑居中到轨道正中
   useEffect(() => {
@@ -375,14 +565,14 @@ export const TurnNavRail = memo(function TurnNavRail({
       syncTrackEdges();
       return;
     }
-    centerTrackOnIndex(resolvedActiveIndex, 'smooth');
+    centerTrackOnIndex(resolvedActiveBucketIndex, 'smooth');
   }, [
     isVisible,
     isScrollable,
     isPointerInside,
-    resolvedActiveIndex,
+    resolvedActiveBucketIndex,
     trackHeightPx,
-    items.length,
+    buckets.length,
     centerTrackOnIndex,
     syncTrackEdges
   ]);
@@ -439,6 +629,31 @@ export const TurnNavRail = memo(function TurnNavRail({
   const navTurnIds = useMemo(() => new Set(items.map(item => item.turnId)), [items]);
   const latestTurnId = items.at(-1)?.turnId;
 
+  const rebuildTurnOffsets = useCallback(() => {
+    const container = containerRef.current;
+    if (!container || navTurnIds.size === 0) {
+      turnOffsetsRef.current = [];
+      turnOffsetsDirtyRef.current = false;
+      return;
+    }
+    const containerRect = container.getBoundingClientRect();
+    const scrollTop = container.scrollTop;
+    const turnNodes = container.querySelectorAll<HTMLElement>('[data-timeline-turn]');
+    const next: TurnContentOffset[] = [];
+    for (const node of turnNodes) {
+      const turnId = node.getAttribute('data-timeline-turn');
+      if (!turnId || !navTurnIds.has(turnId)) continue;
+      const r = node.getBoundingClientRect();
+      next.push({
+        turnId,
+        top: r.top - containerRect.top + scrollTop,
+        bottom: r.bottom - containerRect.top + scrollTop
+      });
+    }
+    turnOffsetsRef.current = next;
+    turnOffsetsDirtyRef.current = false;
+  }, [containerRef, navTurnIds]);
+
   const measureActiveTurn = useCallback(() => {
     const container = containerRef.current;
     if (!container || navTurnIds.size === 0) return;
@@ -471,33 +686,47 @@ export const TurnNavRail = memo(function TurnNavRail({
       return;
     }
 
-    const containerRect = container.getBoundingClientRect();
-    const turnNodes = container.querySelectorAll<HTMLElement>('[data-timeline-turn]');
-    const rects: TurnViewportRect[] = [];
-    for (const node of turnNodes) {
-      const turnId = node.getAttribute('data-timeline-turn');
-      if (!turnId || !navTurnIds.has(turnId)) continue;
-      const r = node.getBoundingClientRect();
-      rects.push({
-        turnId,
-        top: r.top - containerRect.top,
-        bottom: r.bottom - containerRect.top
-      });
+    if (turnOffsetsDirtyRef.current || turnOffsetsRef.current.length === 0) {
+      rebuildTurnOffsets();
     }
 
     const scrollBottomGap = Math.max(
       0,
       container.scrollHeight - container.scrollTop - container.clientHeight
     );
-    const resolved = resolveActiveTurnIdFromViewport({
-      rects,
-      containerHeight: container.clientHeight,
-      scrollBottomGap
-    });
+    const offsets = turnOffsetsRef.current;
+    let resolved: string | undefined;
+    if (offsets.length > 0) {
+      resolved = resolveActiveTurnIdFromOffsets({
+        offsets,
+        scrollTop: container.scrollTop,
+        containerHeight: container.clientHeight,
+        scrollBottomGap
+      });
+    } else {
+      const containerRect = container.getBoundingClientRect();
+      const turnNodes = container.querySelectorAll<HTMLElement>('[data-timeline-turn]');
+      const rects: TurnViewportRect[] = [];
+      for (const node of turnNodes) {
+        const turnId = node.getAttribute('data-timeline-turn');
+        if (!turnId || !navTurnIds.has(turnId)) continue;
+        const r = node.getBoundingClientRect();
+        rects.push({
+          turnId,
+          top: r.top - containerRect.top,
+          bottom: r.bottom - containerRect.top
+        });
+      }
+      resolved = resolveActiveTurnIdFromViewport({
+        rects,
+        containerHeight: container.clientHeight,
+        scrollBottomGap
+      });
+    }
     if (resolved) {
       setActiveTurnId(prev => (prev === resolved ? prev : resolved));
     }
-  }, [containerRef, navTurnIds, isFollowing, latestTurnId]);
+  }, [containerRef, navTurnIds, isFollowing, latestTurnId, rebuildTurnOffsets]);
 
   const scheduleMeasure = useCallback(() => {
     if (rafMeasureRef.current !== null) return;
@@ -554,6 +783,7 @@ export const TurnNavRail = memo(function TurnNavRail({
     const contentEl = container.firstElementChild;
     if (contentEl && typeof ResizeObserver !== 'undefined') {
       contentResizeObserver = new ResizeObserver(() => {
+        turnOffsetsDirtyRef.current = true;
         if (resizeMeasureTimerRef.current !== null) return;
         resizeMeasureTimerRef.current = window.setTimeout(() => {
           resizeMeasureTimerRef.current = null;
@@ -579,6 +809,14 @@ export const TurnNavRail = memo(function TurnNavRail({
     };
   }, [isVisible, containerRef, scheduleMeasure, clearScrollFadeTimer, clearResizeMeasureTimer]);
 
+  // 切换进入独立跳窗或锚点变化时，立即同步高亮刻度并居中轨道。
+  useEffect(() => {
+    if (!detachedActive || !detachedAnchorTurnId) return;
+    turnOffsetsDirtyRef.current = true;
+    setActiveTurnId(detachedAnchorTurnId);
+    scheduleMeasure();
+  }, [detachedActive, detachedAnchorTurnId, scheduleMeasure]);
+
   // 轮次列表长度、跟随状态或容器高度变化时刷新一次当前活跃轮次；
   // 当用户点击「回到最新消息」恢复跟随时，立即释放旧跳转锁防止高亮卡在历史轮次。
   useEffect(() => {
@@ -590,16 +828,26 @@ export const TurnNavRail = memo(function TurnNavRail({
       pinnedJumpRef.current = null;
     }
     if (!isVisible) return;
+    turnOffsetsDirtyRef.current = true;
     scheduleMeasure();
-  }, [isVisible, items.length, isFollowing, wrapperSize.height, scheduleMeasure, clearJumpCleanup]);
+  }, [isVisible, items.length, isFollowing, wrapperSize.height, wrapperSize.width, scheduleMeasure, clearJumpCleanup]);
 
-  // 从实时 items 派生当前悬停条目与索引，保证流式输出或语言切换时浮层内容同步刷新
+  // 从实时 items / buckets 派生当前悬停条目与压缩桶，保证流式输出、懒拉预览到达或语言切换时浮层同步刷新
   const hoveredIndex = useMemo(
     () => (hoverState ? items.findIndex(item => item.turnId === hoverState.turnId) : -1),
     [items, hoverState]
   );
   const hoveredItem = hoveredIndex >= 0 ? items[hoveredIndex] : undefined;
-  const hoveredTickIndex = hoverState?.anchorKind === 'tick' && hoveredIndex >= 0 ? hoveredIndex : null;
+  const hoveredBucketIndex = useMemo(() => {
+    if (!hoverState || hoverState.anchorKind !== 'tick') return -1;
+    if (hoverState.bucketId) {
+      const byId = buckets.findIndex(bucket => bucket.id === hoverState.bucketId);
+      if (byId >= 0) return byId;
+    }
+    return buckets.findIndex(bucket => bucket.turns.some(turn => turn.turnId === hoverState.turnId));
+  }, [buckets, hoverState]);
+  const hoveredBucket: TurnNavTickBucket | undefined = hoveredBucketIndex >= 0 ? buckets[hoveredBucketIndex] : undefined;
+  const hoveredTickIndex = hoveredBucketIndex >= 0 ? hoveredBucketIndex : null;
 
   // 键盘 Escape 关闭当前预览浮层（WCAG 1.4.13）
   useEffect(() => {
@@ -623,6 +871,7 @@ export const TurnNavRail = memo(function TurnNavRail({
       clearJumpCleanup();
       if (rafMeasureRef.current !== null) cancelAnimationFrame(rafMeasureRef.current);
       if (autoScrollRafRef.current !== null) cancelAnimationFrame(autoScrollRafRef.current);
+      if (previewThrottleTimerRef.current !== null) window.clearTimeout(previewThrottleTimerRef.current);
     },
     [cancelHoverDismiss, clearScrollFadeTimer, clearResizeMeasureTimer, clearJumpCleanup]
   );
@@ -634,7 +883,24 @@ export const TurnNavRail = memo(function TurnNavRail({
     if (h > 0 && h !== popoverHeight) {
       setPopoverHeight(h);
     }
-  }, [hoveredItem, hoverState?.anchorKind, popoverHeight]);
+  }, [hoveredItem, hoverState?.anchorKind, hoveredBucket?.id, popoverHeight]);
+
+  // 仅当指针在左侧刻度轨道上移动切换轮次时，将目标行柔和对齐到浮窗可滚列表视野内，不干扰用户在浮窗内手动滚动。
+  useEffect(() => {
+    if (hoverSourceRef.current !== 'rail' || !hoveredBucket?.compressed || !hoveredItem) return;
+    const listEl = bucketListRef.current;
+    if (!listEl) return;
+    const idx = hoveredBucket.turns.findIndex(turn => turn.turnId === hoveredItem.turnId);
+    if (idx < 0) return;
+    const itemTop = idx * POPOVER_BUCKET_ROW_HEIGHT_PX;
+    const itemBottom = itemTop + POPOVER_BUCKET_ROW_HEIGHT_PX;
+    const viewHeight = listEl.clientHeight || 184;
+    if (itemTop < listEl.scrollTop) {
+      listEl.scrollTop = Math.max(0, itemTop - 8);
+    } else if (itemBottom > listEl.scrollTop + viewHeight) {
+      listEl.scrollTop = Math.max(0, itemBottom - viewHeight + 8);
+    }
+  }, [hoveredBucket, hoveredItem]);
 
   const handleRailMouseEnter = useCallback(() => {
     cancelHoverDismiss();
@@ -655,7 +921,8 @@ export const TurnNavRail = memo(function TurnNavRail({
     (
       buttonEl: HTMLElement,
       turnId: string,
-      anchorKind: HoverState['anchorKind']
+      anchorKind: HoverState['anchorKind'],
+      bucket?: TurnNavTickBucket
     ) => {
       cancelHoverDismiss();
       const wrapper = wrapperRef.current ?? containerRef.current?.parentElement;
@@ -663,136 +930,237 @@ export const TurnNavRail = memo(function TurnNavRail({
       const wrapperRect = wrapper.getBoundingClientRect();
       const btnRect = buttonEl.getBoundingClientRect();
       const anchorCenterY = btnRect.top - wrapperRect.top + btnRect.height / 2;
+      hoverSourceRef.current = 'rail';
       setHoverState({
         turnId,
+        ...(bucket ? { bucketId: bucket.id } : {}),
         anchorKind,
         anchorCenterY
       });
+      const seedIds = bucket
+        ? [turnId, ...sliceBucketTurnsWindow(bucket.turns, turnId).items.map(turn => turn.turnId)]
+        : [turnId];
+      scheduleThrottledPreviews(seedIds, true);
     },
-    [cancelHoverDismiss, wrapperRef, containerRef]
+    [cancelHoverDismiss, wrapperRef, containerRef, scheduleThrottledPreviews]
+  );
+
+  // 压缩模式下沿轨道连续滑轨：将指针纵坐标精确映射到全量轮次中的精确单轮，
+  // 浮窗实时展示精确轮次与所属区间，点击时 100% 跳往浮窗展示的精确目标轮。
+  const handleTrackMouseMove = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      if (!compressedPlan.compressed || items.length === 0) return;
+      const track = trackRef.current;
+      const wrapper = wrapperRef.current ?? containerRef.current?.parentElement;
+      if (!track || !wrapper) return;
+      const trackRect = track.getBoundingClientRect();
+      if (trackRect.height <= 0) return;
+      cancelHoverDismiss();
+      const exactIndex = resolveTurnIndexFromTrackPointer({
+        clientY: event.clientY,
+        trackTop: trackRect.top,
+        trackHeight: trackRect.height,
+        totalTurns: items.length
+      });
+      const exactItem = items[exactIndex];
+      if (!exactItem) return;
+      const bucket = buckets.find(
+        candidate => exactItem.index >= candidate.startIndex && exactItem.index <= candidate.endIndex
+      );
+      const wrapperRect = wrapper.getBoundingClientRect();
+      const anchorCenterY = event.clientY - wrapperRect.top;
+      hoverSourceRef.current = 'rail';
+      setHoverState(prev =>
+        prev
+        && prev.anchorKind === 'tick'
+        && prev.turnId === exactItem.turnId
+        && prev.bucketId === bucket?.id
+        && Math.abs(prev.anchorCenterY - anchorCenterY) < 2
+          ? prev
+          : {
+              turnId: exactItem.turnId,
+              ...(bucket ? { bucketId: bucket.id } : {}),
+              anchorKind: 'tick',
+              anchorCenterY
+            }
+      );
+      const neighborIds = bucket
+        ? sliceBucketTurnsWindow(bucket.turns, exactItem.turnId).items.map(t => t.turnId)
+        : [];
+      scheduleThrottledPreviews(
+        [exactItem.turnId, ...neighborIds],
+        false
+      );
+    },
+    [compressedPlan.compressed, items, buckets, wrapperRef, containerRef, cancelHoverDismiss, scheduleThrottledPreviews]
   );
 
   const jumpToTurn = useCallback(
     (turnId: string) => {
-      const container = containerRef.current;
-      if (!container) return;
+      const scrollToMounted = (targetEl: HTMLElement) => {
+        const container = containerRef.current;
+        if (!container) return;
 
-      const targetEl = container.querySelector<HTMLElement>(
-        `[data-timeline-turn="${escapeTurnSelectorValue(turnId)}"]`
-      );
-      if (!targetEl) return;
+        clearJumpCleanup();
+        onPauseFollowing({ lockUntilUserScroll: true });
+        setActiveTurnId(turnId);
 
-      clearJumpCleanup();
-      onPauseFollowing({ lockUntilUserScroll: true });
-      setActiveTurnId(turnId);
+        const containerRect = container.getBoundingClientRect();
+        const targetRect = targetEl.getBoundingClientRect();
+        const rawTop = container.scrollTop + (targetRect.top - containerRect.top) - 18;
+        const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+        const clampedTop = Math.max(0, Math.min(rawTop, maxScrollTop));
 
-      const containerRect = container.getBoundingClientRect();
-      const targetRect = targetEl.getBoundingClientRect();
-      const rawTop = container.scrollTop + (targetRect.top - containerRect.top) - 18;
-      const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
-      const clampedTop = Math.max(0, Math.min(rawTop, maxScrollTop));
+        const plan = resolveTurnJumpScrollPlan({
+          currentScrollTop: container.scrollTop,
+          targetScrollTop: clampedTop,
+          containerHeight: container.clientHeight,
+          reducedMotion: prefersReducedMotion()
+        });
 
-      const plan = resolveTurnJumpScrollPlan({
-        currentScrollTop: container.scrollTop,
-        targetScrollTop: clampedTop,
-        containerHeight: container.clientHeight,
-        reducedMotion: prefersReducedMotion()
-      });
+        pinnedJumpRef.current = { turnId, targetScrollTop: clampedTop };
 
-      pinnedJumpRef.current = { turnId, targetScrollTop: clampedTop };
-
-      if (plan.behavior === 'auto') {
-        const lockToken = { turnId, expiresAt: performance.now() + 120 };
-        jumpLockRef.current = lockToken;
-        let autoTimer: number | null = null;
-        const cleanupAuto = () => {
-          if (autoTimer !== null) {
-            window.clearTimeout(autoTimer);
+        if (plan.behavior === 'auto') {
+          const lockToken = { turnId, expiresAt: performance.now() + 120 };
+          jumpLockRef.current = lockToken;
+          let autoTimer: number | null = null;
+          const cleanupAuto = () => {
+            if (autoTimer !== null) {
+              window.clearTimeout(autoTimer);
+              autoTimer = null;
+            }
+          };
+          autoTimer = window.setTimeout(() => {
             autoTimer = null;
+            if (jumpCleanupRef.current === cleanupAuto) {
+              jumpCleanupRef.current = null;
+            }
+            if (jumpLockRef.current === lockToken) {
+              jumpLockRef.current = null;
+            }
+            scheduleMeasure();
+          }, 130);
+          jumpCleanupRef.current = cleanupAuto;
+          container.scrollTo({ top: clampedTop, behavior: 'auto' });
+          return;
+        }
+
+        const lockToken = {
+          turnId,
+          expiresAt: performance.now() + 520
+        };
+        jumpLockRef.current = lockToken;
+
+        let fallbackTimer: number | null = null;
+        const cleanup = () => {
+          container.removeEventListener('scrollend', unlockAndMeasure);
+          if (fallbackTimer !== null) {
+            window.clearTimeout(fallbackTimer);
+            fallbackTimer = null;
           }
         };
-        autoTimer = window.setTimeout(() => {
-          autoTimer = null;
-          if (jumpCleanupRef.current === cleanupAuto) {
+        const unlockAndMeasure = () => {
+          cleanup();
+          if (jumpCleanupRef.current === cleanup) {
             jumpCleanupRef.current = null;
           }
           if (jumpLockRef.current === lockToken) {
             jumpLockRef.current = null;
           }
           scheduleMeasure();
-        }, 130);
-        jumpCleanupRef.current = cleanupAuto;
-        container.scrollTo({ top: clampedTop, behavior: 'auto' });
+        };
+        jumpCleanupRef.current = cleanup;
+        container.addEventListener('scrollend', unlockAndMeasure, { once: true, passive: true });
+        fallbackTimer = window.setTimeout(unlockAndMeasure, 540);
+
+        container.scrollTo({
+          top: clampedTop,
+          behavior: 'smooth'
+        });
+      };
+
+      const container = containerRef.current;
+      if (!container) return;
+      const selector = `[data-timeline-turn="${escapeTurnSelectorValue(turnId)}"]`;
+      const existingEl = container.querySelector<HTMLElement>(selector);
+      if (existingEl) {
+        scrollToMounted(existingEl);
         return;
       }
-
-      const lockToken = {
-        turnId,
-        expiresAt: performance.now() + 520
-      };
-      jumpLockRef.current = lockToken;
-
-      let fallbackTimer: number | null = null;
-      const cleanup = () => {
-        container.removeEventListener('scrollend', unlockAndMeasure);
-        if (fallbackTimer !== null) {
-          window.clearTimeout(fallbackTimer);
-          fallbackTimer = null;
-        }
-      };
-      const unlockAndMeasure = () => {
-        cleanup();
-        if (jumpCleanupRef.current === cleanup) {
-          jumpCleanupRef.current = null;
-        }
-        if (jumpLockRef.current === lockToken) {
-          jumpLockRef.current = null;
-        }
-        scheduleMeasure();
-      };
-      jumpCleanupRef.current = cleanup;
-      container.addEventListener('scrollend', unlockAndMeasure, { once: true, passive: true });
-      fallbackTimer = window.setTimeout(unlockAndMeasure, 540);
-
-      container.scrollTo({
-        top: clampedTop,
-        behavior: 'smooth'
+      const itemMeta = items.find(item => item.turnId === turnId);
+      const inLoadedWindow = loadedTurnIds.has(turnId);
+      if (onJumpToTurn) {
+        onPauseFollowing({ lockUntilUserScroll: true });
+        setActiveTurnId(turnId);
+        void Promise.resolve(
+          onJumpToTurn({
+            turnId,
+            ...(itemMeta?.startSequence !== undefined ? { startSequence: itemMeta.startSequence } : {}),
+            inLoadedWindow
+          })
+        ).then(ok => {
+          if (!ok) return;
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              const liveContainer = containerRef.current;
+              if (!liveContainer) return;
+              turnOffsetsDirtyRef.current = true;
+              const revealed = liveContainer.querySelector<HTMLElement>(selector);
+              if (revealed) scrollToMounted(revealed);
+            });
+          });
+        });
+        return;
+      }
+      if (!onEnsureTurnVisible) return;
+      onPauseFollowing({ lockUntilUserScroll: true });
+      setActiveTurnId(turnId);
+      void Promise.resolve(onEnsureTurnVisible(turnId)).then(ok => {
+        if (!ok) return;
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            const liveContainer = containerRef.current;
+            if (!liveContainer) return;
+            turnOffsetsDirtyRef.current = true;
+            const revealed = liveContainer.querySelector<HTMLElement>(selector);
+            if (revealed) scrollToMounted(revealed);
+          });
+        });
       });
     },
-    [containerRef, clearJumpCleanup, onPauseFollowing, scheduleMeasure]
+    [containerRef, clearJumpCleanup, onPauseFollowing, onJumpToTurn, onEnsureTurnVisible, scheduleMeasure, items, loadedTurnIds]
   );
 
   const rovingTickIndex = useMemo(() => {
-    if (items.length === 0) return 0;
+    if (buckets.length === 0) return 0;
     if (focusedTurnId) {
-      const idx = items.findIndex(item => item.turnId === focusedTurnId);
+      const idx = buckets.findIndex(bucket => bucket.id === focusedTurnId || bucket.representative.turnId === focusedTurnId);
       if (idx >= 0) return idx;
     }
-    return resolvedActiveIndex;
-  }, [items, focusedTurnId, resolvedActiveIndex]);
+    return resolvedActiveBucketIndex;
+  }, [buckets, focusedTurnId, resolvedActiveBucketIndex]);
 
   const handleTickKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLButtonElement>, itemIndex: number) => {
-      const nextIndex = resolveRovingTickNextIndex(event.key, itemIndex, items.length);
-      if (nextIndex === null || nextIndex === itemIndex) return;
+    (event: ReactKeyboardEvent<HTMLButtonElement>, bucketIndex: number) => {
+      const nextIndex = resolveRovingTickNextIndex(event.key, bucketIndex, buckets.length);
+      if (nextIndex === null || nextIndex === bucketIndex) return;
       event.preventDefault();
-      const nextItem = items[nextIndex];
-      if (!nextItem) return;
-      setFocusedTurnId(nextItem.turnId);
-      const nextButton = tickButtonRefs.current.get(nextItem.turnId);
+      const nextBucket = buckets[nextIndex];
+      if (!nextBucket) return;
+      setFocusedTurnId(nextBucket.id);
+      const nextButton = tickButtonRefs.current.get(nextBucket.id);
       if (nextButton) {
         nextButton.scrollIntoView?.({ block: 'nearest' });
         nextButton.focus();
       }
     },
-    [items]
+    [buckets]
   );
 
   if (!isVisible) return null;
 
   const firstItem = items[0]!;
   const lastItem = items[items.length - 1]!;
-  const effectiveActiveTurnId = items[resolvedActiveIndex]?.turnId;
 
   const isRailHighlighted = isPointerInside || hoveredItem !== undefined || recentlyScrolling;
   const clampedPopoverTop =
@@ -818,68 +1186,72 @@ export const TurnNavRail = memo(function TurnNavRail({
       <nav
         aria-label={L('对话轮次导航', 'Conversation turns navigation')}
         data-testid="turn-nav-rail"
+        data-total-turns={items.length}
+        data-bucket-count={buckets.length}
+        data-compression-step={compressedPlan.step}
         onMouseEnter={handleRailMouseEnter}
         onMouseLeave={scheduleHoverDismiss}
         className={`pointer-events-auto absolute left-2.5 top-1/2 z-[15] flex -translate-y-1/2 select-none flex-col items-start py-1.5 transition-opacity duration-200 ${
           isRailHighlighted ? 'opacity-100' : 'opacity-60 hover:opacity-100'
         }`}
       >
-        {isScrollable && (
-          <>
-            <button
-              type="button"
-              data-testid="turn-nav-anchor-first"
-              aria-label={L(
-                `跳到最早一轮 #1：${firstItem.userTitle}`,
-                `Jump to first turn #1: ${firstItem.userTitle}`
-              )}
-              onMouseEnter={event =>
-                openHoverForButton(event.currentTarget, firstItem.turnId, 'first')
-              }
-              onFocus={event =>
-                openHoverForButton(event.currentTarget, firstItem.turnId, 'first')
-              }
-              onBlur={scheduleHoverDismiss}
-              onClick={() => {
-                jumpToTurn(firstItem.turnId);
-                centerTrackOnIndex(0, 'smooth');
-              }}
-              className={`mb-0.5 flex h-5 items-center rounded-md px-1.5 text-[10px] font-medium tabular-nums transition-colors hover:bg-zinc-100 hover:text-zinc-900 ${
-                effectiveActiveTurnId === firstItem.turnId
-                  ? 'font-semibold text-zinc-800'
-                  : 'text-zinc-400'
-              }`}
-            >
-              #1
-            </button>
+        {showEndpointAnchors && (
+          <button
+            type="button"
+            data-testid="turn-nav-anchor-first"
+            aria-label={L(
+              `跳到最早一轮 #1：${firstItem.userTitle}`,
+              `Jump to first turn #1: ${firstItem.userTitle}`
+            )}
+            onMouseEnter={event =>
+              openHoverForButton(event.currentTarget, firstItem.turnId, 'first')
+            }
+            onFocus={event =>
+              openHoverForButton(event.currentTarget, firstItem.turnId, 'first')
+            }
+            onBlur={scheduleHoverDismiss}
+            onClick={() => {
+              jumpToTurn(firstItem.turnId);
+              centerTrackOnIndex(0, 'smooth');
+            }}
+            className={`mb-0.5 flex h-5 items-center rounded-md px-1.5 text-[10px] font-medium tabular-nums transition-colors hover:bg-accent-soft hover:text-accent ${
+              effectiveActiveTurnId === firstItem.turnId || hoverState?.anchorKind === 'first'
+                ? 'bg-accent-soft font-semibold text-accent'
+                : 'text-zinc-500'
+            }`}
+          >
+            #1
+          </button>
+        )}
 
-            <button
-              type="button"
-              data-testid="turn-nav-scroll-up"
-              data-scrolling={autoScrollDir === 'up' ? 'true' : 'false'}
-              disabled={!trackEdges.canScrollUp}
-              aria-label={L('悬停向上滚动轮次列表', 'Hover to scroll turns upward')}
-              onMouseEnter={() => {
-                if (trackEdges.canScrollUp) startAutoScroll('up');
-              }}
-              onMouseLeave={stopAutoScroll}
-              onClick={() => nudgeTrack('up')}
-              className={`mb-0.5 flex h-3.5 w-7 items-center justify-center rounded transition-colors ${
-                trackEdges.canScrollUp
-                  ? autoScrollDir === 'up'
-                    ? 'bg-zinc-200/80 text-zinc-900'
-                    : 'text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700'
-                  : 'cursor-default text-zinc-300 opacity-35'
-              }`}
-            >
-              <ChevronUp size={12} strokeWidth={2.2} />
-            </button>
-          </>
+        {isScrollable && (
+          <button
+            type="button"
+            data-testid="turn-nav-scroll-up"
+            data-scrolling={autoScrollDir === 'up' ? 'true' : 'false'}
+            disabled={!trackEdges.canScrollUp}
+            aria-label={L('悬停向上滚动轮次列表', 'Hover to scroll turns upward')}
+            onMouseEnter={() => {
+              if (trackEdges.canScrollUp) startAutoScroll('up');
+            }}
+            onMouseLeave={stopAutoScroll}
+            onClick={() => nudgeTrack('up')}
+            className={`mb-0.5 flex h-3.5 w-7 items-center justify-center rounded transition-colors ${
+              trackEdges.canScrollUp
+                ? autoScrollDir === 'up'
+                  ? 'bg-accent-soft text-accent'
+                  : 'text-zinc-400 hover:bg-accent-soft/70 hover:text-accent'
+                : 'cursor-default text-zinc-300 opacity-35'
+            }`}
+          >
+            <ChevronUp size={12} strokeWidth={2.2} />
+          </button>
         )}
 
         <div
           ref={trackRef}
           data-testid="turn-nav-track"
+          onMouseMove={handleTrackMouseMove}
           onBlur={event => {
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
               setFocusedTurnId(undefined);
@@ -897,41 +1269,61 @@ export const TurnNavRail = memo(function TurnNavRail({
             isScrollable ? 'ui-scrollbar-none overflow-y-auto overscroll-contain' : ''
           }`}
         >
-          {items.map((item, itemIndex) => {
-            const isActive = item.turnId === effectiveActiveTurnId;
-            const isOngoing = item.status === 'ongoing';
+          {buckets.map((bucket, bucketIndex) => {
+            const rep = bucket.representative;
+            const isActive = bucket.containsActive;
+            const isOngoing = bucket.hasOngoing;
+            const isEndpoint = bucket.containsFirst || bucket.containsLast;
             const tickVisual = resolveTickVisual({
               isActive,
               isOngoing,
-              itemIndex,
+              isEndpoint,
+              itemIndex: bucketIndex,
               hoveredItemIndex: hoveredTickIndex
             });
+            const tickAriaLabel = bucket.compressed
+              ? L(
+                  `第 #${bucket.startIndex}–#${bucket.endIndex} 轮（共 ${bucket.count} 轮，点击跳到 #${rep.index}）：${rep.userTitle}`,
+                  `Turns #${bucket.startIndex}–#${bucket.endIndex} (${bucket.count} turns, click to jump to #${rep.index}): ${rep.userTitle}`
+                )
+              : `#${rep.index}: ${rep.userTitle}`;
 
             return (
               <button
-                key={item.turnId}
+                key={bucket.id}
                 ref={el => {
-                  if (el) tickButtonRefs.current.set(item.turnId, el);
-                  else tickButtonRefs.current.delete(item.turnId);
+                  if (el) tickButtonRefs.current.set(bucket.id, el);
+                  else tickButtonRefs.current.delete(bucket.id);
                 }}
                 type="button"
-                tabIndex={itemIndex === rovingTickIndex ? 0 : -1}
-                data-testid={`turn-nav-tick-${item.index}`}
-                data-turn-id={item.turnId}
+                tabIndex={bucketIndex === rovingTickIndex ? 0 : -1}
+                data-testid={`turn-nav-tick-${rep.index}`}
+                data-turn-id={rep.turnId}
+                data-bucket-range={bucket.compressed ? `${bucket.startIndex}-${bucket.endIndex}` : undefined}
                 data-active={isActive ? 'true' : 'false'}
+                data-endpoint={isEndpoint ? 'true' : 'false'}
                 aria-current={isActive ? 'location' : undefined}
-                aria-label={`#${item.index}: ${item.userTitle}`}
-                onMouseEnter={event =>
-                  openHoverForButton(event.currentTarget, item.turnId, 'tick')
-                }
-                onFocus={event => {
-                  setFocusedTurnId(item.turnId);
-                  openHoverForButton(event.currentTarget, item.turnId, 'tick');
+                aria-label={tickAriaLabel}
+                onMouseEnter={event => {
+                  if (!compressedPlan.compressed) {
+                    openHoverForButton(event.currentTarget, rep.turnId, 'tick', bucket);
+                  }
                 }}
-                onKeyDown={event => handleTickKeyDown(event, itemIndex)}
+                onFocus={event => {
+                  setFocusedTurnId(bucket.id);
+                  openHoverForButton(event.currentTarget, rep.turnId, 'tick', bucket);
+                }}
+                onKeyDown={event => handleTickKeyDown(event, bucketIndex)}
                 onBlur={scheduleHoverDismiss}
-                onClick={() => jumpToTurn(item.turnId)}
-                className="group/tick flex h-[11px] w-7 shrink-0 items-center pl-1.5 focus-visible:rounded focus-visible:ring-2 focus-visible:ring-zinc-400/50"
+                onClick={() => {
+                  // 100% 所见即所得：压缩模式下浮窗展示的是哪一轮，点击就精准跳往哪一轮。
+                  const targetTurnId =
+                    compressedPlan.compressed && hoverState?.anchorKind === 'tick' && hoveredItem
+                      ? hoveredItem.turnId
+                      : rep.turnId;
+                  jumpToTurn(targetTurnId);
+                }}
+                className="group/tick flex h-[11px] w-7 shrink-0 items-center pl-1.5 focus-visible:rounded focus-visible:ring-2 focus-visible:ring-accent/35"
               >
                 <span
                   aria-hidden="true"
@@ -944,56 +1336,56 @@ export const TurnNavRail = memo(function TurnNavRail({
         </div>
 
         {isScrollable && (
-          <>
-            <button
-              type="button"
-              data-testid="turn-nav-scroll-down"
-              data-scrolling={autoScrollDir === 'down' ? 'true' : 'false'}
-              disabled={!trackEdges.canScrollDown}
-              aria-label={L('悬停向下滚动轮次列表', 'Hover to scroll turns downward')}
-              onMouseEnter={() => {
-                if (trackEdges.canScrollDown) startAutoScroll('down');
-              }}
-              onMouseLeave={stopAutoScroll}
-              onClick={() => nudgeTrack('down')}
-              className={`mt-0.5 flex h-3.5 w-7 items-center justify-center rounded transition-colors ${
-                trackEdges.canScrollDown
-                  ? autoScrollDir === 'down'
-                    ? 'bg-zinc-200/80 text-zinc-900'
-                    : 'text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700'
-                  : 'cursor-default text-zinc-300 opacity-35'
-              }`}
-            >
-              <ChevronDown size={12} strokeWidth={2.2} />
-            </button>
+          <button
+            type="button"
+            data-testid="turn-nav-scroll-down"
+            data-scrolling={autoScrollDir === 'down' ? 'true' : 'false'}
+            disabled={!trackEdges.canScrollDown}
+            aria-label={L('悬停向下滚动轮次列表', 'Hover to scroll turns downward')}
+            onMouseEnter={() => {
+              if (trackEdges.canScrollDown) startAutoScroll('down');
+            }}
+            onMouseLeave={stopAutoScroll}
+            onClick={() => nudgeTrack('down')}
+            className={`mt-0.5 flex h-3.5 w-7 items-center justify-center rounded transition-colors ${
+              trackEdges.canScrollDown
+                ? autoScrollDir === 'down'
+                  ? 'bg-accent-soft text-accent'
+                  : 'text-zinc-400 hover:bg-accent-soft/70 hover:text-accent'
+                : 'cursor-default text-zinc-300 opacity-35'
+            }`}
+          >
+            <ChevronDown size={12} strokeWidth={2.2} />
+          </button>
+        )}
 
-            <button
-              type="button"
-              data-testid="turn-nav-anchor-last"
-              aria-label={L(
-                `跳到最新一轮 #${lastItem.index}：${lastItem.userTitle}`,
-                `Jump to latest turn #${lastItem.index}: ${lastItem.userTitle}`
-              )}
-              onMouseEnter={event =>
-                openHoverForButton(event.currentTarget, lastItem.turnId, 'last')
-              }
-              onFocus={event =>
-                openHoverForButton(event.currentTarget, lastItem.turnId, 'last')
-              }
-              onBlur={scheduleHoverDismiss}
-              onClick={() => {
-                jumpToTurn(lastItem.turnId);
-                centerTrackOnIndex(items.length - 1, 'smooth');
-              }}
-              className={`mt-0.5 flex h-5 items-center rounded-md px-1.5 text-[10px] font-medium tabular-nums transition-colors hover:bg-zinc-100 hover:text-zinc-900 ${
-                effectiveActiveTurnId === lastItem.turnId
-                  ? 'font-semibold text-zinc-800'
-                  : 'text-zinc-400'
-              }`}
-            >
-              #{lastItem.index}
-            </button>
-          </>
+        {showEndpointAnchors && (
+          <button
+            type="button"
+            data-testid="turn-nav-anchor-last"
+            aria-label={L(
+              `跳到最新一轮 #${lastItem.index}：${lastItem.userTitle}`,
+              `Jump to latest turn #${lastItem.index}: ${lastItem.userTitle}`
+            )}
+            onMouseEnter={event =>
+              openHoverForButton(event.currentTarget, lastItem.turnId, 'last')
+            }
+            onFocus={event =>
+              openHoverForButton(event.currentTarget, lastItem.turnId, 'last')
+            }
+            onBlur={scheduleHoverDismiss}
+            onClick={() => {
+              jumpToTurn(lastItem.turnId);
+              centerTrackOnIndex(buckets.length - 1, 'smooth');
+            }}
+            className={`mt-0.5 flex h-5 items-center rounded-md px-1.5 text-[10px] font-medium tabular-nums transition-colors hover:bg-accent-soft hover:text-accent ${
+              effectiveActiveTurnId === lastItem.turnId || hoverState?.anchorKind === 'last'
+                ? 'bg-accent-soft font-semibold text-accent'
+                : 'text-zinc-500'
+            }`}
+          >
+            #{lastItem.index}
+          </button>
         )}
       </nav>
 
@@ -1017,10 +1409,10 @@ export const TurnNavRail = memo(function TurnNavRail({
             if (hoverState.anchorKind === 'first') {
               centerTrackOnIndex(0, 'smooth');
             } else if (hoverState.anchorKind === 'last') {
-              centerTrackOnIndex(items.length - 1, 'smooth');
+              centerTrackOnIndex(buckets.length - 1, 'smooth');
             }
           }}
-          className="pointer-events-auto absolute left-11 z-20 w-[264px] cursor-pointer rounded-xl border border-zinc-200/90 bg-[rgb(var(--elevated))]/95 p-3 shadow-[0_14px_34px_-8px_rgba(0,0,0,.16),0_2px_8px_rgba(0,0,0,.06)] backdrop-blur-md transition-[top] duration-100 ease-out"
+          className="pointer-events-auto absolute left-11 z-20 w-[264px] cursor-pointer rounded-xl border border-zinc-200/90 bg-elevated/95 p-3 shadow-[0_14px_34px_-8px_rgba(0,0,0,.16),0_2px_8px_rgba(0,0,0,.06)] backdrop-blur-md transition-[top] duration-100 ease-out dark:border-zinc-300/70 dark:shadow-[0_16px_40px_-8px_rgba(0,0,0,.55),0_2px_10px_rgba(0,0,0,.32)]"
         >
           {/* 零死区透明桥接带：无缝跨过 rail(left:10+w:28=38px) 与浮层(left:44px) 之间的 6px 间隙 */}
           <span aria-hidden="true" data-turn-nav-bridge="" className="absolute -left-3 inset-y-0 w-3 bg-transparent"/>
@@ -1028,10 +1420,22 @@ export const TurnNavRail = memo(function TurnNavRail({
             <div className="flex min-w-0 items-center gap-1.5">
               <span
                 data-testid="turn-nav-popover-index"
-                className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 font-semibold tabular-nums text-zinc-700"
+                className={`shrink-0 rounded px-1.5 py-0.5 font-semibold tabular-nums ${
+                  hoveredItem.turnId === effectiveActiveTurnId
+                    ? 'bg-accent text-accent-fg'
+                    : 'bg-accent-soft text-accent'
+                }`}
               >
                 #{hoveredItem.index}
               </span>
+              {hoveredBucket?.compressed && (
+                <span
+                  data-testid="turn-nav-popover-range"
+                  className="shrink-0 rounded bg-zinc-100/80 px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums text-zinc-500"
+                >
+                  #{hoveredBucket.startIndex}–#{hoveredBucket.endIndex}
+                </span>
+              )}
               {hoveredItem.sourceBadge && (
                 <span
                   data-testid="turn-nav-popover-source"
@@ -1042,18 +1446,18 @@ export const TurnNavRail = memo(function TurnNavRail({
                 </span>
               )}
               {hoverState.anchorKind === 'first' && (
-                <span className="truncate text-zinc-400">
+                <span className="truncate text-zinc-500">
                   {L('最早一轮', 'First turn')}
                 </span>
               )}
               {hoverState.anchorKind === 'last' && (
-                <span className="truncate text-zinc-400">
+                <span className="truncate text-zinc-500">
                   {L('最新一轮', 'Latest turn')}
                 </span>
               )}
               {hoveredItem.status === 'ongoing' && (
-                <span className="inline-flex shrink-0 items-center gap-1 text-emerald-600">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                <span className="inline-flex shrink-0 items-center gap-1 font-medium text-accent">
+                  <span className="h-1.5 w-1.5 rounded-full bg-accent ui-live-dot" />
                   <span>{L('进行中', 'Running')}</span>
                 </span>
               )}
@@ -1081,7 +1485,9 @@ export const TurnNavRail = memo(function TurnNavRail({
               hoveredItem.assistantPreview ? 'text-zinc-500' : 'italic text-zinc-400'
             }`}
           >
-            {hoveredItem.assistantPreview || renderAssistantFallback(hoveredItem.status)}
+            {hoveredItem.previewLoading
+              ? L('正在加载预览…', 'Loading preview…')
+              : hoveredItem.assistantPreview || renderAssistantFallback(hoveredItem.status)}
           </div>
 
           {hoveredItem.editedFiles && (
@@ -1104,6 +1510,63 @@ export const TurnNavRail = memo(function TurnNavRail({
                   +{hoveredItem.editedFiles.extraCount}
                 </span>
               )}
+            </div>
+          )}
+
+          {hoveredBucket?.compressed && (
+            <div
+              ref={bucketListRef}
+              data-testid="turn-nav-popover-bucket-list"
+              data-scrollable={hoveredBucket.turns.length > 7 ? 'true' : 'false'}
+              className="mt-2.5 max-h-[184px] space-y-0.5 overflow-y-auto overscroll-contain border-t border-zinc-200/80 pt-2 pr-0.5"
+              onClick={event => event.stopPropagation()}
+              onScroll={event => {
+                const el = event.currentTarget;
+                const visibleIds = resolveVisibleBucketTurnIds({
+                  turns: hoveredBucket.turns,
+                  scrollTop: el.scrollTop,
+                  viewportHeight: el.clientHeight || 184,
+                  maxBatch: MAX_TURN_PREVIEW_BATCH
+                });
+                if (visibleIds.length) {
+                  scheduleThrottledPreviews(visibleIds, false);
+                }
+              }}
+            >
+              {hoveredBucket.turns.map(bucketTurn => {
+                const isSelectedInPopover = bucketTurn.turnId === hoveredItem.turnId;
+                const isActiveTurn = bucketTurn.turnId === effectiveActiveTurnId;
+                return (
+                  <button
+                    key={bucketTurn.turnId}
+                    type="button"
+                    data-testid={`turn-nav-bucket-item-${bucketTurn.index}`}
+                    onMouseEnter={() => {
+                      hoverSourceRef.current = 'popover';
+                      setHoverState(prev => (prev ? { ...prev, turnId: bucketTurn.turnId } : prev));
+                      const neighborIds = sliceBucketTurnsWindow(hoveredBucket.turns, bucketTurn.turnId).items.map(t => t.turnId);
+                      scheduleThrottledPreviews([bucketTurn.turnId, ...neighborIds], false);
+                    }}
+                    onFocus={() => {
+                      hoverSourceRef.current = 'popover';
+                      setHoverState(prev => (prev ? { ...prev, turnId: bucketTurn.turnId } : prev));
+                      const neighborIds = sliceBucketTurnsWindow(hoveredBucket.turns, bucketTurn.turnId).items.map(t => t.turnId);
+                      scheduleThrottledPreviews([bucketTurn.turnId, ...neighborIds], false);
+                    }}
+                    onClick={() => jumpToTurn(bucketTurn.turnId)}
+                    className={`flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[11.5px] leading-4 transition-colors ${
+                      isSelectedInPopover
+                        ? 'bg-accent-soft font-medium text-zinc-900'
+                        : 'text-zinc-600 hover:bg-zinc-100/70 hover:text-zinc-900'
+                    }`}
+                  >
+                    <span className={`w-7 shrink-0 tabular-nums ${isActiveTurn ? 'font-semibold text-accent' : isSelectedInPopover ? 'font-medium text-accent' : 'text-zinc-400'}`}>
+                      #{bucketTurn.index}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">{bucketTurn.userTitle}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>

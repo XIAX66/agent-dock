@@ -3,7 +3,9 @@ import {
   parseAssistantReplyOrigin,
   TASK_RECOVERY_ORIGIN,
   type Locale,
-  type OutputPluginRegistry
+  type OutputPluginRegistry,
+  type SessionTurnPreview,
+  type SessionTurnsIndex
 } from '@agent-dock/agent-dock-shared';
 import { isSystemRoundOrigin } from './companion/lifecycle-model';
 import { parsePromptToDraft, workspaceBasename } from './composer-utils';
@@ -37,6 +39,55 @@ export const MIN_CONTAINER_WIDTH_FOR_NAV = 840;
 /** 单个定高轨道默认最多展示的轮次刻度数。 */
 export const MAX_VISIBLE_TICKS = 30;
 
+/** 视觉刻度自适应稀疏采样的默认最大视觉刻度数（总轮数 <= 30 时 1:1 展示；超过 30 时按视口高度自适应压缩且严格 <= 30 条）。 */
+export const TARGET_MAX_COMPRESSED_TICKS = 30;
+
+/** 极矮视口下保底展示的最小视觉刻度数，避免压缩后刻度过少失去位置感。 */
+export const MIN_COMPRESSED_VISUAL_TICKS = 12;
+
+/** 悬停预览浮窗内「同组快捷选轮」最多直接展示的邻域条数（围绕当前悬停轮居中截取，既不臃肿又远低于预览批量上限 16）。 */
+export const MAX_POPOVER_BUCKET_ITEMS = 8;
+
+export interface BucketTurnsWindow {
+  items: TurnNavItem[];
+  hiddenBefore: number;
+  hiddenAfter: number;
+}
+
+export interface TurnNavTickBucket {
+  /** 稳定标识：未压缩时为单轮 `turnId`，压缩时为 `bucket-${startIndex}-${endIndex}`。 */
+  id: string;
+  /** 1-based 闭区间起始轮次序号。 */
+  startIndex: number;
+  /** 1-based 闭区间结束轮次序号。 */
+  endIndex: number;
+  /** 本刻度合并覆盖的轮次数（未压缩时为 1）。 */
+  count: number;
+  /** 是否为多轮合并刻度（`count > 1`）。 */
+  compressed: boolean;
+  /** 当前活跃轮次是否落在本刻度区间内。 */
+  containsActive: boolean;
+  /** 是否包含首轮（#1）。 */
+  containsFirst: boolean;
+  /** 是否包含末轮（#N）。 */
+  containsLast: boolean;
+  /** 本区间内是否有正在进行的轮次。 */
+  hasOngoing: boolean;
+  /** 代表轮次（优先活跃轮，其次首/末轮，否则取区间首轮）：用于无指针映射时的默认点击落点与键盘导航。 */
+  representative: TurnNavItem;
+  /** 本刻度覆盖的全部轮次（保留全量索引，供连续指针映射与浮层精确点选区间内任意一轮）。 */
+  turns: TurnNavItem[];
+}
+
+export interface CompressedTurnNavPlan {
+  /** 平均每个视觉刻度覆盖的轮次步长（未压缩时为 1）。 */
+  step: number;
+  compressed: boolean;
+  totalTurns: number;
+  buckets: TurnNavTickBucket[];
+  activeBucketIndex: number;
+}
+
 export type TurnNavStatus = 'completed' | 'ongoing' | 'failed' | 'interrupted' | 'waiting';
 
 export interface TurnNavFileSummary {
@@ -64,6 +115,12 @@ export interface TurnNavItem {
   editedFiles: TurnNavFileSummary | null;
   /** 轮次时间戳（优先发送时间，兜底事件时间或完成时间）。 */
   timestamp?: string;
+  /** 对应的用户锚点事件 sequence（来自全量 turns-index，用于跳窗与预拉定位）。 */
+  startSequence?: number;
+  /** 该轮摘要是否已就绪（本地已加载或已懒拉预览）；false 时 hover 触发按需预览拉取。 */
+  previewLoaded?: boolean;
+  /** 该轮摘要是否正在懒拉中。 */
+  previewLoading?: boolean;
 }
 
 export interface TurnViewportRect {
@@ -71,6 +128,14 @@ export interface TurnViewportRect {
   /** 元素顶部相对于滚动容器可视顶部的偏移（turnRect.top - containerRect.top）。 */
   top: number;
   /** 元素底部相对于滚动容器可视顶部的偏移（turnRect.bottom - containerRect.top）。 */
+  bottom: number;
+}
+
+export interface TurnContentOffset {
+  turnId: string;
+  /** 元素顶部相对于滚动容器内容起点的固定坐标（px，不随 scrollTop 变化）。 */
+  top: number;
+  /** 元素底部相对于滚动容器内容起点的固定坐标（px）。 */
   bottom: number;
 }
 
@@ -164,18 +229,24 @@ function splitLeadingBlockquote(text: string): { body: string; quote: string } {
  * - 整理与交接系统轮次（`maintenance` / `handoff` 等 `isSystemRoundOrigin`）
  * - 断点续跑轮次（`TASK_RECOVERY_ORIGIN`）
  */
+/** 判断用户事件 origin 是否属于导航条可见的有效用户/小猫对话轮次。 */
+export function isNavigableTurnOrigin(origin: string | null | undefined): boolean {
+  if (!origin) return true;
+  return (
+    origin !== EMOJI_TRIGGER_ORIGIN &&
+    origin !== 'injected' &&
+    origin !== TASK_RECOVERY_ORIGIN &&
+    !isSystemRoundOrigin(origin)
+  );
+}
+
 function resolveNavigableUserPrompt(
   event: TimelineEvent,
   locale: Locale,
   registry: OutputPluginRegistry
 ): { title: string; sourceBadge?: string } | null {
   const origin = typeof event.data.origin === 'string' ? event.data.origin : undefined;
-  if (
-    origin === EMOJI_TRIGGER_ORIGIN ||
-    origin === 'injected' ||
-    origin === TASK_RECOVERY_ORIGIN ||
-    isSystemRoundOrigin(origin)
-  ) {
+  if (!isNavigableTurnOrigin(origin)) {
     return null;
   }
 
@@ -398,6 +469,28 @@ function summarizeEditedFiles(sections: readonly TimelineSection[]): TurnNavFile
   };
 }
 
+function formatAssistantPreviewText(
+  rawText: string,
+  streaming: boolean,
+  locale: Locale,
+  registry: OutputPluginRegistry
+): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return '';
+  const split = registry.splitStreamingOutput(trimmed, streaming);
+  if (split.kind === 'complete') {
+    const prose = cleanPreviewText(split.proseText ?? '', 180);
+    if (prose) return prose;
+    const plugin = registry.get(split.pluginId);
+    const title = plugin?.getTitle?.(split.spec) || plugin?.name || bi('交互卡片', 'Interactive Card', locale);
+    return cleanPreviewText(title, 180);
+  }
+  if (split.kind === 'pending') {
+    return cleanPreviewText(split.proseText ?? '', 180);
+  }
+  return cleanPreviewText(trimmed, 180);
+}
+
 function extractAssistantPreview(
   sections: readonly TimelineSection[],
   locale: Locale,
@@ -413,19 +506,7 @@ function extractAssistantPreview(
     }
   }
   if (!latestAssistantText) return '';
-
-  const split = registry.splitStreamingOutput(latestAssistantText, !sections.at(-1)?.terminal);
-  if (split.kind === 'complete') {
-    const prose = cleanPreviewText(split.proseText ?? '', 180);
-    if (prose) return prose;
-    const plugin = registry.get(split.pluginId);
-    const title = plugin?.getTitle?.(split.spec) || plugin?.name || bi('交互卡片', 'Interactive Card', locale);
-    return cleanPreviewText(title, 180);
-  }
-  if (split.kind === 'pending') {
-    return cleanPreviewText(split.proseText ?? '', 180);
-  }
-  return cleanPreviewText(latestAssistantText, 180);
+  return formatAssistantPreviewText(latestAssistantText, !sections.at(-1)?.terminal, locale, registry);
 }
 
 function resolveTurnStatus(
@@ -705,6 +786,54 @@ export function resolveActiveTurnIdFromViewport(input: {
   return active;
 }
 
+/**
+ * 基于缓存的内容坐标系偏移表（按 top 升序）用 O(log N) 二分查找当前活跃轮次，
+ * 滚动期间零 DOM 查询、零 `getBoundingClientRect()` 强制回流。
+ */
+export function resolveActiveTurnIdFromOffsets(input: {
+  offsets: readonly TurnContentOffset[];
+  scrollTop: number;
+  containerHeight: number;
+  scrollBottomGap: number;
+  referenceRatio?: number;
+  nearBottomThreshold?: number;
+}): string | undefined {
+  const {
+    offsets,
+    scrollTop,
+    containerHeight,
+    scrollBottomGap,
+    referenceRatio = 0.28,
+    nearBottomThreshold = 36
+  } = input;
+  if (offsets.length === 0) return undefined;
+
+  if (scrollBottomGap <= nearBottomThreshold) {
+    const visibleBottomLimit = scrollTop + containerHeight - 8;
+    for (let i = offsets.length - 1; i >= 0; i--) {
+      const entry = offsets[i]!;
+      if (entry.top < visibleBottomLimit && entry.bottom > scrollTop) {
+        return entry.turnId;
+      }
+    }
+  }
+
+  const referenceContentY = scrollTop + Math.max(24, containerHeight * referenceRatio);
+  let low = 0;
+  let high = offsets.length - 1;
+  let activeIndex = 0;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    if (offsets[mid]!.top <= referenceContentY) {
+      activeIndex = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return offsets[activeIndex]!.turnId;
+}
+
 /** 单条刻度的固定行高（px），与 TurnNavRail 按钮 `h-[11px]` 保持一致。 */
 export const TICK_ROW_HEIGHT_PX = 11;
 
@@ -741,6 +870,338 @@ export function computeCenteredTrackScrollTop(input: {
   const activeCenterY = clampedIndex * tickHeightPx + tickHeightPx / 2;
   const desired = activeCenterY - viewportHeightPx / 2;
   return Math.round(Math.max(0, Math.min(desired, maxScrollTop)));
+}
+
+/** 将懒拉的单轮预览摘要转换为标准 `TurnNavItem`，与本地已加载轮保持 100% 一致的文案/徽标/文件展示。 */
+export function buildTurnNavItemFromPreview(
+  preview: SessionTurnPreview,
+  index: number,
+  options?: { locale?: Locale; registry?: OutputPluginRegistry }
+): TurnNavItem {
+  const locale = options?.locale ?? getCurrentLocale();
+  const registry = options?.registry ?? defaultOutputPluginRegistry;
+  const syntheticUserEvent: TimelineEvent = {
+    id: preview.turnId,
+    sequence: preview.startSequence,
+    type: 'text',
+    timestamp: preview.timestamp,
+    data: {
+      role: 'user',
+      text: preview.userText,
+      ...(preview.origin ? { origin: preview.origin } : {}),
+      ...(preview.responderName ? { responderName: preview.responderName } : {})
+    }
+  };
+  const resolvedPrompt = resolveNavigableUserPrompt(syntheticUserEvent, locale, registry);
+  const userTitle = resolvedPrompt?.title || cleanPreviewText(preview.userText, 120) || bi(`第 ${index} 轮`, `Turn #${index}`, locale);
+  const assistantPreview = formatAssistantPreviewText(
+    preview.assistantText ?? '',
+    preview.status === 'ongoing',
+    locale,
+    registry
+  );
+  const editedFiles: TurnNavFileSummary | null = preview.editedFiles.length > 0
+    ? {
+        firstFile: preview.editedFiles[0]!,
+        extraCount: Math.max(0, preview.editedFiles.length - 1),
+        allFiles: preview.editedFiles
+      }
+    : null;
+  return {
+    turnId: preview.turnId,
+    index,
+    userTitle,
+    ...(resolvedPrompt?.sourceBadge ? { sourceBadge: resolvedPrompt.sourceBadge } : {}),
+    assistantPreview,
+    status: preview.status,
+    editedFiles,
+    timestamp: preview.timestamp,
+    startSequence: preview.startSequence,
+    previewLoaded: true,
+    previewLoading: false
+  };
+}
+
+/**
+ * 合并服务端全量轻量 `turnsIndex` + 当前窗口已加载 `loadedTurns` + 懒拉预览缓存 `previewsByTurnId`：
+ * - 已加载进前端窗口的轮次直接本地水合（零额外请求，流式更新实时同步）；
+ * - 未加载的历史轮次先呈现轻量刻度占位，hover 时由预览缓存填充；
+ * - 尾部刚发送但尚未刷进 `turnsIndex` 的乐观/实时新轮次自动补挂到末尾。
+ */
+export function buildFullTurnNavItems(input: {
+  turnsIndex: SessionTurnsIndex;
+  loadedTurns: readonly TimelineTurn[];
+  previewsByTurnId?: ReadonlyMap<string, SessionTurnPreview>;
+  loadingTurnIds?: ReadonlySet<string>;
+  sessionBusy: boolean;
+  locale?: Locale;
+  registry?: OutputPluginRegistry;
+}): TurnNavItem[] {
+  const {
+    turnsIndex,
+    loadedTurns,
+    previewsByTurnId,
+    loadingTurnIds,
+    sessionBusy,
+    locale = getCurrentLocale(),
+    registry = defaultOutputPluginRegistry
+  } = input;
+
+  const localItems = buildTurnNavItems(loadedTurns, { sessionBusy, locale, registry });
+  const localByTurnId = new Map<string, TurnNavItem>();
+  for (const item of localItems) {
+    localByTurnId.set(item.turnId, item);
+  }
+
+  const result: TurnNavItem[] = [];
+  const seenTurnIds = new Set<string>();
+  let displayIndex = 0;
+
+  for (const entry of turnsIndex.turns) {
+    if (!isNavigableTurnOrigin(entry.origin)) continue;
+    if (seenTurnIds.has(entry.turnId)) continue;
+    seenTurnIds.add(entry.turnId);
+    displayIndex += 1;
+
+    const local = localByTurnId.get(entry.turnId);
+    if (local) {
+      result.push({
+        ...local,
+        index: displayIndex,
+        startSequence: entry.startSequence,
+        previewLoaded: true,
+        previewLoading: false
+      });
+      continue;
+    }
+
+    const preview = previewsByTurnId?.get(entry.turnId);
+    if (preview) {
+      result.push(buildTurnNavItemFromPreview(preview, displayIndex, { locale, registry }));
+      continue;
+    }
+
+    const assistantReplyMeta = parseAssistantReplyOrigin(entry.origin ?? undefined);
+    let sourceBadge: string | undefined;
+    if (assistantReplyMeta) {
+      const responderName = entry.responderName?.trim() || assistantReplyMeta.responderName?.trim() || '';
+      const suffix = assistantReplyMeta.kind === 'answer'
+        ? bi('代答', ' Reply', locale)
+        : bi('回复', ' Reply', locale);
+      sourceBadge = responderName
+        ? `${responderName}${suffix}`
+        : bi(`小猫${suffix}`, `Kitten${suffix}`, locale);
+    }
+
+    result.push({
+      turnId: entry.turnId,
+      index: displayIndex,
+      userTitle: bi(`第 ${displayIndex} 轮`, `Turn #${displayIndex}`, locale),
+      ...(sourceBadge ? { sourceBadge } : {}),
+      assistantPreview: '',
+      status: 'completed',
+      editedFiles: null,
+      timestamp: entry.timestamp,
+      startSequence: entry.startSequence,
+      previewLoaded: false,
+      previewLoading: Boolean(loadingTurnIds?.has(entry.turnId))
+    });
+  }
+
+  // 补挂尾部尚未反映到 turnsIndex 的乐观/最新实时轮次，避免发新消息时刻度短暂缺失。
+  for (const local of localItems) {
+    if (seenTurnIds.has(local.turnId)) continue;
+    seenTurnIds.add(local.turnId);
+    displayIndex += 1;
+    result.push({
+      ...local,
+      index: displayIndex,
+      previewLoaded: true,
+      previewLoading: false
+    });
+  }
+
+  return result;
+}
+
+/**
+ * 根据总轮次数与容器可用高度动态计算视觉刻度条数（严格上限 30 条）：
+ * - 总轮数 <= 30 且视口高度充足时返回 `totalTurns`（1:1 精确刻度）；
+ * - 总轮数超出 30 或视口较矮时按容器高度自适应压缩到 `12..30` 条，整条轨道一屏容纳、无需内部滚动。
+ */
+export function resolveAdaptiveVisualTickCount(
+  totalTurns: number,
+  options?: { containerHeight?: number; maxVisualTicks?: number; minVisualTicks?: number }
+): number {
+  const safeTotal = Math.max(0, Math.trunc(totalTurns));
+  if (safeTotal === 0) return 0;
+  const maxCap = Math.max(1, Math.trunc(options?.maxVisualTicks ?? TARGET_MAX_COMPRESSED_TICKS));
+  const minCap = Math.max(1, Math.min(maxCap, Math.trunc(options?.minVisualTicks ?? MIN_COMPRESSED_VISUAL_TICKS)));
+
+  let budget = maxCap;
+  if (options?.containerHeight !== undefined && Number.isFinite(options.containerHeight) && options.containerHeight > 0) {
+    // 预留顶部 #1 / 底部 #N 锚点与上下安全留白（约 84px），每条视觉刻度高 11px
+    const fitted = Math.floor(Math.max(0, options.containerHeight - 84) / TICK_ROW_HEIGHT_PX);
+    budget = Math.max(minCap, Math.min(maxCap, fitted));
+  }
+  return Math.min(safeTotal, budget);
+}
+
+/** 悬停预览浮窗内每行轮次快捷按钮的近似行高（px，24px 行高 + 2px 间距）。 */
+export const POPOVER_BUCKET_ROW_HEIGHT_PX = 26;
+
+/**
+ * 根据浮窗快捷选单的滚动位置计算当前可视区（含上下 overscan）对应的轮次 ID 列表，
+ * 并严格限制单次懒拉数量不超过 `maxBatch`（默认 16，与服务端批量预览上限一致）。
+ * 支持超长对话（如 1000+ 轮、单桶 > 16 轮）在浮窗内平滑滚动时按可见区懒拉预览。
+ */
+export function resolveVisibleBucketTurnIds(input: {
+  turns: readonly TurnNavItem[];
+  scrollTop: number;
+  viewportHeight: number;
+  rowHeightPx?: number;
+  overscan?: number;
+  maxBatch?: number;
+}): string[] {
+  const {
+    turns,
+    scrollTop,
+    viewportHeight,
+    rowHeightPx = POPOVER_BUCKET_ROW_HEIGHT_PX,
+    overscan = 2,
+    maxBatch = 16
+  } = input;
+  if (turns.length === 0) return [];
+  const safeMax = Math.max(1, Math.trunc(maxBatch));
+  if (turns.length <= safeMax) {
+    return turns.map(turn => turn.turnId);
+  }
+  const safeRow = Math.max(1, rowHeightPx);
+  const safeScrollTop = Math.max(0, Number.isFinite(scrollTop) ? scrollTop : 0);
+  const safeViewport = Math.max(safeRow, Number.isFinite(viewportHeight) ? viewportHeight : safeRow * 6);
+  const firstVisible = Math.floor(safeScrollTop / safeRow);
+  const lastVisible = Math.ceil((safeScrollTop + safeViewport) / safeRow);
+  const start = Math.max(0, firstVisible - Math.max(0, Math.trunc(overscan)));
+  const end = Math.min(turns.length, Math.max(start + 1, lastVisible + Math.max(0, Math.trunc(overscan)) + 1));
+  return turns.slice(start, Math.min(end, start + safeMax)).map(turn => turn.turnId);
+}
+
+/**
+ * 围绕当前悬停轮次截取压缩桶内的紧凑邻域（最多 `maxItems` 条），
+ * 防止 300~1000+ 轮超长对话压缩到 <= 30 条刻度后，单个桶内轮次过多撑爆预览浮窗或超过批量预览预算（16）。
+ */
+export function sliceBucketTurnsWindow(
+  turns: readonly TurnNavItem[],
+  focusedTurnId?: string,
+  maxItems: number = MAX_POPOVER_BUCKET_ITEMS
+): BucketTurnsWindow {
+  const safeMax = Math.max(1, Math.trunc(maxItems));
+  if (turns.length <= safeMax) {
+    return {
+      items: [...turns],
+      hiddenBefore: 0,
+      hiddenAfter: 0
+    };
+  }
+  const focusIdx = focusedTurnId ? turns.findIndex(turn => turn.turnId === focusedTurnId) : -1;
+  const center = focusIdx >= 0 ? focusIdx : 0;
+  const halfBefore = Math.floor((safeMax - 1) / 2);
+  let start = Math.max(0, center - halfBefore);
+  let end = start + safeMax;
+  if (end > turns.length) {
+    end = turns.length;
+    start = Math.max(0, end - safeMax);
+  }
+  return {
+    items: turns.slice(start, end),
+    hiddenBefore: start,
+    hiddenAfter: Math.max(0, turns.length - end)
+  };
+}
+
+/**
+ * 将轨道上的连续指针纵坐标（clientY）精确映射到全量轮次数组中的 0-based 精确下标：
+ * 顶缘 → 第 1 轮（0），底缘 → 末轮（totalTurns - 1），中间任意像素连续线性映射到精准轮次，
+ * 保证压缩视觉刻度下依然能精准悬停与直跳任意中间轮（不会只能跳每组第 1 轮）。
+ */
+export function resolveTurnIndexFromTrackPointer(input: {
+  clientY: number;
+  trackTop: number;
+  trackHeight: number;
+  totalTurns: number;
+}): number {
+  const { clientY, trackTop, trackHeight, totalTurns } = input;
+  if (totalTurns <= 1 || !Number.isFinite(trackHeight) || trackHeight <= 0) return 0;
+  const clampedRatio = Math.max(0, Math.min(1, (clientY - trackTop) / trackHeight));
+  return Math.round(clampedRatio * (totalTurns - 1));
+}
+
+/**
+ * 在保留全量 `TurnNavItem[]` 索引的前提下，按自适应目标视觉刻度数均匀切分桶：
+ * - 总轮数 <= 30 且视口容纳得下时 1:1 展示；超过 30 轮时随视口高度自适应压缩，视觉刻度严格 <= 30 条；
+ * - 零遗漏、零重叠地覆盖全部 `1..totalTurns` 轮，首尾（#1 / #N）与当前激活轮始终精准保留并高亮；
+ * - 每个视觉刻度关联对应区间 `turns`，既支持指针连续滑轨精准定位任意单轮，也支持浮层内邻域精确点选。
+ */
+export function buildCompressedTurnNavTicks(
+  items: readonly TurnNavItem[],
+  activeTurnId?: string,
+  options?: { containerHeight?: number; maxVisualTicks?: number }
+): CompressedTurnNavPlan {
+  const totalTurns = items.length;
+  if (totalTurns === 0) {
+    return { step: 1, compressed: false, totalTurns: 0, buckets: [], activeBucketIndex: 0 };
+  }
+
+  const visualCount = resolveAdaptiveVisualTickCount(totalTurns, options);
+  const compressed = visualCount < totalTurns;
+  const buckets: TurnNavTickBucket[] = [];
+  let activeBucketIndex = -1;
+
+  for (let b = 0; b < visualCount; b++) {
+    const start = Math.floor((b * totalTurns) / visualCount);
+    const end = Math.max(start, Math.floor(((b + 1) * totalTurns) / visualCount) - 1);
+    const slice = items.slice(start, end + 1);
+    const first = slice[0]!;
+    const last = slice[slice.length - 1]!;
+    const activeItem = activeTurnId ? slice.find(item => item.turnId === activeTurnId) : undefined;
+    const containsActive = Boolean(activeItem);
+    const containsFirst = start === 0;
+    const containsLast = end === totalTurns - 1;
+    const hasOngoing = slice.some(item => item.status === 'ongoing');
+    const representative = activeItem ?? (containsFirst ? first : containsLast ? last : first);
+    const bucketCompressed = slice.length > 1;
+
+    if (containsActive) {
+      activeBucketIndex = buckets.length;
+    }
+
+    buckets.push({
+      id: bucketCompressed ? `bucket-${first.index}-${last.index}` : first.turnId,
+      startIndex: first.index,
+      endIndex: last.index,
+      count: slice.length,
+      compressed: bucketCompressed,
+      containsActive,
+      containsFirst,
+      containsLast,
+      hasOngoing,
+      representative,
+      turns: slice
+    });
+  }
+
+  if (activeBucketIndex < 0) {
+    activeBucketIndex = buckets.length - 1;
+  }
+
+  const step = compressed ? Math.round((totalTurns / visualCount) * 10) / 10 : 1;
+  return {
+    step,
+    compressed,
+    totalTurns,
+    buckets,
+    activeBucketIndex
+  };
 }
 
 /** 将预览卡片的目标 top 钳制在容器上下安全边界之内，避免靠近顶栏或输入框时被裁切。 */

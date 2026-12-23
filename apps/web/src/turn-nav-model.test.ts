@@ -18,14 +18,23 @@ import {
 } from './timeline';
 import { resolveRovingTickNextIndex } from './TurnNavRail';
 import {
+  buildCompressedTurnNavTicks,
+  buildFullTurnNavItems,
+  buildTurnNavItemFromPreview,
   buildTurnNavItems,
   clampPopoverTop,
   cleanPreviewText,
   computeCenteredTrackScrollTop,
   extractEditedFilesFromToolCall,
+  isNavigableTurnOrigin,
+  resolveActiveTurnIdFromOffsets,
   resolveActiveTurnIdFromViewport,
+  resolveAdaptiveVisualTickCount,
   resolveMaxVisibleTicksForHeight,
-  resolveTurnJumpScrollPlan
+  resolveTurnIndexFromTrackPointer,
+  resolveTurnJumpScrollPlan,
+  resolveVisibleBucketTurnIds,
+  sliceBucketTurnsWindow
 } from './turn-nav-model';
 
 let seqCounter = 1;
@@ -452,6 +461,30 @@ describe('turn-nav-model', () => {
           scrollBottomGap: 4
         })
       ).toBe('t-3');
+
+      // 基于缓存内容偏移表的 O(log N) 二分查找必须与实时视口计算完全一致
+      const scrollTop = 1000;
+      const offsets = rects.map(r => ({
+        turnId: r.turnId,
+        top: r.top + scrollTop,
+        bottom: r.bottom + scrollTop
+      }));
+      expect(
+        resolveActiveTurnIdFromOffsets({
+          offsets,
+          scrollTop,
+          containerHeight: 800,
+          scrollBottomGap: 240
+        })
+      ).toBe('t-2');
+      expect(
+        resolveActiveTurnIdFromOffsets({
+          offsets,
+          scrollTop,
+          containerHeight: 800,
+          scrollBottomGap: 4
+        })
+      ).toBe('t-3');
     });
 
     it('falls back to first turn when a tall SystemPrompt pushes all turns below the reference line', () => {
@@ -649,6 +682,285 @@ describe('turn-nav-model', () => {
       expect(resolveRovingTickNextIndex('End', 42, 100)).toBe(99);
       expect(resolveRovingTickNextIndex('Tab', 42, 100)).toBeNull();
       expect(resolveRovingTickNextIndex('Enter', 42, 100)).toBeNull();
+    });
+  });
+
+  describe('full turns-index hydration & lazy hover previews', () => {
+    it('merges full turnsIndex with loaded tail turns, cached hover previews, system-origin filtering, and optimistic tail turn', () => {
+      expect(isNavigableTurnOrigin(undefined)).toBe(true);
+      expect(isNavigableTurnOrigin(EMOJI_TRIGGER_ORIGIN)).toBe(false);
+      expect(isNavigableTurnOrigin('injected')).toBe(false);
+      expect(isNavigableTurnOrigin(TASK_RECOVERY_ORIGIN)).toBe(false);
+      expect(isNavigableTurnOrigin('maintenance')).toBe(false);
+      expect(isNavigableTurnOrigin('handoff')).toBe(false);
+
+      const loadedTailTurn: TimelineTurn = {
+        turnId: 'turn-t3',
+        terminal: true,
+        sentAt: '2026-12-22T00:03:00.000Z',
+        sections: [
+          {
+            kind: 'event',
+            turnId: 'turn-t3',
+            terminal: true,
+            final: false,
+            event: makeEvent('text', { role: 'user', taskId: 't3', text: 'Loaded turn 3 prompt' })
+          },
+          {
+            kind: 'event',
+            turnId: 'turn-t3',
+            terminal: true,
+            final: true,
+            event: makeEvent('text', { role: 'assistant', text: 'Loaded turn 3 reply' })
+          }
+        ]
+      };
+      const optimisticNewTurn: TimelineTurn = {
+        turnId: 'turn-opt-4',
+        terminal: false,
+        sentAt: '2026-12-22T00:04:00.000Z',
+        sections: [
+          {
+            kind: 'event',
+            turnId: 'turn-opt-4',
+            terminal: false,
+            final: false,
+            event: makeEvent('text', { role: 'user', taskId: 'opt-4', text: 'Brand new optimistic prompt', optimistic: true })
+          }
+        ]
+      };
+
+      const turnsIndex = {
+        sessionId: 'ses_1',
+        totalTurns: 4,
+        totalEvents: 100,
+        latestSequence: 100,
+        turns: [
+          { turnIndex: 1, turnId: 'turn-t1', taskId: 't1', startSequence: 1, endSequence: 20, timestamp: '2026-12-22T00:01:00.000Z' },
+          { turnIndex: 2, turnId: 'turn-sys', taskId: 'sys', startSequence: 21, endSequence: 30, timestamp: '2026-12-22T00:01:30.000Z', origin: 'injected' },
+          { turnIndex: 3, turnId: 'turn-t2', taskId: 't2', startSequence: 31, endSequence: 60, timestamp: '2026-12-22T00:02:00.000Z' },
+          { turnIndex: 4, turnId: 'turn-t3', taskId: 't3', startSequence: 61, endSequence: 100, timestamp: '2026-12-22T00:03:00.000Z' }
+        ]
+      };
+
+      const previewsByTurnId = new Map([
+        [
+          'turn-t1',
+          {
+            turnId: 'turn-t1',
+            turnIndex: 1,
+            startSequence: 1,
+            endSequence: 20,
+            timestamp: '2026-12-22T00:01:00.000Z',
+            userText: 'Lazy preview turn 1',
+            assistantText: 'Lazy reply turn 1',
+            status: 'completed' as const,
+            editedFiles: ['app.ts', 'index.ts']
+          }
+        ]
+      ]);
+      const loadingTurnIds = new Set(['turn-t2']);
+
+      const items = buildFullTurnNavItems({
+        turnsIndex,
+        loadedTurns: [loadedTailTurn, optimisticNewTurn],
+        previewsByTurnId,
+        loadingTurnIds,
+        sessionBusy: true,
+        locale: 'zh-CN'
+      });
+
+      // System round 'turn-sys' is filtered out; optimistic turn-opt-4 is appended at the tail
+      expect(items.map(i => ({ index: i.index, turnId: i.turnId, loaded: i.previewLoaded, loading: i.previewLoading }))).toEqual([
+        { index: 1, turnId: 'turn-t1', loaded: true, loading: false },
+        { index: 2, turnId: 'turn-t2', loaded: false, loading: true },
+        { index: 3, turnId: 'turn-t3', loaded: true, loading: false },
+        { index: 4, turnId: 'turn-opt-4', loaded: true, loading: false }
+      ]);
+      expect(items[0]?.userTitle).toBe('Lazy preview turn 1');
+      expect(items[0]?.assistantPreview).toBe('Lazy reply turn 1');
+      expect(items[0]?.editedFiles).toEqual({ firstFile: 'app.ts', extraCount: 1, allFiles: ['app.ts', 'index.ts'] });
+      expect(items[2]?.userTitle).toBe('Loaded turn 3 prompt');
+      expect(items[3]?.userTitle).toBe('Brand new optimistic prompt');
+
+      const direct = buildTurnNavItemFromPreview(previewsByTurnId.get('turn-t1')!, 1, { locale: 'en-US' });
+      expect(direct.userTitle).toBe('Lazy preview turn 1');
+    });
+  });
+
+  describe('adaptive visual tick sampling & continuous pointer precision mapping', () => {
+    it('caps visual ticks strictly at <= 30 and adapts further for short viewports', () => {
+      expect(resolveAdaptiveVisualTickCount(0)).toBe(0);
+      expect(resolveAdaptiveVisualTickCount(15)).toBe(15);
+      expect(resolveAdaptiveVisualTickCount(30)).toBe(30);
+      expect(resolveAdaptiveVisualTickCount(31)).toBe(30);
+      expect(resolveAdaptiveVisualTickCount(300)).toBe(30);
+      // Tall desktop viewport (900px) -> strictly capped at 30 clean ticks
+      expect(resolveAdaptiveVisualTickCount(300, { containerHeight: 900 })).toBe(30);
+      // Short laptop pane (360px) -> adapts down to 25 ticks so rail fits without inner scroll
+      expect(resolveAdaptiveVisualTickCount(300, { containerHeight: 360 })).toBe(25);
+      // Very short pane (200px) -> respects minimum 12 ticks
+      expect(resolveAdaptiveVisualTickCount(300, { containerHeight: 200 })).toBe(12);
+      // Short session (<= 30 turns) on tall viewport -> stays uncompressed 1:1
+      expect(resolveAdaptiveVisualTickCount(15, { containerHeight: 900 })).toBe(15);
+      expect(resolveAdaptiveVisualTickCount(30, { containerHeight: 900 })).toBe(30);
+    });
+
+    it('maps continuous pointer Y across the 30-tick rail linearly to EVERY exact turn (1..300) for WYSIWYG jumps', () => {
+      const trackTop = 100;
+      const trackHeight = 330; // 30 ticks * 11px
+      expect(resolveTurnIndexFromTrackPointer({ clientY: 80, trackTop, trackHeight, totalTurns: 300 })).toBe(0);
+      expect(resolveTurnIndexFromTrackPointer({ clientY: 100, trackTop, trackHeight, totalTurns: 300 })).toBe(0);
+      expect(resolveTurnIndexFromTrackPointer({ clientY: 100 + trackHeight, trackTop, trackHeight, totalTurns: 300 })).toBe(299);
+      expect(resolveTurnIndexFromTrackPointer({ clientY: 900, trackTop, trackHeight, totalTurns: 300 })).toBe(299);
+
+      // Sweeping pixel-by-pixel across 330px reaches EVERY single one of the 300 turns (0..299),
+      // proving intermediate turns like #3, #4, #157 are all directly reachable without being locked to bucket starts!
+      const reachable = new Set<number>();
+      for (let y = trackTop; y <= trackTop + trackHeight; y += 1) {
+        reachable.add(resolveTurnIndexFromTrackPointer({ clientY: y, trackTop, trackHeight, totalTurns: 300 }));
+      }
+      expect(reachable.size).toBe(300);
+      expect(reachable.has(2)).toBe(true); // Turn #3
+      expect(reachable.has(156)).toBe(true); // Turn #157
+    });
+
+    it('partitions 300 turns evenly into <= 30 adaptive visual ticks while preserving all 300 turns, endpoints, and exact active highlight', () => {
+      const items300 = Array.from({ length: 300 }, (_, i) => ({
+        turnId: `turn-t_${i + 1}`,
+        index: i + 1,
+        userTitle: `Prompt #${i + 1}`,
+        assistantPreview: `Reply #${i + 1}`,
+        status: i === 299 ? ('ongoing' as const) : ('completed' as const),
+        editedFiles: null,
+        timestamp: '2026-12-22T00:00:00.000Z',
+        startSequence: i * 50 + 2,
+        previewLoaded: true
+      }));
+
+      // Active on Turn #3: bucket 0 (#1..#10) highlights active and uses exact Turn #3 as representative
+      const planActive3 = buildCompressedTurnNavTicks(items300, 'turn-t_3', { containerHeight: 800 });
+      expect(planActive3.compressed).toBe(true);
+      expect(planActive3.totalTurns).toBe(300);
+      expect(planActive3.buckets).toHaveLength(30);
+      expect(planActive3.step).toBe(10);
+      expect(planActive3.activeBucketIndex).toBe(0);
+
+      // Exact partition: all 300 turns covered contiguously with zero gaps or overlaps
+      const flattenedIndices = planActive3.buckets.flatMap(b => b.turns.map(t => t.index));
+      expect(flattenedIndices).toHaveLength(300);
+      expect(flattenedIndices[0]).toBe(1);
+      expect(flattenedIndices[299]).toBe(300);
+      for (let i = 1; i < flattenedIndices.length; i++) {
+        expect(flattenedIndices[i]).toBe(flattenedIndices[i - 1]! + 1);
+      }
+
+      // First bucket contains #1..#10 and active #3
+      expect(planActive3.buckets[0]?.containsFirst).toBe(true);
+      expect(planActive3.buckets[0]?.containsActive).toBe(true);
+      expect(planActive3.buckets[0]?.representative.turnId).toBe('turn-t_3');
+
+      // Last bucket contains #291..#300 and ongoing status
+      const lastBucket = planActive3.buckets[29]!;
+      expect(lastBucket.containsLast).toBe(true);
+      expect(lastBucket.hasOngoing).toBe(true);
+      expect(lastBucket.representative.turnId).toBe('turn-t_300');
+
+      // Active on middle Turn #157 -> containing bucket highlights active and represents exact #157
+      const planActive157 = buildCompressedTurnNavTicks(items300, 'turn-t_157', { containerHeight: 800 });
+      const activeBucket = planActive157.buckets[planActive157.activeBucketIndex]!;
+      expect(activeBucket.containsActive).toBe(true);
+      expect(activeBucket.startIndex).toBeLessThanOrEqual(157);
+      expect(activeBucket.endIndex).toBeGreaterThanOrEqual(157);
+      expect(activeBucket.representative.turnId).toBe('turn-t_157');
+      expect(planActive157.buckets[0]?.representative.turnId).toBe('turn-t_1');
+
+      // Uncompressed path (<= 30 turns): 1:1 ticks with compressed=false
+      const plan30 = buildCompressedTurnNavTicks(items300.slice(0, 30), 'turn-t_30', { containerHeight: 800 });
+      expect(plan30.step).toBe(1);
+      expect(plan30.compressed).toBe(false);
+      expect(plan30.buckets).toHaveLength(30);
+      expect(plan30.buckets[0]?.compressed).toBe(false);
+      expect(plan30.buckets[29]?.containsActive).toBe(true);
+
+      // Crossing > 30 turns (31 turns) triggers adaptive compression capped at 30 ticks
+      const plan31 = buildCompressedTurnNavTicks(items300.slice(0, 31), 'turn-t_31', { containerHeight: 800 });
+      expect(plan31.compressed).toBe(true);
+      expect(plan31.buckets).toHaveLength(30);
+    });
+
+    it('slices oversized compressed buckets cleanly around the hovered turn for compact popover & <= 16 preview batch', () => {
+      const bucket10 = Array.from({ length: 10 }, (_, i) => ({
+        turnId: `turn-b_${i + 1}`,
+        index: i + 1,
+        userTitle: `Bucket item #${i + 1}`,
+        assistantPreview: '',
+        status: 'completed' as const,
+        editedFiles: null,
+        previewLoaded: true
+      }));
+
+      // Focused on #3 -> returns #1..#8 with 2 hidden after
+      const winEarly = sliceBucketTurnsWindow(bucket10, 'turn-b_3', 8);
+      expect(winEarly.items.map(t => t.index)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(winEarly.hiddenBefore).toBe(0);
+      expect(winEarly.hiddenAfter).toBe(2);
+
+      // Focused on #9 -> shifts window to tail #3..#10 with 2 hidden before
+      const winLate = sliceBucketTurnsWindow(bucket10, 'turn-b_9', 8);
+      expect(winLate.items.map(t => t.index)).toEqual([3, 4, 5, 6, 7, 8, 9, 10]);
+      expect(winLate.hiddenBefore).toBe(2);
+      expect(winLate.hiddenAfter).toBe(0);
+
+      // Small bucket (<= 8) -> returns all items unchanged
+      const winSmall = sliceBucketTurnsWindow(bucket10.slice(0, 6), 'turn-b_3', 8);
+      expect(winSmall.items.map(t => t.index)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(winSmall.hiddenBefore).toBe(0);
+      expect(winSmall.hiddenAfter).toBe(0);
+    });
+
+    it('computes scroll-visible turn IDs inside oversized popover buckets strictly capped at <= 16', () => {
+      const bucket34 = Array.from({ length: 34 }, (_, i) => ({
+        turnId: `turn-big_${i + 1}`,
+        index: i + 1,
+        userTitle: `Big bucket turn #${i + 1}`,
+        assistantPreview: '',
+        status: 'completed' as const,
+        editedFiles: null,
+        previewLoaded: false
+      }));
+
+      // Top of scrollable 184px list (~7 visible rows + 2 overscan -> <= 16)
+      const topIds = resolveVisibleBucketTurnIds({
+        turns: bucket34,
+        scrollTop: 0,
+        viewportHeight: 184,
+        maxBatch: 16
+      });
+      expect(topIds.length).toBeLessThanOrEqual(16);
+      expect(topIds[0]).toBe('turn-big_1');
+      expect(topIds).toContain('turn-big_8');
+
+      // Scrolled down to ~row 20 (scrollTop = 20 * 26 = 520px) -> reveals turns around #19..#30
+      const midIds = resolveVisibleBucketTurnIds({
+        turns: bucket34,
+        scrollTop: 520,
+        viewportHeight: 184,
+        maxBatch: 16
+      });
+      expect(midIds.length).toBeLessThanOrEqual(16);
+      expect(midIds).toContain('turn-big_21');
+      expect(midIds).toContain('turn-big_28');
+      expect(midIds).not.toContain('turn-big_1');
+
+      // 10-turn bucket (300 turns / 30 ticks) -> returns all 10 turns at once (<= 16)
+      const bucket10Ids = resolveVisibleBucketTurnIds({
+        turns: bucket34.slice(0, 10),
+        scrollTop: 0,
+        viewportHeight: 184,
+        maxBatch: 16
+      });
+      expect(bucket10Ids).toHaveLength(10);
     });
   });
 });

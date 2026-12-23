@@ -129,4 +129,34 @@ describe('Frontend render stability & performance guards', () => {
     expect(apiSrc).toContain("jsonWithEtag<AssistantState>('/api/assistant/state?view=slim'");
     expect(apiSrc).toContain("jsonWithEtag<Task[]>(buildSessionApiUrl(id, '/tasks'))");
   });
+
+  it('guards long-conversation tail paging, progressive turn windowing, memoized turn rows, O(1) task lookup, and cached TurnNav offsets', () => {
+    const sessionPaneSrc = readFileSync(join(sourceDir, 'SessionPane.tsx'), 'utf8');
+    expect(sessionPaneSrc).toContain('const MemoizedTimelineTurn = memo(function MemoizedTimelineTurn');
+    expect(sessionPaneSrc).toContain('api.eventsTimelinePage(');
+    expect(sessionPaneSrc).toContain('api.turnsIndex(');
+    expect(sessionPaneSrc).toContain('aroundTurn: target.turnId');
+    expect(sessionPaneSrc).toContain('detached-back-to-latest-btn');
+    expect(sessionPaneSrc).toContain('sliceVisibleTurns(liveTimelineTurns, visibleTurnCount)');
+    expect(sessionPaneSrc).toContain('onEnsureTurnVisible={ensureTurnVisible}');
+    expect(sessionPaneSrc).toContain('onJumpToTurn={jumpToTurn}');
+
+    const timelineSrc = readFileSync(join(sourceDir, 'timeline.ts'), 'utf8');
+    expect(timelineSrc).toContain('const tasksById = new Map<string, Task>()');
+
+    const timelineItemsSrc = readFileSync(join(sourceDir, 'TimelineItems.tsx'), 'utf8');
+    expect(timelineItemsSrc).toContain('sameEventStatus(prev.event.data.status, next.event.data.status)');
+
+    const navRailSrc = readFileSync(join(sourceDir, 'TurnNavRail.tsx'), 'utf8');
+    expect(navRailSrc).toContain('resolveActiveTurnIdFromOffsets(');
+    expect(navRailSrc).toContain('buildCompressedTurnNavTicks(');
+    expect(navRailSrc).toContain('resolveTurnIndexFromTrackPointer(');
+    expect(navRailSrc).toContain('turnOffsetsRef');
+    // TurnNavRail & detached back-to-latest pill strictly follow AgentDock theme CSS tokens
+    expect(navRailSrc).toContain('bg-accent');
+    expect(navRailSrc).toContain('bg-accent-soft');
+    expect(navRailSrc).not.toContain('bg-emerald-');
+    expect(sessionPaneSrc).toContain('border-accent/25 bg-elevated/95');
+    expect(sessionPaneSrc).toContain('border-accent bg-accent text-accent-fg');
+  });
 });

@@ -276,4 +276,92 @@ describe('历史事件压缩', () => {
       repos.close();
     }
   });
+
+  it('主时间线紧凑读同时合并 thinking 与连续 assistant text，省略 raw 且不跨警告/用户锚点合并', async () => {
+    const repos = createRepositories(':memory:');
+    try {
+      const append = async (sequence: number, type: 'thinking' | 'text' | 'status', data: Record<string, unknown>, raw?: string) => {
+        await repos.events.append({ id: `tl-${sequence}`, sessionId: 'session-tl', sequence, type, timestamp: `2026-09-23T00:00:0${sequence}.000Z`, data, ...(raw ? { raw } : {}) });
+      };
+      await append(1, 'text', { role: 'user', taskId: 't1', text: 'hello' }, '{"raw":1}');
+      await append(2, 'thinking', { text: 'plan ' }, '{"raw":2}');
+      await append(3, 'thinking', { text: 'step' }, '{"raw":3}');
+      await append(4, 'text', { role: 'assistant', text: 'part 1 ' }, '{"raw":4}');
+      await append(5, 'text', { role: 'assistant', text: 'part 2' }, '{"raw":5}');
+      await append(6, 'text', { role: 'assistant', text: 'Warning: skill mismatch' }, '{"raw":6}');
+      await append(7, 'text', { role: 'assistant', text: 'after warn' }, '{"raw":7}');
+
+      const compacted = await repos.events.listCompactedTimeline!('session-tl', 0);
+      expect(compacted.map(event => [event.sequence, event.type, (event.data as Record<string, unknown>).text])).toEqual([
+        [1, 'text', 'hello'],
+        [3, 'thinking', 'plan step'],
+        [5, 'text', 'part 1 part 2'],
+        [6, 'text', 'Warning: skill mismatch'],
+        [7, 'text', 'after warn']
+      ]);
+      // 主时间线紧凑读不回 raw 原始信封
+      for (const event of compacted) {
+        expect(event.raw).toBeUndefined();
+      }
+    } finally {
+      repos.close();
+    }
+  });
+
+  it('主时间线按轮次尾部分页读：首屏仅回尾部 N 轮 + 序首 commands/usage 状态，上翻无遗漏无重复', async () => {
+    const repos = createRepositories(':memory:');
+    try {
+      let seq = 0;
+      const append = async (type: 'thinking' | 'text' | 'status', data: Record<string, unknown>) => {
+        seq += 1;
+        await repos.events.append({ id: `pg-${seq}`, sessionId: 'session-paged', sequence: seq, type, timestamp: `2026-09-23T00:00:${String(seq).padStart(2, '0')}.000Z`, data, raw: '{"big":"envelope"}' });
+      };
+      await append('status', { state: 'commands', availableCommands: [{ name: 'plan', description: 'Plan' }] });
+      await append('status', { state: 'usage', used: 1000, size: 100000 });
+      for (let t = 1; t <= 5; t++) {
+        await append('text', { role: 'user', taskId: `task_${t}`, text: `question ${t}` });
+        await append('thinking', { text: `think ${t}a ` });
+        await append('thinking', { text: `think ${t}b` });
+        await append('text', { role: 'assistant', text: `ans ${t}a ` });
+        await append('text', { role: 'assistant', text: `ans ${t}b` });
+      }
+
+      // 首屏只取最近 2 轮（turn 4, 5）
+      const page1 = await repos.events.listTimelinePage!('session-paged', { tailTurns: 2 });
+      expect(page1.hasMore).toBe(true);
+      expect(page1.totalTurns).toBe(5);
+      expect(page1.totalEvents).toBe(seq);
+      // 必须保住序首的 commands 与 usage 状态事件
+      expect(page1.events[0]?.type).toBe('status');
+      expect((page1.events[0]?.data as Record<string, unknown>).state).toBe('commands');
+      expect(page1.events[1]?.type).toBe('status');
+      expect((page1.events[1]?.data as Record<string, unknown>).state).toBe('usage');
+      const page1UserTexts = page1.events.filter(e => e.type === 'text' && (e.data as Record<string, unknown>).role === 'user').map(e => (e.data as Record<string, unknown>).text);
+      expect(page1UserTexts).toEqual(['question 4', 'question 5']);
+
+      // 向前翻第 2 页（turn 2, 3）
+      const page2 = await repos.events.listTimelinePage!('session-paged', { tailTurns: 2, before: page1.oldestSequence! });
+      expect(page2.hasMore).toBe(true);
+      const page2UserTexts = page2.events.filter(e => e.type === 'text' && (e.data as Record<string, unknown>).role === 'user').map(e => (e.data as Record<string, unknown>).text);
+      expect(page2UserTexts).toEqual(['question 2', 'question 3']);
+
+      // 向前翻最后一页（turn 1 + 序首 status）
+      const page3 = await repos.events.listTimelinePage!('session-paged', { tailTurns: 2, before: page2.oldestSequence! });
+      expect(page3.hasMore).toBe(false);
+      const page3UserTexts = page3.events.filter(e => e.type === 'text' && (e.data as Record<string, unknown>).role === 'user').map(e => (e.data as Record<string, unknown>).text);
+      expect(page3UserTexts).toEqual(['question 1']);
+
+      // 合并全部 3 页按 sequence 去重后，必须与全量 listCompactedTimeline 完全一致
+      const seen = new Set<number>();
+      const combined = [...page3.events, ...page2.events, ...page1.events].filter(e => {
+        if (seen.has(e.sequence)) return false;
+        seen.add(e.sequence);
+        return true;
+      }).sort((a, b) => a.sequence - b.sequence);
+      const full = await repos.events.listCompactedTimeline!('session-paged', 0);
+      expect(combined).toEqual(full);
+    } finally {
+      repos.close();
+    }
+  });
 });

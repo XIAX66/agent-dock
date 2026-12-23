@@ -182,6 +182,13 @@ html[data-theme="dark"] .ui-user-bubble .ui-inline-code {
    触摸屏没有 hover，直接常驻成一行 11px 小字，不把信息锁在悬停里。 */
 .ui-send-time,
 .ui-turn-execution-meta { opacity: 1; }
+/* 已收口的历史轮次：离屏时跳过布局与绘制，记忆首次测量后的真实高度，显著降低超长对话滚动与重排开销。 */
+@supports (content-visibility: auto) {
+  .ui-timeline-turn-virtual {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 240px;
+  }
+}
 @media (hover: hover) and (pointer: fine) {
   /* 时间与执行元信息本身不再进 Tab 序列，键盘停靠点由整轮容器承载。只压 opacity、不加 visibility:hidden。 */
   .ui-send-time,
@@ -987,6 +994,24 @@ html[data-theme="dark"] .ui-annotation-preview {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* 独立历史跳窗落地时的柔和高亮提示：严格使用主题 --accent 变量，不裁剪列表序号。 */
+@keyframes ui-turn-jump-flash-fade {
+  0%, 35% {
+    background-color: rgb(var(--accent) / 0.06);
+    box-shadow: inset 3px 0 0 rgb(var(--accent) / 0.6);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 3px 0 0 transparent;
+  }
+}
+.ui-turn-jump-flash {
+  border-radius: 12px;
+  padding: 6px 10px 6px 12px;
+  margin: -6px -10px -6px -12px;
+  animation: ui-turn-jump-flash-fade 1350ms cubic-bezier(.2, 0, 0, 1) forwards;
 }
 
 /* 隐藏滚动条但保留滚轮与编程平滑滚动（用于左侧轮次刻度轨道）。 */

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import type { AgentConfig, AgentEvent, DaemonRestartInterruptedCandidate, EngineCapabilities, EventType, ExecutionEngineId, ExecutionEngineSettings, ImportedTurn, PermissionMode, PermissionRequestData, ProjectMetaPatch, ProjectRecord, RemoveProjectResult, RepositoryBundle, RuntimeActivityEvent, RuntimeTurnEvent, RuntimeTurnStartedEvent, Session, SessionEngineMeta, SessionFastModeStatus, SessionInterruptIntent, SessionOrchestratorMode, SessionUsageDetail, StartSessionInput, SteerQueuedOptions, SteerQueuedOutcome, TaskRecord, ToolCallData, ToolRiskPolicy, TurnEventKind, TurnUsageRecord, UsageBreakdown, UsageBreakdownGroup, UsageQueryFilter, UsageSummary } from '@agent-dock/agent-dock-shared';
+import type { AgentConfig, AgentEvent, DaemonRestartInterruptedCandidate, EngineCapabilities, EventType, ExecutionEngineId, ExecutionEngineSettings, ImportedTurn, PermissionMode, PermissionRequestData, ProjectMetaPatch, ProjectRecord, RemoveProjectResult, RepositoryBundle, RuntimeActivityEvent, RuntimeTurnEvent, RuntimeTurnStartedEvent, Session, SessionEngineMeta, SessionFastModeStatus, SessionInterruptIntent, SessionOrchestratorMode, SessionTurnPreview, SessionTurnsIndex, SessionUsageDetail, StartSessionInput, SteerQueuedOptions, SteerQueuedOutcome, TaskRecord, TimelineEventsPage, TimelinePageOptions, ToolCallData, ToolRiskPolicy, TurnEventKind, TurnUsageRecord, UsageBreakdown, UsageBreakdownGroup, UsageQueryFilter, UsageSummary } from '@agent-dock/agent-dock-shared';
 import { basename } from 'node:path';
 import { resolveProjectPath } from './project-path.js';
 import { ACPX_DEFERRED_WAIT_CORRECTION_PROMPT, agentConfigSchema, areEnvRecordsEqual, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, DEFAULT_EXECUTION_ENGINE, DEFAULT_EXECUTION_ENGINE_SETTINGS, diffUserEnvFromEffective, EXECUTION_ENGINE_CONFIG_KEY, findUnrecoveredStatusFailure, formatTurnStatusFailureMessage, isAgentAuthErrorText, isDeferredAsyncWaitText, isDesktopIdeLauncherCommand, isExecutionEngineId, isSessionOrchestratorActive, isSessionOrchestratorMode, isValidAgentExtraModelId, makeId, MAX_ORCHESTRATION_MAX_DEPTH, mergeAgentEnv, mergeSessionOutputPluginsPatch, normalizeAgentExtraModels, normalizeExecutionEngineSettings, normalizeSessionOutputPlugins, now, pickFinalAssistantText, resolveEffectiveEngine, resolveEngineCapabilities, RuntimeError, TASK_RECOVERY_ORIGIN, unresolvedToolCallsAfterAnswer } from '@agent-dock/agent-dock-shared';
@@ -1286,6 +1286,41 @@ export class AgentDockRuntime {
    */
   getEventPage(id: string, after: number, limit: number) { return this.repos.events.listPage(id, { after, limit }); }
   getCompactedEvents(id: string, after = 0) { return this.repos.events.listCompacted(id, after); }
+  getCompactedTimelineEvents(id: string, after = 0) {
+    return this.repos.events.listCompactedTimeline
+      ? this.repos.events.listCompactedTimeline(id, after)
+      : this.repos.events.listCompacted(id, after);
+  }
+  async getTimelineEventsPage(id: string, options: TimelinePageOptions): Promise<TimelineEventsPage> {
+    if (this.repos.events.listTimelinePage) {
+      return this.repos.events.listTimelinePage(id, options);
+    }
+    const events = await this.getCompactedTimelineEvents(id, 0);
+    return {
+      events,
+      hasMore: false,
+      hasMoreBefore: false,
+      hasMoreAfter: false,
+      oldestSequence: events[0]?.sequence ?? null,
+      newestSequence: events[events.length - 1]?.sequence ?? null,
+      totalEvents: events.length,
+      totalTurns: 0
+    };
+  }
+  async getTurnsIndex(id: string): Promise<SessionTurnsIndex> {
+    if (this.repos.events.listTurnsIndex) {
+      return this.repos.events.listTurnsIndex(id);
+    }
+    const maxSeq = await this.repos.events.maxSequence(id);
+    const totalEvents = await this.repos.events.countBySession(id);
+    return { sessionId: id, totalTurns: 0, totalEvents, latestSequence: maxSeq, turns: [] };
+  }
+  async getTurnsPreview(id: string, turnIds: string[]): Promise<SessionTurnPreview[]> {
+    if (this.repos.events.getTurnsPreview) {
+      return this.repos.events.getTurnsPreview(id, turnIds);
+    }
+    return [];
+  }
   getRecentEvents(id: string, limit: number, beforeSequence?: number) { return this.repos.events.listRecent(id, limit, beforeSequence); }
   /** 事件总行数，只给「被截断的读取」标总量用，不读行内容。 */
   countEvents(id: string) { return this.repos.events.countBySession(id); }
