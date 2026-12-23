@@ -647,6 +647,238 @@ describe('runtime lifecycle acceptance', () => {
     await h.runtime.shutdown(); h.repos.close();
   });
 
+  it('intercepts Issue #160 IsDaemon=true + 2031-char report and completes cleanly when correction resolves it', async () => {
+    let sends = 0;
+    const longReport = `${'20 轮评估配置与目录结构说明：归因校验、metrics.csv 与日志文件均已准备就绪。\n'.repeat(42)}\n已用 Daemon 后台模式启动，不会因为单轮对话结束被杀掉，任务退出或报错时系统会自动通知我。\n${'监控命令说明与指标字段定义。'.repeat(28)}`;
+    expect(longReport.length).toBeGreaterThan(2000);
+    const h = harness({
+      onSend: emit => {
+        sends += 1;
+        if (sends === 1) {
+          emit({
+            type: 'tool_call',
+            data: {
+              id: 'tc-413',
+              name: 'run_command',
+              input: { CommandLine: 'python3 -u -m eval.runner --cycles 20', IsDaemon: true, WaitMsBeforeAsync: 500 },
+              status: 'running'
+            }
+          });
+          emit({
+            type: 'tool_result',
+            data: {
+              id: 'tc-413',
+              name: 'run_command',
+              output: 'Tool is running as a background task with task id: conv-1/task-413',
+              status: 'completed'
+            }
+          });
+          emit({ type: 'text', data: { text: longReport } });
+          return;
+        }
+        emit({ type: 'tool_call', data: { id: 'tc-kill', name: 'manage_task', input: { Action: 'kill', TaskId: 'conv-1/task-413' }, status: 'running' } });
+        emit({ type: 'tool_result', data: { id: 'tc-kill', name: 'manage_task', output: 'killed', status: 'completed' } });
+        emit({ type: 'text', data: { text: '已停止非托管 Daemon 进程并改用同步执行完成，20 轮全部通过。' } });
+      }
+    });
+    await h.runtime.initialize([agent]);
+    const session = await h.runtime.start({ agentId: 'mock' });
+    const task = await h.runtime.send(session.id, '帮我跑一个 20 轮迭代的长评估任务');
+    expect(task.status).toBe('completed');
+    expect(task.finalText).toBe('已停止非托管 Daemon 进程并改用同步执行完成，20 轮全部通过。');
+    expect(h.driver.send).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(h.driver.send).mock.calls[1]?.[0]).toContain('run_command(IsDaemon=true)');
+    expect(vi.mocked(h.driver.send).mock.calls[1]?.[0]).toContain('python3 -u -m eval.runner --cycles 20');
+    const events = await h.runtime.getEvents(session.id);
+    expect(events.some(e => e.type === 'status' && (e.data as any)?.state === 'acpx_sync_guard' && (e.data as any)?.phase === 'correction_injected' && (e.data as any)?.reason === 'unmanaged_background_tool')).toBe(true);
+    expect(events.some(e => e.type === 'status' && (e.data as any)?.state === 'acpx_sync_guard' && (e.data as any)?.phase === 'unmanaged_background_notice')).toBe(false);
+    await h.runtime.shutdown(); h.repos.close();
+  });
+
+  it('caps sync-guard retries at 1 and emits explicit unmanaged-background risk notice when daemon remains active (#160)', async () => {
+    let sends = 0;
+    const h = harness({
+      onSend: emit => {
+        sends += 1;
+        if (sends === 1) {
+          emit({
+            type: 'tool_call',
+            data: {
+              id: 'tc-413',
+              name: 'run_command',
+              input: { CommandLine: 'python3 -u -m eval.runner --cycles 20', IsDaemon: true },
+              status: 'running'
+            }
+          });
+          emit({
+            type: 'tool_result',
+            data: {
+              id: 'tc-413',
+              name: 'run_command',
+              output: 'Tool is running as a background task with task id: conv-1/task-413',
+              status: 'completed'
+            }
+          });
+          emit({ type: 'text', data: { text: '已启动后台评估任务，任务退出或报错时系统会自动通知我。' } });
+          return;
+        }
+        // 重试后模型仍未终止非托管后台任务，直接保持后台运行并结束本轮
+        emit({ type: 'text', data: { text: '该任务预计运行 3 小时，当前仍在后台运行中（task-413），请稍后查看日志。' } });
+      }
+    });
+    await h.runtime.initialize([agent]);
+    const session = await h.runtime.start({ agentId: 'mock' });
+    const task = await h.runtime.send(session.id, '帮我跑 20 轮评估');
+    expect(task.status).toBe('completed');
+    // 严格遵守重试上限 1 次，绝不陷入死循环
+    expect(h.driver.send).toHaveBeenCalledTimes(2);
+    expect(task.finalText).toContain('AgentDock 后台任务提醒');
+    expect(task.finalText).toContain('不会**自动同步到当前会话');
+    expect(task.finalText).toContain('不会**推送飞书通知');
+    const events = await h.runtime.getEvents(session.id);
+    const noticeStatus = events.find(e => e.type === 'status' && (e.data as any)?.state === 'acpx_sync_guard' && (e.data as any)?.phase === 'unmanaged_background_notice');
+    expect(noticeStatus?.data).toMatchObject({
+      state: 'acpx_sync_guard',
+      phase: 'unmanaged_background_notice',
+      reason: 'unmanaged_background_tool',
+      attempt: 1,
+      maxRetries: 1
+    });
+    await h.runtime.shutdown(); h.repos.close();
+  });
+
+  it('preserves trailing output-plugin XML when emitting residual unmanaged-background risk notice', async () => {
+    let sends = 0;
+    const h = harness({
+      onSend: emit => {
+        sends += 1;
+        if (sends === 1) {
+          emit({ type: 'tool_call', data: { id: 'tc-d1', name: 'run_command', input: { CommandLine: 'python3 -u train.py', IsDaemon: true }, status: 'running' } });
+          emit({ type: 'tool_result', data: { id: 'tc-d1', name: 'run_command', output: 'Tool is running as a background task with task id: conv-1/task-9', status: 'completed' } });
+          emit({ type: 'text', data: { text: '已在后台启动，任务完成后系统会自动通知我。' } });
+          return;
+        }
+        emit({
+          type: 'text',
+          data: {
+            text: '任务仍在后台运行中，你希望改用哪种托管方式？\n<agentdock-ask-user-question id="bg1"><question id="q1"><prompt>选择</prompt><option value="a">保持</option></question></agentdock-ask-user-question>'
+          }
+        });
+      }
+    });
+    await h.runtime.initialize([agent]);
+    const session = await h.runtime.start({ agentId: 'mock' });
+    const task = await h.runtime.send(session.id, '跑长任务');
+    expect(task.status).toBe('completed');
+    expect(h.driver.send).toHaveBeenCalledTimes(2);
+    // 末尾 XML 块未被破坏
+    expect(task.finalText?.trim().endsWith('</agentdock-ask-user-question>')).toBe(true);
+    const events = await h.runtime.getEvents(session.id);
+    expect(events.some(e => e.type === 'status' && (e.data as any)?.phase === 'unmanaged_background_notice')).toBe(true);
+    expect(events.some(e => e.type === 'text' && String((e.data as any)?.text ?? '').startsWith('Warning:') && String((e.data as any)?.text ?? '').includes('AgentDock 后台任务提醒'))).toBe(true);
+    await h.runtime.shutdown(); h.repos.close();
+  });
+
+  it('intercepts long reply (>600 chars) tail deferred promise without IsDaemon tool calls (#160)', async () => {
+    let sends = 0;
+    const longTailPromise = `${'构建配置和环境排查摘要信息如下。\n'.repeat(45)}\n### 后续进度\n流水线正在后台运行，等跑完后我会立刻把最终结果汇报给你。`;
+    expect(longTailPromise.length).toBeGreaterThan(600);
+    const h = harness({
+      onSend: emit => {
+        sends += 1;
+        emit({ type: 'text', data: { text: sends === 1 ? longTailPromise : '已同步等待构建完成，全部校验通过。' } });
+      }
+    });
+    await h.runtime.initialize([agent]);
+    const session = await h.runtime.start({ agentId: 'mock' });
+    const task = await h.runtime.send(session.id, '跑一下发布构建');
+    expect(task.status).toBe('completed');
+    expect(task.finalText).toBe('已同步等待构建完成，全部校验通过。');
+    expect(h.driver.send).toHaveBeenCalledTimes(2);
+    const events = await h.runtime.getEvents(session.id);
+    expect(events.some(e => e.type === 'status' && (e.data as any)?.state === 'acpx_sync_guard' && (e.data as any)?.reason === 'long_reply_deferred_wait')).toBe(true);
+    await h.runtime.shutdown(); h.repos.close();
+  });
+
+  it('does not false-trigger sync guard for dev servers, trycloudflare tunnels, killed daemons, or technical docs (#160)', async () => {
+    let scenario = 0;
+    const h = harness({
+      onSend: emit => {
+        scenario += 1;
+        if (scenario === 1) {
+          emit({ type: 'tool_call', data: { id: 'dev-1', name: 'run_command', input: { CommandLine: 'pnpm --filter web dev --port 5173', IsDaemon: true }, status: 'running' } });
+          emit({ type: 'tool_result', data: { id: 'dev-1', name: 'run_command', output: 'Tool is running as a background task with task id: conv-1/task-dev', status: 'completed' } });
+          emit({ type: 'text', data: { text: '已在 http://localhost:5173 启动开发服务器，当前在后台保持运行供你访问。' } });
+          return;
+        }
+        if (scenario === 2) {
+          emit({ type: 'tool_call', data: { id: 'tcf-1', name: 'run_command', input: { CommandLine: 'cloudflared tunnel --url http://localhost:3000', IsDaemon: true }, status: 'running' } });
+          emit({ type: 'tool_result', data: { id: 'tcf-1', name: 'run_command', output: 'Tool is running as a background task with task id: conv-1/task-tcf', status: 'completed' } });
+          emit({ type: 'text', data: { text: '已启动 trycloudflare 隧道 https://example.trycloudflare.com，保持后台运行中。' } });
+          return;
+        }
+        if (scenario === 3) {
+          emit({ type: 'tool_call', data: { id: 'tmp-1', name: 'run_command', input: { CommandLine: 'python3 -u worker.py', IsDaemon: true }, status: 'running' } });
+          emit({ type: 'tool_result', data: { id: 'tmp-1', name: 'run_command', output: 'Tool is running as a background task with task id: conv-1/task-tmp', status: 'completed' } });
+          emit({ type: 'tool_call', data: { id: 'kill-tmp', name: 'manage_task', input: { Action: 'kill', TaskId: 'conv-1/task-tmp' }, status: 'running' } });
+          emit({ type: 'tool_result', data: { id: 'kill-tmp', name: 'manage_task', output: 'killed', status: 'completed' } });
+          emit({ type: 'text', data: { text: '已完成复现并停止临时后台进程，根因如下。' } });
+          return;
+        }
+        emit({
+          type: 'text',
+          data: {
+            text: [
+              '## Issue #160 技术说明',
+              '```ts',
+              'run_command({ CommandLine: "python3 -u eval.py", IsDaemon: true });',
+              '// 不会因为单轮对话结束被杀掉，任务退出或报错时系统会自动通知我。',
+              '```',
+              '> 任务退出或报错时系统会自动通知我。',
+              '说明：当使用 `IsDaemon=true` 时，ACPX 不会把退出通知推飞书，严禁承诺「后台跑完后再汇报」。'.repeat(15)
+            ].join('\n\n')
+          }
+        });
+      }
+    });
+    await h.runtime.initialize([agent]);
+    const session = await h.runtime.start({ agentId: 'mock' });
+    await h.runtime.send(session.id, '帮我起一个 dev server');
+    await h.runtime.send(session.id, '帮我起一个 tcf 隧道');
+    await h.runtime.send(session.id, '复现并停掉临时 worker');
+    await h.runtime.send(session.id, '帮我总结 Issue #160 的技术根因');
+
+    expect(h.driver.send).toHaveBeenCalledTimes(4);
+    const events = await h.runtime.getEvents(session.id);
+    expect(events.some(e => e.type === 'status' && (e.data as any)?.state === 'acpx_sync_guard')).toBe(false);
+    await h.runtime.shutdown(); h.repos.close();
+  });
+
+  it('guards unmanaged IsDaemon=true even inside an orchestrator/main session (#160)', async () => {
+    let sends = 0;
+    const h = harness({
+      onSend: emit => {
+        sends += 1;
+        if (sends === 1) {
+          emit({ type: 'tool_call', data: { id: 'm-1', name: 'run_command', input: { CommandLine: 'python3 -u eval.py', IsDaemon: true }, status: 'running' } });
+          emit({ type: 'tool_result', data: { id: 'm-1', name: 'run_command', output: 'Tool is running as a background task with task id: conv-m/task-1', status: 'completed' } });
+          emit({ type: 'text', data: { text: '已在后台启动，任务退出或报错时系统会自动通知我。' } });
+          return;
+        }
+        emit({ type: 'tool_call', data: { id: 'm-kill', name: 'manage_task', input: { Action: 'kill', TaskId: 'conv-m/task-1' }, status: 'running' } });
+        emit({ type: 'tool_result', data: { id: 'm-kill', name: 'manage_task', output: 'killed', status: 'completed' } });
+        emit({ type: 'text', data: { text: '已改用 agent-dock task start 派发独立侧边任务 atask_888。' } });
+      }
+    });
+    await h.runtime.initialize([agent]);
+    const mainSession = await h.runtime.start({ agentId: 'mock', source: 'assistant-main' });
+    const task = await h.runtime.send(mainSession.id, '帮我跑 20 轮评估');
+    expect(task.status).toBe('completed');
+    expect(h.driver.send).toHaveBeenCalledTimes(2);
+    expect(task.finalText).toContain('atask_888');
+    await h.runtime.shutdown(); h.repos.close();
+  });
+
   it('marks task failed and recovers session to idle when authErrorPattern persists after retry', async () => {
     const h = harness({
       onSend: emit => emit({ type: 'text', data: { text: '\n⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials.\n' } })

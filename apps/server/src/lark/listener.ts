@@ -137,6 +137,7 @@ import {
   BUILTIN_CONFIRM_ACTION_PLUGIN_ID,
   CONFIRM_ACTION_INTERACTION_ORIGIN,
   defaultOutputPluginRegistry,
+  extractUnmanagedBackgroundNotice,
   findUnrecoveredStatusFailure,
   formatAskUserQuestionAnswerForAgent,
   formatConfirmActionInteractionForAgent,
@@ -1884,6 +1885,16 @@ export function renderLarkCardElements(
     elements.push({ tag: 'markdown', element_id: 'final_output', content: completed ? finalText : `**${tShared(locale, 'lark.card.currentProgress')}**\n\n${finalText}`, text_align: 'left', text_size: 'normal_v2', margin: '0px' });
   } else if (completed) {
     elements.push({ tag: 'markdown', content: `<font color='orange'>${tShared(locale, 'lark.card.noFinalOutput')}</font>`, text_size: 'notation', margin: '0px' });
+  }
+  const unmanagedBackgroundNotice = completed ? extractUnmanagedBackgroundNotice(events) : undefined;
+  if (unmanagedBackgroundNotice && !finalText.includes('AgentDock 后台任务提醒')) {
+    elements.push({
+      tag: 'markdown',
+      element_id: 'acpx_unmanaged_background_notice',
+      content: `<font color='orange'>${unmanagedBackgroundNotice.replace(/^>\s*/, '')}</font>`,
+      text_size: 'notation',
+      margin: '4px 0px 0px 0px'
+    });
   }
   if (groups.length) {
     elements.push(...groups.map((group, index) => {

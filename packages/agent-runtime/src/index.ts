@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { AgentConfig, AgentEvent, DaemonRestartInterruptedCandidate, EngineCapabilities, EventType, ExecutionEngineId, ExecutionEngineSettings, ImportedTurn, PermissionMode, PermissionRequestData, ProjectMetaPatch, ProjectRecord, RemoveProjectResult, RepositoryBundle, RuntimeActivityEvent, RuntimeTurnEvent, RuntimeTurnStartedEvent, Session, SessionEngineMeta, SessionFastModeStatus, SessionInterruptIntent, SessionOrchestratorMode, SessionUsageDetail, StartSessionInput, SteerQueuedOptions, SteerQueuedOutcome, TaskRecord, ToolCallData, ToolRiskPolicy, TurnEventKind, TurnUsageRecord, UsageBreakdown, UsageBreakdownGroup, UsageQueryFilter, UsageSummary } from '@agent-dock/agent-dock-shared';
 import { basename } from 'node:path';
 import { resolveProjectPath } from './project-path.js';
-import { ACPX_DEFERRED_WAIT_CORRECTION_PROMPT, agentConfigSchema, areEnvRecordsEqual, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, DEFAULT_EXECUTION_ENGINE, DEFAULT_EXECUTION_ENGINE_SETTINGS, diffUserEnvFromEffective, EXECUTION_ENGINE_CONFIG_KEY, findUnrecoveredStatusFailure, formatTurnStatusFailureMessage, isAgentAuthErrorText, isDeferredAsyncWaitText, isDesktopIdeLauncherCommand, isExecutionEngineId, isSessionOrchestratorActive, isSessionOrchestratorMode, isValidAgentExtraModelId, makeId, MAX_ORCHESTRATION_MAX_DEPTH, mergeAgentEnv, mergeSessionOutputPluginsPatch, normalizeAgentExtraModels, normalizeExecutionEngineSettings, normalizeSessionOutputPlugins, now, pickFinalAssistantText, resolveEffectiveEngine, resolveEngineCapabilities, RuntimeError, TASK_RECOVERY_ORIGIN, unresolvedToolCallsAfterAnswer } from '@agent-dock/agent-dock-shared';
+import { ACPX_SYNC_GUARD_MAX_RETRIES, agentConfigSchema, areEnvRecordsEqual, buildAcpxDeferredWaitCorrectionPrompt, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, DEFAULT_EXECUTION_ENGINE, DEFAULT_EXECUTION_ENGINE_SETTINGS, detectDeferredAsyncTurn, diffUserEnvFromEffective, EXECUTION_ENGINE_CONFIG_KEY, findUnrecoveredStatusFailure, formatTurnStatusFailureMessage, formatUnmanagedBackgroundNotice, isAgentAuthErrorText, isDesktopIdeLauncherCommand, isExecutionEngineId, isSessionOrchestratorActive, isSessionOrchestratorMode, isValidAgentExtraModelId, makeId, MAX_ORCHESTRATION_MAX_DEPTH, mergeAgentEnv, mergeSessionOutputPluginsPatch, normalizeAgentExtraModels, normalizeExecutionEngineSettings, normalizeSessionOutputPlugins, now, pickFinalAssistantText, resolveEffectiveEngine, resolveEngineCapabilities, RuntimeError, TASK_RECOVERY_ORIGIN, unresolvedToolCallsAfterAnswer } from '@agent-dock/agent-dock-shared';
 export type { AgentConfig };
 import { AcpModelSwitchError, AcpxAdapter, cancelRemoteSshSession, computeAgentRuntimeFingerprint, describeAcpError, SshRemoteHostLostError, SshSessionDetachedError, terminateRemoteSshSession, type AcpSetModelResult, type AcpSteerResult, type NormalizedDriverEvent, type SshDetachedTransportOptions } from '@agent-dock/agent-dock-acp-client';
 import { HerdrSocketClient, resolveHerdrSocketPath } from '@agent-dock/agent-dock-herder-client';
@@ -477,7 +477,7 @@ export class AgentDockRuntime {
     const range = await this.repos.events.turnRange(sessionId, taskId);
     return range ? this.repos.events.listRange(sessionId, { after: range.startSequence, before: range.endSequence }) : [];
   }
-  private async resolveTaskOutcome(session: Session, task: TaskRecord, afterSequence = this.turnAnchors.get(task.id)): Promise<{ status: 'completed' | 'failed' | 'interrupted'; stopReason?: string; message?: string; finalText?: string; authError?: boolean }> {
+  private async resolveTaskOutcome(session: Session, task: TaskRecord, afterSequence = this.turnAnchors.get(task.id)): Promise<{ status: 'completed' | 'failed' | 'interrupted'; stopReason?: string; message?: string; finalText?: string; authError?: boolean; turnEvents?: AgentEvent[] }> {
     const stopReason = this.driverStopReasons.get(session.id);
     if (this.interruptedTurns.has(session.id) || stopReason === 'cancelled') return { status: 'interrupted', stopReason };
     if (AgentDockRuntime.isTruncatedStopReason(stopReason)) {
@@ -515,7 +515,7 @@ export class AgentDockRuntime {
     if (agent?.authErrorPattern && isAgentAuthErrorText(finalText, agent.authErrorPattern)) {
       return { status: 'failed', stopReason, message: `${agent.name} 认证已失效（401 UNAUTHENTICATED），请重新认证后重试`, authError: true, finalText };
     }
-    return { status: 'completed', stopReason, finalText };
+    return { status: 'completed', stopReason, finalText, turnEvents };
   }
   private onDriverEvent(session: Session) {
     return (event: RuntimeDriverEvent) => this.enqueueDriverEvent(session, event);
@@ -2730,17 +2730,96 @@ export class AgentDockRuntime {
           if (riskPolicy) await this.applyRiskPolicy(session, driver, riskPolicy);
           outcome = await this.executeTurnAndResolve(id, session, task, driver, promptForAttempt, retryAfterSequence);
         }
-        // ACPX 按轮次收口，end_turn 后不会把内置后台任务/subAgent/定时器的完成事件异步推回唤醒会话。
-        // 若非编排会话给出了「后台在跑、等完成后再汇报」的挂起回复，自动注入一次纠偏续跑（每轮最多 1 次）。
+        // ACPX 按轮次收口，end_turn 后不会把内置后台任务（含 Antigravity run_command(IsDaemon=true)）/
+        // 内置 subAgent / 内置 schedule 的完成或失败事件异步同步到当前会话或推送飞书。
+        // 综合检测工具调用信号与短/长文本假收尾承诺，自动注入受上限约束（ACPX_SYNC_GUARD_MAX_RETRIES=1）的一次纠偏续跑；
+        // 若重试后仍残留未收口的非托管后台任务或自动通知承诺，则不再重跑，向会话与最终输出落一条显式风险提示。
         if (
-          outcome.status === 'completed'
-          && !wasOrchestratorTurn
+          session.engine !== 'herder'
+          && outcome.status === 'completed'
           && !this.interruptedTurns.has(id)
-          && isDeferredAsyncWaitText(outcome.finalText)
         ) {
-          const retryAfterSequence = this.sequences.get(id);
-          await this.emit(id, 'status', { state: 'acpx_sync_guard', reason: 'deferred_async_wait' });
-          outcome = await this.executeTurnAndResolve(id, session, task, driver, ACPX_DEFERRED_WAIT_CORRECTION_PROMPT, retryAfterSequence);
+          const initialGuard = detectDeferredAsyncTurn({
+            finalText: outcome.finalText,
+            turnEvents: outcome.turnEvents,
+            userPrompt: task.prompt
+          });
+          const shouldGuardInitial = initialGuard.detected
+            && (!wasOrchestratorTurn || initialGuard.reason === 'unmanaged_background_tool');
+          if (shouldGuardInitial) {
+            const serializeTools = (tools: typeof initialGuard.unmanagedTools) => tools.map(tool => ({
+              id: tool.id,
+              name: tool.name,
+              kind: tool.kind,
+              ...(tool.command ? { command: tool.command } : {}),
+              ...(tool.backgroundTaskId ? { backgroundTaskId: tool.backgroundTaskId } : {})
+            }));
+            let currentGuard = initialGuard;
+            let attemptsUsed = 0;
+            for (let attempt = 1; attempt <= ACPX_SYNC_GUARD_MAX_RETRIES; attempt += 1) {
+              attemptsUsed = attempt;
+              const retryAfterSequence = this.sequences.get(id);
+              await this.emit(id, 'status', {
+                state: 'acpx_sync_guard',
+                phase: 'correction_injected',
+                reason: currentGuard.reason,
+                attempt,
+                maxRetries: ACPX_SYNC_GUARD_MAX_RETRIES,
+                ...(currentGuard.unmanagedTools.length > 0 ? { tools: serializeTools(currentGuard.unmanagedTools) } : {})
+              });
+              outcome = await this.executeTurnAndResolve(
+                id,
+                session,
+                task,
+                driver,
+                buildAcpxDeferredWaitCorrectionPrompt(currentGuard),
+                retryAfterSequence
+              );
+              if (outcome.status !== 'completed' || this.interruptedTurns.has(id)) {
+                currentGuard = { detected: false, matchedText: false, unmanagedTools: [] };
+                break;
+              }
+              const fullTurnEvents = await this.turnEventsFor(id, task.id, anchor.sequence);
+              const nextGuard = detectDeferredAsyncTurn({
+                finalText: outcome.finalText,
+                turnEvents: fullTurnEvents,
+                userPrompt: task.prompt
+              });
+              const stillGuarded = nextGuard.detected
+                && (!wasOrchestratorTurn || nextGuard.reason === 'unmanaged_background_tool');
+              if (!stillGuarded) {
+                currentGuard = { detected: false, matchedText: false, unmanagedTools: [] };
+                break;
+              }
+              currentGuard = nextGuard;
+            }
+            if (currentGuard.detected && outcome.status === 'completed' && !this.interruptedTurns.has(id)) {
+              const noticeMarkdown = formatUnmanagedBackgroundNotice(currentGuard);
+              await this.emit(id, 'status', {
+                state: 'acpx_sync_guard',
+                phase: 'unmanaged_background_notice',
+                reason: currentGuard.reason,
+                attempt: attemptsUsed,
+                maxRetries: ACPX_SYNC_GUARD_MAX_RETRIES,
+                message: noticeMarkdown,
+                ...(currentGuard.unmanagedTools.length > 0 ? { tools: serializeTools(currentGuard.unmanagedTools) } : {})
+              });
+              const hasTrailingOutputPluginXml = /<\/agentdock-[a-z][a-z0-9-]*>\s*$/i.test(outcome.finalText ?? '');
+              if (hasTrailingOutputPluginXml) {
+                const plainNotice = noticeMarkdown.replace(/^>\s*/, '').replace(/\*\*/g, '');
+                await this.emit(id, 'text', { role: 'assistant', text: `Warning: ${plainNotice}`, systemNotice: 'unmanaged_background' });
+                await this.flushStream(id);
+              } else {
+                const appendedChunk = outcome.finalText ? `\n\n${noticeMarkdown}` : noticeMarkdown;
+                await this.emit(id, 'text', { role: 'assistant', text: appendedChunk, systemNotice: 'unmanaged_background' });
+                await this.flushStream(id);
+                outcome = {
+                  ...outcome,
+                  finalText: outcome.finalText ? `${outcome.finalText}\n\n${noticeMarkdown}` : noticeMarkdown
+                };
+              }
+            }
+          }
         }
         task.finalText = outcome.finalText;
         // 收尾也算一次对话事件（长轮次结束时该浮上来），同样蹭终端态的 saveState 落盘；纯内部后台轮次不刷新。

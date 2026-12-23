@@ -25,7 +25,13 @@ describe('会话初始 system prompt', () => {
     expect(result).toMatch(/同步等到结果/);
     expect(result).toMatch(/ACPX 按轮次收口/);
     expect(result).toMatch(/background task/);
+    expect(result).toContain('run_command(IsDaemon=true)');
+    expect(result).toContain('agent-dock task start');
+    expect(result).toContain('agent-dock schedule');
+    expect(result).toMatch(/内置 `schedule`/);
+    expect(result).toMatch(/不会同步到 AgentDock 会话或推送飞书/);
     expect(result).toMatch(/严禁结束本轮/);
+    expect(result).toMatch(/dev server/);
   });
 
   it('定时与会话通信只指向 CLI 入口和 -h，并拦住进程内的替代工具与宿主内置提问工具冲突', () => {
