@@ -14,6 +14,7 @@ import type {
   LarkBotReactionTriggerConfig,
   LarkBotReactionTriggerConfigInput,
   LarkClientAssertionConfigInput,
+  LarkGroupMainReplyMode,
   LarkGroupSessionScope,
   LarkGroupToolsMigrationNotice,
   LarkJwtAlgorithm,
@@ -194,6 +195,10 @@ export function normalizeLarkGroupSessionScope(value: unknown, fallback: LarkGro
   return value === 'user' || value === 'chat' || value === 'per_turn' ? value : fallback;
 }
 
+export function normalizeLarkGroupMainReplyMode(value: unknown): LarkGroupMainReplyMode {
+  return value === 'thread' ? 'thread' : 'direct';
+}
+
 export function normalizeLarkSessionRoute(value: unknown): LarkSessionRoute {
   return value === 'main' ? 'main' : 'isolated';
 }
@@ -207,6 +212,7 @@ export const DEFAULT_NEW_LARK_BOT_FORM = {
   groupToolsEnabled: defaultLarkGroupToolsEnabled,
   groupToolsAllowSend: defaultLarkGroupToolsAllowSend,
   groupSessionScope: 'chat' as LarkGroupSessionScope,
+  groupMainReplyMode: 'direct' as LarkGroupMainReplyMode,
   sessionRoute: 'isolated' as LarkSessionRoute,
   mainRouteFallback: 'isolated' as LarkMainRouteFallback,
   peerBotsAllowed: true,

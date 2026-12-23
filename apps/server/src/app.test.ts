@@ -535,12 +535,15 @@ describe('HTTP API boundary', () => {
     const disabledMention = await app.inject({ method: 'PUT', url: '/api/lark/config', payload: { originalAppId: 'cli_saved', mentionOnProgressCard: false } });
     expect(disabledMention.json().bots[0]).toMatchObject({ mentionOnProgressCard: false, reactionResponseEnabled: true, showQueuedCard: true });
 
-    const mutedNoise = await app.inject({ method: 'PUT', url: '/api/lark/config', payload: { originalAppId: 'cli_saved', reactionResponseEnabled: false, showQueuedCard: false } });
-    expect(mutedNoise.json().bots[0]).toMatchObject({ reactionResponseEnabled: false, showQueuedCard: false });
-    expect(JSON.parse((await repos.config.get(larkBotsConfigKey))!)[0]).toMatchObject({ reactionResponseEnabled: false, showQueuedCard: false });
+    const mutedNoise = await app.inject({ method: 'PUT', url: '/api/lark/config', payload: { originalAppId: 'cli_saved', reactionResponseEnabled: false, showQueuedCard: false, groupMainReplyMode: 'thread' } });
+    expect(mutedNoise.json().bots[0]).toMatchObject({ reactionResponseEnabled: false, showQueuedCard: false, groupMainReplyMode: 'thread' });
+    expect(JSON.parse((await repos.config.get(larkBotsConfigKey))!)[0]).toMatchObject({ reactionResponseEnabled: false, showQueuedCard: false, groupMainReplyMode: 'thread' });
 
     const fetched = await app.inject({ method: 'GET', url: '/api/lark/config' });
-    expect(fetched.json().bots[0]).toMatchObject({ reactionResponseEnabled: false, showQueuedCard: false });
+    expect(fetched.json().bots[0]).toMatchObject({ reactionResponseEnabled: false, showQueuedCard: false, groupMainReplyMode: 'thread' });
+
+    const invalidReplyMode = await app.inject({ method: 'PUT', url: '/api/lark/config', payload: { originalAppId: 'cli_saved', groupMainReplyMode: 'invalid' as any } });
+    expect(invalidReplyMode.statusCode).toBe(400);
   });
 
   it('persists independent group-tool discovery and send policies', async () => {

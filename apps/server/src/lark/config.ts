@@ -203,6 +203,10 @@ export type LarkMainRouteFallback = (typeof larkMainRouteFallbacks)[number];
 export const larkGroupSessionScopes = ['user', 'chat', 'per_turn'] as const;
 export type LarkGroupSessionScope = (typeof larkGroupSessionScopes)[number];
 
+/** 普通群主对话流直接 @ 机器人时的默认回复方式（Issue #165）：direct=直接回复主对话流（默认），thread=自动新建话题回复并按话题管理上下文。 */
+export const larkGroupMainReplyModes = ['direct', 'thread'] as const;
+export type LarkGroupMainReplyMode = (typeof larkGroupMainReplyModes)[number];
+
 export interface StoredLarkConfig {
   /** 管理员每次保存生成新版本；身份绑定写回不改变此版本。 */
   revision?: string;
@@ -241,6 +245,8 @@ export interface StoredLarkConfig {
   groupToolsMigratedAt?: string;
   /** 群聊主流消息（非话题内）的 Session 隔离策略：user=按发送人隔离，chat=全群共享，per_turn=每次新开。话题内消息始终按 thread_id 隔离（除非 per_turn）。 */
   groupSessionScope: LarkGroupSessionScope;
+  /** 普通群主对话流直接 @ 机器人时的默认回复方式：direct=直接回复主对话流（默认），thread=自动新建话题回复并按话题管理上下文（Issue #165）。 */
+  groupMainReplyMode?: LarkGroupMainReplyMode;
   /** 会话路由目标：isolated（独立会话，默认）或 main（发送给主会话，仅限白名单/应用所有者）（#104）。 */
   sessionRoute?: LarkSessionRoute;
   /** sessionRoute=main 且无活跃主会话时的降级策略：isolated（回退独立会话，默认）或 reject（提示并拒绝）（#104）。 */
@@ -315,6 +321,7 @@ export interface SaveLarkConfigInput {
   groupToolsEnabled?: boolean;
   groupToolsAllowSend?: boolean;
   groupSessionScope?: LarkGroupSessionScope;
+  groupMainReplyMode?: LarkGroupMainReplyMode;
   sessionRoute?: LarkSessionRoute;
   mainRouteFallback?: LarkMainRouteFallback;
   pushIntervalMs?: number;
@@ -375,6 +382,7 @@ export interface PublicLarkConfig {
   groupToolsEnabled: boolean;
   groupToolsAllowSend: boolean;
   groupSessionScope: LarkGroupSessionScope;
+  groupMainReplyMode: LarkGroupMainReplyMode;
   sessionRoute: LarkSessionRoute;
   mainRouteFallback: LarkMainRouteFallback;
   pushIntervalMs: number;
@@ -432,6 +440,7 @@ export interface PublicLarkConfigCollection {
 export const defaultLarkPushIntervalMs = 1_000;
 /** 新建飞书机器人默认群主流消息全群共享；历史已落盘但缺省该字段的旧记录在 normalizeStoredConfig 仍保留 user 兼容。 */
 export const defaultLarkGroupSessionScope: LarkGroupSessionScope = 'chat';
+export const defaultLarkGroupMainReplyMode: LarkGroupMainReplyMode = 'direct';
 export const defaultLarkSessionRoute: LarkSessionRoute = 'isolated';
 export const defaultLarkMainRouteFallback: LarkMainRouteFallback = 'isolated';
 export {
@@ -527,6 +536,7 @@ function normalizeStoredConfig(parsed: Partial<StoredLarkConfig>): StoredLarkCon
       : parsed.groupSessionScope === 'per_turn'
         ? 'per_turn'
         : 'user',
+    groupMainReplyMode: parsed.groupMainReplyMode === 'thread' ? 'thread' : defaultLarkGroupMainReplyMode,
     sessionRoute: parsed.sessionRoute === 'main' ? 'main' : 'isolated',
     mainRouteFallback: parsed.mainRouteFallback === 'reject' ? 'reject' : 'isolated',
     pushIntervalMs: Number.isInteger(pushIntervalMs) && pushIntervalMs >= 500 && pushIntervalMs <= 20_000 ? pushIntervalMs : defaultLarkPushIntervalMs,
@@ -769,6 +779,7 @@ export const publicLarkConfig = (
     groupToolsEnabled: config.groupToolsEnabled,
     groupToolsAllowSend: config.groupToolsAllowSend,
     groupSessionScope: config.groupSessionScope,
+    groupMainReplyMode: config.groupMainReplyMode === 'thread' ? 'thread' : defaultLarkGroupMainReplyMode,
     sessionRoute: config.sessionRoute === 'main' ? 'main' : defaultLarkSessionRoute,
     mainRouteFallback: config.mainRouteFallback === 'reject' ? 'reject' : defaultLarkMainRouteFallback,
     pushIntervalMs: config.pushIntervalMs,
@@ -890,6 +901,9 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
   if (input.groupSessionScope !== undefined && !(larkGroupSessionScopes as readonly string[]).includes(input.groupSessionScope)) {
     throw new LarkServiceError('INVALID_LARK_CONFIG', `Unsupported groupSessionScope: ${String(input.groupSessionScope)}`, 400);
   }
+  if (input.groupMainReplyMode !== undefined && !(larkGroupMainReplyModes as readonly string[]).includes(input.groupMainReplyMode)) {
+    throw new LarkServiceError('INVALID_LARK_CONFIG', `Unsupported groupMainReplyMode: ${String(input.groupMainReplyMode)}`, 400);
+  }
   if (input.sessionRoute !== undefined && !(larkSessionRoutes as readonly string[]).includes(input.sessionRoute)) {
     throw new LarkServiceError('INVALID_LARK_CONFIG', `Unsupported sessionRoute: ${String(input.sessionRoute)}`, 400);
   }
@@ -899,6 +913,9 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
   const groupSessionScope: LarkGroupSessionScope = input.groupSessionScope
     ?? current?.groupSessionScope
     ?? defaultLarkGroupSessionScope;
+  const groupMainReplyMode: LarkGroupMainReplyMode = input.groupMainReplyMode
+    ?? current?.groupMainReplyMode
+    ?? defaultLarkGroupMainReplyMode;
   const sessionRoute: LarkSessionRoute = input.sessionRoute
     ?? current?.sessionRoute
     ?? defaultLarkSessionRoute;
@@ -994,6 +1011,7 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
     groupToolsAllowSend,
     ...(current?.groupToolsMigratedAt ? { groupToolsMigratedAt: current.groupToolsMigratedAt } : {}),
     groupSessionScope,
+    groupMainReplyMode,
     sessionRoute,
     mainRouteFallback,
     pushIntervalMs,

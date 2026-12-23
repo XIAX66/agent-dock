@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { Input, InputNumber, Switch } from 'antd';
 import { defaultLarkTraceLimit, validateHighRiskPattern } from '@agent-dock/agent-dock-shared';
-import { api, type Agent, type LarkAssertionProviderType, type LarkAuthMode, type LarkBotConfig, type LarkGroupSessionScope, type LarkJwtAlgorithm, type LarkMainRouteFallback, type LarkQueuedSteerMode, type LarkReactionConfirmationConfig, type LarkSessionRoute, type LarkSuperagentConfig, type LarkTurnSyncConfig } from './api';
+import { api, type Agent, type LarkAssertionProviderType, type LarkAuthMode, type LarkBotConfig, type LarkGroupMainReplyMode, type LarkGroupSessionScope, type LarkJwtAlgorithm, type LarkMainRouteFallback, type LarkQueuedSteerMode, type LarkReactionConfirmationConfig, type LarkSessionRoute, type LarkSuperagentConfig, type LarkTurnSyncConfig } from './api';
 import { BotAvatar } from './AgentIcon';
 import { AiFieldHeader, AiTextAssistControl, useAiFlash } from './AiTextAssist';
 import { CompactSelect } from './CompactSelect';
@@ -36,7 +36,7 @@ import { ModelSelect } from './ModelSelect';
 import { DeferredMount, DeferredSkeleton } from './DeferredMount';
 import { ExitGate } from './ExitGate';
 import { HoverTooltip } from './HoverTooltip';
-import { DEFAULT_LARK_AUTH_FORM, DEFAULT_LARK_REACTION_CONFIRMATION, DEFAULT_LARK_SUPERAGENT, DEFAULT_LARK_TURN_SYNC, DEFAULT_NEW_LARK_BOT_FORM, buildLarkAuthPayload, canSaveHardGate, canToggleHardGate, hasSavedAppSecret, hasSavedPrivateKeyPem, hydrateLarkAuthForm, isLarkAuthFormReady, normalizeLarkGroupSessionScope, normalizeLarkMainRouteFallback, normalizeLarkReactionConfirmationForm, normalizeLarkSessionRoute, normalizeLarkSuperagentForm, normalizeLarkTurnSyncForm, resolveBotReactionTriggerConfig, resolveReasoningEffort, withSavedOption, type LarkAuthFormState } from './lark-config-form';
+import { DEFAULT_LARK_AUTH_FORM, DEFAULT_LARK_REACTION_CONFIRMATION, DEFAULT_LARK_SUPERAGENT, DEFAULT_LARK_TURN_SYNC, DEFAULT_NEW_LARK_BOT_FORM, buildLarkAuthPayload, canSaveHardGate, canToggleHardGate, hasSavedAppSecret, hasSavedPrivateKeyPem, hydrateLarkAuthForm, isLarkAuthFormReady, normalizeLarkGroupMainReplyMode, normalizeLarkGroupSessionScope, normalizeLarkMainRouteFallback, normalizeLarkReactionConfirmationForm, normalizeLarkSessionRoute, normalizeLarkSuperagentForm, normalizeLarkTurnSyncForm, resolveBotReactionTriggerConfig, resolveReasoningEffort, withSavedOption, type LarkAuthFormState } from './lark-config-form';
 import { useCompanion } from './companion/useCompanion';
 import { LarkRegistrationDialog } from './LarkRegistrationDialog';
 import { LarkTurnSyncControls, summarizeLarkTurnSync } from './LarkTurnSyncControls';
@@ -128,6 +128,17 @@ function MemberNameTagInput({ value, placeholder, onChange }: { value: string[];
 
 const STEP2_DISCLOSURE_GROUPS = new Set(['lark-agent-advanced', 'lark-gate-advanced']);
 const STEP1_DISCLOSURE_GROUPS = new Set(['lark-access-advanced', 'lark-display-advanced', 'lark-superagent-advanced', 'lark-auth-domain-advanced']);
+const STEP2_FIELD_ANCHORS = new Set([
+  'lark-default-agent',
+  'lark-default-model',
+  'group-session-scope',
+  'group-main-reply-mode',
+  'pre-inject-prompt',
+  'lark-group-tools',
+  'lark-gate-overview',
+  'lark-high-risk-pattern',
+  'lark-session-route'
+]);
 const REACTION_DEEP_LINK_ANCHORS = new Set([
   'reaction-trigger-enabled',
   'reaction-trigger-bots',
@@ -204,7 +215,12 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const [savedBanner, setSavedBanner] = useState<string>();
   const hydratedSelection = useRef<string | null>(null);
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
-  const [step, setStep] = useState<1 | 2>(1);
+  const [step, setStep] = useState<1 | 2>(() => {
+    if (deepLink?.step === 1 || deepLink?.step === 2) return deepLink.step;
+    if (deepLink?.expandAdvancedGroup && STEP2_DISCLOSURE_GROUPS.has(deepLink.expandAdvancedGroup)) return 2;
+    if (deepLink?.fieldAnchor && STEP2_FIELD_ANCHORS.has(deepLink.fieldAnchor)) return 2;
+    return 1;
+  });
   const [name, setName] = useState('');
   const [workspace, setWorkspace] = useState('');
   const [projectRootDir, setProjectRootDir] = useState('');
@@ -224,6 +240,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const [groupToolsEnabled, setGroupToolsEnabled] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.groupToolsEnabled);
   const [groupToolsAllowSend, setGroupToolsAllowSend] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.groupToolsAllowSend);
   const [groupSessionScope, setGroupSessionScope] = useState<LarkGroupSessionScope>(DEFAULT_NEW_LARK_BOT_FORM.groupSessionScope);
+  const [groupMainReplyMode, setGroupMainReplyMode] = useState<LarkGroupMainReplyMode>(DEFAULT_NEW_LARK_BOT_FORM.groupMainReplyMode);
   const [sessionRoute, setSessionRoute] = useState<LarkSessionRoute>(DEFAULT_NEW_LARK_BOT_FORM.sessionRoute);
   const [mainRouteFallback, setMainRouteFallback] = useState<LarkMainRouteFallback>(DEFAULT_NEW_LARK_BOT_FORM.mainRouteFallback);
   const [highRiskAllowedUserNames, setHighRiskAllowedUserNames] = useState<string[]>([]);
@@ -283,6 +300,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     L(`工作区：${workspace.trim() || '使用 Agent 默认工作目录'}`, `Workspace: ${workspace.trim() || 'Agent default'}`),
     L(`群协作工具：${groupToolsEnabled ? (groupToolsAllowSend ? '已开启（可读写）' : '已开启（只读）') : '未开启'}`, `Group tools: ${groupToolsEnabled ? (groupToolsAllowSend ? 'Read & Write' : 'Read-only') : 'Off'}`),
     L(`回复模式：${quietReply ? '静默回复（最终答案由服务端自动发送）' : 'Trace 卡片'}`, `Reply mode: ${quietReply ? 'Quiet Reply' : 'Trace Card'}`),
+    L(`群主流 @ 触发回复：${groupMainReplyMode === 'thread' ? '自动新建话题回复' : '直接回复主对话流'}`, `Group main-stream @mention reply: ${groupMainReplyMode === 'thread' ? 'Auto-new thread' : 'Direct reply'}`),
     L(`非飞书轮次同步：${summarizeLarkTurnSync(turnSync)}`, `Non-Lark turn sync: ${summarizeLarkTurnSync(turnSync)}`),
     L(`SuperAgent 编排：${superagent.defaultMode === 'on' ? '常开' : superagent.defaultMode === 'once' ? '单轮' : '关闭'}`, `SuperAgent: ${superagent.defaultMode}`)
   ].join('\n');
@@ -306,6 +324,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       groupToolsEnabled: boolean;
       groupToolsAllowSend: boolean;
       groupSessionScope: LarkGroupSessionScope;
+      groupMainReplyMode: LarkGroupMainReplyMode;
       sessionRoute: LarkSessionRoute;
       mainRouteFallback: LarkMainRouteFallback;
       highRiskAllowedUserNames: string[];
@@ -362,6 +381,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     const nextGroupToolsEnabled = bot ? bot.groupToolsEnabled : DEFAULT_NEW_LARK_BOT_FORM.groupToolsEnabled;
     const nextGroupToolsAllowSend = bot ? bot.groupToolsAllowSend : DEFAULT_NEW_LARK_BOT_FORM.groupToolsAllowSend;
     const nextGroupSessionScope = bot ? normalizeLarkGroupSessionScope(bot.groupSessionScope) : DEFAULT_NEW_LARK_BOT_FORM.groupSessionScope;
+    const nextGroupMainReplyMode = bot ? normalizeLarkGroupMainReplyMode(bot.groupMainReplyMode) : DEFAULT_NEW_LARK_BOT_FORM.groupMainReplyMode;
     const nextSessionRoute = bot ? normalizeLarkSessionRoute(bot.sessionRoute) : DEFAULT_NEW_LARK_BOT_FORM.sessionRoute;
     const nextMainRouteFallback = bot ? normalizeLarkMainRouteFallback(bot.mainRouteFallback) : DEFAULT_NEW_LARK_BOT_FORM.mainRouteFallback;
     const nextHighRiskAllowedUserNames = bot?.highRiskAllowedUserNames?.length ? bot.highRiskAllowedUserNames : (bot?.highRiskAllowedUsers ?? []).map(user => user.name);
@@ -401,6 +421,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     setGroupToolsEnabled(nextGroupToolsEnabled);
     setGroupToolsAllowSend(nextGroupToolsAllowSend);
     setGroupSessionScope(nextGroupSessionScope);
+    setGroupMainReplyMode(nextGroupMainReplyMode);
     setSessionRoute(nextSessionRoute);
     setMainRouteFallback(nextMainRouteFallback);
     setHighRiskAllowedUserNames(nextHighRiskAllowedUserNames);
@@ -427,6 +448,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       groupToolsEnabled: nextGroupToolsEnabled,
       groupToolsAllowSend: nextGroupToolsAllowSend,
       groupSessionScope: nextGroupSessionScope,
+      groupMainReplyMode: nextGroupMainReplyMode,
       sessionRoute: nextSessionRoute,
       mainRouteFallback: nextMainRouteFallback,
       highRiskAllowedUserNames: nextHighRiskAllowedUserNames,
@@ -469,6 +491,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       groupToolsEnabled,
       groupToolsAllowSend,
       groupSessionScope,
+      groupMainReplyMode,
       sessionRoute,
       mainRouteFallback,
       highRiskAllowedUserNames,
@@ -509,6 +532,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       groupToolsEnabled,
       groupToolsAllowSend,
       groupSessionScope,
+      groupMainReplyMode,
       sessionRoute,
       mainRouteFallback,
       highRiskAllowedUserNames,
@@ -618,7 +642,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       } else if (deepLink.expandAdvancedGroup) {
         if (STEP2_DISCLOSURE_GROUPS.has(deepLink.expandAdvancedGroup)) setStep(2);
         else if (STEP1_DISCLOSURE_GROUPS.has(deepLink.expandAdvancedGroup)) setStep(1);
-      } else if (deepLink.fieldAnchor && ['lark-default-agent', 'lark-default-model', 'group-session-scope', 'pre-inject-prompt', 'lark-group-tools', 'lark-gate-overview', 'lark-high-risk-pattern', 'lark-session-route'].includes(deepLink.fieldAnchor)) {
+      } else if (deepLink.fieldAnchor && STEP2_FIELD_ANCHORS.has(deepLink.fieldAnchor)) {
         setStep(2);
       }
       if (deepLink.expandAdvancedGroup === 'lark-access-advanced') setAccessOpen(true);
@@ -726,6 +750,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
           groupToolsEnabled,
           groupToolsAllowSend,
           groupSessionScope,
+          groupMainReplyMode,
           sessionRoute,
           mainRouteFallback,
           highRiskAllowedUserNames,
@@ -772,7 +797,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
 
   const installHook = useMutation({
     mutationFn: async () => {
-      const saved = await api.saveLarkConfig({ stage: 'agent', originalAppId: current!.appId, defaultAgentId, defaultModel: defaultModel.trim(), defaultReasoningEffort: effectiveDefaultReasoningEffort, preInjectPrompt, listening, groupToolsEnabled, groupToolsAllowSend, groupSessionScope, sessionRoute, mainRouteFallback, highRiskAllowedUserNames, highRiskAllowedEmails: [], highRiskPattern, gateEnabled: true, softGateEnabled: true, hardGateEnabled: false, hookTrustConfirmed: false });
+      const saved = await api.saveLarkConfig({ stage: 'agent', originalAppId: current!.appId, defaultAgentId, defaultModel: defaultModel.trim(), defaultReasoningEffort: effectiveDefaultReasoningEffort, preInjectPrompt, listening, groupToolsEnabled, groupToolsAllowSend, groupSessionScope, groupMainReplyMode, sessionRoute, mainRouteFallback, highRiskAllowedUserNames, highRiskAllowedEmails: [], highRiskPattern, gateEnabled: true, softGateEnabled: true, hardGateEnabled: false, hookTrustConfirmed: false });
       qc.setQueryData(['lark-config'], saved);
       return api.installLarkHook(current!.appId, highRiskPattern);
     },
@@ -1143,10 +1168,10 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       label: L('谁来回', 'Responder'),
       value: selectedAgent?.name ?? (defaultAgentId || L('未绑定默认 Agent', 'No Default Agent')),
       status: (!defaultAgentId || (current && !current.setupComplete) ? 'warn' : 'ok') as 'ok' | 'warn',
-      hint: `${defaultModel ? `${defaultModel} · ` : ''}${quietReply ? L('安静终稿', 'Quiet Final') : L('Trace 过程卡', 'Trace Cards')}${superagent.defaultMode !== 'off' ? L(` · SuperAgent ${superagent.defaultMode === 'on' ? '常开' : '单轮'}`, ` · SuperAgent ${superagent.defaultMode === 'on' ? 'On' : 'Once'}`) : ''}${gateEnabled ? L(' · 已启门禁', ' · Gated') : ''}`,
+      hint: `${defaultModel ? `${defaultModel} · ` : ''}${quietReply ? L('安静终稿', 'Quiet Final') : L('Trace 过程卡', 'Trace Cards')}${groupMainReplyMode === 'thread' ? L(' · 主流自动建话题', ' · Auto-New Thread') : ''}${superagent.defaultMode !== 'off' ? L(` · SuperAgent ${superagent.defaultMode === 'on' ? '常开' : '单轮'}`, ` · SuperAgent ${superagent.defaultMode === 'on' ? 'On' : 'Once'}`) : ''}${gateEnabled ? L(' · 已启门禁', ' · Gated') : ''}`,
       onClick: () => setStep(2)
     }
-  ], [L, name, appId, authReady, config.data?.listeningDisabled, listening, current, authForm.authMode, sessionRoute, mainRouteFallback, hasMainSession, companion.name, groupSessionScope, workspace, defaultWorkspace, selectedAgent?.name, defaultAgentId, defaultModel, quietReply, superagent.defaultMode, gateEnabled]);
+  ], [L, name, appId, authReady, config.data?.listeningDisabled, listening, current, authForm.authMode, sessionRoute, mainRouteFallback, hasMainSession, companion.name, groupSessionScope, groupMainReplyMode, workspace, defaultWorkspace, selectedAgent?.name, defaultAgentId, defaultModel, quietReply, superagent.defaultMode, gateEnabled]);
 
   const formContent = (
     <div
@@ -2237,6 +2262,25 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                     </SettingRow>
                   </div>
                 )}
+
+                <div className="border-t border-zinc-100" data-settings-field="group-main-reply-mode" data-testid="lark-group-main-reply-mode">
+                  <SettingRow
+                    title={L("群主对话流 @ 触发回复方式", "Group Main-Stream @Mention Reply")}
+                    description={groupMainReplyMode === 'thread'
+                      ? L("在普通群主对话流直接 @ 机器人时，自动以话题形式回复并按话题延续上下文；已有话题、私聊、托管群、正则/值守及单轮 reply-mode 指令保持各自原优先级。", "Auto-creates a thread when @mentioned in a normal group's main stream and keeps follow-up context in that thread. Existing threads, DMs, handover groups, regex/watch rules, and per-turn reply-mode overrides keep their own precedence.")
+                      : L("默认行为：普通群主对话流 @ 机器人直接在主对话流引用回复（上下文按上方群聊会话归属管理）；已有话题内消息仍在原话题回复。", "Default: replies directly in the main stream when @mentioned (context follows Group Session Scope above); messages inside existing threads stay in-thread.")}
+                  >
+                    <RowSegmented
+                      ariaLabel={L("群主对话流 @ 触发回复方式", "Group Main-Stream @Mention Reply")}
+                      value={groupMainReplyMode}
+                      onChange={v => setGroupMainReplyMode(normalizeLarkGroupMainReplyMode(v))}
+                      options={[
+                        { value: 'direct', label: L("直接回复主流", "Direct Reply") },
+                        { value: 'thread', label: L("自动新建话题", "Auto-New Thread") }
+                      ]}
+                    />
+                  </SettingRow>
+                </div>
 
                 <div className="border-t border-zinc-100" data-settings-field="lark-gate-config">
                   <SettingRow

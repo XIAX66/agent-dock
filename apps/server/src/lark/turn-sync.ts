@@ -558,7 +558,8 @@ function isValidLarkThreadId(value: string | undefined | null): value is string 
 /**
  * 解析飞书群聊会话 `scope` 中的话题路由信息：
  * - `thread:<omt_*>` -> 保留真实话题 ID（投递时通过 `listChatMessages` 解析真实 `om_*` 锚点并 `reply_in_thread: true`）；
- * - `regex-thread:<om_*>` -> 保留触发消息 `om_*` 作为 reply 锚点并 `reply_in_thread: true`；
+ * - `regex-thread:<om_*>` -> 保留正则触发消息 `om_*` 作为 reply 锚点并 `reply_in_thread: true`；
+ * - `main-thread:<om_*>` -> 保留主对话流 @ 自动建话题触发消息 `om_*` 作为 reply 锚点并 `reply_in_thread: true`（Issue #165）；
  * - 无范围普通群（空、`chat`、`user:*`、`message:*`）返回空对象，维持群主线程投递。
  */
 export function parseLarkThreadScope(scope?: string | null): ParsedLarkThreadScope {
@@ -572,6 +573,12 @@ export function parseLarkThreadScope(scope?: string | null): ParsedLarkThreadSco
   }
   if (trimmed.startsWith('regex-thread:')) {
     const replyMessageId = trimmed.slice('regex-thread:'.length).trim();
+    return isValidLarkReplyMessageId(replyMessageId)
+      ? { replyMessageId }
+      : { invalidThreadScope: trimmed };
+  }
+  if (trimmed.startsWith('main-thread:')) {
+    const replyMessageId = trimmed.slice('main-thread:'.length).trim();
     return isValidLarkReplyMessageId(replyMessageId)
       ? { replyMessageId }
       : { invalidThreadScope: trimmed };

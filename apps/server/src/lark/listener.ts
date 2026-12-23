@@ -303,8 +303,16 @@ type LarkTask = {
   reopenOffered?: boolean;
   /** Agent 通过 group reply-mode 工具指定的回复方式；未指定时按默认逻辑（parent_id）决定。 */
   replyMode?: AgentReplyMode;
-  /** 侧边对话强制以话题形式回复触发消息（reply_in_thread），无论群聊还是私聊。 */
+  /** 强制以话题形式回复触发消息（reply_in_thread）：用于侧边对话、正则/值守 thread 规则、以及群主对话流自动建话题。 */
   forceReplyInThread?: boolean;
+  /** 由机器人 `groupMainReplyMode: 'thread'` 在普通群主对话流触发自动新建话题（Issue #165）。 */
+  autoMainReplyThread?: boolean;
+  /** 自动建话题或其后续话题追问所锚定的首轮根消息 ID（`om_*`），用于统一 `main-thread:<om_*>` 会话归属与跨重启续聊映射。 */
+  autoMainThreadRootId?: string;
+  /** 从 `lark-main-thread` 映射恢复的关联会话 ID（仅在未切换 Agent/工作区且会话有效时优先复用）。 */
+  preferredSessionId?: string;
+  /** 与 `preferredSessionId` 配对的会话配置指纹，避免切换 Agent 或工作区后误复用旧会话。 */
+  preferredSessionConfigKey?: string;
   /** 托管给机器人的专属飞书群（lark-handover:<appId>）：入站始终回到同一挂载会话，出站推卡默认强回群主消息流（仅本轮显式 group reply-mode --mode thread 时放行逃生口）。 */
   handoverForceMainThread?: boolean;
   /** 触发源已知位于话题内（如存量话题卡片回调/表情确认，即使 thread_id 未回填）；配合 forceMainThread 跳过 /reply 避免被飞书锁在原话题内。 */
@@ -443,7 +451,17 @@ const larkReconnectCooldownMs = 60_000;
 
 const larkCardChannel = (appId: string) => `lark-card:${appId}`;
 export const larkSideChatThreadChannel = (appId: string) => `lark-side-chat:${appId}`;
+/** 普通群主对话流 `@` 自动新建话题的 `rootId / threadId -> sessionId` 持久化映射通道（Issue #165）。 */
+export const larkMainThreadChannel = (appId: string) => `lark-main-thread:${appId}`;
 export { larkHandoverChannel } from './handover-binding.js';
+
+type AutoMainThreadBinding = {
+  rootMessageId: string;
+  chatId: string;
+  threadId?: string;
+  sessionId?: string;
+  configKey?: string;
+};
 const terminalTaskStates = new Set(['completed', 'failed', 'interrupted', 'cancelled', 'steered']);
 // 群名列表只用于身份注入，且注入里最多展示 20 个群名，因此分页与等待都设上限：
 // 它在每轮群聊的关键路径上，不能让「机器人在几百个群里」或「飞书变慢」拖住用户的回复。
@@ -1951,6 +1969,8 @@ export class LarkMessageCoordinator {
   private readonly handledMessages = new Set<string>();
   /** 飞书侧聊话题映射（`${appId}:${rootId|threadId}` -> sideChatSessionId），与 cardMappings 双写。 */
   private readonly sideChatThreads = new Map<string, string>();
+  /** 普通群主对话流自动新建话题的 `rootId / threadId` 映射（`${appId}:${rootId|threadId}` -> binding），与 cardMappings 双写（Issue #165）。 */
+  private readonly autoMainThreads = new Map<string, AutoMainThreadBinding>();
   private reconcileTimer?: NodeJS.Timeout;
   private reconcileRun?: Promise<number>;
   private reconcileConfig?: StoredLarkConfig;
@@ -2809,6 +2829,72 @@ export class LarkMessageCoordinator {
     }
   }
 
+  /**
+   * 查询普通群话题追问是否属于此前由 `groupMainReplyMode: 'thread'` 自动新建的话题（Issue #165）。
+   * 仅当入站事件带有真实 `threadId` 时才匹配，避免群主对话流里单纯引用首轮消息（有 `rootId` 但无 `threadId`）误串入话题会话。
+   */
+  private async lookupAutoMainThread(
+    appId: string,
+    event: Pick<LarkMessageEvent, 'chatId' | 'rootId' | 'threadId'>
+  ): Promise<AutoMainThreadBinding | undefined> {
+    const inboundThreadId = event.threadId?.trim();
+    if (!inboundThreadId) return undefined;
+    const keys = [...new Set([inboundThreadId, event.rootId?.trim()].filter((value): value is string => Boolean(value)))];
+    for (const key of keys) {
+      const mem = this.autoMainThreads.get(`${appId}:${key}`);
+      if (mem && mem.chatId === event.chatId && mem.rootMessageId) return mem;
+      if (this.cardMappings) {
+        try {
+          const mapping = await this.cardMappings.get(larkMainThreadChannel(appId), key);
+          if (mapping) {
+            const parsed = mapping.extra ? JSON.parse(mapping.extra) as Partial<AutoMainThreadBinding> : {};
+            const rootMessageId = typeof parsed.rootMessageId === 'string' && parsed.rootMessageId.trim()
+              ? parsed.rootMessageId.trim()
+              : (key.startsWith('om_') ? key : '');
+            const chatId = typeof parsed.chatId === 'string' && parsed.chatId.trim() ? parsed.chatId.trim() : event.chatId;
+            if (rootMessageId && chatId === event.chatId) {
+              const binding: AutoMainThreadBinding = {
+                rootMessageId,
+                chatId,
+                ...(typeof parsed.threadId === 'string' && parsed.threadId.trim() ? { threadId: parsed.threadId.trim() } : {}),
+                ...(mapping.sessionId ? { sessionId: mapping.sessionId } : {}),
+                ...(typeof parsed.configKey === 'string' && parsed.configKey ? { configKey: parsed.configKey } : {})
+              };
+              this.autoMainThreads.set(`${appId}:${key}`, binding);
+              if (this.autoMainThreads.size > 5_000) this.autoMainThreads.delete(this.autoMainThreads.keys().next().value!);
+              return binding;
+            }
+          }
+        } catch (error) {
+          this.log.warn({ error, appId, key }, '读取飞书主对话流自动话题绑定失败');
+        }
+      }
+    }
+    return undefined;
+  }
+
+  private async saveAutoMainThread(appId: string, keys: string[], binding: AutoMainThreadBinding) {
+    const uniqueKeys = [...new Set(keys.map(key => key.trim()).filter(Boolean))];
+    for (const key of uniqueKeys) {
+      this.autoMainThreads.set(`${appId}:${key}`, binding);
+      if (this.autoMainThreads.size > 5_000) this.autoMainThreads.delete(this.autoMainThreads.keys().next().value!);
+      if (this.cardMappings && binding.sessionId) {
+        try {
+          await this.cardMappings.save({
+            id: `${larkMainThreadChannel(appId)}:${key}`,
+            channel: larkMainThreadChannel(appId),
+            externalId: key,
+            sessionId: binding.sessionId,
+            extra: JSON.stringify(binding),
+            createdAt: new Date().toISOString()
+          });
+        } catch (error) {
+          this.log.warn({ error, appId, key, sessionId: binding.sessionId }, '持久化飞书主对话流自动话题绑定失败');
+        }
+      }
+    }
+  }
+
   /** 查找当前聊天对应的主会话（用于侧边会话关联父会话上下文，不新建主会话）。 */
   private async findParentSessionForSideChat(
     config: StoredLarkConfig,
@@ -3180,9 +3266,55 @@ export class LarkMessageCoordinator {
       }
     }
     const handoverForceMainThread = event.chatType === 'group' && Boolean(resolvedHandover);
+
+    // 普通群主对话流 @ 触发自动新建话题回复与后续话题内追问桥接（Issue #165）：
+    // - 优先级严守边界：私聊、已有话题、侧聊（/btw）、正则规则、值守规则与托管群均优先于此配置；
+    // - 已有话题内追问：无论当前机器人开关是 direct 还是 thread，只要命中历史自动建话题映射就稳定续聊同一会话；
+    // - 普通群主对话流无 thread_id 且配置为 thread：强制以 reply_in_thread: true 建话题，并将上下文切到话题维度（per_turn 除外）。
+    let autoMainReplyThread = false;
+    let autoMainThreadRootId: string | undefined;
+    let autoMainThreadGroupKey: string | undefined;
+    let existingAutoMainThread: AutoMainThreadBinding | undefined;
+    const isOrdinaryGroupTrigger = event.chatType === 'group'
+      && !isSideChat
+      && !matchedRegex
+      && !matchedWatch
+      && !continueRegexThread
+      && !resolvedHandover;
+    if (isOrdinaryGroupTrigger) {
+      const inboundThreadId = event.threadId?.trim();
+      if (inboundThreadId) {
+        if (config.groupSessionScope !== 'per_turn') {
+          existingAutoMainThread = await this.lookupAutoMainThread(config.appId, event);
+          if (existingAutoMainThread) {
+            autoMainThreadRootId = existingAutoMainThread.rootMessageId;
+            autoMainThreadGroupKey = `${event.chatId}:main-thread:${autoMainThreadRootId}`;
+            if (existingAutoMainThread.sessionId && existingAutoMainThread.threadId !== inboundThreadId) {
+              const updatedBinding: AutoMainThreadBinding = {
+                ...existingAutoMainThread,
+                threadId: inboundThreadId
+              };
+              void this.saveAutoMainThread(config.appId, [autoMainThreadRootId, inboundThreadId], updatedBinding);
+            }
+          }
+        }
+      } else if (config.groupMainReplyMode === 'thread') {
+        autoMainReplyThread = true;
+        if (config.groupSessionScope !== 'per_turn') {
+          autoMainThreadRootId = event.messageId;
+          autoMainThreadGroupKey = `${event.chatId}:main-thread:${autoMainThreadRootId}`;
+          const memKey = `${config.appId}:${autoMainThreadRootId}`;
+          if (!this.autoMainThreads.has(memKey)) {
+            this.autoMainThreads.set(memKey, { rootMessageId: autoMainThreadRootId, chatId: event.chatId });
+            if (this.autoMainThreads.size > 5_000) this.autoMainThreads.delete(this.autoMainThreads.keys().next().value!);
+          }
+        }
+      }
+    }
+
     const groupKey = isSideChat
       ? `side-chat:${event.chatId}:${existingSideThread ? existingSideThread.key : triggerRootId}`
-      : (watchGroupKey ?? regexGroupKey ?? (resolvedHandover ? `${event.chatId}:handover` : mainGroupKey));
+      : (watchGroupKey ?? regexGroupKey ?? (resolvedHandover ? `${event.chatId}:handover` : (autoMainThreadGroupKey ?? mainGroupKey)));
     const group = this.groups.get(groupKey) ?? { tail: Promise.resolve() };
     if (existingSideThread) {
       group.boundSessionId = existingSideThread.sessionId;
@@ -3224,7 +3356,11 @@ export class LarkMessageCoordinator {
       state: 'queued',
       events: [],
       turn: 0,
-      ...(isSideChat || matchedRegex?.rule.replyMode === 'thread' || matchedWatch?.rule.reply === 'thread' || Boolean(continueRegexThread) ? { forceReplyInThread: true } : {}),
+      ...(isSideChat || matchedRegex?.rule.replyMode === 'thread' || matchedWatch?.rule.reply === 'thread' || Boolean(continueRegexThread) || autoMainReplyThread ? { forceReplyInThread: true } : {}),
+      ...(autoMainReplyThread ? { autoMainReplyThread: true } : {}),
+      ...(autoMainThreadRootId ? { autoMainThreadRootId } : {}),
+      ...(existingAutoMainThread?.sessionId ? { preferredSessionId: existingAutoMainThread.sessionId } : {}),
+      ...(existingAutoMainThread?.configKey ? { preferredSessionConfigKey: existingAutoMainThread.configKey } : {}),
       ...(handoverForceMainThread ? { handoverForceMainThread: true } : {}),
       ...(matchedWatch ? { watchTrigger: matchedWatch } : {}),
       ...(matchedRegex ? {
@@ -3428,6 +3564,13 @@ export class LarkMessageCoordinator {
       }
       this.log.error({ error, chatId: event.chatId, messageId: event.messageId }, '处理飞书唤醒消息失败');
     }).finally(() => {
+      if (autoMainReplyThread && autoMainThreadRootId && (!task.sessionId || task.sessionSource === 'assistant-main')) {
+        const memKey = `${config.appId}:${autoMainThreadRootId}`;
+        const existing = this.autoMainThreads.get(memKey);
+        if (existing && !existing.sessionId) {
+          this.autoMainThreads.delete(memKey);
+        }
+      }
       if (groupKey.includes(':turn:') && this.groups.get(groupKey) === group) {
         this.groups.delete(groupKey);
       }
@@ -5932,7 +6075,12 @@ export class LarkMessageCoordinator {
     chatId: string,
     chatType: LarkMessageEvent['chatType'],
     scopeId: string,
-    options: { allowMainRoute?: boolean; overrideTarget?: { agentId: string; model?: string; reasoningEffort?: string } } = {}
+    options: {
+      allowMainRoute?: boolean;
+      overrideTarget?: { agentId: string; model?: string; reasoningEffort?: string };
+      preferredSessionId?: string;
+      preferredSessionConfigKey?: string;
+    } = {}
   ) {
     // 托管群优先：这个群就是某个已存在会话的入口，不再按 sourceId 新建/复用，也不因配置变更换会话。
     if (group.boundSessionId) {
@@ -6066,6 +6214,24 @@ export class LarkMessageCoordinator {
       }
       group.sessionId = undefined;
       group.sessionConfigKey = undefined;
+    }
+    if (!isPerTurn && !group.sessionId && options.preferredSessionId) {
+      const preferred = await this.runtime.getSession(options.preferredSessionId).catch(() => undefined);
+      const preferredUsable = Boolean(
+        preferred
+        && preferred.source !== 'assistant-main'
+        && !preferred.archivedAt
+        && !['failed', 'stopped'].includes(preferred.state)
+        && (!preferred.agentId || preferred.agentId === effectiveAgentId)
+        && (!options.preferredSessionConfigKey || options.preferredSessionConfigKey === configKey)
+      );
+      if (preferred && preferredUsable) {
+        group.sessionId = preferred.id;
+        group.sessionConfigKey = configKey;
+        this.log.info({ sessionId: preferred.id, appId: config.appId, chatId }, '复用已关联的飞书自动话题 Session');
+        if (preferred.permissionMode !== 'full-trust' && this.runtime.setPermissionMode) return this.runtime.setPermissionMode(preferred.id, 'full-trust');
+        return preferred;
+      }
     }
     if (!isPerTurn && this.runtime.listSessions) {
       let expectedCwd = effectiveWorkspace;
@@ -6540,6 +6706,9 @@ export class LarkMessageCoordinator {
       }
     }
 
+    const mainThreadScopeId = task.autoMainThreadRootId && config.groupSessionScope !== 'per_turn'
+      ? `main-thread:${task.autoMainThreadRootId}`
+      : undefined;
     let session: Session;
     try {
       session = task.sideChat
@@ -6549,10 +6718,12 @@ export class LarkMessageCoordinator {
             config,
             event.chatId,
             event.chatType,
-            regexScopeId ?? larkGroupScopeId(event, config.groupSessionScope),
+            regexScopeId ?? mainThreadScopeId ?? larkGroupScopeId(event, config.groupSessionScope),
             {
               allowMainRoute,
-              ...(task.watchFailover ? { overrideTarget: task.watchFailover.currentTarget } : {})
+              ...(task.watchFailover ? { overrideTarget: task.watchFailover.currentTarget } : {}),
+              ...(task.preferredSessionId ? { preferredSessionId: task.preferredSessionId } : {}),
+              ...(task.preferredSessionConfigKey ? { preferredSessionConfigKey: task.preferredSessionConfigKey } : {})
             }
           );
     }
@@ -6567,6 +6738,21 @@ export class LarkMessageCoordinator {
     }
     task.sessionId = session.id;
     task.sessionSource = session.source;
+    if (task.autoMainThreadRootId && session.source !== 'assistant-main' && config.groupSessionScope !== 'per_turn') {
+      const threadId = event.threadId?.trim() || undefined;
+      const binding: AutoMainThreadBinding = {
+        rootMessageId: task.autoMainThreadRootId,
+        chatId: event.chatId,
+        ...(threadId ? { threadId } : {}),
+        sessionId: session.id,
+        ...(group.sessionConfigKey ? { configKey: group.sessionConfigKey } : {})
+      };
+      await this.saveAutoMainThread(
+        config.appId,
+        [task.autoMainThreadRootId, ...(threadId ? [threadId] : [])],
+        binding
+      );
+    }
     if (task.regexTrigger && this.configRepository) {
       void finalizeLarkRegexThreadClaim(this.configRepository, {
         ...(task.regexTrigger.claimId ? { claimId: task.regexTrigger.claimId } : {}),
@@ -6725,6 +6911,27 @@ export class LarkMessageCoordinator {
             threadId: sentThreadId!
           });
         }
+      }
+      if (
+        task.autoMainThreadRootId
+        && task.sessionId
+        && task.sessionSource !== 'assistant-main'
+        && config.groupSessionScope !== 'per_turn'
+        && (sentThreadId || sentRootId)
+      ) {
+        const resolvedThread = sentThreadId || event.threadId?.trim() || undefined;
+        const binding: AutoMainThreadBinding = {
+          rootMessageId: task.autoMainThreadRootId,
+          chatId: event.chatId,
+          ...(resolvedThread ? { threadId: resolvedThread } : {}),
+          sessionId: task.sessionId,
+          ...(group.sessionConfigKey ? { configKey: group.sessionConfigKey } : {})
+        };
+        void this.saveAutoMainThread(
+          config.appId,
+          [task.autoMainThreadRootId, ...(sentRootId ? [sentRootId] : []), ...(resolvedThread ? [resolvedThread] : [])],
+          binding
+        );
       }
     };
     if (effectiveQuietReply || deferInitialCard) {
@@ -7047,7 +7254,7 @@ export class LarkMessageCoordinator {
           : Boolean(task.handoverForceMainThread && (event.threadId?.trim() || task.forceSendInMainStream));
       const resolvedThreadMeta = () => ({
         threadId: resolvedReplyInThread ? (event.threadId?.trim() || undefined) : undefined,
-        rootId: resolvedReplyInThread ? (event.rootId?.trim() || undefined) : undefined
+        rootId: resolvedReplyInThread ? (event.rootId?.trim() || task.autoMainThreadRootId || undefined) : undefined
       });
       // 静默模式（或 SuperAgent agent_text 交付模式）：不展示 trace 卡片，由服务把最终回复以纯文本自动发送到会话。
       if (effectiveQuietReply) {
@@ -7283,6 +7490,7 @@ export class LarkMessageCoordinator {
 - App ID：${config.appId}${config.workspace ? `\n- 工作区：${config.workspace}` : ''}${currentChatLine}${otherChatsLine}
 - 在飞书消息里 @ 机器人（app）时，text 格式的 <at> 标签不会被解析（会原样显示）。需要 @ 机器人时使用 group send --to <机器人名称或其 open_id>，AgentDock 会自动以 post 格式提及对方；如需手动构造，post 的 at 元素为 {"tag":"at","user_id":"<对方 open_id>","user_name":"<名字>"}。user_id 必须是 ou_ 开头的 open_id（机器人也用 open_id）：填 app_id 或留空时，飞书只会把它显示成蓝色文字，不会通知任何人。open_id 通过 group peers / group members 获取；cli_ 开头的 app_id 只能用于识别机器人，不能作为 @ 目标。`);
     if (event.chatType === 'group') {
+      const botAutoThreadDefault = !task.handoverForceMainThread && !forceMainThread && config.groupMainReplyMode === 'thread' && !task.watchTrigger;
       staticInjected.push(task.handoverForceMainThread
         ? `[AgentDock 飞书回复方式]
 - 当前群为会话挂载专属群（托管群）：无论用户在群主消息流还是话题内回复，都会回到当前同一会话；系统默认统一将所有卡片与回复推送到群主消息流，不会在话题内继续推卡。
@@ -7290,7 +7498,14 @@ export class LarkMessageCoordinator {
   - thread：本轮显式覆盖为在话题中回复（创建/加入话题）
   - direct：直接回复到群聊主流（托管群默认行为）
 - 该设置仅对当前任务生效；大多数情况下遵循默认的群主消息流推送即可。`
-        : `[AgentDock 飞书回复方式]
+        : botAutoThreadDefault
+          ? `[AgentDock 飞书回复方式]
+- 当前机器人已配置「群主对话流 @ 触发自动新建话题回复」：普通群主对话流直接 @ 机器人或话题内消息，默认都会以话题形式回复（首次触发自动在原消息下新建话题并延续话题上下文）。
+- 如果你希望改变本次最终结果卡片的回复方式，可以在回复前调用：group reply-mode --mode thread|direct
+  - thread：在话题中回复（创建/加入话题，当前机器人默认行为）
+  - direct：直接回复到群聊主流（本轮显式覆盖，不新建/不进话题）
+- 该设置仅对当前任务的最终结果卡片生效；大多数情况下遵循默认行为即可。`
+          : `[AgentDock 飞书回复方式]
 - 默认情况下，AgentDock 会根据消息上下文决定回复方式：话题内的回复会在话题中回复，顶层消息会直接回复。
 - 如果你希望改变本次最终结果卡片的回复方式，可以在回复前调用：group reply-mode --mode thread|direct
   - thread：在话题中回复（创建/加入话题）
@@ -7315,12 +7530,18 @@ export class LarkMessageCoordinator {
       const threadIdDisplay = currentThreadId
         ? (task.handoverForceMainThread
             ? `${currentThreadId}（来源话题上下文；托管群默认回复到群主消息流）`
-            : currentThreadId)
+            : task.autoMainReplyThread
+              ? `${currentThreadId}（已基于消息 ${event.messageId} 自动新建话题）`
+              : currentThreadId)
         : inThreadTurn
-          ? `位于消息 ${event.messageId} 所属话题内（thread_id 暂未获取）`
+          ? (task.autoMainReplyThread
+              ? `将基于消息 ${event.messageId} 自动新建话题（thread_id 待首条话题回复生成）`
+              : `位于消息 ${event.messageId} 所属话题内（thread_id 暂未获取）`)
           : '事件未提供（当前位于群主消息流）';
       const replyGuidance = inThreadTurn
-        ? `- 当前消息位于话题内：延续当前讨论或回答当前提问请务必使用 group send '...' --reply-to ${event.messageId} --in-thread（不要漏传 --in-thread 导致发回群主消息流）`
+        ? (task.autoMainReplyThread
+            ? `- 当前机器人已启用「群主对话流 @ 触发自动新建话题回复」：延续当前讨论或回答当前提问请务必使用 group send '...' --reply-to ${event.messageId} --in-thread（确保与系统回复落在同一新建话题内，不要漏传 --in-thread 导致发回群主消息流）`
+            : `- 当前消息位于话题内：延续当前讨论或回答当前提问请务必使用 group send '...' --reply-to ${event.messageId} --in-thread（不要漏传 --in-thread 导致发回群主消息流）`)
         : task.handoverForceMainThread && currentThreadId
           ? `- 当前为会话挂载专属群（托管群），虽然触发消息来自话题（thread_id: ${currentThreadId}），但默认回复统一发往群主消息流：请直接使用 group send '...' 发往群主消息流，不要加 --reply-to ${event.messageId} 或 --in-thread（飞书对话题子消息使用 --reply-to 会落回话题内）；仅在确需回到原话题回复时，才显式加 --reply-to ${event.messageId} --in-thread 或先调用 group reply-mode --mode thread`
           : `- 延续当前讨论或回答当前提问：当前在群主消息流，直接 group send '...'（或 --reply-to ${event.messageId} 引用回复，无需 --in-thread）；仅在明确需要开启新话题讨论时再加 --reply-to ${event.messageId} --in-thread`;
@@ -7510,7 +7731,8 @@ ${replyGuidance}
           const queuedAhead = runtimeTask.queuedAhead!;
           const queuedStartedAt = Date.now();
           if (effectiveQuietReply) {
-            await sendQuietFinalReply(this.service, event, `已收到请求，前面还有 ${queuedAhead} 个任务，完成后我会把结果发到这里。`, this.log, task.forceReplyInThread, forceMainThread, undefined, task.forceSendInMainStream);
+            const sentQueued = await sendQuietFinalReply(this.service, event, `已收到请求，前面还有 ${queuedAhead} 个任务，完成后我会把结果发到这里。`, this.log, task.forceReplyInThread, forceMainThread, undefined, task.forceSendInMainStream);
+            recordSentThreadMetadata(sentQueued, initialReplyInThread);
           } else {
             const pushQueuedCard = () => {
               if (this.stopped || active || settled || settling || task.state !== 'queued') return Promise.resolve();

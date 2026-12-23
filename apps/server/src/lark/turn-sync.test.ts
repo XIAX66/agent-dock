@@ -1857,15 +1857,17 @@ describe('LarkTurnSyncService', () => {
     expect(byTask.get('task_orphan_expired')).toMatchObject({ state: 'interrupted', card_message_id: 'om_orphan_replacement' });
   });
 
-  it('parses thread:<omt_*> and regex-thread:<om_*> scopes strictly while leaving unscoped groups unchanged', () => {
+  it('parses thread:<omt_*>, regex-thread:<om_*>, and main-thread:<om_*> scopes strictly while leaving unscoped groups unchanged', () => {
     expect(parseLarkThreadScope('thread:omt_topic_123')).toEqual({ threadId: 'omt_topic_123' });
     expect(parseLarkThreadScope('regex-thread:om_trigger_456')).toEqual({ replyMessageId: 'om_trigger_456' });
+    expect(parseLarkThreadScope('main-thread:om_trigger_789')).toEqual({ replyMessageId: 'om_trigger_789' });
     expect(parseLarkThreadScope('')).toEqual({});
     expect(parseLarkThreadScope('chat')).toEqual({});
     expect(parseLarkThreadScope('user:ou_alice')).toEqual({});
     expect(parseLarkThreadScope('message:om_root')).toEqual({});
     expect(parseLarkThreadScope('thread:om_not_thread')).toEqual({ invalidThreadScope: 'thread:om_not_thread' });
     expect(parseLarkThreadScope('regex-thread:omt_not_msg')).toEqual({ invalidThreadScope: 'regex-thread:omt_not_msg' });
+    expect(parseLarkThreadScope('main-thread:omt_not_msg')).toEqual({ invalidThreadScope: 'main-thread:omt_not_msg' });
   });
 
   it('keeps quiet final text and trailing interactive plugin cards strictly inside the bound topic', async () => {
