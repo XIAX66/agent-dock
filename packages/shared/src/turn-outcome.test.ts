@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentWarningPrefix, antigravityAuthErrorPattern, extractAgentStreamErrorSuffix, extractTurnStatusFailure, findUnrecoveredStatusFailure, formatTurnStatusFailureMessage, hasUnresolvedToolCalls, isAgentAuthErrorText, isAgentStreamErrorText, isAgentWarningText, isDeferredAsyncWaitText, isTurnActivity, isTurnStatusFailure, pickFinalAssistantEntry, pickFinalAssistantText, stripAgentStreamErrorSuffix, unresolvedToolCallsAfterAnswer } from './turn-outcome.js';
+import { ACPX_SYNC_GUARD_MAX_RETRIES, agentWarningPrefix, antigravityAuthErrorPattern, buildAcpxDeferredWaitCorrectionPrompt, detectDeferredAsyncTurn, detectUnmanagedBackgroundToolCalls, extractAgentStreamErrorSuffix, extractTurnStatusFailure, extractUnmanagedBackgroundNotice, findUnrecoveredStatusFailure, formatTurnStatusFailureMessage, formatUnmanagedBackgroundNotice, hasUnresolvedToolCalls, isAgentAuthErrorText, isAgentStreamErrorText, isAgentWarningText, isDeferredAsyncWaitText, isPersistentServiceCommand, isPersistentServiceUserRequest, isTurnActivity, isTurnStatusFailure, pickFinalAssistantEntry, pickFinalAssistantText, stripAgentStreamErrorSuffix, unresolvedToolCallsAfterAnswer } from './turn-outcome.js';
 
 const text = (value: string, role: 'user' | 'assistant' = 'assistant') => ({ type: 'text', data: { role, text: value } });
 const thinking = () => ({ type: 'thinking', data: { text: '…' } });
@@ -285,18 +285,245 @@ describe('后台进程的进度推送', () => {
     expect(first.data.status).toBe('running');
   });
 
-  it('识别 ACPX 假收尾（挂起等后台通知），且不误伤正常完结报告与主会话派活', () => {
+  it('识别 ACPX 假收尾（短回复与长回复尾部/自动通知承诺），且不误伤正常完结报告、主会话派活与技术文档 (#160)', () => {
+    // 1. 短/中回复原场景 + Issue #160 句式
     expect(isDeferredAsyncWaitText('正在等待 pnpm build 完成，随后进入沙箱验收。')).toBe(true);
     expect(isDeferredAsyncWaitText('GitHub Actions 流水线正在后台运行，等发布完成后我会立刻汇报最终版本号。')).toBe(true);
     expect(isDeferredAsyncWaitText('Tests and build are running in the background; I will wake up as soon as they finish.')).toBe(true);
     expect(isDeferredAsyncWaitText('The build is currently running in the background—waiting for it to finish.')).toBe(true);
+    expect(isDeferredAsyncWaitText('不会因为单轮对话结束被杀掉，任务退出或报错时系统会自动通知我。')).toBe(true);
+    expect(isDeferredAsyncWaitText('The evaluation job is running in the background; the system will automatically notify me when it finishes or fails.')).toBe(true);
 
-    // 正常完结汇报、主会话派活、超长文档都不应误判
+    // 2. Issue #160 真实长报告（2031 字，>600 字阈值）：中间或尾部承诺系统自动通知均应命中
+    const longPrefix = '本次 20 轮评估任务已按要求配置完毕。\n\n' + '- 参数项：归因检查、指标落盘 metrics.csv、日志路径 logs/eval.log。\n'.repeat(42);
+    const issue160Report = `${longPrefix}\n已使用 Daemon 模式启动后台执行，不会因为单轮对话结束被杀掉，任务退出或报错时系统会自动通知我。\n\n` + '附：监控命令与目录结构说明。'.repeat(25);
+    expect(issue160Report.length).toBeGreaterThan(2000);
+    expect(isDeferredAsyncWaitText(issue160Report)).toBe(true);
+
+    // 3. 长回复（>600 字）尾部承诺「后台跑完后再汇报」
+    const longTailDeferredZh = `${'配置与环境检查细节已完成，详见下方参数清单。\n'.repeat(30)}\n### 后续执行\n脚本正在后台运行，等跑完后我会立刻把最终结果汇报给你。`;
+    expect(longTailDeferredZh.length).toBeGreaterThan(600);
+    expect(isDeferredAsyncWaitText(longTailDeferredZh)).toBe(true);
+
+    const longTailDeferredEn = `${'Configuration summary and runtime environment checks are documented below.\n'.repeat(12)}\nThe full migration pipeline is running in the background; I will report back once it finishes or exits with an error.`;
+    expect(longTailDeferredEn.length).toBeGreaterThan(600);
+    expect(isDeferredAsyncWaitText(longTailDeferredEn)).toBe(true);
+
+    // 4. 反向防误判：正常完结汇报、AgentDock 自身派活/定时、常驻 dev server / 隧道、等待用户确认、否定式诚实警告、代码块与引用文档
     expect(isDeferredAsyncWaitText('已完成所有改动，单测与构建全部通过。你可以在终端运行 agent-dock update。')).toBe(false);
     expect(isDeferredAsyncWaitText('已派活 atask_123 / ses_456：等待构建与验收完成后汇报。')).toBe(false);
-    expect(isDeferredAsyncWaitText('x'.repeat(650) + ' 正在后台运行，完成后再汇报')).toBe(false);
+    expect(isDeferredAsyncWaitText('已通过 agent-dock schedule 创建定时任务 sch_999，每 30 分钟巡检一次并在完成后汇报。')).toBe(false);
+    expect(isDeferredAsyncWaitText('已通过 agent-dock task start 派发独立侧边会话执行 20 轮评估，完成后会自动回流主会话。')).toBe(false);
+    expect(isDeferredAsyncWaitText('已在 http://localhost:5173 启动 dev server，目前在后台运行供你访问预览。')).toBe(false);
+    expect(isDeferredAsyncWaitText('已启动 trycloudflare 隧道（https://demo.trycloudflare.com），正在后台持续运行中。')).toBe(false);
+    expect(isDeferredAsyncWaitText('The dev server is running in the background at http://localhost:5173. You can open it in your browser.')).toBe(false);
+    expect(isDeferredAsyncWaitText('以上方案已整理完毕，等你确认完成后再继续实施。')).toBe(false);
+    expect(isDeferredAsyncWaitText('注意：ACPX 按轮次收口，后台任务退出或报错时系统不会自动通知我，也不会推送飞书通知。')).toBe(false);
+    expect(isDeferredAsyncWaitText('Note: the system will not automatically notify me when a background process exits or fails.')).toBe(false);
+
+    // 长篇技术文档 / PR 说明：代码块、引用块、行内代码、元讨论引用 IsDaemon 与原话均不得误判
+    const techDoc = [
+      '## Issue #160 短期加固方案说明',
+      '当 Antigravity 调用 `run_command(IsDaemon=true)` 时，如果输出包含：',
+      '> 不会因为单轮对话结束被杀掉，任务退出或报错时系统会自动通知我。',
+      '在旧版本中，由于回复超过 600 字，守卫未能拦截。代码示例如下：',
+      '```ts',
+      'run_command({ CommandLine: "python3 -u eval.py", IsDaemon: true });',
+      '// 正在后台运行，完成后再汇报；任务退出或报错时系统会自动通知我。',
+      '```',
+      '我们在本次 PR 中针对「任务退出或报错时系统会自动通知我」与「后台跑完后再汇报」等原话补充了精确拦截规则，并提醒严禁结束本轮承诺「后台跑完后再汇报」。',
+      '详细排查与验证步骤说明。'.repeat(40),
+      '总结：全部 20 轮回归测试已同步完成，单测与构建全部通过。'
+    ].join('\n\n');
+    expect(techDoc.length).toBeGreaterThan(700);
+    expect(isDeferredAsyncWaitText(techDoc)).toBe(false);
+
+    // 长篇已完成报告（前文回顾背景，尾部明确已完成）不误判
+    const completedLongReport = `${'第 1 阶段曾考虑放到后台跑，但按约束改为同步执行。\n'.repeat(25)}\n总结：全部 20 轮迭代已同步完成，最终指标收敛，所有检查项通过。`;
+    expect(completedLongReport.length).toBeGreaterThan(600);
+    expect(isDeferredAsyncWaitText(completedLongReport)).toBe(false);
+
+    // 系统生成的非托管后台风险提示本身绝不会自触发
+    const selfNotice = formatUnmanagedBackgroundNotice({
+      reason: 'unmanaged_background_tool',
+      unmanagedTools: [{ id: 'tc1', name: 'run_command', kind: 'daemon_command', command: 'python3 -u eval.py', isPersistentService: false }]
+    });
+    expect(isDeferredAsyncWaitText(selfNotice)).toBe(false);
+
     expect(isDeferredAsyncWaitText('')).toBe(false);
     expect(isDeferredAsyncWaitText(undefined)).toBe(false);
+  });
+
+  it('检测本轮非托管后台工具调用（IsDaemon / run_in_background / 超时转后台 / 内置 schedule）并放行常驻服务与轮内已收口任务 (#160)', () => {
+    // 1. Antigravity run_command(IsDaemon=true) + 2031 字报告
+    const daemonEvents = [
+      {
+        type: 'tool_call',
+        data: {
+          id: 'tc-daemon',
+          name: 'run_command',
+          input: { CommandLine: 'python3 -u -m eval.runner --cycles 20', IsDaemon: true, WaitMsBeforeAsync: 500 },
+          status: 'running'
+        }
+      },
+      {
+        type: 'tool_result',
+        data: {
+          id: 'tc-daemon',
+          name: 'run_command',
+          output: 'Tool is running as a background task with task id: conv-1/task-413\nLog output: starting cycle 1',
+          status: 'completed'
+        }
+      }
+    ];
+    expect(detectUnmanagedBackgroundToolCalls(daemonEvents)).toEqual([
+      {
+        id: 'tc-daemon',
+        name: 'run_command',
+        kind: 'daemon_command',
+        command: 'python3 -u -m eval.runner --cycles 20',
+        backgroundTaskId: 'conv-1/task-413',
+        isPersistentService: false
+      }
+    ]);
+    const issue160LongReply = `${'评估脚本启动摘要与目录配置。\n'.repeat(70)}任务已挂到后台，不会因为单轮对话结束被杀掉，任务退出或报错时系统会自动通知我。`;
+    expect(issue160LongReply.length).toBeGreaterThan(1000);
+    expect(detectDeferredAsyncTurn({
+      finalText: issue160LongReply,
+      turnEvents: daemonEvents,
+      userPrompt: '帮我跑一个 20 轮迭代的长评估任务，跑完或报错告诉我'
+    })).toMatchObject({
+      detected: true,
+      reason: 'unmanaged_background_tool',
+      matchedText: true
+    });
+
+    // 即使长回复未显式写「系统会自动通知我」，只要把批处理脚本挂到 IsDaemon=true 且回复仍在后台跑，仍应拦截
+    const launchOnlyReply = `${'详细训练配置与日志路径如下。\n'.repeat(35)}训练脚本已在后台启动（PID 84920），日志写入 logs/train.log，预计耗时 3 小时。`;
+    expect(isDeferredAsyncWaitText(launchOnlyReply)).toBe(false);
+    expect(detectDeferredAsyncTurn({
+      finalText: launchOnlyReply,
+      turnEvents: daemonEvents,
+      userPrompt: '帮我跑 20 轮训练'
+    })).toMatchObject({
+      detected: true,
+      reason: 'unmanaged_background_tool',
+      matchedText: false
+    });
+
+    // 2. Claude run_in_background=true & Antigravity WaitMsBeforeAsync 超时转后台 & 内置 schedule
+    expect(detectUnmanagedBackgroundToolCalls([
+      { type: 'tool_call', data: { id: 'bg-1', name: 'Bash', input: { command: 'pnpm test:e2e', run_in_background: true }, status: 'running' } },
+      { type: 'tool_result', data: { id: 'bg-1', name: 'Bash', status: 'completed', output: 'started' } }
+    ])).toMatchObject([{ id: 'bg-1', kind: 'background_command', isPersistentService: false }]);
+
+    expect(detectUnmanagedBackgroundToolCalls([
+      { type: 'tool_call', data: { id: 'ov-1', name: 'run_command', input: { CommandLine: 'cargo test --workspace', WaitMsBeforeAsync: 5000 }, status: 'running' } },
+      { type: 'tool_result', data: { id: 'ov-1', name: 'run_command', status: 'completed', output: 'Tool is running as a background task with task id: conv-1/task-99' } }
+    ])).toMatchObject([{ id: 'ov-1', kind: 'background_command', backgroundTaskId: 'conv-1/task-99', isPersistentService: false }]);
+
+    expect(detectUnmanagedBackgroundToolCalls([
+      { type: 'tool_call', data: { id: 'sch-1', name: 'schedule', input: { DurationSeconds: 600, Prompt: 'check status' }, status: 'running' } },
+      { type: 'tool_result', data: { id: 'sch-1', name: 'schedule', status: 'completed' } }
+    ])).toMatchObject([{ id: 'sch-1', kind: 'builtin_schedule', isPersistentService: false }]);
+
+    // 3. 轮内已终止（manage_task kill）或已确认退出（manage_task status -> exited）或启动失败或 carriedOver 均放行
+    expect(detectUnmanagedBackgroundToolCalls([
+      ...daemonEvents,
+      { type: 'tool_call', data: { id: 'kill-1', name: 'Run manage_task', input: { Action: 'kill', TaskId: 'task-413' }, status: 'running' } },
+      { type: 'tool_result', data: { id: 'kill-1', name: 'Run manage_task', status: 'completed', output: 'killed' } }
+    ])).toEqual([]);
+
+    expect(detectUnmanagedBackgroundToolCalls([
+      ...daemonEvents,
+      { type: 'tool_call', data: { id: 'st-1', name: 'manage_task', input: { Action: 'status', TaskId: 'conv-1/task-413' }, status: 'running' } },
+      { type: 'tool_result', data: { id: 'st-1', name: 'manage_task', status: 'completed', output: 'Command exited with code 0.\nAll cycles finished.' } }
+    ])).toEqual([]);
+
+    expect(detectUnmanagedBackgroundToolCalls([
+      { type: 'tool_call', data: { id: 'fail-1', name: 'run_command', input: { CommandLine: 'python3 missing.py', IsDaemon: true }, status: 'running' } },
+      { type: 'tool_result', data: { id: 'fail-1', name: 'run_command', status: 'failed', output: 'No such file' } }
+    ])).toEqual([]);
+
+    expect(detectUnmanagedBackgroundToolCalls([
+      { type: 'tool_call', data: { id: 'old-1', name: 'run_command', input: { CommandLine: 'python3 -u eval.py', IsDaemon: true }, status: 'running', carriedOver: true } }
+    ])).toEqual([]);
+
+    // 普通同步命令（带 WaitMsBeforeAsync 但正常退出）绝不误判
+    expect(detectUnmanagedBackgroundToolCalls([
+      { type: 'tool_call', data: { id: 'sync-1', name: 'run_command', input: { CommandLine: 'pnpm test', WaitMsBeforeAsync: 10000 }, status: 'running' } },
+      { type: 'tool_result', data: { id: 'sync-1', name: 'run_command', status: 'completed', output: 'Command exited with code 0.\nPassed.' } }
+    ])).toEqual([]);
+
+    // 4. 预期常驻服务（dev server / trycloudflare 隧道 / 本地预览服务）绝不误杀
+    expect(isPersistentServiceCommand('pnpm --filter web dev --port 5173')).toBe(true);
+    expect(isPersistentServiceCommand('cloudflared tunnel --url http://localhost:3000')).toBe(true);
+    expect(isPersistentServiceCommand('python3 -m http.server 8080')).toBe(true);
+    expect(isPersistentServiceCommand('node apps/server/dist/cli.js dev up')).toBe(true);
+    expect(isPersistentServiceCommand('python3 -u -m eval.runner --cycles 20')).toBe(false);
+
+    expect(isPersistentServiceUserRequest('帮我起一个 dev server 预览一下')).toBe(true);
+    expect(isPersistentServiceUserRequest('帮我起一个 tcf 指向本地 3000 端口')).toBe(true);
+    expect(isPersistentServiceUserRequest('Start the dev server so I can inspect the UI')).toBe(true);
+    expect(isPersistentServiceUserRequest('帮我写个防误杀 dev server 的单测')).toBe(false);
+    expect(isPersistentServiceUserRequest('跑一个 20 轮迭代的长任务')).toBe(false);
+
+    const devServerEvents = [
+      { type: 'tool_call', data: { id: 'dev-1', name: 'run_command', input: { CommandLine: 'pnpm --filter web dev --port 5173', IsDaemon: true }, status: 'running' } },
+      { type: 'tool_result', data: { id: 'dev-1', name: 'run_command', status: 'completed', output: 'Tool is running as a background task with task id: conv-1/task-7' } }
+    ];
+    expect(detectDeferredAsyncTurn({
+      finalText: '已在 http://localhost:5173 启动开发服务器，当前在后台保持运行，你可以直接打开预览。',
+      turnEvents: devServerEvents,
+      userPrompt: '帮我起一个 dev server 预览前端'
+    })).toMatchObject({ detected: false });
+
+    const tunnelEvents = [
+      { type: 'tool_call', data: { id: 'tcf-1', name: 'run_command', input: { CommandLine: 'cloudflared tunnel --url http://localhost:3000', IsDaemon: true }, status: 'running' } },
+      { type: 'tool_result', data: { id: 'tcf-1', name: 'run_command', status: 'completed', output: 'Tool is running as a background task with task id: conv-1/task-8' } }
+    ];
+    expect(detectDeferredAsyncTurn({
+      finalText: '已启动 trycloudflare 快速隧道：https://abc-123.trycloudflare.com，保持后台运行中。',
+      turnEvents: tunnelEvents,
+      userPrompt: '起一个 tcf 指向 3000'
+    })).toMatchObject({ detected: false });
+
+    // 自定义脚本名但用户明确要起本地预览服务 -> 放行
+    const customPreviewEvents = [
+      { type: 'tool_call', data: { id: 'prev-1', name: 'run_command', input: { CommandLine: 'node scripts/my-preview.mjs', IsDaemon: true }, status: 'running' } },
+      { type: 'tool_result', data: { id: 'prev-1', name: 'run_command', status: 'completed' } }
+    ];
+    expect(detectDeferredAsyncTurn({
+      finalText: '本地预览服务已在后台启动，可直接访问 http://127.0.0.1:4000。',
+      turnEvents: customPreviewEvents,
+      userPrompt: '帮我起一个本地预览服务 node scripts/my-preview.mjs'
+    })).toMatchObject({ detected: false });
+
+    // 测试过程中启动自定义辅助进程后，已同步跑完测试并汇报最终通过结果 -> 不误拦
+    const helperThenSyncPassEvents = [
+      { type: 'tool_call', data: { id: 'aux-1', name: 'run_command', input: { CommandLine: 'node scripts/mock-gateway.mjs', IsDaemon: true }, status: 'running' } },
+      { type: 'tool_result', data: { id: 'aux-1', name: 'run_command', status: 'completed' } },
+      { type: 'tool_call', data: { id: 'test-1', name: 'run_command', input: { CommandLine: 'pnpm test', WaitMsBeforeAsync: 10000 }, status: 'running' } },
+      { type: 'tool_result', data: { id: 'test-1', name: 'run_command', status: 'completed', output: 'Command exited with code 0' } }
+    ];
+    expect(detectDeferredAsyncTurn({
+      finalText: '已完成全部回归测试，32/32 用例全部通过，所有修改已验收无误。',
+      turnEvents: helperThenSyncPassEvents,
+      userPrompt: '帮我跑一下回归测试'
+    })).toMatchObject({ detected: false });
+
+    // 5. 纠偏提示词与风险提示提取辅助验证
+    expect(ACPX_SYNC_GUARD_MAX_RETRIES).toBe(1);
+    const correction = buildAcpxDeferredWaitCorrectionPrompt({
+      reason: 'unmanaged_background_tool',
+      unmanagedTools: [{ id: 'tc-daemon', name: 'run_command', kind: 'daemon_command', command: 'python3 -u eval.py', isPersistentService: false }]
+    });
+    expect(correction).toContain('ACPX 按轮次收口');
+    expect(correction).toContain('run_command(IsDaemon=true)');
+    expect(correction).toContain('python3 -u eval.py');
+    expect(extractUnmanagedBackgroundNotice([
+      { type: 'status', data: { state: 'acpx_sync_guard', phase: 'unmanaged_background_notice', message: '> **⚠ AgentDock 后台任务提醒**：测试' } }
+    ])).toBe('> **⚠ AgentDock 后台任务提醒**：测试');
   });
 });
 

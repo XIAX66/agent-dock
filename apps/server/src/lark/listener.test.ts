@@ -3133,6 +3133,30 @@ describe('Lark trace rendering', () => {
     expect(JSON.stringify(elements)).not.toContain('Warning:');
   });
 
+  it('renders standalone unmanaged-background risk notice on Lark card when not already in final_output, and avoids duplicates (#160)', () => {
+    const noticeText = '> **⚠ AgentDock 后台任务提醒**：检测到未由 AgentDock 托管的后台进程（`IsDaemon=true`：`python3 -u eval.py`）。ACPX 按轮次收口，本轮结束后该后台任务的退出、报错或完成事件**不会**自动同步到当前会话，也**不会**推送飞书通知。';
+    // 场景 A：末尾带输出插件 XML 时，notice 仅落在 status + Warning，不拼进 final_output，飞书卡片需补渲染独立橙色提示
+    const standalone = renderLarkCardElements([
+      agentEvent(1, 'text', { text: '任务仍在后台运行。\n<agentdock-ask-user-question id="q1"><question id="a"><prompt>确认？</prompt><option value="yes">是</option></question></agentdock-ask-user-question>' }),
+      agentEvent(2, 'status', { state: 'acpx_sync_guard', phase: 'unmanaged_background_notice', reason: 'unmanaged_background_tool', message: noticeText }),
+      agentEvent(3, 'text', { text: `Warning: ${noticeText.replace(/^>\s*/, '').replace(/\*\*/g, '')}` })
+    ], config, true);
+    const banner = standalone.find((el: any) => el.element_id === 'acpx_unmanaged_background_notice') as any;
+    expect(banner).toBeDefined();
+    expect(String(banner.content)).toContain('AgentDock 后台任务提醒');
+    expect(String(banner.content)).toContain('不会**推送飞书通知');
+
+    // 场景 B：普通回复中 notice 已拼进 final_output 正文，飞书卡片不应重复渲染第二条提示
+    const inline = renderLarkCardElements([
+      agentEvent(1, 'text', { text: '任务仍在后台运行。' }),
+      agentEvent(2, 'status', { state: 'acpx_sync_guard', phase: 'unmanaged_background_notice', reason: 'unmanaged_background_tool', message: noticeText }),
+      agentEvent(3, 'text', { text: `\n\n${noticeText}` })
+    ], config, true);
+    expect(inline.find((el: any) => el.element_id === 'acpx_unmanaged_background_notice')).toBeUndefined();
+    const finalEl = inline.find((el: any) => el.element_id === 'final_output') as any;
+    expect(String(finalEl?.content ?? '')).toContain('AgentDock 后台任务提醒');
+  });
+
   it('收尾工具跑完之后用之前的文本当最终回复——Trae 答完再 group send 的形状', () => {
     // 老规则要求「最终回复必须在最后一次活动之后」，于是这类轮次卡片报「未返回最终输出」，
     // 而用户明明在控制台看到了回答。线上实测这是 Agent 的正常收尾顺序。
