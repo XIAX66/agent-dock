@@ -127,6 +127,7 @@ import { upsertSessionSnapshot } from './new-session-handoff';
 import {
   filterSessionsByNode,
   hasRemoteNodes,
+  isLocalProjectBoardAvailable,
   isRemoteNodeId,
   LOCAL_NODE_ID,
   mergeAggregatedSessions,
@@ -1574,7 +1575,12 @@ export default function App() {
     if (row.kind === 'workspace-header') {
       const { workspace, collapsed, totalSessionCount, busyCount } = row;
       const workspaceDrag = itemDrag('workspaces', workspace.cwd, reorderWorkspaces);
-      const isLocalWorkspace = !isRemoteNodeId(nodeFilter) && (registeredLocalProjectCwds.has(workspace.cwd) || workspace.agents.some(group => group.sessions.some(session => !isRemoteNodeId(session.nodeId))));
+      const isLocalWorkspace = isLocalProjectBoardAvailable({
+        nodeFilter,
+        cwd: workspace.cwd,
+        registeredLocalProjectCwds,
+        sessions: workspace.agents.flatMap(group => group.sessions)
+      });
       return (
         <div className="flex h-full items-center pb-0.5">
           <div role="button" tabIndex={0} {...workspaceDrag.props} onClick={() => toggleWorkspace(workspace.cwd)} onContextMenu={event => { if (shouldBypassCustomContextMenu({ enabled: customContextMenuEnabled, shiftKey: event.shiftKey, target: event.target, lastPointerType: null, isElectron: isElectronDesktop(), isSecureContext: window.isSecureContext })) return; event.preventDefault(); handleProjectContextMenu(workspace.cwd, { x: event.clientX, y: event.clientY }, event.currentTarget); }} onKeyDown={event => { if (isContextMenuKeyboardEvent(event)) { event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); handleProjectContextMenu(workspace.cwd, { x: rect.left + 12, y: rect.bottom + 4 }, event.currentTarget); return; } if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleWorkspace(workspace.cwd); } }} title={L(`${workspace.cwd}（右键更多操作，拖拽可换位）`, `${workspace.cwd} (Right-click for actions, drag to reorder)`)} className={`group flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg bg-rail pl-2 pr-1 text-left transition-[background-color,opacity] duration-150 hover:bg-zinc-100/70 ${workspaceDrag.dragging ? 'opacity-40' : ''} ${workspaceDrag.over ? 'ring-1 ring-zinc-300' : ''}`}>

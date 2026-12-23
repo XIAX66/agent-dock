@@ -265,6 +265,24 @@ export function filterSessionsByNode(
   return sessions.filter(session => session.nodeId === nodeFilter);
 }
 
+/** 判断侧边栏节点筛选值当前是否指向特定远端节点（'all' 与 'local' 均不是远端筛选）。 */
+export function isRemoteNodeFilter(nodeFilter?: string | null): boolean {
+  if (!nodeFilter || nodeFilter === 'all') return false;
+  return isRemoteNodeId(nodeFilter);
+}
+
+/** 判断某工作区在当前节点筛选下是否允许打开本机项目总结看板。 */
+export function isLocalProjectBoardAvailable(input: {
+  nodeFilter?: string | null;
+  cwd: string;
+  registeredLocalProjectCwds: ReadonlySet<string>;
+  sessions: readonly Pick<Session, 'nodeId'>[];
+}): boolean {
+  if (isRemoteNodeFilter(input.nodeFilter)) return false;
+  return input.registeredLocalProjectCwds.has(input.cwd)
+    || input.sessions.some(session => !isRemoteNodeId(session.nodeId));
+}
+
 /** 判断某会话所属远端节点当前是否离线或已吊销。 */
 export function isSessionNodeOffline(
   session?: Pick<Session, 'nodeId' | 'nodeOffline' | 'nodeStale'>,

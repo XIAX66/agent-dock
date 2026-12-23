@@ -13,6 +13,8 @@ import {
   getSessionNodeBinding,
   getSessionNodeId,
   hasRemoteNodes,
+  isLocalProjectBoardAvailable,
+  isRemoteNodeFilter,
   isRemoteNodeId,
   isSessionNodeOffline,
   LOCAL_NODE_ID,
@@ -207,5 +209,62 @@ describe('multi-node frontend routing & aggregation', () => {
     expect(filterSessionsByNode(merged, LOCAL_NODE_ID).map(s => s.id)).toEqual(['ses_local_1']);
     expect(filterSessionsByNode(merged, 'node_mac').map(s => s.id)).toEqual(['ses_mac_1']);
     expect(filterSessionsByNode(merged, 'node_nas').map(s => s.id)).toEqual(['ses_nas_1']);
+  });
+
+  it('distinguishes remote node filters from "all" and gates local project summary board accurately', () => {
+    expect(isRemoteNodeFilter(undefined)).toBe(false);
+    expect(isRemoteNodeFilter('all')).toBe(false);
+    expect(isRemoteNodeFilter(LOCAL_NODE_ID)).toBe(false);
+    expect(isRemoteNodeFilter('node_mac')).toBe(true);
+
+    const localRegistered = new Set(['/work/local-only', '/work/shared-path']);
+    const localSession = { nodeId: undefined };
+    const remoteSession = { nodeId: 'node_mac' };
+
+    // Default 'all' filter: local projects (imported or with local sessions) MUST show the board button
+    expect(isLocalProjectBoardAvailable({
+      nodeFilter: 'all',
+      cwd: '/work/local-only',
+      registeredLocalProjectCwds: localRegistered,
+      sessions: []
+    })).toBe(true);
+    expect(isLocalProjectBoardAvailable({
+      nodeFilter: 'all',
+      cwd: '/work/unregistered-local',
+      registeredLocalProjectCwds: localRegistered,
+      sessions: [localSession]
+    })).toBe(true);
+
+    // Default 'all' filter: pure remote workspace stays hidden
+    expect(isLocalProjectBoardAvailable({
+      nodeFilter: 'all',
+      cwd: '/work/remote-only',
+      registeredLocalProjectCwds: localRegistered,
+      sessions: [remoteSession]
+    })).toBe(false);
+
+    // Default 'all' filter: mixed same-path workspace with local project still exposes local board
+    expect(isLocalProjectBoardAvailable({
+      nodeFilter: 'all',
+      cwd: '/work/shared-path',
+      registeredLocalProjectCwds: localRegistered,
+      sessions: [localSession, remoteSession]
+    })).toBe(true);
+
+    // Explicit 'local' filter: local project shows the board button
+    expect(isLocalProjectBoardAvailable({
+      nodeFilter: LOCAL_NODE_ID,
+      cwd: '/work/local-only',
+      registeredLocalProjectCwds: localRegistered,
+      sessions: [localSession]
+    })).toBe(true);
+
+    // Explicit remote node filter: hide local board even when local has a project at the same path
+    expect(isLocalProjectBoardAvailable({
+      nodeFilter: 'node_mac',
+      cwd: '/work/shared-path',
+      registeredLocalProjectCwds: localRegistered,
+      sessions: [remoteSession]
+    })).toBe(false);
   });
 });
