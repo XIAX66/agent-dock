@@ -234,5 +234,14 @@ describe('core motion primitives rendering', () => {
     expect(timelineFade).toContain('animation: ui-overlay-in');
     expect(timelineFade).not.toContain('transform');
     expect(motionCss).toMatch(/\[data-enter-static\]\s+\.ui-empty-state\s*\{\s*animation:\s*none\s*!important/);
+
+    // SF-1: 独立历史跳窗柔光高亮使用 ::before 脱离文档流，绝不覆写 TimelineTurn 的 mb-10 造成 46px 纵向抖动，并遵守 prefers-reduced-motion
+    const indexCss = read('./index.css');
+    const jumpFlashKeyframes = extractKeyframesBlock(indexCss, 'ui-turn-jump-flash-fade');
+    expect(jumpFlashKeyframes).toContain('opacity');
+    expect(jumpFlashKeyframes).not.toContain('box-shadow');
+    expect(indexCss).toContain('.ui-turn-jump-flash::before');
+    expect(indexCss).not.toMatch(/\.ui-turn-jump-flash\s*\{[^}]*margin:/);
+    expect(indexCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.ui-turn-jump-flash::before/);
   });
 });

@@ -1906,6 +1906,33 @@ export interface RescanAgentsResult {
   conflicts: RescanAgentConflict[];
 }
 
+/** 记录不支持 `compact=timeline` / `turns-index` 的旧版远端 Spoke 作用域，自动降级到 `compact=thinking`。 */
+const legacyCompactTimelineScopes = new Set<string>();
+
+function resolveTimelineApiScope(sessionId: string): string {
+  const url = buildSessionApiUrl(sessionId, '/events');
+  const remoteMatch = url.match(/^(\/api\/nodes\/[^/]+)\//);
+  return remoteMatch ? remoteMatch[1]! : 'local';
+}
+
+function wrapLegacyEventsAsTimelinePage(events: DockEvent[]): TimelineEventsPage {
+  return {
+    events,
+    hasMore: false,
+    hasMoreBefore: false,
+    hasMoreAfter: false,
+    oldestSequence: events[0]?.sequence ?? null,
+    newestSequence: events[events.length - 1]?.sequence ?? null,
+    totalEvents: events.length,
+    totalTurns: 0
+  };
+}
+
+/** 仅供单测重置旧远端 Spoke 兼容降级状态。 */
+export function resetLegacyTimelineCompatibilityState(): void {
+  legacyCompactTimelineScopes.clear();
+}
+
 export const api = {
   codexUsage: (refresh = false) => json<CodexUsage>(`/api/codex/usage${refresh ? '?refresh=1' : ''}`, undefined, true),
   claudeUsage: (refresh = false) => json<AgentUsage>(`/api/claude/usage${refresh ? '?refresh=1' : ''}`, undefined, true),
@@ -2001,11 +2028,33 @@ export const api = {
   setProjectPinned: (cwd: string, pinned: boolean) => json<Project>('/api/projects/pin', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, pinned }) }),
   removeProject: (cwd: string, archiveSessions = false) => json<RemoveProjectResult>('/api/projects', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, archiveSessions }) }),
   setSessionPinned: (id: string, pinned: boolean) => json<Session>(buildSessionApiUrl(id, '/pin'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pinned }) }),
-  events: (id: string, after?: number) => json<DockEvent[]>(buildSessionApiUrl(id, `/events?compact=thinking${after ? `&after=${after}` : ''}`)),
-  /** 主时间线紧凑增量拉取（合并 thinking 与连续 assistant text，省略 raw）。 */
-  eventsTimeline: (id: string, after?: number) => json<DockEvent[]>(buildSessionApiUrl(id, `/events?compact=timeline${after ? `&after=${after}` : ''}`)),
-  /** 主时间线尾部分页 / 双向翻页 / 居中跳窗拉取（向下兼容旧版远端节点：若返回裸数组或旧字段则自动归一）。 */
+  events: (id: string, after?: number, signal?: AbortSignal) => json<DockEvent[]>(
+    buildSessionApiUrl(id, `/events?compact=thinking${after ? `&after=${after}` : ''}`),
+    signal ? { signal } : undefined
+  ),
+  /** 主时间线紧凑增量拉取（合并 thinking 与连续 assistant text，省略 raw；旧版远端 Spoke 不识 compact=timeline 时自动降级回 compact=thinking）。 */
+  eventsTimeline: async (id: string, after?: number, signal?: AbortSignal): Promise<DockEvent[]> => {
+    const scope = resolveTimelineApiScope(id);
+    if (legacyCompactTimelineScopes.has(scope)) {
+      return api.events(id, after, signal);
+    }
+    const result = await json<DockEvent[]>(
+      buildSessionApiUrl(id, `/events?compact=timeline${after ? `&after=${after}` : ''}`),
+      signal ? { signal } : undefined
+    );
+    // 旧版服务端遇到未知 compact=timeline 会落入原始事件流（带 raw 信封），命中即记录并让后续请求改走 compact=thinking。
+    if (Array.isArray(result) && result.some(event => event.raw !== undefined)) {
+      legacyCompactTimelineScopes.add(scope);
+    }
+    return result;
+  },
+  /** 主时间线尾部分页 / 双向翻页 / 居中跳窗拉取（向下兼容旧版远端节点：若返回裸数组或不支持分页/compact=timeline 时自动降级到 compact=thinking）。 */
   eventsTimelinePage: async (id: string, options: TimelinePageQuery = {}, signal?: AbortSignal): Promise<TimelineEventsPage> => {
+    const scope = resolveTimelineApiScope(id);
+    if (legacyCompactTimelineScopes.has(scope)) {
+      const legacyEvents = await api.events(id, undefined, signal);
+      return wrapLegacyEventsAsTimelinePage(legacyEvents);
+    }
     const query = new URLSearchParams({ compact: 'timeline' });
     if (options.aroundTurn !== undefined) {
       query.set('aroundTurn', options.aroundTurn);
@@ -2018,21 +2067,26 @@ export const api = {
       if (options.before !== undefined) query.set('before', String(options.before));
       if (options.after !== undefined) query.set('after', String(options.after));
     }
-    const response = await json<TimelineEventsPage | DockEvent[]>(
-      buildSessionApiUrl(id, `/events?${query}`),
-      signal ? { signal } : undefined
-    );
+    let response: TimelineEventsPage | DockEvent[];
+    try {
+      response = await json<TimelineEventsPage | DockEvent[]>(
+        buildSessionApiUrl(id, `/events?${query}`),
+        signal ? { signal } : undefined
+      );
+    } catch (error) {
+      const err = error as { status?: number; code?: string } | null;
+      const isUnsupportedEndpoint = err?.status === 405 || err?.status === 501;
+      if (isUnsupportedEndpoint) {
+        legacyCompactTimelineScopes.add(scope);
+        const legacyEvents = await api.events(id, undefined, signal);
+        return wrapLegacyEventsAsTimelinePage(legacyEvents);
+      }
+      throw error;
+    }
     if (Array.isArray(response)) {
-      return {
-        events: response,
-        hasMore: false,
-        hasMoreBefore: false,
-        hasMoreAfter: false,
-        oldestSequence: response[0]?.sequence ?? null,
-        newestSequence: response[response.length - 1]?.sequence ?? null,
-        totalEvents: response.length,
-        totalTurns: 0
-      };
+      // 旧版 Spoke 不识 compact=timeline & tailTurns，退回全量原始数组；标记该节点以便后续增量拉取降级到 compact=thinking。
+      legacyCompactTimelineScopes.add(scope);
+      return wrapLegacyEventsAsTimelinePage(response);
     }
     const hasMoreBefore = typeof response.hasMoreBefore === 'boolean' ? response.hasMoreBefore : Boolean(response.hasMore);
     const hasMoreAfter = typeof response.hasMoreAfter === 'boolean' ? response.hasMoreAfter : false;
@@ -2047,8 +2101,10 @@ export const api = {
       newestSequence
     };
   },
-  /** 全量轻量轮次索引（旧版服务端无该接口返回 404/405/501 时静默返回 null，前端自动降级回 v1）。 */
+  /** 全量轻量轮次索引（旧版服务端无该接口返回 404/405/501 时静默返回 null，并标记降级回 v1 + compact=thinking）。 */
   turnsIndex: async (id: string, signal?: AbortSignal): Promise<SessionTurnsIndex | null> => {
+    const scope = resolveTimelineApiScope(id);
+    if (legacyCompactTimelineScopes.has(scope)) return null;
     try {
       const response = await json<SessionTurnsIndex>(
         buildSessionApiUrl(id, '/turns-index'),
@@ -2057,8 +2113,14 @@ export const api = {
       if (!response || !Array.isArray(response.turns)) return null;
       return response;
     } catch (error) {
-      const status = (error as { status?: number } | null)?.status;
-      if (status === 404 || status === 405 || status === 501) return null;
+      const err = error as { status?: number; code?: string } | null;
+      if (err?.status === 404 || err?.status === 405 || err?.status === 501) {
+        // 区分旧版无路由的 404 与新版「会话不存在」404，避免把新节点误标成旧节点。
+        if (err.code !== 'SESSION_NOT_FOUND') {
+          legacyCompactTimelineScopes.add(scope);
+        }
+        return null;
+      }
       throw error;
     }
   },

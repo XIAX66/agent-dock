@@ -364,4 +364,52 @@ describe('历史事件压缩', () => {
       repos.close();
     }
   });
+
+  it('不跨扩展元数据（如 systemNotice: unmanaged_background）合并并支持无轮次会话 after 分页 (SF-9)', async () => {
+    const repos = createRepositories(':memory:');
+    try {
+      const append = async (sessionId: string, sequence: number, type: 'text' | 'status', data: Record<string, unknown>) => {
+        await repos.events.append({
+          id: `${sessionId}-${sequence}`,
+          sessionId,
+          sequence,
+          type,
+          timestamp: `2026-12-22T00:00:${String(sequence).padStart(2, '0')}.000Z`,
+          data
+        });
+      };
+
+      // 1. 普通正文后紧跟带 systemNotice: unmanaged_background 的提示事件，严禁合并丢字段
+      await append('ses-meta', 1, 'text', { role: 'user', taskId: 't1', text: 'run' });
+      await append('ses-meta', 2, 'text', { role: 'assistant', text: 'Normal reply part 1 ' });
+      await append('ses-meta', 3, 'text', { role: 'assistant', text: 'part 2' });
+      await append('ses-meta', 4, 'text', { role: 'assistant', text: '\n\n⚠️ Background process detached', systemNotice: 'unmanaged_background' });
+      await append('ses-meta', 5, 'text', { role: 'assistant', text: 'Follow-up text' });
+
+      const compacted = await repos.events.listCompactedTimeline!('ses-meta', 0);
+      expect(compacted).toHaveLength(4);
+      expect(compacted[1]?.data).toEqual({ role: 'assistant', text: 'Normal reply part 1 part 2' });
+      expect(compacted[2]?.data).toEqual({
+        role: 'assistant',
+        text: '\n\n⚠️ Background process detached',
+        systemNotice: 'unmanaged_background'
+      });
+      expect(compacted[3]?.data).toEqual({ role: 'assistant', text: 'Follow-up text' });
+
+      // 2. 无 user 锚点会话（noTurnsFallback）必须尊重 after 游标，仅返回 sequence > after
+      await append('ses-noturns', 1, 'status', { state: 'commands', availableCommands: [] });
+      await append('ses-noturns', 2, 'text', { role: 'assistant', text: 'boot 1' });
+      await append('ses-noturns', 3, 'status', { state: 'usage', used: 10 });
+      await append('ses-noturns', 4, 'text', { role: 'assistant', text: 'boot 2' });
+
+      const afterPage = await repos.events.listTimelinePage!('ses-noturns', { tailTurns: 10, after: 2 });
+      expect(afterPage.events.map(e => e.sequence)).toEqual([3, 4]);
+      expect(afterPage.hasMoreBefore).toBe(true);
+      expect(afterPage.hasMoreAfter).toBe(false);
+      expect(afterPage.oldestSequence).toBe(3);
+      expect(afterPage.newestSequence).toBe(4);
+    } finally {
+      repos.close();
+    }
+  });
 });

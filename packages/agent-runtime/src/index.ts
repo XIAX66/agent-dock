@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import type { AgentConfig, AgentEvent, DaemonRestartInterruptedCandidate, EngineCapabilities, EventType, ExecutionEngineId, ExecutionEngineSettings, ImportedTurn, PermissionMode, PermissionRequestData, ProjectMetaPatch, ProjectRecord, RemoveProjectResult, RepositoryBundle, RuntimeActivityEvent, RuntimeTurnEvent, RuntimeTurnStartedEvent, Session, SessionEngineMeta, SessionFastModeStatus, SessionInterruptIntent, SessionOrchestratorMode, SessionTurnPreview, SessionTurnsIndex, SessionUsageDetail, StartSessionInput, SteerQueuedOptions, SteerQueuedOutcome, TaskRecord, TimelineEventsPage, TimelinePageOptions, ToolCallData, ToolRiskPolicy, TurnEventKind, TurnUsageRecord, UsageBreakdown, UsageBreakdownGroup, UsageQueryFilter, UsageSummary } from '@agent-dock/agent-dock-shared';
+import type { AgentConfig, AgentEvent, DaemonRestartInterruptedCandidate, EngineCapabilities, EventTextTransformOptions, EventType, ExecutionEngineId, ExecutionEngineSettings, ImportedTurn, PermissionMode, PermissionRequestData, ProjectMetaPatch, ProjectRecord, RemoveProjectResult, RepositoryBundle, RuntimeActivityEvent, RuntimeTurnEvent, RuntimeTurnStartedEvent, Session, SessionEngineMeta, SessionFastModeStatus, SessionInterruptIntent, SessionOrchestratorMode, SessionTurnPreview, SessionTurnsIndex, SessionUsageDetail, StartSessionInput, SteerQueuedOptions, SteerQueuedOutcome, TaskRecord, TimelineEventsPage, TimelinePageOptions, ToolCallData, ToolRiskPolicy, TurnEventKind, TurnUsageRecord, UsageBreakdown, UsageBreakdownGroup, UsageQueryFilter, UsageSummary } from '@agent-dock/agent-dock-shared';
 import { basename } from 'node:path';
 import { resolveProjectPath } from './project-path.js';
 import { ACPX_SYNC_GUARD_MAX_RETRIES, agentConfigSchema, areEnvRecordsEqual, buildAcpxDeferredWaitCorrectionPrompt, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, DEFAULT_EXECUTION_ENGINE, DEFAULT_EXECUTION_ENGINE_SETTINGS, detectDeferredAsyncTurn, diffUserEnvFromEffective, EXECUTION_ENGINE_CONFIG_KEY, findUnrecoveredStatusFailure, formatTurnStatusFailureMessage, formatUnmanagedBackgroundNotice, isAgentAuthErrorText, isDesktopIdeLauncherCommand, isExecutionEngineId, isSessionOrchestratorActive, isSessionOrchestratorMode, isValidAgentExtraModelId, makeId, MAX_ORCHESTRATION_MAX_DEPTH, mergeAgentEnv, mergeSessionOutputPluginsPatch, normalizeAgentExtraModels, normalizeExecutionEngineSettings, normalizeSessionOutputPlugins, now, pickFinalAssistantText, resolveEffectiveEngine, resolveEngineCapabilities, RuntimeError, TASK_RECOVERY_ORIGIN, unresolvedToolCallsAfterAnswer } from '@agent-dock/agent-dock-shared';
@@ -1333,17 +1333,17 @@ export class AgentDockRuntime {
    * "database connection is busy"，把正在跑的轮次判失败。
    */
   getEventPage(id: string, after: number, limit: number) { return this.repos.events.listPage(id, { after, limit }); }
-  getCompactedEvents(id: string, after = 0) { return this.repos.events.listCompacted(id, after); }
-  getCompactedTimelineEvents(id: string, after = 0) {
+  getCompactedEvents(id: string, after = 0, options?: EventTextTransformOptions) { return this.repos.events.listCompacted(id, after, options); }
+  getCompactedTimelineEvents(id: string, after = 0, options?: EventTextTransformOptions) {
     return this.repos.events.listCompactedTimeline
-      ? this.repos.events.listCompactedTimeline(id, after)
-      : this.repos.events.listCompacted(id, after);
+      ? this.repos.events.listCompactedTimeline(id, after, options)
+      : this.repos.events.listCompacted(id, after, options);
   }
-  async getTimelineEventsPage(id: string, options: TimelinePageOptions): Promise<TimelineEventsPage> {
+  async getTimelineEventsPage(id: string, options: TimelinePageOptions, transformOptions?: EventTextTransformOptions): Promise<TimelineEventsPage> {
     if (this.repos.events.listTimelinePage) {
-      return this.repos.events.listTimelinePage(id, options);
+      return this.repos.events.listTimelinePage(id, options, transformOptions);
     }
-    const events = await this.getCompactedTimelineEvents(id, 0);
+    const events = await this.getCompactedTimelineEvents(id, 0, transformOptions);
     return {
       events,
       hasMore: false,
@@ -1363,9 +1363,9 @@ export class AgentDockRuntime {
     const totalEvents = await this.repos.events.countBySession(id);
     return { sessionId: id, totalTurns: 0, totalEvents, latestSequence: maxSeq, turns: [] };
   }
-  async getTurnsPreview(id: string, turnIds: string[]): Promise<SessionTurnPreview[]> {
+  async getTurnsPreview(id: string, turnIds: string[], options?: EventTextTransformOptions): Promise<SessionTurnPreview[]> {
     if (this.repos.events.getTurnsPreview) {
-      return this.repos.events.getTurnsPreview(id, turnIds);
+      return this.repos.events.getTurnsPreview(id, turnIds, options);
     }
     return [];
   }
@@ -1383,7 +1383,7 @@ export class AgentDockRuntime {
    */
   getTurns(id: string) { return this.repos.events.listTurns(id); }
   /** 取一轮的事件，已合并连续分片（含正文），两端排他且带条数与字节预算。 */
-  getTurnEvents(id: string, range: { after: number; before: number; limit: number; maxBytes?: number }) { return this.repos.events.listCompactedRange(id, range); }
+  getTurnEvents(id: string, range: { after: number; before: number; limit: number; maxBytes?: number; transformText?: (text: string) => string }) { return this.repos.events.listCompactedRange(id, range); }
   getTasks(id: string) { return this.repos.tasks.listBySession(id); }
   /**
    * 取某一轮任务的最终输出文本：该 taskId 的 user prompt 之后、最后一次活动（思考 / 工具调用）

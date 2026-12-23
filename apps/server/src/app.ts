@@ -1364,6 +1364,14 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
   });
   app.post<{ Params: { id: string; permissionId: string }; Body: { approved: boolean } }>('/api/sessions/:id/permissions/:permissionId', async request => runtime.resolvePermission(request.params.id, request.params.permissionId, request.body.approved));
   app.get<{ Params: { id: string }; Querystring: { after?: string; before?: string; compact?: string; limit?: string; tailTurns?: string; aroundTurn?: string; aroundSeq?: string; radiusTurns?: string } }>('/api/sessions/:id/events', async (request, reply) => {
+    const parseNonNegativeAfter = (raw: string | undefined): number => {
+      if (raw === undefined) return 0;
+      const parsed = Number(raw);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        throw new RuntimeError('INVALID_EVENT_PAGE', 'Invalid after cursor', 400);
+      }
+      return parsed;
+    };
     if (request.query.limit !== undefined) {
       const limit = Number(request.query.limit);
       const before = request.query.before === undefined ? undefined : Number(request.query.before);
@@ -1377,6 +1385,7 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     }
     if (request.query.compact === 'timeline') {
       const share = isSessionShareRequest(request as { webClaim?: { kind?: string } | null });
+      const shareTransform = share ? { transformText: redactInternalAgentText } : undefined;
       const hasAroundTurn = request.query.aroundTurn !== undefined;
       const hasAroundSeq = request.query.aroundSeq !== undefined;
       if (hasAroundTurn || hasAroundSeq) {
@@ -1407,8 +1416,8 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
               ...(aroundTurn !== undefined ? { aroundTurn } : {}),
               ...(aroundSeq !== undefined ? { aroundSeq } : {}),
               radiusTurns
-            })
-          : await runtime.getCompactedEvents(request.params.id, 0).then(events => ({
+            }, shareTransform)
+          : await runtime.getCompactedEvents(request.params.id, 0, shareTransform).then(events => ({
               events,
               hasMore: false,
               hasMoreBefore: false,
@@ -1442,8 +1451,8 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
               tailTurns,
               ...(before !== undefined ? { before } : {}),
               ...(after !== undefined ? { after } : {})
-            })
-          : await runtime.getCompactedEvents(request.params.id, 0).then(events => ({
+            }, shareTransform)
+          : await runtime.getCompactedEvents(request.params.id, 0, shareTransform).then(events => ({
               events,
               hasMore: false,
               hasMoreBefore: false,
@@ -1457,25 +1466,31 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
           ? { ...page, events: page.events.map(event => redactEventForShare(event)) }
           : page;
       }
-      const after = Number(request.query.after ?? 0);
+      const after = parseNonNegativeAfter(request.query.after);
       const compacted = typeof runtime.getCompactedTimelineEvents === 'function'
-        ? await runtime.getCompactedTimelineEvents(request.params.id, after)
-        : await runtime.getCompactedEvents(request.params.id, after);
+        ? await runtime.getCompactedTimelineEvents(request.params.id, after, shareTransform)
+        : await runtime.getCompactedEvents(request.params.id, after, shareTransform);
       return share
         ? compacted.map(event => redactEventForShare(event))
         : compacted;
     }
     if (request.query.compact === 'thinking') {
-      const compacted = await runtime.getCompactedEvents(request.params.id, Number(request.query.after ?? 0));
-      return isSessionShareRequest(request as { webClaim?: { kind?: string } | null })
+      const after = parseNonNegativeAfter(request.query.after);
+      const share = isSessionShareRequest(request as { webClaim?: { kind?: string } | null });
+      const compacted = await runtime.getCompactedEvents(
+        request.params.id,
+        after,
+        share ? { transformText: redactInternalAgentText } : undefined
+      );
+      return share
         ? compacted.map(event => redactEventForShare(event))
         : compacted;
     }
     // 原始事件回放不给 limit：调用方要的就是完整历史，截断即功能回归，所以改成流式写出
     // （响应体与原来逐字节相同，服务端不再持有整份）。合并分支仍走内存——合并结果小一个量级
     // （实测最重会话 235 MB → 29.8 MB），且它的体积由主时间线首屏决定，属于另一件事。
+    const after = parseNonNegativeAfter(request.query.after);
     reply.type('application/json');
-    const after = Number(request.query.after ?? 0);
     // 有界返回：先钉住快照上界。这是有限 JSON 响应，不能像 SSE 那样一直追新事件，
     // 否则活跃会话上新行不断，响应永远写不完。
     const through = await runtime.maxEventSequence(request.params.id);
@@ -1569,10 +1584,14 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     if (uniqueIds.length === 0 || uniqueIds.length > MAX_TURN_PREVIEW_BATCH || uniqueIds.some(id => id.length > 256)) {
       throw new RuntimeError('INVALID_TURN_PREVIEW_REQUEST', `turnIds must contain 1 to ${MAX_TURN_PREVIEW_BATCH} valid turn IDs`, 400);
     }
-    const previews = typeof runtime.getTurnsPreview === 'function'
-      ? await runtime.getTurnsPreview(session.id, uniqueIds)
-      : [];
     const share = isSessionShareRequest(request as { webClaim?: { kind?: string } | null });
+    const previews = typeof runtime.getTurnsPreview === 'function'
+      ? await runtime.getTurnsPreview(
+          session.id,
+          uniqueIds,
+          share ? { transformText: redactInternalAgentText } : undefined
+        )
+      : [];
     return {
       previews: share
         ? previews.map(item => ({
@@ -1604,8 +1623,15 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
       after = turn.startSequence;
       before = turn.endSequence;
     }
-    const events = await runtime.getTurnEvents(session.id, { after, before, limit, maxBytes: TURN_EVENT_BYTE_LIMIT });
-    const visibleEvents = isSessionShareRequest(request as { webClaim?: { kind?: string } | null })
+    const share = isSessionShareRequest(request as { webClaim?: { kind?: string } | null });
+    const events = await runtime.getTurnEvents(session.id, {
+      after,
+      before,
+      limit,
+      maxBytes: TURN_EVENT_BYTE_LIMIT,
+      ...(share ? { transformText: redactInternalAgentText } : {})
+    });
+    const visibleEvents = share
       ? events.map(event => redactEventForShare(event))
       : events;
     // 序号在窗口内唯一，所以「最后一条的序号 < before - 1」就说明后面还有行没取。

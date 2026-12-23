@@ -56,6 +56,20 @@ const isStandaloneAssistantText = (text: string): boolean => {
   return agentWarningPrefix.test(trimmed) || isAgentStreamErrorText(text);
 };
 
+/**
+ * 判断流式文本/思考事件是否携带了除 `text`/`role` 之外的扩展元数据
+ * （例如 #160 的 `systemNotice: 'unmanaged_background'`、`taskId`、`origin` 等）。
+ * 携带扩展元数据的事件不与普通流式分片跨界合并，避免静默丢失字段或污染相邻消息。
+ */
+const hasExtraStreamingMetadata = (data: Record<string, unknown>): boolean => {
+  for (const key of Object.keys(data)) {
+    if (key !== 'text' && key !== 'role' && data[key] !== undefined) {
+      return true;
+    }
+  }
+  return false;
+};
+
 /** 逐行解析成事件。惰性求值，调用方可以边读边用（回放、导出），不必先物化整段历史。 */
 function* parseEvents(rows: Iterable<EventRow>): Generator<AgentEvent> {
   for (const row of rows) {
@@ -82,17 +96,19 @@ function mergeStreamingSegments(
   rows: Iterable<EventRow>,
   mergeText: boolean,
   maxBytes?: number,
-  options?: { includeRaw?: boolean; preserveStandaloneAssistantText?: boolean }
+  options?: { includeRaw?: boolean; preserveStandaloneAssistantText?: boolean; transformText?: (text: string) => string }
 ): AgentEvent[] {
   const includeRaw = options?.includeRaw ?? true;
   const preserveStandaloneAssistantText = options?.preserveStandaloneAssistantText ?? false;
+  const transformText = options?.transformText;
   const result: AgentEvent[] = [];
   let pending: AgentEvent<Record<string, unknown>> | undefined;
   let textParts: string[] = [];
   let bytes = 0;
   const flush = () => {
     if (!pending) return;
-    result.push({ ...pending, data: { ...pending.data, text: textParts.join('') } });
+    const joined = textParts.join('');
+    result.push({ ...pending, data: { ...pending.data, text: transformText ? transformText(joined) : joined } });
     pending = undefined;
     textParts = [];
   };
@@ -113,24 +129,32 @@ function mergeStreamingSegments(
     };
     const role = event.data.role ?? 'assistant';
     const isAssistantText = event.type === 'text' && role !== 'user';
-    const textValue = typeof event.data.text === 'string' ? event.data.text : undefined;
-    const mergeable = textValue !== undefined
+    const rawTextValue = typeof event.data.text === 'string' ? event.data.text : undefined;
+    const hasExtraMeta = hasExtraStreamingMetadata(event.data);
+    const mergeable = rawTextValue !== undefined
+      && !hasExtraMeta
       && (
         event.type === 'thinking'
         || (
           mergeText
           && isAssistantText
-          && (!preserveStandaloneAssistantText || !isStandaloneAssistantText(textValue))
+          && (!preserveStandaloneAssistantText || !isStandaloneAssistantText(rawTextValue))
         )
       );
     if (mergeable) {
       if (pending && (pending.type !== event.type || (pending.data.role ?? 'assistant') !== role)) flush();
       if (!pending) pending = event;
       else { pending.sequence = event.sequence; pending.timestamp = event.timestamp; }
-      textParts.push(textValue);
+      // 逐片先做 transformText（如分享脱敏），防止相邻无换行分片拼接破坏行首锚点（如 `^\[文件\]`）。
+      textParts.push(transformText ? transformText(rawTextValue) : rawTextValue);
     } else {
       flush();
-      result.push(event);
+      if (transformText && rawTextValue !== undefined) {
+        const transformed = transformText(rawTextValue);
+        result.push(transformed === rawTextValue ? event : { ...event, data: { ...event.data, text: transformed } });
+      } else {
+        result.push(event);
+      }
     }
   }
   flush();
@@ -577,27 +601,35 @@ export function createRepositories(filename: string, options: { nativeFallback?:
       // 逐行迭代原始事件。全量回放（SSE 重放、CLI 导出）走它：内存占用与历史长度解耦，
       // 实测 145 万行 / 235 MB 的会话不再需要在服务端整体物化。
       iterate(sessionId, afterSequence = 0) { return parseEvents(iterateEvents(sqlite, sessionId, afterSequence)); },
-      async listCompacted(sessionId, afterSequence = 0) {
+      async listCompacted(sessionId, afterSequence = 0, options) {
         // 历史会话可能含百万条几字长的 thinking delta。逐行迭代并合并连续片段，
         // 避免先把完整结果放进内存，再序列化几百 MB 给浏览器。
-        return mergeStreamingSegments(iterateEvents(sqlite, sessionId, afterSequence), false);
+        return mergeStreamingSegments(iterateEvents(sqlite, sessionId, afterSequence), false, undefined, {
+          ...(options?.transformText ? { transformText: options.transformText } : {})
+        });
       },
-      async listCompactedTimeline(sessionId, afterSequence = 0) {
+      async listCompactedTimeline(sessionId, afterSequence = 0, options) {
         // 主时间线紧凑读：同时合并连续 thinking 与连续 assistant text 分片，且跳过 raw 原始信封，
-        // 在保留全部语义（用户锚点、警告、流错误均不跨界合并）的前提下将载荷压缩一个量级。
+        // 在保留全部语义（用户锚点、警告、流错误与扩展元数据均不跨界合并）的前提下将载荷压缩一个量级。
         return mergeStreamingSegments(iterateTimelineEvents(sqlite, sessionId, afterSequence), true, undefined, {
           includeRaw: false,
-          preserveStandaloneAssistantText: true
+          preserveStandaloneAssistantText: true,
+          ...(options?.transformText ? { transformText: options.transformText } : {})
         });
       },
       async listTurnsIndex(sessionId) {
         return sessionTurnsStore.listTurnsIndex(sessionId);
       },
-      async getTurnsPreview(sessionId, turnIds) {
-        return sessionTurnsStore.getTurnsPreview(sessionId, turnIds);
+      async getTurnsPreview(sessionId, turnIds, options) {
+        return sessionTurnsStore.getTurnsPreview(sessionId, turnIds, options);
       },
-      async listTimelinePage(sessionId, options: TimelinePageOptions): Promise<TimelineEventsPage> {
+      async listTimelinePage(sessionId, options: TimelinePageOptions, transformOptions): Promise<TimelineEventsPage> {
         const win = sessionTurnsStore.resolveTimelinePageWindow(sessionId, options);
+        const mergeOpts = {
+          includeRaw: false,
+          preserveStandaloneAssistantText: true,
+          ...(transformOptions?.transformText ? { transformText: transformOptions.transformText } : {})
+        };
         if (win.totalEvents === 0 || win.turnNotFound) {
           return {
             events: [],
@@ -613,44 +645,57 @@ export function createRepositories(filename: string, options: { nativeFallback?:
 
         let compacted: AgentEvent[];
         let hasMoreBefore = win.hasMoreBefore;
-        const hasMoreAfter = win.hasMoreAfter;
+        let hasMoreAfter = win.hasMoreAfter;
         let oldestSequence: number | null = null;
         let newestSequence: number | null = null;
 
         if (win.noTurnsFallback) {
           const before = options.before;
-          const remaining = before === undefined
-            ? win.totalEvents
-            : (sqlite.prepare('SELECT count(*) AS total FROM events WHERE session_id = ? AND sequence < ?').get(sessionId, before) as { total: number }).total;
-          if (remaining > FALLBACK_TIMELINE_TAIL_ROWS) {
-            const rawSlice = (before === undefined
-              ? sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? ORDER BY sequence DESC LIMIT ?')
-                  .all(sessionId, FALLBACK_TIMELINE_TAIL_ROWS)
-              : sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? AND sequence < ? ORDER BY sequence DESC LIMIT ?')
-                  .all(sessionId, before, FALLBACK_TIMELINE_TAIL_ROWS)
-            ) as EventRow[];
-            rawSlice.reverse();
-            hasMoreBefore = rawSlice.length > 0 && remaining > rawSlice.length;
+          const after = options.after;
+          if (after !== undefined) {
+            const afterSeq = Math.max(0, Math.trunc(after));
+            const remainingAfter = (
+              sqlite.prepare('SELECT count(*) AS total FROM events WHERE session_id = ? AND sequence > ?')
+                .get(sessionId, afterSeq) as { total: number }
+            ).total;
+            const rawSlice = sqlite.prepare(
+              'SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? AND sequence > ? ORDER BY sequence ASC LIMIT ?'
+            ).all(sessionId, afterSeq, FALLBACK_TIMELINE_TAIL_ROWS) as EventRow[];
+            hasMoreBefore = afterSeq > 0;
+            hasMoreAfter = rawSlice.length > 0 && remainingAfter > rawSlice.length;
             oldestSequence = rawSlice[0]?.sequence ?? null;
             newestSequence = rawSlice[rawSlice.length - 1]?.sequence ?? null;
-            compacted = mergeStreamingSegments(rawSlice, true, undefined, {
-              includeRaw: false,
-              preserveStandaloneAssistantText: true
-            });
+            compacted = mergeStreamingSegments(rawSlice, true, undefined, mergeOpts);
           } else {
-            const rows = (before === undefined
-              ? sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? ORDER BY sequence')
-                  .iterate(sessionId)
-              : sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? AND sequence < ? ORDER BY sequence')
-                  .iterate(sessionId, before)
-            ) as Iterable<EventRow>;
-            compacted = mergeStreamingSegments(rows, true, undefined, {
-              includeRaw: false,
-              preserveStandaloneAssistantText: true
-            });
-            hasMoreBefore = false;
-            oldestSequence = compacted[0]?.sequence ?? null;
-            newestSequence = compacted[compacted.length - 1]?.sequence ?? null;
+            const remaining = before === undefined
+              ? win.totalEvents
+              : (sqlite.prepare('SELECT count(*) AS total FROM events WHERE session_id = ? AND sequence < ?').get(sessionId, before) as { total: number }).total;
+            if (remaining > FALLBACK_TIMELINE_TAIL_ROWS) {
+              const rawSlice = (before === undefined
+                ? sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? ORDER BY sequence DESC LIMIT ?')
+                    .all(sessionId, FALLBACK_TIMELINE_TAIL_ROWS)
+                : sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? AND sequence < ? ORDER BY sequence DESC LIMIT ?')
+                    .all(sessionId, before, FALLBACK_TIMELINE_TAIL_ROWS)
+              ) as EventRow[];
+              rawSlice.reverse();
+              hasMoreBefore = rawSlice.length > 0 && remaining > rawSlice.length;
+              hasMoreAfter = before !== undefined && before <= win.latestSequence;
+              oldestSequence = rawSlice[0]?.sequence ?? null;
+              newestSequence = rawSlice[rawSlice.length - 1]?.sequence ?? null;
+              compacted = mergeStreamingSegments(rawSlice, true, undefined, mergeOpts);
+            } else {
+              const rows = (before === undefined
+                ? sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? ORDER BY sequence')
+                    .iterate(sessionId)
+                : sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? AND sequence < ? ORDER BY sequence')
+                    .iterate(sessionId, before)
+              ) as Iterable<EventRow>;
+              compacted = mergeStreamingSegments(rows, true, undefined, mergeOpts);
+              hasMoreBefore = false;
+              hasMoreAfter = before !== undefined && before <= win.latestSequence;
+              oldestSequence = compacted[0]?.sequence ?? null;
+              newestSequence = compacted[compacted.length - 1]?.sequence ?? null;
+            }
           }
         } else {
           const startSeq = win.startSequence ?? 1;
@@ -660,10 +705,7 @@ export function createRepositories(filename: string, options: { nativeFallback?:
             : sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? AND sequence >= ? AND sequence < ? ORDER BY sequence')
                 .iterate(sessionId, startSeq, win.endSequenceExclusive)
           ) as Iterable<EventRow>;
-          compacted = mergeStreamingSegments(rows, true, undefined, {
-            includeRaw: false,
-            preserveStandaloneAssistantText: true
-          });
+          compacted = mergeStreamingSegments(rows, true, undefined, mergeOpts);
           oldestSequence = hasMoreBefore ? startSeq : (compacted[0]?.sequence ?? startSeq);
           newestSequence = compacted.length > 0
             ? compacted[compacted.length - 1]!.sequence
@@ -719,14 +761,16 @@ export function createRepositories(filename: string, options: { nativeFallback?:
           ...(win.anchorSequence !== undefined ? { anchorSequence: win.anchorSequence } : {})
         };
       },
-      async listCompactedRange(sessionId, { after, before, limit, maxBytes }) {
+      async listCompactedRange(sessionId, { after, before, limit, maxBytes, transformText }) {
         // 按轮取事件：范围两端都是排他的（after 是上一轮锚点/本轮锚点，before 是下一轮锚点），
         // 且入参带 limit —— 单轮过程最多上万条分片，不设上限同样能拖垮服务端。
         const rows = sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data, raw FROM events WHERE session_id = ? AND sequence > ? AND sequence < ? ORDER BY sequence LIMIT ?')
           .iterate(sessionId, after, before, limit) as Iterable<EventRow>;
         // 这里连 text 一起合并（主时间线不合并，由客户端折）：调用方要的是「这一轮发生了什么」，
         // 拿一堆半句话的正文分片没法看。
-        return mergeStreamingSegments(rows, true, maxBytes);
+        return mergeStreamingSegments(rows, true, maxBytes, {
+          ...(transformText ? { transformText } : {})
+        });
       },
       // 原始事件（不合并）的范围读，两端排他，**不带行数与字节上限**：终态判定必须看全一整轮，
       // 截断会把「有最终输出」误判成没有最终输出。范围由锚点图或锚点序号给出，上界是确定的，

@@ -996,22 +996,31 @@ html[data-theme="dark"] .ui-annotation-preview {
   }
 }
 
-/* 独立历史跳窗落地时的柔和高亮提示：严格使用主题 --accent 变量，不裁剪列表序号。 */
+/* 独立历史跳窗落地时的柔和高亮提示：严格使用主题 --accent 变量，用脱离文档流的 ::before 伪元素绘制，
+   绝不覆写 TimelineTurn 的 mb-10（消除 46px 纵向布局抖动）且不裁剪列表序号。 */
 @keyframes ui-turn-jump-flash-fade {
   0%, 35% {
-    background-color: rgb(var(--accent) / 0.06);
-    box-shadow: inset 3px 0 0 rgb(var(--accent) / 0.6);
+    opacity: 1;
   }
   100% {
-    background-color: transparent;
-    box-shadow: inset 3px 0 0 transparent;
+    opacity: 0;
   }
 }
-.ui-turn-jump-flash {
+.ui-turn-jump-flash::before {
+  content: '';
+  position: absolute;
+  inset: -6px -10px -6px -12px;
   border-radius: 12px;
-  padding: 6px 10px 6px 12px;
-  margin: -6px -10px -6px -12px;
+  pointer-events: none;
+  background-color: rgb(var(--accent) / 0.06);
+  box-shadow: inset 3px 0 0 rgb(var(--accent) / 0.6);
   animation: ui-turn-jump-flash-fade 1350ms cubic-bezier(.2, 0, 0, 1) forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-turn-jump-flash::before {
+    animation: none !important;
+    opacity: 0.75;
+  }
 }
 
 /* 隐藏滚动条但保留滚轮与编程平滑滚动（用于左侧轮次刻度轨道）。 */

@@ -4,8 +4,8 @@
  * Benchmarks realistic multi-turn conversations (500 / 2,000 / 5,000 / 15,000 events)
  * using an isolated in-memory SQLite database — never touches any user/daemon state.
  *
- * Usage:
- *   pnpm exec vitest run scripts/bench-long-conversation.test.ts
+ * Usage (on-demand only; excluded from default `pnpm test` runs):
+ *   pnpm exec vitest run --include 'apps/web/bench/long-conversation.bench.ts' apps/web/bench/long-conversation.bench.ts
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

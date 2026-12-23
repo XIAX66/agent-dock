@@ -2,10 +2,90 @@ import { useEffect } from 'react';
 import { useMemoizedFn } from 'ahooks';
 import type { QueryClient } from '@tanstack/react-query';
 import type { DockEvent, TaskRecoveryRecord } from './api';
-import { mergeEventBatch } from './event-buffer';
+import { mergeEventBatch, prunePendingEvents } from './event-buffer';
 import { trackExternalEventSource } from './global-event-stream';
 import { buildSessionStreamUrl, getSessionNodeId } from './nodes/node-routing';
 import { createVisibilitySuspendController } from './visibility-suspend';
+
+type SnapshotAppliedListener = (upToSequence: number) => void;
+const snapshotAppliedListeners = new Map<string, Set<SnapshotAppliedListener>>();
+
+function registerSnapshotAppliedListener(sessionId: string, listener: SnapshotAppliedListener): () => void {
+  let set = snapshotAppliedListeners.get(sessionId);
+  if (!set) {
+    set = new Set();
+    snapshotAppliedListeners.set(sessionId, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = snapshotAppliedListeners.get(sessionId);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) snapshotAppliedListeners.delete(sessionId);
+  };
+}
+
+/**
+ * 通知所有监听该会话的 SSE 缓冲队列：服务端权威快照已覆盖至 `upToSequence`。
+ * 队列会立刻丢弃 `pending` 中 `sequence <= upToSequence` 的未 flush 逐片事件，并抬高水位，
+ * 避免 `compact=timeline` 合并后的正文被下一帧 rAF 的末片 SSE 分片覆写丢字或重复。
+ */
+export function notifyEventSnapshotApplied(sessionId: string, upToSequence: number): void {
+  if (!sessionId || !Number.isFinite(upToSequence) || upToSequence <= 0) return;
+  const listeners = snapshotAppliedListeners.get(sessionId);
+  if (!listeners?.size) return;
+  for (const listener of listeners) {
+    listener(upToSequence);
+  }
+}
+
+/**
+ * 独立的 SSE 事件帧缓冲队列（纯状态机，可脱离 DOM/EventSource 单元测试）：
+ * 追踪 `snapshotFloor` 并在权威快照写入时同步裁剪 `pending[]` 中已过期的未 flush 分片。
+ */
+export function createBufferedEventQueue(options: {
+  initialLastSequence?: number;
+  onFlush(batch: DockEvent[]): void;
+}) {
+  let lastSequence = options.initialLastSequence ?? 0;
+  let snapshotFloor = 0;
+  let pending: DockEvent[] = [];
+
+  return {
+    getLastSequence: () => lastSequence,
+    getSnapshotFloor: () => snapshotFloor,
+    getPendingCount: () => pending.length,
+    advanceLastSequence(sequence: number) {
+      if (Number.isFinite(sequence) && sequence > lastSequence) {
+        lastSequence = sequence;
+      }
+    },
+    applySnapshotFloor(upToSequence: number) {
+      if (!Number.isFinite(upToSequence) || upToSequence <= 0) return;
+      if (upToSequence > snapshotFloor) snapshotFloor = upToSequence;
+      if (upToSequence > lastSequence) lastSequence = upToSequence;
+      pending = prunePendingEvents(pending, snapshotFloor);
+    },
+    enqueue(event: DockEvent): boolean {
+      const seq = event.sequence;
+      if (typeof seq === 'number' && seq > lastSequence) {
+        lastSequence = seq;
+      }
+      // 已被最新服务端权威快照覆盖的旧分片不再入队，避免下一帧 flush 把合并后的整段正文覆写成末片。
+      if (typeof seq === 'number' && seq <= snapshotFloor) {
+        return false;
+      }
+      pending.push(event);
+      return true;
+    },
+    flush() {
+      if (!pending.length) return;
+      const batch = pending;
+      pending = [];
+      options.onFlush(batch);
+    }
+  };
+}
 
 /**
  * 把 EventSource 的 open 回调折成「只在重连时通知」：第一次 open 是正常建连，
@@ -75,33 +155,35 @@ export function useBufferedEventStream(options: {
     if (!sessionId || !enabled || typeof EventSource === 'undefined') return;
     const queryKey = ['events', sessionId];
     const cached = queryClient.getQueryData<DockEvent[]>(queryKey) ?? [];
-    let lastSequence = cached.reduce((sequence, event) => Math.max(sequence, event.sequence), 0);
+    const initialLastSequence = cached.reduce((sequence, event) => Math.max(sequence, event.sequence), 0);
     let stream: EventSource | null = null;
     let disposed = false;
     let denied = false;
 
-    let pending: DockEvent[] = [];
     let frame = 0;
+    const queue = createBufferedEventQueue({
+      initialLastSequence,
+      onFlush: batch => {
+        // 用 updater 形式读最新值，不缓存快照：这样即便 refetch 刚写过缓存，
+        // 这一批也能正确合并，不会把 refetch 的结果覆盖掉。
+        queryClient.setQueryData<DockEvent[]>(queryKey, current => mergeEventBatch(current ?? [], batch));
+      }
+    });
     const flush = () => {
       frame = 0;
-      if (!pending.length) return;
-      const batch = pending;
-      pending = [];
-      // 用 updater 形式读最新值，不缓存快照：这样即便 refetch 刚写过缓存，
-      // 这一批也能正确合并，不会把 refetch 的结果覆盖掉。
-      queryClient.setQueryData<DockEvent[]>(queryKey, current => mergeEventBatch(current ?? [], batch));
+      queue.flush();
     };
+    const unregisterSnapshotListener = registerSnapshotAppliedListener(sessionId, upToSequence => {
+      queue.applySnapshotFloor(upToSequence);
+    });
 
     const receive = (message: MessageEvent<string>) => {
       if (typeof message.data !== 'string' || !message.data) return;
       let event: DockEvent;
       try { event = JSON.parse(message.data) as DockEvent; }
       catch { return; }
-      if (typeof event.sequence === 'number' && event.sequence > lastSequence) {
-        lastSequence = event.sequence;
-      }
-      pending.push(event);
-      if (!frame) frame = requestAnimationFrame(flush);
+      const enqueued = queue.enqueue(event);
+      if (enqueued && !frame) frame = requestAnimationFrame(flush);
       sidecar(event);
     };
 
@@ -149,11 +231,11 @@ export function useBufferedEventStream(options: {
       if (disposed || denied || stream) return;
       const latestCached = queryClient.getQueryData<DockEvent[]>(queryKey) ?? [];
       for (const event of latestCached) {
-        if (typeof event.sequence === 'number' && event.sequence > lastSequence) {
-          lastSequence = event.sequence;
+        if (typeof event.sequence === 'number') {
+          queue.advanceLastSequence(event.sequence);
         }
       }
-      const nextStream = new EventSource(buildSessionStreamUrl(sessionId, lastSequence, effectiveNodeId));
+      const nextStream = new EventSource(buildSessionStreamUrl(sessionId, queue.getLastSequence(), effectiveNodeId));
       stream = nextStream;
       trackExternalEventSource('session', 1);
       activeOnOpen = createReconnectNotifier(reconnect);
@@ -192,6 +274,7 @@ export function useBufferedEventStream(options: {
 
     return () => {
       disposed = true;
+      unregisterSnapshotListener();
       visibility.dispose();
       window.removeEventListener('agentdock:web-access-denied', closeOnDenied);
       if (frame) cancelAnimationFrame(frame);

@@ -1,13 +1,36 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@agent-dock/agent-dock-storage';
 import { buildApp } from './app.js';
 
+vi.mock('node:os', async () => {
+  const actual = await vi.importActual<typeof import('node:os')>('node:os');
+  return {
+    ...actual,
+    // 严格隔离用户主目录，防止 buildApp 启动清理扫描或删除开发者真实的 ~/.agentdock/uploads。
+    homedir: vi.fn(() => actual.homedir())
+  };
+});
+
 const apps: Array<{ close(): Promise<void> }> = [];
 const reposToClose: Array<{ close(): void }> = [];
+const tempHomes: string[] = [];
+
+beforeEach(() => {
+  const isolatedHome = mkdtempSync(join(tmpdir(), 'agent-dock-timeline-api-home-'));
+  tempHomes.push(isolatedHome);
+  vi.mocked(homedir).mockReturnValue(isolatedHome);
+});
 
 afterEach(async () => {
   await Promise.all(apps.splice(0).map(app => app.close()));
   for (const repo of reposToClose.splice(0)) repo.close();
+  while (tempHomes.length) {
+    rmSync(tempHomes.pop()!, { recursive: true, force: true });
+  }
+  vi.mocked(homedir).mockReset();
 });
 
 describe('GET /api/sessions/:id/events compact=timeline & tailTurns API', () => {
@@ -52,9 +75,9 @@ describe('GET /api/sessions/:id/events compact=timeline & tailTurns API', () => 
     }
 
     const runtime = {
-      getCompactedEvents: (id: string, after = 0) => repos.events.listCompacted(id, after),
-      getCompactedTimelineEvents: (id: string, after = 0) => repos.events.listCompactedTimeline!(id, after),
-      getTimelineEventsPage: (id: string, opts: { tailTurns: number; before?: number }) => repos.events.listTimelinePage!(id, opts),
+      getCompactedEvents: (id: string, after = 0, opts?: any) => repos.events.listCompacted(id, after, opts),
+      getCompactedTimelineEvents: (id: string, after = 0, opts?: any) => repos.events.listCompactedTimeline!(id, after, opts),
+      getTimelineEventsPage: (id: string, opts: { tailTurns: number; before?: number }, transformOpts?: any) => repos.events.listTimelinePage!(id, opts, transformOpts),
       getRecentEvents: (id: string, limit: number, before?: number) => repos.events.listRecent(id, limit, before),
       getEventPage: (id: string, after: number, limit: number) => repos.events.listPage(id, { after, limit }),
       maxEventSequence: (id: string) => repos.events.maxSequence(id)
@@ -121,6 +144,17 @@ describe('GET /api/sessions/:id/events compact=timeline & tailTurns API', () => 
       url: `/api/sessions/${sessionId}/events?compact=timeline&tailTurns=10&before=0`
     });
     expect(badBefore.statusCode).toBe(400);
+
+    // Invalid after parameter on compact=timeline, compact=thinking, and raw streams -> 400
+    for (const badUrl of [
+      `/api/sessions/${sessionId}/events?compact=timeline&after=not-a-number`,
+      `/api/sessions/${sessionId}/events?compact=timeline&after=-1`,
+      `/api/sessions/${sessionId}/events?compact=thinking&after=1.5`,
+      `/api/sessions/${sessionId}/events?after=-2`
+    ]) {
+      const badAfter = await app.inject({ method: 'GET', url: badUrl });
+      expect(badAfter.statusCode).toBe(400);
+    }
   });
 
   it('serves turns-index, batched turns-preview, centered aroundTurn/aroundSeq jump windows, forward after paging, and share redaction', async () => {
@@ -172,11 +206,11 @@ describe('GET /api/sessions/:id/events compact=timeline & tailTurns API', () => 
 
     const runtime = {
       getSession: (id: string) => repos.sessions.get(id),
-      getCompactedEvents: (id: string, after = 0) => repos.events.listCompacted(id, after),
-      getCompactedTimelineEvents: (id: string, after = 0) => repos.events.listCompactedTimeline!(id, after),
-      getTimelineEventsPage: (id: string, opts: any) => repos.events.listTimelinePage!(id, opts),
+      getCompactedEvents: (id: string, after = 0, opts?: any) => repos.events.listCompacted(id, after, opts),
+      getCompactedTimelineEvents: (id: string, after = 0, opts?: any) => repos.events.listCompactedTimeline!(id, after, opts),
+      getTimelineEventsPage: (id: string, opts: any, transformOpts?: any) => repos.events.listTimelinePage!(id, opts, transformOpts),
       getTurnsIndex: (id: string) => repos.events.listTurnsIndex!(id),
-      getTurnsPreview: (id: string, turnIds: string[]) => repos.events.getTurnsPreview!(id, turnIds),
+      getTurnsPreview: (id: string, turnIds: string[], opts?: any) => repos.events.getTurnsPreview!(id, turnIds, opts),
       getRecentEvents: (id: string, limit: number, before?: number) => repos.events.listRecent(id, limit, before),
       getEventPage: (id: string, after: number, limit: number) => repos.events.listPage(id, { after, limit }),
       maxEventSequence: (id: string) => repos.events.maxSequence(id)
@@ -272,5 +306,110 @@ describe('GET /api/sessions/:id/events compact=timeline & tailTurns API', () => 
     expect(shareJump.statusCode).toBe(200);
     expect(shareJump.body).toContain('[文件] [redacted]');
     expect(shareJump.body).not.toContain('/Users/secret/private-3.txt');
+  });
+
+  it('redacts host file paths per chunk before merging assistant segments on share requests (MF-1)', async () => {
+    const repos = createRepositories(':memory:');
+    reposToClose.push(repos);
+
+    const sessionId = 'ses_share_chunk_redact';
+    const now = new Date().toISOString();
+    await repos.sessions.save({
+      id: sessionId,
+      agentId: 'codex',
+      state: 'completed',
+      cwd: '/tmp/secret-workspace',
+      permissionMode: 'full-trust',
+      runId: 'run_share_chunk',
+      createdAt: now,
+      updatedAt: now
+    });
+
+    await repos.events.append({
+      id: 'e1',
+      sessionId,
+      sequence: 1,
+      type: 'text',
+      timestamp: now,
+      data: { role: 'user', taskId: 't_redact', text: 'Inspect this file' }
+    });
+    // 两段相邻的无换行 assistant 片段：先拼再脱敏会让第二片行首 `^\[文件\]` 失效并泄漏宿主机路径
+    await repos.events.append({
+      id: 'e2',
+      sessionId,
+      sequence: 2,
+      type: 'text',
+      timestamp: now,
+      data: { role: 'assistant', text: 'See context: ' }
+    });
+    await repos.events.append({
+      id: 'e3',
+      sessionId,
+      sequence: 3,
+      type: 'text',
+      timestamp: now,
+      data: { role: 'assistant', text: '[文件] /Users/secret/leaked-path.pdf\nSummary done.' }
+    });
+
+    const runtime = {
+      getSession: (id: string) => repos.sessions.get(id),
+      getCompactedEvents: (id: string, after = 0, opts?: any) => repos.events.listCompacted(id, after, opts),
+      getCompactedTimelineEvents: (id: string, after = 0, opts?: any) => repos.events.listCompactedTimeline!(id, after, opts),
+      getTimelineEventsPage: (id: string, opts: any, transformOpts?: any) => repos.events.listTimelinePage!(id, opts, transformOpts),
+      getTurnsIndex: (id: string) => repos.events.listTurnsIndex!(id),
+      getTurnsPreview: (id: string, turnIds: string[], opts?: any) => repos.events.getTurnsPreview!(id, turnIds, opts),
+      getTurnEvents: (id: string, range: any) => repos.events.listCompactedRange(id, range),
+      getTurns: (id: string) => repos.events.listTurns(id),
+      getRecentEvents: (id: string, limit: number, before?: number) => repos.events.listRecent(id, limit, before),
+      getEventPage: (id: string, after: number, limit: number) => repos.events.listPage(id, { after, limit }),
+      maxEventSequence: (id: string) => repos.events.maxSequence(id)
+    } as any;
+
+    const shareApp = await buildApp(runtime, { lark: { env: {} } });
+    shareApp.addHook('preHandler', async request => {
+      (request as unknown as { webClaim?: { kind: string; sessionId: string } }).webClaim = { kind: 'session', sessionId };
+    });
+    apps.push(shareApp);
+
+    const timelinePageRes = await shareApp.inject({
+      method: 'GET',
+      url: `/api/sessions/${sessionId}/events?compact=timeline&tailTurns=5`
+    });
+    expect(timelinePageRes.statusCode).toBe(200);
+    expect(timelinePageRes.body).toContain('[文件] [redacted]');
+    expect(timelinePageRes.body).not.toContain('/Users/secret/leaked-path.pdf');
+
+    const aroundRes = await shareApp.inject({
+      method: 'GET',
+      url: `/api/sessions/${sessionId}/events?compact=timeline&aroundTurn=turn-t_redact&radiusTurns=1`
+    });
+    expect(aroundRes.statusCode).toBe(200);
+    expect(aroundRes.body).toContain('[文件] [redacted]');
+    expect(aroundRes.body).not.toContain('/Users/secret/leaked-path.pdf');
+
+    const incRes = await shareApp.inject({
+      method: 'GET',
+      url: `/api/sessions/${sessionId}/events?compact=timeline&after=0`
+    });
+    expect(incRes.statusCode).toBe(200);
+    expect(incRes.body).toContain('[文件] [redacted]');
+    expect(incRes.body).not.toContain('/Users/secret/leaked-path.pdf');
+
+    const previewRes = await shareApp.inject({
+      method: 'GET',
+      url: `/api/sessions/${sessionId}/turns-preview?turnIds=turn-t_redact`
+    });
+    expect(previewRes.statusCode).toBe(200);
+    const previewBody = previewRes.json() as { previews: Array<{ assistantText: string }> };
+    expect(previewBody.previews[0]?.assistantText).toContain('[文件] [redacted]');
+    expect(previewBody.previews[0]?.assistantText).not.toContain('/Users/secret/leaked-path.pdf');
+
+    const turnEventsRes = await shareApp.inject({
+      method: 'GET',
+      url: `/api/sessions/${sessionId}/turns/t_redact/events`
+    });
+    expect(turnEventsRes.statusCode).toBe(200);
+    expect(turnEventsRes.body).toContain('[文件] [redacted]');
+    expect(turnEventsRes.body).not.toContain('/Users/secret/leaked-path.pdf');
   });
 });

@@ -57,6 +57,9 @@ export interface TurnNavJumpTarget {
   inLoadedWindow: boolean;
 }
 
+/** `'handled'` 表示父级已切入独立跳窗并接管居中滚动与高亮，导航条无需再次滚到顶部（消除双重滚动打架）。 */
+export type TurnNavJumpOutcome = boolean | 'handled';
+
 export interface TurnNavRailProps {
   sessionId: string;
   turns: readonly TimelineTurn[];
@@ -77,7 +80,9 @@ export interface TurnNavRailProps {
   /** 目标轮次位于渐进渲染窗口之上尚未挂载时，触发按需展开后再滚动定位（v1 降级路径）。 */
   onEnsureTurnVisible?(turnId: string): boolean | Promise<boolean>;
   /** 点击任意轮次（含尚未加载进当前窗口的早期轮次）时的统一跳转回调。 */
-  onJumpToTurn?(target: TurnNavJumpTarget): boolean | Promise<boolean>;
+  onJumpToTurn?(target: TurnNavJumpTarget): TurnNavJumpOutcome | Promise<TurnNavJumpOutcome>;
+  /** 直接命中已挂载 DOM 选轮时通知父级取消可能仍在途的远程跳窗请求（MF-4）。 */
+  onCancelPendingJump?(): void;
   /** hover 尚未加载的刻度时按需批量拉取目标及相邻预览摘要。 */
   onLoadTurnPreviews?(turnIds: string[]): Promise<SessionTurnPreview[]>;
   onPauseFollowing(options?: { lockUntilUserScroll?: boolean }): void;
@@ -206,6 +211,7 @@ export const TurnNavRail = memo(function TurnNavRail({
   hidden = false,
   onEnsureTurnVisible,
   onJumpToTurn,
+  onCancelPendingJump,
   onLoadTurnPreviews,
   onPauseFollowing
 }: TurnNavRailProps) {
@@ -229,12 +235,19 @@ export const TurnNavRail = memo(function TurnNavRail({
   const [autoScrollDir, setAutoScrollDir] = useState<'up' | 'down' | null>(null);
   const [previewCacheVersion, setPreviewCacheVersion] = useState(0);
   const previewCacheRef = useRef<Map<string, SessionTurnPreview>>(new Map());
+  /** 仅记录已进入终态（completed/failed/interrupted）的预览，绝不永久固化 ongoing/waiting 轮次（SF-7）。 */
   const previewSettledRef = useRef<Set<string>>(new Set());
+  /** 记录非终态或空结果预览的最近拉取时间戳，短冷却期内避免连续 hover 重复请求，过期后允许刷新。 */
+  const previewNonTerminalFetchedAtRef = useRef<Map<string, number>>(new Map());
   const previewInFlightRef = useRef<Set<string>>(new Set());
   const previewThrottleTimerRef = useRef<number | null>(null);
   const previewPendingSeedsRef = useRef<string[]>([]);
   const previewSessionRef = useRef(sessionId);
   previewSessionRef.current = sessionId;
+  /** 标记鼠标按下刻度按钮到 click 之间的短暂窗口，阻止压缩模式下 onFocus 把滑轨精确选中的轮次覆写为桶代表轮（SF-3）。 */
+  const pointerClickingTickRef = useRef(false);
+  /** 导航条内部跳转代际计数器：拦截过期异步跳转回调的二次滚动（MF-4）。 */
+  const localJumpGenRef = useRef(0);
 
   const trackRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -317,7 +330,10 @@ export const TurnNavRail = memo(function TurnNavRail({
     turnOffsetsDirtyRef.current = true;
     previewCacheRef.current.clear();
     previewSettledRef.current.clear();
+    previewNonTerminalFetchedAtRef.current.clear();
     previewInFlightRef.current.clear();
+    pointerClickingTickRef.current = false;
+    localJumpGenRef.current += 1;
     if (previewThrottleTimerRef.current !== null) {
       window.clearTimeout(previewThrottleTimerRef.current);
       previewThrottleTimerRef.current = null;
@@ -381,16 +397,24 @@ export const TurnNavRail = memo(function TurnNavRail({
   const requestPreviewsForTurns = useCallback(
     (seedTurnIds: readonly string[]) => {
       if (!onLoadTurnPreviews || !turnsIndex || turnsIndex.turns.length === 0 || !seedTurnIds.length) return;
+      const nowMs = Date.now();
+      const NON_TERMINAL_COOLDOWN_MS = 3_000;
       const missing: string[] = [];
       const pushed = new Set<string>();
       const tryPush = (candidate: TurnNavItem | undefined) => {
         if (!candidate || missing.length >= MAX_TURN_PREVIEW_BATCH) return;
+        const cached = previewCacheRef.current.get(candidate.turnId);
+        const isTerminalCached = cached !== undefined
+          && (cached.status === 'completed' || cached.status === 'failed' || cached.status === 'interrupted');
+        const lastNonTerminalAt = previewNonTerminalFetchedAtRef.current.get(candidate.turnId);
+        const withinCooldown = lastNonTerminalAt !== undefined && nowMs - lastNonTerminalAt < NON_TERMINAL_COOLDOWN_MS;
         if (
-          candidate.previewLoaded
+          (candidate.previewLoaded && !cached)
+          || isTerminalCached
           || pushed.has(candidate.turnId)
-          || previewCacheRef.current.has(candidate.turnId)
           || previewSettledRef.current.has(candidate.turnId)
           || previewInFlightRef.current.has(candidate.turnId)
+          || withinCooldown
         ) {
           return;
         }
@@ -425,12 +449,25 @@ export const TurnNavRail = memo(function TurnNavRail({
       void onLoadTurnPreviews(missing)
         .then(previews => {
           if (previewSessionRef.current !== reqSessionId) return;
+          const settledAt = Date.now();
+          const returnedById = new Map(previews.map(p => [p.turnId, p]));
           for (const id of missing) {
             previewInFlightRef.current.delete(id);
-            previewSettledRef.current.add(id);
-          }
-          for (const preview of previews) {
-            previewCacheRef.current.set(preview.turnId, preview);
+            const preview = returnedById.get(id);
+            if (preview) {
+              previewCacheRef.current.set(preview.turnId, preview);
+              const isTerminal = preview.status === 'completed' || preview.status === 'failed' || preview.status === 'interrupted';
+              if (isTerminal) {
+                previewSettledRef.current.add(id);
+                previewNonTerminalFetchedAtRef.current.delete(id);
+              } else {
+                previewSettledRef.current.delete(id);
+                previewNonTerminalFetchedAtRef.current.set(id, settledAt);
+              }
+            } else {
+              // 服务端未返回该轮预览时不永久固化，短冷却后可重试
+              previewNonTerminalFetchedAtRef.current.set(id, settledAt);
+            }
           }
           setPreviewCacheVersion(v => v + 1);
         })
@@ -823,6 +860,7 @@ export const TurnNavRail = memo(function TurnNavRail({
     const resumedFollowing = isFollowing && !prevIsFollowingRef.current;
     prevIsFollowingRef.current = isFollowing;
     if (resumedFollowing) {
+      localJumpGenRef.current += 1;
       clearJumpCleanup();
       jumpLockRef.current = null;
       pinnedJumpRef.current = null;
@@ -865,6 +903,7 @@ export const TurnNavRail = memo(function TurnNavRail({
   // 组件卸载时清理定时器、监听与 rAF
   useEffect(
     () => () => {
+      localJumpGenRef.current += 1;
       cancelHoverDismiss();
       clearScrollFadeTimer();
       clearResizeMeasureTimer();
@@ -1081,9 +1120,12 @@ export const TurnNavRail = memo(function TurnNavRail({
 
       const container = containerRef.current;
       if (!container) return;
+      const myJumpGen = ++localJumpGenRef.current;
       const selector = `[data-timeline-turn="${escapeTurnSelectorValue(turnId)}"]`;
       const existingEl = container.querySelector<HTMLElement>(selector);
       if (existingEl) {
+        // 先取消父级可能仍在途的远程跳窗请求，防止旧远程请求返回后覆写当前 DOM 选轮（MF-4）。
+        onCancelPendingJump?.();
         scrollToMounted(existingEl);
         return;
       }
@@ -1098,10 +1140,18 @@ export const TurnNavRail = memo(function TurnNavRail({
             ...(itemMeta?.startSequence !== undefined ? { startSequence: itemMeta.startSequence } : {}),
             inLoadedWindow
           })
-        ).then(ok => {
-          if (!ok) return;
+        ).then(outcome => {
+          if (myJumpGen !== localJumpGenRef.current || !outcome) return;
+          // 远程独立跳窗已由父级 SessionPane 的 useLayoutEffect 接管居中滚动与柔光提示，
+          // 此处绝不再执行第二次 scrollToMounted 拽顶，彻底消除双重滚动打架（SF-1）。
+          if (outcome === 'handled') {
+            turnOffsetsDirtyRef.current = true;
+            return;
+          }
           requestAnimationFrame(() => {
+            if (myJumpGen !== localJumpGenRef.current) return;
             requestAnimationFrame(() => {
+              if (myJumpGen !== localJumpGenRef.current) return;
               const liveContainer = containerRef.current;
               if (!liveContainer) return;
               turnOffsetsDirtyRef.current = true;
@@ -1116,9 +1166,11 @@ export const TurnNavRail = memo(function TurnNavRail({
       onPauseFollowing({ lockUntilUserScroll: true });
       setActiveTurnId(turnId);
       void Promise.resolve(onEnsureTurnVisible(turnId)).then(ok => {
-        if (!ok) return;
+        if (myJumpGen !== localJumpGenRef.current || !ok) return;
         requestAnimationFrame(() => {
+          if (myJumpGen !== localJumpGenRef.current) return;
           requestAnimationFrame(() => {
+            if (myJumpGen !== localJumpGenRef.current) return;
             const liveContainer = containerRef.current;
             if (!liveContainer) return;
             turnOffsetsDirtyRef.current = true;
@@ -1128,7 +1180,7 @@ export const TurnNavRail = memo(function TurnNavRail({
         });
       });
     },
-    [containerRef, clearJumpCleanup, onPauseFollowing, onJumpToTurn, onEnsureTurnVisible, scheduleMeasure, items, loadedTurnIds]
+    [containerRef, clearJumpCleanup, onCancelPendingJump, onPauseFollowing, onJumpToTurn, onEnsureTurnVisible, scheduleMeasure, items, loadedTurnIds]
   );
 
   const rovingTickIndex = useMemo(() => {
@@ -1309,13 +1361,26 @@ export const TurnNavRail = memo(function TurnNavRail({
                     openHoverForButton(event.currentTarget, rep.turnId, 'tick', bucket);
                   }
                 }}
+                onMouseDown={() => {
+                  if (!compressedPlan.compressed) return;
+                  pointerClickingTickRef.current = true;
+                  const reset = () => {
+                    pointerClickingTickRef.current = false;
+                  };
+                  window.addEventListener('mouseup', reset, { once: true });
+                }}
                 onFocus={event => {
                   setFocusedTurnId(bucket.id);
+                  // 压缩刻度下鼠标按下导致的 focus 绝不能把滑轨精确选中的轮次覆写回桶代表轮（SF-3）。
+                  if (compressedPlan.compressed && pointerClickingTickRef.current) {
+                    return;
+                  }
                   openHoverForButton(event.currentTarget, rep.turnId, 'tick', bucket);
                 }}
                 onKeyDown={event => handleTickKeyDown(event, bucketIndex)}
                 onBlur={scheduleHoverDismiss}
                 onClick={() => {
+                  pointerClickingTickRef.current = false;
                   // 100% 所见即所得：压缩模式下浮窗展示的是哪一轮，点击就精准跳往哪一轮。
                   const targetTurnId =
                     compressedPlan.compressed && hoverState?.anchorKind === 'tick' && hoveredItem
@@ -1486,6 +1551,10 @@ export const TurnNavRail = memo(function TurnNavRail({
             }`}
           >
             {hoveredItem.previewLoading
+              || (hoveredItem.previewLoaded === false
+                && Boolean(onLoadTurnPreviews)
+                && !previewSettledRef.current.has(hoveredItem.turnId)
+                && !previewNonTerminalFetchedAtRef.current.has(hoveredItem.turnId))
               ? L('正在加载预览…', 'Loading preview…')
               : hoveredItem.assistantPreview || renderAssistantFallback(hoveredItem.status)}
           </div>

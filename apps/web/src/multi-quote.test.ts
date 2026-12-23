@@ -122,5 +122,19 @@ describe('多段引用构造器', () => {
       mentions: [{ id: 'ws_blank', title: '   ' }]
     }));
     expect(loadComposerContext('ses_4')).toEqual({ drafts: [], mentions: [] });
+
+    // 锚点中的 turnId 随草稿持久化无损保留，供长会话刷新后精准直跳定位（SF-5）
+    saveComposerContext('ses_5', [{
+      id: 'q_turn',
+      excerpt: 'Early turn excerpt',
+      reply: 'Check this',
+      anchor: { turnId: 'turn-task_3', messageKey: 'evt_7', occurrence: 0, kind: 'selection' }
+    }], []);
+    expect(loadComposerContext('ses_5').drafts[0]?.anchor).toEqual({
+      turnId: 'turn-task_3',
+      messageKey: 'evt_7',
+      occurrence: 0,
+      kind: 'selection'
+    });
   });
 });

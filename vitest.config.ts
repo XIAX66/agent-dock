@@ -17,6 +17,7 @@ export default defineConfig({
   },
   test: {
     include: ['packages/**/*.test.ts', 'apps/**/*.test.ts', 'tests/**/*.test.ts'],
+    exclude: ['**/node_modules/**', '**/dist/**', '**/bench/**'],
     testTimeout: 15_000,
     hookTimeout: 15_000
   }

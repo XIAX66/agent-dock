@@ -333,6 +333,7 @@ export function captureSelectionAnchor(
   if (!assistantRoot) return undefined;
   if (container && !container.contains(assistantRoot)) return undefined;
 
+  const turnId = assistantRoot.closest<HTMLElement>('[data-timeline-turn]')?.getAttribute('data-timeline-turn') ?? undefined;
   const messageKey = assistantRoot.closest<HTMLElement>(MESSAGE_KEY_SELECTOR)?.getAttribute('data-search-item-key') ?? undefined;
   const corpus = collectTextCorpus(assistantRoot);
   const matches = findCorpusMatches(corpus.combined, excerpt);
@@ -358,6 +359,7 @@ export function captureSelectionAnchor(
   const suffix = corpus.combined.slice(endPos, Math.min(corpus.combined.length, endPos + 24)).trimEnd();
 
   return {
+    ...(turnId ? { turnId } : {}),
     ...(messageKey ? { messageKey } : {}),
     occurrence,
     ...(prefix ? { prefix } : {}),
@@ -376,6 +378,7 @@ export function captureBlockAnchor(
   const assistantRoot = element.closest<HTMLElement>(ASSISTANT_OUTPUT_SELECTOR);
   if (!assistantRoot) return undefined;
 
+  const turnId = assistantRoot.closest<HTMLElement>('[data-timeline-turn]')?.getAttribute('data-timeline-turn') ?? undefined;
   const messageKey = assistantRoot.closest<HTMLElement>(MESSAGE_KEY_SELECTOR)?.getAttribute('data-search-item-key') ?? undefined;
   const corpus = collectTextCorpus(assistantRoot);
   const matches = findCorpusMatches(corpus.combined, excerpt);
@@ -405,6 +408,7 @@ export function captureBlockAnchor(
     : '';
 
   return {
+    ...(turnId ? { turnId } : {}),
     ...(messageKey ? { messageKey } : {}),
     occurrence,
     ...(prefix ? { prefix } : {}),

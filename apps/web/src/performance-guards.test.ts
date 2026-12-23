@@ -137,9 +137,14 @@ describe('Frontend render stability & performance guards', () => {
     expect(sessionPaneSrc).toContain('api.turnsIndex(');
     expect(sessionPaneSrc).toContain('aroundTurn: target.turnId');
     expect(sessionPaneSrc).toContain('detached-back-to-latest-btn');
-    expect(sessionPaneSrc).toContain('sliceVisibleTurns(liveTimelineTurns, visibleTurnCount)');
+    expect(sessionPaneSrc).toContain('sliceVisibleTurns(liveTimelineTurns, effectiveVisibleTurnCount)');
+    expect(sessionPaneSrc).toContain('createJumpRequestController()');
+    expect(sessionPaneSrc).toContain('notifyEventSnapshotApplied(');
+    expect(sessionPaneSrc).toContain('resolvePreservedVisibleTurnCount(');
+    expect(sessionPaneSrc).toContain('mergeLoadedTurnsForNav(');
     expect(sessionPaneSrc).toContain('onEnsureTurnVisible={ensureTurnVisible}');
     expect(sessionPaneSrc).toContain('onJumpToTurn={jumpToTurn}');
+    expect(sessionPaneSrc).toContain('onCancelPendingJump={cancelPendingJump}');
 
     const timelineSrc = readFileSync(join(sourceDir, 'timeline.ts'), 'utf8');
     expect(timelineSrc).toContain('const tasksById = new Map<string, Task>()');

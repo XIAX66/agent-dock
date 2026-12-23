@@ -1,5 +1,8 @@
+import type { SessionTurnIndexEntry, SessionTurnsIndex } from '@agent-dock/agent-dock-shared';
 import type { DockEvent, Task } from './api';
+import type { QuoteDraft } from './multi-quote';
 import type { TimelineTurn } from './timeline';
+import { isNavigableTurnOrigin } from './turn-nav-model';
 
 /** 首屏向服务端请求的尾部轮次数：覆盖绝大多数日常会话，超长会话则按需向前分页。 */
 export const INITIAL_SERVER_TAIL_TURNS = 30;
@@ -35,6 +38,8 @@ export interface DetachedHistoryWindow {
   anchorSequence?: number;
   loadingDirection: 'before' | 'after' | null;
   jumpEpoch: number;
+  /** 为 true 时跳过跳窗自动居中锚点滚动，交由调用方（如决策收件箱卡片定位或批注定位）直接滚到精确子元素。 */
+  suppressAnchorScroll?: boolean;
 }
 
 export interface VisibleTurnsWindow<T = TimelineTurn> {
@@ -198,4 +203,208 @@ export function filterTasksForEventsWindow(
   }
   if (!referenced.size) return [];
   return tasks.filter(task => referenced.has(task.id));
+}
+
+export interface JumpRequestController {
+  /** 开启一次新的远程跳窗请求：先递增代际并 abort 旧请求，返回当前代际与独立 AbortSignal。 */
+  begin(): { gen: number; signal: AbortSignal };
+  /** 取消一切在途远程跳窗请求并递增代际，供本地命中、DOM 直滚、退窗或切会话调用。 */
+  cancel(): number;
+  /** 校验该代际是否仍为最新一次用户意图（防止旧远程请求竞态覆写新选轮）。 */
+  isCurrent(gen: number): boolean;
+  /** 仅当仍指向本代际时清理内部 AbortController 引用。 */
+  clear(gen: number): void;
+  currentGen(): number;
+}
+
+/**
+ * 统一跳转代际与取消控制器（MF-4）：
+ * 任何本地跳转、DOM 直滚、退窗或新远程跳转都会先递增代际并 abort 旧请求，
+ * 提交远程跳窗前严格核验 `isCurrent(gen)`，彻底杜绝远程跳窗 A 覆写本地/DOM 选轮 B。
+ */
+export function createJumpRequestController(): JumpRequestController {
+  let generation = 0;
+  let activeController: AbortController | null = null;
+  let activeGen = 0;
+
+  const cancel = (): number => {
+    generation += 1;
+    if (activeController) {
+      activeController.abort();
+      activeController = null;
+    }
+    return generation;
+  };
+
+  return {
+    begin() {
+      const gen = cancel();
+      const ctl = new AbortController();
+      activeController = ctl;
+      activeGen = gen;
+      return { gen, signal: ctl.signal };
+    },
+    cancel,
+    isCurrent(gen: number) {
+      return gen === generation;
+    },
+    clear(gen: number) {
+      if (activeGen === gen) {
+        activeController = null;
+      }
+    },
+    currentGen() {
+      return generation;
+    }
+  };
+}
+
+/**
+ * 非跟随态阅读历史时，若底部有新轮次到达，根据当前已挂载首轮锚点自动扩展可见窗口，
+ * 防止 `sliceVisibleTurns` 从尾部截取把用户正在阅读的首轮瞬间卸载掉（SF-4）。
+ */
+export function resolvePreservedVisibleTurnCount(
+  turns: readonly Pick<TimelineTurn, 'turnId'>[],
+  requestedCount: number,
+  anchoredFirstTurnId: string | null | undefined
+): number {
+  if (!anchoredFirstTurnId) return requestedCount;
+  return expandVisibleCountForTurn(turns, requestedCount, anchoredFirstTurnId, 0);
+}
+
+/**
+ * 合并独立跳窗轮次与后台实时尾窗轮次供导航条与移动端选择器水合（SF-7）：
+ * - 非跳窗态直接复用 `liveTurns` 原引用，零额外分配；
+ * - 跳窗态按 `turnId` 去重合并（实时尾窗优先），确保尾窗实时轮次永不缺失且零重复预览请求。
+ */
+export function mergeLoadedTurnsForNav(
+  liveTurns: readonly TimelineTurn[],
+  detachedTurns: readonly TimelineTurn[]
+): readonly TimelineTurn[] {
+  if (!detachedTurns.length) return liveTurns;
+  if (!liveTurns.length) return detachedTurns;
+  const liveIds = new Set(liveTurns.map(turn => turn.turnId));
+  const combined: TimelineTurn[] = [];
+  for (const turn of detachedTurns) {
+    if (!liveIds.has(turn.turnId)) combined.push(turn);
+  }
+  for (const turn of liveTurns) {
+    combined.push(turn);
+  }
+  return combined;
+}
+
+/**
+ * 为决策收件箱卡片查找全量轮次索引中的目标轮次（SF-2）：
+ * - 优先按 `card.taskId`（匹配 `entry.taskId` 或 `turn-${card.taskId}`）精确匹配，不受维护/交接系统轮次偏移影响；
+ * - 仅当 taskId 未命中时，回退到过滤系统轮次后的 1-based `card.turnIndex`。
+ */
+export function findTurnIndexEntryForInboxCard(
+  turns: readonly SessionTurnIndexEntry[] | undefined,
+  card: { taskId?: string; turnIndex: number }
+): SessionTurnIndexEntry | undefined {
+  if (!turns?.length) return undefined;
+  const taskId = card.taskId?.trim();
+  if (taskId) {
+    const expectedTurnId = `turn-${taskId}`;
+    const byTask = turns.find(entry => entry.taskId === taskId || entry.turnId === expectedTurnId);
+    if (byTask) return byTask;
+  }
+  if (card.turnIndex > 0) {
+    const navigable = turns.filter(entry => isNavigableTurnOrigin(entry.origin));
+    return navigable[card.turnIndex - 1];
+  }
+  return undefined;
+}
+
+/**
+ * 在事件列表中反查批注所属轮次 ID（SF-5）：
+ * 兼容升级前未存 `anchor.turnId` 的持久化草稿，按 `messageKey`（事件 ID）或摘录片段匹配并回溯最近的 user 锚点。
+ */
+export function findTurnIdForQuoteInEvents(
+  events: readonly DockEvent[],
+  draft: Pick<QuoteDraft, 'excerpt' | 'anchor'>
+): string | undefined {
+  if (draft.anchor?.turnId) return draft.anchor.turnId;
+  if (!events.length) return undefined;
+  const messageKey = draft.anchor?.messageKey;
+  const normalizedExcerpt = draft.excerpt.replace(/\s+/g, ' ').trim();
+  const firstLine = normalizedExcerpt.split('\n').map(s => s.trim()).find(s => s.length >= 6) ?? normalizedExcerpt;
+
+  let currentTurnId: string | undefined;
+  let fallbackExcerptTurnId: string | undefined;
+  for (const event of events) {
+    const data = event.data as Record<string, unknown> | undefined;
+    if (event.type === 'text' && data?.role === 'user') {
+      const rawTaskId = typeof data.taskId === 'string' && data.taskId
+        ? data.taskId
+        : typeof data.steeredTaskId === 'string' && data.steeredTaskId
+          ? data.steeredTaskId
+          : undefined;
+      currentTurnId = `turn-${rawTaskId ?? event.id}`;
+    }
+    if (messageKey && event.id === messageKey && currentTurnId) {
+      return currentTurnId;
+    }
+    if (
+      !fallbackExcerptTurnId
+      && currentTurnId
+      && event.type === 'text'
+      && data?.role !== 'user'
+      && typeof data?.text === 'string'
+      && firstLine
+    ) {
+      const normalizedText = data.text.replace(/\s+/g, ' ');
+      if (normalizedText.includes(normalizedExcerpt) || (firstLine.length >= 6 && normalizedText.includes(firstLine))) {
+        fallbackExcerptTurnId = currentTurnId;
+      }
+    }
+  }
+  return fallbackExcerptTurnId;
+}
+
+/** 统计单页事件中包含多少个独立用户轮次锚点（同 taskId 连续用户事件去重，与服务端 session_turns 口径一致）。 */
+export function countUserTurnsInEvents(events: readonly DockEvent[]): number {
+  let count = 0;
+  let lastTaskId: string | null = null;
+  for (const event of events) {
+    if (event.type !== 'text') continue;
+    const data = event.data as Record<string, unknown> | undefined;
+    if (!data || data.role !== 'user') continue;
+    const rawTaskId = typeof data.taskId === 'string' && data.taskId
+      ? data.taskId
+      : typeof data.steeredTaskId === 'string' && data.steeredTaskId
+        ? data.steeredTaskId
+        : null;
+    if (rawTaskId && rawTaskId === lastTaskId) continue;
+    lastTaskId = rawTaskId;
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * 计算顶部「加载更早对话（还有 N 轮）」的精确剩余隐藏轮次：
+ * - 优先依据全量 `turnsIndex` 统计 `startSequence < olderOldestSequence` 的有效轮次数；
+ * - 无 `turnsIndex` 时使用分页响应时固化的 `olderUnloadedTurns` 不变量，避免底部 SSE 新轮到达后误减顶部未加载历史数。
+ */
+export function countRemainingHiddenTurns(input: {
+  localHiddenCount: number;
+  olderHasMore: boolean;
+  olderOldestSequence: number | null;
+  olderUnloadedTurns: number;
+  turnsIndex?: SessionTurnsIndex | null;
+}): number {
+  const local = Math.max(0, input.localHiddenCount);
+  if (!input.olderHasMore) return local;
+  if (input.turnsIndex?.turns.length && input.olderOldestSequence !== null) {
+    let earlierServerTurns = 0;
+    for (const entry of input.turnsIndex.turns) {
+      if (entry.startSequence < input.olderOldestSequence && isNavigableTurnOrigin(entry.origin)) {
+        earlierServerTurns += 1;
+      }
+    }
+    return local + earlierServerTurns;
+  }
+  return local + Math.max(0, input.olderUnloadedTurns);
 }

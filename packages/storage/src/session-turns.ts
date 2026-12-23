@@ -5,6 +5,7 @@ import {
   MAX_AROUND_RADIUS_TURNS,
   MAX_TURN_PREVIEW_BATCH,
   type AgentEvent,
+  type EventTextTransformOptions,
   type SessionTurnIndexEntry,
   type SessionTurnPreview,
   type SessionTurnPreviewStatus,
@@ -14,8 +15,9 @@ import {
 
 const MAX_PREVIEW_USER_CHARS = 2_000;
 const MAX_PREVIEW_ASSISTANT_CHARS = 1_200;
-const MAX_PREVIEW_TOOL_SCAN = 200;
+const MAX_PREVIEW_TOOL_SCAN = 400;
 const MAX_PREVIEW_TEXT_SCAN = 400;
+const MAX_PREVIEW_PERMISSION_SCAN = 100;
 
 const EDIT_TOOL_KEYWORDS = [
   'write_file',
@@ -128,7 +130,7 @@ function extractEditedPathsFromPatchText(patchText: string): string[] {
 }
 
 function isLikelyEditToolCall(data: Record<string, unknown>): boolean {
-  if (data.status === 'error' || data.status === 'failed') return false;
+  if (data.status === 'error' || data.status === 'failed' || data.isError === true) return false;
   const acpKind = typeof data.kind === 'string' ? data.kind.trim().toLowerCase() : '';
   if (acpKind === 'delete') return false;
   if (acpKind === 'edit') return true;
@@ -196,13 +198,19 @@ function extractEditedFileBasenamesFromToolData(data: Record<string, unknown>): 
   return basenames;
 }
 
-function mapTaskStatusToPreview(status: string | null | undefined, hasError: boolean, hasPendingPerm: boolean, isLastTurn: boolean): SessionTurnPreviewStatus {
-  if (hasPendingPerm) return 'waiting';
-  if (status === 'failed' || hasError) return 'failed';
+function mapTaskStatusToPreview(
+  status: string | null | undefined,
+  hasError: boolean,
+  hasPendingPerm: boolean
+): SessionTurnPreviewStatus {
+  // 已落终态（completed / failed / interrupted / cancelled）绝不被历史权限事件覆盖成 waiting。
+  if (status === 'failed') return 'failed';
   if (status === 'interrupted' || status === 'cancelled') return 'interrupted';
-  if (status === 'running' || status === 'queued') return 'ongoing';
   if (status === 'completed') return 'completed';
-  return isLastTurn ? 'completed' : 'completed';
+  if (hasPendingPerm) return 'waiting';
+  if (hasError) return 'failed';
+  if (status === 'running' || status === 'queued') return 'ongoing';
+  return 'completed';
 }
 
 export interface SessionTurnsStore {
@@ -215,7 +223,7 @@ export interface SessionTurnsStore {
   /** 返回该会话的全量轻量轮次索引（无数量截断）。 */
   listTurnsIndex(sessionId: string): SessionTurnsIndex;
   /** 按需批量查询指定 turnIds 的预览摘要（上限 MAX_TURN_PREVIEW_BATCH）。 */
-  getTurnsPreview(sessionId: string, turnIds: readonly string[]): SessionTurnPreview[];
+  getTurnsPreview(sessionId: string, turnIds: readonly string[], options?: EventTextTransformOptions): SessionTurnPreview[];
   /** 基于 session_turns 快速解析尾部分页 / 双向翻页 / 居中跳窗的精确 sequence 边界。 */
   resolveTimelinePageWindow(sessionId: string, options: TimelinePageOptions): ResolvedTimelineWindow;
 }
@@ -327,11 +335,11 @@ export function createSessionTurnsStore(sqlite: Database.Database): SessionTurns
     ORDER BY sequence ASC
     LIMIT ?
   `);
-  const stmtTurnToolCalls = sqlite.prepare(`
-    SELECT data
+  const stmtTurnToolEvents = sqlite.prepare(`
+    SELECT id, type, data
     FROM events
     WHERE session_id = ?
-      AND type = 'tool_call'
+      AND type IN ('tool_call', 'tool_result')
       AND sequence > ?
       AND sequence <= ?
     ORDER BY sequence ASC
@@ -340,9 +348,22 @@ export function createSessionTurnsStore(sqlite: Database.Database): SessionTurns
   const stmtTurnHasError = sqlite.prepare(
     "SELECT 1 AS hit FROM events WHERE session_id = ? AND type = 'error' AND sequence > ? AND sequence <= ? LIMIT 1"
   );
-  const stmtTurnHasPendingPerm = sqlite.prepare(
-    "SELECT 1 AS hit FROM events WHERE session_id = ? AND type = 'permission_request' AND sequence > ? AND sequence <= ? AND json_extract(data, '$.status') = 'pending' LIMIT 1"
+  const stmtTurnPermissionEvents = sqlite.prepare(`
+    SELECT id, data
+    FROM events
+    WHERE session_id = ?
+      AND type = 'permission_request'
+      AND sequence > ?
+      AND sequence <= ?
+    ORDER BY sequence ASC
+    LIMIT ?
+  `);
+  const hasPermissionRequestsTable = Boolean(
+    sqlite.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'permission_requests'").get()
   );
+  const stmtPermissionRowStatus = hasPermissionRequestsTable
+    ? sqlite.prepare('SELECT status FROM permission_requests WHERE id = ? LIMIT 1')
+    : null;
 
   const maintainOnAppend = (event: AgentEvent): void => {
     const state = stmtGetState.get(event.sessionId) as SessionTurnsStateRow | undefined;
@@ -506,7 +527,8 @@ export function createSessionTurnsStore(sqlite: Database.Database): SessionTurns
     };
   };
 
-  const getTurnsPreview = (sessionId: string, rawTurnIds: readonly string[]): SessionTurnPreview[] => {
+  const getTurnsPreview = (sessionId: string, rawTurnIds: readonly string[], options?: EventTextTransformOptions): SessionTurnPreview[] => {
+    const transformText = options?.transformText;
     const uniqueIds: string[] = [];
     const seen = new Set<string>();
     for (const id of rawTurnIds) {
@@ -536,7 +558,10 @@ export function createSessionTurnsStore(sqlite: Database.Database): SessionTurns
       if (anchorEvent) {
         try {
           const parsed = recordOf(JSON.parse(anchorEvent.data));
-          if (typeof parsed?.text === 'string') userText = clipChars(parsed.text, MAX_PREVIEW_USER_CHARS);
+          if (typeof parsed?.text === 'string') {
+            const rawUser = transformText ? transformText(parsed.text) : parsed.text;
+            userText = clipChars(rawUser, MAX_PREVIEW_USER_CHARS);
+          }
         } catch {
           // ignore malformed row
         }
@@ -548,18 +573,21 @@ export function createSessionTurnsStore(sqlite: Database.Database): SessionTurns
 
       let assistantText = '';
       if (task?.final_text?.trim()) {
-        assistantText = clipChars(task.final_text, MAX_PREVIEW_ASSISTANT_CHARS);
+        const safeFinal = transformText ? transformText(task.final_text) : task.final_text;
+        assistantText = clipChars(safeFinal, MAX_PREVIEW_ASSISTANT_CHARS);
       } else {
         const textRows = stmtTurnAssistantTexts.all(sessionId, row.start_sequence, endSequence, MAX_PREVIEW_TEXT_SCAN) as Array<{ sequence: number; data: string }>;
         if (textRows.length > 0) {
-          // 合并本轮连续 assistant text，优先取最后一段非空回复（与前端最终回复口径一致）。
+          // 按序号顺序合并本轮 assistant text 分片预览（最多累积 2 倍预览长度的文本）。
+          // 分享视图必须在合并前逐片脱敏，防止相邻无换行分片拼接破坏 `^\[文件\]` 行首锚点。
           const chunks: string[] = [];
           let totalLen = 0;
           for (const tr of textRows) {
             try {
               const parsed = recordOf(JSON.parse(tr.data));
-              const text = typeof parsed?.text === 'string' ? parsed.text : '';
-              if (!text) continue;
+              const rawText = typeof parsed?.text === 'string' ? parsed.text : '';
+              if (!rawText) continue;
+              const text = transformText ? transformText(rawText) : rawText;
               chunks.push(text);
               totalLen += text.length;
               if (totalLen >= MAX_PREVIEW_ASSISTANT_CHARS * 2) break;
@@ -567,31 +595,87 @@ export function createSessionTurnsStore(sqlite: Database.Database): SessionTurns
               // ignore
             }
           }
-          assistantText = clipChars(chunks.join('').trim(), MAX_PREVIEW_ASSISTANT_CHARS);
+          const joined = chunks.join('').trim();
+          const finalText = transformText ? transformText(joined) : joined;
+          assistantText = clipChars(finalText, MAX_PREVIEW_ASSISTANT_CHARS);
         }
       }
 
-      const toolRows = stmtTurnToolCalls.all(sessionId, row.start_sequence, endSequence, MAX_PREVIEW_TOOL_SCAN) as Array<{ data: string }>;
-      const editedFiles: string[] = [];
-      const seenFiles = new Set<string>();
+      // 按 tool_call / tool_result 的 data.id 聚合每条工具调用的最终状态，过滤掉最终失败/出错的写改工具。
+      const toolRows = stmtTurnToolEvents.all(sessionId, row.start_sequence, endSequence, MAX_PREVIEW_TOOL_SCAN) as Array<{ id: string; type: string; data: string }>;
+      const aggregatedTools = new Map<string, Record<string, unknown>>();
+      const toolOrder: string[] = [];
       for (const toolRow of toolRows) {
         try {
           const parsed = recordOf(JSON.parse(toolRow.data));
           if (!parsed) continue;
-          for (const base of extractEditedFileBasenamesFromToolData(parsed)) {
-            if (!seenFiles.has(base)) {
-              seenFiles.add(base);
-              editedFiles.push(base);
+          const toolKey = (typeof parsed.id === 'string' && parsed.id)
+            ? parsed.id
+            : (typeof parsed.toolCallId === 'string' && parsed.toolCallId)
+              ? parsed.toolCallId
+              : toolRow.id;
+          const prev = aggregatedTools.get(toolKey);
+          if (!prev) {
+            toolOrder.push(toolKey);
+            aggregatedTools.set(toolKey, { ...parsed });
+          } else {
+            const merged: Record<string, unknown> = { ...prev };
+            for (const [k, v] of Object.entries(parsed)) {
+              if (v !== undefined && v !== null) merged[k] = v;
             }
+            aggregatedTools.set(toolKey, merged);
           }
         } catch {
           // ignore
         }
       }
+      const editedFiles: string[] = [];
+      const seenFiles = new Set<string>();
+      for (const toolKey of toolOrder) {
+        const finalTool = aggregatedTools.get(toolKey);
+        if (!finalTool) continue;
+        for (const base of extractEditedFileBasenamesFromToolData(finalTool)) {
+          if (!seenFiles.has(base)) {
+            seenFiles.add(base);
+            editedFiles.push(base);
+          }
+        }
+      }
 
       const hasError = Boolean(stmtTurnHasError.get(sessionId, row.start_sequence, endSequence));
-      const hasPendingPerm = Boolean(stmtTurnHasPendingPerm.get(sessionId, row.start_sequence, endSequence));
-      const status = mapTaskStatusToPreview(task?.status, hasError, hasPendingPerm, row.turn_index === totalTurns);
+
+      // 按 data.id 聚合本轮 permission_request 的最终状态，并核查 permission_requests 表最新持久化状态：
+      // events 表是 append-only 日志，已批准/已拒绝的权限确认仍留有早期 pending 事件，绝不能据此误标 waiting。
+      const permRows = stmtTurnPermissionEvents.all(sessionId, row.start_sequence, endSequence, MAX_PREVIEW_PERMISSION_SCAN) as Array<{ id: string; data: string }>;
+      const permLatestStatus = new Map<string, { rawId?: string; status: string }>();
+      for (const permRow of permRows) {
+        try {
+          const parsed = recordOf(JSON.parse(permRow.data));
+          if (!parsed) continue;
+          const rawPermId = typeof parsed.id === 'string' && parsed.id ? parsed.id : undefined;
+          const permKey = rawPermId ?? permRow.id;
+          const statusVal = typeof parsed.status === 'string' ? parsed.status : 'pending';
+          permLatestStatus.set(permKey, { ...(rawPermId ? { rawId: rawPermId } : {}), status: statusVal });
+        } catch {
+          // ignore
+        }
+      }
+      let hasPendingPerm = false;
+      for (const entry of permLatestStatus.values()) {
+        let effectiveStatus = entry.status;
+        if (entry.rawId && stmtPermissionRowStatus) {
+          const persisted = stmtPermissionRowStatus.get(`${sessionId}:${entry.rawId}`) as { status: string } | undefined;
+          if (persisted?.status) {
+            effectiveStatus = persisted.status;
+          }
+        }
+        if (effectiveStatus === 'pending') {
+          hasPendingPerm = true;
+          break;
+        }
+      }
+
+      const status = mapTaskStatusToPreview(task?.status, hasError, hasPendingPerm);
 
       previews.push({
         turnId: row.turn_id,
@@ -680,20 +764,21 @@ export function createSessionTurnsStore(sqlite: Database.Database): SessionTurns
 
       const startTurnIdx = Math.max(1, anchor.turn_index - radius);
       const endTurnIdx = Math.min(totalTurns, anchor.turn_index + radius);
-      const startTurn = stmtGetTurnByIndex.get(sessionId, startTurnIdx) as SessionTurnRow;
+      const startTurn = stmtGetTurnByIndex.get(sessionId, startTurnIdx) as SessionTurnRow | undefined;
       const afterEndTurn = endTurnIdx < totalTurns
         ? (stmtGetTurnByIndex.get(sessionId, endTurnIdx + 1) as SessionTurnRow | undefined)
         : undefined;
 
       // 包含第 1 轮之前的前置系统事件（例如 commands 状态事件），保证跳转到会话开头时无遗漏。
-      const startSequence = startTurnIdx === 1 ? 1 : startTurn.start_sequence;
+      // 索引异常缺行时安全回退到锚点或序首，避免空引用崩溃。
+      const startSequence = startTurnIdx === 1 ? 1 : (startTurn?.start_sequence ?? anchor.start_sequence);
       const endSequenceExclusive = afterEndTurn ? afterEndTurn.start_sequence : null;
 
       return {
         startSequence,
         endSequenceExclusive,
-        hasMoreBefore: startTurnIdx > 1,
-        hasMoreAfter: endTurnIdx < totalTurns,
+        hasMoreBefore: startTurnIdx > 1 && Boolean(startTurn),
+        hasMoreAfter: endTurnIdx < totalTurns && Boolean(afterEndTurn),
         totalEvents,
         totalTurns,
         latestSequence,
@@ -779,16 +864,18 @@ export function createSessionTurnsStore(sqlite: Database.Database): SessionTurns
     // Mode 4: Default initial tail page (`tailTurns`, no cursor)
     if (totalTurns > clampedTurns) {
       const startTurnIdx = totalTurns - clampedTurns + 1;
-      const startTurn = stmtGetTurnByIndex.get(sessionId, startTurnIdx) as SessionTurnRow;
-      return {
-        startSequence: startTurn.start_sequence,
-        endSequenceExclusive: null,
-        hasMoreBefore: true,
-        hasMoreAfter: false,
-        totalEvents,
-        totalTurns,
-        latestSequence
-      };
+      const startTurn = stmtGetTurnByIndex.get(sessionId, startTurnIdx) as SessionTurnRow | undefined;
+      if (startTurn) {
+        return {
+          startSequence: startTurn.start_sequence,
+          endSequenceExclusive: null,
+          hasMoreBefore: true,
+          hasMoreAfter: false,
+          totalEvents,
+          totalTurns,
+          latestSequence
+        };
+      }
     }
 
     return {

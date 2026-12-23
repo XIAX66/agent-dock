@@ -79,3 +79,21 @@ export function replaceEventTail(live: DockEvent[], after: number, fresh: DockEv
   const newest = fresh.reduce((max, event) => Math.max(max, event.sequence), after);
   return mergeEventBatch([...live.filter(event => event.sequence <= after), ...fresh], live.filter(event => event.sequence > newest));
 }
+
+/**
+ * 清理 SSE 帧缓冲队列里已被服务端快照覆盖（`sequence <= upToSequence`）的未 flush 分片，
+ * 防止下一帧 rAF flush 时把逐 token 末片原地覆写到 `compact=timeline` 合并后的整段正文上，
+ * 造成重复或前文永久丢失。
+ */
+export function prunePendingEvents(pending: readonly DockEvent[], upToSequence: number): DockEvent[] {
+  if (!pending.length || upToSequence <= 0) return pending as DockEvent[];
+  let hasStale = false;
+  for (let i = 0; i < pending.length; i++) {
+    if (pending[i]!.sequence <= upToSequence) {
+      hasStale = true;
+      break;
+    }
+  }
+  if (!hasStale) return pending as DockEvent[];
+  return pending.filter(event => event.sequence > upToSequence);
+}

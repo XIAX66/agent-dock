@@ -601,6 +601,11 @@ export interface SessionTurnPreview {
   editedFiles: string[];
 }
 
+export interface EventTextTransformOptions {
+  /** 合并流式分片前对每段文本执行的预处理（如分享只读视图逐片脱敏，防止拼接破坏行首锚点）。 */
+  transformText?: (text: string) => string;
+}
+
 export interface TimelinePageOptions {
   tailTurns?: number;
   before?: number;
@@ -634,17 +639,17 @@ export interface EventRepository {
    * 一次性物化整段历史会把 daemon 拖到 OOM。同步迭代器：底层是 better-sqlite3。
    */
   iterate(sessionId: string, afterSequence?: number): Iterable<AgentEvent>;
-  listCompacted(sessionId: string, afterSequence?: number): Promise<AgentEvent[]>;
+  listCompacted(sessionId: string, afterSequence?: number, options?: EventTextTransformOptions): Promise<AgentEvent[]>;
   /** 主时间线增量合并读：合并连续 thinking 与连续 assistant text 分片，省略 raw 原始信封。 */
-  listCompactedTimeline?(sessionId: string, afterSequence?: number): Promise<AgentEvent[]>;
+  listCompactedTimeline?(sessionId: string, afterSequence?: number, options?: EventTextTransformOptions): Promise<AgentEvent[]>;
   /** 主时间线分页与居中跳窗读：支持尾部分页、before/after 双向翻页与 aroundTurn/aroundSeq 居中跳窗。 */
-  listTimelinePage?(sessionId: string, options: TimelinePageOptions): Promise<TimelineEventsPage>;
+  listTimelinePage?(sessionId: string, options: TimelinePageOptions, transformOptions?: EventTextTransformOptions): Promise<TimelineEventsPage>;
   /** 全量轻量轮次索引（基于旁挂表 `session_turns` 增量维护 + 懒回填）。 */
   listTurnsIndex?(sessionId: string): Promise<SessionTurnsIndex>;
   /** 批量按需查询指定 turnIds 的摘要预览（上限 MAX_TURN_PREVIEW_BATCH）。 */
-  getTurnsPreview?(sessionId: string, turnIds: string[]): Promise<SessionTurnPreview[]>;
+  getTurnsPreview?(sessionId: string, turnIds: string[], options?: EventTextTransformOptions): Promise<SessionTurnPreview[]>;
   /** 按序号区间取事件并合并连续分片（含正文），两端排他，且必须有 limit 与字节预算。 */
-  listCompactedRange(sessionId: string, range: { after: number; before: number; limit: number; maxBytes?: number }): Promise<AgentEvent[]>;
+  listCompactedRange(sessionId: string, range: { after: number; before: number; limit: number; maxBytes?: number; transformText?: (text: string) => string }): Promise<AgentEvent[]>;
   /**
    * 原始事件（不合并）的区间读，两端排他，**无行数与字节上限**。
    * 只给「必须看全一整轮」的终态判定用：范围上界来自锚点，所以无上限也只覆盖一轮。

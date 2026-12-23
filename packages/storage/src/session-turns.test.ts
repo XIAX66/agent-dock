@@ -244,4 +244,115 @@ describe('session_turns sidecar index, lazy backfill, preview, and centered jump
       repos.close();
     }
   });
+
+  it('aggregates permission_request final state, preserves terminal task status, and excludes failed tool edits (MF-6)', async () => {
+    const repos = createRepositories(':memory:');
+    try {
+      const sessionId = 'ses_mf6_perm_tools';
+      const now = '2026-12-22T01:00:00.000Z';
+      await repos.sessions.save({
+        id: sessionId,
+        agentId: 'codex',
+        state: 'running',
+        cwd: '/tmp/test',
+        permissionMode: 'ask',
+        runId: 'run_mf6',
+        createdAt: now,
+        updatedAt: now
+      });
+
+      // Turn 1: historical completed turn with pending -> approved permission_request events + failed edit_file + succeeded edit_file
+      await repos.tasks.save({
+        id: 'task_done_perm',
+        sessionId,
+        prompt: 'Turn 1 prompt',
+        finalText: 'Turn 1 done',
+        status: 'completed',
+        createdAt: now,
+        updatedAt: now
+      });
+      let seq = 0;
+      const push = async (type: AgentEvent['type'], data: Record<string, unknown>) => {
+        seq += 1;
+        await repos.events.append({
+          id: `mf6_${seq}`,
+          sessionId,
+          sequence: seq,
+          type,
+          timestamp: now,
+          data
+        });
+      };
+
+      await push('text', { role: 'user', taskId: 'task_done_perm', text: 'Turn 1 prompt' });
+      await push('permission_request', { id: 'perm_1', status: 'pending', title: 'Run bash' });
+      await push('permission_request', { id: 'perm_1', status: 'approved', title: 'Run bash' });
+      // Tool call starts as running (contains input.path) and later transitions to failed -> must NOT appear in editedFiles
+      await push('tool_call', { id: 'tc_fail', name: 'edit_file', status: 'running', input: { path: 'src/should-not-appear.ts' } });
+      await push('tool_call', { id: 'tc_fail', name: 'edit_file', status: 'failed' });
+      // Tool call starts as running and ends via tool_result with isError: true -> must NOT appear
+      await push('tool_call', { id: 'tc_err', name: 'write_file', status: 'running', input: { path: 'src/error-result.ts' } });
+      await push('tool_result', { id: 'tc_err', status: 'error', isError: true });
+      // Tool call that succeeds -> MUST appear
+      await push('tool_call', { id: 'tc_ok', name: 'edit_file', status: 'running', input: { path: 'src/kept-file.ts' } });
+      await push('tool_call', { id: 'tc_ok', name: 'edit_file', status: 'completed' });
+      await push('text', { role: 'assistant', text: 'Turn 1 done' });
+
+      // Turn 2: historical completed turn where events only logged pending, while task is already completed (never override terminal status!)
+      await repos.tasks.save({
+        id: 'task_terminal_wins',
+        sessionId,
+        prompt: 'Turn 2 prompt',
+        finalText: 'Turn 2 finished',
+        status: 'completed',
+        createdAt: now,
+        updatedAt: now
+      });
+      await push('text', { role: 'user', taskId: 'task_terminal_wins', text: 'Turn 2 prompt' });
+      await push('permission_request', { id: 'perm_2', status: 'pending', title: 'Legacy pending' });
+      await push('text', { role: 'assistant', text: 'Turn 2 finished' });
+
+      // Turn 3: running turn where permission_requests table was updated to approved even though no second event in turn range
+      await repos.tasks.save({
+        id: 'task_perm_table_resolved',
+        sessionId,
+        prompt: 'Turn 3 prompt',
+        status: 'running',
+        createdAt: now,
+        updatedAt: now
+      });
+      await push('text', { role: 'user', taskId: 'task_perm_table_resolved', text: 'Turn 3 prompt' });
+      await push('permission_request', { id: 'perm_3', status: 'pending', title: 'Approve write' });
+      await repos.artifacts.savePermission(sessionId, { id: 'perm_3', status: 'approved', title: 'Approve write' } as any);
+
+      // Turn 4: genuinely active running turn with unresolved pending permission
+      await repos.tasks.save({
+        id: 'task_really_waiting',
+        sessionId,
+        prompt: 'Turn 4 prompt',
+        status: 'running',
+        createdAt: now,
+        updatedAt: now
+      });
+      await push('text', { role: 'user', taskId: 'task_really_waiting', text: 'Turn 4 prompt' });
+      await push('permission_request', { id: 'perm_4', status: 'pending', title: 'Still waiting' });
+      await repos.artifacts.savePermission(sessionId, { id: 'perm_4', status: 'pending', title: 'Still waiting' } as any);
+
+      const previews = await repos.events.getTurnsPreview!(sessionId, [
+        'turn-task_done_perm',
+        'turn-task_terminal_wins',
+        'turn-task_perm_table_resolved',
+        'turn-task_really_waiting'
+      ]);
+
+      expect(previews.map(p => [p.turnId, p.status, p.editedFiles])).toEqual([
+        ['turn-task_done_perm', 'completed', ['kept-file.ts']],
+        ['turn-task_terminal_wins', 'completed', []],
+        ['turn-task_perm_table_resolved', 'ongoing', []],
+        ['turn-task_really_waiting', 'waiting', []]
+      ]);
+    } finally {
+      repos.close();
+    }
+  });
 });

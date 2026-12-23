@@ -671,4 +671,236 @@ describe('TurnNavRail component interactions', () => {
     expect(ongoing.colorClass).toContain('bg-accent/');
     expect(ongoing.colorClass).not.toContain('emerald');
   });
+
+  it('preserves exact pointer-mapped turn when mousedown triggers focus before click in compressed mode (SF-3)', async () => {
+    const turns = Array.from({ length: 60 }, (_, idx) => makeTurn(`t-${idx + 1}`, `Question ${idx + 1}`, `Reply ${idx + 1}`));
+    const turnsIndex = {
+      sessionId: 's-sf3',
+      totalTurns: 60,
+      totalEvents: 120,
+      latestSequence: 120,
+      turns: turns.map((turn, idx) => ({
+        turnIndex: idx + 1,
+        turnId: turn.turnId,
+        startSequence: idx * 2 + 1,
+        endSequence: idx * 2 + 2,
+        timestamp: '2026-12-22T00:00:00.000Z'
+      }))
+    };
+
+    const wrapper = doc.createElement('div');
+    wrapper.clientWidth = 1000;
+    wrapper.clientHeight = 760;
+    wrapper.rect = { top: 0, bottom: 760, left: 0, right: 1000, width: 1000, height: 760 };
+    const container = doc.createElement('div');
+    container.clientHeight = 760;
+    container.scrollHeight = 4000;
+    wrapper.appendChild(container);
+    doc.body.appendChild(wrapper);
+
+    const jumped: string[] = [];
+    root = createRoot(wrapper as unknown as HTMLElement);
+    await act(async () => {
+      root!.render(
+        createElement(TurnNavRail, {
+          sessionId: 's-sf3',
+          turns: turns.slice(-5),
+          turnsIndex,
+          containerRef: { current: container as unknown as HTMLDivElement },
+          wrapperRef: { current: wrapper as unknown as HTMLDivElement },
+          sessionBusy: false,
+          onJumpToTurn: target => {
+            jumped.push(target.turnId);
+            return 'handled';
+          },
+          onPauseFollowing: () => {}
+        })
+      );
+    });
+
+    const track = wrapper.querySelector('[data-testid="turn-nav-track"]')!;
+    track.rect = { top: 100, bottom: 400, left: 10, right: 38, width: 28, height: 300 };
+
+    // 指针滑到大约 1/12 处：60 轮中应映射到第 6 轮（index=5 -> t-6），而所在首桶代表轮为 t-1
+    await act(async () => {
+      track.dispatchEvent({ type: 'mousemove', clientY: 125, target: track });
+    });
+
+    const firstTick = wrapper.querySelector('[data-testid="turn-nav-tick-1"]')!;
+    expect(firstTick).not.toBeNull();
+    const popoverIndex = wrapper.querySelector('[data-testid="turn-nav-popover-index"]');
+    expect(popoverIndex?.textContent).toBe('#6');
+
+    // 模拟真实浏览器鼠标点击顺序：mousedown -> focus -> click
+    await act(async () => {
+      firstTick.dispatchEvent({ type: 'mousedown', target: firstTick });
+      firstTick.focus();
+      firstTick.dispatchEvent({ type: 'click', target: firstTick });
+    });
+
+    // 必须精准跳往滑轨选中的 #6（t-6），绝不能被 onFocus 覆写成桶代表轮 #1（t-1）
+    expect(jumped).toEqual(['t-6']);
+  });
+
+  it('cancels pending remote jump on local DOM selection (MF-4) and skips duplicate scrollToMounted when onJumpToTurn returns handled (SF-1)', async () => {
+    const turns = [makeTurn('t-1', 'Q1'), makeTurn('t-2', 'Q2'), makeTurn('t-3', 'Q3'), makeTurn('t-4', 'Q4')];
+    const wrapper = doc.createElement('div');
+    wrapper.clientWidth = 1000;
+    wrapper.clientHeight = 760;
+    const container = doc.createElement('div');
+    container.clientHeight = 760;
+    container.scrollHeight = 3000;
+    const content = doc.createElement('div');
+    container.appendChild(content);
+
+    // 仅挂载 t-4 到 DOM，t-1 不在 DOM 中（触发远程跳窗）
+    const el4 = doc.createElement('div');
+    el4.setAttribute('data-timeline-turn', 't-4');
+    el4.rect = { top: 600, bottom: 800, left: 0, right: 700, width: 700, height: 200 };
+    content.appendChild(el4);
+    wrapper.appendChild(container);
+    doc.body.appendChild(wrapper);
+
+    const scrollCalls: Array<{ top?: number; behavior?: string }> = [];
+    container.onScrollTo = opts => scrollCalls.push(opts);
+
+    const cancelPending = vi.fn();
+    let resolveRemote!: (outcome: 'handled' | boolean) => void;
+    const onJumpToTurn = vi.fn(() => new Promise<'handled' | boolean>(resolve => {
+      resolveRemote = resolve;
+    }));
+
+    root = createRoot(wrapper as unknown as HTMLElement);
+    await act(async () => {
+      root!.render(
+        createElement(TurnNavRail, {
+          sessionId: 's-mf4-sf1',
+          turns,
+          containerRef: { current: container as unknown as HTMLDivElement },
+          wrapperRef: { current: wrapper as unknown as HTMLDivElement },
+          sessionBusy: false,
+          onJumpToTurn,
+          onCancelPendingJump: cancelPending,
+          onPauseFollowing: () => {}
+        })
+      );
+    });
+
+    // 1. 点击未挂载的 t-1 触发远程跳窗，随后返回 'handled'（且挂载了 t-1 DOM 模拟跳窗落地）
+    const tick1 = wrapper.querySelector('[data-testid="turn-nav-tick-1"]')!;
+    await act(async () => {
+      tick1.dispatchEvent({ type: 'click', target: tick1 });
+    });
+    const el1 = doc.createElement('div');
+    el1.setAttribute('data-timeline-turn', 't-1');
+    el1.rect = { top: 200, bottom: 400, left: 0, right: 700, width: 700, height: 200 };
+    content.appendChild(el1);
+
+    await act(async () => {
+      resolveRemote('handled');
+      await new Promise(resolve => globalThis.setTimeout(resolve, 40));
+    });
+    // onJumpToTurn 返回 'handled' 后，TurnNavRail 绝不再触发二次 scrollToMounted（SF-1）
+    expect(scrollCalls).toHaveLength(0);
+
+    // 2. 点击已挂载 DOM 的 t-4 -> 必须先调用 onCancelPendingJump 取消任何在途远程跳窗（MF-4）
+    const tick4 = wrapper.querySelector('[data-testid="turn-nav-tick-4"]')!;
+    await act(async () => {
+      tick4.dispatchEvent({ type: 'click', target: tick4 });
+    });
+    expect(cancelPending).toHaveBeenCalledTimes(1);
+    expect(scrollCalls.length).toBeGreaterThan(0);
+  });
+
+  it('shows loading indicator during 75ms preview throttle and does not permanently settle ongoing previews (SF-7 + Nit)', async () => {
+    const turns = Array.from({ length: 40 }, (_, idx) => makeTurn(`t-${idx + 1}`, `Prompt ${idx + 1}`, `Answer ${idx + 1}`));
+    const turnsIndex = {
+      sessionId: 's-sf7-nit',
+      totalTurns: 40,
+      totalEvents: 80,
+      latestSequence: 80,
+      turns: turns.map((turn, idx) => ({
+        turnIndex: idx + 1,
+        turnId: turn.turnId,
+        startSequence: idx * 2 + 1,
+        endSequence: idx * 2 + 2,
+        timestamp: '2026-12-22T00:00:00.000Z'
+      }))
+    };
+
+    const wrapper = doc.createElement('div');
+    wrapper.clientWidth = 1000;
+    wrapper.clientHeight = 760;
+    wrapper.rect = { top: 0, bottom: 760, left: 0, right: 1000, width: 1000, height: 760 };
+    const container = doc.createElement('div');
+    container.clientHeight = 760;
+    container.scrollHeight = 4000;
+    wrapper.appendChild(container);
+    doc.body.appendChild(wrapper);
+
+    let callCount = 0;
+    const onLoadTurnPreviews = vi.fn(async (turnIds: string[]) => {
+      callCount += 1;
+      return turnIds.map(id => ({
+        turnId: id,
+        turnIndex: Number(id.replace('t-', '')),
+        startSequence: 1,
+        endSequence: 2,
+        timestamp: '2026-12-22T00:00:00.000Z',
+        userText: `Loaded ${id}`,
+        assistantText: callCount === 1 ? 'Still working' : 'Final completed reply',
+        status: (callCount === 1 ? 'ongoing' : 'completed') as 'ongoing' | 'completed',
+        editedFiles: []
+      }));
+    });
+
+    root = createRoot(wrapper as unknown as HTMLElement);
+    await act(async () => {
+      root!.render(
+        createElement(TurnNavRail, {
+          sessionId: 's-sf7-nit',
+          turns: turns.slice(-4),
+          turnsIndex,
+          containerRef: { current: container as unknown as HTMLDivElement },
+          wrapperRef: { current: wrapper as unknown as HTMLDivElement },
+          sessionBusy: true,
+          onLoadTurnPreviews,
+          onPauseFollowing: () => {}
+        })
+      );
+    });
+
+    const track = wrapper.querySelector('[data-testid="turn-nav-track"]')!;
+    track.rect = { top: 100, bottom: 400, left: 10, right: 38, width: 28, height: 300 };
+
+    // 1. 刚悬停在未加载轮次（75ms 节流尚未发出请求）：必须展示「正在加载预览…」，绝不闪现「已完成（无文本回复）」
+    await act(async () => {
+      track.dispatchEvent({ type: 'mousemove', clientY: 110, target: track });
+    });
+    const replyDuringThrottle = wrapper.querySelector('[data-testid="turn-nav-popover-reply"]')?.textContent ?? '';
+    expect(replyDuringThrottle).not.toContain('已完成');
+    expect(replyDuringThrottle).not.toContain('no text reply');
+
+    // 等 75ms 节流完成，第一次请求返回 status='ongoing'
+    await act(async () => {
+      await new Promise(resolve => globalThis.setTimeout(resolve, 110));
+    });
+    expect(onLoadTurnPreviews).toHaveBeenCalledTimes(1);
+    expect(wrapper.querySelector('[data-testid="turn-nav-popover-reply"]')?.textContent).toBe('Still working');
+
+    // 模拟超过 3s 冷却期后再次悬停：因为上次是 ongoing 非终态，绝不被永久固化，重新拉取并刷新为 Final completed reply
+    const realNow = Date.now;
+    Date.now = () => realNow() + 4_000;
+    try {
+      const firstAnchor = wrapper.querySelector('[data-testid="turn-nav-anchor-first"]')!;
+      await act(async () => {
+        firstAnchor.focus();
+        await new Promise(resolve => globalThis.setTimeout(resolve, 30));
+      });
+    } finally {
+      Date.now = realNow;
+    }
+    expect(onLoadTurnPreviews).toHaveBeenCalledTimes(2);
+    expect(wrapper.querySelector('[data-testid="turn-nav-popover-reply"]')?.textContent).toBe('Final completed reply');
+  });
 });

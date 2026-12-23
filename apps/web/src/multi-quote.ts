@@ -3,6 +3,8 @@ import { formatQuoteBlock, normalizeQuotedText } from './selection-quote';
 
 /** 批注在回复正文中的锚点元数据，用于无侵入还原高亮与数字序号角标。 */
 export interface QuoteAnchor {
+  /** 所属对话轮次 ID（对应 `[data-timeline-turn]`），用于长会话分页刷新后精准定位或直跳早期轮次。 */
+  turnId?: string;
   /** 所属时间线条目的稳定键（对应 `[data-search-item-key]`），精准区分跨条消息。 */
   messageKey?: string;
   /** 摘录在目标消息正文中的第 N 次出现（0-based），用于消解重复短语歧义。 */
@@ -326,6 +328,7 @@ function sanitizeAnchor(raw: unknown): QuoteAnchor | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const candidate = raw as Partial<QuoteAnchor>;
   const anchor: QuoteAnchor = {};
+  if (typeof candidate.turnId === 'string' && candidate.turnId.trim()) anchor.turnId = candidate.turnId.trim().slice(0, 256);
   if (typeof candidate.messageKey === 'string' && candidate.messageKey) anchor.messageKey = candidate.messageKey;
   if (typeof candidate.occurrence === 'number' && Number.isInteger(candidate.occurrence) && candidate.occurrence >= 0) {
     anchor.occurrence = candidate.occurrence;

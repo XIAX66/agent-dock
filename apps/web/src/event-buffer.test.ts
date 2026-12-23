@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { healBoundary, mergeEventBatch, replaceEventTail } from './event-buffer';
+import { healBoundary, mergeEventBatch, prunePendingEvents, replaceEventTail } from './event-buffer';
 import type { DockEvent } from './api';
 
 const event = (sequence: number, data: any = {}, type = 'text'): DockEvent =>
@@ -116,5 +116,34 @@ describe('focus self-heal tail', () => {
   it('after 为 0 时等同整段替换', () => {
     const merged = replaceEventTail([event(1, { text: 'stale' }), event(5)], 0, [event(1, { text: 'fresh' }), event(2)]);
     expect(merged.map(item => [item.sequence, item.data.text])).toEqual([[1, 'fresh'], [2, undefined], [5, undefined]]);
+  });
+
+  it('compact=timeline 增量拉取与 SSE 分片交叠时按区间整段替换，消除文本重复（MF-3）', () => {
+    // live 中已有 SSE 推来的逐 token 文本分片 seq 101/102，以及更新到达的 seq 104
+    const live = [
+      event(100, { role: 'user', text: 'Q' }),
+      event(101, { role: 'assistant', text: 'Hel' }),
+      event(102, { role: 'assistant', text: 'lo ' }),
+      event(104, { role: 'assistant', text: '!' })
+    ];
+    // 服务端 compact=timeline&after=100 把 101..103 合并成了 sequence=103 的单条事件
+    const fresh = [event(103, { role: 'assistant', text: 'Hello world' })];
+    const merged = replaceEventTail(live, 100, fresh);
+    expect(merged.map(item => [item.sequence, item.data.text])).toEqual([
+      [100, 'Q'],
+      [103, 'Hello world'],
+      [104, '!']
+    ]);
+  });
+
+  it('prunePendingEvents 仅丢弃 sequence <= snapshotMaxSeq 的过期分片并保留更新事件（MF-3）', () => {
+    const pending = [
+      event(101, { text: 'Hel' }),
+      event(102, { text: 'lo' }),
+      event(103, { text: '!' })
+    ];
+    expect(prunePendingEvents(pending, 102).map(e => e.sequence)).toEqual([103]);
+    expect(prunePendingEvents(pending, 100)).toBe(pending);
+    expect(prunePendingEvents(pending, 103)).toEqual([]);
   });
 });

@@ -1,17 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import type { DockEvent } from './api';
+import type { DockEvent, Task } from './api';
 import {
+  countRemainingHiddenTurns,
+  countUserTurnsInEvents,
+  createJumpRequestController,
   expandVisibleCountForTurn,
   filterTasksForEventsWindow,
+  findTurnIdForQuoteInEvents,
+  findTurnIndexEntryForInboxCard,
   INITIAL_VISIBLE_TURNS,
+  mergeLoadedTurnsForNav,
   mergeNewerEventsPage,
   mergeOlderEventsPage,
   resolveOmitHistoricalTasksBefore,
+  resolvePreservedVisibleTurnCount,
   sliceVisibleTurns
 } from './timeline-window';
 import { mergeEventBatch } from './event-buffer';
-import { buildTimeline } from './timeline';
-import type { Task } from './api';
+import { buildTimeline, type TimelineTurn } from './timeline';
 
 function makeEvent(sequence: number, type: DockEvent['type'] = 'text', text = `msg-${sequence}`): DockEvent {
   return {
@@ -157,5 +163,136 @@ describe('timeline-window progressive turn window & pagination merge', () => {
     const detachedTimeline = buildTimeline(detachedEvents, windowTasks, []);
     const userBubbles = detachedTimeline.filter(e => e.type === 'text' && e.data.role === 'user').map(e => e.data.text);
     expect(userBubbles).toEqual(['Turn 3 question']);
+  });
+
+  it('aborts stale remote jump requests and invalidates generation when local/DOM jump or exit occurs (MF-4)', () => {
+    const controller = createJumpRequestController();
+    const jumpA = controller.begin();
+    expect(jumpA.signal.aborted).toBe(false);
+    expect(controller.isCurrent(jumpA.gen)).toBe(true);
+
+    // 用户点击本地/DOM 选轮或退窗，调用 cancel() 递增代际并立即 abort 远程跳窗 A
+    const cancelGen = controller.cancel();
+    expect(cancelGen).toBeGreaterThan(jumpA.gen);
+    expect(jumpA.signal.aborted).toBe(true);
+    expect(controller.isCurrent(jumpA.gen)).toBe(false);
+
+    // 连续两次远程跳窗 B -> C，B 自动被 abort 且代际失效
+    const jumpB = controller.begin();
+    const jumpC = controller.begin();
+    expect(jumpB.signal.aborted).toBe(true);
+    expect(controller.isCurrent(jumpB.gen)).toBe(false);
+    expect(jumpC.signal.aborted).toBe(false);
+    expect(controller.isCurrent(jumpC.gen)).toBe(true);
+  });
+
+  it('matches DecisionInboxCard by taskId first even when maintenance turns offset raw turnIndex (SF-2)', () => {
+    const indexTurns = [
+      { turnIndex: 1, turnId: 'turn-t1', taskId: 't1', startSequence: 1, endSequence: 4, timestamp: '2026-12-22T00:00:00Z' },
+      { turnIndex: 2, turnId: 'turn-maint', taskId: 'maint', startSequence: 5, endSequence: 8, timestamp: '2026-12-22T00:01:00Z', origin: 'maintenance' },
+      { turnIndex: 3, turnId: 'turn-t2', taskId: 't2', startSequence: 9, endSequence: 12, timestamp: '2026-12-22T00:02:00Z' }
+    ];
+
+    // 主会话卡片 turnIndex=2（忽略了维护轮），按 taskId 精确命中 turn-t2
+    const byTask = findTurnIndexEntryForInboxCard(indexTurns, { taskId: 't2', turnIndex: 2 });
+    expect(byTask?.turnId).toBe('turn-t2');
+
+    // 无 taskId 时按过滤系统轮次后的 1-based turnIndex=2 依然准确命中 turn-t2 而非维护轮
+    const byFilteredIndex = findTurnIndexEntryForInboxCard(indexTurns, { turnIndex: 2 });
+    expect(byFilteredIndex?.turnId).toBe('turn-t2');
+  });
+
+  it('preserves anchored top visible turn when new live turns arrive while paused (SF-4)', () => {
+    const turns30 = Array.from({ length: 30 }, (_, i) => ({ turnId: `turn-${i + 1}` }));
+    const initial = sliceVisibleTurns(turns30, 24);
+    const anchoredFirst = initial.visibleTurns[0]!.turnId;
+    expect(anchoredFirst).toBe('turn-7');
+
+    // 非跟随阅读第 7 轮时，底部新到 2 轮（共 32 轮）
+    const turns32 = [...turns30, { turnId: 'turn-31' }, { turnId: 'turn-32' }];
+    const preservedCount = resolvePreservedVisibleTurnCount(turns32, 24, anchoredFirst);
+    const preservedWindow = sliceVisibleTurns(turns32, preservedCount);
+    expect(preservedWindow.visibleTurns[0]!.turnId).toBe('turn-7');
+    expect(preservedWindow.visibleTurns.at(-1)!.turnId).toBe('turn-32');
+  });
+
+  it('resolves early annotation turnId from anchor.turnId or falls back to event messageKey/excerpt lookup (SF-5)', () => {
+    const events: DockEvent[] = [
+      { id: 'u1', sequence: 1, type: 'text', timestamp: '2026-12-22T00:00:00Z', data: { role: 'user', taskId: 'task_1', text: 'First question' } },
+      { id: 'a1', sequence: 2, type: 'text', timestamp: '2026-12-22T00:00:05Z', data: { role: 'assistant', text: 'Key architecture detail in turn one.' } },
+      { id: 'u2', sequence: 3, type: 'text', timestamp: '2026-12-22T00:01:00Z', data: { role: 'user', taskId: 'task_2', text: 'Second question' } },
+      { id: 'a2', sequence: 4, type: 'text', timestamp: '2026-12-22T00:01:05Z', data: { role: 'assistant', text: 'Second answer.' } }
+    ];
+
+    // 1. 新草稿直接带 anchor.turnId
+    expect(findTurnIdForQuoteInEvents([], { excerpt: 'anything', anchor: { turnId: 'turn-task_1' } })).toBe('turn-task_1');
+    // 2. 旧草稿仅带 messageKey
+    expect(findTurnIdForQuoteInEvents(events, { excerpt: 'missing text', anchor: { messageKey: 'a1' } })).toBe('turn-task_1');
+    // 3. 旧草稿仅带 excerpt
+    expect(findTurnIdForQuoteInEvents(events, { excerpt: 'Key architecture detail' })).toBe('turn-task_1');
+  });
+
+  it('merges live tail turns with detached turns without losing tail hydration or duplicating turns (SF-7)', () => {
+    const makeStubTurn = (turnId: string, label: string): TimelineTurn => ({
+      turnId,
+      terminal: true,
+      taskStatus: 'completed',
+      sections: [{
+        kind: 'event',
+        turnId,
+        terminal: true,
+        final: true,
+        taskStatus: 'completed',
+        event: { id: label, sequence: 1, timestamp: '', type: 'text', data: { role: 'user', text: label } }
+      }]
+    });
+    const live = [makeStubTurn('turn-29', 'live-29'), makeStubTurn('turn-30', 'live-30')];
+    const detached = [makeStubTurn('turn-3', 'det-3'), makeStubTurn('turn-29', 'stale-29')];
+
+    // 非跳窗态返回 live 原引用
+    expect(mergeLoadedTurnsForNav(live, [])).toBe(live);
+
+    // 跳窗态合并去重且实时尾窗覆盖同名轮次
+    const merged = mergeLoadedTurnsForNav(live, detached);
+    expect(merged.map(t => t.turnId)).toEqual(['turn-3', 'turn-29', 'turn-30']);
+    const turn29 = merged.find(t => t.turnId === 'turn-29')!;
+    expect((turn29.sections[0] as { event: DockEvent }).event.data.text).toBe('live-29');
+  });
+
+  it('keeps remainingHiddenTurns accurate after SSE appends new live turns (Nit)', () => {
+    const initialPageEvents: DockEvent[] = [
+      { id: 'u1', sequence: 541, type: 'text', timestamp: '', data: { role: 'user', taskId: 't271', text: 'q' } },
+      { id: 'u1b', sequence: 542, type: 'text', timestamp: '', data: { role: 'user', taskId: 't271', text: 'same task' } },
+      { id: 'u2', sequence: 543, type: 'text', timestamp: '', data: { role: 'user', taskId: 't272', text: 'q2' } }
+    ];
+    expect(countUserTurnsInEvents(initialPageEvents)).toBe(2);
+
+    // 无 turnsIndex 时依靠不变量 olderUnloadedTurns（不随底部新增 SSE 轮次错误衰减）
+    expect(countRemainingHiddenTurns({
+      localHiddenCount: 16,
+      olderHasMore: true,
+      olderOldestSequence: 541,
+      olderUnloadedTurns: 270
+    })).toBe(286);
+
+    // 有 turnsIndex 时精确按 startSequence < olderOldestSequence 统计（自动过滤系统维护轮）
+    expect(countRemainingHiddenTurns({
+      localHiddenCount: 6,
+      olderHasMore: true,
+      olderOldestSequence: 50,
+      olderUnloadedTurns: 99,
+      turnsIndex: {
+        sessionId: 's1',
+        totalTurns: 4,
+        totalEvents: 100,
+        latestSequence: 100,
+        turns: [
+          { turnIndex: 1, turnId: 'turn-1', startSequence: 1, endSequence: 10, timestamp: '' },
+          { turnIndex: 2, turnId: 'turn-m', startSequence: 11, endSequence: 20, timestamp: '', origin: 'maintenance' },
+          { turnIndex: 3, turnId: 'turn-2', startSequence: 21, endSequence: 49, timestamp: '' },
+          { turnIndex: 4, turnId: 'turn-3', startSequence: 50, endSequence: 100, timestamp: '' }
+        ]
+      }
+    })).toBe(8);
   });
 });
