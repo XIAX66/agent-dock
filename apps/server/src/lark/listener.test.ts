@@ -5203,3 +5203,555 @@ describe('Lark p2p thread reply, root context & reconciliation (#77)', () => {
     coordinator.stop();
   });
 });
+
+describe('Lark groupMainReplyMode: direct vs auto-new thread (#165)', () => {
+  it('keeps default direct behavior unchanged on group main stream while preserving existing-thread replies', async () => {
+    const startedSessions: Session[] = [];
+    const runtime = {
+      start: vi.fn(async (input: any) => {
+        const s: Session = {
+          id: `ses_dir_${startedSessions.length + 1}`,
+          agentId: input.agentId ?? 'codex',
+          state: 'idle',
+          cwd: input.cwd ?? '/workspace',
+          runId: `run_${startedSessions.length + 1}`,
+          source: input.source,
+          sourceId: input.sourceId,
+          createdAt: '',
+          updatedAt: ''
+        };
+        startedSessions.push(s);
+        return s;
+      }),
+      getSession: vi.fn(async (id: string) => startedSessions.find(s => s.id === id)),
+      listSessions: vi.fn(async () => [...startedSessions]),
+      subscribe: vi.fn(() => vi.fn()),
+      send: vi.fn(async () => {}),
+      interrupt: vi.fn(async () => {})
+    };
+    const service = {
+      getUserName: vi.fn(async () => 'Alice'),
+      addReaction: vi.fn(async () => ({ reactionId: 'r_dir' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_send_dir' })),
+      reply: vi.fn(async (input: any) => ({ messageId: `om_card_${input.messageId}`, chatId: 'oc_group' })),
+      update: vi.fn(async (input: any) => ({ messageId: input.messageId }))
+    };
+    const coordinator = new LarkMessageCoordinator(runtime as any, service as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, () => 0, 'ou_bot');
+    const directConfig: StoredLarkConfig = { ...config, groupSessionScope: 'chat', groupMainReplyMode: 'direct', groupToolsEnabled: true, groupToolsAllowSend: true };
+
+    await coordinator.handle({
+      messageId: 'om_main_dir_1',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 在主流回复我' }),
+      senderOpenId: 'ou_alice',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, directConfig);
+    await vi.waitFor(() => expect(runtime.send).toHaveBeenCalledTimes(1));
+    expect(service.reply).toHaveBeenCalledTimes(1);
+    expect(service.reply.mock.calls[0]?.[0]).not.toHaveProperty('replyInThread');
+    expect(startedSessions[0]?.sourceId).toBe('cli_test:oc_group:group:chat');
+    const directAgentPrompt = (runtime.send.mock.calls[0] as any[])[2] as string;
+    expect(directAgentPrompt).toContain('当前在群主消息流');
+    expect(directAgentPrompt).toContain('无需 --in-thread');
+
+    // Existing thread stays in-thread even under groupMainReplyMode='direct'
+    await coordinator.handle({
+      messageId: 'om_in_thread_1',
+      threadId: 'omt_existing_1',
+      rootId: 'om_old_root',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 话题内追问' }),
+      senderOpenId: 'ou_alice',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, directConfig);
+    await vi.waitFor(() => expect(runtime.send).toHaveBeenCalledTimes(2));
+    expect(service.reply).toHaveBeenCalledTimes(2);
+    expect(service.reply.mock.calls[1]?.[0]).toMatchObject({ messageId: 'om_in_thread_1', replyInThread: true });
+    expect(startedSessions[1]?.sourceId).toBe('cli_test:oc_group:group:thread:omt_existing_1');
+    coordinator.stop();
+  });
+
+  it('auto-creates a thread on group main-stream @mention, updates in place without duplicate threads, injects consistent system context, and resumes the same session across follow-ups and restarts', async () => {
+    const repos = createRepositories(':memory:');
+    bindingRepositories.push(repos);
+    const startedSessions: Session[] = [];
+    const subscribers = new Map<string, (event: AgentEvent) => void>();
+    const runtime = {
+      start: vi.fn(async (input: any) => {
+        const s: Session = {
+          id: `ses_auto_${startedSessions.length + 1}`,
+          agentId: input.agentId ?? 'codex',
+          state: 'idle',
+          cwd: input.cwd ?? '/workspace',
+          runId: `run_${startedSessions.length + 1}`,
+          source: input.source,
+          sourceId: input.sourceId,
+          createdAt: '',
+          updatedAt: ''
+        };
+        startedSessions.push(s);
+        return s;
+      }),
+      getSession: vi.fn(async (id: string) => startedSessions.find(s => s.id === id)),
+      listSessions: vi.fn(async () => [...startedSessions]),
+      subscribe: vi.fn((id: string, listener: (event: AgentEvent) => void) => {
+        subscribers.set(id, listener);
+        return () => subscribers.delete(id);
+      }),
+      send: vi.fn(async (id: string) => {
+        subscribers.get(id)?.({ id: `ev_${Date.now()}`, sessionId: id, sequence: 1, type: 'text', timestamp: '', data: { text: '收到，已在话题处理完成' } });
+        subscribers.get(id)?.({ id: `ev_done_${Date.now()}`, sessionId: id, sequence: 2, type: 'completed', timestamp: '', data: {} });
+      }),
+      interrupt: vi.fn(async () => {})
+    };
+    const service = {
+      getUserName: vi.fn(async () => 'Alice'),
+      addReaction: vi.fn(async () => ({ reactionId: 'r_auto' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_send_unexpected' })),
+      reply: vi.fn(async (input: any) => ({
+        messageId: `om_card_${input.messageId}`,
+        chatId: 'oc_group',
+        ...(input.replyInThread ? { threadId: `omt_for_${input.messageId}`, rootId: input.messageId } : {})
+      })),
+      update: vi.fn(async (input: any) => ({ messageId: input.messageId }))
+    };
+
+    const autoThreadConfig: StoredLarkConfig = {
+      ...config,
+      groupSessionScope: 'chat',
+      groupMainReplyMode: 'thread',
+      groupToolsEnabled: true,
+      groupToolsAllowSend: true
+    };
+    await saveLarkConfig(repos.config, undefined, autoThreadConfig);
+    const coordinator1 = new LarkMessageCoordinator(
+      runtime as any,
+      service as any,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      undefined,
+      repos.channelMappings,
+      repos.config
+    );
+
+    // Turn 1: main-stream @mention -> creates thread with replyInThread: true and updates same card in place (no second reply)
+    await coordinator1.handle({
+      messageId: 'om_root_1',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 排查登录超时' }),
+      senderOpenId: 'ou_alice',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, autoThreadConfig);
+    await vi.waitFor(() => expect(service.update).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_card_om_root_1', state: 'completed' })));
+
+    expect(service.send).not.toHaveBeenCalled();
+    expect(service.reply).toHaveBeenCalledTimes(1);
+    expect(service.reply.mock.calls[0]?.[0]).toMatchObject({ messageId: 'om_root_1', replyInThread: true, state: 'running' });
+    expect(startedSessions).toHaveLength(1);
+    expect(startedSessions[0]?.sourceId).toBe('cli_test:oc_group:group:main-thread:om_root_1');
+
+    // System prompt injected to Agent must instruct --reply-to om_root_1 --in-thread and describe auto-thread mode
+    const turn1AgentPrompt = (runtime.send.mock.calls[0] as any[])[2] as string;
+    expect(turn1AgentPrompt).toContain('群主对话流 @ 触发自动新建话题回复');
+    expect(turn1AgentPrompt).toContain('--reply-to om_root_1 --in-thread');
+    expect(turn1AgentPrompt).toContain('omt_for_om_root_1');
+    expect(turn1AgentPrompt).not.toContain('无需 --in-thread');
+
+    // Turn 2: follow-up inside the newly created thread (carries threadId + rootId) -> reuses EXACT same session!
+    await coordinator1.handle({
+      messageId: 'om_followup_1',
+      threadId: 'omt_for_om_root_1',
+      rootId: 'om_root_1',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 继续看 Redis 指标' }),
+      senderOpenId: 'ou_bob',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, autoThreadConfig);
+    await vi.waitFor(() => expect(service.update).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_card_om_followup_1', state: 'completed' })));
+    expect(startedSessions).toHaveLength(1);
+    expect(runtime.send).toHaveBeenCalledTimes(2);
+    expect(runtime.send.mock.calls[1]?.[0]).toBe(startedSessions[0]?.id);
+    expect(service.reply).toHaveBeenCalledTimes(2);
+    expect(service.reply.mock.calls[1]?.[0]).toMatchObject({ messageId: 'om_followup_1', replyInThread: true });
+
+    // Turn 2B: a separate main-stream message that merely QUOTES om_root_1 (no threadId!) MUST NOT hijack om_root_1's thread session
+    await coordinator1.handle({
+      messageId: 'om_quote_in_main',
+      parentId: 'om_root_1',
+      rootId: 'om_root_1',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 顺便另起一个排查' }),
+      senderOpenId: 'ou_alice',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, autoThreadConfig);
+    await vi.waitFor(() => expect(service.update).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_card_om_quote_in_main', state: 'completed' })));
+    expect(startedSessions).toHaveLength(2);
+    expect(startedSessions[1]?.sourceId).toBe('cli_test:oc_group:group:main-thread:om_quote_in_main');
+    expect(runtime.send.mock.calls[2]?.[0]).toBe(startedSessions[1]?.id);
+    coordinator1.stop();
+
+    // Simulate process restart (fresh coordinator, empty in-memory maps, same SQLite cardMappings) + even if admin later toggled back to 'direct'
+    const switchedDirectConfig: StoredLarkConfig = { ...autoThreadConfig, groupMainReplyMode: 'direct' };
+    await saveLarkConfig(repos.config, undefined, { originalAppId: config.appId, groupMainReplyMode: 'direct' });
+    const coordinator2 = new LarkMessageCoordinator(
+      runtime as any,
+      service as any,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      undefined,
+      repos.channelMappings,
+      repos.config
+    );
+    await coordinator2.handle({
+      messageId: 'om_after_restart',
+      threadId: 'omt_for_om_root_1',
+      rootId: 'om_root_1',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 重启后继续刚才的定位' }),
+      senderOpenId: 'ou_alice',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, switchedDirectConfig);
+    await vi.waitFor(() => expect(service.update).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_card_om_after_restart', state: 'completed' })));
+    expect(startedSessions).toHaveLength(2);
+    expect(runtime.send.mock.calls[3]?.[0]).toBe(startedSessions[0]?.id);
+    expect(service.reply.mock.calls[3]?.[0]).toMatchObject({ messageId: 'om_after_restart', replyInThread: true });
+    coordinator2.stop();
+  });
+
+  it('uses replyInThread for quietReply queued + final text and lets per-turn group reply-mode --mode direct override both card and quiet modes', async () => {
+    const repos = createRepositories(':memory:');
+    bindingRepositories.push(repos);
+
+    // 1) Quiet mode + queued notice + final reply + follow-up continuity
+    const quietSessions: Session[] = [];
+    const quietSubs = new Map<string, (ev: AgentEvent) => void>();
+    const quietRuntime = {
+      start: vi.fn(async (input: any) => {
+        const s: Session = { id: `ses_q_${quietSessions.length + 1}`, agentId: 'codex', state: 'idle', cwd: '/workspace', runId: 'r1', source: input.source, sourceId: input.sourceId, createdAt: '', updatedAt: '' };
+        quietSessions.push(s);
+        return s;
+      }),
+      getSession: vi.fn(async (id: string) => quietSessions.find(s => s.id === id)),
+      subscribe: vi.fn((id: string, fn: (ev: AgentEvent) => void) => { quietSubs.set(id, fn); return () => quietSubs.delete(id); }),
+      dispatch: vi.fn(async (id: string) => {
+        const taskId = `rt_${Date.now()}_${Math.random()}`;
+        setTimeout(() => {
+          quietSubs.get(id)?.({ id: 't_run', sessionId: id, sequence: 1, type: 'task', timestamp: '', data: { task: { id: taskId, status: 'running' } } });
+          quietSubs.get(id)?.({ id: 't_txt', sessionId: id, sequence: 2, type: 'text', timestamp: '', data: { text: '静默话题回复完成' } });
+          quietSubs.get(id)?.({ id: 't_done', sessionId: id, sequence: 3, type: 'task', timestamp: '', data: { task: { id: taskId, status: 'completed' } } });
+        }, 15);
+        return { id: taskId, status: 'queued', queuedAhead: 1 };
+      }),
+      getRecentEvents: vi.fn(async () => []),
+      interrupt: vi.fn(async () => {})
+    };
+    const quietService = {
+      getUserName: vi.fn(async () => 'Alice'),
+      addReaction: vi.fn(async () => ({ reactionId: 'rq' })),
+      deleteReaction: vi.fn(async () => {}),
+      sendText: vi.fn(async () => ({ messageId: 'om_st_fallback' })),
+      replyText: vi.fn(async (input: any) => ({
+        messageId: `om_rt_${quietService.replyText.mock.calls.length}`,
+        chatId: 'oc_group',
+        ...(input.replyInThread ? { threadId: 'omt_quiet_auto', rootId: input.messageId } : {})
+      })),
+      send: vi.fn(async () => ({ messageId: 'om_s' })),
+      reply: vi.fn(async () => ({ messageId: 'om_r' })),
+      update: vi.fn(async () => ({}))
+    };
+    const quietCoord = new LarkMessageCoordinator(quietRuntime as any, quietService as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, () => 0, 'ou_bot', undefined, repos.channelMappings, repos.config);
+    const quietAutoConfig: StoredLarkConfig = { ...config, quietReply: true, groupSessionScope: 'chat', groupMainReplyMode: 'thread' };
+    await saveLarkConfig(repos.config, undefined, quietAutoConfig);
+
+    await quietCoord.handle({
+      messageId: 'om_quiet_root',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 静默排队测试' }),
+      senderOpenId: 'ou_alice',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, quietAutoConfig);
+    await vi.waitFor(() => expect(quietService.replyText).toHaveBeenCalledTimes(2));
+    // Both queued notice and final text target the same root message with replyInThread: true (no duplicate thread)
+    expect(quietService.replyText.mock.calls[0]?.[0]).toMatchObject({ messageId: 'om_quiet_root', replyInThread: true });
+    expect(quietService.replyText.mock.calls[0]?.[0].text).toContain('前面还有 1 个任务');
+    expect(quietService.replyText.mock.calls[1]?.[0]).toMatchObject({ messageId: 'om_quiet_root', replyInThread: true, text: '静默话题回复完成' });
+
+    // Follow-up inside the quiet-created thread reuses the exact same session
+    await quietCoord.handle({
+      messageId: 'om_quiet_follow',
+      threadId: 'omt_quiet_auto',
+      rootId: 'om_quiet_root',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 继续追问' }),
+      senderOpenId: 'ou_alice',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, quietAutoConfig);
+    await vi.waitFor(() => expect(quietRuntime.dispatch).toHaveBeenCalledTimes(2));
+    expect(quietSessions).toHaveLength(1);
+    expect(quietRuntime.dispatch.mock.calls[1]?.[0]).toBe(quietSessions[0]?.id);
+    quietCoord.stop();
+
+    // 2) Card mode + groupMainReplyMode='thread' + explicit per-turn `group reply-mode --mode direct` override
+    let subCard: ((ev: AgentEvent) => void) | undefined;
+    const cardRuntime = {
+      start: vi.fn(async () => ({ ...session, id: 'ses_override_card' })),
+      getSession: vi.fn(async () => ({ ...session, id: 'ses_override_card' })),
+      subscribe: vi.fn((_id: string, fn: (ev: AgentEvent) => void) => { subCard = fn; return vi.fn(); }),
+      send: vi.fn(async (id: string) => {
+        setSessionReplyMode(id, 'direct');
+        subCard?.({ id: 'e1', sessionId: id, sequence: 1, type: 'text', timestamp: '', data: { text: '已按指令直发主对话流' } });
+        subCard?.({ id: 'e2', sessionId: id, sequence: 2, type: 'completed', timestamp: '', data: {} });
+      }),
+      interrupt: vi.fn(async () => {})
+    };
+    const cardService = {
+      addReaction: vi.fn(async () => ({ reactionId: 'rc' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_fb' })),
+      reply: vi.fn(async (input: any) => ({
+        messageId: `om_card_${cardService.reply.mock.calls.length}`,
+        chatId: 'oc_group',
+        ...(input.replyInThread ? { threadId: 'omt_card_ov', rootId: input.messageId } : {})
+      })),
+      update: vi.fn(async (input: any) => ({ messageId: input.messageId }))
+    };
+    const cardCoord = new LarkMessageCoordinator(cardRuntime as any, cardService as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, () => 0, 'ou_bot');
+    await cardCoord.handle({
+      messageId: 'om_ov_card_root',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 请直接发在群主流' }),
+      senderOpenId: 'ou_alice',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, { ...config, groupMainReplyMode: 'thread' });
+    await vi.waitFor(() => expect(cardService.reply).toHaveBeenCalledTimes(2));
+    // Initial card opened in thread, final replacement card overridden to main stream (replyInThread: false)
+    expect(cardService.reply.mock.calls[0]?.[0]).toMatchObject({ messageId: 'om_ov_card_root', replyInThread: true, state: 'running' });
+    expect(cardService.reply.mock.calls[1]?.[0]).toMatchObject({ messageId: 'om_ov_card_root', replyInThread: false, state: 'completed' });
+    cardCoord.stop();
+
+    // 3) Quiet mode + groupMainReplyMode='thread' + explicit `group reply-mode --mode direct` override
+    let subQuietOv: ((ev: AgentEvent) => void) | undefined;
+    const quietOvRuntime = {
+      start: vi.fn(async () => ({ ...session, id: 'ses_override_quiet' })),
+      getSession: vi.fn(async () => ({ ...session, id: 'ses_override_quiet' })),
+      subscribe: vi.fn((_id: string, fn: (ev: AgentEvent) => void) => { subQuietOv = fn; return vi.fn(); }),
+      send: vi.fn(async (id: string) => {
+        setSessionReplyMode(id, 'direct');
+        subQuietOv?.({ id: 'e1', sessionId: id, sequence: 1, type: 'text', timestamp: '', data: { text: '静默直回主流' } });
+        subQuietOv?.({ id: 'e2', sessionId: id, sequence: 2, type: 'completed', timestamp: '', data: {} });
+      }),
+      interrupt: vi.fn(async () => {})
+    };
+    const quietOvService = {
+      addReaction: vi.fn(async () => ({ reactionId: 'rqo' })),
+      deleteReaction: vi.fn(async () => {}),
+      sendText: vi.fn(async () => ({ messageId: 'om_sto' })),
+      replyText: vi.fn(async () => ({ messageId: 'om_rto', chatId: 'oc_group' })),
+      send: vi.fn(async () => ({ messageId: 'om_so' })),
+      reply: vi.fn(async () => ({ messageId: 'om_ro' })),
+      update: vi.fn(async () => ({}))
+    };
+    const quietOvCoord = new LarkMessageCoordinator(quietOvRuntime as any, quietOvService as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, () => 0, 'ou_bot');
+    await quietOvCoord.handle({
+      messageId: 'om_ov_quiet_root',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 静默直回' }),
+      senderOpenId: 'ou_alice',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, { ...config, quietReply: true, groupMainReplyMode: 'thread' });
+    await vi.waitFor(() => expect(quietOvService.replyText).toHaveBeenCalledTimes(1));
+    expect(quietOvService.replyText.mock.calls[0]?.[0]).toEqual({ messageId: 'om_ov_quiet_root', text: '静默直回主流' });
+    quietOvCoord.stop();
+  });
+
+  it('preserves strict precedence for P2P, handover groups, regex replyMode=main, watch reply=reply, and per_turn scope even when groupMainReplyMode=thread', async () => {
+    const repos = createRepositories(':memory:');
+    bindingRepositories.push(repos);
+    const handoverSession: Session = { id: 'ses_handover_1', agentId: 'codex', state: 'idle', cwd: '/workspace', runId: 'r_ho', createdAt: '', updatedAt: '' };
+    await repos.channelMappings.save({
+      id: `${larkHandoverChannel(config.appId)}:oc_handover_grp`,
+      channel: larkHandoverChannel(config.appId),
+      externalId: 'oc_handover_grp',
+      sessionId: handoverSession.id,
+      extra: JSON.stringify({ appId: config.appId, chatId: 'oc_handover_grp', sessionId: handoverSession.id }),
+      createdAt: new Date().toISOString()
+    });
+    const threadConfig: StoredLarkConfig = { ...config, groupSessionScope: 'chat', groupMainReplyMode: 'thread' };
+    await saveLarkConfig(repos.config, undefined, threadConfig);
+    await createLarkRegexTriggerRule(repos.config, [threadConfig], {
+      name: '告警直回主流',
+      botId: config.appId,
+      chatId: 'oc_regex_grp',
+      chatName: '告警群',
+      pattern: 'ALERT_MAIN',
+      replyMode: 'main',
+      promptTemplate: '处理告警：{{message_text}}'
+    });
+
+    const startedSessions: Session[] = [];
+    const runtime = {
+      start: vi.fn(async (input: any) => {
+        const s: Session = { id: `ses_p_${startedSessions.length + 1}`, agentId: 'codex', state: 'idle', cwd: '/workspace', runId: 'rp', source: input.source, sourceId: input.sourceId, createdAt: '', updatedAt: '' };
+        startedSessions.push(s);
+        return s;
+      }),
+      getSession: vi.fn(async (id: string) => id === handoverSession.id ? handoverSession : startedSessions.find(s => s.id === id)),
+      subscribe: vi.fn(() => vi.fn()),
+      send: vi.fn(async () => {}),
+      interrupt: vi.fn(async () => {})
+    };
+    const service = {
+      getUserName: vi.fn(async () => 'Alice'),
+      addReaction: vi.fn(async () => ({ reactionId: 'rp' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_p2p_card' })),
+      reply: vi.fn(async (input: any) => ({ messageId: `om_card_${input.messageId}`, chatId: 'oc_group' })),
+      update: vi.fn(async (input: any) => ({ messageId: input.messageId }))
+    };
+    const watchService = {
+      evaluateIncomingMessage: vi.fn(async (input: any) => {
+        if (input.chatId !== 'oc_watch_grp') return undefined;
+        return {
+          rule: { id: 'watch_1', name: '值守主流', reply: 'reply', correlation: 'per_message' },
+          correlationKey: input.message.messageId,
+          matchedSummary: 'WATCH_MAIN',
+          prompt: '处理值守消息',
+          contextWindow: { injectedCount: 0, ambientInjectedCount: 0, oldestInjectedAgeSeconds: 0, quotedParentExempt: false },
+          releaseSlot: vi.fn()
+        };
+      }),
+      recordHit: vi.fn(async () => {})
+    };
+
+    const coordinator = new LarkMessageCoordinator(
+      runtime as any,
+      service as any,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      undefined,
+      repos.channelMappings,
+      repos.config,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      watchService as any
+    );
+
+    // 1) P2P private chat: untouched (uses service.send, never replyInThread)
+    await coordinator.handle({
+      messageId: 'om_p2p_1',
+      chatId: 'oc_p2p_1',
+      chatType: 'p2p',
+      messageType: 'text',
+      content: JSON.stringify({ text: '私聊测试' }),
+      senderOpenId: 'ou_alice',
+      mentions: []
+    }, threadConfig);
+    await vi.waitFor(() => expect(service.send).toHaveBeenCalledTimes(1));
+    expect(service.reply).not.toHaveBeenCalled();
+
+    // 2) Handover group: handoverForceMainThread wins -> no replyInThread, routes to handoverSession
+    await coordinator.handle({
+      messageId: 'om_handover_1',
+      chatId: 'oc_handover_grp',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 托管群消息' }),
+      senderOpenId: 'ou_alice',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, threadConfig);
+    await vi.waitFor(() => expect(service.reply).toHaveBeenCalledTimes(1));
+    expect(service.reply.mock.calls[0]?.[0]).toMatchObject({ messageId: 'om_handover_1', replyInThread: false });
+    expect(runtime.send.mock.calls[1]?.[0]).toBe(handoverSession.id);
+
+    // 3) Regex trigger with replyMode='main': regex rule wins -> replyInThread: false
+    await coordinator.handle({
+      messageId: 'om_regex_main_1',
+      chatId: 'oc_regex_grp',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: 'ALERT_MAIN cpu=99%' }),
+      senderOpenId: 'ou_alice',
+      mentions: []
+    }, threadConfig);
+    await vi.waitFor(() => expect(service.reply).toHaveBeenCalledTimes(2));
+    expect(service.reply.mock.calls[1]?.[0]).toMatchObject({ messageId: 'om_regex_main_1', replyInThread: false });
+
+    // 4) Watch trigger with reply='reply': watch rule wins -> no replyInThread
+    await coordinator.handle({
+      messageId: 'om_watch_reply_1',
+      chatId: 'oc_watch_grp',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: 'WATCH_MAIN 巡检异常' }),
+      senderOpenId: 'ou_alice',
+      mentions: []
+    }, threadConfig);
+    await vi.waitFor(() => expect(service.reply).toHaveBeenCalledTimes(3));
+    expect(service.reply.mock.calls[2]?.[0]).not.toHaveProperty('replyInThread');
+
+    // 5) groupSessionScope='per_turn' + groupMainReplyMode='thread': replies in thread, still allocates fresh per-turn sessions
+    const perTurnConfig: StoredLarkConfig = { ...config, groupSessionScope: 'per_turn', groupMainReplyMode: 'thread' };
+    await saveLarkConfig(repos.config, undefined, { originalAppId: config.appId, groupSessionScope: 'per_turn', groupMainReplyMode: 'thread' });
+    const beforeCount = startedSessions.length;
+    await coordinator.handle({
+      messageId: 'om_pt_1',
+      chatId: 'oc_pt_grp',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 一次性任务' }),
+      senderOpenId: 'ou_alice',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, perTurnConfig);
+    await vi.waitFor(() => expect(service.reply).toHaveBeenCalledTimes(4));
+    expect(service.reply.mock.calls[3]?.[0]).toMatchObject({ messageId: 'om_pt_1', replyInThread: true });
+    expect(startedSessions[beforeCount]?.sourceId).toBe('cli_test:oc_pt_grp:group:turn:om_pt_1');
+
+    await coordinator.handle({
+      messageId: 'om_pt_2',
+      threadId: 'omt_pt_1',
+      rootId: 'om_pt_1',
+      chatId: 'oc_pt_grp',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 第二次一次性任务' }),
+      senderOpenId: 'ou_alice',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, perTurnConfig);
+    await vi.waitFor(() => expect(service.reply).toHaveBeenCalledTimes(5));
+    expect(service.reply.mock.calls[4]?.[0]).toMatchObject({ messageId: 'om_pt_2', replyInThread: true });
+    expect(startedSessions[beforeCount + 1]?.sourceId).toBe('cli_test:oc_pt_grp:group:turn:om_pt_2');
+
+    coordinator.stop();
+  });
+});

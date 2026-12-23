@@ -1186,6 +1186,17 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     keywords: ['会话路由', '发送给主会话', '主会话', '群聊共享', '会话隔离', '会话归属', '每次新开', '按群', '按人', '同群共享', 'huihualuyou', 'zhuhuihua', 'qunliaogongxiang', 'huihuageli', 'meicixinkai', 'sessionRoute', 'mainRouteFallback', 'groupSessionScope', 'per_turn', 'shared chat', 'isolated', 'main session']
   },
   {
+    id: 'lark-bot-group-main-reply-mode',
+    kind: 'field',
+    titleBi: ['飞书群主对话流 @ 触发回复方式（直接回复 / 自动新建话题）', 'Lark Group Main-Stream @Mention Reply (Direct / Auto-New Thread)'],
+    descriptionBi: ['配置在普通群主对话流直接 @ 机器人时直接引用回复，还是自动新建话题回复并按话题管理上下文', 'Choose whether @mentioning the bot in a normal group main stream replies directly or auto-creates a thread with thread-scoped context'],
+    breadcrumbBi: ['飞书机器人 › 第 2 步 › 群主对话流 @ 触发回复方式', 'Lark Bots › Step 2 › Group Main-Stream @Mention Reply'],
+    category: 'lark',
+    step: 2,
+    fieldAnchor: 'group-main-reply-mode',
+    keywords: ['群主对话流', '自动新建话题', '新建话题', '话题回复', '直接回复主流', '主对话流', 'reply_in_thread', 'groupMainReplyMode', 'auto thread', 'new thread', 'direct reply', 'huatihuifu', 'xinjianhuati', 'zidongxinjianhuati', 'qunzhuduihualiu']
+  },
+  {
     id: 'lark-bot-pre-inject-prompt',
     kind: 'field',
     titleBi: ['飞书机器人前置提示词（Pre-inject Prompt）与群工具', 'Lark Bot Pre-inject Prompt & Group Tools'],

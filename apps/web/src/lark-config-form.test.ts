@@ -12,6 +12,7 @@ import {
   formatLarkGroupToolsMigrationNotice,
   hydrateLarkAuthForm,
   isLarkAuthFormReady,
+  normalizeLarkGroupMainReplyMode,
   normalizeLarkSuperagentForm,
   normalizeLarkTurnSyncForm,
   parseExecArgsLines,
@@ -148,6 +149,14 @@ describe('Lark authMode & ClientAssertion form contract', () => {
   it('defaults reactionResponseEnabled and showQueuedCard to true on new Lark bot form (#114)', () => {
     expect(DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled).toBe(true);
     expect(DEFAULT_NEW_LARK_BOT_FORM.showQueuedCard).toBe(true);
+  });
+
+  it('defaults groupMainReplyMode to direct and normalizes unknown values safely (#165)', () => {
+    expect(DEFAULT_NEW_LARK_BOT_FORM.groupMainReplyMode).toBe('direct');
+    expect(normalizeLarkGroupMainReplyMode('thread')).toBe('thread');
+    expect(normalizeLarkGroupMainReplyMode('direct')).toBe('direct');
+    expect(normalizeLarkGroupMainReplyMode(undefined)).toBe('direct');
+    expect(normalizeLarkGroupMainReplyMode('topic')).toBe('direct');
   });
 
   it('supports switching a legacy bot to client_assertion (private_key path) and clearing legacy appSecret', () => {

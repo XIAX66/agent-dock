@@ -534,4 +534,52 @@ describe('LarkConfigPanel profile sync UI', () => {
     expect(source).toContain('Less context switching');
     expect(source).toContain('Permissions unchanged');
   });
+
+  it('renders groupMainReplyMode segmented control in Step 2 with zh/en i18n, zero CJK leaks in en-US, zero native <select>, and settings search index (#165)', () => {
+    vi.stubGlobal('document', { body: {} });
+    const queryClient = new QueryClient();
+    const renderStep2 = (locale: 'zh-CN' | 'en-US') =>
+      renderToStaticMarkup(
+        <QueryClientProvider client={queryClient}>
+          <I18nProvider locale={locale}>
+            <TooltipProvider>
+              <SettingsDeepLinkProvider
+                activeCategory="lark"
+                deepLink={{ category: 'lark', step: 2, fieldAnchor: 'group-main-reply-mode', nonce: 1 }}
+                navigateDeep={() => undefined}
+              >
+                <LarkConfigPanel agents={agents} onClose={() => undefined} embedded/>
+              </SettingsDeepLinkProvider>
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>
+      );
+
+    const zhHtml = renderStep2('zh-CN');
+    expect(zhHtml).toContain('data-testid="lark-group-main-reply-mode"');
+    expect(zhHtml).toContain('data-settings-field="group-main-reply-mode"');
+    expect(zhHtml).toContain('群主对话流 @ 触发回复方式');
+    expect(zhHtml).toContain('直接回复主流');
+    expect(zhHtml).toContain('自动新建话题');
+    expect(zhHtml).not.toContain('<select');
+
+    const enHtml = renderStep2('en-US');
+    expect(enHtml).toContain('data-testid="lark-group-main-reply-mode"');
+    expect(enHtml).toContain('Group Main-Stream @Mention Reply');
+    expect(enHtml).toContain('Direct Reply');
+    expect(enHtml).toContain('Auto-New Thread');
+    expect(enHtml).not.toContain('<select');
+    // Extract the groupMainReplyMode section and verify zero CJK leaks in en-US
+    const fieldStart = enHtml.indexOf('data-testid="lark-group-main-reply-mode"');
+    const fieldEnd = enHtml.indexOf('data-settings-field="lark-gate-config"', fieldStart);
+    expect(fieldStart).toBeGreaterThan(-1);
+    expect(fieldEnd).toBeGreaterThan(fieldStart);
+    const enFieldSlice = enHtml.slice(fieldStart, fieldEnd);
+    expect(enFieldSlice).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // Deep search hits the new field on Step 2
+    const hits = searchSettingsItems('groupMainReplyMode');
+    expect(hits.some(item => item.id === 'lark-bot-group-main-reply-mode' && item.step === 2 && item.fieldAnchor === 'group-main-reply-mode')).toBe(true);
+    expect(searchSettingsItems('自动新建话题').some(item => item.id === 'lark-bot-group-main-reply-mode')).toBe(true);
+  });
 });

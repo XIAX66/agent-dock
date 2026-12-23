@@ -567,6 +567,59 @@ describe('Lark bot unified session routing config (#104)', () => {
     });
     expect(preserved?.soloGroupAutoWake).toBe(false);
   });
+
+  it('defaults groupMainReplyMode to direct for new and legacy bots, persists thread mode, preserves across partial saves, and validates enum values (#165)', async () => {
+    const repo = repository();
+    const [created] = await saveLarkConfig(repo, undefined, { appId: 'cli_reply_mode', appSecret: 'sec_rm' });
+    expect(created?.groupMainReplyMode).toBe('direct');
+    expect(publicLarkConfigs([created!]).bots[0]?.groupMainReplyMode).toBe('direct');
+
+    // Legacy stored record without groupMainReplyMode keeps 100% backward compatibility as 'direct'
+    await repo.set('lark.bots', JSON.stringify([
+      { appId: 'cli_legacy_rm', appSecret: 'sec_legacy' },
+      { appId: 'cli_other_rm', appSecret: 'sec_other', groupMainReplyMode: 'thread' }
+    ]));
+    const legacy = await readLarkConfig(repo, 'cli_legacy_rm');
+    const other = await readLarkConfig(repo, 'cli_other_rm');
+    expect(legacy?.groupMainReplyMode).toBe('direct');
+    expect(other?.groupMainReplyMode).toBe('thread');
+    expect(publicLarkConfigs([legacy!, other!]).bots.map(b => [b.appId, b.groupMainReplyMode])).toEqual([
+      ['cli_legacy_rm', 'direct'],
+      ['cli_other_rm', 'thread']
+    ]);
+
+    // Switch bot to 'thread' and verify unrelated partial saves preserve it
+    await saveLarkConfig(repo, undefined, {
+      stage: 'agent',
+      originalAppId: 'cli_legacy_rm',
+      defaultAgentId: 'codex',
+      groupMainReplyMode: 'thread'
+    });
+    expect((await readLarkConfig(repo, 'cli_legacy_rm'))?.groupMainReplyMode).toBe('thread');
+
+    await saveLarkConfig(repo, undefined, {
+      stage: 'lark',
+      originalAppId: 'cli_legacy_rm',
+      workspace: '/tmp/ws_rm'
+    });
+    expect((await readLarkConfig(repo, 'cli_legacy_rm'))?.groupMainReplyMode).toBe('thread');
+
+    // Switch back to 'direct' without affecting other bots
+    await saveLarkConfig(repo, undefined, {
+      stage: 'agent',
+      originalAppId: 'cli_legacy_rm',
+      defaultAgentId: 'codex',
+      groupMainReplyMode: 'direct'
+    });
+    expect((await readLarkConfig(repo, 'cli_legacy_rm'))?.groupMainReplyMode).toBe('direct');
+    expect((await readLarkConfig(repo, 'cli_other_rm'))?.groupMainReplyMode).toBe('thread');
+
+    // Reject invalid value with 400
+    await expect(saveLarkConfig(repo, undefined, {
+      originalAppId: 'cli_legacy_rm',
+      groupMainReplyMode: 'topic' as any
+    })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG', statusCode: 400 });
+  });
 });
 
 describe('Lark bot groupTools defaults & one-time upgrade migration (#145)', () => {
