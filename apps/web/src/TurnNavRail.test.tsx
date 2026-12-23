@@ -2,7 +2,7 @@ import { act, createElement, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TimelineTurn } from './timeline';
-import { TurnNavRail } from './TurnNavRail';
+import { resolveTickVisual, TurnNavRail } from './TurnNavRail';
 import { useTimelineAutoScroll } from './useTimelineAutoScroll';
 
 class MiniEventTarget {
@@ -613,5 +613,62 @@ describe('TurnNavRail component interactions', () => {
 
     expect(containerEl!.scrollTop).toBe(jumpedScrollTop);
     expect(latestFollowing).toBe(false);
+  });
+
+  it('uses AgentDock theme CSS-variable tokens for neutral ticks, restrained endpoints, and accent active/hover states', () => {
+    const idle = resolveTickVisual({
+      isActive: false,
+      isOngoing: false,
+      isEndpoint: false,
+      itemIndex: 5,
+      hoveredItemIndex: null
+    });
+    expect(idle).toEqual({ widthPx: 8, heightClass: 'h-[2px]', colorClass: 'bg-zinc-300' });
+
+    const endpoint = resolveTickVisual({
+      isActive: false,
+      isOngoing: false,
+      isEndpoint: true,
+      itemIndex: 0,
+      hoveredItemIndex: null
+    });
+    expect(endpoint).toEqual({ widthPx: 11, heightClass: 'h-[2px]', colorClass: 'bg-zinc-500/80' });
+
+    const active = resolveTickVisual({
+      isActive: true,
+      isOngoing: false,
+      isEndpoint: false,
+      itemIndex: 5,
+      hoveredItemIndex: null
+    });
+    expect(active).toEqual({ widthPx: 15, heightClass: 'h-[2.5px]', colorClass: 'bg-accent' });
+
+    const hovered = resolveTickVisual({
+      isActive: false,
+      isOngoing: false,
+      isEndpoint: false,
+      itemIndex: 5,
+      hoveredItemIndex: 5
+    });
+    expect(hovered).toEqual({ widthPx: 18, heightClass: 'h-[2.5px]', colorClass: 'bg-accent' });
+
+    const shoulder1 = resolveTickVisual({
+      isActive: false,
+      isOngoing: false,
+      isEndpoint: false,
+      itemIndex: 6,
+      hoveredItemIndex: 5
+    });
+    expect(shoulder1.colorClass).toBe('bg-accent/55');
+
+    const ongoing = resolveTickVisual({
+      isActive: false,
+      isOngoing: true,
+      isEndpoint: true,
+      itemIndex: 10,
+      hoveredItemIndex: null
+    });
+    expect(ongoing.colorClass).toContain('bg-accent/');
+    expect(ongoing.colorClass).not.toContain('emerald');
   });
 });

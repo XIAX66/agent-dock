@@ -1,6 +1,6 @@
 import { ExitGate } from './ExitGate';
 import { PanelRight, AlarmClock, ArrowDown, BookOpen, Bot, Check, ChevronDown, ChevronRight, ExternalLink, FileDown, FolderOpen, ImageDown, Inbox, ListChecks, ListOrdered, Menu, MessageSquare, Moon, PawPrint, Puzzle, Search, Server, SlidersHorizontal, Square, StickyNote, Sunset, Archive, Unlink, X, RefreshCw, RotateCcw, ScrollText, MoreHorizontal, Terminal, Zap } from 'lucide-react';
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { useDebounce, useMemoizedFn } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -29,6 +29,7 @@ import {
 import { api, type Agent, type AgentModelsResult, type AggregatedSessionsResponse, type AssistantState, type AssistantTask, type DockEvent, type EngineCapabilities, type ExecutionEngineId, type LlmAssistContext, type Session, type SessionEngineMeta, type SessionUsageTurn, type SkillReference, type Task } from './api';
 import { AiTextAssistControl, useAiFlash } from './AiTextAssist';
 import { awaitsFirstOutput, bindOptimisticTask, buildTimeline, buildTimelineSections, EMOJI_TRIGGER_ORIGIN, groupTimelineSections, hasLatestTurnOutput, isStreamingSection, isTurnOngoing, optimisticRowKeys, startsImmediately, timelineRowKey, turnTimeBadge, waitingQueuedTasks, type OptimisticMessage, type TimelineSection, type TimelineTurn as TimelineTurnGroup } from './timeline';
+import { DETACHED_AROUND_RADIUS_TURNS, DETACHED_STEP_TURNS, expandVisibleCountForTurn, filterTasksForEventsWindow, INITIAL_SERVER_TAIL_TURNS, INITIAL_VISIBLE_TURNS, mergeNewerEventsPage, mergeOlderEventsPage, OLDER_SERVER_PAGE_TURNS, resolveOmitHistoricalTasksBefore, sliceVisibleTurns, VISIBLE_TURN_STEP, type DetachedHistoryWindow } from './timeline-window';
 import { buildOptimisticInteractionPreview, collectPluginInteractions, samePluginInteractionsMap, type OptimisticPluginInteraction, type PersistedPluginInteraction } from './queued-task-display';
 import { ActivityPanel, SystemPromptBubble, TimelineItem } from './TimelineItems';
 import { extractTurnPaperRef } from './paper-reading/paper-utils';
@@ -130,7 +131,8 @@ import { useMobileSheetStore } from './mobile/sheet-store';
 import { classifySwipeAxis, computeRightSwipeQuoteOffset, LONG_PRESS_DELAY_MS, LONG_PRESS_MOVE_THRESHOLD_PX } from './mobile/gestures';
 import type { MobileLongPressPayload } from './mobile/MobileLongPressMenu';
 import { usePaperReadingAllowed } from './paper-reading/paper-access';
-import { TurnNavRail } from './TurnNavRail';
+import { TurnNavRail, type TurnNavJumpTarget } from './TurnNavRail';
+import { isNavigableTurnOrigin } from './turn-nav-model';
 import { normalizeQuotedText } from './selection-quote';
 import type { SelectionExportPayload } from './selection-image-export';
 import { getSessionStarterPrompts } from './prompt-templates';
@@ -217,6 +219,31 @@ const HIDDEN_QUEUE_ORIGINS: ReadonlySet<string> = new Set([EMOJI_TRIGGER_ORIGIN,
 const EMPTY_OWNED_TASKS: AssistantTask[] = [];
 const EMPTY_SKILLS: SkillReference[] = [];
 const EMPTY_BUILTIN_COMMANDS: Array<{ name: string; description: string }> = [];
+
+interface OlderHistoryState {
+  hasMore: boolean;
+  oldestSequence: number | null;
+  totalTurns: number;
+  totalEvents: number;
+}
+
+const DEFAULT_OLDER_HISTORY: OlderHistoryState = {
+  hasMore: false,
+  oldestSequence: null,
+  totalTurns: 0,
+  totalEvents: 0
+};
+
+/** 按会话 ID 记住服务端是否还有更早历史页，避免切换会话回来后丢失分页游标。 */
+const olderHistoryBySessionCache = new Map<string, OlderHistoryState>();
+
+function rememberOlderHistory(sessionId: string, state: OlderHistoryState) {
+  olderHistoryBySessionCache.set(sessionId, state);
+  if (olderHistoryBySessionCache.size > 120) {
+    const firstKey = olderHistoryBySessionCache.keys().next().value;
+    if (firstKey !== undefined) olderHistoryBySessionCache.delete(firstKey);
+  }
+}
 
 /** 开启 SuperAgent 编排模式的普通会话输入框提示占位。 */
 function SuperagentPlaceholder({ mode }: { mode: 'on' | 'once' }) {
@@ -662,6 +689,7 @@ interface MemoizedTimelineTurnProps {
   onOpenTerminal?: () => void;
   onResolveHerderPermission?: ComponentProps<typeof TimelineItem>['onResolveHerderPermission'];
   onDecideRecovery(recoveryId: string, decision: 'resume' | 'dismiss'): void;
+  containOffscreen?: boolean;
 }
 
 /** 按轮次粒度 memo 化的时间线单元：流式输出仅更新末轮，120+ 历史轮次 O(1) 跳过 React 协调与派生计算。 */
@@ -707,7 +735,8 @@ const MemoizedTimelineTurn = memo(function MemoizedTimelineTurn({
   onGenUiFollowUp,
   onOpenTerminal,
   onResolveHerderPermission,
-  onDecideRecovery
+  onDecideRecovery,
+  containOffscreen = false
 }: MemoizedTimelineTurnProps) {
   const L = useBi();
   const time = turnTimeBadge(turn);
@@ -845,7 +874,7 @@ const MemoizedTimelineTurn = memo(function MemoizedTimelineTurn({
           <span aria-hidden="true" className="h-px flex-1 bg-zinc-200/60"/>
         </div>
       )}
-      <TimelineTurn turnId={turn.turnId} time={time} executionMeta={turnExecutionMeta}>
+      <TimelineTurn turnId={turn.turnId} time={time} executionMeta={turnExecutionMeta} containOffscreen={containOffscreen}>
         {turn.sections.map(section => {
           const selectionId = sectionSelectionId(section);
           const exportable = isExportableSection(section);
@@ -961,7 +990,8 @@ const MemoizedTimelineTurn = memo(function MemoizedTimelineTurn({
     && prev.submittingPluginKey === next.submittingPluginKey
     && prev.pluginSubmitErrors === next.pluginSubmitErrors
     && prev.resolvingHerderPermissionId === next.resolvingHerderPermissionId
-    && prev.onOpenTerminal === next.onOpenTerminal;
+    && prev.onOpenTerminal === next.onOpenTerminal
+    && prev.containOffscreen === next.containOffscreen;
 });
 
 export const SessionPane = memo(function SessionPane({ session, agent, pane, onOpenSidebar, paneOpen, onTogglePane, onOpenTerminal, liveTerminalActive = false, onOpenRawLog, btwEnabled = false, btwTriggerPrefix = DEFAULT_SIDE_CHAT_TRIGGER_PREFIX, askUserQuestionXmlEnabled = true, outputPluginItems, outputPluginsGlobalConfig, outputPluginRegistry = defaultOutputPluginRegistry, onSideChat, phoneCallbacks }: {
@@ -1118,8 +1148,45 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
 
   // 增量拉取是 append-only，无法修正已缓存的过期条目；focus 之后的那次拉取改走自愈：
   // 重拉缓存里最后一轮并整段替换（见 healBoundary），不再重拉整段历史。
-  // 每个 pane 各自持有一个布尔 ref，两个 pane 都会独立触发自愈。
+  // 首次打开未命中缓存的会话走尾部分页接口（compact=timeline&tailTurns=30），避免超长会话首屏阻塞。
   const healNextFetch = useHealOnFocus();
+  const [olderHistory, setOlderHistory] = useState<OlderHistoryState>(
+    () => olderHistoryBySessionCache.get(session.id) ?? DEFAULT_OLDER_HISTORY
+  );
+  const [loadingOlderHistory, setLoadingOlderHistory] = useState(false);
+  const loadingOlderHistoryRef = useRef(false);
+  const [visibleTurnCount, setVisibleTurnCount] = useState(INITIAL_VISIBLE_TURNS);
+  const [detachedWindow, setDetachedWindow] = useState<DetachedHistoryWindow | null>(null);
+  const detachedWindowRef = useRef<DetachedHistoryWindow | null>(null);
+  detachedWindowRef.current = detachedWindow;
+  const detachedAbortRef = useRef<AbortController | null>(null);
+  const detachedEntryLiveSeqRef = useRef(0);
+  const lastHandledJumpEpochRef = useRef(0);
+  const prependScrollAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const activeSessionIdRef = useRef(session.id);
+  activeSessionIdRef.current = session.id;
+  useEffect(() => {
+    loadingOlderHistoryRef.current = false;
+    setLoadingOlderHistory(false);
+    setOlderHistory(olderHistoryBySessionCache.get(session.id) ?? DEFAULT_OLDER_HISTORY);
+    setVisibleTurnCount(INITIAL_VISIBLE_TURNS);
+    detachedAbortRef.current?.abort();
+    detachedAbortRef.current = null;
+    setDetachedWindow(null);
+    detachedEntryLiveSeqRef.current = 0;
+    lastHandledJumpEpochRef.current = 0;
+    prependScrollAnchorRef.current = null;
+  }, [session.id]);
+
+  // 全量轻量轮次索引（基于服务端 session_turns 旁挂表 + 懒回填；旧版服务端返回 null 自动降级回 v1）。
+  const turnsIndexQuery = useQuery({
+    queryKey: ['turns-index', session.id],
+    queryFn: ({ signal }) => api.turnsIndex(session.id, signal),
+    enabled: !isRemoteNodeOffline,
+    staleTime: 15_000,
+    retry: false
+  });
+
   const events = useQuery({
     queryKey: ['events', session.id],
     queryFn: async ({ queryKey }) => {
@@ -1128,7 +1195,22 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       healNextFetch.current = false;
       const cached = qc.getQueryData<DockEvent[]>(queryKey) ?? [];
       const after = heal ? healBoundary(cached) : cached.reduce((max, event) => Math.max(max, event.sequence), 0);
-      const fresh = await api.events(sessionId, after || undefined);
+      if (!heal && !after) {
+        const page = await api.eventsTimelinePage(sessionId, { tailTurns: INITIAL_SERVER_TAIL_TURNS });
+        const nextMeta: OlderHistoryState = {
+          hasMore: page.hasMore,
+          oldestSequence: page.oldestSequence,
+          totalTurns: page.totalTurns,
+          totalEvents: page.totalEvents
+        };
+        rememberOlderHistory(sessionId, nextMeta);
+        if (activeSessionIdRef.current === sessionId) {
+          setOlderHistory(nextMeta);
+        }
+        const live = qc.getQueryData<DockEvent[]>(queryKey) ?? cached;
+        return replaceEventTail(live, 0, page.events);
+      }
+      const fresh = await api.eventsTimeline(sessionId, after || undefined);
       const live = qc.getQueryData<DockEvent[]>(queryKey) ?? cached;
       if (heal || !after) return replaceEventTail(live, after, fresh);
       return mergeEventBatch(live, fresh);
@@ -1410,12 +1492,92 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   // events 首包正常在途时不用 tasks 补用户行，否则进会话时会先闪出一列「已发送消息」，再整段跳到底部。
   // 首包失败重试或离线暂停时立即放行（见 shouldHoldTasksForEvents）。
   const timelineTasks = timelineTasksForRender(shouldHoldTasksForEvents(events), tasks.data);
-  const timeline = useMemo(
-    () => buildTimeline(events.data, timelineTasks, optimisticMessages, { showRawTerminal: effectiveEngine === 'herder' && !isHerdrJsonl }),
-    [events.data, timelineTasks, optimisticMessages, effectiveEngine, isHerdrJsonl]
+  const omitHistoricalTasksBefore = useMemo(
+    () => resolveOmitHistoricalTasksBefore(events.data, olderHistory.hasMore, olderHistory.oldestSequence),
+    [events.data, olderHistory.hasMore, olderHistory.oldestSequence]
   );
-  const timelineSections = useMemo(() => buildTimelineSections(timeline, tasks.data), [timeline, tasks.data]);
-  const timelineTurns = useMemo(() => groupTimelineSections(timelineSections), [timelineSections]);
+  const liveTimeline = useMemo(
+    () => buildTimeline(events.data, timelineTasks, optimisticMessages, {
+      showRawTerminal: effectiveEngine === 'herder' && !isHerdrJsonl,
+      ...(omitHistoricalTasksBefore ? { omitHistoricalTasksBefore } : {})
+    }),
+    [events.data, timelineTasks, optimisticMessages, effectiveEngine, isHerdrJsonl, omitHistoricalTasksBefore]
+  );
+  const liveTimelineSections = useMemo(() => buildTimelineSections(liveTimeline, tasks.data), [liveTimeline, tasks.data]);
+  const liveTimelineTurns = useMemo(() => groupTimelineSections(liveTimelineSections), [liveTimelineSections]);
+
+  // 后台实时尾窗最新事件序号：独立跳窗期间实时 SSE 照常写入 events.data，
+  // 用来检测跳窗期间是否有新消息到达，绝不把实时尾部事件硬拼到历史跳窗后面。
+  const liveMaxSequence = events.data?.length ? events.data[events.data.length - 1]!.sequence : 0;
+  const liveMaxSequenceRef = useRef(liveMaxSequence);
+  liveMaxSequenceRef.current = liveMaxSequence;
+
+  // 实时尾窗出现比 turns-index 更新的用户轮次时，轻触发一次 turns-index 刷新以保持刻度总数最新。
+  const latestLiveUserSequence = useMemo(() => {
+    const list = events.data;
+    if (!list?.length) return 0;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const evt = list[i]!;
+      if (evt.type === 'text' && (evt.data as Record<string, unknown> | undefined)?.role === 'user') {
+        return evt.sequence;
+      }
+    }
+    return 0;
+  }, [events.data]);
+  const lastRefreshedIndexSeqRef = useRef(0);
+  useEffect(() => {
+    lastRefreshedIndexSeqRef.current = 0;
+  }, [session.id]);
+  useEffect(() => {
+    const idx = turnsIndexQuery.data;
+    if (!idx || !latestLiveUserSequence) return;
+    if (latestLiveUserSequence > idx.latestSequence && latestLiveUserSequence > lastRefreshedIndexSeqRef.current) {
+      lastRefreshedIndexSeqRef.current = latestLiveUserSequence;
+      void qc.invalidateQueries({ queryKey: ['turns-index', session.id] });
+    }
+  }, [latestLiveUserSequence, turnsIndexQuery.data, qc, session.id]);
+
+  // 独立历史跳窗的独立渲染管线（仅在 detachedWindow 非空时计算，正常态零开销）。
+  const detachedTasks = useMemo(
+    () => (detachedWindow ? filterTasksForEventsWindow(detachedWindow.events, tasks.data) : undefined),
+    [detachedWindow, tasks.data]
+  );
+  const detachedTimeline = useMemo(
+    () => (detachedWindow
+      ? buildTimeline(detachedWindow.events, detachedTasks, [], {
+          showRawTerminal: effectiveEngine === 'herder' && !isHerdrJsonl
+        })
+      : []),
+    [detachedWindow, detachedTasks, effectiveEngine, isHerdrJsonl]
+  );
+  const detachedSections = useMemo(
+    () => (detachedWindow ? buildTimelineSections(detachedTimeline, detachedTasks) : []),
+    [detachedWindow, detachedTimeline, detachedTasks]
+  );
+  const detachedTurns = useMemo(
+    () => (detachedWindow ? groupTimelineSections(detachedSections) : []),
+    [detachedWindow, detachedSections]
+  );
+
+  const isDetached = detachedWindow !== null;
+  const hasNewLiveWhileDetached = isDetached && liveMaxSequence > detachedEntryLiveSeqRef.current;
+  const timeline = isDetached ? detachedTimeline : liveTimeline;
+  const timelineSections = isDetached ? detachedSections : liveTimelineSections;
+  const timelineTurns = isDetached ? detachedTurns : liveTimelineTurns;
+  const visibleTurnsWindow = useMemo(
+    () => (isDetached
+      ? { visibleTurns: detachedTurns, hiddenCount: 0, startIndex: 0 }
+      : sliceVisibleTurns(liveTimelineTurns, visibleTurnCount)),
+    [isDetached, detachedTurns, liveTimelineTurns, visibleTurnCount]
+  );
+  const liveTimelineTurnsRef = useRef(liveTimelineTurns);
+  liveTimelineTurnsRef.current = liveTimelineTurns;
+  const timelineTurnsRef = useRef(timelineTurns);
+  timelineTurnsRef.current = timelineTurns;
+  const visibleTurnsWindowRef = useRef(visibleTurnsWindow);
+  visibleTurnsWindowRef.current = visibleTurnsWindow;
+  const olderHistoryRef = useRef(olderHistory);
+  olderHistoryRef.current = olderHistory;
   const sentPromptByTaskId = useMemo(() => {
     const map = new Map<string, string>();
     for (const task of tasks.data ?? []) if (task.sentPrompt) map.set(task.id, task.sentPrompt);
@@ -1500,8 +1662,333 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     }
     return undefined;
   }, [timeline]);
-  const showFirstOutputPlaceholder = !pendingHerderBlockedEvent && awaitsFirstOutput(timeline[latestUserIndex], tasks.data, sessionBusy, hasOngoingActivity);
-  const timelineScroll = useTimelineAutoScroll(session.id, timeline, sessionBusy);
+  const showFirstOutputPlaceholder = !isDetached && !pendingHerderBlockedEvent && awaitsFirstOutput(timeline[latestUserIndex], tasks.data, sessionBusy, hasOngoingActivity);
+  const timelineScroll = useTimelineAutoScroll(session.id, liveTimeline, sessionBusy && !isDetached);
+  // 向上展开内存隐藏轮次或向服务端追加更早分页后，在绘制前同步补偿 scrollTop，保持当前阅读位置纹丝不动。
+  useLayoutEffect(() => {
+    const saved = prependScrollAnchorRef.current;
+    if (!saved) return;
+    prependScrollAnchorRef.current = null;
+    const container = timelineScroll.containerRef.current;
+    if (!container) return;
+    const delta = container.scrollHeight - saved.scrollHeight;
+    if (delta > 0) {
+      container.scrollTop = saved.scrollTop + delta;
+    }
+  }, [visibleTurnsWindow.visibleTurns.length, visibleTurnsWindow.visibleTurns[0]?.turnId, timelineScroll.containerRef]);
+
+  const flashTurnInContainer = useMemoizedFn((turnId: string, options?: { center?: boolean }) => {
+    const container = timelineScroll.containerRef.current;
+    if (!container) return false;
+    const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(turnId)
+      : turnId.replace(/["\\]/g, '\\$&');
+    const el = container.querySelector<HTMLElement>(`[data-timeline-turn="${escaped}"]`);
+    if (!el) return false;
+    const containerRect = container.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    const offset = options?.center
+      ? Math.max(20, Math.round((container.clientHeight - Math.min(elRect.height, container.clientHeight * 0.6)) / 2))
+      : 20;
+    const targetTop = Math.max(
+      0,
+      Math.min(
+        container.scrollTop + (elRect.top - containerRect.top) - offset,
+        Math.max(0, container.scrollHeight - container.clientHeight)
+      )
+    );
+    container.scrollTo({ top: targetTop, behavior: 'auto' });
+    el.classList.remove('ui-turn-jump-flash');
+    void el.offsetWidth;
+    el.classList.add('ui-turn-jump-flash');
+    window.setTimeout(() => el.classList.remove('ui-turn-jump-flash'), 1_450);
+    return true;
+  });
+
+  // 独立历史跳窗每次新落地（jumpEpoch 递增）后，居中滚到目标轮次并高亮闪烁提示。
+  useLayoutEffect(() => {
+    if (!detachedWindow || detachedWindow.jumpEpoch === lastHandledJumpEpochRef.current) return;
+    lastHandledJumpEpochRef.current = detachedWindow.jumpEpoch;
+    const anchorTurnId = detachedWindow.anchorTurnId;
+    let cancelled = false;
+    const attempt = () => {
+      if (cancelled) return;
+      flashTurnInContainer(anchorTurnId, { center: true });
+    };
+    const raf1 = requestAnimationFrame(() => {
+      if (!flashTurnInContainer(anchorTurnId, { center: true })) {
+        requestAnimationFrame(attempt);
+      }
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+    };
+  }, [detachedWindow, flashTurnInContainer]);
+
+  const exitDetachedWindow = useMemoizedFn((options?: { scrollToBottom?: boolean }) => {
+    detachedAbortRef.current?.abort();
+    detachedAbortRef.current = null;
+    if (!detachedWindowRef.current) {
+      if (options?.scrollToBottom) timelineScroll.scrollToBottom();
+      return;
+    }
+    prependScrollAnchorRef.current = null;
+    setDetachedWindow(null);
+    if (options?.scrollToBottom) {
+      requestAnimationFrame(() => {
+        timelineScroll.scrollToBottom();
+      });
+    }
+  });
+
+  const capturePrependScrollAnchor = useMemoizedFn(() => {
+    const container = timelineScroll.containerRef.current;
+    if (!container) return;
+    prependScrollAnchorRef.current = {
+      scrollHeight: container.scrollHeight,
+      scrollTop: container.scrollTop
+    };
+  });
+
+  const loadDetachedBefore = useMemoizedFn(async () => {
+    const win = detachedWindowRef.current;
+    if (!win || !win.hasMoreBefore || win.oldestSequence === null || win.loadingDirection !== null) return;
+    const sessionId = session.id;
+    const ctl = new AbortController();
+    detachedAbortRef.current = ctl;
+    setDetachedWindow(current => (current && current.jumpEpoch === win.jumpEpoch ? { ...current, loadingDirection: 'before' } : current));
+    try {
+      const page = await api.eventsTimelinePage(sessionId, {
+        tailTurns: DETACHED_STEP_TURNS,
+        before: win.oldestSequence
+      }, ctl.signal);
+      if (ctl.signal.aborted || activeSessionIdRef.current !== sessionId) return;
+      capturePrependScrollAnchor();
+      setDetachedWindow(current => {
+        if (!current || current.jumpEpoch !== win.jumpEpoch) return current;
+        return {
+          ...current,
+          events: mergeOlderEventsPage(current.events, page.events),
+          hasMoreBefore: page.hasMoreBefore && page.oldestSequence !== current.oldestSequence,
+          oldestSequence: page.oldestSequence ?? current.oldestSequence,
+          loadingDirection: null
+        };
+      });
+    } catch {
+      if (!ctl.signal.aborted && activeSessionIdRef.current === sessionId) {
+        setDetachedWindow(current => (current && current.jumpEpoch === win.jumpEpoch ? { ...current, loadingDirection: null } : current));
+      }
+    } finally {
+      if (detachedAbortRef.current === ctl) detachedAbortRef.current = null;
+    }
+  });
+
+  const loadDetachedAfter = useMemoizedFn(async () => {
+    const win = detachedWindowRef.current;
+    if (!win || !win.hasMoreAfter || win.newestSequence === null || win.loadingDirection !== null) return;
+    const sessionId = session.id;
+    const ctl = new AbortController();
+    detachedAbortRef.current = ctl;
+    setDetachedWindow(current => (current && current.jumpEpoch === win.jumpEpoch ? { ...current, loadingDirection: 'after' } : current));
+    try {
+      const page = await api.eventsTimelinePage(sessionId, {
+        tailTurns: DETACHED_STEP_TURNS,
+        after: win.newestSequence
+      }, ctl.signal);
+      if (ctl.signal.aborted || activeSessionIdRef.current !== sessionId) return;
+      setDetachedWindow(current => {
+        if (!current || current.jumpEpoch !== win.jumpEpoch) return current;
+        return {
+          ...current,
+          events: mergeNewerEventsPage(current.events, page.events),
+          hasMoreAfter: page.hasMoreAfter && page.newestSequence !== current.newestSequence,
+          newestSequence: page.newestSequence ?? current.newestSequence,
+          loadingDirection: null
+        };
+      });
+    } catch {
+      if (!ctl.signal.aborted && activeSessionIdRef.current === sessionId) {
+        setDetachedWindow(current => (current && current.jumpEpoch === win.jumpEpoch ? { ...current, loadingDirection: null } : current));
+      }
+    } finally {
+      if (detachedAbortRef.current === ctl) detachedAbortRef.current = null;
+    }
+  });
+
+  const loadOlderHistory = useMemoizedFn(async () => {
+    if (detachedWindowRef.current) {
+      await loadDetachedBefore();
+      return;
+    }
+    const sessionId = session.id;
+    const win = visibleTurnsWindowRef.current;
+    if (win.hiddenCount > 0) {
+      timelineScroll.pauseFollowing();
+      capturePrependScrollAnchor();
+      setVisibleTurnCount(current => current + VISIBLE_TURN_STEP);
+      return;
+    }
+    const meta = olderHistoryRef.current;
+    if (!meta.hasMore || meta.oldestSequence === null || loadingOlderHistoryRef.current) return;
+    loadingOlderHistoryRef.current = true;
+    setLoadingOlderHistory(true);
+    timelineScroll.pauseFollowing();
+    try {
+      const page = await api.eventsTimelinePage(sessionId, {
+        tailTurns: OLDER_SERVER_PAGE_TURNS,
+        before: meta.oldestSequence
+      });
+      if (activeSessionIdRef.current !== sessionId) return;
+      const nextMeta: OlderHistoryState = {
+        hasMore: page.hasMore,
+        oldestSequence: page.oldestSequence,
+        totalTurns: page.totalTurns,
+        totalEvents: page.totalEvents
+      };
+      rememberOlderHistory(sessionId, nextMeta);
+      setOlderHistory(nextMeta);
+      capturePrependScrollAnchor();
+      qc.setQueryData<DockEvent[]>(['events', sessionId], current => mergeOlderEventsPage(current ?? [], page.events));
+      setVisibleTurnCount(current => current + OLDER_SERVER_PAGE_TURNS);
+    } catch {
+      // 网络波动时静默保留按钮，用户可随时重试。
+    } finally {
+      if (activeSessionIdRef.current === sessionId) {
+        loadingOlderHistoryRef.current = false;
+        setLoadingOlderHistory(false);
+      }
+    }
+  });
+
+  const ensureTurnVisible = useMemoizedFn((turnId: string): boolean => {
+    const turns = timelineTurnsRef.current;
+    const idx = turns.findIndex(turn => turn.turnId === turnId);
+    if (idx < 0) return false;
+    if (!detachedWindowRef.current) {
+      setVisibleTurnCount(current => expandVisibleCountForTurn(turns, current, turnId, 4));
+    }
+    return true;
+  });
+
+  /**
+   * 统一轮次直跳入口（供右侧全量刻度条、移动端轮次选择器与决策收件箱复用）：
+   * - 目标已在实时尾窗：若正处于跳窗则瞬间关窗切回尾窗并展开滚到目标；
+   * - 目标已在当前跳窗：直接滚动定位；
+   * - 目标在尚未加载的早期历史（如第 3 轮）：调 aroundTurn 居中跳窗，不拉中间无关轮次。
+   */
+  const jumpToTurn = useMemoizedFn(async (target: TurnNavJumpTarget): Promise<boolean> => {
+    const sessionId = session.id;
+    const inLive = liveTimelineTurnsRef.current.some(turn => turn.turnId === target.turnId);
+    if (inLive) {
+      if (detachedWindowRef.current) {
+        exitDetachedWindow({ scrollToBottom: false });
+      }
+      timelineScroll.pauseFollowing({ lockUntilUserScroll: true });
+      setVisibleTurnCount(current => expandVisibleCountForTurn(liveTimelineTurnsRef.current, current, target.turnId, 4));
+      return true;
+    }
+
+    if (detachedWindowRef.current && timelineTurnsRef.current.some(turn => turn.turnId === target.turnId)) {
+      timelineScroll.pauseFollowing({ lockUntilUserScroll: true });
+      return true;
+    }
+
+    detachedAbortRef.current?.abort();
+    const ctl = new AbortController();
+    detachedAbortRef.current = ctl;
+    timelineScroll.pauseFollowing({ lockUntilUserScroll: true });
+
+    try {
+      const page = await api.eventsTimelinePage(sessionId, {
+        aroundTurn: target.turnId,
+        radiusTurns: DETACHED_AROUND_RADIUS_TURNS
+      }, ctl.signal);
+      if (ctl.signal.aborted || activeSessionIdRef.current !== sessionId) return false;
+      if (!page.events.length) return false;
+      if (!detachedWindowRef.current) {
+        detachedEntryLiveSeqRef.current = liveMaxSequenceRef.current;
+      }
+      setDetachedWindow(previous => ({
+        sessionId,
+        events: page.events,
+        hasMoreBefore: page.hasMoreBefore,
+        hasMoreAfter: page.hasMoreAfter,
+        oldestSequence: page.oldestSequence,
+        newestSequence: page.newestSequence,
+        anchorTurnId: page.anchorTurnId ?? target.turnId,
+        ...(page.anchorSequence !== undefined ? { anchorSequence: page.anchorSequence } : {}),
+        loadingDirection: null,
+        jumpEpoch: (previous?.jumpEpoch ?? 0) + 1
+      }));
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (detachedAbortRef.current === ctl) detachedAbortRef.current = null;
+    }
+  });
+
+  const loadTurnPreviews = useMemoizedFn(async (turnIds: string[]) => {
+    return api.turnsPreview(session.id, turnIds);
+  });
+
+  const loadAllOlderHistoryForSearch = useMemoizedFn(async () => {
+    const sessionId = session.id;
+    if (loadingOlderHistoryRef.current) return;
+    let meta = olderHistoryRef.current;
+    if (!meta.hasMore || meta.oldestSequence === null) return;
+    loadingOlderHistoryRef.current = true;
+    setLoadingOlderHistory(true);
+    try {
+      let guard = 0;
+      while (meta.hasMore && meta.oldestSequence !== null && guard < 30) {
+        guard += 1;
+        const page = await api.eventsTimelinePage(sessionId, {
+          tailTurns: 100,
+          before: meta.oldestSequence
+        });
+        if (activeSessionIdRef.current !== sessionId) return;
+        const prevOldest = meta.oldestSequence;
+        meta = {
+          hasMore: page.hasMore && page.oldestSequence !== prevOldest,
+          oldestSequence: page.oldestSequence,
+          totalTurns: page.totalTurns,
+          totalEvents: page.totalEvents
+        };
+        rememberOlderHistory(sessionId, meta);
+        setOlderHistory(meta);
+        qc.setQueryData<DockEvent[]>(['events', sessionId], current => mergeOlderEventsPage(current ?? [], page.events));
+        if (!page.events.length) break;
+      }
+    } catch {
+      // 搜索后台补齐失败不影响当前已加载部分检索。
+    } finally {
+      if (activeSessionIdRef.current === sessionId) {
+        loadingOlderHistoryRef.current = false;
+        setLoadingOlderHistory(false);
+      }
+    }
+  });
+
+  const handleTimelineScroll = useMemoizedFn(() => {
+    const detached = detachedWindowRef.current;
+    if (detached) {
+      const container = timelineScroll.containerRef.current;
+      if (!container) return;
+      if (container.scrollTop <= 240 && detached.hasMoreBefore && detached.loadingDirection === null) {
+        void loadDetachedBefore();
+      }
+      return;
+    }
+    timelineScroll.onScroll();
+    if (timelineScroll.isFollowing) return;
+    const container = timelineScroll.containerRef.current;
+    if (!container) return;
+    if (container.scrollTop <= 240 && (visibleTurnsWindowRef.current.hiddenCount > 0 || olderHistoryRef.current.hasMore)) {
+      void loadOlderHistory();
+    }
+  });
   // 只对「回到底部」按钮的显隐做 120ms 去抖：滞回阈值已经消除边界翻转，
   // 这里再兜一层，避免快速抖动/极窄视口下按钮闪一下又消失。跟随逻辑本身不去抖。
   const showScrollToBottom = useDebounce(!timelineScroll.isFollowing, { wait: 120 });
@@ -1635,35 +2122,72 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       useHubStore.getState().requestStewardOpen();
       return;
     }
+    const scrollAndFlashElement = (root: HTMLDivElement, element: HTMLElement) => {
+      if (inboxMode !== 'docked') setInboxOpen(false);
+      timelineScroll.pauseFollowing();
+      // 远距离（超过 1.5 屏）直接跳到位，近距离平滑滚动；描边闪烁等卡片到位后再开始，否则闪完了人还没看到。
+      const rootRect = root.getBoundingClientRect();
+      const rect = element.getBoundingClientRect();
+      const far = Math.abs(rect.top + rect.height / 2 - (rootRect.top + root.clientHeight / 2)) > root.clientHeight * 1.5;
+      const instant = far || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      // 只滚时间线自己的容器（不用 scrollIntoView，避免连带滚动外层应用壳）。
+      root.scrollTo({ top: Math.max(0, root.scrollTop + rect.top - rootRect.top - (root.clientHeight - rect.height) / 2), behavior: instant ? 'auto' : 'smooth' });
+      let flashed = false;
+      const flash = () => {
+        if (flashed) return;
+        flashed = true;
+        element.classList.remove('ui-locate-flash');
+        void element.offsetWidth;
+        element.classList.add('ui-locate-flash');
+        window.setTimeout(() => element.classList.remove('ui-locate-flash'), 1_500);
+      };
+      if (instant) requestAnimationFrame(flash);
+      else {
+        root.addEventListener('scrollend', flash, { once: true });
+        window.setTimeout(flash, 650);
+      }
+    };
     const root = timelineScroll.containerRef.current;
     const element = root ? findTimelineCard(root, card.instanceId) : null;
-    if (!root || !element) {
-      hubToast.show(L('原卡片不在已加载的对话里', 'The original card is not in the loaded conversation'));
+    if (root && element) {
+      scrollAndFlashElement(root, element);
       return;
     }
-    if (inboxMode !== 'docked') setInboxOpen(false);
-    timelineScroll.pauseFollowing();
-    // 远距离（超过 1.5 屏）直接跳到位，近距离平滑滚动；描边闪烁等卡片到位后再开始，否则闪完了人还没看到。
-    const rootRect = root.getBoundingClientRect();
-    const rect = element.getBoundingClientRect();
-    const far = Math.abs(rect.top + rect.height / 2 - (rootRect.top + root.clientHeight / 2)) > root.clientHeight * 1.5;
-    const instant = far || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    // 只滚时间线自己的容器（不用 scrollIntoView，避免连带滚动外层应用壳）。
-    root.scrollTo({ top: Math.max(0, root.scrollTop + rect.top - rootRect.top - (root.clientHeight - rect.height) / 2), behavior: instant ? 'auto' : 'smooth' });
-    let flashed = false;
-    const flash = () => {
-      if (flashed) return;
-      flashed = true;
-      element.classList.remove('ui-locate-flash');
-      void element.offsetWidth;
-      element.classList.add('ui-locate-flash');
-      window.setTimeout(() => element.classList.remove('ui-locate-flash'), 1_500);
+    const retryFindInDom = () => {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const liveRoot = timelineScroll.containerRef.current;
+          const revealed = liveRoot ? findTimelineCard(liveRoot, card.instanceId) : null;
+          if (liveRoot && revealed) {
+            scrollAndFlashElement(liveRoot, revealed);
+          } else {
+            hubToast.show(L('原卡片不在已加载的对话里', 'The original card is not in the loaded conversation'));
+          }
+        });
+      });
     };
-    if (instant) requestAnimationFrame(flash);
-    else {
-      root.addEventListener('scrollend', flash, { once: true });
-      window.setTimeout(flash, 650);
+    if (detachedWindowRef.current) {
+      exitDetachedWindow({ scrollToBottom: false });
+      setVisibleTurnCount(liveTimelineTurnsRef.current.length);
+      retryFindInDom();
+      return;
     }
+    if (root && visibleTurnsWindowRef.current.hiddenCount > 0) {
+      setVisibleTurnCount(timelineTurnsRef.current.length);
+      retryFindInDom();
+      return;
+    }
+    const targetEntry = turnsIndexQuery.data?.turns.find(entry =>
+      (card.turnIndex > 0 && entry.turnIndex === card.turnIndex)
+    );
+    if (targetEntry) {
+      void jumpToTurn({ turnId: targetEntry.turnId, startSequence: targetEntry.startSequence, inLoadedWindow: false }).then(ok => {
+        if (ok) retryFindInDom();
+        else hubToast.show(L('原卡片不在已加载的对话里', 'The original card is not in the loaded conversation'));
+      });
+      return;
+    }
+    hubToast.show(L('原卡片不在已加载的对话里', 'The original card is not in the loaded conversation'));
   };
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1678,6 +2202,37 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   );
   const clampedSearchIndex = searchMatches.length ? Math.min(searchIndex, searchMatches.length - 1) : -1;
   const activeSearchMatch = clampedSearchIndex >= 0 ? searchMatches[clampedSearchIndex] : undefined;
+
+  // 打开搜索时先退出独立跳窗并自动在后台补齐更早的服务端历史页，确保 Cmd/Ctrl+F 可检索整场完整对话。
+  useEffect(() => {
+    if (searchOpen && detachedWindowRef.current) {
+      exitDetachedWindow({ scrollToBottom: false });
+    }
+    if (searchOpen && olderHistory.hasMore) {
+      void loadAllOlderHistoryForSearch();
+    }
+  }, [searchOpen, olderHistory.hasMore, loadAllOlderHistoryForSearch, exitDetachedWindow]);
+
+  // 当前搜索命中项位于渐进渲染窗口之上时，自动展开窗口覆盖该轮次，确保高亮与滚入视口零丢失。
+  const activeSearchTurnId = useMemo(() => {
+    if (!activeSearchMatch || activeSearchMatch.itemKey === SYSTEM_PROMPT_SEARCH_KEY) return undefined;
+    for (const turn of timelineTurns) {
+      for (const section of turn.sections) {
+        if (section.kind === 'event' && timelineRowKey(section.event, rowKeys) === activeSearchMatch.itemKey) {
+          return turn.turnId;
+        }
+        if (section.kind === 'activity' && section.id === activeSearchMatch.itemKey) {
+          return turn.turnId;
+        }
+      }
+    }
+    return undefined;
+  }, [activeSearchMatch, timelineTurns, rowKeys]);
+
+  useEffect(() => {
+    if (!searchOpen || !activeSearchTurnId) return;
+    ensureTurnVisible(activeSearchTurnId);
+  }, [searchOpen, activeSearchTurnId, ensureTurnVisible]);
 
   const openTimelineSearch = useCallback(() => {
     setSearchOpen(true);
@@ -2453,10 +3008,24 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       const resolved = resolveQuoteAnchorInDom(contentEl, draft);
       if (resolved?.range) {
         scrollMatchIntoView(containerEl, resolved.range);
+      } else if (detachedWindowRef.current || visibleTurnsWindowRef.current.hiddenCount > 0) {
+        if (detachedWindowRef.current) {
+          exitDetachedWindow({ scrollToBottom: false });
+        }
+        setVisibleTurnCount(liveTimelineTurnsRef.current.length);
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            const liveContent = timelineScroll.contentRef.current;
+            const liveContainer = timelineScroll.containerRef.current;
+            if (!liveContent || !liveContainer) return;
+            const retry = resolveQuoteAnchorInDom(liveContent, draft);
+            if (retry?.range) scrollMatchIntoView(liveContainer, retry.range);
+          });
+        });
       }
     }
     setActiveAnnotationId(draftId);
-  }, [quoteDrafts, timelineScroll]);
+  }, [quoteDrafts, timelineScroll, exitDetachedWindow]);
 
   const sessionContextMenuScopeRef = useRef<SessionContextMenuScope | null>(null);
   sessionContextMenuScopeRef.current = {
@@ -2733,7 +3302,11 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     const mode = busyStates.has(session.state) ? sendMode : 'queue';
     // 落点在提交时就定：马上执行的进时间线并回到底部；要排队的只进「等待发送」面板，时间线不动。
     const placement = startsImmediately(session.state, mode, tasks.data) ? 'timeline' : 'queue';
-    if (placement === 'timeline') timelineScroll.scrollToBottom();
+    if (detachedWindowRef.current) {
+      exitDetachedWindow({ scrollToBottom: true });
+    } else if (placement === 'timeline') {
+      timelineScroll.scrollToBottom();
+    }
     // 直接清编辑器，不能只等 setPrompt('')：如果 200ms 防抖还没把刚输入的文本同步到
     // state，prompt 本来就是空串，setPrompt('') 不产生新值，编辑器永远不会被清空；
     // 随后迟到的 onChange 还会把已发送文本写回输入框和草稿。
@@ -3335,17 +3908,6 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     return { recoveriesByTurnId: byTurn, unmatchedRecoveries: unmatched.length ? unmatched : EMPTY_RECOVERIES };
   }, [timelineTurns, visibleRecoveryCards]);
 
-  const activeSearchTurnId = useMemo(() => {
-    if (!activeSearchMatch || activeSearchMatch.itemKey === SYSTEM_PROMPT_SEARCH_KEY) return undefined;
-    for (const turn of timelineTurns) {
-      for (const section of turn.sections) {
-        const key = section.kind === 'event' ? timelineRowKey(section.event, rowKeys) : section.id;
-        if (key === activeSearchMatch.itemKey) return turn.turnId;
-      }
-    }
-    return undefined;
-  }, [activeSearchMatch, timelineTurns, rowKeys]);
-
   const handleToggleShareItem = useMemoizedFn((sectionId: string) => {
     setSelectedShareIds(prev => toggleSelectionId(prev, sectionId));
   });
@@ -3526,43 +4088,75 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
 
   const openPhoneMoreSheet = useCallback(() => {
     if (!phoneCallbacks) return;
+    const loadedTurnsById = new Map(timelineTurns.map(turn => [turn.turnId, turn]));
+    const indexEntries = turnsIndexQuery.data?.turns.filter(entry => isNavigableTurnOrigin(entry.origin)) ?? [];
+    const pickerCount = indexEntries.length > 0 ? indexEntries.length : timelineTurns.length;
     const openTurnsPicker = () => {
+      const pickerItems = indexEntries.length > 0
+        ? indexEntries.map((entry, idx) => {
+            const loaded = loadedTurnsById.get(entry.turnId);
+            let preview = L(`第 ${idx + 1} 轮`, `Turn ${idx + 1}`);
+            if (loaded) {
+              for (const section of loaded.sections) {
+                if (section.kind === 'event' && section.event.type === 'text' && section.event.data?.role === 'user' && typeof section.event.data.text === 'string') {
+                  preview = section.event.data.text.trim().slice(0, 60) || preview;
+                  break;
+                }
+              }
+            }
+            return { turnId: entry.turnId, startSequence: entry.startSequence, index: idx + 1, preview, loaded: Boolean(loaded) };
+          })
+        : timelineTurns.map((turn, idx) => {
+            let preview = L(`第 ${idx + 1} 轮`, `Turn ${idx + 1}`);
+            for (const section of turn.sections) {
+              if (section.kind === 'event' && section.event.type === 'text' && section.event.data?.role === 'user' && typeof section.event.data.text === 'string') {
+                preview = section.event.data.text.trim().slice(0, 60) || preview;
+                break;
+              }
+            }
+            return { turnId: turn.turnId, startSequence: undefined, index: idx + 1, preview, loaded: true };
+          });
       useMobileSheetStore.getState().pushSheet({
         id: 'phone-chat-turns',
         title: L('跳转到轮次', 'Jump to Turn'),
         detent: 'half',
         content: (
           <div className="divide-y divide-zinc-200/70">
-            {timelineTurns.length === 0 ? (
+            {pickerItems.length === 0 ? (
               <div className="py-6 text-center text-[14px] text-zinc-400">{L('暂无对话轮次', 'No turns yet')}</div>
             ) : (
-              timelineTurns.map((turn, idx) => {
-                let preview = L(`第 ${idx + 1} 轮`, `Turn ${idx + 1}`);
-                for (const section of turn.sections) {
-                  if (section.kind === 'event' && section.event.type === 'text' && section.event.data?.role === 'user' && typeof section.event.data.text === 'string') {
-                    preview = section.event.data.text.trim().slice(0, 60) || preview;
-                    break;
-                  }
-                }
-                return (
-                  <button
-                    key={turn.turnId}
-                    type="button"
-                    onClick={() => {
-                      useMobileSheetStore.getState().closeSheet();
-                      const el = timelineScroll.contentRef.current?.querySelector<HTMLElement>(`[data-timeline-turn="${CSS.escape(turn.turnId)}"]`);
-                      if (el) {
-                        timelineScroll.pauseFollowing();
-                        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                      }
-                    }}
-                    className="flex min-h-[50px] w-full items-center gap-3 py-2 text-left active:bg-zinc-100"
-                  >
-                    <span className="w-7 shrink-0 text-[12.5px] font-semibold tabular-nums text-zinc-400">#{idx + 1}</span>
-                    <span className="min-w-0 flex-1 truncate text-[15px] text-zinc-900">{preview}</span>
-                  </button>
-                );
-              })
+              pickerItems.map(item => (
+                <button
+                  key={item.turnId}
+                  type="button"
+                  onClick={() => {
+                    useMobileSheetStore.getState().closeSheet();
+                    const selector = `[data-timeline-turn="${CSS.escape(item.turnId)}"]`;
+                    const el = timelineScroll.contentRef.current?.querySelector<HTMLElement>(selector);
+                    if (el) {
+                      timelineScroll.pauseFollowing();
+                      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      return;
+                    }
+                    void jumpToTurn({
+                      turnId: item.turnId,
+                      ...(item.startSequence !== undefined ? { startSequence: item.startSequence } : {}),
+                      inLoadedWindow: item.loaded
+                    }).then(ok => {
+                      if (!ok) return;
+                      requestAnimationFrame(() => {
+                        requestAnimationFrame(() => {
+                          timelineScroll.contentRef.current?.querySelector<HTMLElement>(selector)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        });
+                      });
+                    });
+                  }}
+                  className="flex min-h-[50px] w-full items-center gap-3 py-2 text-left active:bg-zinc-100"
+                >
+                  <span className="w-7 shrink-0 text-[12.5px] font-semibold tabular-nums text-zinc-400">#{item.index}</span>
+                  <span className="min-w-0 flex-1 truncate text-[15px] text-zinc-900">{item.preview}</span>
+                </button>
+              ))
             )}
           </div>
         )
@@ -3594,7 +4188,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
           >
             <ListOrdered size={19} className="text-zinc-500"/>
             <span className="flex-1">{L('跳转到轮次', 'Jump to turn')}</span>
-            <span className="text-[13px] tabular-nums text-zinc-400">{timelineTurns.length}</span>
+            <span className="text-[13px] tabular-nums text-zinc-400">{pickerCount}</span>
           </button>
           <button
             type="button"
@@ -3685,6 +4279,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     enterShareSelectMode,
     handleSetOrchestratorMode,
     isMain,
+    jumpToTurn,
     openTimelineSearch,
     orchestratorMode,
     phoneCallbacks,
@@ -3692,7 +4287,8 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     selectableShareItems.length,
     session,
     timelineScroll,
-    timelineTurns
+    timelineTurns,
+    turnsIndexQuery.data
   ]);
 
   const phoneHeader = isPhoneShell && phoneCallbacks ? (() => {
@@ -3813,6 +4409,16 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       )}
     </div>
   ) : undefined;
+
+  const lastTurnId = timelineTurns.at(-1)?.turnId;
+  const askDisabled = Boolean(session.archivedAt) || mainNeedsRestart;
+  const askDisabledReason = session.archivedAt
+    ? L("该会话已归档，无法提交操作", "This session is archived and cannot accept actions")
+    : mainNeedsRestart
+      ? L("请先恢复主会话后再操作", "Please restore the main session first")
+      : undefined;
+  const hasAnyInlineAnnotations = quoteDrafts.length > 0;
+  const remainingHiddenTurns = visibleTurnsWindow.hiddenCount + (olderHistory.hasMore ? Math.max(0, olderHistory.totalTurns - timelineTurns.length) : 0);
 
   // h-full w-full：本组件既被当作并排的 flex 子项（主区），也被塞进 PaneHost 的
   // absolute inset-0 容器（右栏标签）。后者不是 flex 上下文，只写 flex-1 会撑不满，
@@ -4150,15 +4756,43 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       )}
       <div className="relative flex min-h-0 flex-1 overflow-x-clip">
         <div className="flex min-w-0 flex-1 flex-col">
-      <div ref={timelineWrapperRef} className="relative min-h-0 flex-1"><div ref={timelineScroll.containerRef} onScroll={timelineScroll.onScroll} onPointerDown={isPhoneShell ? handleTimelinePointerDown : undefined} onPointerMove={isPhoneShell ? handleTimelinePointerMove : undefined} onPointerUp={isPhoneShell ? endTimelinePointer : undefined} onPointerCancel={isPhoneShell ? endTimelinePointer : undefined} onContextMenu={isPhoneShell ? event => { const target = event.target as Element | null; if (target && (target.closest('[data-assistant-output]') || target.closest('.ui-user-bubble')) && !target.closest('button, a, input, textarea, [data-confirm-card], [data-ask-card]')) { event.preventDefault(); event.stopPropagation(); triggerPhoneLongPress(target); } } : undefined} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('[data-timeline-disclosure]')) timelineScroll.pauseFollowing(); }} className="absolute inset-0 overscroll-contain overflow-y-auto [overflow-anchor:none]"><div ref={timelineScroll.contentRef} data-enter-static={enteredWhileEventsLoading ? '' : undefined} className={`relative ${enteredWhileEventsLoading ? '' : 'ui-timeline-fade'} mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6 sm:py-8 ${shareSelectMode ? 'pb-24 sm:pb-24' : ''} ${!events.isPending && !timeline.length ? 'flex min-h-full flex-col justify-center' : ''}`}>
-        {shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length) ?<div className="space-y-5"><div className="h-4 w-3/4 ui-skeleton rounded bg-zinc-200"/><div className="h-4 w-1/2 ui-skeleton rounded bg-zinc-200"/><div className="h-20 ui-skeleton rounded-xl bg-zinc-100"/></div> : (timeline.length || visibleRecoveryCards.length > 0) ? <>{effectiveSystemPrompt?.trim() && <div data-search-item-key={SYSTEM_PROMPT_SEARCH_KEY} data-search-active={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'true' : undefined} className={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'ui-search-active-item' : undefined}><SystemPromptBubble prompt={effectiveSystemPrompt.trim()} forceOpen={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY}/></div>}<>
-          {timelineTurns.map((turn, turnIndex) => {
+      <div ref={timelineWrapperRef} className="relative min-h-0 flex-1"><div ref={timelineScroll.containerRef} onScroll={handleTimelineScroll} onPointerDown={isPhoneShell ? handleTimelinePointerDown : undefined} onPointerMove={isPhoneShell ? handleTimelinePointerMove : undefined} onPointerUp={isPhoneShell ? endTimelinePointer : undefined} onPointerCancel={isPhoneShell ? endTimelinePointer : undefined} onContextMenu={isPhoneShell ? event => { const target = event.target as Element | null; if (target && (target.closest('[data-assistant-output]') || target.closest('.ui-user-bubble')) && !target.closest('button, a, input, textarea, [data-confirm-card], [data-ask-card]')) { event.preventDefault(); event.stopPropagation(); triggerPhoneLongPress(target); } } : undefined} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('[data-timeline-disclosure]')) timelineScroll.pauseFollowing(); }} className="absolute inset-0 overscroll-contain overflow-y-auto [overflow-anchor:none]"><div ref={timelineScroll.contentRef} data-enter-static={enteredWhileEventsLoading ? '' : undefined} className={`relative ${enteredWhileEventsLoading ? '' : 'ui-timeline-fade'} mx-auto w-full max-w-[760px] px-4 py-6 sm:px-6 sm:py-8 ${shareSelectMode ? 'pb-24 sm:pb-24' : ''} ${!events.isPending && !timeline.length ? 'flex min-h-full flex-col justify-center' : ''}`}>
+        {shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length) ?<div className="space-y-5"><div className="h-4 w-3/4 ui-skeleton rounded bg-zinc-200"/><div className="h-4 w-1/2 ui-skeleton rounded bg-zinc-200"/><div className="h-20 ui-skeleton rounded-xl bg-zinc-100"/></div> : (timeline.length || (!isDetached && visibleRecoveryCards.length > 0)) ? <>{effectiveSystemPrompt?.trim() && !isDetached && <div data-search-item-key={SYSTEM_PROMPT_SEARCH_KEY} data-search-active={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'true' : undefined} className={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY ? 'ui-search-active-item' : undefined}><SystemPromptBubble prompt={effectiveSystemPrompt.trim()} forceOpen={activeSearchMatch?.itemKey === SYSTEM_PROMPT_SEARCH_KEY}/></div>}{((isDetached && detachedWindow.hasMoreBefore) || (!isDetached && (visibleTurnsWindow.hiddenCount > 0 || olderHistory.hasMore))) && (
+          <div className="mb-5 flex justify-center" data-testid="timeline-load-older-bar">
+            <button
+              type="button"
+              disabled={isDetached ? detachedWindow.loadingDirection === 'before' : loadingOlderHistory}
+              onClick={() => { void loadOlderHistory(); }}
+              className="ui-press inline-flex items-center gap-2 rounded-full border border-zinc-200/90 bg-elevated/90 px-3.5 py-1.5 text-[12px] font-medium text-zinc-600 shadow-sm transition-colors hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent disabled:cursor-wait disabled:opacity-60"
+            >
+              {(isDetached ? detachedWindow.loadingDirection === 'before' : loadingOlderHistory) ? (
+                <>
+                  <RefreshCw size={12} className="animate-spin text-zinc-400"/>
+                  <span>{L('正在加载更早对话…', 'Loading earlier turns…')}</span>
+                </>
+              ) : (
+                <span>
+                  {!isDetached && remainingHiddenTurns > 0
+                    ? L(`加载更早对话（还有 ${remainingHiddenTurns} 轮）`, `Load earlier turns (${remainingHiddenTurns} more)`)
+                    : L('加载更早对话', 'Load earlier turns')}
+                </span>
+              )}
+            </button>
+          </div>
+        )}<>
+          {visibleTurnsWindow.visibleTurns.map(turn => {
             const firstTaskId = turnFirstTaskIdByTurnId.get(turn.turnId);
+            const isLastTurn = turn.turnId === lastTurnId;
+            const isTurnSearchActive = activeSearchTurnId === turn.turnId;
+            // 仅对已终态且非最新轮、无搜索命中且无批注层的历史轮次开启 CSS content-visibility: auto，
+            // 确保流式输出、搜索高亮与批注定位完全零干扰。
+            const containOffscreen = turn.terminal && !isLastTurn && !isTurnSearchActive && !hasAnyInlineAnnotations && !shareSelectMode;
             return (
               <MemoizedTimelineTurn
                 key={turn.turnId}
                 turn={turn}
-                isLastTurn={turnIndex === timelineTurns.length - 1}
+                isLastTurn={isLastTurn}
+                containOffscreen={containOffscreen}
                 sessionBusy={sessionBusy}
                 mountedAt={mountedAt}
                 rowKeys={rowKeys}
@@ -4175,8 +4809,8 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                 outputLabel={outputLabel}
                 secondary={secondary}
                 liveTerminalActive={liveTerminalActive}
-                askDisabled={Boolean(session.archivedAt) || mainNeedsRestart}
-                askDisabledReason={session.archivedAt ? L("该会话已归档，无法提交操作", "This session is archived and cannot accept actions") : mainNeedsRestart ? L("请先恢复主会话后再操作", "Please restore the main session first") : undefined}
+                askDisabled={askDisabled}
+                askDisabledReason={askDisabledReason}
                 recoveryDisabledReason={session.archivedAt ? L("该会话已归档，无法操作", "This session is archived and read-only") : mainNeedsRestart ? L("请先恢复主会话后再操作", "Please restore the main session first") : undefined}
                 effectiveAskUserQuestionEnabled={effectiveAskUserQuestionEnabled}
                 outputPluginRegistry={outputPluginRegistry}
@@ -4187,7 +4821,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
                 resolvingHerderPermissionId={resolvingHerderPermissionId}
                 submittingRecovery={submittingRecovery}
                 recoveryErrors={recoveryErrors}
-                activeSearchMatch={activeSearchTurnId === turn.turnId ? activeSearchMatch : undefined}
+                activeSearchMatch={isTurnSearchActive ? activeSearchMatch : undefined}
                 shareSelectMode={shareSelectMode}
                 turnSelectableItems={selectableShareItemsByTurn.get(turn.turnId) ?? EMPTY_SELECTABLE_ITEMS}
                 selectedShareIds={selectedShareIds}
@@ -4202,18 +4836,37 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               />
             );
           })}
-          {unmatchedRecoveries.map(rec => (
+          {!isDetached && unmatchedRecoveries.map(rec => (
             <TaskRecoveryConfirmCard
               key={rec.id}
               record={rec}
-              disabled={Boolean(session.archivedAt) || mainNeedsRestart}
+              disabled={askDisabled}
               disabledReason={session.archivedAt ? L("该会话已归档，无法操作", "This session is archived and read-only") : mainNeedsRestart ? L("请先恢复主会话后再操作", "Please restore the main session first") : undefined}
               submittingDecision={submittingRecovery?.id === rec.id ? submittingRecovery.decision : null}
               error={recoveryErrors[rec.id]}
               onDecide={handleDecideRecovery}
             />
           ))}
-        </>{showFirstOutputPlaceholder && <ActivityPanel groups={[]} sessionId={session.id} ongoing sessionState={session.state} modelLabel={outputLabel} startedAt={timeline[latestUserIndex]?.timestamp}/>}</> : isMain ? <CompanionWelcome onPick={text => { setPrompt(text); requestAnimationFrame(() => composerTextarea.current?.focus()); }}/> : <div className="ui-empty-state flex flex-col items-center justify-center text-center"><div className="grid h-12 w-12 place-items-center rounded-2xl border border-zinc-200/80 bg-white/80 text-zinc-600 shadow-[0_3px_12px_rgba(24,24,27,.05)]"><MessageSquare size={19}/></div><p className="mt-5 text-[12px] font-medium tracking-[.08em] text-zinc-400">{L("工作区已就绪", "Workspace Ready")}</p><h2 className="mt-1.5 text-[18px] font-semibold tracking-tight text-zinc-800">{L("从一个问题开始", "Start with a question")}</h2><p className="mt-2 max-w-xs leading-5 text-xs text-zinc-500">{L("让 Agent 检查代码、实现改动或讲解当前项目。", "Ask the Agent to inspect code, implement changes, or explain this project.")}</p><div className="mt-6 flex max-w-sm flex-wrap justify-center gap-2">{getSessionStarterPrompts(locale).map(suggestion => <button key={suggestion.id} type="button" onClick={() => { if (composerTextarea.current) composerTextarea.current.setValue(suggestion.prompt); else setPrompt(suggestion.prompt); requestAnimationFrame(() => composerTextarea.current?.focus()); }} className="rounded-full border border-zinc-200/90 bg-white/75 px-3 py-1.5 text-[12px] text-zinc-600 transition-colors hover:border-zinc-300 hover:bg-white hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50">{suggestion.label}</button>)}</div></div>}
+        </>{isDetached && detachedWindow.hasMoreAfter && (
+          <div className="mt-5 mb-10 flex justify-center" data-testid="detached-load-later-bar">
+            <button
+              type="button"
+              data-testid="detached-load-later-btn"
+              disabled={detachedWindow.loadingDirection === 'after'}
+              onClick={() => { void loadDetachedAfter(); }}
+              className="ui-press inline-flex items-center gap-2 rounded-full border border-zinc-200/90 bg-elevated/90 px-3.5 py-1.5 text-[12px] font-medium text-zinc-600 shadow-sm transition-colors hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent disabled:cursor-wait disabled:opacity-60"
+            >
+              {detachedWindow.loadingDirection === 'after' ? (
+                <>
+                  <RefreshCw size={12} className="animate-spin text-zinc-400"/>
+                  <span>{L('正在加载后续对话…', 'Loading later turns…')}</span>
+                </>
+              ) : (
+                <span>{L('加载后续对话', 'Load later turns')}</span>
+              )}
+            </button>
+          </div>
+        )}{showFirstOutputPlaceholder && <ActivityPanel groups={[]} sessionId={session.id} ongoing sessionState={session.state} modelLabel={outputLabel} startedAt={timeline[latestUserIndex]?.timestamp}/>}</> : isMain ? <CompanionWelcome onPick={text => { setPrompt(text); requestAnimationFrame(() => composerTextarea.current?.focus()); }}/> : <div className="ui-empty-state flex flex-col items-center justify-center text-center"><div className="grid h-12 w-12 place-items-center rounded-2xl border border-zinc-200/80 bg-white/80 text-zinc-600 shadow-[0_3px_12px_rgba(24,24,27,.05)]"><MessageSquare size={19}/></div><p className="mt-5 text-[12px] font-medium tracking-[.08em] text-zinc-400">{L("工作区已就绪", "Workspace Ready")}</p><h2 className="mt-1.5 text-[18px] font-semibold tracking-tight text-zinc-800">{L("从一个问题开始", "Start with a question")}</h2><p className="mt-2 max-w-xs leading-5 text-xs text-zinc-500">{L("让 Agent 检查代码、实现改动或讲解当前项目。", "Ask the Agent to inspect code, implement changes, or explain this project.")}</p><div className="mt-6 flex max-w-sm flex-wrap justify-center gap-2">{getSessionStarterPrompts(locale).map(suggestion => <button key={suggestion.id} type="button" onClick={() => { if (composerTextarea.current) composerTextarea.current.setValue(suggestion.prompt); else setPrompt(suggestion.prompt); requestAnimationFrame(() => composerTextarea.current?.focus()); }} className="rounded-full border border-zinc-200/90 bg-white/75 px-3 py-1.5 text-[12px] text-zinc-600 transition-colors hover:border-zinc-300 hover:bg-white hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/50">{suggestion.label}</button>)}</div></div>}
         <InlineAnnotationLayer
           paneKey={`annotation:${searchPaneKey}`}
           sessionId={session.id}
@@ -4347,16 +5000,46 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
           <TurnNavRail
             sessionId={session.id}
             turns={timelineTurns}
+            turnsIndex={turnsIndexQuery.data}
+            detachedActive={isDetached}
+            detachedAnchorTurnId={detachedWindow?.anchorTurnId}
             containerRef={timelineScroll.containerRef}
             wrapperRef={timelineWrapperRef}
             sessionBusy={sessionBusy}
-            isFollowing={timelineScroll.isFollowing}
+            isFollowing={!isDetached && timelineScroll.isFollowing}
             outputPluginRegistry={outputPluginRegistry}
             hidden={shareSelectMode || shouldShowTimelineSkeleton(!isRemoteNodeOffline && events.isPending, timeline.length)}
+            onEnsureTurnVisible={ensureTurnVisible}
+            onJumpToTurn={jumpToTurn}
+            onLoadTurnPreviews={loadTurnPreviews}
             onPauseFollowing={timelineScroll.pauseFollowing}
           />
         )}
-        <ExitGate open={showScrollToBottom && !shareSelectMode} ms={150}><div className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center ${inboxCapsuleVisible ? 'bottom-[52px]' : 'bottom-3'}`}><button type="button" onClick={timelineScroll.scrollToBottom} className="ui-fab-in ui-press pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-zinc-200 bg-white text-zinc-600 shadow-[0_6px_18px_rgba(0,0,0,.13)] hover:-translate-y-0.5 hover:border-zinc-300 hover:text-zinc-900 active:scale-95" aria-label={L("回到最新消息", "Jump to latest")}><ArrowDown size={15}/></button></div></ExitGate><SelectionQuotePopover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode} canQuote={!session.archivedAt && !mainNeedsRestart} quoteCount={quoteDrafts.length} onQuote={(text, anchor) => handleQuoteReply(text, L('划词', 'Selection'), anchor)} onExportImage={payload => setSelectionExportPayload(payload)}/>{!isPhoneShell && <BlockQuoteHover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode && !session.archivedAt && !mainNeedsRestart} quotedExcerpts={quotedExcerpts} onQuote={(text, label, anchor) => handleQuoteReply(text, label, anchor)}/>}
+        <ExitGate open={isDetached && !shareSelectMode} ms={150}>
+          <div className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center ${inboxCapsuleVisible ? 'bottom-[52px]' : 'bottom-3'}`}>
+            <button
+              type="button"
+              data-testid="detached-back-to-latest-btn"
+              onClick={() => exitDetachedWindow({ scrollToBottom: true })}
+              className={`ui-fab-in ui-press pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full border px-3.5 text-[12px] font-medium backdrop-blur-md transition-all hover:-translate-y-0.5 active:scale-95 ${
+                hasNewLiveWhileDetached
+                  ? 'border-accent bg-accent text-accent-fg shadow-[0_6px_20px_rgba(0,0,0,.18)] hover:opacity-95 dark:shadow-[0_8px_24px_rgba(0,0,0,.52)]'
+                  : 'border-accent/25 bg-elevated/95 text-zinc-900 shadow-[0_6px_18px_rgba(0,0,0,.14)] hover:border-accent/55 hover:bg-accent-soft/90 hover:text-accent dark:border-accent/30 dark:shadow-[0_8px_22px_rgba(0,0,0,.48)]'
+              }`}
+            >
+              {hasNewLiveWhileDetached && (
+                <span className="h-1.5 w-1.5 rounded-full bg-accent-fg ui-live-dot" aria-hidden="true"/>
+              )}
+              <ArrowDown size={13.5} className={hasNewLiveWhileDetached ? 'text-accent-fg' : 'text-accent'}/>
+              <span>
+                {hasNewLiveWhileDetached
+                  ? L('回到底部最新 · 有新消息', 'Back to latest · New messages')
+                  : L('回到底部最新', 'Back to latest')}
+              </span>
+            </button>
+          </div>
+        </ExitGate>
+        <ExitGate open={!isDetached && showScrollToBottom && !shareSelectMode} ms={150}><div className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center ${inboxCapsuleVisible ? 'bottom-[52px]' : 'bottom-3'}`}><button type="button" onClick={timelineScroll.scrollToBottom} className="ui-fab-in ui-press pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-zinc-200 bg-elevated/95 text-zinc-600 shadow-[0_6px_18px_rgba(0,0,0,.13)] hover:-translate-y-0.5 hover:border-accent/40 hover:text-accent active:scale-95 dark:border-zinc-300/70 dark:shadow-[0_8px_22px_rgba(0,0,0,.45)]" aria-label={L("回到最新消息", "Jump to latest")}><ArrowDown size={15}/></button></div></ExitGate><SelectionQuotePopover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode} canQuote={!session.archivedAt && !mainNeedsRestart} quoteCount={quoteDrafts.length} onQuote={(text, anchor) => handleQuoteReply(text, L('划词', 'Selection'), anchor)} onExportImage={payload => setSelectionExportPayload(payload)}/>{!isPhoneShell && <BlockQuoteHover containerRef={timelineScroll.containerRef} enabled={!shareSelectMode && !session.archivedAt && !mainNeedsRestart} quotedExcerpts={quotedExcerpts} onQuote={(text, label, anchor) => handleQuoteReply(text, label, anchor)}/>}
         </div>
       {!session.archivedAt && prompt.length > MAX_DRAFT_CHARS && <div role="status" className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-center text-[12px] text-amber-700">{L("草稿超过", "Draft exceeds ")} {MAX_DRAFT_CHARS.toLocaleString()}  {L("字符，超出部分不会保存，刷新后会丢失。", " chars; the excess will not be saved across refresh.")}</div>}
       {isRemoteNodeOffline ? (

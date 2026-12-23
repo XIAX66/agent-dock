@@ -70,6 +70,10 @@ import type {
   RoutingQuotaStrategy,
   RoutingRouteRuntimeStatus,
   SessionOrchestratorMode,
+  SessionTurnIndexEntry,
+  SessionTurnPreview,
+  SessionTurnPreviewStatus,
+  SessionTurnsIndex,
   SideTaskDefaultCwdMode,
   TaskCwdMismatchWarning,
   WorkspaceRouteHint,
@@ -213,6 +217,10 @@ export type {
   RoutingQuotaStrategy,
   RoutingRouteRuntimeStatus,
   SessionOrchestratorMode,
+  SessionTurnIndexEntry,
+  SessionTurnPreview,
+  SessionTurnPreviewStatus,
+  SessionTurnsIndex,
   SideTaskDefaultCwdMode,
   TaskCwdMismatchWarning,
   WorkspaceRouteHint,
@@ -1336,6 +1344,26 @@ export type AssistantLifecycle = {
 };
 /** `events` 只是一页（最近若干条）；总行数与是否被截断由 eventTotal / eventsTruncated 明说。 */
 export type SessionRecord = { session: Session; tasks: Task[]; events: DockEvent[]; eventTotal?: number; eventsTruncated?: boolean };
+export type TimelineEventsPage = {
+  events: DockEvent[];
+  hasMore: boolean;
+  hasMoreBefore: boolean;
+  hasMoreAfter: boolean;
+  oldestSequence: number | null;
+  newestSequence: number | null;
+  totalEvents: number;
+  totalTurns: number;
+  anchorTurnId?: string;
+  anchorSequence?: number;
+};
+export type TimelinePageQuery = {
+  tailTurns?: number;
+  before?: number;
+  after?: number;
+  aroundTurn?: string;
+  aroundSeq?: number;
+  radiusTurns?: number;
+};
 /** 一轮事件的边界：startSequence 是这一轮的提问锚点，endSequence 是下一轮锚点（末轮为最大序号 + 1）。 */
 export type TurnRange = { taskId: string; startSequence: number; endSequence: number; segments: number };
 /** 一轮事件的一页。truncated 为真时用 nextAfter 继续取——限行数也限字节，两者谁先到谁生效。 */
@@ -1974,6 +2002,82 @@ export const api = {
   removeProject: (cwd: string, archiveSessions = false) => json<RemoveProjectResult>('/api/projects', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, archiveSessions }) }),
   setSessionPinned: (id: string, pinned: boolean) => json<Session>(buildSessionApiUrl(id, '/pin'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pinned }) }),
   events: (id: string, after?: number) => json<DockEvent[]>(buildSessionApiUrl(id, `/events?compact=thinking${after ? `&after=${after}` : ''}`)),
+  /** 主时间线紧凑增量拉取（合并 thinking 与连续 assistant text，省略 raw）。 */
+  eventsTimeline: (id: string, after?: number) => json<DockEvent[]>(buildSessionApiUrl(id, `/events?compact=timeline${after ? `&after=${after}` : ''}`)),
+  /** 主时间线尾部分页 / 双向翻页 / 居中跳窗拉取（向下兼容旧版远端节点：若返回裸数组或旧字段则自动归一）。 */
+  eventsTimelinePage: async (id: string, options: TimelinePageQuery = {}, signal?: AbortSignal): Promise<TimelineEventsPage> => {
+    const query = new URLSearchParams({ compact: 'timeline' });
+    if (options.aroundTurn !== undefined) {
+      query.set('aroundTurn', options.aroundTurn);
+      if (options.radiusTurns !== undefined) query.set('radiusTurns', String(options.radiusTurns));
+    } else if (options.aroundSeq !== undefined) {
+      query.set('aroundSeq', String(options.aroundSeq));
+      if (options.radiusTurns !== undefined) query.set('radiusTurns', String(options.radiusTurns));
+    } else {
+      query.set('tailTurns', String(options.tailTurns ?? 30));
+      if (options.before !== undefined) query.set('before', String(options.before));
+      if (options.after !== undefined) query.set('after', String(options.after));
+    }
+    const response = await json<TimelineEventsPage | DockEvent[]>(
+      buildSessionApiUrl(id, `/events?${query}`),
+      signal ? { signal } : undefined
+    );
+    if (Array.isArray(response)) {
+      return {
+        events: response,
+        hasMore: false,
+        hasMoreBefore: false,
+        hasMoreAfter: false,
+        oldestSequence: response[0]?.sequence ?? null,
+        newestSequence: response[response.length - 1]?.sequence ?? null,
+        totalEvents: response.length,
+        totalTurns: 0
+      };
+    }
+    const hasMoreBefore = typeof response.hasMoreBefore === 'boolean' ? response.hasMoreBefore : Boolean(response.hasMore);
+    const hasMoreAfter = typeof response.hasMoreAfter === 'boolean' ? response.hasMoreAfter : false;
+    const newestSequence = response.newestSequence !== undefined
+      ? response.newestSequence
+      : (response.events[response.events.length - 1]?.sequence ?? null);
+    return {
+      ...response,
+      hasMore: hasMoreBefore,
+      hasMoreBefore,
+      hasMoreAfter,
+      newestSequence
+    };
+  },
+  /** 全量轻量轮次索引（旧版服务端无该接口返回 404/405/501 时静默返回 null，前端自动降级回 v1）。 */
+  turnsIndex: async (id: string, signal?: AbortSignal): Promise<SessionTurnsIndex | null> => {
+    try {
+      const response = await json<SessionTurnsIndex>(
+        buildSessionApiUrl(id, '/turns-index'),
+        signal ? { signal } : undefined
+      );
+      if (!response || !Array.isArray(response.turns)) return null;
+      return response;
+    } catch (error) {
+      const status = (error as { status?: number } | null)?.status;
+      if (status === 404 || status === 405 || status === 501) return null;
+      throw error;
+    }
+  },
+  /** 批量按需轮次预览摘要（hover 懒拉目标及相邻预览，单次上限 16；旧版服务端 404/405/501 返回空数组）。 */
+  turnsPreview: async (id: string, turnIds: readonly string[], signal?: AbortSignal): Promise<SessionTurnPreview[]> => {
+    if (!turnIds.length) return [];
+    const query = new URLSearchParams({ turnIds: turnIds.slice(0, 16).join(',') });
+    try {
+      const response = await json<{ previews?: SessionTurnPreview[] }>(
+        buildSessionApiUrl(id, `/turns-preview?${query}`),
+        signal ? { signal } : undefined
+      );
+      return Array.isArray(response?.previews) ? response.previews : [];
+    } catch (error) {
+      const status = (error as { status?: number } | null)?.status;
+      if (status === 404 || status === 405 || status === 501) return [];
+      throw error;
+    }
+  },
   rawEvents: (id: string, before?: number) => json<DockEvent[]>(buildSessionApiUrl(id, `/events?limit=200${before ? `&before=${before}` : ''}`)),
   tasks: (id: string) => jsonWithEtag<Task[]>(buildSessionApiUrl(id, '/tasks')),
   sessionRecord: (id: string) => json<SessionRecord>(buildSessionApiUrl(id, '/record')),

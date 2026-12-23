@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { INSTANCE_HEADER } from './port-ownership.js';
-import { isAllowedNodeProxyPath, isExecutionEngineId, isSessionOrchestratorMode, MAX_NODE_PROXY_HOPS, MAX_ORCHESTRATION_MAX_DEPTH, NODE_HOP_HEADER, NODE_MUTUAL_REGISTER_PATH, NODE_ORIGIN_HEADER, parseNodeProxyHop, resolveEffectiveEngine, RuntimeError, steerQueuedModes, type AgentConfig, type ConfigRepository, type ExecutionEngineId, type Session, type SessionOrchestratorMode, type SteerQueuedMode, type SteerQueuedOptions } from '@agent-dock/agent-dock-shared';
+import { DEFAULT_AROUND_RADIUS_TURNS, isAllowedNodeProxyPath, isExecutionEngineId, isSessionOrchestratorMode, MAX_AROUND_RADIUS_TURNS, MAX_NODE_PROXY_HOPS, MAX_ORCHESTRATION_MAX_DEPTH, MAX_TURN_PREVIEW_BATCH, NODE_HOP_HEADER, NODE_MUTUAL_REGISTER_PATH, NODE_ORIGIN_HEADER, parseNodeProxyHop, resolveEffectiveEngine, RuntimeError, steerQueuedModes, type AgentConfig, type ConfigRepository, type ExecutionEngineId, type Session, type SessionOrchestratorMode, type SteerQueuedMode, type SteerQueuedOptions, type TimelineEventsPage } from '@agent-dock/agent-dock-shared';
 import type { AgentDockRuntime } from '@agent-dock/agent-dock-runtime';
 import { builtinAgents } from '@agent-dock/agent-dock-config';
 import { getActiveServerLocale } from './locale-service.js';
@@ -51,7 +51,7 @@ import type { NodeService } from './nodes/service.js';
 import { registerNodeWebSockets } from './nodes/tunnel-ws.js';
 import { registerFsRoutes } from './fs-routes.js';
 import { expandPaperReadingAgentPrompt, hasPaperReadingTag, registerPaperReadingRoutes } from './paper-reading/routes.js';
-import { isSessionShareRequest, redactEventForShare, redactTaskForShare } from './share-view.js';
+import { isSessionShareRequest, redactEventForShare, redactInternalAgentText, redactTaskForShare } from './share-view.js';
 import { PaperReadingStore, writeJsonAtomic } from './paper-reading/store.js';
 import { registerLlmRoutes, type LlmRoutesOptions } from './llm/service.js';
 import { registerSideChatConfigRoutes, type SideChatConfigService } from './side-chat-config.js';
@@ -1363,7 +1363,7 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     return result;
   });
   app.post<{ Params: { id: string; permissionId: string }; Body: { approved: boolean } }>('/api/sessions/:id/permissions/:permissionId', async request => runtime.resolvePermission(request.params.id, request.params.permissionId, request.body.approved));
-  app.get<{ Params: { id: string }; Querystring: { after?: string; before?: string; compact?: string; limit?: string } }>('/api/sessions/:id/events', async (request, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { after?: string; before?: string; compact?: string; limit?: string; tailTurns?: string; aroundTurn?: string; aroundSeq?: string; radiusTurns?: string } }>('/api/sessions/:id/events', async (request, reply) => {
     if (request.query.limit !== undefined) {
       const limit = Number(request.query.limit);
       const before = request.query.before === undefined ? undefined : Number(request.query.before);
@@ -1374,6 +1374,96 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
       return isSessionShareRequest(request as { webClaim?: { kind?: string } | null })
         ? recent.map(event => redactEventForShare(event))
         : recent;
+    }
+    if (request.query.compact === 'timeline') {
+      const share = isSessionShareRequest(request as { webClaim?: { kind?: string } | null });
+      const hasAroundTurn = request.query.aroundTurn !== undefined;
+      const hasAroundSeq = request.query.aroundSeq !== undefined;
+      if (hasAroundTurn || hasAroundSeq) {
+        if (
+          (hasAroundTurn && hasAroundSeq)
+          || request.query.before !== undefined
+          || request.query.after !== undefined
+          || request.query.tailTurns !== undefined
+        ) {
+          throw new RuntimeError('INVALID_EVENT_PAGE', 'Invalid around window query', 400);
+        }
+        const aroundTurn = hasAroundTurn ? request.query.aroundTurn!.trim() : undefined;
+        if (hasAroundTurn && (!aroundTurn || aroundTurn.length > 256)) {
+          throw new RuntimeError('INVALID_EVENT_PAGE', 'Invalid aroundTurn', 400);
+        }
+        const aroundSeq = hasAroundSeq ? Number(request.query.aroundSeq) : undefined;
+        if (hasAroundSeq && (!Number.isInteger(aroundSeq) || aroundSeq! < 1)) {
+          throw new RuntimeError('INVALID_EVENT_PAGE', 'Invalid aroundSeq', 400);
+        }
+        const radiusTurns = request.query.radiusTurns === undefined
+          ? DEFAULT_AROUND_RADIUS_TURNS
+          : Number(request.query.radiusTurns);
+        if (!Number.isInteger(radiusTurns) || radiusTurns < 1 || radiusTurns > MAX_AROUND_RADIUS_TURNS) {
+          throw new RuntimeError('INVALID_EVENT_PAGE', 'Invalid radiusTurns', 400);
+        }
+        const page: TimelineEventsPage = typeof runtime.getTimelineEventsPage === 'function'
+          ? await runtime.getTimelineEventsPage(request.params.id, {
+              ...(aroundTurn !== undefined ? { aroundTurn } : {}),
+              ...(aroundSeq !== undefined ? { aroundSeq } : {}),
+              radiusTurns
+            })
+          : await runtime.getCompactedEvents(request.params.id, 0).then(events => ({
+              events,
+              hasMore: false,
+              hasMoreBefore: false,
+              hasMoreAfter: false,
+              oldestSequence: events[0]?.sequence ?? null,
+              newestSequence: events[events.length - 1]?.sequence ?? null,
+              totalEvents: events.length,
+              totalTurns: 0
+            }));
+        if (aroundTurn !== undefined && !page.anchorTurnId) {
+          return reply.code(404).send({ error: { code: 'TURN_NOT_FOUND', message: 'Turn not found' } });
+        }
+        return share
+          ? { ...page, events: page.events.map(event => redactEventForShare(event)) }
+          : page;
+      }
+      if (request.query.tailTurns !== undefined) {
+        const tailTurns = Number(request.query.tailTurns);
+        const before = request.query.before === undefined ? undefined : Number(request.query.before);
+        const after = request.query.after === undefined ? undefined : Number(request.query.after);
+        if (
+          !Number.isInteger(tailTurns) || tailTurns < 1 || tailTurns > 200
+          || (before !== undefined && after !== undefined)
+          || (before !== undefined && (!Number.isInteger(before) || before < 1))
+          || (after !== undefined && (!Number.isInteger(after) || after < 0))
+        ) {
+          throw new RuntimeError('INVALID_EVENT_PAGE', 'Invalid timeline event page', 400);
+        }
+        const page: TimelineEventsPage = typeof runtime.getTimelineEventsPage === 'function'
+          ? await runtime.getTimelineEventsPage(request.params.id, {
+              tailTurns,
+              ...(before !== undefined ? { before } : {}),
+              ...(after !== undefined ? { after } : {})
+            })
+          : await runtime.getCompactedEvents(request.params.id, 0).then(events => ({
+              events,
+              hasMore: false,
+              hasMoreBefore: false,
+              hasMoreAfter: false,
+              oldestSequence: events[0]?.sequence ?? null,
+              newestSequence: events[events.length - 1]?.sequence ?? null,
+              totalEvents: events.length,
+              totalTurns: 0
+            }));
+        return share
+          ? { ...page, events: page.events.map(event => redactEventForShare(event)) }
+          : page;
+      }
+      const after = Number(request.query.after ?? 0);
+      const compacted = typeof runtime.getCompactedTimelineEvents === 'function'
+        ? await runtime.getCompactedTimelineEvents(request.params.id, after)
+        : await runtime.getCompactedEvents(request.params.id, after);
+      return share
+        ? compacted.map(event => redactEventForShare(event))
+        : compacted;
     }
     if (request.query.compact === 'thinking') {
       const compacted = await runtime.getCompactedEvents(request.params.id, Number(request.query.after ?? 0));
@@ -1445,6 +1535,53 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
     const session = await runtime.getSession(request.params.id);
     if (!session) return reply.code(404).send({ error: { code: 'SESSION_NOT_FOUND', message: 'Session not found' } });
     return { turns: await runtime.getTurns(session.id) };
+  });
+  // 全量轻量轮次索引（基于 session_turns 旁挂表 + 懒回填）：
+  // 仅返回位置、序号、时间戳与过滤元数据，不带正文，供右侧刻度条一次渲染全量刻度并任意直跳。
+  app.get<{ Params: { id: string } }>('/api/sessions/:id/turns-index', async (request, reply) => {
+    const session = await runtime.getSession(request.params.id);
+    if (!session) return reply.code(404).send({ error: { code: 'SESSION_NOT_FOUND', message: 'Session not found' } });
+    if (typeof runtime.getTurnsIndex !== 'function') {
+      return { sessionId: session.id, totalTurns: 0, totalEvents: 0, latestSequence: 0, turns: [] };
+    }
+    return runtime.getTurnsIndex(session.id);
+  });
+  // 批量按需轮次摘要预览（hover 刻度时懒拉目标及相邻预览，单次硬上限 MAX_TURN_PREVIEW_BATCH=16）。
+  app.get<{ Params: { id: string }; Querystring: { turnIds?: string; turnId?: string | string[] } }>('/api/sessions/:id/turns-preview', async (request, reply) => {
+    const session = await runtime.getSession(request.params.id);
+    if (!session) return reply.code(404).send({ error: { code: 'SESSION_NOT_FOUND', message: 'Session not found' } });
+    const rawIds: string[] = [];
+    if (typeof request.query.turnIds === 'string') {
+      for (const part of request.query.turnIds.split(',')) {
+        const trimmed = part.trim();
+        if (trimmed) rawIds.push(trimmed);
+      }
+    }
+    if (Array.isArray(request.query.turnId)) {
+      for (const item of request.query.turnId) {
+        const trimmed = item.trim();
+        if (trimmed) rawIds.push(trimmed);
+      }
+    } else if (typeof request.query.turnId === 'string' && request.query.turnId.trim()) {
+      rawIds.push(request.query.turnId.trim());
+    }
+    const uniqueIds = [...new Set(rawIds)];
+    if (uniqueIds.length === 0 || uniqueIds.length > MAX_TURN_PREVIEW_BATCH || uniqueIds.some(id => id.length > 256)) {
+      throw new RuntimeError('INVALID_TURN_PREVIEW_REQUEST', `turnIds must contain 1 to ${MAX_TURN_PREVIEW_BATCH} valid turn IDs`, 400);
+    }
+    const previews = typeof runtime.getTurnsPreview === 'function'
+      ? await runtime.getTurnsPreview(session.id, uniqueIds)
+      : [];
+    const share = isSessionShareRequest(request as { webClaim?: { kind?: string } | null });
+    return {
+      previews: share
+        ? previews.map(item => ({
+            ...item,
+            userText: redactInternalAgentText(item.userText),
+            assistantText: redactInternalAgentText(item.assistantText)
+          }))
+        : previews
+    };
   });
   // 单轮事件体：有界 + 已合并分片（含正文），给面板「按需拉思考与工具调用」用。
   // 客户端已经握着 /turns 的边界时会带上 after/before，从而跳过一次锚点扫描；

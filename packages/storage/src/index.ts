@@ -7,9 +7,12 @@ import { configureWalDatabase, openDatabase, type NativeBindingFallback } from '
 import { createUsageRepository } from './usage.js';
 import { createBoardRepository } from './boards.js';
 import { createTaskRecoveryRepository } from './task-recoveries.js';
+import { createSessionTurnsStore } from './session-turns.js';
 import {
+  agentWarningPrefix,
   BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
   DEFAULT_EXECUTION_ENGINE,
+  isAgentStreamErrorText,
   isExecutionEngineId,
   isPollutedAgentTitle,
   isSessionOrchestratorMode,
@@ -26,18 +29,32 @@ import {
   type Session,
   type SessionEngineMeta,
   type SessionOrchestratorMode,
-  type TaskRecord
+  type TaskRecord,
+  type TimelineEventsPage,
+  type TimelinePageOptions
 } from '@agent-dock/agent-dock-shared';
 import { agentConfigs, channelMappings, configs, errors, events, machines, permissionRequests, projects, projectSummaries, scheduleRuns, schedules, sessions, taskRecoveries, tasks, toolCalls, turnUsage } from './schema.js';
 export * from './native.js';
 export * from './schema.js';
 export { computeTps, normalizeUsageDateBound } from './usage.js';
 
-type EventRow = { id: string; session_id: string; sequence: number; type: AgentEvent['type']; timestamp: string; data: string; raw: string | null };
+type EventRow = { id: string; session_id: string; sequence: number; type: AgentEvent['type']; timestamp: string; data: string; raw?: string | null };
+
+const FALLBACK_TIMELINE_TAIL_ROWS = 2_000;
 
 const iterateEvents = (sqlite: Database.Database, sessionId: string, afterSequence: number): Iterable<EventRow> =>
   sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data, raw FROM events WHERE session_id = ? AND sequence > ? ORDER BY sequence')
     .iterate(sessionId, afterSequence) as Iterable<EventRow>;
+
+const iterateTimelineEvents = (sqlite: Database.Database, sessionId: string, afterSequence: number): Iterable<EventRow> =>
+  sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? AND sequence > ? ORDER BY sequence')
+    .iterate(sessionId, afterSequence) as Iterable<EventRow>;
+
+const isStandaloneAssistantText = (text: string): boolean => {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return agentWarningPrefix.test(trimmed) || isAgentStreamErrorText(text);
+};
 
 /** 逐行解析成事件。惰性求值，调用方可以边读边用（回放、导出），不必先物化整段历史。 */
 function* parseEvents(rows: Iterable<EventRow>): Generator<AgentEvent> {
@@ -61,7 +78,14 @@ function* parseEvents(rows: Iterable<EventRow>): Generator<AgentEvent> {
  * 所以结果不会超过预算加最大的一行——行是原子的，绝不会把一条事件截成半截；且第一行无论
  * 多大都收，否则超大行会让调用方按 nextAfter 续读时原地打转。
  */
-function mergeStreamingSegments(rows: Iterable<EventRow>, mergeText: boolean, maxBytes?: number): AgentEvent[] {
+function mergeStreamingSegments(
+  rows: Iterable<EventRow>,
+  mergeText: boolean,
+  maxBytes?: number,
+  options?: { includeRaw?: boolean; preserveStandaloneAssistantText?: boolean }
+): AgentEvent[] {
+  const includeRaw = options?.includeRaw ?? true;
+  const preserveStandaloneAssistantText = options?.preserveStandaloneAssistantText ?? false;
   const result: AgentEvent[] = [];
   let pending: AgentEvent<Record<string, unknown>> | undefined;
   let textParts: string[] = [];
@@ -78,15 +102,32 @@ function mergeStreamingSegments(rows: Iterable<EventRow>, mergeText: boolean, ma
       break;
     }
     bytes += row.data.length;
-    const event: AgentEvent<Record<string, unknown>> = { id: row.id, sessionId: row.session_id, sequence: row.sequence, type: row.type, timestamp: row.timestamp, data: JSON.parse(row.data), raw: row.raw ?? undefined };
+    const event: AgentEvent<Record<string, unknown>> = {
+      id: row.id,
+      sessionId: row.session_id,
+      sequence: row.sequence,
+      type: row.type,
+      timestamp: row.timestamp,
+      data: JSON.parse(row.data),
+      ...(includeRaw && row.raw ? { raw: row.raw } : {})
+    };
     const role = event.data.role ?? 'assistant';
-    const mergeable = typeof event.data.text === 'string'
-      && (event.type === 'thinking' || (mergeText && event.type === 'text' && role !== 'user'));
+    const isAssistantText = event.type === 'text' && role !== 'user';
+    const textValue = typeof event.data.text === 'string' ? event.data.text : undefined;
+    const mergeable = textValue !== undefined
+      && (
+        event.type === 'thinking'
+        || (
+          mergeText
+          && isAssistantText
+          && (!preserveStandaloneAssistantText || !isStandaloneAssistantText(textValue))
+        )
+      );
     if (mergeable) {
       if (pending && (pending.type !== event.type || (pending.data.role ?? 'assistant') !== role)) flush();
       if (!pending) pending = event;
       else { pending.sequence = event.sequence; pending.timestamp = event.timestamp; }
-      textParts.push(event.data.text as string);
+      textParts.push(textValue);
     } else {
       flush();
       result.push(event);
@@ -198,6 +239,7 @@ export function createRepositories(filename: string, options: { nativeFallback?:
     })(pollutedIds);
   }
   const db = drizzle(sqlite);
+  const sessionTurnsStore = createSessionTurnsStore(sqlite);
   const parseSessionOutputPluginsColumn = (raw: string | null | undefined, legacyAsk: boolean | null | undefined): Record<string, boolean> => {
     let parsed: unknown;
     if (raw?.trim()) {
@@ -426,6 +468,7 @@ export function createRepositories(filename: string, options: { nativeFallback?:
       async delete(id) {
         const deleted = sqlite.transaction(() => {
           db.delete(events).where(eq(events.sessionId, id)).run();
+          sessionTurnsStore.deleteBySession(id);
           db.delete(tasks).where(eq(tasks.sessionId, id)).run();
           db.delete(toolCalls).where(eq(toolCalls.sessionId, id)).run();
           db.delete(permissionRequests).where(eq(permissionRequests.sessionId, id)).run();
@@ -524,7 +567,12 @@ export function createRepositories(filename: string, options: { nativeFallback?:
       }
     },
     events: {
-      async append(e) { db.insert(events).values({ ...e, data: JSON.stringify(e.data) }).run(); },
+      async append(e) {
+        sqlite.transaction(() => {
+          db.insert(events).values({ ...e, data: JSON.stringify(e.data) }).run();
+          sessionTurnsStore.maintainOnAppend(e);
+        })();
+      },
       async list(sessionId, afterSequence = 0) { return db.select().from(events).where(and(eq(events.sessionId, sessionId), gt(events.sequence, afterSequence))).orderBy(asc(events.sequence)).all().map(r => ({ ...r, data: JSON.parse(r.data) })) as AgentEvent[]; },
       // 逐行迭代原始事件。全量回放（SSE 重放、CLI 导出）走它：内存占用与历史长度解耦，
       // 实测 145 万行 / 235 MB 的会话不再需要在服务端整体物化。
@@ -533,6 +581,143 @@ export function createRepositories(filename: string, options: { nativeFallback?:
         // 历史会话可能含百万条几字长的 thinking delta。逐行迭代并合并连续片段，
         // 避免先把完整结果放进内存，再序列化几百 MB 给浏览器。
         return mergeStreamingSegments(iterateEvents(sqlite, sessionId, afterSequence), false);
+      },
+      async listCompactedTimeline(sessionId, afterSequence = 0) {
+        // 主时间线紧凑读：同时合并连续 thinking 与连续 assistant text 分片，且跳过 raw 原始信封，
+        // 在保留全部语义（用户锚点、警告、流错误均不跨界合并）的前提下将载荷压缩一个量级。
+        return mergeStreamingSegments(iterateTimelineEvents(sqlite, sessionId, afterSequence), true, undefined, {
+          includeRaw: false,
+          preserveStandaloneAssistantText: true
+        });
+      },
+      async listTurnsIndex(sessionId) {
+        return sessionTurnsStore.listTurnsIndex(sessionId);
+      },
+      async getTurnsPreview(sessionId, turnIds) {
+        return sessionTurnsStore.getTurnsPreview(sessionId, turnIds);
+      },
+      async listTimelinePage(sessionId, options: TimelinePageOptions): Promise<TimelineEventsPage> {
+        const win = sessionTurnsStore.resolveTimelinePageWindow(sessionId, options);
+        if (win.totalEvents === 0 || win.turnNotFound) {
+          return {
+            events: [],
+            hasMore: false,
+            hasMoreBefore: false,
+            hasMoreAfter: false,
+            oldestSequence: null,
+            newestSequence: null,
+            totalEvents: win.totalEvents,
+            totalTurns: win.totalTurns
+          };
+        }
+
+        let compacted: AgentEvent[];
+        let hasMoreBefore = win.hasMoreBefore;
+        const hasMoreAfter = win.hasMoreAfter;
+        let oldestSequence: number | null = null;
+        let newestSequence: number | null = null;
+
+        if (win.noTurnsFallback) {
+          const before = options.before;
+          const remaining = before === undefined
+            ? win.totalEvents
+            : (sqlite.prepare('SELECT count(*) AS total FROM events WHERE session_id = ? AND sequence < ?').get(sessionId, before) as { total: number }).total;
+          if (remaining > FALLBACK_TIMELINE_TAIL_ROWS) {
+            const rawSlice = (before === undefined
+              ? sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? ORDER BY sequence DESC LIMIT ?')
+                  .all(sessionId, FALLBACK_TIMELINE_TAIL_ROWS)
+              : sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? AND sequence < ? ORDER BY sequence DESC LIMIT ?')
+                  .all(sessionId, before, FALLBACK_TIMELINE_TAIL_ROWS)
+            ) as EventRow[];
+            rawSlice.reverse();
+            hasMoreBefore = rawSlice.length > 0 && remaining > rawSlice.length;
+            oldestSequence = rawSlice[0]?.sequence ?? null;
+            newestSequence = rawSlice[rawSlice.length - 1]?.sequence ?? null;
+            compacted = mergeStreamingSegments(rawSlice, true, undefined, {
+              includeRaw: false,
+              preserveStandaloneAssistantText: true
+            });
+          } else {
+            const rows = (before === undefined
+              ? sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? ORDER BY sequence')
+                  .iterate(sessionId)
+              : sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? AND sequence < ? ORDER BY sequence')
+                  .iterate(sessionId, before)
+            ) as Iterable<EventRow>;
+            compacted = mergeStreamingSegments(rows, true, undefined, {
+              includeRaw: false,
+              preserveStandaloneAssistantText: true
+            });
+            hasMoreBefore = false;
+            oldestSequence = compacted[0]?.sequence ?? null;
+            newestSequence = compacted[compacted.length - 1]?.sequence ?? null;
+          }
+        } else {
+          const startSeq = win.startSequence ?? 1;
+          const rows = (win.endSequenceExclusive === null
+            ? sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? AND sequence >= ? ORDER BY sequence')
+                .iterate(sessionId, startSeq)
+            : sqlite.prepare('SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? AND sequence >= ? AND sequence < ? ORDER BY sequence')
+                .iterate(sessionId, startSeq, win.endSequenceExclusive)
+          ) as Iterable<EventRow>;
+          compacted = mergeStreamingSegments(rows, true, undefined, {
+            includeRaw: false,
+            preserveStandaloneAssistantText: true
+          });
+          oldestSequence = hasMoreBefore ? startSeq : (compacted[0]?.sequence ?? startSeq);
+          newestSequence = compacted.length > 0
+            ? compacted[compacted.length - 1]!.sequence
+            : (win.endSequenceExclusive !== null ? Math.max(startSeq, win.endSequenceExclusive - 1) : win.latestSequence);
+        }
+
+        // 首屏仅回尾部轮次时，补带截断点之前最新的一条 commands / usage 状态事件（最多 2 条），
+        // 确保输入框斜杠命令补全与上下文用量胶囊在未翻到顶部前依然完全准确。
+        const isInitialTail = options.before === undefined
+          && options.after === undefined
+          && options.aroundTurn === undefined
+          && options.aroundSeq === undefined;
+        if (isInitialTail && hasMoreBefore && oldestSequence !== null) {
+          const bootstrapRows: EventRow[] = [];
+          const hasCommandsInTail = compacted.some(event => event.type === 'status' && (event.data as Record<string, unknown> | undefined)?.state === 'commands');
+          if (!hasCommandsInTail) {
+            const commandsRow = sqlite.prepare(
+              "SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? AND type = 'status' AND sequence < ? AND json_extract(data, '$.state') = 'commands' ORDER BY sequence DESC LIMIT 1"
+            ).get(sessionId, oldestSequence) as EventRow | undefined;
+            if (commandsRow) bootstrapRows.push(commandsRow);
+          }
+          const hasUsageInTail = compacted.some(event => event.type === 'status' && (event.data as Record<string, unknown> | undefined)?.state === 'usage');
+          if (!hasUsageInTail) {
+            const usageRow = sqlite.prepare(
+              "SELECT id, session_id, sequence, type, timestamp, data FROM events WHERE session_id = ? AND type = 'status' AND sequence < ? AND json_extract(data, '$.state') = 'usage' ORDER BY sequence DESC LIMIT 1"
+            ).get(sessionId, oldestSequence) as EventRow | undefined;
+            if (usageRow) bootstrapRows.push(usageRow);
+          }
+          if (bootstrapRows.length > 0) {
+            bootstrapRows.sort((a, b) => a.sequence - b.sequence);
+            const bootstrapEvents: AgentEvent[] = bootstrapRows.map(row => ({
+              id: row.id,
+              sessionId: row.session_id,
+              sequence: row.sequence,
+              type: row.type,
+              timestamp: row.timestamp,
+              data: JSON.parse(row.data)
+            }));
+            compacted = [...bootstrapEvents, ...compacted];
+          }
+        }
+
+        return {
+          events: compacted,
+          hasMore: hasMoreBefore,
+          hasMoreBefore,
+          hasMoreAfter,
+          oldestSequence,
+          newestSequence,
+          totalEvents: win.totalEvents,
+          totalTurns: win.totalTurns,
+          ...(win.anchorTurnId ? { anchorTurnId: win.anchorTurnId } : {}),
+          ...(win.anchorSequence !== undefined ? { anchorSequence: win.anchorSequence } : {})
+        };
       },
       async listCompactedRange(sessionId, { after, before, limit, maxBytes }) {
         // 按轮取事件：范围两端都是排他的（after 是上一轮锚点/本轮锚点，before 是下一轮锚点），

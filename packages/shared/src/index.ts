@@ -545,6 +545,87 @@ export interface TaskRepository { save(task: TaskRecord): Promise<void>; listByS
  * 两端都排他：范围是 `(startSequence, endSequence)`，所以相邻两轮既不重叠也不漏。
  */
 export interface TurnRange { taskId: string; startSequence: number; endSequence: number; segments: number }
+
+/** 单次批量预览摘要请求允许的最大轮次数（对齐 Persona 邻域按需预览预算）。 */
+export const MAX_TURN_PREVIEW_BATCH = 16;
+/** 居中跳窗默认单侧扩展轮次数（单次返回 2 * radius + 1 轮完整对话）。 */
+export const DEFAULT_AROUND_RADIUS_TURNS = 5;
+/** 居中跳窗单侧最大扩展轮次数上限。 */
+export const MAX_AROUND_RADIUS_TURNS = 30;
+
+/**
+ * 单条轻量轮次索引项（由旁挂表 `session_turns` 物化）：
+ * 仅携带导航位置与过滤所需的极轻量元数据，不含提问/回复正文，
+ * 以便超长会话可一次返回全量轮次刻度而不产生大载荷。
+ */
+export interface SessionTurnIndexEntry {
+  /** 1-based 全量会话轮次序号（按 startSequence 升序）。 */
+  turnIndex: number;
+  /** 与前端 `TimelineTurn.turnId` 严格一致：`turn-${taskId ?? steeredTaskId ?? userEventId}`。 */
+  turnId: string;
+  taskId?: string | null;
+  /** 本轮用户锚点事件 sequence（含）。 */
+  startSequence: number;
+  /** 本轮覆盖到的最大事件 sequence（含）。 */
+  endSequence: number;
+  timestamp: string;
+  origin?: string | null;
+  responderName?: string | null;
+}
+
+export interface SessionTurnsIndex {
+  sessionId: string;
+  totalTurns: number;
+  totalEvents: number;
+  latestSequence: number;
+  turns: SessionTurnIndexEntry[];
+}
+
+export type SessionTurnPreviewStatus = 'completed' | 'ongoing' | 'failed' | 'interrupted' | 'waiting';
+
+/** 按需懒拉的单轮预览摘要（由 hover / 轮次选择器触发批量获取）。 */
+export interface SessionTurnPreview {
+  turnId: string;
+  turnIndex: number;
+  startSequence: number;
+  endSequence: number;
+  timestamp: string;
+  origin?: string | null;
+  responderName?: string | null;
+  /** 裁剪后的用户提问原文，供前端复用 `turn-nav-model` 本地化清洗与徽标解析。 */
+  userText: string;
+  /** 裁剪后的助手回复正文摘要。 */
+  assistantText: string;
+  status: SessionTurnPreviewStatus;
+  /** 本轮通过写/改工具触达的文件名（basename，按首次触达去重）。 */
+  editedFiles: string[];
+}
+
+export interface TimelinePageOptions {
+  tailTurns?: number;
+  before?: number;
+  after?: number;
+  aroundTurn?: string;
+  aroundSeq?: number;
+  radiusTurns?: number;
+}
+
+export interface TimelineEventsPage {
+  events: AgentEvent[];
+  /** 向后兼容 v1：等价于 `hasMoreBefore`。 */
+  hasMore: boolean;
+  /** 当前窗口之前是否还有更早历史。 */
+  hasMoreBefore: boolean;
+  /** 当前窗口之后是否还有更新历史（独立跳窗模式下为 true）。 */
+  hasMoreAfter: boolean;
+  oldestSequence: number | null;
+  newestSequence: number | null;
+  totalEvents: number;
+  totalTurns: number;
+  /** 居中跳窗请求命中后的目标轮次 ID 与锚点序号。 */
+  anchorTurnId?: string;
+  anchorSequence?: number;
+}
 export interface EventRepository {
   append(event: AgentEvent): Promise<void>;
   list(sessionId: string, afterSequence?: number): Promise<AgentEvent[]>;
@@ -554,6 +635,14 @@ export interface EventRepository {
    */
   iterate(sessionId: string, afterSequence?: number): Iterable<AgentEvent>;
   listCompacted(sessionId: string, afterSequence?: number): Promise<AgentEvent[]>;
+  /** 主时间线增量合并读：合并连续 thinking 与连续 assistant text 分片，省略 raw 原始信封。 */
+  listCompactedTimeline?(sessionId: string, afterSequence?: number): Promise<AgentEvent[]>;
+  /** 主时间线分页与居中跳窗读：支持尾部分页、before/after 双向翻页与 aroundTurn/aroundSeq 居中跳窗。 */
+  listTimelinePage?(sessionId: string, options: TimelinePageOptions): Promise<TimelineEventsPage>;
+  /** 全量轻量轮次索引（基于旁挂表 `session_turns` 增量维护 + 懒回填）。 */
+  listTurnsIndex?(sessionId: string): Promise<SessionTurnsIndex>;
+  /** 批量按需查询指定 turnIds 的摘要预览（上限 MAX_TURN_PREVIEW_BATCH）。 */
+  getTurnsPreview?(sessionId: string, turnIds: string[]): Promise<SessionTurnPreview[]>;
   /** 按序号区间取事件并合并连续分片（含正文），两端排他，且必须有 limit 与字节预算。 */
   listCompactedRange(sessionId: string, range: { after: number; before: number; limit: number; maxBytes?: number }): Promise<AgentEvent[]>;
   /**

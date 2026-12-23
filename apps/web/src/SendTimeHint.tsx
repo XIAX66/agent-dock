@@ -96,11 +96,14 @@ export const TimelineTurn = memo(function TimelineTurn({
   turnId,
   time,
   executionMeta,
+  containOffscreen = false,
   children
 }: {
   turnId: string;
   time?: { timestamp: string; align?: 'left' | 'right'; kind?: string };
   executionMeta?: TurnExecutionMeta;
+  /** 已收口历史轮次开启 CSS content-visibility: auto，离屏跳过布局与绘制。 */
+  containOffscreen?: boolean;
   children: ReactNode;
 }) {
   const L = useBi();
@@ -109,7 +112,7 @@ export const TimelineTurn = memo(function TimelineTurn({
   const hasFooterRow = Boolean(time || executionMeta);
   const metaAlignClass = time?.align === 'right' ? 'left-0' : 'right-0';
   return <div
-    className={`relative ${hasFooterRow ? 'ui-send-time-row mb-10' : ''} ${time ? 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/40 focus-visible:ring-offset-4 focus-visible:ring-offset-canvas' : ''}`}
+    className={`relative ${containOffscreen ? 'ui-timeline-turn-virtual' : ''} ${hasFooterRow ? 'ui-send-time-row mb-10' : ''} ${time ? 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/40 focus-visible:ring-offset-4 focus-visible:ring-offset-canvas' : ''}`}
     data-timeline-turn={turnId}
     {...(time ? { tabIndex: 0, role: 'group', 'aria-label': L(`${kind}于 ${title}`, `${kind} at ${title}`) } : {})}
   >
@@ -125,4 +128,11 @@ export const TimelineTurn = memo(function TimelineTurn({
       </span>
     )}
   </div>;
-});
+}, (prev, next) => prev.turnId === next.turnId
+  && prev.containOffscreen === next.containOffscreen
+  && prev.children === next.children
+  && prev.time?.timestamp === next.time?.timestamp
+  && prev.time?.align === next.time?.align
+  && prev.time?.kind === next.time?.kind
+  && prev.executionMeta?.label === next.executionMeta?.label
+  && prev.executionMeta?.title === next.executionMeta?.title);
