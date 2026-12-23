@@ -268,6 +268,7 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
       'LarkConfigPanel.tsx',
       'LarkReactionTriggerPanel.tsx',
       'NodesSettingsPanel.tsx',
+      'AgentDefaultModelField.tsx',
       'settings/SettingsCenterDialog.tsx',
       'board/BoardWorkspace.tsx',
       'board/BoardCard.tsx',

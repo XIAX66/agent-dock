@@ -13,6 +13,7 @@ import {
   discoverAgentModels,
   extractOmpConfigDefaults,
   getCachedAgentModels,
+  getVerifiedCachedAgentModelIds,
   modelsFromAcpStatus,
   modelsFromConfigOptions,
   parseAntigravityModelsOutput,
@@ -950,5 +951,146 @@ describe('Antigravity / Gemini Helium model discovery & cache freshness', () => 
     } finally {
       resetAgentModelsProbeStateForTests();
     }
+  });
+
+  it('retries ACP model discovery without stale agent.model when gateway rejects it with 403 (Issue #150)', async () => {
+    resetAgentModelsProbeStateForTests();
+    const cwd = await mkdtemp(join(tmpdir(), 'claude-403-discovery-'));
+    const fixture = join(cwd, 'claude-agent-acp-gateway-probe.mjs');
+    const traceFile = join(cwd, 'probe-trace.log');
+    await writeFile(fixture, `import { appendFileSync } from 'node:fs';
+import readline from 'node:readline';
+const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
+const traceFile = ${JSON.stringify(traceFile)};
+const configOptions = [{
+  id: 'model',
+  category: 'model',
+  type: 'select',
+  name: 'Model',
+  currentValue: 'DeepSeek-V4.1-Flash-1214',
+  options: [{ value: 'DeepSeek-V4.1-Flash-1214', name: 'DeepSeek-V4.1-Flash-1214' }]
+}];
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params = {} } = JSON.parse(line);
+  if (method === 'initialize') {
+    return send({ jsonrpc: '2.0', id, result: { protocolVersion: params.protocolVersion, agentCapabilities: {}, authMethods: [] } });
+  }
+  if (method === 'session/new') {
+    appendFileSync(traceFile, 'session/new\\n');
+    return send({ jsonrpc: '2.0', id, result: { sessionId: 'probe-403', configOptions } });
+  }
+  if (method === 'session/set_config_option') {
+    appendFileSync(traceFile, 'set_config_option:' + params.configId + '=' + params.value + '\\n');
+    if (params.configId === 'model' && params.value === 'ep-20261105140024-gtp8b') {
+      return send({
+        jsonrpc: '2.0',
+        id,
+        error: {
+          code: -32603,
+          message: 'Internal error',
+          data: { details: "API error: 403 The requested model 'ep-20261105140024-gtp8b' is not available for this API key, or the model name is invalid. Check the models available to you and try again · model not changed" }
+        }
+      });
+    }
+    return send({ jsonrpc: '2.0', id, result: { configOptions } });
+  }
+});`, 'utf8');
+
+    const claudeAgent = {
+      id: 'claude',
+      name: 'Claude Code',
+      command: process.execPath,
+      args: [fixture],
+      protocol: 'acp' as const,
+      cwd,
+      model: 'ep-20261105140024-gtp8b',
+      env: {},
+      permissionMode: 'full-trust' as const,
+      timeout: 15,
+      capabilities: { pause: false, resume: true },
+      builtin: true
+    };
+    try {
+      const discovered = await discoverAgentModels(claudeAgent, undefined, true, 'acpx');
+      const trace = await readFile(traceFile, 'utf8');
+      expect(trace).toContain('set_config_option:model=ep-20261105140024-gtp8b');
+      expect(discovered.source).toBe('acp');
+      expect(discovered.warning).toBeUndefined();
+      expect(discovered.models).toEqual([{ id: 'DeepSeek-V4.1-Flash-1214', name: 'DeepSeek-V4.1-Flash-1214' }]);
+      expect(discovered.defaultModel).toBe('DeepSeek-V4.1-Flash-1214');
+
+      // 验证 getVerifiedCachedAgentModelIds 在 model 变化时仍命中同一运行时配置，但在 env 变更时自动失效
+      expect(getVerifiedCachedAgentModelIds({ ...claudeAgent, model: 'other-model' }, 'acpx')).toEqual(['DeepSeek-V4.1-Flash-1214']);
+      expect(getVerifiedCachedAgentModelIds({ ...claudeAgent, env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:9999' } }, 'acpx')).toBeUndefined();
+    } finally {
+      resetAgentModelsProbeStateForTests();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('never falls back to returning a stale agent.model as defaultModel when probe fails and models is empty (Issue #150)', async () => {
+    resetAgentModelsProbeStateForTests();
+    const claudeAgent = {
+      id: 'claude',
+      name: 'Claude Code',
+      command: '/nonexistent-claude',
+      args: [],
+      protocol: 'acp' as const,
+      cwd: '/tmp/claude-empty-fallback',
+      model: 'ep-20261105140024-gtp8b',
+      env: {},
+      permissionMode: 'full-trust' as const,
+      timeout: 15,
+      capabilities: { pause: false, resume: true },
+      builtin: true
+    };
+    const seenModels: Array<string | undefined> = [];
+    const probeAcp = vi.fn(async (target: typeof claudeAgent, model?: string) => {
+      seenModels.push(model ?? target.model);
+      throw new Error("API error: 403 The requested model 'ep-20261105140024-gtp8b' is not available for this API key");
+    });
+    const probeCli = vi.fn(async () => []);
+
+    const result = await discoverAgentModels(claudeAgent, undefined, true, 'acpx', {
+      probeAcp,
+      probeCli
+    });
+    expect(seenModels).toEqual(['ep-20261105140024-gtp8b', undefined]);
+    expect(result.source).toBe('agent');
+    expect(result.models).toEqual([]);
+    expect(result.defaultModel).toBeUndefined();
+    expect(result.warning).toBeTruthy();
+    expect(getVerifiedCachedAgentModelIds(claudeAgent, 'acpx')).toBeUndefined();
+  });
+
+  it('does not retry ACP probe on non-model 401/403 region errors and still omits stale defaultModel', async () => {
+    resetAgentModelsProbeStateForTests();
+    const claudeAgent = {
+      id: 'claude',
+      name: 'Claude Code',
+      command: '/nonexistent-claude',
+      args: [],
+      protocol: 'acp' as const,
+      cwd: '/tmp/claude-auth-fail',
+      model: 'ep-20261105140024-gtp8b',
+      env: {},
+      permissionMode: 'full-trust' as const,
+      timeout: 15,
+      capabilities: { pause: false, resume: true },
+      builtin: true
+    };
+    const probeAcp = vi.fn(async () => {
+      throw new Error('API error: 401 Unauthorized: invalid_api_key');
+    });
+    const probeCli = vi.fn(async () => []);
+
+    const result = await discoverAgentModels(claudeAgent, undefined, true, 'acpx', {
+      probeAcp,
+      probeCli
+    });
+    expect(probeAcp).toHaveBeenCalledTimes(1);
+    expect(result.models).toEqual([]);
+    expect(result.defaultModel).toBeUndefined();
+    expect(result.warning).toBeTruthy();
   });
 });

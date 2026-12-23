@@ -318,4 +318,160 @@ describe('agent admin CRUD', () => {
 
     repos.close();
   });
+
+  it('updateAgent 校验默认 model、允许清空与 extraModels/切换网关放行，并拒绝控制字符与已验证目录外的失效模型 (Issue #150)', async () => {
+    const repos = createRepositories(':memory:');
+    let verifiedModels: string[] | undefined = ['DeepSeek-V4.1-Flash-1214', 'claude-sonnet-4-5'];
+    const rt = new AgentDockRuntime(repos, {
+      probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }),
+      driverFactory: () => ({ start: async () => {}, send: async () => {}, interrupt: async () => {}, resume: async () => {}, stop: async () => {} }),
+      getVerifiedAgentModels: () => verifiedModels
+    });
+    await rt.initialize([{ ...baseAgent, model: 'ep-20261105140024-gtp8b' }]);
+    const current = (await repos.agents.get('claude'))!;
+    expect(current.model).toBe('ep-20261105140024-gtp8b');
+
+    // 1. 当已存在可信探测目录且不在 extraModels 中时，拒绝把失效模型写回配置
+    await expect(rt.updateAgent('claude', { ...current, model: 'ep-20261105140024-gtp8b' })).rejects.toMatchObject({
+      code: 'INVALID_MODEL',
+      statusCode: 400
+    });
+
+    // 2. 允许传空串、纯空白、null 或省略 model 显式清空持久化默认值
+    const clearedEmpty = await rt.updateAgent('claude', { ...current, model: '   ' });
+    expect(clearedEmpty.model).toBeUndefined();
+    expect((await repos.agents.get('claude'))?.model).toBeUndefined();
+
+    // 3. 保存可用列表中的模型成功（自动 trim）
+    const validSaved = await rt.updateAgent('claude', { ...clearedEmpty, model: '  DeepSeek-V4.1-Flash-1214  ' });
+    expect(validSaved.model).toBe('DeepSeek-V4.1-Flash-1214');
+
+    // 4. 传 null 同样清空
+    const clearedNull = await rt.updateAgent('claude', { ...validSaved, model: null });
+    expect(clearedNull.model).toBeUndefined();
+
+    // 5. 不在探测目录但已登记在 extraModels 中的合法自定义中转模型允许保存
+    const viaExtra = await rt.updateAgent('claude', {
+      ...clearedNull,
+      model: 'custom-gw/my-model',
+      extraModels: ['custom-gw/my-model']
+    });
+    expect(viaExtra.model).toBe('custom-gw/my-model');
+
+    // 6. 同时修改网关环境变量时，不拿旧网关目录误伤新模型
+    const switchedGateway = await rt.updateAgent('claude', {
+      ...viaExtra,
+      extraModels: [],
+      model: 'brand-new-gateway-model',
+      userEnv: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:4219/' }
+    });
+    expect(switchedGateway.model).toBe('brand-new-gateway-model');
+
+    // 7. 当尚未探测出目录（verifiedModels === undefined）时，不误伤用户主动填写的模型
+    verifiedModels = undefined;
+    const unprobed = await rt.updateAgent('claude', { ...switchedGateway, model: 'manual-unprobed-model' });
+    expect(unprobed.model).toBe('manual-unprobed-model');
+
+    // 8. 含控制字符的默认模型 ID 必须返回 400 INVALID_AGENT_CONFIG
+    await expect(rt.updateAgent('claude', { ...unprobed, model: 'bad\nmodel' })).rejects.toMatchObject({
+      code: 'INVALID_AGENT_CONFIG',
+      statusCode: 400
+    });
+
+    repos.close();
+  });
+
+  it('model_fallback 仅当回退的是持久化 agent.model 时回写或清空全局配置，绝不污染全局默认或被 SSH 会话误改 (Issue #150)', async () => {
+    const repos = createRepositories(':memory:');
+    let emitEvent!: (event: any) => void;
+    const changedAgentIds: string[] = [];
+    const rt = new AgentDockRuntime(repos, {
+      probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }),
+      driverFactory: (_agent, _protocol, onEvent) => {
+        emitEvent = onEvent;
+        return {
+          start: async () => {},
+          send: async () => {
+            onEvent({ type: 'text', data: { text: 'ok' } });
+            onEvent({ type: 'completed', data: { stopReason: 'end_turn' } });
+          },
+          interrupt: async () => {},
+          resume: async () => {},
+          stop: async () => {}
+        };
+      },
+      onAgentConfigChanged: agentId => changedAgentIds.push(agentId)
+    });
+
+    // 场景 A：agent.model 失效，回退到可用模型 DeepSeek-V4.1-Flash-1214 并回写持久化
+    await rt.initialize([{ ...baseAgent, model: 'ep-20261105140024-gtp8b' }]);
+    const sesA = await rt.start({ agentId: 'claude' });
+    emitEvent({
+      type: 'status',
+      data: {
+        state: 'model_fallback',
+        rejectedModel: 'ep-20261105140024-gtp8b',
+        fallbackModel: 'DeepSeek-V4.1-Flash-1214',
+        message: 'fallback to DeepSeek'
+      }
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect((await repos.sessions.get(sesA.id))?.model).toBe('DeepSeek-V4.1-Flash-1214');
+    expect((await repos.agents.get('claude'))?.model).toBe('DeepSeek-V4.1-Flash-1214');
+    expect(changedAgentIds).toEqual(['claude']);
+
+    // 场景 B：单条会话临时指定了无效 session.model，触发回退时绝不能覆盖合法的全局 agent.model
+    const sesB = await rt.start({ agentId: 'claude', model: 'temp-bad-session-model' });
+    emitEvent({
+      type: 'status',
+      data: {
+        state: 'model_fallback',
+        rejectedModel: 'temp-bad-session-model',
+        fallbackModel: null,
+        message: 'fallback session only'
+      }
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect((await repos.sessions.get(sesB.id))?.model ?? undefined).toBeUndefined();
+    expect((await repos.agents.get('claude'))?.model).toBe('DeepSeek-V4.1-Flash-1214');
+    expect(changedAgentIds).toEqual(['claude']);
+
+    // 场景 C：远端 SSH 会话回退绝不能覆盖本机全局 agent.model
+    const sesSsh = await rt.start({ agentId: 'claude', sshHost: 'remote-dev' });
+    emitEvent({
+      type: 'status',
+      data: {
+        state: 'model_fallback',
+        rejectedModel: 'DeepSeek-V4.1-Flash-1214',
+        fallbackModel: null,
+        message: 'remote ssh fallback'
+      }
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect((await repos.agents.get('claude'))?.model).toBe('DeepSeek-V4.1-Flash-1214');
+    expect(changedAgentIds).toEqual(['claude']);
+
+    // 场景 D：本地持久化 agent.model 无可替代回退（fallbackModel: null）时，自动清空 agent.model
+    const sesD = await rt.start({ agentId: 'claude' });
+    emitEvent({
+      type: 'status',
+      data: {
+        state: 'model_fallback',
+        rejectedModel: 'DeepSeek-V4.1-Flash-1214',
+        fallbackModel: null,
+        message: 'clear stale default'
+      }
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect((await repos.sessions.get(sesD.id))?.model ?? undefined).toBeUndefined();
+    expect((await repos.agents.get('claude'))?.model).toBeUndefined();
+    expect(changedAgentIds).toEqual(['claude', 'claude']);
+
+    // 下一次新建会话自动继承 undefined（运行时默认），不再撞旧模型
+    const sesNext = await rt.start({ agentId: 'claude' });
+    expect(sesNext.model ?? undefined).toBeUndefined();
+
+    await rt.shutdown();
+    repos.close();
+  });
 });

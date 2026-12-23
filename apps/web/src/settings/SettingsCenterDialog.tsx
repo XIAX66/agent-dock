@@ -185,6 +185,7 @@ function searchItemIcon(item: SettingsSearchItem): SettingsIconComponent {
     case 'llm-api-key':
     case 'llm-protocol-format': return Plug;
     case 'agents-manage':
+    case 'agent-default-model':
     case 'agent-env-vars':
     case 'agent-extra-models':
     case 'agent-usage-quota':

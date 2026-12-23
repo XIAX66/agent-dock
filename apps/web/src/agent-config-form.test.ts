@@ -6,6 +6,7 @@ import {
   detectKnownCliLaunchHint,
   draftToPayload,
   entriesToEnvRecord,
+  evaluateAgentModelAvailability,
   formatAgentArgs,
   formatDotenvText,
   formatExtraModelsText,
@@ -17,6 +18,7 @@ import {
   parseDotenvText,
   uniqueAgentId,
   updateAgentPayload,
+  validateAgentModel,
   validateDraft,
   validateEnvEntries,
   validateExtraModels
@@ -24,8 +26,8 @@ import {
 import type { Agent } from './api.js';
 
 describe('agentToDraft / newAgentDraft', () => {
-  it('空模板六项都为空', () => {
-    expect(newAgentDraft()).toEqual({ name: '', command: '', args: '', cwd: '', envEntries: [], extraModels: [] });
+  it('空模板七项都为空', () => {
+    expect(newAgentDraft()).toEqual({ name: '', command: '', args: '', cwd: '', model: '', envEntries: [], extraModels: [] });
   });
 
   it('回填可编辑字段与用户层环境变量（内置默认项不混入用户草稿）', () => {
@@ -417,5 +419,93 @@ describe('parseAgentArgs / formatAgentArgs & 已知内置 CLI 引导（#33）', 
 
     // 未知自定义 CLI 不误报
     expect(detectKnownCliLaunchHint('/usr/local/bin/my-custom-agent', '')).toBeUndefined();
+  });
+});
+
+describe('Agent 默认 model 编辑、清理与失效判定 (Issue #150)', () => {
+  const builtinClaude: Agent = {
+    id: 'claude',
+    name: 'Claude Code',
+    command: '/usr/local/bin/node',
+    args: ['claude-acp.mjs'],
+    protocol: 'acp',
+    model: 'ep-20261105140024-gtp8b',
+    defaultEnv: { FOO: '1' },
+    userEnv: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:4219/' },
+    env: { FOO: '1', ANTHROPIC_BASE_URL: 'http://127.0.0.1:4219/' },
+    permissionMode: 'full-trust',
+    timeout: 600,
+    capabilities: { pause: false, resume: true },
+    builtin: true
+  };
+
+  it('agentToDraft 回填持久化 model，updateAgentPayload 支持修改与显式清空（不再死锁旧值）', () => {
+    const draft = agentToDraft(builtinClaude);
+    expect(draft.model).toBe('ep-20261105140024-gtp8b');
+
+    // 修改为有效模型
+    const updated = updateAgentPayload(builtinClaude, { ...draft, model: '  DeepSeek-V4.1-Flash-1214  ' });
+    expect(updated.model).toBe('DeepSeek-V4.1-Flash-1214');
+
+    // 清空 model 后不再保留旧的 ep-20261105140024-gtp8b
+    const cleared = updateAgentPayload(builtinClaude, { ...draft, model: '   ' });
+    expect('model' in cleared).toBe(false);
+
+    // 自定义 Agent 创建与更新同样支持设置与清空 model
+    const createdPayload = draftToPayload({ name: 'My Bot', command: '/bin/bot', cwd: '', model: ' DeepSeek-V4.1-Flash-1214 ' });
+    expect(createdPayload.model).toBe('DeepSeek-V4.1-Flash-1214');
+
+    const customAgent: Agent = { ...builtinClaude, id: 'my-bot', builtin: false };
+    const customCleared = updateAgentPayload(customAgent, { ...agentToDraft(customAgent), model: '' });
+    expect('model' in customCleared).toBe(false);
+  });
+
+  it('validateAgentModel / validateDraft 拦截含控制字符的默认 model 并允许留空', () => {
+    expect(validateAgentModel('')).toBeUndefined();
+    expect(validateAgentModel('DeepSeek-V4.1-Flash-1214')).toBeUndefined();
+    expect(validateAgentModel('bad\nmodel')).toBeTruthy();
+
+    expect(canSave({ name: '', command: '', cwd: '', model: 'bad\0id' }, { builtin: true })).toBe(false);
+    expect(canSave({ name: '', command: '', cwd: '', model: '' }, { builtin: true })).toBe(true);
+  });
+
+  it('evaluateAgentModelAvailability 准确标记失效默认模型并给出推荐切换项，且尊重 extraModels 与未探测状态', () => {
+    // 1. 已探测到可用列表且当前持久化 model 不在其中 -> 标为不可用并推荐默认可用模型
+    const stale = evaluateAgentModelAvailability({
+      configuredModel: 'ep-20261105140024-gtp8b',
+      discovered: {
+        models: [{ id: 'DeepSeek-V4.1-Flash-1214', name: 'DeepSeek-V4.1-Flash-1214' }],
+        defaultModel: 'DeepSeek-V4.1-Flash-1214',
+        source: 'acp'
+      }
+    });
+    expect(stale.isUnavailable).toBe(true);
+    expect(stale.suggestedModel).toBe('DeepSeek-V4.1-Flash-1214');
+    expect(stale.runtimeDefaultModel).toBe('DeepSeek-V4.1-Flash-1214');
+
+    // 2. 在 extraModels 中登记了该自定义模型 -> 不误报不可用
+    const inExtra = evaluateAgentModelAvailability({
+      configuredModel: 'custom/proxy-model',
+      discovered: {
+        models: [{ id: 'DeepSeek-V4.1-Flash-1214', name: 'DeepSeek-V4.1-Flash-1214' }],
+        defaultModel: 'DeepSeek-V4.1-Flash-1214',
+        source: 'acp'
+      },
+      extraModels: ['custom/proxy-model']
+    });
+    expect(inExtra.isUnavailable).toBe(false);
+    expect(inExtra.availableModels.map(m => m.id)).toEqual(['DeepSeek-V4.1-Flash-1214', 'custom/proxy-model']);
+
+    // 3. 探测失败带 warning 且列表为空 -> 不误报 isUnavailable，但透出 probeWarning 供 UI 提供清理入口
+    const probeFailed = evaluateAgentModelAvailability({
+      configuredModel: 'ep-20261105140024-gtp8b',
+      discovered: {
+        models: [],
+        source: 'agent',
+        warning: '未能通过 ACP 读取 Agent 配置'
+      }
+    });
+    expect(probeFailed.isUnavailable).toBe(false);
+    expect(probeFailed.probeWarning).toBeTruthy();
   });
 });

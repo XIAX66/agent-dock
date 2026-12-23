@@ -2298,6 +2298,10 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
         }
         if (!session.sshHost && !isRemoteSession) clearCachedAgentModels(session.agentId);
         void qc.invalidateQueries({ queryKey: ['agent-models', session.agentId] });
+        if (event.data.agentModelUpdated) {
+          void qc.invalidateQueries({ queryKey: ['agents-admin'] });
+          void qc.invalidateQueries({ queryKey: ['agents'] });
+        }
         if (typeof event.data.message === 'string' && event.data.message.trim()) {
           syncToastRef.current.show(event.data.message.trim(), 'info');
         }

@@ -209,6 +209,10 @@ export interface RuntimeOptions {
   sessionEnvironment?: (session: Session) => Record<string, string>;
   /** 创建会话时确定一次，并作为持久 ACP / Herdr session 的 system prompt 保存。 */
   createSystemPrompt?: (session: Session, context?: CreateSystemPromptContext) => string | undefined | Promise<string | undefined>;
+  /** 可选：读取与当前 Agent 运行时配置匹配的已验证可用模型 ID 列表（仅读正缓存，不触发冷探测），供 updateAgent 校验默认 model。 */
+  getVerifiedAgentModels?: (agent: AgentConfig) => Promise<string[] | undefined> | string[] | undefined;
+  /** 可选：当 runtime 内部因 model_fallback 回写/清理了持久化 Agent 配置时触发，用于立即失效上层模型目录缓存。 */
+  onAgentConfigChanged?: (agentId: string) => void;
   sessionPrompt?: (
     session: Session,
     prompt: string,
@@ -884,6 +888,7 @@ export class AgentDockRuntime {
     else delete agent.userEnv;
     if (extraModels.length > 0) agent.extraModels = extraModels;
     else delete agent.extraModels;
+    if (!agent.model) delete agent.model;
     await this.repos.agents.save(agent);
     return agent;
   }
@@ -968,12 +973,55 @@ export class AgentDockRuntime {
     else delete agent.userEnv;
     if (extraModels.length > 0) agent.extraModels = extraModels;
     else delete agent.extraModels;
+    if (!agent.model) delete agent.model;
+
+    // 当用户显式配置了非空默认 model 且不属于 extraModels，且当前运行时配置（env/command/args/cwd/engine）未变更时，
+    // 若已存在可信的已探测模型目录，则校验该模型是否可用，避免将失效模型重新写入持久化配置引发 403 自锁（Issue #150）。
+    // 若目录尚未探测、探测失败或网关/环境变量在本次一并修改，则不误伤，交给后续探测与运行期自愈处理。
+    const runtimeConfigChanged = AgentDockRuntime.didAgentRuntimeConfigChange(existing, agent);
+    if (agent.model && !extraModels.includes(agent.model) && !runtimeConfigChanged) {
+      const verifiedModels = await this.resolveVerifiedModelIdsForValidation(agent);
+      if (verifiedModels && verifiedModels.length > 0 && !verifiedModels.includes(agent.model)) {
+        const preview = verifiedModels.slice(0, 5).join('、');
+        const suffix = verifiedModels.length > 5 ? ` 等共 ${verifiedModels.length} 个` : '';
+        throw new RuntimeError(
+          'INVALID_MODEL',
+          `默认模型「${agent.model}」不在当前已探测的可用模型列表中（可用：${preview}${suffix}）。请改选可用模型、将其添加到「额外可选模型」，或清空默认模型以使用运行时默认值。`,
+          400
+        );
+      }
+    }
 
     await this.repos.agents.save(agent);
-    if (AgentDockRuntime.didAgentRuntimeConfigChange(existing, agent)) {
+    if (runtimeConfigChanged) {
       await this.recycleSessionsForAgent(id);
     }
     return agent;
+  }
+  private async resolveVerifiedModelIdsForValidation(agent: AgentConfig): Promise<string[] | undefined> {
+    if (this.options.getVerifiedAgentModels) {
+      const fromCache = await Promise.resolve(this.options.getVerifiedAgentModels(agent)).catch(() => undefined);
+      if (Array.isArray(fromCache) && fromCache.length > 0) return fromCache;
+    }
+    const liveOptions = await this.getActiveSessionConfigOptions(agent.id).catch(() => undefined);
+    if (!Array.isArray(liveOptions) || !liveOptions.length) return undefined;
+    const modelOption = liveOptions.find(option => option?.id === 'model' || option?.category === 'model');
+    if (!modelOption || !Array.isArray(modelOption.options)) return undefined;
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    const add = (entry: any) => {
+      if (typeof entry?.value === 'string' && entry.value.trim() && !seen.has(entry.value.trim())) {
+        seen.add(entry.value.trim());
+        ids.push(entry.value.trim());
+      }
+    };
+    for (const item of modelOption.options) {
+      if (typeof item?.value === 'string') add(item);
+      else if (Array.isArray(item?.options)) {
+        for (const nested of item.options) add(nested);
+      }
+    }
+    return ids.length > 0 ? ids : undefined;
   }
   /** 将单个自定义模型 ID 幂等追加到指定 Agent 的 `extraModels`（不触碰 env 等其余配置）。 */
   async addAgentExtraModel(id: string, modelId: string): Promise<AgentConfig> {
@@ -1795,13 +1843,35 @@ export class AgentDockRuntime {
       const nextModel = typeof data.fallbackModel === 'string' && data.fallbackModel.trim()
         ? data.fallbackModel.trim()
         : undefined;
+      const rejectedModel = typeof data.rejectedModel === 'string' && data.rejectedModel.trim()
+        ? data.rejectedModel.trim()
+        : undefined;
       const latest = (await this.repos.sessions.get(session.id)) ?? session;
       latest.model = nextModel;
       latest.updatedAt = now();
       session.model = nextModel;
       session.updatedAt = latest.updatedAt;
       await this.repos.sessions.save(latest);
-      data = { ...data, model: nextModel ?? null };
+      let agentModelPersisted: { updated: true; model: string | null } | undefined;
+      // 仅当本地会话触发的回退命中了当前持久化在 Agent 配置上的失效默认 model 时，才回写或清空 agent.model，
+      // 避免下次新建会话重复撞 403 自锁；绝不把某条会话临时指定的无效 session.model 或远端 SSH 会话的回退污染全局配置。
+      if (!session.sshHost && rejectedModel && rejectedModel !== '(unknown)') {
+        const storedAgent = await this.repos.agents.get(session.agentId);
+        const persistedAgentModel = storedAgent?.model?.trim() || undefined;
+        if (storedAgent && persistedAgentModel === rejectedModel && nextModel !== persistedAgentModel) {
+          const updatedAgent: AgentConfig = { ...storedAgent };
+          if (nextModel) updatedAgent.model = nextModel;
+          else delete updatedAgent.model;
+          await this.repos.agents.save(updatedAgent);
+          this.options.onAgentConfigChanged?.(storedAgent.id);
+          agentModelPersisted = { updated: true, model: nextModel ?? null };
+        }
+      }
+      data = {
+        ...data,
+        model: nextModel ?? null,
+        ...(agentModelPersisted ? { agentModelUpdated: true, agentModel: agentModelPersisted.model } : {})
+      };
     } else if (event.type === 'status' && data?.state === 'reasoning_effort_fallback') {
       const latest = (await this.repos.sessions.get(session.id)) ?? session;
       latest.reasoningEffort = undefined;

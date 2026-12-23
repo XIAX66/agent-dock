@@ -40,8 +40,8 @@ export interface DotenvParseError {
 /**
  * Agent 表单的草稿与校验。
  *
- * - 自定义 Agent 可编辑：名称、启动命令、启动参数（可选）、工作目录（可选）、额外环境变量（可选）、额外模型（可选）。
- * - 内置 Agent 的名称/命令/参数/工作目录由本机扫描得出（只读），额外环境变量与额外模型允许覆盖与增删。
+ * - 自定义 Agent 可编辑：名称、启动命令、启动参数（可选）、工作目录（可选）、默认模型（可选）、额外环境变量（可选）、额外模型（可选）。
+ * - 内置 Agent 的名称/命令/参数/工作目录由本机扫描得出（只读），默认模型、额外环境变量与额外模型允许覆盖、清空与增删。
  *
  * id 不再由用户填写：从名称派生。内置 Agent 的 id 是机器给的且不可改（AGENT_ID_IMMUTABLE），
  * 自定义 Agent 让人手填 id 只是多一个要解释的规则。
@@ -51,8 +51,18 @@ export interface AgentFormDraft {
   command: string;
   args?: string;
   cwd: string;
+  model?: string;
   envEntries?: EnvEntryDraft[];
   extraModels?: string[];
+}
+
+export interface AgentModelAvailabilityState {
+  configuredModel: string;
+  isUnavailable: boolean;
+  availableModels: Array<{ id: string; name: string }>;
+  suggestedModel?: string;
+  runtimeDefaultModel?: string;
+  probeWarning?: string;
 }
 
 export interface FormError { field: keyof AgentFormDraft; message: string }
@@ -411,6 +421,78 @@ export function formatExtraModelsText(models?: ReadonlyArray<string>): string {
   return normalizeAgentExtraModels(models).join('\n');
 }
 
+export function validateAgentModel(model?: string): string | undefined {
+  const trimmed = (model ?? '').trim();
+  if (!trimmed) return undefined;
+  if (!isValidAgentExtraModelId(trimmed)) {
+    return bi('默认模型 ID 不能包含控制字符', 'Default model ID cannot contain control characters');
+  }
+  return undefined;
+}
+
+/**
+ * 结合最新模型探测结果与当前草稿里的 `extraModels`，判定表单中的默认 `model` 是否有效，
+ * 并给出可供一键切换的推荐可用模型。
+ */
+export function evaluateAgentModelAvailability({
+  configuredModel,
+  discovered,
+  extraModels
+}: {
+  configuredModel?: string;
+  discovered?: {
+    models: Array<{ id: string; name: string }>;
+    defaultModel?: string;
+    source?: 'acp' | 'cli' | 'agent';
+    warning?: string;
+  };
+  extraModels?: ReadonlyArray<string>;
+}): AgentModelAvailabilityState {
+  const trimmed = (configuredModel ?? '').trim();
+  const normalizedExtras = normalizeAgentExtraModels(extraModels);
+  const availableModels: Array<{ id: string; name: string }> = [];
+  const seen = new Set<string>();
+  for (const item of discovered?.models ?? []) {
+    const id = item.id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    availableModels.push({ id, name: item.name?.trim() || id });
+  }
+  for (const extraId of normalizedExtras) {
+    if (seen.has(extraId)) continue;
+    seen.add(extraId);
+    availableModels.push({ id: extraId, name: extraId });
+  }
+
+  const hasVerifiedCatalog = Boolean(
+    discovered
+    && !discovered.warning
+    && (discovered.source === 'acp' || discovered.source === 'cli')
+    && discovered.models.length > 0
+  );
+  const isUnavailable = Boolean(trimmed && hasVerifiedCatalog && !seen.has(trimmed));
+  const rawDefault = discovered?.defaultModel?.trim() || undefined;
+  const runtimeDefaultModel = rawDefault && (!discovered?.warning || seen.has(rawDefault))
+    ? rawDefault
+    : undefined;
+  const suggestedModel = isUnavailable
+    ? (
+        (runtimeDefaultModel && runtimeDefaultModel !== trimmed && seen.has(runtimeDefaultModel))
+          ? runtimeDefaultModel
+          : availableModels.find(item => item.id !== trimmed)?.id
+      )
+    : undefined;
+
+  return {
+    configuredModel: trimmed,
+    isUnavailable,
+    availableModels,
+    ...(suggestedModel ? { suggestedModel } : {}),
+    ...(runtimeDefaultModel ? { runtimeDefaultModel } : {}),
+    ...(discovered?.warning ? { probeWarning: discovered.warning } : {})
+  };
+}
+
 export function validateExtraModels(models: ReadonlyArray<string> = []): string | undefined {
   for (const raw of models) {
     const trimmed = raw.trim();
@@ -429,6 +511,7 @@ export function agentToDraft(agent?: Agent): AgentFormDraft {
     command: agent?.command ?? '',
     args: formatAgentArgs(agent?.args),
     cwd: agent?.cwd ?? '',
+    model: agent?.model ?? '',
     envEntries: envRecordToEntries(userEnv),
     extraModels: normalizeAgentExtraModels(agent?.extraModels)
   };
@@ -470,6 +553,10 @@ export function validateDraft(draft: AgentFormDraft, options: { builtin?: boolea
     if (!draft.name.trim()) errors.push({ field: 'name', message: bi('名称不能为空', 'Name is required') });
     if (!draft.command.trim()) errors.push({ field: 'command', message: bi('启动命令不能为空', 'Launch command is required') });
   }
+  const modelError = validateAgentModel(draft.model);
+  if (modelError) {
+    errors.push({ field: 'model', message: modelError });
+  }
   const envErrors = validateEnvEntries(draft.envEntries);
   if (envErrors.length) {
     errors.push({ field: 'envEntries', message: envErrors[0]!.message });
@@ -493,6 +580,7 @@ export function canSave(
  */
 export function draftToPayload(draft: AgentFormDraft) {
   const args = parseAgentArgs(draft.args);
+  const model = draft.model?.trim() ?? '';
   const env = entriesToEnvRecord(draft.envEntries);
   const hasEnv = Object.keys(env).length > 0;
   const extraModels = normalizeAgentExtraModels(draft.extraModels);
@@ -503,6 +591,7 @@ export function draftToPayload(draft: AgentFormDraft) {
     ...(args.length ? { args } : {}),
     // 空字符串表示「跟随会话 cwd」，不下发这个键，避免把空串写成一个真实的空路径。
     ...(draft.cwd.trim() ? { cwd: draft.cwd.trim() } : {}),
+    ...(model ? { model } : {}),
     ...(hasEnv ? { env, userEnv: env } : {}),
     ...(extraModels.length ? { extraModels } : {})
   };
@@ -511,19 +600,23 @@ export function draftToPayload(draft: AgentFormDraft) {
 /**
  * 表单 → 更新已有 Agent（含内置与自定义）的 `PUT /api/agents/:id` 提交体。
  *
- * - 内置 Agent：完整保留扫描得到的命令、参数、协议、版本、超时与 defaultEnv，仅更新 userEnv、合并后的 env 与 extraModels。
- * - 自定义 Agent：提交表单编辑后的名称、命令、参数、工作目录、环境变量与额外模型，并保留已有执行引擎等扩展配置。
+ * - 内置 Agent：完整保留扫描得到的命令、参数、协议、版本、超时与 defaultEnv，支持修改或清空默认 model、更新 userEnv/env 与 extraModels。
+ * - 自定义 Agent：提交表单编辑后的名称、命令、参数、工作目录、默认 model、环境变量与额外模型，并保留已有执行引擎等扩展配置。
  */
 export function updateAgentPayload(selected: Agent, draft: AgentFormDraft) {
   const userEnv = entriesToEnvRecord(draft.envEntries);
+  const nextModel = draft.model !== undefined
+    ? draft.model.trim()
+    : (selected.model?.trim() ?? '');
   const nextExtraModels = draft.extraModels !== undefined
     ? normalizeAgentExtraModels(draft.extraModels)
     : normalizeAgentExtraModels(selected.extraModels);
   if (selected.builtin) {
     const defaultEnv = selected.defaultEnv ?? {};
-    const { extraModels: _oldExtraModels, ...restBuiltin } = selected;
+    const { extraModels: _oldExtraModels, model: _oldModel, ...restBuiltin } = selected;
     return {
       ...restBuiltin,
+      ...(nextModel ? { model: nextModel } : {}),
       userEnv,
       env: mergeAgentEnv(defaultEnv, userEnv),
       ...(nextExtraModels.length ? { extraModels: nextExtraModels } : {})
@@ -531,7 +624,7 @@ export function updateAgentPayload(selected: Agent, draft: AgentFormDraft) {
   }
   const args = parseAgentArgs(draft.args);
   const cwd = draft.cwd.trim();
-  const { cwd: _oldCwd, defaultEnv: _oldDefaultEnv, extraModels: _oldExtraModels, ...rest } = selected;
+  const { cwd: _oldCwd, defaultEnv: _oldDefaultEnv, extraModels: _oldExtraModels, model: _oldModel, ...rest } = selected;
   return {
     ...rest,
     id: selected.id,
@@ -539,6 +632,7 @@ export function updateAgentPayload(selected: Agent, draft: AgentFormDraft) {
     command: draft.command.trim(),
     args,
     ...(cwd ? { cwd } : {}),
+    ...(nextModel ? { model: nextModel } : {}),
     userEnv,
     env: userEnv,
     ...(nextExtraModels.length ? { extraModels: nextExtraModels } : {})

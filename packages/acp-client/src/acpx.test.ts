@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createRuntimeStore } from 'acpx/runtime';
-import { AcpxAdapter, TurnTimingTracker, buildAcpxSessionOptions, normalizeAcpxEvent, normalizeAcpxUsageEntry, parseUnadvertisedModelFallback, renderAgentCommand, resolveTurnTimeouts } from './index.js';
+import { AcpxAdapter, TurnTimingTracker, buildAcpxSessionOptions, isModelUnavailableError, normalizeAcpxEvent, normalizeAcpxUsageEntry, parseUnadvertisedModelFallback, renderAgentCommand, resolveTurnTimeouts } from './index.js';
 
 const dirs: string[] = [];
 afterEach(async () => Promise.all(dirs.splice(0).map(path => rm(path, { recursive: true, force: true }))));
@@ -857,5 +857,199 @@ describe('休眠 ACP 会话失效模型自愈（#27）', () => {
 
     const store = createRuntimeStore({ stateDir: join(cwd, '.agentdock', 'acpx') });
     expect((await store.load(sessionKey))?.acpx?.session_options?.model).toBeUndefined();
+  });
+});
+
+describe('网关 403 / 不可用模型识别与自动回退（Issue #150）', () => {
+  it('精准识别网关 403 模型不可用与 config option 错误，严格排除 401/429/额度/地区/账号/网络错误', () => {
+    // 正向匹配：LiteLLM / Claude / Anthropic / OpenAI 模型不可用错误
+    const issue150Err = new Error(
+      'Failed session/set_config_option for model "ep-20261105140024-gtp8b": API error: 403 The requested model \'ep-20261105140024-gtp8b\' is not available for this API key, or the model name is invalid. Check the models available to you and try again · model not changed (ACP -32603, adapter reported "Internal error")'
+    );
+    expect(isModelUnavailableError(issue150Err)).toBe(true);
+    expect(parseUnadvertisedModelFallback(issue150Err)).toEqual({
+      rejectedModel: 'ep-20261105140024-gtp8b',
+      availableModels: [],
+      fallbackModel: undefined
+    });
+
+    const litellmKeyRestriction = new Error(
+      "API error: 403 Forbidden: key not allowed to access model. This key can only access models=['DeepSeek-V4.1-Flash-1214']. Tried to access ep-20261105140024-gtp8b"
+    );
+    expect(isModelUnavailableError(litellmKeyRestriction)).toBe(true);
+    expect(parseUnadvertisedModelFallback(litellmKeyRestriction)).toEqual({
+      rejectedModel: 'ep-20261105140024-gtp8b',
+      availableModels: ['DeepSeek-V4.1-Flash-1214'],
+      fallbackModel: 'DeepSeek-V4.1-Flash-1214'
+    });
+
+    const acpxInvalidOption = new Error('[error] RUNTIME: Invalid value for config option model: ep-20261105140024-gtp8b');
+    expect(isModelUnavailableError(acpxInvalidOption)).toBe(true);
+    expect(parseUnadvertisedModelFallback(acpxInvalidOption).rejectedModel).toBe('ep-20261105140024-gtp8b');
+
+    expect(isModelUnavailableError(new Error('API error: 404 not_found_error: model: ep-old'))).toBe(true);
+    expect(isModelUnavailableError(new Error('API error: 404 model_not_found: ep-old'))).toBe(true);
+    expect(isModelUnavailableError(new Error('API error: 403 This model is not supported'))).toBe(true);
+    expect(isModelUnavailableError(new Error('API error: 400 invalid model: ep-old'))).toBe(true);
+    expect(isModelUnavailableError(new Error("API error: 403 You do not have access to model 'claude-3-opus'"))).toBe(true);
+    expect(isModelUnavailableError(new Error('API error: 403 No channel available for model ep-old'))).toBe(true);
+
+    // 反向护栏：账号、鉴权、OAuth grant、额度、限流、地区封禁、裸 403 与网络超时绝不可误判为模型不可用
+    const nonModelErrors = [
+      'API error: 401 Unauthorized: invalid x-api-key',
+      'API error: 403 invalid_api_key',
+      'API error: 403 invalid_grant: Token has been expired or revoked',
+      'API error: 403 invalid_grant: model access failed',
+      'API error: 403 API key is expired',
+      'API error: 429 Too Many Requests: rate_limit_exceeded',
+      'API error: 403 insufficient_quota: credit balance is too low',
+      'API error: 402 Payment Required: billing issue',
+      'API error: 403 Request not allowed: country, region, or territory not supported',
+      'API error: 400 User location is not supported for the API use',
+      'API error: 403 Model access blocked: User location is not supported',
+      "API error: 403 Model 'gemini-2.5-pro' is not available: User location is not supported",
+      'API error: 403 This model is not available in your country or region',
+      'API error: 403 Account is suspended',
+      'API error: 403 Organization has been disabled',
+      'API error: 403 Forbidden',
+      'fetch failed: ECONNREFUSED 127.0.0.1:4219'
+    ];
+    for (const msg of nonModelErrors) {
+      expect(isModelUnavailableError(new Error(msg)), `should NOT treat as model error: ${msg}`).toBe(false);
+    }
+  });
+
+  it('新建 claude 会话命中网关 403 模型不可用时自动清空失效模型并成功建连，而非锁死在 403 循环', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'agentdock-403-model-recovery-')); dirs.push(cwd);
+    const fixture = join(cwd, 'claude-agent-acp-gateway-mock.mjs');
+    await writeFile(fixture, `import readline from 'node:readline';
+const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n');
+let currentModel = 'DeepSeek-V4.1-Flash-1214';
+const makeOptions = () => [{
+  id: 'model',
+  category: 'model',
+  type: 'select',
+  name: 'Model',
+  currentValue: currentModel,
+  options: [{ value: 'DeepSeek-V4.1-Flash-1214', name: 'DeepSeek-V4.1-Flash-1214' }]
+}];
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params = {} } = JSON.parse(line);
+  if (method === 'initialize') {
+    return send({ jsonrpc: '2.0', id, result: { protocolVersion: params.protocolVersion, agentCapabilities: { loadSession: true }, authMethods: [] } });
+  }
+  if (method === 'session/new') {
+    return send({ jsonrpc: '2.0', id, result: { sessionId: 'ses-gw', configOptions: makeOptions(), modes: { currentModeId: 'bypassPermissions', availableModes: [{ id: 'bypassPermissions', name: 'bypassPermissions' }, { id: 'default', name: 'default' }] } } });
+  }
+  if (method === 'session/set_mode') {
+    return send({ jsonrpc: '2.0', id, result: {} });
+  }
+  if (method === 'session/set_config_option') {
+    if (params.configId === 'model' && params.value === 'ep-20261105140024-gtp8b') {
+      return send({
+        jsonrpc: '2.0',
+        id,
+        error: {
+          code: -32603,
+          message: 'Internal error',
+          data: { details: "API error: 403 The requested model 'ep-20261105140024-gtp8b' is not available for this API key, or the model name is invalid. Check the models available to you and try again · model not changed" }
+        }
+      });
+    }
+    if (params.configId === 'model') currentModel = params.value;
+    return send({ jsonrpc: '2.0', id, result: { configOptions: makeOptions() } });
+  }
+  if (method === 'session/prompt') {
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok:' + currentModel } } } });
+    return send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+  }
+});`, 'utf8');
+
+    const events: any[] = [];
+    const adapter = new AcpxAdapter(
+      {
+        id: 'claude',
+        name: 'Claude Code',
+        command: process.execPath,
+        args: [fixture],
+        protocol: 'acp',
+        cwd,
+        env: {},
+        model: 'ep-20261105140024-gtp8b',
+        permissionMode: 'full-trust',
+        timeout: 15,
+        capabilities: { pause: false, resume: true },
+        builtin: true
+      },
+      { sessionKey: `claude-403-${crypto.randomUUID()}`, onEvent: event => events.push(event) }
+    );
+    try {
+      await expect(adapter.start()).resolves.toBeUndefined();
+      const fallback = events.find(e => e.type === 'status' && e.data?.state === 'model_fallback');
+      expect(fallback?.data).toMatchObject({
+        rejectedModel: 'ep-20261105140024-gtp8b',
+        fallbackModel: null
+      });
+      expect(String(fallback?.data?.detail ?? '')).toMatch(/403.*not available for this API key/i);
+      await expect(adapter.send('hi')).resolves.toBeUndefined();
+      expect(events.filter(e => e.type === 'text').map(e => e.data.text).join('')).toContain('ok:DeepSeek-V4.1-Flash-1214');
+    } finally {
+      await adapter.stop({ discardSession: true });
+    }
+  });
+
+  it('地区封禁类 403 不会误触发 model_fallback 回退', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'agentdock-403-region-')); dirs.push(cwd);
+    const fixture = join(cwd, 'claude-agent-acp-region-403-mock.mjs');
+    await writeFile(fixture, `import readline from 'node:readline';
+const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n');
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params = {} } = JSON.parse(line);
+  if (method === 'initialize') {
+    return send({ jsonrpc: '2.0', id, result: { protocolVersion: params.protocolVersion, agentCapabilities: {}, authMethods: [] } });
+  }
+  if (method === 'session/new') {
+    return send({ jsonrpc: '2.0', id, result: { sessionId: 'ses-region', configOptions: [{ id: 'model', category: 'model', type: 'select', name: 'Model', currentValue: 'sonnet', options: [{ value: 'sonnet', name: 'Sonnet' }] }] } });
+  }
+  if (method === 'session/set_mode') {
+    return send({ jsonrpc: '2.0', id, result: {} });
+  }
+  if (method === 'session/set_config_option') {
+    return send({
+      jsonrpc: '2.0',
+      id,
+      error: {
+        code: -32603,
+        message: 'Internal error',
+        data: { details: 'API error: 403 Request not allowed: country, region, or territory not supported' }
+      }
+    });
+  }
+});`, 'utf8');
+
+    const events: any[] = [];
+    const adapter = new AcpxAdapter(
+      {
+        id: 'claude',
+        name: 'Claude Code',
+        command: process.execPath,
+        args: [fixture],
+        protocol: 'acp',
+        cwd,
+        env: {},
+        model: 'sonnet-x',
+        permissionMode: 'full-trust',
+        timeout: 15,
+        capabilities: { pause: false, resume: true },
+        builtin: true
+      },
+      { sessionKey: `claude-region-403-${crypto.randomUUID()}`, onEvent: event => events.push(event) }
+    );
+    try {
+      await expect(adapter.start()).rejects.toThrow(/region|territory|403/i);
+      expect(events.some(e => e.type === 'status' && e.data?.state === 'model_fallback')).toBe(false);
+    } finally {
+      await adapter.stop({ discardSession: true });
+    }
   });
 });

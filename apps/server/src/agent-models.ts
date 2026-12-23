@@ -6,7 +6,7 @@ import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 import { createAcpRuntime, createAgentRegistry, createRuntimeStore, type AcpRuntime, type AcpRuntimeEnsureInput, type AcpRuntimeHandle, type AcpRuntimeStatus } from 'acpx/runtime';
 import { isCursorDesktopIdeCommand, isDesktopIdeLauncherCommand, type AgentConfig, type ExecutionEngineId } from '@agent-dock/agent-dock-shared';
-import { buildAcpxSessionOptions, computeAgentExternalConfigFingerprint, parseUnadvertisedModelFallback, resolveAcpxAgentArgv, resolveModelAgainstAvailable } from '@agent-dock/agent-dock-acp-client';
+import { buildAcpxSessionOptions, computeAgentExternalConfigFingerprint, isModelUnavailableError, parseUnadvertisedModelFallback, resolveAcpxAgentArgv, resolveModelAgainstAvailable } from '@agent-dock/agent-dock-acp-client';
 import { antigravitySpawnEnv } from './antigravity-usage.js';
 
 const run = promisify(execFile);
@@ -39,6 +39,7 @@ export class AgentModelProbeTimeoutError extends Error {
 
 export function agentModelProbeWarning(error: unknown): string {
   if (error instanceof AgentModelProbeTimeoutError) return 'Agent 配置读取超时，暂时使用备用信息，可重新读取。';
+  if (isModelUnavailableError(error)) return '当前默认模型不被网关或 Agent 支持，未能读取可用模型列表，请清空或更换默认模型后重试。';
   const detail = error && typeof error === 'object' && 'data' in error ? (error as { data: unknown }).data : undefined;
   if (typeof detail === 'string' && detail.includes('failed to load configuration')) {
     return 'Agent 配置加载失败，请检查配置格式与 CLI 版本是否兼容后重新读取。';
@@ -669,41 +670,53 @@ export async function probeModelsThroughAcpRuntime(runtime: AcpRuntime, input: A
   }
 }
 
-async function discoverThroughAcp(agent: AgentConfig, model?: string): Promise<AgentModelsResult | undefined> {
-  const probeOnce = async (targetModel: string | undefined): Promise<AgentModelsResult | undefined> => {
-    const stateDir = await mkdtemp(join(tmpdir(), 'agentdock-models-'));
-    const runtime = createAcpRuntime({
+async function probeAcpOnce(agent: AgentConfig, model?: string): Promise<AgentModelsResult | undefined> {
+  const targetModel = model ?? agent.model;
+  const stateDir = await mkdtemp(join(tmpdir(), 'agentdock-models-'));
+  const runtime = createAcpRuntime({
+    cwd: agent.cwd ?? process.cwd(),
+    sessionStore: createRuntimeStore({ stateDir }),
+    agentRegistry: createAgentRegistry({ overrides: { [agent.id]: resolveAcpxAgentArgv(agent) } }),
+    permissionMode: agent.permissionMode === 'full-trust' ? 'approve-all' : agent.permissionMode === 'deny-all' ? 'deny-all' : 'approve-reads',
+    nonInteractivePermissions: 'fail',
+    timeoutMs: Math.min(agent.timeout * 1000, ACP_MODEL_PROBE_TIMEOUT_MS)
+  });
+  try {
+    return await probeModelsThroughAcpRuntime(runtime, {
+      sessionKey: `agentdock-model-probe-${crypto.randomUUID()}`,
+      agent: agent.id,
+      mode: 'oneshot',
       cwd: agent.cwd ?? process.cwd(),
-      sessionStore: createRuntimeStore({ stateDir }),
-      agentRegistry: createAgentRegistry({ overrides: { [agent.id]: resolveAcpxAgentArgv(agent) } }),
-      permissionMode: agent.permissionMode === 'full-trust' ? 'approve-all' : agent.permissionMode === 'deny-all' ? 'deny-all' : 'approve-reads',
-      nonInteractivePermissions: 'fail',
-      timeoutMs: Math.min(agent.timeout * 1000, ACP_MODEL_PROBE_TIMEOUT_MS)
+      sessionOptions: buildAcpxSessionOptions({ ...agent, model: targetModel })
     });
-    try {
-      return await probeModelsThroughAcpRuntime(runtime, {
-        sessionKey: `agentdock-model-probe-${crypto.randomUUID()}`,
-        agent: agent.id,
-        mode: 'oneshot',
-        cwd: agent.cwd ?? process.cwd(),
-        sessionOptions: buildAcpxSessionOptions({ ...agent, model: targetModel })
-      });
-    } finally {
-      await shutdownProbeRuntime(runtime);
-      await rm(stateDir, { recursive: true, force: true });
-    }
-  };
+  } finally {
+    await shutdownProbeRuntime(runtime);
+    await rm(stateDir, { recursive: true, force: true });
+  }
+}
 
+async function discoverThroughAcpWithFallback(
+  probeFn: (agent: AgentConfig, model?: string) => Promise<AgentModelsResult | undefined>,
+  agent: AgentConfig,
+  model?: string
+): Promise<AgentModelsResult | undefined> {
   const requested = model ?? agent.model;
   try {
-    return await probeOnce(requested);
+    return await probeFn(agent, model);
   } catch (error) {
     if (!requested || error instanceof AgentModelProbeTimeoutError) throw error;
     const { fallbackModel, availableModels } = parseUnadvertisedModelFallback(error, requested);
-    const isUnadvertised = availableModels.length > 0
-      || /did not advertise (that model|model support)|cannot apply --model/i.test(error instanceof Error ? error.message : String(error));
-    if (!isUnadvertised) throw error;
-    return await probeOnce(fallbackModel);
+    const shouldRetryWithoutStaleModel = availableModels.length > 0 || isModelUnavailableError(error);
+    if (!shouldRetryWithoutStaleModel) throw error;
+    const retryModel = fallbackModel && fallbackModel !== requested ? fallbackModel : undefined;
+    try {
+      return await probeFn({ ...agent, model: retryModel }, retryModel);
+    } catch (retryError) {
+      if (!retryModel || retryError instanceof AgentModelProbeTimeoutError || !isModelUnavailableError(retryError)) {
+        throw retryError;
+      }
+      return await probeFn({ ...agent, model: undefined }, undefined);
+    }
   }
 }
 
@@ -771,6 +784,14 @@ async function discoverThroughCli(
   return lastResult;
 }
 
+export function agentRuntimeConfigCacheKey(agent: AgentConfig, engine: ExecutionEngineId = 'acpx'): string {
+  return createHash('sha256').update(JSON.stringify({
+    id: agent.id, engine, command: agent.command, args: agent.args, version: agent.version,
+    cwd: agent.cwd ?? process.cwd(), env: Object.entries(agent.env).sort(([a], [b]) => a.localeCompare(b)),
+    permissionMode: agent.permissionMode, timeout: agent.timeout
+  })).digest('hex');
+}
+
 export function agentModelsCacheKey(agent: AgentConfig, model?: string, engine: ExecutionEngineId = 'acpx'): string {
   // Environment values may contain secrets; keep only their digest in cache keys.
   return createHash('sha256').update(JSON.stringify({
@@ -829,22 +850,24 @@ function syncBaseCatalogCache(
   value: AgentModelsResult,
   expiresAt: number,
   externalFingerprint?: string,
-  excludeKey?: string
+  excludeKey?: string,
+  discoveredModelIds?: string[]
 ): void {
   if (!value.models.length) return;
+  const runtimeConfigKey = agentRuntimeConfigCacheKey(agent, engine);
   const baseKey = agentModelsCacheKey(agent, undefined, engine);
   if (baseKey !== excludeKey) {
     const existingBase = cache.get(baseKey);
     const fingerprintChanged = Boolean(externalFingerprint && existingBase?.externalFingerprint && existingBase.externalFingerprint !== externalFingerprint);
     if (!existingBase || fingerprintChanged || !sameModelIds(existingBase.value.models, value.models)) {
       const merged = mergeBaseCatalogValue(fingerprintChanged ? undefined : existingBase?.value, value);
-      cache.set(baseKey, { agentId: agent.id, expiresAt, value: merged, externalFingerprint });
+      cache.set(baseKey, { agentId: agent.id, runtimeConfigKey, expiresAt, value: merged, externalFingerprint, discoveredModelIds });
     }
     const existingGood = lastGoodCache.get(baseKey);
     const goodFingerprintChanged = Boolean(externalFingerprint && existingGood?.externalFingerprint && existingGood.externalFingerprint !== externalFingerprint);
     if (!existingGood || goodFingerprintChanged || !sameModelIds(existingGood.value.models, value.models)) {
       const mergedGood = mergeBaseCatalogValue(goodFingerprintChanged ? undefined : existingGood?.value, value);
-      lastGoodCache.set(baseKey, { agentId: agent.id, value: mergedGood, externalFingerprint });
+      lastGoodCache.set(baseKey, { agentId: agent.id, runtimeConfigKey, value: mergedGood, externalFingerprint, discoveredModelIds });
     }
   }
   // 同一 Agent 探测到模型目录变化（例如服务端新推送 gemini-helium）时，清理其余带旧模型列表的缓存键，
@@ -857,9 +880,27 @@ function syncBaseCatalogCache(
   }
 }
 
-const cache = new Map<string, { agentId: string; expiresAt: number; value: AgentModelsResult; externalFingerprint?: string }>();
+interface CachedAgentModelsEntry {
+  agentId: string;
+  runtimeConfigKey: string;
+  expiresAt: number;
+  value: AgentModelsResult;
+  externalFingerprint?: string;
+  /** 合并 extraModels 之前由 ACP / CLI 真实探测到的模型 ID 列表，供配置校验区分真实目录与用户自定义列表。 */
+  discoveredModelIds?: string[];
+}
+
+interface LastGoodAgentModelsEntry {
+  agentId: string;
+  runtimeConfigKey: string;
+  value: AgentModelsResult;
+  externalFingerprint?: string;
+  discoveredModelIds?: string[];
+}
+
+const cache = new Map<string, CachedAgentModelsEntry>();
 /** 最近一次成功 ACP 探测结果的备份，熔断或短暂超时时优先返回可用模型目录。 */
-const lastGoodCache = new Map<string, { agentId: string; value: AgentModelsResult; externalFingerprint?: string }>();
+const lastGoodCache = new Map<string, LastGoodAgentModelsEntry>();
 /** 按 agent.id 记录连续超时次数与熔断截止时间戳。 */
 const probeBreakers = new Map<string, { consecutiveTimeouts: number; openUntil: number }>();
 // 同一个 (agent, model) 的并发探测合流（single-flight），避免连切模型或并发打开页面时
@@ -890,17 +931,57 @@ export function seedAgentModelsCache(
   externalFingerprint?: string
 ): AgentModelsResult | undefined {
   if (!Array.isArray(configOptions) || !configOptions.length) return undefined;
+  const rawParsed = modelsFromConfigOptions(configOptions);
   const parsed = modelsFromConfigOptions(configOptions, agent.extraModels);
   if (!parsed) return undefined;
+  const discoveredModelIds = rawParsed?.models.map(item => item.id) ?? [];
+  const runtimeConfigKey = agentRuntimeConfigCacheKey(agent, 'acpx');
   const expiresAt = nowMs + ACP_MODEL_POSITIVE_CACHE_TTL_MS;
   const key = agentModelsCacheKey(agent, model);
-  cache.set(key, { agentId: agent.id, expiresAt, value: parsed, externalFingerprint });
-  lastGoodCache.set(key, { agentId: agent.id, value: parsed, externalFingerprint });
+  cache.set(key, { agentId: agent.id, runtimeConfigKey, expiresAt, value: parsed, externalFingerprint, discoveredModelIds });
+  lastGoodCache.set(key, { agentId: agent.id, runtimeConfigKey, value: parsed, externalFingerprint, discoveredModelIds });
   probeBreakers.delete(agent.id);
   if (model) {
-    syncBaseCatalogCache(agent, 'acpx', parsed, expiresAt, externalFingerprint, key);
+    syncBaseCatalogCache(agent, 'acpx', parsed, expiresAt, externalFingerprint, key, discoveredModelIds);
   }
   return parsed;
+}
+
+/**
+ * 同步读取与当前 Agent 运行时配置（command/args/cwd/env/engine）精确匹配的已验证可用模型 ID 列表。
+ * 仅命中无 warning 的真实 ACP/CLI 探测结果，且返回不含 extraModels 混入的真实目录；
+ * 若尚未探测或网关/环境变量刚变更，则返回 `undefined` 以免误伤合法配置。
+ */
+export function getVerifiedCachedAgentModelIds(
+  agent: AgentConfig,
+  engine: ExecutionEngineId = agent.engine ?? 'acpx',
+  nowMs = Date.now()
+): string[] | undefined {
+  const runtimeConfigKey = agentRuntimeConfigCacheKey(agent, engine);
+  for (const entry of cache.values()) {
+    if (
+      entry.agentId === agent.id
+      && entry.runtimeConfigKey === runtimeConfigKey
+      && entry.expiresAt > nowMs
+      && !entry.value.warning
+      && (entry.value.source === 'acp' || entry.value.source === 'cli')
+      && entry.discoveredModelIds?.length
+    ) {
+      return [...entry.discoveredModelIds];
+    }
+  }
+  for (const good of lastGoodCache.values()) {
+    if (
+      good.agentId === agent.id
+      && good.runtimeConfigKey === runtimeConfigKey
+      && !good.value.warning
+      && (good.value.source === 'acp' || good.value.source === 'cli')
+      && good.discoveredModelIds?.length
+    ) {
+      return [...good.discoveredModelIds];
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -1025,12 +1106,15 @@ export async function discoverAgentModels(
   const existing = inFlight.get(flightKey);
   if (existing) return existing;
 
-  const probeAcp = options.probeAcp ?? discoverThroughAcp;
+  const rawProbeAcp = options.probeAcp ?? probeAcpOnce;
   const probeCli = options.probeCli ?? discoverThroughCli;
+  const runtimeConfigKey = agentRuntimeConfigCacheKey(agent, engine);
 
   const pending = (async (): Promise<AgentModelsResult> => {
     let value: AgentModelsResult | undefined;
     let warning: string | undefined;
+    let acpProbeFailed = false;
+    let acpProbeRejectedModel = false;
     const goodEntry = lastGoodCache.get(cacheKey);
     const usableGood = goodEntry && (!externalFingerprint || !goodEntry.externalFingerprint || goodEntry.externalFingerprint === externalFingerprint)
       ? goodEntry.value
@@ -1039,15 +1123,21 @@ export async function discoverAgentModels(
     if (engine !== 'herder') {
       const breaker = probeBreakers.get(agent.id);
       if (!forceRefresh && breaker && breaker.openUntil > now()) {
+        acpProbeFailed = true;
         warning = 'Agent 配置探测连续超时，已暂缓自动探测并优先使用缓存/备用信息，稍后可手动重新读取。';
         if (usableGood) value = { ...usableGood };
       } else {
         try {
-          value = await probeLimiter.run(() => probeAcp(agent, model), options.maxConcurrency);
+          value = await probeLimiter.run(
+            () => discoverThroughAcpWithFallback(rawProbeAcp, agent, model),
+            options.maxConcurrency
+          );
           if (value?.models.length || value?.reasoningEfforts.length || value?.defaultModel) {
             probeBreakers.delete(agent.id);
           }
         } catch (error) {
+          acpProbeFailed = true;
+          acpProbeRejectedModel = isModelUnavailableError(error);
           warning = agentModelProbeWarning(error);
           if (error instanceof AgentModelProbeTimeoutError) {
             const prev = probeBreakers.get(agent.id);
@@ -1066,7 +1156,15 @@ export async function discoverAgentModels(
         const rawCli = await probeCli(agent.id, agent.env, { agent, model });
         const cli: CliModelsDiscoveryResult = Array.isArray(rawCli) ? { models: rawCli } : rawCli;
         if (cli.models.length) {
-          const defaultModel = agent.model || cli.defaultModel;
+          const cliIds = cli.models.map(item => item.id);
+          const configuredMatchesCli = Boolean(
+            agent.model
+            && !acpProbeRejectedModel
+            && (cliIds.includes(agent.model) || Boolean(resolveModelAgainstAvailable(agent.model, cliIds)) || Boolean(agent.extraModels?.includes(agent.model)))
+          );
+          const defaultModel = configuredMatchesCli
+            ? agent.model
+            : (cli.defaultModel || (!acpProbeRejectedModel ? agent.model : undefined));
           const reasoningEfforts = cli.reasoningEfforts?.length ? cli.reasoningEfforts : (value?.reasoningEfforts ?? []);
           const defaultReasoningEffort = cli.defaultReasoningEffort ?? value?.defaultReasoningEffort;
           value = {
@@ -1079,7 +1177,23 @@ export async function discoverAgentModels(
         }
       } catch { /* Fall through to the Agent's configured default. */ }
     }
-    value ??= { models: [], ...(agent.model ? { defaultModel: agent.model } : {}), reasoningEfforts: [], source: 'agent' };
+    if (!value) {
+      // 当探测失败/出错或未探测到任何可用模型时，严禁把未经证实或已失败的 agent.model 回落填为 defaultModel，
+      // 避免刷新循环与新建会话持续撞击同一失效模型（Issue #150）；仅在 Herdr 跳过 ACP 且无报错，
+      // 或 agent.model 明确登记在 extraModels 且无探测报错时保留。
+      const allowConfiguredDefault = !acpProbeFailed && !warning && Boolean(
+        agent.model && (engine === 'herder' || agent.extraModels?.includes(agent.model))
+      );
+      value = {
+        models: [],
+        ...(allowConfiguredDefault && agent.model ? { defaultModel: agent.model } : {}),
+        reasoningEfforts: [],
+        source: 'agent'
+      };
+    }
+    const discoveredModelIds = (value.source === 'acp' || value.source === 'cli') && value.models.length > 0
+      ? value.models.map(item => item.id)
+      : undefined;
     // Merge user-supplied extra models (e.g. reverse-proxied models not advertised
     // by the provider's /models endpoint). Existing IDs take precedence to keep
     // their display names; extra models fall back to using the ID as the name.
@@ -1088,11 +1202,11 @@ export async function discoverAgentModels(
     const ttlMs = isPositiveResult ? ACP_MODEL_POSITIVE_CACHE_TTL_MS : ACP_MODEL_NEGATIVE_CACHE_TTL_MS;
     const expiresAt = now() + ttlMs;
     if (isPositiveResult) {
-      lastGoodCache.set(cacheKey, { agentId: agent.id, value, externalFingerprint });
-      syncBaseCatalogCache(agent, engine, value, expiresAt, externalFingerprint, cacheKey);
+      lastGoodCache.set(cacheKey, { agentId: agent.id, runtimeConfigKey, value, externalFingerprint, discoveredModelIds });
+      syncBaseCatalogCache(agent, engine, value, expiresAt, externalFingerprint, cacheKey, discoveredModelIds);
     }
     if (warning) value = { ...value, warning };
-    cache.set(cacheKey, { agentId: agent.id, expiresAt, value, externalFingerprint });
+    cache.set(cacheKey, { agentId: agent.id, runtimeConfigKey, expiresAt, value, externalFingerprint, discoveredModelIds });
     return value;
   })();
   inFlight.set(flightKey, pending);
