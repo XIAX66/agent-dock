@@ -296,7 +296,8 @@ export function parseLeadingWorkstreamMentions(text: string): { mentions: Parsed
 }
 
 export function hasComposerContext(drafts: readonly QuoteDraft[], mentions: readonly WorkstreamMention[]) {
-  return drafts.length > 0 || mentions.length > 0;
+  return drafts.some(item => item.excerpt.trim().length > 0 || draftHasAnnotationContent(item))
+    || mentions.some(item => item.title.trim().length > 0);
 }
 
 const STORAGE_PREFIX = 'agentdock.composer-context.';
@@ -340,7 +341,7 @@ function sanitizeAnchor(raw: unknown): QuoteAnchor | undefined {
 function sanitizeDraft(raw: unknown): QuoteDraft | null {
   if (!raw || typeof raw !== 'object') return null;
   const candidate = raw as Partial<QuoteDraft>;
-  if (typeof candidate.excerpt !== 'string' || !candidate.excerpt) return null;
+  if (typeof candidate.excerpt !== 'string' || !candidate.excerpt.trim()) return null;
   const refs = Array.isArray(candidate.references)
     ? candidate.references.map(sanitizeReference).filter((item): item is ComposerReference => item !== null)
     : [];
@@ -364,7 +365,7 @@ export function loadComposerContext(sessionId: string): { drafts: QuoteDraft[]; 
       drafts: Array.isArray(parsed.drafts)
         ? parsed.drafts.map(sanitizeDraft).filter((item): item is QuoteDraft => item !== null).slice(0, MAX_QUOTE_DRAFTS)
         : [],
-      mentions: Array.isArray(parsed.mentions) ? parsed.mentions.filter(item => item && typeof item.title === 'string').slice(0, 4) : []
+      mentions: Array.isArray(parsed.mentions) ? parsed.mentions.filter(item => item && typeof item.title === 'string' && item.title.trim().length > 0).slice(0, 4) : []
     };
   } catch {
     return { drafts: [], mentions: [] };

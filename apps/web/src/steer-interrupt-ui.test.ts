@@ -4,12 +4,18 @@ import { describe, expect, it, vi } from 'vitest';
 import { resolveActiveSteeringTaskId } from './composer-utils';
 import { buildTimeline, eventRenderSignature, type OptimisticMessage, type QueuedTask } from './timeline';
 
-// ComposerEditor 依赖浏览器 DOM / Milkdown，SSR 渲染测试中用轻量占位替代。
+// ComposerEditor 依赖浏览器 DOM / Milkdown，SSR 渲染测试中用轻量占位替代并捕获 onKeydown。
+let latestEditorOnKeydown: ((event: KeyboardEvent) => boolean) | undefined;
 vi.mock('./ComposerEditor', () => ({
-  ComposerEditor: () => createElement('div', { 'data-testid': 'composer-editor-mock' })
+  ComposerEditor: (props: { onKeydown?: (event: KeyboardEvent) => boolean }) => {
+    latestEditorOnKeydown = props.onKeydown;
+    return createElement('div', { 'data-testid': 'composer-editor-mock' });
+  }
 }));
 
 import { Composer, QueuedTasks } from './Composer';
+import { TooltipProvider } from './HoverTooltip';
+import { ShellModeContext } from './mobile/shell-mode';
 import { TimelineItem } from './TimelineItems';
 
 const noop = () => undefined;
@@ -140,6 +146,187 @@ describe('Composer interrupt-and-send transition UI', () => {
     expect(html).toContain('发送方式：打断并发送');
     expect(html).toContain('aria-label="发送消息"');
     expect(html).not.toContain('aria-label="发送消息" aria-keyshortcuts="Enter" title="发送消息（Enter 发送，Shift+Enter 换行）" disabled');
+  });
+
+  const renderDesktopComposer = (overrides: Partial<Parameters<typeof Composer>[0]> = {}) => {
+    latestEditorOnKeydown = undefined;
+    return renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(
+          ShellModeContext.Provider,
+          { value: 'desktop' },
+          createElement(Composer, { ...baseProps, ...overrides })
+        )
+      )
+    );
+  };
+
+  const renderPhoneComposer = (overrides: Partial<Parameters<typeof Composer>[0]> = {}) => {
+    latestEditorOnKeydown = undefined;
+    return renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(
+          ShellModeContext.Provider,
+          { value: 'phone' },
+          createElement(Composer, { ...baseProps, ...overrides })
+        )
+      )
+    );
+  };
+
+  it('shows send button and queue/interrupt mode toggle on desktop when busy with only hasContext (Issue #154)', () => {
+    for (const state of ['thinking', 'running_tool', 'waiting_for_permission'] as const) {
+      const onSubmit = vi.fn();
+      const onInterrupt = vi.fn();
+      const html = renderDesktopComposer({
+        state,
+        value: '',
+        references: [],
+        hasContext: true,
+        mode: 'queue',
+        onSubmit,
+        onInterrupt
+      });
+
+      expect(html).toContain('data-testid="composer-send-mode-toggle"');
+      expect(html).toContain('发送方式：排队发送');
+      expect(html).toContain('aria-label="发送消息"');
+      expect(html).not.toContain('aria-label="发送消息" aria-keyshortcuts="Enter" title="发送消息（Enter 发送，Shift+Enter 换行）" disabled');
+      expect(html).not.toContain('aria-label="中断当前任务"');
+
+      // Keyboard Enter path triggers onSubmit('') and never triggers onInterrupt
+      expect(latestEditorOnKeydown).toBeTypeOf('function');
+      const handled = latestEditorOnKeydown!({ key: 'Enter' } as KeyboardEvent);
+      expect(handled).toBe(true);
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+      expect(onSubmit).toHaveBeenCalledWith('');
+      expect(onInterrupt).not.toHaveBeenCalled();
+    }
+
+    // Interrupt mode label is also surfaced when only hasContext is present
+    const interruptModeHtml = renderDesktopComposer({
+      state: 'thinking',
+      value: '',
+      references: [],
+      hasContext: true,
+      mode: 'interrupt'
+    });
+    expect(interruptModeHtml).toContain('data-testid="composer-send-mode-toggle"');
+    expect(interruptModeHtml).toContain('发送方式：打断并发送');
+    expect(interruptModeHtml).toContain('aria-label="发送消息"');
+    expect(interruptModeHtml).not.toContain('aria-label="中断当前任务"');
+  });
+
+  it('also shows queue/interrupt mode toggle on desktop when busy with only file references or paperQuote', () => {
+    const refHtml = renderDesktopComposer({
+      state: 'thinking',
+      value: '',
+      references: [{ id: 'file-1', kind: 'file', label: 'README.md', value: 'README.md' }],
+      hasContext: false
+    });
+    expect(refHtml).toContain('data-testid="composer-send-mode-toggle"');
+    expect(refHtml).toContain('aria-label="发送消息"');
+    expect(refHtml).not.toContain('aria-label="中断当前任务"');
+
+    const paperHtml = renderDesktopComposer({
+      state: 'running_tool',
+      value: '',
+      references: [],
+      hasContext: false,
+      paperQuote: { paperId: 'p1', title: 'Attention', page: 1, quote: 'Scaled Dot-Product Attention' }
+    });
+    expect(paperHtml).toContain('data-testid="composer-send-mode-toggle"');
+    expect(paperHtml).toContain('aria-label="发送消息"');
+    expect(paperHtml).not.toContain('aria-label="中断当前任务"');
+  });
+
+  it('shows enabled send button instead of stop button on Phone Shell when busy with only hasContext (Issue #154)', () => {
+    for (const state of ['thinking', 'running_tool', 'waiting_for_permission'] as const) {
+      const onSubmit = vi.fn();
+      const onInterrupt = vi.fn();
+      const html = renderPhoneComposer({
+        state,
+        value: '',
+        references: [],
+        hasContext: true,
+        onSubmit,
+        onInterrupt
+      });
+
+      expect(html).toContain('data-testid="phone-composer-send-btn"');
+      expect(html).not.toMatch(/data-testid="phone-composer-send-btn"[^>]*\bdisabled=""/);
+      expect(html).not.toContain('data-testid="phone-composer-stop-btn"');
+      expect(html).not.toContain('aria-label="中断当前任务"');
+
+      expect(latestEditorOnKeydown).toBeTypeOf('function');
+      const handled = latestEditorOnKeydown!({ key: 'Enter' } as KeyboardEvent);
+      expect(handled).toBe(true);
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+      expect(onSubmit).toHaveBeenCalledWith('');
+      expect(onInterrupt).not.toHaveBeenCalled();
+    }
+  });
+
+  it('reverts immediately to interrupt button and hides mode toggle on both desktop and mobile when all payload is empty', () => {
+    const onSubmit = vi.fn();
+    const onInterrupt = vi.fn();
+    const desktopEmptyHtml = renderDesktopComposer({
+      state: 'thinking',
+      value: '',
+      references: [],
+      hasContext: false,
+      paperQuote: undefined,
+      onSubmit,
+      onInterrupt
+    });
+    expect(desktopEmptyHtml).toContain('aria-label="中断当前任务"');
+    expect(desktopEmptyHtml).not.toContain('aria-label="发送消息"');
+    expect(desktopEmptyHtml).not.toContain('data-testid="composer-send-mode-toggle"');
+
+    expect(latestEditorOnKeydown).toBeTypeOf('function');
+    latestEditorOnKeydown!({ key: 'Enter' } as KeyboardEvent);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onInterrupt).not.toHaveBeenCalled();
+
+    const phoneEmptyHtml = renderPhoneComposer({
+      state: 'thinking',
+      value: '',
+      references: [],
+      hasContext: false,
+      paperQuote: undefined
+    });
+    expect(phoneEmptyHtml).toContain('data-testid="phone-composer-stop-btn"');
+    expect(phoneEmptyHtml).toContain('aria-label="中断当前任务"');
+    expect(phoneEmptyHtml).not.toContain('data-testid="phone-composer-send-btn"');
+  });
+
+  it('never falls back to stop button during starting/interrupting with context or interruptingSend on Phone Shell', () => {
+    const desktopStartingHtml = renderDesktopComposer({
+      state: 'starting',
+      value: '',
+      references: [],
+      hasContext: true
+    });
+    expect(desktopStartingHtml).not.toContain('aria-label="中断当前任务"');
+    expect(desktopStartingHtml).toContain('aria-label="发送消息"');
+    expect(desktopStartingHtml).toMatch(/disabled=""[^>]*aria-label="发送消息"/);
+
+    const phoneInterruptingSendHtml = renderPhoneComposer({
+      state: 'thinking',
+      sending: true,
+      sendingMode: 'interrupt',
+      value: '',
+      references: [],
+      hasContext: false
+    });
+    expect(phoneInterruptingSendHtml).toContain('data-interrupting-send=""');
+    expect(phoneInterruptingSendHtml).toContain('aria-label="正在打断并发送"');
+    expect(phoneInterruptingSendHtml).toContain('aria-busy="true"');
+    expect(phoneInterruptingSendHtml).not.toContain('data-testid="phone-composer-stop-btn"');
   });
 });
 

@@ -692,10 +692,22 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
   }, [draftSubmitting]);
   // 只有 blocked（正在切换模型）才拦发送；模型列表还在加载或加载失败都不影响
   // 用当前模型发消息，详见 getModelReadiness。
-  const canSubmitWith = (hasText: boolean) => modelReadiness.kind !== 'blocked' && (hasText || hasContext || references.length > 0 || Boolean(paperQuote)) && !sending && (draft ? Boolean(currentAgentId) : !['starting', 'interrupting', 'stopped', 'failed'].includes(state));
-  const canSendValue = (candidate: string) => canSubmitWith(candidate.trim().length > 0);
+  const hasSendablePayload = (hasText: boolean) =>
+    hasText || hasContext || references.length > 0 || Boolean(paperQuote);
   const hasComposerText = editorHasContent || value.trim().length > 0;
+  const hasSendableContent = hasSendablePayload(hasComposerText);
+  const canSubmitWith = (hasText: boolean) =>
+    modelReadiness.kind !== 'blocked'
+    && hasSendablePayload(hasText)
+    && !sending
+    && (draft ? Boolean(currentAgentId) : !['starting', 'interrupting', 'stopped', 'failed'].includes(state));
+  const canSendValue = (candidate: string) => canSubmitWith(candidate.trim().length > 0);
   const canSend = canSubmitWith(hasComposerText);
+  const showSendModeToggle = !draft && busy && hasSendableContent && !interruptingSend;
+  const showInterruptButton = !draft && busy && !hasSendableContent;
+  useEffect(() => {
+    if (!showSendModeToggle && modeOpen) setModeOpen(false);
+  }, [showSendModeToggle, modeOpen]);
   const activeModelId = pendingModel ?? currentModel;
   const modelLabel = modelReadiness.kind === 'ready' ? activeModelId || L("默认模型", "Model") : modelReadiness.label;
   // 底栏优先展示模型的全名（如「Claude Opus 5.5」），拿不到目录时才退回 id；
@@ -2030,6 +2042,7 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
           <div
             ref={cardRef}
             data-composer-card=""
+            data-interrupting-send={interruptingSend ? '' : undefined}
             onFocusCapture={() => setPhoneFocused(true)}
             onBlurCapture={event => {
               const next = event.relatedTarget as Node | null;
@@ -2152,7 +2165,17 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
                   onFiles={files => { for (const file of files) void uploadFile(file); }}
                 />
               </div>
-              {!draft && busy && !hasComposerText && !references.length && !paperQuote ? (
+              {interruptingSend ? (
+                <button
+                  type="button"
+                  disabled
+                  aria-busy="true"
+                  aria-label={L('正在打断并发送', 'Interrupting & sending')}
+                  className="m-0.5 grid h-9 w-9 shrink-0 cursor-wait place-items-center rounded-full bg-orange-100 text-orange-700"
+                >
+                  <Spinner size={14} label={L('正在打断', 'Interrupting')}/>
+                </button>
+              ) : showInterruptButton ? (
                 <button
                   type="button"
                   data-testid="phone-composer-stop-btn"
@@ -2449,13 +2472,13 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
           ariaLabel={L("AI 润色或帮写消息", "AI polish or draft message")}
           testId="composer-ai-assist"
         />
-        {!draft && busy && hasComposerText && !interruptingSend && <button type="button" disabled={sending} onPointerDown={handleTriggerPointerDown} onClick={() => setModeOpen(open => !open)} title={L(`发送方式：${mode === 'interrupt' ? '打断并发送' : '排队发送'}`, `Send mode: ${mode === 'interrupt' ? 'Interrupt & Send' : 'Queue'}`)} aria-haspopup="menu" aria-expanded={modeOpen} className={`ui-press flex h-11 shrink-0 items-center gap-1 rounded-xl px-2.5 text-[12.5px] font-medium touch-manipulation disabled:opacity-50 sm:h-8 sm:rounded-lg sm:px-2 sm:text-[12px] ${mode === 'interrupt' ? 'bg-orange-50 text-orange-700' : 'text-zinc-600 hover:bg-zinc-100'}`}>{mode === 'interrupt' ? <Zap size={13}/> : <ListEnd size={13}/>}<span>{mode === 'interrupt' ? L("打断", "Interrupt") : L("排队", "Queue")}</span><ChevronDown size={11} className={`transition-transform duration-150 ${modeOpen ? 'rotate-180' : ''}`}/></button>}
-        <ExitGate open={!draft && modeOpen && !interruptingSend} ms={150}><div role="menu" data-placement="top" className="ui-popover absolute bottom-14 right-4 z-20 w-56 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-[0_16px_45px_rgba(24,24,27,.16)] sm:bottom-12 sm:right-10 sm:w-52"><button type="button" role="menuitemradio" aria-checked={mode === 'queue'} onClick={() => { onModeChange('queue'); setModeOpen(false); }} className="ui-press flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-[13px] hover:bg-zinc-100 sm:h-8 sm:min-h-0 sm:px-2.5 sm:text-[12px]"><ListEnd size={14}/><span className="flex-1 text-left">{L("排队发送", "Queue Message")}</span>{mode === 'queue' && <Check size={13} className="ui-icon-pop"/>}</button><button type="button" role="menuitemradio" aria-checked={mode === 'interrupt'} onClick={() => { onModeChange('interrupt'); setModeOpen(false); }} className="ui-press flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-[13px] hover:bg-zinc-100 sm:h-8 sm:min-h-0 sm:px-2.5 sm:text-[12px]"><Zap size={14}/><span className="flex-1 text-left">{L("打断并发送", "Interrupt & Send")}</span>{mode === 'interrupt' && <Check size={13} className="ui-icon-pop"/>}</button></div></ExitGate>
+        {showSendModeToggle && <button type="button" data-testid="composer-send-mode-toggle" disabled={sending} onPointerDown={handleTriggerPointerDown} onClick={() => setModeOpen(open => !open)} title={L(`发送方式：${mode === 'interrupt' ? '打断并发送' : '排队发送'}`, `Send mode: ${mode === 'interrupt' ? 'Interrupt & Send' : 'Queue'}`)} aria-haspopup="menu" aria-expanded={modeOpen} className={`ui-press flex h-11 shrink-0 items-center gap-1 rounded-xl px-2.5 text-[12.5px] font-medium touch-manipulation disabled:opacity-50 sm:h-8 sm:rounded-lg sm:px-2 sm:text-[12px] ${mode === 'interrupt' ? 'bg-orange-50 text-orange-700' : 'text-zinc-600 hover:bg-zinc-100'}`}>{mode === 'interrupt' ? <Zap size={13}/> : <ListEnd size={13}/>}<span>{mode === 'interrupt' ? L("打断", "Interrupt") : L("排队", "Queue")}</span><ChevronDown size={11} className={`transition-transform duration-150 ${modeOpen ? 'rotate-180' : ''}`}/></button>}
+        <ExitGate open={showSendModeToggle && modeOpen} ms={150}><div role="menu" data-placement="top" className="ui-popover absolute bottom-14 right-4 z-20 w-56 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-[0_16px_45px_rgba(24,24,27,.16)] sm:bottom-12 sm:right-10 sm:w-52"><button type="button" role="menuitemradio" aria-checked={mode === 'queue'} onClick={() => { onModeChange('queue'); setModeOpen(false); }} className="ui-press flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-[13px] hover:bg-zinc-100 sm:h-8 sm:min-h-0 sm:px-2.5 sm:text-[12px]"><ListEnd size={14}/><span className="flex-1 text-left">{L("排队发送", "Queue Message")}</span>{mode === 'queue' && <Check size={13} className="ui-icon-pop"/>}</button><button type="button" role="menuitemradio" aria-checked={mode === 'interrupt'} onClick={() => { onModeChange('interrupt'); setModeOpen(false); }} className="ui-press flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-[13px] hover:bg-zinc-100 sm:h-8 sm:min-h-0 sm:px-2.5 sm:text-[12px]"><Zap size={14}/><span className="flex-1 text-left">{L("打断并发送", "Interrupt & Send")}</span>{mode === 'interrupt' && <Check size={13} className="ui-icon-pop"/>}</button></div></ExitGate>
         {interruptingSend
           ? <button type="button" disabled aria-busy="true" aria-label={L("正在打断并发送", "Interrupting & sending")} className="inline-flex h-11 shrink-0 cursor-wait items-center gap-1.5 whitespace-nowrap rounded-full bg-orange-100 px-3.5 text-[12.5px] font-medium text-orange-700 sm:h-8 sm:px-3 sm:text-[12px]"><Spinner size={12} label={L("正在打断", "Interrupting")}/><span>{L("正在打断…", "Interrupting…")}</span></button>
           : draftSubmitting
             ? <button type="button" disabled aria-busy="true" data-testid="composer-submit-loading" aria-label={sendingLabel ?? L("正在创建会话并发送", "Creating session and sending")} className="inline-flex h-11 shrink-0 cursor-wait items-center gap-1.5 whitespace-nowrap rounded-full bg-accent px-3.5 text-[12.5px] font-medium text-accent-fg opacity-90 shadow-[0_1px_2px_rgba(0,0,0,.16)] sm:h-8 sm:px-3 sm:text-[12px]"><Spinner size={12} label={sendingLabel ?? L("创建中…", "Creating…")} className="opacity-95"/><span>{sendingLabel ?? L("创建中…", "Creating…")}</span></button>
-            : !draft && busy && !hasComposerText && !references.length && !paperQuote
+            : showInterruptButton
               ? <button type="button" onClick={onInterrupt} aria-label={sshHost ? L('主动取消远端任务（关闭本地 AgentDock 不会中断）', 'Cancel remote task (closing local AgentDock keeps it running)') : L("中断当前任务", "Stop current task")} title={sshHost ? L('主动取消远端任务（关闭/重启本地 AgentDock 不会中断）', 'Cancel remote task (closing/restarting local AgentDock keeps it running)') : L("中断当前任务", "Stop current task")} className="ui-press grid h-11 w-11 place-items-center rounded-full bg-zinc-900 text-white touch-manipulation hover:bg-zinc-700 active:scale-95 sm:h-8 sm:w-8"><Square size={13} fill="currentColor"/></button>
               : <span className="shrink-0" title={modelReadiness.kind === 'blocked' ? modelReadiness.reason : undefined}><button type="button" disabled={!canSend} onClick={() => { setSubmitEpoch(epoch => epoch + 1); onSubmit(composerSubmitValue(editor.current?.getValue(), value)); }} aria-label={sendLabel} aria-keyshortcuts={sendShortcut === 'enter' ? 'Enter' : sendShortcut === 'mod-enter' ? (mac ? 'Meta+Enter' : 'Control+Enter') : undefined} title={sendShortcut === 'mod-enter' ? L(`${sendLabel}（${modKeyLabel}+Enter 发送，Enter 换行）`, `${sendLabel} (${modKeyLabel}+Enter to send, Enter for newline)`) : sendShortcut === 'button-only' ? L(`${sendLabel}（仅点击发送，已禁用快捷键发送）`, `${sendLabel} (Click to send, keyboard shortcut disabled)`) : L(`${sendLabel}（Enter 发送，Shift+Enter 换行）`, `${sendLabel} (Enter to send, Shift+Enter for newline)`)} className="ui-press grid h-11 w-11 place-items-center rounded-full bg-accent text-accent-fg shadow-[0_1px_2px_rgba(0,0,0,.16)] touch-manipulation hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 disabled:opacity-100 disabled:shadow-none sm:h-8 sm:w-8"><ArrowUp size={17} strokeWidth={2.2} className="sm:h-[15px] sm:w-[15px]"/></button></span>}
       </div></div>

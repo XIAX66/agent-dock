@@ -95,9 +95,12 @@ describe('多段引用构造器', () => {
     expect(serializeComposerContext([], [], '  ')).toBe('');
     expect(hasComposerContext([], [])).toBe(false);
     expect(hasComposerContext([draft('a', 'x')], [])).toBe(true);
+    expect(hasComposerContext([draft('a', '   ')], [])).toBe(false);
+    expect(hasComposerContext([], [{ id: 'ws_1', title: '收件箱' }])).toBe(true);
+    expect(hasComposerContext([], [{ id: 'ws_1', title: '   ' }])).toBe(false);
   });
 
-  it('按会话持久化草稿；清空时移除存储，坏数据回退为空', () => {
+  it('按会话持久化草稿；清空时移除存储，坏数据与纯空白条目回退为空', () => {
     const memory = new Map<string, string>();
     Object.defineProperty(globalThis, 'localStorage', {
       configurable: true,
@@ -114,5 +117,10 @@ describe('多段引用构造器', () => {
     expect(memory.size).toBe(0);
     memory.set('agentdock.composer-context.ses_3', '{broken');
     expect(loadComposerContext('ses_3')).toEqual({ drafts: [], mentions: [] });
+    memory.set('agentdock.composer-context.ses_4', JSON.stringify({
+      drafts: [{ id: 'blank', excerpt: '   ', reply: '' }],
+      mentions: [{ id: 'ws_blank', title: '   ' }]
+    }));
+    expect(loadComposerContext('ses_4')).toEqual({ drafts: [], mentions: [] });
   });
 });
