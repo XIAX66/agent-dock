@@ -380,8 +380,13 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
   }
   }
 
-  // CHK-03: 飞书分身、表情触发或飞书机器人指向主会话，但当前尚未认领主会话 (Issue #104/#143/#159)
-  const avatarMessagePointsToMain = Boolean(avatarCfg) && avatarCfg!.messageRoute === 'main';
+  // CHK-03: 飞书分身、表情触发或飞书机器人指向主会话，但当前尚未认领主会话 (Issue #104/#143/#159/#167)
+  const avatarWakeCommands = Array.isArray(avatarCfg?.wakeCommands) ? avatarCfg!.wakeCommands : [];
+  const avatarMessagePointsToMain = Boolean(avatarCfg) && (
+    avatarWakeCommands.length > 0
+      ? avatarWakeCommands.some(cmd => cmd.enabled !== false && (cmd.messageRoute ?? avatarCfg!.messageRoute) === 'main')
+      : avatarCfg!.messageRoute === 'main'
+  );
   const reactionPointsToMain = hasPerBotReactionConfig
     ? perBotEnabledReactions.some(bot => bot.reactionTrigger?.route === 'main')
     : Boolean(avatarCfg) && avatarCfg!.reactionTriggerEnabled === true && avatarCfg!.reactionTriggerRoute === 'main';

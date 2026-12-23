@@ -962,7 +962,29 @@ export type LarkAvatarReactionTargetScope = 'all_messages' | 'own_bot_messages';
 export type LarkAvatarReactionMultiBotMode = 'ask' | 'first';
 export type LarkAvatarReactionSessionScope = 'chat' | 'thread' | 'message';
 export type LarkAvatarReplyForwardMode = 'all' | 'final_only' | 'none';
-export type LarkAvatarConfigRecord = { id: string; config: { region: LarkAvatarRegion; triggerPrefix: string; contextMessages: number; contextScope: 'anchor' | 'chat'; replyInTopic: boolean; replyMode: 'direct' | 'quote' | 'thread'; replyForwardMode?: LarkAvatarReplyForwardMode; emojiReactions: boolean; messageRoute?: 'avatar' | 'main'; reactionTriggerEnabled: boolean; reactionTriggerEmoji: string; reactionTriggerEmojis?: string[]; reactionTriggerRoute: LarkAvatarReactionRoute; reactionTriggerIgnoreBots: boolean; reactionTriggerBotAppIds?: string[]; reactionTriggerTargetScope?: LarkAvatarReactionTargetScope; reactionTriggerDirected?: boolean; reactionTriggerMultiBotMode?: LarkAvatarReactionMultiBotMode; reactionSessionScope?: LarkAvatarReactionSessionScope; reactionReplyEnabled?: boolean; reactionReplyMode?: 'reply' | 'thread'; replySignature: string; agentTimeoutSeconds: number; listening: boolean; listenChats: string[]; inboxMaxItems?: number; inboxCleanupWarnThreshold?: number; allowedSenders: string[]; agentId: string; model: string; reasoningEffort: string; workspace: string }; account?: LarkAvatarAccount; state: 'disconnected' | 'connecting' | 'connected' | 'expired'; lastError?: string; createdAt: string; updatedAt: string };
+export type LarkAvatarWakeCommandKind = 'prefix' | 'mention';
+export type LarkAvatarWakeSessionScope = 'chat' | 'thread' | 'message';
+export type LarkAvatarWakeCommand = {
+  id: string;
+  kind: LarkAvatarWakeCommandKind;
+  token: string;
+  label?: string;
+  enabled: boolean;
+  agentId?: string;
+  model?: string;
+  reasoningEffort?: string;
+  workspace?: string;
+  agentTimeoutSeconds?: number;
+  contextMessages?: number;
+  contextScope?: 'anchor' | 'chat';
+  messageRoute?: 'avatar' | 'main';
+  sessionScope?: LarkAvatarWakeSessionScope;
+  replyMode?: 'direct' | 'quote' | 'thread';
+  replyInTopic?: boolean;
+  replyForwardMode?: LarkAvatarReplyForwardMode;
+  replySignature?: string;
+};
+export type LarkAvatarConfigRecord = { id: string; config: { region: LarkAvatarRegion; triggerPrefix: string; contextMessages: number; contextScope: 'anchor' | 'chat'; replyInTopic: boolean; replyMode: 'direct' | 'quote' | 'thread'; replyForwardMode?: LarkAvatarReplyForwardMode; emojiReactions: boolean; messageRoute?: 'avatar' | 'main'; reactionTriggerEnabled: boolean; reactionTriggerEmoji: string; reactionTriggerEmojis?: string[]; reactionTriggerRoute: LarkAvatarReactionRoute; reactionTriggerIgnoreBots: boolean; reactionTriggerBotAppIds?: string[]; reactionTriggerTargetScope?: LarkAvatarReactionTargetScope; reactionTriggerDirected?: boolean; reactionTriggerMultiBotMode?: LarkAvatarReactionMultiBotMode; reactionSessionScope?: LarkAvatarReactionSessionScope; reactionReplyEnabled?: boolean; reactionReplyMode?: 'reply' | 'thread'; replySignature: string; agentTimeoutSeconds: number; listening: boolean; listenChats: string[]; inboxMaxItems?: number; inboxCleanupWarnThreshold?: number; allowedSenders: string[]; agentId: string; model: string; reasoningEffort: string; workspace: string; wakeCommandsVersion?: number; wakeCommands?: LarkAvatarWakeCommand[] }; account?: LarkAvatarAccount; state: 'disconnected' | 'connecting' | 'connected' | 'expired'; lastError?: string; createdAt: string; updatedAt: string };
 export type LarkAvatarReactionTrigger = { key: string; messageId: string; chatId?: string; operatorId?: string; operatorType?: string; emoji: string; route: LarkAvatarReactionRoute; state: 'pending' | 'dispatching' | 'awaiting_route' | 'dispatched' | 'ignored' | 'failed'; actionTime?: string; reason?: string; sessionId?: string; taskId?: string; createdAt: string; updatedAt: string };
 export type LarkAvatarReactionAppAttempt = { appId: string; botName?: string; outcome: string; detail?: string; at: string };
 export type LarkAvatarReactionDiagnosticEvent = { at: string; messageId: string; emojiType: string; operatorId?: string; operatorType?: string; appId?: string; botName?: string; actionTime?: string; chatId?: string; route?: LarkAvatarReactionRoute; outcome: string; detail?: string; sessionId?: string; taskId?: string; appAttempts?: LarkAvatarReactionAppAttempt[] };
@@ -2290,7 +2312,7 @@ export const api = {
   larkAvatarChats: () => json<LarkAvatarChatSummary[]>('/api/lark-avatar/chats'),
   // 排障页每 10 秒轮询一次；明确禁用 HTTP 缓存，手动刷新才能拿到新账本。
   larkAvatarReactionDiagnostics: (limit = 10) => json<LarkAvatarReactionDiagnostics>(`/api/lark-avatar/reaction-diagnostics?limit=${Math.min(100, Math.max(1, Math.floor(limit)))}`, { cache: 'no-store' }),
-  saveLarkAvatarConfig: (body: { region?: LarkAvatarRegion; triggerPrefix?: string; contextMessages?: number; contextScope?: 'anchor' | 'chat'; replyInTopic?: boolean; replyMode?: 'direct' | 'quote' | 'thread'; replyForwardMode?: LarkAvatarReplyForwardMode; emojiReactions?: boolean; messageRoute?: 'avatar' | 'main'; reactionTriggerEnabled?: boolean; reactionTriggerEmoji?: string; reactionTriggerEmojis?: string[]; reactionTriggerRoute?: LarkAvatarReactionRoute; reactionTriggerIgnoreBots?: boolean; reactionTriggerBotAppIds?: string[]; reactionTriggerTargetScope?: LarkAvatarReactionTargetScope; reactionTriggerDirected?: boolean; reactionTriggerMultiBotMode?: LarkAvatarReactionMultiBotMode; reactionSessionScope?: LarkAvatarReactionSessionScope; reactionReplyEnabled?: boolean; reactionReplyMode?: 'reply' | 'thread'; replySignature?: string; agentTimeoutSeconds?: number; listening?: boolean; listenChats?: string[]; inboxMaxItems?: number; inboxCleanupWarnThreshold?: number; allowedSenders?: string[]; agentId?: string; model?: string; reasoningEffort?: string; workspace?: string }) => json<LarkAvatarConfigRecord>('/api/lark-avatar/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  saveLarkAvatarConfig: (body: { region?: LarkAvatarRegion; triggerPrefix?: string; contextMessages?: number; contextScope?: 'anchor' | 'chat'; replyInTopic?: boolean; replyMode?: 'direct' | 'quote' | 'thread'; replyForwardMode?: LarkAvatarReplyForwardMode; emojiReactions?: boolean; messageRoute?: 'avatar' | 'main'; reactionTriggerEnabled?: boolean; reactionTriggerEmoji?: string; reactionTriggerEmojis?: string[]; reactionTriggerRoute?: LarkAvatarReactionRoute; reactionTriggerIgnoreBots?: boolean; reactionTriggerBotAppIds?: string[]; reactionTriggerTargetScope?: LarkAvatarReactionTargetScope; reactionTriggerDirected?: boolean; reactionTriggerMultiBotMode?: LarkAvatarReactionMultiBotMode; reactionSessionScope?: LarkAvatarReactionSessionScope; reactionReplyEnabled?: boolean; reactionReplyMode?: 'reply' | 'thread'; replySignature?: string; agentTimeoutSeconds?: number; listening?: boolean; listenChats?: string[]; inboxMaxItems?: number; inboxCleanupWarnThreshold?: number; allowedSenders?: string[]; agentId?: string; model?: string; reasoningEffort?: string; workspace?: string; wakeCommands?: LarkAvatarWakeCommand[] }) => json<LarkAvatarConfigRecord>('/api/lark-avatar/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   startLarkAvatarLogin: (region: LarkAvatarRegion) => json<LarkAvatarLoginSnapshot>('/api/lark-avatar/login/qr', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ region }) }),
   larkAvatarLoginStatus: () => json<LarkAvatarLoginSnapshot>('/api/lark-avatar/login/status'),
   pollLarkAvatarLogin: () => json<LarkAvatarLoginSnapshot>('/api/lark-avatar/login/poll', { method: 'POST' }),

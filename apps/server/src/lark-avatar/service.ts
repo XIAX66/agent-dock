@@ -85,26 +85,44 @@ import {
   type LarkReactionTriggerSettings,
   type ReactionIgnoreReason
 } from './reaction-trigger.js';
-import type {
-  AvatarState,
-  DraftState,
-  LarkReactionReplyMode,
-  LarkAvatarAccount,
-  LarkAvatarChatSummary,
-  LarkAvatarConfig,
-  LarkAvatarCredentials,
-  LarkAvatarDraft,
-  LarkAvatarInboxItem,
-  LarkAvatarMessageRoute,
-  LarkAvatarReactionTrigger,
-  LarkAvatarLoginSnapshot,
-  LarkAvatarContextScope,
-  LarkAvatarReplyForwardMode,
-  LarkAvatarReplyMode,
-  LarkAvatarState,
-  LarkRegionName,
-  PublicLarkAvatarState
+import {
+  WAKE_COMMANDS_SCHEMA_VERSION,
+  type AvatarState,
+  type DraftState,
+  type EffectiveLarkAvatarWakeConfig,
+  type LarkReactionReplyMode,
+  type LarkAvatarAccount,
+  type LarkAvatarChatSummary,
+  type LarkAvatarConfig,
+  type LarkAvatarCredentials,
+  type LarkAvatarDraft,
+  type LarkAvatarInboxItem,
+  type LarkAvatarMessageRoute,
+  type LarkAvatarReactionTrigger,
+  type LarkAvatarLoginSnapshot,
+  type LarkAvatarContextScope,
+  type LarkAvatarReplyForwardMode,
+  type LarkAvatarReplyMode,
+  type LarkAvatarState,
+  type LarkAvatarWakeCommand,
+  type LarkAvatarWakeCommandMatch,
+  type LarkRegionName,
+  type PublicLarkAvatarState
 } from './types.js';
+import {
+  DEFAULT_WAKE_TRIGGER_PREFIX,
+  buildAvatarSessionSourceId,
+  cloneWakeCommand,
+  defaultWakeCommands,
+  extractPrimaryTriggerPrefix,
+  formatWakeCommandDisplay,
+  matchWakeCommand,
+  normalizeTriggerPrefix,
+  normalizeWakeCommandsForRead,
+  parseWakeCommandsForSave,
+  resolveEffectiveWakeConfig,
+  syncPrimaryPrefixToken
+} from './wake-commands.js';
 
 type Fetch = typeof globalThis.fetch;
 type RuntimeSession = {
@@ -471,12 +489,17 @@ const chatSessionSystemPrompt = (input: {
   chatName?: string;
   chatType?: string;
   accountName?: string;
+  wakeCommandId?: string;
+  wakeCommandDisplay?: string;
 }): string => {
   const name = input.chatName?.trim() || input.chatId;
   const typeName = chatTypeName(input.chatType ?? '');
   return [
     `你正在飞书${typeName}「${name}」中，以用户本人${input.accountName ? `（${input.accountName}）` : ''}的身份直接回复。`,
     `会话 Chat ID：${input.chatId}。你的所有回复只会发到这个飞书会话。`,
+    ...(input.wakeCommandId
+      ? [`唤醒指令：${input.wakeCommandDisplay || input.wakeCommandId}（wakeCommandId=${input.wakeCommandId}）。`]
+      : []),
     replySystemPrompt
   ].join('\n');
 };
@@ -490,7 +513,6 @@ const draftPrompt = (item: LarkAvatarInboxItem) => [
   '=== 消息结束 ==='
 ].join('\n');
 
-const defaultTriggerPrefix = '/ai';
 const defaultContextMessages = 10;
 const textFlushMs = 800;
 const syncIntervalMs = 30_000;
@@ -511,11 +533,6 @@ const triggerReactionEmojis = [
 const unique = (values: string[] | undefined) => [...new Set((values ?? []).map(value => value.trim()).filter(Boolean))];
 
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
-
-const normalizeTriggerPrefix = (value: string | undefined): string => {
-  const prefix = (value ?? '').trim();
-  return prefix || defaultTriggerPrefix;
-};
 
 const normalizeContextMessages = (value: number | undefined): number => {
   if (!Number.isFinite(value)) return defaultContextMessages;
@@ -615,21 +632,6 @@ const reactionTriggerSummary = (trigger: LarkAvatarReactionTrigger): LarkReactio
   createdAt: trigger.createdAt,
   updatedAt: trigger.updatedAt
 });
-
-const sessionSourceId = (
-  threadKey: string,
-  agentId: string,
-  cwd: string,
-  model: string,
-  reasoningEffort: string,
-  contextScope: LarkAvatarContextScope
-) => {
-  const configKey = createHash('sha256')
-    .update([agentId, cwd, model, reasoningEffort, contextScope === 'anchor' ? '' : contextScope].join('\0'))
-    .digest('hex')
-    .slice(0, 16);
-  return `${threadKey}#${configKey}`;
-};
 
 const cleanReply = (text: string) => text
   .trim()
@@ -996,11 +998,14 @@ export class LarkAvatarService {
     const hasLiveClient = this.isClientAlive(this.client);
     const connectionState = this.resolveConnectionState(configured, state.state, hasLiveClient);
     const effectiveState = this.resolveEffectiveState(configured, listening, state.state, connectionState);
+    const wakeCommands = normalizeWakeCommandsForRead(state.config.wakeCommands, state.config.triggerPrefix)
+      .map(cloneWakeCommand);
+    const triggerPrefix = extractPrimaryTriggerPrefix(wakeCommands, state.config.triggerPrefix);
     return {
       id: state.id,
       config: {
         region: state.config.region,
-        triggerPrefix: state.config.triggerPrefix,
+        triggerPrefix,
         contextMessages: state.config.contextMessages,
         contextScope: state.config.contextScope,
         replyInTopic: state.config.replyInTopic,
@@ -1032,7 +1037,9 @@ export class LarkAvatarService {
         agentId: state.config.agentId,
         model: state.config.model,
         reasoningEffort: state.config.reasoningEffort,
-        workspace: state.config.workspace
+        workspace: state.config.workspace,
+        wakeCommandsVersion: state.config.wakeCommandsVersion ?? WAKE_COMMANDS_SCHEMA_VERSION,
+        wakeCommands
       },
       ...(state.account ? { account: state.account } : {}),
       state: effectiveState,
@@ -1914,9 +1921,25 @@ export class LarkAvatarService {
       }
       return resolveLarkReactionTriggerEmojis(current?.config);
     })();
+    const existingWakeCommands = normalizeWakeCommandsForRead(
+      current?.config.wakeCommands,
+      current?.config.triggerPrefix
+    );
+    const normalizedFlatTriggerPrefix = normalizeTriggerPrefix(
+      input.triggerPrefix ?? current?.config.triggerPrefix
+    );
+    const resolvedWakeCommands = input.wakeCommands !== undefined
+      ? parseWakeCommandsForSave(input.wakeCommands, existingWakeCommands, normalizedFlatTriggerPrefix)
+      : input.triggerPrefix !== undefined
+        ? syncPrimaryPrefixToken(existingWakeCommands, normalizedFlatTriggerPrefix)
+        : existingWakeCommands;
+    const resolvedTriggerPrefix = extractPrimaryTriggerPrefix(
+      resolvedWakeCommands,
+      normalizedFlatTriggerPrefix
+    );
     const config: LarkAvatarConfig = {
       region: requestedRegion,
-      triggerPrefix: normalizeTriggerPrefix(input.triggerPrefix ?? current?.config.triggerPrefix),
+      triggerPrefix: resolvedTriggerPrefix,
       contextMessages: normalizeContextMessages(input.contextMessages ?? current?.config.contextMessages),
       contextScope: normalizeContextScope(input.contextScope ?? current?.config.contextScope),
       replyInTopic: typeof input.replyInTopic === 'boolean' ? input.replyInTopic : current?.config.replyInTopic ?? true,
@@ -2037,7 +2060,9 @@ export class LarkAvatarService {
       agentId: normalizeOptionalText(input.agentId) || normalizeOptionalText(current?.config.agentId) || this.agentId,
       model: normalizeOptionalText(input.model ?? current?.config.model),
       reasoningEffort: normalizeOptionalText(input.reasoningEffort ?? current?.config.reasoningEffort),
-      workspace: normalizeOptionalText(input.workspace ?? current?.config.workspace)
+      workspace: normalizeOptionalText(input.workspace ?? current?.config.workspace),
+      wakeCommandsVersion: WAKE_COMMANDS_SCHEMA_VERSION,
+      wakeCommands: resolvedWakeCommands
     };
     const state: LarkAvatarState = {
       id: current?.id ?? `avatar_${randomUUID()}`,
@@ -2289,7 +2314,7 @@ export class LarkAvatarService {
   private defaultConfig(region: LarkRegionName): LarkAvatarConfig {
     return {
       region,
-      triggerPrefix: defaultTriggerPrefix,
+      triggerPrefix: DEFAULT_WAKE_TRIGGER_PREFIX,
       contextMessages: defaultContextMessages,
       contextScope: 'anchor',
       replyInTopic: true,
@@ -2319,7 +2344,9 @@ export class LarkAvatarService {
       agentId: this.agentId,
       model: '',
       reasoningEffort: '',
-      workspace: ''
+      workspace: '',
+      wakeCommandsVersion: WAKE_COMMANDS_SCHEMA_VERSION,
+      wakeCommands: defaultWakeCommands(DEFAULT_WAKE_TRIGGER_PREFIX)
     };
   }
 
@@ -2682,10 +2709,17 @@ export class LarkAvatarService {
     if (state.config.listenChats.length && !state.config.listenChats.includes(message.chatId)) return false;
 
     const names = await this.lookupNames(message.chatId, message.fromId);
-    const triggerPrompt = isSelf
-      ? this.matchTrigger(message, state.config.triggerPrefix, credentials.userId, names.chatter?.name)
+    const wakeCommands = normalizeWakeCommandsForRead(state.config.wakeCommands, state.config.triggerPrefix);
+    const matchedWake = isSelf
+      ? matchWakeCommand(message, wakeCommands, credentials.userId, names.chatter?.name)
       : undefined;
-    const isTrigger = isSelf && triggerPrompt !== undefined;
+    const effectiveConfig = resolveEffectiveWakeConfig(
+      state.config,
+      matchedWake?.command,
+      { agentId: this.agentId, workspace: this.workspace }
+    );
+    const triggerPrompt = matchedWake?.prompt;
+    const isTrigger = isSelf && matchedWake !== undefined;
     const chatTypeNumber = message.chatType || names.chat?.type || 0;
     const senderName = names.chatter?.name || message.fromId;
     const chatName = names.chat?.name || (chatTypeNumber === 1 ? senderName : undefined);
@@ -2695,7 +2729,7 @@ export class LarkAvatarService {
     const chatType = chatTypeLabel(chatTypeNumber);
     const chatMode = names.chat?.chatMode;
     const anchor = threadAnchorFor(message, chatType, chatMode);
-    const replyTarget = this.replyTargetFor(message, chatType, state.config, chatMode);
+    const replyTarget = this.replyTargetFor(message, chatType, effectiveConfig, chatMode);
     const threadKey = `lark:${message.chatId}${anchor ? `:${message.threadId || anchor}` : ''}`;
     const item: LarkAvatarInboxItem = {
       id: `item_${randomUUID()}`,
@@ -2720,6 +2754,18 @@ export class LarkAvatarService {
         content: message.content,
         atMe: message.atMe,
         ...(message.atUserIds.length ? { atUserIds: message.atUserIds } : {}),
+        ...(matchedWake
+          ? {
+              wakeCommandId: matchedWake.command.id,
+              wakeCommandKind: matchedWake.command.kind,
+              wakeCommandToken: matchedWake.command.token,
+              wakeCommandLabel: formatWakeCommandDisplay(matchedWake.command),
+              effectiveAgentId: effectiveConfig.agentId,
+              ...(effectiveConfig.model ? { effectiveModel: effectiveConfig.model } : {}),
+              effectiveMessageRoute: effectiveConfig.messageRoute,
+              effectiveReplyForwardMode: effectiveConfig.replyForwardMode
+            }
+          : {}),
         ...(message.images?.length
           ? {
               images: message.images,
@@ -2733,17 +2779,19 @@ export class LarkAvatarService {
     };
     const inserted = this.store.upsertInbox(item);
     this.store.setCursor(message.chatId, occurred);
-    if (!inserted.created || backfill || staleByCursor || !isSelf || triggerPrompt === undefined) {
+    if (!inserted.created || backfill || staleByCursor || !isSelf || !matchedWake) {
       return inserted.created && !staleByCursor;
     }
 
     if (!triggerPrompt) {
       this.store.setInboxState(item.id, 'handled');
-      if (state.config.replyForwardMode !== 'none') {
+      if (effectiveConfig.replyForwardMode !== 'none') {
+        const hintToken = matchedWake.command.kind === 'mention' ? '@自己' : matchedWake.command.token;
         try {
           await this.sendAgentText({
             item,
-            text: `请在这条消息里补充 ${state.config.triggerPrefix} 或 @自己 后面的内容。`,
+            text: `请在这条消息里补充 ${hintToken} 后面的内容。`,
+            replySignature: effectiveConfig.replySignature,
             ...(Object.keys(replyTarget).length ? { replyTarget } : {})
           });
         } catch (error) {
@@ -2760,6 +2808,8 @@ export class LarkAvatarService {
       item,
       message,
       prompt: triggerPrompt,
+      matchedWake,
+      effectiveConfig,
       ...(Object.keys(replyTarget).length ? { replyTarget } : {})
     });
     return true;
@@ -2879,41 +2929,10 @@ export class LarkAvatarService {
     else this.selfReactions.delete(key);
   }
 
-  /**
-   * 两条等价入口：配置的触发前缀（默认 /ai），以及飞书原生「@自己」。
-   * @自己 只在协议明确判定当前登录用户被提及时生效（atMe 或 atUserIds 命中本人），
-   * 避免把「@别人」开头的消息误当成触发；调用方已先限制本人发送。
-   */
-  private matchTrigger(
-    message: Pick<LarkIncomingMessage, 'content' | 'atMe' | 'atUserIds'>,
-    prefix: string,
-    selfId: string,
-    selfName?: string
-  ): string | undefined {
-    const text = message.content.trim();
-    const normalized = normalizeTriggerPrefix(prefix);
-    if (text.startsWith(normalized)) {
-      const rest = text.slice(normalized.length);
-      if (rest && !/^\s/.test(rest) && /^[A-Za-z0-9_]/.test(rest)) return undefined;
-      return rest.replace(/^[\s:：,，]+/, '').trim();
-    }
-    if (!text.startsWith('@')) return undefined;
-    const id = selfId.trim();
-    if (!message.atMe && !(id && message.atUserIds.includes(id))) return undefined;
-    // 优先按本人在该会话里的显示名（含群备注）精确去掉首个 @；取不到名字时
-    // 退回按空白/标点切分，避免把「@我：帮我总结」整段吞掉。
-    const name = (selfName ?? '').trim();
-    const mention = name ? `@${name}` : '';
-    const rest = mention && text.startsWith(mention)
-      ? text.slice(mention.length)
-      : text.replace(/^@[^\s:：,，]+/, '');
-    return rest.replace(/^[\s\u200b:：,，]+/, '').trim();
-  }
-
   private replyTargetFor(
     message: ThreadDetectableMessage,
     chatType: string,
-    config: LarkAvatarConfig,
+    config: Pick<LarkAvatarConfig, 'replyInTopic' | 'replyMode'>,
     chatMode?: number
   ): LarkReplyTarget {
     const anchor = threadAnchorFor(message, chatType, chatMode);
@@ -2934,6 +2953,14 @@ export class LarkAvatarService {
     if (!rootId && !quote && !threadChat) {
       const config = this.store.getState()?.config;
       if (config) {
+        const wakeCommandId = typeof item.payload.wakeCommandId === 'string' ? item.payload.wakeCommandId : '';
+        const matchedCmd = wakeCommandId
+          ? normalizeWakeCommandsForRead(config.wakeCommands, config.triggerPrefix).find(cmd => cmd.id === wakeCommandId)
+          : undefined;
+        const effective = resolveEffectiveWakeConfig(config, matchedCmd, {
+          agentId: this.agentId,
+          workspace: this.workspace
+        });
         const rawRootId = typeof item.payload.rootId === 'string' ? item.payload.rootId : '';
         const rawThreadId = typeof item.payload.threadId === 'string' ? item.payload.threadId : '';
         const rawPosition = typeof item.payload.position === 'number' ? item.payload.position : undefined;
@@ -2951,7 +2978,7 @@ export class LarkAvatarService {
             ...(rawPosition !== undefined ? { position: rawPosition } : {})
           },
           item.chatType,
-          config,
+          effective,
           chatMode
         );
       }
@@ -2985,6 +3012,8 @@ export class LarkAvatarService {
     item: LarkAvatarInboxItem;
     message: LarkIncomingMessage;
     prompt: string;
+    matchedWake?: LarkAvatarWakeCommandMatch;
+    effectiveConfig?: EffectiveLarkAvatarWakeConfig;
     replyTarget?: LarkReplyTarget;
   }): void {
     const key = input.item.chatId;
@@ -3006,6 +3035,8 @@ export class LarkAvatarService {
     item: LarkAvatarInboxItem;
     message: LarkIncomingMessage;
     prompt: string;
+    matchedWake?: LarkAvatarWakeCommandMatch;
+    effectiveConfig?: EffectiveLarkAvatarWakeConfig;
     replyTarget?: LarkReplyTarget;
   }): Promise<void> {
     const credentials = this.credentials;
@@ -3015,18 +3046,23 @@ export class LarkAvatarService {
       return;
     }
 
-    const replyForwardMode = state.config.replyForwardMode;
+    const effective = input.effectiveConfig ?? resolveEffectiveWakeConfig(
+      state.config,
+      input.matchedWake?.command,
+      { agentId: this.agentId, workspace: this.workspace }
+    );
+    const replyForwardMode = effective.replyForwardMode;
     // 路由只解析一次：主会话模式在忙时由 runtime 的 queue 语义排队，
     // 缺主会话/主会话已归档时回退独立替身会话并提示一次。
-    const route = await this.resolveMessageRoute(input.item, input.item.chatName);
+    const route = await this.resolveMessageRoute(input.item, input.item.chatName, effective);
     if (route.fallback) {
       const noticeKey = `${input.item.chatId}\u0000${route.fallback}`;
       if (!this.mainRouteNoticed.has(noticeKey)) {
         this.mainRouteNoticed.add(noticeKey);
-        await this.notifyMainRouteFallback(input.item, route.fallback, input.replyTarget);
+        await this.notifyMainRouteFallback(input.item, route.fallback, input.replyTarget, effective);
       }
     }
-    const sessionId = route.sessionId ?? await this.sessionForThread(input.item, input.item.chatName);
+    const sessionId = route.sessionId ?? await this.sessionForThread(input.item, input.item.chatName, effective);
 
     // Codex fast 模式控制命令（#31）：在拉取群上下文与拼接 buildAgentPrompt 之前拦截 `/ai /fast ...`，
     // 直接作用于底层 ACP `fast-mode` 配置项并返回清晰反馈，绝不把 `/fast` 当普通消息发给模型。
@@ -3039,18 +3075,23 @@ export class LarkAvatarService {
           this.runtime,
           {
             id: sessionId,
-            agentId: session?.agentId || state.config.agentId || this.agentId,
-            ...(session?.model || state.config.model ? { model: session?.model || state.config.model } : {}),
+            agentId: session?.agentId || effective.agentId || this.agentId,
+            ...(session?.model || effective.model ? { model: session?.model || effective.model } : {}),
             ...(typeof session?.fastMode === 'boolean' ? { fastMode: session.fastMode } : {})
           },
           fastCmd,
-          { entryPrefix: state.config.triggerPrefix || '/ai' }
+          {
+            entryPrefix: input.matchedWake?.command.kind === 'mention'
+              ? '@自己'
+              : (input.matchedWake?.command.token || state.config.triggerPrefix || '/ai')
+          }
         );
         if (!fastResult.ok || !fastResult.followUpPrompt) {
           if (replyForwardMode !== 'none') {
             await this.sendAgentText({
               item: input.item,
               text: fastResult.plainText,
+              replySignature: effective.replySignature,
               ...(input.replyTarget ? { replyTarget: input.replyTarget } : {})
             });
           }
@@ -3064,6 +3105,7 @@ export class LarkAvatarService {
           await this.sendAgentText({
             item: input.item,
             text: `Codex fast 模式切换失败：${error instanceof Error ? error.message : String(error)}`,
+            replySignature: effective.replySignature,
             ...(input.replyTarget ? { replyTarget: input.replyTarget } : {})
           }).catch(() => undefined);
         }
@@ -3079,7 +3121,7 @@ export class LarkAvatarService {
         const lookup = await this.client.lookup([input.item.chatId], []);
         position = lookup.chats.get(input.item.chatId)?.lastMessagePosition ?? 0;
       }
-      const wanted = state.config.contextMessages;
+      const wanted = effective.contextMessages;
       const scanLimit = Math.min(50, Math.max(wanted, wanted * 3));
       const recent = await this.client.history?.(input.item.chatId, position, scanLimit) ?? [];
       context = recent.filter(isEffectiveContextMessage).slice(-wanted);
@@ -3137,6 +3179,9 @@ export class LarkAvatarService {
       chatters: contextLookup.chatters,
       userId: credentials.userId,
       replyForwardMode,
+      ...(input.matchedWake?.command ? { wakeCommand: input.matchedWake.command } : {}),
+      effectiveAgentId: effective.agentId,
+      ...(effective.model ? { effectiveModel: effective.model } : {}),
       ...(state.account?.name ? { accountName: state.account.name } : {})
     });
 
@@ -3147,9 +3192,11 @@ export class LarkAvatarService {
         agentPrompt,
         item: input.item,
         replyForwardMode,
+        replySignature: effective.replySignature,
+        ...(effective.wakeCommandId ? { origin: `lark-avatar:${effective.wakeCommandId}` } : {}),
         ...(route.routedToMain ? { clientMessageId: `lark-avatar:${input.item.messageId}` } : {}),
         ...(input.replyTarget ? { replyTarget: input.replyTarget } : {}),
-        timeoutMs: state.config.agentTimeoutSeconds * 1000
+        timeoutMs: effective.agentTimeoutSeconds * 1000
       });
     } catch (error) {
       this.log.warn(`飞书替身 Agent 执行失败：${error instanceof Error ? error.message : String(error)}`);
@@ -3158,6 +3205,7 @@ export class LarkAvatarService {
           await this.sendAgentText({
             item: input.item,
             text: `Agent 执行失败：${error instanceof Error ? error.message : String(error)}`,
+            replySignature: effective.replySignature,
             ...(input.replyTarget ? { replyTarget: input.replyTarget } : {})
           });
         } catch { /* 失败提示发不出去时只保留日志 */ }
@@ -3376,6 +3424,9 @@ export class LarkAvatarService {
     chatters: Map<string, LarkChatterInfo>;
     userId: string;
     replyForwardMode?: LarkAvatarReplyForwardMode;
+    wakeCommand?: LarkAvatarWakeCommand;
+    effectiveAgentId?: string;
+    effectiveModel?: string;
     accountName?: string;
   }): string {
     const chatLabel = input.chat?.name
@@ -3449,6 +3500,12 @@ export class LarkAvatarService {
       `类型：${typeName}`,
       `Chat ID：${input.item.chatId}`,
       `你的身份：${input.accountName ? `${input.accountName}（用户本人）` : '用户本人'}`,
+      ...(input.wakeCommand
+        ? [`唤醒指令：${formatWakeCommandDisplay(input.wakeCommand)}（wakeCommandId=${input.wakeCommand.id}，token=${input.wakeCommand.token}）`]
+        : []),
+      ...(input.effectiveAgentId || input.effectiveModel
+        ? [`执行配置：Agent=${input.effectiveAgentId || 'default'}${input.effectiveModel ? `，Model=${input.effectiveModel}` : ''}`]
+        : []),
       localOnly
         ? '说明：当前已配置为「不在飞书回复」，你的输出仅保留在 AgentDock 会话中，不会自动发送到飞书。'
         : '说明：你正在这个飞书会话中代替用户发言，所有回复只会发送到当前会话。',
@@ -3477,18 +3534,21 @@ export class LarkAvatarService {
     agentPrompt: string;
     item: LarkAvatarInboxItem;
     replyForwardMode?: LarkAvatarReplyForwardMode;
+    replySignature?: string;
+    origin?: string;
     replyTarget?: LarkReplyTarget;
     /** 主会话路由的幂等键：网络/重启重放不会重复投递同一轮。 */
     clientMessageId?: string;
     timeoutMs?: number;
   }): Promise<void> {
     const replyForwardMode = input.replyForwardMode ?? DEFAULT_REPLY_FORWARD_MODE;
+    const signatureOpt = input.replySignature !== undefined ? { replySignature: input.replySignature } : {};
     if (!this.runtime.subscribe) {
       if (!this.runtime.send) return;
       const result = await this.runtime.send(input.sessionId, input.agentPrompt);
       if (replyForwardMode === 'none') return;
       const text = cleanReply(result.finalText ?? '');
-      if (text) await this.sendAgentText({ item: input.item, sessionId: input.sessionId, text, ...(input.replyTarget ? { replyTarget: input.replyTarget } : {}) });
+      if (text) await this.sendAgentText({ item: input.item, sessionId: input.sessionId, text, ...signatureOpt, ...(input.replyTarget ? { replyTarget: input.replyTarget } : {}) });
       return;
     }
 
@@ -3517,7 +3577,7 @@ export class LarkAvatarService {
       if (!text) return;
       sendChain = sendChain.then(async () => {
         try {
-          await this.sendAgentText({ item: input.item, sessionId: input.sessionId, text, ...(input.replyTarget ? { replyTarget: input.replyTarget } : {}) });
+          await this.sendAgentText({ item: input.item, sessionId: input.sessionId, text, ...signatureOpt, ...(input.replyTarget ? { replyTarget: input.replyTarget } : {}) });
           sentAny = true;
         } catch (error) {
           this.log.warn(`飞书替身发送 AgentText 失败：${error instanceof Error ? error.message : String(error)}`);
@@ -3600,7 +3660,7 @@ export class LarkAvatarService {
         'queue',
         input.agentPrompt,
         undefined,
-        undefined,
+        input.origin,
         input.clientMessageId
       );
       taskId = task.id;
@@ -3627,6 +3687,7 @@ export class LarkAvatarService {
             item: input.item,
             sessionId: input.sessionId,
             text: terminal === 'completed' ? 'Agent 已完成，但没有返回文本。' : `Agent 本轮没有返回文本（${terminal}）。`,
+            ...signatureOpt,
             ...(input.replyTarget ? { replyTarget: input.replyTarget } : {})
           }).catch(() => undefined);
         }
@@ -3641,6 +3702,7 @@ export class LarkAvatarService {
               item: input.item,
               sessionId: input.sessionId,
               text: finalText,
+              ...signatureOpt,
               ...(input.replyTarget ? { replyTarget: input.replyTarget } : {})
             });
           } catch (error) {
@@ -3687,11 +3749,14 @@ export class LarkAvatarService {
     item: LarkAvatarInboxItem;
     sessionId?: string;
     text: string;
+    replySignature?: string;
     replyTarget?: LarkReplyTarget;
   }): Promise<void> {
     const client = this.client;
     if (!client) throw new RuntimeError('LARK_NOT_CONNECTED', '飞书替身未连接，请先扫码登录', 409);
-    const signature = this.store.getState()?.config.replySignature.trim() ?? '';
+    const signature = input.replySignature !== undefined
+      ? input.replySignature.trim()
+      : (this.store.getState()?.config.replySignature.trim() ?? '');
     const body = input.text.trim();
     const text = signature && !body.endsWith(signature) ? `${body}\n\n${signature}` : body;
     for (const chunk of splitMessageText(text)) {
@@ -3778,11 +3843,13 @@ export class LarkAvatarService {
    */
   private async resolveMessageRoute(
     item: LarkAvatarInboxItem,
-    chatName?: string
+    chatName?: string,
+    effective?: EffectiveLarkAvatarWakeConfig
   ): Promise<{ sessionId?: string; routedToMain: boolean; fallback?: 'missing' | 'archived' }> {
     const config = this.store.getState()?.config;
-    if (config?.messageRoute !== 'main') {
-      return { sessionId: await this.sessionForThread(item, chatName), routedToMain: false };
+    const messageRoute = effective?.messageRoute ?? config?.messageRoute ?? 'avatar';
+    if (messageRoute !== 'main') {
+      return { sessionId: await this.sessionForThread(item, chatName, effective), routedToMain: false };
     }
     const port = this.mainSession;
     let resolved: { id: string; state?: string; archivedAt?: string } | undefined;
@@ -3805,30 +3872,50 @@ export class LarkAvatarService {
   private async notifyMainRouteFallback(
     item: LarkAvatarInboxItem,
     reason: 'missing' | 'archived',
-    replyTarget?: LarkReplyTarget
+    replyTarget?: LarkReplyTarget,
+    effective?: EffectiveLarkAvatarWakeConfig
   ): Promise<void> {
-    const mode = this.store.getState()?.config.replyForwardMode;
+    const mode = effective?.replyForwardMode ?? this.store.getState()?.config.replyForwardMode;
     if (mode === 'none') return;
     const text = reason === 'archived'
       ? '主会话已归档，这条消息先由独立替身会话处理。恢复或重新认领主会话后，可在设置里把消息路由切回「主会话」。'
       : '还没有主会话，这条消息先由独立替身会话处理。认领主会话后，可在设置里把消息路由切回「主会话」。';
     try {
-      await this.sendAgentText({ item, text, ...(replyTarget ? { replyTarget } : {}) });
+      await this.sendAgentText({
+        item,
+        text,
+        ...(effective ? { replySignature: effective.replySignature } : {}),
+        ...(replyTarget ? { replyTarget } : {})
+      });
     } catch (error) {
       this.log.warn(`飞书替身发送主会话回退提示失败：${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
-  private async sessionForThread(item: LarkAvatarInboxItem, chatName?: string): Promise<string> {
+  private async sessionForThread(
+    item: LarkAvatarInboxItem,
+    chatName?: string,
+    effective?: EffectiveLarkAvatarWakeConfig
+  ): Promise<string> {
     const state = this.store.getState();
     const config = state?.config;
-    const agentId = config?.agentId || this.agentId;
-    const cwd = config?.workspace || this.workspace;
-    const model = config?.model || '';
-    const reasoningEffort = config?.reasoningEffort || '';
-    const contextScope = config?.contextScope ?? 'anchor';
-    const scopeKey = contextScope === 'chat' ? `lark:${item.chatId}` : item.threadKey;
-    const sourceId = sessionSourceId(scopeKey, agentId, cwd, model, reasoningEffort, contextScope);
+    const agentId = effective?.agentId || config?.agentId || this.agentId;
+    const cwd = (effective !== undefined ? effective.workspace : config?.workspace) || this.workspace;
+    const model = effective !== undefined ? effective.model : (config?.model || '');
+    const reasoningEffort = effective !== undefined ? effective.reasoningEffort : (config?.reasoningEffort || '');
+    const contextScope = effective?.contextScope ?? config?.contextScope ?? 'anchor';
+    const sourceId = buildAvatarSessionSourceId({
+      chatId: item.chatId,
+      threadKey: item.threadKey,
+      messageId: item.messageId,
+      agentId,
+      cwd,
+      model,
+      reasoningEffort,
+      contextScope,
+      ...(effective?.sessionScope ? { sessionScope: effective.sessionScope } : {}),
+      ...(effective?.wakeCommandId ? { wakeCommandId: effective.wakeCommandId } : {})
+    });
     if (this.runtime.listSessions) {
       const sessions = await this.runtime.listSessions();
       const existing = [...sessions].reverse().find(session =>
@@ -3850,7 +3937,9 @@ export class LarkAvatarService {
         chatId: item.chatId,
         ...(chatName || item.chatName ? { chatName: chatName || item.chatName } : {}),
         ...(item.chatType ? { chatType: item.chatType } : {}),
-        ...(state?.account?.name ? { accountName: state.account.name } : {})
+        ...(state?.account?.name ? { accountName: state.account.name } : {}),
+        ...(effective?.wakeCommandId ? { wakeCommandId: effective.wakeCommandId } : {}),
+        ...(effective?.wakeCommandLabel ? { wakeCommandDisplay: effective.wakeCommandLabel } : {})
       })
     });
     return created.id;

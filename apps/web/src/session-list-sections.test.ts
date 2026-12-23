@@ -93,6 +93,26 @@ describe('Issue #147 slim — core-first session titles & trailing suffix tags',
     const cases: Array<{ session: Session; opts?: { botName?: string; inMainTasksSection?: boolean }; zh?: string; en?: string; tone?: 'neutral' | 'amber' }> = [
       { session: makeSession('m'), zh: undefined, en: undefined },
       { session: makeSession('av', { source: 'lark-avatar', title: '[AI替身] 复盘结论' }), zh: 'AI 替身', en: 'Avatar', tone: 'neutral' },
+      {
+        session: makeSession('av_ai', {
+          source: 'lark-avatar',
+          title: '深度排查链路',
+          systemPrompt: '你正在飞书群聊「研发群」中回复。\n唤醒指令：/ai（wakeCommandId=prefix-ai）。'
+        }),
+        zh: 'AI 替身 · /ai',
+        en: 'Avatar · /ai',
+        tone: 'neutral'
+      },
+      {
+        session: makeSession('av_at', {
+          source: 'lark-avatar',
+          title: '快速答疑',
+          systemPrompt: '你正在飞书群聊「研发群」中回复。\n唤醒指令：@我（wakeCommandId=mention-self）。'
+        }),
+        zh: 'AI 替身 · @我',
+        en: 'Avatar · @Me',
+        tone: 'neutral'
+      },
       { session: makeSession('dm', { source: 'lark', sourceId: 'cli_a:oc_1:p2p' }), zh: '飞书私聊', en: 'Lark DM', tone: 'neutral' },
       { session: makeSession('grp', { source: 'lark', sourceId: 'cli_a:oc_2:group:chat' }), zh: '飞书群', en: 'Lark Group', tone: 'neutral' },
       { session: makeSession('alt', { source: 'lark', sourceId: 'cli_a:oc_3:group:regex-thread:om_1' }), zh: '告警', en: 'Alert', tone: 'amber' },

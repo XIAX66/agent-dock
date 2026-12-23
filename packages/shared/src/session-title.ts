@@ -99,7 +99,7 @@ const LEADING_KNOWN_CONTEXT_BRACKET_RE = new RegExp(`^\\[(?:${KNOWN_CONTEXT_LABE
 const LEADING_KNOWN_CONTEXT_HEAD_RE = new RegExp(`^\\[(?:${KNOWN_CONTEXT_LABELS})\\]`, 'i');
 
 /** 飞书元信息字段特征（用于识别单行扁平化/截断后的 `[当前飞书会话]` / `[AI替身]` 信封）。 */
-const FEISHU_META_FIELD_RE = /(?:名称[：:]|类型[：:]|Chat\s*ID[：:]|你的身份[：:]|说明[：:]|飞书聊天上下文|回复要求|【强制规则】)/i;
+const FEISHU_META_FIELD_RE = /(?:名称[：:]|类型[：:]|Chat\s*ID[：:]|你的身份[：:]|唤醒指令[：:]|执行配置[：:]|说明[：:]|飞书聊天上下文|回复要求|【强制规则】)/i;
 const FEISHU_META_INLINE_RE = /(?:Chat\s*ID[：:]\s*oc_[\w-]+|(?:名称[：:]|类型[：:]).*Chat\s*ID[：:]|Chat\s*ID[：:].*(?:名称[：:]|类型[：:]))/i;
 
 /** 飞书表情触发 prompt 的引导语（`buildReactionPrompt` 生成）。 */

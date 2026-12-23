@@ -186,6 +186,16 @@ export function resolveSessionSuffixTag(
     return { label: bi('定时', 'Sched', locale), tone: 'neutral', kind: 'schedule' };
   }
   if (session.source === 'lark-avatar') {
+    const wakeMatch = session.systemPrompt?.match(/唤醒指令[：:]\s*([^\s（(\n]+)（wakeCommandId=([^）)\n]+)）/);
+    if (wakeMatch?.[1]) {
+      const rawDisplay = wakeMatch[1].trim();
+      const wakeDisplay = rawDisplay === '@我' ? bi('@我', '@Me', locale) : rawDisplay;
+      return {
+        label: `${bi('AI 替身', 'Avatar', locale)} · ${wakeDisplay}`,
+        tone: 'neutral',
+        kind: 'lark-avatar'
+      };
+    }
     return { label: bi('AI 替身', 'Avatar', locale), tone: 'neutral', kind: 'lark-avatar' };
   }
   if (session.source === 'lark-avatar-reaction') {

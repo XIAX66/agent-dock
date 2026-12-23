@@ -1,15 +1,21 @@
 import { configureWalDatabase, openDatabase } from '@agent-dock/agent-dock-storage';
 import { resolveLarkReactionTriggerEmojis } from '@agent-dock/agent-dock-shared';
-import type {
-  LarkAvatarCardSendRecord,
-  LarkAvatarCredentials,
-  LarkAvatarDraft,
-  LarkAvatarInboxItem,
-  LarkAvatarReactionTrigger,
-  LarkAvatarReplyForwardMode,
-  LarkAvatarState,
-  LarkRegionName
+import {
+  WAKE_COMMANDS_SCHEMA_VERSION,
+  type LarkAvatarCardSendRecord,
+  type LarkAvatarCredentials,
+  type LarkAvatarDraft,
+  type LarkAvatarInboxItem,
+  type LarkAvatarReactionTrigger,
+  type LarkAvatarReplyForwardMode,
+  type LarkAvatarState,
+  type LarkRegionName
 } from './types.js';
+import {
+  extractPrimaryTriggerPrefix,
+  needsWakeCommandsMigration,
+  normalizeWakeCommandsForRead
+} from './wake-commands.js';
 import {
   multiBotModeFromUnknown,
   routeFromUnknown,
@@ -125,13 +131,16 @@ const stateFromRow = (row: StateRow): LarkAvatarState => {
     reactionTriggerEmojis: parsed.reactionTriggerEmojis,
     reactionTriggerEmoji: parsed.reactionTriggerEmoji
   });
+  const fallbackTriggerPrefix = typeof parsed.triggerPrefix === 'string' && parsed.triggerPrefix.trim()
+    ? parsed.triggerPrefix.trim()
+    : '/ai';
+  const wakeCommands = normalizeWakeCommandsForRead(parsed.wakeCommands, fallbackTriggerPrefix);
+  const triggerPrefix = extractPrimaryTriggerPrefix(wakeCommands, fallbackTriggerPrefix);
   return {
     id: String(row.id),
     config: {
       region,
-      triggerPrefix: typeof parsed.triggerPrefix === 'string' && parsed.triggerPrefix.trim()
-        ? parsed.triggerPrefix.trim()
-        : '/ai',
+      triggerPrefix,
       contextMessages: Number.isFinite(Number(parsed.contextMessages))
         ? Math.min(50, Math.max(1, Math.floor(Number(parsed.contextMessages))))
         : 10,
@@ -173,7 +182,9 @@ const stateFromRow = (row: StateRow): LarkAvatarState => {
       agentId: typeof parsed.agentId === 'string' && parsed.agentId.trim() ? parsed.agentId.trim() : 'codex',
       model: typeof parsed.model === 'string' ? parsed.model.trim() : '',
       reasoningEffort: typeof parsed.reasoningEffort === 'string' ? parsed.reasoningEffort.trim() : '',
-      workspace: typeof parsed.workspace === 'string' ? parsed.workspace.trim() : ''
+      workspace: typeof parsed.workspace === 'string' ? parsed.workspace.trim() : '',
+      wakeCommandsVersion: WAKE_COMMANDS_SCHEMA_VERSION,
+      wakeCommands
     },
     ...(account ? { account } : {}),
     state: String(row.state) as LarkAvatarState['state'],
@@ -286,11 +297,49 @@ export class LarkAvatarStore {
       SELECT message_id, chat_id, 0, CAST(strftime('%s', 'now') AS INTEGER) * 1000
       FROM avatar_inbox
     `);
+    this.migrateWakeCommandsIfNeeded();
     this.pruneInbox();
     this.pruneDrafts();
     this.pruneSeenMessages();
     this.pruneReactionTriggers();
     this.pruneCardSends();
+  }
+
+  /**
+   * 幂等、可重入的唤醒指令画像迁移（Issue #167）：
+   * - 仅当持久化 config 缺少 wakeCommandsVersion >= 1 或 wakeCommands 时执行条件更新；
+   * - 保留全部历史扁平字段作为全局默认，生成内置 `/ai` 与 `@我`（覆盖项留空），确保升级前后行为完全一致；
+   * - 使用 `WHERE id = ? AND updated_at = ?` 乐观锁避免多实例并发启动覆写新保存的配置。
+   */
+  migrateWakeCommandsIfNeeded(): { migrated: boolean } {
+    const run = this.sqlite.transaction((): { migrated: boolean } => {
+      const rows = this.sqlite.prepare('SELECT id, config, updated_at FROM avatar_state').all() as Array<{
+        id: string;
+        config: string;
+        updated_at: string;
+      }>;
+      let migrated = false;
+      for (const row of rows) {
+        const parsed = parseJson<Record<string, unknown>>(row.config, {});
+        if (!needsWakeCommandsMigration(parsed)) continue;
+        const fallbackPrefix = typeof parsed.triggerPrefix === 'string' && parsed.triggerPrefix.trim()
+          ? parsed.triggerPrefix.trim()
+          : '/ai';
+        const wakeCommands = normalizeWakeCommandsForRead(parsed.wakeCommands, fallbackPrefix);
+        const nextConfig = {
+          ...parsed,
+          triggerPrefix: extractPrimaryTriggerPrefix(wakeCommands, fallbackPrefix),
+          wakeCommandsVersion: WAKE_COMMANDS_SCHEMA_VERSION,
+          wakeCommands
+        };
+        const result = this.sqlite.prepare(
+          'UPDATE avatar_state SET config = ? WHERE id = ? AND updated_at = ?'
+        ).run(JSON.stringify(nextConfig), row.id, row.updated_at);
+        if (result.changes > 0) migrated = true;
+      }
+      return { migrated };
+    });
+    return run();
   }
 
   close() { this.sqlite.close(); }

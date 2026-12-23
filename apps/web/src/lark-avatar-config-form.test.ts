@@ -3,19 +3,30 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  BUILTIN_WAKE_COMMAND_MENTION_SELF_ID,
+  BUILTIN_WAKE_COMMAND_PREFIX_AI_ID,
   DEFAULT_LARK_AVATAR_REPLY_FORWARD_MODE,
   LARK_AVATAR_REACTION_ROUTE_OPTIONS,
   LARK_AVATAR_REPLY_FORWARD_OPTIONS,
   LARK_AVATAR_REPLY_FORWARD_SUMMARY,
   buildLarkAvatarAgentOptions,
+  clearWakeCommandOverrides,
+  countWakeCommandOverrides,
   describeLarkAvatarReplyForwardMode,
+  extractBuiltinWakeCommands,
+  formatWakeCommandEffectiveSummary,
+  formatWakeCommandTabLabel,
   getLarkAvatarReactionRouteOptions,
   getLarkAvatarReplyForwardOptions,
   getLarkAvatarReplyForwardSummary,
+  getLarkAvatarWakeSessionScopeOptions,
+  mergeWakeCommandsForSave,
   normalizeLarkAvatarReactionRoute,
   normalizeLarkAvatarReplyForwardMode,
   resolveFallbackAgentId,
-  resolveSaveAgentId
+  resolveSaveAgentId,
+  resolveWakeCommandEffectivePreview,
+  validateWakeCommandPrefixToken
 } from './lark-avatar-config-form';
 
 describe('lark avatar config form agent preservation', () => {
@@ -174,5 +185,112 @@ describe('lark avatar replyForwardMode options and hydration', () => {
     expect(pipelinePanelSource).not.toMatch(/<button[^>]*\btitle=/);
     expect(reactionPanelSource).not.toMatch(/<select\b/);
     expect(pipelinePanelSource).not.toMatch(/<select\b/);
+    // Issue #167: 分指令 Tab 入口存在且零原生控件
+    expect(panelSource).toContain('data-testid="avatar-wake-command-tabs"');
+    expect(panelSource).toContain('data-testid="wake-command-tab-prefix-ai"');
+    expect(panelSource).toContain('data-testid="wake-command-tab-mention-self"');
+    const editorSource = readFileSync(join(dir, 'LarkAvatarWakeCommandEditor.tsx'), 'utf8');
+    expect(editorSource).not.toMatch(/<select\b/);
+    expect(editorSource).not.toMatch(/<button[^>]*\btitle=/);
+  });
+});
+
+describe('lark avatar wake command tabs helpers (#167)', () => {
+  const baseDefaults = {
+    triggerPrefix: '/ai',
+    agentId: 'codex',
+    model: 'gpt-5.4',
+    reasoningEffort: 'high',
+    workspace: '/workspace/global',
+    agentTimeoutSeconds: 7200,
+    contextMessages: 10,
+    contextScope: 'anchor' as const,
+    messageRoute: 'avatar' as const,
+    replyMode: 'direct' as const,
+    replyInTopic: true,
+    replyForwardMode: 'final_only' as const,
+    replySignature: '—— 全局分身'
+  };
+
+  it('extracts /ai & @self built-ins while preserving pre-existing custom prefix commands across save', () => {
+    const extracted = extractBuiltinWakeCommands([
+      { id: BUILTIN_WAKE_COMMAND_PREFIX_AI_ID, kind: 'prefix', token: '/ai', enabled: true, messageRoute: 'main' },
+      { id: BUILTIN_WAKE_COMMAND_MENTION_SELF_ID, kind: 'mention', token: '@self', enabled: true, model: 'gpt-5-mini' },
+      { id: 'prefix-code', kind: 'prefix', token: '/code', enabled: true, contextMessages: 25 }
+    ], '/ai');
+
+    expect(extracted.prefixAi.messageRoute).toBe('main');
+    expect(extracted.mentionSelf.model).toBe('gpt-5-mini');
+    expect(extracted.customCommands).toEqual([
+      { id: 'prefix-code', kind: 'prefix', token: '/code', enabled: true, contextMessages: 25 }
+    ]);
+
+    const merged = mergeWakeCommandsForSave({
+      prefixAi: { ...extracted.prefixAi, contextMessages: 20 },
+      mentionSelf: extracted.mentionSelf,
+      customCommands: extracted.customCommands
+    });
+    expect(merged.map(c => c.id)).toEqual(['prefix-ai', 'mention-self', 'prefix-code']);
+    expect(merged[0]?.contextMessages).toBe(20);
+    expect(merged[2]?.token).toBe('/code');
+  });
+
+  it('counts and clears overrides cleanly and resolves cross-agent effective previews', () => {
+    const cmd = {
+      id: BUILTIN_WAKE_COMMAND_MENTION_SELF_ID,
+      kind: 'mention' as const,
+      token: '@self',
+      enabled: true,
+      agentId: 'claude',
+      contextMessages: 4,
+      replyMode: 'thread' as const,
+      replySignature: ''
+    };
+    expect(countWakeCommandOverrides(cmd)).toBe(4);
+    expect(resolveWakeCommandEffectivePreview(cmd, baseDefaults)).toMatchObject({
+      agentId: 'claude',
+      agentChanged: true,
+      model: '',
+      reasoningEffort: '',
+      contextMessages: 4,
+      replyMode: 'thread',
+      replySignature: ''
+    });
+
+    const cleared = clearWakeCommandOverrides(cmd);
+    expect(countWakeCommandOverrides(cleared)).toBe(0);
+    expect(resolveWakeCommandEffectivePreview(cleared, baseDefaults)).toMatchObject({
+      agentId: 'codex',
+      agentChanged: false,
+      model: 'gpt-5.4',
+      reasoningEffort: 'high',
+      contextMessages: 10,
+      replySignature: '—— 全局分身'
+    });
+  });
+
+  it('validates prefix token and keeps en-US labels completely free of CJK', () => {
+    const CJK_RE = /[\u4e00-\u9fff]/;
+    expect(validateWakeCommandPrefixToken('', [], 'en-US').ok).toBe(false);
+    expect(validateWakeCommandPrefixToken('/a b', [], 'en-US').ok).toBe(false);
+    expect(validateWakeCommandPrefixToken('@me', [], 'en-US').ok).toBe(false);
+    expect(validateWakeCommandPrefixToken('/ask', [{ id: 'prefix-ask', kind: 'prefix', token: '/ask', enabled: true }], 'en-US').ok).toBe(false);
+    expect(validateWakeCommandPrefixToken('/ai', [], 'en-US')).toEqual({ ok: true, value: '/ai' });
+
+    const enScopeOpts = getLarkAvatarWakeSessionScopeOptions('en-US');
+    expect(enScopeOpts.map(o => o.value)).toEqual(['inherit', 'chat', 'thread', 'message']);
+    for (const opt of enScopeOpts) {
+      expect(CJK_RE.test(`${opt.label} ${opt.hint}`)).toBe(false);
+    }
+
+    expect(formatWakeCommandTabLabel({ kind: 'mention', token: '@self' }, 'zh-CN')).toBe('@我');
+    expect(formatWakeCommandTabLabel({ kind: 'mention', token: '@self' }, 'en-US')).toBe('@Me');
+
+    const enSummary = formatWakeCommandEffectiveSummary(
+      { id: 'mention-self', kind: 'mention', token: '@self', enabled: true, sessionScope: 'thread', replyMode: 'thread' },
+      baseDefaults,
+      { agentName: 'Codex', locale: 'en-US' }
+    );
+    expect(CJK_RE.test(enSummary), `en-US summary leaked CJK: ${enSummary}`).toBe(false);
   });
 });

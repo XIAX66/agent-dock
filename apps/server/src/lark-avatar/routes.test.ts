@@ -1506,4 +1506,97 @@ describe('Lark avatar routes', () => {
       store.close();
     }
   });
+
+  it('persists per-command wakeCommands via PUT/GET /api/lark-avatar/config, validates input, and keeps legacy flat clients compatible (#167)', async () => {
+    const { app } = await buildApp(makeClient().client);
+
+    // 1. Save structured wakeCommands (/ai heavy main-session + @self lightweight thread + custom /ask)
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/lark-avatar/config',
+      payload: {
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        contextMessages: 10,
+        messageRoute: 'avatar',
+        replyForwardMode: 'final_only',
+        wakeCommands: [
+          {
+            id: 'prefix-ai',
+            kind: 'prefix',
+            token: '/ai',
+            enabled: true,
+            reasoningEffort: 'high',
+            contextMessages: 20,
+            messageRoute: 'main'
+          },
+          {
+            id: 'mention-self',
+            kind: 'mention',
+            token: '@self',
+            enabled: true,
+            agentId: 'claude',
+            model: 'claude-sonnet-4-6',
+            contextMessages: 4,
+            messageRoute: 'avatar',
+            sessionScope: 'thread',
+            replyMode: 'thread',
+            replySignature: ''
+          },
+          {
+            id: 'prefix-ask',
+            kind: 'prefix',
+            token: '/ask',
+            enabled: true,
+            contextMessages: 3
+          }
+        ]
+      }
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().config).toMatchObject({
+      triggerPrefix: '/ai',
+      wakeCommandsVersion: 1,
+      wakeCommands: [
+        { id: 'prefix-ai', kind: 'prefix', token: '/ai', enabled: true, reasoningEffort: 'high', contextMessages: 20, messageRoute: 'main' },
+        { id: 'mention-self', kind: 'mention', token: '@self', enabled: true, agentId: 'claude', model: 'claude-sonnet-4-6', contextMessages: 4, messageRoute: 'avatar', sessionScope: 'thread', replyMode: 'thread', replySignature: '' },
+        { id: 'prefix-ask', kind: 'prefix', token: '/ask', enabled: true, contextMessages: 3 }
+      ]
+    });
+
+    // 2. GET returns the exact persisted wakeCommands
+    const loaded = await app.inject({ method: 'GET', url: '/api/lark-avatar/config' });
+    expect(loaded.statusCode).toBe(200);
+    expect(loaded.json().config.wakeCommands).toHaveLength(3);
+
+    // 3. Legacy flat client update (only triggerPrefix + model, no wakeCommands) syncs prefix-ai.token without clobbering @self or /ask
+    const legacyPatch = await app.inject({
+      method: 'PUT',
+      url: '/api/lark-avatar/config',
+      payload: { triggerPrefix: '/go', model: 'gpt-5-mini' }
+    });
+    expect(legacyPatch.statusCode).toBe(200);
+    expect(legacyPatch.json().config).toMatchObject({
+      triggerPrefix: '/go',
+      model: 'gpt-5-mini',
+      wakeCommands: [
+        { id: 'prefix-ai', kind: 'prefix', token: '/go', enabled: true, reasoningEffort: 'high', contextMessages: 20, messageRoute: 'main' },
+        { id: 'mention-self', kind: 'mention', token: '@self', enabled: true, agentId: 'claude', model: 'claude-sonnet-4-6', contextMessages: 4, messageRoute: 'avatar', sessionScope: 'thread', replyMode: 'thread', replySignature: '' },
+        { id: 'prefix-ask', kind: 'prefix', token: '/ask', enabled: true, contextMessages: 3 }
+      ]
+    });
+
+    // 4. Invalid wakeCommands returns 400 INVALID_WAKE_COMMANDS
+    const invalid = await app.inject({
+      method: 'PUT',
+      url: '/api/lark-avatar/config',
+      payload: {
+        wakeCommands: [
+          { id: 'prefix-ai', kind: 'prefix', token: '@bad', enabled: true }
+        ]
+      }
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().error.code).toBe('INVALID_WAKE_COMMANDS');
+  });
 });
