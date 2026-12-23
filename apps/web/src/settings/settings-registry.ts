@@ -798,6 +798,17 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     keywords: ['换形象', '宠物形象', '精灵图', 'codex pets', 'zip', 'pet picker', 'sprite', 'huanxingxiang']
   },
   {
+    id: 'assistant-brand-logo-pet',
+    kind: 'field',
+    titleBi: ['侧栏左上角品牌 Logo 使用 Codex Pet', 'Sidebar Brand Logo Codex Pet'],
+    descriptionBi: ['让侧栏左上角品牌图标跟随当前激活的 Codex Pet 或指定自定义宠物，支持一键恢复官方小猫 Logo', 'Use your active or pinned Codex Pet for the top-left sidebar logo, with one-click restore to the official kitten mark'],
+    breadcrumbBi: ['主会话与托管策略 › 侧栏左上角 Logo', 'Main Session & Policies › Sidebar Brand Logo'],
+    category: 'automation',
+    section: 'assistant',
+    fieldAnchor: 'brand-logo-pet',
+    keywords: ['侧栏 logo', '左上角 logo', '品牌 logo', '品牌标识', 'codex pets', 'brand logo', 'sidebar logo', 'kitten mark', 'celanlogo', 'pinpai']
+  },
+  {
     id: 'assistant-adopt-rename',
     kind: 'field',
     titleBi: ['认领主会话、给小猫改名与切换托管会话', 'Adopt Main Session & Rename Companion'],

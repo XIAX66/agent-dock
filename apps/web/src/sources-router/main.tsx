@@ -68,7 +68,7 @@ function App() {
 
   return <div className="sr-app">
     <aside className="sr-sidebar">
-      <div className="sr-brand"><BrandLogo iconSize={24} wordmarkHeight={12}/></div>
+      <div className="sr-brand"><BrandLogo iconSize={24} wordmarkHeight={12} officialOnly/></div>
       <h1>{L("消息源与 Router", "Sources & Router")}</h1>
       <p className="sr-muted">{L("外部事件进入 Case，Router 判断并委派 Worker；所有内容按不可信数据处理。", "External events enter Cases for Router triage and Worker delegation; all inputs are treated as untrusted.")}</p>
       <nav>

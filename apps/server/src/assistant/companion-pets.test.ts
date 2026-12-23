@@ -1,9 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deflateRawSync } from 'node:zlib';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ACTIVE_COMPANION_PET_KEY, CompanionPetStore } from './companion-pets.js';
+import Fastify from 'fastify';
+import { createRepositories } from '@agent-dock/agent-dock-storage';
+import { ACTIVE_COMPANION_PET_KEY, BRAND_LOGO_PET_KEY, CompanionPetStore } from './companion-pets.js';
+import { registerAssistantRoutes } from './routes.js';
+import { AssistantService } from './service.js';
 
 const png = (width: number, height: number) => {
   const buffer = Buffer.alloc(33);
@@ -149,5 +153,155 @@ describe('CompanionPetStore', () => {
     expect(settings.values.has(ACTIVE_COMPANION_PET_KEY)).toBe(false);
     expect((await store.active()).id).toBe('builtin');
     expect(await store.list()).toEqual([]);
+  });
+
+  it('persists brand logo follow/pinned pet modes, follows active switches, and restores official default cleanly', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'agentdock-pets-'));
+    dirs.push(root);
+    const settings = new MemorySettings();
+    const store = new CompanionPetStore(root, settings);
+    await store.importZip(sampleZip('pixel-coder'));
+    await store.importZip(sampleZip('dimo'));
+
+    // Default uses official KittenMark (pet: null)
+    expect(await store.brandLogo()).toEqual({ mode: 'default', pet: null });
+
+    // Follow mode with built-in active resolves pet: null without losing the follow preference
+    expect(await store.setBrandLogo({ mode: 'follow' })).toEqual({ mode: 'follow', pet: null });
+    expect(JSON.parse(settings.values.get(BRAND_LOGO_PET_KEY)!)).toEqual({ mode: 'follow' });
+
+    // Activating a custom pet automatically surfaces in brandLogo()
+    await store.activate('pixel-coder');
+    expect(await store.brandLogo()).toMatchObject({
+      mode: 'follow',
+      pet: { id: 'pixel-coder', source: 'custom' },
+    });
+
+    // Switching active companion pet follows immediately
+    await store.activate('dimo');
+    expect(await store.brandLogo()).toMatchObject({
+      mode: 'follow',
+      pet: { id: 'dimo', source: 'custom' },
+    });
+
+    // Restoring built-in kitten falls back to official KittenMark while preserving follow mode
+    await store.activate(null);
+    expect(await store.brandLogo()).toEqual({ mode: 'follow', pet: null });
+
+    // Pinning a specific pet stays independent from active companion
+    expect(await store.setBrandLogo({ mode: 'pet', id: 'pixel-coder' })).toMatchObject({
+      mode: 'pet',
+      petId: 'pixel-coder',
+      pet: { id: 'pixel-coder', source: 'custom' },
+    });
+    await store.activate('dimo');
+    expect(await store.brandLogo()).toMatchObject({
+      mode: 'pet',
+      petId: 'pixel-coder',
+      pet: { id: 'pixel-coder', source: 'custom' },
+    });
+
+    // One-click restore deletes setting and returns default
+    expect(await store.setBrandLogo({ mode: 'default' })).toEqual({ mode: 'default', pet: null });
+    expect(settings.values.has(BRAND_LOGO_PET_KEY)).toBe(false);
+
+    // Rejects invalid / missing pet targets
+    await expect(store.setBrandLogo({ mode: 'pet', id: 'builtin' })).rejects.toThrow('请选择已导入的自定义形象');
+    await expect(store.setBrandLogo({ mode: 'pet', id: 'does-not-exist' })).rejects.toThrow('没有找到这个形象');
+    await expect(store.setBrandLogo({ mode: 'unknown' })).rejects.toThrow('侧栏 Logo 配置不合法');
+  });
+
+  it('auto-heals brand logo preference to official default when the pinned pet is removed, missing on disk, or corrupted', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'agentdock-pets-'));
+    dirs.push(root);
+    const settings = new MemorySettings();
+    const store = new CompanionPetStore(root, settings);
+    await store.importZip(sampleZip('pixel-coder'));
+    await store.importZip(sampleZip('dimo'));
+
+    // Removing the pinned pet clears BRAND_LOGO_PET_KEY
+    await store.setBrandLogo({ mode: 'pet', id: 'pixel-coder' });
+    expect(await store.remove('pixel-coder')).toBe(true);
+    expect(settings.values.has(BRAND_LOGO_PET_KEY)).toBe(false);
+    expect(await store.brandLogo()).toEqual({ mode: 'default', pet: null });
+
+    // Removing the pet folder externally also auto-heals on read
+    await store.setBrandLogo({ mode: 'pet', id: 'dimo' });
+    rmSync(join(root, 'dimo'), { recursive: true, force: true });
+    expect(await store.brandLogo()).toEqual({ mode: 'default', pet: null });
+    expect(settings.values.has(BRAND_LOGO_PET_KEY)).toBe(false);
+
+    // Corrupted JSON auto-heals cleanly
+    settings.setSetting(BRAND_LOGO_PET_KEY, '{bad-json');
+    expect(await store.brandLogo()).toEqual({ mode: 'default', pet: null });
+    expect(settings.values.has(BRAND_LOGO_PET_KEY)).toBe(false);
+  });
+
+  it('exposes brandLogo via assistant HTTP routes and invalidates cached state on activate/update/remove', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'agentdock-pets-http-'));
+    dirs.push(root);
+    const repos = createRepositories(':memory:');
+    const runtime = {
+      onStatus: () => () => undefined,
+      start: vi.fn(),
+      sendPrompt: vi.fn(),
+      cancel: vi.fn(),
+      status: vi.fn(),
+      listAgents: vi.fn(async () => [])
+    } as never;
+    const service = new AssistantService({ repos, runtime, databaseUrl: ':memory:', companionPetsRoot: root });
+    const app = Fastify();
+    app.addContentTypeParser('application/zip', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+    registerAssistantRoutes(app, service);
+    try {
+      await service.importCompanionPet(sampleZip('pixel-coder'));
+      await service.importCompanionPet(sampleZip('dimo'));
+
+      // Initial state: official default
+      const initialState = (await app.inject({ method: 'GET', url: '/api/assistant/state' })).json();
+      expect(initialState.brandLogo).toEqual({ mode: 'default', pet: null });
+
+      // Enable follow mode and activate pixel-coder -> /state immediately reflects pixel-coder
+      const followRes = await app.inject({
+        method: 'PUT',
+        url: '/api/assistant/companion/pets/brand-logo',
+        payload: { mode: 'follow' }
+      });
+      expect(followRes.statusCode).toBe(200);
+      expect(followRes.json().brandLogo).toEqual({ mode: 'follow', pet: null });
+
+      const actRes = await app.inject({
+        method: 'PUT',
+        url: '/api/assistant/companion/pets/active',
+        payload: { id: 'pixel-coder' }
+      });
+      expect(actRes.statusCode).toBe(200);
+      expect(actRes.json().brandLogo).toMatchObject({ mode: 'follow', pet: { id: 'pixel-coder' } });
+      expect((await app.inject({ method: 'GET', url: '/api/assistant/state' })).json().brandLogo).toMatchObject({
+        mode: 'follow',
+        pet: { id: 'pixel-coder' }
+      });
+
+      // Pin dimo -> stays dimo independently, then deleting dimo resets to official default
+      const pinRes = await app.inject({
+        method: 'PUT',
+        url: '/api/assistant/companion/pets/brand-logo',
+        payload: { mode: 'pet', id: 'dimo' }
+      });
+      expect(pinRes.statusCode).toBe(200);
+      expect(pinRes.json().brandLogo).toMatchObject({ mode: 'pet', petId: 'dimo', pet: { id: 'dimo' } });
+
+      const delRes = await app.inject({ method: 'DELETE', url: '/api/assistant/companion/pets/dimo' });
+      expect(delRes.statusCode).toBe(200);
+      expect(delRes.json().brandLogo).toEqual({ mode: 'default', pet: null });
+      expect((await app.inject({ method: 'GET', url: '/api/assistant/state' })).json().brandLogo).toEqual({
+        mode: 'default',
+        pet: null
+      });
+    } finally {
+      await app.close();
+      await service.close();
+      repos.close();
+    }
   });
 });

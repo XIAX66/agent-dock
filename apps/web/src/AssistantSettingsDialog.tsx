@@ -87,7 +87,9 @@ export function AssistantSettingsDialog({ onClose, onOpenMain, onAdopt, onOpenSe
         <button type="button" onClick={onAdopt} className="inline-flex h-11 w-full shrink-0 items-center justify-center gap-1.5 rounded-full bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-700 sm:h-9 sm:w-auto"><PawPrint size={14}/>{L("去认领", "Adopt")}</button>
       </div>}
 
-      {info.adopted && main && <div data-settings-field="companion-pet-picker" className="scroll-mt-4"><CompanionPetPicker activeFallback={info.pet}/></div>}
+      <div data-settings-field="companion-pet-picker" className="scroll-mt-4">
+        <CompanionPetPicker activeFallback={info.pet} brandLogoFallback={info.brandLogo}/>
+      </div>
 
       {info.adopted && main && <CatProfile
         onOpenSession={id => onOpenSession?.(id)}

@@ -121,7 +121,7 @@ import {
 } from './pending-interaction.js';
 import {
   taskDisplayTitle,
-  type AssistantSignal, type AssistantSignalKind, type AssistantTask, type CompanionPet, type CompanionProfile, type DraftRecord,
+  type AssistantSignal, type AssistantSignalKind, type AssistantTask, type BrandLogoPetConfig, type CompanionPet, type CompanionProfile, type DraftRecord,
   type NotifyInput, type TaskCheck, type TaskReviewRecord, type WatchRecord
 } from './types.js';
 import {
@@ -459,6 +459,8 @@ export class AssistantService {
   private readonly companionPets: CompanionPetStore;
   private activePetValue?: CompanionPet;
   private activePetLoaded = false;
+  private brandLogoPetValue?: BrandLogoPetConfig;
+  private brandLogoPetLoaded = false;
   private unsubscribe?: () => void;
   private unsubscribeRemoteStatus?: () => void;
   private unsubscribeRemoteReport?: () => void;
@@ -1057,28 +1059,52 @@ export class AssistantService {
     return this.activePetValue!;
   }
 
-  /** 设置页用：内置小猫 + 已导入的自定义形象，以及当前选中项。 */
-  async listCompanionPets(): Promise<{ active: CompanionPet; pets: CompanionPet[] }> {
-    const active = await this.getCompanionPet();
-    const custom = await this.companionPets.list();
-    return { active, pets: [BUILTIN_COMPANION_PET, ...custom] };
+  /** 侧栏左上角品牌 Logo 配置。默认使用官方 KittenMark；未启用或素材缺失时 pet 为 null。 */
+  async getBrandLogoPet(): Promise<BrandLogoPetConfig> {
+    if (!this.brandLogoPetLoaded) {
+      this.brandLogoPetValue = await this.companionPets.brandLogo(await this.getCompanionPet());
+      this.brandLogoPetLoaded = true;
+    }
+    return this.brandLogoPetValue!;
   }
 
-  async importCompanionPet(buffer: Buffer, originalFilename?: string): Promise<{ active: CompanionPet; pet: CompanionPet; warnings: string[] }> {
+  /** 设置页用：内置小猫 + 已导入的自定义形象，以及当前选中项与侧栏 Logo 偏好。 */
+  async listCompanionPets(): Promise<{ active: CompanionPet; pets: CompanionPet[]; brandLogo: BrandLogoPetConfig }> {
+    const active = await this.getCompanionPet();
+    const brandLogo = await this.getBrandLogoPet();
+    const custom = await this.companionPets.list();
+    return { active, pets: [BUILTIN_COMPANION_PET, ...custom], brandLogo };
+  }
+
+  async importCompanionPet(buffer: Buffer, originalFilename?: string): Promise<{ active: CompanionPet; pet: CompanionPet; warnings: string[]; brandLogo: BrandLogoPetConfig }> {
     const result = await this.companionPets.importZip(buffer, originalFilename);
     this.activePetLoaded = false;
-    return { active: await this.getCompanionPet(), pet: result.pet, warnings: result.warnings };
+    this.brandLogoPetLoaded = false;
+    return {
+      active: await this.getCompanionPet(),
+      pet: result.pet,
+      warnings: result.warnings,
+      brandLogo: await this.getBrandLogoPet(),
+    };
   }
 
-  async activateCompanionPet(id?: string | null): Promise<{ active: CompanionPet; pets: CompanionPet[] }> {
+  async activateCompanionPet(id?: string | null): Promise<{ active: CompanionPet; pets: CompanionPet[]; brandLogo: BrandLogoPetConfig }> {
     await this.companionPets.activate(id);
     this.activePetLoaded = false;
+    this.brandLogoPetLoaded = false;
     return this.listCompanionPets();
   }
 
-  async removeCompanionPet(id: string): Promise<{ active: CompanionPet; pets: CompanionPet[]; removed: boolean }> {
+  async setBrandLogoPet(input?: { mode?: string | null; id?: string | null }): Promise<{ active: CompanionPet; pets: CompanionPet[]; brandLogo: BrandLogoPetConfig }> {
+    await this.companionPets.setBrandLogo(input);
+    this.brandLogoPetLoaded = false;
+    return this.listCompanionPets();
+  }
+
+  async removeCompanionPet(id: string): Promise<{ active: CompanionPet; pets: CompanionPet[]; brandLogo: BrandLogoPetConfig; removed: boolean }> {
     const removed = await this.companionPets.remove(id);
     this.activePetLoaded = false;
+    this.brandLogoPetLoaded = false;
     const state = await this.listCompanionPets();
     return { ...state, removed };
   }

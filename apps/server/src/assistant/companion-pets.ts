@@ -2,10 +2,11 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promise
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import type { CompanionPet } from './types.js';
+import type { BrandLogoPetConfig, CompanionPet } from './types.js';
 import { CodexPetPackageError, parseCodexPetPackage, type CodexPetPackage } from './codex-pet-package.js';
 
 export const ACTIVE_COMPANION_PET_KEY = 'assistant.companion.pet';
+export const BRAND_LOGO_PET_KEY = 'assistant.companion.brand_logo_pet';
 export const BUILTIN_COMPANION_PET_ID = 'builtin';
 
 export type CompanionSettingStore = {
@@ -39,6 +40,11 @@ export const BUILTIN_COMPANION_PET: CompanionPet = {
   columns: 8,
   rows: 9,
   frameCounts: [6, 8, 8, 4, 5, 8, 6, 6, 6],
+};
+
+export const DEFAULT_BRAND_LOGO_PET: BrandLogoPetConfig = {
+  mode: 'default',
+  pet: null,
 };
 
 export type CompanionPetImport = {
@@ -120,6 +126,81 @@ export class CompanionPetStore {
     return toPet(meta);
   }
 
+  /**
+   * 侧栏左上角品牌 Logo 配置。默认使用官方 KittenMark；
+   * - mode='follow'：跟随当前激活的自定义 Codex Pet（若当前是内置小猫则回退官方 KittenMark）；
+   * - mode='pet'：固定使用某只已导入的自定义 Codex Pet（素材丢失时自动清理并回退官方 KittenMark）。
+   */
+  async brandLogo(activePet?: CompanionPet): Promise<BrandLogoPetConfig> {
+    const raw = this.settings.getSetting(BRAND_LOGO_PET_KEY);
+    if (!raw) return DEFAULT_BRAND_LOGO_PET;
+    let parsed: { mode?: unknown; id?: unknown };
+    try {
+      parsed = JSON.parse(raw) as { mode?: unknown; id?: unknown };
+    } catch {
+      this.settings.deleteSetting(BRAND_LOGO_PET_KEY);
+      return DEFAULT_BRAND_LOGO_PET;
+    }
+    if (!parsed || typeof parsed !== 'object') {
+      this.settings.deleteSetting(BRAND_LOGO_PET_KEY);
+      return DEFAULT_BRAND_LOGO_PET;
+    }
+    if (parsed.mode === 'follow') {
+      const active = activePet ?? await this.active();
+      return {
+        mode: 'follow',
+        pet: active.source === 'custom' && active.spriteUrl ? active : null,
+      };
+    }
+    if (parsed.mode === 'pet') {
+      const id = typeof parsed.id === 'string' ? parsed.id.trim() : '';
+      if (!id || id === BUILTIN_COMPANION_PET_ID) {
+        this.settings.deleteSetting(BRAND_LOGO_PET_KEY);
+        return DEFAULT_BRAND_LOGO_PET;
+      }
+      const meta = await this.readMeta(id).catch(() => undefined);
+      if (!meta) {
+        // 指定宠物目录被删掉或损坏：自动清理偏好，平滑回退官方 KittenMark。
+        this.settings.deleteSetting(BRAND_LOGO_PET_KEY);
+        return DEFAULT_BRAND_LOGO_PET;
+      }
+      return {
+        mode: 'pet',
+        petId: id,
+        pet: toPet(meta),
+      };
+    }
+    return DEFAULT_BRAND_LOGO_PET;
+  }
+
+  async setBrandLogo(input?: { mode?: string | null; id?: string | null }): Promise<BrandLogoPetConfig> {
+    const rawMode = typeof input?.mode === 'string' ? input.mode.trim() : undefined;
+    const rawId = typeof input?.id === 'string' ? input.id.trim() : undefined;
+
+    if (rawMode === 'default' || (!rawMode && (!rawId || rawId === BUILTIN_COMPANION_PET_ID))) {
+      this.settings.deleteSetting(BRAND_LOGO_PET_KEY);
+      return DEFAULT_BRAND_LOGO_PET;
+    }
+    if (rawMode === 'follow' || (!rawMode && rawId === 'active')) {
+      this.settings.setSetting(BRAND_LOGO_PET_KEY, JSON.stringify({ mode: 'follow' }));
+      return this.brandLogo();
+    }
+    if (rawMode === 'pet' || (!rawMode && rawId)) {
+      if (!rawId || rawId === BUILTIN_COMPANION_PET_ID) {
+        throw new CodexPetPackageError('请选择已导入的自定义形象');
+      }
+      const meta = await this.readMeta(rawId);
+      if (!meta) throw new CodexPetPackageError('没有找到这个形象');
+      this.settings.setSetting(BRAND_LOGO_PET_KEY, JSON.stringify({ mode: 'pet', id: rawId }));
+      return {
+        mode: 'pet',
+        petId: rawId,
+        pet: toPet(meta),
+      };
+    }
+    throw new CodexPetPackageError('侧栏 Logo 配置不合法');
+  }
+
   async importZip(buffer: Buffer, originalFilename?: string): Promise<CompanionPetImport> {
     if (!Buffer.isBuffer(buffer) || !buffer.length) throw new CodexPetPackageError('上传内容为空');
     const parsed = parseCodexPetPackage(buffer);
@@ -189,6 +270,13 @@ export class CompanionPetStore {
         const parsed = JSON.parse(active) as { id?: string };
         if (parsed.id === id) this.settings.deleteSetting(ACTIVE_COMPANION_PET_KEY);
       } catch { this.settings.deleteSetting(ACTIVE_COMPANION_PET_KEY); }
+    }
+    const brandLogo = this.settings.getSetting(BRAND_LOGO_PET_KEY);
+    if (brandLogo) {
+      try {
+        const parsed = JSON.parse(brandLogo) as { mode?: string; id?: string };
+        if (parsed.mode === 'pet' && parsed.id === id) this.settings.deleteSetting(BRAND_LOGO_PET_KEY);
+      } catch { this.settings.deleteSetting(BRAND_LOGO_PET_KEY); }
     }
     return exists;
   }

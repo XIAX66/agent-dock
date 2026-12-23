@@ -212,6 +212,17 @@ export interface CompanionPet {
   importedAt?: string;
 }
 
+export type BrandLogoPetMode = 'default' | 'follow' | 'pet';
+
+/** 侧栏左上角品牌 Logo 图形偏好：官方 KittenMark（默认）、跟随当前伴侣形象、或指定某只已导入的 Codex Pet。 */
+export interface BrandLogoPetConfig {
+  mode: BrandLogoPetMode;
+  /** 仅在 mode === 'pet' 时存在。 */
+  petId?: string;
+  /** 解析后用于侧栏左上角渲染的自定义宠物；未启用、当前为内置小猫或素材不存在时为 null（回退官方 KittenMark）。 */
+  pet: CompanionPet | null;
+}
+
 export interface NotifyInput {
   text: string;
   ask?: boolean;

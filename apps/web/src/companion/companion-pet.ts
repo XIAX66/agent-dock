@@ -1,5 +1,6 @@
+import { useSyncExternalStore } from 'react';
 import { create } from 'zustand';
-import type { AssistantCompanionPet } from '../api';
+import type { AssistantBrandLogoPet, AssistantCompanionPet } from '../api';
 import type { KittenMood } from './kitten-moods';
 
 /** 内置小猫也是同一套数据结构，页面上不用为两种来源写两套分支。 */
@@ -148,9 +149,16 @@ export function petViewportSizing(cellWidth?: number, cellHeight?: number, conta
     : { width: 'auto', height: '100%', aspectRatio: `${cellWidth} / ${cellHeight}` };
 }
 
+export const DEFAULT_BRAND_LOGO_PET: AssistantBrandLogoPet = {
+  mode: 'default',
+  pet: null,
+};
+
 type CompanionPetStore = {
   active: AssistantCompanionPet;
+  brandLogo: AssistantBrandLogoPet;
   setActive(pet?: AssistantCompanionPet | null): void;
+  setBrandLogo(brandLogo?: AssistantBrandLogoPet | null): void;
 };
 
 const samePet = (a: AssistantCompanionPet, b: AssistantCompanionPet) =>
@@ -165,12 +173,43 @@ const samePet = (a: AssistantCompanionPet, b: AssistantCompanionPet) =>
   && a.frameCounts.length === b.frameCounts.length
   && a.frameCounts.every((count, index) => count === b.frameCounts[index]);
 
+export function normalizeBrandLogoPet(value?: AssistantBrandLogoPet | null): AssistantBrandLogoPet {
+  if (!value || typeof value !== 'object') return DEFAULT_BRAND_LOGO_PET;
+  const customPet = value.pet?.source === 'custom' && value.pet.spriteUrl ? value.pet : null;
+  if (value.mode === 'follow') {
+    return { mode: 'follow', pet: customPet };
+  }
+  if (value.mode === 'pet') {
+    const petId = typeof value.petId === 'string' && value.petId.trim() ? value.petId.trim() : customPet?.id;
+    if (!customPet || !petId) return DEFAULT_BRAND_LOGO_PET;
+    return { mode: 'pet', petId, pet: customPet };
+  }
+  return DEFAULT_BRAND_LOGO_PET;
+}
+
+const sameBrandLogo = (a: AssistantBrandLogoPet, b: AssistantBrandLogoPet) =>
+  a.mode === b.mode
+  && a.petId === b.petId
+  && (a.pet === b.pet || Boolean(a.pet && b.pet && samePet(a.pet, b.pet)));
+
 export const useCompanionPetStore = create<CompanionPetStore>(set => ({
   active: BUILTIN_COMPANION_PET,
+  brandLogo: DEFAULT_BRAND_LOGO_PET,
   setActive: pet => {
     const next = pet?.source === 'custom' && pet.spriteUrl ? pet : BUILTIN_COMPANION_PET;
     set(state => samePet(state.active, next) ? state : { active: next });
   },
+  setBrandLogo: brandLogo => {
+    const next = normalizeBrandLogoPet(brandLogo);
+    set(state => sameBrandLogo(state.brandLogo, next) ? state : { brandLogo: next });
+  },
 }));
 
+const getBrandLogoConfigSnapshot = () => useCompanionPetStore.getState().brandLogo;
+const getBrandLogoPetSnapshot = () => useCompanionPetStore.getState().brandLogo.pet;
+
 export const useActiveCompanionPet = () => useCompanionPetStore(store => store.active);
+export const useBrandLogoConfig = () =>
+  useSyncExternalStore(useCompanionPetStore.subscribe, getBrandLogoConfigSnapshot, getBrandLogoConfigSnapshot);
+export const useBrandLogoPet = () =>
+  useSyncExternalStore(useCompanionPetStore.subscribe, getBrandLogoPetSnapshot, getBrandLogoPetSnapshot);

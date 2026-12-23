@@ -88,6 +88,8 @@ html[data-theme="dark"] .ui-cat-blush { fill: rgb(244 114 182 / .3); }
   transition: transform .12s linear;
 }
 .ui-kitten-face .ui-cat-pet-sprite { align-items: center; }
+/* 侧栏品牌 Logo 使用透明底像素精灵：去掉内置头像的圆角裁切，保持像素轮廓完整锐利。 */
+.ui-brand-pet-mark .ui-cat-sprite-box { border-radius: 0; }
 .ui-cat-typing .ui-cat-pet-sprite { transform: translateY(3%) rotate(0deg); }
 .ui-cat-pet-viewport {
   position: relative;
