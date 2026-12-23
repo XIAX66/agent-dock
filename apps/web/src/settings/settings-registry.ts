@@ -1234,6 +1234,17 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     keywords: ['飞书', '替身', '分身', '个人飞书', '扫码登录', '私聊', '草稿', 'feishu', 'tishen', 'feishutishen', 'fenshen', 'feishufenshen', 'siliao', 'caogao', 'fs', 'ts', 'fsts', 'avatar', 'lark', 'personal']
   },
   {
+    id: 'avatar-wake-commands',
+    kind: 'field',
+    titleBi: ['飞书分身唤醒指令分 Tab 配置（/ai 与 @我 独立设置）', 'Lark Avatar Wake Command Tabs (/ai & @Me Profiles)'],
+    descriptionBi: ['按唤醒指令（/ai、@我）分别配置 Agent、模型、推理强度、上下文、会话路由与回复方式', 'Configure separate Agent, model, effort, context, routing, and reply settings per wake command (/ai, @Me)'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 唤醒指令', 'Lark Avatar › Settings › Wake Commands'],
+    category: 'lark-avatar',
+    subTab: 'settings',
+    fieldAnchor: 'avatar-wake-commands',
+    keywords: ['唤醒指令', '分指令', '按指令', '指令tab', '/ai', '@我', '@自己', 'huanxingzhiling', 'fenzhiling', 'wakeCommands', 'wake command', 'trigger tabs', 'mention']
+  },
+  {
     id: 'avatar-listening-scope',
     kind: 'field',
     titleBi: ['飞书分身收消息范围与发送人白名单', 'Lark Avatar Listening Chats & Sender Allowlist'],

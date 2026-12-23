@@ -4,7 +4,7 @@ import { LarkAvatarService, type LarkReactionPort } from './service.js';
 import { LarkAvatarResolutionError, larkAvatarResolutionHttpStatus, type LarkChatMatchMode } from './id-resolution.js';
 import { LarkAvatarCardError, type LarkAvatarCardBridge } from './card.js';
 import { LarkAvatarMediaError } from './media.js';
-import type { LarkAvatarReplyForwardMode, LarkRegionName } from './types.js';
+import type { LarkAvatarReplyForwardMode, LarkAvatarWakeCommand, LarkRegionName } from './types.js';
 import type {
   LarkReactionMultiBotMode,
   LarkReactionRoute,
@@ -115,7 +115,7 @@ export function registerLarkAvatarRoutes(app: FastifyInstance, service: LarkAvat
   app.get('/api/lark-avatar/status', async () => service.status());
   app.get('/api/lark-avatar/config', async () => service.publicState() ?? null);
   app.get('/api/lark-avatar/chats', async () => service.availableChats());
-  app.put<{ Body: { region?: LarkRegionName; triggerPrefix?: string; contextMessages?: number; contextScope?: 'anchor' | 'chat'; replyInTopic?: boolean; replyMode?: 'direct' | 'quote' | 'thread'; replyForwardMode?: LarkAvatarReplyForwardMode; emojiReactions?: boolean; messageRoute?: 'avatar' | 'main'; reactionTriggerEnabled?: boolean; reactionTriggerEmoji?: string; reactionTriggerEmojis?: string[]; reactionTriggerRoute?: LarkReactionRoute; reactionTriggerIgnoreBots?: boolean; reactionTriggerBotAppId?: string; reactionTriggerBotAppIds?: string[]; reactionTriggerTargetScope?: LarkReactionTargetScope; reactionTriggerDirected?: boolean; reactionTriggerMultiBotMode?: LarkReactionMultiBotMode; reactionSessionScope?: LarkReactionSessionScope; reactionReplyEnabled?: boolean; reactionReplyMode?: 'reply' | 'thread'; replySignature?: string; agentTimeoutSeconds?: number; listening?: boolean; listenChats?: string[]; inboxMaxItems?: number; inboxCleanupWarnThreshold?: number; allowedSenders?: string[]; agentId?: string; model?: string; reasoningEffort?: string; workspace?: string } }>('/api/lark-avatar/config', async (request, reply) => {
+  app.put<{ Body: { region?: LarkRegionName; triggerPrefix?: string; contextMessages?: number; contextScope?: 'anchor' | 'chat'; replyInTopic?: boolean; replyMode?: 'direct' | 'quote' | 'thread'; replyForwardMode?: LarkAvatarReplyForwardMode; emojiReactions?: boolean; messageRoute?: 'avatar' | 'main'; reactionTriggerEnabled?: boolean; reactionTriggerEmoji?: string; reactionTriggerEmojis?: string[]; reactionTriggerRoute?: LarkReactionRoute; reactionTriggerIgnoreBots?: boolean; reactionTriggerBotAppId?: string; reactionTriggerBotAppIds?: string[]; reactionTriggerTargetScope?: LarkReactionTargetScope; reactionTriggerDirected?: boolean; reactionTriggerMultiBotMode?: LarkReactionMultiBotMode; reactionSessionScope?: LarkReactionSessionScope; reactionReplyEnabled?: boolean; reactionReplyMode?: 'reply' | 'thread'; replySignature?: string; agentTimeoutSeconds?: number; listening?: boolean; listenChats?: string[]; inboxMaxItems?: number; inboxCleanupWarnThreshold?: number; allowedSenders?: string[]; agentId?: string; model?: string; reasoningEffort?: string; workspace?: string; wakeCommands?: LarkAvatarWakeCommand[] } }>('/api/lark-avatar/config', async (request, reply) => {
     try { return await service.saveConfig(request.body ?? {}); }
     catch (error) { return handleError(reply, error); }
   });

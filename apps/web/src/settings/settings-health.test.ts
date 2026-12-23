@@ -533,4 +533,38 @@ describe('evaluateSettingsHealth (CHK-01 ~ CHK-08)', () => {
       }
     }
   });
+
+  it('CHK-03 detects main-session dependency when an enabled wake command overrides messageRoute=main (#167)', () => {
+    const overriddenMain = evaluateSettingsHealth({
+      agents: [makeAgent()],
+      larkConfig: { bots: [], listeningDisabled: false },
+      larkAvatarConfig: makeAvatarConfig({
+        messageRoute: 'avatar',
+        wakeCommands: [
+          { id: 'prefix-ai', kind: 'prefix', token: '/ai', enabled: true, messageRoute: 'main' },
+          { id: 'mention-self', kind: 'mention', token: '@self', enabled: true, messageRoute: 'avatar' }
+        ]
+      }),
+      mainSessionId: null,
+      llm: { configured: true },
+      locale: 'en-US'
+    });
+    expect(overriddenMain.blockers.find(b => b.id === 'CHK-03')).toBeDefined();
+
+    const disabledMain = evaluateSettingsHealth({
+      agents: [makeAgent()],
+      larkConfig: { bots: [], listeningDisabled: false },
+      larkAvatarConfig: makeAvatarConfig({
+        messageRoute: 'avatar',
+        wakeCommands: [
+          { id: 'prefix-ai', kind: 'prefix', token: '/ai', enabled: false, messageRoute: 'main' },
+          { id: 'mention-self', kind: 'mention', token: '@self', enabled: true, messageRoute: 'avatar' }
+        ]
+      }),
+      mainSessionId: null,
+      llm: { configured: true },
+      locale: 'en-US'
+    });
+    expect(disabledMain.blockers.find(b => b.id === 'CHK-03')).toBeUndefined();
+  });
 });

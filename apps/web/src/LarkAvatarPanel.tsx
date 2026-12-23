@@ -5,7 +5,7 @@ import { Button, Switch } from 'antd';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   AlertTriangle, ArrowLeft, Bot, Check, CheckCircle2, ChevronRight, CircleAlert, Cpu, Database, FolderOpen, Hash, LoaderCircle, MessageCircle,
-  Pause, Play, RefreshCw, Search, Send, Settings2, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, Users, Wifi, X
+  Pause, Play, RefreshCw, Search, Send, Settings2, SlidersHorizontal, Sparkles, Trash2, Users, Wifi, X
 } from 'lucide-react';
 import type { Locale } from '@agent-dock/agent-dock-shared';
 import { CompactSelect } from './CompactSelect';
@@ -19,14 +19,23 @@ import { useCompanion } from './companion/useCompanion';
 import {
   DEFAULT_LARK_AVATAR_REPLY_FORWARD_MODE,
   buildLarkAvatarAgentOptions,
+  countWakeCommandOverrides,
+  defaultBuiltinWakeCommands,
   describeLarkAvatarReplyForwardMode,
+  extractBuiltinWakeCommands,
+  formatWakeCommandTabLabel,
   getLarkAvatarReplyForwardOptions,
   getLarkAvatarReplyForwardSummary,
+  mergeWakeCommandsForSave,
   normalizeLarkAvatarReactionBotAppIds,
   normalizeLarkAvatarReplyForwardMode,
   resolveFallbackAgentId,
-  resolveSaveAgentId
+  resolveSaveAgentId,
+  validateWakeCommandPrefixToken,
+  type LarkAvatarSettingsSubTab,
+  type LarkAvatarWakeGlobalDefaults
 } from './lark-avatar-config-form';
+import { LarkAvatarWakeCommandEditor } from './LarkAvatarWakeCommandEditor';
 import {
   DEFAULT_INBOX_CLEANUP_WARN_THRESHOLD,
   DEFAULT_INBOX_MAX_ITEMS,
@@ -49,7 +58,8 @@ import {
   type LarkAvatarLoginSnapshot,
   type LarkAvatarRegion,
   type LarkAvatarReplyForwardMode,
-  type LarkAvatarStatus
+  type LarkAvatarStatus,
+  type LarkAvatarWakeCommand
 } from './api';
 import { bi, useBi, useLocale } from './i18n';
 import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
@@ -448,11 +458,15 @@ export function LarkAvatarPanel() {
   const inbox = useQuery({ queryKey: ['lark-avatar-inbox'], queryFn: () => api.larkAvatarInbox(), refetchInterval: 5_000, enabled: sessionReady });
   const drafts = useQuery({ queryKey: ['lark-avatar-drafts'], queryFn: () => api.larkAvatarDrafts(), refetchInterval: 5_000, enabled: sessionReady });
   const [tab, setTab] = useState<Tab>('overview');
+  const [settingsSubTab, setSettingsSubTab] = useState<LarkAvatarSettingsSubTab>('general');
   const [mobileChatView, setMobileChatView] = useState<'list' | 'detail'>('list');
   const [showConnect, setShowConnect] = useState(false);
   const [region, setRegion] = useState<LarkAvatarRegion>('feishu');
   const [cookie, setCookie] = useState('');
   const [triggerPrefix, setTriggerPrefix] = useState('/ai');
+  const [prefixAiCmd, setPrefixAiCmd] = useState<LarkAvatarWakeCommand>(() => defaultBuiltinWakeCommands('/ai').prefixAi);
+  const [mentionSelfCmd, setMentionSelfCmd] = useState<LarkAvatarWakeCommand>(() => defaultBuiltinWakeCommands('/ai').mentionSelf);
+  const [customWakeCommands, setCustomWakeCommands] = useState<LarkAvatarWakeCommand[]>([]);
   const [contextMessages, setContextMessages] = useState(10);
   const [contextScope, setContextScope] = useState<'anchor' | 'chat'>('anchor');
   const [replyInTopic, setReplyInTopic] = useState(true);
@@ -495,6 +509,11 @@ export function LarkAvatarPanel() {
 
   // BUG-02：脏状态快照与远端更新提示
   const [baselineSnapshot, setBaselineSnapshot] = useState<string | null>(null);
+  const [baselineSubSnapshots, setBaselineSubSnapshots] = useState<{
+    general: string;
+    prefixAi: string;
+    mentionSelf: string;
+  } | null>(null);
   const [remoteConfigStale, setRemoteConfigStale] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string>();
   const forceNextHydrateRef = useRef(false);
@@ -538,7 +557,40 @@ export function LarkAvatarPanel() {
     model: string;
     reasoningEffort: string;
     workspace: string;
+    prefixAiCmd: LarkAvatarWakeCommand;
+    mentionSelfCmd: LarkAvatarWakeCommand;
   }) => JSON.stringify(s), []);
+
+  const serializeGeneralSection = useCallback((s: {
+    region: LarkAvatarRegion;
+    contextMessages: number;
+    contextScope: 'anchor' | 'chat';
+    replyInTopic: boolean;
+    replyMode: 'direct' | 'quote' | 'thread';
+    replyForwardMode: LarkAvatarReplyForwardMode;
+    emojiReactions: boolean;
+    messageRoute: 'avatar' | 'main';
+    replySignature: string;
+    agentTimeoutSeconds: number;
+    listenMode: 'all' | 'selected';
+    listenChatsKey: string;
+    inboxMaxItemsInput: string;
+    inboxCleanupWarnThresholdInput: string;
+    agentId: string;
+    model: string;
+    reasoningEffort: string;
+    workspace: string;
+  }) => JSON.stringify(s), []);
+
+  const handlePrefixAiChange = useCallback((next: LarkAvatarWakeCommand) => {
+    setPrefixAiCmd(next);
+    setTriggerPrefix(next.token);
+  }, []);
+
+  const handleFlatTriggerPrefixChange = useCallback((nextToken: string) => {
+    setTriggerPrefix(nextToken);
+    setPrefixAiCmd(prev => ({ ...prev, token: nextToken }));
+  }, []);
 
   const hydrateFromRemoteConfig = useCallback((record: LarkAvatarConfigRecord) => {
     const cfg = record.config;
@@ -554,9 +606,15 @@ export function LarkAvatarPanel() {
       configPending: false,
       agents: agents.data
     }) || cfg.agentId;
+    const extracted = extractBuiltinWakeCommands(cfg.wakeCommands, cfg.triggerPrefix);
+    const nextTriggerPrefix = extracted.prefixAi.token;
+    const nextListenChatsKey = nextListenMode === 'all' ? '' : splitList(nextManualChatIds).join(',');
 
     setRegion(cfg.region);
-    setTriggerPrefix(cfg.triggerPrefix);
+    setTriggerPrefix(nextTriggerPrefix);
+    setPrefixAiCmd(extracted.prefixAi);
+    setMentionSelfCmd(extracted.mentionSelf);
+    setCustomWakeCommands(extracted.customCommands);
     setContextMessages(cfg.contextMessages);
     setContextScope(cfg.contextScope);
     setReplyInTopic(cfg.replyInTopic);
@@ -579,7 +637,7 @@ export function LarkAvatarPanel() {
 
     setBaselineSnapshot(serializeConfigForm({
       region: cfg.region,
-      triggerPrefix: cfg.triggerPrefix,
+      triggerPrefix: nextTriggerPrefix,
       contextMessages: cfg.contextMessages,
       contextScope: cfg.contextScope,
       replyInTopic: cfg.replyInTopic,
@@ -590,15 +648,88 @@ export function LarkAvatarPanel() {
       replySignature: cfg.replySignature,
       agentTimeoutSeconds: cfg.agentTimeoutSeconds,
       listenMode: nextListenMode,
-      listenChatsKey: nextListenMode === 'all' ? '' : splitList(nextManualChatIds).join(','),
+      listenChatsKey: nextListenChatsKey,
       inboxMaxItemsInput: nextInboxMax,
       inboxCleanupWarnThresholdInput: nextWarnThreshold,
       agentId: resolvedAgent,
       model: cfg.model,
       reasoningEffort: cfg.reasoningEffort,
-      workspace: cfg.workspace
+      workspace: cfg.workspace,
+      prefixAiCmd: extracted.prefixAi,
+      mentionSelfCmd: extracted.mentionSelf
     }));
-  }, [agents.data, serializeConfigForm]);
+    setBaselineSubSnapshots({
+      general: serializeGeneralSection({
+        region: cfg.region,
+        contextMessages: cfg.contextMessages,
+        contextScope: cfg.contextScope,
+        replyInTopic: cfg.replyInTopic,
+        replyMode: cfg.replyMode,
+        replyForwardMode: nextReplyForwardMode,
+        emojiReactions: cfg.emojiReactions,
+        messageRoute: nextMessageRoute,
+        replySignature: cfg.replySignature,
+        agentTimeoutSeconds: cfg.agentTimeoutSeconds,
+        listenMode: nextListenMode,
+        listenChatsKey: nextListenChatsKey,
+        inboxMaxItemsInput: nextInboxMax,
+        inboxCleanupWarnThresholdInput: nextWarnThreshold,
+        agentId: resolvedAgent,
+        model: cfg.model,
+        reasoningEffort: cfg.reasoningEffort,
+        workspace: cfg.workspace
+      }),
+      prefixAi: JSON.stringify(extracted.prefixAi),
+      mentionSelf: JSON.stringify(extracted.mentionSelf)
+    });
+  }, [agents.data, serializeConfigForm, serializeGeneralSection]);
+
+  const currentGeneralSnapshot = useMemo(
+    () => serializeGeneralSection({
+      region,
+      contextMessages,
+      contextScope,
+      replyInTopic,
+      replyMode,
+      replyForwardMode,
+      emojiReactions,
+      messageRoute,
+      replySignature,
+      agentTimeoutSeconds,
+      listenMode,
+      listenChatsKey: listenMode === 'all' ? '' : splitList(manualChatIds).join(','),
+      inboxMaxItemsInput,
+      inboxCleanupWarnThresholdInput,
+      agentId,
+      model,
+      reasoningEffort,
+      workspace
+    }),
+    [
+      serializeGeneralSection,
+      region,
+      contextMessages,
+      contextScope,
+      replyInTopic,
+      replyMode,
+      replyForwardMode,
+      emojiReactions,
+      messageRoute,
+      replySignature,
+      agentTimeoutSeconds,
+      listenMode,
+      manualChatIds,
+      inboxMaxItemsInput,
+      inboxCleanupWarnThresholdInput,
+      agentId,
+      model,
+      reasoningEffort,
+      workspace
+    ]
+  );
+
+  const currentPrefixAiSnapshot = useMemo(() => JSON.stringify(prefixAiCmd), [prefixAiCmd]);
+  const currentMentionSelfSnapshot = useMemo(() => JSON.stringify(mentionSelfCmd), [mentionSelfCmd]);
 
   const currentSnapshot = useMemo(
     () => serializeConfigForm({
@@ -620,7 +751,9 @@ export function LarkAvatarPanel() {
       agentId,
       model,
       reasoningEffort,
-      workspace
+      workspace,
+      prefixAiCmd,
+      mentionSelfCmd
     }),
     [
       serializeConfigForm,
@@ -642,11 +775,16 @@ export function LarkAvatarPanel() {
       agentId,
       model,
       reasoningEffort,
-      workspace
+      workspace,
+      prefixAiCmd,
+      mentionSelfCmd
     ]
   );
 
   const dirty = baselineSnapshot !== null && currentSnapshot !== baselineSnapshot;
+  const generalDirty = baselineSubSnapshots !== null && currentGeneralSnapshot !== baselineSubSnapshots.general;
+  const prefixAiDirty = baselineSubSnapshots !== null && currentPrefixAiSnapshot !== baselineSubSnapshots.prefixAi;
+  const mentionSelfDirty = baselineSubSnapshots !== null && currentMentionSelfSnapshot !== baselineSubSnapshots.mentionSelf;
   dirtyRef.current = dirty;
 
   // BUG-02：远端同步严格守卫 dirty；如果用户正在编辑，不覆盖表单，仅弹出温和刷新提示条
@@ -672,6 +810,9 @@ export function LarkAvatarPanel() {
       // 若远端未存 agentId 导致首次回退填充，同步更新 baseline 避免误报脏状态
       if (!config.data?.config.agentId && !dirtyRef.current && config.data) {
         setBaselineSnapshot(prev => prev ? prev.replace('"agentId":""', `"agentId":${JSON.stringify(fallbackAgentId)}`) : prev);
+        setBaselineSubSnapshots(prev => prev
+          ? { ...prev, general: prev.general.replace('"agentId":""', `"agentId":${JSON.stringify(fallbackAgentId)}`) }
+          : prev);
       }
     }
   }, [agentId, agents.data, config.data, config.isPending]);
@@ -712,6 +853,13 @@ export function LarkAvatarPanel() {
     } else if (deepLink.expandAdvancedGroup || deepLink.fieldAnchor) {
       setTab('settings');
     }
+    if (deepLink.fieldAnchor === 'avatar-trigger-prefix') {
+      setSettingsSubTab('prefix-ai');
+    } else if (deepLink.fieldAnchor === 'avatar-wake-commands') {
+      setSettingsSubTab(deepLink.itemId === 'mention-self' ? 'mention-self' : deepLink.itemId === 'prefix-ai' ? 'prefix-ai' : 'general');
+    } else if (deepLink.expandAdvancedGroup || deepLink.fieldAnchor) {
+      setSettingsSubTab('general');
+    }
     if (deepLink.expandAdvancedGroup === 'avatar-reply-advanced') setReplyAdvOpen(true);
     if (deepLink.expandAdvancedGroup === 'avatar-runtime-advanced') setRuntimeAdvOpen(true);
   }, [deepLink, inSettingsCenter, navigateDeep]);
@@ -726,19 +874,28 @@ export function LarkAvatarPanel() {
 
   const parsedInboxMaxItems = parseRetentionInput(inboxMaxItemsInput, L("记录保留上限", "Retention Limit"), L("0 表示不限制", "0 = unlimited"));
   const parsedCleanupThreshold = parseRetentionInput(inboxCleanupWarnThresholdInput, L("清理提醒阈值", "Cleanup Warning Threshold"), L("0 表示关闭提醒", "0 = disabled"));
+  const parsedPrefixToken = validateWakeCommandPrefixToken(prefixAiCmd.token, customWakeCommands, locale);
   const retentionInputError = !parsedInboxMaxItems.ok
     ? parsedInboxMaxItems.error
     : !parsedCleanupThreshold.ok
       ? parsedCleanupThreshold.error
       : undefined;
+  const prefixTokenError = !parsedPrefixToken.ok ? parsedPrefixToken.error : undefined;
+  const saveValidationError = retentionInputError ?? prefixTokenError;
 
   const saveConfig = useMutation({
     mutationFn: () => {
       if (!parsedInboxMaxItems.ok) return Promise.reject(new Error(parsedInboxMaxItems.error));
       if (!parsedCleanupThreshold.ok) return Promise.reject(new Error(parsedCleanupThreshold.error));
+      if (!parsedPrefixToken.ok) return Promise.reject(new Error(parsedPrefixToken.error));
+      const mergedWakeCommands = mergeWakeCommandsForSave({
+        prefixAi: { ...prefixAiCmd, token: parsedPrefixToken.value },
+        mentionSelf: mentionSelfCmd,
+        customCommands: customWakeCommands
+      });
       return api.saveLarkAvatarConfig({
         region,
-        triggerPrefix,
+        triggerPrefix: parsedPrefixToken.value,
         contextMessages,
         contextScope,
         replyInTopic,
@@ -755,12 +912,18 @@ export function LarkAvatarPanel() {
         agentId: resolveSaveAgentId(agentId, config.data?.config.agentId),
         model: model.trim(),
         reasoningEffort,
-        workspace
+        workspace,
+        wakeCommands: mergedWakeCommands
       });
     },
     onSuccess: () => {
       forceNextHydrateRef.current = true;
       setBaselineSnapshot(currentSnapshot);
+      setBaselineSubSnapshots({
+        general: currentGeneralSnapshot,
+        prefixAi: currentPrefixAiSnapshot,
+        mentionSelf: currentMentionSelfSnapshot
+      });
       setRemoteConfigStale(false);
       setCleanupReminderDismissed(false);
       setBannerCleanupConfirmOpen(false);
@@ -772,14 +935,14 @@ export function LarkAvatarPanel() {
   });
 
   const handleSaveForGuard = useCallback(async () => {
-    if (retentionInputError) return false;
+    if (saveValidationError) return false;
     try {
       await saveConfig.mutateAsync();
       return true;
     } catch {
       return false;
     }
-  }, [retentionInputError, saveConfig]);
+  }, [saveValidationError, saveConfig]);
 
   const handleDiscard = useCallback(() => {
     if (config.data) {
@@ -942,9 +1105,45 @@ export function LarkAvatarPanel() {
   const selected = conversations.find(conversation => conversation.key === selectedKey);
   const pendingDrafts = draftList.filter(draft => draft.state === 'pending' || draft.state === 'failed');
   const sentDrafts = draftList.filter(draft => draft.state === 'sent');
-  const isTriggerItem = (item: LarkAvatarInboxItem) =>
-    item.title.trim().startsWith(triggerPrefix)
-    || (item.payload?.atMe === true && item.senderId === status.data?.account?.userId);
+  const isTriggerItem = (item: LarkAvatarInboxItem) => {
+    if (typeof item.payload?.wakeCommandId === 'string' && item.payload.wakeCommandId.trim()) return true;
+    const trimmed = item.title.trim();
+    const activePrefix = prefixAiCmd.token.trim() || '/ai';
+    if (prefixAiCmd.enabled && trimmed.startsWith(activePrefix)) return true;
+    if (customWakeCommands.some(cmd => cmd.enabled && cmd.kind === 'prefix' && trimmed.startsWith(cmd.token.trim()))) return true;
+    return mentionSelfCmd.enabled && item.payload?.atMe === true && item.senderId === status.data?.account?.userId;
+  };
+  const wakeGlobalDefaults = useMemo<LarkAvatarWakeGlobalDefaults>(() => ({
+    triggerPrefix: prefixAiCmd.token.trim() || '/ai',
+    agentId,
+    model: model.trim(),
+    reasoningEffort,
+    workspace,
+    agentTimeoutSeconds,
+    contextMessages,
+    contextScope,
+    messageRoute,
+    replyMode,
+    replyInTopic,
+    replyForwardMode,
+    replySignature
+  }), [
+    prefixAiCmd.token,
+    agentId,
+    model,
+    reasoningEffort,
+    workspace,
+    agentTimeoutSeconds,
+    contextMessages,
+    contextScope,
+    messageRoute,
+    replyMode,
+    replyInTopic,
+    replyForwardMode,
+    replySignature
+  ]);
+  const prefixAiOverrideCount = useMemo(() => countWakeCommandOverrides(prefixAiCmd), [prefixAiCmd]);
+  const mentionSelfOverrideCount = useMemo(() => countWakeCommandOverrides(mentionSelfCmd), [mentionSelfCmd]);
   const triggerCount = items.filter(isTriggerItem).length;
   const selectedAgent = agents.data?.find(agent => agent.id === agentId);
   const agentOptions = buildLarkAvatarAgentOptions(agents.data, agentId, locale);
@@ -1044,6 +1243,7 @@ export function LarkAvatarPanel() {
   });
 
   const scrollToField = useCallback((fieldAnchor: string) => {
+    setSettingsSubTab('general');
     window.requestAnimationFrame(() => {
       const el = document.querySelector(`[data-settings-field="${fieldAnchor}"]`);
       if (el instanceof HTMLElement) {
@@ -1054,6 +1254,7 @@ export function LarkAvatarPanel() {
 
   const openThresholdSettings = () => {
     setTab('settings');
+    setSettingsSubTab('general');
     setRuntimeAdvOpen(true);
     setBannerCleanupConfirmOpen(false);
     window.requestAnimationFrame(() => {
@@ -1105,7 +1306,11 @@ export function LarkAvatarPanel() {
         id => larkBots.find(bot => bot.appId === id)?.name || id
       );
   const hasMainSession = Boolean(companion.adopted && companion.mainSession);
-  const mainSessionMissing = messageRoute === 'main' && !hasMainSession;
+  const anyEnabledCommandRoutesToMain =
+    (prefixAiCmd.enabled && (prefixAiCmd.messageRoute ?? messageRoute) === 'main')
+    || (mentionSelfCmd.enabled && (mentionSelfCmd.messageRoute ?? messageRoute) === 'main')
+    || customWakeCommands.some(cmd => cmd.enabled && (cmd.messageRoute ?? messageRoute) === 'main');
+  const mainSessionMissing = (messageRoute === 'main' || anyEnabledCommandRoutesToMain) && !hasMainSession;
 
   const triggerAdoptMain = useCallback(() => {
     if (onAdopt) {
@@ -1131,7 +1336,11 @@ export function LarkAvatarPanel() {
       id: 'route',
       role: 'route' as const,
       label: L('进哪聊', 'Session Route'),
-      value: messageRoute === 'main' ? L('汇入主会话', 'Main Session') : L('独立分身会话', 'Independent Avatar'),
+      value: messageRoute === 'main'
+        ? L('汇入主会话', 'Main Session')
+        : anyEnabledCommandRoutesToMain
+          ? L('按指令分流（含主会话）', 'Per-Command (incl. Main)')
+          : L('独立分身会话', 'Independent Avatar'),
       status: (mainSessionMissing ? 'blocker' : 'ok') as 'ok' | 'blocker',
       hint: mainSessionMissing
         ? L('尚未认领主会话 · 点击立即认领', 'No main session adopted · Click to adopt')
@@ -1160,6 +1369,7 @@ export function LarkAvatarPanel() {
     connectionMeta.pipelineStatus,
     connectionMeta.pipelineHint,
     messageRoute,
+    anyEnabledCommandRoutesToMain,
     mainSessionMissing,
     companion.name,
     contextScope,
@@ -1370,8 +1580,8 @@ export function LarkAvatarPanel() {
           {!listening && <div className="mb-3.5 flex items-start gap-2.5 rounded-xl border border-amber-200/70 bg-amber-50/70 px-3.5 py-3 text-[12px] leading-5 text-amber-900 sm:mb-4 sm:px-4"><Pause size={15} className="mt-0.5 shrink-0"/><div><p className="font-medium">{L("当前处于暂停状态", "Currently Paused")}</p><p className="mt-0.5 text-amber-800">{L("新的飞书消息不会被读取，也不会触发 Agent。点击上方「恢复监听」后会重新连接 WebSocket 并继续定时补拉。", "New Lark messages won't be read or trigger Agents. Click \"Resume\" above to reconnect.")}</p></div></div>}
           <div className="mb-3.5 rounded-xl border border-sky-100 bg-sky-50/60 px-3.5 py-3 text-[12px] leading-5 text-sky-900 sm:mb-4 sm:px-4">
             {L(
-              `在飞书聊天里发送「${triggerPrefix} 你的问题」会自动带上最近 ${contextMessages} 条聊天记录发起 Agent 轮次；当前转发策略为「${savedReplyForwardMeta.label}」（${savedReplyForwardMeta.shortHint}），同步状态：${connectionMeta.syncStatusLabel}。`,
-              `Send "${triggerPrefix} your question" in Lark to run the Agent with the latest ${contextMessages} messages as context. Current reply mode: "${savedReplyForwardMeta.label}" (${savedReplyForwardMeta.shortHint}). Sync status: ${connectionMeta.syncStatusLabel}.`
+              `在飞书聊天里发送「${triggerPrefix} 你的问题」或「@自己 你的问题」即可触发 Agent 轮次；默认携带最近 ${contextMessages} 条记录，转发策略为「${savedReplyForwardMeta.label}」（${savedReplyForwardMeta.shortHint}），可在「设置」中按指令分别定制模型、上下文与回复方式。同步状态：${connectionMeta.syncStatusLabel}。`,
+              `Send "${triggerPrefix} your question" or "@yourself your question" in Lark to trigger an Agent turn. Defaults to ${contextMessages} context messages and "${savedReplyForwardMeta.label}" (${savedReplyForwardMeta.shortHint}); customize per command in Settings. Sync status: ${connectionMeta.syncStatusLabel}.`
             )}
           </div>
           <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
@@ -1441,11 +1651,17 @@ export function LarkAvatarPanel() {
                     }
                     const item = entry.item;
                     const isTrigger = isTriggerItem(item);
+                    const wakeTagRaw = typeof item.payload?.wakeCommandLabel === 'string' && item.payload.wakeCommandLabel.trim()
+                      ? item.payload.wakeCommandLabel.trim()
+                      : typeof item.payload?.wakeCommandToken === 'string' && item.payload.wakeCommandToken.trim()
+                        ? item.payload.wakeCommandToken.trim()
+                        : '';
+                    const wakeTag = wakeTagRaw === '@我' || wakeTagRaw === '@self' ? L('@我', '@Me') : wakeTagRaw;
                     const own = Boolean(item.senderId && item.senderId === status.data?.account?.userId);
                     return <div key={item.id} className={`mb-4 flex items-start gap-2 sm:mb-5 sm:gap-2.5 ${own ? 'flex-row-reverse' : ''}`}>
                       <Avatar name={item.senderName || selected.title} src={item.senderAvatarUrl} size={28}/>
                       <div className={`min-w-0 max-w-[85%] sm:max-w-[78%] ${own ? 'text-right' : ''}`}>
-                        <div className={`mb-1 flex flex-wrap items-center gap-1.5 sm:gap-2 ${own ? 'justify-end' : ''}`}><span className="text-[11px] font-medium text-zinc-700">{item.senderName || selected.title}</span><span className="text-[10px] text-zinc-400">{fullTime(item.occurredAt)}</span>{isTrigger && <span className="rounded-full bg-sky-50 px-1.5 py-0.5 text-[9px] font-medium text-sky-700">{L("Agent 触发", "Agent Trigger")}</span>}</div>
+                        <div className={`mb-1 flex flex-wrap items-center gap-1.5 sm:gap-2 ${own ? 'justify-end' : ''}`}><span className="text-[11px] font-medium text-zinc-700">{item.senderName || selected.title}</span><span className="text-[10px] text-zinc-400">{fullTime(item.occurredAt)}</span>{isTrigger && <span className="rounded-full bg-sky-50 px-1.5 py-0.5 text-[9px] font-medium text-sky-700">{L("Agent 触发", "Agent Trigger")}{wakeTag ? ` · ${wakeTag}` : ''}</span>}</div>
                         <div className={`inline-block whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-left text-[13px] leading-5 sm:px-3.5 sm:py-2.5 ${own ? 'rounded-tr-md bg-sky-600 text-white' : 'rounded-tl-md border border-zinc-200 bg-white text-zinc-800'}`}>{item.title || item.summary}</div>
                       </div>
                     </div>;
@@ -1528,6 +1744,136 @@ export function LarkAvatarPanel() {
                 steps={pipelineSteps}
               />
 
+              {/* Issue #167：按唤醒指令分 Tab（通用 / 默认、/ai、@我） */}
+              <div
+                data-testid="avatar-wake-command-tabs"
+                data-settings-field="avatar-wake-commands"
+                className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-2 sm:p-2.5"
+              >
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5 px-1">
+                  <span className="text-[11px] font-medium text-zinc-500">
+                    {L('按唤醒指令配置（未覆盖项自动跟随「通用 / 默认」）', 'Configure by Wake Command (unset fields inherit General / Defaults)')}
+                  </span>
+                  {customWakeCommands.length > 0 && (
+                    <span className="rounded-full border border-zinc-200 bg-white px-2 py-0.5 text-[10px] font-medium text-zinc-500">
+                      {L(`另有 ${customWakeCommands.length} 条自定义指令（保存时保留）`, `${customWakeCommands.length} custom command(s) preserved on save`)}
+                    </span>
+                  )}
+                </div>
+                <div
+                  role="tablist"
+                  aria-label={L('唤醒指令配置分组', 'Wake command configuration tabs')}
+                  className="grid grid-cols-3 gap-1 rounded-xl bg-zinc-100/90 p-1"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={settingsSubTab === 'general'}
+                    data-testid="wake-command-tab-general"
+                    onClick={() => setSettingsSubTab('general')}
+                    className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium sm:min-h-0 sm:h-8 ${
+                      settingsSubTab === 'general'
+                        ? 'bg-white text-zinc-900 shadow-[0_1px_2px_rgba(24,24,27,.08)] ring-1 ring-zinc-200/80'
+                        : 'text-zinc-500 hover:text-zinc-900'
+                    }`}
+                  >
+                    <SlidersHorizontal size={12} className="hidden shrink-0 sm:inline"/>
+                    <span className="truncate">{L('通用 / 默认', 'General')}</span>
+                    {generalDirty && <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"/>}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={settingsSubTab === 'prefix-ai'}
+                    data-testid="wake-command-tab-prefix-ai"
+                    onClick={() => setSettingsSubTab('prefix-ai')}
+                    className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium sm:min-h-0 sm:h-8 ${
+                      settingsSubTab === 'prefix-ai'
+                        ? 'bg-white text-zinc-900 shadow-[0_1px_2px_rgba(24,24,27,.08)] ring-1 ring-zinc-200/80'
+                        : 'text-zinc-500 hover:text-zinc-900'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${prefixAiCmd.enabled ? 'bg-emerald-500' : 'bg-zinc-300'}`}
+                    />
+                    <span className="truncate font-mono">{formatWakeCommandTabLabel(prefixAiCmd, locale)}</span>
+                    {!prefixAiCmd.enabled ? (
+                      <span className="hidden rounded-full bg-zinc-200/80 px-1.5 py-px text-[10px] font-medium text-zinc-500 sm:inline">
+                        {L('停用', 'Off')}
+                      </span>
+                    ) : prefixAiOverrideCount > 0 ? (
+                      <span className="rounded-full bg-accent-soft px-1.5 py-px text-[10px] font-semibold tabular-nums text-accent">
+                        {prefixAiOverrideCount}
+                      </span>
+                    ) : null}
+                    {prefixAiDirty && <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"/>}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={settingsSubTab === 'mention-self'}
+                    data-testid="wake-command-tab-mention-self"
+                    onClick={() => setSettingsSubTab('mention-self')}
+                    className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium sm:min-h-0 sm:h-8 ${
+                      settingsSubTab === 'mention-self'
+                        ? 'bg-white text-zinc-900 shadow-[0_1px_2px_rgba(24,24,27,.08)] ring-1 ring-zinc-200/80'
+                        : 'text-zinc-500 hover:text-zinc-900'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${mentionSelfCmd.enabled ? 'bg-emerald-500' : 'bg-zinc-300'}`}
+                    />
+                    <span className="truncate">{formatWakeCommandTabLabel(mentionSelfCmd, locale)}</span>
+                    {!mentionSelfCmd.enabled ? (
+                      <span className="hidden rounded-full bg-zinc-200/80 px-1.5 py-px text-[10px] font-medium text-zinc-500 sm:inline">
+                        {L('停用', 'Off')}
+                      </span>
+                    ) : mentionSelfOverrideCount > 0 ? (
+                      <span className="rounded-full bg-accent-soft px-1.5 py-px text-[10px] font-semibold tabular-nums text-accent">
+                        {mentionSelfOverrideCount}
+                      </span>
+                    ) : null}
+                    {mentionSelfDirty && <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"/>}
+                  </button>
+                </div>
+              </div>
+
+              {settingsSubTab === 'prefix-ai' && (
+                <LarkAvatarWakeCommandEditor
+                  command={prefixAiCmd}
+                  onChange={handlePrefixAiChange}
+                  defaults={wakeGlobalDefaults}
+                  agents={agents.data}
+                  capabilities={capabilities.data}
+                  hasMainSession={hasMainSession}
+                  companionName={companion.name}
+                  accountName={status.data?.account?.name}
+                  onAdoptMain={triggerAdoptMain}
+                  tokenError={prefixTokenError}
+                  locale={locale}
+                />
+              )}
+
+              {settingsSubTab === 'mention-self' && (
+                <LarkAvatarWakeCommandEditor
+                  command={mentionSelfCmd}
+                  onChange={setMentionSelfCmd}
+                  defaults={wakeGlobalDefaults}
+                  agents={agents.data}
+                  capabilities={capabilities.data}
+                  hasMainSession={hasMainSession}
+                  companionName={companion.name}
+                  accountName={status.data?.account?.name}
+                  onAdoptMain={triggerAdoptMain}
+                  locale={locale}
+                />
+              )}
+
+              {settingsSubTab === 'general' && <>
               {/* 核心 #1：账号与连接状态 */}
               <SettingsCard fieldId="avatar-connection">
                 <SettingsSectionHeader
@@ -1771,7 +2117,7 @@ export function LarkAvatarPanel() {
                   <div className="grid gap-4 sm:grid-cols-2" data-settings-field="avatar-trigger-prefix">
                     <label className="flex flex-col">
                       <span className={field}>{L("触发前缀（仅本人触发）", "Trigger Prefix (You Only)")}</span>
-                      <input className={`${input} font-mono`} value={triggerPrefix} placeholder="/ai" onChange={event => setTriggerPrefix(event.target.value)}/>
+                      <input className={`${input} font-mono`} value={triggerPrefix} placeholder="/ai" onChange={event => handleFlatTriggerPrefixChange(event.target.value)}/>
                       <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{L("本人发送该前缀开头或开头 @自己 的消息即触发；他人消息只作上下文。", "Only your messages with this prefix or @self trigger the Agent.")}</p>
                     </label>
                     <label className="flex flex-col">
@@ -1992,12 +2338,13 @@ export function LarkAvatarPanel() {
                 <CircleAlert size={15} className="mt-0.5 shrink-0 text-amber-600"/>
                 <div><h4 className="text-[12px] font-semibold text-amber-900">{L("使用风险", "Risk Notice")}</h4><p className="mt-0.5 text-[11px] leading-5 text-amber-800">{L("替身以你的飞书身份读取和发送消息，Agent 输出会直接发出。请只监听可信会话，并确认 Agent 的权限边界。", "AI Avatar reads and sends messages as you. Monitor trusted chats only and review Agent permissions.")}</p></div>
               </SettingsCard>
+              </>}
 
               <SettingsDirtyBar
                 dirty={dirty}
                 saving={saveConfig.isPending}
-                saveDisabled={Boolean(retentionInputError)}
-                disabledReason={retentionInputError}
+                saveDisabled={Boolean(saveValidationError)}
+                disabledReason={saveValidationError}
                 savedMessage={savedNotice}
                 errorMessage={saveConfig.error ? errorText(saveConfig.error) : undefined}
                 saveLabel={L("保存配置", "Save Settings")}

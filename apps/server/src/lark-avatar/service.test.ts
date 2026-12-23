@@ -83,7 +83,7 @@ const message = (input: Partial<LarkIncomingMessage> = {}): LarkIncomingMessage 
 const fakeRuntime = () => {
   const sessions = new Map<string, { id: string }>();
   const listeners = new Map<string, Set<(event: AgentEvent) => void>>();
-  const dispatched: Array<{ sessionId: string; prompt: string; agentPrompt?: string; mode?: 'queue' | 'interrupt'; clientMessageId?: string }> = [];
+  const dispatched: Array<{ sessionId: string; prompt: string; agentPrompt?: string; mode?: 'queue' | 'interrupt'; origin?: string; clientMessageId?: string }> = [];
   const started: Array<{ agentId: string; cwd?: string; model?: string; reasoningEffort?: string; source?: string; sourceId?: string; systemPrompt?: string }> = [];
   let sequence = 0;
   const emit = (sessionId: string, type: AgentEvent['type'], data: unknown) => {
@@ -105,13 +105,14 @@ const fakeRuntime = () => {
       sessions.set(session.id, session);
       return session;
     },
-    async dispatch(id, prompt, mode, agentPrompt, _risk, _origin, clientMessageId) {
+    async dispatch(id, prompt, mode, agentPrompt, _risk, origin, clientMessageId) {
       const taskId = `task_${++sequence}`;
       dispatched.push({
         sessionId: id,
         prompt,
         ...(agentPrompt ? { agentPrompt } : {}),
         ...(mode ? { mode } : {}),
+        ...(origin ? { origin } : {}),
         ...(clientMessageId ? { clientMessageId } : {})
       });
       queueMicrotask(() => {
@@ -3264,6 +3265,259 @@ describe('Lark avatar service', () => {
       const afterReconnect = service.reconnect();
       expect(afterReconnect).toMatchObject({ connected: true, live: true, state: 'connected' });
       expect(createdClients).toHaveLength(2);
+    });
+  });
+
+  describe('per-wake-command configuration tabs & runtime dispatch (#167)', () => {
+    it('applies distinct agent, model, contextMessages, messageRoute, sessionScope, replyMode, replyForwardMode and replySignature for /ai vs @self', async () => {
+      const fake = fakeClient();
+      const runtime = fakeRuntime();
+      const service = createService({
+        client: fake.client,
+        runtime: runtime.runtime,
+        mainSession: { id: () => 'ses_main_1' }
+      });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+
+      await service.saveConfig({
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        reasoningEffort: 'high',
+        workspace: '/work/global',
+        contextMessages: 10,
+        messageRoute: 'avatar',
+        replyMode: 'direct',
+        replyForwardMode: 'final_only',
+        replySignature: '—— 全局分身',
+        wakeCommands: [
+          {
+            id: 'prefix-ai',
+            kind: 'prefix',
+            token: '/ai',
+            enabled: true,
+            contextMessages: 4,
+            messageRoute: 'main',
+            replyMode: 'quote',
+            replyForwardMode: 'final_only',
+            replySignature: '—— 重活模式'
+          },
+          {
+            id: 'mention-self',
+            kind: 'mention',
+            token: '@self',
+            enabled: true,
+            agentId: 'claude',
+            model: 'claude-sonnet-4-6',
+            contextMessages: 2,
+            messageRoute: 'avatar',
+            sessionScope: 'message',
+            replyMode: 'thread',
+            replyForwardMode: 'all',
+            replySignature: ''
+          }
+        ]
+      });
+
+      fake.historyMessages.push(
+        message({ messageId: 'om_h1', fromId: '100', chatId: 'oc_group', chatType: 2, position: 1, content: '历史消息一' }),
+        message({ messageId: 'om_h2', fromId: '100', chatId: 'oc_group', chatType: 2, position: 2, content: '历史消息二' }),
+        message({ messageId: 'om_h3', fromId: '100', chatId: 'oc_group', chatType: 2, position: 3, content: '历史消息三' }),
+        message({ messageId: 'om_h4', fromId: '100', chatId: 'oc_group', chatType: 2, position: 4, content: '历史消息四' })
+      );
+
+      // 1) Trigger via /ai -> routes to main session, 4 ctx msgs, quote reply, custom signature, wakeCommandId=prefix-ai
+      const aiMsg = message({
+        messageId: 'om_ai_1',
+        fromId: '42',
+        chatId: 'oc_group',
+        chatType: 2,
+        position: 5,
+        content: '/ai 帮我深度分析架构'
+      });
+      fake.historyMessages.push(aiMsg);
+      await fake.emit(aiMsg);
+
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+      expect(runtime.dispatched[0]).toMatchObject({
+        sessionId: 'ses_main_1',
+        prompt: '帮我深度分析架构',
+        origin: 'lark-avatar:prefix-ai'
+      });
+      expect(runtime.dispatched[0]?.agentPrompt).toContain('唤醒指令：/ai（wakeCommandId=prefix-ai，token=/ai）');
+      expect(runtime.dispatched[0]?.agentPrompt).toContain('执行配置：Agent=codex，Model=gpt-5.4');
+      expect(runtime.dispatched[0]?.agentPrompt).toContain('最近 4 条文字消息');
+      expect(fake.sent[0]).toMatchObject({
+        chatId: 'oc_group',
+        rootId: 'om_ai_1',
+        quote: true
+      });
+      expect(fake.sent[0]?.text).toContain('—— 重活模式');
+
+      // 2) Trigger via @self -> claude/sonnet, no codex effort leak, 2 ctx msgs, isolated avatar session (sessionScope='message'), thread reply, empty signature
+      const atMsg1 = message({
+        messageId: 'om_at_1',
+        fromId: '42',
+        chatId: 'oc_group',
+        chatType: 2,
+        position: 6,
+        atMe: true,
+        atUserIds: ['42'],
+        content: '@我 简短回答一下'
+      });
+      fake.historyMessages.push(atMsg1);
+      await fake.emit(atMsg1);
+
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(2));
+      expect(runtime.started[0]).toMatchObject({
+        agentId: 'claude',
+        cwd: '/work/global',
+        model: 'claude-sonnet-4-6',
+        source: 'lark-avatar'
+      });
+      expect(runtime.started[0]?.reasoningEffort).toBeUndefined();
+      expect(runtime.started[0]?.sourceId).toContain('lark:oc_group:msg:om_at_1#');
+      expect(runtime.started[0]?.systemPrompt).toContain('唤醒指令：@我（wakeCommandId=mention-self）');
+      expect(runtime.dispatched[1]).toMatchObject({
+        sessionId: 'ses_1',
+        prompt: '简短回答一下',
+        origin: 'lark-avatar:mention-self'
+      });
+      expect(runtime.dispatched[1]?.agentPrompt).toContain('唤醒指令：@我（wakeCommandId=mention-self，token=@self）');
+      expect(runtime.dispatched[1]?.agentPrompt).toContain('最近 2 条文字消息');
+      expect(fake.sent[1]).toMatchObject({
+        chatId: 'oc_group',
+        rootId: 'om_at_1'
+      });
+      expect(fake.sent[1]?.quote).toBeUndefined();
+      // Explicit replySignature: '' suppresses global signature
+      expect(fake.sent[1]?.text).toBe('第一段，第二段');
+
+      // 3) Second @self message opens a brand new session because sessionScope === 'message'
+      const atMsg2 = message({
+        messageId: 'om_at_2',
+        fromId: '42',
+        chatId: 'oc_group',
+        chatType: 2,
+        position: 7,
+        atMe: true,
+        atUserIds: ['42'],
+        content: '@我 第二个问题'
+      });
+      fake.historyMessages.push(atMsg2);
+      await fake.emit(atMsg2);
+
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(3));
+      expect(runtime.started).toHaveLength(2);
+      expect(runtime.started[1]?.sourceId).toContain('lark:oc_group:msg:om_at_2#');
+
+      // Inbox records carry wakeCommandId metadata
+      const inboxItems = service.inbox();
+      expect(inboxItems.find(item => item.messageId === 'om_ai_1')?.payload).toMatchObject({
+        wakeCommandId: 'prefix-ai',
+        wakeCommandKind: 'prefix',
+        wakeCommandToken: '/ai',
+        effectiveAgentId: 'codex',
+        effectiveModel: 'gpt-5.4',
+        effectiveMessageRoute: 'main'
+      });
+      expect(inboxItems.find(item => item.messageId === 'om_at_1')?.payload).toMatchObject({
+        wakeCommandId: 'mention-self',
+        wakeCommandKind: 'mention',
+        wakeCommandToken: '@self',
+        effectiveAgentId: 'claude',
+        effectiveModel: 'claude-sonnet-4-6',
+        effectiveMessageRoute: 'avatar'
+      });
+    });
+
+    it('supports extensible custom prefix commands, longest-prefix priority, disabled toggles, /fast control command, and still blocks non-self senders', async () => {
+      const fake = fakeClient();
+      const runtime = fakeRuntime();
+      let fastModeFlag = false;
+      const extendedRuntime: LarkAvatarRuntime = {
+        ...runtime.runtime,
+        async getSession(id) {
+          const base = await runtime.runtime.getSession(id);
+          return base ? { ...base, agentId: 'codex', model: 'gpt-5.4', fastMode: fastModeFlag } : undefined;
+        },
+        async setFastMode(id, enabled) {
+          fastModeFlag = enabled;
+          return { id, agentId: 'codex', model: 'gpt-5.4', fastMode: enabled };
+        },
+        async getFastModeStatus(id) {
+          return {
+            sessionId: id,
+            agentId: 'codex',
+            model: 'gpt-5.4',
+            enabled: fastModeFlag,
+            supported: true,
+            availability: 'available',
+            source: 'session_config_option',
+            effective: fastModeFlag
+          };
+        }
+      };
+      const service = createService({ client: fake.client, runtime: extendedRuntime });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+
+      await service.saveConfig({
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        wakeCommands: [
+          { id: 'prefix-ai', kind: 'prefix', token: '/ai', enabled: true, replySignature: '—— AI' },
+          { id: 'prefix-ai-fast', kind: 'prefix', token: '/ai-fast', enabled: true, model: 'gpt-5-mini', replySignature: '—— FAST' },
+          { id: 'mention-self', kind: 'mention', token: '@self', enabled: false }
+        ]
+      });
+
+      // 1) Longest prefix wins (/ai-fast beats /ai even with atMe=true)
+      await fake.emit(message({
+        messageId: 'om_prio_1',
+        fromId: '42',
+        chatId: 'oc_group',
+        chatType: 2,
+        atMe: true,
+        atUserIds: ['42'],
+        content: '/ai-fast 查一下状态'
+      }));
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+      expect(runtime.started[0]).toMatchObject({ agentId: 'codex', model: 'gpt-5-mini' });
+      expect(runtime.dispatched[0]?.origin).toBe('lark-avatar:prefix-ai-fast');
+      expect(fake.sent[0]?.text).toContain('—— FAST');
+
+      // 2) Disabled @self does not trigger
+      await fake.emit(message({
+        messageId: 'om_disabled_at',
+        fromId: '42',
+        chatId: 'oc_group',
+        chatType: 2,
+        atMe: true,
+        atUserIds: ['42'],
+        content: '@我 不应该触发'
+      }));
+      // 3) Unauthorized non-self sender is still blocked even with valid prefix
+      await fake.emit(message({
+        messageId: 'om_other_sender',
+        fromId: '999',
+        chatId: 'oc_group',
+        chatType: 2,
+        content: '/ai-fast 别人不能触发'
+      }));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(fake.sent).toHaveLength(1);
+
+      // 4) /ai /fast on control subcommand is still intercepted before prompt dispatch
+      await fake.emit(message({
+        messageId: 'om_fast_ctrl',
+        fromId: '42',
+        chatId: 'oc_group',
+        chatType: 2,
+        content: '/ai /fast on'
+      }));
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(2));
+      expect(fastModeFlag).toBe(true);
+      expect(runtime.dispatched).toHaveLength(1); // Not dispatched as a normal LLM turn!
+      expect(fake.sent[1]?.text).toContain('—— AI');
     });
   });
 });

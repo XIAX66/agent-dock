@@ -248,6 +248,30 @@ describe('resolveSessionTitle', () => {
       agentTitle: '[AI替身] 名称：张三 类型：私聊 Chat ID：oc_123',
       firstPrompt: '[AI替身]\n名称：张三\n类型：私聊\nChat ID：oc_123'
     })).toBeUndefined();
+    // Issue #167：含「唤醒指令：」「执行配置：」的新信封同样被安全剥离，核心请求前置
+    expect(isPollutedAgentTitle('[AI替身] 唤醒指令：/ai（wakeCommandId=prefix-ai）')).toBe(true);
+    expect(resolveSessionTitle({
+      source: 'lark-avatar',
+      agentTitle: '[AI替身] 唤醒指令：@我（wakeCommandId=mention-self） 执行配置：Agent=claude',
+      firstPrompt: [
+        '[AI替身]',
+        '名称：新加坡研发群',
+        '类型：群聊',
+        'Chat ID：oc_sg_1',
+        '你的身份：AX（用户本人）',
+        '唤醒指令：@我（wakeCommandId=mention-self，token=@self）',
+        '执行配置：Agent=claude，Model=claude-sonnet-4-6',
+        '说明：你正在这个飞书会话中代替用户发言，所有回复只会发送到当前会话。',
+        '',
+        '[飞书聊天上下文]',
+        '会话：新加坡研发群（oc_sg_1）',
+        '[用户请求]',
+        '快速总结一下今天上线改动'
+      ].join('\n')
+    })).toEqual({
+      title: '快速总结一下今天上线改动',
+      source: 'prompt'
+    });
     expect(formatLarkAvatarTitle('[AI替身]')).toBe('');
     expect(formatLarkAvatarTitle('[AI替身] 线上超时排查')).toBe('线上超时排查');
   });

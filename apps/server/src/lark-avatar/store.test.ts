@@ -611,4 +611,77 @@ describe('Lark avatar store', () => {
       actionTime: '2000'
     });
   });
+
+  it('idempotently migrates legacy flat avatar_state config to wakeCommands v1 without losing flat defaults (#167)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'avatar-wake-migrate-'));
+    tempDirs.push(dir);
+    const file = join(dir, 'avatar.db');
+
+    // 1. Seed a legacy flat row (pre-#167: no wakeCommands / wakeCommandsVersion)
+    const initialStore = new LarkAvatarStore(file);
+    initialStore.saveState(sampleState({
+      triggerPrefix: '!ai',
+      agentId: 'claude',
+      model: 'opus',
+      reasoningEffort: 'high',
+      contextMessages: 16,
+      replyMode: 'quote',
+      replySignature: '—— 老版分身'
+    }));
+    // Strip wakeCommands fields directly in SQLite to simulate a real v0.4.40/v0.4.43 legacy DB
+    const rawRow = (initialStore as unknown as { sqlite: { prepare: (sql: string) => { get: () => { config: string }; run: (...args: unknown[]) => void } } }).sqlite
+      .prepare('SELECT config FROM avatar_state LIMIT 1')
+      .get();
+    const legacyConfig = JSON.parse(rawRow.config) as Record<string, unknown>;
+    delete legacyConfig.wakeCommands;
+    delete legacyConfig.wakeCommandsVersion;
+    (initialStore as unknown as { sqlite: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).sqlite
+      .prepare('UPDATE avatar_state SET config = ?')
+      .run(JSON.stringify(legacyConfig));
+    initialStore.close();
+
+    // 2. Re-open store: constructor runs idempotent migration once
+    const migratedStore = new LarkAvatarStore(file);
+    const migratedState = migratedStore.getState();
+    expect(migratedState?.config).toMatchObject({
+      triggerPrefix: '!ai',
+      agentId: 'claude',
+      model: 'opus',
+      reasoningEffort: 'high',
+      contextMessages: 16,
+      replyMode: 'quote',
+      replySignature: '—— 老版分身',
+      wakeCommandsVersion: 1,
+      wakeCommands: [
+        { id: 'prefix-ai', kind: 'prefix', token: '!ai', enabled: true },
+        { id: 'mention-self', kind: 'mention', token: '@self', enabled: true }
+      ]
+    });
+    // Second migration call is a strict no-op (idempotent)
+    expect(migratedStore.migrateWakeCommandsIfNeeded()).toEqual({ migrated: false });
+
+    // 3. Custom overrides saved after migration survive subsequent restarts untouched
+    migratedStore.saveState({
+      ...migratedState!,
+      config: {
+        ...migratedState!.config,
+        wakeCommands: [
+          { id: 'prefix-ai', kind: 'prefix', token: '!ai', enabled: true, messageRoute: 'main' },
+          { id: 'mention-self', kind: 'mention', token: '@self', enabled: true, model: 'claude-haiku-4-5', contextMessages: 3 }
+        ]
+      }
+    });
+    migratedStore.close();
+
+    const reopened = new LarkAvatarStore(file);
+    try {
+      expect(reopened.migrateWakeCommandsIfNeeded()).toEqual({ migrated: false });
+      expect(reopened.getState()?.config.wakeCommands).toEqual([
+        { id: 'prefix-ai', kind: 'prefix', token: '!ai', enabled: true, messageRoute: 'main' },
+        { id: 'mention-self', kind: 'mention', token: '@self', enabled: true, model: 'claude-haiku-4-5', contextMessages: 3 }
+      ]);
+    } finally {
+      reopened.close();
+    }
+  });
 });

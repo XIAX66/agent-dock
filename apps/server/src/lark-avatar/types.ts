@@ -35,6 +35,75 @@ export type LarkReactionReplyMode = 'reply' | 'thread';
 export const contextScopes = ['anchor', 'chat'] as const;
 export type LarkAvatarContextScope = (typeof contextScopes)[number];
 
+export const wakeCommandKinds = ['prefix', 'mention'] as const;
+export type LarkAvatarWakeCommandKind = (typeof wakeCommandKinds)[number];
+
+export const wakeCommandSessionScopes = ['chat', 'thread', 'message'] as const;
+export type LarkAvatarWakeSessionScope = (typeof wakeCommandSessionScopes)[number];
+
+export const BUILTIN_WAKE_COMMAND_PREFIX_AI_ID = 'prefix-ai';
+export const BUILTIN_WAKE_COMMAND_MENTION_SELF_ID = 'mention-self';
+export const WAKE_COMMANDS_SCHEMA_VERSION = 1;
+
+/**
+ * 飞书分身唤醒指令画像（Issue #167）。
+ * 除 id/kind/token/enabled 外，所有配置字段均为可选覆盖；未设置（undefined）时回退全局默认。
+ */
+export interface LarkAvatarWakeCommand {
+  /** 稳定标识，例如 'prefix-ai' / 'mention-self' / 'prefix-ask'。 */
+  id: string;
+  /** 前缀指令（如 /ai、/ask）或 @自己 提及。 */
+  kind: LarkAvatarWakeCommandKind;
+  /** prefix 时为 '/ai'、'/ask' 等；mention 固定为 '@self'。 */
+  token: string;
+  /** 可选展示名。 */
+  label?: string;
+  /** 是否启用该唤醒指令。 */
+  enabled: boolean;
+
+  // —— 仅以下因指令意图而异的字段允许按指令覆盖 ——
+  agentId?: string;
+  model?: string;
+  reasoningEffort?: string;
+  workspace?: string;
+  agentTimeoutSeconds?: number;
+  contextMessages?: number;
+  contextScope?: LarkAvatarContextScope;
+  messageRoute?: LarkAvatarMessageRoute;
+  /** 独立替身会话复用粒度（对齐 #104）；未设置时保持全局 contextScope 历史语义。 */
+  sessionScope?: LarkAvatarWakeSessionScope;
+  replyMode?: LarkAvatarReplyMode;
+  replyInTopic?: boolean;
+  replyForwardMode?: LarkAvatarReplyForwardMode;
+  replySignature?: string;
+}
+
+export interface LarkAvatarWakeCommandMatch {
+  command: LarkAvatarWakeCommand;
+  prompt: string;
+  matchedBy: LarkAvatarWakeCommandKind;
+}
+
+export interface EffectiveLarkAvatarWakeConfig {
+  wakeCommandId?: string;
+  wakeCommandKind?: LarkAvatarWakeCommandKind;
+  wakeCommandToken?: string;
+  wakeCommandLabel?: string;
+  agentId: string;
+  model: string;
+  reasoningEffort: string;
+  workspace: string;
+  agentTimeoutSeconds: number;
+  contextMessages: number;
+  contextScope: LarkAvatarContextScope;
+  messageRoute: LarkAvatarMessageRoute;
+  sessionScope?: LarkAvatarWakeSessionScope;
+  replyMode: LarkAvatarReplyMode;
+  replyInTopic: boolean;
+  replyForwardMode: LarkAvatarReplyForwardMode;
+  replySignature: string;
+}
+
 export const loginStates = ['idle', 'starting', 'waiting', 'scanned', 'success', 'failed', 'expired'] as const;
 export type LarkAvatarLoginState = (typeof loginStates)[number];
 
@@ -130,6 +199,10 @@ export interface LarkAvatarConfig {
   reasoningEffort: string;
   /** 空字符串表示使用服务默认工作目录。 */
   workspace: string;
+  /** 唤醒指令画像迁移版本标记（>= 1 表示已完成扁平配置到 wakeCommands 的幂等迁移）。 */
+  wakeCommandsVersion?: number;
+  /** 按唤醒指令拆分的配置画像列表（含内置 prefix-ai、mention-self 及可扩展自定义前缀指令）。 */
+  wakeCommands?: LarkAvatarWakeCommand[];
 }
 
 export interface LarkAvatarState {
@@ -176,6 +249,8 @@ export interface PublicLarkAvatarConfig {
   model: string;
   reasoningEffort: string;
   workspace: string;
+  wakeCommandsVersion: number;
+  wakeCommands: LarkAvatarWakeCommand[];
 }
 
 export interface PublicLarkAvatarState extends Omit<LarkAvatarState, 'config'> {
