@@ -7,12 +7,16 @@
   --rich-callout-important: #7c3aed;
   --rich-mark-bg: rgba(254, 240, 138, 0.54);
   --rich-mark-underline: rgba(234, 179, 8, 0.32);
+  --ui-table-sticky-shadow-x: rgba(15, 23, 42, 0.085);
+  --ui-table-sticky-shadow-y: rgba(15, 23, 42, 0.075);
 }
 
 html[data-theme="dark"] {
   --rich-callout-important: #c4b5fd;
   --rich-mark-bg: rgba(250, 204, 21, 0.22);
   --rich-mark-underline: rgba(250, 204, 21, 0.34);
+  --ui-table-sticky-shadow-x: rgba(0, 0, 0, 0.42);
+  --ui-table-sticky-shadow-y: rgba(0, 0, 0, 0.36);
 }
 
 /* ============================================================================
@@ -417,14 +421,58 @@ html[data-theme="dark"] .ui-rich-callout[data-callout="important"] {
 }
 
 /* ============================================================================
- * 5. 无框紧凑表格 + 右上角轻量化操作条（无灰顶栏）
+ * 5. 无框紧凑表格 + 溢出自适应首列/表头钉住 + 右上角轻量化操作条（无灰顶栏）
  * ============================================================================ */
 
 .ui-rich-table-wrap {
+  --ui-table-bg: rgb(var(--bg));
+  --ui-table-head-bg: rgb(var(--bg));
+  --ui-table-row-hover-bg: rgb(var(--zinc-50));
   position: relative;
   margin: 0.95rem 0;
   max-width: 100%;
   min-width: 0;
+}
+
+/* 不同宿主容器提供 100% 不透明实心底色，确保所有主题下 sticky 单元格滚过不透字 */
+.ui-user-bubble .ui-rich-table-wrap {
+  --ui-table-bg: rgb(var(--bubble));
+  --ui-table-head-bg: rgb(var(--bubble));
+  --ui-table-row-hover-bg: rgb(var(--zinc-100));
+}
+
+.ui-kitten-reply-bubble .ui-rich-table-wrap {
+  --ui-table-bg: rgb(var(--surface));
+  --ui-table-head-bg: rgb(var(--surface));
+  --ui-table-row-hover-bg: rgb(var(--zinc-100));
+}
+
+.ui-rich-callout .ui-rich-table-wrap {
+  --ui-table-bg: rgb(var(--bg));
+  --ui-table-bg: color-mix(in srgb, var(--callout-color) 7%, rgb(var(--bg)));
+  --ui-table-head-bg: var(--ui-table-bg);
+  --ui-table-row-hover-bg: rgb(var(--zinc-50));
+  --ui-table-row-hover-bg: color-mix(in srgb, var(--callout-color) 11%, rgb(var(--bg)));
+}
+
+html[data-theme="dark"] .ui-rich-callout .ui-rich-table-wrap {
+  --ui-table-bg: rgb(var(--bg));
+  --ui-table-bg: color-mix(in srgb, var(--callout-color) 11%, rgb(var(--bg)));
+  --ui-table-head-bg: var(--ui-table-bg);
+  --ui-table-row-hover-bg: rgb(var(--zinc-50));
+  --ui-table-row-hover-bg: color-mix(in srgb, var(--callout-color) 16%, rgb(var(--bg)));
+}
+
+.ui-steward-thinking-md .ui-rich-table-wrap {
+  --ui-table-bg: rgb(var(--zinc-50));
+  --ui-table-head-bg: rgb(var(--zinc-50));
+  --ui-table-row-hover-bg: rgb(var(--zinc-100));
+}
+
+.ui-steward-prompt-md .ui-rich-table-wrap {
+  --ui-table-bg: rgb(var(--zinc-100));
+  --ui-table-head-bg: rgb(var(--zinc-100));
+  --ui-table-row-hover-bg: rgb(var(--zinc-200));
 }
 
 .ui-rich-table-actions {
@@ -443,11 +491,36 @@ html[data-theme="dark"] .ui-rich-callout[data-callout="important"] {
   -webkit-overflow-scrolling: touch;
 }
 
+/* 长表纵向约束在表格自身滚动视口内，表头吸顶绝不遮挡顶部工具栏/悬浮条；isolation:isolate 锁住内部层级 */
+.ui-rich-table-wrap[data-sticky-cap="true"] .markdown-table-scroll {
+  max-height: min(68vh, 520px);
+  overflow: auto;
+  overscroll-behavior-x: contain;
+  isolation: isolate;
+}
+
+.ui-rich-table-wrap[data-phone-table="true"][data-sticky-cap="true"] .markdown-table-scroll {
+  max-height: min(56dvh, 420px);
+}
+
+@media (max-width: 639px) {
+  .ui-rich-table-wrap[data-sticky-cap="true"] .markdown-table-scroll {
+    max-height: min(56dvh, 420px);
+  }
+}
+
 .ui-rich-table-wrap table {
   width: 100%;
   border-collapse: collapse;
   font-size: 0.875rem;
   line-height: 1.55;
+}
+
+/* sticky 单元格在 border-collapse: separate 下才能在 Chromium/Safari 稳定携带边框与投影 */
+.ui-rich-table-wrap[data-sticky-col="true"] table,
+.ui-rich-table-wrap[data-sticky-head="true"] table {
+  border-collapse: separate;
+  border-spacing: 0;
 }
 
 .ui-rich-table-wrap th,
@@ -485,7 +558,93 @@ html[data-theme="dark"] .ui-rich-callout[data-callout="important"] {
 }
 
 .ui-rich-table-wrap tbody tr:hover td {
-  background: rgb(var(--zinc-50) / .55);
+  background: var(--ui-table-row-hover-bg);
+}
+
+/* 长表表头吸顶（z-index: 2）+ 纵滚底投影 */
+.ui-rich-table-wrap[data-sticky-head="true"] thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--ui-table-head-bg);
+}
+
+.ui-rich-table-wrap[data-sticky-head="true"] thead th::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -9px;
+  height: 8px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, var(--ui-table-sticky-shadow-y), transparent);
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.ui-rich-table-wrap[data-sticky-head="true"][data-scrolled-y="true"] thead th {
+  border-bottom-color: rgb(var(--zinc-300));
+}
+
+.ui-rich-table-wrap[data-sticky-head="true"][data-scrolled-y="true"] thead th::before {
+  opacity: 1;
+}
+
+/* 宽表首列固定（z-index: 1）+ 左上角交叉单元格最高层级（z-index: 3）+ 横滚右侧投影与细分隔线 */
+.ui-rich-table-wrap[data-sticky-col="true"] th:first-child,
+.ui-rich-table-wrap[data-sticky-col="true"] td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--ui-table-bg);
+  box-shadow: inset -1px 0 0 rgb(var(--zinc-200) / .65);
+}
+
+.ui-rich-table-wrap[data-sticky-col="true"] thead th:first-child {
+  background: var(--ui-table-head-bg);
+  z-index: 3;
+}
+
+.ui-rich-table-wrap[data-sticky-col="true"] tbody tr:hover td:first-child {
+  background: var(--ui-table-row-hover-bg);
+}
+
+.ui-rich-table-wrap[data-sticky-col="true"] th:first-child::after,
+.ui-rich-table-wrap[data-sticky-col="true"] td:first-child::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: -1px;
+  right: -12px;
+  width: 12px;
+  pointer-events: none;
+  background: linear-gradient(to right, var(--ui-table-sticky-shadow-x), transparent);
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.ui-rich-table-wrap[data-sticky-col="true"][data-scrolled-x="true"] th:first-child,
+.ui-rich-table-wrap[data-sticky-col="true"][data-scrolled-x="true"] td:first-child {
+  box-shadow: inset -1px 0 0 rgb(var(--zinc-300) / .9);
+}
+
+.ui-rich-table-wrap[data-sticky-col="true"][data-scrolled-x="true"] th:first-child::after,
+.ui-rich-table-wrap[data-sticky-col="true"][data-scrolled-x="true"] td:first-child::after {
+  opacity: 1;
+}
+
+/* 窄屏与超宽首列保护：限制首列最大宽度并自然换行，避免首列占满视口导致右侧数据无法浏览 */
+.ui-rich-table-wrap[data-sticky-col-wrap="true"] table {
+  width: max-content;
+  min-width: 100%;
+}
+
+.ui-rich-table-wrap[data-sticky-col-wrap="true"] th:first-child,
+.ui-rich-table-wrap[data-sticky-col-wrap="true"] td:first-child {
+  max-width: var(--ui-table-sticky-col-max, min(220px, 42vw));
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 /* 轻量化共用操作按钮（表格右上角 & 图表悬浮角标） */
@@ -836,7 +995,10 @@ html[data-theme="dark"] .ui-rich-callout[data-callout="important"] {
 
   .ui-rich-action-btn,
   .ui-rich-media-block,
-  .ui-rich-floating-actions {
+  .ui-rich-floating-actions,
+  .ui-rich-table-wrap[data-sticky-head="true"] thead th::before,
+  .ui-rich-table-wrap[data-sticky-col="true"] th:first-child::after,
+  .ui-rich-table-wrap[data-sticky-col="true"] td:first-child::after {
     transition: none;
   }
 }
