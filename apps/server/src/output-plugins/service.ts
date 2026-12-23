@@ -882,7 +882,8 @@ export class OutputPluginService {
   async getSubmittedInteraction(
     pluginId: string,
     sessionId: string,
-    instanceId: string
+    instanceId: string,
+    preloadedTasks?: TaskRecord[]
   ): Promise<unknown | undefined> {
     const canonicalId = normalizeOutputPluginId(pluginId);
     const plugin = this.registry.get(canonicalId);
@@ -908,7 +909,7 @@ export class OutputPluginService {
     }
 
     if (this.options.runtime?.getTasks && plugin?.interactionOrigin && plugin.parseInteraction && plugin.getInteractionInstanceId) {
-      const tasks = await this.options.runtime.getTasks(sessionId).catch(() => []);
+      const tasks = preloadedTasks ?? await this.options.runtime.getTasks(sessionId).catch(() => []);
       let matchedCount = 0;
       for (let i = tasks.length - 1; i >= 0; i--) {
         const task = tasks[i]!;
@@ -1136,6 +1137,13 @@ export class OutputPluginService {
       built: BuiltInteractionPayload;
     }> = [];
     const seen = new Set<string>();
+    const candidates: Array<{
+      item: BatchInteractionItemInput;
+      canonicalId: string;
+      plugin: OutputPluginDefinition;
+      instanceId: string;
+      lockKey: string;
+    }> = [];
     for (const item of input.items) {
       const canonicalId = normalizeOutputPluginId(item.pluginId);
       const instanceId = item.instanceId.trim();
@@ -1150,11 +1158,34 @@ export class OutputPluginService {
         alreadySubmitted.push({ pluginId: canonicalId, instanceId, ...(item.title ? { title: item.title } : {}) });
         continue;
       }
-      const existing = await this.getSubmittedInteraction(canonicalId, sessionId, instanceId);
+      candidates.push({ item, canonicalId, plugin, instanceId, lockKey });
+    }
+    if (!candidates.length) return { batchId, submitted: [], alreadySubmitted };
+
+    // 整批只查一次会话任务列表，并并发检查各卡片的幂等映射，避免 N 张卡产生 N 次串行 DB 扫描。
+    const preloadedTasks = this.options.runtime?.getTasks
+      ? await this.options.runtime.getTasks(sessionId).catch(() => [])
+      : undefined;
+    const existingList = await Promise.all(
+      candidates.map(candidate => this.getSubmittedInteraction(
+        candidate.canonicalId,
+        sessionId,
+        candidate.instanceId,
+        preloadedTasks
+      ))
+    );
+    for (let index = 0; index < candidates.length; index++) {
+      const candidate = candidates[index]!;
+      const existing = existingList[index];
       if (existing) {
-        alreadySubmitted.push({ pluginId: canonicalId, instanceId, ...(item.title ? { title: item.title } : {}) });
+        alreadySubmitted.push({
+          pluginId: candidate.canonicalId,
+          instanceId: candidate.instanceId,
+          ...(candidate.item.title ? { title: candidate.item.title } : {})
+        });
         continue;
       }
+      const { item, canonicalId, plugin, instanceId, lockKey } = candidate;
       const built = this.buildPayload(plugin, {
         pluginId: canonicalId,
         sessionId,
@@ -1202,27 +1233,32 @@ export class OutputPluginService {
         BATCH_INTERACTION_ORIGIN,
         clientMessageId
       );
-      for (const entry of prepared) {
-        const key = interactionMappingKey(sessionId, entry.instanceId);
-        if (this.options.channelMappings) {
+      if (this.options.channelMappings) {
+        const savedAt = now();
+        await Promise.all(prepared.map(entry => {
+          const key = interactionMappingKey(sessionId, entry.instanceId);
           const channel = interactionMappingChannel(entry.canonicalId);
-          await this.options.channelMappings.save({
+          return this.options.channelMappings!.save({
             id: `${channel}:${key}`,
             channel,
             externalId: key,
             sessionId,
             extra: entry.built.serializedPrompt,
-            createdAt: now()
+            createdAt: savedAt
           });
-        }
+        }));
+      }
+      if (this.interactionListeners.size > 0) {
         await Promise.allSettled(
-          [...this.interactionListeners].map(listener => Promise.resolve(listener({
-            pluginId: entry.canonicalId,
-            instanceId: entry.instanceId,
-            sessionId,
-            source,
-            payload: entry.built.payload
-          })))
+          prepared.flatMap(entry =>
+            [...this.interactionListeners].map(listener => Promise.resolve().then(() => listener({
+              pluginId: entry.canonicalId,
+              instanceId: entry.instanceId,
+              sessionId,
+              source,
+              payload: entry.built.payload
+            })))
+          )
         );
       }
       return { batchId, submitted, alreadySubmitted, task };

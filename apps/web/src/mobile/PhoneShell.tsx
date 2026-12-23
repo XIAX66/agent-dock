@@ -26,7 +26,7 @@ import { blurActiveEditableElement } from '../mobile-ui';
 import { useWorkstreams } from '../copilot-hub/useWorkstreams';
 import { useHubStore } from '../copilot-hub/hub-store';
 import { countWorkstreams, mentionFromWorkstream } from '../copilot-hub/workstream-model';
-import { useDecisionInbox } from '../decision-inbox/useDecisionInbox';
+import { formatPartialFailureToast, useDecisionInbox } from '../decision-inbox/useDecisionInbox';
 import { cardKey, findTimelineCard, isDraftComplete } from '../decision-inbox/inbox-model';
 import { sessionLabel } from '../session-groups';
 import { busyStates, sessionStateLabel } from '../session-states';
@@ -177,13 +177,23 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const edgeSwipeRef = useRef<{ pointerId: number; x0: number; y0: number } | null>(null);
 
-  const showToast = useCallback((text: string, undo?: () => void) => {
+  const showToast = useCallback((
+    text: string,
+    undoOrOptions?: (() => void) | { undo?: () => void; tone?: 'info' | 'error'; durationMs?: number }
+  ) => {
+    const opts = typeof undoOrOptions === 'function' ? { undo: undoOrOptions } : (undoOrOptions ?? {});
     if (toastTimerRef.current !== undefined) clearTimeout(toastTimerRef.current);
-    setToast({ id: Date.now(), text, ...(undo ? { undo } : {}) });
+    setToast({
+      id: Date.now(),
+      text,
+      ...(opts.tone ? { tone: opts.tone } : {}),
+      ...(opts.undo ? { undo: opts.undo } : {})
+    });
+    const duration = opts.durationMs ?? (opts.undo || opts.tone === 'error' ? 4_000 : 2_200);
     toastTimerRef.current = setTimeout(() => {
       toastTimerRef.current = undefined;
       setToast(null);
-    }, undo ? 4_000 : 2_200);
+    }, duration);
   }, []);
 
   const dismissToast = useCallback(() => {
@@ -415,17 +425,21 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
     showToast(L(`已跳过 ${cards.length} 项 · 0 token`, `Skipped ${cards.length} · 0 tokens`));
   }, [inbox, L, showToast]);
 
-  const handleSendInboxBatch = useCallback((cards: DecisionInboxCard[], note?: string) => {
+  const handleSendInboxBatch = useCallback((cards: DecisionInboxCard[], note?: string, options?: { onAllSucceeded?: () => void }) => {
+    if (inbox.batch.isPending || inbox.batchProgress) return;
     const readyCards = cards.filter(card => isDraftComplete(card, inbox.drafts[cardKey(card)]));
     if (!readyCards.length) return;
-    const summaryItems: RecentMobileDecision[] = readyCards.map(card => ({
-      key: `${cardKey(card)}:${Date.now()}`,
-      title: card.title,
-      summary: isStewardProposalCard(card) ? L('已按确认执行', 'Confirmed') : L('聚合作答', 'Batch sent')
-    }));
-    inbox.batch.mutate({ cards: readyCards, note }, {
+    inbox.batch.mutate({ cards: readyCards, ...(note?.trim() ? { note } : {}) }, {
       onSuccess: result => {
-        setRecentAnswered(prev => [...summaryItems, ...prev].slice(0, 10));
+        if (result.succeededCards.length > 0) {
+          const ts = Date.now();
+          const summaryItems: RecentMobileDecision[] = result.succeededCards.map(card => ({
+            key: `${cardKey(card)}:${ts}`,
+            title: card.title,
+            summary: isStewardProposalCard(card) ? L('已按确认执行', 'Confirmed') : L('聚合作答', 'Batch sent')
+          }));
+          setRecentAnswered(prev => [...summaryItems, ...prev].slice(0, 10));
+        }
         const appliedWithLog = [...result.stewardApplied].reverse().find(item => item.auditLogId);
         const totalClosed = result.stewardApplied.reduce((sum, item) => sum + item.closedWorkstreamIds.length, 0);
         const undo = appliedWithLog?.auditLogId
@@ -433,16 +447,30 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
               onSuccess: () => showToast(L('已撤销批量完结', 'Batch close undone'))
             })
           : undefined;
+        if (result.failed.length > 0) {
+          showToast(
+            formatPartialFailureToast(result.succeededCards.length, result.failed, L),
+            { tone: 'error', durationMs: 5_000, ...(undo ? { undo } : {}) }
+          );
+          return;
+        }
+        options?.onAllSucceeded?.();
+        const sent = result.submitted.length;
+        const already = result.alreadySubmitted.length;
         showToast(
-          totalClosed > 0 && result.stewardApplied.length === readyCards.length
-            ? L(`已按确认完结 ${totalClosed} 个事项`, `Closed ${totalClosed} workstream(s)`)
-            : readyCards.length > 1
-              ? L(`已合并 ${readyCards.length} 项处理`, `Processed ${readyCards.length} items`)
-              : L('已发送', 'Sent'),
+          already > 0
+            ? sent > 0
+              ? L(`${already} 项已在其他端处理，其余 ${sent} 项已发送`, `${already} already handled elsewhere; sent ${sent}`)
+              : L(`${already} 项已在其他端处理`, `${already} already handled elsewhere`)
+            : totalClosed > 0 && result.stewardApplied.length === result.succeededCards.length
+              ? L(`已按确认完结 ${totalClosed} 个事项`, `Closed ${totalClosed} workstream(s)`)
+              : result.succeededCards.length > 1
+                ? L(`已合并 ${result.succeededCards.length} 项处理`, `Processed ${result.succeededCards.length} items`)
+                : L('已发送', 'Sent'),
           undo
         );
       },
-      onError: error => showToast(error instanceof Error ? error.message : String(error))
+      onError: error => showToast(error instanceof Error ? error.message : String(error), { tone: 'error', durationMs: 4_500 })
     });
   }, [hub.toggleLog, inbox, L, showToast]);
 
@@ -466,7 +494,7 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
           }) : undefined
         );
       },
-      onError: error => showToast(error instanceof Error ? error.message : String(error))
+      onError: error => showToast(error instanceof Error ? error.message : String(error), { tone: 'error', durationMs: 4_500 })
     });
   }, [hub.applyProposal, hub.toggleLog, L, showToast]);
 

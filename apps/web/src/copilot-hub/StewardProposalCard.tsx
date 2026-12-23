@@ -27,6 +27,7 @@ export function StewardProposalItemsList({
   archiveLinkedSessions,
   compact = false,
   touch = false,
+  disabled = false,
   onSelectedIdsChange,
   onArchiveLinkedChange
 }: {
@@ -35,6 +36,7 @@ export function StewardProposalItemsList({
   archiveLinkedSessions: boolean;
   compact?: boolean;
   touch?: boolean;
+  disabled?: boolean;
   onSelectedIdsChange(next: string[]): void;
   onArchiveLinkedChange(next: boolean): void;
 }) {
@@ -105,16 +107,18 @@ export function StewardProposalItemsList({
             <button
               type="button"
               data-testid="steward-proposal-select-all"
+              disabled={disabled}
               onClick={selectAll}
-              className="rounded-md px-1.5 py-0.5 text-zinc-600 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900"
+              className="rounded-md px-1.5 py-0.5 text-zinc-600 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 disabled:opacity-45"
             >
               {L('全选', 'All')}
             </button>
             <button
               type="button"
               data-testid="steward-proposal-select-none"
+              disabled={disabled}
               onClick={selectNone}
-              className="rounded-md px-1.5 py-0.5 text-zinc-600 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900"
+              className="rounded-md px-1.5 py-0.5 text-zinc-600 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 disabled:opacity-45"
             >
               {L('全不选', 'None')}
             </button>
@@ -122,8 +126,9 @@ export function StewardProposalItemsList({
               <button
                 type="button"
                 data-testid="steward-proposal-select-safe"
+                disabled={disabled}
                 onClick={selectSafeOnly}
-                className="rounded-md px-1.5 py-0.5 text-red-600 transition-colors hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/30"
+                className="rounded-md px-1.5 py-0.5 text-red-600 transition-colors hover:bg-red-50 disabled:opacity-45 dark:text-red-400 dark:hover:bg-red-950/30"
               >
                 {L(`剔除 ${riskyCount} 风险项`, `Exclude ${riskyCount} risky`)}
               </button>
@@ -135,15 +140,16 @@ export function StewardProposalItemsList({
               <input
                 type="text"
                 data-testid="steward-proposal-search"
+                disabled={disabled}
                 value={query}
                 onChange={event => { setQuery(event.target.value); setVisibleCount(PAGE_SIZE); }}
                 placeholder={L(`在 ${items.length} 个事项中搜索标题或分支…`, `Filter ${items.length} workstreams by title or branch…`)}
                 aria-label={L('搜索提案内的事项', 'Filter workstreams in proposal')}
-                className={`w-full rounded-lg border border-zinc-200 bg-canvas pl-7 pr-7 text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-400 ${
+                className={`w-full rounded-lg border border-zinc-200 bg-canvas pl-7 pr-7 text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-400 disabled:opacity-50 ${
                   touch ? 'h-9 text-[13.5px]' : 'h-7 text-[12px]'
                 }`}
               />
-              {query && (
+              {query && !disabled && (
                 <button
                   type="button"
                   onClick={() => setQuery('')}
@@ -178,9 +184,10 @@ export function StewardProposalItemsList({
               <input
                 type="checkbox"
                 data-testid={`steward-proposal-check-${item.id}`}
+                disabled={disabled}
                 checked={checked}
                 onChange={() => toggleItem(item.id)}
-                className={`shrink-0 rounded border-zinc-300 accent-zinc-900 ${touch ? 'mt-0.5 h-4 w-4' : 'mt-0.5 h-3.5 w-3.5'}`}
+                className={`shrink-0 rounded border-zinc-300 accent-zinc-900 disabled:opacity-50 ${touch ? 'mt-0.5 h-4 w-4' : 'mt-0.5 h-3.5 w-3.5'}`}
               />
               <span className="min-w-0 flex-1">
                 <span className={`flex flex-wrap items-center gap-x-1.5 gap-y-0.5 ${touch ? 'text-[14px]' : 'text-[12.5px]'}`}>
@@ -246,9 +253,10 @@ export function StewardProposalItemsList({
         >
           <input
             type="checkbox"
+            disabled={disabled}
             checked={archiveLinkedSessions}
             onChange={event => onArchiveLinkedChange(event.target.checked)}
-            className={`shrink-0 rounded border-zinc-300 accent-zinc-900 ${touch ? 'h-4 w-4' : 'h-3.5 w-3.5'}`}
+            className={`shrink-0 rounded border-zinc-300 accent-zinc-900 disabled:opacity-50 ${touch ? 'h-4 w-4' : 'h-3.5 w-3.5'}`}
           />
           <span>
             {L(
@@ -387,6 +395,7 @@ export function StewardProposalCard({
         archiveLinkedSessions={archiveLinked}
         compact={compact}
         touch={mobileHold}
+        disabled={busy}
         onSelectedIdsChange={setSelectedIds}
         onArchiveLinkedChange={setArchiveLinked}
       />

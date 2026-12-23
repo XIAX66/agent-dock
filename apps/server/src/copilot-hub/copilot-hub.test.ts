@@ -244,6 +244,40 @@ describe('决策收件箱 DecisionInboxService', () => {
     expect(runtime.dispatch).toHaveBeenCalledTimes(2);
     await expect(outputPlugins.submitBatch({ sessionId: SESSION, items: [] })).rejects.toMatchObject({ code: 'EMPTY_BATCH_INTERACTION' });
   });
+
+  it('批量提交 6 张卡片只扫描 1 次会话任务并并发落库，listener 同步异常不影响整批成功', async () => {
+    const tasks = [
+      turn(askReply('q_1', '问题一')),
+      turn(askReply('q_2', '问题二')),
+      turn(askReply('q_3', '问题三')),
+      turn(confirmReply('c_1', '确认一', 'low')),
+      turn(confirmReply('c_2', '确认二', 'low')),
+      turn(confirmReply('c_3', '确认三', 'high'))
+    ];
+    const { inbox, outputPlugins, runtime } = harness(tasks);
+    const received: string[] = [];
+    outputPlugins.onInteraction(() => { throw new Error('sync listener boom'); });
+    outputPlugins.onInteraction(event => { received.push(event.instanceId); });
+
+    runtime.getTasks.mockClear();
+    const result = await outputPlugins.submitBatch({
+      sessionId: SESSION,
+      items: [
+        { pluginId: BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, instanceId: 'q_1', title: '问题一', answers: [{ questionId: 'q1', prompt: '问题一？', selectedValues: ['a'], selectedLabels: ['A 方案'] }] },
+        { pluginId: BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, instanceId: 'q_2', title: '问题二', answers: [{ questionId: 'q1', prompt: '问题二？', selectedValues: ['a'], selectedLabels: ['A 方案'] }] },
+        { pluginId: BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, instanceId: 'q_3', title: '问题三', answers: [{ questionId: 'q1', prompt: '问题三？', selectedValues: ['a'], selectedLabels: ['A 方案'] }] },
+        { pluginId: BUILTIN_CONFIRM_ACTION_PLUGIN_ID, instanceId: 'c_1', title: '确认一', decision: 'confirm' },
+        { pluginId: BUILTIN_CONFIRM_ACTION_PLUGIN_ID, instanceId: 'c_2', title: '确认二', decision: 'cancel' },
+        { pluginId: BUILTIN_CONFIRM_ACTION_PLUGIN_ID, instanceId: 'c_3', title: '确认三', decision: 'confirm' }
+      ]
+    });
+
+    expect(runtime.getTasks).toHaveBeenCalledTimes(1);
+    expect(result.submitted).toHaveLength(6);
+    expect(result.alreadySubmitted).toEqual([]);
+    expect(received.sort()).toEqual(['c_1', 'c_2', 'c_3', 'q_1', 'q_2', 'q_3']);
+    expect((await inbox.snapshot(SESSION)).active).toEqual([]);
+  });
 });
 
 function assistantTask(overrides: Partial<AssistantTask> & Pick<AssistantTask, 'id' | 'title'>): AssistantTask {
@@ -785,6 +819,72 @@ describe('看板管家 BoardStewardService', () => {
     expect(undone.workstreams.find(w => w.id === cleanWs.id)!.status).toBe('open');
     expect(unarchiveSession).toHaveBeenCalledWith('ses_clean_reg');
     expect(archived.has('ses_clean_reg')).toBe(false);
+  });
+
+  it('applyProposal（无会话归档）与 dismissProposal 跳过重复 listSessions 刷新，多提案并发无多余扫描', async () => {
+    const store = new CopilotHubStore(':memory:');
+    const nowIso = new Date().toISOString();
+    const listSessions = vi.fn(async () => [{
+      id: 'ses_warm',
+      title: 'Warm session',
+      state: 'idle',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    }]);
+    const steward = new BoardStewardService({
+      store,
+      listTasks: () => [],
+      listSessions,
+      mainSessionId: () => undefined,
+      pendingCards: async () => []
+    });
+    cleanups.push(() => { steward.stop(); store.close(); });
+
+    const baseWs = {
+      titleLocked: false,
+      status: 'open' as const,
+      ball: 'ready_to_close' as const,
+      stage: '建议完结',
+      stageTrail: ['建议完结'],
+      stageIndex: 0,
+      progress: 1,
+      nextAction: '',
+      pinned: false,
+      deliverables: [],
+      cardIds: [],
+      completionProposed: true,
+      lastActivityAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    store.saveWorkstream({ ...baseWs, id: 'ws_p1', title: '待完结事项 1' });
+    store.saveWorkstream({ ...baseWs, id: 'ws_p2', title: '待完结事项 2' });
+    const propApply = store.addProposal({
+      kind: 'close_workstreams',
+      summary: '完结事项 1',
+      workstreamIds: ['ws_p1']
+    });
+    const propDismiss = store.addProposal({
+      kind: 'close_workstreams',
+      summary: '完结事项 2',
+      workstreamIds: ['ws_p2']
+    });
+
+    // 先预热 cachedSessions
+    await steward.snapshotWithModel();
+    expect(listSessions).toHaveBeenCalledTimes(1);
+
+    // applyProposal 不归档会话时：仅在开头刷新一次 listSessions，尾部 snapshotWithModel 不重复调用
+    listSessions.mockClear();
+    const applied = await steward.applyProposal(propApply.id, { workstreamIds: ['ws_p1'] });
+    expect(applied.applied?.closedWorkstreamIds).toEqual(['ws_p1']);
+    expect(listSessions).toHaveBeenCalledTimes(1);
+
+    // dismissProposal 不修改任何会话：命中预热缓存，0 次 listSessions 调用
+    listSessions.mockClear();
+    const dismissed = await steward.dismissProposal(propDismiss.id, '先保留');
+    expect(dismissed.proposals.find(p => p.id === propDismiss.id)?.status).toBe('dismissed');
+    expect(listSessions).toHaveBeenCalledTimes(0);
   });
 
   it('决策收件箱与管家抽屉原生打通、解耦模式可用、跳过/恢复/手工完结三端实时同步去重', async () => {

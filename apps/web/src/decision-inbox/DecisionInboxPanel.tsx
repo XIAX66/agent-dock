@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronRight, ChevronUp, CornerUpLeft, RefreshCw, X } from 'lucide-react';
+import { AlertCircle, Check, ChevronRight, ChevronUp, CornerUpLeft, RefreshCw, X } from 'lucide-react';
 import { isStewardProposalCard, type DecisionInboxCard } from '@agent-dock/agent-dock-shared';
 import { useBi, useLocale } from '../i18n';
 import { HoverTooltip } from '../HoverTooltip';
+import { Spinner } from '../Loaders';
 import { isMac } from '../useShortcuts';
 import { useIsTouchOrMobile } from '../mobile-ui';
 import { createCompositionGuard, type CompositionGuard } from '../composer-keyboard';
@@ -14,6 +15,11 @@ import {
   resolveAskOtherPlaceholder
 } from '../ask-user-question-input';
 import { StewardProposalItemsList } from '../copilot-hub/StewardProposalCard';
+import {
+  formatDecisionBatchProgressLabel,
+  type DecisionBatchProgress,
+  type DecisionInboxController
+} from './useDecisionInbox';
 import {
   askSpec,
   canAnswerInline,
@@ -29,7 +35,6 @@ import {
   stewardProposalOf,
   type InboxDraft
 } from './inbox-model';
-import type { DecisionInboxController } from './useDecisionInbox';
 
 export type InboxPanelMode = 'docked' | 'overlay' | 'sheet';
 
@@ -38,18 +43,24 @@ export function DecisionInboxCapsule({
   activeCount,
   readyCount,
   sending,
+  batchProgress,
   onOpen,
   onSend
 }: {
   activeCount: number;
   readyCount: number;
   sending: boolean;
+  batchProgress?: DecisionBatchProgress | null;
   onOpen(): void;
   onSend(): void;
 }) {
   const L = useBi();
   const shortcut = isMac() ? '⌘⇧D' : 'Ctrl+Shift+D';
-  if (!activeCount && !readyCount) return null;
+  if (!activeCount && !readyCount && !sending) return null;
+  const showSend = readyCount > 0 || sending;
+  const sendLabel = sending
+    ? formatDecisionBatchProgressLabel(batchProgress, L)
+    : L(`发送 ${readyCount} 项`, `Send ${readyCount}`);
   return (
     <div className="pointer-events-none flex justify-center pb-2">
       <div data-testid="decision-inbox-capsule" className="ui-inbox-capsule pointer-events-auto inline-flex h-[34px] items-center gap-0.5 rounded-full px-1">
@@ -62,21 +73,23 @@ export function DecisionInboxCapsule({
         >
           <span aria-hidden="true" className="ui-attn-dot h-1.5 w-1.5 rounded-full"/>
           <span><b className="font-semibold tabular-nums">{activeCount}</b> {L('项待拍板', activeCount === 1 ? 'decision' : 'decisions')}</span>
-          {readyCount > 0
+          {!sending && (readyCount > 0
             ? <span className="tabular-nums text-zinc-500">· {L(`已填 ${readyCount}`, `${readyCount} ready`)}</span>
-            : <ChevronUp size={14} className="text-zinc-400"/>}
+            : <ChevronUp size={14} className="text-zinc-400"/>)}
         </button>
         </HoverTooltip>
-        {readyCount > 0 && (
+        {showSend && (
           <HoverTooltip content={L('一次发送，只触发 1 轮', 'Send together in one turn')}>
           <button
             type="button"
             data-testid="decision-inbox-capsule-send"
             disabled={sending}
+            aria-busy={sending || undefined}
             onClick={onSend}
-            className="ui-pop-in h-[26px] rounded-full bg-accent px-3 text-[12.5px] font-medium tabular-nums text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50"
+            className="ui-pop-in inline-flex h-[26px] items-center gap-1.5 rounded-full bg-accent px-3 text-[12.5px] font-medium tabular-nums text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-65"
           >
-            {L(`发送 ${readyCount} 项`, `Send ${readyCount}`)}
+            {sending && <Spinner size={12} className="text-current opacity-85" label={L('正在发送', 'Sending')}/>}
+            <span>{sendLabel}</span>
           </button>
           </HoverTooltip>
         )}
@@ -111,7 +124,7 @@ export function DecisionInboxPanel({
   onSkip(card: DecisionInboxCard): void;
   onSkipAll(cards: DecisionInboxCard[]): void;
   onSendOne(card: DecisionInboxCard): void;
-  onSendBatch(note?: string): void;
+  onSendBatch(note?: string, options?: { onAllSucceeded?: () => void }): void;
 }) {
   const L = useBi();
   const panelRef = useRef<HTMLElement>(null);
@@ -120,11 +133,18 @@ export function DecisionInboxPanel({
   const [noteOpen, setNoteOpen] = useState(false);
   const [note, setNote] = useState('');
   const { active, stale, drafts, ready } = inbox;
+  const batchProgress = inbox.batchProgress ?? null;
+  const failedCardErrors = inbox.failedCardErrors ?? {};
   const visible = useMemo(() => [...active, ...(staleOpen ? stale : [])], [active, stale, staleOpen]);
   // 底栏进度只统计眼前看得到的卡：沉底的过时卡展开后才计入。
   const visibleReady = visible.filter(card => isDraftComplete(card, drafts[cardKey(card)])).length;
-  const sending = inbox.batch.isPending;
+  const sending = inbox.batch.isPending || Boolean(batchProgress);
   const mod = isMac() ? '⌘' : 'Ctrl';
+  const submitStateOf = (key: string): 'submitting' | 'collapsing' | undefined => {
+    if (batchProgress?.collapsingKeys.has(key)) return 'collapsing';
+    if (batchProgress?.submittingKeys.has(key)) return 'submitting';
+    return undefined;
+  };
 
   useEffect(() => {
     if (focusKey && !visible.some(card => cardKey(card) === focusKey)) {
@@ -167,9 +187,12 @@ export function DecisionInboxPanel({
 
   const sendBatch = () => {
     if (!ready.length || sending) return;
-    onSendBatch(noteOpen ? note : undefined);
-    setNote('');
-    setNoteOpen(false);
+    onSendBatch(noteOpen ? note : undefined, {
+      onAllSucceeded: () => {
+        setNote('');
+        setNoteOpen(false);
+      }
+    });
   };
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
@@ -196,6 +219,7 @@ export function DecisionInboxPanel({
       return;
     }
     if (/^[1-9]$/.test(event.key) && focusKey) {
+      if (submitStateOf(focusKey)) return;
       const card = visible.find(item => cardKey(item) === focusKey);
       if (!card || !canAnswerInline(card)) return;
       const draft = drafts[focusKey];
@@ -292,22 +316,27 @@ export function DecisionInboxPanel({
             )}
           </div>
         )}
-        {active.map((card, index) => (
-          <InboxItem
-            key={cardKey(card)}
-            card={card}
-            first={index === 0}
-            focused={focusKey === cardKey(card)}
-            showFocusBar={mode !== 'sheet'}
-            draft={drafts[cardKey(card)]}
-            onFocus={() => onFocusKeyChange(cardKey(card))}
-            onDraft={next => inbox.setDraft(card, next)}
-            onLocate={() => onLocate(card)}
-            onSkip={() => onSkip(card)}
-            onSendOne={() => onSendOne(card)}
-            sending={sending}
-          />
-        ))}
+        {active.map((card, index) => {
+          const key = cardKey(card);
+          return (
+            <InboxItem
+              key={key}
+              card={card}
+              first={index === 0}
+              focused={focusKey === key}
+              showFocusBar={mode !== 'sheet'}
+              draft={drafts[key]}
+              submitState={submitStateOf(key)}
+              errorMessage={failedCardErrors[key]}
+              onFocus={() => onFocusKeyChange(key)}
+              onDraft={next => inbox.setDraft(card, next)}
+              onLocate={() => onLocate(card)}
+              onSkip={() => onSkip(card)}
+              onSendOne={() => onSendOne(card)}
+              sending={sending}
+            />
+          );
+        })}
         {stale.length > 0 && (
           <>
             <button
@@ -325,24 +354,29 @@ export function DecisionInboxPanel({
             </button>
             {staleOpen && (
               <div className="ui-inbox-stale">
-                {stale.map(card => (
-                  <InboxItem
-                    key={cardKey(card)}
-                    card={card}
-                    stale
-                    focused={focusKey === cardKey(card)}
-                    showFocusBar={mode !== 'sheet'}
-                    draft={drafts[cardKey(card)]}
-                    onFocus={() => onFocusKeyChange(cardKey(card))}
-                    onDraft={next => inbox.setDraft(card, next)}
-                    onLocate={() => onLocate(card)}
-                    onSkip={() => onSkip(card)}
-                    onSendOne={() => onSendOne(card)}
-                    sending={sending}
-                  />
-                ))}
+                {stale.map(card => {
+                  const key = cardKey(card);
+                  return (
+                    <InboxItem
+                      key={key}
+                      card={card}
+                      stale
+                      focused={focusKey === key}
+                      showFocusBar={mode !== 'sheet'}
+                      draft={drafts[key]}
+                      submitState={submitStateOf(key)}
+                      errorMessage={failedCardErrors[key]}
+                      onFocus={() => onFocusKeyChange(key)}
+                      onDraft={next => inbox.setDraft(card, next)}
+                      onLocate={() => onLocate(card)}
+                      onSkip={() => onSkip(card)}
+                      onSendOne={() => onSendOne(card)}
+                      sending={sending}
+                    />
+                  );
+                })}
                 <div className="px-5 pb-3.5">
-                  <button type="button" data-testid="decision-inbox-skip-all" onClick={() => onSkipAll(stale)} className="rounded-md px-1.5 py-1 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800">
+                  <button type="button" data-testid="decision-inbox-skip-all" disabled={sending} onClick={() => onSkipAll(stale)} className="rounded-md px-1.5 py-1 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-45">
                     {L('全部跳过', 'Skip all')}
                   </button>
                 </div>
@@ -359,38 +393,63 @@ export function DecisionInboxPanel({
           </div>
         )}
       </div>
-      {(visible.length > 0 || ready.length > 0) && (
+      {(visible.length > 0 || ready.length > 0 || sending) && (
         <footer className="shrink-0 border-t border-zinc-200 bg-canvas px-4 pb-3 pt-2.5 sm:pl-5" style={{ paddingBottom: mode === 'sheet' ? 'max(12px, env(safe-area-inset-bottom))' : undefined }}>
           {noteOpen && (
             <textarea
               autoFocus
               rows={1}
+              disabled={sending}
               value={note}
               onChange={event => setNote(event.target.value)}
               placeholder={L('给这批决定附一句说明（可选）', 'Add one note for this batch (optional)')}
-              className="ui-pop-in mb-2.5 block w-full resize-none border-0 border-b border-zinc-200 bg-transparent pb-2 pt-1 text-[13.5px] leading-[1.55] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-500 max-sm:text-[16px]"
+              className="ui-pop-in mb-2.5 block w-full resize-none border-0 border-b border-zinc-200 bg-transparent pb-2 pt-1 text-[13.5px] leading-[1.55] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-500 disabled:opacity-50 max-sm:text-[16px]"
             />
           )}
           <div className="flex items-center gap-1.5">
-            <span className="mr-1.5 inline-flex items-center gap-1 text-[12.5px] text-zinc-500" aria-label={L(`已填 ${visibleReady} / ${visible.length}`, `${visibleReady} of ${visible.length} ready`)}>
-              {visible.slice(0, 10).map(card => (
-                <i key={cardKey(card)} className={`h-1.5 w-1.5 rounded-full transition-colors ${isDraftComplete(card, drafts[cardKey(card)]) ? 'bg-zinc-900' : 'bg-zinc-300'}`}/>
-              ))}
-              <span className="ml-1.5 tabular-nums">{L(`已填 ${visibleReady} / ${visible.length}`, `${visibleReady} / ${visible.length} ready`)}</span>
-            </span>
+            {sending && batchProgress ? (
+              <span
+                role="status"
+                aria-live="polite"
+                data-testid="decision-inbox-progress"
+                className="mr-1.5 inline-flex items-center gap-1.5 text-[12.5px] tabular-nums text-zinc-600"
+              >
+                <Spinner size={12} className="text-zinc-500" label={L('正在提交', 'Submitting')}/>
+                <span>
+                  {batchProgress.total > 1
+                    ? L(`正在提交 ${batchProgress.completed} / ${batchProgress.total} 项`, `Submitting ${batchProgress.completed} / ${batchProgress.total}`)
+                    : L('正在提交 1 项…', 'Submitting 1 item…')}
+                </span>
+              </span>
+            ) : (
+              <span className="mr-1.5 inline-flex items-center gap-1 text-[12.5px] text-zinc-500" aria-label={L(`已填 ${visibleReady} / ${visible.length}`, `${visibleReady} of ${visible.length} ready`)}>
+                {visible.slice(0, 10).map(card => (
+                  <i key={cardKey(card)} className={`h-1.5 w-1.5 rounded-full transition-colors ${isDraftComplete(card, drafts[cardKey(card)]) ? 'bg-zinc-900' : 'bg-zinc-300'}`}/>
+                ))}
+                <span className="ml-1.5 tabular-nums">{L(`已填 ${visibleReady} / ${visible.length}`, `${visibleReady} / ${visible.length} ready`)}</span>
+              </span>
+            )}
             <span className="flex-1"/>
-            <button type="button" onClick={() => setNoteOpen(value => !value)} className="h-8 rounded-lg px-2 text-[12.5px] text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-800">
+            <button type="button" disabled={sending} onClick={() => setNoteOpen(value => !value)} className="h-8 rounded-lg px-2 text-[12.5px] text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-45">
               {noteOpen ? L('收起附言', 'Hide note') : L('附言', 'Note')}
             </button>
             <button
               type="button"
               data-testid="decision-inbox-send"
               disabled={!ready.length || sending}
+              aria-busy={sending || undefined}
               onClick={sendBatch}
-              className="inline-flex h-8 items-center gap-1.5 rounded-[9px] bg-accent px-3.5 text-[13px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-40"
+              className="inline-flex h-8 items-center gap-1.5 rounded-[9px] bg-accent px-3.5 text-[13px] font-medium tabular-nums text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-55"
             >
-              {sending ? L('发送中…', 'Sending…') : ready.length ? L(`发送 ${ready.length} 项`, `Send ${ready.length}`) : L('发送', 'Send')}
-              {mode !== 'sheet' && <kbd className="font-sans text-[11px] opacity-55">{mod}↵</kbd>}
+              {sending && <Spinner size={13} className="text-current opacity-85" label={L('正在发送', 'Sending')}/>}
+              <span>
+                {sending
+                  ? formatDecisionBatchProgressLabel(batchProgress, L)
+                  : ready.length
+                    ? L(`发送 ${ready.length} 项`, `Send ${ready.length}`)
+                    : L('发送', 'Send')}
+              </span>
+              {!sending && mode !== 'sheet' && <kbd className="font-sans text-[11px] opacity-55">{mod}↵</kbd>}
             </button>
           </div>
         </footer>
@@ -418,6 +477,8 @@ function InboxItem({
   showFocusBar = true,
   draft,
   sending,
+  submitState,
+  errorMessage,
   onFocus,
   onDraft,
   onLocate,
@@ -431,6 +492,8 @@ function InboxItem({
   showFocusBar?: boolean;
   draft?: InboxDraft;
   sending: boolean;
+  submitState?: 'submitting' | 'collapsing';
+  errorMessage?: string;
   onFocus(): void;
   onDraft(next: InboxDraft): void;
   onLocate(): void;
@@ -439,87 +502,126 @@ function InboxItem({
 }) {
   const L = useBi();
   const complete = isDraftComplete(card, draft);
-  const keyQid = focused ? keyQuestionId(card, draft) : undefined;
+  const cardBusy = Boolean(submitState);
+  const keyQid = focused && !cardBusy ? keyQuestionId(card, draft) : undefined;
   const base = draft ?? emptyDraft();
   const stewardProposal = stewardProposalOf(card);
   const risk = stewardProposal
     ? selectedProposalRisk(stewardProposal, base.selectedWorkstreamIds, base.archiveLinkedSessions)
     : card.kind === 'confirm' ? confirmSpec(card)?.risk ?? card.risk : undefined;
   return (
-    <article
-      data-inbox-card={cardKey(card)}
-      data-testid="decision-inbox-card"
-      data-source={card.source ?? 'session'}
-      onPointerDown={onFocus}
-      onFocusCapture={onFocus}
-      className={`group/card relative scroll-m-3 px-5 py-4 transition-opacity ${first ? 'pt-1.5' : 'border-t border-zinc-200'} ${stale && !focused ? 'opacity-60 hover:opacity-100 focus-within:opacity-100' : ''}`}
+    <div
+      className="ui-inbox-card-shell"
+      data-collapsing={submitState === 'collapsing' ? 'true' : undefined}
     >
-      {focused && showFocusBar && <span aria-hidden="true" className={`absolute left-0 w-0.5 rounded-r bg-zinc-900 ${first ? 'bottom-3.5 top-1.5' : 'bottom-3.5 top-3.5'}`}/>}
-      <div className="flex min-h-5 min-w-0 items-center gap-1.5 text-[12px] text-zinc-400">
-        <span className="shrink-0 tabular-nums">
-          {stewardProposal
-            ? L('看板管家 · Agentic 完结', 'Board steward · Agentic')
-            : stale
-              ? L(`第 ${Math.max(1, card.turnIndex)} 轮 · 已过 ${card.distance} 轮`, `Turn ${Math.max(1, card.turnIndex)} · ${card.distance} turns ago`)
-              : card.distance === 0
-                ? L(`第 ${Math.max(1, card.turnIndex)} 轮 · 最新`, `Turn ${Math.max(1, card.turnIndex)} · latest`)
-                : L(`第 ${Math.max(1, card.turnIndex)} 轮 · ${card.distance} 轮前`, `Turn ${Math.max(1, card.turnIndex)} · ${card.distance} ${card.distance === 1 ? 'turn' : 'turns'} ago`)}
-        </span>
-        {card.workstreamTitle && <><span className="shrink-0">·</span><span className="min-w-0 truncate">{card.workstreamTitle}</span></>}
-        {risk && risk !== 'low' && (
-          <span className={`inline-flex shrink-0 items-center gap-1 ${risk === 'high' ? 'text-red-600 dark:text-red-400' : 'ui-attn-text'}`}>
-            <span className="shrink-0 text-zinc-400">·</span>
-            <i className={`h-1.5 w-1.5 rounded-full ${risk === 'high' ? 'bg-red-500' : 'ui-attn-dot'}`}/>
-            {risk === 'high' ? L('高风险', 'High risk') : L('中风险', 'Medium risk')}
+      <article
+        data-inbox-card={cardKey(card)}
+        data-testid="decision-inbox-card"
+        data-source={card.source ?? 'session'}
+        data-submit-state={submitState}
+        data-submit-error={errorMessage ? 'true' : undefined}
+        aria-busy={cardBusy || undefined}
+        onPointerDown={onFocus}
+        onFocusCapture={onFocus}
+        className={`group/card relative scroll-m-3 px-5 transition-colors ${first ? 'pt-1.5' : 'border-t border-zinc-200'} ${cardBusy ? 'bg-zinc-50/70 py-3' : 'py-4'} ${stale && !focused && !cardBusy ? 'opacity-60 hover:opacity-100 focus-within:opacity-100' : ''}`}
+      >
+        {focused && showFocusBar && !cardBusy && <span aria-hidden="true" className={`absolute left-0 w-0.5 rounded-r bg-zinc-900 ${first ? 'bottom-3.5 top-1.5' : 'bottom-3.5 top-3.5'}`}/>}
+        <div className="flex min-h-5 min-w-0 items-center gap-1.5 text-[12px] text-zinc-400">
+          <span className="shrink-0 tabular-nums">
+            {stewardProposal
+              ? L('看板管家 · Agentic 完结', 'Board steward · Agentic')
+              : stale
+                ? L(`第 ${Math.max(1, card.turnIndex)} 轮 · 已过 ${card.distance} 轮`, `Turn ${Math.max(1, card.turnIndex)} · ${card.distance} turns ago`)
+                : card.distance === 0
+                  ? L(`第 ${Math.max(1, card.turnIndex)} 轮 · 最新`, `Turn ${Math.max(1, card.turnIndex)} · latest`)
+                  : L(`第 ${Math.max(1, card.turnIndex)} 轮 · ${card.distance} 轮前`, `Turn ${Math.max(1, card.turnIndex)} · ${card.distance} ${card.distance === 1 ? 'turn' : 'turns'} ago`)}
           </span>
-        )}
-        <span className="flex-1"/>
-        <span className="-mr-2 inline-flex shrink-0 opacity-0 transition-opacity group-hover/card:opacity-100 group-focus-within/card:opacity-100 max-sm:opacity-100" style={focused ? { opacity: 1 } : undefined}>
-          <HoverTooltip content={stewardProposal ? L('查看管家实时 Trace', 'View steward live trace') : L('在对话中定位原卡片', 'Locate the original card')}>
-            <button type="button" data-testid="decision-inbox-locate" onClick={onLocate} className="inline-flex h-[22px] items-center gap-1 rounded-md px-1.5 text-[12px] text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800">
-              <CornerUpLeft size={12}/>{stewardProposal ? L('Trace', 'Trace') : L('定位', 'Locate')}
-            </button>
-          </HoverTooltip>
-          <HoverTooltip content={stewardProposal ? L('暂不执行：不修改任何事项、0 token', 'Dismiss: no changes, zero tokens') : L('跳过：不触发 AI、0 token', 'Skip: no AI turn, zero tokens')}>
-            <button type="button" data-testid="decision-inbox-skip" onClick={onSkip} className="inline-flex h-[22px] items-center rounded-md px-1.5 text-[12px] text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800">
-              {L('跳过', 'Skip')}
-            </button>
-          </HoverTooltip>
-        </span>
-      </div>
-      <h3 className="mb-0.5 mt-0.5 flex items-center gap-2 text-[15px] font-semibold tracking-tight text-zinc-900">
-        <span className="min-w-0">{card.title}</span>
-        {complete && <span className="ui-pop-in grid h-4 w-4 shrink-0 place-items-center rounded-full bg-zinc-900 text-white"><Check size={11} strokeWidth={2.6}/></span>}
-      </h3>
-      <CardBody
-        card={card}
-        draft={base}
-        keyQid={keyQid}
-        focused={focused}
-        isMobilePanel={!showFocusBar}
-        sending={sending}
-        onDraft={onDraft}
-        onLocate={onLocate}
-        onSendOne={onSendOne}
-      />
-      {complete && (
-        <div className="-mb-1.5 -mr-2 mt-1.5 flex justify-end">
-          <button type="button" data-testid="decision-inbox-send-one" disabled={sending} onClick={onSendOne} className="rounded-md px-2 py-1 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40">
-            {isStewardProposalCard(card) ? L('立即执行这一项', 'Apply just this one') : L('单独发送这一项', 'Send just this one')}
-          </button>
+          {card.workstreamTitle && <><span className="shrink-0">·</span><span className="min-w-0 truncate">{card.workstreamTitle}</span></>}
+          {risk && risk !== 'low' && (
+            <span className={`inline-flex shrink-0 items-center gap-1 ${risk === 'high' ? 'text-red-600 dark:text-red-400' : 'ui-attn-text'}`}>
+              <span className="shrink-0 text-zinc-400">·</span>
+              <i className={`h-1.5 w-1.5 rounded-full ${risk === 'high' ? 'bg-red-500' : 'ui-attn-dot'}`}/>
+              {risk === 'high' ? L('高风险', 'High risk') : L('中风险', 'Medium risk')}
+            </span>
+          )}
+          <span className="flex-1"/>
+          {!cardBusy && (
+            <span className="-mr-2 inline-flex shrink-0 opacity-0 transition-opacity group-hover/card:opacity-100 group-focus-within/card:opacity-100 max-sm:opacity-100" style={focused ? { opacity: 1 } : undefined}>
+              <HoverTooltip content={stewardProposal ? L('查看管家实时 Trace', 'View steward live trace') : L('在对话中定位原卡片', 'Locate the original card')}>
+                <button type="button" data-testid="decision-inbox-locate" onClick={onLocate} className="inline-flex h-[22px] items-center gap-1 rounded-md px-1.5 text-[12px] text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800">
+                  <CornerUpLeft size={12}/>{stewardProposal ? L('Trace', 'Trace') : L('定位', 'Locate')}
+                </button>
+              </HoverTooltip>
+              <HoverTooltip content={stewardProposal ? L('暂不执行：不修改任何事项、0 token', 'Dismiss: no changes, zero tokens') : L('跳过：不触发 AI、0 token', 'Skip: no AI turn, zero tokens')}>
+                <button type="button" data-testid="decision-inbox-skip" disabled={sending} onClick={onSkip} className="inline-flex h-[22px] items-center rounded-md px-1.5 text-[12px] text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-45">
+                  {L('跳过', 'Skip')}
+                </button>
+              </HoverTooltip>
+            </span>
+          )}
         </div>
-      )}
-    </article>
+        <h3 className={`mb-0.5 mt-0.5 flex items-center gap-2 text-[15px] font-semibold tracking-tight ${cardBusy ? 'text-zinc-500' : 'text-zinc-900'}`}>
+          <span className="min-w-0 flex-1">{card.title}</span>
+          {cardBusy ? (
+            <span
+              data-testid="decision-inbox-card-submitting"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-zinc-100 px-2 py-0.5 text-[11.5px] font-medium text-zinc-600"
+            >
+              {submitState === 'collapsing'
+                ? <Check size={11} strokeWidth={2.6} aria-hidden="true"/>
+                : <Spinner size={11} className="text-current" label={L('提交中', 'Submitting')}/>}
+              <span>{submitState === 'collapsing' ? L('已提交', 'Sent') : L('提交中…', 'Submitting…')}</span>
+            </span>
+          ) : complete ? (
+            <span className="ui-pop-in grid h-4 w-4 shrink-0 place-items-center rounded-full bg-zinc-900 text-white"><Check size={11} strokeWidth={2.6}/></span>
+          ) : null}
+        </h3>
+        {errorMessage && !cardBusy && (
+          <div
+            role="alert"
+            data-testid="decision-inbox-card-error"
+            className="mt-2 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50/80 px-2.5 py-1.5 text-[12px] leading-[1.45] text-red-700 dark:border-red-500/35 dark:bg-red-950/35 dark:text-red-300"
+          >
+            <AlertCircle size={13} className="mt-0.5 shrink-0"/>
+            <span className="min-w-0 flex-1 break-words">{errorMessage}</span>
+          </div>
+        )}
+        <div className="ui-inbox-card-body" data-folded={cardBusy ? 'true' : undefined}>
+          <div className="-mx-3 px-3">
+            <CardBody
+              card={card}
+              draft={base}
+              keyQid={keyQid}
+              focused={focused}
+              isMobilePanel={!showFocusBar}
+              sending={sending}
+              disabled={cardBusy}
+              onDraft={onDraft}
+              onLocate={onLocate}
+              onSendOne={onSendOne}
+            />
+            {complete && !cardBusy && (
+              <div className="-mb-1.5 -mr-2 mt-1.5 flex justify-end">
+                <button type="button" data-testid="decision-inbox-send-one" disabled={sending} onClick={onSendOne} className="rounded-md px-2 py-1 text-[12px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40">
+                  {isStewardProposalCard(card) ? L('立即执行这一项', 'Apply just this one') : L('单独发送这一项', 'Send just this one')}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </article>
+    </div>
   );
 }
 
-function CardBody({ card, draft, keyQid, focused, isMobilePanel, sending, onDraft, onLocate, onSendOne }: {
+function CardBody({ card, draft, keyQid, focused, isMobilePanel, sending, disabled = false, onDraft, onLocate, onSendOne }: {
   card: DecisionInboxCard;
   draft: InboxDraft;
   keyQid?: string;
   focused: boolean;
   isMobilePanel: boolean;
   sending: boolean;
+  disabled?: boolean;
   onDraft(next: InboxDraft): void;
   onLocate(): void;
   onSendOne(): void;
@@ -562,6 +664,7 @@ function CardBody({ card, draft, keyQid, focused, isMobilePanel, sending, onDraf
               selectedIds={selectedIds}
               archiveLinkedSessions={archiveLinked}
               compact
+              disabled={disabled}
               onSelectedIdsChange={next => onDraft({ ...draft, selectedWorkstreamIds: next })}
               onArchiveLinkedChange={next => onDraft({ ...draft, archiveLinkedSessions: next })}
             />
@@ -582,7 +685,7 @@ function CardBody({ card, draft, keyQid, focused, isMobilePanel, sending, onDraf
         <div className="flex flex-wrap items-center gap-3">
           <div role="radiogroup" aria-label={L('决定', 'Decision')} className="inline-flex gap-0.5 rounded-[10px] bg-zinc-100 p-0.5">
             {(['confirm', 'cancel'] as const).map((decision, index) => {
-              const disabledConfirm = decision === 'confirm' && emptyCloseSelection;
+              const disabledConfirm = disabled || (decision === 'confirm' && emptyCloseSelection);
               return (
                 <button
                   key={decision}
@@ -601,17 +704,18 @@ function CardBody({ card, draft, keyQid, focused, isMobilePanel, sending, onDraf
                   }`}
                 >
                   {decision === 'confirm' ? confirmLabel : spec.cancelLabel}
-                  {focused && <kbd className="ml-1.5 font-sans text-[11px] opacity-50 max-sm:hidden">{index + 1}</kbd>}
+                  {focused && !disabled && <kbd className="ml-1.5 font-sans text-[11px] opacity-50 max-sm:hidden">{index + 1}</kbd>}
                 </button>
               );
             })}
           </div>
           {spec.allowComment && (
             <input
+              disabled={disabled}
               value={draft.comment ?? ''}
               onChange={event => onDraft({ ...draft, comment: event.target.value })}
               placeholder={spec.commentPlaceholder || L('补充条件（可选）', 'Extra condition (optional)')}
-              className="min-w-0 flex-1 basis-full border-0 border-b border-zinc-200 bg-transparent py-1.5 text-[13.5px] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-500 max-sm:text-[16px]"
+              className="min-w-0 flex-1 basis-full border-0 border-b border-zinc-200 bg-transparent py-1.5 text-[13.5px] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-500 disabled:opacity-50 max-sm:text-[16px]"
             />
           )}
         </div>
@@ -636,7 +740,7 @@ function CardBody({ card, draft, keyQid, focused, isMobilePanel, sending, onDraf
         {spec.summary && <p className="mb-2.5 text-[13.5px] leading-[1.6] text-zinc-600">{spec.summary}</p>}
         <div className="-mx-2.5 grid gap-px">
           {spec.actions.map((action, index) => (
-            <OptionRow key={action.value} selected={draft.action === action.value} label={action.label} hint={focused ? String(index + 1) : undefined} onSelect={() => onDraft({ ...draft, action: action.value })}/>
+            <OptionRow key={action.value} disabled={disabled} selected={draft.action === action.value} label={action.label} hint={focused && !disabled ? String(index + 1) : undefined} onSelect={() => onDraft({ ...draft, action: action.value })}/>
           ))}
         </div>
       </div>
@@ -677,6 +781,7 @@ function CardBody({ card, draft, keyQid, focused, isMobilePanel, sending, onDraf
                 {question.options.map((option, index) => (
                   <OptionRow
                     key={option.value}
+                    disabled={disabled}
                     multi={question.multi}
                     selected={(draft.answers[question.id] ?? []).includes(option.value)}
                     label={option.label}
@@ -691,6 +796,7 @@ function CardBody({ card, draft, keyQid, focused, isMobilePanel, sending, onDraf
             {question.allowOther && (
               <textarea
                 rows={isMobileInput ? 1 : 2}
+                disabled={disabled}
                 data-ask-other-input={question.id}
                 value={draft.other[question.id] ?? ''}
                 onChange={event => {
@@ -715,7 +821,7 @@ function CardBody({ card, draft, keyQid, focused, isMobilePanel, sending, onDraf
                     {
                       guard: getImeGuard(question.id),
                       isMobile: isMobileInput,
-                      canSubmit: !sending && complete,
+                      canSubmit: !sending && !disabled && complete,
                       modEnterAction: 'bubble'
                     }
                   );
@@ -745,7 +851,7 @@ function CardBody({ card, draft, keyQid, focused, isMobilePanel, sending, onDraf
                   isMobile: isMobileInput,
                   locale
                 })}
-                className="mt-1.5 block max-h-36 w-full resize-none border-0 border-b border-zinc-200 bg-transparent py-1.5 text-[13px] leading-[1.45] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-500 max-sm:text-[16px]"
+                className="mt-1.5 block max-h-36 w-full resize-none border-0 border-b border-zinc-200 bg-transparent py-1.5 text-[13px] leading-[1.45] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-zinc-500 disabled:opacity-50 max-sm:text-[16px]"
               />
             )}
           </div>
@@ -765,8 +871,9 @@ function CardBody({ card, draft, keyQid, focused, isMobilePanel, sending, onDraf
   );
 }
 
-function OptionRow({ selected, multi = false, label, description, recommended, hint, onSelect }: {
+function OptionRow({ selected, disabled = false, multi = false, label, description, recommended, hint, onSelect }: {
   selected: boolean;
+  disabled?: boolean;
   multi?: boolean;
   label: string;
   description?: string;
@@ -779,9 +886,10 @@ function OptionRow({ selected, multi = false, label, description, recommended, h
     <button
       type="button"
       role={multi ? 'checkbox' : 'radio'}
+      disabled={disabled}
       aria-checked={selected}
       onClick={onSelect}
-      className="flex w-full items-start gap-2.5 rounded-[9px] px-2.5 py-[7px] text-left transition-colors hover:bg-zinc-50"
+      className="flex w-full items-start gap-2.5 rounded-[9px] px-2.5 py-[7px] text-left transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
     >
       <span className={`relative mt-[3px] h-[15px] w-[15px] shrink-0 border-[1.5px] transition-colors ${multi ? 'rounded' : 'rounded-full'} ${selected ? 'border-zinc-900' : 'border-zinc-400'}`}>
         {selected && <span className={`ui-pop-in absolute inset-[2.5px] bg-zinc-900 ${multi ? 'rounded-[2px]' : 'rounded-full'}`}/>}

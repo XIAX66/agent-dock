@@ -2403,7 +2403,7 @@ export class BoardStewardService {
     const force = opts.force === true;
     const proposal = this.deps.store.getProposal(id);
     if (!proposal) throw new RuntimeError('STEWARD_PROPOSAL_NOT_FOUND', '建议不存在', 404);
-    if (proposal.status !== 'pending') return this.snapshotWithModel();
+    if (proposal.status !== 'pending') return this.snapshotWithModel({ skipRefreshSessions: this.cachedSessions.size > 0 });
 
     if (this.deps.listSessions) {
       const sessions = await Promise.resolve(this.deps.listSessions()).catch(() => []);
@@ -2573,7 +2573,7 @@ export class BoardStewardService {
       ...(auditLogId ? { auditLogId } : {})
     };
     return {
-      ...(await this.snapshotWithModel()),
+      ...(await this.snapshotWithModel({ skipRefreshSessions: archivedSessionIds.length === 0 })),
       applied
     };
   }
@@ -2590,7 +2590,7 @@ export class BoardStewardService {
       );
       this.changed();
     }
-    return this.snapshotWithModel();
+    return this.snapshotWithModel({ skipRefreshSessions: this.cachedSessions.size > 0 });
   }
 
   restoreProposal(id: string): WorkstreamsSnapshot {
@@ -2984,8 +2984,8 @@ export class BoardStewardService {
     };
   }
 
-  async snapshotWithModel(): Promise<WorkstreamsSnapshot> {
-    if (this.deps.listSessions) {
+  async snapshotWithModel(options?: { skipRefreshSessions?: boolean }): Promise<WorkstreamsSnapshot> {
+    if (this.deps.listSessions && !options?.skipRefreshSessions) {
       const sessions = await Promise.resolve(this.deps.listSessions()).catch(() => []);
       this.cachedSessions = new Map(sessions.map(session => [session.id, session]));
     }
