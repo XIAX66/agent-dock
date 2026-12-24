@@ -248,6 +248,7 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
       'SettingsMenu.tsx',
       'BrandLogo.tsx',
       'companion/CompanionPetPicker.tsx',
+      'companion/StickyNote.tsx',
       'ThemeToggle.tsx',
       'KeepAwakeToggle.tsx',
       'AutostartToggle.tsx',
