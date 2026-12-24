@@ -128,15 +128,15 @@ describe('SettingsMenu, Lark quick shortcut & Tooltip alignment', () => {
   it('renders ThemeSegmented single-line with proportional 2:3:2 columns and whitespace-nowrap across all modes', () => {
     setThemeMode('light');
     const lightHtml = render(createElement(ThemeSegmented));
-    expect(lightHtml).toContain('calc(2px + (100% - 4px) * 0)');
-    expect(lightHtml).toContain('calc((100% - 4px) * 2 / 7)');
+    expect(lightHtml).toContain('calc(3px + (100% - 6px) * 0)');
+    expect(lightHtml).toContain('calc((100% - 6px) * 2 / 7)');
 
     setThemeMode('system');
     const systemHtml = render(createElement(ThemeSegmented));
     expect(systemHtml).toContain('grid-cols-[minmax(0,2fr)_minmax(0,3fr)_minmax(0,2fr)]');
     expect(systemHtml).toContain('whitespace-nowrap');
-    expect(systemHtml).toContain('calc(2px + (100% - 4px) * 2 / 7)');
-    expect(systemHtml).toContain('calc((100% - 4px) * 3 / 7)');
+    expect(systemHtml).toContain('calc(3px + (100% - 6px) * 2 / 7)');
+    expect(systemHtml).toContain('calc((100% - 6px) * 3 / 7)');
     expect(systemHtml).toContain('浅色');
     expect(systemHtml).toContain('跟随系统');
     expect(systemHtml).toContain('深色');
@@ -144,8 +144,8 @@ describe('SettingsMenu, Lark quick shortcut & Tooltip alignment', () => {
 
     setThemeMode('dark');
     const darkHtml = render(createElement(ThemeSegmented));
-    expect(darkHtml).toContain('calc(2px + (100% - 4px) * 5 / 7)');
-    expect(darkHtml).toContain('calc((100% - 4px) * 2 / 7)');
+    expect(darkHtml).toContain('calc(3px + (100% - 6px) * 5 / 7)');
+    expect(darkHtml).toContain('calc((100% - 6px) * 2 / 7)');
 
     setThemeMode('system');
   });

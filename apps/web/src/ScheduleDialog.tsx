@@ -591,6 +591,7 @@ function ScheduleCard({
           {switchable && (
             <HoverTooltip content={schedule.enabled ? L('暂停定时任务', 'Pause Schedule') : L('恢复定时任务', 'Resume Schedule')}>
               <Switch
+                className="shrink-0"
                 size="small"
                 aria-label={schedule.enabled ? L('暂停定时任务', 'Pause Schedule') : L('恢复定时任务', 'Resume Schedule')}
                 checked={schedule.enabled}

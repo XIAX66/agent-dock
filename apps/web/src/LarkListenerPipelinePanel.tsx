@@ -432,6 +432,7 @@ export function LarkListenerPipelinePanel({
                       <div className="flex shrink-0 items-center gap-2">
                         <span className="text-[11px] text-zinc-500">{L('监听', 'Listen')}</span>
                         <Switch
+                          className="shrink-0"
                           size="small"
                           disabled={listeningDisabled || isRecovering}
                           aria-label={L(`切换 ${bot.name || bot.appId} 监听状态`, `Toggle listening for ${bot.name || bot.appId}`)}

@@ -1133,6 +1133,7 @@ export function TraceImageExportDialog({
                   </div>
                 </div>
                 <Switch
+                  className="shrink-0"
                   size="small"
                   checked={showTopicEyebrow}
                   aria-label={L('显示顶部标题栏', 'Show Header')}
@@ -1161,6 +1162,7 @@ export function TraceImageExportDialog({
                   </div>
                 </div>
                 <Switch
+                  className="shrink-0"
                   size="small"
                   checked={hideSenderAndTime}
                   aria-label={L('隐藏身份与时间', 'Hide Sender & Time')}
@@ -1193,6 +1195,7 @@ export function TraceImageExportDialog({
                 </div>
                 <div className="pt-0.5">
                   <Switch
+                    className="shrink-0"
                     size="small"
                     checked={autoRedact}
                     aria-label={L('敏感信息自动脱敏', 'Auto-Redact Secrets & Paths')}
@@ -1306,6 +1309,7 @@ export function TraceImageExportDialog({
                   </div>
                 </div>
                 <Switch
+                  className="shrink-0"
                   size="small"
                   checked={showFooterAndQr}
                   aria-label={L('显示来源页脚与二维码', 'Show Footer & QR Code')}

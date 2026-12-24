@@ -645,6 +645,7 @@ export function NodesSettingsPanel({
                           <div className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-zinc-200 bg-canvas px-2 text-[11.5px] text-zinc-600">
                             <span>{L('双向', '2-way')}</span>
                             <Switch
+                              className="shrink-0"
                               size="small"
                               data-testid={`node-bidirectional-switch-${node.id}`}
                               checked={Boolean(node.bidirectional)}
@@ -1154,6 +1155,7 @@ export function NodesSettingsPanel({
                   </div>
                 </div>
                 <Switch
+                  className="shrink-0"
                   size="small"
                   data-testid="nodes-direct-mutual-switch"
                   checked={directMutual}
@@ -1333,6 +1335,7 @@ export function NodesSettingsPanel({
                 </div>
               </div>
               <Switch
+                className="shrink-0"
                 size="small"
                 data-testid="nodes-pair-bidirectional-switch"
                 checked={pairBidirectional}
@@ -1663,6 +1666,7 @@ export function NodesSettingsPanel({
                     </div>
                   </div>
                   <Switch
+                    className="shrink-0"
                     size="small"
                     data-testid="nodes-join-bidirectional-switch"
                     checked={joinBidirectional}

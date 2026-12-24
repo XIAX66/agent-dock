@@ -124,6 +124,7 @@ export function LarkTurnSyncControls({
         </div>
         <div className="shrink-0 pt-0.5">
           <Switch
+            className="shrink-0"
             size="small"
             aria-label={copy.title}
             checked={value.enabled}
@@ -149,6 +150,7 @@ export function LarkTurnSyncControls({
                 </div>
                 <div className="shrink-0 pt-0.5">
                   <Switch
+                    className="shrink-0"
                     size="small"
                     aria-label={item.title}
                     checked={value.sources[item.key]}
@@ -170,6 +172,7 @@ export function LarkTurnSyncControls({
                     </div>
                     <div className="shrink-0 pt-0.5">
                       <Switch
+                        className="shrink-0"
                         size="small"
                         aria-label={L("过滤静默或无动作定时轮次", "Filter silent or no-op scheduled runs")}
                         checked={value.filterSilentSchedule}

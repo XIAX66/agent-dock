@@ -1594,6 +1594,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                         <SettingsStatusPill tone="ok" dot size="xs">{L('在线', 'Online')}</SettingsStatusPill>
                       )}
                       <Switch
+                        className="shrink-0"
                         size="small"
                         aria-label={L("启用长连接监听", "Enable Long-Connection Listener")}
                         checked={listening && !config.data?.listeningDisabled}
@@ -1782,12 +1783,12 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                   <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white" data-settings-field="lark-trace-display">
                     <div data-settings-field="lark-quiet-reply" className="scroll-mt-4">
                     <SettingRow inline title={L("静默回复（不显示 trace 卡片）", "Quiet Reply (hide trace cards)")} description={L("不发送 trace 卡片，任务结束时由服务自动把最终回复以文本发送到会话；Agent 会被提示如何在本模式下 @ 他人。", "Skips live trace cards and sends only the final plain reply when done.")}>
-                      <Switch size="small" checked={quietReply} onChange={() => setQuietReply(value => !value)}/>
+                      <Switch className="shrink-0" size="small" checked={quietReply} onChange={() => setQuietReply(value => !value)}/>
                     </SettingRow>
                     </div>
                     <div data-settings-field="lark-solo-group-auto-wake" className="scroll-mt-4">
                     <SettingRow inline title={L("单人群聊免 @ 自动唤醒", "Auto-wake in 1-person groups without @mention")} description={L("默认开启（群内仅 1 名人类成员且消息未 @ 他人时免 @ 自动响应）。关闭后所有群聊均需 @ 机器人唤醒。", "On by default (auto-responds in groups with only 1 human member when nobody else is @mentioned). Turn off to require @mention in all groups.")}>
-                      <Switch size="small" checked={soloGroupAutoWake} onChange={() => setSoloGroupAutoWake(value => !value)}/>
+                      <Switch className="shrink-0" size="small" checked={soloGroupAutoWake} onChange={() => setSoloGroupAutoWake(value => !value)}/>
                     </SettingRow>
                     </div>
                     <div data-settings-field="lark-ack-reaction" className="scroll-mt-4 border-t border-zinc-100">
@@ -1797,6 +1798,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                         description={L("开启后，收到消息会贴下方选定的单个固定确认表情（卡片发出后自动撤回，静默模式保留）；关闭后不再主动贴表情，不影响入站「表情确认」与「表情触发」。", "When on, adds the single fixed emoji below on arrival (revoked once the reply card posts, or kept in Quiet Reply). Turning off stops outbound acks without affecting inbound Confirmation or Emoji Trigger.")}
                       >
                         <Switch
+                          className="shrink-0"
                           size="small"
                           data-testid="lark-ack-reaction-enabled-switch"
                           aria-label={L("收到消息自动贴确认表情", "Auto-React on Message Arrival")}
@@ -1829,7 +1831,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                         title={L("表情回应与交互确认", "Emoji Reactions & Confirmation")}
                         description={L("开启后，接收该机器人的入站表情事件（供下方「表情确认」与该机器人独立的「表情触发」规则共用）；与上方「收到消息自动贴确认表情」互不影响。", "When on, receives inbound reaction events for both confirmation below and this bot's own Emoji Trigger rules; independent from Auto-React on Arrival above.")}
                       >
-                        <Switch size="small" aria-label={L("表情回应", "Emoji Reactions")} checked={reactionResponseEnabled} onChange={() => setReactionResponseEnabled(value => !value)}/>
+                        <Switch className="shrink-0" size="small" aria-label={L("表情回应", "Emoji Reactions")} checked={reactionResponseEnabled} onChange={() => setReactionResponseEnabled(value => !value)}/>
                       </SettingRow>
                       {reactionResponseEnabled && (
                         <>
@@ -1839,6 +1841,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                             description={L("用 👍/OK/👎 等表情快速确认或拒绝本机器人的确认卡片与回复消息；不影响人类消息。", "React with 👍/OK/👎 on this bot's confirmation cards or replies to confirm or reject; does not fire on human messages.")}
                           >
                             <Switch
+                              className="shrink-0"
                               size="small"
                               aria-label={L("启用机器人消息表情确认", "Confirm Bot Messages via Emoji")}
                               checked={reactionConfirmation.enabled}
@@ -1869,6 +1872,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                                 description={L("收到确认/拒绝表情后在原消息下发一条简短文字确认回执。", "Posts a short confirmation reply under the message after handling the reaction.")}
                               >
                                 <Switch
+                                  className="shrink-0"
                                   size="small"
                                   aria-label={L("表情确认后回复文字回执", "Send Text Ack After Confirmation")}
                                   checked={reactionConfirmation.ackReply}
@@ -1907,11 +1911,11 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                       title={L("显示排队信息卡片", "Show Queued Status Card")}
                       description={L("默认开启：会话忙时展示排队卡片并提示前面任务数；关闭后排队阶段静默等待，进入执行后才建卡。", "On by default: shows a queued card with ahead count while busy. Turn off to stay silent while queued.")}
                     >
-                      <Switch size="small" aria-label={L("显示排队信息卡片", "Show Queued Status Card")} checked={showQueuedCard} onChange={() => setShowQueuedCard(value => !value)}/>
+                      <Switch className="shrink-0" size="small" aria-label={L("显示排队信息卡片", "Show Queued Status Card")} checked={showQueuedCard} onChange={() => setShowQueuedCard(value => !value)}/>
                     </SettingRow>
                     {!quietReply && <>
                       <SettingRow inline title={L("过程卡片 @ 提及用户", "Mention User on Progress Cards")} description={L("默认关闭：仅在任务完成、失败、中断或需要确认时 @ 用户，避免执行期间反复打扰。", "Off by default: only mentions the user on terminal or confirmation cards.")}>
-                        <Switch size="small" aria-label={L("过程卡片 @ 提及用户", "Mention User on Progress Cards")} checked={mentionOnProgressCard} onChange={() => setMentionOnProgressCard(value => !value)}/>
+                        <Switch className="shrink-0" size="small" aria-label={L("过程卡片 @ 提及用户", "Mention User on Progress Cards")} checked={mentionOnProgressCard} onChange={() => setMentionOnProgressCard(value => !value)}/>
                       </SettingRow>
                       <div data-validation-field="lark-push-interval" className="scroll-mt-4">
                       <SettingRow title={L("飞书推送间隔", "Push Interval")} description={L("500-20000 ms；心跳消息的最短间隔。", "500–20000 ms; minimum interval between card updates.")}>
@@ -1973,7 +1977,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                           title={L("不支持轮中引导时回退打断", "Fallback to Interrupt if Unsupported")}
                           description={L("默认关闭：若底层不支持轮中引导或风控策略不一致，保持安全排队而不意外打断当前执行。", "Off by default: keeps queued safely without interrupting if unsupported.")}
                         >
-                          <Switch size="small" checked={queuedSteerFallbackToInterrupt} onChange={() => setQueuedSteerFallbackToInterrupt(value => !value)}/>
+                          <Switch className="shrink-0" size="small" checked={queuedSteerFallbackToInterrupt} onChange={() => setQueuedSteerFallbackToInterrupt(value => !value)}/>
                         </SettingRow>}
                       </>}
                     </>}
@@ -2177,7 +2181,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                                 <div className="text-[12px] font-medium text-amber-900">{L("保存时清除已存储的旧 App Secret", "Purge stored legacy App Secret on save")}</div>
                                 <div className="mt-0.5 text-[11px] leading-4 text-amber-800/90">{L("当前机器人库中仍保留旧静态 App Secret；确认无密钥校验通过后可开启此项彻底清理。", "A legacy static App Secret is still stored. Enable after verifying keyless auth to remove it.")}</div>
                               </div>
-                              <Switch size="small" checked={authForm.clearAppSecret} onChange={checked => updateAuthForm({ clearAppSecret: checked })}/>
+                              <Switch className="shrink-0" size="small" checked={authForm.clearAppSecret} onChange={checked => updateAuthForm({ clearAppSecret: checked })}/>
                             </div>
                           </div>
                         )}
@@ -2412,6 +2416,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                       : L("默认关闭：普通权限执行；开启后强制启用安全提示词软门禁并可配置硬门禁。", "Off by default; enable to enforce safety guardrails and optional Hook Hard Gate.")}
                   >
                     <Switch
+                      className="shrink-0"
                       size="small"
                       aria-label={L("高危操作安全门禁", "High-Risk Safety Gate")}
                       checked={gateEnabled}
@@ -2653,6 +2658,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                     description={L("默认关闭：开启后在群聊里将派生子任务的节点与过程折叠到触发消息的话题串下；主会话督办结论与交互卡片始终保持原消息作用域。", "Off by default: collapses derived subtask milestones and progress under the trigger message thread in group chats; main-session supervision conclusions and interactive cards stay in the original message scope.")}
                   >
                     <Switch
+                      className="shrink-0"
                       size="small"
                       aria-label={L("群聊话题内折叠过程", "Collapse Progress in Group Threads")}
                       checked={superagent.threadCollapse}
@@ -2699,10 +2705,10 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                 <div className="space-y-3.5">
                   <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white" data-settings-field="lark-group-tools">
                     <SettingRow inline title={L("启用 Agent 群协作工具", "Enable Group Collaboration Tools")} description={L("允许 Agent 在当前飞书群发现其他已配置 Agent，并读取增量消息。", "Allows the Agent to discover peer bots and read incremental group messages.")}>
-                      <Switch size="small" checked={groupToolsEnabled} onChange={() => { const next = !groupToolsEnabled; setGroupToolsEnabled(next); if (!next) setGroupToolsAllowSend(false); }}/>
+                      <Switch className="shrink-0" size="small" checked={groupToolsEnabled} onChange={() => { const next = !groupToolsEnabled; setGroupToolsEnabled(next); if (!next) setGroupToolsAllowSend(false); }}/>
                     </SettingRow>
                     {groupToolsEnabled && <SettingRow inline title={L("允许 Agent 发消息与 @交接", "Allow Sending Messages & @Handovers")} description={L("关闭后仅保留 self、peers、messages 和 wait 只读能力。", "When off, restricts tools to read-only self, peers, messages, and wait.")}>
-                      <Switch size="small" checked={groupToolsAllowSend} onChange={() => setGroupToolsAllowSend(value => !value)}/>
+                      <Switch className="shrink-0" size="small" checked={groupToolsAllowSend} onChange={() => setGroupToolsAllowSend(value => !value)}/>
                     </SettingRow>}
                     <div className="border-t border-zinc-100 bg-zinc-50/70 px-4 py-3 text-[12px] leading-5 text-zinc-600" data-testid="lark-group-tools-benefits">
                       <p className="font-medium text-zinc-700">{L('开启群协作工具的好处', 'Why enable Group Collaboration Tools')}</p>
@@ -2794,10 +2800,10 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
 
                     <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white">
                       <SettingRow inline title={L("软门禁", "Soft Gate")} description={L("门禁启用后固定开启，隐式注入禁止绕过的安全 Prompt。", "Always active when gating is enabled; injects strict safety rules.")}>
-                        <Switch size="small" checked disabled/>
+                        <Switch className="shrink-0" size="small" checked disabled/>
                       </SettingRow>
                       <SettingRow inline className={!hookStatus.data?.installed && !hardGateEnabled ? 'opacity-60' : ''} title={L("硬门禁", "Hard Gate")} description={hookStatus.data?.installed ? L("Hook 已配置，可以开启硬门禁。", "Hook configured — Hard Gate is ready to enable.") : agentSelectionSaved ? hookStatus.data?.reason ?? L("请先检测并配置 Hook。", "Detect and configure Hook first.") : L("点击下方按钮会先保存当前默认 Agent，再检测并配置 Hook。", "Saves the default Agent first, then detects and installs the Hook.")}>
-                        <Switch size="small" checked={hardGateEnabled} disabled={!hardGateCanToggle} onChange={() => setHardGateEnabled(value => !value)}/>
+                        <Switch className="shrink-0" size="small" checked={hardGateEnabled} disabled={!hardGateCanToggle} onChange={() => setHardGateEnabled(value => !value)}/>
                       </SettingRow>
                     </div>
 

@@ -13,9 +13,9 @@ const optionModes: Array<{ mode: ThemeMode; labelKey: 'theme.mode.light' | 'them
 // 按 2:3:2（共 7 份）分配三列宽度，给四字的「跟随系统」/ "System" 充足空间；
 // 即使在 220px 窄侧栏下三项也能单行舒展、左右视觉留白均衡，绝不折行。
 const THUMB_METRICS = [
-  { left: 'calc(2px + (100% - 4px) * 0)', width: 'calc((100% - 4px) * 2 / 7)' },
-  { left: 'calc(2px + (100% - 4px) * 2 / 7)', width: 'calc((100% - 4px) * 3 / 7)' },
-  { left: 'calc(2px + (100% - 4px) * 5 / 7)', width: 'calc((100% - 4px) * 2 / 7)' }
+  { left: 'calc(3px + (100% - 6px) * 0)', width: 'calc((100% - 6px) * 2 / 7)' },
+  { left: 'calc(3px + (100% - 6px) * 2 / 7)', width: 'calc((100% - 6px) * 3 / 7)' },
+  { left: 'calc(3px + (100% - 6px) * 5 / 7)', width: 'calc((100% - 6px) * 2 / 7)' }
 ] as const;
 
 /** 设置菜单里的三档主题切换；独立使用时可选附带调色盘快捷入口直达「主题工坊」。 */
@@ -34,11 +34,11 @@ export function ThemeSegmented({ onOpenStudio }: { onOpenStudio?(): void }) {
       <div
         role="radiogroup"
         aria-label={t('theme.ariaGroup')}
-        className="relative grid min-w-0 flex-1 grid-cols-[minmax(0,2fr)_minmax(0,3fr)_minmax(0,2fr)] rounded-lg bg-zinc-100 p-0.5 dark:bg-canvas"
+        className="relative grid min-w-0 flex-1 grid-cols-[minmax(0,2fr)_minmax(0,3fr)_minmax(0,2fr)] rounded-lg bg-zinc-100 p-[3px] dark:bg-canvas"
       >
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0.5 rounded-md bg-white shadow-sm ring-1 ring-zinc-200 transition-[left,width] duration-[180ms] ease-[var(--ease-out-expo)] dark:bg-elevated dark:ring-zinc-300/70"
+          className="pointer-events-none absolute inset-y-[3px] rounded-md bg-white shadow-sm ring-1 ring-zinc-200/90 transition-[left,width] duration-[180ms] ease-[var(--ease-out-expo)] dark:bg-elevated dark:ring-zinc-300/70"
           style={{ left: thumb.left, width: thumb.width }}
         />
         {optionModes.map(({ mode: value, labelKey, icon: Icon }) => {
@@ -51,10 +51,10 @@ export function ThemeSegmented({ onOpenStudio }: { onOpenStudio?(): void }) {
               aria-checked={mode === value}
               aria-label={label}
               onClick={() => setThemeMode(value)}
-              className={`relative z-10 flex h-10 min-w-0 items-center justify-center gap-[3px] whitespace-nowrap rounded-md px-0.5 text-[13px] leading-none transition-colors touch-manipulation active:scale-[.98] sm:h-7 sm:text-[12px] ${mode === value ? 'font-medium text-zinc-900' : 'text-zinc-500 hover:text-zinc-800'}`}
+              className={`relative z-10 flex h-10 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1 text-[13px] leading-none transition-colors touch-manipulation active:scale-[.98] sm:h-[30px] sm:text-[12px] ${mode === value ? 'font-medium text-zinc-900' : 'text-zinc-500 hover:text-zinc-800'}`}
             >
               <Icon size={12} className="shrink-0"/>
-              <span>{label}</span>
+              <span className="truncate">{label}</span>
             </button>
           );
         })}

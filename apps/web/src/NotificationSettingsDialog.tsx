@@ -789,6 +789,7 @@ export function NotificationSettingsDialog({
             <label data-settings-field="notifications-master" className="flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full border border-zinc-200 bg-zinc-50/80 px-3 py-1 text-[12px] font-medium text-zinc-700 sm:min-h-0 sm:px-2.5">
               <span className="max-sm:hidden">{draft.enabled ? L("通知已开启", "Notifications On") : L("通知已暂停", "Notifications Paused")}</span>
               <Switch
+                className="shrink-0"
                 size="small"
                 aria-label={L("通知总开关", "Master notification toggle")}
                 checked={draft.enabled}
@@ -884,6 +885,7 @@ export function NotificationSettingsDialog({
                             </div>
                           </div>
                           <Switch
+                            className="shrink-0"
                             size="small"
                             aria-label={L("通知总开关", "Master notification toggle")}
                             checked={draft.enabled}
@@ -1027,6 +1029,7 @@ export function NotificationSettingsDialog({
                                   />
                                 )}
                                 <Switch
+                                  className="shrink-0"
                                   size="small"
                                   aria-label={L("仅离开电脑时推送远程通道", "Remote Push Only When Away")}
                                   checked={draft.antiSpam.remoteOnlyWhenAway}
@@ -1048,6 +1051,7 @@ export function NotificationSettingsDialog({
                               description={L("包括本地新建会话、外部导入会话、小猫主会话及手动打开的 /btw 侧边聊天。", "Local sessions, imported sessions, companion main session, and manual /btw side chats.")}
                             >
                               <Switch
+                                className="shrink-0"
                                 size="small"
                                 aria-label={L("通知普通会话与主会话", "Notify for regular & main sessions")}
                                 checked={draft.scopes.normalSessions}
@@ -1064,6 +1068,7 @@ export function NotificationSettingsDialog({
                               description={L("小猫同时派多个侧边任务时，默认静默子会话、只由主会话统一验收汇报；如需逐个提醒可手动开启。", "Muted by default so only the main companion reports back; enable for per-subtask alerts.")}
                             >
                               <Switch
+                                className="shrink-0"
                                 size="small"
                                 aria-label={L("通知小猫派出的便签子会话", "Notify for companion subtasks")}
                                 checked={draft.scopes.assistantSubtasks}
@@ -1165,6 +1170,7 @@ export function NotificationSettingsDialog({
                         }
                       >
                         <Switch
+                          className="shrink-0"
                           size="small"
                           aria-label={L("开启系统弹窗通知", "Enable system popup notifications")}
                           disabled={envState.status === 'insecure_http' || envState.status === 'unsupported'}
@@ -1208,6 +1214,7 @@ export function NotificationSettingsDialog({
                             {L("试听", "Preview")}
                           </button>
                           <Switch
+                            className="shrink-0"
                             size="small"
                             aria-label={L("开启提示音", "Enable notification sound")}
                             checked={localPrefs.soundEnabled}
@@ -1222,6 +1229,7 @@ export function NotificationSettingsDialog({
                           description={L("窗口未聚焦时在 macOS Dock / Windows 任务栏轻跳提示并显示未读数量，回到窗口自动清除。", "Bounces the Dock / taskbar icon and shows unread count while unfocused.")}
                         >
                           <Switch
+                            className="shrink-0"
                             size="small"
                             aria-label={L("开启 Dock 弹跳与角标", "Enable Dock bounce & badge")}
                             checked={localPrefs.desktopBounceAndBadge}
@@ -1341,6 +1349,7 @@ export function NotificationSettingsDialog({
                               description={L("其他会话完成或需要审批时，在侧边栏会话行右侧亮起柔和圆点，点进即消。", "Highlights inactive sessions with a subtle dot until opened.")}
                             >
                               <Switch
+                                className="shrink-0"
                                 size="small"
                                 aria-label={L("开启侧边栏未读完成点", "Enable sidebar unread dot")}
                                 checked={localPrefs.sidebarUnreadDot}
@@ -1352,6 +1361,7 @@ export function NotificationSettingsDialog({
                               description={L("标签页处于后台时在标题前稳定显示 (N) 未读计数，切回页面即恢复。", "Displays a static (N) unread count in the tab title while in the background, clearing when you return.")}
                             >
                               <Switch
+                                className="shrink-0"
                                 size="small"
                                 aria-label={L("开启标签页标题提醒", "Enable tab title alerts")}
                                 checked={localPrefs.tabTitleBadge}
@@ -1428,6 +1438,7 @@ export function NotificationSettingsDialog({
                             {L("发送测试", "Send Test")}
                           </button>
                           <Switch
+                            className="shrink-0"
                             size="small"
                             aria-label={L("启用飞书机器人推送", "Enable Lark bot push")}
                             checked={draft.lark.enabled}
@@ -1594,6 +1605,7 @@ export function NotificationSettingsDialog({
                           description={L("卡片内展示最终回复前 200 字纯文本摘要，并附带自动签名的「在 AgentDock 查看」按钮。", "Includes a 200-char reply preview and signed \"Open in AgentDock\" button.")}
                         >
                           <Switch
+                            className="shrink-0"
                             size="small"
                             aria-label={L("飞书卡片附带摘要", "Include summary in Lark card")}
                             checked={draft.lark.includeSummary}
@@ -1607,6 +1619,7 @@ export function NotificationSettingsDialog({
                           description={L("飞书群聊直接发起的会话原群已有卡片或回复，推送目标同为该群时自动跳过。", "Skips pushing if the turn already posted a card to that same Lark group.")}
                         >
                           <Switch
+                            className="shrink-0"
                             size="small"
                             aria-label={L("跳过飞书原群防重复", "Skip Original Lark Group (Dedupe)")}
                             checked={draft.lark.skipOriginalLarkChat}
@@ -1715,6 +1728,7 @@ export function NotificationSettingsDialog({
                                       {L("测试", "Test")}
                                     </button>
                                     <Switch
+                                      className="shrink-0"
                                       size="small"
                                       aria-label={L(`启用 ${hook.name}`, `Enable ${hook.name}`)}
                                       checked={hook.enabled}
@@ -1936,6 +1950,7 @@ export function NotificationSettingsDialog({
                               {L("发送测试", "Send Test")}
                             </button>
                             <Switch
+                              className="shrink-0"
                               size="small"
                               aria-label={L("启用本地命令 Hook", "Enable local command hook")}
                               disabled={!draft.commandHook.trustConfirmed}

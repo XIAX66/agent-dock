@@ -919,7 +919,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
             {/* Toggle rows: Transcript Sidecar + Auto-Start */}
             <div className="divide-y divide-zinc-100 rounded-xl border border-zinc-200/80 bg-zinc-50/50">
               <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-zinc-900">
                     <FileCode2 size={13} className="shrink-0 text-emerald-600"/>
                     <span>{L('多 Agent 结构化 JSONL 转录旁路（混合读面）', 'Multi-Agent JSONL Transcript Sidecar (Hybrid Read Plane)')}</span>
@@ -932,6 +932,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                   </p>
                 </div>
                 <Switch
+                  className="shrink-0"
                   size="small"
                   checked={herderSettings?.enableTranscriptSidecar ?? true}
                   disabled={saveSettings.isPending}
@@ -941,7 +942,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
               </div>
 
               <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="text-[12.5px] font-medium text-zinc-900">
                     {L('自动拉起后台 herdr server', 'Auto-start background herdr server')}
                   </div>
@@ -953,6 +954,7 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                   </p>
                 </div>
                 <Switch
+                  className="shrink-0"
                   size="small"
                   checked={herderSettings?.autoStartServer ?? true}
                   disabled={saveSettings.isPending}

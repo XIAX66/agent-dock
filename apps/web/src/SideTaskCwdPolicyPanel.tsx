@@ -188,6 +188,7 @@ function WorkspaceRouteCard({
 
         <div className="ml-auto flex items-center gap-2">
           <Switch
+            className="shrink-0"
             size="small"
             checked={workspace.enabled}
             aria-label={L(`启用工作区 ${workspace.name || workspace.id}`, `Enable workspace ${workspace.name || workspace.id}`)}

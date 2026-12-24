@@ -303,6 +303,7 @@ export function CompanionPetPicker({
           <div className="flex items-center gap-2">
             <span className="text-[12px] text-zinc-600">{L('跟随当前形象', 'Follow active pet')}</span>
             <Switch
+              className="shrink-0"
               size="small"
               data-testid="brand-logo-follow-switch"
               aria-label={L('侧栏 Logo 跟随当前形象', 'Follow active pet for sidebar logo')}

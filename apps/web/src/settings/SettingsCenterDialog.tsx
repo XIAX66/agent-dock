@@ -540,9 +540,9 @@ function GeneralFlatPanel({
           <div
             data-testid="settings-language-section"
             data-settings-field="language-region"
-            className="flex scroll-mt-4 flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+            className="flex scroll-mt-4 flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 md:flex-col md:items-stretch lg:flex-row lg:items-center lg:justify-between lg:gap-4"
           >
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-[13px] font-medium text-zinc-900">{t('locale.row.title')}</div>
               <div className="mt-0.5 text-[12px] text-zinc-500">
                 {localePreference === 'system'
@@ -550,20 +550,20 @@ function GeneralFlatPanel({
                   : t('locale.row.descFixed')}
               </div>
             </div>
-            <div className="w-full sm:w-[244px] sm:shrink-0">
+            <div className="w-full sm:w-[280px] sm:shrink-0 md:w-full md:max-w-[340px] lg:w-[280px] lg:max-w-none lg:shrink-0">
               <LanguageSegmented/>
             </div>
           </div>
 
           <div
             data-settings-field="appearance-mode"
-            className="flex scroll-mt-4 flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+            className="flex scroll-mt-4 flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 md:flex-col md:items-stretch lg:flex-row lg:items-center lg:justify-between lg:gap-4"
           >
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-[13px] font-medium text-zinc-900">{t('settings.general.appearance.modeLabel')}</div>
               <div className="mt-0.5 text-[12px] text-zinc-500">{t('settings.general.appearance.modeDesc')}</div>
             </div>
-            <div className="w-full sm:w-[244px] sm:shrink-0">
+            <div className="w-full sm:w-[280px] sm:shrink-0 md:w-full md:max-w-[340px] lg:w-[280px] lg:max-w-none lg:shrink-0">
               <ThemeSegmented/>
             </div>
           </div>
@@ -614,9 +614,9 @@ function GeneralFlatPanel({
           <div
             data-testid="settings-editor-mode-row"
             data-settings-field="editor-mode"
-            className="flex scroll-mt-4 flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+            className="flex scroll-mt-4 flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 md:flex-col md:items-stretch lg:flex-row lg:items-center lg:justify-between lg:gap-4"
           >
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-[13px] font-medium text-zinc-900">{t('settings.general.input.editorModeLabel')}</div>
               <div className="mt-0.5 text-[12px] text-zinc-500">
                 {editorMode === 'plain'
@@ -624,16 +624,16 @@ function GeneralFlatPanel({
                   : t('settings.general.input.editorModeDescRich')}
               </div>
             </div>
-            <div className="w-full sm:w-[244px] sm:shrink-0">
+            <div className="w-full sm:w-[280px] sm:shrink-0 md:w-full md:max-w-[340px] lg:w-[280px] lg:max-w-none lg:shrink-0">
               <EditorModeSegmented/>
             </div>
           </div>
           <div
             data-testid="settings-send-shortcut-row"
             data-settings-field="send-shortcut"
-            className="flex scroll-mt-4 flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+            className="flex scroll-mt-4 flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 md:flex-col md:items-stretch lg:flex-row lg:items-center lg:justify-between lg:gap-4"
           >
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-[13px] font-medium text-zinc-900">{t('settings.general.input.sendShortcutLabel')}</div>
               <div className="mt-0.5 text-[12px] text-zinc-500">
                 {sendShortcut === 'mod-enter'
@@ -643,7 +643,7 @@ function GeneralFlatPanel({
                     : t('settings.general.input.sendShortcutDescEnter')}
               </div>
             </div>
-            <div className="w-full sm:w-[244px] sm:shrink-0">
+            <div className="w-full sm:w-[280px] sm:shrink-0 md:w-full md:max-w-[340px] lg:w-[280px] lg:max-w-none lg:shrink-0">
               <SendShortcutSegmented/>
             </div>
           </div>
@@ -652,7 +652,7 @@ function GeneralFlatPanel({
             data-settings-field="custom-context-menu"
             className="flex scroll-mt-4 items-center justify-between gap-3 px-4 py-3.5"
           >
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-[13px] font-medium text-zinc-900">{t('settings.general.input.contextMenuLabel')}</div>
               <div className="mt-0.5 text-[12px] text-zinc-500">
                 {customContextMenuEnabled
@@ -1746,7 +1746,7 @@ function SettingsCenterDialogInner({
             {/* ==================== 桌面 / 平板横屏：左侧 5 组 12 分类单层扁平导航栏 ==================== */}
             <aside
               aria-label={L('设置导航', 'Settings Navigation')}
-              className="hidden w-[252px] shrink-0 flex-col border-r border-zinc-200/80 bg-rail md:flex lg:w-[276px]"
+              className="hidden w-[228px] shrink-0 flex-col border-r border-zinc-200/80 bg-rail md:flex lg:w-[268px]"
             >
               <div className="flex items-center gap-2.5 px-4 pb-2.5 pt-3.5">
                 <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent ring-1 ring-inset ring-zinc-200/70">

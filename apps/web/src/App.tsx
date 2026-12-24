@@ -1990,7 +1990,7 @@ export default function App() {
     <aside style={{ ['--sb-w' as string]: `${clampedSidebarWidth}px` }} className={`ui-sidebar-safe fixed inset-y-0 left-0 z-50 flex shrink-0 flex-col overflow-hidden border-r border-zinc-200 bg-rail shadow-[12px_0_36px_rgba(24,24,27,.08)] transition-transform duration-[260ms] ease-[cubic-bezier(.16,1,.3,1)] w-[286px] md:static md:z-20 md:translate-x-0 md:shadow-none ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'} ${sidebarCollapsed ? 'md:w-11' : 'md:w-[var(--sb-w)]'}`}>
       {!sidebarCollapsed && <div onPointerDown={event => { event.preventDefault(); resizeStart.current = { x: event.clientX, width: clampedSidebarWidth }; setResizingSidebar(true); }} title={L('拖拽调整宽度，拖到最窄可收起', 'Drag to resize; drag narrowest to collapse')} className="absolute inset-y-0 right-0 z-20 hidden w-1.5 cursor-col-resize touch-none bg-transparent hover:bg-blue-400/30 md:block"/>}
       <div className={`flex h-full w-full min-w-0 flex-col ${sidebarCollapsed ? 'md:hidden' : ''}`}>
-      <div className="flex h-14 w-full min-w-[200px] items-center gap-1 pl-2 pr-2.5">
+      <div className="flex h-14 w-full min-w-[200px] items-center gap-1.5 pl-2 pr-2.5">
         <HoverTooltip
           content={
             instanceBadge.label
@@ -2001,18 +2001,29 @@ export default function App() {
           align="start"
           hoverOnly
         >
-          <button type="button" onClick={goBrandHome} aria-label={mainSessionId ? L('回到主会话', 'Back to Main Session') : L('回到首页', 'Back to Home')} className="ui-press flex h-10 min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left hover:bg-zinc-100/70 active:bg-zinc-200/60">
-            <BrandLogo iconSize={28} wordmarkHeight={14}/>
+          <button
+            type="button"
+            data-testid="sidebar-brand-button"
+            onClick={goBrandHome}
+            aria-label={mainSessionId ? L('回到主会话', 'Back to Main Session') : L('回到首页', 'Back to Home')}
+            className={`ui-press flex h-10 min-w-0 flex-1 items-center rounded-lg px-2 text-left hover:bg-zinc-100/70 active:bg-zinc-200/60 ${instanceBadge.label ? 'gap-2.5' : 'gap-2'}`}
+          >
+            <BrandLogo
+              iconSize={instanceBadge.label ? 26 : 28}
+              wordmarkHeight={instanceBadge.label ? 12 : 14}
+              className={instanceBadge.label ? '!gap-2' : ''}
+            />
             {instanceBadge.label && (
               <span
+                data-testid="sidebar-instance-badge"
                 title={instanceBadge.host}
-                className={`ml-0.5 inline-flex max-w-[84px] shrink-0 items-center truncate rounded-md border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide ${
+                className={`inline-flex h-5 min-w-0 max-w-[116px] shrink items-center overflow-hidden rounded-md border px-1.5 text-[10px] font-medium leading-none tracking-tight tabular-nums ${
                   instanceBadge.isRemote
-                    ? 'border-sky-300/70 bg-sky-500/15 text-sky-600 dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300'
-                    : 'border-emerald-300/70 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/15 dark:text-emerald-300'
+                    ? 'border-sky-300/75 bg-sky-500/12 text-sky-700 dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-300'
+                    : 'border-emerald-300/75 bg-emerald-500/12 text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-400/15 dark:text-emerald-300'
                 }`}
               >
-                {instanceBadge.label}
+                <span className="min-w-0 truncate">{instanceBadge.label}</span>
               </span>
             )}
           </button>

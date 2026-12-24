@@ -199,6 +199,7 @@ export function LarkAvatarWakeCommandEditor({
               <div className="flex items-center gap-1.5">
                 <span className="text-[11.5px] text-zinc-500">{L('启用', 'Enable')}</span>
                 <Switch
+                  className="shrink-0"
                   size="small"
                   data-testid="wake-command-enabled-switch"
                   aria-label={isMention ? L('启用 @我 唤醒规则', 'Enable @Me wake rule') : L('启用前缀唤醒规则', 'Enable prefix wake rule')}
@@ -510,7 +511,7 @@ export function LarkAvatarWakeCommandEditor({
           {/* Message Route */}
           <div className="rounded-xl border border-zinc-200 px-3.5 py-3" data-settings-field="message-route">
             <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <p className="text-[13px] font-medium text-zinc-900">{L('消息路由（进哪聊）', 'Message Route (Target Session)')}</p>
                 <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">
                   {L('独立替身：按聊天/话题维护独立会话；主会话：直接汇入主会话上下文，忙时自动排队。', 'Avatar: dedicated per-chat/thread session; Main: route into your Main Session and queue when busy.')}
@@ -520,7 +521,7 @@ export function LarkAvatarWakeCommandEditor({
                 <SlidingSegmented<'avatar' | 'main'>
                   ariaLabel={L('规则消息路由', 'Rule message route')}
                   size="md"
-                  className="h-9 w-full"
+                  className="w-full sm:h-9"
                   itemClassName="px-2.5"
                   value={activeMessageRoute}
                   onChange={value => update({ messageRoute: value })}
@@ -659,7 +660,7 @@ export function LarkAvatarWakeCommandEditor({
           {/* Reply In Topic */}
           <div className="rounded-xl border border-zinc-200 px-3.5 py-3">
             <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <p className="text-[13px] font-medium text-zinc-900">{L('话题内的消息', 'Messages Inside a Thread')}</p>
                 <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">
                   {L('选择在原话题内回复，或发到外面的主会话。', 'Reply inside the thread or post to the main chat.')}
@@ -669,7 +670,7 @@ export function LarkAvatarWakeCommandEditor({
                 <SlidingSegmented<'in' | 'out'>
                   ariaLabel={L('规则话题内回复位置', 'Rule thread reply target')}
                   size="md"
-                  className="h-9 w-full"
+                  className="w-full sm:h-9"
                   itemClassName="px-2.5"
                   value={activeReplyInTopic ? 'in' : 'out'}
                   onChange={value => update({ replyInTopic: value === 'in' })}
@@ -725,7 +726,7 @@ export function LarkAvatarWakeCommandEditor({
           {/* Reply Signature */}
           <div className="rounded-xl border border-zinc-200 px-3.5 py-3">
             <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <p className="text-[13px] font-medium text-zinc-900">{L('回复署名', 'Reply Signature')}</p>
                 <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">
                   {signatureMode === 'none'
@@ -737,7 +738,7 @@ export function LarkAvatarWakeCommandEditor({
                 <SlidingSegmented<'none' | 'custom'>
                   ariaLabel={L('规则回复署名模式', 'Rule reply signature mode')}
                   size="md"
-                  className="h-9 w-full"
+                  className="w-full sm:h-9"
                   itemClassName="px-2.5"
                   value={signatureMode}
                   onChange={mode => {

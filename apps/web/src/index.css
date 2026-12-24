@@ -67,6 +67,22 @@ input:focus, input:focus-visible, textarea:focus, textarea:focus-visible, select
 /* Tailwind preflight 把 svg 设成 display:block，antd 里的内联图标（分段、前后缀）会被挤到单独一行。 */
 .ant-segmented-item-label { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .ant-segmented-item-icon + * { margin-inline-start: 0 !important; }
+.ant-segmented:not(.ant-segmented-block) { flex-shrink: 0; }
+/* 防止全站所有开关（AntD Switch 与自定义 role="switch"）在 Pad / 窄屏 / 长文案 Flex 容器中被挤压变形 */
+.ant-switch,
+[role="switch"] {
+  flex-shrink: 0;
+}
+.ant-switch {
+  min-width: 44px;
+  height: 22px;
+  line-height: 22px;
+}
+.ant-switch.ant-switch-small {
+  min-width: 28px;
+  height: 16px;
+  line-height: 16px;
+}
 .ant-input-prefix svg, .ant-input-suffix svg, .ant-select-selection-item svg { display: inline-block; }
 .ui-field, .ui-field-within { transition: border-color .15s ease, box-shadow .15s ease; }
 .ui-field:hover:not(:disabled):not(:focus), .ui-field-within:hover:not(:focus-within) { border-color: rgb(var(--zinc-400)); }

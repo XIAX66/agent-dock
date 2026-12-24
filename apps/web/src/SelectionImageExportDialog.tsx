@@ -411,6 +411,7 @@ export function SelectionImageExportDialog({
             <label className="flex cursor-pointer items-center gap-2 text-[12px] font-medium text-zinc-600 select-none">
               <span>{L('显示元信息', 'Show Meta')}</span>
               <Switch
+                className="shrink-0"
                 size="small"
                 checked={showMeta}
                 aria-label={L('显示元信息', 'Show Meta')}

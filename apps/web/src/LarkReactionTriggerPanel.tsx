@@ -77,7 +77,7 @@ function ReactionSegmented<T extends string>({
       options={options}
       ariaLabel={ariaLabel}
       size="md"
-      className={`h-9 w-full ${className}`}
+      className={`w-full sm:h-9 ${className}`}
       itemClassName="px-2 whitespace-nowrap"
     />
   );

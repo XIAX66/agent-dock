@@ -296,6 +296,7 @@ export function TraceExportDialog({
               </div>
               <div className="shrink-0 pt-0.5">
                 <Switch
+                  className="shrink-0"
                   size="small"
                   checked={redactEnabled}
                   aria-label={L('自动脱敏开关', 'Toggle automatic redaction')}

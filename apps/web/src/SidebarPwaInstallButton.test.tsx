@@ -123,7 +123,7 @@ describe('SidebarPwaInstallButton', () => {
     const settingsSource = readFileSync(join(sourceDir, 'settings', 'SettingsCenterDialog.tsx'), 'utf8');
     const buttonSource = readFileSync(join(sourceDir, 'SidebarPwaInstallButton.tsx'), 'utf8');
 
-    expect(appSource).toContain('<BrandLogo iconSize={28} wordmarkHeight={14}/>');
+    expect(appSource).toMatch(/<BrandLogo[\s\S]{0,160}wordmarkHeight=/);
     expect(appSource).toContain('<SidebarPwaInstallButton pwa={pwa}/>');
     expect(appSource).toContain('pwa.visible && pwa.canPrompt');
     expect(settingsSource).toContain('!desktopUpdate.api && pwa.visible');

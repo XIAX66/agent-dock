@@ -410,6 +410,7 @@ function RoutingRuleCard({
           </button>
 
           <Switch
+            className="shrink-0"
             size="small"
             checked={rule.enabled}
             aria-label={L(`启用规则 ${rule.name || rule.id}`, `Enable route ${rule.name || rule.id}`)}
@@ -1302,6 +1303,7 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Switch
+                    className="shrink-0"
                     size="small"
                     checked={effectiveQuotaPolicy.enabled}
                     aria-label={L('启用额度感知调度', 'Enable quota-aware routing')}

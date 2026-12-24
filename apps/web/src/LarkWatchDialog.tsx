@@ -353,6 +353,7 @@ export function LarkWatchDialog({
                 <HoverTooltip content={rule.enabled ? L('一键停用规则', 'Pause rule') : L('启用规则', 'Enable rule')}>
                   <span className="inline-flex items-center">
                     <Switch
+                      className="shrink-0"
                       size="small"
                       checked={rule.enabled}
                       loading={toggleEnabledMutation.isPending && toggleEnabledMutation.variables?.id === rule.id}
@@ -579,8 +580,8 @@ export function LarkWatchDialog({
 
                 {/* 第二道：LLM 精判 */}
                 <div className="space-y-2.5 border-t border-zinc-100 pt-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
                       <span className="text-[12.5px] font-semibold text-zinc-800">
                         {L('第二道：轻量 LLM 意图精判（WatchLlmJudge）', 'Stage 2: Lightweight LLM Intent Judge')}
                       </span>
@@ -589,6 +590,7 @@ export function LarkWatchDialog({
                       </p>
                     </div>
                     <Switch
+                      className="shrink-0"
                       size="small"
                       checked={matchFields.llmEnabled}
                       onChange={checked => updateMatchFields({ llmEnabled: checked })}
@@ -888,14 +890,15 @@ export function LarkWatchDialog({
                   </label>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200/80 px-3 py-2.5">
-                  <div>
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200/80 px-3 py-2.5">
+                  <div className="min-w-0 flex-1">
                     <div className="text-[12.5px] font-medium text-zinc-800">{L('允许匹配其他机器人消息（allowBots）', 'Allow Bot Senders (allowBots)')}</div>
                     <p className="text-[11px] text-zinc-500">
                       {L('默认关闭防止机器人互回循环；仅当需要捕获监控告警机器人卡片时按需开启。', 'Disabled by default to prevent bot-to-bot loops; enable only for monitoring/alert bots.')}
                     </p>
                   </div>
                   <Switch
+                    className="shrink-0"
                     size="small"
                     checked={spec.allowBots}
                     onChange={checked => setSpec({ ...spec, allowBots: checked })}
@@ -992,6 +995,7 @@ export function LarkWatchDialog({
               <div className="flex flex-wrap items-center gap-3">
                 <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] font-medium text-zinc-700">
                   <Switch
+                    className="shrink-0"
                     size="small"
                     checked={spec.enabled}
                     onChange={checked => setSpec({ ...spec, enabled: checked })}

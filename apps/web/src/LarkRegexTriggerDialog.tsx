@@ -1400,6 +1400,7 @@ export function LarkRegexTriggerDialog({
                   <HoverTooltip content={rule.enabled ? L("点击暂停规则", "Pause rule") : L("点击启用规则", "Enable rule")}>
                     <span className="inline-flex items-center pl-0.5">
                       <Switch
+                        className="shrink-0"
                         size="small"
                         checked={rule.enabled}
                         loading={toggleRuleEnabled.isPending && toggleRuleEnabled.variables?.id === rule.id}
@@ -1512,7 +1513,7 @@ export function LarkRegexTriggerDialog({
                       </div>
                       <label className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-600">
                         <span>{enabled ? L("监听启用", "Enabled") : L("已暂停", "Paused")}</span>
-                        <Switch size="small" checked={enabled} onChange={setEnabled} />
+                        <Switch className="shrink-0" size="small" checked={enabled} onChange={setEnabled} />
                       </label>
                     </div>
 
@@ -2047,11 +2048,11 @@ export function LarkRegexTriggerDialog({
                   >
                     <div className="space-y-3">
                       <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200/80 bg-zinc-50/50 px-3 py-2.5">
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <div className="text-[12px] font-medium text-zinc-800">{L("忽略其他机器人消息", "Ignore bot messages")}</div>
                           <p className="mt-0.5 text-[10.5px] leading-4 text-zinc-500">{L("默认开启：跳过其他机器人发送的消息，防止多个机器人互相触发死循环。", "On by default: skips messages from other bots to prevent infinite loops.")}</p>
                         </div>
-                        <Switch size="small" checked={ignoreBotMessages} onChange={setIgnoreBotMessages} />
+                        <Switch className="shrink-0" size="small" checked={ignoreBotMessages} onChange={setIgnoreBotMessages} />
                       </div>
 
                       {/* 忽略指定用户（#34）：可视化群成员多选 + 手动 open_id 兜底 */}
