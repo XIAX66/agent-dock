@@ -2,8 +2,8 @@ import { lazy, memo, Suspense, useCallback, useContext, useEffect, useMemo, useR
 import { QueryClientContext } from '@tanstack/react-query';
 import { usePaperReadingAllowed } from './paper-reading/paper-access';
 import { useThrottle, useTimeout } from 'ahooks';
-import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import ReactMarkdown, { defaultUrlTransform, type Components, type Options as ReactMarkdownOptions } from 'react-markdown';
+import remarkGfm, { type Options as RemarkGfmOptions } from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
 import { CALLOUT_KINDS, parseMetricsBlock, parseStepsBlock, type CalloutKind } from '@agent-dock/agent-dock-shared';
 import { rehypeTextUnits } from './rehype-text-units';
@@ -244,8 +244,16 @@ const EMPTY_REHYPE_PLUGINS: never[] = [];
 const ANIMATE_REHYPE_PLUGINS = [rehypeTextUnits];
 const markdownUrlTransform = (url: string) => (/^file:/i.test(url) ? url : defaultUrlTransform(url));
 
-const baseRemarkPlugins = [
-  remarkGfm,
+type RemarkPluginsProp = NonNullable<ReactMarkdownOptions['remarkPlugins']>;
+type RemarkPluginEntry = RemarkPluginsProp[number];
+
+// remark-gfm 默认开启 singleTilde: true，会把中文数字区间里的两个单波浪号（如 5,500~7,500 ... 6~8）
+// 跨文本误配成 <del> 删除线；显式关闭后仅标准双波浪号 ~~text~~ 解析为删除线。
+export const REMARK_GFM_OPTIONS: Readonly<RemarkGfmOptions> = { singleTilde: false };
+const remarkGfmPlugin: RemarkPluginEntry = [remarkGfm, REMARK_GFM_OPTIONS];
+
+const baseRemarkPlugins: RemarkPluginsProp = [
+  remarkGfmPlugin,
   remarkCallouts,
   remarkSafeMath,
   remarkBreaks,
@@ -254,8 +262,8 @@ const baseRemarkPlugins = [
   remarkPaperPageCitations,
   remarkRichBlockMetadata
 ];
-const userCommandRemarkPlugins = [
-  remarkGfm,
+const userCommandRemarkPlugins: RemarkPluginsProp = [
+  remarkGfmPlugin,
   remarkCallouts,
   remarkSafeMath,
   remarkBreaks,

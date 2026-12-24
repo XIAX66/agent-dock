@@ -1,14 +1,29 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { Clock, Container, Ctx } from '@milkdown/kit/ctx';
+import { commands, config, init, keymap, parser, parserCtx, pasteRule, schema, serializer } from '@milkdown/kit/core';
+import { remarkGFMPlugin } from '@milkdown/kit/preset/gfm';
 import {
   extractLinkedImages,
   isBlockCode,
   MarkdownContent,
   MAX_AUTO_IMAGE_THUMBNAILS,
+  REMARK_GFM_OPTIONS,
   resolveCodeLanguage,
   resolveImageSrc
 } from './MarkdownContent';
+import {
+  COMPOSER_REMARK_GFM_OPTIONS,
+  composerCommonmark,
+  composerGfm,
+  DOUBLE_TILDE_STRIKETHROUGH_INPUT_RULE_RE
+} from './ComposerEditor';
+
+const currentDir = dirname(fileURLToPath(import.meta.url));
 
 describe('stream-safe Markdown code rendering', () => {
   it('normalizes common fenced-code language aliases', () => {
@@ -202,5 +217,167 @@ describe('用户消息斜杠命令高亮边界', () => {
   it('助手消息（highlightSlashCommands=false）不高亮开头的 /命令', () => {
     const html = renderToStaticMarkup(createElement(MarkdownContent, { sessionId: 'ses_1', children: '/plan 帮我分析' }));
     expect(html).not.toContain('ui-slash-command');
+  });
+});
+
+describe('GFM strikethrough singleTilde: false regression (#181)', () => {
+  const singleTildeSample = '预算 5,500~7,500 字，准备画 6~8 张图';
+  const doubleTildeSample = '~~已废弃方案~~';
+  const mixedSample = '预算 5,500~7,500 字（~~原预算 4,000~5,000~~）';
+
+  it('keeps single-tilde numeric ranges literal without <del> in baseRemarkPlugins', () => {
+    const html = renderToStaticMarkup(createElement(MarkdownContent, { sessionId: undefined, children: singleTildeSample }));
+    expect(html).not.toContain('<del>');
+    expect(html).toContain('<p>预算 5,500~7,500 字，准备画 6~8 张图</p>');
+  });
+
+  it('still renders standard double-tilde GFM strikethrough into <del>', () => {
+    const html = renderToStaticMarkup(createElement(MarkdownContent, { sessionId: undefined, children: doubleTildeSample }));
+    expect(html).toContain('<del>已废弃方案</del>');
+  });
+
+  it('renders only double-tilde spans as <del> in mixed single/double tilde text', () => {
+    const html = renderToStaticMarkup(createElement(MarkdownContent, { sessionId: undefined, children: mixedSample }));
+    expect(html.match(/<del>/g)).toHaveLength(1);
+    expect(html).toContain('预算 5,500~7,500 字（<del>原预算 4,000~5,000</del>）');
+  });
+
+  it('applies singleTilde: false consistently in userCommandRemarkPlugins (highlightSlashCommands=true)', () => {
+    const singleHtml = renderToStaticMarkup(
+      createElement(MarkdownContent, {
+        sessionId: 'ses_1',
+        highlightSlashCommands: true,
+        children: `/plan ${singleTildeSample}`
+      })
+    );
+    expect(singleHtml).toContain('<code class="ui-slash-command">/plan</code>');
+    expect(singleHtml).not.toContain('<del>');
+    expect(singleHtml).toContain(singleTildeSample);
+
+    const strikeHtml = renderToStaticMarkup(
+      createElement(MarkdownContent, {
+        sessionId: 'ses_1',
+        highlightSlashCommands: true,
+        children: doubleTildeSample
+      })
+    );
+    expect(strikeHtml).toContain('<del>已废弃方案</del>');
+
+    const mixedHtml = renderToStaticMarkup(
+      createElement(MarkdownContent, {
+        sessionId: 'ses_1',
+        highlightSlashCommands: true,
+        children: `/plan ${mixedSample}`
+      })
+    );
+    expect(mixedHtml).toContain('<code class="ui-slash-command">/plan</code>');
+    expect(mixedHtml.match(/<del>/g)).toHaveLength(1);
+    expect(mixedHtml).toContain('预算 5,500~7,500 字（<del>原预算 4,000~5,000</del>）');
+  });
+
+  it('preserves GFM tables and task lists with single-tilde ranges and standard strikethrough', () => {
+    const md = [
+      '| 指标 | 范围 | 状态 |',
+      '| --- | --- | --- |',
+      '| 篇幅 | 5,500~7,500 字 | 6~8 张图 |',
+      '| 旧方案 | ~~4,000~5,000 字~~ | 已替换 |',
+      '',
+      '- [x] 完成 5,500~7,500 字初稿与 6~8 张配图',
+      '- [ ] 清理 ~~过期草稿 1~2 份~~'
+    ].join('\n');
+
+    for (const highlightSlashCommands of [false, true]) {
+      const html = renderToStaticMarkup(
+        createElement(MarkdownContent, { sessionId: 'ses_1', highlightSlashCommands, children: md })
+      );
+      expect(html).toContain('<table>');
+      expect(html).toContain('5,500~7,500 字');
+      expect(html).toContain('6~8 张图');
+      expect(html).toContain('<del>4,000~5,000 字</del>');
+      expect(html).toContain('role="checkbox"');
+      expect(html).toContain('aria-checked="true"');
+      expect(html).toContain('aria-checked="false"');
+      expect(html).toContain('完成 5,500~7,500 字初稿与 6~8 张配图');
+      expect(html).toContain('<del>过期草稿 1~2 份</del>');
+      expect(html.match(/<del>/g)).toHaveLength(2);
+    }
+  });
+
+  it('configures Milkdown ComposerEditor remarkGFMPlugin and strikethrough input rule with singleTilde: false', async () => {
+    expect(REMARK_GFM_OPTIONS).toEqual({ singleTilde: false });
+    expect(COMPOSER_REMARK_GFM_OPTIONS).toEqual({ singleTilde: false });
+
+    const prevAdd = globalThis.addEventListener;
+    const prevRemove = globalThis.removeEventListener;
+    const prevDispatch = globalThis.dispatchEvent;
+    const eventTarget = new EventTarget();
+    if (typeof globalThis.dispatchEvent !== 'function') {
+      globalThis.addEventListener = eventTarget.addEventListener.bind(eventTarget);
+      globalThis.removeEventListener = eventTarget.removeEventListener.bind(eventTarget);
+      globalThis.dispatchEvent = eventTarget.dispatchEvent.bind(eventTarget);
+    }
+
+    try {
+      const ctx = new Ctx(new Container(), new Clock());
+      const plugins = [
+        init(undefined as never),
+        config(c => {
+          c.set(remarkGFMPlugin.options.key, COMPOSER_REMARK_GFM_OPTIONS);
+        }),
+        schema,
+        parser,
+        serializer,
+        commands,
+        keymap,
+        pasteRule,
+        ...composerCommonmark,
+        ...composerGfm
+      ].flat();
+      // Milkdown 两阶段生命周期：先同步 prepare 全部插件以注入 ctx slice，再并发执行各 handler。
+      const runners = plugins.map(plugin => plugin(ctx));
+      await Promise.all(runners.map(run => run()));
+
+      const parse = ctx.get(parserCtx);
+
+      const singleDoc = parse(singleTildeSample).toJSON();
+      expect(JSON.stringify(singleDoc)).not.toContain('strike_through');
+      expect(singleDoc.content?.[0]?.content).toEqual([{ type: 'text', text: singleTildeSample }]);
+
+      const strikeDoc = parse(doubleTildeSample).toJSON();
+      expect(strikeDoc.content?.[0]?.content).toEqual([
+        { type: 'text', marks: [{ type: 'strike_through' }], text: '已废弃方案' }
+      ]);
+
+      const mixedDoc = parse(mixedSample).toJSON();
+      expect(mixedDoc.content?.[0]?.content).toEqual([
+        { type: 'text', text: '预算 5,500~7,500 字（' },
+        { type: 'text', marks: [{ type: 'strike_through' }], text: '原预算 4,000~5,000' },
+        { type: 'text', text: '）' }
+      ]);
+
+      // GFM 表格与任务列表在 ComposerEditor 解析管线中依然可用
+      const gfmDoc = parse('| 列A | 列B |\n| --- | --- |\n| 5,500~7,500 | 6~8 |\n\n- [x] 已完成').toJSON();
+      expect(JSON.stringify(gfmDoc)).toContain('"type":"table"');
+      expect(JSON.stringify(gfmDoc)).toContain('"checked":true');
+      expect(JSON.stringify(gfmDoc)).not.toContain('strike_through');
+    } finally {
+      globalThis.addEventListener = prevAdd;
+      globalThis.removeEventListener = prevRemove;
+      globalThis.dispatchEvent = prevDispatch;
+    }
+
+    // 实时输入规则仅接受双波浪号 ~~...~~，拒绝单波浪号与三波浪号围栏
+    expect(DOUBLE_TILDE_STRIKETHROUGH_INPUT_RULE_RE.exec(singleTildeSample)).toBeNull();
+    expect(DOUBLE_TILDE_STRIKETHROUGH_INPUT_RULE_RE.exec('约 ~100~')).toBeNull();
+    expect(DOUBLE_TILDE_STRIKETHROUGH_INPUT_RULE_RE.exec('~~~code~~~')).toBeNull();
+    expect(DOUBLE_TILDE_STRIKETHROUGH_INPUT_RULE_RE.exec(doubleTildeSample)?.[2]).toBe('已废弃方案');
+    expect(DOUBLE_TILDE_STRIKETHROUGH_INPUT_RULE_RE.exec('预算 5,500~7,500 字（~~原预算 4,000~5,000~~')?.[2]).toBe('原预算 4,000~5,000');
+
+    // 静态守卫：确保 MarkdownContent 与 ComposerEditor 都不存在裸 remarkGfm / 漏配 singleTilde: false
+    const mdSrc = readFileSync(join(currentDir, 'MarkdownContent.tsx'), 'utf8');
+    expect(mdSrc).toContain('singleTilde: false');
+    expect(mdSrc).not.toMatch(/^\s*remarkGfm\s*,/m);
+    const composerSrc = readFileSync(join(currentDir, 'ComposerEditor.tsx'), 'utf8');
+    expect(composerSrc).toContain('ctx.set(remarkGFMPlugin.options.key, COMPOSER_REMARK_GFM_OPTIONS)');
   });
 });
