@@ -960,6 +960,112 @@ describe('HTTP API boundary', () => {
     expect(chunk).toContain('"status":"running"');
   });
 
+  it('falls back safely when SSE after or Last-Event-ID cursors are NaN, negative, or non-numeric (Issue #172)', async () => {
+    const events = [
+      { id: 'e1', sessionId: 's1', sequence: 1, type: 'thinking', timestamp: new Date().toISOString(), data: { text: 'step-1' } },
+      { id: 'e2', sessionId: 's1', sequence: 2, type: 'tool_call', timestamp: new Date().toISOString(), data: { id: 'tc_1', name: 'read_file' } },
+      { id: 'e3', sessionId: 's1', sequence: 3, type: 'tool_result', timestamp: new Date().toISOString(), data: { id: 'tc_1', status: 'completed' } }
+    ];
+    const runtime: any = {
+      listAgents: async () => [], listSessions: async () => [], getSession: async () => undefined,
+      subscribe: vi.fn(() => () => {}),
+      getEventPage: vi.fn(async (_id: string, after: number) => events.filter(event => event.sequence > after))
+    };
+    const app = await buildApp(runtime); apps.push(app); await app.listen({ host: '127.0.0.1', port: 0 });
+    const address = app.server.address(); if (!address || typeof address === 'string') throw new Error('No port');
+
+    const readUntil = async (url: string, headers: Record<string, string>, marker: string) => {
+      const controller = new AbortController();
+      const response = await fetch(url, { headers, signal: controller.signal });
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let chunk = '';
+      while (!chunk.includes(marker)) {
+        const next = await reader.read();
+        if (next.done) break;
+        chunk += decoder.decode(next.value);
+      }
+      controller.abort();
+      return chunk;
+    };
+
+    // 1. after=NaN + 合法 Last-Event-ID=2 -> 不得被 Math.max(NaN, 2) 污染成 NaN，应从 2 之后回放 seq=3
+    const c1 = await readUntil(`http://127.0.0.1:${address.port}/api/sessions/s1/stream?after=NaN`, { 'Last-Event-ID': '2' }, 'id: 3');
+    expect(runtime.getEventPage).toHaveBeenLastCalledWith('s1', 2, expect.any(Number));
+    expect(c1).not.toContain('id: 2\n');
+    expect(c1).toContain('id: 3\n');
+
+    // 2. 合法 after=2 + 非数字 Last-Event-ID=abc -> 应从 2 之后回放 seq=3
+    const c2 = await readUntil(`http://127.0.0.1:${address.port}/api/sessions/s1/stream?after=2`, { 'Last-Event-ID': 'abc' }, 'id: 3');
+    expect(runtime.getEventPage).toHaveBeenLastCalledWith('s1', 2, expect.any(Number));
+    expect(c2).not.toContain('id: 2\n');
+    expect(c2).toContain('id: 3\n');
+
+    // 3. after=-5 + Last-Event-ID=not-a-number -> 安全兜底为 0，完整回放 seq=1..3
+    const c3 = await readUntil(`http://127.0.0.1:${address.port}/api/sessions/s1/stream?after=-5`, { 'Last-Event-ID': 'not-a-number' }, 'id: 3');
+    expect(runtime.getEventPage).toHaveBeenLastCalledWith('s1', 0, expect.any(Number));
+    expect(c3).toContain('id: 1\n');
+    expect(c3).toContain('id: 2\n');
+    expect(c3).toContain('id: 3\n');
+  });
+
+  it('delivers all thinking/tool_call/tool_result events in strict order over real HTTP SSE under slow-consumer backpressure (Issue #172)', async () => {
+    let listener: ((event: any) => void) | undefined;
+    const pad = 'x'.repeat(24 * 1024);
+    const makeEvt = (sequence: number, type: 'thinking' | 'tool_call' | 'tool_result' | 'text') => ({
+      id: `e_${sequence}`,
+      sessionId: 's_bp',
+      sequence,
+      type,
+      timestamp: '2026-12-24T00:00:00.000Z',
+      data: { text: `${type}-${sequence}-${pad}` }
+    });
+    const replayEvents = [makeEvt(1, 'thinking'), makeEvt(2, 'tool_call')];
+    const liveDuringReplay = [
+      makeEvt(3, 'tool_result'),
+      makeEvt(4, 'thinking'),
+      makeEvt(5, 'tool_call'),
+      makeEvt(6, 'tool_result'),
+      makeEvt(7, 'thinking'),
+      makeEvt(8, 'tool_call')
+    ];
+    const runtime: any = {
+      listAgents: async () => [], listSessions: async () => [], getSession: async () => undefined,
+      subscribe: vi.fn((_id: string, cb: (event: any) => void) => { listener = cb; return () => {}; }),
+      getEventPage: vi.fn(async (_id: string, after: number) => {
+        if (after === 0) {
+          for (const evt of liveDuringReplay) listener?.(evt);
+          return replayEvents;
+        }
+        return [];
+      })
+    };
+    const app = await buildApp(runtime); apps.push(app); await app.listen({ host: '127.0.0.1', port: 0 });
+    const address = app.server.address(); if (!address || typeof address === 'string') throw new Error('No port');
+
+    const controller = new AbortController();
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/sessions/s_bp/stream?after=0`, { signal: controller.signal });
+    // 客户端暂缓读取制造背压，并在期间继续推送实时事件 seq=9..12
+    await new Promise(r => setTimeout(r, 30));
+    listener?.(makeEvt(9, 'tool_result'));
+    listener?.(makeEvt(10, 'thinking'));
+    listener?.(makeEvt(11, 'tool_call'));
+    listener?.(makeEvt(12, 'text'));
+
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let payload = '';
+    while (!payload.includes('id: 12\n')) {
+      const next = await reader.read();
+      if (next.done) break;
+      payload += decoder.decode(next.value, { stream: true });
+    }
+    controller.abort();
+
+    const seqs = Array.from(payload.matchAll(/^id: (\d+)$/gm)).map(m => Number(m[1]));
+    expect(seqs).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  });
+
   // 无 limit 的 /events 改成流式输出后，响应体必须还是原来那个 JSON 数组：客户端拿它直接
   // 当数组用，形状变了就是静默的契约破坏。这里连空数组（[] 而不是空响应体）一起守住。
   it('streams the unbounded events route as a JSON array', async () => {

@@ -67,7 +67,7 @@ import type { ProjectSummaryService } from './project-summary/service.js';
 import { registerThemeRoutes } from './themes/routes.js';
 import type { ThemeService } from './themes/service.js';
 import { registerGlobalEventsStreamRoute } from './events-stream.js';
-import { closeAllSseStreams, openSseStream } from './sse-stream.js';
+import { closeAllSseStreams, openSseStream, parseStreamAfter, streamSessionEvents } from './sse-stream.js';
 import { registerTaskRecoveryRoutes } from './task-recovery/routes.js';
 import type { TaskRecoveryService } from './task-recovery/service.js';
 import { registerJsonCompression } from './json-compression.js';
@@ -260,12 +260,12 @@ export const REPLAY_PAGE_SIZE = 1_000;
  * "This database connection is busy executing a query"，能把正在跑的轮次判失败。
  * 分页读的内存占用同样与历史长度解耦，代价只是多几次查询。
  */
-async function* pagedEvents(
-  fetchPage: (after: number, limit: number) => Promise<Array<{ sequence: number }>>,
+async function* pagedEvents<T extends { sequence: number }>(
+  fetchPage: (after: number, limit: number) => Promise<T[]>,
   after: number,
   /** 快照上界（含）。不传表示「一直追到没有为止」——只适合无限流（SSE）。 */
   through = Number.POSITIVE_INFINITY
-): AsyncGenerator<{ sequence: number }> {
+): AsyncGenerator<T> {
   let cursor = after;
   while (true) {
     const page = await fetchPage(cursor, REPLAY_PAGE_SIZE);
@@ -1895,37 +1895,12 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
   });
 
   app.get<{ Params: { id: string }; Querystring: { after?: string } }>('/api/sessions/:id/stream', async (request, reply) => {
-    const fromHeader = request.headers['last-event-id'];
-    const queryAfter = Number(request.query.after ?? 0);
-    const headerAfter = Number((Array.isArray(fromHeader) ? fromHeader[0] : fromHeader) ?? 0);
+    const queryAfter = parseStreamAfter(request.query.after);
+    const headerAfter = parseStreamAfter(request.headers['last-event-id']);
     const after = Math.max(queryAfter, headerAfter);
     const stream = openSseStream({ request, reply, streams });
     if (stream.isClosed()) return;
-    let lastSequence = after;
     const share = isSessionShareRequest(request as { webClaim?: { kind?: string } | null });
-    const write = (event: any) => {
-      const payload = share ? redactEventForShare(event) : event;
-      if (typeof payload?.sequence === 'number') {
-        if (payload.sequence <= lastSequence) return true;
-        lastSequence = payload.sequence;
-      }
-      return stream.write(`id: ${payload.sequence}\nevent: ${payload.type}\ndata: ${JSON.stringify(payload)}\n\n`);
-    };
-    // 回放历史：逐行迭代 + 尊重背压。以前是 getEvents 先把整段历史物化成对象再逐条 write，
-    // 实测 145 万行 / 235 MB 的会话能直接把 daemon 拖到 OOM；写不动 socket 还继续全速生产，
-    // 内存只是从「解析后的对象」挪到「待发送的字符串」，一样会炸。
-    // 先订阅再回放，回放期间实时事件先暂存，回放完按 sequence 去重补发：
-    // 消除「最后一页回放结束 → subscribe」间隙漏掉 task/status 事件的窗口，同时在回放期间断连也能立即清理。
-    let replaying = true;
-    const buffered: any[] = [];
-    const unsubscribe = runtime.subscribe(request.params.id, event => {
-      if (stream.isClosed()) return;
-      if (replaying) {
-        buffered.push(event);
-        return;
-      }
-      write(event);
-    });
     const unsubscribeRecovery = options.taskRecovery?.onChange(record => {
       if (record.sessionId !== request.params.id || stream.isClosed()) return;
       stream.write(`event: recovery\ndata: ${JSON.stringify(record)}\n\n`);
@@ -1936,24 +1911,18 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
       stream.write(`event: output_plugin_interaction\ndata: ${JSON.stringify(event)}\n\n`);
     });
     stream.onClose(() => {
-      buffered.length = 0;
-      unsubscribe();
       unsubscribeRecovery?.();
       unsubscribeOutputPlugin?.();
     });
-    try {
-      for await (const event of pagedEvents((cursor, limit) => runtime.getEventPage(request.params.id, cursor, limit), after)) {
-        if (stream.isClosed()) break;
-        if (!write(event)) await stream.drain();
-      }
-      replaying = false;
-      for (const event of buffered.splice(0)) {
-        if (stream.isClosed()) break;
-        if (!write(event)) await stream.drain();
-      }
-    } catch {
-      stream.end();
-    }
+    // 回放历史：逐行迭代 + 尊重背压；先订阅再回放，全程保持 buffering 排空直至 buffered 清空且无背压挂起，
+    // 再原子切回实时直写，避免回放排空 drain() 期间新实时事件超车推进 lastSequence 导致过程事件丢失（Issue #172）。
+    await streamSessionEvents({
+      stream,
+      after,
+      replay: startAfter => pagedEvents((cursor, limit) => runtime.getEventPage(request.params.id, cursor, limit), startAfter),
+      subscribe: listener => runtime.subscribe(request.params.id, listener),
+      transform: share ? (event => redactEventForShare(event)) : undefined
+    });
   });
 
   if (options.webRoot) {

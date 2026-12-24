@@ -49,7 +49,7 @@ import { buildPrompt, commandsFromEvents, getModelReadiness, parsePromptToDraft,
 import { computeLiveStreamTps, latestTurnUsageEventTps } from './live-tps';
 import { useTimelineAutoScroll } from './useTimelineAutoScroll';
 import { useHealOnFocus } from './useHealOnFocus';
-import { notifyEventSnapshotApplied, useBufferedEventStream } from './useBufferedEventStream';
+import { notifyEventSnapshotApplied, shouldEnableSessionEventStream, useBufferedEventStream } from './useBufferedEventStream';
 import { healBoundary, replaceEventTail } from './event-buffer';
 import { AGENT_MODELS_STALE_TIME_MS, agentModelsQueryKey, clearCachedAgentModels, loadAgentModels, readInitialAgentModelsEntry, readMemoryAgentModels, writeCachedAgentModels } from './model-cache';
 import { createSessionConfigSwitchLane } from './session-config-switch';
@@ -1350,37 +1350,47 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
       const sessionId = queryKey[1] as string;
       const heal = healNextFetch.current;
       healNextFetch.current = false;
-      const cached = qc.getQueryData<DockEvent[]>(queryKey) ?? [];
-      const after = heal ? healBoundary(cached) : cached.reduce((max, event) => Math.max(max, event.sequence), 0);
-      // 无论是否由重聚焦自愈触发，只要 after === 0（首次进入或缓存被 GC 清空），一律走尾部分页接口并刷新 olderHistory（SF-6）。
-      if (!after) {
-        const page = await api.eventsTimelinePage(sessionId, { tailTurns: INITIAL_SERVER_TAIL_TURNS });
-        const loadedUserTurns = countUserTurnsInEvents(page.events);
-        const nextMeta: OlderHistoryState = {
-          hasMore: page.hasMore,
-          oldestSequence: page.oldestSequence,
-          totalTurns: page.totalTurns,
-          totalEvents: page.totalEvents,
-          unloadedTurns: page.hasMore ? Math.max(0, page.totalTurns - loadedUserTurns) : 0
-        };
-        rememberOlderHistory(sessionId, nextMeta);
-        if (activeSessionIdRef.current === sessionId) {
-          setOlderHistory(nextMeta);
+      try {
+        const cached = qc.getQueryData<DockEvent[]>(queryKey) ?? [];
+        const after = heal
+          ? healBoundary(cached)
+          : cached.reduce((max, event) => (typeof event.sequence === 'number' && Number.isFinite(event.sequence) ? Math.max(max, event.sequence) : max), 0);
+        // 无论是否由重聚焦自愈触发，只要 after === 0（首次进入或缓存被 GC 清空），一律走尾部分页接口并刷新 olderHistory（SF-6）。
+        if (!after) {
+          const page = await api.eventsTimelinePage(sessionId, { tailTurns: INITIAL_SERVER_TAIL_TURNS });
+          const loadedUserTurns = countUserTurnsInEvents(page.events);
+          const nextMeta: OlderHistoryState = {
+            hasMore: page.hasMore,
+            oldestSequence: page.oldestSequence,
+            totalTurns: page.totalTurns,
+            totalEvents: page.totalEvents,
+            unloadedTurns: page.hasMore ? Math.max(0, page.totalTurns - loadedUserTurns) : 0
+          };
+          rememberOlderHistory(sessionId, nextMeta);
+          if (activeSessionIdRef.current === sessionId) {
+            setOlderHistory(nextMeta);
+          }
+          const snapshotMaxSeq = page.events.reduce((max, event) => Math.max(max, event.sequence), page.newestSequence ?? 0);
+          // 同步清理 SSE 缓冲队列中已被快照覆盖的未 flush 分片，防止下一帧 rAF 把逐片末段覆写到合并正文上（MF-3）。
+          notifyEventSnapshotApplied(sessionId, snapshotMaxSeq);
+          const live = qc.getQueryData<DockEvent[]>(queryKey) ?? cached;
+          return replaceEventTail(live, 0, page.events);
         }
-        const snapshotMaxSeq = page.events.reduce((max, event) => Math.max(max, event.sequence), page.newestSequence ?? 0);
-        // 同步清理 SSE 缓冲队列中已被快照覆盖的未 flush 分片，防止下一帧 rAF 把逐片末段覆写到合并正文上（MF-3）。
-        notifyEventSnapshotApplied(sessionId, snapshotMaxSeq);
+        const fresh = await api.eventsTimeline(sessionId, after);
+        const snapshotMaxSeq = fresh.reduce((max, event) => Math.max(max, event.sequence), 0);
+        if (snapshotMaxSeq > 0) {
+          notifyEventSnapshotApplied(sessionId, snapshotMaxSeq);
+        }
         const live = qc.getQueryData<DockEvent[]>(queryKey) ?? cached;
-        return replaceEventTail(live, 0, page.events);
+        // compact=timeline 会合并连续分片：所有增量/自愈 refetch 均统一按区间走 replaceEventTail，消除重复与末片覆写（MF-3）。
+        return replaceEventTail(live, after, fresh);
+      } catch (error) {
+        // 自愈拉取若瞬时失败，恢复 heal 标志供 TanStack retry 或下次 refetch 继续执行区间自愈，避免退化为纯追加漏掉终态更新。
+        if (heal && activeSessionIdRef.current === sessionId) {
+          healNextFetch.current = true;
+        }
+        throw error;
       }
-      const fresh = await api.eventsTimeline(sessionId, after);
-      const snapshotMaxSeq = fresh.reduce((max, event) => Math.max(max, event.sequence), 0);
-      if (snapshotMaxSeq > 0) {
-        notifyEventSnapshotApplied(sessionId, snapshotMaxSeq);
-      }
-      const live = qc.getQueryData<DockEvent[]>(queryKey) ?? cached;
-      // compact=timeline 会合并连续分片：所有增量/自愈 refetch 均统一按区间走 replaceEventTail，消除重复与末片覆写（MF-3）。
-      return replaceEventTail(live, after, fresh);
     },
     enabled: !isRemoteNodeOffline,
     retry: isRemoteNodeOffline ? false : 2
@@ -3083,7 +3093,11 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   useBufferedEventStream({
     sessionId: session.id,
     nodeId: session.nodeId,
-    enabled: events.isSuccess && !isRemoteNodeOffline,
+    enabled: shouldEnableSessionEventStream({
+      isSuccess: events.isSuccess,
+      hasData: events.data !== undefined,
+      isRemoteNodeOffline
+    }),
     runId: session.runId,
     queryClient: qc,
     onReconnect: () => {

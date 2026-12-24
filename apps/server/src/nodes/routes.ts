@@ -333,19 +333,22 @@ export function registerNodeRoutes(
       cleaned = true;
       streams?.delete(rawRes);
       rawRes.off('close', onClientClose);
-      rawRes.off('error', onClientError);
       if (isGetOrHead) request.raw.off('close', onClientClose);
       upstream.cancel(reason);
     };
     const onClientClose = () => cleanup('client_closed');
+    // 永久挂接 error 监听（关闭后为幂等 no-op），防止半开 TCP socket 延迟 EPIPE/ECONNRESET 触发未捕获异常。
     const onClientError = () => cleanup('client_error');
 
     if (isSse) streams?.add(rawRes);
     rawRes.once('close', onClientClose);
     rawRes.on('error', onClientError);
-    if (isGetOrHead) request.raw.once('close', onClientClose);
+    if (isGetOrHead) {
+      request.raw.once('close', onClientClose);
+      request.raw.on('error', onClientError);
+    }
 
-    if (rawRes.destroyed || rawRes.writableEnded) {
+    if (rawRes.destroyed || rawRes.writableEnded || (isGetOrHead && request.raw.destroyed)) {
       cleanup('pre_closed');
       return;
     }
@@ -357,6 +360,7 @@ export function registerNodeRoutes(
         if (cleaned || rawRes.destroyed || rawRes.writableEnded) break;
         const ok = rawRes.write(chunk);
         if (!ok) {
+          if (cleaned || rawRes.destroyed || rawRes.writableEnded || (isGetOrHead && request.raw.destroyed)) break;
           upstream.pause?.();
           await new Promise<void>(resolveDrain => {
             let settled = false;
@@ -366,11 +370,17 @@ export function registerNodeRoutes(
               rawRes.off('drain', done);
               rawRes.off('close', done);
               rawRes.off('error', done);
+              if (isGetOrHead) request.raw.off('close', done);
               resolveDrain();
             };
+            if (cleaned || rawRes.destroyed || rawRes.writableEnded || (isGetOrHead && request.raw.destroyed)) {
+              done();
+              return;
+            }
             rawRes.once('drain', done);
             rawRes.once('close', done);
             rawRes.once('error', done);
+            if (isGetOrHead) request.raw.once('close', done);
           });
           if (!cleaned) upstream.resume?.();
         }
@@ -381,7 +391,6 @@ export function registerNodeRoutes(
       cleaned = true;
       streams?.delete(rawRes);
       rawRes.off('close', onClientClose);
-      rawRes.off('error', onClientError);
       if (isGetOrHead) request.raw.off('close', onClientClose);
       if (!rawRes.writableEnded && !rawRes.destroyed) {
         try { rawRes.end(); } catch { /* ignore */ }
