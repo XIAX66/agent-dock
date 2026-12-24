@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Switch } from 'antd';
 import {
@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { AgentIcon } from './AgentIcon';
 import { KittenMark } from './BrandLogo';
+import { applyBalancedTableColumnWidths } from './context-menu/table-export';
 import { HoverTooltip } from './HoverTooltip';
 import { useBi } from './i18n';
 import { MarkdownContent } from './MarkdownContent';
@@ -21,6 +22,17 @@ import {
   buildSelectionExportFilename,
   type SelectionExportPayload
 } from './selection-image-export';
+import { ShareImageWidthControl } from './ShareImageWidthControl';
+import {
+  clampShareImageWidth,
+  detectMarkdownTableWidthHint,
+  loadSavedShareImageWidth,
+  matchShareImageWidthPreset,
+  resolvePresetWidthPx,
+  resolveShareImageWidthTier,
+  saveShareImageWidth,
+  type ShareImageWidthPresetId
+} from './share-image-width';
 import { useResolvedTheme } from './themes';
 import type { TraceShareCardTheme } from './trace-image-export-model';
 import {
@@ -33,7 +45,9 @@ import { SlidingSegmented } from './ui-controls';
 import { useModalFocusTrap } from './useModalFocusTrap';
 import './TraceShareCard.css';
 
-export type SelectionCardWidthMode = 'compact' | 'standard';
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+export type SelectionCardWidthMode = ShareImageWidthPresetId | 'custom';
 
 export interface SelectionSnippetShareCardProps {
   sessionId?: string;
@@ -43,7 +57,8 @@ export interface SelectionSnippetShareCardProps {
   modelLabel?: string;
   markdown: string;
   cardTheme: TraceShareCardTheme;
-  widthMode: SelectionCardWidthMode;
+  widthMode?: SelectionCardWidthMode;
+  widthPx?: number;
   showMeta: boolean;
   enableRichBlocks?: boolean;
 }
@@ -63,22 +78,43 @@ export const SelectionSnippetShareCard = forwardRef<HTMLDivElement, SelectionSni
       modelLabel,
       markdown,
       cardTheme,
-      widthMode,
+      widthMode = 'standard',
+      widthPx,
       showMeta,
       enableRichBlocks = true
     },
-    ref
+    forwardedRef
   ) {
     const L = useBi();
+    const localCardRef = useRef<HTMLDivElement | null>(null);
+    const setCardNode = useCallback((node: HTMLDivElement | null) => {
+      localCardRef.current = node;
+      if (typeof forwardedRef === 'function') forwardedRef(node);
+      else if (forwardedRef) forwardedRef.current = node;
+    }, [forwardedRef]);
+
     const wordmarkSrc = cardTheme === 'dark' ? '/brand/wordmark-dark.svg' : '/brand/wordmark-light.svg';
-    const frameWidth = widthMode === 'compact' ? 560 : 720;
+    const frameWidth = typeof widthPx === 'number'
+      ? clampShareImageWidth(widthPx)
+      : resolvePresetWidthPx(widthMode);
+    const effectiveMode: SelectionCardWidthMode = typeof widthPx === 'number'
+      ? (matchShareImageWidthPreset(frameWidth) ?? 'custom')
+      : widthMode;
+    const widthTier = resolveShareImageWidthTier(frameWidth);
+
+    useIsomorphicLayoutEffect(() => {
+      const innerWidth = Math.max(240, frameWidth - 98);
+      applyBalancedTableColumnWidths(localCardRef.current, innerWidth);
+    }, [frameWidth, markdown]);
 
     return (
       <div
-        ref={ref}
+        ref={setCardNode}
         data-testid="selection-share-card"
         data-card-theme={cardTheme}
-        data-card-width={widthMode}
+        data-card-width={effectiveMode}
+        data-card-width-px={frameWidth}
+        data-card-width-tier={widthTier}
         style={{ width: `${frameWidth}px` }}
         className="ui-share-card-scope ui-share-card-frame shrink-0"
       >
@@ -167,6 +203,7 @@ export interface SelectionImageExportDialogProps {
   agentName?: string;
   modelLabel?: string;
   enableRichBlocks?: boolean;
+  initialWidthPx?: number;
   payload: SelectionExportPayload;
   onExported?(message: string): void;
   onClose(): void;
@@ -179,6 +216,7 @@ export function SelectionImageExportDialog({
   agentName,
   modelLabel,
   enableRichBlocks = true,
+  initialWidthPx,
   payload,
   onExported,
   onClose
@@ -186,7 +224,11 @@ export function SelectionImageExportDialog({
   const L = useBi();
   const appTheme = useResolvedTheme();
   const [cardTheme, setCardTheme] = useState<TraceShareCardTheme>(appTheme);
-  const [widthMode, setWidthMode] = useState<SelectionCardWidthMode>('compact');
+  const [cardWidthPx, setCardWidthPx] = useState<number>(() =>
+    typeof initialWidthPx === 'number'
+      ? clampShareImageWidth(initialWidthPx)
+      : loadSavedShareImageWidth()
+  );
   const [showMeta, setShowMeta] = useState(true);
   const [busyAction, setBusyAction] = useState<'copy' | 'download' | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
@@ -215,6 +257,14 @@ export function SelectionImageExportDialog({
   });
 
   const markdown = payload.markdown.trim() || payload.plainText.trim();
+  const tableWidthHint = useMemo(() => detectMarkdownTableWidthHint([markdown]), [markdown]);
+
+  const handleWidthChange = useCallback((nextWidthPx: number) => {
+    const clamped = clampShareImageWidth(nextWidthPx);
+    setCardWidthPx(clamped);
+    saveShareImageWidth(clamped);
+    setStatusMessage(null);
+  }, []);
 
   const renderCardBlob = useCallback(async () => {
     const node = cardRef.current;
@@ -222,11 +272,13 @@ export function SelectionImageExportDialog({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    const backgroundColor = cardTheme === 'dark' ? '#121316' : '#f3f4f7';
     return rasterizeShareCardToBlob(node, {
       scale: 2,
+      backgroundColor,
       signal: controller.signal
     });
-  }, [L]);
+  }, [L, cardTheme]);
 
   const handleDownload = useCallback(async () => {
     if (busyAction || !markdown) return;
@@ -304,7 +356,7 @@ export function SelectionImageExportDialog({
         role="dialog"
         aria-modal="true"
         aria-label={L('导出选中片段为图片', 'Export Selection as Image')}
-        className="ui-dialog relative z-10 flex h-[100dvh] w-full max-w-none flex-col overflow-hidden bg-white shadow-[0_24px_72px_rgba(0,0,0,.22)] sm:h-auto sm:max-h-[calc(100dvh-2rem)] sm:max-w-[820px] sm:rounded-2xl sm:border sm:border-zinc-200"
+        className="ui-dialog relative z-10 flex h-[100dvh] w-full max-w-none flex-col overflow-hidden bg-white shadow-[0_24px_72px_rgba(0,0,0,.22)] sm:h-auto sm:max-h-[calc(100dvh-2rem)] sm:max-w-[min(94vw,1120px)] sm:rounded-2xl sm:border sm:border-zinc-200"
       >
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-200/80 px-4 py-3 sm:px-5">
@@ -336,39 +388,44 @@ export function SelectionImageExportDialog({
         </div>
 
         {/* Compact Controls Bar */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-zinc-200/70 bg-zinc-50/75 px-4 py-2.5 sm:px-5">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <SlidingSegmented<TraceShareCardTheme>
-              ariaLabel={L('卡片主题', 'Card theme')}
-              size="xs"
-              value={cardTheme}
-              onChange={setCardTheme}
-              options={[
-                { value: 'light', label: <><Sun size={11.5}/><span>{L('浅色', 'Light')}</span></> },
-                { value: 'dark', label: <><Moon size={11.5}/><span>{L('深色', 'Dark')}</span></> }
-              ]}
-            />
-            <SlidingSegmented<SelectionCardWidthMode>
-              ariaLabel={L('卡片宽度', 'Card width')}
-              size="xs"
-              value={widthMode}
-              onChange={setWidthMode}
-              options={[
-                { value: 'compact', label: L('紧凑', 'Compact') },
-                { value: 'standard', label: L('标准', 'Standard') }
-              ]}
-            />
+        <div className="flex shrink-0 flex-col gap-2.5 border-b border-zinc-200/70 bg-zinc-50/75 px-4 py-2.5 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <SlidingSegmented<TraceShareCardTheme>
+                ariaLabel={L('卡片主题', 'Card theme')}
+                size="xs"
+                value={cardTheme}
+                onChange={setCardTheme}
+                options={[
+                  { value: 'light', label: <><Sun size={11.5}/><span>{L('浅色', 'Light')}</span></> },
+                  { value: 'dark', label: <><Moon size={11.5}/><span>{L('深色', 'Dark')}</span></> }
+                ]}
+              />
+              <span
+                data-testid="selection-export-spec-badge"
+                className="rounded-full border border-zinc-200 bg-white px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-zinc-500"
+              >
+                {cardWidthPx}px · @2x PNG
+              </span>
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 text-[12px] font-medium text-zinc-600 select-none">
+              <span>{L('显示元信息', 'Show Meta')}</span>
+              <Switch
+                size="small"
+                checked={showMeta}
+                aria-label={L('显示元信息', 'Show Meta')}
+                data-testid="selection-export-toggle-meta"
+                onChange={setShowMeta}
+              />
+            </label>
           </div>
-          <label className="flex cursor-pointer items-center gap-2 text-[12px] font-medium text-zinc-600 select-none">
-            <span>{L('显示元信息', 'Show Meta')}</span>
-            <Switch
-              size="small"
-              checked={showMeta}
-              aria-label={L('显示元信息', 'Show Meta')}
-              data-testid="selection-export-toggle-meta"
-              onChange={setShowMeta}
-            />
-          </label>
+          <ShareImageWidthControl
+            widthPx={cardWidthPx}
+            onChangeWidthPx={handleWidthChange}
+            tableHint={tableWidthHint}
+            layout="bar"
+            testIdPrefix="selection-width"
+          />
         </div>
 
         {/* Live Card Preview Stage */}
@@ -383,7 +440,7 @@ export function SelectionImageExportDialog({
               modelLabel={modelLabel}
               markdown={markdown}
               cardTheme={cardTheme}
-              widthMode={widthMode}
+              widthPx={cardWidthPx}
               showMeta={showMeta}
               enableRichBlocks={enableRichBlocks}
             />

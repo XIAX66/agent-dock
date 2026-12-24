@@ -236,20 +236,132 @@ html .ui-share-card-scope[data-card-theme="dark"] .ui-rich-callout[data-callout=
 
 .ui-share-card-scope .markdown-table-scroll {
   overflow-x: visible !important;
-  margin: 0.35rem 0;
+  margin: 0.45rem 0;
+}
+
+.ui-share-card-scope .ui-rich-table-wrap {
+  margin: 0.6rem 0;
+  max-width: 100%;
+}
+
+.ui-share-card-scope .ui-rich-table-wrap .markdown-table-scroll {
+  margin: 0;
+  border: 1px solid rgb(var(--zinc-200) / 0.85);
+  border-radius: 10px;
+  background: rgb(var(--surface));
+  overflow: hidden;
 }
 
 .ui-share-card-scope .markdown table {
   table-layout: auto;
   width: 100%;
+  border-collapse: collapse;
 }
 
 .ui-share-card-scope .markdown th,
 .ui-share-card-scope .markdown td {
   white-space: normal !important;
-  overflow-wrap: anywhere !important;
-  word-break: break-word !important;
-  padding: 0.45rem 0.65rem;
+  overflow-wrap: break-word !important;
+  word-break: normal !important;
+  vertical-align: top;
+  padding: 0.5rem 0.72rem;
+  box-sizing: border-box;
+}
+
+.ui-share-card-scope .ui-rich-table-wrap th:first-child,
+.ui-share-card-scope .ui-rich-table-wrap td:first-child {
+  padding-left: 0.9rem;
+}
+
+.ui-share-card-scope .ui-rich-table-wrap th:last-child,
+.ui-share-card-scope .ui-rich-table-wrap td:last-child {
+  padding-right: 0.9rem;
+}
+
+.ui-share-card-scope .ui-rich-table-wrap th {
+  background: rgb(var(--zinc-50));
+  color: rgb(var(--zinc-600));
+  font-size: 0.79rem;
+  font-weight: 600;
+  line-height: 1.45;
+  border-bottom: 1px solid rgb(var(--zinc-200));
+}
+
+.ui-share-card-scope[data-card-theme="dark"] .ui-rich-table-wrap th {
+  background: rgb(var(--zinc-100) / 0.72);
+  color: rgb(var(--zinc-700));
+}
+
+.ui-share-card-scope .ui-rich-table-wrap tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.ui-share-card-scope .markdown th code,
+.ui-share-card-scope .markdown td code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* 依据所选卡片宽度档位微调表格内边距与字号，兼顾窄卡防溢出与宽屏舒展排版 */
+.ui-share-card-scope[data-card-width-tier="compact"] .markdown table {
+  font-size: 0.79rem;
+  line-height: 1.48;
+}
+
+.ui-share-card-scope[data-card-width-tier="compact"] .markdown th,
+.ui-share-card-scope[data-card-width-tier="compact"] .markdown td {
+  padding: 0.42rem 0.52rem;
+}
+
+.ui-share-card-scope[data-card-width-tier="compact"] .ui-rich-table-wrap th:first-child,
+.ui-share-card-scope[data-card-width-tier="compact"] .ui-rich-table-wrap td:first-child {
+  padding-left: 0.68rem;
+}
+
+.ui-share-card-scope[data-card-width-tier="compact"] .ui-rich-table-wrap th:last-child,
+.ui-share-card-scope[data-card-width-tier="compact"] .ui-rich-table-wrap td:last-child {
+  padding-right: 0.68rem;
+}
+
+.ui-share-card-scope[data-card-width-tier="wide"] .markdown table {
+  font-size: 0.82rem;
+  line-height: 1.52;
+}
+
+.ui-share-card-scope[data-card-width-tier="wide"] .markdown th,
+.ui-share-card-scope[data-card-width-tier="wide"] .markdown td {
+  padding: 0.5rem 0.62rem;
+}
+
+.ui-share-card-scope[data-card-width-tier="wide"] .ui-rich-table-wrap th:first-child,
+.ui-share-card-scope[data-card-width-tier="wide"] .ui-rich-table-wrap td:first-child {
+  padding-left: 0.82rem;
+}
+
+.ui-share-card-scope[data-card-width-tier="wide"] .ui-rich-table-wrap th:last-child,
+.ui-share-card-scope[data-card-width-tier="wide"] .ui-rich-table-wrap td:last-child {
+  padding-right: 0.82rem;
+}
+
+.ui-share-card-scope[data-card-width-tier="ultrawide"] .markdown table {
+  font-size: 0.845rem;
+  line-height: 1.55;
+}
+
+.ui-share-card-scope[data-card-width-tier="ultrawide"] .markdown th,
+.ui-share-card-scope[data-card-width-tier="ultrawide"] .markdown td {
+  padding: 0.56rem 0.82rem;
+}
+
+.ui-share-card-scope[data-card-width-tier="ultrawide"] .ui-rich-table-wrap th:first-child,
+.ui-share-card-scope[data-card-width-tier="ultrawide"] .ui-rich-table-wrap td:first-child {
+  padding-left: 1rem;
+}
+
+.ui-share-card-scope[data-card-width-tier="ultrawide"] .ui-rich-table-wrap th:last-child,
+.ui-share-card-scope[data-card-width-tier="ultrawide"] .ui-rich-table-wrap td:last-child {
+  padding-right: 1rem;
 }
 
 .ui-share-card-scope .ui-rich-math-block,

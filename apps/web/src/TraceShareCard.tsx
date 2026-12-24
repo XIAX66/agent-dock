@@ -1,4 +1,4 @@
-import { forwardRef, memo, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { forwardRef, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import type { Locale } from '@agent-dock/agent-dock-shared';
 import {
@@ -35,9 +35,15 @@ import {
 } from 'lucide-react';
 import { AgentIcon } from './AgentIcon';
 import { KittenMark } from './BrandLogo';
+import { applyBalancedTableColumnWidths } from './context-menu/table-export';
 import { useBi, useLocale } from './i18n';
 import { MarkdownContent } from './MarkdownContent';
 import { formatSendTime } from './send-time';
+import {
+  clampShareImageWidth,
+  resolveShareImageWidthTier,
+  SHARE_IMAGE_DEFAULT_WIDTH
+} from './share-image-width';
 import type { ToolKind } from './tool-presentation';
 import {
   formatCardEyebrowMeta,
@@ -56,6 +62,8 @@ import './TraceShareCard.css';
 export const AGENT_DOCK_REPO_URL = 'https://github.com/coding-ax/agent-dock';
 export const AGENT_DOCK_REPO_DISPLAY = 'github.com/coding-ax/agent-dock';
 
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
 export interface TraceShareCardProps {
   sessionId?: string;
   sessionTitle: string;
@@ -64,6 +72,7 @@ export interface TraceShareCardProps {
   modelLabel?: string;
   entries: readonly TraceShareCardEntry[];
   cardTheme: TraceShareCardTheme;
+  cardWidthPx?: number;
   showTopicEyebrow: boolean;
   hideSenderAndTime: boolean;
   showFooterAndQr: boolean;
@@ -745,6 +754,7 @@ export const TraceShareCard = forwardRef<HTMLDivElement, TraceShareCardProps>(fu
     modelLabel,
     entries,
     cardTheme,
+    cardWidthPx = SHARE_IMAGE_DEFAULT_WIDTH,
     showTopicEyebrow,
     hideSenderAndTime,
     showFooterAndQr,
@@ -753,15 +763,30 @@ export const TraceShareCard = forwardRef<HTMLDivElement, TraceShareCardProps>(fu
     onToggleMaskBlock,
     interactive = true
   },
-  ref
+  forwardedRef
 ) {
   const L = useBi();
   const locale = useLocale();
+  const localCardRef = useRef<HTMLDivElement | null>(null);
+  const setCardNode = useCallback((node: HTMLDivElement | null) => {
+    localCardRef.current = node;
+    if (typeof forwardedRef === 'function') forwardedRef(node);
+    else if (forwardedRef) forwardedRef.current = node;
+  }, [forwardedRef]);
+
+  const resolvedWidthPx = clampShareImageWidth(cardWidthPx);
+  const widthTier = resolveShareImageWidthTier(resolvedWidthPx);
   const [referenceNowMs] = useState(() => Date.now());
   const maskedSignatureByEntry = useMemo(
     () => groupMaskedKeysByEntry(maskedBlockKeys),
     [maskedBlockKeys]
   );
+
+  useIsomorphicLayoutEffect(() => {
+    const innerWidth = Math.max(240, resolvedWidthPx - 106);
+    applyBalancedTableColumnWidths(localCardRef.current, innerWidth);
+  }, [resolvedWidthPx, entries, maskedBlockKeys]);
+
   const firstTimestamp = entries.find(entry => entry.timestamp)?.timestamp;
   const eyebrowMeta = formatCardEyebrowMeta({
     entryCount: entries.length,
@@ -775,9 +800,12 @@ export const TraceShareCard = forwardRef<HTMLDivElement, TraceShareCardProps>(fu
 
   return (
     <div
-      ref={ref}
+      ref={setCardNode}
       data-testid="trace-share-card"
       data-card-theme={cardTheme}
+      data-card-width={resolvedWidthPx}
+      data-card-width-tier={widthTier}
+      style={{ width: `${resolvedWidthPx}px` }}
       className="ui-share-card-scope ui-share-card-frame shrink-0"
     >
       <div className="ui-share-card-surface">

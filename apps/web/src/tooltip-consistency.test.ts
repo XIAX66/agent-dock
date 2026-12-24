@@ -72,6 +72,7 @@ const files = [
   'ImageLightbox.tsx',
   'TraceImageExportDialog.tsx',
   'TraceShareCard.tsx',
+  'ShareImageWidthControl.tsx',
   'SelectionQuotePopover.tsx',
   'SelectionImageExportDialog.tsx',
   'rich-markdown/RichBlocks.tsx',

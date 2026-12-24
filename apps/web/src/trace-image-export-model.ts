@@ -25,6 +25,7 @@ import {
   TRACE_IMAGE_REDACTION_RULE_IDS,
   type TraceImageRedactionRuleId
 } from './trace-export-model';
+import { clampShareImageWidth, SHARE_IMAGE_DEFAULT_WIDTH } from './share-image-width';
 
 export type TraceImageScope = 'with_prompt' | 'reply_only' | 'multiple';
 export type TraceDetailLevel = 'messages_only' | 'compact' | 'expanded';
@@ -1746,9 +1747,11 @@ export const ULTRA_TALL_HEIGHT_THRESHOLD = 8_192;
 export interface ShareCardComplexityAssessment {
   entryCount: number;
   blockCount: number;
+  cardWidthPx: number;
   estimatedHeightPx: number;
   measuredHeightPx?: number;
   effectiveHeightPx: number;
+  longestSidePx: number;
   isLargeSelection: boolean;
   isUltraTall: boolean;
   recommendedPreviewScale: 1 | 2;
@@ -1815,24 +1818,28 @@ function countEntryRenderBlocksAndEstimateHeight(entry: TraceShareCardEntry): { 
  */
 export function assessShareCardExportComplexity(
   entries: readonly TraceShareCardEntry[],
-  measuredHeightPx?: number
+  measuredHeightPx?: number,
+  cardWidthPx: number = SHARE_IMAGE_DEFAULT_WIDTH
 ): ShareCardComplexityAssessment {
+  const normalizedWidthPx = clampShareImageWidth(cardWidthPx);
   const entryCount = entries.length;
   let blockCount = 0;
   let estimatedHeightPx = entryCount > 0 ? 196 : 160; // header + footer + vertical frame paddings
 
+  const widthDensityFactor = Math.min(1.35, Math.max(0.65, SHARE_IMAGE_DEFAULT_WIDTH / normalizedWidthPx));
   for (const entry of entries) {
     const itemStats = countEntryRenderBlocksAndEstimateHeight(entry);
     blockCount += itemStats.blocks;
-    estimatedHeightPx += itemStats.heightPx + 20;
+    estimatedHeightPx += Math.round(itemStats.heightPx * widthDensityFactor) + 20;
   }
 
   const validMeasured = typeof measuredHeightPx === 'number' && Number.isFinite(measuredHeightPx) && measuredHeightPx > 0
     ? Math.ceil(measuredHeightPx)
     : undefined;
   const effectiveHeightPx = validMeasured ?? estimatedHeightPx;
+  const longestSidePx = Math.max(effectiveHeightPx, normalizedWidthPx);
 
-  const isUltraTall = effectiveHeightPx > ULTRA_TALL_HEIGHT_THRESHOLD;
+  const isUltraTall = longestSidePx > ULTRA_TALL_HEIGHT_THRESHOLD;
   const isLargeSelection =
     isUltraTall
     || entryCount >= LARGE_SELECTION_ENTRY_THRESHOLD
@@ -1840,16 +1847,18 @@ export function assessShareCardExportComplexity(
     || effectiveHeightPx >= LARGE_SELECTION_HEIGHT_THRESHOLD;
 
   const recommendedPreviewScale: 1 | 2 = isLargeSelection ? 1 : 2;
-  const recommendedExportScale = effectiveHeightPx * 2 <= MAX_RASTER_CANVAS_DIMENSION
+  const recommendedExportScale = longestSidePx * 2 <= MAX_RASTER_CANVAS_DIMENSION
     ? 2
-    : Math.max(0.5, Math.floor((MAX_RASTER_CANVAS_DIMENSION / Math.max(1, effectiveHeightPx)) * 100) / 100);
+    : Math.max(0.5, Math.floor((MAX_RASTER_CANVAS_DIMENSION / Math.max(1, longestSidePx)) * 100) / 100);
 
   return {
     entryCount,
     blockCount,
+    cardWidthPx: normalizedWidthPx,
     estimatedHeightPx,
     ...(validMeasured !== undefined ? { measuredHeightPx: validMeasured } : {}),
     effectiveHeightPx,
+    longestSidePx,
     isLargeSelection,
     isUltraTall,
     recommendedPreviewScale,

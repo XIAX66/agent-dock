@@ -982,4 +982,89 @@ describe('Issue #111: virtual scrolling, search filtering, entry-level caching, 
     expect(ultraHtml).toContain('Very tall canvas');
     expect(CJK_RE.test(ultraHtml)).toBe(false);
   });
+
+  it('Issue #180: renders multi-tier width presets, custom width input, dynamic spec badge, and wide-table fit suggestion', () => {
+    const wideTableTurns = buildLongConversationTurns(1);
+    // Inject a 9-column wide Markdown table into the assistant reply
+    const firstTurn = wideTableTurns[0]!;
+    const assistantSec = firstTurn.sections.find(s => s.kind === 'event' && s.event.data.role === 'assistant');
+    if (assistantSec && assistantSec.kind === 'event') {
+      assistantSec.event.data.text = [
+        '### 新加坡核心服务压测汇总',
+        '',
+        '| 服务模块 | 区域 | 协议 | P50 | P99 | 错误率 | QPS | 源码路径 | 备注说明 |',
+        '| :--- | :--- | :--- | ---: | ---: | ---: | ---: | :--- | :--- |',
+        '| gateway-sg | ap-southeast-1 | HTTP/3 | 12ms | 68ms | 0.01% | 48k | `apps/web/src/context-menu/table-export.ts` | 启用自适应连接池预热与熔断保护，避免尾延迟抖动 |'
+      ].join('\n');
+    }
+
+    resetLocaleForTest('zh-CN', 'zh-CN');
+    const zhWide = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'zh-CN' },
+        createElement(TraceImageExportDialog, {
+          session: sampleSession,
+          turns: wideTableTurns,
+          initialScope: 'reply_only',
+          initialWidthPx: 960,
+          onClose: () => undefined
+        })
+      )
+    );
+    expect(zhWide).toContain('data-testid="share-width-control"');
+    expect(zhWide).toContain('data-testid="share-width-preset-compact"');
+    expect(zhWide).toContain('data-testid="share-width-preset-standard"');
+    expect(zhWide).toContain('data-testid="share-width-preset-wide"');
+    expect(zhWide).toContain('data-testid="share-width-preset-ultrawide"');
+    expect(zhWide).toContain('data-testid="share-width-custom-input"');
+    expect(zhWide).toContain('data-card-width="960"');
+    expect(zhWide).toContain('data-card-width-tier="wide"');
+    expect(zhWide).toContain('width:960px');
+    expect(zhWide).toContain('960px · @2x PNG');
+    expect(zhWide).toContain('data-testid="share-width-fit-table-btn"');
+
+    // Custom width (1440px) updates card width and spec badge
+    resetLocaleForTest('en-US', 'en-US');
+    const enCustom = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en-US' },
+        createElement(TraceImageExportDialog, {
+          session: sampleSession,
+          turns: wideTableTurns,
+          initialScope: 'reply_only',
+          initialWidthPx: 1440,
+          onClose: () => undefined
+        })
+      )
+    );
+    expect(enCustom).toContain('data-card-width="1440"');
+    expect(enCustom).toContain('data-card-width-tier="ultrawide"');
+    expect(enCustom).toContain('width:1440px');
+    expect(enCustom).toContain('1440px · @2x PNG');
+    // Check zero CJK leakage in UI chrome (note: sample assistant reply itself has Chinese test payload, so test UI chrome on English-only turns below)
+    const englishOnlyTurns = buildLongConversationTurns(1);
+    const enChrome = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en-US' },
+        createElement(TraceImageExportDialog, {
+          session: sampleSession,
+          turns: englishOnlyTurns,
+          initialScope: 'reply_only',
+          initialWidthPx: 1280,
+          onClose: () => undefined
+        })
+      )
+    );
+    expect(enChrome).toContain('Image Width');
+    expect(enChrome).toContain('1280px · @2x PNG');
+    expect(CJK_RE.test(enChrome)).toBe(false);
+
+    // assessShareCardExportComplexity accounts for cardWidthPx
+    const widePlan = assessShareCardExportComplexity([], undefined, 1280);
+    expect(widePlan.cardWidthPx).toBe(1280);
+    expect(widePlan.longestSidePx).toBeGreaterThanOrEqual(1280);
+  });
 });
