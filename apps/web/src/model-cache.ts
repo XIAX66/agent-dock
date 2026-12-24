@@ -160,20 +160,45 @@ export function readMemoryAgentModels(
   return best ? { value: best.value, savedAt: 0, exact: false } : undefined;
 }
 
+/**
+ * 按指定 model 探测模型专属思考深度时，ACP 会把本次探测的 model 回显为 currentModelId/defaultModel；
+ * 保留同 Agent 基础目录中的真实 defaultModel（或去掉与探测参数同值的回显），
+ * 避免「默认」角标跟着用户当前选中的非默认模型跑偏。
+ */
+export function normalizeProbedAgentModelsDefault(
+  result: AgentModelsResult,
+  probedModel: string | undefined,
+  baseCached?: AgentModelsResult
+): AgentModelsResult {
+  const trimmedProbed = probedModel?.trim();
+  if (!trimmedProbed || result.models.length === 0) return result;
+  if (baseCached?.defaultModel && result.models.some(item => item.id === baseCached.defaultModel)) {
+    return result.defaultModel === baseCached.defaultModel
+      ? result
+      : { ...result, defaultModel: baseCached.defaultModel };
+  }
+  if (result.defaultModel === trimmedProbed) {
+    const { defaultModel: _echoed, ...rest } = result;
+    return rest;
+  }
+  return result;
+}
+
 export function writeCachedAgentModels(agentId: string, model: string | undefined, value: AgentModelsResult, storage: ModelCacheStorage | undefined = browserStorage(), now = Date.now(), engine?: ExecutionEngineId): void {
   if (!agentId || !storage || !validResult(value)) return;
   try {
-    const payload = JSON.stringify({ savedAt: now, value } satisfies CachedAgentModels);
+    const existingBase = model ? readCachedEntry(agentId, undefined, storage, now, engine) : undefined;
+    const normalizedValue: AgentModelsResult = model
+      && existingBase?.defaultModel
+      && value.models.some(item => item.id === existingBase.defaultModel)
+      ? { ...value, defaultModel: existingBase.defaultModel }
+      : value;
+    const payload = JSON.stringify({ savedAt: now, value: normalizedValue } satisfies CachedAgentModels);
     storage.setItem(cacheKey(agentId, model, engine), payload);
     // 同步刷新同 Agent 基础目录缓存：只要拿到非空模型列表就保持基础缓存最新，
     // 避免 7 天 TTL 内的陈旧基础缓存缺少刚上线的新模型（如 gemini-helium）导致切换瞬间回弹。
-    if (model && value.models.length > 0) {
-      const existingBase = readCachedEntry(agentId, undefined, storage, now, engine);
-      const mergedBase: AgentModelsResult = existingBase?.defaultModel
-        && value.models.some(item => item.id === existingBase.defaultModel)
-        ? { ...value, defaultModel: existingBase.defaultModel }
-        : value;
-      storage.setItem(cacheKey(agentId, undefined, engine), JSON.stringify({ savedAt: now, value: mergedBase } satisfies CachedAgentModels));
+    if (model && normalizedValue.models.length > 0) {
+      storage.setItem(cacheKey(agentId, undefined, engine), JSON.stringify({ savedAt: now, value: normalizedValue } satisfies CachedAgentModels));
     }
   } catch { /* localStorage may be unavailable or full; the network result remains usable. */ }
 }
@@ -207,14 +232,19 @@ export function reconcileAgentModels(result: AgentModelsResult, cached?: AgentMo
 export async function loadAgentModels(agentId: string, model?: string, refresh = false, sshHost?: string, engine?: ExecutionEngineId, nodeId?: string): Promise<AgentModelsResult> {
   // 远端模型目录（SSH 或联邦远端节点）取决于目标机器上的 Agent 配置，不能和本机共用 localStorage 缓存。
   const isRemoteTarget = Boolean(sshHost) || isRemoteNodeId(nodeId);
-  const cached = isRemoteTarget ? undefined : readCachedAgentModels(agentId, model, undefined, Date.now(), engine);
+  const now = Date.now();
+  const cached = isRemoteTarget ? undefined : readCachedAgentModels(agentId, model, undefined, now, engine);
+  const baseCached = (!isRemoteTarget && model)
+    ? readCachedAgentModels(agentId, undefined, undefined, now, engine)
+    : undefined;
   let result: AgentModelsResult;
   try { result = await api.agentModels(agentId, model, refresh, sshHost, engine, nodeId); }
   catch (error) {
     if (cached?.source !== 'acp') throw error;
     return { ...cached, warning: bi("Agent 配置请求失败，正在显示上次成功读取的选项，可重新读取。", "Failed to fetch Agent options; showing last cached options. You can refresh to retry.") };
   }
-  const reconciled = engine === 'herder' ? result : reconcileAgentModels(result, cached);
+  const rawReconciled = engine === 'herder' ? result : reconcileAgentModels(result, cached);
+  const reconciled = normalizeProbedAgentModelsDefault(rawReconciled, model, refresh ? undefined : baseCached);
   if (!isRemoteTarget && !reconciled.warning) {
     if (refresh && reconciled.models.length > 0) {
       clearCachedAgentModels(agentId);

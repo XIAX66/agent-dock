@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, ChevronDown, CircleAlert, CircleCheck, Dices, Eye, LoaderCircle, PawPrint, RefreshCw, RotateCcw, Send, X } from 'lucide-react';
 import { api, type Agent, type AgentModel, type AssistantState, type HandoffSuccessorConfig, type HandoffView, type LifecycleReason, type Session } from '../api';
 import { CompactSelect } from '../CompactSelect';
+import { buildConcreteModelSelectState, buildConcreteReasoningEffortState } from '../ModelSelect';
 import { agentModelsQueryKey, loadAgentModels, readCachedAgentModels } from '../model-cache';
 import { useModalFocusTrap } from '../useModalFocusTrap';
 import { Kitten } from './Kitten';
@@ -15,7 +16,7 @@ import {
 } from './lifecycle-model';
 import { useCompanion, useCompanionNav, useLifecycleOverview } from './useCompanion';
 import { useCompanionStore } from './companion-store';
-import { bi, useBi } from '../i18n';
+import { bi, useBi, useLocale } from '../i18n';
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : bi("操作失败", "Action failed");
 const NOTE_COLORS = ['#fde68a', '#bfdbfe', '#fecaca'];
@@ -196,7 +197,9 @@ function CeremonyDialog({ initialId }: { initialId?: string }) {
           currentName={info.name}
           agents={agentOptions}
           models={modelsQuery.data?.models ?? []}
+          defaultModel={modelsQuery.data?.defaultModel}
           reasoningEfforts={modelsQuery.data?.reasoningEfforts ?? []}
+          defaultReasoningEffort={modelsQuery.data?.defaultReasoningEffort}
           agentId={agentId}
           model={model}
           reasoningEffort={reasoningEffort}
@@ -276,18 +279,33 @@ function CeremonyStage({ phase, oldStage, oldName, newName, generation }: { phas
 
 function InviteBody({
   speech, reasons, trigger, note, name, onName, currentName,
-  agents, models, reasoningEfforts, agentId, model, reasoningEffort, cwd, currentCwd, homeDirectory, customized, modelsLoading,
+  agents, models, defaultModel, reasoningEfforts, defaultReasoningEffort, agentId, model, reasoningEffort, cwd, currentCwd, homeDirectory, customized, modelsLoading,
   onAgent, onModel, onReasoning, onCwd
 }: {
   speech: string; reasons: LifecycleReason[]; trigger?: HandoffView['trigger']; note?: string; name: string; onName(value: string): void; currentName: string;
-  agents: Agent[]; models: AgentModel[]; reasoningEfforts: AgentModel[]; agentId: string; model: string; reasoningEffort: string;
+  agents: Agent[]; models: AgentModel[]; defaultModel?: string; reasoningEfforts: AgentModel[]; defaultReasoningEffort?: string; agentId: string; model: string; reasoningEffort: string;
   cwd: string; currentCwd: string; homeDirectory?: string;
   customized: boolean; modelsLoading: boolean; onAgent(value: string): void; onModel(value: string): void; onReasoning(value: string): void; onCwd(value: string): void;
 }) {
   const L = useBi();
+  const locale = useLocale();
+  const modelState = buildConcreteModelSelectState({
+    models,
+    defaultModel,
+    value: model,
+    showMeta: true,
+    includeCustomEntry: false,
+    locale
+  });
+  const reasoningState = buildConcreteReasoningEffortState({
+    efforts: reasoningEfforts,
+    defaultEffort: defaultReasoningEffort,
+    value: reasoningEffort,
+    locale
+  });
   const agentLabel = agents.find(agent => agent.id === agentId)?.name ?? (agentId || L("当前 Agent", "Current Agent"));
-  const modelLabel = model || L("默认模型", "Default Model");
-  const reasoningLabel = reasoningEffort || L("默认强度", "Default Effort");
+  const modelLabel = modelState.displayValue || L("自动模型", "Auto Model");
+  const reasoningLabel = reasoningState.displayValue || L("自动强度", "Auto Effort");
   return <div className="mt-4 flex flex-col gap-3 text-[13px] leading-6 text-zinc-700">
     <p className="ui-speech !m-0 self-center">{speech}</p>
     <section>
@@ -327,14 +345,14 @@ function InviteBody({
         </label>
         <label className="grid gap-1">
           <span className="text-[11.5px] font-medium text-zinc-500">{L("模型", "Model")}</span>
-          <CompactSelect size="sm" value={model} placeholder={L("Agent 默认模型", "Agent Default Model")} disabledText={L("该 Agent 暂未提供模型", "No models provided by this Agent")}
-            options={[{ value: '', label: L("Agent 默认模型", "Agent Default Model") }, ...models.map(item => ({ value: item.id, label: item.name, meta: item.id }))]}
+          <CompactSelect size="sm" value={modelState.displayValue} placeholder={L("选择模型", "Select model")} disabledText={L("该 Agent 暂未提供模型", "No models provided by this Agent")}
+            options={modelState.options}
             onChange={onModel}/>
         </label>
         <label className="grid gap-1">
           <span className="text-[11.5px] font-medium text-zinc-500">{L("思考深度", "Reasoning Effort")}</span>
-          <CompactSelect size="sm" value={reasoningEffort} placeholder={L("Agent 默认强度", "Agent Default Effort")} disabledText={L("该 Agent 暂未提供可选强度", "No reasoning options provided")}
-            options={[{ value: '', label: L("Agent 默认强度", "Agent Default Effort") }, ...reasoningEfforts.map(item => ({ value: item.id, label: item.name }))]}
+          <CompactSelect size="sm" value={reasoningState.displayValue} placeholder={L("选择思考深度", "Select reasoning effort")} disabledText={L("该 Agent 暂未提供可选强度", "No reasoning options provided")}
+            options={reasoningState.options}
             onChange={onReasoning}/>
         </label>
         <label className="grid gap-1">

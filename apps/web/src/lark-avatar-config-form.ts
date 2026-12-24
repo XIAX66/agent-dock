@@ -6,6 +6,7 @@ import type {
   LarkAvatarReactionTargetScope,
   LarkAvatarReplyForwardMode,
   LarkAvatarWakeCommand,
+  LarkAvatarWakeCommandKind,
   LarkAvatarWakeSessionScope
 } from './api';
 import { bi, getCurrentLocale } from './i18n';
@@ -168,7 +169,7 @@ export function describeLarkAvatarReplyForwardMode(
   locale: Locale = getCurrentLocale()
 ): LarkAvatarReplyForwardOption {
   const options = getLarkAvatarReplyForwardOptions(locale);
-  return options.find(option => option.value === mode) ?? options[0]!;
+  return options.find(option => option.value === mode) ?? options[1] ?? options[0]!;
 }
 
 export interface LarkAvatarAgentOption {
@@ -220,47 +221,32 @@ export function resolveSaveAgentId(draftAgentId: string, savedAgentId?: string |
 }
 
 /* ============================================================================
- * 唤醒指令画像（Wake Command Profile，Issue #167）
+ * 唤醒规则配置（Wake Rules，Issue #167 / #171）
  * ============================================================================ */
 
 export const BUILTIN_WAKE_COMMAND_PREFIX_AI_ID = 'prefix-ai';
 export const BUILTIN_WAKE_COMMAND_MENTION_SELF_ID = 'mention-self';
-export const WAKE_COMMAND_INHERIT_SENTINEL = '__agentdock_inherit_global__';
+export const MAX_WAKE_COMMANDS = 30;
 export const MAX_WAKE_PREFIX_LENGTH = 32;
+export const MAX_WAKE_LABEL_LENGTH = 40;
+export const MAX_WAKE_SIGNATURE_LENGTH = 100;
+export const DEFAULT_WAKE_TIMEOUT_SECONDS = 7_200;
+export const DEFAULT_WAKE_CONTEXT_MESSAGES = 10;
+export const QUICK_WAKE_PREFIX_PRESETS = ['/ask', '/code', '/review', '/fast', '/ai'] as const;
 
-export type LarkAvatarSettingsSubTab = 'general' | 'prefix-ai' | 'mention-self';
-
-export interface LarkAvatarWakeGlobalDefaults {
-  triggerPrefix: string;
-  agentId: string;
-  model: string;
-  reasoningEffort: string;
-  workspace: string;
-  agentTimeoutSeconds: number;
-  contextMessages: number;
-  contextScope: 'anchor' | 'chat';
-  messageRoute: 'avatar' | 'main';
-  replyMode: 'direct' | 'quote' | 'thread';
-  replyInTopic: boolean;
-  replyForwardMode: LarkAvatarReplyForwardMode;
-  replySignature: string;
-}
-
-export interface LarkAvatarWakeEffectivePreview {
-  agentId: string;
-  agentChanged: boolean;
-  model: string;
-  reasoningEffort: string;
-  workspace: string;
-  agentTimeoutSeconds: number;
-  contextMessages: number;
-  contextScope: 'anchor' | 'chat';
-  messageRoute: 'avatar' | 'main';
-  sessionScope?: LarkAvatarWakeSessionScope;
-  replyMode: 'direct' | 'quote' | 'thread';
-  replyInTopic: boolean;
-  replyForwardMode: LarkAvatarReplyForwardMode;
-  replySignature: string;
+export interface LarkAvatarWakeSeed {
+  agentId?: string;
+  model?: string;
+  reasoningEffort?: string;
+  workspace?: string;
+  agentTimeoutSeconds?: number;
+  contextMessages?: number;
+  contextScope?: 'anchor' | 'chat';
+  messageRoute?: 'avatar' | 'main';
+  replyMode?: 'direct' | 'quote' | 'thread';
+  replyInTopic?: boolean;
+  replyForwardMode?: LarkAvatarReplyForwardMode;
+  replySignature?: string;
 }
 
 export function cloneLarkAvatarWakeCommand(cmd: LarkAvatarWakeCommand): LarkAvatarWakeCommand {
@@ -286,163 +272,190 @@ export function cloneLarkAvatarWakeCommand(cmd: LarkAvatarWakeCommand): LarkAvat
   };
 }
 
-export function defaultBuiltinWakeCommands(fallbackTriggerPrefix = '/ai'): {
-  prefixAi: LarkAvatarWakeCommand;
-  mentionSelf: LarkAvatarWakeCommand;
-} {
-  const token = fallbackTriggerPrefix.trim() || '/ai';
+/**
+ * 解析单条唤醒规则在界面上实际生效的会话隔离粒度（无「跟随默认」虚拟项）。
+ * 兼容旧版未显式写 sessionScope 的迁移数据：按 contextScope 映射为同群共用 / 按话题独立。
+ */
+export function resolveWakeCommandSessionScope(
+  cmd: Pick<LarkAvatarWakeCommand, 'sessionScope' | 'contextScope'>
+): LarkAvatarWakeSessionScope {
+  if (cmd.sessionScope === 'chat' || cmd.sessionScope === 'thread' || cmd.sessionScope === 'message') {
+    return cmd.sessionScope;
+  }
+  return cmd.contextScope === 'chat' ? 'chat' : 'thread';
+}
+
+/**
+ * 将后端返回的唤醒规则水合为前端编辑器可直接展示/编辑的具体值对象（不再有二层继承心智）。
+ */
+export function normalizeWakeCommandForEditor(
+  cmd: LarkAvatarWakeCommand,
+  seed: LarkAvatarWakeSeed = {}
+): LarkAvatarWakeCommand {
+  const seedAgent = seed.agentId?.trim() || 'codex';
+  const agentId = cmd.agentId?.trim() || seedAgent;
+  const agentChanged = Boolean(cmd.agentId?.trim() && seed.agentId?.trim() && cmd.agentId.trim() !== seed.agentId.trim());
+  const model = cmd.model !== undefined
+    ? cmd.model.trim()
+    : agentChanged
+      ? ''
+      : (seed.model?.trim() ?? '');
+  const reasoningEffort = cmd.reasoningEffort !== undefined
+    ? cmd.reasoningEffort.trim()
+    : agentChanged
+      ? ''
+      : (seed.reasoningEffort?.trim() ?? '');
+  const workspace = cmd.workspace !== undefined
+    ? cmd.workspace.trim()
+    : (seed.workspace?.trim() ?? '');
+  const contextScope: 'anchor' | 'chat' = cmd.contextScope === 'chat'
+    ? 'chat'
+    : cmd.contextScope === 'anchor'
+      ? 'anchor'
+      : cmd.sessionScope === 'chat'
+        ? 'chat'
+        : seed.contextScope === 'chat'
+          ? 'chat'
+          : 'anchor';
+
   return {
-    prefixAi: {
-      id: BUILTIN_WAKE_COMMAND_PREFIX_AI_ID,
-      kind: 'prefix',
-      token,
-      enabled: true
-    },
-    mentionSelf: {
-      id: BUILTIN_WAKE_COMMAND_MENTION_SELF_ID,
-      kind: 'mention',
-      token: '@self',
-      enabled: true
-    }
+    id: cmd.id,
+    kind: cmd.kind,
+    token: cmd.kind === 'mention' ? '@self' : cmd.token,
+    ...(cmd.label?.trim() ? { label: cmd.label.trim() } : {}),
+    enabled: cmd.enabled !== false,
+    agentId,
+    model,
+    reasoningEffort,
+    workspace,
+    agentTimeoutSeconds: cmd.agentTimeoutSeconds !== undefined
+      ? Math.min(86_400, Math.max(0, Math.floor(cmd.agentTimeoutSeconds)))
+      : (seed.agentTimeoutSeconds ?? DEFAULT_WAKE_TIMEOUT_SECONDS),
+    contextMessages: cmd.contextMessages !== undefined
+      ? Math.min(50, Math.max(1, Math.floor(cmd.contextMessages)))
+      : (seed.contextMessages ?? DEFAULT_WAKE_CONTEXT_MESSAGES),
+    contextScope,
+    messageRoute: cmd.messageRoute === 'main' || cmd.messageRoute === 'avatar'
+      ? cmd.messageRoute
+      : (seed.messageRoute === 'main' ? 'main' : 'avatar'),
+    ...(cmd.sessionScope !== undefined ? { sessionScope: cmd.sessionScope } : {}),
+    replyMode: cmd.replyMode === 'quote' || cmd.replyMode === 'thread' || cmd.replyMode === 'direct'
+      ? cmd.replyMode
+      : (seed.replyMode ?? 'direct'),
+    replyInTopic: typeof cmd.replyInTopic === 'boolean' ? cmd.replyInTopic : (seed.replyInTopic ?? true),
+    replyForwardMode: cmd.replyForwardMode !== undefined
+      ? normalizeLarkAvatarReplyForwardMode(cmd.replyForwardMode)
+      : normalizeLarkAvatarReplyForwardMode(seed.replyForwardMode),
+    replySignature: cmd.replySignature !== undefined
+      ? cmd.replySignature
+      : (seed.replySignature ?? '')
   };
 }
 
 /**
- * 从后端返回的 wakeCommands 中拆出两个内置画像（/ai 与 @我）并完整保留任何已存在的自定义前缀画像，
- * 避免首版 UI 只编辑内置 Tab 时误删通过 API/CLI 预置的自定义指令。
+ * 为新建唤醒规则生成稳定、合法且唯一的 id（满足后端 `/^[A-Za-z0-9_-]{1,64}$/` 校验）。
  */
-export function extractBuiltinWakeCommands(
-  raw: readonly LarkAvatarWakeCommand[] | undefined,
-  fallbackTriggerPrefix = '/ai'
-): {
-  prefixAi: LarkAvatarWakeCommand;
-  mentionSelf: LarkAvatarWakeCommand;
-  customCommands: LarkAvatarWakeCommand[];
-} {
-  const defaults = defaultBuiltinWakeCommands(fallbackTriggerPrefix);
-  const list = Array.isArray(raw) ? raw : [];
-  const prefixEntry = list.find(item => item.id === BUILTIN_WAKE_COMMAND_PREFIX_AI_ID)
-    ?? list.find(item => item.kind === 'prefix');
-  const mentionEntry = list.find(item => item.id === BUILTIN_WAKE_COMMAND_MENTION_SELF_ID)
-    ?? list.find(item => item.kind === 'mention');
+export function buildWakeCommandId(
+  kind: LarkAvatarWakeCommandKind,
+  token: string,
+  existingIds: readonly string[]
+): string {
+  const used = new Set(existingIds);
+  if (kind === 'mention') {
+    if (!used.has(BUILTIN_WAKE_COMMAND_MENTION_SELF_ID)) return BUILTIN_WAKE_COMMAND_MENTION_SELF_ID;
+    let suffix = 2;
+    while (used.has(`${BUILTIN_WAKE_COMMAND_MENTION_SELF_ID}-${suffix}`)) suffix += 1;
+    return `${BUILTIN_WAKE_COMMAND_MENTION_SELF_ID}-${suffix}`;
+  }
 
-  const prefixAi: LarkAvatarWakeCommand = prefixEntry
-    ? {
-        ...cloneLarkAvatarWakeCommand(prefixEntry),
-        id: BUILTIN_WAKE_COMMAND_PREFIX_AI_ID,
-        kind: 'prefix',
-        token: prefixEntry.token?.trim() || defaults.prefixAi.token
-      }
-    : defaults.prefixAi;
-  const mentionSelf: LarkAvatarWakeCommand = mentionEntry
-    ? {
-        ...cloneLarkAvatarWakeCommand(mentionEntry),
-        id: BUILTIN_WAKE_COMMAND_MENTION_SELF_ID,
-        kind: 'mention',
-        token: '@self'
-      }
-    : defaults.mentionSelf;
-
-  const customCommands = list
-    .filter(item => item !== prefixEntry && item !== mentionEntry && item.id !== BUILTIN_WAKE_COMMAND_PREFIX_AI_ID && item.id !== BUILTIN_WAKE_COMMAND_MENTION_SELF_ID)
-    .map(cloneLarkAvatarWakeCommand);
-
-  return { prefixAi, mentionSelf, customCommands };
+  const slug = token
+    .trim()
+    .replace(/^[^A-Za-z0-9]+/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  const base = slug ? `prefix-${slug}` : 'prefix-cmd';
+  if (!used.has(base)) return base;
+  let suffix = 2;
+  while (used.has(`${base}-${suffix}`)) suffix += 1;
+  return `${base}-${suffix}`;
 }
 
-/** 合并保存给后端的完整 wakeCommands[]（两个内置画像 + 保留所有已有自定义指令）。 */
-export function mergeWakeCommandsForSave(input: {
-  prefixAi: LarkAvatarWakeCommand;
-  mentionSelf: LarkAvatarWakeCommand;
-  customCommands?: readonly LarkAvatarWakeCommand[];
-}): LarkAvatarWakeCommand[] {
-  const prefixAi: LarkAvatarWakeCommand = {
-    ...cloneLarkAvatarWakeCommand(input.prefixAi),
-    id: BUILTIN_WAKE_COMMAND_PREFIX_AI_ID,
-    kind: 'prefix',
-    token: input.prefixAi.token.trim() || '/ai'
-  };
-  const mentionSelf: LarkAvatarWakeCommand = {
-    ...cloneLarkAvatarWakeCommand(input.mentionSelf),
-    id: BUILTIN_WAKE_COMMAND_MENTION_SELF_ID,
-    kind: 'mention',
-    token: '@self'
-  };
-  return [
-    prefixAi,
-    mentionSelf,
-    ...(input.customCommands ?? []).map(cloneLarkAvatarWakeCommand)
-  ];
-}
+/**
+ * 新建一条自洽具体的唤醒规则（支持从默认预设初始化，或完整复制某条现有规则）。
+ */
+export function createWakeCommandRule(input: {
+  kind: LarkAvatarWakeCommandKind;
+  token?: string;
+  label?: string;
+  existingCommands: readonly LarkAvatarWakeCommand[];
+  cloneFrom?: LarkAvatarWakeCommand;
+  fallbackAgentId?: string;
+  fallbackWorkspace?: string;
+}): LarkAvatarWakeCommand {
+  const token = input.kind === 'mention' ? '@self' : (input.token ?? '/ask').trim();
+  const id = buildWakeCommandId(
+    input.kind,
+    token,
+    input.existingCommands.map(item => item.id)
+  );
+  const label = input.label?.trim().slice(0, MAX_WAKE_LABEL_LENGTH);
 
-export function countWakeCommandOverrides(cmd: LarkAvatarWakeCommand): number {
-  let count = 0;
-  if (cmd.agentId !== undefined) count += 1;
-  if (cmd.model !== undefined) count += 1;
-  if (cmd.reasoningEffort !== undefined) count += 1;
-  if (cmd.workspace !== undefined) count += 1;
-  if (cmd.agentTimeoutSeconds !== undefined) count += 1;
-  if (cmd.contextMessages !== undefined) count += 1;
-  if (cmd.contextScope !== undefined) count += 1;
-  if (cmd.messageRoute !== undefined) count += 1;
-  if (cmd.sessionScope !== undefined) count += 1;
-  if (cmd.replyMode !== undefined) count += 1;
-  if (cmd.replyInTopic !== undefined) count += 1;
-  if (cmd.replyForwardMode !== undefined) count += 1;
-  if (cmd.replySignature !== undefined) count += 1;
-  return count;
-}
+  if (input.cloneFrom) {
+    const source = normalizeWakeCommandForEditor(input.cloneFrom, {
+      agentId: input.fallbackAgentId,
+      workspace: input.fallbackWorkspace
+    });
+    const resolvedScope = resolveWakeCommandSessionScope(source);
+    return {
+      ...source,
+      id,
+      kind: input.kind,
+      token,
+      ...(label ? { label } : {}),
+      enabled: true,
+      sessionScope: resolvedScope,
+      contextScope: resolvedScope === 'chat' ? 'chat' : 'anchor'
+    };
+  }
 
-export function clearWakeCommandOverrides(cmd: LarkAvatarWakeCommand): LarkAvatarWakeCommand {
   return {
-    id: cmd.id,
-    kind: cmd.kind,
-    token: cmd.token,
-    ...(cmd.label ? { label: cmd.label } : {}),
-    enabled: cmd.enabled !== false
-  };
-}
-
-export function resolveWakeCommandEffectivePreview(
-  cmd: LarkAvatarWakeCommand,
-  defaults: LarkAvatarWakeGlobalDefaults
-): LarkAvatarWakeEffectivePreview {
-  const globalAgentId = defaults.agentId.trim();
-  const overriddenAgentId = cmd.agentId?.trim();
-  const agentId = overriddenAgentId || globalAgentId;
-  const agentChanged = Boolean(overriddenAgentId && overriddenAgentId !== globalAgentId);
-  return {
-    agentId,
-    agentChanged,
-    model: cmd.model !== undefined ? cmd.model.trim() : agentChanged ? '' : defaults.model.trim(),
-    reasoningEffort: cmd.reasoningEffort !== undefined ? cmd.reasoningEffort.trim() : agentChanged ? '' : defaults.reasoningEffort.trim(),
-    workspace: cmd.workspace !== undefined ? cmd.workspace.trim() : defaults.workspace.trim(),
-    agentTimeoutSeconds: cmd.agentTimeoutSeconds !== undefined ? cmd.agentTimeoutSeconds : defaults.agentTimeoutSeconds,
-    contextMessages: cmd.contextMessages !== undefined ? cmd.contextMessages : defaults.contextMessages,
-    contextScope: cmd.contextScope !== undefined ? cmd.contextScope : defaults.contextScope,
-    messageRoute: cmd.messageRoute !== undefined ? cmd.messageRoute : defaults.messageRoute,
-    ...(cmd.sessionScope !== undefined ? { sessionScope: cmd.sessionScope } : {}),
-    replyMode: cmd.replyMode !== undefined ? cmd.replyMode : defaults.replyMode,
-    replyInTopic: cmd.replyInTopic !== undefined ? cmd.replyInTopic : defaults.replyInTopic,
-    replyForwardMode: cmd.replyForwardMode !== undefined ? cmd.replyForwardMode : defaults.replyForwardMode,
-    replySignature: cmd.replySignature !== undefined ? cmd.replySignature.trim() : defaults.replySignature.trim()
+    id,
+    kind: input.kind,
+    token,
+    ...(label ? { label } : {}),
+    enabled: true,
+    agentId: input.fallbackAgentId?.trim() || 'codex',
+    model: '',
+    reasoningEffort: '',
+    workspace: input.fallbackWorkspace?.trim() ?? '',
+    agentTimeoutSeconds: DEFAULT_WAKE_TIMEOUT_SECONDS,
+    contextMessages: DEFAULT_WAKE_CONTEXT_MESSAGES,
+    contextScope: 'anchor',
+    messageRoute: 'avatar',
+    sessionScope: 'thread',
+    replyMode: 'direct',
+    replyInTopic: true,
+    replyForwardMode: DEFAULT_LARK_AVATAR_REPLY_FORWARD_MODE,
+    replySignature: ''
   };
 }
 
 export function validateWakeCommandPrefixToken(
   rawToken: string,
-  customCommands: readonly LarkAvatarWakeCommand[] = [],
+  otherCommands: readonly LarkAvatarWakeCommand[] = [],
   locale: Locale = getCurrentLocale()
 ): { ok: true; value: string } | { ok: false; error: string } {
   const trimmed = rawToken.trim();
   if (!trimmed) {
-    return { ok: false, error: bi('触发前缀不能为空（例如 /ai）', 'Trigger prefix cannot be empty (e.g. /ai)', locale) };
+    return { ok: false, error: bi('触发前缀不能为空（例如 /ai、/ask）', 'Trigger prefix cannot be empty (e.g. /ai, /ask)', locale) };
   }
   if (/\s/.test(trimmed)) {
     return { ok: false, error: bi('触发前缀不能包含空格或换行', 'Trigger prefix cannot contain spaces or newlines', locale) };
   }
   if (trimmed.startsWith('@')) {
-    return { ok: false, error: bi('前缀指令不能以 @ 开头，@提及请使用「@我」Tab', 'Prefix cannot start with @; use the "@Me" tab for mentions', locale) };
+    return { ok: false, error: bi('前缀规则不能以 @ 开头，@提及请添加「@我」规则', 'Prefix cannot start with @; add an "@Me" rule for mentions', locale) };
   }
   if (trimmed.length > MAX_WAKE_PREFIX_LENGTH) {
     return {
@@ -454,18 +467,72 @@ export function validateWakeCommandPrefixToken(
       )
     };
   }
-  const conflict = customCommands.find(item => item.kind === 'prefix' && item.token.trim() === trimmed);
+  const conflict = otherCommands.find(item => item.kind === 'prefix' && item.token.trim() === trimmed);
   if (conflict) {
     return {
       ok: false,
       error: bi(
-        `触发前缀「${trimmed}」与已存在的自定义指令冲突`,
-        `Trigger prefix "${trimmed}" conflicts with an existing custom command`,
+        `触发前缀「${trimmed}」与已有唤醒规则重复`,
+        `Trigger prefix "${trimmed}" conflicts with an existing wake rule`,
         locale
       )
     };
   }
   return { ok: true, value: trimmed };
+}
+
+/**
+ * 校验完整 wakeCommands[]，返回逐条错误映射与首条阻塞错误（用于 Tab 红点提示与保存条显式禁用原因）。
+ */
+export function validateWakeCommandsList(
+  commands: readonly LarkAvatarWakeCommand[],
+  locale: Locale = getCurrentLocale()
+): { errorsById: Record<string, string>; firstError?: string } {
+  const errorsById: Record<string, string> = {};
+  let firstError: string | undefined;
+  let mentionCount = 0;
+
+  for (const cmd of commands) {
+    if (cmd.kind === 'mention') {
+      mentionCount += 1;
+      if (mentionCount > 1) {
+        const error = bi('最多只能配置一条「@我」唤醒规则', 'At most one "@Me" wake rule is allowed', locale);
+        errorsById[cmd.id] = error;
+        if (!firstError) firstError = error;
+      }
+      continue;
+    }
+    const others = commands.filter(item => item.id !== cmd.id);
+    const result = validateWakeCommandPrefixToken(cmd.token, others, locale);
+    if (!result.ok) {
+      errorsById[cmd.id] = result.error;
+      if (!firstError) firstError = result.error;
+    }
+  }
+
+  return { errorsById, firstError };
+}
+
+/** 序列化保存前的唤醒规则清洗（去除多余首尾空白，保留用户完整增删后的列表）。 */
+export function prepareWakeCommandsForSave(
+  commands: readonly LarkAvatarWakeCommand[]
+): LarkAvatarWakeCommand[] {
+  return commands.map(cmd => {
+    const cleaned = cloneLarkAvatarWakeCommand(cmd);
+    const label = cleaned.label?.trim().slice(0, MAX_WAKE_LABEL_LENGTH);
+    if (label) cleaned.label = label;
+    else delete cleaned.label;
+
+    cleaned.token = cleaned.kind === 'mention' ? '@self' : cleaned.token.trim();
+    if (cleaned.agentId !== undefined) cleaned.agentId = cleaned.agentId.trim();
+    if (cleaned.model !== undefined) cleaned.model = cleaned.model.trim();
+    if (cleaned.reasoningEffort !== undefined) cleaned.reasoningEffort = cleaned.reasoningEffort.trim();
+    if (cleaned.workspace !== undefined) cleaned.workspace = cleaned.workspace.trim();
+    if (cleaned.replySignature !== undefined) {
+      cleaned.replySignature = cleaned.replySignature.trim().slice(0, MAX_WAKE_SIGNATURE_LENGTH);
+    }
+    return cleaned;
+  });
 }
 
 export function formatWakeCommandTabLabel(
@@ -479,22 +546,17 @@ export function formatWakeCommandTabLabel(
 
 export function getLarkAvatarWakeSessionScopeOptions(
   locale: Locale = getCurrentLocale()
-): Array<{ value: 'inherit' | LarkAvatarWakeSessionScope; label: string; hint: string }> {
+): Array<{ value: LarkAvatarWakeSessionScope; label: string; hint: string }> {
   return [
-    {
-      value: 'inherit',
-      label: bi('跟随默认', 'Follow Default', locale),
-      hint: bi('保持与全局记忆范围一致（升级默认，不改变历史会话归属）', 'Follows global memory scope (migration default; keeps legacy session ownership)', locale)
-    },
     {
       value: 'chat',
       label: bi('同群共用', 'Per Chat', locale),
-      hint: bi('该指令在同一聊天内复用专属会话，不与其他指令混用上下文', 'Reuses a dedicated session per chat for this command, isolated from other commands', locale)
+      hint: bi('该规则在同一聊天内复用同一个替身会话，不同话题共享上下文', 'Reuses one Avatar session per chat across all threads for this rule', locale)
     },
     {
       value: 'thread',
       label: bi('按话题独立', 'Per Thread', locale),
-      hint: bi('该指令按飞书话题独立维护会话，适合群内轻问答与重任务隔离', 'Maintains an isolated session per Lark thread for this command', locale)
+      hint: bi('该规则按飞书话题独立维护替身会话，互不串线（推荐）', 'Maintains an isolated Avatar session per Lark thread (recommended)', locale)
     },
     {
       value: 'message',
@@ -506,7 +568,6 @@ export function getLarkAvatarWakeSessionScopeOptions(
 
 export function formatWakeCommandEffectiveSummary(
   cmd: LarkAvatarWakeCommand,
-  defaults: LarkAvatarWakeGlobalDefaults,
   options: {
     agentName?: string;
     defaultModelName?: string;
@@ -514,23 +575,25 @@ export function formatWakeCommandEffectiveSummary(
   } = {}
 ): string {
   const locale = options.locale ?? getCurrentLocale();
-  const eff = resolveWakeCommandEffectivePreview(cmd, defaults);
-  const agentText = options.agentName?.trim() || eff.agentId || bi('默认 Agent', 'Default Agent', locale);
-  const modelText = eff.model || options.defaultModelName?.trim() || bi('默认模型', 'Default model', locale);
-  const ctxText = bi(`上下文 ${eff.contextMessages} 条`, `${eff.contextMessages} ctx`, locale);
-  const routeText = eff.messageRoute === 'main'
+  const normalized = normalizeWakeCommandForEditor(cmd);
+  const agentText = options.agentName?.trim() || normalized.agentId || 'codex';
+  const modelText = normalized.model || options.defaultModelName?.trim() || bi('自动模型', 'Auto model', locale);
+  const ctxText = bi(`上下文 ${normalized.contextMessages} 条`, `${normalized.contextMessages} ctx`, locale);
+  const scope = resolveWakeCommandSessionScope(normalized);
+  const routeText = normalized.messageRoute === 'main'
     ? bi('主会话', 'Main', locale)
-    : eff.sessionScope === 'message'
+    : scope === 'message'
       ? bi('独立替身 · 每条新开', 'Avatar · Per msg', locale)
-      : eff.sessionScope === 'thread'
-        ? bi('独立替身 · 按话题', 'Avatar · Per thread', locale)
-        : eff.sessionScope === 'chat'
-          ? bi('独立替身 · 同群共用', 'Avatar · Per chat', locale)
-          : bi('独立替身', 'Avatar', locale);
-  const forwardText = describeLarkAvatarReplyForwardMode(eff.replyForwardMode, locale).label;
-  const replyModeText = eff.replyMode === 'thread'
+      : scope === 'chat'
+        ? bi('独立替身 · 同群共用', 'Avatar · Per chat', locale)
+        : bi('独立替身 · 按话题', 'Avatar · Per thread', locale);
+  const forwardText = describeLarkAvatarReplyForwardMode(
+    normalizeLarkAvatarReplyForwardMode(normalized.replyForwardMode),
+    locale
+  ).label;
+  const replyModeText = normalized.replyMode === 'thread'
     ? bi('开话题回复', 'Thread reply', locale)
-    : eff.replyMode === 'quote'
+    : normalized.replyMode === 'quote'
       ? bi('引用回复', 'Quote reply', locale)
       : bi('直接发送', 'Direct reply', locale);
   return `${agentText} · ${modelText} · ${ctxText} · ${routeText} · ${forwardText} · ${replyModeText}`;

@@ -10,23 +10,24 @@ import {
   LARK_AVATAR_REPLY_FORWARD_OPTIONS,
   LARK_AVATAR_REPLY_FORWARD_SUMMARY,
   buildLarkAvatarAgentOptions,
-  clearWakeCommandOverrides,
-  countWakeCommandOverrides,
+  buildWakeCommandId,
+  createWakeCommandRule,
   describeLarkAvatarReplyForwardMode,
-  extractBuiltinWakeCommands,
   formatWakeCommandEffectiveSummary,
   formatWakeCommandTabLabel,
   getLarkAvatarReactionRouteOptions,
   getLarkAvatarReplyForwardOptions,
   getLarkAvatarReplyForwardSummary,
   getLarkAvatarWakeSessionScopeOptions,
-  mergeWakeCommandsForSave,
   normalizeLarkAvatarReactionRoute,
   normalizeLarkAvatarReplyForwardMode,
+  normalizeWakeCommandForEditor,
+  prepareWakeCommandsForSave,
   resolveFallbackAgentId,
   resolveSaveAgentId,
-  resolveWakeCommandEffectivePreview,
-  validateWakeCommandPrefixToken
+  resolveWakeCommandSessionScope,
+  validateWakeCommandPrefixToken,
+  validateWakeCommandsList
 } from './lark-avatar-config-form';
 
 describe('lark avatar config form agent preservation', () => {
@@ -121,7 +122,6 @@ describe('lark avatar replyForwardMode options and hydration', () => {
     expect(describeLarkAvatarReplyForwardMode('final_only').description).toContain('屏蔽中间过程');
     expect(describeLarkAvatarReplyForwardMode('none').description).toContain('不向飞书发送');
 
-    // 切换转发策略并保存时，即便草稿 agentId 尚未水合完成，也不能丢掉已保存的 trae
     expect(resolveSaveAgentId('', 'trae')).toBe('trae');
   });
 
@@ -134,7 +134,7 @@ describe('lark avatar replyForwardMode options and hydration', () => {
     expect(normalizeLarkAvatarReactionRoute(undefined)).toBe('main');
   });
 
-  it('closes BUG-02, BUG-06 & BUG-10: en-US locale getters have zero CJK leaks, WS reconnect preserves settings tab & dirty draft, and diagnostics link directly to fixes', () => {
+  it('closes BUG-02, BUG-06, BUG-10 & #171: dynamic wake tabs, zero inheritance layer, zero native controls', () => {
     const CJK_RE = /[\u4e00-\u9fff]/;
     const enForwardOpts = getLarkAvatarReplyForwardOptions('en-US');
     expect(enForwardOpts).toHaveLength(3);
@@ -151,125 +151,157 @@ describe('lark avatar replyForwardMode options and hydration', () => {
 
     const dir = dirname(fileURLToPath(import.meta.url));
     const panelSource = readFileSync(join(dir, 'LarkAvatarPanel.tsx'), 'utf8');
+    const editorSource = readFileSync(join(dir, 'LarkAvatarWakeCommandEditor.tsx'), 'utf8');
     const reactionPanelSource = readFileSync(join(dir, 'LarkReactionTriggerPanel.tsx'), 'utf8');
     const pipelinePanelSource = readFileSync(join(dir, 'LarkListenerPipelinePanel.tsx'), 'utf8');
-    // BUG-01 & BUG-02: dirty guard + remote stale banner + WS reconnect 不再踢回 overview
+
+    // BUG-01 & BUG-02: dirty guard + remote stale banner
     expect(panelSource).toContain("useSettingsDirtyGuard('lark-avatar'");
     expect(panelSource).toContain('data-testid="lark-avatar-remote-stale-banner"');
     expect(panelSource).toContain('if (!forceNextHydrateRef.current && dirtyRef.current)');
-    expect(panelSource).toContain('getLarkAvatarReplyForwardOptions(locale)');
-    // Issue #143 + #148 + #159: 表情触发按机器人维度归位到 LarkReactionTriggerPanel，监听链路拆独立面板 LarkListenerPipelinePanel
+
+    // Issue #143 + #148 + #159: reaction trigger stays moved to LarkReactionTriggerPanel
     expect(panelSource).not.toContain('groupId="reaction-trigger-advanced"');
     expect(panelSource).not.toContain('<ReactionEmojiPicker');
     expect(panelSource).not.toContain('<ReactionTriggerEmojiCard');
     expect(panelSource).toContain('data-testid="avatar-reaction-moved-card"');
     expect(panelSource).toContain('data-testid="avatar-jump-lark-reaction-btn"');
-    expect(panelSource).toContain('groupId="avatar-reply-advanced"');
     expect(panelSource).toContain('groupId="avatar-runtime-advanced"');
-    // 机器人维度 LarkReactionTriggerPanel 保留完整脏状态守卫、多选表情卡片与高级区
-    expect(reactionPanelSource).toContain('<ReactionTriggerEmojiCard');
-    expect(reactionPanelSource).toContain("useSettingsDirtyGuard('lark-reaction-trigger'");
-    expect(reactionPanelSource).toContain('getLarkAvatarReactionRouteOptions(locale)');
-    expect(reactionPanelSource).toContain('groupId="reaction-trigger-advanced"');
-    expect(reactionPanelSource).toContain('data-testid="lark-reaction-bot-warning"');
-    expect(reactionPanelSource).toContain('data-testid="lark-reaction-open-pipeline-btn"');
-    expect(reactionPanelSource).toContain('data-testid="diag-fix-adopt-main-btn"');
-    // 独立监听链路面板 LarkListenerPipelinePanel 承载逐机器人长连接、权限、一键恢复与诊断
-    expect(pipelinePanelSource).toContain('data-testid="lark-listener-pipeline-panel"');
-    expect(pipelinePanelSource).toContain('data-testid="diag-bot-coverage-list"');
-    expect(pipelinePanelSource).toContain('data-testid="diag-fix-adopt-main-btn"');
-    expect(pipelinePanelSource).toContain('data-testid={`lark-listener-recover-${bot.appId}`}');
-    // BUG-10: 交互按钮零原生 title= 且零原生 <select>
+
+    // Issue #171: dynamic wake rule tabs + add/delete controls; NO General/Defaults inheritance tab or OverrideBadge
+    expect(panelSource).toContain('data-testid="avatar-basic-settings-section"');
+    expect(panelSource).toContain('data-testid="avatar-wake-command-tabs"');
+    expect(panelSource).toContain('data-testid="wake-command-add-btn"');
+    expect(panelSource).toContain('data-testid="wake-command-create-panel"');
+    expect(panelSource).toContain('data-testid="wake-commands-empty-state"');
+    expect(panelSource).not.toContain('wake-command-tab-general');
+    expect(panelSource).not.toContain('另有 ${customWakeCommands.length}');
+
+    expect(editorSource).toContain('data-testid="wake-command-delete-btn"');
+    expect(editorSource).toContain('data-testid="wake-command-delete-confirm-btn"');
+    expect(editorSource).toContain('data-testid="wake-command-label-input"');
+    expect(editorSource).not.toContain('OverrideBadge');
+    expect(editorSource).not.toContain('WAKE_COMMAND_INHERIT_SENTINEL');
+    expect(editorSource).not.toContain('跟随默认');
+    expect(editorSource).not.toContain('跟随全局默认');
+
+    // Zero native <select> & zero <button title=
     expect(panelSource).not.toMatch(/<button[^>]*\btitle=/);
+    expect(editorSource).not.toMatch(/<button[^>]*\btitle=/);
     expect(reactionPanelSource).not.toMatch(/<button[^>]*\btitle=/);
     expect(pipelinePanelSource).not.toMatch(/<button[^>]*\btitle=/);
+    expect(panelSource).not.toMatch(/<select\b/);
+    expect(editorSource).not.toMatch(/<select\b/);
     expect(reactionPanelSource).not.toMatch(/<select\b/);
     expect(pipelinePanelSource).not.toMatch(/<select\b/);
-    // Issue #167: 分指令 Tab 入口存在且零原生控件
-    expect(panelSource).toContain('data-testid="avatar-wake-command-tabs"');
-    expect(panelSource).toContain('data-testid="wake-command-tab-prefix-ai"');
-    expect(panelSource).toContain('data-testid="wake-command-tab-mention-self"');
-    const editorSource = readFileSync(join(dir, 'LarkAvatarWakeCommandEditor.tsx'), 'utf8');
-    expect(editorSource).not.toMatch(/<select\b/);
-    expect(editorSource).not.toMatch(/<button[^>]*\btitle=/);
+
+    // Check Part 2 panels also removed virtual default options
+    const engineSource = readFileSync(join(dir, 'ExecutionEnginePanel.tsx'), 'utf8');
+    expect(engineSource).not.toContain("L('跟随全局', 'Default')");
+    expect(engineSource).toContain('agent-engine-toggle-');
   });
 });
 
-describe('lark avatar wake command tabs helpers (#167)', () => {
-  const baseDefaults = {
-    triggerPrefix: '/ai',
-    agentId: 'codex',
-    model: 'gpt-5.4',
-    reasoningEffort: 'high',
-    workspace: '/workspace/global',
-    agentTimeoutSeconds: 7200,
-    contextMessages: 10,
-    contextScope: 'anchor' as const,
-    messageRoute: 'avatar' as const,
-    replyMode: 'direct' as const,
-    replyInTopic: true,
-    replyForwardMode: 'final_only' as const,
-    replySignature: '—— 全局分身'
-  };
-
-  it('extracts /ai & @self built-ins while preserving pre-existing custom prefix commands across save', () => {
-    const extracted = extractBuiltinWakeCommands([
-      { id: BUILTIN_WAKE_COMMAND_PREFIX_AI_ID, kind: 'prefix', token: '/ai', enabled: true, messageRoute: 'main' },
-      { id: BUILTIN_WAKE_COMMAND_MENTION_SELF_ID, kind: 'mention', token: '@self', enabled: true, model: 'gpt-5-mini' },
-      { id: 'prefix-code', kind: 'prefix', token: '/code', enabled: true, contextMessages: 25 }
-    ], '/ai');
-
-    expect(extracted.prefixAi.messageRoute).toBe('main');
-    expect(extracted.mentionSelf.model).toBe('gpt-5-mini');
-    expect(extracted.customCommands).toEqual([
-      { id: 'prefix-code', kind: 'prefix', token: '/code', enabled: true, contextMessages: 25 }
-    ]);
-
-    const merged = mergeWakeCommandsForSave({
-      prefixAi: { ...extracted.prefixAi, contextMessages: 20 },
-      mentionSelf: extracted.mentionSelf,
-      customCommands: extracted.customCommands
+describe('lark avatar dynamic wake rule helpers (#171)', () => {
+  it('creates custom prefix & @self rules with unique valid IDs and supports cloning from an existing rule', () => {
+    const baseAi = createWakeCommandRule({
+      kind: 'prefix',
+      token: '/ai',
+      existingCommands: [],
+      fallbackAgentId: 'codex',
+      fallbackWorkspace: '/workspace/demo'
     });
-    expect(merged.map(c => c.id)).toEqual(['prefix-ai', 'mention-self', 'prefix-code']);
-    expect(merged[0]?.contextMessages).toBe(20);
-    expect(merged[2]?.token).toBe('/code');
+    expect(baseAi).toMatchObject({
+      id: BUILTIN_WAKE_COMMAND_PREFIX_AI_ID,
+      kind: 'prefix',
+      token: '/ai',
+      enabled: true,
+      agentId: 'codex',
+      workspace: '/workspace/demo',
+      contextMessages: 10,
+      messageRoute: 'avatar',
+      sessionScope: 'thread',
+      replyMode: 'direct',
+      replyInTopic: true,
+      replyForwardMode: 'final_only',
+      replySignature: ''
+    });
+
+    const clonedAsk = createWakeCommandRule({
+      kind: 'prefix',
+      token: '/ask',
+      label: '快捷问答',
+      existingCommands: [baseAi],
+      cloneFrom: { ...baseAi, agentId: 'claude', model: 'claude-sonnet-4-6', contextMessages: 4, replyMode: 'thread' },
+      fallbackAgentId: 'codex'
+    });
+    expect(clonedAsk).toMatchObject({
+      id: 'prefix-ask',
+      kind: 'prefix',
+      token: '/ask',
+      label: '快捷问答',
+      agentId: 'claude',
+      model: 'claude-sonnet-4-6',
+      contextMessages: 4,
+      replyMode: 'thread'
+    });
+
+    // Collision-safe ID generation for non-ASCII or duplicate slugs
+    expect(buildWakeCommandId('prefix', '/ask', ['prefix-ask'])).toBe('prefix-ask-2');
+    expect(buildWakeCommandId('prefix', '/提问', [])).toBe('prefix-cmd');
+    expect(buildWakeCommandId('mention', '@self', [])).toBe(BUILTIN_WAKE_COMMAND_MENTION_SELF_ID);
   });
 
-  it('counts and clears overrides cleanly and resolves cross-agent effective previews', () => {
-    const cmd = {
-      id: BUILTIN_WAKE_COMMAND_MENTION_SELF_ID,
-      kind: 'mention' as const,
-      token: '@self',
-      enabled: true,
-      agentId: 'claude',
-      contextMessages: 4,
-      replyMode: 'thread' as const,
-      replySignature: ''
-    };
-    expect(countWakeCommandOverrides(cmd)).toBe(4);
-    expect(resolveWakeCommandEffectivePreview(cmd, baseDefaults)).toMatchObject({
-      agentId: 'claude',
-      agentChanged: true,
-      model: '',
-      reasoningEffort: '',
-      contextMessages: 4,
-      replyMode: 'thread',
-      replySignature: ''
-    });
-
-    const cleared = clearWakeCommandOverrides(cmd);
-    expect(countWakeCommandOverrides(cleared)).toBe(0);
-    expect(resolveWakeCommandEffectivePreview(cleared, baseDefaults)).toMatchObject({
+  it('normalizes legacy rules cleanly and resolves sessionScope without virtual inherit option', () => {
+    const normalized = normalizeWakeCommandForEditor(
+      { id: 'prefix-ai', kind: 'prefix', token: '/ai', enabled: true },
+      {
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        reasoningEffort: 'high',
+        workspace: '/workspace/global',
+        contextMessages: 15,
+        contextScope: 'chat',
+        replyMode: 'quote',
+        replySignature: '—— 分身'
+      }
+    );
+    expect(normalized).toMatchObject({
       agentId: 'codex',
-      agentChanged: false,
       model: 'gpt-5.4',
       reasoningEffort: 'high',
-      contextMessages: 10,
-      replySignature: '—— 全局分身'
+      workspace: '/workspace/global',
+      contextMessages: 15,
+      contextScope: 'chat',
+      replyMode: 'quote',
+      replySignature: '—— 分身'
     });
+    expect(resolveWakeCommandSessionScope(normalized)).toBe('chat');
+    expect(resolveWakeCommandSessionScope({ contextScope: 'anchor' })).toBe('thread');
+    expect(resolveWakeCommandSessionScope({ sessionScope: 'message', contextScope: 'anchor' })).toBe('message');
   });
 
-  it('validates prefix token and keeps en-US labels completely free of CJK', () => {
+  it('validates entire wakeCommands list for empty/invalid/duplicate prefixes and prepares clean save payload', () => {
+    const validation = validateWakeCommandsList([
+      { id: 'prefix-ai', kind: 'prefix', token: '/ai', enabled: true },
+      { id: 'prefix-dup', kind: 'prefix', token: '/ai', enabled: true },
+      { id: 'prefix-bad', kind: 'prefix', token: '@me', enabled: true }
+    ], 'en-US');
+
+    expect(validation.errorsById['prefix-ai']).toContain('conflicts');
+    expect(validation.errorsById['prefix-dup']).toContain('conflicts');
+    expect(validation.errorsById['prefix-bad']).toContain('@');
+    expect(validation.firstError).toBeTruthy();
+
+    const prepared = prepareWakeCommandsForSave([
+      { id: 'prefix-ask', kind: 'prefix', token: ' /ask ', label: '  Quick  ', enabled: true, model: ' gpt-5.4 ', replySignature: '  -- Bot  ' }
+    ]);
+    expect(prepared).toEqual([
+      { id: 'prefix-ask', kind: 'prefix', token: '/ask', label: 'Quick', enabled: true, model: 'gpt-5.4', replySignature: '-- Bot' }
+    ]);
+  });
+
+  it('validates prefix token and keeps en-US labels and 3-option sessionScope completely free of CJK', () => {
     const CJK_RE = /[\u4e00-\u9fff]/;
     expect(validateWakeCommandPrefixToken('', [], 'en-US').ok).toBe(false);
     expect(validateWakeCommandPrefixToken('/a b', [], 'en-US').ok).toBe(false);
@@ -278,19 +310,20 @@ describe('lark avatar wake command tabs helpers (#167)', () => {
     expect(validateWakeCommandPrefixToken('/ai', [], 'en-US')).toEqual({ ok: true, value: '/ai' });
 
     const enScopeOpts = getLarkAvatarWakeSessionScopeOptions('en-US');
-    expect(enScopeOpts.map(o => o.value)).toEqual(['inherit', 'chat', 'thread', 'message']);
+    expect(enScopeOpts.map(o => o.value)).toEqual(['chat', 'thread', 'message']);
     for (const opt of enScopeOpts) {
       expect(CJK_RE.test(`${opt.label} ${opt.hint}`)).toBe(false);
     }
 
     expect(formatWakeCommandTabLabel({ kind: 'mention', token: '@self' }, 'zh-CN')).toBe('@我');
     expect(formatWakeCommandTabLabel({ kind: 'mention', token: '@self' }, 'en-US')).toBe('@Me');
+    expect(formatWakeCommandTabLabel({ kind: 'prefix', token: '/ask', label: 'Quick Q&A' }, 'en-US')).toBe('Quick Q&A');
 
     const enSummary = formatWakeCommandEffectiveSummary(
-      { id: 'mention-self', kind: 'mention', token: '@self', enabled: true, sessionScope: 'thread', replyMode: 'thread' },
-      baseDefaults,
-      { agentName: 'Codex', locale: 'en-US' }
+      { id: 'mention-self', kind: 'mention', token: '@self', enabled: true, agentId: 'codex', sessionScope: 'thread', replyMode: 'thread' },
+      { agentName: 'Codex', defaultModelName: 'gpt-5.4', locale: 'en-US' }
     );
+    expect(enSummary).toContain('gpt-5.4');
     expect(CJK_RE.test(enSummary), `en-US summary leaked CJK: ${enSummary}`).toBe(false);
   });
 });

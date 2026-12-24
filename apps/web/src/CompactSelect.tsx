@@ -3,7 +3,7 @@ import { Select } from 'antd';
 import { AgentIcon } from './AgentIcon';
 import { blurActiveEditableElement, useIsTouchOrMobile } from './mobile-ui';
 
-export type CompactOption = { value: string; label: string; meta?: string; agentId?: string };
+export type CompactOption = { value: string; label: string; badge?: string; meta?: string; agentId?: string };
 
 /**
  * 带 meta 的单选下拉。底层是 antd Select（键盘导航、贴边翻转、滚动容器内定位都由它管），
@@ -51,8 +51,13 @@ export function CompactSelect({ options, value, placeholder, disabledText, disab
           {option.agentId && <AgentIcon agentId={option.agentId} agentName={option.label} size={15}/>}
           {/* 标题给原生 tooltip 兜底：下拉层再宽也可能被超长模型名撑满，hover 时要能看到全名。 */}
           <span className="min-w-0 flex-1 truncate" title={option.label}>{option.label}</span>
+          {option.badge && (
+            <span className="shrink-0 rounded-full border border-zinc-200 bg-zinc-50 px-1.5 py-px text-[10px] font-medium leading-4 text-zinc-500">
+              {option.badge}
+            </span>
+          )}
           {/* 窄屏弹层只能跟随触发器宽度，meta 会挤掉主标题；手机上先只显示主标题。 */}
-          {option.meta && <span className="hidden max-w-[50%] min-w-0 shrink truncate font-mono text-[12px] text-zinc-400 sm:inline">{option.meta}</span>}
+          {option.meta && <span className="hidden max-w-[45%] min-w-0 shrink truncate font-mono text-[12px] text-zinc-400 sm:inline">{option.meta}</span>}
         </span>
       }))}
     />

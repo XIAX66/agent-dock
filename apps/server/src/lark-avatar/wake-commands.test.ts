@@ -11,9 +11,11 @@ import {
   defaultWakeCommands,
   extractPrimaryTriggerPrefix,
   matchWakeCommand,
+  materializeWakeCommand,
   needsWakeCommandsMigration,
   normalizeWakeCommandsForRead,
   parseWakeCommandsForSave,
+  propagateLegacyFlatPatchToWakeCommands,
   resolveEffectiveWakeConfig,
   syncPrimaryPrefixToken
 } from './wake-commands.js';
@@ -59,14 +61,82 @@ function makeBaseConfig(overrides: Partial<LarkAvatarConfig> = {}): LarkAvatarCo
 }
 
 describe('lark-avatar wake-commands normalization, validation, merge & matching (#167)', () => {
-  it('migrates legacy flat config to built-in /ai + @self with empty overrides', () => {
+  it('migrates legacy v0/v1 configs to v2 with materialized concrete values and respects v2 deletions', () => {
     const cmds = normalizeWakeCommandsForRead(undefined, '!bot');
     expect(cmds).toEqual([
       { id: BUILTIN_WAKE_COMMAND_PREFIX_AI_ID, kind: 'prefix', token: '!bot', enabled: true },
       { id: BUILTIN_WAKE_COMMAND_MENTION_SELF_ID, kind: 'mention', token: '@self', enabled: true }
     ]);
     expect(needsWakeCommandsMigration({ triggerPrefix: '/ai' })).toBe(true);
-    expect(needsWakeCommandsMigration({ wakeCommandsVersion: 1, wakeCommands: cmds })).toBe(false);
+    expect(needsWakeCommandsMigration({ wakeCommandsVersion: 1, wakeCommands: cmds })).toBe(true);
+    expect(needsWakeCommandsMigration({ wakeCommandsVersion: 2, wakeCommands: cmds })).toBe(false);
+    expect(needsWakeCommandsMigration({ wakeCommandsVersion: 2, wakeCommands: [] })).toBe(false);
+    expect(needsWakeCommandsMigration({ wakeCommandsVersion: 2, wakeCommands: null })).toBe(true);
+
+    // v1 -> v2 materialization fills concrete values without leaking cross-agent model/effort
+    const cfg = makeBaseConfig();
+    const materialized = normalizeWakeCommandsForRead([
+      { id: 'prefix-ai', kind: 'prefix', token: '/ai', enabled: true },
+      { id: 'mention-self', kind: 'mention', token: '@self', enabled: true, agentId: 'claude', contextMessages: 4 }
+    ], { fallbackTriggerPrefix: '/ai', schemaVersion: 1, materializeFrom: cfg });
+    expect(materialized[0]).toMatchObject({
+      id: 'prefix-ai',
+      agentId: 'codex',
+      model: 'gpt-5.4',
+      reasoningEffort: 'high',
+      workspace: '/workspace/default',
+      contextMessages: 10,
+      replySignature: '—— 全局分身'
+    });
+    expect(materialized[0]?.sessionScope).toBeUndefined();
+    expect(materialized[1]).toMatchObject({
+      id: 'mention-self',
+      agentId: 'claude',
+      model: '',
+      reasoningEffort: '',
+      workspace: '/workspace/default',
+      contextMessages: 4,
+      replySignature: '—— 全局分身'
+    });
+
+    // v2 read respects deleted built-ins and empty lists without resurrecting /ai or @self
+    expect(normalizeWakeCommandsForRead([], { schemaVersion: 2 })).toEqual([]);
+    expect(normalizeWakeCommandsForRead([
+      { id: 'prefix-ask', kind: 'prefix', token: '/ask', enabled: true, agentId: 'claude' }
+    ], { schemaVersion: 2 })).toEqual([
+      { id: 'prefix-ask', kind: 'prefix', token: '/ask', enabled: true, agentId: 'claude' }
+    ]);
+  });
+
+  it('allows deleting built-in /ai and @self or saving empty wakeCommands on save (#171)', () => {
+    const customOnly = parseWakeCommandsForSave([
+      { id: 'prefix-ask', kind: 'prefix', token: '/ask', label: '快捷问答', enabled: true, agentId: 'claude', contextMessages: 4 }
+    ]);
+    expect(customOnly).toEqual([
+      { id: 'prefix-ask', kind: 'prefix', token: '/ask', label: '快捷问答', enabled: true, agentId: 'claude', contextMessages: 4 }
+    ]);
+    expect(extractPrimaryTriggerPrefix(customOnly)).toBe('/ask');
+
+    const empty = parseWakeCommandsForSave([]);
+    expect(empty).toEqual([]);
+    expect(extractPrimaryTriggerPrefix(empty)).toBe('');
+
+    // Prefers first enabled prefix over earlier disabled prefix
+    expect(extractPrimaryTriggerPrefix([
+      { id: 'prefix-ai', kind: 'prefix', token: '/ai', enabled: false },
+      { id: 'prefix-ask', kind: 'prefix', token: '/ask', enabled: true }
+    ])).toBe('/ask');
+
+    // materializeWakeCommand + propagateLegacyFlatPatchToWakeCommands preserve per-command customizations
+    const prev = makeBaseConfig();
+    const next = { ...prev, model: 'gpt-5-mini', replyMode: 'quote' as const };
+    const seeded = [
+      materializeWakeCommand({ id: 'prefix-ai', kind: 'prefix', token: '/ai', enabled: true }, prev),
+      materializeWakeCommand({ id: 'mention-self', kind: 'mention', token: '@self', enabled: true, agentId: 'claude', model: 'claude-sonnet-4-6', replyMode: 'thread' }, prev)
+    ];
+    const propagated = propagateLegacyFlatPatchToWakeCommands(seeded, prev, next, { model: 'gpt-5-mini', replyMode: 'quote' });
+    expect(propagated[0]).toMatchObject({ agentId: 'codex', model: 'gpt-5-mini', replyMode: 'quote' });
+    expect(propagated[1]).toMatchObject({ agentId: 'claude', model: 'claude-sonnet-4-6', replyMode: 'thread' });
   });
 
   it('deduplicates corrupt/duplicate persisted entries while preserving custom prefix commands', () => {

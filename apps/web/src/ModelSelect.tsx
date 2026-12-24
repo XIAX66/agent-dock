@@ -9,52 +9,163 @@ export const CUSTOM_MODEL_SENTINEL = '__agentdock_custom_model__';
 export interface ModelSelectOption {
   id: string;
   name: string;
+  meta?: string;
+}
+
+export interface ConcreteSelectState {
+  options: CompactOption[];
+  displayValue: string;
+  resolvedDefault: string;
+}
+
+/**
+ * 构建具体预选的模型下拉状态（Issue #171）：
+ * - 不在列表首位插入虚拟的「Agent 默认（xxx）」项；
+ * - 当探测接口返回具体的 defaultModel 时，直接对对应真实选项附轻量「默认」角标并在未显式覆盖时预选该项；
+ * - 离线 / 无 defaultModel / 无候选列表时保留「自定义模型 ID…」兜底与清晰占位提示；
+ * - 已保存的自定义或下线模型 ID 仍通过 withSavedOption 保留，避免界面回显丢失。
+ */
+export function buildConcreteModelSelectState({
+  models,
+  defaultModel,
+  value,
+  showMeta = false,
+  includeCustomEntry = true,
+  customEntryLabel,
+  locale = getCurrentLocale()
+}: {
+  models: ModelSelectOption[];
+  defaultModel?: string;
+  value: string;
+  showMeta?: boolean;
+  includeCustomEntry?: boolean;
+  customEntryLabel?: string;
+  locale?: Locale;
+}): ConcreteSelectState {
+  const trimmedValue = value.trim();
+  const trimmedDefault = defaultModel?.trim() || '';
+  const defaultBadge = bi('默认', 'Default', locale);
+
+  const baseList = withSavedOption(models, trimmedValue, locale);
+  const hasDefaultInList = Boolean(trimmedDefault && baseList.some(item => item.id === trimmedDefault));
+  const combined: ModelSelectOption[] = trimmedDefault && !hasDefaultInList
+    ? (() => {
+        // 若存在「已保存」兜底项，把它保留在最前，默认模型紧随其后
+        if (trimmedValue && baseList[0]?.id === trimmedValue && !models.some(item => item.id === trimmedValue)) {
+          return [baseList[0], { id: trimmedDefault, name: trimmedDefault }, ...baseList.slice(1)];
+        }
+        return [{ id: trimmedDefault, name: trimmedDefault }, ...baseList];
+      })()
+    : baseList;
+
+  const options: CompactOption[] = combined.map(item => ({
+    value: item.id,
+    label: item.name,
+    ...(trimmedDefault && item.id === trimmedDefault ? { badge: defaultBadge } : {}),
+    ...(item.meta
+      ? { meta: item.meta }
+      : showMeta && item.name !== item.id
+        ? { meta: item.id }
+        : {})
+  }));
+
+  if (includeCustomEntry) {
+    options.push({
+      value: CUSTOM_MODEL_SENTINEL,
+      label: customEntryLabel ?? bi('自定义模型 ID…', 'Custom model ID…', locale)
+    });
+  }
+
+  return {
+    options,
+    displayValue: trimmedValue || trimmedDefault,
+    resolvedDefault: trimmedDefault
+  };
+}
+
+/**
+ * 构建具体预选的推理强度下拉状态（Issue #171）：
+ * - 不再插入虚拟的「Agent 默认（medium）」或「跟随默认」选项；
+ * - 已知 defaultReasoningEffort 时直接预选对应真实档位并附「默认」角标；
+ * - 已保存但不在候选列表中的旧值通过 withSavedOption 保留，避免丢失。
+ */
+export function buildConcreteReasoningEffortState({
+  efforts,
+  defaultEffort,
+  value,
+  fallbackEfforts,
+  locale = getCurrentLocale()
+}: {
+  efforts: ModelSelectOption[];
+  defaultEffort?: string;
+  value: string;
+  fallbackEfforts?: ModelSelectOption[];
+  locale?: Locale;
+}): ConcreteSelectState {
+  const trimmedValue = value.trim();
+  const trimmedDefault = defaultEffort?.trim() || '';
+  const defaultBadge = bi('默认', 'Default', locale);
+
+  const sourceList = efforts.length > 0 ? efforts : (fallbackEfforts ?? []);
+  const baseList = withSavedOption(sourceList, trimmedValue, locale);
+  const hasDefaultInList = Boolean(trimmedDefault && baseList.some(item => item.id === trimmedDefault));
+  const combined: ModelSelectOption[] = trimmedDefault && !hasDefaultInList
+    ? (() => {
+        if (trimmedValue && baseList[0]?.id === trimmedValue && !sourceList.some(item => item.id === trimmedValue)) {
+          return [baseList[0], { id: trimmedDefault, name: trimmedDefault }, ...baseList.slice(1)];
+        }
+        return [{ id: trimmedDefault, name: trimmedDefault }, ...baseList];
+      })()
+    : baseList;
+
+  const options: CompactOption[] = combined.map(item => ({
+    value: item.id,
+    label: item.name,
+    ...(trimmedDefault && item.id === trimmedDefault ? { badge: defaultBadge } : {}),
+    ...(item.meta ? { meta: item.meta } : {})
+  }));
+
+  return {
+    options,
+    displayValue: trimmedValue || trimmedDefault,
+    resolvedDefault: trimmedDefault
+  };
 }
 
 export function buildModelSelectOptions({
   models,
   defaultModel,
   value,
-  defaultLabel,
   showMeta = false,
-  locale = getCurrentLocale(),
+  locale = getCurrentLocale()
 }: {
   models: ModelSelectOption[];
   defaultModel?: string;
   value: string;
+  /** @deprecated 保留兼容签名，不再生成虚拟默认选项。 */
   defaultLabel?: string;
   showMeta?: boolean;
   locale?: Locale;
 }): CompactOption[] {
-  const resolvedDefaultLabel = defaultLabel ?? (
-    defaultModel
-      ? bi(`Agent 默认（${defaultModel}）`, `Agent Default (${defaultModel})`, locale)
-      : bi('Agent 默认模型', 'Agent Default Model', locale)
-  );
-  return [
-    { value: '', label: resolvedDefaultLabel },
-    ...withSavedOption(models, value.trim(), locale).map(item => ({
-      value: item.id,
-      label: item.name,
-      ...(showMeta && item.name !== item.id ? { meta: item.id } : {}),
-    })),
-    {
-      value: CUSTOM_MODEL_SENTINEL,
-      label: bi('自定义模型 ID…', 'Custom model ID…', locale),
-    },
-  ];
+  return buildConcreteModelSelectState({
+    models,
+    defaultModel,
+    value,
+    showMeta,
+    includeCustomEntry: true,
+    locale
+  }).options;
 }
 
 /**
- * 模型选择器：保留探测列表作为快捷候选，同时支持内联切换到手动输入自定义模型 ID，
- * 且在探测列表为空时不禁用，随时可手填或一键切回「跟随 Agent 默认」/ 候选列表。
+ * 模型选择器：直接展示探测到的真实模型并预选默认生效模型（附轻量「默认」角标），
+ * 同时支持内联切换到手动输入自定义模型 ID，离线或探测列表为空时不禁用。
  */
 export function ModelSelect({
   models,
   defaultModel,
   value,
   onChange,
-  defaultLabel,
   placeholder,
   inputPlaceholder,
   size = 'default',
@@ -62,12 +173,13 @@ export function ModelSelect({
   disabled = false,
   showMeta = false,
   locale = getCurrentLocale(),
-  testIdPrefix,
+  testIdPrefix
 }: {
   models: ModelSelectOption[];
   defaultModel?: string;
   value: string;
   onChange(value: string): void;
+  /** @deprecated 仅作无默认模型时的占位回退，不再生成虚拟默认选项。 */
   defaultLabel?: string;
   placeholder?: string;
   inputPlaceholder?: string;
@@ -90,13 +202,13 @@ export function ModelSelect({
     return () => window.cancelAnimationFrame(rafId);
   }, [manualMode]);
 
-  const options = buildModelSelectOptions({
+  const { options, displayValue, resolvedDefault } = buildConcreteModelSelectState({
     models,
     defaultModel,
     value,
-    defaultLabel,
     showMeta,
-    locale,
+    includeCustomEntry: true,
+    locale
   });
 
   const commitTrimmed = () => {
@@ -130,7 +242,12 @@ export function ModelSelect({
           spellCheck={false}
           aria-label={L('自定义模型 ID', 'Custom Model ID')}
           data-testid={testIdPrefix ? `${testIdPrefix}-manual-input` : undefined}
-          placeholder={inputPlaceholder ?? L('输入模型 ID，如 claude-sonnet-4', 'Enter model ID, e.g. claude-sonnet-4')}
+          placeholder={
+            inputPlaceholder
+              ?? (resolvedDefault
+                ? L(`输入模型 ID（默认 ${resolvedDefault}）`, `Enter model ID (default: ${resolvedDefault})`)
+                : L('输入模型 ID，如 claude-sonnet-4', 'Enter model ID, e.g. claude-sonnet-4'))
+          }
           onChange={event => onChange(event.target.value)}
           onBlur={commitTrimmed}
           onKeyDown={event => {
@@ -163,7 +280,9 @@ export function ModelSelect({
             onClick={resetToDefault}
             className="min-h-[28px] rounded px-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-40 sm:min-h-0 sm:py-0.5"
           >
-            {L('跟随 Agent 默认', 'Follow Agent Default')}
+            {resolvedDefault
+              ? L(`使用默认（${resolvedDefault}）`, `Use default (${resolvedDefault})`)
+              : L('使用默认模型', 'Use default model')}
           </button>
         </div>
       </div>
@@ -179,9 +298,14 @@ export function ModelSelect({
         size={size}
         popupWidth={popupWidth}
         options={options}
-        value={value.trim()}
+        value={displayValue}
         disabled={disabled}
-        placeholder={placeholder ?? L('选择模型', 'Select model')}
+        placeholder={
+          placeholder
+            ?? (models.length === 0
+              ? L('未探测到模型（可自定义）', 'No models detected (custom available)')
+              : L('选择模型', 'Select model'))
+        }
         disabledText={L('暂无可用模型', 'No available models')}
         onChange={next => {
           if (next === CUSTOM_MODEL_SENTINEL) {

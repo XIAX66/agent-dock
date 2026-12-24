@@ -6,6 +6,7 @@ import type { OutputPluginCatalogItem, OutputPluginsGlobalConfig } from '@agent-
 import { api, type Agent, type AssistantState, type NodeDescriptor, type Session } from '../api';
 import { AgentIcon } from '../AgentIcon';
 import { CompactSelect } from '../CompactSelect';
+import { buildConcreteModelSelectState, buildConcreteReasoningEffortState } from '../ModelSelect';
 import type { ComposerEditorHandle } from '../ComposerEditor';
 import { workspaceLabel } from '../composer-utils';
 import { DraftComposer } from '../DraftComposer';
@@ -17,7 +18,7 @@ import { anchorRect, burst, KITTEN_TRANSITION_NAME, prefersReducedMotion, useAnc
 import { DEFAULT_KITTEN_NAME, useCompanion, useCompanionNav, type CompanionInfo } from './useCompanion';
 import { useCompanionStore, type HomeTarget } from './companion-store';
 import { HoverTooltip } from '../HoverTooltip';
-import { bi, useBi } from '../i18n';
+import { bi, useBi, useLocale } from '../i18n';
 
 type Phase = 'idle' | 'invite' | 'form' | 'adopting' | 'celebrate';
 
@@ -59,6 +60,7 @@ function stageLine(info: CompanionInfo) {
 
 function TargetToggle({ value, name, onChange }: { value: HomeTarget; name: string; onChange(value: HomeTarget): void }) {
   const L = useBi();
+  const locale = useLocale();
   return <div className="ui-target mt-4" data-value={value} role="group" aria-label={L("这条消息发给谁", "Who should receive this message")}>
     <span className="ui-target-pill" aria-hidden="true"/>
     <button type="button" aria-pressed={value === 'new'} onClick={() => onChange('new')} className="ui-target-option"><MessageSquarePlus size={13}/>{L("新对话", "New Chat")}</button>
@@ -85,6 +87,7 @@ export function HomeStage({ agents, sessions, nodes, defaultNodeId, editorRef, o
   outputPluginsGlobalConfig?: OutputPluginsGlobalConfig;
 }) {
   const L = useBi();
+  const locale = useLocale();
   const qc = useQueryClient();
   const info = useCompanion();
   const nav = useCompanionNav();
@@ -153,16 +156,26 @@ export function HomeStage({ agents, sessions, nodes, defaultNodeId, editorRef, o
     staleTime: 60_000
   });
   useEffect(() => { setModel(''); setReasoningEffort(''); }, [effectiveAgentId]);
-  const defaultModelName = models.data?.models.find(item => item.id === models.data?.defaultModel)?.name ?? models.data?.defaultModel;
-  const defaultReasoningName = models.data?.reasoningEfforts.find(item => item.id === models.data?.defaultReasoningEffort)?.name ?? models.data?.defaultReasoningEffort;
-  const modelOptions = useMemo(() => models.data?.models.length ? [
-    { value: '', label: defaultModelName ? L(`Agent 默认 · ${defaultModelName}`, `Agent Default · ${defaultModelName}`) : L("Agent 默认", "Agent Default") },
-    ...models.data.models.map(item => ({ value: item.id, label: item.name, meta: item.name === item.id ? undefined : item.id }))
-  ] : [], [defaultModelName, models.data]);
-  const reasoningOptions = useMemo(() => models.data?.reasoningEfforts.length ? [
-    { value: '', label: defaultReasoningName ? L(`Agent 默认 · ${defaultReasoningName}`, `Agent Default · ${defaultReasoningName}`) : L("Agent 默认", "Agent Default") },
-    ...models.data.reasoningEfforts.map(item => ({ value: item.id, label: item.name }))
-  ] : [], [defaultReasoningName, models.data]);
+  const modelState = useMemo(
+    () => buildConcreteModelSelectState({
+      models: models.data?.models ?? [],
+      defaultModel: models.data?.defaultModel,
+      value: model,
+      showMeta: true,
+      includeCustomEntry: false,
+      locale
+    }),
+    [models.data?.models, models.data?.defaultModel, model, locale]
+  );
+  const reasoningState = useMemo(
+    () => buildConcreteReasoningEffortState({
+      efforts: models.data?.reasoningEfforts ?? [],
+      defaultEffort: models.data?.defaultReasoningEffort,
+      value: reasoningEffort,
+      locale
+    }),
+    [models.data?.reasoningEfforts, models.data?.defaultReasoningEffort, reasoningEffort, locale]
+  );
   const modelsLoading = models.isPending || models.isFetching;
   const pickDirectory = useMutation({
     mutationFn: api.selectDirectory,
@@ -286,11 +299,11 @@ export function HomeStage({ agents, sessions, nodes, defaultNodeId, editorRef, o
             <div className="mt-4 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
               <div className="min-w-0">
                 <div className="text-[12.5px] font-medium text-zinc-600">{L("模型", "Model")} <span className="font-normal text-zinc-400">{L("可选", "Optional")}</span></div>
-                <CompactSelect size="sm" options={modelOptions} value={model} placeholder={L("Agent 默认", "Agent Default")} disabledText={modelsLoading ? L("正在读取模型…", "Loading models…") : models.isError ? L("模型列表读取失败，可先不选", "Failed to load models; leave blank for default") : L("这个 Agent 没有提供模型选项", "This Agent provides no model options")} disabled={phase === 'adopting'} onChange={value => { setModel(value); setReasoningEffort(''); }}/>
+                <CompactSelect size="sm" options={modelState.options} value={modelState.displayValue} placeholder={L("选择模型", "Select model")} disabledText={modelsLoading ? L("正在读取模型…", "Loading models…") : models.isError ? L("模型列表读取失败，可先不选", "Failed to load models; leave blank for default") : L("这个 Agent 没有提供模型选项", "This Agent provides no model options")} disabled={phase === 'adopting'} onChange={value => { setModel(value); setReasoningEffort(''); }}/>
               </div>
               <div className="min-w-0">
                 <div className="text-[12.5px] font-medium text-zinc-600">{L("思考深度", "Reasoning")} <span className="font-normal text-zinc-400">{L("可选", "Optional")}</span></div>
-                <CompactSelect size="sm" options={reasoningOptions} value={reasoningEffort} placeholder={L("Agent 默认", "Agent Default")} disabledText={modelsLoading ? L("正在读取…", "Loading…") : models.isError ? L("读取失败，可先不选", "Failed to load; leave blank for default") : L("这个模型没有思考深度选项", "No reasoning options for this model")} disabled={phase === 'adopting'} onChange={setReasoningEffort}/>
+                <CompactSelect size="sm" options={reasoningState.options} value={reasoningState.displayValue} placeholder={L("选择思考深度", "Select reasoning")} disabledText={modelsLoading ? L("正在读取…", "Loading…") : models.isError ? L("读取失败，可先不选", "Failed to load; leave blank for default") : L("这个模型没有思考深度选项", "No reasoning options for this model")} disabled={phase === 'adopting'} onChange={setReasoningEffort}/>
               </div>
             </div>
             {models.data?.warning && <p className="mt-1.5 break-words text-[11px] leading-4 text-amber-600 [overflow-wrap:anywhere]">{L("这个 Agent 的配置没读出来：", "Could not read Agent config:")}{models.data.warning}  {L("如果一直这样，先检查它是否已登录。", "If this persists, verify the Agent CLI is logged in.")}</p>}

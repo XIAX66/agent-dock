@@ -7,31 +7,12 @@ import { TooltipProvider } from './HoverTooltip';
 import { I18nProvider } from './i18n';
 import { LarkAvatarWakeCommandEditor } from './LarkAvatarWakeCommandEditor';
 import {
-  clearWakeCommandOverrides,
-  countWakeCommandOverrides,
-  extractBuiltinWakeCommands,
-  mergeWakeCommandsForSave,
-  type LarkAvatarWakeGlobalDefaults
+  createWakeCommandRule,
+  prepareWakeCommandsForSave
 } from './lark-avatar-config-form';
 import { searchSettingsItems } from './settings/settings-registry';
 
 const CJK_RE = /[\u4e00-\u9fff]/;
-
-const sampleDefaults: LarkAvatarWakeGlobalDefaults = {
-  triggerPrefix: '/ai',
-  agentId: 'codex',
-  model: 'gpt-5.4',
-  reasoningEffort: 'high',
-  workspace: '/workspace/demo',
-  agentTimeoutSeconds: 7200,
-  contextMessages: 10,
-  contextScope: 'anchor',
-  messageRoute: 'avatar',
-  replyMode: 'direct',
-  replyInTopic: true,
-  replyForwardMode: 'final_only',
-  replySignature: '—— AI 分身'
-};
 
 const sampleAgents = [
   { id: 'codex', name: 'Codex', cwd: '/workspace/demo' },
@@ -41,7 +22,7 @@ const sampleAgents = [
 function renderEditor(
   command: LarkAvatarWakeCommand,
   locale: 'zh-CN' | 'en-US',
-  options: { hasMainSession?: boolean; tokenError?: string } = {}
+  options: { hasMainSession?: boolean; tokenError?: string; isLastRule?: boolean } = {}
 ) {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false } }
@@ -59,7 +40,8 @@ function renderEditor(
           createElement(LarkAvatarWakeCommandEditor, {
             command,
             onChange: () => undefined,
-            defaults: sampleDefaults,
+            onDelete: () => undefined,
+            isLastRule: options.isLastRule ?? false,
             agents: sampleAgents,
             capabilities: { directoryPicker: true, workingDirectory: '/workspace/demo' },
             hasMainSession: options.hasMainSession ?? true,
@@ -75,68 +57,54 @@ function renderEditor(
   );
 }
 
-describe('LarkAvatarWakeCommandEditor component (#167)', () => {
-  it('renders /ai prefix command editor in zh-CN and en-US with zero CJK leaks and zero native <select>', () => {
-    const aiCmd: LarkAvatarWakeCommand = {
-      id: 'prefix-ai',
+describe('LarkAvatarWakeCommandEditor component (#167 / #171)', () => {
+  it('renders custom prefix rule directly with concrete values, delete control, zero virtual defaults, zero CJK leaks in en-US, and zero native <select>', () => {
+    const askCmd: LarkAvatarWakeCommand = {
+      id: 'prefix-ask',
       kind: 'prefix',
-      token: '/ai',
+      token: '/ask',
+      label: 'Quick Q&A',
       enabled: true,
+      agentId: 'codex',
+      model: 'gpt-5.4',
+      reasoningEffort: 'medium',
+      workspace: '/workspace/demo',
+      agentTimeoutSeconds: 1800,
       contextMessages: 20,
+      contextScope: 'anchor',
       messageRoute: 'main',
-      replyMode: 'quote'
+      replyMode: 'quote',
+      replyInTopic: true,
+      replyForwardMode: 'final_only',
+      replySignature: ''
     };
 
-    const zhHtml = renderEditor(aiCmd, 'zh-CN', { hasMainSession: false });
-    expect(zhHtml).toContain('data-testid="wake-command-editor-prefix-ai"');
+    const zhHtml = renderEditor(askCmd, 'zh-CN', { hasMainSession: false });
+    expect(zhHtml).toContain('data-testid="wake-command-editor-prefix-ask"');
     expect(zhHtml).toContain('data-testid="wake-command-token-input"');
-    expect(zhHtml).toContain('data-testid="wake-command-reset-all-btn"');
+    expect(zhHtml).toContain('data-testid="wake-command-label-input"');
+    expect(zhHtml).toContain('data-testid="wake-command-delete-btn"');
     expect(zhHtml).toContain('data-testid="wake-command-effective-summary"');
-    expect(zhHtml).toContain('data-testid="wake-command-missing-main-prefix-ai"');
-    expect(zhHtml).toContain('已独立覆盖 3 项');
+    expect(zhHtml).toContain('data-testid="wake-command-missing-main-prefix-ask"');
+    expect(zhHtml).toContain('1800');
+    expect(zhHtml).toContain('/workspace/demo');
+    // Zero inheritance / virtual default artifacts
+    expect(zhHtml).not.toContain('跟随默认');
+    expect(zhHtml).not.toContain('跟随全局默认');
+    expect(zhHtml).not.toContain('全部恢复默认');
+    expect(zhHtml).not.toContain('独立覆盖');
     expect(zhHtml).not.toMatch(/<select(?:\s|>)/i);
 
-    const enHtml = renderEditor(
-      { ...aiCmd, replySignature: undefined },
-      'en-US',
-      { hasMainSession: true }
-    );
-    // Use English global defaults when checking zero CJK leakage
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const pureEnHtml = renderToStaticMarkup(
-      createElement(
-        QueryClientProvider,
-        { client: qc },
-        createElement(
-          I18nProvider,
-          { locale: 'en-US' },
-          createElement(
-            TooltipProvider,
-            null,
-            createElement(LarkAvatarWakeCommandEditor, {
-              command: aiCmd,
-              onChange: () => undefined,
-              defaults: { ...sampleDefaults, replySignature: '— AI Avatar' },
-              agents: sampleAgents,
-              capabilities: { directoryPicker: true, workingDirectory: '/workspace/demo' },
-              hasMainSession: false,
-              companionName: 'Kitten',
-              accountName: 'AX',
-              onAdoptMain: () => undefined,
-              locale: 'en-US'
-            })
-          )
-        )
-      )
-    );
-    expect(enHtml).toContain('data-testid="wake-command-editor-prefix-ai"');
-    expect(pureEnHtml).toContain('3 override(s)');
-    expect(pureEnHtml).toContain('Effective:');
-    expect(pureEnHtml).not.toMatch(/<select(?:\s|>)/i);
-    expect(CJK_RE.test(pureEnHtml), `en-US wake command editor leaked CJK: ${pureEnHtml}`).toBe(false);
+    const enHtml = renderEditor(askCmd, 'en-US', { hasMainSession: false });
+    expect(enHtml).toContain('data-testid="wake-command-editor-prefix-ask"');
+    expect(enHtml).toContain('Effective:');
+    expect(enHtml).not.toContain('Follow Default');
+    expect(enHtml).not.toContain('Follow Global Default');
+    expect(enHtml).not.toMatch(/<select(?:\s|>)/i);
+    expect(CJK_RE.test(enHtml), `en-US wake command editor leaked CJK: ${enHtml}`).toBe(false);
   });
 
-  it('renders @self mention command editor with sessionScope isolation controls and explicit empty signature state', () => {
+  it('renders @self mention rule with 3 concrete sessionScope options and zero nested memory scope control', () => {
     const mentionCmd: LarkAvatarWakeCommand = {
       id: 'mention-self',
       kind: 'mention',
@@ -144,10 +112,15 @@ describe('LarkAvatarWakeCommandEditor component (#167)', () => {
       enabled: true,
       agentId: 'claude',
       model: 'claude-sonnet-4-6',
+      workspace: '/workspace/claude',
+      agentTimeoutSeconds: 3600,
       contextMessages: 4,
+      contextScope: 'anchor',
       messageRoute: 'avatar',
       sessionScope: 'thread',
       replyMode: 'thread',
+      replyInTopic: true,
+      replyForwardMode: 'all',
       replySignature: ''
     };
 
@@ -156,44 +129,40 @@ describe('LarkAvatarWakeCommandEditor component (#167)', () => {
     expect(zhHtml).toContain('@self');
     expect(zhHtml).not.toContain('data-testid="wake-command-token-input"');
     expect(zhHtml).toContain('data-testid="wake-command-session-scope-mention-self"');
+    expect(zhHtml).toContain('data-testid="wake-session-scope-mention-self-chat"');
     expect(zhHtml).toContain('data-testid="wake-session-scope-mention-self-thread"');
+    expect(zhHtml).toContain('data-testid="wake-session-scope-mention-self-message"');
+    expect(zhHtml).not.toContain('data-testid="wake-session-scope-mention-self-inherit"');
+    expect(zhHtml).not.toContain('记忆范围（跟随默认模式）');
     expect(zhHtml).toContain('data-testid="wake-reply-mode-mention-self-thread"');
-    expect(zhHtml).toContain('该指令回复时不附加任何署名');
+    expect(zhHtml).not.toContain('data-testid="wake-reply-mode-mention-self-inherit"');
+    expect(zhHtml).not.toContain('data-testid="wake-reply-forward-mention-self-inherit"');
+    expect(zhHtml).toContain('该规则自动回复时不附加任何署名');
     expect(zhHtml).not.toMatch(/<select(?:\s|>)/i);
   });
 
-  it('supports Settings Center bilingual search for wake commands and tracks dirty / reset state cleanly across tabs', () => {
-    const zhHits = searchSettingsItems('唤醒指令', { locale: 'zh-CN' });
+  it('supports Settings Center bilingual search for wake rules and clean add/delete list mutations', () => {
+    const zhHits = searchSettingsItems('唤醒规则', { locale: 'zh-CN' });
     expect(zhHits.some(item => item.id === 'avatar-wake-commands' && item.category === 'lark-avatar')).toBe(true);
-    const enHits = searchSettingsItems('wake command', { locale: 'en-US' });
+    const enHits = searchSettingsItems('wake rule', { locale: 'en-US' });
     expect(enHits.some(item => item.id === 'avatar-wake-commands' && item.category === 'lark-avatar')).toBe(true);
 
-    // Editing /ai or @self produces a dirty diff, while reset/discard returns cleanly to baseline
-    const remote = extractBuiltinWakeCommands([
-      { id: 'prefix-ai', kind: 'prefix', token: '/ai', enabled: true },
-      { id: 'mention-self', kind: 'mention', token: '@self', enabled: true },
-      { id: 'prefix-code', kind: 'prefix', token: '/code', enabled: true, contextMessages: 30 }
-    ], '/ai');
-    const baseline = JSON.stringify({ prefixAi: remote.prefixAi, mentionSelf: remote.mentionSelf });
-    const editedMention: LarkAvatarWakeCommand = {
-      ...remote.mentionSelf,
-      agentId: 'claude',
-      model: 'claude-sonnet-4-6',
-      contextMessages: 4,
-      sessionScope: 'thread',
-      replyMode: 'thread'
-    };
-    expect(countWakeCommandOverrides(editedMention)).toBe(5);
-    expect(JSON.stringify({ prefixAi: remote.prefixAi, mentionSelf: editedMention })).not.toBe(baseline);
-
-    const resetMention = clearWakeCommandOverrides(editedMention);
-    expect(JSON.stringify({ prefixAi: remote.prefixAi, mentionSelf: resetMention })).toBe(baseline);
-
-    const saved = mergeWakeCommandsForSave({
-      prefixAi: remote.prefixAi,
-      mentionSelf: editedMention,
-      customCommands: remote.customCommands
+    const initial: LarkAvatarWakeCommand[] = [
+      createWakeCommandRule({ kind: 'prefix', token: '/ai', existingCommands: [], fallbackAgentId: 'codex' }),
+      createWakeCommandRule({ kind: 'mention', existingCommands: [{ id: 'prefix-ai', kind: 'prefix', token: '/ai', enabled: true }], fallbackAgentId: 'codex' })
+    ];
+    const addedAsk = createWakeCommandRule({
+      kind: 'prefix',
+      token: '/ask',
+      existingCommands: initial,
+      cloneFrom: initial[0],
+      fallbackAgentId: 'codex'
     });
-    expect(saved.map(item => item.id)).toEqual(['prefix-ai', 'mention-self', 'prefix-code']);
+    const afterAdd = [...initial, addedAsk];
+    expect(afterAdd.map(item => item.id)).toEqual(['prefix-ai', 'mention-self', 'prefix-ask']);
+
+    // Deleting built-in /ai keeps remaining rules intact for save
+    const afterDeleteBuiltin = prepareWakeCommandsForSave(afterAdd.filter(item => item.id !== 'prefix-ai'));
+    expect(afterDeleteBuiltin.map(item => item.id)).toEqual(['mention-self', 'prefix-ask']);
   });
 });

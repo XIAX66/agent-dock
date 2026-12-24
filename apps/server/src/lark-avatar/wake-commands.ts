@@ -26,6 +26,28 @@ export const MAX_WAKE_SIGNATURE_LENGTH = 100;
 
 const WAKE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
+export type LarkAvatarWakeBaseDefaults = Pick<
+  LarkAvatarConfig,
+  | 'agentId'
+  | 'model'
+  | 'reasoningEffort'
+  | 'workspace'
+  | 'agentTimeoutSeconds'
+  | 'contextMessages'
+  | 'contextScope'
+  | 'messageRoute'
+  | 'replyMode'
+  | 'replyInTopic'
+  | 'replyForwardMode'
+  | 'replySignature'
+>;
+
+export interface NormalizeWakeCommandsOptions {
+  fallbackTriggerPrefix?: string;
+  schemaVersion?: number;
+  materializeFrom?: LarkAvatarWakeBaseDefaults;
+}
+
 export function normalizeTriggerPrefix(value: string | undefined): string {
   const prefix = (value ?? '').trim();
   return prefix || DEFAULT_WAKE_TRIGGER_PREFIX;
@@ -46,6 +68,49 @@ export function defaultWakeCommands(triggerPrefix?: string): LarkAvatarWakeComma
       enabled: true
     }
   ];
+}
+
+/**
+ * 将单条唤醒规则的未显式设置字段按当前生效规则物化为具体配置值（Issue #171）。
+ * - 升级迁移时保留历史 `sessionScope: undefined` 语义，避免旧独立替身会话哈希发生静默漂移；
+ * - 跨 Agent 切换且未显式指定 model / reasoningEffort 时不泄漏全局 Agent 的模型配置。
+ */
+export function materializeWakeCommand(
+  command: LarkAvatarWakeCommand,
+  baseConfig: LarkAvatarWakeBaseDefaults,
+  runtimeFallback?: { agentId?: string; workspace?: string }
+): LarkAvatarWakeCommand {
+  const effective = resolveEffectiveWakeConfig(baseConfig, command, runtimeFallback);
+  return {
+    id: command.id,
+    kind: command.kind,
+    token: command.token,
+    ...(command.label?.trim() ? { label: command.label.trim() } : {}),
+    enabled: command.enabled !== false,
+    agentId: effective.agentId,
+    model: effective.model,
+    reasoningEffort: effective.reasoningEffort,
+    workspace: effective.workspace,
+    agentTimeoutSeconds: effective.agentTimeoutSeconds,
+    contextMessages: effective.contextMessages,
+    contextScope: effective.contextScope,
+    messageRoute: effective.messageRoute,
+    ...(effective.sessionScope !== undefined ? { sessionScope: effective.sessionScope } : {}),
+    replyMode: effective.replyMode,
+    replyInTopic: effective.replyInTopic,
+    replyForwardMode: effective.replyForwardMode,
+    replySignature: effective.replySignature
+  };
+}
+
+export function defaultMaterializedWakeCommands(
+  baseConfig: LarkAvatarWakeBaseDefaults,
+  triggerPrefix?: string,
+  runtimeFallback?: { agentId?: string; workspace?: string }
+): LarkAvatarWakeCommand[] {
+  return defaultWakeCommands(triggerPrefix).map(command =>
+    materializeWakeCommand(command, baseConfig, runtimeFallback)
+  );
 }
 
 export function cloneWakeCommand(command: LarkAvatarWakeCommand): LarkAvatarWakeCommand {
@@ -153,16 +218,30 @@ function ensureBuiltinWakeCommands(
 
 /**
  * 读库 / 向后兼容宽容归一化：
- * - 旧扁平配置（无 wakeCommands）自动生成内置 `/ai`（继承旧 triggerPrefix）与 `@我` 两个默认画像；
- * - 两个画像的覆盖字段均留空，默认回退全局扁平字段，确保升级后行为零变化；
- * - 保留任何已存在的自定义前缀指令画像，去重非法/重复项。
+ * - v0（无 wakeCommands）自动生成 `/ai` + `@我`，并在提供 `materializeFrom` 时物化所有具体字段；
+ * - v1（#167 继承层格式）保留已有规则，并在提供 `materializeFrom` 时把空覆盖字段物化为当前生效值；
+ * - v2（#171 自由增删格式）严格尊重用户保存的数组（允许删掉内置 `/ai` / `@我` 或保存为空数组 `[]`），不再强行复活已删项。
  */
 export function normalizeWakeCommandsForRead(
   raw: unknown,
-  fallbackTriggerPrefix?: string
+  optionsOrFallback?: string | NormalizeWakeCommandsOptions
 ): LarkAvatarWakeCommand[] {
-  if (!Array.isArray(raw) || raw.length === 0) {
-    return defaultWakeCommands(fallbackTriggerPrefix);
+  const options: NormalizeWakeCommandsOptions = typeof optionsOrFallback === 'string'
+    ? { fallbackTriggerPrefix: optionsOrFallback }
+    : (optionsOrFallback ?? {});
+  const fallbackTriggerPrefix = options.fallbackTriggerPrefix;
+  const schemaVersion = typeof options.schemaVersion === 'number' ? options.schemaVersion : 0;
+  const isV2 = schemaVersion >= WAKE_COMMANDS_SCHEMA_VERSION;
+  const materialize = (commands: LarkAvatarWakeCommand[]) =>
+    options.materializeFrom
+      ? commands.map(cmd => materializeWakeCommand(cmd, options.materializeFrom!))
+      : commands;
+
+  if (!Array.isArray(raw)) {
+    return materialize(defaultWakeCommands(fallbackTriggerPrefix));
+  }
+  if (raw.length === 0) {
+    return isV2 ? [] : materialize(defaultWakeCommands(fallbackTriggerPrefix));
   }
   const seenIds = new Set<string>();
   const seenPrefixes = new Set<string>();
@@ -249,19 +328,22 @@ export function normalizeWakeCommandsForRead(
     });
   }
 
-  return ensureBuiltinWakeCommands(parsed, fallbackTriggerPrefix);
+  if (isV2) {
+    return materialize(parsed);
+  }
+  return materialize(ensureBuiltinWakeCommands(parsed, fallbackTriggerPrefix));
 }
 
 /**
  * 写库严格校验（PUT /api/lark-avatar/config）：
  * - 校验结构合法性、ID/前缀唯一性、字段值域；
- * - 允许传 `null` 显式清除某字段覆盖（回退全局默认）；
- * - 保障内置 `prefix-ai` 与 `mention-self` 稳定存在（不因部分写入而丢失）。
+ * - 允许传 `null` 显式清除某可选字段；
+ * - v2（#171）不再强行补回内置 `prefix-ai` 或 `mention-self`，允许用户自由删除任意规则甚至清空列表。
  */
 export function parseWakeCommandsForSave(
   raw: unknown,
-  existing: readonly LarkAvatarWakeCommand[] | undefined,
-  fallbackTriggerPrefix?: string
+  _existing?: readonly LarkAvatarWakeCommand[],
+  _fallbackTriggerPrefix?: string
 ): LarkAvatarWakeCommand[] {
   if (!Array.isArray(raw)) {
     throw new RuntimeError('INVALID_WAKE_COMMANDS', 'wakeCommands 必须是数组', 400);
@@ -466,36 +548,132 @@ export function parseWakeCommandsForSave(
     });
   }
 
-  return ensureBuiltinWakeCommands(parsed, fallbackTriggerPrefix, existing);
+  return parsed;
 }
 
-/** 同步扁平 triggerPrefix 到主前缀指令（prefix-ai），兼容旧客户端局部写入。 */
+/** 同步扁平 triggerPrefix 到主前缀指令（优先 prefix-ai，否则首条前缀规则），兼容旧客户端/CLI 局部写入。 */
 export function syncPrimaryPrefixToken(
   commands: readonly LarkAvatarWakeCommand[],
   nextTriggerPrefix: string
 ): LarkAvatarWakeCommand[] {
   const normalized = normalizeTriggerPrefix(nextTriggerPrefix);
-  const conflict = commands.find(item => item.kind === 'prefix' && item.id !== BUILTIN_WAKE_COMMAND_PREFIX_AI_ID && item.token === normalized);
+  const cloned = commands.map(cloneWakeCommand);
+  const primary = cloned.find(item => item.id === BUILTIN_WAKE_COMMAND_PREFIX_AI_ID && item.kind === 'prefix')
+    ?? cloned.find(item => item.kind === 'prefix');
+  const conflict = cloned.find(item => item.kind === 'prefix' && item !== primary && item.token === normalized);
   if (conflict) {
     throw new RuntimeError('INVALID_WAKE_COMMANDS', `触发前缀「${normalized}」已被其他唤醒指令（${conflict.id}）占用`, 400);
   }
-  const cloned = commands.map(cloneWakeCommand);
-  const primary = cloned.find(item => item.id === BUILTIN_WAKE_COMMAND_PREFIX_AI_ID);
   if (primary) {
     primary.token = normalized;
     return cloned;
   }
-  return ensureBuiltinWakeCommands(cloned, normalized);
+  cloned.unshift({
+    id: BUILTIN_WAKE_COMMAND_PREFIX_AI_ID,
+    kind: 'prefix',
+    token: normalized,
+    enabled: true
+  });
+  return cloned;
 }
 
-/** 从 wakeCommands 中提取主前缀（prefix-ai）用于保持扁平 triggerPrefix 一致。 */
+/**
+ * 兼容旧版扁平字段局部写入（未传 wakeCommands 时）：
+ * 仅把本次显式修改的扁平字段同步给仍与旧扁平基线一致（或未覆盖）的唤醒规则，
+ * 不覆盖已针对单条规则独立定制过的配置（如单独切了 Claude 的 @self 规则）。
+ */
+export function propagateLegacyFlatPatchToWakeCommands(
+  commands: readonly LarkAvatarWakeCommand[],
+  previousConfig: LarkAvatarWakeBaseDefaults,
+  nextConfig: LarkAvatarWakeBaseDefaults,
+  input: Partial<LarkAvatarWakeBaseDefaults>
+): LarkAvatarWakeCommand[] {
+  const prevDefaultSessionScope: LarkAvatarWakeSessionScope = previousConfig.contextScope === 'chat' ? 'chat' : 'thread';
+  const nextDefaultSessionScope: LarkAvatarWakeSessionScope = nextConfig.contextScope === 'chat' ? 'chat' : 'thread';
+  return commands.map(raw => {
+    const cmd = cloneWakeCommand(raw);
+    const followedGlobalAgent = cmd.agentId === undefined || cmd.agentId.trim() === previousConfig.agentId.trim();
+
+    if (input.agentId !== undefined && input.agentId.trim() && followedGlobalAgent) {
+      cmd.agentId = nextConfig.agentId;
+    }
+    const nextEffectiveAgent = cmd.agentId?.trim() || nextConfig.agentId.trim();
+    const matchesNextAgent = nextEffectiveAgent === nextConfig.agentId.trim();
+
+    if (input.model !== undefined && matchesNextAgent && (cmd.model === undefined || cmd.model === previousConfig.model)) {
+      cmd.model = nextConfig.model;
+    }
+    if (
+      input.reasoningEffort !== undefined
+      && matchesNextAgent
+      && (cmd.reasoningEffort === undefined || cmd.reasoningEffort === previousConfig.reasoningEffort)
+    ) {
+      cmd.reasoningEffort = nextConfig.reasoningEffort;
+    }
+    if (input.workspace !== undefined && (cmd.workspace === undefined || cmd.workspace === previousConfig.workspace)) {
+      cmd.workspace = nextConfig.workspace;
+    }
+    if (
+      input.agentTimeoutSeconds !== undefined
+      && (cmd.agentTimeoutSeconds === undefined || cmd.agentTimeoutSeconds === previousConfig.agentTimeoutSeconds)
+    ) {
+      cmd.agentTimeoutSeconds = nextConfig.agentTimeoutSeconds;
+    }
+    if (
+      input.contextMessages !== undefined
+      && (cmd.contextMessages === undefined || cmd.contextMessages === previousConfig.contextMessages)
+    ) {
+      cmd.contextMessages = nextConfig.contextMessages;
+    }
+    if (
+      input.contextScope !== undefined
+      && (cmd.contextScope === undefined || cmd.contextScope === previousConfig.contextScope)
+    ) {
+      cmd.contextScope = nextConfig.contextScope;
+      if (cmd.sessionScope === prevDefaultSessionScope) {
+        cmd.sessionScope = nextDefaultSessionScope;
+      }
+    }
+    if (
+      input.messageRoute !== undefined
+      && (cmd.messageRoute === undefined || cmd.messageRoute === previousConfig.messageRoute)
+    ) {
+      cmd.messageRoute = nextConfig.messageRoute;
+    }
+    if (input.replyMode !== undefined && (cmd.replyMode === undefined || cmd.replyMode === previousConfig.replyMode)) {
+      cmd.replyMode = nextConfig.replyMode;
+    }
+    if (
+      input.replyInTopic !== undefined
+      && (cmd.replyInTopic === undefined || cmd.replyInTopic === previousConfig.replyInTopic)
+    ) {
+      cmd.replyInTopic = nextConfig.replyInTopic;
+    }
+    if (
+      input.replyForwardMode !== undefined
+      && (cmd.replyForwardMode === undefined || cmd.replyForwardMode === previousConfig.replyForwardMode)
+    ) {
+      cmd.replyForwardMode = nextConfig.replyForwardMode;
+    }
+    if (
+      input.replySignature !== undefined
+      && (cmd.replySignature === undefined || cmd.replySignature === previousConfig.replySignature)
+    ) {
+      cmd.replySignature = nextConfig.replySignature;
+    }
+    return cmd;
+  });
+}
+
+/** 从 wakeCommands 中提取主前缀（优先第一条启用中的前缀规则）用于保持只读兼容的扁平 triggerPrefix 一致。 */
 export function extractPrimaryTriggerPrefix(
   commands: readonly LarkAvatarWakeCommand[],
   fallback?: string
 ): string {
-  const primary = commands.find(item => item.id === BUILTIN_WAKE_COMMAND_PREFIX_AI_ID && item.kind === 'prefix')
-    ?? commands.find(item => item.kind === 'prefix');
-  return normalizeTriggerPrefix(primary?.token ?? fallback);
+  const primary = commands.find(item => item.enabled && item.kind === 'prefix' && Boolean(item.token.trim()))
+    ?? commands.find(item => item.kind === 'prefix' && Boolean(item.token.trim()));
+  if (primary) return primary.token.trim();
+  return fallback !== undefined ? fallback.trim() : '';
 }
 
 export function formatWakeCommandDisplay(command: Pick<LarkAvatarWakeCommand, 'kind' | 'token' | 'label'>): string {
@@ -509,7 +687,7 @@ export function formatWakeCommandDisplay(command: Pick<LarkAvatarWakeCommand, 'k
  * 不继承全局 Agent 的 model / reasoningEffort，避免跨 Agent 传递不兼容模型名。
  */
 export function resolveEffectiveWakeConfig(
-  config: LarkAvatarConfig,
+  config: LarkAvatarWakeBaseDefaults,
   command?: LarkAvatarWakeCommand,
   runtimeFallback?: { agentId?: string; workspace?: string }
 ): EffectiveLarkAvatarWakeConfig {
@@ -675,5 +853,8 @@ export function buildAvatarSessionSourceId(input: {
 
 export function needsWakeCommandsMigration(rawConfig: Record<string, unknown>): boolean {
   const version = typeof rawConfig.wakeCommandsVersion === 'number' ? rawConfig.wakeCommandsVersion : 0;
-  return version < WAKE_COMMANDS_SCHEMA_VERSION || !Array.isArray(rawConfig.wakeCommands) || rawConfig.wakeCommands.length === 0;
+  if (version >= WAKE_COMMANDS_SCHEMA_VERSION) {
+    return !Array.isArray(rawConfig.wakeCommands);
+  }
+  return true;
 }

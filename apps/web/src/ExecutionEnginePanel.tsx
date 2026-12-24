@@ -708,18 +708,20 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                   : adapterByAgentId.get(agent.id.toLowerCase());
                 const currentOverride = agent.engine ?? '';
                 const effectiveEngine = currentOverride || defaultEngine;
+                const isOverridden = Boolean(currentOverride && currentOverride !== defaultEngine);
+                const isPinnedSameAsGlobal = Boolean(currentOverride && currentOverride === defaultEngine);
                 const isBusy = updatingAgentId === agent.id;
                 return (
-                  <div key={agent.id} className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5">
+                  <div key={agent.id} data-testid={`agent-engine-row-${agent.id}`} className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5">
                     <div className="flex min-w-0 items-center gap-2.5">
                       <AgentIcon agentId={agent.id} agentName={agent.name} size={18}/>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="truncate text-[13px] font-medium text-zinc-900">{agent.name}</span>
                           <span className="font-mono text-[11px] text-zinc-400">{agent.id}</span>
-                          {currentOverride && (
+                          {isOverridden && (
                             <SettingsStatusPill tone="info" size="xs">
-                              {L('已覆写', 'Overridden')}
+                              {L('已独立指定', 'Custom')}
                             </SettingsStatusPill>
                           )}
                           {cliInfo?.launchMode === 'pane-shell' && (
@@ -732,6 +734,9 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                           <span>
                             {L('当前生效：', 'Active: ')}
                             <strong className="font-medium text-zinc-700">{effectiveEngine === 'herder' ? 'Herdr' : 'ACPX'}</strong>
+                            {!currentOverride && (
+                              <span className="ml-1 text-zinc-400">{L('（与全局一致）', '(Global default)')}</span>
+                            )}
                           </span>
                           <span className="text-zinc-300">·</span>
                           <span>
@@ -743,33 +748,43 @@ export function ExecutionEnginePanel({ initialOverview, agents: propAgents, flat
                       </div>
                     </div>
                     <div className="flex w-full shrink-0 flex-wrap items-center justify-end gap-1.5 sm:w-auto">
-                      {currentOverride && (
+                      {isPinnedSameAsGlobal && (
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => updateAgentEngine.mutate({ agent, engine: '' })}
-                          className="ui-press inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-blue-200 bg-blue-50/60 px-2 text-[11px] font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 sm:min-h-[26px]"
+                          className="ui-press inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-50 sm:min-h-[26px]"
                         >
                           <RotateCcw size={11}/>
-                          <span>{L('恢复沿用全局', 'Reset')}</span>
+                          <span>{L('联动全局', 'Sync global')}</span>
                         </button>
                       )}
-                      <div className="flex flex-1 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 p-0.5 sm:flex-initial">
+                      <div
+                        role="radiogroup"
+                        aria-label={L(`${agent.name} 执行引擎`, `${agent.name} execution engine`)}
+                        data-testid={`agent-engine-toggle-${agent.id}`}
+                        className="flex flex-1 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 p-0.5 sm:flex-initial"
+                      >
                         {([
-                          { value: '', label: L('跟随全局', 'Default') },
                           { value: 'acpx', label: 'ACPX' },
                           { value: 'herder', label: 'Herdr' }
                         ] as const).map(opt => {
-                          const selected = currentOverride === opt.value;
+                          const selected = effectiveEngine === opt.value;
                           return (
                             <button
-                              key={opt.value || 'inherit'}
+                              key={opt.value}
                               type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              data-testid={`agent-engine-${agent.id}-${opt.value}`}
                               disabled={isBusy}
                               onClick={() => {
-                                if (!selected) updateAgentEngine.mutate({ agent, engine: opt.value });
+                                if (selected) return;
+                                // 切回与全局默认一致的引擎时自动清掉独立覆写，后续切换全局默认可自动联动
+                                const nextEngine = opt.value === defaultEngine ? '' : opt.value;
+                                updateAgentEngine.mutate({ agent, engine: nextEngine });
                               }}
-                              className={`ui-press min-h-[40px] flex-1 rounded-md px-2.5 py-1.5 text-[12px] font-medium transition-colors sm:min-h-0 sm:flex-none sm:px-2 sm:py-1 sm:text-[11.5px] ${
+                              className={`ui-press min-h-[40px] flex-1 rounded-md px-3 py-1.5 text-[12px] font-medium transition-colors sm:min-h-0 sm:flex-none sm:px-2.5 sm:py-1 sm:text-[11.5px] ${
                                 selected
                                   ? 'bg-white text-zinc-900 shadow-sm ring-1 ring-zinc-200'
                                   : 'text-zinc-500 hover:text-zinc-800'

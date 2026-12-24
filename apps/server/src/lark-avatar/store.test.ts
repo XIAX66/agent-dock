@@ -612,12 +612,12 @@ describe('Lark avatar store', () => {
     });
   });
 
-  it('idempotently migrates legacy flat avatar_state config to wakeCommands v1 without losing flat defaults (#167)', () => {
+  it('idempotently migrates legacy v0/v1 avatar_state configs to wakeCommands v2 with materialized values and preserves deletions (#167 / #171)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'avatar-wake-migrate-'));
     tempDirs.push(dir);
     const file = join(dir, 'avatar.db');
 
-    // 1. Seed a legacy flat row (pre-#167: no wakeCommands / wakeCommandsVersion)
+    // 1. Seed a legacy flat row (pre-#167 v0: no wakeCommands / wakeCommandsVersion)
     const initialStore = new LarkAvatarStore(file);
     initialStore.saveState(sampleState({
       triggerPrefix: '!ai',
@@ -640,7 +640,7 @@ describe('Lark avatar store', () => {
       .run(JSON.stringify(legacyConfig));
     initialStore.close();
 
-    // 2. Re-open store: constructor runs idempotent migration once
+    // 2. Re-open store: constructor materializes v0 flat config into v2 concrete wakeCommands
     const migratedStore = new LarkAvatarStore(file);
     const migratedState = migratedStore.getState();
     expect(migratedState?.config).toMatchObject({
@@ -651,37 +651,116 @@ describe('Lark avatar store', () => {
       contextMessages: 16,
       replyMode: 'quote',
       replySignature: '—— 老版分身',
-      wakeCommandsVersion: 1,
+      wakeCommandsVersion: 2,
       wakeCommands: [
-        { id: 'prefix-ai', kind: 'prefix', token: '!ai', enabled: true },
-        { id: 'mention-self', kind: 'mention', token: '@self', enabled: true }
+        {
+          id: 'prefix-ai',
+          kind: 'prefix',
+          token: '!ai',
+          enabled: true,
+          agentId: 'claude',
+          model: 'opus',
+          reasoningEffort: 'high',
+          contextMessages: 16,
+          replyMode: 'quote',
+          replySignature: '—— 老版分身'
+        },
+        {
+          id: 'mention-self',
+          kind: 'mention',
+          token: '@self',
+          enabled: true,
+          agentId: 'claude',
+          model: 'opus',
+          reasoningEffort: 'high',
+          contextMessages: 16,
+          replyMode: 'quote',
+          replySignature: '—— 老版分身'
+        }
       ]
     });
     // Second migration call is a strict no-op (idempotent)
     expect(migratedStore.migrateWakeCommandsIfNeeded()).toEqual({ migrated: false });
 
-    // 3. Custom overrides saved after migration survive subsequent restarts untouched
-    migratedStore.saveState({
-      ...migratedState!,
+    // 3. Simulate a v0.4.44/v0.4.45 v1 row (empty overrides on /ai + different agent on @self) -> materializes cleanly to v2
+    const v1Config = {
+      ...migratedState!.config,
+      agentId: 'codex',
+      model: 'gpt-5.4',
+      reasoningEffort: 'high',
+      replySignature: '—— v1全局',
+      wakeCommandsVersion: 1,
+      wakeCommands: [
+        { id: 'prefix-ai', kind: 'prefix', token: '/ai', enabled: true },
+        { id: 'mention-self', kind: 'mention', token: '@self', enabled: true, agentId: 'claude', contextMessages: 3 }
+      ]
+    };
+    (migratedStore as unknown as { sqlite: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).sqlite
+      .prepare('UPDATE avatar_state SET config = ?')
+      .run(JSON.stringify(v1Config));
+    migratedStore.close();
+
+    const upgradedV2 = new LarkAvatarStore(file);
+    const upgradedState = upgradedV2.getState();
+    expect(upgradedState?.config.wakeCommandsVersion).toBe(2);
+    expect(upgradedState?.config.wakeCommands).toMatchObject([
+      {
+        id: 'prefix-ai',
+        token: '/ai',
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        reasoningEffort: 'high',
+        replySignature: '—— v1全局'
+      },
+      {
+        id: 'mention-self',
+        token: '@self',
+        agentId: 'claude',
+        model: '',
+        reasoningEffort: '',
+        contextMessages: 3,
+        replySignature: '—— v1全局'
+      }
+    ]);
+    expect(upgradedV2.migrateWakeCommandsIfNeeded()).toEqual({ migrated: false });
+
+    // 4. Deleting built-in /ai & @self (keeping only custom /ask, or even []) persists across restarts without resurrection
+    upgradedV2.saveState({
+      ...upgradedState!,
       config: {
-        ...migratedState!.config,
+        ...upgradedState!.config,
+        wakeCommandsVersion: 2,
         wakeCommands: [
-          { id: 'prefix-ai', kind: 'prefix', token: '!ai', enabled: true, messageRoute: 'main' },
-          { id: 'mention-self', kind: 'mention', token: '@self', enabled: true, model: 'claude-haiku-4-5', contextMessages: 3 }
+          { id: 'prefix-ask', kind: 'prefix', token: '/ask', enabled: true, agentId: 'claude', model: 'claude-haiku-4-5', contextMessages: 3 }
         ]
       }
     });
-    migratedStore.close();
+    upgradedV2.close();
 
-    const reopened = new LarkAvatarStore(file);
+    const reopenedCustom = new LarkAvatarStore(file);
     try {
-      expect(reopened.migrateWakeCommandsIfNeeded()).toEqual({ migrated: false });
-      expect(reopened.getState()?.config.wakeCommands).toEqual([
-        { id: 'prefix-ai', kind: 'prefix', token: '!ai', enabled: true, messageRoute: 'main' },
-        { id: 'mention-self', kind: 'mention', token: '@self', enabled: true, model: 'claude-haiku-4-5', contextMessages: 3 }
+      expect(reopenedCustom.migrateWakeCommandsIfNeeded()).toEqual({ migrated: false });
+      expect(reopenedCustom.getState()?.config.wakeCommands).toEqual([
+        { id: 'prefix-ask', kind: 'prefix', token: '/ask', enabled: true, agentId: 'claude', model: 'claude-haiku-4-5', contextMessages: 3 }
       ]);
+
+      // Even clearing all rules ([]) persists across restart
+      const current = reopenedCustom.getState()!;
+      reopenedCustom.saveState({
+        ...current,
+        config: { ...current.config, wakeCommandsVersion: 2, wakeCommands: [] }
+      });
     } finally {
-      reopened.close();
+      reopenedCustom.close();
+    }
+
+    const reopenedEmpty = new LarkAvatarStore(file);
+    try {
+      expect(reopenedEmpty.migrateWakeCommandsIfNeeded()).toEqual({ migrated: false });
+      expect(reopenedEmpty.getState()?.config.wakeCommands).toEqual([]);
+      expect(reopenedEmpty.getState()?.config.triggerPrefix).toBe('');
+    } finally {
+      reopenedEmpty.close();
     }
   });
 });

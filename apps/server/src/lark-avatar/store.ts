@@ -14,7 +14,8 @@ import {
 import {
   extractPrimaryTriggerPrefix,
   needsWakeCommandsMigration,
-  normalizeWakeCommandsForRead
+  normalizeWakeCommandsForRead,
+  type LarkAvatarWakeBaseDefaults
 } from './wake-commands.js';
 import {
   multiBotModeFromUnknown,
@@ -115,6 +116,27 @@ const normalizeStoredInboxCount = (value: unknown, fallback: number): number => 
   return Math.min(MAX_CONFIGURABLE_INBOX_ITEMS, Math.max(0, Math.floor(value)));
 };
 
+const baseWakeDefaultsFromParsed = (parsed: Partial<LarkAvatarState['config']>): LarkAvatarWakeBaseDefaults => ({
+  contextMessages: Number.isFinite(Number(parsed.contextMessages))
+    ? Math.min(50, Math.max(1, Math.floor(Number(parsed.contextMessages))))
+    : 10,
+  contextScope: parsed.contextScope === 'chat' ? 'chat' : 'anchor',
+  replyInTopic: typeof parsed.replyInTopic === 'boolean' ? parsed.replyInTopic : true,
+  replyMode: parsed.replyMode === 'quote' || parsed.replyMode === 'thread' ? parsed.replyMode : 'direct',
+  replyForwardMode: parsed.replyForwardMode === 'all' || parsed.replyForwardMode === 'final_only' || parsed.replyForwardMode === 'none'
+    ? parsed.replyForwardMode
+    : DEFAULT_REPLY_FORWARD_MODE,
+  messageRoute: parsed.messageRoute === 'main' ? 'main' : 'avatar',
+  replySignature: typeof parsed.replySignature === 'string' ? parsed.replySignature : '',
+  agentTimeoutSeconds: Number.isFinite(Number(parsed.agentTimeoutSeconds))
+    ? Math.min(86_400, Math.max(0, Math.floor(Number(parsed.agentTimeoutSeconds))))
+    : 7_200,
+  agentId: typeof parsed.agentId === 'string' && parsed.agentId.trim() ? parsed.agentId.trim() : 'codex',
+  model: typeof parsed.model === 'string' ? parsed.model.trim() : '',
+  reasoningEffort: typeof parsed.reasoningEffort === 'string' ? parsed.reasoningEffort.trim() : '',
+  workspace: typeof parsed.workspace === 'string' ? parsed.workspace.trim() : ''
+});
+
 const stateFromRow = (row: StateRow): LarkAvatarState => {
   const parsed = parseJson<Partial<LarkAvatarState['config']>>(row.config, {});
   const region: LarkRegionName = parsed.region === 'lark' ? 'lark' : 'feishu';
@@ -134,24 +156,29 @@ const stateFromRow = (row: StateRow): LarkAvatarState => {
   const fallbackTriggerPrefix = typeof parsed.triggerPrefix === 'string' && parsed.triggerPrefix.trim()
     ? parsed.triggerPrefix.trim()
     : '/ai';
-  const wakeCommands = normalizeWakeCommandsForRead(parsed.wakeCommands, fallbackTriggerPrefix);
-  const triggerPrefix = extractPrimaryTriggerPrefix(wakeCommands, fallbackTriggerPrefix);
+  const storedVersion = typeof parsed.wakeCommandsVersion === 'number' ? parsed.wakeCommandsVersion : 0;
+  const baseDefaults = baseWakeDefaultsFromParsed(parsed);
+  const wakeCommands = normalizeWakeCommandsForRead(parsed.wakeCommands, {
+    fallbackTriggerPrefix,
+    schemaVersion: storedVersion,
+    ...(storedVersion < WAKE_COMMANDS_SCHEMA_VERSION ? { materializeFrom: baseDefaults } : {})
+  });
+  const triggerPrefix = extractPrimaryTriggerPrefix(
+    wakeCommands,
+    storedVersion < WAKE_COMMANDS_SCHEMA_VERSION ? fallbackTriggerPrefix : ''
+  );
   return {
     id: String(row.id),
     config: {
       region,
       triggerPrefix,
-      contextMessages: Number.isFinite(Number(parsed.contextMessages))
-        ? Math.min(50, Math.max(1, Math.floor(Number(parsed.contextMessages))))
-        : 10,
-      contextScope: parsed.contextScope === 'chat' ? 'chat' : 'anchor',
-      replyInTopic: typeof parsed.replyInTopic === 'boolean' ? parsed.replyInTopic : true,
-      replyMode: parsed.replyMode === 'quote' || parsed.replyMode === 'thread' ? parsed.replyMode : 'direct',
-      replyForwardMode: parsed.replyForwardMode === 'all' || parsed.replyForwardMode === 'final_only' || parsed.replyForwardMode === 'none'
-        ? parsed.replyForwardMode
-        : DEFAULT_REPLY_FORWARD_MODE,
+      contextMessages: baseDefaults.contextMessages,
+      contextScope: baseDefaults.contextScope,
+      replyInTopic: baseDefaults.replyInTopic,
+      replyMode: baseDefaults.replyMode,
+      replyForwardMode: baseDefaults.replyForwardMode,
       emojiReactions: parsed.emojiReactions === true,
-      messageRoute: parsed.messageRoute === 'main' ? 'main' : 'avatar',
+      messageRoute: baseDefaults.messageRoute,
       reactionTriggerEnabled: parsed.reactionTriggerEnabled === true,
       reactionTriggerEmoji: reactionTriggerEmojis[0] ?? '',
       reactionTriggerEmojis,
@@ -167,10 +194,8 @@ const stateFromRow = (row: StateRow): LarkAvatarState => {
       reactionSessionScope: sessionScopeFromUnknown(parsed.reactionSessionScope) ?? 'chat',
       reactionReplyEnabled: parsed.reactionReplyEnabled === true,
       reactionReplyMode: parsed.reactionReplyMode === 'thread' ? 'thread' : 'reply',
-      replySignature: typeof parsed.replySignature === 'string' ? parsed.replySignature : '',
-      agentTimeoutSeconds: Number.isFinite(Number(parsed.agentTimeoutSeconds))
-        ? Math.min(86_400, Math.max(0, Math.floor(Number(parsed.agentTimeoutSeconds))))
-        : 7_200,
+      replySignature: baseDefaults.replySignature,
+      agentTimeoutSeconds: baseDefaults.agentTimeoutSeconds,
       listening: typeof parsed.listening === 'boolean' ? parsed.listening : true,
       listenChats: Array.isArray(parsed.listenChats) ? parsed.listenChats : [],
       inboxMaxItems: normalizeStoredInboxCount(parsed.inboxMaxItems, DEFAULT_INBOX_MAX_ITEMS),
@@ -179,10 +204,10 @@ const stateFromRow = (row: StateRow): LarkAvatarState => {
         DEFAULT_INBOX_CLEANUP_WARN_THRESHOLD
       ),
       allowedSenders: Array.isArray(parsed.allowedSenders) ? parsed.allowedSenders : [],
-      agentId: typeof parsed.agentId === 'string' && parsed.agentId.trim() ? parsed.agentId.trim() : 'codex',
-      model: typeof parsed.model === 'string' ? parsed.model.trim() : '',
-      reasoningEffort: typeof parsed.reasoningEffort === 'string' ? parsed.reasoningEffort.trim() : '',
-      workspace: typeof parsed.workspace === 'string' ? parsed.workspace.trim() : '',
+      agentId: baseDefaults.agentId,
+      model: baseDefaults.model,
+      reasoningEffort: baseDefaults.reasoningEffort,
+      workspace: baseDefaults.workspace,
       wakeCommandsVersion: WAKE_COMMANDS_SCHEMA_VERSION,
       wakeCommands
     },
@@ -306,9 +331,10 @@ export class LarkAvatarStore {
   }
 
   /**
-   * 幂等、可重入的唤醒指令画像迁移（Issue #167）：
-   * - 仅当持久化 config 缺少 wakeCommandsVersion >= 1 或 wakeCommands 时执行条件更新；
-   * - 保留全部历史扁平字段作为全局默认，生成内置 `/ai` 与 `@我`（覆盖项留空），确保升级前后行为完全一致；
+   * 幂等、可重入的唤醒规则迁移（Issue #167 → #171）：
+   * - 仅当持久化 config 缺少 wakeCommandsVersion >= 2 或 wakeCommands 非数组时执行条件更新；
+   * - v0（无 wakeCommands）与 v1（#167 继承层留空覆盖）升级至 v2 时，将当前实际生效值直接物化填入每条规则，
+   *   升级后行为零回退，且此后每条规则完全独立、支持自由增删（不再复活已删内置项）；
    * - 使用 `WHERE id = ? AND updated_at = ?` 乐观锁避免多实例并发启动覆写新保存的配置。
    */
   migrateWakeCommandsIfNeeded(): { migrated: boolean } {
@@ -322,13 +348,19 @@ export class LarkAvatarStore {
       for (const row of rows) {
         const parsed = parseJson<Record<string, unknown>>(row.config, {});
         if (!needsWakeCommandsMigration(parsed)) continue;
+        const storedVersion = typeof parsed.wakeCommandsVersion === 'number' ? parsed.wakeCommandsVersion : 0;
         const fallbackPrefix = typeof parsed.triggerPrefix === 'string' && parsed.triggerPrefix.trim()
           ? parsed.triggerPrefix.trim()
           : '/ai';
-        const wakeCommands = normalizeWakeCommandsForRead(parsed.wakeCommands, fallbackPrefix);
+        const baseDefaults = baseWakeDefaultsFromParsed(parsed as Partial<LarkAvatarState['config']>);
+        const wakeCommands = normalizeWakeCommandsForRead(parsed.wakeCommands, {
+          fallbackTriggerPrefix: fallbackPrefix,
+          schemaVersion: storedVersion,
+          materializeFrom: baseDefaults
+        });
         const nextConfig = {
           ...parsed,
-          triggerPrefix: extractPrimaryTriggerPrefix(wakeCommands, fallbackPrefix),
+          triggerPrefix: extractPrimaryTriggerPrefix(wakeCommands, ''),
           wakeCommandsVersion: WAKE_COMMANDS_SCHEMA_VERSION,
           wakeCommands
         };

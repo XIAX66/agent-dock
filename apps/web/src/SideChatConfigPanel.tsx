@@ -4,10 +4,11 @@ import { MessagesSquare, RefreshCw, RotateCcw } from 'lucide-react';
 import { Input, Segmented, Switch } from 'antd';
 import { api, type SideChatConfig } from './api';
 import { CompactSelect } from './CompactSelect';
+import { buildConcreteModelSelectState, buildConcreteReasoningEffortState } from './ModelSelect';
 import { Spinner } from './Loaders';
 import { agentModelsQueryKey, loadAgentModels, readCachedAgentModels } from './model-cache';
 import { DEFAULT_SIDE_CHAT_CONFIG, DEFAULT_SIDE_CHAT_TRIGGER_PREFIX } from './side-chat-config';
-import { useBi } from './i18n';
+import { useBi, useLocale } from './i18n';
 import { SettingsCard, SettingsDirtyBar, SettingsSectionHeader } from './settings/SettingsPrimitives';
 import { useSettingsDirtyGuard } from './settings/settings-context';
 
@@ -44,6 +45,7 @@ function normalizeSideChatPayload(cfg: SideChatConfig, fallbackAgentId?: string)
  */
 export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
   const L = useBi();
+  const locale = useLocale();
   const queryClient = useQueryClient();
   const state = useQuery({ queryKey: ['side-chat-config'], queryFn: api.sideChatConfig, refetchOnWindowFocus: false });
   const agents = useQuery({ queryKey: ['agents'], queryFn: () => api.agents(false), refetchOnWindowFocus: false });
@@ -136,31 +138,27 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
     onDiscard: handleDiscard
   });
 
-  const modelOptions = useMemo(() => {
-    const items = (models.data?.models ?? []).map(item => ({
-      value: item.id,
-      label: item.name,
-      ...(item.name !== item.id ? { meta: item.id } : {})
-    }));
-    if (draft.model && !items.some(item => item.value === draft.model)) {
-      items.unshift({ value: draft.model, label: draft.model, meta: L("当前配置", "Current Config") });
-    }
-    return [
-      { value: '', label: models.data?.defaultModel ? L(`跟随 Agent 默认（${models.data.defaultModel}）`, `Agent Default (${models.data.defaultModel})`) : L("跟随 Agent 默认模型", "Agent Default Model") },
-      ...items
-    ];
-  }, [models.data?.models, models.data?.defaultModel, draft.model]);
+  const modelState = useMemo(
+    () => buildConcreteModelSelectState({
+      models: models.data?.models ?? [],
+      defaultModel: models.data?.defaultModel,
+      value: draft.model ?? '',
+      showMeta: true,
+      includeCustomEntry: false,
+      locale
+    }),
+    [models.data?.models, models.data?.defaultModel, draft.model, locale]
+  );
 
-  const reasoningOptions = useMemo(() => {
-    const items = (models.data?.reasoningEfforts ?? []).map(item => ({ value: item.id, label: item.name }));
-    if (draft.reasoningEffort && !items.some(item => item.value === draft.reasoningEffort)) {
-      items.unshift({ value: draft.reasoningEffort, label: L(`${draft.reasoningEffort}（当前配置）`, `${draft.reasoningEffort} (Current)`) });
-    }
-    return [
-      { value: '', label: models.data?.defaultReasoningEffort ? L(`跟随默认（${models.data.defaultReasoningEffort}）`, `Default (${models.data.defaultReasoningEffort})`) : L("跟随默认思考深度", "Default Reasoning Effort") },
-      ...items
-    ];
-  }, [models.data?.reasoningEfforts, models.data?.defaultReasoningEffort, draft.reasoningEffort]);
+  const reasoningState = useMemo(
+    () => buildConcreteReasoningEffortState({
+      efforts: models.data?.reasoningEfforts ?? [],
+      defaultEffort: models.data?.defaultReasoningEffort,
+      value: draft.reasoningEffort ?? '',
+      locale
+    }),
+    [models.data?.reasoningEfforts, models.data?.defaultReasoningEffort, draft.reasoningEffort, locale]
+  );
 
   return <div data-settings-field="side-chat-config" className={flat ? 'scroll-mt-4 space-y-3.5' : 'flex min-h-0 flex-1 flex-col scroll-mt-4'}>
     <div className={flat ? '' : 'min-h-0 flex-1 overflow-y-auto px-3.5 py-4 sm:px-5'}>
@@ -229,10 +227,10 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
                         )}
                       </div>
                       <CompactSelect
-                        value={draft.model ?? ''}
+                        value={modelState.displayValue}
                         onChange={value => patch({ model: value || undefined })}
-                        options={modelOptions}
-                        placeholder={L("跟随 Agent 默认模型", "Agent Default Model")}
+                        options={modelState.options}
+                        placeholder={L("选择模型", "Select model")}
                         disabledText={L("暂无可选模型", "No available models")}
                       />
                     </div>
@@ -242,10 +240,10 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
                         <label className={labelClass}>{L("思考深度（可选）", "Reasoning (Optional)")}</label>
                       </div>
                       <CompactSelect
-                        value={draft.reasoningEffort ?? ''}
+                        value={reasoningState.displayValue}
                         onChange={value => patch({ reasoningEffort: value || undefined })}
-                        options={reasoningOptions}
-                        placeholder={L("跟随默认思考深度", "Default Reasoning Effort")}
+                        options={reasoningState.options}
+                        placeholder={L("选择思考深度", "Select reasoning effort")}
                         disabledText={L("暂无可选深度", "No options")}
                       />
                     </div>

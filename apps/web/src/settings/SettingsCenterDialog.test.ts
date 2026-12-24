@@ -369,8 +369,8 @@ describe('settings-registry 5-group / 13-category IA, legacy mapping & field-lev
     expect(emojiHits.some(item => item.id === 'avatar-emoji-receipt')).toBe(true);
     const receiptHit = emojiHits.find(item => item.id === 'avatar-emoji-receipt')!;
     expect(receiptHit.category).toBe('lark-avatar');
-    expect(receiptHit.expandAdvancedGroup).toBe('avatar-reply-advanced');
-    expect(receiptHit.inAdvanced).toBe(true);
+    expect(receiptHit.fieldAnchor).toBe('emoji-reactions');
+    expect(receiptHit.expandAdvancedGroup).toBeUndefined();
 
     const enReactionHits = searchSettingsItems('reaction', { locale: 'en-US' });
     const enTriggerHit = enReactionHits.find(item => item.id === 'lark-reaction-trigger');

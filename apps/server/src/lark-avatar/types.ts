@@ -43,11 +43,17 @@ export type LarkAvatarWakeSessionScope = (typeof wakeCommandSessionScopes)[numbe
 
 export const BUILTIN_WAKE_COMMAND_PREFIX_AI_ID = 'prefix-ai';
 export const BUILTIN_WAKE_COMMAND_MENTION_SELF_ID = 'mention-self';
-export const WAKE_COMMANDS_SCHEMA_VERSION = 1;
+/**
+ * 唤醒规则 schema 版本：
+ * - v1（#167）：生成内置 /ai + @self，覆盖字段留空依赖全局扁平字段继承；
+ * - v2（#171）：去继承层，每条唤醒规则自洽存储具体生效配置，且允许自由增删内置项及清空列表。
+ */
+export const WAKE_COMMANDS_SCHEMA_VERSION = 2;
 
 /**
- * 飞书分身唤醒指令画像（Issue #167）。
- * 除 id/kind/token/enabled 外，所有配置字段均为可选覆盖；未设置（undefined）时回退全局默认。
+ * 飞书分身唤醒规则配置（Issue #167 / #171）。
+ * v2 起每条规则自洽持有完整的具体配置，允许自由增删；若外部调用方省略部分可选字段，
+ * 运行时仍由 `resolveEffectiveWakeConfig` 安全兜底，确保向后兼容。
  */
 export interface LarkAvatarWakeCommand {
   /** 稳定标识，例如 'prefix-ai' / 'mention-self' / 'prefix-ask'。 */

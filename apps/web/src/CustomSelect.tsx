@@ -18,6 +18,7 @@ import { blurActiveEditableElement, shouldAutoFocusPanelInput, useIsTouchOrMobil
 export interface CustomSelectOption {
   value: string;
   label: string;
+  badge?: string;
   sublabel?: string;
   /** Additional search tokens (e.g. raw chatId or model id). */
   keywords?: string;
@@ -290,8 +291,15 @@ export function CustomSelect({
         <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
           {selected?.icon && <span className="shrink-0">{selected.icon}</span>}
           {selected ? (
-            <span className="min-w-0 flex-1 truncate" title={selected.label}>
-              {selected.label}
+            <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+              <span className="min-w-0 flex-1 truncate" title={selected.label}>
+                {selected.label}
+              </span>
+              {selected.badge && (
+                <span className="shrink-0 rounded-full border border-zinc-200 bg-zinc-50 px-1.5 py-px text-[10px] font-medium leading-4 text-zinc-500">
+                  {selected.badge}
+                </span>
+              )}
             </span>
           ) : (
             <span className="min-w-0 flex-1 truncate text-zinc-400" title={displayPlaceholder}>
@@ -400,7 +408,14 @@ export function CustomSelect({
                   >
                     {opt.icon && <span className="shrink-0">{opt.icon}</span>}
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate" title={opt.label}>{opt.label}</span>
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="min-w-0 truncate" title={opt.label}>{opt.label}</span>
+                        {opt.badge && (
+                          <span className="shrink-0 rounded-full border border-zinc-200 bg-zinc-50 px-1.5 py-px text-[10px] font-medium leading-4 text-zinc-500">
+                            {opt.badge}
+                          </span>
+                        )}
+                      </span>
                       {opt.sublabel && (
                         <span className="block truncate font-mono text-[11px] font-normal text-zinc-400" title={opt.sublabel}>
                           {opt.sublabel}
