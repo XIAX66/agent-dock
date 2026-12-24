@@ -22,23 +22,31 @@ vi.mock('./theme', () => ({
 
 import { FileExplorerPanel } from './FileExplorerPanel';
 import { TooltipProvider } from './HoverTooltip';
+import { I18nProvider } from './i18n';
 
-function renderPanel(props: { initialPath?: string; cwd?: string }) {
+function renderPanel(props: {
+  initialPath?: string;
+  cwd?: string;
+  targetLine?: number;
+  locale?: 'zh-CN' | 'en-US';
+}) {
   const queryClient = new QueryClient();
-  return renderToStaticMarkup(
+  const content = createElement(
+    QueryClientProvider,
+    { client: queryClient },
     createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      createElement(
-        TooltipProvider,
-        null,
-        createElement(FileExplorerPanel, {
-          sessionId: 'ses_1',
-          cwd: props.cwd ?? '/Users/codeax/workspace/agent-dock',
-          initialPath: props.initialPath
-        })
-      )
+      TooltipProvider,
+      null,
+      createElement(FileExplorerPanel, {
+        sessionId: 'ses_1',
+        cwd: props.cwd ?? '/Users/codeax/workspace/agent-dock',
+        initialPath: props.initialPath,
+        targetLine: props.targetLine
+      })
     )
+  );
+  return renderToStaticMarkup(
+    props.locale ? createElement(I18nProvider, { locale: props.locale }, content) : content
   );
 }
 
@@ -116,5 +124,49 @@ describe('FileExplorerPanel directory preview', () => {
     expect(html).not.toContain('data-testid="directory-preview-view"');
     expect(html).toContain('aria-label="下载文件"');
     expect(html).toContain('Hello');
+  });
+
+  it('defaults HTML files to strict sandbox preview with Preview/Source toggle and isolated tab URL', () => {
+    currentReadResult = {
+      kind: 'file',
+      cwd: '/Users/codeax/workspace/agent-dock',
+      path: 'reports/demo.html',
+      size: 128,
+      content: '<!DOCTYPE html><html><body><h1>Report</h1><script>document.title="ok"</script></body></html>'
+    };
+
+    const html = renderPanel({ initialPath: 'reports/demo.html' });
+    expect(html).toContain('data-testid="html-file-preview"');
+    expect(html).toContain('data-testid="html-preview-iframe"');
+    expect(html).toContain('sandbox="allow-scripts"');
+    expect(html).not.toContain('allow-same-origin');
+    expect(html).not.toContain('allow-top-navigation');
+    expect(html).toContain('referrerPolicy="no-referrer"');
+    expect(html).toContain('aria-label="视图模式"');
+    expect(html).toContain('>预览<');
+    expect(html).toContain('>源码<');
+    expect(html).toContain('/api/sessions/ses_1/fs/preview-html?path=reports%2Fdemo.html');
+
+    const enHtml = renderPanel({ initialPath: 'reports/demo.html', locale: 'en-US' });
+    expect(enHtml).toContain('aria-label="View mode"');
+    expect(enHtml).toContain('>Preview<');
+    expect(enHtml).toContain('>Source<');
+    expect(/[\u4e00-\u9fff]/.test(enHtml)).toBe(false);
+  });
+
+  it('opens HTML files in syntax-highlighted source mode when navigated with targetLine', () => {
+    currentReadResult = {
+      kind: 'file',
+      cwd: '/Users/codeax/workspace/agent-dock',
+      path: 'reports/demo.htm',
+      size: 64,
+      content: '<div>\n  <p>Line 2</p>\n</div>'
+    };
+
+    const html = renderPanel({ initialPath: 'reports/demo.htm', targetLine: 2 });
+    expect(html).toContain('data-testid="code-file-viewer"');
+    expect(html).toContain('data-line="2"');
+    expect(html).toContain('data-highlighted="true"');
+    expect(html).not.toContain('data-testid="html-preview-iframe"');
   });
 });

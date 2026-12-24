@@ -2731,6 +2731,12 @@ export const api = {
     return buildSessionApiUrl(id, `/fs/read?path=${encodeURIComponent(path)}${versionSuffix}`);
   },
   fsDownloadUrl: (id: string, path: string) => buildSessionApiUrl(id, `/fs/read?path=${encodeURIComponent(path)}&download=1`),
+  /** HTML 隔离沙箱直出路由（响应头强制 CSP sandbox 且不含 allow-same-origin），供新标签页安全打开。 */
+  fsHtmlPreviewUrl: (id: string, path: string, options?: { allowScripts?: boolean }) => {
+    const query = new URLSearchParams({ path });
+    if (options?.allowScripts === false) query.set('scripts', '0');
+    return buildSessionApiUrl(id, `/fs/preview-html?${query.toString()}`);
+  },
 
   // ---- 看板（Kanban） ----
   boards: (includeArchived = false) => json<{ boards: BoardRecord[]; defaultBoardId: string | null }>(`/api/boards${includeArchived ? '?includeArchived=1' : ''}`, undefined, true),
