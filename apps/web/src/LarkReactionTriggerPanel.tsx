@@ -15,6 +15,7 @@ import {
 import { BotAvatar } from './AgentIcon';
 import {
   api,
+  type LarkAvatarConfigRecord,
   type LarkAvatarReactionMultiBotMode,
   type LarkAvatarReactionRoute,
   type LarkAvatarReactionSessionScope,
@@ -177,6 +178,39 @@ const DEFAULT_SNAPSHOT: ReactionFormSnapshot = {
   sessionScope: DEFAULT_LARK_BOT_REACTION_TRIGGER.sessionScope
 };
 
+/**
+ * 计算表情触发面板默认选中的机器人（Issue #159）：
+ * 优先级：显式 initialAppId > 深链 itemId > 已启用 (enabled === true) > 已配置非空触发表情 (emojis.length > 0) > 已迁移/持久化标记 (reactionTriggerConfigured === true) > bots[0]。
+ * 避免所有机器人处于关闭态时直接落到空白的 bots[0]，误导用户以为已有表情配置丢失。
+ */
+export function selectDefaultReactionTriggerBotAppId(
+  bots: readonly Pick<LarkBotConfig, 'appId' | 'listening' | 'reactionTrigger' | 'reactionTriggerConfigured'>[],
+  options: {
+    initialAppId?: string | null;
+    deepLinkItemId?: string | null;
+    legacyAvatarConfig?: LarkAvatarConfigRecord['config'] | null;
+  } = {}
+): string {
+  if (bots.length === 0) return '';
+  if (options.initialAppId && bots.some(b => b.appId === options.initialAppId)) {
+    return options.initialAppId;
+  }
+  if (options.deepLinkItemId && bots.some(b => b.appId === options.deepLinkItemId)) {
+    return options.deepLinkItemId;
+  }
+  const resolved = bots.map(bot => ({
+    bot,
+    cfg: resolveBotReactionTriggerConfig(bot, options.legacyAvatarConfig)
+  }));
+  const enabledBot = resolved.find(item => item.cfg.enabled);
+  if (enabledBot) return enabledBot.bot.appId;
+  const nonEmptyEmojiBot = resolved.find(item => item.cfg.emojis.length > 0);
+  if (nonEmptyEmojiBot) return nonEmptyEmojiBot.bot.appId;
+  const configuredBot = resolved.find(item => item.bot.reactionTriggerConfigured === true);
+  if (configuredBot) return configuredBot.bot.appId;
+  return bots[0]?.appId ?? '';
+}
+
 export function LarkReactionTriggerPanel({
   larkConfig,
   larkConfigPending = false,
@@ -199,24 +233,32 @@ export function LarkReactionTriggerPanel({
   });
 
   const bots = larkConfig?.bots ?? [];
-  const defaultBotAppId = useMemo(() => {
-    if (initialAppId && bots.some(b => b.appId === initialAppId)) return initialAppId;
-    if (deepLink?.itemId && bots.some(b => b.appId === deepLink.itemId)) return deepLink.itemId;
-    const enabledBot = bots.find(b => resolveBotReactionTriggerConfig(b, avatarConfig.data?.config).enabled);
-    return enabledBot?.appId ?? bots[0]?.appId ?? '';
-  }, [initialAppId, deepLink?.itemId, bots, avatarConfig.data?.config]);
+  const defaultBotAppId = useMemo(
+    () =>
+      selectDefaultReactionTriggerBotAppId(bots, {
+        initialAppId,
+        deepLinkItemId: deepLink?.itemId,
+        legacyAvatarConfig: avatarConfig.data?.config
+      }),
+    [initialAppId, deepLink?.itemId, bots, avatarConfig.data?.config]
+  );
 
   const [selectedBotId, setSelectedBotId] = useState<string>(() => defaultBotAppId);
+  const hasUserSelectedBotRef = useRef(false);
   const [pendingSwitchBotId, setPendingSwitchBotId] = useState<string | null>(null);
   const [confirmApplyAll, setConfirmApplyAll] = useState(false);
 
-  // 当机器人列表首次加载或当前选中的机器人被移除时自动校准选中项
+  // 当机器人列表首次加载、异步回退配置就绪或当前选中的机器人被移除时自动校准选中项
   useEffect(() => {
     if (bots.length === 0) {
       setSelectedBotId('');
       return;
     }
-    if (!selectedBotId || !bots.some(b => b.appId === selectedBotId)) {
+    if (
+      !selectedBotId
+      || !bots.some(b => b.appId === selectedBotId)
+      || (!hasUserSelectedBotRef.current && !dirtyRef.current && selectedBotId !== defaultBotAppId)
+    ) {
       setSelectedBotId(defaultBotAppId);
     }
   }, [bots, selectedBotId, defaultBotAppId]);
@@ -463,6 +505,7 @@ export function LarkReactionTriggerPanel({
       setPendingSwitchBotId(targetId);
       return;
     }
+    hasUserSelectedBotRef.current = true;
     setSavedNotice(undefined);
     setSelectedBotId(targetId);
   };
@@ -605,6 +648,7 @@ export function LarkReactionTriggerPanel({
                       type="button"
                       onClick={() => {
                         const target = pendingSwitchBotId;
+                        hasUserSelectedBotRef.current = true;
                         setPendingSwitchBotId(null);
                         setSavedNotice(undefined);
                         setSelectedBotId(target);

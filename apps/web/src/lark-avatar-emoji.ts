@@ -9,7 +9,7 @@ import {
 } from '@agent-dock/agent-dock-shared';
 import { bi, getCurrentLocale } from './i18n';
 
-export const QUICK_PICK_REACTION_EMOJIS = ['OK', 'DONE', 'THUMBSUP', 'Fire', 'GLANCE'] as const;
+export const QUICK_PICK_REACTION_EMOJIS = ['OnIt', 'OK', 'DONE', 'THUMBSUP', 'Fire', 'GLANCE'] as const;
 
 export interface ReactionEmojiRow {
   code: string;
@@ -62,7 +62,7 @@ const curatedReactionEmojiRows = (locale: Locale): ReactionEmojiRow[] =>
 /** 单选下拉列表：未选择时是常用集合；历史自定义值置顶并标记，便于保留。 */
 export function reactionEmojiRows(current: string, locale: Locale = getCurrentLocale()): ReactionEmojiRow[] {
   const value = current.trim();
-  const known = curatedReactionEmojiRows(locale).map(({ zhLabel: _zh, ...row }) => row);
+  const known = curatedReactionEmojiRows(locale);
   if (!value) return known;
   if (findLarkReactionEmoji(normalizeLarkReactionEmoji(value) ?? value)) return known;
   return [
@@ -188,6 +188,31 @@ export function removeReactionEmojiValue(values: readonly string[], code: string
   if (!target) return [...values];
   const targetKey = target.toLowerCase();
   return values.filter(item => canonicalEmojiCode(item).toLowerCase() !== targetKey);
+}
+
+/**
+ * 解析搜索框输入的合法自定义飞书 `emoji_type` 代码候选项：
+ * - 与服务端 `normalizeLarkReactionEmoji` 及飞书 `/reaction emoji add` 校验口径完全一致；
+ * - 若规范化后已精确命中预设列表或已在当前已选列表中（大小写不敏感），返回 `undefined`；
+ * - 否则返回 `{ code, emoji }`，供前端展示「添加/使用自定义表情代码 `xxx`」入口。
+ */
+export function resolveCustomReactionEmojiCandidate(
+  query: string,
+  existingCodes: readonly string[] = []
+): { code: string; emoji: string } | undefined {
+  const trimmed = query.trim();
+  if (!trimmed) return undefined;
+  const normalized = normalizeLarkReactionEmoji(trimmed);
+  if (!normalized) return undefined;
+  if (findLarkReactionEmoji(normalized)) return undefined;
+  const targetKey = normalized.toLowerCase();
+  if (existingCodes.some(item => canonicalEmojiCode(item).toLowerCase() === targetKey)) {
+    return undefined;
+  }
+  return {
+    code: normalized,
+    emoji: unknownPreview(normalized)
+  };
 }
 
 /** 按关键词过滤多选/单选表情列表（匹配代码、当前语言名、中文名或 emoji 预览字符）。 */

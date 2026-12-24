@@ -3,7 +3,7 @@ import { saveLarkConfig } from './config.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, Session } from '@agent-dock/agent-dock-shared';
 import type { StoredLarkConfig } from './config.js';
-import { eventsForRuntimeTask, formatLarkCardTaskName, isLarkMessageRateLimit, isTaskInterruptedByDaemonRestart, LARK_THREAD_ROOT_MAX_CHARS, larkHandoverChannel, larkRateLimitBackoffMs, LarkLongConnectionListenerPool, LarkMessageCoordinator, patchRejectedCardDelta, renderLarkCardElements, renderLarkTrace, toLarkCardCallbackResponse } from './listener.js';
+import { eventsForRuntimeTask, formatLarkCardTaskName, isLarkMessageRateLimit, isTaskInterruptedByDaemonRestart, LARK_THREAD_ROOT_MAX_CHARS, larkHandoverChannel, larkRateLimitBackoffMs, LarkLongConnectionListener, LarkLongConnectionListenerPool, LarkMessageCoordinator, patchRejectedCardDelta, renderLarkCardElements, renderLarkTrace, toLarkCardCallbackResponse } from './listener.js';
 import type { LarkListener, LarkLongConnectionListenerOptions } from './listener.js';
 import { setSessionReplyMode } from './agent-tools.js';
 import { createLarkRegexTriggerRule } from './regex-triggers.js';
@@ -236,7 +236,7 @@ describe('Lark message coordinator', () => {
     expect(runtime.start).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/workspace', permissionMode: 'full-trust', source: 'lark', sourceId: 'cli_test:oc_group:group:user:ou_user' }));
     expect(runtime.send).toHaveBeenNthCalledWith(1, 'ses_1', '帮我检查', expect.any(String));
     expect(order.slice(0, 3)).toEqual(['reaction', 'card', 'delete-reaction']);
-    expect(service.addReaction).toHaveBeenCalledWith('om_1', 'OK');
+    expect(service.addReaction).toHaveBeenCalledWith('om_1', 'OnIt');
     expect(service.reply).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_1', markdown: '正在思考中…' }));
     const completed = service.update.mock.calls.find(([input]) => input.state === 'completed')?.[0];
     const completedContent = JSON.stringify(completed.elements);
@@ -519,8 +519,8 @@ describe('Lark message coordinator', () => {
     const coordinator = new LarkMessageCoordinator(runtime as any, service as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, Math.random, 'ou_bot');
     coordinator.handle({ messageId: 'om_quiet_ack', chatId: 'oc_group', chatType: 'group', messageType: 'text', content: JSON.stringify({ text: '@bot 处理' }), mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }] }, { ...config, quietReply: true });
     await vi.waitFor(() => expect(service.sendText).toHaveBeenCalled());
-    // 确认表情已发，且终态后仍保留（未撤回）。
-    expect(service.addReaction).toHaveBeenCalledWith('om_quiet_ack', expect.any(String));
+    // 确认表情已发固定 OnIt，且终态后仍保留（未撤回）。
+    expect(service.addReaction).toHaveBeenCalledWith('om_quiet_ack', 'OnIt');
     expect(service.deleteReaction).not.toHaveBeenCalled();
     coordinator.stop();
   });
@@ -4463,7 +4463,7 @@ describe('Lark p2p thread reply, root context & reconciliation (#77)', () => {
     coordinator.stop();
   });
 
-  it('disables outbound ack reactions and inbound reaction handling when reactionResponseEnabled is false (#114)', async () => {
+  it('decouples outbound ackReactionEnabled/ackReactionEmoji from inbound reactionResponseEnabled and defaults to fixed OnIt', async () => {
     let listenerCb: ((event: AgentEvent) => void) | undefined;
     const runtime = {
       start: vi.fn(async () => session),
@@ -4480,39 +4480,78 @@ describe('Lark p2p thread reply, root context & reconciliation (#77)', () => {
     };
     const service = {
       getUserName: vi.fn(async () => '小明'),
-      addReaction: vi.fn(async () => ({ reactionId: 'r_should_not_exist' })),
+      addReaction: vi.fn(async () => ({ reactionId: 'r_ack' })),
       deleteReaction: vi.fn(async () => {}),
-      send: vi.fn(async () => ({ messageId: 'om_no_react_card' })),
-      reply: vi.fn(async () => ({ messageId: 'om_no_react_reply' })),
+      send: vi.fn(async () => ({ messageId: 'om_react_card' })),
+      reply: vi.fn(async () => ({ messageId: 'om_react_reply' })),
       update: vi.fn(async () => ({})),
       sendText: vi.fn(async () => ({ messageId: 'om_text' })),
       replyText: vi.fn(async () => ({ messageId: 'om_rtext' }))
     };
 
-    const coordinator = new LarkMessageCoordinator(runtime as any, service as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, () => 0, 'ou_bot');
-    const mutedConfig = { ...config, reactionResponseEnabled: false };
+    // Even when random() returns 0.99, default ack emoji is always fixed OnIt (never FINGERHEART/APPLAUSE/JIAYI)
+    const coordinator = new LarkMessageCoordinator(runtime as any, service as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, () => 0.99, 'ou_bot');
+
+    // 1. ackReactionEnabled=false disables outbound ack while keeping inbound reactionResponseEnabled=true working
+    const ackMutedConfig: StoredLarkConfig = { ...config, ackReactionEnabled: false, reactionResponseEnabled: true };
     await coordinator.handle({
       messageId: 'om_no_ack_1',
       chatId: 'oc_group',
       chatType: 'group',
       messageType: 'text',
-      content: JSON.stringify({ text: '@bot 不贴表情' }),
+      content: JSON.stringify({ text: '@bot 不贴确认表情' }),
       senderOpenId: 'ou_user',
       mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
-    }, mutedConfig);
+    }, ackMutedConfig);
 
-    await vi.waitFor(() => expect(service.reply).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(service.reply).toHaveBeenCalledTimes(1));
     expect(service.addReaction).not.toHaveBeenCalled();
     expect(service.deleteReaction).not.toHaveBeenCalled();
 
-    // 入站表情确认在 reactionResponseEnabled=false 时直接短路忽略，即使 reactionConfirmation.enabled=true。
-    const reactionRes = await coordinator.handleReaction({
-      messageId: 'om_no_react_reply',
+    // Inbound handleReaction is NOT short-circuited as disabled when only ackReactionEnabled=false
+    const inboundWhileAckMuted = await coordinator.handleReaction({
+      messageId: 'om_unknown_msg',
       emojiType: 'THUMBSUP',
       operatorType: 'user',
       operatorId: 'ou_user'
-    }, { ...mutedConfig, reactionConfirmation: { enabled: true, targetScope: 'bot_messages', confirmEmojis: ['THUMBSUP'], rejectEmojis: ['NO'], ackReply: true } });
-    expect(reactionRes).toMatchObject({ handled: false, outcome: 'ignored', reason: 'disabled' });
+    }, { ...ackMutedConfig, reactionConfirmation: { enabled: true, targetScope: 'bot_messages', confirmEmojis: ['THUMBSUP'], rejectEmojis: ['NO'], ackReply: true } });
+    expect(inboundWhileAckMuted.reason).not.toBe('disabled');
+
+    // 2. reactionResponseEnabled=false disables inbound reaction handling while still allowing outbound OnIt ack
+    const inboundMutedConfig: StoredLarkConfig = { ...config, ackReactionEnabled: true, reactionResponseEnabled: false };
+    await coordinator.handle({
+      messageId: 'om_ack_still_on',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 仅关入站表情监听' }),
+      senderOpenId: 'ou_user',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, inboundMutedConfig);
+    await vi.waitFor(() => expect(service.reply).toHaveBeenCalledTimes(2));
+    expect(service.addReaction).toHaveBeenCalledWith('om_ack_still_on', 'OnIt');
+
+    const inboundWhileMuted = await coordinator.handleReaction({
+      messageId: 'om_react_reply',
+      emojiType: 'THUMBSUP',
+      operatorType: 'user',
+      operatorId: 'ou_user'
+    }, { ...inboundMutedConfig, reactionConfirmation: { enabled: true, targetScope: 'bot_messages', confirmEmojis: ['THUMBSUP'], rejectEmojis: ['NO'], ackReply: true } });
+    expect(inboundWhileMuted).toMatchObject({ handled: false, outcome: 'ignored', reason: 'disabled' });
+
+    // 3. Custom ackReactionEmoji is normalized and sent verbatim
+    await coordinator.handle({
+      messageId: 'om_custom_ack',
+      chatId: 'oc_group',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '@bot 自定义确认表情' }),
+      senderOpenId: 'ou_user',
+      mentions: [{ key: '@bot', name: 'AgentDock', openId: 'ou_bot' }]
+    }, { ...config, ackReactionEnabled: true, ackReactionEmoji: 'Typing' });
+    await vi.waitFor(() => expect(service.reply).toHaveBeenCalledTimes(3));
+    expect(service.addReaction).toHaveBeenCalledWith('om_custom_ack', 'Typing');
+
     coordinator.stop();
   });
 
@@ -5753,5 +5792,169 @@ describe('Lark groupMainReplyMode: direct vs auto-new thread (#165)', () => {
     expect(startedSessions[beforeCount + 1]?.sourceId).toBe('cli_test:oc_pt_grp:group:turn:om_pt_2');
 
     coordinator.stop();
+  });
+
+  it('sets skipReaction when watch rule ackEmoji is configured to prevent double reactions, and registers im.message.reaction.deleted_v1 handler without SDK warnings', async () => {
+    let listenerCb: ((event: AgentEvent) => void) | undefined;
+    const runtime = {
+      start: vi.fn(async () => session),
+      getSession: vi.fn(async () => session),
+      subscribe: vi.fn((_sid: string, cb: (event: AgentEvent) => void) => {
+        listenerCb = cb;
+        return vi.fn();
+      }),
+      send: vi.fn(async () => {
+        listenerCb?.(agentEvent(1, 'text', { text: '值守完成' }));
+        listenerCb?.(agentEvent(2, 'completed', {}));
+      }),
+      interrupt: vi.fn()
+    };
+    const service = {
+      getUserName: vi.fn(async () => '值守人'),
+      addReaction: vi.fn(async () => ({ reactionId: 'r_watch_1' })),
+      deleteReaction: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ messageId: 'om_watch_card' })),
+      reply: vi.fn(async () => ({ messageId: 'om_watch_reply' })),
+      update: vi.fn(async () => ({})),
+      sendText: vi.fn(async () => ({ messageId: 'om_text' })),
+      replyText: vi.fn(async () => ({ messageId: 'om_rtext' }))
+    };
+
+    // Watch rule WITH ackEmoji: watchService already applies ackEmoji once; coordinator must skip adding a second reaction
+    const watchServiceWithAck = {
+      evaluateIncomingMessage: vi.fn(async (input: any) => {
+        await input.larkService?.addReaction?.(input.message.messageId, 'EYES');
+        return {
+          rule: { id: 'w1', name: 'Watch Ack', reply: 'reply', ackEmoji: 'EYES', correlation: 'per_message' },
+          correlationKey: input.message.messageId,
+          prompt: 'watch prompt',
+          contextBody: '',
+          contextWindow: { injectedCount: 0, ambientInjectedCount: 0, oldestInjectedAgeSeconds: 0, quotedParentExempt: false },
+          matchedSummary: 'matched',
+          releaseSlot: vi.fn()
+        };
+      }),
+      recordHit: vi.fn(async () => {})
+    };
+    const coordinator1 = new LarkMessageCoordinator(
+      runtime as any,
+      service as any,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      0,
+      undefined,
+      undefined,
+      undefined,
+      watchServiceWithAck as any
+    );
+
+    await coordinator1.handle({
+      messageId: 'om_watch_single_ack',
+      chatId: 'oc_watch_chat',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '线上告警' }),
+      senderOpenId: 'ou_user',
+      mentions: []
+    }, config);
+    await vi.waitFor(() => expect(service.reply).toHaveBeenCalledTimes(1));
+    expect(service.addReaction).toHaveBeenCalledTimes(1);
+    expect(service.addReaction).toHaveBeenCalledWith('om_watch_single_ack', 'EYES');
+    coordinator1.stop();
+
+    // Watch rule WITHOUT ackEmoji: coordinator adds single bot ack reaction (OnIt)
+    service.addReaction.mockClear();
+    const watchServiceWithoutAck = {
+      evaluateIncomingMessage: vi.fn(async (input: any) => ({
+        rule: { id: 'w2', name: 'Watch No Ack', reply: 'reply', correlation: 'per_message' },
+        correlationKey: input.message.messageId,
+        prompt: 'watch prompt 2',
+        contextBody: '',
+        contextWindow: { injectedCount: 0, ambientInjectedCount: 0, oldestInjectedAgeSeconds: 0, quotedParentExempt: false },
+        matchedSummary: 'matched',
+        releaseSlot: vi.fn()
+      })),
+      recordHit: vi.fn(async () => {})
+    };
+    const coordinator2 = new LarkMessageCoordinator(
+      runtime as any,
+      service as any,
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      () => 0,
+      'ou_bot',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      0,
+      undefined,
+      undefined,
+      undefined,
+      watchServiceWithoutAck as any
+    );
+    await coordinator2.handle({
+      messageId: 'om_watch_default_ack',
+      chatId: 'oc_watch_chat',
+      chatType: 'group',
+      messageType: 'text',
+      content: JSON.stringify({ text: '线上告警2' }),
+      senderOpenId: 'ou_user',
+      mentions: []
+    }, config);
+    await vi.waitFor(() => expect(service.reply).toHaveBeenCalledTimes(2));
+    expect(service.addReaction).toHaveBeenCalledTimes(1);
+    expect(service.addReaction).toHaveBeenCalledWith('om_watch_default_ack', 'OnIt');
+    coordinator2.stop();
+
+    // LarkLongConnectionListener registers im.message.reaction.deleted_v1 to silence SDK warn spam
+    let capturedDispatcher: any;
+    const sdkLogger = {
+      error: vi.fn(),
+      warn: vi.fn(),
+      info: vi.fn(),
+      debug: vi.fn(),
+      trace: vi.fn()
+    };
+    const fetcher = vi.fn(async (url: string | URL | Request) => {
+      const target = String(url);
+      if (target.includes('/auth/v3/tenant_access_token')) {
+        return new Response(JSON.stringify({ code: 0, tenant_access_token: 't_tok', expire: 7200 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ code: 0, bot: { app_name: 'Ack Bot', open_id: 'ou_ack_bot' } }), { status: 200 });
+    });
+    const listener = new LarkLongConnectionListener(
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      {
+        fetcher: fetcher as typeof fetch,
+        sdkLogger,
+        createWSClient: () => ({
+          start: async ({ eventDispatcher }: any) => {
+            capturedDispatcher = eventDispatcher;
+          },
+          close: vi.fn()
+        }) as any
+      }
+    );
+    await listener.start({ ...config, listening: true });
+    expect(capturedDispatcher).toBeDefined();
+    await capturedDispatcher.invoke({
+      schema: '2.0',
+      header: { event_type: 'im.message.reaction.deleted_v1', event_id: 'ev_del_1' },
+      event: { message_id: 'om_1', reaction_type: { emoji_type: 'OnIt' } }
+    });
+    const warnPayloads = sdkLogger.warn.mock.calls.map(call => JSON.stringify(call));
+    expect(warnPayloads.some(msg => msg.includes('im.message.reaction.deleted_v1'))).toBe(false);
+    listener.stop();
   });
 });

@@ -423,7 +423,8 @@ export const sharedEnUS: Readonly<Record<SharedMessageKey, string>> = {
   'theme.builtin-everforest-light.name': 'Everforest Light',
   'theme.builtin-everforest-light.description': 'Natural linen and lush pine-moss green for a soothing, low-fatigue workspace',
 
-  // Lark reaction emojis (34)
+  // Lark reaction emojis (35)
+  'emoji.OnIt': 'On it',
   'emoji.THUMBSUP': 'Thumbs Up',
   'emoji.OK': 'OK',
   'emoji.DONE': 'Done',

@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import {
+  DEFAULT_LARK_ACK_REACTION_EMOJI,
   DEFAULT_LARK_SUPERAGENT_CONFIG,
   defaultLarkGroupToolsAllowSend,
   defaultLarkGroupToolsEnabled,
   defaultLarkMentionOnProgressCard,
   defaultLarkTraceLimit,
+  normalizeLarkReactionEmoji,
   normalizeLarkSuperagentConfig,
   validateHighRiskPattern,
   type AgentRepository,
@@ -94,7 +96,30 @@ export type LarkQueuedSteerMode = SteerQueuedMode;
 export const defaultLarkQueuedSteerMode: LarkQueuedSteerMode = 'mid-turn';
 export const defaultLarkQueuedSteerFallbackToInterrupt = false;
 export const defaultLarkReactionResponseEnabled = true;
+export const defaultLarkAckReactionEnabled = true;
+export const defaultLarkAckReactionEmoji = DEFAULT_LARK_ACK_REACTION_EMOJI;
 export const defaultLarkShowQueuedCard = true;
+
+export function normalizeLarkAckReactionEmoji(
+  input: unknown,
+  fallback: string = defaultLarkAckReactionEmoji
+): string {
+  if (typeof input !== 'string') return fallback;
+  const normalized = normalizeLarkReactionEmoji(input);
+  return normalized || fallback;
+}
+
+function validateLarkAckReactionEmojiInput(input: unknown, fallback: string): string {
+  if (input === undefined) return fallback;
+  if (typeof input !== 'string') {
+    throw new LarkServiceError('INVALID_LARK_CONFIG', 'ackReactionEmoji must be a string', 400);
+  }
+  const normalized = normalizeLarkReactionEmoji(input);
+  if (normalized === undefined) {
+    throw new LarkServiceError('INVALID_LARK_CONFIG', `Unsupported ackReactionEmoji: ${input}`, 400);
+  }
+  return normalized || defaultLarkAckReactionEmoji;
+}
 
 export const larkBotsConfigKey = 'lark.bots';
 export const larkCredentialsConfigKey = 'lark.credentials';
@@ -259,8 +284,12 @@ export interface StoredLarkConfig {
   quietReply: boolean;
   /** 是否开启单人群聊免 @ 自动唤醒（默认 true）：开启后，群里只有 1 名人类成员且未 @ 任何人时免 @ 自动响应；关闭后均需 @。 */
   soloGroupAutoWake?: boolean;
-  /** 是否回应表情（默认 true）：关闭后不再处理用户入站表情事件（确认与触发），也不再给消息贴 ack 表情。 */
+  /** 是否接收并处理入站表情事件（默认 true）：关闭后不再处理用户入站表情事件（确认与触发）；与出站自动贴确认表情 `ackReactionEnabled` 相互独立。 */
   reactionResponseEnabled?: boolean;
+  /** 收到消息时是否自动贴确认表情（默认 true）：独立于入站 `reactionResponseEnabled`，关闭后不再主动给消息贴确认表情，也不影响入站表情确认与表情触发。 */
+  ackReactionEnabled?: boolean;
+  /** 收到消息时固定贴的确认表情代码（飞书 `emoji_type`，默认固定为 `'OnIt'`）。 */
+  ackReactionEmoji?: string;
   /** 是否显示排队信息卡片（默认 true）：关闭后排队阶段不发送卡片/排队数提示（含静默模式排队文本），待进入 running 时再建卡。 */
   showQueuedCard?: boolean;
   /** 过程卡片（queued / running）是否 @ 提及用户：默认 false（仅终态或需确认卡片 @），开启后过程卡片也 @。 */
@@ -331,6 +360,8 @@ export interface SaveLarkConfigInput {
   quietReply?: boolean;
   soloGroupAutoWake?: boolean;
   reactionResponseEnabled?: boolean;
+  ackReactionEnabled?: boolean;
+  ackReactionEmoji?: string;
   showQueuedCard?: boolean;
   mentionOnProgressCard?: boolean;
   queuedSteerMode?: LarkQueuedSteerMode;
@@ -393,8 +424,12 @@ export interface PublicLarkConfig {
   quietReply: boolean;
   /** 是否开启单人群聊免 @ 自动唤醒（默认 true）：开启后，群里只有 1 名人类成员且未 @ 任何人时免 @ 自动响应；关闭后均需 @。 */
   soloGroupAutoWake: boolean;
-  /** 是否回应表情（默认 true）：关闭后不再处理用户入站表情事件（确认与触发），也不再给消息贴 ack 表情。 */
+  /** 是否接收并处理入站表情事件（默认 true）：关闭后不再处理用户入站表情事件（确认与触发）；与出站自动贴确认表情 `ackReactionEnabled` 相互独立。 */
   reactionResponseEnabled: boolean;
+  /** 收到消息时是否自动贴确认表情（默认 true）：独立于入站 `reactionResponseEnabled`。 */
+  ackReactionEnabled: boolean;
+  /** 收到消息时固定贴的确认表情代码（飞书 `emoji_type`，默认固定为 `'OnIt'`）。 */
+  ackReactionEmoji: string;
   /** 是否显示排队信息卡片（默认 true）：关闭后排队阶段不发送卡片/排队数提示（含静默模式排队文本），待进入 running 时再建卡。 */
   showQueuedCard: boolean;
   /** 过程卡片（queued / running）是否 @ 提及用户：默认 false（仅终态或需确认卡片 @），开启后过程卡片也 @。 */
@@ -547,6 +582,8 @@ function normalizeStoredConfig(parsed: Partial<StoredLarkConfig>): StoredLarkCon
     quietReply: parsed.quietReply === true,
     soloGroupAutoWake: parsed.soloGroupAutoWake !== false,
     reactionResponseEnabled: parsed.reactionResponseEnabled !== false,
+    ackReactionEnabled: parsed.ackReactionEnabled !== false,
+    ackReactionEmoji: normalizeLarkAckReactionEmoji(parsed.ackReactionEmoji),
     showQueuedCard: parsed.showQueuedCard !== false,
     mentionOnProgressCard: parsed.mentionOnProgressCard === true,
     queuedSteerMode: parsed.queuedSteerMode === 'mid-turn' ? 'mid-turn' : 'interrupt',
@@ -790,6 +827,8 @@ export const publicLarkConfig = (
     quietReply: config.quietReply === true,
     soloGroupAutoWake: config.soloGroupAutoWake !== false,
     reactionResponseEnabled: config.reactionResponseEnabled !== false,
+    ackReactionEnabled: config.ackReactionEnabled !== false,
+    ackReactionEmoji: normalizeLarkAckReactionEmoji(config.ackReactionEmoji),
     showQueuedCard: config.showQueuedCard !== false,
     mentionOnProgressCard: config.mentionOnProgressCard === true,
     queuedSteerMode: config.queuedSteerMode === 'mid-turn' ? 'mid-turn' : 'interrupt',
@@ -932,6 +971,11 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
   const quietReply = input.quietReply ?? current?.quietReply ?? false;
   const soloGroupAutoWake = input.soloGroupAutoWake ?? current?.soloGroupAutoWake ?? true;
   const reactionResponseEnabled = input.reactionResponseEnabled ?? current?.reactionResponseEnabled ?? defaultLarkReactionResponseEnabled;
+  const ackReactionEnabled = input.ackReactionEnabled ?? current?.ackReactionEnabled ?? defaultLarkAckReactionEnabled;
+  const ackReactionEmoji = validateLarkAckReactionEmojiInput(
+    input.ackReactionEmoji,
+    normalizeLarkAckReactionEmoji(current?.ackReactionEmoji)
+  );
   const showQueuedCard = input.showQueuedCard ?? current?.showQueuedCard ?? defaultLarkShowQueuedCard;
   const mentionOnProgressCard = input.mentionOnProgressCard ?? current?.mentionOnProgressCard ?? defaultLarkMentionOnProgressCard;
   const queuedSteerMode: LarkQueuedSteerMode = input.queuedSteerMode === 'mid-turn' || input.queuedSteerMode === 'interrupt'
@@ -1024,6 +1068,8 @@ async function saveLarkConfigAttempt(repository: ConfigRepository | undefined, a
     quietReply,
     soloGroupAutoWake,
     reactionResponseEnabled,
+    ackReactionEnabled,
+    ackReactionEmoji,
     showQueuedCard,
     mentionOnProgressCard,
     queuedSteerMode,

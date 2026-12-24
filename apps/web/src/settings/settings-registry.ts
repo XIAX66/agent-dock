@@ -1104,10 +1104,23 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     keywords: ['机器人agent', '机器人模型', '推理强度', '思考深度', '默认agent', 'tuiliqiangdu', 'sikaoshendu', 'defaultAgentId', 'defaultModel', 'reasoningEffort', 'step 2']
   },
   {
+    id: 'lark-bot-ack-reaction',
+    kind: 'field',
+    titleBi: ['飞书机器人收到消息自动贴确认表情（默认 OnIt）', 'Lark Bot Auto-React Arrival Ack Emoji (Default OnIt)'],
+    descriptionBi: ['独立控制机器人收到消息时是否自动贴确认表情及具体飞书表情代码（默认固定 OnIt，不影响入站表情监听与触发）', 'Independently configure arrival ack reaction toggle and exact Lark emoji code (fixed OnIt by default, decoupled from inbound reactions)'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › 回复风格与过程同步', 'Lark Bots › Step 1 › Display & Reactions'],
+    category: 'lark',
+    step: 1,
+    fieldAnchor: 'lark-ack-reaction',
+    expandAdvancedGroup: 'lark-display-advanced',
+    inAdvanced: true,
+    keywords: ['确认表情', '收到消息表情', '自动贴表情', 'OnIt', '在办了', 'ack', 'ackReactionEnabled', 'ackReactionEmoji', 'querenbiaoqing', 'tiebiaoqing', 'emoji_type']
+  },
+  {
     id: 'lark-bot-reaction-confirmation',
     kind: 'field',
     titleBi: ['飞书机器人表情回应与交互确认范围（#76）', 'Lark Bot Emoji Reactions & Confirmation Scope'],
-    descriptionBi: ['配置收到消息贴表情、机器人消息/交互卡表情确认范围与文字回执（与按机器人表情触发任务区分）', 'Configure ack reactions, confirmation scope on bot messages/cards, and confirmation replies (separate from per-bot Emoji Trigger)'],
+    descriptionBi: ['配置入站表情监听总开关、机器人消息/交互卡表情确认范围与文字回执（独立于出站自动贴确认表情与按机器人表情触发任务）', 'Configure inbound reaction switch, confirmation scope on bot messages/cards, and confirmation replies (separate from outbound ack emoji & per-bot Emoji Trigger)'],
     breadcrumbBi: ['飞书机器人 › 第 1 步 › 回复风格与过程同步', 'Lark Bots › Step 1 › Display & Reactions'],
     category: 'lark',
     step: 1,
