@@ -11,6 +11,7 @@ import {
   type ConfigRepository,
   type LarkSuperagentConfig,
   type LarkSuperagentConfigInput,
+  type StartupFlagSource,
   type SteerQueuedMode
 } from '@agent-dock/agent-dock-shared';
 import { isAbsolute } from 'node:path';
@@ -434,6 +435,7 @@ export interface PublicLarkConfigCollection {
   configured: boolean;
   bots: PublicLarkConfig[];
   listeningDisabled: boolean;
+  listeningDisabledSource?: StartupFlagSource;
   groupToolsMigrationNotice?: LarkGroupToolsMigrationNotice;
 }
 
@@ -820,6 +822,7 @@ export const publicLarkConfigs = (
   runtime: {
     activeAppIds?: readonly string[];
     listeningDisabled?: boolean;
+    listeningDisabledSource?: StartupFlagSource;
     groupToolsMigrationNotice?: LarkGroupToolsMigrationNotice;
     legacyAvatarReactionConfig?: LegacyAvatarReactionConfigLike | null;
     reactionTriggerMigrationCompleted?: boolean;
@@ -840,6 +843,7 @@ export const publicLarkConfigs = (
     configured: configs.length > 0,
     bots: configs.map(config => publicLarkConfig(config, active, duplicateNames, reactionFallback)),
     listeningDisabled: runtime.listeningDisabled === true,
+    ...(runtime.listeningDisabled === true && runtime.listeningDisabledSource ? { listeningDisabledSource: runtime.listeningDisabledSource } : {}),
     ...(runtime.groupToolsMigrationNotice ? { groupToolsMigrationNotice: runtime.groupToolsMigrationNotice } : {})
   };
 };

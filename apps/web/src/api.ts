@@ -107,6 +107,7 @@ import type {
   ScheduleTargetKind,
   ScheduleTargetLarkInfo,
   ScheduleTargetSummary,
+  StartupFlagSource,
   TaskRecoveryConfig,
   TaskRecoveryConfigInput,
   TaskRecoveryDecisionSource,
@@ -254,6 +255,7 @@ export type {
   ScheduleTargetKind,
   ScheduleTargetLarkInfo,
   ScheduleTargetSummary,
+  StartupFlagSource,
   TaskRecoveryConfig,
   TaskRecoveryConfigInput,
   TaskRecoveryDecisionSource,
@@ -575,6 +577,7 @@ export type LarkConfig = {
   configured: boolean;
   bots: LarkBotConfig[];
   listeningDisabled: boolean;
+  listeningDisabledSource?: StartupFlagSource;
   groupToolsMigrationNotice?: LarkGroupToolsMigrationNotice;
 };
 export type LarkChatProjectBinding = {
@@ -957,7 +960,7 @@ export type LarkAvatarAccount = { userId: string; name: string; avatarUrl?: stri
 export type LarkAvatarRetentionStatus = { inboxMaxItems: number; inboxCleanupWarnThreshold: number; inboxCount: number; shouldWarnCleanup: boolean };
 export type LarkAvatarCleanupResult = { ok: true; deleted: number; remaining: number; keepLatest: number };
 export type LarkAvatarConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'expired';
-export type LarkAvatarStatus = { configured: boolean; connected: boolean; live?: boolean; listening: boolean; listeningDisabled?: boolean; state: 'disconnected' | 'connecting' | 'connected' | 'expired'; connectionState?: LarkAvatarConnectionState; syncLoopActive?: boolean; account?: LarkAvatarAccount; region: LarkAvatarRegion; listenChats: string[]; lastError?: string; lastSyncedAt?: string; syncIntervalSeconds: number; counts: { inbox: number; action: number; pendingDrafts: number }; retention?: LarkAvatarRetentionStatus };
+export type LarkAvatarStatus = { configured: boolean; connected: boolean; live?: boolean; listening: boolean; listeningDisabled?: boolean; listeningDisabledSource?: StartupFlagSource; state: 'disconnected' | 'connecting' | 'connected' | 'expired'; connectionState?: LarkAvatarConnectionState; syncLoopActive?: boolean; account?: LarkAvatarAccount; region: LarkAvatarRegion; listenChats: string[]; lastError?: string; lastSyncedAt?: string; syncIntervalSeconds: number; counts: { inbox: number; action: number; pendingDrafts: number }; retention?: LarkAvatarRetentionStatus };
 export type LarkAvatarReactionRoute = 'ask' | 'main' | 'independent';
 export type LarkAvatarReactionTargetScope = 'all_messages' | 'own_bot_messages';
 export type LarkAvatarReactionMultiBotMode = 'ask' | 'first';
@@ -1009,7 +1012,7 @@ export type LarkAvatarReactionBotCoverage = {
   chats?: Array<{ chatId: string; name?: string }>;
   chatListError?: string;
 };
-export type LarkAvatarReactionSourceStatus = { botConfigured: boolean; botEnabled: number; botAppIds: string[]; listenerActive: boolean; activeAppIds: string[]; listenerDisabled: boolean; boundBotAppIds?: string[]; bindingState?: LarkAvatarReactionBindingState; bots?: LarkAvatarReactionBotCoverage[]; uncoveredListenChats?: Array<{ chatId: string; name?: string }> };
+export type LarkAvatarReactionSourceStatus = { botConfigured: boolean; botEnabled: number; botAppIds: string[]; listenerActive: boolean; activeAppIds: string[]; listenerDisabled: boolean; listenerDisabledSource?: StartupFlagSource; boundBotAppIds?: string[]; bindingState?: LarkAvatarReactionBindingState; bots?: LarkAvatarReactionBotCoverage[]; uncoveredListenChats?: Array<{ chatId: string; name?: string }> };
 export type LarkAvatarReactionDiagnostics = {
   lastEvent?: LarkAvatarReactionDiagnosticEvent;
   recentEvents?: LarkAvatarReactionDiagnosticEvent[];
@@ -1153,7 +1156,7 @@ export type SelfUpdateStatus = {
 };
 export type ShareLinkKind = 'hostname' | 'lan-v4' | 'lan-v6' | 'public';
 export type ShareLinkUrl = { kind: ShareLinkKind; label: string; url: string };
-export type ShareLinkResult = { sessionId?: string; expiresAt: number; urls: ShareLinkUrl[]; publicUrl?: string; publicUrlSource?: 'env' | 'config'; lanEnabled: boolean };
+export type ShareLinkResult = { sessionId?: string; expiresAt: number; urls: ShareLinkUrl[]; publicUrl?: string; publicUrlSource?: 'env' | 'config'; lanEnabled: boolean; localOnlySource?: StartupFlagSource };
 export type ShareSettings = { publicUrl?: string; publicUrlSource?: 'env' | 'config'; envLocked: boolean };
 export type SideChatTargetMode = 'follow_current' | 'custom_agent';
 export type SideChatOpenMode = 'side_pane' | 'switch_session';

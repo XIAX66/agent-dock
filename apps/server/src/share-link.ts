@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { NetworkInterfaceInfo } from 'node:os';
-import { RuntimeError, type ConfigRepository } from '@agent-dock/agent-dock-shared';
+import { RuntimeError, type ConfigRepository, type StartupFlagSource } from '@agent-dock/agent-dock-shared';
 import { accessUrls } from './access-urls.js';
 import { defaultMasterTokenTtlMs, issueMasterToken } from './web-access.js';
 
@@ -38,6 +38,8 @@ export interface ShareLinkResult {
   publicUrlSource?: 'env' | 'config';
   /** 服务只绑了回环：桌面端需要先开启局域网访问，局域网候选才会出现。 */
   lanEnabled: boolean;
+  /** 仅本机回环限制的触发来源（cli / env / both）；由 --host 127.0.0.1 等触发时为 undefined。 */
+  localOnlySource?: StartupFlagSource;
 }
 
 export interface ShareSettings {
@@ -55,6 +57,8 @@ export interface ShareLinkServiceOptions {
   masterTokenTtlMs?: number;
   config?: ConfigRepository;
   env?: NodeJS.ProcessEnv;
+  /** 仅本机回环限制的触发来源（cli / env / both），未显式传入时自动识别 AGENTDOCK_LOCAL_ONLY=true。 */
+  localOnlySource?: StartupFlagSource;
   /** 便于单测注入。 */
   interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
   hostname?: string;
@@ -96,6 +100,11 @@ export class ShareLinkService {
 
   get lanEnabled(): boolean {
     return bindsLan(this.options.host);
+  }
+
+  get localOnlySource(): StartupFlagSource | undefined {
+    if (this.lanEnabled) return undefined;
+    return this.options.localOnlySource ?? (this.options.env?.AGENTDOCK_LOCAL_ONLY === 'true' ? 'env' : undefined);
   }
 
   private async storedPublicUrl(): Promise<{ url: string; source: 'env' | 'config' } | undefined> {
@@ -150,12 +159,14 @@ export class ShareLinkService {
     const publicUrl = await this.storedPublicUrl();
     if (publicUrl) urls.push({ kind: 'public', label: labels.public, url: `${publicUrl.url}${suffix}` });
 
+    const localOnlySource = this.localOnlySource;
     return {
       ...(sessionId ? { sessionId } : {}),
       expiresAt: this.now() + (this.options.masterTokenTtlMs ?? defaultMasterTokenTtlMs),
       urls,
       ...(publicUrl ? { publicUrl: publicUrl.url, publicUrlSource: publicUrl.source } : {}),
-      lanEnabled: this.lanEnabled
+      lanEnabled: this.lanEnabled,
+      ...(localOnlySource ? { localOnlySource } : {})
     };
   }
 }

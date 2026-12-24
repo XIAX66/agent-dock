@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
-import { resolveLarkReactionTriggerEmojis } from '@agent-dock/agent-dock-shared';
+import { formatLarkListeningDisabledCliLabel, isStartupFlagSource, resolveLarkReactionTriggerEmojis } from '@agent-dock/agent-dock-shared';
 import { callDaemon, DaemonCallError, requireDaemon } from '../session-cli.js';
 import {
   LarkAvatarCardError,
@@ -599,8 +599,9 @@ function parseNonNegInt(raw: string, flag: string): number {
 export function formatLarkAvatarStatus(status: Record<string, unknown>): string {
   const account = status.account as Record<string, unknown> | undefined;
   const retention = status.retention as Record<string, unknown> | undefined;
+  const disabledSource = isStartupFlagSource(status.listeningDisabledSource) ? status.listeningDisabledSource : undefined;
   const liveLabel = status.listeningDisabled === true && status.live !== true && status.connected !== true
-    ? '已禁听 (--no-lark-listen)'
+    ? formatLarkListeningDisabledCliLabel(disabledSource)
     : status.connected === true
       ? '在线'
       : status.state === 'expired' || status.connectionState === 'expired'

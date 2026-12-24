@@ -1,4 +1,4 @@
-import { createElement } from 'react';
+import { createElement, type ReactNode } from 'react';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -155,13 +155,17 @@ const mockAvatarConfig: LarkAvatarConfigRecord = {
   }
 };
 
+let activeMockLarkConfig: LarkConfig = mockLarkConfig;
+let activeMockListenerDisabled = false;
+let activeMockListenerDisabledSource: LarkConfig['listeningDisabledSource'];
+
 vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>();
   return {
     ...actual,
     useQuery: (options: { queryKey: unknown[] }) => {
       const key = options.queryKey[0];
-      if (key === 'lark-config') return { data: mockLarkConfig, isLoading: false, isPending: false, isError: false, error: null };
+      if (key === 'lark-config') return { data: activeMockLarkConfig, isLoading: false, isPending: false, isError: false, error: null };
       if (key === 'lark-avatar-config') return { data: mockAvatarConfig, isLoading: false, isPending: false, isError: false, error: null };
       if (key === 'lark-avatar-reaction-diagnostics') {
         return {
@@ -173,9 +177,10 @@ vi.mock('@tanstack/react-query', async importOriginal => {
               botConfigured: true,
               botEnabled: 1,
               botAppIds: ['cli_sync_ui'],
-              listenerActive: true,
-              activeAppIds: ['cli_sync_ui'],
-              listenerDisabled: false,
+              listenerActive: !activeMockListenerDisabled,
+              activeAppIds: activeMockListenerDisabled ? [] : ['cli_sync_ui'],
+              listenerDisabled: activeMockListenerDisabled,
+              ...(activeMockListenerDisabledSource ? { listenerDisabledSource: activeMockListenerDisabledSource } : {}),
               boundBotAppIds: ['cli_sync_ui'],
               bindingState: 'bound_ready',
               bots: [
@@ -231,13 +236,17 @@ vi.mock('./DeferredMount', () => ({
 }));
 
 import { applySyncedBotProfileResult, LarkConfigPanel } from './LarkConfigPanel';
-import { buildLarkBotReactionTriggerPayload, buildLarkReactionTriggerSavePayload } from './LarkReactionTriggerPanel';
+import { LarkListenerPipelinePanel } from './LarkListenerPipelinePanel';
+import { buildLarkBotReactionTriggerPayload, buildLarkReactionTriggerSavePayload, LarkReactionTriggerPanel } from './LarkReactionTriggerPanel';
 
 const agents: Agent[] = [
   { id: 'codex', name: 'Codex', command: 'codex', args: [], protocol: 'acp', cwd: '/tmp', env: {}, permissionMode: 'ask', timeout: 600, capabilities: { pause: false, resume: true }, builtin: true, version: 'test' }
 ];
 
 afterEach(() => {
+  activeMockLarkConfig = mockLarkConfig;
+  activeMockListenerDisabled = false;
+  activeMockListenerDisabledSource = undefined;
   vi.unstubAllGlobals();
 });
 
@@ -581,5 +590,81 @@ describe('LarkConfigPanel profile sync UI', () => {
     const hits = searchSettingsItems('groupMainReplyMode');
     expect(hits.some(item => item.id === 'lark-bot-group-main-reply-mode' && item.step === 2 && item.fieldAnchor === 'group-main-reply-mode')).toBe(true);
     expect(searchSettingsItems('自动新建话题').some(item => item.id === 'lark-bot-group-main-reply-mode')).toBe(true);
+  });
+
+  it('renders accurate env / cli / both / fallback listening-disabled copy across LarkConfigPanel, LarkListenerPipelinePanel, and LarkReactionTriggerPanel in zh-CN & en-US (#173)', () => {
+    vi.stubGlobal('document', { body: {} });
+    const sources: Array<LarkConfig['listeningDisabledSource']> = ['env', 'cli', 'both', undefined];
+
+    for (const source of sources) {
+      const disabledConfig: LarkConfig = {
+        ...mockLarkConfig,
+        listeningDisabled: true,
+        ...(source ? { listeningDisabledSource: source } : {})
+      };
+      activeMockLarkConfig = disabledConfig;
+      activeMockListenerDisabled = true;
+      activeMockListenerDisabledSource = source;
+
+      for (const locale of ['zh-CN', 'en-US'] as const) {
+        const queryClient = new QueryClient();
+        const wrap = (node: ReactNode) =>
+          renderToStaticMarkup(
+            <QueryClientProvider client={queryClient}>
+              <I18nProvider locale={locale}>
+                <TooltipProvider>
+                  <SettingsDeepLinkProvider activeCategory="lark" deepLink={null} navigateDeep={() => undefined}>
+                    {node}
+                  </SettingsDeepLinkProvider>
+                </TooltipProvider>
+              </I18nProvider>
+            </QueryClientProvider>
+          );
+
+        const configHtml = wrap(<LarkConfigPanel agents={agents} onClose={() => undefined} embedded/>);
+        const pipelineHtml = wrap(
+          <LarkListenerPipelinePanel
+            larkConfig={disabledConfig}
+            embedded
+            onOpenBot={() => undefined}
+            onOpenReactionTrigger={() => undefined}
+          />
+        );
+        const triggerHtml = wrap(
+          <LarkReactionTriggerPanel
+            larkConfig={disabledConfig}
+            embedded
+            onClose={() => undefined}
+            onOpenBot={() => undefined}
+          />
+        );
+
+        for (const html of [configHtml, pipelineHtml, triggerHtml]) {
+          expect(html).not.toContain('<select');
+          if (source === 'env') {
+            expect(html).toContain('AGENTDOCK_DISABLE_LARK_LISTENER=true');
+            expect(html).not.toContain('--no-lark-listen');
+          } else if (source === 'cli') {
+            expect(html).toContain('--no-lark-listen');
+            expect(html).not.toContain('AGENTDOCK_DISABLE_LARK_LISTENER');
+          } else {
+            expect(html).toContain('--no-lark-listen');
+            expect(html).toContain('AGENTDOCK_DISABLE_LARK_LISTENER=true');
+          }
+        }
+
+        if (locale === 'en-US') {
+          const bannerStart = pipelineHtml.indexOf('data-testid="lark-listener-disabled-banner"');
+          expect(bannerStart).toBeGreaterThan(-1);
+          const bannerEnd = pipelineHtml.indexOf('</div>', bannerStart + 40);
+          expect(pipelineHtml.slice(bannerStart, bannerEnd)).not.toMatch(/[\u4e00-\u9fff]/);
+
+          const warnStart = triggerHtml.indexOf('data-testid="lark-reaction-bot-warning"');
+          expect(warnStart).toBeGreaterThan(-1);
+          const warnEnd = triggerHtml.indexOf('</div>', warnStart + 40);
+          expect(triggerHtml.slice(warnStart, warnEnd)).not.toMatch(/[\u4e00-\u9fff]/);
+        }
+      }
+    }
   });
 });

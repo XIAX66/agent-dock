@@ -4,11 +4,13 @@ import {
   BUILTIN_ASK_USER_QUESTION_PLUGIN_ID,
   cleanChatName,
   defaultOutputPluginRegistry,
+  formatLarkListeningDisabledError,
   normalizeOutputPluginId,
   validateHighRiskPattern,
   type AgentRepository,
   type ChannelMappingRepository,
-  type ConfigRepository
+  type ConfigRepository,
+  type StartupFlagSource
 } from '@agent-dock/agent-dock-shared';
 import type { AgentDockRuntime } from '@agent-dock/agent-dock-runtime';
 import {
@@ -220,6 +222,7 @@ export interface LarkRoutesOptions {
   listener?: LarkListenerPool;
   runtime?: AgentDockRuntime;
   listeningDisabled?: boolean;
+  listeningDisabledSource?: StartupFlagSource;
   agentTools?: LarkAgentToolsService;
   registerApp?: typeof larkRegisterApp;
   registrationTimeoutMs?: number;
@@ -452,6 +455,9 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
         })
       : undefined);
   const listeningDisabled = options.listeningDisabled === true;
+  const listeningDisabledSource: StartupFlagSource | undefined = listeningDisabled
+    ? (options.listeningDisabledSource ?? (env.AGENTDOCK_DISABLE_LARK_LISTENER === 'true' ? 'env' : undefined))
+    : undefined;
   const resolvedOutputPlugins = options.outputPlugins ?? options.askUserQuestion?.outputPlugins;
   const resolvedPluginRegistry = resolvedOutputPlugins?.registry ?? defaultOutputPluginRegistry;
   const resolvedPluginAdapters = options.larkPluginAdapters ?? defaultLarkOutputPluginAdapterRegistry;
@@ -1219,6 +1225,7 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       listenerActive: listener.listening,
       activeAppIds,
       listenerDisabled: listeningDisabled,
+      ...(listeningDisabledSource ? { listenerDisabledSource: listeningDisabledSource } : {}),
       boundBotAppIds,
       bindingState,
       bots
@@ -1810,12 +1817,20 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
   ) => publicLarkConfigs(configs, {
     activeAppIds: listener.activeAppIds,
     listeningDisabled,
+    ...(listeningDisabledSource ? { listeningDisabledSource } : {}),
     ...(extras.includeGroupToolsNotice ? { groupToolsMigrationNotice: await readLarkGroupToolsMigrationNotice(options.config) } : {}),
     legacyAvatarReactionConfig: legacyAvatarReactionConfig(),
     reactionTriggerMigrationCompleted: await isReactionTriggerMigrationCompleted()
   });
 
-  app.get('/api/lark/status', async () => ({ ...larkConfigurationStatus(env, await storedBot()), configuredBots: (await readLarkConfigs(options.config)).length, listening: listener.listening, activeAppIds: listener.activeAppIds, listeningDisabled }));
+  app.get('/api/lark/status', async () => ({
+    ...larkConfigurationStatus(env, await storedBot()),
+    configuredBots: (await readLarkConfigs(options.config)).length,
+    listening: listener.listening,
+    activeAppIds: listener.activeAppIds,
+    listeningDisabled,
+    ...(listeningDisabledSource ? { listeningDisabledSource } : {})
+  }));
   app.get('/api/lark/config', async () => buildPublicLarkConfigs(await readLarkConfigs(options.config), { includeGroupToolsNotice: true }));
 
   /** 机器人维度表情触发配置保存入口（Issue #159）：只更新指定机器人，不影响其他机器人。 */
@@ -1875,7 +1890,7 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
     const appId = request.params.appId?.trim();
     if (!appId) throw new LarkServiceError('INVALID_LARK_CONFIG', 'appId is required', 400);
     if (listeningDisabled) {
-      throw new LarkServiceError('LARK_LISTENING_DISABLED', '当前实例启用了 AGENTDOCK_DISABLE_LARK_LISTENER，无法恢复机器人监听', 409);
+      throw new LarkServiceError('LARK_LISTENING_DISABLED', formatLarkListeningDisabledError('bot_recover', listeningDisabledSource), 409);
     }
     const existing = await readLarkConfig(options.config, appId);
     if (!existing) throw new LarkServiceError('LARK_BOT_NOT_FOUND', `Unknown Lark bot: ${appId}`, 404);
@@ -1956,7 +1971,7 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
         if (!options.service) service = undefined;
         return {
           botInfo: info,
-          config: publicLarkConfigs(saved, { activeAppIds: listener.activeAppIds, listeningDisabled })
+          config: publicLarkConfigs(saved, { activeAppIds: listener.activeAppIds, listeningDisabled, ...(listeningDisabledSource ? { listeningDisabledSource } : {}) })
         };
       }
       const configs = await readLarkConfigs(options.config);
@@ -1985,7 +2000,7 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       return {
         synced,
         failed,
-        config: publicLarkConfigs(latest, { activeAppIds: listener.activeAppIds, listeningDisabled })
+        config: publicLarkConfigs(latest, { activeAppIds: listener.activeAppIds, listeningDisabled, ...(listeningDisabledSource ? { listeningDisabledSource } : {}) })
       };
     } catch (error) {
       if (error instanceof LarkServiceError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } });
@@ -2060,7 +2075,7 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
         warning = '机器人凭证已保存，名称暂时无法读取。可稍后在设置中继续配置。';
       }
       if (!listeningDisabled) await syncListeners(saved);
-      send('success', { appId, appName, warning, config: publicLarkConfigs(saved, { activeAppIds: listener.activeAppIds, listeningDisabled }) });
+      send('success', { appId, appName, warning, config: publicLarkConfigs(saved, { activeAppIds: listener.activeAppIds, listeningDisabled, ...(listeningDisabledSource ? { listeningDisabledSource } : {}) }) });
     } catch (error) {
       const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
       const expired = code === 'expired_token' || (controller.signal.reason as Error)?.message === 'REGISTRATION_TIMEOUT';

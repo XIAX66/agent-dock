@@ -1,4 +1,4 @@
-import type { Locale } from '@agent-dock/agent-dock-shared';
+import { formatLarkListeningDisabledCopy, type Locale } from '@agent-dock/agent-dock-shared';
 import type { LarkAvatarReactionSourceStatus } from './api';
 import { bi, getCurrentLocale } from './i18n';
 
@@ -112,11 +112,7 @@ export function reactionSourceStatus(
       ok: false,
       tone: 'error',
       label: bi('机器人事件监听已关闭', 'Bot event listener disabled', locale),
-      detail: bi(
-        '当前实例设置了 AGENTDOCK_DISABLE_LARK_LISTENER=true，reaction 事件不会到达',
-        'AGENTDOCK_DISABLE_LARK_LISTENER=true is set on this instance; reaction events will not arrive',
-        locale
-      )
+      detail: formatLarkListeningDisabledCopy(source.listenerDisabledSource, locale).reactionSourceDetail
     };
   }
   if (!source.botConfigured || source.bindingState === 'no_bot') {

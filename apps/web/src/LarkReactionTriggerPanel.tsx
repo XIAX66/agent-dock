@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Switch } from 'antd';
+import { formatLarkListeningDisabledCopy } from '@agent-dock/agent-dock-shared';
 import {
   Bot,
   CheckCircle2,
@@ -663,10 +664,7 @@ export function LarkReactionTriggerPanel({
                         }
                         description={
                           larkConfig?.listeningDisabled
-                            ? L(
-                                '当前实例通过启动参数禁用了机器人事件监听，所有入站表情事件暂不接收；可在监听链路面板查看详情。',
-                                'Bot listening is disabled on this instance via startup flag; inbound reaction events are paused.'
-                              )
+                            ? formatLarkListeningDisabledCopy(larkConfig.listeningDisabledSource, locale).reactionTriggerBannerDescription
                             : L(
                                 '请先恢复本机器人的 WS 长连接与「表情回应」开关，否则入站表情事件无法到达。',
                                 'Restore this bot\'s WebSocket listener and Emoji Reactions switch so inbound reaction events can arrive.'

@@ -46,6 +46,27 @@ describe('reaction diagnostics labels', () => {
     expect(reactionSourceStatus({
       botConfigured: true, botEnabled: 1, botAppIds: ['cli_a'], listenerActive: false, activeAppIds: [], listenerDisabled: true
     })).toMatchObject({ ok: false, label: '机器人事件监听已关闭' });
+
+    // Source-accurate listener disabled diagnostics across env, cli, both, and fallback in zh-CN & en-US (#173)
+    const baseDisabled = { botConfigured: true, botEnabled: 1, botAppIds: ['cli_a'], listenerActive: false, activeAppIds: [], listenerDisabled: true };
+    const envZh = reactionSourceStatus({ ...baseDisabled, listenerDisabledSource: 'env' }, 'zh-CN');
+    expect(envZh.detail).toContain('AGENTDOCK_DISABLE_LARK_LISTENER=true');
+    expect(envZh.detail).not.toContain('--no-lark-listen');
+    const cliZh = reactionSourceStatus({ ...baseDisabled, listenerDisabledSource: 'cli' }, 'zh-CN');
+    expect(cliZh.detail).toContain('--no-lark-listen');
+    expect(cliZh.detail).not.toContain('AGENTDOCK_DISABLE_LARK_LISTENER');
+    const bothZh = reactionSourceStatus({ ...baseDisabled, listenerDisabledSource: 'both' }, 'zh-CN');
+    expect(bothZh.detail).toContain('--no-lark-listen');
+    expect(bothZh.detail).toContain('AGENTDOCK_DISABLE_LARK_LISTENER=true');
+    const fallbackZh = reactionSourceStatus(baseDisabled, 'zh-CN');
+    expect(fallbackZh.detail).toContain('--no-lark-listen');
+    expect(fallbackZh.detail).toContain('AGENTDOCK_DISABLE_LARK_LISTENER=true');
+
+    for (const source of ['env', 'cli', 'both', undefined] as const) {
+      const en = reactionSourceStatus({ ...baseDisabled, ...(source ? { listenerDisabledSource: source } : {}) }, 'en-US');
+      expect(en.label).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(en.detail).not.toMatch(/[\u4e00-\u9fff]/);
+    }
     expect(reactionSourceStatus({
       botConfigured: false, botEnabled: 0, botAppIds: [], listenerActive: false, activeAppIds: [], listenerDisabled: false
     })).toMatchObject({ ok: false, label: '还没有配置飞书机器人' });

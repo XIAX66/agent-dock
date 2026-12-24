@@ -3114,7 +3114,59 @@ describe('Lark avatar service', () => {
           syncLoopActive: false
         });
         expect(() => disabledSvc.setListening(true)).toThrow(/--no-lark-listen/);
+        expect(() => disabledSvc.setListening(true)).toThrow(/AGENTDOCK_DISABLE_LARK_LISTENER=true/);
         expect(() => disabledSvc.reconnect()).toThrow(/--no-lark-listen/);
+        expect(() => disabledSvc.reconnect()).toThrow(/AGENTDOCK_DISABLE_LARK_LISTENER=true/);
+        await expect(disabledSvc.pollNow()).rejects.toThrow(/--no-lark-listen/);
+        await expect(disabledSvc.pollNow()).rejects.toThrow(/AGENTDOCK_DISABLE_LARK_LISTENER=true/);
+
+        const envDisabledSvc = new LarkAvatarService({
+          databaseUrl: ':memory:',
+          runtime: fakeRuntime().runtime,
+          store: await seedConnectedStore({ listening: true, state: 'connected' }),
+          watchdogIntervalMs: 1_000,
+          listeningDisabled: true,
+          listeningDisabledSource: 'env',
+          clientFactory: vi.fn(() => createTrackedClient().client)
+        });
+        const cliDisabledSvc = new LarkAvatarService({
+          databaseUrl: ':memory:',
+          runtime: fakeRuntime().runtime,
+          store: await seedConnectedStore({ listening: true, state: 'connected' }),
+          watchdogIntervalMs: 1_000,
+          listeningDisabled: true,
+          listeningDisabledSource: 'cli',
+          clientFactory: vi.fn(() => createTrackedClient().client)
+        });
+        const bothDisabledSvc = new LarkAvatarService({
+          databaseUrl: ':memory:',
+          runtime: fakeRuntime().runtime,
+          store: await seedConnectedStore({ listening: true, state: 'connected' }),
+          watchdogIntervalMs: 1_000,
+          listeningDisabled: true,
+          listeningDisabledSource: 'both',
+          clientFactory: vi.fn(() => createTrackedClient().client)
+        });
+        services.push(envDisabledSvc, cliDisabledSvc, bothDisabledSvc);
+
+        expect(envDisabledSvc.status()).toMatchObject({ listeningDisabled: true, listeningDisabledSource: 'env' });
+        expect(() => envDisabledSvc.setListening(true)).toThrow(/AGENTDOCK_DISABLE_LARK_LISTENER=true/);
+        expect(() => envDisabledSvc.setListening(true)).not.toThrow(/--no-lark-listen/);
+        expect(() => envDisabledSvc.reconnect()).toThrow(/AGENTDOCK_DISABLE_LARK_LISTENER=true/);
+        expect(() => envDisabledSvc.reconnect()).not.toThrow(/--no-lark-listen/);
+        await expect(envDisabledSvc.pollNow()).rejects.toThrow(/AGENTDOCK_DISABLE_LARK_LISTENER=true/);
+        await expect(envDisabledSvc.pollNow()).rejects.not.toThrow(/--no-lark-listen/);
+
+        expect(cliDisabledSvc.status()).toMatchObject({ listeningDisabled: true, listeningDisabledSource: 'cli' });
+        expect(() => cliDisabledSvc.setListening(true)).toThrow(/--no-lark-listen/);
+        expect(() => cliDisabledSvc.setListening(true)).not.toThrow(/AGENTDOCK_DISABLE_LARK_LISTENER/);
+        expect(() => cliDisabledSvc.reconnect()).toThrow(/--no-lark-listen/);
+        await expect(cliDisabledSvc.pollNow()).rejects.toThrow(/--no-lark-listen/);
+
+        expect(bothDisabledSvc.status()).toMatchObject({ listeningDisabled: true, listeningDisabledSource: 'both' });
+        expect(() => bothDisabledSvc.setListening(true)).toThrow(/--no-lark-listen.*AGENTDOCK_DISABLE_LARK_LISTENER=true/);
+        expect(() => bothDisabledSvc.reconnect()).toThrow(/--no-lark-listen.*AGENTDOCK_DISABLE_LARK_LISTENER=true/);
+        await expect(bothDisabledSvc.pollNow()).rejects.toThrow(/--no-lark-listen.*AGENTDOCK_DISABLE_LARK_LISTENER=true/);
 
         await vi.advanceTimersByTimeAsync(5_000);
         expect(pausedFactory).not.toHaveBeenCalled();
