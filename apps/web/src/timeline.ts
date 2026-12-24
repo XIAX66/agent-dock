@@ -1,7 +1,7 @@
 import type { DockEvent, Task } from './api';
 import { bi, getCurrentLocale } from './i18n';
 import { busyStates } from './session-states';
-import { agentWarningPrefix, isAgentStreamErrorText, isCarriedOverToolCall, isTurnActivity, isTurnStatusFailure, pickFinalAssistantEntry, stripAgentStreamErrorSuffix, type Locale } from '@agent-dock/agent-dock-shared';
+import { agentWarningPrefix, isAgentStreamErrorText, isCarriedOverToolCall, isTurnActivity, isTurnStatusFailure, pickFinalAssistantEntry, stripAgentStreamErrorSuffix, summarizeHerderBlockedPrompt, type Locale } from '@agent-dock/agent-dock-shared';
 
 /** 表情触发的轮次（飞书 reaction；也用于兼容历史静默触发记录）：没有用户气泡。 */
 export const EMOJI_TRIGGER_ORIGIN = 'emoji';
@@ -388,6 +388,41 @@ function applyTimelineEvent(state: TimelineBuildState, event: DockEvent, showRaw
   const { timeline, toolIndexes, seenWarnings } = state;
   if (event.type === 'status') {
     if (isTurnStatusFailure(event)) state.breakAssistantTextMerge = true;
+    if (event.data?.state === 'tool_failure_loop') {
+      const consecutiveCount = typeof event.data.consecutiveCount === 'number' ? event.data.consecutiveCount : 0;
+      const failureKind = event.data.failureKind === 'tool_not_found' ? 'tool_not_found' : 'repeated_failure';
+      const sampleError = typeof event.data.sampleError === 'string' ? event.data.sampleError : '';
+      const toolName = typeof event.data.toolName === 'string' ? event.data.toolName : undefined;
+      if (consecutiveCount > 0) {
+        let existingIdx = -1;
+        for (let idx = timeline.length - 1; idx >= 0; idx -= 1) {
+          const item = timeline[idx]!;
+          if (item.type === 'text' && item.data.role === 'user') break;
+          if (item.type === 'warning' && item.data.warningKind === 'tool_loop') {
+            existingIdx = idx;
+            break;
+          }
+        }
+        const warningEvent: TimelineEvent = {
+          ...event,
+          type: 'warning',
+          data: {
+            ...event.data,
+            warningKind: 'tool_loop',
+            failureKind,
+            consecutiveCount,
+            sampleError,
+            ...(toolName ? { toolName } : {})
+          }
+        };
+        if (existingIdx >= 0) {
+          timeline[existingIdx] = warningEvent;
+          renderSignatureCache.delete(warningEvent);
+        } else {
+          timeline.push(warningEvent);
+        }
+      }
+    }
     return;
   }
   if (event.type === 'task' || event.type === 'completed') return;
@@ -929,10 +964,43 @@ export function buildTimelineSections(timeline: TimelineEvent[], tasks: Task[] =
         }
       }
     }
-    // 防御过滤空/纯空白思考块（兼容直接调用 buildTimelineSections 的场景）。
-    const cleanTurn = normalizedTurn.filter(event =>
-      event.type !== 'thinking' || (typeof event.data.text === 'string' && event.data.text.trim().length > 0)
-    );
+    // 防御过滤空/纯空白思考块（兼容直接调用 buildTimelineSections 的场景），
+    // 并收敛同一轮内重复产生的同类已结束 herder_blocked 提示（例如历史会话里连续出现两条同版本的
+    // 「已跳过版本更新 · v19.8.6」与「已在实时终端完成处理 · v19.8.6」），优先保留显式 semantic 决议。
+    const settledHerderKeys = new Map<string, number>();
+    const cleanTurn: TimelineEvent[] = [];
+    for (const event of normalizedTurn) {
+      if (event.type === 'thinking' && (typeof event.data.text !== 'string' || event.data.text.trim().length === 0)) {
+        continue;
+      }
+      if (event.type === 'permission_request' && event.data.source === 'herder_blocked' && event.data.status !== 'pending') {
+        const summary = summarizeHerderBlockedPrompt({
+          title: typeof event.data.title === 'string' ? event.data.title : undefined,
+          preview: typeof event.data.preview === 'string' ? event.data.preview : undefined
+        });
+        const detailKey = summary.kind === 'trust_folder'
+          ? (summary.folderPath ?? '')
+          : summary.kind === 'cli_update'
+            ? (summary.versionHint ?? '')
+            : summary.kind === 'confirm'
+              ? (summary.confirmDetail ?? '')
+              : (typeof event.data.title === 'string' ? event.data.title.trim().toLowerCase() : '');
+        const dedupeKey = `${summary.kind}:${detailKey}`;
+        const prevIdx = settledHerderKeys.get(dedupeKey);
+        if (prevIdx !== undefined) {
+          const prevEvent = cleanTurn[prevIdx]!;
+          const prevVia = typeof prevEvent.data.resolvedVia === 'string' ? prevEvent.data.resolvedVia : '';
+          const nextVia = typeof event.data.resolvedVia === 'string' ? event.data.resolvedVia : '';
+          // Keep explicit semantic resolution over passive terminal fallback; otherwise keep latest status.
+          if (prevVia !== 'semantic' || nextVia === 'semantic') {
+            cleanTurn[prevIdx] = event;
+          }
+          continue;
+        }
+        settledHerderKeys.set(dedupeKey, cleanTurn.length);
+      }
+      cleanTurn.push(event);
+    }
     // 终态规则与 runtime、飞书卡片共用同一实现（packages/shared/src/turn-outcome.ts）：
     // 最终输出标记仍由 pickFinalAssistantEntry 决定（用于区分最终输出与交互卡片归属）。
     // 与它相邻的思考 / 工具 / 终端，以及本轮中间的进度叙述，都收进同一个过程块；

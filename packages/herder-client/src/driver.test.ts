@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_HERDR_ENGINE_SETTINGS, extractTrailingAskUserQuestion, type AgentConfig } from '@agent-dock/agent-dock-shared';
-import { detectPaneShellBlockedReason, HerdrAgentDriver, type HerdrDriverEvent } from './driver.js';
+import { detectPaneShellBlockedReason, HerdrAgentDriver, userTurnMatchesPrompt, type HerdrDriverEvent } from './driver.js';
 import { MockHerdrServer } from './mock-server.js';
 
 function makeAgent(id: string, overrides: Partial<AgentConfig> = {}): AgentConfig {
@@ -1022,6 +1022,67 @@ describe('detectPaneShellBlockedReason', () => {
     ].join('\n');
     expect(detectPaneShellBlockedReason(screen)).toBeUndefined();
   });
+
+  it('ignores passive OMP startup Update Available banners, active OMP spinners, and stale scrollback above completed turns', () => {
+    const ompPassiveBanner = [
+      'Tip: Press ⌃R to search your prompt history and reuse a past message',
+      ' What\'s New',
+      ' Updated to v19.8.6 · 34 changes across 3 releases',
+      ' 6 added · 4 changed · 1 removed · 23 fixed · +16 earlier releases · Use /changelog full for history.',
+      ' Update Available',
+      ' New version 19.8.14 is available. Run: omp update',
+      ' π > ⬢ Coze-2.2-Turbo (Max) > 📁 ~/workspace/agent-dock > ⑂ main ?1 ▶─2%──┃──1M─',
+      '╰─                                                                 ⇧⇥ to change thinking effort'
+    ].join('\n');
+    expect(detectPaneShellBlockedReason(ompPassiveBanner)).toBeUndefined();
+
+    const ompWorkingScreen = [
+      ' Update Available',
+      ' New version 19.8.14 is available. Run: omp update',
+      ' hello',
+      '  ⎋ Working…',
+      ' ⠋ 0s > ⬢ Coze-2.2-Turbo (Max) > 📁 ~/workspace/agent-dock'
+    ].join('\n');
+    expect(detectPaneShellBlockedReason(ompWorkingScreen)).toBeUndefined();
+
+    const ompReadingSkillSpinner = [
+      ' Update Available',
+      ' New version 19.8.14 is available. Run: omp update',
+      ' ◔ Reading self-update skill',
+      ' ⠇ 7s ● Coze-2.2-Turbo (Max) ~/workspace/agent-dock'
+    ].join('\n');
+    expect(detectPaneShellBlockedReason(ompReadingSkillSpinner)).toBeUndefined();
+
+    const ompStaleAfterTurn = [
+      ' Update Available',
+      ' New version 19.8.14 is available. Run: omp update',
+      ' Hello. What would you like to work on in AgentDock?',
+      ' ⏱ 4.8s · 23K tok this turn',
+      ' π > ⬢ Coze-2.2-Turbo (Max) > 📁 ~/workspace/agent-dock'
+    ].join('\n');
+    expect(detectPaneShellBlockedReason(ompStaleAfterTurn)).toBeUndefined();
+
+    // Real interactive update modal must STILL be detected
+    const realCodexUpdateModal = [
+      '✨ Update available! 0.117.0 -> 0.118.0',
+      '› 1. Update now',
+      '  2. Skip',
+      '  3. Skip until next version'
+    ].join('\n');
+    expect(detectPaneShellBlockedReason(realCodexUpdateModal)).toBe('CLI update prompt');
+  });
+});
+
+describe('userTurnMatchesPrompt', () => {
+  it('matches exact and prefixed prompts while rejecting foreign or short-substring mismatches', () => {
+    expect(userTurnMatchesPrompt('更新下你自己', '更新下你自己')).toBe(true);
+    expect(userTurnMatchesPrompt('<system-reminder>cwd</system-reminder>\n更新下你自己', '更新下你自己')).toBe(true);
+    expect(userTurnMatchesPrompt('System prompt header\n\nhello', 'hello', 'System prompt header\n\nhello')).toBe(true);
+    expect(userTurnMatchesPrompt('hi>', '更新下你自己')).toBe(false);
+    expect(userTurnMatchesPrompt('hello', '更新下你自己')).toBe(false);
+    expect(userTurnMatchesPrompt('hi>', 'hi')).toBe(false);
+    expect(userTurnMatchesPrompt('hi', 'hi')).toBe(true);
+  });
 });
 
 describe('HerdrAgentDriver herdr-native pane blocking', () => {
@@ -1178,6 +1239,158 @@ describe('HerdrAgentDriver herdr-native pane blocking', () => {
       await driver.stop({ discardSession: true });
     } finally {
       await server.close();
+    }
+  });
+
+  it('isolates multi-turn OMP JSONL sidecar boundaries: drops foreign Live Terminal turns (hi>) and late prior-turn flushes without completing Turn 2 early', async () => {
+    const tmpHome = mkdtempSync(join(tmpdir(), 'herdr-omp-turn-sync-'));
+    const ompDir = join(tmpHome, '.omp', 'agent', 'sessions', '-tmp-work');
+    mkdirSync(ompDir, { recursive: true });
+    const ompFile = join(ompDir, '2026-12-24T13-40-26-585Z_01a2a848-1759-75f0-b5d1-c95093f1f380.jsonl');
+
+    let promptCount = 0;
+    const server = new MockHerdrServer({
+      initialPaneBuffer: [
+        ' What\'s New',
+        ' Updated to v19.8.6 · 34 changes across 3 releases',
+        ' Update Available',
+        ' New version 19.8.14 is available. Run: omp update',
+        ' π > ⬢ Coze-2.2-Turbo (Max) > 📁 /tmp/work'
+      ].join('\n'),
+      onPrompt: (pane, text, helpers) => {
+        promptCount += 1;
+        // OMP has no native Herdr status rule so status stays idle throughout
+        helpers.setStatus(pane.pane.pane_id, 'idle');
+        if (promptCount === 1) {
+          // OMP creates its session JSONL after driver.start() snapshots pre-existing files
+          writeFileSync(ompFile, `${JSON.stringify({ type: 'session', version: 3, id: '01a2a848-1759-75f0-b5d1-c95093f1f380', cwd: '/tmp/work' })}\n`);
+          setTimeout(() => {
+            appendFileSync(ompFile, [
+              JSON.stringify({ type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text }] } }),
+              JSON.stringify({
+                type: 'message',
+                id: 'a1',
+                message: {
+                  role: 'assistant',
+                  content: [
+                    { type: 'thinking', thinking: 'Respond to hello' },
+                    { type: 'text', text: 'Hello. What would you like to work on in AgentDock?' }
+                  ]
+                }
+              }),
+              ''
+            ].join('\n'));
+          }, 20);
+          return;
+        }
+        // Turn 2 ("更新下你自己"):
+        // 1) A foreign manual terminal turn ("hi>") flushes right AFTER Turn 2 is submitted!
+        setTimeout(() => {
+          appendFileSync(ompFile, [
+            JSON.stringify({ type: 'message', id: 'u_foreign', message: { role: 'user', content: [{ type: 'text', text: 'hi>' }] } }),
+            JSON.stringify({
+              type: 'message',
+              id: 'a_foreign',
+              message: {
+                role: 'assistant',
+                content: [
+                  { type: 'thinking', thinking: 'We need respond to user "hi>"' },
+                  { type: 'text', text: 'Hi. What would you like to do in AgentDock?' }
+                ]
+              }
+            }),
+            ''
+          ].join('\n'));
+          // Stale completion_seq / idle flicker from `hi>` finishing!
+          helpers.setStatus(pane.pane.pane_id, 'idle');
+        }, 25);
+        // 2) Then OMP starts Turn 2 ("更新下你自己"), invokes a tool, displays OMP spinner, and finally replies!
+        setTimeout(() => {
+          pane.buffer = '更新下你自己\n◔ Reading self-update skill\n⠇ 7s ● Coze-2.2-Turbo (Max)';
+          pane.revision += 1;
+          appendFileSync(ompFile, [
+            JSON.stringify({ type: 'message', id: 'u2', message: { role: 'user', content: [{ type: 'text', text }] } }),
+            JSON.stringify({
+              type: 'message',
+              id: 'a2_tool',
+              message: {
+                role: 'assistant',
+                content: [
+                  { type: 'thinking', thinking: 'The user says 更新下你自己' },
+                  { type: 'toolCall', id: 'tc_upd', name: 'read', arguments: { path: 'SKILL.md' } }
+                ]
+              }
+            }),
+            JSON.stringify({
+              type: 'message',
+              id: 'tr_upd',
+              message: { role: 'toolResult', toolCallId: 'tc_upd', toolName: 'read', content: [{ type: 'text', text: 'ok' }], isError: false }
+            }),
+            ''
+          ].join('\n'));
+        }, 180);
+        // 3) Final Turn 2 answer arrives after spinner clears
+        setTimeout(() => {
+          appendFileSync(ompFile, JSON.stringify({
+            type: 'message',
+            id: 'a2_final',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'text', text: '已完成 AgentDock 自更新检查。' }]
+            }
+          }) + '\n');
+          pane.buffer = '更新下你自己\n已完成 AgentDock 自更新检查。\n⏱ 6.2s · 25K tok this turn\nπ > ⬢ Coze-2.2-Turbo (Max)';
+          pane.revision += 1;
+        }, 360);
+      }
+    });
+
+    try {
+      const socketPath = await server.listen();
+      const turn1Events: HerdrDriverEvent[] = [];
+      const turn2Events: HerdrDriverEvent[] = [];
+      let currentBucket = turn1Events;
+
+      const driver = new HerdrAgentDriver(makeAgent('omp'), {
+        sessionId: 'ses_omp_turn_sync',
+        settings: { ...DEFAULT_HERDR_ENGINE_SETTINGS, socketPath, autoStartServer: false, enableTranscriptSidecar: true },
+        homeDir: tmpHome,
+        pollIntervalMs: 30,
+        turnTimeoutMs: 5_000,
+        onEvent: evt => currentBucket.push(evt)
+      });
+
+      await driver.start();
+      // Passive OMP update banner must NEVER trigger a false blocked card!
+      expect(driver.getEngineMeta().blocked).toBe(false);
+      expect(turn1Events.some(e => e.type === 'permission_request')).toBe(false);
+
+      await driver.send('hello');
+      expect(turn1Events.filter(e => e.type === 'text').map(e => e.data.text)).toEqual([
+        'Hello. What would you like to work on in AgentDock?'
+      ]);
+      expect(turn1Events.some(e => e.type === 'permission_request')).toBe(false);
+
+      // Write a stale late-flushed line from between turns BEFORE Turn 2 starts — must be silently drained!
+      appendFileSync(ompFile, JSON.stringify({
+        type: 'message',
+        id: 'a1_late_stale',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'STALE_BETWEEN_TURNS_LEAK' }] }
+      }) + '\n');
+
+      currentBucket = turn2Events;
+      await driver.send('更新下你自己');
+
+      const turn2Texts = turn2Events.filter(e => e.type === 'text').map(e => String(e.data.text));
+      expect(turn2Texts).toEqual(['已完成 AgentDock 自更新检查。']);
+      expect(turn2Texts).not.toContain('Hi. What would you like to do in AgentDock?');
+      expect(turn2Texts).not.toContain('STALE_BETWEEN_TURNS_LEAK');
+      expect(turn2Events.some(e => e.type === 'thinking' && String(e.data.text).includes('hi>'))).toBe(false);
+      expect(turn2Events.some(e => e.type === 'tool_call' && e.data.name === 'read')).toBe(true);
+      await driver.stop({ discardSession: true });
+    } finally {
+      await server.close();
+      rmSync(tmpHome, { recursive: true, force: true });
     }
   });
 });

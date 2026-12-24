@@ -11,6 +11,13 @@ export interface TranscriptNormalizedEvent {
   raw?: string;
 }
 
+export interface TranscriptUserTurnEvent {
+  type: 'user_turn';
+  data: { text: string };
+}
+
+export type TranscriptPollEntry = TranscriptNormalizedEvent | TranscriptUserTurnEvent;
+
 export interface TranscriptReadContext {
   agentId: string;
   agentKind: string;
@@ -53,6 +60,11 @@ export interface TranscriptSidecarAdapter {
   snapshotExistingFiles?(ctx: Omit<TranscriptReadContext, 'excludeFiles'>): Promise<string[]>;
   discoverFile(ctx: TranscriptReadContext): Promise<string | undefined>;
   parseLine(line: string, state: TranscriptParseState): TranscriptNormalizedEvent[];
+  /**
+   * Optional user-prompt boundary extractor for turn-anchored cursor isolation.
+   * Returns the user prompt text when a JSONL line opens a new user turn (excluding tool_result / synthetic rows).
+   */
+  extractUserPromptLine?(line: string): string | undefined;
 }
 
 function safeJsonParse(line: string): Record<string, unknown> | undefined {
@@ -348,6 +360,63 @@ function emitTurnUsage(
 // =============================================================================
 // Shared Format-Family Parsers (zero duplication across sibling CLIs)
 // =============================================================================
+
+function extractClaudeStyleUserPrompt(line: string): string | undefined {
+  const obj = safeJsonParse(line);
+  if (!obj || obj.type !== 'user' || obj.isMeta === true) return undefined;
+  const msg = asRecord(obj.message);
+  if (!msg) return undefined;
+  if (typeof msg.content === 'string') {
+    const trimmed = msg.content.trim();
+    return trimmed || undefined;
+  }
+  if (!Array.isArray(msg.content)) return undefined;
+  const textParts: string[] = [];
+  for (const item of msg.content) {
+    if (typeof item === 'string') {
+      if (item.trim()) textParts.push(item);
+      continue;
+    }
+    const block = asRecord(item);
+    if (!block) continue;
+    if (block.type === 'tool_result') return undefined;
+    if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+      textParts.push(block.text);
+    }
+  }
+  const combined = textParts.join('\n').trim();
+  return combined || undefined;
+}
+
+function extractCodexRolloutUserPrompt(line: string): string | undefined {
+  const obj = safeJsonParse(line);
+  if (!obj) return undefined;
+  const payload = asRecord(obj.payload);
+  if (!payload) return undefined;
+  if (obj.type === 'event_msg' && payload.type === 'user_message' && typeof payload.message === 'string') {
+    const trimmed = payload.message.trim();
+    return trimmed || undefined;
+  }
+  if (obj.type === 'response_item' && payload.type === 'message' && payload.role === 'user') {
+    const text = extractTextFromContent(payload.content).trim();
+    if (!text) return undefined;
+    // Skip Codex/Trae synthetic environment/instruction injection blocks
+    if (/^<(?:environment_context|INSTRUCTIONS|system-reminder|permissions\b)/i.test(text) && /<\/(?:environment_context|INSTRUCTIONS|system-reminder|permissions)>$/i.test(text)) {
+      return undefined;
+    }
+    return text;
+  }
+  return undefined;
+}
+
+function extractPiStyleUserPrompt(line: string): string | undefined {
+  const obj = safeJsonParse(line);
+  if (!obj || obj.type !== 'message') return undefined;
+  const msg = asRecord(obj.message);
+  if (!msg || msg.role !== 'user') return undefined;
+  const text = extractTextFromContent(msg.content).trim();
+  return text || undefined;
+}
 
 /**
  * Shared parser for Claude-style JSONL transcripts (Claude Code, Qoder CLI):
@@ -793,6 +862,9 @@ export const claudeCodeTranscriptAdapter: TranscriptSidecarAdapter = {
   },
   parseLine(line, state) {
     return parseClaudeStyleLine(line, state, 'claude-jsonl');
+  },
+  extractUserPromptLine(line) {
+    return extractClaudeStyleUserPrompt(line);
   }
 };
 
@@ -827,6 +899,9 @@ export const codexTranscriptAdapter: TranscriptSidecarAdapter = {
   },
   parseLine(line, state) {
     return parseCodexRolloutLine(line, state, 'codex-jsonl');
+  },
+  extractUserPromptLine(line) {
+    return extractCodexRolloutUserPrompt(line);
   }
 };
 
@@ -965,6 +1040,12 @@ export const antigravityTranscriptAdapter: TranscriptSidecarAdapter = {
     }
 
     return events;
+  },
+  extractUserPromptLine(line) {
+    const obj = safeJsonParse(line);
+    if (!obj || obj.type !== 'USER_INPUT') return undefined;
+    const text = typeof obj.content === 'string' ? obj.content.trim() : extractTextFromContent(obj.content).trim();
+    return text || undefined;
   }
 };
 
@@ -1120,6 +1201,13 @@ export const cursorTranscriptAdapter: TranscriptSidecarAdapter = {
     }
 
     return events;
+  },
+  extractUserPromptLine(line) {
+    const obj = safeJsonParse(line);
+    if (!obj || obj.role !== 'user') return undefined;
+    const msg = asRecord(obj.message);
+    const text = extractTextFromContent(msg?.content ?? obj.content).trim();
+    return text || undefined;
   }
 };
 
@@ -1159,6 +1247,9 @@ export const traeCliTranscriptAdapter: TranscriptSidecarAdapter = {
   },
   parseLine(line, state) {
     return parseCodexRolloutLine(line, state, 'traecli-jsonl');
+  },
+  extractUserPromptLine(line) {
+    return extractCodexRolloutUserPrompt(line);
   }
 };
 
@@ -1190,6 +1281,9 @@ export const ompTranscriptAdapter: TranscriptSidecarAdapter = {
   },
   parseLine(line, state) {
     return parsePiStyleSessionLine(line, state, 'omp-jsonl');
+  },
+  extractUserPromptLine(line) {
+    return extractPiStyleUserPrompt(line);
   }
 };
 
@@ -1221,6 +1315,9 @@ export const piTranscriptAdapter: TranscriptSidecarAdapter = {
   },
   parseLine(line, state) {
     return parsePiStyleSessionLine(line, state, 'pi-jsonl');
+  },
+  extractUserPromptLine(line) {
+    return extractPiStyleUserPrompt(line);
   }
 };
 
@@ -1636,6 +1733,18 @@ export const kimiTranscriptAdapter: TranscriptSidecarAdapter = {
     }
 
     return events;
+  },
+  extractUserPromptLine(line) {
+    const obj = safeJsonParse(line);
+    if (!obj) return undefined;
+    if (obj.type === 'context.append_message') {
+      const msg = asRecord(obj.message);
+      if (msg?.role === 'user') {
+        const text = extractTextFromContent(msg.content).trim();
+        return text || undefined;
+      }
+    }
+    return undefined;
   }
 };
 
@@ -1793,6 +1902,13 @@ export const qwenTranscriptAdapter: TranscriptSidecarAdapter = {
     }
 
     return events;
+  },
+  extractUserPromptLine(line) {
+    const obj = safeJsonParse(line);
+    if (!obj || obj.type !== 'user') return undefined;
+    const msg = asRecord(obj.message);
+    const text = extractTextFromContent(msg?.parts ?? msg?.content ?? obj.content).trim();
+    return text || undefined;
   }
 };
 
@@ -1970,6 +2086,17 @@ export const copilotTranscriptAdapter: TranscriptSidecarAdapter = {
     }
 
     return events;
+  },
+  extractUserPromptLine(line) {
+    const obj = safeJsonParse(line);
+    if (!obj || obj.type !== 'user.message') return undefined;
+    const data = asRecord(obj.data);
+    const text = typeof data?.content === 'string'
+      ? data.content.trim()
+      : typeof data?.text === 'string'
+        ? data.text.trim()
+        : '';
+    return text || undefined;
   }
 };
 
@@ -2116,6 +2243,27 @@ export const droidTranscriptAdapter: TranscriptSidecarAdapter = {
     }
 
     return events;
+  },
+  extractUserPromptLine(line) {
+    const obj = safeJsonParse(line);
+    if (!obj) return undefined;
+    if (obj.type !== 'message' && obj.type !== 'user') return undefined;
+    const msg = asRecord(obj.message);
+    if (!msg) return undefined;
+    if (msg.visibility === 'user_only' || msg.visibility === 'llm_only') return undefined;
+    const role = msg.role ?? (obj.type === 'user' ? 'user' : undefined);
+    if (role !== 'user') return undefined;
+    if (typeof msg.content === 'string') return msg.content.trim() || undefined;
+    if (!Array.isArray(msg.content)) return undefined;
+    const parts: string[] = [];
+    for (const rawBlock of msg.content) {
+      const block = asRecord(rawBlock);
+      if (!block) continue;
+      if (block.type === 'tool_result') return undefined;
+      if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) parts.push(block.text);
+    }
+    const combined = parts.join('\n').trim();
+    return combined || undefined;
   }
 };
 
@@ -2165,6 +2313,9 @@ export const qoderTranscriptAdapter: TranscriptSidecarAdapter = {
   },
   parseLine(line, state) {
     return parseClaudeStyleLine(line, state, 'qoder-jsonl');
+  },
+  extractUserPromptLine(line) {
+    return extractClaudeStyleUserPrompt(line);
   }
 };
 
@@ -2231,6 +2382,16 @@ export const geminiCliTranscriptAdapter: TranscriptSidecarAdapter = {
       }
     }
     return events;
+  },
+  extractUserPromptLine(line) {
+    const obj = safeJsonParse(line);
+    if (!obj) return undefined;
+    const role = obj.role ?? obj.type;
+    if (role !== 'user') return undefined;
+    const text = typeof obj.content === 'string'
+      ? obj.content.trim()
+      : extractTextFromContent(obj.parts ?? obj.content).trim();
+    return text || undefined;
   }
 };
 
@@ -2302,6 +2463,14 @@ export const openCodeTranscriptAdapter: TranscriptSidecarAdapter = {
       });
     }
     return events;
+  },
+  extractUserPromptLine(line) {
+    const obj = safeJsonParse(line);
+    if (!obj) return undefined;
+    if (obj.role !== 'user' && obj.type !== 'user') return undefined;
+    const raw = obj.text ?? obj.content;
+    const text = typeof raw === 'string' ? raw.trim() : extractTextFromContent(raw).trim();
+    return text || undefined;
   }
 };
 
@@ -2369,6 +2538,7 @@ export const defaultTranscriptReaderRegistry = new TranscriptReaderRegistry([
 export class TranscriptFileTailer {
   private byteOffset = 0;
   private remainder = '';
+  private observedUserTurns = false;
   private readonly state = createTranscriptParseState();
   private pollChain: Promise<void> = Promise.resolve();
 
@@ -2384,19 +2554,56 @@ export class TranscriptFileTailer {
     }
   }
 
+  /** Whether this transcript file has already emitted at least one structured user-prompt row. */
+  hasObservedUserTurns(): boolean {
+    return this.observedUserTurns;
+  }
+
   /** Fast-forwards offset to current EOF so only newly appended lines are parsed. */
   async seekToEnd(): Promise<void> {
     try {
       const info = await stat(this.filePath);
       this.byteOffset = info.size;
       this.remainder = '';
+      // Peek at the trailing window (up to 32 KiB) so resumed/attached files immediately know
+      // whether this CLI records user_turn rows for strict turn-boundary gating.
+      if (info.size > 0 && this.adapter.extractUserPromptLine && !this.observedUserTurns) {
+        const windowSize = Math.min(info.size, 32 * 1024);
+        const startOffset = info.size - windowSize;
+        const handle = await open(this.filePath, 'r');
+        try {
+          const buf = Buffer.allocUnsafe(windowSize);
+          const { bytesRead } = await handle.read(buf, 0, windowSize, startOffset);
+          if (bytesRead > 0) {
+            const lines = buf.subarray(0, bytesRead).toString('utf8').split('\n');
+            for (const line of lines) {
+              if (!line.trim()) continue;
+              try {
+                if (this.adapter.extractUserPromptLine(line)) {
+                  this.observedUserTurns = true;
+                  break;
+                }
+              } catch {
+                // ignore malformed tail lines
+              }
+            }
+          }
+        } finally {
+          await handle.close();
+        }
+      }
     } catch {
       this.byteOffset = 0;
     }
   }
 
   async poll(): Promise<TranscriptNormalizedEvent[]> {
-    let result: TranscriptNormalizedEvent[] = [];
+    const entries = await this.pollEntries();
+    return entries.filter((entry): entry is TranscriptNormalizedEvent => entry.type !== 'user_turn');
+  }
+
+  async pollEntries(): Promise<TranscriptPollEntry[]> {
+    let result: TranscriptPollEntry[] = [];
     const next = this.pollChain.then(async () => {
       result = await this.pollOnce();
     });
@@ -2405,7 +2612,12 @@ export class TranscriptFileTailer {
     return result;
   }
 
-  private async pollOnce(): Promise<TranscriptNormalizedEvent[]> {
+  /** Advances the byte offset and parser state silently without returning or emitting stale lines. */
+  async drainSilently(): Promise<void> {
+    await this.pollEntries();
+  }
+
+  private async pollOnce(): Promise<TranscriptPollEntry[]> {
     let info;
     try {
       info = await stat(this.filePath);
@@ -2434,9 +2646,20 @@ export class TranscriptFileTailer {
       const lines = text.split('\n');
       this.remainder = lines.pop() ?? '';
 
-      const out: TranscriptNormalizedEvent[] = [];
+      const out: TranscriptPollEntry[] = [];
       for (const line of lines) {
         if (!line.trim()) continue;
+        if (this.adapter.extractUserPromptLine) {
+          try {
+            const userText = this.adapter.extractUserPromptLine(line);
+            if (userText) {
+              this.observedUserTurns = true;
+              out.push({ type: 'user_turn', data: { text: userText } });
+            }
+          } catch {
+            // ignore malformed user line
+          }
+        }
         try {
           const parsed = this.adapter.parseLine(line, this.state);
           if (parsed.length) out.push(...parsed);

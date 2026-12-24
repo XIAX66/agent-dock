@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it } from 'vitest';
-import { resolveEngineCapabilities } from '@agent-dock/agent-dock-shared';
+import { resolveEngineCapabilities, summarizeHerderBlockedPrompt } from '@agent-dock/agent-dock-shared';
 import type { Agent, DockEvent, ExecutionEngineOverview } from './api';
 import { Composer } from './Composer';
 import { DraftComposer, DraftHerdrInstallBanner } from './DraftComposer';
@@ -962,5 +962,111 @@ describe('Execution Engine timeline & degradation UI', () => {
     expect(composerSrc).toContain("panel === 'engine' ? 'right-0 sm:right-1 sm:w-[392px]'");
     expect(sessionPaneSrc).toContain('{(session.archivedAt || mainNeedsRestart) && engineBadge}');
     expect(sessionPaneSrc).toContain('engineTranscriptSource={session.engineMeta?.transcriptSource}');
+  });
+
+  it('deduplicates conflicting same-turn settled herder_blocked cards, renders interrupted dismissal & non-contradictory stopped trace, and displays localized tool_failure_loop warnings', () => {
+    // 1. Version hint extraction prefers update line version (19.8.14) over earlier changelog version (v19.8.6)
+    const ompVersionSummary = summarizeHerderBlockedPrompt({
+      title: 'CLI update prompt',
+      preview: 'Updated to v19.8.6 · 34 changes across 3 releases\nUpdate Available\nNew version 19.8.14 is available.'
+    });
+    expect(ompVersionSummary.versionHint).toBe('19.8.14');
+
+    // 2. Duplicate settled herder_blocked rows in the same turn collapse cleanly, keeping explicit semantic resolution
+    const duplicateBlockedEvents: DockEvent[] = [
+      { id: 'u1', sequence: 1, type: 'text', timestamp: '2026-12-24T13:40:29.000Z', data: { role: 'user', text: 'hello', taskId: 't_dup' } },
+      {
+        id: 'p1', sequence: 2, type: 'permission_request', timestamp: '2026-12-24T13:40:41.000Z',
+        data: { id: 'hb_1', source: 'herder_blocked', status: 'approved', resolvedVia: 'semantic', title: 'CLI update prompt', preview: 'Update Available\nNew version 19.8.14 is available.' }
+      },
+      {
+        id: 'p2', sequence: 3, type: 'permission_request', timestamp: '2026-12-24T13:41:07.000Z',
+        data: { id: 'hb_2', source: 'herder_blocked', status: 'approved', resolvedVia: 'terminal', title: 'CLI update prompt', preview: 'Update Available\nNew version 19.8.14 is available.' }
+      },
+      { id: 'th1', sequence: 4, type: 'thinking', timestamp: '2026-12-24T13:40:47.000Z', data: { text: 'Respond concisely' } },
+      { id: 'a1', sequence: 5, type: 'text', timestamp: '2026-12-24T13:40:48.000Z', data: { text: 'Hello. What would you like to work on in AgentDock?' } }
+    ];
+    const sections = buildTimelineSections(buildTimeline(duplicateBlockedEvents), [{
+      id: 't_dup', sessionId: 's_dup', prompt: 'hello', status: 'completed',
+      createdAt: '2026-12-24T13:40:29.000Z', updatedAt: '2026-12-24T13:40:48.000Z'
+    }]);
+    const permSections = sections.filter(s => s.kind === 'event' && s.event.type === 'permission_request');
+    expect(permSections).toHaveLength(1);
+    expect(permSections[0]?.kind === 'event' && permSections[0].event.data.resolvedVia).toBe('semantic');
+
+    // 3. Interrupted herder_blocked dismissal + ActivityPanel interrupted summary never contradict ("已处理 ... 已取消" / "Completed ... Cancelled")
+    const interruptedPerm: DockEvent = {
+      id: 'p_int', sequence: 2, type: 'permission_request', timestamp: '2026-12-24T13:41:07.000Z',
+      data: { id: 'hb_int', source: 'herder_blocked', status: 'rejected', resolvedVia: 'interrupted', title: 'CLI update prompt', preview: 'Update Available\n1. Update now\n2. Skip' }
+    };
+    const sampleGroups = [{
+      id: 'g_int', label: 'Thinking', labelTitle: 'Thinking',
+      events: [{ id: 'th_i', sequence: 3, type: 'thinking', timestamp: '2026-12-24T13:40:30.000Z', data: { text: 'Thinking' } }],
+      startedAt: '2026-12-24T13:40:30.000Z', completedAt: '2026-12-24T13:41:08.000Z'
+    }];
+
+    setLocalePreference('zh-CN');
+    const zhInterruptedHtml = renderToStaticMarkup(
+      createElement(I18nProvider, { locale: 'zh-CN' },
+        createElement('div', null,
+          createElement(TimelineItem, { event: interruptedPerm, sessionId: 's_int' }),
+          createElement(ActivityPanel, {
+            groups: sampleGroups, ongoing: false, hasAnswer: true, taskStatus: 'interrupted',
+            sessionId: 's_int', modelLabel: 'OMP',
+            startedAt: '2026-12-24T13:40:30.000Z', completedAt: '2026-12-24T13:41:08.000Z'
+          })
+        )
+      )
+    );
+    expect(zhInterruptedHtml).toContain('已随任务停止取消等待');
+    expect(zhInterruptedHtml).not.toContain('已在实时终端完成处理');
+    expect(zhInterruptedHtml).toContain('已停止 · 用时 38 秒');
+    expect(zhInterruptedHtml).not.toContain('已处理 38 秒');
+
+    setLocalePreference('en-US');
+    const enInterruptedHtml = renderToStaticMarkup(
+      createElement(I18nProvider, { locale: 'en-US' },
+        createElement('div', null,
+          createElement(TimelineItem, { event: interruptedPerm, sessionId: 's_int' }),
+          createElement(ActivityPanel, {
+            groups: sampleGroups, ongoing: false, hasAnswer: true, taskStatus: 'interrupted',
+            sessionId: 's_int', modelLabel: 'OMP',
+            startedAt: '2026-12-24T13:40:30.000Z', completedAt: '2026-12-24T13:41:08.000Z'
+          })
+        )
+      )
+    );
+    expect(enInterruptedHtml).toContain('Dismissed when task stopped');
+    expect(enInterruptedHtml).toContain('Stopped after 38s');
+    expect(enInterruptedHtml).toContain('1 step');
+    expect(enInterruptedHtml).not.toContain('Completed in 38s');
+    expect(enInterruptedHtml).not.toContain('1 steps');
+    expect(CJK_RE.test(enInterruptedHtml)).toBe(false);
+
+    // 4. tool_failure_loop status events update a single warning card in-place and render cleanly in zh-CN & en-US
+    const loopTimeline = buildTimeline([
+      { id: 'u_loop', sequence: 1, type: 'text', timestamp: '2026-12-24T13:42:06.000Z', data: { role: 'user', text: '更新下你自己', taskId: 't_loop' } },
+      { id: 's_loop_1', sequence: 2, type: 'status', timestamp: '2026-12-24T13:42:20.000Z', data: { state: 'tool_failure_loop', failureKind: 'tool_not_found', consecutiveCount: 8, sampleError: 'Tool client_read not found. Did you mean read?' } },
+      { id: 's_loop_2', sequence: 3, type: 'status', timestamp: '2026-12-24T13:43:00.000Z', data: { state: 'tool_failure_loop', failureKind: 'tool_not_found', consecutiveCount: 25, sampleError: 'Tool client_read not found. Did you mean read?' } }
+    ]);
+    const loopWarnings = loopTimeline.filter(e => e.type === 'warning' && e.data.warningKind === 'tool_loop');
+    expect(loopWarnings).toHaveLength(1);
+    expect(loopWarnings[0]?.data.consecutiveCount).toBe(25);
+
+    setLocalePreference('zh-CN');
+    const zhLoopHtml = renderToStaticMarkup(
+      createElement(I18nProvider, { locale: 'zh-CN' }, createElement(TimelineItem, { event: loopWarnings[0]!, sessionId: 's_loop' }))
+    );
+    expect(zhLoopHtml).toContain('连续工具调用失败告警');
+    expect(zhLoopHtml).toContain('已连续 25 次工具调用失败');
+    expect(zhLoopHtml).toContain('Tool client_read not found');
+
+    setLocalePreference('en-US');
+    const enLoopHtml = renderToStaticMarkup(
+      createElement(I18nProvider, { locale: 'en-US' }, createElement(TimelineItem, { event: loopWarnings[0]!, sessionId: 's_loop' }))
+    );
+    expect(enLoopHtml).toContain('Repeated Tool Failures Detected');
+    expect(enLoopHtml).toContain('25 consecutive tool call failures');
+    expect(CJK_RE.test(enLoopHtml)).toBe(false);
   });
 });

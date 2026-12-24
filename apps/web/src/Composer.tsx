@@ -462,6 +462,68 @@ export function ComposerModelPanel({
   );
 }
 
+/**
+ * Resolves the concrete reasoning effort display state for Composer without ever inventing a virtual
+ * default placeholder option:
+ * - Uses `pendingReasoningEffort` or explicit `currentReasoningEffort` when present;
+ * - When `reasoningEfforts` has real options but neither explicit value is set, directly pre-selects
+ *   a concrete option (preferring medium/auto/standard/normal if offered, else the first real option);
+ * - When no concrete option exists and the catalog is not loading/switching, hides the reasoning control.
+ */
+export function resolveComposerReasoningState(input: {
+  reasoningEfforts: readonly AgentModel[];
+  currentReasoningEffort?: string;
+  pendingReasoningEffort?: string;
+  switchingReasoningEffort: boolean;
+  liveReasoningSwitchDisabled: boolean;
+  refreshingModels: boolean;
+}): {
+  activeReasoningId: string | undefined;
+  activeReasoningLabel: string;
+  pendingReasoningName: string | undefined;
+  reasoningCatalogLoading: boolean;
+  showReasoningControl: boolean;
+} {
+  const {
+    reasoningEfforts,
+    currentReasoningEffort,
+    pendingReasoningEffort,
+    switchingReasoningEffort,
+    liveReasoningSwitchDisabled,
+    refreshingModels
+  } = input;
+  const trimmedPending = pendingReasoningEffort?.trim() || undefined;
+  const trimmedCurrent = currentReasoningEffort?.trim() || undefined;
+  const concreteFallback = !trimmedPending && !trimmedCurrent && reasoningEfforts.length > 0
+    ? (reasoningEfforts.find(item => /^(?:medium|auto|default|normal|standard)$/i.test(item.id.trim())) ?? reasoningEfforts[0])
+    : undefined;
+  const activeReasoningId = trimmedPending ?? trimmedCurrent ?? concreteFallback?.id;
+  const activeReasoningLabel = activeReasoningId
+    ? (reasoningEfforts.find(item => item.id === activeReasoningId)?.name || activeReasoningId)
+    : '';
+  const pendingReasoningName = trimmedPending
+    ? (reasoningEfforts.find(item => item.id === trimmedPending)?.name || trimmedPending)
+    : undefined;
+  const reasoningCatalogLoading = !switchingReasoningEffort
+    && !liveReasoningSwitchDisabled
+    && refreshingModels
+    && reasoningEfforts.length === 0
+    && !trimmedCurrent;
+  const showReasoningControl = Boolean(
+    activeReasoningId
+    || reasoningEfforts.length > 0
+    || reasoningCatalogLoading
+    || switchingReasoningEffort
+  );
+  return {
+    activeReasoningId,
+    activeReasoningLabel,
+    pendingReasoningName,
+    reasoningCatalogLoading,
+    showReasoningControl
+  };
+}
+
 export function Composer({ sessionId, sshHost, state, value, references, quotedText, onClearQuote, aboveSlot, contextSlot, hasContext = false, paperQuote, onClearPaperQuote, sending, sendingMode, sendingLabel, mode, queuedTasks, cancellingTaskId, steeringTaskId, editingTaskId, skills, models, reasoningEfforts, currentModel, currentReasoningEffort, advertisedCommands, builtinCommands = [], modelReadiness, switchingModel, switchingReasoningEffort, pendingModel, pendingReasoningEffort, modelJustSwitched = false, reasoningJustSwitched = false, refreshingModels, editorRef: externalEditorRef, draft, embedded = false, showAgentSelector = false, alwaysShowPhoneChips = false, placeholder, sendLabel: sendLabelOverride, lockedTarget, agents, currentAgentId, onAgentChange, switchingAgent = false, pendingAgentId, agentJustSwitched = false, engine, onEngineChange, herderAvailable = true, engineCapabilities, engineTranscriptSource, orchestratorMode, onOrchestratorModeChange, switchingOrchestrator = false, allowCustomModel = false, onSaveExtraModel, savingExtraModel = false, workspace, onWorkspaceChange, workspaceSuggestion, workspaceOptions, homeDirectory, directoryPickerAvailable, pickingDirectory, onPickDirectory, onAttachFile, aiContext, systemPrompt, onSystemPromptChange, outputPlugins, outputPluginRegistry = defaultOutputPluginRegistry, outputPluginsScope, outputPluginsScopeName, larkBound = false, switchingOutputPluginId, outputPluginsJustSwitched = false, onSetOutputPlugin, onResetAllOutputPlugins, onOpenOutputPluginsCenter, askUserQuestionEnabled, askUserQuestionOverride, switchingAskUserQuestion = false, askUserQuestionJustSwitched = false, onToggleAskUserQuestion, phoneKeyboardOpen = false, onChange, onReferencesChange, onModeChange, onSubmit, onInterrupt, onCancelQueued, onSteerQueued, onEditQueued, onModelChange, onReasoningEffortChange, onRefreshModels }: {
   sessionId: string; sshHost?: string; state: string; value: string; references: ComposerReference[]; quotedText?: string; onClearQuote?(): void; /** 多段引用构造器 + @事项胶囊（结构化插槽）。 */ contextSlot?: ReactNode; /** 浮在输入框正上方的轻量入口（如决策收件箱胶囊），不占布局高度。 */ aboveSlot?: ReactNode; /** 结构化插槽里已有内容：允许正文为空直接发送。 */ hasContext?: boolean; paperQuote?: PaperQuotePayload; onClearPaperQuote?(): void; sending: boolean; sendingMode?: SendMode; /** 草稿态提交中的按钮文案（如「创建中…」「上传附件…」「发送中…」）。 */ sendingLabel?: string; mode: SendMode; queuedTasks: QueuedTask[]; cancellingTaskId?: string; steeringTaskId?: string; editingTaskId?: string;
   // 输入框由 CodeMirror 承载（Markdown 实时编辑）；光标位置由编辑器回报，用于 / 命令查询。
@@ -771,16 +833,25 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
     : (activeModelDisplayId || modelReadiness.kind === 'ready')
       ? (activeModelDisplayId ? (modelName && modelName !== activeModelDisplayId ? `${modelName} · ${activeModelDisplayId}` : activeModelDisplayId) : L("默认模型", "Default Model"))
       : modelReadiness.reason;
-  const activeReasoningId = pendingReasoningEffort ?? currentReasoningEffort;
-  const reasoningDisplay = reasoningEfforts.find(item => item.id === activeReasoningId)?.name || activeReasoningId || L("默认深度", "Effort");
-  const pendingReasoningName = pendingReasoningEffort
-    ? (reasoningEfforts.find(item => item.id === pendingReasoningEffort)?.name || pendingReasoningEffort)
-    : undefined;
-  const reasoningCatalogLoading = !switchingReasoningEffort && !liveReasoningSwitchDisabled && refreshingModels && reasoningEfforts.length === 0 && !currentReasoningEffort;
+  const {
+    activeReasoningId,
+    activeReasoningLabel,
+    pendingReasoningName,
+    reasoningCatalogLoading,
+    showReasoningControl
+  } = resolveComposerReasoningState({
+    reasoningEfforts,
+    currentReasoningEffort,
+    pendingReasoningEffort,
+    switchingReasoningEffort,
+    liveReasoningSwitchDisabled,
+    refreshingModels
+  });
+  const reasoningDisplay = activeReasoningLabel;
   const reasoningTriggerDisplay = switchingReasoningEffort
     ? (pendingReasoningName ? `${pendingReasoningName}…` : L("切换中…", "Switching…"))
     : reasoningCatalogLoading
-      ? L("读取中…", "Effort…")
+      ? L("读取中…", "Loading…")
       : reasoningDisplay;
   const reasoningTitle = switchingReasoningEffort
     ? L(`正在切换思考深度至 ${pendingReasoningName ?? '目标深度'}…`, `Switching reasoning effort to ${pendingReasoningName ?? 'target'}…`)
@@ -2168,13 +2239,13 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
           disabled: liveModelSwitchDisabled,
           onTap: () => openPhoneModelPicker(true)
         },
-        {
+        ...(showReasoningControl ? [{
           id: 'reasoning',
           label: L('思考深度', 'Reasoning'),
           icon: <BrainCircuit size={22}/>,
           disabled: liveReasoningSwitchDisabled,
           onTap: () => openPhoneReasoningPicker(true)
-        },
+        }] : []),
         {
           id: 'file',
           label: L('文件', 'File'),
@@ -2247,11 +2318,15 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
                   <div className="truncate font-medium">
                     {showAgentControl && currentAgent?.name ? `${currentAgent.name} · ${modelDisplay}` : modelDisplay}
                   </div>
-                  <div className="truncate text-[12.5px] text-zinc-500">
-                    {effectiveOutputPlugins.length > 0
-                      ? L(`思考深度 ${reasoningTriggerDisplay} · 插件 ${enabledPluginCount} 个启用`, `Reasoning ${reasoningTriggerDisplay} · ${enabledPluginCount} plugins`)
-                      : L(`思考深度 ${reasoningTriggerDisplay}`, `Reasoning ${reasoningTriggerDisplay}`)}
-                  </div>
+                  {(showReasoningControl || effectiveOutputPlugins.length > 0) && (
+                    <div className="truncate text-[12.5px] text-zinc-500">
+                      {showReasoningControl && effectiveOutputPlugins.length > 0
+                        ? L(`思考深度 ${reasoningTriggerDisplay} · 插件 ${enabledPluginCount} 个启用`, `Reasoning ${reasoningTriggerDisplay} · ${enabledPluginCount} plugins`)
+                        : showReasoningControl
+                          ? L(`思考深度 ${reasoningTriggerDisplay}`, `Reasoning ${reasoningTriggerDisplay}`)
+                          : L(`插件 ${enabledPluginCount} 个启用`, `${enabledPluginCount} plugins`)}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -2528,28 +2603,30 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
                     <span className={compactCascadeChips ? 'max-w-[152px] truncate' : 'max-w-[140px] truncate'}>{modelCompactDisplay}</span>
                     <ChevronDown size={compactCascadeChips ? 11 : 12} className="shrink-0 text-zinc-400"/>
                   </button>
-                  <button
-                    type="button"
-                    data-testid="phone-chip-reasoning"
-                    data-state={liveReasoningSwitchDisabled ? 'locked' : reasoningChipState}
-                    disabled={liveReasoningSwitchDisabled || draftSubmitting}
-                    aria-busy={switchingReasoningEffort || reasoningCatalogLoading || undefined}
-                    onMouseDown={e => e.preventDefault()}
-                    onClick={() => openPhoneReasoningPicker(false)}
-                    className={`inline-flex items-center rounded-full bg-zinc-100 text-zinc-700 active:bg-zinc-200 disabled:opacity-45 ${chipSizeClass}`}
-                  >
-                    {switchingReasoningEffort
-                      ? <Spinner size={12} label={L('正在切换思考深度', 'Switching reasoning effort')} className="shrink-0 text-sky-600"/>
-                      : reasoningCatalogLoading
-                        ? <Spinner size={12} label={L('正在读取思考深度', 'Loading reasoning effort')} className="shrink-0 text-zinc-400"/>
-                        : !compactCascadeChips && reasoningJustSwitched
-                          ? <Check size={12} className="shrink-0 text-emerald-600"/>
-                          : !compactCascadeChips
-                            ? <BrainCircuit size={13} className="shrink-0 text-zinc-500"/>
-                            : null}
-                    <span className={compactCascadeChips ? 'max-w-[104px] truncate' : undefined}>{reasoningTriggerDisplay}</span>
-                    <ChevronDown size={compactCascadeChips ? 11 : 12} className="shrink-0 text-zinc-400"/>
-                  </button>
+                  {showReasoningControl && (
+                    <button
+                      type="button"
+                      data-testid="phone-chip-reasoning"
+                      data-state={liveReasoningSwitchDisabled ? 'locked' : reasoningChipState}
+                      disabled={liveReasoningSwitchDisabled || draftSubmitting}
+                      aria-busy={switchingReasoningEffort || reasoningCatalogLoading || undefined}
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={() => openPhoneReasoningPicker(false)}
+                      className={`inline-flex items-center rounded-full bg-zinc-100 text-zinc-700 active:bg-zinc-200 disabled:opacity-45 ${chipSizeClass}`}
+                    >
+                      {switchingReasoningEffort
+                        ? <Spinner size={12} label={L('正在切换思考深度', 'Switching reasoning effort')} className="shrink-0 text-sky-600"/>
+                        : reasoningCatalogLoading
+                          ? <Spinner size={12} label={L('正在读取思考深度', 'Loading reasoning effort')} className="shrink-0 text-zinc-400"/>
+                          : !compactCascadeChips && reasoningJustSwitched
+                            ? <Check size={12} className="shrink-0 text-emerald-600"/>
+                            : !compactCascadeChips
+                              ? <BrainCircuit size={13} className="shrink-0 text-zinc-500"/>
+                              : null}
+                      <span className={compactCascadeChips ? 'max-w-[104px] truncate' : undefined}>{reasoningTriggerDisplay}</span>
+                      <ChevronDown size={compactCascadeChips ? 11 : 12} className="shrink-0 text-zinc-400"/>
+                    </button>
+                  )}
                   {effectiveOutputPlugins.length > 0 && (
                     <button
                       type="button"
@@ -2702,7 +2779,7 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
       {aiUndo?.canUndo && <div className="mx-1.5 mb-1 flex items-center justify-end">
         <AiUndoCapsule undoDepth={aiUndo.undoDepth} lastLabel={aiUndo.lastLabel} undoing={aiUndo.undoing} onUndo={aiUndo.undo} onDismiss={aiUndo.clearUndo}/>
       </div>}
-      <div data-testid="composer-bottom-bar" data-wrap-selectors={!lockedTarget ? 'true' : undefined} className={`mt-1 flex min-w-0 items-center gap-x-1 gap-y-1.5 border-t border-zinc-100 px-0.5 pb-1 pt-1.5 ${embedded && showAgentControl && !lockedTarget ? 'flex-wrap' : `sm:mt-0 sm:flex-nowrap sm:gap-1 sm:border-t-0 sm:px-1 sm:pt-0 ${!lockedTarget ? 'flex-wrap' : ''}`}`}><button type="button" data-composer-panel-trigger disabled={draftSubmitting} onPointerDown={handleTriggerPointerDown} onClick={() => toggleComposerPanel('commands')} className="ui-press grid h-11 w-11 shrink-0 place-items-center rounded-xl font-mono text-[17px] text-zinc-500 touch-manipulation hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:w-8 sm:rounded-lg sm:text-[16px]" aria-label={L("打开命令与 Skill 菜单", "Open commands & Skills menu")} title={L("命令与 Skill（/）", "Commands & Skills (/)")}>/</button><button type="button" disabled={draftSubmitting} onPointerDown={handleTriggerPointerDown} onClick={() => imageInput.current?.click()} className="ui-press grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-500 touch-manipulation hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:w-8 sm:rounded-lg" aria-label={L("上传文件", "Upload File")} title={uploading.length ? L("文件上传中…", "Uploading files…") : L("上传文件", "Upload File")}>{uploading.length > 0 ? <RefreshCw size={15} className="animate-spin sm:h-[14px] sm:w-[14px]"/> : <Paperclip size={16} className="sm:h-[14px] sm:w-[14px]"/>}</button><input ref={imageInput} type="file" multiple className="hidden" onChange={event => { const files = event.target.files; if (files) { for (const file of files) void uploadFile(file); } event.target.value = ''; }}/><div data-composer-selectors={!lockedTarget ? 'true' : undefined} className={!lockedTarget ? (embedded && showAgentControl ? 'order-first flex w-full min-w-0 flex-nowrap items-center gap-1 overflow-x-auto border-b border-zinc-100 pb-1.5 no-scrollbar' : 'order-first flex w-full min-w-0 flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-zinc-100 pb-1.5 sm:order-none sm:w-auto sm:flex-1 sm:gap-1 sm:border-b-0 sm:pb-0 no-scrollbar') : 'no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto sm:gap-1'}>{lockedTarget}{!lockedTarget && <>{showAgentControl && <button type="button" data-composer-panel-trigger data-testid="composer-agent-trigger" data-state={agentChipState} disabled={draftSubmitting || switchingAgent} aria-busy={switchingAgent || undefined} onPointerDown={handleTriggerPointerDown} onClick={() => toggleComposerPanel('agent')} title={agentTitle} className={`ui-press flex h-11 min-w-0 max-w-[148px] shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-[13px] transition-colors touch-manipulation disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 ${embedded ? 'sm:max-w-[11rem]' : 'sm:max-w-[8.5rem]'} sm:gap-1 sm:rounded-lg sm:px-1.5 sm:text-[12px] ${switchingAgent ? 'ui-chip-loading' : agentJustSwitched ? 'ui-chip-saved' : panel === 'agent' ? 'border-zinc-200/80 bg-zinc-100 text-zinc-900 sm:border-transparent' : 'border-zinc-200/70 bg-zinc-50/70 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-800 sm:border-transparent sm:bg-transparent sm:text-zinc-500'}`}>{switchingAgent ? <Spinner size={13} label={L("正在切换 Agent", "Switching Agent")} className="shrink-0 text-sky-600"/> : agentJustSwitched ? <Check key="agent-saved" size={13} className="ui-icon-pop shrink-0 text-emerald-600"/> : <AgentIcon agentId={activeAgentId} agentName={currentAgent?.name} size={14}/>}<span className="truncate">{agentDisplay}</span><ChevronDown size={12} className={`shrink-0 transition-transform duration-150 sm:h-[10px] sm:w-[10px] ${panel === 'agent' ? 'rotate-180' : ''}`}/></button>}{draft && <button type="button" data-composer-panel-trigger data-testid="composer-workspace-trigger" disabled={draftSubmitting} onPointerDown={handleTriggerPointerDown} onClick={() => toggleComposerPanel('workspace', () => setWsDraft(''))} title={workspacePath || L("工作目录", "Workspace")} className={`ui-press flex h-11 min-w-0 max-w-[144px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[13px] touch-manipulation hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:max-w-[7.25rem] sm:gap-1 sm:rounded-lg sm:px-1.5 sm:text-[12px] ${panel === 'workspace' ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-600 sm:text-zinc-500'}`}><Folder size={14} className="shrink-0 sm:h-[12px] sm:w-[12px]"/><span className="truncate">{workspaceLabel}</span><ChevronDown size={12} className={`shrink-0 transition-transform duration-150 sm:h-[10px] sm:w-[10px] ${panel === 'workspace' ? 'rotate-180' : ''}`}/></button>}<HoverTooltip content={liveModelSwitchDisabled ? modelSwitchDisabledTooltip : undefined} side="top"><button type="button" data-composer-panel-trigger data-testid="composer-model-trigger" data-state={liveModelSwitchDisabled ? 'locked' : modelChipState} disabled={liveModelSwitchDisabled || draftSubmitting} aria-busy={switchingModel || modelCatalogLoading || undefined} onPointerDown={handleTriggerPointerDown} onClick={() => { if (liveModelSwitchDisabled || draftSubmitting) return; toggleComposerPanel('models', () => setModelQuery('')); }} title={liveModelSwitchDisabled ? undefined : modelTitle} className={`ui-press flex h-11 min-w-0 shrink-0 items-center rounded-xl border text-[13px] transition-colors touch-manipulation disabled:cursor-not-allowed disabled:opacity-55 sm:h-8 sm:rounded-lg sm:text-[12px] ${draft || (embedded && showAgentControl) ? 'gap-1.5 px-2.5 sm:max-w-[9.5rem] sm:gap-1 sm:px-1.5' : 'gap-1.5 px-2.5 sm:max-w-[16rem] sm:gap-1.5 sm:px-2'} ${liveModelSwitchDisabled ? 'max-w-[180px] cursor-not-allowed border-zinc-200/70 bg-zinc-50 text-zinc-400 opacity-75' : switchingModel ? (draft ? 'ui-chip-loading max-w-[184px]' : 'ui-chip-loading max-w-[204px]') : modelJustSwitched ? (draft ? 'ui-chip-saved max-w-[184px]' : 'ui-chip-saved max-w-[204px]') : modelCatalogLoading ? 'max-w-[152px] border-zinc-200/80 bg-zinc-50 text-zinc-500' : panel === 'models' ? (draft ? 'max-w-[184px] border-zinc-200/80 bg-zinc-100 text-zinc-900 sm:border-transparent' : 'max-w-[204px] border-zinc-200/80 bg-zinc-100 text-zinc-900 sm:border-transparent') : (draft ? 'max-w-[184px] border-zinc-200/70 bg-zinc-50/70 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-800 sm:border-transparent sm:bg-transparent sm:text-zinc-500' : 'max-w-[204px] border-zinc-200/70 bg-zinc-50/70 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-800 sm:border-transparent sm:bg-transparent sm:text-zinc-500')}`}>{switchingModel ? <Spinner size={13} label={L("正在切换模型", "Switching model")} className="shrink-0 text-sky-600"/> : modelCatalogLoading ? <Spinner size={13} label={L("正在读取模型列表", "Loading models")} className="shrink-0 text-zinc-400"/> : modelJustSwitched ? <Check key="model-saved" size={13} className="ui-icon-pop shrink-0 text-emerald-600"/> : <Gauge size={14} className="shrink-0 sm:h-[12px] sm:w-[12px]"/>}<span className="truncate sm:hidden">{modelCompactDisplay}</span><span className="hidden truncate sm:inline">{modelDisplay}</span>{!liveModelSwitchDisabled && <ChevronDown size={12} className={`shrink-0 transition-transform duration-150 sm:h-[10px] sm:w-[10px] ${panel === 'models' ? 'rotate-180' : ''}`}/>}</button></HoverTooltip><HoverTooltip content={liveReasoningSwitchDisabled ? reasoningSwitchDisabledTooltip : undefined} side="top"><button type="button" data-composer-panel-trigger data-testid="composer-reasoning-trigger" data-state={liveReasoningSwitchDisabled ? 'locked' : reasoningChipState} disabled={liveReasoningSwitchDisabled || draftSubmitting} aria-busy={switchingReasoningEffort || reasoningCatalogLoading || undefined} onPointerDown={handleTriggerPointerDown} onClick={() => { if (liveReasoningSwitchDisabled || draftSubmitting) return; toggleComposerPanel('reasoning'); }} title={liveReasoningSwitchDisabled ? undefined : reasoningTitle} className={`ui-press flex h-11 min-w-0 shrink-0 items-center rounded-xl border text-[13px] transition-colors touch-manipulation disabled:cursor-not-allowed disabled:opacity-55 sm:h-8 sm:rounded-lg sm:text-[12px] ${draft || (embedded && showAgentControl) ? 'gap-1.5 px-2.5 sm:max-w-[8rem] sm:gap-1 sm:px-1.5' : 'gap-1.5 px-2.5 sm:max-w-[10rem] sm:gap-1.5 sm:px-2'} ${liveReasoningSwitchDisabled ? 'max-w-[152px] cursor-not-allowed border-zinc-200/70 bg-zinc-50 text-zinc-400 opacity-75' : switchingReasoningEffort ? 'ui-chip-loading max-w-[152px]' : reasoningJustSwitched ? 'ui-chip-saved max-w-[152px]' : reasoningCatalogLoading ? 'max-w-[132px] border-zinc-200/80 bg-zinc-50 text-zinc-500' : panel === 'reasoning' ? 'max-w-[152px] border-zinc-200/80 bg-zinc-100 text-zinc-900 sm:border-transparent' : 'max-w-[152px] border-zinc-200/70 bg-zinc-50/70 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-800 sm:border-transparent sm:bg-transparent sm:text-zinc-500'}`}>{switchingReasoningEffort ? <Spinner size={13} label={L("正在切换思考深度", "Switching reasoning effort")} className="shrink-0 text-sky-600"/> : reasoningCatalogLoading ? <Spinner size={13} label={L("正在读取思考深度", "Loading reasoning effort")} className="shrink-0 text-zinc-400"/> : reasoningJustSwitched ? <Check key="reasoning-saved" size={13} className="ui-icon-pop shrink-0 text-emerald-600"/> : <BrainCircuit size={14} className="shrink-0 sm:h-[12px] sm:w-[12px]"/>}<span className="truncate">{reasoningTriggerDisplay}</span>{!liveReasoningSwitchDisabled && <ChevronDown size={12} className={`shrink-0 transition-transform duration-150 sm:h-[10px] sm:w-[10px] ${panel === 'reasoning' ? 'rotate-180' : ''}`}/>}</button></HoverTooltip>{draft && onSystemPromptChange && <HoverTooltip content={L("会话 System Prompt", "Session System Prompt")} side="top"><button type="button" data-composer-panel-trigger data-testid="draft-system-prompt-trigger" disabled={draftSubmitting} onPointerDown={handleTriggerPointerDown} onClick={() => toggleComposerPanel('systemPrompt')} className={`ui-press flex h-11 min-w-0 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[13px] touch-manipulation disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:gap-1 sm:rounded-lg sm:px-1.5 sm:text-[12px] ${panel === 'systemPrompt' || systemPrompt?.trim() ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-800 sm:text-zinc-500'}`}><BookOpen size={14} className="shrink-0 sm:h-[12px] sm:w-[12px]"/><span className="whitespace-nowrap">{L("系统提示词", "System Prompt")}</span>{Boolean(systemPrompt?.trim()) && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"/>}</button></HoverTooltip>}</>}</div><div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
+      <div data-testid="composer-bottom-bar" data-wrap-selectors={!lockedTarget ? 'true' : undefined} className={`mt-1 flex min-w-0 items-center gap-x-1 gap-y-1.5 border-t border-zinc-100 px-0.5 pb-1 pt-1.5 ${embedded && showAgentControl && !lockedTarget ? 'flex-wrap' : `sm:mt-0 sm:flex-nowrap sm:gap-1 sm:border-t-0 sm:px-1 sm:pt-0 ${!lockedTarget ? 'flex-wrap' : ''}`}`}><button type="button" data-composer-panel-trigger disabled={draftSubmitting} onPointerDown={handleTriggerPointerDown} onClick={() => toggleComposerPanel('commands')} className="ui-press grid h-11 w-11 shrink-0 place-items-center rounded-xl font-mono text-[17px] text-zinc-500 touch-manipulation hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:w-8 sm:rounded-lg sm:text-[16px]" aria-label={L("打开命令与 Skill 菜单", "Open commands & Skills menu")} title={L("命令与 Skill（/）", "Commands & Skills (/)")}>/</button><button type="button" disabled={draftSubmitting} onPointerDown={handleTriggerPointerDown} onClick={() => imageInput.current?.click()} className="ui-press grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-500 touch-manipulation hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:w-8 sm:rounded-lg" aria-label={L("上传文件", "Upload File")} title={uploading.length ? L("文件上传中…", "Uploading files…") : L("上传文件", "Upload File")}>{uploading.length > 0 ? <RefreshCw size={15} className="animate-spin sm:h-[14px] sm:w-[14px]"/> : <Paperclip size={16} className="sm:h-[14px] sm:w-[14px]"/>}</button><input ref={imageInput} type="file" multiple className="hidden" onChange={event => { const files = event.target.files; if (files) { for (const file of files) void uploadFile(file); } event.target.value = ''; }}/><div data-composer-selectors={!lockedTarget ? 'true' : undefined} className={!lockedTarget ? (embedded && showAgentControl ? 'order-first flex w-full min-w-0 flex-nowrap items-center gap-1 overflow-x-auto border-b border-zinc-100 pb-1.5 no-scrollbar' : 'order-first flex w-full min-w-0 flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-zinc-100 pb-1.5 sm:order-none sm:w-auto sm:flex-1 sm:gap-1 sm:border-b-0 sm:pb-0 no-scrollbar') : 'no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto sm:gap-1'}>{lockedTarget}{!lockedTarget && <>{showAgentControl && <button type="button" data-composer-panel-trigger data-testid="composer-agent-trigger" data-state={agentChipState} disabled={draftSubmitting || switchingAgent} aria-busy={switchingAgent || undefined} onPointerDown={handleTriggerPointerDown} onClick={() => toggleComposerPanel('agent')} title={agentTitle} className={`ui-press flex h-11 min-w-0 max-w-[148px] shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-[13px] transition-colors touch-manipulation disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 ${embedded ? 'sm:max-w-[11rem]' : 'sm:max-w-[8.5rem]'} sm:gap-1 sm:rounded-lg sm:px-1.5 sm:text-[12px] ${switchingAgent ? 'ui-chip-loading' : agentJustSwitched ? 'ui-chip-saved' : panel === 'agent' ? 'border-zinc-200/80 bg-zinc-100 text-zinc-900 sm:border-transparent' : 'border-zinc-200/70 bg-zinc-50/70 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-800 sm:border-transparent sm:bg-transparent sm:text-zinc-500'}`}>{switchingAgent ? <Spinner size={13} label={L("正在切换 Agent", "Switching Agent")} className="shrink-0 text-sky-600"/> : agentJustSwitched ? <Check key="agent-saved" size={13} className="ui-icon-pop shrink-0 text-emerald-600"/> : <AgentIcon agentId={activeAgentId} agentName={currentAgent?.name} size={14}/>}<span className="truncate">{agentDisplay}</span><ChevronDown size={12} className={`shrink-0 transition-transform duration-150 sm:h-[10px] sm:w-[10px] ${panel === 'agent' ? 'rotate-180' : ''}`}/></button>}{draft && <button type="button" data-composer-panel-trigger data-testid="composer-workspace-trigger" disabled={draftSubmitting} onPointerDown={handleTriggerPointerDown} onClick={() => toggleComposerPanel('workspace', () => setWsDraft(''))} title={workspacePath || L("工作目录", "Workspace")} className={`ui-press flex h-11 min-w-0 max-w-[144px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[13px] touch-manipulation hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:max-w-[7.25rem] sm:gap-1 sm:rounded-lg sm:px-1.5 sm:text-[12px] ${panel === 'workspace' ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-600 sm:text-zinc-500'}`}><Folder size={14} className="shrink-0 sm:h-[12px] sm:w-[12px]"/><span className="truncate">{workspaceLabel}</span><ChevronDown size={12} className={`shrink-0 transition-transform duration-150 sm:h-[10px] sm:w-[10px] ${panel === 'workspace' ? 'rotate-180' : ''}`}/></button>}<HoverTooltip content={liveModelSwitchDisabled ? modelSwitchDisabledTooltip : undefined} side="top"><button type="button" data-composer-panel-trigger data-testid="composer-model-trigger" data-state={liveModelSwitchDisabled ? 'locked' : modelChipState} disabled={liveModelSwitchDisabled || draftSubmitting} aria-busy={switchingModel || modelCatalogLoading || undefined} onPointerDown={handleTriggerPointerDown} onClick={() => { if (liveModelSwitchDisabled || draftSubmitting) return; toggleComposerPanel('models', () => setModelQuery('')); }} title={liveModelSwitchDisabled ? undefined : modelTitle} className={`ui-press flex h-11 min-w-0 shrink-0 items-center rounded-xl border text-[13px] transition-colors touch-manipulation disabled:cursor-not-allowed disabled:opacity-55 sm:h-8 sm:rounded-lg sm:text-[12px] ${draft || (embedded && showAgentControl) ? 'gap-1.5 px-2.5 sm:max-w-[9.5rem] sm:gap-1 sm:px-1.5' : 'gap-1.5 px-2.5 sm:max-w-[16rem] sm:gap-1.5 sm:px-2'} ${liveModelSwitchDisabled ? 'max-w-[180px] cursor-not-allowed border-zinc-200/70 bg-zinc-50 text-zinc-400 opacity-75' : switchingModel ? (draft ? 'ui-chip-loading max-w-[184px]' : 'ui-chip-loading max-w-[204px]') : modelJustSwitched ? (draft ? 'ui-chip-saved max-w-[184px]' : 'ui-chip-saved max-w-[204px]') : modelCatalogLoading ? 'max-w-[152px] border-zinc-200/80 bg-zinc-50 text-zinc-500' : panel === 'models' ? (draft ? 'max-w-[184px] border-zinc-200/80 bg-zinc-100 text-zinc-900 sm:border-transparent' : 'max-w-[204px] border-zinc-200/80 bg-zinc-100 text-zinc-900 sm:border-transparent') : (draft ? 'max-w-[184px] border-zinc-200/70 bg-zinc-50/70 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-800 sm:border-transparent sm:bg-transparent sm:text-zinc-500' : 'max-w-[204px] border-zinc-200/70 bg-zinc-50/70 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-800 sm:border-transparent sm:bg-transparent sm:text-zinc-500')}`}>{switchingModel ? <Spinner size={13} label={L("正在切换模型", "Switching model")} className="shrink-0 text-sky-600"/> : modelCatalogLoading ? <Spinner size={13} label={L("正在读取模型列表", "Loading models")} className="shrink-0 text-zinc-400"/> : modelJustSwitched ? <Check key="model-saved" size={13} className="ui-icon-pop shrink-0 text-emerald-600"/> : <Gauge size={14} className="shrink-0 sm:h-[12px] sm:w-[12px]"/>}<span className="truncate sm:hidden">{modelCompactDisplay}</span><span className="hidden truncate sm:inline">{modelDisplay}</span>{!liveModelSwitchDisabled && <ChevronDown size={12} className={`shrink-0 transition-transform duration-150 sm:h-[10px] sm:w-[10px] ${panel === 'models' ? 'rotate-180' : ''}`}/>}</button></HoverTooltip>{showReasoningControl && <HoverTooltip content={liveReasoningSwitchDisabled ? reasoningSwitchDisabledTooltip : undefined} side="top"><button type="button" data-composer-panel-trigger data-testid="composer-reasoning-trigger" data-state={liveReasoningSwitchDisabled ? 'locked' : reasoningChipState} disabled={liveReasoningSwitchDisabled || draftSubmitting} aria-busy={switchingReasoningEffort || reasoningCatalogLoading || undefined} onPointerDown={handleTriggerPointerDown} onClick={() => { if (liveReasoningSwitchDisabled || draftSubmitting) return; toggleComposerPanel('reasoning'); }} title={liveReasoningSwitchDisabled ? undefined : reasoningTitle} className={`ui-press flex h-11 min-w-0 shrink-0 items-center rounded-xl border text-[13px] transition-colors touch-manipulation disabled:cursor-not-allowed disabled:opacity-55 sm:h-8 sm:rounded-lg sm:text-[12px] ${draft || (embedded && showAgentControl) ? 'gap-1.5 px-2.5 sm:max-w-[8rem] sm:gap-1 sm:px-1.5' : 'gap-1.5 px-2.5 sm:max-w-[10rem] sm:gap-1.5 sm:px-2'} ${liveReasoningSwitchDisabled ? 'max-w-[152px] cursor-not-allowed border-zinc-200/70 bg-zinc-50 text-zinc-400 opacity-75' : switchingReasoningEffort ? 'ui-chip-loading max-w-[152px]' : reasoningJustSwitched ? 'ui-chip-saved max-w-[152px]' : reasoningCatalogLoading ? 'max-w-[132px] border-zinc-200/80 bg-zinc-50 text-zinc-500' : panel === 'reasoning' ? 'max-w-[152px] border-zinc-200/80 bg-zinc-100 text-zinc-900 sm:border-transparent' : 'max-w-[152px] border-zinc-200/70 bg-zinc-50/70 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-800 sm:border-transparent sm:bg-transparent sm:text-zinc-500'}`}>{switchingReasoningEffort ? <Spinner size={13} label={L("正在切换思考深度", "Switching reasoning effort")} className="shrink-0 text-sky-600"/> : reasoningCatalogLoading ? <Spinner size={13} label={L("正在读取思考深度", "Loading reasoning effort")} className="shrink-0 text-zinc-400"/> : reasoningJustSwitched ? <Check key="reasoning-saved" size={13} className="ui-icon-pop shrink-0 text-emerald-600"/> : <BrainCircuit size={14} className="shrink-0 sm:h-[12px] sm:w-[12px]"/>}<span className="truncate">{reasoningTriggerDisplay}</span>{!liveReasoningSwitchDisabled && <ChevronDown size={12} className={`shrink-0 transition-transform duration-150 sm:h-[10px] sm:w-[10px] ${panel === 'reasoning' ? 'rotate-180' : ''}`}/>}</button></HoverTooltip>}{draft && onSystemPromptChange && <HoverTooltip content={L("会话 System Prompt", "Session System Prompt")} side="top"><button type="button" data-composer-panel-trigger data-testid="draft-system-prompt-trigger" disabled={draftSubmitting} onPointerDown={handleTriggerPointerDown} onClick={() => toggleComposerPanel('systemPrompt')} className={`ui-press flex h-11 min-w-0 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[13px] touch-manipulation disabled:cursor-not-allowed disabled:opacity-45 sm:h-8 sm:gap-1 sm:rounded-lg sm:px-1.5 sm:text-[12px] ${panel === 'systemPrompt' || systemPrompt?.trim() ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-800 sm:text-zinc-500'}`}><BookOpen size={14} className="shrink-0 sm:h-[12px] sm:w-[12px]"/><span className="whitespace-nowrap">{L("系统提示词", "System Prompt")}</span>{Boolean(systemPrompt?.trim()) && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"/>}</button></HoverTooltip>}</>}</div><div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
         <HoverTooltip content={editorMode === 'plain' ? L("当前为纯文本模式（不转换 Markdown），点击切回富文本", "Plain text mode active (no Markdown conversion). Click for rich text") : L("切换为纯文本模式（避免代码符号被转为 Markdown）", "Switch to plain text mode (keep code symbols raw)")} side="top">
           <button
             type="button"

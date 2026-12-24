@@ -8,7 +8,7 @@ import {
   type ExecutionEngineSettings
 } from '@agent-dock/agent-dock-shared';
 import { MockHerdrServer } from '../../herder-client/src/mock-server.js';
-import { AgentDockRuntime } from './index.js';
+import { AgentDockRuntime, ConsecutiveToolFailureTracker } from './index.js';
 
 function makeAgent(id: string, overrides: Partial<AgentConfig> = {}): AgentConfig {
   return {
@@ -369,6 +369,120 @@ describe('ExecutionEngineRegistry dual-engine switching, inheritance & isolation
       expect(task.status).toBe('interrupted');
       expect(liveEvents.some(e => e.type === 'error')).toBe(false);
       expect(liveEvents.some(e => e.type === 'permission_request' && e.data?.status === 'rejected')).toBe(true);
+    } finally {
+      await runtime.shutdown();
+      repos.close();
+    }
+  });
+
+  it('settles pending herder_blocked permissions as rejected/interrupted (never approved/terminal) when user interrupts a blocked turn', async () => {
+    mockHerdr = new MockHerdrServer({
+      startBlocked: true,
+      onSendKeys: (pane, keys, helpers) => {
+        if (keys.includes('esc')) {
+          helpers.setStatus(pane.pane.pane_id, 'idle');
+        }
+      }
+    });
+    const socketPath = await mockHerdr.listen();
+    const repos = createRepositories(':memory:');
+    await repos.config.set(EXECUTION_ENGINE_CONFIG_KEY, JSON.stringify({
+      defaultEngine: 'herder',
+      herder: { ...DEFAULT_HERDR_ENGINE_SETTINGS, socketPath, autoStartServer: false, enableTranscriptSidecar: false }
+    }));
+
+    const runtime = new AgentDockRuntime(repos, {
+      probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true })
+    });
+    try {
+      await runtime.initialize([makeAgent('claude')]);
+      const session = await runtime.start({ agentId: 'claude', engine: 'herder' });
+      expect(session.state).toBe('waiting_for_permission');
+
+      const permUpdates: Array<{ status?: string; resolvedVia?: string }> = [];
+      runtime.subscribe(session.id, evt => {
+        if (evt.type === 'permission_request' && evt.data?.source === 'herder_blocked') {
+          permUpdates.push({ status: evt.data.status, resolvedVia: evt.data.resolvedVia });
+        }
+      });
+
+      const sendPromise = runtime.send(session.id, 'hello while blocked');
+      await new Promise(resolve => setTimeout(resolve, 120));
+      await runtime.interrupt(session.id);
+      const task = await sendPromise;
+
+      expect(task.status).toBe('interrupted');
+      const settled = permUpdates.filter(item => item.status && item.status !== 'pending');
+      expect(settled.length).toBeGreaterThanOrEqual(1);
+      expect(settled.every(item => item.status === 'rejected' && item.resolvedVia === 'interrupted')).toBe(true);
+      expect(settled.some(item => item.status === 'approved' || item.resolvedVia === 'terminal')).toBe(false);
+    } finally {
+      await runtime.shutdown();
+      repos.close();
+    }
+  });
+
+  it('emits restrained non-destructive tool_failure_loop status alerts on repeated tool_not_found errors and resets after success', async () => {
+    const tracker = new ConsecutiveToolFailureTracker();
+    const alerts: Array<{ failureKind: string; consecutiveCount: number }> = [];
+    for (let i = 1; i <= 26; i += 1) {
+      const alert = tracker.recordToolResult({
+        status: 'failed',
+        name: 'tool call',
+        output: 'Tool client_read not found. Did you mean read?'
+      });
+      if (alert) alerts.push({ failureKind: alert.failureKind, consecutiveCount: alert.consecutiveCount });
+    }
+    expect(alerts).toEqual([
+      { failureKind: 'tool_not_found', consecutiveCount: 8 },
+      { failureKind: 'tool_not_found', consecutiveCount: 25 }
+    ]);
+
+    // A single successful tool call resets the streak cleanly
+    expect(tracker.recordToolResult({ status: 'completed', name: 'read', output: 'ok' })).toBeUndefined();
+    expect(tracker.recordToolResult({ status: 'failed', name: 'read', output: 'Tool client_read not found' })).toBeUndefined();
+
+    // End-to-end runtime check: 8 consecutive tool-not-found failures emit one status alert without aborting the turn
+    const repos = createRepositories(':memory:');
+    const runtime = new AgentDockRuntime(repos, {
+      probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }),
+      driverFactory: (_agent, _protocol, onEvent) => ({
+        async start() {},
+        async send() {
+          for (let i = 1; i <= 9; i += 1) {
+            const callId = `call_loop_${i}`;
+            onEvent({ type: 'tool_call', data: { id: callId, name: 'client_read', status: 'running' } });
+            onEvent({
+              type: 'tool_result',
+              data: { id: callId, name: 'tool call', output: 'Tool client_read not found. Did you mean read?', status: 'failed' }
+            });
+          }
+          onEvent({ type: 'text', data: { text: 'Unable to invoke tools due to mismatch.' } });
+          onEvent({ type: 'completed', data: { stopReason: 'end_turn' } });
+        },
+        async interrupt() {},
+        async stop() {}
+      })
+    });
+    try {
+      await runtime.initialize([makeAgent('omp', { protocol: 'acp' })]);
+      const session = await runtime.start({ agentId: 'omp', engine: 'acpx' });
+      const loopStatuses: any[] = [];
+      runtime.subscribe(session.id, evt => {
+        if (evt.type === 'status' && evt.data?.state === 'tool_failure_loop') {
+          loopStatuses.push(evt.data);
+        }
+      });
+      const task = await runtime.send(session.id, 'update yourself');
+      expect(task.status).toBe('completed');
+      expect(loopStatuses).toEqual([
+        {
+          state: 'tool_failure_loop',
+          failureKind: 'tool_not_found',
+          consecutiveCount: 8,
+          sampleError: 'Tool client_read not found. Did you mean read?'
+        }
+      ]);
     } finally {
       await runtime.shutdown();
       repos.close();

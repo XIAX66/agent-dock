@@ -452,23 +452,37 @@ export const ActivityPanel = memo(function ActivityPanel({ groups, ongoing, repl
     <ActivitySteps steps={steps} ongoing replay={replay} sessionId={sessionId} activeStepId={activeStepId} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginRegistry={outputPluginRegistry} enabledOutputPluginIds={enabledOutputPluginIds} reservePending={reservePending} pending={idle} pendingLabel={resolveActivityPendingLabel(steps.length === 0 ? sessionState : undefined, elapsed, locale)} onOpenLiveTerminal={onOpenLiveTerminal} genUiFollowUpDisabled={genUiFollowUpDisabled} genUiFollowUpDisabledReason={genUiFollowUpDisabledReason} onGenUiFollowUp={onGenUiFollowUp}/>
   </section>;
 
-  // 结束后：中间过程全部收进一行「已处理 xx」，只留最终输出；点开才看完整过程。
+  // 结束后：中间过程全部收进一行，只留最终输出；点开才看完整过程。
+  // 中断 / 失败 / 未完成态使用明确不冲突的标题（避免「已处理 38 秒 · 已取消」或「Completed in 38s · Cancelled」自相矛盾）。
   const StatusIcon = interrupted ? Square : failed ? CircleX : incomplete ? AlertTriangle : Check;
   const statusTone = interrupted ? 'text-zinc-400' : failed ? 'text-red-500' : incomplete ? 'text-amber-500' : 'text-emerald-600';
-  const statusText = interrupted ? L("已取消", "Cancelled") : failed ? L("已失败", "Failed") : incomplete ? L("未完成", "Incomplete") : undefined;
+  const summaryLabel = interrupted
+    ? (elapsed ? L(`已停止 · 用时 ${elapsed}`, `Stopped after ${elapsed}`) : L("已停止 · 查看执行过程", "Stopped · View trace"))
+    : failed
+      ? (elapsed ? L(`执行失败 · 用时 ${elapsed}`, `Failed after ${elapsed}`) : L("执行失败 · 查看执行过程", "Failed · View trace"))
+      : incomplete
+        ? (elapsed ? L(`未完成 · 用时 ${elapsed}`, `Incomplete after ${elapsed}`) : L("未完成 · 查看执行过程", "Incomplete · View trace"))
+        : (elapsed ? L(`已处理 ${elapsed}`, `Completed in ${elapsed}`) : L("查看执行过程", "View execution trace"));
+  const stepCountLabel = steps.length === 1 ? L("1 步", "1 step") : L(`${steps.length} 步`, `${steps.length} steps`);
+  const emptyStepsLabel = interrupted
+    ? L(`已停止 · 用时 ${elapsed}`, `Stopped after ${elapsed}`)
+    : failed
+      ? L(`执行失败 · 用时 ${elapsed}`, `Failed after ${elapsed}`)
+      : incomplete
+        ? L(`未完成 · 用时 ${elapsed}`, `Incomplete after ${elapsed}`)
+        : L(`已处理 ${elapsed}`, `Done in ${elapsed}`);
   return <>
     {steps.length > 0 && <div className="ui-timeline-item my-3">
       <button type="button" data-timeline-disclosure aria-expanded={open} onClick={() => setOpen(value => !value)} className="flex min-h-8 w-full items-center gap-2 py-1 text-left text-[13px] text-zinc-500 transition-colors hover:text-zinc-900">
         <StatusIcon size={14} className={`shrink-0 ${statusTone}`}/>
-        <span className="whitespace-nowrap">{elapsed ? L(`已处理 ${elapsed}`, `Completed in ${elapsed}`) : L("查看执行过程", "View execution trace")}</span>
+        <span className="whitespace-nowrap">{summaryLabel}</span>
         <span className="text-zinc-300">·</span>
-        <span className="whitespace-nowrap">{steps.length}  {L("步", " steps")}</span>
-        {statusText && <span className={`text-[12px] ${statusTone}`}>{statusText}</span>}
+        <span className="whitespace-nowrap">{stepCountLabel}</span>
         <ChevronRight size={13} className={`ml-auto shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${open ? 'rotate-90' : ''}`}/>
       </button>
       <Disclosure open={open}><div className="pb-1 pt-1"><ActivitySteps steps={steps} ongoing={false} replay sessionId={sessionId} activeStepId={activeStepId} outputPluginRegistry={outputPluginRegistry} enabledOutputPluginIds={enabledOutputPluginIds} onOpenLiveTerminal={onOpenLiveTerminal} genUiFollowUpDisabled={genUiFollowUpDisabled} genUiFollowUpDisabledReason={genUiFollowUpDisabledReason} onGenUiFollowUp={onGenUiFollowUp}/></div></Disclosure>
     </div>}
-    {steps.length === 0 && elapsed && <div className="ui-timeline-item my-3 flex min-h-8 items-center gap-2 text-[13px] text-zinc-500"><StatusIcon size={14} className={`shrink-0 ${statusTone}`}/><span className="whitespace-nowrap">{L("已处理", "Done")} {elapsed}</span>{statusText && <span className={`text-[12px] ${statusTone}`}>{statusText}</span>}</div>}
+    {steps.length === 0 && elapsed && <div className="ui-timeline-item my-3 flex min-h-8 items-center gap-2 text-[13px] text-zinc-500"><StatusIcon size={14} className={`shrink-0 ${statusTone}`}/><span className="whitespace-nowrap">{emptyStepsLabel}</span></div>}
     {missingFinal && <div role="status" className="ui-timeline-item my-4 flex items-center gap-2 text-[13px] text-zinc-500">{failed ? <CircleX size={14} className="text-red-500"/> : interrupted ? <CircleStop size={14} className="text-zinc-400"/> : <MessageSquare size={14} className={incomplete ? 'text-amber-500' : 'text-zinc-400'}/>}<span>{missingFinalText}</span></div>}
   </>;
 }, (prev, next) => prev.ongoing === next.ongoing && prev.sessionId === next.sessionId && prev.hasAnswer === next.hasAnswer
@@ -531,13 +545,15 @@ const PermissionCard = memo(function PermissionCard({
               ? t('herder.blocked.resolved.cli_update')
               : t('herder.blocked.resolved.confirm')
         : isCancelled
-          ? summary.kind === 'trust_folder'
-            ? t('herder.blocked.rejected.trust_folder')
-            : summary.kind === 'cli_update'
-              ? t('herder.blocked.rejected.cli_update')
-              : summary.kind === 'confirm'
-                ? t('herder.blocked.rejected.confirm')
-                : t('herder.blocked.rejected.terminal')
+          ? resolvedVia === 'interrupted'
+            ? t('herder.blocked.rejected.interrupted')
+            : summary.kind === 'trust_folder'
+              ? t('herder.blocked.rejected.trust_folder')
+              : summary.kind === 'cli_update'
+                ? t('herder.blocked.rejected.cli_update')
+                : summary.kind === 'confirm'
+                  ? t('herder.blocked.rejected.confirm')
+                  : t('herder.blocked.rejected.terminal')
           : t('herder.blocked.status.resolved');
       const compactDetail = summary.kind === 'trust_folder'
         ? summary.folderPath
@@ -996,9 +1012,43 @@ export const TimelineItem = memo(function TimelineItem({
       liveTerminalActive={liveTerminalActive}
     />
   );
-  if (event.type === 'warning') return <aside role="status" className="ui-timeline-item my-4 overflow-hidden rounded-xl border border-amber-200 bg-amber-50/60">
-    <div className="flex items-start gap-2.5 px-4 py-3"><AlertTriangle size={15} className="mt-0.5 shrink-0 text-amber-700"/><div className="min-w-0 flex-1 [overflow-wrap:anywhere]"><div className="text-[13px] font-semibold text-amber-950">{event.data.warningKind === 'skill' ? L("Skill 提示", "Skill Prompt") : L("Agent 警告", "Agent Warning")}</div><div className="mt-1 text-[13px] leading-5 text-amber-800"><MarkdownContent sessionId={sessionId}>{event.data.text ?? ''}</MarkdownContent></div></div></div>
-  </aside>;
+  if (event.type === 'warning') {
+    const isToolLoop = event.data.warningKind === 'tool_loop';
+    const warningTitle = isToolLoop
+      ? L("连续工具调用失败告警", "Repeated Tool Failures Detected")
+      : event.data.warningKind === 'skill'
+        ? L("Skill 提示", "Skill Prompt")
+        : L("Agent 警告", "Agent Warning");
+    const warningBody = isToolLoop
+      ? (() => {
+          const count = typeof event.data.consecutiveCount === 'number' ? event.data.consecutiveCount : 0;
+          const sample = typeof event.data.sampleError === 'string' && event.data.sampleError.trim() ? event.data.sampleError.trim() : undefined;
+          if (event.data.failureKind === 'tool_not_found') {
+            return sample
+              ? L(
+                  `本轮已连续 ${count} 次工具调用失败，疑似模型/网关工具名不匹配（${sample}）。Agent 可能已陷入死循环，建议停止任务并切换模型或网关。`,
+                  `${count} consecutive tool call failures detected — likely a model/gateway tool-name mismatch (${sample}). The agent may be stuck in a loop; consider stopping and switching model or gateway.`
+                )
+              : L(
+                  `本轮已连续 ${count} 次工具调用失败，疑似模型/网关工具名不匹配。Agent 可能已陷入死循环，建议停止任务并切换模型或网关。`,
+                  `${count} consecutive tool call failures detected — likely a model/gateway tool-name mismatch. The agent may be stuck in a loop; consider stopping and switching model or gateway.`
+                );
+          }
+          return sample
+            ? L(
+                `本轮已连续 ${count} 次工具调用失败（最近报错：${sample}）。请留意是否陷入重复重试循环，必要时可手动停止。`,
+                `${count} consecutive tool call failures (latest error: ${sample}). Check whether the agent is stuck retrying and stop if needed.`
+              )
+            : L(
+                `本轮已连续 ${count} 次工具调用失败。请留意是否陷入重复重试循环，必要时可手动停止。`,
+                `${count} consecutive tool call failures. Check whether the agent is stuck retrying and stop if needed.`
+              );
+        })()
+      : (event.data.text ?? '');
+    return <aside role="status" data-warning-kind={typeof event.data.warningKind === 'string' ? event.data.warningKind : undefined} className="ui-timeline-item my-4 overflow-hidden rounded-xl border border-amber-200 bg-amber-50/60">
+      <div className="flex items-start gap-2.5 px-4 py-3"><AlertTriangle size={15} className="mt-0.5 shrink-0 text-amber-700"/><div className="min-w-0 flex-1 [overflow-wrap:anywhere]"><div className="text-[13px] font-semibold text-amber-950">{warningTitle}</div><div className="mt-1 text-[13px] leading-5 text-amber-800"><MarkdownContent sessionId={sessionId}>{warningBody}</MarkdownContent></div></div></div>
+    </aside>;
+  }
   if (event.type === 'error') return <aside role="alert" className="ui-timeline-item my-4 overflow-hidden rounded-xl border border-red-200 bg-red-50/60">
     <div className="flex items-start gap-2.5 px-4 py-3"><CircleX size={15} className="mt-0.5 shrink-0 text-red-600"/><div className="min-w-0 flex-1 [overflow-wrap:anywhere]"><div className="text-[13px] font-semibold text-red-950">{L("Agent 错误", "Agent Error")}</div><div className="mt-1 text-[13px] leading-5 text-red-800"><MarkdownContent sessionId={sessionId}>{event.data.message ?? L("Agent 运行失败", "Agent Run Failed")}</MarkdownContent></div></div></div>
   </aside>;

@@ -826,4 +826,50 @@ describe('TranscriptReaderRegistry multi-agent JSONL sidecars & PTY fallback', (
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('tracks structured user_turn boundaries via pollEntries, drainSilently, and seekToEnd without altering poll() output', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'herdr-turn-cursor-'));
+    try {
+      const ompFile = join(dir, '2026-12-24_omp.jsonl');
+      writeFileSync(ompFile, [
+        JSON.stringify({ type: 'session', version: 3, id: 'omp-cursor', cwd: '/tmp/work' }),
+        JSON.stringify({ type: 'message', id: 'u1', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } }),
+        JSON.stringify({ type: 'message', id: 'a1', message: { role: 'assistant', content: [{ type: 'text', text: 'Hello reply' }] } }),
+        ''
+      ].join('\n'));
+
+      const tailer = new TranscriptFileTailer(ompFile, ompTranscriptAdapter);
+      const entries = await tailer.pollEntries();
+      expect(entries.map(e => e.type)).toEqual(['user_turn', 'text']);
+      expect(entries[0]).toEqual({ type: 'user_turn', data: { text: 'hello' } });
+      expect(tailer.hasObservedUserTurns()).toBe(true);
+
+      // Resumed tailer using seekToEnd() immediately detects observed user turns in existing file
+      const resumed = new TranscriptFileTailer(ompFile, ompTranscriptAdapter, { startAtEnd: true });
+      await resumed.seekToEnd();
+      expect(resumed.hasObservedUserTurns()).toBe(true);
+      expect(await resumed.pollEntries()).toEqual([]);
+
+      // drainSilently advances cursor past stale lines without emitting them on subsequent poll
+      appendFileSync(ompFile, JSON.stringify({
+        type: 'message',
+        id: 'a_stale',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'STALE' }] }
+      }) + '\n');
+      await resumed.drainSilently();
+      expect(await resumed.pollEntries()).toEqual([]);
+
+      // Claude tool_result user row must NOT be misclassified as a user_turn
+      expect(claudeCodeTranscriptAdapter.extractUserPromptLine?.(JSON.stringify({
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: 'ok' }] }
+      }))).toBeUndefined();
+      expect(claudeCodeTranscriptAdapter.extractUserPromptLine?.(JSON.stringify({
+        type: 'user',
+        message: { content: [{ type: 'text', text: '更新下你自己' }] }
+      }))).toBe('更新下你自己');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

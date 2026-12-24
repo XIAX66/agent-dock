@@ -580,6 +580,7 @@ export const webZhCN = {
   'herder.blocked.rejected.cli_update': '已取消更新提示',
   'herder.blocked.rejected.confirm': '已取消操作',
   'herder.blocked.rejected.terminal': '已在实时终端取消操作',
+  'herder.blocked.rejected.interrupted': '已随任务停止取消等待',
   'herder.blocked.error.resolveFailed': '操作失败，请重试或在实时终端中处理',
 
   // Local client openers & timeline file/directory context menu
@@ -1217,6 +1218,7 @@ export const webEnUS: Readonly<Record<WebMessageKey, string>> = {
   'herder.blocked.rejected.cli_update': 'Dismissed update prompt',
   'herder.blocked.rejected.confirm': 'Cancelled action',
   'herder.blocked.rejected.terminal': 'Cancelled in Live Terminal',
+  'herder.blocked.rejected.interrupted': 'Dismissed when task stopped',
   'herder.blocked.error.resolveFailed': 'Action failed. Please retry or handle it in Live Terminal.',
 
   // Local client openers & timeline file/directory context menu

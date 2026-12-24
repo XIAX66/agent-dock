@@ -69,17 +69,27 @@ export interface HerdrAgentDriverOptions {
   paneShellStartupTimeoutMs?: number;
 }
 
+type SidecarTurnGate = 'open' | 'awaiting_prompt' | 'foreign_turn' | 'matched';
+
 interface ActiveTurnContext {
+  rawPrompt: string;
   prompt: string;
   baselineSnapshot: string;
   lastPolledSnapshot: string;
   lastEmittedTerminalDelta: string;
   lastActivityAtMs: number;
   promptSubmitted: boolean;
+  promptSubmittedAtMs: number;
   sawWorking: boolean;
   syncedBlockedMeta?: boolean;
   initialCompletionSeq?: number;
+  sidecarTurnGate: SidecarTurnGate;
+  sidecarMatchedOwnPrompt: boolean;
+  droppedStaleSidecarEvents: number;
+  sidecarEmittedAssistantActivity: boolean;
   sidecarEmittedText: boolean;
+  sidecarSawToolActivity: boolean;
+  sidecarEmittedTextAfterLastTool: boolean;
   openSidecarToolIds: Set<string>;
   interrupted: boolean;
   resolve(): void;
@@ -92,10 +102,57 @@ interface ActiveTurnContext {
 /** 工具调用执行期间 Agent 在等结果，不属于“无活动”；用更长的一档避免长构建被误杀。 */
 const TOOL_CALL_IDLE_TIMEOUT_MS = 30 * 60_000;
 
-const ACTIVE_SPINNER_TAIL_RE = /(?:[•·⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣽⣻⢿⡿⣟⣯⣷]\s*(?:Working|Generating|Thinking|Running|Reading|Searching|Exploring)\b|esc to (?:interrupt|cancel))/i;
+const ACTIVE_WORKING_SPINNER_RE = /(?:[•·⎋⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷◐◓◑◒◔◕]\s*(?:Working|Generating|Thinking|Running|Reading|Searching|Exploring|Editing|Writing|Planning|Analyzing|Updating|Installing|Building|Testing|Checking|Loading|Connecting|Retrying|Waiting|Compacting)\b|(?:^|\s)[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷]\s*\d+(?:\.\d+)?[smh]\b|\besc to interrupt\b)/i;
+const MODAL_FOOTER_LINE_RE = /\benter\s+to\s+(?:confirm|select|continue)\b/i;
+const ACTIVE_SPINNER_TAIL_RE = /(?:[•·⎋⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷◐◓◑◒◔◕]\s*(?:Working|Generating|Thinking|Running|Reading|Searching|Exploring|Editing|Writing|Planning|Analyzing|Updating|Installing|Building|Testing|Checking|Loading|Connecting|Retrying|Waiting|Compacting)\b|(?:^|\s)[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷]\s*\d+(?:\.\d+)?[smh]\b|esc to (?:interrupt|cancel))/i;
 const HERDR_NAVIGATION_ONLY_KEYS = new Set(['up', 'down', 'left', 'right', 'tab', 'shift+tab', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright']);
 const BOX_RULE_LINE_RE = /^[─━═┄┅┈┉\-_=]{4,}$/;
 const SHELL_PROMPT_TAIL_RE = /^(?:[\w.-]+@[\w.-]+(?::?[^\s]*)?|[\w.-]+:[^\s]*)?(?:\s+[^\s%$#]+){0,8}\s*[%$#]$|^[%$#]$/;
+const COMPLETED_TURN_FOOTER_RE = /(?:⏱\s*\d+(?:\.\d+)?[smh]\b|\btok\s+this\s+turn\b|^\*\s+(?:Crunched|Worked|Cooked|Churned|Baked|Brewed|Cogitated|Sautéed)\s+for\s+\d+[smh]\b|^Worked\s+for\s+\d+[smh]\b)/i;
+const UPDATE_BANNER_LINE_RE = /\b(?:Update available\b|Skip update\b|Skip until next version\b|Continue without updating\b|New version available\b|New version\s+v?\d+\.\d+)/i;
+const INTERACTIVE_UPDATE_ACTION_RE = /\b(?:Skip update\b|Skip until next version\b|Continue without updating\b|Update now\b|Install update\b|Enter to (?:confirm|select|continue|skip)|Press Enter|Esc to (?:cancel|exit|skip))\b|\[(?:y\/n|Y\/n|y\/N|yes\/no)\]|\((?:y\/n|Y\/n|y\/N)\)/i;
+const NUMBERED_MENU_OPTION_RE = /^\s*(?:[❯›>▸▶●→*]\s*)?\d+[.)]\s+\S/;
+const CURSOR_MENU_OPTION_RE = /^\s*[❯›▸▶●→]\s+\S/;
+
+function normalizePromptTextForTurnMatch(text: string): string {
+  return text
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, ' ')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Matches a JSONL transcript `user_turn` prompt against the active AgentDock turn prompt.
+ * Prevents foreign/stale turns (e.g. a user typing `hi>` in Live Terminal or a late-flushed
+ * previous turn) from leaking into the wrong AgentDock turn while handling systemPrompt prefixes.
+ */
+export function userTurnMatchesPrompt(
+  transcriptUserText: string,
+  rawPrompt: string,
+  effectivePrompt: string = rawPrompt
+): boolean {
+  const cand = normalizePromptTextForTurnMatch(transcriptUserText);
+  if (!cand) return false;
+  const raw = normalizePromptTextForTurnMatch(rawPrompt);
+  const eff = normalizePromptTextForTurnMatch(effectivePrompt);
+  if (!raw && !eff) return false;
+  if (cand === raw || cand === eff) return true;
+  if (raw.length >= 4 && cand.includes(raw)) return true;
+  if (eff.length >= 4 && cand.includes(eff)) return true;
+  if (cand.length >= 24 && (eff.includes(cand) || raw.includes(cand))) return true;
+  if (raw.length > 0 && raw.length < 4) {
+    const cleanedLines = transcriptUserText
+      .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, '\n')
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .map(line => line.trim())
+      .filter(Boolean);
+    if (cleanedLines.length > 0 && cleanedLines[cleanedLines.length - 1] === raw) return true;
+  }
+  return false;
+}
 
 function isNavigationOnlyKeys(keys: string[]): boolean {
   return keys.length > 0 && keys.every(k => HERDR_NAVIGATION_ONLY_KEYS.has(k.trim().toLowerCase()));
@@ -143,12 +200,11 @@ const PANE_SHELL_BLOCKED_PATTERNS: ReadonlyArray<{ re: RegExp; reason: string }>
   { re: /\bLogin to TRAE CLI\b|\b(?:Sign[ -]?in|Log ?in) (?:to|with)\b|\bSelect (?:a )?login method\b|\bChoose (?:a )?login method\b|\bPaste your\b/i, reason: 'CLI requires sign-in in Live Terminal' },
   { re: /\bDo you trust (?:this (?:folder|workspace|directory)|the files in this folder)\b/i, reason: 'Workspace trust confirmation required' },
   { re: /\bClaude Code running in Bypass Permissions mode\b|\bBypass Permissions mode\b/i, reason: 'Permission confirmation required' },
-  { re: /\b(?:Update available\b|Skip update\b|Continue without updating\b|New version available\b)/i, reason: 'CLI update prompt' },
   { re: /\b(?:Waiting for user confirmation|Approve tool call|Allow (?:running|editing|creating|executing))\b/i, reason: 'Permission confirmation required' },
   { re: /\[(?:y\/n|Y\/n|y\/N)\]\s*$/m, reason: 'Interactive confirmation required' }
 ];
 
-function isActiveSpinnerVisible(snapshot: string): boolean {
+function isActiveSpinnerVisible(snapshot: string, strictWorkingOnly = false): boolean {
   if (!snapshot) return false;
   const tailLines = snapshot
     .replace(/\r\n/g, '\n')
@@ -156,11 +212,39 @@ function isActiveSpinnerVisible(snapshot: string): boolean {
     .map(l => l.trim())
     .filter(Boolean)
     .slice(-8);
-  return tailLines.some(line => ACTIVE_SPINNER_TAIL_RE.test(line));
+  const pattern = strictWorkingOnly ? ACTIVE_WORKING_SPINNER_RE : ACTIVE_SPINNER_TAIL_RE;
+  return tailLines.some(line => !MODAL_FOOTER_LINE_RE.test(line) && pattern.test(line));
+}
+
+/**
+ * Distinguishes a real blocking CLI update dialog (e.g. Codex `Update available! / 1. Update now / 2. Skip`)
+ * from a passive informational startup banner (e.g. OMP `Update Available / New version 19.8.14 is available. Run: omp update`).
+ */
+function hasInteractiveCliUpdatePrompt(tailLines: string[]): boolean {
+  const recent = tailLines.slice(-10);
+  let bannerIdx = -1;
+  for (let i = recent.length - 1; i >= 0; i -= 1) {
+    if (UPDATE_BANNER_LINE_RE.test(recent[i]!)) {
+      bannerIdx = i;
+      break;
+    }
+  }
+  if (bannerIdx < 0) return false;
+  const afterBanner = recent.slice(bannerIdx);
+  // If a completed-turn footer appeared below the banner, the banner is stale scrollback.
+  if (afterBanner.some(line => COMPLETED_TURN_FOOTER_RE.test(line))) return false;
+  const joined = afterBanner.join('\n');
+  if (INTERACTIVE_UPDATE_ACTION_RE.test(joined)) return true;
+  const numberedOptions = afterBanner.filter(line => NUMBERED_MENU_OPTION_RE.test(line));
+  if (numberedOptions.length >= 2) return true;
+  const cursorOptions = afterBanner.filter(line => CURSOR_MENU_OPTION_RE.test(line));
+  return cursorOptions.length >= 1 && afterBanner.length - cursorOptions.length <= 4;
 }
 
 export function detectPaneShellBlockedReason(snapshot: string): string | undefined {
   if (!snapshot) return undefined;
+  // An actively spinning CLI (`⎋ Working…`, `⠋ 0s`, `◔ Reading...`) is processing a turn, not blocked on a modal.
+  if (isActiveSpinnerVisible(snapshot, true)) return undefined;
   const tailLines = snapshot
     .replace(/\r\n/g, '\n')
     .split('\n')
@@ -174,6 +258,9 @@ export function detectPaneShellBlockedReason(snapshot: string): string | undefin
   if (!tail) return undefined;
   for (const item of PANE_SHELL_BLOCKED_PATTERNS) {
     if (item.re.test(tail)) return item.reason;
+  }
+  if (hasInteractiveCliUpdatePrompt(tailLines)) {
+    return 'CLI update prompt';
   }
   return undefined;
 }
@@ -819,6 +906,29 @@ export class HerdrAgentDriver {
     });
   }
 
+  private async drainSidecarSilently(attachAtEndIfMissing = false): Promise<void> {
+    const next = this.sidecarChain.then(async () => {
+      if (!this.sidecarAdapter || this.options.settings.enableTranscriptSidecar === false) return;
+      if (!this.sidecarTailer && attachAtEndIfMissing) {
+        if (this.client && !this.meta.nativeSessionId && !this.isPaneShellMode()) {
+          try {
+            const info = await this.client.agentGet(this.targetName());
+            if (info.agent_session?.value) {
+              this.emitMeta({ nativeSessionId: info.agent_session.value });
+            }
+          } catch {
+            // ignore
+          }
+        }
+        await this.tryAttachSidecar(true);
+      }
+      if (!this.sidecarTailer) return;
+      await this.sidecarTailer.drainSilently();
+    });
+    this.sidecarChain = next.catch(() => undefined);
+    await next;
+  }
+
   private async pollSidecar(targetTurn?: ActiveTurnContext): Promise<number> {
     let emittedCount = 0;
     const next = this.sidecarChain.then(async () => {
@@ -831,6 +941,13 @@ export class HerdrAgentDriver {
 
   private async pollSidecarSerialized(targetTurn?: ActiveTurnContext): Promise<number> {
     if (!this.sidecarAdapter || this.options.settings.enableTranscriptSidecar === false) return 0;
+    const turnRef = targetTurn ?? this.activeTurn;
+    if (!turnRef) {
+      if (this.sidecarTailer) {
+        await this.sidecarTailer.drainSilently();
+      }
+      return 0;
+    }
     if (!this.sidecarTailer) {
       // Refresh nativeSessionId from Herdr if hook just reported it
       if (this.client && !this.meta.nativeSessionId && !this.isPaneShellMode()) {
@@ -847,21 +964,44 @@ export class HerdrAgentDriver {
     }
     if (!this.sidecarTailer) return 0;
 
-    const events = await this.sidecarTailer.poll();
-    const turnRef = targetTurn ?? this.activeTurn;
-    for (const evt of events) {
-      if (turnRef) {
-        if (evt.type === 'text' && typeof evt.data?.text === 'string' && evt.data.text.trim()) {
-          turnRef.sidecarEmittedText = true;
-        } else if (evt.type === 'tool_call' && typeof evt.data?.id === 'string' && evt.data.status !== 'completed' && evt.data.status !== 'failed') {
-          turnRef.openSidecarToolIds.add(evt.data.id);
-        } else if (evt.type === 'tool_result' && typeof evt.data?.id === 'string') {
-          turnRef.openSidecarToolIds.delete(evt.data.id);
+    const entries = await this.sidecarTailer.pollEntries();
+    let emittedCount = 0;
+    for (const evt of entries) {
+      if (evt.type === 'user_turn') {
+        if (userTurnMatchesPrompt(evt.data.text, turnRef.rawPrompt, turnRef.prompt)) {
+          turnRef.sidecarTurnGate = 'matched';
+          turnRef.sidecarMatchedOwnPrompt = true;
+          turnRef.lastActivityAtMs = Date.now();
+        } else {
+          turnRef.sidecarTurnGate = 'foreign_turn';
         }
+        continue;
+      }
+      if (evt.type === 'session_title') {
+        this.options.onEvent(evt);
+        continue;
+      }
+      if (turnRef.sidecarTurnGate === 'awaiting_prompt' || turnRef.sidecarTurnGate === 'foreign_turn') {
+        turnRef.droppedStaleSidecarEvents += 1;
+        continue;
+      }
+      turnRef.sidecarEmittedAssistantActivity = true;
+      if (evt.type === 'text' && typeof evt.data?.text === 'string' && evt.data.text.trim()) {
+        turnRef.sidecarEmittedText = true;
+        turnRef.sidecarEmittedTextAfterLastTool = true;
+      } else if (evt.type === 'tool_call' && typeof evt.data?.id === 'string' && evt.data.status !== 'completed' && evt.data.status !== 'failed') {
+        turnRef.sidecarSawToolActivity = true;
+        turnRef.sidecarEmittedTextAfterLastTool = false;
+        turnRef.openSidecarToolIds.add(evt.data.id);
+      } else if (evt.type === 'tool_result' && typeof evt.data?.id === 'string') {
+        turnRef.sidecarSawToolActivity = true;
+        turnRef.sidecarEmittedTextAfterLastTool = false;
+        turnRef.openSidecarToolIds.delete(evt.data.id);
       }
       this.options.onEvent(evt);
+      emittedCount += 1;
     }
-    return events.length;
+    return emittedCount;
   }
 
   private handleHerdrEvent(envelope: HerdrEventEnvelope): void {
@@ -917,6 +1057,13 @@ export class HerdrAgentDriver {
     }
   }
 
+  private isSidecarBlockedByForeignOrStaleTurn(turn: ActiveTurnContext): boolean {
+    if (turn.sidecarMatchedOwnPrompt) return false;
+    if (turn.sidecarTurnGate === 'foreign_turn') return true;
+    if (turn.sidecarTurnGate === 'awaiting_prompt' && turn.droppedStaleSidecarEvents > 0) return true;
+    return false;
+  }
+
   private scheduleIdleFinishConfirm(turn: ActiveTurnContext): void {
     if (this.activeTurn !== turn || turn.idleConfirmTimer) return;
     const confirmDelayMs = Math.min(1_800, Math.max(120, this.pollIntervalMs * 5));
@@ -925,15 +1072,20 @@ export class HerdrAgentDriver {
       if (this.activeTurn !== turn || !this.client) return;
       void (async () => {
         try {
-          await this.pollSidecar(turn);
-          const [info, read] = await Promise.all([
+          const newlyEmitted = await this.pollSidecar(turn);
+          if (newlyEmitted > 0) {
+            turn.lastActivityAtMs = Date.now();
+            turn.sawWorking = true;
+          }
+          const [info, read, paneScreen] = await Promise.all([
             this.client!.agentGet(this.targetName()),
             this.client!.agentRead({
               target: this.targetName(),
               source: 'recent_unwrapped',
               format: 'text',
               strip_ansi: true
-            }).catch(() => undefined)
+            }).catch(() => undefined),
+            this.readPaneScreenForBlocked()
           ]);
           if (this.activeTurn !== turn) return;
           if (read?.text) turn.lastPolledSnapshot = read.text;
@@ -941,14 +1093,45 @@ export class HerdrAgentDriver {
             this.handleAgentStatusUpdate(info.agent_status, info);
             return;
           }
+          // Never complete this turn on stale/foreign turn quiescence (e.g. a manual terminal
+          // prompt like `hi>` finishing just before our submitted prompt starts executing).
+          if (this.isSidecarBlockedByForeignOrStaleTurn(turn)) {
+            if (info.completion_seq !== undefined) turn.initialCompletionSeq = info.completion_seq;
+            this.scheduleIdleFinishConfirm(turn);
+            return;
+          }
+          // If the transcript records user_turn rows and our own user_turn hasn't appeared yet,
+          // wait during a flush grace window before treating idle/done as completion.
+          if (
+            turn.sidecarTurnGate === 'awaiting_prompt'
+            && Date.now() - turn.promptSubmittedAtMs < Math.min(2_500, Math.max(250, this.pollIntervalMs * 8))
+          ) {
+            this.scheduleIdleFinishConfirm(turn);
+            return;
+          }
+          const spinnerVisible = isActiveSpinnerVisible(turn.lastPolledSnapshot) || isActiveSpinnerVisible(paneScreen);
           // If an active spinner is still drawn or a sidecar tool call is still awaiting its result,
           // this was a transient TUI redraw flicker rather than a real turn completion.
           if (
             info.agent_status !== 'done'
-            && (turn.openSidecarToolIds.size > 0 || isActiveSpinnerVisible(turn.lastPolledSnapshot))
+            && (turn.openSidecarToolIds.size > 0 || spinnerVisible)
           ) {
+            turn.lastActivityAtMs = Date.now();
             this.scheduleIdleFinishConfirm(turn);
             return;
+          }
+          // For CLIs without a native `done` hook (status stays `idle`, e.g. OMP), do not cut off
+          // the turn immediately after a tool_result while the LLM is preparing the next step, or
+          // after matching our user_turn before any assistant output has been produced.
+          if (info.agent_status !== 'done' && this.sidecarTailer) {
+            const awaitingFirstAssistantAfterPrompt = turn.sidecarTurnGate === 'matched' && !turn.sidecarEmittedAssistantActivity;
+            const awaitingPostToolReply = turn.sidecarSawToolActivity
+              && !turn.sidecarEmittedTextAfterLastTool
+              && Date.now() - turn.lastActivityAtMs < Math.min(12_000, Math.max(1_200, this.pollIntervalMs * 20));
+            if (awaitingFirstAssistantAfterPrompt || awaitingPostToolReply) {
+              this.scheduleIdleFinishConfirm(turn);
+              return;
+            }
           }
           if (info.agent_status === 'done' || info.agent_status === 'idle') {
             void this.finishActiveTurn(turn);
@@ -1099,12 +1282,20 @@ export class HerdrAgentDriver {
       this.notifyUnblockWaiters();
       const turn = this.activeTurn;
       if (turn?.promptSubmitted) {
+        if (this.isSidecarBlockedByForeignOrStaleTurn(turn)) {
+          if (info?.completion_seq !== undefined) turn.initialCompletionSeq = info.completion_seq;
+          return;
+        }
         const completionAdvanced = info?.completion_seq !== undefined
           && turn.initialCompletionSeq !== undefined
           && info.completion_seq > turn.initialCompletionSeq;
         if (status === 'done' && (turn.sawWorking || completionAdvanced || turn.initialCompletionSeq === undefined)) {
-          this.clearIdleConfirmTimer(turn);
-          void this.finishActiveTurn(turn);
+          if (turn.sidecarTurnGate === 'awaiting_prompt') {
+            this.scheduleIdleFinishConfirm(turn);
+          } else {
+            this.clearIdleConfirmTimer(turn);
+            void this.finishActiveTurn(turn);
+          }
         } else if (status === 'idle' && (turn.sawWorking || completionAdvanced)) {
           // Real TUIs (Codex / Agy) can briefly flicker `working -> idle` mid-turn during redraws or tool calls.
           // Confirm quiescence instead of cutting off the turn early!
@@ -1166,6 +1357,12 @@ export class HerdrAgentDriver {
     this.clearTurnTimers(turn);
 
     if (turn.interrupted) {
+      this.clearPaneShellBlockedWatcher();
+      if (this.meta.blocked || this.activeBlockedPermissionId) {
+        this.activeBlockedPermissionId = undefined;
+        this.lastBlockedPreview = undefined;
+        this.emitMeta({ blocked: false, blockedReason: undefined });
+      }
       this.options.onEvent({ type: 'completed', data: { stopReason: 'cancelled' } });
       turn.resolve();
       return;
@@ -1198,7 +1395,7 @@ export class HerdrAgentDriver {
 
       // CRITICAL: Guarantee a normalized `type: 'text'` event at turn completion so
       // `resolveTaskOutcome()`, kitten supervision, Lark sync, and pure XML output plugins work 100%.
-      if (!turn.sidecarEmittedText) {
+      if (!turn.sidecarEmittedText && !this.isSidecarBlockedByForeignOrStaleTurn(turn)) {
         const finalText = extractFinalPtyAnswer(turn.baselineSnapshot, finalSnapshot, turn.prompt);
         if (finalText) {
           this.options.onEvent({
@@ -1259,20 +1456,28 @@ export class HerdrAgentDriver {
       baselineSnapshot = '';
     }
 
-    // Drain any stale sidecar lines before submitting the new turn
-    await this.pollSidecar();
+    // Silently advance sidecar cursor past any pre-existing/stale lines (never emit them into the new turn!)
+    await this.drainSidecarSilently(true);
 
     await new Promise<void>((resolve, reject) => {
       const turn: ActiveTurnContext = {
+        rawPrompt: prompt,
         prompt: effectivePrompt,
         baselineSnapshot,
         lastPolledSnapshot: baselineSnapshot,
         lastEmittedTerminalDelta: '',
         lastActivityAtMs: Date.now(),
         promptSubmitted: false,
+        promptSubmittedAtMs: 0,
         sawWorking: false,
         initialCompletionSeq,
+        sidecarTurnGate: this.sidecarTailer?.hasObservedUserTurns() ? 'awaiting_prompt' : 'open',
+        sidecarMatchedOwnPrompt: false,
+        droppedStaleSidecarEvents: 0,
+        sidecarEmittedAssistantActivity: false,
         sidecarEmittedText: false,
+        sidecarSawToolActivity: false,
+        sidecarEmittedTextAfterLastTool: false,
         openSidecarToolIds: new Set<string>(),
         interrupted: false,
         resolve,
@@ -1356,10 +1561,12 @@ export class HerdrAgentDriver {
               this.emitMeta({ blocked: false, blockedReason: undefined });
               this.notifyUnblockWaiters();
             }
-            const busy = isActiveSpinnerVisible(currentText) || turn.openSidecarToolIds.size > 0;
+            const busy = isActiveSpinnerVisible(currentText)
+              || turn.openSidecarToolIds.size > 0
+              || this.isSidecarBlockedByForeignOrStaleTurn(turn);
             if (busy) {
               turn.lastActivityAtMs = Date.now();
-              turn.sawWorking = true;
+              if (!this.isSidecarBlockedByForeignOrStaleTurn(turn)) turn.sawWorking = true;
               return;
             }
             if (turn.sawWorking || turn.sidecarEmittedText) {
@@ -1415,6 +1622,10 @@ export class HerdrAgentDriver {
 
       const refreshBaselineBeforeSubmit = async () => {
         if (!this.client) return;
+        await this.drainSidecarSilently(true);
+        if (this.sidecarTailer?.hasObservedUserTurns() && turn.sidecarTurnGate === 'open') {
+          turn.sidecarTurnGate = 'awaiting_prompt';
+        }
         if (!this.isPaneShellMode()) {
           try {
             const info = await this.client.agentGet(this.targetName());
@@ -1454,7 +1665,13 @@ export class HerdrAgentDriver {
             if (this.activeTurn !== turn || turn.interrupted || this.stopped) return undefined;
             await refreshBaselineBeforeSubmit();
           }
+          if (isActiveSpinnerVisible(turn.baselineSnapshot)) {
+            await this.waitUntilNotWorking(15_000, turn);
+            if (this.activeTurn !== turn || turn.interrupted || this.stopped) return undefined;
+            await refreshBaselineBeforeSubmit();
+          }
           turn.promptSubmitted = true;
+          turn.promptSubmittedAtMs = Date.now();
           turn.lastActivityAtMs = Date.now();
           try {
             if (effectivePrompt.includes('\n')) {
@@ -1498,7 +1715,21 @@ export class HerdrAgentDriver {
           }
         }
         if (this.activeTurn !== turn || turn.interrupted || this.stopped) return undefined;
-        if (waitedForUnblock) {
+        // If another turn (e.g. manual Live Terminal input like `hi>`) is still running in the PTY,
+        // wait for it to settle before capturing baseline and submitting our prompt.
+        let waitedForBusy = false;
+        try {
+          const latestInfo = await this.client!.agentGet(this.targetName());
+          const latestPane = await this.readPaneScreenForBlocked();
+          if (latestInfo.agent_status === 'working' || isActiveSpinnerVisible(latestPane)) {
+            await this.waitUntilNotWorking(15_000, turn);
+            waitedForBusy = true;
+          }
+        } catch {
+          // ignore
+        }
+        if (this.activeTurn !== turn || turn.interrupted || this.stopped) return undefined;
+        if (waitedForUnblock || waitedForBusy) {
           await refreshBaselineBeforeSubmit();
         }
 
@@ -1506,6 +1737,7 @@ export class HerdrAgentDriver {
         while (this.activeTurn === turn && !turn.interrupted && !this.stopped && this.client) {
           try {
             turn.promptSubmitted = true;
+            turn.promptSubmittedAtMs = Date.now();
             return await this.client.agentPrompt({
               target: this.meta.paneId ?? this.targetName(),
               text: effectivePrompt
@@ -1640,18 +1872,22 @@ export class HerdrAgentDriver {
     }
   }
 
-  private async waitUntilNotWorking(timeoutMs: number): Promise<boolean> {
+  private async waitUntilNotWorking(timeoutMs: number, turn?: ActiveTurnContext): Promise<boolean> {
     if (!this.client || this.stopped) return true;
     const deadline = Date.now() + timeoutMs;
     const stepMs = Math.min(140, Math.max(25, this.pollIntervalMs));
     while (Date.now() < deadline && !this.stopped) {
+      if (turn && (this.activeTurn !== turn || turn.interrupted)) return true;
       try {
         if (this.isPaneShellMode()) {
           const text = await this.readCurrentPaneText();
           if (!isActiveSpinnerVisible(text)) return true;
         } else {
-          const info = await this.client.agentGet(this.targetName());
-          if (info.agent_status !== 'working') return true;
+          const [info, paneText] = await Promise.all([
+            this.client.agentGet(this.targetName()),
+            this.readPaneScreenForBlocked()
+          ]);
+          if (info.agent_status !== 'working' && !isActiveSpinnerVisible(paneText)) return true;
         }
       } catch {
         return true;
@@ -1673,8 +1909,14 @@ export class HerdrAgentDriver {
 
   async interrupt(): Promise<void> {
     this.needsInputLineClear = true;
+    this.clearPaneShellBlockedWatcher();
     if (this.activeTurn) {
       this.activeTurn.interrupted = true;
+    }
+    if (this.meta.blocked || this.activeBlockedPermissionId) {
+      this.activeBlockedPermissionId = undefined;
+      this.lastBlockedPreview = undefined;
+      this.emitMeta({ blocked: false, blockedReason: undefined });
     }
     this.notifyUnblockWaiters();
     if (this.client) {

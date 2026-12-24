@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { resolveEngineCapabilities } from '@agent-dock/agent-dock-shared';
 
 vi.mock('./ComposerEditor', () => ({
   ComposerEditor: () => createElement('div', { 'data-testid': 'mock-composer-editor' })
@@ -11,8 +13,9 @@ vi.mock('./AiTextAssist', () => ({
   useAiFlash: () => ({ flashClass: '', triggerFlash: () => undefined })
 }));
 
-import { Composer, ComposerModelPanel } from './Composer';
+import { Composer, ComposerModelPanel, resolveComposerReasoningState } from './Composer';
 import { TooltipProvider } from './HoverTooltip';
+import { I18nProvider, setLocalePreference } from './i18n';
 import { createSessionConfigSwitchLane } from './session-config-switch';
 
 function deferred<T>() {
@@ -154,6 +157,71 @@ describe('Composer model & reasoning loading/saved micro-interactions', () => {
     expect(triggerHtml).not.toContain('animate-spin');
     expect(triggerHtml).not.toContain('模型加载中');
     expect(triggerHtml).toContain('gemini-4-neon');
+  });
+
+  it('never displays virtual "默认深度": pre-selects concrete effort when catalog exists and hides reasoning chip when model has no reasoning options', () => {
+    // 1. Catalog has concrete efforts, currentReasoningEffort is undefined -> pre-selects concrete medium/first option (never 默认深度)
+    const preselected = resolveComposerReasoningState({
+      reasoningEfforts: [
+        { id: 'low', name: 'Low' },
+        { id: 'medium', name: 'Medium' },
+        { id: 'high', name: 'High' }
+      ],
+      currentReasoningEffort: undefined,
+      switchingReasoningEffort: false,
+      liveReasoningSwitchDisabled: false,
+      refreshingModels: false
+    });
+    expect(preselected.activeReasoningId).toBe('medium');
+    expect(preselected.activeReasoningLabel).toBe('Medium');
+    expect(preselected.showReasoningControl).toBe(true);
+
+    const htmlConcrete = renderComposer({
+      reasoningEfforts: [
+        { id: 'low', name: 'Low' },
+        { id: 'medium', name: 'Medium' },
+        { id: 'high', name: 'High' }
+      ],
+      currentReasoningEffort: undefined
+    });
+    expect(htmlConcrete).toContain('data-testid="composer-reasoning-trigger"');
+    expect(htmlConcrete).toContain('Medium');
+    expect(htmlConcrete).not.toContain('默认深度');
+
+    // 2. Model without reasoning support (e.g. OMP Kuka-T-max with thinking: null in Herdr locked mode) -> hides trigger cleanly, zero 默认深度
+    const htmlUnsupportedHerdr = renderComposer({
+      engine: 'herder',
+      engineCapabilities: resolveEngineCapabilities('herder', undefined, { agentId: 'omp' }),
+      reasoningEfforts: [],
+      currentReasoningEffort: undefined,
+      refreshingModels: false
+    });
+    expect(htmlUnsupportedHerdr).not.toContain('data-testid="composer-reasoning-trigger"');
+    expect(htmlUnsupportedHerdr).not.toContain('默认深度');
+
+    // 3. en-US locale check: concrete pre-selection with zero CJK leaks
+    try {
+      setLocalePreference('en-US');
+      const enHtml = renderToStaticMarkup(
+        createElement(I18nProvider, { locale: 'en-US' },
+          createElement(TooltipProvider, null, createElement(Composer, {
+            ...baseComposerProps,
+            reasoningEfforts: [{ id: 'high', name: 'High' }],
+            currentReasoningEffort: undefined
+          }))
+        )
+      );
+      expect(enHtml).toContain('data-testid="composer-reasoning-trigger"');
+      expect(enHtml).toContain('High');
+      expect(enHtml).not.toContain('默认深度');
+      expect(/[\u4e00-\u9fff]/.test(enHtml)).toBe(false);
+    } finally {
+      setLocalePreference('zh-CN');
+    }
+
+    // 4. Static guard: Composer.tsx must not regress to virtual "默认深度"
+    const composerSrc = readFileSync(new URL('./Composer.tsx', import.meta.url), 'utf8');
+    expect(composerSrc).not.toContain('默认深度');
   });
 });
 

@@ -14,6 +14,15 @@ import { SESSION_TITLE_MAX_CHARS, isPollutedAgentTitle, normalizeSessionTitle, r
 import { StreamEventCoalescer, isCoalescableStreamDelta } from './stream-coalescer.js';
 import { AcpxExecutionEngine, createDefaultExecutionEngineRegistry, ExecutionEngineRegistry, HerdrExecutionEngine, type ExecutionEngine, type RuntimeDriverEvent } from './execution-engine.js';
 import { buildSessionContextBridge, isRecoverableTurnSessionError, prependContextBridge } from './session-context-bridge.js';
+import { ConsecutiveToolFailureTracker } from './tool-failure-guard.js';
+export {
+  ConsecutiveToolFailureTracker,
+  isToolNotFoundErrorText,
+  REPEATED_TOOL_FAILURE_WARN_MILESTONES,
+  TOOL_NOT_FOUND_WARN_MILESTONES,
+  type ToolFailureLoopAlert,
+  type ToolFailureLoopKind
+} from './tool-failure-guard.js';
 export {
   SESSION_TITLE_MAX_CHARS,
   normalizeSessionTitle,
@@ -349,6 +358,7 @@ export class AgentDockRuntime {
   // sessionId → 还没收口的工具调用 → 发起它的 taskId。只为认出「更早轮次起在后台、这一轮还在
   // 推进度」的调用；收到终态即删，所以这里只留那几个没收口的。
   private readonly openToolCalls = new Map<string, Map<string, string | undefined>>();
+  private readonly toolFailureTrackers = new Map<string, ConsecutiveToolFailureTracker>();
   private readonly permissions = new Map<string, PermissionRequestData>();
   private readonly driverEventChains = new Map<string, Promise<void>>();
   private readonly driverEventErrors = new Map<string, unknown>();
@@ -1705,6 +1715,23 @@ export class AgentDockRuntime {
     this.emitter.emit('turn', event);
   }
 
+  private async settleHerderBlockedPermissions(
+    sessionId: string,
+    status: 'approved' | 'rejected',
+    resolvedVia: string,
+    onlyTaskId?: string
+  ): Promise<void> {
+    for (const [key, perm] of [...this.permissions.entries()]) {
+      const ext = perm as PermissionRequestData & { source?: string; taskId?: string };
+      if (!key.startsWith(`${sessionId}:`) || ext.source !== 'herder_blocked') continue;
+      if (onlyTaskId && ext.taskId && ext.taskId !== onlyTaskId) continue;
+      const updated = { ...perm, status, resolvedVia };
+      this.permissions.delete(key);
+      await this.repos.artifacts.savePermission(sessionId, updated);
+      await this.emit(sessionId, 'permission_request', updated);
+    }
+  }
+
   private async consume(session: Session, event: RuntimeDriverEvent) {
     this.touch(session.id);
     if (event.type === 'engine_meta') {
@@ -1723,15 +1750,16 @@ export class AgentDockRuntime {
       if (merged.blocked && session.state === 'thinking') {
         await this.saveState(session, 'waiting_for_permission');
       } else if (!merged.blocked) {
-        // Resolve any pending herder_blocked permission card when unblocked externally (e.g. via Live Terminal)
-        for (const [key, perm] of [...this.permissions.entries()]) {
-          if (key.startsWith(`${session.id}:`) && (perm as PermissionRequestData & { source?: string }).source === 'herder_blocked') {
-            const updated = { ...perm, status: 'approved' as const, resolvedVia: 'terminal' };
-            this.permissions.delete(key);
-            await this.repos.artifacts.savePermission(session.id, updated);
-            await this.emit(session.id, 'permission_request', updated);
-          }
-        }
+        // Resolve any pending herder_blocked permission card when unblocked externally (e.g. via Live Terminal).
+        // If the turn was interrupted/stopped, mark it rejected/interrupted rather than falsely claiming "Handled in Live Terminal".
+        const wasInterrupted = this.interruptedTurns.has(session.id)
+          || session.state === 'interrupting'
+          || session.state === 'interrupted';
+        await this.settleHerderBlockedPermissions(
+          session.id,
+          wasInterrupted ? 'rejected' : 'approved',
+          wasInterrupted ? 'interrupted' : 'terminal'
+        );
         if (session.state === 'waiting_for_permission') {
           await this.saveState(session, this.activeTurns.has(session.id) ? 'thinking' : 'idle');
         }
@@ -1822,7 +1850,30 @@ export class AgentDockRuntime {
       data = { ...data, startedAt: data.startedAt ?? now(), ...(completed ? { completedAt: data.completedAt ?? now() } : {}), ...(carriedOver ? { carriedOver: true } : {}) };
       await this.repos.artifacts.saveToolCall(session.id, data);
       // 更早轮次的后台进程推进度，不代表这一轮在跑工具：不拨会话状态，免得每条进度都切一次 running_tool。
-      if (!carriedOver) await this.saveState(session, completed ? 'thinking' : 'running_tool');
+      if (!carriedOver) {
+        await this.saveState(session, completed ? 'thinking' : 'running_tool');
+        if (completed) {
+          let tracker = this.toolFailureTrackers.get(session.id);
+          if (!tracker) {
+            tracker = new ConsecutiveToolFailureTracker();
+            this.toolFailureTrackers.set(session.id, tracker);
+          }
+          const alert = tracker.recordToolResult({
+            status: data.status,
+            name: data.name,
+            output: data.output
+          });
+          if (alert) {
+            await this.emit(session.id, 'status', {
+              state: 'tool_failure_loop',
+              failureKind: alert.failureKind,
+              consecutiveCount: alert.consecutiveCount,
+              sampleError: alert.sampleError,
+              ...(alert.toolName ? { toolName: alert.toolName } : {})
+            });
+          }
+        }
+      }
       this.emitActivity({
         sessionId: session.id,
         kind: event.type,
@@ -2603,6 +2654,7 @@ export class AgentDockRuntime {
     this.activeTurns.add(id);
     this.activeTasks.set(id, task);
     this.activeRiskPolicies.set(id, riskPolicy);
+    this.toolFailureTrackers.get(id)?.reset();
     const startedAt = Date.now();
     this.turnStartedAt.set(id, startedAt);
     this.touch(id);
@@ -2966,6 +3018,8 @@ export class AgentDockRuntime {
       // 删掉只是让晚到的调用退回按锚点精确查边界——多一次扫描，但答案不会错。
       this.turnAnchors.delete(task.id);
       this.driverStopReasons.delete(id);
+      this.toolFailureTrackers.get(id)?.reset();
+      await this.settleHerderBlockedPermissions(id, 'rejected', 'interrupted', task.id).catch(() => undefined);
       this.interruptedTurns.delete(id); this.activeTurns.delete(id); this.activeTasks.delete(id); this.activeRiskPolicies.delete(id); this.turnStartedAt.delete(id); this.touch(id);
       for (const resolve of this.turnWaiters.get(id) ?? []) resolve();
       this.turnWaiters.delete(id);
@@ -3437,6 +3491,7 @@ export class AgentDockRuntime {
     const hadActiveTurn = this.activeTurns.has(id);
     if (hadActiveTurn) this.interruptedTurns.add(id);
     await this.saveState(session, 'interrupting');
+    await this.settleHerderBlockedPermissions(id, 'rejected', 'interrupted').catch(() => undefined);
     try {
       await driver.interrupt();
     } catch (error) {
@@ -4431,6 +4486,7 @@ export class AgentDockRuntime {
     this.driverEventChains.delete(sessionId);
     this.driverEventErrors.delete(sessionId);
     this.openToolCalls.delete(sessionId);
+    this.toolFailureTrackers.delete(sessionId);
     for (const queued of this.queues.get(sessionId) ?? []) {
       this.queuedAgentPrompts.delete(queued.id);
       this.queuedRiskPolicies.delete(queued.id);

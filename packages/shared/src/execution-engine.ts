@@ -451,11 +451,20 @@ function extractFolderPathHint(lines: string[], title: string, fallbackCwd?: str
   return cwd || undefined;
 }
 
+const HERDR_UPDATE_VERSION_LINE_RE = /\b(?:update\s+available|new\s+version|upgrade\b|available\b)\b|新版本|版本更新|升级/i;
+
 function extractVersionHint(lines: string[], title: string): string | undefined {
   const combined = [...lines, title].join('\n');
   const transition = combined.match(HERDR_VERSION_TRANSITION_RE);
   if (transition?.[1] && transition[2]) {
     return `${transition[1]} -> ${transition[2]}`;
+  }
+  // Prefer a version mentioned on an explicit "Update available / New version" line
+  // over an already-installed changelog version earlier in the startup banner (e.g. "Updated to v19.8.6").
+  for (const line of [...lines, title]) {
+    if (!HERDR_UPDATE_VERSION_LINE_RE.test(line)) continue;
+    const matched = line.match(HERDR_VERSION_SINGLE_RE);
+    if (matched?.[1]) return matched[1];
   }
   const single = combined.match(HERDR_VERSION_SINGLE_RE);
   return single?.[1] || undefined;
