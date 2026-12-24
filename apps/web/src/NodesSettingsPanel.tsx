@@ -58,7 +58,10 @@ import {
   useNodesOverview,
   useNodesStream
 } from './nodes/useNodes';
+import { focusInvalidField } from './settings/form-validation';
 import {
+  InlineFieldError,
+  RequiredMark,
   SettingsDisclosureSection,
   SettingsStatusPill,
   type SettingsStatusTone
@@ -117,6 +120,8 @@ export function NodesSettingsPanel({
 
   const [directUrl, setDirectUrl] = useState('');
   const [directToken, setDirectToken] = useState('');
+  const [directFormError, setDirectFormError] = useState<{ field: 'url' | 'token'; message: string } | null>(null);
+  const [joinFormError, setJoinFormError] = useState<{ field: 'url' | 'token'; message: string } | null>(null);
   const [directName, setDirectName] = useState('');
   const [directMutual, setDirectMutual] = useState(false);
   const [directSelfUrl, setDirectSelfUrl] = useState('');
@@ -1012,10 +1017,21 @@ export function NodesSettingsPanel({
         {/* 场景 1：同局域网 / 公网 IP 直连 */}
         {scenario === 'lan_direct' && (
           <form
+            noValidate
             data-testid="nodes-add-direct-pane"
             onSubmit={event => {
               event.preventDefault();
-              if (!directUrl.trim() || !directToken.trim()) return;
+              if (!directUrl.trim()) {
+                setDirectFormError({ field: 'url', message: L('请填写目标机器地址（如 http://192.168.1.111:4310）', 'Enter the target server URL') });
+                focusInvalidField({ fieldId: 'nodes-direct-url' });
+                return;
+              }
+              if (!directToken.trim()) {
+                setDirectFormError({ field: 'token', message: L('请填写目标机直连密钥（adn_*）', 'Enter the target access token (adn_*)') });
+                focusInvalidField({ fieldId: 'nodes-direct-token' });
+                return;
+              }
+              setDirectFormError(null);
               addDirectMutation.mutate();
             }}
             className="space-y-4 rounded-xl border border-zinc-200 bg-canvas p-4"
@@ -1041,20 +1057,25 @@ export function NodesSettingsPanel({
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="block min-w-0 space-y-1 sm:col-span-2">
+              <label className="block min-w-0 space-y-1 sm:col-span-2" data-validation-field="nodes-direct-url">
                 <span className="block text-[12px] font-medium text-zinc-700">
                   {L('目标机器地址', 'Target Server URL')}
+                  <RequiredMark />
                 </span>
                 <input
                   type="url"
-                  required
+                  aria-required="true"
+                  aria-invalid={directFormError?.field === 'url'}
                   data-testid="nodes-direct-url-input"
                   value={directUrl}
-                  onChange={event => setDirectUrl(event.target.value)}
+                  onChange={event => { setDirectUrl(event.target.value); setDirectFormError(null); }}
                   placeholder="http://192.168.1.111:4310  /  https://sg-vps.example.com"
                   spellCheck={false}
-                  className="ui-field h-10 w-full min-w-0 rounded-lg border border-zinc-200 bg-canvas px-3 font-mono text-[16px] text-zinc-900 placeholder:font-sans placeholder:text-zinc-400 sm:h-9 sm:text-[12.5px]"
+                  className={`ui-field h-10 w-full min-w-0 rounded-lg border bg-canvas px-3 font-mono text-[16px] text-zinc-900 placeholder:font-sans placeholder:text-zinc-400 sm:h-9 sm:text-[12.5px] ${directFormError?.field === 'url' ? 'border-red-400 ring-2 ring-red-500/15' : 'border-zinc-200'}`}
                 />
+                {directFormError?.field === 'url' && (
+                  <InlineFieldError message={directFormError.message} testId="nodes-direct-url-error"/>
+                )}
                 {directUrlIsLoopback && (
                   <div
                     data-testid="nodes-direct-loopback-warning"
@@ -1071,20 +1092,22 @@ export function NodesSettingsPanel({
                 )}
               </label>
 
-              <label className="block min-w-0 space-y-1">
+              <label className="block min-w-0 space-y-1" data-validation-field="nodes-direct-token">
                 <span className="block text-[12px] font-medium text-zinc-700">
                   {L('目标机直连密钥（adn_*）', 'Target Access Token (adn_*)')}
+                  <RequiredMark />
                 </span>
                 <div className="relative flex min-w-0 items-center">
                   <input
                     type={showDirectToken ? 'text' : 'password'}
-                    required
+                    aria-required="true"
+                    aria-invalid={directFormError?.field === 'token'}
                     data-testid="nodes-direct-token-input"
                     value={directToken}
-                    onChange={event => setDirectToken(event.target.value)}
+                    onChange={event => { setDirectToken(event.target.value); setDirectFormError(null); }}
                     placeholder="adn_..."
                     spellCheck={false}
-                    className="ui-field h-10 w-full min-w-0 rounded-lg border border-zinc-200 bg-canvas pl-3 pr-9 font-mono text-[16px] text-zinc-900 placeholder:font-sans placeholder:text-zinc-400 sm:h-9 sm:text-[12.5px]"
+                    className={`ui-field h-10 w-full min-w-0 rounded-lg border bg-canvas pl-3 pr-9 font-mono text-[16px] text-zinc-900 placeholder:font-sans placeholder:text-zinc-400 sm:h-9 sm:text-[12.5px] ${directFormError?.field === 'token' ? 'border-red-400 ring-2 ring-red-500/15' : 'border-zinc-200'}`}
                   />
                   <HoverTooltip content={showDirectToken ? L('隐藏密钥', 'Hide token') : L('显示密钥', 'Show token')}>
                     <button
@@ -1097,6 +1120,9 @@ export function NodesSettingsPanel({
                     </button>
                   </HoverTooltip>
                 </div>
+                {directFormError?.field === 'token' && (
+                  <InlineFieldError message={directFormError.message} testId="nodes-direct-token-error"/>
+                )}
               </label>
 
               <label className="block min-w-0 space-y-1">
@@ -1179,7 +1205,7 @@ export function NodesSettingsPanel({
               <button
                 type="submit"
                 data-testid="nodes-direct-submit-btn"
-                disabled={addDirectMutation.isPending || !directUrl.trim() || !directToken.trim()}
+                disabled={addDirectMutation.isPending}
                 className="ui-press inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-45 sm:h-8 sm:text-[12.5px]"
               >
                 {addDirectMutation.isPending ? <Spinner size={12}/> : <Plus size={13}/>}
@@ -1554,51 +1580,75 @@ export function NodesSettingsPanel({
               </div>
 
               <form
+                noValidate
                 onSubmit={event => {
                   event.preventDefault();
-                  if (!joinHubUrl.trim() || !joinPairToken.trim()) return;
+                  if (!joinHubUrl.trim()) {
+                    setJoinFormError({ field: 'url', message: L('请填写远端 Hub 地址（https://...）', 'Enter remote Hub URL') });
+                    focusInvalidField({ fieldId: 'nodes-join-hub-url' });
+                    return;
+                  }
+                  if (!joinPairToken.trim()) {
+                    setJoinFormError({ field: 'token', message: L('请填写一次性配对码（adp_*）', 'Enter one-time pair token (adp_*)') });
+                    focusInvalidField({ fieldId: 'nodes-join-pair-token' });
+                    return;
+                  }
+                  setJoinFormError(null);
                   joinHubMutation.mutate();
                 }}
                 className="grid grid-cols-1 gap-2 sm:grid-cols-3"
               >
-                <input
-                  type="url"
-                  required
-                  data-testid="nodes-join-hub-url-input"
-                  value={joinHubUrl}
-                  onChange={event => setJoinHubUrl(event.target.value)}
-                  placeholder={L('Hub 地址（https://...）', 'Hub URL (https://...)')}
-                  spellCheck={false}
-                  className="ui-field h-10 min-w-0 rounded-lg border border-zinc-200 bg-canvas px-3 font-mono text-[16px] text-zinc-900 placeholder:font-sans placeholder:text-zinc-400 sm:h-9 sm:text-[12px]"
-                />
-                <input
-                  type="text"
-                  required
-                  data-testid="nodes-join-pair-token-input"
-                  value={joinPairToken}
-                  onChange={event => setJoinPairToken(event.target.value)}
-                  placeholder={L('一次性配对码（adp_...）', 'Pair token (adp_...)')}
-                  spellCheck={false}
-                  className="ui-field h-10 min-w-0 rounded-lg border border-zinc-200 bg-canvas px-3 font-mono text-[16px] text-zinc-900 placeholder:font-sans placeholder:text-zinc-400 sm:h-9 sm:text-[12px]"
-                />
-                <div className="flex min-w-0 gap-2">
+                <label className="block min-w-0 space-y-1" data-validation-field="nodes-join-hub-url">
+                  <span className="block text-[11.5px] font-medium text-zinc-600">{L('Hub 地址', 'Hub URL')}<RequiredMark /></span>
+                  <input
+                    type="url"
+                    aria-required="true"
+                    aria-invalid={joinFormError?.field === 'url'}
+                    data-testid="nodes-join-hub-url-input"
+                    value={joinHubUrl}
+                    onChange={event => { setJoinHubUrl(event.target.value); setJoinFormError(null); }}
+                    placeholder={L('Hub 地址（https://...）', 'Hub URL (https://...)')}
+                    spellCheck={false}
+                    className={`ui-field h-10 w-full min-w-0 rounded-lg border bg-canvas px-3 font-mono text-[16px] text-zinc-900 placeholder:font-sans placeholder:text-zinc-400 sm:h-9 sm:text-[12px] ${joinFormError?.field === 'url' ? 'border-red-400 ring-2 ring-red-500/15' : 'border-zinc-200'}`}
+                  />
+                  {joinFormError?.field === 'url' && <InlineFieldError message={joinFormError.message}/>}
+                </label>
+                <label className="block min-w-0 space-y-1" data-validation-field="nodes-join-pair-token">
+                  <span className="block text-[11.5px] font-medium text-zinc-600">{L('一次性配对码', 'Pair Token')}<RequiredMark /></span>
                   <input
                     type="text"
-                    data-testid="nodes-join-name-input"
-                    value={joinName}
-                    onChange={event => setJoinName(event.target.value)}
-                    placeholder={L('本机显示名（可选）', 'Name (optional)')}
-                    className="ui-field h-10 min-w-0 flex-1 rounded-lg border border-zinc-200 bg-canvas px-2.5 text-[16px] text-zinc-900 placeholder:text-zinc-400 sm:h-9 sm:text-[12px]"
+                    aria-required="true"
+                    aria-invalid={joinFormError?.field === 'token'}
+                    data-testid="nodes-join-pair-token-input"
+                    value={joinPairToken}
+                    onChange={event => { setJoinPairToken(event.target.value); setJoinFormError(null); }}
+                    placeholder={L('一次性配对码（adp_...）', 'Pair token (adp_...)')}
+                    spellCheck={false}
+                    className={`ui-field h-10 w-full min-w-0 rounded-lg border bg-canvas px-3 font-mono text-[16px] text-zinc-900 placeholder:font-sans placeholder:text-zinc-400 sm:h-9 sm:text-[12px] ${joinFormError?.field === 'token' ? 'border-red-400 ring-2 ring-red-500/15' : 'border-zinc-200'}`}
                   />
-                  <button
-                    type="submit"
-                    data-testid="nodes-join-hub-submit"
-                    disabled={joinHubMutation.isPending || !joinHubUrl.trim() || !joinPairToken.trim()}
-                    className="ui-press inline-flex h-10 shrink-0 items-center gap-1 rounded-lg bg-accent px-3 text-[12.5px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-45 sm:h-9 sm:text-[12px]"
-                  >
-                    {joinHubMutation.isPending ? <Spinner size={11}/> : <Globe size={12}/>}
-                    <span>{L('加入', 'Join')}</span>
-                  </button>
+                  {joinFormError?.field === 'token' && <InlineFieldError message={joinFormError.message}/>}
+                </label>
+                <div className="flex min-w-0 flex-col justify-end space-y-1">
+                  <span className="block text-[11.5px] font-medium text-zinc-600">{L('本机显示名（可选）', 'Name (optional)')}</span>
+                  <div className="flex min-w-0 gap-2">
+                    <input
+                      type="text"
+                      data-testid="nodes-join-name-input"
+                      value={joinName}
+                      onChange={event => setJoinName(event.target.value)}
+                      placeholder={L('本机显示名（可选）', 'Name (optional)')}
+                      className="ui-field h-10 min-w-0 flex-1 rounded-lg border border-zinc-200 bg-canvas px-2.5 text-[16px] text-zinc-900 placeholder:text-zinc-400 sm:h-9 sm:text-[12px]"
+                    />
+                    <button
+                      type="submit"
+                      data-testid="nodes-join-hub-submit"
+                      disabled={joinHubMutation.isPending}
+                      className="ui-press inline-flex h-10 shrink-0 items-center gap-1 rounded-lg bg-accent px-3 text-[12.5px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-45 sm:h-9 sm:text-[12px]"
+                    >
+                      {joinHubMutation.isPending ? <Spinner size={11}/> : <Globe size={12}/>}
+                      <span>{L('加入', 'Join')}</span>
+                    </button>
+                  </div>
                 </div>
                 <div className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200/80 bg-zinc-50/60 px-3 py-2 sm:col-span-3">
                   <div className="min-w-0 flex-1">

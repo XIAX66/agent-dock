@@ -246,6 +246,28 @@
     box-shadow: 0 0 0 0 rgba(251, 191, 36, 0), 0 0 0 0 rgba(56, 189, 248, 0);
   }
 }
+@keyframes ui-validation-flash-ring {
+  0% {
+    box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.52), 0 0 0 6px rgba(239, 68, 68, 0.18);
+  }
+  55% {
+    box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.3), 0 0 0 4px rgba(239, 68, 68, 0.09);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0), 0 0 0 0 rgba(239, 68, 68, 0);
+  }
+}
+@keyframes ui-validation-flash-ring-dark {
+  0% {
+    box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.62), 0 0 0 6px rgba(239, 68, 68, 0.22);
+  }
+  55% {
+    box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.34), 0 0 0 4px rgba(239, 68, 68, 0.1);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(248, 113, 113, 0), 0 0 0 0 rgba(239, 68, 68, 0);
+  }
+}
 
 /* Toast 弹性进退场 */
 @keyframes ui-toast-in {
@@ -735,6 +757,13 @@ html[data-theme="dark"] .ui-context-menu {
   html[data-theme="dark"] .ui-ai-flash {
     animation: ui-ai-flash-ring-dark 820ms var(--ease-out-expo) backwards;
   }
+  [data-validation-flash="true"] {
+    border-radius: 12px;
+    animation: ui-validation-flash-ring 1.6s var(--ease-out-expo) backwards;
+  }
+  html[data-theme="dark"] [data-validation-flash="true"] {
+    animation: ui-validation-flash-ring-dark 1.6s var(--ease-out-expo) backwards;
+  }
   .ui-ai-undo-pill {
     animation: ui-ai-undo-in var(--dur-base) var(--ease-spring) backwards;
   }
@@ -788,6 +817,13 @@ html[data-theme="dark"] .ui-context-menu {
   }
   html[data-theme="dark"] .ui-ai-flash {
     box-shadow: 0 0 0 1.5px rgba(251, 191, 36, 0.38);
+  }
+  [data-validation-flash="true"] {
+    border-radius: 12px;
+    box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.45);
+  }
+  html[data-theme="dark"] [data-validation-flash="true"] {
+    box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.55);
   }
   .ui-settings-flash::after,
   [data-settings-flash="true"]::after {

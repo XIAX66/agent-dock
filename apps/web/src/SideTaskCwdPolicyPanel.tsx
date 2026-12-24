@@ -35,8 +35,9 @@ import { HoverTooltip } from './HoverTooltip';
 import { Spinner } from './Loaders';
 import { useBi, useLocale } from './i18n';
 import { useApproxTokens } from './token-count';
-import { SettingsDirtyBar, SettingsDisclosureSection } from './settings/SettingsPrimitives';
-import { useSettingsDirtyGuard } from './settings/settings-context';
+import { InlineFieldError, RequiredMark, SettingsDirtyBar, SettingsDisclosureSection } from './settings/SettingsPrimitives';
+import { focusInvalidField } from './settings/form-validation';
+import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
 import {
   cloneCwdPolicy,
   createBlankWorkspaceHint,
@@ -58,6 +59,7 @@ interface WorkspaceRouteCardProps {
   index: number;
   total: number;
   defaultExpanded?: boolean;
+  forceExpandNonce?: number;
   directoryPickerAvailable: boolean;
   serverWarnings: CwdPolicyWarning[];
   validationIssues: CwdDraftValidationIssue[];
@@ -73,6 +75,7 @@ function WorkspaceRouteCard({
   index,
   total,
   defaultExpanded = false,
+  forceExpandNonce,
   directoryPickerAvailable,
   serverWarnings,
   validationIssues,
@@ -90,6 +93,15 @@ function WorkspaceRouteCard({
   useEffect(() => {
     if (validationIssues.length > 0) setExpanded(true);
   }, [validationIssues.length]);
+
+  useEffect(() => {
+    if (forceExpandNonce) setExpanded(true);
+  }, [forceExpandNonce]);
+
+  const hasNameIssue = validationIssues.some(issue => issue.field === 'name');
+  const hasIdIssue = validationIssues.some(issue => issue.field === 'id');
+  const hasPathIssue = validationIssues.some(issue => issue.field === 'path');
+  const hasAliasesIssue = validationIssues.some(issue => issue.field === 'aliases');
 
   useEffect(() => {
     if (parseAliasesInput(aliasesDraft).join('\u0000') !== (workspace.aliases ?? []).join('\u0000')) {
@@ -200,48 +212,54 @@ function WorkspaceRouteCard({
         <div className="grid gap-2.5 sm:grid-cols-2">
           <div>
             <div className="flex h-5 items-center">
-              <label className={labelClass}>{L('工作区名称', 'Display Name')}</label>
+              <label className={labelClass}>{L('工作区名称', 'Display Name')}<RequiredMark/></label>
             </div>
             <Input
               size="middle"
               className="mt-1 text-[12px]"
+              status={hasNameIssue ? 'error' : undefined}
               maxLength={80}
               value={workspace.name}
               placeholder={L('例如：AgentDock 主仓', 'e.g. AgentDock Repo')}
               aria-label={L('工作区名称', 'Workspace Name')}
               data-testid={`cwd-workspace-name-${index}`}
+              data-validation-field={`cwd-workspace-name-${index}`}
               onChange={event => onNameChange(event.target.value)}
             />
           </div>
           <div>
             <div className="flex h-5 items-center justify-between gap-1">
-              <label className={labelClass}>{L('标识 ID', 'Workspace ID')}</label>
+              <label className={labelClass}>{L('标识 ID', 'Workspace ID')}<RequiredMark/></label>
               <span className="font-mono text-[10.5px] text-zinc-400">a-z 0-9 - _</span>
             </div>
             <Input
               size="middle"
               className="mt-1 font-mono text-[12px]"
+              status={hasIdIssue ? 'error' : undefined}
               maxLength={48}
               value={workspace.id}
               placeholder="agent-dock"
               aria-label={L('工作区标识 ID', 'Workspace ID')}
               data-testid={`cwd-workspace-id-${index}`}
+              data-validation-field={`cwd-workspace-id-${index}`}
               onChange={event => onIdChange(event.target.value)}
             />
           </div>
         </div>
 
         <div>
-          <label className={labelClass}>{L('目录绝对路径（--cwd 目标）', 'Directory Path (--cwd target)')}</label>
+          <label className={labelClass}>{L('目录绝对路径（--cwd 目标）', 'Directory Path (--cwd target)')}<RequiredMark/></label>
           <div className="mt-1 flex items-center gap-1.5">
             <Input
               size="middle"
               className="flex-1 font-mono text-[12px]"
+              status={hasPathIssue ? 'error' : undefined}
               maxLength={500}
               value={workspace.path}
               placeholder={L('例如：/Users/you/workspace/repo-a 或 ~', 'e.g. /Users/you/workspace/repo-a or ~')}
               aria-label={L('工作区路径', 'Workspace Path')}
               data-testid={`cwd-workspace-path-${index}`}
+              data-validation-field={`cwd-workspace-path-${index}`}
               onChange={event => onChange({ path: event.target.value })}
             />
             {directoryPickerAvailable && (
@@ -277,11 +295,13 @@ function WorkspaceRouteCard({
             <Input
               size="middle"
               className="mt-1 text-[12px]"
+              status={hasAliasesIssue ? 'error' : undefined}
               maxLength={240}
               value={aliasesDraft}
               placeholder={L('例如：agentdock, 主仓, daemon', 'e.g. agentdock, backend, api')}
               aria-label={L('别名关键词', 'Aliases')}
               data-testid={`cwd-workspace-aliases-${index}`}
+              data-validation-field={`cwd-workspace-aliases-${index}`}
               onChange={event => {
                 const raw = event.target.value;
                 setAliasesDraft(raw);
@@ -341,6 +361,13 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
   const [copiedPreview, setCopiedPreview] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; message: string }>();
   const [newlyAddedRowKey, setNewlyAddedRowKey] = useState<string>();
+  const [forcedExpand, setForcedExpand] = useState<{ index: number; nonce: number }>();
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const { deepLink } = useSettingsDeepLink('automation');
+
+  useEffect(() => {
+    if (deepLink?.expandAdvancedGroup === 'cwd-advanced') setAdvancedOpen(true);
+  }, [deepLink?.expandAdvancedGroup, deepLink?.nonce]);
 
   const rowKeysRef = useRef<string[]>([]);
   const manualIdKeysRef = useRef<Set<string>>(new Set());
@@ -590,11 +617,42 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
     setFeedback(undefined);
   };
 
+  const handleLocateInvalidSave = () => {
+    const issue = validationIssues[0];
+    if (!issue) return;
+    if (issue.workspaceIndex !== undefined) {
+      const idx = issue.workspaceIndex;
+      setForcedExpand({ index: idx, nonce: Date.now() });
+      const fieldId = issue.field === 'name'
+        ? `cwd-workspace-name-${idx}`
+        : issue.field === 'id'
+          ? `cwd-workspace-id-${idx}`
+          : issue.field === 'aliases'
+            ? `cwd-workspace-aliases-${idx}`
+            : `cwd-workspace-path-${idx}`;
+      focusInvalidField({ fieldId });
+      return;
+    }
+    if (issue.field === 'defaultSideTaskCwd') {
+      focusInvalidField({ fieldId: 'cwd-custom-default' });
+      return;
+    }
+    if (issue.field === 'extraGuidance') {
+      setAdvancedOpen(true);
+      focusInvalidField({ fieldId: 'cwd-extra-guidance' });
+      return;
+    }
+    focusInvalidField({ fieldId: 'cwd-global-issues' });
+  };
+
   useSettingsDirtyGuard('side-task-cwd', {
     dirty,
     label: L('侧边任务默认目录与目录路由', 'Side-Task Directory Routing'),
     onSave: async () => {
-      if (!canSave) return false;
+      if (!canSave) {
+        handleLocateInvalidSave();
+        return false;
+      }
       try {
         await saveMutation.mutateAsync();
         return true;
@@ -604,6 +662,8 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
     },
     onDiscard: handleDiscard
   });
+
+  const defaultCwdIssue = validationIssues.find(issue => issue.workspaceIndex === undefined && issue.field === 'defaultSideTaskCwd');
 
   const firstIssueReason = validationIssues[0]
     ? L(validationIssues[0].zh, validationIssues[0].en)
@@ -708,7 +768,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
             {draft.defaultCwdMode === 'custom' && (
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <label className={labelClass}>{L('自定义默认目录', 'Custom Directory')}</label>
+                  <label className={labelClass}>{L('自定义默认目录', 'Custom Directory')}<RequiredMark/></label>
                   <button
                     type="button"
                     onClick={() => updateDraft(current => ({ ...current, defaultSideTaskCwd: '~' }))}
@@ -721,11 +781,13 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                   <Input
                     size="middle"
                     className="flex-1 font-mono text-[16px] sm:text-[12px]"
+                    status={defaultCwdIssue ? 'error' : undefined}
                     maxLength={500}
                     value={draft.defaultSideTaskCwd ?? ''}
                     placeholder={L('例如：/Users/you/workspace 或 ~', 'e.g. /Users/you/workspace or ~')}
                     aria-label={L('自定义默认侧边任务目录', 'Custom default side-task directory')}
                     data-testid="cwd-custom-default-input"
+                    data-validation-field="cwd-custom-default"
                     onChange={event => updateDraft(current => ({ ...current, defaultSideTaskCwd: event.target.value }))}
                   />
                   {directoryPickerAvailable && (
@@ -740,6 +802,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                     </button>
                   )}
                 </div>
+                <InlineFieldError message={defaultCwdIssue ? L(defaultCwdIssue.zh, defaultCwdIssue.en) : undefined}/>
               </div>
             )}
 
@@ -819,6 +882,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                       index={index}
                       total={draft.workspaces.length}
                       defaultExpanded={rowKey === newlyAddedRowKey}
+                      forceExpandNonce={forcedExpand?.index === index ? forcedExpand.nonce : undefined}
                       directoryPickerAvailable={directoryPickerAvailable}
                       serverWarnings={wsWarnings}
                       validationIssues={wsIssues}
@@ -838,6 +902,8 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
           <SettingsDisclosureSection
             groupId="cwd-advanced"
             icon={SlidersHorizontal}
+            open={advancedOpen}
+            onOpenChange={setAdvancedOpen}
             title={L('高级：目录说明与 XML 预览', 'Advanced: Notes & XML Preview')}
             description={L('追加自定义目录路由说明，或查看实际注入主会话上下文的 <agentdock-directory-routing> 原始文本。', 'Add optional guidance or inspect the rendered <agentdock-directory-routing> XML injected into the main session.')}
             customizedCount={advancedCustomizedCount}
@@ -861,6 +927,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
                   )}
                   aria-label={L('补充目录路由说明', 'Extra directory routing notes')}
                   data-testid="cwd-extra-guidance"
+                  data-validation-field="cwd-extra-guidance"
                   onChange={event => updateDraft(current => ({ ...current, extraGuidance: event.target.value }))}
                 />
               </div>
@@ -907,7 +974,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
 
           {/* Global validation issues & server warnings */}
           {globalIssues.length > 0 && (
-            <div className="space-y-1 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">
+            <div data-validation-field="cwd-global-issues" className="space-y-1 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">
               {globalIssues.map((issue, idx) => (
                 <div key={idx} className="flex items-start gap-1.5">
                   <AlertTriangle size={13} className="mt-0.5 shrink-0"/>
@@ -938,6 +1005,7 @@ export function SideTaskCwdPolicyPanel({ mainCwd }: { mainCwd?: string }) {
             errorMessage={feedback && !feedback.ok ? feedback.message : undefined}
             saveLabel={L('保存目录策略并热生效', 'Save & Hot-Reload')}
             onSave={() => saveMutation.mutate()}
+            onInvalidSave={handleLocateInvalidSave}
             onDiscard={handleDiscard}
             extraActions={
               <button

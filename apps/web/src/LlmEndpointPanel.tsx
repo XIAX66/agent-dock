@@ -8,7 +8,10 @@ import { useBi } from './i18n';
 import { Spinner } from './Loaders';
 import { ConfirmDialog } from './ui-controls';
 import { useSettingsDirtyGuard } from './settings/settings-context';
+import { focusInvalidField } from './settings/form-validation';
 import {
+  InlineFieldError,
+  RequiredMark,
   SettingsCard,
   SettingsDirtyBar,
   SettingsDisclosureSection,
@@ -54,6 +57,7 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
   const [savedNotice, setSavedNotice] = useState<string>();
   const [hydrated, setHydrated] = useState(false);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
   // 试跑走流式：增量累积在这里实时渲染。用 ref 存中止函数，面板卸载时要把连接掐掉。
   const [streamed, setStreamed] = useState<string>();
   const [testing, setTesting] = useState(false);
@@ -234,29 +238,52 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
     });
   }, [L]);
 
+  const locateInvalidLlmField = useCallback(() => {
+    setSubmitAttempted(true);
+    if (!draft.baseUrl.trim()) {
+      focusInvalidField({ fieldId: 'llm-base-url' });
+      return;
+    }
+    if (!draft.model.trim()) {
+      focusInvalidField({ fieldId: 'llm-model' });
+      return;
+    }
+    if (missingInitialKey) {
+      focusInvalidField({ fieldId: 'llm-api-key' });
+    }
+  }, [draft.baseUrl, draft.model, missingInitialKey]);
+
   const handleSave = useCallback(async () => {
-    if (!canSave) return false;
+    if (!canSave) {
+      locateInvalidLlmField();
+      return false;
+    }
     try {
       await save.mutateAsync();
+      setSubmitAttempted(false);
       return true;
     } catch {
       return false;
     }
-  }, [canSave, save]);
+  }, [canSave, locateInvalidLlmField, save]);
 
   const handleSaveAndTest = useCallback(async () => {
-    if (dirty) {
-      if (!canSave) return;
+    if (dirty || !saved?.configured) {
+      if (!canSave) {
+        locateInvalidLlmField();
+        return;
+      }
       const ok = await handleSave();
       if (!ok) return;
     }
     runTest();
-  }, [dirty, canSave, handleSave, runTest]);
+  }, [dirty, saved?.configured, canSave, locateInvalidLlmField, handleSave, runTest]);
 
   const handleDiscard = useCallback(() => {
     setDraft(baseline);
     setFeedback(undefined);
     setSavedNotice(undefined);
+    setSubmitAttempted(false);
   }, [baseline]);
 
   useSettingsDirtyGuard('llm-endpoint', {
@@ -366,36 +393,51 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
 
       {/* 首屏核心 3 项：Base URL / Model / API Key */}
       <div className="space-y-3" data-settings-field="llm-endpoint-form">
-        <div data-settings-field="llm-base-url">
-          <span className={labelClass}>{L('接口地址（Base URL）', 'Base URL')}</span>
+        <div data-settings-field="llm-base-url" data-validation-field="llm-base-url">
+          <span className={labelClass}>{L('接口地址（Base URL）', 'Base URL')}<RequiredMark /></span>
           <Input
             size="large"
+            aria-required="true"
+            status={submitAttempted && !draft.baseUrl.trim() ? 'error' : undefined}
             data-testid="llm-base-url-input"
             className="mt-1.5 font-mono text-[16px] sm:text-[12px]"
             value={draft.baseUrl}
             placeholder={activeFormat?.baseUrlPlaceholder ?? 'https://api.openai.com/v1'}
             onChange={event => patch({ baseUrl: event.target.value })}
           />
-          <p className={hintClass}>{L('带不带 /v1 都可以，会自动补齐。', 'Works with or without trailing /v1.')}</p>
+          {submitAttempted && !draft.baseUrl.trim() ? (
+            <InlineFieldError message={L('请填写接口地址（Base URL）', 'Enter the endpoint Base URL')} testId="llm-base-url-error"/>
+          ) : (
+            <p className={hintClass}>{L('带不带 /v1 都可以，会自动补齐。', 'Works with or without trailing /v1.')}</p>
+          )}
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div data-settings-field="llm-model">
-            <span className={labelClass}>{L('模型名称（Model ID）', 'Model ID')}</span>
+          <div data-settings-field="llm-model" data-validation-field="llm-model">
+            <span className={labelClass}>{L('模型名称（Model ID）', 'Model ID')}<RequiredMark /></span>
             <Input
               size="large"
+              aria-required="true"
+              status={submitAttempted && !draft.model.trim() ? 'error' : undefined}
               data-testid="llm-model-input"
               className="mt-1.5 font-mono text-[16px] sm:text-[12px]"
               value={draft.model}
               placeholder={L('例如 gpt-5 或 claude-sonnet-4', 'e.g., gpt-5 or claude-sonnet-4')}
               onChange={event => patch({ model: event.target.value })}
             />
-            <p className={hintClass}>{L('填模型 ID，不是显示名。', 'Enter the model ID, not display name.')}</p>
+            {submitAttempted && !draft.model.trim() ? (
+              <InlineFieldError message={L('请填写模型名称（Model ID）', 'Enter the Model ID')} testId="llm-model-error"/>
+            ) : (
+              <p className={hintClass}>{L('填模型 ID，不是显示名。', 'Enter the model ID, not display name.')}</p>
+            )}
           </div>
 
-          <div data-settings-field="llm-api-key">
+          <div data-settings-field="llm-api-key" data-validation-field="llm-api-key">
             <div className="flex items-center justify-between gap-2">
-              <span className={labelClass}>API Key</span>
+              <span className={labelClass}>
+                API Key
+                {!hasKey && <RequiredMark />}
+              </span>
               {hasKey && (
                 <SettingsStatusPill tone="ok" size="xs">
                   {L('已保存密钥', 'Key saved')}
@@ -404,6 +446,8 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
             </div>
             <Input.Password
               size="large"
+              aria-required={!hasKey || undefined}
+              status={submitAttempted && missingInitialKey ? 'error' : undefined}
               data-testid="llm-api-key-input"
               className="mt-1.5 font-mono text-[16px] sm:text-[12px]"
               value={draft.apiKey}
@@ -411,11 +455,15 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
               autoComplete="off"
               onChange={event => patch({ apiKey: event.target.value })}
             />
-            <p className={missingInitialKey && (draft.baseUrl.trim() || draft.model.trim()) ? 'mt-1 text-[11.5px] leading-4 text-amber-700' : hintClass}>
-              {missingInitialKey && (draft.baseUrl.trim() || draft.model.trim())
-                ? L('首次配置必须填写 API Key 才能保存。', 'API Key is required for initial configuration.')
-                : L('仅存于本机数据库，绝不下发浏览器。', 'Stored locally in SQLite and never exposed to the browser.')}
-            </p>
+            {submitAttempted && missingInitialKey ? (
+              <InlineFieldError message={L('首次配置必须填写 API Key 才能保存。', 'API Key is required for initial configuration.')} testId="llm-api-key-error"/>
+            ) : (
+              <p className={missingInitialKey && (draft.baseUrl.trim() || draft.model.trim()) ? 'mt-1 text-[11.5px] leading-4 text-amber-700' : hintClass}>
+                {missingInitialKey && (draft.baseUrl.trim() || draft.model.trim())
+                  ? L('首次配置必须填写 API Key 才能保存。', 'API Key is required for initial configuration.')
+                  : L('仅存于本机数据库，绝不下发浏览器。', 'Stored locally in SQLite and never exposed to the browser.')}
+              </p>
+            )}
           </div>
         </div>
       </div>
@@ -468,7 +516,7 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
         <button
           type="button"
           data-testid={dirty ? 'llm-save-and-test-btn' : 'llm-test-btn'}
-          disabled={!canTest || testing || save.isPending}
+          disabled={testing || save.isPending}
           onClick={() => void handleSaveAndTest()}
           className={`${buttonSecondary} flex-1 sm:flex-none`}
         >
@@ -501,9 +549,11 @@ export function LlmEndpointPanel({ flat = false }: { flat?: boolean } = {}) {
         saving={save.isPending}
         saveDisabled={!canSave}
         disabledReason={disabledReason}
+        disabledAction={!canSave ? { label: L('定位填写', 'Go to field'), onClick: locateInvalidLlmField } : undefined}
         savedMessage={savedNotice}
         errorMessage={!dirty && feedback && !feedback.ok ? feedback.message : undefined}
         sticky={false}
+        onInvalidSave={locateInvalidLlmField}
         onSave={() => void handleSave()}
         onDiscard={handleDiscard}
       />

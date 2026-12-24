@@ -35,7 +35,8 @@ import {
 } from './api';
 import { CustomSelect } from './CustomSelect';
 import { useBi } from './i18n';
-import { SettingsStatusPill } from './settings/SettingsPrimitives';
+import { focusInvalidField } from './settings/form-validation';
+import { InlineFieldError, RequiredMark, SettingsStatusPill } from './settings/SettingsPrimitives';
 import { LarkWatchTestPanel } from './LarkWatchTestPanel';
 import {
   computeWatchDraftDryRunFingerprint,
@@ -98,6 +99,7 @@ export function LarkWatchWizard({
 
   const [savedRule, setSavedRule] = useState<WatchRuleWithStats | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [step1Error, setStep1Error] = useState<{ field: 'bot' | 'chat'; message: string } | null>(null);
 
   // 自动选择第一个可用机器人
   useEffect(() => {
@@ -339,8 +341,11 @@ export function LarkWatchWizard({
           )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <label htmlFor="lark-watch-bot-select" className="block text-[12px] font-medium text-zinc-700">{L('飞书机器人', 'Lark Bot')}</label>
+            <div className="space-y-1" data-validation-field="lark-watch-wizard-bot">
+              <label htmlFor="lark-watch-bot-select" className="block text-[12px] font-medium text-zinc-700">
+                {L('飞书机器人', 'Lark Bot')}
+                <RequiredMark />
+              </label>
               {bots.length > 0 ? (
                 <CustomSelect
                   id="lark-watch-bot-select"
@@ -376,9 +381,12 @@ export function LarkWatchWizard({
               )}
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1" data-validation-field="lark-watch-wizard-chat">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] font-medium text-zinc-700">{L('目标群聊', 'Target Group')}</span>
+                <span className="text-[12px] font-medium text-zinc-700">
+                  {L('目标群聊', 'Target Group')}
+                  <RequiredMark />
+                </span>
                 {bots.length > 0 && (
                   <button
                     type="button"
@@ -420,11 +428,16 @@ export function LarkWatchWizard({
                 <input
                   type="text"
                   value={chatId}
-                  onChange={e => setChatId(e.target.value)}
+                  onChange={e => { setChatId(e.target.value); setStep1Error(null); }}
                   data-testid="lark-watch-chat-input"
+                  aria-required="true"
+                  aria-invalid={step1Error?.field === 'chat'}
                   placeholder="oc_xxxxxxxxxxxxxxxx"
-                  className="h-11 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono text-[13px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9 sm:text-[12.5px]"
+                  className={`h-11 w-full rounded-lg border bg-white px-3 font-mono text-[13px] text-zinc-900 outline-none sm:h-9 sm:text-[12.5px] ${step1Error?.field === 'chat' ? 'border-red-400 focus:border-red-500 ring-2 ring-red-500/15' : 'border-zinc-200 focus:border-zinc-400'}`}
                 />
+              )}
+              {step1Error?.field === 'chat' && (
+                <InlineFieldError message={step1Error.message} testId="lark-watch-wizard-chat-error"/>
               )}
               {manualChatInput && (
                 <input
@@ -448,8 +461,25 @@ export function LarkWatchWizard({
             </span>
             <button
               type="button"
-              disabled={!canProceedStep1}
-              onClick={() => setStep(2)}
+              onClick={() => {
+                if (!effectiveBotId) {
+                  setStep1Error({ field: 'bot', message: L('请先选择或输入飞书机器人 ID', 'Select or enter a Lark Bot ID') });
+                  focusInvalidField({ fieldId: 'lark-watch-wizard-bot' });
+                  return;
+                }
+                if (!effectiveChatId) {
+                  setStep1Error({ field: 'chat', message: L('请选择目标飞书群，或手动输入以 oc_ 开头的群 ID', 'Select a target group or enter an oc_ chat ID') });
+                  focusInvalidField({ fieldId: 'lark-watch-wizard-chat' });
+                  return;
+                }
+                if (!effectiveChatId.startsWith('oc_')) {
+                  setStep1Error({ field: 'chat', message: L('群 ID 必须以 oc_ 开头', 'Chat ID must start with oc_') });
+                  focusInvalidField({ fieldId: 'lark-watch-wizard-chat' });
+                  return;
+                }
+                setStep1Error(null);
+                setStep(2);
+              }}
               data-testid="lark-watch-step1-next"
               className="ui-press inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40 sm:min-h-0 sm:h-9 sm:text-[12.5px]"
             >

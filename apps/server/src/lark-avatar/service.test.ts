@@ -264,14 +264,36 @@ describe('Lark avatar service', () => {
     expect(JSON.stringify(service.publicState())).not.toContain('session');
   });
 
-  it('defaults emoji reactions off and keeps the saved value across updates', async () => {
+  it('defaults emoji reactions off with concrete OnIt ack emoji and validates/preserves custom ackReactionEmoji across updates', async () => {
     const service = createService();
     await service.saveConfig({});
     expect(service.publicState()?.config.emojiReactions).toBe(false);
+    expect(service.publicState()?.config.ackReactionEmoji).toBe('OnIt');
 
     await service.saveConfig({ emojiReactions: true });
     await service.saveConfig({ triggerPrefix: '!ai' });
-    expect(service.publicState()?.config).toMatchObject({ emojiReactions: true, triggerPrefix: '!ai' });
+    expect(service.publicState()?.config).toMatchObject({
+      emojiReactions: true,
+      ackReactionEmoji: 'OnIt',
+      triggerPrefix: '!ai'
+    });
+
+    await service.saveConfig({ ackReactionEmoji: 'onit' });
+    expect(service.publicState()?.config.ackReactionEmoji).toBe('OnIt');
+
+    await service.saveConfig({ ackReactionEmoji: 'Typing' });
+    await service.saveConfig({ triggerPrefix: '/ai' });
+    expect(service.publicState()?.config.ackReactionEmoji).toBe('Typing');
+
+    // 清空时回退到具体专业默认 OnIt
+    await service.saveConfig({ ackReactionEmoji: '' });
+    expect(service.publicState()?.config.ackReactionEmoji).toBe('OnIt');
+
+    // 非法表情代码拒绝保存并返回 400
+    await expect(service.saveConfig({ ackReactionEmoji: '两个表情' })).rejects.toMatchObject({
+      code: 'INVALID_REACTION_EMOJI',
+      statusCode: 400
+    });
   });
 
   it('preserves saved non-default agentId (trae) and agent settings when updating topic config', async () => {
@@ -720,7 +742,7 @@ describe('Lark avatar service', () => {
     expect(runtime.dispatched).toHaveLength(1);
   });
 
-  it('adds 2–3 distinct random reactions to the trigger message when enabled', async () => {
+  it('adds exactly 1 fixed OnIt reaction by default when enabled (never multiple random flashy emojis)', async () => {
     const fake = fakeClient();
     const service = createService({ client: fake.client });
     await service.connectWithCookie('session=session-1; passport_web_did=device-1');
@@ -728,10 +750,22 @@ describe('Lark avatar service', () => {
 
     await fake.emit({ messageId: 'om_react', fromId: '42', chatId: 'oc_chat', content: '/ai 反应一下' });
 
-    await vi.waitFor(() => expect(fake.reacted.length).toBeGreaterThanOrEqual(2));
-    expect(fake.reacted.length).toBeLessThanOrEqual(3);
-    expect(fake.reacted.every(item => item.messageId === 'om_react')).toBe(true);
-    expect(new Set(fake.reacted.map(item => item.type)).size).toBe(fake.reacted.length);
+    await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+    await vi.waitFor(() => expect(fake.reacted).toHaveLength(1));
+    expect(fake.reacted).toEqual([{ messageId: 'om_react', type: 'OnIt' }]);
+  });
+
+  it('uses the configured custom ackReactionEmoji (single fixed reaction) when enabled', async () => {
+    const fake = fakeClient();
+    const service = createService({ client: fake.client });
+    await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+    await service.saveConfig({ emojiReactions: true, ackReactionEmoji: 'Typing' });
+
+    await fake.emit({ messageId: 'om_custom_ack', fromId: '42', chatId: 'oc_chat', content: '/ai 自定义确认表情' });
+
+    await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+    await vi.waitFor(() => expect(fake.reacted).toHaveLength(1));
+    expect(fake.reacted).toEqual([{ messageId: 'om_custom_ack', type: 'Typing' }]);
   });
 
   it('does not add reactions when the toggle is off', async () => {
@@ -763,8 +797,8 @@ describe('Lark avatar service', () => {
       content: '/ai 话题里反应一下'
     });
 
-    await vi.waitFor(() => expect(fake.reacted.length).toBeGreaterThanOrEqual(2));
-    expect(fake.reacted.every(item => item.messageId === '7707449809967303948')).toBe(true);
+    await vi.waitFor(() => expect(fake.reacted).toHaveLength(1));
+    expect(fake.reacted).toEqual([{ messageId: '7707449809967303948', type: 'OnIt' }]);
   });
 
   it('uses the configured trigger prefix', async () => {

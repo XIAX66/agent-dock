@@ -3,6 +3,7 @@ import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import {
+  DEFAULT_LARK_ACK_REACTION_EMOJI,
   formatLarkListeningDisabledError,
   MAX_LARK_REACTION_TRIGGER_EMOJIS,
   pickFinalAssistantText,
@@ -372,7 +373,7 @@ export interface LarkReactionDiagnostics {
   avatarState?: LarkAvatarState['state'];
   /** reaction 事件只能由飞书机器人长连接投递；这里告诉设置页事件通道是否真的在。 */
   source?: LarkReactionSourceStatus;
-  /** 「随机表情回应」是出站请求，和上面的 reaction 触发方向相反；失败原因单独记。 */
+  /** 「收到消息贴确认表情（已读回执）」是出站请求，和上面的 reaction 触发方向相反；失败原因单独记。 */
   lastOutboundReaction?: LarkOutboundReactionDiagnostic;
   /** 累计出站表情回应统计及最近一次失败快照，避免偶发失败被后续正常触发覆盖后无法追溯（#117）。 */
   outboundReactionStats?: LarkOutboundReactionStats;
@@ -529,14 +530,11 @@ const initialSyncLookbackMs = 24 * 60 * 60_000;
 const defaultWatchdogIntervalMs = 60_000;
 const defaultReconcileBackoffMs = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
 
-/**
- * 飞书官方表情代码。只选正向、常见的回应，避免在正式会话里显得突兀。
- * 这些 code 都在网页端 reactions.PutReactionRequest 接口里验证过。
- */
-const triggerReactionEmojis = [
-  'THUMBSUP', 'OK', 'SMILE', 'LAUGH', 'HEART', 'FINGERHEART', 'CLAP', 'PRAISE', 'DONE',
-  'JIAYI', 'WINK', 'BLUSH', 'YEAH', 'WOW', 'LOVE', 'MUSCLE', 'THANKS', 'APPLAUSE'
-];
+const normalizeAvatarAckReactionEmoji = (value: unknown): string => {
+  if (typeof value !== 'string') return DEFAULT_LARK_ACK_REACTION_EMOJI;
+  const normalized = normalizeReactionEmoji(value);
+  return normalized || DEFAULT_LARK_ACK_REACTION_EMOJI;
+};
 
 const unique = (values: string[] | undefined) => [...new Set((values ?? []).map(value => value.trim()).filter(Boolean))];
 
@@ -1031,6 +1029,7 @@ export class LarkAvatarService {
         replyMode: state.config.replyMode,
         replyForwardMode: state.config.replyForwardMode,
         emojiReactions: state.config.emojiReactions,
+        ackReactionEmoji: normalizeAvatarAckReactionEmoji(state.config.ackReactionEmoji),
         messageRoute: state.config.messageRoute,
         reactionTriggerEnabled: state.config.reactionTriggerEnabled,
         reactionTriggerEmoji: reactionTriggerEmojis[0] ?? '',
@@ -1991,6 +1990,19 @@ export class LarkAvatarService {
       resolvedWakeCommands,
       input.wakeCommands !== undefined ? '' : normalizedFlatTriggerPrefix
     );
+    const resolvedAckReactionEmoji = (() => {
+      if (input.ackReactionEmoji === undefined) {
+        return normalizeAvatarAckReactionEmoji(current?.config.ackReactionEmoji);
+      }
+      if (typeof input.ackReactionEmoji !== 'string') {
+        throw new RuntimeError('INVALID_REACTION_EMOJI', '确认表情必须是飞书表情代码（如 OnIt / OK / THUMBSUP）或常见 emoji', 400);
+      }
+      const normalized = normalizeReactionEmoji(input.ackReactionEmoji);
+      if (normalized === undefined) {
+        throw new RuntimeError('INVALID_REACTION_EMOJI', '确认表情必须是飞书表情代码（如 OnIt / OK / THUMBSUP）或常见 emoji', 400);
+      }
+      return normalized || DEFAULT_LARK_ACK_REACTION_EMOJI;
+    })();
     const config: LarkAvatarConfig = {
       region: requestedRegion,
       triggerPrefix: resolvedTriggerPrefix,
@@ -2002,6 +2014,7 @@ export class LarkAvatarService {
       emojiReactions: typeof input.emojiReactions === 'boolean'
         ? input.emojiReactions
         : current?.config.emojiReactions ?? false,
+      ackReactionEmoji: resolvedAckReactionEmoji,
       messageRoute: nextBaseDefaults.messageRoute,
       reactionTriggerEnabled: typeof input.reactionTriggerEnabled === 'boolean'
         ? input.reactionTriggerEnabled
@@ -2371,6 +2384,7 @@ export class LarkAvatarService {
       triggerPrefix: DEFAULT_WAKE_TRIGGER_PREFIX,
       ...baseDefaults,
       emojiReactions: false,
+      ackReactionEmoji: DEFAULT_LARK_ACK_REACTION_EMOJI,
       reactionTriggerEnabled: false,
       reactionTriggerEmoji: '',
       reactionTriggerEmojis: [],
@@ -2862,23 +2876,19 @@ export class LarkAvatarService {
   }
 
   /**
-   * 在触发消息上随机加 2–3 个官方表情。用户明确打开开关才执行，
-   * 每次挑不重复的 code，单个表情失败只记日志，不影响其余表情和 Agent 回复。
+   * 在触发消息上贴 1 个固定官方确认表情（默认 OnIt）。用户明确打开开关才执行，
+   * 失败只记日志与诊断，不影响 Agent 正常回复。
    */
   private async reactToTrigger(message: LarkIncomingMessage): Promise<void> {
     const state = this.store.getState();
     if (!state?.config.emojiReactions || !this.client?.react || !message.messageId) return;
-    const count = 2 + Math.floor(Math.random() * 2);
-    const pool = [...triggerReactionEmojis];
-    const picked: string[] = [];
-    while (picked.length < count && pool.length) {
-      picked.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]!);
-    }
+    const emoji = normalizeAvatarAckReactionEmoji(state.config.ackReactionEmoji);
+    const picked = [emoji];
     // 先登记回声令牌再发请求：飞书的 reaction 事件可能比 HTTP 响应先到，
     // 等 Promise 完成再登记会把自己的反馈表情当成真实用户反应，多跑一轮 Agent。
-    for (const emoji of picked) this.rememberSelfReaction(message.messageId, emoji);
+    this.rememberSelfReaction(message.messageId, emoji);
     const results = await Promise.allSettled(
-      picked.map(emoji => this.client!.react!(message.messageId, emoji))
+      picked.map(item => this.client!.react!(message.messageId, item))
     );
     const succeeded: Array<{ emoji: string; count: number }> = [];
     const failed: Array<{ emoji: string; error: string }> = [];

@@ -53,7 +53,8 @@ import {
   syncThemesSnapshot,
   useThemesState
 } from './themes';
-import { SettingsSectionHeader } from './settings/SettingsPrimitives';
+import { InlineFieldError, RequiredMark, SettingsSectionHeader } from './settings/SettingsPrimitives';
+import { focusInvalidField } from './settings/form-validation';
 import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
 
 type StudioTab = 'gallery' | 'ai' | 'vscode' | 'editor';
@@ -415,6 +416,7 @@ export function ThemeStudioDialog({
   const [hexDrafts, setHexDrafts] = useState<Partial<Record<CustomThemeTokenKey, string>>>({});
   const [livePreviewEditor, setLivePreviewEditor] = useState(false);
   const [savingEditor, setSavingEditor] = useState(false);
+  const [nameSubmitted, setNameSubmitted] = useState(false);
   const [editorBaseline, setEditorBaseline] = useState(() => JSON.stringify({
     name: isBuiltinThemeId(activeTheme.id) ? L(`${activeLocalizedTheme.name} · 定制`, `${activeLocalizedTheme.name} · Custom`) : activeTheme.name,
     description: activeLocalizedTheme.description ?? '',
@@ -491,6 +493,7 @@ export function ThemeStudioDialog({
     setEditTokens(nextTokens);
     setEditorBaseline(JSON.stringify({ name: nextName, description: nextDesc, mode: theme.mode, tokens: nextTokens }));
     setHexDrafts({});
+    setNameSubmitted(false);
     setStatusMessage(null);
     setTab('editor');
   };
@@ -696,9 +699,13 @@ export function ThemeStudioDialog({
   const handleSaveEditor = async (saveAsNew: boolean): Promise<boolean> => {
     const trimmedName = editName.trim();
     if (!trimmedName) {
+      setNameSubmitted(true);
+      setTab('editor');
       setStatusMessage({ tone: 'error', text: L("请输入主题名称", "Please enter a theme name") });
+      focusInvalidField({ fieldId: 'theme-edit-name', root: panelRef.current });
       return false;
     }
+    setNameSubmitted(false);
     setSavingEditor(true);
     setStatusMessage(null);
     try {
@@ -764,6 +771,7 @@ export function ThemeStudioDialog({
         setEditMode(parsed.mode);
         setEditTokens({ ...parsed.tokens });
         setHexDrafts({});
+        setNameSubmitted(false);
         setLivePreviewEditor(false);
         setPreviewTheme(null);
       } catch {
@@ -1473,14 +1481,23 @@ export function ThemeStudioDialog({
                 <div className="space-y-3 min-w-0">
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_auto]">
                     <div>
-                      <label htmlFor="theme-edit-name" className="mb-1 block text-[11.5px] font-medium text-zinc-500">{L("主题名称", "Theme Name")}</label>
+                      <label htmlFor="theme-edit-name" className="mb-1 block text-[11.5px] font-medium text-zinc-500">
+                        {L("主题名称", "Theme Name")}<RequiredMark/>
+                      </label>
                       <input
                         id="theme-edit-name"
+                        data-validation-field="theme-edit-name"
                         value={editName}
-                        onChange={event => setEditName(event.target.value)}
+                        onChange={event => {
+                          setEditName(event.target.value);
+                          if (nameSubmitted) setNameSubmitted(false);
+                        }}
                         placeholder={L("给你的专属主题起个名字", "Name your custom theme")}
-                        className="ui-field h-11 w-full rounded-xl border border-zinc-200 bg-white px-3 text-[16px] text-zinc-900 placeholder:text-zinc-400 sm:h-9 sm:text-[13px]"
+                        className={`ui-field h-11 w-full rounded-xl border bg-white px-3 text-[16px] text-zinc-900 placeholder:text-zinc-400 sm:h-9 sm:text-[13px] ${
+                          nameSubmitted && !editName.trim() ? 'border-red-400 ring-1 ring-red-400/40' : 'border-zinc-200'
+                        }`}
                       />
+                      <InlineFieldError message={nameSubmitted && !editName.trim() ? L("请输入主题名称", "Please enter a theme name") : undefined}/>
                     </div>
                     <div>
                       <span className="mb-1 block text-[11.5px] font-medium text-zinc-500">{L("主题极性", "Theme Polarity")}</span>
@@ -1654,7 +1671,7 @@ export function ThemeStudioDialog({
               )}
               <button
                 type="button"
-                disabled={savingEditor || !editName.trim()}
+                disabled={savingEditor}
                 onClick={() => void handleSaveEditor(false)}
                 data-testid="theme-editor-save-btn"
                 className="ui-press inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-4 text-[13px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-45 sm:h-8 sm:flex-none sm:text-[12px]"

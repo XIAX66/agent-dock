@@ -1293,13 +1293,13 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
   {
     id: 'avatar-emoji-receipt',
     kind: 'field',
-    titleBi: ['收到消息随机贴表情回执（仅已读确认，非触发任务）', 'Random Emoji Read Receipt (Acknowledgement Only)'],
-    descriptionBi: ['分身收到消息时自动贴一个表情表示已读收到；与「表情触发任务」完全独立', 'Add a random emoji reaction on incoming messages as a read receipt (separate from Emoji Triggers)'],
+    titleBi: ['收到消息贴确认表情回执（仅已读确认，非触发任务）', 'Arrival Ack Emoji Read Receipt (Acknowledgement Only)'],
+    descriptionBi: ['分身触发后在原消息上贴 1 个指定确认表情（如 OnIt）表示已读收到；与「表情触发任务」完全独立', 'Add 1 chosen acknowledgement emoji (such as OnIt) on incoming messages as a read receipt (separate from Emoji Triggers)'],
     breadcrumbBi: ['AI 飞书分身 › 设置 › 分身基础设置', 'Lark Avatar › Settings › Basic Settings'],
     category: 'lark-avatar',
     subTab: 'settings',
     fieldAnchor: 'emoji-reactions',
-    keywords: ['表情回执', '已读表情', '随机表情', '表情确认', '表情', 'biaoqinghuizhi', 'yidubiaoqing', 'suijibiaoqing', 'emojiReactions', 'read receipt', 'emoji', 'reaction']
+    keywords: ['表情回执', '已读表情', '确认表情', '表情确认', '表情', 'OnIt', 'biaoqinghuizhi', 'yidubiaoqing', 'querenbiaoqing', 'emojiReactions', 'ackReactionEmoji', 'read receipt', 'ack emoji', 'emoji', 'reaction']
   },
   {
     id: 'avatar-reply-style',

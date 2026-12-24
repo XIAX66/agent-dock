@@ -539,6 +539,7 @@ export interface LarkAvatarConfigSetCliOptions extends LarkAvatarCommonCliOption
   contextScope?: string;
   emojiReactions?: boolean;
   noEmojiReactions?: boolean;
+  ackReactionEmoji?: string;
   messageRoute?: string;
   reactionTrigger?: string;
   reactionEmoji?: string | string[];
@@ -655,6 +656,7 @@ export function formatLarkAvatarConfigSummary(record: Record<string, unknown> | 
     `消息路由：${cfg.messageRoute === 'main' ? '主会话' : '独立替身会话'}`,
     `上下文：最近 ${String(cfg.contextMessages ?? 12)} 条（范围=${String(cfg.contextScope ?? 'anchor')}）`,
     `记录保留：上限 ${Number(cfg.inboxMaxItems ?? 60) === 0 ? '不限制' : `${String(cfg.inboxMaxItems)} 条`} · 提醒阈值 ${Number(cfg.inboxCleanupWarnThreshold ?? 200) === 0 ? '关闭' : `${String(cfg.inboxCleanupWarnThreshold)} 条`}`,
+    `已读确认表情：${cfg.emojiReactions ? `开启（${String(cfg.ackReactionEmoji || 'OnIt')}）` : `关闭（${String(cfg.ackReactionEmoji || 'OnIt')}）`}`,
     `表情触发：${cfg.reactionTriggerEnabled ? `开启（emoji=${emojiSummary} · 路由=${String(cfg.reactionTriggerRoute ?? 'main')} · 复用=${String(cfg.reactionSessionScope ?? 'chat')} · 绑定Bot=${Array.isArray(cfg.reactionTriggerBotAppIds) && cfg.reactionTriggerBotAppIds.length ? cfg.reactionTriggerBotAppIds.join(',') : '自动全部'} · 范围=${String(cfg.reactionTriggerTargetScope ?? 'all_messages')} · 隐式定向=${cfg.reactionTriggerDirected === false ? '关' : '开'} · 多机仲裁=${String(cfg.reactionTriggerMultiBotMode ?? 'ask')}）` : '关闭'}`,
     `执行器：Agent=${String(cfg.agentId || '默认')}  Model=${String(cfg.model || '默认')}  Workspace=${String(cfg.workspace || '默认')}`,
     ...(Array.isArray(cfg.wakeCommands) && cfg.wakeCommands.length > 0
@@ -708,6 +710,7 @@ export async function runLarkAvatarConfigSet(options: LarkAvatarConfigSetCliOpti
   }
   if (options.emojiReactions) patch.emojiReactions = true;
   if (options.noEmojiReactions) patch.emojiReactions = false;
+  if (options.ackReactionEmoji !== undefined) patch.ackReactionEmoji = options.ackReactionEmoji.trim();
   if (options.messageRoute !== undefined) {
     if (options.messageRoute !== 'avatar' && options.messageRoute !== 'main') throw new Error('--message-route 必须是 avatar 或 main');
     patch.messageRoute = options.messageRoute;

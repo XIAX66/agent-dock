@@ -45,6 +45,7 @@ import { reactionEmojiListPayload } from './lark-avatar-emoji';
 import { DEFAULT_LARK_BOT_REACTION_TRIGGER, resolveBotReactionTriggerConfig } from './lark-config-form';
 import { ReactionTriggerEmojiCard } from './ReactionEmojiPicker';
 import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
+import { focusInvalidField } from './settings/form-validation';
 import {
   SettingsCard,
   SettingsDisclosureSection,
@@ -247,6 +248,7 @@ export function LarkReactionTriggerPanel({
   const hasUserSelectedBotRef = useRef(false);
   const [pendingSwitchBotId, setPendingSwitchBotId] = useState<string | null>(null);
   const [confirmApplyAll, setConfirmApplyAll] = useState(false);
+  const [emojiValidationError, setEmojiValidationError] = useState<string>();
 
   // 当机器人列表首次加载、异步回退配置就绪或当前选中的机器人被移除时自动校准选中项
   useEffect(() => {
@@ -787,9 +789,11 @@ export function LarkReactionTriggerPanel({
                     values={emojis}
                     onChange={values => {
                       setSavedNotice(undefined);
+                      setEmojiValidationError(undefined);
                       setEmojis(values);
                     }}
                     enabled={enabled}
+                    error={emojiValidationError}
                   />
 
                   {/* 3. 命中后路由（先询问 / 主会话 / 独立轮次） */}
@@ -1187,7 +1191,15 @@ export function LarkReactionTriggerPanel({
                   type="button"
                   data-testid="lark-reaction-save-btn"
                   disabled={!dirty || saveBotTrigger.isPending || applyToAllBots.isPending}
-                  onClick={() => saveBotTrigger.mutate()}
+                  onClick={() => {
+                    if (enabled && emojis.length === 0) {
+                      setEmojiValidationError(L('已开启表情触发，请至少选择 1 个触发表情后再保存。', 'Select at least 1 trigger emoji before saving.'));
+                      focusInvalidField({ fieldId: 'reaction-trigger-emoji' });
+                      return;
+                    }
+                    setEmojiValidationError(undefined);
+                    saveBotTrigger.mutate();
+                  }}
                   className="ui-press h-11 min-w-[96px] flex-1 rounded-xl bg-zinc-900 px-4 text-[14px] font-medium text-white hover:bg-zinc-700 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-35 sm:h-auto sm:min-w-20 sm:flex-none sm:rounded-md sm:px-3 sm:py-1.5 sm:text-xs"
                 >
                   {saveBotTrigger.isPending ? L('保存中', 'Saving') : L('保存规则', 'Save Rules')}

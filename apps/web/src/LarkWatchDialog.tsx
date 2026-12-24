@@ -27,7 +27,8 @@ import { CustomSelect } from './CustomSelect';
 import { HoverTooltip } from './HoverTooltip';
 import { useBi } from './i18n';
 import { useToast } from './Toast';
-import { SettingsStatusPill } from './settings/SettingsPrimitives';
+import { focusInvalidField } from './settings/form-validation';
+import { InlineFieldError, RequiredMark, SettingsStatusPill } from './settings/SettingsPrimitives';
 import { LarkWatchWizard } from './LarkWatchWizard';
 import { LarkWatchTestPanel } from './LarkWatchTestPanel';
 import {
@@ -122,6 +123,7 @@ export function LarkWatchDialog({
     (initialSpec?.ignoredSenderIds ?? []).join(', ')
   );
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [fieldError, setFieldError] = useState<{ field: string; message: string } | null>(null);
 
   useEffect(() => {
     if (initialMode) setMode(initialMode);
@@ -185,6 +187,53 @@ export function LarkWatchDialog({
       setSaveError(error instanceof Error ? error.message : String(error));
     }
   });
+
+  const handleSaveAdvanced = () => {
+    if (!spec.name.trim()) {
+      setAdvancedTab('match');
+      setFieldError({ field: 'lark-watch-name', message: L('请填写值守规则名称', 'Enter a watch rule name') });
+      focusInvalidField({ fieldId: 'lark-watch-name' });
+      return;
+    }
+    if (!spec.botId.trim()) {
+      setAdvancedTab('match');
+      setFieldError({ field: 'lark-watch-bot-id', message: L('请选择或输入飞书机器人 ID', 'Select or enter a Lark Bot ID') });
+      focusInvalidField({ fieldId: 'lark-watch-bot-id' });
+      return;
+    }
+    if (!spec.chatId.trim() || !spec.chatId.trim().startsWith('oc_')) {
+      setAdvancedTab('match');
+      setFieldError({ field: 'lark-watch-chat-id', message: L('请填写以 oc_ 开头的目标群 ID', 'Enter a target Chat ID starting with oc_') });
+      focusInvalidField({ fieldId: 'lark-watch-chat-id' });
+      return;
+    }
+    if (matchFields.llmEnabled && !matchFields.llmQuestion.trim()) {
+      setAdvancedTab('match');
+      setFieldError({ field: 'lark-watch-llm-question', message: L('已开启 LLM 精判，请填写判定问题', 'Enter the LLM classification question') });
+      focusInvalidField({ fieldId: 'lark-watch-llm-question' });
+      return;
+    }
+    if (spec.correlation === 'template' && !(spec.correlationTemplate ?? '').trim()) {
+      setAdvancedTab('delivery');
+      setFieldError({ field: 'lark-watch-correlation-template', message: L('请填写自定义聚合键模板', 'Enter a correlation template') });
+      focusInvalidField({ fieldId: 'lark-watch-correlation-template' });
+      return;
+    }
+    if (spec.correlation === 'fixed_session' && !(spec.fixedSessionId ?? '').trim()) {
+      setAdvancedTab('delivery');
+      setFieldError({ field: 'lark-watch-fixed-session', message: L('请填写固定会话 ID', 'Enter a fixed session ID') });
+      focusInvalidField({ fieldId: 'lark-watch-fixed-session' });
+      return;
+    }
+    if (!spec.promptTemplate.trim()) {
+      setAdvancedTab('delivery');
+      setFieldError({ field: 'lark-watch-prompt', message: L('请填写执行 Prompt 模板', 'Enter a prompt template') });
+      focusInvalidField({ fieldId: 'lark-watch-prompt' });
+      return;
+    }
+    setFieldError(null);
+    saveMutation.mutate();
+  };
 
   const toggleEnabledMutation = useMutation({
     mutationFn: (input: { id: string; enabled: boolean }) => api.setLarkWatchRuleEnabled(input.id, input.enabled),
@@ -369,25 +418,28 @@ export function LarkWatchDialog({
             {advancedTab === 'match' && (
               <div data-testid="lark-watch-panel-match" className="space-y-4 rounded-xl border border-zinc-200/80 bg-white p-4">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="block space-y-1">
-                    <span className="text-[12px] font-medium text-zinc-700">{L('规则名称', 'Rule Name')}</span>
+                  <label className="block space-y-1" data-validation-field="lark-watch-name">
+                    <span className="text-[12px] font-medium text-zinc-700">{L('规则名称', 'Rule Name')}<RequiredMark /></span>
                     <input
                       type="text"
+                      aria-required="true"
+                      aria-invalid={fieldError?.field === 'lark-watch-name'}
                       value={spec.name}
-                      onChange={e => setSpec({ ...spec, name: e.target.value })}
+                      onChange={e => { setSpec({ ...spec, name: e.target.value }); setFieldError(null); }}
                       placeholder={L('例如：核心群技术求助值班', 'e.g. Tech Help On-Call')}
-                      className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9"
+                      className={`h-10 w-full rounded-lg border bg-white px-3 text-[12.5px] text-zinc-900 outline-none sm:h-9 ${fieldError?.field === 'lark-watch-name' ? 'border-red-400 focus:border-red-500 ring-2 ring-red-500/15' : 'border-zinc-200 focus:border-zinc-400'}`}
                     />
+                    {fieldError?.field === 'lark-watch-name' && <InlineFieldError message={fieldError.message}/>}
                   </label>
-                  <div className="space-y-1">
-                    <span className="block text-[12px] font-medium text-zinc-700">{L('飞书机器人 ID', 'Lark Bot ID')}</span>
+                  <div className="space-y-1" data-validation-field="lark-watch-bot-id">
+                    <span className="block text-[12px] font-medium text-zinc-700">{L('飞书机器人 ID', 'Lark Bot ID')}<RequiredMark /></span>
                     {bots.length > 0 ? (
                       <CustomSelect
                         ariaLabel={L('飞书机器人 ID', 'Lark Bot ID')}
                         placeholder={L('请选择机器人', 'Select bot')}
                         searchable={bots.length > 5}
                         value={spec.botId}
-                        onChange={val => setSpec({ ...spec, botId: val })}
+                        onChange={val => { setSpec({ ...spec, botId: val }); setFieldError(null); }}
                         options={[
                           { value: '', label: L('请选择机器人', 'Select bot') },
                           ...bots.map(b => ({ value: b.appId, label: b.name || b.appId, sublabel: b.name ? b.appId : undefined, keywords: b.appId }))
@@ -397,22 +449,28 @@ export function LarkWatchDialog({
                     ) : (
                       <input
                         type="text"
+                        aria-required="true"
+                        aria-invalid={fieldError?.field === 'lark-watch-bot-id'}
                         value={spec.botId}
-                        onChange={e => setSpec({ ...spec, botId: e.target.value })}
+                        onChange={e => { setSpec({ ...spec, botId: e.target.value }); setFieldError(null); }}
                         placeholder="cli_xxxxxxxx"
-                        className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono text-[12.5px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9"
+                        className={`h-10 w-full rounded-lg border bg-white px-3 font-mono text-[12.5px] text-zinc-900 outline-none sm:h-9 ${fieldError?.field === 'lark-watch-bot-id' ? 'border-red-400 focus:border-red-500 ring-2 ring-red-500/15' : 'border-zinc-200 focus:border-zinc-400'}`}
                       />
                     )}
+                    {fieldError?.field === 'lark-watch-bot-id' && <InlineFieldError message={fieldError.message}/>}
                   </div>
-                  <label className="block space-y-1">
-                    <span className="text-[12px] font-medium text-zinc-700">{L('目标群 ID (oc_*)', 'Target Chat ID (oc_*)')}</span>
+                  <label className="block space-y-1" data-validation-field="lark-watch-chat-id">
+                    <span className="text-[12px] font-medium text-zinc-700">{L('目标群 ID (oc_*)', 'Target Chat ID (oc_*)')}<RequiredMark /></span>
                     <input
                       type="text"
+                      aria-required="true"
+                      aria-invalid={fieldError?.field === 'lark-watch-chat-id'}
                       value={spec.chatId}
-                      onChange={e => setSpec({ ...spec, chatId: e.target.value })}
+                      onChange={e => { setSpec({ ...spec, chatId: e.target.value }); setFieldError(null); }}
                       placeholder="oc_xxxxxxxxxxxxxxxx"
-                      className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono text-[12.5px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9"
+                      className={`h-10 w-full rounded-lg border bg-white px-3 font-mono text-[12.5px] text-zinc-900 outline-none sm:h-9 ${fieldError?.field === 'lark-watch-chat-id' ? 'border-red-400 focus:border-red-500 ring-2 ring-red-500/15' : 'border-zinc-200 focus:border-zinc-400'}`}
                     />
+                    {fieldError?.field === 'lark-watch-chat-id' && <InlineFieldError message={fieldError.message}/>}
                   </label>
                   <label className="block space-y-1">
                     <span className="text-[12px] font-medium text-zinc-700">{L('群备注名（可选）', 'Chat Display Name (Optional)')}</span>
@@ -535,15 +593,18 @@ export function LarkWatchDialog({
                   </div>
                   {matchFields.llmEnabled && (
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_160px]">
-                      <label className="block space-y-1">
-                        <span className="text-[11.5px] font-medium text-zinc-600">{L('判定问题（是/否）', 'Classification Question')}</span>
+                      <label className="block space-y-1" data-validation-field="lark-watch-llm-question">
+                        <span className="text-[11.5px] font-medium text-zinc-600">{L('判定问题（是/否）', 'Classification Question')}<RequiredMark /></span>
                         <input
                           type="text"
+                          aria-required="true"
+                          aria-invalid={fieldError?.field === 'lark-watch-llm-question'}
                           value={matchFields.llmQuestion}
-                          onChange={e => updateMatchFields({ llmQuestion: e.target.value })}
+                          onChange={e => { updateMatchFields({ llmQuestion: e.target.value }); setFieldError(null); }}
                           placeholder={L('群里是否有人在求助具体技术问题？', 'Is someone asking for technical help?')}
-                          className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-[12px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9"
+                          className={`h-10 w-full rounded-lg border bg-white px-3 text-[12px] text-zinc-900 outline-none sm:h-9 ${fieldError?.field === 'lark-watch-llm-question' ? 'border-red-400 focus:border-red-500 ring-2 ring-red-500/15' : 'border-zinc-200 focus:border-zinc-400'}`}
                         />
+                        {fieldError?.field === 'lark-watch-llm-question' && <InlineFieldError message={fieldError.message}/>}
                       </label>
                       <div className="space-y-1">
                         <span className="block text-[11.5px] font-medium tabular-nums text-zinc-600">
@@ -615,34 +676,40 @@ export function LarkWatchDialog({
                 </div>
 
                 {spec.correlation === 'template' && (
-                  <label className="block space-y-1">
-                    <span className="text-[11.5px] font-medium text-zinc-600">{L('聚合键模板', 'Correlation Template')}</span>
+                  <label className="block space-y-1" data-validation-field="lark-watch-correlation-template">
+                    <span className="text-[11.5px] font-medium text-zinc-600">{L('聚合键模板', 'Correlation Template')}<RequiredMark /></span>
                     <input
                       type="text"
+                      aria-required="true"
+                      aria-invalid={fieldError?.field === 'lark-watch-correlation-template'}
                       value={spec.correlationTemplate ?? ''}
-                      onChange={e => setSpec({ ...spec, correlationTemplate: e.target.value })}
+                      onChange={e => { setSpec({ ...spec, correlationTemplate: e.target.value }); setFieldError(null); }}
                       placeholder="{{chatId}}:{{rootId}}"
-                      className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono text-[12px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9"
+                      className={`h-10 w-full rounded-lg border bg-white px-3 font-mono text-[12px] text-zinc-900 outline-none sm:h-9 ${fieldError?.field === 'lark-watch-correlation-template' ? 'border-red-400 focus:border-red-500 ring-2 ring-red-500/15' : 'border-zinc-200 focus:border-zinc-400'}`}
                     />
+                    {fieldError?.field === 'lark-watch-correlation-template' && <InlineFieldError message={fieldError.message}/>}
                   </label>
                 )}
 
                 {spec.correlation === 'fixed_session' && (
-                  <label className="block space-y-1">
-                    <span className="text-[11.5px] font-medium text-zinc-600">{L('固定会话 ID', 'Fixed Session ID')}</span>
+                  <label className="block space-y-1" data-validation-field="lark-watch-fixed-session">
+                    <span className="text-[11.5px] font-medium text-zinc-600">{L('固定会话 ID', 'Fixed Session ID')}<RequiredMark /></span>
                     <input
                       type="text"
+                      aria-required="true"
+                      aria-invalid={fieldError?.field === 'lark-watch-fixed-session'}
                       value={spec.fixedSessionId ?? ''}
-                      onChange={e => setSpec({ ...spec, fixedSessionId: e.target.value })}
+                      onChange={e => { setSpec({ ...spec, fixedSessionId: e.target.value }); setFieldError(null); }}
                       placeholder="sess_xxxxxxxx"
-                      className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono text-[12px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9"
+                      className={`h-10 w-full rounded-lg border bg-white px-3 font-mono text-[12px] text-zinc-900 outline-none sm:h-9 ${fieldError?.field === 'lark-watch-fixed-session' ? 'border-red-400 focus:border-red-500 ring-2 ring-red-500/15' : 'border-zinc-200 focus:border-zinc-400'}`}
                     />
+                    {fieldError?.field === 'lark-watch-fixed-session' && <InlineFieldError message={fieldError.message}/>}
                   </label>
                 )}
 
-                <div className="space-y-1.5">
+                <div className="space-y-1.5" data-validation-field="lark-watch-prompt">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[12px] font-medium text-zinc-700">{L('执行 Prompt 模板', 'Prompt Template')}</span>
+                    <span className="text-[12px] font-medium text-zinc-700">{L('执行 Prompt 模板', 'Prompt Template')}<RequiredMark /></span>
                     <div className="flex flex-wrap gap-1">
                       {WATCH_PROMPT_VARIABLES.map(v => (
                         <button
@@ -658,10 +725,13 @@ export function LarkWatchDialog({
                   </div>
                   <textarea
                     rows={7}
+                    aria-required="true"
+                    aria-invalid={fieldError?.field === 'lark-watch-prompt'}
                     value={spec.promptTemplate}
-                    onChange={e => setSpec({ ...spec, promptTemplate: e.target.value })}
-                    className="w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 font-mono text-[12px] leading-relaxed text-zinc-900 outline-none focus:border-zinc-400"
+                    onChange={e => { setSpec({ ...spec, promptTemplate: e.target.value }); setFieldError(null); }}
+                    className={`w-full rounded-xl border bg-white px-3 py-2 font-mono text-[12px] leading-relaxed text-zinc-900 outline-none ${fieldError?.field === 'lark-watch-prompt' ? 'border-red-400 focus:border-red-500 ring-2 ring-red-500/15' : 'border-zinc-200 focus:border-zinc-400'}`}
                   />
+                  {fieldError?.field === 'lark-watch-prompt' && <InlineFieldError message={fieldError.message}/>}
                 </div>
               </div>
             )}
@@ -947,7 +1017,7 @@ export function LarkWatchDialog({
                 <button
                   type="button"
                   disabled={saveMutation.isPending}
-                  onClick={() => saveMutation.mutate()}
+                  onClick={handleSaveAdvanced}
                   data-testid="lark-watch-advanced-save"
                   className="ui-press inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-[12.5px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50 sm:min-h-0 sm:h-8"
                 >

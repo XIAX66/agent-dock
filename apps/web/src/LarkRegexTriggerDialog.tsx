@@ -50,7 +50,10 @@ import { HoverTooltip } from './HoverTooltip';
 import { ConfirmDialog, IconButton, SlidingSegmented } from './ui-controls';
 import { useToast } from './Toast';
 import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
+import { focusInvalidField } from './settings/form-validation';
 import {
+  InlineFieldError,
+  RequiredMark,
   SettingsDisclosureSection,
   SettingsSectionHeader,
   SettingsStatusPill
@@ -1055,16 +1058,36 @@ export function LarkRegexTriggerDialog({
 
   const canSaveRule = Boolean(botId && chatId && pattern.trim() && previewState.valid && !saveRule.isPending);
   const hasValidActiveRegex = Boolean(pattern.trim() && previewState.valid);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
+
+  const locateInvalidRegexField = useCallback(() => {
+    setSubmitAttempted(true);
+    if (!botId) {
+      focusInvalidField({ fieldId: 'lark-regex-bot' });
+      return;
+    }
+    if (!chatId) {
+      focusInvalidField({ fieldId: 'lark-regex-chat' });
+      return;
+    }
+    if (!pattern.trim() || !previewState.valid) {
+      focusInvalidField({ fieldId: 'lark-regex-pattern' });
+    }
+  }, [botId, chatId, pattern, previewState.valid]);
 
   const handleSaveRuleForGuard = useCallback(async () => {
-    if (!canSaveRule) return false;
+    if (!canSaveRule) {
+      locateInvalidRegexField();
+      return false;
+    }
     try {
       await saveRule.mutateAsync();
+      setSubmitAttempted(false);
       return true;
     } catch {
       return false;
     }
-  }, [canSaveRule, saveRule]);
+  }, [canSaveRule, locateInvalidRegexField, saveRule]);
 
   const handleDiscardRule = useCallback(() => {
     const existing = selectedRuleId ? rules.find(r => r.id === selectedRuleId) : undefined;
@@ -1505,8 +1528,8 @@ export function LarkRegexTriggerDialog({
                           />
                         </label>
 
-                        <div>
-                          <span className="text-[11px] font-medium text-zinc-600">{L("飞书机器人", "Lark Bot")}</span>
+                        <div data-validation-field="lark-regex-bot">
+                          <span className="text-[11px] font-medium text-zinc-600">{L("飞书机器人", "Lark Bot")}<RequiredMark /></span>
                           <div className="mt-1">
                             <CompactSelect
                               size="sm"
@@ -1528,6 +1551,7 @@ export function LarkRegexTriggerDialog({
                               }}
                             />
                           </div>
+                          {submitAttempted && !botId && <InlineFieldError message={L("请先选择飞书机器人", "Select a Lark bot")}/>}
                         </div>
                       </div>
                       {selectedBot && !selectedBot.setupComplete && (
@@ -1555,11 +1579,11 @@ export function LarkRegexTriggerDialog({
                       )}
 
                       {/* 群聊选择器（带骨架、搜索与刷新） */}
-                      <div>
+                      <div data-validation-field="lark-regex-chat">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[11px] font-medium text-zinc-600">
                             
-                            {L("机器人所在群聊", "Target Group")}
+                            {L("机器人所在群聊", "Target Group")}<RequiredMark />
                             {chats.length > 0 && <span className="ml-1 font-normal text-zinc-400">({chats.length})</span>}
                           </span>
                           {botId && (
@@ -1582,7 +1606,7 @@ export function LarkRegexTriggerDialog({
                           )}
                         </div>
 
-                        <div className="mt-1 overflow-hidden rounded-xl border border-zinc-200 bg-white">
+                        <div className={`mt-1 overflow-hidden rounded-xl border bg-white ${submitAttempted && !chatId ? 'border-red-300 ring-2 ring-red-500/15' : 'border-zinc-200'}`}>
                           <div className="flex items-center gap-2 border-b border-zinc-100 bg-zinc-50/70 px-2.5 py-1.5">
                             <Search size={14} className="shrink-0 text-zinc-400 sm:h-3 sm:w-3" />
                             <input
@@ -1674,16 +1698,19 @@ export function LarkRegexTriggerDialog({
                             )}
                           </div>
                         </div>
+                        {submitAttempted && !chatId && (
+                          <InlineFieldError message={L("请从上方列表选择一个目标群聊", "Select a target group from the list above")}/>
+                        )}
                       </div>
                     </div>
                   </section>
 
                   {/* 第 2 步：正则表达式 + AI 生成正则 */}
-                  <section className="rounded-2xl border border-zinc-200/90 bg-white p-3.5 shadow-[0_1px_2px_rgba(24,24,27,.03)]">
+                  <section data-validation-field="lark-regex-pattern" className="rounded-2xl border border-zinc-200/90 bg-white p-3.5 shadow-[0_1px_2px_rgba(24,24,27,.03)]">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-zinc-900 text-[11px] font-semibold text-white">2</span>
-                        <h3 className="text-[13px] font-semibold text-zinc-900">{L("匹配正则表达式", "Match Regex")}</h3>
+                        <h3 className="text-[13px] font-semibold text-zinc-900">{L("匹配正则表达式", "Match Regex")}<RequiredMark /></h3>
                       </div>
                       <AiTextAssistControl
                         mode="regex_generate"
@@ -1729,7 +1756,7 @@ export function LarkRegexTriggerDialog({
                     {/* /pattern/flags 胶囊输入框 */}
                     <div
                       className={`ui-field-within mt-2.5 flex items-center gap-1 rounded-xl border bg-white px-2.5 py-1.5 transition-colors ${
-                        !previewState.valid && pattern.trim()
+                        (!previewState.valid && pattern.trim()) || (submitAttempted && !pattern.trim())
                           ? 'border-red-300 ring-2 ring-red-100'
                           : 'border-zinc-300'
                       } ${regexFlash.flashClass}`}
@@ -1780,7 +1807,14 @@ export function LarkRegexTriggerDialog({
                             <span>{L("正在校验并预匹配…", "Validating & previewing…")}</span>
                           </span>
                         ) : !pattern.trim() ? (
-                          <span className="text-zinc-400">{L("输入正则后右侧将实时高亮命中消息", "Enter a regex to highlight matching messages on the right")}</span>
+                          submitAttempted ? (
+                            <span className="inline-flex items-center gap-1 font-medium text-red-600">
+                              <AlertTriangle size={12} className="shrink-0" />
+                              <span>{L("请填写匹配正则表达式", "Enter a matching regular expression")}</span>
+                            </span>
+                          ) : (
+                            <span className="text-zinc-400">{L("输入正则后右侧将实时高亮命中消息", "Enter a regex to highlight matching messages on the right")}</span>
+                          )
                         ) : !previewState.valid ? (
                           <span className="inline-flex items-center gap-1 font-medium text-red-600">
                             <AlertTriangle size={12} className="shrink-0" />
@@ -2375,8 +2409,15 @@ export function LarkRegexTriggerDialog({
                 )}
                 <button
                   type="button"
-                  disabled={!canSaveRule}
-                  onClick={() => saveRule.mutate()}
+                  disabled={saveRule.isPending}
+                  onClick={() => {
+                    if (!canSaveRule) {
+                      locateInvalidRegexField();
+                      return;
+                    }
+                    setSubmitAttempted(false);
+                    saveRule.mutate();
+                  }}
                   className="inline-flex h-11 min-w-[100px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-zinc-900 px-4 text-[14px] font-medium text-white transition-all hover:bg-zinc-800 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-35 sm:h-8 sm:min-w-[92px] sm:flex-none sm:rounded-lg sm:px-3.5 sm:text-[12px]"
                 >
                   {saveRule.isPending ? (

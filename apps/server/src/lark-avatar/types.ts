@@ -157,8 +157,10 @@ export interface LarkAvatarConfig {
   replyMode: LarkAvatarReplyMode;
   /** Agent 输出转发到飞书的策略：all 转发每段 AgentText；final_only 仅发最终回复；none 不在飞书回复。 */
   replyForwardMode: LarkAvatarReplyForwardMode;
-  /** 触发后先在原消息上加 2–3 个随机飞书表情回应。 */
+  /** 触发后在原消息上贴 1 个固定飞书确认表情作为已读回执（默认关）。 */
   emojiReactions: boolean;
+  /** 收到消息确认表情代码（飞书 emoji_type，默认固定为 OnIt）。 */
+  ackReactionEmoji?: string;
   /** 消息路由：独立替身会话，或直接进入当前主会话（忙时排队）。 */
   messageRoute: LarkAvatarMessageRoute;
   /** 用飞书 reaction 触发 Agent 轮次（与 emojiReactions 的出站反馈是两件事）。 */
@@ -231,6 +233,7 @@ export interface PublicLarkAvatarConfig {
   replyMode: LarkAvatarReplyMode;
   replyForwardMode: LarkAvatarReplyForwardMode;
   emojiReactions: boolean;
+  ackReactionEmoji: string;
   messageRoute: LarkAvatarMessageRoute;
   reactionTriggerEnabled: boolean;
   reactionTriggerEmoji: string;

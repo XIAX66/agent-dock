@@ -625,20 +625,17 @@ describe('Lark avatar reaction trigger', () => {
 
   it('excludes the avatar’s own acknowledgement reactions', async () => {
     const { service, client } = harness({
-      config: { emojiReactions: true, reactionTriggerEmoji: 'THUMBSUP' },
+      config: { emojiReactions: true, ackReactionEmoji: 'OnIt', reactionTriggerEmoji: 'OnIt' },
       withCredentials: true
     });
-    // Math.random=0 时 reactToTrigger 固定挑 2 个：THUMBSUP、OK。
-    vi.spyOn(Math, 'random').mockReturnValue(0);
     service.start();
     await client.emit({ messageId: 'om_self', content: '/ai 你好', fromId: '42' });
-    await vi.waitFor(() => expect(client.reacted.length).toBeGreaterThan(0));
-    // reactToTrigger 的 allSettled 回调在下一轮微任务里才登记「自己加的表情」，等它落账。
+    await vi.waitFor(() => expect(client.reacted).toHaveLength(1));
     await new Promise(resolve => setTimeout(resolve, 10));
 
-    expect(client.reacted.map(item => item.type)).toContain('THUMBSUP');
+    expect(client.reacted).toEqual([{ messageId: 'om_self', type: 'OnIt' }]);
     const result = await service.handleReaction(
-      { messageId: 'om_self', emojiType: 'THUMBSUP', operatorId: '42', operatorType: 'user' },
+      { messageId: 'om_self', emojiType: 'OnIt', operatorId: '42', operatorType: 'user' },
       port()
     );
     expect(result).toMatchObject({ ok: false, reason: 'self_reaction' });
@@ -712,15 +709,13 @@ describe('Lark avatar reaction trigger', () => {
 
   it('consumes its own reaction echo once and still lets a later user reaction trigger', async () => {
     const { service, client, mainDispatches } = harness({
-      config: { emojiReactions: true, reactionTriggerEmoji: 'THUMBSUP' },
+      config: { emojiReactions: true, ackReactionEmoji: 'THUMBSUP', reactionTriggerEmoji: 'THUMBSUP' },
       withCredentials: true,
       mainSessionId: 'ses_main'
     });
-    // Math.random=0 时 reactToTrigger 固定挑 2 个：THUMBSUP、OK。
-    vi.spyOn(Math, 'random').mockReturnValue(0);
     service.start();
     await client.emit({ messageId: 'om_echo', content: '/ai 你好', fromId: '42' });
-    await vi.waitFor(() => expect(client.reacted.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(client.reacted).toHaveLength(1));
     await new Promise(resolve => setTimeout(resolve, 10));
 
     const echoPort = port({ getMessage: vi.fn(async () => ({ ...message, messageId: 'om_echo' })) });
@@ -773,7 +768,7 @@ describe('Lark avatar reaction trigger', () => {
     });
     const outbound = service.reactionDiagnostics().lastOutboundReaction!;
     expect(outbound).toMatchObject({ messageId: 'om_react_fail' });
-    expect(outbound.picked.length).toBeGreaterThanOrEqual(2);
+    expect(outbound.picked).toEqual(['OnIt']);
     expect(outbound.failed[0]?.error).toContain('gateway 500');
   });
 });
@@ -909,18 +904,18 @@ describe('Lark avatar reaction authorization and failure classification', () => 
 
   it('treats an outbound reaction with count=0 as a failure and does not consume the user echo token', async () => {
     const { service, client, mainDispatches } = harness({
-      config: { emojiReactions: true, reactionTriggerEmoji: 'THUMBSUP' },
+      config: { emojiReactions: true, ackReactionEmoji: 'THUMBSUP', reactionTriggerEmoji: 'THUMBSUP' },
       withCredentials: true,
       mainSessionId: 'ses_main'
     });
     client.setReactionResult({ count: 0 });
-    vi.spyOn(Math, 'random').mockReturnValue(0);
     service.start();
     await client.emit({ messageId: 'om_zero', content: '/ai 你好', fromId: '42' });
     await vi.waitFor(() => expect(service.reactionDiagnostics().lastOutboundReaction).toBeDefined());
     const outbound = service.reactionDiagnostics().lastOutboundReaction!;
+    expect(outbound.picked).toEqual(['THUMBSUP']);
     expect(outbound.succeeded).toHaveLength(0);
-    expect(outbound.failed).toHaveLength(2);
+    expect(outbound.failed).toHaveLength(1);
     expect(outbound.failed[0]!.error).toContain('count=0');
     // 没有真正加上表情，就不能留下「自己加过」的令牌，否则真实用户的表情会被吞掉。
     await expect(service.handleReaction(
@@ -932,16 +927,15 @@ describe('Lark avatar reaction authorization and failure classification', () => 
 
   it('ignores its own feedback reaction even when the event arrives before the HTTP response', async () => {
     const { service, client, mainDispatches } = harness({
-      config: { emojiReactions: true, reactionTriggerEmoji: 'THUMBSUP' },
+      config: { emojiReactions: true, ackReactionEmoji: 'THUMBSUP', reactionTriggerEmoji: 'THUMBSUP' },
       withCredentials: true,
       mainSessionId: 'ses_main'
     });
-    vi.spyOn(Math, 'random').mockReturnValue(0);
     client.holdReactions();
     service.start();
     const emitting = client.emit({ messageId: 'om_race', content: '/ai 你好', fromId: '42' });
     // react() 还挂着（HTTP 响应未返回），事件先到。
-    await vi.waitFor(() => expect(client.reacted.length).toBe(2));
+    await vi.waitFor(() => expect(client.reacted).toHaveLength(1));
     await expect(service.handleReaction(
       { messageId: 'om_race', emojiType: 'THUMBSUP', operatorId: 'ou_me', operatorType: 'user' },
       port({ getMessage: vi.fn(async () => ({ ...message, messageId: 'om_race' })) })
@@ -976,7 +970,6 @@ describe('Lark avatar reaction authorization and failure classification', () => 
       withCredentials: true,
       mainSessionId: 'ses_main'
     });
-    vi.spyOn(Math, 'random').mockReturnValue(0);
     service.start();
 
     client.setReactionError(new Error('飞书网关请求失败：HTTP 400：message not found'));
@@ -990,6 +983,7 @@ describe('Lark avatar reaction authorization and failure classification', () => 
 
     const diag = service.reactionDiagnostics();
     expect(diag.lastOutboundReaction?.messageId).toBe('om_ok_2');
+    expect(diag.lastOutboundReaction?.picked).toEqual(['OnIt']);
     expect(diag.lastOutboundReaction?.failed).toEqual([]);
     expect(diag.outboundReactionStats).toMatchObject({
       total: 2,

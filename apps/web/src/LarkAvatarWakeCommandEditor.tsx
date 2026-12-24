@@ -42,6 +42,8 @@ import {
 } from './api';
 import { bi } from './i18n';
 import {
+  InlineFieldError,
+  RequiredMark,
   SettingsCard,
   SettingsEmptyOrErrorCard,
   SettingsSectionHeader,
@@ -279,20 +281,24 @@ export function LarkAvatarWakeCommandEditor({
         {/* 触发入口标识与可选展示名称 */}
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           {!isMention ? (
-            <div data-settings-field="avatar-trigger-prefix">
+            <div data-settings-field="avatar-trigger-prefix" data-validation-field="avatar-trigger-prefix">
               <label className="flex flex-col">
-                <span className={fieldLabelClass}>{L('触发前缀（仅本人消息触发）', 'Trigger Prefix (Your Messages Only)')}</span>
+                <span className={fieldLabelClass}>
+                  {L('触发前缀（仅本人消息触发）', 'Trigger Prefix (Your Messages Only)')}
+                  <RequiredMark />
+                </span>
                 <input
                   data-testid="wake-command-token-input"
+                  aria-required="true"
                   aria-invalid={Boolean(tokenError)}
-                  className={`${inputClass} font-mono`}
+                  className={`${inputClass} font-mono ${tokenError ? 'border-red-400 focus:border-red-500 ring-2 ring-red-500/15' : ''}`}
                   value={normalized.token}
                   maxLength={MAX_WAKE_PREFIX_LENGTH}
                   placeholder="/ai"
                   onChange={event => update({ token: event.target.value })}
                 />
                 {tokenError ? (
-                  <p className="mt-1.5 text-[11px] leading-4 text-red-600">{tokenError}</p>
+                  <InlineFieldError message={tokenError} testId="wake-command-token-error"/>
                 ) : (
                   <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">
                     {L('例如 /ai、/ask、/code；不能包含空格、不能以 @ 开头，且不能与其他规则重复。', 'e.g. /ai, /ask, /code; no spaces, cannot start with @, must be unique.')}

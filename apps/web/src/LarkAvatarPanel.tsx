@@ -7,7 +7,11 @@ import {
   AlertTriangle, ArrowLeft, Check, CheckCircle2, ChevronRight, CircleAlert, Database, Hash, LoaderCircle, MessageCircle,
   Pause, Play, Plus, RefreshCw, Search, Send, Settings2, Sparkles, Terminal, Trash2, Users, Wifi, X
 } from 'lucide-react';
-import type { Locale } from '@agent-dock/agent-dock-shared';
+import {
+  DEFAULT_LARK_ACK_REACTION_EMOJI,
+  normalizeLarkReactionEmoji,
+  type Locale
+} from '@agent-dock/agent-dock-shared';
 import { AiTextAssistControl, AiUndoCapsule, useAiFlash } from './AiTextAssist';
 import { SlidingSegmented } from './ui-controls';
 import { useToast } from './Toast';
@@ -40,6 +44,7 @@ import {
   resolveQuickKeepLatest
 } from './lark-avatar-retention';
 import { resolveReactionTriggerEmojis } from './lark-avatar-emoji';
+import { ReactionEmojiPicker } from './ReactionEmojiPicker';
 import { describeLarkAvatarConnection } from './lark-avatar-status';
 import {
   api,
@@ -55,7 +60,10 @@ import {
 } from './api';
 import { bi, useBi, useLocale } from './i18n';
 import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
+import { focusInvalidField } from './settings/form-validation';
 import {
+  InlineFieldError,
+  RequiredMark,
   SettingsCard,
   SettingsDirtyBar,
   SettingsDisclosureSection,
@@ -80,6 +88,9 @@ type Conversation = {
   latestText: string;
 };
 type ChatOption = LarkAvatarChatSummary & { avatarFallbackUrl?: string };
+
+const normalizeAvatarAckEmojiForm = (value: string | undefined): string =>
+  (value ? normalizeLarkReactionEmoji(value) : undefined) || DEFAULT_LARK_ACK_REACTION_EMOJI;
 
 const LEGACY_REACTION_ANCHORS = new Set([
   'reaction-trigger-enabled',
@@ -449,12 +460,21 @@ export function LarkAvatarPanel() {
   const sessionReady = Boolean(status.data?.configured) && status.data?.state !== 'expired';
   const inbox = useQuery({ queryKey: ['lark-avatar-inbox'], queryFn: () => api.larkAvatarInbox(), refetchInterval: 5_000, enabled: sessionReady });
   const drafts = useQuery({ queryKey: ['lark-avatar-drafts'], queryFn: () => api.larkAvatarDrafts(), refetchInterval: 5_000, enabled: sessionReady });
-  const [tab, setTab] = useState<Tab>('overview');
+  const [tab, setTab] = useState<Tab>(() => {
+    if (deepLink?.subTab === 'overview' || deepLink?.subTab === 'chats' || deepLink?.subTab === 'settings') {
+      return deepLink.subTab;
+    }
+    if (deepLink?.expandAdvancedGroup || deepLink?.fieldAnchor) return 'settings';
+    return 'overview';
+  });
   const [mobileChatView, setMobileChatView] = useState<'list' | 'detail'>('list');
   const [showConnect, setShowConnect] = useState(false);
   const [region, setRegion] = useState<LarkAvatarRegion>('feishu');
   const [cookie, setCookie] = useState('');
-  const [emojiReactions, setEmojiReactions] = useState(false);
+  const [emojiReactions, setEmojiReactions] = useState(() => Boolean(config.data?.config.emojiReactions));
+  const [ackReactionEmoji, setAckReactionEmoji] = useState<string>(() =>
+    normalizeAvatarAckEmojiForm(config.data?.config.ackReactionEmoji)
+  );
   const [listenMode, setListenMode] = useState<'all' | 'selected'>('all');
   const [listenChats, setListenChats] = useState<string[]>([]);
   const [manualChatIds, setManualChatIds] = useState('');
@@ -507,6 +527,7 @@ export function LarkAvatarPanel() {
   const serializeConfigForm = useCallback((s: {
     region: LarkAvatarRegion;
     emojiReactions: boolean;
+    ackReactionEmoji: string;
     listenMode: 'all' | 'selected';
     listenChatsKey: string;
     inboxMaxItemsInput: string;
@@ -562,8 +583,10 @@ export function LarkAvatarPanel() {
       return normalized;
     });
 
+    const nextAckReactionEmoji = normalizeAvatarAckEmojiForm(cfg.ackReactionEmoji);
     setRegion(cfg.region);
     setEmojiReactions(cfg.emojiReactions);
+    setAckReactionEmoji(nextAckReactionEmoji);
     setListenChats(cfg.listenChats);
     setManualChatIds(nextManualChatIds);
     setListenMode(nextListenMode);
@@ -581,6 +604,7 @@ export function LarkAvatarPanel() {
     setBaselineSnapshot(serializeConfigForm({
       region: cfg.region,
       emojiReactions: cfg.emojiReactions,
+      ackReactionEmoji: nextAckReactionEmoji,
       listenMode: nextListenMode,
       listenChatsKey: nextListenChatsKey,
       inboxMaxItemsInput: nextInboxMax,
@@ -594,6 +618,7 @@ export function LarkAvatarPanel() {
     () => serializeConfigForm({
       region,
       emojiReactions,
+      ackReactionEmoji,
       listenMode,
       listenChatsKey: listenMode === 'all' ? '' : splitList(manualChatIds).join(','),
       inboxMaxItemsInput,
@@ -604,6 +629,7 @@ export function LarkAvatarPanel() {
       serializeConfigForm,
       region,
       emojiReactions,
+      ackReactionEmoji,
       listenMode,
       manualChatIds,
       inboxMaxItemsInput,
@@ -642,6 +668,7 @@ export function LarkAvatarPanel() {
     setBaselineSnapshot(serializeConfigForm({
       region,
       emojiReactions,
+      ackReactionEmoji,
       listenMode,
       listenChatsKey: listenMode === 'all' ? '' : splitList(manualChatIds).join(','),
       inboxMaxItemsInput,
@@ -650,6 +677,7 @@ export function LarkAvatarPanel() {
     }));
     setBaselineWakeMap(buildWakeBaselineMap(nextCommands));
   }, [
+    ackReactionEmoji,
     agents.data,
     capabilities.data?.workingDirectory,
     buildWakeBaselineMap,
@@ -757,6 +785,7 @@ export function LarkAvatarPanel() {
       return api.saveLarkAvatarConfig({
         region,
         emojiReactions,
+        ackReactionEmoji,
         listenChats: listenMode === 'all' ? [] : splitList(manualChatIds),
         inboxMaxItems: parsedInboxMaxItems.value,
         inboxCleanupWarnThreshold: parsedCleanupThreshold.value,
@@ -778,8 +807,29 @@ export function LarkAvatarPanel() {
     }
   });
 
+  const handleLocateInvalidSave = useCallback(() => {
+    if (!parsedInboxMaxItems.ok) {
+      setRetentionAdvOpen(true);
+      focusInvalidField({ fieldId: 'avatar-inbox-max-items' });
+      return;
+    }
+    if (!parsedCleanupThreshold.ok) {
+      setRetentionAdvOpen(true);
+      focusInvalidField({ fieldId: 'avatar-inbox-cleanup-threshold' });
+      return;
+    }
+    if (firstInvalidWakeId) {
+      setActiveWakeTabId(firstInvalidWakeId);
+      setCreateRuleOpen(false);
+      focusInvalidField({ fieldId: 'avatar-trigger-prefix' });
+    }
+  }, [parsedInboxMaxItems.ok, parsedCleanupThreshold.ok, firstInvalidWakeId]);
+
   const handleSaveForGuard = useCallback(async () => {
-    if (saveValidationError) return false;
+    if (saveValidationError) {
+      handleLocateInvalidSave();
+      return false;
+    }
     try {
       await saveConfig.mutateAsync();
       return true;
@@ -992,7 +1042,10 @@ export function LarkAvatarPanel() {
   };
 
   const handleCreateRule = () => {
-    if (!newRuleValidation.ok) return;
+    if (!newRuleValidation.ok) {
+      focusInvalidField({ fieldId: 'wake-new-token' });
+      return;
+    }
     const created = createWakeCommandRule({
       kind: newRuleKind,
       token: newRuleKind === 'mention' ? '@self' : newRuleValidation.value,
@@ -1467,7 +1520,7 @@ export function LarkAvatarPanel() {
                 )}
           </div>
           <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
-            <Stat label={L("收到消息", "Received")} value={currentInboxCount} hint={formatRetentionSummary(savedInboxMaxItems)}/>
+            <Stat label={L("收到消息", "Received")} value={currentInboxCount} hint={formatRetentionSummary(savedInboxMaxItems, locale)}/>
             <Stat label={L("会话", "Chats")} value={conversations.length}/>
             <Stat
               label={L("AI 触发", "AI Triggers")}
@@ -1709,18 +1762,49 @@ export function LarkAvatarPanel() {
                   )}
                 </SettingsCard>
 
-                {/* 基础 #3：收到消息随机贴表情（已读回执） */}
+                {/* 基础 #3：收到消息贴确认表情（已读回执） */}
                 <SettingsCard padding="sm" fieldId="emoji-reactions">
                   <div className="flex items-center justify-between gap-4">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <p className="text-[13px] font-medium text-zinc-900">{L("收到消息随机贴表情（已读回执）", "Random Emoji Ack (Read Receipt)")}</p>
+                        <p className="text-[13px] font-medium text-zinc-900">{L("收到消息贴确认表情（已读回执）", "Arrival Ack Emoji (Read Receipt)")}</p>
                         <SettingsStatusPill tone="neutral" size="xs">{L("仅作已读回执，非表情触发任务", "Read receipt only · Not a trigger")}</SettingsStatusPill>
                       </div>
-                      <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("触发后由替身在原消息上加 2–3 个随机表情作为「已收到」反馈；这与「飞书机器人 › 表情触发」完全独立。", "Reacts with 2–3 random emojis as an acknowledgement receipt after trigger; completely independent from Lark Bots › Emoji Trigger.")}</p>
+                      <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("触发后由替身在原消息上贴 1 个指定表情作为「已收到」反馈；这与「飞书机器人 › 表情触发」完全独立。", "Reacts with 1 chosen emoji as an acknowledgement receipt after trigger; completely independent from Lark Bots › Emoji Trigger.")}</p>
                     </div>
-                    <Switch size="small" className="shrink-0" aria-label={L("随机表情回应", "Random Emoji Ack")} checked={emojiReactions} onChange={setEmojiReactions}/>
+                    <Switch
+                      size="small"
+                      className="shrink-0"
+                      data-testid="avatar-ack-reaction-switch"
+                      aria-label={L("收到消息贴确认表情", "Arrival Ack Emoji")}
+                      checked={emojiReactions}
+                      onChange={setEmojiReactions}
+                    />
                   </div>
+                  {emojiReactions && (
+                    <div
+                      className="mt-3 flex flex-col gap-2 border-t border-zinc-100 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+                      data-testid="avatar-ack-reaction-emoji-field"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[12px] font-medium text-zinc-800">{L("确认表情", "Ack Emoji")}</p>
+                        <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">
+                          {L("触发后固定贴此单个飞书表情；支持搜索常用预设或直接输入合法飞书 emoji_type 代码。", "Posts this single fixed Lark emoji on trigger; search presets or enter any valid Lark emoji_type code.")}
+                        </p>
+                      </div>
+                      <div className="w-full shrink-0 sm:w-[280px]">
+                        <ReactionEmojiPicker
+                          value={ackReactionEmoji}
+                          onChange={code => setAckReactionEmoji(normalizeAvatarAckEmojiForm(code))}
+                          allowEmpty={false}
+                          searchable
+                          className=""
+                          testId="avatar-ack-reaction-emoji-picker"
+                          ariaLabel={L("收到消息确认表情", "Arrival Ack Emoji")}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </SettingsCard>
 
                 {/* 基础 #4：表情触发已归位至「飞书机器人 › 表情触发」只读跳转 */}
@@ -1780,7 +1864,7 @@ export function LarkAvatarPanel() {
                   customizedCount={retentionAdvCustomized}
                   summaryChips={[
                     L(`当前 ${currentInboxCount} 条`, `Current ${currentInboxCount}`),
-                    L(`保留 ${formatRetentionSummary(savedInboxMaxItems)}`, `Keep ${formatRetentionSummary(savedInboxMaxItems)}`)
+                    L(`保留 ${formatRetentionSummary(savedInboxMaxItems, locale)}`, `Keep ${formatRetentionSummary(savedInboxMaxItems, locale)}`)
                   ]}
                 >
                   <div ref={retentionSectionRef} data-testid="lark-avatar-retention-section" className="space-y-3">
@@ -1791,12 +1875,12 @@ export function LarkAvatarPanel() {
                       )}
                     </div>
                     <div className="grid gap-4 sm:grid-cols-2">
-                      <label className="flex flex-col">
+                      <label className="flex flex-col" data-validation-field="avatar-inbox-max-items">
                         <span className={field}>{L("记录保留上限（条，0 表示不限制）", "Retention Limit (0 = unlimited)")}</span>
                         <input
                           data-testid="inbox-max-items-input"
                           aria-invalid={!parsedInboxMaxItems.ok}
-                          className={`${input} tabular-nums`}
+                          className={`${input} tabular-nums ${!parsedInboxMaxItems.ok ? 'border-red-400 focus:border-red-500 ring-2 ring-red-500/15' : ''}`}
                           type="number"
                           inputMode="numeric"
                           min={0}
@@ -1818,16 +1902,16 @@ export function LarkAvatarPanel() {
                           ))}
                         </div>
                         {!parsedInboxMaxItems.ok
-                          ? <p className="mt-1.5 text-[11px] leading-4 text-red-600">{parsedInboxMaxItems.error}</p>
+                          ? <InlineFieldError message={parsedInboxMaxItems.error} testId="inbox-max-items-error"/>
                           : <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{L("推荐 60 条；设为 0 表示不限制。调小非零上限保存后会立即裁剪超出的最旧记录。", "Recommended 60; set to 0 for unlimited. Lowering trims oldest records on save.")}</p>}
                       </label>
-                      <label className="flex flex-col">
+                      <label className="flex flex-col" data-validation-field="avatar-inbox-cleanup-threshold">
                         <span className={field}>{L("超过多少条时打开提醒清理", "Warn to Clean Up Above")}</span>
                         <input
                           ref={thresholdInputRef}
                           data-testid="inbox-cleanup-threshold-input"
                           aria-invalid={!parsedCleanupThreshold.ok}
-                          className={`${input} tabular-nums`}
+                          className={`${input} tabular-nums ${!parsedCleanupThreshold.ok ? 'border-red-400 focus:border-red-500 ring-2 ring-red-500/15' : ''}`}
                           type="number"
                           inputMode="numeric"
                           min={0}
@@ -1849,14 +1933,14 @@ export function LarkAvatarPanel() {
                           ))}
                         </div>
                         {!parsedCleanupThreshold.ok
-                          ? <p className="mt-1.5 text-[11px] leading-4 text-red-600">{parsedCleanupThreshold.error}</p>
+                          ? <InlineFieldError message={parsedCleanupThreshold.error} testId="inbox-cleanup-threshold-error"/>
                           : <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{L("推荐 200 条；设为 0 关闭打开面板时的清理提醒。", "Recommended 200; set to 0 to disable cleanup warning.")}</p>}
                       </label>
                     </div>
                     <div className="rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5">
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                         <p className="text-[11.5px] font-medium text-zinc-700">
-                          {L(`当前本地共 ${currentInboxCount} 条记录 · ${formatRetentionSummary(savedInboxMaxItems)}`, `Stored locally: ${currentInboxCount} messages · ${formatRetentionSummary(savedInboxMaxItems)}`)}
+                          {L(`当前本地共 ${currentInboxCount} 条记录 · ${formatRetentionSummary(savedInboxMaxItems, locale)}`, `Stored locally: ${currentInboxCount} messages · ${formatRetentionSummary(savedInboxMaxItems, locale)}`)}
                         </p>
                         {!settingsCleanupConfirm ? (
                           <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -2052,13 +2136,17 @@ export function LarkAvatarPanel() {
 
                         <div className="grid gap-3 sm:grid-cols-2">
                           {newRuleKind === 'prefix' && (
-                            <div>
+                            <div data-validation-field="wake-new-token">
                               <label className="flex flex-col">
-                                <span className={field}>{L('触发前缀', 'Trigger Prefix')}</span>
+                                <span className={field}>
+                                  {L('触发前缀', 'Trigger Prefix')}
+                                  <RequiredMark />
+                                </span>
                                 <input
                                   data-testid="wake-command-new-token-input"
+                                  aria-required="true"
                                   aria-invalid={!newRuleValidation.ok}
-                                  className={`${input} font-mono`}
+                                  className={`${input} font-mono ${!newRuleValidation.ok ? 'border-red-400 focus:border-red-500 ring-2 ring-red-500/15' : ''}`}
                                   value={newRuleToken}
                                   maxLength={MAX_WAKE_PREFIX_LENGTH}
                                   placeholder="/ask"
@@ -2086,7 +2174,7 @@ export function LarkAvatarPanel() {
                                 </div>
                               )}
                               {!newRuleValidation.ok && (
-                                <p className="mt-1 text-[11px] text-red-600">{newRuleValidation.error}</p>
+                                <InlineFieldError message={newRuleValidation.error} testId="wake-command-new-token-error"/>
                               )}
                             </div>
                           )}
@@ -2142,7 +2230,6 @@ export function LarkAvatarPanel() {
                             size="small"
                             type="primary"
                             data-testid="wake-command-create-confirm-btn"
-                            disabled={!newRuleValidation.ok}
                             onClick={handleCreateRule}
                             className="!bg-zinc-900"
                           >
@@ -2209,16 +2296,19 @@ export function LarkAvatarPanel() {
                 saveDisabled={Boolean(saveValidationError)}
                 disabledReason={saveValidationError}
                 disabledAction={
-                  !retentionInputError && firstInvalidWakeId && firstInvalidWakeId !== activeWakeCommand?.id
+                  saveValidationError
                     ? {
-                        label: L('前往修正错误规则', 'Jump to invalid rule'),
-                        onClick: () => setActiveWakeTabId(firstInvalidWakeId)
+                        label: !retentionInputError && firstInvalidWakeId && firstInvalidWakeId !== activeWakeCommand?.id
+                          ? L('前往修正错误规则', 'Jump to invalid rule')
+                          : L('定位错误项', 'Locate field'),
+                        onClick: handleLocateInvalidSave
                       }
                     : undefined
                 }
                 savedMessage={savedNotice}
                 errorMessage={saveConfig.error ? errorText(saveConfig.error) : undefined}
                 saveLabel={L("保存配置", "Save Settings")}
+                onInvalidSave={handleLocateInvalidSave}
                 onSave={() => saveConfig.mutate()}
                 onDiscard={handleDiscard}
               />
@@ -2226,7 +2316,7 @@ export function LarkAvatarPanel() {
           </div>
         </div>
       )}
-      {createPortal(toast.toast, document.body)}
+      {typeof document !== 'undefined' ? createPortal(toast.toast, document.body) : null}
     </div>
   );
 }

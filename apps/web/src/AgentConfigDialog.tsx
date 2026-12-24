@@ -41,7 +41,9 @@ import {
 } from './model-cache';
 import { useBi } from './i18n';
 import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
+import { focusInvalidField } from './settings/form-validation';
 import {
+  RequiredMark,
   SettingsCard,
   SettingsDisclosureSection,
   SettingsScopeBanner,
@@ -205,6 +207,8 @@ export function AgentsManagePanel({
   const [dirty, setDirty] = useState(false);
   const [dotenvErrors, setDotenvErrors] = useState<DotenvParseError[]>([]);
   const [resetSeq, setResetSeq] = useState(0);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [envAdvOpen, setEnvAdvOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string>();
   const [probeResult, setProbeResult] = useState<string>();
@@ -252,6 +256,7 @@ export function AgentsManagePanel({
     setSaveMessage(undefined);
     setProbeResult(undefined);
     setDotenvErrors([]);
+    setSubmitAttempted(false);
     if (isNew) {
       setDraft(newAgentDraft());
       setDirty(false);
@@ -263,9 +268,32 @@ export function AgentsManagePanel({
     }
   }, [isNew, selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const errors = useMemo(() => dirty ? validateDraft(draft, { builtin: isBuiltin }) : [], [draft, dirty, isBuiltin]);
+  const showValidation = dirty || submitAttempted;
+  const errors = useMemo(() => showValidation ? validateDraft(draft, { builtin: isBuiltin }) : [], [draft, showValidation, isBuiltin]);
   const errorByField = useMemo(() => new Map<FormError['field'], string>(errors.map(error => [error.field, error.message])), [errors]);
   const valid = canSave(draft, { builtin: isBuiltin, dotenvErrors });
+
+  const locateInvalidAgentField = useCallback(() => {
+    setSubmitAttempted(true);
+    const allErrors = validateDraft(draft, { builtin: isBuiltin });
+    const first = allErrors[0];
+    if (first?.field === 'name') {
+      focusInvalidField({ fieldId: 'agent-custom-name' });
+      return;
+    }
+    if (first?.field === 'command') {
+      focusInvalidField({ fieldId: 'agent-custom-command' });
+      return;
+    }
+    if (first?.field === 'model') {
+      focusInvalidField({ fieldId: 'agent-default-model' });
+      return;
+    }
+    if (dotenvErrors.length > 0) {
+      setEnvAdvOpen(true);
+      focusInvalidField({ fieldId: 'agent-env-advanced' });
+    }
+  }, [draft, isBuiltin, dotenvErrors.length]);
   const cliLaunchHint = useMemo(() => isBuiltin ? undefined : detectKnownCliLaunchHint(draft.command, draft.args), [isBuiltin, draft.command, draft.args]);
 
   const activeEnvCount = useMemo(
@@ -428,6 +456,7 @@ export function AgentsManagePanel({
       setDraft(agentToDraft(selected));
     }
     setDirty(false);
+    setSubmitAttempted(false);
     setDotenvErrors([]);
     setSaveMessage(undefined);
     setProbeResult(undefined);
@@ -435,14 +464,17 @@ export function AgentsManagePanel({
   }, [isNew, selected]);
 
   const handleSaveForGuard = useCallback(async () => {
-    if (!valid) return false;
+    if (!valid) {
+      locateInvalidAgentField();
+      return false;
+    }
     try {
       await save.mutateAsync();
       return true;
     } catch {
       return false;
     }
-  }, [valid, save]);
+  }, [valid, save, locateInvalidAgentField]);
 
   const { confirmBeforeSwitch } = useSettingsDirtyGuard('agents-manage', {
     dirty,
@@ -572,6 +604,8 @@ export function AgentsManagePanel({
               {/* 折叠高级区 #1：环境变量与密钥 */}
               <SettingsDisclosureSection
                 groupId="agent-env-advanced"
+                open={envAdvOpen}
+                onOpenChange={setEnvAdvOpen}
                 icon={KeyRound}
                 title={L('环境变量与密钥', 'Environment Variables & Secrets')}
                 description={L('单独为该 Agent 注入网络代理或自定义环境变量。', 'Inject per-Agent proxy or custom environment variables.')}
@@ -586,7 +620,7 @@ export function AgentsManagePanel({
                 <AgentEnvEditor
                   entries={draft.envEntries ?? []}
                   defaultEnv={selected!.defaultEnv}
-                  showValidation={dirty}
+                  showValidation={showValidation}
                   resetKey={envResetKey}
                   onChange={envEntries => patch({ envEntries })}
                   onDotenvErrorsChange={nextErrors => {
@@ -633,11 +667,12 @@ export function AgentsManagePanel({
           ) : (
             <>
               <SettingsCard padding="sm" fieldId="agent-system-prompt" className="space-y-3">
-                <div><span className={labelClass}>{L("名称", "Name")}</span><Input size="large" className="mt-1 text-[16px] sm:text-[12px]" value={draft.name} placeholder={L("例如 DeepSeek Harness", "e.g., DeepSeek Harness")} onChange={event => patch({ name: event.target.value })}/><FieldError message={errorByField.get('name')}/></div>
-                <div data-settings-field="agent-command-config"><span className={labelClass}>{L("启动命令", "Command")}</span><Input size="large" className="mt-1 font-mono text-[16px] sm:text-[12px]" value={draft.command} placeholder={L("例如 /usr/local/bin/dsh", "e.g., /usr/local/bin/dsh")} onChange={event => patch({ command: event.target.value })}/><FieldError message={errorByField.get('command')}/></div>
+                <div data-validation-field="agent-custom-name"><span className={labelClass}>{L("名称", "Name")}<RequiredMark /></span><Input size="large" aria-required="true" status={errorByField.get('name') ? 'error' : undefined} className="mt-1 text-[16px] sm:text-[12px]" value={draft.name} placeholder={L("例如 DeepSeek Harness", "e.g., DeepSeek Harness")} onChange={event => patch({ name: event.target.value })}/><FieldError message={errorByField.get('name')}/></div>
+                <div data-settings-field="agent-command-config" data-validation-field="agent-custom-command"><span className={labelClass}>{L("启动命令", "Command")}<RequiredMark /></span><Input size="large" aria-required="true" status={errorByField.get('command') ? 'error' : undefined} className="mt-1 font-mono text-[16px] sm:text-[12px]" value={draft.command} placeholder={L("例如 /usr/local/bin/dsh", "e.g., /usr/local/bin/dsh")} onChange={event => patch({ command: event.target.value })}/><FieldError message={errorByField.get('command')}/></div>
                 <div><span className={labelClass}>{L("启动参数（可选）", "Launch Args (Optional)")}</span><Input size="large" className="mt-1 font-mono text-[16px] sm:text-[12px]" value={draft.args ?? ''} placeholder={L("例如 acp 或 --acp（留空则不传参数）", "e.g., acp or --acp (optional)")} onChange={event => patch({ args: event.target.value })}/></div>
                 <KnownCliHintBanner hint={cliLaunchHint} rescanning={rescan.isPending} onRescan={() => rescan.mutate()} onApplySuggestion={next => patch(next)}/>
                 <div data-settings-field="agent-workspace"><span className={labelClass}>{L("工作目录（可选）", "Workspace (Optional)")}</span><Input size="large" className="mt-1 font-mono text-[16px] sm:text-[12px]" value={draft.cwd} placeholder={L("留空跟随会话", "Leave blank to follow session")} onChange={event => patch({ cwd: event.target.value })}/></div>
+                <div data-validation-field="agent-default-model">
                 <AgentDefaultModelField
                   value={draft.model ?? ''}
                   availability={modelAvailability}
@@ -645,6 +680,7 @@ export function AgentsManagePanel({
                   error={errorByField.get('model')}
                   onChange={model => patch({ model })}
                 />
+                </div>
               </SettingsCard>
 
               {!isNew && selected && (
@@ -673,6 +709,8 @@ export function AgentsManagePanel({
 
               <SettingsDisclosureSection
                 groupId="agent-env-advanced"
+                open={envAdvOpen}
+                onOpenChange={setEnvAdvOpen}
                 icon={KeyRound}
                 title={L('环境变量与密钥', 'Environment Variables & Secrets')}
                 description={L('为该自定义 Agent 注入网络代理或专属环境变量。', 'Inject proxy settings or custom environment variables for this Agent.')}
@@ -681,7 +719,7 @@ export function AgentsManagePanel({
               >
                 <AgentEnvEditor
                   entries={draft.envEntries ?? []}
-                  showValidation={dirty}
+                  showValidation={showValidation}
                   resetKey={envResetKey}
                   onChange={envEntries => patch({ envEntries })}
                   onDotenvErrorsChange={nextErrors => {
@@ -719,7 +757,7 @@ export function AgentsManagePanel({
       {isBuiltin
         ? <button type="button" disabled={toggleDisabled.isPending} onClick={() => setDeleteConfirm(true)} className={`flex h-11 items-center rounded-lg border px-3 text-[12.5px] font-medium disabled:opacity-40 sm:h-9 sm:rounded-md sm:text-[12px] ${selected!.disabled ? 'border-zinc-300 text-zinc-700 hover:bg-zinc-50' : 'border-red-200 text-red-600 hover:bg-red-50'}`}>{selected!.disabled ? L("重新启用", "Re-enable") : L("停用（内置）", "Disable (Built-in)")}</button>
         : !isNew && <button type="button" disabled={remove.isPending || save.isPending} onClick={() => setDeleteConfirm(true)} className="flex h-11 items-center rounded-lg border border-red-200 px-3 text-[12.5px] font-medium text-red-600 hover:bg-red-50 disabled:opacity-40 sm:h-9 sm:rounded-md sm:text-[12px]">{L("删除", "Delete")}</button>}
-      {dirty && !valid && firstInvalidReason ? (
+      {showValidation && !valid && firstInvalidReason ? (
         <span data-testid="agent-save-disabled-reason" className="inline-flex items-center gap-1 text-[11.5px] text-amber-800">
           <AlertTriangle size={12} className="shrink-0 text-amber-600"/>
           <span>{firstInvalidReason}</span>
@@ -730,8 +768,14 @@ export function AgentsManagePanel({
       <div className="ml-auto flex flex-1 flex-wrap items-center justify-end gap-2 sm:flex-none">
         <button
           type="button"
-          disabled={(!isCleanExisting && !valid) || probe.isPending || save.isPending}
-          onClick={() => probe.mutate()}
+          disabled={probe.isPending || save.isPending}
+          onClick={() => {
+            if (!isCleanExisting && !valid) {
+              locateInvalidAgentField();
+              return;
+            }
+            probe.mutate();
+          }}
           data-testid="agent-save-probe-btn"
           data-settings-field="agent-probe-btn"
           className="flex h-11 items-center justify-center gap-1.5 rounded-lg border border-zinc-300 px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 sm:h-9 sm:rounded-md sm:text-[12px]"
@@ -754,7 +798,21 @@ export function AgentsManagePanel({
           </button>
         )}
         {!embedded && onClose && <button type="button" onClick={onClose} className="flex h-11 items-center rounded-lg border border-zinc-300 px-4 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 sm:h-9 sm:rounded-md sm:text-[12px]">{isBuiltin && !dirty ? L("关闭", "Close") : L("取消", "Cancel")}</button>}
-        <button type="button" disabled={!valid || (isBuiltin && !dirty) || save.isPending || probe.isPending} onClick={() => save.mutate()} data-testid="agent-save-btn" className="flex h-11 items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40 sm:h-9 sm:rounded-md sm:text-[12px]">{save.isPending && <Spinner size={13}/>}{L("保存", "Save")}</button>
+        <button
+          type="button"
+          disabled={(isBuiltin && !dirty) || save.isPending || probe.isPending}
+          onClick={() => {
+            if (!valid) {
+              locateInvalidAgentField();
+              return;
+            }
+            save.mutate();
+          }}
+          data-testid="agent-save-btn"
+          className="flex h-11 items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40 sm:h-9 sm:rounded-md sm:text-[12px]"
+        >
+          {save.isPending && <Spinner size={13}/>}{L("保存", "Save")}
+        </button>
       </div>
     </div>}
     {isBuiltin

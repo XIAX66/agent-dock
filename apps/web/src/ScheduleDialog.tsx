@@ -95,7 +95,8 @@ import {
 } from './schedule-view';
 import { bi, useBi, useLocale } from './i18n';
 import { blurActiveEditableElement, shouldAutoFocusPanelInput, useIsTouchOrMobile } from './mobile-ui';
-import { SettingsDisclosureSection } from './settings/SettingsPrimitives';
+import { focusInvalidField } from './settings/form-validation';
+import { InlineFieldError, RequiredMark, SettingsDisclosureSection } from './settings/SettingsPrimitives';
 import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
 
 type PanelViewTab = 'schedules' | 'activity';
@@ -962,11 +963,11 @@ function ScheduleForm({
   const candidates = useMemo(() => bindableSessions(sessions), [sessions]);
   const enabledAgents = useMemo(() => agents.filter(agent => !agent.disabled), [agents]);
   const isCurrentMain = Boolean(session && mainSessionId && session.id === mainSessionId);
-  const [form, setForm] = useState<ScheduleFormState>(() => editing ? scheduleToForm(editing, { agentId: enabledAgents[0]?.id ?? '', cwd: '' }) : ({
+  const [form, setForm] = useState<ScheduleFormState>(() => editing ? scheduleToForm(editing, { agentId: enabledAgents[0]?.id ?? '', cwd: enabledAgents[0]?.cwd ?? '' }) : ({
     ...emptyScheduleForm,
     runAt: oncePresets(new Date())[1]!.value,
     agentId: session?.agentId ?? candidates.find(item => enabledAgents.some(agent => agent.id === item.agentId))?.agentId ?? enabledAgents[0]?.id ?? '',
-    cwd: session?.cwd ?? candidates[0]?.cwd ?? '',
+    cwd: session?.cwd ?? candidates[0]?.cwd ?? enabledAgents[0]?.cwd ?? '',
     model: session?.model ?? '',
     reasoningEffort: session?.reasoningEffort ?? '',
     appendSessionId: defaultAppendTarget({
@@ -977,6 +978,7 @@ function ScheduleForm({
   }));
   const initialFormSnapshotRef = useRef<string>(JSON.stringify(form));
   const [error, setError] = useState<string>();
+  const [invalidField, setInvalidField] = useState<string>();
   const [now, setNow] = useState(() => new Date());
   useInterval(() => setNow(new Date()), 30_000);
 
@@ -993,6 +995,20 @@ function ScheduleForm({
     staleTime: 60_000
   });
   const capabilities = useQuery({ queryKey: ['system-capabilities'], queryFn: api.systemCapabilities, staleTime: 300_000 });
+  const cwdTouchedRef = useRef(false);
+  // 若初始无会话导致工作目录为空，待系统能力返回默认工作目录后自动回填具体有效路径
+  useEffect(() => {
+    const fallbackCwd = capabilities.data?.workingDirectory?.trim();
+    if (!editing && !cwdTouchedRef.current && !form.cwd.trim() && fallbackCwd) {
+      setForm(current => (current.cwd.trim() ? current : { ...current, cwd: fallbackCwd }));
+      try {
+        const parsed = JSON.parse(initialFormSnapshotRef.current) as ScheduleFormState;
+        if (!parsed.cwd.trim()) {
+          initialFormSnapshotRef.current = JSON.stringify({ ...parsed, cwd: fallbackCwd });
+        }
+      } catch { /* ignore snapshot parse errors */ }
+    }
+  }, [capabilities.data?.workingDirectory, editing, form.cwd]);
   const pickDirectory = useMutation({
     mutationFn: api.selectDirectory,
     onSuccess: result => update({ cwd: result.path }),
@@ -1014,8 +1030,52 @@ function ScheduleForm({
     awaitingExactCatalog: models.isFetching && !models.data
   });
 
-  function update(patch: Partial<ScheduleFormState>) { setForm(current => ({ ...current, ...patch })); setError(undefined); }
+  function update(patch: Partial<ScheduleFormState>) {
+    if ('cwd' in patch) cwdTouchedRef.current = true;
+    setForm(current => ({ ...current, ...patch }));
+    setError(undefined);
+    setInvalidField(undefined);
+  }
   const setRecurrence = (patch: Partial<Recurrence>) => update({ recurrence: { ...form.recurrence, ...patch } });
+  const focusScheduleError = (message: string | undefined, targetForm: ScheduleFormState) => {
+    setError(message);
+    if (!targetForm.prompt.trim()) {
+      setInvalidField('schedule-prompt');
+      focusInvalidField({ fieldId: 'schedule-prompt' });
+      return;
+    }
+    if (targetForm.kind === 'once') {
+      const at = new Date(targetForm.runAt);
+      if (!targetForm.runAt || Number.isNaN(at.getTime()) || at.getTime() <= Date.now()) {
+        setInvalidField('schedule-run-at');
+        focusInvalidField({ fieldId: 'schedule-run-at' });
+        return;
+      }
+    } else {
+      const builtCheck = recurrenceToTrigger(targetForm.recurrence);
+      if (builtCheck.error) {
+        const fieldId = targetForm.recurrence.kind === 'custom' ? 'schedule-cron' : 'schedule-when';
+        setInvalidField(fieldId);
+        focusInvalidField({ fieldId });
+        return;
+      }
+    }
+    if (targetForm.delivery === 'new_session') {
+      if (!targetForm.agentId) {
+        setInvalidField('schedule-agent');
+        focusInvalidField({ fieldId: 'schedule-agent' });
+        return;
+      }
+      if (!targetForm.cwd.trim()) {
+        setInvalidField('schedule-cwd');
+        focusInvalidField({ fieldId: 'schedule-cwd' });
+        return;
+      }
+    } else if (!targetForm.appendSessionId) {
+      setInvalidField('schedule-append-session');
+      focusInvalidField({ fieldId: 'schedule-append-session' });
+    }
+  };
   const submitAsync = async (): Promise<boolean> => {
     if (saving) return false;
     const normalizedForm = effectiveReasoningEffort === form.reasoningEffort
@@ -1023,7 +1083,7 @@ function ScheduleForm({
       : { ...form, reasoningEffort: effectiveReasoningEffort };
     if (editing) {
       const updated = scheduleFormToUpdate(normalizedForm);
-      if (!updated.input) { setError(updated.error); return false; }
+      if (!updated.input) { focusScheduleError(updated.error, normalizedForm); return false; }
       try {
         await edit.mutateAsync(updated.input);
         return true;
@@ -1032,7 +1092,7 @@ function ScheduleForm({
       }
     }
     const result = scheduleFormToInput(normalizedForm, session ? { parentSessionId: session.id } : {});
-    if (result.error || !result.input) { setError(result.error); return false; }
+    if (result.error || !result.input) { focusScheduleError(result.error, normalizedForm); return false; }
     try {
       await create.mutateAsync(result.input);
       return true;
@@ -1141,9 +1201,9 @@ function ScheduleForm({
       }}
     >
       <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-1.5" data-validation-field="schedule-prompt">
           <AiFieldHeader
-            label={L('到点让 Agent 做什么', 'What should the Agent do')}
+            label={<>{L('到点让 Agent 做什么', 'What should the Agent do')}<RequiredMark /></>}
             htmlFor="schedule-prompt-input"
             assist={
               <AiTextAssistControl
@@ -1171,6 +1231,8 @@ function ScheduleForm({
           <div className={`rounded-lg ${promptFlash.flashClass}`}>
             <Input.TextArea
               id="schedule-prompt-input"
+              aria-required="true"
+              status={invalidField === 'schedule-prompt' ? 'error' : undefined}
               autoFocus={shouldAutoFocusPanelInput()}
               value={form.prompt}
               onChange={event => update({ prompt: event.target.value })}
@@ -1179,11 +1241,15 @@ function ScheduleForm({
               className="text-[16px] leading-6 sm:text-[13px] sm:leading-5"
             />
           </div>
-          <span className={sub}>{L('到点时 Agent 看不到现在的对话，把背景写进去。', 'Include all context needed — the Agent may not see this chat when triggered.')}</span>
+          {invalidField === 'schedule-prompt' && error ? (
+            <InlineFieldError message={error} testId="schedule-prompt-error"/>
+          ) : (
+            <span className={sub}>{L('到点时 Agent 看不到现在的对话，把背景写进去。', 'Include all context needed — the Agent may not see this chat when triggered.')}</span>
+          )}
         </div>
 
-        <div className="flex flex-col gap-2">
-          <span className={label}>{L('什么时候', 'When')}</span>
+        <div className="flex flex-col gap-2" data-validation-field="schedule-when">
+          <span className={label}>{L('什么时候', 'When')}<RequiredMark /></span>
           <SlidingSegmented<ScheduleFormState['kind']>
             className="w-full sm:w-auto sm:self-start"
             size="sm"
@@ -1259,14 +1325,19 @@ function ScheduleForm({
                 />
               )}
               {form.recurrence.kind === 'custom' && (
-                <div className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-1.5" data-validation-field="schedule-cron">
                   <Input
+                    aria-required="true"
+                    status={invalidField === 'schedule-cron' ? 'error' : undefined}
                     value={form.recurrence.cron}
                     onChange={event => setRecurrence({ cron: event.target.value })}
                     placeholder="0 9 * * 1-5"
                     aria-label={L('cron 表达式', 'Cron expression')}
                     className="font-mono"
                   />
+                  {invalidField === 'schedule-cron' && error && (
+                    <InlineFieldError message={error} testId="schedule-cron-error"/>
+                  )}
                   {form.recurrence.cron.trim() && (
                     <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
                       <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600">{L('语义预览', 'Meaning')}</span>
@@ -1283,13 +1354,13 @@ function ScheduleForm({
               )}
             </>
           ) : (
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2" data-validation-field="schedule-run-at">
               <DatePicker
                 aria-label={L('触发时间', 'Trigger time')}
                 showTime={{ format: 'HH:mm' }}
                 format="YYYY-MM-DD HH:mm"
                 allowClear={false}
-                status={oncePast ? 'error' : undefined}
+                status={oncePast || invalidField === 'schedule-run-at' ? 'error' : undefined}
                 disabledDate={day => day.isBefore(dayjs(now), 'day')}
                 value={form.runAt ? dayjs(form.runAt) : null}
                 onChange={value => update({ runAt: value ? value.format('YYYY-MM-DDTHH:mm') : '' })}
@@ -1327,16 +1398,53 @@ function ScheduleForm({
           />
           <span className={sub}>{deliveryHints[form.delivery]}</span>
           {form.delivery === 'new_session' ? (
-            <div className="flex flex-col gap-1">
-              <span className={sub}>Agent</span>
-              <Select
-                value={form.agentId || undefined}
-                placeholder={L('选择 Agent', 'Select Agent')}
-                notFoundContent={L('没有可用 Agent', 'No available Agents')}
-                options={agentOptions}
-                onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
-                onChange={agentId => update({ agentId, model: '', reasoningEffort: '' })}
-              />
+            <div className="space-y-3">
+              <div className="flex flex-col gap-1" data-validation-field="schedule-agent">
+                <span className={label}>Agent<RequiredMark /></span>
+                <Select
+                  status={invalidField === 'schedule-agent' ? 'error' : undefined}
+                  value={form.agentId || undefined}
+                  placeholder={L('选择 Agent', 'Select Agent')}
+                  notFoundContent={L('没有可用 Agent', 'No available Agents')}
+                  options={agentOptions}
+                  onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
+                  onChange={agentId => update({ agentId, model: '', reasoningEffort: '' })}
+                />
+                {invalidField === 'schedule-agent' && error && <InlineFieldError message={error}/>}
+              </div>
+              <div className="flex flex-col gap-1" data-validation-field="schedule-cwd">
+                <span className={label}>
+                  {L('工作目录', 'Workspace')}
+                  <RequiredMark />{' '}
+                  <span className="font-normal text-zinc-400">{L('可以直接输入绝对路径', 'Enter an absolute path')}</span>
+                </span>
+                <Space.Compact className="w-full">
+                  <AutoComplete
+                    className="min-w-0 flex-1"
+                    value={form.cwd}
+                    onChange={cwd => update({ cwd })}
+                    options={workspaceOptions}
+                    filterOption={(input, option) => String(option?.value ?? '').toLowerCase().includes(input.toLowerCase())}
+                    placeholder="/path/to/project"
+                    popupMatchSelectWidth
+                  >
+                    <Input
+                      data-testid="schedule-cwd-input"
+                      aria-required="true"
+                      status={invalidField === 'schedule-cwd' ? 'error' : undefined}
+                      className="font-mono text-[12px]"
+                      aria-label={L('工作目录', 'Workspace')}
+                      allowClear
+                    />
+                  </AutoComplete>
+                  {capabilities.data?.directoryPicker && (
+                    <Button icon={<FolderOpen size={13}/>} loading={pickDirectory.isPending} onClick={() => pickDirectory.mutate()}>
+                      {L('浏览', 'Browse')}
+                    </Button>
+                  )}
+                </Space.Compact>
+                {invalidField === 'schedule-cwd' && error && <InlineFieldError message={error} testId="schedule-cwd-error"/>}
+              </div>
             </div>
           ) : session && !editing ? (
             isCurrentMain ? (
@@ -1357,56 +1465,60 @@ function ScheduleForm({
               <span className="text-[12px] text-zinc-600">{L('追加到当前会话「', 'Append to current session "')}{session.title || session.cwd}」</span>
             )
           ) : (
-            <Select
-              value={form.appendSessionId || undefined}
-              placeholder={L('选择会话', 'Select Session')}
-              notFoundContent={L('没有可追加的会话', 'No sessions available')}
-              showSearch={!isTouchOrMobile}
-              optionFilterProp="title"
-              onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
-              options={[
-                {
-                  value: SCHEDULE_MAIN_SESSION_ID,
-                  title: L(`当前活跃主会话 跟随主会话 main ${mainSession?.title ?? ''}`, `Active Main Session Follow Main main ${mainSession?.title ?? ''}`),
-                  label: (
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-50 px-1.5 py-px text-[10.5px] font-medium text-sky-700 ring-1 ring-sky-200/80">
-                        <Sparkles size={9}/>{L('自动跟随', 'Auto-follow')}
+            <div className="flex flex-col gap-1" data-validation-field="schedule-append-session">
+              <span className={label}>{L('目标会话', 'Target Session')}<RequiredMark /></span>
+              <Select
+                status={invalidField === 'schedule-append-session' ? 'error' : undefined}
+                value={form.appendSessionId || undefined}
+                placeholder={L('选择会话', 'Select Session')}
+                notFoundContent={L('没有可追加的会话', 'No sessions available')}
+                showSearch={!isTouchOrMobile}
+                optionFilterProp="title"
+                onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
+                options={[
+                  {
+                    value: SCHEDULE_MAIN_SESSION_ID,
+                    title: L(`当前活跃主会话 跟随主会话 main ${mainSession?.title ?? ''}`, `Active Main Session Follow Main main ${mainSession?.title ?? ''}`),
+                    label: (
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-50 px-1.5 py-px text-[10.5px] font-medium text-sky-700 ring-1 ring-sky-200/80">
+                          <Sparkles size={9}/>{L('自动跟随', 'Auto-follow')}
+                        </span>
+                        <span className="min-w-0 truncate font-medium text-zinc-800">{L('当前活跃主会话', 'Active Main Session')}</span>
+                        <span className="ml-auto shrink-0 text-[12px] text-zinc-400">
+                          {mainSession ? (mainSession.title || mainSession.cwd) : L('换代自动跟随', 'Auto-follows handover')}
+                        </span>
                       </span>
-                      <span className="min-w-0 truncate font-medium text-zinc-800">{L('当前活跃主会话', 'Active Main Session')}</span>
-                      <span className="ml-auto shrink-0 text-[12px] text-zinc-400">
-                        {mainSession ? (mainSession.title || mainSession.cwd) : L('换代自动跟随', 'Auto-follows handover')}
+                    )
+                  },
+                  ...candidates.map(item => ({
+                    value: item.id,
+                    title: `${item.title || item.cwd} ${item.cwd}`,
+                    label: (
+                      <span className="flex min-w-0 items-center gap-2">
+                        <AgentIcon agentId={item.agentId} size={15}/>
+                        <span className="min-w-0 truncate">{item.title || item.cwd}</span>
+                        <span className="ml-auto shrink-0 font-mono text-[12px] text-zinc-400">{item.cwd.split(/[\\/]/).filter(Boolean).pop()}</span>
                       </span>
-                    </span>
-                  )
-                },
-                ...candidates.map(item => ({
-                  value: item.id,
-                  title: `${item.title || item.cwd} ${item.cwd}`,
-                  label: (
-                    <span className="flex min-w-0 items-center gap-2">
-                      <AgentIcon agentId={item.agentId} size={15}/>
-                      <span className="min-w-0 truncate">{item.title || item.cwd}</span>
-                      <span className="ml-auto shrink-0 font-mono text-[12px] text-zinc-400">{item.cwd.split(/[\\/]/).filter(Boolean).pop()}</span>
-                    </span>
-                  )
-                }))
-              ]}
-              onChange={appendSessionId => update({ appendSessionId })}
-            />
+                    )
+                  }))
+                ]}
+                onChange={appendSessionId => update({ appendSessionId })}
+              />
+              {invalidField === 'schedule-append-session' && error && <InlineFieldError message={error}/>}
+            </div>
           )}
         </div>
 
         <SettingsDisclosureSection
           groupId="schedule-advanced"
           icon={SlidersHorizontal}
-          title={L('高级选项：模型覆盖、工作目录、任务名称与时区', 'Advanced: Model Override, Workspace, Custom Name & Timezone')}
-          description={L('按需自定义模型与思考深度、指定新会话工作目录或自定义展示名称。', 'Optionally override model/effort, customize new-session workspace, or set a display name.')}
+          title={L('高级选项：模型覆盖、任务名称与时区', 'Advanced: Model Override, Custom Name & Timezone')}
+          description={L('以下选项均已有默认推荐值；按需自定义模型与思考深度或展示名称。', 'All options below come with ready-to-use defaults; optionally override model/effort or display name.')}
           customizedCount={scheduleAdvancedCustomizedCount}
           summaryChips={[
             formTimezone,
             ...(form.delivery === 'new_session' && form.model ? [form.model] : []),
-            ...(form.delivery === 'new_session' && form.cwd ? [form.cwd.split(/[\\/]/).filter(Boolean).pop() || form.cwd] : []),
             ...(form.name.trim() ? [form.name.trim()] : [])
           ]}
         >
@@ -1437,30 +1549,6 @@ function ScheduleForm({
                     />
                   </div>
                 )}
-                <div className="flex flex-col gap-1 sm:col-span-2">
-                  <span className={sub}>
-                    {L('工作目录', 'Workspace')}{' '}
-                    <span className="text-zinc-300">{L('可以直接输入绝对路径', 'Enter an absolute path')}</span>
-                  </span>
-                  <Space.Compact className="w-full">
-                    <AutoComplete
-                      className="min-w-0 flex-1"
-                      value={form.cwd}
-                      onChange={cwd => update({ cwd })}
-                      options={workspaceOptions}
-                      filterOption={(input, option) => String(option?.value ?? '').toLowerCase().includes(input.toLowerCase())}
-                      placeholder="/path/to/project"
-                      popupMatchSelectWidth
-                    >
-                      <Input className="font-mono text-[12px]" aria-label={L('工作目录', 'Workspace')} allowClear/>
-                    </AutoComplete>
-                    {capabilities.data?.directoryPicker && (
-                      <Button icon={<FolderOpen size={13}/>} loading={pickDirectory.isPending} onClick={() => pickDirectory.mutate()}>
-                        {L('浏览', 'Browse')}
-                      </Button>
-                    )}
-                  </Space.Compact>
-                </div>
               </div>
             )}
 
@@ -1542,7 +1630,7 @@ function ScheduleForm({
             ⌘/Ctrl + Enter {editing ? L('保存', 'Save') : L('创建', 'Create')}
           </span>
           <Button className="max-sm:!h-11 max-sm:flex-1" onClick={onCancel} disabled={saving}>{L('取消', 'Cancel')}</Button>
-          <Button className="max-sm:!h-11 max-sm:flex-1" type="primary" onClick={submit} loading={saving} disabled={!form.prompt.trim() || oncePast}>
+          <Button className="max-sm:!h-11 max-sm:flex-1" type="primary" data-testid="schedule-submit-btn" onClick={submit} loading={saving}>
             {editing ? L('保存修改', 'Save Changes') : L('创建', 'Create')}
           </Button>
         </div>

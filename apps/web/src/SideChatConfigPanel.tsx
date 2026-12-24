@@ -9,7 +9,8 @@ import { Spinner } from './Loaders';
 import { agentModelsQueryKey, loadAgentModels, readCachedAgentModels } from './model-cache';
 import { DEFAULT_SIDE_CHAT_CONFIG, DEFAULT_SIDE_CHAT_TRIGGER_PREFIX } from './side-chat-config';
 import { useBi, useLocale } from './i18n';
-import { SettingsCard, SettingsDirtyBar, SettingsSectionHeader } from './settings/SettingsPrimitives';
+import { focusInvalidField } from './settings/form-validation';
+import { RequiredMark, SettingsCard, SettingsDirtyBar, SettingsSectionHeader } from './settings/SettingsPrimitives';
 import { useSettingsDirtyGuard } from './settings/settings-context';
 
 const labelClass = 'text-[12px] font-medium text-zinc-700';
@@ -199,8 +200,8 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
 
               {draft.targetMode === 'custom_agent' && (
                 <div className="space-y-3 border-t border-zinc-100 pt-3">
-                  <div>
-                    <label className={labelClass}>{L("目标 Agent", "Target Agent")}</label>
+                  <div data-validation-field="side-chat-agent">
+                    <label className={labelClass}>{L("目标 Agent", "Target Agent")}<RequiredMark /></label>
                     <CompactSelect
                       value={selectedAgentId}
                       onChange={nextAgentId => patch({ agentId: nextAgentId, model: undefined, reasoningEffort: undefined })}
@@ -339,9 +340,11 @@ export function SideChatConfigPanel({ flat = false }: { flat?: boolean } = {}) {
             saving={save.isPending}
             saveDisabled={!canSubmit}
             disabledReason={!canSubmit ? L("请先选择一个可用的独立 Agent。", "Select an available dedicated Agent first.") : undefined}
+            disabledAction={!canSubmit ? { label: L("定位填写", "Go to field"), onClick: () => focusInvalidField({ fieldId: 'side-chat-agent' }) } : undefined}
             savedMessage={feedback?.ok ? feedback.message : undefined}
             errorMessage={feedback && !feedback.ok ? feedback.message : undefined}
             saveLabel={L("保存配置", "Save Settings")}
+            onInvalidSave={() => focusInvalidField({ fieldId: 'side-chat-agent' })}
             onSave={() => save.mutate()}
             onDiscard={handleDiscard}
             extraActions={

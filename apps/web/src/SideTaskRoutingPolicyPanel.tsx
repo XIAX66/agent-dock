@@ -50,7 +50,8 @@ import { Spinner } from './Loaders';
 import { useBi, useLocale } from './i18n';
 import { useApproxTokens } from './token-count';
 import { agentModelsQueryKey, loadAgentModels, readCachedAgentModels } from './model-cache';
-import { SettingsDirtyBar, SettingsDisclosureSection, SettingsStatusPill } from './settings/SettingsPrimitives';
+import { InlineFieldError, RequiredMark, SettingsDirtyBar, SettingsDisclosureSection, SettingsStatusPill } from './settings/SettingsPrimitives';
+import { focusInvalidField } from './settings/form-validation';
 import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
 import {
   applyStarterPreset,
@@ -78,6 +79,7 @@ interface RoutingRuleCardProps {
   total: number;
   isDefault: boolean;
   defaultExpanded?: boolean;
+  forceExpandNonce?: number;
   allRoutes: ModelRouteRule[];
   agents: Agent[];
   runtimeStatus?: RoutingRouteRuntimeStatus;
@@ -98,6 +100,7 @@ function RoutingRuleCard({
   total,
   isDefault,
   defaultExpanded = false,
+  forceExpandNonce,
   allRoutes,
   agents,
   runtimeStatus,
@@ -122,6 +125,14 @@ function RoutingRuleCard({
   useEffect(() => {
     if (validationIssues.length > 0) setExpanded(true);
   }, [validationIssues.length]);
+
+  useEffect(() => {
+    if (forceExpandNonce) setExpanded(true);
+  }, [forceExpandNonce]);
+
+  const hasNameIssue = validationIssues.some(issue => issue.field === 'name');
+  const hasIdIssue = validationIssues.some(issue => issue.field === 'id');
+  const hasAgentIssue = validationIssues.some(issue => issue.field === 'agentId');
 
   const selectedAgent = useMemo(() => agents.find(agent => agent.id === rule.agentId), [agents, rule.agentId]);
   const canProbeModels = Boolean(selectedAgent && !selectedAgent.disabled);
@@ -425,32 +436,36 @@ function RoutingRuleCard({
         <div className="grid gap-2.5 sm:grid-cols-2">
           <div>
             <div className="flex h-5 items-center">
-              <label className={labelClass}>{L('规则名称', 'Display Name')}</label>
+              <label className={labelClass}>{L('规则名称', 'Display Name')}<RequiredMark/></label>
             </div>
             <Input
               size="middle"
               className="mt-1 text-[12px]"
+              status={hasNameIssue ? 'error' : undefined}
               maxLength={80}
               value={rule.name}
               placeholder={L('例如：规划与架构设计', 'e.g. Planning & Architecture')}
               aria-label={L('规则名称', 'Display Name')}
               data-testid={`routing-rule-name-${index}`}
+              data-validation-field={`routing-rule-name-${index}`}
               onChange={event => onNameChange(event.target.value)}
             />
           </div>
           <div>
             <div className="flex h-5 items-center justify-between gap-1">
-              <label className={labelClass}>{L('路由 ID（--profile）', 'Route ID (--profile)')}</label>
+              <label className={labelClass}>{L('路由 ID（--profile）', 'Route ID (--profile)')}<RequiredMark/></label>
               <span className="font-mono text-[10.5px] text-zinc-400">a-z 0-9 - _</span>
             </div>
             <Input
               size="middle"
               className="mt-1 font-mono text-[12px]"
+              status={hasIdIssue ? 'error' : undefined}
               maxLength={48}
               value={rule.id}
               placeholder="planning"
               aria-label={L('路由 ID', 'Route ID')}
               data-testid={`routing-rule-id-${index}`}
+              data-validation-field={`routing-rule-id-${index}`}
               onChange={event => onIdChange(event.target.value)}
             />
           </div>
@@ -471,9 +486,9 @@ function RoutingRuleCard({
         </div>
 
         <div className="grid gap-2.5 sm:grid-cols-3">
-          <div>
+          <div data-validation-field={`routing-rule-agent-${index}`} className={hasAgentIssue ? 'rounded-lg ring-1 ring-red-400/80' : undefined}>
             <div className="flex h-5 items-center">
-              <label className={labelClass}>{L('目标 Agent', 'Target Agent')}</label>
+              <label className={labelClass}>{L('目标 Agent', 'Target Agent')}<RequiredMark/></label>
             </div>
             <CompactSelect
               size="sm"
@@ -559,7 +574,7 @@ function RoutingRuleCard({
         </div>
 
         {/* 热备链（扁平列表，拒绝卡片套卡片） */}
-        <div className="space-y-2 border-t border-zinc-100 pt-2.5">
+        <div data-validation-field={`routing-rule-fallback-${index}`} className="space-y-2 border-t border-zinc-100 pt-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className={labelClass}>
               {L('热备链（额度紧张或首轮 429 时自动切换）', 'Fallback Chain (auto-switch on low quota / 429)')}
@@ -696,6 +711,8 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
   const [copiedPreview, setCopiedPreview] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; message: string }>();
   const [newlyAddedRowKey, setNewlyAddedRowKey] = useState<string>();
+  const [forcedExpand, setForcedExpand] = useState<{ index: number; nonce: number }>();
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   // Track stable internal keys per route row and whether the user has manually edited each row's Route ID.
   const rowKeysRef = useRef<string[]>([]);
@@ -1003,11 +1020,42 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
     setFeedback(undefined);
   };
 
+  const handleLocateInvalidSave = () => {
+    const issue = validationIssues[0];
+    if (!issue) return;
+    if (issue.routeIndex !== undefined) {
+      const idx = issue.routeIndex;
+      setForcedExpand({ index: idx, nonce: Date.now() });
+      const fieldId = issue.field === 'name'
+        ? `routing-rule-name-${idx}`
+        : issue.field === 'id'
+          ? `routing-rule-id-${idx}`
+          : issue.field === 'agentId'
+            ? `routing-rule-agent-${idx}`
+            : `routing-rule-fallback-${idx}`;
+      focusInvalidField({ fieldId });
+      return;
+    }
+    if (issue.field === 'defaultRouteId') {
+      focusInvalidField({ fieldId: 'routing-default-route' });
+      return;
+    }
+    if (issue.field === 'extraGuidance') {
+      setAdvancedOpen(true);
+      focusInvalidField({ fieldId: 'routing-extra-guidance' });
+      return;
+    }
+    focusInvalidField({ fieldId: 'routing-global-issues' });
+  };
+
   useSettingsDirtyGuard('side-task-routing', {
     dirty,
     label: L('侧边任务模型路由策略', 'Side-Task Model Routing'),
     onSave: async () => {
-      if (!canSave) return false;
+      if (!canSave) {
+        handleLocateInvalidSave();
+        return false;
+      }
       try {
         await saveMutation.mutateAsync();
         return true;
@@ -1019,6 +1067,9 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
   });
 
   const { deepLink } = useSettingsDeepLink('automation');
+  useEffect(() => {
+    if (deepLink?.expandAdvancedGroup === 'routing-advanced') setAdvancedOpen(true);
+  }, [deepLink?.expandAdvancedGroup, deepLink?.nonce]);
   const firstIssueReason = validationIssues[0]
     ? L(validationIssues[0].zh, validationIssues[0].en)
     : undefined;
@@ -1166,6 +1217,7 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
                       total={draft.routes.length}
                       isDefault={isDefault}
                       defaultExpanded={rowKey === newlyAddedRowKey}
+                      forceExpandNonce={forcedExpand?.index === index ? forcedExpand.nonce : undefined}
                       allRoutes={draft.routes}
                       agents={agents}
                       runtimeStatus={statusByRouteId.get(rule.id)}
@@ -1214,8 +1266,11 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
             </div>
 
             {draft.fallbackMode === 'default_route' && (
-              <div>
-                <label className={labelClass}>{L('默认兜底路由', 'Default Fallback Route')}</label>
+              <div data-validation-field="routing-default-route">
+                <label className={labelClass}>
+                  {L('默认兜底路由', 'Default Fallback Route')}
+                  {draft.enabled && enabledRoutes.length > 0 && <RequiredMark/>}
+                </label>
                 <CompactSelect
                   size="sm"
                   value={draft.defaultRouteId ?? ''}
@@ -1224,6 +1279,7 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
                   placeholder={L('选择一条已启用的默认路由', 'Select an enabled default route')}
                   disabledText={L('请先启用至少一条路由规则', 'Enable at least one route first')}
                 />
+                <InlineFieldError message={globalIssues.find(issue => issue.field === 'defaultRouteId') ? L(globalIssues.find(issue => issue.field === 'defaultRouteId')!.zh, globalIssues.find(issue => issue.field === 'defaultRouteId')!.en) : undefined}/>
               </div>
             )}
           </div>
@@ -1430,6 +1486,8 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
           <SettingsDisclosureSection
             groupId="routing-advanced"
             icon={SlidersHorizontal}
+            open={advancedOpen}
+            onOpenChange={setAdvancedOpen}
             title={L('高级：路由说明与 XML 预览', 'Advanced: Notes & XML Preview')}
             description={L('追加自定义路由补充说明，或查看实际注入到主会话上下文的 <agentdock-routing-policy> 原始文本。', 'Add optional guidance or inspect the rendered <agentdock-routing-policy> XML injected into the main session.')}
             customizedCount={advancedCustomizedCount}
@@ -1450,6 +1508,7 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
                   placeholder={L('例如：涉及改代码时思考深度至少用 medium；纯查日志优先轻量模型。', 'e.g. Prefer at least medium reasoning effort for code edits.')}
                   aria-label={L('补充路由说明', 'Extra routing notes')}
                   data-testid="routing-extra-guidance"
+                  data-validation-field="routing-extra-guidance"
                   onChange={event => updateDraft(current => ({ ...current, extraGuidance: event.target.value }))}
                 />
               </div>
@@ -1493,7 +1552,7 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
 
           {/* Global validation issues & server warnings */}
           {globalIssues.length > 0 && (
-            <div className="space-y-1 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">
+            <div data-validation-field="routing-global-issues" className="space-y-1 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">
               {globalIssues.map((issue, idx) => (
                 <div key={idx} className="flex items-start gap-1.5">
                   <AlertTriangle size={13} className="mt-0.5 shrink-0"/>
@@ -1524,6 +1583,7 @@ export function SideTaskRoutingPolicyPanel({ mainAgentId }: { mainAgentId?: stri
             errorMessage={feedback && !feedback.ok ? feedback.message : undefined}
             saveLabel={L('保存策略并热生效', 'Save & Hot-Reload')}
             onSave={() => saveMutation.mutate()}
+            onInvalidSave={handleLocateInvalidSave}
             onDiscard={handleDiscard}
             extraActions={
               <button

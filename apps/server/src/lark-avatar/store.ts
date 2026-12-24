@@ -1,5 +1,9 @@
 import { configureWalDatabase, openDatabase } from '@agent-dock/agent-dock-storage';
-import { resolveLarkReactionTriggerEmojis } from '@agent-dock/agent-dock-shared';
+import {
+  DEFAULT_LARK_ACK_REACTION_EMOJI,
+  normalizeLarkReactionEmoji,
+  resolveLarkReactionTriggerEmojis
+} from '@agent-dock/agent-dock-shared';
 import {
   WAKE_COMMANDS_SCHEMA_VERSION,
   type LarkAvatarCardSendRecord,
@@ -178,6 +182,8 @@ const stateFromRow = (row: StateRow): LarkAvatarState => {
       replyMode: baseDefaults.replyMode,
       replyForwardMode: baseDefaults.replyForwardMode,
       emojiReactions: parsed.emojiReactions === true,
+      ackReactionEmoji: (typeof parsed.ackReactionEmoji === 'string' && normalizeLarkReactionEmoji(parsed.ackReactionEmoji))
+        || DEFAULT_LARK_ACK_REACTION_EMOJI,
       messageRoute: baseDefaults.messageRoute,
       reactionTriggerEnabled: parsed.reactionTriggerEnabled === true,
       reactionTriggerEmoji: reactionTriggerEmojis[0] ?? '',

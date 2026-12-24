@@ -160,10 +160,12 @@ describe('lark avatar replyForwardMode options and hydration', () => {
     expect(panelSource).toContain('data-testid="lark-avatar-remote-stale-banner"');
     expect(panelSource).toContain('if (!forceNextHydrateRef.current && dirtyRef.current)');
 
-    // Issue #143 + #148 + #159: reaction trigger stays moved to LarkReactionTriggerPanel
+    // Issue #143 + #148 + #159: reaction trigger stays moved to LarkReactionTriggerPanel;
+    // LarkAvatarPanel only embeds single-select ReactionEmojiPicker for arrival ack emoji (OnIt default)
     expect(panelSource).not.toContain('groupId="reaction-trigger-advanced"');
-    expect(panelSource).not.toContain('<ReactionEmojiPicker');
     expect(panelSource).not.toContain('<ReactionTriggerEmojiCard');
+    expect(panelSource).toContain('testId="avatar-ack-reaction-emoji-picker"');
+    expect(panelSource).not.toContain('随机贴表情');
     expect(panelSource).toContain('data-testid="avatar-reaction-moved-card"');
     expect(panelSource).toContain('data-testid="avatar-jump-lark-reaction-btn"');
     expect(panelSource).toContain('groupId="avatar-runtime-advanced"');

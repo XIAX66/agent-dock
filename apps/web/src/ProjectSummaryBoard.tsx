@@ -26,6 +26,8 @@ import { AgentIcon } from './AgentIcon';
 import { CustomSelect } from './CustomSelect';
 import { buildConcreteModelSelectState, buildConcreteReasoningEffortState } from './ModelSelect';
 import { useBi, useLocale } from './i18n';
+import { InlineFieldError, RequiredMark } from './settings/SettingsPrimitives';
+import { focusInvalidField } from './settings/form-validation';
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
@@ -144,6 +146,7 @@ export function ProjectSummaryBoard({
   const [summaryModelDraft, setSummaryModelDraft] = useState('');
   const [summaryEffortDraft, setSummaryEffortDraft] = useState('');
   const [summaryConfigNotice, setSummaryConfigNotice] = useState(false);
+  const [summaryAgentError, setSummaryAgentError] = useState<string | null>(null);
   const [hydratedProjectId, setHydratedProjectId] = useState('');
 
   const data = boardQuery.data;
@@ -486,8 +489,11 @@ export function ProjectSummaryBoard({
                     </span>
                   </div>
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                    <div>
-                      <span className="mb-1 block text-[11px] font-medium text-zinc-600">{L('总结 Agent', 'Summary Agent')}</span>
+                    <div data-validation-field="project-summary-agent">
+                      <span className="mb-1 block text-[11px] font-medium text-zinc-600">
+                        {L('总结 Agent', 'Summary Agent')}
+                        {summaryConfigNotice && !llmConfigured && <RequiredMark/>}
+                      </span>
                       <CustomSelect
                         ariaLabel={L('总结 Agent', 'Summary Agent')}
                         value={summaryAgentDraft}
@@ -495,13 +501,15 @@ export function ProjectSummaryBoard({
                           setSummaryAgentDraft(val);
                           setSummaryModelDraft('');
                           setSummaryEffortDraft('');
+                          if (summaryAgentError) setSummaryAgentError(null);
                         }}
                         options={[
                           { value: '', label: L('未配置', 'Not configured') },
                           ...agents.map(agent => ({ value: agent.id, label: agent.name }))
                         ]}
-                        className="h-9 w-full text-[12px] text-zinc-800"
+                        className={`h-9 w-full text-[12px] text-zinc-800 ${summaryAgentError ? 'border-red-400 ring-1 ring-red-400/40' : ''}`}
                       />
+                      <InlineFieldError message={summaryAgentError ?? undefined}/>
                     </div>
                     <div>
                       <span className="mb-1 block text-[11px] font-medium text-zinc-600">{L('总结模型', 'Summary Model')}</span>
@@ -558,16 +566,24 @@ export function ProjectSummaryBoard({
                 {summaryConfigNotice && (
                   <button
                     type="button"
-                    disabled={updateSettingsMutation.isPending || (!summaryAgentDraft && !llmConfigured)}
-                    onClick={() => updateSettingsMutation.mutate({
-                      description: descDraft.trim() || null,
-                      defaultAgentId: defaultAgentDraft || null,
-                      autoSummarize: autoSummarizeDraft,
-                      summaryAgentId: summaryAgentDraft,
-                      summaryModel: summaryModelDraft,
-                      summaryEffort: summaryEffortDraft,
-                      runSummaryAfter: true
-                    })}
+                    disabled={updateSettingsMutation.isPending}
+                    onClick={() => {
+                      if (!summaryAgentDraft && !llmConfigured) {
+                        setSummaryAgentError(L('请先选择用于总结的 Agent。', 'Please select a summary Agent first.'));
+                        focusInvalidField({ fieldId: 'project-summary-agent' });
+                        return;
+                      }
+                      setSummaryAgentError(null);
+                      updateSettingsMutation.mutate({
+                        description: descDraft.trim() || null,
+                        defaultAgentId: defaultAgentDraft || null,
+                        autoSummarize: autoSummarizeDraft,
+                        summaryAgentId: summaryAgentDraft,
+                        summaryModel: summaryModelDraft,
+                        summaryEffort: summaryEffortDraft,
+                        runSummaryAfter: true
+                      });
+                    }}
                     className="h-8 rounded-lg border border-blue-200 bg-blue-50 px-3.5 text-[12px] font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
                   >
                     {updateSettingsMutation.isPending ? L('保存中…', 'Saving…') : L('保存并立即总结', 'Save & Summarize')}
@@ -900,7 +916,7 @@ export function ProjectSummaryBoard({
               <div className="mb-3 rounded-lg border border-zinc-200 bg-zinc-50/70 p-3">
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                   <div>
-                    <span className="mb-1 block text-[11px] font-medium text-zinc-600">{L('飞书机器人', 'Lark Bot')}</span>
+                    <span className="mb-1 block text-[11px] font-medium text-zinc-600">{L('飞书机器人', 'Lark Bot')}<RequiredMark/></span>
                     <CustomSelect
                       ariaLabel={L('飞书机器人', 'Lark Bot')}
                       searchable={availableBots.length > 5}
@@ -946,7 +962,7 @@ export function ProjectSummaryBoard({
                   </div>
                   <div className="sm:col-span-3">
                     <label className="mb-1 block text-[11px] font-medium text-zinc-600">
-                      {L('选择群聊或输入 chat_id', 'Select Group Chat or Enter chat_id')}
+                      {L('选择群聊或输入 chat_id', 'Select Group Chat or Enter chat_id')}<RequiredMark/>
                     </label>
                     <div className="flex flex-col gap-2 sm:flex-row">
                       {bindChatType === 'group' && (botChatsQuery.data?.items?.length ?? 0) > 0 && (
@@ -957,7 +973,10 @@ export function ProjectSummaryBoard({
                           placeholder={L('从机器人已加入的群选择…', 'Pick from bot groups…')}
                           value={botChatsQuery.data?.items.some(item => item.chatId === bindChatId) ? bindChatId : ''}
                           onChange={val => {
-                            if (val) setBindChatId(val);
+                            if (val) {
+                              setBindChatId(val);
+                              if (bindError) setBindError(null);
+                            }
                           }}
                           options={botChatsQuery.data!.items.map(chat => ({
                             value: chat.chatId,
@@ -972,21 +991,34 @@ export function ProjectSummaryBoard({
                       )}
                       <input
                         type="text"
+                        data-validation-field="project-bind-chat-id"
                         value={bindChatId}
-                        onChange={event => setBindChatId(event.target.value)}
+                        onChange={event => {
+                          setBindChatId(event.target.value);
+                          if (bindError) setBindError(null);
+                        }}
                         placeholder={L('输入飞书 chat_id（如 oc_xxxx）', 'Enter Lark chat_id (e.g. oc_xxxx)')}
-                        className="h-9 min-w-0 flex-1 rounded-lg border border-zinc-200 bg-white px-3 font-mono text-[12px] text-zinc-800 outline-none focus:border-zinc-400"
+                        className={`h-9 min-w-0 flex-1 rounded-lg border bg-white px-3 font-mono text-[12px] text-zinc-800 outline-none focus:border-zinc-400 ${
+                          bindError ? 'border-red-400 ring-1 ring-red-400/40' : 'border-zinc-200'
+                        }`}
                       />
                       <button
                         type="button"
-                        disabled={!effectiveBotAppId || !bindChatId.trim() || bindLarkMutation.isPending}
-                        onClick={() => bindLarkMutation.mutate()}
+                        disabled={!effectiveBotAppId || bindLarkMutation.isPending}
+                        onClick={() => {
+                          if (!bindChatId.trim()) {
+                            setBindError(L('请选择一个群聊或输入飞书 chat_id（如 oc_xxxx）。', 'Select a group or enter a Lark chat_id (e.g. oc_xxxx).'));
+                            focusInvalidField({ fieldId: 'project-bind-chat-id' });
+                            return;
+                          }
+                          bindLarkMutation.mutate();
+                        }}
                         className="h-9 shrink-0 rounded-lg bg-zinc-900 px-3.5 text-[12px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40"
                       >
                         {bindLarkMutation.isPending ? L('绑定中…', 'Linking…') : L('确认绑定', 'Link')}
                       </button>
                     </div>
-                    {bindError && <p className="mt-1.5 text-[11px] text-red-600">{bindError}</p>}
+                    <InlineFieldError message={bindError ?? undefined}/>
                   </div>
                 </div>
               </div>

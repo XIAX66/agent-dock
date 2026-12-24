@@ -763,4 +763,48 @@ describe('Lark avatar store', () => {
       reopenedEmpty.close();
     }
   });
+
+  it('defaults legacy emojiReactions=true rows without ackReactionEmoji to OnIt and persists custom ackReactionEmoji', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'avatar-ack-emoji-'));
+    tempDirs.push(dir);
+    const file = join(dir, 'avatar.db');
+
+    const store = new LarkAvatarStore(file);
+    store.saveState(sampleState({ emojiReactions: true }));
+    store.close();
+
+    // 模拟老版本升级前数据库记录：emojiReactions=true 且没有 ackReactionEmoji 字段
+    const raw = openDatabase(file);
+    const legacyRow = raw.prepare('SELECT config FROM avatar_state WHERE id = ?').get('avatar_1') as { config: string };
+    const parsed = JSON.parse(legacyRow.config) as Record<string, unknown>;
+    delete parsed.ackReactionEmoji;
+    raw.prepare('UPDATE avatar_state SET config = ? WHERE id = ?').run(JSON.stringify(parsed), 'avatar_1');
+    raw.close();
+
+    const reopened = new LarkAvatarStore(file);
+    try {
+      expect(reopened.getState()?.config).toMatchObject({
+        emojiReactions: true,
+        ackReactionEmoji: 'OnIt'
+      });
+
+      const current = reopened.getState()!;
+      reopened.saveState({
+        ...current,
+        config: { ...current.config, ackReactionEmoji: 'Typing' }
+      });
+    } finally {
+      reopened.close();
+    }
+
+    const reopenedCustom = new LarkAvatarStore(file);
+    try {
+      expect(reopenedCustom.getState()?.config).toMatchObject({
+        emojiReactions: true,
+        ackReactionEmoji: 'Typing'
+      });
+    } finally {
+      reopenedCustom.close();
+    }
+  });
 });

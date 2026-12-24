@@ -36,6 +36,57 @@ function renderIcon(icon: IconProp | undefined, size: number, className = ''): R
 }
 
 /* ============================================================================
+ * 1B. RequiredMark & InlineFieldError — 统一必填标记与内联校验提示
+ * ============================================================================ */
+
+export interface RequiredMarkProps {
+  /** 为 true 时在红色星号旁补充紧凑「必填 / Required」标签，适合分区标题或重点必填项 */
+  showBadge?: boolean;
+  className?: string;
+}
+
+export function RequiredMark({ showBadge = false, className = '' }: RequiredMarkProps) {
+  const L = useBi();
+  const label = L('必填', 'Required');
+  return (
+    <span
+      data-testid="required-mark"
+      title={label}
+      className={`ml-0.5 inline-flex items-center gap-1 align-middle ${className}`}
+    >
+      <span aria-hidden="true" className="font-semibold text-red-600">*</span>
+      {showBadge ? (
+        <span className="rounded bg-red-50 px-1 py-px text-[10px] font-medium leading-4 text-red-700 ring-1 ring-red-200/80">
+          {label}
+        </span>
+      ) : (
+        <span className="sr-only">{L('（必填）', ' (required)')}</span>
+      )}
+    </span>
+  );
+}
+
+export interface InlineFieldErrorProps {
+  message?: string;
+  testId?: string;
+  className?: string;
+}
+
+export function InlineFieldError({ message, testId, className = '' }: InlineFieldErrorProps) {
+  if (!message) return null;
+  return (
+    <p
+      role="alert"
+      data-testid={testId}
+      className={`mt-1.5 flex items-start gap-1 text-[11.5px] leading-4 text-red-600 ${className}`}
+    >
+      <AlertCircle size={12} className="mt-0.5 shrink-0"/>
+      <span className="min-w-0 break-words">{message}</span>
+    </p>
+  );
+}
+
+/* ============================================================================
  * 1. SettingsStatusPill — 语义状态胶囊（全站暗色/自定义主题严格合规）
  * ============================================================================ */
 
@@ -621,6 +672,8 @@ export interface SettingsDirtyBarProps {
   saveLabel?: string;
   discardLabel?: string;
   extraActions?: ReactNode;
+  /** 存在校验失败时，点击保存按钮自动触发定位（切 Tab / 滚动 / 高亮 / 聚焦），不再哑巴置灰 */
+  onInvalidSave?: () => void;
   onSave: () => void;
   onDiscard?: () => void;
   sticky?: boolean;
@@ -639,6 +692,7 @@ export function SettingsDirtyBar({
   saveLabel,
   discardLabel,
   extraActions,
+  onInvalidSave,
   onSave,
   onDiscard,
   sticky = true,
@@ -677,6 +731,7 @@ export function SettingsDirtyBar({
   }
 
   const showReason = saveDisabled && Boolean(disabledReason);
+  const canClickToLocate = saveDisabled && Boolean(onInvalidSave);
 
   return (
     <div
@@ -737,8 +792,15 @@ export function SettingsDirtyBar({
           <button
             type="button"
             data-testid="settings-dirty-bar-save"
-            disabled={saving || saveDisabled}
-            onClick={onSave}
+            disabled={saving || (saveDisabled && !canClickToLocate)}
+            aria-disabled={saving || (saveDisabled && !canClickToLocate) || undefined}
+            onClick={() => {
+              if (saveDisabled) {
+                onInvalidSave?.();
+                return;
+              }
+              onSave();
+            }}
             className="ui-press inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-medium text-accent-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-[34px] sm:flex-initial sm:rounded-lg sm:text-[12.5px]"
           >
             {saving ? <Spinner size={13}/> : <Save size={13}/>}

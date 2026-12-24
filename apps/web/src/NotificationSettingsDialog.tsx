@@ -59,11 +59,14 @@ import {
 import { bi, useBi } from './i18n';
 import { blurActiveEditableElement, useIsTouchOrMobile } from './mobile-ui';
 import {
+  InlineFieldError,
+  RequiredMark,
   SettingsDirtyBar,
   SettingsDisclosureSection,
   SettingsSectionHeader,
   SettingsStatusPill
 } from './settings/SettingsPrimitives';
+import { focusInvalidField } from './settings/form-validation';
 import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
 
 type DialogTab = 'rules' | 'local' | 'lark' | 'extensions';
@@ -376,6 +379,8 @@ export function NotificationSettingsDialog({
   const [expandedWebhookId, setExpandedWebhookId] = useState<string | null>(null);
   const [envVarsOpen, setEnvVarsOpen] = useState(false);
   const [webhooksSectionOpen, setWebhooksSectionOpen] = useState(false);
+  const [shellSectionOpen, setShellSectionOpen] = useState(false);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
 
   // 探测桌面原生能力与刷新浏览器权限状态
   useEffect(() => {
@@ -424,6 +429,7 @@ export function NotificationSettingsDialog({
     onSuccess: result => {
       setDraft(result.config);
       setDirty(false);
+      setSubmitAttempted(false);
       queryClient.setQueryData(['notifications-config'], result);
       setSaveNotice({ ok: true, text: L("通知设置已保存并立即生效", "Notification settings saved and active") });
     },
@@ -435,13 +441,82 @@ export function NotificationSettingsDialog({
   const handleDiscard = () => {
     setDraft(configQuery.data?.config ?? DEFAULT_SERVER_NOTIFICATION_CONFIG);
     setDirty(false);
+    setSubmitAttempted(false);
     setSaveNotice(undefined);
+  };
+
+  const clientValidationIssue = useMemo<{
+    tab: DialogTab;
+    section?: 'webhooks' | 'shell';
+    webhookId?: string;
+    fieldId: string;
+    message: string;
+  } | null>(() => {
+    if (draft.lark.enabled && draft.lark.mode === 'chat' && !draft.lark.fallbackReceiveId?.trim()) {
+      return {
+        tab: 'lark',
+        fieldId: 'notification-lark-chat-id',
+        message: L('指定群聊推送模式下，请选择群聊或填写 oc_ 群 ID。', 'Select a group or enter an oc_ chat ID for group push mode.')
+      };
+    }
+    for (const hook of draft.webhooks) {
+      if (!hook.enabled) continue;
+      const trimmedUrl = hook.url.trim();
+      if (!trimmedUrl) {
+        return {
+          tab: 'extensions',
+          section: 'webhooks',
+          webhookId: hook.id,
+          fieldId: `notification-webhook-url-${hook.id}`,
+          message: L(`请填写已启用 Webhook「${hook.name || '未命名'}」的地址。`, `Enter a URL for the enabled webhook "${hook.name || 'Untitled'}".`)
+        };
+      }
+      if (!/^https?:\/\/\S+$/i.test(trimmedUrl)) {
+        return {
+          tab: 'extensions',
+          section: 'webhooks',
+          webhookId: hook.id,
+          fieldId: `notification-webhook-url-${hook.id}`,
+          message: L('Webhook 地址必须以 http:// 或 https:// 开头。', 'Webhook URL must start with http:// or https://.')
+        };
+      }
+    }
+    if (draft.commandHook.enabled && draft.commandHook.trustConfirmed && !draft.commandHook.command.trim()) {
+      return {
+        tab: 'extensions',
+        section: 'shell',
+        fieldId: 'notification-shell-command',
+        message: L('已启用本地命令 Hook，请填写要执行的命令或脚本。', 'Enter a command or script for the enabled shell hook.')
+      };
+    }
+    return null;
+  }, [draft.lark.enabled, draft.lark.mode, draft.lark.fallbackReceiveId, draft.webhooks, draft.commandHook.enabled, draft.commandHook.trustConfirmed, draft.commandHook.command, L]);
+
+  const validateAndLocateBeforeSave = (): boolean => {
+    if (!clientValidationIssue) return true;
+    setSubmitAttempted(true);
+    setSaveNotice({ ok: false, text: clientValidationIssue.message });
+    if (!flat && tab !== clientValidationIssue.tab) setTab(clientValidationIssue.tab);
+    if (clientValidationIssue.section === 'webhooks') {
+      setWebhooksSectionOpen(true);
+      if (clientValidationIssue.webhookId) setExpandedWebhookId(clientValidationIssue.webhookId);
+    } else if (clientValidationIssue.section === 'shell') {
+      setShellSectionOpen(true);
+    }
+    focusInvalidField({ fieldId: clientValidationIssue.fieldId, root: panelRef.current });
+    return false;
+  };
+
+  const handleSave = () => {
+    if (!validateAndLocateBeforeSave()) return;
+    saveMutation.mutate();
   };
 
   useSettingsDirtyGuard('notifications', {
     dirty,
     label: L('通知与提醒（服务端配置）', 'Notifications (Server Config)'),
     onSave: async () => {
+      if (!validateAndLocateBeforeSave()) return false;
       try {
         await saveMutation.mutateAsync();
         return true;
@@ -1405,10 +1480,10 @@ export function NotificationSettingsDialog({
 
                         {draft.lark.mode === 'chat' ? (
                           <SettingRow
-                            title={L("目标飞书群", "Target Lark Group")}
+                            title={<>{L("目标飞书群", "Target Lark Group")}{draft.lark.enabled && <RequiredMark/>}</>}
                             description={L("从机器人已加入的群聊中选择；也可直接粘贴 oc_ 开头的群 ID。", "Pick from groups the bot joined or paste an oc_ chat ID.")}
                           >
-                            <div className="w-full space-y-1.5 min-[520px]:w-72">
+                            <div className="w-full space-y-1.5 min-[520px]:w-72" data-validation-field="notification-lark-chat-id">
                               <div className="flex w-full items-center gap-1.5">
                                 <Select
                                   showSearch={!isTouchOrMobile}
@@ -1445,7 +1520,7 @@ export function NotificationSettingsDialog({
                                 aria-label={L("手动输入目标飞书群 oc_ ID", "Manual target Lark group oc_ ID")}
                                 placeholder={L("或直接粘贴群 ID（oc_xxx）", "Or paste group ID (oc_xxx)")}
                                 value={manualChatIdValue}
-                                status={manualChatIdInvalid ? 'warning' : undefined}
+                                status={submitAttempted && clientValidationIssue?.fieldId === 'notification-lark-chat-id' ? 'error' : manualChatIdInvalid ? 'warning' : undefined}
                                 onChange={event => {
                                   const val = event.target.value.trim();
                                   patchDraft(c => ({
@@ -1458,6 +1533,7 @@ export function NotificationSettingsDialog({
                                   }));
                                 }}
                               />
+                              <InlineFieldError message={submitAttempted && clientValidationIssue?.fieldId === 'notification-lark-chat-id' ? clientValidationIssue.message : undefined}/>
                               {manualChatIdInvalid && (
                                 <p className="text-[11px] leading-4 text-amber-700" data-testid="notifications-lark-chat-id-hint">
                                   {L("飞书群 ID 通常以 oc_ 开头（如 oc_a1b2c3...），请核对后再试发。", "Lark group IDs usually start with oc_ (e.g., oc_a1b2c3...).")}
@@ -1708,14 +1784,20 @@ export function NotificationSettingsDialog({
                                     </div>
 
                                     <label className="block">
-                                      <span className="text-[12px] font-medium text-zinc-700">{L("Webhook 地址", "Webhook URL")}</span>
+                                      <span className="text-[12px] font-medium text-zinc-700">
+                                        {L("Webhook 地址", "Webhook URL")}
+                                        {hook.enabled && <RequiredMark/>}
+                                      </span>
                                       <Input
                                         size="middle"
                                         className="mt-1 font-mono text-[12px]"
+                                        status={submitAttempted && clientValidationIssue?.fieldId === `notification-webhook-url-${hook.id}` ? 'error' : undefined}
+                                        data-validation-field={`notification-webhook-url-${hook.id}`}
                                         value={hook.url}
                                         placeholder={presetMeta.placeholderUrl}
                                         onChange={event => updateWebhook(hook.id, item => ({ ...item, url: event.target.value }))}
                                       />
+                                      <InlineFieldError message={submitAttempted && clientValidationIssue?.fieldId === `notification-webhook-url-${hook.id}` ? clientValidationIssue.message : undefined}/>
                                     </label>
 
                                     <label className="block">
@@ -1821,6 +1903,8 @@ export function NotificationSettingsDialog({
                     <SettingsDisclosureSection
                       groupId="notifications-shell"
                       icon={Terminal}
+                      open={shellSectionOpen}
+                      onOpenChange={setShellSectionOpen}
                       title={L("本地命令 Hook（Shell 回调）", "Local Command Hook (Shell Callback)")}
                       description={L("通知触发时在本机异步执行自定义命令或脚本（环境变量与 stdin JSON 传参）。", "Run a trusted local shell command asynchronously when notifications fire.")}
                       customizedCount={draft.commandHook.enabled ? 1 : 0}
@@ -1894,15 +1978,21 @@ export function NotificationSettingsDialog({
 
                         <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_110px]">
                           <label className="block">
-                            <span className="text-[12px] font-medium text-zinc-700">{L("执行命令", "Command")}</span>
+                            <span className="text-[12px] font-medium text-zinc-700">
+                              {L("执行命令", "Command")}
+                              {draft.commandHook.enabled && <RequiredMark/>}
+                            </span>
                             <Input
                               size="middle"
                               className="mt-1 font-mono text-[12px]"
+                              status={submitAttempted && clientValidationIssue?.fieldId === 'notification-shell-command' ? 'error' : undefined}
+                              data-validation-field="notification-shell-command"
                               disabled={!draft.commandHook.trustConfirmed}
                               value={draft.commandHook.command}
                               placeholder={L("例如：say \"$AGENTDOCK_SESSION_TITLE 完成\" 或 ~/.agentdock/notify.sh", "e.g., say \"$AGENTDOCK_SESSION_TITLE done\" or ~/.agentdock/notify.sh")}
                               onChange={event => patchDraft(c => ({ ...c, commandHook: { ...c.commandHook, command: event.target.value } }))}
                             />
+                            <InlineFieldError message={submitAttempted && clientValidationIssue?.fieldId === 'notification-shell-command' ? clientValidationIssue.message : undefined}/>
                           </label>
                           <label className="block">
                             <span className="text-[12px] font-medium text-zinc-700">{L("超时（秒）", "Timeout (s)")}</span>
@@ -1959,7 +2049,7 @@ export function NotificationSettingsDialog({
                     savedMessage={saveNotice?.ok ? saveNotice.text : undefined}
                     errorMessage={saveNotice && !saveNotice.ok ? saveNotice.text : undefined}
                     saveLabel={L("保存设置", "Save Settings")}
-                    onSave={() => saveMutation.mutate()}
+                    onSave={handleSave}
                     onDiscard={handleDiscard}
                   />
                 )}
@@ -2013,7 +2103,7 @@ export function NotificationSettingsDialog({
             <button
               type="button"
               disabled={!dirty || saveMutation.isPending}
-              onClick={() => saveMutation.mutate()}
+              onClick={handleSave}
               className="inline-flex h-11 min-w-[92px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-[13px] font-medium text-white transition-colors hover:bg-zinc-700 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-40 sm:h-9 sm:flex-none sm:text-[12.5px]"
             >
               {saveMutation.isPending ? <><Spinner size={12} className="text-white"/>{L("保存中", "Saving")}</> : L("保存设置", "Save Settings")}

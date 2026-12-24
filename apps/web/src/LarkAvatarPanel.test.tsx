@@ -2,14 +2,16 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
-import type { LarkAvatarWakeCommand } from './api';
+import type { LarkAvatarConfigRecord, LarkAvatarStatus, LarkAvatarWakeCommand } from './api';
 import { TooltipProvider } from './HoverTooltip';
 import { I18nProvider } from './i18n';
+import { LarkAvatarPanel } from './LarkAvatarPanel';
 import { LarkAvatarWakeCommandEditor } from './LarkAvatarWakeCommandEditor';
 import {
   createWakeCommandRule,
   prepareWakeCommandsForSave
 } from './lark-avatar-config-form';
+import { SettingsDeepLinkProvider } from './settings/settings-context';
 import { searchSettingsItems } from './settings/settings-registry';
 
 const CJK_RE = /[\u4e00-\u9fff]/;
@@ -164,5 +166,176 @@ describe('LarkAvatarWakeCommandEditor component (#167 / #171)', () => {
     // Deleting built-in /ai keeps remaining rules intact for save
     const afterDeleteBuiltin = prepareWakeCommandsForSave(afterAdd.filter(item => item.id !== 'prefix-ai'));
     expect(afterDeleteBuiltin.map(item => item.id)).toEqual(['mention-self', 'prefix-ask']);
+  });
+});
+
+function renderAvatarSettingsPanel(
+  locale: 'zh-CN' | 'en-US',
+  configOverrides: Partial<LarkAvatarConfigRecord['config']> = {}
+): string {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } }
+  });
+  const statusData: LarkAvatarStatus = {
+    configured: true,
+    connected: true,
+    live: true,
+    listening: true,
+    listeningDisabled: false,
+    connectionState: 'connected',
+    syncLoopActive: true,
+    state: 'connected',
+    region: 'feishu',
+    account: { userId: 'ou_avatar_1', name: 'AX', email: 'ax@example.com' },
+    listenChats: [],
+    syncIntervalSeconds: 30,
+    counts: { inbox: 0, action: 0, pendingDrafts: 0 }
+  };
+  const configData: LarkAvatarConfigRecord = {
+    id: 'avatar_1',
+    state: 'connected',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    account: { userId: 'ou_avatar_1', name: 'AX', email: 'ax@example.com' },
+    config: {
+      region: 'feishu',
+      triggerPrefix: '/ai',
+      contextMessages: 10,
+      contextScope: 'anchor',
+      replyInTopic: true,
+      replyMode: 'direct',
+      replyForwardMode: 'final_only',
+      emojiReactions: true,
+      ackReactionEmoji: 'OnIt',
+      messageRoute: 'avatar',
+      reactionTriggerEnabled: false,
+      reactionTriggerEmoji: '',
+      reactionTriggerEmojis: [],
+      reactionTriggerRoute: 'main',
+      reactionTriggerIgnoreBots: true,
+      reactionReplyEnabled: false,
+      reactionReplyMode: 'reply',
+      replySignature: '',
+      agentTimeoutSeconds: 7200,
+      listening: true,
+      listenChats: [],
+      inboxMaxItems: 60,
+      inboxCleanupWarnThreshold: 200,
+      allowedSenders: [],
+      agentId: 'codex',
+      model: '',
+      reasoningEffort: '',
+      workspace: '/workspace/demo',
+      wakeCommandsVersion: 2,
+      wakeCommands: [
+        {
+          id: 'prefix-ai',
+          kind: 'prefix',
+          token: '/ai',
+          enabled: true,
+          agentId: 'codex',
+          workspace: '/workspace/demo',
+          agentTimeoutSeconds: 7200,
+          contextMessages: 10,
+          contextScope: 'anchor',
+          messageRoute: 'avatar',
+          replyMode: 'direct',
+          replyInTopic: true,
+          replyForwardMode: 'final_only',
+          replySignature: ''
+        }
+      ],
+      ...configOverrides
+    }
+  };
+  qc.setQueryData(['lark-avatar-status'], statusData);
+  qc.setQueryData(['lark-avatar-config'], configData);
+  qc.setQueryData(['lark-config'], { configured: false, listeningDisabled: false, bots: [] });
+  qc.setQueryData(['agents'], sampleAgents);
+  qc.setQueryData(['system-capabilities'], { directoryPicker: true, workingDirectory: '/workspace/demo' });
+  qc.setQueryData(['lark-avatar-inbox'], []);
+  qc.setQueryData(['lark-avatar-drafts'], []);
+  qc.setQueryData(['lark-avatar-chats'], []);
+  qc.setQueryData(['assistant-state'], { adopted: false, mainSession: null, companion: null, tasks: [] });
+
+  return renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: qc },
+      createElement(
+        I18nProvider,
+        { locale },
+        createElement(
+          TooltipProvider,
+          null,
+          createElement(
+            SettingsDeepLinkProvider,
+            {
+              activeCategory: 'lark-avatar',
+              deepLink: { category: 'lark-avatar', subTab: 'settings', fieldAnchor: 'emoji-reactions' },
+              navigateDeep: () => undefined,
+              children: createElement(LarkAvatarPanel)
+            }
+          )
+        )
+      )
+    )
+  );
+}
+
+describe('LarkAvatarPanel arrival ack emoji (read receipt)', () => {
+  it('renders single concrete OnIt ack emoji picker in zh-CN & en-US with zero random-emoji copy, zero virtual defaults, and zero native <select>', () => {
+    const zhHtml = renderAvatarSettingsPanel('zh-CN', { emojiReactions: true, ackReactionEmoji: undefined });
+    expect(zhHtml).toContain('data-testid="avatar-ack-reaction-switch"');
+    expect(zhHtml).toContain('data-testid="avatar-ack-reaction-emoji-picker"');
+    expect(zhHtml).toContain('收到消息贴确认表情（已读回执）');
+    expect(zhHtml).toContain('贴 1 个指定表情');
+    expect(zhHtml).toContain('OnIt');
+    expect(zhHtml).toContain('在办了 / 收到');
+    expect(zhHtml).not.toContain('随机贴表情');
+    expect(zhHtml).not.toContain('随机表情');
+    expect(zhHtml).not.toContain('2–3');
+    expect(zhHtml).not.toContain('2-3 个随机');
+    expect(zhHtml).not.toContain('默认 (OnIt)');
+    expect(zhHtml).not.toContain('跟随默认');
+    expect(zhHtml).not.toMatch(/<select(?:\s|>)/i);
+
+    const enHtml = renderAvatarSettingsPanel('en-US', { emojiReactions: true, ackReactionEmoji: undefined });
+    expect(enHtml).toContain('data-testid="avatar-ack-reaction-switch"');
+    expect(enHtml).toContain('data-testid="avatar-ack-reaction-emoji-picker"');
+    expect(enHtml).toContain('Arrival Ack Emoji (Read Receipt)');
+    expect(enHtml).toContain('1 chosen emoji');
+    expect(enHtml).toContain('OnIt');
+    expect(enHtml).toContain('On it');
+    expect(enHtml).not.toContain('Random Emoji');
+    expect(enHtml).not.toContain('2–3 random');
+    expect(enHtml).not.toMatch(/<select(?:\s|>)/i);
+    expect(CJK_RE.test(enHtml), `en-US LarkAvatarPanel leaked CJK: ${enHtml}`).toBe(false);
+  });
+
+  it('displays saved custom ackReactionEmoji code directly and hides picker when switch is off', () => {
+    const customHtml = renderAvatarSettingsPanel('zh-CN', { emojiReactions: true, ackReactionEmoji: 'Typing' });
+    expect(customHtml).toContain('data-testid="avatar-ack-reaction-emoji-picker"');
+    expect(customHtml).toContain('Typing');
+
+    const offHtml = renderAvatarSettingsPanel('zh-CN', { emojiReactions: false, ackReactionEmoji: 'OnIt' });
+    expect(offHtml).toContain('data-testid="avatar-ack-reaction-switch"');
+    expect(offHtml).not.toContain('data-testid="avatar-ack-reaction-emoji-picker"');
+  });
+
+  it('indexes avatar arrival ack emoji cleanly in Settings Center search without random-emoji copy', () => {
+    for (const query of ['OnIt', 'ackReactionEmoji', '确认表情']) {
+      const hits = searchSettingsItems(query, { locale: 'zh-CN' });
+      const hit = hits.find(item => item.id === 'avatar-emoji-receipt');
+      expect(hit, `Expected avatar-emoji-receipt for query "${query}"`).toBeDefined();
+      expect(hit?.title).not.toContain('随机');
+      expect(hit?.description).not.toContain('随机');
+    }
+    const enHits = searchSettingsItems('ack emoji', { locale: 'en-US' });
+    const enHit = enHits.find(item => item.id === 'avatar-emoji-receipt');
+    expect(enHit).toBeDefined();
+    expect(enHit?.title).not.toMatch(/random/i);
+    expect(enHit?.description).not.toMatch(/random/i);
+    expect(CJK_RE.test(`${enHit?.title ?? ''} ${enHit?.description ?? ''}`)).toBe(false);
   });
 });

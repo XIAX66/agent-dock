@@ -9,6 +9,7 @@ import {
   outcomeLabel, proposeEarlyHandoff, STAGE_FLOORS, stageBlurb, stageCatLabel, stageLabel
 } from './lifecycle-model';
 import { bi, useBi } from '../i18n';
+import { focusInvalidField } from '../settings/form-validation';
 import { SettingsDirtyBar, SettingsDisclosureSection, SettingsStatusPill } from '../settings/SettingsPrimitives';
 import { useSettingsDirtyGuard } from '../settings/settings-context';
 
@@ -195,11 +196,17 @@ export function CatProfile({ onOpenSession, onOpenCeremony }: { onOpenSession(id
                     return <tr key={metric} className="transition-colors hover:bg-zinc-50/70" data-level={level}>
                       <td className="whitespace-nowrap px-3 py-2 align-middle font-medium text-zinc-700">{metricLabel[metric]}</td>
                       <td className="whitespace-nowrap px-3 py-2 text-right align-middle tabular-nums text-zinc-900">{formatMetricValue(metric, overview.metrics?.[metric])}</td>
-                      {(['tidy', 'handoff'] as const).map(levelKey => <td key={levelKey} className="whitespace-nowrap px-3 py-1.5 text-right align-middle">
-                        <input inputMode="decimal" value={drafts[`${metric}.${levelKey}`] ?? ''} placeholder={L("关", "Off")} aria-label={L(`${metricLabel[metric]}的${levelKey === 'tidy' ? '整理' : '交接'}阈值`, `${levelKey === 'tidy' ? 'Tidy' : 'Handover'} threshold for ${metricLabel[metric]}`)}
-                          onChange={event => { const value = event.target.value; setNotice(undefined); setDrafts(current => ({ ...current, [`${metric}.${levelKey}`]: value })); }}
-                          className="ui-field h-10 w-20 rounded-md border border-zinc-200 bg-white px-2 text-right text-[16px] tabular-nums text-zinc-800 outline-none placeholder:text-zinc-300 sm:h-7 sm:w-16 sm:text-[12px]"/>
-                      </td>)}
+                      {(['tidy', 'handoff'] as const).map(levelKey => {
+                        const fieldKey = `${metric}.${levelKey}`;
+                        const rawVal = (drafts[fieldKey] ?? '').trim();
+                        const numVal = Number(rawVal);
+                        const cellInvalid = rawVal !== '' && (!Number.isFinite(numVal) || numVal <= 0);
+                        return <td key={levelKey} className="whitespace-nowrap px-3 py-1.5 text-right align-middle" data-validation-field={`cat-threshold-${metric}-${levelKey}`}>
+                          <input inputMode="decimal" value={drafts[fieldKey] ?? ''} placeholder={L("关", "Off")} aria-invalid={cellInvalid || undefined} aria-label={L(`${metricLabel[metric]}的${levelKey === 'tidy' ? '整理' : '交接'}阈值`, `${levelKey === 'tidy' ? 'Tidy' : 'Handover'} threshold for ${metricLabel[metric]}`)}
+                            onChange={event => { const value = event.target.value; setNotice(undefined); setDrafts(current => ({ ...current, [fieldKey]: value })); }}
+                            className={`ui-field h-10 w-20 rounded-md border bg-white px-2 text-right text-[16px] tabular-nums text-zinc-800 outline-none placeholder:text-zinc-300 sm:h-7 sm:w-16 sm:text-[12px] ${cellInvalid ? 'border-red-400 ring-2 ring-red-500/15' : 'border-zinc-200'}`}/>
+                        </td>;
+                      })}
                       <td className={`whitespace-nowrap px-3 py-2 text-right align-middle text-[11.5px] font-medium ${levelClass[level]}`}>{levelLabel[level]}</td>
                     </tr>;
                   })}
@@ -225,6 +232,17 @@ export function CatProfile({ onOpenSession, onOpenCeremony }: { onOpenSession(id
             errorMessage={error}
             saveLabel={L("保存阈值", "Save Thresholds")}
             sticky={false}
+            onInvalidSave={() => {
+              for (const metric of METRIC_KEYS) {
+                for (const levelKey of ['tidy', 'handoff'] as const) {
+                  const raw = (drafts[`${metric}.${levelKey}`] ?? '').trim();
+                  if (raw !== '' && (!Number.isFinite(Number(raw)) || Number(raw) <= 0)) {
+                    focusInvalidField({ fieldId: `cat-threshold-${metric}-${levelKey}` });
+                    return;
+                  }
+                }
+              }
+            }}
             onSave={() => save.mutate({ set: changed })}
             onDiscard={() => {
               syncedConfigRef.current = JSON.stringify(overview.config);

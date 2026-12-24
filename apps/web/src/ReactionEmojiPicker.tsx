@@ -14,6 +14,7 @@ import {
   resolveCustomReactionEmojiCandidate,
   toggleReactionEmojiValue
 } from './lark-avatar-emoji';
+import { InlineFieldError, RequiredMark } from './settings/SettingsPrimitives';
 import { useBi, useLocale } from './i18n';
 import {
   blurActiveEditableElement,
@@ -814,21 +815,28 @@ export function ReactionTriggerEmojiCard({
   values,
   onChange,
   enabled,
+  error,
   max = MAX_LARK_REACTION_TRIGGER_EMOJIS
 }: {
   values: string[];
   onChange(values: string[]): void;
   enabled: boolean;
+  error?: string;
   max?: number;
 }) {
   const L = useBi();
   const customCodes = reactionEmojiCustomValues(values);
 
   return (
-    <div className="rounded-xl border border-zinc-200 px-3.5 py-3" data-settings-field="reaction-trigger-emoji">
+    <div
+      className={`rounded-xl border px-3.5 py-3 transition-colors ${error ? 'border-red-300 ring-2 ring-red-500/15' : 'border-zinc-200'}`}
+      data-settings-field="reaction-trigger-emoji"
+      data-validation-field="reaction-trigger-emoji"
+    >
       <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
         <span className="text-[13px] font-medium text-zinc-900">
           {L('目标触发表情（Trigger Emoji）', 'Target Trigger Emojis')}
+          {enabled && <RequiredMark />}
         </span>
         <span className="text-[11px] text-zinc-500">
           {L(`可多选（最多 ${max} 个）`, `Multi-select (max ${max})`)}
@@ -849,11 +857,13 @@ export function ReactionTriggerEmojiCard({
           )}
         </p>
       )}
-      {enabled && values.length === 0 && (
+      {error ? (
+        <InlineFieldError message={error} testId="reaction-trigger-emoji-error"/>
+      ) : enabled && values.length === 0 ? (
         <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] leading-4 text-amber-700">
-          {L('还没有选触发 emoji，保存后也不会触发。', 'No trigger emoji selected yet; will not fire until at least one is set.')}
+          {L('还没有选触发 emoji，请至少选择 1 个触发表情。', 'No trigger emoji selected yet; choose at least 1 emoji to trigger.')}
         </p>
-      )}
+      ) : null}
     </div>
   );
 }

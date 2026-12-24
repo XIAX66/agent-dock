@@ -55,7 +55,10 @@ import {
   useSettingsDirtyGuard,
   type SettingsDeepLinkTarget
 } from './settings/settings-context';
+import { focusInvalidField } from './settings/form-validation';
 import {
+  InlineFieldError,
+  RequiredMark,
   SettingsCard,
   SettingsDisclosureSection,
   SettingsPipelineStrip,
@@ -215,6 +218,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const capabilities = useQuery({ queryKey: ['system-capabilities'], queryFn: api.systemCapabilities });
   const [confirmation, setConfirmation] = useState<'incomplete' | 'discard' | 'delete'>();
   const [savedBanner, setSavedBanner] = useState<string>();
+  const [submitAttempted, setSubmitAttempted] = useState(false);
   const hydratedSelection = useRef<string | null>(null);
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
   const [step, setStep] = useState<1 | 2>(() => {
@@ -448,6 +452,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     setGateEnabled(nextGateEnabled);
     setHardGateEnabled(nextHardGateEnabled);
     setHookTrustConfirmed(nextHookTrustConfirmed);
+    setSubmitAttempted(false);
 
     setBaselineSnapshot(serializeForm({
       appId: nextAppId,
@@ -924,6 +929,89 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const permissionSettingsUrl = /^cli_[\w-]+$/.test(appId.trim()) ? `https://open.larkoffice.com/app/${encodeURIComponent(appId.trim())}/auth` : undefined;
   const permissionRelatedError = Boolean(formError && /权限|permission|通讯录|邮箱|open[_ ]?id|资源点|visible range/i.test(formError.message));
 
+  const locateFirstInvalidField = useCallback(() => {
+    const focusStep1 = () => {
+      if (!appId.trim()) {
+        setStep(1);
+        focusInvalidField({ fieldId: 'lark-app-id' });
+        return true;
+      }
+      if (authForm.authMode === 'app_secret' && !hasSavedAppSecret(current) && !authForm.appSecret.trim()) {
+        setStep(1);
+        focusInvalidField({ fieldId: 'lark-app-secret' });
+        return true;
+      }
+      if (authForm.authMode === 'client_assertion' && !authReady) {
+        setStep(1);
+        focusInvalidField({ fieldId: 'lark-jwt-credential' });
+        return true;
+      }
+      if (restrictUsers && !allowedUserNames.length) {
+        setStep(1);
+        setAccessOpen(true);
+        focusInvalidField({ fieldId: 'lark-allowed-users-input' });
+        return true;
+      }
+      if (!peerBotsAllowed && !allowedBotNames.length) {
+        setStep(1);
+        setAccessOpen(true);
+        focusInvalidField({ fieldId: 'lark-allowed-bots-input' });
+        return true;
+      }
+      if (!quietReply && !pushIntervalValid) {
+        setStep(1);
+        setDisplayOpen(true);
+        focusInvalidField({ fieldId: 'lark-push-interval' });
+        return true;
+      }
+      if (!quietReply && !traceLimitValid) {
+        setStep(1);
+        setDisplayOpen(true);
+        focusInvalidField({ fieldId: 'lark-trace-limit' });
+        return true;
+      }
+      return false;
+    };
+    const focusStep2 = () => {
+      if (!defaultAgentId) {
+        setStep(2);
+        focusInvalidField({ fieldId: 'lark-default-agent' });
+        return true;
+      }
+      if (step2Errors.length > 0) {
+        setStep(2);
+        setGateAdvOpen(true);
+        focusInvalidField({ fieldId: 'lark-high-risk-pattern' });
+        return true;
+      }
+      return false;
+    };
+    if (step === 1) {
+      if (focusStep1()) return;
+      if (!advancesToAgentStep) focusStep2();
+    } else {
+      if (focusStep2()) return;
+      focusStep1();
+    }
+  }, [
+    step,
+    appId,
+    authForm.authMode,
+    authForm.appSecret,
+    current,
+    authReady,
+    restrictUsers,
+    allowedUserNames.length,
+    peerBotsAllowed,
+    allowedBotNames.length,
+    quietReply,
+    pushIntervalValid,
+    traceLimitValid,
+    advancesToAgentStep,
+    defaultAgentId,
+    step2Errors.length
+  ]);
+
   // 计算跨 Step 阻塞原因与一键跳转修复动作（BUG-05）
   const saveBlocker = useMemo<{ reason: string; actionLabel?: string; onAction?: () => void } | null>(() => {
     if (canSave) return null;
@@ -932,14 +1020,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         const first = step1Errors[0]!;
         return {
           reason: first.message,
-          actionLabel: first.group ? L('展开定位', 'Show field') : undefined,
-          onAction: first.group
-            ? () => {
-                if (first.group === 'access') setAccessOpen(true);
-                if (first.group === 'display') setDisplayOpen(true);
-                if (first.group === 'auth') setAuthDomainOpen(true);
-              }
-            : undefined
+          actionLabel: L('定位填写', 'Go to field'),
+          onAction: locateFirstInvalidField
         };
       }
       if (!advancesToAgentStep && step2Errors.length > 0) {
@@ -947,10 +1029,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         return {
           reason: L(`第 2 步「Agent 与门禁」有 ${step2Errors.length} 项待修正：${first.message}`, `Step 2 has ${step2Errors.length} issue(s): ${first.message}`),
           actionLabel: L('前往第 2 步定位', 'Go to Step 2'),
-          onAction: () => {
-            setStep(2);
-            if (first.openGate) setGateAdvOpen(true);
-          }
+          onAction: locateFirstInvalidField
         };
       }
     } else {
@@ -958,8 +1037,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         const first = step2Errors[0]!;
         return {
           reason: first.message,
-          actionLabel: first.openGate ? L('展开门禁详情', 'Show Gate details') : undefined,
-          onAction: first.openGate ? () => setGateAdvOpen(true) : undefined
+          actionLabel: first.openGate ? L('展开门禁详情', 'Show Gate details') : L('定位填写', 'Go to field'),
+          onAction: locateFirstInvalidField
         };
       }
       if (step1Errors.length > 0) {
@@ -967,12 +1046,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         return {
           reason: L(`第 1 步「飞书与白名单」有 ${step1Errors.length} 项待修正：${first.message}`, `Step 1 has ${step1Errors.length} issue(s): ${first.message}`),
           actionLabel: L('前往第 1 步定位', 'Go to Step 1'),
-          onAction: () => {
-            setStep(1);
-            if (first.group === 'access') setAccessOpen(true);
-            if (first.group === 'display') setDisplayOpen(true);
-            if (first.group === 'auth') setAuthDomainOpen(true);
-          }
+          onAction: locateFirstInvalidField
         };
       }
       if (agentCapabilitiesPending) {
@@ -980,7 +1054,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       }
     }
     return null;
-  }, [canSave, step, step1Errors, step2Errors, advancesToAgentStep, agentCapabilitiesPending, L]);
+  }, [canSave, step, step1Errors, step2Errors, advancesToAgentStep, agentCapabilitiesPending, locateFirstInvalidField, L]);
 
   // Hook 按钮置灰原因（BUG-05）
   const hookDisabledReason = useMemo(() => {
@@ -994,18 +1068,23 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   }, [current, hardGateEnabled, legacyHighRiskNeedsMigration, workspace, highRiskPatternValidation.valid, hookStatus.data, L]);
 
   const handleSaveForGuard = useCallback(async () => {
-    if (!canSave || advancesToAgentStep) return false;
+    if (!canSave || advancesToAgentStep) {
+      setSubmitAttempted(true);
+      locateFirstInvalidField();
+      return false;
+    }
     try {
       await save.mutateAsync();
       return true;
     } catch {
       return false;
     }
-  }, [canSave, advancesToAgentStep, save]);
+  }, [canSave, advancesToAgentStep, save, locateFirstInvalidField]);
 
   const handleDiscard = useCallback(() => {
     hydrateFromBot(current);
     setSavedBanner(undefined);
+    setSubmitAttempted(false);
   }, [hydrateFromBot, current]);
 
   const { confirmBeforeSwitch } = useSettingsDirtyGuard('lark-config', {
@@ -1313,9 +1392,15 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         />
       ) : (
       <form
+        noValidate
         onSubmit={event => {
           event.preventDefault();
-          if (!canSave) return;
+          if (!canSave) {
+            setSubmitAttempted(true);
+            locateFirstInvalidField();
+            return;
+          }
+          setSubmitAttempted(false);
           setSavedBanner(undefined);
           if (advancesToAgentStep) setStep(2);
           else save.mutate();
@@ -1445,29 +1530,42 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                         className="mt-1.5 font-mono text-[16px] sm:text-[12px]"
                       />
                     </label>
-                    <label className="block" data-settings-field="lark-app-id">
-                      <span className="text-[12px] font-medium text-zinc-700">App ID</span>
+                    <label className="block" data-settings-field="lark-app-id" data-validation-field="lark-app-id">
+                      <span className="text-[12px] font-medium text-zinc-700">
+                        App ID
+                        <RequiredMark />
+                      </span>
                       <Input
                         size="large"
+                        aria-required="true"
+                        status={submitAttempted && !appId.trim() ? 'error' : undefined}
                         value={appId}
                         onChange={event => { setAppId(event.target.value); setName(''); }}
                         placeholder="cli_xxx"
                         autoComplete="off"
                         className="mt-1.5 font-mono text-[16px] sm:text-[12px]"
                       />
+                      {submitAttempted && !appId.trim() && (
+                        <InlineFieldError message={L("请填写飞书应用 App ID（如 cli_xxx）", "Enter Lark App ID (e.g., cli_xxx)")} testId="lark-app-id-error"/>
+                      )}
                     </label>
                   </div>
 
                   {authForm.authMode === 'app_secret' ? (
-                    <label className="block" data-settings-field="lark-app-secret">
+                    <label className="block" data-settings-field="lark-app-secret" data-validation-field="lark-app-secret">
                       <span className="flex items-center justify-between gap-2 text-[12px] font-medium text-zinc-700">
-                        <span>App Secret</span>
+                        <span>
+                          App Secret
+                          {!hasSavedAppSecret(current) && <RequiredMark />}
+                        </span>
                         {hasSavedAppSecret(current) && (
                           <SettingsStatusPill tone="ok" size="xs">{L("已保存 · 留空不变", "Saved · blank keeps")}</SettingsStatusPill>
                         )}
                       </span>
                       <Input.Password
                         size="large"
+                        aria-required={!hasSavedAppSecret(current) || undefined}
+                        status={submitAttempted && !hasSavedAppSecret(current) && !authForm.appSecret.trim() ? 'error' : undefined}
                         value={authForm.appSecret}
                         onChange={event => updateAuthForm({ appSecret: event.target.value })}
                         visibilityToggle={{ visible: showSecret, onVisibleChange: setShowSecret }}
@@ -1476,17 +1574,90 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                         autoComplete="new-password"
                         className="mt-1.5 font-mono text-[16px] sm:text-[12px]"
                       />
+                      {submitAttempted && !hasSavedAppSecret(current) && !authForm.appSecret.trim() && (
+                        <InlineFieldError message={L("请填写飞书应用 App Secret", "Enter Lark App Secret")} testId="lark-app-secret-error"/>
+                      )}
                     </label>
                   ) : (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200/80 bg-blue-50/55 px-3 py-2 text-[12px] text-blue-800">
-                      <span>{L("当前使用无密钥 RFC 7523（Client Assertion / JWT）鉴权", "Using keyless RFC 7523 (Client Assertion / JWT) authentication")}</span>
-                      <button
-                        type="button"
-                        onClick={() => setAuthDomainOpen(true)}
-                        className="font-semibold text-accent underline-offset-2 hover:underline"
-                      >
-                        {L("展开配置 JWT 参数", "Edit JWT settings")}
-                      </button>
+                    <div
+                      data-validation-field="lark-jwt-credential"
+                      className="space-y-2.5 rounded-xl border border-blue-200/80 bg-blue-50/45 px-3.5 py-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-blue-900">
+                        <span className="font-medium">{L("无密钥 RFC 7523（Client Assertion / JWT）必填凭据", "Keyless RFC 7523 (Client Assertion / JWT) Required Credential")}</span>
+                        <button
+                          type="button"
+                          onClick={() => setAuthDomainOpen(true)}
+                          className="font-semibold text-accent underline-offset-2 hover:underline"
+                        >
+                          {L("更多 JWT 高级项", "More JWT options")}
+                        </button>
+                      </div>
+                      {authForm.assertionProviderType === 'exec' ? (
+                        <label className="block">
+                          <span className="text-[12px] font-medium text-zinc-700">
+                            {L("可执行命令", "Executable Command")}
+                            <RequiredMark />
+                          </span>
+                          <Input
+                            size="large"
+                            aria-required="true"
+                            status={submitAttempted && !authForm.execCommand.trim() ? 'error' : undefined}
+                            value={authForm.execCommand}
+                            onChange={event => updateAuthForm({ execCommand: event.target.value })}
+                            placeholder="/usr/local/bin/lark-assertion-helper"
+                            autoComplete="off"
+                            className="mt-1.5 font-mono text-[16px] sm:text-[12px]"
+                          />
+                          {submitAttempted && !authForm.execCommand.trim() && (
+                            <InlineFieldError message={L("请填写签发 JWT 断言的可执行命令路径", "Enter executable command path for JWT assertion")} testId="lark-jwt-error"/>
+                          )}
+                        </label>
+                      ) : authForm.privateKeySource === 'pem' ? (
+                        <label className="block">
+                          <span className="flex items-center justify-between gap-2 text-[12px] font-medium text-zinc-700">
+                            <span>
+                              {L("内联 PEM 私钥", "Inline PEM Private Key")}
+                              {!hasSavedPrivateKeyPem(current) && <RequiredMark />}
+                            </span>
+                            {hasSavedPrivateKeyPem(current) && (
+                              <SettingsStatusPill tone="ok" size="xs">{L("已保存 · 留空不变", "Saved · blank keeps")}</SettingsStatusPill>
+                            )}
+                          </span>
+                          <Input.TextArea
+                            rows={3}
+                            aria-required={!hasSavedPrivateKeyPem(current) || undefined}
+                            status={submitAttempted && !hasSavedPrivateKeyPem(current) && !authForm.privateKeyPem.trim() ? 'error' : undefined}
+                            value={authForm.privateKeyPem}
+                            onChange={event => updateAuthForm({ privateKeyPem: event.target.value })}
+                            placeholder={hasSavedPrivateKeyPem(current) ? L("已保存（粘贴新 PEM 可覆盖）", "Saved (paste new PEM to replace)") : "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"}
+                            className="mt-1.5 font-mono text-[16px] sm:text-[12px]"
+                          />
+                          {submitAttempted && !hasSavedPrivateKeyPem(current) && !authForm.privateKeyPem.trim() && (
+                            <InlineFieldError message={L("请粘贴 PEM 私钥内容，或在下方切换为文件路径", "Paste PEM private key or switch to file path below")} testId="lark-jwt-error"/>
+                          )}
+                        </label>
+                      ) : (
+                        <label className="block">
+                          <span className="text-[12px] font-medium text-zinc-700">
+                            {L("PEM 私钥文件路径", "PEM Private Key Path")}
+                            <RequiredMark />
+                          </span>
+                          <Input
+                            size="large"
+                            aria-required="true"
+                            status={submitAttempted && !authForm.privateKeyPath.trim() ? 'error' : undefined}
+                            value={authForm.privateKeyPath}
+                            onChange={event => updateAuthForm({ privateKeyPath: event.target.value })}
+                            placeholder="/path/to/lark-private-key.pem"
+                            autoComplete="off"
+                            className="mt-1.5 font-mono text-[16px] sm:text-[12px]"
+                          />
+                          {submitAttempted && !authForm.privateKeyPath.trim() && (
+                            <InlineFieldError message={L("请填写宿主机 PEM 私钥文件绝对路径", "Enter host PEM private key file path")} testId="lark-jwt-error"/>
+                          )}
+                        </label>
+                      )}
                     </div>
                   )}
 
@@ -1521,9 +1692,9 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                     <SettingRow title={L("可使用机器人的成员", "Allowed Users")} description={L("输入飞书真实姓名；收到消息时再解析为稳定的 open_id，不读取邮箱。", "Enter full Lark names; resolved to stable open_id on arrival without reading emails.")}>
                       <RowSegmented ariaLabel={L("可使用机器人的成员", "Allowed Users")} value={restrictUsers ? 'restricted' : 'all'} onChange={value => setRestrictUsers(value === 'restricted')} options={[{ value: 'all', label: L("所有人", "Everyone") }, { value: 'restricted', label: L("指定成员", "Specific Members") }]}/>
                     </SettingRow>
-                    {restrictUsers && <div className="border-t border-zinc-100 px-4 pb-3.5 pt-3">
+                    {restrictUsers && <div className="border-t border-zinc-100 px-4 pb-3.5 pt-3" data-validation-field="lark-allowed-users-input">
                       {Boolean(current?.allowedEmails.length && !current.allowedUsers.length) && <div className="mb-2 border-l-2 border-amber-400 bg-amber-50 px-2.5 py-2 text-[12px] leading-5 text-amber-800">{L("检测到旧邮箱白名单。请重新填写真实姓名；保存后改用姓名白名单，使用时解析 open_id，停止查询通讯录。", "Legacy email allowlist detected. Re-enter full names to migrate to name-based open_id resolution.")}</div>}
-                      <div><div className="text-[12px] font-medium text-zinc-500">{L("成员真实姓名", "Member full name")}</div><MemberNameTagInput value={allowedUserNames} onChange={setAllowedUserNames} placeholder={L("输入姓名后按 Enter", "Type name and press Enter")}/><p className="mt-1 text-[12px] leading-5 text-zinc-400">{L("支持 Enter、逗号或粘贴多行生成标签。保存时不查询群成员；使用时精确匹配，找不到或重名时拒绝访问。", "Press Enter, comma, or paste lines to add tags. Exact match enforced at runtime.")}</p></div>
+                      <div><div className="text-[12px] font-medium text-zinc-500">{L("成员真实姓名", "Member full name")}<RequiredMark /></div><MemberNameTagInput value={allowedUserNames} onChange={setAllowedUserNames} placeholder={L("输入姓名后按 Enter", "Type name and press Enter")}/>{submitAttempted && !allowedUserNames.length && <InlineFieldError message={L("已限制指定成员，请至少添加 1 位成员姓名", "Add at least 1 allowed member name")}/>}<p className="mt-1 text-[12px] leading-5 text-zinc-400">{L("支持 Enter、逗号或粘贴多行生成标签。保存时不查询群成员；使用时精确匹配，找不到或重名时拒绝访问。", "Press Enter, comma, or paste lines to add tags. Exact match enforced at runtime.")}</p></div>
                     </div>}
                   </div>
 
@@ -1531,8 +1702,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                     <SettingRow title={L("可调用机器人的其他机器人", "Allowed Peer Bots")} description={L("输入机器人名称；收到调用时再在群成员中解析 open_id。", "Enter bot names; resolved in group members when invoked.")}>
                       <RowSegmented ariaLabel={L("可调用机器人的其他机器人", "Allowed Peer Bots")} value={peerBotsAllowed ? 'all' : 'restricted'} onChange={value => setPeerBotsAllowed(value === 'all')} options={[{ value: 'all', label: L("所有机器人", "All Bots") }, { value: 'restricted', label: L("指定机器人", "Specific Bots") }]}/>
                     </SettingRow>
-                    {!peerBotsAllowed && <div className="border-t border-zinc-100 px-4 pb-3.5 pt-3">
-                      <div><div className="text-[12px] font-medium text-zinc-500">{L("机器人名称", "Bot Name")}</div><MemberNameTagInput value={allowedBotNames} onChange={setAllowedBotNames} placeholder={L("输入机器人名称后按 Enter", "Type bot name and press Enter")}/></div>
+                    {!peerBotsAllowed && <div className="border-t border-zinc-100 px-4 pb-3.5 pt-3" data-validation-field="lark-allowed-bots-input">
+                      <div><div className="text-[12px] font-medium text-zinc-500">{L("机器人名称", "Bot Name")}<RequiredMark /></div><MemberNameTagInput value={allowedBotNames} onChange={setAllowedBotNames} placeholder={L("输入机器人名称后按 Enter", "Type bot name and press Enter")}/>{submitAttempted && !allowedBotNames.length && <InlineFieldError message={L("已限制指定互聊机器人，请至少添加 1 个机器人名称", "Add at least 1 allowed peer bot name")}/>}</div>
                     </div>}
                   </div>
 
@@ -1796,9 +1967,11 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                       <SettingRow inline title={L("过程卡片 @ 提及用户", "Mention User on Progress Cards")} description={L("默认关闭：仅在任务完成、失败、中断或需要确认时 @ 用户，避免执行期间反复打扰。", "Off by default: only mentions the user on terminal or confirmation cards.")}>
                         <Switch size="small" aria-label={L("过程卡片 @ 提及用户", "Mention User on Progress Cards")} checked={mentionOnProgressCard} onChange={() => setMentionOnProgressCard(value => !value)}/>
                       </SettingRow>
+                      <div data-validation-field="lark-push-interval" className="scroll-mt-4">
                       <SettingRow title={L("飞书推送间隔", "Push Interval")} description={L("500-20000 ms；心跳消息的最短间隔。", "500–20000 ms; minimum interval between card updates.")}>
-                        <InputNumber<number> size="middle" min={500} max={20000} step={100} value={pushIntervalMs} onChange={value => setPushIntervalMs(value ?? 1000)} suffix="ms" className="!w-full min-[520px]:!w-40 font-mono"/>
+                        <InputNumber<number> size="middle" min={500} max={20000} step={100} status={pushIntervalValid ? undefined : 'error'} value={pushIntervalMs} onChange={value => setPushIntervalMs(value ?? 1000)} suffix="ms" className="!w-full min-[520px]:!w-40 font-mono"/>
                       </SettingRow>
+                      </div>
                       <div data-settings-field="lark-trace-limit" className="scroll-mt-4">
                       <SettingRow title={L("Trace 阶段上限", "Trace Step Limit")} description={L(`默认 ${defaultLarkTraceLimit}；心跳渲染时最多保留最近 N 个执行阶段（1–200 正整数）。`, `Default ${defaultLarkTraceLimit}; keeps the last N steps (integer 1–200).`)}>
                         <div className="flex flex-col items-end gap-1">
@@ -2228,9 +2401,12 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
             <div className="space-y-3.5">
               {/* Step 2 首屏核心 4 项：默认 Agent / 模型与推理强度 / 群聊会话归属 / 执行权限总览 */}
               <SettingsCard padding="none" className="overflow-hidden">
-                <div data-settings-field="lark-default-agent">
-                  <SettingRow title={L("默认 Agent", "Default Agent")} description={defaultAgentLocked ? L("硬门禁已开启，保存关闭后解锁。", "Locked while Hard Gate is active; disable Hard Gate and save to change.") : L("飞书会话默认使用的 Agent。", "Default Agent for Lark sessions.")}>
-                    <div className="w-full min-[520px]:w-64"><AgentSelect size="sm" popupWidth={360} agents={agents} value={defaultAgentId} disabled={defaultAgentLocked} onChange={value => { setDefaultAgentId(value); setDefaultModel(''); setDefaultReasoningEffort(''); setHardGateEnabled(false); setHookTrustConfirmed(false); }}/></div>
+                <div data-settings-field="lark-default-agent" data-validation-field="lark-default-agent">
+                  <SettingRow title={<>{L("默认 Agent", "Default Agent")}<RequiredMark /></>} description={defaultAgentLocked ? L("硬门禁已开启，保存关闭后解锁。", "Locked while Hard Gate is active; disable Hard Gate and save to change.") : L("飞书会话默认使用的 Agent。", "Default Agent for Lark sessions.")}>
+                    <div className="w-full min-[520px]:w-64">
+                      <AgentSelect size="sm" popupWidth={360} agents={agents} value={defaultAgentId} disabled={defaultAgentLocked} onChange={value => { setDefaultAgentId(value); setDefaultModel(''); setDefaultReasoningEffort(''); setHardGateEnabled(false); setHookTrustConfirmed(false); }}/>
+                      {submitAttempted && !defaultAgentId && <InlineFieldError message={L("请先选择默认执行 Agent", "Select a default execution Agent")} testId="lark-default-agent-error"/>}
+                    </div>
                   </SettingRow>
                 </div>
 
@@ -2597,7 +2773,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
             )}
             {step === 2 && <button type="button" onClick={() => setStep(1)} className="ui-press h-11 shrink-0 rounded-xl border border-zinc-200 px-3.5 text-[13.5px] font-medium text-zinc-700 hover:bg-zinc-100 sm:h-auto sm:rounded-md sm:border-transparent sm:px-3 sm:py-1.5 sm:text-xs sm:text-zinc-600">{L("上一步", "Back")}</button>}
             {!embedded && <button type="button" onClick={requestClose} className="ui-press h-11 shrink-0 rounded-xl border border-zinc-200 px-3.5 text-[13.5px] font-medium text-zinc-700 hover:bg-zinc-100 sm:h-auto sm:rounded-md sm:border-transparent sm:px-3 sm:py-1.5 sm:text-xs sm:text-zinc-600">{step === 2 && current && !current.setupComplete ? L("稍后完成", "Finish Later") : L("取消", "Cancel")}</button>}
-            <button type="submit" disabled={!canSave || save.isPending} data-testid="lark-save-submit-btn" className="ui-press h-11 min-w-[96px] flex-1 rounded-xl bg-zinc-900 px-4 text-[14px] font-medium text-white hover:bg-zinc-700 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-35 sm:h-auto sm:min-w-20 sm:flex-none sm:rounded-md sm:px-3 sm:py-1.5 sm:text-xs">{save.isPending ? L("保存中", "Saving") : agentCapabilitiesPending ? L("读取模型中", "Loading models") : advancesToAgentStep ? L("下一步", "Next") : L("保存", "Save")}</button>
+            <button type="submit" disabled={save.isPending || agentCapabilitiesPending} data-testid="lark-save-submit-btn" className="ui-press h-11 min-w-[96px] flex-1 rounded-xl bg-zinc-900 px-4 text-[14px] font-medium text-white hover:bg-zinc-700 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-35 sm:h-auto sm:min-w-20 sm:flex-none sm:rounded-md sm:px-3 sm:py-1.5 sm:text-xs">{save.isPending ? L("保存中", "Saving") : agentCapabilitiesPending ? L("读取模型中", "Loading models") : advancesToAgentStep ? L("下一步", "Next") : L("保存", "Save")}</button>
           </div>
         </div>
         </div>

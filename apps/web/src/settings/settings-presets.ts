@@ -200,12 +200,12 @@ export function getSettingsPresets(locale: Locale = getCurrentLocale()): readonl
       name: L('个人飞书分身（仅发终稿）', 'Personal Lark Avatar (Final Only)'),
       audience: L('个人私聊 / 贴表情派活', 'Personal DM & emoji'),
       summary: L(
-        '独立分身会话 + 锚点记忆 + OK 表情触发自动回发终稿，关闭易混淆的随机已读贴表情回执。',
+        '独立分身会话 + 锚点记忆 + OK 表情触发自动回发终稿，关闭易混淆的已读确认贴表情回执。',
         'Isolated avatar sessions with anchor memory, OK emoji triggers replying back, and duplicate read-receipt emojis off.'
       ),
       highlights: [
         L('OK 表情触发 + 发回飞书', 'OK emoji trigger + reply back'),
-        L('关闭冗余随机表情回执', 'No duplicate emoji receipt'),
+        L('关闭冗余确认表情回执', 'No duplicate emoji receipt'),
         L('独立会话 · 仅发终稿', 'Isolated · Final reply only')
       ]
     },
@@ -443,7 +443,7 @@ export function previewSettingsPreset(
       avatarCfg.contextScope === 'chat' ? L('整群共享', 'Whole chat') : L('锚点记忆', 'Anchor'),
       L('锚点记忆', 'Anchor')
     );
-    pushDiff(diffs, scope, L('随机表情已读回执', 'Random emoji receipt'), fmtBool(Boolean(avatarCfg.emojiReactions), locale), fmtBool(false, locale));
+    pushDiff(diffs, scope, L('已读确认表情回执', 'Arrival ack emoji receipt'), fmtBool(Boolean(avatarCfg.emojiReactions), locale), fmtBool(false, locale));
     pushDiff(diffs, reactionScope, L('表情触发任务', 'Emoji trigger'), fmtBool(Boolean(avatarCfg.reactionTriggerEnabled), locale), fmtBool(true, locale));
     const currentTriggerEmojis = resolveLarkReactionTriggerEmojis(avatarCfg);
     pushDiff(diffs, reactionScope, L('触发目标表情', 'Trigger emoji'), currentTriggerEmojis.join(', ') || 'OK', 'OK');
