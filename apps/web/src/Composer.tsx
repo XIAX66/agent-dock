@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useEventListener } from 'ahooks';
 import { AlertCircle, ArrowUp, BookOpen, Bot, BrainCircuit, Check, ChevronDown, CornerDownLeft, CornerDownRight, Cpu, File, FilePenLine, FileText, Folder, FolderOpen, Gauge, ImageIcon, ListEnd, Paperclip, Plus, Puzzle, RefreshCw, RotateCcw, Search, Settings2, ShieldAlert, Sparkles, Square, Terminal as TerminalIcon, Undo2, X, Zap } from 'lucide-react';
 import { Switch } from 'antd';
-import { ASK_USER_QUESTION_XML_TAG, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, defaultOutputPluginRegistry, isOutputPluginSupportedOnChannel, isValidAgentExtraModelId, localizeOutputPluginDisplay, type OutputPluginCapabilities, type OutputPluginChannel, type OutputPluginRegistry } from '@agent-dock/agent-dock-shared';
+import { ASK_USER_QUESTION_XML_TAG, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, defaultOutputPluginRegistry, isOutputPluginSupportedOnChannel, isValidAgentExtraModelId, localizeOutputPluginDisplay, type OutputPluginCapabilities, type OutputPluginChannel, type OutputPluginRegistry, type SessionOrchestratorMode } from '@agent-dock/agent-dock-shared';
 import { api, type Agent, type AgentModel, type EngineCapabilities, type ExecutionEngineId, type LlmAssistContext, type SessionUsageDetail, type SkillReference, type Task } from './api';
 import { usePaperReadingAllowed } from './paper-reading/paper-access';
 import type { QueuedTask } from './timeline';
@@ -16,6 +16,7 @@ import { HoverTooltip } from './HoverTooltip';
 import { Spinner } from './Loaders';
 import { PluginIcon } from './output-plugins/PluginIcon';
 import { composerKeyAction, createCompositionGuard } from './composer-keyboard';
+import { getSuperagentModeOptions, getSuperagentShortStatus, getSuperagentTooltip, SuperagentPlaceholder } from './composer-superagent';
 import { useComposerEditorMode, useComposerSendShortcut, type ComposerEditorMode } from './composer-prefs';
 import { isMac } from './useShortcuts';
 import { composerSubmitValue, filterAgentModels, filterWorkspaceOptions, isExplicitWorkspacePath, referenceFromUpload, replaceSlashQuery, resolveTopLeftPopoverPlacement, resolveWorkspaceEnterTarget, shouldDismissComposerPanel, slashQuery, uploadSessionFile, workspaceLabel as displayWorkspaceLabel, type ComposerPopoverPlacement, type ComposerReference, type ContextStats, type ModelReadiness } from './composer-utils';
@@ -70,7 +71,7 @@ function pluginSupportsLarkChannel(plugin: ComposerOutputPluginItem): boolean {
 
 type SendMode = 'queue' | 'interrupt';
 type ComposerCommand = { name: string; description: string };
-type ComposerPanel = 'commands' | 'models' | 'reasoning' | 'agent' | 'engine' | 'workspace' | 'systemPrompt' | 'plugins' | undefined;
+type ComposerPanel = 'commands' | 'models' | 'reasoning' | 'agent' | 'engine' | 'superagent' | 'workspace' | 'systemPrompt' | 'plugins' | undefined;
 
 const supportedCommands = new Set(['goal', 'plan', 'fast']);
 const EMPTY_WORKSPACE_OPTIONS: readonly string[] = [];
@@ -448,7 +449,7 @@ export function ComposerModelPanel({
   );
 }
 
-export function Composer({ sessionId, sshHost, state, value, references, quotedText, onClearQuote, aboveSlot, contextSlot, hasContext = false, paperQuote, onClearPaperQuote, sending, sendingMode, sendingLabel, mode, queuedTasks, cancellingTaskId, steeringTaskId, editingTaskId, skills, models, reasoningEfforts, currentModel, currentReasoningEffort, advertisedCommands, builtinCommands = [], modelReadiness, switchingModel, switchingReasoningEffort, pendingModel, pendingReasoningEffort, modelJustSwitched = false, reasoningJustSwitched = false, refreshingModels, editorRef: externalEditorRef, draft, embedded = false, showAgentSelector = false, alwaysShowPhoneChips = false, placeholder, sendLabel: sendLabelOverride, lockedTarget, agents, currentAgentId, onAgentChange, switchingAgent = false, pendingAgentId, agentJustSwitched = false, engine, onEngineChange, herderAvailable = true, engineCapabilities, engineTranscriptSource, allowCustomModel = false, onSaveExtraModel, savingExtraModel = false, workspace, onWorkspaceChange, workspaceSuggestion, workspaceOptions, homeDirectory, directoryPickerAvailable, pickingDirectory, onPickDirectory, onAttachFile, aiContext, systemPrompt, onSystemPromptChange, outputPlugins, outputPluginRegistry = defaultOutputPluginRegistry, outputPluginsScope, outputPluginsScopeName, larkBound = false, switchingOutputPluginId, outputPluginsJustSwitched = false, onSetOutputPlugin, onResetAllOutputPlugins, onOpenOutputPluginsCenter, askUserQuestionEnabled, askUserQuestionOverride, switchingAskUserQuestion = false, askUserQuestionJustSwitched = false, onToggleAskUserQuestion, phoneKeyboardOpen = false, onChange, onReferencesChange, onModeChange, onSubmit, onInterrupt, onCancelQueued, onSteerQueued, onEditQueued, onModelChange, onReasoningEffortChange, onRefreshModels }: {
+export function Composer({ sessionId, sshHost, state, value, references, quotedText, onClearQuote, aboveSlot, contextSlot, hasContext = false, paperQuote, onClearPaperQuote, sending, sendingMode, sendingLabel, mode, queuedTasks, cancellingTaskId, steeringTaskId, editingTaskId, skills, models, reasoningEfforts, currentModel, currentReasoningEffort, advertisedCommands, builtinCommands = [], modelReadiness, switchingModel, switchingReasoningEffort, pendingModel, pendingReasoningEffort, modelJustSwitched = false, reasoningJustSwitched = false, refreshingModels, editorRef: externalEditorRef, draft, embedded = false, showAgentSelector = false, alwaysShowPhoneChips = false, placeholder, sendLabel: sendLabelOverride, lockedTarget, agents, currentAgentId, onAgentChange, switchingAgent = false, pendingAgentId, agentJustSwitched = false, engine, onEngineChange, herderAvailable = true, engineCapabilities, engineTranscriptSource, orchestratorMode, onOrchestratorModeChange, switchingOrchestrator = false, allowCustomModel = false, onSaveExtraModel, savingExtraModel = false, workspace, onWorkspaceChange, workspaceSuggestion, workspaceOptions, homeDirectory, directoryPickerAvailable, pickingDirectory, onPickDirectory, onAttachFile, aiContext, systemPrompt, onSystemPromptChange, outputPlugins, outputPluginRegistry = defaultOutputPluginRegistry, outputPluginsScope, outputPluginsScopeName, larkBound = false, switchingOutputPluginId, outputPluginsJustSwitched = false, onSetOutputPlugin, onResetAllOutputPlugins, onOpenOutputPluginsCenter, askUserQuestionEnabled, askUserQuestionOverride, switchingAskUserQuestion = false, askUserQuestionJustSwitched = false, onToggleAskUserQuestion, phoneKeyboardOpen = false, onChange, onReferencesChange, onModeChange, onSubmit, onInterrupt, onCancelQueued, onSteerQueued, onEditQueued, onModelChange, onReasoningEffortChange, onRefreshModels }: {
   sessionId: string; sshHost?: string; state: string; value: string; references: ComposerReference[]; quotedText?: string; onClearQuote?(): void; /** 多段引用构造器 + @事项胶囊（结构化插槽）。 */ contextSlot?: ReactNode; /** 浮在输入框正上方的轻量入口（如决策收件箱胶囊），不占布局高度。 */ aboveSlot?: ReactNode; /** 结构化插槽里已有内容：允许正文为空直接发送。 */ hasContext?: boolean; paperQuote?: PaperQuotePayload; onClearPaperQuote?(): void; sending: boolean; sendingMode?: SendMode; /** 草稿态提交中的按钮文案（如「创建中…」「上传附件…」「发送中…」）。 */ sendingLabel?: string; mode: SendMode; queuedTasks: QueuedTask[]; cancellingTaskId?: string; steeringTaskId?: string; editingTaskId?: string;
   // 输入框由 CodeMirror 承载（Markdown 实时编辑）；光标位置由编辑器回报，用于 / 命令查询。
   skills: SkillReference[]; models: AgentModel[]; reasoningEfforts: AgentModel[]; currentModel?: string; currentReasoningEffort?: string; context?: ContextStats; sessionUsage?: SessionUsageDetail; liveTps?: LiveStreamTpsResult; advertisedCommands: Array<{ name: string; description: string }>; builtinCommands?: Array<{ name: string; description: string }>; modelReadiness: ModelReadiness; switchingModel: boolean; switchingReasoningEffort: boolean; pendingModel?: string; pendingReasoningEffort?: string; modelJustSwitched?: boolean; reasoningJustSwitched?: boolean; refreshingModels: boolean;
@@ -484,6 +485,11 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
   engineCapabilities?: EngineCapabilities;
   /** Herdr JSONL 旁路读面来源（用于会话输入框右上角锁定引擎徽标与悬停说明）。 */
   engineTranscriptSource?: string;
+  /** 会话级或新会话草稿态 SuperAgent 编排模式（off / on / once）。 */
+  orchestratorMode?: SessionOrchestratorMode;
+  onOrchestratorModeChange?(mode: SessionOrchestratorMode): void;
+  /** 已有会话切换 SuperAgent 模式请求进行中。 */
+  switchingOrchestrator?: boolean;
   /** 允许在模型搜索框直接输入并应用自定义模型 ID（支持 ACPX、Herdr 等全引擎）。 */
   allowCustomModel?: boolean;
   /** 可选：将自定义模型 ID 顺手保存到当前 Agent 的 `extraModels` 列表中。 */
@@ -638,6 +644,7 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
   const popover = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const [pluginsPopoverPlacement, setPluginsPopoverPlacement] = useState<ComposerPopoverPlacement>({ direction: 'up' });
+  const [superagentPopoverPlacement, setSuperagentPopoverPlacement] = useState<ComposerPopoverPlacement>({ direction: 'up' });
   const isMobileViewport = useIsMobileViewport();
   const useMobileSheet = isMobileViewport && Boolean(panel);
   const mobileSheetOverlayStyle = useVisualViewportOverlayStyle(useMobileSheet);
@@ -667,14 +674,23 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
   useEffect(() => { if (panel !== 'models') setModelQuery(''); }, [panel]);
   useEffect(() => { if (panel !== 'workspace') setWsDraft(''); }, [panel]);
   useLayoutEffect(() => {
-    if (panel !== 'plugins') return;
+    if (panel !== 'plugins' && panel !== 'superagent') return;
     const updatePlacement = () => {
       const rect = cardRef.current?.getBoundingClientRect();
       if (!rect) return;
-      setPluginsPopoverPlacement(resolveTopLeftPopoverPlacement({
-        cardTop: rect.top,
-        viewportHeight: window.innerHeight
-      }));
+      if (panel === 'plugins') {
+        setPluginsPopoverPlacement(resolveTopLeftPopoverPlacement({
+          cardTop: rect.top,
+          viewportHeight: window.innerHeight
+        }));
+      } else {
+        setSuperagentPopoverPlacement(resolveTopLeftPopoverPlacement({
+          cardTop: rect.top,
+          viewportHeight: window.innerHeight,
+          minUpSpace: 230,
+          maxCap: 340
+        }));
+      }
     };
     updatePlacement();
     window.addEventListener('resize', updatePlacement);
@@ -1005,11 +1021,18 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
     'Herdr sessions do not support live reasoning switching; start or restart a session to change it'
   );
   const effectiveEngine: ExecutionEngineId = engine ?? 'acpx';
+  const effectiveOrchestratorMode: SessionOrchestratorMode = orchestratorMode ?? 'off';
+  const superagentActive = effectiveOrchestratorMode === 'on' || effectiveOrchestratorMode === 'once';
   const showDraftEngineSelector = Boolean(draft && !lockedTarget && onEngineChange);
   const showSessionEngineBadge = Boolean(!draft && engine);
   const showTopRightEngine = showDraftEngineSelector || showSessionEngineBadge;
+  const showTopRightSuperagent = Boolean(!lockedTarget && onOrchestratorModeChange);
+  const showTopRightGroup = showTopRightEngine || showTopRightSuperagent;
   const showTopLeftPlugins = effectiveOutputPlugins.length > 0;
-  const showTopBar = showTopLeftPlugins || showTopRightEngine;
+  const showTopBar = showTopLeftPlugins || showTopRightGroup;
+  const superagentTooltip = getSuperagentTooltip(L, effectiveOrchestratorMode, Boolean(draft));
+  const superagentOptions = useMemo(() => getSuperagentModeOptions(L, Boolean(draft)), [L, draft]);
+  const superagentStatusShort = getSuperagentShortStatus(L, effectiveOrchestratorMode);
   const hasTopBanner = Boolean(uploadError || quotedText || hasContext || paperQuote || references.length > 0 || uploading.length > 0);
   const isHerdrJsonl = effectiveEngine === 'herder' && (
     engineCapabilities?.effectiveReadMode === 'jsonl-hybrid'
@@ -1155,11 +1178,60 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
       </span>
     </HoverTooltip>
   ) : null;
+  const superagentCornerControl = showTopRightSuperagent ? (
+    <HoverTooltip content={panel === 'superagent' ? undefined : superagentTooltip} side="top" align="end">
+      <button
+        type="button"
+        data-composer-panel-trigger
+        data-testid="composer-superagent-trigger"
+        data-orchestrator-mode={effectiveOrchestratorMode}
+        aria-haspopup="menu"
+        aria-expanded={panel === 'superagent'}
+        aria-busy={switchingOrchestrator || undefined}
+        aria-label={superagentTooltip}
+        disabled={draftSubmitting || switchingOrchestrator}
+        onPointerDown={handleTriggerPointerDown}
+        onClick={() => toggleComposerPanel('superagent')}
+        onKeyDown={event => {
+          if (event.key === 'Escape' && panel === 'superagent') {
+            event.preventDefault();
+            setPanel(undefined);
+          }
+        }}
+        className={`ui-press inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-colors touch-manipulation disabled:cursor-not-allowed disabled:opacity-45 sm:h-6 sm:w-6 ${
+          effectiveOrchestratorMode === 'on'
+            ? (panel === 'superagent'
+                ? 'border-sky-200 bg-sky-100/95 text-sky-800'
+                : 'border-sky-200 bg-sky-50/90 text-sky-700 hover:bg-sky-100/85 hover:text-sky-800')
+            : effectiveOrchestratorMode === 'once'
+              ? (panel === 'superagent'
+                  ? 'border-amber-200 bg-amber-100/95 text-amber-800'
+                  : 'border-amber-200 bg-amber-50/90 text-amber-700 hover:bg-amber-100/85 hover:text-amber-800')
+              : (panel === 'superagent'
+                  ? 'border-zinc-300 bg-zinc-100 text-zinc-900 dark:border-zinc-300 dark:bg-zinc-200/80'
+                  : 'border-zinc-200/85 bg-zinc-50/80 text-zinc-400 hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-700 dark:border-zinc-300/65 dark:bg-zinc-100/75 dark:text-zinc-500 dark:hover:bg-zinc-200/75 dark:hover:text-zinc-900')
+        }`}
+      >
+        {switchingOrchestrator ? (
+          <Spinner size={11} label={L('切换 SuperAgent 模式中', 'Updating SuperAgent mode')} className="text-sky-600 dark:text-sky-400"/>
+        ) : (
+          <Zap
+            size={12}
+            strokeWidth={effectiveOrchestratorMode === 'once' ? 2.25 : 2}
+            className={`shrink-0 ${effectiveOrchestratorMode === 'on' ? 'fill-current' : ''}`}
+          />
+        )}
+      </button>
+    </HoverTooltip>
+  ) : null;
   const isPluginsDown = panel === 'plugins' && pluginsPopoverPlacement.direction === 'down';
+  const isSuperagentDown = panel === 'superagent' && superagentPopoverPlacement.direction === 'down';
   const popoverPlacement = panel === 'plugins'
     ? (isPluginsDown ? 'bottom-start' : 'top-start')
-    : 'top';
-  const anyPanelOpen = Boolean(commandPanel || panel === 'models' || panel === 'reasoning' || panel === 'agent' || panel === 'engine' || panel === 'workspace' || panel === 'systemPrompt' || panel === 'plugins');
+    : panel === 'superagent'
+      ? (isSuperagentDown ? 'bottom-end' : 'top-end')
+      : 'top';
+  const anyPanelOpen = Boolean(commandPanel || panel === 'models' || panel === 'reasoning' || panel === 'agent' || panel === 'engine' || panel === 'superagent' || panel === 'workspace' || panel === 'systemPrompt' || panel === 'plugins');
   const [embeddedPopoverRect, setEmbeddedPopoverRect] = useState<{ left: number; bottom: number; width: number; maxHeight: number }>();
   const useEmbeddedPortalPopover = Boolean(embedded && !isPhoneShell && !useMobileSheet && anyPanelOpen);
   useLayoutEffect(() => {
@@ -1297,6 +1369,89 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
                 <span className={`mt-0.5 block leading-4 text-zinc-500 ${useMobileSheet ? 'text-[12.5px] leading-5' : 'text-[11.5px]'}`}>{L("绕过 ACP 直接驱动 25+ 原生 CLI（含 Trae CLI），支持实时终端直连与多 Agent JSONL 旁路。", "Drives 25+ native CLIs (incl. Trae CLI) directly with live PTY attach and multi-agent JSONL sidecars.")}</span>
               </span>
             </button>
+          </div>
+        </div>
+      )}
+      {panel === 'superagent' && onOrchestratorModeChange && (
+        <div
+          role="menu"
+          data-testid="composer-superagent-popover"
+          data-scope={draft ? 'draft' : 'session'}
+          aria-label={L('SuperAgent 编排模式', 'SuperAgent Orchestration Mode')}
+          className={useMobileSheet ? 'flex min-h-0 flex-1 flex-col' : undefined}
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              setPanel(undefined);
+            }
+          }}
+        >
+          <div className={`flex shrink-0 items-center border-b border-zinc-100 ${useMobileSheet ? 'px-4 py-2.5' : 'px-3 py-2.5'}`}>
+            <Zap
+              size={useMobileSheet ? 15 : 13}
+              className={`mr-2 shrink-0 ${
+                effectiveOrchestratorMode === 'on'
+                  ? 'fill-current text-sky-600 dark:text-sky-400'
+                  : effectiveOrchestratorMode === 'once'
+                    ? 'text-amber-600'
+                    : 'text-zinc-500'
+              }`}
+            />
+            <span className={useMobileSheet ? 'text-[14px] font-semibold text-zinc-900' : 'text-xs font-semibold text-zinc-900'}>
+              {draft ? L('新会话 · SuperAgent 编排', 'New Session · SuperAgent') : L('SuperAgent 编排模式', 'SuperAgent Mode')}
+            </span>
+            <span className={`ml-auto shrink-0 rounded-full border px-1.5 py-px text-[10.5px] font-medium ${
+              effectiveOrchestratorMode === 'on'
+                ? 'border-sky-200 bg-sky-50 text-sky-700'
+                : effectiveOrchestratorMode === 'once'
+                  ? 'border-amber-200 bg-amber-50 text-amber-700'
+                  : 'border-zinc-200 bg-zinc-50 text-zinc-500'
+            }`}>
+              {superagentStatusShort}
+            </span>
+            {sheetCloseButton}
+          </div>
+          <div className={`overflow-y-auto overscroll-contain ${useMobileSheet ? 'min-h-0 flex-1 space-y-1 p-3' : 'space-y-0.5 p-1.5'}`}>
+            {superagentOptions.map(opt => {
+              const selected = effectiveOrchestratorMode === opt.value;
+              const selectedTone = opt.value === 'once'
+                ? 'bg-amber-50/75 text-zinc-900'
+                : opt.value === 'on'
+                  ? 'bg-sky-50/80 text-zinc-900'
+                  : 'bg-zinc-50 text-zinc-900 dark:bg-zinc-100/70';
+              const radioTone = selected
+                ? (opt.value === 'once'
+                    ? 'border-amber-600 bg-amber-600 text-white'
+                    : opt.value === 'on'
+                      ? 'border-sky-600 bg-sky-600 text-white'
+                      : 'border-zinc-700 bg-zinc-700 text-white dark:border-zinc-400 dark:bg-zinc-400')
+                : 'border-zinc-300 bg-white text-transparent';
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selected}
+                  data-testid={`composer-superagent-opt-${opt.value}`}
+                  disabled={switchingOrchestrator}
+                  onClick={() => {
+                    setPanel(undefined);
+                    if (opt.value !== effectiveOrchestratorMode) onOrchestratorModeChange(opt.value);
+                  }}
+                  className={`ui-press flex w-full items-start gap-2.5 text-left transition-colors disabled:opacity-50 ${
+                    useMobileSheet ? 'min-h-[54px] rounded-xl px-3 py-2.5' : 'rounded-lg px-2.5 py-2'
+                  } ${selected ? selectedTone : 'text-zinc-700 hover:bg-zinc-100'}`}
+                >
+                  <span className={`mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full border ${radioTone}`}>
+                    <Check size={10} strokeWidth={3}/>
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className={`block font-medium leading-4 ${useMobileSheet ? 'text-[14px]' : 'text-[12.5px]'}`}>{opt.title}</span>
+                    <span className={`mt-0.5 block leading-4 text-zinc-500 ${useMobileSheet ? 'text-[12.5px] leading-5' : 'text-[11px]'}`}>{opt.desc}</span>
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
@@ -1767,6 +1922,51 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
     )
   }), [L, modelDisplay, reasoningEfforts, refreshingModels, activeReasoningId, onReasoningEffortChange]);
 
+  const buildPhoneSuperagentSheetFrame = useCallback((asPush: boolean) => ({
+    id: 'phone-composer-superagent',
+    title: draft ? L('新会话 · SuperAgent', 'New Session · SuperAgent') : L('SuperAgent 编排模式', 'SuperAgent Mode'),
+    testId: 'mobile-superagent-sheet',
+    content: (
+      <div className="divide-y divide-zinc-200/70">
+        {superagentOptions.map(opt => {
+          const selected = effectiveOrchestratorMode === opt.value;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              role="menuitemradio"
+              aria-checked={selected}
+              data-testid={`mobile-superagent-opt-${opt.value}`}
+              disabled={switchingOrchestrator}
+              onClick={() => {
+                if (opt.value !== effectiveOrchestratorMode) onOrchestratorModeChange?.(opt.value);
+                if (asPush) useMobileSheetStore.getState().popSheet();
+                else useMobileSheetStore.getState().closeSheet();
+              }}
+              className="flex min-h-[56px] w-full items-start gap-3 py-2.5 text-left active:bg-zinc-100 disabled:opacity-50"
+            >
+              <span className={`mt-1 grid h-5 w-5 shrink-0 place-items-center rounded-full border ${
+                selected
+                  ? (opt.value === 'once'
+                      ? 'border-amber-600 bg-amber-600 text-white'
+                      : opt.value === 'on'
+                        ? 'border-sky-600 bg-sky-600 text-white'
+                        : 'border-zinc-700 bg-zinc-700 text-white dark:border-zinc-400 dark:bg-zinc-400')
+                  : 'border-zinc-300 bg-white text-transparent'
+              }`}>
+                <Check size={12} strokeWidth={3}/>
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[15px] font-medium text-zinc-900">{opt.title}</span>
+                <span className="mt-0.5 block text-[12.5px] leading-snug text-zinc-500">{opt.desc}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    )
+  }), [L, draft, superagentOptions, effectiveOrchestratorMode, switchingOrchestrator, onOrchestratorModeChange]);
+
   // 移动端单例 Sheet 打开期间，若异步模型目录/Agent 列表刷新到达则就地更新顶层 Sheet 内容，避免一直停在加载态。
   useEffect(() => {
     if (!isPhoneShell) return;
@@ -1780,8 +1980,10 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
       sheetState.updateTopSheet(buildPhoneModelSheetFrame(asPush));
     } else if (top.id === 'phone-composer-reasoning') {
       sheetState.updateTopSheet(buildPhoneReasoningSheetFrame(asPush));
+    } else if (top.id === 'phone-composer-superagent') {
+      sheetState.updateTopSheet(buildPhoneSuperagentSheetFrame(asPush));
     }
-  }, [isPhoneShell, buildPhoneAgentSheetFrame, buildPhoneModelSheetFrame, buildPhoneReasoningSheetFrame]);
+  }, [isPhoneShell, buildPhoneAgentSheetFrame, buildPhoneModelSheetFrame, buildPhoneReasoningSheetFrame, buildPhoneSuperagentSheetFrame]);
 
   // Phone Shell dedicated 3-segment minimal composer: `[+] [Input] [↑]`, focus-only chip strip,
   // and singleton SheetHost Add Tray with in-sheet Agent / Model / Reasoning / Plugins drill-down (zero nested sheets!).
@@ -1806,6 +2008,13 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
     const openPhoneReasoningPicker = (asPush = false) => {
       dismissEditorKeyboard();
       const frame = buildPhoneReasoningSheetFrame(asPush);
+      if (asPush) useMobileSheetStore.getState().pushSheet(frame);
+      else useMobileSheetStore.getState().openSheet(frame);
+    };
+
+    const openPhoneSuperagentPicker = (asPush = false) => {
+      dismissEditorKeyboard();
+      const frame = buildPhoneSuperagentSheetFrame(asPush);
       if (asPush) useMobileSheetStore.getState().pushSheet(frame);
       else useMobileSheetStore.getState().openSheet(frame);
     };
@@ -1964,6 +2173,13 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
           icon: <span className="font-mono text-[20px] font-semibold">/</span>,
           onTap: () => openPhoneCommandsPicker(true)
         },
+        ...(showTopRightSuperagent ? [{
+          id: 'superagent',
+          label: superagentActive ? `SuperAgent · ${superagentStatusShort}` : 'SuperAgent',
+          icon: <Zap size={22} className={effectiveOrchestratorMode === 'on' ? 'fill-current text-sky-600 dark:text-sky-400' : effectiveOrchestratorMode === 'once' ? 'text-amber-600' : undefined}/>,
+          disabled: draftSubmitting || switchingOrchestrator,
+          onTap: () => openPhoneSuperagentPicker(true)
+        }] : []),
         ...(effectiveOutputPlugins.length > 0 ? [{
           id: 'plugins',
           label: L(`插件 ${enabledPluginCount}`, `Plugins ${enabledPluginCount}`),
@@ -2155,7 +2371,7 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
                   enterInsertsNewline={true}
                   value={value}
                   ariaLabel={L('消息', 'Message')}
-                  placeholder={placeholder ?? L('输入消息…', 'Type a message…')}
+                  placeholder={placeholder ?? (superagentActive ? <SuperagentPlaceholder mode={effectiveOrchestratorMode} draft={Boolean(draft)}/> : L('输入消息…', 'Type a message…'))}
                   onChange={next => onChange(next)}
                   onCaretChange={setBeforeCaret}
                   onContentChange={setEditorHasContent}
@@ -2165,6 +2381,35 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
                   onFiles={files => { for (const file of files) void uploadFile(file); }}
                 />
               </div>
+              {showTopRightSuperagent && (
+                <button
+                  type="button"
+                  data-testid="composer-superagent-trigger"
+                  data-orchestrator-mode={effectiveOrchestratorMode}
+                  aria-haspopup="dialog"
+                  aria-busy={switchingOrchestrator || undefined}
+                  aria-label={superagentTooltip}
+                  disabled={draftSubmitting || switchingOrchestrator}
+                  onClick={() => openPhoneSuperagentPicker(false)}
+                  className={`m-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full border transition-colors touch-manipulation active:scale-95 disabled:opacity-40 ${
+                    effectiveOrchestratorMode === 'on'
+                      ? 'border-sky-200 bg-sky-50/90 text-sky-700'
+                      : effectiveOrchestratorMode === 'once'
+                        ? 'border-amber-200 bg-amber-50/90 text-amber-700'
+                        : 'border-transparent bg-transparent text-zinc-400 active:bg-zinc-100 active:text-zinc-700 dark:text-zinc-500'
+                  }`}
+                >
+                  {switchingOrchestrator ? (
+                    <Spinner size={14} label={L('切换 SuperAgent 模式中', 'Updating SuperAgent mode')} className="text-sky-600 dark:text-sky-400"/>
+                  ) : (
+                    <Zap
+                      size={16}
+                      strokeWidth={effectiveOrchestratorMode === 'once' ? 2.25 : 2}
+                      className={effectiveOrchestratorMode === 'on' ? 'fill-current' : undefined}
+                    />
+                  )}
+                </button>
+              )}
               {interruptingSend ? (
                 <button
                   type="button"
@@ -2331,7 +2576,7 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
             <div
               ref={popover}
               data-placement={popoverPlacement}
-              data-popover-align={panel === 'engine' ? 'end' : 'start'}
+              data-popover-align={panel === 'engine' || panel === 'superagent' ? 'end' : 'start'}
               style={embeddedPopoverRect ? {
                 position: 'fixed',
                 left: `${embeddedPopoverRect.left}px`,
@@ -2349,7 +2594,7 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
         )
       ) : (
         <ExitGate open={anyPanelOpen} ms={150}>
-          <div ref={popover} data-placement={popoverPlacement} data-popover-align={panel === 'engine' ? 'end' : 'start'} style={panel === 'plugins' && pluginsPopoverPlacement.maxHeight ? { maxHeight: `${pluginsPopoverPlacement.maxHeight}px` } : undefined} className={`ui-popover absolute z-20 flex w-full max-w-full flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-[0_18px_55px_rgba(24,24,27,.16)] ${isPluginsDown ? 'top-[2.5rem] sm:top-[2.625rem]' : 'bottom-[calc(100%+8px)]'} ${panel === 'plugins' && !isPluginsDown ? 'ui-popover-up' : ''} ${panel === 'engine' ? 'right-0 sm:right-1 sm:w-[392px]' : panel === 'plugins' ? 'left-0 sm:left-1 sm:w-[min(440px,100%)]' : 'left-0 sm:left-2 sm:w-[min(460px,100%)]'}`}>
+          <div ref={popover} data-placement={popoverPlacement} data-popover-align={panel === 'engine' || panel === 'superagent' ? 'end' : 'start'} style={panel === 'plugins' && pluginsPopoverPlacement.maxHeight ? { maxHeight: `${pluginsPopoverPlacement.maxHeight}px` } : panel === 'superagent' && superagentPopoverPlacement.maxHeight ? { maxHeight: `${superagentPopoverPlacement.maxHeight}px` } : undefined} className={`ui-popover absolute z-20 flex w-full max-w-full flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-[0_18px_55px_rgba(24,24,27,.16)] ${isPluginsDown || isSuperagentDown ? 'top-[2.5rem] sm:top-[2.625rem]' : 'bottom-[calc(100%+8px)]'} ${(panel === 'plugins' && !isPluginsDown) || (panel === 'superagent' && !isSuperagentDown) ? 'ui-popover-up' : ''} ${panel === 'engine' ? 'right-0 sm:right-1 sm:w-[392px]' : panel === 'superagent' ? 'right-0 sm:right-1 sm:w-[316px]' : panel === 'plugins' ? 'left-0 sm:left-1 sm:w-[min(440px,100%)]' : 'left-0 sm:left-2 sm:w-[min(460px,100%)]'}`}>
             {panelContent}
           </div>
         </ExitGate>
@@ -2364,7 +2609,12 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
           className="flex min-w-0 cursor-text items-center justify-between gap-1.5 px-1 pb-1 pt-0.5 sm:pb-0.5"
         >
           {pluginsCornerControl}
-          {engineCornerControl}
+          {showTopRightGroup && (
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              {engineCornerControl}
+              {superagentCornerControl}
+            </div>
+          )}
         </div>
       )}
       {uploadError && <div className={`ui-status-banner-in mx-2.5 mb-1 flex items-center gap-1.5 rounded-lg border border-red-100 bg-red-50 px-2.5 py-1.5 text-[12px] text-red-700 ${showTopBar ? 'mt-1' : ''}`}><AlertCircle size={12} className="shrink-0"/><span className="min-w-0 flex-1 truncate" title={uploadError}>{uploadError}</span><button type="button" onClick={() => setUploadError(undefined)} aria-label={L("关闭上传错误提示", "Dismiss upload error")} className="shrink-0 text-red-400 hover:text-red-700"><X size={11}/></button></div>}
@@ -2430,7 +2680,7 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
       })}</div>}
       {uploading.length > 0 && <div className={`flex items-center gap-1.5 px-2.5 pb-1 text-[12px] text-zinc-500 ${showTopBar ? 'pt-1' : ''}`}><RefreshCw size={11} className="shrink-0 animate-spin text-zinc-400"/><span className="truncate">{L("正在上传", "Uploading")} {uploading.length > 1 ? L(`${uploading.length} 个文件`, `${uploading.length} file(s)`) : uploading[0]}…</span></div>}
       <div className={draftSubmitting ? 'pointer-events-none opacity-75 transition-opacity duration-150' : undefined}>
-        <ComposerEditor ref={node => { editor.current = node; if (externalEditorRef) externalEditorRef.current = node; }} mode={editorMode} hasTopBar={showTopBar && !hasTopBanner} enterInsertsNewline={sendShortcut !== 'enter'} value={value} ariaLabel={L("消息", "Message")} placeholder={paperQuote ? (sendShortcut === 'mod-enter' ? L(`输入你的问题，或直接按 ${modKeyLabel}+Enter 翻译并解释这段内容…`, `Ask a question, or press ${modKeyLabel}+Enter to translate & explain…`) : sendShortcut === 'button-only' ? L("输入你的问题，或直接点击发送按钮翻译并解释这段内容…", "Ask a question, or click Send to translate & explain…") : L("输入你的问题，或直接按 Enter 翻译并解释这段内容…", "Ask a question, or press Enter to translate & explain…")) : (placeholder ?? <><span className="hidden sm:inline">{sendShortcut === 'mod-enter' ? L(`输入消息，${modKeyLabel}+Enter 发送，Enter 换行；/ 选择 Skill 或命令，可粘贴/拖入文件`, `Type a message (${modKeyLabel}+Enter to send, Enter for newline; / for Skills or commands, paste/drop files)`) : sendShortcut === 'button-only' ? L("输入消息，Enter 换行，点击发送按钮发送；/ 选择 Skill 或命令，可粘贴/拖入文件", "Type a message (Enter for newline, click send button to send; / for Skills or commands, paste/drop files)") : L("输入消息，Enter 发送，Shift+Enter 换行；/ 选择 Skill 或命令，可粘贴/拖入文件", "Type a message (Enter to send, Shift+Enter for newline; / for Skills or commands, paste/drop files)")}</span><span className="sm:hidden">{L("输入消息，/ 选择命令", "Type a message, / for commands")}</span></>)} onChange={next => { onChange(next); if (panel !== 'models' && panel !== 'reasoning' && panel !== 'engine' && panel !== 'systemPrompt' && panel !== 'plugins') setPanel(undefined); }} onCaretChange={setBeforeCaret} onContentChange={setEditorHasContent} onKeydown={keyboard} compositionGuard={compositionGuard} onCompositionEnd={() => applyPendingEditorModeSwitch(true)} onFiles={files => { for (const file of files) void uploadFile(file); }}/>
+        <ComposerEditor ref={node => { editor.current = node; if (externalEditorRef) externalEditorRef.current = node; }} mode={editorMode} hasTopBar={showTopBar && !hasTopBanner} enterInsertsNewline={sendShortcut !== 'enter'} value={value} ariaLabel={L("消息", "Message")} placeholder={paperQuote ? (sendShortcut === 'mod-enter' ? L(`输入你的问题，或直接按 ${modKeyLabel}+Enter 翻译并解释这段内容…`, `Ask a question, or press ${modKeyLabel}+Enter to translate & explain…`) : sendShortcut === 'button-only' ? L("输入你的问题，或直接点击发送按钮翻译并解释这段内容…", "Ask a question, or click Send to translate & explain…") : L("输入你的问题，或直接按 Enter 翻译并解释这段内容…", "Ask a question, or press Enter to translate & explain…")) : (placeholder ?? (superagentActive ? <SuperagentPlaceholder mode={effectiveOrchestratorMode} draft={Boolean(draft)}/> : <><span className="hidden sm:inline">{sendShortcut === 'mod-enter' ? L(`输入消息，${modKeyLabel}+Enter 发送，Enter 换行；/ 选择 Skill 或命令，可粘贴/拖入文件`, `Type a message (${modKeyLabel}+Enter to send, Enter for newline; / for Skills or commands, paste/drop files)`) : sendShortcut === 'button-only' ? L("输入消息，Enter 换行，点击发送按钮发送；/ 选择 Skill 或命令，可粘贴/拖入文件", "Type a message (Enter for newline, click send button to send; / for Skills or commands, paste/drop files)") : L("输入消息，Enter 发送，Shift+Enter 换行；/ 选择 Skill 或命令，可粘贴/拖入文件", "Type a message (Enter to send, Shift+Enter for newline; / for Skills or commands, paste/drop files)")}</span><span className="sm:hidden">{L("输入消息，/ 选择命令", "Type a message, / for commands")}</span></>))} onChange={next => { onChange(next); if (panel !== 'models' && panel !== 'reasoning' && panel !== 'engine' && panel !== 'superagent' && panel !== 'systemPrompt' && panel !== 'plugins') setPanel(undefined); }} onCaretChange={setBeforeCaret} onContentChange={setEditorHasContent} onKeydown={keyboard} compositionGuard={compositionGuard} onCompositionEnd={() => applyPendingEditorModeSwitch(true)} onFiles={files => { for (const file of files) void uploadFile(file); }}/>
       </div>
       {aiUndo?.canUndo && <div className="mx-1.5 mb-1 flex items-center justify-end">
         <AiUndoCapsule undoDepth={aiUndo.undoDepth} lastLabel={aiUndo.lastLabel} undoing={aiUndo.undoing} onUndo={aiUndo.undo} onDismiss={aiUndo.clearUndo}/>

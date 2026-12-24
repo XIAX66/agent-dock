@@ -45,6 +45,7 @@ const files = [
   'TerminalPanel.tsx',
   'FileExplorerPanel.tsx',
   'Composer.tsx',
+  'composer-superagent.tsx',
   'PromptTemplates.tsx',
   'AiTextAssist.tsx',
   'AskUserQuestionCard.tsx',
