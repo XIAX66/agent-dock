@@ -235,7 +235,7 @@ vi.mock('./DeferredMount', () => ({
   DeferredSkeleton: () => null
 }));
 
-import { applySyncedBotProfileResult, LarkConfigPanel } from './LarkConfigPanel';
+import { applySyncedBotProfileResult, LarkConfigPanel, resolveLarkDeepLinkStep } from './LarkConfigPanel';
 import { LarkListenerPipelinePanel } from './LarkListenerPipelinePanel';
 import {
   LarkReactionTriggerPanel,
@@ -279,11 +279,17 @@ describe('LarkConfigPanel profile sync UI', () => {
     expect(html).toContain('data-testid="lark-add-bot-btn"');
     expect(html).toContain('data-testid="lark-config-footer"');
     expect(html).not.toContain('data-testid="lark-reaction-footer"');
-    expect(html).toContain('data-settings-disclosure="lark-access-advanced"');
+    // Step 1「连接飞书」仅保留飞书连接、消息卡片同步与 JWT/域名，不再混入工作区、白名单或 SuperAgent
     expect(html).toContain('data-settings-disclosure="lark-display-advanced"');
-    expect(html).toContain('data-settings-disclosure="lark-superagent-advanced"');
     expect(html).toContain('data-settings-disclosure="lark-auth-domain-advanced"');
-    expect(html).toContain('SuperAgent 编排模式与输出可见性');
+    expect(html).not.toContain('data-settings-disclosure="lark-access-advanced"');
+    expect(html).not.toContain('data-settings-disclosure="lark-superagent-advanced"');
+    expect(html).not.toContain('data-settings-field="lark-workspace"');
+    expect(html).not.toContain('data-settings-field="lark-allowed-users"');
+    expect(html).not.toContain('data-settings-field="lark-peer-bots"');
+    // App ID (*) 位于自动识别只读名称之前
+    expect(html.indexOf('data-settings-field="lark-app-id"')).toBeGreaterThan(-1);
+    expect(html.indexOf('data-settings-field="lark-app-id"')).toBeLessThan(html.indexOf('机器人显示名称'));
   });
 
   it('closes BUG-01 & BUG-05: dirty guard, cross-step blocker reason/jump, traceLimit validation, partial save recovery, and Hook tooltip', () => {
@@ -308,9 +314,37 @@ describe('LarkConfigPanel profile sync UI', () => {
     const superagentHit = hits.find(item => item.id === 'lark-bot-superagent');
     expect(superagentHit).toBeDefined();
     expect(superagentHit?.category).toBe('lark');
-    expect(superagentHit?.step).toBe(1);
+    expect(superagentHit?.step).toBe(2);
     expect(superagentHit?.expandAdvancedGroup).toBe('lark-superagent-advanced');
     expect(superagentHit?.fieldAnchor).toBe('lark-superagent-settings');
+
+    // 工作区、成员白名单、互聊机器人白名单、项目绑定均归位至 Step 2；卡片 Web Base URL 归位至 Step 1 展示区
+    const wsHit = searchSettingsItems('机器人工作区').find(item => item.id === 'lark-bot-workspace-hook');
+    expect(wsHit).toBeDefined();
+    expect(wsHit?.step).toBe(2);
+    expect(wsHit?.fieldAnchor).toBe('lark-workspace');
+    expect(wsHit?.expandAdvancedGroup).toBeUndefined();
+
+    const allowlistHit = searchSettingsItems('白名单').find(item => item.id === 'lark-bot-allowlist');
+    expect(allowlistHit).toBeDefined();
+    expect(allowlistHit?.step).toBe(2);
+    expect(allowlistHit?.fieldAnchor).toBe('lark-allowed-users');
+
+    const peerBotHit = searchSettingsItems('peerBotsAllowed').find(item => item.id === 'lark-bot-peer-bots');
+    expect(peerBotHit).toBeDefined();
+    expect(peerBotHit?.step).toBe(2);
+    expect(peerBotHit?.fieldAnchor).toBe('lark-peer-bots');
+
+    const projectBindHit = searchSettingsItems('projectRootDir').find(item => item.id === 'lark-bot-project-bindings');
+    expect(projectBindHit).toBeDefined();
+    expect(projectBindHit?.step).toBe(2);
+    expect(projectBindHit?.expandAdvancedGroup).toBe('lark-workspace-projects-advanced');
+
+    const webUrlHit = searchSettingsItems('webBaseUrl').find(item => item.id === 'lark-bot-web-base-url');
+    expect(webUrlHit).toBeDefined();
+    expect(webUrlHit?.step).toBe(1);
+    expect(webUrlHit?.fieldAnchor).toBe('lark-web-base-url');
+    expect(webUrlHit?.expandAdvancedGroup).toBe('lark-display-advanced');
 
     expect(searchSettingsItems('sessionRoute').some(item => item.id === 'lark-bot-group-session-scope' && item.fieldAnchor === 'lark-session-route')).toBe(true);
     expect(searchSettingsItems('reactionConfirmation').some(item => item.id === 'lark-bot-reaction-confirmation' && item.expandAdvancedGroup === 'lark-display-advanced')).toBe(true);
@@ -799,5 +833,101 @@ describe('LarkConfigPanel profile sync UI', () => {
     const panelSource = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'LarkConfigPanel.tsx'), 'utf8');
     expect(panelSource).toContain('initialAppId={reactionTargetAppId}');
     expect(panelSource).not.toContain('initialAppId={reactionTargetAppId ?? selectedAppId}');
+  });
+
+  it('places Workspace, Access Allowlists, Project Bindings, and SuperAgent in Step 2 (Agent & Safety) and Web Base URL in Step 1 Display, with synced deep links and validation', () => {
+    vi.stubGlobal('document', { body: {} });
+    const queryClient = new QueryClient();
+    const renderWithDeepLink = (
+      locale: 'zh-CN' | 'en-US',
+      deepLink: { category: 'lark'; step?: 1 | 2; fieldAnchor?: string; expandAdvancedGroup?: string; nonce: number }
+    ) =>
+      renderToStaticMarkup(
+        <QueryClientProvider client={queryClient}>
+          <I18nProvider locale={locale}>
+            <TooltipProvider>
+              <SettingsDeepLinkProvider activeCategory="lark" deepLink={deepLink} navigateDeep={() => undefined}>
+                <LarkConfigPanel agents={agents} onClose={() => undefined} embedded/>
+              </SettingsDeepLinkProvider>
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>
+      );
+
+    // Step 2: Workspace + Agent/Model + Safety Allowlists + Project Bindings + SuperAgent
+    const zhStep2 = renderWithDeepLink('zh-CN', { category: 'lark', step: 2, fieldAnchor: 'lark-workspace', nonce: 11 });
+    expect(zhStep2).toContain('data-settings-field="lark-ai-execution"');
+    expect(zhStep2).toContain('data-settings-field="lark-default-agent"');
+    expect(zhStep2).toContain('data-settings-field="lark-workspace"');
+    expect(zhStep2).toContain('data-settings-field="lark-safety-section"');
+    expect(zhStep2).toContain('data-settings-field="lark-allowed-users"');
+    expect(zhStep2).toContain('data-settings-field="lark-peer-bots"');
+    expect(zhStep2).toContain('data-settings-field="lark-gate-config"');
+    expect(zhStep2).toContain('data-settings-disclosure="lark-workspace-projects-advanced"');
+    expect(zhStep2).toContain('data-settings-disclosure="lark-superagent-advanced"');
+    expect(zhStep2).toContain('data-settings-disclosure="lark-agent-advanced"');
+    expect(zhStep2).toContain('data-settings-disclosure="lark-gate-advanced"');
+    expect(zhStep2).not.toContain('data-settings-field="lark-app-id"');
+    expect(zhStep2).not.toContain('data-settings-field="lark-web-base-url"');
+    // Ordering inside Step 2: Agent -> Model -> Workspace -> Session Route -> Safety Allowlists -> Gate
+    expect(zhStep2.indexOf('data-settings-field="lark-default-agent"')).toBeLessThan(zhStep2.indexOf('data-settings-field="lark-workspace"'));
+    expect(zhStep2.indexOf('data-settings-field="lark-workspace"')).toBeLessThan(zhStep2.indexOf('data-settings-field="lark-session-route"'));
+    expect(zhStep2.indexOf('data-settings-field="lark-session-route"')).toBeLessThan(zhStep2.indexOf('data-settings-field="lark-allowed-users"'));
+    expect(zhStep2.indexOf('data-settings-field="lark-allowed-users"')).toBeLessThan(zhStep2.indexOf('data-settings-field="lark-gate-config"'));
+
+    // English Step 2 must have zero CJK leaks (excluding mock Chinese bot names in switcher/pipeline)
+    const enStep2 = renderWithDeepLink('en-US', {
+      category: 'lark',
+      step: 2,
+      expandAdvancedGroup: 'lark-superagent-advanced',
+      fieldAnchor: 'lark-superagent-settings',
+      nonce: 12
+    });
+    expect(enStep2).toContain('AI Execution &amp; Session Routing');
+    expect(enStep2).toContain('Default Workspace');
+    expect(enStep2).toContain('Safety &amp; Access Control');
+    expect(enStep2).toContain('Allowed Users');
+    expect(enStep2).toContain('Allowed Peer Bots');
+    expect(enStep2).toContain('SuperAgent Orchestration &amp; Output Visibility');
+    expect(enStep2).not.toContain('<select');
+    const cleanedEnStep2 = enStep2
+      .replaceAll('小助手旧名', '')
+      .replaceAll('研发助手', '')
+      .replaceAll('小A同学', '');
+    expect(/[\u4e00-\u9fff]/.test(cleanedEnStep2), `Step 2 en-US leaked CJK`).toBe(false);
+
+    // Step 1 Display disclosure contains Web Base URL
+    const zhStep1Display = renderWithDeepLink('zh-CN', {
+      category: 'lark',
+      step: 1,
+      expandAdvancedGroup: 'lark-display-advanced',
+      fieldAnchor: 'lark-web-base-url',
+      nonce: 13
+    });
+    expect(zhStep1Display).toContain('data-settings-field="lark-web-base-url"');
+    expect(zhStep1Display).not.toContain('data-settings-field="lark-workspace"');
+    expect(zhStep1Display).not.toContain('data-settings-field="lark-allowed-users"');
+
+    // Deep-link step resolution prioritizes new Step 2 ownership even over legacy step=1 links
+    expect(resolveLarkDeepLinkStep({ category: 'lark', step: 1, fieldAnchor: 'lark-workspace' })).toBe(2);
+    expect(resolveLarkDeepLinkStep({ category: 'lark', step: 1, fieldAnchor: 'lark-allowed-users' })).toBe(2);
+    expect(resolveLarkDeepLinkStep({ category: 'lark', step: 1, fieldAnchor: 'lark-peer-bots' })).toBe(2);
+    expect(resolveLarkDeepLinkStep({ category: 'lark', step: 1, fieldAnchor: 'lark-superagent-settings' })).toBe(2);
+    expect(resolveLarkDeepLinkStep({ category: 'lark', step: 1, expandAdvancedGroup: 'lark-access-advanced' })).toBe(2);
+    expect(resolveLarkDeepLinkStep({ category: 'lark', fieldAnchor: 'lark-pre-inject-prompt' })).toBe(2);
+    expect(resolveLarkDeepLinkStep({ category: 'lark', fieldAnchor: 'lark-gate-config' })).toBe(2);
+    expect(resolveLarkDeepLinkStep({ category: 'lark', fieldAnchor: 'lark-web-base-url' })).toBe(1);
+    expect(resolveLarkDeepLinkStep({ category: 'lark', expandAdvancedGroup: 'lark-display-advanced' })).toBe(1);
+
+    // Cross-step validation & Hook missing-workspace focus stay synced with Step 2 ownership
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'LarkConfigPanel.tsx'), 'utf8');
+    const step1ErrBlock = src.slice(src.indexOf('const step1Errors ='), src.indexOf('const step2Errors ='));
+    const step2ErrBlock = src.slice(src.indexOf('const step2Errors ='), src.indexOf('const larkStageValid ='));
+    expect(step1ErrBlock).not.toContain('restrictUsers');
+    expect(step1ErrBlock).not.toContain('peerBotsAllowed');
+    expect(step2ErrBlock).toContain('restrictUsers && !allowedUserNames.length');
+    expect(step2ErrBlock).toContain('!peerBotsAllowed && !allowedBotNames.length');
+    expect(src).toContain("onClick={() => focusInvalidField({ fieldId: 'lark-workspace' })}");
+    expect(src).not.toContain('setStep(1); setAccessOpen(true);');
   });
 });

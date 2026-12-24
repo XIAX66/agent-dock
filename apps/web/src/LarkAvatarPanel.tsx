@@ -1694,7 +1694,7 @@ export function LarkAvatarPanel() {
                       {L('分身基础设置', 'Basic Avatar Settings')}
                     </h3>
                     <p className="mt-0.5 text-[11.5px] leading-4 text-zinc-500">
-                      {L('仅管理账号连接、收消息范围、已读回执与消息留存；Agent、模型与回复方式均在下方各唤醒规则中独立配置。', 'Account connection, listening scope, read-receipts, and message retention. Agent, model, and reply settings live per wake rule below.')}
+                      {L('管理账号连接、监听范围与已读确认表情；Agent、模型、工作区与回复策略紧随其后按唤醒规则独立配置。', 'Account connection, listening scope, and read-receipt emoji. Agent, model, workspace, and reply rules follow directly below.')}
                     </p>
                   </div>
                 </div>
@@ -1807,176 +1807,10 @@ export function LarkAvatarPanel() {
                     </div>
                   )}
                 </SettingsCard>
-
-                {/* 基础 #4：表情触发已归位至「飞书机器人 › 表情触发」只读跳转 */}
-                <SettingsCard variant="subtle" padding="sm" data-testid="avatar-reaction-moved-card">
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex shrink-0 items-center justify-center text-accent" aria-hidden="true">
-                          <Sparkles size={15}/>
-                        </span>
-                        <h4 className="text-[13px] font-semibold text-zinc-900">
-                          {L("表情触发任务已归位至「飞书机器人」", "Emoji Trigger Moved to Lark Bots")}
-                        </h4>
-                        <SettingsStatusPill tone={savedReactionEnabled ? 'ok' : 'neutral'} dot={savedReactionEnabled} size="xs">
-                          {savedReactionEnabled
-                            ? L(`已开启${savedReactionEmoji ? ` · ${savedReactionEmoji}` : ''}`, `Enabled${savedReactionEmoji ? ` · ${savedReactionEmoji}` : ''}`)
-                            : L("未开启", "Off")}
-                        </SettingsStatusPill>
-                      </div>
-                      <p className="mt-1 text-[11.5px] leading-5 text-zinc-500">
-                        {L(
-                          "表情触发已改为每个飞书机器人独立配置（并支持在飞书内发 /reaction 快捷调整），监听链路与事件诊断也拆分为独立面板。",
-                          "Emoji Trigger is now configured per Lark Bot (also editable inside Lark via /reaction), with a dedicated Listener Pipeline panel."
-                        )}
-                      </p>
-                      {savedReactionEnabled && (
-                        <p className="mt-1 text-[11px] text-zinc-400">
-                          {savedReactionBoundNames.length > 0
-                            ? L(`已开启机器人：${savedReactionBoundNames.join(' / ')}`, `Active bot(s): ${savedReactionBoundNames.join(' / ')}`)
-                            : L("已开启（按机器人独立生效）", "Enabled (per-bot rules)")}
-                        </p>
-                      )}
-                    </div>
-                    {inSettingsCenter && (
-                      <button
-                        type="button"
-                        data-testid="avatar-jump-lark-reaction-btn"
-                        onClick={() => navigateDeep({ category: 'lark', subTab: 'reaction-trigger', fieldAnchor: 'reaction-trigger-enabled' })}
-                        className="ui-press inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border border-zinc-200 bg-white px-3.5 text-[12.5px] font-medium text-zinc-800 shadow-[0_1px_1px_rgba(24,24,27,.04)] transition-colors hover:bg-zinc-50 hover:text-zinc-950 sm:min-h-0 sm:h-8 sm:rounded-lg sm:px-3 sm:text-[12px]"
-                      >
-                        <span>{L("去飞书机器人配置", "Open in Lark Bots")}</span>
-                        <ChevronRight size={13}/>
-                      </button>
-                    )}
-                  </div>
-                </SettingsCard>
-
-                {/* 基础 #5：消息记录留存与清理（折叠区） */}
-                <SettingsDisclosureSection
-                  groupId="avatar-runtime-advanced"
-                  fieldId="avatar-inbox-retention"
-                  icon={Database}
-                  title={L('消息记录保留与清理', 'Message Retention & Cleanup')}
-                  description={L('设置本地展示消息留存上限与清理提醒阈值；清理仅删展示记录，不会重复触发已处理消息。', 'Configure local message display retention limits and cleanup warning thresholds.')}
-                  open={retentionAdvOpen}
-                  onOpenChange={setRetentionAdvOpen}
-                  customizedCount={retentionAdvCustomized}
-                  summaryChips={[
-                    L(`当前 ${currentInboxCount} 条`, `Current ${currentInboxCount}`),
-                    L(`保留 ${formatRetentionSummary(savedInboxMaxItems, locale)}`, `Keep ${formatRetentionSummary(savedInboxMaxItems, locale)}`)
-                  ]}
-                >
-                  <div ref={retentionSectionRef} data-testid="lark-avatar-retention-section" className="space-y-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-full bg-zinc-200/70 px-2 py-0.5 text-[10px] text-zinc-600">{L(`当前 ${currentInboxCount} 条`, `Current ${currentInboxCount}`)}</span>
-                      {savedCleanupWarnThreshold > 0 && currentInboxCount > savedCleanupWarnThreshold && (
-                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">{L("已超提醒阈值", "Over threshold")}</span>
-                      )}
-                    </div>
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <label className="flex flex-col" data-validation-field="avatar-inbox-max-items">
-                        <span className={field}>{L("记录保留上限（条，0 表示不限制）", "Retention Limit (0 = unlimited)")}</span>
-                        <input
-                          data-testid="inbox-max-items-input"
-                          aria-invalid={!parsedInboxMaxItems.ok}
-                          className={`${input} tabular-nums ${!parsedInboxMaxItems.ok ? 'border-red-400 focus:border-red-500 ring-2 ring-red-500/15' : ''}`}
-                          type="number"
-                          inputMode="numeric"
-                          min={0}
-                          max={MAX_CONFIGURABLE_INBOX_ITEMS}
-                          step={1}
-                          value={inboxMaxItemsInput}
-                          onChange={event => setInboxMaxItemsInput(event.target.value)}
-                        />
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                          {([['60', L("60 条", "60")], ['200', L("200 条", "200")], ['500', L("500 条", "500")], ['0', L("不限制 (0)", "Unlimited (0)")]] as const).map(([val, label]) => (
-                            <button
-                              key={val}
-                              type="button"
-                              onClick={() => setInboxMaxItemsInput(val)}
-                              className={`inline-flex h-10 items-center rounded-lg px-3 text-[12px] font-medium transition-colors sm:h-6 sm:rounded-md sm:px-2 sm:text-[11px] ${inboxMaxItemsInput.trim() === val ? 'bg-zinc-900 text-white' : 'bg-white text-zinc-600 ring-1 ring-zinc-200 hover:bg-zinc-100 hover:text-zinc-900'}`}
-                            >
-                              {label}
-                            </button>
-                          ))}
-                        </div>
-                        {!parsedInboxMaxItems.ok
-                          ? <InlineFieldError message={parsedInboxMaxItems.error} testId="inbox-max-items-error"/>
-                          : <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{L("推荐 60 条；设为 0 表示不限制。调小非零上限保存后会立即裁剪超出的最旧记录。", "Recommended 60; set to 0 for unlimited. Lowering trims oldest records on save.")}</p>}
-                      </label>
-                      <label className="flex flex-col" data-validation-field="avatar-inbox-cleanup-threshold">
-                        <span className={field}>{L("超过多少条时打开提醒清理", "Warn to Clean Up Above")}</span>
-                        <input
-                          ref={thresholdInputRef}
-                          data-testid="inbox-cleanup-threshold-input"
-                          aria-invalid={!parsedCleanupThreshold.ok}
-                          className={`${input} tabular-nums ${!parsedCleanupThreshold.ok ? 'border-red-400 focus:border-red-500 ring-2 ring-red-500/15' : ''}`}
-                          type="number"
-                          inputMode="numeric"
-                          min={0}
-                          max={MAX_CONFIGURABLE_INBOX_ITEMS}
-                          step={1}
-                          value={inboxCleanupWarnThresholdInput}
-                          onChange={event => setInboxCleanupWarnThresholdInput(event.target.value)}
-                        />
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                          {([['100', L("100 条", "100")], ['200', L("200 条", "200")], ['500', L("500 条", "500")], ['0', L("关闭提醒 (0)", "Off (0)")]] as const).map(([val, label]) => (
-                            <button
-                              key={val}
-                              type="button"
-                              onClick={() => setInboxCleanupWarnThresholdInput(val)}
-                              className={`inline-flex h-10 items-center rounded-lg px-3 text-[12px] font-medium transition-colors sm:h-6 sm:rounded-md sm:px-2 sm:text-[11px] ${inboxCleanupWarnThresholdInput.trim() === val ? 'bg-zinc-900 text-white' : 'bg-white text-zinc-600 ring-1 ring-zinc-200 hover:bg-zinc-100 hover:text-zinc-900'}`}
-                            >
-                              {label}
-                            </button>
-                          ))}
-                        </div>
-                        {!parsedCleanupThreshold.ok
-                          ? <InlineFieldError message={parsedCleanupThreshold.error} testId="inbox-cleanup-threshold-error"/>
-                          : <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{L("推荐 200 条；设为 0 关闭打开面板时的清理提醒。", "Recommended 200; set to 0 to disable cleanup warning.")}</p>}
-                      </label>
-                    </div>
-                    <div className="rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5">
-                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                        <p className="text-[11.5px] font-medium text-zinc-700">
-                          {L(`当前本地共 ${currentInboxCount} 条记录 · ${formatRetentionSummary(savedInboxMaxItems, locale)}`, `Stored locally: ${currentInboxCount} messages · ${formatRetentionSummary(savedInboxMaxItems, locale)}`)}
-                        </p>
-                        {!settingsCleanupConfirm ? (
-                          <div className="flex shrink-0 flex-wrap items-center gap-2">
-                            {quickKeepLatest > 0 && (
-                              <Button size="small" disabled={cleanupInbox.isPending} onClick={() => setSettingsCleanupConfirm({ keepLatest: quickKeepLatest })}>
-                                {L(`保留最近 ${quickKeepLatest} 条`, `Keep latest ${quickKeepLatest}`)}
-                              </Button>
-                            )}
-                            <Button size="small" danger icon={<Trash2 size={12}/>} disabled={currentInboxCount === 0 || cleanupInbox.isPending} onClick={() => setSettingsCleanupConfirm({ keepLatest: 0 })}>
-                              {L("清空消息记录", "Clear History")}
-                            </Button>
-                          </div>
-                        ) : (
-                          <div className="flex shrink-0 flex-wrap items-center gap-2">
-                            <span className="text-[11px] font-medium text-amber-800">
-                              {settingsCleanupConfirm.keepLatest === 0
-                                ? L(`确认清空全部 ${currentInboxCount} 条？`, `Clear all ${currentInboxCount} messages?`)
-                                : L(`确认删除更早的 ${Math.max(0, currentInboxCount - settingsCleanupConfirm.keepLatest)} 条？`, `Delete ${Math.max(0, currentInboxCount - settingsCleanupConfirm.keepLatest)} older message(s)?`)}
-                            </span>
-                            <Button size="small" type="primary" danger={settingsCleanupConfirm.keepLatest === 0} loading={cleanupInbox.isPending} onClick={() => cleanupInbox.mutate(settingsCleanupConfirm.keepLatest)} className={settingsCleanupConfirm.keepLatest === 0 ? '' : '!rounded-lg !bg-zinc-900'}>
-                              {L("确认清理", "Confirm Clean")}
-                            </Button>
-                            <Button size="small" disabled={cleanupInbox.isPending} onClick={() => setSettingsCleanupConfirm(null)}>
-                              {L("取消", "Cancel")}
-                            </Button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </SettingsDisclosureSection>
               </section>
 
               {/* =================================================================
-                  区块 2：唤醒规则配置（动态可自由增删 Tab，无「通用 / 默认」继承层）
+                  区块 2：唤醒规则配置（核心 AI 执行与回复策略，动态可自由增删 Tab）
                  ================================================================= */}
               <section
                 className="space-y-3.5 pt-1"
@@ -2284,6 +2118,186 @@ export function LarkAvatarPanel() {
                     />
                   </div>
                 )}
+              </section>
+
+              {/* =================================================================
+                  区块 3：维护、记录留存与相关入口（低频运维与跨页导航收口在底部）
+                 ================================================================= */}
+              <section className="space-y-3 pt-1" data-testid="avatar-maintenance-section">
+                <div className="px-0.5">
+                  <h3 className="text-[13px] font-semibold tracking-[-.01em] text-zinc-900">
+                    {L('维护与相关入口', 'Maintenance & Related Entries')}
+                  </h3>
+                  <p className="mt-0.5 text-[11.5px] leading-4 text-zinc-500">
+                    {L('管理本地消息记录留存与清理，或前往「飞书机器人」配置表情触发任务。', 'Manage local message retention cleanup, or open Lark Bots for Emoji Trigger rules.')}
+                  </p>
+                </div>
+
+                {/* 消息记录留存与清理（折叠区） */}
+                <SettingsDisclosureSection
+                  groupId="avatar-runtime-advanced"
+                  fieldId="avatar-inbox-retention"
+                  icon={Database}
+                  title={L('消息记录保留与清理', 'Message Retention & Cleanup')}
+                  description={L('设置本地展示消息留存上限与清理提醒阈值；清理仅删展示记录，不会重复触发已处理消息。', 'Configure local message display retention limits and cleanup warning thresholds.')}
+                  open={retentionAdvOpen}
+                  onOpenChange={setRetentionAdvOpen}
+                  customizedCount={retentionAdvCustomized}
+                  summaryChips={[
+                    L(`当前 ${currentInboxCount} 条`, `Current ${currentInboxCount}`),
+                    L(`保留 ${formatRetentionSummary(savedInboxMaxItems, locale)}`, `Keep ${formatRetentionSummary(savedInboxMaxItems, locale)}`)
+                  ]}
+                >
+                  <div ref={retentionSectionRef} data-testid="lark-avatar-retention-section" className="space-y-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-full bg-zinc-200/70 px-2 py-0.5 text-[10px] text-zinc-600">{L(`当前 ${currentInboxCount} 条`, `Current ${currentInboxCount}`)}</span>
+                      {savedCleanupWarnThreshold > 0 && currentInboxCount > savedCleanupWarnThreshold && (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">{L("已超提醒阈值", "Over threshold")}</span>
+                      )}
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <label className="flex flex-col" data-validation-field="avatar-inbox-max-items">
+                        <span className={field}>{L("记录保留上限（条，0 表示不限制）", "Retention Limit (0 = unlimited)")}</span>
+                        <input
+                          data-testid="inbox-max-items-input"
+                          aria-invalid={!parsedInboxMaxItems.ok}
+                          className={`${input} tabular-nums ${!parsedInboxMaxItems.ok ? 'border-red-400 focus:border-red-500 ring-2 ring-red-500/15' : ''}`}
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          max={MAX_CONFIGURABLE_INBOX_ITEMS}
+                          step={1}
+                          value={inboxMaxItemsInput}
+                          onChange={event => setInboxMaxItemsInput(event.target.value)}
+                        />
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {([['60', L("60 条", "60")], ['200', L("200 条", "200")], ['500', L("500 条", "500")], ['0', L("不限制 (0)", "Unlimited (0)")]] as const).map(([val, label]) => (
+                            <button
+                              key={val}
+                              type="button"
+                              onClick={() => setInboxMaxItemsInput(val)}
+                              className={`inline-flex h-10 items-center rounded-lg px-3 text-[12px] font-medium transition-colors sm:h-6 sm:rounded-md sm:px-2 sm:text-[11px] ${inboxMaxItemsInput.trim() === val ? 'bg-zinc-900 text-white' : 'bg-white text-zinc-600 ring-1 ring-zinc-200 hover:bg-zinc-100 hover:text-zinc-900'}`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                        {!parsedInboxMaxItems.ok
+                          ? <InlineFieldError message={parsedInboxMaxItems.error} testId="inbox-max-items-error"/>
+                          : <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{L("推荐 60 条；设为 0 表示不限制。调小非零上限保存后会立即裁剪超出的最旧记录。", "Recommended 60; set to 0 for unlimited. Lowering trims oldest records on save.")}</p>}
+                      </label>
+                      <label className="flex flex-col" data-validation-field="avatar-inbox-cleanup-threshold">
+                        <span className={field}>{L("超过多少条时打开提醒清理", "Warn to Clean Up Above")}</span>
+                        <input
+                          ref={thresholdInputRef}
+                          data-testid="inbox-cleanup-threshold-input"
+                          aria-invalid={!parsedCleanupThreshold.ok}
+                          className={`${input} tabular-nums ${!parsedCleanupThreshold.ok ? 'border-red-400 focus:border-red-500 ring-2 ring-red-500/15' : ''}`}
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          max={MAX_CONFIGURABLE_INBOX_ITEMS}
+                          step={1}
+                          value={inboxCleanupWarnThresholdInput}
+                          onChange={event => setInboxCleanupWarnThresholdInput(event.target.value)}
+                        />
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {([['100', L("100 条", "100")], ['200', L("200 条", "200")], ['500', L("500 条", "500")], ['0', L("关闭提醒 (0)", "Off (0)")]] as const).map(([val, label]) => (
+                            <button
+                              key={val}
+                              type="button"
+                              onClick={() => setInboxCleanupWarnThresholdInput(val)}
+                              className={`inline-flex h-10 items-center rounded-lg px-3 text-[12px] font-medium transition-colors sm:h-6 sm:rounded-md sm:px-2 sm:text-[11px] ${inboxCleanupWarnThresholdInput.trim() === val ? 'bg-zinc-900 text-white' : 'bg-white text-zinc-600 ring-1 ring-zinc-200 hover:bg-zinc-100 hover:text-zinc-900'}`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                        {!parsedCleanupThreshold.ok
+                          ? <InlineFieldError message={parsedCleanupThreshold.error} testId="inbox-cleanup-threshold-error"/>
+                          : <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{L("推荐 200 条；设为 0 关闭打开面板时的清理提醒。", "Recommended 200; set to 0 to disable cleanup warning.")}</p>}
+                      </label>
+                    </div>
+                    <div className="rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5">
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                        <p className="text-[11.5px] font-medium text-zinc-700">
+                          {L(`当前本地共 ${currentInboxCount} 条记录 · ${formatRetentionSummary(savedInboxMaxItems, locale)}`, `Stored locally: ${currentInboxCount} messages · ${formatRetentionSummary(savedInboxMaxItems, locale)}`)}
+                        </p>
+                        {!settingsCleanupConfirm ? (
+                          <div className="flex shrink-0 flex-wrap items-center gap-2">
+                            {quickKeepLatest > 0 && (
+                              <Button size="small" disabled={cleanupInbox.isPending} onClick={() => setSettingsCleanupConfirm({ keepLatest: quickKeepLatest })}>
+                                {L(`保留最近 ${quickKeepLatest} 条`, `Keep latest ${quickKeepLatest}`)}
+                              </Button>
+                            )}
+                            <Button size="small" danger icon={<Trash2 size={12}/>} disabled={currentInboxCount === 0 || cleanupInbox.isPending} onClick={() => setSettingsCleanupConfirm({ keepLatest: 0 })}>
+                              {L("清空消息记录", "Clear History")}
+                            </Button>
+                          </div>
+                        ) : (
+                          <div className="flex shrink-0 flex-wrap items-center gap-2">
+                            <span className="text-[11px] font-medium text-amber-800">
+                              {settingsCleanupConfirm.keepLatest === 0
+                                ? L(`确认清空全部 ${currentInboxCount} 条？`, `Clear all ${currentInboxCount} messages?`)
+                                : L(`确认删除更早的 ${Math.max(0, currentInboxCount - settingsCleanupConfirm.keepLatest)} 条？`, `Delete ${Math.max(0, currentInboxCount - settingsCleanupConfirm.keepLatest)} older message(s)?`)}
+                            </span>
+                            <Button size="small" type="primary" danger={settingsCleanupConfirm.keepLatest === 0} loading={cleanupInbox.isPending} onClick={() => cleanupInbox.mutate(settingsCleanupConfirm.keepLatest)} className={settingsCleanupConfirm.keepLatest === 0 ? '' : '!rounded-lg !bg-zinc-900'}>
+                              {L("确认清理", "Confirm Clean")}
+                            </Button>
+                            <Button size="small" disabled={cleanupInbox.isPending} onClick={() => setSettingsCleanupConfirm(null)}>
+                              {L("取消", "Cancel")}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </SettingsDisclosureSection>
+
+                {/* 表情触发已归位至「飞书机器人 › 表情触发」只读跳转 */}
+                <SettingsCard variant="subtle" padding="sm" data-testid="avatar-reaction-moved-card">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex shrink-0 items-center justify-center text-accent" aria-hidden="true">
+                          <Sparkles size={15}/>
+                        </span>
+                        <h4 className="text-[13px] font-semibold text-zinc-900">
+                          {L("表情触发任务已归位至「飞书机器人」", "Emoji Trigger Moved to Lark Bots")}
+                        </h4>
+                        <SettingsStatusPill tone={savedReactionEnabled ? 'ok' : 'neutral'} dot={savedReactionEnabled} size="xs">
+                          {savedReactionEnabled
+                            ? L(`已开启${savedReactionEmoji ? ` · ${savedReactionEmoji}` : ''}`, `Enabled${savedReactionEmoji ? ` · ${savedReactionEmoji}` : ''}`)
+                            : L("未开启", "Off")}
+                        </SettingsStatusPill>
+                      </div>
+                      <p className="mt-1 text-[11.5px] leading-5 text-zinc-500">
+                        {L(
+                          "表情触发已改为每个飞书机器人独立配置（并支持在飞书内发 /reaction 快捷调整），监听链路与事件诊断也拆分为独立面板。",
+                          "Emoji Trigger is now configured per Lark Bot (also editable inside Lark via /reaction), with a dedicated Listener Pipeline panel."
+                        )}
+                      </p>
+                      {savedReactionEnabled && (
+                        <p className="mt-1 text-[11px] text-zinc-400">
+                          {savedReactionBoundNames.length > 0
+                            ? L(`已开启机器人：${savedReactionBoundNames.join(' / ')}`, `Active bot(s): ${savedReactionBoundNames.join(' / ')}`)
+                            : L("已开启（按机器人独立生效）", "Enabled (per-bot rules)")}
+                        </p>
+                      )}
+                    </div>
+                    {inSettingsCenter && (
+                      <button
+                        type="button"
+                        data-testid="avatar-jump-lark-reaction-btn"
+                        onClick={() => navigateDeep({ category: 'lark', subTab: 'reaction-trigger', fieldAnchor: 'reaction-trigger-enabled' })}
+                        className="ui-press inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border border-zinc-200 bg-white px-3.5 text-[12.5px] font-medium text-zinc-800 shadow-[0_1px_1px_rgba(24,24,27,.04)] transition-colors hover:bg-zinc-50 hover:text-zinc-950 sm:min-h-0 sm:h-8 sm:rounded-lg sm:px-3 sm:text-[12px]"
+                      >
+                        <span>{L("去飞书机器人配置", "Open in Lark Bots")}</span>
+                        <ChevronRight size={13}/>
+                      </button>
+                    )}
+                  </div>
+                </SettingsCard>
               </section>
 
               <SettingsCard variant="warning" padding="sm" className="flex items-start gap-2.5">

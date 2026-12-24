@@ -189,8 +189,8 @@ function searchItemIcon(item: SettingsSearchItem): SettingsIconComponent {
     case 'agent-env-vars':
     case 'agent-extra-models':
     case 'agent-usage-quota':
-    case 'agent-permission-mode':
-    case 'agent-system-prompt': return Bot;
+    case 'agent-command-config':
+    case 'agent-engine-scope': return Bot;
     case 'execution-engines':
     case 'engines-per-agent-override':
     case 'engines-herder-socket':

@@ -1115,10 +1115,7 @@ function ScheduleForm({
     onDiscard: () => onCancel()
   });
 
-  const scheduleAdvancedCustomizedCount =
-    (form.delivery === 'new_session' && form.model ? 1 : 0) +
-    (form.delivery === 'new_session' && effectiveReasoningEffort ? 1 : 0) +
-    (form.name.trim() ? 1 : 0);
+  const scheduleAdvancedCustomizedCount = form.name.trim() ? 1 : 0;
 
   const built = form.kind === 'recurring' ? recurrenceToTrigger(form.recurrence) : undefined;
   const trigger = built?.trigger;
@@ -1445,6 +1442,32 @@ function ScheduleForm({
                 </Space.Compact>
                 {invalidField === 'schedule-cwd' && error && <InlineFieldError message={error} testId="schedule-cwd-error"/>}
               </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2" data-settings-field="schedule-model-override">
+                <div className="flex flex-col gap-1">
+                  <span className={sub}>{L('模型', 'Model')}</span>
+                  <CompactSelect
+                    size="sm"
+                    value={modelSelectState.displayValue}
+                    options={modelSelectState.options}
+                    placeholder={models.isFetching ? L('正在读取模型…', 'Loading models…') : L('选择模型', 'Select model')}
+                    disabledText={models.isFetching ? L('正在读取模型…', 'Loading models…') : L('当前 Agent 未提供模型列表', 'No models reported by Agent')}
+                    onChange={model => update({ model, reasoningEffort: '' })}
+                  />
+                </div>
+                {showReasoningEffort && (
+                  <div className="flex flex-col gap-1">
+                    <span className={sub}>{L('思考深度', 'Reasoning Effort')}</span>
+                    <CompactSelect
+                      size="sm"
+                      value={reasoningSelectState.displayValue}
+                      options={reasoningSelectState.options}
+                      placeholder={L('选择思考深度', 'Select reasoning effort')}
+                      disabledText={L('暂无可选深度', 'No reasoning options')}
+                      onChange={reasoningEffort => update({ reasoningEffort })}
+                    />
+                  </div>
+                )}
+              </div>
             </div>
           ) : session && !editing ? (
             isCurrentMain ? (
@@ -1513,45 +1536,15 @@ function ScheduleForm({
         <SettingsDisclosureSection
           groupId="schedule-advanced"
           icon={SlidersHorizontal}
-          title={L('高级选项：模型覆盖、任务名称与时区', 'Advanced: Model Override, Custom Name & Timezone')}
-          description={L('以下选项均已有默认推荐值；按需自定义模型与思考深度或展示名称。', 'All options below come with ready-to-use defaults; optionally override model/effort or display name.')}
+          title={L('高级选项：自定义名称与执行时区', 'Advanced: Custom Name & Timezone')}
+          description={L('以下选项均已有默认推荐值；按需自定义列表展示名称或核对执行时区。', 'All options below come with ready-to-use defaults; optionally customize the display name or check execution timezone.')}
           customizedCount={scheduleAdvancedCustomizedCount}
           summaryChips={[
             formTimezone,
-            ...(form.delivery === 'new_session' && form.model ? [form.model] : []),
             ...(form.name.trim() ? [form.name.trim()] : [])
           ]}
         >
           <div className="space-y-4">
-            {form.delivery === 'new_session' && (
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <div className="flex flex-col gap-1">
-                  <span className={sub}>{L('模型', 'Model')}</span>
-                  <CompactSelect
-                    size="sm"
-                    value={modelSelectState.displayValue}
-                    options={modelSelectState.options}
-                    placeholder={models.isFetching ? L('正在读取模型…', 'Loading models…') : L('选择模型', 'Select model')}
-                    disabledText={models.isFetching ? L('正在读取模型…', 'Loading models…') : L('当前 Agent 未提供模型列表', 'No models reported by Agent')}
-                    onChange={model => update({ model, reasoningEffort: '' })}
-                  />
-                </div>
-                {showReasoningEffort && (
-                  <div className="flex flex-col gap-1">
-                    <span className={sub}>{L('思考深度', 'Reasoning Effort')}</span>
-                    <CompactSelect
-                      size="sm"
-                      value={reasoningSelectState.displayValue}
-                      options={reasoningSelectState.options}
-                      placeholder={L('选择思考深度', 'Select reasoning effort')}
-                      disabledText={L('暂无可选深度', 'No reasoning options')}
-                      onChange={reasoningEffort => update({ reasoningEffort })}
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-
             <div className="flex flex-col gap-1.5">
               <AiFieldHeader
                 label={L('名称', 'Name')}

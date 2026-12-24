@@ -21,7 +21,6 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
-  Users,
   Wrench,
   X,
   Zap
@@ -130,19 +129,78 @@ function MemberNameTagInput({ value, placeholder, onChange }: { value: string[];
   </div>;
 }
 
-const STEP2_DISCLOSURE_GROUPS = new Set(['lark-agent-advanced', 'lark-gate-advanced']);
-const STEP1_DISCLOSURE_GROUPS = new Set(['lark-access-advanced', 'lark-display-advanced', 'lark-superagent-advanced', 'lark-auth-domain-advanced']);
+const STEP2_DISCLOSURE_GROUPS = new Set([
+  'lark-access-advanced',
+  'lark-workspace-projects-advanced',
+  'lark-superagent-advanced',
+  'lark-agent-advanced',
+  'lark-gate-advanced'
+]);
+const STEP1_DISCLOSURE_GROUPS = new Set(['lark-display-advanced', 'lark-auth-domain-advanced']);
 const STEP2_FIELD_ANCHORS = new Set([
+  'lark-ai-execution',
+  'lark-safety-section',
   'lark-default-agent',
   'lark-default-model',
+  'lark-workspace',
+  'lark-project-root-dir',
+  'lark-project-owner-open-id',
+  'lark-allowed-users',
+  'lark-peer-bots',
+  'lark-superagent-settings',
   'group-session-scope',
   'group-main-reply-mode',
+  'lark-pre-inject-prompt',
   'pre-inject-prompt',
   'lark-group-tools',
+  'lark-gate-config',
   'lark-gate-overview',
   'lark-high-risk-pattern',
   'lark-session-route'
 ]);
+const STEP1_FIELD_ANCHORS = new Set([
+  'lark-credentials',
+  'lark-listening',
+  'lark-bot-connection',
+  'lark-app-id',
+  'lark-app-secret',
+  'lark-web-base-url',
+  'lark-trace-display',
+  'lark-quiet-reply',
+  'lark-solo-group-auto-wake',
+  'lark-ack-reaction',
+  'lark-reaction-confirmation',
+  'lark-trace-limit',
+  'lark-turn-sync',
+  'lark-auth-mode',
+  'lark-custom-domain'
+]);
+
+/** 按字段/折叠区实际归属解析目标步骤，优先于历史遗留的旧 step 编号。 */
+export function resolveLarkDeepLinkStep(dl: SettingsDeepLinkTarget | null | undefined): 1 | 2 | undefined {
+  if (!dl) return undefined;
+  if (dl.fieldAnchor && STEP2_FIELD_ANCHORS.has(dl.fieldAnchor)) return 2;
+  if (dl.fieldAnchor && STEP1_FIELD_ANCHORS.has(dl.fieldAnchor)) return 1;
+  if (dl.expandAdvancedGroup && STEP2_DISCLOSURE_GROUPS.has(dl.expandAdvancedGroup)) return 2;
+  if (dl.expandAdvancedGroup && STEP1_DISCLOSURE_GROUPS.has(dl.expandAdvancedGroup)) return 1;
+  if (dl.step === 1 || dl.step === 2) return dl.step;
+  return undefined;
+}
+
+function scrollToSettingsField(fieldId: string): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const run = () => {
+    const el = document.querySelector<HTMLElement>(`[data-settings-field="${fieldId}"], [data-validation-field="${fieldId}"]`);
+    el?.scrollIntoView?.({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+  };
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(run);
+    });
+  } else {
+    setTimeout(run, 0);
+  }
+}
 const REACTION_DEEP_LINK_ANCHORS = new Set([
   'reaction-trigger-enabled',
   'reaction-trigger-bots',
@@ -221,12 +279,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const hydratedSelection = useRef<string | null>(null);
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
-  const [step, setStep] = useState<1 | 2>(() => {
-    if (deepLink?.step === 1 || deepLink?.step === 2) return deepLink.step;
-    if (deepLink?.expandAdvancedGroup && STEP2_DISCLOSURE_GROUPS.has(deepLink.expandAdvancedGroup)) return 2;
-    if (deepLink?.fieldAnchor && STEP2_FIELD_ANCHORS.has(deepLink.fieldAnchor)) return 2;
-    return 1;
-  });
+  const [step, setStep] = useState<1 | 2>(() => resolveLarkDeepLinkStep(deepLink) ?? 1);
   const [name, setName] = useState('');
   const [workspace, setWorkspace] = useState('');
   const [projectRootDir, setProjectRootDir] = useState('');
@@ -271,13 +324,13 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const [turnSync, setTurnSync] = useState<LarkTurnSyncConfig>(DEFAULT_LARK_TURN_SYNC);
   const [superagent, setSuperagent] = useState<LarkSuperagentConfig>(DEFAULT_LARK_SUPERAGENT);
 
-  // 可控展开状态：供报错定位、Hook 缺工作区跳转与深链精准展开
-  const [accessOpen, setAccessOpen] = useState(false);
+  // 可控展开状态：供报错定位、跨步跳转与深链精准展开
   const [displayOpen, setDisplayOpen] = useState(() => deepLink?.expandAdvancedGroup === 'lark-display-advanced');
-  const [superagentOpen, setSuperagentOpen] = useState(false);
-  const [authDomainOpen, setAuthDomainOpen] = useState(false);
-  const [agentAdvOpen, setAgentAdvOpen] = useState(false);
-  const [gateAdvOpen, setGateAdvOpen] = useState(false);
+  const [authDomainOpen, setAuthDomainOpen] = useState(() => deepLink?.expandAdvancedGroup === 'lark-auth-domain-advanced');
+  const [projectBindingsOpen, setProjectBindingsOpen] = useState(() => deepLink?.expandAdvancedGroup === 'lark-workspace-projects-advanced');
+  const [superagentOpen, setSuperagentOpen] = useState(() => deepLink?.expandAdvancedGroup === 'lark-superagent-advanced');
+  const [agentAdvOpen, setAgentAdvOpen] = useState(() => deepLink?.expandAdvancedGroup === 'lark-agent-advanced');
+  const [gateAdvOpen, setGateAdvOpen] = useState(() => deepLink?.expandAdvancedGroup === 'lark-gate-advanced');
 
   const [baselineSnapshot, setBaselineSnapshot] = useState<string | null>(null);
 
@@ -590,14 +643,15 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
 
   useSyncFormFromRemote(config.data, () => {
     if (selectedAppId !== null) return;
+    const targetStep = resolveLarkDeepLinkStep(deepLink);
     if (deepLink?.itemId && config.data?.bots.some(b => b.appId === deepLink.itemId)) {
       setSelectedAppId(deepLink.itemId);
-      setStep(deepLink.step ?? 1);
+      setStep(targetStep ?? 1);
       return;
     }
     const firstBot = config.data!.bots[0];
     setSelectedAppId(firstBot?.appId ?? '');
-    setStep(deepLink?.step ?? (firstBot && !firstBot.setupComplete ? 2 : 1));
+    setStep(targetStep ?? (firstBot && !firstBot.setupComplete ? 2 : 1));
   });
 
   useSyncFormFromRemote(config.data && selectedAppId !== null ? selectedAppId : null, () => {
@@ -667,18 +721,12 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
           pendingDeepLinkItemIdRef.current = { target: deepLink, itemId: deepLink.itemId };
         }
       }
-      if (deepLink.step === 1 || deepLink.step === 2) {
-        setStep(deepLink.step);
-      } else if (deepLink.expandAdvancedGroup) {
-        if (STEP2_DISCLOSURE_GROUPS.has(deepLink.expandAdvancedGroup)) setStep(2);
-        else if (STEP1_DISCLOSURE_GROUPS.has(deepLink.expandAdvancedGroup)) setStep(1);
-      } else if (deepLink.fieldAnchor && STEP2_FIELD_ANCHORS.has(deepLink.fieldAnchor)) {
-        setStep(2);
-      }
-      if (deepLink.expandAdvancedGroup === 'lark-access-advanced') setAccessOpen(true);
+      const resolvedStep = resolveLarkDeepLinkStep(deepLink);
+      if (resolvedStep) setStep(resolvedStep);
       if (deepLink.expandAdvancedGroup === 'lark-display-advanced') setDisplayOpen(true);
-      if (deepLink.expandAdvancedGroup === 'lark-superagent-advanced') setSuperagentOpen(true);
       if (deepLink.expandAdvancedGroup === 'lark-auth-domain-advanced') setAuthDomainOpen(true);
+      if (deepLink.expandAdvancedGroup === 'lark-workspace-projects-advanced') setProjectBindingsOpen(true);
+      if (deepLink.expandAdvancedGroup === 'lark-superagent-advanced') setSuperagentOpen(true);
       if (deepLink.expandAdvancedGroup === 'lark-agent-advanced') setAgentAdvOpen(true);
       if (deepLink.expandAdvancedGroup === 'lark-gate-advanced') setGateAdvOpen(true);
     };
@@ -801,8 +849,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         const detail = stage2Err instanceof Error ? stage2Err.message : String(stage2Err);
         throw new Error(
           L(
-            `飞书连接参数（第 1 步）已保存并生效，但 AI 绑定与门禁（第 2 步）保存失败：${detail}`,
-            `Lark connection settings (Step 1) saved, but AI & Gate settings (Step 2) failed: ${detail}`
+            `连接飞书（第 1 步）已保存并生效，但绑定 AI 与安全（第 2 步）保存失败：${detail}`,
+            `Connect Lark settings (Step 1) saved, but Agent & Safety settings (Step 2) failed: ${detail}`
           )
         );
       }
@@ -829,7 +877,29 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
 
   const installHook = useMutation({
     mutationFn: async () => {
-      const saved = await api.saveLarkConfig({ stage: 'agent', originalAppId: current!.appId, defaultAgentId, defaultModel: defaultModel.trim(), defaultReasoningEffort: effectiveDefaultReasoningEffort, preInjectPrompt, listening, groupToolsEnabled, groupToolsAllowSend, groupSessionScope, groupMainReplyMode, sessionRoute, mainRouteFallback, highRiskAllowedUserNames, highRiskAllowedEmails: [], highRiskPattern, gateEnabled: true, softGateEnabled: true, hardGateEnabled: false, hookTrustConfirmed: false });
+      const saved = await api.saveLarkConfig({
+        stage: 'agent',
+        originalAppId: current!.appId,
+        workspace: workspace.trim(),
+        defaultAgentId,
+        defaultModel: defaultModel.trim(),
+        defaultReasoningEffort: effectiveDefaultReasoningEffort,
+        preInjectPrompt,
+        listening,
+        groupToolsEnabled,
+        groupToolsAllowSend,
+        groupSessionScope,
+        groupMainReplyMode,
+        sessionRoute,
+        mainRouteFallback,
+        highRiskAllowedUserNames,
+        highRiskAllowedEmails: [],
+        highRiskPattern,
+        gateEnabled: true,
+        softGateEnabled: true,
+        hardGateEnabled: false,
+        hookTrustConfirmed: false
+      });
       qc.setQueryData(['lark-config'], saved);
       return api.installLarkHook(current!.appId, highRiskPattern);
     },
@@ -879,7 +949,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const authReady = isLarkAuthFormReady(authForm, appId, current);
 
   const step1Errors = useMemo(() => {
-    const list: Array<{ message: string; group?: 'access' | 'display' | 'auth' }> = [];
+    const list: Array<{ message: string; group?: 'display' | 'auth' }> = [];
     if (!authReady) {
       list.push({
         message: authForm.authMode === 'client_assertion'
@@ -888,12 +958,6 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         group: authForm.authMode === 'client_assertion' ? 'auth' : undefined
       });
     }
-    if (restrictUsers && !allowedUserNames.length) {
-      list.push({ message: L('已限制指定成员，请至少添加 1 位成员姓名', 'Add at least 1 allowed member name'), group: 'access' });
-    }
-    if (!peerBotsAllowed && !allowedBotNames.length) {
-      list.push({ message: L('已限制指定互聊机器人，请至少添加 1 个机器人名称', 'Add at least 1 allowed peer bot name'), group: 'access' });
-    }
     if (!quietReply && !pushIntervalValid) {
       list.push({ message: L('飞书推送间隔必须在 500–20000 ms 之间', 'Push interval must be between 500 and 20000 ms'), group: 'display' });
     }
@@ -901,12 +965,18 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       list.push({ message: L('Trace 阶段上限必须为 1–200 的正整数', 'Trace step limit must be a positive integer (1–200)'), group: 'display' });
     }
     return list;
-  }, [authReady, authForm.authMode, restrictUsers, allowedUserNames.length, peerBotsAllowed, allowedBotNames.length, quietReply, pushIntervalValid, traceLimitValid, L]);
+  }, [authReady, authForm.authMode, quietReply, pushIntervalValid, traceLimitValid, L]);
 
   const step2Errors = useMemo(() => {
     const list: Array<{ message: string; openGate?: boolean }> = [];
     if (!defaultAgentId) {
       list.push({ message: L('请先选择默认执行 Agent', 'Select a default execution Agent') });
+    }
+    if (restrictUsers && !allowedUserNames.length) {
+      list.push({ message: L('已限制指定成员，请至少添加 1 位成员姓名', 'Add at least 1 allowed member name') });
+    }
+    if (!peerBotsAllowed && !allowedBotNames.length) {
+      list.push({ message: L('已限制指定互聊机器人，请至少添加 1 个机器人名称', 'Add at least 1 allowed peer bot name') });
     }
     if (gateEnabled && !highRiskPatternValidation.valid) {
       list.push({ message: L('高危操作正则表达式语法无效', 'High-risk regex pattern is invalid'), openGate: true });
@@ -918,7 +988,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       list.push({ message: L('开启硬门禁前需先保存默认 Agent 并配置 Hook', 'Save default Agent and configure Hook before enabling Hard Gate'), openGate: true });
     }
     return list;
-  }, [defaultAgentId, gateEnabled, highRiskPatternValidation.valid, legacyHighRiskNeedsMigration, hardGateReadyToSave, L]);
+  }, [defaultAgentId, restrictUsers, allowedUserNames.length, peerBotsAllowed, allowedBotNames.length, gateEnabled, highRiskPatternValidation.valid, legacyHighRiskNeedsMigration, hardGateReadyToSave, L]);
 
   const larkStageValid = step1Errors.length === 0;
   const agentStageValid = Boolean(step2Errors.length === 0 && agentCapabilitiesReady);
@@ -946,18 +1016,6 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         focusInvalidField({ fieldId: 'lark-jwt-credential' });
         return true;
       }
-      if (restrictUsers && !allowedUserNames.length) {
-        setStep(1);
-        setAccessOpen(true);
-        focusInvalidField({ fieldId: 'lark-allowed-users-input' });
-        return true;
-      }
-      if (!peerBotsAllowed && !allowedBotNames.length) {
-        setStep(1);
-        setAccessOpen(true);
-        focusInvalidField({ fieldId: 'lark-allowed-bots-input' });
-        return true;
-      }
       if (!quietReply && !pushIntervalValid) {
         setStep(1);
         setDisplayOpen(true);
@@ -976,6 +1034,22 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       if (!defaultAgentId) {
         setStep(2);
         focusInvalidField({ fieldId: 'lark-default-agent' });
+        return true;
+      }
+      if (restrictUsers && !allowedUserNames.length) {
+        setStep(2);
+        focusInvalidField({ fieldId: 'lark-allowed-users-input' });
+        return true;
+      }
+      if (!peerBotsAllowed && !allowedBotNames.length) {
+        setStep(2);
+        focusInvalidField({ fieldId: 'lark-allowed-bots-input' });
+        return true;
+      }
+      if (legacyHighRiskNeedsMigration) {
+        setStep(2);
+        setGateAdvOpen(true);
+        focusInvalidField({ fieldId: 'lark-high-risk-users' });
         return true;
       }
       if (step2Errors.length > 0) {
@@ -1027,7 +1101,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       if (!advancesToAgentStep && step2Errors.length > 0) {
         const first = step2Errors[0]!;
         return {
-          reason: L(`第 2 步「Agent 与门禁」有 ${step2Errors.length} 项待修正：${first.message}`, `Step 2 has ${step2Errors.length} issue(s): ${first.message}`),
+          reason: L(`第 2 步「绑定 AI 与安全」有 ${step2Errors.length} 项待修正：${first.message}`, `Step 2 (Agent & Safety) has ${step2Errors.length} issue(s): ${first.message}`),
           actionLabel: L('前往第 2 步定位', 'Go to Step 2'),
           onAction: locateFirstInvalidField
         };
@@ -1044,7 +1118,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       if (step1Errors.length > 0) {
         const first = step1Errors[0]!;
         return {
-          reason: L(`第 1 步「飞书与白名单」有 ${step1Errors.length} 项待修正：${first.message}`, `Step 1 has ${step1Errors.length} issue(s): ${first.message}`),
+          reason: L(`第 1 步「连接飞书」有 ${step1Errors.length} 项待修正：${first.message}`, `Step 1 (Connect Lark) has ${step1Errors.length} issue(s): ${first.message}`),
           actionLabel: L('前往第 1 步定位', 'Go to Step 1'),
           onAction: locateFirstInvalidField
         };
@@ -1061,7 +1135,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     if (!current) return L('请先完成并保存机器人基础配置', 'Save the bot configuration first');
     if (hardGateEnabled) return L('硬门禁已开启，如需重配请先关闭硬门禁开关', 'Hard Gate is active; toggle it off before reconfiguring');
     if (legacyHighRiskNeedsMigration) return L('请先将旧高危邮箱名单迁移为真实姓名', 'Migrate legacy high-risk email allowlist first');
-    if (!workspace.trim()) return L('需先在第 1 步「访问白名单与工作区」填写工作区目录路径后才能配置本地 Hook', 'Set a workspace directory in Step 1 (Access & Workspace) before installing the local Hook');
+    if (!workspace.trim()) return L('需先在上方「AI 执行环境 → 工作区」填写工作区目录路径后才能配置本地 Hook', 'Set a workspace directory in "AI Execution → Workspace" above before installing the local Hook');
     if (!highRiskPatternValidation.valid) return L('请先修复上方高危操作正则表达式语法错误', 'Fix the invalid high-risk regex pattern above');
     if (hookStatus.data?.supported === false) return hookStatus.data.reason ?? L('当前 Agent 不支持原生 Hook 硬门禁', 'This Agent does not support native Hook Hard Gate');
     return undefined;
@@ -1186,7 +1260,6 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   }, [config.data?.bots, config.data?.listeningDisabled]);
 
   // 计算各折叠区已自定义项数
-  const accessCustomizedCount = (restrictUsers ? 1 : 0) + (!peerBotsAllowed ? 1 : 0) + (workspace.trim() ? 1 : 0) + (webBaseUrl.trim() ? 1 : 0);
   const displayCustomizedCount = useMemo(() => {
     let n = 0;
     if (quietReply !== DEFAULT_NEW_LARK_BOT_FORM.quietReply) n++;
@@ -1205,9 +1278,14 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     if (traceLimit !== String(defaultLarkTraceLimit)) n++;
     if (queuedSteerMode !== DEFAULT_NEW_LARK_BOT_FORM.queuedSteerMode) n++;
     if (queuedSteerFallbackToInterrupt !== DEFAULT_NEW_LARK_BOT_FORM.queuedSteerFallbackToInterrupt) n++;
+    if (webBaseUrl.trim()) n++;
     if (JSON.stringify(turnSync) !== JSON.stringify(DEFAULT_LARK_TURN_SYNC)) n++;
     return n;
-  }, [quietReply, soloGroupAutoWake, reactionResponseEnabled, ackReactionEnabled, ackReactionEmoji, reactionConfirmation, showQueuedCard, mentionOnProgressCard, pushIntervalMs, traceLimit, queuedSteerMode, queuedSteerFallbackToInterrupt, turnSync]);
+  }, [quietReply, soloGroupAutoWake, reactionResponseEnabled, ackReactionEnabled, ackReactionEmoji, reactionConfirmation, showQueuedCard, mentionOnProgressCard, pushIntervalMs, traceLimit, queuedSteerMode, queuedSteerFallbackToInterrupt, webBaseUrl, turnSync]);
+  const projectBindingsCustomizedCount =
+    (projectRootDir.trim() ? 1 : 0)
+    + (projectOwnerOpenId.trim() ? 1 : 0)
+    + ((botProjectBindings.data?.bindings?.length ?? 0) > 0 ? 1 : 0);
   const superagentCustomizedCount = useMemo(() => {
     let n = 0;
     if (superagent.defaultMode !== DEFAULT_LARK_SUPERAGENT.defaultMode) n++;
@@ -1247,7 +1325,10 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
             : current?.activeListening
               ? L(`WS 长连接在线 · ${authForm.authMode === 'client_assertion' ? 'JWT' : 'Secret'}`, `WS Connected · ${authForm.authMode === 'client_assertion' ? 'JWT' : 'Secret'}`)
               : L('监听已开 · 保存后建立长连接', 'Listening on · Connects on save'),
-      onClick: () => setStep(1)
+      onClick: () => {
+        setStep(1);
+        scrollToSettingsField('lark-bot-connection');
+      }
     },
     {
       id: 'route',
@@ -1271,8 +1352,11 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
           : L(`汇入主会话（${companion.name}）· 白名单/本人专属`, `Routes to Main Session (${companion.name}) · Allowlist/Owner only`)
         : workspace.trim()
           ? L(`工作区：${compactWorkspaceHint(workspace)}`, `Workspace: ${compactWorkspaceHint(workspace)}`)
-          : L(`目录：${compactWorkspaceHint(defaultWorkspace) || '跟随默认'}`, `Dir: ${compactWorkspaceHint(defaultWorkspace) || 'Default'}`),
-      onClick: () => setStep(2)
+          : L(`目录：${compactWorkspaceHint(defaultWorkspace) || '宿主机运行目录'}`, `Dir: ${compactWorkspaceHint(defaultWorkspace) || 'Host cwd'}`),
+      onClick: () => {
+        setStep(2);
+        scrollToSettingsField('lark-session-route');
+      }
     },
     {
       id: 'reply',
@@ -1281,7 +1365,10 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       value: selectedAgent?.name ?? (defaultAgentId || L('未绑定默认 Agent', 'No Default Agent')),
       status: (!defaultAgentId || (current && !current.setupComplete) ? 'warn' : 'ok') as 'ok' | 'warn',
       hint: `${defaultModel ? `${defaultModel} · ` : ''}${quietReply ? L('安静终稿', 'Quiet Final') : L('Trace 过程卡', 'Trace Cards')}${groupMainReplyMode === 'thread' ? L(' · 主流自动建话题', ' · Auto-New Thread') : ''}${superagent.defaultMode !== 'off' ? L(` · SuperAgent ${superagent.defaultMode === 'on' ? '常开' : '单轮'}`, ` · SuperAgent ${superagent.defaultMode === 'on' ? 'On' : 'Once'}`) : ''}${gateEnabled ? L(' · 已启门禁', ' · Gated') : ''}`,
-      onClick: () => setStep(2)
+      onClick: () => {
+        setStep(2);
+        scrollToSettingsField('lark-default-agent');
+      }
     }
   ], [L, name, appId, authReady, config.data?.listeningDisabled, listeningDisabledCopy.botPipelineHint, listening, current, authForm.authMode, sessionRoute, mainRouteFallback, hasMainSession, companion.name, groupSessionScope, groupMainReplyMode, workspace, defaultWorkspace, selectedAgent?.name, defaultAgentId, defaultModel, quietReply, superagent.defaultMode, gateEnabled]);
 
@@ -1519,17 +1606,6 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
 
                 <div className="space-y-3 border-t border-zinc-100 p-4" data-settings-field="lark-bot-connection">
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="block">
-                      <span className="text-[12px] font-medium text-zinc-700">{L("机器人显示名称", "Bot Name")}</span>
-                      <Input
-                        size="large"
-                        value={name}
-                        readOnly
-                        variant="filled"
-                        placeholder={L("校验凭证后自动识别", "Auto-detected after verifying credentials")}
-                        className="mt-1.5 font-mono text-[16px] sm:text-[12px]"
-                      />
-                    </label>
                     <label className="block" data-settings-field="lark-app-id" data-validation-field="lark-app-id">
                       <span className="text-[12px] font-medium text-zinc-700">
                         App ID
@@ -1548,6 +1624,17 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                       {submitAttempted && !appId.trim() && (
                         <InlineFieldError message={L("请填写飞书应用 App ID（如 cli_xxx）", "Enter Lark App ID (e.g., cli_xxx)")} testId="lark-app-id-error"/>
                       )}
+                    </label>
+                    <label className="block">
+                      <span className="text-[12px] font-medium text-zinc-700">{L("机器人显示名称", "Bot Name")}</span>
+                      <Input
+                        size="large"
+                        value={name}
+                        readOnly
+                        variant="filled"
+                        placeholder={L("校验凭证后自动识别", "Auto-detected after verifying credentials")}
+                        className="mt-1.5 font-mono text-[16px] sm:text-[12px]"
+                      />
                     </label>
                   </div>
 
@@ -1673,153 +1760,12 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                 </div>
               </SettingsCard>
 
-              {/* Step 1 折叠高级区 #1：访问白名单与工作区 */}
-              <SettingsDisclosureSection
-                groupId="lark-access-advanced"
-                icon={Users}
-                title={L('访问白名单、工作区与详情链接', 'Allowlist, Workspace & Web Link')}
-                description={L('限制可对话的成员或互聊机器人，配置专属宿主机工作区与 Trace 跳转域名。', 'Restrict allowed users/peer bots, set host workspace directory and Trace web link.')}
-                open={accessOpen}
-                onOpenChange={setAccessOpen}
-                customizedCount={accessCustomizedCount}
-                summaryChips={[
-                  restrictUsers ? L(`仅 ${allowedUserNames.length} 位指定成员`, `${allowedUserNames.length} allowed user(s)`) : L('所有人可用', 'Everyone'),
-                  workspace.trim() ? workspace.trim() : L('默认工作区', 'Default workspace')
-                ]}
-              >
-                <div className="space-y-3.5">
-                  <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white" data-settings-field="lark-allowed-users">
-                    <SettingRow title={L("可使用机器人的成员", "Allowed Users")} description={L("输入飞书真实姓名；收到消息时再解析为稳定的 open_id，不读取邮箱。", "Enter full Lark names; resolved to stable open_id on arrival without reading emails.")}>
-                      <RowSegmented ariaLabel={L("可使用机器人的成员", "Allowed Users")} value={restrictUsers ? 'restricted' : 'all'} onChange={value => setRestrictUsers(value === 'restricted')} options={[{ value: 'all', label: L("所有人", "Everyone") }, { value: 'restricted', label: L("指定成员", "Specific Members") }]}/>
-                    </SettingRow>
-                    {restrictUsers && <div className="border-t border-zinc-100 px-4 pb-3.5 pt-3" data-validation-field="lark-allowed-users-input">
-                      {Boolean(current?.allowedEmails.length && !current.allowedUsers.length) && <div className="mb-2 border-l-2 border-amber-400 bg-amber-50 px-2.5 py-2 text-[12px] leading-5 text-amber-800">{L("检测到旧邮箱白名单。请重新填写真实姓名；保存后改用姓名白名单，使用时解析 open_id，停止查询通讯录。", "Legacy email allowlist detected. Re-enter full names to migrate to name-based open_id resolution.")}</div>}
-                      <div><div className="text-[12px] font-medium text-zinc-500">{L("成员真实姓名", "Member full name")}<RequiredMark /></div><MemberNameTagInput value={allowedUserNames} onChange={setAllowedUserNames} placeholder={L("输入姓名后按 Enter", "Type name and press Enter")}/>{submitAttempted && !allowedUserNames.length && <InlineFieldError message={L("已限制指定成员，请至少添加 1 位成员姓名", "Add at least 1 allowed member name")}/>}<p className="mt-1 text-[12px] leading-5 text-zinc-400">{L("支持 Enter、逗号或粘贴多行生成标签。保存时不查询群成员；使用时精确匹配，找不到或重名时拒绝访问。", "Press Enter, comma, or paste lines to add tags. Exact match enforced at runtime.")}</p></div>
-                    </div>}
-                  </div>
-
-                  <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white" data-settings-field="lark-peer-bots">
-                    <SettingRow title={L("可调用机器人的其他机器人", "Allowed Peer Bots")} description={L("输入机器人名称；收到调用时再在群成员中解析 open_id。", "Enter bot names; resolved in group members when invoked.")}>
-                      <RowSegmented ariaLabel={L("可调用机器人的其他机器人", "Allowed Peer Bots")} value={peerBotsAllowed ? 'all' : 'restricted'} onChange={value => setPeerBotsAllowed(value === 'all')} options={[{ value: 'all', label: L("所有机器人", "All Bots") }, { value: 'restricted', label: L("指定机器人", "Specific Bots") }]}/>
-                    </SettingRow>
-                    {!peerBotsAllowed && <div className="border-t border-zinc-100 px-4 pb-3.5 pt-3" data-validation-field="lark-allowed-bots-input">
-                      <div><div className="text-[12px] font-medium text-zinc-500">{L("机器人名称", "Bot Name")}<RequiredMark /></div><MemberNameTagInput value={allowedBotNames} onChange={setAllowedBotNames} placeholder={L("输入机器人名称后按 Enter", "Type bot name and press Enter")}/>{submitAttempted && !allowedBotNames.length && <InlineFieldError message={L("已限制指定互聊机器人，请至少添加 1 个机器人名称", "Add at least 1 allowed peer bot name")}/>}</div>
-                    </div>}
-                  </div>
-
-                  <div data-settings-field="lark-workspace">
-                    <span className="text-[12px] font-medium text-zinc-700">{L("工作区", "Workspace")} <span className="font-normal text-zinc-400">{L("可选（配置硬门禁 Hook 时必填）", "Optional (required for Hard Gate Hook)")}</span></span>
-                    <div className="flex items-start gap-2">
-                      <div className="min-w-0 flex-1">
-                        <SuggestedValueInput value={workspace} onChange={setWorkspace} label={L("工作区", "Workspace")} placeholder={L("留空使用默认工作目录", "Leave blank for default workspace")} suggestion={defaultWorkspace} suggestionLabel={L("使用默认工作目录", "Use default workspace")}/>
-                      </div>
-                      <button type="button" disabled={!capabilities.data?.directoryPicker || pickWorkspace.isPending} onClick={() => pickWorkspace.mutate()} className="mt-1.5 flex h-11 shrink-0 items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40 sm:h-10 sm:rounded-lg sm:text-[12px]"><FolderOpen size={14} className="sm:h-[13px] sm:w-[13px]"/>{capabilities.data?.directoryPicker ? L("选择", "Browse") : L("仅支持 Mac", "macOS only")}</button>
-                    </div>
-                    <p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("留空时使用所选 Agent 的默认工作目录；如需在第 2 步安装本地硬门禁 Hook，请先在此填写明确路径。", "Uses the Agent's default directory if empty; required when configuring the local Hard Gate Hook in Step 2.")}</p>
-                  </div>
-
-                  <div data-settings-field="lark-project-root-dir">
-                    <span className="text-[12px] font-medium text-zinc-700">{L("自动新建项目根目录", "Auto-Create Project Root Dir")} <span className="font-normal text-zinc-400">{L("可选（/project new 或绑定不存在项目时生效）", "Optional (used by /project new)")}</span></span>
-                    <div className="flex items-start gap-2">
-                      <div className="min-w-0 flex-1">
-                        <SuggestedValueInput value={projectRootDir} onChange={setProjectRootDir} label={L("自动新建项目根目录", "Project Root Dir")} placeholder={L("留空默认 ~/workspace（或默认工作区的上级目录）", "Defaults to ~/workspace or parent of workspace")} suggestion={workspace.trim() || defaultWorkspace} suggestionLabel={L("使用当前工作区目录", "Use current workspace")}/>
-                      </div>
-                      <button type="button" disabled={!capabilities.data?.directoryPicker || pickProjectRootDir.isPending} onClick={() => pickProjectRootDir.mutate()} className="mt-1.5 flex h-11 shrink-0 items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40 sm:h-10 sm:rounded-lg sm:text-[12px]"><FolderOpen size={14} className="sm:h-[13px] sm:w-[13px]"/>{capabilities.data?.directoryPicker ? L("选择", "Browse") : L("仅支持 Mac", "macOS only")}</button>
-                    </div>
-                    <p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("在飞书群/私聊发送 /project bind <项目名>（不存在时自动建）或 /project new <项目名> 时，目录将严格创建在此根目录下。", "Projects created via /project new or /project bind are strictly contained under this root directory.")}</p>
-                    <div className="mt-3" data-settings-field="lark-project-owner-open-id">
-                      <span className="text-[12px] font-medium text-zinc-700">{L("项目绑定管理员 open_id", "Project Binding Owner open_id")} <span className="font-normal text-zinc-400">{L("可选（留空自动识别飞书应用创建者）", "Optional (auto-detects app owner if blank)")}</span></span>
-                      <input
-                        type="text"
-                        value={projectOwnerOpenId}
-                        onChange={event => setProjectOwnerOpenId(event.target.value)}
-                        placeholder={L("留空自动获取应用创建者；如需指定请填 ou_xxxx", "Auto-detect app owner, or enter ou_xxxx")}
-                        className="mt-1.5 h-10 w-full rounded-lg border border-zinc-300 bg-white px-3 font-mono text-[12px] text-zinc-800 outline-none focus:border-zinc-500"
-                      />
-                      <p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("仅本人（应用创建者或此处指定的 open_id）可执行 /project bind、/project new、/project unbind 及卡片绑定/解绑按钮；查看与刷新总结按白名单放行。", "Only the app owner (or specified open_id) can bind, switch, create, or unbind projects; summary view/refresh follows the allowlist.")}</p>
-                    </div>
-                    {current?.appId && (botProjectBindings.data?.bindings?.length ?? 0) > 0 && (
-                      <div className="mt-2.5 rounded-xl border border-zinc-200 bg-zinc-50/60 p-3">
-                        <div className="mb-2 text-[11.5px] font-medium text-zinc-700">
-                          {L(`当前已绑定的飞书群 / 私聊（${botProjectBindings.data!.bindings.length}）`, `Bound Lark Chats (${botProjectBindings.data!.bindings.length})`)}
-                        </div>
-                        <div className="space-y-1.5">
-                          {botProjectBindings.data!.bindings.map(binding => (
-                            <div key={`${binding.appId}:${binding.chatId}`} className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-white px-2.5 py-1.5 text-[11.5px]">
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5 truncate font-medium text-zinc-800">
-                                  <span className="truncate">
-                                    {binding.chatName || (binding.chatType === 'p2p' ? L('私聊会话', 'Direct Message') : L('未命名群聊', 'Unnamed Group'))}
-                                  </span>
-                                  <span className="shrink-0 text-zinc-400">→</span>
-                                  <span className="truncate">{binding.projectName}</span>
-                                </div>
-                                <div className="mt-0.5 truncate font-mono text-[10.5px] text-zinc-400">
-                                  {binding.chatId} · {binding.cwd}
-                                </div>
-                              </div>
-                              <div className="flex shrink-0 items-center gap-1.5">
-                                {(() => {
-                                  const botMasterEnabled = turnSync.enabled;
-                                  const effectiveOn = botMasterEnabled && (binding.syncWebTurns ?? turnSync.sources.web);
-                                  return (
-                                    <button
-                                      type="button"
-                                      disabled={toggleBotProjectSyncWeb.isPending || !botMasterEnabled}
-                                      title={
-                                        botMasterEnabled
-                                          ? L('点击切换：是否把网页端发起的问答同步到这个飞书群/私聊', 'Toggle syncing Web-initiated turns to this Lark chat')
-                                          : L('机器人「同步非飞书触发轮次」总开关已关闭，请先开启上方总开关', 'Master turn-sync switch is off; enable it above first')
-                                      }
-                                      onClick={() => toggleBotProjectSyncWeb.mutate({
-                                        appId: binding.appId,
-                                        chatId: binding.chatId,
-                                        syncWebTurns: !effectiveOn
-                                      })}
-                                      className={`rounded border px-2 py-0.5 text-[11px] disabled:cursor-not-allowed disabled:opacity-45 ${
-                                        effectiveOn
-                                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                                          : 'border-zinc-200 bg-white text-zinc-500 hover:bg-zinc-100'
-                                      }`}
-                                    >
-                                      {!botMasterEnabled
-                                        ? L("网页同步：关（总开关已关）", "Web Sync: Off (Master Off)")
-                                        : effectiveOn
-                                          ? L("网页同步：开", "Web Sync: On")
-                                          : L("网页同步：关", "Web Sync: Off")}
-                                    </button>
-                                  );
-                                })()}
-                                <button
-                                  type="button"
-                                  disabled={unbindBotProject.isPending}
-                                  onClick={() => unbindBotProject.mutate({ appId: binding.appId, chatId: binding.chatId })}
-                                  className="shrink-0 rounded border border-zinc-200 px-2 py-0.5 text-[11px] text-zinc-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700"
-                                >
-                                  {L("解绑", "Unlink")}
-                                </button>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="block" data-settings-field="lark-web-base-url">
-                    <span className="text-[12px] font-medium text-zinc-700">{L("Web 访问地址", "Web Base URL")} <span className="font-normal text-zinc-400">{L("可选", "Optional")}</span></span>
-                    <WebBaseUrlInput value={webBaseUrl} onChange={setWebBaseUrl}/>
-                    <p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("配置后，飞书卡片底部会显示“查看详情”链接，指向该域名下的会话 Trace 页面。", "Adds a \"View Details\" link at the bottom of Lark cards pointing to this host.")}</p>
-                  </div>
-                </div>
-              </SettingsDisclosureSection>
-
-              {/* Step 1 折叠高级区 #2：回复风格与过程同步 */}
+              {/* Step 1 折叠高级区 #1：飞书消息呈现、卡片与同步 */}
               <SettingsDisclosureSection
                 groupId="lark-display-advanced"
                 icon={SlidersHorizontal}
-                title={L('回复风格、过程卡片与轮次同步', 'Reply Style, Trace Cards & Turn Sync')}
-                description={L('静默终稿模式、表情确认、排队卡片、心跳频率、Trace 上限与非飞书轮次同步。', 'Quiet final reply, emoji acks, queued card, push interval, trace limit & non-Lark turn sync.')}
+                title={L('飞书消息呈现、卡片与同步', 'Lark Messages, Cards & Sync')}
+                description={L('静默终稿、自动贴确认表情、表情确认、排队卡片、心跳频率、详情跳转域名与非飞书轮次同步。', 'Quiet reply, arrival ack emoji, emoji confirmation, queued card, push interval, card details URL & non-Lark turn sync.')}
                 open={displayOpen}
                 onOpenChange={setDisplayOpen}
                 customizedCount={displayCustomizedCount}
@@ -2032,149 +1978,18 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                       </>}
                     </>}
                   </div>
+                  <div className="rounded-xl border border-zinc-200 bg-white px-4 py-3" data-settings-field="lark-web-base-url">
+                    <span className="text-[12px] font-medium text-zinc-700">{L("飞书卡片详情跳转域名（Web Base URL）", "Card Details Link (Web Base URL)")} <span className="font-normal text-zinc-400">{L("可选", "Optional")}</span></span>
+                    <WebBaseUrlInput value={webBaseUrl} onChange={setWebBaseUrl}/>
+                    <p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("配置后，飞书卡片底部会显示“查看详情”链接，指向该域名下的会话 Trace 页面。", "Adds a \"View Details\" link at the bottom of Lark cards pointing to this host.")}</p>
+                  </div>
                   <div data-settings-field="lark-turn-sync">
                     <LarkTurnSyncControls value={turnSync} onChange={setTurnSync} variant="settings"/>
                   </div>
                 </div>
               </SettingsDisclosureSection>
 
-              {/* Step 1 折叠高级区 #3：SuperAgent 编排模式与输出可见性 */}
-              <SettingsDisclosureSection
-                groupId="lark-superagent-advanced"
-                fieldId="lark-superagent-settings"
-                icon={Zap}
-                title={L('SuperAgent 编排模式与输出可见性', 'SuperAgent Orchestration & Output Visibility')}
-                description={L('配置该机器人会话是否默认启用 SuperAgent 拆活编排，以及编排者 agent_text 回复与派生子会话过程如何回推到飞书（群内也可随时发送 /superagent on|off|once 临时切换）。', 'Configure default SuperAgent task delegation for this bot, how orchestrator agent_text replies push back asynchronously, and whether derived side-session progress is sent to Lark (/superagent on|off|once also works in chat).')}
-                open={superagentOpen}
-                onOpenChange={setSuperagentOpen}
-                customizedCount={superagentCustomizedCount}
-                summaryChips={[
-                  superagent.defaultMode === 'on'
-                    ? L('默认常开', 'Always On')
-                    : superagent.defaultMode === 'once'
-                      ? L('首轮单次', 'Once')
-                      : L('默认关闭', 'Off'),
-                  superagent.subtaskVisibility === 'verbose'
-                    ? L('子会话过程', 'Verbose')
-                    : superagent.subtaskVisibility === 'milestones'
-                      ? L('关键节点', 'Milestones')
-                      : L('仅编排汇总', 'Silent')
-                ]}
-              >
-                <div data-testid="lark-superagent-settings" className="overflow-hidden rounded-xl border border-zinc-200 bg-white">
-                  <SettingRow
-                    title={L("默认编排模式", "Default Orchestrator Mode")}
-                    description={superagent.defaultMode === 'on'
-                      ? L("新会话自动开启 SuperAgent 模式：自动拆活派子会话，子任务完成后异步督办并整理结论回推。", "New sessions start in SuperAgent mode: delegate side tasks and asynchronously push summarized conclusions.")
-                      : superagent.defaultMode === 'once'
-                        ? L("仅首轮启用编排，发完自动切回普通直执模式。", "Arms orchestration for the first turn only, then reverts to direct execution.")
-                        : L("默认关闭（普通直执模式）；群内仍可用 /superagent on 或在网页端按需临时开启。", "Off by default (direct execution); still toggleable via /superagent on or the Web UI.")}
-                  >
-                    <div data-testid="lark-superagent-default-mode" className="w-full min-[520px]:w-auto">
-                      <RowSegmented
-                        ariaLabel={L("默认编排模式", "Default Orchestrator Mode")}
-                        value={superagent.defaultMode}
-                        onChange={value => setSuperagent(prev => ({ ...prev, defaultMode: value === 'on' || value === 'once' ? value : 'off' }))}
-                        options={[
-                          { value: 'off', label: L("关闭", "Off") },
-                          { value: 'on', label: L("常开", "Always On") },
-                          { value: 'once', label: L("单轮", "Once") }
-                        ]}
-                      />
-                    </div>
-                  </SettingRow>
-                  <SettingRow
-                    title={L("编排者输出形式", "Orchestrator Delivery Format")}
-                    description={superagent.deliveryFormat === 'agent_text'
-                      ? L("将编排者每轮回复以纯文本 agent_text 推送到飞书（含派活说明与督办整理结论），避免冗余卡片。", "Sends orchestrator replies as clean agent_text messages (dispatch acks & async conclusions) without card chrome.")
-                      : superagent.deliveryFormat === 'card'
-                        ? L("强制以飞书卡片展示编排者进度与结论。", "Always render orchestrator updates and conclusions as Lark cards.")
-                        : L("跟随当前机器人上方的「静默回复 / Trace 卡片」设置。", "Follows the bot's Quiet Reply / Trace Card setting above.")}
-                  >
-                    <div data-testid="lark-superagent-delivery-format" className="w-full min-[520px]:w-auto">
-                      <RowSegmented
-                        ariaLabel={L("编排者输出形式", "Orchestrator Delivery Format")}
-                        value={superagent.deliveryFormat}
-                        onChange={value => setSuperagent(prev => ({ ...prev, deliveryFormat: value === 'agent_text' || value === 'card' ? value : 'inherit' }))}
-                        options={[
-                          { value: 'inherit', label: L("跟随设置", "Inherit") },
-                          { value: 'agent_text', label: L("纯文本", "agent_text") },
-                          { value: 'card', label: L("卡片", "Card") }
-                        ]}
-                      />
-                    </div>
-                  </SettingRow>
-                  <SettingRow
-                    title={L("编排者回复同步", "Orchestrator Reply Sync")}
-                    description={superagent.orchestratorReplyMode === 'final_only'
-                      ? L("跳过中间派活确认，待本批派生子任务全部收敛验收后，仅回推编排者整理出的最终结论。", "Skips intermediate dispatch acks and pushes only the final summarized conclusion once all tasks settle.")
-                      : L("同步编排者全部 agent_text 回复（包括接单派活确认、阶段汇总与最终验收结论）。", "Sends all orchestrator agent_text replies (dispatch acks, progress summaries, and final conclusions).")}
-                  >
-                    <div data-testid="lark-superagent-reply-mode" className="w-full min-[520px]:w-auto">
-                      <RowSegmented
-                        ariaLabel={L("编排者回复同步", "Orchestrator Reply Sync")}
-                        value={superagent.orchestratorReplyMode}
-                        onChange={value => setSuperagent(prev => ({ ...prev, orchestratorReplyMode: value === 'final_only' ? 'final_only' : 'all' }))}
-                        options={[
-                          { value: 'all', label: L("全部编排回复", "All Replies") },
-                          { value: 'final_only', label: L("仅最终结论", "Final Only") }
-                        ]}
-                      />
-                    </div>
-                  </SettingRow>
-                  <SettingRow
-                    title={L("派生子会话过程可见性", "Derived Side-Session Visibility")}
-                    description={superagent.subtaskVisibility === 'verbose'
-                      ? L("同步派生子会话的执行过程与产出（建议配合下方话题折叠，避免污染群主消息流）。", "Forwards derived side-session turns to Lark (pair with thread collapse to keep main chat clean).")
-                      : superagent.subtaskVisibility === 'milestones'
-                        ? L("仅在子任务启动、需要拍板或交付待验收时发送轻量节点提示，不刷过程日志。", "Sends lightweight milestone notices on subtask start, needs-input, and review-ready events.")
-                        : L("静默不发送子会话过程，群内仅看编排者统一整理后的回复，最清爽不刷屏。", "Silent: hides side-session chatter so chat only sees the orchestrator's clean summaries.")}
-                  >
-                    <div data-testid="lark-superagent-subtask-visibility" className="w-full min-[520px]:w-auto">
-                      <RowSegmented
-                        ariaLabel={L("派生子会话过程可见性", "Derived Side-Session Visibility")}
-                        value={superagent.subtaskVisibility}
-                        onChange={value => setSuperagent(prev => ({ ...prev, subtaskVisibility: value === 'milestones' || value === 'verbose' ? value : 'silent' }))}
-                        options={[
-                          { value: 'silent', label: L("仅编排汇总", "Silent") },
-                          { value: 'milestones', label: L("关键节点", "Milestones") },
-                          { value: 'verbose', label: L("子会话过程", "Verbose") }
-                        ]}
-                      />
-                    </div>
-                  </SettingRow>
-                  <SettingRow
-                    inline
-                    title={L("群聊话题内折叠过程", "Collapse Progress in Group Threads")}
-                    description={L("默认关闭：开启后在群聊里将派生子任务的节点与过程折叠到触发消息的话题串下；主会话督办结论与交互卡片始终保持原消息作用域。", "Off by default: collapses derived subtask milestones and progress under the trigger message thread in group chats; main-session supervision conclusions and interactive cards stay in the original message scope.")}
-                  >
-                    <Switch
-                      size="small"
-                      aria-label={L("群聊话题内折叠过程", "Collapse Progress in Group Threads")}
-                      checked={superagent.threadCollapse}
-                      onChange={() => setSuperagent(prev => ({ ...prev, threadCollapse: !prev.threadCollapse }))}
-                    />
-                  </SettingRow>
-                  {superagent.defaultMode !== 'off' && (!turnSync.enabled || !turnSync.sources.supervision) && (
-                    <div className="mx-3.5 mb-3 mt-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] leading-5 text-amber-800 sm:mx-4">
-                      <span className="flex min-w-0 flex-1 items-start gap-2">
-                        <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-600"/>
-                        <span>{L("提示：当前关闭了上方「回复风格、过程卡片与轮次同步 → 系统督办」，子任务完成后的异步验收结论将不会自动回推到飞书，建议保持开启。", "Tip: \"Reply Style, Trace Cards & Turn Sync → Supervision\" above is off; async conclusions after side tasks complete will not auto-push back to Lark unless enabled.")}</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setDisplayOpen(true)}
-                        className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-accent underline-offset-2 hover:underline"
-                      >
-                        <span>{L("展开轮次同步", "Open Turn Sync")}</span>
-                        <ChevronRight size={12}/>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </SettingsDisclosureSection>
-
-              {/* Step 1 折叠高级区 #4：JWT 无密钥鉴权与私有化域名 */}
+              {/* Step 1 折叠高级区 #2：JWT 无密钥鉴权与私有化域名 */}
               <SettingsDisclosureSection
                 groupId="lark-auth-domain-advanced"
                 icon={KeyRound}
@@ -2399,8 +2214,19 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
             </div>
           ) : (
             <div className="space-y-3.5">
-              {/* Step 2 首屏核心 4 项：默认 Agent / 模型与推理强度 / 群聊会话归属 / 执行权限总览 */}
-              <SettingsCard padding="none" className="overflow-hidden">
+              {/* Step 2 核心卡 #1：AI 执行环境与会话路由（Agent / 模型 / 推理强度 / 默认工作区 / 会话路由 / 群归属） */}
+              <SettingsCard padding="none" fieldId="lark-ai-execution" className="overflow-hidden">
+                <div className="flex items-center justify-between gap-2 border-b border-zinc-100 bg-zinc-50/55 px-3.5 py-2.5 sm:px-4">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <Bot size={13.5} className="shrink-0 text-zinc-500"/>
+                    <span className="text-[12.5px] font-semibold text-zinc-800">{L('AI 执行环境与会话路由', 'AI Execution & Session Routing')}</span>
+                  </div>
+                  {workspace.trim() && (
+                    <SettingsStatusPill tone="neutral" size="xs">
+                      {compactWorkspaceHint(workspace)}
+                    </SettingsStatusPill>
+                  )}
+                </div>
                 <div data-settings-field="lark-default-agent" data-validation-field="lark-default-agent">
                   <SettingRow title={<>{L("默认 Agent", "Default Agent")}<RequiredMark /></>} description={defaultAgentLocked ? L("硬门禁已开启，保存关闭后解锁。", "Locked while Hard Gate is active; disable Hard Gate and save to change.") : L("飞书会话默认使用的 Agent。", "Default Agent for Lark sessions.")}>
                     <div className="w-full min-[520px]:w-64">
@@ -2422,6 +2248,17 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                     <button type="button" disabled={!defaultAgentId || agentOptions.isFetching || refreshAgentOptions.isPending} onClick={() => refreshAgentOptions.mutate({ agentId: defaultAgentId, model: defaultModel || undefined })} className="ui-press flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12.5px] font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 sm:h-7 sm:rounded sm:border-transparent sm:bg-transparent sm:px-1.5 sm:text-[12px] sm:font-normal sm:text-zinc-500"><RefreshCw size={12}/>{L("重新读取", "Refresh")}</button>
                   </div>
                   {(agentOptions.data?.warning || agentOptions.isError || refreshAgentOptions.isError) && <p role="status" className="mx-4 mb-3 border-l-2 border-amber-300 bg-amber-50 px-2 py-1.5 text-[12px] leading-5 text-amber-800">{agentOptions.data?.warning ?? L("Agent 配置请求失败，请检查服务连接后重新读取。", "Failed to load Agent config; check server connection and refresh.")}</p>}
+                </div>
+
+                <div className="border-t border-zinc-100 px-3.5 py-3 sm:px-4" data-settings-field="lark-workspace" data-validation-field="lark-workspace">
+                  <span className="text-[12px] font-medium text-zinc-700">{L("默认工作区（工作目录）", "Default Workspace")} <span className="font-normal text-zinc-400">{L("可选 · 配置硬门禁 Hook 时必填", "Optional · required for Hard Gate Hook")}</span></span>
+                  <div className="flex items-start gap-2">
+                    <div className="min-w-0 flex-1">
+                      <SuggestedValueInput value={workspace} onChange={setWorkspace} label={L("默认工作区", "Default Workspace")} placeholder={defaultWorkspace ? L(`留空则使用 ${defaultWorkspace}`, `Blank uses ${defaultWorkspace}`) : L("输入宿主机绝对路径", "Enter host absolute path")} suggestion={defaultWorkspace} suggestionLabel={L("填入当前 Agent 工作目录", "Fill Agent workspace")}/>
+                    </div>
+                    <button type="button" disabled={!capabilities.data?.directoryPicker || pickWorkspace.isPending} onClick={() => pickWorkspace.mutate()} className="mt-1.5 flex h-11 shrink-0 items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40 sm:h-10 sm:rounded-lg sm:text-[12px]"><FolderOpen size={14} className="sm:h-[13px] sm:w-[13px]"/>{capabilities.data?.directoryPicker ? L("选择", "Browse") : L("仅支持 Mac", "macOS only")}</button>
+                  </div>
+                  <p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("指定该机器人新建飞书会话时 Agent 执行的宿主机目录；留空时使用所选 Agent 的工作目录，安装下方本地硬门禁 Hook 需先填写明确路径。", "Host directory where the selected Agent executes new Lark sessions; uses the Agent workspace when empty, and is required before installing the local Hard Gate Hook below.")}</p>
                 </div>
 
                 <div className="border-t border-zinc-100" data-settings-field="lark-session-route">
@@ -2526,6 +2363,45 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                     />
                   </SettingRow>
                 </div>
+              </SettingsCard>
+
+              {/* Step 2 核心卡 #2：安全与访问控制（成员白名单 / 互聊机器人白名单 / 高危安全门禁） */}
+              <SettingsCard padding="none" fieldId="lark-safety-section" className="overflow-hidden">
+                <div className="flex items-center justify-between gap-2 border-b border-zinc-100 bg-zinc-50/55 px-3.5 py-2.5 sm:px-4">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <Shield size={13.5} className="shrink-0 text-zinc-500"/>
+                    <span className="text-[12.5px] font-semibold text-zinc-800">{L('安全与访问控制', 'Safety & Access Control')}</span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <SettingsStatusPill tone={restrictUsers ? 'info' : 'neutral'} size="xs">
+                      {restrictUsers ? L(`仅 ${allowedUserNames.length} 位成员`, `${allowedUserNames.length} member(s)`) : L('所有人可用', 'Everyone')}
+                    </SettingsStatusPill>
+                    {gateEnabled && (
+                      <SettingsStatusPill tone={hardGateEnabled ? 'accent' : 'info'} size="xs">
+                        {hardGateEnabled ? L('软+硬门禁', 'Soft + Hard') : L('软门禁', 'Soft Gate')}
+                      </SettingsStatusPill>
+                    )}
+                  </div>
+                </div>
+
+                <div data-settings-field="lark-allowed-users">
+                  <SettingRow title={L("可使用机器人的成员", "Allowed Users")} description={L("输入飞书真实姓名；收到消息时再解析为稳定的 open_id，不读取邮箱。", "Enter full Lark names; resolved to stable open_id on arrival without reading emails.")}>
+                    <RowSegmented ariaLabel={L("可使用机器人的成员", "Allowed Users")} value={restrictUsers ? 'restricted' : 'all'} onChange={value => setRestrictUsers(value === 'restricted')} options={[{ value: 'all', label: L("所有人", "Everyone") }, { value: 'restricted', label: L("指定成员", "Specific Members") }]}/>
+                  </SettingRow>
+                  {restrictUsers && <div className="border-t border-zinc-100 px-4 pb-3.5 pt-3" data-validation-field="lark-allowed-users-input">
+                    {Boolean(current?.allowedEmails.length && !current.allowedUsers.length) && <div className="mb-2 border-l-2 border-amber-400 bg-amber-50 px-2.5 py-2 text-[12px] leading-5 text-amber-800">{L("检测到旧邮箱白名单。请重新填写真实姓名；保存后改用姓名白名单，使用时解析 open_id，停止查询通讯录。", "Legacy email allowlist detected. Re-enter full names to migrate to name-based open_id resolution.")}</div>}
+                    <div><div className="text-[12px] font-medium text-zinc-500">{L("成员真实姓名", "Member full name")}<RequiredMark /></div><MemberNameTagInput value={allowedUserNames} onChange={setAllowedUserNames} placeholder={L("输入姓名后按 Enter", "Type name and press Enter")}/>{submitAttempted && !allowedUserNames.length && <InlineFieldError message={L("已限制指定成员，请至少添加 1 位成员姓名", "Add at least 1 allowed member name")}/>}<p className="mt-1 text-[12px] leading-5 text-zinc-400">{L("支持 Enter、逗号或粘贴多行生成标签。保存时不查询群成员；使用时精确匹配，找不到或重名时拒绝访问。", "Press Enter, comma, or paste lines to add tags. Exact match enforced at runtime.")}</p></div>
+                  </div>}
+                </div>
+
+                <div className="border-t border-zinc-100" data-settings-field="lark-peer-bots">
+                  <SettingRow title={L("可调用机器人的其他机器人", "Allowed Peer Bots")} description={L("输入机器人名称；收到调用时再在群成员中解析 open_id。", "Enter bot names; resolved in group members when invoked.")}>
+                    <RowSegmented ariaLabel={L("可调用机器人的其他机器人", "Allowed Peer Bots")} value={peerBotsAllowed ? 'all' : 'restricted'} onChange={value => setPeerBotsAllowed(value === 'all')} options={[{ value: 'all', label: L("所有机器人", "All Bots") }, { value: 'restricted', label: L("指定机器人", "Specific Bots") }]}/>
+                  </SettingRow>
+                  {!peerBotsAllowed && <div className="border-t border-zinc-100 px-4 pb-3.5 pt-3" data-validation-field="lark-allowed-bots-input">
+                    <div><div className="text-[12px] font-medium text-zinc-500">{L("机器人名称", "Bot Name")}<RequiredMark /></div><MemberNameTagInput value={allowedBotNames} onChange={setAllowedBotNames} placeholder={L("输入机器人名称后按 Enter", "Type bot name and press Enter")}/>{submitAttempted && !allowedBotNames.length && <InlineFieldError message={L("已限制指定互聊机器人，请至少添加 1 个机器人名称", "Add at least 1 allowed peer bot name")}/>}</div>
+                  </div>}
+                </div>
 
                 <div className="border-t border-zinc-100" data-settings-field="lark-gate-config">
                   <SettingRow
@@ -2535,29 +2411,278 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                       ? L("已开启：不在高危白名单的成员受软门禁约束；可在下方高级区配置正则与 Hook 硬门禁。", "Enabled: non-allowlisted users get soft-gate rules; expand below for regex & Hook Hard Gate.")
                       : L("默认关闭：普通权限执行；开启后强制启用安全提示词软门禁并可配置硬门禁。", "Off by default; enable to enforce safety guardrails and optional Hook Hard Gate.")}
                   >
-                    <div className="flex items-center gap-2">
-                      {gateEnabled && (
-                        <SettingsStatusPill tone={hardGateEnabled ? 'accent' : 'info'} size="xs">
-                          {hardGateEnabled ? L('软+硬门禁', 'Soft + Hard') : L('软门禁', 'Soft Gate')}
-                        </SettingsStatusPill>
-                      )}
-                      <Switch
-                        size="small"
-                        aria-label={L("高危操作安全门禁", "High-Risk Safety Gate")}
-                        checked={gateEnabled}
-                        onChange={() => {
-                          const next = !gateEnabled;
-                          setGateEnabled(next);
-                          if (next) setGateAdvOpen(true);
-                          if (!next) setHardGateEnabled(false);
-                        }}
-                      />
-                    </div>
+                    <Switch
+                      size="small"
+                      aria-label={L("高危操作安全门禁", "High-Risk Safety Gate")}
+                      checked={gateEnabled}
+                      onChange={() => {
+                        const next = !gateEnabled;
+                        setGateEnabled(next);
+                        if (next) setGateAdvOpen(true);
+                        if (!next) setHardGateEnabled(false);
+                      }}
+                    />
                   </SettingRow>
                 </div>
               </SettingsCard>
 
-              {/* Step 2 折叠高级区 #1：群协作工具与前置提示词 */}
+              {/* Step 2 折叠高级区 #1：自动建项目与群项目绑定 */}
+              <SettingsDisclosureSection
+                groupId="lark-workspace-projects-advanced"
+                icon={FolderOpen}
+                title={L('自动建项目与群项目绑定', 'Project Root & Chat Bindings')}
+                description={L('配置 /project new 受控根目录、项目绑定管理员 open_id 以及查看/解绑当前群项目映射。', 'Configure /project new root directory, project binding owner open_id, and manage bound Lark chats.')}
+                open={projectBindingsOpen}
+                onOpenChange={setProjectBindingsOpen}
+                customizedCount={projectBindingsCustomizedCount}
+                summaryChips={[
+                  projectRootDir.trim() ? compactWorkspaceHint(projectRootDir) : '~/workspace',
+                  (botProjectBindings.data?.bindings?.length ?? 0) > 0
+                    ? L(`${botProjectBindings.data!.bindings.length} 个已绑定群`, `${botProjectBindings.data!.bindings.length} bound chat(s)`)
+                    : L('无群绑定', 'No bindings')
+                ]}
+              >
+                <div className="space-y-3.5">
+                  <div data-settings-field="lark-project-root-dir">
+                    <span className="text-[12px] font-medium text-zinc-700">{L("自动新建项目根目录", "Auto-Create Project Root Dir")} <span className="font-normal text-zinc-400">{L("可选（/project new 或绑定不存在项目时生效）", "Optional (used by /project new)")}</span></span>
+                    <div className="flex items-start gap-2">
+                      <div className="min-w-0 flex-1">
+                        <SuggestedValueInput value={projectRootDir} onChange={setProjectRootDir} label={L("自动新建项目根目录", "Project Root Dir")} placeholder={L("留空默认 ~/workspace（或默认工作区的上级目录）", "Defaults to ~/workspace or parent of workspace")} suggestion={workspace.trim() || defaultWorkspace} suggestionLabel={L("使用当前工作区目录", "Use current workspace")}/>
+                      </div>
+                      <button type="button" disabled={!capabilities.data?.directoryPicker || pickProjectRootDir.isPending} onClick={() => pickProjectRootDir.mutate()} className="mt-1.5 flex h-11 shrink-0 items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3 text-[12.5px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40 sm:h-10 sm:rounded-lg sm:text-[12px]"><FolderOpen size={14} className="sm:h-[13px] sm:w-[13px]"/>{capabilities.data?.directoryPicker ? L("选择", "Browse") : L("仅支持 Mac", "macOS only")}</button>
+                    </div>
+                    <p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("在飞书群/私聊发送 /project bind <项目名>（不存在时自动建）或 /project new <项目名> 时，目录将严格创建在此根目录下。", "Projects created via /project new or /project bind are strictly contained under this root directory.")}</p>
+                  </div>
+
+                  <div data-settings-field="lark-project-owner-open-id">
+                    <span className="text-[12px] font-medium text-zinc-700">{L("项目绑定管理员 open_id", "Project Binding Owner open_id")} <span className="font-normal text-zinc-400">{L("可选（留空自动识别飞书应用创建者）", "Optional (auto-detects app owner if blank)")}</span></span>
+                    <Input
+                      size="large"
+                      value={projectOwnerOpenId}
+                      onChange={event => setProjectOwnerOpenId(event.target.value)}
+                      placeholder={L("留空自动获取应用创建者；如需指定请填 ou_xxxx", "Auto-detect app owner, or enter ou_xxxx")}
+                      className="mt-1.5 font-mono text-[16px] sm:text-[12px]"
+                    />
+                    <p className="mt-1 text-[12px] leading-4 text-zinc-400">{L("仅本人（应用创建者或此处指定的 open_id）可执行 /project bind、/project new、/project unbind 及卡片绑定/解绑按钮；查看与刷新总结按白名单放行。", "Only the app owner (or specified open_id) can bind, switch, create, or unbind projects; summary view/refresh follows the allowlist.")}</p>
+                  </div>
+
+                  {current?.appId && (botProjectBindings.data?.bindings?.length ?? 0) > 0 && (
+                    <div className="rounded-xl border border-zinc-200 bg-zinc-50/60 p-3">
+                      <div className="mb-2 text-[11.5px] font-medium text-zinc-700">
+                        {L(`当前已绑定的飞书群 / 私聊（${botProjectBindings.data!.bindings.length}）`, `Bound Lark Chats (${botProjectBindings.data!.bindings.length})`)}
+                      </div>
+                      <div className="space-y-1.5">
+                        {botProjectBindings.data!.bindings.map(binding => (
+                          <div key={`${binding.appId}:${binding.chatId}`} className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-white px-2.5 py-1.5 text-[11.5px]">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 truncate font-medium text-zinc-800">
+                                <span className="truncate">
+                                  {binding.chatName || (binding.chatType === 'p2p' ? L('私聊会话', 'Direct Message') : L('未命名群聊', 'Unnamed Group'))}
+                                </span>
+                                <span className="shrink-0 text-zinc-400">→</span>
+                                <span className="truncate">{binding.projectName}</span>
+                              </div>
+                              <div className="mt-0.5 truncate font-mono text-[10.5px] text-zinc-400">
+                                {binding.chatId} · {binding.cwd}
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {(() => {
+                                const botMasterEnabled = turnSync.enabled;
+                                const effectiveOn = botMasterEnabled && (binding.syncWebTurns ?? turnSync.sources.web);
+                                return (
+                                  <button
+                                    type="button"
+                                    disabled={toggleBotProjectSyncWeb.isPending || !botMasterEnabled}
+                                    title={
+                                      botMasterEnabled
+                                        ? L('点击切换：是否把网页端发起的问答同步到这个飞书群/私聊', 'Toggle syncing Web-initiated turns to this Lark chat')
+                                        : L('第 1 步「飞书消息呈现、卡片与同步 → 同步非飞书触发轮次」总开关已关闭，请先前往开启', 'Master turn-sync switch in Step 1 (Messages, Cards & Sync) is off; enable it first')
+                                    }
+                                    onClick={() => toggleBotProjectSyncWeb.mutate({
+                                      appId: binding.appId,
+                                      chatId: binding.chatId,
+                                      syncWebTurns: !effectiveOn
+                                    })}
+                                    className={`rounded border px-2 py-0.5 text-[11px] disabled:cursor-not-allowed disabled:opacity-45 ${
+                                      effectiveOn
+                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                        : 'border-zinc-200 bg-white text-zinc-500 hover:bg-zinc-100'
+                                    }`}
+                                  >
+                                    {!botMasterEnabled
+                                      ? L("网页同步：关（总开关已关）", "Web Sync: Off (Master Off)")
+                                      : effectiveOn
+                                        ? L("网页同步：开", "Web Sync: On")
+                                        : L("网页同步：关", "Web Sync: Off")}
+                                  </button>
+                                );
+                              })()}
+                              <button
+                                type="button"
+                                disabled={unbindBotProject.isPending}
+                                onClick={() => unbindBotProject.mutate({ appId: binding.appId, chatId: binding.chatId })}
+                                className="shrink-0 rounded border border-zinc-200 px-2 py-0.5 text-[11px] text-zinc-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+                              >
+                                {L("解绑", "Unlink")}
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </SettingsDisclosureSection>
+
+              {/* Step 2 折叠高级区 #2：SuperAgent 编排模式与输出可见性 */}
+              <SettingsDisclosureSection
+                groupId="lark-superagent-advanced"
+                fieldId="lark-superagent-settings"
+                icon={Zap}
+                title={L('SuperAgent 编排模式与输出可见性', 'SuperAgent Orchestration & Output Visibility')}
+                description={L('配置该机器人会话是否默认启用 SuperAgent 拆活编排，以及编排者 agent_text 回复与派生子会话过程如何回推到飞书（群内也可随时发送 /superagent on|off|once 临时切换）。', 'Configure default SuperAgent task delegation for this bot, how orchestrator agent_text replies push back asynchronously, and whether derived side-session progress is sent to Lark (/superagent on|off|once also works in chat).')}
+                open={superagentOpen}
+                onOpenChange={setSuperagentOpen}
+                customizedCount={superagentCustomizedCount}
+                summaryChips={[
+                  superagent.defaultMode === 'on'
+                    ? L('默认常开', 'Always On')
+                    : superagent.defaultMode === 'once'
+                      ? L('首轮单次', 'Once')
+                      : L('默认关闭', 'Off'),
+                  superagent.subtaskVisibility === 'verbose'
+                    ? L('子会话过程', 'Verbose')
+                    : superagent.subtaskVisibility === 'milestones'
+                      ? L('关键节点', 'Milestones')
+                      : L('仅编排汇总', 'Silent')
+                ]}
+              >
+                <div data-testid="lark-superagent-settings" className="overflow-hidden rounded-xl border border-zinc-200 bg-white">
+                  <SettingRow
+                    title={L("默认编排模式", "Default Orchestrator Mode")}
+                    description={superagent.defaultMode === 'on'
+                      ? L("新会话自动开启 SuperAgent 模式：自动拆活派子会话，子任务完成后异步督办并整理结论回推。", "New sessions start in SuperAgent mode: delegate side tasks and asynchronously push summarized conclusions.")
+                      : superagent.defaultMode === 'once'
+                        ? L("仅首轮启用编排，发完自动切回普通直执模式。", "Arms orchestration for the first turn only, then reverts to direct execution.")
+                        : L("默认关闭（普通直执模式）；群内仍可用 /superagent on 或在网页端按需临时开启。", "Off by default (direct execution); still toggleable via /superagent on or the Web UI.")}
+                  >
+                    <div data-testid="lark-superagent-default-mode" className="w-full min-[520px]:w-auto">
+                      <RowSegmented
+                        ariaLabel={L("默认编排模式", "Default Orchestrator Mode")}
+                        value={superagent.defaultMode}
+                        onChange={value => setSuperagent(prev => ({ ...prev, defaultMode: value === 'on' || value === 'once' ? value : 'off' }))}
+                        options={[
+                          { value: 'off', label: L("关闭", "Off") },
+                          { value: 'on', label: L("常开", "Always On") },
+                          { value: 'once', label: L("单轮", "Once") }
+                        ]}
+                      />
+                    </div>
+                  </SettingRow>
+                  <SettingRow
+                    title={L("编排者输出形式", "Orchestrator Delivery Format")}
+                    description={superagent.deliveryFormat === 'agent_text'
+                      ? L("将编排者每轮回复以纯文本 agent_text 推送到飞书（含派活说明与督办整理结论），避免冗余卡片。", "Sends orchestrator replies as clean agent_text messages (dispatch acks & async conclusions) without card chrome.")
+                      : superagent.deliveryFormat === 'card'
+                        ? L("强制以飞书卡片展示编排者进度与结论。", "Always render orchestrator updates and conclusions as Lark cards.")
+                        : quietReply
+                          ? L("沿用第 1 步回复风格：当前为「静默文本」，直接发送纯文本结论。", "Matches Step 1 reply style: currently Quiet Text.")
+                          : L("沿用第 1 步回复风格：当前为「Trace 卡片」，以卡片展示进度与结论。", "Matches Step 1 reply style: currently Trace Cards.")}
+                  >
+                    <div data-testid="lark-superagent-delivery-format" className="w-full min-[520px]:w-auto">
+                      <RowSegmented
+                        ariaLabel={L("编排者输出形式", "Orchestrator Delivery Format")}
+                        value={superagent.deliveryFormat}
+                        onChange={value => setSuperagent(prev => ({ ...prev, deliveryFormat: value === 'agent_text' || value === 'card' ? value : 'inherit' }))}
+                        options={[
+                          {
+                            value: 'inherit',
+                            label: quietReply
+                              ? L("沿用（静默文本）", "Match (Quiet)")
+                              : L("沿用（Trace 卡）", "Match (Card)")
+                          },
+                          { value: 'agent_text', label: L("纯文本", "agent_text") },
+                          { value: 'card', label: L("卡片", "Card") }
+                        ]}
+                      />
+                    </div>
+                  </SettingRow>
+                  <SettingRow
+                    title={L("编排者回复同步", "Orchestrator Reply Sync")}
+                    description={superagent.orchestratorReplyMode === 'final_only'
+                      ? L("跳过中间派活确认，待本批派生子任务全部收敛验收后，仅回推编排者整理出的最终结论。", "Skips intermediate dispatch acks and pushes only the final summarized conclusion once all tasks settle.")
+                      : L("同步编排者全部 agent_text 回复（包括接单派活确认、阶段汇总与最终验收结论）。", "Sends all orchestrator agent_text replies (dispatch acks, progress summaries, and final conclusions).")}
+                  >
+                    <div data-testid="lark-superagent-reply-mode" className="w-full min-[520px]:w-auto">
+                      <RowSegmented
+                        ariaLabel={L("编排者回复同步", "Orchestrator Reply Sync")}
+                        value={superagent.orchestratorReplyMode}
+                        onChange={value => setSuperagent(prev => ({ ...prev, orchestratorReplyMode: value === 'final_only' ? 'final_only' : 'all' }))}
+                        options={[
+                          { value: 'all', label: L("全部编排回复", "All Replies") },
+                          { value: 'final_only', label: L("仅最终结论", "Final Only") }
+                        ]}
+                      />
+                    </div>
+                  </SettingRow>
+                  <SettingRow
+                    title={L("派生子会话过程可见性", "Derived Side-Session Visibility")}
+                    description={superagent.subtaskVisibility === 'verbose'
+                      ? L("同步派生子会话的执行过程与产出（建议配合下方话题折叠，避免污染群主消息流）。", "Forwards derived side-session turns to Lark (pair with thread collapse to keep main chat clean).")
+                      : superagent.subtaskVisibility === 'milestones'
+                        ? L("仅在子任务启动、需要拍板或交付待验收时发送轻量节点提示，不刷过程日志。", "Sends lightweight milestone notices on subtask start, needs-input, and review-ready events.")
+                        : L("静默不发送子会话过程，群内仅看编排者统一整理后的回复，最清爽不刷屏。", "Silent: hides side-session chatter so chat only sees the orchestrator's clean summaries.")}
+                  >
+                    <div data-testid="lark-superagent-subtask-visibility" className="w-full min-[520px]:w-auto">
+                      <RowSegmented
+                        ariaLabel={L("派生子会话过程可见性", "Derived Side-Session Visibility")}
+                        value={superagent.subtaskVisibility}
+                        onChange={value => setSuperagent(prev => ({ ...prev, subtaskVisibility: value === 'milestones' || value === 'verbose' ? value : 'silent' }))}
+                        options={[
+                          { value: 'silent', label: L("仅编排汇总", "Silent") },
+                          { value: 'milestones', label: L("关键节点", "Milestones") },
+                          { value: 'verbose', label: L("子会话过程", "Verbose") }
+                        ]}
+                      />
+                    </div>
+                  </SettingRow>
+                  <SettingRow
+                    inline
+                    title={L("群聊话题内折叠过程", "Collapse Progress in Group Threads")}
+                    description={L("默认关闭：开启后在群聊里将派生子任务的节点与过程折叠到触发消息的话题串下；主会话督办结论与交互卡片始终保持原消息作用域。", "Off by default: collapses derived subtask milestones and progress under the trigger message thread in group chats; main-session supervision conclusions and interactive cards stay in the original message scope.")}
+                  >
+                    <Switch
+                      size="small"
+                      aria-label={L("群聊话题内折叠过程", "Collapse Progress in Group Threads")}
+                      checked={superagent.threadCollapse}
+                      onChange={() => setSuperagent(prev => ({ ...prev, threadCollapse: !prev.threadCollapse }))}
+                    />
+                  </SettingRow>
+                  {superagent.defaultMode !== 'off' && (!turnSync.enabled || !turnSync.sources.supervision) && (
+                    <div className="mx-3.5 mb-3 mt-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] leading-5 text-amber-800 sm:mx-4">
+                      <span className="flex min-w-0 flex-1 items-start gap-2">
+                        <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-600"/>
+                        <span>{L("提示：当前关闭了第 1 步「飞书消息呈现、卡片与同步 → 系统督办」，子任务完成后的异步验收结论将不会自动回推到飞书，建议保持开启。", "Tip: Step 1 \"Lark Messages, Cards & Sync → Supervision\" is off; async conclusions after side tasks complete will not auto-push back to Lark unless enabled.")}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStep(1);
+                          setDisplayOpen(true);
+                          scrollToSettingsField('lark-turn-sync');
+                        }}
+                        className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-accent underline-offset-2 hover:underline"
+                      >
+                        <span>{L("前往第 1 步开启", "Open Turn Sync (Step 1)")}</span>
+                        <ChevronRight size={12}/>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </SettingsDisclosureSection>
+
+              {/* Step 2 折叠高级区 #3：群协作工具与前置提示词 */}
               <SettingsDisclosureSection
                 groupId="lark-agent-advanced"
                 icon={MessageSquareText}
@@ -2630,7 +2755,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                   </div>
                 ) : (
                   <div className="space-y-3" data-settings-field="lark-high-risk-pattern">
-                    <div>
+                    <div data-validation-field="lark-high-risk-users">
                       <div className="text-[12px] font-medium text-zinc-700">{L("允许执行高危操作的成员", "High-Risk Allowed Users")} <span className="font-normal text-zinc-400">{L("留空则继承普通成员名单", "Leave empty to inherit regular allowlist")}</span></div>
                       <p className="mt-0.5 text-[12px] leading-5 text-zinc-500">{L("输入真实姓名，保存时解析为 open_id。", "Enter full names; resolved to open_id on save.")}</p>
                       {legacyHighRiskNeedsMigration && <div className="mt-2 border-l-2 border-amber-400 bg-amber-50 px-2.5 py-2 text-[12px] leading-5 text-amber-800">{L("检测到旧高危邮箱名单。请重新选择成员后再保存，避免意外扩大高危权限。", "Legacy email list detected. Re-select allowed users before saving.")}</div>}
@@ -2708,7 +2833,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                         {!workspace.trim() && (
                           <button
                             type="button"
-                            onClick={() => { setStep(1); setAccessOpen(true); }}
+                            data-testid="lark-hook-goto-workspace-btn"
+                            onClick={() => focusInvalidField({ fieldId: 'lark-workspace' })}
                             className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-accent underline-offset-2 hover:underline"
                           >
                             <span>{L("去填写工作区", "Set workspace")}</span>

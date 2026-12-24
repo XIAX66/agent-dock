@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { Archive, BarChart3, Bell, ChevronLeft, ChevronRight, Globe, Moon, Palette, Puzzle, Send, Server, Smartphone, Sparkles } from 'lucide-react';
+import { Archive, BarChart3, Bell, ChevronLeft, ChevronRight, Globe, Moon, Palette, PawPrint, Puzzle, Send, Server, Smartphone, Sparkles } from 'lucide-react';
 import { setLocalePreference, useBi, useLocale } from '../i18n';
 import { setThemeMode, useThemeMode, type ThemeMode } from '../theme';
 import { openAppDialog } from '../dialog-store';
@@ -129,7 +129,7 @@ export const MobileSettingsPage = memo(function MobileSettingsPage({
 
         <div className="mt-6 text-[13px] text-zinc-400">{L('智能体与插件', 'Agents & Plugins')}</div>
         <div className="mt-1.5 divide-y divide-zinc-200/70 overflow-hidden rounded-2xl bg-zinc-100/80">
-          {row(<Sparkles size={15}/>, L('模型与执行引擎', 'Models & Engines'), undefined, () => openAppDialog('settings', { settingsCategory: 'models' }))}
+          {row(<Sparkles size={15}/>, L('模型与执行引擎', 'Models & Engines'), undefined, () => openAppDialog('settings', { settingsCategory: 'models-engines' }), 'mobile-settings-models-row')}
           {row(<Puzzle size={15}/>, L('输出插件中心', 'Output Plugins'), L(`${outputPluginsEnabledCount} 个启用`, `${outputPluginsEnabledCount} on`), () => openAppDialog('output-plugins'))}
         </div>
 
@@ -147,7 +147,8 @@ export const MobileSettingsPage = memo(function MobileSettingsPage({
             'mobile-settings-nodes-row'
           )}
           {row(<Send size={15}/>, L('飞书机器人', 'Lark Bots'), larkConnected ? L('已连接', 'Connected') : undefined, () => openAppDialog('lark'))}
-          {row(<Bell size={15}/>, L('通知与主会话', 'Notifications & Main'), undefined, () => openAppDialog('assistant'))}
+          {row(<PawPrint size={15}/>, L('主会话与托管策略', 'Main Session & Policies'), undefined, () => openAppDialog('assistant'), 'mobile-settings-assistant-row')}
+          {row(<Bell size={15}/>, L('消息与打扰控制', 'Notifications'), undefined, () => openAppDialog('notifications'), 'mobile-settings-notifications-row')}
           {row(<Smartphone size={15}/>, L('手机扫码 · 安装到主屏幕', 'Mobile QR & PWA'), undefined, () => openAppDialog('share'))}
         </div>
 

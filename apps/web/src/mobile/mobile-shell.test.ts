@@ -203,6 +203,11 @@ describe('Mobile Shell v1 — Performance, Isolation & Steward 2A Guards', () =>
     const settingsSrc = readFileSync(join(mobileDir, 'MobileSettingsPage.tsx'), 'utf8');
     expect(settingsSrc).toContain('mobile-settings-nodes-row');
     expect(settingsSrc).toContain('onOpenNodes');
+    expect(settingsSrc).toContain("settingsCategory: 'models-engines'");
+    expect(settingsSrc).not.toContain("settingsCategory: 'models'");
+    expect(settingsSrc).toContain('mobile-settings-assistant-row');
+    expect(settingsSrc).toContain('mobile-settings-notifications-row');
+    expect(settingsSrc).toContain("openAppDialog('notifications')");
 
     const phoneSrc = readFileSync(join(mobileDir, 'PhoneShell.tsx'), 'utf8');
     expect(phoneSrc).toContain("kind: 'nodes'");

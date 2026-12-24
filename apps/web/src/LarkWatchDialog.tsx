@@ -25,6 +25,7 @@ import {
 } from './api';
 import { CustomSelect } from './CustomSelect';
 import { HoverTooltip } from './HoverTooltip';
+import { ReactionEmojiPicker } from './ReactionEmojiPicker';
 import { useBi } from './i18n';
 import { useToast } from './Toast';
 import { focusInvalidField } from './settings/form-validation';
@@ -440,10 +441,12 @@ export function LarkWatchDialog({
                         searchable={bots.length > 5}
                         value={spec.botId}
                         onChange={val => { setSpec({ ...spec, botId: val }); setFieldError(null); }}
-                        options={[
-                          { value: '', label: L('请选择机器人', 'Select bot') },
-                          ...bots.map(b => ({ value: b.appId, label: b.name || b.appId, sublabel: b.name ? b.appId : undefined, keywords: b.appId }))
-                        ]}
+                        options={bots.map(b => ({
+                          value: b.appId,
+                          label: b.name || b.appId,
+                          sublabel: b.name ? b.appId : undefined,
+                          keywords: b.appId
+                        }))}
                         className="h-10 w-full px-3 text-[12.5px] sm:h-9"
                       />
                     ) : (
@@ -663,16 +666,18 @@ export function LarkWatchDialog({
                     />
                   </div>
 
-                  <label className="block space-y-1">
-                    <span className="text-[12px] font-medium text-zinc-700">{L('命中确认表情（可选）', 'Ack Emoji (Optional)')}</span>
-                    <input
-                      type="text"
+                  <div className="space-y-1">
+                    <span className="block text-[12px] font-medium text-zinc-700">{L('命中确认表情（可选）', 'Ack Emoji (Optional)')}</span>
+                    <ReactionEmojiPicker
                       value={spec.ackEmoji ?? ''}
-                      onChange={e => setSpec({ ...spec, ackEmoji: e.target.value.trim() || undefined })}
-                      placeholder="EYES / OK"
-                      className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono text-[12px] text-zinc-900 outline-none focus:border-zinc-400 sm:h-9"
+                      onChange={code => setSpec({ ...spec, ackEmoji: code.trim() || undefined })}
+                      allowEmpty
+                      searchable
+                      className=""
+                      testId="lark-watch-ack-emoji-picker"
+                      ariaLabel={L('命中确认表情', 'Ack Emoji')}
                     />
-                  </label>
+                  </div>
                 </div>
 
                 {spec.correlation === 'template' && (

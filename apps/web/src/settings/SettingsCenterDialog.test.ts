@@ -306,6 +306,7 @@ describe('settings-registry 5-group / 13-category IA, legacy mapping & field-lev
     expect(normalizeSettingsTarget('notifications', 'lark')).toEqual({ category: 'notifications', section: 'notifications-lark' });
     expect(normalizeSettingsTarget('notifications', 'bots')).toEqual({ category: 'lark' });
     expect(normalizeSettingsTarget('engines')).toEqual({ category: 'models-engines', section: 'engines' });
+    expect(normalizeSettingsTarget('models')).toEqual({ category: 'models-engines', section: 'llm' });
     expect(normalizeSettingsTarget('llm-endpoint')).toEqual({ category: 'models-engines', section: 'llm' });
     expect(normalizeSettingsTarget('ask-user-question')).toEqual({ category: 'capabilities', section: 'output-plugins' });
     expect(normalizeSettingsTarget('unknown-cat')).toEqual({ category: 'general' });
@@ -351,6 +352,29 @@ describe('settings-registry 5-group / 13-category IA, legacy mapping & field-lev
       category: 'lark-avatar',
       subTab: 'settings',
       fieldAnchor: 'message-route'
+    });
+    // 历史指向 Step 1 的工作区 / 白名单 / SuperAgent 深链自动归一化到 Step 2
+    expect(
+      normalizeSettingsDeepLink({
+        category: 'lark',
+        step: 1,
+        fieldAnchor: 'lark-workspace'
+      })
+    ).toEqual({
+      category: 'lark',
+      step: 2,
+      fieldAnchor: 'lark-workspace'
+    });
+    expect(
+      normalizeSettingsDeepLink({
+        category: 'lark',
+        step: 1,
+        expandAdvancedGroup: 'lark-access-advanced'
+      })
+    ).toEqual({
+      category: 'lark',
+      step: 2,
+      expandAdvancedGroup: 'lark-access-advanced'
     });
   });
 
@@ -404,9 +428,19 @@ describe('settings-registry 5-group / 13-category IA, legacy mapping & field-lev
     expect(pemHits[0]?.step).toBe(1);
     expect(pemHits[0]?.expandAdvancedGroup).toBe('lark-auth-domain-advanced');
 
-    // 白名单 -> lark-access-advanced
+    // 白名单 -> Step 2 安全与访问控制（不再藏在 Step 1 杂烩折叠区）
     const allowlistHits = searchSettingsItems('白名单');
-    expect(allowlistHits.some(i => i.id === 'lark-bot-allowlist' && i.expandAdvancedGroup === 'lark-access-advanced')).toBe(true);
+    expect(allowlistHits.some(i => i.id === 'lark-bot-allowlist' && i.step === 2 && i.fieldAnchor === 'lark-allowed-users')).toBe(true);
+
+    // 工作区 -> Step 2 AI 执行环境；Web Base URL -> Step 1 飞书消息呈现、卡片与同步
+    const workspaceHits = searchSettingsItems('机器人工作区');
+    expect(workspaceHits.some(i => i.id === 'lark-bot-workspace-hook' && i.step === 2 && i.fieldAnchor === 'lark-workspace')).toBe(true);
+    const webUrlHits = searchSettingsItems('webBaseUrl');
+    expect(webUrlHits.some(i => i.id === 'lark-bot-web-base-url' && i.step === 1 && i.expandAdvancedGroup === 'lark-display-advanced')).toBe(true);
+
+    // 零幽灵/泄密索引项：移除不存在的 agent-system-prompt/agent-permission-mode 幽灵项与 #76 内部编号
+    expect(SETTINGS_SEARCH_ITEMS.some(i => i.id === 'agent-system-prompt' || i.id === 'agent-permission-mode')).toBe(false);
+    expect(SETTINGS_SEARCH_ITEMS.some(i => i.title.includes('#76'))).toBe(false);
 
     // VS Code -> theme-studio subTab='vscode'
     const vscodeHits = searchSettingsItems('VS Code');

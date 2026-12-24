@@ -541,7 +541,7 @@ export function AgentsManagePanel({
           {isBuiltin ? (
             <>
               {/* 首屏核心卡：身份头 + 启动命令 + 工作目录 */}
-              <SettingsCard padding="sm" fieldId="agent-system-prompt" className="space-y-3">
+              <SettingsCard padding="sm" fieldId="agent-basic-info" className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2.5">
                     <AgentIcon agentId={selected!.id} agentName={selected!.name} size={20}/>
@@ -666,7 +666,7 @@ export function AgentsManagePanel({
             </>
           ) : (
             <>
-              <SettingsCard padding="sm" fieldId="agent-system-prompt" className="space-y-3">
+              <SettingsCard padding="sm" fieldId="agent-basic-info" className="space-y-3">
                 <div data-validation-field="agent-custom-name"><span className={labelClass}>{L("名称", "Name")}<RequiredMark /></span><Input size="large" aria-required="true" status={errorByField.get('name') ? 'error' : undefined} className="mt-1 text-[16px] sm:text-[12px]" value={draft.name} placeholder={L("例如 DeepSeek Harness", "e.g., DeepSeek Harness")} onChange={event => patch({ name: event.target.value })}/><FieldError message={errorByField.get('name')}/></div>
                 <div data-settings-field="agent-command-config" data-validation-field="agent-custom-command"><span className={labelClass}>{L("启动命令", "Command")}<RequiredMark /></span><Input size="large" aria-required="true" status={errorByField.get('command') ? 'error' : undefined} className="mt-1 font-mono text-[16px] sm:text-[12px]" value={draft.command} placeholder={L("例如 /usr/local/bin/dsh", "e.g., /usr/local/bin/dsh")} onChange={event => patch({ command: event.target.value })}/><FieldError message={errorByField.get('command')}/></div>
                 <div><span className={labelClass}>{L("启动参数（可选）", "Launch Args (Optional)")}</span><Input size="large" className="mt-1 font-mono text-[16px] sm:text-[12px]" value={draft.args ?? ''} placeholder={L("例如 acp 或 --acp（留空则不传参数）", "e.g., acp or --acp (optional)")} onChange={event => patch({ args: event.target.value })}/></div>

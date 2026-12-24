@@ -763,8 +763,8 @@ export function LarkReactionTriggerPanel({
                         </p>
                         <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">
                           {L(
-                            '开启后，对本机器人所在群聊/私聊的任意消息贴指定表情即可自动派发任务（与机器人第 1 步「表情确认 #76」互不干扰）。',
-                            'When on, reacting to any message in this bot\'s chats dispatches a turn (independent from Step 1 Emoji Confirmation).'
+                            '开启后，对本机器人所在群聊/私聊的任意消息贴指定表情即可自动派发任务（与机器人第 1 步「表情回应与交互确认」互不干扰）。',
+                            'When on, reacting to any message in this bot\'s chats dispatches a turn (independent from Step 1 Emoji Reactions & Confirmation).'
                           )}
                         </p>
                       </div>

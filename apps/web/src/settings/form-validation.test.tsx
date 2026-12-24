@@ -113,12 +113,31 @@ describe('site-wide config form UX governance guards', () => {
   it('exposes required workspace field outside collapsed advanced section in ScheduleDialog', () => {
     const src = readWebSrc('ScheduleDialog.tsx');
     const cwdFieldIdx = src.indexOf('data-validation-field="schedule-cwd"');
+    const modelFieldIdx = src.indexOf('data-settings-field="schedule-model-override"');
     const advSectionIdx = src.indexOf('groupId="schedule-advanced"');
     expect(cwdFieldIdx).toBeGreaterThan(-1);
+    expect(modelFieldIdx).toBeGreaterThan(cwdFieldIdx);
     expect(advSectionIdx).toBeGreaterThan(-1);
     expect(cwdFieldIdx).toBeLessThan(advSectionIdx);
+    expect(modelFieldIdx).toBeLessThan(advSectionIdx);
     expect(src).toContain('<RequiredMark');
     expect(src).toContain('focusInvalidField');
+  });
+
+  it('keeps Watch/Regex/Reaction panels free of bogus empty bot options, wrong LLM fallback, and internal issue numbers', () => {
+    const watchSrc = readWebSrc('LarkWatchDialog.tsx');
+    expect(watchSrc).toContain('ReactionEmojiPicker');
+    expect(watchSrc).not.toContain("{ value: '', label: L('请选择机器人'");
+
+    const regexSrc = readWebSrc('LarkRegexTriggerDialog.tsx');
+    expect(regexSrc).toContain("openAppDialog('agent')");
+
+    const reactionSrc = readWebSrc('LarkReactionTriggerPanel.tsx');
+    expect(reactionSrc).not.toContain('#76');
+
+    const agentSrc = readWebSrc('AgentConfigDialog.tsx');
+    expect(agentSrc).not.toContain('fieldId="agent-system-prompt"');
+    expect(agentSrc).toContain('fieldId="agent-basic-info"');
   });
 
   it('exposes required JWT credential field outside collapsed advanced section in LarkConfigPanel', () => {

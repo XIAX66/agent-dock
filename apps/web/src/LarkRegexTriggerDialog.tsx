@@ -30,6 +30,7 @@ import {
   X,
   Zap
 } from 'lucide-react';
+import { openAppDialog } from './dialog-store';
 import { LarkWatchDialog, type WatchEditorTab } from './LarkWatchDialog';
 import {
   api,
@@ -1251,7 +1252,7 @@ export function LarkRegexTriggerDialog({
               if (inSettingsCenter) {
                 navigateDeep({ category: 'models-engines', section: 'llm' });
               } else {
-                onOpenLarkSettings?.();
+                openAppDialog('agent');
               }
             }}
           />

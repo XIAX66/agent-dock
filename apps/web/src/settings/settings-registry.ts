@@ -720,24 +720,24 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     keywords: ['账号用量', '额度', '配额', '限流', '剩余额度', 'edu', 'peie', 'usage', 'quota', 'rate limit', 'magpie']
   },
   {
-    id: 'agent-permission-mode',
+    id: 'agent-command-config',
     kind: 'field',
-    titleBi: ['Agent 默认权限模式与启动命令参数', 'Agent Permission Mode & Launch Command'],
-    descriptionBi: ['调整自定义或内置助手的默认审批策略（询问 / 只读自动 / 全信任）与启动参数', 'Configure default permission mode (ask / approve-reads / full-trust) and CLI args'],
-    breadcrumbBi: ['AI 助手 › 权限与启动参数', 'Agents › Permissions & Command'],
+    titleBi: ['Agent 启动命令、参数与默认工作目录', 'Agent Launch Command, Args & Default Workspace'],
+    descriptionBi: ['查看内置 CLI 或配置自定义 Agent 的启动命令、命令行参数与默认工作目录', 'Inspect built-in CLI commands or configure custom Agent launch command, args, and workspace'],
+    breadcrumbBi: ['AI 助手 › 启动命令与工作目录', 'Agents › Command & Workspace'],
     category: 'agents',
     fieldAnchor: 'agent-command-config',
-    keywords: ['权限模式', '全信任', '启动命令', '命令行参数', 'quanxianmoshi', 'full-trust', 'permissionMode', 'command', 'args']
+    keywords: ['启动命令', '命令行参数', '工作目录', '工作区', 'qidongmingling', 'gongzuomulu', 'command', 'args', 'workspace', 'cwd']
   },
   {
-    id: 'agent-system-prompt',
+    id: 'agent-engine-scope',
     kind: 'field',
-    titleBi: ['Agent 全局系统提示词（System Prompt）', 'Agent System Prompt'],
-    descriptionBi: ['为指定 CLI 助手配置每次会话默认附加的系统级提示词', 'Set a default system prompt injected for a specific CLI agent'],
-    breadcrumbBi: ['AI 助手 › 系统提示词', 'Agents › System Prompt'],
+    titleBi: ['Agent 执行引擎继承与局部覆写（ACPX / Herdr）', 'Agent Execution Engine Inheritance & Override'],
+    descriptionBi: ['查看当前 Agent 是沿用全局默认引擎还是单独覆写，一键跳往引擎设置或恢复沿用全局', 'Check whether this Agent inherits the global execution engine or overrides it, and reset in one click'],
+    breadcrumbBi: ['AI 助手 › 执行引擎继承', 'Agents › Execution Engine'],
     category: 'agents',
-    fieldAnchor: 'agent-system-prompt',
-    keywords: ['系统提示词', '全局提示词', 'systemPrompt', 'system prompt', 'xitongtishici']
+    fieldAnchor: 'agent-engine-scope',
+    keywords: ['执行引擎', '局部覆写', '继承引擎', 'acpx', 'herdr', 'yinqing', 'engine', 'override']
   },
   {
     id: 'side-chat',
@@ -940,14 +940,14 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
   {
     id: 'schedule-advanced',
     kind: 'field',
-    titleBi: ['定时任务时区、投递模式与运行模板高级选项', 'Schedule Timezone, Delivery & Advanced Options'],
-    descriptionBi: ['配置定时任务时区、新建会话或追加投递、工作目录与模型覆盖', 'Configure schedule timezone, delivery mode, working directory, and model overrides'],
-    breadcrumbBi: ['定时任务 › 任务高级选项', 'Schedules › Advanced Options'],
+    titleBi: ['定时任务自定义名称与执行时区', 'Schedule Custom Name & Timezone'],
+    descriptionBi: ['为定时任务设置展示名称（支持 AI 生成）并查看当前执行时区', 'Set a custom display name (with AI assist) and inspect the execution timezone'],
+    breadcrumbBi: ['定时任务 › 自定义名称与时区', 'Schedules › Custom Name & Timezone'],
     category: 'schedules',
     fieldAnchor: 'schedule-advanced',
     expandAdvancedGroup: 'schedule-advanced',
     inAdvanced: true,
-    keywords: ['时区', '投递方式', '定时模板', '定时高级', 'shiqu', 'timezone', 'delivery', 'cron advanced']
+    keywords: ['时区', '任务名称', '定时模板', '定时高级', 'shiqu', 'timezone', 'schedule name', 'cron advanced']
   },
 
   // ==================== 4. 通道与提醒（Lark Bots / Lark Avatar / Regex / Notifications） ====================
@@ -965,22 +965,20 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
   {
     id: 'lark-bot-allowlist',
     kind: 'field',
-    titleBi: ['飞书机器人访问白名单（允许用户 / 互聊机器人）', 'Lark Bot Access Allowlist (Users & Peer Bots)'],
-    descriptionBi: ['限制哪些飞书成员或同伴机器人可以唤起当前机器人，配置默认工作区与 Web 链接', 'Restrict which Lark users or peer bots can message this bot, plus workspace & web URL'],
-    breadcrumbBi: ['飞书机器人 › 第 1 步 › 访问白名单与工作区', 'Lark Bots › Step 1 › Allowlist & Workspace'],
+    titleBi: ['飞书机器人访问白名单（允许成员 / 互聊机器人）', 'Lark Bot Access Allowlist (Allowed Users & Peer Bots)'],
+    descriptionBi: ['限制哪些飞书成员或同伴机器人可以唤起当前机器人，位于第 2 步「安全与访问控制」', 'Restrict which Lark members or peer bots can message this bot under Step 2 Safety & Access'],
+    breadcrumbBi: ['飞书机器人 › 第 2 步 › 安全与访问控制', 'Lark Bots › Step 2 › Safety & Access'],
     category: 'lark',
-    step: 1,
+    step: 2,
     fieldAnchor: 'lark-allowed-users',
-    expandAdvancedGroup: 'lark-access-advanced',
-    inAdvanced: true,
-    keywords: ['白名单', '权限', '谁能对话', '允许用户', '互聊机器人', 'peer bot', 'webbaseurl', 'baimingdan', 'yunxuyonghu', 'huliao', 'bmd', 'allowlist', 'whitelist', 'allowedUsers', 'allowedBots', 'peerBotsAllowed']
+    keywords: ['白名单', '权限', '谁能对话', '允许用户', '互聊机器人', 'peer bot', 'baimingdan', 'yunxuyonghu', 'huliao', 'bmd', 'allowlist', 'whitelist', 'allowedUsers', 'allowedBots', 'peerBotsAllowed']
   },
   {
     id: 'lark-bot-display-sync',
     kind: 'field',
     titleBi: ['飞书机器人回复风格（安静终稿 / 进度卡 / 全轮次同步）', 'Lark Bot Reply Style, Trace Cards & Turn Sync'],
-    descriptionBi: ['配置静默只发终稿、排队卡、进度卡 @ 提及、Trace 过程卡上限与全轮次同步开关', 'Configure quiet final reply, queued card, progress mentions, trace card limit & turn sync'],
-    breadcrumbBi: ['飞书机器人 › 第 1 步 › 回复风格与过程同步', 'Lark Bots › Step 1 › Display & Turn Sync'],
+    descriptionBi: ['配置静默只发终稿、排队卡、进度卡 @ 提及、Trace 过程卡上限、详情链接域名与全轮次同步开关', 'Configure quiet final reply, queued card, progress mentions, trace card limit, details URL & turn sync'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › 飞书消息呈现、卡片与同步', 'Lark Bots › Step 1 › Messages, Cards & Sync'],
     category: 'lark',
     step: 1,
     fieldAnchor: 'lark-quiet-reply',
@@ -1002,11 +1000,24 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     keywords: ['私钥', 'pem', 'jwt', 'client_assertion', 'exec', 'ttl', 'kid', 'rs256', 'es256', '域名', '私有化', '开放平台', 'siyao', 'yuming', 'siyouhua', 'private key', 'domain', 'oauth', 'authMode']
   },
   {
+    id: 'lark-bot-web-base-url',
+    kind: 'field',
+    titleBi: ['飞书卡片详情跳转域名（Web Base URL）', 'Lark Card Details Link (Web Base URL)'],
+    descriptionBi: ['配置后，飞书卡片底部会显示「查看详情」链接，指向指定域名下的会话 Trace 页面', 'Set the Web Base URL for the "View Details" Trace link at the bottom of Lark cards'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › 飞书消息呈现、卡片与同步', 'Lark Bots › Step 1 › Messages, Cards & Sync'],
+    category: 'lark',
+    step: 1,
+    fieldAnchor: 'lark-web-base-url',
+    expandAdvancedGroup: 'lark-display-advanced',
+    inAdvanced: true,
+    keywords: ['卡片链接', '详情链接', 'webbaseurl', 'web访问地址', '跳转域名', 'kapianlianjie', 'webBaseUrl', 'details link']
+  },
+  {
     id: 'lark-bot-turn-sync',
     kind: 'field',
     titleBi: ['飞书全轮次同步（Web / 定时 / 督办回复同步到群）', 'Lark Turn Sync (Mirror Web / Schedule / Supervision Turns)'],
     descriptionBi: ['把 Web 端、定时任务或小猫督办产生的对话轮次自动同步回对应飞书群', 'Mirror turns from Web, Schedules, and Supervision back into bound Lark chats'],
-    breadcrumbBi: ['飞书机器人 › 第 1 步 › 回复风格与过程同步', 'Lark Bots › Step 1 › Turn Sync'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › 飞书消息呈现、卡片与同步', 'Lark Bots › Step 1 › Messages, Cards & Sync'],
     category: 'lark',
     step: 1,
     fieldAnchor: 'lark-turn-sync',
@@ -1019,9 +1030,9 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     kind: 'field',
     titleBi: ['飞书机器人 SuperAgent 编排模式与子会话可见性', 'Lark Bot SuperAgent Orchestration & Subtask Visibility'],
     descriptionBi: ['配置新会话默认 SuperAgent 模式（关闭 / 常开 / 单轮）、编排者 agent_text 异步回推、三档子过程可见性与话题折叠', 'Configure default SuperAgent mode (off / on / once), orchestrator agent_text pushback, 3-tier subtask visibility & thread collapse'],
-    breadcrumbBi: ['飞书机器人 › 第 1 步 › SuperAgent 编排与可见性', 'Lark Bots › Step 1 › SuperAgent Orchestration'],
+    breadcrumbBi: ['飞书机器人 › 第 2 步 › SuperAgent 编排与可见性', 'Lark Bots › Step 2 › SuperAgent Orchestration'],
     category: 'lark',
-    step: 1,
+    step: 2,
     fieldAnchor: 'lark-superagent-settings',
     expandAdvancedGroup: 'lark-superagent-advanced',
     inAdvanced: true,
@@ -1032,7 +1043,7 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     kind: 'field',
     titleBi: ['飞书排队卡、插队打断与过程卡条数上限', 'Lark Queued Card, Mid-Turn Steer & Trace Limit'],
     descriptionBi: ['控制任务排队提示卡、运行中插队策略（mid-turn / interrupt）与 Trace 过程卡保留条数', 'Control queued cards, mid-turn vs interrupt steering, and max Trace card entries'],
-    breadcrumbBi: ['飞书机器人 › 第 1 步 › 回复风格与过程同步', 'Lark Bots › Step 1 › Display & Queue'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › 飞书消息呈现、卡片与同步', 'Lark Bots › Step 1 › Messages, Cards & Sync'],
     category: 'lark',
     step: 1,
     fieldAnchor: 'lark-trace-limit',
@@ -1043,27 +1054,36 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
   {
     id: 'lark-bot-workspace-hook',
     kind: 'field',
-    titleBi: ['飞书机器人默认工作区与 Web 跳转基地址', 'Lark Bot Default Workspace & Web Base URL'],
-    descriptionBi: ['指定机器人新建会话的默认目录，以及飞书卡片「打开 Web」链接的基础域名', 'Set default workspace directory for bot sessions and Web Base URL for card links'],
-    breadcrumbBi: ['飞书机器人 › 第 1 步 › 访问白名单与工作区', 'Lark Bots › Step 1 › Workspace & URL'],
+    titleBi: ['飞书机器人默认工作区（Agent 执行目录）', 'Lark Bot Default Workspace Directory'],
+    descriptionBi: ['第 2 步核心配置：指定该机器人新建飞书会话时 Agent 执行的宿主机目录（配置硬门禁 Hook 时必填）', 'Step 2: Set the host workspace directory where the bound Agent runs new Lark sessions (required for Hard Gate Hook)'],
+    breadcrumbBi: ['飞书机器人 › 第 2 步 › AI 执行环境', 'Lark Bots › Step 2 › AI Execution'],
     category: 'lark',
-    step: 1,
+    step: 2,
     fieldAnchor: 'lark-workspace',
-    expandAdvancedGroup: 'lark-access-advanced',
+    keywords: ['机器人工作区', '默认工作区', '工作目录', '飞书工作区', 'jiqirengongzuoqu', 'gongzuoqu', 'workspace', 'cwd', 'hook workspace']
+  },
+  {
+    id: 'lark-bot-project-bindings',
+    kind: 'field',
+    titleBi: ['飞书机器人自动建项目根目录与群项目绑定', 'Lark Bot Project Root Dir & Chat Bindings'],
+    descriptionBi: ['设置 /project new 受控根目录、项目绑定管理员 open_id，并管理当前已绑定的飞书群项目映射', 'Configure /project new root directory, binding owner open_id, and manage bound Lark chats'],
+    breadcrumbBi: ['飞书机器人 › 第 2 步 › 自动建项目与群项目绑定', 'Lark Bots › Step 2 › Project Bindings'],
+    category: 'lark',
+    step: 2,
+    fieldAnchor: 'lark-project-root-dir',
+    expandAdvancedGroup: 'lark-workspace-projects-advanced',
     inAdvanced: true,
-    keywords: ['机器人工作区', '卡片链接', 'webbaseurl', '默认工作区', 'jiqirengongzuoqu', 'workspace', 'webBaseUrl']
+    keywords: ['项目根目录', '群项目绑定', '自动建项目', 'project bind', 'projectRootDir', 'projectOwnerOpenId', 'xiangmubangding']
   },
   {
     id: 'lark-bot-peer-bots',
     kind: 'field',
     titleBi: ['允许同伴飞书机器人互聊白名单', 'Allowed Peer Lark Bots'],
-    descriptionBi: ['开启机器人间协同互聊，并限定允许互相触发的同伴机器人列表', 'Allow bot-to-bot collaboration with an explicit allowlist of peer Lark bots'],
-    breadcrumbBi: ['飞书机器人 › 第 1 步 › 访问白名单与工作区', 'Lark Bots › Step 1 › Peer Bots'],
+    descriptionBi: ['限定允许互相触发的同伴飞书机器人列表，位于第 2 步「安全与访问控制」', 'Control which peer Lark bots can invoke this bot under Step 2 Safety & Access'],
+    breadcrumbBi: ['飞书机器人 › 第 2 步 › 安全与访问控制', 'Lark Bots › Step 2 › Safety & Access'],
     category: 'lark',
-    step: 1,
+    step: 2,
     fieldAnchor: 'lark-peer-bots',
-    expandAdvancedGroup: 'lark-access-advanced',
-    inAdvanced: true,
     keywords: ['同伴机器人', '机器人互聊', '互聊', 'peerBotsAllowed', 'allowedBots', 'peer bot']
   },
   {
@@ -1108,7 +1128,7 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     kind: 'field',
     titleBi: ['飞书机器人收到消息自动贴确认表情（默认 OnIt）', 'Lark Bot Auto-React Arrival Ack Emoji (Default OnIt)'],
     descriptionBi: ['独立控制机器人收到消息时是否自动贴确认表情及具体飞书表情代码（默认固定 OnIt，不影响入站表情监听与触发）', 'Independently configure arrival ack reaction toggle and exact Lark emoji code (fixed OnIt by default, decoupled from inbound reactions)'],
-    breadcrumbBi: ['飞书机器人 › 第 1 步 › 回复风格与过程同步', 'Lark Bots › Step 1 › Display & Reactions'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › 飞书消息呈现、卡片与同步', 'Lark Bots › Step 1 › Messages, Cards & Sync'],
     category: 'lark',
     step: 1,
     fieldAnchor: 'lark-ack-reaction',
@@ -1119,9 +1139,9 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
   {
     id: 'lark-bot-reaction-confirmation',
     kind: 'field',
-    titleBi: ['飞书机器人表情回应与交互确认范围（#76）', 'Lark Bot Emoji Reactions & Confirmation Scope'],
+    titleBi: ['飞书机器人表情回应与交互确认范围', 'Lark Bot Emoji Reactions & Confirmation Scope'],
     descriptionBi: ['配置入站表情监听总开关、机器人消息/交互卡表情确认范围与文字回执（独立于出站自动贴确认表情与按机器人表情触发任务）', 'Configure inbound reaction switch, confirmation scope on bot messages/cards, and confirmation replies (separate from outbound ack emoji & per-bot Emoji Trigger)'],
-    breadcrumbBi: ['飞书机器人 › 第 1 步 › 回复风格与过程同步', 'Lark Bots › Step 1 › Display & Reactions'],
+    breadcrumbBi: ['飞书机器人 › 第 1 步 › 飞书消息呈现、卡片与同步', 'Lark Bots › Step 1 › Messages, Cards & Sync'],
     category: 'lark',
     step: 1,
     fieldAnchor: 'lark-reaction-confirmation',
@@ -1260,20 +1280,20 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
   {
     id: 'avatar-listening-scope',
     kind: 'field',
-    titleBi: ['飞书分身收消息范围与发送人白名单', 'Lark Avatar Listening Chats & Sender Allowlist'],
-    descriptionBi: ['选择个人分身监听哪些私聊/群聊，以及仅响应哪些指定发送人', 'Select which chats and allowed senders your personal Lark Avatar listens to'],
+    titleBi: ['飞书分身收消息范围（全部会话 / 指定会话）', 'Lark Avatar Listening Scope (All / Specific Chats)'],
+    descriptionBi: ['选择个人分身监听全部可见会话，或仅监听指定的私聊/群聊', 'Select whether your personal Lark Avatar monitors all visible chats or specific chats only'],
     breadcrumbBi: ['AI 飞书分身 › 设置 › 收消息范围', 'Lark Avatar › Settings › Listening Scope'],
     category: 'lark-avatar',
     subTab: 'settings',
     fieldAnchor: 'listening-scope',
-    keywords: ['分身白名单', '收消息范围', '监听群聊', '允许发送人', '白名单', 'jiantingqun', 'fasongren', 'listenChats', 'allowedSenders', 'allowlist', 'scope']
+    keywords: ['收消息范围', '监听群聊', '指定会话', 'jiantingqun', 'listenChats', 'scope']
   },
   {
     id: 'avatar-message-route',
     kind: 'field',
     titleBi: ['飞书分身对话路由（汇入主会话 vs 独立分身会话）', 'Lark Avatar Message Route (Main Session vs Avatar Session)'],
-    descriptionBi: ['决定收到的飞书私聊/群消息进入主会话统一收口，还是独立分身会话处理', 'Route incoming Lark Avatar messages to your Main Session or an isolated Avatar session'],
-    breadcrumbBi: ['AI 飞书分身 › 设置 › 进哪聊与谁来回', 'Lark Avatar › Settings › Routing & Replies'],
+    descriptionBi: ['在各唤醒规则内决定收到的飞书私聊/群消息进入主会话统一收口，还是独立分身会话处理', 'Choose per wake rule whether incoming Lark Avatar messages route to your Main Session or an isolated Avatar session'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 唤醒规则', 'Lark Avatar › Settings › Wake Rules'],
     category: 'lark-avatar',
     subTab: 'settings',
     fieldAnchor: 'message-route',
@@ -1283,8 +1303,8 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     id: 'avatar-reply-forward-mode',
     kind: 'field',
     titleBi: ['飞书分身回复转发策略（仅发终稿 / 流式转发 / 仅本地）', 'Lark Avatar Reply Forward Mode (Final Only / All / Local Only)'],
-    descriptionBi: ['控制 AI 回答是只把最终结论发回飞书、逐段转发过程文本，还是仅在本地留存', 'Choose whether to forward only the final reply, all progress chunks, or keep replies local'],
-    breadcrumbBi: ['AI 飞书分身 › 设置 › 进哪聊与谁来回', 'Lark Avatar › Settings › Routing & Replies'],
+    descriptionBi: ['在各唤醒规则内控制 AI 回答是只把最终结论发回飞书、逐段转发过程文本，还是仅在本地留存', 'Choose per wake rule whether to forward only the final reply, all progress chunks, or keep replies local'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 唤醒规则', 'Lark Avatar › Settings › Wake Rules'],
     category: 'lark-avatar',
     subTab: 'settings',
     fieldAnchor: 'reply-forward-mode',
@@ -1316,8 +1336,8 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     id: 'avatar-runtime-timeout',
     kind: 'field',
     titleBi: ['飞书分身单轮超时、会话隔离粒度与历史消息清理', 'Lark Avatar Timeout, Session Scope & Inbox Retention'],
-    descriptionBi: ['在各唤醒规则内配置单次执行超时秒数、工作区路径与隔离粒度，并在基础设置管理收件箱留存上限', 'Configure agent timeout seconds, workspace, and isolation scope per wake rule, plus inbox cleanup in Basic Settings'],
-    breadcrumbBi: ['AI 飞书分身 › 设置 › 运行与留存', 'Lark Avatar › Settings › Runtime & Retention'],
+    descriptionBi: ['在各唤醒规则内配置单次执行超时秒数、工作区路径与隔离粒度，并在维护区管理消息记录留存上限', 'Configure agent timeout seconds, workspace, and isolation scope per wake rule, plus inbox retention cleanup in Maintenance'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 维护与记录留存', 'Lark Avatar › Settings › Maintenance & Retention'],
     category: 'lark-avatar',
     subTab: 'settings',
     fieldAnchor: 'avatar-inbox-retention',
@@ -1363,7 +1383,7 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     kind: 'field',
     titleBi: ['飞书分身收件箱留存上限与一键清理', 'Lark Avatar Inbox Retention Limit & Cleanup'],
     descriptionBi: ['设定本地收件箱最多保留条数、预警阈值并手动清理历史记录', 'Configure max stored inbox items, cleanup threshold, and manual inbox purge'],
-    breadcrumbBi: ['AI 飞书分身 › 设置 › 运行环境与留存清理', 'Lark Avatar › Settings › Inbox Retention'],
+    breadcrumbBi: ['AI 飞书分身 › 设置 › 维护与记录留存', 'Lark Avatar › Settings › Maintenance & Retention'],
     category: 'lark-avatar',
     subTab: 'settings',
     fieldAnchor: 'avatar-inbox-retention',
@@ -1670,6 +1690,7 @@ const LEGACY_KEY_MAP: Readonly<Record<string, SettingsNavigationTarget>> = {
 
   // Old 'agent' category & its 6 sub-tabs
   agent: { category: 'models-engines', section: 'llm' },
+  models: { category: 'models-engines', section: 'llm' },
   llm: { category: 'models-engines', section: 'llm' },
   'llm-endpoint': { category: 'models-engines', section: 'llm' },
   engines: { category: 'models-engines', section: 'engines' },
@@ -1770,10 +1791,24 @@ const LEGACY_AVATAR_REACTION_ANCHORS = new Set([
 
 const LEGACY_REACTION_SUBTABS = new Set(['reaction-trigger', 'emoji-trigger']);
 
+const LEGACY_LARK_STEP2_ANCHORS = new Set([
+  'lark-workspace',
+  'lark-project-root-dir',
+  'lark-project-owner-open-id',
+  'lark-allowed-users',
+  'lark-peer-bots',
+  'lark-superagent-settings'
+]);
+const LEGACY_LARK_STEP2_GROUPS = new Set([
+  'lark-access-advanced',
+  'lark-workspace-projects-advanced',
+  'lark-superagent-advanced'
+]);
+
 /**
- * 兼容旧版深链协议（Issue #143）：
- * 凡是指向 `lark-avatar` 下的表情触发字段/折叠组，统一自动重定向到 `lark` 域的 `reaction-trigger` 视图，
- * 保证历史深链、体检项与收藏入口升级后依然直达目标控件。
+ * 兼容旧版深链协议（Issue #143 及飞书机器人 Step 2 逻辑归位）：
+ * 1. 凡是指向 `lark-avatar` 下的表情触发字段/折叠组，统一自动重定向到 `lark` 域的 `reaction-trigger` 视图；
+ * 2. 凡是历史指向 `lark` 第 1 步的工作区 / 访问白名单 / SuperAgent 字段与折叠组，自动归位到第 2 步「绑定 AI 与安全」。
  */
 export function normalizeSettingsDeepLink(target: SettingsDeepLinkTarget): SettingsDeepLinkTarget {
   const isReactionTarget = Boolean(
@@ -1792,6 +1827,19 @@ export function normalizeSettingsDeepLink(target: SettingsDeepLinkTarget): Setti
     return {
       ...target,
       subTab: 'reaction-trigger'
+    };
+  }
+  if (
+    target.category === 'lark'
+    && (
+      (target.fieldAnchor && LEGACY_LARK_STEP2_ANCHORS.has(target.fieldAnchor))
+      || (target.expandAdvancedGroup && LEGACY_LARK_STEP2_GROUPS.has(target.expandAdvancedGroup))
+    )
+    && target.step !== 2
+  ) {
+    return {
+      ...target,
+      step: 2
     };
   }
   return target;

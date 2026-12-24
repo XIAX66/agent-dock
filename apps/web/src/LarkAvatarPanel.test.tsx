@@ -346,4 +346,23 @@ describe('LarkAvatarPanel arrival ack emoji (read receipt)', () => {
     expect(enHit?.description).not.toMatch(/random/i);
     expect(CJK_RE.test(`${enHit?.title ?? ''} ${enHit?.description ?? ''}`)).toBe(false);
   });
+
+  it('orders core Wake Rules above Maintenance & Retention and keeps search metadata free of phantom sender allowlist copy', () => {
+    const html = renderAvatarSettingsPanel('zh-CN');
+    const basicIdx = html.indexOf('data-testid="avatar-basic-settings-section"');
+    const wakeIdx = html.indexOf('data-testid="avatar-wake-rules-section"');
+    const maintIdx = html.indexOf('data-testid="avatar-maintenance-section"');
+    const retentionIdx = html.indexOf('data-settings-disclosure="avatar-runtime-advanced"');
+    const movedIdx = html.indexOf('data-testid="avatar-reaction-moved-card"');
+    expect(basicIdx).toBeGreaterThan(-1);
+    expect(wakeIdx).toBeGreaterThan(basicIdx);
+    expect(maintIdx).toBeGreaterThan(wakeIdx);
+    expect(retentionIdx).toBeGreaterThan(wakeIdx);
+    expect(movedIdx).toBeGreaterThan(wakeIdx);
+
+    const scopeHit = searchSettingsItems('收消息范围').find(item => item.id === 'avatar-listening-scope');
+    expect(scopeHit).toBeDefined();
+    expect(scopeHit?.title).not.toContain('白名单');
+    expect(scopeHit?.description).not.toContain('发送人');
+  });
 });
