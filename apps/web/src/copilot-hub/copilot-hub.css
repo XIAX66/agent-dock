@@ -12,6 +12,10 @@ html[data-theme="dark"] .ui-attn-dot { background: #eea43c; box-shadow: 0 0 0 3p
 html[data-theme="dark"] .ui-attn-text { color: #f2b65e; }
 .ui-attn-soft { background: rgba(217, 119, 6, .09); }
 html[data-theme="dark"] .ui-attn-soft { background: rgba(238, 164, 60, .12); }
+.ui-danger-text { color: #dc2626; }
+html[data-theme="dark"] .ui-danger-text { color: #f87171; }
+.ui-danger-soft { background: rgba(220, 38, 38, .08); }
+html[data-theme="dark"] .ui-danger-soft { background: rgba(248, 113, 113, .13); }
 
 /* 输入框上方的唯一计数胶囊 */
 .ui-inbox-capsule {
@@ -45,11 +49,89 @@ html[data-theme="dark"] .ui-ws-dot-danger { background: #f87171; box-shadow: 0 0
 }
 .ui-ws-dot-ready { background: transparent; box-shadow: inset 0 0 0 1.5px rgb(var(--zinc-900)); }
 .ui-ws-dot-done { background: rgb(var(--zinc-300)); }
+/* 分组标题锚点：AI 推进中用沉稳实心灰点（呼吸涟漪留给行内圆点，保持标题沉静可读） */
+.ui-ws-group-dot-ai { background: rgb(var(--zinc-500)); }
 
-/* 内联状态句：选中的筛选只多一条 1.5px 下划线 */
+/* 内联 Tab 下划线（StewardInspector 吸顶双 Tab 复用） */
 .ui-ws-seg-on::after {
   content: ""; position: absolute; left: 0; right: 0; bottom: -3px; height: 1.5px; border-radius: 1px; background: rgb(var(--zinc-900));
 }
+
+/* 事项总览顶部筛选条：轻量 Filter Pill（未选中具备边框与浅底色暗示可点击；选中反白墨色；轮到你带克制琥珀） */
+.ui-ws-pill {
+  border: 1px solid rgb(var(--zinc-300) / .78);
+  background: rgb(var(--zinc-50) / .85);
+  color: rgb(var(--zinc-600));
+}
+.ui-ws-pill:hover {
+  border-color: rgb(var(--zinc-400) / .85);
+  background: rgb(var(--zinc-100));
+  color: rgb(var(--zinc-900));
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.ui-ws-pill-zero {
+  border-color: rgb(var(--zinc-200));
+  background: transparent;
+  color: rgb(var(--zinc-400));
+}
+.ui-ws-pill-zero:hover {
+  border-color: rgb(var(--zinc-300));
+  background: rgb(var(--zinc-50));
+  color: rgb(var(--zinc-700));
+}
+.ui-ws-pill-attn {
+  border-color: rgba(217, 119, 6, .28);
+  background: rgba(217, 119, 6, .08);
+  color: #92400e;
+}
+.ui-ws-pill-attn:hover {
+  border-color: rgba(217, 119, 6, .45);
+  background: rgba(217, 119, 6, .14);
+  color: #78350f;
+}
+html[data-theme="dark"] .ui-ws-pill {
+  border-color: rgb(var(--zinc-300) / .85);
+  background: rgb(var(--zinc-50));
+  color: rgb(var(--zinc-600));
+}
+html[data-theme="dark"] .ui-ws-pill:hover {
+  border-color: rgb(var(--zinc-400) / .85);
+  background: rgb(var(--zinc-100));
+  color: rgb(var(--zinc-900));
+}
+html[data-theme="dark"] .ui-ws-pill-zero {
+  border-color: rgb(var(--zinc-200) / .9);
+  background: transparent;
+  color: rgb(var(--zinc-400));
+}
+html[data-theme="dark"] .ui-ws-pill-zero:hover {
+  border-color: rgb(var(--zinc-300));
+  background: rgb(var(--zinc-50));
+  color: rgb(var(--zinc-700));
+}
+html[data-theme="dark"] .ui-ws-pill-attn {
+  border-color: rgba(238, 164, 60, .30);
+  background: rgba(238, 164, 60, .11);
+  color: #f3c178;
+}
+html[data-theme="dark"] .ui-ws-pill-attn:hover {
+  border-color: rgba(238, 164, 60, .48);
+  background: rgba(238, 164, 60, .18);
+  color: #fad398;
+}
+.ui-ws-pill-active,
+.ui-ws-pill-active:hover,
+html[data-theme="dark"] .ui-ws-pill-active,
+html[data-theme="dark"] .ui-ws-pill-active:hover {
+  border-color: transparent;
+  background: rgb(var(--accent));
+  color: rgb(var(--accent-fg));
+  transition: none;
+}
+.ui-ws-pill-dot-attn { background: #d97706; }
+html[data-theme="dark"] .ui-ws-pill-dot-attn { background: #eea43c; }
+.ui-ws-pill-active .ui-ws-pill-dot-attn { background: #f59e0b; }
+html[data-theme="dark"] .ui-ws-pill-active .ui-ws-pill-dot-attn { background: #b45309; }
 
 /* 阶段轨迹：细线连接 */
 .ui-ws-trail li + li::before {
@@ -163,8 +245,6 @@ html[data-hub-panel="open"] .ui-edge { opacity: 0; pointer-events: none; visibil
   .ui-ws-l1 > .ui-ws-flag { order: 6; }
   .ui-ws-l1 > .ui-ws-stage + .ui-ws-flag::before,
   .ui-ws-l1 > .ui-ws-flag + .ui-ws-flag::before { content: "·"; color: rgb(var(--zinc-400)); margin-right: 4px; }
-  .ui-ws-status { column-gap: 14px; }
-  .ui-ws-status .ui-ws-sep { display: none; }
   .ui-ws-trail li + li::before { content: "›"; width: auto; height: auto; background: none; margin: 0 7px; color: rgb(var(--zinc-400)); }
 }
 
@@ -200,6 +280,7 @@ html[data-hub-panel="open"] .ui-edge { opacity: 0; pointer-events: none; visibil
   .ui-locate-flash { outline-color: rgb(var(--zinc-500)); }
   .ui-steward-confirm-flash { outline-color: rgb(var(--zinc-500)); }
   .ui-hub-collapse, .ui-steward-meter, .ui-inbox-card-shell, .ui-inbox-card-body { transition: none; }
+  .ui-ws-pill, .ui-ws-pill:hover, .ui-ws-done-toggle, .ui-ws-done-chevron { transition: none; }
 }
 
 @keyframes ui-hub-dock-in { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: none; } }

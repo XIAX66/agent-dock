@@ -1,6 +1,6 @@
 import { memo, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Archive, AtSign, ChevronDown, ChevronRight, CornerUpLeft, GitBranch, RotateCcw } from 'lucide-react';
+import { Archive, AtSign, ChevronDown, ChevronRight, CornerUpLeft, GitBranch, ListFilter, RotateCcw, X } from 'lucide-react';
 import type { StewardActionProposal, StewardApplyProposalInput, WorkstreamView } from '@agent-dock/agent-dock-shared';
 import { api, type HydratedBoardColumn } from '../api';
 import { formatLocalizedRelativeTime, useBi, useLocale } from '../i18n';
@@ -14,7 +14,9 @@ import {
   formatCompactTokens,
   groupOf,
   groupWorkstreams,
+  resolveWorkstreamGroupMeta,
   stewardRuntimeSummary,
+  toggleWorkstreamFilter,
   unmergedOf,
   workstreamRemoteNodes,
   type WorkstreamFilter,
@@ -208,7 +210,7 @@ export const MobileWorkPage = memo(function MobileWorkPage({
   );
 
   const filterChips: Array<{ key: WorkstreamFilter; label: string; count: number; amber?: boolean }> = [
-    { key: 'all', label: L('全部', 'All'), count: counts.open },
+    { key: 'all', label: L('进行中', 'Open'), count: counts.open },
     { key: 'mine', label: L('轮到你', 'Your turn'), count: counts.mine, amber: true },
     { key: 'unmerged', label: L('未合入', 'Unmerged'), count: counts.unmerged },
     { key: 'ready', label: L('可收尾', 'Ready'), count: counts.ready },
@@ -292,30 +294,45 @@ export const MobileWorkPage = memo(function MobileWorkPage({
 
       {boardView === 'workstreams' ? (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="no-scrollbar flex shrink-0 gap-2 overflow-x-auto px-4 pb-1.5 pt-2">
+          <div
+            role="toolbar"
+            aria-label={L('按状态筛选事项', 'Filter workstreams by status')}
+            data-testid="mobile-work-filter-bar"
+            className="flex shrink-0 flex-wrap items-center gap-1.5 px-4 pb-2 pt-2.5"
+          >
+            <ListFilter size={13} aria-hidden="true" className="mr-0.5 shrink-0 text-zinc-400"/>
             {filterChips.map(chip => {
               const active = filter === chip.key;
+              const hasAttn = Boolean(chip.amber && chip.count > 0);
               return (
                 <button
                   key={chip.key}
                   type="button"
                   data-testid={`mobile-work-filter-${chip.key}`}
+                  data-active={active ? 'true' : 'false'}
                   aria-pressed={active}
-                  onClick={() => setFilter(cur => (cur === chip.key && chip.key !== 'all' ? 'all' : chip.key))}
-                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-[13.5px] font-medium transition-colors ${
+                  onClick={() => setFilter(cur => toggleWorkstreamFilter(cur, chip.key))}
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[13px] font-medium ${
                     active
-                      ? 'border-transparent bg-accent text-accent-fg'
-                      : 'border-zinc-200 bg-transparent text-zinc-700'
+                      ? 'ui-ws-pill-active border-transparent bg-accent text-accent-fg'
+                      : hasAttn
+                        ? 'ui-ws-pill-attn'
+                        : chip.count === 0
+                          ? 'border-zinc-200 bg-transparent text-zinc-400'
+                          : 'border-zinc-300/80 bg-zinc-50/80 text-zinc-700'
                   }`}
                 >
+                  {hasAttn && <i aria-hidden="true" className="ui-ws-pill-dot-attn h-1.5 w-1.5 shrink-0 rounded-full"/>}
                   <span>{chip.label}</span>
                   <span
-                    className={`font-semibold tabular-nums transition-colors ${
+                    className={`font-semibold tabular-nums ${
                       active
                         ? 'text-current'
-                        : chip.amber && chip.count > 0
+                        : hasAttn
                           ? 'ui-attn-text'
-                          : 'text-zinc-900'
+                          : chip.count === 0
+                            ? 'text-current'
+                            : 'text-zinc-900'
                     }`}
                   >
                     {chip.count}
@@ -323,6 +340,16 @@ export const MobileWorkPage = memo(function MobileWorkPage({
                 </button>
               );
             })}
+            {filter !== 'all' && (
+              <button
+                type="button"
+                data-testid="mobile-work-filter-clear"
+                onClick={() => setFilter('all')}
+                className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[12.5px] font-medium text-zinc-500 active:bg-zinc-100 active:text-zinc-900"
+              >
+                <X size={12}/>{L('清除', 'Clear')}
+              </button>
+            )}
           </div>
 
           {steward?.syncing && (
@@ -381,23 +408,40 @@ export const MobileWorkPage = memo(function MobileWorkPage({
                   )}
                 </p>
               </div>
+            ) : groups.length === 0 ? (
+              <p data-testid="mobile-work-filter-empty" className="px-4 py-10 text-center text-[13.5px] text-zinc-400">
+                {L('没有符合这个筛选的事项。', 'Nothing matches this filter.')}
+              </p>
             ) : (
-              groups.map(group => {
+              groups.map((group, groupIndex) => {
+                const boundaryClass = groupIndex > 0 ? 'mt-3 border-t border-zinc-200/80 pt-1' : '';
                 if (group.key === 'done') {
                   if (filter !== 'all' && filter !== 'done') return null;
                   const showDoneItems = filter === 'done' || doneOpen;
                   return (
-                    <div key="done" data-testid="mobile-work-done-group" className={filter === 'done' ? 'mt-1' : 'mt-2'}>
-                      {filter !== 'done' && (
+                    <div key="done" data-testid="mobile-work-done-group" className={filter === 'done' ? 'mt-1' : boundaryClass || 'mt-2'}>
+                      {filter !== 'done' ? (
                         <button
                           type="button"
                           data-testid="mobile-work-done-toggle"
+                          aria-expanded={doneOpen}
                           onClick={() => setDoneOpen(v => !v)}
-                          className="flex min-h-[46px] w-full items-center gap-2 px-4 text-left text-[14px] text-zinc-500 active:bg-zinc-100"
+                          className="flex min-h-[44px] w-full items-center gap-2 px-4 text-left text-[13px] font-semibold text-zinc-400 active:bg-zinc-100"
                         >
-                          {doneOpen ? <ChevronDown size={15}/> : <ChevronRight size={15}/>}
-                          <span>{L(`已完结 · ${group.items.length}`, `Done · ${group.items.length}`)}</span>
+                          {doneOpen ? <ChevronDown size={14} className="shrink-0"/> : <ChevronRight size={14} className="shrink-0"/>}
+                          <span>{groupTitle('done')}</span>
+                          <span className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-zinc-100/80 px-1.5 text-[11px] font-medium tabular-nums leading-none text-zinc-400">
+                            {group.items.length}
+                          </span>
                         </button>
+                      ) : (
+                        <div className="flex items-center gap-2 px-4 pb-1.5 pt-3 text-[13px] font-semibold text-zinc-500">
+                          <i aria-hidden="true" className="ui-ws-dot-done h-[7px] w-[7px] shrink-0 rounded-full"/>
+                          <span>{groupTitle('done')}</span>
+                          <span className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-zinc-100/80 px-1.5 text-[11px] font-medium tabular-nums leading-none text-zinc-400">
+                            {group.items.length}
+                          </span>
+                        </div>
                       )}
                       {showDoneItems && group.items.map(ws => (
                         <div
@@ -443,13 +487,46 @@ export const MobileWorkPage = memo(function MobileWorkPage({
                   );
                 }
 
+                const { blockedCount, allBlocked } = resolveWorkstreamGroupMeta(group.key, group.items);
                 return (
-                  <div key={group.key}>
-                    <div className="flex items-center gap-1.5 px-4 pb-1 pt-4 text-[13px] font-medium">
-                      <span className={group.key === 'mine' ? 'ui-attn-text' : 'text-zinc-500'}>
+                  <div key={group.key} data-testid={`mobile-work-group-${group.key}`} className={boundaryClass}>
+                    <div className="flex flex-wrap items-center gap-2 px-4 pb-1.5 pt-3.5 text-[13px] font-semibold">
+                      <i
+                        aria-hidden="true"
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          group.key === 'mine'
+                            ? (allBlocked ? 'ui-ws-dot-danger' : 'ui-ws-dot-attn')
+                            : group.key === 'ai'
+                              ? 'ui-ws-group-dot-ai'
+                              : 'ui-ws-dot-ready'
+                        }`}
+                      />
+                      <span
+                        className={
+                          group.key === 'mine'
+                            ? (allBlocked ? 'ui-danger-text' : 'ui-attn-text')
+                            : 'text-zinc-700'
+                        }
+                      >
                         {groupTitle(group.key)}
                       </span>
-                      <span className="tabular-nums text-zinc-400">{group.items.length}</span>
+                      <span
+                        className={`inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums leading-none ${
+                          group.key === 'mine'
+                            ? (allBlocked ? 'ui-danger-soft ui-danger-text' : 'ui-attn-soft ui-attn-text')
+                            : group.key === 'ai'
+                              ? 'bg-zinc-100 text-zinc-600'
+                              : 'border border-zinc-300 bg-transparent text-zinc-600'
+                        }`}
+                      >
+                        {group.items.length}
+                      </span>
+                      {group.key === 'mine' && blockedCount > 0 && !allBlocked && (
+                        <span className="ui-danger-soft ui-danger-text inline-flex items-center gap-1 rounded-full px-1.5 py-[2px] text-[11px] font-medium tabular-nums leading-none">
+                          <i aria-hidden="true" className="ui-ws-dot-danger h-1.5 w-1.5 shrink-0 rounded-full"/>
+                          {L(`${blockedCount} 项阻塞`, `${blockedCount} blocked`)}
+                        </span>
+                      )}
                     </div>
                     {group.items.map(ws => (
                       <MobileWorkstreamRow
@@ -642,11 +719,11 @@ const MobileWorkstreamRow = memo(function MobileWorkstreamRow({
             aria-hidden="true"
             className={`h-[7px] w-[7px] shrink-0 rounded-full ${
               tone === 'danger'
-                ? 'bg-red-500'
+                ? 'ui-ws-dot-danger'
                 : tone === 'attn'
-                  ? 'ui-attn-dot'
+                  ? 'ui-ws-dot-attn'
                   : group === 'ready'
-                    ? 'border-[1.5px] border-zinc-400 bg-transparent'
+                    ? 'ui-ws-dot-ready'
                     : 'bg-zinc-400'
             }`}
           />
