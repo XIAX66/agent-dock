@@ -30,6 +30,10 @@ export function isMarkdownFilePath(path: string | undefined): boolean {
   return Boolean(path && /\.(md|markdown)$/i.test(path));
 }
 
+export function isHtmlFilePath(path: string | undefined): boolean {
+  return Boolean(path && /\.html?$/i.test(path));
+}
+
 export function formatLineRange(startLine?: number, endLine?: number): string | undefined {
   if (!startLine || startLine < 1) return undefined;
   if (endLine && endLine > startLine) return `L${startLine}-L${endLine}`;

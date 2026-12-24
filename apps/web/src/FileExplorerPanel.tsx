@@ -29,12 +29,14 @@ import {
   filePreviewPath,
   formatLineRange,
   isAudioFilePath,
+  isHtmlFilePath,
   isImageFilePath,
   isMarkdownFilePath,
   isSvgFilePath,
   isVideoFilePath,
   workspacePreviewPath
 } from './file-preview-link';
+import { HtmlFilePreview } from './HtmlFilePreview';
 import { MarkdownContent } from './MarkdownContent';
 import { useResolvedTheme } from './theme';
 import { useDockStore } from './store';
@@ -204,10 +206,11 @@ export function FileExplorerPanel({
   const [activeEndLine, setActiveEndLine] = useState<number | undefined>(targetEndLine);
   // 默认折叠文件树（带文件目标时）；无目标时展开以便直接挑文件。
   const [treeOpen, setTreeOpen] = useState<boolean>(!previewPath);
-  // Markdown 与 SVG 共用的视图模式：默认渲染预览；若 Markdown 链接带行号则切源码以便定位行。
+  // Markdown、SVG 与 HTML 共用的视图模式：默认渲染预览；若带行号跳转则切源码以便定位行。
   const [viewMode, setViewMode] = useState<'preview' | 'source'>(
-    previewPath && isMarkdownFilePath(previewPath) && targetLine ? 'source' : 'preview'
+    previewPath && (isMarkdownFilePath(previewPath) || isHtmlFilePath(previewPath)) && targetLine ? 'source' : 'preview'
   );
+  const [htmlReloadNonce, setHtmlReloadNonce] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
   // 从目录预览点进文件时记住来源目录，便于一键返回所在目录。
@@ -224,7 +227,7 @@ export function FileExplorerPanel({
     }
     setActiveLine(targetLine);
     setActiveEndLine(targetEndLine);
-    setViewMode(nextPreview && isMarkdownFilePath(nextPreview) && targetLine ? 'source' : 'preview');
+    setViewMode(nextPreview && (isMarkdownFilePath(nextPreview) || isHtmlFilePath(nextPreview)) && targetLine ? 'source' : 'preview');
     setTreeOpen(false);
     setLightboxOpen(false);
     setShowHidden(false);
@@ -237,6 +240,7 @@ export function FileExplorerPanel({
   const selectedIsAudio = isAudioFilePath(selected);
   const selectedIsPdf = /\.pdf$/i.test(selected ?? '');
   const selectedIsMarkdown = isMarkdownFilePath(selected);
+  const selectedIsHtml = isHtmlFilePath(selected);
   const selectedName = selected ? (splitPath(selected).at(-1) ?? (selected === '/' ? '/' : selected)) : undefined;
   const lineBadge = formatLineRange(activeLine, activeEndLine);
 
@@ -266,9 +270,11 @@ export function FileExplorerPanel({
   const textData = file.data && file.data.kind !== 'directory' ? file.data : undefined;
   const isDirectory = Boolean(dirData);
 
-  const canToggleMode = Boolean(selected && !isDirectory && (selectedIsMarkdown || selectedIsSvg));
+  const canToggleMode = Boolean(selected && !isDirectory && (selectedIsMarkdown || selectedIsSvg || selectedIsHtml));
   const rawUrl = selected ? api.fsReadUrl(sessionId, selected) : undefined;
   const downloadUrl = selected && !isDirectory ? api.fsDownloadUrl(sessionId, selected) : undefined;
+  const htmlPreviewUrl = selected && selectedIsHtml && !isDirectory ? api.fsHtmlPreviewUrl(sessionId, selected) : undefined;
+  const htmlStaticPreviewUrl = selected && selectedIsHtml && !isDirectory ? api.fsHtmlPreviewUrl(sessionId, selected, { allowScripts: false }) : undefined;
 
   const openDirectory = (dirPath: string) => {
     setSelected(dirPath);
@@ -471,6 +477,7 @@ export function FileExplorerPanel({
             onClick={() => {
               if (treeOpen) void listing.refetch();
               if (shouldFetchText) void file.refetch();
+              if (selectedIsHtml) setHtmlReloadNonce(n => n + 1);
             }}
             aria-label={L("刷新文件", "Refresh files")}
             className="grid h-7 w-7 place-items-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40"
@@ -537,7 +544,7 @@ export function FileExplorerPanel({
             <div className="p-4 text-[12px] leading-5 text-red-600">{L("文件不在当前会话可预览范围内：", "File is outside this session's previewable scope:")}{initialPath}</div>
           ) : !selected ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-[12px] text-zinc-400">
-              <span>{L("选择文件预览（文本 ≤1MB / 图片、SVG、PDF ≤20MB / 音视频）", "Select a file to preview (Text ≤1MB / Image, SVG, PDF ≤20MB / Audio & Video)")}</span>
+              <span>{L("选择文件预览（文本、HTML ≤1MB / 图片、SVG、PDF ≤20MB / 音视频）", "Select a file to preview (Text, HTML ≤1MB / Image, SVG, PDF ≤20MB / Audio & Video)")}</span>
               {!treeOpen && (
                 <button
                   type="button"
@@ -621,6 +628,17 @@ export function FileExplorerPanel({
                 <MarkdownContent sessionId={sessionId} showLinkedImageThumbnails={false}>{textData.content}</MarkdownContent>
               </article>
             </div>
+          ) : textData && selectedIsHtml && viewMode === 'preview' ? (
+            <HtmlFilePreview
+              content={textData.content}
+              byteSize={textData.size}
+              filename={selectedName}
+              filePath={selected}
+              isolatedTabUrl={htmlPreviewUrl}
+              isolatedStaticTabUrl={htmlStaticPreviewUrl}
+              reloadNonce={htmlReloadNonce}
+              onSwitchToSource={() => setViewMode('source')}
+            />
           ) : textData ? (
             <div className="min-h-0 flex-1 overflow-auto">
               <div className="flex items-center justify-between gap-2 border-b border-zinc-100 px-3 py-1.5 font-mono text-[11px] text-zinc-400">

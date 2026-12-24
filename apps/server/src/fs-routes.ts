@@ -19,6 +19,7 @@ import {
   resolveExistingInside,
   WorkspacePathError
 } from './fs-paths.js';
+import { registerFsHtmlPreviewRoute } from './fs-html-preview.js';
 
 export interface FsListEntry {
   name: string;
@@ -433,4 +434,6 @@ export async function registerFsRoutes(app: FastifyInstance, runtime: AgentDockR
       entries
     };
   });
+
+  await registerFsHtmlPreviewRoute(app, runtime, options);
 }

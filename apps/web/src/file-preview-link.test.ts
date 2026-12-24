@@ -4,6 +4,7 @@ import {
   filePreviewPath,
   formatLineRange,
   isAudioFilePath,
+  isHtmlFilePath,
   isImageFilePath,
   isSvgFilePath,
   isVideoFilePath,
@@ -58,6 +59,12 @@ describe('workspace file links', () => {
     expect(isAudioFilePath('/tmp/audio.wav')).toBe(true);
     expect(isAudioFilePath('/tmp/song.mp3')).toBe(true);
     expect(isVideoFilePath('/tmp/notes.md')).toBe(false);
+    expect(isHtmlFilePath('/tmp/report.html')).toBe(true);
+    expect(isHtmlFilePath('/tmp/legacy.HTM')).toBe(true);
+    expect(isHtmlFilePath('docs/index.HTML')).toBe(true);
+    expect(isHtmlFilePath('/tmp/notes.md')).toBe(false);
+    expect(isHtmlFilePath('/tmp/index.xhtml')).toBe(false);
+    expect(isHtmlFilePath(undefined)).toBe(false);
   });
 
   it('leaves web links alone and supports absolute & ~/ preview paths', () => {

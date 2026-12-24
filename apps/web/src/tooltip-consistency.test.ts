@@ -44,6 +44,7 @@ const files = [
   'LarkIcon.tsx',
   'TerminalPanel.tsx',
   'FileExplorerPanel.tsx',
+  'HtmlFilePreview.tsx',
   'Composer.tsx',
   'PromptTemplates.tsx',
   'AiTextAssist.tsx',
