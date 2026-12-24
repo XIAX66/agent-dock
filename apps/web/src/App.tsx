@@ -116,7 +116,7 @@ import { CompanionLayer } from './companion/CompanionLayer';
 import { CompanionCard, CompanionStripButton } from './companion/CompanionCard';
 import { indexTasksBySession, resolveSessionAdoptState } from './companion/adopt-model';
 import { HomeStage } from './companion/HomeStage';
-import { CompanionNavProvider, useAssistantState, type CompanionNav } from './companion/useCompanion';
+import { CompanionNavProvider, isAssistantStateLoaded, useAssistantState, type CompanionNav } from './companion/useCompanion';
 import { useCompanionStore } from './companion/companion-store';
 import { isLineageSource } from './companion/lifecycle-model';
 import { withViewTransition } from './companion/effects';
@@ -459,6 +459,7 @@ export default function App() {
     if (remoteSummary) return nodeAgentSummaryToFallbackAgent(remoteSummary);
     return localMatch;
   });
+  const assistantLoaded = isAssistantStateLoaded(assistantState);
   const mainSessionId = assistantState.data?.mainSessionId ?? undefined;
   const taskBySessionId = useMemo(() => indexTasksBySession(assistantState.data?.tasks), [assistantState.data?.tasks]);
   const [releaseTarget, setReleaseTarget] = useState<{ sessionId: string }>();
@@ -553,7 +554,7 @@ export default function App() {
       boardActive: boardRoute.active,
       primarySessionId,
       mainSessionId,
-      assistantLoaded: assistantState.isSuccess
+      assistantLoaded
     });
     if (decision.action === 'noop') return;
     historyActionRef.current = decision.history;
@@ -580,7 +581,7 @@ export default function App() {
     if (decision.action === 'promote_to_main') {
       promoteCurrentToMain();
     }
-  }, [urlApplied, routeMode, boardRoute.active, primarySessionId, mainSessionId, assistantState.isSuccess, setMainSession, restoreFromUrl, promoteCurrentToMain, buildRightPaneTab]);
+  }, [urlApplied, routeMode, boardRoute.active, primarySessionId, mainSessionId, assistantLoaded, setMainSession, restoreFromUrl, promoteCurrentToMain, buildRightPaneTab]);
   const currentAppRoute = useMemo<AppRoute>(() => {
     if (shellMode === 'phone' && mobileTabRoute) return { kind: mobileTabRoute };
     if (boardRoute.active) return { kind: 'board', ...(boardRoute.boardId ? { boardId: boardRoute.boardId } : {}) };
@@ -759,7 +760,7 @@ export default function App() {
   });
   // 语义化持久化上次路由：主会话始终记为 `{ kind: 'main' }`，同时自愈任何残留的旧代主会话 / 归档会话记录。
   useEffect(() => {
-    if (!urlApplied || !assistantState.isSuccess) return;
+    if (!urlApplied || !assistantLoaded) return;
     const ancestorSessionIds = assistantState.data?.lifecycle?.ancestorSessionIds;
     const nextPersistable = toPersistableRoute(currentAppRoute, {
       mainSessionId,
@@ -779,7 +780,7 @@ export default function App() {
     if (JSON.stringify(existing) !== JSON.stringify(healed)) {
       writePersistedRoute(healed);
     }
-  }, [urlApplied, assistantState.isSuccess, assistantState.data?.lifecycle?.ancestorSessionIds, currentAppRoute, mainSessionId, archivedSessionIdSet, sessions.data]);
+  }, [urlApplied, assistantLoaded, assistantState.data?.lifecycle?.ancestorSessionIds, currentAppRoute, mainSessionId, archivedSessionIdSet, sessions.data]);
   // 工作区 / Agent / 会话 三层的手动排序覆盖，持久化。
   const [itemOrder, setItemOrder] = useLocalStorageState<SidebarItemOrder>('agentdock:sidebar-item-order', { defaultValue: EMPTY_ITEM_ORDER });
   // 手动排序覆盖：没排过的层保持 groupSessions 给的时间默认序，排过的按保存顺序，新项浮到最前。
@@ -1555,7 +1556,7 @@ export default function App() {
           : (nonMainOwnerSession
               ? sessionLabel(nonMainOwnerSession, agentNameById.get(nonMainOwnerSession.agentId))
               : 'SuperAgent'))
-      : (mainSessionId && !assistantState.isSuccess && isLineageSource(session.sourceId, mainSessionId, ancestorIds) && sideChatParentId(session)
+      : (mainSessionId && !assistantLoaded && isLineageSource(session.sourceId, mainSessionId, ancestorIds) && sideChatParentId(session)
           ? (assistantState.data?.companion?.name ?? L('小猫', 'Kitten'))
           : undefined);
     const larkSep = session.sourceId ? session.sourceId.indexOf(':') : -1;

@@ -7,7 +7,7 @@ import { HoverTooltip } from '../HoverTooltip';
 import { Kitten } from './Kitten';
 import { greeting, pickKittenName } from './companion-model';
 import { KITTEN_TRANSITION_NAME, useAnchor } from './effects';
-import { DEFAULT_KITTEN_NAME, useCompanion } from './useCompanion';
+import { DEFAULT_KITTEN_NAME, shouldRetryAssistantState, useCompanion } from './useCompanion';
 import { useCompanionStore } from './companion-store';
 import { StageChip } from './LifecycleBadges';
 import { bi, useBi } from '../i18n';
@@ -21,7 +21,7 @@ const selectMainSessionCustomTitle = (state: AssistantState) => state.mainSessio
  * 便签每次轮询变化时不会把整条时间线拖着重渲染。轮询由 App 里的 useAssistantState 负责。
  */
 export function useMainSessionId(): string | undefined {
-  return useQuery({ queryKey: ['assistant-state'], queryFn: api.assistantState, retry: false, staleTime: 5_000, select: selectMainId }).data ?? undefined;
+  return useQuery({ queryKey: ['assistant-state'], queryFn: api.assistantState, retry: shouldRetryAssistantState, staleTime: 5_000, select: selectMainId }).data ?? undefined;
 }
 
 /**
@@ -32,14 +32,14 @@ export function useCompanionName(fallbackCustomTitle?: string | null): string {
   const companionName = useQuery({
     queryKey: ['assistant-state'],
     queryFn: api.assistantState,
-    retry: false,
+    retry: shouldRetryAssistantState,
     staleTime: 5_000,
     select: selectCompanionName
   }).data;
   const mainCustomTitle = useQuery({
     queryKey: ['assistant-state'],
     queryFn: api.assistantState,
-    retry: false,
+    retry: shouldRetryAssistantState,
     staleTime: 5_000,
     select: selectMainSessionCustomTitle
   }).data;
@@ -51,7 +51,7 @@ export function useIsAncestorMainSession(sessionId: string): boolean {
   return useQuery({
     queryKey: ['assistant-state'],
     queryFn: api.assistantState,
-    retry: false,
+    retry: shouldRetryAssistantState,
     staleTime: 5_000,
     select: (state: AssistantState) => Boolean(state.lifecycle?.ancestorSessionIds?.includes(sessionId))
   }).data ?? false;

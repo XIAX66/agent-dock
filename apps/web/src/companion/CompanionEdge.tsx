@@ -247,10 +247,11 @@ export function CompanionEdge({ view }: { view: CompanionView }) {
   }
 
   const open = info.counts.open;
+  const syncInterrupted = Boolean(info.isError);
   const alertTone = needs > 0 ? 'needs' : info.pendingDrafts > 0 ? 'draft' : undefined;
   const planned = info.counts.planned;
-  const label = L(`${info.name}的便签：${open} 张便签${needs ? `，${needs} 件需要你` : ''}${planned ? `，${planned} 张计划等你点头` : ''}`, `${info.name}'s Notes: ${open} active${needs ? `, ${needs} need you` : ''}${planned ? `, ${planned} plan(s) pending` : ''}`);
-  return <div ref={root} className="ui-edge" style={{ top }} data-dragging={dragging || undefined} data-pulled={pulled || undefined} data-attention={needs > 0 || undefined} data-bubble={bubble ? '' : undefined}
+  const label = L(`${info.name}的便签：${open} 张便签${needs ? `，${needs} 件需要你` : ''}${planned ? `，${planned} 张计划等你点头` : ''}${syncInterrupted ? '（同步中断，自动重试中）' : ''}`, `${info.name}'s Notes: ${open} active${needs ? `, ${needs} need you` : ''}${planned ? `, ${planned} plan(s) pending` : ''}${syncInterrupted ? ' (Sync paused, retrying)' : ''}`);
+  return <div ref={root} className="ui-edge" style={{ top }} data-dragging={dragging || undefined} data-pulled={pulled || undefined} data-attention={needs > 0 || undefined} data-bubble={bubble ? '' : undefined} data-sync-error={syncInterrupted || undefined}
     onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endGesture} onPointerCancel={endGesture}
     onClickCapture={event => { if (suppressClick.current) { event.stopPropagation(); event.preventDefault(); } }}>
     {bubble && !drawerOpen && <EdgeBubble key={bubble.id} bubble={bubble} onAction={onAction} onDone={onBubbleDone}/>}

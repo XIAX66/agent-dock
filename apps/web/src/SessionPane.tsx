@@ -76,7 +76,7 @@ import { useToast } from './Toast';
 import { CompanionHeader, CompanionWelcome, useCompanionName, useIsAncestorMainSession, useMainSessionId } from './companion/CompanionHeader';
 import { useSessionAdoptState } from './companion/adopt-model';
 import { getNoteToneLabel, noteTone } from './companion/companion-model';
-import { useCompanion, useCompanionNav } from './companion/useCompanion';
+import { shouldRetryAssistantState, useCompanion, useCompanionNav } from './companion/useCompanion';
 import { useCompanionStore } from './companion/companion-store';
 import { openRetireCeremony, retireEntry } from './companion/lifecycle-model';
 import { sessionPaneTab } from './pane-tab';
@@ -1245,7 +1245,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   const ownedTasks = useQuery({
     queryKey: ['assistant-state'],
     queryFn: api.assistantState,
-    retry: false,
+    retry: shouldRetryAssistantState,
     staleTime: 5_000,
     enabled: !isMain,
     select: selectOwnedTasks
@@ -3083,7 +3083,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
   useBufferedEventStream({
     sessionId: session.id,
     nodeId: session.nodeId,
-    enabled: events.isSuccess && !isRemoteNodeOffline,
+    enabled: events.data !== undefined && !isRemoteNodeOffline,
     runId: session.runId,
     queryClient: qc,
     onReconnect: () => {
