@@ -49,6 +49,36 @@ html[data-theme="dark"] .ui-regex-bubble[data-matched="true"] {
     0 6px 20px -6px rgb(0 0 0 / 0.45);
 }
 
+/* 命中正则但将被发送人策略拦截：虚线警示边框 + 柔和红调高亮 */
+.ui-regex-bubble[data-sender-blocked="true"] {
+  border-style: dashed;
+  border-color: rgb(239 68 68 / 0.62);
+  background-color: rgb(254 242 242 / 0.65);
+  box-shadow:
+    0 0 0 2px rgb(239 68 68 / 0.12),
+    0 4px 14px -4px rgb(239 68 68 / 0.14);
+}
+
+html[data-theme="dark"] .ui-regex-bubble[data-sender-blocked="true"] {
+  border-style: dashed;
+  border-color: rgb(248 113 113 / 0.58);
+  background-color: rgb(127 29 29 / 0.22);
+  box-shadow:
+    0 0 0 2px rgb(248 113 113 / 0.16),
+    0 6px 18px -6px rgb(0 0 0 / 0.5);
+}
+
+/* 保存受阻必填字段高亮定位脉冲 */
+.ui-regex-field-error-flash {
+  animation: ui-regex-field-error-flash 520ms var(--ease-out-expo, cubic-bezier(.16, 1, .3, 1));
+}
+
+@keyframes ui-regex-field-error-flash {
+  0% { box-shadow: 0 0 0 0 rgb(239 68 68 / 0.36); }
+  50% { box-shadow: 0 0 0 5px rgb(239 68 68 / 0.2); }
+  100% { box-shadow: 0 0 0 2px rgb(239 68 68 / 0.14); }
+}
+
 .ui-regex-bubble[data-selected="true"] {
   border-color: rgb(14 165 233 / 0.72);
   box-shadow:
@@ -165,7 +195,8 @@ html[data-theme="dark"] .ui-regex-mark {
   .ui-regex-mark,
   .ui-regex-count-pop,
   .ui-regex-skeleton-row,
-  .ui-regex-hover-action {
+  .ui-regex-hover-action,
+  .ui-regex-field-error-flash {
     animation: none !important;
     transition-duration: 0.01ms !important;
   }

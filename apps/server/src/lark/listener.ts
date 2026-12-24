@@ -92,11 +92,15 @@ import {
 import {
   buildRegexTriggerPrompt,
   claimRealtimeLarkRegexTrigger,
+  effectiveRegexRateLimitMaxPerMinute,
   finalizeLarkRegexThreadClaim,
   findLarkRegexThreadClaim,
+  LarkRegexRateLimiter,
+  normalizeSenderPolicy,
   recordLarkRegexTriggerHit,
   releaseLarkRegexThreadClaim,
   type LarkRegexReplyMode,
+  type LarkRegexSenderPolicy,
   type LarkRegexTriggerHitType
 } from './regex-triggers.js';
 import {
@@ -340,9 +344,15 @@ type LarkTask = {
     triggerType: LarkRegexTriggerHitType;
     allowBotSender?: boolean;
     backfillByAdmin?: boolean;
+    senderPolicy?: LarkRegexSenderPolicy;
+    allowedSenderIds?: string[];
+    ignoredSenderIds?: string[];
+    rateLimitMaxPerMinute?: number;
     claimId?: string;
     rootMessageId?: string;
   };
+  /** 实时群聊正则命中但被发送人策略或防刷限流拦截：静默跳过，不贴表情、不发拒信、不写触发账本并释放 pending 占位。 */
+  silentSkip?: boolean;
   /** 命中飞书智能值守（Watch）规则时的派发上下文。 */
   watchTrigger?: WatchIncomingDispatchPlan & { messagePreview: string; senderName?: string };
   /** 值守 Case 会话的额度感知与 429 自动热备上下文（与侧边任务共用同一解析和熔断器）。 */
@@ -2004,6 +2014,8 @@ export class LarkMessageCoordinator {
   private readonly postCallbackTimers = new Set<NodeJS.Timeout>();
   /** 缓存当前飞书应用的创建者 open_id（sessionRoute=main 且未配白名单时用于本人安全校验，null 表示已查过但不可用）。 */
   private cachedAppOwnerOpenId?: string | null;
+  /** 实时正则唤起轻量滑动窗口防刷限流器（按 ruleId 隔离计数）。 */
+  private readonly regexRateLimiter = new LarkRegexRateLimiter();
 
   constructor(
     private readonly runtime: LarkRuntime,
@@ -3064,7 +3076,24 @@ export class LarkMessageCoordinator {
             ...(event.senderType ? { senderType: event.senderType } : {}),
             ...(event.threadId ? { threadId: event.threadId } : {}),
             ...(event.rootId ? { rootId: event.rootId } : {}),
-            isSelfBot
+            isSelfBot,
+            onSenderSkipped: skipped => {
+              this.log.info(
+                {
+                  event: 'lark_regex_trigger_skipped',
+                  reason: skipped.reason,
+                  appId: config.appId,
+                  chatId: event.chatId,
+                  messageId: event.messageId,
+                  ruleId: skipped.rule.id,
+                  ruleName: skipped.rule.name,
+                  senderOpenId: event.senderOpenId,
+                  senderType: event.senderType,
+                  senderPolicy: skipped.rule.senderPolicy
+                },
+                '飞书群消息命中正则规则，但发送人不在规则指定成员名单中，已静默跳过'
+              );
+            }
           });
           if (matchedRegex) {
             shouldWake = true;
@@ -3387,6 +3416,10 @@ export class LarkMessageCoordinator {
           messagePreview: regexParsedText.slice(0, 120),
           triggerType: 'realtime',
           allowBotSender: !matchedRegex.rule.ignoreBotMessages,
+          senderPolicy: matchedRegex.rule.senderPolicy,
+          allowedSenderIds: matchedRegex.rule.allowedSenderIds,
+          ignoredSenderIds: matchedRegex.rule.ignoredSenderIds,
+          rateLimitMaxPerMinute: effectiveRegexRateLimitMaxPerMinute(matchedRegex.rule),
           ...(matchedRegex.claim?.id ? { claimId: matchedRegex.claim.id } : {}),
           ...(matchedRegexRootId ? { rootMessageId: matchedRegexRootId } : {})
         }
@@ -3524,42 +3557,53 @@ export class LarkMessageCoordinator {
           task.watchTrigger.releaseSlot();
         }
       } else if (task.regexTrigger) {
-        const failedBeforeSession = task.state === 'failed' && !task.sessionId;
-        if (failedBeforeSession && task.regexTrigger.claimId) {
-          await releaseLarkRegexThreadClaim(this.configRepository, {
-            botId: config.appId,
-            chatId: event.chatId,
-            claimId: task.regexTrigger.claimId,
-            triggerMessageId: event.messageId
-          });
+        if (task.silentSkip) {
+          if (task.regexTrigger.claimId) {
+            await releaseLarkRegexThreadClaim(this.configRepository, {
+              botId: config.appId,
+              chatId: event.chatId,
+              claimId: task.regexTrigger.claimId,
+              triggerMessageId: event.messageId
+            });
+          }
         } else {
-          await finalizeLarkRegexThreadClaim(this.configRepository, {
-            ...(task.regexTrigger.claimId ? { claimId: task.regexTrigger.claimId } : {}),
+          const failedBeforeSession = task.state === 'failed' && !task.sessionId;
+          if (failedBeforeSession && task.regexTrigger.claimId) {
+            await releaseLarkRegexThreadClaim(this.configRepository, {
+              botId: config.appId,
+              chatId: event.chatId,
+              claimId: task.regexTrigger.claimId,
+              triggerMessageId: event.messageId
+            });
+          } else {
+            await finalizeLarkRegexThreadClaim(this.configRepository, {
+              ...(task.regexTrigger.claimId ? { claimId: task.regexTrigger.claimId } : {}),
+              ruleId: task.regexTrigger.ruleId,
+              botId: config.appId,
+              chatId: event.chatId,
+              replyMode: task.regexTrigger.replyMode,
+              rootMessageId: task.regexTrigger.rootMessageId || event.rootId?.trim() || event.messageId,
+              ...(event.threadId?.trim() ? { threadId: event.threadId.trim() } : {}),
+              triggerMessageId: event.messageId,
+              ...(task.sessionId ? { sessionId: task.sessionId } : {}),
+              ...(task.cardMessageId ? { cardMessageId: task.cardMessageId } : {})
+            });
+          }
+          await recordLarkRegexTriggerHit(this.configRepository, {
             ruleId: task.regexTrigger.ruleId,
             botId: config.appId,
             chatId: event.chatId,
-            replyMode: task.regexTrigger.replyMode,
-            rootMessageId: task.regexTrigger.rootMessageId || event.rootId?.trim() || event.messageId,
-            ...(event.threadId?.trim() ? { threadId: event.threadId.trim() } : {}),
-            triggerMessageId: event.messageId,
+            messageId: event.messageId,
             ...(task.sessionId ? { sessionId: task.sessionId } : {}),
-            ...(task.cardMessageId ? { cardMessageId: task.cardMessageId } : {})
+            ...(task.cardMessageId ? { cardMessageId: task.cardMessageId } : {}),
+            matchedText: task.regexTrigger.matchedText,
+            ...(task.regexTrigger.senderName ? { senderName: task.regexTrigger.senderName } : {}),
+            messagePreview: task.regexTrigger.messagePreview,
+            triggerType: 'realtime',
+            status: task.state === 'failed' ? 'failed' : 'triggered',
+            ...(task.failureReason ? { error: task.failureReason } : {})
           });
         }
-        await recordLarkRegexTriggerHit(this.configRepository, {
-          ruleId: task.regexTrigger.ruleId,
-          botId: config.appId,
-          chatId: event.chatId,
-          messageId: event.messageId,
-          ...(task.sessionId ? { sessionId: task.sessionId } : {}),
-          ...(task.cardMessageId ? { cardMessageId: task.cardMessageId } : {}),
-          matchedText: task.regexTrigger.matchedText,
-          ...(task.regexTrigger.senderName ? { senderName: task.regexTrigger.senderName } : {}),
-          messagePreview: task.regexTrigger.messagePreview,
-          triggerType: 'realtime',
-          status: task.state === 'failed' ? 'failed' : 'triggered',
-          ...(task.failureReason ? { error: task.failureReason } : {})
-        });
       }
     }).catch(error => {
       if (task.watchTrigger) {
@@ -6370,8 +6414,21 @@ export class LarkMessageCoordinator {
         : {};
     const firstAttempt = !task.cardMessageId;
     const emojiType = normalizeLarkAckReactionEmoji(config.ackReactionEmoji, defaultAcknowledgementEmoji);
+    const backfillByAdmin = task.regexTrigger?.backfillByAdmin === true;
+    const allowRegexBotSender = task.regexTrigger?.allowBotSender === true;
+    const isRealtimeRegexTrigger = Boolean(task.regexTrigger && !backfillByAdmin);
+    const regexSenderPolicy: LarkRegexSenderPolicy = normalizeSenderPolicy(task.regexTrigger?.senderPolicy);
+    const regexAllowedSenderIds = task.regexTrigger?.allowedSenderIds ?? [];
+    const regexIgnoredSenderIds = task.regexTrigger?.ignoredSenderIds ?? [];
+    const regexRateLimitMaxPerMinute = task.regexTrigger
+      ? (task.regexTrigger.rateLimitMaxPerMinute ?? effectiveRegexRateLimitMaxPerMinute({ senderPolicy: regexSenderPolicy }))
+      : 0;
+    const botSender = event.senderType === 'app' || event.senderType === 'bot';
+
+    // 非实时正则入口（显式 @ 机器人、私聊、历史补偿等）保持原有立即贴确认表情反馈；
+    // 实时群聊正则触发必须先通过发送人策略与防刷限流校验，通过后再贴表情，杜绝未授权消息误贴 OnIt。
     let reactionId: string | undefined;
-    if (firstAttempt && !task.skipReaction && config.ackReactionEnabled !== false) {
+    if (!isRealtimeRegexTrigger && firstAttempt && !task.skipReaction && config.ackReactionEnabled !== false) {
       try {
         reactionId = (await this.service.addReaction(event.messageId, emojiType)).reactionId;
       } catch (error) {
@@ -6379,19 +6436,55 @@ export class LarkMessageCoordinator {
       }
     }
 
-    const backfillByAdmin = task.regexTrigger?.backfillByAdmin === true;
-    const allowRegexBotSender = task.regexTrigger?.allowBotSender === true;
     if (!backfillByAdmin) {
       try {
-        config = await resolveLarkAccessConfig(config, this.service, event.senderType === 'app' || event.senderType === 'bot' ? 'bot' : 'user', this.configRepository);
+        config = await resolveLarkAccessConfig(config, this.service, botSender ? 'bot' : 'user', this.configRepository);
         task.config = config;
       } catch (error) {
-        task.state = 'failed'; task.retryable = false; task.startedAt = Date.now();
-        task.failureReason = error instanceof Error ? error.message : String(error);
-        const card = await deliverTaskFailure(this.service, event, config, { state: 'failed', retryable: false, sourceBadge: larkSourceBadge(), ...mentionOpt(), taskId: task.id, taskName: '白名单身份解析失败', markdown: `**暂时无法验证白名单身份。**\n\n${error instanceof Error ? error.message : String(error)}\n\n请确认机器人与名单中的成员在同一群中，且具备读取群成员权限；修正后重新发送消息。`, ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}), ...replyDeliveryOpt }, this.log);
-        if (card.messageId) task.cardMessageId = card.messageId;
-        if (reactionId && !config.quietReply) await this.service.deleteReaction(event.messageId, reactionId).catch(() => undefined);
-        return;
+        const configChanged = error instanceof LarkServiceError && error.code === 'LARK_ACCESS_CONFIG_CHANGED';
+        if (isRealtimeRegexTrigger) {
+          // 机器人凭证已变更/移除时无条件中止；bot_allowlist 解析失败时 fail-closed 静默跳过，不往公群发错卡。
+          if (configChanged || botSender || regexSenderPolicy === 'bot_allowlist') {
+            task.silentSkip = true;
+            this.log.warn(
+              {
+                error,
+                event: 'lark_regex_trigger_skipped',
+                reason: configChanged ? 'access_config_changed' : 'access_config_resolve_failed',
+                appId: config.appId,
+                chatId: event.chatId,
+                messageId: event.messageId,
+                ruleId: task.regexTrigger!.ruleId,
+                ruleName: task.regexTrigger!.ruleName,
+                senderOpenId: event.senderOpenId,
+                senderPolicy: regexSenderPolicy
+              },
+              '实时正则触发解析机器人白名单失败，已 fail-closed 静默跳过'
+            );
+            return;
+          }
+          // all_members / specific_members 模式下普通触发容忍通讯录/群成员权限缺失；
+          // 未解析的 allowedUserNames / highRiskAllowedUserNames 仍会令 botOperatorAllowed / highRiskAuthorized fail-closed 判 false。
+          this.log.warn(
+            {
+              error,
+              event: 'lark_regex_access_resolve_degraded',
+              appId: config.appId,
+              chatId: event.chatId,
+              messageId: event.messageId,
+              ruleId: task.regexTrigger!.ruleId,
+              senderPolicy: regexSenderPolicy
+            },
+            '实时正则触发解析操作人姓名白名单失败，普通触发继续放行且高危门禁保持 fail-closed'
+          );
+        } else {
+          task.state = 'failed'; task.retryable = false; task.startedAt = Date.now();
+          task.failureReason = error instanceof Error ? error.message : String(error);
+          const card = await deliverTaskFailure(this.service, event, config, { state: 'failed', retryable: false, sourceBadge: larkSourceBadge(), ...mentionOpt(), taskId: task.id, taskName: '白名单身份解析失败', markdown: `**暂时无法验证白名单身份。**\n\n${error instanceof Error ? error.message : String(error)}\n\n请确认机器人与名单中的成员在同一群中，且具备读取群成员权限；修正后重新发送消息。`, ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}), ...replyDeliveryOpt }, this.log);
+          if (card.messageId) task.cardMessageId = card.messageId;
+          if (reactionId && !config.quietReply) await this.service.deleteReaction(event.messageId, reactionId).catch(() => undefined);
+          return;
+        }
       }
     }
     let actorEmails: string[] = [];
@@ -6401,33 +6494,110 @@ export class LarkMessageCoordinator {
     const peerBotsAllowed = config.peerBotsAllowed !== false;
     const highRiskAllowedUsers = config.highRiskAllowedUsers ?? [];
     const highRiskAllowedEmails = config.highRiskAllowedEmails ?? [];
+    const hasUnresolvedAllowedUserNames = Boolean(config.allowedUserNames?.length);
+    const hasUnresolvedHighRiskUserNames = Boolean(config.highRiskAllowedUserNames?.length);
     const highRiskPattern = config.highRiskPattern || defaultHighRiskPattern;
     const gateEnabled = config.gateEnabled === true;
-    const botSender = event.senderType === 'app' || event.senderType === 'bot';
+    const needBotOperatorEmail = !allowedUsers.length && allowedEmails.length > 0;
+    const needHighRiskEmail = gateEnabled && !highRiskAllowedUsers.length && highRiskAllowedEmails.length > 0;
+    const needBotEmailForHighRiskFallback = gateEnabled
+      && !highRiskAllowedUsers.length
+      && !highRiskAllowedEmails.length
+      && !hasUnresolvedHighRiskUserNames
+      && needBotOperatorEmail;
     if (!backfillByAdmin) {
       if (botSender) {
-        try {
-          if (!allowRegexBotSender && config.groupToolsEnabled && event.senderOpenId) await this.peerBotAuthorized?.(event.chatId, event.senderOpenId);
-        } catch (error) {
-          task.state = 'failed'; task.retryable = false; task.startedAt = Date.now();
-          task.failureReason = error instanceof Error ? error.message : String(error);
-          const card = await deliverTaskFailure(this.service, event, config, { state: 'failed', retryable: false, sourceBadge: larkSourceBadge(), ...mentionOpt(), taskId: task.id, taskName: 'Agent 协作身份校验失败', markdown: `**无法验证发起交接的 Agent。**\n\n${error instanceof Error ? error.message : String(error)}`, ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}), ...replyDeliveryOpt }, this.log);
-          if (card.messageId) task.cardMessageId = card.messageId;
-          if (reactionId && !config.quietReply) await this.service.deleteReaction(event.messageId, reactionId).catch(() => undefined);
-          return;
+        if (isRealtimeRegexTrigger) {
+          if (allowRegexBotSender && config.groupToolsEnabled && event.senderOpenId && this.peerBotAuthorized) {
+            try {
+              await this.peerBotAuthorized(event.chatId, event.senderOpenId);
+            } catch (error) {
+              task.silentSkip = true;
+              this.log.warn(
+                {
+                  error,
+                  event: 'lark_regex_trigger_skipped',
+                  reason: 'peer_bot_auth_failed',
+                  appId: config.appId,
+                  chatId: event.chatId,
+                  messageId: event.messageId,
+                  ruleId: task.regexTrigger!.ruleId,
+                  senderOpenId: event.senderOpenId
+                },
+                '实时正则触发校验协作机器人身份失败，已静默跳过'
+              );
+              return;
+            }
+          }
+        } else {
+          try {
+            if (!allowRegexBotSender && config.groupToolsEnabled && event.senderOpenId) {
+              await this.peerBotAuthorized?.(event.chatId, event.senderOpenId);
+            }
+          } catch (error) {
+            task.state = 'failed'; task.retryable = false; task.startedAt = Date.now();
+            task.failureReason = error instanceof Error ? error.message : String(error);
+            const card = await deliverTaskFailure(this.service, event, config, { state: 'failed', retryable: false, sourceBadge: larkSourceBadge(), ...mentionOpt(), taskId: task.id, taskName: 'Agent 协作身份校验失败', markdown: `**无法验证发起交接的 Agent。**\n\n${error instanceof Error ? error.message : String(error)}`, ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}), ...replyDeliveryOpt }, this.log);
+            if (card.messageId) task.cardMessageId = card.messageId;
+            if (reactionId && !config.quietReply) await this.service.deleteReaction(event.messageId, reactionId).catch(() => undefined);
+            return;
+          }
         }
-      } else if ((!allowedUsers.length && allowedEmails.length) || (gateEnabled && !highRiskAllowedUsers.length && highRiskAllowedEmails.length)) {
-        try {
-          if (!event.senderOpenId) throw new Error('消息事件未包含发送人 open_id');
-          actorEmails = await this.service.getUserEmails(event.senderOpenId);
-          if (!actorEmails.length) throw new LarkServiceError('LARK_SENDER_EMAIL_EMPTY', '飞书没有返回当前发送人的邮箱字段', 409);
-        } catch (error) {
-          task.state = 'failed'; task.retryable = false; task.startedAt = Date.now();
-          task.failureReason = error instanceof Error ? error.message : String(error);
-          const card = await deliverTaskFailure(this.service, event, config, { state: 'failed', retryable: false, sourceBadge: larkSourceBadge(), ...mentionOpt(), taskId: task.id, taskName: '身份解析权限缺失', markdown: larkIdentityPermissionHelp(error, config.appId), ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}), ...replyDeliveryOpt }, this.log);
-          if (card.messageId) task.cardMessageId = card.messageId;
-          if (reactionId && !config.quietReply) await this.service.deleteReaction(event.messageId, reactionId).catch(() => undefined);
-          return;
+      } else {
+        const shouldFetchActorEmails = isRealtimeRegexTrigger && regexSenderPolicy !== 'bot_allowlist'
+          ? (needHighRiskEmail || needBotEmailForHighRiskFallback)
+          : (needBotOperatorEmail || needHighRiskEmail);
+        if (shouldFetchActorEmails) {
+          try {
+            if (!event.senderOpenId) throw new Error('消息事件未包含发送人 open_id');
+            actorEmails = await this.service.getUserEmails(event.senderOpenId);
+            if (!actorEmails.length) throw new LarkServiceError('LARK_SENDER_EMAIL_EMPTY', '飞书没有返回当前发送人的邮箱字段', 409);
+          } catch (error) {
+            if (isRealtimeRegexTrigger) {
+              actorEmails = [];
+              if (regexSenderPolicy === 'bot_allowlist' && needBotOperatorEmail) {
+                task.silentSkip = true;
+                this.log.warn(
+                  {
+                    error,
+                    event: 'lark_regex_trigger_skipped',
+                    reason: 'actor_email_resolve_failed',
+                    appId: config.appId,
+                    chatId: event.chatId,
+                    messageId: event.messageId,
+                    ruleId: task.regexTrigger!.ruleId,
+                    ruleName: task.regexTrigger!.ruleName,
+                    senderOpenId: event.senderOpenId,
+                    senderPolicy: regexSenderPolicy
+                  },
+                  '实时正则触发拉取操作人邮箱失败（同步机器人白名单模式），已 fail-closed 静默跳过'
+                );
+                return;
+              }
+              // all_members / specific_members（或 bot_allowlist 已按 open_id 放行但高危门禁按邮箱校验）：
+              // 普通触发不因缺通讯录权限报错阻断，但 actorEmails 置空保证 highRiskAuthorized 严格 fail-closed 为 false。
+              this.log.warn(
+                {
+                  error,
+                  event: 'lark_regex_high_risk_email_resolve_failed',
+                  appId: config.appId,
+                  chatId: event.chatId,
+                  messageId: event.messageId,
+                  ruleId: task.regexTrigger!.ruleId,
+                  senderOpenId: event.senderOpenId,
+                  senderPolicy: regexSenderPolicy
+                },
+                '实时正则触发拉取操作人邮箱失败，普通触发继续执行但高危门禁已 fail-closed 降级为未授权'
+              );
+            } else {
+              task.state = 'failed'; task.retryable = false; task.startedAt = Date.now();
+              task.failureReason = error instanceof Error ? error.message : String(error);
+              const card = await deliverTaskFailure(this.service, event, config, { state: 'failed', retryable: false, sourceBadge: larkSourceBadge(), ...mentionOpt(), taskId: task.id, taskName: '身份解析权限缺失', markdown: larkIdentityPermissionHelp(error, config.appId), ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}), ...replyDeliveryOpt }, this.log);
+              if (card.messageId) task.cardMessageId = card.messageId;
+              if (reactionId && !config.quietReply) await this.service.deleteReaction(event.messageId, reactionId).catch(() => undefined);
+              return;
+            }
+          }
         }
       }
     }
@@ -6435,13 +6605,79 @@ export class LarkMessageCoordinator {
     const allowedUser = allowedUsers.find(user => user.openId === senderOpenId);
     const allowedBot = allowedBots.find(bot => bot.openId === senderOpenId);
     const highRiskAllowedUser = highRiskAllowedUsers.find(user => user.openId === senderOpenId);
-    const accessRestricted = allowedUsers.length > 0 || allowedEmails.length > 0 || Boolean(config.allowedUserNames?.length);
-    const allowed = backfillByAdmin
+    const accessRestricted = allowedUsers.length > 0 || allowedEmails.length > 0 || hasUnresolvedAllowedUserNames;
+
+    // 1. 机器人级操作人身份校验（遵循机器人 allowedUsers / allowedEmails / allowedUserNames 与 allowedBots / peerBotsAllowed）
+    // 严格独立于正则规则 senderPolicy，供 @ 机器人入口及高危门禁授权复用，彻底消除提权风险。
+    const botOperatorAllowed = backfillByAdmin
       ? true
       : botSender
-        ? (allowRegexBotSender || !accessRestricted || peerBotsAllowed || Boolean(allowedBot))
-        : !accessRestricted || (allowedUsers.length ? Boolean(allowedUser) : actorEmails.some(email => allowedEmails.includes(email)));
-    if (!allowed) {
+        ? (!accessRestricted || peerBotsAllowed || Boolean(allowedBot))
+        : !accessRestricted
+          || (allowedUsers.length > 0
+            ? Boolean(allowedUser)
+            : (!hasUnresolvedAllowedUserNames && allowedEmails.length > 0
+                ? actorEmails.some(email => allowedEmails.includes(email))
+                : false));
+
+    // 2. 实时正则唤起规则级准入校验（ignoredSenderIds 黑名单最高优先；机器人发送者绝不因 all_members 顺带放开）
+    let regexTriggerAllowed = false;
+    let regexDenyReason: string | undefined;
+    if (isRealtimeRegexTrigger) {
+      if (senderOpenId && regexIgnoredSenderIds.includes(senderOpenId)) {
+        regexTriggerAllowed = false;
+        regexDenyReason = 'ignored_sender';
+      } else if (botSender) {
+        if (!allowRegexBotSender) {
+          regexTriggerAllowed = false;
+          regexDenyReason = 'bot_ignored';
+        } else if (!accessRestricted || peerBotsAllowed || Boolean(allowedBot)) {
+          regexTriggerAllowed = true;
+        } else {
+          regexTriggerAllowed = false;
+          regexDenyReason = 'bot_not_allowed';
+        }
+      } else {
+        switch (regexSenderPolicy) {
+          case 'all_members':
+            regexTriggerAllowed = true;
+            break;
+          case 'specific_members':
+            regexTriggerAllowed = Boolean(senderOpenId && regexAllowedSenderIds.includes(senderOpenId));
+            if (!regexTriggerAllowed) regexDenyReason = 'sender_not_in_rule_allowlist';
+            break;
+          case 'bot_allowlist':
+          default:
+            regexTriggerAllowed = botOperatorAllowed;
+            if (!regexTriggerAllowed) regexDenyReason = 'sender_not_in_bot_allowlist';
+            break;
+        }
+      }
+    }
+
+    const turnAllowed = isRealtimeRegexTrigger ? regexTriggerAllowed : botOperatorAllowed;
+    if (!turnAllowed) {
+      if (isRealtimeRegexTrigger) {
+        task.silentSkip = true;
+        this.log.info(
+          {
+            event: 'lark_regex_trigger_skipped',
+            reason: regexDenyReason ?? 'sender_not_allowed',
+            appId: config.appId,
+            chatId: event.chatId,
+            messageId: event.messageId,
+            ruleId: task.regexTrigger!.ruleId,
+            ruleName: task.regexTrigger!.ruleName,
+            senderOpenId: senderOpenId || undefined,
+            senderType: event.senderType,
+            senderPolicy: regexSenderPolicy,
+            botOperatorAllowed,
+            regexTriggerAllowed
+          },
+          '飞书群消息命中正则规则，但未通过规则发送人策略，已静默跳过'
+        );
+        return;
+      }
       task.state = 'failed'; task.retryable = false; task.startedAt = Date.now();
       task.failureReason = '当前账号不在机器人白名单中';
       const card = await deliverTaskFailure(this.service, event, config, { state: 'failed', retryable: false, sourceBadge: larkSourceBadge(), ...mentionOpt(), taskId: task.id, taskName: '访问被拒绝', markdown: '**当前账号不在机器人白名单中。**\n\n如需使用，请联系机器人管理员添加你。', ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}), ...replyDeliveryOpt }, this.log);
@@ -6449,13 +6685,55 @@ export class LarkMessageCoordinator {
       if (reactionId && !config.quietReply) await this.service.deleteReaction(event.messageId, reactionId).catch(() => undefined);
       return;
     }
+
+    // 实时正则规则轻量滑动窗口防刷限流（仅对已通过发送人准入的命中计数；超限时静默跳过不贴表情不建会话）
+    if (isRealtimeRegexTrigger && regexRateLimitMaxPerMinute > 0) {
+      const rateCheck = this.regexRateLimiter.tryAcquire(task.regexTrigger!.ruleId, regexRateLimitMaxPerMinute);
+      if (!rateCheck.allowed) {
+        task.silentSkip = true;
+        this.log.warn(
+          {
+            event: 'lark_regex_trigger_rate_limited',
+            reason: 'rate_limited',
+            appId: config.appId,
+            chatId: event.chatId,
+            messageId: event.messageId,
+            ruleId: task.regexTrigger!.ruleId,
+            ruleName: task.regexTrigger!.ruleName,
+            senderOpenId: senderOpenId || undefined,
+            senderPolicy: regexSenderPolicy,
+            currentCount: rateCheck.currentCount,
+            limit: rateCheck.limit,
+            windowMs: rateCheck.windowMs,
+            retryAfterMs: rateCheck.retryAfterMs
+          },
+          '飞书群正则规则触发频率达到滑动窗口上限，已静默限流跳过'
+        );
+        return;
+      }
+    }
+
+    // 实时正则通过发送人策略与限流校验后，再发送 OnIt 确认表情
+    if (isRealtimeRegexTrigger && firstAttempt && !task.skipReaction && config.ackReactionEnabled !== false) {
+      try {
+        reactionId = (await this.service.addReaction(event.messageId, emojiType)).reactionId;
+      } catch (error) {
+        this.log.warn({ error, messageId: event.messageId, emojiType }, '发送飞书确认表情失败，继续执行任务');
+      }
+    }
+
+    // 高危门禁授权：当开启门禁且未单独配置高危白名单时，严格以 botOperatorAllowed 为准，绝不因 regexTriggerAllowed 提权！
     const highRiskAuthorized = botSender
       ? false
-      : (!gateEnabled || (!highRiskAllowedUsers.length && !highRiskAllowedEmails.length)
-          ? allowed
-          : highRiskAllowedUsers.length
-            ? Boolean(highRiskAllowedUser)
-            : actorEmails.some(email => highRiskAllowedEmails.includes(email)));
+      : (!gateEnabled
+          ? true
+          : (!highRiskAllowedUsers.length && !highRiskAllowedEmails.length && !hasUnresolvedHighRiskUserNames)
+            ? botOperatorAllowed
+            : highRiskAllowedUsers.length > 0
+              ? Boolean(highRiskAllowedUser)
+              : (!hasUnresolvedHighRiskUserNames && highRiskAllowedEmails.length > 0
+                  ? actorEmails.some(email => highRiskAllowedEmails.includes(email))
+                  : false));
     const actorEmail = actorEmails[0];
     const riskPolicy: ToolRiskPolicy = {
       enabled: gateEnabled && config.hardGateEnabled,

@@ -5,14 +5,18 @@ import { describe, expect, it } from 'vitest';
 import {
   computeBackfillSelectionStats,
   DEFAULT_REGEX_QUICK_PROMPTS,
+  describeBotAllowlistStatus,
+  evaluatePreviewMessageSenderPolicy,
   FALLBACK_PROMPT_TEMPLATES,
   FALLBACK_TEMPLATE_VARIABLES,
   formatLarkMessageClock,
   insertVariableAtCursor,
   normalizeRegexFlagSet,
   splitTextByMatchSpans,
-  toggleRegexFlag
+  toggleRegexFlag,
+  validateRegexTriggerSaveInput
 } from './lark-regex-trigger-utils';
+import { resetLocaleForTest } from './i18n';
 import type { LarkPreviewChatMessage, LarkRegexTriggerHit } from './api';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -126,7 +130,7 @@ describe('LarkRegexTriggerDialog utils & UI consistency', () => {
     expect(cssSource).toContain('html[data-theme="dark"] .ui-regex-bubble[data-matched="true"]');
     expect(cssSource).toContain('prefers-reduced-motion: reduce');
     // #34 + #35 布局优化、忽略指定成员选择器、放大 Prompt 编辑弹窗与同话题策略入口就绪
-    expect(dialogSource).toContain('data-testid="lark-regex-ignored-members"');
+    expect(dialogSource).toContain('testId="lark-regex-ignored-members"');
     expect(dialogSource).toContain('data-testid="lark-regex-expand-prompt"');
     expect(dialogSource).toContain('data-testid="lark-regex-toggle-preview"');
     expect(dialogSource).toContain('threadTriggerPolicy');
@@ -139,5 +143,155 @@ describe('LarkRegexTriggerDialog utils & UI consistency', () => {
     expect(dialogSource).toContain("category: 'lark'");
     expect(dialogSource).toContain('itemId: targetAppId');
     expect(dialogSource).toContain('step: targetStep');
+    // #184 三态发送人策略、动态白名单提醒条、指定成员必填外露、防刷限流、右侧拦截预览与 Switch shrink-0 守卫
+    expect(dialogSource).toContain('data-testid="lark-regex-allowlist-warning"');
+    expect(dialogSource).toContain('data-testid="lark-regex-quick-all-members"');
+    expect(dialogSource).toContain('data-testid="lark-regex-quick-specific-members"');
+    expect(dialogSource).toContain('data-testid="lark-regex-sender-policy"');
+    expect(dialogSource).toContain('data-testid="lark-regex-rate-limit"');
+    expect(dialogSource).toContain('testId="lark-regex-allowed-members"');
+    expect(dialogSource).toContain('data-testid="lark-regex-msg-sender-blocked"');
+    expect(dialogSource).toContain('data-testid="lark-regex-save-btn"');
+    expect(cssSource).toContain('html[data-theme="dark"] .ui-regex-bubble[data-sender-blocked="true"]');
+    // 所有 antd Switch 都必须带 shrink-0 防窄屏压缩变形
+    const switchTags = dialogSource.match(/<Switch\b[\s\S]*?\/>/g) ?? [];
+    expect(switchTags.length).toBeGreaterThanOrEqual(4);
+    for (const tag of switchTags) {
+      expect(tag).toContain('shrink-0');
+    }
+  });
+
+  it('#184 dynamically describes bot allowlist status in zh-CN and en-US without virtual default labels', () => {
+    resetLocaleForTest('zh-CN', 'zh-CN');
+    expect(describeBotAllowlistStatus({ allowedUsers: [], allowedEmails: [] })).toMatchObject({
+      restricted: false,
+      statusText: '当前所有人可用',
+      syncOptionTitle: '与机器人白名单同步（当前所有人可用）'
+    });
+    expect(describeBotAllowlistStatus({
+      allowedUsers: [{ openId: 'ou_1', name: '甲' }, { openId: 'ou_2', name: '乙' }],
+      allowedEmails: []
+    })).toMatchObject({
+      restricted: true,
+      userCount: 2,
+      statusText: '当前仅 2 人',
+      syncOptionTitle: '与机器人白名单同步（当前仅 2 人）'
+    });
+    expect(describeBotAllowlistStatus({
+      allowedUsers: [],
+      allowedEmails: ['admin@example.com']
+    })).toMatchObject({
+      restricted: true,
+      emailCount: 1,
+      statusText: '当前仅 1 个邮箱',
+      syncOptionTitle: '与机器人白名单同步（当前仅 1 个邮箱）'
+    });
+
+    resetLocaleForTest('en-US', 'en-US');
+    expect(describeBotAllowlistStatus({ allowedUsers: [], allowedEmails: [] })).toMatchObject({
+      restricted: false,
+      statusText: 'currently open to everyone',
+      syncOptionTitle: 'Sync with bot allowlist (currently open to everyone)'
+    });
+    expect(describeBotAllowlistStatus({
+      allowedUsers: [{ openId: 'ou_1', name: 'Alice' }, { openId: 'ou_2', name: 'Bob' }],
+      allowedEmails: []
+    })).toMatchObject({
+      restricted: true,
+      syncOptionTitle: 'Sync with bot allowlist (currently 2 members)'
+    });
+    resetLocaleForTest('zh-CN', 'zh-CN');
+  });
+
+  it('#184 evaluates preview sender policy blocking accurately across all three states and bot allowlist modes', () => {
+    const restrictedBot = {
+      allowedUsers: [{ openId: 'ou_admin', name: 'Admin' }],
+      allowedEmails: [],
+      allowedBots: [{ openId: 'ou_peer', name: 'Peer' }],
+      peerBotsAllowed: false
+    };
+
+    // bot_allowlist
+    expect(evaluatePreviewMessageSenderPolicy({
+      msg: { senderId: 'ou_member', senderType: 'user' },
+      senderPolicy: 'bot_allowlist',
+      allowedSenderIds: [],
+      bot: restrictedBot
+    })).toEqual({ blocked: true, reason: 'bot_allowlist_blocked' });
+    expect(evaluatePreviewMessageSenderPolicy({
+      msg: { senderId: 'ou_admin', senderType: 'user' },
+      senderPolicy: 'bot_allowlist',
+      allowedSenderIds: [],
+      bot: restrictedBot
+    })).toEqual({ blocked: false });
+
+    // all_members: human allowed, unauthorized bot still blocked when peerBotsAllowed=false
+    expect(evaluatePreviewMessageSenderPolicy({
+      msg: { senderId: 'ou_member', senderType: 'user' },
+      senderPolicy: 'all_members',
+      allowedSenderIds: [],
+      bot: restrictedBot
+    })).toEqual({ blocked: false });
+    expect(evaluatePreviewMessageSenderPolicy({
+      msg: { senderId: 'ou_stranger_bot', senderType: 'app' },
+      senderPolicy: 'all_members',
+      allowedSenderIds: [],
+      bot: restrictedBot
+    })).toEqual({ blocked: true, reason: 'bot_allowlist_blocked' });
+
+    // specific_members
+    expect(evaluatePreviewMessageSenderPolicy({
+      msg: { senderId: 'ou_admin', senderType: 'user' },
+      senderPolicy: 'specific_members',
+      allowedSenderIds: ['ou_member'],
+      bot: restrictedBot
+    })).toEqual({ blocked: true, reason: 'specific_members_blocked' });
+    expect(evaluatePreviewMessageSenderPolicy({
+      msg: { senderId: 'ou_member', senderType: 'user' },
+      senderPolicy: 'specific_members',
+      allowedSenderIds: ['ou_member'],
+      bot: restrictedBot
+    })).toEqual({ blocked: false });
+
+    // email-only allowlist marks unverified
+    expect(evaluatePreviewMessageSenderPolicy({
+      msg: { senderId: 'ou_member', senderType: 'user' },
+      senderPolicy: 'bot_allowlist',
+      allowedSenderIds: [],
+      bot: { allowedUsers: [], allowedEmails: ['admin@example.com'], allowedBots: [], peerBotsAllowed: true }
+    })).toEqual({ blocked: true, reason: 'bot_allowlist_unverified' });
+  });
+
+  it('#184 validates required fields and pins focus target to allowedMembers when specific_members is empty', () => {
+    resetLocaleForTest('zh-CN', 'zh-CN');
+    expect(validateRegexTriggerSaveInput({
+      botId: 'cli_1',
+      chatId: 'oc_1',
+      senderPolicy: 'specific_members',
+      allowedSenderIds: [],
+      pattern: 'P0',
+      patternValid: true
+    })).toMatchObject({
+      field: 'allowedMembers',
+      message: expect.stringContaining('至少添加一位允许触发的群成员')
+    });
+
+    expect(validateRegexTriggerSaveInput({
+      botId: 'cli_1',
+      chatId: 'oc_1',
+      senderPolicy: 'specific_members',
+      allowedSenderIds: ['ou_alice'],
+      pattern: 'P0',
+      patternValid: true
+    })).toBeNull();
+
+    expect(validateRegexTriggerSaveInput({
+      botId: 'cli_1',
+      chatId: 'oc_1',
+      senderPolicy: 'all_members',
+      allowedSenderIds: [],
+      pattern: '   ',
+      patternValid: true
+    })).toMatchObject({ field: 'pattern' });
   });
 });

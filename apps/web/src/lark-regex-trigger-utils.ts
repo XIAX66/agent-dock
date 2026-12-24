@@ -1,11 +1,168 @@
 import type {
+  LarkBotConfig,
   LarkPreviewChatMessage,
   LarkRegexMatchSpan,
   LarkRegexPromptTemplate,
+  LarkRegexSenderBlockReason,
+  LarkRegexSenderPolicy,
   LarkRegexTemplateVariable,
   LarkRegexTriggerHit
 } from './api';
 import { bi } from './i18n';
+
+export const DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX = 10;
+export const MAX_REGEX_RATE_LIMIT_PER_MINUTE = 120;
+
+export interface BotAllowlistStatusSummary {
+  restricted: boolean;
+  userCount: number;
+  nameCount: number;
+  emailCount: number;
+  totalCount: number;
+  statusText: string;
+  syncOptionTitle: string;
+}
+
+/**
+ * 动态汇总所选机器人当前的真实操作人白名单状态，避免出现虚拟「默认」黑盒文案。
+ */
+export function describeBotAllowlistStatus(bot?: Pick<LarkBotConfig, 'allowedUsers' | 'allowedUserNames' | 'allowedEmails'>): BotAllowlistStatusSummary {
+  const userCount = bot?.allowedUsers?.length ?? 0;
+  const nameCount = bot?.allowedUserNames?.length ?? 0;
+  const emailCount = bot?.allowedEmails?.length ?? 0;
+  const totalCount = userCount + nameCount + emailCount;
+  const restricted = totalCount > 0;
+
+  if (!restricted) {
+    const statusText = bi('当前所有人可用', 'currently open to everyone');
+    return {
+      restricted: false,
+      userCount: 0,
+      nameCount: 0,
+      emailCount: 0,
+      totalCount: 0,
+      statusText,
+      syncOptionTitle: bi(`与机器人白名单同步（${statusText}）`, `Sync with bot allowlist (${statusText})`)
+    };
+  }
+
+  let statusText: string;
+  if (emailCount === 0) {
+    const peopleCount = userCount + nameCount;
+    statusText = bi(`当前仅 ${peopleCount} 人`, `currently ${peopleCount} ${peopleCount === 1 ? 'member' : 'members'}`);
+  } else if (userCount === 0 && nameCount === 0) {
+    statusText = bi(`当前仅 ${emailCount} 个邮箱`, `currently ${emailCount} ${emailCount === 1 ? 'email' : 'emails'}`);
+  } else {
+    statusText = bi(`当前仅 ${totalCount} 项白名单`, `currently ${totalCount} allowlisted`);
+  }
+
+  return {
+    restricted: true,
+    userCount,
+    nameCount,
+    emailCount,
+    totalCount,
+    statusText,
+    syncOptionTitle: bi(`与机器人白名单同步（${statusText}）`, `Sync with bot allowlist (${statusText})`)
+  };
+}
+
+/**
+ * 结合规则发送人策略与机器人白名单，即时诊断一条已命中正则的预览消息是否会被拦截。
+ */
+export function evaluatePreviewMessageSenderPolicy(input: {
+  msg: Pick<LarkPreviewChatMessage, 'senderId' | 'senderType'>;
+  senderPolicy: LarkRegexSenderPolicy;
+  allowedSenderIds: readonly string[];
+  bot?: Pick<LarkBotConfig, 'allowedUsers' | 'allowedUserNames' | 'allowedEmails' | 'allowedBots' | 'peerBotsAllowed'>;
+}): { blocked: boolean; reason?: LarkRegexSenderBlockReason } {
+  const isBotMsg = input.msg.senderType === 'app' || input.msg.senderType === 'bot';
+  const senderId = input.msg.senderId?.trim() || '';
+  const botAllowedUserIds = (input.bot?.allowedUsers ?? []).map(u => u.openId).filter(Boolean);
+  const botAllowedUserNames = input.bot?.allowedUserNames ?? [];
+  const botAllowedEmails = input.bot?.allowedEmails ?? [];
+  const botAllowedBotIds = (input.bot?.allowedBots ?? []).map(b => b.openId).filter(Boolean);
+  const peerBotsAllowed = input.bot?.peerBotsAllowed !== false;
+  const botRestricted = botAllowedUserIds.length > 0 || botAllowedEmails.length > 0 || botAllowedUserNames.length > 0;
+
+  if (isBotMsg) {
+    if (botRestricted && !peerBotsAllowed && (!senderId || !botAllowedBotIds.includes(senderId))) {
+      return { blocked: true, reason: 'bot_allowlist_blocked' };
+    }
+    return { blocked: false };
+  }
+
+  if (input.senderPolicy === 'all_members') {
+    return { blocked: false };
+  }
+
+  if (input.senderPolicy === 'specific_members') {
+    if (senderId && input.allowedSenderIds.includes(senderId)) {
+      return { blocked: false };
+    }
+    return { blocked: true, reason: 'specific_members_blocked' };
+  }
+
+  // senderPolicy === 'bot_allowlist'
+  if (!botRestricted) return { blocked: false };
+  if (botAllowedUserIds.length > 0) {
+    if (senderId && botAllowedUserIds.includes(senderId)) return { blocked: false };
+    return { blocked: true, reason: 'bot_allowlist_blocked' };
+  }
+  return { blocked: true, reason: 'bot_allowlist_unverified' };
+}
+
+export type RegexRuleValidationField = 'bot' | 'chat' | 'allowedMembers' | 'pattern';
+
+export interface RegexRuleValidationIssue {
+  field: RegexRuleValidationField;
+  message: string;
+}
+
+/**
+ * 保存前必填校验：定位首个受阻字段并返回明确中英文提示，便于表单红框高亮、自动滚动并聚焦。
+ */
+export function validateRegexTriggerSaveInput(input: {
+  botId: string;
+  chatId: string;
+  senderPolicy: LarkRegexSenderPolicy;
+  allowedSenderIds: readonly string[];
+  pattern: string;
+  patternValid: boolean;
+  patternError?: string;
+}): RegexRuleValidationIssue | null {
+  if (!input.botId.trim()) {
+    return {
+      field: 'bot',
+      message: bi('请先选择一个飞书机器人', 'Please select a Lark bot first')
+    };
+  }
+  if (!input.chatId.trim()) {
+    return {
+      field: 'chat',
+      message: bi('请选择规则监听的目标飞书群聊', 'Please select a target Lark group')
+    };
+  }
+  if (input.senderPolicy === 'specific_members' && input.allowedSenderIds.length === 0) {
+    return {
+      field: 'allowedMembers',
+      message: bi('选择「仅指定群成员」时请至少添加一位允许触发的群成员', 'Add at least one allowed group member when using Specific Group Members')
+    };
+  }
+  if (!input.pattern.trim()) {
+    return {
+      field: 'pattern',
+      message: bi('请输入用于匹配群消息的正则表达式', 'Please enter a regular expression to match group messages')
+    };
+  }
+  if (!input.patternValid) {
+    return {
+      field: 'pattern',
+      message: input.patternError || bi('请先修正正则表达式语法或回溯风险错误', 'Fix the regex syntax or ReDoS error before saving')
+    };
+  }
+  return null;
+}
 
 export interface HighlightSegment {
   text: string;

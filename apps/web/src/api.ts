@@ -597,6 +597,8 @@ export type LarkHookStatus = { agentId?: string; supported: boolean; installed: 
 export type LarkBotChatItem = { chatId: string; name: string; description?: string; avatar?: string; ownerId?: string; external?: boolean; chatMode?: string; chatStatus?: string };
 export type LarkRegexReplyMode = 'thread' | 'main';
 export type LarkRegexThreadTriggerPolicy = 'first_only' | 'every_match';
+export type LarkRegexSenderPolicy = 'bot_allowlist' | 'all_members' | 'specific_members';
+export type LarkRegexSenderBlockReason = 'bot_allowlist_blocked' | 'bot_allowlist_unverified' | 'specific_members_blocked';
 export type LarkRegexTriggerRule = {
   id: string;
   name: string;
@@ -608,6 +610,10 @@ export type LarkRegexTriggerRule = {
   flags: string;
   replyMode: LarkRegexReplyMode;
   threadTriggerPolicy?: LarkRegexThreadTriggerPolicy;
+  senderPolicy?: LarkRegexSenderPolicy;
+  allowedSenderIds?: string[];
+  allowedSenderNames?: Record<string, string>;
+  rateLimitMaxPerMinute?: number;
   promptTemplate: string;
   presetId?: string;
   ignoreBotMessages: boolean;
@@ -917,7 +923,16 @@ export type LarkRegexPreviewResponse = {
   normalizedFlags: string;
   totalCount: number;
   matchedCount: number;
-  results: Array<{ messageId: string; matched: boolean; skippedBot?: boolean; skippedIgnoredSender?: boolean; matches: LarkRegexMatchSpan[] }>;
+  blockedBySenderPolicyCount?: number;
+  results: Array<{
+    messageId: string;
+    matched: boolean;
+    skippedBot?: boolean;
+    skippedIgnoredSender?: boolean;
+    blockedBySenderPolicy?: boolean;
+    senderBlockReason?: LarkRegexSenderBlockReason;
+    matches: LarkRegexMatchSpan[];
+  }>;
   messages?: LarkPreviewChatMessage[];
 };
 export type LarkRegexBackfillItemResult = {
@@ -949,6 +964,10 @@ export type SaveLarkRegexTriggerBody = {
   flags?: string;
   replyMode?: LarkRegexReplyMode;
   threadTriggerPolicy?: LarkRegexThreadTriggerPolicy;
+  senderPolicy?: LarkRegexSenderPolicy;
+  allowedSenderIds?: string[];
+  allowedSenderNames?: Record<string, string>;
+  rateLimitMaxPerMinute?: number | null;
   promptTemplate?: string;
   presetId?: string | null;
   ignoreBotMessages?: boolean;
@@ -2629,7 +2648,7 @@ export const api = {
   createLarkRegexTrigger: (body: SaveLarkRegexTriggerBody) => json<{ rule: LarkRegexTriggerRule }>('/api/lark/regex-triggers', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   updateLarkRegexTrigger: (id: string, body: SaveLarkRegexTriggerBody) => json<{ rule: LarkRegexTriggerRule }>(`/api/lark/regex-triggers/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   deleteLarkRegexTrigger: (id: string) => json<{ deleted: boolean; id: string }>(`/api/lark/regex-triggers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  previewLarkRegexTrigger: (body: { pattern: string; flags?: string; ignoreBotMessages?: boolean; ignoredSenderIds?: string[]; messages?: Array<{ messageId: string; text: string; senderId?: string; senderType?: string }>; botId?: string; chatId?: string; limit?: number }, options?: { signal?: AbortSignal }) =>
+  previewLarkRegexTrigger: (body: { pattern: string; flags?: string; ignoreBotMessages?: boolean; ignoredSenderIds?: string[]; senderPolicy?: LarkRegexSenderPolicy; allowedSenderIds?: string[]; messages?: Array<{ messageId: string; text: string; senderId?: string; senderType?: string }>; botId?: string; chatId?: string; limit?: number }, options?: { signal?: AbortSignal }) =>
     json<LarkRegexPreviewResponse>('/api/lark/regex-triggers/preview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), ...(options?.signal ? { signal: options.signal } : {}) }),
   backfillLarkRegexTrigger: (body: { ruleId?: string; ruleName?: string; botId: string; chatId: string; chatName?: string; pattern: string; flags?: string; replyMode: LarkRegexReplyMode; promptTemplate?: string; ignoreBotMessages?: boolean; ignoredSenderIds?: string[]; force?: boolean; messages: Array<{ messageId: string; text: string; senderId?: string; senderName?: string; senderType?: string; threadId?: string; rootId?: string; parentId?: string; msgType?: string; createTime?: string; createdAt?: string }> }) =>
     json<LarkRegexBackfillResponse>('/api/lark/regex-triggers/backfill', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),

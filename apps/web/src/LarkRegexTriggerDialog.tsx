@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useMemoizedFn } from 'ahooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Switch } from 'antd';
@@ -10,6 +10,7 @@ import {
   CornerDownRight,
   ExternalLink,
   Filter,
+  Gauge,
   Hash,
   Info,
   LoaderCircle,
@@ -23,8 +24,12 @@ import {
   RefreshCw,
   Regex,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Trash2,
+  UserCheck,
+  Users,
   UserX,
   Wand2,
   X,
@@ -41,6 +46,8 @@ import {
   type LarkRegexMatchSpan,
   type LarkRegexPromptTemplate,
   type LarkRegexReplyMode,
+  type LarkRegexSenderBlockReason,
+  type LarkRegexSenderPolicy,
   type LarkRegexThreadTriggerPolicy,
   type LarkRegexTriggerHit,
   type LarkRegexTriggerRule
@@ -55,20 +62,24 @@ import { focusInvalidField } from './settings/form-validation';
 import {
   InlineFieldError,
   RequiredMark,
-  SettingsDisclosureSection,
-  SettingsSectionHeader,
-  SettingsStatusPill
+  SettingsDisclosureSection
 } from './settings/SettingsPrimitives';
 import {
   computeBackfillSelectionStats,
+  DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX,
   DEFAULT_REGEX_QUICK_PROMPTS,
+  describeBotAllowlistStatus,
+  evaluatePreviewMessageSenderPolicy,
   FALLBACK_PROMPT_TEMPLATES,
   FALLBACK_TEMPLATE_VARIABLES,
   formatLarkMessageClock,
   insertVariableAtCursor,
+  MAX_REGEX_RATE_LIMIT_PER_MINUTE,
   normalizeRegexFlagSet,
   splitTextByMatchSpans,
-  toggleRegexFlag
+  toggleRegexFlag,
+  validateRegexTriggerSaveInput,
+  type RegexRuleValidationIssue
 } from './lark-regex-trigger-utils';
 import './lark-regex-trigger.css';
 import { bi, useBi, useLocale } from './i18n';
@@ -160,12 +171,295 @@ function HighlightedMessageText({ text, spans }: { text: string; spans: readonly
 
 const EMPTY_SPANS: readonly LarkRegexMatchSpan[] = [];
 
+interface MemberDirectoryEntry {
+  openId: string;
+  name: string;
+  source: 'group' | 'recent' | 'saved';
+}
+
+interface LarkGroupMemberPickerProps {
+  tone: 'allow' | 'ignore';
+  title: string;
+  description: string;
+  required?: boolean;
+  invalid?: boolean;
+  errorMessage?: string;
+  pulseKey?: number;
+  selectedIds: readonly string[];
+  memberNameById: Record<string, string>;
+  memberDirectory: readonly MemberDirectoryEntry[];
+  chatId: string;
+  membersLoading: boolean;
+  membersError: boolean;
+  open: boolean;
+  onToggleOpen: () => void;
+  onToggleMember: (openId: string, displayName?: string) => void;
+  onClear: () => void;
+  onAddManual: (openId: string) => void;
+  testId: string;
+  pickerToggleTestId: string;
+  containerRef?: RefObject<HTMLDivElement | null>;
+  inputRef?: RefObject<HTMLInputElement | null>;
+}
+
+function LarkGroupMemberPicker({
+  tone,
+  title,
+  description,
+  required = false,
+  invalid = false,
+  errorMessage,
+  pulseKey = 0,
+  selectedIds,
+  memberNameById,
+  memberDirectory,
+  chatId,
+  membersLoading,
+  membersError,
+  open,
+  onToggleOpen,
+  onToggleMember,
+  onClear,
+  onAddManual,
+  testId,
+  pickerToggleTestId,
+  containerRef,
+  inputRef
+}: LarkGroupMemberPickerProps) {
+  const L = useBi();
+  const [search, setSearch] = useState('');
+  const [manualId, setManualId] = useState('');
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return memberDirectory;
+    return memberDirectory.filter(item =>
+      item.name.toLowerCase().includes(q) || item.openId.toLowerCase().includes(q)
+    );
+  }, [memberDirectory, search]);
+
+  const handleAddManual = () => {
+    const id = manualId.trim();
+    if (!id) return;
+    onAddManual(id);
+    setManualId('');
+  };
+
+  const Icon = tone === 'allow' ? UserCheck : UserX;
+
+  return (
+    <div
+      ref={containerRef}
+      data-testid={testId}
+      data-invalid={invalid ? 'true' : 'false'}
+      data-pulse={pulseKey}
+      className={`rounded-xl border p-2.5 transition-colors ${
+        invalid
+          ? 'ui-regex-field-error-flash border-red-400 bg-red-50/40 ring-2 ring-red-100'
+          : 'border-zinc-200/80 bg-zinc-50/60'
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <Icon size={13} className={invalid ? 'text-red-600' : 'text-zinc-500'} />
+          <span className="text-[11px] font-semibold text-zinc-700">
+            {title}
+            {required && <RequiredMark />}
+          </span>
+          {selectedIds.length > 0 && (
+            <span className="rounded-full bg-zinc-200/80 px-1.5 py-0.2 text-[10px] font-semibold tabular-nums text-zinc-700">
+              {selectedIds.length}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5">
+          {selectedIds.length > 0 && (
+            <button
+              type="button"
+              onClick={onClear}
+              className="inline-flex h-9 items-center rounded-lg px-2.5 text-[12px] text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-800 sm:h-auto sm:rounded-md sm:px-1.5 sm:py-0.5 sm:text-[11px]"
+            >
+              {L("清空", "Clear")}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onToggleOpen}
+            data-testid={pickerToggleTestId}
+            className="inline-flex h-10 items-center gap-1 rounded-xl border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900 sm:h-6 sm:rounded-md sm:px-2 sm:text-[11px]"
+          >
+            <Plus size={12} className={`${open ? 'rotate-45 transition-transform' : 'transition-transform'} sm:h-[11px] sm:w-[11px]`} />
+            <span>
+              {open
+                ? L("收起成员列表", "Hide Picker")
+                : tone === 'allow'
+                  ? L("选择允许成员", "Pick Allowed Members")
+                  : L("选择忽略成员", "Pick Members")}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <p className="mt-1 text-[10px] leading-4 text-zinc-500">
+        {description}
+      </p>
+
+      {invalid && errorMessage && (
+        <p
+          role="alert"
+          data-testid={`${testId}-error`}
+          className="mt-1.5 flex items-center gap-1 text-[11px] font-medium text-red-600"
+        >
+          <AlertTriangle size={12} className="shrink-0" />
+          <span>{errorMessage}</span>
+        </p>
+      )}
+
+      {selectedIds.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {selectedIds.map(openId => {
+            const displayName = memberNameById[openId] || openId;
+            return (
+              <span
+                key={openId}
+                className="inline-flex max-w-full items-center gap-1 rounded-full border border-zinc-200 bg-white py-0.5 pl-2 pr-1 text-[11px] text-zinc-700 shadow-[0_1px_1px_rgba(0,0,0,.03)]"
+              >
+                <span className="max-w-[140px] truncate font-medium">{displayName}</span>
+                {displayName !== openId && (
+                  <span className="hidden max-w-[90px] truncate font-mono text-[9px] text-zinc-400 sm:inline">
+                    {openId}
+                  </span>
+                )}
+                <HoverTooltip content={tone === 'allow' ? L("移除成员", "Remove") : L("移除忽略", "Remove")}>
+                  <button
+                    type="button"
+                    aria-label={tone === 'allow' ? L(`移除允许成员 ${displayName}`, `Remove allowed member ${displayName}`) : L(`移除忽略成员 ${displayName}`, `Remove ignored member ${displayName}`)}
+                    onClick={() => onToggleMember(openId)}
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800 sm:h-4 sm:w-4"
+                  >
+                    <X size={13} className="sm:h-[10px] sm:w-[10px]" />
+                  </button>
+                </HoverTooltip>
+              </span>
+            );
+          })}
+        </div>
+      )}
+
+      {open && (
+        <div className="mt-2 overflow-hidden rounded-xl border border-zinc-200 bg-white">
+          <div className="flex items-center gap-2 border-b border-zinc-100 bg-zinc-50/70 px-2.5 py-1.5">
+            <Search size={14} className="shrink-0 text-zinc-400 sm:h-3 sm:w-3" />
+            <input
+              type="text"
+              value={search}
+              onChange={event => setSearch(event.target.value)}
+              placeholder={L("按成员姓名或 ou_ ID 搜索…", "Search by member name or ou_ ID…")}
+              className="h-9 min-w-0 flex-1 bg-transparent text-[16px] text-zinc-800 placeholder:text-zinc-400 sm:h-6 sm:text-[11px]"
+            />
+            {search && (
+              <button
+                type="button"
+                aria-label={L("清空成员搜索", "Clear member search")}
+                onClick={() => setSearch('')}
+                className="grid h-9 w-9 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700 sm:h-5 sm:w-5 sm:rounded"
+              >
+                <X size={14} className="sm:h-[10px] sm:w-[10px]" />
+              </button>
+            )}
+          </div>
+
+          <div className="max-h-[156px] overflow-y-auto p-1">
+            {!chatId ? (
+              <p className="px-2.5 py-3 text-center text-[11px] text-zinc-400">
+                {L("请先在第 1 步选择目标群聊，再从群成员中勾选", "Select a target group in Step 1 first to browse members")}
+              </p>
+            ) : membersLoading && memberDirectory.length === 0 ? (
+              <div className="flex items-center justify-center gap-1.5 py-3 text-[11px] text-zinc-400">
+                <LoaderCircle size={12} className="animate-spin" />
+                <span>{L("正在读取群成员…", "Loading group members…")}</span>
+              </div>
+            ) : filtered.length > 0 ? (
+              filtered.map(member => {
+                const checked = selectedIds.includes(member.openId);
+                return (
+                  <button
+                    key={member.openId}
+                    type="button"
+                    onClick={() => onToggleMember(member.openId, member.name)}
+                    className={`flex min-h-[46px] w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left transition-colors sm:min-h-0 sm:rounded-lg sm:px-2 sm:py-1.5 ${
+                      checked ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-700 hover:bg-zinc-50'
+                    }`}
+                  >
+                    <span
+                      className={`grid h-4 w-4 shrink-0 place-items-center rounded border transition-colors ${
+                        checked ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-300 bg-white text-transparent'
+                      }`}
+                    >
+                      <Check size={10} />
+                    </span>
+                    <CircleAvatar name={member.name} size={22} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-[12px] font-medium">{member.name}</span>
+                        {member.source === 'recent' && (
+                          <span className="shrink-0 rounded bg-zinc-100 px-1 py-0.2 text-[9px] text-zinc-500">{L("近期发言", "Recent")}</span>
+                        )}
+                      </div>
+                      <p className="truncate font-mono text-[10px] text-zinc-400">{member.openId}</p>
+                    </div>
+                  </button>
+                );
+              })
+            ) : (
+              <p className="px-2.5 py-3 text-center text-[11px] text-zinc-400">
+                {search
+                  ? L("没有匹配的群成员", "No matching members")
+                  : membersError
+                    ? L("未获取到群成员列表（可能缺少通讯录/群成员权限），可在下方手动添加 open_id", "Could not fetch group members (missing scope); add an open_id manually below")
+                    : L("暂未发现可选成员，可在下方手动添加 open_id", "No members found yet; add an open_id manually below")}
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 border-t border-zinc-100 bg-zinc-50/70 px-2 py-1.5">
+            <input
+              ref={inputRef}
+              type="text"
+              value={manualId}
+              onChange={event => setManualId(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  handleAddManual();
+                }
+              }}
+              placeholder={L("或手动输入飞书 open_id（ou_…）回车添加", "Or enter Lark open_id (ou_…) and press Enter")}
+              className="h-11 min-w-0 flex-1 rounded-xl border border-zinc-200 bg-white px-3 font-mono text-[16px] text-zinc-800 placeholder:font-sans placeholder:text-zinc-400 sm:h-7 sm:rounded-md sm:px-2 sm:text-[11px]"
+            />
+            <button
+              type="button"
+              disabled={!manualId.trim()}
+              onClick={handleAddManual}
+              className="inline-flex h-11 shrink-0 items-center rounded-xl bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35 sm:h-7 sm:rounded-md sm:px-2.5 sm:text-[11px]"
+            >
+              {L("添加", "Add")}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface LarkRegexMessageRowProps {
   msg: LarkPreviewChatMessage;
   matched: boolean;
   spans: readonly LarkRegexMatchSpan[];
   skippedBot: boolean;
   skippedIgnoredSender: boolean;
+  blockedBySenderPolicy: boolean;
+  senderBlockReason?: LarkRegexSenderBlockReason;
   collapsed: boolean;
   hasValidActiveRegex: boolean;
   isChecked: boolean;
@@ -185,6 +479,8 @@ const LarkRegexMessageRow = memo(function LarkRegexMessageRow({
   spans,
   skippedBot,
   skippedIgnoredSender,
+  blockedBySenderPolicy,
+  senderBlockReason,
   collapsed,
   hasValidActiveRegex,
   isChecked,
@@ -200,6 +496,11 @@ const LarkRegexMessageRow = memo(function LarkRegexMessageRow({
   const L = useBi();
   const isBotMsg = msg.senderType === 'app' || msg.senderType === 'bot';
   const timeStr = formatLarkMessageClock(msg.createdAt, msg.createTime);
+  const senderBlockedLabel = senderBlockReason === 'specific_members_blocked'
+    ? L("命中正则 · 将被发送人策略拦截（不在指定成员内）", "Matched · Blocked by sender policy (not in allowed members)")
+    : senderBlockReason === 'bot_allowlist_unverified'
+      ? L("命中正则 · 将被发送人策略校验（需匹配机器人白名单）", "Matched · Subject to bot allowlist check")
+      : L("命中正则 · 将被发送人策略拦截（不在机器人白名单）", "Matched · Blocked by sender policy (not in bot allowlist)");
 
   return (
     <div
@@ -259,10 +560,22 @@ const LarkRegexMessageRow = memo(function LarkRegexMessageRow({
                 </span>
               )}
               {timeStr && <span className="text-[10px] tabular-nums text-zinc-400">{timeStr}</span>}
-              {matched && (
+              {matched && !blockedBySenderPolicy && (
                 <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.2 text-[10px] font-semibold text-amber-800">
-                  
-                  {L("命中", "Matched ")} {spans.length || 1}  {L("处", "")}
+                  {L("命中", "Matched ")} {spans.length || 1} {L("处", "")}
+                </span>
+              )}
+              {matched && blockedBySenderPolicy && (
+                <span
+                  data-testid="lark-regex-msg-sender-blocked"
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.2 text-[10px] font-semibold ${
+                    senderBlockReason === 'bot_allowlist_unverified'
+                      ? 'border-amber-300 bg-amber-50 text-amber-800'
+                      : 'border-red-200 bg-red-50 text-red-700'
+                  }`}
+                >
+                  <ShieldAlert size={10} className="shrink-0" />
+                  <span>{senderBlockedLabel}</span>
                 </span>
               )}
               {skippedBot && (
@@ -309,6 +622,7 @@ const LarkRegexMessageRow = memo(function LarkRegexMessageRow({
                       : 'border-zinc-200 bg-white text-zinc-800'
                 }`}
                 data-matched={matched ? 'true' : 'false'}
+                data-sender-blocked={matched && blockedBySenderPolicy ? 'true' : 'false'}
                 data-selected={isChecked ? 'true' : 'false'}
               >
                 {matched && spans.length > 0 ? (
@@ -432,11 +746,17 @@ export function LarkRegexTriggerDialog({
   const [flags, setFlags] = useState('i');
   const [replyMode, setReplyMode] = useState<LarkRegexReplyMode>('thread');
   const [threadTriggerPolicy, setThreadTriggerPolicy] = useState<LarkRegexThreadTriggerPolicy>('first_only');
+  const [senderPolicy, setSenderPolicy] = useState<LarkRegexSenderPolicy>('bot_allowlist');
+  const [allowedSenderIds, setAllowedSenderIds] = useState<string[]>([]);
+  const [allowedSenderNames, setAllowedSenderNames] = useState<Record<string, string>>({});
+  const [allowedMemberPickerOpen, setAllowedMemberPickerOpen] = useState(false);
+  const [rateLimitEnabled, setRateLimitEnabled] = useState(true);
+  const [rateLimitMaxPerMinute, setRateLimitMaxPerMinute] = useState(DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX);
   const [ignoredSenderIds, setIgnoredSenderIds] = useState<string[]>([]);
   const [ignoredSenderNames, setIgnoredSenderNames] = useState<Record<string, string>>({});
   const [memberPickerOpen, setMemberPickerOpen] = useState(false);
-  const [memberSearch, setMemberSearch] = useState('');
-  const [manualIgnoredId, setManualIgnoredId] = useState('');
+  const [validationIssue, setValidationIssue] = useState<RegexRuleValidationIssue | null>(null);
+  const [validationPulseKey, setValidationPulseKey] = useState(0);
   const [promptTemplate, setPromptTemplate] = useState(FALLBACK_PROMPT_TEMPLATES[0]!.promptTemplate);
   const promptTemplateTokens = useApproxTokens(promptTemplate, locale);
   const [presetId, setPresetId] = useState<string | undefined>(FALLBACK_PROMPT_TEMPLATES[0]!.id);
@@ -455,7 +775,7 @@ export function LarkRegexTriggerDialog({
   const [baselineRuleSnapshot, setBaselineRuleSnapshot] = useState<string | null>(null);
   const [batchBackfillConfirmOpen, setBatchBackfillConfirmOpen] = useState(false);
 
-  // 高亮闪烁与撤销辅助
+  // 高亮闪烁、校验定位与撤销辅助
   const regexFlash = useAiFlash();
   const promptFlash = useAiFlash();
   const prevFlagsStackRef = useRef<string[]>([]);
@@ -463,6 +783,14 @@ export function LarkRegexTriggerDialog({
   const modalPromptTextareaRef = useRef<HTMLTextAreaElement>(null);
   const messagesScrollRef = useRef<HTMLDivElement>(null);
   const savedNoticeTimerRef = useRef<number | null>(null);
+  const botFieldRef = useRef<HTMLDivElement>(null);
+  const chatFieldRef = useRef<HTMLDivElement>(null);
+  const chatSearchInputRef = useRef<HTMLInputElement>(null);
+  const senderPolicySectionRef = useRef<HTMLElement>(null);
+  const allowedMembersBoxRef = useRef<HTMLDivElement>(null);
+  const allowedMemberInputRef = useRef<HTMLInputElement>(null);
+  const patternFieldRef = useRef<HTMLDivElement>(null);
+  const patternInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => () => {
     if (savedNoticeTimerRef.current !== null) window.clearTimeout(savedNoticeTimerRef.current);
@@ -493,10 +821,17 @@ export function LarkRegexTriggerDialog({
     flags: string;
     replyMode: LarkRegexReplyMode;
     threadTriggerPolicy: LarkRegexThreadTriggerPolicy;
+    senderPolicy: LarkRegexSenderPolicy;
+    allowedSenderIds: string[];
+    effectiveRateLimit: number;
     ignoredSenderIds: string[];
     promptTemplate: string;
     presetId?: string;
   }) => JSON.stringify(s), []);
+
+  const effectiveRateLimit = senderPolicy === 'all_members'
+    ? (rateLimitEnabled ? Math.min(MAX_REGEX_RATE_LIMIT_PER_MINUTE, Math.max(1, Math.floor(rateLimitMaxPerMinute || DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX))) : 0)
+    : 0;
 
   const currentRuleSnapshot = useMemo(
     () => serializeRuleDraft({
@@ -509,11 +844,14 @@ export function LarkRegexTriggerDialog({
       flags,
       replyMode,
       threadTriggerPolicy,
+      senderPolicy,
+      allowedSenderIds,
+      effectiveRateLimit,
       ignoredSenderIds,
       promptTemplate,
       presetId
     }),
-    [serializeRuleDraft, ruleName, enabled, ignoreBotMessages, botId, chatId, pattern, flags, replyMode, threadTriggerPolicy, ignoredSenderIds, promptTemplate, presetId]
+    [serializeRuleDraft, ruleName, enabled, ignoreBotMessages, botId, chatId, pattern, flags, replyMode, threadTriggerPolicy, senderPolicy, allowedSenderIds, effectiveRateLimit, ignoredSenderIds, promptTemplate, presetId]
   );
 
   const dirty = baselineRuleSnapshot !== null && currentRuleSnapshot !== baselineRuleSnapshot;
@@ -521,6 +859,16 @@ export function LarkRegexTriggerDialog({
   const hydrateFromRule = (rule: LarkRegexTriggerRule) => {
     const nextFlags = rule.flags || 'i';
     const nextThreadPolicy: LarkRegexThreadTriggerPolicy = rule.threadTriggerPolicy === 'every_match' ? 'every_match' : 'first_only';
+    const nextSenderPolicy: LarkRegexSenderPolicy = rule.senderPolicy === 'all_members' || rule.senderPolicy === 'specific_members'
+      ? rule.senderPolicy
+      : 'bot_allowlist';
+    const nextAllowed = rule.allowedSenderIds ?? [];
+    const rawLimit = typeof rule.rateLimitMaxPerMinute === 'number' && Number.isFinite(rule.rateLimitMaxPerMinute)
+      ? Math.min(MAX_REGEX_RATE_LIMIT_PER_MINUTE, Math.max(0, Math.floor(rule.rateLimitMaxPerMinute)))
+      : (nextSenderPolicy === 'all_members' ? DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX : DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX);
+    const nextRateLimitEnabled = nextSenderPolicy === 'all_members' ? rawLimit > 0 : true;
+    const nextRateLimitValue = rawLimit > 0 ? rawLimit : DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX;
+    const nextEffectiveRateLimit = nextSenderPolicy === 'all_members' ? (nextRateLimitEnabled ? nextRateLimitValue : 0) : 0;
     const nextIgnored = rule.ignoredSenderIds ?? [];
     setSelectedRuleId(rule.id);
     setRuleName(rule.name);
@@ -533,11 +881,16 @@ export function LarkRegexTriggerDialog({
     setFlags(nextFlags);
     setReplyMode(rule.replyMode);
     setThreadTriggerPolicy(nextThreadPolicy);
+    setSenderPolicy(nextSenderPolicy);
+    setAllowedSenderIds(nextAllowed);
+    setAllowedSenderNames(rule.allowedSenderNames ?? {});
+    setAllowedMemberPickerOpen(false);
+    setRateLimitEnabled(nextRateLimitEnabled);
+    setRateLimitMaxPerMinute(nextRateLimitValue);
     setIgnoredSenderIds(nextIgnored);
     setIgnoredSenderNames(rule.ignoredSenderNames ?? {});
     setMemberPickerOpen(false);
-    setMemberSearch('');
-    setManualIgnoredId('');
+    setValidationIssue(null);
     setPromptTemplate(rule.promptTemplate);
     setPresetId(rule.presetId);
     setAiRegexExplanation(undefined);
@@ -555,6 +908,9 @@ export function LarkRegexTriggerDialog({
       flags: nextFlags,
       replyMode: rule.replyMode,
       threadTriggerPolicy: nextThreadPolicy,
+      senderPolicy: nextSenderPolicy,
+      allowedSenderIds: nextAllowed,
+      effectiveRateLimit: nextEffectiveRateLimit,
       ignoredSenderIds: nextIgnored,
       promptTemplate: rule.promptTemplate,
       presetId: rule.presetId
@@ -575,11 +931,16 @@ export function LarkRegexTriggerDialog({
     setFlags('i');
     setReplyMode('thread');
     setThreadTriggerPolicy('first_only');
+    setSenderPolicy('bot_allowlist');
+    setAllowedSenderIds([]);
+    setAllowedSenderNames({});
+    setAllowedMemberPickerOpen(false);
+    setRateLimitEnabled(true);
+    setRateLimitMaxPerMinute(DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX);
     setIgnoredSenderIds([]);
     setIgnoredSenderNames({});
     setMemberPickerOpen(false);
-    setMemberSearch('');
-    setManualIgnoredId('');
+    setValidationIssue(null);
     setPromptTemplate(firstTemplate.promptTemplate);
     setPresetId(firstTemplate.id);
     setAiRegexExplanation(undefined);
@@ -597,6 +958,9 @@ export function LarkRegexTriggerDialog({
       flags: 'i',
       replyMode: 'thread',
       threadTriggerPolicy: 'first_only',
+      senderPolicy: 'bot_allowlist',
+      allowedSenderIds: [],
+      effectiveRateLimit: 0,
       ignoredSenderIds: [],
       promptTemplate: firstTemplate.promptTemplate,
       presetId: firstTemplate.id
@@ -618,6 +982,11 @@ export function LarkRegexTriggerDialog({
   const selectedBot: LarkBotConfig | undefined = useMemo(
     () => bots.find(item => item.appId === botId),
     [bots, botId]
+  );
+  const botAllowlistStatus = useMemo(
+    () => describeBotAllowlistStatus(selectedBot),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [selectedBot, locale]
   );
 
   // 拉取选中机器人所在群聊列表
@@ -683,9 +1052,9 @@ export function LarkRegexTriggerDialog({
     refetchOnWindowFocus: false
   });
 
-  // 合并群成员接口与最近消息发送人，构造可视化忽略成员候选列表
-  const memberDirectory = useMemo(() => {
-    const byId = new Map<string, { openId: string; name: string; source: 'group' | 'recent' | 'saved' }>();
+  // 合并群成员接口、最近消息发送人与已保存允许/忽略成员，构造可视化选人候选列表
+  const memberDirectory = useMemo<MemberDirectoryEntry[]>(() => {
+    const byId = new Map<string, MemberDirectoryEntry>();
     for (const user of membersQuery.data?.users ?? []) {
       const id = user.openId?.trim();
       if (!id) continue;
@@ -698,29 +1067,48 @@ export function LarkRegexTriggerDialog({
         byId.set(id, { openId: id, name: msg.senderName?.trim() || id, source: 'recent' });
       }
     }
+    for (const id of allowedSenderIds) {
+      if (!byId.has(id)) {
+        byId.set(id, { openId: id, name: allowedSenderNames[id]?.trim() || id, source: 'saved' });
+      }
+    }
     for (const id of ignoredSenderIds) {
       if (!byId.has(id)) {
         byId.set(id, { openId: id, name: ignoredSenderNames[id]?.trim() || id, source: 'saved' });
       }
     }
     return [...byId.values()];
-  }, [membersQuery.data?.users, messages, ignoredSenderIds, ignoredSenderNames]);
+  }, [membersQuery.data?.users, messages, allowedSenderIds, allowedSenderNames, ignoredSenderIds, ignoredSenderNames]);
 
   const memberNameById = useMemo(() => {
-    const map: Record<string, string> = { ...ignoredSenderNames };
+    const map: Record<string, string> = { ...ignoredSenderNames, ...allowedSenderNames };
     for (const item of memberDirectory) {
       if (item.name && item.name !== item.openId) map[item.openId] = item.name;
     }
     return map;
-  }, [memberDirectory, ignoredSenderNames]);
+  }, [memberDirectory, ignoredSenderNames, allowedSenderNames]);
 
-  const filteredMembers = useMemo(() => {
-    const q = memberSearch.trim().toLowerCase();
-    if (!q) return memberDirectory;
-    return memberDirectory.filter(item =>
-      item.name.toLowerCase().includes(q) || item.openId.toLowerCase().includes(q)
-    );
-  }, [memberDirectory, memberSearch]);
+  const toggleAllowedMember = (openId: string, displayName?: string) => {
+    const id = openId.trim();
+    if (!id) return;
+    setAllowedSenderIds(prev => {
+      const next = prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id];
+      if (next.length > 0 && validationIssue?.field === 'allowedMembers') {
+        setValidationIssue(null);
+      }
+      return next;
+    });
+    if (displayName?.trim() && displayName.trim() !== id) {
+      setAllowedSenderNames(prev => ({ ...prev, [id]: displayName.trim() }));
+    }
+  };
+
+  const addManualAllowedMember = (rawId: string) => {
+    const id = rawId.trim();
+    if (!id) return;
+    setAllowedSenderIds(prev => (prev.includes(id) ? prev : [...prev, id]));
+    if (validationIssue?.field === 'allowedMembers') setValidationIssue(null);
+  };
 
   const toggleIgnoredMember = (openId: string, displayName?: string) => {
     const id = openId.trim();
@@ -733,22 +1121,28 @@ export function LarkRegexTriggerDialog({
     }
   };
 
-  const addManualIgnoredMember = () => {
-    const id = manualIgnoredId.trim();
+  const addManualIgnoredMember = (rawId: string) => {
+    const id = rawId.trim();
     if (!id) return;
     if (!ignoredSenderIds.includes(id)) {
       setIgnoredSenderIds(prev => [...prev, id]);
     }
-    setManualIgnoredId('');
   };
 
-  // 服务端防抖实时预匹配（带 ReDoS 校验 + 精确高亮区间）
+  // 服务端防抖实时预匹配（带 ReDoS 校验 + 精确高亮区间 + 发送人策略诊断）
   const [previewState, setPreviewState] = useState<{
     loading: boolean;
     valid: boolean;
     error?: string;
     matchedCount: number;
-    resultsById: Map<string, { matched: boolean; matches: LarkRegexMatchSpan[]; skippedBot?: boolean; skippedIgnoredSender?: boolean }>;
+    resultsById: Map<string, {
+      matched: boolean;
+      matches: LarkRegexMatchSpan[];
+      skippedBot?: boolean;
+      skippedIgnoredSender?: boolean;
+      blockedBySenderPolicy?: boolean;
+      senderBlockReason?: LarkRegexSenderBlockReason;
+    }>;
   }>({
     loading: false,
     valid: true,
@@ -771,6 +1165,9 @@ export function LarkRegexTriggerDialog({
           flags,
           ignoreBotMessages,
           ignoredSenderIds,
+          senderPolicy,
+          allowedSenderIds,
+          ...(botId ? { botId } : {}),
           messages: messages.map(item => ({
             messageId: item.messageId,
             text: item.text,
@@ -781,13 +1178,22 @@ export function LarkRegexTriggerDialog({
         { signal: controller.signal }
       ).then(res => {
         if (controller.signal.aborted) return;
-        const map = new Map<string, { matched: boolean; matches: LarkRegexMatchSpan[]; skippedBot?: boolean; skippedIgnoredSender?: boolean }>();
+        const map = new Map<string, {
+          matched: boolean;
+          matches: LarkRegexMatchSpan[];
+          skippedBot?: boolean;
+          skippedIgnoredSender?: boolean;
+          blockedBySenderPolicy?: boolean;
+          senderBlockReason?: LarkRegexSenderBlockReason;
+        }>();
         for (const item of res.results) {
           map.set(item.messageId, {
             matched: item.matched,
             matches: item.matches,
             ...(item.skippedBot ? { skippedBot: true } : {}),
-            ...(item.skippedIgnoredSender ? { skippedIgnoredSender: true } : {})
+            ...(item.skippedIgnoredSender ? { skippedIgnoredSender: true } : {}),
+            ...(item.blockedBySenderPolicy ? { blockedBySenderPolicy: true } : {}),
+            ...(item.senderBlockReason ? { senderBlockReason: item.senderBlockReason } : {})
           });
         }
         setPreviewState({
@@ -811,7 +1217,7 @@ export function LarkRegexTriggerDialog({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [pattern, flags, ignoreBotMessages, ignoredSenderIds, messages]);
+  }, [pattern, flags, ignoreBotMessages, ignoredSenderIds, senderPolicy, allowedSenderIds, botId, messages]);
 
   // 计算命中统计与勾选状态
   const localTriggeredIds = useMemo(() => {
@@ -851,10 +1257,15 @@ export function LarkRegexTriggerDialog({
   // 规则 CRUD Mutations
   const saveRule = useMutation({
     mutationFn: async () => {
-      const savedNames: Record<string, string> = {};
+      const savedIgnoredNames: Record<string, string> = {};
       for (const id of ignoredSenderIds) {
         const resolved = memberNameById[id]?.trim();
-        if (resolved && resolved !== id) savedNames[id] = resolved;
+        if (resolved && resolved !== id) savedIgnoredNames[id] = resolved;
+      }
+      const savedAllowedNames: Record<string, string> = {};
+      for (const id of allowedSenderIds) {
+        const resolved = memberNameById[id]?.trim();
+        if (resolved && resolved !== id) savedAllowedNames[id] = resolved;
       }
       const payload = {
         name: ruleName.trim() || L(`${resolvedChatName || '群聊'} 正则唤起`, `${resolvedChatName || 'Group'} Regex Trigger`),
@@ -866,11 +1277,15 @@ export function LarkRegexTriggerDialog({
         flags: normalizeRegexFlagSet(flags),
         replyMode,
         threadTriggerPolicy,
+        senderPolicy,
+        allowedSenderIds,
+        allowedSenderNames: savedAllowedNames,
+        rateLimitMaxPerMinute: senderPolicy === 'all_members' ? effectiveRateLimit : null,
         promptTemplate,
         presetId: presetId ?? null,
         ignoreBotMessages,
         ignoredSenderIds,
-        ...(Object.keys(savedNames).length > 0 ? { ignoredSenderNames: savedNames } : { ignoredSenderNames: {} })
+        ignoredSenderNames: savedIgnoredNames
       };
       if (selectedRuleId) {
         return api.updateLarkRegexTrigger(selectedRuleId, payload);
@@ -878,8 +1293,15 @@ export function LarkRegexTriggerDialog({
       return api.createLarkRegexTrigger(payload);
     },
     onSuccess: ({ rule }) => {
+      const nextSenderPolicy: LarkRegexSenderPolicy = rule.senderPolicy === 'all_members' || rule.senderPolicy === 'specific_members'
+        ? rule.senderPolicy
+        : 'bot_allowlist';
+      const nextRateLimit = typeof rule.rateLimitMaxPerMinute === 'number'
+        ? rule.rateLimitMaxPerMinute
+        : (nextSenderPolicy === 'all_members' ? DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX : 0);
       setSelectedRuleId(rule.id);
       setRuleName(rule.name);
+      setValidationIssue(null);
       setBaselineRuleSnapshot(serializeRuleDraft({
         ruleName: rule.name,
         enabled: rule.enabled,
@@ -890,6 +1312,9 @@ export function LarkRegexTriggerDialog({
         flags: rule.flags || 'i',
         replyMode: rule.replyMode,
         threadTriggerPolicy: rule.threadTriggerPolicy === 'every_match' ? 'every_match' : 'first_only',
+        senderPolicy: nextSenderPolicy,
+        allowedSenderIds: rule.allowedSenderIds ?? [],
+        effectiveRateLimit: nextSenderPolicy === 'all_members' ? nextRateLimit : 0,
         ignoredSenderIds: rule.ignoredSenderIds ?? [],
         promptTemplate: rule.promptTemplate,
         presetId: rule.presetId
@@ -1057,38 +1482,98 @@ export function LarkRegexTriggerDialog({
     ? L(`机器人：${selectedBot.name}（Agent: ${selectedBot.defaultAgentId || '未配置'}，工作区: ${selectedBot.workspace || '默认'}，回复方式: ${replyMode === 'thread' ? '话题内唤起' : '主线程唤起'}）`, `Bot: ${selectedBot.name} (Agent: ${selectedBot.defaultAgentId || 'Unset'}, Workspace: ${selectedBot.workspace || 'Default'}, Reply: ${replyMode === 'thread' ? 'Thread' : 'Main'})`)
     : undefined;
 
-  const canSaveRule = Boolean(botId && chatId && pattern.trim() && previewState.valid && !saveRule.isPending);
-  const hasValidActiveRegex = Boolean(pattern.trim() && previewState.valid);
-  const [submitAttempted, setSubmitAttempted] = useState(false);
+  const focusValidationField = useCallback((issue: RegexRuleValidationIssue) => {
+    setMobilePane('config');
+    setValidationIssue(issue);
+    setValidationPulseKey(prev => prev + 1);
+    toast.show(issue.message, 'error');
+    if (issue.field === 'allowedMembers') {
+      setAllowedMemberPickerOpen(true);
+    }
+    const fieldIdMap: Record<RegexRuleValidationIssue['field'], string> = {
+      bot: 'lark-regex-bot',
+      chat: 'lark-regex-chat',
+      allowedMembers: 'lark-regex-allowed-members',
+      pattern: 'lark-regex-pattern'
+    };
+    focusInvalidField({ fieldId: fieldIdMap[issue.field] });
+    window.requestAnimationFrame(() => {
+      if (issue.field === 'bot') {
+        botFieldRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else if (issue.field === 'chat') {
+        chatFieldRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        chatSearchInputRef.current?.focus({ preventScroll: true });
+      } else if (issue.field === 'allowedMembers') {
+        allowedMembersBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        window.requestAnimationFrame(() => allowedMemberInputRef.current?.focus({ preventScroll: true }));
+      } else if (issue.field === 'pattern') {
+        patternFieldRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        patternInputRef.current?.focus({ preventScroll: true });
+      }
+    });
+  }, [toast]);
 
-  const locateInvalidRegexField = useCallback(() => {
-    setSubmitAttempted(true);
-    if (!botId) {
-      focusInvalidField({ fieldId: 'lark-regex-bot' });
+  const validateBeforeSave = useCallback((): RegexRuleValidationIssue | null => {
+    return validateRegexTriggerSaveInput({
+      botId,
+      chatId,
+      senderPolicy,
+      allowedSenderIds,
+      pattern,
+      patternValid: previewState.valid,
+      patternError: previewState.error
+    });
+  }, [botId, chatId, senderPolicy, allowedSenderIds, pattern, previewState.valid, previewState.error]);
+
+  const handleAttemptSave = () => {
+    if (saveRule.isPending) return;
+    const issue = validateBeforeSave();
+    if (issue) {
+      focusValidationField(issue);
       return;
     }
-    if (!chatId) {
-      focusInvalidField({ fieldId: 'lark-regex-chat' });
-      return;
+    setValidationIssue(null);
+    saveRule.mutate();
+  };
+
+  const hasValidActiveRegex = Boolean(pattern.trim() && previewState.valid);
+
+  // 按当前所选机器人与草稿发送人策略即时计算右侧预览拦截诊断（与服务端预览结果一致且切换策略零延迟）
+  const senderPolicyDiagnostics = useMemo(() => {
+    const byId = new Map<string, { blocked: boolean; reason?: LarkRegexSenderBlockReason }>();
+    let blockedCount = 0;
+    if (!hasValidActiveRegex) {
+      return { byId, blockedCount: 0 };
     }
-    if (!pattern.trim() || !previewState.valid) {
-      focusInvalidField({ fieldId: 'lark-regex-pattern' });
+    for (const msg of messages) {
+      const info = previewState.resultsById.get(msg.messageId);
+      if (!info?.matched) continue;
+      const verdict = evaluatePreviewMessageSenderPolicy({
+        msg,
+        senderPolicy,
+        allowedSenderIds,
+        bot: selectedBot
+      });
+      byId.set(msg.messageId, verdict);
+      if (verdict.blocked) blockedCount += 1;
     }
-  }, [botId, chatId, pattern, previewState.valid]);
+    return { byId, blockedCount };
+  }, [hasValidActiveRegex, messages, previewState.resultsById, senderPolicy, allowedSenderIds, selectedBot]);
 
   const handleSaveRuleForGuard = useCallback(async () => {
-    if (!canSaveRule) {
-      locateInvalidRegexField();
+    const issue = validateBeforeSave();
+    if (issue) {
+      focusValidationField(issue);
       return false;
     }
     try {
+      setValidationIssue(null);
       await saveRule.mutateAsync();
-      setSubmitAttempted(false);
       return true;
     } catch {
       return false;
     }
-  }, [canSaveRule, locateInvalidRegexField, saveRule]);
+  }, [validateBeforeSave, focusValidationField, saveRule]);
 
   const handleDiscardRule = useCallback(() => {
     const existing = selectedRuleId ? rules.find(r => r.id === selectedRuleId) : undefined;
@@ -1390,6 +1875,16 @@ export function LarkRegexTriggerDialog({
                       }`}
                     />
                     <span className="max-w-[130px] truncate font-medium">{rule.name}</span>
+                    {rule.senderPolicy === 'all_members' && (
+                      <span className="hidden shrink-0 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 sm:inline">
+                        {L("全群", "All")}
+                      </span>
+                    )}
+                    {rule.senderPolicy === 'specific_members' && (
+                      <span className="hidden shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 sm:inline">
+                        {L(`指定 ${rule.allowedSenderIds?.length ?? 0} 人`, `${rule.allowedSenderIds?.length ?? 0} allowed`)}
+                      </span>
+                    )}
                     <span className="hidden max-w-[96px] truncate rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500 sm:inline">
                       {rule.chatName}
                     </span>
@@ -1398,10 +1893,10 @@ export function LarkRegexTriggerDialog({
                     </span>
                   </button>
                   <HoverTooltip content={rule.enabled ? L("点击暂停规则", "Pause rule") : L("点击启用规则", "Enable rule")}>
-                    <span className="inline-flex items-center pl-0.5">
+                    <span className="inline-flex shrink-0 items-center pl-0.5">
                       <Switch
-                        className="shrink-0"
                         size="small"
+                        className="shrink-0"
                         checked={rule.enabled}
                         loading={toggleRuleEnabled.isPending && toggleRuleEnabled.variables?.id === rule.id}
                         onChange={checked => toggleRuleEnabled.mutate({ id: rule.id, nextEnabled: checked })}
@@ -1513,7 +2008,7 @@ export function LarkRegexTriggerDialog({
                       </div>
                       <label className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-600">
                         <span>{enabled ? L("监听启用", "Enabled") : L("已暂停", "Paused")}</span>
-                        <Switch className="shrink-0" size="small" checked={enabled} onChange={setEnabled} />
+                        <Switch size="small" className="shrink-0" checked={enabled} onChange={setEnabled} />
                       </label>
                     </div>
 
@@ -1530,9 +2025,12 @@ export function LarkRegexTriggerDialog({
                           />
                         </label>
 
-                        <div data-validation-field="lark-regex-bot">
-                          <span className="text-[11px] font-medium text-zinc-600">{L("飞书机器人", "Lark Bot")}<RequiredMark /></span>
-                          <div className="mt-1">
+                        <div ref={botFieldRef} data-validation-field="lark-regex-bot">
+                          <span className="text-[11px] font-medium text-zinc-600">
+                            {L("飞书机器人", "Lark Bot")}
+                            <RequiredMark />
+                          </span>
+                          <div className={`mt-1 rounded-xl ${validationIssue?.field === 'bot' ? 'ui-regex-field-error-flash ring-2 ring-red-200' : ''}`}>
                             <CompactSelect
                               size="sm"
                               popupWidth={380}
@@ -1545,15 +2043,19 @@ export function LarkRegexTriggerDialog({
                                 setChatId('');
                                 setChatName('');
                                 setChatSearch('');
+                                setAllowedSenderIds([]);
+                                setAllowedSenderNames({});
+                                setAllowedMemberPickerOpen(false);
                                 setIgnoredSenderIds([]);
                                 setIgnoredSenderNames({});
                                 setMemberPickerOpen(false);
                                 setSelectedMessageIds(new Set());
                                 setLocalBackfillResults({});
+                                if (validationIssue?.field === 'bot') setValidationIssue(null);
                               }}
                             />
                           </div>
-                          {submitAttempted && !botId && <InlineFieldError message={L("请先选择飞书机器人", "Select a Lark bot")}/>}
+                          {validationIssue?.field === 'bot' && <InlineFieldError message={validationIssue.message}/>}
                         </div>
                       </div>
                       {selectedBot && !selectedBot.setupComplete && (
@@ -1581,11 +2083,11 @@ export function LarkRegexTriggerDialog({
                       )}
 
                       {/* 群聊选择器（带骨架、搜索与刷新） */}
-                      <div data-validation-field="lark-regex-chat">
+                      <div ref={chatFieldRef} data-validation-field="lark-regex-chat">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[11px] font-medium text-zinc-600">
-                            
-                            {L("机器人所在群聊", "Target Group")}<RequiredMark />
+                            {L("机器人所在群聊", "Target Group")}
+                            <RequiredMark />
                             {chats.length > 0 && <span className="ml-1 font-normal text-zinc-400">({chats.length})</span>}
                           </span>
                           {botId && (
@@ -1608,10 +2110,18 @@ export function LarkRegexTriggerDialog({
                           )}
                         </div>
 
-                        <div className={`mt-1 overflow-hidden rounded-xl border bg-white ${submitAttempted && !chatId ? 'border-red-300 ring-2 ring-red-500/15' : 'border-zinc-200'}`}>
+                        <div
+                          data-pulse={validationPulseKey}
+                          className={`mt-1 overflow-hidden rounded-xl border bg-white ${
+                            validationIssue?.field === 'chat'
+                              ? 'ui-regex-field-error-flash border-red-400 ring-2 ring-red-100'
+                              : 'border-zinc-200'
+                          }`}
+                        >
                           <div className="flex items-center gap-2 border-b border-zinc-100 bg-zinc-50/70 px-2.5 py-1.5">
                             <Search size={14} className="shrink-0 text-zinc-400 sm:h-3 sm:w-3" />
                             <input
+                              ref={chatSearchInputRef}
                               type="text"
                               value={chatSearch}
                               onChange={event => setChatSearch(event.target.value)}
@@ -1666,6 +2176,7 @@ export function LarkRegexTriggerDialog({
                                       setChatName(chat.name);
                                       setSelectedMessageIds(new Set());
                                       setLocalBackfillResults({});
+                                      if (validationIssue?.field === 'chat') setValidationIssue(null);
                                     }}
                                     className={`flex min-h-[48px] w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors sm:min-h-0 sm:rounded-lg sm:px-2 sm:py-1.5 ${
                                       active ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-700 hover:bg-zinc-50'
@@ -1700,19 +2211,308 @@ export function LarkRegexTriggerDialog({
                             )}
                           </div>
                         </div>
-                        {submitAttempted && !chatId && (
-                          <InlineFieldError message={L("请从上方列表选择一个目标群聊", "Select a target group from the list above")}/>
+                        {validationIssue?.field === 'chat' && (
+                          <InlineFieldError message={validationIssue.message} />
                         )}
                       </div>
                     </div>
                   </section>
 
-                  {/* 第 2 步：正则表达式 + AI 生成正则 */}
-                  <section data-validation-field="lark-regex-pattern" className="rounded-2xl border border-zinc-200/90 bg-white p-3.5 shadow-[0_1px_2px_rgba(24,24,27,.03)]">
+                  {/* 第 1 步下方友好提醒条：机器人已启用白名单且规则仍为「同步机器人白名单」时外露提示 + 一键切换 */}
+                  {selectedBot && botAllowlistStatus.restricted && senderPolicy === 'bot_allowlist' && (
+                    <div
+                      data-testid="lark-regex-allowlist-warning"
+                      className="rounded-2xl border border-amber-200 bg-amber-50/85 px-3.5 py-3 text-[11.5px] leading-5 text-amber-900 shadow-[0_1px_2px_rgba(24,24,27,.03)]"
+                    >
+                      <div className="flex items-start gap-2">
+                        <ShieldAlert size={15} className="mt-0.5 shrink-0 text-amber-700" />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-semibold text-amber-900">
+                            {L(
+                              `机器人「${selectedBot.name}」已启用白名单（${botAllowlistStatus.statusText}），公群普通成员不会触发本规则`,
+                              `Bot "${selectedBot.name}" enforces an allowlist (${botAllowlistStatus.statusText}); other group members will not trigger this rule`
+                            )}
+                          </p>
+                          <p className="mt-0.5 text-[11px] leading-4 text-amber-800">
+                            {L(
+                              '不在白名单内的群成员消息命中正则时将被静默跳过（不贴表情、不发拒绝卡片）。若该规则用于公共群自动监听，可一键调整触发发送人策略（高危门禁与卡片按钮仍严格受机器人白名单保护）：',
+                              'Matching messages from non-allowlisted members are silently skipped (no reaction, no rejection card). For public groups, switch sender policy below while keeping high-risk gates and card actions protected:'
+                            )}
+                          </p>
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              data-testid="lark-regex-quick-all-members"
+                              onClick={() => {
+                                setSenderPolicy('all_members');
+                                setRateLimitEnabled(true);
+                                if (rateLimitMaxPerMinute <= 0) setRateLimitMaxPerMinute(DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX);
+                                if (validationIssue?.field === 'allowedMembers') setValidationIssue(null);
+                                window.requestAnimationFrame(() => {
+                                  senderPolicySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                                });
+                              }}
+                              className="ui-press inline-flex h-9 items-center gap-1 rounded-xl bg-zinc-900 px-3 text-[12px] font-medium text-white transition-colors hover:bg-zinc-800 sm:h-7 sm:rounded-lg sm:px-2.5 sm:text-[11px]"
+                            >
+                              <Users size={12} />
+                              <span>{L("一键切为全群人类成员", "Switch to All Human Members")}</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="lark-regex-quick-specific-members"
+                              onClick={() => {
+                                setSenderPolicy('specific_members');
+                                setAllowedMemberPickerOpen(true);
+                                window.requestAnimationFrame(() => {
+                                  allowedMembersBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                });
+                              }}
+                              className="ui-press inline-flex h-9 items-center gap-1 rounded-xl border border-amber-300 bg-white px-3 text-[12px] font-medium text-amber-900 transition-colors hover:bg-amber-50 sm:h-7 sm:rounded-lg sm:px-2.5 sm:text-[11px]"
+                            >
+                              <UserCheck size={12} />
+                              <span>{L("改选指定群成员", "Pick Specific Members")}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 第 2 步：规则独立三态发送人策略（与机器人操作人白名单解耦 + 全群轻量防刷限流） */}
+                  <section
+                    ref={senderPolicySectionRef}
+                    data-testid="lark-regex-sender-policy-section"
+                    className="rounded-2xl border border-zinc-200/90 bg-white p-3.5 shadow-[0_1px_2px_rgba(24,24,27,.03)]"
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-zinc-900 text-[11px] font-semibold text-white">2</span>
-                        <h3 className="text-[13px] font-semibold text-zinc-900">{L("匹配正则表达式", "Match Regex")}<RequiredMark /></h3>
+                        <h3 className="text-[13px] font-semibold text-zinc-900">
+                          {L("触发发送人策略", "Sender Access Policy")}
+                        </h3>
+                      </div>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-medium text-zinc-600">
+                        <ShieldCheck size={10} />
+                        <span>{L("未授权消息静默跳过", "Silent skip on unauthorized")}</span>
+                      </span>
+                    </div>
+
+                    <div
+                      role="radiogroup"
+                      aria-label={L("触发发送人策略", "Sender Access Policy")}
+                      data-testid="lark-regex-sender-policy"
+                      className="mt-2.5 space-y-2"
+                    >
+                      {([
+                        {
+                          value: 'bot_allowlist' as const,
+                          title: botAllowlistStatus.syncOptionTitle,
+                          desc: L(
+                            '沿用所选机器人的操作人白名单；未授权群消息命中正则时静默跳过，不贴确认表情、不发送拒绝卡片。',
+                            'Uses the selected bot allowlist; unauthorized group matches are silently skipped with no reaction or rejection card.'
+                          ),
+                          icon: ShieldCheck
+                        },
+                        {
+                          value: 'all_members' as const,
+                          title: L('全群人类成员', 'All Human Members'),
+                          desc: L(
+                            '群内任意人类成员命中即唤起；仅放行本规则触发，高危门禁、卡片按钮与机器人互回仍严格隔离。',
+                            'Any human member can trigger this rule; high-risk gates, card buttons, and bot senders stay strictly isolated.'
+                          ),
+                          icon: Users
+                        },
+                        {
+                          value: 'specific_members' as const,
+                          title: L('仅指定群成员', 'Specific Group Members'),
+                          desc: L(
+                            '仅下方名单内的群成员可触发本规则；高级设置中的「忽略指定成员」黑名单优先级更高。',
+                            'Only members listed below can trigger this rule; excluded members in Ignore list still take precedence.'
+                          ),
+                          icon: UserCheck
+                        }
+                      ]).map(option => {
+                        const active = senderPolicy === option.value;
+                        const Icon = option.icon;
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            data-testid={`lark-regex-sender-policy-${option.value}`}
+                            onClick={() => {
+                              setSenderPolicy(option.value);
+                              if (option.value !== 'specific_members' && validationIssue?.field === 'allowedMembers') {
+                                setValidationIssue(null);
+                              }
+                              if (option.value === 'specific_members' && allowedSenderIds.length === 0) {
+                                setAllowedMemberPickerOpen(true);
+                              }
+                            }}
+                            className={`flex w-full items-start gap-2.5 rounded-xl border p-2.5 text-left transition-all ${
+                              active
+                                ? 'border-zinc-900 bg-zinc-900 text-white shadow-sm'
+                                : 'border-zinc-200 bg-zinc-50/60 text-zinc-700 hover:border-zinc-300 hover:bg-white'
+                            }`}
+                          >
+                            <span
+                              className={`mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full border ${
+                                active ? 'border-white/40 bg-white/15 text-white' : 'border-zinc-300 text-transparent'
+                              }`}
+                            >
+                              <Check size={9} />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 text-[12px] font-semibold">
+                                <Icon size={13} className="shrink-0" />
+                                <span className="break-words">{option.title}</span>
+                              </div>
+                              <p className={`mt-0.5 text-[10.5px] leading-4 ${active ? 'text-zinc-300' : 'text-zinc-500'}`}>
+                                {option.desc}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* 全群人类成员：开箱可用的轻量滑动窗口防刷限流 + 高危门禁零提权说明 */}
+                    {senderPolicy === 'all_members' && (
+                      <div
+                        data-testid="lark-regex-rate-limit"
+                        className="mt-2.5 space-y-2 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-zinc-800">
+                              <Gauge size={13} className="shrink-0 text-zinc-500" />
+                              <span>{L("全群防刷滑动窗口限流", "Public Group Sliding-Window Rate Limit")}</span>
+                            </div>
+                            <p className="mt-0.5 text-[10.5px] leading-4 text-zinc-500">
+                              {L(
+                                "限制单条规则每分钟最多自动唤起次数，超出后静默跳过并记录诊断日志。",
+                                "Caps triggers per minute for this rule; excess matches are silently skipped and logged."
+                              )}
+                            </p>
+                          </div>
+                          <Switch
+                            size="small"
+                            className="shrink-0"
+                            checked={rateLimitEnabled}
+                            onChange={checked => {
+                              setRateLimitEnabled(checked);
+                              if (checked && rateLimitMaxPerMinute <= 0) {
+                                setRateLimitMaxPerMinute(DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX);
+                              }
+                            }}
+                          />
+                        </div>
+
+                        {rateLimitEnabled && (
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-700">
+                              <span>{L("每分钟上限", "Max / min")}</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={MAX_REGEX_RATE_LIMIT_PER_MINUTE}
+                                value={rateLimitMaxPerMinute}
+                                data-testid="lark-regex-rate-limit-input"
+                                onChange={event => {
+                                  const next = Math.floor(Number(event.target.value));
+                                  setRateLimitMaxPerMinute(
+                                    Number.isFinite(next)
+                                      ? Math.min(MAX_REGEX_RATE_LIMIT_PER_MINUTE, Math.max(1, next))
+                                      : DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX
+                                  );
+                                }}
+                                className="ui-field h-9 w-20 rounded-lg border border-zinc-300 bg-white px-2.5 text-center font-mono text-[13px] tabular-nums text-zinc-900 sm:h-7 sm:text-[12px]"
+                              />
+                              <span className="text-zinc-500">{L("次 / 60 秒", "hits / 60s")}</span>
+                            </label>
+                            <div className="flex flex-wrap items-center gap-1">
+                              {[5, 10, 20, 30].map(preset => {
+                                const active = rateLimitMaxPerMinute === preset;
+                                return (
+                                  <button
+                                    key={preset}
+                                    type="button"
+                                    onClick={() => setRateLimitMaxPerMinute(preset)}
+                                    className={`inline-flex h-7 items-center rounded-md border px-2 text-[11px] font-medium tabular-nums transition-colors ${
+                                      active
+                                        ? 'border-zinc-900 bg-zinc-900 text-white'
+                                        : 'border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:text-zinc-900'
+                                    }`}
+                                  >
+                                    {preset}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {selectedBot?.gateEnabled && (
+                          <div className="flex items-start gap-1.5 rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-2.5 py-1.5 text-[10.5px] leading-4 text-emerald-800">
+                            <ShieldCheck size={12} className="mt-0.5 shrink-0" />
+                            <span>
+                              {L(
+                                "高危门禁零提权保障：该机器人已开启高危门禁，不在白名单内的群成员触发会话后仍严格受高危门禁拦截。",
+                                "Zero privilege escalation: this bot's high-risk gate remains strictly enforced for non-allowlisted members."
+                              )}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* 仅指定群成员：直接外露标 * 的群成员 open_id 多选器 */}
+                    {senderPolicy === 'specific_members' && (
+                      <div className="mt-2.5" data-validation-field="lark-regex-allowed-members">
+                        <LarkGroupMemberPicker
+                          tone="allow"
+                          title={L("允许触发的群成员", "Allowed Group Members")}
+                          description={L(
+                            "仅列表内的群成员消息命中正则时会自动唤起（按飞书 open_id 稳定匹配；高危门禁仍以机器人白名单为准）。",
+                            "Only messages from listed members trigger this rule (matched by Lark open_id; high-risk gates still follow bot allowlist)."
+                          )}
+                          required
+                          invalid={validationIssue?.field === 'allowedMembers'}
+                          errorMessage={validationIssue?.field === 'allowedMembers' ? validationIssue.message : undefined}
+                          pulseKey={validationPulseKey}
+                          selectedIds={allowedSenderIds}
+                          memberNameById={memberNameById}
+                          memberDirectory={memberDirectory}
+                          chatId={chatId}
+                          membersLoading={membersQuery.isLoading}
+                          membersError={membersQuery.isError}
+                          open={allowedMemberPickerOpen}
+                          onToggleOpen={() => setAllowedMemberPickerOpen(prev => !prev)}
+                          onToggleMember={toggleAllowedMember}
+                          onClear={() => {
+                            setAllowedSenderIds([]);
+                            setAllowedSenderNames({});
+                          }}
+                          onAddManual={addManualAllowedMember}
+                          testId="lark-regex-allowed-members"
+                          pickerToggleTestId="lark-regex-allowed-members-toggle"
+                          containerRef={allowedMembersBoxRef}
+                          inputRef={allowedMemberInputRef}
+                        />
+                      </div>
+                    )}
+                  </section>
+
+                  {/* 第 3 步：正则表达式 + AI 生成正则 */}
+                  <section data-validation-field="lark-regex-pattern" className="rounded-2xl border border-zinc-200/90 bg-white p-3.5 shadow-[0_1px_2px_rgba(24,24,27,.03)]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-zinc-900 text-[11px] font-semibold text-white">3</span>
+                        <h3 className="text-[13px] font-semibold text-zinc-900">
+                          {L("匹配正则表达式", "Match Regex")}
+                          <RequiredMark />
+                        </h3>
                       </div>
                       <AiTextAssistControl
                         mode="regex_generate"
@@ -1757,19 +2557,25 @@ export function LarkRegexTriggerDialog({
 
                     {/* /pattern/flags 胶囊输入框 */}
                     <div
+                      ref={patternFieldRef}
+                      data-pulse={validationPulseKey}
                       className={`ui-field-within mt-2.5 flex items-center gap-1 rounded-xl border bg-white px-2.5 py-1.5 transition-colors ${
-                        (!previewState.valid && pattern.trim()) || (submitAttempted && !pattern.trim())
-                          ? 'border-red-300 ring-2 ring-red-100'
+                        validationIssue?.field === 'pattern' || (!previewState.valid && pattern.trim())
+                          ? 'ui-regex-field-error-flash border-red-400 ring-2 ring-red-100'
                           : 'border-zinc-300'
                       } ${regexFlash.flashClass}`}
                     >
                       <span className="select-none font-mono text-[14px] text-zinc-400">/</span>
                       <input
+                        ref={patternInputRef}
                         type="text"
                         value={pattern}
                         onChange={event => {
                           setPattern(event.target.value);
                           setAiRegexExplanation(undefined);
+                          if (validationIssue?.field === 'pattern' && event.target.value.trim()) {
+                            setValidationIssue(null);
+                          }
                         }}
                         placeholder={L("(?:P[01]|告警|报错|502|OOM)", "(?:P[01]|alert|error|502|OOM)")}
                         aria-label={L("正则表达式", "Regular expression")}
@@ -1809,10 +2615,10 @@ export function LarkRegexTriggerDialog({
                             <span>{L("正在校验并预匹配…", "Validating & previewing…")}</span>
                           </span>
                         ) : !pattern.trim() ? (
-                          submitAttempted ? (
-                            <span className="inline-flex items-center gap-1 font-medium text-red-600">
+                          validationIssue?.field === 'pattern' ? (
+                            <span role="alert" className="inline-flex items-center gap-1 font-medium text-red-600">
                               <AlertTriangle size={12} className="shrink-0" />
-                              <span>{L("请填写匹配正则表达式", "Enter a matching regular expression")}</span>
+                              <span>{validationIssue.message}</span>
                             </span>
                           ) : (
                             <span className="text-zinc-400">{L("输入正则后右侧将实时高亮命中消息", "Enter a regex to highlight matching messages on the right")}</span>
@@ -1823,18 +2629,34 @@ export function LarkRegexTriggerDialog({
                             <span className="break-words">{previewState.error}</span>
                           </span>
                         ) : (
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${
-                              previewState.matchedCount > 0
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : 'bg-zinc-100 text-zinc-600'
-                            }`}
-                          >
-                            <CheckCircle2 size={11} />
-                            <span>
-                              {L("语法安全 ·", "Syntax valid ·")} {chatId ? L(`命中 ${previewState.matchedCount} / ${messages.length} 条`, `${previewState.matchedCount} / ${messages.length} matched`) : L("选择群聊即可预览命中", "Select a group to preview matches")}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${
+                                previewState.matchedCount > 0
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-zinc-100 text-zinc-600'
+                              }`}
+                            >
+                              <CheckCircle2 size={11} />
+                              <span>
+                                {L("语法安全 ·", "Syntax valid ·")} {chatId ? L(`命中 ${previewState.matchedCount} / ${messages.length} 条`, `${previewState.matchedCount} / ${messages.length} matched`) : L("选择群聊即可预览命中", "Select a group to preview matches")}
+                              </span>
                             </span>
-                          </span>
+                            {chatId && senderPolicyDiagnostics.blockedCount > 0 && (
+                              <span
+                                data-testid="lark-regex-blocked-count-badge"
+                                className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 font-medium text-red-700"
+                              >
+                                <ShieldAlert size={11} />
+                                <span>
+                                  {L(
+                                    `${senderPolicyDiagnostics.blockedCount} 条将被发送人策略拦截`,
+                                    `${senderPolicyDiagnostics.blockedCount} blocked by sender policy`
+                                  )}
+                                </span>
+                              </span>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>
@@ -1847,10 +2669,10 @@ export function LarkRegexTriggerDialog({
                     )}
                   </section>
 
-                  {/* 第 3 步：唤起模式（话题内 vs 主线程） */}
+                  {/* 第 4 步：唤起模式（话题内 vs 主线程） */}
                   <section className="rounded-2xl border border-zinc-200/90 bg-white p-3.5 shadow-[0_1px_2px_rgba(24,24,27,.03)]">
                     <div className="flex items-center gap-2">
-                      <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-zinc-900 text-[11px] font-semibold text-white">3</span>
+                      <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-zinc-900 text-[11px] font-semibold text-white">4</span>
                       <h3 className="text-[13px] font-semibold text-zinc-900">{L("唤起模式", "Reply Mode")}</h3>
                     </div>
 
@@ -1910,11 +2732,11 @@ export function LarkRegexTriggerDialog({
                     </div>
                   </section>
 
-                  {/* 第 4 步：预输入 Prompt 模板 + 变量芯片 + AI 写/优化 Prompt */}
+                  {/* 第 5 步：预输入 Prompt 模板 + 变量芯片 + AI 写/优化 Prompt */}
                   <section className="rounded-2xl border border-zinc-200/90 bg-white p-3.5 shadow-[0_1px_2px_rgba(24,24,27,.03)]">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-zinc-900 text-[11px] font-semibold text-white">4</span>
+                        <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-zinc-900 text-[11px] font-semibold text-white">5</span>
                         <h3 className="text-[13px] font-semibold text-zinc-900">{L("预输入 Prompt 模板", "Pre-injected Prompt Template")}</h3>
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -2052,185 +2874,34 @@ export function LarkRegexTriggerDialog({
                           <div className="text-[12px] font-medium text-zinc-800">{L("忽略其他机器人消息", "Ignore bot messages")}</div>
                           <p className="mt-0.5 text-[10.5px] leading-4 text-zinc-500">{L("默认开启：跳过其他机器人发送的消息，防止多个机器人互相触发死循环。", "On by default: skips messages from other bots to prevent infinite loops.")}</p>
                         </div>
-                        <Switch className="shrink-0" size="small" checked={ignoreBotMessages} onChange={setIgnoreBotMessages} />
+                        <Switch size="small" className="shrink-0" checked={ignoreBotMessages} onChange={setIgnoreBotMessages} />
                       </div>
 
-                      {/* 忽略指定用户（#34）：可视化群成员多选 + 手动 open_id 兜底 */}
-                      <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/60 p-2.5" data-testid="lark-regex-ignored-members">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            <UserX size={13} className="text-zinc-500" />
-                            <span className="text-[11px] font-semibold text-zinc-700">
-                              {L("忽略指定成员", "Ignore Specific Members")}
-                            </span>
-                            {ignoredSenderIds.length > 0 && (
-                              <span className="rounded-full bg-zinc-200/80 px-1.5 py-0.2 text-[10px] font-semibold tabular-nums text-zinc-700">
-                                {ignoredSenderIds.length}
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            {ignoredSenderIds.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setIgnoredSenderIds([]);
-                                  setIgnoredSenderNames({});
-                                }}
-                                className="inline-flex h-9 items-center rounded-lg px-2.5 text-[12px] text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-800 sm:h-auto sm:rounded-md sm:px-1.5 sm:py-0.5 sm:text-[11px]"
-                              >
-                                {L("清空", "Clear")}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setMemberPickerOpen(prev => !prev)}
-                              data-testid="lark-regex-ignored-members-toggle"
-                              className="inline-flex h-10 items-center gap-1 rounded-xl border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900 sm:h-6 sm:rounded-md sm:px-2 sm:text-[11px]"
-                            >
-                              <Plus size={12} className={`${memberPickerOpen ? 'rotate-45 transition-transform' : 'transition-transform'} sm:h-[11px] sm:w-[11px]`} />
-                              <span>{memberPickerOpen ? L("收起成员列表", "Hide Picker") : L("选择忽略成员", "Pick Members")}</span>
-                            </button>
-                          </div>
-                        </div>
-
-                        <p className="mt-1 text-[10px] leading-4 text-zinc-400">
-                          {L("被忽略成员发送的群消息即使命中正则也不会自动触发（按飞书 open_id 稳定匹配）", "Messages from selected members are skipped even if they match the regex (matched by Lark open_id)")}
-                        </p>
-
-                        {ignoredSenderIds.length > 0 && (
-                          <div className="mt-2 flex flex-wrap gap-1.5">
-                            {ignoredSenderIds.map(openId => {
-                              const displayName = memberNameById[openId] || openId;
-                              return (
-                                <span
-                                  key={openId}
-                                  className="inline-flex max-w-full items-center gap-1 rounded-full border border-zinc-200 bg-white py-0.5 pl-2 pr-1 text-[11px] text-zinc-700 shadow-[0_1px_1px_rgba(0,0,0,.03)]"
-                                >
-                                  <span className="max-w-[140px] truncate font-medium">{displayName}</span>
-                                  {displayName !== openId && (
-                                    <span className="hidden max-w-[90px] truncate font-mono text-[9px] text-zinc-400 sm:inline">
-                                      {openId}
-                                    </span>
-                                  )}
-                                  <HoverTooltip content={L("移除忽略", "Remove")}>
-                                    <button
-                                      type="button"
-                                      aria-label={L(`移除忽略成员 ${displayName}`, `Remove ignored member ${displayName}`)}
-                                      onClick={() => toggleIgnoredMember(openId)}
-                                      className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800 sm:h-4 sm:w-4"
-                                    >
-                                      <X size={13} className="sm:h-[10px] sm:w-[10px]" />
-                                    </button>
-                                  </HoverTooltip>
-                                </span>
-                              );
-                            })}
-                          </div>
+                      {/* 忽略指定用户（#34）：黑名单优先级高于放行策略 */}
+                      <LarkGroupMemberPicker
+                        tone="ignore"
+                        title={L("忽略指定成员（黑名单优先）", "Ignore Specific Members (Takes Precedence)")}
+                        description={L(
+                          "被忽略成员发送的群消息即使命中正则或处于放行策略内也不会触发（按飞书 open_id 稳定匹配）。",
+                          "Messages from excluded members are always skipped even when matching the regex or allowed by sender policy (matched by Lark open_id)."
                         )}
-
-                        {memberPickerOpen && (
-                          <div className="mt-2 overflow-hidden rounded-xl border border-zinc-200 bg-white">
-                            <div className="flex items-center gap-2 border-b border-zinc-100 bg-zinc-50/70 px-2.5 py-1.5">
-                              <Search size={14} className="shrink-0 text-zinc-400 sm:h-3 sm:w-3" />
-                              <input
-                                type="text"
-                                value={memberSearch}
-                                onChange={event => setMemberSearch(event.target.value)}
-                                placeholder={L("按成员姓名或 ou_ ID 搜索…", "Search by member name or ou_ ID…")}
-                                className="h-9 min-w-0 flex-1 bg-transparent text-[16px] text-zinc-800 placeholder:text-zinc-400 sm:h-6 sm:text-[11px]"
-                              />
-                              {memberSearch && (
-                                <button
-                                  type="button"
-                                  aria-label={L("清空成员搜索", "Clear member search")}
-                                  onClick={() => setMemberSearch('')}
-                                  className="grid h-9 w-9 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700 sm:h-5 sm:w-5 sm:rounded"
-                                >
-                                  <X size={14} className="sm:h-[10px] sm:w-[10px]" />
-                                </button>
-                              )}
-                            </div>
-
-                            <div className="max-h-[156px] overflow-y-auto p-1">
-                              {!chatId ? (
-                                <p className="px-2.5 py-3 text-center text-[11px] text-zinc-400">
-                                  {L("请先在第 1 步选择目标群聊，再从群成员中勾选", "Select a target group in Step 1 first to browse members")}
-                                </p>
-                              ) : membersQuery.isLoading && memberDirectory.length === 0 ? (
-                                <div className="flex items-center justify-center gap-1.5 py-3 text-[11px] text-zinc-400">
-                                  <LoaderCircle size={12} className="animate-spin" />
-                                  <span>{L("正在读取群成员…", "Loading group members…")}</span>
-                                </div>
-                              ) : filteredMembers.length > 0 ? (
-                                filteredMembers.map(member => {
-                                  const checked = ignoredSenderIds.includes(member.openId);
-                                  return (
-                                    <button
-                                      key={member.openId}
-                                      type="button"
-                                      onClick={() => toggleIgnoredMember(member.openId, member.name)}
-                                      className={`flex min-h-[46px] w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left transition-colors sm:min-h-0 sm:rounded-lg sm:px-2 sm:py-1.5 ${
-                                        checked ? 'bg-zinc-100 text-zinc-900' : 'text-zinc-700 hover:bg-zinc-50'
-                                      }`}
-                                    >
-                                      <span
-                                        className={`grid h-4 w-4 shrink-0 place-items-center rounded border transition-colors ${
-                                          checked ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-300 bg-white text-transparent'
-                                        }`}
-                                      >
-                                        <Check size={10} />
-                                      </span>
-                                      <CircleAvatar name={member.name} size={22} />
-                                      <div className="min-w-0 flex-1">
-                                        <div className="flex items-center gap-1.5">
-                                          <span className="truncate text-[12px] font-medium">{member.name}</span>
-                                          {member.source === 'recent' && (
-                                            <span className="shrink-0 rounded bg-zinc-100 px-1 py-0.2 text-[9px] text-zinc-500">{L("近期发言", "Recent")}</span>
-                                          )}
-                                        </div>
-                                        <p className="truncate font-mono text-[10px] text-zinc-400">{member.openId}</p>
-                                      </div>
-                                    </button>
-                                  );
-                                })
-                              ) : (
-                                <p className="px-2.5 py-3 text-center text-[11px] text-zinc-400">
-                                  {memberSearch
-                                    ? L("没有匹配的群成员", "No matching members")
-                                    : membersQuery.isError
-                                      ? L("未获取到群成员列表（可能缺少通讯录/群成员权限），可在下方手动添加 open_id", "Could not fetch group members (missing scope); add an open_id manually below")
-                                      : L("暂未发现可选成员，可在下方手动添加 open_id", "No members found yet; add an open_id manually below")}
-                                </p>
-                              )}
-                            </div>
-
-                            <div className="flex items-center gap-1.5 border-t border-zinc-100 bg-zinc-50/70 px-2 py-1.5">
-                              <input
-                                type="text"
-                                value={manualIgnoredId}
-                                onChange={event => setManualIgnoredId(event.target.value)}
-                                onKeyDown={event => {
-                                  if (event.key === 'Enter') {
-                                    event.preventDefault();
-                                    addManualIgnoredMember();
-                                  }
-                                }}
-                                placeholder={L("或手动输入飞书 open_id（ou_…）回车添加", "Or enter Lark open_id (ou_…) and press Enter")}
-                                className="h-11 min-w-0 flex-1 rounded-xl border border-zinc-200 bg-white px-3 font-mono text-[16px] text-zinc-800 placeholder:font-sans placeholder:text-zinc-400 sm:h-7 sm:rounded-md sm:px-2 sm:text-[11px]"
-                              />
-                              <button
-                                type="button"
-                                disabled={!manualIgnoredId.trim()}
-                                onClick={addManualIgnoredMember}
-                                className="inline-flex h-11 shrink-0 items-center rounded-xl bg-zinc-900 px-4 text-[13px] font-medium text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35 sm:h-7 sm:rounded-md sm:px-2.5 sm:text-[11px]"
-                              >
-                                {L("添加", "Add")}
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
+                        selectedIds={ignoredSenderIds}
+                        memberNameById={memberNameById}
+                        memberDirectory={memberDirectory}
+                        chatId={chatId}
+                        membersLoading={membersQuery.isLoading}
+                        membersError={membersQuery.isError}
+                        open={memberPickerOpen}
+                        onToggleOpen={() => setMemberPickerOpen(prev => !prev)}
+                        onToggleMember={toggleIgnoredMember}
+                        onClear={() => {
+                          setIgnoredSenderIds([]);
+                          setIgnoredSenderNames({});
+                        }}
+                        onAddManual={addManualIgnoredMember}
+                        testId="lark-regex-ignored-members"
+                        pickerToggleTestId="lark-regex-ignored-members-toggle"
+                      />
 
                       {/* 同话题后续触发策略（#35） */}
                       <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/40 p-3">
@@ -2250,7 +2921,7 @@ export function LarkRegexTriggerDialog({
                           {([
                             {
                               value: 'first_only' as const,
-                              title: L("仅首次自动唤起（推荐）", "First Match Only (Default)"),
+                              title: L("仅首次自动唤起（推荐）", "First Match Only (Recommended)"),
                               desc: L("首次命中后同话题未 @ 消息不再重复触发；显式 @ 机器人可继续同会话追问", "Auto-wakes once per thread; follow-up replies require @bot and stay in the same session")
                             },
                             {
@@ -2411,15 +3082,9 @@ export function LarkRegexTriggerDialog({
                 )}
                 <button
                   type="button"
+                  data-testid="lark-regex-save-btn"
                   disabled={saveRule.isPending}
-                  onClick={() => {
-                    if (!canSaveRule) {
-                      locateInvalidRegexField();
-                      return;
-                    }
-                    setSubmitAttempted(false);
-                    saveRule.mutate();
-                  }}
+                  onClick={handleAttemptSave}
                   className="inline-flex h-11 min-w-[100px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-zinc-900 px-4 text-[14px] font-medium text-white transition-all hover:bg-zinc-800 active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-35 sm:h-8 sm:min-w-[92px] sm:flex-none sm:rounded-lg sm:px-3.5 sm:text-[12px]"
                 >
                   {saveRule.isPending ? (
@@ -2557,10 +3222,12 @@ export function LarkRegexTriggerDialog({
                       </span>
                     </button>
                     <span className="text-amber-800">
-                      
-                      {L("共命中", "Matched ")} <strong className="tabular-nums">{selectionStats.matchedIds.length}</strong>  {L("条", "")}
+                      {L("共命中", "Matched ")} <strong className="tabular-nums">{selectionStats.matchedIds.length}</strong> {L("条", "")}
+                      {senderPolicyDiagnostics.blockedCount > 0 && (
+                        <> · <strong className="tabular-nums text-red-700">{senderPolicyDiagnostics.blockedCount}</strong> {L("条将被发送人策略拦截", "blocked by sender policy")}</>
+                      )}
                       {selectionStats.compensatedMatchedCount > 0 && (
-                        <>  {L("· 已补偿", "· Backfilled")} <strong className="tabular-nums">{selectionStats.compensatedMatchedCount}</strong>  {L("条", "")}</>
+                        <> {L("· 已补偿", "· Backfilled")} <strong className="tabular-nums">{selectionStats.compensatedMatchedCount}</strong> {L("条", "")}</>
                       )}
                     </span>
                   </div>
@@ -2687,6 +3354,9 @@ export function LarkRegexTriggerDialog({
                     const matchInfo = previewState.resultsById.get(msg.messageId);
                     const matched = Boolean(hasValidActiveRegex && matchInfo?.matched);
                     const spans = matched ? (matchInfo?.matches ?? EMPTY_SPANS) : EMPTY_SPANS;
+                    const senderDiag = matched ? senderPolicyDiagnostics.byId.get(msg.messageId) : undefined;
+                    const blockedBySenderPolicy = Boolean(matched && (senderDiag?.blocked ?? matchInfo?.blockedBySenderPolicy));
+                    const senderBlockReason = senderDiag?.reason ?? matchInfo?.senderBlockReason;
                     const collapsed = filterMode === 'matched' && !matched;
                     const hitInfo = getMessageHitInfo(msg.messageId);
 
@@ -2698,6 +3368,8 @@ export function LarkRegexTriggerDialog({
                         spans={spans}
                         skippedBot={Boolean(matchInfo?.skippedBot)}
                         skippedIgnoredSender={Boolean(matchInfo?.skippedIgnoredSender)}
+                        blockedBySenderPolicy={blockedBySenderPolicy}
+                        senderBlockReason={senderBlockReason}
                         collapsed={collapsed}
                         hasValidActiveRegex={hasValidActiveRegex}
                         isChecked={selectedMessageIds.has(msg.messageId)}

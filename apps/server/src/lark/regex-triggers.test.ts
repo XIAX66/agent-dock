@@ -7,12 +7,19 @@ import type { StoredLarkConfig } from './config.js';
 import {
   buildRegexTriggerPrompt,
   createLarkRegexTriggerRule,
+  LARK_REGEX_DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX,
   LARK_REGEX_PROMPT_TEMPLATES,
   LARK_REGEX_TEMPLATE_VARIABLES,
+  LarkRegexRateLimiter,
+  larkRegexTriggersConfigKey,
   matchLarkTriggerMessages,
+  readLarkRegexThreadClaims,
   readLarkRegexTriggerHits,
+  readLarkRegexTriggerRules,
+  updateLarkRegexTriggerRule,
   validateLarkTriggerRegex
 } from './regex-triggers.js';
+import { LarkServiceError } from './service.js';
 
 const okJson = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json' } });
 
@@ -1143,6 +1150,640 @@ describe('Lark group regex triggers', () => {
       expect(bf.statusCode).toBe(200);
       expect(bf.json().skippedCount).toBe(1);
       expect(bf.json().triggeredCount).toBe(0);
+    });
+  });
+
+  describe('#184 three-state senderPolicy, dual-layer permission decoupling, silent skip, and sliding-window rate limit', () => {
+    it('keeps 100% backward compatibility for legacy rules and validates specific_members & rateLimitMaxPerMinute', async () => {
+      const repos = createRepositories(':memory:');
+      repositories.push(repos);
+      const botConfig = makeBotConfig();
+      await repos.config.set('lark.bots', JSON.stringify([botConfig]));
+
+      // 老规则缺少 senderPolicy / allowedSenderIds / rateLimitMaxPerMinute 时自动兼容为同步机器人白名单
+      await repos.config.set(larkRegexTriggersConfigKey, JSON.stringify([{
+        id: 'lrt_legacy_1',
+        name: '存量老规则',
+        enabled: true,
+        botId: botConfig.appId,
+        chatId: 'oc_ops',
+        chatName: '线上运维群',
+        pattern: 'P0',
+        flags: 'i',
+        replyMode: 'thread',
+        promptTemplate: '',
+        ignoreBotMessages: true,
+        ignoredSenderIds: [],
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z'
+      }]));
+      const loaded = await readLarkRegexTriggerRules(repos.config);
+      expect(loaded).toHaveLength(1);
+      expect(loaded[0]).toMatchObject({
+        id: 'lrt_legacy_1',
+        senderPolicy: 'bot_allowlist',
+        allowedSenderIds: []
+      });
+      expect(loaded[0]!.rateLimitMaxPerMinute).toBeUndefined();
+
+      // specific_members 留空 allowedSenderIds 必须被服务端 400 拦截
+      await expect(createLarkRegexTriggerRule(repos.config, [botConfig], {
+        name: '空指定成员规则',
+        botId: botConfig.appId,
+        chatId: 'oc_ops',
+        pattern: 'P0',
+        senderPolicy: 'specific_members',
+        allowedSenderIds: []
+      })).rejects.toMatchObject({ code: 'INVALID_ALLOWED_SENDERS', statusCode: 400 });
+
+      // all_members 默认附带开箱可用的滑动窗口限流推荐值（10 次/分钟），且允许显式调整或设为 0 关闭
+      const allMembersRule = await createLarkRegexTriggerRule(repos.config, [botConfig], {
+        name: '公群开放规则',
+        botId: botConfig.appId,
+        chatId: 'oc_ops',
+        pattern: 'BUG',
+        senderPolicy: 'all_members'
+      });
+      expect(allMembersRule.senderPolicy).toBe('all_members');
+      expect(allMembersRule.rateLimitMaxPerMinute).toBe(LARK_REGEX_DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX);
+
+      const disabledLimit = await updateLarkRegexTriggerRule(repos.config, [botConfig], allMembersRule.id, {
+        rateLimitMaxPerMinute: 0
+      });
+      expect(disabledLimit.rateLimitMaxPerMinute).toBe(0);
+
+      await expect(updateLarkRegexTriggerRule(repos.config, [botConfig], allMembersRule.id, {
+        rateLimitMaxPerMinute: 999
+      })).rejects.toMatchObject({ code: 'INVALID_RATE_LIMIT', statusCode: 400 });
+    });
+
+    it('silently skips unauthorized group regex hits under bot_allowlist (no OnIt, no rejection card, releases claim) while preserving @bot rejection feedback', async () => {
+      const repos = createRepositories(':memory:');
+      repositories.push(repos);
+      const botConfig = makeBotConfig({
+        allowedUsers: [{ openId: 'ou_admin', name: '管理员' }]
+      });
+      await repos.config.set('lark.bots', JSON.stringify([botConfig]));
+      await createLarkRegexTriggerRule(repos.config, [botConfig], {
+        name: '同步白名单规则',
+        botId: botConfig.appId,
+        chatId: 'oc_public',
+        chatName: '公群',
+        pattern: 'BUG',
+        senderPolicy: 'bot_allowlist',
+        replyMode: 'thread'
+      });
+
+      const { runtime, dispatches } = createFakeRuntime();
+      const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const reply = vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_public' }));
+      const send = vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_public' }));
+      const addReaction = vi.fn(async () => ({ messageId: 'om_x', reactionId: 'r1', emojiType: 'OnIt' }));
+      const service = {
+        reply,
+        send,
+        update: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_public' })),
+        addReaction,
+        deleteReaction: vi.fn(async () => undefined),
+        getUserName: vi.fn(async () => '普通群成员'),
+        getChat: vi.fn(async () => ({ chatId: 'oc_public', name: '公群', userCount: 50 })),
+        listChats: vi.fn(async () => ({ items: [], hasMore: false }))
+      } as any;
+
+      const coordinator = new LarkMessageCoordinator(runtime, service, log, () => 0, 'ou_self_bot', undefined, createMemoryCardMappings() as any, repos.config);
+
+      // 普通成员发消息命中正则（未 @ 机器人）：必须在贴 OnIt 之前静默跳过、绝不发拒信卡片、记录结构化日志并释放话题占位
+      await coordinator.handle({
+        messageId: 'om_unauth_root',
+        chatId: 'oc_public',
+        chatType: 'group',
+        messageType: 'text',
+        content: JSON.stringify({ text: '发现一个 BUG 报错' }),
+        senderOpenId: 'ou_member',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await vi.waitFor(() => {
+        expect(log.info).toHaveBeenCalledWith(
+          expect.objectContaining({
+            event: 'lark_regex_trigger_skipped',
+            reason: 'sender_not_in_bot_allowlist',
+            messageId: 'om_unauth_root',
+            senderOpenId: 'ou_member',
+            botOperatorAllowed: false,
+            regexTriggerAllowed: false
+          }),
+          expect.any(String)
+        );
+      });
+      expect(dispatches).toHaveLength(0);
+      expect(addReaction).not.toHaveBeenCalled();
+      expect(reply).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect(await readLarkRegexTriggerHits(repos.config)).toHaveLength(0);
+      expect(await readLarkRegexThreadClaims(repos.config)).toHaveLength(0);
+
+      // 同一话题内管理员接着发命中消息：因为前一次静默跳过已释放 pending claim，管理员仍可正常首次触发
+      await coordinator.handle({
+        messageId: 'om_admin_follow',
+        chatId: 'oc_public',
+        chatType: 'group',
+        rootId: 'om_unauth_root',
+        threadId: 'omt_pub_1',
+        messageType: 'text',
+        content: JSON.stringify({ text: '确认是 BUG 立即处理' }),
+        senderOpenId: 'ou_admin',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(1));
+      expect(addReaction).toHaveBeenCalledTimes(1);
+
+      // 显式 @ 机器人的未授权普通成员：保持原有拒绝卡片反馈不变
+      await coordinator.handle({
+        messageId: 'om_at_unauth',
+        chatId: 'oc_public',
+        chatType: 'group',
+        messageType: 'text',
+        content: JSON.stringify({ text: '@_user_1 帮我看下' }),
+        senderOpenId: 'ou_member',
+        senderType: 'user',
+        mentions: [{ key: '@_user_1', name: '值班运维机器人', openId: 'ou_self_bot' }]
+      }, botConfig);
+      await vi.waitFor(() => expect(reply).toHaveBeenCalledTimes(2));
+      const rejectPayload = JSON.stringify((reply.mock.calls[1] as any)?.[0]);
+      expect(rejectPayload).toContain('当前账号不在机器人白名单中');
+      expect(dispatches).toHaveLength(1);
+    });
+
+    it('prevents high-risk gate privilege escalation under all_members when highRiskAllowedUsers is empty (strictly uses botOperatorAllowed)', async () => {
+      const repos = createRepositories(':memory:');
+      repositories.push(repos);
+      const botConfig = makeBotConfig({
+        allowedUsers: [{ openId: 'ou_admin', name: '管理员' }],
+        gateEnabled: true,
+        softGateEnabled: true,
+        hardGateEnabled: true,
+        highRiskAllowedUsers: [],
+        highRiskAllowedEmails: [],
+        highRiskPattern: 'rm\\s+-rf|sudo'
+      });
+      await repos.config.set('lark.bots', JSON.stringify([botConfig]));
+      await createLarkRegexTriggerRule(repos.config, [botConfig], {
+        name: '公群问题受理',
+        botId: botConfig.appId,
+        chatId: 'oc_public',
+        chatName: '公群',
+        pattern: 'ISSUE',
+        senderPolicy: 'all_members',
+        replyMode: 'thread'
+      });
+
+      const { runtime, dispatches } = createFakeRuntime();
+      const service = {
+        reply: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_public' })),
+        send: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_public' })),
+        update: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_public' })),
+        addReaction: vi.fn(async () => ({ messageId: 'om_x', reactionId: 'r1', emojiType: 'OnIt' })),
+        deleteReaction: vi.fn(async () => undefined),
+        getUserName: vi.fn(async (id: string) => id === 'ou_admin' ? '管理员' : '公群普通成员'),
+        getChat: vi.fn(async () => ({ chatId: 'oc_public', name: '公群', userCount: 50 })),
+        listChats: vi.fn(async () => ({ items: [], hasMore: false }))
+      } as any;
+
+      const coordinator = new LarkMessageCoordinator(runtime, service, noopLog, () => 0, 'ou_self_bot', undefined, createMemoryCardMappings() as any, repos.config);
+
+      // 普通群成员命中 all_members 规则：成功创建会话，但高危门禁必须严格保持 authorized=false + 软门禁注入
+      await coordinator.handle({
+        messageId: 'om_pub_member',
+        chatId: 'oc_public',
+        chatType: 'group',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'ISSUE: 请帮忙执行 sudo 清理' }),
+        senderOpenId: 'ou_member',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(1));
+      expect(dispatches[0].riskPolicy).toMatchObject({
+        enabled: true,
+        authorized: false
+      });
+      expect(dispatches[0].agentPrompt).toContain('[AgentDock 安全策略 · 自动注入]');
+
+      // 机器人白名单管理员命中同一条 all_members 规则：botOperatorAllowed=true，高危门禁正常授权
+      await coordinator.handle({
+        messageId: 'om_pub_admin',
+        chatId: 'oc_public',
+        chatType: 'group',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'ISSUE: 管理员运维检查' }),
+        senderOpenId: 'ou_admin',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(2));
+      expect(dispatches[1].riskPolicy).toMatchObject({
+        enabled: true,
+        authorized: true
+      });
+      expect(dispatches[1].agentPrompt).not.toContain('[AgentDock 安全策略 · 自动注入]');
+    });
+
+    it('tolerates missing contact scope under all_members while failing closed on highRiskAllowedEmails', async () => {
+      const repos = createRepositories(':memory:');
+      repositories.push(repos);
+      const botConfig = makeBotConfig({
+        allowedUsers: [],
+        allowedEmails: ['admin@example.com'],
+        gateEnabled: true,
+        softGateEnabled: true,
+        hardGateEnabled: true,
+        highRiskAllowedUsers: [],
+        highRiskAllowedEmails: ['sec@example.com']
+      });
+      await repos.config.set('lark.bots', JSON.stringify([botConfig]));
+      await createLarkRegexTriggerRule(repos.config, [botConfig], {
+        name: '公群容错测试',
+        botId: botConfig.appId,
+        chatId: 'oc_public',
+        chatName: '公群',
+        pattern: 'HELP',
+        senderPolicy: 'all_members',
+        replyMode: 'thread'
+      });
+
+      const { runtime, dispatches } = createFakeRuntime();
+      const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const getUserEmails = vi.fn(async () => {
+        throw new LarkServiceError('LARK_PERMISSION_DENIED', 'no contact:user.email:readonly scope', 403, { upstreamCode: 99991672 });
+      });
+      const service = {
+        reply: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_public' })),
+        send: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_public' })),
+        update: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_public' })),
+        addReaction: vi.fn(async () => ({ messageId: 'om_x', reactionId: 'r1', emojiType: 'OnIt' })),
+        deleteReaction: vi.fn(async () => undefined),
+        getUserName: vi.fn(async () => { throw new Error('no contact scope'); }),
+        getUserEmails,
+        getChat: vi.fn(async () => ({ chatId: 'oc_public', name: '公群', userCount: 50 })),
+        listChats: vi.fn(async () => ({ items: [], hasMore: false }))
+      } as any;
+
+      const coordinator = new LarkMessageCoordinator(runtime, service, log, () => 0, 'ou_self_bot', undefined, createMemoryCardMappings() as any, repos.config);
+
+      await coordinator.handle({
+        messageId: 'om_email_fail_1',
+        chatId: 'oc_public',
+        chatType: 'group',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'HELP 我遇到部署问题' }),
+        senderOpenId: 'ou_member',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(1));
+      // 普通触发不因缺通讯录权限报错阻断，但高危门禁严格 fail-closed 判 false
+      expect(getUserEmails).toHaveBeenCalledWith('ou_member');
+      expect(dispatches[0].riskPolicy).toMatchObject({ enabled: true, authorized: false });
+      expect(dispatches[0].agentPrompt).toContain('[AgentDock 安全策略 · 自动注入]');
+      expect(log.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'lark_regex_high_risk_email_resolve_failed' }),
+        expect.any(String)
+      );
+    });
+
+    it('enforces specific_members allowlist, ignoredSenderIds blacklist precedence, and bot-sender isolation under all_members', async () => {
+      const repos = createRepositories(':memory:');
+      repositories.push(repos);
+      const botConfig = makeBotConfig({
+        allowedUsers: [{ openId: 'ou_admin', name: '管理员' }],
+        peerBotsAllowed: false,
+        allowedBots: [{ openId: 'ou_trusted_bot', name: '受信告警机器人' }],
+        gateEnabled: true,
+        hardGateEnabled: true
+      });
+      await repos.config.set('lark.bots', JSON.stringify([botConfig]));
+
+      await createLarkRegexTriggerRule(repos.config, [botConfig], {
+        name: '指定成员规则',
+        botId: botConfig.appId,
+        chatId: 'oc_spec',
+        chatName: '指定群',
+        pattern: 'SPEC',
+        senderPolicy: 'specific_members',
+        allowedSenderIds: ['ou_alice', 'ou_excluded'],
+        allowedSenderNames: { ou_alice: '爱丽丝', ou_excluded: '被排除成员' },
+        ignoredSenderIds: ['ou_excluded'],
+        replyMode: 'thread'
+      });
+
+      await createLarkRegexTriggerRule(repos.config, [botConfig], {
+        name: '全群默认忽略机器人',
+        botId: botConfig.appId,
+        chatId: 'oc_bot_iso',
+        chatName: '机器人隔离群',
+        pattern: 'PING',
+        senderPolicy: 'all_members',
+        ignoreBotMessages: true,
+        replyMode: 'thread'
+      });
+
+      await createLarkRegexTriggerRule(repos.config, [botConfig], {
+        name: '全群显式允许机器人但受 peerBots 约束',
+        botId: botConfig.appId,
+        chatId: 'oc_bot_peer',
+        chatName: '机器人白名单群',
+        pattern: 'WEBHOOK',
+        senderPolicy: 'all_members',
+        ignoreBotMessages: false,
+        replyMode: 'thread'
+      });
+
+      const { runtime, dispatches } = createFakeRuntime();
+      const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const addReaction = vi.fn(async () => ({ messageId: 'om_x', reactionId: 'r1', emojiType: 'OnIt' }));
+      const reply = vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_spec' }));
+      const service = {
+        reply,
+        send: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_spec' })),
+        update: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_spec' })),
+        addReaction,
+        deleteReaction: vi.fn(async () => undefined),
+        getUserName: vi.fn(async () => '爱丽丝'),
+        getChat: vi.fn(async () => ({ chatId: 'oc_spec', name: '指定群', userCount: 10 })),
+        listChats: vi.fn(async () => ({ items: [], hasMore: false }))
+      } as any;
+
+      const coordinator = new LarkMessageCoordinator(runtime, service, log, () => 0, 'ou_self_bot', undefined, createMemoryCardMappings() as any, repos.config);
+
+      // 1. 不在 specific_members 名单内的普通成员：静默跳过 + 日志，无表情无卡片
+      await coordinator.handle({
+        messageId: 'om_spec_bob',
+        chatId: 'oc_spec',
+        chatType: 'group',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'SPEC 请求' }),
+        senderOpenId: 'ou_bob',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await new Promise(resolve => setTimeout(resolve, 30));
+      expect(dispatches).toHaveLength(0);
+      expect(addReaction).not.toHaveBeenCalled();
+      expect(log.info).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'lark_regex_trigger_skipped', reason: 'sender_not_in_rule_allowlist', senderOpenId: 'ou_bob' }),
+        expect.any(String)
+      );
+
+      // 2. 同时出现在 allowedSenderIds 与 ignoredSenderIds：黑名单优先，仍被跳过
+      await coordinator.handle({
+        messageId: 'om_spec_excl',
+        chatId: 'oc_spec',
+        chatType: 'group',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'SPEC 忽略优先' }),
+        senderOpenId: 'ou_excluded',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await new Promise(resolve => setTimeout(resolve, 30));
+      expect(dispatches).toHaveLength(0);
+
+      // 3. 在 specific_members 名单内的人类成员：成功触发，且因不在 bot allowedUsers，高危门禁仍为 false
+      await coordinator.handle({
+        messageId: 'om_spec_alice',
+        chatId: 'oc_spec',
+        chatType: 'group',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'SPEC 允许成员' }),
+        senderOpenId: 'ou_alice',
+        senderType: 'user',
+        mentions: []
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(1));
+      expect(dispatches[0].riskPolicy).toMatchObject({ enabled: true, authorized: false });
+
+      // 4. all_members + ignoreBotMessages=true：外部机器人绝不因 all_members 顺带放开
+      await coordinator.handle({
+        messageId: 'om_bot_blocked_1',
+        chatId: 'oc_bot_iso',
+        chatType: 'group',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'PING from another bot' }),
+        senderOpenId: 'ou_trusted_bot',
+        senderType: 'app',
+        mentions: []
+      }, botConfig);
+      await new Promise(resolve => setTimeout(resolve, 30));
+      expect(dispatches).toHaveLength(1);
+
+      // 5. all_members + ignoreBotMessages=false + peerBotsAllowed=false：未在 allowedBots 内的外部机器人仍静默拦截
+      await coordinator.handle({
+        messageId: 'om_bot_blocked_2',
+        chatId: 'oc_bot_peer',
+        chatType: 'group',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'WEBHOOK from stranger bot' }),
+        senderOpenId: 'ou_stranger_bot',
+        senderType: 'app',
+        mentions: []
+      }, botConfig);
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(dispatches).toHaveLength(1);
+      expect(log.info).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'lark_regex_trigger_skipped', reason: 'bot_not_allowed', senderOpenId: 'ou_stranger_bot' }),
+        expect.any(String)
+      );
+
+      // 6. 在 allowedBots 内的受信机器人允许触发，且高危门禁仍为 false
+      await coordinator.handle({
+        messageId: 'om_bot_ok',
+        chatId: 'oc_bot_peer',
+        chatType: 'group',
+        messageType: 'text',
+        content: JSON.stringify({ text: 'WEBHOOK from trusted bot' }),
+        senderOpenId: 'ou_trusted_bot',
+        senderType: 'app',
+        mentions: []
+      }, botConfig);
+      await vi.waitFor(() => expect(dispatches).toHaveLength(2));
+      expect(dispatches[1].riskPolicy).toMatchObject({ enabled: true, authorized: false });
+    });
+
+    it('enforces sliding-window rate limiting on all_members rules and recovers after the window slides', async () => {
+      // 1. 纯限流器滑动窗口行为校验（拒绝不延长窗口，60s 滑过后恢复配额）
+      let nowMs = 100_000;
+      const limiter = new LarkRegexRateLimiter(() => nowMs, 60_000);
+      expect(limiter.tryAcquire('r1', 2)).toMatchObject({ allowed: true, currentCount: 1, limit: 2 });
+      nowMs += 10_000;
+      expect(limiter.tryAcquire('r1', 2)).toMatchObject({ allowed: true, currentCount: 2, limit: 2 });
+      nowMs += 5_000;
+      const blocked = limiter.tryAcquire('r1', 2);
+      expect(blocked).toMatchObject({ allowed: false, currentCount: 2, limit: 2 });
+      if (!blocked.allowed) expect(blocked.retryAfterMs).toBe(45_000);
+      // 首条记录滑出 60s 窗口后恢复
+      nowMs += 45_001;
+      expect(limiter.tryAcquire('r1', 2)).toMatchObject({ allowed: true, currentCount: 2, limit: 2 });
+
+      // 2. 端到端集成：all_members 规则设置 rateLimitMaxPerMinute=2，第 3 条静默跳过且不贴表情不发卡片
+      const repos = createRepositories(':memory:');
+      repositories.push(repos);
+      const botConfig = makeBotConfig({ allowedUsers: [{ openId: 'ou_admin', name: '管理员' }] });
+      await repos.config.set('lark.bots', JSON.stringify([botConfig]));
+      await createLarkRegexTriggerRule(repos.config, [botConfig], {
+        name: '公群限流规则',
+        botId: botConfig.appId,
+        chatId: 'oc_flood',
+        chatName: '公群',
+        pattern: 'FLOOD',
+        senderPolicy: 'all_members',
+        rateLimitMaxPerMinute: 2,
+        replyMode: 'thread'
+      });
+
+      const { runtime, dispatches } = createFakeRuntime();
+      const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const addReaction = vi.fn(async () => ({ messageId: 'om_x', reactionId: 'r1', emojiType: 'OnIt' }));
+      const service = {
+        reply: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_flood' })),
+        send: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_flood' })),
+        update: vi.fn(async () => ({ messageId: 'om_card', chatId: 'oc_flood' })),
+        addReaction,
+        deleteReaction: vi.fn(async () => undefined),
+        getUserName: vi.fn(async () => '成员'),
+        getChat: vi.fn(async () => ({ chatId: 'oc_flood', name: '公群', userCount: 50 })),
+        listChats: vi.fn(async () => ({ items: [], hasMore: false }))
+      } as any;
+
+      const coordinator = new LarkMessageCoordinator(runtime, service, log, () => 0, 'ou_self_bot', undefined, createMemoryCardMappings() as any, repos.config);
+
+      for (const idx of [1, 2, 3]) {
+        await coordinator.handle({
+          messageId: `om_flood_${idx}`,
+          chatId: 'oc_flood',
+          chatType: 'group',
+          messageType: 'text',
+          content: JSON.stringify({ text: `FLOOD msg #${idx}` }),
+          senderOpenId: `ou_user_${idx}`,
+          senderType: 'user',
+          mentions: []
+        }, botConfig);
+      }
+
+      await vi.waitFor(() => {
+        expect(log.warn).toHaveBeenCalledWith(
+          expect.objectContaining({
+            event: 'lark_regex_trigger_rate_limited',
+            reason: 'rate_limited',
+            messageId: 'om_flood_3',
+            limit: 2
+          }),
+          expect.any(String)
+        );
+      });
+      expect(dispatches).toHaveLength(2);
+      expect(addReaction).toHaveBeenCalledTimes(2);
+      const hits = await readLarkRegexTriggerHits(repos.config);
+      expect(hits).toHaveLength(2);
+    });
+
+    it('reports sender-policy interception diagnostics in POST /api/lark/regex-triggers/preview', async () => {
+      const repos = createRepositories(':memory:');
+      repositories.push(repos);
+      const { runtime } = createFakeRuntime();
+      const botConfig = makeBotConfig({
+        allowedUsers: [{ openId: 'ou_admin', name: '管理员' }]
+      });
+      await repos.config.set('lark.bots', JSON.stringify([botConfig]));
+
+      const app = await buildApp(runtime as any, {
+        lark: {
+          env: {},
+          config: repos.config,
+          listener: stubListenerPool(),
+          listeningDisabled: true
+        }
+      });
+      apps.push(app);
+
+      const sampleMessages = [
+        { messageId: 'm_admin', text: 'P0 告警：管理员发出', senderId: 'ou_admin', senderType: 'user' },
+        { messageId: 'm_member', text: 'P0 告警：普通成员发出', senderId: 'ou_member', senderType: 'user' },
+        { messageId: 'm_miss', text: '普通闲聊', senderId: 'ou_member', senderType: 'user' }
+      ];
+
+      // 1. bot_allowlist：普通成员命中但标记将被拦截
+      const resBotAllowlist = await app.inject({
+        method: 'POST',
+        url: '/api/lark/regex-triggers/preview',
+        payload: {
+          botId: botConfig.appId,
+          pattern: 'P0',
+          flags: 'i',
+          senderPolicy: 'bot_allowlist',
+          messages: sampleMessages
+        }
+      });
+      expect(resBotAllowlist.statusCode).toBe(200);
+      expect(resBotAllowlist.json()).toMatchObject({
+        valid: true,
+        matchedCount: 2,
+        blockedBySenderPolicyCount: 1
+      });
+      expect(resBotAllowlist.json().results[0].blockedBySenderPolicy).toBeUndefined();
+      expect(resBotAllowlist.json().results[1]).toMatchObject({
+        messageId: 'm_member',
+        matched: true,
+        blockedBySenderPolicy: true,
+        senderBlockReason: 'bot_allowlist_blocked'
+      });
+
+      // 2. all_members：全群人类成员均不再被拦截
+      const resAllMembers = await app.inject({
+        method: 'POST',
+        url: '/api/lark/regex-triggers/preview',
+        payload: {
+          botId: botConfig.appId,
+          pattern: 'P0',
+          flags: 'i',
+          senderPolicy: 'all_members',
+          messages: sampleMessages
+        }
+      });
+      expect(resAllMembers.statusCode).toBe(200);
+      expect(resAllMembers.json()).toMatchObject({
+        valid: true,
+        matchedCount: 2,
+        blockedBySenderPolicyCount: 0
+      });
+
+      // 3. specific_members：仅 ou_member 放行，ou_admin 标记被发送人策略拦截
+      const resSpecific = await app.inject({
+        method: 'POST',
+        url: '/api/lark/regex-triggers/preview',
+        payload: {
+          botId: botConfig.appId,
+          pattern: 'P0',
+          flags: 'i',
+          senderPolicy: 'specific_members',
+          allowedSenderIds: ['ou_member'],
+          messages: sampleMessages
+        }
+      });
+      expect(resSpecific.statusCode).toBe(200);
+      expect(resSpecific.json()).toMatchObject({
+        valid: true,
+        matchedCount: 2,
+        blockedBySenderPolicyCount: 1
+      });
+      expect(resSpecific.json().results[0]).toMatchObject({
+        messageId: 'm_admin',
+        matched: true,
+        blockedBySenderPolicy: true,
+        senderBlockReason: 'specific_members_blocked'
+      });
+      expect(resSpecific.json().results[1].blockedBySenderPolicy).toBeUndefined();
     });
   });
 });

@@ -18,12 +18,17 @@ export const LARK_REGEX_MAX_HITS_LEDGER = 2_000;
 export const LARK_REGEX_MAX_THREAD_CLAIMS = 2_000;
 export const LARK_REGEX_MAX_BACKFILL_BATCH = 20;
 export const LARK_REGEX_DEFAULT_FLAGS = 'i';
+export const LARK_REGEX_RATE_LIMIT_WINDOW_MS = 60_000;
+export const LARK_REGEX_DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX = 10;
+export const LARK_REGEX_MAX_RATE_LIMIT_PER_MINUTE = 120;
 const LARK_REGEX_PENDING_CLAIM_TTL_MS = 5 * 60_000;
 const allowedRegexFlags = new Set(['i', 'm', 's', 'u']);
 const flagOrder = ['i', 'm', 's', 'u'] as const;
 
 export type LarkRegexReplyMode = 'thread' | 'main';
 export type LarkRegexThreadTriggerPolicy = 'first_only' | 'every_match';
+export type LarkRegexSenderPolicy = 'bot_allowlist' | 'all_members' | 'specific_members';
+export type LarkRegexSenderBlockReason = 'bot_allowlist_blocked' | 'bot_allowlist_unverified' | 'specific_members_blocked';
 export type LarkRegexTriggerHitType = 'realtime' | 'backfill';
 
 export interface LarkRegexTriggerRule {
@@ -37,6 +42,10 @@ export interface LarkRegexTriggerRule {
   flags: string;
   replyMode: LarkRegexReplyMode;
   threadTriggerPolicy: LarkRegexThreadTriggerPolicy;
+  senderPolicy: LarkRegexSenderPolicy;
+  allowedSenderIds: string[];
+  allowedSenderNames?: Record<string, string>;
+  rateLimitMaxPerMinute?: number;
   promptTemplate: string;
   presetId?: string;
   ignoreBotMessages: boolean;
@@ -317,8 +326,18 @@ export interface LarkRegexPreviewItemResult {
   matched: boolean;
   skippedBot?: boolean;
   skippedIgnoredSender?: boolean;
+  blockedBySenderPolicy?: boolean;
+  senderBlockReason?: LarkRegexSenderBlockReason;
   matches: LarkRegexMatchSpan[];
   timedOut?: boolean;
+}
+
+export interface LarkRegexPreviewBotAccess {
+  allowedUserIds?: readonly string[];
+  allowedEmails?: readonly string[];
+  allowedUserNames?: readonly string[];
+  allowedBotIds?: readonly string[];
+  peerBotsAllowed?: boolean;
 }
 
 export interface LarkRegexPreviewResult {
@@ -327,6 +346,7 @@ export interface LarkRegexPreviewResult {
   normalizedFlags: string;
   totalCount: number;
   matchedCount: number;
+  blockedBySenderPolicyCount: number;
   results: LarkRegexPreviewItemResult[];
   messages?: LarkPreviewChatMessage[];
 }
@@ -368,11 +388,65 @@ const VM_BATCH_MATCH_SCRIPT = new vm.Script(`
 })();
 `);
 
+export function evaluateRegexPreviewSenderPolicy(input: {
+  senderId?: string;
+  senderType?: string;
+  senderPolicy?: LarkRegexSenderPolicy;
+  allowedSenderIds?: readonly string[];
+  botAccess?: LarkRegexPreviewBotAccess;
+}): { blocked: boolean; reason?: LarkRegexSenderBlockReason } {
+  const isBotSender = input.senderType === 'app' || input.senderType === 'bot';
+  const senderId = input.senderId?.trim() || '';
+  const botAllowedUserIds = input.botAccess?.allowedUserIds ?? [];
+  const botAllowedEmails = input.botAccess?.allowedEmails ?? [];
+  const botAllowedUserNames = input.botAccess?.allowedUserNames ?? [];
+  const botAllowedBotIds = input.botAccess?.allowedBotIds ?? [];
+  const peerBotsAllowed = input.botAccess?.peerBotsAllowed !== false;
+  const botRestricted = botAllowedUserIds.length > 0 || botAllowedEmails.length > 0 || botAllowedUserNames.length > 0;
+
+  if (isBotSender) {
+    // 机器人发送者绝不因 all_members / specific_members 放开；若机器人开启白名单且禁用了 peerBotsAllowed，须在 allowedBots 内
+    if (botRestricted && !peerBotsAllowed && (!senderId || !botAllowedBotIds.includes(senderId))) {
+      return { blocked: true, reason: 'bot_allowlist_blocked' };
+    }
+    return { blocked: false };
+  }
+
+  const policy = normalizeSenderPolicy(input.senderPolicy);
+  if (policy === 'all_members') {
+    return { blocked: false };
+  }
+  if (policy === 'specific_members') {
+    const allowedSet = new Set(normalizeIgnoredSenderIds(input.allowedSenderIds));
+    if (senderId && allowedSet.has(senderId)) {
+      return { blocked: false };
+    }
+    return { blocked: true, reason: 'specific_members_blocked' };
+  }
+
+  // policy === 'bot_allowlist'
+  if (!botRestricted) return { blocked: false };
+  if (botAllowedUserIds.length > 0) {
+    if (senderId && botAllowedUserIds.includes(senderId)) return { blocked: false };
+    return { blocked: true, reason: 'bot_allowlist_blocked' };
+  }
+  // 仅配置了邮箱或尚未解析的姓名白名单：预览样本缺少实时邮箱映射，标注为需白名单校验
+  return { blocked: true, reason: 'bot_allowlist_unverified' };
+}
+
 export function matchLarkTriggerMessages(
   pattern: string,
   flags: string,
   messages: readonly LarkRegexPreviewMessageInput[],
-  options: { ignoreBotMessages?: boolean; ignoredSenderIds?: readonly string[]; timeoutMs?: number; maxMatchesPerMessage?: number } = {}
+  options: {
+    ignoreBotMessages?: boolean;
+    ignoredSenderIds?: readonly string[];
+    senderPolicy?: LarkRegexSenderPolicy;
+    allowedSenderIds?: readonly string[];
+    botAccess?: LarkRegexPreviewBotAccess;
+    timeoutMs?: number;
+    maxMatchesPerMessage?: number;
+  } = {}
 ): LarkRegexPreviewResult {
   const validation = validateLarkTriggerRegex(pattern, flags);
   if (!validation.valid) {
@@ -382,11 +456,14 @@ export function matchLarkTriggerMessages(
       normalizedFlags: validation.normalizedFlags,
       totalCount: messages.length,
       matchedCount: 0,
+      blockedBySenderPolicyCount: 0,
       results: []
     };
   }
   const ignoreBots = options.ignoreBotMessages === true;
   const ignoredSenderSet = new Set(normalizeIgnoredSenderIds(options.ignoredSenderIds));
+  const shouldEvaluateSenderPolicy = options.senderPolicy !== undefined || options.botAccess !== undefined;
+  const normalizedAllowedSenderIds = normalizeIgnoredSenderIds(options.allowedSenderIds);
   const maxMatches = Math.min(LARK_REGEX_MAX_MATCHES_PER_MESSAGE, Math.max(1, options.maxMatchesPerMessage ?? LARK_REGEX_MAX_MATCHES_PER_MESSAGE));
   const timeoutMs = Math.min(500, Math.max(20, options.timeoutMs ?? 150));
   const scanFlags = validation.normalizedFlags.includes('g') ? validation.normalizedFlags : `${validation.normalizedFlags}g`;
@@ -411,6 +488,7 @@ export function matchLarkTriggerMessages(
       matches: LarkRegexMatchSpan[];
     }>;
     let matchedCount = 0;
+    let blockedBySenderPolicyCount = 0;
     const results: LarkRegexPreviewItemResult[] = messages.map((item, index) => {
       const skipped = skippedReasons[index];
       if (skipped === 'bot') {
@@ -421,6 +499,25 @@ export function matchLarkTriggerMessages(
       }
       const entry = rawResults[index] ?? { matched: false, matches: [] };
       if (entry.matched) matchedCount += 1;
+      if (entry.matched && shouldEvaluateSenderPolicy) {
+        const verdict = evaluateRegexPreviewSenderPolicy({
+          senderId: item.senderId,
+          senderType: item.senderType,
+          senderPolicy: options.senderPolicy,
+          allowedSenderIds: normalizedAllowedSenderIds,
+          botAccess: options.botAccess
+        });
+        if (verdict.blocked) {
+          blockedBySenderPolicyCount += 1;
+          return {
+            messageId: item.messageId,
+            matched: true,
+            blockedBySenderPolicy: true,
+            ...(verdict.reason ? { senderBlockReason: verdict.reason } : {}),
+            matches: entry.matches
+          };
+        }
+      }
       return {
         messageId: item.messageId,
         matched: entry.matched,
@@ -432,6 +529,7 @@ export function matchLarkTriggerMessages(
       normalizedFlags: validation.normalizedFlags,
       totalCount: messages.length,
       matchedCount,
+      blockedBySenderPolicyCount,
       results
     };
   } catch (error) {
@@ -445,6 +543,7 @@ export function matchLarkTriggerMessages(
       normalizedFlags: validation.normalizedFlags,
       totalCount: messages.length,
       matchedCount: 0,
+      blockedBySenderPolicyCount: 0,
       results: []
     };
   }
@@ -590,6 +689,110 @@ function normalizeThreadTriggerPolicy(raw: unknown): LarkRegexThreadTriggerPolic
   return raw === 'every_match' ? 'every_match' : 'first_only';
 }
 
+export function normalizeSenderPolicy(raw: unknown): LarkRegexSenderPolicy {
+  if (raw === 'all_members' || raw === 'specific_members' || raw === 'bot_allowlist') {
+    return raw;
+  }
+  return 'bot_allowlist';
+}
+
+function normalizeRateLimitForRead(raw: unknown, senderPolicy: LarkRegexSenderPolicy): number | undefined {
+  if (raw === undefined || raw === null || raw === '') {
+    return senderPolicy === 'all_members' ? LARK_REGEX_DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX : undefined;
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num)) {
+    return senderPolicy === 'all_members' ? LARK_REGEX_DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX : undefined;
+  }
+  const clamped = Math.min(LARK_REGEX_MAX_RATE_LIMIT_PER_MINUTE, Math.max(0, Math.floor(num)));
+  if (clamped === 0 && senderPolicy !== 'all_members') return undefined;
+  return clamped;
+}
+
+function validateRateLimitInput(raw: unknown, senderPolicy: LarkRegexSenderPolicy): number | undefined {
+  if (raw === undefined) {
+    return senderPolicy === 'all_members' ? LARK_REGEX_DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX : undefined;
+  }
+  if (raw === null) {
+    return senderPolicy === 'all_members' ? 0 : undefined;
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < 0 || raw > LARK_REGEX_MAX_RATE_LIMIT_PER_MINUTE) {
+    throw new LarkServiceError(
+      'INVALID_RATE_LIMIT',
+      `每分钟触发上限须为 0–${LARK_REGEX_MAX_RATE_LIMIT_PER_MINUTE} 之间的整数（0 表示不限流）`,
+      400
+    );
+  }
+  if (raw === 0 && senderPolicy !== 'all_members') return undefined;
+  return raw;
+}
+
+/** 计算一条正则规则实际生效的每分钟滑动窗口限流上限（0 表示不限流）。 */
+export function effectiveRegexRateLimitMaxPerMinute(
+  rule: Pick<LarkRegexTriggerRule, 'senderPolicy' | 'rateLimitMaxPerMinute'>
+): number {
+  if (typeof rule.rateLimitMaxPerMinute === 'number' && Number.isFinite(rule.rateLimitMaxPerMinute)) {
+    return Math.min(LARK_REGEX_MAX_RATE_LIMIT_PER_MINUTE, Math.max(0, Math.floor(rule.rateLimitMaxPerMinute)));
+  }
+  return rule.senderPolicy === 'all_members' ? LARK_REGEX_DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX : 0;
+}
+
+export type LarkRegexRateLimitCheck =
+  | { allowed: true; currentCount: number; limit: number; windowMs: number }
+  | { allowed: false; currentCount: number; limit: number; windowMs: number; retryAfterMs: number };
+
+/**
+ * 轻量内存滑动窗口防刷限流器：按规则 ID 统计窗口内已放行触发次数。
+ * 被拒绝或未授权的消息不会写入窗口，避免恶意刷屏占满配额或无限续期。
+ */
+export class LarkRegexRateLimiter {
+  private readonly hitsByRule = new Map<string, number[]>();
+
+  constructor(
+    private readonly now: () => number = () => Date.now(),
+    private readonly defaultWindowMs = LARK_REGEX_RATE_LIMIT_WINDOW_MS
+  ) {}
+
+  tryAcquire(ruleId: string, maxPerWindow: number, windowMs = this.defaultWindowMs): LarkRegexRateLimitCheck {
+    const limit = Math.max(0, Math.floor(maxPerWindow));
+    if (limit <= 0) {
+      return { allowed: true, currentCount: 0, limit: 0, windowMs };
+    }
+    const currentMs = this.now();
+    const cutoff = currentMs - windowMs;
+    const prev = this.hitsByRule.get(ruleId) ?? [];
+    const active = prev.filter(ts => ts > cutoff);
+    if (active.length >= limit) {
+      this.hitsByRule.set(ruleId, active);
+      const retryAfterMs = Math.max(1, (active[0] ?? currentMs) + windowMs - currentMs);
+      return {
+        allowed: false,
+        currentCount: active.length,
+        limit,
+        windowMs,
+        retryAfterMs
+      };
+    }
+    active.push(currentMs);
+    if (!this.hitsByRule.has(ruleId) && this.hitsByRule.size >= 1_000) {
+      const oldestKey = this.hitsByRule.keys().next().value;
+      if (oldestKey) this.hitsByRule.delete(oldestKey);
+    }
+    this.hitsByRule.set(ruleId, active);
+    return {
+      allowed: true,
+      currentCount: active.length,
+      limit,
+      windowMs
+    };
+  }
+
+  reset(ruleId?: string): void {
+    if (ruleId) this.hitsByRule.delete(ruleId);
+    else this.hitsByRule.clear();
+  }
+}
+
 export function normalizeIgnoredSenderIds(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -603,6 +806,8 @@ export function normalizeIgnoredSenderIds(raw: unknown): string[] {
   }
   return out;
 }
+
+export const normalizeAllowedSenderIds = normalizeIgnoredSenderIds;
 
 function normalizeIgnoredSenderNames(raw: unknown, allowedIds: readonly string[]): Record<string, string> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !allowedIds.length) return undefined;
@@ -630,6 +835,10 @@ function normalizeRule(raw: unknown): LarkRegexTriggerRule | undefined {
   if (!id || !botId || !chatId.startsWith('oc_') || !pattern.trim()) return undefined;
   const replyMode: LarkRegexReplyMode = item.replyMode === 'main' ? 'main' : 'thread';
   const threadTriggerPolicy = normalizeThreadTriggerPolicy(item.threadTriggerPolicy);
+  const senderPolicy = normalizeSenderPolicy(item.senderPolicy);
+  const allowedSenderIds = normalizeAllowedSenderIds(item.allowedSenderIds);
+  const allowedSenderNames = normalizeIgnoredSenderNames(item.allowedSenderNames, allowedSenderIds);
+  const rateLimitMaxPerMinute = normalizeRateLimitForRead(item.rateLimitMaxPerMinute, senderPolicy);
   const flags = typeof item.flags === 'string' ? item.flags : LARK_REGEX_DEFAULT_FLAGS;
   const ignoredSenderIds = normalizeIgnoredSenderIds(item.ignoredSenderIds);
   const ignoredSenderNames = normalizeIgnoredSenderNames(item.ignoredSenderNames, ignoredSenderIds);
@@ -645,6 +854,10 @@ function normalizeRule(raw: unknown): LarkRegexTriggerRule | undefined {
     flags,
     replyMode,
     threadTriggerPolicy,
+    senderPolicy,
+    allowedSenderIds,
+    ...(allowedSenderNames ? { allowedSenderNames } : {}),
+    ...(rateLimitMaxPerMinute !== undefined ? { rateLimitMaxPerMinute } : {}),
     promptTemplate: String(item.promptTemplate ?? ''),
     ...(item.presetId ? { presetId: String(item.presetId).trim() } : {}),
     ignoreBotMessages: item.ignoreBotMessages !== false,
@@ -986,6 +1199,10 @@ export interface SaveLarkRegexTriggerInput {
   flags?: string;
   replyMode?: LarkRegexReplyMode;
   threadTriggerPolicy?: LarkRegexThreadTriggerPolicy;
+  senderPolicy?: LarkRegexSenderPolicy;
+  allowedSenderIds?: string[];
+  allowedSenderNames?: Record<string, string>;
+  rateLimitMaxPerMinute?: number | null;
   promptTemplate?: string;
   presetId?: string | null;
   ignoreBotMessages?: boolean;
@@ -1018,6 +1235,19 @@ export async function createLarkRegexTriggerRule(
       : (() => {
           throw new LarkServiceError('INVALID_THREAD_TRIGGER_POLICY', '同话题触发策略仅支持 first_only 或 every_match', 400);
         })();
+  const senderPolicy: LarkRegexSenderPolicy = input.senderPolicy === undefined
+    ? 'bot_allowlist'
+    : input.senderPolicy === 'bot_allowlist' || input.senderPolicy === 'all_members' || input.senderPolicy === 'specific_members'
+      ? input.senderPolicy
+      : (() => {
+          throw new LarkServiceError('INVALID_SENDER_POLICY', '发送人策略仅支持 bot_allowlist、all_members 或 specific_members', 400);
+        })();
+  const allowedSenderIds = normalizeAllowedSenderIds(input.allowedSenderIds);
+  if (senderPolicy === 'specific_members' && allowedSenderIds.length === 0) {
+    throw new LarkServiceError('INVALID_ALLOWED_SENDERS', '选择「仅指定群成员」时请至少添加一位允许触发的群成员', 400);
+  }
+  const allowedSenderNames = normalizeIgnoredSenderNames(input.allowedSenderNames, allowedSenderIds);
+  const rateLimitMaxPerMinute = validateRateLimitInput(input.rateLimitMaxPerMinute, senderPolicy);
   const pattern = String(input.pattern ?? '');
   const validation = validateLarkTriggerRegex(pattern, input.flags ?? LARK_REGEX_DEFAULT_FLAGS);
   if (!validation.valid) {
@@ -1039,6 +1269,10 @@ export async function createLarkRegexTriggerRule(
     flags: validation.normalizedFlags,
     replyMode,
     threadTriggerPolicy,
+    senderPolicy,
+    allowedSenderIds,
+    ...(allowedSenderNames ? { allowedSenderNames } : {}),
+    ...(rateLimitMaxPerMinute !== undefined ? { rateLimitMaxPerMinute } : {}),
     promptTemplate: String(input.promptTemplate ?? ''),
     ...(input.presetId ? { presetId: String(input.presetId).trim() } : {}),
     ignoreBotMessages: input.ignoreBotMessages !== false,
@@ -1089,6 +1323,27 @@ export async function updateLarkRegexTriggerRule(
       }
       threadTriggerPolicy = patch.threadTriggerPolicy;
     }
+    let senderPolicy: LarkRegexSenderPolicy = current.senderPolicy;
+    if (patch.senderPolicy !== undefined) {
+      if (patch.senderPolicy !== 'bot_allowlist' && patch.senderPolicy !== 'all_members' && patch.senderPolicy !== 'specific_members') {
+        throw new LarkServiceError('INVALID_SENDER_POLICY', '发送人策略仅支持 bot_allowlist、all_members 或 specific_members', 400);
+      }
+      senderPolicy = patch.senderPolicy;
+    }
+    const allowedSenderIds = patch.allowedSenderIds === undefined
+      ? current.allowedSenderIds
+      : normalizeAllowedSenderIds(patch.allowedSenderIds);
+    if (senderPolicy === 'specific_members' && allowedSenderIds.length === 0) {
+      throw new LarkServiceError('INVALID_ALLOWED_SENDERS', '选择「仅指定群成员」时请至少添加一位允许触发的群成员', 400);
+    }
+    const allowedSenderNames = patch.allowedSenderNames !== undefined
+      ? normalizeIgnoredSenderNames(patch.allowedSenderNames, allowedSenderIds)
+      : normalizeIgnoredSenderNames(current.allowedSenderNames, allowedSenderIds);
+    const rateLimitMaxPerMinute = patch.rateLimitMaxPerMinute !== undefined
+      ? validateRateLimitInput(patch.rateLimitMaxPerMinute, senderPolicy)
+      : (senderPolicy === 'all_members'
+          ? (current.rateLimitMaxPerMinute !== undefined ? current.rateLimitMaxPerMinute : LARK_REGEX_DEFAULT_ALL_MEMBERS_RATE_LIMIT_MAX)
+          : (current.rateLimitMaxPerMinute && current.rateLimitMaxPerMinute > 0 ? current.rateLimitMaxPerMinute : undefined));
     const pattern = patch.pattern === undefined ? current.pattern : String(patch.pattern);
     const rawFlags = patch.flags === undefined ? current.flags : String(patch.flags);
     const validation = validateLarkTriggerRegex(pattern, rawFlags);
@@ -1117,6 +1372,10 @@ export async function updateLarkRegexTriggerRule(
       flags: validation.normalizedFlags,
       replyMode,
       threadTriggerPolicy,
+      senderPolicy,
+      allowedSenderIds,
+      ...(allowedSenderNames ? { allowedSenderNames } : {}),
+      ...(rateLimitMaxPerMinute !== undefined ? { rateLimitMaxPerMinute } : {}),
       promptTemplate: patch.promptTemplate === undefined ? current.promptTemplate : String(patch.promptTemplate),
       ...(presetId ? { presetId } : {}),
       ignoreBotMessages: patch.ignoreBotMessages === undefined ? current.ignoreBotMessages : Boolean(patch.ignoreBotMessages),
@@ -1125,6 +1384,8 @@ export async function updateLarkRegexTriggerRule(
       updatedAt: new Date().toISOString()
     };
     if (!presetId) delete updated.presetId;
+    if (!allowedSenderNames) delete updated.allowedSenderNames;
+    if (rateLimitMaxPerMinute === undefined) delete updated.rateLimitMaxPerMinute;
     if (!ignoredSenderNames) delete updated.ignoredSenderNames;
     const next = [...rules];
     next[index] = updated;
@@ -1197,6 +1458,11 @@ export interface RealtimeRegexMatchInput {
   threadId?: string;
   rootId?: string;
   isSelfBot?: boolean;
+  onSenderSkipped?: (info: {
+    rule: LarkRegexTriggerRule;
+    reason: 'sender_not_in_rule_allowlist';
+    matchedText: string;
+  }) => void;
 }
 
 /**
@@ -1251,6 +1517,10 @@ export async function findMatchingRealtimeRegexTrigger(
     if (rule.threadTriggerPolicy !== 'every_match' && existingThreadClaim) continue;
     const match = matchLarkTriggerText(rule.pattern, rule.flags, input.messageText, { timeoutMs: 50 });
     if (match.valid && match.matched) {
+      if (!isBotSender && rule.senderPolicy === 'specific_members' && (!senderOpenId || !rule.allowedSenderIds.includes(senderOpenId))) {
+        input.onSenderSkipped?.({ rule, reason: 'sender_not_in_rule_allowlist', matchedText: match.matchedText });
+        continue;
+      }
       return {
         rule,
         matchedText: match.matchedText,
@@ -1291,6 +1561,10 @@ export async function claimRealtimeLarkRegexTrigger(
     if (triggeredKeys.has(rule.id)) continue;
     const match = matchLarkTriggerText(rule.pattern, rule.flags, input.messageText, { timeoutMs: 50 });
     if (match.valid && match.matched) {
+      if (!isBotSender && rule.senderPolicy === 'specific_members' && (!senderOpenId || !rule.allowedSenderIds.includes(senderOpenId))) {
+        input.onSenderSkipped?.({ rule, reason: 'sender_not_in_rule_allowlist', matchedText: match.matchedText });
+        continue;
+      }
       matchedCandidates.push({ rule, matchedText: match.matchedText, matches: match.matches });
     }
   }
@@ -1763,6 +2037,8 @@ export function registerLarkRegexTriggerRoutes(app: FastifyInstance, deps: LarkR
       flags?: string;
       ignoreBotMessages?: boolean;
       ignoredSenderIds?: string[];
+      senderPolicy?: LarkRegexSenderPolicy;
+      allowedSenderIds?: string[];
       messages?: LarkRegexPreviewMessageInput[];
       botId?: string;
       chatId?: string;
@@ -1774,12 +2050,14 @@ export function registerLarkRegexTriggerRoutes(app: FastifyInstance, deps: LarkR
     const flags = typeof body.flags === 'string' ? body.flags : LARK_REGEX_DEFAULT_FLAGS;
     const ignoreBotMessages = body.ignoreBotMessages === true;
     const ignoredSenderIds = normalizeIgnoredSenderIds(body.ignoredSenderIds);
+    const senderPolicy = body.senderPolicy !== undefined ? normalizeSenderPolicy(body.senderPolicy) : undefined;
+    const allowedSenderIds = normalizeAllowedSenderIds(body.allowedSenderIds);
+    const botId = String(body.botId ?? '').trim();
 
     let messages = Array.isArray(body.messages) ? body.messages : undefined;
     let fetchedMessages: LarkPreviewChatMessage[] | undefined;
 
     if (!messages) {
-      const botId = String(body.botId ?? '').trim();
       const chatId = String(body.chatId ?? '').trim();
       if (!botId || !chatId) {
         throw new LarkServiceError('INVALID_PREVIEW_REQUEST', '请提供 messages 列表，或同时提供 botId 与 chatId', 400);
@@ -1800,7 +2078,27 @@ export function registerLarkRegexTriggerRoutes(app: FastifyInstance, deps: LarkR
       }));
     }
 
-    const preview = matchLarkTriggerMessages(pattern, flags, messages, { ignoreBotMessages, ignoredSenderIds });
+    let botAccess: LarkRegexPreviewBotAccess | undefined;
+    if (botId) {
+      const botConfig = await readLarkConfig(deps.config, botId);
+      if (botConfig) {
+        botAccess = {
+          allowedUserIds: (botConfig.allowedUsers ?? []).map(u => u.openId).filter(Boolean),
+          allowedEmails: botConfig.allowedEmails ?? [],
+          allowedUserNames: botConfig.allowedUserNames ?? [],
+          allowedBotIds: (botConfig.allowedBots ?? []).map(b => b.openId).filter(Boolean),
+          peerBotsAllowed: botConfig.peerBotsAllowed !== false
+        };
+      }
+    }
+
+    const preview = matchLarkTriggerMessages(pattern, flags, messages, {
+      ignoreBotMessages,
+      ignoredSenderIds,
+      ...(senderPolicy !== undefined ? { senderPolicy } : {}),
+      ...(allowedSenderIds.length > 0 || senderPolicy === 'specific_members' ? { allowedSenderIds } : {}),
+      ...(botAccess ? { botAccess } : {})
+    });
     return {
       ...preview,
       ...(fetchedMessages ? { messages: fetchedMessages } : {})

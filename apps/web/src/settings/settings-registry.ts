@@ -1441,7 +1441,7 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
     fieldAnchor: 'regex-filter-advanced',
     expandAdvancedGroup: 'regex-filter-advanced',
     inAdvanced: true,
-    keywords: ['发送人过滤', '忽略机器人', '正则flags', '冷却', '防抖', 'guolv', 'huluejiqiren', 'ignoreBotMessages', 'ignoredSenderIds', 'flags', 'threadTriggerPolicy']
+    keywords: ['发送人过滤', '发送人策略', '白名单', '全群人类成员', '仅指定群成员', '防刷限流', '忽略机器人', '正则flags', '冷却', '防抖', 'guolv', 'huluejiqiren', 'ignoreBotMessages', 'ignoredSenderIds', 'senderPolicy', 'allowedSenderIds', 'rateLimitMaxPerMinute', 'flags', 'threadTriggerPolicy']
   },
   {
     id: 'lark-regex-backfill',
