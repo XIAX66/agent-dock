@@ -376,144 +376,6 @@ function rememberOlderHistory(sessionId: string, state: OlderHistoryState) {
   }
 }
 
-/** 开启 SuperAgent 编排模式的普通会话输入框提示占位。 */
-function SuperagentPlaceholder({ mode }: { mode: 'on' | 'once' }) {
-  const L = useBi();
-  return <><span className="hidden sm:inline">{mode === 'once' ? L("单轮 SuperAgent 编排已就绪：本条消息将自动拆活派发子会话，发完恢复普通直执", "1-turn SuperAgent ready: next message will delegate side tasks, then revert to direct mode") : L("SuperAgent 模式已开启：输入复杂任务将自动拆活派发子会话并异步督办验收", "SuperAgent active: complex tasks will dispatch side sessions with async supervision")}</span><span className="sm:hidden">{mode === 'once' ? L("单轮 SuperAgent 已就绪", "1-turn SuperAgent ready") : L("SuperAgent 模式已开启", "SuperAgent mode active")}</span></>;
-}
-
-/** 普通会话顶栏的 SuperAgent 模式切换器（off / on / once）。 */
-function SessionSuperagentControl({
-  mode,
-  disabled,
-  switching,
-  compact = false,
-  onSelect
-}: {
-  mode: SessionOrchestratorMode;
-  disabled?: boolean;
-  switching?: boolean;
-  compact?: boolean;
-  onSelect(mode: SessionOrchestratorMode): void;
-}) {
-  const L = useBi();
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  useDismissOnOutsidePointer(root, open, () => setOpen(false));
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setOpen(false);
-        trigger.current?.focus();
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [open]);
-
-  const active = mode === 'on' || mode === 'once';
-  const label = mode === 'on'
-    ? 'SuperAgent'
-    : mode === 'once'
-      ? L('单轮编排', '1-Turn')
-      : 'SuperAgent';
-  const tooltip = mode === 'on'
-    ? L('SuperAgent 编排模式（常开）：可拆活派发子会话并接收异步督办；点击切换', 'SuperAgent Mode (Always On): dispatches side tasks & receives async supervision; click to change')
-    : mode === 'once'
-      ? L('SuperAgent 编排模式（仅本轮）：下一轮自动编排派活后恢复普通直执；点击切换', 'SuperAgent Mode (Next Turn Only): delegates next turn then reverts; click to change')
-      : L('开启 SuperAgent 编排模式：按需赋予本会话拆活派子会话与异步督办能力', 'Enable SuperAgent Mode: grant this session task delegation and async supervision');
-
-  const options: Array<{ value: SessionOrchestratorMode; title: string; desc: string }> = [
-    {
-      value: 'off',
-      title: L('关闭（直接执行）', 'Off (Direct Execution)'),
-      desc: L('普通会话模式，直接动手处理，不派发子会话', 'Normal session: execute directly without delegating')
-    },
-    {
-      value: 'on',
-      title: L('常开（SuperAgent）', 'Always On (SuperAgent)'),
-      desc: L('持续拥有拆活派子会话、模型路由与异步督办能力', 'Full task delegation, routing policy & async supervision')
-    },
-    {
-      value: 'once',
-      title: L('仅本轮（临时授权）', 'Next Turn Only (Once)'),
-      desc: L('仅对下一条用户消息生效，发出后自动恢复关闭', 'Applies only to the next user turn, then auto-reverts')
-    }
-  ];
-
-  return <div ref={root} className="relative shrink-0">
-    <HoverTooltip content={open ? undefined : tooltip} hoverOnly>
-      <button
-        ref={trigger}
-        type="button"
-        disabled={disabled || switching}
-        data-testid="session-superagent-toggle"
-        data-orchestrator-mode={mode}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={tooltip}
-        onClick={() => setOpen(current => !current)}
-        className={`ui-press inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${compact ? '2xl:px-2.5' : 'lg:px-2.5'} ${
-          mode === 'on'
-            ? 'border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:text-sky-300'
-            : mode === 'once'
-              ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-              : 'border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 hover:bg-zinc-50 hover:text-zinc-900'
-        }`}
-      >
-        <Zap size={13} className={`shrink-0 ${mode === 'on' ? 'fill-current text-sky-600 dark:text-sky-400' : mode === 'once' ? 'text-amber-600' : 'text-zinc-400'}`}/>
-        <span className={compact ? 'hidden 2xl:inline' : 'hidden lg:inline'}>{label}</span>
-        {active && <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${mode === 'on' ? 'bg-sky-500' : 'bg-amber-500'}`}/>}
-      </button>
-    </HoverTooltip>
-    <ExitGate open={open} ms={150}>
-      <div
-        role="menu"
-        data-testid="session-superagent-menu"
-        aria-label={L('SuperAgent 编排模式', 'SuperAgent Orchestration Mode')}
-        data-placement="top-end"
-        className="ui-popover absolute right-0 top-[calc(100%+6px)] z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-zinc-200 bg-white p-1.5 shadow-[0_16px_48px_rgba(0,0,0,.16)]"
-      >
-        <div className="px-2.5 py-1 text-[11px] font-medium text-zinc-400">
-          {L('SuperAgent 编排模式', 'SuperAgent Mode')}
-        </div>
-        {options.map(opt => {
-          const selected = mode === opt.value;
-          return (
-            <button
-              key={opt.value}
-              type="button"
-              role="menuitemradio"
-              aria-checked={selected}
-              data-testid={`session-superagent-opt-${opt.value}`}
-              onClick={() => {
-                setOpen(false);
-                if (opt.value !== mode) onSelect(opt.value);
-              }}
-              className={`ui-press flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors ${
-                selected ? 'bg-sky-50/80 text-zinc-900' : 'text-zinc-700 hover:bg-zinc-100'
-              }`}
-            >
-              <span className={`mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full border ${
-                selected ? 'border-sky-600 bg-sky-600 text-white' : 'border-zinc-300 bg-white text-transparent'
-              }`}>
-                <Check size={10} strokeWidth={3}/>
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-[12.5px] font-medium leading-4">{opt.title}</span>
-                <span className="mt-0.5 block text-[11px] leading-4 text-zinc-500">{opt.desc}</span>
-              </span>
-            </button>
-          );
-        })}
-      </div>
-    </ExitGate>
-  </div>;
-}
-
 /**
  * 会话标题栏的副屏开关。空副屏里直接展示可打开的面板类型。
  */
@@ -4588,15 +4450,14 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
             <button
               type="button"
               onClick={() => {
-                const next = orchestratorMode === 'on' ? 'off' : 'on';
-                void handleSetOrchestratorMode(next);
+                void handleSetOrchestratorMode(nextMobileSuperagentMode);
                 useMobileSheetStore.getState().closeSheet();
               }}
               className="flex min-h-[52px] w-full items-center gap-3.5 text-left text-[15.5px] text-zinc-900 active:bg-zinc-100"
             >
-              <Zap size={19} className="text-zinc-500"/>
+              <Zap size={19} className={orchestratorMode === 'on' ? 'fill-current text-sky-600 dark:text-sky-400' : orchestratorMode === 'once' ? 'text-amber-600' : 'text-zinc-500'}/>
               <span className="flex-1">{L('SuperAgent 编排', 'SuperAgent Mode')}</span>
-              <span className="text-[13.5px] text-zinc-400">{orchestratorMode === 'on' ? L('开', 'On') : L('关', 'Off')}</span>
+              <span className="text-[13.5px] text-zinc-400">{orchestratorMode === 'on' ? L('常开', 'On') : orchestratorMode === 'once' ? L('仅本轮', 'Once') : L('关闭', 'Off')}</span>
             </button>
           )}
           <button
@@ -4639,6 +4500,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     jumpToTurn,
     loadTurnPreviews,
     navLoadedTurns,
+    nextMobileSuperagentMode,
     openTimelineSearch,
     orchestratorMode,
     outputPluginRegistry,
@@ -4976,17 +4838,6 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
           </div>
         </div>}
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          {canToggleSuperagent && (
-            <div className="hidden sm:block">
-              <SessionSuperagentControl
-                mode={orchestratorMode}
-                disabled={Boolean(session.archivedAt)}
-                switching={switchingOrchestrator}
-                compact={Boolean(paneOpen || secondary)}
-                onSelect={handleSetOrchestratorMode}
-              />
-            </div>
-          )}
           {!isMain && (isSessionOrchestratorActive(session) || ownedTasks.length > 0) && (
             <HoverTooltip content={L(`查看本会话派出的便签任务（共 ${ownedTasks.length} 条）`, `View sticky notes dispatched by this session (${ownedTasks.length})`)}>
               <button
@@ -5443,7 +5294,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
               </button>
             </div>
             : <div className="border-t border-zinc-200 bg-white/75 px-4 py-3 text-center text-xs text-zinc-500">{L("该会话已归档，仅支持查看。", "This session is archived and read-only.")}</div>
-        : <Composer sessionId={session.id} sshHost={session.sshHost} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : (orchestratorMode === 'on' || orchestratorMode === 'once') ? { placeholder: <SuperagentPlaceholder mode={orchestratorMode}/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} hasContext={hasComposerContext(quoteDrafts, workstreamMentions)} phoneKeyboardOpen={Boolean(phoneCallbacks?.keyboardOpen)} aboveSlot={isPhoneShell ? phoneInboxCapsule : (inboxCapsuleVisible ? <DecisionInboxCapsule activeCount={decisionInbox.active.length} readyCount={decisionInbox.ready.length} sending={inboxSending} batchProgress={decisionInbox.batchProgress} onOpen={() => setInboxOpen(true)} onSend={() => sendInboxCards(decisionInbox.ready)}/> : undefined)} contextSlot={<MultiQuoteSlot drafts={quoteDrafts} mentions={workstreamMentions} flashId={quoteFlashId} activeDraftId={activeAnnotationId} focusRequest={focusQuoteRequest} onChange={setQuoteDrafts} onReorder={handleReorderQuoteDrafts} onRemoveReference={handleRemoveQuoteReference} onLocateInline={handleLocateInlineAnnotation} onMentionsChange={setWorkstreamMentions} onFocusEditor={() => composerTextarea.current?.focus()} onSubmit={() => submit(composerTextarea.current?.getValue() ?? prompt)} onCleared={previous => { setActiveAnnotationId(undefined); hubToast.show(L(`已清空 ${previous.length} 段引用`, `Cleared ${previous.length} quotes`), { undo: () => setQuoteDrafts(previous) }); }}/>} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={resolvedCurrentModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" larkBound={isLarkBoundSession} switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
+        : <Composer sessionId={session.id} sshHost={session.sshHost} state={session.state} engine={effectiveEngine} engineCapabilities={effectiveCapabilities} engineTranscriptSource={session.engineMeta?.transcriptSource} {...(!isMain ? { orchestratorMode, switchingOrchestrator, ...(canToggleSuperagent ? { onOrchestratorModeChange: handleSetOrchestratorMode } : {}) } : {})} allowCustomModel={effectiveCapabilities.liveModelSwitch !== false} onSaveExtraModel={modelId => { saveExtraModel.mutate(modelId); }} savingExtraModel={saveExtraModel.isPending} {...(isMain ? { placeholder: <CompanionPlaceholder/> } : {})} homeDirectory={systemCapabilities.data?.homeDirectory} value={prompt} references={composerReferences} hasContext={hasComposerContext(quoteDrafts, workstreamMentions)} phoneKeyboardOpen={Boolean(phoneCallbacks?.keyboardOpen)} aboveSlot={isPhoneShell ? phoneInboxCapsule : (inboxCapsuleVisible ? <DecisionInboxCapsule activeCount={decisionInbox.active.length} readyCount={decisionInbox.ready.length} sending={inboxSending} batchProgress={decisionInbox.batchProgress} onOpen={() => setInboxOpen(true)} onSend={() => sendInboxCards(decisionInbox.ready)}/> : undefined)} contextSlot={<MultiQuoteSlot drafts={quoteDrafts} mentions={workstreamMentions} flashId={quoteFlashId} activeDraftId={activeAnnotationId} focusRequest={focusQuoteRequest} onChange={setQuoteDrafts} onReorder={handleReorderQuoteDrafts} onRemoveReference={handleRemoveQuoteReference} onLocateInline={handleLocateInlineAnnotation} onMentionsChange={setWorkstreamMentions} onFocusEditor={() => composerTextarea.current?.focus()} onSubmit={() => submit(composerTextarea.current?.getValue() ?? prompt)} onCleared={previous => { setActiveAnnotationId(undefined); hubToast.show(L(`已清空 ${previous.length} 段引用`, `Cleared ${previous.length} quotes`), { undo: () => setQuoteDrafts(previous) }); }}/>} paperQuote={paperQuote} onClearPaperQuote={() => setPaperQuote(undefined)} sending={send.isPending} sendingMode={send.isPending ? send.variables?.mode : undefined} mode={sendMode} queuedTasks={queuedTasks} cancellingTaskId={cancelQueued.isPending ? cancelQueued.variables : undefined} steeringTaskId={activeSteeringTaskId} editingTaskId={editQueued.isPending ? editQueued.variables : undefined} skills={skills.data ?? []} models={models.data?.models ?? []} reasoningEfforts={models.data?.reasoningEfforts ?? []} currentModel={resolvedCurrentModel} currentReasoningEffort={session.reasoningEffort ?? models.data?.defaultReasoningEffort} advertisedCommands={advertisedCommands} builtinCommands={btwEnabled && onSideChat ? (sideChatBuiltinCommand(btwTriggerPrefix) ? [sideChatBuiltinCommand(btwTriggerPrefix)!] : []) : []} modelReadiness={modelReadiness} switchingModel={switchingModel} switchingReasoningEffort={switchingReasoningEffort} pendingModel={pendingModel} pendingReasoningEffort={pendingReasoningEffort} modelJustSwitched={modelJustSwitched} reasoningJustSwitched={reasoningJustSwitched} refreshingModels={models.isFetching || refreshModels.isPending} editorRef={composerTextarea} aiContext={buildSessionAiContext} outputPlugins={composerOutputPlugins} outputPluginRegistry={outputPluginRegistry} outputPluginsScope="session" larkBound={isLarkBoundSession} switchingOutputPluginId={switchingPluginId} outputPluginsJustSwitched={pluginsJustSwitched} onSetOutputPlugin={handleSetOutputPlugin} onResetAllOutputPlugins={handleResetAllOutputPlugins} onOpenOutputPluginsCenter={() => openAppDialog('output-plugins')} onChange={setPrompt} onReferencesChange={setComposerReferences} onModeChange={setSendMode} onSubmit={submit} onInterrupt={() => void act('interrupt')} onCancelQueued={taskId => cancelQueued.mutate(taskId)} onSteerQueued={handleSteerQueued} onEditQueued={task => editQueued.mutate(task.id)} onModelChange={handleModelChange} onReasoningEffortChange={handleReasoningEffortChange} onRefreshModels={() => refreshModels.mutate({ agentId: session.agentId, currentModel: session.model })}/>}
         </div>
         {!isPhoneShell && inboxEnabled && inboxOpen && (
           <SectionErrorBoundary scope="decision-inbox" resetKey={session.id} onClose={() => setInboxOpen(false)}>

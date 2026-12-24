@@ -848,11 +848,21 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
   });
   // 只透传白名单字段：resumeSessionId / importTurns 只能由 /api/sessions/import 生成，
   // import、lark 来源由各自入口建会话，不能被普通建会话请求冒充。
-  app.post<{ Body: { agentId: string; cwd?: string; engine?: string; model?: string; reasoningEffort?: string; systemPrompt?: string; source?: string; sourceId?: string; askUserQuestionEnabled?: boolean | null; outputPlugins?: Record<string, boolean | null>; deferStart?: boolean; initialPrompt?: string; clientMessageId?: string; title?: string; idempotencyKey?: string } }>('/api/sessions', async (request, reply) => {
-    const { agentId, cwd, engine, model, reasoningEffort, systemPrompt, source, sourceId, askUserQuestionEnabled, outputPlugins, deferStart, initialPrompt, clientMessageId: rawClientMessageId, title: rawTitle, idempotencyKey: rawIdempotencyKey } = request.body ?? {};
+  app.post<{ Body: { agentId: string; cwd?: string; engine?: string; model?: string; reasoningEffort?: string; systemPrompt?: string; source?: string; sourceId?: string; askUserQuestionEnabled?: boolean | null; outputPlugins?: Record<string, boolean | null>; orchestratorMode?: SessionOrchestratorMode; deferStart?: boolean; initialPrompt?: string; clientMessageId?: string; title?: string; idempotencyKey?: string } }>('/api/sessions', async (request, reply) => {
+    const { agentId, cwd, engine, model, reasoningEffort, systemPrompt, source, sourceId, askUserQuestionEnabled, outputPlugins, orchestratorMode, deferStart, initialPrompt, clientMessageId: rawClientMessageId, title: rawTitle, idempotencyKey: rawIdempotencyKey } = request.body ?? {};
     if (source === 'import' || source === 'lark') throw new RuntimeError('INVALID_SOURCE', `source=${source} 只能由对应入口创建`, 400);
     if (engine !== undefined && !isExecutionEngineId(engine)) {
       throw new RuntimeError('INVALID_EXECUTION_ENGINE', `不支持的执行引擎：${String(engine)}（仅支持 acpx 或 herder）`, 400);
+    }
+    if (orchestratorMode !== undefined && !isSessionOrchestratorMode(orchestratorMode)) {
+      throw new RuntimeError('INVALID_ORCHESTRATOR_MODE', 'orchestratorMode 必须是 "off"、"on" 或 "once"', 400);
+    }
+    if (
+      (orchestratorMode === 'on' || orchestratorMode === 'once')
+      && typeof source === 'string'
+      && (source.startsWith('lark-avatar') || source.startsWith('router') || source.startsWith('delegated'))
+    ) {
+      throw new RuntimeError('CANNOT_ENABLE_ORCHESTRATOR_INTERNAL', '系统内部会话不支持开启 SuperAgent 编排模式', 409);
     }
     if (askUserQuestionEnabled !== undefined && askUserQuestionEnabled !== null && typeof askUserQuestionEnabled !== 'boolean') {
       throw new RuntimeError('INVALID_ASK_USER_QUESTION_ENABLED', 'askUserQuestionEnabled 必须是布尔值或 null', 400);
@@ -916,6 +926,7 @@ export async function buildApp(runtime: AgentDockRuntime, options: BuildAppOptio
       sourceId,
       ...(askUserQuestionEnabled !== undefined ? { askUserQuestionEnabled } : {}),
       ...(outputPlugins !== undefined ? { outputPlugins } : {}),
+      ...(orchestratorMode !== undefined ? { orchestratorMode } : {}),
       ...(deferStart !== undefined ? { deferStart } : {}),
       ...(normalizedTitle ? { title: normalizedTitle } : {}),
       ...(idempotencyKey ? { idempotencyKey } : {})

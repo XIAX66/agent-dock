@@ -21,6 +21,7 @@ import { createRepositories } from '@agent-dock/agent-dock-storage';
 import { AgentDockRuntime } from '@agent-dock/agent-dock-runtime';
 import { RuntimeError } from '@agent-dock/agent-dock-shared';
 import { larkBotsConfigKey, larkCredentialsConfigKey } from './lark/config.js';
+import { AssistantService } from './assistant/service.js';
 
 const apps: any[] = [];
 const tempDirectories: string[] = [];
@@ -1835,6 +1836,165 @@ describe('Queued message edit with paper-reading references', () => {
     } finally {
       vi.mocked(homedir).mockImplementation(() => osActual.homedir());
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('POST /api/sessions orchestratorMode (Issue #178)', () => {
+  it('validates and forwards orchestratorMode (off/on/once), rejects invalid values with 400 and internal sources with 409', async () => {
+    const start = vi.fn(async (input: Record<string, unknown>) => ({
+      id: `ses_${start.mock.calls.length}`,
+      agentId: String(input.agentId ?? 'codex'),
+      state: 'idle',
+      cwd: '/tmp',
+      runId: 'run_1',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      ...(input.orchestratorMode ? { orchestratorMode: input.orchestratorMode } : {})
+    }));
+    const app = await buildApp({ start } as any);
+    apps.push(app);
+
+    // Omitted: stays absent from startInput for backward compatibility
+    const omitted = await app.inject({ method: 'POST', url: '/api/sessions', payload: { agentId: 'codex' } });
+    expect(omitted.statusCode).toBe(200);
+    expect(start).toHaveBeenLastCalledWith(expect.not.objectContaining({ orchestratorMode: expect.anything() }));
+
+    // Valid values: off / on / once
+    for (const mode of ['off', 'on', 'once'] as const) {
+      const res = await app.inject({ method: 'POST', url: '/api/sessions', payload: { agentId: 'codex', orchestratorMode: mode } });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().orchestratorMode).toBe(mode);
+      expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ agentId: 'codex', orchestratorMode: mode }));
+    }
+
+    const callsAfterValid = start.mock.calls.length;
+
+    // Invalid values return 400 INVALID_ORCHESTRATOR_MODE without calling start
+    for (const bad of ['auto', 'default', '', null, true, 123, ['on']]) {
+      const res = await app.inject({ method: 'POST', url: '/api/sessions', payload: { agentId: 'codex', orchestratorMode: bad } });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('INVALID_ORCHESTRATOR_MODE');
+    }
+
+    // Internal sources cannot enable on/once (409 CANNOT_ENABLE_ORCHESTRATOR_INTERNAL)
+    for (const internalSource of ['router', 'lark-avatar', 'delegated-worker']) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/sessions',
+        payload: { agentId: 'codex', source: internalSource, orchestratorMode: 'on' }
+      });
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error.code).toBe('CANNOT_ENABLE_ORCHESTRATOR_INTERNAL');
+    }
+
+    expect(start).toHaveBeenCalledTimes(callsAfterValid);
+  });
+
+  it('persists orchestratorMode on creation and activates SuperAgent prompt on the very first turn (on & once)', async () => {
+    const repos = createRepositories(':memory:');
+    repositories.push(repos);
+    const dir = await mkdtemp(join(tmpdir(), 'agent-dock-create-superagent-'));
+    tempDirectories.push(dir);
+    await repos.agents.save({
+      id: 'mock',
+      name: 'Mock',
+      command: 'mock',
+      args: [],
+      protocol: 'acp',
+      cwd: dir,
+      env: {},
+      permissionMode: 'full-trust',
+      timeout: 30_000,
+      capabilities: { pause: false, resume: true },
+      builtin: true
+    });
+
+    const deliveredPrompts: Array<{ sessionId: string; prompt: string }> = [];
+    let assistant!: AssistantService;
+    const runtime = new AgentDockRuntime(repos, {
+      probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }),
+      driverFactory: (_agent, _protocol, onEvent) => ({
+        start: async () => undefined,
+        send: async (prompt: string) => {
+          const activeSessions = await repos.sessions.list();
+          const running = activeSessions.find(s => s.state === 'thinking') ?? activeSessions.at(-1)!;
+          deliveredPrompts.push({ sessionId: running.id, prompt });
+          onEvent({ type: 'text', data: { text: 'ok' } });
+          return { text: 'ok' };
+        },
+        pause: async () => undefined,
+        resume: async () => undefined,
+        interrupt: async () => undefined,
+        stop: async () => undefined
+      }),
+      sessionPrompt: async (session, prompt, origin, context) => assistant.composePrompt(session, prompt, origin, context)
+    });
+    assistant = new AssistantService({
+      databaseUrl: ':memory:',
+      runtime,
+      repos,
+      notify: async () => true
+    });
+    await assistant.initialize();
+    const app = await buildApp(runtime, { assistant });
+    apps.push(app);
+
+    try {
+      // 1. Create with orchestratorMode='on' + initialPrompt -> persisted & active on Turn 1
+      const onRes = await app.inject({
+        method: 'POST',
+        url: '/api/sessions',
+        payload: { agentId: 'mock', cwd: dir, orchestratorMode: 'on', initialPrompt: '帮我并行检查三个模块' }
+      });
+      expect(onRes.statusCode).toBe(200);
+      const onBody = onRes.json();
+      expect(onBody.orchestratorMode).toBe('on');
+      await vi.waitFor(() => {
+        expect(deliveredPrompts.some(p => p.sessionId === onBody.id)).toBe(true);
+      });
+      const onFirstPrompt = deliveredPrompts.find(p => p.sessionId === onBody.id)!.prompt;
+      expect(onFirstPrompt).toContain('<agentdock-superagent-role version="v1">');
+      expect(onFirstPrompt).toContain('常开编排（on）');
+      expect(onFirstPrompt).toContain('<agentdock-superagent>');
+      expect((await repos.sessions.get(onBody.id))?.orchestratorMode).toBe('on');
+
+      // 2. Create with orchestratorMode='once' + initialPrompt -> active on Turn 1, auto-reverts to 'off'
+      const onceRes = await app.inject({
+        method: 'POST',
+        url: '/api/sessions',
+        payload: { agentId: 'mock', cwd: dir, orchestratorMode: 'once', initialPrompt: '帮我拆活查日志' }
+      });
+      expect(onceRes.statusCode).toBe(200);
+      const onceBody = onceRes.json();
+      await vi.waitFor(() => {
+        expect(deliveredPrompts.some(p => p.sessionId === onceBody.id)).toBe(true);
+      });
+      const onceFirstPrompt = deliveredPrompts.find(p => p.sessionId === onceBody.id)!.prompt;
+      expect(onceFirstPrompt).toContain('<agentdock-superagent-role version="v1">');
+      expect(onceFirstPrompt).toContain('单轮编排（once');
+      expect(onceFirstPrompt).toContain('<agentdock-superagent>');
+      await vi.waitFor(async () => {
+        expect((await repos.sessions.get(onceBody.id))?.orchestratorMode).toBe('off');
+      });
+
+      // 3. Ordinary creation without orchestratorMode -> zero SuperAgent injection
+      const plainRes = await app.inject({
+        method: 'POST',
+        url: '/api/sessions',
+        payload: { agentId: 'mock', cwd: dir, initialPrompt: '帮我并行检查三个模块' }
+      });
+      expect(plainRes.statusCode).toBe(200);
+      const plainBody = plainRes.json();
+      expect(plainBody.orchestratorMode).toBeUndefined();
+      await vi.waitFor(() => {
+        expect(deliveredPrompts.some(p => p.sessionId === plainBody.id)).toBe(true);
+      });
+      const plainFirstPrompt = deliveredPrompts.find(p => p.sessionId === plainBody.id)!.prompt;
+      expect(plainFirstPrompt).toBe('帮我并行检查三个模块');
+    } finally {
+      await assistant.close();
+      await runtime.shutdown();
     }
   });
 });

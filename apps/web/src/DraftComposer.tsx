@@ -7,7 +7,8 @@ import {
   DEFAULT_ASK_USER_QUESTION_CONFIG,
   mergeSessionOutputPluginsPatch,
   type OutputPluginCatalogItem,
-  type OutputPluginsGlobalConfig
+  type OutputPluginsGlobalConfig,
+  type SessionOrchestratorMode
 } from '@agent-dock/agent-dock-shared';
 import { api, type Agent, type DockEvent, type ExecutionEngineId, type HerdrInstallState, type HerdrProbeStatus, type NodeDescriptor, type Session, type Task } from './api';
 import { hasRemoteNodes, isRemoteNodeId, LOCAL_NODE_ID, nodeAgentSummaryToFallbackAgent } from './nodes/node-routing';
@@ -171,6 +172,37 @@ export function DraftHerdrInstallBanner({
   );
 }
 
+export function buildDraftSessionCreatePayload(input: {
+  agentId: string;
+  engine: ExecutionEngineId;
+  cwd?: string;
+  model?: string;
+  reasoningEffort?: string;
+  systemPrompt?: string;
+  outputPluginOverrides?: Record<string, boolean | null>;
+  orchestratorMode?: SessionOrchestratorMode;
+}) {
+  const cleanDraftOverrides: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(input.outputPluginOverrides ?? {})) {
+    if (typeof v === 'boolean') cleanDraftOverrides[k] = v;
+  }
+  const askExplicit = cleanDraftOverrides[BUILTIN_ASK_USER_QUESTION_PLUGIN_ID];
+  const trimmedSystemPrompt = input.systemPrompt?.trim();
+  const mode = input.orchestratorMode ?? 'off';
+  return {
+    agentId: input.agentId,
+    engine: input.engine,
+    deferStart: true,
+    ...(input.cwd ? { cwd: input.cwd } : {}),
+    ...(input.model ? { model: input.model } : {}),
+    ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
+    ...(trimmedSystemPrompt ? { systemPrompt: trimmedSystemPrompt } : {}),
+    ...(Object.keys(cleanDraftOverrides).length ? { outputPlugins: cleanDraftOverrides } : {}),
+    ...(typeof askExplicit === 'boolean' ? { askUserQuestionEnabled: askExplicit } : {}),
+    ...(mode !== 'off' ? { orchestratorMode: mode } : {})
+  };
+}
+
 /**
  * 空态草稿 Composer：还不存在 Session 时，把输入框、Agent、工作目录、模型、思考强度和
  * 附件都收在这一个 Composer 里。提交时才 api.create → 上传暂存附件 → api.send。
@@ -227,6 +259,7 @@ export function DraftComposer({ agents, sessions, nodes, defaultNodeId, onCreate
   const reasoningSavedTimerRef = useRef<number | undefined>(undefined);
   const askSavedTimerRef = useRef<number | undefined>(undefined);
   const [systemPrompt, setSystemPrompt] = useState('');
+  const [orchestratorMode, setOrchestratorMode] = useState<SessionOrchestratorMode>('off');
   const [error, setError] = useState<string>();
   const [creating, setCreating] = useState(false);
   const [submitPhase, setSubmitPhase] = useState<DraftSubmitPhase>();
@@ -772,22 +805,16 @@ export function DraftComposer({ agents, sessions, nodes, defaultNodeId, onCreate
     void (async () => {
       let session: Session | undefined;
       try {
-        const cleanDraftOverrides: Record<string, boolean> = {};
-        for (const [k, v] of Object.entries(draftOutputPluginOverrides)) {
-          if (typeof v === 'boolean') cleanDraftOverrides[k] = v;
-        }
-        const askExplicit = cleanDraftOverrides[BUILTIN_ASK_USER_QUESTION_PLUGIN_ID];
-        const createPayload = {
+        const createPayload = buildDraftSessionCreatePayload({
           agentId: effectiveAgentId,
           engine: effectiveEngine,
-          deferStart: true,
-          ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
-          ...(effectiveModel ? { model: effectiveModel } : {}),
-          ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : {}),
-          ...(systemPrompt.trim() ? { systemPrompt: systemPrompt.trim() } : {}),
-          ...(Object.keys(cleanDraftOverrides).length ? { outputPlugins: cleanDraftOverrides } : {}),
-          ...(typeof askExplicit === 'boolean' ? { askUserQuestionEnabled: askExplicit } : {})
-        };
+          cwd: effectiveCwd,
+          model: effectiveModel,
+          reasoningEffort: effectiveReasoningEffort,
+          systemPrompt,
+          outputPluginOverrides: draftOutputPluginOverrides,
+          orchestratorMode
+        });
         let message = '';
         let initialTask: Task | undefined;
         if (!hasStashedFiles) {
@@ -856,6 +883,7 @@ export function DraftComposer({ agents, sessions, nodes, defaultNodeId, onCreate
         }
         setReferences([]);
         setSystemPrompt('');
+        setOrchestratorMode('off');
         clearAttachments();
         onCreated(session);
       } catch (err) {
@@ -978,6 +1006,8 @@ export function DraftComposer({ agents, sessions, nodes, defaultNodeId, onCreate
         engine: effectiveEngine,
         onEngineChange: setSelectedEngineOverride,
         herderAvailable,
+        orchestratorMode,
+        onOrchestratorModeChange: setOrchestratorMode,
         allowCustomModel: !isRemoteSelected,
         ...(!isRemoteSelected && effectiveAgentId ? {
           onSaveExtraModel: (modelId: string) => { saveExtraModel.mutate(modelId); },
