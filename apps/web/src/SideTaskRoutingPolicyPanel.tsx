@@ -39,6 +39,11 @@ import {
 } from '@agent-dock/agent-dock-shared';
 import { api, type Agent } from './api';
 import { CompactSelect } from './CompactSelect';
+import {
+  CUSTOM_MODEL_SENTINEL,
+  buildConcreteModelSelectState,
+  buildConcreteReasoningEffortState
+} from './ModelSelect';
 import { Disclosure } from './Disclosure';
 import { HoverTooltip } from './HoverTooltip';
 import { Spinner } from './Loaders';
@@ -63,7 +68,6 @@ import {
   type DraftValidationIssue
 } from './side-task-routing-policy';
 
-const CUSTOM_MODEL_SENTINEL = '__custom_model_input__';
 const COMMON_EFFORTS = ['low', 'medium', 'high'] as const;
 
 const labelClass = 'text-[11.5px] font-medium text-zinc-700';
@@ -108,6 +112,7 @@ function RoutingRuleCard({
   onDelete
 }: RoutingRuleCardProps) {
   const L = useBi();
+  const locale = useLocale();
   const queryClient = useQueryClient();
   const [customModelMode, setCustomModelMode] = useState(false);
   const [expanded, setExpanded] = useState(defaultExpanded || validationIssues.length > 0);
@@ -158,58 +163,29 @@ function RoutingRuleCard({
     return list;
   }, [agents, rule.agentId, L]);
 
-  const modelOptions = useMemo(() => {
-    const discovered = (models.data?.models ?? []).map(item => ({
-      value: item.id,
-      label: item.name,
-      ...(item.name !== item.id ? { meta: item.id } : {})
-    }));
-    if (rule.model && !discovered.some(item => item.value === rule.model)) {
-      discovered.unshift({
-        value: rule.model,
-        label: rule.model,
-        meta: L('当前配置', 'Current')
-      });
-    }
-    return [
-      {
-        value: '',
-        label: models.data?.defaultModel
-          ? L(`跟随 Agent 默认（${models.data.defaultModel}）`, `Agent Default (${models.data.defaultModel})`)
-          : L('跟随 Agent 默认模型', 'Agent Default Model')
-      },
-      ...discovered,
-      {
-        value: CUSTOM_MODEL_SENTINEL,
-        label: L('自定义输入模型 ID…', 'Enter custom model ID…')
-      }
-    ];
-  }, [models.data?.models, models.data?.defaultModel, rule.model, L]);
+  const modelState = useMemo(
+    () => buildConcreteModelSelectState({
+      models: models.data?.models ?? [],
+      defaultModel: models.data?.defaultModel,
+      value: rule.model ?? '',
+      showMeta: true,
+      includeCustomEntry: true,
+      customEntryLabel: L('自定义输入模型 ID…', 'Enter custom model ID…'),
+      locale
+    }),
+    [models.data?.models, models.data?.defaultModel, rule.model, locale, L]
+  );
 
-  const reasoningOptions = useMemo(() => {
-    const discovered = (models.data?.reasoningEfforts ?? []).map(item => ({
-      value: item.id,
-      label: item.name
-    }));
-    const fallbackItems = discovered.length
-      ? discovered
-      : COMMON_EFFORTS.map(level => ({ value: level, label: level, meta: L('常用', 'Common') }));
-    if (rule.reasoningEffort && !fallbackItems.some(item => item.value === rule.reasoningEffort)) {
-      fallbackItems.unshift({
-        value: rule.reasoningEffort,
-        label: L(`${rule.reasoningEffort}（当前配置）`, `${rule.reasoningEffort} (Current)`)
-      });
-    }
-    return [
-      {
-        value: '',
-        label: models.data?.defaultReasoningEffort
-          ? L(`跟随默认（${models.data.defaultReasoningEffort}）`, `Default (${models.data.defaultReasoningEffort})`)
-          : L('跟随默认思考深度', 'Default Reasoning Effort')
-      },
-      ...fallbackItems
-    ];
-  }, [models.data?.reasoningEfforts, models.data?.defaultReasoningEffort, rule.reasoningEffort, L]);
+  const reasoningState = useMemo(
+    () => buildConcreteReasoningEffortState({
+      efforts: models.data?.reasoningEfforts ?? [],
+      defaultEffort: models.data?.defaultReasoningEffort,
+      value: rule.reasoningEffort ?? '',
+      fallbackEfforts: COMMON_EFFORTS.map(level => ({ id: level, name: level, meta: L('常用', 'Common') })),
+      locale
+    }),
+    [models.data?.reasoningEfforts, models.data?.defaultReasoningEffort, rule.reasoningEffort, locale, L]
+  );
 
   const liveHealthBadges = useMemo(
     () => computeRouteHealthBadges(rule, agents, models.data),
@@ -306,8 +282,8 @@ function RoutingRuleCard({
 
   const summaryTarget = [
     selectedAgent?.name ?? (rule.agentId || L('未选 Agent', 'No Agent')),
-    rule.model || L('默认模型', 'Default model'),
-    ...(rule.reasoningEffort ? [rule.reasoningEffort] : []),
+    rule.model || models.data?.defaultModel || L('自动模型', 'Auto model'),
+    ...(rule.reasoningEffort || models.data?.defaultReasoningEffort ? [rule.reasoningEffort || models.data?.defaultReasoningEffort!] : []),
     ...(fallbackChain.length ? [L(`热备 ${fallbackChain.length}`, `${fallbackChain.length} backup`)] : [])
   ].join(' · ');
 
@@ -552,7 +528,7 @@ function RoutingRuleCard({
             ) : (
               <CompactSelect
                 size="sm"
-                value={rule.model ?? ''}
+                value={modelState.displayValue}
                 onChange={value => {
                   if (value === CUSTOM_MODEL_SENTINEL) {
                     setCustomModelMode(true);
@@ -560,8 +536,8 @@ function RoutingRuleCard({
                   }
                   onChange({ model: value || undefined });
                 }}
-                options={modelOptions}
-                placeholder={L('跟随 Agent 默认', 'Agent Default')}
+                options={modelState.options}
+                placeholder={L('选择模型', 'Select model')}
                 disabledText={L('暂无可选模型', 'No models')}
               />
             )}
@@ -573,10 +549,10 @@ function RoutingRuleCard({
             </div>
             <CompactSelect
               size="sm"
-              value={rule.reasoningEffort ?? ''}
+              value={reasoningState.displayValue}
               onChange={value => onChange({ reasoningEffort: value || undefined })}
-              options={reasoningOptions}
-              placeholder={L('跟随默认', 'Default')}
+              options={reasoningState.options}
+              placeholder={L('选择思考深度', 'Select effort')}
               disabledText={L('暂无选项', 'No options')}
             />
           </div>

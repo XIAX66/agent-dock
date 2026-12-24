@@ -32,11 +32,11 @@ import { api, type Agent, type LarkAssertionProviderType, type LarkAuthMode, typ
 import { BotAvatar } from './AgentIcon';
 import { AiFieldHeader, AiTextAssistControl, useAiFlash } from './AiTextAssist';
 import { CompactSelect } from './CompactSelect';
-import { ModelSelect } from './ModelSelect';
+import { ModelSelect, buildConcreteReasoningEffortState } from './ModelSelect';
 import { DeferredMount, DeferredSkeleton } from './DeferredMount';
 import { ExitGate } from './ExitGate';
 import { HoverTooltip } from './HoverTooltip';
-import { DEFAULT_LARK_AUTH_FORM, DEFAULT_LARK_REACTION_CONFIRMATION, DEFAULT_LARK_SUPERAGENT, DEFAULT_LARK_TURN_SYNC, DEFAULT_NEW_LARK_BOT_FORM, buildLarkAuthPayload, canSaveHardGate, canToggleHardGate, hasSavedAppSecret, hasSavedPrivateKeyPem, hydrateLarkAuthForm, isLarkAuthFormReady, normalizeLarkGroupMainReplyMode, normalizeLarkGroupSessionScope, normalizeLarkMainRouteFallback, normalizeLarkReactionConfirmationForm, normalizeLarkSessionRoute, normalizeLarkSuperagentForm, normalizeLarkTurnSyncForm, resolveBotReactionTriggerConfig, resolveReasoningEffort, withSavedOption, type LarkAuthFormState } from './lark-config-form';
+import { DEFAULT_LARK_AUTH_FORM, DEFAULT_LARK_REACTION_CONFIRMATION, DEFAULT_LARK_SUPERAGENT, DEFAULT_LARK_TURN_SYNC, DEFAULT_NEW_LARK_BOT_FORM, buildLarkAuthPayload, canSaveHardGate, canToggleHardGate, hasSavedAppSecret, hasSavedPrivateKeyPem, hydrateLarkAuthForm, isLarkAuthFormReady, normalizeLarkGroupMainReplyMode, normalizeLarkGroupSessionScope, normalizeLarkMainRouteFallback, normalizeLarkReactionConfirmationForm, normalizeLarkSessionRoute, normalizeLarkSuperagentForm, normalizeLarkTurnSyncForm, resolveBotReactionTriggerConfig, resolveReasoningEffort, type LarkAuthFormState } from './lark-config-form';
 import { useCompanion } from './companion/useCompanion';
 import { LarkRegistrationDialog } from './LarkRegistrationDialog';
 import { LarkTurnSyncControls, summarizeLarkTurnSync } from './LarkTurnSyncControls';
@@ -45,7 +45,7 @@ import { SuggestedValueInput } from './SuggestedValueInput';
 import { ConfirmDialog, IconButton, SettingRow, SlidingSegmented } from './ui-controls';
 import { useSyncFormFromRemote } from './useSyncFormFromRemote';
 import { WebBaseUrlInput } from './WebBaseUrlInput';
-import { useBi } from './i18n';
+import { useBi, useLocale } from './i18n';
 import { LarkReactionTriggerPanel } from './LarkReactionTriggerPanel';
 import { LarkListenerPipelinePanel } from './LarkListenerPipelinePanel';
 import {
@@ -187,6 +187,7 @@ export interface LarkConfigPanelProps {
 
 export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded = false }: LarkConfigPanelProps) {
   const L = useBi();
+  const locale = useLocale();
   const { deepLink, inSettingsCenter, navigateDeep, onAdopt } = useSettingsDeepLink('lark');
   const dirtyGuardCtx = useContext(SettingsDirtyGuardContext);
   const companion = useCompanion();
@@ -294,6 +295,15 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const hardGateHookMissing = Boolean(hardGateEnabled && current?.hardGateEnabled && hookStatus.isSuccess && !hookStatus.data.installed);
   const legacyHighRiskNeedsMigration = Boolean(gateEnabled && current?.highRiskAllowedEmails.length && !highRiskAllowedUserNames.length);
   const effectiveDefaultReasoningEffort = resolveReasoningEffort(defaultReasoningEffort, agentOptions.data?.warning ? undefined : agentOptions.data, agentOptions.isFetching);
+  const reasoningSelectState = useMemo(
+    () => buildConcreteReasoningEffortState({
+      efforts: agentOptions.data?.reasoningEfforts ?? [],
+      defaultEffort: agentOptions.data?.defaultReasoningEffort,
+      value: effectiveDefaultReasoningEffort,
+      locale
+    }),
+    [agentOptions.data?.reasoningEfforts, agentOptions.data?.defaultReasoningEffort, effectiveDefaultReasoningEffort, locale]
+  );
   const promptAiContext = [
     L(`机器人名称：${name.trim() || appId.trim() || '未命名'}`, `Bot: ${name.trim() || appId.trim() || 'Untitled'}`),
     L(`Agent：${agents.find(agent => agent.id === defaultAgentId)?.name ?? (defaultAgentId || '未选择')}`, `Agent: ${agents.find(agent => agent.id === defaultAgentId)?.name ?? (defaultAgentId || 'None')}`),
@@ -2166,11 +2176,11 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                 </div>
 
                 <div data-settings-field="lark-default-model">
-                  <SettingRow title={L("默认模型", "Default Model")} description={!agentOptions.isFetching && !agentOptions.data?.models.length ? L("暂未取得可选模型，可从下拉切换「自定义模型 ID…」手填或尝试重新读取。", "Could not fetch model list; choose \"Custom model ID…\" to enter one manually or try refreshing.") : L("由 Agent 提供，可覆盖 Agent 默认模型。", "Provided by Agent; overrides Agent default model.")}>
-                    <div className="w-full min-[520px]:w-64"><ModelSelect key={defaultAgentId} size="sm" popupWidth={380} showMeta models={agentOptions.data?.models ?? []} defaultModel={agentOptions.data?.defaultModel} defaultLabel={agentOptions.data?.defaultModel ? L(`Agent 默认 (${agentOptions.data.defaultModel})`, `Agent Default (${agentOptions.data.defaultModel})`) : L("使用 Agent 默认模型", "Use Agent Default Model")} value={defaultModel} placeholder={L("选择默认模型", "Select default model")} testIdPrefix="lark-config-default-model" onChange={value => { setDefaultModel(value); setDefaultReasoningEffort(''); }}/></div>
+                  <SettingRow title={L("默认模型", "Default Model")} description={!agentOptions.isFetching && !agentOptions.data?.models.length ? L("暂未取得可选模型，可从下拉切换「自定义模型 ID…」手填或尝试重新读取。", "Could not fetch model list; choose \"Custom model ID…\" to enter one manually or try refreshing.") : L("由 Agent 提供；默认已直接预选当前生效模型，也可切换或手填自定义模型。", "Provided by Agent; pre-selects the active default model, or choose/enter another.")}>
+                    <div className="w-full min-[520px]:w-64"><ModelSelect key={defaultAgentId} size="sm" popupWidth={380} showMeta locale={locale} models={agentOptions.data?.models ?? []} defaultModel={agentOptions.data?.defaultModel} value={defaultModel} placeholder={L("选择默认模型", "Select default model")} testIdPrefix="lark-config-default-model" onChange={value => { setDefaultModel(value); setDefaultReasoningEffort(''); }}/></div>
                   </SettingRow>
-                  <SettingRow title={L("推理强度", "Reasoning Effort")} description={!agentOptions.isFetching && !agentOptions.data?.reasoningEfforts.length ? L("该 Agent / 模型暂未提供可选强度，保留当前配置。", "No reasoning options reported; keeping current value.") : L("由 Agent / 模型提供。", "Provided by Agent / model.")}>
-                    <div className="w-full min-[520px]:w-64"><CompactSelect size="sm" popupWidth={300} options={[{ value: '', label: agentOptions.data?.defaultReasoningEffort ? L(`Agent 默认 (${agentOptions.data.defaultReasoningEffort})`, `Agent Default (${agentOptions.data.defaultReasoningEffort})`) : L("使用 Agent 默认强度", "Use Agent Default Effort") }, ...withSavedOption(agentOptions.data?.reasoningEfforts ?? [], effectiveDefaultReasoningEffort).map(item => ({ value: item.id, label: item.name }))]} value={effectiveDefaultReasoningEffort} placeholder={L("选择推理强度", "Select reasoning effort")} disabled={!agentOptions.data?.reasoningEfforts.length} disabledText="" onChange={setDefaultReasoningEffort}/></div>
+                  <SettingRow title={L("推理强度", "Reasoning Effort")} description={!agentOptions.isFetching && !agentOptions.data?.reasoningEfforts.length ? L("该 Agent / 模型暂未提供可选强度，保留当前配置。", "No reasoning options reported; keeping current value.") : L("由 Agent / 模型提供；默认已直接预选当前生效档位。", "Provided by Agent / model; pre-selects the active default level.")}>
+                    <div className="w-full min-[520px]:w-64"><CompactSelect size="sm" popupWidth={300} options={reasoningSelectState.options} value={reasoningSelectState.displayValue} placeholder={L("选择推理强度", "Select reasoning effort")} disabled={!reasoningSelectState.options.length} disabledText={L("当前 Agent 未提供推理强度", "No reasoning options available")} onChange={setDefaultReasoningEffort}/></div>
                   </SettingRow>
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 px-3.5 py-2 text-[12px] text-zinc-400 sm:px-4">
                     <span>{agentOptions.isFetching || refreshAgentOptions.isPending ? L("正在读取 Agent 配置…", "Loading Agent capabilities…") : L("模型与推理强度由 Agent 提供", "Models and reasoning options come from the Agent")}</span>

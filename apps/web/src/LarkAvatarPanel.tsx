@@ -4,36 +4,29 @@ import { createPortal } from 'react-dom';
 import { Button, Switch } from 'antd';
 import { QRCodeSVG } from 'qrcode.react';
 import {
-  AlertTriangle, ArrowLeft, Bot, Check, CheckCircle2, ChevronRight, CircleAlert, Cpu, Database, FolderOpen, Hash, LoaderCircle, MessageCircle,
-  Pause, Play, RefreshCw, Search, Send, Settings2, SlidersHorizontal, Sparkles, Trash2, Users, Wifi, X
+  AlertTriangle, ArrowLeft, Check, CheckCircle2, ChevronRight, CircleAlert, Database, Hash, LoaderCircle, MessageCircle,
+  Pause, Play, Plus, RefreshCw, Search, Send, Settings2, Sparkles, Terminal, Trash2, Users, Wifi, X
 } from 'lucide-react';
 import type { Locale } from '@agent-dock/agent-dock-shared';
-import { CompactSelect } from './CompactSelect';
-import { ModelSelect } from './ModelSelect';
-import { AiFieldHeader, AiTextAssistControl, AiUndoCapsule, useAiFlash } from './AiTextAssist';
-import { agentModelsQueryKey, loadAgentModels, readCachedAgentModels } from './model-cache';
-import { SuggestedValueInput } from './SuggestedValueInput';
+import { AiTextAssistControl, AiUndoCapsule, useAiFlash } from './AiTextAssist';
 import { SlidingSegmented } from './ui-controls';
 import { useToast } from './Toast';
 import { useCompanion } from './companion/useCompanion';
 import {
-  DEFAULT_LARK_AVATAR_REPLY_FORWARD_MODE,
-  buildLarkAvatarAgentOptions,
-  countWakeCommandOverrides,
-  defaultBuiltinWakeCommands,
+  MAX_WAKE_COMMANDS,
+  MAX_WAKE_LABEL_LENGTH,
+  MAX_WAKE_PREFIX_LENGTH,
+  QUICK_WAKE_PREFIX_PRESETS,
+  cloneLarkAvatarWakeCommand,
+  createWakeCommandRule,
   describeLarkAvatarReplyForwardMode,
-  extractBuiltinWakeCommands,
   formatWakeCommandTabLabel,
-  getLarkAvatarReplyForwardOptions,
-  getLarkAvatarReplyForwardSummary,
-  mergeWakeCommandsForSave,
   normalizeLarkAvatarReactionBotAppIds,
   normalizeLarkAvatarReplyForwardMode,
-  resolveFallbackAgentId,
-  resolveSaveAgentId,
+  normalizeWakeCommandForEditor,
+  prepareWakeCommandsForSave,
   validateWakeCommandPrefixToken,
-  type LarkAvatarSettingsSubTab,
-  type LarkAvatarWakeGlobalDefaults
+  validateWakeCommandsList
 } from './lark-avatar-config-form';
 import { LarkAvatarWakeCommandEditor } from './LarkAvatarWakeCommandEditor';
 import {
@@ -48,7 +41,6 @@ import {
 } from './lark-avatar-retention';
 import { resolveReactionTriggerEmojis } from './lark-avatar-emoji';
 import { describeLarkAvatarConnection } from './lark-avatar-status';
-import { withSavedOption } from './lark-config-form';
 import {
   api,
   type LarkAvatarConfigRecord,
@@ -57,9 +49,9 @@ import {
   type LarkAvatarInboxItem,
   type LarkAvatarLoginSnapshot,
   type LarkAvatarRegion,
-  type LarkAvatarReplyForwardMode,
   type LarkAvatarStatus,
-  type LarkAvatarWakeCommand
+  type LarkAvatarWakeCommand,
+  type LarkAvatarWakeCommandKind
 } from './api';
 import { bi, useBi, useLocale } from './i18n';
 import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
@@ -458,24 +450,11 @@ export function LarkAvatarPanel() {
   const inbox = useQuery({ queryKey: ['lark-avatar-inbox'], queryFn: () => api.larkAvatarInbox(), refetchInterval: 5_000, enabled: sessionReady });
   const drafts = useQuery({ queryKey: ['lark-avatar-drafts'], queryFn: () => api.larkAvatarDrafts(), refetchInterval: 5_000, enabled: sessionReady });
   const [tab, setTab] = useState<Tab>('overview');
-  const [settingsSubTab, setSettingsSubTab] = useState<LarkAvatarSettingsSubTab>('general');
   const [mobileChatView, setMobileChatView] = useState<'list' | 'detail'>('list');
   const [showConnect, setShowConnect] = useState(false);
   const [region, setRegion] = useState<LarkAvatarRegion>('feishu');
   const [cookie, setCookie] = useState('');
-  const [triggerPrefix, setTriggerPrefix] = useState('/ai');
-  const [prefixAiCmd, setPrefixAiCmd] = useState<LarkAvatarWakeCommand>(() => defaultBuiltinWakeCommands('/ai').prefixAi);
-  const [mentionSelfCmd, setMentionSelfCmd] = useState<LarkAvatarWakeCommand>(() => defaultBuiltinWakeCommands('/ai').mentionSelf);
-  const [customWakeCommands, setCustomWakeCommands] = useState<LarkAvatarWakeCommand[]>([]);
-  const [contextMessages, setContextMessages] = useState(10);
-  const [contextScope, setContextScope] = useState<'anchor' | 'chat'>('anchor');
-  const [replyInTopic, setReplyInTopic] = useState(true);
-  const [replyMode, setReplyMode] = useState<'direct' | 'quote' | 'thread'>('direct');
-  const [replyForwardMode, setReplyForwardMode] = useState<LarkAvatarReplyForwardMode>(DEFAULT_LARK_AVATAR_REPLY_FORWARD_MODE);
   const [emojiReactions, setEmojiReactions] = useState(false);
-  const [messageRoute, setMessageRoute] = useState<'avatar' | 'main'>('avatar');
-  const [replySignature, setReplySignature] = useState('');
-  const [agentTimeoutSeconds, setAgentTimeoutSeconds] = useState(7_200);
   const [listenMode, setListenMode] = useState<'all' | 'selected'>('all');
   const [listenChats, setListenChats] = useState<string[]>([]);
   const [manualChatIds, setManualChatIds] = useState('');
@@ -485,17 +464,19 @@ export function LarkAvatarPanel() {
   const [cleanupReminderDismissed, setCleanupReminderDismissed] = useState(false);
   const [bannerCleanupConfirmOpen, setBannerCleanupConfirmOpen] = useState(false);
   const [settingsCleanupConfirm, setSettingsCleanupConfirm] = useState<{ keepLatest: number } | null>(null);
-  const [agentId, setAgentId] = useState('');
-  const [model, setModel] = useState('');
-  const [reasoningEffort, setReasoningEffort] = useState('');
-  const [workspace, setWorkspace] = useState('');
+  const [wakeCommands, setWakeCommands] = useState<LarkAvatarWakeCommand[]>([]);
+  const [activeWakeTabId, setActiveWakeTabId] = useState<string>('');
+  const [createRuleOpen, setCreateRuleOpen] = useState(false);
+  const [newRuleKind, setNewRuleKind] = useState<LarkAvatarWakeCommandKind>('prefix');
+  const [newRuleToken, setNewRuleToken] = useState('/ask');
+  const [newRuleLabel, setNewRuleLabel] = useState('');
+  const [newRuleSource, setNewRuleSource] = useState<'preset' | 'clone'>('preset');
   const [selectedKey, setSelectedKey] = useState<string>();
   const [search, setSearch] = useState('');
   const [composer, setComposer] = useState('');
   const [composerSendEpoch, setComposerSendEpoch] = useState(0);
   const [composerUndo, setComposerUndo] = useState<{ canUndo: boolean; undoDepth: number; lastLabel?: string; undoing: boolean; undo: () => void; clearUndo: () => void }>();
   const composerFlash = useAiFlash();
-  const signatureFlash = useAiFlash();
   const [draftBodies, setDraftBodies] = useState<Record<string, string>>({});
   const toast = useToast();
   const messagesRef = useRef<HTMLDivElement>(null);
@@ -503,32 +484,18 @@ export function LarkAvatarPanel() {
   const thresholdInputRef = useRef<HTMLInputElement>(null);
   const autoOpened = useRef(false);
 
-  // 控制折叠区展开态（便于内部定位与深链展开）
-  const [replyAdvOpen, setReplyAdvOpen] = useState(false);
-  const [runtimeAdvOpen, setRuntimeAdvOpen] = useState(false);
+  // 控制消息留存折叠区展开态（便于内部定位与深链展开）
+  const [retentionAdvOpen, setRetentionAdvOpen] = useState(false);
 
   // BUG-02：脏状态快照与远端更新提示
   const [baselineSnapshot, setBaselineSnapshot] = useState<string | null>(null);
-  const [baselineSubSnapshots, setBaselineSubSnapshots] = useState<{
-    general: string;
-    prefixAi: string;
-    mentionSelf: string;
-  } | null>(null);
+  const [baselineWakeMap, setBaselineWakeMap] = useState<Record<string, string>>({});
   const [remoteConfigStale, setRemoteConfigStale] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string>();
   const forceNextHydrateRef = useRef(false);
   const wasShowingConnectRef = useRef(false);
   const dirtyRef = useRef(false);
 
-  const models = useQuery({
-    queryKey: agentModelsQueryKey(agentId, model || undefined),
-    queryFn: () => loadAgentModels(agentId, model || undefined),
-    enabled: Boolean(agentId),
-    initialData: () => readCachedAgentModels(agentId, model || undefined),
-    initialDataUpdatedAt: 0,
-    refetchOnMount: 'always',
-    staleTime: 5 * 60_000
-  });
   const availableChats = useQuery({
     queryKey: ['lark-avatar-chats'],
     queryFn: api.larkAvatarChats,
@@ -539,252 +506,113 @@ export function LarkAvatarPanel() {
 
   const serializeConfigForm = useCallback((s: {
     region: LarkAvatarRegion;
-    triggerPrefix: string;
-    contextMessages: number;
-    contextScope: 'anchor' | 'chat';
-    replyInTopic: boolean;
-    replyMode: 'direct' | 'quote' | 'thread';
-    replyForwardMode: LarkAvatarReplyForwardMode;
     emojiReactions: boolean;
-    messageRoute: 'avatar' | 'main';
-    replySignature: string;
-    agentTimeoutSeconds: number;
     listenMode: 'all' | 'selected';
     listenChatsKey: string;
     inboxMaxItemsInput: string;
     inboxCleanupWarnThresholdInput: string;
-    agentId: string;
-    model: string;
-    reasoningEffort: string;
-    workspace: string;
-    prefixAiCmd: LarkAvatarWakeCommand;
-    mentionSelfCmd: LarkAvatarWakeCommand;
+    wakeCommands: LarkAvatarWakeCommand[];
   }) => JSON.stringify(s), []);
 
-  const serializeGeneralSection = useCallback((s: {
-    region: LarkAvatarRegion;
-    contextMessages: number;
-    contextScope: 'anchor' | 'chat';
-    replyInTopic: boolean;
-    replyMode: 'direct' | 'quote' | 'thread';
-    replyForwardMode: LarkAvatarReplyForwardMode;
-    emojiReactions: boolean;
-    messageRoute: 'avatar' | 'main';
-    replySignature: string;
-    agentTimeoutSeconds: number;
-    listenMode: 'all' | 'selected';
-    listenChatsKey: string;
-    inboxMaxItemsInput: string;
-    inboxCleanupWarnThresholdInput: string;
-    agentId: string;
-    model: string;
-    reasoningEffort: string;
-    workspace: string;
-  }) => JSON.stringify(s), []);
-
-  const handlePrefixAiChange = useCallback((next: LarkAvatarWakeCommand) => {
-    setPrefixAiCmd(next);
-    setTriggerPrefix(next.token);
+  const buildWakeBaselineMap = useCallback((list: readonly LarkAvatarWakeCommand[]): Record<string, string> => {
+    const map: Record<string, string> = {};
+    for (const cmd of list) map[cmd.id] = JSON.stringify(cmd);
+    return map;
   }, []);
 
-  const handleFlatTriggerPrefixChange = useCallback((nextToken: string) => {
-    setTriggerPrefix(nextToken);
-    setPrefixAiCmd(prev => ({ ...prev, token: nextToken }));
-  }, []);
+  const defaultAgentForNewRule = useMemo(
+    () => agents.data?.[0]?.id || config.data?.config.agentId || 'codex',
+    [agents.data, config.data?.config.agentId]
+  );
+
+  const defaultWorkspaceForAgent = useCallback((targetAgentId?: string) => {
+    const matched = agents.data?.find(item => item.id === targetAgentId);
+    return matched?.cwd || capabilities.data?.workingDirectory || '';
+  }, [agents.data, capabilities.data?.workingDirectory]);
 
   const hydrateFromRemoteConfig = useCallback((record: LarkAvatarConfigRecord) => {
     const cfg = record.config;
-    const nextReplyForwardMode = normalizeLarkAvatarReplyForwardMode(cfg.replyForwardMode);
-    const nextMessageRoute: 'avatar' | 'main' = cfg.messageRoute === 'main' ? 'main' : 'avatar';
     const nextListenMode: 'all' | 'selected' = cfg.listenChats.length ? 'selected' : 'all';
     const nextManualChatIds = cfg.listenChats.join(', ');
     const nextInboxMax = String(cfg.inboxMaxItems ?? DEFAULT_INBOX_MAX_ITEMS);
     const nextWarnThreshold = String(cfg.inboxCleanupWarnThreshold ?? DEFAULT_INBOX_CLEANUP_WARN_THRESHOLD);
-    const resolvedAgent = resolveFallbackAgentId({
-      currentAgentId: '',
-      savedAgentId: cfg.agentId,
-      configPending: false,
-      agents: agents.data
-    }) || cfg.agentId;
-    const extracted = extractBuiltinWakeCommands(cfg.wakeCommands, cfg.triggerPrefix);
-    const nextTriggerPrefix = extracted.prefixAi.token;
     const nextListenChatsKey = nextListenMode === 'all' ? '' : splitList(nextManualChatIds).join(',');
 
+    const seed = {
+      agentId: cfg.agentId || agents.data?.[0]?.id || 'codex',
+      model: cfg.model,
+      reasoningEffort: cfg.reasoningEffort,
+      workspace: cfg.workspace || defaultWorkspaceForAgent(cfg.agentId || agents.data?.[0]?.id),
+      agentTimeoutSeconds: cfg.agentTimeoutSeconds,
+      contextMessages: cfg.contextMessages,
+      contextScope: cfg.contextScope,
+      messageRoute: cfg.messageRoute,
+      replyMode: cfg.replyMode,
+      replyInTopic: cfg.replyInTopic,
+      replyForwardMode: normalizeLarkAvatarReplyForwardMode(cfg.replyForwardMode),
+      replySignature: cfg.replySignature
+    };
+    const rawList = Array.isArray(cfg.wakeCommands) ? cfg.wakeCommands : [];
+    const hydratedCommands = rawList.map(cmd => {
+      const normalized = normalizeWakeCommandForEditor(cmd, seed);
+      if (!normalized.workspace?.trim()) {
+        const fallbackDir = defaultWorkspaceForAgent(normalized.agentId);
+        if (fallbackDir) return { ...normalized, workspace: fallbackDir };
+      }
+      return normalized;
+    });
+
     setRegion(cfg.region);
-    setTriggerPrefix(nextTriggerPrefix);
-    setPrefixAiCmd(extracted.prefixAi);
-    setMentionSelfCmd(extracted.mentionSelf);
-    setCustomWakeCommands(extracted.customCommands);
-    setContextMessages(cfg.contextMessages);
-    setContextScope(cfg.contextScope);
-    setReplyInTopic(cfg.replyInTopic);
-    setReplyMode(cfg.replyMode);
-    setReplyForwardMode(nextReplyForwardMode);
     setEmojiReactions(cfg.emojiReactions);
-    setMessageRoute(nextMessageRoute);
-    setReplySignature(cfg.replySignature);
-    setAgentTimeoutSeconds(cfg.agentTimeoutSeconds);
     setListenChats(cfg.listenChats);
     setManualChatIds(nextManualChatIds);
     setListenMode(nextListenMode);
     setInboxMaxItemsInput(nextInboxMax);
     setInboxCleanupWarnThresholdInput(nextWarnThreshold);
-    setAgentId(resolvedAgent);
-    setModel(cfg.model);
-    setReasoningEffort(cfg.reasoningEffort);
-    setWorkspace(cfg.workspace);
+    setWakeCommands(hydratedCommands);
+    setActiveWakeTabId(prev =>
+      prev && hydratedCommands.some(item => item.id === prev)
+        ? prev
+        : hydratedCommands[0]?.id ?? ''
+    );
+    setCreateRuleOpen(false);
     setRemoteConfigStale(false);
 
     setBaselineSnapshot(serializeConfigForm({
       region: cfg.region,
-      triggerPrefix: nextTriggerPrefix,
-      contextMessages: cfg.contextMessages,
-      contextScope: cfg.contextScope,
-      replyInTopic: cfg.replyInTopic,
-      replyMode: cfg.replyMode,
-      replyForwardMode: nextReplyForwardMode,
       emojiReactions: cfg.emojiReactions,
-      messageRoute: nextMessageRoute,
-      replySignature: cfg.replySignature,
-      agentTimeoutSeconds: cfg.agentTimeoutSeconds,
       listenMode: nextListenMode,
       listenChatsKey: nextListenChatsKey,
       inboxMaxItemsInput: nextInboxMax,
       inboxCleanupWarnThresholdInput: nextWarnThreshold,
-      agentId: resolvedAgent,
-      model: cfg.model,
-      reasoningEffort: cfg.reasoningEffort,
-      workspace: cfg.workspace,
-      prefixAiCmd: extracted.prefixAi,
-      mentionSelfCmd: extracted.mentionSelf
+      wakeCommands: hydratedCommands
     }));
-    setBaselineSubSnapshots({
-      general: serializeGeneralSection({
-        region: cfg.region,
-        contextMessages: cfg.contextMessages,
-        contextScope: cfg.contextScope,
-        replyInTopic: cfg.replyInTopic,
-        replyMode: cfg.replyMode,
-        replyForwardMode: nextReplyForwardMode,
-        emojiReactions: cfg.emojiReactions,
-        messageRoute: nextMessageRoute,
-        replySignature: cfg.replySignature,
-        agentTimeoutSeconds: cfg.agentTimeoutSeconds,
-        listenMode: nextListenMode,
-        listenChatsKey: nextListenChatsKey,
-        inboxMaxItemsInput: nextInboxMax,
-        inboxCleanupWarnThresholdInput: nextWarnThreshold,
-        agentId: resolvedAgent,
-        model: cfg.model,
-        reasoningEffort: cfg.reasoningEffort,
-        workspace: cfg.workspace
-      }),
-      prefixAi: JSON.stringify(extracted.prefixAi),
-      mentionSelf: JSON.stringify(extracted.mentionSelf)
-    });
-  }, [agents.data, serializeConfigForm, serializeGeneralSection]);
-
-  const currentGeneralSnapshot = useMemo(
-    () => serializeGeneralSection({
-      region,
-      contextMessages,
-      contextScope,
-      replyInTopic,
-      replyMode,
-      replyForwardMode,
-      emojiReactions,
-      messageRoute,
-      replySignature,
-      agentTimeoutSeconds,
-      listenMode,
-      listenChatsKey: listenMode === 'all' ? '' : splitList(manualChatIds).join(','),
-      inboxMaxItemsInput,
-      inboxCleanupWarnThresholdInput,
-      agentId,
-      model,
-      reasoningEffort,
-      workspace
-    }),
-    [
-      serializeGeneralSection,
-      region,
-      contextMessages,
-      contextScope,
-      replyInTopic,
-      replyMode,
-      replyForwardMode,
-      emojiReactions,
-      messageRoute,
-      replySignature,
-      agentTimeoutSeconds,
-      listenMode,
-      manualChatIds,
-      inboxMaxItemsInput,
-      inboxCleanupWarnThresholdInput,
-      agentId,
-      model,
-      reasoningEffort,
-      workspace
-    ]
-  );
-
-  const currentPrefixAiSnapshot = useMemo(() => JSON.stringify(prefixAiCmd), [prefixAiCmd]);
-  const currentMentionSelfSnapshot = useMemo(() => JSON.stringify(mentionSelfCmd), [mentionSelfCmd]);
+    setBaselineWakeMap(buildWakeBaselineMap(hydratedCommands));
+  }, [agents.data, buildWakeBaselineMap, defaultWorkspaceForAgent, serializeConfigForm]);
 
   const currentSnapshot = useMemo(
     () => serializeConfigForm({
       region,
-      triggerPrefix,
-      contextMessages,
-      contextScope,
-      replyInTopic,
-      replyMode,
-      replyForwardMode,
       emojiReactions,
-      messageRoute,
-      replySignature,
-      agentTimeoutSeconds,
       listenMode,
       listenChatsKey: listenMode === 'all' ? '' : splitList(manualChatIds).join(','),
       inboxMaxItemsInput,
       inboxCleanupWarnThresholdInput,
-      agentId,
-      model,
-      reasoningEffort,
-      workspace,
-      prefixAiCmd,
-      mentionSelfCmd
+      wakeCommands
     }),
     [
       serializeConfigForm,
       region,
-      triggerPrefix,
-      contextMessages,
-      contextScope,
-      replyInTopic,
-      replyMode,
-      replyForwardMode,
       emojiReactions,
-      messageRoute,
-      replySignature,
-      agentTimeoutSeconds,
       listenMode,
       manualChatIds,
       inboxMaxItemsInput,
       inboxCleanupWarnThresholdInput,
-      agentId,
-      model,
-      reasoningEffort,
-      workspace,
-      prefixAiCmd,
-      mentionSelfCmd
+      wakeCommands
     ]
   );
 
   const dirty = baselineSnapshot !== null && currentSnapshot !== baselineSnapshot;
-  const generalDirty = baselineSubSnapshots !== null && currentGeneralSnapshot !== baselineSubSnapshots.general;
-  const prefixAiDirty = baselineSubSnapshots !== null && currentPrefixAiSnapshot !== baselineSubSnapshots.prefixAi;
-  const mentionSelfDirty = baselineSubSnapshots !== null && currentMentionSelfSnapshot !== baselineSubSnapshots.mentionSelf;
   dirtyRef.current = dirty;
 
   // BUG-02：远端同步严格守卫 dirty；如果用户正在编辑，不覆盖表单，仅弹出温和刷新提示条
@@ -798,24 +626,55 @@ export function LarkAvatarPanel() {
     hydrateFromRemoteConfig(config.data);
   }, [config.data?.id, config.data?.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 当 agents / capabilities 晚于 config 返回时，为未编辑态下留空的工作目录回填具体默认目录并同步 baseline，避免误报脏状态
   useEffect(() => {
-    const fallbackAgentId = resolveFallbackAgentId({
-      currentAgentId: agentId,
-      savedAgentId: config.data?.config.agentId,
-      configPending: config.isPending,
-      agents: agents.data
+    if (dirtyRef.current || !config.data || wakeCommands.length === 0) return;
+    let changed = false;
+    const nextCommands = wakeCommands.map(cmd => {
+      if (cmd.workspace?.trim()) return cmd;
+      const fallbackDir = defaultWorkspaceForAgent(cmd.agentId);
+      if (!fallbackDir) return cmd;
+      changed = true;
+      return { ...cmd, workspace: fallbackDir };
     });
-    if (fallbackAgentId && fallbackAgentId !== agentId) {
-      setAgentId(fallbackAgentId);
-      // 若远端未存 agentId 导致首次回退填充，同步更新 baseline 避免误报脏状态
-      if (!config.data?.config.agentId && !dirtyRef.current && config.data) {
-        setBaselineSnapshot(prev => prev ? prev.replace('"agentId":""', `"agentId":${JSON.stringify(fallbackAgentId)}`) : prev);
-        setBaselineSubSnapshots(prev => prev
-          ? { ...prev, general: prev.general.replace('"agentId":""', `"agentId":${JSON.stringify(fallbackAgentId)}`) }
-          : prev);
-      }
+    if (!changed) return;
+    setWakeCommands(nextCommands);
+    setBaselineSnapshot(serializeConfigForm({
+      region,
+      emojiReactions,
+      listenMode,
+      listenChatsKey: listenMode === 'all' ? '' : splitList(manualChatIds).join(','),
+      inboxMaxItemsInput,
+      inboxCleanupWarnThresholdInput,
+      wakeCommands: nextCommands
+    }));
+    setBaselineWakeMap(buildWakeBaselineMap(nextCommands));
+  }, [
+    agents.data,
+    capabilities.data?.workingDirectory,
+    buildWakeBaselineMap,
+    config.data,
+    defaultWorkspaceForAgent,
+    emojiReactions,
+    inboxCleanupWarnThresholdInput,
+    inboxMaxItemsInput,
+    listenMode,
+    manualChatIds,
+    region,
+    serializeConfigForm,
+    wakeCommands
+  ]);
+
+  // 确保 activeWakeTabId 始终指向有效规则
+  useEffect(() => {
+    if (wakeCommands.length === 0) {
+      if (activeWakeTabId) setActiveWakeTabId('');
+      return;
     }
-  }, [agentId, agents.data, config.data, config.isPending]);
+    if (!wakeCommands.some(item => item.id === activeWakeTabId)) {
+      setActiveWakeTabId(wakeCommands[0]!.id);
+    }
+  }, [wakeCommands, activeWakeTabId]);
 
   // BUG-02：记录是否正处于扫码连接界面；WS 正常波动重连绝不把用户踢回 overview Tab！
   useEffect(() => {
@@ -832,7 +691,7 @@ export function LarkAvatarPanel() {
     }
   }, [connected]);
 
-  // 响应配置中心深链：自动切换 subTab（如 'settings'）及展开折叠区；旧表情触发深链自动重定向至飞书机器人域
+  // 响应配置中心深链：自动切换 subTab（如 'settings'）、选中目标唤醒规则 Tab 及展开留存区；旧表情触发深链自动重定向至飞书机器人域
   useEffect(() => {
     if (!deepLink) return;
     if (
@@ -853,16 +712,16 @@ export function LarkAvatarPanel() {
     } else if (deepLink.expandAdvancedGroup || deepLink.fieldAnchor) {
       setTab('settings');
     }
-    if (deepLink.fieldAnchor === 'avatar-trigger-prefix') {
-      setSettingsSubTab('prefix-ai');
-    } else if (deepLink.fieldAnchor === 'avatar-wake-commands') {
-      setSettingsSubTab(deepLink.itemId === 'mention-self' ? 'mention-self' : deepLink.itemId === 'prefix-ai' ? 'prefix-ai' : 'general');
-    } else if (deepLink.expandAdvancedGroup || deepLink.fieldAnchor) {
-      setSettingsSubTab('general');
+    if (deepLink.itemId && wakeCommands.some(cmd => cmd.id === deepLink.itemId)) {
+      setActiveWakeTabId(deepLink.itemId);
+    } else if (deepLink.fieldAnchor === 'avatar-trigger-prefix') {
+      const firstPrefix = wakeCommands.find(cmd => cmd.kind === 'prefix');
+      if (firstPrefix) setActiveWakeTabId(firstPrefix.id);
     }
-    if (deepLink.expandAdvancedGroup === 'avatar-reply-advanced') setReplyAdvOpen(true);
-    if (deepLink.expandAdvancedGroup === 'avatar-runtime-advanced') setRuntimeAdvOpen(true);
-  }, [deepLink, inSettingsCenter, navigateDeep]);
+    if (deepLink.expandAdvancedGroup === 'avatar-runtime-advanced' || deepLink.fieldAnchor === 'avatar-inbox-retention') {
+      setRetentionAdvOpen(true);
+    }
+  }, [deepLink, inSettingsCenter, navigateDeep, wakeCommands]);
 
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ['lark-avatar-status'] });
@@ -874,56 +733,41 @@ export function LarkAvatarPanel() {
 
   const parsedInboxMaxItems = parseRetentionInput(inboxMaxItemsInput, L("记录保留上限", "Retention Limit"), L("0 表示不限制", "0 = unlimited"));
   const parsedCleanupThreshold = parseRetentionInput(inboxCleanupWarnThresholdInput, L("清理提醒阈值", "Cleanup Warning Threshold"), L("0 表示关闭提醒", "0 = disabled"));
-  const parsedPrefixToken = validateWakeCommandPrefixToken(prefixAiCmd.token, customWakeCommands, locale);
+  const wakeValidation = useMemo(
+    () => validateWakeCommandsList(wakeCommands, locale),
+    [wakeCommands, locale]
+  );
+  const firstInvalidWakeId = useMemo(
+    () => wakeCommands.find(cmd => Boolean(wakeValidation.errorsById[cmd.id]))?.id,
+    [wakeCommands, wakeValidation.errorsById]
+  );
   const retentionInputError = !parsedInboxMaxItems.ok
     ? parsedInboxMaxItems.error
     : !parsedCleanupThreshold.ok
       ? parsedCleanupThreshold.error
       : undefined;
-  const prefixTokenError = !parsedPrefixToken.ok ? parsedPrefixToken.error : undefined;
-  const saveValidationError = retentionInputError ?? prefixTokenError;
+  const saveValidationError = retentionInputError ?? wakeValidation.firstError;
 
   const saveConfig = useMutation({
     mutationFn: () => {
       if (!parsedInboxMaxItems.ok) return Promise.reject(new Error(parsedInboxMaxItems.error));
       if (!parsedCleanupThreshold.ok) return Promise.reject(new Error(parsedCleanupThreshold.error));
-      if (!parsedPrefixToken.ok) return Promise.reject(new Error(parsedPrefixToken.error));
-      const mergedWakeCommands = mergeWakeCommandsForSave({
-        prefixAi: { ...prefixAiCmd, token: parsedPrefixToken.value },
-        mentionSelf: mentionSelfCmd,
-        customCommands: customWakeCommands
-      });
+      if (wakeValidation.firstError) return Promise.reject(new Error(wakeValidation.firstError));
+      const preparedWakeCommands = prepareWakeCommandsForSave(wakeCommands);
       return api.saveLarkAvatarConfig({
         region,
-        triggerPrefix: parsedPrefixToken.value,
-        contextMessages,
-        contextScope,
-        replyInTopic,
-        replyMode,
-        replyForwardMode,
         emojiReactions,
-        messageRoute,
-        replySignature,
-        agentTimeoutSeconds,
         listenChats: listenMode === 'all' ? [] : splitList(manualChatIds),
         inboxMaxItems: parsedInboxMaxItems.value,
         inboxCleanupWarnThreshold: parsedCleanupThreshold.value,
         allowedSenders: [],
-        agentId: resolveSaveAgentId(agentId, config.data?.config.agentId),
-        model: model.trim(),
-        reasoningEffort,
-        workspace,
-        wakeCommands: mergedWakeCommands
+        wakeCommands: preparedWakeCommands
       });
     },
     onSuccess: () => {
       forceNextHydrateRef.current = true;
       setBaselineSnapshot(currentSnapshot);
-      setBaselineSubSnapshots({
-        general: currentGeneralSnapshot,
-        prefixAi: currentPrefixAiSnapshot,
-        mentionSelf: currentMentionSelfSnapshot
-      });
+      setBaselineWakeMap(buildWakeBaselineMap(wakeCommands));
       setRemoteConfigStale(false);
       setCleanupReminderDismissed(false);
       setBannerCleanupConfirmOpen(false);
@@ -968,7 +812,6 @@ export function LarkAvatarPanel() {
       invalidate();
     }
   });
-  const pickWorkspace = useMutation({ mutationFn: api.selectDirectory, onSuccess: result => setWorkspace(result.path) });
   const startLogin = useMutation({
     mutationFn: (value: LarkAvatarRegion) => api.startLarkAvatarLogin(value),
     onSuccess: snapshot => qc.setQueryData(['lark-avatar-login'], snapshot)
@@ -1108,53 +951,81 @@ export function LarkAvatarPanel() {
   const isTriggerItem = (item: LarkAvatarInboxItem) => {
     if (typeof item.payload?.wakeCommandId === 'string' && item.payload.wakeCommandId.trim()) return true;
     const trimmed = item.title.trim();
-    const activePrefix = prefixAiCmd.token.trim() || '/ai';
-    if (prefixAiCmd.enabled && trimmed.startsWith(activePrefix)) return true;
-    if (customWakeCommands.some(cmd => cmd.enabled && cmd.kind === 'prefix' && trimmed.startsWith(cmd.token.trim()))) return true;
-    return mentionSelfCmd.enabled && item.payload?.atMe === true && item.senderId === status.data?.account?.userId;
+    if (wakeCommands.some(cmd => cmd.enabled && cmd.kind === 'prefix' && cmd.token.trim() && trimmed.startsWith(cmd.token.trim()))) return true;
+    return wakeCommands.some(cmd => cmd.enabled && cmd.kind === 'mention')
+      && item.payload?.atMe === true
+      && item.senderId === status.data?.account?.userId;
   };
-  const wakeGlobalDefaults = useMemo<LarkAvatarWakeGlobalDefaults>(() => ({
-    triggerPrefix: prefixAiCmd.token.trim() || '/ai',
-    agentId,
-    model: model.trim(),
-    reasoningEffort,
-    workspace,
-    agentTimeoutSeconds,
-    contextMessages,
-    contextScope,
-    messageRoute,
-    replyMode,
-    replyInTopic,
-    replyForwardMode,
-    replySignature
-  }), [
-    prefixAiCmd.token,
-    agentId,
-    model,
-    reasoningEffort,
-    workspace,
-    agentTimeoutSeconds,
-    contextMessages,
-    contextScope,
-    messageRoute,
-    replyMode,
-    replyInTopic,
-    replyForwardMode,
-    replySignature
-  ]);
-  const prefixAiOverrideCount = useMemo(() => countWakeCommandOverrides(prefixAiCmd), [prefixAiCmd]);
-  const mentionSelfOverrideCount = useMemo(() => countWakeCommandOverrides(mentionSelfCmd), [mentionSelfCmd]);
-  const triggerCount = items.filter(isTriggerItem).length;
-  const selectedAgent = agents.data?.find(agent => agent.id === agentId);
-  const agentOptions = buildLarkAvatarAgentOptions(agents.data, agentId, locale);
-  const reasoningOptions = [
-    { value: '', label: models.data?.defaultReasoningEffort ? L(`Agent 默认（${models.data.defaultReasoningEffort}）`, `Agent Default (${models.data.defaultReasoningEffort})`) : L("Agent 默认强度", "Agent Default Effort") },
-    ...withSavedOption(models.data?.reasoningEfforts ?? [], reasoningEffort, locale).map(option => ({ value: option.id, label: option.name }))
-  ];
+  const enabledWakeCommands = useMemo(
+    () => wakeCommands.filter(cmd => cmd.enabled),
+    [wakeCommands]
+  );
+  const hasMentionRule = useMemo(
+    () => wakeCommands.some(cmd => cmd.kind === 'mention'),
+    [wakeCommands]
+  );
+  const activeWakeCommand = useMemo(
+    () => wakeCommands.find(cmd => cmd.id === activeWakeTabId) ?? wakeCommands[0],
+    [wakeCommands, activeWakeTabId]
+  );
+  const unusedPrefixPresets = useMemo(() => {
+    const usedTokens = new Set(wakeCommands.filter(c => c.kind === 'prefix').map(c => c.token.trim()));
+    return QUICK_WAKE_PREFIX_PRESETS.filter(token => !usedTokens.has(token));
+  }, [wakeCommands]);
+  const newRuleValidation = useMemo(() => {
+    if (newRuleKind === 'mention') {
+      if (hasMentionRule) {
+        return { ok: false as const, error: L('已存在「@我」规则（最多 1 条）', 'An "@Me" rule already exists (max 1)') };
+      }
+      return { ok: true as const, value: '@self' };
+    }
+    return validateWakeCommandPrefixToken(newRuleToken, wakeCommands, locale);
+  }, [hasMentionRule, locale, newRuleKind, newRuleToken, wakeCommands, L]);
 
-  // BUG-02：locale-aware 选项与摘要（英文模式零中文）
-  const replyForwardOptions = useMemo(() => getLarkAvatarReplyForwardOptions(locale), [locale]);
-  const replyForwardSummary = useMemo(() => getLarkAvatarReplyForwardSummary(locale), [locale]);
+  const openCreateRulePanel = (preferredKind: LarkAvatarWakeCommandKind = 'prefix') => {
+    const kind: LarkAvatarWakeCommandKind = preferredKind === 'mention' && !hasMentionRule ? 'mention' : 'prefix';
+    setNewRuleKind(kind);
+    setNewRuleToken(unusedPrefixPresets[0] ?? '/ask');
+    setNewRuleLabel('');
+    setNewRuleSource(activeWakeCommand ? 'preset' : 'preset');
+    setCreateRuleOpen(true);
+  };
+
+  const handleCreateRule = () => {
+    if (!newRuleValidation.ok) return;
+    const created = createWakeCommandRule({
+      kind: newRuleKind,
+      token: newRuleKind === 'mention' ? '@self' : newRuleValidation.value,
+      label: newRuleLabel,
+      existingCommands: wakeCommands,
+      ...(newRuleSource === 'clone' && activeWakeCommand ? { cloneFrom: activeWakeCommand } : {}),
+      fallbackAgentId: defaultAgentForNewRule,
+      fallbackWorkspace: defaultWorkspaceForAgent(defaultAgentForNewRule)
+    });
+    setWakeCommands(prev => [...prev, created]);
+    setActiveWakeTabId(created.id);
+    setCreateRuleOpen(false);
+    setSavedNotice(undefined);
+  };
+
+  const handleUpdateWakeCommand = useCallback((next: LarkAvatarWakeCommand) => {
+    setWakeCommands(prev => prev.map(item => (item.id === next.id ? next : item)));
+    setSavedNotice(undefined);
+  }, []);
+
+  const handleDeleteWakeCommand = useCallback((targetId: string) => {
+    setWakeCommands(prev => {
+      const idx = prev.findIndex(item => item.id === targetId);
+      if (idx < 0) return prev;
+      const nextList = prev.filter(item => item.id !== targetId);
+      const nextActive = nextList[idx]?.id ?? nextList[idx - 1]?.id ?? '';
+      setActiveWakeTabId(nextActive);
+      return nextList;
+    });
+    setSavedNotice(undefined);
+  }, []);
+
+  const triggerCount = items.filter(isTriggerItem).length;
 
   const chatOptions = useMemo(() => {
     const map = new Map<string, ChatOption>();
@@ -1223,11 +1094,6 @@ export function LarkAvatarPanel() {
     () => describeLarkAvatarConnection(status.data, locale),
     [status.data, locale]
   );
-  const activeReplyForwardMeta = describeLarkAvatarReplyForwardMode(replyForwardMode, locale);
-  const savedReplyForwardMeta = describeLarkAvatarReplyForwardMode(
-    normalizeLarkAvatarReplyForwardMode(config.data?.config.replyForwardMode),
-    locale
-  );
   const currentInboxCount = status.data?.retention?.inboxCount ?? status.data?.counts.inbox ?? items.length;
   const savedInboxMaxItems = status.data?.retention?.inboxMaxItems ?? config.data?.config.inboxMaxItems ?? DEFAULT_INBOX_MAX_ITEMS;
   const savedCleanupWarnThreshold = status.data?.retention?.inboxCleanupWarnThreshold ?? config.data?.config.inboxCleanupWarnThreshold ?? DEFAULT_INBOX_CLEANUP_WARN_THRESHOLD;
@@ -1243,7 +1109,6 @@ export function LarkAvatarPanel() {
   });
 
   const scrollToField = useCallback((fieldAnchor: string) => {
-    setSettingsSubTab('general');
     window.requestAnimationFrame(() => {
       const el = document.querySelector(`[data-settings-field="${fieldAnchor}"]`);
       if (el instanceof HTMLElement) {
@@ -1254,8 +1119,7 @@ export function LarkAvatarPanel() {
 
   const openThresholdSettings = () => {
     setTab('settings');
-    setSettingsSubTab('general');
-    setRuntimeAdvOpen(true);
+    setRetentionAdvOpen(true);
     setBannerCleanupConfirmOpen(false);
     window.requestAnimationFrame(() => {
       retentionSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1263,7 +1127,7 @@ export function LarkAvatarPanel() {
     });
   };
 
-  const actionError = [saveConfig.error, cleanupInbox.error, disconnect.error, poll.error, reconnect.error, setListening.error, sendDraft.error, discardDraft.error, manualSend.error, importCookie.error, pickWorkspace.error].map(errorText).find(Boolean);
+  const actionError = [saveConfig.error, cleanupInbox.error, disconnect.error, poll.error, reconnect.error, setListening.error, sendDraft.error, discardDraft.error, manualSend.error, importCookie.error].map(errorText).find(Boolean);
 
   const openTab = (next: Tab) => {
     if (next === tab) return;
@@ -1306,11 +1170,9 @@ export function LarkAvatarPanel() {
         id => larkBots.find(bot => bot.appId === id)?.name || id
       );
   const hasMainSession = Boolean(companion.adopted && companion.mainSession);
-  const anyEnabledCommandRoutesToMain =
-    (prefixAiCmd.enabled && (prefixAiCmd.messageRoute ?? messageRoute) === 'main')
-    || (mentionSelfCmd.enabled && (mentionSelfCmd.messageRoute ?? messageRoute) === 'main')
-    || customWakeCommands.some(cmd => cmd.enabled && (cmd.messageRoute ?? messageRoute) === 'main');
-  const mainSessionMissing = (messageRoute === 'main' || anyEnabledCommandRoutesToMain) && !hasMainSession;
+  const anyEnabledCommandRoutesToMain = enabledWakeCommands.some(cmd => cmd.messageRoute === 'main');
+  const allEnabledCommandRouteToMain = enabledWakeCommands.length > 0 && enabledWakeCommands.every(cmd => cmd.messageRoute === 'main');
+  const mainSessionMissing = anyEnabledCommandRoutesToMain && !hasMainSession;
 
   const triggerAdoptMain = useCallback(() => {
     if (onAdopt) {
@@ -1320,76 +1182,91 @@ export function LarkAvatarPanel() {
     }
   }, [onAdopt, navigateDeep]);
 
-  const pipelineSteps = useMemo(() => [
-    {
-      id: 'receive',
-      role: 'receive' as const,
-      label: L('谁来收', 'Receiver'),
-      value: listenMode === 'all'
-        ? L('个人分身 · 全部会话', 'Avatar · All Chats')
-        : L(`个人分身 · ${listenChats.length} 个会话`, `Avatar · ${listenChats.length} Chat(s)`),
-      status: connectionMeta.pipelineStatus,
-      hint: connectionMeta.pipelineHint,
-      onClick: () => scrollToField(connectionMeta.pipelineStatus === 'ok' ? 'listening-scope' : 'avatar-connection')
-    },
-    {
-      id: 'route',
-      role: 'route' as const,
-      label: L('进哪聊', 'Session Route'),
-      value: messageRoute === 'main'
-        ? L('汇入主会话', 'Main Session')
-        : anyEnabledCommandRoutesToMain
-          ? L('按指令分流（含主会话）', 'Per-Command (incl. Main)')
-          : L('独立分身会话', 'Independent Avatar'),
-      status: (mainSessionMissing ? 'blocker' : 'ok') as 'ok' | 'blocker',
-      hint: mainSessionMissing
-        ? L('尚未认领主会话 · 点击立即认领', 'No main session adopted · Click to adopt')
-        : messageRoute === 'main'
-          ? L(`复用主会话（${companion.name}）上下文`, `Reuses main session (${companion.name})`)
-          : contextScope === 'anchor'
-            ? L('按话题隔离维护上下文', 'Isolated context per thread')
-            : L('整个会话共享上下文', 'Shared context per chat'),
-      onClick: mainSessionMissing
-        ? triggerAdoptMain
-        : () => scrollToField('message-route')
-    },
-    {
-      id: 'reply',
-      role: 'reply' as const,
-      label: L('谁来回', 'Reply Delivery'),
-      value: activeReplyForwardMeta.label,
-      status: 'ok' as const,
-      hint: activeReplyForwardMeta.cardSummary,
-      onClick: () => scrollToField('reply-forward-mode')
-    }
-  ], [
+  const enabledReplyForwardModes = useMemo(
+    () => [...new Set(enabledWakeCommands.map(cmd => normalizeLarkAvatarReplyForwardMode(cmd.replyForwardMode)))],
+    [enabledWakeCommands]
+  );
+  const enabledRuleLabels = useMemo(
+    () => enabledWakeCommands.map(cmd => formatWakeCommandTabLabel(cmd, locale)),
+    [enabledWakeCommands, locale]
+  );
+
+  const pipelineSteps = useMemo(() => {
+    const replyStepValue = enabledWakeCommands.length === 0
+      ? L('未启用唤醒规则', 'No active rules')
+      : enabledReplyForwardModes.length === 1
+        ? describeLarkAvatarReplyForwardMode(enabledReplyForwardModes[0]!, locale).label
+        : L(`按规则分别生效（${enabledWakeCommands.length} 条）`, `Per rule (${enabledWakeCommands.length} active)`);
+    const replyStepHint = enabledWakeCommands.length === 0
+      ? L('请先新增或启用至少一条唤醒规则', 'Add or enable at least one wake rule')
+      : enabledReplyForwardModes.length === 1
+        ? describeLarkAvatarReplyForwardMode(enabledReplyForwardModes[0]!, locale).cardSummary
+        : enabledRuleLabels.slice(0, 3).join(' · ');
+
+    return [
+      {
+        id: 'receive',
+        role: 'receive' as const,
+        label: L('谁来收', 'Receiver'),
+        value: listenMode === 'all'
+          ? L('个人分身 · 全部会话', 'Avatar · All Chats')
+          : L(`个人分身 · ${listenChats.length} 个会话`, `Avatar · ${listenChats.length} Chat(s)`),
+        status: connectionMeta.pipelineStatus,
+        hint: connectionMeta.pipelineHint,
+        onClick: () => scrollToField(connectionMeta.pipelineStatus === 'ok' ? 'listening-scope' : 'avatar-connection')
+      },
+      {
+        id: 'route',
+        role: 'route' as const,
+        label: L('进哪聊', 'Session Route'),
+        value: enabledWakeCommands.length === 0
+          ? L('暂未启用唤醒规则', 'No active wake rules')
+          : allEnabledCommandRouteToMain
+            ? L('汇入主会话', 'Main Session')
+            : anyEnabledCommandRoutesToMain
+              ? L('按规则分流（含主会话）', 'Per-Rule (incl. Main)')
+              : L('独立分身会话', 'Independent Avatar'),
+        status: (mainSessionMissing ? 'blocker' : enabledWakeCommands.length === 0 ? 'warn' : 'ok') as 'ok' | 'warn' | 'blocker',
+        hint: mainSessionMissing
+          ? L('尚未认领主会话 · 点击立即认领', 'No main session adopted · Click to adopt')
+          : enabledWakeCommands.length === 0
+            ? L('点击下方添加或启用唤醒规则', 'Add or enable a wake rule below')
+            : allEnabledCommandRouteToMain
+              ? L(`复用主会话（${companion.name}）上下文`, `Reuses main session (${companion.name})`)
+              : L(`${enabledWakeCommands.length} 条规则各自独立生效`, `${enabledWakeCommands.length} independent rule(s) active`),
+        onClick: mainSessionMissing
+          ? triggerAdoptMain
+          : () => scrollToField('avatar-wake-commands')
+      },
+      {
+        id: 'reply',
+        role: 'reply' as const,
+        label: L('谁来回', 'Reply Delivery'),
+        value: replyStepValue,
+        status: (enabledWakeCommands.length === 0 ? 'warn' : 'ok') as 'ok' | 'warn',
+        hint: replyStepHint,
+        onClick: () => scrollToField('avatar-wake-commands')
+      }
+    ];
+  }, [
     L,
+    locale,
     listenMode,
     listenChats.length,
     connectionMeta.pipelineStatus,
     connectionMeta.pipelineHint,
-    messageRoute,
+    enabledWakeCommands.length,
+    enabledReplyForwardModes,
+    enabledRuleLabels,
+    allEnabledCommandRouteToMain,
     anyEnabledCommandRoutesToMain,
     mainSessionMissing,
     companion.name,
-    contextScope,
-    activeReplyForwardMeta.label,
-    activeReplyForwardMeta.cardSummary,
     scrollToField,
     triggerAdoptMain
   ]);
 
-  const replyAdvCustomized = (!replyInTopic ? 1 : 0)
-    + (replyMode !== 'direct' ? 1 : 0)
-    + (emojiReactions ? 1 : 0)
-    + (replySignature.trim() ? 1 : 0)
-    + (triggerPrefix !== '/ai' ? 1 : 0)
-    + (contextMessages !== 10 ? 1 : 0);
-  const runtimeAdvCustomized = (reasoningEffort ? 1 : 0)
-    + (workspace.trim() ? 1 : 0)
-    + (agentTimeoutSeconds !== 7200 ? 1 : 0)
-    + (contextScope !== 'anchor' ? 1 : 0)
-    + (inboxMaxItemsInput !== String(DEFAULT_INBOX_MAX_ITEMS) ? 1 : 0)
+  const retentionAdvCustomized = (inboxMaxItemsInput !== String(DEFAULT_INBOX_MAX_ITEMS) ? 1 : 0)
     + (inboxCleanupWarnThresholdInput !== String(DEFAULT_INBOX_CLEANUP_WARN_THRESHOLD) ? 1 : 0);
 
   if (config.isPending || status.isPending) {
@@ -1579,15 +1456,24 @@ export function LarkAvatarPanel() {
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-5">
           {!listening && <div className="mb-3.5 flex items-start gap-2.5 rounded-xl border border-amber-200/70 bg-amber-50/70 px-3.5 py-3 text-[12px] leading-5 text-amber-900 sm:mb-4 sm:px-4"><Pause size={15} className="mt-0.5 shrink-0"/><div><p className="font-medium">{L("当前处于暂停状态", "Currently Paused")}</p><p className="mt-0.5 text-amber-800">{L("新的飞书消息不会被读取，也不会触发 Agent。点击上方「恢复监听」后会重新连接 WebSocket 并继续定时补拉。", "New Lark messages won't be read or trigger Agents. Click \"Resume\" above to reconnect.")}</p></div></div>}
           <div className="mb-3.5 rounded-xl border border-sky-100 bg-sky-50/60 px-3.5 py-3 text-[12px] leading-5 text-sky-900 sm:mb-4 sm:px-4">
-            {L(
-              `在飞书聊天里发送「${triggerPrefix} 你的问题」或「@自己 你的问题」即可触发 Agent 轮次；默认携带最近 ${contextMessages} 条记录，转发策略为「${savedReplyForwardMeta.label}」（${savedReplyForwardMeta.shortHint}），可在「设置」中按指令分别定制模型、上下文与回复方式。同步状态：${connectionMeta.syncStatusLabel}。`,
-              `Send "${triggerPrefix} your question" or "@yourself your question" in Lark to trigger an Agent turn. Defaults to ${contextMessages} context messages and "${savedReplyForwardMeta.label}" (${savedReplyForwardMeta.shortHint}); customize per command in Settings. Sync status: ${connectionMeta.syncStatusLabel}.`
-            )}
+            {enabledRuleLabels.length > 0
+              ? L(
+                  `当前已启用 ${enabledRuleLabels.length} 条唤醒规则：${enabledRuleLabels.join('、')}。在飞书聊天里以对应前缀或 @自己 开头即可触发，可在「设置」中自由增删唤醒规则并独立配置模型、上下文与回复方式。同步状态：${connectionMeta.syncStatusLabel}。`,
+                  `${enabledRuleLabels.length} wake rule(s) active: ${enabledRuleLabels.join(', ')}. Trigger in Lark with any enabled prefix or @self, and add/edit rules independently in Settings. Sync status: ${connectionMeta.syncStatusLabel}.`
+                )
+              : L(
+                  `当前未启用任何唤醒规则，飞书消息暂不会触发 Agent。请前往「设置」添加或启用唤醒规则。同步状态：${connectionMeta.syncStatusLabel}。`,
+                  `No wake rules are currently enabled; Lark messages won't trigger the Agent until you add or enable a rule in Settings. Sync status: ${connectionMeta.syncStatusLabel}.`
+                )}
           </div>
           <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
             <Stat label={L("收到消息", "Received")} value={currentInboxCount} hint={formatRetentionSummary(savedInboxMaxItems)}/>
             <Stat label={L("会话", "Chats")} value={conversations.length}/>
-            <Stat label={L("AI 触发", "AI Triggers")} value={triggerCount} hint={L(`${triggerPrefix} 前缀 / @自己`, `${triggerPrefix} prefix / @you`)}/>
+            <Stat
+              label={L("AI 触发", "AI Triggers")}
+              value={triggerCount}
+              hint={enabledRuleLabels.length ? enabledRuleLabels.slice(0, 3).join(' / ') : L("未启用唤醒规则", "No active rules")}
+            />
             <Stat label={L("已发送", "Sent")} value={sentDrafts.length} hint={pendingDrafts.length ? L(`${pendingDrafts.length} 条待补发`, `${pendingDrafts.length} pending`) : L("全部已送达", "All delivered")}/>
           </div>
           <div className="mt-4 grid gap-4 sm:mt-5 sm:gap-5 lg:grid-cols-[minmax(0,1.35fr)_minmax(280px,.65fr)]">
@@ -1744,497 +1630,167 @@ export function LarkAvatarPanel() {
                 steps={pipelineSteps}
               />
 
-              {/* Issue #167：按唤醒指令分 Tab（通用 / 默认、/ai、@我） */}
-              <div
-                data-testid="avatar-wake-command-tabs"
-                data-settings-field="avatar-wake-commands"
-                className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-2 sm:p-2.5"
-              >
-                <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5 px-1">
-                  <span className="text-[11px] font-medium text-zinc-500">
-                    {L('按唤醒指令配置（未覆盖项自动跟随「通用 / 默认」）', 'Configure by Wake Command (unset fields inherit General / Defaults)')}
-                  </span>
-                  {customWakeCommands.length > 0 && (
-                    <span className="rounded-full border border-zinc-200 bg-white px-2 py-0.5 text-[10px] font-medium text-zinc-500">
-                      {L(`另有 ${customWakeCommands.length} 条自定义指令（保存时保留）`, `${customWakeCommands.length} custom command(s) preserved on save`)}
-                    </span>
-                  )}
-                </div>
-                <div
-                  role="tablist"
-                  aria-label={L('唤醒指令配置分组', 'Wake command configuration tabs')}
-                  className="grid grid-cols-3 gap-1 rounded-xl bg-zinc-100/90 p-1"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={settingsSubTab === 'general'}
-                    data-testid="wake-command-tab-general"
-                    onClick={() => setSettingsSubTab('general')}
-                    className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium sm:min-h-0 sm:h-8 ${
-                      settingsSubTab === 'general'
-                        ? 'bg-white text-zinc-900 shadow-[0_1px_2px_rgba(24,24,27,.08)] ring-1 ring-zinc-200/80'
-                        : 'text-zinc-500 hover:text-zinc-900'
-                    }`}
-                  >
-                    <SlidersHorizontal size={12} className="hidden shrink-0 sm:inline"/>
-                    <span className="truncate">{L('通用 / 默认', 'General')}</span>
-                    {generalDirty && <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"/>}
-                  </button>
-
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={settingsSubTab === 'prefix-ai'}
-                    data-testid="wake-command-tab-prefix-ai"
-                    onClick={() => setSettingsSubTab('prefix-ai')}
-                    className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium sm:min-h-0 sm:h-8 ${
-                      settingsSubTab === 'prefix-ai'
-                        ? 'bg-white text-zinc-900 shadow-[0_1px_2px_rgba(24,24,27,.08)] ring-1 ring-zinc-200/80'
-                        : 'text-zinc-500 hover:text-zinc-900'
-                    }`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${prefixAiCmd.enabled ? 'bg-emerald-500' : 'bg-zinc-300'}`}
-                    />
-                    <span className="truncate font-mono">{formatWakeCommandTabLabel(prefixAiCmd, locale)}</span>
-                    {!prefixAiCmd.enabled ? (
-                      <span className="hidden rounded-full bg-zinc-200/80 px-1.5 py-px text-[10px] font-medium text-zinc-500 sm:inline">
-                        {L('停用', 'Off')}
-                      </span>
-                    ) : prefixAiOverrideCount > 0 ? (
-                      <span className="rounded-full bg-accent-soft px-1.5 py-px text-[10px] font-semibold tabular-nums text-accent">
-                        {prefixAiOverrideCount}
-                      </span>
-                    ) : null}
-                    {prefixAiDirty && <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"/>}
-                  </button>
-
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={settingsSubTab === 'mention-self'}
-                    data-testid="wake-command-tab-mention-self"
-                    onClick={() => setSettingsSubTab('mention-self')}
-                    className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium sm:min-h-0 sm:h-8 ${
-                      settingsSubTab === 'mention-self'
-                        ? 'bg-white text-zinc-900 shadow-[0_1px_2px_rgba(24,24,27,.08)] ring-1 ring-zinc-200/80'
-                        : 'text-zinc-500 hover:text-zinc-900'
-                    }`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${mentionSelfCmd.enabled ? 'bg-emerald-500' : 'bg-zinc-300'}`}
-                    />
-                    <span className="truncate">{formatWakeCommandTabLabel(mentionSelfCmd, locale)}</span>
-                    {!mentionSelfCmd.enabled ? (
-                      <span className="hidden rounded-full bg-zinc-200/80 px-1.5 py-px text-[10px] font-medium text-zinc-500 sm:inline">
-                        {L('停用', 'Off')}
-                      </span>
-                    ) : mentionSelfOverrideCount > 0 ? (
-                      <span className="rounded-full bg-accent-soft px-1.5 py-px text-[10px] font-semibold tabular-nums text-accent">
-                        {mentionSelfOverrideCount}
-                      </span>
-                    ) : null}
-                    {mentionSelfDirty && <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"/>}
-                  </button>
-                </div>
-              </div>
-
-              {settingsSubTab === 'prefix-ai' && (
-                <LarkAvatarWakeCommandEditor
-                  command={prefixAiCmd}
-                  onChange={handlePrefixAiChange}
-                  defaults={wakeGlobalDefaults}
-                  agents={agents.data}
-                  capabilities={capabilities.data}
-                  hasMainSession={hasMainSession}
-                  companionName={companion.name}
-                  accountName={status.data?.account?.name}
-                  onAdoptMain={triggerAdoptMain}
-                  tokenError={prefixTokenError}
-                  locale={locale}
-                />
-              )}
-
-              {settingsSubTab === 'mention-self' && (
-                <LarkAvatarWakeCommandEditor
-                  command={mentionSelfCmd}
-                  onChange={setMentionSelfCmd}
-                  defaults={wakeGlobalDefaults}
-                  agents={agents.data}
-                  capabilities={capabilities.data}
-                  hasMainSession={hasMainSession}
-                  companionName={companion.name}
-                  accountName={status.data?.account?.name}
-                  onAdoptMain={triggerAdoptMain}
-                  locale={locale}
-                />
-              )}
-
-              {settingsSubTab === 'general' && <>
-              {/* 核心 #1：账号与连接状态 */}
-              <SettingsCard fieldId="avatar-connection">
-                <SettingsSectionHeader
-                  icon={Settings2}
-                  title={L("账号与连接", "Account & Connection")}
-                  description={connectionMeta.cardDescription}
-                  badge={<StatusPill status={status.data}/>}
-                />
-                <div className="grid gap-x-6 gap-y-3 rounded-xl bg-zinc-50/80 px-4 py-3 sm:grid-cols-2">
-                  <div><span className={field}>{L("当前账号", "Account")}</span><p className="mt-1 text-[12px] font-medium text-zinc-800">{status.data?.account?.name || L("飞书账号", "Lark Account")}</p></div>
-                  <div><span className={field}>{L("用户 ID", "User ID")}</span><p className="mt-1 truncate font-mono text-[11px] text-zinc-600">{status.data?.account?.userId || '—'}</p></div>
-                  <div><span className={field}>{L("实时长连接", "Live Link")}</span><p className="mt-1 text-[12px] font-medium text-zinc-700">{connectionMeta.liveLinkLabel}</p><p className="mt-0.5 text-[10px] text-zinc-400">{status.data?.region === 'lark' ? L("Lark 国际版", "Lark International") : L("飞书中国版", "Feishu China")}</p></div>
-                  <div><span className={field}>{L("同步", "Sync")}</span><p className="mt-1 text-[12px] text-zinc-700">{connectionMeta.syncStatusLabel}</p><p className="mt-0.5 text-[10px] text-zinc-400">{status.data?.lastSyncedAt ? L(`最近 ${fullTime(status.data.lastSyncedAt)}`, `Synced ${fullTime(status.data.lastSyncedAt)}`) : L("等待首次同步", "Waiting for first sync")}</p></div>
-                </div>
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  {connectionMeta.canReconnect && (
-                    <Button size="small" type="primary" className="!bg-zinc-900" icon={<Wifi size={12}/>} loading={reconnect.isPending} onClick={() => reconnect.mutate()}>{L("立即重连", "Reconnect")}</Button>
-                  )}
-                  <Button size="small" icon={listening ? <Pause size={12}/> : <Play size={12}/>} loading={setListening.isPending} disabled={connectionMeta.kind === 'disabled' && !listening} onClick={() => setListening.mutate(!listening)}>{listening ? L("暂停监听", "Pause") : L("恢复监听", "Resume")}</Button>
-                  <Button size="small" onClick={() => { setShowConnect(true); startLogin.mutate(region); }}>{L("重新扫码", "Re-scan QR")}</Button>
-                  <Button size="small" danger loading={disconnect.isPending} onClick={() => disconnect.mutate()}>{L("断开账号", "Disconnect")}</Button>
-                  <span className="ml-auto text-[10.5px] text-zinc-400">{L("凭证仅保存在本机 SQLite", "Credentials stored locally in SQLite only")}</span>
-                </div>
-              </SettingsCard>
-
-              {/* 核心 #2：执行大脑（Agent + 默认模型） */}
-              <SettingsCard fieldId="avatar-agent-model">
-                <SettingsSectionHeader
-                  icon={Bot}
-                  title={L("执行大脑（Agent 与模型）", "Execution Brain (Agent & Model)")}
-                  description={L("选择响应个人飞书分身对话的默认 Agent 与模型；推理强度、目录与超时已收进下方运行高级区。", "Choose the default Agent and model for personal Lark Avatar replies. Effort, workspace, and timeout live in Runtime Advanced below.")}
-                />
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <label className="flex flex-col"><span className={field}>Agent</span><CompactSelect options={agentOptions} value={agentId} placeholder={L("选择 Agent", "Select Agent")} disabledText={L("没有可用 Agent", "No available Agents")} popupWidth={380} onChange={value => { setAgentId(value); setModel(''); setReasoningEffort(''); }}/></label>
-                  <div className="flex flex-col"><span className={field}>{L("默认模型", "Default Model")}</span><ModelSelect key={agentId} models={models.data?.models ?? []} defaultModel={models.data?.defaultModel} value={model} onChange={setModel} popupWidth={380} locale={locale} testIdPrefix="lark-avatar-default-model"/></div>
-                </div>
-                <p className="mt-2.5 text-[11px] leading-5 text-zinc-400">{models.isFetching ? L("正在读取 Agent 能力…", "Loading Agent capabilities…") : models.data?.warning || L("修改 Agent 配置后，下一次触发会创建对应的新会话。", "Changes apply to new sessions created on the next trigger.")}</p>
-              </SettingsCard>
-
-              {/* 核心 #3：收消息范围 */}
-              <SettingsCard fieldId="listening-scope">
-                <SettingsSectionHeader
-                  icon={Users}
-                  title={L("收消息范围", "Listening Scope")}
-                  description={L("决定读取哪些会话的消息和上下文。默认监听账号可见的全部会话。", "Choose which chats are monitored. Defaults to all visible chats.")}
-                  badge={<SettingsStatusPill tone="neutral" size="xs">{listenMode === 'all' ? L("全部会话", "All Chats") : L(`已选 ${listenChats.length} 个`, `${listenChats.length} selected`)}</SettingsStatusPill>}
-                />
-                <Segmented<'all' | 'selected'> ariaLabel={L("消息监听范围", "Listening Scope")} value={listenMode} onChange={setListenMode} options={[{ value: 'all', label: L("全部会话", "All Chats") }, { value: 'selected', label: L("指定会话", "Specific Chats") }]}/>
-                {listenMode === 'all' ? (
-                  <div className="mt-3 flex items-start gap-2.5 rounded-xl border border-emerald-100 bg-emerald-50/60 px-3.5 py-2.5 text-emerald-900"><Wifi size={14} className="mt-0.5 shrink-0"/><div><p className="text-[12px] font-medium">{L("正在监听全部会话", "Monitoring all chats")}</p><p className="mt-0.5 text-[11px] leading-5 text-emerald-700">{L("群聊和私聊都会进入上下文，并在每次触发时读取最近消息。", "Both groups and DMs are tracked for context when triggered.")}</p></div></div>
-                ) : (
-                  <div className="mt-3 space-y-3">
-                    {listenChats.length > 0 && <div className="flex flex-wrap gap-1.5">{listenChats.map(id => {
-                      const chat = chatOptions.find(item => item.id === id);
-                      return <span key={id} className="inline-flex min-h-[36px] max-w-full items-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-50 py-1 pl-2.5 pr-1 text-[12px] text-zinc-700 sm:min-h-0 sm:rounded-lg sm:pl-2 sm:text-[11px]"><span className="max-w-[220px] truncate sm:max-w-[240px]">{chat && chat.type !== 'unknown' ? chat.name : id}</span><button type="button" aria-label={L(`移除 ${chat?.name || id}`, `Remove ${chat?.name || id}`)} onClick={() => toggleChat(id)} className="grid h-8 w-8 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700 sm:h-4 sm:w-4 sm:rounded"><X size={13} className="sm:h-[10px] sm:w-[10px]"/></button></span>;
-                    })}</div>}
-                    <div className="overflow-hidden rounded-xl border border-zinc-200">
-                      <div className="flex items-center gap-2 border-b border-zinc-100 bg-zinc-50/70 p-2">
-                        <div className="relative min-w-0 flex-1"><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 sm:left-2.5 sm:h-[13px] sm:w-[13px]"/><input value={chatSearch} onChange={event => setChatSearch(event.target.value)} placeholder={L("搜索群名或 Chat ID", "Search group name or Chat ID")} className="h-11 w-full rounded-xl border border-zinc-200 bg-white pl-9 pr-3 text-[16px] text-zinc-800 outline-none placeholder:text-zinc-400 focus:border-zinc-400 sm:h-8 sm:rounded-lg sm:pl-8 sm:text-[12px]"/></div>
-                        <button type="button" disabled={availableChats.isFetching} onClick={() => void availableChats.refetch()} className="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-500 hover:bg-zinc-200 disabled:opacity-40 sm:h-8 sm:w-8 sm:rounded-lg" aria-label={L("刷新会话列表", "Refresh chat list")}><RefreshCw size={15} className={`${availableChats.isFetching ? 'animate-spin' : ''} sm:h-[13px] sm:w-[13px]`}/></button>
-                      </div>
-                      <div className="max-h-[240px] overflow-y-auto p-1.5">
-                        {filteredChatOptions.map(chat => {
-                          const checked = listenChats.includes(chat.id);
-                          return <button key={chat.id} type="button" onClick={() => toggleChat(chat.id)} className={`flex min-h-[52px] w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors sm:min-h-0 sm:rounded-lg ${checked ? 'bg-zinc-100' : 'hover:bg-zinc-50'}`}><Avatar name={chat.name} src={chat.avatarUrl} fallbackSrc={chat.avatarFallbackUrl} size={30}/><div className="min-w-0 flex-1"><p className="truncate text-[13px] font-medium text-zinc-800 sm:text-[12px]">{chat.name}</p><p className="truncate text-[10.5px] text-zinc-400 sm:text-[10px]">{chatTypeText(chat.type, locale)}{chat.memberCount ? L(` · ${chat.memberCount} 人`, ` · ${chat.memberCount} members`) : ''} · {chat.id}</p></div><span className={`grid h-5 w-5 shrink-0 place-items-center rounded-full border ${checked ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-300 text-transparent'}`}><Check size={11}/></span></button>;
-                        })}
-                        {!filteredChatOptions.length && <div className="px-3 py-8 text-center text-[11px] text-zinc-400">{availableChats.isFetching ? L("正在读取飞书会话…", "Loading Lark chats…") : chatSearch ? L("没有匹配的会话", "No matching chats") : L("暂无可选会话，可使用下方手动输入", "No chats found; enter a Chat ID manually below")}</div>}
-                      </div>
-                    </div>
-                    <details className="group rounded-xl border border-zinc-200 px-3 py-2">
-                      <summary className="flex cursor-pointer list-none items-center justify-between text-[11px] font-medium text-zinc-500"><span className="inline-flex items-center gap-1.5"><Hash size={12}/>{L("手动输入 Chat ID", "Enter Chat ID manually")}</span><span className="text-[10px] text-zinc-400 group-open:hidden">{L("展开", "Expand")}</span><span className="hidden text-[10px] text-zinc-400 group-open:inline">{L("收起", "Collapse")}</span></summary>
-                      <input className={`${input} font-mono`} value={manualChatIds} placeholder="oc_1, oc_2" onChange={event => setManualChatIds(event.target.value)} onBlur={() => setListenChats(splitList(manualChatIds))}/>
-                      <p className="mt-1 text-[10px] leading-4 text-zinc-400">{L("留空并切到「全部会话」可监听所有会话。", "Leave blank and switch to \"All Chats\" to monitor everything.")}</p>
-                    </details>
+              {/* =================================================================
+                  区块 1：分身基础设置（账号连接、收消息范围、已读回执、消息留存清理）
+                 ================================================================= */}
+              <section className="space-y-3" data-testid="avatar-basic-settings-section">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
+                  <div>
+                    <h3 className="text-[13px] font-semibold tracking-[-.01em] text-zinc-900">
+                      {L('分身基础设置', 'Basic Avatar Settings')}
+                    </h3>
+                    <p className="mt-0.5 text-[11.5px] leading-4 text-zinc-500">
+                      {L('仅管理账号连接、收消息范围、已读回执与消息留存；Agent、模型与回复方式均在下方各唤醒规则中独立配置。', 'Account connection, listening scope, read-receipts, and message retention. Agent, model, and reply settings live per wake rule below.')}
+                    </p>
                   </div>
-                )}
-              </SettingsCard>
+                </div>
 
-              {/* 核心 #4：进哪聊（会话路由）与谁来回（回复转发策略） */}
-              <SettingsCard>
-                <SettingsSectionHeader
-                  icon={MessageCircle}
-                  title={L("会话路由与回复转发", "Session Route & Reply Forwarding")}
-                  description={L("决定收到触发消息后进入哪个会话，以及 Agent 回复如何发回飞书。", "Choose which session handles triggered messages and how Agent replies are forwarded back to Lark.")}
-                />
-                <div className="space-y-3">
-                  <div className="rounded-xl border border-zinc-200 px-3.5 py-3" data-settings-field="message-route">
-                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                      <div className="min-w-0">
-                        <p className="text-[13px] font-medium text-zinc-900">{L("消息路由（进哪聊）", "Message Route (Target Session)")}</p>
-                        <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("独立替身：按聊天/话题复用替身会话；主会话：直接汇入主会话上下文，主会话忙时自动排队。", "Avatar: reuse per-chat avatar session; Main: route into your main session and queue when busy.")}</p>
-                      </div>
-                      <div className="w-full shrink-0 sm:w-[240px]">
-                        <Segmented<'avatar' | 'main'>
-                          ariaLabel={L("消息路由", "Message route")}
-                          value={messageRoute}
-                          onChange={setMessageRoute}
-                          options={[
-                            { value: 'avatar', label: L("独立替身", "Avatar") },
-                            { value: 'main', label: L("主会话", "Main") }
-                          ]}
-                        />
-                      </div>
-                    </div>
-                    {messageRoute === 'main' && !hasMainSession && (
-                      <div className="mt-2.5" data-testid="avatar-missing-main-warning">
-                        <SettingsEmptyOrErrorCard
-                          kind="warning"
-                          compact
-                          title={L("尚未认领主会话", "No main session adopted yet")}
-                          description={L("当前已选择「汇入主会话」，但尚未指定主会话；请先认领一个主会话，或切回「独立替身」。", "You selected Main Session routing, but no main session is adopted yet. Adopt one now or switch back to Avatar.")}
-                          actionLabel={L("去认领主会话", "Adopt Main Session")}
-                          onAction={triggerAdoptMain}
-                        />
-                      </div>
+                {/* 基础 #1：账号与连接状态 */}
+                <SettingsCard fieldId="avatar-connection">
+                  <SettingsSectionHeader
+                    icon={Settings2}
+                    title={L("账号与连接", "Account & Connection")}
+                    description={connectionMeta.cardDescription}
+                    badge={<StatusPill status={status.data}/>}
+                  />
+                  <div className="grid gap-x-6 gap-y-3 rounded-xl bg-zinc-50/80 px-4 py-3 sm:grid-cols-2">
+                    <div><span className={field}>{L("当前账号", "Account")}</span><p className="mt-1 text-[12px] font-medium text-zinc-800">{status.data?.account?.name || L("飞书账号", "Lark Account")}</p></div>
+                    <div><span className={field}>{L("用户 ID", "User ID")}</span><p className="mt-1 truncate font-mono text-[11px] text-zinc-600">{status.data?.account?.userId || '—'}</p></div>
+                    <div><span className={field}>{L("实时长连接", "Live Link")}</span><p className="mt-1 text-[12px] font-medium text-zinc-700">{connectionMeta.liveLinkLabel}</p><p className="mt-0.5 text-[10px] text-zinc-400">{status.data?.region === 'lark' ? L("Lark 国际版", "Lark International") : L("飞书中国版", "Feishu China")}</p></div>
+                    <div><span className={field}>{L("同步", "Sync")}</span><p className="mt-1 text-[12px] font-medium text-zinc-700">{connectionMeta.syncStatusLabel}</p><p className="mt-0.5 text-[10px] text-zinc-400">{status.data?.lastSyncedAt ? L(`最近 ${fullTime(status.data.lastSyncedAt)}`, `Synced ${fullTime(status.data.lastSyncedAt)}`) : L("等待首次同步", "Waiting for first sync")}</p></div>
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    {connectionMeta.canReconnect && (
+                      <Button size="small" type="primary" className="!bg-zinc-900" icon={<Wifi size={12}/>} loading={reconnect.isPending} onClick={() => reconnect.mutate()}>{L("立即重连", "Reconnect")}</Button>
                     )}
+                    <Button size="small" icon={listening ? <Pause size={12}/> : <Play size={12}/>} loading={setListening.isPending} disabled={connectionMeta.kind === 'disabled' && !listening} onClick={() => setListening.mutate(!listening)}>{listening ? L("暂停监听", "Pause") : L("恢复监听", "Resume")}</Button>
+                    <Button size="small" onClick={() => { setShowConnect(true); startLogin.mutate(region); }}>{L("重新扫码", "Re-scan QR")}</Button>
+                    <Button size="small" danger loading={disconnect.isPending} onClick={() => disconnect.mutate()}>{L("断开账号", "Disconnect")}</Button>
+                    <span className="ml-auto text-[10.5px] text-zinc-400">{L("凭证仅保存在本机 SQLite", "Credentials stored locally in SQLite only")}</span>
                   </div>
+                </SettingsCard>
 
-                  <div className="rounded-xl border border-zinc-200 px-3.5 py-3" data-testid="reply-forward-mode-section" data-settings-field="reply-forward-mode">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <p className="text-[13px] font-medium text-zinc-900">{L("飞书回复转发策略", "Reply forwarding strategy")}</p>
-                        {activeReplyForwardMeta.badge && (
-                          <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${replyForwardMode === 'none' ? 'bg-emerald-50 text-emerald-700' : 'bg-zinc-100 text-zinc-600'}`}>
-                            {activeReplyForwardMeta.badge}
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("选择 /ai 或 @自己 触发后 Agent 文本如何发回当前飞书会话。", "Choose how triggered replies are delivered back to Lark.")}</p>
-                    </div>
-                    <div
-                      role="radiogroup"
-                      aria-label={L("飞书回复转发策略", "Reply forwarding strategy")}
-                      data-testid="reply-forward-mode-group"
-                      className="mt-3 grid grid-cols-1 items-stretch gap-2 sm:grid-cols-3"
-                    >
-                      {replyForwardOptions.map(option => {
-                        const active = replyForwardMode === option.value;
-                        return (
-                          <button
-                            key={option.value}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            data-testid={`reply-forward-mode-${option.value}`}
-                            onClick={() => setReplyForwardMode(option.value)}
-                            className={`flex h-full flex-col justify-between rounded-xl border px-3 py-2.5 text-left transition-colors ${active ? 'border-zinc-900 bg-zinc-50/90 shadow-[0_1px_2px_rgba(24,24,27,.06)] ring-1 ring-zinc-900/10' : 'border-zinc-200 bg-white hover:border-zinc-300 hover:bg-zinc-50/50'}`}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                                <span className={`text-[12px] font-semibold leading-5 ${active ? 'text-zinc-900' : 'text-zinc-700'}`}>{option.label}</span>
-                                {option.badge && (
-                                  <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none ${option.value === 'none' ? 'bg-emerald-50 text-emerald-700' : 'bg-zinc-100 text-zinc-500'}`}>
-                                    {option.badge}
-                                  </span>
-                                )}
-                              </span>
-                              <span className={`mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full border transition-colors ${active ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-300 text-transparent'}`}>
-                                <Check size={10}/>
-                              </span>
-                            </div>
-                            <p className="mt-1.5 text-[11px] leading-4 text-zinc-500">{option.cardSummary}</p>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <p
-                      data-testid="reply-forward-mode-description"
-                      className={`mt-2.5 rounded-lg px-3 py-2 text-[11px] leading-5 ${replyForwardMode === 'none' ? 'bg-emerald-50/70 text-emerald-800' : 'bg-zinc-50 text-zinc-600'}`}
-                    >
-                      {activeReplyForwardMeta.description}
-                    </p>
-                    <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">
-                      {replyForwardSummary}
-                    </p>
-                  </div>
-                </div>
-              </SettingsCard>
-
-              {/* 表情触发已归位至「飞书机器人 › 表情触发」：此处仅提供只读状态与一键跳转，避免重复编辑器 */}
-              <SettingsCard variant="subtle" padding="sm" data-testid="avatar-reaction-moved-card">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex shrink-0 items-center justify-center text-accent" aria-hidden="true">
-                        <Sparkles size={15}/>
-                      </span>
-                      <h4 className="text-[13px] font-semibold text-zinc-900">
-                        {L("表情触发任务已归位至「飞书机器人」", "Emoji Trigger Moved to Lark Bots")}
-                      </h4>
-                      <SettingsStatusPill tone={savedReactionEnabled ? 'ok' : 'neutral'} dot={savedReactionEnabled} size="xs">
-                        {savedReactionEnabled
-                          ? L(`已开启${savedReactionEmoji ? ` · ${savedReactionEmoji}` : ''}`, `Enabled${savedReactionEmoji ? ` · ${savedReactionEmoji}` : ''}`)
-                          : L("未开启", "Off")}
-                      </SettingsStatusPill>
-                    </div>
-                    <p className="mt-1 text-[11.5px] leading-5 text-zinc-500">
-                      {L(
-                        "表情触发已改为每个飞书机器人独立配置（并支持在飞书内发 /reaction 快捷调整），监听链路与事件诊断也拆分为独立面板。",
-                        "Emoji Trigger is now configured per Lark Bot (also editable inside Lark via /reaction), with a dedicated Listener Pipeline panel."
-                      )}
-                    </p>
-                    {savedReactionEnabled && (
-                      <p className="mt-1 text-[11px] text-zinc-400">
-                        {savedReactionBoundNames.length > 0
-                          ? L(`已开启机器人：${savedReactionBoundNames.join(' / ')}`, `Active bot(s): ${savedReactionBoundNames.join(' / ')}`)
-                          : L("已开启（按机器人独立生效）", "Enabled (per-bot rules)")}
-                      </p>
-                    )}
-                  </div>
-                  {inSettingsCenter && (
-                    <button
-                      type="button"
-                      data-testid="avatar-jump-lark-reaction-btn"
-                      onClick={() => navigateDeep({ category: 'lark', subTab: 'reaction-trigger', fieldAnchor: 'reaction-trigger-enabled' })}
-                      className="ui-press inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border border-zinc-200 bg-white px-3.5 text-[12.5px] font-medium text-zinc-800 shadow-[0_1px_1px_rgba(24,24,27,.04)] transition-colors hover:bg-zinc-50 hover:text-zinc-950 sm:min-h-0 sm:h-8 sm:rounded-lg sm:px-3 sm:text-[12px]"
-                    >
-                      <span>{L("去飞书机器人配置", "Open in Lark Bots")}</span>
-                      <ChevronRight size={13}/>
-                    </button>
-                  )}
-                </div>
-              </SettingsCard>
-
-              {/* 折叠高级区 #1：回复样式、触发前缀、已读表情回执与署名 */}
-              <SettingsDisclosureSection
-                groupId="avatar-reply-advanced"
-                icon={SlidersHorizontal}
-                title={L('回复位置、触发前缀、已读回执与署名', 'Reply Placement, Prefix, Read-Receipt Emoji & Signature')}
-                description={L('调整回复位置、触发前缀、每轮上下文条数、已读回执表情与回复署名。', 'Customize reply placement, trigger prefix, context messages, read-receipt emojis, and signature.')}
-                open={replyAdvOpen}
-                onOpenChange={setReplyAdvOpen}
-                customizedCount={replyAdvCustomized}
-                summaryChips={[
-                  `${L('前缀', 'Prefix')}: ${triggerPrefix}`,
-                  L(`上下文 ${contextMessages} 条`, `${contextMessages} ctx msgs`),
-                  emojiReactions ? L('已读表情回执开', 'Read-receipt emoji on') : L('已读表情回执关', 'Read-receipt emoji off')
-                ]}
-              >
-                <div className="space-y-3">
-                  <div className="grid gap-4 sm:grid-cols-2" data-settings-field="avatar-trigger-prefix">
-                    <label className="flex flex-col">
-                      <span className={field}>{L("触发前缀（仅本人触发）", "Trigger Prefix (You Only)")}</span>
-                      <input className={`${input} font-mono`} value={triggerPrefix} placeholder="/ai" onChange={event => handleFlatTriggerPrefixChange(event.target.value)}/>
-                      <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{L("本人发送该前缀开头或开头 @自己 的消息即触发；他人消息只作上下文。", "Only your messages with this prefix or @self trigger the Agent.")}</p>
-                    </label>
-                    <label className="flex flex-col">
-                      <span className={field}>{L("每轮注入上下文条数（1–50）", "Context Messages per Turn (1–50)")}</span>
-                      <input className={`${input} tabular-nums`} type="number" min={1} max={50} value={contextMessages} onChange={event => setContextMessages(Number(event.target.value) || 10)}/>
-                      <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{L("每次触发时附上最近 N 条文字消息给 Agent，不影响本地历史留存上限。", "Includes the last N text messages as context per trigger.")}</p>
-                    </label>
-                  </div>
-
-                  {replyForwardMode === 'none' && (
-                    <p className="rounded-xl border border-amber-200/70 bg-amber-50/60 px-3.5 py-2 text-[11px] leading-5 text-amber-800">
-                      {L("当前已选择「不在飞书回复」，下方回复位置与署名设置会继续保留，仅在重新开启飞书回复后生效。", "Lark replies are off; placement and signature settings remain saved for later.")}
-                    </p>
-                  )}
-
-                  <div className="rounded-xl border border-zinc-200 px-3.5 py-3">
-                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                      <div className="min-w-0"><p className="text-[13px] font-medium text-zinc-900">{L("话题内的消息", "Messages Inside a Thread")}</p><p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("回复到原话题，或发到外面的主会话。", "Reply inside the thread or post to the main chat.")}</p></div>
-                      <div className="w-full shrink-0 sm:w-[220px]"><Segmented<'in' | 'out'> ariaLabel={L("话题内的消息回复位置", "Thread reply target")} value={replyInTopic ? 'in' : 'out'} onChange={value => setReplyInTopic(value === 'in')} options={[{ value: 'in', label: L("话题内", "In Thread") }, { value: 'out', label: L("主会话", "Main Chat") }]}/></div>
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl border border-zinc-200 px-3.5 py-3">
-                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                      <div className="min-w-0"><p className="text-[13px] font-medium text-zinc-900">{L("主会话的消息", "Messages in Main Chat")}</p><p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("单聊和普通群都支持直接发送、引用回复或开话题回复。", "Send directly, quote-reply, or start a thread.")}</p></div>
-                      <div className="w-full shrink-0 sm:w-[280px]"><Segmented<'direct' | 'quote' | 'thread'> ariaLabel={L("主会话的消息回复方式", "Main chat reply mode")} value={replyMode} onChange={setReplyMode} options={[{ value: 'direct', label: L("直接发送", "Send Directly") }, { value: 'quote', label: L("引用回复", "Quote Reply") }, { value: 'thread', label: L("开话题回复", "Reply in Thread") }]}/></div>
-                    </div>
-                  </div>
-
-                  {/* #101 清晰区分「已读回执」与「表情触发任务」 */}
-                  <div className="rounded-xl border border-zinc-200 px-3.5 py-3" data-settings-field="emoji-reactions">
-                    <div className="flex items-center justify-between gap-4">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <p className="text-[13px] font-medium text-zinc-900">{L("收到消息随机贴表情（已读回执）", "Random Emoji Ack (Read Receipt)")}</p>
-                          <SettingsStatusPill tone="neutral" size="xs">{L("仅作已读回执，非表情触发任务", "Read receipt only · Not a trigger")}</SettingsStatusPill>
+                {/* 基础 #2：收消息范围 */}
+                <SettingsCard fieldId="listening-scope">
+                  <SettingsSectionHeader
+                    icon={Users}
+                    title={L("收消息范围", "Listening Scope")}
+                    description={L("决定读取哪些会话的消息和上下文。默认监听账号可见的全部会话。", "Choose which chats are monitored. Defaults to all visible chats.")}
+                    badge={<SettingsStatusPill tone="neutral" size="xs">{listenMode === 'all' ? L("全部会话", "All Chats") : L(`已选 ${listenChats.length} 个`, `${listenChats.length} selected`)}</SettingsStatusPill>}
+                  />
+                  <Segmented<'all' | 'selected'> ariaLabel={L("消息监听范围", "Listening Scope")} value={listenMode} onChange={setListenMode} options={[{ value: 'all', label: L("全部会话", "All Chats") }, { value: 'selected', label: L("指定会话", "Specific Chats") }]}/>
+                  {listenMode === 'all' ? (
+                    <div className="mt-3 flex items-start gap-2.5 rounded-xl border border-emerald-100 bg-emerald-50/60 px-3.5 py-2.5 text-emerald-900"><Wifi size={14} className="mt-0.5 shrink-0"/><div><p className="text-[12px] font-medium">{L("正在监听全部会话", "Monitoring all chats")}</p><p className="mt-0.5 text-[11px] leading-5 text-emerald-700">{L("群聊和私聊都会进入上下文，并在每次触发时读取最近消息。", "Both groups and DMs are tracked for context when triggered.")}</p></div></div>
+                  ) : (
+                    <div className="mt-3 space-y-3">
+                      {listenChats.length > 0 && <div className="flex flex-wrap gap-1.5">{listenChats.map(id => {
+                        const chat = chatOptions.find(item => item.id === id);
+                        return <span key={id} className="inline-flex min-h-[36px] max-w-full items-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-50 py-1 pl-2.5 pr-1 text-[12px] text-zinc-700 sm:min-h-0 sm:rounded-lg sm:pl-2 sm:text-[11px]"><span className="max-w-[220px] truncate sm:max-w-[240px]">{chat && chat.type !== 'unknown' ? chat.name : id}</span><button type="button" aria-label={L(`移除 ${chat?.name || id}`, `Remove ${chat?.name || id}`)} onClick={() => toggleChat(id)} className="grid h-8 w-8 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700 sm:h-4 sm:w-4 sm:rounded"><X size={13} className="sm:h-[10px] sm:w-[10px]"/></button></span>;
+                      })}</div>}
+                      <div className="overflow-hidden rounded-xl border border-zinc-200">
+                        <div className="flex items-center gap-2 border-b border-zinc-100 bg-zinc-50/70 p-2">
+                          <div className="relative min-w-0 flex-1"><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 sm:left-2.5 sm:h-[13px] sm:w-[13px]"/><input value={chatSearch} onChange={event => setChatSearch(event.target.value)} placeholder={L("搜索群名或 Chat ID", "Search group name or Chat ID")} className="h-11 w-full rounded-xl border border-zinc-200 bg-white pl-9 pr-3 text-[16px] text-zinc-800 outline-none placeholder:text-zinc-400 focus:border-zinc-400 sm:h-8 sm:rounded-lg sm:pl-8 sm:text-[12px]"/></div>
+                          <button type="button" disabled={availableChats.isFetching} onClick={() => void availableChats.refetch()} className="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-500 hover:bg-zinc-200 disabled:opacity-40 sm:h-8 sm:w-8 sm:rounded-lg" aria-label={L("刷新会话列表", "Refresh chat list")}><RefreshCw size={15} className={`${availableChats.isFetching ? 'animate-spin' : ''} sm:h-[13px] sm:w-[13px]`}/></button>
                         </div>
-                        <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("触发后由替身在原消息上加 2–3 个随机表情作为「已收到」反馈；这与「飞书机器人 › 表情触发」完全独立。", "Reacts with 2–3 random emojis as an acknowledgement receipt after trigger; completely independent from Lark Bots › Emoji Trigger.")}</p>
-                      </div>
-                      <Switch size="small" className="shrink-0" aria-label={L("随机表情回应", "Random Emoji Ack")} checked={emojiReactions} onChange={setEmojiReactions}/>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col rounded-xl border border-zinc-200 px-3.5 py-3">
-                    <AiFieldHeader
-                      label={<span className="text-[13px] font-medium text-zinc-900">{L("回复署名（可选）", "Reply Signature (Optional)")}</span>}
-                      htmlFor="lark-avatar-reply-signature"
-                      assist={
-                        <AiTextAssistControl
-                          mode="description_polish"
-                          variant="pill"
-                          size="xs"
-                          popoverSide="top"
-                          popoverAlign="end"
-                          value={replySignature}
-                          onChange={setReplySignature}
-                          onFlash={signatureFlash.triggerFlash}
-                          context={() => ({
-                            field: L("飞书 AI 替身回复署名", "AI Avatar reply signature"),
-                            purpose: L("附在飞书 AI 替身自动回复消息末尾的简短得体署名，例如「—— 🤖 数字分身」，单行且不超过 36 字", "Short signature appended to auto-replies (e.g., \"— 🤖 AI Avatar\")"),
-                            maxChars: 36,
-                            ...(status.data?.account?.name ? { extra: L(`飞书账号：${status.data.account.name}`, `Lark Account: ${status.data.account.name}`) } : {})
+                        <div className="max-h-[240px] overflow-y-auto p-1.5">
+                          {filteredChatOptions.map(chat => {
+                            const checked = listenChats.includes(chat.id);
+                            return <button key={chat.id} type="button" onClick={() => toggleChat(chat.id)} className={`flex min-h-[52px] w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors sm:min-h-0 sm:rounded-lg ${checked ? 'bg-zinc-100' : 'hover:bg-zinc-50'}`}><Avatar name={chat.name} src={chat.avatarUrl} fallbackSrc={chat.avatarFallbackUrl} size={30}/><div className="min-w-0 flex-1"><p className="truncate text-[13px] font-medium text-zinc-800 sm:text-[12px]">{chat.name}</p><p className="truncate text-[10.5px] text-zinc-400 sm:text-[10px]">{chatTypeText(chat.type, locale)}{chat.memberCount ? L(` · ${chat.memberCount} 人`, ` · ${chat.memberCount} members`) : ''} · {chat.id}</p></div><span className={`grid h-5 w-5 shrink-0 place-items-center rounded-full border ${checked ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-300 text-transparent'}`}><Check size={11}/></span></button>;
                           })}
-                          testId="lark-avatar-signature-ai"
-                        />
-                      }
-                    />
-                    <input id="lark-avatar-reply-signature" className={`${input} ${signatureFlash.flashClass}`} value={replySignature} maxLength={100} onChange={event => setReplySignature(event.target.value)} placeholder={L("例如：—— 🤖 数字分身", "e.g., — 🤖 AI Avatar")}/>
-                    <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{L("加在 Agent 发出的每条消息末尾；手动发送的消息不加。", "Appended to automated replies only; manual messages are unaffected.")}</p>
-                  </div>
-                </div>
-              </SettingsDisclosureSection>
-
-              {/* 折叠高级区 #3：运行环境、记忆作用域与留存清理 */}
-              <SettingsDisclosureSection
-                groupId="avatar-runtime-advanced"
-                icon={Cpu}
-                title={L('运行环境、记忆作用域与消息留存清理', 'Runtime, Memory Scope & Message Retention')}
-                description={L('设置推理强度、宿主机工作目录、单轮超时、记忆隔离粒度与本地记录清理阈值。', 'Configure reasoning effort, host workspace, turn timeout, memory scope, and local message retention.')}
-                open={runtimeAdvOpen}
-                onOpenChange={setRuntimeAdvOpen}
-                customizedCount={runtimeAdvCustomized}
-                summaryChips={[
-                  contextScope === 'anchor' ? L('按话题隔离记忆', 'Per-thread memory') : L('整会话共享记忆', 'Whole-chat memory'),
-                  L(`保留 ${formatRetentionSummary(savedInboxMaxItems)}`, `Keep ${formatRetentionSummary(savedInboxMaxItems)}`),
-                  L(`超时 ${agentTimeoutSeconds}s`, `Timeout ${agentTimeoutSeconds}s`)
-                ]}
-              >
-                <div className="space-y-4">
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <label className="flex flex-col"><span className={field}>{L("推理强度", "Reasoning Effort")}</span><CompactSelect options={reasoningOptions} value={reasoningEffort} placeholder={L("选择推理强度", "Select reasoning effort")} disabledText={L("当前 Agent 未提供推理强度", "No reasoning options available")} disabled={!models.data?.reasoningEfforts.length} popupWidth={300} onChange={setReasoningEffort}/></label>
-                    <div className="flex flex-col">
-                      <span className={field}>{L("工作目录", "Workspace")}</span>
-                      <div className="mt-1.5 flex items-start gap-2">
-                        <div className="min-w-0 flex-1"><SuggestedValueInput size="compact" wrapperClassName="" value={workspace} onChange={setWorkspace} label={L("工作目录", "Workspace")} placeholder={L("留空使用默认工作目录", "Leave blank for default workspace")} suggestion={selectedAgent?.cwd || capabilities.data?.workingDirectory} suggestionLabel={L("使用 Agent 默认工作目录", "Use Agent default workspace")}/></div>
-                        <button type="button" disabled={!capabilities.data?.directoryPicker || pickWorkspace.isPending} onClick={() => pickWorkspace.mutate()} className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3 text-[12.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40 sm:h-9 sm:rounded-lg sm:text-[12px]">{pickWorkspace.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <FolderOpen size={13}/>}{L("选择", "Browse")}</button>
+                          {!filteredChatOptions.length && <div className="px-3 py-8 text-center text-[11px] text-zinc-400">{availableChats.isFetching ? L("正在读取飞书会话…", "Loading Lark chats…") : chatSearch ? L("没有匹配的会话", "No matching chats") : L("暂无可选会话，可使用下方手动输入", "No chats found; enter a Chat ID manually below")}</div>}
+                        </div>
                       </div>
+                      <details className="group rounded-xl border border-zinc-200 px-3 py-2">
+                        <summary className="flex cursor-pointer list-none items-center justify-between text-[11px] font-medium text-zinc-500"><span className="inline-flex items-center gap-1.5"><Hash size={12}/>{L("手动输入 Chat ID", "Enter Chat ID manually")}</span><span className="text-[10px] text-zinc-400 group-open:hidden">{L("展开", "Expand")}</span><span className="hidden text-[10px] text-zinc-400 group-open:inline">{L("收起", "Collapse")}</span></summary>
+                        <input className={`${input} font-mono`} value={manualChatIds} placeholder="oc_1, oc_2" onChange={event => setManualChatIds(event.target.value)} onBlur={() => setListenChats(splitList(manualChatIds))}/>
+                        <p className="mt-1 text-[10px] leading-4 text-zinc-400">{L("留空并切到「全部会话」可监听所有会话。", "Leave blank and switch to \"All Chats\" to monitor everything.")}</p>
+                      </details>
                     </div>
-                    <label className="flex flex-col"><span className={field}>{L("单轮超时（秒）", "Turn Timeout (sec)")}</span><input className={`${input} tabular-nums`} type="number" min={0} max={86400} value={agentTimeoutSeconds} onChange={event => setAgentTimeoutSeconds(Math.min(86_400, Math.max(0, Number(event.target.value) || 0)))}/><p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{L("0 表示不限制；超时后会结束本轮。", "0 = no limit; cancels turn after timeout.")}</p></label>
-                    <div className="flex flex-col" data-settings-field="avatar-context-scope">
-                      <span className={field}>{L("Agent 记忆范围", "Agent Memory Scope")}</span>
-                      <Segmented<'anchor' | 'chat'> ariaLabel={L("Agent 记忆范围", "Agent Memory Scope")} className="mt-1.5" value={contextScope} onChange={setContextScope} options={[{ value: 'anchor', label: L("按话题隔离", "Per Thread") }, { value: 'chat', label: L("整个会话共享", "Whole Chat") }]}/>
-                      <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{contextScope === 'anchor' ? L("每个飞书话题各自独立维护 Agent 记忆，互不串线。", "Each Lark thread maintains an isolated Agent session.") : L("同一聊天内的不同话题共用同一段 Agent 记忆。", "All threads in the same chat share one Agent session.")}</p>
-                    </div>
-                  </div>
+                  )}
+                </SettingsCard>
 
-                  {/* 消息记录保留与清理 */}
-                  <div ref={retentionSectionRef} data-testid="lark-avatar-retention-section" data-settings-field="avatar-inbox-retention" className="rounded-xl border border-zinc-200 bg-zinc-50/40 p-3.5">
+                {/* 基础 #3：收到消息随机贴表情（已读回执） */}
+                <SettingsCard padding="sm" fieldId="emoji-reactions">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="text-[13px] font-medium text-zinc-900">{L("收到消息随机贴表情（已读回执）", "Random Emoji Ack (Read Receipt)")}</p>
+                        <SettingsStatusPill tone="neutral" size="xs">{L("仅作已读回执，非表情触发任务", "Read receipt only · Not a trigger")}</SettingsStatusPill>
+                      </div>
+                      <p className="mt-0.5 text-[11px] leading-5 text-zinc-500">{L("触发后由替身在原消息上加 2–3 个随机表情作为「已收到」反馈；这与「飞书机器人 › 表情触发」完全独立。", "Reacts with 2–3 random emojis as an acknowledgement receipt after trigger; completely independent from Lark Bots › Emoji Trigger.")}</p>
+                    </div>
+                    <Switch size="small" className="shrink-0" aria-label={L("随机表情回应", "Random Emoji Ack")} checked={emojiReactions} onChange={setEmojiReactions}/>
+                  </div>
+                </SettingsCard>
+
+                {/* 基础 #4：表情触发已归位至「飞书机器人 › 表情触发」只读跳转 */}
+                <SettingsCard variant="subtle" padding="sm" data-testid="avatar-reaction-moved-card">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex shrink-0 items-center justify-center text-accent" aria-hidden="true">
+                          <Sparkles size={15}/>
+                        </span>
+                        <h4 className="text-[13px] font-semibold text-zinc-900">
+                          {L("表情触发任务已归位至「飞书机器人」", "Emoji Trigger Moved to Lark Bots")}
+                        </h4>
+                        <SettingsStatusPill tone={savedReactionEnabled ? 'ok' : 'neutral'} dot={savedReactionEnabled} size="xs">
+                          {savedReactionEnabled
+                            ? L(`已开启${savedReactionEmoji ? ` · ${savedReactionEmoji}` : ''}`, `Enabled${savedReactionEmoji ? ` · ${savedReactionEmoji}` : ''}`)
+                            : L("未开启", "Off")}
+                        </SettingsStatusPill>
+                      </div>
+                      <p className="mt-1 text-[11.5px] leading-5 text-zinc-500">
+                        {L(
+                          "表情触发已改为每个飞书机器人独立配置（并支持在飞书内发 /reaction 快捷调整），监听链路与事件诊断也拆分为独立面板。",
+                          "Emoji Trigger is now configured per Lark Bot (also editable inside Lark via /reaction), with a dedicated Listener Pipeline panel."
+                        )}
+                      </p>
+                      {savedReactionEnabled && (
+                        <p className="mt-1 text-[11px] text-zinc-400">
+                          {savedReactionBoundNames.length > 0
+                            ? L(`已开启机器人：${savedReactionBoundNames.join(' / ')}`, `Active bot(s): ${savedReactionBoundNames.join(' / ')}`)
+                            : L("已开启（按机器人独立生效）", "Enabled (per-bot rules)")}
+                        </p>
+                      )}
+                    </div>
+                    {inSettingsCenter && (
+                      <button
+                        type="button"
+                        data-testid="avatar-jump-lark-reaction-btn"
+                        onClick={() => navigateDeep({ category: 'lark', subTab: 'reaction-trigger', fieldAnchor: 'reaction-trigger-enabled' })}
+                        className="ui-press inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border border-zinc-200 bg-white px-3.5 text-[12.5px] font-medium text-zinc-800 shadow-[0_1px_1px_rgba(24,24,27,.04)] transition-colors hover:bg-zinc-50 hover:text-zinc-950 sm:min-h-0 sm:h-8 sm:rounded-lg sm:px-3 sm:text-[12px]"
+                      >
+                        <span>{L("去飞书机器人配置", "Open in Lark Bots")}</span>
+                        <ChevronRight size={13}/>
+                      </button>
+                    )}
+                  </div>
+                </SettingsCard>
+
+                {/* 基础 #5：消息记录留存与清理（折叠区） */}
+                <SettingsDisclosureSection
+                  groupId="avatar-runtime-advanced"
+                  fieldId="avatar-inbox-retention"
+                  icon={Database}
+                  title={L('消息记录保留与清理', 'Message Retention & Cleanup')}
+                  description={L('设置本地展示消息留存上限与清理提醒阈值；清理仅删展示记录，不会重复触发已处理消息。', 'Configure local message display retention limits and cleanup warning thresholds.')}
+                  open={retentionAdvOpen}
+                  onOpenChange={setRetentionAdvOpen}
+                  customizedCount={retentionAdvCustomized}
+                  summaryChips={[
+                    L(`当前 ${currentInboxCount} 条`, `Current ${currentInboxCount}`),
+                    L(`保留 ${formatRetentionSummary(savedInboxMaxItems)}`, `Keep ${formatRetentionSummary(savedInboxMaxItems)}`)
+                  ]}
+                >
+                  <div ref={retentionSectionRef} data-testid="lark-avatar-retention-section" className="space-y-3">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Database size={14} className="text-zinc-500"/>
-                      <h4 className="text-[13px] font-semibold text-zinc-900">{L("消息记录保留与清理", "Message Retention & Cleanup")}</h4>
                       <span className="rounded-full bg-zinc-200/70 px-2 py-0.5 text-[10px] text-zinc-600">{L(`当前 ${currentInboxCount} 条`, `Current ${currentInboxCount}`)}</span>
                       {savedCleanupWarnThreshold > 0 && currentInboxCount > savedCleanupWarnThreshold && (
                         <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">{L("已超提醒阈值", "Over threshold")}</span>
                       )}
                     </div>
-                    <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                    <div className="grid gap-4 sm:grid-cols-2">
                       <label className="flex flex-col">
                         <span className={field}>{L("记录保留上限（条，0 表示不限制）", "Retention Limit (0 = unlimited)")}</span>
                         <input
@@ -2250,7 +1806,7 @@ export function LarkAvatarPanel() {
                           onChange={event => setInboxMaxItemsInput(event.target.value)}
                         />
                         <div className="mt-2 flex flex-wrap gap-1.5">
-                          {([['60', L("默认 60", "Default 60")], ['200', L("200 条", "200")], ['500', L("500 条", "500")], ['0', L("不限制 (0)", "Unlimited (0)")]] as const).map(([val, label]) => (
+                          {([['60', L("60 条", "60")], ['200', L("200 条", "200")], ['500', L("500 条", "500")], ['0', L("不限制 (0)", "Unlimited (0)")]] as const).map(([val, label]) => (
                             <button
                               key={val}
                               type="button"
@@ -2263,7 +1819,7 @@ export function LarkAvatarPanel() {
                         </div>
                         {!parsedInboxMaxItems.ok
                           ? <p className="mt-1.5 text-[11px] leading-4 text-red-600">{parsedInboxMaxItems.error}</p>
-                          : <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{L("默认 60 条；设为 0 表示不限制。调小非零上限保存后会立即裁剪超出的最旧记录。", "Default 60; set to 0 for unlimited. Lowering trims oldest records on save.")}</p>}
+                          : <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{L("推荐 60 条；设为 0 表示不限制。调小非零上限保存后会立即裁剪超出的最旧记录。", "Recommended 60; set to 0 for unlimited. Lowering trims oldest records on save.")}</p>}
                       </label>
                       <label className="flex flex-col">
                         <span className={field}>{L("超过多少条时打开提醒清理", "Warn to Clean Up Above")}</span>
@@ -2281,7 +1837,7 @@ export function LarkAvatarPanel() {
                           onChange={event => setInboxCleanupWarnThresholdInput(event.target.value)}
                         />
                         <div className="mt-2 flex flex-wrap gap-1.5">
-                          {([['100', L("100 条", "100")], ['200', L("默认 200", "Default 200")], ['500', L("500 条", "500")], ['0', L("关闭提醒 (0)", "Off (0)")]] as const).map(([val, label]) => (
+                          {([['100', L("100 条", "100")], ['200', L("200 条", "200")], ['500', L("500 条", "500")], ['0', L("关闭提醒 (0)", "Off (0)")]] as const).map(([val, label]) => (
                             <button
                               key={val}
                               type="button"
@@ -2294,10 +1850,10 @@ export function LarkAvatarPanel() {
                         </div>
                         {!parsedCleanupThreshold.ok
                           ? <p className="mt-1.5 text-[11px] leading-4 text-red-600">{parsedCleanupThreshold.error}</p>
-                          : <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{L("默认 200 条；设为 0 关闭打开面板时的清理提醒。", "Default 200; set to 0 to disable cleanup warning.")}</p>}
+                          : <p className="mt-1.5 text-[11px] leading-4 text-zinc-400">{L("推荐 200 条；设为 0 关闭打开面板时的清理提醒。", "Recommended 200; set to 0 to disable cleanup warning.")}</p>}
                       </label>
                     </div>
-                    <div className="mt-3 rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5">
+                    <div className="rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5">
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                         <p className="text-[11.5px] font-medium text-zinc-700">
                           {L(`当前本地共 ${currentInboxCount} 条记录 · ${formatRetentionSummary(savedInboxMaxItems)}`, `Stored locally: ${currentInboxCount} messages · ${formatRetentionSummary(savedInboxMaxItems)}`)}
@@ -2331,20 +1887,335 @@ export function LarkAvatarPanel() {
                       </div>
                     </div>
                   </div>
+                </SettingsDisclosureSection>
+              </section>
+
+              {/* =================================================================
+                  区块 2：唤醒规则配置（动态可自由增删 Tab，无「通用 / 默认」继承层）
+                 ================================================================= */}
+              <section
+                className="space-y-3.5 pt-1"
+                data-settings-field="avatar-wake-commands"
+                data-testid="avatar-wake-rules-section"
+              >
+                <div className="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-[13px] font-semibold tracking-[-.01em] text-zinc-900">
+                        {L('唤醒规则配置', 'Wake Rules')}
+                      </h3>
+                      <SettingsStatusPill tone={enabledWakeCommands.length > 0 ? 'ok' : 'warn'} size="xs">
+                        {L(`${enabledWakeCommands.length} / ${wakeCommands.length} 条启用`, `${enabledWakeCommands.length} / ${wakeCommands.length} active`)}
+                      </SettingsStatusPill>
+                    </div>
+                    <p className="mt-0.5 text-[11.5px] leading-4 text-zinc-500">
+                      {L('自由新增、编辑或删除唤醒规则 Tab（如 /ai、@我、/ask、/code）；每条规则各自独立保存完整配置，最长前缀优先匹配。', 'Freely add, edit, or delete wake rule tabs (e.g. /ai, @Me, /ask, /code). Each tab holds its own concrete settings; longest prefix wins.')}
+                    </p>
+                  </div>
                 </div>
-              </SettingsDisclosureSection>
+
+                {/* 动态 Tab 栏 + 「+ 新增规则」入口 */}
+                <div
+                  data-testid="avatar-wake-command-tabs"
+                  className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-2 sm:p-2.5"
+                >
+                  <div
+                    role="tablist"
+                    aria-label={L('唤醒规则标签栏', 'Wake rule tabs')}
+                    className="flex flex-wrap items-center gap-1.5"
+                  >
+                    {wakeCommands.map(cmd => {
+                      const active = activeWakeCommand?.id === cmd.id;
+                      const tabLabel = formatWakeCommandTabLabel(cmd, locale);
+                      const isRuleDirty = baselineSnapshot !== null && baselineWakeMap[cmd.id] !== JSON.stringify(cmd);
+                      const hasError = Boolean(wakeValidation.errorsById[cmd.id]);
+                      return (
+                        <button
+                          key={cmd.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          data-testid={`wake-command-tab-${cmd.id}`}
+                          onClick={() => {
+                            setActiveWakeTabId(cmd.id);
+                            setCreateRuleOpen(false);
+                          }}
+                          className={`inline-flex min-h-[38px] max-w-full items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors sm:min-h-0 sm:h-8 ${
+                            active
+                              ? 'bg-white text-zinc-900 shadow-[0_1px_2px_rgba(24,24,27,.08)] ring-1 ring-zinc-200/90'
+                              : 'bg-transparent text-zinc-600 hover:bg-white/70 hover:text-zinc-900'
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${cmd.enabled ? 'bg-emerald-500' : 'bg-zinc-300'}`}
+                          />
+                          <span className={`max-w-[160px] truncate ${cmd.kind === 'prefix' && !cmd.label ? 'font-mono' : ''}`}>
+                            {tabLabel}
+                          </span>
+                          {cmd.kind === 'prefix' && cmd.label?.trim() && (
+                            <span className="hidden rounded bg-zinc-100 px-1 py-px font-mono text-[10px] text-zinc-500 sm:inline">
+                              {cmd.token.trim()}
+                            </span>
+                          )}
+                          {!cmd.enabled && (
+                            <span className="rounded-full bg-zinc-200/80 px-1.5 py-px text-[10px] font-medium text-zinc-500">
+                              {L('停用', 'Off')}
+                            </span>
+                          )}
+                          {hasError && (
+                            <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500"/>
+                          )}
+                          {!hasError && isRuleDirty && (
+                            <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"/>
+                          )}
+                        </button>
+                      );
+                    })}
+
+                    <button
+                      type="button"
+                      data-testid="wake-command-add-btn"
+                      disabled={wakeCommands.length >= MAX_WAKE_COMMANDS}
+                      onClick={() => {
+                        if (createRuleOpen) setCreateRuleOpen(false);
+                        else openCreateRulePanel('prefix');
+                      }}
+                      className={`ui-press inline-flex min-h-[38px] items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-0 sm:h-8 ${
+                        createRuleOpen
+                          ? 'border-zinc-900 bg-zinc-900 text-white'
+                          : 'border-dashed border-zinc-300 bg-white text-zinc-700 hover:border-zinc-400 hover:bg-zinc-50 hover:text-zinc-950'
+                      }`}
+                    >
+                      <Plus size={13}/>
+                      <span>{L('新增规则', 'Add Rule')}</span>
+                    </button>
+                  </div>
+
+                  {/* 内联新建规则面板（零原生 prompt） */}
+                  {createRuleOpen && (
+                    <div
+                      data-testid="wake-command-create-panel"
+                      className="mt-2.5 rounded-xl border border-zinc-200 bg-white p-3.5 shadow-[0_2px_10px_rgba(24,24,27,.05)]"
+                      onKeyDown={event => {
+                        if (event.key === 'Escape') {
+                          event.preventDefault();
+                          setCreateRuleOpen(false);
+                        } else if (event.key === 'Enter' && newRuleValidation.ok) {
+                          event.preventDefault();
+                          handleCreateRule();
+                        }
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <Terminal size={13} className="text-accent"/>
+                          <span className="text-[12.5px] font-semibold text-zinc-900">
+                            {L('新增唤醒规则', 'Add Wake Rule')}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label={L('关闭新建面板', 'Close add rule panel')}
+                          onClick={() => setCreateRuleOpen(false)}
+                          className="grid h-7 w-7 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+                        >
+                          <X size={13}/>
+                        </button>
+                      </div>
+
+                      <div className="mt-3 space-y-3">
+                        {/* 规则类型：无 @我 时可二选一，已有 @我 时提示上限 */}
+                        {!hasMentionRule ? (
+                          <div>
+                            <span className={field}>{L('触发类型', 'Trigger Type')}</span>
+                            <div className="mt-1.5 sm:max-w-sm">
+                              <SlidingSegmented<LarkAvatarWakeCommandKind>
+                                ariaLabel={L('新建唤醒规则类型', 'New wake rule type')}
+                                size="sm"
+                                className="w-full"
+                                itemClassName="px-2.5"
+                                value={newRuleKind}
+                                onChange={setNewRuleKind}
+                                options={[
+                                  { value: 'prefix', label: L('前缀指令（如 /ask）', 'Prefix (e.g. /ask)') },
+                                  { value: 'mention', label: L('@我（提及自己）', '@Me (Mention)') }
+                                ]}
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-zinc-400">
+                            {L('当前已配置「@我」规则（最多 1 条），以下将新增自定义前缀规则。', 'An "@Me" rule already exists (max 1); creating a new prefix rule below.')}
+                          </p>
+                        )}
+
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          {newRuleKind === 'prefix' && (
+                            <div>
+                              <label className="flex flex-col">
+                                <span className={field}>{L('触发前缀', 'Trigger Prefix')}</span>
+                                <input
+                                  data-testid="wake-command-new-token-input"
+                                  aria-invalid={!newRuleValidation.ok}
+                                  className={`${input} font-mono`}
+                                  value={newRuleToken}
+                                  maxLength={MAX_WAKE_PREFIX_LENGTH}
+                                  placeholder="/ask"
+                                  onChange={event => setNewRuleToken(event.target.value)}
+                                />
+                              </label>
+                              {unusedPrefixPresets.length > 0 && (
+                                <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                  <span className="text-[10.5px] text-zinc-400">{L('快捷：', 'Quick:')}</span>
+                                  {unusedPrefixPresets.map(preset => (
+                                    <button
+                                      key={preset}
+                                      type="button"
+                                      data-testid={`wake-new-preset-${preset.replace(/[^a-zA-Z0-9_-]/g, '')}`}
+                                      onClick={() => setNewRuleToken(preset)}
+                                      className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] transition-colors ${
+                                        newRuleToken.trim() === preset
+                                          ? 'bg-zinc-900 text-white'
+                                          : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 hover:text-zinc-900'
+                                      }`}
+                                    >
+                                      {preset}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                              {!newRuleValidation.ok && (
+                                <p className="mt-1 text-[11px] text-red-600">{newRuleValidation.error}</p>
+                              )}
+                            </div>
+                          )}
+
+                          <label className="flex flex-col">
+                            <span className={field}>{L('规则名称（可选）', 'Rule Name (Optional)')}</span>
+                            <input
+                              data-testid="wake-command-new-label-input"
+                              className={input}
+                              value={newRuleLabel}
+                              maxLength={MAX_WAKE_LABEL_LENGTH}
+                              placeholder={newRuleKind === 'mention' ? L('例如：轻问答', 'e.g. Quick Reply') : L('例如：代码评审', 'e.g. Code Review')}
+                              onChange={event => setNewRuleLabel(event.target.value)}
+                            />
+                          </label>
+                        </div>
+
+                        {activeWakeCommand && (
+                          <div>
+                            <span className={field}>{L('初始配置来源', 'Initial Configuration')}</span>
+                            <div className="mt-1.5 sm:max-w-md">
+                              <SlidingSegmented<'preset' | 'clone'>
+                                ariaLabel={L('初始配置来源', 'Initial configuration source')}
+                                size="sm"
+                                className="w-full"
+                                itemClassName="px-2.5"
+                                value={newRuleSource}
+                                onChange={setNewRuleSource}
+                                options={[
+                                  { value: 'preset', label: L('使用默认预设', 'Default Preset') },
+                                  {
+                                    value: 'clone',
+                                    label: L(
+                                      `复制「${formatWakeCommandTabLabel(activeWakeCommand, locale)}」`,
+                                      `Copy "${formatWakeCommandTabLabel(activeWakeCommand, locale)}"`
+                                    )
+                                  }
+                                ]}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-zinc-100 pt-2.5">
+                          <Button
+                            size="small"
+                            data-testid="wake-command-create-cancel-btn"
+                            onClick={() => setCreateRuleOpen(false)}
+                          >
+                            {L('取消', 'Cancel')}
+                          </Button>
+                          <Button
+                            size="small"
+                            type="primary"
+                            data-testid="wake-command-create-confirm-btn"
+                            disabled={!newRuleValidation.ok}
+                            onClick={handleCreateRule}
+                            className="!bg-zinc-900"
+                          >
+                            {L('创建规则', 'Create Rule')}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 当前激活的唤醒规则编辑器，或无规则空态 */}
+                {activeWakeCommand ? (
+                  <LarkAvatarWakeCommandEditor
+                    command={activeWakeCommand}
+                    onChange={handleUpdateWakeCommand}
+                    onDelete={() => handleDeleteWakeCommand(activeWakeCommand.id)}
+                    isLastRule={wakeCommands.length === 1}
+                    agents={agents.data}
+                    capabilities={capabilities.data}
+                    hasMainSession={hasMainSession}
+                    companionName={companion.name}
+                    accountName={status.data?.account?.name}
+                    onAdoptMain={triggerAdoptMain}
+                    tokenError={wakeValidation.errorsById[activeWakeCommand.id]}
+                    locale={locale}
+                  />
+                ) : (
+                  <div data-testid="wake-commands-empty-state">
+                    <SettingsEmptyOrErrorCard
+                      kind="empty"
+                      title={L('尚未配置任何唤醒规则', 'No wake rules configured')}
+                      description={L(
+                        '目前不会响应任何前缀或 @自己 触发；可随时添加自定义前缀规则（如 /ai、/ask）或 @我 规则。',
+                        'No prefix or @self messages will trigger the Avatar right now. Add a prefix rule (e.g. /ai, /ask) or an @Me rule anytime.'
+                      )}
+                      actionLabel={L('新增前缀规则', 'Add Prefix Rule')}
+                      onAction={() => openCreateRulePanel('prefix')}
+                      secondaryActionLabel={L('添加 @我 规则', 'Add @Me Rule')}
+                      onSecondaryAction={() => {
+                        const created = createWakeCommandRule({
+                          kind: 'mention',
+                          existingCommands: wakeCommands,
+                          fallbackAgentId: defaultAgentForNewRule,
+                          fallbackWorkspace: defaultWorkspaceForAgent(defaultAgentForNewRule)
+                        });
+                        setWakeCommands(prev => [...prev, created]);
+                        setActiveWakeTabId(created.id);
+                        setSavedNotice(undefined);
+                      }}
+                    />
+                  </div>
+                )}
+              </section>
 
               <SettingsCard variant="warning" padding="sm" className="flex items-start gap-2.5">
                 <CircleAlert size={15} className="mt-0.5 shrink-0 text-amber-600"/>
                 <div><h4 className="text-[12px] font-semibold text-amber-900">{L("使用风险", "Risk Notice")}</h4><p className="mt-0.5 text-[11px] leading-5 text-amber-800">{L("替身以你的飞书身份读取和发送消息，Agent 输出会直接发出。请只监听可信会话，并确认 Agent 的权限边界。", "AI Avatar reads and sends messages as you. Monitor trusted chats only and review Agent permissions.")}</p></div>
               </SettingsCard>
-              </>}
 
               <SettingsDirtyBar
                 dirty={dirty}
                 saving={saveConfig.isPending}
                 saveDisabled={Boolean(saveValidationError)}
                 disabledReason={saveValidationError}
+                disabledAction={
+                  !retentionInputError && firstInvalidWakeId && firstInvalidWakeId !== activeWakeCommand?.id
+                    ? {
+                        label: L('前往修正错误规则', 'Jump to invalid rule'),
+                        onClick: () => setActiveWakeTabId(firstInvalidWakeId)
+                      }
+                    : undefined
+                }
                 savedMessage={savedNotice}
                 errorMessage={saveConfig.error ? errorText(saveConfig.error) : undefined}
                 saveLabel={L("保存配置", "Save Settings")}

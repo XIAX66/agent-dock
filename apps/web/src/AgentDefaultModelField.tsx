@@ -27,12 +27,9 @@ export function AgentDefaultModelField({
   const L = useBi();
   const locale = useLocale();
   const trimmed = value.trim();
-  const defaultLabel = availability.runtimeDefaultModel
-    ? L(
-        `跟随运行时默认（${availability.runtimeDefaultModel}）`,
-        `Follow runtime default (${availability.runtimeDefaultModel})`
-      )
-    : L('跟随运行时默认', 'Follow runtime default');
+  const emptyPlaceholder = availability.runtimeDefaultModel
+    ? availability.runtimeDefaultModel
+    : L('选择模型或输入自定义 ID', 'Select model or enter custom ID');
 
   return (
     <div
@@ -85,14 +82,13 @@ export function AgentDefaultModelField({
       <ModelSelect
         models={availability.availableModels}
         defaultModel={availability.runtimeDefaultModel}
-        defaultLabel={defaultLabel}
         value={value}
         onChange={onChange}
         size="sm"
         popupWidth={false}
         showMeta
         locale={locale}
-        placeholder={defaultLabel}
+        placeholder={emptyPlaceholder}
         inputPlaceholder={L(
           '输入默认模型 ID，留空则跟随运行时默认',
           'Enter default model ID, or leave blank for runtime default'

@@ -33,7 +33,8 @@ import { AutoComplete, Button, Checkbox, DatePicker, Input, InputNumber, Select,
 import dayjs from 'dayjs';
 import { sanitizeAgentTitle } from '@agent-dock/agent-dock-shared';
 import { api, type Agent, type Schedule, type ScheduleRun, type Session, type UpdateScheduleInput } from './api';
-import { withSavedOption } from './lark-config-form';
+import { CompactSelect } from './CompactSelect';
+import { buildConcreteModelSelectState, buildConcreteReasoningEffortState } from './ModelSelect';
 import { resolveEffectiveReasoningEffort } from './last-used-prefs';
 import { agentModelsQueryKey, loadAgentModels, readCachedAgentModels } from './model-cache';
 import {
@@ -92,7 +93,7 @@ import {
   type ScheduleFilterTab,
   type ScheduleFormState
 } from './schedule-view';
-import { bi, useBi } from './i18n';
+import { bi, useBi, useLocale } from './i18n';
 import { blurActiveEditableElement, shouldAutoFocusPanelInput, useIsTouchOrMobile } from './mobile-ui';
 import { SettingsDisclosureSection } from './settings/SettingsPrimitives';
 import { useSettingsDeepLink, useSettingsDirtyGuard } from './settings/settings-context';
@@ -955,6 +956,7 @@ function ScheduleForm({
   onCancel(): void;
 }) {
   const L = useBi();
+  const locale = useLocale();
   const isTouchOrMobile = useIsTouchOrMobile();
   const qc = useQueryClient();
   const candidates = useMemo(() => bindableSessions(sessions), [sessions]);
@@ -1096,29 +1098,28 @@ function ScheduleForm({
     value: agent.id,
     label: <span className="flex items-center gap-2"><AgentIcon agentId={agent.id} agentName={agent.name} size={15}/>{agent.name}</span>
   }));
-  const modelOptions = [
-    {
-      value: '',
-      label: models.data?.defaultModel
-        ? L(`Agent 默认（${models.data.defaultModel}）`, `Agent Default (${models.data.defaultModel})`)
-        : L('Agent 默认', 'Agent Default')
-    },
-    ...(models.data?.models ?? []).map(item => ({ value: item.id, label: item.name }))
-  ];
+  const modelSelectState = useMemo(
+    () => buildConcreteModelSelectState({
+      models: models.data?.models ?? [],
+      defaultModel: models.data?.defaultModel,
+      value: form.model,
+      showMeta: true,
+      includeCustomEntry: false,
+      locale
+    }),
+    [models.data?.models, models.data?.defaultModel, form.model, locale]
+  );
   const availableEfforts = models.data?.reasoningEfforts ?? [];
-  const showReasoningEffort = availableEfforts.length > 0 || Boolean(effectiveReasoningEffort);
-  const defaultEffortLabel = models.data?.defaultReasoningEffort
-    ? (availableEfforts.find(item => item.id === models.data?.defaultReasoningEffort)?.name ?? models.data.defaultReasoningEffort)
-    : undefined;
-  const reasoningEffortOptions = [
-    {
-      value: '',
-      label: defaultEffortLabel
-        ? L(`Agent 默认（${defaultEffortLabel}）`, `Agent Default (${defaultEffortLabel})`)
-        : L('Agent 默认', 'Agent Default')
-    },
-    ...withSavedOption(availableEfforts, effectiveReasoningEffort).map(item => ({ value: item.id, label: item.name }))
-  ];
+  const reasoningSelectState = useMemo(
+    () => buildConcreteReasoningEffortState({
+      efforts: availableEfforts,
+      defaultEffort: models.data?.defaultReasoningEffort,
+      value: effectiveReasoningEffort,
+      locale
+    }),
+    [availableEfforts, models.data?.defaultReasoningEffort, effectiveReasoningEffort, locale]
+  );
+  const showReasoningEffort = reasoningSelectState.options.length > 0;
   const workspaceOptions = workspaces.map(path => ({
     value: path,
     label: (
@@ -1414,25 +1415,24 @@ function ScheduleForm({
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div className="flex flex-col gap-1">
                   <span className={sub}>{L('模型', 'Model')}</span>
-                  <Select
-                    value={form.model}
-                    showSearch={!isTouchOrMobile}
-                    optionFilterProp="label"
-                    loading={models.isFetching}
-                    options={modelOptions}
-                    onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
-                    onChange={model => update({ model })}
+                  <CompactSelect
+                    size="sm"
+                    value={modelSelectState.displayValue}
+                    options={modelSelectState.options}
+                    placeholder={models.isFetching ? L('正在读取模型…', 'Loading models…') : L('选择模型', 'Select model')}
+                    disabledText={models.isFetching ? L('正在读取模型…', 'Loading models…') : L('当前 Agent 未提供模型列表', 'No models reported by Agent')}
+                    onChange={model => update({ model, reasoningEffort: '' })}
                   />
                 </div>
                 {showReasoningEffort && (
                   <div className="flex flex-col gap-1">
                     <span className={sub}>{L('思考深度', 'Reasoning Effort')}</span>
-                    <Select
-                      aria-label={L('思考深度', 'Reasoning Effort')}
-                      value={effectiveReasoningEffort}
-                      loading={models.isFetching}
-                      options={reasoningEffortOptions}
-                      onDropdownVisibleChange={open => { if (open && isTouchOrMobile) blurActiveEditableElement(); }}
+                    <CompactSelect
+                      size="sm"
+                      value={reasoningSelectState.displayValue}
+                      options={reasoningSelectState.options}
+                      placeholder={L('选择思考深度', 'Select reasoning effort')}
+                      disabledText={L('暂无可选深度', 'No reasoning options')}
                       onChange={reasoningEffort => update({ reasoningEffort })}
                     />
                   </div>

@@ -113,15 +113,17 @@ import {
   DEFAULT_WAKE_TRIGGER_PREFIX,
   buildAvatarSessionSourceId,
   cloneWakeCommand,
-  defaultWakeCommands,
+  defaultMaterializedWakeCommands,
   extractPrimaryTriggerPrefix,
   formatWakeCommandDisplay,
   matchWakeCommand,
   normalizeTriggerPrefix,
   normalizeWakeCommandsForRead,
   parseWakeCommandsForSave,
+  propagateLegacyFlatPatchToWakeCommands,
   resolveEffectiveWakeConfig,
-  syncPrimaryPrefixToken
+  syncPrimaryPrefixToken,
+  type LarkAvatarWakeBaseDefaults
 } from './wake-commands.js';
 
 type Fetch = typeof globalThis.fetch;
@@ -990,6 +992,15 @@ export class LarkAvatarService {
     return this.store.getState();
   }
 
+  private readWakeCommands(config: LarkAvatarConfig): LarkAvatarWakeCommand[] {
+    const version = typeof config.wakeCommandsVersion === 'number' ? config.wakeCommandsVersion : 0;
+    return normalizeWakeCommandsForRead(config.wakeCommands, {
+      fallbackTriggerPrefix: config.triggerPrefix,
+      schemaVersion: version,
+      ...(version < WAKE_COMMANDS_SCHEMA_VERSION ? { materializeFrom: config } : {})
+    });
+  }
+
   publicState(state = this.store.getState()): PublicLarkAvatarState | undefined {
     if (!state) return undefined;
     const reactionTriggerEmojis = resolveLarkReactionTriggerEmojis(state.config);
@@ -998,9 +1009,8 @@ export class LarkAvatarService {
     const hasLiveClient = this.isClientAlive(this.client);
     const connectionState = this.resolveConnectionState(configured, state.state, hasLiveClient);
     const effectiveState = this.resolveEffectiveState(configured, listening, state.state, connectionState);
-    const wakeCommands = normalizeWakeCommandsForRead(state.config.wakeCommands, state.config.triggerPrefix)
-      .map(cloneWakeCommand);
-    const triggerPrefix = extractPrimaryTriggerPrefix(wakeCommands, state.config.triggerPrefix);
+    const wakeCommands = this.readWakeCommands(state.config).map(cloneWakeCommand);
+    const triggerPrefix = extractPrimaryTriggerPrefix(wakeCommands, '');
     return {
       id: state.id,
       config: {
@@ -1921,25 +1931,10 @@ export class LarkAvatarService {
       }
       return resolveLarkReactionTriggerEmojis(current?.config);
     })();
-    const existingWakeCommands = normalizeWakeCommandsForRead(
-      current?.config.wakeCommands,
-      current?.config.triggerPrefix
-    );
     const normalizedFlatTriggerPrefix = normalizeTriggerPrefix(
       input.triggerPrefix ?? current?.config.triggerPrefix
     );
-    const resolvedWakeCommands = input.wakeCommands !== undefined
-      ? parseWakeCommandsForSave(input.wakeCommands, existingWakeCommands, normalizedFlatTriggerPrefix)
-      : input.triggerPrefix !== undefined
-        ? syncPrimaryPrefixToken(existingWakeCommands, normalizedFlatTriggerPrefix)
-        : existingWakeCommands;
-    const resolvedTriggerPrefix = extractPrimaryTriggerPrefix(
-      resolvedWakeCommands,
-      normalizedFlatTriggerPrefix
-    );
-    const config: LarkAvatarConfig = {
-      region: requestedRegion,
-      triggerPrefix: resolvedTriggerPrefix,
+    const nextBaseDefaults: LarkAvatarWakeBaseDefaults = {
       contextMessages: normalizeContextMessages(input.contextMessages ?? current?.config.contextMessages),
       contextScope: normalizeContextScope(input.contextScope ?? current?.config.contextScope),
       replyInTopic: typeof input.replyInTopic === 'boolean' ? input.replyInTopic : current?.config.replyInTopic ?? true,
@@ -1952,15 +1947,53 @@ export class LarkAvatarService {
         }
         return mode;
       })(),
-      emojiReactions: typeof input.emojiReactions === 'boolean'
-        ? input.emojiReactions
-        : current?.config.emojiReactions ?? false,
       messageRoute: (() => {
         if (input.messageRoute === undefined) return current?.config.messageRoute ?? 'avatar';
         const route = normalizeMessageRoute(input.messageRoute);
         if (!route) throw new RuntimeError('INVALID_MESSAGE_ROUTE', '消息路由只能是 avatar 或 main', 400);
         return route;
       })(),
+      replySignature: typeof input.replySignature === 'string'
+        ? input.replySignature.trim()
+        : current?.config.replySignature ?? '',
+      agentTimeoutSeconds: normalizeAgentTimeout(input.agentTimeoutSeconds ?? current?.config.agentTimeoutSeconds),
+      agentId: normalizeOptionalText(input.agentId) || normalizeOptionalText(current?.config.agentId) || this.agentId,
+      model: normalizeOptionalText(input.model ?? current?.config.model),
+      reasoningEffort: normalizeOptionalText(input.reasoningEffort ?? current?.config.reasoningEffort),
+      workspace: normalizeOptionalText(input.workspace ?? current?.config.workspace)
+    };
+    const resolvedWakeCommands = (() => {
+      if (input.wakeCommands !== undefined) {
+        return parseWakeCommandsForSave(input.wakeCommands);
+      }
+      if (!current) {
+        return defaultMaterializedWakeCommands(nextBaseDefaults, normalizedFlatTriggerPrefix, {
+          agentId: this.agentId,
+          workspace: this.workspace
+        });
+      }
+      const existing = this.readWakeCommands(current.config);
+      const tokenSynced = input.triggerPrefix !== undefined
+        ? syncPrimaryPrefixToken(existing, normalizedFlatTriggerPrefix)
+        : existing;
+      return propagateLegacyFlatPatchToWakeCommands(tokenSynced, current.config, nextBaseDefaults, input);
+    })();
+    const resolvedTriggerPrefix = extractPrimaryTriggerPrefix(
+      resolvedWakeCommands,
+      input.wakeCommands !== undefined ? '' : normalizedFlatTriggerPrefix
+    );
+    const config: LarkAvatarConfig = {
+      region: requestedRegion,
+      triggerPrefix: resolvedTriggerPrefix,
+      contextMessages: nextBaseDefaults.contextMessages,
+      contextScope: nextBaseDefaults.contextScope,
+      replyInTopic: nextBaseDefaults.replyInTopic,
+      replyMode: nextBaseDefaults.replyMode,
+      replyForwardMode: nextBaseDefaults.replyForwardMode,
+      emojiReactions: typeof input.emojiReactions === 'boolean'
+        ? input.emojiReactions
+        : current?.config.emojiReactions ?? false,
+      messageRoute: nextBaseDefaults.messageRoute,
       reactionTriggerEnabled: typeof input.reactionTriggerEnabled === 'boolean'
         ? input.reactionTriggerEnabled
         : current?.config.reactionTriggerEnabled ?? false,
@@ -2036,10 +2069,8 @@ export class LarkAvatarService {
         }
         return input.reactionReplyMode;
       })(),
-      replySignature: typeof input.replySignature === 'string'
-        ? input.replySignature.trim()
-        : current?.config.replySignature ?? '',
-      agentTimeoutSeconds: normalizeAgentTimeout(input.agentTimeoutSeconds ?? current?.config.agentTimeoutSeconds),
+      replySignature: nextBaseDefaults.replySignature,
+      agentTimeoutSeconds: nextBaseDefaults.agentTimeoutSeconds,
       listening: typeof input.listening === 'boolean' ? input.listening : current?.config.listening ?? true,
       listenChats: unique(input.listenChats ?? current?.config.listenChats),
       inboxMaxItems: parseInboxRetentionCount(
@@ -2057,10 +2088,10 @@ export class LarkAvatarService {
         '0 表示关闭提醒'
       ),
       allowedSenders: unique(input.allowedSenders ?? current?.config.allowedSenders),
-      agentId: normalizeOptionalText(input.agentId) || normalizeOptionalText(current?.config.agentId) || this.agentId,
-      model: normalizeOptionalText(input.model ?? current?.config.model),
-      reasoningEffort: normalizeOptionalText(input.reasoningEffort ?? current?.config.reasoningEffort),
-      workspace: normalizeOptionalText(input.workspace ?? current?.config.workspace),
+      agentId: nextBaseDefaults.agentId,
+      model: nextBaseDefaults.model,
+      reasoningEffort: nextBaseDefaults.reasoningEffort,
+      workspace: nextBaseDefaults.workspace,
       wakeCommandsVersion: WAKE_COMMANDS_SCHEMA_VERSION,
       wakeCommands: resolvedWakeCommands
     };
@@ -2312,16 +2343,25 @@ export class LarkAvatarService {
   }
 
   private defaultConfig(region: LarkRegionName): LarkAvatarConfig {
-    return {
-      region,
-      triggerPrefix: DEFAULT_WAKE_TRIGGER_PREFIX,
+    const baseDefaults: LarkAvatarWakeBaseDefaults = {
       contextMessages: defaultContextMessages,
       contextScope: 'anchor',
       replyInTopic: true,
       replyMode: 'direct',
       replyForwardMode: DEFAULT_REPLY_FORWARD_MODE,
-      emojiReactions: false,
       messageRoute: 'avatar',
+      replySignature: '',
+      agentTimeoutSeconds: 7_200,
+      agentId: this.agentId,
+      model: '',
+      reasoningEffort: '',
+      workspace: ''
+    };
+    return {
+      region,
+      triggerPrefix: DEFAULT_WAKE_TRIGGER_PREFIX,
+      ...baseDefaults,
+      emojiReactions: false,
       reactionTriggerEnabled: false,
       reactionTriggerEmoji: '',
       reactionTriggerEmojis: [],
@@ -2334,19 +2374,16 @@ export class LarkAvatarService {
       reactionSessionScope: 'chat',
       reactionReplyEnabled: false,
       reactionReplyMode: 'reply',
-      replySignature: '',
-      agentTimeoutSeconds: 7_200,
       listening: true,
       listenChats: [],
       inboxMaxItems: DEFAULT_INBOX_MAX_ITEMS,
       inboxCleanupWarnThreshold: DEFAULT_INBOX_CLEANUP_WARN_THRESHOLD,
       allowedSenders: [],
-      agentId: this.agentId,
-      model: '',
-      reasoningEffort: '',
-      workspace: '',
       wakeCommandsVersion: WAKE_COMMANDS_SCHEMA_VERSION,
-      wakeCommands: defaultWakeCommands(DEFAULT_WAKE_TRIGGER_PREFIX)
+      wakeCommands: defaultMaterializedWakeCommands(baseDefaults, DEFAULT_WAKE_TRIGGER_PREFIX, {
+        agentId: this.agentId,
+        workspace: this.workspace
+      })
     };
   }
 
@@ -2709,7 +2746,7 @@ export class LarkAvatarService {
     if (state.config.listenChats.length && !state.config.listenChats.includes(message.chatId)) return false;
 
     const names = await this.lookupNames(message.chatId, message.fromId);
-    const wakeCommands = normalizeWakeCommandsForRead(state.config.wakeCommands, state.config.triggerPrefix);
+    const wakeCommands = this.readWakeCommands(state.config);
     const matchedWake = isSelf
       ? matchWakeCommand(message, wakeCommands, credentials.userId, names.chatter?.name)
       : undefined;
@@ -2955,7 +2992,7 @@ export class LarkAvatarService {
       if (config) {
         const wakeCommandId = typeof item.payload.wakeCommandId === 'string' ? item.payload.wakeCommandId : '';
         const matchedCmd = wakeCommandId
-          ? normalizeWakeCommandsForRead(config.wakeCommands, config.triggerPrefix).find(cmd => cmd.id === wakeCommandId)
+          ? this.readWakeCommands(config).find(cmd => cmd.id === wakeCommandId)
           : undefined;
         const effective = resolveEffectiveWakeConfig(config, matchedCmd, {
           agentId: this.agentId,

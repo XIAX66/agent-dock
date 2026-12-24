@@ -24,7 +24,8 @@ import {
 import { api, type Agent, type Session } from './api';
 import { AgentIcon } from './AgentIcon';
 import { CustomSelect } from './CustomSelect';
-import { useBi } from './i18n';
+import { buildConcreteModelSelectState, buildConcreteReasoningEffortState } from './ModelSelect';
+import { useBi, useLocale } from './i18n';
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
@@ -65,6 +66,7 @@ export function ProjectSummaryBoard({
   onOpenLlmSettings?: () => void;
 }) {
   const L = useBi();
+  const locale = useLocale();
   const qc = useQueryClient();
 
   const boardQuery = useQuery({
@@ -157,6 +159,20 @@ export function ProjectSummaryBoard({
   });
   const availableModels = summaryAgentModelsQuery.data?.models ?? [];
   const availableEfforts = summaryAgentModelsQuery.data?.reasoningEfforts ?? [];
+  const summaryModelState = buildConcreteModelSelectState({
+    models: availableModels,
+    defaultModel: summaryAgentModelsQuery.data?.defaultModel,
+    value: summaryModelDraft,
+    showMeta: true,
+    includeCustomEntry: false,
+    locale
+  });
+  const summaryEffortState = buildConcreteReasoningEffortState({
+    efforts: availableEfforts,
+    defaultEffort: summaryAgentModelsQuery.data?.defaultReasoningEffort,
+    value: summaryEffortDraft,
+    locale
+  });
 
   const projectSessions = sessions
     .filter(session => session.cwd === cwd && !session.archivedAt)
@@ -491,22 +507,21 @@ export function ProjectSummaryBoard({
                       <span className="mb-1 block text-[11px] font-medium text-zinc-600">{L('总结模型', 'Summary Model')}</span>
                       <CustomSelect
                         ariaLabel={L('总结模型', 'Summary Model')}
-                        searchable={availableModels.length > 6}
-                        value={summaryModelDraft}
-                        disabled={!summaryAgentDraft || availableModels.length === 0}
+                        searchable={summaryModelState.options.length > 6}
+                        value={summaryModelState.displayValue}
+                        disabled={!summaryAgentDraft || summaryModelState.options.length === 0}
+                        placeholder={L('选择模型', 'Select model')}
                         onChange={val => {
                           setSummaryModelDraft(val);
                           setSummaryEffortDraft('');
                         }}
-                        options={[
-                          { value: '', label: L('使用该 Agent 默认模型', 'Agent default model') },
-                          ...availableModels.map(model => ({
-                            value: model.id,
-                            label: model.name || model.id,
-                            sublabel: model.name && model.name !== model.id ? model.id : undefined,
-                            keywords: model.id
-                          }))
-                        ]}
+                        options={summaryModelState.options.map(opt => ({
+                          value: opt.value,
+                          label: opt.label,
+                          badge: opt.badge,
+                          sublabel: opt.meta,
+                          keywords: opt.value
+                        }))}
                         className="h-9 w-full text-[12px] text-zinc-800"
                       />
                     </div>
@@ -514,13 +529,15 @@ export function ProjectSummaryBoard({
                       <span className="mb-1 block text-[11px] font-medium text-zinc-600">{L('思考强度 / 档位', 'Reasoning Effort')}</span>
                       <CustomSelect
                         ariaLabel={L('思考强度 / 档位', 'Reasoning Effort')}
-                        value={summaryEffortDraft}
-                        disabled={!summaryAgentDraft || availableEfforts.length === 0}
+                        value={summaryEffortState.displayValue}
+                        disabled={!summaryAgentDraft || summaryEffortState.options.length === 0}
+                        placeholder={L('选择思考强度', 'Select effort')}
                         onChange={setSummaryEffortDraft}
-                        options={[
-                          { value: '', label: L('默认档位', 'Default effort') },
-                          ...availableEfforts.map(effort => ({ value: effort.id, label: effort.name || effort.id }))
-                        ]}
+                        options={summaryEffortState.options.map(opt => ({
+                          value: opt.value,
+                          label: opt.label,
+                          badge: opt.badge
+                        }))}
                         className="h-9 w-full text-[12px] text-zinc-800"
                       />
                     </div>

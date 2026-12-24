@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { agentModelsQueryKey, clearCachedAgentModels, readCachedAgentModels, readInitialAgentModels, readInitialAgentModelsEntry, readMemoryAgentModels, writeCachedAgentModels, reconcileAgentModels } from './model-cache';
+import { agentModelsQueryKey, clearCachedAgentModels, normalizeProbedAgentModelsDefault, readCachedAgentModels, readInitialAgentModels, readInitialAgentModelsEntry, readMemoryAgentModels, writeCachedAgentModels, reconcileAgentModels } from './model-cache';
 
 const memoryStorage = () => {
   const values = new Map<string, string>();
@@ -140,6 +140,35 @@ describe('agent model cache', () => {
     });
     expect(readMemoryAgentModels(mockQc, 'antigravity', 'gemini-4-carbon', 'prod-ssh', 'acpx')).toBeUndefined();
     expect(otherModelKey[3]).toBe('node:node_sg');
+  });
+  it('preserves base defaultModel instead of letting a probed non-default model hijack the default badge', () => {
+    const storage = memoryStorage();
+    const baseCatalog = {
+      models: [
+        { id: 'default', name: 'Default (recommended)' },
+        { id: 'sonnet', name: 'Sonnet 5.5' },
+        { id: 'opus', name: 'Opus 5.5' }
+      ],
+      defaultModel: 'default',
+      reasoningEfforts: [{ id: 'high', name: 'High' }],
+      defaultReasoningEffort: 'high',
+      source: 'acp' as const
+    };
+    const probedSonnet = {
+      ...baseCatalog,
+      defaultModel: 'sonnet'
+    };
+
+    writeCachedAgentModels('claude', undefined, baseCatalog, storage, 1_000);
+    writeCachedAgentModels('claude', 'sonnet', probedSonnet, storage, 2_000);
+
+    expect(readCachedAgentModels('claude', 'sonnet', storage, 3_000)?.defaultModel).toBe('default');
+    expect(readCachedAgentModels('claude', undefined, storage, 3_000)?.defaultModel).toBe('default');
+
+    // 无基础缓存且 ACP 仅回显了本次探测参数时，去掉该回显的 defaultModel，避免错误标记「默认」角标。
+    expect(normalizeProbedAgentModelsDefault(probedSonnet, 'sonnet', undefined).defaultModel).toBeUndefined();
+    expect(normalizeProbedAgentModelsDefault(probedSonnet, 'sonnet', baseCatalog).defaultModel).toBe('default');
+    expect(normalizeProbedAgentModelsDefault(baseCatalog, undefined, undefined).defaultModel).toBe('default');
   });
 });
 

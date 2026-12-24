@@ -3519,5 +3519,45 @@ describe('Lark avatar service', () => {
       expect(runtime.dispatched).toHaveLength(1); // Not dispatched as a normal LLM turn!
       expect(fake.sent[1]?.text).toContain('—— AI');
     });
+
+    it('stops triggering deleted built-in /ai and @self while dispatching only user custom rules (#171)', async () => {
+      const fake = fakeClient();
+      const runtime = fakeRuntime();
+      const service = createService({ client: fake.client, runtime: runtime.runtime });
+      await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+
+      await service.saveConfig({
+        wakeCommands: [
+          {
+            id: 'prefix-ask',
+            kind: 'prefix',
+            token: '/ask',
+            label: '快捷问答',
+            enabled: true,
+            agentId: 'claude',
+            model: 'claude-haiku-4-5',
+            contextMessages: 5,
+            messageRoute: 'avatar',
+            sessionScope: 'thread',
+            replyMode: 'quote',
+            replyForwardMode: 'final_only',
+            replySignature: '—— ASK'
+          }
+        ]
+      });
+
+      // Deleted /ai and @self do NOT trigger
+      await fake.emit(message({ messageId: 'om_del_ai', fromId: '42', chatId: 'oc_group', chatType: 2, content: '/ai 不应触发' }));
+      await fake.emit(message({ messageId: 'om_del_at', fromId: '42', chatId: 'oc_group', chatType: 2, atMe: true, atUserIds: ['42'], content: '@我 不应触发' }));
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(fake.sent).toHaveLength(0);
+
+      // Custom /ask triggers with its own concrete settings
+      await fake.emit(message({ messageId: 'om_ask_1', fromId: '42', chatId: 'oc_group', chatType: 2, content: '/ask 今天发布什么' }));
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+      expect(runtime.started[0]).toMatchObject({ agentId: 'claude', model: 'claude-haiku-4-5' });
+      expect(runtime.dispatched[0]?.origin).toBe('lark-avatar:prefix-ask');
+      expect(fake.sent[0]?.text).toContain('—— ASK');
+    });
   });
 });
