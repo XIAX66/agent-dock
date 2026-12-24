@@ -1,5 +1,5 @@
 import type { Session } from './api';
-import type { SessionAgentGroup, SessionSearchHit, TimeGroupKey, TimeSessionGroup, WorkspaceGroup } from './session-groups';
+import { resolveWorkspaceGroupKey, type SessionAgentGroup, type SessionSearchHit, type TimeGroupKey, type TimeSessionGroup, type WorkspaceGroup } from './session-groups';
 import type { SidebarListSectionKey } from './session-list-sections';
 import type { VirtualItemLike } from './virtual-list-engine';
 
@@ -47,6 +47,7 @@ export interface DesktopFlatSessionVirtualRow extends VirtualItemLike {
 }
 
 export type DesktopProjectWorkspaceItem = WorkspaceGroup & {
+  key?: string;
   pinnedAt?: string | null;
   missing?: boolean;
 };
@@ -55,17 +56,21 @@ export type DesktopProjectVirtualRow =
   | (VirtualItemLike & {
       readonly kind: 'workspace-header';
       readonly workspace: DesktopProjectWorkspaceItem;
+      readonly workspaceKey: string;
       readonly collapsed: boolean;
       readonly totalSessionCount: number;
       readonly busyCount: number;
     })
   | (VirtualItemLike & {
       readonly kind: 'workspace-empty';
+      readonly workspaceKey: string;
       readonly cwd: string;
+      readonly nodeOffline?: boolean;
     })
   | (VirtualItemLike & {
       readonly kind: 'agent-header';
       readonly workspace: DesktopProjectWorkspaceItem;
+      readonly workspaceKey: string;
       readonly group: SessionAgentGroup;
       readonly groupKey: string;
       readonly collapsed: boolean;
@@ -73,6 +78,7 @@ export type DesktopProjectVirtualRow =
   | (VirtualItemLike & {
       readonly kind: 'project-session';
       readonly workspace: DesktopProjectWorkspaceItem;
+      readonly workspaceKey: string;
       readonly group: SessionAgentGroup;
       readonly groupKey: string;
       readonly session: Session;
@@ -142,7 +148,8 @@ export function buildDesktopProjectRows(input: {
 }): DesktopProjectVirtualRow[] {
   const rows: DesktopProjectVirtualRow[] = [];
   for (const workspace of input.workspaces) {
-    const collapsed = input.collapsedWorkspaces.has(workspace.cwd);
+    const workspaceKey = resolveWorkspaceGroupKey(workspace);
+    const collapsed = input.collapsedWorkspaces.has(workspaceKey);
     let totalSessionCount = 0;
     let busyCount = 0;
     for (const group of workspace.agents) {
@@ -153,8 +160,9 @@ export function buildDesktopProjectRows(input: {
     }
     rows.push({
       kind: 'workspace-header',
-      key: `ws:${workspace.cwd}`,
+      key: `ws:${workspaceKey}`,
       workspace,
+      workspaceKey,
       collapsed,
       totalSessionCount,
       busyCount,
@@ -165,20 +173,23 @@ export function buildDesktopProjectRows(input: {
     if (workspace.agents.length === 0) {
       rows.push({
         kind: 'workspace-empty',
-        key: `ws-empty:${workspace.cwd}`,
+        key: `ws-empty:${workspaceKey}`,
+        workspaceKey,
         cwd: workspace.cwd,
+        ...(workspace.nodeOffline ? { nodeOffline: true } : {}),
         height: DESKTOP_WORKSPACE_EMPTY_HEIGHT
       });
       continue;
     }
 
     for (const group of workspace.agents) {
-      const groupKey = `${workspace.cwd}\0${group.agentId}`;
+      const groupKey = `${workspaceKey}\0${group.agentId}`;
       const agentCollapsed = input.collapsedAgentGroups.has(groupKey);
       rows.push({
         kind: 'agent-header',
         key: `ag:${groupKey}`,
         workspace,
+        workspaceKey,
         group,
         groupKey,
         collapsed: agentCollapsed,
@@ -191,6 +202,7 @@ export function buildDesktopProjectRows(input: {
           kind: 'project-session',
           key: desktopProjectSessionVirtualKey(session.id),
           workspace,
+          workspaceKey,
           group,
           groupKey,
           session,
@@ -204,6 +216,7 @@ export function buildDesktopProjectRows(input: {
               kind: 'project-session',
               key: desktopProjectSessionVirtualKey(child.id),
               workspace,
+              workspaceKey,
               group,
               groupKey,
               session: child,
@@ -222,7 +235,15 @@ export type MobileSessionVirtualRow =
   | (VirtualItemLike & { readonly kind: 'kitten-card' })
   | (VirtualItemLike & { readonly kind: 'pinned-header' })
   | (VirtualItemLike & { readonly kind: 'time-header'; readonly groupKey: TimeGroupKey; readonly label: string })
-  | (VirtualItemLike & { readonly kind: 'workspace-header'; readonly cwd: string; readonly label: string })
+  | (VirtualItemLike & {
+      readonly kind: 'workspace-header';
+      readonly workspaceKey: string;
+      readonly cwd: string;
+      readonly label: string;
+      readonly nodeId?: string;
+      readonly nodeName?: string;
+      readonly nodeOffline?: boolean;
+    })
   | (VirtualItemLike & {
       readonly kind: 'session';
       readonly session: Session;
@@ -322,11 +343,16 @@ export function buildMobileProjectRows(input: {
   }
 
   for (const workspace of input.projectGroups) {
+    const workspaceKey = resolveWorkspaceGroupKey(workspace);
     rows.push({
       kind: 'workspace-header',
-      key: `mobile:ws:${workspace.cwd}`,
+      key: `mobile:ws:${workspaceKey}`,
+      workspaceKey,
       cwd: workspace.cwd,
       label: workspace.label,
+      ...(workspace.nodeId ? { nodeId: workspace.nodeId } : {}),
+      ...(workspace.nodeName ? { nodeName: workspace.nodeName } : {}),
+      ...(workspace.nodeOffline ? { nodeOffline: true } : {}),
       height: MOBILE_WORKSPACE_HEADER_HEIGHT
     });
     for (const group of workspace.agents) {

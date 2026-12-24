@@ -5,7 +5,7 @@ import { isStewardSession } from '@agent-dock/agent-dock-shared';
 import type { Agent, LarkBotConfig, NodeDescriptor, Session } from '../api';
 import { useBi, useLocale } from '../i18n';
 import { AgentIcon } from '../AgentIcon';
-import { filterSessionsByNode, hasRemoteNodes, isRemoteNodeId } from '../nodes/node-routing';
+import { filterSessionsByNode, hasRemoteNodes, isRemoteNodeId, LOCAL_NODE_ID } from '../nodes/node-routing';
 import { groupSessions, groupSessionsByTime, relativeTimeLabel, searchSessions, sessionActivityTime, sessionLabel } from '../session-groups';
 import {
   partitionTimeViewSections,
@@ -468,13 +468,36 @@ export const MobileSessionsPage = memo(function MobileSessionsPage({
             {row.label}
           </div>
         );
-      case 'workspace-header':
+      case 'workspace-header': {
+        const isRemoteWorkspace = isRemoteNodeId(row.nodeId);
+        const displayNodeName = isRemoteWorkspace
+          ? (nodes?.find(node => node.id === row.nodeId)?.name ?? row.nodeName ?? row.nodeId)
+          : undefined;
         return (
           <div className="flex h-full items-end gap-1.5 px-4 pb-1 text-[13px] font-medium text-zinc-500">
             <Folder size={13} className="shrink-0 text-zinc-400"/>
-            <span className="truncate">{row.label}</span>
+            <span className="min-w-0 truncate">{row.label}</span>
+            {showNodeFilter && nodeFilter === 'all' && (
+              <span
+                data-testid="mobile-project-node-badge"
+                data-node-id={row.nodeId ?? LOCAL_NODE_ID}
+                className={`inline-flex max-w-[96px] shrink-0 items-center gap-1 truncate rounded border px-1.5 py-px text-[10.5px] font-medium leading-4 ${
+                  !isRemoteWorkspace
+                    ? 'border-zinc-200/80 bg-zinc-50/90 text-zinc-500'
+                    : row.nodeOffline
+                      ? 'border-zinc-200/80 bg-zinc-100/70 text-zinc-400'
+                      : 'border-sky-200/80 bg-sky-50/80 text-sky-700'
+                }`}
+              >
+                {isRemoteWorkspace && (
+                  <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${row.nodeOffline ? 'bg-zinc-400' : 'bg-emerald-500'}`}/>
+                )}
+                <span className="truncate">{isRemoteWorkspace ? displayNodeName : L('本机', 'Local')}</span>
+              </span>
+            )}
           </div>
         );
+      }
       case 'session':
         return (
           <MobileSessionListRow

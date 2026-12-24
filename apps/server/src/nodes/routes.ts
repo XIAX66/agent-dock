@@ -294,9 +294,13 @@ export function registerNodeRoutes(
     const targetPathname = targetPath.split('?')[0] ?? targetPath;
     const isSlowSessionLifecycle = request.method === 'POST'
       && (targetPathname === '/api/sessions' || /^\/api\/sessions\/[^/]+\/restart$/.test(targetPathname));
+    const isSlowSummaryRefresh = request.method === 'POST'
+      && targetPathname === '/api/projects/summary/refresh';
     const proxyTimeoutMs = isSlowSessionLifecycle
       ? resolveRemoteTaskTimeouts().createSessionTimeoutMs
-      : undefined;
+      : isSlowSummaryRefresh
+        ? 120_000
+        : undefined;
 
     let upstream;
     try {

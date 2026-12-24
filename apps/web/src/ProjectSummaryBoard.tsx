@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Switch } from 'antd';
 import {
   Activity,
   AlertTriangle,
@@ -16,17 +17,20 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
+  Server,
   ShieldAlert,
   Sparkles,
   Unlink,
   Zap
 } from 'lucide-react';
-import { formatModelDisplayId } from '@agent-dock/agent-dock-shared';
+import { formatModelDisplayId, type Locale } from '@agent-dock/agent-dock-shared';
 import { api, type Agent, type Session } from './api';
 import { AgentIcon } from './AgentIcon';
 import { CustomSelect } from './CustomSelect';
 import { buildConcreteModelSelectState, buildConcreteReasoningEffortState } from './ModelSelect';
 import { useBi, useLocale } from './i18n';
+import { agentModelsQueryKey } from './model-cache';
+import { isRemoteNodeId, LOCAL_NODE_ID, matchesProjectNode, registerSessionNode } from './nodes/node-routing';
 import { InlineFieldError, RequiredMark } from './settings/SettingsPrimitives';
 import { focusInvalidField } from './settings/form-validation';
 
@@ -42,9 +46,15 @@ function formatCost(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
-function relativeShortTime(iso?: string | null): string {
+function relativeShortTime(iso?: string | null, locale: Locale = 'zh-CN'): string {
   if (!iso) return '';
   const diffSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+  if (locale === 'en-US') {
+    if (diffSec < 60) return 'just now';
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+    return `${Math.floor(diffSec / 86400)}d ago`;
+  }
   if (diffSec < 60) return '刚刚';
   if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
@@ -53,6 +63,9 @@ function relativeShortTime(iso?: string | null): string {
 
 export function ProjectSummaryBoard({
   cwd,
+  nodeId,
+  nodeName,
+  nodeOffline = false,
   agents,
   sessions,
   onOpenSession,
@@ -61,21 +74,31 @@ export function ProjectSummaryBoard({
   onOpenLlmSettings
 }: {
   cwd: string;
+  nodeId?: string;
+  nodeName?: string;
+  nodeOffline?: boolean;
   agents: Agent[];
   sessions: Session[];
   onOpenSession(sessionId: string): void;
-  onCreateSession(input: { agentId: string; cwd: string }): void;
+  onCreateSession(input: { agentId: string; cwd: string; nodeId?: string }): void;
   onOpenSidebar(): void;
   onOpenLlmSettings?: () => void;
 }) {
   const L = useBi();
   const locale = useLocale();
   const qc = useQueryClient();
+  const isRemote = isRemoteNodeId(nodeId);
+  const effectiveNodeId = isRemote ? nodeId : undefined;
+  const nodeScopeKey = effectiveNodeId ?? LOCAL_NODE_ID;
+  const displayNodeName = isRemote ? (nodeName || effectiveNodeId) : undefined;
+  const writeDisabled = Boolean(isRemote && nodeOffline);
 
   const boardQuery = useQuery({
-    queryKey: ['project-summary', cwd],
-    queryFn: () => api.projectSummary(cwd),
-    refetchInterval: 30_000
+    queryKey: ['project-summary', nodeScopeKey, cwd],
+    queryFn: () => api.projectSummary(cwd, effectiveNodeId),
+    enabled: !writeDisabled,
+    refetchInterval: writeDisabled ? false : 30_000,
+    retry: isRemote ? false : undefined
   });
 
   const [editingMeta, setEditingMeta] = useState(false);
@@ -89,21 +112,26 @@ export function ProjectSummaryBoard({
   const [bindAgentId, setBindAgentId] = useState('');
   const [bindError, setBindError] = useState<string | null>(null);
 
+  const larkConfigQueryKey = effectiveNodeId ? (['lark-config', effectiveNodeId] as const) : (['lark-config'] as const);
   const larkConfigQuery = useQuery({
-    queryKey: ['lark-config'],
-    queryFn: api.larkConfig,
-    staleTime: 60_000
+    queryKey: larkConfigQueryKey,
+    queryFn: () => api.larkConfigForNode(effectiveNodeId),
+    enabled: !writeDisabled,
+    staleTime: 60_000,
+    retry: isRemote ? false : undefined
   });
   const larkBindingsQuery = useQuery({
-    queryKey: ['lark-project-bindings', cwd],
-    queryFn: () => api.larkProjectBindings({ cwd })
+    queryKey: ['lark-project-bindings', nodeScopeKey, cwd],
+    queryFn: () => api.larkProjectBindings({ cwd }, effectiveNodeId),
+    enabled: !writeDisabled,
+    retry: isRemote ? false : undefined
   });
   const availableBots = larkConfigQuery.data?.bots ?? [];
   const effectiveBotAppId = bindBotAppId || availableBots[0]?.appId || '';
   const botChatsQuery = useQuery({
-    queryKey: ['lark-bot-chats', effectiveBotAppId],
-    queryFn: () => api.larkBotChats(effectiveBotAppId, { all: true }),
-    enabled: addingLarkBinding && Boolean(effectiveBotAppId),
+    queryKey: ['lark-bot-chats', nodeScopeKey, effectiveBotAppId],
+    queryFn: () => api.larkBotChats(effectiveBotAppId, { all: true }, effectiveNodeId),
+    enabled: !writeDisabled && addingLarkBinding && Boolean(effectiveBotAppId),
     staleTime: 30_000
   });
   const bindLarkMutation = useMutation({
@@ -116,30 +144,30 @@ export function ProjectSummaryBoard({
         ...(selectedChat?.name ? { chatName: selectedChat.name } : {}),
         cwd,
         ...(bindAgentId ? { defaultAgentId: bindAgentId } : {})
-      });
+      }, effectiveNodeId);
     },
     onSuccess: () => {
       setBindError(null);
       setBindChatId('');
       setBindAgentId('');
       setAddingLarkBinding(false);
-      void qc.invalidateQueries({ queryKey: ['lark-project-bindings'] });
+      void qc.invalidateQueries({ queryKey: ['lark-project-bindings', nodeScopeKey] });
     },
     onError: error => {
       setBindError(error instanceof Error ? error.message : String(error));
     }
   });
   const unbindLarkMutation = useMutation({
-    mutationFn: ({ appId, chatId }: { appId: string; chatId: string }) => api.unbindLarkProject(appId, chatId),
+    mutationFn: ({ appId, chatId }: { appId: string; chatId: string }) => api.unbindLarkProject(appId, chatId, effectiveNodeId),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['lark-project-bindings'] });
+      void qc.invalidateQueries({ queryKey: ['lark-project-bindings', nodeScopeKey] });
     }
   });
   const toggleSyncWebMutation = useMutation({
     mutationFn: (body: { appId: string; chatId: string; syncWebTurns: boolean | null }) =>
-      api.updateLarkProjectSyncWebTurns(body),
+      api.updateLarkProjectSyncWebTurns(body, effectiveNodeId),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['lark-project-bindings'] });
+      void qc.invalidateQueries({ queryKey: ['lark-project-bindings', nodeScopeKey] });
     }
   });
   const [selectedNewAgentId, setSelectedNewAgentId] = useState('');
@@ -156,9 +184,9 @@ export function ProjectSummaryBoard({
   const activeModelsModelId = editingMeta ? summaryModelDraft : (savedSummaryPref?.model ?? '');
 
   const summaryAgentModelsQuery = useQuery({
-    queryKey: ['agent-models', activeModelsAgentId, activeModelsModelId],
-    queryFn: () => api.agentModels(activeModelsAgentId, activeModelsModelId || undefined),
-    enabled: Boolean(activeModelsAgentId),
+    queryKey: agentModelsQueryKey(activeModelsAgentId, activeModelsModelId || undefined, undefined, undefined, effectiveNodeId),
+    queryFn: () => api.agentModels(activeModelsAgentId, activeModelsModelId || undefined, false, undefined, undefined, effectiveNodeId),
+    enabled: !writeDisabled && Boolean(activeModelsAgentId),
     staleTime: 60_000
   });
   const availableModels = summaryAgentModelsQuery.data?.models ?? [];
@@ -179,15 +207,28 @@ export function ProjectSummaryBoard({
   });
 
   const projectSessions = sessions
-    .filter(session => session.cwd === cwd && !session.archivedAt)
+    .filter(session => session.cwd === cwd && !session.archivedAt && matchesProjectNode(session, effectiveNodeId))
     .sort((a, b) => (b.lastMessageAt ?? b.updatedAt).localeCompare(a.lastMessageAt ?? a.updatedAt));
+
+  const openBoardSession = (sessionId: string) => {
+    if (effectiveNodeId) {
+      registerSessionNode(sessionId, {
+        nodeId: effectiveNodeId,
+        nodeName: displayNodeName || effectiveNodeId,
+        nodeStatus: nodeOffline ? 'offline' : 'online',
+        stale: Boolean(nodeOffline)
+      });
+    }
+    onOpenSession(sessionId);
+  };
 
   useEffect(() => {
     if (!data) return;
+    const scopeProjectKey = `${nodeScopeKey}\0${data.project.id}`;
     setDescDraft(data.project.description ?? '');
     setDefaultAgentDraft(data.project.defaultAgentId ?? '');
     setAutoSummarizeDraft(data.project.autoSummarize === true);
-    if (hydratedProjectId !== data.project.id) {
+    if (hydratedProjectId !== scopeProjectKey) {
       const fallbackNewAgent = (data.project.defaultAgentId && agents.some(a => a.id === data.project.defaultAgentId) ? data.project.defaultAgentId : undefined)
         || agents.find(a => a.id === 'claude')?.id
         || agents.find(a => a.id === 'codex')?.id
@@ -198,9 +239,9 @@ export function ProjectSummaryBoard({
       setSummaryModelDraft(data.summaryPref?.model ?? '');
       setSummaryEffortDraft(data.summaryPref?.reasoningEffort ?? '');
       setSummaryConfigNotice(false);
-      setHydratedProjectId(data.project.id);
+      setHydratedProjectId(scopeProjectKey);
     }
-  }, [data?.project.id, data?.project.description, data?.project.defaultAgentId, data?.project.autoSummarize, data?.summaryPref?.agentId, data?.summaryPref?.model, data?.summaryPref?.reasoningEffort, agents, hydratedProjectId]);
+  }, [nodeScopeKey, data?.project.id, data?.project.description, data?.project.defaultAgentId, data?.project.autoSummarize, data?.summaryPref?.agentId, data?.summaryPref?.model, data?.summaryPref?.reasoningEffort, agents, hydratedProjectId]);
 
   const refreshMutation = useMutation({
     mutationFn: (opts?: { mode?: 'auto' | 'llm' | 'acp' | 'heuristic'; agentId?: string; model?: string; reasoningEffort?: string }) => {
@@ -213,11 +254,15 @@ export function ProjectSummaryBoard({
         ...(targetAgent ? { agentId: targetAgent } : {}),
         ...(targetModel ? { model: targetModel } : {}),
         ...(targetEffort ? { reasoningEffort: targetEffort } : {})
-      });
+      }, effectiveNodeId);
     },
     onSuccess: updated => {
-      qc.setQueryData(['project-summary', cwd], updated);
-      void qc.invalidateQueries({ queryKey: ['projects'] });
+      qc.setQueryData(['project-summary', nodeScopeKey, cwd], updated);
+      if (effectiveNodeId) {
+        void qc.invalidateQueries({ queryKey: ['node-projects', effectiveNodeId] });
+      } else {
+        void qc.invalidateQueries({ queryKey: ['projects'] });
+      }
     }
   });
 
@@ -235,21 +280,25 @@ export function ProjectSummaryBoard({
         description: input.description,
         defaultAgentId: input.defaultAgentId,
         autoSummarize: input.autoSummarize
-      });
+      }, effectiveNodeId);
       await api.saveProjectSummaryPref({
         cwd,
         agentId: input.summaryAgentId || '',
         model: input.summaryModel || '',
         reasoningEffort: input.summaryEffort || '',
         scope: 'project'
-      });
+      }, effectiveNodeId);
       return input;
     },
     onSuccess: async input => {
       setSummaryConfigNotice(false);
       setEditingMeta(false);
-      await qc.invalidateQueries({ queryKey: ['project-summary', cwd] });
-      void qc.invalidateQueries({ queryKey: ['projects'] });
+      await qc.invalidateQueries({ queryKey: ['project-summary', nodeScopeKey, cwd] });
+      if (effectiveNodeId) {
+        void qc.invalidateQueries({ queryKey: ['node-projects', effectiveNodeId] });
+      } else {
+        void qc.invalidateQueries({ queryKey: ['projects'] });
+      }
       if (input.runSummaryAfter && (input.summaryAgentId || data?.llmConfigured)) {
         refreshMutation.mutate({
           mode: 'auto',
@@ -262,6 +311,21 @@ export function ProjectSummaryBoard({
   });
 
   const agentName = (id?: string) => (id ? (agents.find(a => a.id === id)?.name ?? id) : 'Agent');
+
+  if (writeDisabled && !data) {
+    return (
+      <div data-testid="project-summary-board" className="flex flex-1 flex-col items-center justify-center gap-3 bg-canvas p-6 text-center">
+        <AlertTriangle size={24} className="text-amber-500"/>
+        <div className="text-[14px] font-medium text-zinc-800">
+          {L(`远端节点「${displayNodeName}」当前离线`, `Remote node "${displayNodeName}" is offline`)}
+        </div>
+        <div className="max-w-md text-[12px] text-zinc-500">
+          {L('节点恢复在线后即可读取并操作该项目总结看板。', 'The Project Summary Board will be available once this remote node is back online.')}
+        </div>
+        <div className="font-mono text-[11px] text-zinc-400">{cwd}</div>
+      </div>
+    );
+  }
 
   if (boardQuery.isLoading) {
     return (
@@ -342,6 +406,21 @@ export function ProjectSummaryBoard({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="truncate text-[16px] font-semibold text-zinc-900">{project.name}</h1>
+              {isRemote && displayNodeName && (
+                <span
+                  data-testid="project-board-node-badge"
+                  data-node-id={effectiveNodeId}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                    nodeOffline
+                      ? 'border-amber-200 bg-amber-50 text-amber-700'
+                      : 'border-sky-200/80 bg-sky-50 text-sky-700'
+                  }`}
+                >
+                  <Server size={10} className="shrink-0"/>
+                  <span className="max-w-[140px] truncate">{displayNodeName}</span>
+                  {nodeOffline && <span>· {L('离线', 'Offline')}</span>}
+                </span>
+              )}
               {payload.stage && (
                 <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-700">{payload.stage}</span>
               )}
@@ -384,6 +463,7 @@ export function ProjectSummaryBoard({
               <CustomSelect
                 value={selectedNewAgentId}
                 onChange={setSelectedNewAgentId}
+                disabled={writeDisabled}
                 ariaLabel={L('选择新建会话 Agent', 'Select agent for new session')}
                 options={agents.map(agent => ({ value: agent.id, label: agent.name }))}
                 popupMinWidth={168}
@@ -391,8 +471,8 @@ export function ProjectSummaryBoard({
               />
               <button
                 type="button"
-                disabled={!selectedNewAgentId}
-                onClick={() => selectedNewAgentId && onCreateSession({ agentId: selectedNewAgentId, cwd: project.cwd })}
+                disabled={writeDisabled || !selectedNewAgentId}
+                onClick={() => selectedNewAgentId && onCreateSession({ agentId: selectedNewAgentId, cwd: project.cwd, ...(effectiveNodeId ? { nodeId: effectiveNodeId } : {}) })}
                 className="flex h-8 items-center gap-1 border-l border-zinc-200 bg-zinc-900 px-2.5 text-[12px] font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
               >
                 <Plus size={13}/>{L('新建会话', 'New Session')}
@@ -402,7 +482,7 @@ export function ProjectSummaryBoard({
 
           <button
             type="button"
-            disabled={refreshMutation.isPending}
+            disabled={writeDisabled || refreshMutation.isPending}
             onClick={handleManualSummarizeClick}
             className="flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-60"
           >
@@ -412,13 +492,21 @@ export function ProjectSummaryBoard({
 
           <button
             type="button"
+            disabled={writeDisabled}
             onClick={openProjectSettings}
-            className="h-8 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-600 hover:bg-zinc-50"
+            className="h-8 rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-600 hover:bg-zinc-50 disabled:opacity-50"
           >
             {L('项目配置', 'Settings')}
           </button>
         </div>
       </header>
+
+      {writeDisabled && (
+        <div data-testid="project-board-offline-banner" className="flex shrink-0 items-center gap-2 border-b border-amber-200/80 bg-amber-50 px-4 py-2 text-[12px] text-amber-800">
+          <AlertTriangle size={14} className="shrink-0"/>
+          <span>{L(`远端节点「${displayNodeName}」当前离线，当前仅展示缓存摘要，写操作已禁用。`, `Remote node "${displayNodeName}" is offline. Showing cached summary; write actions are disabled.`)}</span>
+        </div>
+      )}
 
       {/* 内容滚动区 */}
       <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
@@ -470,15 +558,17 @@ export function ProjectSummaryBoard({
                   />
                 </div>
                 <div className="flex items-end">
-                  <label className="flex h-9 cursor-pointer items-center gap-2 text-[12px] text-zinc-700">
-                    <input
-                      type="checkbox"
+                  <div className="flex h-9 items-center gap-2 text-[12px] text-zinc-700">
+                    <Switch
+                      size="small"
                       checked={autoSummarizeDraft}
-                      onChange={event => setAutoSummarizeDraft(event.target.checked)}
-                      className="rounded border-zinc-300"
+                      disabled={writeDisabled}
+                      onChange={setAutoSummarizeDraft}
+                      aria-label={L('任务完成后自动防抖刷新总结看板', 'Auto-refresh summary after tasks complete')}
+                      className="shrink-0"
                     />
-                    {L('任务完成后自动防抖刷新总结看板', 'Auto-refresh summary after tasks complete')}
-                  </label>
+                    <span>{L('任务完成后自动防抖刷新总结看板', 'Auto-refresh summary after tasks complete')}</span>
+                  </div>
                 </div>
 
                 {/* 总结模型与思考强度收敛配置 */}
@@ -567,7 +657,7 @@ export function ProjectSummaryBoard({
                 {summaryConfigNotice && (
                   <button
                     type="button"
-                    disabled={updateSettingsMutation.isPending}
+                    disabled={writeDisabled || updateSettingsMutation.isPending}
                     onClick={() => {
                       if (!summaryAgentDraft && !llmConfigured) {
                         setSummaryAgentError(L('请先选择用于总结的 Agent。', 'Please select a summary Agent first.'));
@@ -592,7 +682,7 @@ export function ProjectSummaryBoard({
                 )}
                 <button
                   type="button"
-                  disabled={updateSettingsMutation.isPending}
+                  disabled={writeDisabled || updateSettingsMutation.isPending}
                   onClick={() => updateSettingsMutation.mutate({
                     description: descDraft.trim() || null,
                     defaultAgentId: defaultAgentDraft || null,
@@ -617,13 +707,15 @@ export function ProjectSummaryBoard({
               </span>
               {summary.generatedAt && (
                 <span className="text-[11px] text-zinc-400">
-                  {L(`更新于 ${relativeShortTime(summary.generatedAt)}`, `Updated ${relativeShortTime(summary.generatedAt)}`)}
+                  {L(`更新于 ${relativeShortTime(summary.generatedAt, locale)}`, `Updated ${relativeShortTime(summary.generatedAt, locale)}`)}
                 </span>
               )}
               {!llmConfigured && (
                 <span className="ml-auto flex items-center gap-2 text-[11px] text-zinc-500">
-                  {L('未配置独立 LLM 端点，点击「立即总结」将由本地 ACP Agent 提炼', 'No LLM endpoint configured; manual refresh uses local ACP Agent')}
-                  {onOpenLlmSettings && (
+                  {isRemote
+                    ? L('该远端节点未配置独立 LLM 端点，点击「立即总结」将由远端 ACP Agent 提炼', 'No LLM endpoint on this remote node; manual refresh uses remote ACP Agent')
+                    : L('未配置独立 LLM 端点，点击「立即总结」将由本地 ACP Agent 提炼', 'No LLM endpoint configured; manual refresh uses local ACP Agent')}
+                  {!isRemote && onOpenLlmSettings && (
                     <button type="button" onClick={onOpenLlmSettings} className="font-medium text-blue-600 hover:underline">{L('去配置', 'Configure')}</button>
                   )}
                 </span>
@@ -692,7 +784,7 @@ export function ProjectSummaryBoard({
                   <button
                     key={`live-${alert.sessionId}-${alert.kind}`}
                     type="button"
-                    onClick={() => onOpenSession(alert.sessionId)}
+                    onClick={() => openBoardSession(alert.sessionId)}
                     className="flex w-full items-start justify-between gap-3 rounded-lg border border-red-200 bg-white p-3 text-left transition-colors hover:border-red-300 hover:bg-red-50/30"
                   >
                     <div className="min-w-0 flex-1">
@@ -718,7 +810,7 @@ export function ProjectSummaryBoard({
                         {blocker.suggestedAction && <div className="mt-1 text-[11px] text-amber-700">→ {blocker.suggestedAction}</div>}
                       </div>
                       {blocker.sessionId && (
-                        <button type="button" onClick={() => onOpenSession(blocker.sessionId!)} className="shrink-0 rounded-md border border-zinc-200 px-2 py-1 text-[11px] text-zinc-700 hover:bg-zinc-50">
+                        <button type="button" onClick={() => openBoardSession(blocker.sessionId!)} className="shrink-0 rounded-md border border-zinc-200 px-2 py-1 text-[11px] text-zinc-700 hover:bg-zinc-50">
                           {L('查看会话', 'Open')}
                         </button>
                       )}
@@ -743,7 +835,7 @@ export function ProjectSummaryBoard({
                   {payload.activeWork.map((item, idx) => (
                     <div
                       key={`${item.sessionId ?? 'w'}-${idx}`}
-                      onClick={() => item.sessionId && onOpenSession(item.sessionId)}
+                      onClick={() => item.sessionId && openBoardSession(item.sessionId)}
                       className={`rounded-lg border border-zinc-100 bg-zinc-50/70 p-3 transition-colors ${item.sessionId ? 'cursor-pointer hover:border-zinc-300 hover:bg-white' : ''}`}
                     >
                       <div className="flex items-center gap-2">
@@ -763,12 +855,12 @@ export function ProjectSummaryBoard({
                     <button
                       key={session.id}
                       type="button"
-                      onClick={() => onOpenSession(session.id)}
+                      onClick={() => openBoardSession(session.id)}
                       className="flex w-full items-center gap-2 rounded-lg border border-zinc-100 bg-zinc-50/60 px-3 py-2 text-left hover:border-zinc-300 hover:bg-white"
                     >
                       <AgentIcon agentId={session.agentId} agentName={agentName(session.agentId)} size={14}/>
                       <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-800">{session.title || agentName(session.agentId)}</span>
-                      <span className="text-[11px] text-zinc-400">{relativeShortTime(session.lastMessageAt ?? session.updatedAt)}</span>
+                      <span className="text-[11px] text-zinc-400">{relativeShortTime(session.lastMessageAt ?? session.updatedAt, locale)}</span>
                     </button>
                   ))}
                 </div>
@@ -792,13 +884,13 @@ export function ProjectSummaryBoard({
                   {payload.recentCompleted.map((item, idx) => (
                     <div
                       key={`${item.sessionId ?? 'c'}-${idx}`}
-                      onClick={() => item.sessionId && onOpenSession(item.sessionId)}
+                      onClick={() => item.sessionId && openBoardSession(item.sessionId)}
                       className={`rounded-lg border border-zinc-100 bg-zinc-50/70 p-3 transition-colors ${item.sessionId ? 'cursor-pointer hover:border-zinc-300 hover:bg-white' : ''}`}
                     >
                       <div className="flex items-center gap-2">
                         {item.agentId && <AgentIcon agentId={item.agentId} agentName={agentName(item.agentId)} size={13}/>}
                         <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-zinc-900">{item.title}</span>
-                        {item.completedAt && <span className="shrink-0 text-[10px] text-zinc-400">{relativeShortTime(item.completedAt)}</span>}
+                        {item.completedAt && <span className="shrink-0 text-[10px] text-zinc-400">{relativeShortTime(item.completedAt, locale)}</span>}
                       </div>
                       {item.outcome && <p className="mt-1 text-[12px] leading-5 text-zinc-600">{item.outcome}</p>}
                     </div>
@@ -874,7 +966,7 @@ export function ProjectSummaryBoard({
                         <div key={commit.sha} className="flex items-baseline gap-2 text-[12px]">
                           <code className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-zinc-600">{commit.sha}</code>
                           <span className="min-w-0 flex-1 truncate text-zinc-800">{commit.message}</span>
-                          {commit.date && <span className="shrink-0 text-[10px] text-zinc-400">{relativeShortTime(commit.date)}</span>}
+                          {commit.date && <span className="shrink-0 text-[10px] text-zinc-400">{relativeShortTime(commit.date, locale)}</span>}
                         </div>
                       ))}
                     </div>
@@ -899,7 +991,7 @@ export function ProjectSummaryBoard({
                   {L('绑定后，对应飞书群或私聊发给机器人的消息会自动进入本项目目录；也可直接在飞书发送 /project bind 或 /project new 管理。', 'Bound Lark chats route messages directly into this project workspace. You can also manage bindings in Lark via /project.')}
                 </p>
               </div>
-              {availableBots.length > 0 && (
+              {availableBots.length > 0 && !writeDisabled && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1060,7 +1152,7 @@ export function ProjectSummaryBoard({
                         const botMasterEnabled = botTurnSync ? botTurnSync.enabled : false;
                         const botDefaultWebSync = botTurnSync ? (botTurnSync.enabled && botTurnSync.sources.web) : false;
                         const effectiveOn = botConfigLoaded && botMasterEnabled && (binding.syncWebTurns ?? botDefaultWebSync);
-                        const switchDisabled = toggleSyncWebMutation.isPending || !botConfigLoaded || !botTurnSync || !botMasterEnabled;
+                        const switchDisabled = writeDisabled || toggleSyncWebMutation.isPending || !botConfigLoaded || !botTurnSync || !botMasterEnabled;
                         return (
                           <button
                             type="button"
@@ -1097,7 +1189,7 @@ export function ProjectSummaryBoard({
                       })()}
                       <button
                         type="button"
-                        disabled={unbindLarkMutation.isPending}
+                        disabled={writeDisabled || unbindLarkMutation.isPending}
                         onClick={() => unbindLarkMutation.mutate({ appId: binding.appId, chatId: binding.chatId })}
                         className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[11px] text-zinc-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700 disabled:opacity-40"
                       >

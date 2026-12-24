@@ -26,6 +26,7 @@ const files = [
   'TimelinePathContextMenu.tsx',
   'SessionContextMenu.tsx',
   'ProjectContextMenu.tsx',
+  'ImportProjectDialog.tsx',
   'context-menu/ContextMenuSurface.tsx',
   'context-menu/table-export-extensions.tsx',
   'TurnNavRail.tsx',

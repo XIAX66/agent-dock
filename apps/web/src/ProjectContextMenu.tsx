@@ -55,7 +55,7 @@ export function ProjectContextMenu({
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent(CONTEXT_MENU_OPEN_EVENT));
     }
-  }, [closeGlobalMenu, project.cwd, point.x, point.y]);
+  }, [closeGlobalMenu, project.nodeId, project.cwd, point.x, point.y]);
 
   const spec = useMemo<ContextMenuSpec>(() => {
     const rawEntries = projectContextMenuEntries(project, { locale });
@@ -119,7 +119,9 @@ export function ProjectContextMenu({
         label: raw.label,
         icon: raw.action === 'new-session' ? Plus : raw.action === 'pin' ? Pin : removeIcon,
         danger: raw.danger,
+        disabled: raw.disabled,
         onSelect: () => {
+          if (raw.disabled) return;
           if (raw.action === 'new-session') onNewSession();
           else if (raw.action === 'pin') onTogglePin();
           else if (raw.action === 'remove') onRemove();
@@ -128,7 +130,7 @@ export function ProjectContextMenu({
     }
 
     return {
-      id: `project-${project.cwd}`,
+      id: `project-${project.nodeId ?? 'local'}-${project.cwd}`,
       ariaLabel: bi(`${project.label} 的项目操作`, `Project actions for ${project.label}`, locale),
       testId: 'project-context-menu',
       point,

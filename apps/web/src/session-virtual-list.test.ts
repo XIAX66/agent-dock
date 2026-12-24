@@ -279,6 +279,42 @@ describe('Issue #151: Flat virtual row models (Desktop & Mobile)', () => {
     expect(searchRows).toHaveLength(1);
     expect(searchRows[0]?.height).toBe(MOBILE_SEARCH_ROW_HEIGHT);
   });
+
+  it('isolates Desktop and Mobile project virtual rows by composite (nodeId, cwd) key', () => {
+    const localSession = makeSession(10, { cwd: '/shared/repo', agentId: 'codex' });
+    const remoteSession = makeSession(11, {
+      cwd: '/shared/repo',
+      agentId: 'claude',
+      nodeId: 'node_mac',
+      nodeName: 'worker-mac'
+    });
+    const groups = groupSessions([localSession, remoteSession]);
+    expect(groups).toHaveLength(2);
+
+    // Collapsing local /shared/repo MUST NOT collapse remote node_mac /shared/repo
+    const desktopRows = buildDesktopProjectRows({
+      workspaces: groups,
+      collapsedWorkspaces: new Set(['/shared/repo']),
+      collapsedAgentGroups: new Set(),
+      isBusy: () => false
+    });
+    expect(desktopRows.map(row => row.key)).toEqual([
+      'ws:/shared/repo',
+      'ws:remote:node_mac:/shared/repo',
+      'ag:remote:node_mac:/shared/repo\0claude',
+      'ps:ses_11'
+    ]);
+
+    const mobileRows = buildMobileProjectRows({
+      projectGroups: groups,
+      hasAnyOrdinarySession: true
+    });
+    const mobileHeaders = mobileRows.filter(row => row.kind === 'workspace-header');
+    expect(mobileHeaders.map(row => [row.key, row.nodeId, row.nodeName])).toEqual([
+      ['mobile:ws:/shared/repo', undefined, undefined],
+      ['mobile:ws:remote:node_mac:/shared/repo', 'node_mac', 'worker-mac']
+    ]);
+  });
 });
 
 describe('Issue #152: Independent fixed split-pane layout & mobile degradation', () => {

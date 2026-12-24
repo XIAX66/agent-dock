@@ -57,6 +57,18 @@ describe('项目右键菜单项', () => {
       'remove'
     ]);
   });
+
+  it('远端节点离线时禁用写操作（新建/置顶/移除），保留复制路径可用', () => {
+    const entries = projectContextMenuEntries(
+      { cwd: '/Users/worker/repo', label: 'repo', nodeId: 'node_mac', nodeName: 'worker-mac', offline: true, pinnedAt: null, activeSessionCount: 1 },
+      { locale: 'zh-CN' }
+    );
+    const items = entries.filter(entry => entry.kind === 'item');
+    expect(items.find(item => item.action === 'new-session')?.disabled).toBe(true);
+    expect(items.find(item => item.action === 'pin')?.disabled).toBe(true);
+    expect(items.find(item => item.action === 'remove')?.disabled).toBe(true);
+    expect(items.find(item => item.action === 'copy-path')?.disabled).toBeUndefined();
+  });
 });
 
 describe('pruneWorkspaceFromOrder', () => {
@@ -99,6 +111,17 @@ describe('项目移除确认文案', () => {
     expect(copy.description).toContain('2 个绑定到这些会话的定时任务');
     expect(copy.description).toContain('当前主会话');
     expect(copy.confirmLabel).toBe('归档并移除');
+  });
+
+  it('远端项目移除确认文案明确标出远端节点名称与不会删除远端磁盘文件', () => {
+    const zh = projectRemoveConfirmCopy({ label: 'repo', cwd: '/Users/worker/repo', nodeName: 'worker-mac', activeSessionCount: 0 }, 'zh-CN');
+    expect(zh.title).toContain('worker-mac');
+    expect(zh.description).toContain('远端节点「worker-mac」磁盘上的任何文件');
+
+    const en = projectRemoveConfirmCopy({ label: 'repo', cwd: '/Users/worker/repo', nodeName: 'worker-mac', activeSessionCount: 2 }, 'en-US');
+    expect(en.title).toContain('worker-mac');
+    expect(en.description).toContain('remote node "worker-mac"');
+    expect(/[\u4e00-\u9fff]/.test(`${en.title}${en.description}${en.confirmLabel}`)).toBe(false);
   });
 });
 

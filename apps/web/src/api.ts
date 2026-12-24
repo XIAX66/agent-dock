@@ -2074,25 +2074,25 @@ export const api = {
     })();
     return () => controller.abort();
   },
-  agentModels: (id: string, model?: string, refresh = false, sshHost?: string, engine?: ExecutionEngineId, nodeId?: string) => json<AgentModelsResult>(agentModelsUrl(id, model, refresh, sshHost, engine, nodeId), { timeoutMs: 45_000 }),
+  agentModels: (id: string, model?: string, refresh = false, sshHost?: string, engine?: ExecutionEngineId, nodeId?: string) => json<AgentModelsResult>(agentModelsUrl(id, model, refresh, sshHost, engine, nodeId), { timeoutMs: 45_000 }, isRemoteNodeId(nodeId)),
   sessions: () => jsonWithEtag<Session[]>('/api/sessions?view=summary'),
   session: (id: string) => json<Session>(buildSessionApiUrl(id, '')),
   projects: () => json<Project[]>('/api/projects'),
-  importProject: (path: string, meta?: { name?: string | null; description?: string | null; defaultAgentId?: string | null; autoSummarize?: boolean }) => json<RegisterProjectResult>('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path, ...meta }) }),
-  updateProjectMeta: (cwd: string, patch: { name?: string | null; description?: string | null; defaultAgentId?: string | null; autoSummarize?: boolean }) => json<Project>('/api/projects/meta', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, ...patch }) }),
-  projectSummary: (cwd: string) => json<ProjectSummaryBoardResponse>(`/api/projects/summary?cwd=${encodeURIComponent(cwd)}`),
-  refreshProjectSummary: (cwd: string, options?: { force?: boolean; mode?: 'auto' | 'llm' | 'acp' | 'heuristic'; agentId?: string; model?: string; reasoningEffort?: string; saveAsDefault?: boolean }) => json<ProjectSummaryBoardResponse>('/api/projects/summary/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, ...options }), timeoutMs: 120_000 }),
-  saveProjectSummaryPref: (body: { cwd: string; agentId?: string; model?: string; reasoningEffort?: string; scope?: 'project' | 'global' }) => json<{ summaryPref: { agentId?: string; model?: string; reasoningEffort?: string } }>('/api/projects/summary/prefs', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
-  listDirs: (path?: string, hidden = false) => {
+  importProject: (path: string, meta?: { name?: string | null; description?: string | null; defaultAgentId?: string | null; autoSummarize?: boolean }, nodeId?: string) => json<RegisterProjectResult>(buildNodeApiUrl('/api/projects', nodeId), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path, ...meta }) }, isRemoteNodeId(nodeId)),
+  updateProjectMeta: (cwd: string, patch: { name?: string | null; description?: string | null; defaultAgentId?: string | null; autoSummarize?: boolean }, nodeId?: string) => json<Project>(buildNodeApiUrl('/api/projects/meta', nodeId), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, ...patch }) }, isRemoteNodeId(nodeId)),
+  projectSummary: (cwd: string, nodeId?: string) => json<ProjectSummaryBoardResponse>(buildNodeApiUrl(`/api/projects/summary?cwd=${encodeURIComponent(cwd)}`, nodeId), undefined, isRemoteNodeId(nodeId)),
+  refreshProjectSummary: (cwd: string, options?: { force?: boolean; mode?: 'auto' | 'llm' | 'acp' | 'heuristic'; agentId?: string; model?: string; reasoningEffort?: string; saveAsDefault?: boolean }, nodeId?: string) => json<ProjectSummaryBoardResponse>(buildNodeApiUrl('/api/projects/summary/refresh', nodeId), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, ...options }), timeoutMs: 120_000 }, isRemoteNodeId(nodeId)),
+  saveProjectSummaryPref: (body: { cwd: string; agentId?: string; model?: string; reasoningEffort?: string; scope?: 'project' | 'global' }, nodeId?: string) => json<{ summaryPref: { agentId?: string; model?: string; reasoningEffort?: string } }>(buildNodeApiUrl('/api/projects/summary/prefs', nodeId), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, isRemoteNodeId(nodeId)),
+  listDirs: (path?: string, hidden = false, nodeId?: string) => {
     const qs = new URLSearchParams();
     if (path) qs.set('path', path);
     if (hidden) qs.set('hidden', '1');
     const query = qs.toString();
-    // quietDenied=true：敏感目录拦截会返回 403，应在目录选择器内联展示错误，不能把整页打成「访问被拒」。
-    return json<FsDirsResponse>(`/api/fs/dirs${query ? `?${query}` : ''}`, undefined, true);
+    // quietDenied=true：敏感目录拦截或远端节点离线/受限会返回 403，应在目录选择器内联展示错误，不能把整页打成「访问被拒」。
+    return json<FsDirsResponse>(buildNodeApiUrl(`/api/fs/dirs${query ? `?${query}` : ''}`, nodeId), undefined, true);
   },
-  setProjectPinned: (cwd: string, pinned: boolean) => json<Project>('/api/projects/pin', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, pinned }) }),
-  removeProject: (cwd: string, archiveSessions = false) => json<RemoveProjectResult>('/api/projects', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, archiveSessions }) }),
+  setProjectPinned: (cwd: string, pinned: boolean, nodeId?: string) => json<Project>(buildNodeApiUrl('/api/projects/pin', nodeId), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, pinned }) }, isRemoteNodeId(nodeId)),
+  removeProject: (cwd: string, archiveSessions = false, nodeId?: string) => json<RemoveProjectResult>(buildNodeApiUrl('/api/projects', nodeId), { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, archiveSessions }) }, isRemoteNodeId(nodeId)),
   setSessionPinned: (id: string, pinned: boolean) => json<Session>(buildSessionApiUrl(id, '/pin'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pinned }) }),
   events: (id: string, after?: number, signal?: AbortSignal) => json<DockEvent[]>(
     buildSessionApiUrl(id, `/events?compact=thinking${after ? `&after=${after}` : ''}`),
@@ -2327,6 +2327,7 @@ export const api = {
       options ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(options) } : { method: 'POST' }
     ),
   larkConfig: () => json<LarkConfig>('/api/lark/config'),
+  larkConfigForNode: (nodeId?: string) => json<LarkConfig>(buildNodeApiUrl('/api/lark/config', nodeId), undefined, isRemoteNodeId(nodeId)),
   ackLarkGroupToolsMigrationNotice: (id: string) => json<{ ok: boolean }>('/api/lark/config/group-tools-migration-notice/ack', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) }),
   inspectLarkBot: (body: { originalAppId?: string; appId: string; authMode?: LarkAuthMode; appSecret?: string; clientAssertion?: LarkClientAssertionConfigInput | null; domain?: string | null; oauthBaseUrl?: string | null }) => json<{ appName: string; openId: string; avatarUrl?: string; activateStatus?: number }>('/api/lark/bot/inspect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   syncLarkBotProfile: (appId: string) => json<{ botInfo: { appName: string; openId: string; avatarUrl?: string; activateStatus?: number }; config: LarkConfig }>('/api/lark/bot/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ appId }) }),
@@ -2336,19 +2337,19 @@ export const api = {
   recoverLarkBotListener: (appId: string, body: { enableListening?: boolean; enableReactionResponse?: boolean; listening?: boolean } = {}) => json<{ ok: true; appId: string; config: LarkConfig; source: LarkAvatarReactionSourceStatus }>(`/api/lark/bots/${encodeURIComponent(appId)}/listener/recover`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   larkReactionTriggerAudit: (limit = 20) => json<{ entries: LarkReactionTriggerAuditEntry[] }>(`/api/lark/reaction-trigger/audit?limit=${Math.min(100, Math.max(1, Math.floor(limit)))}`, { cache: 'no-store' }),
   deleteLarkConfig: (appId: string) => json<LarkConfig>(`/api/lark/config/${encodeURIComponent(appId)}`, { method: 'DELETE' }),
-  larkProjectBindings: (params?: { appId?: string; cwd?: string }) => {
+  larkProjectBindings: (params?: { appId?: string; cwd?: string }, nodeId?: string) => {
     const query = new URLSearchParams();
     if (params?.appId) query.set('appId', params.appId);
     if (params?.cwd) query.set('cwd', params.cwd);
     const qs = query.toString();
-    return json<{ bindings: LarkChatProjectBinding[] }>(`/api/lark/project-bindings${qs ? `?${qs}` : ''}`);
+    return json<{ bindings: LarkChatProjectBinding[] }>(buildNodeApiUrl(`/api/lark/project-bindings${qs ? `?${qs}` : ''}`, nodeId), undefined, isRemoteNodeId(nodeId));
   },
-  bindLarkProject: (body: { appId: string; chatId: string; chatType?: 'group' | 'p2p'; chatName?: string; cwd?: string; projectName?: string; createIfMissing?: boolean; defaultAgentId?: string; syncWebTurns?: boolean; description?: string }) =>
-    json<{ binding: LarkChatProjectBinding; project: Project; created: boolean; hookNote?: string }>('/api/lark/project-bindings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
-  updateLarkProjectSyncWebTurns: (body: { appId: string; chatId: string; syncWebTurns: boolean | null }) =>
-    json<{ binding: LarkChatProjectBinding }>('/api/lark/project-bindings', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
-  unbindLarkProject: (appId: string, chatId: string) =>
-    json<{ removed: boolean }>(`/api/lark/project-bindings?appId=${encodeURIComponent(appId)}&chatId=${encodeURIComponent(chatId)}`, { method: 'DELETE' }),
+  bindLarkProject: (body: { appId: string; chatId: string; chatType?: 'group' | 'p2p'; chatName?: string; cwd?: string; projectName?: string; createIfMissing?: boolean; defaultAgentId?: string; syncWebTurns?: boolean; description?: string }, nodeId?: string) =>
+    json<{ binding: LarkChatProjectBinding; project: Project; created: boolean; hookNote?: string }>(buildNodeApiUrl('/api/lark/project-bindings', nodeId), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, isRemoteNodeId(nodeId)),
+  updateLarkProjectSyncWebTurns: (body: { appId: string; chatId: string; syncWebTurns: boolean | null }, nodeId?: string) =>
+    json<{ binding: LarkChatProjectBinding }>(buildNodeApiUrl('/api/lark/project-bindings', nodeId), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, isRemoteNodeId(nodeId)),
+  unbindLarkProject: (appId: string, chatId: string, nodeId?: string) =>
+    json<{ removed: boolean }>(buildNodeApiUrl(`/api/lark/project-bindings?appId=${encodeURIComponent(appId)}&chatId=${encodeURIComponent(chatId)}`, nodeId), { method: 'DELETE' }, isRemoteNodeId(nodeId)),
   larkHookStatus: (appId: string) => json<LarkHookStatus>(`/api/lark/hooks/status?appId=${encodeURIComponent(appId)}`),
   installLarkHook: (appId: string, highRiskPattern: string) => json<LarkHookStatus>('/api/lark/hooks/install', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ appId, highRiskPattern }) }),
   larkAvatarStatus: () => json<LarkAvatarStatus>('/api/lark-avatar/status'),
@@ -2608,13 +2609,13 @@ export const api = {
   saveNotificationsConfig: (body: NotificationServerConfig) => json<NotificationConfigState>('/api/notifications/config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   testNotificationChannel: (body: { channel: 'lark' | 'webhook' | 'command'; webhookId?: string; draftConfig?: NotificationServerConfig }) => json<NotificationTestResult>('/api/notifications/test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   reportNotificationPresence: (body: { clientId: string; focused: boolean; activeSessionId?: string }) => fetch('/api/notifications/presence', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive: true }).catch(() => undefined),
-  larkBotChats: (appId: string, options?: { all?: boolean; refresh?: boolean; pageToken?: string }) => {
+  larkBotChats: (appId: string, options?: { all?: boolean; refresh?: boolean; pageToken?: string }, nodeId?: string) => {
     const query = new URLSearchParams();
     if (options?.all) query.set('all', '1');
     if (options?.refresh) query.set('refresh', '1');
     if (options?.pageToken) query.set('pageToken', options.pageToken);
     const qs = query.toString();
-    return json<{ items: LarkBotChatItem[]; hasMore: boolean; pageToken?: string }>(`/api/lark/bots/${encodeURIComponent(appId)}/chats${qs ? `?${qs}` : ''}`);
+    return json<{ items: LarkBotChatItem[]; hasMore: boolean; pageToken?: string }>(buildNodeApiUrl(`/api/lark/bots/${encodeURIComponent(appId)}/chats${qs ? `?${qs}` : ''}`, nodeId), undefined, isRemoteNodeId(nodeId));
   },
   larkBotChatMessages: (appId: string, chatId: string, options?: { limit?: number; pageToken?: string; ruleId?: string }) => {
     const query = new URLSearchParams();
@@ -2676,7 +2677,7 @@ export const api = {
   selectDirectory: () => json<{ path: string }>('/api/system/select-directory', { method: 'POST', timeoutMs: LONG_API_TIMEOUT_MS }),
   selectFile: () => json<{ path: string }>('/api/system/select-file', { method: 'POST', timeoutMs: LONG_API_TIMEOUT_MS }),
   archive: (id: string) => json<Session>(buildSessionApiUrl(id, '/archive'), { method: 'POST' }),
-  schedules: (sessionId?: string) => json<Schedule[]>(`/api/schedules${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`),
+  schedules: (sessionId?: string, nodeId?: string) => json<Schedule[]>(buildNodeApiUrl(`/api/schedules${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`, nodeId), undefined, isRemoteNodeId(nodeId)),
   scheduleRuns: (id: string) => json<ScheduleRun[]>(`/api/schedules/${encodeURIComponent(id)}/runs?limit=20`),
   recentScheduleRuns: (sessionId?: string) => json<ScheduleRun[]>(`/api/schedule-runs?limit=60${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ''}`),
   createSchedule: (body: CreateScheduleInput) => json<Schedule>('/api/schedules', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),

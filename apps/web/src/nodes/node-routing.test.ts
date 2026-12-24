@@ -10,18 +10,22 @@ import {
   buildSessionTerminalWsUrl,
   clearSessionNodeRegistry,
   filterLocalProjectBoardSessions,
+  filterProjectBoardSessions,
   filterSessionsByNode,
   getSessionNodeBinding,
   getSessionNodeId,
   hasRemoteNodes,
   isLocalProjectBoardAvailable,
+  isNodeOffline,
   isRemoteNodeFilter,
   isRemoteNodeId,
   isSessionNodeOffline,
   LOCAL_NODE_ID,
+  matchesProjectNode,
   mergeAggregatedSessions,
   registerSessionNode,
-  syncSessionNodeRegistry
+  syncSessionNodeRegistry,
+  workspaceGroupKey
 } from './node-routing';
 
 const nowIso = '2026-12-18T10:00:00.000Z';
@@ -303,5 +307,30 @@ describe('multi-node frontend routing & aggregation', () => {
       'ses_local_default',
       'ses_local_explicit'
     ]);
+
+    // Remote project board filters strictly to the target remote node and excludes project-summary/steward sessions
+    const remoteBoardSessions = filterProjectBoardSessions(mixedSessions, 'node_mac');
+    expect(remoteBoardSessions.map(s => s.id)).toEqual(['ses_remote_same_cwd']);
+
+    // Composite workspace keys and node matching helpers
+    expect(workspaceGroupKey('/work/repo')).toBe('/work/repo');
+    expect(workspaceGroupKey('/work/repo', LOCAL_NODE_ID)).toBe('/work/repo');
+    expect(workspaceGroupKey('/work/repo', 'node_mac')).toBe('remote:node_mac:/work/repo');
+    expect(workspaceGroupKey('C:\\dev\\repo', 'node_win')).toBe('remote:node_win:C:\\dev\\repo');
+    expect(matchesProjectNode({ nodeId: undefined }, undefined)).toBe(true);
+    expect(matchesProjectNode({ nodeId: 'node_mac' }, undefined)).toBe(false);
+    expect(matchesProjectNode({ nodeId: 'node_mac' }, 'node_mac')).toBe(true);
+    expect(matchesProjectNode({ nodeId: 'node_mac' }, 'node_win')).toBe(false);
+    expect(isRemoteNodeId({} as unknown as string)).toBe(false);
+
+    const nodes = [
+      makeNode(),
+      makeNode({ id: 'node_mac', name: 'worker-mac', isLocal: false, status: 'online' }),
+      makeNode({ id: 'node_nas', name: 'nas-q4', isLocal: false, status: 'offline' })
+    ];
+    expect(isNodeOffline(undefined, nodes)).toBe(false);
+    expect(isNodeOffline(LOCAL_NODE_ID, nodes)).toBe(false);
+    expect(isNodeOffline('node_mac', nodes)).toBe(false);
+    expect(isNodeOffline('node_nas', nodes)).toBe(true);
   });
 });

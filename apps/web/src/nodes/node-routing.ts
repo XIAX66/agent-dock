@@ -39,7 +39,27 @@ export function getSessionNodeRegistryVersion(): number {
 }
 
 export function isRemoteNodeId(nodeId?: string | null): nodeId is string {
-  return Boolean(nodeId && nodeId.trim() && nodeId !== LOCAL_NODE_ID);
+  return typeof nodeId === 'string' && Boolean(nodeId.trim()) && nodeId !== LOCAL_NODE_ID;
+}
+
+/**
+ * 构造跨节点唯一的工作区/项目复合键：
+ * - 本机保持原样 `cwd`，100% 兼容既有 localStorage 排序与折叠态；
+ * - 远端节点使用 `remote:<encodedNodeId>:<cwd>`（不含 `\0`，避免与 `${workspaceKey}\0${agentId}` 冲突），
+ *   彻底防止不同机器上相同路径在「全部节点」视图下发生分组、置顶或折叠态碰撞。
+ */
+export function workspaceGroupKey(cwd: string, nodeId?: string | null): string {
+  return isRemoteNodeId(nodeId) ? `remote:${encodeURIComponent(nodeId)}:${cwd}` : cwd;
+}
+
+/** 判断某条会话是否归属于指定的项目节点（本机对本机，远端精确匹配 nodeId）。 */
+export function matchesProjectNode(
+  session: Pick<Session, 'nodeId'>,
+  projectNodeId?: string | null
+): boolean {
+  return isRemoteNodeId(projectNodeId)
+    ? session.nodeId === projectNodeId
+    : !isRemoteNodeId(session.nodeId);
 }
 
 export function registerSessionNode(sessionId: string, binding: SessionNodeBinding): void {
@@ -287,18 +307,38 @@ export function isLocalProjectBoardAvailable(input: {
 }
 
 /**
- * 筛选用于本机项目总结看板的本机普通会话：
- * 排除远端节点会话、看板管家会话（`source="steward"`）及项目总结内部会话（`source="project-summary"`），
- * 确保多节点同 `cwd` 场景下前端活跃会话计数与兜底列表与本机 `GET /api/projects/summary` KPI 严格同口径。
+ * 筛选用于指定节点项目总结看板的普通会话：
+ * 严格按目标 `nodeId` 过滤，并排除看板管家会话（`source="steward"`）及项目总结内部会话（`source="project-summary"`），
+ * 确保多节点同 `cwd` 场景下前端活跃会话计数与兜底列表与目标节点 `GET /api/projects/summary` KPI 严格同口径。
+ */
+export function filterProjectBoardSessions<T extends Pick<Session, 'nodeId' | 'source'>>(
+  sessions: readonly T[],
+  nodeId?: string | null
+): T[] {
+  return sessions.filter(
+    session => matchesProjectNode(session, nodeId)
+      && !isStewardSession(session)
+      && session.source !== 'project-summary'
+  );
+}
+
+/**
+ * 筛选用于本机项目总结看板的本机普通会话（兼容既有调用点与测试）。
  */
 export function filterLocalProjectBoardSessions<T extends Pick<Session, 'nodeId' | 'source'>>(
   sessions: readonly T[]
 ): T[] {
-  return sessions.filter(
-    session => !isRemoteNodeId(session.nodeId)
-      && !isStewardSession(session)
-      && session.source !== 'project-summary'
-  );
+  return filterProjectBoardSessions(sessions, LOCAL_NODE_ID);
+}
+
+/** 判断指定远端节点当前是否处于离线或不可用状态（本机恒为 false）。 */
+export function isNodeOffline(
+  nodeId?: string | null,
+  nodes?: readonly NodeDescriptor[]
+): boolean {
+  if (!isRemoteNodeId(nodeId)) return false;
+  const descriptor = nodes?.find(node => node.id === nodeId);
+  return Boolean(descriptor && descriptor.status !== 'online');
 }
 
 /** 判断某会话所属远端节点当前是否离线或已吊销。 */

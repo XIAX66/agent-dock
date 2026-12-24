@@ -9,10 +9,16 @@ const session = (over: Partial<Session> & Pick<Session, 'agentId' | 'cwd'>): Ses
 });
 
 describe('workspaceLabel', () => {
-  it('取路径最后一段', () => {
+  it('取路径最后一段，同时兼容 POSIX / 与 Windows \\ 路径分隔符', () => {
     expect(workspaceLabel('/Users/me/code/agent-dock')).toBe('agent-dock');
     expect(workspaceLabel('/')).toBe('/');
     expect(workspaceLabel('/foo/bar/')).toBe('bar');
+    expect(workspaceLabel('C:\\Users\\dev\\repo')).toBe('repo');
+    expect(workspaceLabel('C:\\Users\\dev\\repo\\')).toBe('repo');
+    expect(workspaceLabel('C:/Users/dev/repo/')).toBe('repo');
+    expect(workspaceLabel('C:\\')).toBe('C:\\');
+    expect(workspaceLabel('D:/')).toBe('D:/');
+    expect(workspaceLabel('\\\\fileserver\\team\\project\\')).toBe('project');
   });
 });
 
@@ -66,6 +72,36 @@ describe('groupSessions', () => {
     expect(parentGroup.sideChats.get('parent')?.map(item => item.id)).toEqual(['child']);
     expect(repo.agents.find(group => group.agentId === 'claude')!.sideChats.size).toBe(0);
     expect(groups.flatMap(group => group.agents.flatMap(agentGroup => agentGroup.sessions)).map(item => item.id)).toEqual(['other', 'parent']);
+  });
+
+  it('多节点下按 (nodeId, cwd) 复合键隔离相同路径并保留节点元信息', () => {
+    const localSession = session({ id: 'ses_l', agentId: 'codex', cwd: '/work/repo', updatedAt: '2026-09-17T10:00:00Z' });
+    const remoteOnline = session({ id: 'ses_r1', agentId: 'claude', cwd: '/work/repo', nodeId: 'node_mac', nodeName: 'worker-mac', updatedAt: '2026-09-17T09:00:00Z' });
+    const remoteWinOffline = session({ id: 'ses_r2', agentId: 'codex', cwd: 'C:\\Users\\dev\\repo', nodeId: 'node_win', nodeName: 'win-box', nodeOffline: true, updatedAt: '2026-09-17T08:00:00Z' });
+    const groups = groupSessions([localSession, remoteOnline, remoteWinOffline], [agent('codex', 'Codex')], {
+      resolveAgentName: item => (item.nodeId === 'node_mac' ? 'Remote Claude' : undefined)
+    });
+
+    expect(groups).toHaveLength(3);
+    expect(groups[0]).toMatchObject({ key: '/work/repo', cwd: '/work/repo', label: 'repo' });
+    expect(groups[0]?.nodeId).toBeUndefined();
+    expect(groups[1]).toMatchObject({
+      key: 'remote:node_mac:/work/repo',
+      cwd: '/work/repo',
+      nodeId: 'node_mac',
+      nodeName: 'worker-mac',
+      label: 'repo'
+    });
+    expect(groups[1]?.agents[0]?.agentName).toBe('Remote Claude');
+    expect(groups[2]).toMatchObject({
+      key: 'remote:node_win:C:\\Users\\dev\\repo',
+      cwd: 'C:\\Users\\dev\\repo',
+      nodeId: 'node_win',
+      nodeName: 'win-box',
+      nodeOffline: true,
+      label: 'repo'
+    });
+    expect(sameSessionTree([groups[0]!], [groups[1]!])).toBe(false);
   });
 });
 

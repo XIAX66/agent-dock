@@ -10,7 +10,7 @@ import { SidebarPwaInstallButton } from './SidebarPwaInstallButton';
 import { triggerPwaInstall, usePwaInstall } from './pwa-install';
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from 'react';
 import { useMount, useEventListener, useUpdateEffect, useLocalStorageState, useMemoizedFn } from 'ahooks';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Archive, BarChart3, Bot, ChevronRight, Columns3, Folder, FolderPlus, GripVertical, LayoutDashboard, LoaderCircle, Maximize2, Menu, MessageSquare, Minimize2, MonitorDown, MoreHorizontal, PanelLeftOpen, Pin, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, X, Zap } from 'lucide-react';
 import { isStewardSession } from '@agent-dock/agent-dock-shared';
 import { api, WebAccessDeniedError, type Agent, type AssistantState, type AssistantTask, type Project, type Session } from './api';
@@ -55,8 +55,8 @@ import { useDismissOnOutsidePointer } from './useDismissOnOutsidePointer';
 import { SessionFilterSelect } from './SessionFilterSelect';
 import { SessionTitleEditor } from './SessionTitleEditor';
 import { resolveQuickCreateSessionOptions } from './last-used-prefs';
-import { groupSessions, groupSessionsByTime, relativeTimeLabel, sameSessionTree, sessionActivityTime, sessionLabel } from './session-groups';
-import { mergeProjectGroups } from './project-groups';
+import { groupSessions, groupSessionsByTime, relativeTimeLabel, resolveWorkspaceGroupKey, sameSessionTree, sessionActivityTime, sessionLabel } from './session-groups';
+import { mergeProjectGroups, resolveScopedProjectsForSidebar } from './project-groups';
 import { isProjectPinned, isSessionPinned, pinnedFirst, splitPinned } from './sidebar-pins';
 import { sessionPaneTab } from './pane-tab';
 import { resolveInstanceBadge, useDocumentTitle } from './useDocumentTitle';
@@ -127,15 +127,19 @@ import { BoardViewTabs } from './copilot-hub/BoardViewTabs';
 import { useHubStore } from './copilot-hub/hub-store';
 import { upsertSessionSnapshot } from './new-session-handoff';
 import {
-  filterLocalProjectBoardSessions,
+  filterProjectBoardSessions,
   filterSessionsByNode,
   hasRemoteNodes,
-  isLocalProjectBoardAvailable,
+  isNodeOffline,
+  isRemoteNodeFilter,
   isRemoteNodeId,
   LOCAL_NODE_ID,
+  matchesProjectNode,
   mergeAggregatedSessions,
   nodeAgentSummaryToFallbackAgent,
-  syncSessionNodeRegistry
+  registerSessionNode,
+  syncSessionNodeRegistry,
+  workspaceGroupKey
 } from './nodes/node-routing';
 import { summarizeNodeConnections } from './nodes/node-onboarding';
 import {
@@ -210,16 +214,66 @@ const TableFullscreenModalHost = memo(function TableFullscreenModalHost() {
   );
 });
 
-/** 工作区行「+」弹出的 agent 快速选择菜单；fixed 定位避免被列表的 overflow 裁切。 */
-function AgentPickerMenu({ cwd, top, left, agents, creatingPair, onSelect, onClose }: { cwd: string; top: number; left: number; agents: Agent[]; creatingPair?: { agentId: string; cwd: string }; onSelect(agentId: string): void; onClose(): void }) {
+/** 工作区行「+」弹出的 agent 快速选择菜单；fixed 定位避免被列表的 overflow 裁切，支持按目标节点拉取对应 Agent。 */
+function AgentPickerMenu({
+  cwd,
+  nodeId,
+  nodeName,
+  top,
+  left,
+  localAgents,
+  fallbackRemoteAgents = [],
+  creatingPair,
+  onSelect,
+  onClose
+}: {
+  cwd: string;
+  nodeId?: string;
+  nodeName?: string;
+  top: number;
+  left: number;
+  localAgents: Agent[];
+  fallbackRemoteAgents?: Agent[];
+  creatingPair?: { agentId: string; cwd: string; nodeId?: string };
+  onSelect(agentId: string): void;
+  onClose(): void;
+}) {
   const L = useBi();
   const root = useRef<HTMLDivElement>(null);
   useDismissOnOutsidePointer(root, true, onClose);
-  return <div ref={root} className="ui-popover fixed z-50 max-h-64 w-52 overflow-y-auto rounded-lg border border-zinc-200 bg-white p-1 shadow-[0_16px_40px_rgba(24,24,27,.16)]" style={{ top, left }}>
-    <div className="px-2 py-1 text-[12px] text-zinc-400">{L('在此工作区新建会话', 'New session in workspace')}</div>
-    {agents.length === 0 && <div className="px-2 py-2 text-[12px] text-zinc-400">{L('暂无可用 Agent', 'No available agents')}</div>}
+  const isRemote = isRemoteNodeId(nodeId);
+  const remoteAgentsQuery = useQuery({
+    queryKey: ['node-agents', nodeId],
+    queryFn: () => api.agentsForNode(nodeId),
+    enabled: isRemote,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false
+  });
+  const agents = useMemo(() => {
+    const source = isRemote
+      ? (remoteAgentsQuery.data?.length ? remoteAgentsQuery.data : fallbackRemoteAgents)
+      : localAgents;
+    return source.filter(agent => !agent.disabled);
+  }, [isRemote, remoteAgentsQuery.data, fallbackRemoteAgents, localAgents]);
+  const currentScope = nodeId ?? LOCAL_NODE_ID;
+  return <div ref={root} data-testid="agent-picker-menu" data-node-id={currentScope} className="ui-popover fixed z-50 max-h-64 w-56 overflow-y-auto rounded-lg border border-zinc-200 bg-white p-1 shadow-[0_16px_40px_rgba(24,24,27,.16)]" style={{ top, left }}>
+    <div className="truncate px-2 py-1 text-[12px] text-zinc-400">
+      {isRemote
+        ? L(`在「${nodeName ?? nodeId}」新建会话`, `New session on ${nodeName ?? nodeId}`)
+        : L('在此工作区新建会话', 'New session in workspace')}
+    </div>
+    {isRemote && remoteAgentsQuery.isLoading && agents.length === 0 ? (
+      <div className="flex items-center gap-1.5 px-2 py-2 text-[12px] text-zinc-400">
+        <LoaderCircle size={12} className="shrink-0 animate-spin"/>
+        <span>{L('正在读取远端 Agent…', 'Loading remote agents…')}</span>
+      </div>
+    ) : agents.length === 0 ? (
+      <div className="px-2 py-2 text-[12px] text-zinc-400">{L('暂无可用 Agent', 'No available agents')}</div>
+    ) : null}
     {agents.map(agent => {
-      const busy = creatingPair?.agentId === agent.id && creatingPair.cwd === cwd;
+      const busy = creatingPair?.agentId === agent.id
+        && creatingPair.cwd === cwd
+        && (creatingPair.nodeId ?? LOCAL_NODE_ID) === currentScope;
       return <button key={agent.id} type="button" disabled={Boolean(creatingPair)} onClick={() => onSelect(agent.id)} className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-zinc-700 hover:bg-zinc-100 disabled:opacity-50">
         {busy ? <RefreshCw size={13} className="shrink-0 animate-spin text-zinc-500"/> : <AgentIcon agentId={agent.id} agentName={agent.name} size={14}/>}
         <span className="min-w-0 flex-1 truncate">{agent.name}</span>
@@ -445,6 +499,12 @@ export default function App() {
   }, { target: () => window });
   const [sidebarOpen, setSidebarOpen] = useState(false); const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Set<string>>(new Set()); const [collapsedAgentGroups, setCollapsedAgentGroups] = useState<Set<string>>(new Set()); const [sessionFilter, setSessionFilter] = useState('all');
   const [nodeFilter, setNodeFilter] = useState<string>('all');
+  // 侧栏默认按时间分组；「项目」视图复用 groupSessions 的工作区树，并支持打开每个项目的总结看板。选择持久化。
+  const [sidebarGrouping, setSidebarGrouping] = useLocalStorageState<'time' | 'project'>('agentdock:sidebar-grouping', { defaultValue: 'time' });
+  // localStorage 可能残留旧值，未知值一律回到时间分组，而不是渲染出空白列表。
+  const sidebarGroupingMode = sidebarGrouping === 'project' ? 'project' : 'time';
+  /** 当前打开的项目总结看板定位（含所属节点，支持本机与远端项目）。 */
+  const [activeProjectBoard, setActiveProjectBoard] = useState<{ key: string; cwd: string; nodeId?: string; nodeName?: string } | undefined>(undefined);
   const boardView = useHubStore(state => state.boardView);
   const [boardRoute, setBoardRoute] = useState<{ active: boolean; boardId?: string }>(() => {
     const parsed = parseBoardRoute(window.location.pathname);
@@ -479,6 +539,67 @@ export default function App() {
   useNodesStream(!webDenied && nodeConnections.hasAnyFederation);
   const nodesSessions = useNodesSessions(!webDenied && hasRemote);
   const nodesAgents = useNodesAgents(!webDenied && hasRemote);
+  const selectedRemoteNode = useMemo(
+    () => (hasRemote && isRemoteNodeFilter(nodeFilter) ? allNodes?.find(node => node.id === nodeFilter) : undefined),
+    [hasRemote, nodeFilter, allNodes]
+  );
+  const selectedRemoteNodeOffline = Boolean(selectedRemoteNode && selectedRemoteNode.status !== 'online');
+  // 项目视图下按需拉取在线远端节点的已登记项目，与 DraftComposer 共享 `['node-projects', nodeId]` 缓存；
+  // 选中具体远端节点时只查该节点（绝不混入本机项目），离线节点不发请求。
+  const remoteProjectQueryNodeIds = useMemo(() => {
+    if (webDenied || !hasRemote || sidebarGroupingMode !== 'project') return [];
+    if (isRemoteNodeFilter(nodeFilter)) {
+      return selectedRemoteNode && selectedRemoteNode.status === 'online' ? [selectedRemoteNode.id] : [];
+    }
+    if (nodeFilter === LOCAL_NODE_ID) return [];
+    return (allNodes ?? [])
+      .filter(node => !node.isLocal && isRemoteNodeId(node.id) && node.status === 'online')
+      .map(node => node.id);
+  }, [webDenied, hasRemote, sidebarGroupingMode, nodeFilter, selectedRemoteNode, allNodes]);
+  const remoteProjectQueries = useQueries({
+    queries: remoteProjectQueryNodeIds.map(nodeId => ({
+      queryKey: ['node-projects', nodeId] as const,
+      queryFn: () => api.projectsForNode(nodeId),
+      staleTime: 30_000,
+      refetchInterval: webDenied ? false : 30_000,
+      retry: false
+    }))
+  });
+  const remoteProjectsByNodeId = useMemo(() => {
+    const map = new Map<string, readonly Project[]>();
+    for (let i = 0; i < remoteProjectQueryNodeIds.length; i++) {
+      const data = remoteProjectQueries[i]?.data;
+      if (data) map.set(remoteProjectQueryNodeIds[i]!, data);
+    }
+    return map;
+  }, [remoteProjectQueryNodeIds, remoteProjectQueries]);
+  const selectedRemoteProjectsQuery = isRemoteNodeFilter(nodeFilter) && remoteProjectQueryNodeIds.length === 1
+    ? remoteProjectQueries[0]
+    : undefined;
+  const activeBoardNode = useMemo(
+    () => (isRemoteNodeId(activeProjectBoard?.nodeId) ? allNodes?.find(node => node.id === activeProjectBoard?.nodeId) : undefined),
+    [activeProjectBoard?.nodeId, allNodes]
+  );
+  const activeBoardNodeOffline = isNodeOffline(activeProjectBoard?.nodeId, allNodes);
+  const activeBoardRemoteAgentsQuery = useQuery({
+    queryKey: ['node-agents', activeProjectBoard?.nodeId],
+    queryFn: () => api.agentsForNode(activeProjectBoard?.nodeId),
+    enabled: !webDenied && isRemoteNodeId(activeProjectBoard?.nodeId) && !activeBoardNodeOffline,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false
+  });
+  const resolveFallbackAgentsForNode = useMemoizedFn((nodeId?: string): Agent[] => {
+    if (!isRemoteNodeId(nodeId)) return agents.data ?? [];
+    const fromOverview = nodesAgents.data?.nodes.find(entry => entry.nodeId === nodeId)?.agents;
+    if (fromOverview?.length) return fromOverview.map(nodeAgentSummaryToFallbackAgent);
+    const descriptor = allNodes?.find(node => node.id === nodeId);
+    return (descriptor?.capabilities?.agents ?? []).map(nodeAgentSummaryToFallbackAgent);
+  });
+  const activeBoardAgents = useMemo(() => {
+    if (!isRemoteNodeId(activeProjectBoard?.nodeId)) return agents.data ?? [];
+    if (activeBoardRemoteAgentsQuery.data?.length) return activeBoardRemoteAgentsQuery.data;
+    return resolveFallbackAgentsForNode(activeProjectBoard?.nodeId);
+  }, [activeProjectBoard?.nodeId, agents.data, activeBoardRemoteAgentsQuery.data, resolveFallbackAgentsForNode]);
   useEffect(() => {
     if (!hasRemote) {
       if (nodeFilter !== 'all') setNodeFilter('all');
@@ -515,7 +636,7 @@ export default function App() {
   // 地址栏 → store：首次挂载读一次；浏览器前进/后退再读一次。
   const applyUrlToStore = useMemoizedFn(() => {
     historyActionRef.current = 'none';
-    setActiveProjectBoardCwd(undefined);
+    setActiveProjectBoard(undefined);
     const parsed = parseAppRoute(window.location.pathname);
     if (parsed.kind === 'inbox') {
       pendingMainRightRef.current = undefined;
@@ -672,13 +793,19 @@ export default function App() {
   });
   // 看板管家托管 ACP 会话（source="steward"）严格从所有常规会话列表视图过滤隐藏，仅通过管家抽屉与副屏访问。
   const ordinarySortedSessions = useMemo(() => sortedSessions.filter(session => !isStewardSession(session)), [sortedSessions]);
-  // 本机项目总结看板严格仅保留本机普通会话（排除远端节点与 project-summary 内部会话），与本机 GET /api/projects/summary KPI 同口径。
-  const localProjectBoardSessions = useMemo(() => filterLocalProjectBoardSessions(ordinarySortedSessions), [ordinarySortedSessions]);
+  // 当前项目总结看板严格仅保留所属节点的普通会话（排除跨节点、steward 与 project-summary 内部会话），与目标节点 GET /api/projects/summary KPI 同口径。
+  const activeProjectBoardSessions = useMemo(
+    () => filterProjectBoardSessions(ordinarySortedSessions, activeProjectBoard?.nodeId),
+    [ordinarySortedSessions, activeProjectBoard?.nodeId]
+  );
   const nodeFilteredSessions = useMemo(() => (hasRemote ? filterSessionsByNode(ordinarySortedSessions, nodeFilter) : ordinarySortedSessions), [hasRemote, ordinarySortedSessions, nodeFilter]);
   const visibleSessions = useMemo(() => nodeFilteredSessions.filter(session => session.id !== assistantState.data?.mainSessionId && !session.archivedAt && (sessionFilter === 'all' || sessionFilter === 'local' ? sessionFilter === 'all' || session.source !== 'lark' : session.source === 'lark' && session.sourceId?.startsWith(`${sessionFilter}:`))), [nodeFilteredSessions, sessionFilter, assistantState.data?.mainSessionId]);
   const archivedSessions = useMemo(() => ordinarySortedSessions.filter(session => session.archivedAt), [ordinarySortedSessions]);
   const archivedSessionIdSet = useMemo(() => new Set(archivedSessions.map(session => session.id)), [archivedSessions]);
-  const workspaceGroups = useMemo(() => groupSessions(visibleSessions, agents.data ?? []), [visibleSessions, agents.data]);
+  const workspaceGroups = useMemo(
+    () => groupSessions(visibleSessions, agents.data ?? [], { resolveAgentName: session => findAgentForSession(session)?.name }),
+    [visibleSessions, agents.data, findAgentForSession]
+  );
   const { pinned: pinnedSessions, rest: unpinnedSessions } = useMemo(() => splitPinned(visibleSessions, isSessionPinned), [visibleSessions]);
   const ancestorSessionIds = assistantState.data?.lifecycle?.ancestorSessionIds;
   const archivedTaskSessionIds = assistantState.data?.archivedTaskSessionIds;
@@ -823,35 +950,42 @@ export default function App() {
   // 手动排序覆盖：没排过的层保持 groupSessions 给的时间默认序，排过的按保存顺序，新项浮到最前。
   // 先 memo 归一化后的顺序，否则 normalizeItemOrder 每轮返回新对象会让下面的 useMemo 白跑。
   const order = useMemo(() => normalizeItemOrder(itemOrder), [itemOrder]);
-  const orderedGroups = useMemo(() => applyOrder(workspaceGroups, order.workspaces, workspace => workspace.cwd).map(workspace => ({
-    ...workspace,
-    agents: applyOrder(workspace.agents, order.agents[workspace.cwd], group => group.agentId).map(group => ({
-      ...group,
-      sessions: applyOrder(group.sessions, order.sessions[`${workspace.cwd}\0${group.agentId}`], session => session.id)
-    }))
-  })), [workspaceGroups, order]);
+  const orderedGroups = useMemo(() => applyOrder(workspaceGroups, order.workspaces, workspace => resolveWorkspaceGroupKey(workspace)).map(workspace => {
+    const wsKey = resolveWorkspaceGroupKey(workspace);
+    return {
+      ...workspace,
+      key: wsKey,
+      agents: applyOrder(workspace.agents, order.agents[wsKey], group => group.agentId).map(group => ({
+        ...group,
+        sessions: applyOrder(group.sessions, order.sessions[`${wsKey}\0${group.agentId}`], session => session.id)
+      }))
+    };
+  }), [workspaceGroups, order]);
+  const scopedProjects = useMemo(
+    () => resolveScopedProjectsForSidebar({
+      hasRemote,
+      nodeFilter,
+      localProjects: projects.data,
+      nodes: allNodes,
+      remoteProjectsByNodeId
+    }),
+    [hasRemote, nodeFilter, projects.data, allNodes, remoteProjectsByNodeId]
+  );
   /**
-   * 项目视图 = 会话派生出的工作区 + 已登记但没有会话的导入项目。
-   * 所有分组仍套用既有手动排序；置顶只把分组提到最前，组内顺序不动。
+   * 项目视图 = 会话派生出的工作区 + 当前节点作用域下已登记但还没有会话的导入项目。
+   * 全部节点下按 (nodeId, cwd) 复合键隔离；所有分组仍套用既有手动排序；置顶只把分组提到最前，组内顺序不动。
    */
   const baseProjectGroups = useMemo(() => {
-    const orderedByCwd = new Map(orderedGroups.map(group => [group.cwd, group]));
-    return applyOrder(mergeProjectGroups(workspaceGroups, projects.data ?? []), order.workspaces, group => group.cwd)
+    const orderedByKey = new Map(orderedGroups.map(group => [group.key, group]));
+    return applyOrder(mergeProjectGroups(workspaceGroups, scopedProjects), order.workspaces, group => group.key)
       .map(group => {
-        const ordered = orderedByCwd.get(group.cwd);
+        const ordered = orderedByKey.get(group.key);
         return ordered ? { ...group, agents: ordered.agents } : group;
       });
-  }, [workspaceGroups, orderedGroups, projects.data, order.workspaces]);
-  const registeredLocalProjectCwds = useMemo(() => new Set((projects.data ?? []).map(project => project.cwd)), [projects.data]);
+  }, [workspaceGroups, orderedGroups, scopedProjects, order.workspaces]);
   const orderedProjectGroups = useMemo(() => pinnedFirst(baseProjectGroups, isProjectPinned), [baseProjectGroups]);
   // 手动排序是否真的在生效：比较渲染结果，陈旧 id 不算数（否则按钮会一直挂着）。
   const manualOrder = useMemo(() => !sameSessionTree(workspaceGroups, orderedGroups), [workspaceGroups, orderedGroups]);
-  // 侧栏默认按时间分组；「项目」视图复用 groupSessions 的工作区树，并支持打开每个项目的总结看板。选择持久化。
-  const [sidebarGrouping, setSidebarGrouping] = useLocalStorageState<'time' | 'project'>('agentdock:sidebar-grouping', { defaultValue: 'time' });
-  // localStorage 可能残留旧值，未知值一律回到时间分组，而不是渲染出空白列表。
-  const sidebarGroupingMode = sidebarGrouping === 'project' ? 'project' : 'time';
-  /** 当前打开的项目总结看板工作目录（非空时主区展示该项目专属总结看板）。 */
-  const [activeProjectBoardCwd, setActiveProjectBoardCwd] = useState<string | undefined>(undefined);
   // 新建对话：回到空态首页，由 DraftComposer 在提交时才创建 Session；不再弹选择框。
   // 输入框可能本帧才挂载，放到下一帧再聚焦。
   const draftTextareaRef = useRef<ComposerEditorHandle | null>(null);
@@ -861,7 +995,7 @@ export default function App() {
     pendingMainRightRef.current = undefined;
     historyActionRef.current = 'push';
     setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
-    setActiveProjectBoardCwd(undefined);
+    setActiveProjectBoard(undefined);
     setHome(); setSidebarCollapsed(false); setSidebarOpen(false); setPaneMenuAnchor(undefined);
     requestAnimationFrame(() => draftTextareaRef.current?.focus());
   });
@@ -869,7 +1003,7 @@ export default function App() {
     useCompanionStore.getState().closeDrawer();
     historyActionRef.current = 'push';
     setBoardRoute(cur => ({ active: true, ...(boardId ? { boardId } : cur.boardId ? { boardId: cur.boardId } : {}) }));
-    setActiveProjectBoardCwd(undefined);
+    setActiveProjectBoard(undefined);
     setSidebarOpen(false);
     setPaneMenuAnchor(undefined);
   });
@@ -896,12 +1030,12 @@ export default function App() {
       toggleBoard();
     }
   });
-  const toggleWorkspace = (cwd: string) => setCollapsedWorkspaces(current => {
+  const toggleWorkspace = (workspaceKey: string) => setCollapsedWorkspaces(current => {
     const next = new Set(current);
-    if (next.has(cwd)) next.delete(cwd); else next.add(cwd);
+    if (next.has(workspaceKey)) next.delete(workspaceKey); else next.add(workspaceKey);
     return next;
   });
-  // agent 子分组的折叠态独立于工作区：key 是 cwd + agentId，跨列表刷新稳定。
+  // agent 子分组的折叠态独立于工作区：key 是 workspaceKey + agentId，跨列表刷新稳定。
   const toggleAgentGroup = (key: string) => setCollapsedAgentGroups(current => {
     const next = new Set(current);
     if (next.has(key)) next.delete(key); else next.add(key);
@@ -912,7 +1046,7 @@ export default function App() {
   useUpdateEffect(() => {
     if (workspacesInitialized.current || !workspaceGroups.length) return;
     workspacesInitialized.current = true;
-    setCollapsedWorkspaces(new Set(workspaceGroups.slice(1).map(workspace => workspace.cwd)));
+    setCollapsedWorkspaces(new Set(workspaceGroups.slice(1).map(workspace => resolveWorkspaceGroupKey(workspace))));
   }, [workspaceGroups]);
   const primarySession = useMemo(() => {
     if (!primarySessionId) return undefined;
@@ -949,7 +1083,7 @@ export default function App() {
     pendingMainRightRef.current = undefined;
     historyActionRef.current = 'push';
     setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
-    setActiveProjectBoardCwd(undefined);
+    setActiveProjectBoard(undefined);
     // 若选中的正是当前活跃主会话（例如搜索、通知或任务卡片），进入固定主路由 `/main`。
     if (mainSessionId && id === mainSessionId) {
       setMainSession(id);
@@ -963,10 +1097,10 @@ export default function App() {
     setProjectMenu(undefined);
     setSessionMenu({ sessionId, point, anchor });
   });
-  const handleProjectContextMenu = useMemoizedFn((cwd: string, point: { x: number; y: number }, anchor: HTMLElement) => {
+  const handleProjectContextMenu = useMemoizedFn((workspaceKey: string, point: { x: number; y: number }, anchor: HTMLElement) => {
     setSessionMenu(undefined);
     setAgentPicker(null);
-    setProjectMenu({ cwd, point, anchor });
+    setProjectMenu({ key: workspaceKey, point, anchor });
   });
   useEffect(() => {
     const onGlobalMenuOpen = (event: Event) => {
@@ -979,7 +1113,7 @@ export default function App() {
     window.addEventListener(CONTEXT_MENU_OPEN_EVENT, onGlobalMenuOpen);
     return () => window.removeEventListener(CONTEXT_MENU_OPEN_EVENT, onGlobalMenuOpen);
   }, []);
-  const sessionViewOccluded = boardRoute.active || Boolean(activeProjectBoardCwd);
+  const sessionViewOccluded = boardRoute.active || Boolean(activeProjectBoard);
   useNotificationCenter({
     enabled: !webDenied,
     primarySessionId: sessionViewOccluded ? undefined : primarySessionId,
@@ -1198,9 +1332,9 @@ export default function App() {
     if ((sidebarWidth ?? 268) < 180) setSidebarCollapsed(true);
   }, { target: () => document, enable: resizingSidebar });
 
-  // 工作区行「+」：弹出 agent 选择后建会话；agent 分组行「+」：用该 agent 直接建。
-  const [agentPicker, setAgentPicker] = useState<{ cwd: string; top: number; left: number } | null>(null);
-  const [creatingPair, setCreatingPair] = useState<{ agentId: string; cwd: string }>();
+  // 工作区行「+」：弹出 agent 选择后建会话；agent 分组行「+」：用该 agent 直接建（全链路透传所属 nodeId）。
+  const [agentPicker, setAgentPicker] = useState<{ key: string; cwd: string; nodeId?: string; nodeName?: string; top: number; left: number } | null>(null);
+  const [creatingPair, setCreatingPair] = useState<{ agentId: string; cwd: string; nodeId?: string }>();
   /** 「新建面板」类型菜单的锚点元素；undefined 表示菜单关闭。 */
   const [paneMenuAnchor, setPaneMenuAnchor] = useState<HTMLElement | undefined>();
   /** 右栏面板自己的错误（建侧边会话失败之类）。会话内的错误由 SessionPane 自己管。 */
@@ -1209,13 +1343,14 @@ export default function App() {
   const [quickArchive, setQuickArchive] = useState<QuickArchiveSnapshot>({ status: 'closed' });
   // 右键菜单与归档确认共用同一份控制器；菜单只负责把 action 交回 App。
   const [sessionMenu, setSessionMenu] = useState<{ sessionId: string; point: { x: number; y: number }; anchor: HTMLElement }>();
-  const [projectMenu, setProjectMenu] = useState<{ cwd: string; point: { x: number; y: number }; anchor: HTMLElement }>();
+  const [projectMenu, setProjectMenu] = useState<{ key: string; point: { x: number; y: number }; anchor: HTMLElement }>();
   // 只存项目定位与错误；活跃会话数 / 运行中数量 / 主会话状态均实时派生，避免弹窗期间后台变化导致状态陈旧。
-  const [removeProjectTarget, setRemoveProjectTarget] = useState<{ cwd: string; label: string; error?: string }>();
+  const [removeProjectTarget, setRemoveProjectTarget] = useState<{ key: string; cwd: string; label: string; nodeId?: string; nodeName?: string; error?: string }>();
   const projectRemoveSchedules = useQuery({
-    queryKey: ['schedules'],
-    queryFn: () => api.schedules(),
-    enabled: !webDenied && Boolean(removeProjectTarget)
+    queryKey: ['schedules', removeProjectTarget?.nodeId ?? LOCAL_NODE_ID],
+    queryFn: () => api.schedules(undefined, removeProjectTarget?.nodeId),
+    enabled: !webDenied && Boolean(removeProjectTarget),
+    retry: isRemoteNodeId(removeProjectTarget?.nodeId) ? false : undefined
   });
   // 右键菜单选中「重命名会话」后，用递增请求号让对应行进入就地编辑。
   const [renameRequest, setRenameRequest] = useState<{ sessionId: string; nonce: number }>();
@@ -1247,16 +1382,29 @@ export default function App() {
     onChange: setQuickArchive
   }), [qc]);
   const quickCreate = useMutation({
-    mutationFn: ({ agentId, cwd }: { agentId: string; cwd: string }) => api.create(resolveQuickCreateSessionOptions(agentId, cwd)),
-    onMutate: pair => setCreatingPair(pair),
-    onSuccess: session => {
+    mutationFn: ({ agentId, cwd, nodeId, nodeName }: { agentId: string; cwd: string; nodeId?: string; nodeName?: string }) =>
+      api.create(
+        resolveQuickCreateSessionOptions(agentId, cwd),
+        isRemoteNodeId(nodeId) ? { nodeId, nodeName } : undefined
+      ),
+    onMutate: pair => setCreatingPair({ agentId: pair.agentId, cwd: pair.cwd, ...(pair.nodeId ? { nodeId: pair.nodeId } : {}) }),
+    onSuccess: (session, vars) => {
       qc.setQueryData<Session[]>(['sessions'], current => upsertSessionSnapshot(current, session));
-      void qc.invalidateQueries({ queryKey: ['sessions'] });
+      if (isRemoteNodeId(vars.nodeId)) {
+        void qc.invalidateQueries({ queryKey: NODES_SESSIONS_QUERY_KEY });
+        void qc.invalidateQueries({ queryKey: ['node-projects', vars.nodeId] });
+      } else {
+        void qc.invalidateQueries({ queryKey: ['sessions'] });
+        void qc.invalidateQueries({ queryKey: ['projects'] });
+      }
       setCreatingPair(undefined);
       setAgentPicker(null);
       selectSession(session.id);
     },
-    onError: () => setCreatingPair(undefined)
+    onError: error => {
+      setCreatingPair(undefined);
+      setActionError(error instanceof Error ? error.message : String(error));
+    }
   });
   /** 会话置顶只改时间视图；项目置顶只改项目视图，两个 mutation 分开而不是共用一个开关。 */
   const toggleSessionPin = useMutation({
@@ -1269,36 +1417,55 @@ export default function App() {
     onError: error => setActionError(error instanceof Error ? error.message : String(error))
   });
   const toggleProjectPin = useMutation({
-    mutationFn: ({ cwd, pinned }: { cwd: string; pinned: boolean }) => api.setProjectPinned(cwd, pinned),
+    mutationFn: ({ cwd, pinned, nodeId }: { cwd: string; pinned: boolean; nodeId?: string }) =>
+      api.setProjectPinned(cwd, pinned, nodeId),
     onSuccess: (updated, vars) => {
-      qc.setQueryData<Project[]>(['projects'], current => current?.map(item => item.cwd === updated.cwd ? { ...item, ...updated } : item));
+      if (isRemoteNodeId(vars.nodeId)) {
+        qc.setQueryData<Project[]>(['node-projects', vars.nodeId], current => current?.map(item => item.cwd === updated.cwd ? { ...item, ...updated } : item));
+        void qc.invalidateQueries({ queryKey: ['node-projects', vars.nodeId] });
+      } else {
+        qc.setQueryData<Project[]>(['projects'], current => current?.map(item => item.cwd === updated.cwd ? { ...item, ...updated } : item));
+        void qc.invalidateQueries({ queryKey: ['projects'] });
+      }
       copyToast.show(vars.pinned ? L('已置顶项目', 'Project pinned') : L('已取消项目置顶', 'Project unpinned'), 'success');
     },
     onError: error => setActionError(error instanceof Error ? error.message : String(error))
   });
   const removeProject = useMutation({
-    mutationFn: ({ cwd, archiveSessions }: { cwd: string; archiveSessions: boolean }) => api.removeProject(cwd, archiveSessions),
-    onSuccess: result => {
-      qc.setQueryData<Project[]>(['projects'], current => current?.filter(item => item.cwd !== result.cwd));
+    mutationFn: ({ cwd, archiveSessions, nodeId }: { cwd: string; archiveSessions: boolean; nodeId?: string; workspaceKey: string }) =>
+      api.removeProject(cwd, archiveSessions, nodeId),
+    onSuccess: (result, vars) => {
+      const isRemote = isRemoteNodeId(vars.nodeId);
+      if (isRemote) {
+        qc.setQueryData<Project[]>(['node-projects', vars.nodeId], current => current?.filter(item => item.cwd !== result.cwd));
+        void qc.invalidateQueries({ queryKey: ['node-projects', vars.nodeId] });
+        void qc.invalidateQueries({ queryKey: NODES_SESSIONS_QUERY_KEY });
+      } else {
+        qc.setQueryData<Project[]>(['projects'], current => current?.filter(item => item.cwd !== result.cwd));
+        void qc.invalidateQueries({ queryKey: ['projects'] });
+        void qc.invalidateQueries({ queryKey: ['sessions'] });
+      }
       if (result.archivedSessions.length) {
         const archivedById = new Map(result.archivedSessions.map(item => [item.id, item]));
-        qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => archivedById.get(item.id) ?? item));
+        if (!isRemote) {
+          qc.setQueryData<Session[]>(['sessions'], current => current?.map(item => archivedById.get(item.id) ?? item));
+          void qc.invalidateQueries({ queryKey: ['assistant-state'] });
+          void qc.invalidateQueries({ queryKey: ['assistant-lifecycle'] });
+        }
         const unreadStore = useUnreadNotificationsStore.getState();
         for (const archived of result.archivedSessions) unreadStore.clearSession(archived.id);
-        void qc.invalidateQueries({ queryKey: ['assistant-state'] });
-        void qc.invalidateQueries({ queryKey: ['assistant-lifecycle'] });
-        void qc.invalidateQueries({ queryKey: ['schedules'] });
+        void qc.invalidateQueries({ queryKey: ['schedules', vars.nodeId ?? LOCAL_NODE_ID] });
+        if (!isRemote) void qc.invalidateQueries({ queryKey: ['schedules'] });
       }
-      void qc.invalidateQueries({ queryKey: ['projects'] });
-      void qc.invalidateQueries({ queryKey: ['sessions'] });
+      const wsKey = vars.workspaceKey;
       setCollapsedWorkspaces(current => {
-        if (!current.has(result.cwd)) return current;
+        if (!current.has(wsKey)) return current;
         const next = new Set(current);
-        next.delete(result.cwd);
+        next.delete(wsKey);
         return next;
       });
       setCollapsedAgentGroups(current => {
-        const prefix = `${result.cwd}\0`;
+        const prefix = `${wsKey}\0`;
         let changed = false;
         const next = new Set<string>();
         for (const key of current) {
@@ -1307,8 +1474,8 @@ export default function App() {
         }
         return changed ? next : current;
       });
-      setItemOrder(current => pruneWorkspaceFromOrder(current, result.cwd));
-      setActiveProjectBoardCwd(current => (current === result.cwd ? undefined : current));
+      setItemOrder(current => pruneWorkspaceFromOrder(current, wsKey));
+      setActiveProjectBoard(current => (current?.key === wsKey ? undefined : current));
       setRemoveProjectTarget(undefined);
       const count = result.archivedSessions.length;
       copyToast.show(
@@ -1318,10 +1485,15 @@ export default function App() {
         'success'
       );
     },
-    onError: error => {
+    onError: (error, vars) => {
       const message = error instanceof Error ? error.message : String(error);
-      void qc.invalidateQueries({ queryKey: ['sessions'] });
-      void qc.invalidateQueries({ queryKey: ['projects'] });
+      if (isRemoteNodeId(vars.nodeId)) {
+        void qc.invalidateQueries({ queryKey: NODES_SESSIONS_QUERY_KEY });
+        void qc.invalidateQueries({ queryKey: ['node-projects', vars.nodeId] });
+      } else {
+        void qc.invalidateQueries({ queryKey: ['sessions'] });
+        void qc.invalidateQueries({ queryKey: ['projects'] });
+      }
       setRemoveProjectTarget(current => current ? { ...current, error: message } : current);
     }
   });
@@ -1331,7 +1503,7 @@ export default function App() {
     useCompanionStore.getState().requestAdoption();
     pendingMainRightRef.current = undefined;
     historyActionRef.current = 'push';
-    setActiveProjectBoardCwd(undefined);
+    setActiveProjectBoard(undefined);
     setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
     if (mainSessionId) setHome(); else setRoot();
     setSidebarOpen(false);
@@ -1350,13 +1522,13 @@ export default function App() {
         : current);
       void qc.invalidateQueries({ queryKey: ['assistant-state'] });
     }
-    if (!boardRoute.active && !activeProjectBoardCwd && routeMode === 'main' && primarySessionId === id) { setSidebarOpen(false); return; }
+    if (!boardRoute.active && !activeProjectBoard && routeMode === 'main' && primarySessionId === id) { setSidebarOpen(false); return; }
     const needsPush = boardRoute.active || routeMode !== 'main';
     // 首页 / 侧栏的小猫形变到主会话标题栏的头像位，地址栏固定保持 `/main`。
     withViewTransition(() => {
       pendingMainRightRef.current = undefined;
       historyActionRef.current = needsPush ? 'push' : 'replace';
-      setActiveProjectBoardCwd(undefined);
+      setActiveProjectBoard(undefined);
       setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
       setMainSession(id);
       setSidebarOpen(false);
@@ -1370,7 +1542,7 @@ export default function App() {
     }
     pendingMainRightRef.current = undefined;
     historyActionRef.current = 'push';
-    setActiveProjectBoardCwd(undefined);
+    setActiveProjectBoard(undefined);
     setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
     setRoot();
     setSidebarOpen(false);
@@ -1380,7 +1552,7 @@ export default function App() {
     const plan = resolveTaskOpenPlan(task, where, {
       routeMode,
       boardActive: boardRoute.active,
-      projectBoardActive: Boolean(activeProjectBoardCwd),
+      projectBoardActive: Boolean(activeProjectBoard),
       primarySessionId,
       mainSessionId,
       ancestorSessionIds,
@@ -1422,7 +1594,7 @@ export default function App() {
       pendingMainRightRef.current = undefined;
       historyActionRef.current = 'push';
       setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
-      setActiveProjectBoardCwd(undefined);
+      setActiveProjectBoard(undefined);
       setBoardStewardPaneSessionId(undefined);
       setSidebarOpen(false);
       setPaneMenuAnchor(undefined);
@@ -1613,21 +1785,21 @@ export default function App() {
   // 这样「拖过一次」就等于把这一层钉死，之后新增的项再从最前浮上来。
   const reorderWorkspaces = (from: string, to: string) => setItemOrder(current => {
     // 用未按置顶分组的顺序保存，避免「置顶」把用户拖出来的相对位置写进持久化排序。
-    const ids = baseProjectGroups.map(workspace => workspace.cwd);
+    const ids = baseProjectGroups.map(workspace => workspace.key);
     return { ...normalizeItemOrder(current), workspaces: moveInList(ids, from, to) };
   });
-  const reorderAgents = (cwd: string, from: string, to: string) => setItemOrder(current => {
-    const ids = (orderedGroups.find(workspace => workspace.cwd === cwd)?.agents ?? []).map(group => group.agentId);
+  const reorderAgents = (workspaceKey: string, from: string, to: string) => setItemOrder(current => {
+    const ids = (orderedGroups.find(workspace => workspace.key === workspaceKey)?.agents ?? []).map(group => group.agentId);
     const normalized = normalizeItemOrder(current);
-    return { ...normalized, agents: { ...normalized.agents, [cwd]: moveInList(ids, from, to) } };
+    return { ...normalized, agents: { ...normalized.agents, [workspaceKey]: moveInList(ids, from, to) } };
   });
   const reorderSessions = (key: string, from: string, to: string) => setItemOrder(current => {
-    const [cwd, agentId] = key.split('\0');
-    const ids = (orderedGroups.find(workspace => workspace.cwd === cwd)?.agents.find(group => group.agentId === agentId)?.sessions ?? []).map(session => session.id);
+    const [workspaceKey, agentId] = key.split('\0');
+    const ids = (orderedGroups.find(workspace => workspace.key === workspaceKey)?.agents.find(group => group.agentId === agentId)?.sessions ?? []).map(session => session.id);
     const normalized = normalizeItemOrder(current);
     return { ...normalized, sessions: { ...normalized.sessions, [key]: moveInList(ids, from, to) } };
   });
-  const renderSessionRow = (session: Session, drag?: ItemDrag, options?: { showAgentIcon?: boolean; inMainTasksSection?: boolean }) => {
+  const renderSessionRow = (session: Session, drag?: ItemDrag, options?: { showAgentIcon?: boolean; inMainTasksSection?: boolean; showNodeBadge?: boolean }) => {
     // 派出的便签与无损纳编的普通会话统一按 assistant_tasks 识别；支持主会话小猫与任意 SuperAgent 调度会话归属。
     const boundTask = taskBySessionId.get(session.id);
     const ancestorIds = assistantState.data?.lifecycle?.ancestorSessionIds;
@@ -1651,7 +1823,7 @@ export default function App() {
           : undefined);
     const larkSep = session.sourceId ? session.sourceId.indexOf(':') : -1;
     const botName = larkSep > 0 ? larkBotNameByAppId.get(session.sourceId!.slice(0, larkSep)) : undefined;
-    return <SessionRow key={session.id} session={session} drag={drag} noteOf={noteOf} adopted={Boolean(boundTask?.adopted)} inMainTasksSection={Boolean(options?.inMainTasksSection)} showAgentIcon={options?.showAgentIcon ?? true} showNodeBadge={hasRemote} agent={findAgentForSession(session)} botName={botName} active={activeSessionIdSet.has(session.id)} unreadDotEnabled={localNotifyPrefs.sidebarUnreadDot} renameRequest={renameRequest?.sessionId === session.id ? renameRequest.nonce : undefined} onSelect={selectSession} onOpenContextMenu={handleSessionContextMenu}/>;
+    return <SessionRow key={session.id} session={session} drag={drag} noteOf={noteOf} adopted={Boolean(boundTask?.adopted)} inMainTasksSection={Boolean(options?.inMainTasksSection)} showAgentIcon={options?.showAgentIcon ?? true} showNodeBadge={options?.showNodeBadge ?? hasRemote} agent={findAgentForSession(session)} botName={botName} active={activeSessionIdSet.has(session.id)} unreadDotEnabled={localNotifyPrefs.sidebarUnreadDot} renameRequest={renameRequest?.sessionId === session.id ? renameRequest.nonce : undefined} onSelect={selectSession} onOpenContextMenu={handleSessionContextMenu}/>;
   };
   const renderDesktopRegularRow = (row: DesktopRegularVirtualRow) => {
     if (row.kind === 'time-header') {
@@ -1667,48 +1839,141 @@ export default function App() {
     renderSessionRow(row.session, sessionDrag(row.session.id), { inMainTasksSection: row.inMainTasksSection });
   const renderDesktopProjectRow = (row: DesktopProjectVirtualRow) => {
     if (row.kind === 'workspace-header') {
-      const { workspace, collapsed, totalSessionCount, busyCount } = row;
-      const workspaceDrag = itemDrag('workspaces', workspace.cwd, reorderWorkspaces);
-      const isLocalWorkspace = isLocalProjectBoardAvailable({
-        nodeFilter,
-        cwd: workspace.cwd,
-        registeredLocalProjectCwds,
-        sessions: workspace.agents.flatMap(group => group.sessions)
-      });
+      const { workspace, workspaceKey, collapsed, totalSessionCount, busyCount } = row;
+      const workspaceDrag = itemDrag('workspaces', workspaceKey, reorderWorkspaces);
+      const isRemoteWorkspace = isRemoteNodeId(workspace.nodeId);
+      const workspaceOffline = Boolean(
+        isRemoteWorkspace && (workspace.nodeOffline || isNodeOffline(workspace.nodeId, allNodes))
+      );
+      const displayNodeName = isRemoteWorkspace
+        ? (allNodes?.find(node => node.id === workspace.nodeId)?.name ?? workspace.nodeName ?? workspace.nodeId)
+        : undefined;
+      const showWorkspaceNodeBadge = hasRemote && nodeFilter === 'all';
       return (
         <div className="flex h-full items-center pb-0.5">
-          <div role="button" tabIndex={0} {...workspaceDrag.props} onClick={() => toggleWorkspace(workspace.cwd)} onContextMenu={event => { if (shouldBypassCustomContextMenu({ enabled: customContextMenuEnabled, shiftKey: event.shiftKey, target: event.target, lastPointerType: null, isElectron: isElectronDesktop(), isSecureContext: window.isSecureContext })) return; event.preventDefault(); handleProjectContextMenu(workspace.cwd, { x: event.clientX, y: event.clientY }, event.currentTarget); }} onKeyDown={event => { if (isContextMenuKeyboardEvent(event)) { event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); handleProjectContextMenu(workspace.cwd, { x: rect.left + 12, y: rect.bottom + 4 }, event.currentTarget); return; } if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleWorkspace(workspace.cwd); } }} title={L(`${workspace.cwd}（右键更多操作，拖拽可换位）`, `${workspace.cwd} (Right-click for actions, drag to reorder)`)} className={`group flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg bg-rail pl-2 pr-1 text-left transition-[background-color,opacity] duration-150 hover:bg-zinc-100/70 ${workspaceDrag.dragging ? 'opacity-40' : ''} ${workspaceDrag.over ? 'ring-1 ring-zinc-300' : ''}`}>
+          <div
+            role="button"
+            tabIndex={0}
+            data-testid="sidebar-project-row"
+            data-workspace-key={workspaceKey}
+            data-node-id={workspace.nodeId ?? LOCAL_NODE_ID}
+            data-node-offline={workspaceOffline ? 'true' : undefined}
+            {...workspaceDrag.props}
+            onClick={() => toggleWorkspace(workspaceKey)}
+            onContextMenu={event => {
+              if (shouldBypassCustomContextMenu({ enabled: customContextMenuEnabled, shiftKey: event.shiftKey, target: event.target, lastPointerType: null, isElectron: isElectronDesktop(), isSecureContext: window.isSecureContext })) return;
+              event.preventDefault();
+              handleProjectContextMenu(workspaceKey, { x: event.clientX, y: event.clientY }, event.currentTarget);
+            }}
+            onKeyDown={event => {
+              if (isContextMenuKeyboardEvent(event)) {
+                event.preventDefault();
+                const rect = event.currentTarget.getBoundingClientRect();
+                handleProjectContextMenu(workspaceKey, { x: rect.left + 12, y: rect.bottom + 4 }, event.currentTarget);
+                return;
+              }
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                toggleWorkspace(workspaceKey);
+              }
+            }}
+            title={L(
+              `${displayNodeName ? `[${displayNodeName}] ` : ''}${workspace.cwd}（右键更多操作，拖拽可换位）`,
+              `${displayNodeName ? `[${displayNodeName}] ` : ''}${workspace.cwd} (Right-click for actions, drag to reorder)`
+            )}
+            className={`group flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg bg-rail pl-2 pr-1 text-left transition-[background-color,opacity] duration-150 hover:bg-zinc-100/70 ${workspaceOffline ? 'opacity-75' : ''} ${workspaceDrag.dragging ? 'opacity-40' : ''} ${workspaceDrag.over ? 'ring-1 ring-zinc-300' : ''}`}
+          >
             <ChevronRight size={12} className={`shrink-0 text-zinc-400 transition-transform duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] ${collapsed ? '' : 'rotate-90'}`}/>
             <Folder size={12} className="shrink-0 text-zinc-400"/>
-            <HoverTooltipText content={workspace.cwd} className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-600">{workspace.label}</HoverTooltipText>
+            <HoverTooltipText content={displayNodeName ? `[${displayNodeName}] ${workspace.cwd}` : workspace.cwd} className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-600">{workspace.label}</HoverTooltipText>
+            {showWorkspaceNodeBadge && (
+              <span
+                data-testid="sidebar-project-node-badge"
+                data-node-id={workspace.nodeId ?? LOCAL_NODE_ID}
+                title={isRemoteWorkspace ? displayNodeName : L('本机', 'Local')}
+                className={`inline-flex max-w-[66px] shrink-0 items-center gap-1 truncate rounded border px-1 py-px text-[10px] font-medium leading-[14px] group-hover:hidden group-focus-within:hidden ${
+                  !isRemoteWorkspace
+                    ? 'border-zinc-200/80 bg-zinc-50/90 text-zinc-500'
+                    : workspaceOffline
+                      ? 'border-zinc-200/80 bg-zinc-100/70 text-zinc-400'
+                      : 'border-sky-200/80 bg-sky-50/80 text-sky-700'
+                }`}
+              >
+                {isRemoteWorkspace && (
+                  <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${workspaceOffline ? 'bg-zinc-400' : 'bg-emerald-500'}`}/>
+                )}
+                <span className="truncate">{isRemoteWorkspace ? displayNodeName : L('本机', 'Local')}</span>
+              </span>
+            )}
             {workspace.missing && <HoverTooltip content={L('路径不可用（可能已被删除或移动）', 'Path unavailable (may have been moved or deleted)')} side="top"><span aria-label={L('项目路径不可用', 'Project path unavailable')} className="inline-flex shrink-0"><AlertTriangle size={11} className="shrink-0 text-amber-500"/></span></HoverTooltip>}
-            {isLocalWorkspace && (
-              <HoverTooltip content={L('打开项目总结看板', 'Open Project Summary Board')} side="top">
+            {busyCount > 0 && !workspaceOffline && <span className="ui-status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>}
+            <span className="flex shrink-0 items-center gap-0.5">
+              <HoverTooltip content={workspaceOffline ? L('远端节点离线，暂无法查看项目总结看板', 'Remote node is offline; Project Summary Board unavailable') : L('打开项目总结看板', 'Open Project Summary Board')} side="top">
                 <button
                   type="button"
+                  data-testid="sidebar-project-board-btn"
+                  disabled={workspaceOffline}
                   aria-label={L('打开项目总结看板', 'Open Project Summary Board')}
-                  aria-pressed={activeProjectBoardCwd === workspace.cwd}
+                  aria-pressed={activeProjectBoard?.key === workspaceKey}
                   onClick={event => {
                     event.stopPropagation();
+                    if (workspaceOffline) return;
                     setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
-                    setActiveProjectBoardCwd(workspace.cwd);
+                    setActiveProjectBoard({
+                      key: workspaceKey,
+                      cwd: workspace.cwd,
+                      ...(workspace.nodeId ? { nodeId: workspace.nodeId } : {}),
+                      ...(displayNodeName ? { nodeName: displayNodeName } : {})
+                    });
                     setSidebarOpen(false);
                   }}
-                  className={`ui-press grid h-5 w-5 shrink-0 place-items-center rounded transition-colors hover:bg-zinc-200 hover:text-zinc-900 focus:opacity-100 max-md:opacity-100 ${activeProjectBoardCwd === workspace.cwd ? 'bg-zinc-900 text-white opacity-100 hover:bg-zinc-800 hover:text-white' : 'text-zinc-400 opacity-75 group-hover:opacity-100'}`}
+                  className={`ui-press grid h-5 shrink-0 place-items-center overflow-hidden rounded transition-[width,opacity,background-color,color] duration-150 hover:bg-zinc-200 hover:text-zinc-900 focus:w-5 focus:opacity-100 max-md:w-5 max-md:opacity-100 disabled:cursor-not-allowed disabled:opacity-35 ${activeProjectBoard?.key === workspaceKey ? 'w-5 bg-zinc-900 text-white opacity-100 hover:bg-zinc-800 hover:text-white' : 'w-0 text-zinc-400 opacity-0 group-hover:w-5 group-hover:opacity-100 group-focus-within:w-5 group-focus-within:opacity-100'}`}
                 >
                   <LayoutDashboard size={11}/>
                 </button>
               </HoverTooltip>
-            )}
-            <HoverTooltip content={workspace.pinnedAt ? L('取消置顶项目', 'Unpin project') : L('置顶项目', 'Pin project')} side="top">
-              <button type="button" aria-label={workspace.pinnedAt ? L('取消置顶项目', 'Unpin project') : L('置顶项目', 'Pin project')} aria-pressed={Boolean(workspace.pinnedAt)} onClick={event => { event.stopPropagation(); toggleProjectPin.mutate({ cwd: workspace.cwd, pinned: !workspace.pinnedAt }); }} className={`ui-press grid h-5 w-5 shrink-0 place-items-center rounded hover:bg-zinc-200 hover:text-zinc-800 focus:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 ${workspace.pinnedAt ? 'text-amber-500 opacity-100' : 'text-zinc-400 opacity-0 group-hover:opacity-100'}`}><Pin key={workspace.pinnedAt ? 'pinned' : 'unpinned'} size={11} className={workspace.pinnedAt ? 'ui-icon-pop fill-current' : ''}/></button>
-            </HoverTooltip>
-            {busyCount > 0 && <span className="ui-status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>}
-            <HoverTooltip content={L('在此工作区新建会话', 'New session in workspace')} side="top">
-              <span role="button" tabIndex={-1} aria-label={L('在此工作区新建会话', 'New session in workspace')} onClick={event => { event.stopPropagation(); const rect = (event.currentTarget as HTMLElement).getBoundingClientRect(); setAgentPicker({ cwd: workspace.cwd, top: rect.bottom + 4, left: Math.min(rect.left, window.innerWidth - 224) }); }} className="ui-press grid h-5 w-5 shrink-0 place-items-center rounded text-zinc-400 opacity-0 hover:bg-zinc-200 hover:text-zinc-800 focus:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 max-md:opacity-100"><Plus size={12}/></span>
-            </HoverTooltip>
-            <button type="button" aria-label={L(`${workspace.label} 的项目操作`, `Project actions for ${workspace.label}`)} onClick={event => { event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); handleProjectContextMenu(workspace.cwd, { x: rect.left, y: rect.bottom + 4 }, event.currentTarget); }} className="ui-press hidden h-5 w-5 shrink-0 place-items-center rounded text-zinc-400 hover:bg-zinc-200 hover:text-zinc-800 max-md:grid"><MoreHorizontal size={12}/></button>
-            <GripVertical size={11} className="shrink-0 cursor-grab text-zinc-300 opacity-0 transition-opacity group-hover:opacity-100"/>
+              <HoverTooltip content={workspaceOffline ? L('远端节点离线，暂无法修改置顶', 'Remote node is offline; cannot change pin') : (workspace.pinnedAt ? L('取消置顶项目', 'Unpin project') : L('置顶项目', 'Pin project'))} side="top">
+                <button
+                  type="button"
+                  disabled={workspaceOffline}
+                  aria-label={workspace.pinnedAt ? L('取消置顶项目', 'Unpin project') : L('置顶项目', 'Pin project')}
+                  aria-pressed={Boolean(workspace.pinnedAt)}
+                  onClick={event => {
+                    event.stopPropagation();
+                    if (workspaceOffline) return;
+                    toggleProjectPin.mutate({ cwd: workspace.cwd, pinned: !workspace.pinnedAt, nodeId: workspace.nodeId });
+                  }}
+                  className={`ui-press grid h-5 shrink-0 place-items-center overflow-hidden rounded transition-[width,opacity,background-color,color] duration-150 hover:bg-zinc-200 hover:text-zinc-800 focus:w-5 focus:opacity-100 max-md:w-5 max-md:opacity-100 disabled:cursor-not-allowed disabled:opacity-35 ${workspace.pinnedAt ? 'w-5 text-amber-500 opacity-100' : 'w-0 text-zinc-400 opacity-0 group-hover:w-5 group-hover:opacity-100 group-focus-within:w-5 group-focus-within:opacity-100'}`}
+                >
+                  <Pin key={workspace.pinnedAt ? 'pinned' : 'unpinned'} size={11} className={workspace.pinnedAt ? 'ui-icon-pop fill-current' : ''}/>
+                </button>
+              </HoverTooltip>
+              <HoverTooltip content={workspaceOffline ? L('远端节点离线，暂无法新建会话', 'Remote node is offline; cannot create session') : L('在此工作区新建会话', 'New session in workspace')} side="top">
+                <button
+                  type="button"
+                  disabled={workspaceOffline}
+                  aria-label={L('在此工作区新建会话', 'New session in workspace')}
+                  onClick={event => {
+                    event.stopPropagation();
+                    if (workspaceOffline) return;
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    setAgentPicker({
+                      key: workspaceKey,
+                      cwd: workspace.cwd,
+                      ...(workspace.nodeId ? { nodeId: workspace.nodeId } : {}),
+                      ...(displayNodeName ? { nodeName: displayNodeName } : {}),
+                      top: rect.bottom + 4,
+                      left: Math.min(rect.left, window.innerWidth - 232)
+                    });
+                  }}
+                  className="ui-press grid h-5 w-0 shrink-0 place-items-center overflow-hidden rounded text-zinc-400 opacity-0 transition-[width,opacity,background-color,color] duration-150 hover:bg-zinc-200 hover:text-zinc-800 focus:w-5 focus:opacity-100 group-focus-within:w-5 group-focus-within:opacity-100 group-hover:w-5 group-hover:opacity-100 max-md:w-5 max-md:opacity-100 disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <Plus size={12}/>
+                </button>
+              </HoverTooltip>
+              <button type="button" aria-label={L(`${workspace.label} 的项目操作`, `Project actions for ${workspace.label}`)} onClick={event => { event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); handleProjectContextMenu(workspaceKey, { x: rect.left, y: rect.bottom + 4 }, event.currentTarget); }} className="ui-press hidden h-5 w-5 shrink-0 place-items-center rounded text-zinc-400 hover:bg-zinc-200 hover:text-zinc-800 max-md:grid"><MoreHorizontal size={12}/></button>
+              <GripVertical size={11} className="hidden shrink-0 cursor-grab text-zinc-300 group-hover:block"/>
+            </span>
             <span className="shrink-0 text-[12px] tabular-nums text-zinc-400">{totalSessionCount}</span>
           </div>
         </div>
@@ -1717,14 +1982,26 @@ export default function App() {
     if (row.kind === 'workspace-empty') {
       return (
         <div className="ml-1.5 flex h-full items-center border-l border-zinc-200 pl-3 text-[12px] text-zinc-400">
-          {L('还没有会话，点上面的 + 新建', 'No sessions yet — click + above to create one')}
+          {row.nodeOffline
+            ? L('远端节点当前离线', 'Remote node is offline')
+            : L('还没有会话，点上面的 + 新建', 'No sessions yet — click + above to create one')}
         </div>
       );
     }
     if (row.kind === 'agent-header') {
-      const { workspace, group, groupKey, collapsed: agentCollapsed } = row;
-      const agentDrag = itemDrag(`agents:${workspace.cwd}`, group.agentId, (from, to) => reorderAgents(workspace.cwd, from, to));
-      const agentBusy = group.sessions.some(session => busyStates.has(session.state));
+      const { workspace, workspaceKey, group, groupKey, collapsed: agentCollapsed } = row;
+      const agentDrag = itemDrag(`agents:${workspaceKey}`, group.agentId, (from, to) => reorderAgents(workspaceKey, from, to));
+      const isRemoteWorkspace = isRemoteNodeId(workspace.nodeId);
+      const workspaceOffline = Boolean(
+        isRemoteWorkspace && (workspace.nodeOffline || isNodeOffline(workspace.nodeId, allNodes))
+      );
+      const displayNodeName = isRemoteWorkspace
+        ? (allNodes?.find(node => node.id === workspace.nodeId)?.name ?? workspace.nodeName ?? workspace.nodeId)
+        : undefined;
+      const agentBusy = !workspaceOffline && group.sessions.some(session => busyStates.has(session.state));
+      const isCreatingHere = creatingPair?.agentId === group.agentId
+        && creatingPair.cwd === workspace.cwd
+        && (creatingPair.nodeId ?? LOCAL_NODE_ID) === (workspace.nodeId ?? LOCAL_NODE_ID);
       return (
         <div className="group/agent ml-1.5 h-full border-l border-zinc-200 pl-1">
           <div role="button" tabIndex={0} {...agentDrag.props} onClick={() => toggleAgentGroup(groupKey)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleAgentGroup(groupKey); } }} title={agentCollapsed ? L(`展开 ${group.agentName}（拖拽可换位）`, `Expand ${group.agentName} (Drag to reorder)`) : L(`收起 ${group.agentName}（拖拽可换位）`, `Collapse ${group.agentName} (Drag to reorder)`)} className={`flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg px-2 text-left text-[12px] text-zinc-500 transition-[background-color,color,opacity] duration-150 hover:bg-zinc-100/70 hover:text-zinc-700 ${agentDrag.dragging ? 'opacity-40' : ''} ${agentDrag.over ? 'ring-1 ring-zinc-300' : ''}`}>
@@ -1732,8 +2009,25 @@ export default function App() {
             <AgentIcon agentId={group.agentId} agentName={group.agentName} size={14}/>
             <span className="min-w-0 flex-1 truncate">{group.agentName}</span>
             {agentBusy && !agentCollapsed && <span className="ui-status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"/>}
-            <HoverTooltip content={L(`用 ${group.agentName} 在此工作区新建会话`, `New ${group.agentName} session in workspace`)} side="top">
-              <button type="button" aria-label={L(`用 ${group.agentName} 在此工作区新建会话`, `New ${group.agentName} session in workspace`)} disabled={Boolean(creatingPair)} onClick={event => { event.stopPropagation(); quickCreate.mutate({ agentId: group.agentId, cwd: workspace.cwd }); }} className="ui-press grid h-4 w-4 shrink-0 place-items-center rounded opacity-0 hover:bg-zinc-200 hover:text-zinc-800 focus:opacity-100 group-focus-within/agent:opacity-100 group-hover/agent:opacity-100 max-md:opacity-100 disabled:opacity-50">{creatingPair?.agentId === group.agentId && creatingPair.cwd === workspace.cwd ? <RefreshCw size={10} className="animate-spin"/> : <Plus size={10}/>}</button>
+            <HoverTooltip content={workspaceOffline ? L('远端节点离线，暂无法新建会话', 'Remote node is offline; cannot create session') : L(`用 ${group.agentName} 在此工作区新建会话`, `New ${group.agentName} session in workspace`)} side="top">
+              <button
+                type="button"
+                aria-label={L(`用 ${group.agentName} 在此工作区新建会话`, `New ${group.agentName} session in workspace`)}
+                disabled={workspaceOffline || Boolean(creatingPair)}
+                onClick={event => {
+                  event.stopPropagation();
+                  if (workspaceOffline) return;
+                  quickCreate.mutate({
+                    agentId: group.agentId,
+                    cwd: workspace.cwd,
+                    ...(workspace.nodeId ? { nodeId: workspace.nodeId } : {}),
+                    ...(displayNodeName ? { nodeName: displayNodeName } : {})
+                  });
+                }}
+                className="ui-press grid h-4 w-4 shrink-0 place-items-center rounded opacity-0 hover:bg-zinc-200 hover:text-zinc-800 focus:opacity-100 group-focus-within/agent:opacity-100 group-hover/agent:opacity-100 max-md:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {isCreatingHere ? <RefreshCw size={10} className="animate-spin"/> : <Plus size={10}/>}
+              </button>
             </HoverTooltip>
             <GripVertical size={10} className="shrink-0 cursor-grab text-zinc-300 opacity-0 transition-opacity group-hover/agent:opacity-100"/>
             <span className="shrink-0 tabular-nums">{group.sessions.length}</span>
@@ -1748,7 +2042,7 @@ export default function App() {
     return (
       <div className="ml-1.5 h-full border-l border-zinc-200 pl-1">
         <div className="ml-1.5 h-full border-l border-zinc-200 pl-1">
-          {renderSessionRow(session, drag, { showAgentIcon: shouldShowSessionRowAgentIcon('project', session.agentId, group.agentId) })}
+          {renderSessionRow(session, drag, { showAgentIcon: shouldShowSessionRowAgentIcon('project', session.agentId, group.agentId), showNodeBadge: false })}
         </div>
       </div>
     );
@@ -1845,15 +2139,33 @@ export default function App() {
         share: <ShareAppDialog onClose={closeAppDialog}/>,
         archived: <ArchivedSessionsDialog sessions={archivedSessions} agents={agents.data ?? []} mainSessionId={mainSessionId} onClose={closeAppDialog} onOpenSession={id => { closeAppDialog(); setMobileTabRoute(null); selectSession(id); }}/>,
         import: <ImportSessionDialog agents={agents.data ?? []} onClose={closeAppDialog} onImported={session => { setMobileTabRoute(null); selectSession(session.id); }}/>,
-        'project-import': <ImportProjectDialog agents={agents.data ?? []} onClose={closeAppDialog} onImported={(project, duplicate) => {
-          closeAppDialog();
-          setSidebarGrouping('project');
-          setSidebarCollapsed(false);
-          setSidebarOpen(false);
-          setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
-          setActiveProjectBoardCwd(project.cwd);
-          if (duplicate) copyToast.show(L(`项目已存在，已打开项目看板：${project.cwd}`, `Project exists — opened board: ${project.cwd}`), 'info');
-        }}/>,
+        'project-import': <ImportProjectDialog
+          agents={agents.data ?? []}
+          nodes={hasRemote ? allNodes : undefined}
+          defaultNodeId={hasRemote && nodeFilter !== 'all' ? nodeFilter : undefined}
+          onClose={closeAppDialog}
+          onImported={(project, duplicate, targetNodeId) => {
+            closeAppDialog();
+            setSidebarGrouping('project');
+            setSidebarCollapsed(false);
+            setSidebarOpen(false);
+            const targetKey = workspaceGroupKey(project.cwd, targetNodeId);
+            const targetNodeName = isRemoteNodeId(targetNodeId)
+              ? (allNodes?.find(node => node.id === targetNodeId)?.name ?? targetNodeId)
+              : undefined;
+            if (hasRemote && nodeFilter !== 'all') {
+              const desiredFilter = isRemoteNodeId(targetNodeId) ? targetNodeId : LOCAL_NODE_ID;
+              if (nodeFilter !== desiredFilter) setNodeFilter(desiredFilter);
+            }
+            setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
+            setActiveProjectBoard({
+              key: targetKey,
+              cwd: project.cwd,
+              ...(isRemoteNodeId(targetNodeId) ? { nodeId: targetNodeId, nodeName: targetNodeName } : {})
+            });
+            if (duplicate) copyToast.show(L(`项目已存在，已打开项目看板：${project.cwd}`, `Project exists — opened board: ${project.cwd}`), 'info');
+          }}
+        />,
         search: <SessionSearchDialog agents={agents.data ?? []} sessions={ordinarySortedSessions} onClose={closeAppDialog} onOpen={session => { closeAppDialog(); setMobileTabRoute(null); selectSession(session.id); }}/>
       }}
     />
@@ -2158,13 +2470,50 @@ export default function App() {
           </button>
         </div>
       )}
-      {sidebarGroupingMode === 'project' && <div className="ui-view-fade mt-1 min-w-0 px-2">
-        <button type="button" onClick={() => openAppDialog('project-import')} className="ui-press flex h-7 w-full items-center gap-1.5 whitespace-nowrap rounded-md border border-dashed border-zinc-300 px-2 text-[12px] font-medium text-zinc-600 hover:border-zinc-400 hover:bg-zinc-100 hover:text-zinc-800"><FolderPlus size={12} className="shrink-0"/><span className="truncate">{L('导入项目', 'Import Project')}</span></button>
+      {sidebarGroupingMode === 'project' && <div className="ui-view-fade mt-1 min-w-0 space-y-1 px-2">
+        {selectedRemoteNode && selectedRemoteNodeOffline && (
+          <div data-testid="sidebar-project-node-offline-banner" className="flex items-start gap-1.5 rounded-md border border-amber-200/80 bg-amber-50/80 px-2 py-1.5 text-[11px] leading-4 text-amber-800">
+            <AlertTriangle size={12} className="mt-0.5 shrink-0"/>
+            <span className="min-w-0 flex-1">
+              {L(
+                `节点「${selectedRemoteNode.name}」当前离线，仅展示缓存会话工作区，写操作已禁用。`,
+                `Node "${selectedRemoteNode.name}" is offline. Showing cached workspaces; write actions are disabled.`
+              )}
+            </span>
+          </div>
+        )}
+        {selectedRemoteNode && !selectedRemoteNodeOffline && selectedRemoteProjectsQuery?.isError && (
+          <div data-testid="sidebar-project-node-error-banner" className="flex items-start gap-1.5 rounded-md border border-red-200/80 bg-red-50/80 px-2 py-1.5 text-[11px] leading-4 text-red-700">
+            <AlertTriangle size={12} className="mt-0.5 shrink-0"/>
+            <span className="min-w-0 flex-1 break-words">
+              {selectedRemoteProjectsQuery.error instanceof Error
+                ? selectedRemoteProjectsQuery.error.message
+                : L(`读取节点「${selectedRemoteNode.name}」项目列表失败`, `Failed to load projects from "${selectedRemoteNode.name}"`)}
+            </span>
+            <button
+              type="button"
+              onClick={() => void selectedRemoteProjectsQuery.refetch()}
+              className="shrink-0 font-medium underline hover:text-red-900"
+            >
+              {L('重试', 'Retry')}
+            </button>
+          </div>
+        )}
+        <button
+          type="button"
+          data-testid="sidebar-import-project-btn"
+          disabled={selectedRemoteNodeOffline}
+          onClick={() => openAppDialog('project-import')}
+          className="ui-press flex h-7 w-full items-center gap-1.5 whitespace-nowrap rounded-md border border-dashed border-zinc-300 px-2 text-[12px] font-medium text-zinc-600 hover:border-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <FolderPlus size={12} className="shrink-0"/>
+          <span className="truncate">{L('导入项目', 'Import Project')}</span>
+        </button>
       </div>}
       {/* 来源筛选从一张大卡片收成搜索框右侧的图标 + 一行「来源：… ✕」标签；不选时不占地方。 */}
       {sessionFilter !== 'all' && <div className="ui-status-banner-in mt-1 flex min-w-0 items-center gap-1.5 px-3.5"><div className="flex h-6 min-w-0 flex-1 items-center gap-1 rounded-md bg-zinc-100 px-2 text-[12px] text-zinc-600"><span className="min-w-0 flex-1 truncate">{L('来源：', 'Source: ')}{sessionFilter === 'local' ? L('本地', 'Local') : `${L('飞书', 'Lark')} · ${larkConfig.data?.bots.find(bot => bot.appId === sessionFilter)?.name ?? L('机器人', 'Bot')}`}</span><HoverTooltip content={L('清除来源筛选', 'Clear source filter')} side="top"><button type="button" aria-label={L('清除来源筛选', 'Clear source filter')} onClick={() => setSessionFilter('all')} className="ui-press grid h-4 w-4 shrink-0 place-items-center rounded text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700"><X size={12}/></button></HoverTooltip></div></div>}
       <div className="mt-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-2">
-        {sessions.isLoading
+        {sessions.isLoading || (sidebarGroupingMode === 'project' && Boolean(selectedRemoteProjectsQuery?.isLoading) && orderedProjectGroups.length === 0)
           ? <div className="space-y-1 px-2 pt-1"><div className="h-[34px] ui-skeleton rounded-lg bg-zinc-200/70"/><div className="h-[34px] ui-skeleton rounded-lg bg-zinc-200/50"/><div className="h-[34px] ui-skeleton rounded-lg bg-zinc-200/40"/></div>
           : (sidebarGroupingMode === 'project' ? orderedProjectGroups.length > 0 : visibleSessions.length > 0)
             ? (sidebarGroupingMode === 'time'
@@ -2476,7 +2825,18 @@ export default function App() {
                 />)
             : <div className="px-3 py-6 text-xs leading-5 text-zinc-500">
                 {sidebarGroupingMode === 'project'
-                  ? <div className="space-y-2"><p>{L('还没有导入项目。', 'No imported projects yet.')}</p><button type="button" onClick={() => openAppDialog('project-import')} className="inline-flex h-7 items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50"><FolderPlus size={12}/>{L('导入项目', 'Import Project')}</button></div>
+                  ? <div className="space-y-2">
+                      <p>
+                        {selectedRemoteNode
+                          ? (selectedRemoteNodeOffline
+                              ? L(`节点「${selectedRemoteNode.name}」当前离线，且暂无缓存会话工作区。`, `Node "${selectedRemoteNode.name}" is offline with no cached session workspaces.`)
+                              : L(`节点「${selectedRemoteNode.name}」还没有导入项目。`, `No imported projects on "${selectedRemoteNode.name}" yet.`))
+                          : L('还没有导入项目。', 'No imported projects yet.')}
+                      </p>
+                      {!selectedRemoteNodeOffline && (
+                        <button type="button" onClick={() => openAppDialog('project-import')} className="inline-flex h-7 items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-2.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50"><FolderPlus size={12}/>{L('导入项目', 'Import Project')}</button>
+                      )}
+                    </div>
                   : L('当前分类暂无会话。', 'No sessions in this view.')}
               </div>}
       </div>
@@ -2587,20 +2947,41 @@ export default function App() {
             </PaneHost>
           );
         })()}
-      </> : activeProjectBoardCwd ? (
-        <div key={`view-project-summary-${activeProjectBoardCwd}`} className="ui-view-enter flex min-w-0 flex-1">
+      </> : activeProjectBoard ? (
+        <div key={`view-project-summary-${activeProjectBoard.key}`} className="ui-view-enter flex min-w-0 flex-1">
           <Suspense fallback={<div className="grid h-full w-full place-items-center text-[12px] text-zinc-400">{L('正在加载项目看板…', 'Loading project board…')}</div>}>
           <ProjectSummaryBoard
-            cwd={activeProjectBoardCwd}
-            agents={agents.data ?? []}
-            sessions={localProjectBoardSessions}
-            onOpenSession={selectSession}
-            onCreateSession={({ agentId, cwd }) => {
-              setActiveProjectBoardCwd(undefined);
-              quickCreate.mutate({ agentId, cwd });
+            cwd={activeProjectBoard.cwd}
+            nodeId={activeProjectBoard.nodeId}
+            nodeName={activeBoardNode?.name ?? activeProjectBoard.nodeName}
+            nodeOffline={activeBoardNodeOffline}
+            agents={activeBoardAgents}
+            sessions={activeProjectBoardSessions}
+            onOpenSession={sessionId => {
+              if (isRemoteNodeId(activeProjectBoard.nodeId)) {
+                registerSessionNode(sessionId, {
+                  nodeId: activeProjectBoard.nodeId,
+                  nodeName: activeBoardNode?.name ?? activeProjectBoard.nodeName ?? activeProjectBoard.nodeId,
+                  nodeStatus: activeBoardNode?.status ?? 'online',
+                  stale: activeBoardNodeOffline
+                });
+              }
+              selectSession(sessionId);
+            }}
+            onCreateSession={({ agentId, cwd, nodeId }) => {
+              const targetNodeId = nodeId ?? activeProjectBoard.nodeId;
+              const targetNodeName = isRemoteNodeId(targetNodeId)
+                ? (activeBoardNode?.name ?? activeProjectBoard.nodeName ?? targetNodeId)
+                : undefined;
+              setActiveProjectBoard(undefined);
+              quickCreate.mutate({
+                agentId,
+                cwd,
+                ...(isRemoteNodeId(targetNodeId) ? { nodeId: targetNodeId, nodeName: targetNodeName } : {})
+              });
             }}
             onOpenSidebar={() => setSidebarOpen(true)}
-            onOpenLlmSettings={() => openAppDialog('settings')}
+            onOpenLlmSettings={!isRemoteNodeId(activeProjectBoard.nodeId) ? () => openAppDialog('settings') : undefined}
           />
           </Suspense>
         </div>
@@ -2745,29 +3126,60 @@ export default function App() {
     })()}
     {(() => {
       if (!projectMenu) return null;
-      const project = orderedProjectGroups.find(item => item.cwd === projectMenu.cwd);
+      const project = orderedProjectGroups.find(item => item.key === projectMenu.key);
       if (!project) return null;
-      const activeInProject = sortedSessions.filter(session => !session.archivedAt && session.cwd === project.cwd);
+      const isRemoteProject = isRemoteNodeId(project.nodeId);
+      const projectOffline = Boolean(
+        isRemoteProject && (project.nodeOffline || isNodeOffline(project.nodeId, allNodes))
+      );
+      const displayNodeName = isRemoteProject
+        ? (allNodes?.find(node => node.id === project.nodeId)?.name ?? project.nodeName ?? project.nodeId)
+        : undefined;
+      const activeInProject = sortedSessions.filter(
+        session => !session.archivedAt && session.cwd === project.cwd && matchesProjectNode(session, project.nodeId)
+      );
       return <ProjectContextMenu
-        project={{ cwd: project.cwd, label: project.label, pinnedAt: project.pinnedAt ?? null, activeSessionCount: activeInProject.length, ...(project.missing ? { missing: true } : {}) }}
+        project={{
+          cwd: project.cwd,
+          label: project.label,
+          ...(isRemoteProject ? { nodeId: project.nodeId, nodeName: displayNodeName } : {}),
+          ...(projectOffline ? { offline: true } : {}),
+          pinnedAt: project.pinnedAt ?? null,
+          activeSessionCount: activeInProject.length,
+          ...(project.missing ? { missing: true } : {})
+        }}
         point={projectMenu.point}
         anchor={projectMenu.anchor}
         openers={systemOpeners.data}
-        canOpenLocally={canQueryLocalOpeners}
+        canOpenLocally={canQueryLocalOpeners && !isRemoteProject}
         onRefreshOpeners={() => { void qc.invalidateQueries({ queryKey: SYSTEM_OPENERS_QUERY_KEY }); }}
         onClose={() => setProjectMenu(undefined)}
         onNewSession={() => {
           const rect = projectMenu.anchor.getBoundingClientRect();
           setProjectMenu(undefined);
-          setAgentPicker({ cwd: project.cwd, top: rect.bottom + 4, left: Math.min(rect.left, window.innerWidth - 224) });
+          if (projectOffline) return;
+          setAgentPicker({
+            key: project.key,
+            cwd: project.cwd,
+            ...(isRemoteProject ? { nodeId: project.nodeId, nodeName: displayNodeName } : {}),
+            top: rect.bottom + 4,
+            left: Math.min(rect.left, window.innerWidth - 232)
+          });
         }}
         onTogglePin={() => {
           setProjectMenu(undefined);
-          toggleProjectPin.mutate({ cwd: project.cwd, pinned: !project.pinnedAt });
+          if (projectOffline) return;
+          toggleProjectPin.mutate({ cwd: project.cwd, pinned: !project.pinnedAt, nodeId: project.nodeId });
         }}
         onRemove={() => {
           setProjectMenu(undefined);
-          setRemoveProjectTarget({ cwd: project.cwd, label: project.label });
+          if (projectOffline) return;
+          setRemoveProjectTarget({
+            key: project.key,
+            cwd: project.cwd,
+            label: project.label,
+            ...(isRemoteProject ? { nodeId: project.nodeId, nodeName: displayNodeName } : {})
+          });
         }}
         onNotice={(text, tone) => copyToast.show(text, tone ?? 'success')}
       />;
@@ -2779,10 +3191,18 @@ export default function App() {
     {sharedDialogs}
     {(() => {
       const liveActive = removeProjectTarget
-        ? sortedSessions.filter(session => !session.archivedAt && session.cwd === removeProjectTarget.cwd)
+        ? sortedSessions.filter(
+            session => !session.archivedAt
+              && session.cwd === removeProjectTarget.cwd
+              && matchesProjectNode(session, removeProjectTarget.nodeId)
+          )
         : [];
       const liveBusyCount = liveActive.filter(session => busyStates.has(session.state)).length;
-      const liveHasMain = Boolean(mainSessionId && liveActive.some(session => session.id === mainSessionId));
+      const liveHasMain = Boolean(
+        !isRemoteNodeId(removeProjectTarget?.nodeId)
+        && mainSessionId
+        && liveActive.some(session => session.id === mainSessionId)
+      );
       const liveBoundSchedules = liveActive.length
         ? countBoundActiveSchedules(projectRemoveSchedules.data, liveActive.map(session => session.id))
         : 0;
@@ -2790,6 +3210,7 @@ export default function App() {
         ? projectRemoveConfirmCopy({
             cwd: removeProjectTarget.cwd,
             label: removeProjectTarget.label,
+            ...(removeProjectTarget.nodeName ? { nodeName: removeProjectTarget.nodeName } : {}),
             activeSessionCount: liveActive.length,
             busyCount: liveBusyCount,
             hasMainSession: liveHasMain,
@@ -2810,12 +3231,14 @@ export default function App() {
           setRemoveProjectTarget(current => current ? { ...current, error: undefined } : current);
           removeProject.mutate({
             cwd: removeProjectTarget.cwd,
-            archiveSessions: liveActive.length > 0
+            archiveSessions: liveActive.length > 0,
+            nodeId: removeProjectTarget.nodeId,
+            workspaceKey: removeProjectTarget.key
           });
         }}
       />;
     })()}
-    <ExitGate open={Boolean(agentPicker)} ms={150}>{agentPicker && <AgentPickerMenu cwd={agentPicker.cwd} top={agentPicker.top} left={agentPicker.left} agents={agents.data ?? []} creatingPair={creatingPair} onSelect={agentId => quickCreate.mutate({ agentId, cwd: agentPicker.cwd })} onClose={() => setAgentPicker(null)}/>}</ExitGate>
+    <ExitGate open={Boolean(agentPicker)} ms={150}>{agentPicker && <AgentPickerMenu cwd={agentPicker.cwd} nodeId={agentPicker.nodeId} nodeName={agentPicker.nodeName} top={agentPicker.top} left={agentPicker.left} localAgents={agents.data ?? []} fallbackRemoteAgents={resolveFallbackAgentsForNode(agentPicker.nodeId)} creatingPair={creatingPair} onSelect={agentId => quickCreate.mutate({ agentId, cwd: agentPicker.cwd, ...(agentPicker.nodeId ? { nodeId: agentPicker.nodeId, nodeName: agentPicker.nodeName } : {}) })} onClose={() => setAgentPicker(null)}/>}</ExitGate>
     <SidebarSessionHoverOverlay resolveMeta={resolveHoverMeta}/>
     <CompanionLayer view={companionView}/>
   </div></CompanionNavProvider></ContextMenuProvider></TooltipProvider>;

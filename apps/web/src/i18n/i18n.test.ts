@@ -259,6 +259,8 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
       'TimelinePathContextMenu.tsx',
       'SessionContextMenu.tsx',
       'ProjectContextMenu.tsx',
+      'ImportProjectDialog.tsx',
+      'ProjectSummaryBoard.tsx',
       'context-menu/ContextMenuSurface.tsx',
       'context-menu/ContextMenuProvider.tsx',
       'Composer.tsx',
