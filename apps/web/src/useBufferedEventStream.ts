@@ -40,6 +40,20 @@ export function notifyEventSnapshotApplied(sessionId: string, upToSequence: numb
 }
 
 /**
+ * 判断会话 SSE 长连接是否应保持开启：
+ * 只要会话已经拉到过事件快照（`isSuccess || hasData`）且远端节点未离线，即保持 SSE 活跃；
+ * 后台 `events.refetch()` 偶发瞬时失败时 TanStack Query 会把 `isSuccess` 翻为 `false` 但保留 `data`，
+ * 不得因此拆毁 `EventSource` 导致进行中的 `thinking` / `tool_call` / `tool_result` 过程事件断流（Issue #172）。
+ */
+export function shouldEnableSessionEventStream(input: {
+  isSuccess: boolean;
+  hasData: boolean;
+  isRemoteNodeOffline: boolean;
+}): boolean {
+  return (input.isSuccess || input.hasData) && !input.isRemoteNodeOffline;
+}
+
+/**
  * 独立的 SSE 事件帧缓冲队列（纯状态机，可脱离 DOM/EventSource 单元测试）：
  * 追踪 `snapshotFloor` 并在权威快照写入时同步裁剪 `pending[]` 中已过期的未 flush 分片。
  */
@@ -47,7 +61,9 @@ export function createBufferedEventQueue(options: {
   initialLastSequence?: number;
   onFlush(batch: DockEvent[]): void;
 }) {
-  let lastSequence = options.initialLastSequence ?? 0;
+  let lastSequence = Number.isFinite(options.initialLastSequence) && (options.initialLastSequence ?? 0) > 0
+    ? Math.trunc(options.initialLastSequence!)
+    : 0;
   let snapshotFloor = 0;
   let pending: DockEvent[] = [];
 
@@ -57,22 +73,23 @@ export function createBufferedEventQueue(options: {
     getPendingCount: () => pending.length,
     advanceLastSequence(sequence: number) {
       if (Number.isFinite(sequence) && sequence > lastSequence) {
-        lastSequence = sequence;
+        lastSequence = Math.trunc(sequence);
       }
     },
     applySnapshotFloor(upToSequence: number) {
       if (!Number.isFinite(upToSequence) || upToSequence <= 0) return;
-      if (upToSequence > snapshotFloor) snapshotFloor = upToSequence;
-      if (upToSequence > lastSequence) lastSequence = upToSequence;
+      const safeSeq = Math.trunc(upToSequence);
+      if (safeSeq > snapshotFloor) snapshotFloor = safeSeq;
+      if (safeSeq > lastSequence) lastSequence = safeSeq;
       pending = prunePendingEvents(pending, snapshotFloor);
     },
     enqueue(event: DockEvent): boolean {
       const seq = event.sequence;
-      if (typeof seq === 'number' && seq > lastSequence) {
-        lastSequence = seq;
+      if (typeof seq === 'number' && Number.isFinite(seq) && seq > lastSequence) {
+        lastSequence = Math.trunc(seq);
       }
       // 已被最新服务端权威快照覆盖的旧分片不再入队，避免下一帧 flush 把合并后的整段正文覆写成末片。
-      if (typeof seq === 'number' && seq <= snapshotFloor) {
+      if (typeof seq === 'number' && Number.isFinite(seq) && seq <= snapshotFloor) {
         return false;
       }
       pending.push(event);
@@ -155,7 +172,10 @@ export function useBufferedEventStream(options: {
     if (!sessionId || !enabled || typeof EventSource === 'undefined') return;
     const queryKey = ['events', sessionId];
     const cached = queryClient.getQueryData<DockEvent[]>(queryKey) ?? [];
-    const initialLastSequence = cached.reduce((sequence, event) => Math.max(sequence, event.sequence), 0);
+    const initialLastSequence = cached.reduce(
+      (sequence, event) => (typeof event.sequence === 'number' && Number.isFinite(event.sequence) ? Math.max(sequence, event.sequence) : sequence),
+      0
+    );
     let stream: EventSource | null = null;
     let disposed = false;
     let denied = false;

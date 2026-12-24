@@ -207,6 +207,158 @@ export function openSseStream(options: OpenSseStreamOptions): SseStreamHandle {
 }
 
 /**
+ * 安全解析 SSE 游标（`query.after` 或 `Last-Event-ID`）：
+ * 仅接受有限正安全整数（向下截断小数），其余非法值（`NaN`、非数字串、负数、`Infinity`、超界值）一律回退为 `0`，
+ * 避免 `Math.max(NaN, ...)` 污染游标或破坏历史回放与 `lastSequence` 单调去重（Issue #172）。
+ */
+export function parseStreamAfter(raw: unknown): number {
+  if (Array.isArray(raw)) {
+    let max = 0;
+    for (const item of raw) {
+      const parsed = parseStreamAfter(item);
+      if (parsed > max) max = parsed;
+    }
+    return max;
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return 0;
+    const truncated = Math.trunc(raw);
+    return Number.isSafeInteger(truncated) ? truncated : 0;
+  }
+  if (typeof raw !== 'string') return 0;
+  const trimmed = raw.trim();
+  if (!trimmed) return 0;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  const truncated = Math.trunc(parsed);
+  return Number.isSafeInteger(truncated) ? truncated : 0;
+}
+
+/** 单条会话 SSE 连接在回放/背压排空阶段允许暂存的最大实时事件数，防止慢消费者无限堆积导致 OOM。 */
+export const MAX_SSE_BUFFERED_EVENTS = 10_000;
+
+export interface StreamSessionEventsOptions<TEvent extends { sequence?: number; type?: string }> {
+  stream: SseStreamHandle;
+  after: number;
+  replay: (after: number) => AsyncIterable<TEvent>;
+  subscribe: (listener: (event: TEvent) => void) => () => void;
+  transform?: (event: TEvent) => TEvent;
+  maxBufferedEvents?: number;
+}
+
+/**
+ * 会话事件 SSE 统一排空泵（历史回放 -> 缓冲排空 -> 实时直写 + 实时背压串行化）：
+ *
+ * 1. 先订阅再回放，回放期间实时事件进入 `buffered`；
+ * 2. 回放结束后循环排空 `buffered`（全程保持 `buffering = true`），哪怕排空期间 `write()` 触发 socket 背压进入
+ *    `await stream.drain()`，新到达的实时事件也继续入队而非超车直写，彻底消除「高序号提前推进 `lastSequence`
+ *    导致 `buffered` 里更小序号的 `thinking` / `tool_call` / `tool_result` 被静默丢弃」竞态（Issue #172）；
+ * 3. 只有当 `buffered` 彻底为空且没有任何挂起 `drain()` 时，才在同一同步 tick 原子切回 `buffering = false`；
+ * 4. 切回实时直写后若再次遭遇 socket 背压，自动重新切回 `buffering = true` 并等待 `drain()` 后按序排空，
+ *    超过 `maxBufferedEvents` 保护上限时主动 `stream.end()`，由客户端 `EventSource` 携 `Last-Event-ID` 无损续连。
+ */
+export async function streamSessionEvents<TEvent extends { sequence?: number; type?: string }>(
+  options: StreamSessionEventsOptions<TEvent>
+): Promise<void> {
+  const {
+    stream,
+    after,
+    replay,
+    subscribe,
+    transform,
+    maxBufferedEvents = MAX_SSE_BUFFERED_EVENTS
+  } = options;
+
+  if (stream.isClosed()) return;
+
+  let lastSequence = parseStreamAfter(after);
+  let buffering = true;
+  let draining = false;
+  const buffered: TEvent[] = [];
+
+  const writeEvent = (event: TEvent): boolean => {
+    const payload = transform ? transform(event) : event;
+    if (typeof payload?.sequence === 'number' && Number.isFinite(payload.sequence)) {
+      if (payload.sequence <= lastSequence) return true;
+      lastSequence = payload.sequence;
+    }
+    return stream.write(`id: ${payload.sequence}\nevent: ${payload.type}\ndata: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  const enqueueBuffered = (event: TEvent) => {
+    if (typeof event?.sequence === 'number' && Number.isFinite(event.sequence) && event.sequence <= lastSequence) {
+      return;
+    }
+    if (buffered.length >= maxBufferedEvents) {
+      stream.end();
+      return;
+    }
+    buffered.push(event);
+  };
+
+  const drainBuffered = async (waitForDrainFirst: boolean): Promise<void> => {
+    if (draining) return;
+    draining = true;
+    try {
+      if (waitForDrainFirst && !stream.isClosed()) {
+        await stream.drain();
+      }
+      while (!stream.isClosed() && buffered.length > 0) {
+        const batch = buffered.splice(0);
+        for (const event of batch) {
+          if (stream.isClosed()) return;
+          if (!writeEvent(event)) {
+            if (stream.isClosed()) return;
+            await stream.drain();
+          }
+        }
+      }
+      if (!stream.isClosed()) {
+        buffering = false;
+      }
+    } catch {
+      stream.end();
+    } finally {
+      draining = false;
+    }
+  };
+
+  const unsubscribe = subscribe(event => {
+    if (stream.isClosed()) return;
+    if (buffering) {
+      enqueueBuffered(event);
+      return;
+    }
+    try {
+      if (!writeEvent(event) && !stream.isClosed()) {
+        buffering = true;
+        void drainBuffered(true);
+      }
+    } catch {
+      stream.end();
+    }
+  });
+
+  stream.onClose(() => {
+    buffered.length = 0;
+    unsubscribe();
+  });
+
+  try {
+    for await (const event of replay(lastSequence)) {
+      if (stream.isClosed()) break;
+      if (!writeEvent(event)) {
+        if (stream.isClosed()) break;
+        await stream.drain();
+      }
+    }
+    await drainBuffered(false);
+  } catch {
+    stream.end();
+  }
+}
+
+/**
  * Fastify `preClose` 安全收口所有活跃 SSE 连接：跳过已结束/已销毁连接并隔离单个流异常。
  */
 export function closeAllSseStreams(streams: Set<ServerResponse>): void {

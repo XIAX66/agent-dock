@@ -166,7 +166,8 @@ export function buildSessionStreamUrl(
   afterSequence = 0,
   explicitNodeId?: string | null
 ): string {
-  return buildSessionApiUrl(sessionId, `/stream?after=${afterSequence}`, explicitNodeId);
+  const safeAfter = Number.isFinite(afterSequence) && afterSequence > 0 ? Math.trunc(afterSequence) : 0;
+  return buildSessionApiUrl(sessionId, `/stream?after=${safeAfter}`, explicitNodeId);
 }
 
 /** 会话内置终端 WebSocket URL（透明兼容本机与远端 Direct / Reverse WSS 子隧道）。 */
