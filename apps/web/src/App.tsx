@@ -2527,7 +2527,7 @@ export default function App() {
               return (
                 <SectionErrorBoundary key={tab.id} scope="pane-files" resetKey={`${tab.id}:${tab.filePath ?? ''}`} onClose={handleTogglePane}>
                   <Suspense fallback={<div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('正在加载文件浏览器…', 'Loading file explorer…')}</div>}>
-                    <FileExplorerPanel sessionId={tab.anchorSessionId ?? primarySession.id} cwd={target.cwd} initialPath={tab.filePath} targetLine={tab.fileLine} targetEndLine={tab.fileEndLine} previewNonce={tab.filePreviewNonce} onClose={handleTogglePane} disabledReason={target.sshHost ? L(`SSH 远端会话（${target.sshHost}）暂不支持文件浏览；终端面板可以直接连到远端。`, `File explorer is not yet supported for SSH remote sessions (${target.sshHost}); use the Terminal panel to connect directly.`) : undefined}/>
+                    <FileExplorerPanel sessionId={tab.anchorSessionId ?? primarySession.id} cwd={target.cwd} initialPath={tab.filePath} targetLine={tab.fileLine} targetEndLine={tab.fileEndLine} previewNonce={tab.filePreviewNonce} active={paneOpen && tab.id === activeTabId} onClose={handleTogglePane} disabledReason={target.sshHost ? L(`SSH 远端会话（${target.sshHost}）暂不支持文件浏览；终端面板可以直接连到远端。`, `File explorer is not yet supported for SSH remote sessions (${target.sshHost}); use the Terminal panel to connect directly.`) : undefined}/>
                   </Suspense>
                 </SectionErrorBoundary>
               );

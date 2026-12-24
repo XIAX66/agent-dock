@@ -1184,7 +1184,8 @@ export type DockEvent = { id: string; sequence: number; type: string; timestamp:
 export type FsListEntry = { name: string; type: 'file' | 'dir'; size: number; mtime: string };
 export type FsListResult = { cwd: string; path: string; entries: FsListEntry[] };
 export type FsDirectoryEntry = { name: string; path: string; kind: 'directory' | 'file'; size: number; mtime: string };
-export type FsReadFileResult = { kind?: 'file'; cwd: string; path: string; size: number; content: string };
+export type FsReadFileResult = { kind?: 'file'; cwd: string; path: string; size: number; mtime?: string; content: string };
+export type FsStatResult = { kind: 'file' | 'directory'; path: string; size: number; mtime: string; mtimeMs: number; version: string };
 export type FsReadDirectoryResult = {
   kind: 'directory';
   cwd: string;
@@ -1535,24 +1536,56 @@ export const json = async <T,>(url: string, init?: ApiRequestInit, quietDenied =
 
 const ETAG_CACHE_MAX_ENTRIES = 64;
 const etagResponseCache = new Map<string, { etag: string; data: unknown }>();
+/** 文件预览/目录列表专用 ETag 缓存：与全局 sessions/tasks 池隔离，避免大文本文件挤出轮询缓存。 */
+const FS_ETAG_CACHE_MAX_ENTRIES = 16;
+const fsEtagResponseCache = new Map<string, { etag: string; data: unknown }>();
 
-function setEtagCache(url: string, etag: string, data: unknown) {
-  if (etagResponseCache.has(url)) {
-    etagResponseCache.delete(url);
-  } else if (etagResponseCache.size >= ETAG_CACHE_MAX_ENTRIES) {
-    const oldest = etagResponseCache.keys().next().value;
-    if (oldest !== undefined) etagResponseCache.delete(oldest);
+function setEtagCacheEntry(
+  cache: Map<string, { etag: string; data: unknown }>,
+  maxEntries: number,
+  url: string,
+  etag: string,
+  data: unknown
+) {
+  if (cache.has(url)) {
+    cache.delete(url);
+  } else if (cache.size >= maxEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
   }
-  etagResponseCache.set(url, { etag, data });
+  cache.set(url, { etag, data });
 }
 
-/**
- * 带条件请求（If-None-Match / 304）的 JSON GET 封装：
- * 命中 304 时直接复用上次解析后的对象引用（0 传输字节、0 JSON.parse、0 React Query 深比较）。
- */
-export const jsonWithEtag = async <T,>(url: string, init?: ApiRequestInit, quietDenied = false): Promise<T> => {
+/** 清理文件预览/列表的条件请求 ETag 缓存，确保显式重载或强制刷新时不复用旧响应。 */
+export function clearFsEtagCache(sessionId?: string, path?: string): void {
+  if (!sessionId) {
+    fsEtagResponseCache.clear();
+    return;
+  }
+  const encodedSession = encodeURIComponent(sessionId);
+  for (const key of [...fsEtagResponseCache.keys()]) {
+    if (!key.includes(`/sessions/${encodedSession}/fs/`)) continue;
+    if (path !== undefined) {
+      try {
+        const parsed = new URL(key, 'http://agent-dock.local');
+        if (parsed.searchParams.get('path') !== path) continue;
+      } catch {
+        continue;
+      }
+    }
+    fsEtagResponseCache.delete(key);
+  }
+}
+
+async function fetchJsonWithEtag<T>(
+  cache: Map<string, { etag: string; data: unknown }>,
+  maxEntries: number,
+  url: string,
+  init?: ApiRequestInit,
+  quietDenied = false
+): Promise<T> {
   const { timeoutMs = DEFAULT_API_TIMEOUT_MS, signal: callerSignal, headers: callerHeaders, ...restInit } = init ?? {};
-  const cached = etagResponseCache.get(url);
+  const cached = cache.get(url);
   const headers = new Headers(callerHeaders);
   if (cached?.etag) headers.set('If-None-Match', cached.etag);
 
@@ -1596,7 +1629,7 @@ export const jsonWithEtag = async <T,>(url: string, init?: ApiRequestInit, quiet
     return cached.data as T;
   }
   if (response.status === 401 || response.status === 403) {
-    etagResponseCache.delete(url);
+    cache.delete(url);
     const data = await response.json().catch(() => ({})) as { error?: { message?: string } };
     const denied = new WebAccessDeniedError(response.status, data.error?.message ?? response.statusText);
     if (!quietDenied && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('agentdock:web-access-denied', { detail: denied }));
@@ -1604,7 +1637,7 @@ export const jsonWithEtag = async <T,>(url: string, init?: ApiRequestInit, quiet
   }
   const data = await response.json();
   if (!response.ok) {
-    etagResponseCache.delete(url);
+    cache.delete(url);
     throw Object.assign(new Error(data.error?.message ?? response.statusText), {
       status: response.status,
       ...(typeof data.error?.code === 'string' ? { code: data.error.code } : {}),
@@ -1612,9 +1645,16 @@ export const jsonWithEtag = async <T,>(url: string, init?: ApiRequestInit, quiet
     });
   }
   const nextEtag = response.headers.get('etag');
-  if (nextEtag) setEtagCache(url, nextEtag, data);
+  if (nextEtag) setEtagCacheEntry(cache, maxEntries, url, nextEtag, data);
   return data as T;
-};
+}
+
+/**
+ * 带条件请求（If-None-Match / 304）的 JSON GET 封装：
+ * 命中 304 时直接复用上次解析后的对象引用（0 传输字节、0 JSON.parse、0 React Query 深比较）。
+ */
+export const jsonWithEtag = async <T,>(url: string, init?: ApiRequestInit, quietDenied = false): Promise<T> =>
+  fetchJsonWithEtag<T>(etagResponseCache, ETAG_CACHE_MAX_ENTRIES, url, init, quietDenied);
 /**
  * 读一条 SSE 响应体。按事件块缓冲——一个 chunk 可能落在事件块中间，
  * 凑齐 `\n\n` 才解析，绝不能对半个 JSON 调 parse（与服务端 llm/sse.ts 同一套规则）。
@@ -2653,16 +2693,40 @@ export const api = {
   handoverSyncBot: (sessionId?: string) => json<HandoverBotProfile>('/api/lark/handover/sync-bot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(sessionId ? { sessionId } : {}) }),
   action: (id: string, action: string) => json(buildSessionApiUrl(id, `/${encodeURIComponent(action)}`), { method: 'POST' }),
   permission: (id: string, permissionId: string, approved: boolean) => json(buildSessionApiUrl(id, `/permissions/${encodeURIComponent(permissionId)}`), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ approved }) }),
-  fsList: (id: string, path = '') => json<FsListResult>(buildSessionApiUrl(id, `/fs/list?path=${encodeURIComponent(path)}`), undefined, true),
+  fsList: (id: string, path = '') => fetchJsonWithEtag<FsListResult>(
+    fsEtagResponseCache,
+    FS_ETAG_CACHE_MAX_ENTRIES,
+    buildSessionApiUrl(id, `/fs/list?path=${encodeURIComponent(path)}`),
+    { cache: 'no-cache' },
+    true
+  ),
+  fsStat: (id: string, path: string) => fetchJsonWithEtag<FsStatResult>(
+    fsEtagResponseCache,
+    FS_ETAG_CACHE_MAX_ENTRIES,
+    buildSessionApiUrl(id, `/fs/stat?path=${encodeURIComponent(path)}`),
+    { cache: 'no-cache' },
+    true
+  ),
   fsReadText: (id: string, path: string, options?: { format?: 'text'; hidden?: boolean }) => {
     const query = new URLSearchParams({ path });
     if (options?.format) query.set('format', options.format);
     if (options?.hidden) query.set('hidden', '1');
     // quietDenied=true：敏感文件黑名单或目录越界会返回 403，应在文件面板内联展示错误，不能把整页打成「访问被拒」。
-    return json<FsReadResult>(buildSessionApiUrl(id, `/fs/read?${query.toString()}`), undefined, true);
+    return fetchJsonWithEtag<FsReadResult>(
+      fsEtagResponseCache,
+      FS_ETAG_CACHE_MAX_ENTRIES,
+      buildSessionApiUrl(id, `/fs/read?${query.toString()}`),
+      { cache: 'no-cache' },
+      true
+    );
   },
-  /** 图片/SVG/PDF 不走 JSON：直接给 <img>/<iframe> 用的同源 URL（cookie/会话令牌语义与其他接口一致）。 */
-  fsReadUrl: (id: string, path: string) => buildSessionApiUrl(id, `/fs/read?path=${encodeURIComponent(path)}`),
+  /** 图片/SVG/PDF/音视频不走 JSON：直接给 <img>/<iframe>/<video>/<audio> 用的同源 URL；refreshVersion 非零时附带 &v= 击穿浏览器缓存。 */
+  fsReadUrl: (id: string, path: string, refreshVersion?: number | string) => {
+    const versionSuffix = refreshVersion !== undefined && refreshVersion !== '' && refreshVersion !== 0
+      ? `&v=${encodeURIComponent(String(refreshVersion))}`
+      : '';
+    return buildSessionApiUrl(id, `/fs/read?path=${encodeURIComponent(path)}${versionSuffix}`);
+  },
   fsDownloadUrl: (id: string, path: string) => buildSessionApiUrl(id, `/fs/read?path=${encodeURIComponent(path)}&download=1`),
 
   // ---- 看板（Kanban） ----
