@@ -861,11 +861,15 @@ export const MarkdownContent = memo(function MarkdownContent({
       return <code className="ui-inline-code rounded bg-zinc-100 px-[.32rem] py-[.12rem] font-mono text-[.9em] text-zinc-800">{codeChildren}</code>;
     },
     pre({ children: preChildren }) { return <>{preChildren}</>; },
-    // 无框紧凑表格：保留外层横向滚动包裹（防止 iOS WebKit 整页横滑），附右上角「复制表格 / MD」轻操作。
+    // 无框紧凑表格：保留外层横向滚动包裹（防止 iOS WebKit 整页横滑），附右上角「钉住 / 全屏 / 复制表格 / MD」轻操作。
     table({ node: _node, children: tableChildren, ...rest }) {
       const attrs = rest as Record<string, unknown>;
       const rawMarkdown = typeof attrs['data-raw-markdown'] === 'string' ? attrs['data-raw-markdown'] : undefined;
-      return <RichTableBlock rawMarkdown={rawMarkdown} staticExport={staticExport}>{tableChildren}</RichTableBlock>;
+      return (
+        <RichTableBlock rawMarkdown={rawMarkdown} sessionId={sessionId} staticExport={staticExport}>
+          {tableChildren}
+        </RichTableBlock>
+      );
     },
     img({ src, alt }) {
       const resolved = resolveImageSrc(src ?? '', sessionId);

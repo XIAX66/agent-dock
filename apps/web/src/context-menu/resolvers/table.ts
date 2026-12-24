@@ -6,6 +6,7 @@ import {
   FileSpreadsheet,
   FileText,
   ImageDown,
+  Maximize2,
   Table2
 } from 'lucide-react';
 import { bi } from '../../i18n';
@@ -292,6 +293,17 @@ export function resolveTableContextMenu(params: {
   if (hasGroup3) {
     entries.push({ kind: 'separator' });
     if (richHandle) {
+      if (richHandle.openFullscreen) {
+        const openFs = richHandle.openFullscreen;
+        entries.push({
+          kind: 'item',
+          id: 'table-fullscreen',
+          testId: 'cm-table-fullscreen',
+          label: bi('宽屏全屏查看', 'Open Fullscreen Viewer', locale),
+          icon: Maximize2,
+          onSelect: () => openFs()
+        });
+      }
       entries.push({
         kind: 'item',
         id: 'table-toggle-source',

@@ -154,30 +154,15 @@ html[data-theme="dark"] .ui-phone-sheet {
   mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
 }
 
-/* ---------- Wide Tables on Phone: Unified Sticky + Right Edge Fade ---------- */
+/* ---------- Wide Tables on Phone: Unified Sticky + Full-Height Cover ---------- */
 .ui-phone-shell .ui-rich-table-wrap[data-phone-table="true"] .markdown-table-scroll {
   position: relative;
   border-radius: 10px;
 }
 
-.ui-phone-shell [data-testid="mobile-table-cover"] .ui-rich-table-wrap[data-sticky-cap="true"] .markdown-table-scroll {
-  max-height: 100%;
-}
-
-.ui-phone-table-fade::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 24px;
-  background: linear-gradient(to right, transparent, rgb(var(--bg)));
-  pointer-events: none;
-  transition: opacity 180ms ease;
-}
-
-.ui-phone-table-fade[data-at-end="true"]::after {
-  opacity: 0;
+.ui-phone-shell [data-testid="mobile-table-cover"] .ui-rich-table-wrap .markdown-table-scroll {
+  max-height: none;
+  border-radius: 0;
 }
 
 /* ---------- Swipeable Rows ---------- */

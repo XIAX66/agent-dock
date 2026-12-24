@@ -276,6 +276,7 @@ describe('Web i18n catalog integrity, AntD/dayjs sync & bilingual Settings searc
       'output-plugins/OutputPluginsCenterPanel.tsx',
       'output-plugins/SessionOutputPluginsDialog.tsx',
       'rich-markdown/RichBlocks.tsx',
+      'rich-markdown/TableFullscreenModal.tsx',
       'rich-markdown/MathRenderer.tsx',
       'genui/GenUIBlock.tsx',
       'genui/GenUICatalog.tsx',
