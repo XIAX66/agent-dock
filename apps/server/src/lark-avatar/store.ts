@@ -181,7 +181,7 @@ const stateFromRow = (row: StateRow): LarkAvatarState => {
       replyInTopic: baseDefaults.replyInTopic,
       replyMode: baseDefaults.replyMode,
       replyForwardMode: baseDefaults.replyForwardMode,
-      emojiReactions: parsed.emojiReactions === true,
+      emojiReactions: parsed.emojiReactions !== false,
       ackReactionEmoji: (typeof parsed.ackReactionEmoji === 'string' && normalizeLarkReactionEmoji(parsed.ackReactionEmoji))
         || DEFAULT_LARK_ACK_REACTION_EMOJI,
       messageRoute: baseDefaults.messageRoute,

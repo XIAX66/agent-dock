@@ -71,4 +71,24 @@ describe('lark reaction emoji multi-value helpers (#148)', () => {
     expect(normalizeLarkReactionEmoji('🏃‍♂️')).toBe('OnIt');
     expect(matchesLarkReactionEmoji('onit', ['OnIt'])).toBe('OnIt');
   });
+
+  it('includes all 18 verified official Feishu emojis and extra curated codes with zero duplicates', () => {
+    const codes = larkReactionEmojiOptions.map(option => option.code);
+    expect(new Set(codes).size).toBe(codes.length);
+    const verifiedOfficialPool = [
+      'THUMBSUP', 'OK', 'SMILE', 'LAUGH', 'HEART', 'FINGERHEART',
+      'CLAP', 'PRAISE', 'DONE', 'JIAYI', 'WINK', 'BLUSH',
+      'YEAH', 'WOW', 'LOVE', 'MUSCLE', 'THANKS', 'APPLAUSE'
+    ];
+    for (const code of [...verifiedOfficialPool, 'OnIt', 'OKR', 'ThumbsDown', 'NO']) {
+      expect(findLarkReactionEmoji(code), `Missing preset ${code}`).toBeDefined();
+      expect(normalizeLarkReactionEmoji(code.toLowerCase())).toBe(code);
+    }
+    expect(normalizeLarkReactionEmoji('😊')).toBe('BLUSH');
+    expect(normalizeLarkReactionEmoji('✌️')).toBe('YEAH');
+    expect(normalizeLarkReactionEmoji('😍')).toBe('LOVE');
+    expect(normalizeLarkReactionEmoji('🎯')).toBe('OKR');
+    expect(normalizeLarkReactionEmoji('👎')).toBe('ThumbsDown');
+    expect(normalizeLarkReactionEmoji('🚫')).toBe('NO');
+  });
 });

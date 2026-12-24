@@ -421,7 +421,7 @@ export const sharedZhCN = {
   'theme.builtin-everforest-light.name': 'Everforest Light',
   'theme.builtin-everforest-light.description': '温润森系原木亚麻与苍翠松苔，柔和护眼的自然系浅色',
 
-  // Lark reaction emojis (35)
+  // Lark reaction emojis (41)
   'emoji.OnIt': '在办了 / 收到',
   'emoji.THUMBSUP': '点赞',
   'emoji.OK': '好的',
@@ -437,7 +437,10 @@ export const sharedZhCN = {
   'emoji.PRAISE': '赞赏',
   'emoji.JIAYI': '加一',
   'emoji.WINK': '眨眼',
+  'emoji.BLUSH': '害羞',
+  'emoji.YEAH': '耶',
   'emoji.WOW': '哇',
+  'emoji.LOVE': '爱了',
   'emoji.MUSCLE': '加油',
   'emoji.THANKS': '感谢',
   'emoji.APPLAUSE': '喝彩',
@@ -457,6 +460,9 @@ export const sharedZhCN = {
   'emoji.Coffee': '咖啡',
   'emoji.Pin': '图钉',
   'emoji.SALUTE': '敬礼',
+  'emoji.OKR': 'OKR / 目标',
+  'emoji.ThumbsDown': '踩',
+  'emoji.NO': '不行',
 
   // High-risk regex validation
   'regex.highRisk.empty': '请输入高危操作正则表达式',

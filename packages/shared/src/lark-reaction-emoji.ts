@@ -33,7 +33,10 @@ export const larkReactionEmojiOptions: readonly LarkReactionEmojiOption[] = [
   { code: 'PRAISE', emoji: '🙌', label: '赞赏' },
   { code: 'JIAYI', emoji: '☝️', label: '加一' },
   { code: 'WINK', emoji: '😉', label: '眨眼' },
+  { code: 'BLUSH', emoji: '😊', label: '害羞' },
+  { code: 'YEAH', emoji: '✌️', label: '耶' },
   { code: 'WOW', emoji: '😮', label: '哇' },
+  { code: 'LOVE', emoji: '😍', label: '爱了' },
   { code: 'MUSCLE', emoji: '💪', label: '加油' },
   { code: 'THANKS', emoji: '🙏', label: '感谢' },
   { code: 'APPLAUSE', emoji: '👏', label: '喝彩' },
@@ -52,7 +55,10 @@ export const larkReactionEmojiOptions: readonly LarkReactionEmojiOption[] = [
   { code: 'CrossMark', emoji: '❌', label: '叉' },
   { code: 'Coffee', emoji: '☕', label: '咖啡' },
   { code: 'Pin', emoji: '📌', label: '图钉' },
-  { code: 'SALUTE', emoji: '🫡', label: '敬礼' }
+  { code: 'SALUTE', emoji: '🫡', label: '敬礼' },
+  { code: 'OKR', emoji: '🎯', label: 'OKR / 目标' },
+  { code: 'ThumbsDown', emoji: '👎', label: '踩' },
+  { code: 'NO', emoji: '🚫', label: '不行' }
 ];
 
 const emojiKey = (value: string): string => value.replace(/\uFE0F/g, '');

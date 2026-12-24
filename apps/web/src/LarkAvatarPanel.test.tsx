@@ -313,7 +313,15 @@ describe('LarkAvatarPanel arrival ack emoji (read receipt)', () => {
     expect(CJK_RE.test(enHtml), `en-US LarkAvatarPanel leaked CJK: ${enHtml}`).toBe(false);
   });
 
-  it('displays saved custom ackReactionEmoji code directly and hides picker when switch is off', () => {
+  it('displays saved custom ackReactionEmoji code directly, defaults on when emojiReactions is omitted, and hides picker when switch is explicitly off', () => {
+    const defaultOnHtml = renderAvatarSettingsPanel('zh-CN', {
+      emojiReactions: undefined as unknown as boolean,
+      ackReactionEmoji: undefined
+    });
+    expect(defaultOnHtml).toContain('data-testid="avatar-ack-reaction-switch"');
+    expect(defaultOnHtml).toContain('data-testid="avatar-ack-reaction-emoji-picker"');
+    expect(defaultOnHtml).toContain('OnIt');
+
     const customHtml = renderAvatarSettingsPanel('zh-CN', { emojiReactions: true, ackReactionEmoji: 'Typing' });
     expect(customHtml).toContain('data-testid="avatar-ack-reaction-emoji-picker"');
     expect(customHtml).toContain('Typing');

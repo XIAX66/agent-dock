@@ -67,7 +67,7 @@ describe('shared i18n engine & catalog integrity', () => {
       .toBe('任务 #42 · 已用时 1m 5s');
   });
 
-  it('localizes all 20 built-in themes and all 35 Lark reaction emojis without stray CJK in en-US', () => {
+  it('localizes all 20 built-in themes and all 41 Lark reaction emojis without stray CJK in en-US', () => {
     expect(BUILTIN_THEMES.length).toBe(20);
     for (const theme of BUILTIN_THEMES) {
       const zh = localizeThemeDisplay(theme, 'zh-CN');
@@ -78,8 +78,15 @@ describe('shared i18n engine & catalog integrity', () => {
       expect(en.description && !CJK_RE.test(en.description), `Theme ${theme.id} en-US description invalid`).toBe(true);
     }
 
+    expect(larkReactionEmojiOptions.length).toBe(41);
     expect(localizeLarkReactionEmojiLabel('OnIt', '在办了 / 收到', 'zh-CN')).toBe('在办了 / 收到');
     expect(localizeLarkReactionEmojiLabel('OnIt', '在办了 / 收到', 'en-US')).toBe('On it');
+    expect(localizeLarkReactionEmojiLabel('BLUSH', '害羞', 'en-US')).toBe('Blush');
+    expect(localizeLarkReactionEmojiLabel('YEAH', '耶', 'en-US')).toBe('Yeah');
+    expect(localizeLarkReactionEmojiLabel('LOVE', '爱了', 'en-US')).toBe('Love');
+    expect(localizeLarkReactionEmojiLabel('OKR', 'OKR / 目标', 'en-US')).toBe('OKR / Goal');
+    expect(localizeLarkReactionEmojiLabel('ThumbsDown', '踩', 'en-US')).toBe('Thumbs Down');
+    expect(localizeLarkReactionEmojiLabel('NO', '不行', 'en-US')).toBe('No');
     for (const emoji of larkReactionEmojiOptions) {
       const enLabel = localizeLarkReactionEmojiLabel(emoji.code, emoji.label, 'en-US');
       expect(enLabel.length).toBeGreaterThan(0);

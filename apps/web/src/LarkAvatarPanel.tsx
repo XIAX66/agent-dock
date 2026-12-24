@@ -471,7 +471,7 @@ export function LarkAvatarPanel() {
   const [showConnect, setShowConnect] = useState(false);
   const [region, setRegion] = useState<LarkAvatarRegion>('feishu');
   const [cookie, setCookie] = useState('');
-  const [emojiReactions, setEmojiReactions] = useState(() => Boolean(config.data?.config.emojiReactions));
+  const [emojiReactions, setEmojiReactions] = useState(() => config.data?.config.emojiReactions !== false);
   const [ackReactionEmoji, setAckReactionEmoji] = useState<string>(() =>
     normalizeAvatarAckEmojiForm(config.data?.config.ackReactionEmoji)
   );
@@ -583,9 +583,10 @@ export function LarkAvatarPanel() {
       return normalized;
     });
 
+    const nextEmojiReactions = cfg.emojiReactions !== false;
     const nextAckReactionEmoji = normalizeAvatarAckEmojiForm(cfg.ackReactionEmoji);
     setRegion(cfg.region);
-    setEmojiReactions(cfg.emojiReactions);
+    setEmojiReactions(nextEmojiReactions);
     setAckReactionEmoji(nextAckReactionEmoji);
     setListenChats(cfg.listenChats);
     setManualChatIds(nextManualChatIds);
@@ -603,7 +604,7 @@ export function LarkAvatarPanel() {
 
     setBaselineSnapshot(serializeConfigForm({
       region: cfg.region,
-      emojiReactions: cfg.emojiReactions,
+      emojiReactions: nextEmojiReactions,
       ackReactionEmoji: nextAckReactionEmoji,
       listenMode: nextListenMode,
       listenChatsKey: nextListenChatsKey,

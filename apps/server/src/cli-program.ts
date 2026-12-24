@@ -492,7 +492,7 @@ Card callback boundary:
     .option('--trigger-prefix <prefix>', '触发前缀，如 /ai（本人开头 @自己 始终可触发）')
     .option('--context-messages <n>', '上下文携带条数')
     .option('--context-scope <scope>', '上下文范围：anchor 或 chat')
-    .option('--emoji-reactions', '开启收到消息确认表情（已读回执）')
+    .option('--emoji-reactions', '开启收到消息确认表情（已读回执，默认开启，固定 OnIt）')
     .option('--no-emoji-reactions', '关闭收到消息确认表情（已读回执）')
     .option('--ack-reaction-emoji <emoji>', '收到消息确认表情代码（飞书 emoji_type，默认 OnIt）')
     .option('--message-route <route>', '消息路由：avatar（独立替身会话）或 main（主会话，忙时排队）')

@@ -423,7 +423,7 @@ export const sharedEnUS: Readonly<Record<SharedMessageKey, string>> = {
   'theme.builtin-everforest-light.name': 'Everforest Light',
   'theme.builtin-everforest-light.description': 'Natural linen and lush pine-moss green for a soothing, low-fatigue workspace',
 
-  // Lark reaction emojis (35)
+  // Lark reaction emojis (41)
   'emoji.OnIt': 'On it',
   'emoji.THUMBSUP': 'Thumbs Up',
   'emoji.OK': 'OK',
@@ -439,7 +439,10 @@ export const sharedEnUS: Readonly<Record<SharedMessageKey, string>> = {
   'emoji.PRAISE': 'Praise',
   'emoji.JIAYI': '+1',
   'emoji.WINK': 'Wink',
+  'emoji.BLUSH': 'Blush',
+  'emoji.YEAH': 'Yeah',
   'emoji.WOW': 'Wow',
+  'emoji.LOVE': 'Love',
   'emoji.MUSCLE': 'Strong',
   'emoji.THANKS': 'Thanks',
   'emoji.APPLAUSE': 'Applause',
@@ -459,6 +462,9 @@ export const sharedEnUS: Readonly<Record<SharedMessageKey, string>> = {
   'emoji.Coffee': 'Coffee',
   'emoji.Pin': 'Pin',
   'emoji.SALUTE': 'Salute',
+  'emoji.OKR': 'OKR / Goal',
+  'emoji.ThumbsDown': 'Thumbs Down',
+  'emoji.NO': 'No',
 
   // High-risk regex validation
   'regex.highRisk.empty': 'Please enter a high-risk operation regex pattern',

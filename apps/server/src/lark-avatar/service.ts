@@ -2013,7 +2013,7 @@ export class LarkAvatarService {
       replyForwardMode: nextBaseDefaults.replyForwardMode,
       emojiReactions: typeof input.emojiReactions === 'boolean'
         ? input.emojiReactions
-        : current?.config.emojiReactions ?? false,
+        : current?.config.emojiReactions ?? true,
       ackReactionEmoji: resolvedAckReactionEmoji,
       messageRoute: nextBaseDefaults.messageRoute,
       reactionTriggerEnabled: typeof input.reactionTriggerEnabled === 'boolean'
@@ -2383,7 +2383,7 @@ export class LarkAvatarService {
       region,
       triggerPrefix: DEFAULT_WAKE_TRIGGER_PREFIX,
       ...baseDefaults,
-      emojiReactions: false,
+      emojiReactions: true,
       ackReactionEmoji: DEFAULT_LARK_ACK_REACTION_EMOJI,
       reactionTriggerEnabled: false,
       reactionTriggerEmoji: '',
@@ -2876,7 +2876,7 @@ export class LarkAvatarService {
   }
 
   /**
-   * 在触发消息上贴 1 个固定官方确认表情（默认 OnIt）。用户明确打开开关才执行，
+   * 在触发消息上贴 1 个固定官方确认表情（默认开启，固定 OnIt）。用户主动关闭开关时跳过，
    * 失败只记日志与诊断，不影响 Agent 正常回复。
    */
   private async reactToTrigger(message: LarkIncomingMessage): Promise<void> {

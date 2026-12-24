@@ -264,26 +264,31 @@ describe('Lark avatar service', () => {
     expect(JSON.stringify(service.publicState())).not.toContain('session');
   });
 
-  it('defaults emoji reactions off with concrete OnIt ack emoji and validates/preserves custom ackReactionEmoji across updates', async () => {
+  it('defaults emoji reactions on with concrete OnIt ack emoji, preserves explicit false, and validates/preserves custom ackReactionEmoji across updates', async () => {
     const service = createService();
     await service.saveConfig({});
-    expect(service.publicState()?.config.emojiReactions).toBe(false);
+    expect(service.publicState()?.config.emojiReactions).toBe(true);
     expect(service.publicState()?.config.ackReactionEmoji).toBe('OnIt');
 
-    await service.saveConfig({ emojiReactions: true });
+    // 显式关闭后，修改其他字段不得意外重开
+    await service.saveConfig({ emojiReactions: false });
     await service.saveConfig({ triggerPrefix: '!ai' });
     expect(service.publicState()?.config).toMatchObject({
-      emojiReactions: true,
+      emojiReactions: false,
       ackReactionEmoji: 'OnIt',
       triggerPrefix: '!ai'
     });
 
+    await service.saveConfig({ emojiReactions: true });
     await service.saveConfig({ ackReactionEmoji: 'onit' });
     expect(service.publicState()?.config.ackReactionEmoji).toBe('OnIt');
 
     await service.saveConfig({ ackReactionEmoji: 'Typing' });
     await service.saveConfig({ triggerPrefix: '/ai' });
-    expect(service.publicState()?.config.ackReactionEmoji).toBe('Typing');
+    expect(service.publicState()?.config).toMatchObject({
+      emojiReactions: true,
+      ackReactionEmoji: 'Typing'
+    });
 
     // 清空时回退到具体专业默认 OnIt
     await service.saveConfig({ ackReactionEmoji: '' });
@@ -742,11 +747,10 @@ describe('Lark avatar service', () => {
     expect(runtime.dispatched).toHaveLength(1);
   });
 
-  it('adds exactly 1 fixed OnIt reaction by default when enabled (never multiple random flashy emojis)', async () => {
+  it('adds exactly 1 fixed OnIt reaction out of the box by default (never multiple random flashy emojis)', async () => {
     const fake = fakeClient();
     const service = createService({ client: fake.client });
     await service.connectWithCookie('session=session-1; passport_web_did=device-1');
-    await service.saveConfig({ emojiReactions: true });
 
     await fake.emit({ messageId: 'om_react', fromId: '42', chatId: 'oc_chat', content: '/ai 反应一下' });
 
@@ -768,10 +772,11 @@ describe('Lark avatar service', () => {
     expect(fake.reacted).toEqual([{ messageId: 'om_custom_ack', type: 'Typing' }]);
   });
 
-  it('does not add reactions when the toggle is off', async () => {
+  it('does not add reactions when the toggle is explicitly turned off', async () => {
     const fake = fakeClient();
     const service = createService({ client: fake.client });
     await service.connectWithCookie('session=session-1; passport_web_did=device-1');
+    await service.saveConfig({ emojiReactions: false });
 
     await fake.emit({ messageId: 'om_no_react', fromId: '42', chatId: 'oc_chat', content: '/ai 不要表情' });
 

@@ -157,7 +157,7 @@ export interface LarkAvatarConfig {
   replyMode: LarkAvatarReplyMode;
   /** Agent 输出转发到飞书的策略：all 转发每段 AgentText；final_only 仅发最终回复；none 不在飞书回复。 */
   replyForwardMode: LarkAvatarReplyForwardMode;
-  /** 触发后在原消息上贴 1 个固定飞书确认表情作为已读回执（默认关）。 */
+  /** 触发后在原消息上贴 1 个固定飞书确认表情作为已读回执（默认开启，固定 OnIt）。 */
   emojiReactions: boolean;
   /** 收到消息确认表情代码（飞书 emoji_type，默认固定为 OnIt）。 */
   ackReactionEmoji?: string;

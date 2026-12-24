@@ -807,4 +807,44 @@ describe('Lark avatar store', () => {
       reopenedCustom.close();
     }
   });
+
+  it('defaults missing emojiReactions to true (OnIt) while strictly preserving explicit emojiReactions=false', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'avatar-ack-default-on-'));
+    tempDirs.push(dir);
+    const file = join(dir, 'avatar.db');
+
+    const store = new LarkAvatarStore(file);
+    store.saveState(sampleState({ emojiReactions: false }));
+    store.close();
+
+    // 1. 显式保存为 false 的已有记录必须保持关闭（尊重用户主动关闭）
+    const reopenedOff = new LarkAvatarStore(file);
+    try {
+      expect(reopenedOff.getState()?.config).toMatchObject({
+        emojiReactions: false,
+        ackReactionEmoji: 'OnIt'
+      });
+    } finally {
+      reopenedOff.close();
+    }
+
+    // 2. 缺省/未显式写入 emojiReactions 字段的记录默认开启并固定 OnIt
+    const raw = openDatabase(file);
+    const row = raw.prepare('SELECT config FROM avatar_state WHERE id = ?').get('avatar_1') as { config: string };
+    const parsed = JSON.parse(row.config) as Record<string, unknown>;
+    delete parsed.emojiReactions;
+    delete parsed.ackReactionEmoji;
+    raw.prepare('UPDATE avatar_state SET config = ? WHERE id = ?').run(JSON.stringify(parsed), 'avatar_1');
+    raw.close();
+
+    const reopenedMissing = new LarkAvatarStore(file);
+    try {
+      expect(reopenedMissing.getState()?.config).toMatchObject({
+        emojiReactions: true,
+        ackReactionEmoji: 'OnIt'
+      });
+    } finally {
+      reopenedMissing.close();
+    }
+  });
 });

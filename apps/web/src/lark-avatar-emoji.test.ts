@@ -313,5 +313,29 @@ describe('reaction emoji options', () => {
     expect(singleCustomEn).toContain('data-testid="reaction-emoji-add-custom"');
     expect(singleCustomEn).toContain('Use custom emoji code &quot;Typing&quot;');
     expect(CJK_RE.test(singleCustomEn)).toBe(false);
+
+    // Full verified official Feishu emoji presets (including BLUSH, YEAH, LOVE, OKR, ThumbsDown, NO) are selectable in single-select picker in both zh-CN & en-US
+    const expectedAddedCodes = ['BLUSH', 'YEAH', 'LOVE', 'OKR', 'ThumbsDown', 'NO'] as const;
+    for (const code of expectedAddedCodes) {
+      expect(singleNoEmptyZh).toContain(`data-emoji-code="${code}"`);
+      expect(reactionEmojiIsCustom(code)).toBe(false);
+    }
+    const enSingleAll = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en-US' },
+        createElement(ReactionEmojiOptionList, {
+          value: 'OnIt',
+          allowEmpty: false,
+          searchQuery: '',
+          onSearchChange: () => undefined,
+          onPick: () => undefined
+        })
+      )
+    );
+    for (const code of expectedAddedCodes) {
+      expect(enSingleAll).toContain(`data-emoji-code="${code}"`);
+    }
+    expect(CJK_RE.test(enSingleAll)).toBe(false);
   });
 });
