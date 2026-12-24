@@ -1,0 +1,128 @@
+/*
+ * 单表 PNG 离屏导出舞台样式（Issue #180）：
+ * - 完整保留 .ui-rich-table-wrap 的排版基因（表头层级、细横线分割、tabular-nums、亮/暗主题）；
+ * - 在独立边框卡片内补齐首尾列左右留白与表头底色，避免截图边缘贴字或无表头区分；
+ * - 结合 table-layout: fixed 与智能列宽分配，彻底消除宽表扁长拉伸与画布超限降倍率发糊。
+ */
+
+.ui-table-export-stage {
+  font-family: "Fira Code", -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  box-sizing: border-box;
+  padding: 20px 24px;
+  background: rgb(var(--rail));
+  color: rgb(var(--zinc-900));
+}
+
+.ui-table-export-stage[data-table-export-theme="dark"] {
+  background: rgb(var(--bg));
+}
+
+.ui-table-export-card {
+  border-radius: 12px;
+  border: 1px solid rgb(var(--zinc-200));
+  background: rgb(var(--surface));
+  overflow: hidden;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+.ui-table-export-stage[data-table-export-theme="dark"] .ui-table-export-card {
+  border-color: rgb(var(--zinc-200));
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.42), 0 1px 4px rgba(0, 0, 0, 0.28);
+}
+
+.ui-table-export-stage .ui-rich-table-wrap[data-table-export="true"] {
+  margin: 0;
+  width: 100%;
+  max-width: none;
+}
+
+.ui-table-export-stage .ui-rich-table-wrap[data-table-export="true"] .markdown-table-scroll {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+  max-height: none;
+}
+
+.ui-table-export-stage .ui-rich-table-wrap[data-table-export="true"] table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+
+.ui-table-export-stage .ui-rich-table-wrap[data-table-export="true"] th,
+.ui-table-export-stage .ui-rich-table-wrap[data-table-export="true"] td {
+  position: static;
+  left: auto;
+  top: auto;
+  z-index: auto;
+  box-shadow: none;
+  border-right: 0;
+  border-bottom: 1px solid rgb(var(--zinc-200) / .75);
+  padding: 0.65rem 0.9rem;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+  font-variant-numeric: tabular-nums;
+  color: rgb(var(--zinc-800));
+  box-sizing: border-box;
+}
+
+.ui-table-export-stage .ui-rich-table-wrap[data-table-export="true"] th:first-child,
+.ui-table-export-stage .ui-rich-table-wrap[data-table-export="true"] td:first-child {
+  padding-left: 1.125rem;
+}
+
+.ui-table-export-stage .ui-rich-table-wrap[data-table-export="true"] th:last-child,
+.ui-table-export-stage .ui-rich-table-wrap[data-table-export="true"] td:last-child {
+  padding-right: 1.125rem;
+}
+
+.ui-table-export-stage .ui-rich-table-wrap[data-table-export="true"] th {
+  background: rgb(var(--zinc-50));
+  color: rgb(var(--zinc-600));
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.45;
+  border-bottom: 1px solid rgb(var(--zinc-200));
+}
+
+.ui-table-export-stage[data-table-export-theme="dark"] .ui-rich-table-wrap[data-table-export="true"] th {
+  background: rgb(var(--zinc-100) / .72);
+  color: rgb(var(--zinc-700));
+}
+
+.ui-table-export-stage .ui-rich-table-wrap[data-table-export="true"] tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.ui-table-export-stage .ui-rich-table-wrap[data-table-export="true"] tbody tr:hover td {
+  background: transparent;
+}
+
+.ui-table-export-stage .ui-rich-table-wrap[data-table-export="true"] code,
+.ui-table-export-stage .ui-rich-table-wrap[data-table-export="true"] .ui-inline-code {
+  display: inline;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  padding: 0.1rem 0.34rem;
+  border-radius: 5px;
+  background: rgb(var(--zinc-100));
+  color: rgb(var(--zinc-800));
+  font-family: "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85em;
+  line-height: 1.45;
+}
+
+.ui-table-export-stage .ui-rich-table-wrap[data-table-export="true"] a {
+  color: rgb(var(--link));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}

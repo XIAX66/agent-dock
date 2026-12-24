@@ -49,6 +49,13 @@ import type { TimelineTurn } from './timeline';
 import { SlidingSegmented } from './ui-controls';
 import { useModalFocusTrap } from './useModalFocusTrap';
 import { TraceShareCard } from './TraceShareCard';
+import { ShareImageWidthControl } from './ShareImageWidthControl';
+import {
+  clampShareImageWidth,
+  detectMarkdownTableWidthHint,
+  loadSavedShareImageWidth,
+  saveShareImageWidth
+} from './share-image-width';
 import {
   addSelectionIds,
   assessShareCardExportComplexity,
@@ -97,6 +104,7 @@ export interface TraceImageExportDialogProps {
   initialAnchorItemId?: string;
   initialSelectedIds?: readonly string[];
   initialTraceDetail?: TraceDetailLevel;
+  initialWidthPx?: number;
   onPickOnTimeline?: (selectedIds: readonly string[]) => void;
   onExported?: (message: string) => void;
   onClose(): void;
@@ -291,6 +299,7 @@ export function TraceImageExportDialog({
   initialAnchorItemId,
   initialSelectedIds,
   initialTraceDetail,
+  initialWidthPx,
   onPickOnTimeline,
   onExported,
   onClose
@@ -357,6 +366,11 @@ export function TraceImageExportDialog({
   const [hideSenderAndTime, setHideSenderAndTime] = useState(false);
   const [autoRedact, setAutoRedact] = useState(true);
   const [cardTheme, setCardTheme] = useState<TraceShareCardTheme>(appResolvedTheme);
+  const [cardWidthPx, setCardWidthPx] = useState<number>(() =>
+    typeof initialWidthPx === 'number'
+      ? clampShareImageWidth(initialWidthPx)
+      : loadSavedShareImageWidth()
+  );
   const [showFooterAndQr, setShowFooterAndQr] = useState(true);
   const [maskedBlockKeys, setMaskedBlockKeys] = useState<Set<string>>(() => new Set());
 
@@ -459,6 +473,26 @@ export function TraceImageExportDialog({
   const deferredCardEntries = useDeferredValue(entries);
   const isCardSyncing = deferredCardEntries !== entries;
 
+  const tableWidthHint = useMemo(() => {
+    const markdowns: (string | undefined)[] = [];
+    for (const entry of entries) {
+      if (entry.markdown) markdowns.push(entry.markdown);
+      if (entry.activity) {
+        for (const step of entry.activity.steps) {
+          if (step.bodyMarkdown) markdowns.push(step.bodyMarkdown);
+        }
+      }
+    }
+    return detectMarkdownTableWidthHint(markdowns);
+  }, [entries]);
+
+  const handleCardWidthChange = useCallback((nextWidthPx: number) => {
+    const clamped = clampShareImageWidth(nextWidthPx);
+    setCardWidthPx(clamped);
+    saveShareImageWidth(clamped);
+    setFeedbackError(undefined);
+  }, []);
+
   useEffect(() => {
     if (entries.length === 0) {
       setMeasuredCardHeight(undefined);
@@ -477,11 +511,11 @@ export function TraceImageExportDialog({
     const observer = new ResizeObserver(syncHeight);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [entries.length]);
+  }, [entries.length, cardWidthPx]);
 
   const complexity = useMemo(
-    () => assessShareCardExportComplexity(entries, measuredCardHeight),
-    [entries, measuredCardHeight]
+    () => assessShareCardExportComplexity(entries, measuredCardHeight, cardWidthPx),
+    [entries, measuredCardHeight, cardWidthPx]
   );
 
   const renderConfigToken = useMemo(
@@ -489,6 +523,7 @@ export function TraceImageExportDialog({
     [
       entries,
       cardTheme,
+      cardWidthPx,
       showTopicEyebrow,
       hideSenderAndTime,
       showFooterAndQr,
@@ -799,7 +834,7 @@ export function TraceImageExportDialog({
         aria-modal="true"
         aria-labelledby="trace-image-export-title"
         data-testid="trace-image-export-dialog"
-        className="ui-dialog flex h-[min(92dvh,880px)] w-full max-w-[1180px] flex-col overflow-hidden rounded-[18px] border border-zinc-200 bg-white shadow-[0_28px_88px_rgba(24,24,27,.26)] outline-none"
+        className="ui-dialog flex h-[min(92dvh,880px)] w-full max-w-[min(96vw,1360px)] flex-col overflow-hidden rounded-[18px] border border-zinc-200 bg-white shadow-[0_28px_88px_rgba(24,24,27,.26)] outline-none"
       >
         {/* Top Modal Header */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-200/80 px-4 py-3 sm:px-5">
@@ -1253,6 +1288,14 @@ export function TraceImageExportDialog({
                 />
               </div>
 
+              <ShareImageWidthControl
+                widthPx={cardWidthPx}
+                onChangeWidthPx={handleCardWidthChange}
+                tableHint={tableWidthHint}
+                layout="sidebar"
+                testIdPrefix="share-width"
+              />
+
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-[12.5px] font-medium text-zinc-800">
@@ -1300,10 +1343,10 @@ export function TraceImageExportDialog({
                       className="shrink-0 rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-[10.5px] text-zinc-500"
                     >
                       {complexity.isUltraTall
-                        ? `720px · @${complexity.recommendedExportScale}x PNG`
+                        ? `${cardWidthPx}px · @${complexity.recommendedExportScale}x PNG`
                         : complexity.isLargeSelection
-                          ? L('720px · @1x 预览 / @2x PNG', '720px · @1x preview / @2x PNG')
-                          : '720px · @2x PNG'}
+                          ? L(`${cardWidthPx}px · @1x 预览 / @2x PNG`, `${cardWidthPx}px · @1x preview / @2x PNG`)
+                          : `${cardWidthPx}px · @2x PNG`}
                     </span>
                   </div>
                 </>
@@ -1447,6 +1490,7 @@ export function TraceImageExportDialog({
                     modelLabel={modelLabel}
                     entries={deferredCardEntries}
                     cardTheme={cardTheme}
+                    cardWidthPx={cardWidthPx}
                     showTopicEyebrow={showTopicEyebrow}
                     hideSenderAndTime={hideSenderAndTime}
                     showFooterAndQr={showFooterAndQr}

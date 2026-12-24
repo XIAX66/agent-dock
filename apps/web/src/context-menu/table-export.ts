@@ -1,11 +1,16 @@
 import { copyText, type CopyResult } from '../session-context-menu';
 import {
+  SHARE_IMAGE_MAX_WIDTH,
+  SHARE_IMAGE_MIN_WIDTH
+} from '../share-image-width';
+import {
   canCopyImageToClipboard,
   copyPngBlobToClipboard,
   downloadPngBlob,
   rasterizeShareCardToBlob,
   type CopyImageResult
 } from '../trace-image-rasterize';
+import './table-export.css';
 
 export type TableColumnAlignment = 'left' | 'center' | 'right' | 'none';
 
@@ -321,83 +326,395 @@ export function exportTableAsCsv(
   triggerBlobDownload(blob, filename);
 }
 
+export const TABLE_EXPORT_MIN_WIDTH = SHARE_IMAGE_MIN_WIDTH;
+export const TABLE_EXPORT_MAX_WIDTH = SHARE_IMAGE_MAX_WIDTH;
+/** 自动适配单表宽度上限（<= 11 列）：@2x 输出 <= 3200px，远低于 16,384px 画布上限，永不静默降倍率发糊。 */
+export const TABLE_EXPORT_AUTO_MAX_WIDTH = 1600;
+/** 超多列表格（>= 12 列）自动适配宽度上限：@2x 输出 <= 3840px，兼顾多列舒展与高清清晰度。 */
+export const TABLE_EXPORT_AUTO_EXTENDED_MAX_WIDTH = 1920;
+/** 离屏舞台外框左右总留白（padding 24×2 + 卡片边框 2px）。 */
+export const TABLE_EXPORT_STAGE_CHROME_PX = 50;
+
+export interface TablePngExportOptions {
+  /** 可选指定导出舞台总宽（px，收敛至 420–2000）；未传时按列内容分布智能计算。 */
+  widthPx?: number;
+  /** 可选覆盖浅色/暗色主题；未传时继承当前页面主题。 */
+  theme?: 'light' | 'dark';
+  /** 期望输出缩放倍率，默认 2。 */
+  scale?: number;
+  signal?: AbortSignal;
+}
+
+export interface TablePngColumnPlan {
+  minWidthPx: number;
+  idealWidthPx: number;
+  allocatedWidthPx: number;
+  widthPercent: number;
+}
+
+export interface TablePngLayoutPlan {
+  colCount: number;
+  stageWidthPx: number;
+  tableInnerWidthPx: number;
+  columns: TablePngColumnPlan[];
+}
+
+export interface RasterizeTablePngResult {
+  blob: Blob;
+  width: number;
+  height: number;
+  logicalWidth: number;
+  logicalHeight: number;
+  scale: number;
+  clampedScale: boolean;
+}
+
 /**
- * 离屏静态舞台构建 + 光栅化表格为高清 PNG（彻底解决宽表 `.markdown-table-scroll` 横向滚动裁切问题）：
- * - 继承当前 `data-theme` 与 CSS 变量；
- * - 仅克隆 `<table>`，绝不含悬浮操作条与 hover 态；
- * - 常规短列保留 `white-space: nowrap`，单列超长文本设 `max-width: 480px; white-space: normal` 防止单行撑爆；
- * - 直接复用 `rasterizeShareCardToBlob`（享有 16,384px 安全倍率收敛与字体/SVG 预热）。
+ * 计算文本在表格单元格中的视觉宽度单位（兼顾中文全角、拉丁大小写与多行换行）：
+ * - 汉字/全角字符按 1.85 单位计；
+ * - 大写英文按 1.05 单位计；其余字符按 0.95 单位计；
+ * - 多行文本取最长单行宽度作为行宽基准。
  */
-export async function rasterizeTableToPngBlob(tableEl: HTMLTableElement): Promise<{ blob: Blob; width: number; height: number }> {
+export function measureVisualTextUnits(text: string): number {
+  const normalized = text.replace(/\r\n?/g, '\n').trim();
+  if (!normalized) return 0;
+  let maxUnits = 0;
+  for (const line of normalized.split('\n')) {
+    let units = 0;
+    for (const ch of line) {
+      const code = ch.codePointAt(0) ?? 0;
+      if (
+        (code >= 0x2e80 && code <= 0x9fff)
+        || (code >= 0xac00 && code <= 0xd7af)
+        || (code >= 0xf900 && code <= 0xfaff)
+        || (code >= 0xff01 && code <= 0xff60)
+      ) {
+        units += 1.85;
+      } else if (code >= 0x41 && code <= 0x5a) {
+        units += 1.05;
+      } else {
+        units += 0.95;
+      }
+    }
+    if (units > maxUnits) maxUnits = units;
+  }
+  return Math.round(maxUnits * 100) / 100;
+}
+
+function percentile(values: readonly number[], p: number): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((sorted.length - 1) * p)));
+  return sorted[idx]!;
+}
+
+/**
+ * 根据各列内容分布（表头、单元格 75 分位与最长行）规划合理的列宽与舞台总宽：
+ * - 短列（状态、延迟、版本号等）优先获得自然单行宽度，避免被长说明列挤成逐字竖排；
+ * - 长文本/代码列受单列理想上限约束，优雅折行而非把整张表撑成数千像素的扁长图；
+ * - 自动宽度模式严格控制在 1600px / 1920px 以内，确保 @2x 光栅化远低于 16,384px 画布上限。
+ */
+export function planTablePngLayout(input: {
+  headers: readonly string[];
+  rows: readonly (readonly string[])[];
+  targetWidthPx?: number;
+  chromePx?: number;
+  cellHorizontalPaddingPx?: number;
+}): TablePngLayoutPlan {
+  const colCount = Math.max(input.headers.length, ...input.rows.map(r => r.length), 0);
+  const chromePx = input.chromePx ?? TABLE_EXPORT_STAGE_CHROME_PX;
+  const cellPadPx = input.cellHorizontalPaddingPx ?? 30;
+  if (colCount === 0) {
+    const fallbackStage = typeof input.targetWidthPx === 'number' && Number.isFinite(input.targetWidthPx)
+      ? Math.min(TABLE_EXPORT_MAX_WIDTH, Math.max(TABLE_EXPORT_MIN_WIDTH, Math.round(input.targetWidthPx)))
+      : TABLE_EXPORT_MIN_WIDTH;
+    return {
+      colCount: 0,
+      stageWidthPx: fallbackStage,
+      tableInnerWidthPx: Math.max(240, fallbackStage - chromePx),
+      columns: []
+    };
+  }
+
+  const pxPerUnit = 8.4;
+  const maxColIdealPx = colCount >= 10 ? 310 : 350;
+  const rawCols: Array<{ minWidthPx: number; idealWidthPx: number; isCompactTokenCol: boolean }> = [];
+
+  for (let colIdx = 0; colIdx < colCount; colIdx++) {
+    const headerUnits = measureVisualTextUnits(input.headers[colIdx] ?? '');
+    const bodyUnitsList: number[] = [];
+    let maxBodyUnits = 0;
+    for (const row of input.rows) {
+      const units = measureVisualTextUnits(row[colIdx] ?? '');
+      bodyUnitsList.push(units);
+      if (units > maxBodyUnits) maxBodyUnits = units;
+    }
+    const p75BodyUnits = percentile(bodyUnitsList, 0.75);
+    const edgeExtraPad = colIdx === 0 || colIdx === colCount - 1 ? 8 : 0;
+    const pad = cellPadPx + edgeExtraPad;
+
+    const isCompactTokenCol = maxBodyUnits <= 10 && headerUnits <= 10;
+    const isShortCol = maxBodyUnits <= 14 && headerUnits <= 12;
+    const minWidthPx = isCompactTokenCol
+      ? Math.max(58, Math.min(132, Math.ceil(Math.max(headerUnits, maxBodyUnits) * pxPerUnit + pad + 4)))
+      : isShortCol
+        ? Math.max(64, Math.min(144, Math.ceil(Math.max(headerUnits, maxBodyUnits) * pxPerUnit + pad)))
+        : Math.max(76, Math.min(144, Math.ceil(Math.min(Math.max(headerUnits, 6), 13) * pxPerUnit + pad)));
+
+    const bodyTargetUnits = Math.min(
+      maxBodyUnits,
+      Math.max(p75BodyUnits * 1.25, Math.min(maxBodyUnits, 26))
+    );
+    const rawIdeal = Math.ceil(Math.max(headerUnits * 8.6, bodyTargetUnits * pxPerUnit) + pad + 4);
+    const idealWidthPx = Math.max(minWidthPx, Math.min(maxColIdealPx, rawIdeal));
+
+    rawCols.push({ minWidthPx, idealWidthPx, isCompactTokenCol });
+  }
+
+  const sumIdeal = rawCols.reduce((sum, col) => sum + col.idealWidthPx, 0);
+  const sumMin = rawCols.reduce((sum, col) => sum + col.minWidthPx, 0);
+
+  const autoMaxStageWidth = colCount >= 12
+    ? TABLE_EXPORT_AUTO_EXTENDED_MAX_WIDTH
+    : TABLE_EXPORT_AUTO_MAX_WIDTH;
+  const stageWidthPx = typeof input.targetWidthPx === 'number' && Number.isFinite(input.targetWidthPx)
+    ? Math.min(TABLE_EXPORT_MAX_WIDTH, Math.max(TABLE_EXPORT_MIN_WIDTH, Math.round(input.targetWidthPx)))
+    : Math.min(autoMaxStageWidth, Math.max(TABLE_EXPORT_MIN_WIDTH, Math.ceil(sumIdeal + chromePx)));
+
+  const tableInnerWidthPx = Math.max(240, stageWidthPx - chromePx);
+  let allocatedWidths: number[];
+
+  if (sumIdeal <= tableInnerWidthPx) {
+    const surplus = tableInnerWidthPx - sumIdeal;
+    const weightTotal = rawCols.reduce((sum, col) => sum + Math.max(1, col.idealWidthPx), 0);
+    allocatedWidths = rawCols.map(col => col.idealWidthPx + (surplus * col.idealWidthPx) / weightTotal);
+  } else if (sumMin <= tableInnerWidthPx) {
+    const remaining = tableInnerWidthPx - sumMin;
+    const flexTotal = rawCols.reduce((sum, col) => sum + Math.max(0, col.idealWidthPx - col.minWidthPx), 0);
+    allocatedWidths = rawCols.map(col => {
+      if (flexTotal <= 0) return col.minWidthPx + remaining / colCount;
+      const flex = Math.max(0, col.idealWidthPx - col.minWidthPx);
+      return col.minWidthPx + (remaining * flex) / flexTotal;
+    });
+  } else {
+    // 较窄容器放不下全部最小列宽：优先保护极短数值/指标列（如 142.0ms / 0.01%），把压缩优先分配给宽文本列
+    const compactMinSum = rawCols.reduce((sum, col) => sum + (col.isCompactTokenCol ? col.minWidthPx : 0), 0);
+    const otherMinSum = sumMin - compactMinSum;
+    const otherMinFloor = rawCols.filter(c => !c.isCompactTokenCol).length * 64;
+    if (compactMinSum > 0 && otherMinSum > 0 && tableInnerWidthPx - compactMinSum >= otherMinFloor) {
+      const otherBudget = tableInnerWidthPx - compactMinSum;
+      allocatedWidths = rawCols.map(col =>
+        col.isCompactTokenCol
+          ? col.minWidthPx
+          : (col.minWidthPx * otherBudget) / otherMinSum
+      );
+    } else {
+      const floorPx = Math.max(36, Math.floor((tableInnerWidthPx / colCount) * 0.55));
+      const clampedBase = rawCols.map(col => Math.max(floorPx, (col.minWidthPx * tableInnerWidthPx) / Math.max(1, sumMin)));
+      const clampedSum = clampedBase.reduce((a, b) => a + b, 0);
+      allocatedWidths = clampedBase.map(w => (w * tableInnerWidthPx) / Math.max(1, clampedSum));
+    }
+  }
+
+  const totalAllocated = allocatedWidths.reduce((a, b) => a + b, 0);
+  const columns: TablePngColumnPlan[] = rawCols.map((col, idx) => {
+    const allocatedWidthPx = Math.round(allocatedWidths[idx]! * 10) / 10;
+    const widthPercent = Math.round(((allocatedWidths[idx]! / Math.max(1, totalAllocated)) * 100) * 1000) / 1000;
+    return {
+      minWidthPx: col.minWidthPx,
+      idealWidthPx: col.idealWidthPx,
+      allocatedWidthPx,
+      widthPercent
+    };
+  });
+
+  return {
+    colCount,
+    stageWidthPx,
+    tableInnerWidthPx,
+    columns
+  };
+}
+
+function tableHasSpanCells(tableEl: HTMLTableElement): boolean {
+  for (const cell of Array.from(tableEl.querySelectorAll<HTMLTableCellElement>('th, td'))) {
+    if ((cell.colSpan ?? 1) > 1 || (cell.rowSpan ?? 1) > 1) return true;
+  }
+  return false;
+}
+
+/**
+ * 为已挂载的静态分享卡片内表格写入均衡列宽百分比（仅修改首行单元格 style.width，不增删 DOM 节点），
+ * 避免 React reconciliation 冲突，同时防止超长说明列把短列挤成逐字竖排。
+ */
+export function applyBalancedTableColumnWidths(
+  rootEl: HTMLElement | null,
+  availableWidthPx: number
+): void {
+  if (!rootEl || availableWidthPx <= 0) return;
+  const tables = Array.from(rootEl.querySelectorAll<HTMLTableElement>('table'));
+  for (const tableEl of tables) {
+    if (tableHasSpanCells(tableEl)) {
+      tableEl.style.tableLayout = 'auto';
+      continue;
+    }
+    const extracted = extractTableData(tableEl);
+    if (extracted.colCount < 2) continue;
+
+    const firstRow = tableEl.querySelector('thead tr') ?? tableEl.querySelector('tr');
+    if (!firstRow) continue;
+    const firstRowCells = Array.from(firstRow.children).filter(
+      (node): node is HTMLTableCellElement => node.tagName === 'TH' || node.tagName === 'TD'
+    );
+    if (firstRowCells.length !== extracted.colCount) continue;
+
+    const plan = planTablePngLayout({
+      headers: extracted.headers,
+      rows: extracted.rows,
+      targetWidthPx: availableWidthPx,
+      chromePx: 0,
+      cellHorizontalPaddingPx: availableWidthPx <= 620 ? 18 : availableWidthPx <= 1040 ? 20 : 26
+    });
+
+    tableEl.style.tableLayout = 'fixed';
+    tableEl.style.width = '100%';
+    for (let i = 0; i < firstRowCells.length; i++) {
+      const col = plan.columns[i];
+      if (col) {
+        firstRowCells[i]!.style.width = `${col.widthPercent}%`;
+      }
+    }
+  }
+}
+
+function resolveDocumentTheme(): 'light' | 'dark' {
+  if (typeof document === 'undefined') return 'light';
+  return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+}
+
+function sanitizeClonedTableForExport(clonedTable: HTMLTableElement): void {
+  for (const ignored of Array.from(clonedTable.querySelectorAll('[data-export-ignore="true"], .ui-rich-table-actions'))) {
+    ignored.remove();
+  }
+  for (const cell of Array.from(clonedTable.querySelectorAll<HTMLTableCellElement>('th, td'))) {
+    const preservedAlign = readCellAlignment(cell);
+    cell.removeAttribute('style');
+    if (preservedAlign !== 'none') {
+      cell.style.textAlign = preservedAlign;
+    }
+  }
+}
+
+/**
+ * 离屏静态舞台构建 + 光栅化表格为高清 PNG（Issue #180）：
+ * - 完整挂载 `.markdown > .ui-rich-table-wrap > .markdown-table-scroll > table` 样式作用域，
+ *   完整保留表头底色、细横线边框、内边距、代码芯片与亮/暗主题视觉风格；
+ * - 仅克隆干净 `<table>`，剥离悬浮操作条、sticky 内联定位与 hover 态；
+ * - 按列内容分布计算合理舞台宽度（自动上限 1600/1920px，亦支持 420–2000px 自定义宽度）与 `<colgroup>` 列宽，
+ *   防止多列宽表被拉成数千像素扁长图或触及 16,384px 画布上限被迫降倍率发糊。
+ */
+export async function rasterizeTableToPngBlob(
+  tableEl: HTMLTableElement,
+  options: TablePngExportOptions = {}
+): Promise<RasterizeTablePngResult> {
   if (typeof document === 'undefined') {
     throw new Error('Table PNG export is only available in a browser environment.');
   }
 
+  const liveTheme = resolveDocumentTheme();
+  const targetTheme = options.theme ?? liveTheme;
+  const extracted = extractTableData(tableEl);
+  const layout = planTablePngLayout({
+    headers: extracted.headers,
+    rows: extracted.rows,
+    targetWidthPx: options.widthPx
+  });
+
   const stage = document.createElement('div');
   stage.setAttribute('data-table-export-stage', 'true');
-  stage.className = 'markdown';
+  stage.setAttribute('data-export-capture', 'true');
+  stage.setAttribute('data-table-export-theme', targetTheme);
+  if (options.theme && options.theme !== liveTheme) {
+    stage.setAttribute('data-card-theme', targetTheme);
+    stage.className = 'ui-share-card-scope ui-table-export-stage markdown';
+  } else {
+    stage.className = 'ui-table-export-stage markdown';
+  }
   Object.assign(stage.style, {
     position: 'fixed',
     left: '-99999px',
     top: '0',
-    width: 'max-content',
-    maxWidth: 'none',
-    padding: '20px 24px',
-    borderRadius: '12px',
-    border: '1px solid rgb(var(--zinc-200))',
-    background: 'rgb(var(--surface))',
-    color: 'rgb(var(--zinc-900))',
+    width: `${layout.stageWidthPx}px`,
+    maxWidth: `${layout.stageWidthPx}px`,
     pointerEvents: 'none',
     zIndex: '-1',
     boxSizing: 'border-box'
   });
 
-  const tableShell = document.createElement('div');
-  Object.assign(tableShell.style, {
-    width: 'max-content',
-    maxWidth: 'none',
-    overflow: 'visible',
-    border: '1px solid rgb(var(--zinc-200))',
-    borderRadius: '10px',
-    background: 'rgb(var(--surface))'
-  });
+  const card = document.createElement('div');
+  card.className = 'ui-table-export-card';
+
+  const richWrap = document.createElement('div');
+  richWrap.className = 'ui-rich-table-wrap';
+  richWrap.setAttribute('data-table-export', 'true');
+
+  const scrollBox = document.createElement('div');
+  scrollBox.className = 'markdown-table-scroll';
 
   const clonedTable = tableEl.cloneNode(true) as HTMLTableElement;
+  sanitizeClonedTableForExport(clonedTable);
+
+  const hasSpan = tableHasSpanCells(clonedTable);
   Object.assign(clonedTable.style, {
-    width: 'auto',
-    maxWidth: 'none',
+    width: '100%',
+    maxWidth: '100%',
+    tableLayout: hasSpan ? 'auto' : 'fixed',
     borderCollapse: 'collapse',
-    margin: '0',
-    fontSize: '0.875rem',
-    lineHeight: '1.5'
+    margin: '0'
   });
 
-  // 移除所有非导出元素，并为超长单元格设置合理折行上限
-  for (const ignored of Array.from(clonedTable.querySelectorAll('[data-export-ignore="true"], .ui-rich-table-actions'))) {
-    ignored.remove();
-  }
-  for (const cell of Array.from(clonedTable.querySelectorAll<HTMLTableCellElement>('th, td'))) {
-    const textLen = (cell.textContent ?? '').trim().length;
-    if (textLen > 42) {
-      cell.style.maxWidth = '480px';
-      cell.style.whiteSpace = 'normal';
-      cell.style.overflowWrap = 'break-word';
-      cell.style.wordBreak = 'normal';
-    } else {
-      cell.style.whiteSpace = 'nowrap';
+  if (!hasSpan && layout.columns.length > 0) {
+    const existingColgroup = clonedTable.querySelector('colgroup');
+    existingColgroup?.remove();
+    const colgroup = document.createElement('colgroup');
+    for (const col of layout.columns) {
+      const colEl = document.createElement('col');
+      colEl.style.width = `${col.widthPercent}%`;
+      colgroup.appendChild(colEl);
     }
+    clonedTable.insertBefore(colgroup, clonedTable.firstChild);
   }
 
-  tableShell.appendChild(clonedTable);
-  stage.appendChild(tableShell);
+  scrollBox.appendChild(clonedTable);
+  richWrap.appendChild(scrollBox);
+  card.appendChild(richWrap);
+  stage.appendChild(card);
   document.body.appendChild(stage);
+
+  const computedBg = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+    ? window.getComputedStyle(stage).backgroundColor
+    : '';
+  const fallbackBg = targetTheme === 'dark' ? '#1d1e22' : '#f9f9f9';
+  const opaqueBg = computedBg && computedBg !== 'rgba(0, 0, 0, 0)' && computedBg !== 'transparent'
+    ? computedBg
+    : fallbackBg;
 
   try {
     const result = await rasterizeShareCardToBlob(stage, {
-      scale: 2,
+      scale: options.scale ?? 2,
+      backgroundColor: opaqueBg,
+      signal: options.signal,
       yieldToMain: true
     });
-    return { blob: result.blob, width: result.width, height: result.height };
+    return {
+      blob: result.blob,
+      width: result.width,
+      height: result.height,
+      logicalWidth: result.logicalWidth,
+      logicalHeight: result.logicalHeight,
+      scale: result.scale,
+      clampedScale: result.clampedScale
+    };
   } finally {
     stage.remove();
   }
@@ -405,17 +722,21 @@ export async function rasterizeTableToPngBlob(tableEl: HTMLTableElement): Promis
 
 export async function exportTableAsPng(
   tableEl: HTMLTableElement,
-  filename = `agentdock-table-${formatTableExportTimestamp()}.png`
-): Promise<{ width: number; height: number }> {
-  const { blob, width, height } = await rasterizeTableToPngBlob(tableEl);
+  filename = `agentdock-table-${formatTableExportTimestamp()}.png`,
+  options?: TablePngExportOptions
+): Promise<{ width: number; height: number; logicalWidth: number; logicalHeight: number; scale: number; clampedScale: boolean }> {
+  const { blob, width, height, logicalWidth, logicalHeight, scale, clampedScale } = await rasterizeTableToPngBlob(tableEl, options);
   downloadPngBlob(blob, filename);
-  return { width, height };
+  return { width, height, logicalWidth, logicalHeight, scale, clampedScale };
 }
 
-export async function copyTableAsPng(tableEl: HTMLTableElement): Promise<CopyImageResult> {
+export async function copyTableAsPng(
+  tableEl: HTMLTableElement,
+  options?: TablePngExportOptions
+): Promise<CopyImageResult> {
   if (!canCopyImageToClipboard()) {
     return { ok: false, reason: 'unsupported' };
   }
-  const { blob } = await rasterizeTableToPngBlob(tableEl);
+  const { blob } = await rasterizeTableToPngBlob(tableEl, options);
   return copyPngBlobToClipboard(blob);
 }

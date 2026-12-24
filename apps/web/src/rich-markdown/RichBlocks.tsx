@@ -8,8 +8,10 @@ import {
   Copy,
   Download,
   Eye,
+  ImageDown,
   Info,
   Lightbulb,
+  LoaderCircle,
   Maximize2,
   MessageSquareWarning,
   OctagonAlert,
@@ -22,7 +24,7 @@ import { HoverTooltip } from '../HoverTooltip';
 import { useBi, useT } from '../i18n';
 import { useActiveTheme, useResolvedTheme } from '../themes';
 import { registerDiagramHandle, registerRichTableHandle } from '../context-menu/dom-registries';
-import { extractTableData } from '../context-menu/table-export';
+import { exportTableAsPng, extractTableData } from '../context-menu/table-export';
 import { useActiveShellMode, useMobileCoverStore } from '../mobile/shell-mode';
 import { copyTextToClipboard, downloadSvgMarkup } from './export-utils';
 import { getCachedMermaidSvg, renderMermaidSvg } from './mermaid-theme';
@@ -273,6 +275,8 @@ export const RichTableBlock = memo(function RichTableBlock({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [exportingPng, setExportingPng] = useState(false);
+  const [exportedPng, setExportedPng] = useState(false);
   const [pinned, setPinned] = useState(true);
   const [metrics, setMetrics] = useState<TableScrollMetrics>(INITIAL_TABLE_SCROLL_METRICS);
   const wrappedAtWidthRef = useRef<number | null>(null);
@@ -281,6 +285,7 @@ export const RichTableBlock = memo(function RichTableBlock({
   const rawMarkdownRef = useRef(rawMarkdown);
   rawMarkdownRef.current = rawMarkdown;
   useTimeout(() => setCopied(false), copied ? 1_500 : undefined);
+  useTimeout(() => setExportedPng(false), exportedPng ? 1_800 : undefined);
 
   useEffect(() => {
     if (staticExport || showSource) return;
@@ -364,6 +369,20 @@ export const RichTableBlock = memo(function RichTableBlock({
     if (!md) return;
     const ok = await copyTextToClipboard(md);
     if (ok) setCopied(true);
+  };
+
+  const handleExportPng = async () => {
+    const tbl = tableRef.current;
+    if (!tbl || exportingPng) return;
+    setExportingPng(true);
+    try {
+      await exportTableAsPng(tbl);
+      setExportedPng(true);
+    } catch {
+      // 忽略取消或渲染异常，交由用户重试或走右键菜单查看状态提示
+    } finally {
+      setExportingPng(false);
+    }
   };
 
   const mdText = showSource ? resolveMarkdown() : '';
@@ -481,6 +500,31 @@ export const RichTableBlock = memo(function RichTableBlock({
             <span>{copied ? t('markdown.table.copied') : t('markdown.table.copy')}</span>
           </button>
         </HoverTooltip>
+        {!showSource && (
+          <HoverTooltip content={exportedPng ? t('markdown.table.exportedPng') : t('markdown.table.exportPngTooltip')}>
+            <button
+              type="button"
+              disabled={exportingPng}
+              onClick={() => void handleExportPng()}
+              className={`ui-rich-action-btn ${exportedPng ? 'is-copied' : ''}`}
+              aria-label={exportedPng ? t('markdown.table.exportedPng') : t('markdown.table.exportPngTooltip')}
+              data-testid="rich-table-export-png"
+            >
+              {exportingPng
+                ? <LoaderCircle size={12} className="animate-spin" />
+                : exportedPng
+                  ? <Check size={12} className="ui-icon-pop" />
+                  : <ImageDown size={12} />}
+              <span>
+                {exportingPng
+                  ? t('markdown.table.exportingPng')
+                  : exportedPng
+                    ? t('markdown.table.exportedPng')
+                    : t('markdown.table.exportPng')}
+              </span>
+            </button>
+          </HoverTooltip>
+        )}
         <HoverTooltip
           content={showSource ? t('markdown.table.toggleTableTooltip') : t('markdown.table.toggleMdTooltip')}
         >

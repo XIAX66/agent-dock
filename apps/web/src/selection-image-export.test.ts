@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { TooltipProvider } from './HoverTooltip';
+import { I18nProvider, resetLocaleForTest } from './i18n';
 import {
   buildSelectionExportFilename,
   extractRangeMarkdown,
@@ -430,5 +431,66 @@ describe('SelectionSnippetShareCard & SelectionImageExportDialog rendering (#115
     expect(html).toContain('selection-export-download-btn');
     expect(html).toContain('复制图片');
     expect(html).toContain('下载 PNG');
+    expect(html).toContain('selection-width-preset-compact');
+    expect(html).toContain('selection-width-preset-standard');
+    expect(html).toContain('selection-width-preset-wide');
+    expect(html).toContain('selection-width-preset-ultrawide');
+    expect(html).toContain('selection-width-custom-input');
+    expect(html).toContain('720px · @2x PNG');
+  });
+
+  it('supports wide/ultrawide presets, custom width, wide-table expansion, and zero CJK leakage in en-US (#180)', () => {
+    const wideTableMarkdown = [
+      '| Service | Region | Protocol | P50 | P99 | Error | QPS | Owner | Notes |',
+      '| :--- | :--- | :--- | ---: | ---: | ---: | ---: | :--- | :--- |',
+      '| gateway-sg | ap-southeast-1 | HTTP/3 | 12ms | 68ms | 0.01% | 48k | Core Infra | Connection pool warm-up enabled |'
+    ].join('\n');
+
+    resetLocaleForTest('en-US', 'en-US');
+    const enHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en-US' },
+        createElement(
+          TooltipProvider,
+          null,
+          createElement(SelectionImageExportDialog, {
+            sessionTitle: 'Wide Table Export',
+            agentId: 'codex',
+            agentName: 'Codex',
+            initialWidthPx: 960,
+            payload: { markdown: wideTableMarkdown, plainText: 'Service' },
+            onClose: () => {}
+          })
+        )
+      )
+    );
+    expect(enHtml).toContain('width:960px');
+    expect(enHtml).toContain('data-card-width-tier="wide"');
+    expect(enHtml).toContain('960px · @2x PNG');
+    expect(enHtml).toContain('selection-width-fit-table-btn');
+    expect(/[\u4e00-\u9fff]/.test(enHtml)).toBe(false);
+
+    const customHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en-US' },
+        createElement(
+          TooltipProvider,
+          null,
+          createElement(SelectionSnippetShareCard, {
+            sessionTitle: 'Custom Width Card',
+            markdown: wideTableMarkdown,
+            cardTheme: 'dark',
+            widthPx: 1440,
+            showMeta: true
+          })
+        )
+      )
+    );
+    expect(customHtml).toContain('width:1440px');
+    expect(customHtml).toContain('data-card-width="custom"');
+    expect(customHtml).toContain('data-card-width-px="1440"');
+    expect(customHtml).toContain('data-card-width-tier="ultrawide"');
   });
 });

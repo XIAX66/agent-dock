@@ -344,14 +344,19 @@ describe('frameless compact table & unified Lightbox slides', () => {
     expect(zhHtml).toContain('data-testid="rich-table"');
     expect(zhHtml).toContain('data-testid="rich-table-copy"');
     expect(zhHtml).toContain('复制表格');
+    expect(zhHtml).toContain('data-testid="rich-table-export-png"');
+    expect(zhHtml).toContain('导出图片');
     expect(zhHtml).toContain('data-testid="rich-table-toggle-md"');
     expect(zhHtml).toContain('>MD<');
     expect(zhHtml).toContain('markdown-table-scroll');
 
     const enHtml = renderMarkdown(md, 'en-US');
     expect(enHtml).toContain('>Copy<');
+    expect(enHtml).toContain('data-testid="rich-table-export-png"');
+    expect(enHtml).toContain('>PNG<');
     expect(enHtml).toContain('>MD<');
     expect(enHtml).not.toContain('复制表格');
+    expect(enHtml).not.toContain('导出图片');
   });
 
   it('supports direct non-JSX createElement(RichTableBlock, props, child) invocation without TS2769', () => {

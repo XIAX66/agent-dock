@@ -6,6 +6,7 @@ import {
   FileSpreadsheet,
   FileText,
   ImageDown,
+  SlidersHorizontal,
   Table2
 } from 'lucide-react';
 import { bi } from '../../i18n';
@@ -17,7 +18,8 @@ import {
   copyTableRich,
   exportTableAsCsv,
   exportTableAsPng,
-  extractTableData
+  extractTableData,
+  serializeTableToTsv
 } from '../table-export';
 import { resolveTableExportExtensionEntries } from '../table-export-extensions';
 import type { ContextMenuEntry, ContextMenuEnvironment, ContextMenuPoint, ContextMenuSpec } from '../types';
@@ -113,8 +115,15 @@ export function resolveTableContextMenu(params: {
   const runPngExport = async (ctx: { notify(text: string, tone?: 'info' | 'success' | 'error'): void }) => {
     try {
       ctx.notify(bi('正在导出表格图片…', 'Exporting table PNG…', locale), 'info');
-      await exportTableAsPng(tableEl);
-      ctx.notify(bi('已导出表格图片（PNG）', 'Exported table as PNG', locale), 'success');
+      const result = await exportTableAsPng(tableEl);
+      ctx.notify(
+        bi(
+          `已导出表格图片（${result.width} × ${result.height} · @${result.scale}x PNG）`,
+          `Exported table PNG (${result.width} × ${result.height} · @${result.scale}x)`,
+          locale
+        ),
+        'success'
+      );
     } catch {
       ctx.notify(bi('导出表格图片失败', 'Failed to export table PNG', locale), 'error');
     }
@@ -139,6 +148,21 @@ export function resolveTableContextMenu(params: {
       icon: ImageDown,
       onSelect: runPngExport
     },
+    ...(scope
+      ? [{
+          kind: 'item' as const,
+          id: 'table-export-image-studio',
+          testId: 'cm-table-export-image-studio',
+          label: bi('按宽度导出图片…', 'Export Image with Width…', locale),
+          icon: SlidersHorizontal,
+          onSelect: () => {
+            scope.onExportSelectionImage({
+              markdown: data.markdown,
+              plainText: serializeTableToTsv(data)
+            });
+          }
+        }]
+      : []),
     ...(canCopyPng
       ? [{
           kind: 'item' as const,
