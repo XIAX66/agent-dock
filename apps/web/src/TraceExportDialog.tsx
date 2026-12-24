@@ -164,7 +164,7 @@ export function TraceExportDialog({
             </h2>
             <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-zinc-500">
               <span className="min-w-0 truncate font-medium text-zinc-700" title={title}>{title}</span>
-              {tasksQuery.isSuccess && (
+              {tasksQuery.data !== undefined && (
                 <span className="shrink-0 whitespace-nowrap tabular-nums text-zinc-500">
                   · {L(`完整会话 · ${tasks.length} 轮`, `Full session · ${tasks.length} ${tasks.length === 1 ? 'turn' : 'turns'}`)}
                 </span>

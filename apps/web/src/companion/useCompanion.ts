@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, type AssistantBrandLogoPet, type AssistantCompanion, type AssistantLifecycle, type AssistantLifecycleLight, type AssistantState, type AssistantTask, type LifeStage, type Session } from '../api';
+import { api, WebAccessDeniedError, type AssistantBrandLogoPet, type AssistantCompanion, type AssistantLifecycle, type AssistantLifecycleLight, type AssistantState, type AssistantTask, type LifeStage, type Session } from '../api';
 import type { AssistantCompanionPet } from '../api';
 import {
   LATE_NIGHT_END_HOUR, LATE_NIGHT_START_HOUR, RECENT_WINDOW_MS, companionStatus, countNotes, deriveMood,
@@ -9,10 +9,95 @@ import {
 } from './companion-model';
 import { useCompanionStore } from './companion-store';
 import { useCompanionPetStore } from './companion-pet';
+import { useLocale } from '../i18n';
 
 /** 与服务端 DEFAULT_COMPANION_NAME 一致：旧服务端没有 companion 字段时的兜底。 */
 export const DEFAULT_KITTEN_NAME = '小A同学';
 const EMPTY_TASKS: AssistantTask[] = [];
+export const ASSISTANT_STATE_MAX_RETRIES = 2;
+export const ASSISTANT_STATE_ERROR_BASE_INTERVAL_MS = 3_000;
+export const ASSISTANT_STATE_ERROR_MAX_INTERVAL_MS = 30_000;
+
+type ErrorBackoffTracker = {
+  dataUpdateCount: number;
+  errorBaseline: number;
+};
+
+const assistantStateBackoffTrackers = new WeakMap<object, ErrorBackoffTracker>();
+
+/** 判断错误是否属于访问门拒绝（401 凭证过期 / 403 会话级令牌越权）。 */
+export function isAssistantAccessDenied(error: unknown): boolean {
+  if (error instanceof WebAccessDeniedError) return true;
+  if (!error || typeof error !== 'object') return false;
+  if ('name' in error && (error as { name?: unknown }).name === 'WebAccessDeniedError') return true;
+  const status = 'status' in error ? (error as { status?: unknown }).status : undefined;
+  return status === 401 || status === 403;
+}
+
+/**
+ * 判断 assistant-state 是否已有可用快照：
+ * 后台轮询偶发失败（超时 / 5xx / 网络抖动）时 TanStack Query v5 会将 status 切为 'error'
+ * 但保留上次的 data；只要已有缓存数据且未被 401/403 明确拒权，就不应把小猫卡片与右缘入口整块卸载。
+ */
+export function isAssistantStateLoaded(state: { data: AssistantState | undefined; error?: unknown }): boolean {
+  return state.data !== undefined && !isAssistantAccessDenied(state.error);
+}
+
+/**
+ * assistant-state 重试策略：401/403 访问门拒绝绝不重试（与 main.tsx 一致），
+ * 其余瞬时超时 / 5xx / 网络抖动保留少量重试，避免单次抖动直接落入错误态。
+ */
+export function shouldRetryAssistantState(failureCount: number, error: unknown): boolean {
+  if (isAssistantAccessDenied(error)) return false;
+  return failureCount < ASSISTANT_STATE_MAX_RETRIES;
+}
+
+/**
+ * assistant-state 轮询间隔：
+ * - 正常时按忙闲自适应（2.5s / 5s / 8s）；
+ * - 401/403（如飞书 session 级令牌）保持 30s 低频探活；
+ * - 其余瞬时错误按连续失败次数指数退避（3s → 6s → 12s → 24s → 30s），
+ *   多 observer 共享同一 query 实例时幂等计算，恢复成功后自动归零。
+ */
+export function computeAssistantStateRefetchInterval(query: {
+  state: {
+    data: AssistantState | undefined;
+    error: unknown;
+    dataUpdateCount: number;
+    errorUpdateCount: number;
+  };
+}): number {
+  const { data, error, dataUpdateCount, errorUpdateCount } = query.state;
+  if (!error) {
+    assistantStateBackoffTrackers.set(query, {
+      dataUpdateCount,
+      errorBaseline: errorUpdateCount
+    });
+    const hasRunningTask = Boolean(data?.tasks.some(task => task.state === 'running'));
+    if (!data?.mainSessionId) return hasRunningTask ? 2_500 : 8_000;
+    const busy = isMainBusy(data.mainSession?.state) || hasRunningTask;
+    return busy ? 2_500 : 5_000;
+  }
+
+  if (isAssistantAccessDenied(error)) {
+    return ASSISTANT_STATE_ERROR_MAX_INTERVAL_MS;
+  }
+
+  const prev = assistantStateBackoffTrackers.get(query);
+  let errorBaseline = prev?.errorBaseline ?? 0;
+  if (prev && prev.dataUpdateCount !== dataUpdateCount) {
+    errorBaseline = Math.max(0, errorUpdateCount - 1);
+    assistantStateBackoffTrackers.set(query, { dataUpdateCount, errorBaseline });
+  } else if (!prev) {
+    assistantStateBackoffTrackers.set(query, { dataUpdateCount, errorBaseline: 0 });
+  }
+
+  const consecutiveFailures = Math.max(1, errorUpdateCount - errorBaseline);
+  return Math.min(
+    ASSISTANT_STATE_ERROR_MAX_INTERVAL_MS,
+    ASSISTANT_STATE_ERROR_BASE_INTERVAL_MS * 2 ** (consecutiveFailures - 1)
+  );
+}
 
 /**
  * 小猫档案（指标、阈值、血缘、整理和交接记录）。只在档案或交接仪式打开时查；
@@ -43,15 +128,8 @@ export function useAssistantState(enabled = true) {
     queryKey: ['assistant-state'],
     queryFn: api.assistantState,
     enabled,
-    retry: false,
-    refetchInterval: query => {
-      const data = query.state.data as AssistantState | undefined;
-      if (query.state.error) return 30_000;
-      const hasRunningTask = Boolean(data?.tasks.some(task => task.state === 'running'));
-      if (!data?.mainSessionId) return hasRunningTask ? 2_500 : 8_000;
-      const busy = isMainBusy(data.mainSession?.state) || hasRunningTask;
-      return busy ? 2_500 : 5_000;
-    }
+    retry: shouldRetryAssistantState,
+    refetchInterval: computeAssistantStateRefetchInterval
   });
   const hasData = query.data !== undefined;
   const pet = query.data?.pet;
@@ -134,7 +212,10 @@ function useStableMood(rawMood: KittenMood): KittenMood {
 }
 
 export type CompanionInfo = {
+  /** 是否已有可用快照（至少成功拉取过一次且未被 401/403 拒权）；后台刷新失败时不重置。 */
   loaded: boolean;
+  /** 最近一次 assistant-state 轮询在重试耗尽后仍处于错误态（保留上次快照时用于轻提示）。 */
+  isError: boolean;
   adopted: boolean;
   mainId?: string;
   mainSession?: Session;
@@ -167,6 +248,7 @@ export type CompanionInfo = {
 
 /** 小猫此刻的样子：名字、心情、状态文案、便签计数。纯派生，不发请求以外的副作用。 */
 export function useCompanion(): CompanionInfo {
+  const locale = useLocale();
   const state = useAssistantState();
   const data = state.data;
   const pet = data?.pet ?? undefined;
@@ -229,14 +311,16 @@ export function useCompanion(): CompanionInfo {
   }), [mainState, mainError, archived, tasks, pendingDrafts, maintenanceRunning, stage, recent, lastActiveAt, now]);
 
   const mood = useStableMood(rawMood);
+  const loaded = isAssistantStateLoaded(state);
 
   return useMemo(() => {
     const counts = countNotes(tasks);
     const hasFailedNeedsUser = hasFailedNeedsUserTask(tasks);
     const name = companion?.name ?? (mainSession?.customTitle?.trim() || DEFAULT_KITTEN_NAME);
-    const moodMeta = kittenMoodMeta(mood);
+    const moodMeta = kittenMoodMeta(mood, locale);
     return {
-      loaded: state.isSuccess,
+      loaded,
+      isError: state.isError,
       adopted: Boolean(mainId),
       mainId,
       mainSession,
@@ -260,14 +344,14 @@ export function useCompanion(): CompanionInfo {
         hasFailedNeedsUser,
         mood,
         ...(recent ? { recent: recent.kind } : {}),
-      }),
+      }, locale),
       busy: isMainBusy(mainState) || maintenanceRunning,
       archivedTasks,
       archivedTaskCount,
       ...(lifecycle ? { lifecycle } : {}),
       ...(lifecycle?.cat ? { stage: lifecycle.cat.lifeStage, generation: lifecycle.cat.generation } : {})
     };
-  }, [state.isSuccess, mainId, mainSession, companion, pet, brandLogo, tasks, allTasks, archivedTasks, archivedTaskCount, lifecycle, pendingDrafts, maintenanceRunning, mainState, mainError, archived, mood, recent]);
+  }, [loaded, state.isError, locale, mainId, mainSession, companion, pet, brandLogo, tasks, allTasks, archivedTasks, archivedTaskCount, lifecycle, pendingDrafts, maintenanceRunning, mainState, mainError, archived, mood, recent]);
 }
 
 /* ---------- 导航：小猫的各处入口都要能「去主会话 / 打开便签对应的会话 / 去认领」 ---------- */

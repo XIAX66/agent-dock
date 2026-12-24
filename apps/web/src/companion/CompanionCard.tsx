@@ -1,4 +1,4 @@
-import { StickyNote, X } from 'lucide-react';
+import { StickyNote, WifiOff, X } from 'lucide-react';
 import { HoverTooltip } from '../HoverTooltip';
 import { Kitten } from './Kitten';
 import { useAnchor } from './effects';
@@ -45,7 +45,8 @@ export function CompanionCard({ active }: { active: boolean }) {
     info.pendingDrafts ? L(`${info.pendingDrafts} 份草稿等你确认`, `${info.pendingDrafts} draft(s) to approve`) : ''
   ].filter(Boolean).join('，');
   const open = info.counts.open;
-  return <div role="button" tabIndex={0} onClick={() => nav.openMain()} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); nav.openMain(); } }} data-active={active || undefined} aria-label={L(`${info.name}（主会话）：${info.status}`, `${info.name} (Main): ${info.status}`)} className="ui-companion-card ui-cat-hover-host cursor-pointer">
+  const syncInterrupted = Boolean(info.isError);
+  return <div role="button" tabIndex={0} onClick={() => nav.openMain()} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); nav.openMain(); } }} data-active={active || undefined} data-sync-error={syncInterrupted || undefined} aria-label={L(`${info.name}（主会话）：${info.status}${syncInterrupted ? '，状态同步中断' : ''}`, `${info.name} (Main): ${info.status}${syncInterrupted ? ', sync paused' : ''}`)} className="ui-companion-card ui-cat-hover-host cursor-pointer">
     <span ref={anchor} className="ui-companion-avatar"><Kitten variant="face" size={28} mood={info.mood} stage={info.stage} collar interactive={false}/></span>
     <span className="min-w-0 flex-1">
       <span className="flex min-w-0 items-center gap-1.5">
@@ -53,7 +54,17 @@ export function CompanionCard({ active }: { active: boolean }) {
         {info.lifecycle?.cat ? <StageChip lifecycle={info.lifecycle} role={L("主会话", "Main")} compact/> : <span className="shrink-0 rounded-full bg-zinc-200/70 px-1.5 text-[10.5px] font-medium leading-[17px] text-zinc-500">{L("主会话", "Main")}</span>}
         <HandoffFlag lifecycle={info.lifecycle} name={info.name} compact/>
       </span>
-      <span className={`block truncate text-[12px] ${info.busy ? 'ui-shimmer-text' : 'text-zinc-500'}`}>{info.status}</span>
+      <span className="flex min-w-0 items-center gap-1 text-[12px]">
+        <span className={`min-w-0 truncate ${info.busy && !syncInterrupted ? 'ui-shimmer-text' : 'text-zinc-500'}`}>{info.status}</span>
+        {syncInterrupted && (
+          <HoverTooltip content={L("状态同步暂时中断，正在自动重试（当前展示上次数据）", "Sync interrupted — retrying automatically (showing last snapshot)")} side="top">
+            <span data-testid="companion-sync-error" className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-200 bg-amber-50 px-1.5 text-[10px] font-medium leading-[15px] text-amber-700">
+              <WifiOff size={9} aria-hidden="true"/>
+              <span>{L("同步中断", "Sync paused")}</span>
+            </span>
+          </HoverTooltip>
+        )}
+      </span>
     </span>
     {attention > 0 && <HoverTooltip content={attentionLabel}>
       <button type="button" onClick={event => { event.stopPropagation(); useCompanionStore.getState().openDrawer({ filter: alerting || info.counts.planned > 0 ? 'needs_user' : 'all' }); }} className="ui-mini-badge shrink-0" data-tone={alerting ? 'needs' : undefined} aria-label={L(`查看 ${attention} 件待你处理的事`, `View ${attention} item(s) needing attention`)}>{attention}</button>
@@ -75,8 +86,9 @@ export function CompanionStripButton() {
   const inviteDismissed = useCompanionStore(store => store.inviteDismissed);
   if (!info.loaded || (!info.adopted && inviteDismissed)) return null;
   const attention = info.counts.needsUser + info.pendingDrafts;
-  return <HoverTooltip content={info.adopted ? `${info.name} · ${info.status}` : L("认领一只小猫", "Adopt Companion")} side="right">
-    <button type="button" onClick={() => (info.adopted ? nav.openMain() : nav.goAdopt())} aria-label={info.adopted ? L(`打开主会话（${info.name}）`, `Open Main Session (${info.name})`) : L("认领一只小猫", "Adopt Companion")} className="ui-cat-hover-host relative grid h-9 w-9 place-items-center rounded-lg text-zinc-700 hover:bg-white">
+  const syncInterrupted = Boolean(info.isError);
+  return <HoverTooltip content={info.adopted ? `${info.name} · ${info.status}${syncInterrupted ? L("（同步中断）", " (Sync paused)") : ''}` : L("认领一只小猫", "Adopt Companion")} side="right">
+    <button type="button" data-sync-error={syncInterrupted || undefined} onClick={() => (info.adopted ? nav.openMain() : nav.goAdopt())} aria-label={info.adopted ? L(`打开主会话（${info.name}）${syncInterrupted ? '，状态同步中断' : ''}`, `Open Main Session (${info.name})${syncInterrupted ? ', sync paused' : ''}`) : L("认领一只小猫", "Adopt Companion")} className="ui-cat-hover-host relative grid h-9 w-9 place-items-center rounded-lg text-zinc-700 hover:bg-white">
       <Kitten variant="face" size={24} mood={info.adopted ? info.mood : 'curious'} stage={info.adopted ? info.stage : undefined} collar={info.adopted} interactive={false}/>
       {attention > 0 && <span className="absolute right-1 top-1 h-2 w-2 rounded-full border-2 border-rail bg-red-500"/>}
     </button>
