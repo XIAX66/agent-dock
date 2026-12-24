@@ -1,12 +1,13 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Editor, defaultValueCtx, editorViewCtx, editorViewOptionsCtx, parserCtx, prosePluginsCtx, rootCtx, schemaCtx } from '@milkdown/kit/core';
 import { commonmark, linkSchema } from '@milkdown/kit/preset/commonmark';
-import { gfm, wrapInTaskListInputRule } from '@milkdown/kit/preset/gfm';
+import { gfm, remarkGFMPlugin, strikethroughInputRule, strikethroughSchema, wrapInTaskListInputRule } from '@milkdown/kit/preset/gfm';
 import { clipboard } from '@milkdown/kit/plugin/clipboard';
 import { history } from '@milkdown/kit/plugin/history';
 import { indent } from '@milkdown/kit/plugin/indent';
 import { trailing } from '@milkdown/kit/plugin/trailing';
-import { getMarkdown, replaceAll } from '@milkdown/kit/utils';
+import { $inputRule, getMarkdown, replaceAll } from '@milkdown/kit/utils';
+import { markRule } from '@milkdown/kit/prose';
 import { AllSelection, Plugin, Selection } from '@milkdown/kit/prose/state';
 import { DOMParser, DOMSerializer } from '@milkdown/kit/prose/model';
 import type { Ctx } from '@milkdown/kit/ctx';
@@ -24,15 +25,26 @@ import {
 } from './composer-editor-sync';
 import '@milkdown/kit/prose/view/style/prosemirror.css';
 
+// 禁用单波浪号删除线（与 MarkdownContent 的 remark-gfm 配置保持一致），避免粘贴或恢复草稿时
+// 中文数字区间（如 5,500~7,500 ... 6~8）被误解析为删除线并改写成 ~~...~~。
+export const COMPOSER_REMARK_GFM_OPTIONS = { singleTilde: false } as const;
+export const DOUBLE_TILDE_STRIKETHROUGH_INPUT_RULE_RE = /(?<![\w:/~])(~~)(?!~)(.+?)(?<!~)\1(?!\w|\/|~)$/;
+
 // 链接 mark 设成 inclusive:false：光标停在链接末尾继续打字时不会自动继承 link mark，
 // 粘贴进来的新文字也不会被塞进上一枚链接里（这是「贴到链接后面」粘成一团的另一半原因）。
 const exclusiveLinkSchema = linkSchema.extendSchema(base => ctx => ({ ...base(ctx), inclusive: false }));
-const composerCommonmark = commonmark
+export const composerCommonmark = commonmark
   // linkSchema 是 [schemaCtx, mark] 两个 plugin；extendSchema 返回的新版本同样是这两个，
   // 只在第一个位置整组换掉，第二个跳过，避免重复注册。
   .flatMap(plugin => plugin === linkSchema[0] ? exclusiveLinkSchema : plugin === linkSchema[1] ? [] : [plugin]);
-// 任务清单不在这次列表修复范围内，保留原有行为：打字不自动变成 checklist。
-const composerGfm = gfm.filter(plugin => plugin !== wrapInTaskListInputRule);
+const doubleTildeStrikethroughInputRule = $inputRule(ctx =>
+  markRule(DOUBLE_TILDE_STRIKETHROUGH_INPUT_RULE_RE, strikethroughSchema.type(ctx))
+);
+// 任务清单不在这次列表修复范围内，保留原有行为：打字不自动变成 checklist；
+// 同时将实时删除线输入规则收紧为标准双波浪号 ~~...~~，避免手打单波浪号区间误触发删除线。
+export const composerGfm = gfm
+  .filter(plugin => plugin !== wrapInTaskListInputRule)
+  .map(plugin => plugin === strikethroughInputRule ? doubleTildeStrikethroughInputRule : plugin);
 
 /**
  * 消息输入框的 Markdown 实时编辑。
@@ -285,6 +297,7 @@ const RichComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>
       .config(ctx => {
         ctx.set(rootCtx, hostElement);
         ctx.set(defaultValueCtx, initialValue);
+        ctx.set(remarkGFMPlugin.options.key, COMPOSER_REMARK_GFM_OPTIONS);
         // ProseMirror 的根节点是 contenteditable；无障碍名和移动端键盘行为都挂在这里。
         ctx.set(editorViewOptionsCtx, {
           attributes: {
