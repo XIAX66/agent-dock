@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AtSign, Check, ChevronRight, Copy, CornerUpLeft, FileText, FolderGit, GitBranch, GitPullRequest, Image as ImageIcon, Inbox, Menu, MessageSquare, Pin, RefreshCw, RotateCcw, ShieldAlert, Square, X } from 'lucide-react';
+import { AtSign, Check, ChevronRight, Copy, CornerUpLeft, FileText, FolderGit, GitBranch, GitPullRequest, Image as ImageIcon, Inbox, ListFilter, Menu, MessageSquare, Pin, RefreshCw, RotateCcw, ShieldAlert, Square, X } from 'lucide-react';
 import {
   GLOBAL_DECISION_INBOX_SESSION_ID,
   STEWARD_PROPOSAL_PLUGIN_ID,
@@ -32,9 +32,11 @@ import {
   groupWorkstreams,
   isMine,
   mentionFromWorkstream,
+  resolveWorkstreamGroupMeta,
   sessionStateLabel,
   stewardRuntimeSummary,
   taskStateLabel,
+  toggleWorkstreamFilter,
   unmergedOf,
   workstreamRemoteNodes,
   type WorkstreamFilter,
@@ -66,13 +68,15 @@ export function WorkstreamsView({
   onAskMain,
   onOpenInbox,
   onOpenSession,
-  onOpenStewardInPane
+  onOpenStewardInPane,
+  initialFilter = 'all'
 }: {
   onOpenSidebar(): void;
   onAskMain(mention: WorkstreamMention): void;
   onOpenInbox(cardKey?: string): void;
   onOpenSession(sessionId: string): void;
   onOpenStewardInPane?(sessionId: string): void;
+  initialFilter?: WorkstreamFilter;
 }) {
   const L = useBi();
   const locale = useLocale();
@@ -93,7 +97,7 @@ export function WorkstreamsView({
   const inboxCount = inbox.data?.active.length ?? 0;
   const pendingStewardOpen = useHubStore(state => state.pendingStewardOpen);
 
-  const [filter, setFilter] = useState<WorkstreamFilter>('all');
+  const [filter, setFilter] = useState<WorkstreamFilter>(initialFilter);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selectedId, setSelectedId] = useState<string>();
   const [renamingId, setRenamingId] = useState<string>();
@@ -249,17 +253,44 @@ export function WorkstreamsView({
     ? L('轮到你', 'Your turn')
     : key === 'ai' ? L('AI 推进中', 'AI working') : key === 'ready' ? L('可以收尾', 'Ready to close') : L('已完结', 'Done');
 
-  const statusSegment = (key: WorkstreamFilter, count: number, label: string, attn = false) => (
-    <button
-      type="button"
-      data-testid={`ws-filter-${key}`}
-      aria-pressed={filter === key}
-      onClick={() => setFilter(current => (current === key && key !== 'all' ? 'all' : key))}
-      className={`ui-ws-seg relative whitespace-nowrap py-0.5 transition-colors hover:text-zinc-900 ${filter === key && key !== 'all' ? 'ui-ws-seg-on text-zinc-900' : ''}`}
-    >
-      <b className={`mr-[3px] font-semibold tabular-nums ${attn && count > 0 ? 'ui-attn-text' : 'text-zinc-900'}`}>{count}</b>{label}
-    </button>
-  );
+  const statusSegment = (key: WorkstreamFilter, count: number, label: string, attn = false) => {
+    const active = filter === key;
+    const hasAttn = attn && count > 0;
+    const toneClass = active
+      ? 'ui-ws-pill-active'
+      : hasAttn
+        ? 'ui-ws-pill-attn'
+        : count === 0
+          ? 'ui-ws-pill-zero'
+          : '';
+    return (
+      <button
+        type="button"
+        data-testid={`ws-filter-${key}`}
+        data-active={active ? 'true' : 'false'}
+        aria-pressed={active}
+        onClick={() => setFilter(current => toggleWorkstreamFilter(current, key))}
+        className={`ui-ws-pill inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[12.5px] font-medium max-md:h-8 max-md:px-3 max-md:text-[13px] ${toneClass}`}
+      >
+        {hasAttn && <i aria-hidden="true" className="ui-ws-pill-dot-attn h-1.5 w-1.5 shrink-0 rounded-full"/>}
+        <span>{label}</span>
+        <span
+          data-testid={`ws-filter-count-${key}`}
+          className={`font-semibold tabular-nums ${
+            active
+              ? 'text-current'
+              : hasAttn
+                ? 'ui-attn-text'
+                : count === 0
+                  ? 'text-current'
+                  : 'text-zinc-900'
+          }`}
+        >
+          {count}
+        </span>
+      </button>
+    );
+  };
 
   const inspectorNode = inspector.open && snapshot ? (
     <StewardInspector
@@ -494,19 +525,26 @@ export function WorkstreamsView({
                     </button>
                   </div>
                 )}
-                <div role="toolbar" aria-label={L('筛选', 'Filter')} className="ui-ws-status mb-[18px] flex flex-wrap items-center gap-y-0.5 text-[13.5px] text-zinc-500">
-                  {statusSegment('all', counts.open, L('件进行中', ' open'))}
-                  <span aria-hidden="true" className="ui-ws-sep mx-2 text-zinc-300">·</span>
-                  {statusSegment('mine', counts.mine, L('件轮到你', ' your turn'), true)}
-                  <span aria-hidden="true" className="ui-ws-sep mx-2 text-zinc-300">·</span>
-                  {statusSegment('unmerged', counts.unmerged, L('条分支未合入', ' unmerged branches'))}
-                  <span aria-hidden="true" className="ui-ws-sep mx-2 text-zinc-300">·</span>
-                  {statusSegment('ready', counts.ready, L('件可收尾', ' ready to close'))}
-                  <span aria-hidden="true" className="ui-ws-sep mx-2 text-zinc-300">·</span>
-                  {statusSegment('done', counts.done, L('件已完结', ' done'))}
+                <div
+                  role="toolbar"
+                  aria-label={L('按状态筛选事项', 'Filter workstreams by status')}
+                  data-testid="ws-filter-bar"
+                  className="ui-ws-status mb-6 flex flex-wrap items-center gap-1.5 px-3 max-md:gap-2 max-md:px-1"
+                >
+                  <ListFilter size={13} aria-hidden="true" className="mr-0.5 shrink-0 text-zinc-400"/>
+                  {statusSegment('all', counts.open, L('进行中', 'Open'))}
+                  {statusSegment('mine', counts.mine, L('轮到你', 'Your turn'), true)}
+                  {statusSegment('unmerged', counts.unmerged, L('未合入分支', 'Unmerged branches'))}
+                  {statusSegment('ready', counts.ready, L('可收尾', 'Ready to close'))}
+                  {statusSegment('done', counts.done, L('已完结', 'Done'))}
                   {filter !== 'all' && (
-                    <button type="button" onClick={() => setFilter('all')} className="ml-2.5 inline-flex items-center gap-0.5 text-[12px] text-zinc-400 hover:text-zinc-800">
-                      <X size={11}/>{L('清除', 'Clear')}
+                    <button
+                      type="button"
+                      data-testid="ws-filter-clear"
+                      onClick={() => setFilter('all')}
+                      className="ml-0.5 inline-flex h-7 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 max-md:h-8"
+                    >
+                      <X size={12}/>{L('清除', 'Clear')}
                     </button>
                   )}
                 </div>
@@ -539,25 +577,95 @@ export function WorkstreamsView({
                 {groups.length === 0 && (
                   <p className="px-3 py-6 text-[13px] text-zinc-400">{L('没有符合这个筛选的事项。', 'Nothing matches this filter.')}</p>
                 )}
-                {groups.map(group => {
+                {groups.map((group, groupIndex) => {
                   const isDoneExpanded = group.key !== 'done' || filter === 'done' || doneOpen;
+                  const { tone: groupTone, blockedCount, allBlocked } = resolveWorkstreamGroupMeta(group.key, group.items);
                   return (
-                  <section key={group.key} className="mb-[18px]" data-testid={`ws-group-${group.key}`}>
+                  <section
+                    key={group.key}
+                    className={groupIndex > 0 ? 'mt-6 border-t border-zinc-200/80 pt-5' : ''}
+                    data-testid={`ws-group-${group.key}`}
+                    data-group-tone={groupTone}
+                  >
                     {group.key === 'done' && filter !== 'done' ? (
                       <button
                         type="button"
                         data-testid="ws-done-toggle"
+                        data-group-tone="done"
                         aria-expanded={doneOpen}
                         onClick={() => setDoneOpen(value => !value)}
-                        className="flex w-full items-center gap-2 px-3 pb-1.5 text-left text-[12px] font-semibold tracking-wide text-zinc-500 hover:text-zinc-900"
+                        className="ui-ws-done-toggle group/done flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-[12.5px] font-semibold tracking-[0.01em] text-zinc-400 transition-colors hover:bg-zinc-50 hover:text-zinc-700"
                       >
-                        <ChevronRight size={12} className={`text-zinc-400 transition-transform duration-200 ${doneOpen ? 'rotate-90' : ''}`}/>
-                        {groupTitle(group.key)}<span className="font-medium tabular-nums text-zinc-400">{group.items.length}</span>
-                        <span className="ml-auto text-[11.5px] font-normal text-zinc-400">{L('可随时撤回或打回重看', 'Reopen or rework anytime')}</span>
+                        <ChevronRight size={13} className={`ui-ws-done-chevron shrink-0 text-zinc-400 transition-transform duration-200 group-hover/done:text-zinc-600 ${doneOpen ? 'rotate-90' : ''}`}/>
+                        <span className="shrink-0">{groupTitle(group.key)}</span>
+                        <span
+                          data-testid="ws-group-count-done"
+                          className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-zinc-100/80 px-1.5 text-[11px] font-medium tabular-nums leading-none text-zinc-400 group-hover/done:text-zinc-600"
+                        >
+                          {group.items.length}
+                        </span>
+                        <span className="ml-auto min-w-0 truncate text-right text-[11.5px] font-normal text-zinc-400">
+                          {L('可随时撤回或打回重看', 'Reopen or rework anytime')}
+                        </span>
                       </button>
                     ) : (
-                      <h2 className="flex items-center gap-2 px-3 pb-1.5 text-[12px] font-semibold tracking-wide text-zinc-500">
-                        {groupTitle(group.key)}<span className="font-medium tabular-nums text-zinc-400">{group.items.length}</span>
+                      <h2
+                        data-testid={`ws-group-header-${group.key}`}
+                        data-group-tone={groupTone}
+                        className="ui-ws-group-head flex flex-wrap items-center gap-2 px-3 pb-2 text-[12.5px] font-semibold tracking-[0.01em]"
+                      >
+                        <i
+                          aria-hidden="true"
+                          data-testid={`ws-group-dot-${group.key}`}
+                          className={`shrink-0 rounded-full ${
+                            group.key === 'mine'
+                              ? `${allBlocked ? 'ui-ws-dot-danger' : 'ui-ws-dot-attn'} h-2 w-2`
+                              : group.key === 'ai'
+                                ? 'ui-ws-group-dot-ai h-2 w-2'
+                                : group.key === 'ready'
+                                  ? 'ui-ws-dot-ready h-2 w-2'
+                                  : 'ui-ws-dot-done h-[7px] w-[7px]'
+                          }`}
+                        />
+                        <span
+                          className={
+                            group.key === 'mine'
+                              ? (allBlocked ? 'ui-danger-text' : 'ui-attn-text')
+                              : group.key === 'done'
+                                ? 'text-zinc-500'
+                                : 'text-zinc-700'
+                          }
+                        >
+                          {groupTitle(group.key)}
+                        </span>
+                        <span
+                          data-testid={`ws-group-count-${group.key}`}
+                          className={`inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums leading-none ${
+                            group.key === 'mine'
+                              ? (allBlocked ? 'ui-danger-soft ui-danger-text' : 'ui-attn-soft ui-attn-text')
+                              : group.key === 'ai'
+                                ? 'bg-zinc-100 text-zinc-600'
+                                : group.key === 'ready'
+                                  ? 'border border-zinc-300 bg-transparent text-zinc-600'
+                                  : 'bg-zinc-100/80 font-medium text-zinc-400'
+                          }`}
+                        >
+                          {group.items.length}
+                        </span>
+                        {group.key === 'mine' && blockedCount > 0 && !allBlocked && (
+                          <span
+                            data-testid="ws-group-blocked-hint"
+                            className="ui-danger-soft ui-danger-text inline-flex items-center gap-1 rounded-full px-1.5 py-[2px] text-[11px] font-medium tabular-nums leading-none"
+                          >
+                            <i aria-hidden="true" className="ui-ws-dot-danger h-1.5 w-1.5 shrink-0 rounded-full"/>
+                            {L(`${blockedCount} 项阻塞`, `${blockedCount} blocked`)}
+                          </span>
+                        )}
+                        {group.key === 'done' && (
+                          <span className="ml-auto min-w-0 truncate text-right text-[11.5px] font-normal text-zinc-400">
+                            {L('可随时撤回或打回重看', 'Reopen or rework anytime')}
+                          </span>
+                        )}
                         {group.key === 'ready' && group.items.length >= 2 && (
                           <button
                             type="button"
@@ -580,7 +688,7 @@ export function WorkstreamsView({
                                 }
                               );
                             }}
-                            className="ml-auto rounded-md px-2 py-0.5 text-[11.5px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-45"
+                            className="ml-auto rounded-md border border-transparent px-2 py-0.5 text-[11.5px] font-medium text-zinc-500 transition-colors hover:border-zinc-200 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-45"
                           >
                             {L('生成批量收尾提案', 'Draft batch close')}
                           </button>
@@ -625,7 +733,7 @@ export function WorkstreamsView({
                   </section>
                   );
                 })}
-                <div className="flex flex-wrap gap-3.5 px-3 py-2 text-[11.5px] text-zinc-400 max-md:hidden">
+                <div className="mt-5 flex flex-wrap gap-3.5 px-3 py-2 text-[11.5px] text-zinc-400 max-md:hidden">
                   <span>↑↓ {L('选择', 'select')}</span>
                   <span>↵ {L('展开', 'expand')}</span>
                   <span>@ {mainSessionId ? L('追问主会话', 'ask main session') : L('打开关联会话', 'open session')}</span>

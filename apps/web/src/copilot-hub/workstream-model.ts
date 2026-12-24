@@ -52,6 +52,22 @@ export function passesFilter(ws: WorkstreamView, filter: WorkstreamFilter): bool
   return groupOf(ws) !== 'done' && ws.ball !== 'ai_working' && Boolean(unmergedOf(ws));
 }
 
+/** 点击顶部筛选芯片时的状态切换：再次点击当前非 all 筛选项会切回全量（all）。 */
+export function toggleWorkstreamFilter(current: WorkstreamFilter, clicked: WorkstreamFilter): WorkstreamFilter {
+  return current === clicked && clicked !== 'all' ? 'all' : clicked;
+}
+
+/** 计算状态分组标题的语义色阶与阻塞计数（桌面 WorkstreamsView 与移动 MobileWorkPage 共用）。 */
+export function resolveWorkstreamGroupMeta(
+  key: WorkstreamGroupKey,
+  items: readonly Pick<WorkstreamView, 'ball'>[]
+): { tone: 'attn' | 'danger' | 'ai' | 'ready' | 'done'; blockedCount: number; allBlocked: boolean } {
+  if (key !== 'mine') return { tone: key, blockedCount: 0, allBlocked: false };
+  const blockedCount = items.filter(item => item.ball === 'blocked').length;
+  const allBlocked = blockedCount > 0 && blockedCount === items.length;
+  return { tone: allBlocked ? 'danger' : 'attn', blockedCount, allBlocked };
+}
+
 export interface WorkstreamCounts {
   open: number;
   mine: number;
