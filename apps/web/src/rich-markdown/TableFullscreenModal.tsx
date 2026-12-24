@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
-import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform, type Components, type Options as ReactMarkdownOptions } from 'react-markdown';
 import remarkBreaks from 'remark-breaks';
-import remarkGfm from 'remark-gfm';
+import remarkGfm, { type Options as RemarkGfmOptions } from 'remark-gfm';
 import {
   Check,
   Code2,
@@ -41,7 +41,14 @@ import {
   type TableScrollMetrics
 } from './table-sticky';
 
-const viewerRemarkPlugins = [remarkGfm, remarkSafeMath, remarkBreaks, remarkInlineRichSyntax];
+type ViewerRemarkPluginsProp = NonNullable<ReactMarkdownOptions['remarkPlugins']>;
+const VIEWER_REMARK_GFM_OPTIONS: Readonly<RemarkGfmOptions> = { singleTilde: false };
+const viewerRemarkPlugins: ViewerRemarkPluginsProp = [
+  [remarkGfm, VIEWER_REMARK_GFM_OPTIONS],
+  remarkSafeMath,
+  remarkBreaks,
+  remarkInlineRichSyntax
+];
 const viewerUrlTransform = (url: string) => (/^file:/i.test(url) ? url : defaultUrlTransform(url));
 
 function FallbackStructuredTable({

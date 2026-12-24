@@ -373,11 +373,14 @@ describe('GFM strikethrough singleTilde: false regression (#181)', () => {
     expect(DOUBLE_TILDE_STRIKETHROUGH_INPUT_RULE_RE.exec(doubleTildeSample)?.[2]).toBe('已废弃方案');
     expect(DOUBLE_TILDE_STRIKETHROUGH_INPUT_RULE_RE.exec('预算 5,500~7,500 字（~~原预算 4,000~5,000~~')?.[2]).toBe('原预算 4,000~5,000');
 
-    // 静态守卫：确保 MarkdownContent 与 ComposerEditor 都不存在裸 remarkGfm / 漏配 singleTilde: false
+    // 静态守卫：确保 MarkdownContent、ComposerEditor 与 TableFullscreenModal 都不存在裸 remarkGfm / 漏配 singleTilde: false
     const mdSrc = readFileSync(join(currentDir, 'MarkdownContent.tsx'), 'utf8');
     expect(mdSrc).toContain('singleTilde: false');
     expect(mdSrc).not.toMatch(/^\s*remarkGfm\s*,/m);
     const composerSrc = readFileSync(join(currentDir, 'ComposerEditor.tsx'), 'utf8');
     expect(composerSrc).toContain('ctx.set(remarkGFMPlugin.options.key, COMPOSER_REMARK_GFM_OPTIONS)');
+    const tableModalSrc = readFileSync(join(currentDir, 'rich-markdown/TableFullscreenModal.tsx'), 'utf8');
+    expect(tableModalSrc).toContain('singleTilde: false');
+    expect(tableModalSrc).not.toMatch(/\[\s*remarkGfm\s*,?\s*remark/);
   });
 });
