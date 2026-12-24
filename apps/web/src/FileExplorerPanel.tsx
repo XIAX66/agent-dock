@@ -23,7 +23,12 @@ import {
 import { Highlight, Prism, themes } from 'prism-react-renderer';
 import { Spinner } from './Loaders';
 import { HoverTooltip } from './HoverTooltip';
-import { api, type FsDirectoryEntry, type FsListEntry, type FsReadDirectoryResult } from './api';
+import { api, clearFsEtagCache, type FsDirectoryEntry, type FsListEntry, type FsReadDirectoryResult } from './api';
+import {
+  doesMutationAffectTarget,
+  shouldAutoApplyFileRefresh,
+  subscribeSessionFileMutation
+} from './file-preview-refresh';
 import {
   buildDirectoryBreadcrumbs,
   filePreviewPath,
@@ -100,6 +105,27 @@ export function languageForFilename(name: string | undefined): string {
   return mapped && Prism.languages[mapped] ? mapped : 'plain';
 }
 
+const DEFAULT_AUTO_REFRESH_POLL_MS = 2_500;
+const TOOL_REFRESH_THROTTLE_MS = 180;
+
+function isMediaPreviewPath(targetPath: string | undefined): boolean {
+  if (!targetPath) return false;
+  return isImageFilePath(targetPath)
+    || isVideoFilePath(targetPath)
+    || isAudioFilePath(targetPath)
+    || /\.pdf$/i.test(targetPath);
+}
+
+function needsTextFetch(targetPath: string | undefined, mode: 'preview' | 'source', disabledReason?: string): boolean {
+  if (!targetPath || disabledReason) return false;
+  const isPdf = /\.pdf$/i.test(targetPath);
+  const isVideo = isVideoFilePath(targetPath);
+  const isAudio = isAudioFilePath(targetPath);
+  const isImg = isImageFilePath(targetPath);
+  const isSvg = isSvgFilePath(targetPath);
+  return !isPdf && !isVideo && !isAudio && (!isImg || (isSvg && mode === 'source'));
+}
+
 function CodeFileViewer({
   content,
   filename,
@@ -116,14 +142,22 @@ function CodeFileViewer({
   const dark = useResolvedTheme() === 'dark';
   const language = languageForFilename(filename);
   const containerRef = useRef<HTMLDivElement>(null);
+  const lastScrolledKeyRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
-    if (!targetLine || !containerRef.current) return;
+    if (!targetLine || !containerRef.current) {
+      lastScrolledKeyRef.current = undefined;
+      return;
+    }
+    const scrollKey = `${filename ?? ''}:${targetLine}:${targetEndLine ?? ''}:${scrollNonce ?? 0}`;
+    // 自动刷新仅更新正文时保留用户当前滚动位置；首次定位或重复点击链接（scrollNonce 递增）才滚动到目标行。
+    if (lastScrolledKeyRef.current === scrollKey) return;
     const row = containerRef.current.querySelector<HTMLElement>(`[data-line="${targetLine}"]`);
     if (row && typeof row.scrollIntoView === 'function') {
       row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      lastScrolledKeyRef.current = scrollKey;
     }
-  }, [content, targetLine, targetEndLine, scrollNonce]);
+  }, [content, filename, targetLine, targetEndLine, scrollNonce]);
 
   const highlightStart = targetLine && targetLine >= 1 ? targetLine : undefined;
   const highlightEnd = highlightStart ? Math.max(highlightStart, targetEndLine ?? highlightStart) : undefined;
@@ -175,8 +209,13 @@ export function FileExplorerPanel({
   targetLine,
   targetEndLine,
   previewNonce,
+  active = true,
+  hasUnsavedChanges = false,
+  onExternalChangeDetected,
+  onReloadFromDisk,
   disabledReason,
-  onClose
+  onClose,
+  pollIntervalMs = DEFAULT_AUTO_REFRESH_POLL_MS
 }: {
   sessionId: string;
   cwd: string;
@@ -184,10 +223,20 @@ export function FileExplorerPanel({
   targetLine?: number;
   targetEndLine?: number;
   previewNonce?: number;
+  /** 副屏当前是否处于可见激活态；隐藏或切到其他标签时暂停后台探测，重新激活时立即校验最新内容。 */
+  active?: boolean;
+  /** 编辑态保护：当预览存在未保存改动（dirty）时暂停自动覆写并展示温和重载提示条。 */
+  hasUnsavedChanges?: boolean;
+  /** 检测到外部/工具文件变更且当前处于 dirty 编辑态时通知宿主。 */
+  onExternalChangeDetected?: (info: { path: string; reason: 'tool_result' | 'external' | 'reopen' }) => void;
+  /** 用户在 dirty 提示条主动确认「加载最新内容」时触发，便于调用方放弃草稿并同步最新内容。 */
+  onReloadFromDisk?: (path: string) => void;
   /** 远端会话暂时没有远端文件 API；给出原因而不是列本机同名路径。 */
   disabledReason?: string;
   /** 移动端返回会话回调（通常绑定隐藏副屏）。 */
   onClose?: () => void;
+  /** 前台轻量 /fs/stat 轮询周期（ms，默认 2500；0 表示仅依赖工具事件与聚焦校验）。 */
+  pollIntervalMs?: number;
 }) {
   const L = useBi();
   const locale = useLocale();
@@ -212,24 +261,10 @@ export function FileExplorerPanel({
   const [showHidden, setShowHidden] = useState(false);
   // 从目录预览点进文件时记住来源目录，便于一键返回所在目录。
   const [returnDir, setReturnDir] = useState<string | undefined>(undefined);
-
-  // 复用右栏单个文件预览 Tab：每次点击新文件/行号时同步选中状态并默认收起文件树。
-  useEffect(() => {
-    if (!initialPath) return;
-    const nextPreview = filePreviewPath(initialPath, cwd);
-    const nextWorkspace = workspacePreviewPath(initialPath, cwd);
-    setSelected(nextPreview);
-    if (nextWorkspace) {
-      setPath(splitPath(nextWorkspace).slice(0, -1).join('/'));
-    }
-    setActiveLine(targetLine);
-    setActiveEndLine(targetEndLine);
-    setViewMode(nextPreview && isMarkdownFilePath(nextPreview) && targetLine ? 'source' : 'preview');
-    setTreeOpen(false);
-    setLightboxOpen(false);
-    setShowHidden(false);
-    setReturnDir(undefined);
-  }, [initialPath, targetLine, targetEndLine, previewNonce, cwd]);
+  // 图片/SVG/PDF/音视频缓存击穿版本号：仅在显式重点击、手动刷新或检测到文件变更时递增。
+  const [mediaVersion, setMediaVersion] = useState(0);
+  // 编辑态存在未保存改动时，收到外部/工具修改信号仅挂起提示，绝不静默覆盖草稿。
+  const [externalUpdatePending, setExternalUpdatePending] = useState(false);
 
   const selectedIsSvg = isSvgFilePath(selected);
   const selectedIsImage = isImageFilePath(selected);
@@ -240,9 +275,7 @@ export function FileExplorerPanel({
   const selectedName = selected ? (splitPath(selected).at(-1) ?? (selected === '/' ? '/' : selected)) : undefined;
   const lineBadge = formatLineRange(activeLine, activeEndLine);
 
-  const shouldFetchText = Boolean(selected) && !disabledReason && !selectedIsPdf && !selectedIsVideo && !selectedIsAudio && (
-    !selectedIsImage || (selectedIsSvg && viewMode === 'source')
-  );
+  const shouldFetchText = needsTextFetch(selected, viewMode, disabledReason);
 
   const segments = useMemo(() => splitPath(path), [path]);
   const listing = useQuery({
@@ -259,6 +292,7 @@ export function FileExplorerPanel({
       ...(showHidden ? { hidden: true } : {})
     }),
     enabled: shouldFetchText,
+    refetchOnWindowFocus: false,
     retry: false
   });
 
@@ -267,26 +301,421 @@ export function FileExplorerPanel({
   const isDirectory = Boolean(dirData);
 
   const canToggleMode = Boolean(selected && !isDirectory && (selectedIsMarkdown || selectedIsSvg));
-  const rawUrl = selected ? api.fsReadUrl(sessionId, selected) : undefined;
+  const rawUrl = selected ? api.fsReadUrl(sessionId, selected, mediaVersion) : undefined;
   const downloadUrl = selected && !isDirectory ? api.fsDownloadUrl(sessionId, selected) : undefined;
 
-  const openDirectory = (dirPath: string) => {
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const pathRef = useRef(path);
+  pathRef.current = path;
+  const treeOpenRef = useRef(treeOpen);
+  treeOpenRef.current = treeOpen;
+  const viewModeRef = useRef(viewMode);
+  viewModeRef.current = viewMode;
+  const showHiddenRef = useRef(showHidden);
+  showHiddenRef.current = showHidden;
+  const shouldFetchTextRef = useRef(shouldFetchText);
+  shouldFetchTextRef.current = shouldFetchText;
+  const isDirectoryRef = useRef(isDirectory);
+  isDirectoryRef.current = isDirectory;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const hasUnsavedChangesRef = useRef(hasUnsavedChanges);
+  hasUnsavedChangesRef.current = hasUnsavedChanges;
+  const textDataRef = useRef(textData);
+  textDataRef.current = textData;
+  const fileIsFetchingRef = useRef(file.isFetching);
+  fileIsFetchingRef.current = file.isFetching;
+  const onExternalChangeDetectedRef = useRef(onExternalChangeDetected);
+  onExternalChangeDetectedRef.current = onExternalChangeDetected;
+  const fileRefetchRef = useRef(file.refetch);
+  fileRefetchRef.current = file.refetch;
+  const listingRefetchRef = useRef(listing.refetch);
+  listingRefetchRef.current = listing.refetch;
+
+  const lastStatVersionRef = useRef<string | undefined>(undefined);
+  const statUnsupportedRef = useRef(false);
+  const statInFlightRef = useRef(false);
+  const pendingAutoRefreshRef = useRef<{ file: boolean; listing: boolean; reason: 'tool_result' | 'external' }>({
+    file: false,
+    listing: false,
+    reason: 'external'
+  });
+
+  const reloadCurrentPreview = useCallback((opts?: { force?: boolean; refreshTree?: boolean }) => {
+    const target = selectedRef.current;
+    if (disabledReason) return;
+    if (opts?.force) {
+      if (target) clearFsEtagCache(sessionId, target);
+      if (opts.refreshTree) clearFsEtagCache(sessionId, pathRef.current);
+      lastStatVersionRef.current = undefined;
+    }
+    if (opts?.refreshTree && treeOpenRef.current) {
+      void listingRefetchRef.current();
+    }
+    if (!target) return;
+    if (shouldFetchTextRef.current) {
+      void fileRefetchRef.current();
+    }
+    if (isMediaPreviewPath(target)) {
+      setMediaVersion(v => v + 1);
+      if (isSvgFilePath(target) && !shouldFetchTextRef.current) {
+        void qc.invalidateQueries({ queryKey: ['fs-read', sessionId, target], refetchType: 'none' });
+      }
+    }
+  }, [disabledReason, qc, sessionId]);
+
+  const applyDetectedChange = useCallback((
+    reason: 'tool_result' | 'external',
+    opts: { refreshSelected: boolean; refreshListing: boolean; forceClearEtag?: boolean }
+  ) => {
+    if (disabledReason) return;
+    const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (opts.refreshListing && treeOpenRef.current) {
+      if (activeRef.current && !hidden) {
+        if (opts.forceClearEtag) clearFsEtagCache(sessionId, pathRef.current);
+        void listingRefetchRef.current();
+      } else {
+        pendingAutoRefreshRef.current.listing = true;
+      }
+    }
+
+    const target = selectedRef.current;
+    if (!opts.refreshSelected || !target) return;
+    const decision = shouldAutoApplyFileRefresh({
+      isDirty: hasUnsavedChangesRef.current,
+      active: activeRef.current,
+      hidden
+    });
+    if (decision === 'defer_dirty') {
+      setExternalUpdatePending(true);
+      onExternalChangeDetectedRef.current?.({ path: target, reason });
+      return;
+    }
+    if (decision === 'defer_inactive') {
+      pendingAutoRefreshRef.current.file = true;
+      pendingAutoRefreshRef.current.reason = reason;
+      return;
+    }
+
+    if (opts.forceClearEtag) {
+      clearFsEtagCache(sessionId, target);
+      lastStatVersionRef.current = undefined;
+    }
+    if (shouldFetchTextRef.current) {
+      void fileRefetchRef.current();
+    }
+    if (isMediaPreviewPath(target)) {
+      setMediaVersion(v => v + 1);
+      if (isSvgFilePath(target) && !shouldFetchTextRef.current) {
+        void qc.invalidateQueries({ queryKey: ['fs-read', sessionId, target], refetchType: 'none' });
+      }
+    }
+  }, [disabledReason, qc, sessionId]);
+
+  const probeStatForChanges = useCallback(async (trigger: 'poll' | 'focus' | 'init') => {
+    const target = selectedRef.current;
+    if (!target || disabledReason || statInFlightRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (!activeRef.current) return;
+
+    if (statUnsupportedRef.current) {
+      if (trigger === 'focus') {
+        applyDetectedChange('external', {
+          refreshSelected: shouldFetchTextRef.current,
+          refreshListing: treeOpenRef.current
+        });
+      }
+      return;
+    }
+
+    statInFlightRef.current = true;
+    try {
+      const info = await api.fsStat(sessionId, target);
+      if (selectedRef.current !== target) return;
+      const prevVersion = lastStatVersionRef.current;
+      if (prevVersion === undefined) {
+        lastStatVersionRef.current = info.version;
+        const loaded = textDataRef.current;
+        if (!fileIsFetchingRef.current && loaded && info.kind === 'file' && (
+          (loaded.mtime && loaded.mtime !== info.mtime)
+          || loaded.size !== info.size
+        )) {
+          applyDetectedChange('external', { refreshSelected: true, refreshListing: false });
+        }
+        return;
+      }
+      if (info.version !== prevVersion) {
+        lastStatVersionRef.current = info.version;
+        applyDetectedChange('external', { refreshSelected: true, refreshListing: treeOpenRef.current });
+      } else if (trigger === 'focus' && treeOpenRef.current) {
+        void listingRefetchRef.current();
+      }
+    } catch (error) {
+      const status = (error as { status?: number })?.status;
+      if (status === 404) {
+        const code = (error as { code?: string })?.code;
+        if (code !== 'PATH_NOT_FOUND') {
+          statUnsupportedRef.current = true;
+        } else if (lastStatVersionRef.current !== undefined && shouldFetchTextRef.current && !hasUnsavedChangesRef.current) {
+          lastStatVersionRef.current = undefined;
+          void fileRefetchRef.current();
+        }
+      }
+    } finally {
+      statInFlightRef.current = false;
+    }
+  }, [applyDetectedChange, disabledReason, sessionId]);
+
+  // 切换目标文件或会话时重置外部变更基线与待刷新状态。
+  useEffect(() => {
+    lastStatVersionRef.current = undefined;
+    setExternalUpdatePending(false);
+    pendingAutoRefreshRef.current.file = false;
+  }, [sessionId, selected]);
+
+  useEffect(() => {
+    statUnsupportedRef.current = false;
+  }, [sessionId]);
+
+  // 复用右栏单个文件预览 Tab：每次点击新文件/行号或重复点击同一文件链接（previewNonce 递增）时，
+  // 不仅同步路径与行号跳转定位，还立即重新拉取最新文件内容与媒体缓存击穿版本。
+  const prevPreviewSigRef = useRef(
+    `${initialPath ?? ''}\0${targetLine ?? ''}\0${targetEndLine ?? ''}\0${previewNonce ?? ''}\0${cwd}`
+  );
+  useEffect(() => {
+    const sig = `${initialPath ?? ''}\0${targetLine ?? ''}\0${targetEndLine ?? ''}\0${previewNonce ?? ''}\0${cwd}`;
+    if (sig === prevPreviewSigRef.current) return;
+    prevPreviewSigRef.current = sig;
+    if (!initialPath) return;
+
+    const nextPreview = filePreviewPath(initialPath, cwd);
+    const nextWorkspace = workspacePreviewPath(initialPath, cwd);
+    const nextViewMode: 'preview' | 'source' =
+      nextPreview && isMarkdownFilePath(nextPreview) && targetLine ? 'source' : 'preview';
+    const sameTarget = Boolean(nextPreview && nextPreview === selectedRef.current);
+
+    if (sameTarget && hasUnsavedChangesRef.current) {
+      setActiveLine(targetLine);
+      setActiveEndLine(targetEndLine);
+      setTreeOpen(false);
+      setExternalUpdatePending(true);
+      onExternalChangeDetectedRef.current?.({ path: nextPreview!, reason: 'reopen' });
+      return;
+    }
+
+    const currentWillFetchText = shouldFetchTextRef.current;
+    const nextWillFetchText = needsTextFetch(nextPreview, nextViewMode, disabledReason);
+    const sameQueryEnabled = sameTarget && currentWillFetchText && nextWillFetchText && !showHiddenRef.current;
+
+    setSelected(nextPreview);
+    if (nextWorkspace) {
+      setPath(splitPath(nextWorkspace).slice(0, -1).join('/'));
+    }
+    setActiveLine(targetLine);
+    setActiveEndLine(targetEndLine);
+    setViewMode(nextViewMode);
+    setTreeOpen(false);
+    setLightboxOpen(false);
+    setShowHidden(false);
+    setReturnDir(undefined);
+    setExternalUpdatePending(false);
+
+    if (!nextPreview || disabledReason) return;
+    clearFsEtagCache(sessionId, nextPreview);
+    lastStatVersionRef.current = undefined;
+    if (sameQueryEnabled) {
+      void fileRefetchRef.current();
+    } else if (nextWillFetchText) {
+      void qc.invalidateQueries({ queryKey: ['fs-read', sessionId, nextPreview] });
+    }
+    if (isMediaPreviewPath(nextPreview)) {
+      setMediaVersion(v => v + 1);
+      if (isSvgFilePath(nextPreview) && !nextWillFetchText) {
+        void qc.invalidateQueries({ queryKey: ['fs-read', sessionId, nextPreview], refetchType: 'none' });
+      }
+    }
+  }, [initialPath, targetLine, targetEndLine, previewNonce, cwd, sessionId, disabledReason, qc]);
+
+  // 订阅会话 SSE 文件修改类 tool_result 通知：合并短时高频写入，立即平滑刷新受影响的预览与文件树。
+  useEffect(() => {
+    if (disabledReason) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let pendingSelected = false;
+    let pendingListing = false;
+
+    const unsubscribe = subscribeSessionFileMutation(mutation => {
+      const impact = doesMutationAffectTarget(mutation, {
+        sessionId,
+        cwd,
+        selectedPath: selectedRef.current,
+        selectedIsDirectory: isDirectoryRef.current,
+        listingDir: pathRef.current,
+        treeOpen: treeOpenRef.current
+      });
+      if (!impact.refreshSelected && !impact.refreshListing) return;
+      if (impact.refreshSelected) pendingSelected = true;
+      if (impact.refreshListing) pendingListing = true;
+      if (timer !== null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        const refreshSelected = pendingSelected;
+        const refreshListing = pendingListing;
+        pendingSelected = false;
+        pendingListing = false;
+        applyDetectedChange('tool_result', {
+          refreshSelected,
+          refreshListing,
+          forceClearEtag: true
+        });
+      }, TOOL_REFRESH_THROTTLE_MS);
+    });
+
+    return () => {
+      unsubscribe();
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [applyDetectedChange, cwd, disabledReason, sessionId]);
+
+  // 前台可见时进行轻量 /fs/stat 探测与窗口聚焦/可见性校验，覆盖外部编辑器与终端修改。
+  useEffect(() => {
+    if (!active || disabledReason || !selected) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+
+    if (!pendingAutoRefreshRef.current.file) {
+      void probeStatForChanges('init');
+    }
+
+    const onFocus = () => {
+      void probeStatForChanges('focus');
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (pendingAutoRefreshRef.current.file || pendingAutoRefreshRef.current.listing) {
+        const pending = pendingAutoRefreshRef.current;
+        pendingAutoRefreshRef.current = { file: false, listing: false, reason: 'external' };
+        applyDetectedChange(pending.reason, {
+          refreshSelected: pending.file,
+          refreshListing: pending.listing,
+          forceClearEtag: pending.reason === 'tool_result'
+        });
+        return;
+      }
+      void probeStatForChanges('focus');
+    };
+
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const interval = pollIntervalMs > 0
+      ? window.setInterval(() => {
+          void probeStatForChanges('poll');
+        }, pollIntervalMs)
+      : undefined;
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (interval !== undefined) window.clearInterval(interval);
+    };
+  }, [active, applyDetectedChange, disabledReason, pollIntervalMs, probeStatForChanges, selected]);
+
+  // 副屏由隐藏切回激活态，或编辑态草稿保存后恢复 clean 时，补放被暂存的刷新。
+  const prevActiveRef = useRef(active);
+  useEffect(() => {
+    const wasActive = prevActiveRef.current;
+    prevActiveRef.current = active;
+    if (!active || disabledReason) return;
+    if (pendingAutoRefreshRef.current.file || pendingAutoRefreshRef.current.listing) {
+      const pending = pendingAutoRefreshRef.current;
+      pendingAutoRefreshRef.current = { file: false, listing: false, reason: 'external' };
+      applyDetectedChange(pending.reason, {
+        refreshSelected: pending.file,
+        refreshListing: pending.listing,
+        forceClearEtag: pending.reason === 'tool_result'
+      });
+      return;
+    }
+    if (!wasActive && selectedRef.current) {
+      void probeStatForChanges('focus');
+    }
+  }, [active, applyDetectedChange, disabledReason, probeStatForChanges]);
+
+  useEffect(() => {
+    if (!hasUnsavedChanges && externalUpdatePending) {
+      setExternalUpdatePending(false);
+      reloadCurrentPreview({ force: true, refreshTree: false });
+    }
+  }, [externalUpdatePending, hasUnsavedChanges, reloadCurrentPreview]);
+
+  const openDirectory = useCallback((dirPath: string) => {
+    const sameTarget = dirPath === selectedRef.current;
     setSelected(dirPath);
     setReturnDir(undefined);
     setActiveLine(undefined);
     setActiveEndLine(undefined);
     setViewMode('preview');
     setLightboxOpen(false);
-  };
+    setExternalUpdatePending(false);
+    if (disabledReason) return;
+    clearFsEtagCache(sessionId, dirPath);
+    lastStatVersionRef.current = undefined;
+    if (sameTarget && shouldFetchTextRef.current) {
+      void fileRefetchRef.current();
+    } else {
+      void qc.invalidateQueries({ queryKey: ['fs-read', sessionId, dirPath] });
+    }
+  }, [disabledReason, qc, sessionId]);
 
-  const openFileFromDirectory = (filePath: string, fromDir: string) => {
-    setReturnDir(fromDir);
-    setSelected(filePath);
+  const handleSelectFileEntry = useCallback((
+    entryPath: string,
+    opts?: { fromDir?: string; keepViewModeOnSame?: boolean; collapseTreeOnMobile?: boolean }
+  ) => {
+    const sameTarget = entryPath === selectedRef.current;
+    if (sameTarget && hasUnsavedChangesRef.current) {
+      setExternalUpdatePending(true);
+      onExternalChangeDetectedRef.current?.({ path: entryPath, reason: 'reopen' });
+      return;
+    }
+
+    const nextViewMode: 'preview' | 'source' = sameTarget && opts?.keepViewModeOnSame
+      ? viewModeRef.current
+      : 'preview';
+    const currentWillFetchText = shouldFetchTextRef.current;
+    const nextWillFetchText = needsTextFetch(entryPath, nextViewMode, disabledReason);
+    const sameQueryEnabled = sameTarget && currentWillFetchText && nextWillFetchText;
+
+    setSelected(entryPath);
+    setReturnDir(opts?.fromDir);
     setActiveLine(undefined);
     setActiveEndLine(undefined);
-    setViewMode('preview');
+    if (!sameTarget || !opts?.keepViewModeOnSame) {
+      setViewMode('preview');
+    }
     setLightboxOpen(false);
-  };
+    setExternalUpdatePending(false);
+    if (opts?.collapseTreeOnMobile && typeof window !== 'undefined' && window.innerWidth < 768) {
+      setTreeOpen(false);
+    }
+
+    if (disabledReason) return;
+    clearFsEtagCache(sessionId, entryPath);
+    lastStatVersionRef.current = undefined;
+    if (sameQueryEnabled) {
+      void fileRefetchRef.current();
+    } else if (nextWillFetchText) {
+      void qc.invalidateQueries({ queryKey: ['fs-read', sessionId, entryPath] });
+    }
+    if (isMediaPreviewPath(entryPath)) {
+      setMediaVersion(v => v + 1);
+      if (isSvgFilePath(entryPath) && !nextWillFetchText) {
+        void qc.invalidateQueries({ queryKey: ['fs-read', sessionId, entryPath], refetchType: 'none' });
+      }
+    }
+  }, [disabledReason, qc, sessionId]);
+
+  const openFileFromDirectory = useCallback((filePath: string, fromDir: string) => {
+    handleSelectFileEntry(filePath, { fromDir });
+  }, [handleSelectFileEntry]);
 
   const openFileEntryContextMenu = useCallback((
     entryPath: string,
@@ -320,12 +749,7 @@ export function FileExplorerPanel({
             if (isDir) {
               openDirectory(entryPath);
             } else {
-              setSelected(entryPath);
-              setReturnDir(undefined);
-              setActiveLine(undefined);
-              setActiveEndLine(undefined);
-              setViewMode('preview');
-              setLightboxOpen(false);
+              handleSelectFileEntry(entryPath);
             }
           }
         : undefined,
@@ -339,7 +763,7 @@ export function FileExplorerPanel({
       point,
       entries
     });
-  }, [disabledReason, shouldBypassEvent, cwd, locale, systemOpeners.data, preferredOpenerId, qc, paperReadingAllowed, sessionId, openMenu, L]);
+  }, [disabledReason, shouldBypassEvent, cwd, locale, systemOpeners.data, preferredOpenerId, qc, paperReadingAllowed, sessionId, openMenu, L, openDirectory, handleSelectFileEntry]);
 
   return <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-white">
     <div className="flex h-10 shrink-0 items-center gap-1.5 overflow-hidden border-b border-zinc-200 px-2.5 text-[12px]">
@@ -469,13 +893,17 @@ export function FileExplorerPanel({
             type="button"
             disabled={Boolean(disabledReason)}
             onClick={() => {
-              if (treeOpen) void listing.refetch();
-              if (shouldFetchText) void file.refetch();
+              if (hasUnsavedChanges && selected) {
+                setExternalUpdatePending(true);
+                onExternalChangeDetected?.({ path: selected, reason: 'reopen' });
+                return;
+              }
+              reloadCurrentPreview({ force: true, refreshTree: treeOpen });
             }}
             aria-label={L("刷新文件", "Refresh files")}
             className="grid h-7 w-7 place-items-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40"
           >
-            <RefreshCw size={13} />
+            <RefreshCw size={13} className={file.isFetching || listing.isFetching ? 'animate-spin' : undefined} />
           </button>
         </HoverTooltip>
       </div>
@@ -511,18 +939,14 @@ export function FileExplorerPanel({
                   }
                   onOpen={() => {
                     if (entry.type === 'dir') {
-                      setPath(entryPath);
-                    } else {
-                      setSelected(entryPath);
-                      setReturnDir(undefined);
-                      setActiveLine(undefined);
-                      setActiveEndLine(undefined);
-                      setViewMode('preview');
-                      setLightboxOpen(false);
-                      // 窄屏下选完文件自动收起文件树，直接进入全屏单栏预览
-                      if (typeof window !== 'undefined' && window.innerWidth < 768) {
-                        setTreeOpen(false);
+                      if (entryPath === path) {
+                        clearFsEtagCache(sessionId, entryPath);
+                        void listing.refetch();
+                      } else {
+                        setPath(entryPath);
                       }
+                    } else {
+                      handleSelectFileEntry(entryPath, { keepViewModeOnSame: true, collapseTreeOnMobile: true });
                     }
                   }}
                 />
@@ -533,6 +957,39 @@ export function FileExplorerPanel({
 
         {/* 预览区：移动端当 treeOpen=true 时隐藏，避免被 160px 文件树挤压 */}
         <div className={`min-h-0 flex-col overflow-auto bg-white ${treeOpen ? 'hidden md:flex' : 'flex'}`} data-testid="file-preview-pane">
+          {externalUpdatePending && hasUnsavedChanges && selected && (
+            <div
+              data-testid="file-preview-dirty-banner"
+              role="status"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11.5px] text-amber-800"
+            >
+              <span className="min-w-0 flex-1 leading-4">
+                {L("文件已在外部更新；当前有未保存改动，已暂停自动刷新", "File changed on disk; auto-refresh paused to protect unsaved edits")}
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="file-preview-dirty-reload"
+                  onClick={() => {
+                    setExternalUpdatePending(false);
+                    onReloadFromDisk?.(selected);
+                    reloadCurrentPreview({ force: true, refreshTree: treeOpen });
+                  }}
+                  className="rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-medium text-amber-900 transition-colors hover:bg-amber-100"
+                >
+                  {L("加载最新内容", "Reload latest")}
+                </button>
+                <button
+                  type="button"
+                  data-testid="file-preview-dirty-dismiss"
+                  onClick={() => setExternalUpdatePending(false)}
+                  className="rounded px-1.5 py-0.5 text-[11px] text-amber-700 transition-colors hover:bg-amber-100/70"
+                >
+                  {L("忽略", "Dismiss")}
+                </button>
+              </div>
+            </div>
+          )}
           {initialPath && !previewPath ? (
             <div className="p-4 text-[12px] leading-5 text-red-600">{L("文件不在当前会话可预览范围内：", "File is outside this session's previewable scope:")}{initialPath}</div>
           ) : !selected ? (

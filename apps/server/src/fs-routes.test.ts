@@ -407,4 +407,174 @@ describe('session file preview security & formats', () => {
       await app.close();
     }
   });
+
+  it('serves private no-cache + ETag/304 + mtime on /fs/read (text, image, pdf, media) and /fs/list, invalidating immediately on disk updates (#174)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'agentdock-refresh-cache-'));
+    directories.push(root);
+    const homeDir = join(root, 'home');
+    const workspace = join(root, 'workspace');
+    await mkdir(homeDir, { recursive: true });
+    await mkdir(workspace, { recursive: true });
+
+    const notePath = join(workspace, 'notes.md');
+    const svgPath = join(workspace, 'badge.svg');
+    const pdfPath = join(workspace, 'doc.pdf');
+    const videoPath = join(workspace, 'clip.mp4');
+    await writeFile(notePath, '# Version 1\nLine 2\n');
+    await writeFile(svgPath, '<svg xmlns="http://www.w3.org/2000/svg"><text>v1</text></svg>');
+    await writeFile(pdfPath, Buffer.from('%PDF-1.4\nv1\n'));
+    await writeFile(videoPath, Buffer.from('0123456789abcdef', 'utf8'));
+
+    const app = await buildApp({ cwd: workspace, homeDir, tempDir: root });
+    try {
+      // 1. Text /fs/read: includes mtime, Cache-Control: private, no-cache, weak ETag, supports 304 and invalidates on write
+      const text1 = await app.inject({ url: '/api/sessions/ses_1/fs/read?path=notes.md' });
+      expect(text1.statusCode).toBe(200);
+      expect(text1.headers['cache-control']).toBe('private, no-cache');
+      expect(typeof text1.headers.etag).toBe('string');
+      const textBody1 = text1.json();
+      expect(textBody1.content).toContain('Version 1');
+      expect(typeof textBody1.mtime).toBe('string');
+
+      const text304 = await app.inject({
+        url: '/api/sessions/ses_1/fs/read?path=notes.md',
+        headers: { 'if-none-match': String(text1.headers.etag) }
+      });
+      expect(text304.statusCode).toBe(304);
+
+      await writeFile(notePath, '# Version 2\nLine 2 updated\n');
+      const text2 = await app.inject({
+        url: '/api/sessions/ses_1/fs/read?path=notes.md',
+        headers: { 'if-none-match': String(text1.headers.etag) }
+      });
+      expect(text2.statusCode).toBe(200);
+      expect(text2.headers.etag).not.toBe(text1.headers.etag);
+      expect(text2.json().content).toContain('Version 2');
+
+      // 2. SVG & PDF /fs/read: uses private, no-cache (not max-age=60) + ETag/304 + cache-busting &v= accepted
+      const svg1 = await app.inject({ url: '/api/sessions/ses_1/fs/read?path=badge.svg' });
+      expect(svg1.statusCode).toBe(200);
+      expect(svg1.headers['cache-control']).toBe('private, no-cache');
+      expect(svg1.headers['content-security-policy']).toBe('sandbox');
+      expect(typeof svg1.headers.etag).toBe('string');
+
+      const svg304 = await app.inject({
+        url: '/api/sessions/ses_1/fs/read?path=badge.svg',
+        headers: { 'if-none-match': String(svg1.headers.etag) }
+      });
+      expect(svg304.statusCode).toBe(304);
+
+      await writeFile(svgPath, '<svg xmlns="http://www.w3.org/2000/svg"><text>v2</text></svg>');
+      const svg2 = await app.inject({
+        url: '/api/sessions/ses_1/fs/read?path=badge.svg&v=2',
+        headers: { 'if-none-match': String(svg1.headers.etag) }
+      });
+      expect(svg2.statusCode).toBe(200);
+      expect(svg2.body).toContain('v2');
+      expect(svg2.headers.etag).not.toBe(svg1.headers.etag);
+
+      const pdf1 = await app.inject({ url: '/api/sessions/ses_1/fs/read?path=doc.pdf&v=1' });
+      expect(pdf1.statusCode).toBe(200);
+      expect(pdf1.headers['content-type']).toBe('application/pdf');
+      expect(pdf1.headers['cache-control']).toBe('private, no-cache');
+      expect(typeof pdf1.headers.etag).toBe('string');
+
+      // 3. Video /fs/read: private, no-cache + ETag/304 while preserving HTTP 206 Range streaming
+      const vid1 = await app.inject({ url: '/api/sessions/ses_1/fs/read?path=clip.mp4' });
+      expect(vid1.statusCode).toBe(200);
+      expect(vid1.headers['cache-control']).toBe('private, no-cache');
+      expect(typeof vid1.headers.etag).toBe('string');
+
+      const vid304 = await app.inject({
+        url: '/api/sessions/ses_1/fs/read?path=clip.mp4',
+        headers: { 'if-none-match': String(vid1.headers.etag) }
+      });
+      expect(vid304.statusCode).toBe(304);
+
+      const vidRange = await app.inject({
+        url: '/api/sessions/ses_1/fs/read?path=clip.mp4',
+        headers: { range: 'bytes=0-3', 'if-none-match': String(vid1.headers.etag) }
+      });
+      expect(vidRange.statusCode).toBe(206);
+      expect(vidRange.body).toBe('0123');
+
+      // 4. /fs/list supports ETag/304 and invalidates when a new file is added
+      const list1 = await app.inject({ url: '/api/sessions/ses_1/fs/list' });
+      expect(list1.statusCode).toBe(200);
+      expect(list1.headers['cache-control']).toBe('private, no-cache');
+      const list304 = await app.inject({
+        url: '/api/sessions/ses_1/fs/list',
+        headers: { 'if-none-match': String(list1.headers.etag) }
+      });
+      expect(list304.statusCode).toBe(304);
+
+      await writeFile(join(workspace, 'added.txt'), 'new');
+      const list2 = await app.inject({
+        url: '/api/sessions/ses_1/fs/list',
+        headers: { 'if-none-match': String(list1.headers.etag) }
+      });
+      expect(list2.statusCode).toBe(200);
+      expect(list2.json().entries.some((entry: { name: string }) => entry.name === 'added.txt')).toBe(true);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('exposes lightweight /fs/stat metadata probe with ETag/304, instant version change detection, and full security parity (#174)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'agentdock-fs-stat-'));
+    directories.push(root);
+    const homeDir = join(root, 'home');
+    const workspace = join(root, 'workspace');
+    const outsideDir = join(root, 'outside');
+    await mkdir(homeDir, { recursive: true });
+    await mkdir(workspace, { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
+
+    const notePath = join(workspace, 'watch.txt');
+    const envPath = join(workspace, '.env');
+    const outsideFile = join(outsideDir, 'outside.txt');
+    await writeFile(notePath, 'initial');
+    await writeFile(envPath, 'SECRET=1');
+    await writeFile(outsideFile, 'outside');
+    await symlink(envPath, join(workspace, 'alias.txt'));
+
+    const app = await buildApp({ cwd: workspace, homeDir, tempDir: root });
+    const sshApp = await buildApp({ cwd: workspace, sshHost: 'remote-box', homeDir, tempDir: root });
+    try {
+      const stat1 = await app.inject({ url: '/api/sessions/ses_1/fs/stat?path=watch.txt' });
+      expect(stat1.statusCode).toBe(200);
+      expect(stat1.headers['cache-control']).toBe('private, no-cache');
+      const body1 = stat1.json();
+      expect(body1).toMatchObject({ kind: 'file', path: 'watch.txt', size: 7 });
+      expect(typeof body1.version).toBe('string');
+
+      const stat304 = await app.inject({
+        url: '/api/sessions/ses_1/fs/stat?path=watch.txt',
+        headers: { 'if-none-match': String(stat1.headers.etag) }
+      });
+      expect(stat304.statusCode).toBe(304);
+
+      await writeFile(notePath, 'updated content!');
+      const stat2 = await app.inject({
+        url: '/api/sessions/ses_1/fs/stat?path=watch.txt',
+        headers: { 'if-none-match': String(stat1.headers.etag) }
+      });
+      expect(stat2.statusCode).toBe(200);
+      const body2 = stat2.json();
+      expect(body2.size).toBe(16);
+      expect(body2.version).not.toBe(body1.version);
+
+      // Security parity: sensitive files, symlink escapes, session isolation, SSH remote block
+      expect((await app.inject({ url: '/api/sessions/ses_1/fs/stat?path=.env' })).statusCode).toBe(403);
+      expect((await app.inject({ url: '/api/sessions/ses_1/fs/stat?path=alias.txt' })).statusCode).toBe(403);
+      expect((await app.inject({
+        url: `/api/sessions/ses_1/fs/stat?path=${encodeURIComponent(outsideFile)}`,
+        headers: { 'x-test-claim': 'session' }
+      })).statusCode).toBe(403);
+      expect((await sshApp.inject({ url: '/api/sessions/ses_1/fs/stat?path=watch.txt' })).statusCode).toBe(400);
+    } finally {
+      await app.close();
+      await sshApp.close();
+    }
+  });
 });

@@ -6,6 +6,11 @@ import { mergeEventBatch, prunePendingEvents } from './event-buffer';
 import { trackExternalEventSource } from './global-event-stream';
 import { buildSessionStreamUrl, getSessionNodeId } from './nodes/node-routing';
 import { createVisibilitySuspendController } from './visibility-suspend';
+import {
+  createToolCallTracker,
+  detectFileMutationFromToolEvent,
+  notifySessionFileMutation
+} from './file-preview-refresh';
 
 type SnapshotAppliedListener = (upToSequence: number) => void;
 const snapshotAppliedListeners = new Map<string, Set<SnapshotAppliedListener>>();
@@ -181,6 +186,26 @@ export function useBufferedEventStream(options: {
     let denied = false;
 
     let frame = 0;
+    let fsStaleTimer: ReturnType<typeof setTimeout> | null = null;
+    const toolTracker = createToolCallTracker();
+    // 用缓存尾部少量未终态 tool_call 预热关联表，避免刚建连就收到 tool_result 时缺少工具名与路径。
+    for (const event of cached.slice(-40)) {
+      if (event.type === 'tool_call') toolTracker.recordCall(event);
+      else if (event.type === 'tool_result') toolTracker.consumeForResult(event);
+    }
+
+    const scheduleFsCacheStaleMark = () => {
+      if (fsStaleTimer !== null || disposed) return;
+      fsStaleTimer = setTimeout(() => {
+        fsStaleTimer = null;
+        if (disposed) return;
+        // refetchType: 'none' 仅标记 stale 而不强制拉取未挂载/已隐藏的查询，
+        // 活跃副屏由 subscribeSessionFileMutation 按路径匹配 + dirty 守卫平滑刷新。
+        void queryClient.invalidateQueries({ queryKey: ['fs-read', sessionId], refetchType: 'none' });
+        void queryClient.invalidateQueries({ queryKey: ['fs-list', sessionId], refetchType: 'none' });
+      }, 250);
+    };
+
     const queue = createBufferedEventQueue({
       initialLastSequence,
       onFlush: batch => {
@@ -204,6 +229,20 @@ export function useBufferedEventStream(options: {
       catch { return; }
       const enqueued = queue.enqueue(event);
       if (enqueued && !frame) frame = requestAnimationFrame(flush);
+      if (event.type === 'tool_call') {
+        toolTracker.recordCall(event);
+      } else if (event.type === 'tool_result') {
+        const priorCall = toolTracker.consumeForResult(event);
+        const mutation = detectFileMutationFromToolEvent(event, priorCall);
+        if (mutation) {
+          scheduleFsCacheStaleMark();
+          notifySessionFileMutation({
+            sessionId,
+            ...mutation,
+            timestamp: Date.now()
+          });
+        }
+      }
       sidecar(event);
     };
 
@@ -294,6 +333,11 @@ export function useBufferedEventStream(options: {
 
     return () => {
       disposed = true;
+      if (fsStaleTimer !== null) {
+        clearTimeout(fsStaleTimer);
+        fsStaleTimer = null;
+      }
+      toolTracker.clear();
       unregisterSnapshotListener();
       visibility.dispose();
       window.removeEventListener('agentdock:web-access-denied', closeOnDenied);
