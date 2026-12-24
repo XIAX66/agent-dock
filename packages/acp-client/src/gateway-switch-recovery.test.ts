@@ -692,4 +692,116 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       await adapter.stop({ discardSession: true });
     }
   });
+
+  it('resolves dsh-acp opaque model IDs safely without fabricating arrays for non-dsh slash models', async () => {
+    const DSH_FLASH = '["magpie","workbuddy/deepseek-v4.1-flash"]';
+    const DSH_GLM = '["magpie","workbuddy/glm-5.4"]';
+    const dshConfigOptions = [
+      {
+        id: 'model',
+        category: 'model',
+        type: 'select',
+        currentValue: DSH_FLASH,
+        options: [
+          { value: DSH_FLASH, name: 'DeepSeek V4.1 Flash · WorkBuddy' },
+          { value: DSH_GLM, name: 'GLM-5.4' }
+        ]
+      }
+    ];
+
+    // 1. 原始 wire 值、解码可读 ID、唯一无 provider 后缀均对齐到真实 wire 值
+    expect(resolveModelSelectionFromConfigOptions(DSH_FLASH, dshConfigOptions)).toEqual({
+      model: DSH_FLASH,
+      normalized: false
+    });
+    expect(resolveModelSelectionFromConfigOptions('magpie/workbuddy/glm-5.4', dshConfigOptions)).toEqual({
+      model: DSH_GLM,
+      normalized: true
+    });
+    expect(resolveModelSelectionFromConfigOptions('workbuddy/glm-5.4', dshConfigOptions)).toEqual({
+      model: DSH_GLM,
+      normalized: true
+    });
+    // 未在通告目录内的含 `/` 模型绝不能被凭空编码成 JSON 数组
+    expect(resolveModelSelectionFromConfigOptions('openai/gpt-5.4', dshConfigOptions)).toBeUndefined();
+
+    // 2. 非 dsh 目录中的普通含 `/` 模型不受 opaque 规则影响
+    const nonDshModels = ['openai/gpt-5.4', 'anthropic/claude-opus-4-6'];
+    expect(resolveModelAgainstAvailable('openai/gpt-5.4', nonDshModels)).toEqual({
+      model: 'openai/gpt-5.4',
+      normalized: false
+    });
+    expect(resolveModelAgainstAvailable('gpt-5.4', nonDshModels)).toBeUndefined();
+
+    // 3. parseUnadvertisedModelFallback 完整解析含逗号和版本号点号的 opaque Available models 列表
+    const fallback = parseUnadvertisedModelFallback(
+      new Error(
+        `Cannot apply --model "magpie/workbuddy/deepseek-v4.1-flash": the ACP agent did not advertise that model. Available models: ${DSH_FLASH}, ${DSH_GLM}.`
+      ),
+      'magpie/workbuddy/deepseek-v4.1-flash'
+    );
+    expect(fallback).toEqual({
+      rejectedModel: 'magpie/workbuddy/deepseek-v4.1-flash',
+      availableModels: [DSH_FLASH, DSH_GLM],
+      fallbackModel: DSH_FLASH
+    });
+
+    // 4. 端到端 mock dsh-acp：无论传入 wire 值还是可读 ID，写回 ACP set_config_option 的一律是原始 wire 值
+    const cwd = await mkdtemp(join(tmpdir(), 'agentdock-dsh-opaque-'));
+    dirs.push(cwd);
+    const script = join(cwd, 'dsh-mock.mjs');
+    await writeFile(script, `import readline from 'node:readline';
+const FLASH = ${JSON.stringify(DSH_FLASH)};
+const GLM = ${JSON.stringify(DSH_GLM)};
+let currentModel = FLASH;
+const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n');
+const options = () => [{
+  id: 'model',
+  category: 'model',
+  type: 'select',
+  currentValue: currentModel,
+  options: [
+    { value: FLASH, name: 'DeepSeek V4.1 Flash · WorkBuddy' },
+    { value: GLM, name: 'GLM-5.4' }
+  ]
+}];
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params = {} } = JSON.parse(line);
+  if (method === 'initialize') return send({ jsonrpc: '2.0', id, result: { protocolVersion: params.protocolVersion, agentCapabilities: { loadSession: true }, authMethods: [] } });
+  if (method === 'session/new' || method === 'session/load') return send({ jsonrpc: '2.0', id, result: { sessionId: params.sessionId || 'dsh-s1', configOptions: options() } });
+  if (method === 'session/set_config_option') {
+    if (params.configId === 'model' && (params.value === FLASH || params.value === GLM)) {
+      currentModel = params.value;
+      return send({ jsonrpc: '2.0', id, result: { configOptions: options() } });
+    }
+    return send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid value for config option model: ' + params.value } });
+  }
+});`);
+    const adapter = new AcpxAdapter({
+      id: 'dsh',
+      name: 'DeepSeek Harness',
+      command: process.execPath,
+      args: [script],
+      protocol: 'acp',
+      cwd,
+      env: {},
+      model: DSH_FLASH,
+      permissionMode: 'deny-all',
+      timeout: 10,
+      capabilities: { pause: false, resume: true },
+      builtin: false
+    }, { sessionKey: `dsh-opaque-${crypto.randomUUID()}`, onEvent() {} });
+
+    try {
+      await adapter.start();
+      // 用户输入可读 ID 时，底层仍向 dsh-acp 发送精确的原始 wire JSON 数组并持久化原值
+      await expect(adapter.setModel('magpie/workbuddy/glm-5.4')).resolves.toBeUndefined();
+      expect(adapter.getCurrentModel()).toBe(DSH_GLM);
+      // 切回原始 wire 值也直接命中
+      await expect(adapter.setModel(DSH_FLASH)).resolves.toBeUndefined();
+      expect(adapter.getCurrentModel()).toBe(DSH_FLASH);
+    } finally {
+      await adapter.stop({ discardSession: true });
+    }
+  });
 });

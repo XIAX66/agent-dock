@@ -1,5 +1,5 @@
 import { memo, type ReactNode } from 'react';
-import type { Locale } from '@agent-dock/agent-dock-shared';
+import { formatModelDisplayId, type Locale } from '@agent-dock/agent-dock-shared';
 import type { AgentModel } from './api';
 import { formatSendTime, formatSendTimeTitle, formatUserMessageTime } from './send-time';
 import { getCurrentLocale, useBi } from './i18n';
@@ -14,7 +14,7 @@ export function formatModelDisplayName(modelId: string, models: readonly AgentMo
   const trimmed = modelId.trim();
   if (!trimmed) return '';
   const rawName = models.find(item => item.id === trimmed)?.name;
-  return rawName?.replace(/\s*(?:\(recommended\)|（推荐）)\s*$/i, '').trim() || rawName || trimmed;
+  return rawName?.replace(/\s*(?:\(recommended\)|（推荐）)\s*$/i, '').trim() || rawName || formatModelDisplayId(trimmed);
 }
 
 /**
@@ -41,7 +41,8 @@ export function formatTurnExecutionMeta(input: {
   const zh = String(input.locale ?? getCurrentLocale()).startsWith('zh');
   const titleParts: string[] = [];
   if (modelLabel) {
-    const modelDetail = modelLabel !== modelId ? `${modelLabel} (${modelId})` : modelLabel;
+    const displayModelId = formatModelDisplayId(modelId);
+    const modelDetail = modelLabel !== displayModelId ? `${modelLabel} (${displayModelId})` : modelLabel;
     titleParts.push(zh ? `模型：${modelDetail}` : `Model: ${modelDetail}`);
   }
   if (effortLabel) {

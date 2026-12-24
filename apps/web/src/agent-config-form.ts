@@ -1,10 +1,12 @@
 import {
+  formatModelDisplayId,
   isSensitiveAgentEnvKey,
   isValidAgentEnvKey,
   isValidAgentExtraModelId,
   mergeAgentEnv,
   normalizeAgentExtraModels,
   parseAgentExtraModelsInput,
+  resolveAdvertisedModelValue,
   resolveAgentEnvLayers
 } from '@agent-dock/agent-dock-shared';
 import type { Agent } from './api';
@@ -59,7 +61,7 @@ export interface AgentFormDraft {
 export interface AgentModelAvailabilityState {
   configuredModel: string;
   isUnavailable: boolean;
-  availableModels: Array<{ id: string; name: string }>;
+  availableModels: Array<{ id: string; name: string; displayId?: string }>;
   suggestedModel?: string;
   runtimeDefaultModel?: string;
   probeWarning?: string;
@@ -441,7 +443,7 @@ export function evaluateAgentModelAvailability({
 }: {
   configuredModel?: string;
   discovered?: {
-    models: Array<{ id: string; name: string }>;
+    models: Array<{ id: string; name: string; displayId?: string }>;
     defaultModel?: string;
     source?: 'acp' | 'cli' | 'agent';
     warning?: string;
@@ -450,18 +452,28 @@ export function evaluateAgentModelAvailability({
 }): AgentModelAvailabilityState {
   const trimmed = (configuredModel ?? '').trim();
   const normalizedExtras = normalizeAgentExtraModels(extraModels);
-  const availableModels: Array<{ id: string; name: string }> = [];
+  const availableModels: Array<{ id: string; name: string; displayId?: string }> = [];
   const seen = new Set<string>();
   for (const item of discovered?.models ?? []) {
     const id = item.id.trim();
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    availableModels.push({ id, name: item.name?.trim() || id });
+    const displayId = item.displayId || formatModelDisplayId(id);
+    availableModels.push({
+      id,
+      name: item.name?.trim() || displayId,
+      ...(displayId !== id ? { displayId } : {})
+    });
   }
   for (const extraId of normalizedExtras) {
     if (seen.has(extraId)) continue;
     seen.add(extraId);
-    availableModels.push({ id: extraId, name: extraId });
+    const displayId = formatModelDisplayId(extraId);
+    availableModels.push({
+      id: extraId,
+      name: displayId,
+      ...(displayId !== extraId ? { displayId } : {})
+    });
   }
 
   const hasVerifiedCatalog = Boolean(
@@ -470,7 +482,9 @@ export function evaluateAgentModelAvailability({
     && (discovered.source === 'acp' || discovered.source === 'cli')
     && discovered.models.length > 0
   );
-  const isUnavailable = Boolean(trimmed && hasVerifiedCatalog && !seen.has(trimmed));
+  const availableIds = [...seen];
+  const matchesAvailable = Boolean(trimmed && (seen.has(trimmed) || resolveAdvertisedModelValue(trimmed, availableIds)));
+  const isUnavailable = Boolean(trimmed && hasVerifiedCatalog && !matchesAvailable);
   const rawDefault = discovered?.defaultModel?.trim() || undefined;
   const runtimeDefaultModel = rawDefault && (!discovered?.warning || seen.has(rawDefault))
     ? rawDefault

@@ -2,7 +2,7 @@ import { delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:pat
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createAcpRuntime, createAgentRegistry, createRuntimeStore, type AcpPermissionDecision, type AcpRuntime, type AcpRuntimeEvent, type AcpRuntimeHandle, type AcpRuntimeTurn, type AcpSessionStore } from 'acpx/runtime';
-import { AGENTDOCK_GROUP_TOOLS_ENV_KEYS, AGENTDOCK_RUNTIME_ENV_KEYS, isAgentStreamErrorText, sanitizeAgentTitle, type AgentConfig, type EventType, type PermissionMode, type ToolRiskPolicy } from '@agent-dock/agent-dock-shared';
+import { AGENTDOCK_GROUP_TOOLS_ENV_KEYS, AGENTDOCK_RUNTIME_ENV_KEYS, formatModelDisplayId, isAgentStreamErrorText, resolveAdvertisedModelValue, sanitizeAgentTitle, type AgentConfig, type EventType, type PermissionMode, type ToolRiskPolicy } from '@agent-dock/agent-dock-shared';
 import { testRegexWithTimeout } from './regex-timeout.js';
 import { readCodexThreadName } from './codex-thread-name.js';
 import { computeAgentRuntimeFingerprint } from './gateway-fingerprint.js';
@@ -741,10 +741,58 @@ function findReasoningConfigOption(options: readonly Record<string, any>[] | und
 }
 
 function matchAdvertisedValue(candidate: string, advertised: readonly string[]): string | undefined {
-  const exact = advertised.find(id => id === candidate);
-  if (exact) return exact;
-  const lower = candidate.toLowerCase();
-  return advertised.find(id => id.toLowerCase() === lower);
+  return resolveAdvertisedModelValue(candidate, advertised);
+}
+
+/** 按顶层逗号拆分模型列表文本，保护方括号包裹值（如 `["magpie","workbuddy/deepseek-v4.1-flash"]`）内部的逗号不被切碎。 */
+function splitCommaListPreservingBrackets(rawList: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let bracketDepth = 0;
+  let inQuote: '"' | "'" | null = null;
+  let escaped = false;
+
+  for (let i = 0; i < rawList.length; i += 1) {
+    const ch = rawList[i]!;
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inQuote) {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (inQuote) {
+      if (ch === inQuote) inQuote = null;
+      current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '[') {
+      bracketDepth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ']' && bracketDepth > 0) {
+      bracketDepth -= 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ',' && bracketDepth === 0) {
+      if (current.trim()) tokens.push(current);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) tokens.push(current);
+  return tokens;
 }
 
 /**
@@ -958,9 +1006,9 @@ export function parseUnadvertisedModelFallback(error: unknown, requestedModel?: 
   for (const message of collectErrorTextChain(error)) {
     if (!rejectedModel) {
       const patterns = [
-        /Cannot (?:replay saved model|apply --model)\s+"([^"]+)"/i,
-        /Failed session\/set_config_option for model\s+"([^"]+)"/i,
-        /Invalid value for config option ['"]?model['"]?:\s*([^\s.,;'"()]+)/i,
+        /Cannot (?:replay saved model|apply --model)\s+"(\[[^\n\]]+\]|[^"]+)"/i,
+        /Failed session\/set_config_option for model\s+"(\[[^\n\]]+\]|[^"]+)"/i,
+        /Invalid value for config option ['"]?model['"]?:\s*(\[[^\n\]]+\]|[^\s.,;'"()]+)/i,
         /(?:The\s+)?requested\s+model\s+['"]([^'"]+)['"]/i,
         /Tried to access\s+([^\s.,;'"]+)/i
       ];
@@ -972,9 +1020,10 @@ export function parseUnadvertisedModelFallback(error: unknown, requestedModel?: 
         }
       }
     }
-    const availMatch = message.match(/Available models:\s*([^\n.]+)/i);
+    const availMatch = message.match(/Available models:\s*([^\n]+)/i);
     if (availMatch?.[1]) {
-      for (const token of availMatch[1].split(',')) {
+      const listPart = availMatch[1].split(/\.\s+(?=[A-Z])/)[0]!.replace(/\.\s*$/, '');
+      for (const token of splitCommaListPreservingBrackets(listPart)) {
         addAvailable(token);
       }
     }
@@ -1472,9 +1521,11 @@ export class AcpxAdapter {
     }
     this.cachedConfigOptions = undefined;
     await this.scrubPersistedModel(fallbackModel);
-    const message = fallbackModel
-      ? `已将无法使用的模型「${rejected}」自动回退为「${fallbackModel}」，会话已继续执行。`
-      : `已忽略无法使用的默认模型「${rejected}」，本次改用 Agent 默认模型。请在配置里改为该 Agent 实际支持的模型 ID。`;
+    const rejectedLabel = formatModelDisplayId(rejected);
+    const fallbackLabel = fallbackModel ? formatModelDisplayId(fallbackModel) : undefined;
+    const message = fallbackLabel
+      ? `已将无法使用的模型「${rejectedLabel}」自动回退为「${fallbackLabel}」，会话已继续执行。`
+      : `已忽略无法使用的默认模型「${rejectedLabel}」，本次改用 Agent 默认模型。请在配置里改为该 Agent 实际支持的模型 ID。`;
     // 用 status 事件而非 error：本轮并未失败（已退回可用模型继续跑），
     // 发 error 会把飞书卡片染红、也会让 Web 时间线显示成运行失败。
     this.options.onEvent({
@@ -2226,9 +2277,10 @@ export class AcpxAdapter {
             const opt = findModelConfigOption(this.cachedConfigOptions);
             availableModels = collectConfigOptionValues(opt);
           }
+          const modelLabel = formatModelDisplayId(model);
           const summary = availableModels.length > 0
-            ? `模型「${model}」不在当前网关/Agent 的最新可用列表内（共刷新 ${availableModels.length} 个可用模型），请重新选择。`
-            : `模型「${model}」不被当前网关/Agent 支持，请刷新模型列表后重新选择。`;
+            ? `模型「${modelLabel}」不在当前网关/Agent 的最新可用列表内（共刷新 ${availableModels.length} 个可用模型），请重新选择。`
+            : `模型「${modelLabel}」不被当前网关/Agent 支持，请刷新模型列表后重新选择。`;
           throw new AcpModelSwitchError(summary, {
             code: 'MODEL_UNAVAILABLE_ON_GATEWAY',
             availableModels,

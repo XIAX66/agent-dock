@@ -8,6 +8,7 @@ import {
   BUILTIN_RICH_BLOCKS_PLUGIN_ID,
   classifyHerderBlockedKind,
   defaultOutputPluginRegistry,
+  formatModelDisplayId,
   isAskUserQuestionSkipped,
   isSessionOrchestratorActive,
   mergeSessionOutputPluginsPatch,
@@ -1357,7 +1358,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     || (effectiveCapabilities.effectiveReadMode !== 'pty' && effectiveCapabilities.effectiveReadMode !== 'acp')
   );
 
-  const outputLabel = session.model ?? agent?.name ?? session.agentId ?? 'Agent';
+  const outputLabel = (session.model ? formatModelDisplayId(session.model) : undefined) ?? agent?.name ?? session.agentId ?? 'Agent';
   // 切换模型请求在途时先稳住目录查询 key，待服务端返回内联 discoveredModels 并写入 fresh 缓存后再切 key，
   // 避免 PATCH 与未命中的 GET /models 并发撞车触发多余 CLI 探测。
   const modelsQueryModel = pendingModel !== undefined ? modelSwitchLaneRef.current.rollbackValue : session.model;
@@ -2654,15 +2655,22 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
     mutationFn: (modelId: string) => api.addAgentExtraModel(session.agentId, modelId),
     onSuccess: (updatedAgent, modelId) => {
       if (!session.sshHost) clearCachedAgentModels(updatedAgent.id);
+      const displayId = formatModelDisplayId(modelId);
       qc.setQueryData(agentModelsQueryKey(session.agentId, session.model, session.sshHost, effectiveEngine), (current: AgentModelsResult | undefined) => {
         if (!current || current.models.some(item => item.id === modelId)) return current;
-        return { ...current, models: [...current.models, { id: modelId, name: modelId }] };
+        return {
+          ...current,
+          models: [
+            ...current.models,
+            { id: modelId, name: displayId, ...(displayId !== modelId ? { displayId } : {}) }
+          ]
+        };
       });
       void qc.invalidateQueries({ queryKey: ['agents'] });
       void qc.invalidateQueries({ queryKey: ['agents-admin'] });
       void qc.invalidateQueries({ queryKey: ['agent-models', updatedAgent.id] });
       syncToastRef.current.show(
-        L(`已将「${modelId}」加入 ${updatedAgent.name} 的额外模型`, `Saved "${modelId}" to ${updatedAgent.name} Extra Models`),
+        L(`已将「${displayId}」加入 ${updatedAgent.name} 的额外模型`, `Saved "${displayId}" to ${updatedAgent.name} Extra Models`),
         'success'
       );
     },
@@ -5377,7 +5385,7 @@ export const SessionPane = memo(function SessionPane({ session, agent, pane, onO
             sessionTitle={sessionLabel(session, agent?.name)}
             agentId={session.agentId}
             agentName={agent?.name}
-            modelLabel={session.model}
+            modelLabel={session.model ? formatModelDisplayId(session.model) : undefined}
             enableRichBlocks={enabledOutputPluginIds.has(BUILTIN_RICH_BLOCKS_PLUGIN_ID)}
             payload={selectionExportPayload}
             onExported={msg => syncToast.show(msg, 'success')}

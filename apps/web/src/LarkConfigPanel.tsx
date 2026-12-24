@@ -26,7 +26,7 @@ import {
   Zap
 } from 'lucide-react';
 import { Input, InputNumber, Switch } from 'antd';
-import { defaultLarkTraceLimit, formatLarkListeningDisabledCopy, validateHighRiskPattern } from '@agent-dock/agent-dock-shared';
+import { defaultLarkTraceLimit, formatLarkListeningDisabledCopy, formatModelDisplayId, validateHighRiskPattern } from '@agent-dock/agent-dock-shared';
 import { api, type Agent, type LarkAssertionProviderType, type LarkAuthMode, type LarkBotConfig, type LarkGroupMainReplyMode, type LarkGroupSessionScope, type LarkJwtAlgorithm, type LarkMainRouteFallback, type LarkQueuedSteerMode, type LarkReactionConfirmationConfig, type LarkSessionRoute, type LarkSuperagentConfig, type LarkTurnSyncConfig } from './api';
 import { BotAvatar } from './AgentIcon';
 import { AiFieldHeader, AiTextAssistControl, useAiFlash } from './AiTextAssist';
@@ -1364,7 +1364,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       label: L('谁来回', 'Responder'),
       value: selectedAgent?.name ?? (defaultAgentId || L('未绑定默认 Agent', 'No Default Agent')),
       status: (!defaultAgentId || (current && !current.setupComplete) ? 'warn' : 'ok') as 'ok' | 'warn',
-      hint: `${defaultModel ? `${defaultModel} · ` : ''}${quietReply ? L('安静终稿', 'Quiet Final') : L('Trace 过程卡', 'Trace Cards')}${groupMainReplyMode === 'thread' ? L(' · 主流自动建话题', ' · Auto-New Thread') : ''}${superagent.defaultMode !== 'off' ? L(` · SuperAgent ${superagent.defaultMode === 'on' ? '常开' : '单轮'}`, ` · SuperAgent ${superagent.defaultMode === 'on' ? 'On' : 'Once'}`) : ''}${gateEnabled ? L(' · 已启门禁', ' · Gated') : ''}`,
+      hint: `${defaultModel ? `${formatModelDisplayId(defaultModel)} · ` : ''}${quietReply ? L('安静终稿', 'Quiet Final') : L('Trace 过程卡', 'Trace Cards')}${groupMainReplyMode === 'thread' ? L(' · 主流自动建话题', ' · Auto-New Thread') : ''}${superagent.defaultMode !== 'off' ? L(` · SuperAgent ${superagent.defaultMode === 'on' ? '常开' : '单轮'}`, ` · SuperAgent ${superagent.defaultMode === 'on' ? 'On' : 'Once'}`) : ''}${gateEnabled ? L(' · 已启门禁', ' · Gated') : ''}`,
       onClick: () => {
         setStep(2);
         scrollToSettingsField('lark-default-agent');

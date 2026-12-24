@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { AgentConfig, AgentEvent, DaemonRestartInterruptedCandidate, EngineCapabilities, EventTextTransformOptions, EventType, ExecutionEngineId, ExecutionEngineSettings, ImportedTurn, PermissionMode, PermissionRequestData, ProjectMetaPatch, ProjectRecord, RemoveProjectResult, RepositoryBundle, RuntimeActivityEvent, RuntimeTurnEvent, RuntimeTurnStartedEvent, Session, SessionEngineMeta, SessionFastModeStatus, SessionInterruptIntent, SessionOrchestratorMode, SessionTurnPreview, SessionTurnsIndex, SessionUsageDetail, StartSessionInput, SteerQueuedOptions, SteerQueuedOutcome, TaskRecord, TimelineEventsPage, TimelinePageOptions, ToolCallData, ToolRiskPolicy, TurnEventKind, TurnUsageRecord, UsageBreakdown, UsageBreakdownGroup, UsageQueryFilter, UsageSummary } from '@agent-dock/agent-dock-shared';
 import { basename } from 'node:path';
 import { resolveProjectPath } from './project-path.js';
-import { ACPX_SYNC_GUARD_MAX_RETRIES, agentConfigSchema, areEnvRecordsEqual, buildAcpxDeferredWaitCorrectionPrompt, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, DEFAULT_EXECUTION_ENGINE, DEFAULT_EXECUTION_ENGINE_SETTINGS, detectDeferredAsyncTurn, diffUserEnvFromEffective, EXECUTION_ENGINE_CONFIG_KEY, findUnrecoveredStatusFailure, formatTurnStatusFailureMessage, formatUnmanagedBackgroundNotice, isAgentAuthErrorText, isDesktopIdeLauncherCommand, isExecutionEngineId, isSessionOrchestratorActive, isSessionOrchestratorMode, isValidAgentExtraModelId, makeId, MAX_ORCHESTRATION_MAX_DEPTH, mergeAgentEnv, mergeSessionOutputPluginsPatch, normalizeAgentExtraModels, normalizeExecutionEngineSettings, normalizeSessionOutputPlugins, now, pickFinalAssistantText, resolveEffectiveEngine, resolveEngineCapabilities, RuntimeError, TASK_RECOVERY_ORIGIN, unresolvedToolCallsAfterAnswer } from '@agent-dock/agent-dock-shared';
+import { ACPX_SYNC_GUARD_MAX_RETRIES, agentConfigSchema, areEnvRecordsEqual, buildAcpxDeferredWaitCorrectionPrompt, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, DEFAULT_EXECUTION_ENGINE, DEFAULT_EXECUTION_ENGINE_SETTINGS, detectDeferredAsyncTurn, diffUserEnvFromEffective, EXECUTION_ENGINE_CONFIG_KEY, findUnrecoveredStatusFailure, formatModelDisplayId, formatTurnStatusFailureMessage, formatUnmanagedBackgroundNotice, isAgentAuthErrorText, isDesktopIdeLauncherCommand, isExecutionEngineId, isSessionOrchestratorActive, isSessionOrchestratorMode, isValidAgentExtraModelId, makeId, MAX_ORCHESTRATION_MAX_DEPTH, mergeAgentEnv, mergeSessionOutputPluginsPatch, normalizeAgentExtraModels, normalizeExecutionEngineSettings, normalizeSessionOutputPlugins, now, pickFinalAssistantText, resolveAdvertisedModelValue, resolveEffectiveEngine, resolveEngineCapabilities, RuntimeError, TASK_RECOVERY_ORIGIN, unresolvedToolCallsAfterAnswer } from '@agent-dock/agent-dock-shared';
 export type { AgentConfig };
 import { AcpModelSwitchError, AcpxAdapter, cancelRemoteSshSession, computeAgentRuntimeFingerprint, describeAcpError, SshRemoteHostLostError, SshSessionDetachedError, terminateRemoteSshSession, type AcpSetModelResult, type AcpSteerResult, type NormalizedDriverEvent, type SshDetachedTransportOptions } from '@agent-dock/agent-dock-acp-client';
 import { HerdrSocketClient, resolveHerdrSocketPath } from '@agent-dock/agent-dock-herder-client';
@@ -981,14 +981,19 @@ export class AgentDockRuntime {
     const runtimeConfigChanged = AgentDockRuntime.didAgentRuntimeConfigChange(existing, agent);
     if (agent.model && !extraModels.includes(agent.model) && !runtimeConfigChanged) {
       const verifiedModels = await this.resolveVerifiedModelIdsForValidation(agent);
-      if (verifiedModels && verifiedModels.length > 0 && !verifiedModels.includes(agent.model)) {
-        const preview = verifiedModels.slice(0, 5).join('、');
-        const suffix = verifiedModels.length > 5 ? ` 等共 ${verifiedModels.length} 个` : '';
-        throw new RuntimeError(
-          'INVALID_MODEL',
-          `默认模型「${agent.model}」不在当前已探测的可用模型列表中（可用：${preview}${suffix}）。请改选可用模型、将其添加到「额外可选模型」，或清空默认模型以使用运行时默认值。`,
-          400
-        );
+      if (verifiedModels && verifiedModels.length > 0) {
+        const matchedWireModel = resolveAdvertisedModelValue(agent.model, verifiedModels);
+        if (matchedWireModel) {
+          agent.model = matchedWireModel;
+        } else {
+          const preview = verifiedModels.slice(0, 5).map(formatModelDisplayId).join('、');
+          const suffix = verifiedModels.length > 5 ? ` 等共 ${verifiedModels.length} 个` : '';
+          throw new RuntimeError(
+            'INVALID_MODEL',
+            `默认模型「${formatModelDisplayId(agent.model)}」不在当前已探测的可用模型列表中（可用：${preview}${suffix}）。请改选可用模型、将其添加到「额外可选模型」，或清空默认模型以使用运行时默认值。`,
+            400
+          );
+        }
       }
     }
 
@@ -3500,7 +3505,7 @@ export class AgentDockRuntime {
           await this.emit(id, 'status', {
             state: 'session_rebuilt',
             model: effectiveModel,
-            message: `底层会话已随当前网关/模型配置自动重建，本轮将自动衔接历史上下文（当前模型：${effectiveModel}）。`
+            message: `底层会话已随当前网关/模型配置自动重建，本轮将自动衔接历史上下文（当前模型：${formatModelDisplayId(effectiveModel)}）。`
           }).catch(() => undefined);
         } else {
           this.recentlySwitchedSessions.add(id);
@@ -3508,7 +3513,7 @@ export class AgentDockRuntime {
         const agent = await this.repos.agents.get(session.agentId).catch(() => undefined);
         if (agent) await this.recordDriverFingerprint(id, this.configureAgentForSession(agent, { ...session, model: effectiveModel }));
       } catch (error) {
-        const message = `应用待生效模型「${pending.model}」失败，将继续使用当前模型：${error instanceof Error ? error.message : String(error)}`;
+        const message = `应用待生效模型「${formatModelDisplayId(pending.model)}」失败，将继续使用当前模型：${error instanceof Error ? error.message : String(error)}`;
         await this.emit(id, 'status', { state: latest.state, warning: message }).catch(() => undefined);
       }
     }
@@ -3545,21 +3550,33 @@ export class AgentDockRuntime {
     this.lastModelSwitchRebuilt.delete(id);
     return rebuilt;
   }
-  private configOptionsAdvertiseModel(options: ReadonlyArray<Record<string, any>>, model: string): boolean {
+  private collectConfigOptionModelValues(options: ReadonlyArray<Record<string, any>>): string[] {
     const modelOption = options.find(option => option?.id === 'model' || option?.category === 'model');
-    if (!modelOption) return false;
-    if (typeof modelOption.currentValue === 'string' && modelOption.currentValue.trim() === model) return true;
+    if (!modelOption) return [];
+    const values: string[] = [];
+    const seen = new Set<string>();
+    const push = (raw: unknown) => {
+      if (typeof raw !== 'string') return;
+      const trimmed = raw.trim();
+      if (!trimmed || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      values.push(trimmed);
+    };
+    push(modelOption.currentValue);
     const rawOptions = Array.isArray(modelOption.options) ? modelOption.options : [];
     for (const entry of rawOptions) {
       if (!entry || typeof entry !== 'object') continue;
-      if (typeof entry.value === 'string' && entry.value.trim() === model) return true;
-      if (Array.isArray(entry.options)) {
-        for (const nested of entry.options) {
-          if (typeof nested?.value === 'string' && nested.value.trim() === model) return true;
-        }
+      if (typeof entry.value === 'string') {
+        push(entry.value);
+      } else if (Array.isArray(entry.options)) {
+        for (const nested of entry.options) push(nested?.value);
       }
     }
-    return false;
+    return values;
+  }
+  private configOptionsAdvertiseModel(options: ReadonlyArray<Record<string, any>>, model: string): boolean {
+    const values = this.collectConfigOptionModelValues(options);
+    return Boolean(resolveAdvertisedModelValue(model, values));
   }
   /**
    * 复用同 Agent 活跃会话内存中已缓存的 ACP configOptions，避免模型探测频繁冷启动子进程（#26）。
@@ -3581,14 +3598,30 @@ export class AgentDockRuntime {
     return fallback;
   }
   async setModel(id: string, model: string) {
-    const normalized = model.trim();
-    if (!normalized) throw new RuntimeError('INVALID_MODEL', 'Model must not be empty', 400);
+    const normalizedInput = model.trim();
+    if (!normalizedInput) throw new RuntimeError('INVALID_MODEL', 'Model must not be empty', 400);
     const version = (this.modelVersions.get(id) ?? 0) + 1;
     this.modelVersions.set(id, version);
     return this.withConfigLock(id, async () => {
       const { session, driver } = await this.active(id);
       // 排队期间已有更新的模型选择入队：跳过过时的慢速 ACP 切换，直接返回最新快照。
       if (this.modelVersions.get(id) !== version) return session;
+      // 若调用方传入了可读展示 ID（如 `magpie/workbuddy/deepseek-v4.1-flash`），仅在当前 Agent 真实通告的
+      // wire 目录中唯一命中时对齐为原始 opaque wire 值；绝不凭空编造 JSON 数组。
+      let normalized = normalizedInput;
+      const liveOptions = driver?.getConfigOptions?.()
+        ?? await this.getActiveSessionConfigOptions(session.agentId).catch(() => undefined);
+      if (liveOptions?.length) {
+        normalized = resolveAdvertisedModelValue(normalizedInput, this.collectConfigOptionModelValues(liveOptions)) ?? normalizedInput;
+      } else {
+        const configuredAgent = await this.repos.agents.get(session.agentId).catch(() => undefined);
+        if (configuredAgent) {
+          const verified = await this.resolveVerifiedModelIdsForValidation(configuredAgent).catch(() => undefined);
+          if (verified?.length) {
+            normalized = resolveAdvertisedModelValue(normalizedInput, verified) ?? normalizedInput;
+          }
+        }
+      }
       if (session.model === normalized && session.state !== 'failed') {
         // 即使模型名相同，若外部网关配置已变更且存在陈旧驱动，回收旧驱动让下一轮切到新网关。
         if (driver && !this.activeTurns.has(id) && await this.isDriverConfigStale(id, session, driver)) {
@@ -3670,7 +3703,7 @@ export class AgentDockRuntime {
         await this.emit(id, 'status', {
           state: 'session_rebuilt',
           model: effectiveModel,
-          message: `底层会话已随当前网关/模型配置自动重建，下一轮将自动衔接历史上下文（当前模型：${effectiveModel}）。`
+          message: `底层会话已随当前网关/模型配置自动重建，下一轮将自动衔接历史上下文（当前模型：${formatModelDisplayId(effectiveModel)}）。`
         });
       }
       await this.emit(id, 'status', {

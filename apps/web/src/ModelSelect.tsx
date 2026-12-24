@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Locale } from '@agent-dock/agent-dock-shared';
+import { formatModelDisplayId, type Locale } from '@agent-dock/agent-dock-shared';
 import { CompactSelect, type CompactOption } from './CompactSelect';
 import { bi, getCurrentLocale } from './i18n';
 import { withSavedOption } from './lark-config-form';
@@ -9,6 +9,7 @@ export const CUSTOM_MODEL_SENTINEL = '__agentdock_custom_model__';
 export interface ModelSelectOption {
   id: string;
   name: string;
+  displayId?: string;
   meta?: string;
 }
 
@@ -48,26 +49,38 @@ export function buildConcreteModelSelectState({
 
   const baseList = withSavedOption(models, trimmedValue, locale);
   const hasDefaultInList = Boolean(trimmedDefault && baseList.some(item => item.id === trimmedDefault));
-  const combined: ModelSelectOption[] = trimmedDefault && !hasDefaultInList
+  const defaultDisplayId = trimmedDefault ? formatModelDisplayId(trimmedDefault) : '';
+  const defaultFallbackItem: ModelSelectOption | undefined = trimmedDefault
+    ? {
+        id: trimmedDefault,
+        name: defaultDisplayId,
+        ...(defaultDisplayId !== trimmedDefault ? { displayId: defaultDisplayId } : {})
+      }
+    : undefined;
+  const combined: ModelSelectOption[] = trimmedDefault && !hasDefaultInList && defaultFallbackItem
     ? (() => {
         // 若存在「已保存」兜底项，把它保留在最前，默认模型紧随其后
         if (trimmedValue && baseList[0]?.id === trimmedValue && !models.some(item => item.id === trimmedValue)) {
-          return [baseList[0], { id: trimmedDefault, name: trimmedDefault }, ...baseList.slice(1)];
+          return [baseList[0], defaultFallbackItem, ...baseList.slice(1)];
         }
-        return [{ id: trimmedDefault, name: trimmedDefault }, ...baseList];
+        return [defaultFallbackItem, ...baseList];
       })()
     : baseList;
 
-  const options: CompactOption[] = combined.map(item => ({
-    value: item.id,
-    label: item.name,
-    ...(trimmedDefault && item.id === trimmedDefault ? { badge: defaultBadge } : {}),
-    ...(item.meta
-      ? { meta: item.meta }
-      : showMeta && item.name !== item.id
-        ? { meta: item.id }
-        : {})
-  }));
+  const options: CompactOption[] = combined.map(item => {
+    const displayId = item.displayId || formatModelDisplayId(item.id);
+    const label = item.name === item.id ? displayId : formatModelDisplayId(item.name);
+    return {
+      value: item.id,
+      label,
+      ...(trimmedDefault && item.id === trimmedDefault ? { badge: defaultBadge } : {}),
+      ...(item.meta
+        ? { meta: formatModelDisplayId(item.meta) }
+        : showMeta && label !== displayId
+          ? { meta: displayId }
+          : {})
+    };
+  });
 
   if (includeCustomEntry) {
     options.push({
@@ -226,6 +239,8 @@ export function ModelSelect({
     setManualMode(false);
   };
 
+  const resolvedDefaultDisplay = resolvedDefault ? formatModelDisplayId(resolvedDefault) : '';
+
   if (manualMode) {
     return (
       <div
@@ -244,8 +259,8 @@ export function ModelSelect({
           data-testid={testIdPrefix ? `${testIdPrefix}-manual-input` : undefined}
           placeholder={
             inputPlaceholder
-              ?? (resolvedDefault
-                ? L(`输入模型 ID（默认 ${resolvedDefault}）`, `Enter model ID (default: ${resolvedDefault})`)
+              ?? (resolvedDefaultDisplay
+                ? L(`输入模型 ID（默认 ${resolvedDefaultDisplay}）`, `Enter model ID (default: ${resolvedDefaultDisplay})`)
                 : L('输入模型 ID，如 claude-sonnet-4', 'Enter model ID, e.g. claude-sonnet-4'))
           }
           onChange={event => onChange(event.target.value)}
@@ -280,8 +295,8 @@ export function ModelSelect({
             onClick={resetToDefault}
             className="min-h-[28px] rounded px-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-40 sm:min-h-0 sm:py-0.5"
           >
-            {resolvedDefault
-              ? L(`使用默认（${resolvedDefault}）`, `Use default (${resolvedDefault})`)
+            {resolvedDefaultDisplay
+              ? L(`使用默认（${resolvedDefaultDisplay}）`, `Use default (${resolvedDefaultDisplay})`)
               : L('使用默认模型', 'Use default model')}
           </button>
         </div>

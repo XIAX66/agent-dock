@@ -1,4 +1,4 @@
-import type { Locale } from '@agent-dock/agent-dock-shared';
+import { formatModelDisplayId, type Locale } from '@agent-dock/agent-dock-shared';
 import type { DockEvent, SessionRecord, Task, TurnRange } from './api';
 import { getCurrentLocale } from './i18n';
 import { buildTimeline, buildTimelineSections, type TimelineActivityGroup, type TimelineEvent, type TimelineSection } from './timeline';
@@ -113,7 +113,7 @@ export function buildRequestTrajectory(record: SessionRecord, turns: TurnRange[]
   }));
   const autoLoadFrom = rounds.length - AUTO_LOAD_ROUNDS;
   return {
-    scope: { systemPrompt: record.session.systemPrompt?.trim() || null, modelLabel: record.session.model ?? record.session.agentId },
+    scope: { systemPrompt: record.session.systemPrompt?.trim() || null, modelLabel: record.session.model ? formatModelDisplayId(record.session.model) : record.session.agentId },
     rounds: rounds.map((round, index) => ({
       ...round,
       // 没交给 Agent 的轮次不用拉（拉了也只报未发送）；有落库最终输出的轮次根本不用恢复。

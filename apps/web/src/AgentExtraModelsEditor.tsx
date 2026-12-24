@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ClipboardEvent } from 'react';
 import { Code2, List, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { formatModelDisplayId } from '@agent-dock/agent-dock-shared';
 import {
   formatExtraModelsText,
   mergeExtraModelsInput,
@@ -76,10 +77,11 @@ export function AgentExtraModelsEditor({
       return;
     }
     if (duplicates.length > 0) {
+      const duplicateLabel = duplicates[0] ? formatModelDisplayId(duplicates[0]) : '';
       setFeedback({
         tone: 'warn',
         text: duplicates.length === 1
-          ? L(`模型「${duplicates[0]}」已在列表中。`, `Model "${duplicates[0]}" is already in the list.`)
+          ? L(`模型「${duplicateLabel}」已在列表中。`, `Model "${duplicateLabel}" is already in the list.`)
           : L(`输入的 ${duplicates.length} 个模型均已在列表中。`, `All ${duplicates.length} model(s) are already in the list.`)
       });
     }
@@ -261,27 +263,30 @@ export function AgentExtraModelsEditor({
               data-testid="agent-extra-models-list"
               className="flex flex-wrap gap-1.5"
             >
-              {normalizedModels.map(id => (
-                <span
-                  key={id}
-                  data-testid="agent-extra-model-item"
-                  data-model-id={id}
-                  title={id}
-                  className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-zinc-200 bg-white py-1 pl-2.5 pr-1.5 text-[12px] text-zinc-800"
-                >
-                  <Sparkles size={11} className="shrink-0 text-zinc-400" />
-                  <span className="min-w-0 truncate font-mono">{id}</span>
-                  <button
-                    type="button"
-                    onClick={() => removeModel(id)}
-                    aria-label={L(`移除额外模型 ${id}`, `Remove extra model ${id}`)}
-                    data-testid="agent-extra-model-remove"
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-600 sm:h-5 sm:w-5"
+              {normalizedModels.map(id => {
+                const displayId = formatModelDisplayId(id);
+                return (
+                  <span
+                    key={id}
+                    data-testid="agent-extra-model-item"
+                    data-model-id={id}
+                    title={displayId}
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-zinc-200 bg-white py-1 pl-2.5 pr-1.5 text-[12px] text-zinc-800"
                   >
-                    <X size={13} className="sm:h-3 sm:w-3" />
-                  </button>
-                </span>
-              ))}
+                    <Sparkles size={11} className="shrink-0 text-zinc-400" />
+                    <span className="min-w-0 truncate font-mono">{displayId}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeModel(id)}
+                      aria-label={L(`移除额外模型 ${displayId}`, `Remove extra model ${displayId}`)}
+                      data-testid="agent-extra-model-remove"
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-600 sm:h-5 sm:w-5"
+                    >
+                      <X size={13} className="sm:h-3 sm:w-3" />
+                    </button>
+                  </span>
+                );
+              })}
             </div>
           )}
         </div>

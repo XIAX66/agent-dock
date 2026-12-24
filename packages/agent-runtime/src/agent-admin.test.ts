@@ -474,4 +474,62 @@ describe('agent admin CRUD', () => {
     await rt.shutdown();
     repos.close();
   });
+
+  it('updateAgent 与 setModel 将已通告的可读 ID 对齐到原始 dsh opaque wire 值，校验失败文案不泄露 JSON 数组', async () => {
+    const DSH_FLASH = '["magpie","workbuddy/deepseek-v4.1-flash"]';
+    const DSH_GLM = '["magpie","workbuddy/glm-5.4"]';
+    const setModelCalls: string[] = [];
+    const repos = createRepositories(':memory:');
+    const rt = new AgentDockRuntime(repos, {
+      probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }),
+      getVerifiedAgentModels: () => [DSH_FLASH, DSH_GLM],
+      driverFactory: () => {
+        let currentModel = DSH_FLASH;
+        return {
+          start: async () => {},
+          send: async () => {},
+          interrupt: async () => {},
+          resume: async () => {},
+          stop: async () => {},
+          getCurrentModel: () => currentModel,
+          getConfigOptions: () => [{
+            id: 'model',
+            category: 'model',
+            currentValue: currentModel,
+            options: [
+              { value: DSH_FLASH, name: 'DeepSeek V4.1 Flash · WorkBuddy' },
+              { value: DSH_GLM, name: 'GLM-5.4' }
+            ]
+          }],
+          setModel: async (next: string) => {
+            setModelCalls.push(next);
+            currentModel = next;
+          }
+        };
+      }
+    });
+
+    const dsh = await rt.createAgent({ id: 'dsh', name: 'DeepSeek Harness', command: 'dsh-acp' });
+    // 传入可读 displayId -> updateAgent 对齐并落库为原始 wire 值
+    const updated = await rt.updateAgent('dsh', { ...dsh, model: 'magpie/workbuddy/deepseek-v4.1-flash' });
+    expect(updated.model).toBe(DSH_FLASH);
+
+    // 传入不存在的模型 -> 400 报错且文案中展示可读 ID 而非原始 JSON 数组
+    await expect(
+      rt.updateAgent('dsh', { ...updated, model: 'magpie/workbuddy/nonexistent' })
+    ).rejects.toMatchObject({
+      code: 'INVALID_MODEL',
+      statusCode: 400,
+      message: expect.stringContaining('magpie/workbuddy/deepseek-v4.1-flash')
+    });
+
+    // setModel 传入可读 ID -> 底层 driver 收到并持久化原始 wire 值
+    const ses = await rt.start({ agentId: 'dsh' });
+    const switched = await rt.setModel(ses.id, 'magpie/workbuddy/glm-5.4');
+    expect(setModelCalls).toEqual([DSH_GLM]);
+    expect(switched.model).toBe(DSH_GLM);
+
+    await rt.shutdown();
+    repos.close();
+  });
 });

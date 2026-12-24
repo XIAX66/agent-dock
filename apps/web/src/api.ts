@@ -381,7 +381,7 @@ export type Agent = {
   idleTimeoutMs?: number;
   authErrorPattern?: string;
 };
-export type AgentModel = { id: string; name: string };
+export type AgentModel = { id: string; name: string; displayId?: string };
 export type UsageSourceKind = 'official' | 'magpie';
 export type UsageMatchedBy = 'session_model' | 'magpie_route' | 'agent_config' | 'magpie_applied' | 'official_direct';
 export type UsageUnavailableCode = 'magpie_unreachable' | 'magpie_auth_required' | 'provider_no_quota' | 'official_unavailable';

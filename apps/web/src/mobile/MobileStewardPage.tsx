@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowUpRight, Check, ChevronLeft, ChevronRight, Coins, Eye, GitBranch, Hand, Inbox, ListChecks, Pencil, RefreshCw, Repeat2, RotateCcw, ShieldCheck, Square, X } from 'lucide-react';
 import {
+  formatModelDisplayId,
   isReversibleStewardLog,
   type StewardActionProposal,
   type StewardApplyProposalInput,
@@ -304,7 +305,7 @@ export const MobileStewardPage = memo(function MobileStewardPage({
                         >
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-[15px] font-medium text-zinc-900">{agent.name}</div>
-                            {agent.model && <div className="truncate text-[12.5px] text-zinc-400">{agent.model}</div>}
+                            {agent.model && <div className="truncate text-[12.5px] text-zinc-400">{formatModelDisplayId(agent.model)}</div>}
                           </div>
                           {active && <Check size={17} className="shrink-0 text-zinc-900"/>}
                         </button>

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, BarChart3, Bot, CheckCircle2, KeyRound, MessagesSquare, Plug, Plus, Puzzle, RefreshCw, Search, Sparkles, X } from 'lucide-react';
 import { Input, Segmented } from 'antd';
+import { formatModelDisplayId } from '@agent-dock/agent-dock-shared';
 import { api, type Agent, type RescanAgentsResult } from './api';
 import { ConfirmDialog } from './ui-controls';
 import { HoverTooltip } from './HoverTooltip';
@@ -382,10 +383,11 @@ export function AgentsManagePanel({
       setProbeOk(true);
       const prefixZh = didSave ? '已保存，' : '';
       const prefixEn = didSave ? 'Saved — ' : '';
+      const defaultModelLabel = models.defaultModel ? formatModelDisplayId(models.defaultModel) : '';
       setProbeResult(models.models.length
         ? L(
-            `${prefixZh}探测到 ${models.models.length} 个模型${models.defaultModel ? `，默认 ${models.defaultModel}` : ''}${models.warning ? `；${models.warning}` : ''}`,
-            `${prefixEn}detected ${models.models.length} model(s)${models.defaultModel ? `, default ${models.defaultModel}` : ''}${models.warning ? `; ${models.warning}` : ''}`
+            `${prefixZh}探测到 ${models.models.length} 个模型${defaultModelLabel ? `，默认 ${defaultModelLabel}` : ''}${models.warning ? `；${models.warning}` : ''}`,
+            `${prefixEn}detected ${models.models.length} model(s)${defaultModelLabel ? `, default ${defaultModelLabel}` : ''}${models.warning ? `; ${models.warning}` : ''}`
           )
         : L(
             `${prefixZh}这个 Agent 没有报告可用模型${models.warning ? `；${models.warning}` : '。它仍可启动，模型可在新建会话时选择。'}`,

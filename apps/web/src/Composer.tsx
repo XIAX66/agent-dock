@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useEventListener } from 'ahooks';
 import { AlertCircle, ArrowUp, BookOpen, Bot, BrainCircuit, Check, ChevronDown, CornerDownLeft, CornerDownRight, Cpu, File, FilePenLine, FileText, Folder, FolderOpen, Gauge, ImageIcon, ListEnd, Paperclip, Plus, Puzzle, RefreshCw, RotateCcw, Search, Settings2, ShieldAlert, Sparkles, Square, Terminal as TerminalIcon, Undo2, X, Zap } from 'lucide-react';
 import { Switch } from 'antd';
-import { ASK_USER_QUESTION_XML_TAG, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, defaultOutputPluginRegistry, isOutputPluginSupportedOnChannel, isValidAgentExtraModelId, localizeOutputPluginDisplay, type OutputPluginCapabilities, type OutputPluginChannel, type OutputPluginRegistry, type SessionOrchestratorMode } from '@agent-dock/agent-dock-shared';
+import { ASK_USER_QUESTION_XML_TAG, BUILTIN_ASK_USER_QUESTION_PLUGIN_ID, defaultOutputPluginRegistry, formatModelDisplayId, isOutputPluginSupportedOnChannel, isValidAgentExtraModelId, localizeOutputPluginDisplay, type OutputPluginCapabilities, type OutputPluginChannel, type OutputPluginRegistry, type SessionOrchestratorMode } from '@agent-dock/agent-dock-shared';
 import { api, type Agent, type AgentModel, type EngineCapabilities, type ExecutionEngineId, type LlmAssistContext, type SessionUsageDetail, type SkillReference, type Task } from './api';
 import { usePaperReadingAllowed } from './paper-reading/paper-access';
 import type { QueuedTask } from './timeline';
@@ -205,6 +205,10 @@ export interface ComposerModelPanelProps {
   mobileSheet?: boolean;
 }
 
+function getModelDisplayId(model: Pick<AgentModel, 'id' | 'displayId'>): string {
+  return model.displayId || formatModelDisplayId(model.id);
+}
+
 export function ComposerModelPanel({
   models,
   modelQuery,
@@ -228,19 +232,26 @@ export function ComposerModelPanel({
   const resolvedAutoFocus = autoFocusSearch ?? shouldAutoFocusPanelInput();
   const visibleModels = useMemo(() => filterAgentModels(models, modelQuery), [models, modelQuery]);
   const trimmedCustomModel = modelQuery.trim();
+  const matchedKnownModel = trimmedCustomModel
+    ? models.find(m => m.id === trimmedCustomModel || getModelDisplayId(m) === trimmedCustomModel)
+    : undefined;
   const canApplyCustomModel = Boolean(
     allowCustomModel
     && trimmedCustomModel
     && isValidAgentExtraModelId(trimmedCustomModel)
-    && !models.some(m => m.id === trimmedCustomModel)
+    && !matchedKnownModel
   );
+  const activeModelDisplayId = activeModelId ? formatModelDisplayId(activeModelId) : undefined;
   const activeCustomModel = Boolean(
     activeModelId
     && !models.some(m => m.id === activeModelId)
     && !trimmedCustomModel
   );
   const activeModelAwaitingCatalog = Boolean(activeCustomModel && models.length === 0 && refreshingModels);
-  const customMatchesActive = Boolean(canApplyCustomModel && trimmedCustomModel === activeModelId);
+  const customMatchesActive = Boolean(
+    canApplyCustomModel
+    && (trimmedCustomModel === activeModelId || trimmedCustomModel === activeModelDisplayId)
+  );
 
   const applyCustomAndSave = (modelId: string) => {
     if (onSaveExtraModel) void onSaveExtraModel(modelId);
@@ -365,7 +376,7 @@ export function ComposerModelPanel({
                 ? <Spinner size={11} label={L("切换中", "Switching")} className="text-sky-600"/>
                 : <Check size={mobileSheet ? 15 : 12}/>}
             </span>
-            <span className="min-w-0 flex-1 truncate font-mono" title={activeModelId}>{activeModelId}</span>
+            <span className="min-w-0 flex-1 truncate font-mono" title={activeModelDisplayId}>{activeModelDisplayId}</span>
             <span className="shrink-0 rounded bg-zinc-200/75 px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-600">
               {activeModelAwaitingCatalog ? L("当前模型", "Current") : L("自定义", "Custom")}
             </span>
@@ -388,6 +399,8 @@ export function ComposerModelPanel({
         {visibleModels.map(model => {
           const isSelected = model.id === activeModelId;
           const isPendingRow = switchingModel && model.id === pendingModel;
+          const displayId = getModelDisplayId(model);
+          const showIdMeta = model.name !== displayId;
           return (
             <button
               key={model.id}
@@ -408,8 +421,8 @@ export function ComposerModelPanel({
               {mobileSheet ? (
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{model.name}</span>
-                  {model.name !== model.id && !isPendingRow && (
-                    <span className="mt-0.5 block truncate font-mono text-[11.5px] font-normal text-zinc-400">{model.id}</span>
+                  {showIdMeta && !isPendingRow && (
+                    <span className="mt-0.5 block truncate font-mono text-[11.5px] font-normal text-zinc-400" title={displayId}>{displayId}</span>
                   )}
                 </span>
               ) : (
@@ -417,8 +430,8 @@ export function ComposerModelPanel({
               )}
               {isPendingRow
                 ? <span className="ml-2 shrink-0 text-[11px] font-medium text-sky-600">{L("切换中…", "Switching…")}</span>
-                : !mobileSheet && model.name !== model.id
-                  ? <span className="ml-3 max-w-[48%] truncate font-mono text-[12px] text-zinc-400">{model.id}</span>
+                : !mobileSheet && showIdMeta
+                  ? <span className="ml-3 max-w-[48%] truncate font-mono text-[12px] text-zinc-400" title={displayId}>{displayId}</span>
                   : null}
             </button>
           );
@@ -725,12 +738,15 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
     if (!showSendModeToggle && modeOpen) setModeOpen(false);
   }, [showSendModeToggle, modeOpen]);
   const activeModelId = pendingModel ?? currentModel;
-  const modelLabel = modelReadiness.kind === 'ready' ? activeModelId || L("默认模型", "Model") : modelReadiness.label;
-  // 底栏优先展示模型的全名（如「Claude Opus 5.5」），拿不到目录时才退回 id；
-  // 完整 id 放 title，反代前缀再长也不会把熟悉的名字截掉。
+  const activeModelDisplayId = activeModelId ? formatModelDisplayId(activeModelId) : undefined;
+  const modelLabel = modelReadiness.kind === 'ready' ? activeModelDisplayId || L("默认模型", "Model") : modelReadiness.label;
+  // 底栏优先展示模型的全名（如「Claude Opus 5.5」），拿不到目录时才退回可读 displayId；
+  // 完整可读 id 放 title，反代前缀再长也不会把熟悉的名字截掉。
   const modelName = models.find(item => item.id === activeModelId)?.name;
   const triggerModelName = modelName?.replace(/\s*(?:\(recommended\)|（推荐）)\s*$/i, '').trim() || modelName;
-  const pendingModelName = pendingModel ? (models.find(item => item.id === pendingModel)?.name || pendingModel) : undefined;
+  const pendingModelName = pendingModel
+    ? (models.find(item => item.id === pendingModel)?.name || formatModelDisplayId(pendingModel))
+    : undefined;
   const liveModelSwitchDisabled = !draft && engineCapabilities?.liveModelSwitch === false;
   const liveReasoningSwitchDisabled = !draft && engineCapabilities?.liveReasoningSwitch === false;
   // 已有当前模型（如会话已保存的 session.model 或缓存默认模型）时绝不在触发器上闪 loading；
@@ -738,8 +754,8 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
   const modelCatalogLoading = !switchingModel && !liveModelSwitchDisabled && !activeModelId && (modelReadiness.kind === 'loading' || (refreshingModels && models.length === 0));
   const modelDisplay = switchingModel
     ? (pendingModelName ? L(`切换至 ${pendingModelName}…`, `Switching to ${pendingModelName}…`) : L("模型切换中…", "Switching model…"))
-    : (triggerModelName || activeModelId)
-      ? (triggerModelName || activeModelId!)
+    : (triggerModelName || activeModelDisplayId)
+      ? (triggerModelName || activeModelDisplayId!)
       : modelReadiness.kind === 'ready'
         ? modelLabel
         : modelReadiness.kind === 'loading'
@@ -752,8 +768,8 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
       : modelDisplay;
   const modelTitle = switchingModel
     ? (pendingModelName ? L(`正在切换至 ${pendingModelName}…`, `Switching to ${pendingModelName}…`) : (modelReadiness.kind === 'ready' ? L("正在切换模型…", "Switching model…") : modelReadiness.reason))
-    : (activeModelId || modelReadiness.kind === 'ready')
-      ? (activeModelId ? (modelName && modelName !== activeModelId ? `${modelName} · ${activeModelId}` : activeModelId) : L("默认模型", "Default Model"))
+    : (activeModelDisplayId || modelReadiness.kind === 'ready')
+      ? (activeModelDisplayId ? (modelName && modelName !== activeModelDisplayId ? `${modelName} · ${activeModelDisplayId}` : activeModelDisplayId) : L("默认模型", "Default Model"))
       : modelReadiness.reason;
   const activeReasoningId = pendingReasoningEffort ?? currentReasoningEffort;
   const reasoningDisplay = reasoningEfforts.find(item => item.id === activeReasoningId)?.name || activeReasoningId || L("默认深度", "Effort");
@@ -1854,6 +1870,7 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
         ) : (
           models.map(item => {
             const selected = item.id === activeModelId;
+            const displayId = getModelDisplayId(item);
             return (
               <button
                 key={item.id}
@@ -1868,8 +1885,8 @@ export function Composer({ sessionId, sshHost, state, value, references, quotedT
                 className="flex min-h-[52px] w-full items-center gap-3 py-2 text-left active:bg-zinc-100"
               >
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[15.5px] font-medium text-zinc-900">{item.name || item.id}</span>
-                  {item.name && item.name !== item.id && <span className="block truncate font-mono text-[12px] text-zinc-500">{item.id}</span>}
+                  <span className="block truncate text-[15.5px] font-medium text-zinc-900">{item.name || displayId}</span>
+                  {item.name && item.name !== displayId && <span className="block truncate font-mono text-[12px] text-zinc-500">{displayId}</span>}
                 </span>
                 {selected && <Check size={18} className="shrink-0 text-zinc-900"/>}
               </button>

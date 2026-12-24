@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboa
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, Check, ChevronRight, GitBranch, Inbox, PanelRightOpen, RefreshCw, RotateCcw, ShieldAlert, Square, X } from 'lucide-react';
 import {
+  formatModelDisplayId,
   isReversibleStewardLog,
   STEWARD_PROPOSAL_PLUGIN_ID,
   type StewardActionProposal,
@@ -553,7 +554,7 @@ export function StewardInspector({
                   options={steward.availableAgents.map(agent => ({
                     value: agent.id,
                     label: agent.name,
-                    sublabel: agent.model || undefined
+                    sublabel: agent.model ? formatModelDisplayId(agent.model) : undefined
                   }))}
                 />
               </div>

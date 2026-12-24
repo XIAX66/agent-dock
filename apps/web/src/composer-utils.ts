@@ -1,4 +1,4 @@
-import type { Locale } from '@agent-dock/agent-dock-shared';
+import { formatModelDisplayId, type Locale } from '@agent-dock/agent-dock-shared';
 import type { AgentModel, DockEvent } from './api';
 import { formatQuoteBlock } from './selection-quote';
 import { bi } from './i18n';
@@ -51,7 +51,8 @@ export function filterAgentModels(models: AgentModel[], query: string): AgentMod
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) return models;
   return models.filter(model => {
-    const haystack = `${model.name} ${model.id}`.toLowerCase();
+    const displayId = model.displayId || formatModelDisplayId(model.id);
+    const haystack = `${model.name} ${displayId} ${model.id}`.toLowerCase();
     return terms.every(term => haystack.includes(term));
   });
 }

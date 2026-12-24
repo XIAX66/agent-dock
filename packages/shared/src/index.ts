@@ -20,6 +20,7 @@ export * from './routing-policy.js';
 export * from './cwd-routing.js';
 export * from './agent-env.js';
 export * from './agent-extra-models.js';
+export * from './agent-model-value.js';
 export * from './cache-hit-rate.js';
 export * from './nodes.js';
 export * from './system-openers.js';

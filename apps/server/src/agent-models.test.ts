@@ -1093,4 +1093,83 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     expect(result.defaultModel).toBeUndefined();
     expect(result.warning).toBeTruthy();
   });
+
+  it('preserves opaque dsh-acp wire IDs and defaultModel while attaching readable displayId without affecting plain models', () => {
+    const DSH_FLASH = '["magpie","workbuddy/deepseek-v4.1-flash"]';
+    const DSH_RAW_NO_NAME = '["magpie","workbuddy/glm-5.4"]';
+    const DSH_EXTRA = '["deepseek","deepseek-chat"]';
+
+    const fromStatus = modelsFromAcpStatus({
+      state: 'idle',
+      details: {
+        configOptions: [
+          {
+            id: 'model',
+            category: 'model',
+            currentValue: DSH_FLASH,
+            options: [
+              { value: DSH_FLASH, name: 'DeepSeek V4.1 Flash · WorkBuddy' },
+              // 缺省 name 或 name 等于原始 JSON 数组时回退为可读 displayId
+              { value: DSH_RAW_NO_NAME, name: DSH_RAW_NO_NAME },
+              // 普通含 `/` 模型不应被添加 displayId
+              { value: 'openai/gpt-5.4', name: 'GPT-5.4' }
+            ]
+          }
+        ]
+      }
+    } as any);
+
+    expect(fromStatus).toEqual({
+      models: [
+        {
+          id: DSH_FLASH,
+          name: 'DeepSeek V4.1 Flash · WorkBuddy',
+          displayId: 'magpie/workbuddy/deepseek-v4.1-flash'
+        },
+        {
+          id: DSH_RAW_NO_NAME,
+          name: 'magpie/workbuddy/glm-5.4',
+          displayId: 'magpie/workbuddy/glm-5.4'
+        },
+        {
+          id: 'openai/gpt-5.4',
+          name: 'GPT-5.4'
+        }
+      ],
+      defaultModel: DSH_FLASH,
+      reasoningEfforts: [],
+      source: 'acp'
+    });
+
+    const fromConfig = modelsFromConfigOptions(
+      [
+        {
+          id: 'model',
+          category: 'model',
+          currentValue: DSH_FLASH,
+          options: [
+            { value: DSH_FLASH, name: 'DeepSeek V4.1 Flash · WorkBuddy' }
+          ]
+        }
+      ],
+      [DSH_EXTRA, 'provider-a/custom-model']
+    );
+    expect(fromConfig?.defaultModel).toBe(DSH_FLASH);
+    expect(fromConfig?.models).toEqual([
+      {
+        id: DSH_FLASH,
+        name: 'DeepSeek V4.1 Flash · WorkBuddy',
+        displayId: 'magpie/workbuddy/deepseek-v4.1-flash'
+      },
+      {
+        id: DSH_EXTRA,
+        name: 'deepseek/deepseek-chat',
+        displayId: 'deepseek/deepseek-chat'
+      },
+      {
+        id: 'provider-a/custom-model',
+        name: 'provider-a/custom-model'
+      }
+    ]);
+  });
 });

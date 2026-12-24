@@ -10,7 +10,65 @@ function hasControlChar(value: string): boolean {
 }
 
 /** 用于批量输入/粘贴拆分模型 ID 的分隔符（换行、中英文逗号、中英文分号）。 */
-const EXTRA_MODELS_SPLIT_PATTERN = /[\r\n,，;；]+/;
+const EXTRA_MODELS_DELIMITER_CHAR = /[\r\n,，;；]/;
+
+/**
+ * 按换行/中英文逗号/分号拆分模型 ID 列表，同时保护 JSON 数组等方括号包裹值（如 `["magpie","workbuddy/deepseek-v4.1-flash"]`）
+ * 内部的逗号不被切碎。
+ */
+function splitExtraModelsInput(raw: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  let bracketDepth = 0;
+  let inDoubleQuote = false;
+  let escaped = false;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inDoubleQuote) {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === '"' && bracketDepth > 0) {
+      inDoubleQuote = !inDoubleQuote;
+      current += ch;
+      continue;
+    }
+    if (!inDoubleQuote) {
+      if (ch === '[') {
+        bracketDepth += 1;
+        current += ch;
+        continue;
+      }
+      if (ch === ']' && bracketDepth > 0) {
+        bracketDepth -= 1;
+        current += ch;
+        continue;
+      }
+      if (bracketDepth === 0 && EXTRA_MODELS_DELIMITER_CHAR.test(ch)) {
+        if (current.trim()) parts.push(current);
+        current = '';
+        continue;
+      }
+    } else if (ch === '\r' || ch === '\n') {
+      // 未闭合引号跨行时复位状态，避免吞掉后续行。
+      inDoubleQuote = false;
+      bracketDepth = 0;
+      if (current.trim()) parts.push(current);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) parts.push(current);
+  return parts;
+}
 
 export function isValidAgentExtraModelId(id: string): boolean {
   const trimmed = id.trim();
@@ -35,7 +93,7 @@ export function normalizeAgentExtraModels(models?: ReadonlyArray<string>): strin
 /** 解析用户输入的单个或批量粘贴文本（支持换行、逗号、分号分隔），返回去重后的模型 ID 列表。 */
 export function parseAgentExtraModelsInput(raw: string): string[] {
   if (!raw.trim()) return [];
-  return normalizeAgentExtraModels(raw.split(EXTRA_MODELS_SPLIT_PATTERN));
+  return normalizeAgentExtraModels(splitExtraModelsInput(raw));
 }
 
 /** 比较两个字符串数组是否按顺序完全一致。 */

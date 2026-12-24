@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, ChevronDown, CircleAlert, CircleCheck, Dices, Eye, LoaderCircle, PawPrint, RefreshCw, RotateCcw, Send, X } from 'lucide-react';
+import { formatModelDisplayId } from '@agent-dock/agent-dock-shared';
 import { api, type Agent, type AgentModel, type AssistantState, type HandoffSuccessorConfig, type HandoffView, type LifecycleReason, type Session } from '../api';
 import { CompactSelect } from '../CompactSelect';
 import { buildConcreteModelSelectState, buildConcreteReasoningEffortState } from '../ModelSelect';
@@ -304,7 +305,9 @@ function InviteBody({
     locale
   });
   const agentLabel = agents.find(agent => agent.id === agentId)?.name ?? (agentId || L("当前 Agent", "Current Agent"));
-  const modelLabel = modelState.displayValue || L("自动模型", "Auto Model");
+  const modelLabel = modelState.displayValue
+    ? (models.find(item => item.id === modelState.displayValue)?.name || formatModelDisplayId(modelState.displayValue))
+    : L("自动模型", "Auto Model");
   const reasoningLabel = reasoningState.displayValue || L("自动强度", "Auto Effort");
   return <div className="mt-4 flex flex-col gap-3 text-[13px] leading-6 text-zinc-700">
     <p className="ui-speech !m-0 self-center">{speech}</p>

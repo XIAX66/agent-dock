@@ -2,8 +2,10 @@ import {
   buildRoutingPolicyPreset,
   DEFAULT_ROUTING_POLICY,
   DEFAULT_ROUTING_QUOTA_POLICY,
+  formatModelDisplayId,
   getEnabledRoutes,
   normalizeFallbackEntry,
+  resolveAdvertisedModelValue,
   resolveEffectiveQuotaPolicy,
   ROUTE_ID_PATTERN,
   ROUTING_FALLBACK_MAX_ENTRIES,
@@ -377,16 +379,18 @@ export function computeRouteHealthBadges(
 
   const trimmedModel = route.model?.trim();
   if (trimmedModel && modelsResult && modelsResult.models.length > 0) {
-    const known = new Set<string>([
+    const knownList = [
       ...modelsResult.models.map(item => item.id),
       ...(modelsResult.defaultModel ? [modelsResult.defaultModel] : []),
       ...(agent.extraModels ?? [])
-    ]);
-    if (!known.has(trimmedModel)) {
+    ];
+    const known = new Set<string>(knownList);
+    if (!known.has(trimmedModel) && !resolveAdvertisedModelValue(trimmedModel, knownList)) {
+      const displayModel = formatModelDisplayId(trimmedModel);
       badges.push({
         tone: 'warning',
-        zh: `模型 "${trimmedModel}" 未在已发现列表中`,
-        en: `Model "${trimmedModel}" not in discovered list`
+        zh: `模型 "${displayModel}" 未在已发现列表中`,
+        en: `Model "${displayModel}" not in discovered list`
       });
     }
   }

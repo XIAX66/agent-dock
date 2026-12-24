@@ -1,4 +1,5 @@
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { formatModelDisplayId } from '@agent-dock/agent-dock-shared';
 import { Spinner } from './Loaders';
 import { ModelSelect } from './ModelSelect';
 import type { AgentModelAvailabilityState } from './agent-config-form';
@@ -27,8 +28,14 @@ export function AgentDefaultModelField({
   const L = useBi();
   const locale = useLocale();
   const trimmed = value.trim();
-  const emptyPlaceholder = availability.runtimeDefaultModel
-    ? availability.runtimeDefaultModel
+  const trimmedDisplay = trimmed ? formatModelDisplayId(trimmed) : '';
+  const configuredDisplay = availability.configuredModel ? formatModelDisplayId(availability.configuredModel) : '';
+  const suggestedDisplay = availability.suggestedModel ? formatModelDisplayId(availability.suggestedModel) : undefined;
+  const runtimeDefaultDisplay = availability.runtimeDefaultModel
+    ? formatModelDisplayId(availability.runtimeDefaultModel)
+    : undefined;
+  const emptyPlaceholder = runtimeDefaultDisplay
+    ? runtimeDefaultDisplay
     : L('选择模型或输入自定义 ID', 'Select model or enter custom ID');
 
   return (
@@ -113,8 +120,8 @@ export function AgentDefaultModelField({
             <div className="min-w-0 flex-1 space-y-2">
               <p>
                 {L(
-                  `当前保存的默认模型「${availability.configuredModel}」不在该 Agent 最新可用模型列表中，新建会话可能被网关拒绝（如 403）。建议清空恢复运行时默认，或改选可用模型后保存。`,
-                  `Saved default model "${availability.configuredModel}" is not in this Agent's latest available model list and may be rejected by the gateway (e.g. 403). Clear it to use the runtime default or switch to an available model, then save.`
+                  `当前保存的默认模型「${configuredDisplay}」不在该 Agent 最新可用模型列表中，新建会话可能被网关拒绝（如 403）。建议清空恢复运行时默认，或改选可用模型后保存。`,
+                  `Saved default model "${configuredDisplay}" is not in this Agent's latest available model list and may be rejected by the gateway (e.g. 403). Clear it to use the runtime default or switch to an available model, then save.`
                 )}
               </p>
               <div className="flex flex-wrap items-center gap-2">
@@ -127,7 +134,7 @@ export function AgentDefaultModelField({
                   <RotateCcw size={12} className="shrink-0" />
                   <span>{L('清空并恢复默认', 'Clear to runtime default')}</span>
                 </button>
-                {availability.suggestedModel && (
+                {availability.suggestedModel && suggestedDisplay && (
                   <button
                     type="button"
                     onClick={() => onChange(availability.suggestedModel!)}
@@ -135,8 +142,8 @@ export function AgentDefaultModelField({
                     className="inline-flex h-10 items-center rounded-md border border-amber-200 bg-amber-100/80 px-3 font-mono text-[12px] font-medium text-amber-950 hover:bg-amber-200/70 sm:h-7 sm:px-2.5 sm:text-[11.5px]"
                   >
                     {L(
-                      `切换为 ${availability.suggestedModel}`,
-                      `Switch to ${availability.suggestedModel}`
+                      `切换为 ${suggestedDisplay}`,
+                      `Switch to ${suggestedDisplay}`
                     )}
                   </button>
                 )}
@@ -155,8 +162,8 @@ export function AgentDefaultModelField({
             <div className="min-w-0 flex-1 space-y-2">
               <p>
                 {L(
-                  `未能读取可用模型列表，且当前持久化了默认模型「${trimmed}」。若该模型已从网关下线或触发 403，请先清空默认模型并保存后再重新探测。`,
-                  `Could not load available models while default model "${trimmed}" is persisted. If this model is no longer served or returns 403, clear it, save, and re-probe.`
+                  `未能读取可用模型列表，且当前持久化了默认模型「${trimmedDisplay}」。若该模型已从网关下线或触发 403，请先清空默认模型并保存后再重新探测。`,
+                  `Could not load available models while default model "${trimmedDisplay}" is persisted. If this model is no longer served or returns 403, clear it, save, and re-probe.`
                 )}
               </p>
               <button

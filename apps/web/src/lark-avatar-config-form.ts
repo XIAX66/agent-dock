@@ -1,4 +1,4 @@
-import type { Locale } from '@agent-dock/agent-dock-shared';
+import { formatModelDisplayId, type Locale } from '@agent-dock/agent-dock-shared';
 import type {
   LarkAvatarReactionMultiBotMode,
   LarkAvatarReactionRoute,
@@ -577,7 +577,8 @@ export function formatWakeCommandEffectiveSummary(
   const locale = options.locale ?? getCurrentLocale();
   const normalized = normalizeWakeCommandForEditor(cmd);
   const agentText = options.agentName?.trim() || normalized.agentId || 'codex';
-  const modelText = normalized.model || options.defaultModelName?.trim() || bi('自动模型', 'Auto model', locale);
+  const rawModel = normalized.model || options.defaultModelName?.trim();
+  const modelText = rawModel ? formatModelDisplayId(rawModel) : bi('自动模型', 'Auto model', locale);
   const ctxText = bi(`上下文 ${normalized.contextMessages} 条`, `${normalized.contextMessages} ctx`, locale);
   const scope = resolveWakeCommandSessionScope(normalized);
   const routeText = normalized.messageRoute === 'main'

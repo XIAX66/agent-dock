@@ -8,6 +8,7 @@ import {
   MAGPIE_NEGATIVE_TTL_MS,
   MAGPIE_REFRESH_COOLDOWN_MS,
   maskAccountLabel,
+  normalizeModelRef,
   resetMagpieUsageCacheForTests,
   resolveAcpSessionIdFromStore,
   resolveAgentUsage,
@@ -607,5 +608,72 @@ describe('magpie-usage 自动识别、多供应商聚合、脱敏与缓存', () 
     expect(res.status).toBe('unavailable');
     expect(res.unavailableCode).toBe('official_unavailable');
     expect(res.cacheTtlMs).toBe(MAGPIE_NEGATIVE_TTL_MS);
+  });
+
+  it('decodes dsh-acp opaque JSON array model IDs in normalizeModelRef without stripping the array empty', () => {
+    expect(normalizeModelRef('["magpie","workbuddy/deepseek-v4.1-flash"]')).toEqual({
+      raw: '["magpie","workbuddy/deepseek-v4.1-flash"]',
+      normalized: 'workbuddy/deepseek-v4.1-flash',
+      hasMagpiePrefix: true,
+      providerId: 'workbuddy',
+      bareModel: 'deepseek-v4.1-flash'
+    });
+
+    expect(normalizeModelRef('["magpie","workbuddy/deepseek-v4.1-flash[1m]"]')).toEqual({
+      raw: '["magpie","workbuddy/deepseek-v4.1-flash[1m]"]',
+      normalized: 'workbuddy/deepseek-v4.1-flash',
+      hasMagpiePrefix: true,
+      providerId: 'workbuddy',
+      bareModel: 'deepseek-v4.1-flash'
+    });
+
+    expect(normalizeModelRef('["deepseek","deepseek-chat"]')).toEqual({
+      raw: '["deepseek","deepseek-chat"]',
+      normalized: 'deepseek/deepseek-chat',
+      hasMagpiePrefix: false,
+      providerId: 'deepseek',
+      bareModel: 'deepseek-chat'
+    });
+
+    // 非二元坏数组也不会被尾部方括号正则清空
+    expect(normalizeModelRef('["broken"]')).toEqual({
+      raw: '["broken"]',
+      normalized: '["broken"]',
+      hasMagpiePrefix: false,
+      bareModel: '["broken"]'
+    });
+  });
+
+  it('attributes dsh-acp opaque Magpie session models to the exact Magpie upstream provider quota', async () => {
+    const home = await makeTempHome({
+      '.config/magpie/gateway.json': JSON.stringify({ addr: MAGPIE_ORIGIN })
+    });
+    const { fetchImpl } = createMagpieMockFetch();
+
+    const usage = await resolveAgentUsage({
+      agentId: 'dsh',
+      model: '["magpie","workbuddy/deepseek-v4.1-flash"]',
+      home,
+      env: {},
+      fetchImpl
+    });
+
+    expect(usage.status).toBe('available');
+    expect(usage.source).toBe('Magpie · WorkBuddy');
+    expect(usage.sourceMeta?.service).toBe('magpie');
+    expect(usage.sourceMeta?.providerId).toBe('workbuddy');
+    expect(usage.sourceMeta?.matchedBy).toBe('session_model');
+    expect(usage.sourceMeta?.matchedModel).toBe('workbuddy/deepseek-v4.1-flash');
+
+    // 非 Magpie provider 的 dsh opaque 模型在未配代理 URL 时不会误归属到 Magpie
+    const directUsage = await resolveAgentUsage({
+      agentId: 'dsh',
+      model: '["deepseek","deepseek-chat"]',
+      home,
+      env: {},
+      fetchImpl
+    });
+    expect(directUsage.status).toBe('unavailable');
+    expect(directUsage.sourceMeta?.service).toBe('official');
   });
 });

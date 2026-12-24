@@ -46,6 +46,15 @@ describe('agent-extra-models helpers and schema', () => {
     expect(parseAgentExtraModelsInput('  \n , ;  ')).toEqual([]);
   });
 
+  it('preserves commas inside bracketed opaque JSON array model IDs when splitting bulk input', () => {
+    const raw = '["magpie","workbuddy/deepseek-v4.1-flash"], provider-a/model-x\n["deepseek","deepseek-chat"]';
+    expect(parseAgentExtraModelsInput(raw)).toEqual([
+      '["magpie","workbuddy/deepseek-v4.1-flash"]',
+      'provider-a/model-x',
+      '["deepseek","deepseek-chat"]'
+    ]);
+  });
+
   it('compares normalized extraModels lists accurately', () => {
     expect(areAgentExtraModelsEqual(['a', 'b'], [' a ', 'b', 'a'])).toBe(true);
     expect(areAgentExtraModelsEqual(['a', 'b'], ['b', 'a'])).toBe(false);

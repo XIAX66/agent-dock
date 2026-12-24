@@ -381,4 +381,52 @@ describe('ComposerModelPanel custom model ID across all engines (#73)', () => {
     }));
     expect(invalidCustom).not.toContain('data-testid="composer-custom-model-apply"');
   });
+
+  it('renders readable displayId instead of raw JSON arrays for dsh-acp opaque models in panel and trigger', () => {
+    const dshFlash = '["magpie","workbuddy/deepseek-v4.1-flash"]';
+    const dshGlm = '["magpie","workbuddy/glm-5.4"]';
+    const dshModels = [
+      { id: dshFlash, name: 'DeepSeek V4.1 Flash · WorkBuddy', displayId: 'magpie/workbuddy/deepseek-v4.1-flash' },
+      // 即使命中未带 displayId 的旧缓存，前端也应安全解码展示
+      { id: dshGlm, name: 'GLM-5.4' }
+    ];
+
+    const panelHtml = renderToStaticMarkup(createElement(ComposerModelPanel, {
+      ...basePanelProps,
+      models: dshModels,
+      activeModelId: dshFlash,
+      modelQuery: ''
+    }));
+    expect(panelHtml).toContain('DeepSeek V4.1 Flash · WorkBuddy');
+    expect(panelHtml).toContain('magpie/workbuddy/deepseek-v4.1-flash');
+    expect(panelHtml).toContain('magpie/workbuddy/glm-5.4');
+    expect(panelHtml).not.toContain('[&quot;magpie&quot;');
+    expect(panelHtml).not.toContain('["magpie"');
+
+    // 搜索框输入解码后的 displayId 时，已命中列表项，不应重复弹出「使用自定义模型 ID」
+    const matchedQueryHtml = renderToStaticMarkup(createElement(ComposerModelPanel, {
+      ...basePanelProps,
+      models: dshModels,
+      activeModelId: dshFlash,
+      modelQuery: 'magpie/workbuddy/glm-5.4'
+    }));
+    expect(matchedQueryHtml).toContain('GLM-5.4');
+    expect(matchedQueryHtml).not.toContain('data-testid="composer-custom-model-apply"');
+
+    // 触发器在有目录与无目录（加载中/缓存未命中）时均不泄露原始 JSON 数组
+    const triggerWithCatalog = renderComposer({
+      models: dshModels,
+      currentModel: dshFlash
+    });
+    expect(triggerWithCatalog).toContain('DeepSeek V4.1 Flash · WorkBuddy');
+    expect(triggerWithCatalog).toContain('DeepSeek V4.1 Flash · WorkBuddy · magpie/workbuddy/deepseek-v4.1-flash');
+    expect(triggerWithCatalog).not.toContain('[&quot;magpie&quot;');
+
+    const triggerWithoutCatalog = renderComposer({
+      models: [],
+      currentModel: dshFlash
+    });
+    expect(triggerWithoutCatalog).toContain('magpie/workbuddy/deepseek-v4.1-flash');
+    expect(triggerWithoutCatalog).not.toContain('[&quot;magpie&quot;');
+  });
 });

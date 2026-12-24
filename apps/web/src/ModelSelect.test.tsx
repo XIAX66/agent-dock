@@ -171,4 +171,33 @@ describe('ModelSelect SSR markup (#171)', () => {
     expect(html).toContain('deepseek-reasoner-custom (Saved)');
     expect(html).not.toContain('ant-select-disabled');
   });
+
+  it('preserves raw opaque wire values while rendering readable labels and meta for dsh-acp models', () => {
+    const dshFlash = '["magpie","workbuddy/deepseek-v4.1-flash"]';
+    const dshSaved = '["magpie","workbuddy/minimax-m4"]';
+    const state = buildConcreteModelSelectState({
+      models: [
+        { id: dshFlash, name: 'DeepSeek V4.1 Flash · WorkBuddy', displayId: 'magpie/workbuddy/deepseek-v4.1-flash' }
+      ],
+      defaultModel: dshFlash,
+      value: dshSaved,
+      showMeta: true,
+      locale: 'zh-CN'
+    });
+
+    // 状态值与选项 value 一律保持原始 wire 值，展示名与 meta 使用可读 ID
+    expect(state.displayValue).toBe(dshSaved);
+    expect(state.resolvedDefault).toBe(dshFlash);
+    expect(state.options[0]).toMatchObject({
+      value: dshSaved,
+      label: 'magpie/workbuddy/minimax-m4（已保存）',
+      meta: 'magpie/workbuddy/minimax-m4'
+    });
+    expect(state.options[1]).toMatchObject({
+      value: dshFlash,
+      label: 'DeepSeek V4.1 Flash · WorkBuddy',
+      badge: '默认',
+      meta: 'magpie/workbuddy/deepseek-v4.1-flash'
+    });
+  });
 });

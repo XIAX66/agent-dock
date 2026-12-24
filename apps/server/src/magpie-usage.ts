@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
+import { formatModelDisplayId } from '@agent-dock/agent-dock-shared';
 import {
   percent,
   resetSeconds,
@@ -248,11 +249,15 @@ export function maskAccountLabel(rawUser?: string, rawAlias?: string): string {
   return `${chars[0]}***${chars[chars.length - 1]}`;
 }
 
-/** 归一化模型字符串：去掉尾部 `[1m]`/`[200k]` 等上下文标记以及 `magpie/` 前缀。 */
+/** 归一化模型字符串：先解码 ACP opaque 数组值，再去掉尾部 `[1m]`/`[200k]` 等上下文标记以及 `magpie/` 前缀。 */
 export function normalizeModelRef(model?: string): { raw?: string; normalized?: string; hasMagpiePrefix: boolean; providerId?: string; bareModel?: string } {
   const raw = stringValue(model);
   if (!raw) return { hasMagpiePrefix: false };
-  const withoutBracket = raw.replace(/\[[^\]]+\]\s*$/, '').trim();
+  // dsh-acp 等 ACP Agent 会把模型值编码为 `["magpie","workbuddy/deepseek-v4.1-flash"]`；
+  // 必须先解码为 `provider/model`，否则尾部 `[...]` 剥离正则会把整串 JSON 数组清空导致额度归属丢失。
+  const decoded = formatModelDisplayId(raw);
+  // 仅剥离尾部附带的 `[1m]`/`[200k]`/`[effort=high]` 标记（要求前面有非空模型主体），绝不清空整段 `[...]`。
+  const withoutBracket = decoded.replace(/^(.+?)\[[^\]]+\]\s*$/, '$1').trim();
   const hasMagpiePrefix = /^magpie\//i.test(withoutBracket);
   const normalized = hasMagpiePrefix ? withoutBracket.replace(/^magpie\//i, '').trim() : withoutBracket;
   const slash = normalized.indexOf('/');

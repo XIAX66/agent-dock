@@ -4,6 +4,7 @@ import {
   defaultLarkGroupToolsAllowSend,
   defaultLarkGroupToolsEnabled,
   defaultLarkMentionOnProgressCard,
+  formatModelDisplayId,
   normalizeLarkReactionEmoji,
   normalizeLarkSuperagentConfig,
   resolveLarkReactionTriggerEmojis,
@@ -288,14 +289,21 @@ export function resolveReasoningEffort(
 }
 
 /** 保留已保存但暂未发现的选项，避免加载/降级时显示空白或静默清空。 */
-export function withSavedOption(
-  options: Array<{ id: string; name: string }>,
+export function withSavedOption<T extends { id: string; name: string; displayId?: string }>(
+  options: T[],
   selected: string,
   locale: Locale = getCurrentLocale()
-) {
-  return selected && !options.some(option => option.id === selected)
-    ? [{ id: selected, name: bi(`${selected}（已保存）`, `${selected} (Saved)`, locale) }, ...options]
-    : options;
+): Array<T | { id: string; name: string; displayId?: string }> {
+  if (!selected || options.some(option => option.id === selected)) return options;
+  const displayId = formatModelDisplayId(selected);
+  return [
+    {
+      id: selected,
+      name: bi(`${displayId}（已保存）`, `${displayId} (Saved)`, locale),
+      ...(displayId !== selected ? { displayId } : {})
+    },
+    ...options
+  ];
 }
 
 export type LarkPrivateKeySource = 'path' | 'pem';

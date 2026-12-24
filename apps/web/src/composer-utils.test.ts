@@ -161,6 +161,15 @@ describe('filterAgentModels', () => {
     expect(filterAgentModels(models, '   ')).toEqual(models);
     expect(filterAgentModels(models, ' FABLE ')).toEqual([{ id: 'fable', name: 'Fable' }]);
   });
+
+  it('matches dsh-acp opaque models by decoded displayId terms', () => {
+    const dshModels = [
+      { id: '["magpie","workbuddy/deepseek-v4.1-flash"]', name: 'DeepSeek V4.1 Flash · WorkBuddy', displayId: 'magpie/workbuddy/deepseek-v4.1-flash' },
+      { id: '["magpie","workbuddy/glm-5.4"]', name: 'GLM-5.4' }
+    ];
+    expect(filterAgentModels(dshModels, 'magpie/workbuddy/glm-5.4')).toEqual([dshModels[1]]);
+    expect(filterAgentModels(dshModels, 'magpie deepseek')).toEqual([dshModels[0]]);
+  });
 });
 
 describe('composer references (continued)', () => {

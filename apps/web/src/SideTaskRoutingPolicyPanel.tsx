@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { Checkbox, Input, InputNumber, Segmented, Switch } from 'antd';
 import {
+  formatModelDisplayId,
   getEnabledRoutes,
   renderRoutingPolicyPrompt,
   resolveEffectiveQuotaPolicy,
@@ -288,12 +289,14 @@ function RoutingRuleCard({
     }
     const agent = agents.find(item => item.id === entry.agentId);
     const name = agent?.name ?? entry.agentId;
-    return [name, entry.model || L('默认模型', 'Default model'), ...(entry.reasoningEffort ? [entry.reasoningEffort] : [])].join(' · ');
+    return [name, entry.model ? formatModelDisplayId(entry.model) : L('默认模型', 'Default model'), ...(entry.reasoningEffort ? [entry.reasoningEffort] : [])].join(' · ');
   };
 
   const summaryTarget = [
     selectedAgent?.name ?? (rule.agentId || L('未选 Agent', 'No Agent')),
-    rule.model || models.data?.defaultModel || L('自动模型', 'Auto model'),
+    (rule.model || models.data?.defaultModel)
+      ? formatModelDisplayId((rule.model || models.data?.defaultModel)!)
+      : L('自动模型', 'Auto model'),
     ...(rule.reasoningEffort || models.data?.defaultReasoningEffort ? [rule.reasoningEffort || models.data?.defaultReasoningEffort!] : []),
     ...(fallbackChain.length ? [L(`热备 ${fallbackChain.length}`, `${fallbackChain.length} backup`)] : [])
   ].join(' · ');

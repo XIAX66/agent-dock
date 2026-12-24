@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3';
 import { basename } from 'node:path';
 import {
   computeCacheHitStats,
+  formatModelDisplayId,
   resolveSessionTitle,
   summarizeFirstPromptTitle,
   type SessionUsageDetail,
@@ -443,7 +444,7 @@ export function createUsageRepository(sqlite: Database.Database): UsageRepositor
 
         const items: UsageBreakdownItem[] = rows.map(row => ({
           key: `${row.agent_id}::${row.model_name}`,
-          label: row.model_name,
+          label: formatModelDisplayId(row.model_name),
           sublabel: agentNames.get(row.agent_id) || row.agent_id,
           model: row.model_name,
           agentId: row.agent_id,

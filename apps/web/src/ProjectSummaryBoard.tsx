@@ -21,6 +21,7 @@ import {
   Unlink,
   Zap
 } from 'lucide-react';
+import { formatModelDisplayId } from '@agent-dock/agent-dock-shared';
 import { api, type Agent, type Session } from './api';
 import { AgentIcon } from './AgentIcon';
 import { CustomSelect } from './CustomSelect';
@@ -294,7 +295,7 @@ export function ProjectSummaryBoard({
     if (savedSummaryPref?.agentId) {
       const matchedModel = availableModels.find(m => m.id === savedSummaryPref.model);
       const matchedEffort = availableEfforts.find(e => e.id === savedSummaryPref.reasoningEffort);
-      const modelPart = matchedModel?.name || savedSummaryPref.model || agentName(savedSummaryPref.agentId);
+      const modelPart = matchedModel?.name || (savedSummaryPref.model ? formatModelDisplayId(savedSummaryPref.model) : '') || agentName(savedSummaryPref.agentId);
       const effortPart = matchedEffort?.name || savedSummaryPref.reasoningEffort;
       return effortPart ? `${modelPart} · ${effortPart}` : modelPart;
     }

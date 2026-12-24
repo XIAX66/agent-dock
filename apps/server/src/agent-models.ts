@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 import { createAcpRuntime, createAgentRegistry, createRuntimeStore, type AcpRuntime, type AcpRuntimeEnsureInput, type AcpRuntimeHandle, type AcpRuntimeStatus } from 'acpx/runtime';
-import { isCursorDesktopIdeCommand, isDesktopIdeLauncherCommand, type AgentConfig, type ExecutionEngineId } from '@agent-dock/agent-dock-shared';
+import { formatModelDisplayId, isCursorDesktopIdeCommand, isDesktopIdeLauncherCommand, type AgentConfig, type ExecutionEngineId } from '@agent-dock/agent-dock-shared';
 import { buildAcpxSessionOptions, computeAgentExternalConfigFingerprint, isModelUnavailableError, parseUnadvertisedModelFallback, resolveAcpxAgentArgv, resolveModelAgainstAvailable } from '@agent-dock/agent-dock-acp-client';
 import { antigravitySpawnEnv } from './antigravity-usage.js';
 
@@ -21,7 +21,7 @@ export const ACP_MODEL_BREAKER_THRESHOLD = 2;
 export const ACP_MODEL_BREAKER_COOLDOWN_MS = 120_000;
 const ACP_PROBE_SHUTDOWN_TIMEOUT_MS = 5_000;
 
-export interface AgentModel { id: string; name: string }
+export interface AgentModel { id: string; name: string; displayId?: string }
 export interface AgentModelsResult { models: AgentModel[]; defaultModel?: string; reasoningEfforts: AgentModel[]; defaultReasoningEffort?: string; source?: 'acp' | 'cli' | 'agent'; warning?: string }
 export interface CliModelsDiscoveryResult {
   models: AgentModel[];
@@ -598,13 +598,30 @@ function parseModelIds(output: string): AgentModel[] {
   return output.split(/\r?\n/).map(line => line.trim()).filter(line => line && !/\s/.test(line) && !line.startsWith('[')).map(id => ({ id, name: id }));
 }
 
+function buildAgentModel(rawId: string, rawName?: string): AgentModel {
+  const id = rawId.trim();
+  const decodedDisplayId = formatModelDisplayId(id);
+  const hasOpaqueId = decodedDisplayId !== id;
+  const trimmedName = rawName?.trim();
+  const name = trimmedName && trimmedName !== id
+    ? formatModelDisplayId(trimmedName)
+    : decodedDisplayId;
+  return {
+    id,
+    name,
+    ...(hasOpaqueId ? { displayId: decodedDisplayId } : {})
+  };
+}
+
 function collectOptionLabelMap(option: Record<string, any> | undefined): Map<string, string> {
   const names = new Map<string, string>();
   const add = (entry: any) => {
     // 同一 model id 可能带多个别名（如 "xxx[1M]" 与 "xxx"）。保留首个名称，
     // 后续同 id 项不得覆盖，否则列表里的名字会随探测顺序漂移。
     if (typeof entry?.value === 'string' && entry.value.trim() && !names.has(entry.value)) {
-      names.set(entry.value, typeof entry.name === 'string' && entry.name.trim() ? entry.name : entry.value);
+      const value = entry.value;
+      const rawName = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : undefined;
+      names.set(value, rawName && rawName !== value ? formatModelDisplayId(rawName) : formatModelDisplayId(value));
     }
   };
   for (const item of Array.isArray(option?.options) ? option.options : []) {
@@ -633,7 +650,7 @@ export function modelsFromAcpStatus(status: AcpRuntimeStatus | undefined): Agent
     : status.models?.currentModelId;
   if (!ids.length && !currentModelId && !reasoningEfforts.length) return undefined;
   return {
-    models: ids.map(id => ({ id, name: names.get(id) ?? id })),
+    models: ids.map(id => buildAgentModel(id, names.get(id))),
     ...(currentModelId ? { defaultModel: currentModelId } : {}),
     reasoningEfforts,
     ...(typeof reasoningOption?.currentValue === 'string' ? { defaultReasoningEffort: reasoningOption.currentValue } : {}),
@@ -809,13 +826,13 @@ export function modelsFromConfigOptions(configOptions: Array<Record<string, any>
   const currentModelId = typeof modelOption?.currentValue === 'string' ? modelOption.currentValue : undefined;
   const ids = [...names.keys()];
   if (!ids.length && !currentModelId && !reasoningEfforts.length) return undefined;
-  const models = ids.map(id => ({ id, name: names.get(id) ?? id }));
+  const models = ids.map(id => buildAgentModel(id, names.get(id)));
   if (extraModels?.length) {
     const seen = new Set(models.map(item => item.id));
     for (const id of extraModels) {
       if (id && !seen.has(id)) {
         seen.add(id);
-        models.push({ id, name: id });
+        models.push(buildAgentModel(id));
       }
     }
   }
@@ -1055,7 +1072,7 @@ function mergeExtraModels(value: AgentModelsResult, extraModels?: string[]): Age
   const seen = new Set(value.models.map(m => m.id));
   const extras = extraModels
     .filter(id => id && !seen.has(id))
-    .map(id => ({ id, name: id }));
+    .map(id => buildAgentModel(id));
   return extras.length ? { ...value, models: [...value.models, ...extras] } : value;
 }
 

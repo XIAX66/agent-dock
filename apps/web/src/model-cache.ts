@@ -29,7 +29,7 @@ const browserStorage = (): ModelCacheStorage | undefined => {
 const cacheKey = (agentId: string, model?: string, engine?: ExecutionEngineId) =>
   `${CACHE_PREFIX}:${encodeURIComponent(agentId)}:${encodeURIComponent(model ?? '')}${engine && engine !== 'acpx' ? `:${engine}` : ''}`;
 
-const validOptions = (value: unknown): value is AgentModel[] => Array.isArray(value) && value.every(option => option && typeof option === 'object' && typeof (option as AgentModel).id === 'string' && typeof (option as AgentModel).name === 'string');
+const validOptions = (value: unknown): value is AgentModel[] => Array.isArray(value) && value.every(option => option && typeof option === 'object' && typeof (option as AgentModel).id === 'string' && typeof (option as AgentModel).name === 'string' && ((option as AgentModel).displayId === undefined || typeof (option as AgentModel).displayId === 'string'));
 
 const validResult = (value: unknown): value is AgentModelsResult => {
   if (!value || typeof value !== 'object') return false;
