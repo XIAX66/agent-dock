@@ -508,7 +508,8 @@ describe('Companion UI resilience across initial load, background refetch failur
 
     const sessionPaneSrc = readFileSync(join(webSrcDir, 'SessionPane.tsx'), 'utf8');
     expect(sessionPaneSrc).not.toContain('enabled: events.isSuccess');
-    expect(sessionPaneSrc).toContain('enabled: events.data !== undefined && !isRemoteNodeOffline');
+    expect(sessionPaneSrc).toContain('shouldEnableSessionEventStream');
+    expect(sessionPaneSrc).toContain('hasData: events.data !== undefined');
 
     const traceExportSrc = readFileSync(join(webSrcDir, 'TraceExportDialog.tsx'), 'utf8');
     expect(traceExportSrc).not.toContain('tasksQuery.isSuccess');
