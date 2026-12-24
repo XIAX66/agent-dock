@@ -12,6 +12,7 @@ import {
   formatLarkGroupToolsMigrationNotice,
   hydrateLarkAuthForm,
   isLarkAuthFormReady,
+  normalizeLarkAckEmojiForm,
   normalizeLarkGroupMainReplyMode,
   normalizeLarkSuperagentForm,
   normalizeLarkTurnSyncForm,
@@ -146,9 +147,15 @@ describe('Lark authMode & ClientAssertion form contract', () => {
     });
   });
 
-  it('defaults reactionResponseEnabled and showQueuedCard to true on new Lark bot form (#114)', () => {
+  it('defaults reactionResponseEnabled, ackReactionEnabled, ackReactionEmoji=OnIt and showQueuedCard on new Lark bot form (#114)', () => {
     expect(DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled).toBe(true);
+    expect(DEFAULT_NEW_LARK_BOT_FORM.ackReactionEnabled).toBe(true);
+    expect(DEFAULT_NEW_LARK_BOT_FORM.ackReactionEmoji).toBe('OnIt');
     expect(DEFAULT_NEW_LARK_BOT_FORM.showQueuedCard).toBe(true);
+    expect(normalizeLarkAckEmojiForm('onit')).toBe('OnIt');
+    expect(normalizeLarkAckEmojiForm('Typing')).toBe('Typing');
+    expect(normalizeLarkAckEmojiForm('')).toBe('OnIt');
+    expect(normalizeLarkAckEmojiForm(undefined)).toBe('OnIt');
   });
 
   it('defaults groupMainReplyMode to direct and normalizes unknown values safely (#165)', () => {

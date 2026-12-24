@@ -67,7 +67,7 @@ describe('shared i18n engine & catalog integrity', () => {
       .toBe('任务 #42 · 已用时 1m 5s');
   });
 
-  it('localizes all 20 built-in themes and all 34 Lark reaction emojis without stray CJK in en-US', () => {
+  it('localizes all 20 built-in themes and all 35 Lark reaction emojis without stray CJK in en-US', () => {
     expect(BUILTIN_THEMES.length).toBe(20);
     for (const theme of BUILTIN_THEMES) {
       const zh = localizeThemeDisplay(theme, 'zh-CN');
@@ -78,6 +78,8 @@ describe('shared i18n engine & catalog integrity', () => {
       expect(en.description && !CJK_RE.test(en.description), `Theme ${theme.id} en-US description invalid`).toBe(true);
     }
 
+    expect(localizeLarkReactionEmojiLabel('OnIt', '在办了 / 收到', 'zh-CN')).toBe('在办了 / 收到');
+    expect(localizeLarkReactionEmojiLabel('OnIt', '在办了 / 收到', 'en-US')).toBe('On it');
     for (const emoji of larkReactionEmojiOptions) {
       const enLabel = localizeLarkReactionEmojiLabel(emoji.code, emoji.label, 'en-US');
       expect(enLabel.length).toBeGreaterThan(0);

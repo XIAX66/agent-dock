@@ -1,9 +1,12 @@
 import {
+  DEFAULT_LARK_ACK_REACTION_EMOJI,
   DEFAULT_LARK_SUPERAGENT_CONFIG,
   defaultLarkGroupToolsAllowSend,
   defaultLarkGroupToolsEnabled,
   defaultLarkMentionOnProgressCard,
+  normalizeLarkReactionEmoji,
   normalizeLarkSuperagentConfig,
+  resolveLarkReactionTriggerEmojis,
   type Locale
 } from '@agent-dock/agent-dock-shared';
 import type {
@@ -27,8 +30,12 @@ import type {
   LarkTurnSyncConfig,
   LarkTurnSyncConfigInput
 } from './api';
-import { resolveLarkReactionTriggerEmojis } from '@agent-dock/agent-dock-shared';
 import { bi, getCurrentLocale } from './i18n';
+
+export function normalizeLarkAckEmojiForm(value: unknown): string {
+  if (typeof value !== 'string') return DEFAULT_LARK_ACK_REACTION_EMOJI;
+  return normalizeLarkReactionEmoji(value) || DEFAULT_LARK_ACK_REACTION_EMOJI;
+}
 
 export const DEFAULT_LARK_SUPERAGENT: LarkSuperagentConfig = {
   ...DEFAULT_LARK_SUPERAGENT_CONFIG
@@ -218,6 +225,8 @@ export const DEFAULT_NEW_LARK_BOT_FORM = {
   peerBotsAllowed: true,
   quietReply: false,
   reactionResponseEnabled: true,
+  ackReactionEnabled: true,
+  ackReactionEmoji: DEFAULT_LARK_ACK_REACTION_EMOJI,
   reactionConfirmation: DEFAULT_LARK_REACTION_CONFIRMATION,
   showQueuedCard: true,
   mentionOnProgressCard: defaultLarkMentionOnProgressCard,

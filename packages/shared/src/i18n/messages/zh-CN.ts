@@ -421,7 +421,8 @@ export const sharedZhCN = {
   'theme.builtin-everforest-light.name': 'Everforest Light',
   'theme.builtin-everforest-light.description': '温润森系原木亚麻与苍翠松苔，柔和护眼的自然系浅色',
 
-  // Lark reaction emojis (34)
+  // Lark reaction emojis (35)
+  'emoji.OnIt': '在办了 / 收到',
   'emoji.THUMBSUP': '点赞',
   'emoji.OK': '好的',
   'emoji.DONE': '完成',

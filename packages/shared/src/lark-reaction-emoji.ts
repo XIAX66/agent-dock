@@ -15,7 +15,10 @@ export interface LarkReactionEmojiOption {
   label: string;
 }
 
+export const DEFAULT_LARK_ACK_REACTION_EMOJI = 'OnIt';
+
 export const larkReactionEmojiOptions: readonly LarkReactionEmojiOption[] = [
+  { code: 'OnIt', emoji: '🏃', label: '在办了 / 收到' },
   { code: 'THUMBSUP', emoji: '👍', label: '点赞' },
   { code: 'OK', emoji: '👌', label: '好的' },
   { code: 'DONE', emoji: '✅', label: '完成' },
@@ -59,6 +62,8 @@ const byEmoji = new Map(larkReactionEmojiOptions.map(option => [emojiKey(option.
 
 /** 官方列表里常见、但不在常用集合里的 unicode 预览。 */
 const extraEmojiAliases: Record<string, string> = {
+  '🏃‍♂️': 'OnIt',
+  '🏃‍♀️': 'OnIt',
   '😀': 'SMILE',
   '😃': 'SMILE',
   '😁': 'SMILE',

@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_LARK_ACK_REACTION_EMOJI,
   MAX_LARK_REACTION_TRIGGER_EMOJIS,
+  findLarkReactionEmoji,
+  larkReactionEmojiOptions,
   matchesLarkReactionEmoji,
+  normalizeLarkReactionEmoji,
   normalizeLarkReactionEmojiList,
   resolveLarkReactionTriggerEmojis,
   validateLarkReactionEmojiList
@@ -54,5 +58,17 @@ describe('lark reaction emoji multi-value helpers (#148)', () => {
     expect(matchesLarkReactionEmoji('legacy_code', configured)).toBe('Legacy_Code');
     expect(matchesLarkReactionEmoji('SMILE', configured)).toBeUndefined();
     expect(matchesLarkReactionEmoji('', configured)).toBeUndefined();
+  });
+
+  it('includes OnIt preset at the top and normalizes case/colon/emoji variants to OnIt', () => {
+    expect(DEFAULT_LARK_ACK_REACTION_EMOJI).toBe('OnIt');
+    expect(larkReactionEmojiOptions[0]).toEqual({ code: 'OnIt', emoji: '🏃', label: '在办了 / 收到' });
+    expect(findLarkReactionEmoji('OnIt')).toEqual({ code: 'OnIt', emoji: '🏃', label: '在办了 / 收到' });
+    expect(normalizeLarkReactionEmoji('OnIt')).toBe('OnIt');
+    expect(normalizeLarkReactionEmoji('onit')).toBe('OnIt');
+    expect(normalizeLarkReactionEmoji(':onit:')).toBe('OnIt');
+    expect(normalizeLarkReactionEmoji('🏃')).toBe('OnIt');
+    expect(normalizeLarkReactionEmoji('🏃‍♂️')).toBe('OnIt');
+    expect(matchesLarkReactionEmoji('onit', ['OnIt'])).toBe('OnIt');
   });
 });

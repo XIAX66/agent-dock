@@ -5,6 +5,7 @@ import { larkReactionEmojiOptions, normalizeLarkReactionEmoji } from '@agent-doc
 import { I18nProvider } from './i18n';
 import { ReactionEmojiOptionList, ReactionEmojiPicker, ReactionTriggerEmojiCard } from './ReactionEmojiPicker';
 import {
+  QUICK_PICK_REACTION_EMOJIS,
   filterReactionEmojiRows,
   reactionEmojiCustomValues,
   reactionEmojiIsCustom,
@@ -15,6 +16,7 @@ import {
   reactionEmojiSelection,
   reactionEmojiSelections,
   removeReactionEmojiValue,
+  resolveCustomReactionEmojiCandidate,
   resolveReactionTriggerEmojis,
   toggleReactionEmojiValue
 } from './lark-avatar-emoji';
@@ -204,5 +206,112 @@ describe('reaction emoji options', () => {
     expect(picker).toContain('reaction-emoji-multi-picker');
     expect(picker).toContain('2/10');
     expect(CJK_RE.test(picker)).toBe(false);
+  });
+
+  it('includes OnIt preset in quick picks & search, offers custom emoji_type add action, and omits empty/virtual-default option when allowEmpty=false', () => {
+    const CJK_RE = /[\u4e00-\u9fff]/;
+
+    expect(QUICK_PICK_REACTION_EMOJIS[0]).toBe('OnIt');
+    expect(reactionEmojiSelection('OnIt', 'zh-CN')).toEqual({
+      code: 'OnIt',
+      emoji: '🏃',
+      label: '在办了 / 收到',
+      custom: false
+    });
+    expect(reactionEmojiSelection('onit', 'en-US')).toEqual({
+      code: 'OnIt',
+      emoji: '🏃',
+      label: 'On it',
+      custom: false
+    });
+
+    const rowsZh = reactionEmojiListRows([], 'zh-CN');
+    expect(filterReactionEmojiRows(rowsZh, 'onit').map(r => r.code)).toContain('OnIt');
+    expect(filterReactionEmojiRows(rowsZh, '在办了').map(r => r.code)).toContain('OnIt');
+    expect(filterReactionEmojiRows(rowsZh, '🏃').map(r => r.code)).toContain('OnIt');
+
+    const rowsEn = reactionEmojiListRows([], 'en-US');
+    expect(filterReactionEmojiRows(rowsEn, 'On it').map(r => r.code)).toContain('OnIt');
+    expect(filterReactionEmojiRows(rowsEn, '在办了').map(r => r.code)).toContain('OnIt');
+
+    // Custom code candidate helper aligns with normalizeLarkReactionEmoji
+    expect(resolveCustomReactionEmojiCandidate('Typing', ['OK'])).toEqual({ code: 'Typing', emoji: '•' });
+    expect(resolveCustomReactionEmojiCandidate(':StatusInMeeting:', [])).toEqual({ code: 'StatusInMeeting', emoji: '•' });
+    expect(resolveCustomReactionEmojiCandidate('onit', [])).toBeUndefined();
+    expect(resolveCustomReactionEmojiCandidate('Typing', ['typing'])).toBeUndefined();
+    expect(resolveCustomReactionEmojiCandidate('两个表情', [])).toBeUndefined();
+    expect(resolveCustomReactionEmojiCandidate('   ', [])).toBeUndefined();
+
+    // Multi-select custom add CTA in zh-CN & en-US
+    const zhCustomMulti = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'zh-CN' },
+        createElement(ReactionEmojiOptionList, {
+          multiple: true,
+          values: ['OK'],
+          searchQuery: 'Typing',
+          onSearchChange: () => undefined,
+          onToggle: () => undefined
+        })
+      )
+    );
+    expect(zhCustomMulti).toContain('data-testid="reaction-emoji-add-custom"');
+    expect(zhCustomMulti).toContain('data-custom-emoji-code="Typing"');
+    expect(zhCustomMulti).toContain('添加自定义表情代码「Typing」');
+
+    const enCustomMulti = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en-US' },
+        createElement(ReactionEmojiOptionList, {
+          multiple: true,
+          values: ['OK'],
+          searchQuery: 'Typing',
+          onSearchChange: () => undefined,
+          onToggle: () => undefined
+        })
+      )
+    );
+    expect(enCustomMulti).toContain('data-testid="reaction-emoji-add-custom"');
+    expect(enCustomMulti).toContain('Add custom emoji code &quot;Typing&quot;');
+    expect(CJK_RE.test(enCustomMulti)).toBe(false);
+
+    // Single-select searchable with allowEmpty=false (used by Arrival Ack Emoji): no empty option, no virtual default, supports custom code
+    const singleNoEmptyZh = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'zh-CN' },
+        createElement(ReactionEmojiOptionList, {
+          value: 'OnIt',
+          allowEmpty: false,
+          searchQuery: '',
+          onSearchChange: () => undefined,
+          onPick: () => undefined
+        })
+      )
+    );
+    expect(singleNoEmptyZh).toContain('data-emoji-code="OnIt"');
+    expect(singleNoEmptyZh).toContain('data-testid="reaction-emoji-quick-OnIt"');
+    expect(singleNoEmptyZh).not.toContain('data-emoji-code=""');
+    expect(singleNoEmptyZh).not.toContain('未选择');
+    expect(singleNoEmptyZh).not.toContain('跟随默认');
+
+    const singleCustomEn = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en-US' },
+        createElement(ReactionEmojiOptionList, {
+          value: 'OnIt',
+          allowEmpty: false,
+          searchQuery: 'Typing',
+          onSearchChange: () => undefined,
+          onPick: () => undefined
+        })
+      )
+    );
+    expect(singleCustomEn).toContain('data-testid="reaction-emoji-add-custom"');
+    expect(singleCustomEn).toContain('Use custom emoji code &quot;Typing&quot;');
+    expect(CJK_RE.test(singleCustomEn)).toBe(false);
   });
 });

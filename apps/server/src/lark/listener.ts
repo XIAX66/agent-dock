@@ -17,7 +17,15 @@ import { degradeMarkdownForLark } from './output-plugins/gen-ui-degrade.js';
 import type { WatchCaseRoutingResolution } from '../assistant/service.js';
 import { classifyQuotaOrRateLimitError, formatRoutingTargetLabel, routingTargetKey } from '../assistant/routing-quota.js';
 import { getActiveServerLocale } from '../locale-service.js';
-import { defaultHighRiskPattern, defaultLarkTraceLimit, readLarkConfig, type LarkGroupSessionScope, type StoredLarkConfig } from './config.js';
+import {
+  defaultHighRiskPattern,
+  defaultLarkAckReactionEmoji,
+  defaultLarkTraceLimit,
+  normalizeLarkAckReactionEmoji,
+  readLarkConfig,
+  type LarkGroupSessionScope,
+  type StoredLarkConfig
+} from './config.js';
 import { isCard2DowngradedShell, parseLarkMessageContent, type LarkMessageResource } from './message-content.js';
 import {
   boundLarkCardElements,
@@ -438,7 +446,7 @@ type PersistedLarkCardTask = {
   /** 对账重试次数：原卡更新失败（非不可更新错误）时累计，达到上限后不再等待下次对账。 */
   reconcile_attempts?: number;
 };
-const acknowledgementEmojis = ['OK', 'THUMBSUP', 'FINGERHEART', 'APPLAUSE', 'JIAYI'] as const;
+const defaultAcknowledgementEmoji = defaultLarkAckReactionEmoji;
 
 // 飞书长连接重连策略：网络长时间不可用（如 DNS 持续失败）时，SDK 默认按服务端下发的
 // 固定间隔无限重试，会持续刷屏并空耗资源。这里统一走指数退避并设置硬性次数上限。
@@ -3362,7 +3370,10 @@ export class LarkMessageCoordinator {
       ...(existingAutoMainThread?.sessionId ? { preferredSessionId: existingAutoMainThread.sessionId } : {}),
       ...(existingAutoMainThread?.configKey ? { preferredSessionConfigKey: existingAutoMainThread.configKey } : {}),
       ...(handoverForceMainThread ? { handoverForceMainThread: true } : {}),
-      ...(matchedWatch ? { watchTrigger: matchedWatch } : {}),
+      ...(matchedWatch ? {
+        watchTrigger: matchedWatch,
+        ...(matchedWatch.rule.ackEmoji?.trim() ? { skipReaction: true } : {})
+      } : {}),
       ...(matchedRegex ? {
         regexTrigger: {
           ruleId: matchedRegex.rule.id,
@@ -6358,13 +6369,13 @@ export class LarkMessageCoordinator {
         ? { mentionOpenId: task.mentionOpenId }
         : {};
     const firstAttempt = !task.cardMessageId;
-    const emojiType = acknowledgementEmojis[Math.floor(this.random() * acknowledgementEmojis.length)] ?? acknowledgementEmojis[0];
+    const emojiType = normalizeLarkAckReactionEmoji(config.ackReactionEmoji, defaultAcknowledgementEmoji);
     let reactionId: string | undefined;
-    if (firstAttempt && !task.skipReaction && config.reactionResponseEnabled !== false) {
+    if (firstAttempt && !task.skipReaction && config.ackReactionEnabled !== false) {
       try {
         reactionId = (await this.service.addReaction(event.messageId, emojiType)).reactionId;
       } catch (error) {
-        this.log.warn({ error, messageId: event.messageId }, '发送飞书确认表情失败，继续执行任务');
+        this.log.warn({ error, messageId: event.messageId, emojiType }, '发送飞书确认表情失败，继续执行任务');
       }
     }
 
@@ -7981,6 +7992,9 @@ export class LarkLongConnectionListener implements LarkListener {
       loggerLevel: LoggerLevel.warn,
       ...(this.options.sdkLogger ? { logger: this.options.sdkLogger } : {})
     }).register({
+      'im.message.reaction.deleted_v1': () => {
+        // 机器人撤回确认表情或群成员取消表情时飞书会推送 deleted_v1；注册空处理器消除 SDK `no im.message.reaction.deleted_v1 handle` 警告刷屏。
+      },
       'im.message.reaction.created_v1': (event: any) => {
         const reaction = parseLarkReactionEvent(event);
         if (!reaction) return;

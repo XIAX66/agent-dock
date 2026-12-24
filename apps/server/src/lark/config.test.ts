@@ -334,6 +334,61 @@ describe('Lark bot reactionResponseEnabled & showQueuedCard switches (#114)', ()
     expect(botB?.reactionResponseEnabled).toBe(true);
     expect(botB?.showQueuedCard).toBe(true);
   });
+
+  it('defaults ackReactionEnabled to true and ackReactionEmoji to OnIt, decouples from reactionResponseEnabled, and validates custom codes', async () => {
+    const repo = repository();
+    const created = await configured(repo, { appId: 'cli_ack_a', appSecret: 'sec_a' });
+    expect(created.ackReactionEnabled).toBe(true);
+    expect(created.ackReactionEmoji).toBe('OnIt');
+    expect(publicLarkConfigs([created]).bots[0]).toMatchObject({
+      ackReactionEnabled: true,
+      ackReactionEmoji: 'OnIt',
+      reactionResponseEnabled: true
+    });
+
+    // Legacy record missing ackReaction* normalizes cleanly to enabled + fixed OnIt
+    await repo.set('lark.bots', JSON.stringify([{ appId: 'cli_ack_legacy', appSecret: 'sec_legacy' }]));
+    const legacy = await readLarkConfig(repo, 'cli_ack_legacy');
+    expect(legacy?.ackReactionEnabled).toBe(true);
+    expect(legacy?.ackReactionEmoji).toBe('OnIt');
+    expect(publicLarkConfigs([legacy!]).bots[0]).toMatchObject({
+      ackReactionEnabled: true,
+      ackReactionEmoji: 'OnIt'
+    });
+
+    // Turning off ackReactionEnabled keeps reactionResponseEnabled=true; normalizing case + custom codes works
+    await saveLarkConfig(repo, undefined, {
+      originalAppId: 'cli_ack_legacy',
+      ackReactionEnabled: false,
+      ackReactionEmoji: 'onit'
+    });
+    const afterMuteAck = await readLarkConfig(repo, 'cli_ack_legacy');
+    expect(afterMuteAck?.ackReactionEnabled).toBe(false);
+    expect(afterMuteAck?.ackReactionEmoji).toBe('OnIt');
+    expect(afterMuteAck?.reactionResponseEnabled).toBe(true);
+
+    // Custom Feishu emoji_type code persists across unrelated agent stage saves
+    await saveLarkConfig(repo, undefined, {
+      originalAppId: 'cli_ack_legacy',
+      ackReactionEnabled: true,
+      ackReactionEmoji: 'Typing'
+    });
+    await saveLarkConfig(repo, undefined, {
+      stage: 'agent',
+      originalAppId: 'cli_ack_legacy',
+      defaultAgentId: 'codex',
+      preInjectPrompt: 'preserve ack settings'
+    });
+    const afterAgent = await readLarkConfig(repo, 'cli_ack_legacy');
+    expect(afterAgent?.ackReactionEnabled).toBe(true);
+    expect(afterAgent?.ackReactionEmoji).toBe('Typing');
+
+    // Invalid emoji token is rejected with 400
+    await expect(saveLarkConfig(repo, undefined, {
+      originalAppId: 'cli_ack_legacy',
+      ackReactionEmoji: '两个表情'
+    })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG', statusCode: 400 });
+  });
 });
 
 describe('Lark bot ClientAssertion authMode, redaction & zero-downtime migration', () => {

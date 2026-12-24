@@ -36,7 +36,8 @@ import { ModelSelect } from './ModelSelect';
 import { DeferredMount, DeferredSkeleton } from './DeferredMount';
 import { ExitGate } from './ExitGate';
 import { HoverTooltip } from './HoverTooltip';
-import { DEFAULT_LARK_AUTH_FORM, DEFAULT_LARK_REACTION_CONFIRMATION, DEFAULT_LARK_SUPERAGENT, DEFAULT_LARK_TURN_SYNC, DEFAULT_NEW_LARK_BOT_FORM, buildLarkAuthPayload, canSaveHardGate, canToggleHardGate, hasSavedAppSecret, hasSavedPrivateKeyPem, hydrateLarkAuthForm, isLarkAuthFormReady, normalizeLarkGroupMainReplyMode, normalizeLarkGroupSessionScope, normalizeLarkMainRouteFallback, normalizeLarkReactionConfirmationForm, normalizeLarkSessionRoute, normalizeLarkSuperagentForm, normalizeLarkTurnSyncForm, resolveBotReactionTriggerConfig, resolveReasoningEffort, withSavedOption, type LarkAuthFormState } from './lark-config-form';
+import { DEFAULT_LARK_AUTH_FORM, DEFAULT_LARK_REACTION_CONFIRMATION, DEFAULT_LARK_SUPERAGENT, DEFAULT_LARK_TURN_SYNC, DEFAULT_NEW_LARK_BOT_FORM, buildLarkAuthPayload, canSaveHardGate, canToggleHardGate, hasSavedAppSecret, hasSavedPrivateKeyPem, hydrateLarkAuthForm, isLarkAuthFormReady, normalizeLarkAckEmojiForm, normalizeLarkGroupMainReplyMode, normalizeLarkGroupSessionScope, normalizeLarkMainRouteFallback, normalizeLarkReactionConfirmationForm, normalizeLarkSessionRoute, normalizeLarkSuperagentForm, normalizeLarkTurnSyncForm, resolveBotReactionTriggerConfig, resolveReasoningEffort, withSavedOption, type LarkAuthFormState } from './lark-config-form';
+import { ReactionEmojiPicker } from './ReactionEmojiPicker';
 import { useCompanion } from './companion/useCompanion';
 import { LarkRegistrationDialog } from './LarkRegistrationDialog';
 import { LarkTurnSyncControls, summarizeLarkTurnSync } from './LarkTurnSyncControls';
@@ -255,6 +256,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const [quietReply, setQuietReply] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.quietReply);
   const [soloGroupAutoWake, setSoloGroupAutoWake] = useState<boolean>(true);
   const [reactionResponseEnabled, setReactionResponseEnabled] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled);
+  const [ackReactionEnabled, setAckReactionEnabled] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.ackReactionEnabled);
+  const [ackReactionEmoji, setAckReactionEmoji] = useState<string>(DEFAULT_NEW_LARK_BOT_FORM.ackReactionEmoji);
   const [reactionConfirmation, setReactionConfirmation] = useState<LarkReactionConfirmationConfig>(DEFAULT_LARK_REACTION_CONFIRMATION);
   const [showQueuedCard, setShowQueuedCard] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.showQueuedCard);
   const [mentionOnProgressCard, setMentionOnProgressCard] = useState<boolean>(DEFAULT_NEW_LARK_BOT_FORM.mentionOnProgressCard);
@@ -265,7 +268,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
 
   // 可控展开状态：供报错定位、Hook 缺工作区跳转与深链精准展开
   const [accessOpen, setAccessOpen] = useState(false);
-  const [displayOpen, setDisplayOpen] = useState(false);
+  const [displayOpen, setDisplayOpen] = useState(() => deepLink?.expandAdvancedGroup === 'lark-display-advanced');
   const [superagentOpen, setSuperagentOpen] = useState(false);
   const [authDomainOpen, setAuthDomainOpen] = useState(false);
   const [agentAdvOpen, setAgentAdvOpen] = useState(false);
@@ -338,6 +341,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       quietReply: boolean;
       soloGroupAutoWake: boolean;
       reactionResponseEnabled: boolean;
+      ackReactionEnabled: boolean;
+      ackReactionEmoji: string;
       reactionConfirmation: LarkReactionConfirmationConfig;
       showQueuedCard: boolean;
       mentionOnProgressCard: boolean;
@@ -370,6 +375,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     const nextQuietReply = bot ? bot.quietReply : DEFAULT_NEW_LARK_BOT_FORM.quietReply;
     const nextSoloGroupAutoWake = bot ? bot.soloGroupAutoWake !== false : true;
     const nextReactionResponseEnabled = bot ? bot.reactionResponseEnabled !== false : DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled;
+    const nextAckReactionEnabled = bot ? bot.ackReactionEnabled !== false : DEFAULT_NEW_LARK_BOT_FORM.ackReactionEnabled;
+    const nextAckReactionEmoji = normalizeLarkAckEmojiForm(bot?.ackReactionEmoji);
     const nextReactionConfirmation = bot?.reactionConfirmation ? normalizeLarkReactionConfirmationForm(bot.reactionConfirmation) : DEFAULT_LARK_REACTION_CONFIRMATION;
     const nextShowQueuedCard = bot ? bot.showQueuedCard !== false : DEFAULT_NEW_LARK_BOT_FORM.showQueuedCard;
     const nextMentionOnProgressCard = bot ? bot.mentionOnProgressCard === true : DEFAULT_NEW_LARK_BOT_FORM.mentionOnProgressCard;
@@ -410,6 +417,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     setQuietReply(nextQuietReply);
     setSoloGroupAutoWake(nextSoloGroupAutoWake);
     setReactionResponseEnabled(nextReactionResponseEnabled);
+    setAckReactionEnabled(nextAckReactionEnabled);
+    setAckReactionEmoji(nextAckReactionEmoji);
     setReactionConfirmation(nextReactionConfirmation);
     setShowQueuedCard(nextShowQueuedCard);
     setMentionOnProgressCard(nextMentionOnProgressCard);
@@ -462,6 +471,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       quietReply: nextQuietReply,
       soloGroupAutoWake: nextSoloGroupAutoWake,
       reactionResponseEnabled: nextReactionResponseEnabled,
+      ackReactionEnabled: nextAckReactionEnabled,
+      ackReactionEmoji: nextAckReactionEmoji,
       reactionConfirmation: nextReactionConfirmation,
       showQueuedCard: nextShowQueuedCard,
       mentionOnProgressCard: nextMentionOnProgressCard,
@@ -505,6 +516,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       quietReply,
       soloGroupAutoWake,
       reactionResponseEnabled,
+      ackReactionEnabled,
+      ackReactionEmoji,
       reactionConfirmation,
       showQueuedCard,
       mentionOnProgressCard,
@@ -546,6 +559,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       quietReply,
       soloGroupAutoWake,
       reactionResponseEnabled,
+      ackReactionEnabled,
+      ackReactionEmoji,
       reactionConfirmation,
       showQueuedCard,
       mentionOnProgressCard,
@@ -730,6 +745,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         quietReply,
         soloGroupAutoWake,
         reactionResponseEnabled,
+        ackReactionEnabled,
+        ackReactionEmoji,
         reactionConfirmation,
         showQueuedCard,
         mentionOnProgressCard,
@@ -1012,13 +1029,13 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   }, [activeView, selectedAppId, dirtyGuardCtx, confirmBeforeSwitch]);
 
   const openReactionTriggerGuarded = useCallback((targetAppId?: string) => {
-    const target = targetAppId ?? (selectedAppId || null);
+    const explicitTarget = targetAppId?.trim() || null;
     const proceed = () => {
-      if (target) setReactionTargetAppId(target);
+      setReactionTargetAppId(explicitTarget);
       setActiveView('reaction-trigger');
     };
     if (activeView === 'reaction-trigger') {
-      if (target) setReactionTargetAppId(target);
+      if (explicitTarget) setReactionTargetAppId(explicitTarget);
       return;
     }
     if (activeView === 'listener-pipeline') {
@@ -1026,7 +1043,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       return;
     }
     confirmBeforeSwitch(proceed);
-  }, [activeView, selectedAppId, confirmBeforeSwitch]);
+  }, [activeView, confirmBeforeSwitch]);
 
   const openListenerPipelineGuarded = useCallback(() => {
     if (activeView === 'listener-pipeline') return;
@@ -1086,6 +1103,8 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     if (quietReply !== DEFAULT_NEW_LARK_BOT_FORM.quietReply) n++;
     if (!soloGroupAutoWake) n++;
     if (reactionResponseEnabled !== DEFAULT_NEW_LARK_BOT_FORM.reactionResponseEnabled) n++;
+    if (ackReactionEnabled !== DEFAULT_NEW_LARK_BOT_FORM.ackReactionEnabled) n++;
+    if (ackReactionEmoji !== DEFAULT_NEW_LARK_BOT_FORM.ackReactionEmoji) n++;
     if (
       reactionConfirmation.enabled !== DEFAULT_LARK_REACTION_CONFIRMATION.enabled
       || reactionConfirmation.targetScope !== DEFAULT_LARK_REACTION_CONFIRMATION.targetScope
@@ -1099,7 +1118,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
     if (queuedSteerFallbackToInterrupt !== DEFAULT_NEW_LARK_BOT_FORM.queuedSteerFallbackToInterrupt) n++;
     if (JSON.stringify(turnSync) !== JSON.stringify(DEFAULT_LARK_TURN_SYNC)) n++;
     return n;
-  }, [quietReply, soloGroupAutoWake, reactionResponseEnabled, reactionConfirmation, showQueuedCard, mentionOnProgressCard, pushIntervalMs, traceLimit, queuedSteerMode, queuedSteerFallbackToInterrupt, turnSync]);
+  }, [quietReply, soloGroupAutoWake, reactionResponseEnabled, ackReactionEnabled, ackReactionEmoji, reactionConfirmation, showQueuedCard, mentionOnProgressCard, pushIntervalMs, traceLimit, queuedSteerMode, queuedSteerFallbackToInterrupt, turnSync]);
   const superagentCustomizedCount = useMemo(() => {
     let n = 0;
     if (superagent.defaultMode !== DEFAULT_LARK_SUPERAGENT.defaultMode) n++;
@@ -1264,7 +1283,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
         <LarkReactionTriggerPanel
           larkConfig={config.data}
           larkConfigPending={config.isPending}
-          initialAppId={reactionTargetAppId ?? selectedAppId}
+          initialAppId={reactionTargetAppId}
           embedded={embedded}
           onClose={requestClose}
           onOpenBot={(targetId, targetStep, options) => selectBotGuarded(targetId, targetStep, options)}
@@ -1621,6 +1640,9 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                 customizedCount={displayCustomizedCount}
                 summaryChips={[
                   quietReply ? L('静默终稿', 'Quiet Reply') : L('Trace 过程卡', 'Trace Cards'),
+                  ackReactionEnabled
+                    ? L(`确认表情 ${ackReactionEmoji}`, `Ack ${ackReactionEmoji}`)
+                    : L('确认表情关', 'Ack Off'),
                   reactionResponseEnabled ? L('表情回应开', 'Reactions On') : L('表情回应关', 'Reactions Off'),
                   summarizeLarkTurnSync(turnSync)
                 ]}
@@ -1637,11 +1659,44 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                       <Switch size="small" checked={soloGroupAutoWake} onChange={() => setSoloGroupAutoWake(value => !value)}/>
                     </SettingRow>
                     </div>
-                    <div data-settings-field="lark-reaction-confirmation" className="scroll-mt-4">
+                    <div data-settings-field="lark-ack-reaction" className="scroll-mt-4 border-t border-zinc-100">
+                      <SettingRow
+                        inline
+                        title={L("收到消息自动贴确认表情", "Auto-React on Message Arrival")}
+                        description={L("开启后，收到消息会贴下方选定的单个固定确认表情（卡片发出后自动撤回，静默模式保留）；关闭后不再主动贴表情，不影响入站「表情确认」与「表情触发」。", "When on, adds the single fixed emoji below on arrival (revoked once the reply card posts, or kept in Quiet Reply). Turning off stops outbound acks without affecting inbound Confirmation or Emoji Trigger.")}
+                      >
+                        <Switch
+                          size="small"
+                          data-testid="lark-ack-reaction-enabled-switch"
+                          aria-label={L("收到消息自动贴确认表情", "Auto-React on Message Arrival")}
+                          checked={ackReactionEnabled}
+                          onChange={checked => setAckReactionEnabled(checked)}
+                        />
+                      </SettingRow>
+                      {ackReactionEnabled && (
+                        <SettingRow
+                          title={L("收到消息确认表情", "Arrival Ack Emoji")}
+                          description={L("选择收到消息时固定贴的飞书表情；支持搜索常用表情或输入自定义飞书 emoji_type 代码。", "Pick the fixed Lark emoji added on arrival; search presets or enter any valid Lark emoji_type code.")}
+                        >
+                          <div className="w-full sm:w-[280px]" data-testid="lark-ack-reaction-emoji-field">
+                            <ReactionEmojiPicker
+                              value={ackReactionEmoji}
+                              onChange={code => setAckReactionEmoji(normalizeLarkAckEmojiForm(code))}
+                              allowEmpty={false}
+                              searchable
+                              className=""
+                              testId="lark-ack-reaction-emoji-picker"
+                              ariaLabel={L("收到消息确认表情", "Arrival Ack Emoji")}
+                            />
+                          </div>
+                        </SettingRow>
+                      )}
+                    </div>
+                    <div data-settings-field="lark-reaction-confirmation" className="scroll-mt-4 border-t border-zinc-100">
                       <SettingRow
                         inline
                         title={L("表情回应与交互确认", "Emoji Reactions & Confirmation")}
-                        description={L("开启后，收到消息会贴确认表情，并接收该机器人的入站表情事件（供下方「表情确认」与该机器人独立的「表情触发」规则共用）。", "When on, adds arrival ack emojis and receives inbound reaction events for both confirmation below and this bot's own Emoji Trigger rules.")}
+                        description={L("开启后，接收该机器人的入站表情事件（供下方「表情确认」与该机器人独立的「表情触发」规则共用）；与上方「收到消息自动贴确认表情」互不影响。", "When on, receives inbound reaction events for both confirmation below and this bot's own Emoji Trigger rules; independent from Auto-React on Arrival above.")}
                       >
                         <Switch size="small" aria-label={L("表情回应", "Emoji Reactions")} checked={reactionResponseEnabled} onChange={() => setReactionResponseEnabled(value => !value)}/>
                       </SettingRow>

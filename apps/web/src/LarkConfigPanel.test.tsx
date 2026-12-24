@@ -231,7 +231,12 @@ vi.mock('./DeferredMount', () => ({
 }));
 
 import { applySyncedBotProfileResult, LarkConfigPanel } from './LarkConfigPanel';
-import { buildLarkBotReactionTriggerPayload, buildLarkReactionTriggerSavePayload } from './LarkReactionTriggerPanel';
+import {
+  LarkReactionTriggerPanel,
+  buildLarkBotReactionTriggerPayload,
+  buildLarkReactionTriggerSavePayload,
+  selectDefaultReactionTriggerBotAppId
+} from './LarkReactionTriggerPanel';
 
 const agents: Agent[] = [
   { id: 'codex', name: 'Codex', command: 'codex', args: [], protocol: 'acp', cwd: '/tmp', env: {}, permissionMode: 'ask', timeout: 600, capabilities: { pause: false, resume: true }, builtin: true, version: 'test' }
@@ -581,5 +586,133 @@ describe('LarkConfigPanel profile sync UI', () => {
     const hits = searchSettingsItems('groupMainReplyMode');
     expect(hits.some(item => item.id === 'lark-bot-group-main-reply-mode' && item.step === 2 && item.fieldAnchor === 'group-main-reply-mode')).toBe(true);
     expect(searchSettingsItems('自动新建话题').some(item => item.id === 'lark-bot-group-main-reply-mode')).toBe(true);
+  });
+
+  it('renders decoupled arrival ack emoji setting pre-selected to concrete OnIt (zero virtual default, zero native select, zero CJK leak in en-US)', () => {
+    vi.stubGlobal('document', { body: {} });
+    const queryClient = new QueryClient();
+    const renderDisplay = (locale: 'zh-CN' | 'en-US') =>
+      renderToStaticMarkup(
+        <QueryClientProvider client={queryClient}>
+          <I18nProvider locale={locale}>
+            <TooltipProvider>
+              <SettingsDeepLinkProvider
+                activeCategory="lark"
+                deepLink={{ category: 'lark', step: 1, expandAdvancedGroup: 'lark-display-advanced', fieldAnchor: 'lark-ack-reaction', nonce: 3 }}
+                navigateDeep={() => undefined}
+              >
+                <LarkConfigPanel agents={agents} onClose={() => undefined} embedded/>
+              </SettingsDeepLinkProvider>
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>
+      );
+
+    const zhHtml = renderDisplay('zh-CN');
+    expect(zhHtml).toContain('data-settings-field="lark-ack-reaction"');
+    expect(zhHtml).toContain('data-testid="lark-ack-reaction-enabled-switch"');
+    expect(zhHtml).toContain('data-testid="lark-ack-reaction-emoji-picker"');
+    expect(zhHtml).toContain('在办了 / 收到');
+    expect(zhHtml).toContain('OnIt');
+    expect(zhHtml).not.toContain('跟随默认');
+    expect(zhHtml).not.toContain('默认 (OnIt)');
+    expect(zhHtml).not.toContain('<select');
+
+    const enHtml = renderDisplay('en-US');
+    const ackStart = enHtml.indexOf('data-settings-field="lark-ack-reaction"');
+    const ackEnd = enHtml.indexOf('data-settings-field="lark-reaction-confirmation"', ackStart);
+    expect(ackStart).toBeGreaterThan(-1);
+    expect(ackEnd).toBeGreaterThan(ackStart);
+    const ackSlice = enHtml.slice(ackStart, ackEnd);
+    expect(ackSlice).toContain('Auto-React on Message Arrival');
+    expect(ackSlice).toContain('Arrival Ack Emoji');
+    expect(ackSlice).toContain('On it');
+    expect(ackSlice).toContain('OnIt');
+    expect(ackSlice).not.toContain('Follow Default');
+    expect(ackSlice).not.toContain('<select');
+    expect(ackSlice).not.toMatch(/[\u4e00-\u9fff]/);
+
+    expect(searchSettingsItems('OnIt').some(item => item.id === 'lark-bot-ack-reaction' && item.fieldAnchor === 'lark-ack-reaction')).toBe(true);
+    expect(searchSettingsItems('ackReactionEmoji').some(item => item.id === 'lark-bot-ack-reaction')).toBe(true);
+  });
+
+  it('selects configured or non-empty-emoji bot before blank bots[0] when all reaction triggers are off (#159)', () => {
+    const baseTrigger = {
+      enabled: false,
+      emojis: [] as string[],
+      route: 'main' as const,
+      replyEnabled: false,
+      replyMode: 'reply' as const,
+      ignoreBots: true,
+      targetScope: 'all_messages' as const,
+      directed: true,
+      multiBotMode: 'ask' as const,
+      sessionScope: 'chat' as const
+    };
+    const blankBot = {
+      ...mockLarkConfig.bots[1]!,
+      appId: 'cli_blank',
+      name: '空白机器人',
+      tabLabel: '空白机器人',
+      reactionTriggerConfigured: false,
+      reactionTrigger: { ...baseTrigger, emojis: [] }
+    };
+    const configuredEmptyBot = {
+      ...mockLarkConfig.bots[1]!,
+      appId: 'cli_configured_empty',
+      name: '已迁移空机器人',
+      tabLabel: '已迁移空机器人',
+      reactionTriggerConfigured: true,
+      reactionTrigger: { ...baseTrigger, emojis: [] }
+    };
+    const configuredWithEmojiBot = {
+      ...mockLarkConfig.bots[1]!,
+      appId: 'cli_has_onit',
+      name: '已配 OnIt 机器人',
+      tabLabel: '已配 OnIt 机器人',
+      reactionTriggerConfigured: true,
+      reactionTrigger: { ...baseTrigger, enabled: false, emojis: ['OnIt'] }
+    };
+    const enabledBot = {
+      ...mockLarkConfig.bots[0]!,
+      appId: 'cli_enabled',
+      name: '已启用机器人',
+      tabLabel: '已启用机器人',
+      reactionTriggerConfigured: true,
+      reactionTrigger: { ...baseTrigger, enabled: true, emojis: ['OK'] }
+    };
+
+    // Priority: initialAppId > deepLink > enabled > non-empty emojis > reactionTriggerConfigured > bots[0]
+    expect(selectDefaultReactionTriggerBotAppId([blankBot, configuredWithEmojiBot, enabledBot], { initialAppId: 'cli_blank' })).toBe('cli_blank');
+    expect(selectDefaultReactionTriggerBotAppId([blankBot, configuredWithEmojiBot, enabledBot], { deepLinkItemId: 'cli_has_onit' })).toBe('cli_has_onit');
+    expect(selectDefaultReactionTriggerBotAppId([blankBot, configuredWithEmojiBot, enabledBot])).toBe('cli_enabled');
+    expect(selectDefaultReactionTriggerBotAppId([blankBot, configuredEmptyBot, configuredWithEmojiBot])).toBe('cli_has_onit');
+    expect(selectDefaultReactionTriggerBotAppId([blankBot, configuredEmptyBot])).toBe('cli_configured_empty');
+    expect(selectDefaultReactionTriggerBotAppId([blankBot])).toBe('cli_blank');
+
+    // Render LarkReactionTriggerPanel directly when all bots are disabled: must highlight configured bot and display OnIt chip
+    vi.stubGlobal('document', { body: {} });
+    const queryClient = new QueryClient();
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={queryClient}>
+        <I18nProvider locale="zh-CN">
+          <TooltipProvider>
+            <LarkReactionTriggerPanel
+              larkConfig={{ configured: true, listeningDisabled: false, bots: [blankBot, configuredWithEmojiBot] }}
+              embedded
+              onClose={() => undefined}
+              onOpenBot={() => undefined}
+            />
+          </TooltipProvider>
+        </I18nProvider>
+      </QueryClientProvider>
+    );
+    expect(html).toContain('data-testid="reaction-emoji-chip-OnIt"');
+    expect(html).toContain('已配 OnIt 机器人 · 表情触发任务');
+
+    // LarkConfigPanel must not force selectedAppId (bots[0]) into LarkReactionTriggerPanel when entering via top-level tab
+    const panelSource = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'LarkConfigPanel.tsx'), 'utf8');
+    expect(panelSource).toContain('initialAppId={reactionTargetAppId}');
+    expect(panelSource).not.toContain('initialAppId={reactionTargetAppId ?? selectedAppId}');
   });
 });
