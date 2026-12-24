@@ -41,7 +41,6 @@ import { MobileNodesPage } from './MobileNodesPage';
 import { MobileLongPressMenu, type MobileLongPressPayload } from './MobileLongPressMenu';
 import { isRemoteNodeId } from '../nodes/node-routing';
 import { summarizeNodeConnections } from '../nodes/node-onboarding';
-import { MobileTableViewer } from './MobileTableViewer';
 import { MobileToast, type MobileToastState } from './MobileToast';
 import { SheetHost } from './SheetHost';
 import { useMobileSheetStore } from './sheet-store';
@@ -858,9 +857,6 @@ export default memo(function PhoneShell(props: PhoneShellProps) {
 
       {/* Long-Press Message Action Menu (`z-[80]`) */}
       <MobileLongPressMenu payload={longPressPayload} onClose={() => setLongPressPayload(null)}/>
-
-      {/* Fullscreen Markdown Table Viewer Cover (`z-[85]`) */}
-      <MobileTableViewer/>
 
       {/* Undoable Top Toast (`z-[90]`) */}
       <MobileToast toast={toast} onDismiss={dismissToast}/>

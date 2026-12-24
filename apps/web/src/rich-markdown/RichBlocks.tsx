@@ -27,15 +27,19 @@ import { useActiveShellMode, useMobileCoverStore } from '../mobile/shell-mode';
 import { copyTextToClipboard, downloadSvgMarkup } from './export-utils';
 import { getCachedMermaidSvg, renderMermaidSvg } from './mermaid-theme';
 import { sanitizeSvgMarkup } from './svg-sanitize';
+import { normalizeExtractedTableMarkdown } from './remark-plugins';
 import {
+  computeInlineTableMaxHeightPx,
   computeStickyFirstColMaxWidth,
   INITIAL_TABLE_SCROLL_METRICS,
   measureTableScrollMetrics,
-  resolveTablePinTooltipKey,
+  resolveTablePinColTooltipKey,
+  resolveTablePinHeadTooltipKey,
   resolveTableStickyState,
   sameTableScrollMetrics,
   shouldWrapStickyFirstCol,
   updateTableScrollOffsets,
+  useTableStickyPrefsStore,
   type TableScrollMetrics
 } from './table-sticky';
 
@@ -255,13 +259,15 @@ function serializeTableElementToMarkdown(tableEl: HTMLTableElement | null): stri
   return [header, sep, ...body].join('\n');
 }
 
-/** 无框紧凑表格：极简细横线 + 溢出自适应首列/表头钉住 + 右上角轻量化「钉住 / 复制表格 / MD」切换，窄屏零溢出。 */
+/** 无框紧凑表格：极简细横线 + 溢出自适应首列/表头独立持久化钉住 + 桌面/移动宽屏全屏查看 + 复制/MD 切换。 */
 export const RichTableBlock = memo(function RichTableBlock({
   rawMarkdown,
+  sessionId,
   staticExport = false,
   children
 }: {
   rawMarkdown?: string;
+  sessionId?: string;
   staticExport?: boolean;
   children?: ReactNode;
 }) {
@@ -273,14 +279,38 @@ export const RichTableBlock = memo(function RichTableBlock({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [pinned, setPinned] = useState(true);
+  const pinCol = useTableStickyPrefsStore(state => state.pinCol);
+  const pinHead = useTableStickyPrefsStore(state => state.pinHead);
+  const togglePinCol = useTableStickyPrefsStore(state => state.togglePinCol);
+  const togglePinHead = useTableStickyPrefsStore(state => state.togglePinHead);
   const [metrics, setMetrics] = useState<TableScrollMetrics>(INITIAL_TABLE_SCROLL_METRICS);
   const wrappedAtWidthRef = useRef<number | null>(null);
   const showSourceRef = useRef(showSource);
   showSourceRef.current = showSource;
   const rawMarkdownRef = useRef(rawMarkdown);
   rawMarkdownRef.current = rawMarkdown;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
   useTimeout(() => setCopied(false), copied ? 1_500 : undefined);
+
+  const openFullscreenViewer = () => {
+    const tbl = tableRef.current;
+    if (!tbl) return;
+    const normalizedRaw = normalizeExtractedTableMarkdown(rawMarkdownRef.current ?? '');
+    const extracted = extractTableData(tbl, normalizedRaw || undefined);
+    useMobileCoverStore.getState().openTableCover({
+      columnCount: extracted.colCount,
+      rowCount: extracted.dataRowCount,
+      markdown: extracted.markdown,
+      richMarkdown: normalizedRaw || extracted.markdown,
+      sessionId: sessionIdRef.current,
+      headers: extracted.headers,
+      rows: extracted.rows,
+      alignments: extracted.alignments
+    });
+  };
+  const openFullscreenRef = useRef(openFullscreenViewer);
+  openFullscreenRef.current = openFullscreenViewer;
 
   useEffect(() => {
     if (staticExport || showSource) return;
@@ -288,7 +318,9 @@ export const RichTableBlock = memo(function RichTableBlock({
     if (!sc) return;
 
     const syncLayout = () => {
-      const next = measureTableScrollMetrics(sc, tableRef.current);
+      const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 0;
+      const inlineHeightCapPx = computeInlineTableMaxHeightPx(viewportHeight, isPhoneShell);
+      const next = measureTableScrollMetrics(sc, tableRef.current, { inlineHeightCapPx });
       setMetrics(prev => (sameTableScrollMetrics(prev, next) ? prev : next));
     };
     const syncScroll = () => {
@@ -309,14 +341,18 @@ export const RichTableBlock = memo(function RichTableBlock({
       sc.removeEventListener('scroll', syncScroll);
       ro?.disconnect();
     };
-  }, [isPhoneShell, showSource, staticExport]);
+  }, [isPhoneShell, pinHead, showSource, staticExport]);
 
   useEffect(() => {
     if (staticExport || !wrapRef.current) return;
     return registerRichTableHandle(wrapRef.current, {
-      getRawMarkdown: () => rawMarkdownRef.current?.trim() || serializeTableElementToMarkdown(tableRef.current),
+      getRawMarkdown: () => {
+        const normalized = normalizeExtractedTableMarkdown(rawMarkdownRef.current ?? '');
+        return normalized || serializeTableElementToMarkdown(tableRef.current);
+      },
       isShowingSource: () => showSourceRef.current,
-      toggleSource: () => setShowSource(prev => !prev)
+      toggleSource: () => setShowSource(prev => !prev),
+      openFullscreen: () => openFullscreenRef.current()
     });
   }, [staticExport]);
 
@@ -338,18 +374,23 @@ export const RichTableBlock = memo(function RichTableBlock({
     maxColWidth: stickyColMaxPx,
     prevWrappedAtWidth: wrappedAtWidthRef.current,
     containerWidth: metrics.containerWidth,
-    pinned,
+    pinned: pinCol,
     staticExport
   });
   wrappedAtWidthRef.current = wrapDecision.wrappedAtWidth;
 
-  const stickyState = resolveTableStickyState(metrics, pinned, staticExport);
-  const pinTooltip = t(resolveTablePinTooltipKey(stickyState, pinned));
+  const stickyState = resolveTableStickyState(metrics, { pinCol, pinHead }, staticExport);
+  const pinColTooltip = t(resolveTablePinColTooltipKey(pinCol));
+  const pinHeadTooltip = t(resolveTablePinHeadTooltipKey(pinHead, true));
   const stickyWrapStyle = { '--ui-table-sticky-col-max': `${stickyColMaxPx}px` } as CSSProperties;
   const stickyDataAttrs = showSource
     ? {}
     : {
-        'data-sticky-cap': 'true',
+        'data-sticky-cap': pinHead ? 'true' : undefined,
+        'data-overflow-x': metrics.hasOverflowX ? 'true' : undefined,
+        'data-overflow-y': metrics.hasOverflowY ? 'true' : undefined,
+        'data-at-end-x': metrics.atScrollEndX ? 'true' : undefined,
+        'data-at-end-y': metrics.atScrollEndY ? 'true' : undefined,
         'data-sticky-col': stickyState.stickyCol ? 'true' : undefined,
         'data-sticky-head': stickyState.stickyHead ? 'true' : undefined,
         'data-sticky-col-wrap': wrapDecision.wrap ? 'true' : undefined,
@@ -357,7 +398,8 @@ export const RichTableBlock = memo(function RichTableBlock({
         'data-scrolled-y': stickyState.showHeadShadow ? 'true' : undefined
       };
 
-  const resolveMarkdown = () => rawMarkdown?.trim() || serializeTableElementToMarkdown(tableRef.current);
+  const resolveMarkdown = () =>
+    normalizeExtractedTableMarkdown(rawMarkdown ?? '') || serializeTableElementToMarkdown(tableRef.current);
 
   const handleCopy = async () => {
     const md = resolveMarkdown();
@@ -368,25 +410,12 @@ export const RichTableBlock = memo(function RichTableBlock({
 
   const mdText = showSource ? resolveMarkdown() : '';
 
-  const handleOpenFullscreen = () => {
-    const tbl = tableRef.current;
-    if (!tbl) return;
-    const extracted = extractTableData(tbl, rawMarkdownRef.current);
-    useMobileCoverStore.getState().openTableCover({
-      columnCount: extracted.colCount,
-      markdown: extracted.markdown,
-      headers: extracted.headers,
-      rows: extracted.rows,
-      alignments: extracted.alignments
-    });
-  };
-
   if (isPhoneShell) {
     const phoneMeta = metrics.colCount > 0
       ? (metrics.hasOverflowX
-        ? L(`表格 · ${metrics.colCount} 列 · 左右滑动`, `Table · ${metrics.colCount} cols · swipe`)
-        : L(`表格 · ${metrics.colCount} 列`, `Table · ${metrics.colCount} cols`))
-      : L('表格 · 左右滑动', 'Table · swipe');
+        ? L(`${metrics.colCount} 列 · 左右滑`, `${metrics.colCount} cols · swipe`)
+        : L(`${metrics.colCount} 列`, `${metrics.colCount} cols`))
+      : L('表格', 'Table');
 
     return (
       <div
@@ -398,45 +427,60 @@ export const RichTableBlock = memo(function RichTableBlock({
         {...stickyDataAttrs}
       >
         <div
-          className="mb-1 flex items-center justify-between gap-2 text-[12px] text-zinc-400"
+          className="mb-1 flex items-center justify-between gap-1.5 text-[12px] text-zinc-400"
           data-block-quote-ignore=""
         >
           <span className="min-w-0 truncate tabular-nums">{phoneMeta}</span>
           <div className="flex shrink-0 items-center gap-0.5">
-            {stickyState.canPin && (
+            {stickyState.supportsStickyHead && (
               <button
                 type="button"
-                data-testid="rich-table-toggle-pin"
-                aria-pressed={pinned}
-                aria-label={pinTooltip}
-                onClick={() => setPinned(prev => !prev)}
-                className={`inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[12.5px] active:bg-zinc-100 ${pinned ? 'bg-zinc-100/90 font-medium text-zinc-900' : 'text-zinc-500'}`}
+                data-testid="rich-table-toggle-pin-head"
+                aria-pressed={pinHead}
+                aria-label={pinHeadTooltip}
+                onClick={togglePinHead}
+                className={`inline-flex h-8 items-center gap-1 rounded-lg px-1.5 text-[12px] active:bg-zinc-100 ${pinHead ? 'bg-zinc-100/90 font-medium text-zinc-900' : 'text-zinc-500'}`}
               >
-                {pinned ? <Pin size={13} /> : <PinOff size={13} />}
-                <span>{pinned ? t('markdown.table.pinned') : t('markdown.table.pin')}</span>
+                {pinHead ? <Pin size={12} /> : <PinOff size={12} />}
+                <span>{t('markdown.table.pinHeadShort')}</span>
+              </button>
+            )}
+            {stickyState.supportsStickyCol && (
+              <button
+                type="button"
+                data-testid="rich-table-toggle-pin-col"
+                aria-pressed={pinCol}
+                aria-label={pinColTooltip}
+                onClick={togglePinCol}
+                className={`inline-flex h-8 items-center gap-1 rounded-lg px-1.5 text-[12px] active:bg-zinc-100 ${pinCol ? 'bg-zinc-100/90 font-medium text-zinc-900' : 'text-zinc-500'}`}
+              >
+                {pinCol ? <Pin size={12} /> : <PinOff size={12} />}
+                <span>{t('markdown.table.pinColShort')}</span>
               </button>
             )}
             <button
               type="button"
               data-testid="rich-table-copy"
+              aria-label={copied ? t('markdown.table.copied') : t('markdown.table.copyTooltip')}
               onClick={() => void handleCopy()}
-              className={`inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[12.5px] active:bg-zinc-100 ${copied ? 'text-emerald-600' : 'text-zinc-500'}`}
+              className={`inline-flex h-8 items-center gap-1 rounded-lg px-1.5 text-[12px] active:bg-zinc-100 ${copied ? 'text-emerald-600' : 'text-zinc-500'}`}
             >
-              {copied ? <Check size={13}/> : <Copy size={13}/>}
-              <span>{copied ? t('markdown.table.copied') : t('markdown.table.copy')}</span>
+              {copied ? <Check size={13} /> : <Copy size={13} />}
+              <span>{copied ? t('markdown.table.copied') : t('markdown.table.copyShort')}</span>
             </button>
             <button
               type="button"
               data-testid="rich-table-fullscreen"
-              onClick={handleOpenFullscreen}
-              className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[12.5px] text-zinc-600 active:bg-zinc-100"
+              aria-label={t('markdown.table.fullscreenTooltip')}
+              onClick={openFullscreenViewer}
+              className="inline-flex h-8 items-center gap-1 rounded-lg px-1.5 text-[12px] text-zinc-600 active:bg-zinc-100"
             >
-              <Maximize2 size={13}/>
-              <span>{L('全屏', 'Full')}</span>
+              <Maximize2 size={13} />
+              <span>{t('markdown.table.fullscreenShort')}</span>
             </button>
           </div>
         </div>
-        <div className="ui-phone-table-fade relative" data-at-end={metrics.atScrollEndX ? 'true' : undefined}>
+        <div className="ui-rich-table-stage">
           <div ref={scrollRef} className="markdown-table-scroll !my-0">
             <table ref={tableRef}>{children}</table>
           </div>
@@ -454,18 +498,47 @@ export const RichTableBlock = memo(function RichTableBlock({
       {...stickyDataAttrs}
     >
       <div className="ui-rich-table-actions" data-block-quote-ignore="">
-        {!showSource && stickyState.canPin && (
-          <HoverTooltip content={pinTooltip}>
+        {!showSource && stickyState.supportsStickyHead && (
+          <HoverTooltip content={pinHeadTooltip}>
             <button
               type="button"
-              onClick={() => setPinned(prev => !prev)}
-              className={`ui-rich-action-btn ${pinned ? 'is-active' : ''}`}
-              aria-pressed={pinned}
-              aria-label={pinTooltip}
-              data-testid="rich-table-toggle-pin"
+              onClick={togglePinHead}
+              className={`ui-rich-action-btn ${pinHead ? 'is-active' : ''}`}
+              aria-pressed={pinHead}
+              aria-label={pinHeadTooltip}
+              data-testid="rich-table-toggle-pin-head"
             >
-              {pinned ? <Pin size={12} /> : <PinOff size={12} />}
-              <span>{pinned ? t('markdown.table.pinned') : t('markdown.table.pin')}</span>
+              {pinHead ? <Pin size={12} /> : <PinOff size={12} />}
+              <span>{t('markdown.table.pinHeadShort')}</span>
+            </button>
+          </HoverTooltip>
+        )}
+        {!showSource && stickyState.supportsStickyCol && (
+          <HoverTooltip content={pinColTooltip}>
+            <button
+              type="button"
+              onClick={togglePinCol}
+              className={`ui-rich-action-btn ${pinCol ? 'is-active' : ''}`}
+              aria-pressed={pinCol}
+              aria-label={pinColTooltip}
+              data-testid="rich-table-toggle-pin-col"
+            >
+              {pinCol ? <Pin size={12} /> : <PinOff size={12} />}
+              <span>{t('markdown.table.pinColShort')}</span>
+            </button>
+          </HoverTooltip>
+        )}
+        {!showSource && (
+          <HoverTooltip content={t('markdown.table.fullscreenTooltip')}>
+            <button
+              type="button"
+              onClick={openFullscreenViewer}
+              className="ui-rich-action-btn"
+              aria-label={t('markdown.table.fullscreenTooltip')}
+              data-testid="rich-table-fullscreen"
+            >
+              <Maximize2 size={12} />
+              <span>{t('markdown.table.fullscreen')}</span>
             </button>
           </HoverTooltip>
         )}
@@ -500,8 +573,10 @@ export const RichTableBlock = memo(function RichTableBlock({
       {showSource ? (
         <FramelessSourceBlock code={mdText || rawMarkdown || ''} language="markdown" />
       ) : (
-        <div ref={scrollRef} className="markdown-table-scroll">
-          <table ref={tableRef}>{children}</table>
+        <div className="ui-rich-table-stage">
+          <div ref={scrollRef} className="markdown-table-scroll">
+            <table ref={tableRef}>{children}</table>
+          </div>
         </div>
       )}
     </div>

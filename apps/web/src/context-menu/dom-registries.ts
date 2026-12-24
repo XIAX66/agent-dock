@@ -4,6 +4,7 @@ export interface RichTableHandle {
   getRawMarkdown(): string | undefined;
   isShowingSource(): boolean;
   toggleSource(): void;
+  openFullscreen?: () => void;
 }
 
 export interface MessageContextMeta {

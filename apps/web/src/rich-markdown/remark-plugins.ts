@@ -318,6 +318,7 @@ export function remarkSafeMath() {
 const highlightPattern = /(?<!=)==(?![\s=])((?:(?!==)[^\n])+?)(?<![\s=])==(?!=)/g;
 const allowedOpenTagPattern = /^<(kbd|mark)>$/i;
 const allowedCloseTagPattern = /^<\/(kbd|mark)>$/i;
+const safeBrTagPattern = /^<br\s*\/?>$/i;
 
 function pairSafeHtmlInlineTags(children: MdastNode[]): MdastNode[] {
   const hasCandidate = children.some(
@@ -388,6 +389,10 @@ export function remarkInlineRichSyntax() {
       const nextChildren: MdastNode[] = [];
 
       for (const child of paired) {
+        if (child.type === 'html' && typeof child.value === 'string' && safeBrTagPattern.test(child.value.trim())) {
+          nextChildren.push({ type: 'break' });
+          continue;
+        }
         if (child.type === 'text' && typeof child.value === 'string' && child.value.includes('==')) {
           const text = child.value;
           highlightPattern.lastIndex = 0;
@@ -447,10 +452,42 @@ export function isFencedCodeSliceUnclosed(slice: string): boolean {
   return !closePattern.test(lines[lastIdx]!);
 }
 
+const GFM_TABLE_SEPARATOR_LINE_RE = /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/;
+const GFM_SINGLE_COL_SEPARATOR_RE = /^\s*\|\s*:?-{3,}:?\s*\|\s*$/;
+
+/**
+ * 规范化从 AST 原始位置切出的 GFM 表格源码：
+ * 剥离嵌套在引用块（`> `）或列表缩进中的公共前缀，确保复制源码与全屏查看器二次解析均能完整还原表格。
+ */
+export function normalizeExtractedTableMarkdown(raw: string): string {
+  const normalized = raw.replace(/\r\n?/g, '\n').replace(/^\s*\n+|\n+\s*$/g, '');
+  if (!normalized.trim()) return '';
+  const lines = normalized.split('\n');
+  const hasBlockquoteContinuation =
+    lines.length >= 2 && lines.slice(1).every(line => /^\s*>/.test(line));
+  const cleaned = lines.map(line =>
+    (hasBlockquoteContinuation ? line.replace(/^\s*(?:>[ \t]?)+/, '') : line).trim()
+  );
+  return cleaned.filter(Boolean).join('\n');
+}
+
+/** 判断字符串是否为可由 remark-gfm 直接渲染的规范 GFM 管道表格。 */
+export function hasRenderableMarkdownTable(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const lines = raw
+    .replace(/\r\n?/g, '\n')
+    .trim()
+    .split('\n')
+    .map(line => line.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return false;
+  return GFM_TABLE_SEPARATOR_LINE_RE.test(lines[1]!) || GFM_SINGLE_COL_SEPARATOR_RE.test(lines[1]!);
+}
+
 /**
  * 利用 AST 原始位置切片，给富文本组件附加精准元信息：
  * 1) 未闭合围栏代码块挂 `data-unclosed="true"`（让 mermaid / svg / metrics / steps 流式不闪烁报错）；
- * 2) GFM 表格挂 `data-raw-markdown`（让「复制表格」和「MD / 表格」切换还原 100% 原始源码）。
+ * 2) GFM 表格挂 `data-raw-markdown`（让「复制表格」、「MD / 表格」切换与全屏查看器还原 100% 原始源码）。
  */
 export function remarkRichBlockMetadata() {
   return (tree: MdastNode, file?: { value?: unknown; toString?: () => string }) => {
@@ -474,7 +511,7 @@ export function remarkRichBlockMetadata() {
           };
         }
       } else if (node.type === 'table' && typeof start === 'number' && typeof end === 'number' && end > start) {
-        const rawTable = source.slice(start, end).trim();
+        const rawTable = normalizeExtractedTableMarkdown(source.slice(start, end));
         if (rawTable) {
           node.data = {
             ...node.data,

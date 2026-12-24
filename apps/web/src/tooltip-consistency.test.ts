@@ -75,6 +75,7 @@ const files = [
   'SelectionQuotePopover.tsx',
   'SelectionImageExportDialog.tsx',
   'rich-markdown/RichBlocks.tsx',
+  'rich-markdown/TableFullscreenModal.tsx',
   'paper-reading/PaperReaderPanel.tsx',
   'paper-reading/PdfPageCanvas.tsx',
   'decision-inbox/DecisionInboxPanel.tsx',

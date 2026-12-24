@@ -145,7 +145,7 @@ import {
   useNodesSessions,
   useNodesStream
 } from './nodes/useNodes';
-import { ShellModeContext, useShellMode } from './mobile/shell-mode';
+import { ShellModeContext, useActiveShellMode, useShellMode, useTableViewerStore } from './mobile/shell-mode';
 import type { MobileRootTab } from './mobile/MobileTabBar';
 import { SectionErrorBoundary } from './error-boundary';
 
@@ -174,6 +174,41 @@ const BoardWorkspace = lazy(() => import('./board/BoardWorkspace').then(m => ({ 
 const WorkstreamsView = lazy(() => import('./copilot-hub/WorkstreamsView').then(m => ({ default: m.WorkstreamsView })));
 
 const PhoneShell = lazy(() => import('./mobile/PhoneShell'));
+const TableFullscreenModal = lazy(() => import('./rich-markdown/TableFullscreenModal'));
+
+/** 独立订阅表格全屏状态并懒加载查看器，开关弹窗绝不触发 App 或会话树重渲染。 */
+const TableFullscreenModalHost = memo(function TableFullscreenModalHost() {
+  const isPhoneShell = useActiveShellMode() === 'phone';
+  const payload = useTableViewerStore(state => state.tableCover);
+  const closeTableCover = useTableViewerStore(state => state.closeTableCover);
+  const lastPayloadRef = useRef(payload);
+  if (payload) lastPayloadRef.current = payload;
+  const open = Boolean(payload);
+  const [mountedOnce, setMountedOnce] = useState(open);
+  useEffect(() => {
+    if (open) setMountedOnce(true);
+  }, [open]);
+  if (!mountedOnce) return null;
+  if (isPhoneShell) {
+    if (!payload) return null;
+    return (
+      <SectionErrorBoundary modal scope="table-fullscreen-modal" onClose={closeTableCover}>
+        <Suspense fallback={null}>
+          <TableFullscreenModal payloadOverride={payload} onCloseOverride={closeTableCover} />
+        </Suspense>
+      </SectionErrorBoundary>
+    );
+  }
+  return (
+    <SectionErrorBoundary modal scope="table-fullscreen-modal" onClose={closeTableCover}>
+      <ExitGate open={open} ms={180}>
+        <Suspense fallback={null}>
+          <TableFullscreenModal payloadOverride={lastPayloadRef.current} onCloseOverride={closeTableCover} />
+        </Suspense>
+      </ExitGate>
+    </SectionErrorBoundary>
+  );
+});
 
 /** 工作区行「+」弹出的 agent 快速选择菜单；fixed 定位避免被列表的 overflow 裁切。 */
 function AgentPickerMenu({ cwd, top, left, agents, creatingPair, onSelect, onClose }: { cwd: string; top: number; left: number; agents: Agent[]; creatingPair?: { agentId: string; cwd: string }; onSelect(agentId: string): void; onClose(): void }) {
@@ -1857,6 +1892,7 @@ export default function App() {
         </Suspense>
       );
     })()}
+    <TableFullscreenModalHost />
   </>;
 
   if (shellMode === 'phone') {

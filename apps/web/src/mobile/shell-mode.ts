@@ -86,13 +86,18 @@ export function useActiveShellMode(): ShellMode {
 }
 
 /**
- * Tiny decoupled store allowing phone-mode Markdown tables to open the fullscreen `MobileTableViewer`
- * without forcing `RichBlocks.tsx` to statically import any chunk from `./mobile/`.
+ * Tiny decoupled store allowing desktop & phone Markdown tables to open the unified fullscreen
+ * `TableFullscreenModal` without forcing `RichBlocks.tsx` to statically import modal chunks.
  */
 export interface MobileTableCoverPayload {
   title?: string;
   columnCount: number;
+  rowCount?: number;
   markdown: string;
+  /** Normalized raw GFM Markdown table source so fullscreen viewer renders full inline rich formatting. */
+  richMarkdown?: string;
+  /** Originating session ID so workspace file links inside table cells stay clickable in fullscreen view. */
+  sessionId?: string;
   headers: string[];
   rows: string[][];
   alignments: Array<'left' | 'center' | 'right' | 'none'>;
@@ -109,3 +114,5 @@ export const useMobileCoverStore = create<MobileCoverStore>(set => ({
   openTableCover: payload => set({ tableCover: payload }),
   closeTableCover: () => set({ tableCover: null })
 }));
+
+export const useTableViewerStore = useMobileCoverStore;
