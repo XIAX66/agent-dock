@@ -4,7 +4,7 @@ import { acquireDatabaseServerLock } from './daemon/db-lock.js';
 import { KeepAwakeService } from './daemon/keep-awake.js';
 import { isDesktopRuntime, resolveDesktopDaemonDir } from './desktop-bridge.js';
 import { AgentDockRuntime } from '@agent-dock/agent-dock-runtime';
-import { isStewardSession, LOCAL_NODE_ID, resolveEffectiveEngine } from '@agent-dock/agent-dock-shared';
+import { isStewardSession, LOCAL_NODE_ID, resolveEffectiveEngine, type StartupFlagSource } from '@agent-dock/agent-dock-shared';
 import { builtinAgents, loadConfig, type AppConfig } from '@agent-dock/agent-dock-config';
 import { createRepositories } from '@agent-dock/agent-dock-storage';
 import { randomUUID } from 'node:crypto';
@@ -61,6 +61,10 @@ export interface StartLocalServerOptions {
   skipPreflightPortProbe?: boolean;
   /** 可选：daemon 模式下传入的异步轮转日志流，直接接管 Fastify / pino 日志输出。 */
   loggerStream?: Writable;
+  /** 飞书监听禁用的触发来源（cli / env / both），供状态接口与 409 报错精准提示。 */
+  listeningDisabledSource?: StartupFlagSource;
+  /** 仅本机回环监听的触发来源（cli / env / both），供扫码分享对话框精准提示。 */
+  localOnlySource?: StartupFlagSource;
 }
 export interface LocalServer {
   config: AppConfig;
@@ -603,10 +607,17 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
         return undefined;
       }
     };
+    const listeningDisabled = env.AGENTDOCK_DISABLE_LARK_LISTENER === 'true' || Boolean(options.listeningDisabledSource);
+    const listeningDisabledSource: StartupFlagSource | undefined = listeningDisabled
+      ? (options.listeningDisabledSource ?? (env.AGENTDOCK_DISABLE_LARK_LISTENER === 'true' ? 'env' : undefined))
+      : undefined;
+    const localOnlySource: StartupFlagSource | undefined =
+      options.localOnlySource ?? (env.AGENTDOCK_LOCAL_ONLY === 'true' ? 'env' : undefined);
     larkAvatar = new LarkAvatarService({
       databaseUrl: config.databaseUrl, runtime, llm,
       workspace: config.defaultCwd,
-      listeningDisabled: env.AGENTDOCK_DISABLE_LARK_LISTENER === 'true',
+      listeningDisabled,
+      ...(listeningDisabledSource ? { listeningDisabledSource } : {}),
       log: { info: message => console.info(String(message)), warn: message => console.warn(String(message)) },
       openChatLookup,
       cardBridge: createLarkAvatarCardBridge({ config: repos.config, env, fetcher: globalThis.fetch }),
@@ -637,7 +648,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     initServerLocale(localeService);
     // 分享链接接口始终挂载：访问防护关闭时 build() 会返回可操作的 409，
     // 界面据此提示用户开启局域网访问，而不是显示一个 404「接口不存在」。
-    const shareLinks = new ShareLinkService({ host: config.host, port: config.port, secret: webAuth.secret ?? '', config: repos.config, env });
+    const shareLinks = new ShareLinkService({ host: config.host, port: config.port, secret: webAuth.secret ?? '', config: repos.config, env, ...(localOnlySource ? { localOnlySource } : {}) });
     taskRecovery = new TaskRecoveryService({
       repos,
       runtime,
@@ -649,7 +660,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
         return false;
       }
     });
-    app = await buildApp(runtime, { webRoot, webAuth, shareLinks, schedules, instanceId, config: repos.config, ...(options.loggerStream ? { loggerStream: options.loggerStream } : {}), discoverBuiltinAgents: () => builtinAgents(config.defaultCwd, { refresh: true }), ...(assistant ? { assistant } : {}), ...(selfUpdate ? { selfUpdate } : {}), system: { keepAwake, locale: localeService, ...(autostart ? { autostart } : {}) }, executionEngine, nodes, llm: { service: llm }, sideChatConfig, outputPlugins, askUserQuestion, notifications, boards, copilotHub, projectSummaries, themes, taskRecovery, lark: { env, config: repos.config, agents: repos.agents, cardMappings: repos.channelMappings, runtime, agentTools, turnTracker: larkTurnTracker, listeningDisabled: env.AGENTDOCK_DISABLE_LARK_LISTENER === 'true', onHandoverCacheSyncReady: sync => { larkHandoverRuntimeSync = sync; }, onTaskMutatedHandlerReady: handler => { larkTaskMutatedHook = handler; } }, larkAvatar });
+    app = await buildApp(runtime, { webRoot, webAuth, shareLinks, schedules, instanceId, config: repos.config, ...(options.loggerStream ? { loggerStream: options.loggerStream } : {}), discoverBuiltinAgents: () => builtinAgents(config.defaultCwd, { refresh: true }), ...(assistant ? { assistant } : {}), ...(selfUpdate ? { selfUpdate } : {}), system: { keepAwake, locale: localeService, ...(autostart ? { autostart } : {}) }, executionEngine, nodes, llm: { service: llm }, sideChatConfig, outputPlugins, askUserQuestion, notifications, boards, copilotHub, projectSummaries, themes, taskRecovery, lark: { env, config: repos.config, agents: repos.agents, cardMappings: repos.channelMappings, runtime, agentTools, turnTracker: larkTurnTracker, listeningDisabled, ...(listeningDisabledSource ? { listeningDisabledSource } : {}), onHandoverCacheSyncReady: sync => { larkHandoverRuntimeSync = sync; }, onTaskMutatedHandlerReady: handler => { larkTaskMutatedHook = handler; } }, larkAvatar });
     // 先静默 Fastify 在 listen 回调里自动打印的 "Server listening at ..."，
     // 待回环 /health 实例归属自检真正通过后再恢复日志并输出，杜绝任何假成功日志。
     const previousLogLevel = typeof app.log.level === 'string' ? app.log.level : undefined;

@@ -7,7 +7,7 @@ import { loadEnvFile } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { configureNativeFallback } from '@agent-dock/agent-dock-storage';
 import { buildGenUiL2Guide } from '@agent-dock/agent-dock-shared/genui';
-import { createCliProgram, environmentFromCli, type CliOptions } from './cli-program.js';
+import { createCliProgram, environmentFromCli, startupFlagSourcesFromCli, type CliOptions } from './cli-program.js';
 import { packagedNativeFallback } from './native-compat.js';
 import { startLocalServer } from './service.js';
 import { runLarkSend, runLarkUpdate } from './lark/cli.js';
@@ -94,6 +94,7 @@ try { loadEnvFile(); } catch {}
 
 async function serve(options: CliOptions, onReady?: (info?: DaemonReadyInfo) => void) {
   const entrypoint = fileURLToPath(import.meta.url);
+  const { listeningDisabledSource, localOnlySource } = startupFlagSourcesFromCli(options, process.env);
   let effectiveEnv = environmentFromCli(options);
   const managedByDesktop = isDesktopRuntime(effectiveEnv) && !onReady;
   let desktopBridge: DesktopCliBridgePaths | undefined;
@@ -139,6 +140,8 @@ async function serve(options: CliOptions, onReady?: (info?: DaemonReadyInfo) => 
       env: effectiveEnv,
       groupToolsCommand,
       cliEntrypoint: entrypoint,
+      ...(listeningDisabledSource ? { listeningDisabledSource } : {}),
+      ...(localOnlySource ? { localOnlySource } : {}),
       ...(logWriter ? { loggerStream: logWriter } : {})
     });
   } catch (error) {

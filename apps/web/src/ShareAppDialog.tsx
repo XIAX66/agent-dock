@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { QRCodeSVG } from 'qrcode.react';
 import { Check, Copy, LoaderCircle, QrCode, RefreshCw, Wifi, X } from 'lucide-react';
+import { formatLocalOnlyCopy } from '@agent-dock/agent-dock-shared';
 import { api } from './api';
 import { defaultShareUrl, displayShareUrl, shareUrlHost, useDesktopNetwork } from './desktop-network';
 import { ConfirmDialog, IconButton } from './ui-controls';
-import { useBi } from './i18n';
+import { useBi, useLocale } from './i18n';
 
 /**
  * 「在手机上打开」：生成控制台级扫码链接。
@@ -15,6 +16,7 @@ import { useBi } from './i18n';
  */
 export function ShareAppDialog({ onClose }: { onClose(): void }) {
   const L = useBi();
+  const locale = useLocale();
   const network = useDesktopNetwork();
   const link = useQuery({ queryKey: ['share-link'], queryFn: () => api.shareLink(), retry: false });
   const [selected, setSelected] = useState<string>();
@@ -73,12 +75,13 @@ export function ShareAppDialog({ onClose }: { onClose(): void }) {
     }
   };
 
+  const localOnlyCopy = formatLocalOnlyCopy(data?.localOnlySource, locale);
   const emptyReason = data && !urls.length
     ? network.api && !network.state?.lanAccess
       ? L("桌面客户端目前只监听本机（127.0.0.1），手机无法连接。开启局域网访问后即可扫码。", "Desktop app currently listens on localhost only (127.0.0.1). Enable LAN Access below to connect from your phone.")
       : data.lanEnabled
         ? L("没有检测到可用的局域网地址，请确认电脑已连接 Wi-Fi 或网线。", "No LAN address detected. Check that your computer is connected to Wi-Fi or Ethernet.")
-        : L("当前服务只监听本机（--local-only）。用 agent-dock --host 0.0.0.0 重启后，手机才能访问。", "Service is listening locally (--local-only). Restart with agent-dock --host 0.0.0.0 to allow mobile access.")
+        : localOnlyCopy.emptyReason
     : undefined;
 
   return <div className="ui-overlay fixed inset-0 z-50 grid place-items-center bg-scrim/35 p-4" onMouseDown={event => { if (event.currentTarget === event.target && !restarting) onClose(); }}>
@@ -129,7 +132,7 @@ export function ShareAppDialog({ onClose }: { onClose(): void }) {
             <Wifi size={14} className="text-zinc-400"/>
             <div className="min-w-0 flex-1">
               <div className="text-[13px] text-zinc-800">{L("局域网访问", "LAN Access")}</div>
-              <div className="mt-0.5 text-[12px] leading-5 text-zinc-500">{network.api ? (network.state?.lanAccess ? L("已开启，同一 Wi-Fi 下的手机可以连接。", "Enabled — phones on the same Wi-Fi can connect.") : L("关闭中，手机无法通过局域网连接。", "Disabled — mobile devices cannot connect over LAN.")) : L("服务端监听设置由启动参数决定。", "Listener host is controlled by server startup flags.")}</div>
+              <div className="mt-0.5 text-[12px] leading-5 text-zinc-500">{network.api ? (network.state?.lanAccess ? L("已开启，同一 Wi-Fi 下的手机可以连接。", "Enabled — phones on the same Wi-Fi can connect.") : L("关闭中，手机无法通过局域网连接。", "Disabled — mobile devices cannot connect over LAN.")) : localOnlyCopy.hostNotice}</div>
             </div>
             {network.api && !restarting && <button type="button" disabled={lanBusy} onClick={() => setLanConfirm(true)} className="h-7 shrink-0 rounded-md border border-zinc-200 px-2.5 text-[12px] font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 disabled:opacity-50">
               {lanBusy ? L("处理中…", "Processing…") : network.state?.lanAccess ? L("关闭…", "Disabling…") : L("开启…", "Enabling…")}

@@ -1,4 +1,4 @@
-import type { Locale } from '@agent-dock/agent-dock-shared';
+import { formatLarkListeningDisabledCopy, type Locale } from '@agent-dock/agent-dock-shared';
 import type { LarkAvatarStatus } from './api';
 import { bi } from './i18n';
 
@@ -57,7 +57,7 @@ const PILL_STYLES: Record<LarkAvatarTone, { pillClass: string; dotClass: string 
 export function describeLarkAvatarConnection(
   status: Pick<
     LarkAvatarStatus,
-    'configured' | 'connected' | 'live' | 'listening' | 'listeningDisabled' | 'state' | 'connectionState' | 'syncLoopActive' | 'syncIntervalSeconds' | 'lastError'
+    'configured' | 'connected' | 'live' | 'listening' | 'listeningDisabled' | 'listeningDisabledSource' | 'state' | 'connectionState' | 'syncLoopActive' | 'syncIntervalSeconds' | 'lastError'
   > | null | undefined,
   locale: Locale = 'zh-CN'
 ): LarkAvatarConnectionPresentation {
@@ -164,24 +164,19 @@ export function describeLarkAvatarConnection(
 
   if (listeningDisabled && !live) {
     const style = PILL_STYLES.warn;
+    const disabledCopy = formatLarkListeningDisabledCopy(status?.listeningDisabledSource, locale);
     return {
       kind: 'disabled',
       tone: 'warn',
       pulse: false,
       pillLabel: L('已禁听', 'Disabled'),
       ...style,
-      bannerText: L(
-        '当前进程已通过 --no-lark-listen 禁用飞书监听，不会建立 WebSocket 长连接；保存的监听偏好不受影响。',
-        'Lark listening is disabled for this process via --no-lark-listen. No WebSocket will connect; saved preferences are preserved.'
-      ),
-      cardDescription: L(
-        '当前进程启用了 --no-lark-listen，长连接与定时补收均处于禁用状态。',
-        'Disabled for this process via --no-lark-listen; WebSocket and catch-up sync are inactive.'
-      ),
-      liveLinkLabel: L('进程已禁听 (--no-lark-listen)', 'Disabled (--no-lark-listen)'),
+      bannerText: disabledCopy.avatarBannerText,
+      cardDescription: disabledCopy.avatarCardDescription,
+      liveLinkLabel: disabledCopy.avatarLiveLinkLabel,
       syncStatusLabel: L('已禁听', 'Disabled'),
       pipelineStatus: 'warn',
-      pipelineHint: L('已通过 --no-lark-listen 禁用', 'Disabled via --no-lark-listen'),
+      pipelineHint: disabledCopy.avatarPipelineHint,
       overviewLabel: L('已禁听', 'Disabled'),
       overviewClass: 'text-amber-700',
       canReconnect: false,

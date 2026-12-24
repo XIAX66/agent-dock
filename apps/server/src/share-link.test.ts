@@ -69,9 +69,39 @@ describe('ShareLinkService', () => {
     const service = new ShareLinkService({ host: '127.0.0.1', port: 4310, secret: SECRET, interfaces, hostname: 'MacBook-Pro.local', config: configFor('https://dock.example.com'), masterTokenTtlMs: 60_000 });
     const result = await service.build('ses_abc');
     expect(result.lanEnabled).toBe(false);
+    expect(result.localOnlySource).toBeUndefined();
     expect(result.urls).toHaveLength(1);
     expect(result.urls[0]).toMatchObject({ kind: 'public', url: expect.stringMatching(/^https:\/\/dock\.example\.com\/sessions\/ses_abc\?t=/) });
     expect(result.publicUrlSource).toBe('config');
+  });
+
+  it('reports localOnlySource accurately for env, cli, both, and omits it when LAN is enabled (#173)', async () => {
+    const envOnly = new ShareLinkService({
+      host: '127.0.0.1', port: 4310, secret: SECRET, interfaces,
+      env: { AGENTDOCK_LOCAL_ONLY: 'true' }
+    });
+    expect(await envOnly.build()).toMatchObject({ lanEnabled: false, localOnlySource: 'env' });
+
+    const cliOnly = new ShareLinkService({
+      host: '127.0.0.1', port: 4310, secret: SECRET, interfaces,
+      localOnlySource: 'cli'
+    });
+    expect(await cliOnly.build()).toMatchObject({ lanEnabled: false, localOnlySource: 'cli' });
+
+    const both = new ShareLinkService({
+      host: '127.0.0.1', port: 4310, secret: SECRET, interfaces,
+      env: { AGENTDOCK_LOCAL_ONLY: 'true' },
+      localOnlySource: 'both'
+    });
+    expect(await both.build()).toMatchObject({ lanEnabled: false, localOnlySource: 'both' });
+
+    const lan = new ShareLinkService({
+      host: '0.0.0.0', port: 4310, secret: SECRET, interfaces,
+      localOnlySource: 'cli'
+    });
+    const lanResult = await lan.build();
+    expect(lanResult.lanEnabled).toBe(true);
+    expect(lanResult.localOnlySource).toBeUndefined();
   });
 
   it('lets AGENTDOCK_PUBLIC_URL win over the stored value and reports it as locked', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createCliProgram, environmentFromCli } from './cli-program.js';
+import { createCliProgram, environmentFromCli, startupFlagSourcesFromCli } from './cli-program.js';
 
 describe('AgentDock CLI', () => {
   it('maps explicit Commander options to runtime environment variables', () => {
@@ -28,6 +28,33 @@ describe('AgentDock CLI', () => {
     const program = createCliProgram('0.0.5');
     program.parse(['node', 'agent-dock', '--no-lark-listen']);
     expect(environmentFromCli(program.opts(), {})).toEqual({ AGENTDOCK_DISABLE_LARK_LISTENER: 'true' });
+  });
+
+  it('distinguishes cli, env, and both startup sources for --no-lark-listen and --local-only (#173)', () => {
+    const plain = createCliProgram('0.0.5');
+    plain.parse(['node', 'agent-dock']);
+    expect(startupFlagSourcesFromCli(plain.opts(), {})).toEqual({});
+    expect(startupFlagSourcesFromCli(plain.opts(), {
+      AGENTDOCK_DISABLE_LARK_LISTENER: 'true',
+      AGENTDOCK_LOCAL_ONLY: 'true'
+    })).toEqual({
+      listeningDisabledSource: 'env',
+      localOnlySource: 'env'
+    });
+
+    const cliOnly = createCliProgram('0.0.5');
+    cliOnly.parse(['node', 'agent-dock', '--no-lark-listen', '--local-only']);
+    expect(startupFlagSourcesFromCli(cliOnly.opts(), {})).toEqual({
+      listeningDisabledSource: 'cli',
+      localOnlySource: 'cli'
+    });
+    expect(startupFlagSourcesFromCli(cliOnly.opts(), {
+      AGENTDOCK_DISABLE_LARK_LISTENER: 'true',
+      AGENTDOCK_LOCAL_ONLY: 'true'
+    })).toEqual({
+      listeningDisabledSource: 'both',
+      localOnlySource: 'both'
+    });
   });
 
   it('parses task start --cwd as the side-session workspace, not the daemon default', async () => {

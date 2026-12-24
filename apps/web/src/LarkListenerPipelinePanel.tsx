@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Switch } from 'antd';
+import { formatLarkListeningDisabledCopy } from '@agent-dock/agent-dock-shared';
 import {
   Activity,
   Bot,
@@ -151,6 +152,8 @@ export function LarkListenerPipelinePanel({
 
   const bots = larkConfig?.bots ?? [];
   const listeningDisabled = Boolean(larkConfig?.listeningDisabled || diagnostics.data?.source?.listenerDisabled);
+  const listeningDisabledSource = larkConfig?.listeningDisabledSource ?? diagnostics.data?.source?.listenerDisabledSource;
+  const listeningDisabledCopy = formatLarkListeningDisabledCopy(listeningDisabledSource, locale);
   const coverageByAppId = useMemo(() => {
     const map = new Map<string, LarkAvatarReactionBotCoverage>();
     for (const item of diagnostics.data?.source?.bots ?? []) {
@@ -276,10 +279,7 @@ export function LarkListenerPipelinePanel({
                   kind="error"
                   compact
                   title={L('当前实例已关闭机器人事件监听', 'Bot Event Listener Disabled on Instance')}
-                  description={L(
-                    '当前实例启用了禁用监听参数（--no-lark-listen），所有机器人的 WS 长连接与表情事件均不会接收。',
-                    'Bot listening is disabled on this instance (--no-lark-listen), so no WebSocket or reaction events will arrive.'
-                  )}
+                  description={listeningDisabledCopy.pipelineBannerDescription}
                 />
               </div>
             )}

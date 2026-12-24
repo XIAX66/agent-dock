@@ -103,6 +103,58 @@ describe('lark-avatar-status (#156)', () => {
     expect(disabled.kind).toBe('disabled');
     expect(disabled.canReconnect).toBe(false);
     expect(disabled.bannerText).toContain('--no-lark-listen');
+    expect(disabled.bannerText).toContain('AGENTDOCK_DISABLE_LARK_LISTENER=true');
+
+    const disabledByEnv = describeLarkAvatarConnection({
+      configured: true,
+      connected: false,
+      live: false,
+      listening: true,
+      listeningDisabled: true,
+      listeningDisabledSource: 'env',
+      state: 'disconnected',
+      connectionState: 'disconnected',
+      syncLoopActive: false,
+      syncIntervalSeconds: 30
+    }, 'zh-CN');
+    expect(disabledByEnv.bannerText).toContain('AGENTDOCK_DISABLE_LARK_LISTENER=true');
+    expect(disabledByEnv.bannerText).not.toContain('--no-lark-listen');
+    expect(disabledByEnv.cardDescription).toContain('AGENTDOCK_DISABLE_LARK_LISTENER=true');
+    expect(disabledByEnv.cardDescription).not.toContain('--no-lark-listen');
+    expect(disabledByEnv.liveLinkLabel).toContain('AGENTDOCK_DISABLE_LARK_LISTENER=true');
+    expect(disabledByEnv.liveLinkLabel).not.toContain('--no-lark-listen');
+    expect(disabledByEnv.pipelineHint).toContain('AGENTDOCK_DISABLE_LARK_LISTENER=true');
+    expect(disabledByEnv.pipelineHint).not.toContain('--no-lark-listen');
+
+    const disabledByCli = describeLarkAvatarConnection({
+      configured: true,
+      connected: false,
+      live: false,
+      listening: true,
+      listeningDisabled: true,
+      listeningDisabledSource: 'cli',
+      state: 'disconnected',
+      connectionState: 'disconnected',
+      syncLoopActive: false,
+      syncIntervalSeconds: 30
+    }, 'zh-CN');
+    expect(disabledByCli.bannerText).toContain('--no-lark-listen');
+    expect(disabledByCli.bannerText).not.toContain('AGENTDOCK_DISABLE_LARK_LISTENER');
+
+    const disabledByBoth = describeLarkAvatarConnection({
+      configured: true,
+      connected: false,
+      live: false,
+      listening: true,
+      listeningDisabled: true,
+      listeningDisabledSource: 'both',
+      state: 'disconnected',
+      connectionState: 'disconnected',
+      syncLoopActive: false,
+      syncIntervalSeconds: 30
+    }, 'zh-CN');
+    expect(disabledByBoth.bannerText).toContain('--no-lark-listen');
+    expect(disabledByBoth.bannerText).toContain('AGENTDOCK_DISABLE_LARK_LISTENER=true');
 
     const expired = describeLarkAvatarConnection({
       configured: true,
@@ -138,6 +190,9 @@ describe('lark-avatar-status (#156)', () => {
       { configured: true, connected: false, live: false, listening: true, state: 'disconnected' as const, connectionState: 'disconnected' as const, syncLoopActive: false, syncIntervalSeconds: 30 },
       { configured: true, connected: false, live: false, listening: false, state: 'disconnected' as const, connectionState: 'disconnected' as const, syncLoopActive: false, syncIntervalSeconds: 30 },
       { configured: true, connected: false, live: false, listening: true, listeningDisabled: true, state: 'disconnected' as const, connectionState: 'disconnected' as const, syncLoopActive: false, syncIntervalSeconds: 30 },
+      { configured: true, connected: false, live: false, listening: true, listeningDisabled: true, listeningDisabledSource: 'env' as const, state: 'disconnected' as const, connectionState: 'disconnected' as const, syncLoopActive: false, syncIntervalSeconds: 30 },
+      { configured: true, connected: false, live: false, listening: true, listeningDisabled: true, listeningDisabledSource: 'cli' as const, state: 'disconnected' as const, connectionState: 'disconnected' as const, syncLoopActive: false, syncIntervalSeconds: 30 },
+      { configured: true, connected: false, live: false, listening: true, listeningDisabled: true, listeningDisabledSource: 'both' as const, state: 'disconnected' as const, connectionState: 'disconnected' as const, syncLoopActive: false, syncIntervalSeconds: 30 },
       { configured: true, connected: false, live: false, listening: true, state: 'expired' as const, connectionState: 'expired' as const, syncLoopActive: false, syncIntervalSeconds: 30 },
       { configured: false, connected: false, live: false, listening: true, state: 'disconnected' as const, connectionState: 'disconnected' as const, syncLoopActive: false, syncIntervalSeconds: 30 }
     ];

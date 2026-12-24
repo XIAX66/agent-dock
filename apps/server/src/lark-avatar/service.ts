@@ -3,13 +3,15 @@ import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import {
+  formatLarkListeningDisabledError,
   MAX_LARK_REACTION_TRIGGER_EMOJIS,
   pickFinalAssistantText,
   resolveLarkReactionTriggerEmojis,
   RuntimeError,
   validateLarkReactionEmojiList,
   type AgentEvent,
-  type SessionFastModeStatus
+  type SessionFastModeStatus,
+  type StartupFlagSource
 } from '@agent-dock/agent-dock-shared';
 import { executeFastModeCommand, parseFastModeCommand } from '../lark/fast-mode-command.js';
 import {
@@ -255,6 +257,8 @@ export interface LarkAvatarOptions {
   reactionArbitrationWindowMs?: number;
   /** 本进程显式禁用飞书监听（对应 --no-lark-listen / AGENTDOCK_DISABLE_LARK_LISTENER=true），不修改持久化偏好。 */
   listeningDisabled?: boolean;
+  /** 飞书监听禁用的触发来源（cli / env / both），用于状态展示与 409 报错精准提示。 */
+  listeningDisabledSource?: StartupFlagSource;
   /** 低频看门狗周期（毫秒，默认 60000；传 0 关闭看门狗定时器，主要用于单测控制）。 */
   watchdogIntervalMs?: number;
   /** 瞬态建连失败时的退避序列（毫秒，默认 [2000, 5000, 15000, 30000, 60000]）。 */
@@ -452,6 +456,8 @@ export interface LarkReactionSourceStatus {
   listenerActive: boolean;
   activeAppIds: string[];
   listenerDisabled: boolean;
+  /** 进程级禁听触发来源（cli / env / both），供表情触发诊断页准确提示。 */
+  listenerDisabledSource?: StartupFlagSource;
   /** 显式绑定负责监听表情触发的本机 Bot appId 列表（空数组=自动监听全部已启用 Bot）。 */
   boundBotAppIds?: string[];
   /** 绑定/监听通道的综合健康状态（#103）。 */
@@ -803,6 +809,7 @@ export class LarkAvatarService {
   private readonly cardMaxBytes?: number;
   private readonly reactionArbitrationWindowMs: number;
   private readonly listeningDisabled: boolean;
+  private readonly listeningDisabledSource?: StartupFlagSource;
   private readonly watchdogIntervalMs: number;
   private readonly reconcileBackoffMs: readonly number[];
   private readonly stagedCardWaiters = new Set<(message: LarkIncomingMessage) => void>();
@@ -882,6 +889,7 @@ export class LarkAvatarService {
       ? Math.floor(options.reactionArbitrationWindowMs)
       : 250;
     this.listeningDisabled = options.listeningDisabled === true;
+    this.listeningDisabledSource = this.listeningDisabled ? options.listeningDisabledSource : undefined;
     this.watchdogIntervalMs = typeof options.watchdogIntervalMs === 'number'
       && Number.isFinite(options.watchdogIntervalMs)
       && options.watchdogIntervalMs >= 0
@@ -967,6 +975,7 @@ export class LarkAvatarService {
       live,
       listening,
       ...(this.listeningDisabled ? { listeningDisabled: true } : {}),
+      ...(this.listeningDisabled && this.listeningDisabledSource ? { listeningDisabledSource: this.listeningDisabledSource } : {}),
       state: effectiveState,
       connectionState,
       syncLoopActive,
@@ -2393,7 +2402,7 @@ export class LarkAvatarService {
     if (!this.credentials) throw new RuntimeError('LARK_NOT_CONNECTED', '飞书替身未连接，请先扫码登录', 409);
     if (current.state === 'expired') throw new RuntimeError('LARK_SESSION_EXPIRED', '飞书会话已失效，请重新扫码登录', 409);
     if (this.listeningDisabled) {
-      throw new RuntimeError('LARK_LISTENING_DISABLED', '当前进程已通过 --no-lark-listen 禁用飞书监听，保存配置不受影响', 409);
+      throw new RuntimeError('LARK_LISTENING_DISABLED', formatLarkListeningDisabledError('set_listening', this.listeningDisabledSource), 409);
     }
     const next: LarkAvatarState = {
       ...current,
@@ -2431,7 +2440,7 @@ export class LarkAvatarService {
       throw new RuntimeError('LARK_LISTENING_PAUSED', '监听已暂停，请先恢复监听', 409);
     }
     if (this.listeningDisabled) {
-      throw new RuntimeError('LARK_LISTENING_DISABLED', '当前进程已通过 --no-lark-listen 禁用飞书监听，无法建立长连接', 409);
+      throw new RuntimeError('LARK_LISTENING_DISABLED', formatLarkListeningDisabledError('reconnect', this.listeningDisabledSource), 409);
     }
     this.ensureWatchdog();
     if (this.isClientAlive(this.client)) {
@@ -5494,7 +5503,7 @@ export class LarkAvatarService {
       throw new RuntimeError('LARK_LISTENING_PAUSED', '监听已暂停，请先恢复监听', 409);
     }
     if (this.listeningDisabled && !this.isClientAlive(this.client)) {
-      throw new RuntimeError('LARK_LISTENING_DISABLED', '当前进程已通过 --no-lark-listen 禁用飞书监听', 409);
+      throw new RuntimeError('LARK_LISTENING_DISABLED', formatLarkListeningDisabledError('poll', this.listeningDisabledSource), 409);
     }
     if (!this.credentials) {
       throw new RuntimeError('LARK_NOT_CONNECTED', '飞书替身未连接，请先扫码登录', 409);

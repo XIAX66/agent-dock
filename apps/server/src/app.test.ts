@@ -500,6 +500,78 @@ describe('HTTP API boundary', () => {
     expect(listener.sync).not.toHaveBeenCalled();
   });
 
+  it('propagates listeningDisabledSource and formats bot listener recover 409 copy accurately across env, cli, both, and unspecified (#173)', async () => {
+    const cases: Array<{
+      label: string;
+      env: NodeJS.ProcessEnv;
+      source?: 'cli' | 'env' | 'both';
+      expectedSource?: 'cli' | 'env' | 'both';
+      mustContain: string[];
+      mustNotContain: string[];
+    }> = [
+      {
+        label: 'env only',
+        env: { AGENTDOCK_DISABLE_LARK_LISTENER: 'true' },
+        expectedSource: 'env',
+        mustContain: ['AGENTDOCK_DISABLE_LARK_LISTENER=true', '无法恢复机器人监听'],
+        mustNotContain: ['--no-lark-listen']
+      },
+      {
+        label: 'cli only',
+        env: {},
+        source: 'cli',
+        expectedSource: 'cli',
+        mustContain: ['--no-lark-listen', '无法恢复机器人监听'],
+        mustNotContain: ['AGENTDOCK_DISABLE_LARK_LISTENER']
+      },
+      {
+        label: 'both',
+        env: { AGENTDOCK_DISABLE_LARK_LISTENER: 'true' },
+        source: 'both',
+        expectedSource: 'both',
+        mustContain: ['--no-lark-listen', 'AGENTDOCK_DISABLE_LARK_LISTENER=true', '无法恢复机器人监听'],
+        mustNotContain: []
+      },
+      {
+        label: 'unspecified fallback',
+        env: {},
+        expectedSource: undefined,
+        mustContain: ['--no-lark-listen', 'AGENTDOCK_DISABLE_LARK_LISTENER=true', '无法恢复机器人监听'],
+        mustNotContain: []
+      }
+    ];
+
+    for (const item of cases) {
+      const repos = createRepositories(':memory:'); repositories.push(repos);
+      await repos.config.set(larkCredentialsConfigKey, JSON.stringify({ appId: 'cli_saved', appSecret: 'secret_saved', listening: true }));
+      const app = await buildApp({} as any, {
+        lark: {
+          env: item.env,
+          config: repos.config,
+          agents: repos.agents,
+          listener: listenerPool(),
+          listeningDisabled: true,
+          ...(item.source ? { listeningDisabledSource: item.source } : {})
+        }
+      });
+      apps.push(app);
+
+      const cfg = (await app.inject({ method: 'GET', url: '/api/lark/config' })).json();
+      expect(cfg.listeningDisabled, item.label).toBe(true);
+      expect(cfg.listeningDisabledSource, item.label).toBe(item.expectedSource);
+
+      const status = (await app.inject({ method: 'GET', url: '/api/lark/status' })).json();
+      expect(status.listeningDisabled, item.label).toBe(true);
+      expect(status.listeningDisabledSource, item.label).toBe(item.expectedSource);
+
+      const recover = await app.inject({ method: 'POST', url: '/api/lark/bots/cli_saved/listener/recover', payload: { enableListening: true } });
+      expect(recover.statusCode, item.label).toBe(409);
+      const errMsg = recover.json()?.error?.message ?? '';
+      for (const token of item.mustContain) expect(errMsg, `${item.label} must contain ${token}`).toContain(token);
+      for (const token of item.mustNotContain) expect(errMsg, `${item.label} must not contain ${token}`).not.toContain(token);
+    }
+  });
+
   it('restores an enabled listener from SQLite on startup', async () => {
     const repos = createRepositories(':memory:'); repositories.push(repos);
     await repos.config.set(larkCredentialsConfigKey, JSON.stringify({ appId: 'cli_saved', appSecret: 'secret_saved', defaultAgentId: 'codex', listening: true, pushIntervalMs: 1000, hideTraceOnComplete: false }));

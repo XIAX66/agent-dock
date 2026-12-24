@@ -445,7 +445,7 @@ describe('lark avatar send CLI', () => {
     expect(running).toContain('实时长连接：在线');
     expect(running).toContain('定时补收：运行中');
 
-    const disabled = formatLarkAvatarStatus({
+    const disabledFallback = formatLarkAvatarStatus({
       configured: true,
       connected: false,
       live: false,
@@ -455,7 +455,48 @@ describe('lark avatar send CLI', () => {
       connectionState: 'disconnected',
       syncLoopActive: false
     });
-    expect(disabled).toContain('实时长连接：已禁听 (--no-lark-listen)');
+    expect(disabledFallback).toContain('实时长连接：已禁听 (--no-lark-listen / AGENTDOCK_DISABLE_LARK_LISTENER=true)');
+
+    const disabledEnv = formatLarkAvatarStatus({
+      configured: true,
+      connected: false,
+      live: false,
+      listening: true,
+      listeningDisabled: true,
+      listeningDisabledSource: 'env',
+      state: 'disconnected',
+      connectionState: 'disconnected',
+      syncLoopActive: false
+    });
+    expect(disabledEnv).toContain('实时长连接：已禁听 (AGENTDOCK_DISABLE_LARK_LISTENER=true)');
+    expect(disabledEnv).not.toContain('--no-lark-listen');
+
+    const disabledCli = formatLarkAvatarStatus({
+      configured: true,
+      connected: false,
+      live: false,
+      listening: true,
+      listeningDisabled: true,
+      listeningDisabledSource: 'cli',
+      state: 'disconnected',
+      connectionState: 'disconnected',
+      syncLoopActive: false
+    });
+    expect(disabledCli).toContain('实时长连接：已禁听 (--no-lark-listen)');
+    expect(disabledCli).not.toContain('AGENTDOCK_DISABLE_LARK_LISTENER');
+
+    const disabledBoth = formatLarkAvatarStatus({
+      configured: true,
+      connected: false,
+      live: false,
+      listening: true,
+      listeningDisabled: true,
+      listeningDisabledSource: 'both',
+      state: 'disconnected',
+      connectionState: 'disconnected',
+      syncLoopActive: false
+    });
+    expect(disabledBoth).toContain('实时长连接：已禁听 (--no-lark-listen / AGENTDOCK_DISABLE_LARK_LISTENER=true)');
 
     const reconnecting = formatLarkAvatarStatus({
       configured: true,

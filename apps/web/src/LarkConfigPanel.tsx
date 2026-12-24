@@ -27,7 +27,7 @@ import {
   Zap
 } from 'lucide-react';
 import { Input, InputNumber, Switch } from 'antd';
-import { defaultLarkTraceLimit, validateHighRiskPattern } from '@agent-dock/agent-dock-shared';
+import { defaultLarkTraceLimit, formatLarkListeningDisabledCopy, validateHighRiskPattern } from '@agent-dock/agent-dock-shared';
 import { api, type Agent, type LarkAssertionProviderType, type LarkAuthMode, type LarkBotConfig, type LarkGroupMainReplyMode, type LarkGroupSessionScope, type LarkJwtAlgorithm, type LarkMainRouteFallback, type LarkQueuedSteerMode, type LarkReactionConfirmationConfig, type LarkSessionRoute, type LarkSuperagentConfig, type LarkTurnSyncConfig } from './api';
 import { BotAvatar } from './AgentIcon';
 import { AiFieldHeader, AiTextAssistControl, useAiFlash } from './AiTextAssist';
@@ -45,7 +45,7 @@ import { SuggestedValueInput } from './SuggestedValueInput';
 import { ConfirmDialog, IconButton, SettingRow, SlidingSegmented } from './ui-controls';
 import { useSyncFormFromRemote } from './useSyncFormFromRemote';
 import { WebBaseUrlInput } from './WebBaseUrlInput';
-import { useBi } from './i18n';
+import { useBi, useLocale } from './i18n';
 import { LarkReactionTriggerPanel } from './LarkReactionTriggerPanel';
 import { LarkListenerPipelinePanel } from './LarkListenerPipelinePanel';
 import {
@@ -187,6 +187,7 @@ export interface LarkConfigPanelProps {
 
 export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded = false }: LarkConfigPanelProps) {
   const L = useBi();
+  const locale = useLocale();
   const { deepLink, inSettingsCenter, navigateDeep, onAdopt } = useSettingsDeepLink('lark');
   const dirtyGuardCtx = useContext(SettingsDirtyGuardContext);
   const companion = useCompanion();
@@ -1114,6 +1115,10 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
   const gateAdvCustomizedCount = (gateEnabled ? 1 : 0) + (hardGateEnabled ? 1 : 0) + (highRiskPattern.trim() ? 1 : 0) + (highRiskAllowedUserNames.length > 0 ? 1 : 0);
 
   const selectedAgent = agents.find(agent => agent.id === defaultAgentId);
+  const listeningDisabledCopy = useMemo(
+    () => formatLarkListeningDisabledCopy(config.data?.listeningDisabledSource, locale),
+    [config.data?.listeningDisabledSource, locale]
+  );
 
   const pipelineSteps = useMemo(() => [
     {
@@ -1129,7 +1134,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       hint: !authReady
         ? L('凭据未就绪 · 点击前往填写', 'Credentials missing · Click to fill')
         : config.data?.listeningDisabled
-          ? L('--no-lark-listen 已禁用监听', 'Disabled via --no-lark-listen')
+          ? listeningDisabledCopy.botPipelineHint
           : !listening
             ? L('监听开关已关闭', 'Listening toggle off')
             : current?.activeListening
@@ -1171,7 +1176,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
       hint: `${defaultModel ? `${defaultModel} · ` : ''}${quietReply ? L('安静终稿', 'Quiet Final') : L('Trace 过程卡', 'Trace Cards')}${groupMainReplyMode === 'thread' ? L(' · 主流自动建话题', ' · Auto-New Thread') : ''}${superagent.defaultMode !== 'off' ? L(` · SuperAgent ${superagent.defaultMode === 'on' ? '常开' : '单轮'}`, ` · SuperAgent ${superagent.defaultMode === 'on' ? 'On' : 'Once'}`) : ''}${gateEnabled ? L(' · 已启门禁', ' · Gated') : ''}`,
       onClick: () => setStep(2)
     }
-  ], [L, name, appId, authReady, config.data?.listeningDisabled, listening, current, authForm.authMode, sessionRoute, mainRouteFallback, hasMainSession, companion.name, groupSessionScope, groupMainReplyMode, workspace, defaultWorkspace, selectedAgent?.name, defaultAgentId, defaultModel, quietReply, superagent.defaultMode, gateEnabled]);
+  ], [L, name, appId, authReady, config.data?.listeningDisabled, listeningDisabledCopy.botPipelineHint, listening, current, authForm.authMode, sessionRoute, mainRouteFallback, hasMainSession, companion.name, groupSessionScope, groupMainReplyMode, workspace, defaultWorkspace, selectedAgent?.name, defaultAgentId, defaultModel, quietReply, superagent.defaultMode, gateEnabled]);
 
   const formContent = (
     <div
@@ -1376,7 +1381,7 @@ export function LarkConfigPanel({ agents, onClose, onOpenRegexTriggers, embedded
                     title={L("启用长连接监听", "Enable Long-Connection Listener")}
                     description={
                       config.data?.listeningDisabled
-                        ? L("本次启动已通过 --no-lark-listen 禁用，保存值不受影响", "Disabled by --no-lark-listen for this run; saved preference is preserved")
+                        ? listeningDisabledCopy.botToggleDescription
                         : !larkCredentialsReady
                           ? L("请先填写下方飞书应用凭证", "Fill in Lark app credentials below first")
                           : current?.activeListening

@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { resolveStartupFlagSource, type StartupFlagSource } from '@agent-dock/agent-dock-shared';
 import type { UpdatePolicySetCliOptions, UpdatePolicyShowCliOptions, UpdateStatusCliOptions } from './update-cli.js';
 import type { DaemonReadyInfo } from './daemon/command.js';
 import type {
@@ -1808,4 +1809,26 @@ export function environmentFromCli(options: CliOptions, base: NodeJS.ProcessEnv 
   if (options.larkBaseUrl !== undefined) env.LARK_OPEN_API_BASE_URL = options.larkBaseUrl;
   if (options.larkListen === false) env.AGENTDOCK_DISABLE_LARK_LISTENER = 'true';
   return env;
+}
+
+/** 识别进程级禁听 / 仅本机限制的触发来源（cli / env / both），避免将环境变量误报为命令行参数。 */
+export function startupFlagSourcesFromCli(
+  options: CliOptions,
+  base: NodeJS.ProcessEnv = process.env
+): {
+  listeningDisabledSource?: StartupFlagSource;
+  localOnlySource?: StartupFlagSource;
+} {
+  const listeningDisabledSource = resolveStartupFlagSource(
+    options.larkListen === false,
+    base.AGENTDOCK_DISABLE_LARK_LISTENER === 'true'
+  );
+  const localOnlySource = resolveStartupFlagSource(
+    options.localOnly === true,
+    base.AGENTDOCK_LOCAL_ONLY === 'true'
+  );
+  return {
+    ...(listeningDisabledSource ? { listeningDisabledSource } : {}),
+    ...(localOnlySource ? { localOnlySource } : {})
+  };
 }
