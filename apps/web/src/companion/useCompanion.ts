@@ -275,7 +275,7 @@ export function useCompanion(): CompanionInfo {
 export type CompanionNav = {
   /** 打开主会话（小猫从当前位置形变过去）。没认领时转去认领；刚认领还没轮询到时可以直接给 id。 */
   openMain(sessionId?: string): void;
-  /** 打开便签对应的侧边会话：正在看主会话时放进副屏并排看，否则直接切过去。 */
+  /** 打开便签对应的侧边会话：`pane` 在右侧副屏打开，`primary` 直接切换主视图，`auto` 在主会话视图时走右侧副屏、其余切过去。 */
   openTask(task: AssistantTask, where?: 'auto' | 'primary' | 'pane'): void;
   /** 回首页并展开认领卡片。 */
   goAdopt(): void;

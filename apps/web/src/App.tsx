@@ -117,6 +117,8 @@ import { CompanionCard, CompanionStripButton } from './companion/CompanionCard';
 import { indexTasksBySession, resolveSessionAdoptState } from './companion/adopt-model';
 import { HomeStage } from './companion/HomeStage';
 import { CompanionNavProvider, useAssistantState, type CompanionNav } from './companion/useCompanion';
+import { taskDisplayTitle } from './companion/companion-model';
+import { resolveTaskOpenPlan, type TaskOpenMode } from './companion/task-open';
 import { useCompanionStore } from './companion/companion-store';
 import { isLineageSource } from './companion/lifecycle-model';
 import { withViewTransition } from './companion/effects';
@@ -1338,14 +1340,67 @@ export default function App() {
     setSidebarOpen(false);
     setPaneMenuAnchor(undefined);
   });
-  const openTask = useMemoizedFn((task: AssistantTask, where: 'auto' | 'primary' | 'pane' = 'auto') => {
-    if (!task.sessionId) { useCompanionStore.getState().openDrawer({ highlight: task.id }); return; }
-    const target = sortedSessions.find(item => item.id === task.sessionId);
-    // 正在看主会话时，便签对应的侧边会话放进副屏并排看；否则直接切过去。
-    const viewingMain = !boardRoute.active && (routeMode === 'main' || (Boolean(primarySessionId) && primarySessionId === mainSessionId));
-    const inPane = where === 'pane' || (where === 'auto' && viewingMain);
-    if (inPane && primarySessionId && target && task.sessionId !== primarySessionId) { openSessionInPane(task.sessionId); return; }
-    selectSession(task.sessionId);
+  const openTask = useMemoizedFn((task: AssistantTask, where: TaskOpenMode = 'auto') => {
+    const plan = resolveTaskOpenPlan(task, where, {
+      routeMode,
+      boardActive: boardRoute.active,
+      projectBoardActive: Boolean(activeProjectBoardCwd),
+      primarySessionId,
+      mainSessionId,
+      ancestorSessionIds,
+      knownSessionIds: sortedSessionsById,
+      sessionsLoaded: sessions.isSuccess,
+      isPhone: shellMode === 'phone'
+    });
+
+    if (plan.action === 'highlight-note') {
+      useCompanionStore.getState().openDrawer({ highlight: plan.taskId });
+      return;
+    }
+
+    if (plan.action === 'open-primary') {
+      if (!sortedSessionsById.has(plan.sessionId)) {
+        void qc.invalidateQueries({ queryKey: ['sessions'] });
+        if (hasRemote || isRemoteNodeId(task.nodeId)) {
+          void qc.invalidateQueries({ queryKey: NODES_SESSIONS_QUERY_KEY });
+        }
+      }
+      selectSession(plan.sessionId);
+      return;
+    }
+
+    const targetSession = sortedSessionsById.get(plan.targetSessionId);
+    if (!targetSession) {
+      void qc.invalidateQueries({ queryKey: ['sessions'] });
+      if (hasRemote || isRemoteNodeId(task.nodeId)) {
+        void qc.invalidateQueries({ queryKey: NODES_SESSIONS_QUERY_KEY });
+      }
+    }
+    const targetTitle = targetSession
+      ? sessionLabel(targetSession, agentNameById.get(targetSession.agentId))
+      : taskDisplayTitle(task);
+    useUnreadNotificationsStore.getState().clearSession(plan.targetSessionId);
+
+    if (plan.switchHost) {
+      useUnreadNotificationsStore.getState().clearSession(plan.hostSessionId);
+      pendingMainRightRef.current = undefined;
+      historyActionRef.current = 'push';
+      setBoardRoute(cur => ({ active: false, ...(cur.boardId ? { boardId: cur.boardId } : {}) }));
+      setActiveProjectBoardCwd(undefined);
+      setBoardStewardPaneSessionId(undefined);
+      setSidebarOpen(false);
+      setPaneMenuAnchor(undefined);
+      if (plan.hostIsMain) {
+        setMainSession(plan.hostSessionId);
+      } else {
+        setSession(plan.hostSessionId);
+      }
+    } else {
+      setSidebarOpen(false);
+      setPaneMenuAnchor(undefined);
+    }
+
+    openTab(sessionPaneTab(plan.hostSessionId, plan.targetSessionId, targetTitle), plan.hostSessionId);
   });
   const openAssistantSettings = useMemoizedFn(() => { setSidebarOpen(false); openAppDialog('assistant'); });
   const openSessionById = useMemoizedFn((id: string) => { useCompanionStore.getState().closeDrawer(); selectSession(id); });
@@ -2571,11 +2626,15 @@ export default function App() {
             )
             : (() => {
                 const session = tab.sessionId ? sortedSessionsById.get(tab.sessionId) : undefined;
-                return session ? (
-                  <SectionErrorBoundary key={tab.id} scope="pane-session" resetKey={`${tab.id}:${session.id}`} onClose={() => closeTab(tab.id)}>
-                    <SessionPane session={session} agent={findAgentForSession(session)} pane="secondary" onOpenSidebar={handleOpenSidebar} onOpenRawLog={openRawLog} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/>
-                  </SectionErrorBoundary>
-                ) : <div className="grid h-full place-items-center text-[12px] text-zinc-400">{L('会话已不存在。', 'Session no longer exists.')}</div>;
+                if (session) {
+                  return (
+                    <SectionErrorBoundary key={tab.id} scope="pane-session" resetKey={`${tab.id}:${session.id}`} onClose={() => closeTab(tab.id)}>
+                      <SessionPane session={session} agent={findAgentForSession(session)} pane="secondary" onOpenSidebar={handleOpenSidebar} onOpenRawLog={openRawLog} btwEnabled={sideChatConfig.btwEnabled} btwTriggerPrefix={sideChatConfig.triggerPrefix} askUserQuestionXmlEnabled={askUserQuestionXmlEnabled} outputPluginItems={outputPluginsCatalog.plugins} outputPluginsGlobalConfig={outputPluginsCatalog.globalConfig} outputPluginRegistry={outputPluginsCatalog.registry} onSideChat={handleSessionSideChat}/>
+                    </SectionErrorBoundary>
+                  );
+                }
+                const loadingSession = sessions.isPending || sessions.isFetching || (hasRemote && (nodesSessions.isPending || nodesSessions.isFetching));
+                return <div className="grid h-full place-items-center text-[12px] text-zinc-400">{loadingSession ? L('正在加载会话…', 'Loading session…') : L('会话已不存在。', 'Session no longer exists.')}</div>;
               })()
           ]))}
         </PaneHost>}

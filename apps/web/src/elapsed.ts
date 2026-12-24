@@ -91,8 +91,22 @@ export function resolveElapsed(input: ElapsedInput, now = Date.now()): Elapsed {
  * 与过程行共用的耗时格式：不足一秒给毫秒（工具调用常用），一分钟以上带分秒。
  * 超过一小时补小时/天，跨夜任务也不会显示成「1500 分钟」。
  */
-export function formatElapsed(milliseconds?: number) {
+export function formatElapsed(milliseconds?: number, locale: Locale = getCurrentLocale()) {
   if (milliseconds === undefined || !Number.isFinite(milliseconds)) return;
+  if (locale === 'en-US') {
+    if (milliseconds < 1_000) return `${Math.max(1, Math.round(milliseconds))}ms`;
+    const totalSeconds = Math.round(milliseconds / 1_000);
+    if (totalSeconds < 60) return `${totalSeconds}s`;
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    if (minutes < 60) return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`;
+    const hours = Math.floor(minutes / 60);
+    const restMinutes = minutes % 60;
+    if (hours < 24) return restMinutes ? `${hours}h ${restMinutes}m` : `${hours}h`;
+    const days = Math.floor(hours / 24);
+    const restHours = hours % 24;
+    return restHours ? `${days}d ${restHours}h` : `${days}d`;
+  }
   if (milliseconds < 1_000) return `${Math.max(1, Math.round(milliseconds))} 毫秒`;
   const totalSeconds = Math.round(milliseconds / 1_000);
   if (totalSeconds < 60) return `${totalSeconds} 秒`;
@@ -108,15 +122,20 @@ export function formatElapsed(milliseconds?: number) {
 }
 
 /** 任务卡用：刚开始不足一秒时别显示「1 毫秒」。 */
-export function formatTaskElapsed(milliseconds?: number) {
+export function formatTaskElapsed(milliseconds?: number, locale: Locale = getCurrentLocale()) {
   if (milliseconds === undefined || !Number.isFinite(milliseconds)) return;
-  return milliseconds < 1_000 ? '不足 1 秒' : formatElapsed(milliseconds);
+  if (milliseconds < 1_000) return locale === 'en-US' ? '<1s' : '不足 1 秒';
+  return formatElapsed(milliseconds, locale);
 }
 
 /** 「排队 3 分」「已用时 3 分 12 秒」「用时 8 分」；缺 startedAt 时加「约」。 */
-export function elapsedText(elapsed: Elapsed) {
-  const value = formatTaskElapsed(elapsed.ms);
+export function elapsedText(elapsed: Elapsed, locale: Locale = getCurrentLocale()) {
+  const value = formatTaskElapsed(elapsed.ms, locale);
   if (!value) return;
+  if (locale === 'en-US') {
+    const prefix = elapsed.phase === 'queued' ? 'Queued' : elapsed.phase === 'running' ? 'Elapsed' : 'Took';
+    return elapsed.approximate ? `${prefix} ~${value}` : `${prefix} ${value}`;
+  }
   const prefix = elapsed.phase === 'queued' ? '排队' : elapsed.phase === 'running' ? '已用时' : '用时';
   return elapsed.approximate ? `${prefix}约 ${value}` : `${prefix} ${value}`;
 }

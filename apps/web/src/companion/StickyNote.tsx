@@ -14,6 +14,7 @@ import { burst, prefersReducedMotion } from './effects';
 import { useCompanion, useCompanionNav } from './useCompanion';
 import { useCompanionStore } from './companion-store';
 import { HoverTooltip } from '../HoverTooltip';
+import type { Locale } from '@agent-dock/agent-dock-shared';
 import { bi, useBi, useLocale } from '../i18n';
 
 const verdictLabel: Record<AssistantReview['verdict'], string> = { get accepted() { return bi("验收通过", "Approved"); }, get rework() { return bi("打回返工", "Rework"); }, get needs_user() { return bi("需要你拍板", "Needs Input"); }, get cancelled() { return bi("已取消", "Cancelled"); } };
@@ -28,12 +29,165 @@ function checksFor(task: AssistantTask, review?: AssistantReview) {
   });
 }
 
+/** 构造便签右键菜单项（纯函数，保证与底部操作栏的顺序和文案严格同步，便于单测验证）。 */
+export function buildStickyNoteContextMenuEntries(params: {
+  task: Pick<AssistantTask, 'id' | 'sessionId' | 'plan' | 'adopted'>;
+  closed: boolean;
+  displayTitle: string;
+  isNonMainOwner: boolean;
+  effectiveOwnerName: string;
+  kittenName: string;
+  locale: Locale;
+  startPending: boolean;
+  releasePending: boolean;
+  cancelPending: boolean;
+  onAsk(): void;
+  onOpenPane(): void;
+  onOpenPrimary(): void;
+  onStart(): void;
+  onRelease(): void;
+  onCancel(): void;
+}): ContextMenuEntry[] {
+  const {
+    task,
+    closed,
+    displayTitle,
+    isNonMainOwner,
+    effectiveOwnerName,
+    kittenName,
+    locale,
+    startPending,
+    releasePending,
+    cancelPending,
+    onAsk,
+    onOpenPane,
+    onOpenPrimary,
+    onStart,
+    onRelease,
+    onCancel
+  } = params;
+
+  const entries: ContextMenuEntry[] = [
+    {
+      kind: 'item',
+      id: 'note-ask-owner',
+      testId: 'cm-note-ask',
+      label: isNonMainOwner
+        ? bi(`问问${effectiveOwnerName}`, `Ask ${effectiveOwnerName}`, locale)
+        : bi(`问问${kittenName}`, `Ask ${kittenName}`, locale),
+      icon: MessageCircleHeart,
+      onSelect: onAsk
+    }
+  ];
+
+  if (task.sessionId) {
+    entries.push(
+      {
+        kind: 'item',
+        id: 'note-open-pane',
+        testId: 'cm-note-open-pane',
+        label: bi('侧边打开（右侧副屏）', 'Open in Side Pane (Right)', locale),
+        icon: PanelRightOpen,
+        onSelect: onOpenPane
+      },
+      {
+        kind: 'item',
+        id: 'note-open-session',
+        testId: 'cm-note-open',
+        label: bi('跳转打开（切换主视图）', 'Jump to Session (Main View)', locale),
+        icon: ExternalLink,
+        onSelect: onOpenPrimary
+      }
+    );
+  }
+
+  if (task.plan && !closed) {
+    entries.push({
+      kind: 'item',
+      id: 'note-start-plan',
+      testId: 'cm-note-start',
+      label: bi('按计划开工', 'Start Plan', locale),
+      icon: Play,
+      disabled: startPending,
+      onSelect: onStart
+    });
+  }
+
+  entries.push(
+    { kind: 'separator' },
+    {
+      kind: 'item',
+      id: 'note-copy-title',
+      testId: 'cm-note-copy-title',
+      label: bi('复制便签标题', 'Copy Note Title', locale),
+      icon: Copy,
+      keepOpen: true,
+      onSelect: async ctx => {
+        const res = await copyText(displayTitle);
+        if (res.ok) {
+          ctx.notify(bi('已复制便签标题', 'Copied note title', locale), 'success');
+          ctx.close();
+          return;
+        }
+        ctx.showManualCopy(bi('复制便签标题', 'Copy Note Title', locale), displayTitle);
+      }
+    },
+    {
+      kind: 'item',
+      id: 'note-copy-id',
+      testId: 'cm-note-copy-id',
+      label: bi('复制便签 ID', 'Copy Note ID', locale),
+      icon: Fingerprint,
+      keepOpen: true,
+      onSelect: async ctx => {
+        const res = await copyText(task.id);
+        if (res.ok) {
+          ctx.notify(bi('已复制便签 ID', 'Copied note ID', locale), 'success');
+          ctx.close();
+          return;
+        }
+        ctx.showManualCopy(bi('复制便签 ID', 'Copy Note ID', locale), task.id);
+      }
+    }
+  );
+
+  if ((task.adopted && task.sessionId) || !closed) {
+    entries.push({ kind: 'separator' });
+    if (task.adopted && task.sessionId) {
+      entries.push({
+        kind: 'item',
+        id: 'note-release',
+        testId: 'cm-note-release',
+        label: bi('解除小猫接管', 'Release from Companion', locale),
+        icon: Unlink,
+        disabled: releasePending,
+        onSelect: onRelease
+      });
+    }
+    if (!closed) {
+      entries.push({
+        kind: 'item',
+        id: 'note-cancel',
+        testId: 'cm-note-cancel',
+        label: bi('取消便签', 'Cancel Note', locale),
+        icon: Trash2,
+        danger: true,
+        disabled: cancelPending,
+        onSelect: onCancel
+      });
+    }
+  }
+
+  return entries;
+}
+
 /**
  * 一张便签 = 主会话派出去的一件事。
  *
  * 纸色跟状态走（进行中暖黄、待验收浅蓝、需要你浅橙、计划是铅笔虚线框、完成薄荷绿），
  * 每张按 id 稳定地歪一点、顶上贴一截胶带、右下角折一个角。悬停时拿起来摆正、露出工具条；
- * 点一下展开成整行，看完成标准的验收勾选、最近一次验收意见，并能直接打开对应的侧边会话。
+ * 点一下展开成整行，看完成标准的验收勾选、最近一次验收意见，并优先引导回到主会话沟通，
+ * 也可在右侧副屏侧边打开或直接跳转打开对应会话。
  * 状态变成「已验收」时盖一个章并撒一把彩纸；被定位（从督办提示、气泡点过来）时闪一圈。
  */
 export const StickyNote = memo(function StickyNote({ task, index, expanded, highlightNonce, kittenName, ownerLabel, showOwnerBadge = false, agent, now, onToggle }: {
@@ -53,7 +207,12 @@ export const StickyNote = memo(function StickyNote({ task, index, expanded, high
   const qc = useQueryClient();
   const nav = useCompanionNav();
   const companion = useCompanion();
-  const isNonMainOwner = Boolean(task.ownerSessionId && task.ownerSessionId !== companion.mainId);
+  const ancestorIds = companion.lifecycle?.ancestorSessionIds;
+  const isNonMainOwner = Boolean(
+    task.ownerSessionId
+    && task.ownerSessionId !== companion.mainId
+    && !ancestorIds?.includes(task.ownerSessionId)
+  );
   const effectiveOwnerName = isNonMainOwner ? (ownerLabel || L("调度会话", "Orchestrator")) : kittenName;
   const article = useRef<HTMLElement>(null);
   const ring = useRef<HTMLSpanElement>(null);
@@ -166,113 +325,24 @@ export const StickyNote = memo(function StickyNote({ task, index, expanded, high
     // 阶段标题内联输入框留给场景 7（输入框右键菜单）
     if (targetEl?.closest('input, textarea, a[href]')) return null;
 
-    const entries: ContextMenuEntry[] = [];
-    if (task.sessionId) {
-      entries.push(
-        {
-          kind: 'item',
-          id: 'note-open-session',
-          testId: 'cm-note-open',
-          label: bi('打开侧边会话', 'Open Side Session', locale),
-          icon: ExternalLink,
-          onSelect: () => openSession('primary')
-        },
-        {
-          kind: 'item',
-          id: 'note-open-pane',
-          testId: 'cm-note-open-pane',
-          label: bi('在副屏并排打开', 'Open in Split Pane', locale),
-          icon: PanelRightOpen,
-          onSelect: () => openSession('pane')
-        }
-      );
-    }
-    if (task.plan && !closed) {
-      entries.push({
-        kind: 'item',
-        id: 'note-start-plan',
-        testId: 'cm-note-start',
-        label: bi('按计划开工', 'Start Plan', locale),
-        icon: Play,
-        disabled: start.isPending,
-        onSelect: () => start.mutate()
-      });
-    }
-    entries.push({
-      kind: 'item',
-      id: 'note-ask-owner',
-      testId: 'cm-note-ask',
-      label: isNonMainOwner
-        ? bi(`问问${effectiveOwnerName}`, `Ask ${effectiveOwnerName}`, locale)
-        : bi(`问问${kittenName}`, `Ask ${kittenName}`, locale),
-      icon: MessageCircleHeart,
-      onSelect: () => ask()
+    const entries = buildStickyNoteContextMenuEntries({
+      task,
+      closed,
+      displayTitle,
+      isNonMainOwner,
+      effectiveOwnerName,
+      kittenName,
+      locale,
+      startPending: start.isPending,
+      releasePending: release.isPending,
+      cancelPending: cancel.isPending,
+      onAsk: () => ask(),
+      onOpenPane: () => openSession('pane'),
+      onOpenPrimary: () => openSession('primary'),
+      onStart: () => start.mutate(),
+      onRelease: () => release.mutate(),
+      onCancel: () => cancel.mutate()
     });
-
-    entries.push(
-      { kind: 'separator' },
-      {
-        kind: 'item',
-        id: 'note-copy-title',
-        testId: 'cm-note-copy-title',
-        label: bi('复制便签标题', 'Copy Note Title', locale),
-        icon: Copy,
-        keepOpen: true,
-        onSelect: async ctx => {
-          const res = await copyText(displayTitle);
-          if (res.ok) {
-            ctx.notify(bi('已复制便签标题', 'Copied note title', locale), 'success');
-            ctx.close();
-            return;
-          }
-          ctx.showManualCopy(bi('复制便签标题', 'Copy Note Title', locale), displayTitle);
-        }
-      },
-      {
-        kind: 'item',
-        id: 'note-copy-id',
-        testId: 'cm-note-copy-id',
-        label: bi('复制便签 ID', 'Copy Note ID', locale),
-        icon: Fingerprint,
-        keepOpen: true,
-        onSelect: async ctx => {
-          const res = await copyText(task.id);
-          if (res.ok) {
-            ctx.notify(bi('已复制便签 ID', 'Copied note ID', locale), 'success');
-            ctx.close();
-            return;
-          }
-          ctx.showManualCopy(bi('复制便签 ID', 'Copy Note ID', locale), task.id);
-        }
-      }
-    );
-
-    if ((task.adopted && task.sessionId) || !closed) {
-      entries.push({ kind: 'separator' });
-      if (task.adopted && task.sessionId) {
-        entries.push({
-          kind: 'item',
-          id: 'note-release',
-          testId: 'cm-note-release',
-          label: bi('解除小猫接管', 'Release from Companion', locale),
-          icon: Unlink,
-          disabled: release.isPending,
-          onSelect: () => release.mutate()
-        });
-      }
-      if (!closed) {
-        entries.push({
-          kind: 'item',
-          id: 'note-cancel',
-          testId: 'cm-note-cancel',
-          label: bi('取消便签', 'Cancel Note', locale),
-          icon: Trash2,
-          danger: true,
-          disabled: cancel.isPending,
-          onSelect: () => cancel.mutate()
-        });
-      }
-    }
 
     return {
       id: `sticky-note-${task.id}`,
@@ -289,46 +359,50 @@ export const StickyNote = memo(function StickyNote({ task, index, expanded, high
   const initialElapsed = resolveElapsed(task, now);
   const clockNow = useElapsedNow(initialElapsed.live, initialElapsed.phase === 'running' ? 1_000 : 30_000);
   const elapsed = resolveElapsed(task, clockNow);
-  const elapsedValue = elapsedText(elapsed);
+  const elapsedValue = elapsedText(elapsed, locale);
   const waitingMs = resolveTaskWaitingMs(task, now);
   const waitingBadge = waitingMs !== undefined ? formatWaitingAge(waitingMs, locale) : '';
   const since = sinceLabel(closed ? task.closedAt ?? task.updatedAt : task.updatedAt, now);
   const style = { '--tilt': `${noteTilt(task.id)}deg`, '--tape-tilt': `${tapeTilt(task.id)}deg` } as CSSProperties;
   const actionLabelPrefix = L(`便签「${displayTitle}」`, `Note "${displayTitle}"`);
+  const isPlannedOpen = Boolean(task.plan && !closed);
+  const askButtonText = isNonMainOwner
+    ? L("问调度", "Ask Host")
+    : L(`问问${kittenName}`, `Ask ${kittenName}`);
 
   const actions = <div className="ui-note-actions">
-    {task.sessionId && (
-      <HoverTooltip content={L("打开对应的侧边会话", "Open side session")} side="top">
-        <button type="button" className="ui-note-action" data-primary={expanded || undefined} onClick={() => openSession('primary')} aria-label={L(`${actionLabelPrefix}：打开会话`, `${actionLabelPrefix}: Open session`)}><ExternalLink size={12}/><span className="ui-note-action-text">{L("打开", "Open")}</span></button>
-      </HoverTooltip>
-    )}
-    {task.sessionId && (
-      <HoverTooltip content={L("在副屏并排打开", "Open in side pane")} side="top">
-        <button type="button" className="ui-note-action max-lg:hidden" onClick={() => openSession('pane')} aria-label={L(`${actionLabelPrefix}：在副屏打开`, `${actionLabelPrefix}: Open in split pane`)}><PanelRightOpen size={12}/><span className="ui-note-action-text">{L("副屏", "Split")}</span></button>
-      </HoverTooltip>
-    )}
-    {task.plan && !closed && (
-      <HoverTooltip content={L("按计划开工", "Start plan")} side="top">
-        <button type="button" className="ui-note-action" data-primary={!task.sessionId || undefined} disabled={start.isPending} onClick={() => start.mutate()} aria-label={L(`${actionLabelPrefix}：开工`, `${actionLabelPrefix}: Start`)}>{start.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Play size={12}/>}<span className="ui-note-action-text">{L("开工", "Start")}</span></button>
-      </HoverTooltip>
-    )}
     <HoverTooltip content={L(`把这张便签带去问${effectiveOwnerName}`, `Ask ${effectiveOwnerName} about this note`)} side="top">
-      <button type="button" className="ui-note-action" onClick={ask} aria-label={L(`${actionLabelPrefix}：问问${effectiveOwnerName}`, `${actionLabelPrefix}: Ask ${effectiveOwnerName}`)}><MessageCircleHeart size={12}/><span className="ui-note-action-text">{isNonMainOwner ? L("问调度", "Ask") : `${L("问问", "Ask ")}${kittenName}`}</span></button>
+      <button type="button" className="ui-note-action" data-note-action="ask" data-primary={expanded && !isPlannedOpen ? '' : undefined} onClick={ask} aria-label={L(`${actionLabelPrefix}：问问${effectiveOwnerName}`, `${actionLabelPrefix}: Ask ${effectiveOwnerName}`)}><MessageCircleHeart size={12}/><span className="ui-note-action-text">{askButtonText}</span></button>
     </HoverTooltip>
+    {task.sessionId && (
+      <HoverTooltip content={L("在右侧副屏打开该会话（不离开当前视图）", "Open this session in the right side pane (stay in current view)")} side="top">
+        <button type="button" className="ui-note-action" data-note-action="side-open" data-secondary={expanded ? '' : undefined} onClick={() => openSession('pane')} aria-label={L(`${actionLabelPrefix}：侧边打开（右侧副屏）`, `${actionLabelPrefix}: Open in side pane`)}><PanelRightOpen size={12}/><span className="ui-note-action-text">{L("侧边打开", "Side Pane")}</span></button>
+      </HoverTooltip>
+    )}
+    {task.sessionId && (
+      <HoverTooltip content={L("直接跳转到该会话（切换主视图）", "Jump directly to this session (switches main view)")} side="top">
+        <button type="button" className="ui-note-action" data-note-action="jump-open" onClick={() => openSession('primary')} aria-label={L(`${actionLabelPrefix}：跳转打开（切换主视图）`, `${actionLabelPrefix}: Jump to session (switch main view)`)}><ExternalLink size={12}/><span className="ui-note-action-text">{L("跳转打开", "Open Full")}</span></button>
+      </HoverTooltip>
+    )}
+    {isPlannedOpen && (
+      <HoverTooltip content={L("按计划开工", "Start plan")} side="top">
+        <button type="button" className="ui-note-action" data-note-action="start-plan" data-primary="" disabled={start.isPending} onClick={() => start.mutate()} aria-label={L(`${actionLabelPrefix}：开工`, `${actionLabelPrefix}: Start`)}>{start.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Play size={12}/>}<span className="ui-note-action-text">{L("开工", "Start")}</span></button>
+      </HoverTooltip>
+    )}
     {task.adopted && task.sessionId && (
       <HoverTooltip content={confirmRelease ? L("再点一次确认解除接管（保留对话历史）", "Click again to release (keeps history)") : L("解除小猫接管，回归普通会话", "Release from companion back to normal session")} side="top">
-        <button type="button" className="ui-note-action" data-danger={confirmRelease ? '' : undefined} data-confirm={confirmRelease || undefined} disabled={release.isPending} onClick={() => { if (confirmRelease) release.mutate(); else setConfirmRelease(true); }} aria-label={confirmRelease ? L(`${actionLabelPrefix}：再点一次确认解除接管`, `${actionLabelPrefix}: Click again to release`) : L(`${actionLabelPrefix}：解除接管`, `${actionLabelPrefix}: Release`)}>{release.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Unlink size={12}/>}<span className="ui-note-action-text">{confirmRelease ? L("确认解绑？", "Confirm?") : L("解绑", "Release")}</span></button>
+        <button type="button" className="ui-note-action" data-note-action="release" data-danger={confirmRelease ? '' : undefined} data-confirm={confirmRelease || undefined} disabled={release.isPending} onClick={() => { if (confirmRelease) release.mutate(); else setConfirmRelease(true); }} aria-label={confirmRelease ? L(`${actionLabelPrefix}：再点一次确认解除接管`, `${actionLabelPrefix}: Click again to release`) : L(`${actionLabelPrefix}：解除接管`, `${actionLabelPrefix}: Release`)}>{release.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Unlink size={12}/>}<span className="ui-note-action-text">{confirmRelease ? L("确认解绑？", "Confirm?") : L("解绑", "Release")}</span></button>
       </HoverTooltip>
     )}
     {!closed && (
       <HoverTooltip content={confirmCancel ? L("再点一次确认撕掉", "Click again to cancel note") : L("取消这张便签", "Cancel this note")} side="top">
-        <button type="button" className="ui-note-action" data-danger="" data-confirm={confirmCancel || undefined} disabled={cancel.isPending} onClick={() => { if (confirmCancel) cancel.mutate(); else setConfirmCancel(true); }} aria-label={confirmCancel ? L(`${actionLabelPrefix}：再点一次确认取消`, `${actionLabelPrefix}: Click again to cancel`) : L(`${actionLabelPrefix}：取消`, `${actionLabelPrefix}: Cancel`)}>{cancel.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Trash2 size={12}/>}<span className="ui-note-action-text">{confirmCancel ? L("确认撕掉？", "Confirm?") : L("取消", "Cancel")}</span></button>
+        <button type="button" className="ui-note-action" data-note-action="cancel" data-danger="" data-confirm={confirmCancel || undefined} disabled={cancel.isPending} onClick={() => { if (confirmCancel) cancel.mutate(); else setConfirmCancel(true); }} aria-label={confirmCancel ? L(`${actionLabelPrefix}：再点一次确认取消`, `${actionLabelPrefix}: Click again to cancel`) : L(`${actionLabelPrefix}：取消`, `${actionLabelPrefix}: Cancel`)}>{cancel.isPending ? <LoaderCircle size={12} className="animate-spin"/> : <Trash2 size={12}/>}<span className="ui-note-action-text">{confirmCancel ? L("确认撕掉？", "Confirm?") : L("取消", "Cancel")}</span></button>
       </HoverTooltip>
     )}
   </div>;
 
   return <div className="ui-note-slot" data-flip-id={task.id} data-expanded={expanded || undefined} style={{ '--i': index } as CSSProperties}>
-    <article ref={article} onContextMenu={handleNoteContextMenu} className={`ui-note ui-note-paper-${tone}`} data-live={live || undefined} style={style} aria-label={`${noteToneLabel[tone]}：${displayTitle}`}>
+    <article ref={article} onContextMenu={handleNoteContextMenu} className={`ui-note ui-note-paper-${tone}`} data-live={live || undefined} style={style} aria-label={`${noteToneLabel[tone]}${L("：", ": ")}${displayTitle}`}>
       <span className="ui-note-tape" aria-hidden="true"/>
       <span ref={ring} className="ui-note-ring" aria-hidden="true"/>
       {closed && <span className="ui-note-stamp" data-fresh={freshStamp || undefined} aria-hidden="true">{task.outcome === 'cancelled' ? L("已取消", "Cancelled") : <><Check size={11} strokeWidth={3}/>{L("已验收", "Approved")}</>}</span>}
