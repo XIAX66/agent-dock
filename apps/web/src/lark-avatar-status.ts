@@ -85,6 +85,29 @@ export function describeLarkAvatarConnection(
     || connectionState === 'reconnecting'
   );
 
+  if (!configured) {
+    const style = PILL_STYLES.neutral;
+    return {
+      kind: 'disconnected',
+      tone: 'neutral',
+      pulse: false,
+      pillLabel: L('未连接', 'Disconnected'),
+      ...style,
+      cardDescription: L(
+        '尚未登录个人飞书账号，扫码后可常驻接收消息。',
+        'Not signed in yet. Scan QR to connect your personal Lark account.'
+      ),
+      liveLinkLabel: L('未连接', 'Disconnected'),
+      syncStatusLabel: L('未启动', 'Inactive'),
+      pipelineStatus: 'warn',
+      pipelineHint: L('未连接飞书账号', 'Lark account not connected'),
+      overviewLabel: L('未连接', 'Disconnected'),
+      overviewClass: 'text-zinc-500',
+      canReconnect: false,
+      isLiveConnected: false
+    };
+  }
+
   if (isExpired) {
     const style = PILL_STYLES.warn;
     return {
@@ -109,10 +132,10 @@ export function describeLarkAvatarConnection(
   }
 
   if (!listening) {
-    const style = PILL_STYLES.warn;
+    const style = PILL_STYLES.neutral;
     return {
       kind: 'paused',
-      tone: 'warn',
+      tone: 'neutral',
       pulse: false,
       pillLabel: L('已暂停', 'Paused'),
       ...style,
@@ -129,7 +152,7 @@ export function describeLarkAvatarConnection(
       pipelineStatus: 'warn',
       pipelineHint: L('分身监听已暂停', 'Avatar listener paused'),
       overviewLabel: L('已暂停', 'Paused'),
-      overviewClass: 'text-amber-700',
+      overviewClass: 'text-zinc-500',
       canReconnect: false,
       isLiveConnected: false
     };

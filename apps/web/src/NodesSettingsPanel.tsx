@@ -8,6 +8,7 @@ import {
   ArrowUpRight,
   Ban,
   Check,
+  ChevronRight,
   Copy,
   Eye,
   EyeOff,
@@ -19,6 +20,7 @@ import {
   Radio,
   RefreshCw,
   Sparkles,
+  Terminal,
   Trash2,
   Unlink,
   Wifi,
@@ -32,6 +34,7 @@ import {
   type NodeStatus,
   type SpokeLinkStatus
 } from './api';
+import { Disclosure } from './Disclosure';
 import { HoverTooltip } from './HoverTooltip';
 import { useBi, useLocale } from './i18n';
 import { Spinner } from './Loaders';
@@ -126,6 +129,7 @@ export function NodesSettingsPanel({
   const [directMutual, setDirectMutual] = useState(false);
   const [directSelfUrl, setDirectSelfUrl] = useState('');
   const [showDirectToken, setShowDirectToken] = useState(false);
+  const [showCliHelper, setShowCliHelper] = useState(false);
 
   const [tokenLabel, setTokenLabel] = useState('');
   const [latestAccessToken, setLatestAccessToken] = useState<NodeAccessTokenCreated | null>(null);
@@ -255,8 +259,8 @@ export function NodesSettingsPanel({
       setFeedback({
         tone: 'ok',
         text: node.bidirectional
-          ? L(`已为「${node.name}」开启双向隧道互通，对端可反向查看并派活`, `Enabled bidirectional tunnel for "${node.name}"`)
-          : L(`已关闭「${node.name}」的双向互通授权并终止在途反向流`, `Disabled bidirectional access for "${node.name}" and closed reverse streams`)
+          ? L(`已开启「${node.name}」的双向连接，双方可互相派发任务`, `Enabled two-way access for "${node.name}"`)
+          : L(`已关闭「${node.name}」的双向连接`, `Disabled two-way access for "${node.name}"`)
       });
       invalidateAll();
     },
@@ -337,7 +341,7 @@ export function NodesSettingsPanel({
     mutationFn: (id: string) => api.revokeNodeAccessToken(id),
     onSuccess: () => {
       setConfirmAction(null);
-      setFeedback({ tone: 'ok', text: L('已吊销直连访问密钥并清理关联入站连接', 'Revoked access token and cleared associated inbound peer') });
+      setFeedback({ tone: 'ok', text: L('已撤销连接口令并断开对应连接', 'Revoked connection key and disconnected peer') });
       invalidateAll();
     },
     onError: error => setFeedback({ tone: 'error', text: error instanceof Error ? error.message : String(error) })
@@ -462,20 +466,20 @@ export function NodesSettingsPanel({
     {
       id: 'lan_direct',
       icon: Wifi,
-      title: L('同局域网 / 公网直连', 'LAN / Public Direct'),
-      desc: L('Mac 连家里 NAS、实验室主机或 VPS', 'Mac to home NAS, workstation, or VPS')
+      title: L('直接连接', 'Direct Connect'),
+      desc: L('同局域网或有固定地址（NAS / 主机 / 服务器）', 'Same network or reachable URL (NAS / Server)')
     },
     {
       id: 'remote_tunnel',
       icon: Network,
-      title: L('跨网 / 无公网 IP 穿透', 'Cross-Net Reverse Tunnel'),
-      desc: L('配合 tcf 或公网地址，被控机自动重连', 'Works behind NAT with tcf or public Hub')
+      title: L('跨网配对', 'Remote Pairing'),
+      desc: L('对方在内网无公网地址，生成配对命令接入', 'Behind NAT — connect with a one-time command')
     },
     {
       id: 'expose_self',
       icon: KeyRound,
-      title: L('让本机被别的机器控制', 'Let Others Control This Host'),
-      desc: L('签发本机直连密钥，或加入远端 Hub', 'Issue direct token or join a remote Hub'),
+      title: L('让别的机器连这台', 'Share This Machine'),
+      desc: L('生成连接口令，或连入其他主控机', 'Create a connection key or join another host'),
       badge: activeTokenCount + hubLinks.length > 0
         ? String(activeTokenCount + hubLinks.length)
         : undefined
@@ -513,14 +517,8 @@ export function NodesSettingsPanel({
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <h3 className="text-[14px] font-semibold tracking-tight text-zinc-900">
-              {L('节点清单', 'Connected Nodes')}
+              {L('已连接设备', 'Connected Machines')}
             </h3>
-            <p className="mt-0.5 text-[12px] text-zinc-500">
-              {L(
-                '每台设备保持本地数据与工作区自治，主控端按需透明代理会话、文件与终端。',
-                'Every device stays local-first; this console transparently proxies sessions, files, and terminals.'
-              )}
-            </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <span
@@ -813,12 +811,12 @@ export function NodesSettingsPanel({
             <div className="min-w-0">
               <h3 className="flex items-center gap-1.5 text-[14px] font-semibold tracking-tight text-zinc-900">
                 <Radio size={14} className="shrink-0 text-zinc-500" aria-hidden="true"/>
-                <span>{L('已连接本机的控制端（Inbound Hubs）', 'Connected Controllers (Inbound Hubs)')}</span>
+                <span>{L('正在控制本机的设备', 'Connected Controllers')}</span>
               </h3>
               <p className="mt-0.5 text-[12px] text-zinc-500">
                 {L(
-                  '展示当前通过直连密钥或反向 WSS 隧道接入本机的控制端；未显式授权双向互通时默认仅单向被控。',
-                  'Shows controllers connected to this host via Direct token or reverse WSS tunnel. Reverse dispatch stays disabled unless explicitly authorized.'
+                  '已通过连接口令或配对隧道接入本机的其他设备，默认仅单向控制。',
+                  'Machines connected to this host via key or tunnel. Two-way access stays off unless enabled.'
                 )}
               </p>
             </div>
@@ -844,7 +842,7 @@ export function NodesSettingsPanel({
                 platformLabel,
                 peer.version ? `v${peer.version}` : '',
                 `${L('最近心跳', 'Heartbeat')}: ${formatNodeHeartbeatTime(peer.lastSeenAt, L)}`,
-                `${L('密钥', 'Token')}: ${peer.accessTokenName ? `${peer.accessTokenName} (${peer.accessTokenPrefix ?? peer.accessTokenId})` : (peer.accessTokenPrefix ?? peer.accessTokenId)}`
+                `${L('口令', 'Key')}: ${peer.accessTokenName ? `${peer.accessTokenName} (${peer.accessTokenPrefix ?? peer.accessTokenId})` : (peer.accessTokenPrefix ?? peer.accessTokenId)}`
               ].filter(Boolean);
 
               return (
@@ -891,7 +889,7 @@ export function NodesSettingsPanel({
                       }`}
                     >
                       <Ban size={12}/>
-                      <span>{confirmingRevokeTok ? L('确认吊销密钥？', 'Confirm?') : L('吊销密钥', 'Revoke Token')}</span>
+                      <span>{confirmingRevokeTok ? L('确认撤销？', 'Confirm?') : L('撤销口令', 'Revoke Key')}</span>
                     </button>
                   </div>
                 </div>
@@ -964,15 +962,12 @@ export function NodesSettingsPanel({
         </section>
       )}
 
-      {/* ==================== 2. 场景化「3 选 1 接入向导」 ==================== */}
+      {/* ==================== 2. 场景化「3 选 1 连接引导」 ==================== */}
       <section data-testid="nodes-wizard-section" data-settings-field="nodes-add" className="space-y-4">
         <div>
           <h3 className="text-[14px] font-semibold tracking-tight text-zinc-900">
-            {L('选择你的连接场景', 'Choose Your Setup Scenario')}
+            {L('连接新机器', 'Add a Machine')}
           </h3>
-          <p className="mt-0.5 text-[12px] text-zinc-500">
-            {L('根据机器之间的网络位置选择对应方式，无需区分抽象协议术语。', 'Pick the setup matching your network topology — no protocol jargon needed.')}
-          </p>
         </div>
 
         <div
@@ -1015,7 +1010,7 @@ export function NodesSettingsPanel({
           })}
         </div>
 
-        {/* 场景 1：同局域网 / 公网 IP 直连 */}
+        {/* 场景 1：直接连接（极简两步引导 + 清晰表单） */}
         {scenario === 'lan_direct' && (
           <form
             noValidate
@@ -1023,12 +1018,12 @@ export function NodesSettingsPanel({
             onSubmit={event => {
               event.preventDefault();
               if (!directUrl.trim()) {
-                setDirectFormError({ field: 'url', message: L('请填写目标机器地址（如 http://192.168.1.111:4310）', 'Enter the target server URL') });
+                setDirectFormError({ field: 'url', message: L('请填写对方机器地址（如 http://192.168.1.111:4310）', 'Enter the machine URL') });
                 focusInvalidField({ fieldId: 'nodes-direct-url' });
                 return;
               }
               if (!directToken.trim()) {
-                setDirectFormError({ field: 'token', message: L('请填写目标机直连密钥（adn_*）', 'Enter the target access token (adn_*)') });
+                setDirectFormError({ field: 'token', message: L('请粘贴对方生成的连接口令', 'Paste the connection key') });
                 focusInvalidField({ fieldId: 'nodes-direct-token' });
                 return;
               }
@@ -1037,30 +1032,65 @@ export function NodesSettingsPanel({
             }}
             className="space-y-4 rounded-xl border border-zinc-200 bg-canvas p-4"
           >
-            <div className="flex flex-wrap items-start justify-between gap-2 border-b border-zinc-200/70 pb-3 text-[12px] leading-5 text-zinc-500">
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="font-medium text-zinc-800">
-                  {L('两步直连目标机器', 'Connect directly in 2 steps')}
-                </div>
-                <div>
-                  {L(
-                    '1. 在目标机打开「节点互联 → 让本机被别的机器控制」或运行 agent-dock node token create 签发独立密钥（adn_*，切勿使用主 ?t= 令牌）。',
-                    '1. On the target machine, open "Let Others Control This Host" or run agent-dock node token create to issue a dedicated adn_* token (never share ?t=).'
-                  )}
-                </div>
-                <div>
-                  {L(
-                    '2. 将目标机局域网 / 公网地址与密钥填在下方，点击「测试并添加」即可入网。',
-                    '2. Enter the target machine LAN/public URL and token below, then click Test & Add.'
-                  )}
-                </div>
+            <div className="space-y-2 border-b border-zinc-200/70 pb-3">
+              <div className="text-[13px] font-semibold text-zinc-900">
+                {L('两步连入另一台机器', 'Connect another machine in 2 steps')}
+              </div>
+              <ol className="space-y-1.5 text-[12px] leading-5 text-zinc-600">
+                <li className="flex items-start gap-2">
+                  <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-[10.5px] font-semibold text-zinc-700">1</span>
+                  <span>
+                    {L(
+                      '在对方机器打开「节点互联 → 让别的机器连这台」，生成一个连接口令。',
+                      'On the other machine, open "Nodes → Share This Machine" and create a connection key.'
+                    )}
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-[10.5px] font-semibold text-zinc-700">2</span>
+                  <span>
+                    {L(
+                      '把对方地址和连接口令填在下方，点「测试并连接」即可。',
+                      'Enter its address and connection key below, then click Test & Connect.'
+                    )}
+                  </span>
+                </li>
+              </ol>
+              <div>
+                <button
+                  type="button"
+                  aria-expanded={showCliHelper}
+                  data-testid="nodes-direct-cli-toggle"
+                  onClick={() => setShowCliHelper(prev => !prev)}
+                  className="inline-flex items-center gap-1 text-[11.5px] font-medium text-zinc-500 transition-colors hover:text-zinc-800"
+                >
+                  <Terminal size={11.5} className="shrink-0"/>
+                  <span>{L('也可以在对方终端生成口令', 'Or create a key via terminal')}</span>
+                  <ChevronRight
+                    size={12}
+                    className={`shrink-0 transition-transform duration-150 ${showCliHelper ? 'rotate-90' : ''}`}
+                  />
+                </button>
+                <Disclosure open={showCliHelper}>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-zinc-50/75 px-3 py-2 text-[11.5px]">
+                    <code className="font-mono text-zinc-800">agent-dock node token create</code>
+                    <button
+                      type="button"
+                      onClick={() => void copyText('cli-token-cmd', 'agent-dock node token create')}
+                      className="inline-flex items-center gap-1 font-medium text-zinc-600 hover:text-zinc-900"
+                    >
+                      {copiedId === 'cli-token-cmd' ? <Check size={11.5} className="text-emerald-600"/> : <Copy size={11.5}/>}
+                      <span>{copiedId === 'cli-token-cmd' ? L('已复制', 'Copied') : L('复制', 'Copy')}</span>
+                    </button>
+                  </div>
+                </Disclosure>
               </div>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block min-w-0 space-y-1 sm:col-span-2" data-validation-field="nodes-direct-url">
                 <span className="block text-[12px] font-medium text-zinc-700">
-                  {L('目标机器地址', 'Target Server URL')}
+                  {L('对方机器地址', 'Machine URL')}
                   <RequiredMark />
                 </span>
                 <input
@@ -1070,7 +1100,7 @@ export function NodesSettingsPanel({
                   data-testid="nodes-direct-url-input"
                   value={directUrl}
                   onChange={event => { setDirectUrl(event.target.value); setDirectFormError(null); }}
-                  placeholder="http://192.168.1.111:4310  /  https://sg-vps.example.com"
+                  placeholder="http://192.168.1.111:4310"
                   spellCheck={false}
                   className={`ui-field h-10 w-full min-w-0 rounded-lg border bg-canvas px-3 font-mono text-[16px] text-zinc-900 placeholder:font-sans placeholder:text-zinc-400 sm:h-9 sm:text-[12.5px] ${directFormError?.field === 'url' ? 'border-red-400 ring-2 ring-red-500/15' : 'border-zinc-200'}`}
                 />
@@ -1085,8 +1115,8 @@ export function NodesSettingsPanel({
                     <AlertTriangle size={13} className="mt-0.5 shrink-0"/>
                     <span>
                       {L(
-                        '检测到 localhost / 127.0.0.1：这指向当前本机自身（会触发自环拦截），请改填另一台设备的局域网 IP 或公网地址。',
-                        'Detected localhost / 127.0.0.1: this points to the current machine itself. Enter the other machine LAN IP or public URL instead.'
+                        'localhost 只指向当前电脑，请改填另一台机器的局域网或公网地址。',
+                        'localhost points to this computer. Enter the other machine LAN IP or public URL.'
                       )}
                     </span>
                   </div>
@@ -1095,7 +1125,7 @@ export function NodesSettingsPanel({
 
               <label className="block min-w-0 space-y-1" data-validation-field="nodes-direct-token">
                 <span className="block text-[12px] font-medium text-zinc-700">
-                  {L('目标机直连密钥（adn_*）', 'Target Access Token (adn_*)')}
+                  {L('连接口令', 'Connection Key')}
                   <RequiredMark />
                 </span>
                 <div className="relative flex min-w-0 items-center">
@@ -1106,15 +1136,15 @@ export function NodesSettingsPanel({
                     data-testid="nodes-direct-token-input"
                     value={directToken}
                     onChange={event => { setDirectToken(event.target.value); setDirectFormError(null); }}
-                    placeholder="adn_..."
+                    placeholder={L('粘贴口令（adn_...）', 'Paste key (adn_...)')}
                     spellCheck={false}
                     className={`ui-field h-10 w-full min-w-0 rounded-lg border bg-canvas pl-3 pr-9 font-mono text-[16px] text-zinc-900 placeholder:font-sans placeholder:text-zinc-400 sm:h-9 sm:text-[12.5px] ${directFormError?.field === 'token' ? 'border-red-400 ring-2 ring-red-500/15' : 'border-zinc-200'}`}
                   />
-                  <HoverTooltip content={showDirectToken ? L('隐藏密钥', 'Hide token') : L('显示密钥', 'Show token')}>
+                  <HoverTooltip content={showDirectToken ? L('隐藏口令', 'Hide key') : L('显示口令', 'Show key')}>
                     <button
                       type="button"
                       onClick={() => setShowDirectToken(v => !v)}
-                      aria-label={showDirectToken ? L('隐藏密钥', 'Hide token') : L('显示密钥', 'Show token')}
+                      aria-label={showDirectToken ? L('隐藏口令', 'Hide key') : L('显示口令', 'Show key')}
                       className="absolute right-1.5 grid h-7 w-7 place-items-center rounded-md text-zinc-400 hover:text-zinc-700"
                     >
                       {showDirectToken ? <EyeOff size={13}/> : <Eye size={13}/>}
@@ -1128,14 +1158,14 @@ export function NodesSettingsPanel({
 
               <label className="block min-w-0 space-y-1">
                 <span className="block text-[12px] font-medium text-zinc-700">
-                  {L('节点备注名（可选）', 'Display Name (optional)')}
+                  {L('备注名称（可选）', 'Display Name (optional)')}
                 </span>
                 <input
                   type="text"
                   data-testid="nodes-direct-name-input"
                   value={directName}
                   onChange={event => setDirectName(event.target.value)}
-                  placeholder={L('例如 nas-q4 / sg-vps', 'e.g. nas-q4 / sg-vps')}
+                  placeholder={L('例如 家里 NAS / 新加坡服务器', 'e.g. Home NAS / SG Server')}
                   className="ui-field h-10 w-full min-w-0 rounded-lg border border-zinc-200 bg-canvas px-3 text-[16px] text-zinc-900 placeholder:text-zinc-400 sm:h-9 sm:text-[13px]"
                 />
               </label>
@@ -1145,12 +1175,12 @@ export function NodesSettingsPanel({
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="text-[12.5px] font-medium text-zinc-800">
-                    {L('同时开启双向直连（Mutual Direct）', 'Enable Mutual Direct (Bidirectional)')}
+                    {L('允许对方也连接本机', 'Allow two-way connection')}
                   </div>
                   <div className="mt-0.5 text-[11.5px] leading-4 text-zinc-500">
                     {L(
-                      '自动签发独立直连密钥并将本机反向注册到对端，一次操作即可双向互通；吊销任意一端密钥即联动断开。',
-                      'Automatically mints a dedicated token and registers this host back on the peer so both sides communicate in one step.'
+                      '开启后两台机器可以互相查看和分配任务。',
+                      'Both machines can view and run tasks on each other.'
                     )}
                   </div>
                 </div>
@@ -1159,7 +1189,7 @@ export function NodesSettingsPanel({
                   size="small"
                   data-testid="nodes-direct-mutual-switch"
                   checked={directMutual}
-                  aria-label={L('同时开启双向直连', 'Enable Mutual Direct')}
+                  aria-label={L('允许对方也连接本机', 'Allow two-way connection')}
                   onChange={checked => setDirectMutual(checked)}
                 />
               </div>
@@ -1168,7 +1198,7 @@ export function NodesSettingsPanel({
                 <div className="space-y-1.5 border-t border-zinc-200/70 pt-2">
                   <label className="block min-w-0 space-y-1">
                     <span className="block text-[11.5px] font-medium text-zinc-600">
-                      {L('本机可达地址（可选，缺省自动取首选局域网地址）', 'This Host Reachable URL (optional; defaults to primary LAN IP)')}
+                      {L('本机地址（留空自动选择）', 'This Machine URL (auto if blank)')}
                     </span>
                     <input
                       type="url"
@@ -1211,26 +1241,26 @@ export function NodesSettingsPanel({
                 className="ui-press inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-45 sm:h-8 sm:text-[12.5px]"
               >
                 {addDirectMutation.isPending ? <Spinner size={12}/> : <Plus size={13}/>}
-                <span>{L('测试并添加', 'Test & Add')}</span>
+                <span>{L('测试并连接', 'Test & Connect')}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setScenario('expose_self')}
                 className="text-[12px] text-zinc-500 underline decoration-zinc-300 underline-offset-2 hover:text-zinc-900"
               >
-                {L('想让别人连本机？去签发本机密钥 →', 'Want others to connect here? Issue a token →')}
+                {L('让别的机器连这台 →', 'Let another machine connect here →')}
               </button>
             </div>
           </form>
         )}
 
-        {/* 场景 2：跨网 / 无公网 IP 反向穿透（配合 tcf） */}
+        {/* 场景 2：跨网配对（对方在内网） */}
         {scenario === 'remote_tunnel' && (
           <div data-testid="nodes-add-tunnel-pane" className="space-y-4 rounded-xl border border-zinc-200 bg-canvas p-4">
             <p className="text-[12px] leading-5 text-zinc-500">
               {L(
-                '目标机器在内网 / 无公网 IP 时，在本机生成一次性配对命令，去目标机运行即可建立加密出站 WSS 隧道（断网合盖自动重连）。跨公网可先为本机起一条 tcf 隧道再填入下方 Hub 地址。',
-                'For NAT devices without a public IP: generate a one-time pairing command here and run it on the remote machine to establish an outbound WSS tunnel with auto-reconnect.'
+                '对方在内网没有固定地址时，在这里生成一次性配对命令，去对方终端运行即可接入，断网会自动重连。',
+                'When the other machine has no reachable address, generate a one-time pairing command here and run it there. It reconnects automatically.'
               )}
             </p>
 
@@ -1251,14 +1281,14 @@ export function NodesSettingsPanel({
 
               <label className="block min-w-0 space-y-1">
                 <span className="block text-[12px] font-medium text-zinc-700">
-                  {L('本机 Hub 访问地址（给目标机连回用）', 'This Hub Reachable URL')}
+                  {L('本机访问地址（供对方连接）', 'This Machine URL')}
                 </span>
                 <input
                   type="url"
                   data-testid="nodes-pair-hub-url-input"
                   value={pairHubUrl}
                   onChange={event => setPairHubUrl(event.target.value)}
-                  placeholder="http://192.168.1.x:4310  /  https://xxx.trycloudflare.com"
+                  placeholder="http://192.168.1.x:4310  /  https://your-host.example.com"
                   spellCheck={false}
                   className="ui-field h-10 w-full min-w-0 rounded-lg border border-zinc-200 bg-canvas px-3 font-mono text-[16px] text-zinc-900 placeholder:font-sans placeholder:text-zinc-400 sm:h-9 sm:text-[12.5px]"
                 />
@@ -1275,8 +1305,8 @@ export function NodesSettingsPanel({
                   <AlertTriangle size={14} className="mt-0.5 shrink-0"/>
                   <span>
                     {L(
-                      'localhost / 127.0.0.1 仅限本机访问，放到另一台机器执行只会连到它自己。请点选下方本机局域网地址一键替换，或手动填入 tcf（*.trycloudflare.com）公网地址。',
-                      'localhost / 127.0.0.1 only works on this machine. Pick a detected LAN IP below or paste your tcf (*.trycloudflare.com) public URL.'
+                      'localhost 仅本机有效，请点选下方局域网地址或填入可访问的公网地址。',
+                      'localhost only works on this computer. Pick a LAN IP below or enter a public URL.'
                     )}
                   </span>
                 </div>
@@ -1325,12 +1355,12 @@ export function NodesSettingsPanel({
             <div className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200/80 bg-zinc-50/60 px-3 py-2.5">
               <div className="min-w-0 flex-1">
                 <div className="text-[12.5px] font-medium text-zinc-800">
-                  {L('授权双向互通（复用同一条 WSS 隧道）', 'Authorize Bidirectional Tunnel (Reuse WSS)')}
+                  {L('允许对方也连接本机', 'Allow two-way connection')}
                 </div>
                 <div className="mt-0.5 text-[11.5px] leading-4 text-zinc-500">
                   {L(
-                    '默认关闭（仅本机控制对端）。开启后对端无需公网 IP 也能直接看到本机并反向查看/派活，随时可在节点列表关闭。',
-                    'Off by default (least privilege). When enabled, the remote Spoke sees this Hub and can query or dispatch back over the same WSS tunnel.'
+                    '默认仅本机控制对方；开启后对方也能查看并给本机分配任务。',
+                    'Off by default. When enabled, the other machine can also view and run tasks here.'
                   )}
                 </div>
               </div>
@@ -1431,26 +1461,26 @@ export function NodesSettingsPanel({
           </div>
         )}
 
-        {/* 场景 3：让本机被别的机器控制（直连签发一键命令 + Spoke 加入远端 Hub） */}
+        {/* 场景 3：让别的机器连这台（生成连接口令 + 加入其他主控机） */}
         {scenario === 'expose_self' && (
           <div data-testid="nodes-expose-self-pane" className="divide-y divide-zinc-200/80 rounded-xl border border-zinc-200 bg-canvas">
-            {/* 3A. 签发本机直连密钥（同步生成一键复制完整 node add 命令） */}
+            {/* 3A. 生成本机连接口令 */}
             <div className="space-y-3 p-4">
               <div>
                 <div className="text-[13px] font-semibold text-zinc-900">
-                  {L('方式 A · 签发本机直连密钥（给同局域网 / 公网主控机使用）', 'Option A · Issue Direct Access Token')}
+                  {L('方式 A · 生成本机连接口令', 'Option A · Create a Connection Key')}
                 </div>
                 <p className="mt-0.5 text-[12px] text-zinc-500">
                   {L(
-                    '签发后即刻生成可直接复制的完整接入命令；明文仅展示一次，下方列表只保留脱敏前缀，随时可单把吊销。',
-                    'Generates a one-click CLI command on creation. Plaintext is shown once; the list only stores masked prefixes and supports instant revocation.'
+                    '供另一台机器直接连接本机。口令仅显示一次，随时可撤销。',
+                    'For another machine to connect directly here. Shown once and revocable anytime.'
                   )}
                 </p>
               </div>
 
               {lanCandidates.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-zinc-500">
-                  <span>{L('本机地址：', 'This host:')}</span>
+                  <span>{L('本机地址：', 'This machine:')}</span>
                   {lanCandidates.map((item, idx) => {
                     const selected = activeSelfUrl === item.url;
                     return (
@@ -1479,7 +1509,7 @@ export function NodesSettingsPanel({
                   data-testid="nodes-token-label-input"
                   value={tokenLabel}
                   onChange={event => setTokenLabel(event.target.value)}
-                  placeholder={L('密钥备注（如 work-mac / hub-sg）', 'Token label (e.g. work-mac)')}
+                  placeholder={L('备注（如 公司 Mac，可选）', 'Label (e.g. Work Mac, optional)')}
                   className="ui-field h-10 min-w-0 flex-1 rounded-lg border border-zinc-200 bg-canvas px-3 text-[16px] text-zinc-900 placeholder:text-zinc-400 sm:h-9 sm:text-[12.5px]"
                 />
                 <button
@@ -1490,58 +1520,63 @@ export function NodesSettingsPanel({
                   className="ui-press inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-45 sm:h-9 sm:text-[12.5px]"
                 >
                   {createAccessTokenMutation.isPending ? <Spinner size={12}/> : <KeyRound size={13}/>}
-                  <span>{L('签发密钥', 'Issue Token')}</span>
+                  <span>{L('生成口令', 'Create Key')}</span>
                 </button>
               </div>
 
               {latestAccessToken && createdDirectSummary && (
                 <div
                   data-testid="nodes-created-token-box"
-                  className="space-y-2.5 rounded-xl border border-zinc-200 bg-zinc-50/80 p-3"
+                  className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50/80 p-3.5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[12px] font-medium text-zinc-800">
-                      {L('在主控机运行以下完整命令（明文仅展示一次）：', 'Run this command on your controller machine (shown once):')}
+                      {L('已生成连接口令（仅展示一次）', 'Connection key created (shown once)')}
                     </span>
-                    <button
-                      type="button"
-                      data-testid="nodes-copy-add-cmd"
-                      onClick={() => void copyText('direct-add-cmd', createdDirectSummary.command)}
-                      className="ui-press inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11.5px] font-medium text-accent-fg hover:opacity-90"
-                    >
-                      {copiedId === 'direct-add-cmd' ? <Check size={12}/> : <Copy size={12}/>}
-                      <span>{copiedId === 'direct-add-cmd' ? L('已复制命令', 'Command Copied') : L('一键复制完整命令', 'Copy Full Command')}</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="nodes-copy-access-token"
+                        onClick={() => void copyText('access-token', latestAccessToken.token)}
+                        className="ui-press inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11.5px] font-medium text-accent-fg hover:opacity-90"
+                      >
+                        {copiedId === 'access-token' ? <Check size={12}/> : <Copy size={12}/>}
+                        <span>{copiedId === 'access-token' ? L('已复制口令', 'Key Copied') : L('复制连接口令', 'Copy Key')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="nodes-copy-add-cmd"
+                        onClick={() => void copyText('direct-add-cmd', createdDirectSummary.command)}
+                        className="ui-press inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-canvas px-2.5 text-[11.5px] font-medium text-zinc-700 hover:bg-zinc-100"
+                      >
+                        {copiedId === 'direct-add-cmd' ? <Check size={12} className="text-emerald-600"/> : <Terminal size={12}/>}
+                        <span>{copiedId === 'direct-add-cmd' ? L('已复制命令', 'Command Copied') : L('复制终端命令', 'Copy CLI Command')}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 text-[11.5px] sm:grid-cols-2">
+                    <div className="rounded-lg border border-zinc-200/80 bg-canvas px-2.5 py-2">
+                      <div className="text-[10.5px] text-zinc-400">{L('本机地址', 'Machine URL')}</div>
+                      <div className="mt-0.5 truncate font-mono text-zinc-800">{createdDirectSummary.url}</div>
+                    </div>
+                    <div className="rounded-lg border border-zinc-200/80 bg-canvas px-2.5 py-2">
+                      <div className="text-[10.5px] text-zinc-400">{L('连接口令', 'Connection Key')}</div>
+                      <div className="mt-0.5 truncate font-mono text-zinc-800">{latestAccessToken.token}</div>
+                    </div>
                   </div>
                   <pre
                     data-testid="nodes-created-add-command"
-                    className="overflow-x-auto rounded-lg border border-zinc-200/80 bg-canvas px-3 py-2 font-mono text-[11.5px] leading-5 text-zinc-900"
+                    className="overflow-x-auto rounded-lg border border-zinc-200/80 bg-canvas px-3 py-2 font-mono text-[11px] leading-5 text-zinc-600"
                   >
                     {createdDirectSummary.command}
                   </pre>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-zinc-500">
-                    <span className="min-w-0 truncate">
-                      {L('独立密钥（可填入主控机 UI）：', 'Raw token (for controller UI): ')}
-                      <code className="rounded border border-zinc-200/80 bg-canvas px-1.5 py-0.5 font-mono text-zinc-800">
-                        {latestAccessToken.tokenPrefix}
-                      </code>
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="nodes-copy-access-token"
-                      onClick={() => void copyText('access-token', latestAccessToken.token)}
-                      className="shrink-0 font-medium text-zinc-600 underline-offset-2 hover:text-zinc-900 hover:underline"
-                    >
-                      {copiedId === 'access-token' ? L('已复制密钥', 'Token Copied') : L('仅复制纯密钥', 'Copy Raw Token')}
-                    </button>
-                  </div>
                 </div>
               )}
 
               {accessTokens.length > 0 && (
                 <div className="space-y-1.5 pt-1">
                   <div className="text-[11.5px] font-medium text-zinc-400">
-                    {L(`已签发密钥（${activeTokenCount} 把有效）`, `Issued tokens (${activeTokenCount} active)`)}
+                    {L(`已生成口令（${activeTokenCount} 个有效）`, `Active keys (${activeTokenCount})`)}
                   </div>
                   {accessTokens.map(tok => (
                     <div key={tok.id} className="flex items-center justify-between gap-2 text-[12px]">
@@ -1549,7 +1584,7 @@ export function NodesSettingsPanel({
                         <code className="font-mono text-[11.5px] text-zinc-500">{tok.tokenPrefix}</code>
                         <span className="ml-2 font-medium text-zinc-800">{tok.name}</span>
                         {tok.revokedAt && (
-                          <span className="ml-2 text-[11px] text-zinc-400">{L('已吊销', 'Revoked')}</span>
+                          <span className="ml-2 text-[11px] text-zinc-400">{L('已撤销', 'Revoked')}</span>
                         )}
                       </div>
                       {!tok.revokedAt && (
@@ -1559,7 +1594,7 @@ export function NodesSettingsPanel({
                           onClick={() => revokeAccessTokenMutation.mutate(tok.id)}
                           className="shrink-0 text-[11.5px] text-zinc-500 hover:text-red-600"
                         >
-                          {L('吊销', 'Revoke')}
+                          {L('撤销', 'Revoke')}
                         </button>
                       )}
                     </div>
@@ -1568,16 +1603,16 @@ export function NodesSettingsPanel({
               )}
             </div>
 
-            {/* 3B. 将本机连出到远端 Hub（Spoke 出站隧道） */}
+            {/* 3B. 加入其他主控机 */}
             <div className="space-y-3 p-4">
               <div>
                 <div className="text-[13px] font-semibold text-zinc-900">
-                  {L('方式 B · 将本机接入远端 Hub（出站反向隧道）', 'Option B · Join a Remote Hub (Outbound Tunnel)')}
+                  {L('方式 B · 加入其他主控机', 'Option B · Join Another Host')}
                 </div>
                 <p className="mt-0.5 text-[12px] text-zinc-500">
                   {L(
-                    '从远端主控机拿到 Hub 地址与一次性配对码（adp_*），填入下方即可免命令行入网，重启自动重连。',
-                    'Paste a remote Hub URL and one-time pair token (adp_*) to connect outbound with persistent auto-reconnect.'
+                    '填入对方提供的地址和一次性配对码即可连入，重启自动重连。',
+                    'Enter the host URL and one-time pairing code. Reconnects automatically after restarts.'
                   )}
                 </p>
               </div>
@@ -1602,7 +1637,7 @@ export function NodesSettingsPanel({
                 className="grid grid-cols-1 gap-2 sm:grid-cols-3"
               >
                 <label className="block min-w-0 space-y-1" data-validation-field="nodes-join-hub-url">
-                  <span className="block text-[11.5px] font-medium text-zinc-600">{L('Hub 地址', 'Hub URL')}<RequiredMark /></span>
+                  <span className="block text-[11.5px] font-medium text-zinc-600">{L('对方主控机地址', 'Host URL')}<RequiredMark /></span>
                   <input
                     type="url"
                     aria-required="true"
@@ -1610,7 +1645,7 @@ export function NodesSettingsPanel({
                     data-testid="nodes-join-hub-url-input"
                     value={joinHubUrl}
                     onChange={event => { setJoinHubUrl(event.target.value); setJoinFormError(null); }}
-                    placeholder={L('Hub 地址（https://...）', 'Hub URL (https://...)')}
+                    placeholder={L('对方地址（https://...）', 'Host URL (https://...)')}
                     spellCheck={false}
                     className={`ui-field h-10 w-full min-w-0 rounded-lg border bg-canvas px-3 font-mono text-[16px] text-zinc-900 placeholder:font-sans placeholder:text-zinc-400 sm:h-9 sm:text-[12px] ${joinFormError?.field === 'url' ? 'border-red-400 ring-2 ring-red-500/15' : 'border-zinc-200'}`}
                   />
@@ -1656,12 +1691,12 @@ export function NodesSettingsPanel({
                 <div className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200/80 bg-zinc-50/60 px-3 py-2 sm:col-span-3">
                   <div className="min-w-0 flex-1">
                     <div className="text-[12px] font-medium text-zinc-800">
-                      {L('严格要求双向互通（--bidirectional）', 'Require Bidirectional Access (--bidirectional)')}
+                      {L('仅在对方支持双向时才加入', 'Require two-way access to join')}
                     </div>
                     <div className="mt-0.5 text-[11px] leading-4 text-zinc-500">
                       {L(
-                        '若 Hub 生成配对码时已授权双向，默认自动启用；开启此项则在 Hub 未授权双向时拒绝加入。',
-                        'Automatically enabled when authorized by the Hub pairing code; enable to reject joining if the Hub did not authorize bidirectional mode.'
+                        '若对方已允许双向会自动生效；开启此项则在未授权双向时拒绝连接。',
+                        'Automatically enabled when allowed by the host; enable to reject one-way links.'
                       )}
                     </div>
                   </div>
@@ -1705,30 +1740,30 @@ export function NodesSettingsPanel({
         )}
       </section>
 
-      {/* ==================== 3. 本机签发凭据与出站隧道汇总（兼容设置搜索锚点与快捷管理） ==================== */}
+      {/* ==================== 3. 已生成的连接口令与外连记录（兼容设置搜索锚点与快捷管理） ==================== */}
       <div data-settings-field="nodes-credentials-outbound">
         <SettingsDisclosureSection
           groupId="nodes-credentials-outbound"
-          title={L('本机直连凭据与出站隧道', 'Issued Credentials & Outbound Tunnels')}
+          title={L('已生成的连接口令与外连记录', 'Connection Keys & Outbound Links')}
           description={L(
-            '集中查看或吊销已签发的直连密钥（仅显示脱敏前缀），以及管理本机连向其他 Hub 的出站反向隧道。',
-            'Review or revoke issued direct tokens (masked prefix only) and manage outbound reverse tunnels.'
+            '查看或撤销本机已生成的连接口令，以及管理本机连向其他主控机的连接。',
+            'Review or revoke connection keys created on this machine and manage outbound links.'
           )}
           customizedCount={activeTokenCount + hubLinks.length}
           customizedLabel={L(`${activeTokenCount + hubLinks.length} 项生效`, `${activeTokenCount + hubLinks.length} active`)}
           summaryChips={[
             activeTokenCount > 0
-              ? L(`${activeTokenCount} 把有效密钥`, `${activeTokenCount} active tokens`)
-              : L('暂无有效密钥', 'No active tokens'),
+              ? L(`${activeTokenCount} 个有效口令`, `${activeTokenCount} active keys`)
+              : L('暂无有效口令', 'No active keys'),
             hubLinks.length > 0
-              ? L(`${hubLinks.length} 条出站隧道`, `${hubLinks.length} outbound tunnels`)
-              : L('无出站隧道', 'No outbound tunnels')
+              ? L(`${hubLinks.length} 条外连`, `${hubLinks.length} outbound links`)
+              : L('无外连记录', 'No outbound links')
           ]}
         >
           <div className="space-y-3 text-[12px]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-zinc-500">
-                {L('需要签发新直连密钥或连入其他 Hub？直接切到上方第 3 个场景即可。', 'Need a new direct token or outbound join? Switch to scenario 3 above.')}
+                {L('需要生成新口令或加入其他主控机？切到上方「让别的机器连这台」即可。', 'Need a new key or outbound link? Switch to "Share This Machine" above.')}
               </span>
               <button
                 type="button"
@@ -1736,20 +1771,20 @@ export function NodesSettingsPanel({
                 className="ui-press inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-200 bg-canvas px-2.5 text-[11.5px] font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900"
               >
                 <KeyRound size={11}/>
-                <span>{L('前往签发 / 连出', 'Open Expose Host')}</span>
+                <span>{L('去生成口令', 'Create Key')}</span>
               </button>
             </div>
             {accessTokens.length > 0 && (
               <div className="space-y-1.5 border-t border-zinc-200/70 pt-2.5">
                 <div className="text-[11px] font-medium text-zinc-400">
-                  {L('已签发直连密钥', 'Issued Direct Tokens')}
+                  {L('已生成的连接口令', 'Created Connection Keys')}
                 </div>
                 {accessTokens.map(tok => (
                   <div key={`summary-tok-${tok.id}`} className="flex items-center justify-between gap-2">
                     <div className="min-w-0 flex-1 truncate text-zinc-600">
                       <code className="font-mono text-[11.5px] text-zinc-500">{tok.tokenPrefix}</code>
                       <span className="ml-2 font-medium text-zinc-800">{tok.name}</span>
-                      {tok.revokedAt && <span className="ml-2 text-[11px] text-zinc-400">{L('已吊销', 'Revoked')}</span>}
+                      {tok.revokedAt && <span className="ml-2 text-[11px] text-zinc-400">{L('已撤销', 'Revoked')}</span>}
                     </div>
                     {!tok.revokedAt && (
                       <button
@@ -1758,7 +1793,7 @@ export function NodesSettingsPanel({
                         onClick={() => revokeAccessTokenMutation.mutate(tok.id)}
                         className="shrink-0 text-[11.5px] text-zinc-500 hover:text-red-600"
                       >
-                        {L('吊销', 'Revoke')}
+                        {L('撤销', 'Revoke')}
                       </button>
                     )}
                   </div>
@@ -1768,7 +1803,7 @@ export function NodesSettingsPanel({
             {hubLinks.length > 0 && (
               <div className="space-y-1.5 border-t border-zinc-200/70 pt-2.5">
                 <div className="text-[11px] font-medium text-zinc-400">
-                  {L('活跃出站 Hub 隧道', 'Outbound Hub Tunnels')}
+                  {L('已连入的主控机', 'Connected Hosts')}
                 </div>
                 {hubLinks.map(link => (
                   <div key={`summary-link-${link.id}`} className="flex items-center justify-between gap-2">

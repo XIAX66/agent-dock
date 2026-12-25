@@ -298,8 +298,8 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
   {
     id: 'nodes-federation',
     kind: 'category',
-    titleBi: ['节点互联（正向直连 / 反向 WSS 隧道 / 跨节点派活）', 'Multi-Node Federation (Direct & Reverse WSS Tunnel)'],
-    descriptionBi: ['聚合管理多台 Mac / Windows / NAS / Linux 服务器，在单一控制面板查看、新建与跨节点派活', 'Manage multiple Mac, Windows, NAS, or Linux servers from one control panel with reverse tunnels or direct links'],
+    titleBi: ['节点互联（连接其他电脑与服务器）', 'Nodes (Connect Other Computers & Servers)'],
+    descriptionBi: ['连接其他 Mac、Windows、NAS 或 Linux 服务器，在这里统一查看和分配任务', 'Connect other Mac, Windows, NAS, or Linux machines to view and run tasks from one place'],
     breadcrumbBi: ['基础设置 › 节点互联', 'Basics › Nodes'],
     category: 'nodes',
     fieldAnchor: 'nodes-list',
@@ -308,74 +308,24 @@ const RAW_SETTINGS_SEARCH_ITEMS: readonly RawSettingsSearchItem[] = [
   {
     id: 'nodes-add-entry',
     kind: 'section',
-    titleBi: ['接入新节点（生成配对命令 / 添加直连服务器）', 'Add Node (Reverse Tunnel Pairing / Direct Server)'],
-    descriptionBi: ['生成一次性反向隧道配对码，或使用独立节点密钥（adn_*）直连公网/局域网服务器', 'Generate a one-time reverse tunnel join command or add a directly reachable server with a dedicated node token'],
-    breadcrumbBi: ['节点互联 › 接入新节点', 'Nodes › Add a Node'],
+    titleBi: ['连接新机器（直接连接 / 跨网配对）', 'Add a Machine (Direct Connect / Remote Tunnel)'],
+    descriptionBi: ['通过连接口令直接连接同网络/公网机器，或生成一次性配对命令跨网接入', 'Connect directly with a connection key or generate a one-time join command for NAT networks'],
+    breadcrumbBi: ['节点互联 › 连接新机器', 'Nodes › Add a Machine'],
     category: 'nodes',
     fieldAnchor: 'nodes-add',
-    keywords: ['接入节点', '配对码', '加入', '反向隧道', '直连服务器', 'node join', 'node pair', 'tunnel', 'direct', 'pair', 'token', 'remote']
+    keywords: ['接入节点', '配对码', '加入', '反向隧道', '直连服务器', '连接口令', '直连密钥', 'node join', 'node pair', 'tunnel', 'direct', 'pair', 'token', 'key', 'remote']
   },
   {
     id: 'nodes-credentials-outbound',
     kind: 'field',
-    titleBi: ['本机直连密钥与 Spoke 连出隧道', 'Local Access Tokens & Outbound Hub Tunnels'],
-    descriptionBi: ['签发或吊销供其他控制台直连本机的独立密钥（adn_*），或在 UI 中主动连出到远端 Hub', 'Issue/revoke dedicated adn_* access tokens for this host or connect outbound as a Spoke to a remote Hub'],
-    breadcrumbBi: ['节点互联 › 本机凭证与连出隧道', 'Nodes › Local Credentials & Outbound Tunnels'],
+    titleBi: ['已生成的连接口令与外连记录', 'Connection Keys & Outbound Links'],
+    descriptionBi: ['查看或撤销已生成的连接口令，管理本机连向其他主控机的连接', 'Review or revoke connection keys and manage outbound links to other hosts'],
+    breadcrumbBi: ['节点互联 › 连接口令与外连', 'Nodes › Connection Keys & Links'],
     category: 'nodes',
     fieldAnchor: 'nodes-credentials-outbound',
     expandAdvancedGroup: 'nodes-credentials-outbound',
     inAdvanced: true,
-    keywords: ['直连密钥', '节点密钥', '吊销', '连出', 'spoke', 'hub', 'adn', 'adp', 'access token', 'revoke', 'outbound', 'credentials']
-  },
-  {
-    id: 'overview-presets',
-    kind: 'preset',
-    titleBi: ['一键场景预设（主会话收口 / 群聊静默 / 分身终稿 / 专注免打扰）', 'One-Click Scenario Presets (Unified / Quiet / Avatar / Focus)'],
-    descriptionBi: ['预览字段变更 Diff 后一键应用，随时无损撤销还原到应用前配置', 'Preview exact field diffs before applying, with one-click lossless undo'],
-    breadcrumbBi: ['总览与体检 › 场景预设', 'Overview & Health › Scenario Presets'],
-    category: 'overview',
-    fieldAnchor: 'overview-presets-section',
-    keywords: ['场景预设', '一键配置', '预设', '模板', '回滚', '撤销', 'yushe', 'changjing', 'huigun', 'ys', 'preset', 'presets', 'rollback', 'undo']
-  },
-  {
-    id: 'preset-unified-main',
-    kind: 'preset',
-    titleBi: ['场景预设：主会话统一收口', 'Preset: Unified Main Session'],
-    descriptionBi: ['飞书分身与表情触发汇入主会话、仅发终稿，搭配自动崩溃恢复与精简通知', 'Route Lark Avatar & emoji triggers to Main Session with final-only replies & auto-recovery'],
-    breadcrumbBi: ['总览与体检 › 场景预设', 'Overview & Health › Presets'],
-    category: 'overview',
-    fieldAnchor: 'preset-card-unified-main',
-    keywords: ['主会话统一收口', '统一收口', '收口预设', 'shoukou', 'unified', 'main preset']
-  },
-  {
-    id: 'preset-quiet-group',
-    kind: 'preset',
-    titleBi: ['场景预设：群聊静默助手', 'Preset: Quiet Group Assistant'],
-    descriptionBi: ['关闭飞书进度卡/排队卡刷屏，开启静默终稿、按群共享会话与防打扰节流', 'Silence progress/queue cards, enable quiet final replies, shared group sessions & anti-spam'],
-    breadcrumbBi: ['总览与体检 › 场景预设', 'Overview & Health › Presets'],
-    category: 'overview',
-    fieldAnchor: 'preset-card-quiet-group',
-    keywords: ['群聊静默助手', '不刷屏', '静默助手', 'qunliaojingmo', 'quiet group', 'no spam']
-  },
-  {
-    id: 'preset-personal-avatar',
-    kind: 'preset',
-    titleBi: ['场景预设：个人飞书分身（仅发终稿）', 'Preset: Personal Lark Avatar (Final Only)'],
-    descriptionBi: ['个人飞书独立会话 + 锚点记忆 + OK 表情触发自动回复终稿，关闭冗余随机回执', 'Isolated avatar chat, anchor memory, OK emoji triggers with final reply & no duplicate receipts'],
-    breadcrumbBi: ['总览与体检 › 场景预设', 'Overview & Health › Presets'],
-    category: 'overview',
-    fieldAnchor: 'preset-card-personal-avatar',
-    keywords: ['个人飞书分身', '分身终稿', 'gerenfenshen', 'personal avatar']
-  },
-  {
-    id: 'preset-focus-zero',
-    kind: 'preset',
-    titleBi: ['场景预设：专注零打扰模式', 'Preset: Deep Focus Zero-Distraction'],
-    descriptionBi: ['仅在失败/待审批时提醒、关闭提示音、仅后台弹窗、旁聊复用副屏会话（零前置依赖）', 'Alert only on failures/approvals, mute sounds, background popups only, reuse side-pane chat'],
-    breadcrumbBi: ['总览与体检 › 场景预设', 'Overview & Health › Presets'],
-    category: 'overview',
-    fieldAnchor: 'preset-card-focus-zero',
-    keywords: ['专注零打扰', '专注模式', '零打扰', '沉浸模式', 'zhuanzhu', 'lingdarao', 'focus mode', 'dnd', 'zero distraction']
+    keywords: ['连接口令', '直连密钥', '节点密钥', '口令', '吊销', '撤销', '连出', 'spoke', 'hub', 'adn', 'adp', 'access token', 'connection key', 'revoke', 'outbound', 'credentials']
   },
 
   // ==================== 1. 通用与习惯 / 外观与主题（Basics） ====================

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Locale } from '@agent-dock/agent-dock-shared';
 import { ChevronRight, Settings, Smartphone } from 'lucide-react';
@@ -18,6 +19,7 @@ import {
   type UpdateBadgeState
 } from './self-update-progress';
 import { QuickThemeToggleButton } from './ThemeToggle';
+import { QuickUpdateConfirmDialog } from './UpdateConfirmDialog';
 
 /**
  * 侧栏底部状态栏的容器宽度断点（与 index.css 中的 `@container settings-footer` 规则一一对应）：
@@ -95,6 +97,7 @@ export function SettingsMenu({ webDenied, larkConfig, onOpenSettings, onOpenLark
 }) {
   const locale = useLocale();
   const t = useT();
+  const [updateConfirmOpen, setUpdateConfirmOpen] = useState(false);
   const desktopUpdate = useDesktopUpdate();
   const selfUpdateClient = useSelfUpdateClientState();
   const update = useQuery({
@@ -109,7 +112,9 @@ export function SettingsMenu({ webDenied, larkConfig, onOpenSettings, onOpenLark
     ? resolveDesktopUpdateBadge(desktopUpdate.state, desktopUpdate.installing)
     : resolveServerUpdateBadge(update.data, selfUpdateClient);
   const currentVersion = desktopUpdate.api ? desktopUpdate.state?.currentVersion : update.data?.currentVersion;
-  const latestVersion = desktopUpdate.api ? desktopUpdate.state?.latestVersion : update.data?.latestVersion;
+  const latestVersion = desktopUpdate.api
+    ? desktopUpdate.state?.latestVersion
+    : (selfUpdateClient.watch?.targetVersion ?? update.data?.latestVersion);
   const footerLocale = resolveSidebarFooterLocaleBucket(locale);
   const hasUpdate = updateBadge !== 'none';
   const shortCurrentVersion = currentVersion ? shortVersion(currentVersion) : undefined;
@@ -119,6 +124,13 @@ export function SettingsMenu({ webDenied, larkConfig, onOpenSettings, onOpenLark
     : shortLatestVersion && updateBadge === 'available'
       ? `${settingsCenterTooltipLabel(updateBadge, locale)} · v${shortLatestVersion}`
       : settingsCenterTooltipLabel(updateBadge, locale);
+  const updateTriggerTooltip = updateBadge === 'updating'
+    ? shortLatestVersion
+      ? t('settings.menu.updateTooltipUpdating', { version: shortLatestVersion })
+      : t('settings.menu.updateTooltipUpdatingNoVer')
+    : shortLatestVersion
+      ? t('settings.menu.updateTooltipAvailable', { version: shortLatestVersion })
+      : t('settings.menu.updateTooltipAvailableNoVer');
 
   return (
     <div
@@ -132,7 +144,7 @@ export function SettingsMenu({ webDenied, larkConfig, onOpenSettings, onOpenLark
         data-has-update={hasUpdate ? 'true' : 'false'}
         className="ui-settings-footer-row flex w-full min-w-0 items-center gap-0.5 p-2"
       >
-        <HoverTooltip content={settingsTooltip} side="top" align="start">
+        <HoverTooltip content={settingsTooltip} side="top" align="start" hoverOnly>
           <button
             type="button"
             data-testid="settings-center-trigger"
@@ -156,13 +168,13 @@ export function SettingsMenu({ webDenied, larkConfig, onOpenSettings, onOpenLark
           </button>
         </HoverTooltip>
         {hasUpdate && (
-          <HoverTooltip content={settingsTooltip} side="top" align="start">
+          <HoverTooltip content={updateTriggerTooltip} side="top" align="start" hoverOnly>
             <button
               type="button"
               data-testid="settings-update-trigger"
               data-update-state={updateBadge}
               aria-haspopup="dialog"
-              onClick={onOpenSettings}
+              onClick={() => setUpdateConfirmOpen(true)}
               className={`ui-settings-update-pill ui-press inline-flex shrink-0 items-center justify-center gap-1.5 overflow-hidden border font-medium transition-colors ${
                 updateBadge === 'available'
                   ? 'border-emerald-200/80 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
@@ -208,6 +220,17 @@ export function SettingsMenu({ webDenied, larkConfig, onOpenSettings, onOpenLark
           </button>
         </HoverTooltip>
       </div>
+      <QuickUpdateConfirmDialog
+        open={updateConfirmOpen}
+        onClose={() => setUpdateConfirmOpen(false)}
+        serverStatus={update.data}
+        desktop={desktopUpdate.api ? {
+          state: desktopUpdate.state,
+          installing: desktopUpdate.installing,
+          download: desktopUpdate.download,
+          install: desktopUpdate.install
+        } : undefined}
+      />
     </div>
   );
 }

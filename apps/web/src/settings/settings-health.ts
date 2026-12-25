@@ -41,8 +41,16 @@ export interface SettingsHealthIssue {
 export interface SettingsHealthCheckRecord {
   id: SettingsHealthCheckId;
   label: string;
-  status: 'ok' | 'blocker' | 'warn';
+  /**
+   * 严格状态语义：
+   * - `ok`：已配置且运行正常（绿色）
+   * - `idle`：可选功能未配置/未开启（灰色中性，绝不标黄制造焦虑）
+   * - `warn`：已启用但配置不完整或存在需处理的异常（黄色）
+   * - `blocker`：阻塞核心使用或已开启功能故障（红色）
+   */
+  status: 'ok' | 'idle' | 'blocker' | 'warn';
   summary: string;
+  action?: SettingsHealthAction;
 }
 
 export interface SettingsHealthReport {
@@ -114,16 +122,18 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
     });
     checks.push({
       id: 'CHK-01',
-      label: L('AI 助手可用性', 'AI Agent availability'),
+      label: L('AI 助手', 'AI Agents'),
       status: 'blocker',
-      summary: L('0 个可用助手', '0 active agents')
+      summary: L('0 个可用', '0 available'),
+      action: { label: L('前往配置', 'Configure'), kind: 'navigate', target: { category: 'agents', fieldAnchor: 'agent-probe-btn' } }
     });
   } else {
     checks.push({
       id: 'CHK-01',
-      label: L('AI 助手可用性', 'AI Agent availability'),
+      label: L('AI 助手', 'AI Agents'),
       status: 'ok',
-      summary: L(`${activeAgents.length} 个助手已就绪`, `${activeAgents.length} agent(s) ready`)
+      summary: L(`${activeAgents.length} 个可用`, `${activeAgents.length} ready`),
+      action: { label: L('管理助手', 'Manage'), kind: 'navigate', target: { category: 'agents' } }
     });
   }
 
@@ -207,19 +217,21 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
         status: 'blocker',
         summary: isReactionOff
           ? L('机器人表情回应已关', 'Bot reactions off')
-          : L('已启触发机器人未在线监听', 'Trigger bot listener offline')
+          : L('已启触发机器人未在线监听', 'Trigger bot listener offline'),
+        action: { label: L('去处理', 'Fix'), kind: 'navigate', target: { category: 'lark', subTab: 'reaction-trigger' } }
       });
     } else {
       checks.push({
         id: 'CHK-02',
         label: L('表情触发事件通道', 'Emoji Trigger event channel'),
-        status: 'ok',
+        status: perBotEnabledReactions.length > 0 ? 'ok' : 'idle',
         summary: perBotEnabledReactions.length > 0
           ? L(
               `${readyReactionBots.length} 个机器人已启表情触发且在线`,
               `${readyReactionBots.length} bot(s) active with Emoji Trigger`
             )
-          : L('未开启或通道正常', 'Off or channel ready')
+          : L('未开启', 'Off'),
+        action: { label: L('查看', 'Open'), kind: 'navigate', target: { category: 'lark', subTab: 'reaction-trigger' } }
       });
     }
   } else {
@@ -365,7 +377,7 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
     checks.push({
       id: 'CHK-02',
       label: L('表情触发事件通道', 'Emoji Trigger event channel'),
-      status: 'ok',
+      status: reactionOn ? 'ok' : 'idle',
       summary: reactionOn
         ? L(
             boundReactionBotIds.length > 0
@@ -375,7 +387,8 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
               ? `Bound to ${boundReactionReadyBots.length} active bot(s)`
               : `Backed by ${boundReactionReadyBots.length} active bot(s)`
           )
-        : L('未开启或通道正常', 'Off or channel ready')
+        : L('未开启', 'Off'),
+      action: { label: L('查看', 'Open'), kind: 'navigate', target: { category: 'lark', subTab: 'reaction-trigger' } }
     });
   }
   }
@@ -466,18 +479,22 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
     });
     checks.push({
       id: 'CHK-03',
-      label: L('主会话路由就绪态', 'Main Session route readiness'),
+      label: L('主会话', 'Main Session'),
       status: severity,
-      summary: L('未认领主会话', 'Main Session not adopted')
+      summary: L('未认领', 'Not adopted'),
+      action: { label: L('立即认领', 'Adopt'), kind: 'adopt-main' }
     });
   } else {
     checks.push({
       id: 'CHK-03',
-      label: L('主会话路由就绪态', 'Main Session route readiness'),
-      status: 'ok',
+      label: L('主会话', 'Main Session'),
+      status: input.mainSessionId ? 'ok' : 'idle',
       summary: input.mainSessionId
-        ? L('主会话已认领就绪', 'Main Session active')
-        : L('当前未强依赖主会话', 'No unfulfilled Main Session route')
+        ? L('已认领', 'Active')
+        : L('未认领', 'Not adopted'),
+      action: input.mainSessionId
+        ? { label: L('查看设置', 'Settings'), kind: 'navigate', target: { category: 'automation' } }
+        : { label: L('去认领', 'Adopt'), kind: 'adopt-main' }
     });
   }
 
@@ -506,18 +523,20 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
     });
     checks.push({
       id: 'CHK-04',
-      label: L('后台执行引擎运行时', 'Execution engine runtime'),
+      label: L('执行引擎', 'Execution Engine'),
       status: 'blocker',
-      summary: L('Herdr 未安装', 'Herdr binary missing')
+      summary: L('Herdr 未安装', 'Herdr missing'),
+      action: { label: L('去处理', 'Fix'), kind: 'navigate', target: { category: 'models-engines', section: 'engines', fieldAnchor: 'execution-engine-default' } }
     });
   } else {
     const engineName =
-      input.engineOverview?.settings.defaultEngine === 'herder' ? 'Herdr' : 'Direct (ACPX)';
+      input.engineOverview?.settings.defaultEngine === 'herder' ? 'Herdr' : 'Direct';
     checks.push({
       id: 'CHK-04',
-      label: L('后台执行引擎运行时', 'Execution engine runtime'),
+      label: L('执行引擎', 'Execution Engine'),
       status: 'ok',
-      summary: L(`当前引擎：${engineName}`, `Engine: ${engineName}`)
+      summary: engineName,
+      action: { label: L('配置', 'Configure'), kind: 'navigate', target: { category: 'models-engines', section: 'engines' } }
     });
   }
 
@@ -561,10 +580,11 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
     checks.push({
       id: 'CHK-05',
       label: L('表情触发回复回传', 'Emoji Trigger reply forwarding'),
-      status: 'ok',
+      status: anyReactionTriggerActive ? 'ok' : 'idle',
       summary: anyReactionTriggerActive
         ? L('已开启发回飞书', 'Replies post back to Lark')
-        : L('未开启表情触发', 'Emoji Trigger off')
+        : L('未开启', 'Off'),
+      action: { label: L('查看', 'Open'), kind: 'navigate', target: { category: 'lark', subTab: 'reaction-trigger' } }
     });
   }
 
@@ -597,59 +617,45 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
     });
     checks.push({
       id: 'CHK-06',
-      label: L('飞书机器人两步配置完整性', 'Lark Bot setup completeness'),
+      label: L('飞书机器人', 'Lark Bots'),
       status: 'warn',
-      summary: L(`「${incompleteBot.name || incompleteBot.appId}」待完善第 2 步`, `"${incompleteBot.name || incompleteBot.appId}" needs Step 2`)
+      summary: L(`「${incompleteBot.name || incompleteBot.appId}」待完善第 2 步`, `"${incompleteBot.name || incompleteBot.appId}" needs Step 2`),
+      action: { label: L('去完善', 'Complete'), kind: 'navigate', target: { category: 'lark', itemId: incompleteBot.appId, step: 2, fieldAnchor: 'lark-default-agent' } }
     });
   } else {
+    const totalBots = input.larkConfig?.bots.length ?? 0;
     checks.push({
       id: 'CHK-06',
-      label: L('飞书机器人两步配置完整性', 'Lark Bot setup completeness'),
-      status: 'ok',
-      summary:
-        (input.larkConfig?.bots.length ?? 0) > 0
-          ? L('已启用机器人配置完整', 'Active bots fully configured')
-          : L('尚未添加飞书机器人', 'No bots added yet')
+      label: L('飞书机器人', 'Lark Bots'),
+      status: enabledLarkBots.length > 0 ? 'ok' : 'idle',
+      summary: enabledLarkBots.length > 0
+        ? L(`${enabledLarkBots.length} 个在线`, `${enabledLarkBots.length} online`)
+        : totalBots > 0
+          ? L(`${totalBots} 个已配 · 未监听`, `${totalBots} configured · idle`)
+          : L('未配置', 'Not configured'),
+      action: { label: L('管理', 'Manage'), kind: 'navigate', target: { category: 'lark' } }
     });
   }
 
-  // CHK-07: 未配置 LLM 模型接口（影响 AI 写作润色、AI 生成主题、AI 写正则）
-  const chk07Warn = input.llm !== undefined && input.llm !== null && !input.llm.configured;
-  if (chk07Warn) {
-    issues.push({
-      id: 'CHK-07',
-      severity: 'warn',
-      title: L('尚未配置 LLM 模型接口', 'LLM endpoint is not configured'),
-      description: L(
-        'AI 辅助写/润色提示词、AI 一句话生成主题与 AI 自动写群聊正则均依赖直连 LLM 模型接口。',
-        'AI prompt polish, AI theme creation, and AI regex generation require a direct LLM endpoint.'
-      ),
-      primaryAction: {
-        label: L('去配置 LLM 接口', 'Configure LLM'),
-        kind: 'navigate',
-        target: {
-          category: 'models-engines',
-          section: 'llm',
-          fieldAnchor: 'llm-endpoint-form'
-        }
+  // CHK-07: 辅助 LLM 接口为可选增强能力（AI 润色、AI 生成主题/正则）；未配置属于正常中性态，绝不标黄告警
+  const llmConfigured = Boolean(input.llm?.configured);
+  checks.push({
+    id: 'CHK-07',
+    label: L('辅助模型接口（LLM）', 'AI Assist LLM'),
+    status: llmConfigured ? 'ok' : 'idle',
+    summary: llmConfigured
+      ? (input.llm?.model || L('已配置', 'Configured'))
+      : L('未配置', 'Not configured'),
+    action: {
+      label: llmConfigured ? L('查看', 'Configure') : L('去配置', 'Set up'),
+      kind: 'navigate',
+      target: {
+        category: 'models-engines',
+        section: 'llm',
+        fieldAnchor: 'llm-endpoint-form'
       }
-    });
-    checks.push({
-      id: 'CHK-07',
-      label: L('AI 辅助模型接口（LLM）', 'AI Assist LLM endpoint'),
-      status: 'warn',
-      summary: L('未配置', 'Not configured')
-    });
-  } else {
-    checks.push({
-      id: 'CHK-07',
-      label: L('AI 辅助模型接口（LLM）', 'AI Assist LLM endpoint'),
-      status: 'ok',
-      summary: input.llm?.model
-        ? L(`已配置：${input.llm.model}`, `Configured: ${input.llm.model}`)
-        : L('已就绪', 'Ready')
-    });
-  }
+    }
+  });
 
   // CHK-08: 通知已开启飞书推送，但缺少目标群/接收人或无在线飞书机器人
   const larkPushEnabled = Boolean(notifCfg?.enabled && notifCfg.lark.enabled);
@@ -694,27 +700,29 @@ export function evaluateSettingsHealth(input: SettingsHealthInput): SettingsHeal
     });
     checks.push({
       id: 'CHK-08',
-      label: L('飞书通知推送目标', 'Lark notification push target'),
+      label: L('飞书通知推送', 'Lark Push Alerts'),
       status: 'warn',
       summary: larkPushMissingBot
         ? L('缺少在线飞书机器人', 'No active Lark Bot')
-        : L('未设置目标群 / 接收人', 'Missing target chat / recipient')
+        : L('未设置目标群 / 接收人', 'Missing target chat / recipient'),
+      action: { label: L('去处理', 'Fix'), kind: 'navigate', target: { category: 'notifications', section: 'notifications-lark', fieldAnchor: 'notifications-lark-push' } }
     });
   } else {
     checks.push({
       id: 'CHK-08',
-      label: L('飞书通知推送目标', 'Lark notification push target'),
-      status: 'ok',
+      label: L('飞书通知推送', 'Lark Push Alerts'),
+      status: larkPushEnabled ? 'ok' : 'idle',
       summary: larkPushEnabled
-        ? L('推送通道与目标就绪', 'Push target ready')
-        : L('未开启飞书推送', 'Lark push off')
+        ? L('已开启', 'Enabled')
+        : L('未开启', 'Off'),
+      action: { label: L('设置', 'Configure'), kind: 'navigate', target: { category: 'notifications', section: 'notifications-lark' } }
     });
   }
 
   const blockers = issues.filter(i => i.severity === 'blocker');
   const warnings = issues.filter(i => i.severity === 'warn');
   const sortedIssues = [...blockers, ...warnings];
-  const passedCount = checks.filter(c => c.status === 'ok').length;
+  const passedCount = checks.filter(c => c.status === 'ok' || c.status === 'idle').length;
 
   return {
     issues: sortedIssues,

@@ -438,9 +438,10 @@ describe('settings-registry 5-group / 13-category IA, legacy mapping & field-lev
     const webUrlHits = searchSettingsItems('webBaseUrl');
     expect(webUrlHits.some(i => i.id === 'lark-bot-web-base-url' && i.step === 1 && i.expandAdvancedGroup === 'lark-display-advanced')).toBe(true);
 
-    // 零幽灵/泄密索引项：移除不存在的 agent-system-prompt/agent-permission-mode 幽灵项与 #76 内部编号
+    // 零幽灵/泄密/死链索引项：移除不存在的 agent-system-prompt/agent-permission-mode 幽灵项、#76 内部编号及已删除的场景预设索引
     expect(SETTINGS_SEARCH_ITEMS.some(i => i.id === 'agent-system-prompt' || i.id === 'agent-permission-mode')).toBe(false);
     expect(SETTINGS_SEARCH_ITEMS.some(i => i.title.includes('#76'))).toBe(false);
+    expect(SETTINGS_SEARCH_ITEMS.some(i => i.id === 'overview-presets' || i.id.startsWith('preset-'))).toBe(false);
 
     // VS Code -> theme-studio subTab='vscode'
     const vscodeHits = searchSettingsItems('VS Code');
@@ -493,14 +494,25 @@ describe('settings-registry 5-group / 13-category IA, legacy mapping & field-lev
 });
 
 describe('SettingsCenterDialog 5-group / 12-category rendering, Overview, General & Primitives', () => {
-  it('renders 12 flat top-level categories in 5 visual groups, defaults to Overview & Health, and renders zero 2nd-level tabs', () => {
+  it('renders 13 flat top-level categories in 5 visual groups, defaults to streamlined Overview & Health without presets/active-setup cards, and renders zero 2nd-level tabs', () => {
     const html = renderDialog();
     expect(html).toContain('data-testid="settings-center-dialog"');
     expect(html).toContain('设置中心');
     expect(html).toContain('data-testid="settings-search-input"');
     expect(html).toContain('data-testid="settings-search-input-mobile"');
     expect(html).toContain('data-testid="settings-overview-panel"');
-    expect(html).toContain('data-testid="overview-preset-preview-focus-zero"');
+    // 已移除低价值「场景预设」和冗余「当前生效配置」区块
+    expect(html).not.toContain('overview-presets-section');
+    expect(html).not.toContain('overview-preset-preview-');
+    expect(html).not.toContain('overview-effective-cards');
+    expect(html).not.toContain('场景预设');
+    expect(html).not.toContain('当前生效配置');
+    // 保留高价值健康诊断与快捷直达清单
+    expect(html).toContain('data-settings-field="overview-health-card"');
+    expect(html).toContain('data-testid="overview-status-row-agents"');
+    expect(html).toContain('data-testid="overview-status-row-llm"');
+    expect(html).toContain('data-testid="overview-status-row-lark-bots"');
+    expect(html).toContain('data-testid="overview-status-row-lark-avatar"');
 
     for (const groupId of ['start', 'system', 'agents', 'automation', 'collaboration']) {
       expect(html).toContain(`data-testid="settings-nav-group-${groupId}"`);
@@ -513,6 +525,85 @@ describe('SettingsCenterDialog 5-group / 12-category rendering, Overview, Genera
     expect(html).not.toContain('data-testid="settings-subtabs-');
     expect(html).not.toContain('data-testid="settings-subtab-');
     expect(html).toContain('2/3');
+  });
+
+  it('uses gray/neutral indicators for unconfigured optional features instead of amber warnings across Overview and Sidebar', () => {
+    const savedLlm = queryValues.get('llm');
+    const savedEngines = queryValues.get('execution-engines');
+    const savedLark = queryValues.get('lark-config');
+    const savedAvatar = queryValues.get('lark-avatar-status');
+    try {
+      queryValues.set('llm', { configured: false, formats: [] });
+      queryValues.set('execution-engines', {
+        settings: { defaultEngine: 'acpx', herder: { socketPath: '', sessionName: '', binaryPath: 'herdr', enableTranscriptSidecar: true, autoStartServer: true } },
+        herderStatus: { binaryFound: false }
+      });
+      queryValues.set('lark-config', { bots: [], listeningDisabled: false });
+      queryValues.set('lark-avatar-status', { configured: false, connected: false, live: false, listening: true, listeningDisabled: true });
+
+      const healthyHtml = renderDialog({
+        agents: [{
+          id: 'claude',
+          name: 'Claude Code',
+          command: 'claude',
+          args: [],
+          protocol: 'acp',
+          env: {},
+          permissionMode: 'ask',
+          timeout: 600,
+          capabilities: { pause: true, resume: true },
+          builtin: true,
+          disabled: false
+        }]
+      });
+
+      // 总览应显示无异常健康态，未配置的可选功能行全部为中性灰 idle，绝不标黄
+      expect(healthyHtml).toContain('data-testid="overview-health-ready"');
+      expect(healthyHtml).toContain('data-testid="overview-status-row-llm" data-status-tone="idle"');
+      expect(healthyHtml).toContain('data-testid="overview-status-row-lark-bots" data-status-tone="idle"');
+      expect(healthyHtml).toContain('data-testid="overview-status-row-lark-avatar" data-status-tone="idle"');
+
+      // 左侧导航栏对应分类均不得亮黄灯 bg-amber-500
+      const extractNavBtn = (id: string) =>
+        healthyHtml.match(new RegExp(`<button[^>]*data-testid="settings-nav-${id}"[\\s\\S]*?<\\/button>`))?.[0] ?? '';
+      expect(extractNavBtn('overview')).not.toContain('bg-amber-500');
+      expect(extractNavBtn('models-engines')).not.toContain('bg-amber-500');
+      expect(extractNavBtn('lark')).not.toContain('bg-amber-500');
+      expect(extractNavBtn('lark-avatar')).not.toContain('bg-amber-500');
+      expect(extractNavBtn('lark')).toContain('data-status-tone="idle"');
+      expect(extractNavBtn('lark-avatar')).toContain('data-status-tone="idle"');
+
+      // 仅真正异常（如 Herdr 未安装 / 已配置飞书分身登录态失效）才亮红/黄灯
+      queryValues.set('execution-engines', {
+        settings: { defaultEngine: 'herder', herder: { socketPath: '', sessionName: '', binaryPath: 'herdr', enableTranscriptSidecar: true, autoStartServer: true } },
+        herderStatus: { binaryFound: false }
+      });
+      queryValues.set('lark-avatar-status', { configured: true, connected: false, live: false, listening: true, state: 'expired', connectionState: 'expired' });
+      const brokenHtml = renderDialog({
+        agents: [{
+          id: 'claude',
+          name: 'Claude Code',
+          command: 'claude',
+          args: [],
+          protocol: 'acp',
+          env: {},
+          permissionMode: 'ask',
+          timeout: 600,
+          capabilities: { pause: true, resume: true },
+          builtin: true,
+          disabled: false
+        }]
+      });
+      const extractBrokenNav = (id: string) =>
+        brokenHtml.match(new RegExp(`<button[^>]*data-testid="settings-nav-${id}"[\\s\\S]*?<\\/button>`))?.[0] ?? '';
+      expect(extractBrokenNav('models-engines')).toContain('bg-red-500');
+      expect(extractBrokenNav('lark-avatar')).toContain('bg-amber-500');
+    } finally {
+      if (savedLlm === undefined) queryValues.delete('llm'); else queryValues.set('llm', savedLlm);
+      if (savedEngines === undefined) queryValues.delete('execution-engines'); else queryValues.set('execution-engines', savedEngines);
+      if (savedLark === undefined) queryValues.delete('lark-config'); else queryValues.set('lark-config', savedLark);
+      if (savedAvatar === undefined) queryValues.delete('lark-avatar-status'); else queryValues.set('lark-avatar-status', savedAvatar);
+    }
   });
 
   it('preserves GeneralFlatPanel section order, controls, and all data-testid contracts', () => {

@@ -209,7 +209,7 @@ describe('evaluateSettingsHealth (CHK-01 ~ CHK-08)', () => {
     });
   });
 
-  it('detects all 4 warning checks (CHK-05 ~ CHK-08) and links directly to exact subviews & steps', () => {
+  it('detects real warning checks (CHK-05, CHK-06, CHK-08) while keeping unconfigured optional LLM (CHK-07) neutral idle', () => {
     const report = evaluateSettingsHealth({
       agents: [makeAgent()],
       larkConfig: {
@@ -238,7 +238,8 @@ describe('evaluateSettingsHealth (CHK-01 ~ CHK-08)', () => {
 
     expect(report.status).toBe('warn');
     expect(report.blockers).toEqual([]);
-    expect(report.warnings.map(w => w.id)).toEqual(['CHK-05', 'CHK-06', 'CHK-07', 'CHK-08']);
+    expect(report.warnings.map(w => w.id)).toEqual(['CHK-05', 'CHK-06', 'CHK-08']);
+    expect(report.checks.find(c => c.id === 'CHK-07')?.status).toBe('idle');
 
     const chk05 = report.warnings.find(i => i.id === 'CHK-05')!;
     expect(chk05.primaryAction.target).toMatchObject({
@@ -254,17 +255,34 @@ describe('evaluateSettingsHealth (CHK-01 ~ CHK-08)', () => {
       step: 2
     });
 
-    const chk07 = report.warnings.find(i => i.id === 'CHK-07')!;
-    expect(chk07.primaryAction.target).toMatchObject({
-      category: 'models-engines',
-      section: 'llm'
-    });
-
     const chk08 = report.warnings.find(i => i.id === 'CHK-08')!;
     expect(chk08.primaryAction.target).toMatchObject({
       category: 'notifications',
       section: 'notifications-lark'
     });
+  });
+
+  it('reports healthy with idle (not warning) checks for a clean default setup with optional integrations unconfigured', () => {
+    const report = evaluateSettingsHealth({
+      agents: [makeAgent()],
+      larkConfig: { bots: [], listeningDisabled: false },
+      larkAvatarConfig: null,
+      mainSessionId: null,
+      engineOverview: makeEngineOverview('acpx', false),
+      llm: { configured: false },
+      notifications: makeNotif(),
+      locale: 'zh-CN'
+    });
+
+    expect(report.status).toBe('healthy');
+    expect(report.issues).toEqual([]);
+    expect(report.passedCount).toBe(8);
+    expect(report.checks.find(c => c.id === 'CHK-01')?.status).toBe('ok');
+    expect(report.checks.find(c => c.id === 'CHK-04')?.status).toBe('ok');
+    expect(report.checks.find(c => c.id === 'CHK-03')?.status).toBe('idle');
+    expect(report.checks.find(c => c.id === 'CHK-06')?.status).toBe('idle');
+    expect(report.checks.find(c => c.id === 'CHK-07')?.status).toBe('idle');
+    expect(report.checks.find(c => c.id === 'CHK-08')?.status).toBe('idle');
   });
 
   it('respects global listeningDisabled when evaluating CHK-02 and CHK-08', () => {

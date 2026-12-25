@@ -692,7 +692,7 @@ export function LarkRegexTriggerDialog({
   const qc = useQueryClient();
   const toast = useToast();
   const { deepLink, navigateDeep, inSettingsCenter } = useSettingsDeepLink('lark-regex');
-  const [panelMode, setPanelMode] = useState<'watch' | 'regex'>('watch');
+  const [panelMode, setPanelMode] = useState<'regex' | 'watch'>('regex');
   const [watchInitialMode, setWatchInitialMode] = useState<'wizard' | 'advanced'>('wizard');
   const [watchInitialTab, setWatchInitialTab] = useState<WatchEditorTab>('match');
 
@@ -1686,24 +1686,9 @@ export function LarkRegexTriggerDialog({
           ? 'flex min-h-0 flex-1 flex-col overflow-hidden bg-white'
           : 'ui-dialog flex h-[100dvh] w-full max-w-none flex-col overflow-hidden rounded-none border-0 border-zinc-200 bg-white shadow-[0_24px_72px_rgba(12,13,16,.2)] sm:h-[min(880px,calc(100dvh-2rem))] sm:max-w-[1320px] sm:rounded-[16px] sm:border'}
       >
-        {/* 顶层模式切换条：智能值守（Watch 向导 + 高级编辑） vs 经典正则唤起 */}
+        {/* 顶层模式切换条：经典正则唤起（核心默认首屏） vs 智能值守向导 */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-200/75 bg-zinc-50/55 px-4 py-2 sm:px-6">
           <div role="tablist" aria-label={L("群自动触发模式", "Group auto-trigger mode")} className="inline-flex items-center gap-1 rounded-xl border border-zinc-200/80 bg-white p-0.5">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={panelMode === 'watch'}
-              data-testid="lark-trigger-mode-watch"
-              onClick={() => setPanelMode('watch')}
-              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium transition-colors sm:min-h-0 sm:h-7 ${
-                panelMode === 'watch'
-                  ? 'bg-zinc-900 text-white shadow-sm'
-                  : 'text-zinc-600 hover:text-zinc-900'
-              }`}
-            >
-              <Wand2 size={12} />
-              <span>{L("智能值守向导", "Smart Watch")}</span>
-            </button>
             <button
               type="button"
               role="tab"
@@ -1712,12 +1697,27 @@ export function LarkRegexTriggerDialog({
               onClick={() => setPanelMode('regex')}
               className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium transition-colors sm:min-h-0 sm:h-7 ${
                 panelMode === 'regex'
-                  ? 'bg-zinc-900 text-white shadow-sm'
+                  ? 'bg-accent text-accent-fg shadow-sm'
                   : 'text-zinc-600 hover:text-zinc-900'
               }`}
             >
               <Regex size={12} />
               <span>{L("经典正则唤起", "Classic Regex")}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={panelMode === 'watch'}
+              data-testid="lark-trigger-mode-watch"
+              onClick={() => setPanelMode('watch')}
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium transition-colors sm:min-h-0 sm:h-7 ${
+                panelMode === 'watch'
+                  ? 'bg-accent text-accent-fg shadow-sm'
+                  : 'text-zinc-600 hover:text-zinc-900'
+              }`}
+            >
+              <Wand2 size={12} />
+              <span>{L("智能值守向导", "Smart Watch")}</span>
             </button>
           </div>
           {!embedded && (

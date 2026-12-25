@@ -400,8 +400,8 @@ export const MobileNodesPage = memo(function MobileNodesPage({
         <div data-testid="mobile-nodes-direct-body" className="space-y-3.5 pb-3">
           <p className="text-[13.5px] leading-[1.5] text-zinc-500">
             {L(
-              '在目标机运行 agent-dock node token create 获取 adn_* 密钥，填入地址与密钥即可直连。',
-              'Run agent-dock node token create on the target machine, then enter its URL and adn_* token.'
+              '在对方机器的「节点互联 → 让别的机器连这台」生成连接口令，填入地址与口令即可连接。',
+              'Create a connection key under "Nodes → Share This Machine" on the other machine, then enter its URL and key below.'
             )}
           </p>
           {err && (
@@ -426,21 +426,21 @@ export const MobileNodesPage = memo(function MobileNodesPage({
             </div>
           )}
           <label className="block space-y-1">
-            <span className="text-[12.5px] font-medium text-zinc-600">{L('目标机直连密钥（adn_*）', 'Access Token (adn_*)')}</span>
+            <span className="text-[12.5px] font-medium text-zinc-600">{L('连接口令', 'Connection Key')}</span>
             <div className="relative flex items-center">
               <input
                 type={showToken ? 'text' : 'password'}
                 data-testid="mobile-nodes-direct-token"
                 value={token}
                 onChange={e => setToken(e.target.value)}
-                placeholder="adn_..."
+                placeholder={L('粘贴口令（adn_...）', 'Paste key (adn_...)')}
                 spellCheck={false}
                 className="h-11 w-full rounded-xl border border-zinc-200 bg-canvas pl-3 pr-10 font-mono text-[16px] text-zinc-900 outline-none focus:border-zinc-400"
               />
               <button
                 type="button"
                 onClick={() => setShowToken(v => !v)}
-                aria-label={showToken ? L('隐藏密钥', 'Hide token') : L('显示密钥', 'Show token')}
+                aria-label={showToken ? L('隐藏口令', 'Hide key') : L('显示口令', 'Show key')}
                 className="absolute right-1.5 grid h-8 w-8 place-items-center rounded-lg text-zinc-400"
               >
                 {showToken ? <EyeOff size={16}/> : <Eye size={16}/>}
@@ -461,9 +461,9 @@ export const MobileNodesPage = memo(function MobileNodesPage({
           <div className="space-y-2.5 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5">
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
-                <div className="text-[14px] font-medium text-zinc-900">{L('同时开启双向直连', 'Enable Mutual Direct')}</div>
+                <div className="text-[14px] font-medium text-zinc-900">{L('允许对方也连接本机', 'Allow two-way connection')}</div>
                 <div className="mt-0.5 text-[12px] leading-[1.4] text-zinc-500">
-                  {L('自动签发密钥并反向注册本机，一次操作双向互通', 'Mints a token and registers this host back on the peer')}
+                  {L('开启后两台机器可以互相查看和分配任务', 'Both machines can view and run tasks on each other')}
                 </div>
               </div>
               <button
@@ -748,7 +748,7 @@ export const MobileNodesPage = memo(function MobileNodesPage({
                 mode === 'token' ? 'bg-canvas text-zinc-900 shadow-sm' : 'text-zinc-500'
               }`}
             >
-              {L('签发直连密钥', 'Issue Direct Token')}
+              {L('生成连接口令', 'Create Key')}
             </button>
             <button
               type="button"
@@ -759,7 +759,7 @@ export const MobileNodesPage = memo(function MobileNodesPage({
                 mode === 'join' ? 'bg-canvas text-zinc-900 shadow-sm' : 'text-zinc-500'
               }`}
             >
-              {L('加入远端 Hub', 'Join Remote Hub')}
+              {L('加入其他主控机', 'Join Host')}
             </button>
           </div>
 
@@ -793,7 +793,7 @@ export const MobileNodesPage = memo(function MobileNodesPage({
                 data-testid="mobile-nodes-token-label"
                 value={label}
                 onChange={e => setLabel(e.target.value)}
-                placeholder={L('密钥备注（如 work-mac）', 'Token label (e.g. work-mac)')}
+                placeholder={L('备注（如 公司 Mac）', 'Label (e.g. Work Mac)')}
                 className="h-11 w-full rounded-xl border border-zinc-200 bg-canvas px-3 text-[16px] text-zinc-900 outline-none focus:border-zinc-400"
               />
               <button
@@ -804,7 +804,7 @@ export const MobileNodesPage = memo(function MobileNodesPage({
                 className="flex h-[46px] w-full items-center justify-center gap-2 rounded-2xl bg-accent text-[15px] font-semibold text-accent-fg active:opacity-85 disabled:opacity-45"
               >
                 {busy ? <Spinner size={15}/> : <KeyRound size={16}/>}
-                <span>{L('签发直连密钥', 'Issue Token')}</span>
+                <span>{L('生成连接口令', 'Create Key')}</span>
               </button>
 
               {created && summary && (
@@ -1135,7 +1135,7 @@ export const MobileNodesPage = memo(function MobileNodesPage({
         )}
 
         {/* 场景化 3 选 1 接入入口 */}
-        <div className="mt-6 text-[13px] text-zinc-400">{L('接入新节点 · 选择场景', 'Connect · Choose Scenario')}</div>
+        <div className="mt-6 text-[13px] text-zinc-400">{L('连接新机器', 'Add a Machine')}</div>
         <div className="mt-1.5 divide-y divide-zinc-200/70 overflow-hidden rounded-2xl bg-zinc-100/80">
           <button
             type="button"
@@ -1147,8 +1147,8 @@ export const MobileNodesPage = memo(function MobileNodesPage({
               <Wifi size={17}/>
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-[15px] font-medium text-zinc-900">{L('同局域网 / 公网直连', 'LAN / Public Direct')}</span>
-              <span className="mt-0.5 block truncate text-[12.5px] text-zinc-500">{L('Mac 连家里 NAS 或公网 VPS', 'Connect to home NAS or VPS')}</span>
+              <span className="block text-[15px] font-medium text-zinc-900">{L('直接连接', 'Direct Connect')}</span>
+              <span className="mt-0.5 block truncate text-[12.5px] text-zinc-500">{L('同局域网或有固定地址（NAS / 主机 / 服务器）', 'Same network or reachable URL')}</span>
             </span>
             <ChevronRight size={16} className="shrink-0 text-zinc-400"/>
           </button>
@@ -1163,8 +1163,8 @@ export const MobileNodesPage = memo(function MobileNodesPage({
               <Network size={17}/>
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-[15px] font-medium text-zinc-900">{L('跨网 / 无公网 IP 穿透', 'Cross-Net Reverse Tunnel')}</span>
-              <span className="mt-0.5 block truncate text-[12.5px] text-zinc-500">{L('生成一次性配对命令（支持 tcf）', 'Generate one-time join command')}</span>
+              <span className="block text-[15px] font-medium text-zinc-900">{L('跨网配对', 'Remote Pairing')}</span>
+              <span className="mt-0.5 block truncate text-[12.5px] text-zinc-500">{L('对方在内网，生成一条配对命令接入', 'Generate a one-time pairing command')}</span>
             </span>
             <ChevronRight size={16} className="shrink-0 text-zinc-400"/>
           </button>
@@ -1179,20 +1179,20 @@ export const MobileNodesPage = memo(function MobileNodesPage({
               <KeyRound size={17}/>
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-[15px] font-medium text-zinc-900">{L('让本机被别的机器控制', 'Let Others Control This Host')}</span>
+              <span className="block text-[15px] font-medium text-zinc-900">{L('让别的机器连这台', 'Share This Machine')}</span>
               <span className="mt-0.5 block truncate text-[12.5px] text-zinc-500">
-                {L(`签发密钥 / 加入 Hub（${activeTokens.length} 密钥 · ${hubLinks.length} 连出）`, `Issue token / Join Hub (${activeTokens.length} tokens · ${hubLinks.length} links)`)}
+                {L(`生成连接口令 / 加入主控机（${activeTokens.length} 口令 · ${hubLinks.length} 外连）`, `Create key / Join host (${activeTokens.length} keys · ${hubLinks.length} links)`)}
               </span>
             </span>
             <ChevronRight size={16} className="shrink-0 text-zinc-400"/>
           </button>
         </div>
 
-        {/* 已签发直连密钥（仅脱敏前缀，支持一键吊销） */}
+        {/* 已生成连接口令（仅脱敏前缀，支持一键撤销） */}
         {activeTokens.length > 0 && (
           <>
             <div className="mt-6 text-[13px] text-zinc-400">
-              {L(`有效直连密钥 · ${activeTokens.length}`, `Active Direct Tokens · ${activeTokens.length}`)}
+              {L(`有效连接口令 · ${activeTokens.length}`, `Active Connection Keys · ${activeTokens.length}`)}
             </div>
             <div className="mt-1.5 divide-y divide-zinc-200/70 overflow-hidden rounded-2xl bg-zinc-100/80">
               {activeTokens.map(tok => (

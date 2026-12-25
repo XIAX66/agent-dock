@@ -59,6 +59,7 @@ const files = [
   'ThemeStudioDialog.tsx',
   'ThemeToggle.tsx',
   'SettingsMenu.tsx',
+  'UpdateConfirmDialog.tsx',
   'AutoUpdateSettingsPanel.tsx',
   'LarkConfigPanel.tsx',
   'LarkReactionTriggerPanel.tsx',

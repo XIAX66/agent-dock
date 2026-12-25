@@ -1,8 +1,19 @@
-import { memo } from 'react';
-import { Archive, BarChart3, Bell, ChevronLeft, ChevronRight, Globe, Moon, Palette, PawPrint, Puzzle, Send, Server, Smartphone, Sparkles } from 'lucide-react';
+import { memo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Archive, BarChart3, Bell, ChevronLeft, ChevronRight, Globe, Moon, Palette, PawPrint, Puzzle, RefreshCw, Send, Server, Smartphone, Sparkles } from 'lucide-react';
+import { api } from '../api';
 import { setLocalePreference, useBi, useLocale } from '../i18n';
+import { Spinner } from '../Loaders';
 import { setThemeMode, useThemeMode, type ThemeMode } from '../theme';
 import { openAppDialog } from '../dialog-store';
+import {
+  resolveServerUpdateBadge,
+  SELF_UPDATE_QUERY_KEY,
+  SELF_UPDATE_REFETCH_INTERVAL_MS,
+  shortVersion,
+  useSelfUpdateClientState
+} from '../self-update-progress';
+import { QuickUpdateConfirmDialog } from '../UpdateConfirmDialog';
 
 /**
  * Mobile Settings Push Page (`z-30+`):
@@ -33,6 +44,20 @@ export const MobileSettingsPage = memo(function MobileSettingsPage({
   const L = useBi();
   const locale = useLocale();
   const themeMode = useThemeMode();
+  const [updateConfirmOpen, setUpdateConfirmOpen] = useState(false);
+  const selfUpdateClient = useSelfUpdateClientState();
+  const updateQuery = useQuery({
+    queryKey: SELF_UPDATE_QUERY_KEY,
+    queryFn: () => api.selfUpdateStatus(),
+    retry: false,
+    refetchInterval: SELF_UPDATE_REFETCH_INTERVAL_MS,
+    refetchOnWindowFocus: false
+  });
+  const updateBadge = resolveServerUpdateBadge(updateQuery.data, selfUpdateClient);
+  const currentVersion = updateQuery.data?.currentVersion ? shortVersion(updateQuery.data.currentVersion) : undefined;
+  const latestVersion = (selfUpdateClient.watch?.targetVersion ?? updateQuery.data?.latestVersion)
+    ? shortVersion((selfUpdateClient.watch?.targetVersion ?? updateQuery.data?.latestVersion)!)
+    : undefined;
 
   const themeOptions: Array<{ value: ThemeMode; label: string }> = [
     { value: 'light', label: L('浅色', 'Light') },
@@ -76,6 +101,33 @@ export const MobileSettingsPage = memo(function MobileSettingsPage({
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-12 pt-4">
+        {updateBadge !== 'none' && (
+          <button
+            type="button"
+            data-testid="mobile-settings-update-trigger"
+            onClick={() => setUpdateConfirmOpen(true)}
+            className="mb-5 flex min-h-[52px] w-full items-center justify-between gap-3 rounded-2xl border border-emerald-200/80 bg-emerald-50/75 px-3.5 py-2.5 text-left text-emerald-800 active:opacity-85"
+          >
+            <span className="flex min-w-0 items-center gap-2.5">
+              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-emerald-100/90 text-emerald-700">
+                {updateBadge === 'updating' ? <Spinner size={14}/> : <RefreshCw size={14}/>}
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-[14.5px] font-semibold text-zinc-900">
+                  {updateBadge === 'updating'
+                    ? L('正在更新…', 'Updating…')
+                    : L(`发现新版本 ${latestVersion ? `v${latestVersion}` : ''}`.trim(), `Update Available ${latestVersion ? `v${latestVersion}` : ''}`.trim())}
+                </span>
+                <span className="block truncate text-[12px] text-emerald-700">
+                  {updateBadge === 'updating'
+                    ? L('点击查看更新状态', 'Tap to view status')
+                    : L('点击确认更新', 'Tap to review & update')}
+                </span>
+              </span>
+            </span>
+            <ChevronRight size={16} className="shrink-0 text-emerald-600"/>
+          </button>
+        )}
         <div className="text-[13px] text-zinc-400">{L('外观与语言', 'Appearance & Language')}</div>
         <div className="mt-1.5 divide-y divide-zinc-200/70 overflow-hidden rounded-2xl bg-zinc-100/80">
           <div className="flex min-h-[50px] items-center gap-3 px-3.5">
@@ -158,10 +210,15 @@ export const MobileSettingsPage = memo(function MobileSettingsPage({
           {row(<Archive size={15}/>, L('归档会话', 'Archived Sessions'), String(archivedCount), () => openAppDialog('archived'))}
         </div>
 
-        <p className="mt-6 text-center text-[12px] tabular-nums text-zinc-400">
-          AgentDock · Mobile Shell v1
+        <p className="mt-6 text-center font-mono text-[12px] tabular-nums text-zinc-400">
+          {currentVersion ? `AgentDock v${currentVersion}` : 'AgentDock'}
         </p>
       </div>
+      <QuickUpdateConfirmDialog
+        open={updateConfirmOpen}
+        onClose={() => setUpdateConfirmOpen(false)}
+        serverStatus={updateQuery.data}
+      />
     </div>
   );
 });

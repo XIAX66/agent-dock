@@ -268,6 +268,16 @@ describe('SettingsMenu, Lark quick shortcut & Tooltip alignment', () => {
     expect(appSource).toContain("onClick={() => openAppDialog('lark')} testId=\"collapsed-lark-trigger\"");
     expect(resolveDialogKindToSettingsTarget('lark')).toEqual({ category: 'lark' });
 
+    // 左侧新版本标签点击直接唤起二次确认更新弹窗，不再跳转到「总览与体检」
+    expect(settingsMenuSource).toContain('QuickUpdateConfirmDialog');
+    expect(settingsMenuSource).toContain('setUpdateConfirmOpen(true)');
+    expect(settingsMenuSource).toContain('updateTriggerTooltip');
+    const updateTriggerBlock = settingsMenuSource.slice(
+      settingsMenuSource.indexOf('data-testid="settings-update-trigger"'),
+      settingsMenuSource.indexOf('data-testid="settings-update-trigger"') + 320
+    );
+    expect(updateTriggerBlock).toContain('onClick={() => setUpdateConfirmOpen(true)}');
+    expect(updateTriggerBlock).not.toContain('onClick={onOpenSettings}');
     // 底栏全部控件包裹 HoverTooltip 且文案走 i18n 词条
     expect(settingsMenuSource).toContain('<HoverTooltip content={settingsTooltip}');
     expect(settingsMenuSource).toContain('<KeepAwakeMenuButton');

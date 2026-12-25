@@ -11,7 +11,7 @@ import {
   type ReactNode,
   type RefObject
 } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { Switch } from 'antd';
 import { localizeThemeDisplay } from '@agent-dock/agent-dock-shared';
 import {
@@ -45,7 +45,6 @@ import {
   Smartphone,
   Sparkles,
   UserRound,
-  Wand2,
   X
 } from 'lucide-react';
 import { api, type Agent, type Session, type TaskRecoveryMode } from '../api';
@@ -163,7 +162,6 @@ const CATEGORY_ICON: Record<SettingsCategoryId, SettingsIconComponent> = {
 };
 
 function searchItemIcon(item: SettingsSearchItem): SettingsIconComponent {
-  if (item.kind === 'preset') return Wand2;
   switch (item.id) {
     case 'overview-health': return ShieldCheck;
     case 'language-region': return Globe;
@@ -743,7 +741,6 @@ function SettingsCenterDialogInner({
   const locale = useLocale();
   const t = useT();
   const L = useBi();
-  const queryClient = useQueryClient();
   const dirtyGuard = useContext(SettingsDirtyGuardContext);
   const [localNotifPrefs] = useLocalNotificationPrefs();
 
@@ -790,7 +787,7 @@ function SettingsCenterDialogInner({
   const pwa = usePwaInstall();
   const selfUpdateClient = useSelfUpdateClientState();
 
-  // 轻量复用 React Query 缓存以驱动总览体检、场景预设与 12 个侧栏实时状态徽标（不引入高频轮询）
+  // 轻量复用 React Query 缓存以驱动总览体检与侧栏实时状态徽标（不引入高频轮询）
   const updateQuery = useQuery({
     queryKey: SELF_UPDATE_QUERY_KEY,
     queryFn: () => api.selfUpdateStatus(),
@@ -874,14 +871,6 @@ function SettingsCenterDialogInner({
   const taskRecoveryQuery = useQuery({
     queryKey: ['task-recovery-config'],
     queryFn: api.taskRecoveryConfig,
-    enabled: !webDenied,
-    retry: false,
-    staleTime: 30_000,
-    refetchOnWindowFocus: false
-  });
-  const sideChatQuery = useQuery({
-    queryKey: ['side-chat-config'],
-    queryFn: api.sideChatConfig,
     enabled: !webDenied,
     retry: false,
     staleTime: 30_000,
@@ -1191,15 +1180,6 @@ function SettingsCenterDialogInner({
     [dirtyGuard, onOpenUsage, onOpenArchived, onOpenImport, onOpenShare]
   );
 
-  const handlePresetMutated = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: ['lark-config'] });
-    void queryClient.invalidateQueries({ queryKey: ['lark-avatar-config'] });
-    void queryClient.invalidateQueries({ queryKey: ['lark-avatar-status'] });
-    void queryClient.invalidateQueries({ queryKey: ['notifications-config'] });
-    void queryClient.invalidateQueries({ queryKey: ['task-recovery-config'] });
-    void queryClient.invalidateQueries({ queryKey: ['side-chat-config'] });
-  }, [queryClient]);
-
   const searchResults = useMemo(
     () => searchSettingsItems(searchQuery, { showPwaInstall, locale }),
     [searchQuery, showPwaInstall, locale]
@@ -1292,6 +1272,7 @@ function SettingsCenterDialogInner({
   const avatarHasHealthWarning = healthReport.issues.some(
     i => i.id === 'CHK-03' && i.secondaryAction?.target?.category === 'lark-avatar'
   );
+  const notificationsHasHealthWarning = healthReport.issues.some(i => i.id === 'CHK-08');
 
   const formatRecoveryNavBadge = (mode: TaskRecoveryMode) =>
     mode === 'confirm' ? L('确认', 'Confirm') : mode === 'off' ? L('关闭', 'Off') : L('自动', 'Auto');
@@ -1332,11 +1313,12 @@ function SettingsCenterDialogInner({
     }
 
     if (id === 'models-engines') {
-      const engineWarn =
-        (enginesQuery.data?.settings.defaultEngine === 'herder' && !enginesQuery.data.herderStatus?.binaryFound) ||
-        (llmQuery.data !== undefined && !llmQuery.data.configured);
-      if (engineWarn) {
-        return <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" aria-hidden="true"/>;
+      const herderMissing = Boolean(
+        enginesQuery.data?.settings.defaultEngine === 'herder'
+        && !enginesQuery.data.herderStatus?.binaryFound
+      );
+      if (herderMissing) {
+        return <span data-status-tone="blocker" className="h-2 w-2 shrink-0 rounded-full bg-red-500" aria-hidden="true"/>;
       }
       if (enginesQuery.data) {
         return (
@@ -1426,7 +1408,7 @@ function SettingsCenterDialogInner({
     if (id === 'lark') {
       if (incompleteBotsCount > 0) {
         return (
-          <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-px text-[10px] font-medium text-amber-800">
+          <span data-status-tone="warn" className="shrink-0 rounded-full bg-amber-100 px-1.5 py-px text-[10px] font-medium text-amber-800">
             {L('待完善', 'Setup')}
           </span>
         );
@@ -1434,21 +1416,24 @@ function SettingsCenterDialogInner({
       if (larkHasHealthWarning) {
         if (enabledBots.length > 0) {
           return (
-            <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] tabular-nums text-amber-700">
+            <span data-status-tone="warn" className="inline-flex shrink-0 items-center gap-1 text-[10.5px] tabular-nums text-amber-700">
               <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true"/>
               <span>{enabledBots.length}</span>
             </span>
           );
         }
-        return <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" aria-hidden="true"/>;
+        return <span data-status-tone="warn" className="h-2 w-2 shrink-0 rounded-full bg-amber-500" aria-hidden="true"/>;
       }
       if (enabledBots.length > 0) {
         return (
-          <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] tabular-nums text-emerald-700">
+          <span data-status-tone="ok" className="inline-flex shrink-0 items-center gap-1 text-[10.5px] tabular-nums text-emerald-700">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true"/>
             <span>{enabledBots.length}</span>
           </span>
         );
+      }
+      if (larkConfigQuery.data) {
+        return <span data-status-tone="idle" className="h-2 w-2 shrink-0 rounded-full bg-zinc-300" aria-hidden="true"/>;
       }
       return null;
     }
@@ -1456,13 +1441,16 @@ function SettingsCenterDialogInner({
     if (id === 'lark-avatar') {
       const avatarConn = describeLarkAvatarConnection(larkAvatarStatusQuery.data, locale);
       if (avatarHasHealthWarning || avatarConn.kind === 'unconnected' || avatarConn.kind === 'expired' || avatarConn.kind === 'disabled') {
-        return <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" aria-hidden="true"/>;
+        return <span data-status-tone="warn" className="h-2 w-2 shrink-0 rounded-full bg-amber-500" aria-hidden="true"/>;
       }
       if (avatarConn.kind === 'reconnecting') {
-        return <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-sky-500" aria-hidden="true"/>;
+        return <span data-status-tone="info" className="h-2 w-2 shrink-0 rounded-full bg-sky-500 ui-status-pulse" aria-hidden="true"/>;
       }
       if (avatarConn.isLiveConnected) {
-        return <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden="true"/>;
+        return <span data-status-tone="ok" className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden="true"/>;
+      }
+      if (larkAvatarStatusQuery.data) {
+        return <span data-status-tone="idle" className="h-2 w-2 shrink-0 rounded-full bg-zinc-300" aria-hidden="true"/>;
       }
       return null;
     }
@@ -1477,14 +1465,20 @@ function SettingsCenterDialogInner({
       );
     }
 
-    if (id === 'notifications' && notificationsQuery.data) {
-      const enabled = notificationsQuery.data.config.enabled;
-      const muted = enabled && !localNotifPrefs.soundEnabled;
-      return (
-        <span className="hidden shrink-0 whitespace-nowrap rounded-full border border-zinc-200 bg-zinc-50 px-1.5 py-px text-[10px] font-normal text-zinc-500 lg:inline">
-          {!enabled ? L('关', 'Off') : muted ? L('静音', 'Quiet') : L('开', 'On')}
-        </span>
-      );
+    if (id === 'notifications') {
+      if (notificationsHasHealthWarning) {
+        return <span data-status-tone="warn" className="h-2 w-2 shrink-0 rounded-full bg-amber-500" aria-hidden="true"/>;
+      }
+      if (notificationsQuery.data) {
+        const enabled = notificationsQuery.data.config.enabled;
+        const muted = enabled && !localNotifPrefs.soundEnabled;
+        return (
+          <span className="hidden shrink-0 whitespace-nowrap rounded-full border border-zinc-200 bg-zinc-50 px-1.5 py-px text-[10px] font-normal text-zinc-500 lg:inline">
+            {!enabled ? L('关', 'Off') : muted ? L('静音', 'Quiet') : L('开', 'On')}
+          </span>
+        );
+      }
+      return null;
     }
 
     return null;
@@ -1503,24 +1497,13 @@ function SettingsCenterDialogInner({
     if (category === 'overview') {
       return renderFlatScrollPane(
         <SettingsOverviewPanel
-          webDenied={webDenied}
-          agents={agents}
           {...(mainSessionId ? { mainSessionId } : {})}
           larkConfig={larkConfigQuery.data}
-          larkAvatarConfig={larkAvatarConfigQuery.data}
           larkAvatarStatus={larkAvatarStatusQuery.data}
-          larkRegexEnabledCount={enabledRegexCount}
-          engineOverview={enginesQuery.data}
-          llm={llmQuery.data}
-          notifications={notificationsQuery.data}
-          taskRecovery={taskRecoveryQuery.data?.config}
-          sideChat={sideChatQuery.data}
-          schedulesEnabledCount={enabledSchedulesCount}
           healthReport={healthReport}
           onNavigateDeep={navigateDeep}
           onAdopt={onAdopt}
           onOpenMain={onOpenMain}
-          onPresetMutated={handlePresetMutated}
         />
       );
     }
@@ -1756,7 +1739,6 @@ function SettingsCenterDialogInner({
                   <h2 id="settings-center-title" className="truncate text-[15px] font-semibold tracking-[-.01em] text-zinc-900">
                     {t('settings.center.title')}
                   </h2>
-                  <p className="truncate text-[11px] text-zinc-500">{t('settings.center.subtitle')}</p>
                 </div>
               </div>
 
@@ -2216,8 +2198,8 @@ function SettingsCenterDialogInner({
 }
 
 /**
- * AgentDock 统一配置中心（5 组 12 分类 · 总览体检 · 配置项级深链搜索 · 全站脏状态拦截）：
- * - 零二级 Tab 嵌套，支持一键进入「总览与体检」查看前置依赖与安全可逆预设；
+ * AgentDock 统一配置中心（5 组 13 分类 · 总览体检 · 配置项级深链搜索 · 全站脏状态拦截）：
+ * - 零二级 Tab 嵌套，支持一键进入「总览与体检」查看核心依赖诊断与快捷直达；
  * - 全站共享 SettingsDeepLinkContext 与 SettingsDirtyGuardContext；
  * - 抗 DeferredMount 的 600ms MutationObserver 锚点定位与合规伪元素脉冲高亮。
  */
